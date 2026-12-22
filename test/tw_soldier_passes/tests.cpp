@@ -69,6 +69,10 @@ constexpr std::array CONTROLS = {
     Control{"no_base", "(uint)((int)index + (int)draw[1].x)", "index"},
     Control{"every_dispatch", "if ((draw[1].w >> DRAW_DISPATCH_SHIFT) == soldier_dispatch)", "if (true)"},
     Control{"front_only", "(turned < 0.f) ? DRAW_FRONT : DRAW_BACK", "(turned < 0.f) ? DRAW_FRONT : 0u"},
+    Control{"not_turned", "(dot(normal, place) > 0.f) ? -normal : normal", "normal"},
+    Control{"two_corners", "cross(hit.corners.now[1] - hit.corners.now[0], hit.corners.now[2] - hit.corners.now[0]));", "cross(hit.corners.now[1] - hit.corners.now[0], hit.corners.now[2] + hit.corners.now[0]));"},
+    Control{"no_further", "previous.w - current.w;", "0.f;"},
+    Control{"depth_before", "MotionClip(motion_current, float4(place, 1.f)).w", "MotionClip(motion_previous, float4(before, 1.f)).w"},
     Control{"no_check", "    known = hit.drawn", "    known = true || hit.drawn"},
 };
 // Changes that the live check has to refuse: not faults of ours but what a changed mesh would do.
@@ -304,6 +308,7 @@ struct Scene {
   bool still = false;
   bool by_primitive = false;
   bool in_two = false;  // half of the draws come after the frame's first reader
+  bool with_depth = false;  // SOLDIER_WITH_DEPTH: the rays' channels in the targets
 };
 
 struct Seen {
@@ -321,6 +326,15 @@ struct Seen {
   size_t depths_apart = 0;
   size_t handed_apart = 0;    // the other pixels' two values
   size_t told = 0;            // pixels told one by one
+  // The rays' channels: from those in double.
+  size_t further_apart = 0;   // the change of the view depth, more than 1 mm
+  size_t far_apart = 0;       // the view depth, the same
+  double worst_far = 0.;      // of both (metres)
+  size_t normals_apart = 0;   // more than one step of its 16 bits an axis from ndirToOctUnorm32's (it cuts off, so from the exact one it is up to one more)
+  double worst_normal = 0.;   // steps
+  double worst_angle = 0.;    // of the normals (radians)
+  size_t normals_away = 0;    // facing away from the eye
+  size_t normals_lost = 0;    // one written where no triangle is known, or none where one is
 };
 
 struct Target {
@@ -371,6 +385,7 @@ struct Bench {
   std::string folder;
   ComPtr<ID3D11VertexShader> vertex_shader;
   ComPtr<ID3D11PixelShader> pixel_shader;
+  ComPtr<ID3D11PixelShader> depth_pixel_shader;  // the rays' channels: with its view depth
   ComPtr<ID3D11InputLayout> layout;
   std::array<ComPtr<ID3D11RasterizerState>, 2> rasterizers;  // back faces culled, none
   std::vector<uint8_t> lists;
@@ -387,6 +402,11 @@ struct Bench {
     const auto ps = Compile(DRAW_PS, "draw_ps", "ps_5_0");
     Check(device->CreateVertexShader(vs.data(), vs.size(), nullptr, &vertex_shader), "vs");
     Check(device->CreatePixelShader(ps.data(), ps.size(), nullptr, &pixel_shader), "ps");
+    constexpr Control IDS = {"", "float2 ids : SV_Target0; float mark : SV_Target1;", "float4 ids : SV_Target0; float2 mark : SV_Target1;"};
+    constexpr Control NUMBERS = {"", "float2(number.x, number_form ? primitive_index : number.y)", "float4(number.x, number_form ? primitive_index : number.y, 0.f, 0.f)"};
+    constexpr Control MARK = {"", "2.f + position.z", "float2(2.f + position.z, position.w)"};
+    const auto depth_ps = Compile(DRAW_PS, "draw_ps", "ps_5_0", {&IDS, &NUMBERS, &MARK});
+    Check(device->CreatePixelShader(depth_ps.data(), depth_ps.size(), nullptr, &depth_pixel_shader), "ps");
     const std::array<D3D11_INPUT_ELEMENT_DESC, 3> elements = {{{"POSITION", 0, DXGI_FORMAT_R16G16B16A16_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
                                                               {"POSITION", 1, DXGI_FORMAT_B8G8R8A8_UNORM, 0, 8, D3D11_INPUT_PER_VERTEX_DATA, 0},
                                                               {"POSITION", 2, DXGI_FORMAT_B8G8R8A8_UNORM, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0}}};
@@ -427,7 +447,7 @@ Place3 Skinned(const Mesh& mesh, const Vertex& vertex, const std::vector<std::ar
 }
 
 std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control*>& changes, uint32_t frames) const {
-  const auto pixels_code = Compile(ReadText(folder + "soldier_pixels.cs_5_0.hlsl"), folder + "soldier_pixels.cs_5_0.hlsl", "cs_5_0", changes);
+  const auto pixels_code = Compile((scene.with_depth ? "#define SOLDIER_WITH_DEPTH\n" : "") + ReadText(folder + "soldier_pixels.cs_5_0.hlsl"), folder + "soldier_pixels.cs_5_0.hlsl", "cs_5_0", changes);
   sm::Passes passes;
   Check(sm::MakePasses(device.Get(), {.lists = lists, .past = past, .corners = corners, .pixels = pixels_code}, &passes), "passes");
   sm::Records records;
@@ -475,8 +495,11 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
     return camera;
   };
 
-  std::array<Target, 2> motions = {MakeTarget(scene.width, scene.height, DXGI_FORMAT_R32G32_FLOAT, true), MakeTarget(scene.width, scene.height, DXGI_FORMAT_R32G32_FLOAT, true)};
-  std::array<Target, 2> depths = {MakeTarget(scene.width, scene.height, DXGI_FORMAT_R32_FLOAT, true), MakeTarget(scene.width, scene.height, DXGI_FORMAT_R32_FLOAT, true)};
+  const DXGI_FORMAT motion_format = (scene.with_depth ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_R32G32_FLOAT);
+  const DXGI_FORMAT depth_format = (scene.with_depth ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R32_FLOAT);
+  std::array<Target, 2> motions = {MakeTarget(scene.width, scene.height, motion_format, true), MakeTarget(scene.width, scene.height, motion_format, true)};
+  std::array<Target, 2> depths = {MakeTarget(scene.width, scene.height, depth_format, true), MakeTarget(scene.width, scene.height, depth_format, true)};
+  const Target normals = MakeTarget(scene.width, scene.height, DXGI_FORMAT_R32_UINT, true);
   const Target own_motion = MakeTarget(scene.width, scene.height, DXGI_FORMAT_R32G32_FLOAT, false);
   const Target truth = MakeTarget(scene.width, scene.height, DXGI_FORMAT_R32G32_UINT, false);
   const D3D11_TEXTURE2D_DESC depth_desc = {.Width = scene.width, .Height = scene.height, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_D24_UNORM_S8_UINT,
@@ -579,11 +602,13 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
 
     // What was drawn before: another moving draw's motion and depth, to be handed on.
     size_t current = 0;
-    constexpr std::array<float, 4> OTHER_MOTION = {3.25f, -1.5f, 0.f, 0.f};
-    constexpr std::array<float, 4> OTHER_DEPTH = {-0.75f, 0.f, 0.f, 0.f};
+    constexpr std::array<float, 4> OTHER_MOTION = {3.25f, -1.5f, 0.5f, 0.f};
+    constexpr std::array<float, 4> OTHER_DEPTH = {-0.75f, 8.f, 0.f, 0.f};
+    constexpr std::array<UINT, 4> OTHER_NORMAL = {0x12345678u, 0u, 0u, 0u};
     constexpr std::array<float, 4> ZERO = {};
     context->ClearRenderTargetView(motions[0].rtv.Get(), OTHER_MOTION.data());
     context->ClearRenderTargetView(depths[0].rtv.Get(), OTHER_DEPTH.data());
+    context->ClearUnorderedAccessViewUint(normals.uav.Get(), OTHER_NORMAL.data());
     context->ClearRenderTargetView(own_motion.rtv.Get(), ZERO.data());
     context->ClearRenderTargetView(truth.rtv.Get(), ZERO.data());
     context->ClearDepthStencilView(depth_view.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
@@ -598,7 +623,7 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
       context->IASetInputLayout(layout.Get());
       context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
       context->VSSetShader(vertex_shader.Get(), nullptr, 0);
-      context->PSSetShader(pixel_shader.Get(), nullptr, 0);
+      context->PSSetShader((scene.with_depth ? depth_pixel_shader : pixel_shader).Get(), nullptr, 0);
       const std::array<ID3D11Buffer*, 2> constants = {view_buffer.Get(), draw_buffer.Get()};
       context->VSSetConstantBuffers(0, 2, constants.data());
       context->PSSetConstantBuffers(0, 2, constants.data());
@@ -622,7 +647,8 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
                                           .time_step = static_cast<float>(time - time_before)};
       Check(sm::LookUp(device.Get(), context.Get(), frame_draws, {}, &passes), "look-up");
       Check(sm::ResolvePixels(device.Get(), context.Get(), frame_draws, std::as_bytes(std::span(&view, 1)), {scene.width, scene.height},
-                              {motions[current].srv.Get(), depths[current].srv.Get()}, {motions[current ^ 1].uav.Get(), depths[current ^ 1].uav.Get()}, &passes),
+                              {motions[current].srv.Get(), depths[current].srv.Get()}, {motions[current ^ 1].uav.Get(), depths[current ^ 1].uav.Get()}, &passes,
+                              (scene.with_depth ? normals.uav.Get() : nullptr)),
             "pixels");
       current ^= 1;
       context->ClearState();
@@ -643,8 +669,23 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
       context->Unmap(staging.Get(), 0);
     }
     if (sm::ReadChecked(context.Get(), records, &passes)) std::printf("       frame %u: the live check gives the geometry shader's numbers up\n", frame);
-    const auto motion = ReadTarget<std::array<float, 2>>(motions[current]);
-    const auto depth = ReadTarget<float>(depths[current]);
+    std::vector<std::array<float, 2>> motion;
+    std::vector<float> depth;
+    std::vector<std::array<float, 2>> channels;  // the rays': the view depth's change and the view depth
+    std::vector<uint32_t> drawn_normals;
+    if (scene.with_depth) {
+      const auto wide_motion = ReadTarget<std::array<float, 4>>(motions[current]);
+      const auto wide_depth = ReadTarget<std::array<float, 2>>(depths[current]);
+      for (size_t pixel = 0; pixel < wide_motion.size(); ++pixel) {
+        motion.push_back({wide_motion[pixel][0], wide_motion[pixel][1]});
+        depth.push_back(wide_depth[pixel][0]);
+        channels.push_back({wide_motion[pixel][2], wide_depth[pixel][1]});
+      }
+      drawn_normals = ReadTarget<uint32_t>(normals);
+    } else {
+      motion = ReadTarget<std::array<float, 2>>(motions[current]);
+      depth = ReadTarget<float>(depths[current]);
+    }
     const auto drawn_motion = ReadTarget<std::array<float, 2>>(own_motion);
     const auto drawn_by = ReadTarget<std::array<uint32_t, 2>>(truth);
     std::map<std::pair<uint32_t, uint32_t>, std::array<std::array<Place3, 3>, 2>> triangles;
@@ -655,12 +696,16 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
     for (size_t pixel = 0; pixel < motion.size(); ++pixel) {
       now.marks_left += (depth[pixel] >= 2.f || motion[pixel][0] >= 65536.f ? 1 : 0);
       if (drawn_by[pixel][0] == 0) {
-        now.handed_apart += (motion[pixel][0] != OTHER_MOTION[0] || motion[pixel][1] != OTHER_MOTION[1] || depth[pixel] != OTHER_DEPTH[0] ? 1 : 0);
+        now.handed_apart += (motion[pixel][0] != OTHER_MOTION[0] || motion[pixel][1] != OTHER_MOTION[1] || depth[pixel] != OTHER_DEPTH[0]
+                                     || (scene.with_depth && (channels[pixel][0] != OTHER_MOTION[2] || channels[pixel][1] != OTHER_DEPTH[1] || drawn_normals[pixel] != OTHER_NORMAL[0]))
+                                 ? 1
+                                 : 0);
         continue;
       }
       ++now.pixels;
       // Every one is known from the third frame on: what is not was refused, told below.
       const bool known = depth[pixel] >= 0.f;
+      if (scene.with_depth) now.normals_lost += (known == (drawn_normals[pixel] != OTHER_NORMAL[0]) ? 0 : 1);
       if (!known && frame < 4) continue;
       now.known += (known ? 1 : 0);
       const uint32_t record = drawn_by[pixel][0] - 1;
@@ -730,6 +775,47 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
       now.own_apart += (std::hypot(drawn_motion[pixel][0] - true_motion[0], drawn_motion[pixel][1] - true_motion[1]) > 1e-3 ? 1 : 0);
       now.largest = std::max(now.largest, std::hypot(true_motion[0], true_motion[1]));
       now.moved += (motion[pixel][0] != 0.f || motion[pixel][1] != 0.f ? 1 : 0);
+      if (!scene.with_depth) continue;
+      const double view_depth = Dot(view.current[3], places[0]);
+      const std::array<double, 2> far_off = {std::fabs(channels[pixel][0] - (Dot(view.previous[3], places[1]) - view_depth)), std::fabs(channels[pixel][1] - view_depth)};
+      now.further_apart += (far_off[0] > 1e-3 ? 1 : 0);
+      now.far_apart += (far_off[1] > 1e-3 ? 1 : 0);
+      now.worst_far = std::max({now.worst_far, far_off[0], far_off[1]});
+      Place3 normal = {};
+      double length = 0.;
+      for (size_t row = 0; row < 3; ++row) {
+        const auto side = [&](size_t corner, size_t axis) { return corners_at[0][corner][axis] - corners_at[0][0][axis]; };
+        const size_t next = (row + 1) % 3;
+        const size_t last = (row + 2) % 3;
+        normal[row] = (side(1, next) * side(2, last)) - (side(1, last) * side(2, next));
+        length += normal[row] * normal[row];
+      }
+      const double to_eye = ((normal[0] * places[0][0]) + (normal[1] * places[0][1]) + (normal[2] * places[0][2]) > 0. ? -1. : 1.);
+      for (double& axis : normal) axis *= to_eye / std::sqrt(length);
+      // ndirToOctUnorm32 and back.
+      const double share = std::fabs(normal[0]) + std::fabs(normal[1]) + std::fabs(normal[2]);
+      std::array<double, 2> flat = {normal[0] / share, normal[1] / share};
+      if (normal[2] < 0.) flat = {(1. - std::fabs(flat[1])) * (flat[0] >= 0. ? 1. : -1.), (1. - std::fabs(flat[0])) * (flat[1] >= 0. ? 1. : -1.)};
+      std::array<double, 2> read = {};
+      bool apart = false;
+      for (size_t axis = 0; axis < 2; ++axis) {
+        const auto steps = static_cast<double>((drawn_normals[pixel] >> (axis * 16)) & 0xFFFFu);
+        const double steps_off = std::fabs(steps - std::floor(((flat[axis] * 0.5) + 0.5) * 65534.));
+        apart |= steps_off > 1.;
+        now.worst_normal = std::max(now.worst_normal, steps_off);
+        read[axis] = (steps / 65534. * 2.) - 1.;
+      }
+      Place3 back = {read[0], read[1], 1. - std::fabs(read[0]) - std::fabs(read[1])};
+      if (back[2] < 0.) {
+        back[0] = (1. - std::fabs(read[1])) * (read[0] >= 0. ? 1. : -1.);
+        back[1] = (1. - std::fabs(read[0])) * (read[1] >= 0. ? 1. : -1.);
+      }
+      const double sine = ((back[0] * places[0][0]) + (back[1] * places[0][1]) + (back[2] * places[0][2])) / std::hypot(back[0], back[1], back[2])
+                          / std::hypot(places[0][0], places[0][1], places[0][2]);
+      now.normals_apart += (apart ? 1 : 0);
+      now.worst_angle = std::max(now.worst_angle, std::hypot((back[1] * normal[2]) - (back[2] * normal[1]), (back[2] * normal[0]) - (back[0] * normal[2]), (back[0] * normal[1]) - (back[1] * normal[0]))
+                                                      / std::hypot(back[0], back[1], back[2]));
+      now.normals_away += (sine > 1e-4 ? 1 : 0);
     }
     seen.push_back(now);
   }
@@ -757,6 +843,12 @@ void JudgeMotion(const Scene& scene, const std::vector<Seen>& seen) {
   }
   Bar(refused == 0, Say("B-LIVE: %zu refused (0)", refused));
   Bar(left == 0 && handed == 0, Say("no mark left (%zu), the others' motion handed on (%zu apart)", left, handed));
+  if (!scene.with_depth) return;
+  Bar(last.further_apart * 1000 <= last.known && last.far_apart * 1000 <= last.known && last.worst_far <= 1e-2,
+      Say("CHANNELS: the view depth's change %zu and the view depth %zu more than 1 mm from the true ones (at most 0.1 %%), worst %.2e m (0.01)", last.further_apart, last.far_apart, last.worst_far));
+  Bar(last.normals_apart * 1000 <= last.known && last.normals_away == 0 && last.normals_lost == 0,
+      Say("CHANNELS: the triangle's normal: %zu more than a step from the true one (at most 0.1 %%; worst %.3f steps, %.2e rad), %zu away from the eye (0), %zu lost or where none is known (0)", last.normals_apart, last.worst_normal, last.worst_angle,
+          last.normals_away, last.normals_lost));
 }
 
 }  // namespace
@@ -785,11 +877,20 @@ int main(int argc, char** argv) try {
   Scene in_two = battle;
   in_two.name = "battle, half of the draws after the first reader";
   in_two.in_two = true;
+  Scene with_depth = battle;
+  with_depth.name = "battle, with the rays' channels";
+  with_depth.with_depth = true;
+  Scene primitive_depth = by_primitive;
+  primitive_depth.name = "battle, the triangle's own number, with the rays' channels";
+  primitive_depth.with_depth = true;
+  Scene near_depth = near_primitive;
+  near_depth.name = "among them, the triangle's own number, with the rays' channels";
+  near_depth.with_depth = true;
   Scene still = battle;
   still.name = "nothing moves";
   still.still = true;
 
-  for (const Scene& scene : {battle, by_primitive, near_by, near_primitive, in_two}) JudgeMotion(scene, bench.Run(scene, changes));
+  for (const Scene& scene : {battle, by_primitive, near_by, near_primitive, in_two, with_depth, primitive_depth, near_depth}) JudgeMotion(scene, bench.Run(scene, changes));
   const Seen rest = bench.Run(still, changes, 4).back();
   std::printf("%s: %zu soldier pixels, known %zu\n", still.name.c_str(), rest.pixels, rest.known);
   Bar(rest.known > rest.pixels * 9 / 10 && rest.moved == 0, Say("B-ZERO: %zu of the known are not exactly 0 (0)", rest.moved));

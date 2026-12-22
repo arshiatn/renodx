@@ -6,10 +6,21 @@
 // A soldier's pixel (its depth + SOLDIER_MARK in the depth's target) gets its motion to where that point of the body was last
 // frame, and its depth back, negative where the motion is not known (motion.hlsli MotionWord): then it is the camera's. Every
 // other pixel is handed on. What is written goes into the other pair of targets, so the draws after this can go on writing.
+// SOLDIER_WITH_DEPTH: the rays' channels too. The motion's third is last frame's view depth less this one's (RTXDI's motion
+// vectors), the depth's second the view depth, and the triangle's own normal goes into the surface's normals, which this pass
+// writes in place (RTXDI's o_geoNormal: SceneGeometry.hlsli's cross product as ndirToOctUnorm32).
 #include "./soldier_pixels.hlsli"
 
-Texture2D<float2> soldier_ids : register(t0);  // a soldier's pixel: (record, triangle or its first vertex); else the motion
-Texture2D<float> soldier_marks : register(t1);
+#ifdef SOLDIER_WITH_DEPTH
+#define SOLDIER_MOTION float4
+#define SOLDIER_DEPTH float2
+#else
+#define SOLDIER_MOTION float2
+#define SOLDIER_DEPTH float
+#endif
+
+Texture2D<SOLDIER_MOTION> soldier_ids : register(t0);  // a soldier's pixel: (record, triangle or its first vertex); else the motion
+Texture2D<SOLDIER_DEPTH> soldier_marks : register(t1);
 Buffer<uint4> soldier_now : register(t2);   // this frame's records
 Buffer<uint4> soldier_then : register(t3);  // last frame's
 Buffer<uint> soldier_pasts : register(t4);  // soldier_past.cs's answers
@@ -21,9 +32,12 @@ Buffer<float4> soldier_moves : register(t9);
 Buffer<uint> soldier_corner_cells : register(t10);
 Buffer<uint2> soldier_corner_entries : register(t11);
 
-RWTexture2D<float2> soldier_motion : register(u0);
-RWTexture2D<float> soldier_depth : register(u1);
+RWTexture2D<SOLDIER_MOTION> soldier_motion : register(u0);
+RWTexture2D<SOLDIER_DEPTH> soldier_depth : register(u1);
 RWBuffer<uint> soldier_checked : register(u2);  // the pixels whose triangle was read, those the live check refused
+#ifdef SOLDIER_WITH_DEPTH
+RWTexture2D<uint> soldier_normals : register(u3);
+#endif
 
 static const float SOLDIER_MARK = 2.f;
 static const float SOLDIER_MARK_STEP = 2.4e-7f;  // a float's step between 2 and 4
@@ -230,8 +244,8 @@ Hit HitTriangle(uint4 draw[4], Pose now, Pose then, Pixel at, uint triangle_inde
 }
 
 // The motion between a place now and one last frame, both from this frame's eye (motion_past.hlsli MotionClip: the same sums,
-// so what stands under a still camera gets 0).
-float2 MotionOf(float3 place, float3 before)
+// so what stands under a still camera gets 0), and how much further from the camera it was.
+float3 MotionOf(float3 place, float3 before)
 {
   precise const float4 previous = MotionClip(motion_previous, float4(before, 1.f));
   precise const float4 current = MotionClip(motion_current, float4(place, 1.f));
@@ -240,8 +254,20 @@ float2 MotionOf(float3 place, float3 before)
   precise const float2 was = previous.xy / previous.w;
   precise const float2 is = current.xy / current.w;
   precise const float2 motion = (was - is) * float2(0.5f, -0.5f) * motion_times.zw;
-  return all(isfinite(motion)) ? motion : 0.f;
+  precise const float further = previous.w - current.w;
+  return all(isfinite(motion)) ? float3(motion, further) : 0.f;
 }
+
+#ifdef SOLDIER_WITH_DEPTH
+// RTXDI's ndirToOctUnorm32.
+uint PackNormal(float3 normal)
+{
+  float2 place = normal.xy / (abs(normal.x) + abs(normal.y) + abs(normal.z));
+  if (normal.z < 0.f) place = (1.f - abs(place.yx)) * float2((place.x >= 0.f) ? 1.f : -1.f, (place.y >= 0.f) ? 1.f : -1.f);
+  const uint2 steps = (uint2)(saturate(place * 0.5f + 0.5f) * 65534.f);
+  return steps.x | (steps.y << 16);
+}
+#endif
 
 // Writes the motion and depth of a soldier's pixel (`id`: its two numbers) of `draw`; whether its triangle was read, and refused.
 uint2 ResolvePixel(uint2 pixel, uint2 id, float depth, uint4 draw[4])
@@ -255,8 +281,13 @@ uint2 ResolvePixel(uint2 pixel, uint2 id, float depth, uint4 draw[4])
   at.rows.y = motion_current[1] - ndc.y * motion_current[3];
   const float along = dot(motion_current[2].xyz, motion_current[3].xyz) / dot(motion_current[3].xyz, motion_current[3].xyz);
   const float across = motion_current[2].w - along * motion_current[3].w;
+#ifdef SOLDIER_WITH_DEPTH
+  at.view_depth = soldier_marks[pixel].y;  // the raster's own
+  at.depth_steps = 0.f;
+#else
   at.view_depth = across / (depth - along);
   at.depth_steps = SOLDIER_OFF_STEPS * SOLDIER_MARK_STEP * at.view_depth * at.view_depth / abs(across);
+#endif
   at.ray = cross(at.rows.x.xyz, at.rows.y.xyz);
   float3 place = at.ray * ((at.view_depth - motion_current[3].w) / dot(motion_current[3].xyz, at.ray));
   float3 before = place;
@@ -325,10 +356,21 @@ uint2 ResolvePixel(uint2 pixel, uint2 id, float depth, uint4 draw[4])
     if (known) {
       place = Weighted(hit.corners.now, hit.weights) + Origin(now);
       before = Weighted(hit.corners.then, hit.weights) + Origin(then);
+#ifdef SOLDIER_WITH_DEPTH
+      // Towards the eye, as the other draws' (`place` is from it).
+      const float3 normal = normalize(cross(hit.corners.now[1] - hit.corners.now[0], hit.corners.now[2] - hit.corners.now[0]));
+      if (all(isfinite(normal))) soldier_normals[pixel] = PackNormal((dot(normal, place) > 0.f) ? -normal : normal);
+#endif
     }
   }
-  soldier_motion[pixel] = MotionOf(place, before);
+  const float3 motion = MotionOf(place, before);
+#ifdef SOLDIER_WITH_DEPTH
+  soldier_motion[pixel] = float4(motion, 0.f);
+  soldier_depth[pixel] = float2(known ? depth : -depth, MotionClip(motion_current, float4(place, 1.f)).w);
+#else
+  soldier_motion[pixel] = motion.xy;
   soldier_depth[pixel] = known ? depth : -depth;
+#endif
   return uint2(checked, checked && !known);
 }
 
@@ -338,11 +380,11 @@ void main(uint2 pixel : SV_DispatchThreadID, uint in_group : SV_GroupIndex)
   if (in_group < 2u) group_checked[in_group] = 0u;
   GroupMemoryBarrierWithGroupSync();
   uint2 checked = 0u;
-  const float mark = soldier_marks[pixel];
-  const float2 written = soldier_ids[pixel];
+  const SOLDIER_DEPTH mark = soldier_marks[pixel];
+  const SOLDIER_MOTION written = soldier_ids[pixel];
   [branch]
-  if (mark >= SOLDIER_MARK) {
-    const uint2 id = (uint2)written;
+  if (mark.x >= SOLDIER_MARK) {
+    const uint2 id = (uint2)written.xy;
     uint4 draw[4] = {(uint4)0u, (uint4)0u, (uint4)0u, (uint4)0u};
     if (id.x / SOLDIER_BLOCK < soldier_draw_blocks) {
       const uint first = soldier_block_draws[id.x / SOLDIER_BLOCK] * SOLDIER_DRAW_TEXELS;
@@ -350,7 +392,7 @@ void main(uint2 pixel : SV_DispatchThreadID, uint in_group : SV_GroupIndex)
       for (uint texel = 0u; texel < SOLDIER_DRAW_TEXELS; ++texel) draw[texel] = soldier_draws[first + texel];
     }
     [branch]
-    if ((draw[1].w >> DRAW_DISPATCH_SHIFT) == soldier_dispatch) checked = ResolvePixel(pixel, id, mark - SOLDIER_MARK, draw);
+    if ((draw[1].w >> DRAW_DISPATCH_SHIFT) == soldier_dispatch) checked = ResolvePixel(pixel, id, mark.x - SOLDIER_MARK, draw);
   } else if (soldier_dispatch == 0u) {
     soldier_motion[pixel] = written;
     soldier_depth[pixel] = mark;

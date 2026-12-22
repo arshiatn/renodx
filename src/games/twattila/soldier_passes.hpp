@@ -415,10 +415,10 @@ constexpr uint32_t DRAW_DISPATCH_SHIFT = 16;
 
 // The soldiers' pixels in `drawn` (the draws' two targets: a motion or a soldier's numbers, a depth or his mark) made motions, the
 // others handed on, all into `resolved`, `size` pixels. The frame's soldiers are looked up (LookUp). `view_constants`: motion.hlsli's motion_VS of the frame, its rows taking places from the eye. It
-// changes the compute bindings. Failed: nothing was written.
+// changes the compute bindings. Failed: nothing was written. `normals`: for the shader made with SOLDIER_WITH_DEPTH (soldier_pixels.cs).
 inline HRESULT ResolvePixels(ID3D11Device* device, ID3D11DeviceContext* native, const FrameDraws& frame, std::span<const std::byte> view_constants,
                              const std::array<UINT, 2>& size, const std::array<ID3D11ShaderResourceView*, 2>& drawn,
-                             const std::array<ID3D11UnorderedAccessView*, 2>& resolved, Passes* passes) {
+                             const std::array<ID3D11UnorderedAccessView*, 2>& resolved, Passes* passes, ID3D11UnorderedAccessView* normals = nullptr) {
   using namespace internal;
   const Records& records = *frame.records;
   const auto& side = passes->sides[records.index];
@@ -561,7 +561,7 @@ inline HRESULT ResolvePixels(ID3D11Device* device, ID3D11DeviceContext* native, 
     add_meshes(dispatches[dispatch], &views);
     const PixelConstants constants = constants_of(dispatch);
     native->UpdateSubresource(passes->pixel_constants.Get(), 0, nullptr, &constants, 0, 0);
-    BindPass(native, passes->pixels.Get(), views, std::array{resolved[0], resolved[1], passes->checked.uav.Get()});
+    BindPass(native, passes->pixels.Get(), views, std::array{resolved[0], resolved[1], passes->checked.uav.Get(), normals});
     native->Dispatch((size[0] + 7) / 8, (size[1] + 7) / 8, 1);
   }
   return S_OK;
