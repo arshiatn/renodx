@@ -34,7 +34,8 @@ namespace tw_test {
 inline const int UNBUFFERED_STDOUT = std::setvbuf(stdout, nullptr, _IONBF, 0);
 
 // RENODX_TW_TEST_WARP=1 (run.ps1 -Warp): the run is on WARP. The one read of it (R-776): Adapter's choice and the
-// tests' byte gates (WARP = the gate, the GPU = a smoke bar; ATN's one rule 12-04) follow the same value.
+// tests' byte gates follow the same value. The graphics card is the default and where the tests run (ATN 12-22, replaces
+// the 12-04 rule "WARP = the gate"); WARP draws only when it is asked for by name.
 inline bool Warp() {
   char value[2] = {};
   return GetEnvironmentVariableA("RENODX_TW_TEST_WARP", value, sizeof(value)) == 1 && value[0] == '1';

@@ -116,6 +116,7 @@ struct Sliders {
   float grass_shadow_fix = 0.f;    // Grass Shadow Fix: its row in graphics_page.hpp
   float units_range = 0.f;         // metres (0: everywhere; compact unit draws)
   float batched_units = 1.f;       // Batched Unit Capture (games whose scene shaders have batch versions)
+  float river_mirror = 0.f;        // River Mirror in Rays (graphics_page.hpp's row): 0 the game's 15 %, 1 real water's 2 %
   float path_ser = 0.f;
   float sharc = 0.f;
   float sharc_depth = 0.f;  // Radiance Cache Depth: 0 SHaRC's 2, 1 3
@@ -283,6 +284,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .batched_units = sliders.batched_units != 0.f,
       .smoke_fast_build = sliders.smoke_fast_build != 0.f,
       .tlas_fast_build = sliders.tlas_fast_build != 0.f,
+      .river_real_water = sliders.river_mirror != 0.f,
       .path_ser = sliders.path_ser != 0.f,
       .sharc = SHARC_READY && sliders.sharc != 0.f,
       .sharc_depth_3 = sliders.sharc_depth != 0.f,
@@ -352,7 +354,12 @@ inline const Host TW_HOST = {
     .camera = [](ID3D11Buffer* buffer, Camera* camera) {
       anti_aliasing::internal::Camera main;
       if (!anti_aliasing::MainCamera(buffer, &main)) return false;
-      *camera = {.view_projection = main.view_projection, .inverse_view_projection = main.inverse_view_projection, .position = main.position};
+      *camera = {
+          .view_projection = main.view_projection,
+          .inverse_view_projection = main.inverse_view_projection,
+          .position = main.position,
+          .jitter_clip = main.jitter_clip,
+      };
       return true;
     },
     .render_size = anti_aliasing::RenderSize,
@@ -3114,11 +3121,11 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .binding = &sliders->reuse_balanced,
           .value_type = renodx::utils::settings::SettingValueType::INTEGER,
           .default_value = 1.f,
-          .label = "Balanced ReSTIR Light (Experimental)",
+          .label = "Balanced ReSTIR Light",
           .section = section,
-          .tooltip = "How ReSTIR GI shares light between pixels, as NVIDIA's RTXDI does.\n"
-                     "Basic: RTXDI's default. A little dark right beside objects.\n"
-                     "Ray Traced: rays check each share, so that light stays. Heavier.",
+          .tooltip = "How the bounce light shared between pixels is checked, as NVIDIA does it.\n"
+                     "Basic: faster, a little dark right beside objects.\n"
+                     "Ray Traced (RT/PT preset): rays check each share, so that light stays. Heavier.",
           .labels = {"Off", "Basic", "Ray Traced"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
       },

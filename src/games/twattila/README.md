@@ -6,6 +6,12 @@
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, bounce light's check (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- Changed: the **RT/PT** button sets **Balanced ReSTIR Light** to Ray Traced, as RTX Remix does at its High and Ultra
+  quality: bounce light right beside objects is no longer a little dark. In one heavy 4K test battle it took 1.01 ms
+  where Basic took 0.75 ms. Your saved choice stays: press RT/PT again, or pick it under Global Illumination's More Options.
+
 ## Dev, Ray Reconstruction on water (2026-12-22; built only, not stamped, not installed, not run in game)
 
 - Fixed (64-bit): without ray-traced water reflections, **Ray Reconstruction** was told the ground under the water where
@@ -32,6 +38,20 @@
 
 - New: **Fewer Draw List Writes** and **Faster Billboard Count**, both on: a little less CPU time in battles, same
   results. Measured in test programs only so far. Each needs Faster Game CPU Code and a restart.
+- New: **Soldier Runs**, on: soldier draws are prepared on several cores, same picture. In a test program it took about
+  1.2 ms off the drawing thread in a big battle. Needs a restart. **List Warm** does nothing while it is on.
+- New: **Soldier Pack on Several Cores (Experimental)**, off: soldier animations are prepared on several cores, same
+  picture. Not measured in the game yet. Needs a restart.
+- Changed: **Cached Particle Count (Experimental)**, off as before: effect particles are now counted on another CPU
+  thread, so it no longer needs the game's Distortion option to help. Needs a restart.
+- New, on: **Faster Formation Sorting** (same places) and **Faster Soldier Bones** (same picture; needs AVX2 Game Code).
+- New, off until measured in the game, all with the same picture and battle results: **Early Soldier Sort**, **Load
+  Soldiers Ahead**, **Faster Soldier Part Copy** and **Battle Step First**. Each needs a restart.
+
+## Dev, latency markers (2026-12-22; built only, not stamped, not installed, not run in game)
+
+- Changed: PC latency tools such as FrameView now get their markers on AMD and Intel cards too, and on NVIDIA cards
+  Reflex's flash square also works without frame generation.
 
 ## Dev, sharpness (2026-12-22; 32-bit; built only, not stamped, not installed, not run in game)
 
@@ -76,6 +96,8 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   ones that matter most. Now every torch counts.
 - Changed: **Torch and Fire Shadows** without ray tracing, at 100% render scale: the skipping of torches too far away to
   matter now works in those night battles too. It switched itself off there before.
+- Fixed: **Torch and Fire Shadows** without ray tracing chose among the first 4,096 torches and fires alone, so in a big
+  night battle strong ones near you could be left without a shadow. Now all of them count.
 - New (64-bit, off by default): **Path-Traced Torch Light (Experimental)**, NVIDIA's RTXDI: where many torches and fires
   overlap, a few rays picked among all of them light a pixel. Set Torch and Fire Shadow Lights to 128 for it: at 32 it
   hardly changes the picture. Torch light then has no ambient occlusion, as in NVIDIA's form, so corners near torches are
