@@ -10,7 +10,7 @@
 // B1 a ray that starts at the camera brings what the game's draw leaves of its light, with the fog's own light.
 // B2 over a ray from the water, the game's fog on the water completes the whole way's fog. The whole way's truth is the
 //    game's draw from a camera placed so that the straight way has the bent one's length, level length and end height.
-// B2g a hit nearer than NVIDIA's 10 m brings its light unchanged.
+// B2 near: the same for hits nearer than 10 m, where NVIDIA's sample skips its thin haze.
 // B3 no cube, no numbers, an older helper, Warhammer III's numbers: bit for bit as without this.
 // rt_battle_fog.hlsli also builds for every shader model that reads it (4.0, 4.1, 5.0 pixel; 5.0 and 6.5 compute).
 // Every planted fault must be caught by the bar it names.
@@ -38,7 +38,7 @@ constexpr uint32_t PLACE_COUNT = SET_COUNT * POINT_COUNT;
 constexpr uint32_t CUBE_SIDE = 64;
 constexpr uint32_t SUN_WIDTH = 16;
 constexpr float BAR = 1.f / 1024.f;
-constexpr float NEAREST_HIT = 10.f;  // rt_battle_fog.hlsli BATTLE_FOG_NEAREST_HIT
+constexpr float NEAREST_HIT = 10.f;  // NVIDIA's skip (raytrace_beauty_gi.rgen.hlsl:1195): the near hits judged apart
 
 using Float4 = std::array<float, 4>;
 using Double3 = std::array<double, 3>;
@@ -443,9 +443,9 @@ struct Bar {
     if (!(share <= 1.0)) ++failed;
     worst = std::isnan(share) ? INFINITY : std::max(worst, share);
   }
-  void JudgeBits(const Float4& got, const Float4& wanted) {
+  void JudgeBits(const Float4& got, const Float4& wanted, size_t channels = 3) {
     ++judged;
-    if (std::memcmp(got.data(), wanted.data(), 3 * sizeof(float)) != 0) {
+    if (std::memcmp(got.data(), wanted.data(), channels * sizeof(float)) != 0) {
       ++failed;
       worst = 1.0;
     }
@@ -516,9 +516,9 @@ int main(int argc, char** argv) {
       };
       const std::array<float, 3> camera = {float(uniform(-600.0, 600.0)), float(uniform(2.0, 200.0)), float(uniform(-600.0, 600.0))};
       const Float4 light = {float(uniform(0.0, 2.0)), float(uniform(0.0, 2.0)), float(uniform(0.0, 2.0)), 1.f};
-      from_camera.push_back({.camera = camera, .set = index, .origin = camera, .light_scale = 1.f, .hit = way(camera, -0.3, 0.9, log_uniform(10.1, 5000.0)), .light = light});
+      from_camera.push_back({.camera = camera, .set = index, .origin = camera, .light_scale = 1.f, .hit = way(camera, -0.3, 0.9, log_uniform(0.1, 5000.0)), .light = light});
       const std::array<float, 3> water = way(camera, -0.8, -0.02, log_uniform(5.0, 2000.0));
-      from_water.push_back({.camera = camera, .set = index, .origin = water, .light_scale = 1.f, .hit = way(water, -0.1, 0.9, log_uniform(1.0, 5000.0)), .light = {1.f, 1.f, 1.f, 1.f}});
+      from_water.push_back({.camera = camera, .set = index, .origin = water, .light_scale = 1.f, .hit = way(water, -0.1, 0.9, log_uniform(0.1, 5000.0)), .light = {1.f, 1.f, 1.f, 1.f}});
     }
   }
   std::vector<Place> from_water_dark = from_water;
@@ -570,6 +570,9 @@ int main(int argc, char** argv) {
     }
   }
   std::printf("the game's fog hides more than 1 %% at %u of %u points\n", hazy, shipped["B0"].judged / 4);
+  // There the B2 bars see next to nothing of the ray (as the picture): what they judge is the rest.
+  const auto hidden = std::ranges::count_if(front, [](const Float4& texel) { return texel[3] > 0.999f; });
+  std::printf("the game's fog hides more than 99.9 %% of the water itself at %lld of %u points\n", static_cast<long long>(hidden), PLACE_COUNT);
 
   const auto judge_camera = [&](const std::vector<Float4>& got, Bars* bars) {
     for (uint32_t index = 0; index < PLACE_COUNT; ++index) {
@@ -583,20 +586,14 @@ int main(int argc, char** argv) {
   // `lit` and `dark`: a light of 1 and of 0 through the haze, so what is left and what is added stand apart.
   const auto judge_water = [&](const std::vector<Float4>& lit, const std::vector<Float4>& dark, Bars* bars) {
     for (uint32_t index = 0; index < PLACE_COUNT; ++index) {
-      const double metres = Length(Minus(from_water[index].hit, from_water[index].origin));
-      if (std::abs(metres - NEAREST_HIT) < 0.01) continue;
-      if (metres < NEAREST_HIT) {
-        (*bars)["B2g"].JudgeBits(lit[index], {1.f, 1.f, 1.f, 1.f});
-        (*bars)["B2g"].JudgeBits(dark[index], {});
-        continue;
-      }
+      const std::string kind = (Length(Minus(from_water[index].hit, from_water[index].origin)) < NEAREST_HIT) ? "B2 near " : "B2 ";
       const double taken = front[index][3];
       const double whole = std::max(double(whole_sunlit[index][3]), taken);
       for (int channel = 0; channel < 3; ++channel) {
         const double fog_light = whole_sunlit[index][channel] + (double(whole_sky_share[index][channel]) * sky_along_ray[index][channel]);
         const double left = double(lit[index][channel]) - dark[index][channel];
-        (*bars)["B2 opacity"].Judge(std::abs((left * (1.0 - taken)) - (1.0 - whole)), BAR);
-        (*bars)["B2 added"].Judge(std::abs((dark[index][channel] * (1.0 - taken)) - (fog_light * (whole - taken))), BAR * std::max(fog_light, 1e-6));
+        (*bars)[kind + "opacity"].Judge(std::abs((left * (1.0 - taken)) - (1.0 - whole)), BAR);
+        (*bars)[kind + "added"].Judge(std::abs((dark[index][channel] * (1.0 - taken)) - (fog_light * (whole - taken))), BAR * std::max(fog_light, 1e-6));
       }
     }
   };
@@ -626,10 +623,11 @@ int main(int argc, char** argv) {
   // Every bar of one build of the two files.
   const auto judge_all = [&](gpu::Pass* pass, const std::vector<Float4>& rows, Helper::Cube bound, Bars* bars) {
     for (uint32_t index = 0; index < rows.size(); ++index) {
-      // The three texels of the curve are judged by what they give; the fog's own colour and the untouched ones here.
+      // The three texels of the curve are judged by what they give; the fog's own colour and the untouched ones here, with
+      // their w (texel 9's is what an older helper asks).
       const uint32_t texel = index % SUN_WIDTH;
       const Float4& colour = sets[index / SUN_WIDTH].fog[0];
-      if (texel < 10 || texel > 12) (*bars)["B1 texels"].JudgeBits(rows[index], (texel == 13) ? Float4{colour[0], colour[1], colour[2]} : Float4{});
+      if (texel < 10 || texel > 12) (*bars)["B1 texels"].JudgeBits(rows[index], (texel == 13) ? Float4{colour[0], colour[1], colour[2]} : Float4{}, 4);
     }
     judge_camera(helper.Run(pass, from_camera, rows, bound), bars);
     judge_water(helper.Run(pass, from_water, rows, bound), helper.Run(pass, from_water_dark, rows, bound), bars);
@@ -657,7 +655,7 @@ int main(int argc, char** argv) {
     const char* from;
     const char* to;
   };
-  constexpr std::array<Fault, 13> FAULTS = {{
+  constexpr std::array<Fault, 14> FAULTS = {{
       {"the height fog left out", "B1", false, "b.x * (low * low * (3.f - 2.f * low)) + ", ""},
       {"the clear distance along the ray", "B1", false, "min(across * c.x", "min(way * c.x"},
       {"the sky read below the horizon", "B1", false, "max(leg.y, 0.f)", "leg.y"},
@@ -666,10 +664,12 @@ int main(int argc, char** argv) {
       {"the fog's own colour under the sun", "B1 texels", true, "float4(g_volume_fog_colour, 0.f)", "float4(g_volume_fog_colour * lighting[1].rgb, 0.f)"},
       {"the exposure left out", "B1", true, "* sun_height * exposure", "* sun_height"},
       {"the ray's curve anew at the water", "B2 opacity", false, "length(before) + leg_length, length(before.xz) + length(leg.xz)", "leg_length, length(leg.xz)"},
-      {"no limit at 1", "B2 opacity", false, "/ max(1.f - front, 1.f / 1024.f), 1.f)", "/ max(1.f - front, 1.f / 1024.f), 1024.f)"},
+      {"no limit at 1", "B2 opacity", false, "if (left >= 1.f) return light_there;", ""},
       {"the sky from the camera", "B2 added", false, "float4(leg.x, max(leg.y, 0.f), leg.z, 0.f)", "float4(hit.x - camera.x, max(hit.y - camera.y, 0.f), hit.z - camera.z, 0.f)"},
-      {"haze on near hits", "B2g", false, " || leg_length < BATTLE_FOG_NEAREST_HIT", ""},
-      {"a missing cube taken as black", "B3 no cube", false, "side == 0u || ", ""},
+      // The test arm itself, so it is known to build and to act.
+      {"NVIDIA's 10 m as a bare number", "B2 near added", false, "BATTLE_FOG_MARK = 2.f;", "BATTLE_FOG_MARK = 2.f;\n#define BATTLE_FOG_NEAREST_HIT 10.f"},
+      {"a missing cube taken as black", "B3 no cube", false, "if (side == 0u) return light_there;", ""},
+      {"a number in texel 13's w", "B1 texels", true, "float4(g_volume_fog_colour, 0.f)", "float4(g_volume_fog_colour, 10.f)"},
       {"the mark in texel 9", "B3 older helper", true, "  const float sun_height", "  sun[uint2(9u, 0)] = float4(0.f, 0.f, 0.f, BATTLE_FOG_MARK);\n  const float sun_height"},
   }};
   const auto caught = [&](const char* name, const char* bar, const Bars& bars) {

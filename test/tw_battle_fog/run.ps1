@@ -8,7 +8,7 @@ param([string]$Bin = 'D:\Dev\renodx\bin', [string]$Weathers = '', [string]$GameS
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
-if ($Weathers -eq '') { $Weathers = Join-Path $tools 'testbin\scratch\coord_1218\night_1221\design_recheck_10\env_fog.tsv' }
+if ($Weathers -eq '') { $Weathers = Join-Path $tools 'testdata\attila_env_fog.tsv' }
 if ($Out -eq '') { $Out = Join-Path $tools 'testbin\tw_battle_fog' }
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
