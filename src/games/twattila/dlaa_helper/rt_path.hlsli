@@ -1213,6 +1213,56 @@ float3 TorchLight(float3 surface, float3 normal, uint4 seed) {
 #define TorchLight LocalLights
 #endif
 
+// The local lights' light on a path's hit (UnseenLight). In SHaRC's builds its ray aims at a point of the torch's sphere,
+// whatever the denoiser: else the cache would change with it [NV: RTXPT
+// Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.hlsli:107, always]. [OURS: the light stays its shader's, the
+// centre's, where RTXPT weighs the point aimed at: the game's torches are points with a falloff of their own, the sphere is ours
+// and softens their shadow alone.] The update takes one torch a hit [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:56 NEEFullSamples].
+// A surface the screen shows keeps TorchLight's centre: the older reuse forms' Validate asks for that same light again. Else
+// TorchLight, those builds' bytes.
+#if defined(SHARC)
+#include "./rt_light_point.hlsli"
+float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
+#if SHARC_UPDATE
+  const uint picks = 1u;
+#else
+  const uint picks = TORCH_REGIR ? 1u : LOCAL_LIGHT_PICKS;
+#endif
+  float3 sum = 0.f;
+  [loop]
+  for (uint index = 0u; index < picks; ++index) {
+    const uint4 own_seed = seed + uint4(0u, 0u, 0u, index);
+    LightPick pick;
+    float weight;
+#if defined(PATH_REGIR)
+    if (TORCH_REGIR) {
+      RTXDI_RandomSamplerState rng = RabSampler(own_seed + uint4(0u, 0u, 0u, TORCH_KIND_SHIFT));
+      const RAB_Surface at = {surface, normal};
+      const RTXDI_LocalLightSelectionContext cell =
+          RTXDI_InitializeLocalLightSelectionContextReGIRRIS(rng, RegirLights(), RegirLightTiles(), regir, at);
+      pick = PickTorchLight(cell, surface, normal, rng);
+      weight = pick.weight;
+    } else
+#endif
+    {
+      float total;
+      pick = PickLocalLight(surface, normal, Random(own_seed), total);
+      weight = total / max(pick.weight, 1e-30f);
+    }
+    if (pick.weight <= 0.f) continue;
+    float chance;
+    const float2 random = float2(Random(own_seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT)),
+                                 Random(own_seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT + TORCH_KIND_SHIFT)));
+    const float3 to_point = LightPoint(surface, lights[pick.index].xyz, light_size, random, chance) - surface;
+    const float point_distance = length(to_point);
+    if (LightReaches(surface, to_point / point_distance, point_distance)) sum += pick.arriving * weight;
+  }
+  return sum / picks;
+}
+#else
+#define HitTorchLight TorchLight
+#endif
+
 // Whether a surface the screen never saw takes the local lights' light (UnseenLight's TorchLight): not where a surface the
 // screen shows sends none of theirs back (SeenDiffuseLight, with the game's sun light, without Torch Light in Path-Traced
 // GI): a surface out of sight sent more than it did once seen, the torches' share (the paths' probe, 640 x 360 at ATN's
@@ -1233,7 +1283,7 @@ bool UnseenLocalLights() {
 // UnseenLocalLights, the local lights' (TorchLight by `light_seed`).
 float3 UnseenLight(float3 surface, float3 behind, float3 normal, float3 albedo, float transmittance, uint4 light_seed) {
   float3 emitted = SunLit(surface, behind, normal, albedo, transmittance, -1.f);
-  if (UnseenLocalLights()) emitted += albedo * TorchLight(surface, normal, light_seed);
+  if (UnseenLocalLights()) emitted += albedo * HitTorchLight(surface, normal, light_seed);
   return emitted;
 }
 
@@ -1329,6 +1379,17 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
   }
   return light_leaving;
 }
+
+#if defined(SHARC)
+// A path hit's base colour: the screen's where it shows that face, else HitAlbedo's. SHaRC's update and its readers take the
+// same one.
+// [OURS until R-2386: NVIDIA reads the hit's own texture; the ray scene's records hold vertices and flags, no texture.]
+float3 HitColour(float3 hit, float3 hit_normal) {
+  uint2 pixel;
+  if ((path_flags & PATH_GUIDES) != 0u && SeenNow(hit, hit_normal, pixel)) return guide_albedo[pixel].rgb;
+  return HitAlbedo(hit, hit_normal);
+}
+#endif
 
 // The light leaving a surface a ray met (false: nobody knows it): the screen's now where it shows that face, else (without
 // this frame's light) last frame's, else the radiance cache's at the face `hit_normal` turns to (SHaRC's instead in
@@ -1647,7 +1708,7 @@ uint KnownLight(float3 position, float3 normal, float ray_t, bool screen_allowed
     known = KNOWN_SCREEN;
   }
 #if defined(SHARC)
-  const SharcHitData sharc_hit = {position, normal};
+  const SharcHitData sharc_hit = MakeSharcHit(position, normal, 0.f, 1.f);
   if (known == KNOWN_NONE && ray_t > SharcVoxelSize(position) * 1.7320508f && SharcGetCachedRadiance(Sharc(), sharc_hit, light_there, false)) {
     known = KNOWN_SHARC;
   }
