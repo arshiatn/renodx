@@ -108,6 +108,31 @@ void main(float4 v0 : SV_Position0,
   const float3 position = BounceViewPosition(texel);
   const float distance = length(position);
   const float3 normal = BounceViewNormal(texel);
+#if defined(LIGHT_BOUNCE_DIRECT)
+  // The bounce texel is this pixel (scale 1) and a denoiser works on it (light_bounce.hpp): its light alone, as RTXPT's
+  // combine takes its denoised or DLSS-RR's irradiance [NV: RTXPT DeferredLightingCombine.hlsl:50, no filter]. Directional
+  // Light Bounce's sums: this texel's alone, by weight 1 (its depth and plane are the pixel's own; a weight divided out
+  // again took some of them one 16-bit step down, BitmaskShPinned), where its trace faced the pixel's side.
+  const float3 facing = BitmaskShFacing(normal, -position / distance);
+  float3 bounce = t_bounce.Load(int3(texel, 0)).rgb;
+  BounceShSum sh = (BounceShSum)0;
+  [branch]
+  if (BOUNCE_DIRECTIONAL) {
+    const float3 trace_normal = BitmaskShFacing(LoadGeometry(texel, 0u, 0u).normal, -position / distance);
+    [branch]
+    if (dot(trace_normal, facing) > 0.f) {
+      sh.sh = t_bounce_sh.Load(int3(texel, 0));
+      sh.zonal = t_bounce_zonal.Load(int3(texel, 0));
+      const float g_squared = dot(sh.sh.xyz, sh.sh.xyz);
+      const float axis_cosine = (g_squared > 0.f) ? dot(facing, sh.sh.xyz) * rsqrt(g_squared) : 0.f;
+      sh.zonal_at_pixel = sh.zonal * (3.f * axis_cosine * axis_cosine - 1.f);
+      sh.y0 = dot(bounce, BITMASK_SH_LUMINANCE);
+      sh.brightest = sh.y0;
+      sh.trace_normal = trace_normal;
+      sh.weight = 1.f;
+    }
+  }
+#else
   const int scale = (int)LB.scale;
   // The texels whose pixel (where the trace took it: the block's top-left, the rays' its centre) lies within 1.5 texels
   // each way of this one: 3 a side, 4 where it falls halfway. The 3 x 3 around this pixel's texel, each at its top-left,
@@ -134,6 +159,7 @@ void main(float4 v0 : SV_Position0,
   [branch]
   if (!(kept.a > 0.f)) kept = BounceWindowSum(first, last, at, distance, false, scale, position, normal, facing, sh);
   float3 bounce = (kept.a > 0.f) ? (kept.rgb / kept.a) : 0.f;
+#endif
   // Directional: at the pixel's normal (`facing`). With taps almost 90 degrees off it the sums are tiny: each divided by
   // the weight first (the square of the trace normals' own sum underflowed, its normalize made a black pixel:
   // test/tw_bounce_sh item 7). [OURS: below 1e-30 the sums themselves leave the float's range; the bounce as without it.]
