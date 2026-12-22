@@ -153,6 +153,10 @@ static bool TestPages() {
   return good;
 }
 
+// A draw's buffer, held or (a control) not.
+static ID3D11Buffer* Raw(const ComPtr<ID3D11Buffer>& buffer) { return buffer.Get(); }
+[[maybe_unused]] static ID3D11Buffer* Raw(ID3D11Buffer* buffer) { return buffer; }
+
 // Tells when what it is attached to is gone.
 struct Witness final : IUnknown {
   explicit Witness(int* alive) : alive(alive) { ++*alive; }
@@ -219,9 +223,9 @@ static bool TestHold() {
     Settle();
     held = alive == 2;
     if (held) {
-      Require(SUCCEEDED(sm::TakeMeshView(device.Get(), 10, &*draw->index_buffer, DXGI_FORMAT_R16_UINT, &views, &view)), "the indices' view");
-      Require(SUCCEEDED(sm::TakeMeshView(device.Get(), 10, &*draw->vertex_buffer, DXGI_FORMAT_R32_UINT, &views, &view)), "the vertices' view");
-      whole = Words(&*draw->index_buffer) == indices && Words(&*draw->vertex_buffer) == vertices;
+      Require(SUCCEEDED(sm::TakeMeshView(device.Get(), 10, draw->index_buffer.Get(), DXGI_FORMAT_R16_UINT, &views, &view)), "the indices' view");
+      Require(SUCCEEDED(sm::TakeMeshView(device.Get(), 10, Raw(draw->vertex_buffer), DXGI_FORMAT_R32_UINT, &views, &view)), "the vertices' view");
+      whole = Words(draw->index_buffer.Get()) == indices && Words(Raw(draw->vertex_buffer)) == vertices;
     }
     draw.reset();
   }
