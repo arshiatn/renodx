@@ -45,6 +45,8 @@ $Controls = @(
   @{ Name = 'game_views_lost'; Part = 'kept'; From = 'GameBinding(bound_views[slot], kept.our_views[slot], kept.motion_views[slot]);'; To = 'GameBinding(bound_views[slot], kept.our_views[slot], ComPtr<ID3D11ShaderResourceView>());' },
   @{ Name = 'surface_wrong_normal'; Part = 'surface'; File = 'surface_export.hpp'; From = 'move(NORMAL, 0x7, colour, shader->normal);'; To = 'move(NORMAL, 0x7, colour, shader->albedo);' },
   @{ Name = 'surface_not_cleared'; Part = 'surface'; From = 'native->ClearRenderTargetView(depth.Get(), NOT_DRAWN.data());'; To = '' },
+  @{ Name = 'motion_not_cleared'; Part = 'surface'; From = '  internal::ClearMotion(native.Get(), &objects);'; To = '' },
+  @{ Name = 'motion_cleared_late'; Part = 'surface'; From = "    if (!objects.motion_cleared) {`n      ClearMotion"; To = "    {`n      ClearMotion" },
   @{ Name = 'surface_always'; Part = 'surface'; From = 'surface = surface_targets.load(std::memory_order_relaxed) && '; To = 'surface = ' },
   @{ Name = 'surface_stays_bound'; Part = 'surface'; From = ' || !std::ranges::equal(surface_slots, state.in_draw.surface_slots)'; To = '' },
   @{ Name = 'surface_in_the_games'; Part = 'surface'; From = 'std::ranges::fill(surface_slots, nullptr);'; To = '' },

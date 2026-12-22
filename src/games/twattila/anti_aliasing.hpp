@@ -2710,6 +2710,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   object_motion::internal::drawn_motion_format.store(internal::MotionFormatsFor(settings).drawn, std::memory_order_relaxed);
   object_motion::SetSurfaceTargets(object_motion_on && Upscales(settings.method) && settings.ray_reconstruction
                                    && !surface_guides_shader.empty());
+  object_motion::ClearMotionTargets();
   // Its anti-aliasing gone, nothing bound in the game's draws: its memory back (made again with its next draw; the views'
   // zeros as before its first). Not in SetActive: Shogun 2's DLSS calls that each present.
   if (!object_motion_on && !object_motion::internal::targets_kept.load(std::memory_order_relaxed)

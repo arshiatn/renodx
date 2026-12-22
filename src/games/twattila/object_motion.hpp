@@ -480,7 +480,8 @@ struct DeviceObjects {
   ComPtr<ID3D11ShaderResourceView> motion_srv;
   std::array<ComPtr<ID3D11DepthStencilState>, 9> motion_depth_states;  // by D3D11_COMPARISON_FUNC
   std::vector<std::pair<D3D11_RASTERIZER_DESC, ComPtr<ID3D11RasterizerState>>> motion_rasterizer_states;
-  uint64_t motion_frame = UINT64_MAX;  // the frame the target was cleared and written in
+  uint64_t motion_frame = UINT64_MAX;  // the frame the targets were last written in
+  bool motion_cleared = false;         // since their last draw (ClearMotionTargets)
   MotionConstants motion_uploaded = {};
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> placement_key_srvs;
   std::array<ComPtr<ID3D11UnorderedAccessView>, 2> placement_key_uavs;
@@ -580,6 +581,17 @@ struct DeviceObjects {
   } surface;
   InDrawLookup in_draw_lookup;
 };
+
+// The motion's targets as where nothing moved.
+inline void ClearMotion(ID3D11DeviceContext* native, DeviceObjects* objects) {
+  constexpr std::array<float, 4> NONE = {};
+  for (ID3D11RenderTargetView* view : {objects->motion_rtv.Get(), objects->drawn_motion_rtv.Get(), objects->drawn_depth_rtv.Get()}) {
+    if (view != nullptr) {
+      native->ClearRenderTargetView(view, NONE.data());
+    }
+  }
+  objects->motion_cleared = true;
+}
 
 // A constant buffer bound at MOTION_SLOT is ours: the one buffer or a ring.
 inline bool MotionConstantsOurs(const DeviceObjects& objects, const ComPtr<ID3D11Buffer>& bound) {
@@ -1527,6 +1539,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     objects.motion_size = {texture_desc.Width, texture_desc.Height};
     objects.drawn_motion_format = drawn_format;
     objects.motion_frame = UINT64_MAX;
+    objects.motion_cleared = false;
     drawn_target_views[0].store(reinterpret_cast<uint64_t>(objects.drawn_motion_rtv.Get()), std::memory_order_relaxed);
     drawn_target_views[1].store(reinterpret_cast<uint64_t>(objects.drawn_depth_rtv.Get()), std::memory_order_relaxed);
   }
@@ -1535,14 +1548,11 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     return not_in_draw();
   }
   if (objects.motion_frame != frame) {
-    constexpr std::array<float, 4> NONE = {};
-    if (objects.motion_rtv) {
-      native->ClearRenderTargetView(objects.motion_rtv.Get(), NONE.data());
+    // Cleared at the present (ClearMotionTargets); here only the targets made since, and a host's that does not call it.
+    if (!objects.motion_cleared) {
+      ClearMotion(native, &objects);
     }
-    if (objects.drawn_motion_rtv) {
-      native->ClearRenderTargetView(objects.drawn_motion_rtv.Get(), NONE.data());
-      native->ClearRenderTargetView(objects.drawn_depth_rtv.Get(), NONE.data());
-    }
+    objects.motion_cleared = false;
     objects.motion_frame = frame;
   }
   // The placement tables (made at the first such draw; rigid objects: and their records and flags; deformed meshes: and
@@ -2688,6 +2698,17 @@ inline void SetSurfaceTargets(bool wanted) {
     native->ClearRenderTargetView(depth.Get(), NOT_DRAWN.data());
     own.cleared = true;
   }
+}
+
+// Every present, on the immediate context's thread, after the frame's last reader: what its moving draws wrote is cleared
+// here, long before the next frame's first one (DeviceObjects::Surface: a clear right before a draw loses tiles of it).
+inline void ClearMotionTargets() {
+  const std::unique_lock lock(internal::state.mutex);
+  auto& objects = internal::state.objects;
+  if (objects.motion_cleared || objects.motion_size[0] == 0) return;
+  ComPtr<ID3D11DeviceContext> native;
+  objects.device->GetImmediateContext(native.GetAddressOf());
+  internal::ClearMotion(native.Get(), &objects);
 }
 
 // The frame's end, after its last motion draw: the rigid objects' flags of a few frames back read (which meshes move),
