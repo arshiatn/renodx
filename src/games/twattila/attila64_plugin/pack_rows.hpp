@@ -241,8 +241,8 @@ struct KeepKey {
   [[nodiscard]] bool operator==(const KeepKey&) const = default;
 };
 
-// The test seam's places (State::pause), each with the block it is at; ENTER with the helper's index.
-enum PausePoint : uint32_t { PAUSE_GATHER, PAUSE_PLACE, PAUSE_WRITE, PAUSE_ENTER };
+// The test seam's places (State::pause), each with the block it is at; WAKE and ENTER with the helper's index.
+enum PausePoint : uint32_t { PAUSE_GATHER, PAUSE_PLACE, PAUSE_WRITE, PAUSE_ENTER, PAUSE_WAKE };
 
 // Main's, but for what a helper reads: `helper_count` and `pause`, written while none is inside.
 struct State {
@@ -470,13 +470,16 @@ static void PrefetchForWrite(const void* address) noexcept {
 // A pool thread after a wake (node_clears.hpp State::help). It leaves as soon as main's loop is over and nothing is open,
 // so that no helper spins beside the upload.
 static void Help(uint32_t thread_index) noexcept {
-  if (thread_index >= state.helper_count) return;
+  if (state.pause != nullptr) {
+    state.pause(PAUSE_WAKE, thread_index);
+  }
   std::atomic<bool>& inside = helpers[thread_index].inside;
   inside.store(true, std::memory_order_seq_cst);
   if (state.pause != nullptr) {
     state.pause(PAUSE_ENTER, thread_index);
   }
-  if (job.open.load(std::memory_order_seq_cst)) {
+  // The count behind `open`: it is then the one main waits by, however long ago this thread was woken.
+  if (job.open.load(std::memory_order_seq_cst) && thread_index < state.helper_count) {
     for (;;) {
       // Read first: what main placed before it is then seen by the two tries.
       const bool stopped = job.stopped.load(std::memory_order_acquire);

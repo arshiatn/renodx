@@ -329,6 +329,7 @@ struct Result {
 enum Who { WHO_GAME, WHO_OURS };
 
 std::atomic<uint64_t> run_started = 0;  // GetTickCount64 while a run of ours is on, else 0
+std::atomic<bool> hung = false;
 const World* running = nullptr;
 bool take_memory_away = false;
 
@@ -404,7 +405,7 @@ struct Slow {
   bool sleeps = false;
 };
 Slow slow;
-std::array<std::atomic<uint64_t>, 4> pool_pieces;
+std::array<std::atomic<uint64_t>, 5> pool_pieces;
 std::atomic<int> raised_priority = 0;
 void (*at_piece)(pack_rows::PausePoint point, uint32_t block) = nullptr;
 int64_t ticks_a_second = 0;
@@ -447,6 +448,14 @@ void Set(const Setup& setup) {
 bool PrioritiesNormal() {
   return std::ranges::all_of(std::span(node_clears::state.threads).first(node_clears::state.pool_threads),
                              [](HANDLE thread) { return GetThreadPriority(thread) == THREAD_PRIORITY_NORMAL; });
+}
+uint64_t RanMs(HANDLE thread) {
+  FILETIME created = {};
+  FILETIME ended = {};
+  ULARGE_INTEGER kernel = {};
+  ULARGE_INTEGER user = {};
+  GetThreadTimes(thread, &created, &ended, reinterpret_cast<FILETIME*>(&kernel), reinterpret_cast<FILETIME*>(&user));
+  return (kernel.QuadPart + user.QuadPart) / 10000;
 }
 void ResetCheck() {
   pack_rows::check.calls = 0;
@@ -528,8 +537,8 @@ void TestRandom(uint32_t rounds, uint32_t seed) {
          .wait_arm = ((random() % 2 == 0) ? pack_rows::WAIT_LEND : pack_rows::WAIT_ONLY)});
     ResetCheck();
     if (random() % 2 == 0) {
-      slow = {.point = static_cast<int>(random() % 4), .microseconds = 5u << (random() % 6)};
-      slow.block = ((slow.point == pack_rows::PAUSE_ENTER) ? random() % 3
+      slow = {.point = static_cast<int>(random() % 5), .microseconds = 5u << (random() % 6)};
+      slow.block = ((slow.point >= pack_rows::PAUSE_ENTER) ? random() % 3
                                                            : random() % std::max(1u, (world.list_count / 512) + 1));
     }
     // A pool that never wakes for the row.
@@ -640,8 +649,10 @@ Result RunCall(const World& world, const Call& call, Who who) {
   bool answer = false;
   const auto pack = [&] {
     run_started.store(GetTickCount64());
+    _mm_setcsr(world.mxcsr);
     answer = reinterpret_cast<PackFn>(GAME_PACK)(world.node + NODE_CACHE, nullptr, call.flag, world.node + NODE_LIST,
                                                  call.texture, &cursor, call.end, &written);
+    _mm_setcsr(0x1f80);
     run_started.store(0);
   };
   if (call.other_thread) {
@@ -900,9 +911,17 @@ void TestCheckMode() {
     At<uint32_t>(world.node, NODE_CACHE + 0x10) = 100;
   });
   const Call once = {.first = 0, .end = std::min(world.list_count, world.part_count)};
+  bool same = true;
+  std::vector<std::vector<uint8_t>> modes;
+  for (uint32_t mode = 0; mode < 4; ++mode) {
+    // Places of this size are no whole floats: the thread's rounding mode shows in them.
+    world.mxcsr = 0x1f80 | (mode << 13);
+    modes.push_back(RunCall(world, once, WHO_GAME).bytes);
+    Set({});
+    same = same && modes.back() == RunCall(world, once, WHO_OURS).bytes;
+  }
+  Expect(same && modes[0] != modes[1] && modes[1] != modes[2], "a place of all ones, in every rounding mode: the game's bytes");
   const Result twice = RunCall(world, once, WHO_GAME);
-  Set({});
-  Expect(twice.heap.size() != 0 && twice == RunCall(world, once, WHO_OURS), "a place of all ones: the game's bytes");
   Set({.check = true});
   ResetCheck();
   Expect(Same(twice, RunCall(world, once, WHO_OURS), true) && log_lines.empty() && pack_rows::check.calls == 1,
@@ -1186,6 +1205,55 @@ void TestLateHelper() {
   Expect(same, "late helper: main waits for a helper that has read the open job");
 }
 
+// A helper woken for a call with three helpers that comes to the next one, which has one: it stays out, since main does
+// not wait for it.
+void TestFewerHelpers() {
+  std::mt19937 random(43);
+  World world = MakeWorld({.parts = 3000, .animations = 300, .textures = 1}, &random);
+  while (world.list_count < 3000) world = MakeWorld({.parts = 3000, .animations = 300, .textures = 1}, &random);
+  const Call all = {.first = 0, .end = world.list_count};
+  const Result game = RunCall(world, all, WHO_GAME);
+  static std::atomic<int> step;  // 1: helper 2 is held, 2: let in, 3: it left or took a piece, 4: main is out
+  static std::atomic<DWORD> held;
+  const auto wait_for = [](int wanted, uint64_t milliseconds) {
+    for (const uint64_t end = GetTickCount64() + milliseconds; step.load() < wanted && GetTickCount64() < end;) _mm_pause();
+  };
+  static auto wait = wait_for;
+  bool same = true;
+  for (uint32_t round = 0; round < 20; ++round) {
+    Set({});
+    step.store(0);
+    held.store(0);
+    at_piece = [](pack_rows::PausePoint point, uint32_t block) {
+      if (point == pack_rows::PAUSE_WAKE && block == 2 && step.load() == 0) {
+        held.store(GetCurrentThreadId());
+        step.store(1);
+        wait(2, 1000);
+      } else if (point == pack_rows::PAUSE_PLACE && block == 0) {
+        wait(1, 200);
+      }
+    };
+    same = same && game == RunCall(world, all, WHO_OURS) && step.load() == 1;
+    pack_rows::state.helper_count = 1;
+    at_piece = [](pack_rows::PausePoint point, uint32_t block) {
+      if (point == pack_rows::PAUSE_PLACE && block == 1) {
+        step.store(2);
+        wait(3, 20);
+      } else if (GetCurrentThreadId() == held.load() && (point == pack_rows::PAUSE_GATHER || point == pack_rows::PAUSE_WRITE)) {
+        step.store(3);
+        wait(4, 100);
+      }
+    };
+    same = same && game == RunCall(world, all, WHO_OURS);
+    DWORD old = 0;
+    VirtualProtect(arena, heap_at, PAGE_NOACCESS, &old);
+    step.store(4);
+    Sleep(2);
+    VirtualProtect(arena, heap_at, PAGE_READWRITE, &old);
+  }
+  Expect(same, "fewer helpers: one that main does not count stays out, however late it comes");
+}
+
 // The code the row rests on: each range, the push's record copy and the loop's top.
 void TestCode(const LoaderApi& api) {
   const Site& push = SITES[LABEL_STLF_34F37F6];
@@ -1304,7 +1372,7 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view var
     if (line.find("pack rows") != std::string::npos) std::printf("  %s\n", line.c_str());
   }
   std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
-  return failures;
+  return (hung.load() ? 124 : failures);
 }
 
 }  // namespace
@@ -1316,6 +1384,8 @@ int wmain(int argc, wchar_t** argv) {
 
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+  // The class the game runs in: below it, main gets no core for seconds beside a full PC, and that looks like a hang.
+  SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
   // Memory touched that must not be: a line that says where, then the process ends with the error.
   AddVectoredExceptionHandler(1, [](EXCEPTION_POINTERS* error) -> LONG {
     if (error->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
@@ -1349,13 +1419,31 @@ int wmain(int argc, wchar_t** argv) {
   device_table.fill(nullptr);
   device_table[0x50 / 8] = reinterpret_cast<void*>(&Map);
   device_table[0x58 / 8] = reinterpret_cast<void*>(&Unmap);
-  // A hang of a run is a failure.
-  std::thread([] {
+  // A hang of a run is a failure. What it says then tells a lock-up (the same numbers later, the threads busy) from a
+  // thread without a core (it ran for 0 ms).
+  HANDLE main_handle = nullptr;
+  DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &main_handle, 0, FALSE, DUPLICATE_SAME_ACCESS);
+  std::thread([main_handle] {
     for (;;) {
       Sleep(100);
       const uint64_t started = run_started.load();
       if (started == 0 || GetTickCount64() - started <= HANG_MS) continue;
+      hung.store(true);
       std::printf("FAIL: a run did not end in %llu ms\n", HANG_MS);
+      for (uint32_t look = 0; look < 4; ++look) {
+        const auto& job = pack_rows::job;
+        std::printf("  %llu ms%s: %u blocks from part %u, main at %u, gather %u, write %u, placed %u, stop %u, stopped %d, closing %d, "
+                    "open %d; ran ms main %llu",
+                    GetTickCount64() - started, ((run_started.load() == started) ? "" : " (it has ended)"), job.blocks, job.base,
+                    job.main_block.load(), job.next_gather.load(), job.next_write.load(), job.placed.load(), job.stop,
+                    job.stopped.load(), job.closing.load(), job.open.load(), RanMs(main_handle));
+        for (uint32_t index = 0; index < node_clears::state.pool_threads; ++index) {
+          std::printf(", helper %llu%s", RanMs(node_clears::state.threads[index]),
+                      (pack_rows::helpers[index].inside.load() ? " (inside)" : ""));
+        }
+        std::printf("\n");
+        Sleep(1500);
+      }
       ExitProcess(124);
     }
   }).detach();
@@ -1419,10 +1507,12 @@ int wmain(int argc, wchar_t** argv) {
   TestKeep();
   TestNested();
   TestLateHelper();
+  TestFewerHelpers();
   TestLend();
   TestRing(40);
   TestRandom(rounds, 1222);
   std::printf("%s: %d checks, %d failure(s)%s\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures,
               (with_game ? "" : ", without the game's file"));
+  if (hung.load()) return 124;
   return ((with_game || failures != 0) ? failures : EXIT_SKIPPED);
 }
