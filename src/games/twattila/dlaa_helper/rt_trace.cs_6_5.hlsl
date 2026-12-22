@@ -33,6 +33,7 @@ static const uint PART_SUN = 1u << 30;
 static const uint PATH_GUIDES = 64u;              // guide_normals hold this frame's: the rays spread around them
 static const uint PATH_AO_NRD_PARAMETERS = 128u;  // ambient_range is NVIDIA's A, not the player's reach
 static const uint PATH_AO_SIGNAL = 256u;          // ambient_signal takes the mean itself, not rt_nrd_front its R8 copy
+static const uint PATH_AO_OPEN_SHARE = 512u;      // NRD's AO without its hit distances (Faster AO, older add-ons): rt_trace's own rays
 Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none)
 // REBLUR's input (rt_nrd_front.hlsl's u53): R16_UNORM [NV: NRD-Sample NRDSample.cpp:2936-2937, sandbox 515d0d5, its
 // occlusion builds], where `ambient` is the add-on's R8.
@@ -171,7 +172,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     // gets the open share [OURS: ATN 11-22's; the add-on's Faster AO (Experimental) row and the form older add-ons keep
     // (ATN 12-11 16:49): this route was closer to a 1536-ray truth on all 7 parts, noisier on ground, and cost +0.30 ms
     // (battle) / +4.18 ms (forest) in NS-6 (swl2b_1211, BARS 321EC223)]. The built-in denoisers and RR keep the share.
-    const bool nrd_hit_distance = (flags & NRD_AMBIENT) != 0u;
+    const bool nrd_hit_distance = (flags & NRD_AMBIENT) != 0u && (path_flags & PATH_AO_OPEN_SHARE) == 0u;
     float reached = 0.f;
     const float ray_range = ambient_range
                             + (((path_flags & PATH_AO_NRD_PARAMETERS) != 0u) ? abs(ClipOf(position.xyz, view_projection).w) * REBLUR_HIT_DISTANCE_PARAMETERS.y : 0.f);
@@ -187,7 +188,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     // answer: NVIDIA reads its material's flag, the G-buffer holds none. The start past the card is this one's start mirrored
     // at the pixel's place: the cards have no thickness of their own.]
     const float3 guide = ((path_flags & PATH_GUIDES) != 0u) ? guide_normals[id.xy].xyz : 0.f;
-    const float3 ray_normal = NrdNormal(guide, depth_normal);
+    const float3 ray_normal = NrdNormal(guide, depth_normal, sun[uint2(1, 0)].xyz - position.xyz);
     bool leaf_asked = false;
     bool leaf = false;
     bool blade_asked = false;

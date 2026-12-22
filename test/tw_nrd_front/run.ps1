@@ -6,8 +6,8 @@
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket, not no lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
-# -NoMutants: the shader as it is only.
-param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$NoMutants)
+# -NoMutants: the shader as it is only. -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run.
+param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$NoMutants, [switch]$CompileOnly, [switch]$NoCompile)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_nrd_front'
@@ -19,8 +19,11 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_front'
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "$testRoot\tests.cpp" /Fe:nrd_front.exe /link d3d12.lib dxgi.lib dxguid.lib
-if ($LASTEXITCODE -ne 0) { throw 'NRD front test compile failed' }
+if (-not $NoCompile) {
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "$testRoot\tests.cpp" /Fe:nrd_front.exe /link d3d12.lib dxgi.lib dxguid.lib
+  if ($LASTEXITCODE -ne 0) { throw 'NRD front test compile failed' }
+}
+if ($CompileOnly) { return }
 
 # The row that must fail, what the shader says, what the mutant says.
 $mutants = @(
@@ -41,8 +44,9 @@ $mutants = @(
   @('BOUNCE.hit_distance', 'ReblurHitDistanceParameters(), 1.f)', 'REBLUR_HIT_DISTANCE_PARAMETERS, 1.f)'),
   @('no flags BOUNCE.hit_distance', 'ReblurHitDistanceParameters(), 1.f)', 'float3(1.f, 0.1f, 20.f), 1.f)'),
   @('BOUNCE.radiance', 'REBLUR_FrontEnd_PackRadianceAndNormHitDist(bounce[id.xy].rgb, bounce_hit, true)', 'float4(bounce[id.xy].rgb, bounce_hit)'),
-  @('AMBIENT.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position))', '((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position))'),
-  @('SUN.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position))', 'SurfaceNormal(pixel, position)'),
+  @('AMBIENT.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', '((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position))'),
+  @('SUN.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', 'NrdNormal(guide, SurfaceNormal(pixel, position), -SurfaceNormal(pixel, position))'),  # turned by the depth's normal alone
+  @('SUN.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', 'SurfaceNormal(pixel, position)'),
   @('SUN_AMBIENT.ambient_normal', 'ambient_normal_roughness[id.xy] = packed_normal_roughness;', 'ambient_normal_roughness[id.xy] = NRD_FrontEnd_PackNormalAndRoughness(-normal, 1.f, 0.f);'),
   @('no flags AMBIENT.normal', 'const float3 guide = GuidesHeld() ? guide_normals[pixel].xyz : 0.f;', 'const float3 guide = guide_normals[pixel].xyz;'),
   @('BOUNCE.normal', 'defined(NRD_FRONT_SUN) || defined(NRD_FRONT_AMBIENT)

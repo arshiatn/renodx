@@ -432,6 +432,8 @@ int main(int argc, char** argv) {
       Vec3 normal = Normalize({std::sin(static_cast<float>(block)) * 0.6f, 1.f, std::cos(static_cast<float>(block) * 1.7f) * 0.9f});
       if (block % 8 == 1) normal = Scale(Normalize({normal.x * 0.4f, normal.y, normal.z * 0.4f}), -1.f);
       if (block % 8 == 5) normal = Normalize({0.2f, -0.3f, 1.f});  // 109 degrees from the plane's
+      // 125 degrees from the plane's and still turned to the camera: never the other side of a triangle the camera sees.
+      if (block % 8 == 2) normal = Add(Scale(plane_normal, std::cos(2.1816616f)), Scale(Normalize(Add(Scale(forward, -1.f), Scale(plane_normal, Dot(forward, plane_normal)))), std::sin(2.1816616f)));
       lane_normal[index] = (block % 4 == 3) ? std::array<float, 4>{} : std::array<float, 4>{normal.x, normal.y, normal.z, 0.f};
       lane_rough[index] = ROUGHNESS[(x / 16) % ROUGHNESS.size()];
       lane_rays[index] = SUN_RAYS[(x / 8) % SUN_RAYS.size()];
@@ -488,7 +490,9 @@ int main(int argc, char** argv) {
       const std::array<float, 4> found = decoded(packed[index]);
       const Vec3 guide = {lane_normal[index][0], lane_normal[index][1], lane_normal[index][2]};
       Vec3 expected = plane_normal;
-      if (guides && Dot(guide, guide) > 0.f) expected = (turned && Dot(guide, plane_normal) < -0.7f) ? Scale(guide, -1.f) : guide;
+      const float to_camera = Dot(guide, Normalize(Add(camera, {-positions[index][0], -positions[index][1], -positions[index][2]})));
+      if (guides && turned && std::abs(to_camera) < 1e-4f) return false;  // edge-on to the camera: either way
+      if (guides && Dot(guide, guide) > 0.f) expected = (turned && Dot(guide, plane_normal) < -0.54f && to_camera < 0.f) ? Scale(guide, -1.f) : guide;
       return !(Dot({found[0], found[1], found[2]}, expected) >= 0.9999f);
     });
   };

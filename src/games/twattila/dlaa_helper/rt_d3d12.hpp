@@ -4117,8 +4117,8 @@ class RtScene12 {
     const std::string loaded_report = *report;
     const auto [first_frame, last_frame] = PlaybackFrames();
     // RENODX_TW_PLAY_TRACE_FLAGS / RENODX_TW_PLAY_PATH_FLAGS / RENODX_TW_PLAY_DI_FLAGS / RENODX_TW_PLAY_RESTIR_FLAGS /
-    // RENODX_TW_PLAY_REFLECTION_FLAGS=<set>[,<clear>] (tests; 0x for hex): every request's rt_flags / rt_path_flags /
-    // rt_di_flags / rt_restir_flags / rt_reflection_flags with `clear`'s bits off, then `set`'s on, as the addon's settings
+    // RENODX_TW_PLAY_REFLECTION_FLAGS / RENODX_TW_PLAY_SCENE_FLAGS=<set>[,<clear>] (tests; 0x for hex): every request's
+    // rt_flags / rt_path_flags / rt_di_flags / rt_restir_flags / rt_reflection_flags / rt_scene_flags with `clear`'s bits off, then `set`'s on, as the addon's settings
     // would send them (the helper makes what they need as it does live; the DI and ReSTIR words read from bridge v32
     // recordings on, the reflections' from v33, as live: NS-U3's mode on recorded views, RT_DI_UNIFIED + RT_RESTIR_UNIFIED).
     const auto masks = [](const wchar_t* variable) {
@@ -4133,6 +4133,7 @@ class RtScene12 {
     const std::pair<uint32_t, uint32_t> di_masks = masks(L"RENODX_TW_PLAY_DI_FLAGS");
     const std::pair<uint32_t, uint32_t> restir_masks = masks(L"RENODX_TW_PLAY_RESTIR_FLAGS");
     const std::pair<uint32_t, uint32_t> reflection_masks = masks(L"RENODX_TW_PLAY_REFLECTION_FLAGS");
+    const std::pair<uint32_t, uint32_t> scene_masks = masks(L"RENODX_TW_PLAY_SCENE_FLAGS");
     // RENODX_TW_PLAY_ENVIRONMENT_OFF=<from>,<to> (tests, R-2322 Y3's row; with RENODX_TW_PLAY_ENVIRONMENT): the planted cube
     // not sent in the take's frames from to to - 1 (counted from its first), the reflections' form switched there and back.
     if (const auto [from, to] = masks(L"RENODX_TW_PLAY_ENVIRONMENT_OFF"); to > from) {
@@ -4311,6 +4312,12 @@ class RtScene12 {
             if (loop == 0) {
               flags += std::format("; {}: reflection flags {} -> {}{}", playback_.requests[index].path.filename().string(), recorded_reflection_flags,
                                    block->rt_reflection_flags, ((std::max(playback_.version, block->version) >= 33 || planted_environment_ != 0) ? "" : " (ignored: v<33)"));
+            }
+          }
+          if ((scene_masks.first | scene_masks.second) != 0) {
+            const uint32_t recorded_scene_flags = std::exchange(block->rt_scene_flags, (block->rt_scene_flags & ~scene_masks.second) | scene_masks.first);
+            if (loop == 0) {
+              flags += std::format("; {}: scene flags {} -> {}", playback_.requests[index].path.filename().string(), recorded_scene_flags, block->rt_scene_flags);
             }
           }
           if (rays.has_value()) {
@@ -8695,6 +8702,7 @@ class RtScene12 {
   static constexpr uint32_t PATH_SUN_TRACED = 128;
   static constexpr uint32_t PATH_AO_NRD_PARAMETERS = 128;  // rt_trace.cs_6_5.hlsl, the trace's (the paths' words elsewhere)
   static constexpr uint32_t PATH_AO_SIGNAL = 256;          // rt_trace.cs_6_5.hlsl, the trace's
+  static constexpr uint32_t PATH_AO_OPEN_SHARE = 512;      // rt_trace.cs_6_5.hlsl, the trace's
   static constexpr uint32_t PATH_LIGHT = 256;
   static constexpr uint32_t PATH_REUSE = 1024;
   static constexpr uint32_t PATH_REUSE_HISTORY = 2048;
@@ -13794,6 +13802,14 @@ class RtScene12 {
       if (signal->denoiser && signal->used_frame + NRD_RELEASE_FRAMES < frame) {
         if (!WaitFor(own_value_)) break;
         signal->denoiser.reset();
+        if (signal == &nrd_bounce_) {
+          // The two textures the Light Bounce's REBLUR alone reads go with it.
+          nrd_bounce_hit_distance_.Reset();
+          Written(nullptr, DXGI_FORMAT_R16_FLOAT, NRD_BOUNCE_HIT_DISTANCE);
+          nrd_bounce_motion_.Reset();
+          device_->CreateUnorderedAccessView(nullptr, nullptr, &BOUNCE_MOTION_VIEW, Descriptor(BOUNCE_MOTION));
+          bounce_motion_views_[1] = nullptr;
+        }
         slow_report_ += std::format("{}[TW ray tracing] An NRD denoiser released (unused for {} frames).\n{}", slow_report_.empty() ? "" : "\n", NRD_RELEASE_FRAMES,
                                     MemoryLine(memory_adapter_.Get(), "an NRD release"));
       }
@@ -14223,7 +14239,8 @@ class RtScene12 {
                                           | (tint_guides ? PATH_TINT_GUIDES : 0u) | (history_kept ? PATH_AMBIENT_KEPT : 0u)
                                           // NRD's normal is the one the AO's rays took: rt_trace's own builds (Faster AO) take the depth's.
                                           | ((nrd_guides && (ao_hit_distance || !nrd_ambient)) ? PATH_GUIDES : 0u)
-                                          | (ao_nrd_parameters ? PATH_AO_NRD_PARAMETERS : 0u) | (ao_hit_distance ? PATH_AO_SIGNAL : 0u),
+                                          | (ao_nrd_parameters ? PATH_AO_NRD_PARAMETERS : 0u)
+                                          | (ao_hit_distance ? PATH_AO_SIGNAL : (nrd_ambient ? PATH_AO_OPEN_SHARE : 0u)),
                                  .previous_positions_slice = history_kept ? trace_positions_slice_ : 0u,
                                  // The last bounce's shadow ratio: its texels, the set it wrote.
                                  .lights_in_bounce = (light_ratio ? (3u | ((ratio_parity_ == 0) ? 16u : 0u) | (ratio_kept ? 32u : 0u) | (ratio_bits ? LIGHTS_RATIO_BITS : 0u)) : 0u)};
@@ -14343,7 +14360,8 @@ class RtScene12 {
         nrd_ambient_.denoiser->ToWritten(list);  // the trace writes REBLUR's input (PATH_AO_SIGNAL)
       }
 #endif
-      list->SetPipelineState((ao_hit_distance ? trace_ao_hit_pipeline_ : trace_pipeline_).Get());
+      // SIGMA takes this build with or without NRD's AO: its grass ray is one nearest-hit ray (rt_sun_pixel.hlsli).
+      list->SetPipelineState(((ao_hit_distance || nrd_sun) ? trace_ao_hit_pipeline_ : trace_pipeline_).Get());
       if (profiling_ || ao_half) {
         // The profile's split: the sun's part, then the ambient's (rt_trace's PART_*), timed apart. RT AO at Half Resolution
         // (NVIDIA): the sun's part alone, then its chain in the ambient's place (the profile's ambient time).

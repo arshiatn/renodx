@@ -152,7 +152,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   view_z[id.xy] = depth;
   const float3 guide = GuidesHeld() ? guide_normals[pixel].xyz : 0.f;
 #if defined(NRD_FRONT_SUN) || defined(NRD_FRONT_AMBIENT)
-  const float3 normal = NrdNormal(guide, SurfaceNormal(pixel, position));
+  const float3 normal = NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz);
 #else
   const float3 normal = (dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position);
 #endif

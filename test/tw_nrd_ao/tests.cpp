@@ -57,6 +57,10 @@ constexpr uint32_t RECONSTRUCTED = 256u;
 constexpr uint32_t PATH_GUIDES = 64u;
 constexpr uint32_t PATH_AO_NRD_PARAMETERS = 128u;
 constexpr uint32_t PATH_AO_SIGNAL = 256u;
+constexpr uint32_t PATH_AO_OPEN_SHARE = 512u;
+constexpr uint32_t SUN_SHADOWS = 1u;
+constexpr uint32_t NRD_SUN = 2097152u;
+constexpr uint32_t GRASS_BLOCKER_FIRST = 134217728u;
 
 struct Vec3 {
   double x = 0.0;
@@ -84,6 +88,7 @@ struct Patch {
   Vec3 side;
   Vec3 guide;              // the G-buffer's normal (0: none)
   std::vector<Plane> planes;  // solids around it
+  bool sun_alone = false;     // in the sun's runs, not the AO's
 };
 
 constexpr Vec3 BACK = {0.0, 0.0, -1.0};  // toward the camera
@@ -101,20 +106,26 @@ const std::vector<Patch>& Patches() {
       // It leans to the camera: its up normal lies 10 degrees past its side; the ground under it.
       {.name = "blade_leaning_over_ground", .mask = PLACED_GRASS, .side = Turned(-10.0), .guide = UP, .planes = {{.normal = {0.0, -1.0, 0.0}, .away = 1.0}}},
       {.name = "leaf_from_behind", .mask = LEAVES, .side = BACK, .guide = {0.0, 0.0, 1.0}, .planes = {{.normal = {0.0, 0.0, 1.0}, .away = 0.5}}},
+      {.name = "no_guide", .side = BACK, .guide = {}, .planes = {{.normal = BACK, .away = 1.0}}},
       {.name = "sail_from_behind", .side = BACK, .guide = {0.0, 0.0, 1.0}},
       {.name = "solid_at_90", .side = BACK, .guide = UP},
       {.name = "solid_at_60", .side = BACK, .guide = Turned(60.0)},
       {.name = "hit_at_10_metres", .side = BACK, .guide = BACK, .planes = {{.normal = BACK, .away = 1.0}}},
+      // Blades between it and the sun, the farthest first in the scene's memory.
+      {.name = "solid_in_grass", .side = BACK, .guide = BACK,
+       .planes = {{.normal = BACK, .away = 1.4, .mask = PLACED_GRASS}, {.normal = BACK, .away = 0.9, .mask = PLACED_GRASS}, {.normal = BACK, .away = 0.6, .mask = PLACED_GRASS}},
+       .sun_alone = true},
       {.name = "hit_at_100_metres", .depth = 100.0, .side = BACK, .guide = BACK, .planes = {{.normal = BACK, .away = 1.0}}},
       {.name = "leaf_at_90", .mask = LEAVES, .side = BACK, .guide = UP},
-      // Past this patch's ray start (0.35 m: it stands 350 m to the side), within GRASS_REACH of it; a wall behind the
+      // Past this patch's ray start (0.45 m: it stands 450 m to the side), within GRASS_REACH of it; a wall behind the
       // blades, so the ring where they end is a small step (one frame's mean of 4 rays misses a large one by 0.005).
       {.name = "solid_before_grass", .side = BACK, .guide = BACK, .planes = {{.normal = BACK, .away = 0.6, .mask = PLACED_GRASS}, {.normal = BACK, .away = 1.0}}},
       // The normal of its other side, 130 degrees to this one: turned.
       {.name = "solid_guide_at_130", .side = BACK, .guide = Turned(130.0)},
       // A blade stands 10 cm behind it: still a solid, its low draws 0.
       {.name = "solid_with_grass_behind", .side = BACK, .guide = UP, .planes = {{.normal = {0.0, 0.0, 1.0}, .away = 0.1, .mask = PLACED_GRASS}}},
-      {.name = "no_guide", .side = BACK, .guide = {}, .planes = {{.normal = BACK, .away = 1.0}}},
+      // 130 degrees to its side as the last, but it still faces the camera (this patch stands 750 m to the side): not turned.
+      {.name = "solid_at_an_outline", .side = BACK, .guide = {-std::sin(130.0 * PI / 180.0), 0.0, -std::cos(130.0 * PI / 180.0)}},
   };
   return patches;
 }
@@ -170,10 +181,10 @@ double Ray(const Patch& patch, const Vec3& drawn, double reach, double camera_di
   return nearest / reach;
 }
 
-// The hemisphere's normal: the G-buffer's, turned to the side the camera sees.
-Vec3 Hemisphere(const Patch& patch, bool guides) {
+// The hemisphere's normal: the G-buffer's, turned to the side the camera sees; `to_camera` from the patch.
+Vec3 Hemisphere(const Patch& patch, bool guides, const Vec3& to_camera) {
   const Vec3 normal = (guides && Dot(patch.guide, patch.guide) > 0.5) ? patch.guide : patch.side;
-  return (Dot(normal, patch.side) < -0.5) ? Scale(normal, -1.0) : normal;
+  return (Dot(normal, patch.side) < -0.5 && Dot(normal, to_camera) < 0.0) ? Scale(normal, -1.0) : normal;
 }
 
 // A cosine-weighted direction [NV: MathLib ml.hlsli Cosine::GetRay]: the azimuth 2 pi x, the cosine the root of y. The
@@ -213,14 +224,18 @@ double Texel(const Patch& patch, const Vec3& normal, double reach, double camera
   return sum / rays;
 }
 
-// What a patch's pixels should hold on average.
-double Expected(const Patch& patch, bool guides, double reach, double camera_distance) {
+// What a patch's pixels should hold on average, their rays around `normal`; `open_share`: the share of rays that meet nothing
+// within the reach, rt_trace's own form (around the depth's normal, no rule for leaves).
+double Expected(const Patch& patch, const Vec3& normal, bool open_share, double reach, double camera_distance) {
   constexpr int GRID = 1024;
-  const Vec3 normal = Hemisphere(patch, guides);
   double sum = 0.0;
   for (int i = 0; i < GRID; ++i) {
     for (int j = 0; j < GRID; ++j) {
       const Vec3 direction = Direction(normal, (j + 0.5) / GRID, (i + 0.5) / GRID);
+      if (open_share) {
+        sum += (Ray(patch, direction, reach, camera_distance, {}, false) >= 1.0) ? 1.0 : 0.0;
+        continue;
+      }
       sum += (1.0 - LEAF_THROUGH) * Ray(patch, direction, reach, camera_distance, {}, false) + LEAF_THROUGH * Ray(patch, direction, reach, camera_distance, {}, true);
     }
   }
@@ -663,13 +678,14 @@ int main(int argc, char** argv) {
     float range = 3.f;  // ambient_range
     bool mask = true;
   };
-  const std::array<Run, 8> runs = {{
+  const std::array<Run, 9> runs = {{
       {.name = "nvidia"},
       {.name = "quarter", .flags = AMBIENT_QUARTER},
       {.name = "campaign", .range = 0.12f},
       {.name = "own_range", .path_flags = PATH_GUIDES | PATH_AO_SIGNAL, .range = 2.f},
       {.name = "no_guides", .path_flags = PATH_AO_NRD_PARAMETERS | PATH_AO_SIGNAL},
       {.name = "no_signal", .path_flags = PATH_GUIDES | PATH_AO_NRD_PARAMETERS},
+      {.name = "open_share", .path_flags = PATH_AO_OPEN_SHARE, .range = 2.f},
       {.name = "no_mask", .mask = false},
       {.name = "reconstructed", .flags = RECONSTRUCTED},
   }};
@@ -703,11 +719,14 @@ int main(int argc, char** argv) {
     const bool written = (run.path_flags & PATH_AO_SIGNAL) != 0u;
     const bool guides = (run.path_flags & PATH_GUIDES) != 0u;
     const bool quarter = (run.flags & AMBIENT_QUARTER) != 0u;
+    const bool open_share = (run.path_flags & PATH_AO_OPEN_SHARE) != 0u;
     const bool blue_noise = run.mask && (run.flags & RECONSTRUCTED) == 0u;
     for (size_t index = 0; index < patches.size(); ++index) {
       const Patch& patch = patches[index];
+      if (patch.sun_alone) continue;
+      const Vec3 normal = Hemisphere(patch, guides, Scale(centre(index), -1.0));
       const double reach = run.range + (((run.path_flags & PATH_AO_NRD_PARAMETERS) != 0u) ? 0.1 * patch.depth : 0.0);
-      const double expected = Expected(patch, guides, reach, camera_distance(index));
+      const double expected = Expected(patch, normal, open_share, reach, camera_distance(index));
       double sum = 0.0;
       double shown_sum = 0.0;
       uint64_t count = 0;
@@ -716,7 +735,6 @@ int main(int argc, char** argv) {
       uint64_t off = 0;        // texels unlike their own expected value
       uint64_t open = 0;       // texels at 1
       uint64_t fractions = 0;  // values R8 has not
-      const Vec3 normal = Hemisphere(patch, guides);
       std::set<uint16_t> values;
       // The columns' edges left out: their depth normals and planes cross two patches.
       for (uint32_t y = 2; y < HEIGHT - 2; ++y) {
@@ -750,6 +768,62 @@ int main(int argc, char** argv) {
       const bool ok = held && even && fine && off < count / 500 && std::abs(shown_mean - expected) <= TOLERANCE + 1.0 / 510.0;
       std::printf("%s %s/%s: signal %.4f, shown %.4f, expected %.4f (reach %.2f m), %zu values, %llu of %llu texels off\n", ok ? "ok  " : "FAIL", run.name.c_str(), patch.name.c_str(),
                   mean, shown_mean, expected, reach, values.size(), static_cast<unsigned long long>(off), static_cast<unsigned long long>(count));
+      failures += ok ? 0u : 1u;
+    }
+  }
+
+  // The sun under SIGMA: this build's one grass ray against rt_trace's two (R-2378 E7), and the first blade's (Grass Shadow
+  // Fix), which must differ from both or this scene could not tell them apart.
+  if (argc <= 3 || std::string(argv[3]) == "sun") {
+    constexpr std::array<std::array<float, 4>, 3> SUN_BEHIND_CAMERA = {{{0.f, 0.f, -1.f, 1.f}}};
+    fill(sun.Get(), SUN_BEHIND_CAMERA.data(), 16);
+    CHECK(execute());
+    const ComPtr<ID3D12Resource> sun_rays = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32_FLOAT);
+    Pass two_rays;
+    CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", {}, &two_rays));
+    const auto sun_texels = [&](Pass* pass, uint32_t flags) {
+      bind_pass(pass, {{"scene", tlas.Get()}, {"positions", positions.Get()}, {"sun", sun.Get()}, {"sun_rays", sun_rays.Get()}, {"sun_blue_noise", mask.Get()}});
+      set_uint(pass, "Settings", "frame", FRAME);
+      set_uint(pass, "Settings", "flags", SUN_SHADOWS | NRD_SUN | flags);
+      set_float(pass, "Settings", "sun_cone", 0.005f);
+      set_uint(pass, "Settings", "width", WIDTH);
+      set_uint(pass, "Settings", "height", HEIGHT);
+      dispatch(pass, WIDTH, HEIGHT);
+      const std::vector<uint8_t> bytes = read(sun_rays.Get(), 8);
+      std::vector<std::array<float, 2>> texels(size_t{WIDTH} * HEIGHT);
+      std::memcpy(texels.data(), bytes.data(), bytes.size());
+      return texels;
+    };
+    const std::vector<std::array<float, 2>> one = sun_texels(&trace, 0u);
+    const std::vector<std::array<float, 2>> two = sun_texels(&two_rays, 0u);
+    const std::vector<std::array<float, 2>> first = sun_texels(&trace, GRASS_BLOCKER_FIRST);
+    for (size_t index = 0; index < patches.size(); ++index) {
+      uint64_t count = 0;
+      uint64_t lit_unlike = 0;
+      uint64_t distance_unlike = 0;
+      uint64_t first_unlike = 0;
+      uint64_t off = 0;
+      double lit = 0.0;
+      double distance = 0.0;
+      // The ray starts two offsets from its surface (off its normal, then toward the sun).
+      const double nearest = 0.6 - 2.0 * SurfaceOffset(camera_distance(index));
+      for (uint32_t y = 2; y < HEIGHT - 2; ++y) {
+        for (uint32_t x = static_cast<uint32_t>(index) * column + 2; x < (index + 1) * column - 2; ++x) {
+          const size_t texel = (size_t{y} * WIDTH) + x;
+          ++count;
+          lit += one[texel][0];
+          distance += one[texel][1];
+          lit_unlike += (one[texel][0] != two[texel][0]) ? 1u : 0u;
+          distance_unlike += (std::abs(one[texel][1] - two[texel][1]) > 1e-4f * std::max(1.f, two[texel][1])) ? 1u : 0u;
+          first_unlike += (std::abs(first[texel][1] - one[texel][1]) > 1e-3f) ? 1u : 0u;
+          if (patches[index].sun_alone) off += (one[texel][0] != 0.f || std::abs(one[texel][1] - nearest) > 0.002) ? 1u : 0u;
+        }
+      }
+      const bool ok = lit_unlike == 0 && distance_unlike == 0 && off == 0 && (!patches[index].sun_alone || first_unlike > count / 2);
+      std::printf("%s sun/%s: lit %.4f, blocker %.4f m; against two rays: lit unlike %llu, distance unlike %llu; not the nearest blade %llu; first blade unlike %llu of %llu texels\n",
+                  ok ? "ok  " : "FAIL", patches[index].name.c_str(), lit / static_cast<double>(count), distance / static_cast<double>(count),
+                  static_cast<unsigned long long>(lit_unlike), static_cast<unsigned long long>(distance_unlike), static_cast<unsigned long long>(off),
+                  static_cast<unsigned long long>(first_unlike), static_cast<unsigned long long>(count));
       failures += ok ? 0u : 1u;
     }
   }
