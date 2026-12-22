@@ -18,7 +18,7 @@ $Controls = @(
   @{ Name = 'views_stay'; Part = 'hold'; From = 'view.asked = frame;'; To = 'view.asked = UINT64_MAX / 2;' },
   @{ Name = 'not_readable'; Part = 'mesh'; From = 'readable.BindFlags |= D3D11_BIND_SHADER_RESOURCE;'; To = '' },
   @{ Name = 'every_device'; Part = 'mesh'; From = ' && device == mesh_device.load(std::memory_order_relaxed)'; To = '' },
-  @{ Name = 'not_waited_for'; Part = 'pairs'; From = '(*same)->state.load(std::memory_order_acquire) == NumberShaders::State::READY'; To = '(*same)->parts == parts' },
+  @{ Name = 'not_waited_for'; Part = 'pairs'; From = 'known->state.load(std::memory_order_acquire) == NumberShaders::State::READY'; To = 'known->parts == parts' },
   @{ Name = 'all_at_once'; Part = 'pairs'; From = 'constexpr size_t SHADERS_A_FRAME = 8;'; To = 'constexpr size_t SHADERS_A_FRAME = 800;' }
 )
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null

@@ -314,7 +314,12 @@ static bool TestPairs() {
     asked = 0;
     sm::NumberShaders shaders;
     const auto count = [](std::span<const uint8_t> made) -> uint32_t { return made.empty() ? 0u : ++asked; };
-    const bool prepared = sm::PrepareNumberShaders(own.Get(), codes, count, &shaders);
+    sm::PrepareNumberShaders(own.Get(), count, &shaders);
+    // The second one comes after the first one's versions were asked for (the game makes its shaders while it draws).
+    bool prepared = sm::AddNumberShader(codes[0], &shaders) == 0;
+    for (const auto& parts : sets) sm::TakeVersion(0, parts, &shaders);
+    prepared = prepared && sm::AddNumberShader(codes[1], &shaders) == 1
+               && std::ranges::all_of(shaders.untrimmed, [](const auto* version) { return version->state == sm::NumberShaders::State::READY && version->parts == sm::EVERY_PART; });
     size_t untrimmed = 0;
     size_t bad = 0;
     int frames = 0;
@@ -345,13 +350,14 @@ static bool TestPairs() {
     // None can carry the numbers: refused, and the untrimmed one stays.
     twattila::dxbc::PartMasks unused = sets[3];
     unused[3] = 0;
-    shaders.codes[0].resize(40);
+    shaders.codes[0]->resize(40);
     sm::TakeVersion(0, unused, &shaders);
-    for (int frame = 0; frame < 200 && shaders.versions.back()->state == sm::NumberShaders::State::WANTED; ++frame) {
+    const auto& asked_last = *shaders.versions.at({0, unused});
+    for (int frame = 0; frame < 200 && asked_last.state == sm::NumberShaders::State::WANTED; ++frame) {
       sm::StepNumberShaders(&shaders);
       Sleep(1);
     }
-    const bool refused = shaders.versions.back()->state == sm::NumberShaders::State::REFUSED && &sm::TakeVersion(0, unused, &shaders) == shaders.versions[0].get();
+    const bool refused = asked_last.state == sm::NumberShaders::State::REFUSED && &sm::TakeVersion(0, unused, &shaders) == shaders.untrimmed[0];
     const bool as_made = asked == codes.size() * (1 + sets.size()) && shaders.versions.size() == codes.size() * (1 + sets.size()) + 1;
     const bool paced = (single ? most == sm::SHADERS_A_FRAME && frames == 5 && shaders.worker == nullptr : shaders.worker != nullptr);
     const bool passed = prepared && untrimmed == 0 && bad == 0 && refused && as_made && paced;

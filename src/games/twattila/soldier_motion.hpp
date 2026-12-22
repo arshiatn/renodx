@@ -43,6 +43,14 @@ struct Bindings {
   UINT count = 0;
 };
 
+// A host's soldiers whose triangles a geometry shader numbers where it can (fast_geometry_shader.hpp's Ask and Find; none: the
+// vertex shader numbers all): the pattern of a version's shaders, asked once from its bytes on any thread, and that pattern's
+// geometry shader, asked at every draw (null: the vertex number).
+struct GeometryNumbers {
+  uint32_t (*ask)(std::span<const uint8_t> vertex_shader) = nullptr;
+  ID3D11GeometryShader* (*find)(uint32_t pattern) = nullptr;
+};
+
 // A draw's records start at a multiple of BLOCK (soldier_past.hlsli SOLDIER_BLOCK); a record's bytes (motion_unit_point.vs) and
 // typed texels; room for the first frame's; a record's number is drawn as a float, exact up to MOST_RECORDS.
 constexpr UINT BLOCK = 64;
@@ -176,6 +184,10 @@ inline void NotePageWritten(const ID3D11Resource* texture, BonePages* pages) {
   }
 }
 
+inline bool KnowsPage(const ID3D11Resource* texture, const BonePages& pages) {
+  return std::ranges::any_of(pages.pages, [texture](const BonePages::Page& known) { return known.texture.Get() == texture; });
+}
+
 // The slot that holds `texture`'s bones as they are now, for a draw of frame `frame` that reads them through a view of
 // `format`. Written since its copy (or without one): copied, with every other page written since (the game closes a page
 // before it draws). Failed: no slot, nothing changed for the other draws.
@@ -257,11 +269,12 @@ inline HRESULT TakePage(ID3D11Device* device, ID3D11DeviceContext* native, uint6
 
 // A soldier's draw as the passes after it read it (the game's mesh read directly, as RTXDI's RasterizedGBuffer.hlsl:109-120
 // reads its geometry): where its records and its triangles are, how the vertices hold their bones, what it is looked for by
-// next frame (soldier_past.hlsli). It holds both buffers until the passes ran.
+// next frame (soldier_past.hlsli). It holds both buffers until the passes ran. `page` NO_SLOT: its triangles or its bones can not
+// be read (another vertex layout, no list of triangles, no page), its soldiers' motion is not known.
 enum class NumberForm : uint8_t { VERTEX, PRIMITIVE };  // the triangle's number: the first vertex', or its own
 struct VertexLayout {
-  UINT position = 0;
-  UINT bones = 0;
+  UINT position = 0;  // four halves
+  UINT bones = 0;     // B8G8R8A8_UNORM, as the weights
   UINT weights = 0;
 };
 struct Draw {
@@ -300,6 +313,7 @@ struct NumberShaders {
   enum class State : uint8_t { WANTED, READY, REFUSED };
   struct Version {
     size_t vertex_shader = 0;  // in `codes`
+    const std::vector<uint8_t>* code = nullptr;
     dxbc::PartMasks parts = {};
     // Written by the thread that makes them, read once `state` is READY.
     ComPtr<ID3D11VertexShader> with_vertex_number;
@@ -307,10 +321,13 @@ struct NumberShaders {
     uint32_t pattern = 0;                    // `ask`'s answer
     std::atomic<State> state = State::WANTED;
   };
-  ID3D11Device* device = nullptr;  // not owned, outlives this
-  std::vector<std::vector<uint8_t>> codes;
-  uint32_t (*ask)(std::span<const uint8_t> vertex_shader) = nullptr;  // fast_geometry_shader::Ask, on any thread
-  std::vector<std::unique_ptr<Version>> versions;  // the game's thread alone
+  ComPtr<ID3D11Device> device;
+  uint32_t (*ask)(std::span<const uint8_t> vertex_shader) = nullptr;  // GeometryNumbers'
+  // The game's thread alone: the vertex shaders as the game made them, each one's untrimmed version, and all versions by their
+  // vertex shader and parts (asked at every draw).
+  std::vector<std::unique_ptr<std::vector<uint8_t>>> codes;
+  std::vector<const Version*> untrimmed;
+  std::map<std::pair<size_t, dxbc::PartMasks>, std::unique_ptr<Version>> versions;
   std::shared_mutex mutex;
   std::vector<Version*> wanted;  // under `mutex`
   PTP_WORK worker = nullptr;     // none: made on the game's thread
@@ -328,8 +345,7 @@ struct NumberShaders {
 namespace internal {
 
 inline void MakeVersion(const NumberShaders& shaders, NumberShaders::Version* version) {
-  const auto& code = shaders.codes[version->vertex_shader];
-  const std::vector<uint8_t> trimmed = (version->parts == EVERY_PART ? code : dxbc::TrimOutputs(code, version->parts));
+  const std::vector<uint8_t> trimmed = (version->parts == EVERY_PART ? *version->code : dxbc::TrimOutputs(*version->code, version->parts));
   const std::vector<uint8_t> with_vertex_number = dxbc::AddDrawNumbers(trimmed, true);
   const std::vector<uint8_t> with_record = dxbc::AddDrawNumbers(trimmed, false);
   const auto make = [&shaders](const std::vector<uint8_t>& bytes, ComPtr<ID3D11VertexShader>* shader) {
@@ -361,34 +377,36 @@ inline bool MakeWanted(NumberShaders* shaders) {
 
 }  // namespace internal
 
-// `codes`: the game's vertex shaders as it made them, whose untrimmed versions are made here; false: one of them can not
-// carry the numbers.
-inline bool PrepareNumberShaders(ID3D11Device* device, std::vector<std::vector<uint8_t>> codes, uint32_t (*ask)(std::span<const uint8_t>),
-                                 NumberShaders* shaders) {
+inline void PrepareNumberShaders(ID3D11Device* device, uint32_t (*ask)(std::span<const uint8_t>), NumberShaders* shaders) {
   shaders->device = device;
-  shaders->codes = std::move(codes);
   shaders->ask = ask;
   if ((device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) == 0) {
     shaders->worker = CreateThreadpoolWork([](PTP_CALLBACK_INSTANCE, void* context, PTP_WORK) { internal::MakeWanted(static_cast<NumberShaders*>(context)); },
                                            shaders, nullptr);
   }
-  for (size_t index = 0; index < shaders->codes.size(); ++index) {
-    auto& version = *shaders->versions.emplace_back(std::make_unique<NumberShaders::Version>());
-    version.vertex_shader = index;
-    version.parts = EVERY_PART;
-    internal::MakeVersion(*shaders, &version);
-    if (version.state.load(std::memory_order_relaxed) != NumberShaders::State::READY) return false;
-  }
-  return true;
+}
+
+// One more of the game's vertex shaders, as it made it: its place in `codes`. Its untrimmed version is made here; REFUSED: it can
+// not carry the numbers.
+inline size_t AddNumberShader(std::span<const uint8_t> code, NumberShaders* shaders) {
+  auto& version = *shaders->versions.try_emplace({shaders->codes.size(), EVERY_PART}, std::make_unique<NumberShaders::Version>()).first->second;
+  version.vertex_shader = shaders->codes.size();
+  version.code = shaders->codes.emplace_back(std::make_unique<std::vector<uint8_t>>(code.begin(), code.end())).get();
+  version.parts = EVERY_PART;
+  internal::MakeVersion(*shaders, &version);
+  shaders->untrimmed.push_back(&version);
+  return version.vertex_shader;
 }
 
 // The version a draw of vertex shader `vertex_shader` (in `codes`) takes with a pixel shader that reads `parts`: that one, or the
 // untrimmed one while it is being made (asked for now) or where it was refused.
 inline const NumberShaders::Version& TakeVersion(size_t vertex_shader, const dxbc::PartMasks& parts, NumberShaders* shaders) {
-  const auto same = std::ranges::find_if(shaders->versions, [&](const auto& version) { return version->vertex_shader == vertex_shader && version->parts == parts; });
-  if (same == shaders->versions.end()) {
-    auto& version = *shaders->versions.emplace_back(std::make_unique<NumberShaders::Version>());
+  auto& known = shaders->versions[{vertex_shader, parts}];
+  if (!known) {
+    known = std::make_unique<NumberShaders::Version>();
+    auto& version = *known;
     version.vertex_shader = vertex_shader;
+    version.code = shaders->codes[vertex_shader].get();
     version.parts = parts;
     {
       const std::unique_lock lock(shaders->mutex);
@@ -397,10 +415,10 @@ inline const NumberShaders::Version& TakeVersion(size_t vertex_shader, const dxb
     if (shaders->worker != nullptr) {
       SubmitThreadpoolWork(shaders->worker);
     }
-  } else if ((*same)->state.load(std::memory_order_acquire) == NumberShaders::State::READY) {
-    return **same;
+  } else if (known->state.load(std::memory_order_acquire) == NumberShaders::State::READY) {
+    return *known;
   }
-  return *shaders->versions[vertex_shader];
+  return *shaders->untrimmed[vertex_shader];
 }
 
 // Once a frame, on the game's thread.
