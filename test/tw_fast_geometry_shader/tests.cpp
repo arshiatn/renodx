@@ -448,11 +448,13 @@ static void Presents(Game* game, int frames) {
 // Until the check has its word (at most 5 s).
 static void Settle(Game* game) {
   using fgs::internal::Phase;
+  const uint64_t start = GetTickCount64();
   for (int count = 0; count < 1000; ++count) {
     Present(game);
     const Phase phase = fgs::internal::state.phase;
     if (phase == Phase::RESTING) {
       Present(game);  // the shaders asked for meanwhile get their places
+      std::printf("time: %zu shaders checked after %d presents, %llu ms by the clock\n", fgs::internal::state.checked, count + 1, GetTickCount64() - start);
       return;
     }
     if (phase == Phase::STOPPED) return;

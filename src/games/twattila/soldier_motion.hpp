@@ -65,6 +65,7 @@ struct PassShaders {
 enum class PrimitiveId : uint8_t { NEVER, OTHER_CARDS, EVERY_CARD };
 struct GeometryNumbers {
   PrimitiveId primitive_id = PrimitiveId::NEVER;
+  bool primitive_id_first = false;  // SV_PrimitiveID also while `find` has no answer yet (a test arm: SoldierNumber=first), not the vertex number
   uint32_t (*ask)(std::span<const uint8_t> vertex_shader) = nullptr;
   ID3D11GeometryShader* (*find)(uint32_t pattern) = nullptr;
   bool (*gone)(uint32_t pattern) = nullptr;

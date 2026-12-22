@@ -71,6 +71,8 @@ $Controls = @(
   @{ Name = 'passes_any_form'; Part = 'numbers'; From = 'if (refused && refused_by_geometry) {'; To = 'if (refused) {' },
   @{ Name = 'passes_meshes_held'; Part = 'numbers'; From = 'soldiers.passes->mesh_views.views.clear();'; To = '' },
   @{ Name = 'numbers_gone_unasked'; Part = 'numbers'; From = '!by_primitive_id && gone != nullptr && '; To = 'false && gone != nullptr && ' },
+  @{ Name = 'numbers_vertex_first'; Part = 'numbers'; From = 'if (state.shaders.soldiers->primitive_id_first && !own_number'; To = 'if (false && !own_number' },
+  @{ Name = 'numbers_first_unsaid'; Part = 'numbers'; From = "        own_number = true;`n"; To = '' },
   @{ Name = 'surface_wrong_normal'; Part = 'surface'; File = 'surface_export.hpp'; From = 'move(NORMAL, 0x7, colour, shader->normal);'; To = 'move(NORMAL, 0x7, colour, shader->albedo);' },
   @{ Name = 'surface_not_cleared'; Part = 'surface'; From = 'native->ClearRenderTargetView(depth.Get(), NOT_DRAWN.data());'; To = '' },
   @{ Name = 'motion_not_cleared'; Part = 'surface'; From = '  internal::ClearMotion(native.Get(), &objects);'; To = '' },

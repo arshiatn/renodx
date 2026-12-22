@@ -1630,6 +1630,34 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   dxbc::PartMasks read_parts = {};  // with a soldier's numbers: what the game's pixel shader reads
   bool by_primitive_id = false;     // drawn_pixel_shader is a PRIMITIVE_COPY
   dxbc::NumberSource number_source = dxbc::NumberSource::REGISTER;
+  // The version `copy` of the game's pixel shader, made at its first draw and kept with its others (no shader: refused).
+  const auto patch_pixel_shader = [&](uint32_t copy, uint32_t motion_register, std::span<const uint8_t> game_code) {
+    GamePixelShader::Patched patched = {.copy = copy};
+    std::vector<uint8_t> code;
+    if ((copy & PRIMITIVE_COPY) != 0) {
+      patched.number_source = dxbc::NumberSource::PRIMITIVE_ID;
+      code = dxbc::AddDrawNumbersToPixel(game_code, patched.number_source);
+    }
+    if (code.empty()) {
+      patched.number_source = dxbc::NumberSource::REGISTER;
+      code = (numbered ? dxbc::AddDrawNumbersToPixel(game_code, patched.number_source) : dxbc::AddMotionTargets(game_code, motion_register));
+    }
+    if (!code.empty() && FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, patched.shader.GetAddressOf()))) {
+      renodx::utils::log::w("[Total War] Object motion: a patched pixel shader was refused (its draws drawn again; with the word none of their own).");
+      patched.shader.Reset();
+    }
+    const std::unique_lock pixel_lock(pixel_shaders.mutex);
+    if (const auto game = pixel_shaders.shaders.find(reinterpret_cast<uint64_t>(game_pixel_shader)); game != pixel_shaders.shaders.end()) {
+      game->second.patched.push_back(patched);
+      if (numbered) {
+        const auto& reads_most = (game->second.surface_code.empty() ? game->second.code : game->second.surface_code);
+        read_parts = dxbc::ReadParts(reads_most).value_or(soldier_motion::EVERY_PART);
+        game->second.read_parts = read_parts;
+      }
+      pixel_shaders.generation.fetch_add(1, std::memory_order_release);
+    }
+    return patched;
+  };
   if (in_draw) {
     const uint64_t game_key = reinterpret_cast<uint64_t>(game_pixel_shader);
     bool follows = false;
@@ -1686,30 +1714,10 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       return not_in_draw();
     }
     if (!patched_known) {
-      std::vector<uint8_t> code;
-      if (by_primitive_id) {
-        number_source = dxbc::NumberSource::PRIMITIVE_ID;
-        code = dxbc::AddDrawNumbersToPixel(game_code, number_source);
-      }
-      if (code.empty()) {
-        number_source = dxbc::NumberSource::REGISTER;
-        code = (numbered ? dxbc::AddDrawNumbersToPixel(game_code, number_source) : dxbc::AddMotionTargets(game_code, motion_register));
-      }
-      if (!code.empty() && FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, patched_pixel_shader.GetAddressOf()))) {
-        renodx::utils::log::w("[Total War] Object motion: a patched pixel shader was refused (its draws drawn again; with the word none of their own).");
-        patched_pixel_shader.Reset();
-      }
+      const auto patched = patch_pixel_shader(copy, motion_register, game_code);
+      patched_pixel_shader = patched.shader;
+      number_source = patched.number_source;
       drawn_pixel_shader = patched_pixel_shader.Get();
-      const std::unique_lock pixel_lock(pixel_shaders.mutex);
-      if (const auto game = pixel_shaders.shaders.find(game_key); game != pixel_shaders.shaders.end()) {
-        game->second.patched.push_back({.copy = copy, .shader = patched_pixel_shader, .number_source = number_source});
-        if (numbered) {
-          const auto& reads_most = (game->second.surface_code.empty() ? game->second.code : game->second.surface_code);
-          read_parts = dxbc::ReadParts(reads_most).value_or(soldier_motion::EVERY_PART);
-          game->second.read_parts = read_parts;
-        }
-        pixel_shaders.generation.fetch_add(1, std::memory_order_release);
-      }
     }
     if (drawn_pixel_shader == nullptr) {
       release_targets();
@@ -2341,8 +2349,33 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     }
     auto& version = soldier_motion::TakeVersion(vertex_shader.index, read_parts, soldiers.shaders.get());
     const auto find_geometry_shader = state.shaders.soldiers->find;
-    const bool own_number = number_source == dxbc::NumberSource::PRIMITIVE_ID;
+    bool own_number = number_source == dxbc::NumberSource::PRIMITIVE_ID;
     state.soldier.geometry_shader = (!own_number && version.pattern != 0 && find_geometry_shader != nullptr ? find_geometry_shader(version.pattern) : nullptr);
+    // No answer yet (the shader's checks, a pair's first draws): SV_PrimitiveID in this draw, NVIDIA's own form (RTXDI RasterizedGBuffer.hlsl:109).
+    if (state.shaders.soldiers->primitive_id_first && !own_number && !state.soldier.geometry_shader) {
+      const uint32_t copy = NUMBER_COPY | PRIMITIVE_COPY | (surface ? SURFACE_COPY : 0u);
+      GamePixelShader::Patched by_card;
+      std::vector<uint8_t> game_code;  // without that copy yet
+      {
+        const std::shared_lock pixel_lock(pixel_shaders.mutex);
+        if (const auto game = pixel_shaders.shaders.find(reinterpret_cast<uint64_t>(game_pixel_shader)); game != pixel_shaders.shaders.end()) {
+          const auto& patched = game->second.patched;
+          if (const auto known = std::ranges::find(patched, copy, &GamePixelShader::Patched::copy); known != patched.end()) {
+            by_card = *known;
+          } else {
+            game_code = (surface ? game->second.surface_code : game->second.code);
+          }
+        }
+      }
+      if (!game_code.empty()) {
+        by_card = patch_pixel_shader(copy, 0, game_code);
+      }
+      if (by_card.shader && by_card.number_source == dxbc::NumberSource::PRIMITIVE_ID) {
+        patched_pixel_shader = by_card.shader;
+        drawn_pixel_shader = patched_pixel_shader.Get();
+        own_number = true;
+      }
+    }
     const bool by_triangle = own_number || state.soldier.geometry_shader;
     // NVIDIA's can't be had for good (no function in the driver, locked, a lost device): from the next draw of these two shaders on
     // SV_PrimitiveID, which NVIDIA's samples read too (GeometryNumbers). Not by the untrimmed version's, which stands in for a moment.

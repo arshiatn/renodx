@@ -30,6 +30,9 @@ try {
   # A run's rows in their order: whether each held.
   $rowsOf = { param($lines) @($lines | Where-Object { $_ -cmatch '^  (ok|FAIL) ' } | ForEach-Object { $_ -cmatch '^  ok ' }) }
   $plainRows = & $rowsOf $plain
+  # What SoldierNumber=first draws with in the first second: every row holds.
+  & $exe $folder first | ForEach-Object { Write-Host $_ }
+  if ($LASTEXITCODE -ne 0) { $failed += 'the arm first' }
   if (-not $NoControls) {
     foreach ($control in $Controls) {
       $lines = @(& $exe $folder $control)

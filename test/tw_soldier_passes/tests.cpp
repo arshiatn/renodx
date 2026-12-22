@@ -863,23 +863,24 @@ void JudgeMotion(const Scene& scene, const std::vector<Seen>& seen) {
 }  // namespace
 
 int main(int argc, char** argv) try {
-  if (argc < 2) throw std::runtime_error("soldier_passes.exe <twattila folder> [control]");
+  if (argc < 2) throw std::runtime_error("soldier_passes.exe <twattila folder> [control, or first]");
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   const std::string_view name = argc > 2 ? argv[2] : "";
   std::vector<const Control*> changes;
   for (const Control& control : CONTROLS) {
     if (name == control.name) changes.push_back(&control);
   }
-  if (!name.empty() && changes.empty()) throw std::runtime_error("no such control");
+  const bool first = name == "first";
+  if (!name.empty() && !first && changes.empty()) throw std::runtime_error("no such control");
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
   Check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, &device, nullptr, &context), "device");
   const Bench bench(std::string(argv[1]) + "\\");
 
-  const Scene battle = {.name = "battle", .start = {.eye = {0., 14., -12.}, .pitch = -0.4}, .turn = 0.004, .walk = 0.05};
+  Scene battle = {.name = "battle", .start = {.eye = {0., 14., -12.}, .pitch = -0.4}, .turn = 0.004, .walk = 0.05};
   Scene by_primitive = battle;
   by_primitive.name = "battle, the triangle's own number";
   by_primitive.by_primitive = true;
-  const Scene near_by = {.name = "among them (2 to 5 m, a turn)", .near_plane = 0.3, .start = {.eye = {0.7, 1.5, 6.3}, .pitch = -0.05}, .turn = 0.03, .walk = 0.02};
+  Scene near_by = {.name = "among them (2 to 5 m, a turn)", .near_plane = 0.3, .start = {.eye = {0.7, 1.5, 6.3}, .pitch = -0.05}, .turn = 0.03, .walk = 0.02};
   Scene near_primitive = near_by;
   near_primitive.name = "among them, the triangle's own number";
   near_primitive.by_primitive = true;
@@ -922,6 +923,11 @@ int main(int argc, char** argv) try {
   game_far_vertex.name = "battle 2 km from the map's origin seen from 100 m, the vertex number, drawn as the game draws";
   game_far_vertex.by_primitive = false;
 
+  // "first": the first second after a start and a pair's first draw with SV_PrimitiveID there too (SoldierNumber=first), so those that draw with the
+  // vertex number above draw with the triangle's own, their bars unchanged.
+  if (first) {
+    for (Scene* scene : {&battle, &near_by, &in_two, &with_depth, &game_vertex, &game_near_vertex, &game_far_vertex}) scene->by_primitive = true;
+  }
   for (const Scene& scene : {battle, by_primitive, near_by, near_primitive, in_two, with_depth, primitive_depth, near_depth, game_primitive, game_near, game_far, game_vertex, game_near_vertex, game_far_vertex}) JudgeMotion(scene, bench.Run(scene, changes));
   const Seen rest = bench.Run(still, changes, 4).back();
   std::printf("%s: %zu soldier pixels, known %zu\n", still.name.c_str(), rest.pixels, rest.known);
