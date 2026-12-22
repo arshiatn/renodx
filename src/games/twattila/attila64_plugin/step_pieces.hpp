@@ -43,8 +43,9 @@
 //   direct calls and the drawn soldier's own tables; calls through the scene's other tables were not followed.
 // - That cached place (its own soldier's, nothing else) is all our pieces write.
 //
-// [OURS] No NVIDIA form (the game's processor code). A waiting thread that keeps to its own group's tasks is a known
-// rule: the oneTBB Developer Guide, "Work Isolation" (a thread that waits for a group may run any other task that is
+// [OURS] No NVIDIA form (the game's processor code). The queue has a front of its own: the game's start of a single
+// task puts one with a priority before the head (0x307a691), which no caller asks for.
+// A waiting thread that keeps to its own group's tasks is a known rule: the oneTBB Developer Guide, "Work Isolation" (a thread that waits for a group may run any other task that is
 // available, an outer loop's too; this_task_arena::isolate keeps it to those of its own region). Moving the group to
 // the front as well is ours: alone, the waiting thread needs as long for the pieces as the drawing in front of them
 // takes (0.3 to 0.7 ms a step saved against 1.7 to 2.3, replayed on six recordings).

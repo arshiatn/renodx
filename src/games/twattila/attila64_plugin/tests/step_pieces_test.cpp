@@ -834,11 +834,13 @@ struct Drawing : Task {
   std::atomic<uint32_t> runs = 0;
   int64_t work = 0;
 };
+std::atomic<int64_t> last_drawing_end = 0;
 ATTILA64_GAME_CALL void RunDrawing(Task* task) noexcept {
   foreign_in_wait += ((joins != 0) ? 1 : 0);
   auto* const drawing = static_cast<Drawing*>(task);
   if (drawing->work != 0) {
     Spin(drawing->work);
+    last_drawing_end.store(Now());
   }
   ++drawing->runs;
 }
@@ -1160,6 +1162,7 @@ void Bench(const LoaderApi& api) {
     for (const Scene& scene : SCENES) {
       std::array<std::vector<double>, 2> own;
       std::array<std::vector<double>, 2> whole;
+      std::array<std::vector<double>, 2> drawn;  // the drawing's own end: what the game's main thread waits for
       for (uint32_t round = 0; round < 2 * ROUNDS; ++round) {
         const size_t arm = ((round / 2) + round) % 2;  // in the order 0 1 1 0
         std::memcpy(reinterpret_cast<void*>(uintptr_t{site.address}), site_states[arm].data(), site.length);
@@ -1181,16 +1184,17 @@ void Bench(const LoaderApi& api) {
         WaitDrawing(&group, 0);
         own[arm].push_back(ms(step_end - step_start));
         whole[arm].push_back(ms(Now() - start));
+        drawn[arm].push_back(batch.empty() ? 0.0 : ms(last_drawing_end.load() - start));
       }
       // The best tenth beside the middle: what the code needs, where the PC does other work too.
       std::printf("  bench: %s\n", scene.name);
       for (const size_t arm : {size_t{0}, size_t{1}}) {
         std::printf(
             "  bench:   %s: the step's loop %.3f ms (best tenth %.3f, mean %.3f, 95 %% %.3f), "
-            "all tasks done after %.3f ms (best tenth %.3f)\n",
+            "all tasks done after %.3f ms (best tenth %.3f), the drawing after %.3f ms\n",
             ((arm == 0) ? "the game" : "ours"), quantile(own[arm], 0.5), quantile(own[arm], 0.1),
             std::reduce(own[arm].begin(), own[arm].end()) / ROUNDS, quantile(own[arm], 0.95), quantile(whole[arm], 0.5),
-            quantile(whole[arm], 0.1));
+            quantile(whole[arm], 0.1), quantile(drawn[arm], 0.5));
       }
     }
   }

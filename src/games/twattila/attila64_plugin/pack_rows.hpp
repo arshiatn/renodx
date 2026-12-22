@@ -145,10 +145,10 @@ inline constexpr WaitArm WAIT_ARM_DEFAULT = WAIT_LEND;
 // The game code this rests on: the function behind the hook's bytes and its record push, both without the places where
 // others write (CheckGameCode tests those), its three callers' loops and the upload's multiply.
 inline constexpr std::array<battle_step::CodeRange, 8> CODE_RANGES = {{
-    {.address = PACK + 5, .length = 0x3416de0 - (PACK + 5), .hash = 0x88b395456510524d},
-    {.address = 0x3416de7, .length = 0x3417548 - 0x3416de7, .hash = 0x0f2c2fc1058704dc},
-    {.address = RECORD_PUSH, .length = 0x34f37f6 - RECORD_PUSH, .hash = 0x73e73254a2b7db29},
-    {.address = 0x34f37fd, .length = 0x34f3933 - 0x34f37fd, .hash = 0xd157a0cb530c8eaa},
+    {.address = PACK + 5, .length = 0x8b, .hash = 0x88b395456510524d},
+    {.address = 0x3416de7, .length = 0x761, .hash = 0x0f2c2fc1058704dc},
+    {.address = RECORD_PUSH, .length = 0x36, .hash = 0x73e73254a2b7db29},
+    {.address = 0x34f37fd, .length = 0x136, .hash = 0xd157a0cb530c8eaa},
     {.address = 0x33f5500, .length = 0x163, .hash = 0x036232757071db21},
     {.address = 0x33f5670, .length = 0xe5, .hash = 0x0ae71c386cd96768},
     {.address = 0x33f69b0, .length = 0x442, .hash = 0x35522dd38192309d},

@@ -97,8 +97,9 @@ inline constexpr std::array<battle_step::CodeRange, 7> CODE_RANGES = {{
     {.address = PARTICLE_COUNT, .length = 0x36, .hash = 0x5adb62b4b175a611},
     {.address = ROUNDING_BLOCK.fld + ROUNDING_BLOCK.length, .length = 5, .hash = 0x3a29fecc91644c97},  // loads it, returns
     {.address = PARTICLE_NO_COUNT, .length = 3, .hash = 0x437eaa18167ba675},
-    {.address = EFFECT_KEY_EQUAL, .length = 0x38, .hash = 0xa09c90aea3812424},
+    {.address = 0x50def0, .length = 0x38, .hash = 0xa09c90aea3812424},
 }};
+static_assert(CODE_RANGES.back().address == EFFECT_KEY_EQUAL);
 inline constexpr std::array<battle_step::TableWord, 13> TABLE_WORDS = {{
     {.address = 0x3c5f6e0 + 0x40, .value = EMITTER_COUNT},
     {.address = 0x3c5f6e0 + 0x48, .value = PARTICLE_NO_COUNT},
