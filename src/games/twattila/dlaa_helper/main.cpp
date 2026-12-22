@@ -1241,9 +1241,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   const auto take_made_scene = [&](bool whole) {
     if (!scene_making.valid()) return true;
     if (whole) {
-      // In the menus this wait ends with the addon's limit (WarmAhead: the helper ended, off until a restart), so it says that it
-      // goes on (R-2595): with its processor time growing the driver compiles pipelines it does not know, without it the driver
-      // hangs.
+      // This wait has no limit of its own: an addon that tells its settings ends the helper after WarmAhead's (off until a
+      // restart), the others skip their requests meanwhile. So it says that it goes on (R-2595): with its processor time
+      // growing the driver compiles pipelines it does not know, without it the driver hangs.
       while (scene_making.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
         FILETIME created = {};
         FILETIME exited = {};

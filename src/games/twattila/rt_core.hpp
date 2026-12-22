@@ -1781,7 +1781,7 @@ inline void ForgetGoneBuffers() {
         known->second.captured_again = false;
       } else if (runtime.captured_keys.contains(key)) {
         // Captured for the next trace: known once that took it (Trace), and gone then.
-        runtime.known[key] = {.frame = runtime.frame, .gone = true};
+        runtime.known[key] = {.frame = runtime.frame, .before = runtime.frame, .gone = true};
       }
     }
     runtime.mesh_buffers.erase(buffer);

@@ -1640,12 +1640,14 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
 // written when it changes. [OURS] Nothing to make: no helper started for it (Remix starts NGX always): memory for players who
 // never use it.
 inline void WarmAhead(ID3D11Device* device, uint32_t features, uint32_t upscaler, UINT width, UINT height) {
-  if (width == 0 || height == 0 || (features == 0 && (bridge.shared == nullptr || bridge.shared->warm_features == 0))
+  if (width == 0 || height == 0
+      || (features == 0 && (bridge.shared == nullptr || (bridge.shared->warm_features == 0 && bridge.warming_since == 0)))
       || internal::HelperLost() || !internal::Start(device)) {
     return;
   }
   auto& shared = *bridge.shared;
-  // A start or a warm-up that never ends is given up after an opening's time, as inside a request (PollOpening).
+  // A start or a warm-up that never ends is given up after an opening's time, as inside a request (PollOpening), also when
+  // nothing is left to make meanwhile (another anti-aliasing picked): until its end was seen.
   if (const uint32_t ready = std::atomic_ref(shared.ready).load(std::memory_order_acquire); ready != 0 && ready != READY_WARMING) {
     bridge.warming_since = 0;
   } else {

@@ -319,6 +319,28 @@ int RunCase(std::string_view name) {
     Check(WaitForSingleObject(bridge.process, helper_ended_wait) == WAIT_OBJECT_0, "the helper ended by the watcher");
     return end();
   }
+  if (name == "rays_turned_off") {
+    // Rays turned off while they are still made (RENODX_TW_TEST_WARM_DELAY_MS=8000): their longer time (5 x 4 s) holds to the
+    // warm-up's end; the helper is not ended by the shorter one.
+    OPEN_BUDGET_MS = 4000;
+    menus.features = WARM_DLSS | WARM_RAY_TRACING;
+    menus.PresentFor(5000);
+    Check(!bridge.failed && bridge.shared->ready == READY_WARMING, "still warming past the time without rays");
+    menus.features = WARM_DLSS;
+    Check(menus.PresentUntil([&] { return bridge.failed || bridge.shared->ready == READY_WARMED; }, 20000) && !bridge.failed,
+          "the longer time holds after the rays are turned off");
+    return end();
+  }
+  if (name == "never_ends_off") {
+    // The same as never_ends, everything turned off meanwhile: still given up (RENODX_TW_TEST_WARM_DELAY_MS=30000).
+    OPEN_BUDGET_MS = 4000;
+    menus.features = WARM_DLSS;
+    menus.PresentFor(2000);
+    menus.features = 0;
+    Check(menus.PresentUntil([&] { return bridge.failed; }, 20000), "given up with everything off");
+    Check(WaitForSingleObject(bridge.process, helper_ended_wait) == WAIT_OBJECT_0, "the helper ended by the watcher");
+    return end();
+  }
   if (name == "unload") {
     // The unload 0.3 s and 2 s after the first present, then a new load.
     for (const double after : {300.0, 2000.0}) {
@@ -427,16 +449,16 @@ int RunCase(std::string_view name) {
     return end();
   }
   if (name == "low_memory_ends") {
-    // RENODX_TW_TEST_FREE_COMMIT_GB="3 5": low memory for the first 5 s, then enough: ray tracing made at a later idle wake.
+    // RENODX_TW_TEST_FREE_COMMIT_GB="3 15": low memory for the first 15 s, then enough: ray tracing made at a later idle wake.
     menus.Tell(WARM_DLSS | WARM_RAY_TRACING, "DLSS's runtime made in the menus");
     Check(Lines("ray tracing not made ahead (tried again)") == 1 && Lines(RAYS_MADE) == 0, "no ray tracing ahead on low memory");
-    Check(menus.PresentUntil([] { return Lines(RAYS_MADE) == 1; }, 30000), "ray tracing made once there is memory");
+    Check(menus.PresentUntil([] { return Lines(RAYS_MADE) == 1; }, 60000), "ray tracing made once there is memory");
     return end();
   }
   if (name == "cold_start" || name == "cold_start_4") {
     // The first start after a new driver, its driver left alone: the driver keeps a shader cache for each program's name, so a
     // copy with a new name starts with none. Everything the menus make, then the same copy again, its shaders known. `_4`: on
-    // four of the PC's threads (the helper inherits them).
+    // four of the PC's threads, two cores where a core has two (the helper inherits them).
     if (name == "cold_start_4") Check(SetProcessAffinityMask(GetCurrentProcess(), 0xF) != FALSE, "four threads");
     std::wstring helper(MAX_PATH, L'\0');
     helper.resize(GetModuleFileNameW(nullptr, helper.data(), MAX_PATH));
