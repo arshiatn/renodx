@@ -119,7 +119,8 @@ struct RandomDraw {
         device->CreateSamplerState(&sampler, samplers[bind.BindPoint].ReleaseAndGetAddressOf());
         continue;
       }
-      auto* view = views[bind.BindPoint].ReleaseAndGetAddressOf();
+      // A constant buffer's slot is not a view's: its number may be a texture's too.
+      auto* view = (bind.Type == D3D_SIT_CBUFFER) ? nullptr : views[bind.BindPoint].ReleaseAndGetAddressOf();
       if (bind.Type == D3D_SIT_CBUFFER || bind.Type == D3D_SIT_STRUCTURED) {
         D3D11_SHADER_BUFFER_DESC buffer_desc = {};
         reflection->GetConstantBufferByName(bind.Name)->GetDesc(&buffer_desc);
