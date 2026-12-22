@@ -1589,6 +1589,7 @@
 - [x] 12-22 22:1x: R-2735: last reader: yes, with four text changes now in the brief; one test limit split before any data exists (bodies that vanish are judged apart); starts after the merge and the path reuse fixes. Owner: coord.
 - [x] 12-22 22:1x: R-2776: brief ready: radius and thickness in metres x the map's units a metre, as RTX Remix does it; battles unchanged by formula; the bounce gets cheaper on the map (119 to 32 steps). The portrait half is closed: 144 traces show one AO draw a frame. Owner: coord.
 - [x] 12-22 22:2x: R-2785: design ready in RTX Remix's form: when a torch goes out, the old light in the bounce after 5 frames falls from 56 % to 18 / 45 / 52 % where torches give 90 / 50 / 20 % of it (model); nothing gained when one comes on; no effect with Ray Reconstruction in the hybrid (no samples are shared there). Off the critical path: comes with R-2412 step 5. The full cure is R-2565 in unified. Owner: coord.
+- [x] 12-22 22:2x: R-2772: Falcor's licence (BSD 3-Clause) allows using its code; before the own carrying-over is coded, R-2801 is tried: NVIDIA's whole ReSTIR PT for the hybrid's bounced light. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
