@@ -50,7 +50,11 @@ $Controls = @(
   @{ Name = 'numbers_page_kept'; Part = 'numbers'; From = 'soldier_motion::NotePageWritten(texture, &objects.soldiers.pages);'; To = '' },
   @{ Name = 'numbers_of_the_vertex'; Part = 'numbers'; From = '(state.soldier.geometry_shader ? version.with_record : version.with_vertex_number).Get();'; To = 'version.with_vertex_number.Get();' },
   @{ Name = 'numbers_ring_map'; Part = 'numbers'; From = '(numbered ? 0u : mesh_key), ((has_word'; To = '(numbered ? soldiers.records.grown + static_cast<uint32_t>(soldiers.draws.size()) : mesh_key), ((has_word' },
-  @{ Name = 'numbers_draws_kept'; Part = 'numbers'; From = "  soldiers.draws.clear();`n  soldiers.keys.clear();"; To = '  soldiers.keys.clear();' },
+  @{ Name = 'numbers_draws_kept'; Part = 'numbers'; From = "  soldiers.draws.clear();`n  soldiers.mesh_copies = {};`n"; To = '' },
+  @{ Name = 'numbers_last_page_kept'; Part = 'numbers'; From = 'objects.soldiers.last_page = soldier_motion::NO_SLOT;'; To = '' },
+  @{ Name = 'numbers_pages_held'; Part = 'numbers'; From = 'soldiers.pages.pages.clear();'; To = '' },
+  @{ Name = 'numbers_one_material'; Part = 'numbers'; From = '.material = fold(material)};'; To = '.material = 0};' },
+  @{ Name = 'numbers_front_unread'; Part = 'numbers'; From = 'rasterizer_desc.FrontCounterClockwise == FALSE || '; To = 'true || ' },
   @{ Name = 'passes_no_swap'; Part = 'numbers'; From = '    drawn.swap(resolved);'; To = '' },
   @{ Name = 'passes_waiting_left'; Part = 'numbers'; From = '  internal::LookUpSoldiers(native.Get());'; To = '' },
   @{ Name = 'passes_slots_left'; Part = 'numbers'; From = "soldier_motion::RestoreComputeState(native, game);`n    if (FAILED"; To = 'if (FAILED' },
@@ -119,4 +123,4 @@ try {
   $env:RENODX_TW_TEST_WARP = $callerWarp
 }
 if (($exits | Where-Object { $_ -ne 0 }).Count -ne 0) { throw "motion rigid test failed (exits $($exits -join ', '))" }
-'MOTION RIGID: every row PASS'
+"MOTION RIGID: every row of parts '$Parts' PASS"

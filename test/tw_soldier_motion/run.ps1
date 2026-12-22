@@ -14,10 +14,14 @@ $Controls = @(
   @{ Name = 'written_this_frame'; Part = 'pages'; From = 'page->written = true;'; To = 'page->written = page->drawn == pages->frame;' },
   @{ Name = 'last_frame_taken'; Part = 'pages'; From = 'pages->free_from[page->slot] = frame + 2;'; To = 'pages->free_from[page->slot] = frame + 1;' },
   @{ Name = 'slots_not_kept'; Part = 'pages'; From = 'native->CopySubresourceRegion(copies.Get(), old, 0, 0, 0, pages->copies.Get(), old, nullptr);'; To = '' },
+  @{ Name = 'size_refused'; Part = 'pages'; From = 'if (std::ranges::any_of(pages->free_from, [frame](uint64_t from) { return from > frame; })) return'; To = 'if (true) return' },
+  @{ Name = 'size_at_once'; Part = 'pages'; From = 'if (std::ranges::any_of(pages->free_from, [frame](uint64_t from) { return from > frame; })) return'; To = 'if (false) return' },
+  @{ Name = 'copied_every_draw'; Part = 'hold'; From = 'if (!dynamic) {'; To = 'if (false) {' },
+  @{ Name = 'dynamic_once'; Part = 'hold'; From = 'if (!dynamic) {'; To = 'if (true) {' },
   @{ Name = 'not_held'; Part = 'hold'; From = 'ComPtr<ID3D11Buffer> vertex_buffer;'; To = 'ID3D11Buffer* vertex_buffer = nullptr;' },
   @{ Name = 'views_stay'; Part = 'hold'; From = 'view.asked = frame;'; To = 'view.asked = UINT64_MAX / 2;' },
   @{ Name = 'not_readable'; Part = 'mesh'; From = 'readable.BindFlags |= D3D11_BIND_SHADER_RESOURCE;'; To = '' },
-  @{ Name = 'every_device'; Part = 'mesh'; From = ' && device == mesh_device.load(std::memory_order_relaxed)'; To = '' },
+  @{ Name = 'one_device'; Part = 'mesh'; From = ' && mesh_device.load(std::memory_order_relaxed) != nullptr'; To = ' && device == mesh_device.load(std::memory_order_relaxed)' },
   @{ Name = 'not_waited_for'; Part = 'pairs'; From = 'known->state.load(std::memory_order_acquire) == NumberShaders::State::READY'; To = 'known->parts == parts' },
   @{ Name = 'all_at_once'; Part = 'pairs'; From = 'constexpr size_t SHADERS_A_FRAME = 8;'; To = 'constexpr size_t SHADERS_A_FRAME = 800;' }
 )

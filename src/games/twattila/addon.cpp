@@ -1554,8 +1554,8 @@ constexpr auto MOTION_SHADERS = WithTwins<8, &twattila::anti_aliasing::MotionSha
 // capture-point flag's pixel shaders) as thin cloth.
 float rays_banner_light_row = 0.f;
 // Rarer Objects in the Rays (Experimental): the scene's families drawn in no trace (level B: SCENE_SHADERS' held_row). On in the 64-bit
-// game: its sun shadow map stays empty while the rays shadow the sun, so without the row they would cast nothing.
-float rays_untraced_casters_row = ATTILA64 ? 1.f : 0.f;
+// game: the sun's shadow map stays empty while the rays shadow the sun, so without the row they cast nothing (32-bit too: frozen, left off).
+float rays_untraced_casters_row = (ATTILA64 ? 1.f : 0.f);
 // The capture-point flag: rigidstandard's ps30_gbuffer_alpha_test with vs 347F3DD9 (a pixel trace and names.tsv: level A), its
 // ps41_gbuffer_alpha_test_ms twin with vs D830AD9B under MSAA (the shader dump only: level B). The game culls its back faces.
 constexpr auto FLAG_PIXEL_SHADERS = WithTwins<1>(std::array<uint32_t, 1>{0xED1DF335});
