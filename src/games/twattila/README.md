@@ -6,6 +6,15 @@
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, Windows HDR switched in game (2026-12-21; 64-bit; built only, not stamped, not installed, not run in game)
+
+- Fixed: **Output** follows Windows HDR and the display while the game runs. HDR switched on or off, or the window moved
+  to another display, took effect only after a restart; with HDR switched off the colours were wrong until then.
+  A chosen HDR10 or scRGB gives way to SDR while the game's display has no HDR and comes back with it. scRGB chosen in a
+  game started without HDR shows HDR10 until the next start.
+- **Peak**'s Reset value follows the display too. Your Peak stays as it is.
+- ReShade compiles your effects again at each such change (it does so for every change of the colour space).
+
 ## Dev, torches (2026-12-22; built only, not stamped, not installed, not run in game)
 
 - Fixed: in night battles with very many torches the ray-traced torch shadows left some torches out before choosing the
@@ -1011,7 +1020,7 @@ Not changed, found on the way: the paths' and reflections' nearest-surface rays 
 No row and no default changed. Shared code only:
 
 - **After a GPU reset** the game's new swap chain gets its window (a player's v2.5.1 died there: the second device lost 15 ms after its first frame). Attila destroys its old device first: the step runs at that device's end. A real reset: not tested.
-- **Output is chosen for every new swap chain:** Auto follows Windows HDR each time; a chosen HDR10 or scRGB stays unless no display has Windows HDR on.
+- **Output is chosen for every new swap chain:** Auto follows Windows HDR each time; a chosen HDR10 or scRGB stays unless no display has Windows HDR on (64-bit since 2026-12-21: unless the display the game is on has none, also while it runs).
 - **Graphics (Experimental) values stay as they are when the add-on's image goes with a lost device,** and are not scaled twice by the next one.
 - **The add-on makes no D3D11 device of its own any more.** The helper's rescue did, on the game's thread (v116 to v135 = players' v2.5.1: a deadlock in one crash report, and the add-on unloading itself at a second device loss): the next players' release must carry this.
 - **When frames stop for 20 s:** one log line with the frame thread's place. `renodx-stall.dmp` beside the exe only once a device was lost in this session, or with `StallDump=1` under `[Total War]` in ReShade.ini.
@@ -1038,7 +1047,7 @@ Shared by Attila, Rome II, Thrones, Troy, Pharaoh, WH1, WH2, WH3 and Shogun 2 (`
 
 - **After a GPU reset** a removed device's bindings are cleared and flushed so the game's new swap chain gets the window (0x80070005 otherwise): before the new chain where the game keeps the old device (WH3), at the device's destroy where it does not (Attila). One log line with the removed reason, the last frame's age and whether the window was in front; three samples of the frame thread if frames stop (32-bit too).
 - **No frame for 90 s after a reset** (counting only time its window is in front or does not answer Windows): one error line in ReShade.log, the game goes on (until 2026-12-19 the add-on closed it). A frame counts when its Present came back (`finish_present`), not when it was asked for. Counted from the new swap chain where the game keeps the old device, from the new device where it does not (Attila).
-- **Output is decided for every new swap chain**: Auto follows Windows HDR each time; a chosen HDR10 or scRGB becomes SDR for a chain made while Windows HDR is known off for every active display (white picture before; since the close, off for the window's display alone no longer counts: the window can still stand on an SDR display then). Auto keeps the chain before's output where Windows gives no answer. One log line per chain.
+- **Output is decided for every new swap chain**: Auto follows Windows HDR each time; a chosen HDR10 or scRGB becomes SDR for a chain made while Windows HDR is known off for every active display (white picture before; since the close, off for the window's display alone no longer counts: the window can still stand on an SDR display then). Auto keeps the chain before's output where Windows gives no answer. One log line per chain. Attila's 64-bit add-on since 2026-12-21 also follows the display the game is on while it runs (`Follow`, opt-in: `follow_display`).
 - **The game's own blt swap chain after a failed flip one** (WH3, Pharaoh, Troy) is left as asked, shown in SDR, and not treated as upgraded.
 - **Objects released with the game's device**: water (caustics, clarity), the ray tracing's mask textures and point light readback, in-draw motion's last bindings, the bitmask AO's kept depth and camera (never bound on another device now). ReShade's "reference count is inconsistent" line should show a smaller number: read it in a run.
 - **Frame generation** drops the image it reads in place when the swap chain's buffers go (a readable back buffer kept there failed ResizeBuffers on WARP).

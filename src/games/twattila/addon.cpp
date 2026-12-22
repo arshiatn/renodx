@@ -2062,23 +2062,23 @@ inline bool OnUpdateOverlay(reshade::api::device* device, const reshade::api::su
 
 // Lifecycle /////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
-  if constexpr (ATTILA64) {
-    if (StandsDown(swapchain->get_device())) return;
-  }
-  auto peak = renodx::utils::swapchain::GetPeakNits(swapchain);
-  if (!peak.has_value()) {
-    peak = 1000.f;
-  }
-
-  // find and set
+// Peak's Reset value: the display's. The player's Peak stays as it is.
+void SetPeakReset(float peak_nits) {
   for (auto& setting : settings) {
     if (setting->binding != &shader_injection.peak_white_nits) continue;
-    setting->default_value = peak.value();
-    setting->max = std::max(peak.value(), setting->max);
+    setting->default_value = peak_nits;
+    setting->max = std::max(peak_nits, setting->max);
     setting->can_reset = true;
     break;
   }
+}
+
+void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
+  if constexpr (ATTILA64) {
+    // A resized chain still names the output of its start (Microsoft: stale once the display changed): Follow's value stays.
+    if (resize || StandsDown(swapchain->get_device())) return;
+  }
+  SetPeakReset(renodx::utils::swapchain::GetPeakNits(swapchain).value_or(1000.f));
 
   // settings[3]->default_value = renodx::utils::swapchain::ComputeReferenceWhite(peak.value());
 }
@@ -3420,6 +3420,9 @@ void ConfigureAddon() {
         .setting = value,
         .first_start_without_hdr = &ApplySdrPreset,
         .recommended_preset = &ApplyRecommendedPreset,
+        .follow_display = ATTILA64,
+        .sdr_linear_output = &shader_injection.sdr_linear_output,
+        .display_peak = &SetPeakReset,
     });
     settings.push_back(setting);
   }
@@ -4581,7 +4584,8 @@ bool AttachAddon() {
                                    RENDER_SCALE_READS, RENDER_SCALE_VERTEX_SHADERS, FULL_DEPTH_SHADERS,
                                    twattila::view_share::WHOLE_TEXTURES, {.on_demand = true, .at_100 = true});
   twattila::frame_generation::Install(__swap_chain_proxy_vertex_shader_dx11, __swap_chain_proxy_pixel_shader_dx11, &shader_injection,
-                                      sizeof(shader_injection), __fg_hdr10);
+                                      sizeof(shader_injection), __fg_hdr10, twattila::frame_generation::internal::INJECTION_SLOT, __fg_sdr,
+                                      &shader_injection.sdr_linear_output);
   // Ray tracing's sun draw hooks first: the screen-space shadows read its trace.
   // Their lighting buffer's ambient cube at c2 (lighting_VS_PS): the paths' sky; its sun_colour at c1 (B6DA03C5, C64DB947,
   // 9ECED7F8: N.L x the G-buffer's albedo^2 x (1 - its reflectivity) x c1 x 0.004 with c11.x, the shadow): their sun.
