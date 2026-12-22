@@ -713,7 +713,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .reset_tooltip = "Everything on this page but Anti-Aliasing and Upscaling back to its default: the game's shadows and AO.",
     .no_rays_tooltip = "Bend Screen-Space Shadows (Length 480). The rest of this page at its default.",
     .rays_tooltip = "Ray-traced sun shadows and ambient occlusion at my settings. The rest of this page at its default.\n"
-                    "Needs an upscaler (Anti-Aliasing above). Restart the game after turning ray tracing on.",
+                    "Needs an upscaler (Anti-Aliasing above) and the in-game Shadows and SSAO on. Restart the game after turning ray tracing on.",
     .shadow_tooltip = "Game's Shadow Maps: the original. Bend Screen-Space Shadows: those plus fine contact shadows from\n"
                       "what is on screen (Bend Studio's; soldiers, weapons; needs in-game shadows on).\n"
                       "DXR: ray-traced sun shadows over the game's. Needs an upscaler and in-game shadows on (at night: Night\n"
