@@ -874,7 +874,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
     // The stubs this start writes: the form's, each with its own key on.
     const std::array<bool, game_code::STUB_KEY_COUNT> stub_keys = {
-        true, values_int(INI_HAS_ITEMS, HAS_ITEMS_DEFAULT) != 0, values_int(INI_FLAG_AHEAD, FLAG_AHEAD_DEFAULT) != 0};
+        true, values_int(INI_HAS_ITEMS, HAS_ITEMS_DEFAULT) != 0, values_int(INI_FLAG_AHEAD, FLAG_AHEAD_DEFAULT) != 0,
+        values_int(INI_SOLDIERS_AHEAD, SOLDIERS_AHEAD_DEFAULT) != 0, values_int(INI_PART_COPY, PART_COPY_DEFAULT) != 0};
     const auto stub_wanted = [form, &stub_keys](const Site& site) {
       const game_code::Stub& stub = game_code::STUBS[form][site.label];
       return !stub.code.empty() && stub_keys[stub.key];
@@ -922,7 +923,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         loader->log("renodx_attila64: game code stubs: their code near the game stays writable (error %lu)", close_error);
       }
     }
-    char stub_words[320] = {};
+    char stub_words[448] = {};
     size_t stub_words_length = 0;
     for (size_t index = 0; index < SITES.size(); ++index) {
       const Site& site = SITES[index];
@@ -955,6 +956,32 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         // The row's value key or the stub's own key is 0: nothing of ours stands on the site.
         loader->log("renodx_attila64: site %s %#x: checked (value 0)", LABEL_WORDS[site.label], site.address);
       }
+    }
+    // The two walk stubs' own lines: on, or off and why.
+    for (const auto& [key, name] : {std::pair{game_code::STUB_KEY_SOLDIERS_AHEAD, "soldiers ahead"},
+                                    std::pair{game_code::STUB_KEY_PART_COPY, "part copy"}}) {
+      size_t places = 0;
+      size_t written = 0;
+      bool built = false;
+      for (const Site& site : SITES) {
+        const game_code::Stub& stub = game_code::STUBS[form][site.label];
+        if (stub.key != key) continue;
+        ++places;
+        written += (applied_sites[site.label].applied ? 1 : 0);
+        built = built || !stub.code.empty();
+      }
+      const char* reason = "";
+      if (!game_code_wanted) {
+        reason = " (Faster Game CPU Code is 0)";
+      } else if (!stub_keys[key]) {
+        reason = " (its key is 0)";
+      } else if (!built) {
+        reason = " (no AVX2)";
+      } else if (written < places) {
+        reason = " (the site's line says why)";
+      }
+      loader->log("renodx_attila64: %s: %s, %zu of %zu places%s", name, ((written != 0) ? "on" : "off"), written, places,
+                  reason);
     }
     // Where our code is, for a crash address or a profiler's samples.
     if (stub_words_length != 0) {
@@ -2324,7 +2351,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   return 0;
 }
 
-// After the loader's late writes and before the game's main: our bytes must still be ours (nothing can be undone).
+// After the loader's late writes and before the game's main: our bytes must still be ours (nothing can be undone but the
+// stubs with put_back, below).
 extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderApi* /*api*/) {
   if (block.status.load(std::memory_order_relaxed) != STATUS_READY) return;
   // The loader's own image: a hook of its own jumps into it (patcher.hpp LoaderHooked).
@@ -2333,6 +2361,22 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
   const auto* nt_headers = reinterpret_cast<const IMAGE_NT_HEADERS*>(image + dos_header->e_lfanew);
   const auto image_lo = reinterpret_cast<uintptr_t>(image);
   const uintptr_t image_hi = image_lo + nt_headers->OptionalHeader.SizeOfImage;
+  // A stub with put_back leaves the game when the game code it stands on has changed since init: another party's patch
+  // there would be stepped over, or would not keep what the stub needs. No game code has run yet. Where another party's
+  // bytes stand on the site itself nothing is written: the loops below say it.
+  for (const HeldRange& range : HELD_RANGES) {
+    const Site& site = SITES[range.label];
+    AppliedSite& applied = applied_sites[range.label];
+    const game_code::Stub& stub = game_code::STUBS[game_code::STUB_FORM_AVX2][range.label];
+    if (!stub.put_back || !applied.applied || !SiteUnchanged(site, applied) || HeldRangeUnchanged(range, true)) continue;
+    if (RevertPatch(*loader, site, &applied)) {
+      loader->log("renodx_attila64: %s: off, the game code at %#x..%#x changed after our init: the game's bytes are back",
+                  stub.word, range.lo, range.hi);
+    } else {
+      block.rows_changed.fetch_or(RowBit(static_cast<Row>(range.row)));
+      loader->log("renodx_attila64: site %s %#x: its bytes could not be put back", LABEL_WORDS[site.label], site.address);
+    }
+  }
   uint32_t unchanged = 0;
   for (size_t index = 0; index < SITES.size(); ++index) {
     const Site& site = SITES[index];
