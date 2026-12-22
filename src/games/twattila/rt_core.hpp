@@ -2358,8 +2358,8 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   auto* native = NativeContext(command.cmd_list);
   if (native == nullptr) return;
-  if (runtime.host.game_input_layout != nullptr) {
-    runtime.host.game_input_layout(native);
+  if (host.game_input_layout != nullptr) {
+    host.game_input_layout(native);
   }
   const CpuTime timed(runtime.timed ? &runtime.costs.capture_ticks : nullptr);
   // Draws after this frame's trace (past its pass: forward and transparent ones) stay out (Trace and Update run on this
