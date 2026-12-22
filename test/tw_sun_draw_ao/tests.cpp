@@ -11,7 +11,8 @@
 // 2. Thrones' environment pass (ssr00 - ssr05, AO_READERS): the game's bytes and our replacements, output 1, after that sun
 //    draw; SSAO off (white at s_ssao) and on (the game's AO with the rays' in it, the whole view), 100 % and 50 %.
 // BAR: 0 texels apart from the reference in all 6 x 4 cases, in both builds; the game's view back at the slot after the draw.
-// 3. Every single-sample shader of the dumps with an s_ssao is in one of the two lists, at its slot.
+// 3. Every single-sample shader the games load with an s_ssao is in one of the two lists, at its slot. Open: Thrones' 20 point
+//    light builds (as Attila's), which take no AO of the rays with the in-game SSAO off.
 // CONTROLS: the four references differ on at least a quarter of the texels; no NaN; 24 rows with an AO, 2 without, a game.
 // It must fail: with a planted fault (run.ps1 -Fault flag, slot, row, install), and before the rows had their ao_slot
 // (run.ps1 -Revision 4c5046924): 24 of 24 rows in both games.
@@ -31,13 +32,14 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
 #include <format>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <random>
 #include <regex>
 #include <span>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -498,21 +500,34 @@ static void CheckReaders(const std::string& addon, const std::string& dump, cons
   CHECK(right[0][0] == 6 && right[0][1] == 6 && right[1][0] == 6 && right[1][1] == 6, "an environment shader without the rays' AO");
 }
 
-// Every single-sample pixel shader of the dump that samples an s_ssao is a sun row or a reader of the add-on's.
-static void CheckListed(const char* game, const std::string& addon, const std::string& dump) {
+// Every single-sample pixel shader the game loads (names.tsv: hash, pack, name, 1 where a later pack's file of that name takes its
+// place) that samples an s_ssao is a sun row or a reader of the add-on's, but the point lights: `point_lights` of them, open.
+static void CheckListed(const char* game, const std::string& addon, const std::string& dump, size_t point_lights) {
+  std::map<uint32_t, std::string> loaded;
+  std::istringstream names(Load(dump + "/names.tsv"));
+  for (std::string line; std::getline(names, line);) {
+    while (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line.ends_with("\t0") && line.find(".hlsl_ps_") != std::string::npos) loaded[static_cast<uint32_t>(std::stoul(line.substr(2, 8), nullptr, 16))] = line;
+  }
+  const std::vector<bounce::SunDraw> rows = Rows(addon);
   size_t with_ao = 0;
-  for (const auto& file : std::filesystem::directory_iterator(dump + "/cso")) {
-    const std::string name = file.path().filename().string();
-    if (name.find(".ps_") == std::string::npos) continue;
-    const auto hash = static_cast<uint32_t>(std::stoul(name.substr(2, 8), nullptr, 16));
+  size_t open = 0;
+  size_t unlisted = 0;
+  for (const auto& [hash, name] : loaded) {
     const GameShader shader = LoadShader(dump, hash, false);
     if (!shader.reflection || shader.multisampled || shader.ao_slot == UINT_MAX) continue;
     ++with_ao;
-    CHECK(addon.find(std::format("{{.shader_hash = 0x{:08X}, .ao_slot = {}}}", hash, shader.ao_slot)) != std::string::npos
-              || std::ranges::any_of(Rows(addon), [&](const bounce::SunDraw& row) { return row.shader_hash == hash && row.ao_slot == shader.ao_slot; }),
-          "%s %08X (t%u) reads the AO, in neither list", game, hash, shader.ao_slot);
+    if (name.find("_pointlight") != std::string::npos) {
+      ++open;
+    } else if (addon.find(std::format("{{.shader_hash = 0x{:08X}, .ao_slot = {}}}", hash, shader.ao_slot)) == std::string::npos
+               && std::ranges::none_of(rows, [&](const bounce::SunDraw& row) { return row.shader_hash == hash && row.ao_slot == shader.ao_slot; })) {
+      ++unlisted;
+      std::printf("  %s: %s reads the AO at t%u, in neither list\n", game, name.c_str(), shader.ao_slot);
+    }
   }
-  std::printf("%s: %zu single-sample shaders of the dump read the AO\n", game, with_ao);
+  std::printf("%s: %zu of %zu loaded pixel shaders read the AO (single-sample); in neither list: %zu; point lights, open: %zu\n", game, with_ao, loaded.size(),
+              unlisted, open);
+  CHECK(with_ao >= 24 && unlisted == 0 && open == point_lights, "%s: a reader of the AO in neither list", game);
 }
 
 int main(int argc, char** argv) {
@@ -571,8 +586,8 @@ int main(int argc, char** argv) {
   CheckGame("Rome II", rome2, rome2_dump, &command);
   CheckGame("Thrones", thrones, thrones_dump, &command);
   CheckReaders(thrones, thrones_dump, argv[4], &command);
-  CheckListed("Rome II", rome2, rome2_dump);
-  CheckListed("Thrones", thrones, thrones_dump);
+  CheckListed("Rome II", rome2, rome2_dump, 0);
+  CheckListed("Thrones", thrones, thrones_dump, 20);
   CHECK(device->GetDeviceRemovedReason() == S_OK, "the device was lost");
   std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
   std::fflush(stdout);
