@@ -1,0 +1,207 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <format>
+#include <numeric>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+// Where a frame's ray tracing clusters (CLASes) lie, each at its real size (R-2514): the numbers rt_d3d12.hpp records with,
+// in plain C++, so that test/tw_cluster_places can prove them without a graphics card (a CLAS written at a wrong place can
+// hang one). NVIDIA's form: each template's size is asked once without corners, a running sum gives its instances their
+// places [NV: vk_animated_clusters 497b6d0 renderer_raytrace_clusters.cpp:351-375, :801-851; RTXMG 5895f73
+// cluster_tessellator.cpp:529-575], and one budget in 128-byte blocks holds them all [NV: cluster_tessellator.cpp:797, :1045].
+namespace twattila::dlaa_helper {
+
+inline constexpr uint64_t CLUSTER_BLOCK_BYTES = 128;  // NVAPI_D3D12_RAYTRACING_CLAS_BYTE_ALIGNMENT
+
+inline constexpr uint64_t ClusterBlocks(uint64_t bytes) { return (bytes + CLUSTER_BLOCK_BYTES - 1) / CLUSTER_BLOCK_BYTES; }
+
+// The room `count` template instances take when each may be as large as the driver's most. An EXPLICIT query answers for one
+// result, an IMPLICIT one for all of them (DirectX-Specs Raytracing2.md:542): this takes the EXPLICIT answer.
+inline constexpr uint64_t RoomBytes(uint64_t explicit_answer, uint32_t count) {
+  return ClusterBlocks(explicit_answer) * CLUSTER_BLOCK_BYTES * count;
+}
+
+// cluster_args_ (and the sway's copy): the template arguments, the places, the arguments of the clusters built from
+// triangles, for rooms of so many clusters. The built room may grow after the compact pass wrote the first two, so nothing
+// that pass writes may lie behind the built arguments.
+struct ArgumentsLayout {
+  uint32_t templated = 0;
+  uint32_t built = 0;
+
+  [[nodiscard]] constexpr uint64_t Places() const { return uint64_t{templated} * 32; }
+  [[nodiscard]] constexpr uint64_t Built() const { return uint64_t{templated} * 40; }
+  [[nodiscard]] constexpr uint64_t Bytes() const { return Built() + (uint64_t{built} * 64); }
+};
+
+// Each of a set's clusters' first block in one instance, and the instance's blocks. `asked`: from the driver's sizes, else
+// every cluster has the driver's most.
+struct ClusterPlaces {
+  std::vector<uint32_t> first_blocks;
+  uint32_t blocks = 0;
+  bool asked = false;
+};
+
+// A new set's places, safe before its sizes are back.
+inline ClusterPlaces WorstPlaces(uint32_t clusters, uint32_t most_blocks) {
+  ClusterPlaces places = {.first_blocks = std::vector<uint32_t>(clusters), .blocks = clusters * most_blocks};
+  for (uint32_t cluster = 0; cluster < clusters; ++cluster) places.first_blocks[cluster] = cluster * most_blocks;
+  return places;
+}
+
+// The driver's sizes summed up. None when one of them can't be a size: 0, or above the most (0xFFFFFFFF among them).
+inline std::optional<ClusterPlaces> SumPlaces(std::span<const uint32_t> sizes, uint32_t most_blocks) {
+  ClusterPlaces places;
+  places.asked = true;
+  places.first_blocks.reserve(sizes.size());
+  for (const uint32_t size : sizes) {
+    const uint64_t blocks = ClusterBlocks(size);
+    if (blocks == 0 || blocks > most_blocks) return std::nullopt;
+    places.first_blocks.push_back(places.blocks);
+    places.blocks += static_cast<uint32_t>(blocks);
+  }
+  return places;
+}
+
+// A size question's argument, NVAPI's MULTI_INDIRECT_INSTANTIATE_TEMPLATE_ARGS: no corners ("the maximum size for all
+// possible vertex inputs", nvapi.h), and the cluster id and geometry number the largest a frame builds with. [OURS: NVIDIA
+// asks and builds with geometry number 0 (renderer_raytrace_clusters.cpp:956); we build with the cluster's number, and
+// nvapi.h doesn't say whether the size depends on it.]
+inline std::array<uint32_t, 8> SizeArguments(uint64_t template_address, uint32_t cluster_limit) {
+  return {cluster_limit - 1, cluster_limit - 1, static_cast<uint32_t>(template_address), static_cast<uint32_t>(template_address >> 32),
+          0, 0, 0, 0};
+}
+
+// One set's question under way: its templates' first place and the request that built them.
+struct SizeRequest {
+  uint64_t set = 0;
+  uint32_t template_first = UINT32_MAX;
+  uint32_t count = 0;
+  uint64_t template_request = 0;
+
+  // The set's templates are still the ones asked about. The first place alone doesn't say so: after a drop, another request's
+  // templates may have it.
+  [[nodiscard]] bool Matches(uint32_t set_template_first, uint32_t set_clusters, uint64_t set_template_request) const {
+    return template_first == set_template_first && count == set_clusters && template_request == set_template_request;
+  }
+};
+
+// A slot's answers, `sizes` in the order asked, given to use(request, sizes) one set at a time; the slot's list is empty
+// after it, so no answer is read twice. The caller empties the list itself (clear) when the driver refused the question: the
+// read-back then still holds an older request's sizes.
+template <typename Use>
+void TakeSizes(std::vector<SizeRequest>* asked, std::span<const uint32_t> sizes, const Use& use) {
+  size_t first = 0;
+  for (const SizeRequest& request : std::exchange(*asked, {})) {
+    if (first + request.count > sizes.size()) return;
+    use(request, sizes.subspan(first, request.count));
+    first += request.count;
+  }
+}
+
+// The CLASes' memory, in bytes: this frame's template instances from 0, then the clusters built from triangles. `limit`: the
+// most it may grow to; the caller lowers it to `mapped` when a growth is refused.
+struct ClusterBudget {
+  // [NV: vk_lod_clusters 5da505b scene_streaming_utils.hpp:24, :45-46 and docs/clas_allocation.md:15-24, a strictly growing
+  // sparse buffer in steps of 128 MiB]
+  static constexpr uint64_t STEP_BYTES = 128ull << 20;
+
+  uint64_t mapped = 0;
+  uint64_t limit = 0;
+
+  // `kept_free`: bytes another run needs behind this one.
+  [[nodiscard]] constexpr bool Fits(uint64_t used, uint64_t wanted, uint64_t kept_free) const {
+    return used + wanted + kept_free <= mapped;
+  }
+
+  // Clusters built from triangles that fit from `built_start` on, when the driver may need `built_most` bytes for each.
+  [[nodiscard]] constexpr uint64_t BuiltThatFit(uint64_t built_start, uint64_t built_most) const {
+    return (built_start < mapped) ? (mapped - built_start) / built_most : 0;
+  }
+
+  // What should be mapped (a growth is due when that is more than `mapped`): a step to spare past the known bytes; none past
+  // the clusters still waiting for their size, whose bytes shrink when it is back.
+  [[nodiscard]] constexpr uint64_t Target(uint64_t known, uint64_t waiting) const {
+    const uint64_t wanted = std::max(known + waiting, known + STEP_BYTES);
+    return std::min((wanted + STEP_BYTES - 1) / STEP_BYTES * STEP_BYTES, limit);
+  }
+};
+
+// The check switch: a frame's clusters held against their places. How many fail each test, and the first cluster that fails
+// any (UINT32_MAX: none).
+struct PlaceFaults {
+  uint32_t too_large = 0;    // its real size is 0 or more than the size asked for
+  uint32_t overlapping = 0;  // it begins before the end of the one placed before it
+  uint32_t past_budget = 0;
+  uint32_t misaligned = 0;
+  uint32_t first_cluster = UINT32_MAX;
+};
+
+// `places`: byte offsets in clas_ (one before it wraps around, so it is past the budget). A cluster's end counts the larger of
+// its two sizes.
+inline PlaceFaults ComparePlaces(std::span<const uint64_t> places, std::span<const uint32_t> real_sizes,
+                                 std::span<const uint32_t> asked_sizes, uint64_t budget_bytes) {
+  PlaceFaults faults;
+  const auto count_fault = [&](uint32_t cluster, uint32_t* count) {
+    ++*count;
+    faults.first_cluster = std::min(faults.first_cluster, cluster);
+  };
+  std::vector<uint32_t> order(places.size());
+  std::iota(order.begin(), order.end(), 0u);
+  std::sort(order.begin(), order.end(), [&](uint32_t left, uint32_t right) {
+    return std::pair{places[left], left} < std::pair{places[right], right};
+  });
+  uint64_t last_end = 0;
+  for (const uint32_t cluster : order) {
+    const uint64_t place = places[cluster];
+    const uint64_t bytes = std::max(real_sizes[cluster], asked_sizes[cluster]);
+    if (real_sizes[cluster] == 0 || real_sizes[cluster] > asked_sizes[cluster]) count_fault(cluster, &faults.too_large);
+    if (place < last_end) count_fault(cluster, &faults.overlapping);
+    if (place > budget_bytes || bytes > budget_bytes - place) count_fault(cluster, &faults.past_budget);
+    if (place % CLUSTER_BLOCK_BYTES != 0) count_fault(cluster, &faults.misaligned);
+    // A place that would wrap (before clas_) has no end the next one could begin behind.
+    if (place <= UINT64_MAX - bytes) last_end = std::max(last_end, place + bytes);
+  }
+  return faults;
+}
+
+// The step log of one request (the check switch writes it, `tests.exe <log>` reads it): each write, wait and read of a byte
+// range, in the order recorded. The log starts with what the request finds: a MAP for each buffer's mapped bytes, a WRITE for
+// what earlier requests left in it, a WAIT on STEP_ALL. A writer's name says which request's data it is ("compact:41", a set's
+// "sized:12" with its templates' request), else what an earlier request left would pass for this one's.
+enum class StepKind : uint8_t {
+  MAP,
+  WRITE,
+  WAIT,  // on the whole buffer, whatever its range says
+  READ,
+};
+inline constexpr std::array<std::string_view, 4> STEP_NAMES = {"map", "write", "wait", "read"};
+inline constexpr std::string_view STEP_MARK = "RT step ";
+inline constexpr std::string_view STEP_ALL = "all";    // a WAIT on every buffer (a UAV barrier without a resource)
+inline constexpr std::string_view STEP_CLAS = "clas";  // clas_: no write in a request may meet an earlier one of it
+
+struct Step {
+  StepKind kind = StepKind::MAP;
+  std::string buffer;  // no spaces, as `writer`
+  uint64_t first = 0;
+  uint64_t end = 0;
+  std::string writer = "-";  // a WRITE's own name; a READ's: who must have written the bytes last
+};
+
+inline std::string StepLine(const Step& step) {
+  return std::format("{}{} {} {} {} {}", STEP_MARK, STEP_NAMES[static_cast<size_t>(step.kind)], step.buffer, step.first, step.end, step.writer);
+}
+
+}  // namespace twattila::dlaa_helper
