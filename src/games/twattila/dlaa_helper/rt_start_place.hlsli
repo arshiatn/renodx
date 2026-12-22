@@ -18,57 +18,49 @@ float DepthPlaceError(float distance_to_camera) {
          + (length(sun[uint2(1, 0)].xyz) + distance_to_camera) * (16.f / 8388608.f);
 }
 
-// A quarter of a pixel at `position` (metres): NRD-Sample's PT_SHADOW_RAY_OFFSET (Shared.hlsli:117).
-float QuarterPixel(float3 position) {
-  return 0.25f * abs(dot(float4(position, 1.f), view_projection[3])) * 2.f / (float(height) * length(view_projection[1].xyz));
-}
-
-// The height under `place` of the plane of the triangle `met` lies on, HitNormal's `normal` (normal.y > 0).
-float PlaneHeight(float3 met, float3 normal, float3 place) {
-  return met.y + dot(normal.xz, met.xz - place.xz) / normal.y;
-}
-
 // The sun texture's texel 1 (the camera), w: this, or more, where the ground is drawn off the traced one (rt_positions'
 // ground_lifted: Attila); 1: nothing is, every other host's.
 static const float GROUND_DRAWN_LIFTED = 2.f;
-// The lift of Attila's ground vertex shaders (0x6ECB6C09 and its seven like, last lines): height + sign(height) x GROUND_LIFT x
-// saturate((flat distance to the camera - GROUND_LIFT_FROM) x GROUND_LIFT_RISE). In the world's units, the campaign's too.
+// The lift of Attila's ground vertex shaders (0x6ECB6C09 and its seven like, last lines), a vertex: height + sign(height) x
+// GROUND_LIFT x saturate((flat distance to the camera - GROUND_LIFT_FROM) x GROUND_LIFT_RISE). In the world's units, the
+// campaign's too.
 static const float GROUND_LIFT = 0.09f;
 static const float GROUND_LIFT_FROM = 20.f;
 static const float GROUND_LIFT_RISE = 0.1f;
+// Where on the traced ground the rays of drawn ground start: false, NVIDIA's place; true, straight below the drawn one.
+#if defined(CONTROL_GROUND_START_BELOW)
+static const bool GROUND_START_BELOW = true;
+#else
+static const bool GROUND_START_BELOW = false;
+#endif
 
-// Where the rays of the surface drawn at `position` start: on the ground the traced triangle straight below, left as a path
-// leaves a hit (LeavingOrigin; w: minus the distance to the camera, no offset of the depth buffer's is due), everything else
-// as drawn (w its distance). The captures (rt_capture_terrain_*.hlsl) write the ground without the lift above height 0
-// and wholly lowered below it, so the traced ground does not move with the camera; the drawn one lies over it by the lift's
-// share above 0 and by the rest of it below.
-// Which pixel shows ground is asked of the scene: a short ray from over the pixel's place to past the place the ground would
-// have. The ground there is all it meets, or the pixel shows something else, met first. And a ray along the camera's way
-// meets nothing else at the pixel's place: a blade, a cut-out or a wall's foot lower than the lift shows itself.
-// [NV: a ray starts on the traced surface, NRD-Sample TraceOpaque.cs.hlsl:473, :491, :665; RTXPT GBufferHelpers.hlsli:191-194.
-// OURS: straight down, not on along the camera's way as theirs: at a flat view that way meets the ground metres behind the
-// place drawn there (R-2613); how far off its surface a place can lie: DepthPlaceError along the camera's way, past 500 m more
-// than the lift, and a quarter pixel, for the depth is the picture's jittered one (Attila: 0.03 to 0.22 pixel); 4 times the
-// error scale of a point on a triangle, for the height comes from the triangle's plane, not from its corners.]
+// Where the rays of the surface drawn at `position` start: on the ground the traced surface the camera's ray meets, left as
+// a path leaves a hit (LeavingOrigin; w: minus the distance to the camera, no offset of the depth buffer's is due),
+// everything else as drawn (w its distance). The captures (rt_capture_terrain_*.hlsl) write the ground without the lift
+// above height 0 and wholly lowered below it, so the traced ground does not move with the camera; the drawn one lies over it
+// by the lift above 0 and by the rest of it below.
+// Which pixel shows ground is asked of the scene: a short ray from over the pixel's place meets the traced ground, and the
+// pixel's height is the drawn ground's there: the traced triangle's under the pixel and its corners' lifts between them (the
+// game lifts vertices, metres apart). What is met first at the pixel's own place, or shows another height (a blade, a
+// wall's foot, a rock), keeps its place.
+// [NV: the start is the camera ray's hit, the first surface met, NRD-Sample TraceOpaque.cs.hlsl:473 (0 to INF), :491, :665;
+// RTXPT GBufferHelpers.hlsli:191-194 (ComputeRayOrigin). Here the ray goes on from the drawn place, which the raster shows it
+// reaches. OURS: which pixel is ground, for NVIDIA draws what it traces and needs no such question; how far off its height a
+// pixel can lie: DepthPlaceError along the camera's way, half the gap at most, nearer the drawn ground than the traced one.]
 float4 StartPlace(float4 position) {
 #if !defined(CONTROL_GROUND_START_DRAWN)
 #if !defined(LAB_GROUND_DRAWN_LIFTED)  // tests only: a recording's camera texel is older than the mark
   if (sun[uint2(1, 0)].w < GROUND_DRAWN_LIFTED) return position;
 #endif
   const float3 camera = sun[uint2(1, 0)].xyz;
-  const float lifted = GROUND_LIFT * saturate((distance(position.xz, camera.xz) - GROUND_LIFT_FROM) * GROUND_LIFT_RISE);
-  const float gap = (position.y > 0.f) ? lifted : GROUND_LIFT - lifted;
-  // Between the two lifted halves no ground is drawn (the campaign's sea lies there, at 0).
-  if (gap <= 0.f || abs(position.y) <= max(lifted, 1.0001659e-3f)) return position;
 #if defined(MUTANT_GROUND_START_ALL)
-  return float4(position.x, position.y - gap, position.zw);
+  return float4(position.x, position.y - GROUND_LIFT * saturate((distance(position.xz, camera.xz) - GROUND_LIFT_FROM) * GROUND_LIFT_RISE), position.zw);
 #else
   const float3 to_camera = normalize(camera - position.xyz);
   const float depth_error = DepthPlaceError(position.w);
-  const float quarter_pixel = QuarterPixel(position.xyz);
-  const float3 way = -2.f * depth_error * to_camera - float3(0.f, quarter_pixel + 1.5f * gap, 0.f);  // as far down as the half gap below accepts
+  const float3 way = -2.f * depth_error * to_camera - float3(0.f, 1.5f * GROUND_LIFT, 0.f);  // as far down as the half gap below accepts
   RayDesc ray;
-  ray.Origin = position.xyz + to_camera * depth_error + float3(0.f, quarter_pixel, 0.f);
+  ray.Origin = position.xyz + to_camera * depth_error;
   ray.Direction = normalize(way);
   ray.TMin = 0.f;
   ray.TMax = length(way);
@@ -77,36 +69,52 @@ float4 StartPlace(float4 position) {
   query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE & ~LEAVES, ray);
   query.Proceed();
   if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return position;
-  const float3 normal = HitNormal(query.CommittedInstanceID() + query.CommittedGeometryIndex(), query.CommittedPrimitiveIndex(), ray.Direction,
-                                  query.CommittedObjectToWorld3x4());
+  const uint corners_at = (records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].y + query.CommittedPrimitiveIndex()) * 36u;
+  const float3x4 to_world = query.CommittedObjectToWorld3x4();
+  float3 corners[3];
+  float3 lifts;  // the drawn corner's height over the traced one
+  [unroll]
+  for (uint corner = 0u; corner < 3u; ++corner) {
+    const float3 place = mul(to_world, float4(asfloat(position_pool.Load3(corners_at + corner * 12u)), 1.f));
+    corners[corner] = place;
+    lifts[corner] = GROUND_LIFT * ((place.y < 0.f ? 1.f : 0.f) + sign(place.y) * saturate((distance(place.xz, camera.xz) - GROUND_LIFT_FROM) * GROUND_LIFT_RISE));
+  }
+  const float3 one = corners[1] - corners[0];
+  const float3 two = corners[2] - corners[0];
+  const float3 across = cross(one, two);
+  const float3 normal = normalize(across) * (across.y < 0.f ? -1.f : 1.f);
   if (normal.y < 0.1f) return position;
-  // The met triangle's plane straight below the pixel; half the gap: nearer the ground's place than the drawn one.
-  const float height_below = PlaneHeight(ray.Origin + ray.Direction * query.CommittedRayT(), normal, position.xyz);
-  if (abs(height_below - (position.y - gap)) > 0.5f * gap) return position;
-#if !defined(MUTANT_GROUND_START_NOT_SHOWN)
-  ray.TMax = 2.f * (depth_error + quarter_pixel);
-  ray.Origin = position.xyz + to_camera * (0.5f * ray.TMax);
-  ray.Direction = -to_camera;
-  SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) shown;
-  shown.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE | GRASS, ray);
-  while (shown.Proceed()) {
-    if (CANDIDATE_PASSES(shown)) shown.CommitNonOpaqueTriangleHit();
-  }
-  if (shown.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-    const uint record = shown.CommittedInstanceID() + shown.CommittedGeometryIndex();
-    const float3 shown_normal = HitNormal(record, shown.CommittedPrimitiveIndex(), ray.Direction, shown.CommittedObjectToWorld3x4());
-    if (((records[record].z >> 16) & RECORD_MASKED) != 0u || shown_normal.y < 0.1f
-        || abs(PlaneHeight(ray.Origin + ray.Direction * shown.CommittedRayT(), shown_normal, position.xyz) - height_below) > 0.5f * gap) {
-      return position;
-    }
-  }
-#endif
-#if defined(MUTANT_GROUND_START_RAISED)
-  const float height = 2.f * position.y - height_below;
+  const float2 flat = position.xz - corners[0].xz;
+  const float2 along = float2(flat.y * two.x - flat.x * two.z, flat.x * one.z - flat.y * one.x) / across.y;  // the pixel's place in the triangle's two sides
+  const float gap = lifts.x + dot(along, lifts.yz - lifts.x);
+  const float height_below = corners[0].y + dot(along, float2(one.y, two.y));
+#if defined(MUTANT_GROUND_START_HALF_GAP)
+  const float off = 0.5f * gap;
 #else
-  const float height = height_below;
+  const float off = min(depth_error * abs(dot(to_camera, normal)) / normal.y, 0.5f * gap);
 #endif
-  return float4(LeavingOrigin(float3(position.x, height, position.z), normal, 4.f * max(abs(position.x), max(abs(position.y), abs(position.z)))), -position.w);
+  if (abs(position.y - gap - height_below) >= off) return position;  // no gap: drawn where it is traced
+  float3 start;
+  if (GROUND_START_BELOW) {
+    start = LeavingOrigin(float3(position.x, height_below, position.z), normal, 4.f * max(abs(position.x), max(abs(position.y), abs(position.z))));
+  } else {
+    ray.Origin = position.xyz;
+    ray.Direction = -to_camera;
+    ray.TMax = 1.e4f;
+    SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) onward;
+    onward.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE | GRASS, ray);
+    while (onward.Proceed()) {
+      if (CANDIDATE_PASSES(onward)) onward.CommitNonOpaqueTriangleHit();
+    }
+    if (onward.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return position;
+    const SurfacePoint met = HitSurfacePoint(onward.CommittedInstanceID() + onward.CommittedGeometryIndex(), onward.CommittedPrimitiveIndex(),
+                                             onward.CommittedTriangleBarycentrics(), onward.CommittedObjectToWorld3x4(), ray.Direction);
+    start = LeavingOrigin(met.position, met.face_normal, met.error_scale);
+  }
+#if defined(MUTANT_GROUND_START_RAISED)
+  start = 2.f * position.xyz - start;
+#endif
+  return float4(start, -position.w);
 #endif
 #else
   return position;

@@ -56,11 +56,14 @@
 //    weight) fails the cube of 1 and the roof, MUTANT_REFLECT_MIRROR_ENVIRONMENT (the cube along the mirror direction) the
 //    two-tone one, MUTANT_REFLECT_NO_LEFT_OUT_MARK (no -1) the mark.
 // 12. Ground drawn off the traced one (R-2613, Attila's lift; rt_start_place.hlsli; fixed values in either mode): a wall 6 cm
-//    high beside seven places, a low sun behind it. From the traced ground the wall blocks the sun's ray, from 9 cm over it none
-//    does. With the camera's texel marked (2): dark far and near, above and below height 0 and halfway through the lift's rise,
-//    lit on a slab that stands where the ground would be drawn and at the foot of an upright board, 6 cm over the ground.
-//    Unmarked (1): each start where the pixel is. CONTROLs MUTANT_GROUND_START_RAISED (up, not down), MUTANT_GROUND_START_ALL (the
-//    slab taken as ground) and MUTANT_GROUND_START_NOT_SHOWN (the board's foot taken as ground) must fail.
+//    high beside nine places, a low sun behind it. From the traced ground the wall blocks the sun's ray, from 9 cm over it none
+//    does. With the camera's texel marked (2) the start is on the ground: where the camera's ray meets it (NVIDIA's: 20 cm on
+//    at 100 m, past the first place's wall, before the ninth's) or, by CONTROL_GROUND_START_BELOW, straight below (the other way
+//    round); on both dark near, below height 0, halfway through the lift's rise and 19.5 m away on a triangle whose far corners
+//    are lifted; lit on a slab that stands where the ground would be drawn and at the foot of an upright board, 6 cm over
+//    the ground. Unmarked (1): each start where the pixel is. In both arms MUTANT_GROUND_START_RAISED (up, not down),
+//    MUTANT_GROUND_START_ALL (the slab taken as ground) and MUTANT_GROUND_START_HALF_GAP (the board's foot taken as ground) must
+//    fail.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -2194,36 +2197,37 @@ int main(int argc, char** argv) {
 
   // 12. Rays of ground drawn off the traced one start on the traced one.
   {
-    constexpr uint32_t PLACES = 7;  // a column each
-    constexpr uint32_t SIDE = 8;
+    constexpr uint32_t PLACES = 9;  // a column each
+    constexpr uint32_t SIDE = 16;
     constexpr uint32_t SUN_SHADOWS = 1u;
     constexpr uint32_t PART_SUN = 1u << 30;
     struct Place {
       double x;       // from the camera
       double traced;  // the captured ground's height
-      double drawn;
-      bool slab;   // stands where the ground would be drawn
-      bool board;  // upright, the pixel on its foot
-      std::array<uint8_t, 2> lit;  // unmarked, marked
+      double drawn;   // the corners' lifts between them, on the ground
+      double half;    // the ground's half width
+      double wall;    // from the pixel
+      bool slab;      // stands where the ground would be drawn
+      bool board;     // upright, the pixel on its foot
+      std::array<uint8_t, 3> lit;  // unmarked; marked: straight below, NVIDIA's
     };
-    constexpr std::array<Place, PLACES> places = {{{100.0, 5.0, 5.09, false, false, {1, 0}},
-                                                   {110.0, -5.09, -5.09, false, false, {0, 0}},
-                                                   {10.0, 5.0, 5.0, false, false, {0, 0}},
-                                                   {14.0, -5.09, -5.0, false, false, {1, 0}},
-                                                   {25.0, 5.0, 5.045, false, false, {1, 0}},
-                                                   {120.0, 5.0, 5.09, true, false, {1, 1}},
-                                                   {130.0, 5.0, 5.06, false, true, {1, 1}}}};
+    constexpr std::array<Place, PLACES> places = {{{100.0, 5.0, 5.09, 1.0, 0.05, false, false, {1, 0, 1}},
+                                                   {110.0, -5.09, -5.09, 1.0, 0.05, false, false, {0, 0, 0}},
+                                                   {10.0, 5.0, 5.0, 1.0, 0.05, false, false, {0, 0, 0}},
+                                                   {14.0, -5.09, -5.0, 1.0, 0.05, false, false, {1, 0, 0}},
+                                                   {25.0, 5.0, 5.04518, 1.0, 0.05, false, false, {1, 0, 0}},
+                                                   {-19.5, 5.0, 5.03833, 9.0, 0.05, false, false, {1, 0, 0}},
+                                                   {120.0, 5.0, 5.09, 1.0, 0.05, true, false, {1, 1, 1}},
+                                                   {130.0, 5.0, 5.06, 1.0, 0.05, false, true, {1, 1, 1}},
+                                                   {105.0, 5.0, 5.09, 1.0, 0.26, false, false, {1, 1, 0}}}};
     std::vector<std::array<float, 3>> ground;
-    std::vector<uint32_t> ground_up;  // the triangles' normals, OctahedralDecode's
     std::vector<std::array<float, 4>> ground_positions(size_t{SIDE} * SIDE);
     for (uint32_t place = 0; place < PLACES; ++place) {
-      const auto& [x, traced, drawn, slab, board, lit] = places[place];
-      quad(&ground, {x, traced, 0.0}, {1.0, 0.0, 0.0}, {0.0, 0.0, 1.0});
-      quad(&ground, {x + 0.05, traced + 0.03, 0.0}, {0.0, 0.03, 0.0}, {0.0, 0.0, 1.0});
+      const auto& [x, traced, drawn, half, wall, slab, board, lit] = places[place];
+      quad(&ground, {x, traced, 0.0}, {half, 0.0, 0.0}, {0.0, 0.0, 1.0});
+      quad(&ground, {x + wall, traced + 0.03, 0.0}, {0.0, 0.03, 0.0}, {0.0, 0.0, 1.0});
       if (slab) quad(&ground, {x, drawn, 0.0}, {0.02, 0.0, 0.0}, {0.0, 0.0, 1.0});
-      ground_up.resize(ground.size() / 3, 0x7FFF0000u);  // +y (no low wall's is read)
       if (board) quad(&ground, {x, traced + 0.05, 0.0}, {0.0, 0.05, 0.0}, {0.0, 0.0, 1.0});
-      ground_up.resize(ground.size() / 3, 0x00008001u);  // -x
       for (uint32_t y = 0; y < SIDE; ++y) {
         ground_positions[size_t{y} * SIDE + place] = {static_cast<float>(x), static_cast<float>(drawn), 0.01f * y,
                                                      static_cast<float>(std::hypot(x, drawn - 50.0))};
@@ -2232,22 +2236,27 @@ int main(int argc, char** argv) {
     const Scene ground_scene = build_scene(ground);
     const std::array<uint32_t, 4> ground_record = {};
     ComPtr<ID3D12Resource> ground_records = upload(ground_record.data(), sizeof(ground_record));
-    ComPtr<ID3D12Resource> ground_normals = upload(ground_up.data(), ground_up.size() * 4);
+    ComPtr<ID3D12Resource> ground_corners = upload(ground.data(), ground.size() * sizeof(ground[0]));
     ComPtr<ID3D12Resource> ground_texture = texture(SIDE, SIDE, DXGI_FORMAT_R32G32B32A32_FLOAT);
     ComPtr<ID3D12Resource> low_sun_texture = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
     ComPtr<ID3D12Resource> lit_texture = texture(SIDE, SIDE, DXGI_FORMAT_R8_UNORM);
     fill(ground_texture.Get(), ground_positions.data(), 16);
     CHECK(execute());
-    const std::array<const wchar_t*, 4> controls = {nullptr, L"MUTANT_GROUND_START_RAISED", L"MUTANT_GROUND_START_ALL", L"MUTANT_GROUND_START_NOT_SHOWN"};
-    for (const wchar_t* control : controls) {
+    const std::array<const wchar_t*, 4> controls = {nullptr, L"MUTANT_GROUND_START_RAISED", L"MUTANT_GROUND_START_ALL", L"MUTANT_GROUND_START_HALF_GAP"};
+    for (uint32_t run = 0; run < 2 * controls.size(); ++run) {
+      const wchar_t* control = controls[run / 2];
+      const uint32_t camera_way = run % 2;
+      std::vector<std::wstring> defines;
+      if (control != nullptr) defines.push_back(control);
+      if (camera_way == 0) defines.push_back(L"CONTROL_GROUND_START_BELOW");
       Pass trace;
-      CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", control != nullptr ? std::vector<std::wstring>{control} : std::vector<std::wstring>{}, &trace));
+      CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", defines, &trace));
       std::map<std::string, ID3D12Resource*> bound = {{"scene", ground_scene.tlas.Get()},
                                                       {"positions", ground_texture.Get()},
                                                       {"sun", low_sun_texture.Get()},
                                                       {"records", ground_records.Get()},
                                                       {"visibility", lit_texture.Get()}};
-      if (control != controls[2]) bound["normal_pool"] = ground_normals.Get();  // that one asks no ray, so reads no normal
+      if (control != controls[2]) bound["position_pool"] = ground_corners.Get();  // that one asks no ray, so reads no corner
       bind_pass(&trace, bound);
       set_uint(&trace, "Settings", "frame", 1);
       set_uint(&trace, "Settings", "flags", SUN_SHADOWS | PART_SUN);
@@ -2268,13 +2277,14 @@ int main(int argc, char** argv) {
         CHECK(dispatch(&trace, SIDE, SIDE));
         const std::vector<uint8_t> lit = read(lit_texture.Get(), 1);
         for (uint32_t place = 0; place < PLACES; ++place) {
-          for (uint32_t y = 0; y < SIDE; ++y) wrong += (lit[size_t{y} * SIDE + place] != places[place].lit[marked] * 255) ? 1 : 0;
-          if (control == nullptr) std::printf("  12 place %u, marked %u: %u (want %u)\n", place, marked, lit[place], places[place].lit[marked] * 255u);
+          const uint8_t want = places[place].lit[marked * (1 + camera_way)] * 255;
+          for (uint32_t y = 0; y < SIDE; ++y) wrong += (lit[size_t{y} * SIDE + place] != want) ? 1 : 0;
+          if (control == nullptr) std::printf("  12 place %u, marked %u: %u (want %u)\n", place, marked, lit[place], want);
         }
       }
       const bool holds = (wrong == 0) == (control == nullptr);
-      std::printf("%s 12 rays of ground drawn off the traced one%ls%ls: %zu of %u texels wrong\n", holds ? "PASS" : "FAIL",
-                  control != nullptr ? L", CONTROL " : L"", control != nullptr ? control : L"", wrong, PLACES * SIDE * 2);
+      std::printf("%s 12 rays of ground drawn off the traced one, %s%ls%ls: %zu of %u texels wrong\n", holds ? "PASS" : "FAIL",
+                  camera_way != 0 ? "NVIDIA's" : "straight below", control != nullptr ? L", CONTROL " : L"", control != nullptr ? control : L"", wrong, PLACES * SIDE * 2);
       if (!holds) ++failures;
     }
   }
