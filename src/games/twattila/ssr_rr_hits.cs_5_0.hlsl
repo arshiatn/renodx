@@ -48,6 +48,12 @@ Texture2D<float4> t_normal : register(t2);
 Texture2D<uint4> t_stencil : register(t3);
 RWTexture2D<float> t_rw_hit_distance : register(u0);
 
+#ifdef SSR_REDUCED_ON_PIXEL  // ssr00's test arm
+#define READ_SHIFT (0.25f * g_screen_size.zw)
+#else
+#define READ_SHIFT 0.f
+#endif
+
 static const float SKY_HIT_DISTANCE = 65504.f;  // dlaa_bridge.h RR_SKY_HIT_DISTANCE
 
 float Distance(float depth)
@@ -77,7 +83,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
       const int2 texel = clamp(first + int2(index & 1, index >> 1), 0, last);
       const float2 candidate = t_hit.Load(int3(texel, 0));
       const float2 texel_uv = g_screen_size.zw * (g_vpos_texel_offset + (float2(texel) + 0.5f));
-      const float texel_depth = t_depth.SampleLevel(s_depth, texel_uv / g_buffers_scale, 0.f);
+      const float texel_depth = t_depth.SampleLevel(s_depth, texel_uv / g_buffers_scale + READ_SHIFT, 0.f);
       const float apart = abs(Distance(texel_depth) - Distance(depth));
       if ((candidate.y > -1.5f || g_keep_rays != 0u) && apart < nearest)
       {
