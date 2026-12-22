@@ -39,7 +39,7 @@ struct AoReader {
   UINT ao_slot = UINT_MAX;  // its t_ssao (the game's bytes' reflection)
 };
 
-// The rays' AO at `slot` in place of the game's view there when it is the one this frame's combine read: that game view
+// The rays' AO at `slot` in place of the game's view there when it is of the texture this frame's combine read: that game view
 // (bind it again after the draw), else null (nothing changed).
 inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> BindRaysAo(ID3D11DeviceContext* native, UINT slot) {
   if (!rt_scene::internal::active.load(std::memory_order_relaxed)) return {};
@@ -48,7 +48,7 @@ inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> BindRaysAo(ID3D11DeviceC
   if (!game_ao) return {};
   auto& runtime = rt_scene::internal::runtime;
   const std::shared_lock lock(runtime.mutex);
-  if (runtime.combined_frame != runtime.frame || game_ao != runtime.game_ao || !runtime.objects.combined_srv) return {};
+  if (runtime.combined_frame != runtime.frame || !ao_at_sun::SameTexture(game_ao.Get(), runtime.game_ao.Get()) || !runtime.objects.combined_srv) return {};
   native->PSSetShaderResources(slot, 1, runtime.objects.combined_srv.GetAddressOf());
   return game_ao;
 }

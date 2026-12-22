@@ -1241,7 +1241,7 @@ constexpr std::array<twattila::ao_readers::AoReader, 6> AO_READERS = {{
     {.shader_hash = 0x0AC579F6, .ao_slot = 7}, {.shader_hash = 0x47D75349, .ao_slot = 7}, {.shader_hash = 0xC8BD2B2F, .ao_slot = 7},
 }};
 // The Graphics page's texts, the ambient occlusion's its own: no method but the game's needs the in-game SSAO (Thrones of
-// Britannia shows ATTILA_TEXTS, and has no AO at its sun draws).
+// Britannia shows ATTILA_TEXTS).
 constexpr twattila::graphics_page::Texts PAGE_TEXTS = [] {
   twattila::graphics_page::Texts texts = twattila::graphics_page::ATTILA_TEXTS;
   texts.ao_tooltip = "Soft shadows in corners and where objects meet the ground.\n"
@@ -1951,13 +1951,22 @@ bool configured = false;
 bool attached = false;
 bool addon_registered = false;
 
-// The rigid meshes' G-buffer pixel shaders that clip at t0's alpha, s_diffuse_map.w < 0.5 as the shadow pass's F79BFB14 does
-// (the 37 rigid* ps30_gbuffer_alpha_test* builds; the game's MSAA ones left out: nothing is traced then). ED1DF335 has a twin.
-constexpr auto RIGID_CUT_OUT_PIXEL_SHADERS = WithTwins<1>(std::array<uint32_t, 37>{
-    0x0069F57A, 0x09498A96, 0x0A8BBC5F, 0x0B2E4EF3, 0x16E43D59, 0x1733561B, 0x1AC82C71, 0x24B20769, 0x28A81CD9, 0x2FCED6CB,
-    0x3C06254D, 0x3C9421DE, 0x3ECE23B2, 0x3EF5FA61, 0x44DC5130, 0x5560D020, 0x55DD232B, 0x5B1C190B, 0x6271F240, 0x6A12625A,
-    0x6F37D4B5, 0x74A3660B, 0x77EB1C4C, 0x7BC34D3D, 0x7CD688A6, 0x82339694, 0x9D4B9483, 0xB1DE96D0, 0xB73E79EA, 0xBE73BF09,
-    0xC000EF5D, 0xC52BDF44, 0xD31C766E, 0xD647EB4D, 0xED1DF335, 0xFB375073, 0xFE75A608,
+// The rigid meshes' G-buffer pixel shaders that clip at t0's alpha, s_diffuse_map.w < 0.5 as the shadow pass's F79BFB14 does:
+// the rigid* ps30_gbuffer_alpha_test* and ps30_gbuffer_shroud builds and blood.pack's ps30_gbuffer_unlit (54), and The Dawnless
+// Days' own builds of them (38, Thrones of Britannia's bytes; ED1DF335's is in TDD_TWINS). The game's MSAA ones left out: nothing
+// is traced then.
+constexpr auto RIGID_CUT_OUT_PIXEL_SHADERS = WithTwins<1>(std::array<uint32_t, 92>{
+    0x0069F57A, 0x066ED02C, 0x09498A96, 0x0A8BBC5F, 0x0B2E4EF3, 0x16E43D59, 0x1733561B, 0x1AC82C71, 0x1C00E2A7, 0x24B20769,
+    0x28A81CD9, 0x2FCED6CB, 0x3396177D, 0x3C06254D, 0x3C1933B5, 0x3C9421DE, 0x3ECE23B2, 0x3EF5FA61, 0x44DC5130, 0x45C72D95,
+    0x5560D020, 0x55DD232B, 0x5B1C190B, 0x6271F240, 0x63770DE9, 0x6A12625A, 0x6F37D4B5, 0x747C526F, 0x74A3660B, 0x77EB1C4C,
+    0x78FC6631, 0x7BC34D3D, 0x7CD688A6, 0x82339694, 0x8CAC9102, 0x9D4B9483, 0xA2FDC7F0, 0xA2FFDE1A, 0xA4B53502, 0xABA095DC,
+    0xB1DE96D0, 0xB73E79EA, 0xB86CB3E9, 0xBE73BF09, 0xC000EF5D, 0xC52BDF44, 0xCEC593C4, 0xD31C766E, 0xD647EB4D, 0xDDF8DF8D,
+    0xED1DF335, 0xFB375073, 0xFE75A608, 0xFF8F4ECD,
+    // The Dawnless Days'
+    0x0056B78C, 0x01ACD6C2, 0x0E5307A6, 0x1510CB48, 0x1EE6AEC5, 0x21398457, 0x23757057, 0x2402AF6E, 0x242A1BF7, 0x2A0DA9AE,
+    0x3629E93B, 0x45D2BF7F, 0x4B7ECF95, 0x4D25E7A7, 0x525E78EA, 0x56DE86E2, 0x5956D876, 0x59E5F1B0, 0x661E61E8, 0x6D717B4A,
+    0x77CB4EED, 0x789B6AA8, 0x7CBAFFD5, 0x84994418, 0x8B6D36E6, 0x8C335013, 0x8CFC9F30, 0xA130A3B1, 0xA2AA8862, 0xA3BE1B1A,
+    0xB80057C6, 0xBB4B5936, 0xBB883B12, 0xC2218373, 0xC650CB59, 0xCA9A7075, 0xDC717A92, 0xE9F95198,
 });
 
 // The units' G-buffer pixel shaders that clip at t0's alpha (weighted ps30_gbuffer without noclip; names.tsv; with the
