@@ -353,7 +353,7 @@ constexpr uint32_t PATH_KEEP_LIGHT_FRAMES = 2;
 // Path Tracing SER (v18, with the paths or the reflections): DXR 1.2's shader execution reordering for their rays.
 constexpr uint32_t RT_PATH_SER = 128;
 // SHaRC Radiance Cache (v18, with the paths): NVIDIA's SHaRC in place of the helper's own world radiance cache for what
-// the screen does not know. A reflections request's too (older helpers ignore it there): they read what the paths filled.
+// the screen does not know. A reflections request's too (this year's helpers before it ignore it there): they read what the paths filled.
 constexpr uint32_t RT_PATH_SHARC = 256;
 // Reflection Reuse from ReSTIR GI (v19, a reflections request's, with the paths' ReSTIR GI this frame): the reflections'
 // rougher lobes resample the Light Bounce's reservoir at their texel with their own rays' light.

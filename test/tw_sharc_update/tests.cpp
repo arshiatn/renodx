@@ -570,6 +570,7 @@ int main(int argc, char** argv) {
   const std::string helper = repository + "\\src\\games\\twattila\\dlaa_helper";
   const std::string own = repository + "\\test\\tw_sharc_update";
   const bool validated = parts == "0";
+  if (!validated && parts.find('0') != std::string::npos) gpu::Fail("part 0 (the debug layer) runs alone: -Parts 0");
   if (validated) {
     ComPtr<ID3D12Debug1> debug;
     if (FAILED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) gpu::Fail("no debug layer");
@@ -1043,10 +1044,12 @@ int main(int argc, char** argv) {
 
   if (parts.find('5') != std::string::npos) {
     // The shipped reader, with `changes`.
-    const auto reader_of = [&](const Changes& changes, bool wide) {
+    const auto reader_of = [&](const Changes& changes, bool wide, bool reflection = false) {
       const std::string folder = copy_of({{"rt_sharc_path.hlsli", changes}, {"rt_path.hlsli", {}}});
       CopyFileA((own + "\\reader.hlsl").c_str(), (folder + "\\reader.hlsl").c_str(), FALSE);
-      return gpu.Compile(folder + "\\reader.hlsl", "main", {"-T", "cs_6_6", "-I", helper, "-I", rtxdi, "-I", wide ? sharc_wide : sharc, "-I", own, "-D", "SHARC", "-D", "SHARC_QUERY=1"});
+      std::vector<std::string> arguments = {"-T", "cs_6_6", "-I", helper, "-I", rtxdi, "-I", wide ? sharc_wide : sharc, "-I", own, "-D", "SHARC", "-D", "SHARC_QUERY=1"};
+      if (reflection) arguments.insert(arguments.end(), {"-D", "REFLECT"});
+      return gpu.Compile(folder + "\\reader.hlsl", "main", arguments);
     };
     const Scene far_scene = BuildScene(&gpu, [&] {
       std::vector<Triangle> triangles = closed.triangles;
@@ -1169,9 +1172,17 @@ int main(int argc, char** argv) {
     settle(&wide_closed, REMIX.settle);
     const double later = Mean(wide_closed.Read());
     const Changes lit = {{own_call, "1.f"}};
-    gpu::Pass real_reader = reader_of(lit, true);
-    for (const float cone : {0.f, 3.5f}) {
-      judge(&wide_closed, &real_reader, {.bounces = 2, .sky = 0.f, .cone = cone, .frames = 8}, 1.0 + later, 0.005, "", std::format("the update's own voxels ({:.4f}), gate {}", later, (cone > 0.f) ? "RTXPT's" : "Remix's"));
+    for (const bool reflection : {false, true}) {
+      gpu::Pass real_reader = reader_of(lit, true, reflection);
+      for (const float cone : {0.f, 3.5f}) {
+        judge(&wide_closed, &real_reader, {.bounces = 2, .sky = 0.f, .cone = cone, .frames = 8}, 1.0 + later, 0.005, "",
+              std::format("{}the update's own voxels ({:.4f}), gate {}", reflection ? "the reflections' build, " : "", later, (cone > 0.f) ? "RTXPT's" : "Remix's"));
+      }
+    }
+    for (const auto& [name, before, after] : {std::tuple{"the reflections read no voxel", "  light_there = 0.f;\n  const float voxel", "  light_there = 0.f;\n#if defined(REFLECT)\n  return false;\n#endif\n  const float voxel"},
+                                              std::tuple{"a reflected hit's own light twice", "    radiance += throughput\n                * 1.f;", "    radiance += throughput * (bounce ? 1.f : 2.f);"}}) {
+      gpu::Pass reader = reader_of(also(lit, {{before, after}}), true, true);
+      judge(&wide_closed, &reader, {.bounces = 2, .sky = 0.f, .frames = 8}, 1.0 + later, 0.005, name, "those voxels");
     }
     const auto real_fault = [&](const std::string& name, const std::string& changed) {
       gpu::Pass reader = reader_of(also(lit, {{lookup, changed}}), true);
@@ -1305,13 +1316,25 @@ int main(int argc, char** argv) {
         {"a reflection reservoir's", "path_start = ScreenCone(position.w, GgxReflectionDensity(n_dot_v, saturate(dot(normal, normalize(view + direction))), alpha), sqrt(alpha));\n", "path_start = ScreenCone(position.w, 1.f, 1.f);\n"},
         {"the add-on tells every camera cut", "                  | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),\n",
          "                  | ((runtime.settings.sharc && camera_cut::untold_cut.load(std::memory_order_relaxed)) ? dlaa_bridge::RT_DI_RESET : 0u),\n"},
-        {"the reflections ask for the cache with the paths' torches", "                 | ((runtime.settings.sharc && runtime.settings.path_tracing)\n"
+        {"the reflections ask for the cache with the paths' torches", "                 | ((runtime.settings.reflections && runtime.settings.sharc && runtime.settings.path_tracing)\n"
                                                                     "                        ? (dlaa_bridge::RT_PATH_SHARC | (runtime.settings.path_torch_light ? dlaa_bridge::RT_PATH_TORCH_LIGHT : 0u))\n",
          "                 | (runtime.settings.sharc\n                        ? dlaa_bridge::RT_PATH_SHARC\n"},
         {"one it saw waits for a trace", "  if (measure.cut) {\n    camera_cut::untold_cut.store(true, std::memory_order_relaxed);\n  }\n", ""},
         {"that was made", "  if (traced) {\n    camera_cut::untold_cut.store(false, std::memory_order_relaxed);\n  }\n", "  camera_cut::untold_cut.store(false, std::memory_order_relaxed);\n"},
         {"the trace's own pass looks for it", "      anti_aliasing::NoteMainCamera(camera.Get());\n    }\n    internal::Trace(native, depth.Get(), camera.Get());\n",
          "    }\n    internal::Trace(native, depth.Get(), camera.Get());\n"},
+        {"the reflections run their build that reads it", "            if (twin->state) return twin->state.Get();\n",
+         ""},
+        {"their torches have their size", "        if (sharc && reflections) {\n          set_light_size(shared.rt_light_size);\n        }\n",
+         ""},
+        {"the torches' cells are this frame's", "          if (!reflections || regir_frame_ != frame) {\n",
+         "          if (regir_frame_ == UINT32_MAX) {\n"},
+        {"its buffers are bound for every reader", "        if (sharc) {\n          list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, sharc_buffers_[0]->GetGPUVirtualAddress());\n",
+         "        if (sharc && !reflections) {\n          list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, sharc_buffers_[0]->GetGPUVirtualAddress());\n"},
+        {"the sun draw's trace looks for the cut too", "    anti_aliasing::NoteMainCamera(camera.Get());\n    internal::Trace(native, depth.Get(), camera.Get());\n  }\n",
+         "    internal::Trace(native, depth.Get(), camera.Get());\n  }\n"},
+        {"the paths ask for it", "| (runtime.settings.sharc ? dlaa_bridge::RT_PATH_SHARC : 0u)\n",
+         "\n"},
         {"a new scene gives the buffers back", "    if (version >= 24 && shared.rt_kept_frames == 1) {\n      for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {\n", "    if (version >= 24 && shared.rt_kept_frames == 1) {\n"},
     };
     const auto broken = [&](const std::string& text) {

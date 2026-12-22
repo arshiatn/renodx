@@ -4,7 +4,7 @@
 # -Bin: the folder of dxcompiler.dll and dxil.dll. -Rtxdi: RTXDI-Library's root, -Sharc: SHaRC 1.8.3's (build\downloads'
 # extracted). -Triangles: part 3's, nine floats each ('-': made up). -Out: the test program's folder.
 # On the graphics card, under a shared ticket of tools/tw's GPU lock. -Step build (inside build_lock), then -Step run, so no
-# build slot waits for the card; without it both. -Parts: some of the six parts alone, e.g. 34.
+# build slot waits for the card; without it both. -Parts: some of the six parts alone, e.g. 34; 0 (the debug layer) in a run of its own.
 param([string]$Bin = '', [string]$Rtxdi = '', [string]$Sharc = '', [string]$Out = '', [string]$Triangles = '-',
       [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Parts = '123456', [int]$Seconds = 170)
 $ErrorActionPreference = 'Stop'
