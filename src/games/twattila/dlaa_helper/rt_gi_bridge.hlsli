@@ -166,10 +166,12 @@ bool GiSampleVisible(RAB_Surface surface, float3 sample_position) {
 bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 sample_position) {
   return GiSampleVisible(surface, sample_position);
 }
-// Without last frame's scene, this frame's surface in this frame's scene [REF RTXPT RtxdiApplicationBridge.hlsli:814-819, RTXDI
-// FullSample RAB_VisibilityTest.hlsli:156-162].
+// From last frame's surface, as RTXDI's FullSample by default [REF RAB_VisibilityTest.hlsli:156-162, LightingPasses.h:81
+// enablePrevTLAS], but in this frame's scene [OURS: last frame's is not kept]. Its way without last frame's scene (RTXPT's too,
+// RtxdiApplicationBridge.hlsli:814-819) asks from this frame's surface: the history's place is another one (the permutation, the
+// five taps), and beside a plate a tenth of the light stays lost (test/tw_rt_gi part 14: 0.88 at its edge).
 bool RAB_GetTemporalConservativeVisibility(RAB_Surface surface, RAB_Surface previous_surface, float3 sample_position) {
-  return GiSampleVisible(surface, sample_position);
+  return GiSampleVisible(previous_surface, sample_position);
 }
 #endif
 
