@@ -76,7 +76,7 @@
   const bool planar = Planar(int2(id.xy), position, normal);
   const float4 start_place = StartPlace(position);
   const float3 origin = StartPast(RayOrigin(start_place, normal, planar), start_place);
-#if defined(CONTROL_SUN_START_TWO_STEPS) || defined(NRD_AO_HIT_DISTANCE)
+#if defined(CONTROL_SUN_START_TWO_STEPS)
   const bool turned_to_sun = (unselfed && sheet != NO_SHEET) || dot(normal, toward_sun.xyz) > 0.f;
   // A blade of grass: the game lights it by its G-buffer normal whichever way the blade's card is turned, so its pixels
   // take the sun's rays as those turned to the sun do (ShowsGrass). So does a sheet turned away without Banners Without
@@ -84,8 +84,6 @@
   // them), no grass or smoke, and no blocker distance (no penumbra): steps along its seams (bug4.md (e)). Its own sheet
   // still shades it (its folds farther along the ray).
   const bool sun_side = !turned_to_sun && (sheet != NO_SHEET || (near_grass && sun_part && ShowsGrass(position)));
-#endif
-#if defined(CONTROL_SUN_START_TWO_STEPS)
   const bool facing = turned_to_sun || sun_side;
 #endif
   float sun_visibility = 1.f;
@@ -95,18 +93,20 @@
   // TraceOpaque.cs.hlsl:586 `Luminance( Ldirect ) != 0`, sandbox 515d0d5; NRD README.md "NoL <= 0"]. That light is 0 where
   // the shading normal (the guides') faces away on a solid surface; cloth, grass, leaves and blades the game also lights
   // from behind still trace. [OURS: which pixel is a solid is asked by one extra ray across its own surface, as `shown`
-  // above; NVIDIA tests the unshadowed light's luminance, made of the material, and the G-buffer here holds none.]
+  // above (leaves and cloth, whose records are masked or thin, trace, and blades by ShowsGrass); NVIDIA tests the unshadowed
+  // light's luminance, made of the material, and the G-buffer here holds none.]
   bool sun_unlit = false;
-  if (sun_part && !sun_side && sheet == NO_SHEET && (flags & NRD_SUN) != 0u && (path_flags & PATH_GUIDES) != 0u) {
+  if (sun_part && sheet == NO_SHEET && (flags & NRD_SUN) != 0u && (path_flags & PATH_GUIDES) != 0u) {
     const float3 shading_normal = guide_normals[id.xy].xyz;
-    if (dot(shading_normal, shading_normal) > 0.5f && dot(shading_normal, toward_sun.xyz) <= 0.f) {
+    if (dot(shading_normal, shading_normal) > 0.5f && dot(shading_normal, toward_sun.xyz) <= 0.f && !(near_grass && ShowsGrass(position))) {
       RayDesc own;
       own.Direction = normalize(position.xyz - sun[uint2(1, 0)].xyz);
       own.Origin = position.xyz - own.Direction * (2.f * offset);
       own.TMin = 0.f;
       own.TMax = 4.f * offset;
       TRACE_SURFACE(own_query, own)
-      sun_unlit = own_query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+      sun_unlit = own_query.CommittedStatus() == COMMITTED_TRIANGLE_HIT
+                  && ((records[own_query.CommittedInstanceID() + own_query.CommittedGeometryIndex()].z >> 16) & (RECORD_MASKED | RECORD_THIN)) == 0u;
     }
   }
   if (sun_unlit) sun_visibility = 0.f;
