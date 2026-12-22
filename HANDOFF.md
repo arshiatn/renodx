@@ -1648,6 +1648,7 @@
 - [x] 12-22 00:0x: R-2560: 12-23 00:0x: passed twice, byte for byte the same: beside a walking body our arms give the light NVIDIA's own form gives (384 starts, limits unchanged, the darker ground is caught at every frame). NVIDIA's own loss stays: ground within 1 m of the body about 35 % too dark. Its cure (Falcor's bounce point that moves with the body) is next.; R-2753: 12-23 00:0x: with the barrier 0 of 1,728 walking pictures differ between two runs; without it 10 of 512 were other pictures.; R-2564: 12-23 00:0x: by the uncovered view alone the rule applies to 71 % of its pixels in the first frame only, then to none; the walking box's view is no test.; R-2565: 12-23 00:0x: board 0.26 m +- 0.03, undecided against 0.25; NVIDIA's own settings answer it: longest history 4 leaves 5.0 % after 8 frames, longest age 4 without the map 0.0 %, noise no higher before Ray Reconstruction; after it not measured.; R-2436: 12-23 00:0x: steady shadow maps: all four must points are in (4096 at every Shadows level, also with Shadows Redrawn at 2 to 4, the campaign smoke keeps the game's form, no endless restart note); tests pass; not run in the game; merge after the ride. Owner: coord.
 - [x] 12-22 00:0x:  Owner: coord.
 - [x] 12-22 00:1x:  Owner: coord.
+- [x] 12-22 00:2x:  Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
