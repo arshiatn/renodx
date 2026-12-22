@@ -422,21 +422,32 @@ void TestCheckMode() {
   Tally tally;
   formation_sort::state.check = true;
   log_lines.clear();
+  // Two sorts of the light form, a unit too large and two with a missing man: left to the game, and counted.
+  std::vector<Pair> missing = List(5);
+  missing[2].man = nullptr;
+  Tally left;
+  Compare(List(5), {.passes = 1, .limit = 16.f}, &left);
+  Compare(List(5), {.passes = 1, .limit = 16.f}, &left);
+  Compare(List(formation_sort::MAN_LIMIT + 1), {}, &left);
+  Compare(missing, {}, &left);
+  Compare(missing, {}, &left);
+  Expect(left.wrong == 0 && left.ours == 0 && log_lines.empty(), "check mode: what the game keeps is the game's, without a line");
   for (uint32_t round = 0; round < 1000; ++round) {
     MakeUnit(RandomShape(&random, 5), &random);
     Compare(List(5), {}, &tally);
   }
-  Expect(tally.wrong == 0 && tally.ours == 1000 && log_lines.size() == 2
-             && log_lines[1] == "renodx_attila64: formation sort check: 1000 sorts of 5000 men equal to the game's",
-         "check mode: two lines for 1000 sorts");
+  Expect(tally.wrong == 0 && tally.ours == 1000 && log_lines.size() == 3
+             && log_lines[2] == "renodx_attila64: formation sort check: 1000 sorts of 5000 men equal to the game's, "
+                                "3 left to the game, 2 of its light form",
+         "check mode: three lines for 1000 sorts, with the sorts left to the game");
   MakeUnit({.men = 30, .turn = 90.f, .noise = 0.3f}, &random);
   std::vector<Pair> pairs = List(30);
   const EmptyCosts empty_costs;
   const bool first = formation_sort::Run(&WrongSort, &empty_costs, pairs.data(), pairs.data() + 30, nullptr, 0, FLT_MAX, *loader);
   std::vector<Pair> game = List(30);
   WrongSort(&empty_costs, game.data(), game.data() + 30, nullptr, 0, FLT_MAX);
-  Expect(first && std::memcmp(pairs.data(), game.data(), 30 * sizeof(Pair)) == 0 && !formation_sort::state.on && log_lines.size() == 3
-             && log_lines[2].find("DIFFERENT") != std::string::npos,
+  Expect(first && std::memcmp(pairs.data(), game.data(), 30 * sizeof(Pair)) == 0 && !formation_sort::state.on && log_lines.size() == 4
+             && log_lines[3].find("DIFFERENT") != std::string::npos,
          "check mode: a difference gives the game's pairs, one line, and the row is off");
   Expect(!formation_sort::Run(&WrongSort, &empty_costs, pairs.data(), pairs.data() + 30, nullptr, 0, FLT_MAX, *loader),
          "check mode: the game's function from then on");
@@ -602,7 +613,7 @@ int TestDll(const wchar_t* dll_path, std::wstring_view variant) {
   Expect(plugin.init(loader) == 0 && (plugin.block->rows_applied & RowBit(ROW_FORMATION_SORT)) != 0
              && *reinterpret_cast<const uint8_t*>(game_sort) == 0xe9
              && logged("formation sort: FormationSort 0 in [Attila64Plugin.Values]") == ((variant == L"key-0") ? 1 : 0)
-             && logged("formation sort: ") == ((variant == L"key-0") ? 1 : 0),
+             && logged("formation sort: ") == ((variant == L"key-0") ? 1 : 0) && logged(", formation sort on") == 1,
          "DLL: init puts the hook in; the row says something only when it is off");
   DeleteFileW(ini_path.c_str());
   Expect(sort(3, 0, FLT_MAX) == game[3] && sort(3, 0, FLT_MAX).by_game, "DLL: before the game's start the sort is the game's");
@@ -655,6 +666,8 @@ int wmain(int argc, wchar_t** argv) {
   if (const int mapped = MapGameElf(argv[1], &image); mapped != 0) return mapped;
   const LoaderApi api = MakeApi("", GAME_HI_MIN);
   loader = &api;
+  Expect(std::wstring_view(ROW_INI_KEYS[ROW_FORMATION_SORT]) == L"FormationSort" && FORMATION_SORT_DEFAULT == 1,
+         "the row's key stands at the row's number, and its default is on");
   if (At<uintptr_t>(reinterpret_cast<void*>(MAN_TABLE), 0xb0) != BEARING_FUNCTION) {
     std::printf("FAIL: the soldier's table is not where the test has it\n");
     return 1;
@@ -676,8 +689,9 @@ int wmain(int argc, wchar_t** argv) {
   TestUnits("small units", rounds, 1, 16, false);
   TestUnits("small units, every float mode", rounds / 4, 1, 16, true);
   TestUnits("units of 17 to 80 men", rounds / 50, 17, 80, false);
-  TestUnits("units of 81 to 200 men", rounds / 500, 81, 200, false);
-  TestUnits("units of 201 to 400 men", rounds / 5000, 201, 400, false);
+  TestUnits("units of 81 to 200 men", rounds / 100, 81, 200, false);
+  TestUnits("units of 201 to 400 men", rounds / 1000, 201, 400, false);
+  TestUnits("units of 401 to 512 men", rounds / 10000, 401, formation_sort::MAN_LIMIT, false);
   TestUnits("big units, every float mode", rounds / 5000, 81, 400, true);
   TestOddNumbers(rounds / 10);
   TestEdge();

@@ -129,6 +129,8 @@ static NearCodeWatch near_code_watch;
 // The early soldier sort's two entries (early_sort.hpp SceneUpdateEntry, NodeFreeEntry; sites and a step of their own)
 // pass on by a tail call; before it they call the game's task start and task wait under a frame of ours, and no frame
 // above either site catches (gates 30b5e20 and 33f9840).
+// The formation sort's hook keeps one around the game's position and bearing functions, and in its check mode around the
+// game's sort; none of them throws, and no frame above its site catches (gate 7453c0).
 using PackFn = pack_rows::PackFn;
 using ViewDrawFn = void(ATTILA64_GAME_CALL*)(void* node, void* context, void* view) noexcept;
 using ViewKindFn = uint32_t(ATTILA64_GAME_CALL*)(void* view) noexcept;
@@ -2391,7 +2393,7 @@ static ATTILA64_GAME_CALL void RigidPartHandler(trampoline::MidContext* context)
 }
 
 // ROW_FORMATION_SORT: the men of a unit sorted to the places of its formation (formation_sort.hpp Run), or the game's own
-// sort by a tail call. Its pairs, all of them written by then, are the only memory of the game's that ours changes.
+// sort by a tail call. Ours has written every pair when it returns true, and writes no other memory of the game's.
 static ATTILA64_GAME_CALL bool FormationSortEntry(const formation_sort::EmptyCosts* empty_costs, formation_sort::Pair* first,
                                                   formation_sort::Pair* last, void* calculator, uint32_t passes,
                                                   float limit) {

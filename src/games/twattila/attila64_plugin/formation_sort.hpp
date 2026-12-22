@@ -62,8 +62,8 @@ struct EmptyCosts {
 using SortFn = bool(ATTILA64_GAME_CALL*)(const EmptyCosts* empty_costs, Pair* first, Pair* last, void* calculator,
                                          uint32_t passes, float limit) noexcept;
 using PlacePositionFn = void(ATTILA64_GAME_CALL*)(float* position, const uint8_t* place) noexcept;
-using ManPositionFn = void(ATTILA64_GAME_CALL*)(float* position, const uint8_t* man, const void* place, bool by_row,
-                                                uint32_t row, bool wide) noexcept;
+using ManPositionFn = void(ATTILA64_GAME_CALL*)(float* position, const uint8_t* man, const void* place, bool wide,
+                                                uint32_t row, bool by_row) noexcept;
 using BearingFn = uintptr_t(ATTILA64_GAME_CALL*)(const uint8_t* man) noexcept;  // the low 16 bits
 
 inline constexpr uintptr_t PLACE_POSITION = 0x7f3330;  // three floats: x, height, z
@@ -74,7 +74,8 @@ inline constexpr size_t MAN_BEARING_SLOT = 0xb0 / sizeof(void*);
 inline constexpr size_t MAN_X = 0x78;
 inline constexpr size_t MAN_Z = 0x80;
 
-// A place that adds nothing: x + -0.0 has x's bits for every x, so the man's position at it is his offset.
+// A place that adds nothing: x + -0.0 has x's bits (rounding down makes +0 a -0, which no cost sees), so the man's
+// position at it is his offset.
 struct EmptyPlace {
   std::array<float, 6> position = {-0.f, -0.f, -0.f, 0.f, 0.f, 0.f};
   const void* path_piece = nullptr;
@@ -263,9 +264,10 @@ static Columns columns;
   return true;
 }
 
-// The check mode (a test key, never a player's): the game's function on a copy of the pairs first, then ours, compared
-// byte for byte. At a difference the game's pairs are taken, one line, and the game's function runs from then on.
-inline constexpr std::array<uint64_t, 3> CHECK_LINES = {1, 1000, 100000};
+// The check mode (a test key, never a player's): ours on the pairs, then the game's function on a copy made before,
+// compared byte for byte. At a difference the game's pairs are taken, one line, and the game's function runs from then on.
+// Its lines count the sorts left to the game too: the light form apart, the rest is what ours should have taken.
+inline constexpr std::array<uint64_t, 5> CHECK_LINES = {1, 100, 1000, 10000, 100000};
 struct State {
   std::atomic<bool> start_pending = false;  // the code check held at init and no game start has taken it yet
   bool on = false;     // from the game's start on, written there on its main thread before any battle
@@ -273,6 +275,8 @@ struct State {
   // The sorting thread's.
   uint64_t checked = 0;
   uint64_t checked_men = 0;
+  uint64_t light = 0;        // left to the game: its light form
+  uint64_t handed_over = 0;  // left to the game: every other
   std::array<Pair, MAN_LIMIT> game_pairs = {};
 };
 static State state;
@@ -283,9 +287,18 @@ static State state;
   if (!state.on) return false;
   if (!state.check) return Sort(*empty_costs, first, last, passes, limit);
   const std::span pairs(first, last);
-  if (pairs.size() > MAN_LIMIT) return false;
-  std::ranges::copy(pairs, state.game_pairs.begin());
-  if (!Sort(*empty_costs, first, last, passes, limit)) return false;
+  const bool copied = pairs.size() <= MAN_LIMIT;
+  if (copied) {
+    std::ranges::copy(pairs, state.game_pairs.begin());
+  }
+  if (!copied || !Sort(*empty_costs, first, last, passes, limit)) {
+    if (passes != 0) {
+      ++state.light;
+    } else {
+      ++state.handed_over;
+    }
+    return false;
+  }
   Pair* const game_pairs = state.game_pairs.data();
   original(empty_costs, game_pairs, game_pairs + pairs.size(), calculator, passes, limit);
   ++state.checked;
@@ -296,8 +309,9 @@ static State state;
     loader.log("renodx_attila64: formation sort check: DIFFERENT from the game's at sort %llu (%zu men), the game's runs now",
                state.checked, pairs.size());
   } else if (std::ranges::find(CHECK_LINES, state.checked) != CHECK_LINES.end()) {
-    loader.log("renodx_attila64: formation sort check: %llu sorts of %llu men equal to the game's", state.checked,
-               state.checked_men);
+    loader.log("renodx_attila64: formation sort check: %llu sorts of %llu men equal to the game's, %llu left to the game, "
+               "%llu of its light form",
+               state.checked, state.checked_men, state.handed_over, state.light);
   }
   return true;
 }
