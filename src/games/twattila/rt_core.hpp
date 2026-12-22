@@ -1098,6 +1098,7 @@ struct Runtime {
   uint32_t tree_vertices = 0;  // swaying leaves' texels and corners (their UVs)
   uint32_t tree_corners = 0;
   uint32_t set_builds = 0;
+  uint32_t left_out_sets = 0;  // of the frame's left-out draws, those whose mesh began its set or got its corners (Capture)
   uint32_t compact_state = 0;  // the helper's CompactState as last seen
   // Batched Unit Capture: the compact draws streamed since the last flush, their meshes' vertices and rows' instances so far,
   // the thread of their draws (the immediate context's) and the flush's draw table (rt_batch_unit.hlsli's t4).
@@ -1957,9 +1958,10 @@ inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* te
 // A compact draw's mesh (v16) without its cluster set yet: its index range copied for the CPU (new; Capture copies its
 // first instance's captured corners after), those copies read (two frames on, never waiting; MAX_SET_BUILDS a frame) and
 // its set made on a worker from its triangles in order of place (SortTriangles; MakeClusterSet took up to milliseconds a
-// mesh on the game's busy thread), at a later draw its set and remap index buffer taken. runtime.mutex held.
+// mesh on the game's busy thread), at a later draw its set and remap index buffer taken. `corners_only`: never made without
+// its corners (a draw left out: they come as soon as the captured buffer has room for one instance). runtime.mutex held.
 inline void PrepareClusterSet(ID3D11DeviceContext* native, uint64_t set_key, ID3D11Buffer* index_buffer, DXGI_FORMAT format, UINT offset,
-                              UINT first_index, UINT index_count) {
+                              UINT first_index, UINT index_count, bool corners_only = false) {
   auto& mesh = runtime.cluster_meshes[set_key];
   mesh.used_frame = runtime.frame;
   if (mesh.rewritten_frame != 0) {
@@ -2017,7 +2019,7 @@ inline void PrepareClusterSet(ID3D11DeviceContext* native, uint64_t set_key, ID3
     return;
   }
   if (runtime.frame < mesh.copied_frame + 2 || runtime.set_builds >= MAX_SET_BUILDS) return;
-  if (!mesh.corners && runtime.frame < mesh.copied_frame + CORNER_FRAMES) return;
+  if (!mesh.corners && (corners_only || runtime.frame < mesh.copied_frame + CORNER_FRAMES)) return;
   // Its corners (copied with its indices or at a later full capture; not yet read back: the next frame).
   std::vector<std::array<float, 4>> corners;
   if (mesh.corners) {
@@ -2712,13 +2714,77 @@ void Capture(Context& command, const SceneShader& shader) {
   // The main view (not the UI's small 3D views, whose models stand elsewhere in the world): its camera and its depth at
   // the display's size, single-sampled.
   if (!cascade_draw && host.main_view != nullptr && !host.main_view(native)) return;
-  // A dynamic draw past a full share: only counted.
+  // By its hash where CaptureDraw made a copy (a list of pixel shaders).
+  const size_t listed_index = (shader.pixel_masks.empty() ? static_cast<size_t>(&shader - scene_shaders.data())
+                                                         : static_cast<size_t>(std::ranges::find(scene_shaders, shader.hash, &SceneShader::hash) - scene_shaders.begin()));
+  // The first instance's corners from `first_vertex` of the captured buffer for a mesh whose indices are copied (PrepareClusterSet
+  // orders its set's triangles by place).
+  const auto copy_corners = [&]([[maybe_unused]] Runtime::ClusterMesh* mesh, [[maybe_unused]] UINT first_vertex) {
+    if constexpr (INDEXED) {
+      const D3D11_BUFFER_DESC corners_desc = {.ByteWidth = arguments.index_count * 16, .Usage = D3D11_USAGE_STAGING,
+                                              .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+      if (SUCCEEDED(runtime.objects.device->CreateBuffer(&corners_desc, nullptr, mesh->corners.GetAddressOf()))) {
+        const D3D11_BOX range = {.left = first_vertex * 16, .top = 0, .front = 0,
+                                 .right = (first_vertex + arguments.index_count) * 16, .bottom = 1, .back = 1};
+        native->CopySubresourceRegion(mesh->corners.Get(), 0, 0, 0, 0, runtime.objects.captured.Get(), 0, &range);
+      }
+    }
+  };
+  // A dynamic draw past a full share: counted, and its mesh's cluster set made all the same, so it comes in by the room its blocks
+  // need (about a quarter of its triangles' texels), not its triangles. Its corners: the first instance streamed past the captured
+  // vertices, where the next captured draw writes over them after the copy (D3D11's order); nothing is taken of the frame's
+  // room. [OURS: NVIDIA has no such state, its skinned meshes are indexed from the start; ours start as streamed triangles.]
   const auto leave_out = [&] {
     if (traced) {
       Count(CENSUS_LEFT_OUT);
     }
     runtime.costs.left_out += texels;
     runtime.costs.left_out_shaders[shader.hash][full_share] += texels;
+    if constexpr (INDEXED) {
+      // The objects are this frame's captured draws' to prepare. A clip-space game's sets wait for a full capture as before.
+      const auto& objects = runtime.objects;
+      if (!compactable || !dynamic || blocks || clip_captures || geometry_capture || shader.patch_triangles || objects.context != native
+          || !objects.constants || listed_index >= objects.capture_shaders.size() || !objects.capture_shaders[listed_index]
+          || !objects.capture_outputs[listed_index]) {
+        return;
+      }
+      // A mesh that begins, or that gets its corners now, takes one of the frame's places [OURS: MAX_SET_BUILDS, the sets'
+      // own limit]: a battle's first frame left out would otherwise make hundreds of staging buffers.
+      const bool corner_room = runtime.captured_vertices + arguments.index_count <= MAX_VERTICES;
+      bool takes_place = true;
+      if (const auto found = runtime.cluster_meshes.find(set_key); found != runtime.cluster_meshes.end()) {
+        const auto& mesh = found->second;
+        takes_place = (mesh.rewritten_frame != 0) ? runtime.frame >= mesh.rewritten_frame + 2
+                                                  : !mesh.remap && !mesh.failed && !mesh.making.valid() && !mesh.corners && (!mesh.staging || corner_room);
+      }
+      if (takes_place) {
+        if (runtime.left_out_sets >= MAX_SET_BUILDS) return;
+        ++runtime.left_out_sets;
+      }
+      PrepareClusterSet(native, set_key, compact_indices.Get(), index_format, index_offset, arguments.first_index, arguments.index_count, true);
+      auto& mesh = runtime.cluster_meshes.at(set_key);
+      if (!mesh.staging || mesh.corners || mesh.rewritten_frame != 0 || !corner_room) return;
+      ComPtr<ID3D11VertexShader> game_vertex_shader;
+      ComPtr<ID3D11GeometryShader> game_geometry_shader;
+      ComPtr<ID3D11PixelShader> game_pixel_shader;
+      ComPtr<ID3D11Buffer> game_output;
+      native->VSGetShader(game_vertex_shader.GetAddressOf(), nullptr, nullptr);
+      native->GSGetShader(game_geometry_shader.GetAddressOf(), nullptr, nullptr);
+      native->PSGetShader(game_pixel_shader.GetAddressOf(), nullptr, nullptr);
+      native->SOGetTargets(1, game_output.GetAddressOf());
+      const UINT corners_offset = runtime.captured_vertices * 16;
+      constexpr UINT APPEND = UINT_MAX;
+      native->PSSetShader(nullptr, nullptr, 0);
+      native->VSSetShader(objects.capture_shaders[listed_index].Get(), nullptr, 0);
+      native->GSSetShader(objects.capture_outputs[listed_index].Get(), nullptr, 0);
+      native->SOSetTargets(1, objects.captured.GetAddressOf(), &corners_offset);
+      native->DrawIndexedInstanced(arguments.index_count, 1, arguments.first_index, arguments.vertex_offset, arguments.first_instance);
+      native->SOSetTargets(1, game_output.GetAddressOf(), &APPEND);
+      native->VSSetShader(game_vertex_shader.Get(), nullptr, 0);
+      native->GSSetShader(game_geometry_shader.Get(), nullptr, 0);
+      native->PSSetShader(game_pixel_shader.Get(), nullptr, 0);
+      copy_corners(&mesh, runtime.captured_vertices);
+    }
   };
   // Left out here where the tests below could change nothing more: a draw before it told this frame's main view (and carried
   // the address space's chain on), and no cascade's draw takes this one's camera, so its camera and depth would only be read to
@@ -2912,9 +2978,6 @@ void Capture(Context& command, const SceneShader& shader) {
     if (!material || at + 16 > material_desc.ByteWidth || !objects.uv_scales || runtime.uv_scales.size() >= MAX_UV_SCALES) return;
     material_register = {.left = at, .top = 0, .front = 0, .right = at + 16, .bottom = 1, .back = 1};
   }
-  // By its hash where CaptureDraw made a copy (a list of pixel shaders).
-  const size_t listed_index = (shader.pixel_masks.empty() ? static_cast<size_t>(&shader - scene_shaders.data())
-                                                         : static_cast<size_t>(std::ranges::find(scene_shaders, shader.hash, &SceneShader::hash) - scene_shaders.begin()));
   const size_t index = ((placed || !clip_space) ? listed_index : 0u);
   if ((placed && index >= objects.rows_shaders.size()) || (!clip_space && index >= objects.capture_shaders.size())) return;
   // Leaves wait for a slice of the atlas (none: not in the scene this frame).
@@ -3441,19 +3504,11 @@ void Capture(Context& command, const SceneShader& shader) {
     ++runtime.tessellated_draws;
     return;
   }
-  // A mesh whose cluster set is on its way (its indices copied): its first instance's corners just captured copied too
-  // (PrepareClusterSet orders the set's triangles by place), at the first full capture since.
-  if constexpr (INDEXED) {
-    if (const auto mesh = (compactable && !blocks && !place) ? runtime.cluster_meshes.find(set_key) : runtime.cluster_meshes.end();
-        mesh != runtime.cluster_meshes.end() && mesh->second.staging && !mesh->second.corners) {
-      const D3D11_BUFFER_DESC corners_desc = {.ByteWidth = arguments.index_count * 16, .Usage = D3D11_USAGE_STAGING,
-                                              .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
-      if (SUCCEEDED(device->CreateBuffer(&corners_desc, nullptr, mesh->second.corners.GetAddressOf()))) {
-        const D3D11_BOX range = {.left = next_vertex * 16, .top = 0, .front = 0,
-                                 .right = (next_vertex + arguments.index_count) * 16, .bottom = 1, .back = 1};
-        native->CopySubresourceRegion(mesh->second.corners.Get(), 0, 0, 0, 0, objects.captured.Get(), 0, &range);
-      }
-    }
+  // A mesh whose cluster set is on its way (its indices copied): its first instance's corners just captured copied too, at the
+  // first full capture since.
+  if (const auto mesh = (compactable && !blocks && !place) ? runtime.cluster_meshes.find(set_key) : runtime.cluster_meshes.end();
+      mesh != runtime.cluster_meshes.end() && mesh->second.staging && !mesh->second.corners) {
+    copy_corners(&mesh->second, next_vertex);
   }
   // A compact draw's blocks (from the captured vertices' end): after the last compact draw of its mesh (its blocks right
   // after), more of its instances; its set sent with this frame's trace when the helper lacks it.
@@ -5524,6 +5579,7 @@ inline void Update(const Settings& settings) {
   runtime.tree_vertices = 0;
   runtime.tree_corners = 0;
   runtime.set_builds = 0;
+  runtime.left_out_sets = 0;
   runtime.plant_reads = 0;
   runtime.drawn.clear();
   runtime.placements.clear();
