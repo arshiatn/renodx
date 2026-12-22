@@ -344,19 +344,19 @@ class ReuseTest {
           std::mutex adding;
           const auto play = [&] {
             return crew_.Each(at.starts, [&](Stage* stage, uint32_t job) {
-                return stage->Play(at.view, form, (static_cast<uint32_t>(set) * at.starts) + job, at.last + 1, [&](uint32_t number, Chain*) {
-                  if (number < (stands ? STEP_ASIDE : at.last)) return true;
-                  const std::vector<Row4> shown = stage->Shown()->Bounce();
-                  const std::scoped_lock lock(adding);
-                  for (size_t pixel = 0; pixel < shown.size(); ++pixel) {
-                    if (age[pixel] == 0 || age[pixel] > 8) continue;
-                    std::array<double, 2>& entry = sums[(pixel * 9) + (stands ? number + 1 - STEP_ASIDE : age[pixel])];
-                    const double light = Luminance(shown[pixel]) / (truth[pixel] + (0.1 * mean));
-                    entry[0] += light;
-                    entry[1] += light * light;
-                  }
-                  return true;
-                });
+              return stage->Play(at.view, form, (static_cast<uint32_t>(set) * at.starts) + job, at.last + 1, [&](uint32_t number, Chain*) {
+                if (number < (stands ? STEP_ASIDE : at.last)) return true;
+                const std::vector<Row4> shown = stage->Shown()->Bounce();
+                const std::scoped_lock lock(adding);
+                for (size_t pixel = 0; pixel < shown.size(); ++pixel) {
+                  if (age[pixel] == 0 || age[pixel] > 8) continue;
+                  std::array<double, 2>& entry = sums[(pixel * 9) + (stands ? number + 1 - STEP_ASIDE : age[pixel])];
+                  const double light = Luminance(shown[pixel]) / (truth[pixel] + (0.1 * mean));
+                  entry[0] += light;
+                  entry[1] += light * light;
+                }
+                return true;
+              });
             });
           };
           if (!crew_.Kept(std::format("boost_{}_{}_{}", at.view.name, arm, set), &sums, play)) return Ended(false, "boost: the plays");
@@ -404,12 +404,12 @@ class ReuseTest {
         std::mutex adding;
         const auto play = [&] {
           return crew_.Each(STARTS, [&](Stage* stage, uint32_t start) {
-              return stage->Play(room("lag", sun, off == 0 ? OFF : 0), SHIPPED, start, FRAMES, [&](uint32_t number, Chain*) {
-                const std::vector<Row4> shown = stage->Shown()->Bounce();
-                const std::scoped_lock lock(adding);
-                for (const Row4& pixel : shown) light[off][number] += Luminance(pixel) / PICTURE_PIXELS / STARTS;
-                return true;
-              });
+            return stage->Play(room("lag", sun, off == 0 ? OFF : 0), SHIPPED, start, FRAMES, [&](uint32_t number, Chain*) {
+              const std::vector<Row4> shown = stage->Shown()->Bounce();
+              const std::scoped_lock lock(adding);
+              for (const Row4& pixel : shown) light[off][number] += Luminance(pixel) / PICTURE_PIXELS / STARTS;
+              return true;
+            });
           });
         };
         if (!crew_.Kept(std::format("lag_{}_{}", sun ? "sun" : "lamp", off), &light[off], play)) return Ended(false, "lag: the plays");

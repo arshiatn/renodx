@@ -35,24 +35,24 @@ if ($locked) { Import-Module $lockModule -Force }
 $failed = @()
 foreach ($part in $Parts) {
   do {
-  $record = $null
-  if ($locked) { $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_rt_pt_reuse $part (GPU), at most 3 min, limit $Hard s" -Kind shared -SettleS 0 -NeedVramGb 2 -NeedRamGb 2 }
-  try {
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    $process = Start-Process -FilePath (Join-Path $Out 'rt_pt_reuse.exe') -ArgumentList "`"$repairRoot`"", "`"$Bin`"", "`"$Rtxdi\Include`"", $part -NoNewWindow -PassThru `
-      -RedirectStandardOutput (Join-Path $Out "$part.txt") -RedirectStandardError (Join-Path $Out "$part.err")
-    $null = $process.Handle  # its exit code stays readable
-    # It waits for the card after every pass: on a full processor each wake-up took 10 ms, a pass less than one.
-    $process.PriorityClass = 'AboveNormal'
-    if (-not $process.WaitForExit($Hard * 1000)) {
-      $process.Kill()
-      throw "path reuse test ($part): over $Hard s, stopped"
+    $record = $null
+    if ($locked) { $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_rt_pt_reuse $part (GPU), at most 3 min, limit $Hard s" -Kind shared -SettleS 0 -NeedVramGb 2 -NeedRamGb 2 }
+    try {
+      $clock = [Diagnostics.Stopwatch]::StartNew()
+      $process = Start-Process -FilePath (Join-Path $Out 'rt_pt_reuse.exe') -ArgumentList "`"$repairRoot`"", "`"$Bin`"", "`"$Rtxdi\Include`"", $part -NoNewWindow -PassThru `
+        -RedirectStandardOutput (Join-Path $Out "$part.txt") -RedirectStandardError (Join-Path $Out "$part.err")
+      $null = $process.Handle  # its exit code stays readable
+      # It waits for the card after every pass: on a full processor each wake-up took 10 ms, a pass less than one.
+      $process.PriorityClass = 'AboveNormal'
+      if (-not $process.WaitForExit($Hard * 1000)) {
+        $process.Kill()
+        throw "path reuse test ($part): over $Hard s, stopped"
+      }
+    } finally {
+      if ($record) { Exit-GpuLock -Record $record }
     }
-  } finally {
-    if ($record) { Exit-GpuLock -Record $record }
-  }
-  Get-Content -LiteralPath (Join-Path $Out "$part.txt")
-  "($part`: $([int]$clock.Elapsed.TotalSeconds) s)"
+    Get-Content -LiteralPath (Join-Path $Out "$part.txt")
+    "($part`: $([int]$clock.Elapsed.TotalSeconds) s)"
   } while ($process.ExitCode -eq 3)  # its next run goes on from what planes has
   if ($process.ExitCode -ne 0) { $failed += $part }
 }
