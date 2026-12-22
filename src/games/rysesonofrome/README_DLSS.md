@@ -17,7 +17,9 @@ Part of the one Ryse add-on since the rym_ merge round (2026-11-15): `graphics.h
   current position: the view ray holds this frame's jitter, so a still camera had ~0.1 pixel of motion that changed
   every frame (DLSS's wobble); v21's float reprojection of large world coordinates added ~0.1 pixel of noise near the
   camera. If this frame's camera does not put the surface on the pixel (within 1 pixel), the TAA's uv is used. Object
-  motion: the packed velocity from the game's buffer.
+  motion: the packed velocity from the game's buffer. Blended hair: its own motion and depth (`hair_motion.hpp`,
+  `0x52594507` / `08`), drawn at the game's motion blur draws of that hair (`0xCE8ADDAF`, `0x27346B2F`), which reach no
+  buffer above.
 - Jitter: from this frame's `g_VS_ViewProjMatr` (VS PER_FRAME b2, CPU copy of the game's uploads); when the camera
   bound at the TAA is not jittered, the main camera's (same `g_VS_WorldViewPos`) latest jittered upload of the frame.
   Pattern: CryEngine `r_PostAAMode` (0 none, 1 2x, 2 4x, 3 8x,
@@ -999,5 +1001,24 @@ shaders' bytecode (when an addon keeps it). Found the sun shadow mask's cascade 
   generation: they smeared, because the game writes none past `r_MotionBlurMaxViewDist` (32 m). Raised while an AA mode is
   on, the game's value back with Off. The game's motion blur keeps its 32 m (blended hair and glass on moving objects past it
   may blur a little more). Cost: about 0.05 - 0.2 ms in crowds (an estimate, not measured).
+- Beards, plumes and hair pieces without a solid core move with their own motion and depth in DLSS, DLAA, FSR, XeSS, Ray
+  Reconstruction and frame generation: they took what is behind them and smeared at their outline. Where the hair covers less
+  than half of a pixel (or the game's own limit) the background's motion stays. Works at every Motion Blur setting and
+  shader quality of the game (`hair_motion_code.hpp`: small changes in its code while an AA mode is on; its settings and its
+  menu keep the player's values, and no blur with Motion Blur off). 100 MB of video memory at 4K DLAA, 25 MB at DLSS
+  Performance.
+  At the game's lowest quality with Motion Blur on, its blur follows the hair's motion too, as at every higher quality. With
+  Motion Blur and depth of field both off the game's pass runs for it: one whole-screen draw, 0.03 to 0.04 ms at 3264x1836,
+  and the hair pieces once.
+  Not in it: glass, smoke and glows on moving objects (what is behind them counts, as in NVIDIA's RTX Remix), and hair that
+  stands still while the camera moves past it (the camera's motion at what is behind it, as before). With Ray
+  Reconstruction beards and plumes are not finished: it still gets the colours, normal, roughness and reflection distance of
+  what is behind them (NVIDIA asks for depth, normal and reflection distance of one and the same surface).
+- What moves slowly has its own motion too (`r_MotionBlurThreshold` 0 while an AA mode is on; the game leaves out up to
+  0.1 mm a frame): plumes of idle soldiers, slow motion, high frame rates.
+- A zoom of the camera is in the motion of the whole picture (`camera_zoom.hpp`): the game's own motion leaves it out, up to
+  15 pixels a frame at the edge at 4K and 60 fps, and frame generation's camera had it beside.
+- Motion Vector Precision (32-bit by default, DLSS alone, as in the Total War add-ons): the motion reaches DLSS, Ray
+  Reconstruction and frame generation unrounded. FSR and XeSS take 16-bit.
 - The motion of soldiers and objects is kept in 16 bits (the game: 8): a crowd that stands still no longer shimmers while the
   camera turns.
