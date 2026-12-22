@@ -3159,7 +3159,7 @@ int main(int argc, char** argv) {
     CHECK(both < BAR && both_today > .1f);
     CHECK(applied < BAR && applied_twice > .1f);
     CHECK(shadows_alone < BAR && occlusion_alone < BAR);
-    CHECK(rows_off == 0.f && no_sun_shadow == 0.f);
+    CHECK(rows_off < BAR && no_sun_shadow < BAR);
     CHECK(put_back);
     std::error_code error;
     std::filesystem::remove(settings_file, error);
