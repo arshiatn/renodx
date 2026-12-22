@@ -684,6 +684,23 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
                                                           .environment_count = 1});
         get_past();
         Check(WaitForSingleObject(bridge.process, 0) == WAIT_TIMEOUT, "an older addon's helper alive after its paths requests");
+        if (start.bridge_version >= 36) {
+          // R-2382 (v39): NGX's Ultra Quality sizes are written for a block that has them, never into an older one's.
+          constexpr bridge_api::RenderSizes UNTOUCHED = {.width = 0xFFFFu, .height = 0xFFFFu};
+          for (auto& sizes : bridge.shared->render_sizes_ultra_quality) sizes = UNTOUCHED;
+          bridge_api::AskRenderSizes(game.context.Get(), (1u << bridge_api::RENDER_SIZES_DLSS) | (1u << bridge_api::RENDER_SIZES_RR));
+          get_past();
+          Check(bridge.shared->render_sizes_known == 3u, "NGX's render sizes known for DLSS and Ray Reconstruction");
+          for (uint32_t feature = 0; feature < bridge_api::RENDER_SIZES_FEATURES; ++feature) {
+            const auto& performance = bridge.shared->render_sizes[feature][bridge_api::RENDER_SIZES_PERFORMANCE];
+            const auto& ultra_quality = bridge.shared->render_sizes_ultra_quality[feature];
+            std::printf("  %s: %s: Performance %u x %u, Ultra Quality %u x %u%s\n", start.name, (feature == bridge_api::RENDER_SIZES_RR) ? "RR" : "DLSS",
+                        performance.width, performance.height, ultra_quality.width, ultra_quality.height,
+                        (ultra_quality.width == UNTOUCHED.width) ? " (untouched)" : "");
+            Check(performance.width == 1920 && performance.height == 1080, "the first modes' sizes where every block has them");
+            Check((ultra_quality.width == UNTOUCHED.width) == (start.bridge_version < 39), "Ultra Quality's sizes for a v39 block alone");
+          }
+        }
       }
       if (start.cube) {
         bridge_api::TraceScene(game.context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS, .frame = 1, .width = width, .height = height});
@@ -756,7 +773,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
                                + ".";
       std::printf("  %s: %s (this bridge's block ends at +%zu)\n", start.name, line.c_str(), sizeof(bridge_api::Shared));
       Check(has(line.c_str()), "the helper's view of an older addon's block ends at its own size's page, zeros after it to a whole block");
-      // R-2322 Y16 (d7hb S3): the cube's v37 fields (the request sent 256 / 1) are not read, so the old path runs: no
+      // R-2322 Y16 (d7hb S3): before v37 the cube's fields (the request sent 256 / 1) are not read, so the old path runs: no
       // environment asked, no refusal of the add-on's missing cube. CONTROL: a helper built with CONTROL_ENVIRONMENT_UNGATED
       // reads them at v36 (its last page holds them) and refuses that cube, whose texture an older block never shares
       // (rt_d3d12.hpp opens it at v37 alone: EnsureEnvironment's refusal) (run.ps1 -ControlHelper: this check must fail).
@@ -913,6 +930,9 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     run({.name = "an older addon's block (v20)", .bridge_version = 20});
     run({.name = "an older addon's block (v30)", .bridge_version = 30});
     run({.name = "an older addon's block (v36)", .bridge_version = 36});
+    run({.name = "an older addon's block (v37)", .bridge_version = 37});
+    run({.name = "an older addon's block (v38)", .bridge_version = 38});
+    run({.name = "this addon's block (v39)", .bridge_version = 39});
     run({.name = "this addon's block with the game's environment", .cube = true});
     run({.name = "this addon's block without the environment, RT_REFLECTION_WHOLE asked", .r8_whole = true});
     std::puts("PASS: real helper, older addons' blocks: their trace and paths requests answered, nothing past a view but zeros; the cube's "
@@ -1460,17 +1480,19 @@ int main(int argc, char** argv) {
   Check(RequestAs(game, bridge_api::ASK_RENDER_SIZES, HEALTHY) && !bridge.pending && RequestAs(game, bridge_api::ASK_RENDER_SIZES, HEALTHY) && !bridge.pending,
         "a request for the render sizes always waits for its answer");
   bridge_api::Shared* const block = bridge.shared;
-  Check(bridge_api::NgxRenderSizes(bridge_api::RENDER_SIZES_DLSS).empty(), "no sizes before the helper wrote them");
+  Check(!bridge_api::NgxRenderSizes(bridge_api::RENDER_SIZES_DLSS), "no sizes before the helper wrote them");
   block->render_sizes[bridge_api::RENDER_SIZES_DLSS][bridge_api::RENDER_SIZES_BALANCED] = {.width = 9, .height = 9, .min_width = 8, .min_height = 8,
                                                                                            .max_width = 16, .max_height = 16};
+  block->render_sizes_ultra_quality[bridge_api::RENDER_SIZES_DLSS] = {.width = 12, .height = 12};
   block->render_sizes_output_width = 16;
   block->render_sizes_output_height = 16;
   block->render_sizes_known = 1u << bridge_api::RENDER_SIZES_DLSS;
-  Check(bridge_api::NgxRenderSizes(bridge_api::RENDER_SIZES_DLSS)[bridge_api::RENDER_SIZES_BALANCED].width == 9
-            && bridge_api::NgxRenderSizes(bridge_api::RENDER_SIZES_RR).empty(),
+  Check(bridge_api::NgxRenderSizes(bridge_api::RENDER_SIZES_DLSS)->at(bridge_api::RENDER_SIZES_BALANCED).width == 9
+            && bridge_api::NgxRenderSizes(bridge_api::RENDER_SIZES_DLSS)->at(bridge_api::RENDER_SIZES_ULTRA_QUALITY).width == 12
+            && !bridge_api::NgxRenderSizes(bridge_api::RENDER_SIZES_RR),
         "the sizes of the feature that answered alone");
   block->render_sizes_output_width = 32;
-  Check(bridge_api::NgxRenderSizes(bridge_api::RENDER_SIZES_DLSS).empty(), "another output size's sizes are not this set's");
+  Check(!bridge_api::NgxRenderSizes(bridge_api::RENDER_SIZES_DLSS), "another output size's sizes are not this set's");
   // DLSS could not start in the helper (no nvngx_dlss.dll): said once, FSR in its place for the session (S05 F7).
   const auto evaluate = [&] { return bridge_api::Evaluate(game.context.Get(), 16, 16, 0.f, 0.f, true, HEALTHY); };
   Check(evaluate() && !bridge_api::DlssRefused(), "DLSS not refused");

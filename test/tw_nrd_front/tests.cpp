@@ -14,9 +14,19 @@
 //    CONTROL: the flag left out must fail the check with it.
 // 5. NRD_FINISH_REFLECT_OCCLUSION (rt_nrd_finish.hlsl, R-2322 Y5) over 4's occlusion front: REBLUR's x where the front held
 //    the pixel, 1 where it left it out. CONTROL: REBLUR's x everywhere must fail.
+// 6. Every output of the fronts, a value a texel (R-2378 N24, C6-36), each a row "FAIL <front>.<output>" that run.ps1's
+//    mutants must bring:
+//    normal: with the guides said to hold this frame's (PATH_GUIDES in the trace's path_flags; bounce_guides in the Light
+//    Bounce's) the G-buffer's where it holds one, elsewhere and without the flag the depth's. AMBIENT and SUN turn a normal of
+//    the surface's other side to the camera's (a sail or leaf seen from behind) [NV: NRD-Sample RaytracingShared.hlsli:591],
+//    not one bent past the edge (grass); BOUNCE and REFLECT hand it as the paths' rays took it.
+//    roughness: REFLECT the traced lobe's linear roughness, sqrt(alpha), at every guide value (below MIRROR_ROUGHNESS too).
+//    penumbra, translucency, radiance, hit distance: NRD's own packing worked out here [NV: NRD.hlsli:438-445, :588-602,
+//    :822-843, :991-1018], at the campaign's A too (3 m of 25 m units).
+//    signal: the AO's R16 one as the trace wrote it with PATH_AO_SIGNAL, else a copy of the R8 `ambient`.
 // CONTROL: the same passes built with -D NRD_FRONT_DISTANCE_Z (the code before X19) must fail 1 and 2 at the off-centre
 // texels (the corner's distance is >= 1.2 x its view z), so the checks see the bug.
-// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <NRD's Shaders folder>
+// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <NRD's Shaders folder> [values]: part 6 alone.
 #include <windows.h>
 #include <d3d12.h>
 #include <d3d12shader.h>
@@ -47,6 +57,9 @@ constexpr uint32_t BLOCK = WIDTH / 16;  // the 16 x 9 view's texel (240 = HEIGHT
 constexpr float SKY_VIEW_Z = 1.0e7f;  // rt_nrd_front.hlsl
 constexpr float HIT = 7.5f;           // metres: the Light Bounce's hit distance at every texel
 constexpr uint32_t PATH_REFLECT_ENVIRONMENT = 65536u;  // rt_camera.hlsli
+constexpr uint32_t PATH_GUIDES = 64u;                  // rt_nrd_front.hlsl
+constexpr uint32_t PATH_AO_SIGNAL = 256u;              // rt_trace.cs_6_5.hlsl
+constexpr float SUN_CONE = 0.2f;                       // the tan of the sun's angular radius in part 6
 enum class Signal { COLOUR, AMBIENT, OCCLUSION };      // the pass's `signal`: RGBA32F, R8_UNORM, R16_UNORM
 
 struct Vec3 {
@@ -237,9 +250,11 @@ int main(int argc, char** argv) {
     std::vector<float> view_z;
     std::vector<std::array<float, 4>> signal;
     std::vector<uint16_t> occlusion;
+    std::vector<uint32_t> normal_roughness;
   };
+  std::array<uint32_t, 5> resolve = {WIDTH, HEIGHT, WIDTH, HEIGHT, 1u};  // rt_nrd_finish_sh.hlsl's grid, pixels, scale
   const auto run = [&](const std::vector<std::wstring>& defines, const std::map<std::string, ID3D12Resource*>& bound, Signal kind, bool dispatch,
-                       uint32_t path_flags = 0u, const wchar_t* file = L"rt_nrd_front.hlsl") {
+                       uint32_t path_flags = 0u, const wchar_t* file = L"rt_nrd_front.hlsl", float reblur_a = 0.f) {
     Result out;
     const std::wstring path = std::wstring(repository.begin(), repository.end()) + L"\\src\\games\\twattila\\dlaa_helper\\" + file;
     ComPtr<IDxcBlobEncoding> source;
@@ -277,6 +292,13 @@ int main(int argc, char** argv) {
       const D3D12_DESCRIPTOR_RANGE_TYPE type = (bind.Type == D3D_SIT_CBUFFER) ? D3D12_DESCRIPTOR_RANGE_TYPE_CBV
                                                : (bind.Type == D3D_SIT_UAV_RWTYPED) ? D3D12_DESCRIPTOR_RANGE_TYPE_UAV
                                                                                     : D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+      // The SH finishing pass runs on NRD's own root signature (nrd_d3d12.hpp Create): textures in space 0, constants at b0,
+      // space 1 (NRD.hlsli NRD_CONSTANT_BUFFER_AND_SAMPLERS_SPACE_INDEX). This test's follows the shader and would not notice.
+      if (path.find(L"rt_nrd_finish_sh") != std::wstring::npos
+          && bind.Space != ((type == D3D12_DESCRIPTOR_RANGE_TYPE_CBV) ? 1u : 0u)) {
+        std::printf("FAIL SH_FINISH.layout: %s is not where NRD's root signature has it\n", bind.Name);
+        return out;
+      }
       ranges.push_back({.RangeType = type, .NumDescriptors = 1, .BaseShaderRegister = bind.BindPoint, .RegisterSpace = bind.Space,
                         .OffsetInDescriptorsFromTableStart = index});
     }
@@ -304,7 +326,8 @@ int main(int argc, char** argv) {
     ComPtr<ID3D12Resource> ambient_signal = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
     ComPtr<ID3D12Resource> ambient_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
     std::map<std::string, ID3D12Resource*> all = bound;
-    all.insert({{"view_z", view_z_texture.Get()}, {"normal_roughness", normal_texture.Get()}, {"ambient", ambient_texture.Get()}});
+    const ComPtr<ID3D12Resource> no_guides = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);  // zeros: a pass's flag decides
+    all.insert({{"view_z", view_z_texture.Get()}, {"normal_roughness", normal_texture.Get()}, {"ambient", ambient_texture.Get()}, {"guide_normals", no_guides.Get()}});
     ComPtr<ID3D12Resource> occlusion_signal = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_UNORM);
     // A caller's own `signal` (part 4: the reflections' input as ReflectPixel writes it) stays.
     all.insert({"signal", (kind == Signal::AMBIENT) ? ambient_signal.Get() : ((kind == Signal::OCCLUSION) ? occlusion_signal.Get() : signal_texture.Get())});
@@ -334,6 +357,13 @@ int main(int argc, char** argv) {
         set("bounce_height", &sizes[1], 4);
         set("bounce_scale", &sizes[2], 4);
         set("path_flags", &path_flags, 4);
+        set("sun_cone", &SUN_CONE, 4);
+        set("grass_shadow_range", &reblur_a, 4);  // ReblurHitDistanceParameters' A (0: none sent)
+        const uint32_t bounce_guides = ((path_flags & PATH_GUIDES) != 0u) ? 1u : 0u;
+        set("bounce_guides", &bounce_guides, 4);
+        set("grid", &resolve[0], 8);
+        set("pixels", &resolve[2], 8);
+        set("scale", &resolve[4], 4);
         set("view_projection", view_projection.data(), sizeof(view_projection));
         const D3D12_CONSTANT_BUFFER_VIEW_DESC view = {.BufferLocation = constants.back()->GetGPUVirtualAddress(), .SizeInBytes = size};
         device->CreateConstantBufferView(&view, handle);
@@ -363,8 +393,10 @@ int main(int argc, char** argv) {
     out.view_z.resize(WIDTH * HEIGHT);
     out.signal.resize(WIDTH * HEIGHT);
     out.occlusion.resize(WIDTH * HEIGHT);
+    out.normal_roughness.resize(WIDTH * HEIGHT);
     out.ran = copy(view_z_texture.Get(), out.view_z.data(), 4, false) && copy(signal_texture.Get(), out.signal.data(), 16, false)
-              && copy(occlusion_signal.Get(), out.occlusion.data(), 2, false);
+              && copy(occlusion_signal.Get(), out.occlusion.data(), 2, false)
+              && copy(normal_texture.Get(), out.normal_roughness.data(), 4, false);
     return out;
   };
 
@@ -388,6 +420,337 @@ int main(int argc, char** argv) {
   const std::map<std::string, ID3D12Resource*> bounce_inputs = {
       {"positions", positions_texture.Get()}, {"sun", sun_texture.Get()}, {"hit_distance", hit_texture.Get()}, {"bounce", bounce_texture.Get()}};
   int failures = 0;
+
+  // 6: a normal of its own a 16 x 16 block (tilted from the plane's, both z signs), none in every fourth, the surface's other
+  // side in another, one bent past its edge in a third; a roughness of its own a column block, from a mirror's; a sun ray of
+  // its own a column of 8; a coloured light, a hit distance and an AO of its own at every texel.
+  const auto half_of = [](uint16_t value) { return DirectX::PackedVector::XMConvertHalfToFloat(value); };
+  const Vec3 plane_normal = Normalize({-0.25f, 1.f, 0.f});
+  constexpr std::array<float, 6> ROUGHNESS = {0.f, 0.02f, 0.049f, 0.3f, 0.6f, 1.f};
+  // Lit, blocked at 0 m, at 4 m, half through at 2000 m, a quarter through past half's largest radius, almost lit.
+  constexpr std::array<std::array<float, 2>, 6> SUN_RAYS = {{{1.f, 0.f}, {0.f, 0.f}, {0.f, 4.f}, {0.5f, 2000.f}, {0.25f, 60000.f}, {0.99f, 12.f}}};
+  std::vector<std::array<float, 4>> lane_normal(WIDTH * HEIGHT);
+  std::vector<float> lane_rough(WIDTH * HEIGHT);
+  std::vector<std::array<float, 2>> lane_rays(WIDTH * HEIGHT);
+  std::vector<std::array<float, 4>> lane_light(WIDTH * HEIGHT);  // rgb, its hit distance (metres)
+  std::vector<float> lane_hit(WIDTH * HEIGHT);
+  std::vector<uint8_t> lane_ambient(WIDTH * HEIGHT);
+  std::vector<uint16_t> lane_trace_signal(WIDTH * HEIGHT);  // the trace's own R16 one: another value than `ambient`'s
+  for (uint32_t y = 0; y < HEIGHT; ++y) {
+    for (uint32_t x = 0; x < WIDTH; ++x) {
+      const size_t index = (size_t{y} * WIDTH) + x;
+      const uint32_t block = (x / 16) + (y / 16);
+      Vec3 normal = Normalize({std::sin(static_cast<float>(block)) * 0.6f, 1.f, std::cos(static_cast<float>(block) * 1.7f) * 0.9f});
+      if (block % 8 == 1) normal = Scale(Normalize({normal.x * 0.4f, normal.y, normal.z * 0.4f}), -1.f);
+      if (block % 8 == 5) normal = Normalize({0.2f, -0.3f, 1.f});  // 109 degrees from the plane's
+      // 125 degrees from the plane's and still turned to the camera: never the other side of a triangle the camera sees.
+      if (block % 8 == 2) normal = Add(Scale(plane_normal, std::cos(2.1816616f)), Scale(Normalize(Add(Scale(forward, -1.f), Scale(plane_normal, Dot(forward, plane_normal)))), std::sin(2.1816616f)));
+      lane_normal[index] = (block % 4 == 3) ? std::array<float, 4>{} : std::array<float, 4>{normal.x, normal.y, normal.z, 0.f};
+      lane_rough[index] = ROUGHNESS[(x / 16) % ROUGHNESS.size()];
+      lane_rays[index] = SUN_RAYS[(x / 8) % SUN_RAYS.size()];
+      lane_hit[index] = static_cast<float>(index % 97u) * 0.25f;
+      lane_light[index] = {static_cast<float>(index % 7u) * 0.5f, static_cast<float>(index % 5u) * 0.75f, static_cast<float>(index % 11u) * 0.25f, lane_hit[index]};
+      lane_ambient[index] = static_cast<uint8_t>((index * 7919u) % 256u);
+      lane_trace_signal[index] = static_cast<uint16_t>((index * 104729u) % 65536u);
+    }
+  }
+  const auto filled = [&](DXGI_FORMAT format, void* texels, uint32_t texel_size) {
+    ComPtr<ID3D12Resource> made = texture(WIDTH, HEIGHT, format);
+    copy(made.Get(), texels, texel_size, true);
+    return made;
+  };
+  const ComPtr<ID3D12Resource> lane_normal_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, lane_normal.data(), 16);
+  const ComPtr<ID3D12Resource> lane_rough_texture = filled(DXGI_FORMAT_R32_FLOAT, lane_rough.data(), 4);
+  const ComPtr<ID3D12Resource> lane_rays_texture = filled(DXGI_FORMAT_R32G32_FLOAT, lane_rays.data(), 8);
+  const ComPtr<ID3D12Resource> lane_light_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, lane_light.data(), 16);
+  const ComPtr<ID3D12Resource> lane_hit_texture = filled(DXGI_FORMAT_R32_FLOAT, lane_hit.data(), 4);
+  const ComPtr<ID3D12Resource> lane_ambient_texture = filled(DXGI_FORMAT_R8_UNORM, lane_ambient.data(), 1);
+  const ComPtr<ID3D12Resource> penumbra_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT);
+  const ComPtr<ID3D12Resource> translucency_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
+  const ComPtr<ID3D12Resource> ambient_view_z_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
+  const ComPtr<ID3D12Resource> ambient_normal_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R10G10B10A2_UNORM);
+  CHECK(execute());
+  staging.clear();
+  // NRD's IN_NORMAL_ROUGHNESS [NV: NRD.hlsli _NRD_DecodeNormalRoughness101010]: the normal, its linear roughness in w.
+  const auto decoded = [](uint32_t packed) {
+    const float x = static_cast<float>(packed & 1023u) / 1023.f;
+    const float y = static_cast<float>((packed >> 10) & 1023u) / 1023.f;
+    const float t = (static_cast<float>((packed >> 20) & 1023u) / 1023.f * 2.f) - 1.f;
+    const Vec3 found = {x - y, x + y - 1.f, 0.f};
+    const Vec3 normal = Normalize({found.x, found.y, ((t < 0.f) ? -1.f : 1.f) * (1.f - std::abs(found.x) - std::abs(found.y))});
+    return std::array<float, 4>{normal.x, normal.y, normal.z, std::abs(t)};
+  };
+  // The lobe's linear roughness, sqrt(alpha) (rr_specular.hlsli ReflectAlphaOf).
+  const auto lobe_roughness = [](float roughness) {
+    const float gloss = 1.f - roughness;
+    return std::sqrt(0.0064f / std::max(gloss * gloss, 0.0625f));
+  };
+  // A row's texels that are wrong, `wrong(index)`; every texel is asked.
+  const auto expect = [&](const std::string& row, const auto& wrong) {
+    uint32_t count = 0;
+    for (size_t index = 0; index < positions.size(); ++index) count += wrong(index) ? 1u : 0u;
+    std::printf("%s %s: wrong at %u of %u texels\n", (count == 0) ? "ok  " : "FAIL", row.c_str(), count, WIDTH * HEIGHT);
+    failures += (count == 0) ? 0 : 1;
+    return count;
+  };
+  // Surface texels, up to the camera's far plane, where a depth buffer ends: the test's plane goes on to 5e7 m at its horizon,
+  // where the depth's normal is noise.
+  const auto expect_normal = [&](const std::string& row, const std::vector<uint32_t>& packed, bool guides, bool turned) {
+    expect(row, [&](size_t index) {
+      if (positions[index][3] <= 0.f || view_z[index] > far_z) return false;
+      const std::array<float, 4> found = decoded(packed[index]);
+      const Vec3 guide = {lane_normal[index][0], lane_normal[index][1], lane_normal[index][2]};
+      Vec3 expected = plane_normal;
+      const float to_camera = Dot(guide, Normalize(Add(camera, {-positions[index][0], -positions[index][1], -positions[index][2]})));
+      if (guides && turned && std::abs(to_camera) < 1e-4f) return false;  // edge-on to the camera: either way
+      if (guides && Dot(guide, guide) > 0.f) expected = (turned && Dot(guide, plane_normal) < -0.54f && to_camera < 0.f) ? Scale(guide, -1.f) : guide;
+      return !(Dot({found[0], found[1], found[2]}, expected) >= 0.9999f);
+    });
+  };
+  // NRD's radiance and hit distance packed; `a`: the hit distance's constant part.
+  const auto expect_radiance = [&](const std::string& row, const Result& result, float a, const auto& roughness_at) {
+    expect(row + ".radiance", [&](size_t index) {
+      const std::array<float, 4>& light = lane_light[index];
+      const float shown = (positions[index][3] > 0.f) ? 1.f : 0.f;
+      const std::array<float, 3> packed = {(light[0] * 0.25f) + (light[1] * 0.5f) + (light[2] * 0.25f), (light[0] - light[2]) * 0.5f,
+                                           (light[1] * 0.5f) - ((light[0] + light[2]) * 0.25f)};
+      bool same = true;
+      for (size_t channel = 0; channel < 3; ++channel) same = same && std::abs(result.signal[index][channel] - (packed[channel] * shown)) <= 1e-5f;
+      return !same;
+    });
+    expect(row + ".hit_distance", [&](size_t index) {
+      const float roughness = roughness_at(index);
+      const float lobe = (1.f - std::exp2(-200.f * roughness * roughness)) * std::sqrt(roughness);
+      const float reach = (a + (0.1f * view_z[index])) * (20.f + ((1.f - 20.f) * lobe));
+      const float expected = (positions[index][3] > 0.f) ? std::clamp(lane_hit[index] / reach, 0.f, 1.f) : 0.f;
+      return !(std::abs(result.signal[index][3] - expected) <= 1e-4f);
+    });
+  };
+  const auto expect_sun = [&](const std::string& row) {
+    std::vector<uint16_t> penumbras(WIDTH * HEIGHT);
+    std::vector<uint32_t> through(WIDTH * HEIGHT);
+    if (!copy(penumbra_texture.Get(), penumbras.data(), 2, false) || !copy(translucency_texture.Get(), through.data(), 4, false)) return false;
+    const auto lit = [&](size_t index) { return positions[index][3] <= 0.f || lane_rays[index][0] >= 0.999f; };
+    expect(row + ".penumbra", [&](size_t index) {
+      const float expected = lit(index) ? 65504.f : std::min(lane_rays[index][1] * SUN_CONE * 0.5f, 32768.f);
+      return !(std::abs(half_of(penumbras[index]) - expected) <= expected * 1e-3f);
+    });
+    expect(row + ".translucency", [&](size_t index) {
+      const uint32_t share = static_cast<uint32_t>(std::lround((lit(index) ? 1.f : lane_rays[index][0]) * 255.f));
+      const uint32_t expected = (lit(index) ? 255u : 0u) | (share << 8) | (share << 16) | (share << 24);
+      bool same = true;
+      for (uint32_t shift = 0; shift < 32; shift += 8) same = same && std::abs(static_cast<int>((through[index] >> shift) & 255u) - static_cast<int>((expected >> shift) & 255u)) <= 1;
+      return !same;
+    });
+    return true;
+  };
+  const auto expect_ambient = [&](const std::string& row, ID3D12Resource* signal, bool traced) {
+    std::vector<uint16_t> written(WIDTH * HEIGHT);
+    if (!copy(signal, written.data(), 2, false)) return false;
+    expect(row, [&](size_t index) {
+      const uint32_t expected = (positions[index][3] <= 0.f) ? 0u : (traced ? lane_trace_signal[index] : lane_ambient[index] * 257u);
+      return std::abs(static_cast<int>(written[index]) - static_cast<int>(expected)) > 1;
+    });
+    return true;
+  };
+  const auto expect_depth = [&](const std::string& row, const std::vector<float>& found) {
+    expect(row, [&](size_t index) {
+      const float expected = (positions[index][3] > 0.f) ? view_z[index] : SKY_VIEW_Z;
+      return !(std::abs(found[index] - expected) <= 2e-5f * expected);
+    });
+  };
+  std::map<std::string, ID3D12Resource*> lane_inputs = {{"positions", positions_texture.Get()},
+                                                        {"sun", sun_texture.Get()},
+                                                        {"guide_normals", lane_normal_texture.Get()},
+                                                        {"guide_roughness", lane_rough_texture.Get()},
+                                                        {"sun_rays", lane_rays_texture.Get()},
+                                                        {"bounce", lane_light_texture.Get()},
+                                                        {"hit_distance", lane_hit_texture.Get()},
+                                                        {"ambient", lane_ambient_texture.Get()},
+                                                        {"penumbra", penumbra_texture.Get()},
+                                                        {"translucency", translucency_texture.Get()},
+                                                        {"ambient_view_z", ambient_view_z_texture.Get()},
+                                                        {"ambient_normal_roughness", ambient_normal_texture.Get()}};
+  for (const uint32_t path_flags : {PATH_GUIDES | PATH_AO_SIGNAL, 0u}) {
+    const bool guides = path_flags != 0u;
+    const std::string with = guides ? "" : "no flags ";
+    // The ambient's signal holds the trace's own before the front runs.
+    const ComPtr<ID3D12Resource> alone = filled(DXGI_FORMAT_R16_UNORM, lane_trace_signal.data(), 2);
+    const ComPtr<ID3D12Resource> beside = filled(DXGI_FORMAT_R16_UNORM, lane_trace_signal.data(), 2);
+    CHECK(execute());
+    std::map<std::string, ID3D12Resource*> inputs = lane_inputs;
+    inputs["signal"] = alone.Get();
+    inputs["ambient_signal"] = beside.Get();
+    const Result ambient = run({L"NRD_FRONT_AMBIENT"}, inputs, Signal::OCCLUSION, true, path_flags);
+    CHECK(ambient.ran);
+    expect_depth(with + "AMBIENT.view_z", ambient.view_z);
+    expect_normal(with + "AMBIENT.normal", ambient.normal_roughness, guides, true);
+    CHECK(expect_ambient(with + "AMBIENT.signal", alone.Get(), guides));
+    const Result sun_alone = run({L"NRD_FRONT_SUN"}, inputs, Signal::COLOUR, true, path_flags);
+    CHECK(sun_alone.ran);
+    expect_depth(with + "SUN.view_z", sun_alone.view_z);
+    expect_normal(with + "SUN.normal", sun_alone.normal_roughness, guides, true);
+    CHECK(expect_sun(with + "SUN"));
+    const Result both = run({L"NRD_FRONT_SUN", L"NRD_FRONT_AMBIENT"}, inputs, Signal::COLOUR, true, path_flags);
+    CHECK(both.ran);
+    std::vector<uint32_t> ambient_normals(WIDTH * HEIGHT);
+    std::vector<float> ambient_view(WIDTH * HEIGHT);
+    CHECK(copy(ambient_normal_texture.Get(), ambient_normals.data(), 4, false) && copy(ambient_view_z_texture.Get(), ambient_view.data(), 4, false));
+    expect_depth(with + "SUN_AMBIENT.view_z", both.view_z);
+    expect_depth(with + "SUN_AMBIENT.ambient_view_z", ambient_view);
+    expect_normal(with + "SUN_AMBIENT.normal", both.normal_roughness, guides, true);
+    expect_normal(with + "SUN_AMBIENT.ambient_normal", ambient_normals, guides, true);
+    CHECK(expect_ambient(with + "SUN_AMBIENT.signal", beside.Get(), guides));
+    CHECK(expect_sun(with + "SUN_AMBIENT"));
+    const float reblur_a = guides ? 0.12f : 0.f;  // the campaign's 3 m; none sent: 3
+    std::map<std::string, ID3D12Resource*> bounce_lane = lane_inputs;
+    const Result bounce_result = run({L"NRD_FRONT_BOUNCE"}, bounce_lane, Signal::COLOUR, true, path_flags, L"rt_nrd_front.hlsl", reblur_a);
+    CHECK(bounce_result.ran);
+    expect_depth(with + "BOUNCE.view_z", bounce_result.view_z);
+    expect_normal(with + "BOUNCE.normal", bounce_result.normal_roughness, guides, false);
+    expect_radiance(with + "BOUNCE", bounce_result, guides ? 0.12f : 3.f, [](size_t) { return 1.f; });
+    // SH mode (NRD_SH; REBLUR_DIFFUSE_SH): the same light and hit distance as Y, Co, Cg and w, and the direction the paths
+    // left in IN_DIFF_SH1 x Y [NV: NRD.hlsli _NRD_SG_Create]; then its resolve at the render pixels (rt_nrd_finish_sh.hlsl)
+    // over those very texels, at one texel a pixel and at a quarter of them, against NVIDIA's formulas written out here.
+    const auto direction_of = [](size_t index) {
+      const auto turn = static_cast<float>((index * 7919u) % 6283u) * 0.001f;
+      return std::array<float, 4>{0.8f * std::cos(turn), 0.5f, 0.6f * std::sin(turn), 0.f};
+    };
+    std::vector<std::array<float, 4>> sh1(WIDTH * HEIGHT);
+    for (size_t index = 0; index < sh1.size(); ++index) sh1[index] = direction_of(index);
+    const ComPtr<ID3D12Resource> sh1_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, sh1.data(), 16);
+    CHECK(execute());
+    bounce_lane["signal_direction"] = sh1_texture.Get();
+    const Result sh_front = run({L"NRD_FRONT_BOUNCE", L"NRD_SH"}, bounce_lane, Signal::COLOUR, true, path_flags, L"rt_nrd_front.hlsl", reblur_a);
+    CHECK(sh_front.ran && copy(sh1_texture.Get(), sh1.data(), 16, false));
+    expect_normal(with + "BOUNCE_SH.normal", sh_front.normal_roughness, guides, false);
+    const auto chroma_of = [&](size_t index) {
+      const std::array<float, 4>& light = lane_light[index];
+      return std::array<float, 3>{(0.25f * light[0]) + (0.5f * light[1]) + (0.25f * light[2]), 0.5f * (light[0] - light[2]), (0.5f * light[1]) - (0.25f * (light[0] + light[2]))};
+    };
+    const auto near_to = [](float found, float expected, float scale) { return std::abs(found - expected) <= 1e-3f * std::max(scale, 1e-3f); };
+    expect(with + "BOUNCE_SH.light", [&](size_t index) {
+      const std::array<float, 3> light = (positions[index][3] > 0.f) ? chroma_of(index) : std::array<float, 3>{};
+      const float hit_there = (positions[index][3] > 0.f) ? bounce_result.signal[index][3] : 0.f;
+      return !(near_to(sh_front.signal[index][0], light[0], 1.f) && near_to(sh_front.signal[index][1], light[1], 1.f) && near_to(sh_front.signal[index][2], light[2], 1.f)
+               && near_to(sh_front.signal[index][3], hit_there, 1.f));
+    });
+    expect(with + "BOUNCE_SH.direction", [&](size_t index) {
+      const std::array<float, 4> way = direction_of(index);
+      const float light = (positions[index][3] > 0.f) ? chroma_of(index)[0] : 0.f;
+      return !(near_to(sh1[index][0], way[0] * light, 1.f) && near_to(sh1[index][1], way[1] * light, 1.f) && near_to(sh1[index][2], way[2] * light, 1.f));
+    });
+    if (guides) {
+      // NVIDIA's NRD_SG_ResolveDiffuse (NRD.hlsli:1049): the light's lobe (sharpness 2, unit energy) x the cosine's (1).
+      const auto resolved = [](const std::array<float, 7>& sum, const std::array<float, 4>& normal) {
+        const float length = std::sqrt((normal[0] * normal[0]) + (normal[1] * normal[1]) + (normal[2] * normal[2]));
+        float y = sum[0];
+        float chroma = 1.f;
+        if (length > 0.f) {
+          const float way = 1.f / std::sqrt(std::max((sum[4] * sum[4]) + (sum[5] * sum[5]) + (sum[6] * sum[6]), 1e-9f));
+          const Vec3 both = {(normal[0] / length) + (2.f * sum[4] * way), (normal[1] / length) + (2.f * sum[5] * way), (normal[2] / length) + (2.f * sum[6] * way)};
+          const float d = std::sqrt(Dot(both, both));
+          y = std::max(sum[0] * 3.f / (1.f - std::exp(-6.f)) * std::exp(d - 3.f) * (1.f - std::exp(-2.f * d)) / d, sum[0] / 3.14159265f);
+          chroma = (y + 1e-6f) / (sum[0] + 1e-6f);
+        }
+        const float co = sum[1] * chroma;
+        const float cg = sum[2] * chroma;
+        return std::array<float, 3>{std::max(y - cg + co, 0.f), std::max(y + cg, 0.f), std::max(y - cg - co, 0.f)};
+      };
+      const ComPtr<ID3D12Resource> sh0_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, const_cast<std::array<float, 4>*>(sh_front.signal.data()), 16);
+      const ComPtr<ID3D12Resource> resolved_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+      CHECK(execute());
+      for (const uint32_t scale : {1u, 2u}) {
+        resolve = {WIDTH / scale, HEIGHT / scale, WIDTH, HEIGHT, scale};
+        const Result done = run({}, {{"sh0", sh0_texture.Get()}, {"sh1", sh1_texture.Get()}, {"positions", positions_texture.Get()}, {"guide_normals", lane_normal_texture.Get()}, {"written", resolved_texture.Get()}},
+                                Signal::OCCLUSION, true, 0u, L"rt_nrd_finish_sh.hlsl");
+        std::vector<std::array<float, 4>> light(WIDTH * HEIGHT);
+        CHECK(done.ran && copy(resolved_texture.Get(), light.data(), 16, false));
+        // The window of light_bounce_apply.hlsli: the texels within 1.5 each way, by distance and depth, those on the pixel's
+        // plane alone while there are any (asked only where one of the window's four corners is off it, as there: a normal
+        // tilted along the grid keeps its corners and loses the texels between them).
+        const auto off_plane = [&](const std::array<float, 4>& there, const std::array<float, 4>& here, const Vec3& normal) {
+          const Vec3 to = {there[0] - here[0], there[1] - here[1], there[2] - here[2]};
+          return std::abs(Dot(to, normal)) > 0.35f * std::sqrt(Dot(to, to));
+        };
+        uint32_t wrong = 0;
+        uint32_t some = 0;
+        for (uint32_t y = 0; y < HEIGHT; ++y) {
+          for (uint32_t x = 0; x < WIDTH; ++x) {
+            const size_t index = (size_t{y} * WIDTH) + x;
+            const std::array<float, 4>& here = positions[index];
+            std::array<float, 3> expected = {};
+            if (here[3] > 0.f) {
+              const std::array<float, 4>& lane = lane_normal[index];
+              const bool none = lane[0] == 0.f && lane[1] == 0.f && lane[2] == 0.f;
+              const Vec3 normal = none ? Vec3{} : Normalize({lane[0], lane[1], lane[2]});
+              const float at_x = (static_cast<float>(x) - static_cast<float>(scale / 2)) / static_cast<float>(scale);
+              const float at_y = (static_cast<float>(y) - static_cast<float>(scale / 2)) / static_cast<float>(scale);
+              std::array<float, 7> sum = {};
+              float weight = 0.f;
+              bool corners_on = true;
+              for (const float side_y : {std::ceil(at_y - 1.5f), std::floor(at_y + 1.5f)}) {
+                for (const float side_x : {std::ceil(at_x - 1.5f), std::floor(at_x + 1.5f)}) {
+                  const auto v = static_cast<size_t>(std::clamp(static_cast<int>(side_y), 0, static_cast<int>(HEIGHT / scale) - 1));
+                  const auto u = static_cast<size_t>(std::clamp(static_cast<int>(side_x), 0, static_cast<int>(WIDTH / scale) - 1));
+                  corners_on = corners_on && !off_plane(positions[(((v * scale) + (scale / 2)) * WIDTH) + (u * scale) + (scale / 2)], here, normal);
+                }
+              }
+              for (const bool plane : {true, false}) {
+                if (weight > 0.f) break;
+                if (plane && corners_on) continue;
+                for (int v = (scale == 1) ? static_cast<int>(y) : static_cast<int>(std::ceil(at_y - 1.5f)); v <= ((scale == 1) ? static_cast<int>(y) : static_cast<int>(std::floor(at_y + 1.5f))); ++v) {
+                  for (int u = (scale == 1) ? static_cast<int>(x) : static_cast<int>(std::ceil(at_x - 1.5f)); u <= ((scale == 1) ? static_cast<int>(x) : static_cast<int>(std::floor(at_x + 1.5f))); ++u) {
+                    if (u < 0 || v < 0 || u >= static_cast<int>(WIDTH / scale) || v >= static_cast<int>(HEIGHT / scale)) continue;
+                    const std::array<float, 4>& there = positions[(size_t{(v * scale) + (scale / 2)} * WIDTH) + (u * scale) + (scale / 2)];
+                    if (there[3] <= 0.f || (plane && scale > 1 && off_plane(there, here, normal))) continue;
+                    const float far_x = static_cast<float>(u) - at_x;
+                    const float far_y = static_cast<float>(v) - at_y;
+                    const float share = std::exp2(-0.25f * ((far_x * far_x) + (far_y * far_y))) * std::clamp(1.f - (std::abs(there[3] - here[3]) / (0.030001808f * here[3])), 0.f, 1.f);
+                    const size_t texel = (size_t{static_cast<uint32_t>(v)} * WIDTH) + u;
+                    for (size_t part = 0; part < 7; ++part) sum[part] += share * ((part < 4) ? sh_front.signal[texel][part] : sh1[texel][part - 4]);
+                    weight += share;
+                  }
+                }
+              }
+              if (weight > 0.f) {
+                for (float& part : sum) part /= weight;
+                expected = resolved(sum, lane);
+                ++some;
+              }
+            }
+            const float bright = std::max({expected[0], expected[1], expected[2], 0.1f});
+            bool ok = light[index][3] == here[3];
+            for (size_t part = 0; part < 3; ++part) ok = ok && std::abs(light[index][part] - expected[part]) <= 5e-3f * bright;
+            wrong += ok ? 0u : 1u;
+          }
+        }
+        // At a quarter the plane test's edge and the last of a weight fall either way with the card's rounding: 1 texel in
+        // 10000 may.
+        const uint32_t allowed = (scale == 1) ? 0u : (WIDTH * HEIGHT) / 10000u;
+        std::printf("%s SH_FINISH.scale%u: wrong at %u of %u texels (%u lit)\n", (wrong <= allowed) ? "ok  " : "FAIL", scale, wrong, WIDTH * HEIGHT, some);
+        failures += (wrong <= allowed) ? 0 : 1;
+      }
+    }
+    // The reflections' light comes in the signal itself.
+    const ComPtr<ID3D12Resource> reflected_signal = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, lane_light.data(), 16);
+    CHECK(execute());
+    inputs["signal"] = reflected_signal.Get();
+    Result reflect = run({L"NRD_FRONT_REFLECT"}, inputs, Signal::OCCLUSION, true, path_flags, L"rt_nrd_front.hlsl", reblur_a);
+    CHECK(reflect.ran && copy(reflected_signal.Get(), reflect.signal.data(), 16, false));
+    expect_depth(with + "REFLECT.view_z", reflect.view_z);
+    expect_normal(with + "REFLECT.normal", reflect.normal_roughness, true, false);  // a reflections request always has them
+    expect_radiance(with + "REFLECT", reflect, guides ? 0.12f : 3.f, [&](size_t index) { return lobe_roughness(lane_rough[index]); });
+    expect(with + "REFLECT.roughness", [&](size_t index) {
+      return positions[index][3] > 0.f && !(std::abs(decoded(reflect.normal_roughness[index])[3] - lobe_roughness(lane_rough[index])) <= 2e-3f);
+    });
+    staging.clear();
+  }
+  if (argc > 4) {
+    std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);
+    return (failures == 0) ? 0 : 1;
+  }
+
   for (const bool control : {false, true}) {
     const auto with = [&](const wchar_t* signal) {
       std::vector<std::wstring> defines = {signal};

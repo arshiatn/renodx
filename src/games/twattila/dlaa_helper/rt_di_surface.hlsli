@@ -22,6 +22,8 @@ RWTexture2D<uint> light_history[2] : register(u32);
 // TW_POINT_LIGHT_SKIN; else no point light lights it). Last trace's: the helper's copy.
 RWTexture2D<uint4> light_surface : register(u78);
 RWTexture2D<uint4> light_surface_previous : register(u79);
+// The last DI trace's b4 (rt_scene.hlsli Lights) up to its falloffs: the helper's copy (rt_d3d12.hpp di_last_lights_).
+RWByteAddressBuffer di_last_lights : register(u113);
 
 // The DI passes' constants (b2, rt_d3d12.hpp DiConstants).
 cbuffer DiPass : register(b2) {
@@ -30,8 +32,9 @@ cbuffer DiPass : register(b2) {
   uint di_flags;           // DI_*
   uint di_uniform_random;  // the frame's number for the temporal pass's permutation
   uint di_offset_mask;     // the neighbour offsets' count - 1
+  uint di_last_array;      // the reservoirs' array the last trace's shading read (0-2)
 };
-// The last trace's reservoirs (DI_SHADE_ARRAY), light surface and light places are valid.
+// The last trace's reservoirs (DI_HISTORY_ARRAY), light surface, lights and light places are valid.
 static const uint DI_HISTORY = 1u;
 // Test switches (RENODX_TW_DI_TEST, rt_d3d12.hpp): the bias correction (0 ray traced, 1 basic, 2 pairwise, 3 off) at
 // bits 1-2, no temporal pass, no spatial pass.
@@ -47,10 +50,7 @@ static const uint DI_NO_BOIL = 128u;
 // whose weight sum stands above (10 / 0.2 - 9 =) 41 x its 8 x 8 group's mean non-zero one is emptied.
 static const float DI_BOIL_STRENGTH = 0.2f;
 
-// The reservoirs' two arrays (rt_d3d12.hpp DI_RESERVOIR_ARRAYS).
-// ours: two, not the three of RTXDI's ReSTIR DI context (ReSTIRDI.h c_NumReSTIRDIReservoirBuffers; its ReSTIR GI keeps
-// two): a pass that loads a reservoir only at its own pixel stores over it, and no pass reads an array that another of
-// its threads writes (review pdi4cr_ S3).
+// The reservoirs' arrays (rt_d3d12.hpp DI_RESERVOIR_ARRAYS).
 #if defined(DI_FUSED)
 // The fused variant (rt_di_spatiotemporal; -D DI_FUSED in every DI pass build of it): it reads the last trace's shading
 // reservoirs while it writes this trace's, so the two take arrays 0 and 1 in turns by the light history's parity
@@ -60,19 +60,41 @@ static const float DI_BOIL_STRENGTH = 0.2f;
 #define DI_HISTORY_ARRAY (1u - DiParity())
 #define DI_INITIAL_ARRAY DI_SHADE_ARRAY
 #else
-// The split passes: the initial pass's array, the temporal pass's too (it loads the initial reservoir at its own pixel
-// only and stores over it), and the spatial pass's, the shading's and the last trace's (the temporal reuse's history:
-// the temporal pass reads it before the spatial pass writes it).
-static const uint DI_INITIAL_ARRAY = 0u;
-static const uint DI_TEMPORAL_ARRAY = DI_INITIAL_ARRAY;
-static const uint DI_SHADE_ARRAY = 1u;
-static const uint DI_HISTORY_ARRAY = DI_SHADE_ARRAY;
+// The split passes, three arrays in turns: the last trace's shading's (the temporal reuse's history), the next the initial
+// pass's and the temporal pass's (which loads the initial reservoir at its own pixel only and stores over it), the third
+// the spatial pass's and the shading's.
+// src: spec:rtxdi-lib@b67f61c:Source/ReSTIRDI.cpp:244-254 the ReSTIR DI context's buffer indices, temporal and spatial.
+#define DI_HISTORY_ARRAY di_last_array
+#define DI_INITIAL_ARRAY ((di_last_array + 1u) % 3u)
+#define DI_TEMPORAL_ARRAY DI_INITIAL_ARRAY
+#define DI_SHADE_ARRAY ((di_last_array + 2u) % 3u)
 #endif
 
 // The light history's set this trace writes (rt_lights' parity_written); the last trace's is the other.
 // ours: the light history's two sets alternate each trace, as rt_lights writes them.
 uint DiParity() {
   return ((path_flags & PATH_AMBIENT_PARITY) != 0u) ? 0u : 1u;
+}
+
+// A local light as this trace has it (b4), or `last`: light `index` of the last trace's list as that trace had it.
+struct DiLocalLight {
+  float4 place;  // xyz its world position, w its reach
+  float3 colour;
+  bool linear_falloff;
+};
+DiLocalLight DiLightOf(uint index, bool last) {
+  DiLocalLight light;
+  if (last) {
+    // rt_scene.hlsli Lights' layout: the places from 0, the colours from 2064, a falloff byte a light from 4240.
+    light.place = asfloat(di_last_lights.Load4(index * 16u));
+    light.colour = asfloat(di_last_lights.Load3(2064u + index * 16u));
+    light.linear_falloff = ((di_last_lights.Load(4240u + (index & ~3u)) >> ((index & 3u) * 8u)) & 0xFFu) == LIGHT_LINEAR;
+  } else {
+    light.place = lights[index];
+    light.colour = light_colours[index].rgb;
+    light.linear_falloff = LightLinear(index);
+  }
+  return light;
 }
 
 // The game's light of local light `light` at a light surface (its point-light shader with visibility 1, at the light's
@@ -82,7 +104,7 @@ uint DiParity() {
 // from the game's shader (it takes the colour as sent, unclamped): the colour at 0 and up, as the paths' LightArriving
 // takes it (rt_scene.hlsli), so no light is negative (fa9_ U3: the one source of negative DI light found; B2).
 // src: commit:01010d235 TwPointLight, the game's 40 point-light shaders (bit-exact on WARP, test/tw_point_light).
-float3 DiLight(uint4 texel, float3 position, uint light) {
+float3 DiLight(uint4 texel, float3 position, DiLocalLight light) {
   // The game's point-light surface at the pixel from its light surface texel.
   TwPointLightSurface surface;
   surface.channel_1 = float4(texel.x & 0xFFu, (texel.x >> 8u) & 0xFFu, (texel.x >> 16u) & 0xFFu, texel.x >> 24u) / 255.f;
@@ -91,7 +113,7 @@ float3 DiLight(uint4 texel, float3 position, uint light) {
   surface.position = position;
   surface.model = texel.w & 0xFFu;
   // dev: commit:5c04b1019: the colour at 0 and up, the game's shader takes it unclamped; no DI light is negative (B2).
-  return TwPointLight(surface, lights[light], max(light_colours[light].rgb, 0.f), LightLinear(light), sun[uint2(1, 0)].xyz,
+  return TwPointLight(surface, light.place, max(light.colour, 0.f), light.linear_falloff, sun[uint2(1, 0)].xyz,
                       sun[uint2(SUN_LIGHT_TEXEL, 0)].w, 1.f, false);
 }
 
@@ -109,12 +131,11 @@ bool DiVisible(float3 origin, float3 light_point) {
   // RULE; CONTROL_LAMP_FLOOR_UNLIT: unlit, as before).
   if (!(light_distance > LIGHT_RAY_FLOOR)) return true;
 #if defined(DI_CONSERVATIVE)
-  // Source: RTXDI RtxdiApplicationBridge.md, RAB_GetConservativeVisibility ("conservative visibility can skip
-  // alpha-tested or translucent surfaces"; the initial samples' kept or discarded "computed in the same way").
-  // Deviation (the NV1 variant, nvs_ nv_speedups.md N1; -D DI_CONSERVATIVE only in its rt_di_initial and reuse builds):
-  // the solid surfaces alone (OccludedSolid's first query, without its alpha-tested CUT_OUTS one), so a leaf or cut-out
-  // never blocks these rays: visibility only ever over-counted, the mean kept (RTXDI's rule), more noise where leaves
-  // shadow torches. rt_di_shade's final ray and T1 stay exact (nvs_ C1): built without it.
+  // RTXDI's conservative ray, the initial samples' and the reuse passes' (build.ps1; the shading's ray below is exact): the
+  // solid surfaces alone (OccludedSolid's first query, without its alpha-tested CUT_OUTS one), so a leaf or cut-out never
+  // blocks it: visibility only ever over-counted, the mean kept, more noise where leaves shadow torches.
+  // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility; [NV: RTXDI FullSample
+  // RtxdiApplicationBridge\RAB_VisibilityTest.hlsli:37 (non-opaque geometry culled), :82 the final ray].
   RayDesc ray;
   ray.Origin = origin;
   ray.Direction = to_light / light_distance;

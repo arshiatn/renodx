@@ -1,0 +1,243 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// ReSTIR GI in RTXDI's own form (R-2377): the bridge between RTXDI-Library's GI passes and the Light Bounce's texels, for
+// rt_gi_temporal, rt_gi_spatial and rt_gi_final. The passes and their settings are RTXPT 1.9.0's [REF Rtxpt\RTXDI\
+// GITemporalResampling.hlsl, GISpatialResampling.hlsl, GIFinalShading.hlsl, RtxdiApplicationSettings.cpp:80-112]:
+//   paths (rt_path.hlsli PathTraceTexel, GI_RTXDI) -> each texel's initial sample (reuse_samples / reuse_data, set 1 - REUSE_SET)
+//   temporal -> array 0 (with last frame's array 1; the boiling filter), and Reflection Reuse's reservoirs (set REUSE_SET)
+//   spatial  -> array 1 (next frame's history)
+//   final    -> the bounce: a visibility ray, the initial sample back in by MIS
+// The other picks of the ReSTIR rows run rt_path.hlsli's fused reuse as before. NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs
+// License), included unmodified. This software contains source code provided by NVIDIA Corporation.
+#ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_GI_BRIDGE_HLSLI_
+#define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_GI_BRIDGE_HLSLI_
+
+#include "./rt_path.hlsli"
+#if defined(CONTROL_TEMPORAL_U58)
+#error "CONTROL_TEMPORAL_*: they keep the rays' origins at u58 alone, which RTXDI's form does not read: a tree before R-2377"
+#endif
+
+// The bias correction of the temporal and spatial passes: Basic, RTXPT's mode; with GI_BIAS_RAYTRACED (Balanced ReSTIR Light: Ray
+// Traced) RTXDI's ray-traced one, a visibility ray for each candidate the chosen sample is weighed against.
+#if defined(GI_BIAS_RAYTRACED)
+#define RTXDI_GI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_RAY_TRACED
+#else
+#define RTXDI_GI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_BASIC
+#endif
+#include "Rtxdi/GI/ReSTIRGIParameters.h"
+#include "Rtxdi/Utils/Math.hlsli"
+#include "Rtxdi/Utils/RandomSamplerState.hlsli"
+
+Texture2D<float2> render_motion : register(t16);          // pixels to where each pixel was last frame, without the jitter (GI_OBJECT_MOTION)
+Texture2D<float4> guide_specular_albedo : register(t21);  // Ray Reconstruction's specular albedo guide (0 from an add-on without it)
+RWTexture2D<uint2> gi_surfaces[2] : register(u100);  // PackGiSurface's; two sets as surface_origins, this frame's at REUSE_SET
+RWStructuredBuffer<RTXDI_PackedGIReservoir> gi_reservoirs : register(u102);
+RWBuffer<float2> gi_offsets : register(u103);  // GI's own plain low-discrepancy offsets (DI's table is stratified)
+#define RTXDI_GI_RESERVOIR_BUFFER gi_reservoirs
+#define RTXDI_NEIGHBOR_OFFSETS_BUFFER gi_offsets
+#include "Rtxdi/GI/Reservoir.hlsli"
+
+// rt_d3d12.hpp GiPass: the library's parameter blocks as rtxdi::ReSTIRGIContext gives them.
+cbuffer GiPass : register(b2) {
+  RTXDI_GITemporalResamplingParameters gi_temporal;
+  RTXDI_GISpatialResamplingParameters gi_spatial;  // samplingRadius in bounce texels
+  uint gi_block_row_pitch;
+  uint gi_array_pitch;
+  float gi_boil_strength;  // 0: no boiling filter
+  uint gi_roles;           // rt_reuse_bits.h GI_*; the neighbour offsets' mask from bit 16
+};
+#define GI_ARRAY(role) (((gi_roles & (role)) != 0u) ? 1u : 0u)
+
+// [OURS: NVIDIA's target is the light off both lobes (RTXPT RtxdiApplicationBridge.hlsli:797-805, Eval), so a metal's, whose
+// diffuse albedo is 0, is not 0. Exactly that can not be done here: the bounce is the diffuse light alone (GiLobe), kept without
+// its albedo; a target of 0 left a metal's or black texel's bounce, and what the denoiser spreads from it, at 0. Any floor over 0
+// gives the same mean (a factor of the whole target cancels); 0.01 lies under the diffuse albedo of real surfaces, so that only
+// a texel or a channel without one takes it.]
+static const float GI_ALBEDO_MIN = 0.01f;
+
+struct RAB_Surface {
+  float3 position;  // where its rays start: RTXPT's own receiver point [REF RtxdiApplicationBridge.hlsli:298-304]
+  float depth;      // its view depth in its own frame; 0: no surface
+  float3 normal;
+  float roughness;
+  float3 albedo;  // diffuse
+  float specular;  // the specular albedo's luminance
+};
+typedef RAB_Surface RAB_Material;
+
+RAB_Surface RAB_EmptySurface() {
+  return (RAB_Surface)0;
+}
+bool RAB_IsSurfaceValid(RAB_Surface surface) {
+  return surface.depth > 0.f;
+}
+float3 RAB_GetSurfaceNormal(RAB_Surface surface) {
+  return surface.normal;
+}
+float RAB_GetSurfaceLinearDepth(RAB_Surface surface) {
+  return surface.depth;
+}
+float3 RAB_GetSurfaceWorldPos(RAB_Surface surface) {
+  return surface.position;
+}
+RAB_Material RAB_GetMaterial(RAB_Surface surface) {
+  return surface;
+}
+
+// The normal; the diffuse albedo in 7, 7 and 6 bits, the roughness and the specular albedo's luminance in 6 each: they only weigh one
+// sample against another and meet RAB_AreMaterialsSimilar's thresholds, the bounce is shaded without them.
+uint2 PackGiSurface(float3 normal, float3 albedo, float roughness, float specular) {
+  const uint3 colour = uint3(round(saturate(albedo) * float3(127.f, 127.f, 63.f)));
+  const uint2 lobes = uint2(round(saturate(float2(roughness, specular)) * 63.f));
+  return uint2(OctahedralEncode(normal), colour.r | (colour.g << 7) | (colour.b << 14) | (lobes.x << 20) | (lobes.y << 26));
+}
+
+// `start`: surface_origins' (w 0: the sky).
+RAB_Surface GiSurface(float4 start, uint2 packed, bool previous) {
+  RAB_Surface surface = RAB_EmptySurface();
+  if (start.w <= 0.f) return surface;
+  surface.position = start.xyz;
+  surface.depth = previous ? ClipOf(start.xyz, previous_view_projection).w : ClipOf(start.xyz, view_projection).w;
+  surface.normal = OctahedralDecode(packed.x);
+  surface.albedo = max(float3(packed.y & 127u, (packed.y >> 7) & 127u, (packed.y >> 14) & 63u) / float3(127.f, 127.f, 63.f), GI_ALBEDO_MIN);
+  surface.roughness = float((packed.y >> 20) & 63u) / 63.f;
+  surface.specular = float(packed.y >> 26) / 63.f;
+  return surface;
+}
+
+RAB_Surface RAB_GetGBufferSurface(int2 texel, bool previous) {
+  if (any(texel < 0) || any(texel >= int2(bounce_width, bounce_height))) return RAB_EmptySurface();
+  const uint set = previous ? 1u - REUSE_SET : REUSE_SET;
+  return GiSurface(surface_origins[set][texel], gi_surfaces[set][texel], previous);
+}
+
+int2 RAB_ClampSamplePositionIntoView(int2 texel, bool previous) {
+  return clamp(texel, 0, int2(bounce_width, bounce_height) - 1);
+}
+
+// RTXPT's thresholds [REF RtxdiApplicationBridge.hlsli:719-738], its specular reflectivity the guide's. Its plane hash is always 0
+// there (GBufferHelpers.hlsli:412): nothing to compare.
+bool RAB_AreMaterialsSimilar(RAB_Material a, RAB_Material b) {
+  return RTXDI_CompareRelativeDifference(a.roughness, b.roughness, 0.5f) && abs(a.specular - b.specular) <= 0.25f
+         && abs(Luminance(a.albedo) - Luminance(b.albedo)) <= 0.25f;
+}
+
+// The light a surface's lobes send on from `direction`, its cosine in it: the diffuse one, Lambert's albedo / pi.
+// [OURS: ATN Q1: the game applies the Light Bounce as diffuse light; the reflections trace the specular lobe.]
+float3 GiLobe(RAB_Surface surface, float3 direction) {
+  return surface.albedo * (saturate(dot(surface.normal, direction)) / RTXDI_PI);
+}
+
+// A sample of the sky, not of a surface: placed kMaxSceneDistance along its ray (rt_path.hlsli GI_SKY_DISTANCE).
+bool GiSampleIsSky(float sample_distance) {
+  return sample_distance > 0.5f * GI_SKY_DISTANCE;
+}
+
+// A sample's light as it arrives at `surface`. The sky's, stored by its direction alone [REF RTXPT PathTracer.hlsli:256-275], by the
+// receiver's own SkyCalibration (the game's ambient at its normal). 0 from a surface past the receiver's reach, for its own rays
+// bring the sky from there [OURS: rt_path.hlsli ReuseTarget's rule; NVIDIA's paths have no reach]. Every other sample's arrives
+// whole, also from right beside the receiver (NVIDIA's: no ContactShade).
+float3 GiLightAt(RAB_Surface surface, float3 light, float sample_distance) {
+  if (GiSampleIsSky(sample_distance)) return light * SkyCalibration(surface.normal);
+  return (sample_distance > FirstRange()) ? 0.f : light;
+}
+
+// How far before its sample a visibility ray ends, in metres [REF RTXDI Samples\FullSample\Shaders\LightingPasses\
+// RtxdiApplicationBridge\RAB_VisibilityTest.hlsli:19-31 and :82-84, GetFinalVisibility: twice its offset of 0.01]. RTXPT's 1e-4 m
+// (RtxdiPass.h:77) is under the hit distance's own error on a large triangle: such a ray meets the sample's own surface
+// (test/tw_rt_gi part 2: 6 % of the light lost under a 3 km ceiling).
+static const float GI_VISIBILITY_END = 0.02f;
+
+// Whether the light of a sample reaches a surface: as the paths that found it, no surface before it, for the sky no surface within
+// reach and no grass beside the start.
+bool GiSampleVisible(RAB_Surface surface, float3 sample_position) {
+  const float3 to_sample = sample_position - surface.position;
+  const float sample_distance = length(to_sample);
+  const float3 direction = to_sample / sample_distance;
+  if (GiSampleIsSky(sample_distance)) {
+    return !SURFACE_OCCLUDED(surface.position, direction, FirstRange()) && FirstSkyOpen(surface.position, direction, FirstRange());
+  }
+  return !SURFACE_OCCLUDED(surface.position, direction, max(0.f, sample_distance - GI_VISIBILITY_END));
+}
+#if defined(GI_BIAS_RAYTRACED)
+bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 sample_position) {
+  return GiSampleVisible(surface, sample_position);
+}
+// From last frame's surface, as RTXDI's FullSample by default [REF RAB_VisibilityTest.hlsli:156-162, LightingPasses.h:81
+// enablePrevTLAS], but in this frame's scene [OURS: last frame's is not kept]. Its way without last frame's scene (RTXPT's too,
+// RtxdiApplicationBridge.hlsli:814-819) asks from this frame's surface: the history's place is another one (the permutation, the
+// five taps), and beside a plate a tenth of the light stays lost (test/tw_rt_gi part 14: 0.88 at its edge).
+bool RAB_GetTemporalConservativeVisibility(RAB_Surface surface, RAB_Surface previous_surface, float3 sample_position) {
+  return GiSampleVisible(previous_surface, sample_position);
+}
+#endif
+
+// [REF RtxdiApplicationBridge.hlsli:797-803: the luminance of the reflected light.]
+float RAB_GetGISampleTargetPdfForSurface(float3 sample_position, float3 sample_radiance, RAB_Surface surface) {
+  const float3 to_sample = sample_position - surface.position;
+  const float sample_distance = length(to_sample);
+  return max(0.f, Luminance(GiLobe(surface, to_sample / sample_distance) * GiLightAt(surface, sample_radiance, sample_distance)));
+}
+
+// [REF RtxdiApplicationBridge.hlsli:785-795.]
+bool RAB_ValidateGISampleWithJacobian(inout float jacobian) {
+  if (jacobian > 10.f || jacobian < 0.1f) return false;
+  jacobian = clamp(jacobian, 1.f / 3.f, 3.f);
+  return true;
+}
+
+// RTXPT's motion vector for a texel's surface: xy in texels, without the jitter, z the change of its view depth, 0 behind last frame's
+// camera [REF SampleConstantBuffer.h:116-132 ComputeMotionVector]. xy: the add-on's motion, the objects' own in it (the camera's alone
+// where a request has none). z: the camera's part alone. The object's own part can not be had here: the shared motion holds two
+// channels (dlaa_bridge.h motion, motion_xy.hpp), what its writers' shaders give (motion.hlsli MotionPixels), and last frame's
+// depth at the place it names would pass RTXDI's depth test whatever stands there. It is one frame's movement along the view (0.1 m
+// at 6 m/s and 60 frames a second), the test lets 10 % of the depth through.
+float3 GiMotion(uint2 texel, RAB_Surface surface) {
+  const float depth_before = ClipOf(surface.position, previous_view_projection).w;
+  if (depth_before <= 0.f) return 0.f;
+  const float2 moved = ((gi_roles & GI_OBJECT_MOTION) != 0u)
+                           ? render_motion[min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)]
+                           : UnshearedScreen(surface.position, previous_view_projection) - UnshearedScreen(surface.position, view_projection);
+  return float3(moved / (float)bounce_scale, depth_before - surface.depth);
+}
+
+RTXDI_ReservoirBufferParameters GiReservoirParameters() {
+  RTXDI_ReservoirBufferParameters parameters = (RTXDI_ReservoirBufferParameters)0;
+  parameters.reservoirBlockRowPitch = gi_block_row_pitch;
+  parameters.reservoirArrayPitch = gi_array_pitch;
+  return parameters;
+}
+
+RTXDI_RuntimeParameters GiRuntimeParameters() {
+  RTXDI_RuntimeParameters parameters = (RTXDI_RuntimeParameters)0;
+  parameters.neighborOffsetMask = gi_roles >> 16;
+  parameters.frameIndex = frame;
+  return parameters;
+}
+
+// One seed rule for every helper pass (rt_rtxdi_bridge.hlsli RabSampler's).
+RTXDI_RandomSamplerState GiSampler(uint2 texel, uint dimension) {
+  return RTXDI_CreateRandomSamplerFromDirectSeed(Pcg4d(uint4(texel, frame, dimension)).y, 0u);
+}
+
+// The path's own sample as the paths stored it (PathTraceTexel, GI_RTXDI).
+RTXDI_GIReservoir GiInitialReservoir(uint2 texel) {
+  const uint set = 1u - REUSE_SET;
+  const Reservoir traced = LoadReservoir(reuse_samples[set], reuse_data[set], texel);
+  if (!(traced.weight > 0.f)) return RTXDI_EmptyGIReservoir();
+  return RTXDI_MakeGIReservoir(traced.hit, traced.hit_normal, traced.light, 1.f / traced.weight);
+}
+
+// A non-finite reservoir is stored empty: resampling would spread it over the screen [REF RTXPT GITemporalResampling.hlsl's
+// c_SanitizeOutput, off there].
+void StoreGiReservoir(RTXDI_GIReservoir reservoir, uint2 texel, uint role) {
+  if (!all(isfinite(float4(reservoir.position, reservoir.weightSum))) || !all(isfinite(reservoir.radiance)) || !all(isfinite(reservoir.normal))) {
+    reservoir = RTXDI_EmptyGIReservoir();
+  }
+  RTXDI_StoreGIReservoir(reservoir, GiReservoirParameters(), texel, GI_ARRAY(role));
+}
+
+#endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_GI_BRIDGE_HLSLI_

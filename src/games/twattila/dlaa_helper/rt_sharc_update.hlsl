@@ -63,8 +63,7 @@ void main(uint3 block : SV_DispatchThreadID) {
       break;
     }
     const float3 albedo = HitAlbedo(position, hit_normal);
-    const uint record_flags = records[record_index].z >> 16;
-    const float transmittance = ((record_flags & (RECORD_MASKED | RECORD_GRASS)) == RECORD_MASKED) ? LEAF_TRANSMITTANCE : (((record_flags & RECORD_THIN) != 0u) ? THIN_TRANSMITTANCE : 0.f);
+    const float transmittance = SurfaceTransmittance(records[record_index].z >> 16);
     // NEE from NVIDIA's start on the light's face side, as PathRadiance's unseen vertices (R-1963; RTXPT 1.9.0
     // PathTracer/PathTracerNEE.hlsli:173-188).
     const float3 direct = UnseenLight(LeavingOrigin(position, surface_point.face_normal, surface_point.error_scale),

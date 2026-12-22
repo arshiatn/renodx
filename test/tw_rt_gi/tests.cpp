@@ -1,0 +1,1436 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// ReSTIR GI in RTXDI's form (R-2377) on the GPU: the helper's own passes (dlaa_helper/rt_gi_temporal.hlsl, rt_gi_spatial.hlsl,
+// rt_gi_final.hlsl, and rt_path.cs_6_5.hlsl with GI_RTXDI for the paths' part) over a flat ground of 1920 x 1080 bounce texels
+// (a 4K view at half scale), their initial samples from samples.cs_6_5.hlsl.
+// 0. The host's settings (rt_d3d12.hpp's source) are RTXPT 1.9.0's [REF Rtxpt\RTXDI\RtxdiApplicationSettings.cpp:80-112]; the
+//    parts below run with the values read there. Its order, by the source alone (run wrong it would lose the device): the
+//    neighbour offsets' copy is recorded after every other piece is made, DI's and GI's, and GI's views change after a wait.
+// 1. The paths' stored sample under an open sky: 50 km along its ray, facing back, W one over its cosine density.
+// 2. The furnace: light 1 from every direction is a bounce of 1 (64 frames, the last 32 judged), from the sky, and from a
+//    ceiling of the scene 2 m up (each merge with its Jacobian, each visibility ray ending on it), 3 km wide: over texels 1400 m
+//    from the origin, and over texels at the origin, whose samples lie far nearer to it than the ceiling's corners. One frame
+//    without neighbours under a ceiling 0.1 m up is a bounce of 1 too: no light from right beside a surface is taken away.
+// 3. A texel without a sample of its own takes last frame's of the same place, the very texel the frame's permutation names: after a
+//    camera's move in x and z, and where the ground moved and the camera did not (the shared motion); after a camera that came
+//    nearer, the same place within a permutation's 3 texels. The history's M stops at 10 + this frame's 1.
+// 4. Which sample a merge keeps: by its light x the surface's albedo x the cosine toward it.
+// 5. The boiling filter at RTXPT's strength: a texel 34 times its group goes, one 22 times it stays.
+// 6. The spatial neighbours: evenly over a disk of 32 render pixels, and the edge texels find theirs on the screen, as often as
+//    the table's offsets clamped there say.
+// 7. No kept sample arrives from behind a card that came in this frame, the sky's not through grass within 0.5 m of the start, nor
+//    a surface's from past the reach.
+// 8. An infinite light stays its texel's: every reservoir finite, the furnace's 1 elsewhere.
+// 9. Uneven light, a ceiling 2 m up in strips of two colours over a ground in squares of a coloured and a black surface, under a
+//    camera moving in x, z and height: each colour on each surface against the strips' closed form.
+// 10. Two faces 45 degrees apart side by side under the uneven ambient cube: each texel band's sky light against the game's ambient at
+//    its own face.
+// 11. One merge's W, texel by texel, of samples 2 cm over the ground: last frame's W x RTXDI's Jacobian from last frame's surface to
+//    this one's, held to a third and 3, nothing from 10 and a tenth on.
+// 12. Four materials in squares, each pair apart in one of albedo, roughness and specular albedo at least: no sample of another
+//    material, from the history or a neighbour.
+// 13. A kept sample's age: every one lives to 25 frames, none past 50, between them each texel its own limit.
+// 14. A black plate 0.3 m over half the ground: RTXDI's ray-traced bias correction gives the light its closed form has, at the edge too
+//    (Basic, the default, is said beside it: it loses a fifth there).
+// CONTROL: each mutant of MUTANTS (one term of the shaders wrong, replaced in the source as it is compiled) must fail its part.
+// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI-Library's Include> [all: each mutant against every part,
+// information alone]
+#include <windows.h>
+#include <d3d12.h>
+#include <d3d12shader.h>
+#include <dxcapi.h>
+#include <dxgi1_6.h>
+#include <wrl/client.h>
+#include <wrl/implements.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <functional>
+#include <iterator>
+#include <map>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <Rtxdi/GI/ReSTIRGI.h>
+#include <Rtxdi/RtxdiUtils.h>
+
+#include "../../src/games/twattila/dlaa_helper/rt_reuse_bits.h"
+#include "../tw_device.hpp"
+
+using Microsoft::WRL::ComPtr;
+using namespace twattila::dlaa_helper;  // GI_*
+
+namespace {
+
+constexpr double PI = 3.14159265358979323846;
+constexpr uint32_t WIDTH = 3840;
+constexpr uint32_t HEIGHT = 2160;
+constexpr uint32_t SCALE = 2;
+constexpr uint32_t BOUNCE_WIDTH = WIDTH / SCALE;
+constexpr uint32_t BOUNCE_HEIGHT = HEIGHT / SCALE;
+constexpr size_t TEXELS = size_t{BOUNCE_WIDTH} * BOUNCE_HEIGHT;
+constexpr float TEXEL = 0.02f;         // metres
+constexpr float CAMERA_HEIGHT = 10.f;  // over the ground (y 0), looking straight down
+constexpr uint32_t OFFSETS = 8192;
+constexpr float LEFT = -0.5f * BOUNCE_WIDTH * TEXEL;  // the picture's left edge, the origin in its middle
+
+// rt_path.hlsli's path_flags.
+constexpr uint32_t PATH_TRACING = 1u;
+constexpr uint32_t PATH_GUIDES = 64u;
+constexpr uint32_t PATH_REUSE = 1024u;
+constexpr uint32_t PATH_REUSE_HISTORY = 2048u;
+constexpr uint32_t PATH_REUSE_PARITY = 4096u;
+constexpr uint32_t PATH_AMBIENT = 262144u;
+constexpr uint32_t PATH_KEEP_CUBE = 1073741824u;
+
+// samples.cs_6_5.hlsl's kinds.
+enum class Sample : uint32_t { None, Sky, Ceiling, Own, Given, Plant, Broken, Strips, Faces, Plate, Near };
+
+// The cbuffer GiPass (rt_gi_bridge.hlsli; rt_d3d12.hpp GiPass).
+struct GiPass {
+  RTXDI_GITemporalResamplingParameters temporal;
+  RTXDI_GISpatialResamplingParameters spatial;
+  uint32_t block_row_pitch;
+  uint32_t array_pitch;
+  float boil_strength;
+  uint32_t roles;
+};
+
+struct Float4 {
+  float x, y, z, w;
+};
+
+struct Mutant {
+  const char* name;
+  const char* file;  // the shader source it changes
+  std::string from;
+  std::string to;
+  int part;  // the part it must fail
+};
+
+// dxc's includes from disk, one mutant's text replaced in its file (counted: the tests stop where it no longer occurs once).
+class Includes : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, IDxcIncludeHandler> {
+ public:
+  Includes(IDxcUtils* utils, IDxcIncludeHandler* files) : utils_(utils), files_(files) {}
+  HRESULT STDMETHODCALLTYPE LoadSource(LPCWSTR name, IDxcBlob** source) override {
+    const HRESULT result = files_->LoadSource(name, source);
+    const std::wstring path(name);
+    if (FAILED(result) || mutant == nullptr || !path.ends_with(std::wstring(mutant->file, mutant->file + std::strlen(mutant->file)))) return result;
+    std::string text(static_cast<const char*>((*source)->GetBufferPointer()), (*source)->GetBufferSize());
+    std::erase(text, '\r');
+    (*source)->Release();
+    *source = nullptr;
+    const size_t at = text.find(mutant->from);
+    if (at == std::string::npos || text.find(mutant->from, at + 1) != std::string::npos) return E_INVALIDARG;
+    text.replace(at, mutant->from.size(), mutant->to);
+    ++replaced;
+    ComPtr<IDxcBlobEncoding> changed;
+    if (FAILED(utils_->CreateBlob(text.data(), static_cast<UINT32>(text.size()), DXC_CP_UTF8, &changed))) return E_FAIL;
+    *source = changed.Detach();
+    return S_OK;
+  }
+  const Mutant* mutant = nullptr;
+  int replaced = 0;
+
+ private:
+  ComPtr<IDxcUtils> utils_;
+  ComPtr<IDxcIncludeHandler> files_;
+};
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc != 4 && argc != 5) {
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI include folder> [all]\n");
+    return 2;
+  }
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps the lines before it
+  const std::string repository = argv[1];
+  const std::string dxc_folder = argv[2];
+  const std::string rtxdi_folder = argv[3];
+#define CHECK(x)                                       \
+  do {                                                 \
+    if (!(x)) {                                        \
+      std::printf("FAIL line %d: %s\n", __LINE__, #x); \
+      return 1;                                        \
+    }                                                  \
+  } while (false)
+
+  CHECK(LoadLibraryA((dxc_folder + "\\dxil.dll").c_str()) != nullptr);
+  const HMODULE dxc_module = LoadLibraryA((dxc_folder + "\\dxcompiler.dll").c_str());
+  CHECK(dxc_module != nullptr);
+  const auto dxc_create = reinterpret_cast<DxcCreateInstanceProc>(GetProcAddress(dxc_module, "DxcCreateInstance"));
+  CHECK(dxc_create != nullptr);
+  ComPtr<IDxcUtils> utils;
+  CHECK(SUCCEEDED(dxc_create(CLSID_DxcUtils, IID_PPV_ARGS(&utils))));
+
+  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
+  CHECK(adapter != nullptr);
+  ComPtr<ID3D12Device5> device;
+  CHECK(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device))));
+  D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
+  CHECK(SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5))));
+  CHECK(options5.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1);
+  D3D12_FEATURE_DATA_D3D12_OPTIONS1 options1 = {};
+  CHECK(SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &options1, sizeof(options1))));
+  ComPtr<ID3D12CommandQueue> queue;
+  const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
+  CHECK(SUCCEEDED(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue))));
+  ComPtr<ID3D12CommandAllocator> allocator;
+  CHECK(SUCCEEDED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))));
+  ComPtr<ID3D12GraphicsCommandList4> list;
+  CHECK(SUCCEEDED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list))));
+  ComPtr<ID3D12Fence> fence;
+  CHECK(SUCCEEDED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence))));
+  uint64_t fence_value = 0;
+  // The list recorded so far run to its end, then a new one open. A lost device ends the test.
+  const auto execute = [&]() {
+    list->Close();
+    ID3D12CommandList* lists[] = {list.Get()};
+    queue->ExecuteCommandLists(1, lists);
+    queue->Signal(fence.Get(), ++fence_value);
+    fence->SetEventOnCompletion(fence_value, nullptr);
+    allocator->Reset();
+    list->Reset(allocator.Get(), nullptr);
+    if (device->GetDeviceRemovedReason() != S_OK) {
+      std::printf("FAIL: the device was lost (0x%08lX)\n", device->GetDeviceRemovedReason());
+      std::exit(1);
+    }
+  };
+
+  const auto buffer = [&](uint64_t size, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state, D3D12_RESOURCE_FLAGS flags) {
+    const D3D12_HEAP_PROPERTIES properties = {.Type = heap};
+    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
+                                      .Width = std::max<uint64_t>(size, 256),
+                                      .Height = 1,
+                                      .DepthOrArraySize = 1,
+                                      .MipLevels = 1,
+                                      .SampleDesc = {.Count = 1},
+                                      .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                                      .Flags = flags};
+    ComPtr<ID3D12Resource> resource;
+    device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(&resource));
+    return resource;
+  };
+  const auto upload = [&](const void* data, size_t size) {
+    ComPtr<ID3D12Resource> resource = buffer(size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
+    void* mapped = nullptr;
+    resource->Map(0, nullptr, &mapped);
+    std::memcpy(mapped, data, size);
+    resource->Unmap(0, nullptr);
+    return resource;
+  };
+  // Simultaneous access: every state by promotion, one write state of a texture a list.
+  const auto texture = [&](uint32_t width, uint32_t height, DXGI_FORMAT format) {
+    const D3D12_HEAP_PROPERTIES properties = {.Type = D3D12_HEAP_TYPE_DEFAULT};
+    const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                                      .Width = width,
+                                      .Height = height,
+                                      .DepthOrArraySize = 1,
+                                      .MipLevels = 1,
+                                      .Format = format,
+                                      .SampleDesc = {.Count = 1},
+                                      .Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS};
+    ComPtr<ID3D12Resource> resource;
+    device->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&resource));
+    return resource;
+  };
+  const auto fill = [&](ID3D12Resource* target, const void* data, uint32_t texel_size) {
+    const D3D12_RESOURCE_DESC desc = target->GetDesc();
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
+    uint64_t total = 0;
+    device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
+    std::vector<uint8_t> rows(total);
+    for (uint32_t y = 0; y < desc.Height; ++y) {
+      std::memcpy(rows.data() + y * footprint.Footprint.RowPitch, static_cast<const uint8_t*>(data) + y * desc.Width * texel_size, desc.Width * texel_size);
+    }
+    const ComPtr<ID3D12Resource> staging = upload(rows.data(), rows.size());
+    const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = target, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
+    const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = staging.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
+    list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    execute();
+  };
+  // A texture's or a buffer's content as Ts, rows packed, after the work recorded so far.
+  const auto read = [&]<typename T>(ID3D12Resource* source, std::vector<T>* values) {
+    const D3D12_RESOURCE_DESC desc = source->GetDesc();
+    const bool flat = desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER;
+    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint = {};
+    uint64_t total = desc.Width;
+    if (!flat) device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &total);
+    const ComPtr<ID3D12Resource> readback = buffer(total, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_FLAG_NONE);
+    if (flat) {
+      list->CopyBufferRegion(readback.Get(), 0, source, 0, total);
+    } else {
+      const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = readback.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
+      const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = source, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
+      list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    }
+    execute();
+    const size_t row_size = (flat ? size_t{desc.Width} : size_t{desc.Width} * sizeof(T));
+    values->resize(row_size * (flat ? 1 : desc.Height) / sizeof(T));
+    void* mapped = nullptr;
+    readback->Map(0, nullptr, &mapped);
+    for (uint32_t y = 0; y < (flat ? 1u : desc.Height); ++y) {
+      std::memcpy(reinterpret_cast<uint8_t*>(values->data()) + y * row_size, static_cast<const uint8_t*>(mapped) + y * size_t{footprint.Footprint.RowPitch}, row_size);
+    }
+    readback->Unmap(0, nullptr);
+  };
+
+  // A scene of opaque quads (corner, two edges), solids' instance mask 1.
+  struct Scene {
+    ComPtr<ID3D12Resource> vertices;
+    ComPtr<ID3D12Resource> blas;
+    ComPtr<ID3D12Resource> instances;
+    ComPtr<ID3D12Resource> tlas;
+  };
+  // A level plane at `y`, `half` metres each way around (x, z), of the instances' kind `mask`.
+  const auto level_plane = [&](float x, float y, float z, float half, UINT mask = 0x01) {
+    Scene scene;
+    const std::array<std::array<float, 3>, 6> corners = {{{x - half, y, z - half},
+                                                          {x + half, y, z - half},
+                                                          {x + half, y, z + half},
+                                                          {x - half, y, z - half},
+                                                          {x + half, y, z + half},
+                                                          {x - half, y, z + half}}};
+    scene.vertices = upload(corners.data(), sizeof(corners));
+    const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
+        .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+        .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
+        .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT,
+                      .VertexCount = 6,
+                      .VertexBuffer = {.StartAddress = scene.vertices->GetGPUVirtualAddress(), .StrideInBytes = 12}}};
+    const auto build = [&](D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs) {
+      D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO sizes = {};
+      device->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &sizes);
+      ComPtr<ID3D12Resource> built = buffer(sizes.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+                                            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+      const ComPtr<ID3D12Resource> scratch =
+          buffer(sizes.ScratchDataSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+      const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC desc = {.DestAccelerationStructureData = built->GetGPUVirtualAddress(),
+                                                                       .Inputs = inputs,
+                                                                       .ScratchAccelerationStructureData = scratch->GetGPUVirtualAddress()};
+      list->BuildRaytracingAccelerationStructure(&desc, 0, nullptr);
+      execute();
+      return built;
+    };
+    scene.blas = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL, .NumDescs = 1, .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY, .pGeometryDescs = &geometry});
+    D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceMask = mask, .AccelerationStructure = scene.blas->GetGPUVirtualAddress()};
+    instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1.f;
+    scene.instances = upload(&instance, sizeof(instance));
+    scene.tlas = build({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
+                        .NumDescs = 1,
+                        .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
+                        .InstanceDescs = scene.instances->GetGPUVirtualAddress()});
+    return scene;
+  };
+
+  // A shader with its bindings from its reflection: the named ones bound to the given resources (one an array element), the
+  // others null.
+  struct Pass {
+    ComPtr<ID3D12ShaderReflection> reflection;
+    ComPtr<ID3D12RootSignature> root;
+    ComPtr<ID3D12PipelineState> pipeline;
+    ComPtr<ID3D12DescriptorHeap> heap;
+    std::map<std::string, ComPtr<ID3D12Resource>> constants;
+    std::map<std::string, uint8_t*> mapped;
+  };
+  // The compiled shaders by file, defines and mutant, made several at once before the parts run (one compiler a call).
+  struct Shader {
+    std::string file;
+    std::vector<std::wstring> defines;
+    const Mutant* mutant = nullptr;  // null: the shader as it is
+    ComPtr<IDxcBlob> object;
+    ComPtr<IDxcBlob> reflection;
+  };
+  std::vector<Shader> shaders;
+  const auto compile = [&](Shader* shader) {
+    ComPtr<IDxcCompiler3> compiler;
+    ComPtr<IDxcUtils> own_utils;
+    ComPtr<IDxcIncludeHandler> files;
+    if (FAILED(dxc_create(CLSID_DxcUtils, IID_PPV_ARGS(&own_utils))) || FAILED(dxc_create(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler)))
+        || FAILED(own_utils->CreateDefaultIncludeHandler(&files))) {
+      return;
+    }
+    const ComPtr<Includes> includes = Microsoft::WRL::Make<Includes>(own_utils.Get(), files.Get());
+    includes->mutant = shader->mutant;
+    const std::string narrow = repository + "\\" + shader->file;
+    const std::wstring path(narrow.begin(), narrow.end());
+    const std::wstring rtxdi(rtxdi_folder.begin(), rtxdi_folder.end());
+    ComPtr<IDxcBlob> source;
+    if (FAILED(includes->LoadSource(path.c_str(), &source))) return;
+    std::vector<LPCWSTR> arguments = {path.c_str(), L"-T", L"cs_6_5", L"-E", L"main", L"-O3", L"-I", rtxdi.c_str()};
+    for (const std::wstring& define : shader->defines) arguments.insert(arguments.end(), {L"-D", define.c_str()});
+    const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
+    ComPtr<IDxcResult> result;
+    compiler->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes.Get(), IID_PPV_ARGS(&result));
+    HRESULT status = E_FAIL;
+    result->GetStatus(&status);
+    const bool replaced = shader->mutant == nullptr || includes->replaced > 0;
+    if (FAILED(status) || !replaced) {
+      ComPtr<IDxcBlobUtf8> errors;
+      result->GetOutput(DXC_OUT_ERRORS, IID_PPV_ARGS(&errors), nullptr);
+      std::printf("%s (%s) %s: %s\n", shader->file.c_str(), (shader->mutant != nullptr) ? shader->mutant->name : "as it is", replaced ? "does not compile" : "has not the mutant's text",
+                  (errors != nullptr) ? errors->GetStringPointer() : "");
+      return;
+    }
+    result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&shader->object), nullptr);
+    result->GetOutput(DXC_OUT_REFLECTION, IID_PPV_ARGS(&shader->reflection), nullptr);
+  };
+  // `mutant` where it changes `file`: the bridge's in every pass, another's in its own alone.
+  const auto make_pass = [&](const std::string& file, const std::vector<std::wstring>& defines, const Mutant* mutant, Pass* pass) {
+    *pass = {};
+    const auto shader = std::ranges::find_if(shaders, [&](const Shader& each) { return each.file == file && each.defines == defines && each.mutant == mutant; });
+    if (shader == shaders.end() || shader->object == nullptr) return false;
+    const DxcBuffer reflection_buffer = {.Ptr = shader->reflection->GetBufferPointer(), .Size = shader->reflection->GetBufferSize()};
+    if (FAILED(utils->CreateReflection(&reflection_buffer, IID_PPV_ARGS(&pass->reflection)))) return false;
+    D3D12_SHADER_DESC shader_desc = {};
+    pass->reflection->GetDesc(&shader_desc);
+    std::vector<D3D12_DESCRIPTOR_RANGE> ranges;
+    std::vector<D3D12_STATIC_SAMPLER_DESC> samplers;
+    UINT descriptors = 0;
+    for (UINT index = 0; index < shader_desc.BoundResources; ++index) {
+      D3D12_SHADER_INPUT_BIND_DESC bind = {};
+      pass->reflection->GetResourceBindingDesc(index, &bind);
+      if (bind.Type == D3D_SIT_SAMPLER) {
+        samplers.push_back({.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+                            .AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+                            .AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+                            .AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+                            .MaxLOD = D3D12_FLOAT32_MAX,
+                            .ShaderRegister = bind.BindPoint,
+                            .RegisterSpace = bind.Space});
+        continue;
+      }
+      D3D12_DESCRIPTOR_RANGE_TYPE type = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+      if (bind.Type == D3D_SIT_CBUFFER) type = D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
+      if (bind.Type == D3D_SIT_UAV_RWTYPED || bind.Type == D3D_SIT_UAV_RWSTRUCTURED) type = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+      ranges.push_back({.RangeType = type, .NumDescriptors = std::max(bind.BindCount, 1u), .BaseShaderRegister = bind.BindPoint,
+                        .RegisterSpace = bind.Space, .OffsetInDescriptorsFromTableStart = descriptors});
+      descriptors += std::max(bind.BindCount, 1u);
+    }
+    const D3D12_ROOT_PARAMETER table = {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+                                        .DescriptorTable = {.NumDescriptorRanges = static_cast<UINT>(ranges.size()), .pDescriptorRanges = ranges.data()}};
+    const D3D12_ROOT_SIGNATURE_DESC root_desc = {.NumParameters = 1, .pParameters = &table, .NumStaticSamplers = static_cast<UINT>(samplers.size()),
+                                                 .pStaticSamplers = samplers.data()};
+    ComPtr<ID3DBlob> serialized;
+    ComPtr<ID3DBlob> root_errors;
+    if (FAILED(D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &root_errors))) return false;
+    if (FAILED(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&pass->root)))) return false;
+    const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc = {.pRootSignature = pass->root.Get(),
+                                                             .CS = {.pShaderBytecode = shader->object->GetBufferPointer(), .BytecodeLength = shader->object->GetBufferSize()}};
+    if (FAILED(device->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(&pass->pipeline)))) return false;
+    const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = std::max(descriptors, 1u),
+                                                  .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    return SUCCEEDED(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&pass->heap)));
+  };
+  // The resources every pass may name (a pass takes the ones it has).
+  std::map<std::string, std::vector<ID3D12Resource*>> bound;
+  const auto bind_pass = [&](Pass* pass, ID3D12Resource* tlas) {
+    D3D12_SHADER_DESC shader_desc = {};
+    pass->reflection->GetDesc(&shader_desc);
+    const UINT step = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    D3D12_CPU_DESCRIPTOR_HANDLE handle = pass->heap->GetCPUDescriptorHandleForHeapStart();
+    for (UINT index = 0; index < shader_desc.BoundResources; ++index) {
+      D3D12_SHADER_INPUT_BIND_DESC bind = {};
+      pass->reflection->GetResourceBindingDesc(index, &bind);
+      if (bind.Type == D3D_SIT_SAMPLER) continue;
+      const auto found = bound.find(bind.Name);
+      const UINT components = ((bind.uFlags & D3D_SIF_TEXTURE_COMPONENTS) >> 2) + 1;
+      DXGI_FORMAT null_format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+      if (bind.ReturnType == D3D_RETURN_TYPE_UINT) {
+        null_format = (components == 1) ? DXGI_FORMAT_R32_UINT : ((components == 2) ? DXGI_FORMAT_R32G32_UINT : DXGI_FORMAT_R32G32B32A32_UINT);
+      } else if (bind.ReturnType == D3D_RETURN_TYPE_UNORM) {
+        null_format = DXGI_FORMAT_R8_UNORM;
+      } else if (components == 1) {
+        null_format = DXGI_FORMAT_R32_FLOAT;
+      } else if (components == 2) {
+        null_format = DXGI_FORMAT_R32G32_FLOAT;
+      }
+      for (UINT element = 0; element < std::max(bind.BindCount, 1u); ++element) {
+        ID3D12Resource* const resource = (found != bound.end()) ? found->second.at(element) : nullptr;
+        const bool is_texture = resource != nullptr && resource->GetDesc().Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        const DXGI_FORMAT format = is_texture ? resource->GetDesc().Format : null_format;
+        const UINT stride = (bind.Type == D3D_SIT_UAV_RWSTRUCTURED || bind.Type == D3D_SIT_STRUCTURED) ? bind.NumSamples : 0;
+        if (bind.Type == D3D_SIT_CBUFFER) {
+          D3D12_SHADER_BUFFER_DESC cbuffer_desc = {};
+          pass->reflection->GetConstantBufferByName(bind.Name)->GetDesc(&cbuffer_desc);
+          const UINT size = (cbuffer_desc.Size + 255u) & ~255u;
+          ComPtr<ID3D12Resource>& constants = pass->constants[bind.Name];
+          constants = buffer(size, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, D3D12_RESOURCE_FLAG_NONE);
+          constants->Map(0, nullptr, reinterpret_cast<void**>(&pass->mapped[bind.Name]));
+          std::memset(pass->mapped[bind.Name], 0, size);
+          const D3D12_CONSTANT_BUFFER_VIEW_DESC view = {.BufferLocation = constants->GetGPUVirtualAddress(), .SizeInBytes = size};
+          device->CreateConstantBufferView(&view, handle);
+        } else if (bind.Type == D3D_SIT_RTACCELERATIONSTRUCTURE) {
+          const D3D12_SHADER_RESOURCE_VIEW_DESC view = {.ViewDimension = D3D12_SRV_DIMENSION_RAYTRACING_ACCELERATION_STRUCTURE,
+                                                        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                        .RaytracingAccelerationStructure = {.Location = tlas->GetGPUVirtualAddress()}};
+          device->CreateShaderResourceView(nullptr, &view, handle);
+        } else if (bind.Type == D3D_SIT_UAV_RWSTRUCTURED || (bind.Type == D3D_SIT_UAV_RWTYPED && bind.Dimension == D3D_SRV_DIMENSION_BUFFER)) {
+          const UINT element_size = (stride != 0) ? stride : 8;  // the typed one bound: gi_offsets, float2
+          const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {
+              .Format = (stride != 0) ? DXGI_FORMAT_UNKNOWN : format,
+              .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
+              .Buffer = {.NumElements = (resource != nullptr) ? static_cast<UINT>(resource->GetDesc().Width / element_size) : 1u, .StructureByteStride = stride}};
+          device->CreateUnorderedAccessView(resource, nullptr, &view, handle);
+        } else if (bind.Type == D3D_SIT_UAV_RWTYPED) {
+          const D3D12_UNORDERED_ACCESS_VIEW_DESC view = {.Format = format, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
+          device->CreateUnorderedAccessView(resource, nullptr, &view, handle);
+        } else {
+          D3D12_SHADER_RESOURCE_VIEW_DESC view = {.Format = format, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                  .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
+          if (bind.Type == D3D_SIT_BYTEADDRESS) {
+            view.Format = DXGI_FORMAT_R32_TYPELESS;
+            view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+            view.Buffer = {.NumElements = 1, .Flags = D3D12_BUFFER_SRV_FLAG_RAW};
+          } else if (bind.Dimension == D3D_SRV_DIMENSION_BUFFER) {
+            view.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+            view.Buffer = {.NumElements = 1};
+          } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY) {
+            view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
+            view.Texture2DArray = {.MipLevels = 1, .ArraySize = 1};
+          } else if (bind.Dimension == D3D_SRV_DIMENSION_TEXTURECUBE) {
+            view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURECUBE;
+            view.TextureCube = {.MipLevels = 1};
+          }
+          device->CreateShaderResourceView(resource, &view, handle);
+        }
+        handle.ptr += step;
+      }
+    }
+  };
+  // A cbuffer variable by name where the pass has it (the passes share Settings and Paths).
+  const auto set = [](Pass* pass, const char* cbuffer, const char* name, const auto& value) {
+    D3D12_SHADER_VARIABLE_DESC variable = {};
+    if (FAILED(pass->reflection->GetConstantBufferByName(cbuffer)->GetVariableByName(name)->GetDesc(&variable))) {
+      std::printf("FAIL: no %s.%s in the pass\n", cbuffer, name);
+      std::exit(1);
+    }
+    std::memcpy(pass->mapped[cbuffer] + variable.StartOffset, &value, std::min<size_t>(sizeof(value), variable.Size));
+  };
+  const auto dispatch = [&](Pass* pass) {
+    ID3D12DescriptorHeap* heaps[] = {pass->heap.Get()};
+    list->SetDescriptorHeaps(1, heaps);
+    list->SetComputeRootSignature(pass->root.Get());
+    list->SetPipelineState(pass->pipeline.Get());
+    list->SetComputeRootDescriptorTable(0, pass->heap->GetGPUDescriptorHandleForHeapStart());
+    list->Dispatch((BOUNCE_WIDTH + 7) / 8, (BOUNCE_HEIGHT + 7) / 8, 1);
+    execute();
+  };
+
+  // Part 0: the host's settings, from its source.
+  std::ifstream host_file(repository + "\\src\\games\\twattila\\dlaa_helper\\rt_d3d12.hpp", std::ios::binary);
+  const std::string host((std::istreambuf_iterator<char>(host_file)), std::istreambuf_iterator<char>());
+  bool settings_found = !host.empty();
+  // The value after `field` in the statement `block` begins, its shipped one where a test switch may take it away
+  // ("((gi_off & <bit>) == 0) ? <value> : 0").
+  const auto host_value = [&](const char* block, const char* field) {
+    const size_t start = host.find(block);
+    const size_t at = (start != std::string::npos) ? host.find(field, start) : std::string::npos;
+    if (at == std::string::npos || at > host.find(';', start)) {
+      settings_found = false;
+      std::printf("   rt_d3d12.hpp has no %s after %s\n", field, block);
+      return std::string();
+    }
+    const std::string rest = host.substr(at + std::strlen(field), 120);
+    return rest.starts_with("((gi_off") ? rest.substr(rest.find("? ") + 2) : rest;
+  };
+  const auto host_number = [&](const char* block, const char* field) { return std::strtof(host_value(block, field).c_str(), nullptr); };
+  // Both passes' mode: Basic but for Balanced ReSTIR Light Ray Traced.
+  const auto host_mode = [&](const char* block) {
+    return (host_value(block, ".biasCorrectionMode = ").starts_with("bias_correction")
+            && host.find("bias_correction = (gi_raytraced ? RTXDI_GIBiasCorrectionMode::Raytraced : RTXDI_GIBiasCorrectionMode::Basic);") != std::string::npos)
+               ? RTXDI_GIBiasCorrectionMode::Basic
+               : RTXDI_GIBiasCorrectionMode::Off;
+  };
+  constexpr const char* TEMPORAL = "gi.SetTemporalResamplingParameters({";
+  constexpr const char* SPATIAL = "gi.SetSpatialResamplingParameters({";
+  const RTXDI_GITemporalResamplingParameters temporal = {.depthThreshold = host_number(TEMPORAL, ".depthThreshold = "),
+                                                         .normalThreshold = host_number(TEMPORAL, ".normalThreshold = "),
+                                                         .maxHistoryLength = static_cast<uint32_t>(host_number(TEMPORAL, ".maxHistoryLength = ")),
+                                                         .enableFallbackSampling = static_cast<uint32_t>(host_number(TEMPORAL, ".enableFallbackSampling = ")),
+                                                         .biasCorrectionMode = host_mode(TEMPORAL),
+                                                         .maxReservoirAge = static_cast<uint32_t>(host_number(TEMPORAL, ".maxReservoirAge = ")),
+                                                         .enablePermutationSampling = static_cast<uint32_t>(host_number(TEMPORAL, ".enablePermutationSampling = "))};
+  const float spatial_pixels = host_number(SPATIAL, ".samplingRadius = ");
+  const RTXDI_GISpatialResamplingParameters spatial = {.depthThreshold = host_number(SPATIAL, ".depthThreshold = "),
+                                                       .normalThreshold = host_number(SPATIAL, ".normalThreshold = "),
+                                                       .numSamples = static_cast<uint32_t>(host_number(SPATIAL, ".numSamples = ")),
+                                                       .samplingRadius = spatial_pixels / SCALE,
+                                                       .biasCorrectionMode = host_mode(SPATIAL)};
+  const float boil_strength = host_number("const GiPass gi_pass = {", ".boil_strength = ");
+  const auto part_settings = [&]() {
+    const bool ours = temporal.depthThreshold == 0.1f && temporal.normalThreshold == 0.6f && temporal.maxHistoryLength == 10 && temporal.enableFallbackSampling == 1
+                      && temporal.biasCorrectionMode == RTXDI_GIBiasCorrectionMode::Basic && temporal.maxReservoirAge == 50 && temporal.enablePermutationSampling == 1
+                      && spatial.depthThreshold == 0.1f && spatial.normalThreshold == 0.5f && spatial.numSamples == 2 && spatial_pixels == 32.f
+                      && spatial.biasCorrectionMode == RTXDI_GIBiasCorrectionMode::Basic && boil_strength == 0.35f
+                      && host_value(SPATIAL, ".samplingRadius = ").starts_with("32.f / static_cast<float>(constants.bounce_scale)");
+    std::printf("   temporal: depth %.2f, normal %.2f, history %u, fallback %u, age %u, permutation %u; spatial: depth %.2f, normal %.2f, samples %u, radius %.0f render pixels; "
+                "boiling filter %.2f\n", temporal.depthThreshold, temporal.normalThreshold, temporal.maxHistoryLength, temporal.enableFallbackSampling, temporal.maxReservoirAge,
+                temporal.enablePermutationSampling, spatial.depthThreshold, spatial.normalThreshold, spatial.numSamples, spatial_pixels, boil_strength);
+    // Each text after the one before it.
+    const auto in_order = [&](std::initializer_list<const char*> texts) {
+      size_t at = 0;
+      return std::ranges::all_of(texts, [&](const char* text) { return (at = host.find(text, at)) != std::string::npos; });
+    };
+    const bool ordered = in_order({"bool EnsureGi(", "if (!WaitFor(own_value_)) return false;", "gi_reservoirs_.Reset();", "surfaces || Texture(", "UploadNeighborOffsets(list, gi_offsets_.Get()",
+                                   "CreateUnorderedAccessView(gi_reservoirs_.Get()"})
+                         && in_order({"di_reservoirs_ = Buffer(", "failed = \"tile members\"", "failed = \"ray origins\"", "failed = \"light surface's copy\"",
+                                      "UploadNeighborOffsets(list, di_offsets_.Get()", "di_offsets_.Reset();"});
+    std::printf("   the offsets' copies last, the views after the wait: %s\n", ordered ? "yes" : "NO");
+    return settings_found && ours && ordered;
+  };
+  CHECK(settings_found);
+
+  // The passes' roles as the host asks RTXDI's context for them.
+  rtxdi::ReSTIRGIContext context({.RenderWidth = BOUNCE_WIDTH, .RenderHeight = BOUNCE_HEIGHT});
+  context.SetResamplingMode(rtxdi::ReSTIRGI_ResamplingMode::TemporalAndSpatial);
+  const RTXDI_GIBufferIndices indices = context.GetBufferIndices();
+  const RTXDI_ReservoirBufferParameters layout = rtxdi::CalculateReservoirBufferParameters(BOUNCE_WIDTH, BOUNCE_HEIGHT, rtxdi::CheckerboardMode::Off);
+  const uint32_t roles = ((OFFSETS - 1) << 16) | GI_FINAL_VISIBILITY | GI_FINAL_MIS | (indices.temporalResamplingInputBufferIndex != 0 ? GI_TEMPORAL_INPUT : 0u)
+                         | (indices.temporalResamplingOutputBufferIndex != 0 ? GI_TEMPORAL_OUTPUT : 0u) | (indices.spatialResamplingInputBufferIndex != 0 ? GI_SPATIAL_INPUT : 0u)
+                         | (indices.spatialResamplingOutputBufferIndex != 0 ? GI_SPATIAL_OUTPUT : 0u) | (indices.finalShadingInputBufferIndex != 0 ? GI_FINAL_INPUT : 0u);
+
+  // The resources.
+  const std::array<ComPtr<ID3D12Resource>, 2> samples = {texture(BOUNCE_WIDTH, BOUNCE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT), texture(BOUNCE_WIDTH, BOUNCE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT)};
+  const std::array<ComPtr<ID3D12Resource>, 2> data = {texture(BOUNCE_WIDTH, BOUNCE_HEIGHT, DXGI_FORMAT_R32G32B32A32_UINT), texture(BOUNCE_WIDTH, BOUNCE_HEIGHT, DXGI_FORMAT_R32G32B32A32_UINT)};
+  const std::array<ComPtr<ID3D12Resource>, 2> origins = {texture(BOUNCE_WIDTH, BOUNCE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT), texture(BOUNCE_WIDTH, BOUNCE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT)};
+  const std::array<ComPtr<ID3D12Resource>, 2> surfaces = {texture(BOUNCE_WIDTH, BOUNCE_HEIGHT, DXGI_FORMAT_R32G32_UINT), texture(BOUNCE_WIDTH, BOUNCE_HEIGHT, DXGI_FORMAT_R32G32_UINT)};
+  const ComPtr<ID3D12Resource> normals = texture(BOUNCE_WIDTH, BOUNCE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const ComPtr<ID3D12Resource> bounce = texture(BOUNCE_WIDTH, BOUNCE_HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const ComPtr<ID3D12Resource> positions = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const ComPtr<ID3D12Resource> guide_normals = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const ComPtr<ID3D12Resource> guide_albedo = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
+  const ComPtr<ID3D12Resource> guide_roughness = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM);
+  const ComPtr<ID3D12Resource> guide_specular = texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM);
+  const ComPtr<ID3D12Resource> render_motion = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32_FLOAT);
+  const ComPtr<ID3D12Resource> sun = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
+  const ComPtr<ID3D12Resource> reservoirs = buffer(uint64_t{layout.reservoirArrayPitch} * rtxdi::c_NumReSTIRGIReservoirBuffers * sizeof(RTXDI_PackedGIReservoir),
+                                                   D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  const ComPtr<ID3D12Resource> offsets = buffer(uint64_t{OFFSETS} * 8, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+  std::vector<float> offset_table(size_t{OFFSETS} * 2);
+  // The camera's place (rt_scene.hlsli Camera) and an ambient cube, not even, its w's as Attila's.
+  std::array<Float4, 16> sun_texels = {};
+  sun_texels[1] = {0.f, CAMERA_HEIGHT, 0.f, 1.f};
+  for (int face = 0; face < 6; ++face) sun_texels[3 + face] = {6.f, 6.f, 6.f, 1.f};
+  sun_texels[5] = {10.f, 10.f, 10.f, 1.f};
+  sun_texels[6] = {2.f, 2.f, 2.f, 1.f};
+  sun_texels[4].w = 1.44f;
+  {
+    std::vector<uint8_t> pairs(offset_table.size());
+    rtxdi::FillNeighborOffsetBuffer(pairs.data(), OFFSETS, ReSTIRDI_SpatialSamplingMode::LowDiscrepancy);
+    std::ranges::transform(pairs, offset_table.begin(), [](uint8_t value) { return static_cast<float>(static_cast<int8_t>(value)) / 127.f; });
+    const ComPtr<ID3D12Resource> staging = upload(offset_table.data(), offset_table.size() * 4);
+    list->CopyBufferRegion(offsets.Get(), 0, staging.Get(), 0, offset_table.size() * 4);
+    execute();
+    fill(sun.Get(), sun_texels.data(), sizeof(Float4));
+    const std::vector<Float4> up(size_t{WIDTH} * HEIGHT, {0.f, 1.f, 0.f, 0.f});
+    fill(guide_normals.Get(), up.data(), sizeof(Float4));
+  }
+  bound = {{"reuse_samples", {samples[0].Get(), samples[1].Get()}},
+           {"reuse_data", {data[0].Get(), data[1].Get()}},
+           {"surface_origins", {origins[0].Get(), origins[1].Get()}},
+           {"gi_surfaces", {surfaces[0].Get(), surfaces[1].Get()}},
+           {"surface_normal", {normals.Get()}},
+           {"bounce", {bounce.Get()}},
+           {"positions", {positions.Get()}},
+           {"guide_normals", {guide_normals.Get()}},
+           {"guide_albedo", {guide_albedo.Get()}},
+           {"guide_roughness", {guide_roughness.Get()}},
+           {"guide_specular_albedo", {guide_specular.Get()}},
+           {"render_motion", {render_motion.Get()}},
+           {"sun", {sun.Get()}},
+           {"gi_reservoirs", {reservoirs.Get()}},
+           {"gi_offsets", {offsets.Get()}}};
+  // The ambient cube's light from `direction`, and the game's ambient on an open surface facing `normal` (rt_path.hlsli AmbientCube,
+  // OpenSky; the faces are grey).
+  const auto cube = [&](std::array<double, 3> direction) {
+    double light = 0.0;
+    for (size_t axis = 0; axis < 3; ++axis) light += direction[axis] * direction[axis] * sun_texels[3 + (2 * axis) + ((direction[axis] < 0.0) ? 1 : 0)].y;
+    return light;
+  };
+  const auto open_sky = [&](std::array<float, 3> normal) {
+    const double length = std::sqrt((normal[0] * normal[0]) + (16.0 * normal[1] * normal[1]) + (normal[2] * normal[2]));
+    return cube({normal[0] / length, 4.0 * normal[1] / length, normal[2] / length}) * sun_texels[4].w;
+  };
+  // The materials' guides by render pixel.
+  struct Material {
+    std::array<uint8_t, 4> albedo = {128, 128, 128, 255};
+    uint8_t roughness = 255;
+    std::array<uint8_t, 4> specular = {10, 10, 10, 255};
+  };
+  const auto fill_materials = [&](const std::function<Material(uint32_t, uint32_t)>& material_at) {
+    std::vector<std::array<uint8_t, 4>> albedo(size_t{WIDTH} * HEIGHT);
+    std::vector<uint8_t> roughness(albedo.size());
+    std::vector<std::array<uint8_t, 4>> specular(albedo.size());
+    for (uint32_t y = 0; y < HEIGHT; ++y) {
+      for (uint32_t x = 0; x < WIDTH; ++x) {
+        const Material material = material_at(x, y);
+        const size_t index = (size_t{y} * WIDTH) + x;
+        albedo[index] = material.albedo;
+        roughness[index] = material.roughness;
+        specular[index] = material.specular;
+      }
+    }
+    fill(guide_albedo.Get(), albedo.data(), 4);
+    fill(guide_roughness.Get(), roughness.data(), 1);
+    fill(guide_specular.Get(), specular.data(), 4);
+  };
+  const auto fill_material = [&](const Material& material) { fill_materials([&](uint32_t, uint32_t) { return material; }); };
+  fill_material({});
+
+  Pass made;
+  Pass temporal_pass;
+  Pass spatial_pass;
+  Pass temporal_raytraced;
+  Pass spatial_raytraced;
+  Pass final_pass;
+  Pass paths;
+  const std::array<Pass*, 6> passes = {&made, &temporal_pass, &spatial_pass, &temporal_raytraced, &spatial_raytraced, &final_pass};
+  struct PassSource {
+    std::string file;
+    std::vector<std::wstring> defines;
+    Pass* pass;
+  };
+  const std::string helper = "src\\games\\twattila\\dlaa_helper\\";
+  const std::array<PassSource, 7> sources = {{{"test\\tw_rt_gi\\samples.cs_6_5.hlsl", {}, &made},
+                                              {helper + "rt_gi_temporal.hlsl", {}, &temporal_pass},
+                                              {helper + "rt_gi_spatial.hlsl", {}, &spatial_pass},
+                                              {helper + "rt_gi_temporal.hlsl", {L"GI_BIAS_RAYTRACED"}, &temporal_raytraced},
+                                              {helper + "rt_gi_spatial.hlsl", {L"GI_BIAS_RAYTRACED"}, &spatial_raytraced},
+                                              {helper + "rt_gi_final.hlsl", {}, &final_pass},
+                                              {helper + "rt_path.cs_6_5.hlsl", {L"GI_RTXDI", L"PATH_ONE_SAMPLE"}, &paths}}};
+  // Whether `mutant` changes `source`: the bridge's and the camera's text in every pass, the paths' and a pass's own in that one.
+  const auto changes = [](const Mutant& mutant, const PassSource& source) {
+    const std::string changed = mutant.file;
+    const bool is_pass = source.file.find("rt_gi_") != std::string::npos;
+    if (changed == "rt_gi_bridge.hlsli") return is_pass;
+    if (changed == "rt_path.hlsli") return source.file.find("rt_path.cs") != std::string::npos;
+    return is_pass && source.file.ends_with(changed);
+  };
+  const auto make_passes = [&](const Mutant* mutant) {
+    return std::ranges::all_of(sources, [&](const PassSource& source) {
+      return make_pass(source.file, source.defines, (mutant != nullptr && changes(*mutant, source)) ? mutant : nullptr, source.pass);
+    });
+  };
+
+  const Scene far_below = level_plane(0.f, -100.f, 0.f, 1.f);  // nothing over the ground
+  const Scene ceiling = level_plane(1400.f, 2.f, 10.f, 1500.f);
+  const Scene near_ceiling = level_plane(0.f, 2.f, 10.f, 1500.f);
+  const Scene low_ceiling = level_plane(0.f, 0.1f, 10.f, 1500.f);
+  const Scene card = level_plane(0.f, 1.f, 10.f, 1500.f);
+  const Scene grass = level_plane(0.f, 0.1f, 10.f, 1500.f, 0x20);        // rt_scene.hlsli GRASS_STILL's
+  const Scene plate = level_plane(-1500.f, 0.3f, 10.f, 1500.f);
+
+  // One run of frames. The camera looks down from `height`, its picture's left and top edges at `left` and `top` (metres, in x and
+  // z); a frame's scene, samples and settings by `step`.
+  struct Step {
+    Sample sample = Sample::Sky;
+    float left = LEFT;
+    float previous_left = LEFT;
+    float top = 0.f;
+    float previous_top = 0.f;
+    float height = CAMERA_HEIGHT;
+    float previous_height = CAMERA_HEIGHT;
+    float range = 2000.f;                   // the first rays' reach
+    std::array<float, 2> object_motion = {};  // the shared motion everywhere, in render pixels (with moved)
+    bool moved = false;
+    bool ray_traced = false;                // the ray-traced bias correction
+    bool history = true;
+    float plant = 1.f;
+    std::array<float, 3> direction = {0.f, 1.f, 0.f};
+    std::array<float, 3> light = {1.f, 1.f, 1.f};
+    float ceiling = 2.f;                    // metres over the ground (Sample::Ceiling)
+    uint32_t spatial_samples = UINT32_MAX;  // the host's
+    float boil = -1.f;                      // the host's
+  };
+  uint32_t frame = 0;
+  std::array<float, 3> positions_view = {1e30f, 1e30f, 1e30f};
+  const Scene* bound_scene = nullptr;
+  const auto run_frame = [&](const Scene& scene, const Step& step) {
+    if (&scene != bound_scene) {
+      for (Pass* pass : passes) bind_pass(pass, scene.tlas.Get());
+      bound_scene = &scene;
+    }
+    // A texel's size on the ground.
+    const auto texel_size = [](float height) { return TEXEL * height / CAMERA_HEIGHT; };
+    if (const std::array<float, 3> view = {step.left, step.top, step.height}; positions_view != view) {
+      positions_view = view;
+      const float texel = texel_size(step.height);
+      std::vector<Float4> points(size_t{WIDTH} * HEIGHT);
+      for (uint32_t y = 0; y < HEIGHT; ++y) {
+        for (uint32_t x = 0; x < WIDTH; ++x) {
+          points[size_t{y} * WIDTH + x] = {step.left + (x + 0.5f) * texel / SCALE, 0.f, step.top + (y + 0.5f) * texel / SCALE, step.height};
+        }
+      }
+      fill(positions.Get(), points.data(), sizeof(Float4));
+    }
+    if (step.moved) {
+      const std::vector<std::array<float, 2>> motion(size_t{WIDTH} * HEIGHT, step.object_motion);
+      fill(render_motion.Get(), motion.data(), sizeof(motion[0]));
+    }
+    ++frame;
+    const uint32_t parity = frame & 1u;
+    // clip = (dot((p, 1), row 0), ...): x and z of the ground over the bounce's half size, z's up the screen; w the height under
+    // the camera.
+    const auto camera = [&](float left, float top, float height) {
+      const float half_x = 0.5f * BOUNCE_WIDTH * texel_size(height);
+      const float half_z = 0.5f * BOUNCE_HEIGHT * texel_size(height);
+      return std::array<Float4, 4>{{{height / half_x, 0.f, 0.f, -(left + half_x) * height / half_x},
+                                    {0.f, 0.f, -height / half_z, (top + half_z) * height / half_z},
+                                    {0.f, 0.f, 0.f, 1.f},
+                                    {0.f, -1.f, 0.f, height}}};
+    };
+    const GiPass gi_pass = [&] {
+      GiPass filled = {.temporal = temporal, .spatial = spatial, .block_row_pitch = layout.reservoirBlockRowPitch, .array_pitch = layout.reservoirArrayPitch,
+                       .boil_strength = (step.boil >= 0.f) ? step.boil : boil_strength, .roles = roles};
+      filled.temporal.uniformRandomNumber = rtxdi::JenkinsHash(frame);
+      if (step.spatial_samples != UINT32_MAX) filled.spatial.numSamples = step.spatial_samples;
+      if (step.moved) filled.roles |= GI_OBJECT_MOTION;
+      if (step.ray_traced) filled.temporal.biasCorrectionMode = filled.spatial.biasCorrectionMode = RTXDI_GIBiasCorrectionMode::Raytraced;
+      return filled;
+    }();
+    const std::array<Pass*, 4> run = {&made, step.ray_traced ? &temporal_raytraced : &temporal_pass, step.ray_traced ? &spatial_raytraced : &spatial_pass, &final_pass};
+    for (Pass* pass : run) {
+      set(pass, "Settings", "frame", frame);
+      set(pass, "Settings", "width", WIDTH);
+      set(pass, "Settings", "height", HEIGHT);
+      set(pass, "Paths", "view_projection", camera(step.left, step.top, step.height));
+      set(pass, "Paths", "previous_view_projection", camera(step.previous_left, step.previous_top, step.previous_height));
+      set(pass, "Paths", "bounce_width", BOUNCE_WIDTH);
+      set(pass, "Paths", "bounce_height", BOUNCE_HEIGHT);
+      set(pass, "Paths", "bounce_scale", SCALE);
+      set(pass, "Paths", "path_flags", PATH_TRACING | PATH_GUIDES | PATH_REUSE | PATH_AMBIENT | PATH_KEEP_CUBE | (step.history ? PATH_REUSE_HISTORY : 0u) | ((parity != 0) ? PATH_REUSE_PARITY : 0u));
+      set(pass, "Paths", "bounce_range", step.range);
+      set(pass, "Paths", "sky_range", step.range);
+      if (pass != &made) std::memcpy(pass->mapped["GiPass"], &gi_pass, sizeof(gi_pass));
+    }
+    set(&made, "Samples", "sample_kind", step.sample);
+    set(&made, "Samples", "ceiling_height", step.ceiling);
+    set(&made, "Samples", "plant_scale", step.plant);
+    set(&made, "Samples", "ground_left", step.left);
+    set(&made, "Samples", "given_direction", step.direction);
+    set(&made, "Samples", "texel_size", texel_size(step.height));
+    set(&made, "Samples", "ground_top", step.top);
+    set(&made, "Samples", "given_light", step.light);
+    for (Pass* pass : run) dispatch(pass);
+    return parity;
+  };
+  const auto mean_bounce = [&]() {
+    std::vector<Float4> texels;
+    read(bounce.Get(), &texels);
+    double sum = 0.0;
+    for (const Float4& texel : texels) sum += texel.y;
+    return sum / static_cast<double>(texels.size());
+  };
+  // The reservoirs' array of `role` (GI_TEMPORAL_OUTPUT, GI_SPATIAL_OUTPUT) by texel.
+  const auto read_reservoirs = [&](uint32_t role) {
+    std::vector<RTXDI_PackedGIReservoir> stored;
+    read(reservoirs.Get(), &stored);
+    std::vector<RTXDI_PackedGIReservoir> texels(TEXELS);
+    const size_t first = ((roles & role) != 0u) ? layout.reservoirArrayPitch : 0u;
+    for (uint32_t y = 0; y < BOUNCE_HEIGHT; ++y) {
+      for (uint32_t x = 0; x < BOUNCE_WIDTH; ++x) {
+        texels[size_t{y} * BOUNCE_WIDTH + x] =
+            stored[first + size_t{y / RTXDI_RESERVOIR_BLOCK_SIZE} * layout.reservoirBlockRowPitch
+                   + size_t{x / RTXDI_RESERVOIR_BLOCK_SIZE} * RTXDI_RESERVOIR_BLOCK_SIZE * RTXDI_RESERVOIR_BLOCK_SIZE
+                   + size_t{y % RTXDI_RESERVOIR_BLOCK_SIZE} * RTXDI_RESERVOIR_BLOCK_SIZE + x % RTXDI_RESERVOIR_BLOCK_SIZE];
+      }
+    }
+    return texels;
+  };
+  // The texel RTXDI's permutation of this frame names for `texel` (Utils/ReservoirAddressing.hlsli RTXDI_ApplyPermutationSampling).
+  const auto permuted = [&](std::array<int, 2> texel) {
+    const uint32_t number = rtxdi::JenkinsHash(frame);
+    const std::array<int, 2> offset = {static_cast<int>(number & 3u), static_cast<int>((number >> 2) & 3u)};
+    return std::array<int, 2>{((texel[0] + offset[0]) ^ 3) - offset[0], ((texel[1] + offset[1]) ^ 3) - offset[1]};
+  };
+  // The furnace's mean over its last 32 of 64 frames.
+  const auto furnace = [&](const Scene& scene, const Step& step) {
+    double sum = 0.0;
+    for (int index = 0; index < 64; ++index) {
+      Step now = step;
+      now.history = index > 0;
+      run_frame(scene, now);
+      if (index >= 32) sum += mean_bounce();
+    }
+    return sum / 32.0;
+  };
+  constexpr double FURNACE_TOLERANCE = 0.005;  // G-3's bar
+
+  const auto half_float = [](uint32_t bits) {
+    const uint32_t exponent = (bits >> 10) & 31u;
+    const double mantissa = bits & 1023u;
+    return (exponent == 0) ? std::ldexp(mantissa, -24) : std::ldexp(1.0 + (mantissa / 1024.0), static_cast<int>(exponent) - 15);
+  };
+  const auto part_paths = [&]() {
+    bind_pass(&paths, far_below.tlas.Get());
+    run_frame(far_below, {.sample = Sample::None, .history = false});  // the positions
+    set(&paths, "Settings", "frame", frame);
+    set(&paths, "Settings", "width", WIDTH);
+    set(&paths, "Settings", "height", HEIGHT);
+    set(&paths, "Paths", "bounce_width", BOUNCE_WIDTH);
+    set(&paths, "Paths", "bounce_height", BOUNCE_HEIGHT);
+    set(&paths, "Paths", "bounce_scale", SCALE);
+    set(&paths, "Paths", "path_flags", PATH_TRACING | PATH_GUIDES | PATH_REUSE | PATH_AMBIENT | PATH_KEEP_CUBE);
+    set(&paths, "Paths", "path_samples", 1u);
+    set(&paths, "Paths", "path_bounces", 1u);
+    set(&paths, "Paths", "bounce_range", 10.f);
+    set(&paths, "Paths", "sky_range", 10.f);
+    dispatch(&paths);
+    std::vector<Float4> hits;
+    std::vector<Float4> starts;
+    std::vector<std::array<uint32_t, 4>> lights;
+    read(samples[1].Get(), &hits);
+    read(origins[0].Get(), &starts);
+    read(data[1].Get(), &lights);
+    double worst_distance = 0.0;
+    double worst_weight = 0.0;
+    double worst_light = 0.0;
+    double cosine_sum = 0.0;
+    for (size_t index = 0; index < TEXELS; ++index) {
+      const double x = double{hits[index].x} - starts[index].x;
+      const double y = double{hits[index].y} - starts[index].y;
+      const double z = double{hits[index].z} - starts[index].z;
+      const double length = std::sqrt(x * x + y * y + z * z);
+      const double cosine = y / length;
+      worst_distance = std::max(worst_distance, std::abs(length / 50000.0 - 1.0));
+      worst_weight = std::max(worst_weight, std::abs(hits[index].w * cosine / PI - 1.0));
+      cosine_sum += cosine;
+      // The sky's light by the ray's direction alone (SkyLight under Kept Cube): no surface's calibration in it.
+      worst_light = std::max(worst_light, std::abs(half_float(lights[index][0] & 0xFFFFu) / (cube({x / length, y / length, z / length}) * sun_texels[4].w) - 1.0));
+    }
+    const double cosine_mean = cosine_sum / TEXELS;
+    std::printf("   off 50 km by %.2g at most, W x cosine / pi off 1 by %.2g at most, mean cosine %.4f (2 / 3), light off the cube's by %.2g at most\n", worst_distance, worst_weight, cosine_mean,
+                worst_light);
+    // The ground's rays reach 1e-3 of cosine now and then: float's own error of W there.
+    return worst_distance < 1e-4 && worst_weight < 2e-2 && std::abs(cosine_mean - 2.0 / 3.0) < 2e-3 && worst_light < 2e-3;
+  };
+  const auto part_furnace = [&]() {
+    const double sky = furnace(far_below, {.sample = Sample::Sky});
+    constexpr float FAR_LEFT = 1400.f - 0.5f * BOUNCE_WIDTH * TEXEL;
+    const double under = furnace(ceiling, {.sample = Sample::Ceiling, .left = FAR_LEFT, .previous_left = FAR_LEFT});
+    const double under_near = furnace(near_ceiling, {.sample = Sample::Ceiling});
+    run_frame(low_ceiling, {.sample = Sample::Ceiling, .history = false, .ceiling = 0.1f, .spatial_samples = 0});
+    const double under_low = mean_bounce();
+    std::printf("   the sky %.5f, the ceiling %.5f, at the origin %.5f, 0.1 m up %.5f (1 +- %.3f)\n", sky, under, under_near, under_low, FURNACE_TOLERANCE);
+    return std::ranges::all_of(std::array{sky, under, under_near, under_low}, [](double mean) { return std::abs(mean - 1.0) <= FURNACE_TOLERANCE; });
+  };
+  const auto part_motion = [&]() {
+    // The share of the inner texels that hold last frame's sample of the texel the permutation names around `motion` (texels) from
+    // them. A sample names its texel: 100 m over it.
+    const auto exact = [&](const Step& after, std::array<int, 2> motion) {
+      run_frame(far_below, {.sample = Sample::Own, .history = false, .spatial_samples = 0, .boil = 0.f});
+      run_frame(far_below, after);
+      const std::vector<RTXDI_PackedGIReservoir> kept = read_reservoirs(GI_TEMPORAL_OUTPUT);
+      size_t right = 0;
+      for (int y = 32; y < static_cast<int>(BOUNCE_HEIGHT) - 32; ++y) {
+        for (int x = 32; x < static_cast<int>(BOUNCE_WIDTH) - 32; ++x) {
+          const RTXDI_PackedGIReservoir& reservoir = kept[size_t{BOUNCE_WIDTH} * y + x];
+          const std::array<int, 2> from = permuted({x + motion[0], y + motion[1]});
+          right += (reservoir.weight > 0.f && std::abs((reservoir.position[0] - LEFT) / TEXEL - (from[0] + 0.5)) < 0.1
+                    && std::abs(reservoir.position[2] / TEXEL - (from[1] + 0.5)) < 0.1) ? 1 : 0;
+        }
+      }
+      return static_cast<double>(right) / (double{BOUNCE_HEIGHT - 64} * (BOUNCE_WIDTH - 64));
+    };
+    const double camera_moved = exact({.sample = Sample::None, .left = LEFT + (8 * TEXEL), .top = 5 * TEXEL, .spatial_samples = 0, .boil = 0.f}, {8, 5});
+    // The ground 6 texels to the right and 7 up under a still camera: it was there, in render pixels.
+    const double ground_moved =
+        exact({.sample = Sample::None, .object_motion = {-6.f * SCALE, 7.f * SCALE}, .moved = true, .spatial_samples = 0, .boil = 0.f}, {-6, 7});
+    // From 10.8 m down to 10 over the same middle: the depth differs by 8 %, against the motion's sign by 15 (RTXDI's test: 10).
+    constexpr float FAR_HEIGHT = 10.8f;
+    constexpr float FAR_LEFT = LEFT * FAR_HEIGHT / CAMERA_HEIGHT;
+    constexpr float FAR_TOP = -0.5f * BOUNCE_HEIGHT * TEXEL * (FAR_HEIGHT - CAMERA_HEIGHT) / CAMERA_HEIGHT;
+    run_frame(far_below, {.sample = Sample::Own, .left = FAR_LEFT, .top = FAR_TOP, .height = FAR_HEIGHT, .history = false, .spatial_samples = 0, .boil = 0.f});
+    run_frame(far_below, {.sample = Sample::None, .previous_left = FAR_LEFT, .previous_top = FAR_TOP, .previous_height = FAR_HEIGHT, .spatial_samples = 0, .boil = 0.f});
+    const std::vector<RTXDI_PackedGIReservoir> nearer = read_reservoirs(GI_TEMPORAL_OUTPUT);
+    size_t found = 0;
+    double farthest = 0.0;
+    for (uint32_t y = 0; y < BOUNCE_HEIGHT; ++y) {
+      for (uint32_t x = 0; x < BOUNCE_WIDTH; ++x) {
+        const RTXDI_PackedGIReservoir& reservoir = nearer[size_t{y} * BOUNCE_WIDTH + x];
+        if (!(reservoir.weight > 0.f)) continue;
+        ++found;
+        farthest = std::max({farthest, std::abs((reservoir.position[0] - LEFT) / TEXEL - (x + 0.5)), std::abs(reservoir.position[2] / TEXEL - (y + 0.5))});
+      }
+    }
+    const double share = static_cast<double>(found) / TEXELS;
+    constexpr double FARTHEST = 3.51 * FAR_HEIGHT / CAMERA_HEIGHT;  // the permutation's 3 and the rounding's half, of last frame's texels
+    // The history's length: this frame's one sample over the most a kept reservoir counts.
+    uint32_t counted_set = 0;
+    for (int index = 0; index < 24; ++index) counted_set = run_frame(far_below, {.sample = Sample::Own, .history = index > 0});
+    std::vector<std::array<uint32_t, 4>> counts;
+    read(data[counted_set].Get(), &counts);
+    std::map<uint32_t, size_t> lengths;
+    for (const std::array<uint32_t, 4>& texel : counts) ++lengths[(texel[1] >> 16) & 1023u];
+    const auto longest = std::ranges::max_element(lengths, {}, &std::pair<const uint32_t, size_t>::second);
+    std::printf("   the very texel: %.4f after the camera's move, %.4f after the ground's (1); nearer by 8 %%: %.4f find it, %.2f texels off at most (%.2f); M %u in %.4f of them\n",
+                camera_moved, ground_moved, share, farthest, FARTHEST, longest->first, static_cast<double>(longest->second) / TEXELS);
+    return camera_moved == 1.0 && ground_moved == 1.0 && share > 0.99 && farthest <= FARTHEST && longest->first == temporal.maxHistoryLength + 1;
+  };
+  const auto part_target = [&]() {
+    struct Pair {
+      const char* name;
+      std::array<uint8_t, 4> albedo;
+      Step kept;
+      Step made;
+      double expected;  // the share of texels that end on `made`
+    };
+    // A merge's weight is a sample's light x albedo x cosine x W, W a cosine ray's (pi / cosine): the cosine of the target alone
+    // cancels it. The green light on the red surface: the albedo's floor of 0.01.
+    // Without the boiling filter: it takes the few green ones, whose W is large.
+    const float slant = std::sqrt(0.75f);
+    const std::array<Pair, 2> pairs = {{{"even light, at a cosine of 0.5 and at 1", {128, 128, 128, 255}, {.sample = Sample::Given, .history = false, .direction = {slant, 0.5f, 0.f}, .spatial_samples = 0, .boil = 0.f},
+                                         {.sample = Sample::Given, .spatial_samples = 0, .boil = 0.f}, 0.5},
+                                        {"red and green light on a red surface", {255, 0, 0, 255}, {.sample = Sample::Given, .history = false, .direction = {slant, 0.5f, 0.f}, .light = {1.f, 0.f, 0.f}, .spatial_samples = 0, .boil = 0.f},
+                                         {.sample = Sample::Given, .light = {0.f, 1.f, 0.f}, .spatial_samples = 0, .boil = 0.f}, 0.7152 * 0.01 / (0.7152 * 0.01 + 0.2126)}}};
+    bool holds = true;
+    for (const Pair& pair : pairs) {
+      fill_material({.albedo = pair.albedo});
+      run_frame(far_below, pair.kept);
+      const uint32_t kept_set = run_frame(far_below, pair.made);
+      std::vector<Float4> hits;
+      read(samples[kept_set].Get(), &hits);
+      size_t new_one = 0;
+      for (const Float4& hit : hits) new_one += (hit.y > 750.f) ? 1 : 0;
+      const double share = static_cast<double>(new_one) / TEXELS;
+      std::printf("   %s: the new sample in %.4f of the texels (%.4f)\n", pair.name, share, pair.expected);
+      holds = holds && std::abs(share - pair.expected) < 0.003;
+    }
+    fill_material({});
+    return holds;
+  };
+  const auto part_boil = [&]() {
+    if (options1.WaveLaneCountMin < 32) {
+      std::printf("   waves of %u lanes: RTXDI's filter needs 32, the pass skips it: not judged here\n", options1.WaveLaneCountMin);
+      return true;
+    }
+    // The share of the planted groups' plants that are gone after the temporal pass.
+    const auto gone = [&](float plant, float strength) {
+      const uint32_t kept_set = run_frame(far_below, {.sample = Sample::Plant, .history = false, .plant = plant, .boil = strength});
+      std::vector<Float4> hits;
+      read(samples[kept_set].Get(), &hits);
+      size_t plants = 0;
+      size_t dropped = 0;
+      for (uint32_t y = 5; y < BOUNCE_HEIGHT; y += 8) {
+        for (uint32_t x = 3; x < BOUNCE_WIDTH; x += 16) {
+          ++plants;
+          dropped += (hits[size_t{y} * BOUNCE_WIDTH + x].w > 0.f) ? 0 : 1;
+        }
+      }
+      return static_cast<double>(dropped) / static_cast<double>(plants);
+    };
+    const double strong = gone(34.f, -1.f);
+    const double mild = gone(22.f, -1.f);
+    const double off = gone(1000.f, 0.f);
+    std::printf("   gone: 34 x the group %.4f (1), 22 x %.4f (0), 1000 x without the filter %.4f (0)\n", strong, mild, off);
+    return strong == 1.0 && mild == 0.0 && off == 0.0;
+  };
+  const auto part_neighbours = [&]() {
+    struct Found {
+      size_t texels = 0;
+      size_t others = 0;
+      double squares = 0.0;
+      double farthest = 0.0;
+    };
+    // Eight frames, each with its own numbers: the edges' 33 000 texels scatter by 0.0026 around their share.
+    Found inner;
+    Found edge;
+    for (int run = 0; run < 8; ++run) {
+      run_frame(far_below, {.sample = Sample::Own, .history = false});
+      const std::vector<RTXDI_PackedGIReservoir> stored = read_reservoirs(GI_SPATIAL_OUTPUT);
+      for (uint32_t y = 24; y < BOUNCE_HEIGHT - 24; ++y) {
+        for (uint32_t x = 0; x < BOUNCE_WIDTH; ++x) {
+          const bool at_edge = x < 2 || x >= BOUNCE_WIDTH - 2;
+          if (!at_edge && (x < 24 || x >= BOUNCE_WIDTH - 24)) continue;
+          const RTXDI_PackedGIReservoir& reservoir = stored[size_t{y} * BOUNCE_WIDTH + x];
+          const double off_x = (reservoir.position[0] + 0.5 * BOUNCE_WIDTH * TEXEL) / TEXEL - (x + 0.5);
+          const double off_y = reservoir.position[2] / TEXEL - (y + 0.5);
+          const double squared = off_x * off_x + off_y * off_y;
+          Found& found = at_edge ? edge : inner;
+          ++found.texels;
+          if (squared > 0.25) {
+            ++found.others;
+            found.squares += squared;
+            found.farthest = std::max(found.farthest, std::sqrt(squared));
+          }
+        }
+      }
+    }
+    // What the edges' texels find: of the two offsets after each start of the table, as RTXDI cuts and the bridge clamps them, those
+    // that name another texel; the merge takes each of its samples as often (even light: they weigh the same).
+    double edge_expected = 0.0;
+    for (const int column : {0, 1, static_cast<int>(BOUNCE_WIDTH) - 2, static_cast<int>(BOUNCE_WIDTH) - 1}) {
+      for (uint32_t start = 0; start < OFFSETS - 1; ++start) {
+        int others = 0;
+        for (uint32_t index = start; index < start + 2; ++index) {
+          const size_t entry = size_t{index & (OFFSETS - 1)} * 2;
+          const int across = static_cast<int>(offset_table[entry] * spatial_pixels / SCALE);
+          const int down = static_cast<int>(offset_table[entry + 1] * spatial_pixels / SCALE);
+          others += (std::clamp(column + across, 0, static_cast<int>(BOUNCE_WIDTH) - 1) != column || down != 0) ? 1 : 0;
+        }
+        edge_expected += others / 3.0 / (4.0 * (OFFSETS - 1));
+      }
+    }
+    // Every table entry as often as any other, each cut to whole texels.
+    double table_squares = 0.0;
+    for (const float offset : offset_table) table_squares += std::pow(std::trunc(offset * spatial_pixels / SCALE), 2.0);
+    const double table_spread = std::sqrt(table_squares / OFFSETS);
+    const double share = static_cast<double>(inner.others) / static_cast<double>(inner.texels);
+    const double edge_share = static_cast<double>(edge.others) / static_cast<double>(edge.texels);
+    const double spread = std::sqrt(inner.squares / static_cast<double>(inner.others));
+    std::printf("   a neighbour's sample in %.4f of the texels (2 / 3), at the left and right edges %.4f (%.4f); %.3f texels off (rms; the table's %.3f), %.2f at most (16)\n", share, edge_share,
+                edge_expected, spread, table_spread, inner.farthest);
+    return std::abs(share - 2.0 / 3.0) < 0.01 && std::abs(edge_share - edge_expected) < 0.01 && std::abs(spread - table_spread) < 0.05 && inner.farthest < 16.1;
+  };
+  const auto part_card = [&]() {
+    // Last frame's samples behind a card that is new; this frame's paths found nothing (the final shading takes the paths' own
+    // sample as visible).
+    const auto arriving = [&](const Scene& scene, Sample sample, float range = 2000.f) {
+      run_frame(ceiling, {.sample = sample, .history = false});
+      run_frame(scene, {.sample = Sample::None, .range = range});
+      return mean_bounce();
+    };
+    // Grass stops the sky within 0.5 m (rt_scene.hlsli GRASS_AMBIENT_RANGE): 0.1 m up, the rays at a cosine over 0.2.
+    const double sky = arriving(card, Sample::Sky);
+    const double over = arriving(card, Sample::Ceiling);
+    const double open = arriving(ceiling, Sample::Ceiling);
+    const double through_grass = arriving(grass, Sample::Sky) / arriving(far_below, Sample::Sky);
+    const double far_off = arriving(far_below, Sample::Own, 50.f);
+    const double within = arriving(far_below, Sample::Own, 200.f);
+    std::printf("   arriving under it: the sky's %.7f, a ceiling's above it %.7f (0); without the card %.4f; the sky's under grass 0.1 m up %.4f of the open one's (0.0400); from 100 m up with a reach of 50 m "
+                "%.7f (0), of 200 m %.4f\n", sky, over, open, through_grass, far_off, within);
+    return sky < 1e-5 && over < 1e-5 && open > 0.4 && std::abs(through_grass - 0.04) <= 0.001 && far_off == 0.0 && within > 0.4;  // the few nearly level rays pass the card's end
+  };
+  const auto part_broken = [&]() {
+    double mean = 0.0;
+    for (int index = 0; index < 16; ++index) run_frame(far_below, {.sample = Sample::Broken, .history = index > 0});
+    std::vector<Float4> texels;
+    read(bounce.Get(), &texels);
+    size_t broken = 0;
+    size_t counted = 0;
+    for (size_t index = 0; index < TEXELS; ++index) {
+      broken += std::isfinite(texels[index].y) ? 0 : 1;
+      if ((index % BOUNCE_WIDTH) % 16 == 7 && (index / BOUNCE_WIDTH) % 16 == 7) continue;
+      mean += texels[index].y;
+      ++counted;
+    }
+    std::vector<RTXDI_PackedGIReservoir> stored;
+    read(reservoirs.Get(), &stored);
+    const size_t broken_stored = std::ranges::count_if(stored, [](const RTXDI_PackedGIReservoir& reservoir) {
+      return !std::isfinite(reservoir.position[0]) || !std::isfinite(reservoir.position[1]) || !std::isfinite(reservoir.position[2]) || !std::isfinite(reservoir.weight);
+    });
+    mean /= static_cast<double>(counted);
+    std::printf("   non-finite: %zu of the bounce, %zu of the reservoirs; the other texels' mean %.5f\n", broken, broken_stored, mean);
+    return broken == 0 && broken_stored == 0 && std::abs(mean - 1.0) <= FURNACE_TOLERANCE;
+  };
+
+  // The mean of the bounce's green over the inner rows, by column.
+  const auto add_columns = [&](std::vector<double>* columns) {
+    std::vector<Float4> texels;
+    read(bounce.Get(), &texels);
+    for (uint32_t y = 40; y < BOUNCE_HEIGHT - 40; ++y) {
+      for (uint32_t x = 0; x < BOUNCE_WIDTH; ++x) (*columns)[x] += texels[size_t{y} * BOUNCE_WIDTH + x].y / (BOUNCE_HEIGHT - 80.0);
+    }
+  };
+  // 48 frames of `step`, the last 24's columns against `truth` (by column) in bands of texels from the picture's middle.
+  constexpr std::array<int, 11> BANDS = {-64, -32, -16, -8, -3, 0, 3, 8, 16, 32, 64};
+  const auto by_band = [&](const Scene& scene, const Step& step, const char* name, const std::function<double(uint32_t)>& truth) {
+    std::vector<double> columns(BOUNCE_WIDTH);
+    for (int index = 0; index < 48; ++index) {
+      Step now = step;
+      now.history = index > 0;
+      run_frame(scene, now);
+      if (index >= 24) add_columns(&columns);
+    }
+    std::array<double, BANDS.size() - 1> shares = {};
+    std::printf("   %s:", name);
+    for (size_t band = 0; band < shares.size(); ++band) {
+      double light = 0.0;
+      double right = 0.0;
+      for (int x = BANDS[band]; x < BANDS[band + 1]; ++x) {
+        const uint32_t column = BOUNCE_WIDTH / 2 + x;
+        light += columns[column] / 24.0;
+        right += truth(column);
+      }
+      shares[band] = light / right;
+      std::printf(" %.3f", shares[band]);
+    }
+    std::printf("\n");
+    return shares;
+  };
+  const auto part_uneven = [&]() {
+    constexpr std::array<std::array<double, 3>, 2> LIGHTS = {{{1.00094, 0.09928, 0.0514}, {0.02002, 0.10004, 0.59942}}};  // samples.cs_6_5.hlsl STRIP_LIGHTS
+    // The ceiling's light at `x`: each strip's share of the hemisphere, half the difference of its edges' sines.
+    const auto truth = [&](double x) {
+      std::array<double, 3> light = {};
+      const int first = static_cast<int>(std::floor(x / 2.0)) - 300;
+      for (int strip = first; strip < first + 601; ++strip) {
+        const double from = (strip * 2.0) - x;
+        const double to = from + 2.0;
+        const double share = 0.5 * ((to / std::hypot(to, 2.0)) - (from / std::hypot(from, 2.0)));
+        for (size_t channel = 0; channel < 3; ++channel) light[channel] += LIGHTS[strip & 1][channel] * share;
+      }
+      return light;
+    };
+    fill_materials([](uint32_t x, uint32_t y) { return (((x / 64) + (y / 64)) % 2 == 0) ? Material{.albedo = {200, 60, 20, 255}} : Material{.albedo = {0, 0, 0, 255}}; });
+    Step step = {.sample = Sample::Strips};
+    std::array<std::array<double, 3>, 2> light = {};
+    std::array<std::array<double, 3>, 2> right = {};
+    for (int index = 0; index < 48; ++index) {
+      step.history = index > 0;
+      step.previous_left = step.left;
+      step.previous_top = step.top;
+      step.previous_height = step.height;
+      step.height *= 0.99f;
+      const float nearer = 0.5f * TEXEL * (step.previous_height - step.height) / CAMERA_HEIGHT;
+      step.left += (1.3f * TEXEL) + (BOUNCE_WIDTH * nearer);
+      step.top += (-2.7f * TEXEL) + (BOUNCE_HEIGHT * nearer);
+      run_frame(near_ceiling, step);
+      if (index < 32) continue;
+      std::vector<Float4> texels;
+      read(bounce.Get(), &texels);
+      for (uint32_t x = 0; x < BOUNCE_WIDTH; ++x) {
+        const std::array<double, 3> column = truth(step.left + ((x + 0.5) * TEXEL * step.height / CAMERA_HEIGHT));
+        for (uint32_t y = 0; y < BOUNCE_HEIGHT; ++y) {
+          const Float4& texel = texels[size_t{y} * BOUNCE_WIDTH + x];
+          const size_t kind = (((x * 2 + 1) / 64) + ((y * 2 + 1) / 64)) % 2;
+          const std::array<float, 3> got = {texel.x, texel.y, texel.z};
+          for (size_t channel = 0; channel < 3; ++channel) {
+            light[kind][channel] += got[channel];
+            right[kind][channel] += column[channel];
+          }
+        }
+      }
+    }
+    fill_material({});
+    bool holds = true;
+    for (size_t kind = 0; kind < 2; ++kind) {
+      std::printf("   %s surface: red %.4f, green %.4f, blue %.4f (1 +- %.3f)\n", (kind == 0) ? "the coloured" : "the black", light[kind][0] / right[kind][0], light[kind][1] / right[kind][1],
+                  light[kind][2] / right[kind][2], FURNACE_TOLERANCE);
+      for (size_t channel = 0; channel < 3; ++channel) holds = holds && std::abs(light[kind][channel] / right[kind][channel] - 1.0) <= FURNACE_TOLERANCE;
+    }
+    return holds;
+  };
+  const auto part_faces = [&]() {
+    const float d = std::sqrt(0.5f);
+    struct Pair {
+      const char* name;
+      std::array<float, 3> left;
+      std::array<float, 3> right;
+    };
+    const std::array<Pair, 3> pairs = {{{"45 degrees up | level", {d, d, 0.f}, {0.f, 1.f, 0.f}},
+                                        {"a wall | 45 degrees up", {1.f, 0.f, 0.f}, {d, d, 0.f}},
+                                        {"45 degrees down | a wall", {0.f, -d, d}, {0.f, 0.f, 1.f}}}};
+    bool holds = true;
+    for (const Pair& pair : pairs) {
+      const auto shares = by_band(far_below, {.sample = Sample::Faces, .direction = pair.left, .light = pair.right}, pair.name,
+                                  [&](uint32_t column) { return open_sky((column < BOUNCE_WIDTH / 2) ? pair.left : pair.right); });
+      holds = holds && std::ranges::all_of(shares, [](double share) { return share >= 0.98 && share <= 1.005; });
+    }
+    return holds;
+  };
+  const auto part_weight = [&]() {
+    // Samples 2 texels to the right of their texels and one texel's length up; the camera moves by 8 and 5 texels. RTXDI's
+    // Jacobian between two texels at r1 and r2 texels from the sample's foot: ((1 + r1^2) / (1 + r2^2)) ^ 1.5.
+    run_frame(far_below, {.sample = Sample::Near, .history = false, .direction = {2 * TEXEL, TEXEL, 0.f}, .spatial_samples = 0, .boil = 0.f});
+    run_frame(far_below, {.sample = Sample::None, .left = LEFT + (8 * TEXEL), .top = 5 * TEXEL, .spatial_samples = 0, .boil = 0.f});
+    const std::vector<RTXDI_PackedGIReservoir> kept = read_reservoirs(GI_TEMPORAL_OUTPUT);
+    size_t wrong = 0;
+    size_t dropped = 0;
+    double worst = 0.0;
+    size_t judged = 0;
+    for (int y = 32; y < static_cast<int>(BOUNCE_HEIGHT) - 32; ++y) {
+      for (int x = 32; x < static_cast<int>(BOUNCE_WIDTH) - 32; ++x) {
+        ++judged;
+        const std::array<int, 2> from = permuted({x + 8, y + 5});
+        const double across = from[0] + 2 - (x + 8);
+        const double down = from[1] - (y + 5);
+        const double jacobian = std::pow(5.0 / (1.0 + (across * across) + (down * down)), 1.5);
+        const RTXDI_PackedGIReservoir& reservoir = kept[size_t{BOUNCE_WIDTH} * y + x];
+        const double got = reservoir.weight / (PI * std::sqrt(5.0));  // over last frame's W, pi over the cosine there
+        if (jacobian > 10.0 || jacobian < 0.1) {
+          ++dropped;
+          wrong += (got == 0.0) ? 0 : 1;
+          continue;
+        }
+        const double off = std::abs(got / std::clamp(jacobian, 1.0 / 3.0, 3.0) - 1.0);
+        worst = std::max(worst, off);
+        wrong += (off < 5e-3) ? 0 : 1;
+      }
+    }
+    std::printf("   W off by %.2g at most; %zu of %zu texels wrong (0); %.3f of them take nothing\n", worst, wrong, judged, static_cast<double>(dropped) / static_cast<double>(judged));
+    return wrong == 0 && dropped > 0 && dropped < judged;
+  };
+  const auto part_materials = [&]() {
+    constexpr int CELL = 32;  // texels
+    constexpr std::array<int, 2> MOVED = {8, 5};
+    const std::array<Material, 4> materials = {{{}, {.albedo = {20, 20, 20, 255}}, {.roughness = 64}, {.specular = {200, 200, 200, 255}}}};
+    // The material at a ground texel (counted from the first frame's corner).
+    const auto kind = [](int x, int y) { return ((x + CELL) / CELL % 2) + (2 * ((y + CELL) / CELL % 2)); };
+    fill_materials([&](uint32_t x, uint32_t y) { return materials[kind(static_cast<int>(x / SCALE), static_cast<int>(y / SCALE))]; });
+    run_frame(far_below, {.sample = Sample::Own, .history = false});
+    fill_materials([&](uint32_t x, uint32_t y) { return materials[kind(static_cast<int>(x / SCALE) + MOVED[0], static_cast<int>(y / SCALE) + MOVED[1])]; });
+    run_frame(far_below, {.sample = Sample::None, .left = LEFT + (MOVED[0] * TEXEL), .top = MOVED[1] * TEXEL});
+    const std::vector<RTXDI_PackedGIReservoir> kept = read_reservoirs(GI_SPATIAL_OUTPUT);
+    fill_material({});
+    size_t found = 0;
+    std::array<size_t, 4> mixed = {};  // by the two materials' difference: 1 albedo, 2 roughness, 3 specular
+    for (int y = 0; y < static_cast<int>(BOUNCE_HEIGHT); ++y) {
+      for (int x = 0; x < static_cast<int>(BOUNCE_WIDTH); ++x) {
+        const RTXDI_PackedGIReservoir& reservoir = kept[size_t{BOUNCE_WIDTH} * y + x];
+        if (!(reservoir.weight > 0.f)) continue;
+        ++found;
+        const int own = kind(x + MOVED[0], y + MOVED[1]);
+        const int source = kind(static_cast<int>(std::floor((reservoir.position[0] - LEFT) / TEXEL)), static_cast<int>(std::floor(reservoir.position[2] / TEXEL)));
+        if (own != source) ++mixed[(own == 0) ? source : ((source == 0) ? own : 0)];
+      }
+    }
+    std::printf("   samples of another material: %zu by albedo alone, %zu by roughness alone, %zu by specular albedo alone, %zu by two (0); %.4f of the texels have one\n", mixed[1], mixed[2],
+                mixed[3], mixed[0], static_cast<double>(found) / TEXELS);
+    return mixed == std::array<size_t, 4>{} && found > TEXELS * 9 / 10;
+  };
+  const auto part_age = [&]() {
+    run_frame(far_below, {.sample = Sample::Own, .history = false, .spatial_samples = 0, .boil = 0.f});
+    std::map<int, double> alive;
+    for (int age = 1; age <= 51; ++age) {
+      const uint32_t set = run_frame(far_below, {.sample = Sample::None, .spatial_samples = 0, .boil = 0.f});
+      if (age != 25 && age != 34 && age != 51) continue;
+      std::vector<Float4> hits;
+      read(samples[set].Get(), &hits);
+      alive[age] = static_cast<double>(std::ranges::count_if(hits, [](const Float4& hit) { return hit.w > 0.f; })) / TEXELS;
+    }
+    std::printf("   alive after 25 frames %.4f (1), 34 %.4f (some), 51 %.4f (0)\n", alive[25], alive[34], alive[51]);
+    return alive[25] > 0.999 && alive[34] > 0.01 && alive[34] < 0.7 && alive[51] == 0.0;
+  };
+  const auto part_plate = [&]() {
+    // The sky past the plate's edge (x 0): half of 1 plus its direction's sine.
+    const auto truth = [](uint32_t column) {
+      const double x = LEFT + ((column + 0.5) * TEXEL);
+      return 0.5 * (1.0 + (x / std::hypot(x, 0.3)));
+    };
+    const Step step = {.sample = Sample::Plate, .ceiling = 0.3f};
+    Step traced = step;
+    traced.ray_traced = true;
+    const auto basic = by_band(plate, step, "Basic (NVIDIA's default)", truth);
+    const auto corrected = by_band(plate, traced, "the ray-traced correction", truth);
+    return std::ranges::all_of(corrected.begin() + 1, corrected.end(), [](double share) { return std::abs(share - 1.0) <= 0.02; }) && basic[4] < 0.85 && basic[5] < 0.85;
+  };
+
+  const std::array<std::pair<const char*, std::function<bool()>>, 15> parts = {{{"0 the host's settings", part_settings},
+                                                                               {"1 the paths' sample", part_paths},
+                                                                               {"2 the furnace", part_furnace},
+                                                                               {"3 the history's place", part_motion},
+                                                                               {"4 the target", part_target},
+                                                                               {"5 the boiling filter", part_boil},
+                                                                               {"6 the neighbours", part_neighbours},
+                                                                               {"7 the visibility", part_card},
+                                                                               {"8 a broken sample", part_broken},
+                                                                               {"9 uneven light", part_uneven},
+                                                                               {"10 two faces", part_faces},
+                                                                               {"11 a merge's weight", part_weight},
+                                                                               {"12 the materials", part_materials},
+                                                                               {"13 the age", part_age},
+                                                                               {"14 beside a plate", part_plate}}};
+  // One a part of the design (brief R-2377 2a-2f).
+  const auto mutants = std::to_array<Mutant>({
+      {"2a W pi for every ray", "rt_path.hlsli", "3.14159265f / cosine : 0.f;", "3.14159265f : 0.f;", 1},
+      {"2a the sky at 500 m", "rt_path.hlsli", "GI_SKY_DISTANCE = 50000.f;", "GI_SKY_DISTANCE = 500.f;", 1},
+      {"2a the sky stored by its texel's calibration", "rt_path.hlsli", "PathRadiance(origin, direction, first_range, 1.f, id, path, true,",
+       "PathRadiance(origin, direction, first_range, sky_calibration, id, path, true,", 1},
+      {"2b the motion turned round", "rt_gi_bridge.hlsli", "return float3(moved / (float)bounce_scale,", "return float3(-moved / (float)bounce_scale,", 3},
+      {"2b the motion's y turned round", "rt_gi_bridge.hlsli", "return float3(moved / (float)bounce_scale,", "return float3(moved * float2(1.f, -1.f) / (float)bounce_scale,", 3},
+      {"2b the motion in render pixels", "rt_gi_bridge.hlsli", "return float3(moved / (float)bounce_scale,", "return float3(moved,", 3},
+      {"2b the depth's change turned round", "rt_gi_bridge.hlsli", "depth_before - surface.depth);", "surface.depth - depth_before);", 3},
+      {"2b the objects' motion left out", "rt_gi_bridge.hlsli", "((gi_roles & GI_OBJECT_MOTION) != 0u)", "false", 3},
+      {"2b last frame's surfaces read as this one's", "rt_gi_bridge.hlsli", "previous ? 1u - REUSE_SET : REUSE_SET;", "REUSE_SET;", 11},
+      {"2b the age never varies", "rt_gi_temporal.hlsl", "parameters.maxReservoirAge *= (0.5f + RTXDI_GetNextRandom(rng) * 0.5f);", "", 13},
+      {"2b an age limit five times as long", "rt_gi_temporal.hlsl", "parameters.maxReservoirAge *= (0.5f + RTXDI_GetNextRandom(rng) * 0.5f);",
+       "parameters.maxReservoirAge *= 5.f * (0.5f + RTXDI_GetNextRandom(rng) * 0.5f);", 13},
+      {"2b the Jacobian left out", "rt_gi_bridge.hlsli", "jacobian = clamp(jacobian, 1.f / 3.f, 3.f);", "jacobian = 1.f;", 11},
+      {"2b the Jacobian not held", "rt_gi_bridge.hlsli", "jacobian = clamp(jacobian, 1.f / 3.f, 3.f);", "", 11},
+      {"2b no sample dropped by its Jacobian", "rt_gi_bridge.hlsli", "if (jacobian > 10.f || jacobian < 0.1f) return false;", "", 11},
+      {"2b albedo not compared", "rt_gi_bridge.hlsli", "&& abs(Luminance(a.albedo) - Luminance(b.albedo)) <= 0.25f;", ";", 12},
+      {"2b roughness not compared", "rt_gi_bridge.hlsli", "return RTXDI_CompareRelativeDifference(a.roughness, b.roughness, 0.5f)", "return true", 12},
+      {"2b specular albedo not compared", "rt_gi_bridge.hlsli", "&& abs(a.specular - b.specular) <= 0.25f", "", 12},
+      {"2b no bias correction (1 / M)", "rt_gi_bridge.hlsli", "#else\n#define RTXDI_GI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_BASIC", "#else\n#define RTXDI_GI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_OFF", 10},
+      {"2b the ray-traced correction without its rays", "rt_gi_bridge.hlsli", "#define RTXDI_GI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_RAY_TRACED", "#define RTXDI_GI_ALLOWED_BIAS_CORRECTION RTXDI_BIAS_CORRECTION_BASIC", 14},
+      {"2b the history's visibility asked from this frame's surface", "rt_gi_bridge.hlsli", "GiSampleVisible(previous_surface, sample_position)",
+       "GiSampleVisible(surface, sample_position)", 14},
+      {"2c RTXDI's 0.2, not RTXPT's 0.35", "rt_gi_temporal.hlsl", "RTXDI_GIBoilingFilter(local.xy, gi_boil_strength, reservoir);",
+       "RTXDI_GIBoilingFilter(local.xy, gi_boil_strength * 0.5714f, reservoir);", 5},
+      {"2d the radius in render pixels", "rt_gi_spatial.hlsl", "    RTXDI_RandomSamplerState rng",
+       "    RTXDI_GISpatialResamplingParameters gi_spatial = ::gi_spatial;\n    gi_spatial.samplingRadius *= (float)bounce_scale;\n    RTXDI_RandomSamplerState rng", 6},
+      {"2e the target without the cosine", "rt_gi_bridge.hlsli", "Luminance(GiLobe(surface, to_sample / sample_distance) * GiLightAt(", "Luminance(surface.albedo * GiLightAt(", 4},
+      {"2e the target without the albedo", "rt_gi_bridge.hlsli", "Luminance(GiLobe(surface, to_sample / sample_distance) * GiLightAt(",
+       "Luminance(saturate(dot(surface.normal, to_sample / sample_distance)) * GiLightAt(", 4},
+      {"2e the light faded from near", "rt_gi_bridge.hlsli", "return (sample_distance > FirstRange()) ? 0.f : light;", "return (sample_distance > FirstRange()) ? 0.f : light * ContactShade(sample_distance);", 2},
+      {"2e no reach", "rt_gi_bridge.hlsli", "return (sample_distance > FirstRange()) ? 0.f : light;", "return light;", 7},
+      {"2e the sky without the receiver's calibration", "rt_gi_bridge.hlsli", "return light * SkyCalibration(surface.normal);", "return light;", 10},
+      {"2e no albedo floor", "rt_gi_bridge.hlsli", "GI_ALBEDO_MIN = 0.01f;", "GI_ALBEDO_MIN = 0.f;", 4},
+      {"2e every surface level", "rt_gi_bridge.hlsli", "surface.normal = OctahedralDecode(packed.x);", "surface.normal = float3(0.f, 1.f, 0.f);", 10},
+      {"2f the sky through surfaces", "rt_gi_bridge.hlsli", "!SURFACE_OCCLUDED(surface.position, direction, FirstRange()) && ", "", 7},
+      {"2f the sky through grass", "rt_gi_bridge.hlsli", " && FirstSkyOpen(surface.position, direction, FirstRange())", "", 7},
+      {"2f RTXPT's end of the visibility ray", "rt_gi_bridge.hlsli", "GI_VISIBILITY_END = 0.02f;", "GI_VISIBILITY_END = 1e-4f;", 2},
+      // RTXPT's GIFinalShading.hlsl:100-103: the initial sample's share by the final sample's rough lobe.
+      {"2f RTXPT's final MIS", "rt_gi_final.hlsl", "* GiInitialShare(surface, initial_direction);",
+       "* pow(Luminance(GiLobe(surface, initial_direction)) / max(Luminance(GiLobe(surface, initial_direction) + GiLobe(surface, direction)), 1e-9f), 3.f);", 2},
+  });
+  // Every shader the parts and the mutants run, made ahead.
+  for (const PassSource& source : sources) {
+    shaders.push_back({.file = source.file, .defines = source.defines});
+    for (const Mutant& mutant : mutants) {
+      if (changes(mutant, source)) shaders.push_back({.file = source.file, .defines = source.defines, .mutant = &mutant});
+    }
+  }
+  {
+    std::atomic<size_t> next = 0;
+    std::vector<std::jthread> workers;
+    for (unsigned worker = 0; worker < 8; ++worker) {
+      workers.emplace_back([&] {
+        for (size_t index = next++; index < shaders.size(); index = next++) compile(&shaders[index]);
+      });
+    }
+  }
+  std::printf("%zu shaders made\n", shaders.size());
+  int failures = 0;
+  CHECK(make_passes(nullptr));
+  for (const auto& [name, part] : parts) {
+    const bool passed = part();
+    std::printf("%s %s\n", passed ? "PASS" : "FAIL", name);
+    std::fflush(stdout);
+    failures += passed ? 0 : 1;
+  }
+  const bool every_part = argc == 5;
+  for (const Mutant& mutant : mutants) {
+    CHECK(make_passes(&mutant));
+    bound_scene = nullptr;
+    if (every_part) {
+      std::string seen;
+      for (size_t part = (mutant.part == 1) ? 1 : 2; part < parts.size(); ++part) {
+        if (!parts[part].second()) seen += std::string(" [") + parts[part].first + "]";
+      }
+      std::printf("SEEN %s:%s\n", mutant.name, seen.empty() ? " by no part" : seen.c_str());
+      std::fflush(stdout);
+      continue;
+    }
+    const bool passed = parts[mutant.part].second();
+    std::printf("%s CONTROL %s: part %s %s\n", passed ? "FAIL" : "PASS", mutant.name, parts[mutant.part].first, passed ? "still passes" : "fails");
+    std::fflush(stdout);
+    failures += passed ? 1 : 0;
+  }
+  std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
+  return (failures == 0) ? 0 : 1;
+}

@@ -6,8 +6,7 @@
  * :225-365, util/hash.h :70-77, util/lowdiscrepancy.h :167-180, :221-236, util/math.h :83-96, util/float.h :46),
  * Copyright (c) 1998-2020 Matt Pharr, Wenzel Jakob, and Greg Humphreys, licensed under the Apache License, Version 2.0
  * (http://www.apache.org/licenses/LICENSE-2.0). Changed: written in HLSL as one Get2D a draw, its scramble's hash made by
- * the host (rt_nrd_sampler.hpp), and the run's seed keys the shuffle too (R-1931 [OURS-18]). NrdWeyl2D is NVIDIA
- * MathLib's Sequence::Weyl2D (ml.hlsli :1715-1716, ML_VERSION 11), Copyright (c) 2021 NVIDIA CORPORATION, MIT License.
+ * the host (rt_nrd_sampler.hpp), and the run's seed keys the shuffle too (R-1931 [OURS-18]).
  * Q-ART Owen Scrambling, Abdalla G. M. Ahmed, EG UK CGVC 2025, CC BY 4.0, used as the Z index shuffle; code written from
  * the paper's text. Z++ (CC BY 4.0, the authors): its temporal models' equations (Eq. 3 PerPixel, Eq. 5 temporal
  * interlacing, Eq. 6 spatio-temporal interlacing, and ReShuffle) used as printed, with credit. SZ sequences (Ahmed et al.):
@@ -41,14 +40,10 @@ cbuffer NrdSampler : register(b5) {
 // SIGMA's sun-disk masks (rt_sun.hlsli's declaration, here in the lab builds: every site's M arm reads them; t17 is a
 // range of the one root signature, which the paths' dispatches bind too, rt_d3d12.hpp).
 Texture2DArray<float2> sun_blue_noise : register(t17);
+#include "./rt_nrd_blue_noise.hlsli"
 
 static uint NrdDrawWord(uint draw, uint word) {
   return nrd_sampler_draws[(draw * (NRD_DRAW_WORDS / 4u)) + (word >> 2)][word & 3u];
-}
-
-// NVIDIA MathLib's Sequence::Weyl2D: R2's steps from the offset `p` [NV: ml.hlsli:1715-1716].
-static float2 NrdWeyl2D(float2 p, uint n) {
-  return frac(p + float2(float(n * 12664745u), float(n * 9560333u)) / 16777216.f);
 }
 
 // pbrt's MixBits [pbrt util/hash.h:70-77].
@@ -115,7 +110,7 @@ static const uint NRD_DIGIT_PERMUTATIONS[24] = {0xE4u, 0xB4u, 0xD8u, 0x78u, 0x6C
 // A site's two numbers from its arm (rt_nrd_sampler_arms.h), in the order its own map takes them. `draw`: 0 the site's
 // draw, 1 the Light Bounce's next direction at its first hit (pbrt's next Get2D: d + 2; NRD-Sample's bounceIndex 2).
 // `denoised`: NRD denoises the site's signal now (NRD_SUN, NRD_AMBIENT, PATH_NRD, NRD_BOUNCE); under RR and the built-in
-// denoisers the site keeps `today`, its own pair, as it does at NRD_ARM_DEFAULT and at NRD_ARM_G (AO's own). `cell` on
+// denoisers the site keeps `today`, its own pair, as it does at NRD_ARM_DEFAULT and at NRD_ARM_G (AO's gradient noise; its own is the blue noise). `cell` on
 // the denoiser's grid of `grid` cells: the render pixel, the bounce texel, the 2 x 2 block under AO Rate Quarter (design
 // 5.1, [OURS-3]); `k` the ray of `rays` in the cell and frame; `white_dim` the site's Random dimension of ray k (today's
 // white draws, W's). The cell's traced-frame count is `frame` at every site.
