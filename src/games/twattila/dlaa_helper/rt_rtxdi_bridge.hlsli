@@ -228,6 +228,10 @@ RTXDI_RISBufferSegmentParameters RegirLightTiles() {
   return tiles;
 }
 
+#if defined(LAST_SCENE_PASS) && defined(SMOKE_READ)
+#error "the last trace's scene and the smoke share one root address: no pass reads both"
+#endif
+
 #if defined(PATH_DI)
 // Every bias correction for both passes (RTXDI defaults it only in SpatialResampling.hlsli: without it the temporal
 // pass compiles its 1/M normalization alone, dark where the last trace's reservoir could not produce this pixel's
@@ -331,18 +335,22 @@ int RAB_TranslateLightIndex(uint index, bool current_to_previous) {
   return (translated < 128u) ? (int)translated : -1;
 }
 
-// The temporal pass's bias ray: from the history's surface (its own stored ray origin) toward the sample, in this trace's
-// scene [NV: RTX Remix without the last frame's scene, shaders\rtx\algorithm\rtxdi\RtxdiApplicationBridge.slangh:1026-1046
-// RAB_GetSurfaceForTemporalBiasCorrection]. Open: Remix takes the current surface where the object moved, else the ray may
-// start inside it (its light comes out too bright); no ray-tracing shader here knows an object's motion yet (R-2381). With
-// the last trace's scene kept it would be RTXDI's first choice (R-2520). The ray and the history's length are one pair:
-// DiTemporalParameters.
+// The temporal pass's bias ray: from the history's surface (its own stored ray origin) toward the sample.
+// - DI_LAST_SCENE: in the last trace's scene, for every surface, moving or not: RTXDI's first choice [NV: RTXDI FullSample
+//   RtxdiApplicationBridge\RAB_VisibilityTest.hlsli:71-77; RTX Remix with its kept scene,
+//   shaders\rtx\algorithm\rtxdi\RtxdiApplicationBridge.slangh:1026-1050].
+// - Else in this trace's scene [NV: RTX Remix without the kept scene, the same function]. Open: Remix takes the current
+//   surface where the object moved, else the ray may start inside it (its light comes out too bright); no ray-tracing shader
+//   here knows an object's motion yet (R-2381).
+// The ray and the history's length are one pair: DiTemporalParameters.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:174 RAB_GetTemporalConservativeVisibility.
 bool RAB_GetTemporalConservativeVisibility(RAB_Surface current, RAB_Surface previous, RAB_LightSample light_sample) {
 #if defined(CONTROL_DI_BIAS_RAY_CURRENT)
   // Tests only: from the current surface [NV: RTXPT Rtxpt\RTXDI\RtxdiApplicationBridge.hlsli:703-712, "transient bias"]: a
   // history pixel's own shadow is not asked for, 1-2 % of the light lost where a light is shadowed (R-2379).
   return DiVisible(current.origin, light_sample.position);
+#elif defined(LAST_SCENE_PASS)
+  return DiVisible(previous.origin, light_sample.position, (di_flags & DI_LAST_SCENE) != 0u);
 #else
   return DiVisible(previous.origin, light_sample.position);
 #endif

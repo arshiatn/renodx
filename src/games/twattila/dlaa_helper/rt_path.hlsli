@@ -3079,8 +3079,9 @@ void PathTraceTexel(uint2 id) {
   // Include\Rtxdi\GI\TemporalResampling.hlsli :181-209 (RAB_GetTemporalConservativeVisibility at :195 under
   // RTXDI_BIAS_CORRECTION_RAY_TRACED). deviation: the history's receiver is F-T1K's kept rays' start (surface_origins'
   // other set, the temporal shift's own start, as its comment says) in place of RTXDI's temporal surface. [OURS: the ray
-  // in this frame's scene (RTXDI's RAB_GetTemporalConservativeVisibility and PT's temporal inverse trace last frame's:
-  // we keep no previous TLAS (B6p waits DIa: not built); a mover's last-frame blocker is missed, this frame's taken.]
+  // in this frame's scene (RTXDI's RAB_GetTemporalConservativeVisibility asks last frame's; its path reuse asks this
+  // frame's, PT\HybridShift.hlsli:275, PT\TemporalResampling.hlsli:244): no previous TLAS is bound here (B6p waits DIa: not
+  // built); a mover's last-frame blocker is missed, this frame's taken.]
   // RTXDI GI's defaults arm (item 10) takes the same form with its Basic mode: no ray. R-1812 (UNIFIED_BIAS_BASIC, the
   // mode's default since 12-11): Basic for every history found, B6 adds the ray (RTXDI's own default for GI temporal,
   // Source\ReSTIRGI.cpp :38; the Basic form TemporalResampling.hlsli :182-210 and its comment at RtxdiParameters.h
