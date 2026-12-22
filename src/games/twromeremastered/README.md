@@ -2,6 +2,21 @@
 
 Build: `cmake --build --preset clang-x64-release --target renodx-twromeremastered.addon64`.
 
+### Fixes (2026-12-22; built only, not run in game)
+
+- New: **Gamma Correction** (General). On (default): the picture as before, gamma 2.2, what this game is made for. Off:
+  as gamma 2.0 shows it, lighter shadows; highlights stay.
+- Fixed: **Bend Screen-Space Shadows** never showed with Anti-Aliasing at Game's.
+- Fixed: contact shadows got longer on screen below 100% Resolution Scale; now the same length at every scale.
+- Fixed: a short smear of the old picture after a camera cut with DLSS, FSR or XeSS (their history starts again).
+- Fixed: textures a little too soft with DLSS, FSR or XeSS at 100% Resolution Scale (NVIDIA's sharper bias there too).
+- Fixed: the game's FXAA blurred the picture again after DLSS, FSR or XeSS; it is left out while they run.
+- Fixed: PsychoV31's **Gamut Compression** now moves smoothly between 0 and 1 (was off or full).
+- Changed: FXAA and SMAA run on the game's own shaders again (the add-on only adds its HDR targets).
+- Faster: the rays' setup runs once a frame, not at every shadow draw.
+- In game: contact shadows with Anti-Aliasing at Game's, and at 67% / 50% Resolution Scale the same length as at 100%;
+  a click on the minimap with DLSS: no smear; Gamma Correction off / on: only shadows and midtones change.
+
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
 - New: **Ray-Traced AO Rate** has a third value, **Half Resolution (NVIDIA)** (`RayTracedAOQuarter` 2): NVIDIA's
