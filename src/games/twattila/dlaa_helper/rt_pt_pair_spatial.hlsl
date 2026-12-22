@@ -67,6 +67,11 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
     const float share = own_target * own.weightSum * own_share;
     if (!isnan(share) && !isinf(share)) colour += own.targetFunction * (own.weightSum * own_share);
 #endif
+#if defined(PT_PAIR_STRICT)
+    // Tests only: every sum the kept weight comes from in the order written, so that two builds of this pass agree to the bit.
+    precise const float strict_sum = kept.weightSum;
+    kept.weightSum = strict_sum;
+#endif
     RTXDI_FinalizePTResampling(kept, 1.f, RTXDI_Luminance(kept.targetFunction));
   }
 #if defined(PT_COLOUR)

@@ -12,13 +12,16 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <format>
 #include <functional>
+#include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "../tw_rt_pt/temporal.hpp"
@@ -150,7 +153,7 @@ class Stage {
 
   // The light of `frames` frames of new paths without reuse (NVIDIA's arm `i`), the view held at its frame `number`: two
   // halves of a pixel's sum and of its luminance's squares. `seen` after each frame.
-  std::vector<Row4> Truth(const View& view, uint32_t number, uint32_t frames, const std::function<bool(uint32_t)>& seen = nullptr) {
+  std::vector<Row4> Truth(const View& view, uint32_t number, uint32_t frames, const std::function<bool(uint32_t)>& seen = nullptr, uint32_t first = 0) {
     Chain chain(picture_);
     chain.frame.arm = PtArm::INITIAL_ONLY;
     chain.frame.minimum_throughput = 0.f;
@@ -158,7 +161,7 @@ class Stage {
     chain.frame.bounces = view.bounces;
     chain.even_hits = true;
     chain.object_normals = true;
-    chain.Restart(FIRST_TRUTH_FRAME);
+    chain.Restart(FIRST_TRUTH_FRAME + first);
     ClearSum();
     const Moment moment = view.at(number);
     if (!Place(moment, view)) return {};
@@ -249,10 +252,61 @@ class Stage {
   bool placed_ = false;
 };
 
+// Several stages side by side, each with its own picture. A pass is far shorter than the wait for its turn on a card that other
+// programs share, and a play waits after each of its passes: so the random starts of a play run at once.
+class Crew {
+ public:
+  explicit Crew(std::vector<Stage*> stages) : stages_(std::move(stages)) {}
+
+  // `job` for each number under `count`, in no order. A job whose number is 0 runs alone first: it compiles the kernels.
+  bool Each(uint32_t count, const std::function<bool(Stage*, uint32_t)>& job) const {
+    if (count == 0 || !job(stages_[0], 0)) return false;
+    std::atomic<uint32_t> next = 1;
+    std::atomic<bool> ran = true;
+    std::vector<std::jthread> threads;
+    for (Stage* stage : stages_) {
+      threads.emplace_back([&, stage] {
+        for (uint32_t number = next++; number < count && ran; number = next++) {
+          if (!job(stage, number)) {
+            ran = false;
+          }
+        }
+      });
+    }
+    threads.clear();
+    return ran;
+  }
+
+  // Stage::Truth in pieces of 128 frames.
+  std::vector<Row4> Truth(const View& view, uint32_t number, uint32_t frames) const {
+    constexpr uint32_t PIECE = 128;
+    std::vector<std::array<double, 4>> sum(size_t{PICTURE_PIXELS} * 2);
+    std::mutex adding;
+    if (!Each(frames / PIECE, [&](Stage* stage, uint32_t piece) {
+          const std::vector<Row4> part = stage->Truth(view, number, PIECE, nullptr, piece * PIECE);
+          const std::scoped_lock lock(adding);
+          for (size_t entry = 0; entry < part.size(); ++entry) {
+            for (size_t channel = 0; channel < 4; ++channel) sum[entry][channel] += part[entry][channel];
+          }
+          return !part.empty();
+        })) {
+      return {};
+    }
+    std::vector<Row4> rounded(sum.size());
+    for (size_t entry = 0; entry < sum.size(); ++entry) {
+      for (size_t channel = 0; channel < 4; ++channel) rounded[entry][channel] = static_cast<float>(sum[entry][channel]);
+    }
+    return rounded;
+  }
+
+ private:
+  std::vector<Stage*> stages_;
+};
+
 // The list of plays reuse_judge.py reads, and the pictures beside it (folder planes).
 class Plays {
  public:
-  Plays(Stage* stage, const std::string& part) : stage_(stage), file_(std::fopen(std::format("planes\\{}.txt", part).c_str(), "wb")) {}
+  Plays(const Crew* crew, const std::string& part) : crew_(crew), file_(std::fopen(std::format("planes\\{}.txt", part).c_str(), "wb")) {}
   Plays(const Plays&) = delete;
   Plays& operator=(const Plays&) = delete;
   Plays(Plays&&) = delete;
@@ -274,31 +328,37 @@ class Plays {
   // Every start's picture at frames `first`, `first` + `step`, ... : `samples` of them; `apart`: each frame a view of its own to
   // the judge (<view>_<frame>).
   bool Frames(const View& view, const Form& form, uint32_t set, const std::vector<uint32_t>& starts, uint32_t first, uint32_t step, uint32_t samples, bool apart = false) {
-    for (const uint32_t start : starts) {
+    std::vector<std::string> lines(starts.size());
+    const bool ran = crew_->Each(static_cast<uint32_t>(starts.size()), [&](Stage* stage, uint32_t job) {
+      const uint32_t start = starts[job];
       const std::string name = std::format("{}_{}_{}_{}", view.name, form.name, static_cast<char>(form.setting), start);
       Stack stack("planes\\" + name + ".npy", std::format("{}, {}", samples, PictureShape(3)));
       std::string frames;
-      if (!stage_->Play(view, form, start, first + ((samples - 1) * step) + 1, [&](uint32_t number, Chain*) {
+      if (!stage->Play(view, form, start, first + ((samples - 1) * step) + 1, [&](uint32_t number, Chain*) {
             if (number < first || (number - first) % step != 0) return true;
             frames += std::format("{}{}", frames.empty() ? "" : ",", number);
-            return stack.AddLight(stage_->Shown()->Bounce());
+            return stack.AddLight(stage->Shown()->Bounce());
           })) {
         return false;
       }
       for (uint32_t sample = 0; sample < (apart ? samples : 1); ++sample) {
         const uint32_t frame = first + (sample * step);
-        Line(std::format("play view={}{} form={} word={} setting={} set={} start={} path={}.npy frames={} town={}{}", view.name, apart ? std::format("_{}", frame) : "", form.name, (form.no_word || !form.defines.empty()) ? "none" : form.name,
-                         static_cast<char>(form.setting), set, start, name, frames, form.Moves(), apart ? std::format(" only={}", frame) : ""));
+        lines[job] += std::format("{}play view={}{} form={} word={} setting={} set={} start={} path={}.npy frames={} town={}{}", lines[job].empty() ? "" : "\n", view.name, apart ? std::format("_{}", frame) : "", form.name, (form.no_word || !form.defines.empty()) ? "none" : form.name,
+                         static_cast<char>(form.setting), set, start, name, frames, form.Moves(), apart ? std::format(" only={}", frame) : "");
       }
-    }
-    return true;
+      return true;
+    });
+    for (const std::string& line : lines) Line(line);
+    return ran;
   }
   // Every start's mean of frames `first` to `last`, summed on the card, as one sample.
   bool Mean(const View& view, const Form& form, uint32_t set, const std::vector<uint32_t>& starts, uint32_t first, uint32_t last) {
-    for (const uint32_t start : starts) {
-      stage_->ClearSum();
-      if (!stage_->Play(view, form, start, last + 1, [&](uint32_t number, Chain* chain) { return number < first || stage_->AddToSum(*chain); })) return false;
-      std::vector<Row4> sum = stage_->Sum();
+    std::vector<std::string> lines(starts.size());
+    const bool ran = crew_->Each(static_cast<uint32_t>(starts.size()), [&](Stage* stage, uint32_t job) {
+      const uint32_t start = starts[job];
+      stage->ClearSum();
+      if (!stage->Play(view, form, start, last + 1, [&](uint32_t number, Chain* chain) { return number < first || stage->AddToSum(*chain); })) return false;
+      const std::vector<Row4> sum = stage->Sum();
       std::vector<Row4> mean(PICTURE_PIXELS);
       for (size_t pixel = 0; pixel < mean.size(); ++pixel) {
         for (size_t channel = 0; channel < 3; ++channel) mean[pixel][channel] = (sum[pixel * 2][channel] + sum[(pixel * 2) + 1][channel]) / static_cast<float>(last - first + 1);
@@ -306,13 +366,15 @@ class Plays {
       const std::string name = std::format("{}_{}_{}_{}", view.name, form.name, static_cast<char>(form.setting), start);
       Stack stack("planes\\" + name + ".npy", std::format("1, {}", PictureShape(3)));
       if (!stack.AddLight(mean)) return false;
-      Line(std::format("play view={} form={} word={} setting={} set={} start={} path={}.npy frames={}", view.name, form.name, (form.no_word || !form.defines.empty()) ? "none" : form.name, static_cast<char>(form.setting), set, start, name, last));
-    }
-    return true;
+      lines[job] = std::format("play view={} form={} word={} setting={} set={} start={} path={}.npy frames={}", view.name, form.name, (form.no_word || !form.defines.empty()) ? "none" : form.name, static_cast<char>(form.setting), set, start, name, last);
+      return true;
+    });
+    for (const std::string& line : lines) Line(line);
+    return ran;
   }
 
  private:
-  Stage* stage_;
+  const Crew* crew_;
   FILE* file_;
 };
 

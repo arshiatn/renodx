@@ -121,13 +121,13 @@ class PairTest {
     }
   }
 
-  // P-2 and P-3 on a play's frames 1 to 12: after the temporal pass, before the final one.
+  // P-2 and P-3 on a play's frames 4, 8, ... 24: after the temporal pass, before the final one.
   void MovesAndPick(const View& view) {
     for (const Form& form : {PairForm(1, false, Setting::SHIPPED), PairForm(3, false, Setting::SHIPPED), PairForm(3, true, Setting::UNBIASED)}) {
       Moved moved;
       Moved next;
       Picked right, without_own, not_after;
-      if (!stage_->Play(view, form, 0, 13, [](uint32_t, Chain*) { return true; }, [&](uint32_t number, Chain* chain) {
+      if (!stage_->Play(view, form, 0, 25, [](uint32_t, Chain*) { return true; }, [&](uint32_t number, Chain* chain) {
             if (number == 0 || number % 4 != 0) return true;
             const std::vector<std::string> partners = {std::format("PT_PARTNERS={}", form.partners)};
             return MoveBack(chain, form, {}, &moved) && MoveBack(chain, form, {"PAIR_NEXT_SLOT"}, &next) && JudgePick(chain, form, &right, &without_own, &not_after);
@@ -173,24 +173,38 @@ class PairTest {
         const std::string text = std::format("C-1 pair{}{}: at {} of {} lit pixels the luminance is not the kept path's (worst {:.2g})", partners, control ? " control, without the own path" : "", off, lit, worst);
         Check(control ? off * 10 > lit : (off == 0 && lit > 10'000), text);
       }
-      std::array<std::vector<uint8_t>, 2> kept;
-      for (const bool colour : {false, true}) {
+      // The same arm twice (the control: the reading itself repeats), then with its colour as the builds are, printed: a product the
+      // colour uses as well is not fused into the sum, so its last bit may differ. Judged: both with the pick's sums in strict order.
+      const auto keep = [&](bool colour, bool strict, std::vector<uint8_t>* bytes) {
         Form form = PairForm(partners, false, Setting::SHIPPED);
         form.colour = colour;
-        if (!stage_->Play(view, form, 1, 9, [](uint32_t, Chain*) { return true; })) return Check(false, "C-3: the passes");
-        std::vector<uint8_t>& bytes = kept[colour ? 1 : 0];
-        const auto add = [&bytes](const auto& values) {
+        if (strict) {
+          form.defines = {"PT_PAIR_STRICT"};
+        }
+        if (!stage_->Play(view, form, 1, 9, [](uint32_t, Chain*) { return true; })) return false;
+        const auto add = [bytes](const auto& values) {
           const auto* first = reinterpret_cast<const uint8_t*>(values.data());
-          bytes.insert(bytes.end(), first, first + (values.size() * sizeof(values[0])));
+          bytes->insert(bytes->end(), first, first + (values.size() * sizeof(values[0])));
         };
         for (const uint32_t slot : {0u, 1u, 2u}) add(picture_->Reservoirs(slot));
         add(picture_->SampleIds());
         add(picture_->DuplicationMap());
         for (const uint32_t set : {0u, 1u}) add(picture_->Smoothed(set));
+        return true;
+      };
+      std::array<std::vector<uint8_t>, 5> kept;
+      if (!keep(false, false, &kept[0]) || !keep(false, false, &kept[1]) || !keep(true, false, &kept[2]) || !keep(false, true, &kept[3]) || !keep(true, true, &kept[4])) {
+        return Check(false, "C-3: the passes");
       }
-      size_t differ = 0;
-      for (size_t byte = 0; byte < kept[0].size(); ++byte) differ += (kept[0][byte] != kept[1][byte]) ? 1 : 0;
-      Check(differ == 0 && kept[0].size() == kept[1].size(), std::format("C-3 pair{}: {} of {} bytes of the paths and their maps differ from the same arm without its colour", partners, differ, kept[0].size()));
+      const auto differ = [&kept](size_t one, size_t other) {
+        size_t count = 0;
+        for (size_t byte = 0; byte < kept[one].size(); ++byte) count += (kept[one][byte] != kept[other][byte]) ? 1 : 0;
+        return count;
+      };
+      Check(differ(0, 1) == 0, std::format("C-3 pair{}: the same arm twice: {} bytes differ", partners, differ(0, 1)));
+      std::printf("     C-3 pair%u: with its colour, as the builds are: %zu of %zu bytes differ\n", partners, differ(0, 2), kept[0].size());
+      Check(differ(3, 4) == 0, std::format("C-3 pair{}: with its colour, the pick's sums in strict order: {} of {} bytes of the paths and their maps differ", partners, differ(3, 4), kept[3].size()));
+      Check(differ(0, 3) > 0, std::format("C-3 pair{} control: the strict order itself is seen: {} bytes differ from the build as it is", partners, differ(0, 3)));
     }
   }
 

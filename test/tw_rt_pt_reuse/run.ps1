@@ -40,6 +40,8 @@ foreach ($part in $Parts) {
     $process = Start-Process -FilePath (Join-Path $Out 'rt_pt_reuse.exe') -ArgumentList "`"$repairRoot`"", "`"$Bin`"", "`"$Rtxdi\Include`"", $part -NoNewWindow -PassThru `
       -RedirectStandardOutput (Join-Path $Out "$part.txt") -RedirectStandardError (Join-Path $Out "$part.err")
     $null = $process.Handle  # its exit code stays readable
+    # It waits for the card after every pass: on a full processor each wake-up took 10 ms, a pass less than one.
+    $process.PriorityClass = 'AboveNormal'
     if (-not $process.WaitForExit($Hard * 1000)) {
       $process.Kill()
       throw "path reuse test ($part): over $Hard s, stopped"
