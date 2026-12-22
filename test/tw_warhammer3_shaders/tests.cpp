@@ -30,7 +30,8 @@
 // 7. Skip the Game's Reflection Passes: under the rays everywhere reflection00 reads neither the hits nor the light's mips 1-7.
 //    CONTROLS: the rays' light, the light's mip 0 alpha and, without the rays, the hits change the output.
 // 8. The two sun light builds without a sun shadow of their own take the rays' and Bend's as their shadowed twins do.
-// 9. The rays' cut-outs by the game's own discards. 10. The upscaler's optional inputs in the colour input's space.
+// 9. The rays' cut-outs by the game's own discards: 16 by hand and every mask behind a row.
+// 10. The upscaler's optional inputs in the colour input's space.
 // 11. Far Tree Shadows' cards turned to the sun = the game's cards seen from there, leaning under a high sun (within 1 cm).
 //    CONTROL: the older build's stand upright.
 // 12. The shared Patch gives every other way's bytes as before 2026-12-22, over every Total War game's dumped pixel shaders.
@@ -1672,6 +1673,9 @@ static void TestCutOuts(const std::string& pack, const std::string& repo) {
   std::ifstream file(repo + "\\src\\games\\twwarhammer3\\cut_out_masks.hpp");
   uint32_t last = 0;
   int unsorted = 0;
+  // By hand (2026-12-22), then every mask behind a row that is on by default since then.
+  std::vector<std::string> hashes = {"9CE15A36", "3AE47CFD", "AEB649C7", "AD2C87F5", "0041E79C", "4B527A4A", "7024C17B", "88DEAE69", "9685F502", "ED284A3C",
+                                     "FF6C8332", "76FB90B4", "A3CE1495", "9CA3457C", "D37B6BD6", "B2358145"};
   const std::regex pattern(R"(\{\.pixel_shader = 0x([0-9A-F]{8}), \.slot = (\d+), \.uv_semantic_index = (\d+))");
   for (std::string line; std::getline(file, line);) {
     std::smatch match;
@@ -1680,6 +1684,7 @@ static void TestCutOuts(const std::string& pack, const std::string& repo) {
     unsorted += (hash <= last) ? 1 : 0;
     last = hash;
     rows[hash] = {.slot = static_cast<UINT>(std::stoul(match[2])), .uv = static_cast<UINT>(std::stoul(match[3]))};
+    if (line.find(".row = &") != std::string::npos && std::ranges::find(hashes, match[1].str()) == hashes.end()) hashes.push_back(match[1]);
   }
   std::printf("cut-outs: %zu rows, %d out of order or twice\n", rows.size(), unsorted);
   CHECK(!rows.empty() && unsorted == 0, "cut-outs: the table is not sorted");
@@ -1706,8 +1711,9 @@ static void TestCutOuts(const std::string& pack, const std::string& repo) {
   device->CreateTexture2D(&staging_desc, nullptr, &staging);
   const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(PASS_WIDTH), .Height = static_cast<float>(PASS_HEIGHT), .MaxDepth = 1.f};
 
-  for (const char* hash : {"9CE15A36", "3AE47CFD", "AEB649C7", "AD2C87F5", "0041E79C", "4B527A4A", "7024C17B", "88DEAE69", "9685F502", "ED284A3C",
-                           "FF6C8332", "76FB90B4", "A3CE1495", "9CA3457C", "D37B6BD6", "B2358145"}) {
+  int right = 0;
+  for (const std::string& name : hashes) {
+    const char* hash = name.c_str();
     const auto found = rows.find(static_cast<uint32_t>(std::stoul(hash, nullptr, 16)));
     CHECK(found != rows.end(), "cut-outs: %s has no row: a solid shadow", hash);
     if (found == rows.end()) continue;
@@ -1789,9 +1795,12 @@ static void TestCutOuts(const std::string& pack, const std::string& repo) {
     const size_t wrong = wrong_pixels(row.slot);
     const size_t control = wrong_pixels(row.slot + 1);
     std::printf("cut-outs: %s, t%u's alpha at TEXCOORD%u: %zu of %zu pixels wrong; CONTROL t%u: %zu\n", hash, row.slot, row.uv, wrong, pixels, row.slot + 1, control);
+    right += (wrong == 0) ? 1 : 0;
     CHECK(wrong == 0, "cut-outs: %s is not cut as its row says", hash);
     CHECK(control > pixels / 10, "cut-outs: %s: CONTROL another slot cuts the same", hash);
   }
+  std::printf("cut-outs: %d of %zu right\n", right, hashes.size());
+  CHECK(hashes.size() == 82, "cut-outs: %zu masks judged, not 82", hashes.size());
 }
 
 // 10. The upscaler's optional inputs (rr_extra_inputs, taa_dlss.hpp) in the colour input's space, from random light, particles (their
