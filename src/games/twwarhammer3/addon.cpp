@@ -1856,7 +1856,7 @@ void BuildRuntimeData() {
     }
     const bool draw = aa_target::OnDrawTonemap(cmd_list);
     // Before the mod pushes the constants to this draw.
-    shader_injection.tonemap_at_render_size = twwarhammer3::taa_dlss::OnTonemapDraw(native, aa_target::rt_swapped, aa_target::data.width, aa_target::data.height) ? 1.f : 0.f;
+    shader_injection.tonemap_at_render_size = twwarhammer3::taa_dlss::OnTonemapDraw(cmd_list, native, aa_target::rt_swapped, aa_target::data.width, aa_target::data.height) ? 1.f : 0.f;
     return draw;
   };
   // The game's strength is clamp(clamp((1 - scale) x 1.5, 0, 1) + its own, 0, 1) (TAA's modes): the first part makes up for its own
