@@ -50,7 +50,7 @@ inline View Uncovered() {
 }
 // CreateSoftEdge's floor from straight above, with its slab or (`open`) without.
 inline View Edge(bool open) {
-  return {.name = open ? "edge_open" : "edge", .at = [open](uint32_t) { return Moment{.camera = PictureCameraAt({0., 1.3, 2.78}, 0., -PI / 2.), .box = {open ? 1000.f : 0.f, 0.f}, .lamps = {}}; }, .bounces = 0, .shade = false};
+  return {.name = open ? "edge_open" : "edge", .at = [open](uint32_t) { return Moment{.camera = PictureCameraAt({0., 1.3, 2.66}, 0., -PI / 2.), .box = {open ? 1000.f : 0.f, 0.f}, .lamps = {}}; }, .bounces = 0, .shade = false};
 }
 // CreateSoftEdge(overhead)'s: the board stands 40 frames, then walks 1.4 m/s at 60 frames a second for 60.
 constexpr uint32_t BOARD_STANDS = 40;
