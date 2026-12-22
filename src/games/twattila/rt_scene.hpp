@@ -552,17 +552,6 @@ inline void InstallSunDebugAmbient(std::span<const light_bounce::SunDraw> sun_dr
   }
 }
 
-namespace internal {
-// The frame's camera cut told before its trace request (RT_DI_RESET), from the main camera a trace's draw reads at `slot`.
-// Before the runtime's lock: the anti-aliasing has its own.
-inline void NoteTraceCamera(ID3D11DeviceContext* native, UINT slot) {
-  if (!cut_before_trace.load(std::memory_order_relaxed)) return;
-  ComPtr<ID3D11Buffer> camera;
-  native->PSGetConstantBuffers(slot, 1, camera.GetAddressOf());
-  anti_aliasing::NoteMainCamera(camera.Get());
-}
-}  // namespace internal
-
 // The game's ambient occlusion pass (pre callback): this frame's trace; after it (post), the traced ambient visibility over
 // its result: the rays' AO replaces the game's and GT-VBAO, the frame the rays start included (the pass writes white for
 // them from the next present on: rt_ambient_alone).
@@ -576,7 +565,6 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
     if (!internal::active.load(std::memory_order_relaxed)) return {};
     auto* native = internal::NativeContext(command.cmd_list);
     if (native == nullptr) return {};
-    internal::NoteTraceCamera(native, ao_pass::internal::CAMERA_SLOT);
     auto& runtime = internal::runtime;
     const std::unique_lock lock(runtime.mutex);
     // The Debug View's Screen-Space AO: this pass's target (the game's or GT-VBAO's ambient occlusion), copied after it
@@ -750,7 +738,6 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
   const auto& draw = command.template GetCallbackData<light_bounce::SunDraw>();
   auto* native = internal::NativeContext(command.cmd_list);
   if (native == nullptr || !frame_history::MainViewport(native)) return {};
-  internal::NoteTraceCamera(native, draw.camera_slot);
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
   if (runtime.settings.shadows_only && runtime.sun_frame != runtime.frame) {

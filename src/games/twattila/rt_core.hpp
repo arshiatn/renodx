@@ -1531,9 +1531,6 @@ static bool cascade_captures = false;  // some capture the cascades' draws, with
 static float leaf_cutoff = 0.f;
 // Either effect on (else every callback returns at once).
 static std::atomic_bool active = false;
-// The trace request tells the helper this frame's camera cut (RT_DI_RESET: Path-Traced Torch Light or ReSTIR PT on): the
-// trace's own draws note the main camera before it (rt_scene.hpp NoteTraceCamera).
-static std::atomic_bool cut_before_trace = false;
 // The light draws' view of the frame, one value set by Update: (runtime.frame << 1) | whether the rays trace the local
 // lights (settings.local_lights; `active` with it). 0 before the first Update.
 static std::atomic_uint64_t light_frame = 0;
@@ -6124,7 +6121,6 @@ inline void Update(const Settings& settings) {
   internal::index_maps_logging.store(settings.debug_log && (runtime.index_writes_logged & (1u << (2 * internal::INDEX_MAP))) == 0,
                                      std::memory_order_relaxed);
   internal::active.store(internal::Enabled(), std::memory_order_relaxed);
-  internal::cut_before_trace.store(settings.torch_di || settings.unified, std::memory_order_relaxed);
   const uint64_t tick = GetTickCount64();
   if (runtime.traced_frame == runtime.frame) runtime.traced_tick = tick;
   // The traced frame's census (this present comes before the frame trace's, which saves it), then cleared.
