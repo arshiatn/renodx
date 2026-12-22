@@ -121,11 +121,10 @@ bool GiSampleIsSky(float sample_distance) {
   return sample_distance > 0.5f * GI_SKY_DISTANCE;
 }
 
-// What a sample's light loses on its way to a receiver, as the paths' own: ContactShade at this receiver's distance, and a
-// surface past the receiver's reach none, for its own rays bring the sky from there [OURS, existing: X02, ReuseTarget].
+// 0 for a surface past the receiver's reach, for its own rays bring the sky from there [OURS, existing: X02, ReuseTarget];
+// every other sample's light arrives whole, also from right beside the receiver (NVIDIA's: no ContactShade).
 float GiShare(float sample_distance) {
-  if (GiSampleIsSky(sample_distance)) return 1.f;
-  return (sample_distance > FirstRange()) ? 0.f : ContactShade(sample_distance);
+  return (!GiSampleIsSky(sample_distance) && sample_distance > FirstRange()) ? 0.f : 1.f;
 }
 
 // [REF RtxdiApplicationBridge.hlsli:797-803: the luminance of the reflected light.]

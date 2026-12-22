@@ -44,14 +44,14 @@ void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
   }
   if (!inside) return;
   StoreGiReservoir(reservoir, id.xy, GI_TEMPORAL_OUTPUT);
-  // Reflection Reuse "From ReSTIR GI" (rt_path.hlsli ReflectPixel) reads the surfaces' samples with ContactShade in their
-  // light, the sky's as none (their hit's normal 0).
+  // Reflection Reuse "From ReSTIR GI" (rt_path.hlsli ReflectPixel) divides ContactShade out of the surfaces' samples, the
+  // other builds' paths having it in their light; the sky's are none (their hit's normal 0).
   Reservoir shown = (Reservoir)0;
   const float sample_distance = distance(reservoir.position, surface.position);
   if (reservoir.weightSum > 0.f && !GiSampleIsSky(sample_distance)) {
     shown.hit = reservoir.position;
     shown.hit_normal = reservoir.normal;
-    shown.light = reservoir.radiance * GiShare(sample_distance);
+    shown.light = reservoir.radiance * (GiShare(sample_distance) * ContactShade(sample_distance));
     shown.weight = reservoir.weightSum;
     shown.count = (float)reservoir.M;
   }

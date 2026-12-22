@@ -2634,7 +2634,7 @@ void PathTraceTexel(uint2 id) {
     float3 first_normal;
     const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, SHORT_GO_ON(true)
                                              first_distance, first_normal)
-#if !defined(GI_RTXDI)  // RTXDI's passes take ContactShade at each receiver's own distance (rt_gi_bridge.hlsli GiShare)
+#if !defined(GI_RTXDI)  // RTXDI's form has no ContactShade (rt_gi_bridge.hlsli GiShare)
                                 * ContactShade(first_distance)
 #endif
                                 ;
