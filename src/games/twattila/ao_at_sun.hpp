@@ -162,7 +162,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
           .Format = host.format,
           .SampleDesc = {.Count = 1},
           .Usage = D3D11_USAGE_DEFAULT,
-          .BindFlags = D3D11_BIND_SHADER_RESOURCE | (host.pass != nullptr ? D3D11_BIND_RENDER_TARGET : D3D11_BIND_UNORDERED_ACCESS),
+          .BindFlags = static_cast<UINT>(D3D11_BIND_SHADER_RESOURCE | (host.pass != nullptr ? D3D11_BIND_RENDER_TARGET : D3D11_BIND_UNORDERED_ACCESS)),
       };
       make([&] { return device->CreateTexture2D(&desc, nullptr, objects.texture.GetAddressOf()); });
       make([&] { return device->CreateShaderResourceView(objects.texture.Get(), nullptr, objects.view.GetAddressOf()); });
