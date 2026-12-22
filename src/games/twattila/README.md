@@ -5,7 +5,8 @@
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
   Textures and NVIDIA Reflex on, Balanced ReSTIR Light Basic, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Light
-  Bounce Range 1000 m (was 50 m; 64-bit), Water Caustics 0.5 (was 1), Ray-Traced Shadow Softness.
+  Bounce Range 1000 m (was 50 m; 64-bit), Water Caustics 0.5 (was 1), Ray-Traced Shadow Softness, Rarer Objects in the
+  Rays on (64-bit).
   Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
 - Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
 - Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
@@ -35,6 +36,11 @@
   send `ReShade.log` and `renodx-tw-dlaa64.log`. Switched on while the game runs, part of the log is missing.
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
+
+## Dev, rarer objects in the rays (2026-12-22; 64-bit; built only, not installed, not run in game)
+
+- Changed: **Rarer Objects in the Rays (Experimental)** is on by default: moving ropes and objects the game tessellates cast
+  shadows again with ray-traced sun shadows (the game's own shadow map stays empty then). A saved Off is cleared once.
 
 ## Dev, bounce light's check (2026-12-22; 64-bit; built only, not installed, not run in game)
 
