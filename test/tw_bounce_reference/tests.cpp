@@ -829,14 +829,15 @@ enum class Inputs { TODAY, PLANE, GBUFFER_AS_PLANE, SHIPPED_LEVELS, SHIPPED_PLAN
 
 Views TraceViews(const Prepared& prepared, Inputs inputs, LightForm form = LightForm::MEAN) {
   if (inputs == Inputs::SHIPPED_LEVELS) {
-    return {{41, prepared.history.srv.Get()}, {46, prepared.shipped_light.srv.Get()}, {47, prepared.geometry.srv.Get()}};
+    return {{41, prepared.history.srv.Get()}, {46, prepared.shipped_light.srv.Get()}, {47, prepared.geometry.srv.Get()}, {48, prepared.geometry.srv.Get()}};
   }
   if (inputs == Inputs::SHIPPED_PLANES) {
     return {{41, prepared.history.srv.Get()}, {46, prepared.shipped_light.srv.Get()}, {47, prepared.shipped_planes.srv.Get()}, {48, prepared.geometry.srv.Get()}};
   }
   const Texture& geometry = (inputs == Inputs::PLANE) ? prepared.plane_geometry : prepared.geometry;
   Views views = {{41, prepared.history.srv.Get()}, {46, ((form == LightForm::MEAN) ? prepared.light : prepared.lights[static_cast<int>(form)]).srv.Get()}, {47, geometry.srv.Get()}};
-  if (inputs != Inputs::TODAY) views.emplace_back(48, prepared.receiver_normal.srv.Get());
+  // Today's form reads none; the shipped screen reach's own normal is the prepared geometry's.
+  views.emplace_back(48, ((inputs == Inputs::TODAY) ? prepared.geometry : prepared.receiver_normal).srv.Get());
   return views;
 }
 
@@ -2216,6 +2217,7 @@ ComPtr<ID3DBlob> CompileText(const std::string& source, const char* entry, const
 struct MotionArm {
   Arm arm;
   UINT directions = 1;
+  bool backface = false;
 };
 
 int Motion(const Passes& passes, const std::string& name, const Camera& base, const Texture& light, const Texture& normal, const Texture& depth,
@@ -2435,6 +2437,7 @@ int Motion(const Passes& passes, const std::string& name, const Camera& base, co
         const Arm& arm = arms[a].arm;
         State& state = states[a];
         lb.slices = static_cast<float>(arms[a].directions);
+        lb.backface = arms[a].backface ? 1.f : 0.f;
         Views views = {{46, lit[(arm.light == LightForm::MEAN) ? 0 : 1].srv.Get()}, {47, ((arm.inputs == Inputs::PLANE) ? plane_geometry : geometry).srv.Get()}};
         if (arm.inputs == Inputs::PLANE) views.emplace_back(48, receiver.srv.Get());
         const auto trace = [&](const Texture& target, const Texture& history, UINT frame, bool filtered) {
@@ -3082,6 +3085,8 @@ int main(int argc, char** argv) {
     const auto ending = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", {F1, P, DENSITY, ENDS}));
     const auto pieces = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", OwnForm({F1, reach, DENSITY}, Element(DISK_REACH, "1.f", false, true))));
     const auto narrow_pieces = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", OwnForm({F1, reach, DENSITY}, Element(DISK_REACH, "1.f"))));
+    const auto by_planes = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", {F1, P, DENSITY, S_RECEIVER_VIEW, S_RECEIVER}));
+    if (!by_planes) return 3;
     turned_receiver = true;
     const auto today_turned = PixelShader(Compile(TRACE_ENTRY, "ps_5_0"));
     const auto published_turned = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", {F1, P, DENSITY}));
@@ -3132,16 +3137,39 @@ int main(int argc, char** argv) {
         query_desc.Query = D3D11_QUERY_TIMESTAMP;
         if (FAILED(device->CreateQuery(&query_desc, &begin)) || FAILED(device->CreateQuery(&query_desc, &end))) return 3;
         SetCamera(prepared.near_plane);
-        std::vector<std::vector<double>> milliseconds(dense_runs.size());
+        struct Timed {
+          std::string name;
+          ID3D11PixelShader* shader;
+          Views views;
+          UINT steps;
+          bool backface;
+          ID3D11RenderTargetView* target;
+          std::vector<double> milliseconds;
+        };
+        std::vector<Timed> timed;
+        for (size_t i = 0; i < dense_runs.size(); ++i) {
+          const Arm& arm = dense_arms[dense_runs[i].first];
+          timed.push_back({arm.name + ", " + LIGHT_FORM_NAMES[static_cast<int>(dense_lights[i])], arm.shader.Get(), TraceViews(prepared, arm.inputs, dense_lights[i]), dense_runs[i].second,
+                           SHIPPED.backface, prepared.traced.rtvs[0].Get()});
+        }
+        // Back-Face Rejection's cost: the shipped trace without it, with it by the G-buffer's normals (no other pass) and by the planes,
+        // whose pass comes beside it (their levels take the place of the geometry's).
+        const auto shipped_trace = [&](const char* name, Inputs inputs, bool backface) {
+          timed.push_back({name, shipped_published.Get(), TraceViews(prepared, inputs), 32, backface, prepared.traced.rtvs[0].Get()});
+        };
+        shipped_trace("shipped, rejection off", Inputs::SHIPPED_LEVELS, false);
+        shipped_trace("shipped, by the G-buffer", Inputs::SHIPPED_LEVELS, true);
+        shipped_trace("shipped, by the planes", Inputs::SHIPPED_PLANES, true);
+        const Texture planes_target = Make(TRACE_WIDTH, TRACE_HEIGHT, DXGI_FORMAT_R32G32_UINT);
+        timed.push_back({"the planes' own pass", passes.shipped_planes.Get(), {{40, light.srv.Get()}, {42, normal.srv.Get()}, {45, depth.srv.Get()}}, 32, true, planes_target.rtvs[0].Get()});
         for (int round = -8; round < timed_rounds; ++round) {
-          for (size_t i = 0; i < dense_runs.size(); ++i) {
-            const Arm& arm = dense_arms[dense_runs[i].first];
-            LightBounceConstants lb = Settings(20, SHIPPED.thickness, dense_runs[i].second, SHIPPED.auto_thickness, SHIPPED.backface);
+          for (Timed& one : timed) {
+            LightBounceConstants lb = Settings(20, SHIPPED.thickness, one.steps, SHIPPED.auto_thickness, one.backface);
             lb.frame = static_cast<float>((round + 8) % 64);
             SetConstants(12, &lb, sizeof(lb));
             context->Begin(disjoint.Get());
             context->End(begin.Get());
-            Draw(arm.shader.Get(), {prepared.traced.rtvs[0].Get()}, TraceViews(prepared, arm.inputs, dense_lights[i]), TRACE_WIDTH, TRACE_HEIGHT);
+            Draw(one.shader, {one.target}, one.views, TRACE_WIDTH, TRACE_HEIGHT);
             context->End(end.Get());
             context->End(disjoint.Get());
             D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock = {};
@@ -3149,15 +3177,15 @@ int main(int argc, char** argv) {
             while (context->GetData(disjoint.Get(), &clock, sizeof(clock), 0) == S_FALSE) std::this_thread::yield();
             while (context->GetData(begin.Get(), &ticks[0], sizeof(ticks[0]), 0) == S_FALSE) std::this_thread::yield();
             while (context->GetData(end.Get(), &ticks[1], sizeof(ticks[1]), 0) == S_FALSE) std::this_thread::yield();
-            if (round >= 0 && !clock.Disjoint) milliseconds[i].push_back(1000.0 * static_cast<double>(ticks[1] - ticks[0]) / static_cast<double>(clock.Frequency));
+            if (round >= 0 && !clock.Disjoint) one.milliseconds.push_back(1000.0 * static_cast<double>(ticks[1] - ticks[0]) / static_cast<double>(clock.Frequency));
           }
         }
-        for (size_t i = 0; i < dense_runs.size(); ++i) {
-          auto& times = milliseconds[i];
+        for (Timed& one : timed) {
+          auto& times = one.milliseconds;
           if (times.empty()) return 3;
           std::sort(times.begin(), times.end());
-          std::printf("%-22s %3u steps, %s: trace draw median %.4f ms, lowest %.4f, highest %.4f over %zu rounds\n", dense_arms[dense_runs[i].first].name.c_str(),
-                      dense_runs[i].second, LIGHT_FORM_NAMES[static_cast<int>(dense_lights[i])], times[times.size() / 2], times.front(), times.back(), times.size());
+          std::printf("%-40s %3u steps: draw median %.4f ms, lowest %.4f, highest %.4f over %zu rounds\n", one.name.c_str(), one.steps, times[times.size() / 2], times.front(), times.back(),
+                      times.size());
         }
         return 0;
       }
@@ -3323,6 +3351,14 @@ int main(int argc, char** argv) {
         size_t planes_apart = 0;
         for (size_t i = 0; i < test_planes.size(); ++i) planes_apart += (test_planes[i] != shipped_planes[i]) ? 1 : 0;
         std::printf("   (information) the planes themselves, the shipped against the test's own: %zu texels differ\n", planes_apart);
+        // Back-Face Rejection by the planes (light_bounce.hpp's default form), and by the G-buffer's normals, NVIDIA's own (its test arm:
+        // SHIPPED_LEVELS above, with it on in one of these settings).
+        const size_t faces = against(by_planes, Inputs::PLANE, shipped_published, Inputs::SHIPPED_PLANES, lb, &largest);
+        Invalid(faces == 0, "   the shipped screen reach on the planes against F1 + P, density with a sample's normal its plane's: %zu texels differ, by %.6f at most", faces, largest);
+        if (room.lean > 0) {
+          const size_t stored = against(published, Inputs::TODAY, shipped_published, Inputs::SHIPPED_PLANES, lb, &largest);
+          Invalid((stored > 0) == config.backface, "   CONTROL it against the G-buffer's normals: %zu texels differ (with the rejection it must, without it none may)", stored);
+        }
         const size_t apart = against(pieces, Inputs::PLANE, shipped_pieces, Inputs::SHIPPED_PLANES, lb, &largest);
         Invalid(apart == 0, "   the shipped planes' trace against the test's own form C: %zu texels differ, by %.6f at most", apart, largest);
         const size_t narrow = against(narrow_pieces, Inputs::PLANE, shipped_pieces, Inputs::SHIPPED_PLANES, lb, &largest);
@@ -3347,6 +3383,19 @@ int main(int argc, char** argv) {
         formula.push_back(RoomFormula(room, place, prepared.cpu_normal[texel], all.surface[k], NORMAL_LUMINANCE));
       }
       const auto mean = [](const std::vector<double>& values) { return std::accumulate(values.begin(), values.end(), 0.0) / static_cast<double>(std::max<size_t>(values.size(), 1)); };
+      // The room's surfaces all face its inside: with the rejection by their planes the light is the front-facing exact one, and leaning
+      // normals take some of it away.
+      {
+        const std::vector<double> front = Values(all, DISK_VIS, true, NORMAL_LUMINANCE);
+        const LightBounceConstants lb = Settings(room.radius, SHIPPED_BACKFACE.thickness, 32, SHIPPED_BACKFACE.auto_thickness, true);
+        const auto score = [&](Inputs inputs) {
+          return Compare(Lum(Trace(prepared, passes, shipped_published.Get(), inputs, lb, all.texels).mean), front, all.surface);
+        };
+        const Score planes = score(Inputs::SHIPPED_PLANES);
+        const Score stored = score(Inputs::SHIPPED_LEVELS);
+        Invalid(planes.error < stored.error, "   %s: Back-Face Rejection by the planes: error %.4f (bias %+.4f), under the G-buffer's normals' %.4f (%+.4f)", room.name.c_str(),
+                planes.error, planes.bias, stored.error, stored.bias);
+      }
       const Reference there = MakeReference(room, scene, prepared, 7, REFERENCE_STRIDE, 16384, {0, TRACE_WIDTH}, &away);
       const std::vector<double> right = Values(there, DISK_VIS, false, NORMAL_LUMINANCE);
       const double everywhere = mean(Values(all, DISK_VIS, false, NORMAL_LUMINANCE));
@@ -3956,6 +4005,12 @@ int main(int argc, char** argv) {
     moving.back().arm.name = "CONTROL A, 2 directions";
     moving.push_back({moving[2].arm, 2});
     moving.back().arm.name = "B, 2 directions";
+    // Back-Face Rejection: by the planes (Attila 64's), and by the G-buffer's normals (NVIDIA's own form).
+    std::vector<Mutation> by_planes = published.mutations;
+    by_planes.insert(by_planes.end(), {S_RECEIVER_VIEW, S_RECEIVER});
+    moving.push_back({{.name = "A, faces by planes", .mutations = by_planes, .reach = published.reach, .inputs = Inputs::PLANE, .light = published.light}, 1, true});
+    moving.push_back({published, 1, true});
+    moving.back().arm.name = "A, faces by the G-buffer";
     for (MotionArm& arm : moving) {
       bool found = true;
       arm.arm.shader = PixelShader(Compile("light_bounce_trace.ps_5_0.hlsl", "ps_5_0", arm.arm.mutations, &found));
