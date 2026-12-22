@@ -10,6 +10,7 @@ cbuffer Mapping : register(b5) { float4 mapping[2048]; }
 cbuffer GlobalMapping : register(b6) { float4 global_mapping[32]; }
 cbuffer Probe : register(b7) {
   float4 probe_levels[8];
+  float4 probe_ranges[8];  // x: the depth's top, y: its height
   uint2 probe_size;
   float probe_sum_size;
   uint probe_join;
@@ -17,13 +18,10 @@ cbuffer Probe : register(b7) {
   uint probe_global_blends;
   uint probe_flags;
   float probe_spread;  // a pixel's angle
-  float probe_top;
-  float probe_range;
 }
 
 #define FLAG_ROCK_NORMAL_WEIGHTED 1u  // planted
 #define FLAG_EMPTY_THROUGH_SUMS   2u  // planted
-#define FLAG_GLOBAL_LAYER         4u
 
 Texture2DArray<float4> level_sums[3] : register(t0);
 Texture2D<float4> maps[9] : register(t3);  // TERRAIN_MAP_FAR_DIFFUSE .. SNOW_NORMALS
@@ -41,7 +39,7 @@ SamplerState wrapped : register(s0);
 SamplerState clamped : register(s1);
 
 RWTexture2D<float4> differences : register(u0);  // base colour, normal (degrees), gloss, reflectance
-RWTexture2D<float4> notes : register(u1);        // class, height error, the ground's steepness, the sums' weight
+RWTexture2D<float4> notes : register(u1);        // class, height error, the ground's steepness, the third target
 RWStructuredBuffer<float4> point_differences : register(u2);
 
 struct Inputs {
@@ -135,14 +133,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   float3 from_eye = hit.world - camera[0].xyz;
   hit.footprint = length(from_eye) * probe_spread / max(abs(dot(normalize(from_eye), surface_here.xyz)), 0.02f);
 
-  TerrainSums sums = ReadTerrainSums(inputs, hit.world.xz);
-  // The whole-map layer comes first in the game's order: nothing below it.
-  if ((probe_flags & FLAG_GLOBAL_LAYER) != 0u) {
-    TerrainSums layer = AddTerrainTargets((TerrainSums)0, ReadTerrainGlobalLayer(inputs, hit), probe_global_blends);
-    sums.colour += layer.colour;
-    sums.normal += layer.normal;
-    sums.gloss += layer.gloss;
-  }
+  TerrainSums sums = AddTerrainGlobalLayer(inputs, hit, probe_global_blends, ReadTerrainSums(inputs, hit.world.xz));
   if (kind == 3u) {
     TerrainSums rock;
     rock.colour = rock_targets[0][id.xy];
@@ -173,13 +164,13 @@ void main(uint3 id : SV_DispatchThreadID) {
     float2 off = ((float2(texel) + 0.5f) / probe_sum_size) - uv;
     float2 metres = off * float2(2.f, -2.f * probe_levels[level].w) * probe_levels[level].z;
     float expected = hit.world.y - (dot(surface_here.xz, metres) / surface_here.y);
-    height_error = abs((probe_top - (LevelDepth(level, texel) * probe_range)) - expected);
+    height_error = abs((probe_ranges[level].x - (LevelDepth(level, texel) * probe_ranges[level].y)) - expected);
     break;
   }
-  notes[id.xy] = float4(kind, height_error, abs(surface_here.y), sums.colour.w);
+  notes[id.xy] = float4(kind, height_error, abs(surface_here.y), dot(abs(gbuffer[2][id.xy].rgb - material.specular), 1.f / 3.f));
 }
 #else
-// Places on the ground (w: 1): a hit there against the far form at its own place.
+// Places on the ground (w: 1): a hit there against the far form at its own place; and whether its material is whole.
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   uint count;
@@ -196,10 +187,17 @@ void main(uint3 id : SV_DispatchThreadID) {
   }
   TerrainMaterial material = JoinTerrain(inputs, probe_join, sums, hit);
   // The game's formula with nothing of a layer in it: the far maps, the mask by the far map's own share.
-  TerrainFar far = ReadTerrainFar(inputs, hit);
-  float mask = far.diffuse.a * far.diffuse.a;
-  float3 colour = sqrt(saturate(AddTerrainMask(inputs, hit, far, mask, far.diffuse.rgb * far.diffuse.rgb)));
+  float4 far = ReadTerrainMap(inputs, hit, TERRAIN_MAP_FAR_DIFFUSE);
+  float3 colour = sqrt(saturate(AddTerrainMask(inputs, hit, far.a * far.a, far.rgb * far.rgb)));
   float3 difference = abs(material.base_colour - colour);
-  point_differences[id.x] = float4(max(difference.x, max(difference.y, difference.z)), sums.colour.w, dot(material.base_colour, 1.f / 3.f), dot(colour, 1.f / 3.f));
+  // By the numbers' bits: fxc takes tests for a number that is none out.
+  float parts[8] = {material.base_colour.x, material.base_colour.y, material.base_colour.z, material.normal.x, material.normal.y, material.normal.z,
+                    material.gloss, material.reflectance};
+  bool is_whole = true;
+  [unroll] for (uint part = 0u; part < 8u; ++part) {
+    is_whole = is_whole && (asuint(parts[part]) & 0x7F800000u) != 0x7F800000u;
+  }
+  is_whole = is_whole && abs(dot(material.normal, material.normal) - 1.f) < 1e-3f;
+  point_differences[id.x] = float4(max(difference.x, max(difference.y, difference.z)), sums.colour.w, is_whole ? 1.f : 0.f, dot(material.base_colour, 1.f / 3.f));
 }
 #endif

@@ -10,9 +10,17 @@
 //        place, each channel within 2 / 255; and that form against the game's join (95th colour, mean gloss and reflectance 2 / 255).
 //   height: 99 of 100 ground pixels' level height within 0.05 m of the ground's.
 //   state: everything bound after the redraw is what was bound before it; the game's picture is the same bytes with the bake.
+//   the third target: mean |d| <= 1 / 255, ground and rocks.
+//   twins: a TDD join's colour (mean and 95th), gloss and reflectance at most 1.5 times those of its vanilla twin in the same frame
+//        (under 0.0005 counts as 0.0005: an eighth of an 8-bit step).
+//   every join: each material a number and its normal's length 1, in view and where nothing was drawn; the pages' join not black there.
+//        Maps that the game's shader does not bind hold no number (NaN) in the probe, so a read of one fails all of it.
+//   16 bits of depth over 512 m, at three heights of the range: at most 1 ground pixel in 1000 whose colour error differs by over
+//        1 / 255 from the 32-bit depth's (written for the first trial of 12-22).
+//   the ground's heights as the bake finds them: within 1 m (its margin) of the drawn ground's lowest and highest place.
 // Every planted fault must fail the bar it names.
 //
-// tests.exe <repository> <vanilla .cso folder> <TDD .cso folder> <level size> <join_probe.cso> <join_probe_points.cso> <all | bars | debug>
+// tests.exe <repository> <vanilla .cso folder> <TDD .cso folder> <level size> <folder of the test's own .cso> <all | bars | debug>
 
 #include <d3d11.h>
 #include <d3d11shader.h>
@@ -22,6 +30,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -39,7 +48,10 @@
 #include <utility>
 #include <vector>
 
-#include "../../src/games/twattila/rt_terrain_bake.hpp"
+#ifndef TERRAIN_BAKE_HEADER
+#define TERRAIN_BAKE_HEADER "../../src/games/twattila/rt_terrain_bake.hpp"
+#endif
+#include TERRAIN_BAKE_HEADER
 
 namespace terrain = twattila::rt_terrain;
 using Microsoft::WRL::ComPtr;
@@ -56,6 +68,14 @@ static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
 static ComPtr<ID3D11InfoQueue> messages;
 static int failures = 0;
+
+// glue_tests.cpp's way in: the game's shaders as they are made and bound, and its draws (true: drawn).
+struct Hooks {
+  void (*made)(ID3D11DeviceChild* shader, bool is_vertex, std::span<const uint8_t> code) = nullptr;
+  void (*bound)(ID3D11DeviceChild* shader, bool is_vertex) = nullptr;
+  bool (*draw)(UINT count, bool indexed) = nullptr;
+};
+static Hooks hooks;
 
 constexpr UINT WIDTH = 1280;
 constexpr UINT HEIGHT = 720;
@@ -184,6 +204,9 @@ static Program& Game(uint32_t hash) {
   const auto places = terrain::ReadPlaces(program->code);
   Require(program->reflection && places, missing.data());
   program->places = *places;
+  if (hooks.made != nullptr) {
+    hooks.made(program->is_vertex ? static_cast<ID3D11DeviceChild*>(program->vertex.Get()) : program->pixel.Get(), program->is_vertex, program->code);
+  }
   return *program;
 }
 
@@ -263,6 +286,18 @@ static void Bind(Program& program, const Mesh* mesh, const std::map<std::string,
         context->PSSetSamplers(binding.slot, 1, &sampler);
       }
     }
+  }
+  if (hooks.bound != nullptr) {
+    hooks.bound(program.is_vertex ? static_cast<ID3D11DeviceChild*>(program.vertex.Get()) : program.pixel.Get(), program.is_vertex);
+  }
+}
+
+static void IssueDraw(UINT count, bool indexed) {
+  if (hooks.draw != nullptr && hooks.draw(count, indexed)) return;
+  if (indexed) {
+    context->DrawIndexedInstanced(count, 1, 0, 0, 0);
+  } else {
+    context->Draw(count, 0);
   }
 }
 
@@ -412,7 +447,7 @@ static void MakeScene() {
     }
   }
   custom_tile = {.mesh = MakeMesh({"POSITION0", "NORMAL0", "NORMAL1", "NORMAL2", "TEXCOORD0"}, {"POSITION1", "POSITION2", "POSITION3"}, custom_vertices,
-                                  GridIndices(CELLS, true), PlaceRows(-18.f, 0.f, -40.f)),
+                                  GridIndices(CELLS, false), PlaceRows(-18.f, 0.f, -40.f)),
                  .low = {-18.f, -1.f, -40.f},
                  .high = {-4.f, 11.f, -26.f}};
   rocks.push_back(MakeRock(6.f, -34.f, 3.f, 1.5f, 5.f));   // sides of 73 degrees
@@ -664,6 +699,7 @@ static ComPtr<ID3D11DepthStencilView> MakeDepth(UINT width, UINT height, ComPtr<
   return target;
 }
 
+constexpr uint32_t ALL_ADD = 0b001001001001001001;
 static std::map<uint32_t, ComPtr<ID3D11BlendState>> rock_states;  // by its blends word
 static ComPtr<ID3D11BlendState> add_state, unweighted_state;
 static ComPtr<ID3D11DepthStencilState> depth_state, no_depth_state;
@@ -796,6 +832,9 @@ static void MakeStates() {
       "  unused = 0.f;\n"
       "}\n", "vs_5_0");
   CHECK_HR(device->CreateVertexShader(global->GetBufferPointer(), global->GetBufferSize(), nullptr, global_vertex_shader.GetAddressOf()));
+  if (hooks.made != nullptr) {
+    hooks.made(global_vertex_shader.Get(), true, {static_cast<const uint8_t*>(global->GetBufferPointer()), global->GetBufferSize()});
+  }
   class_buffer = MakeBuffer(16, D3D11_BIND_CONSTANT_BUFFER, nullptr);
 
   constexpr auto SUM = DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -869,6 +908,7 @@ static Snapshot TakeSnapshot() {
   context->OMGetBlendState(&blend, factor.data(), &mask);
   keep(blend);
   snapshot.values.push_back(mask);
+  for (const float value : factor) snapshot.values.push_back(std::bit_cast<uint32_t>(value));
   ID3D11DepthStencilState* depth_stencil = nullptr;
   UINT reference = 0;
   context->OMGetDepthStencilState(&depth_stencil, &reference);
@@ -885,6 +925,14 @@ static Snapshot TakeSnapshot() {
   ID3D11InputLayout* layout = nullptr;
   context->IAGetInputLayout(&layout);
   keep(layout);
+  ID3D11ComputeShader* compute = nullptr;
+  context->CSGetShader(&compute, nullptr, nullptr);
+  keep(compute);
+  context->CSGetShaderResources(0, 32, resources.data());
+  for (auto* view : resources) keep(view);
+  std::array<ID3D11UnorderedAccessView*, 8> writes = {};
+  context->CSGetUnorderedAccessViews(0, 8, writes.data());
+  for (auto* view : writes) keep(view);
   return snapshot;
 }
 
@@ -903,6 +951,11 @@ struct Options {
   bool no_begin = false;  // the caller set the levels
 };
 
+static std::vector<uint8_t> heights_code;
+static ComPtr<ID3D11ComputeShader> probe, points_probe;
+static std::array<ComPtr<ID3D11UnorderedAccessView>, 2> probe_output_views;
+static std::vector<terrain::RockKey> captured_rocks;  // the last frame's
+static uint32_t global_blends_read = terrain::NO_LAYER;
 static uint32_t rock_blends_read = 0;
 static uint32_t rock_depth_blends_read = 0;
 static bool rock_keys_matched = true;
@@ -912,7 +965,16 @@ static void DrawGame(const View& view, const Options& options) {
   SetConstants("camera_VS_PS", view.constants);
   if (options.bake != nullptr) {
     terrain::OnConstantsWritten(buffers["camera_VS_PS"].Get(), options.bake);
-    if (!options.no_begin) terrain::BeginFrame(context.Get(), view.eye, view.view_projection, options.bake);
+    if (!options.no_begin) {
+      // The game's compute stage in the middle of something: a texture, an output.
+      context->ClearState();
+      context->CSSetShader(probe.Get(), nullptr, 0);
+      context->CSSetShaderResources(0, 1, views.at("s_far_diffuse_map").GetAddressOf());
+      context->CSSetUnorderedAccessViews(0, 1, probe_output_views[0].GetAddressOf(), nullptr);
+      const Snapshot before = TakeSnapshot();
+      Require(terrain::BeginFrame(context.Get(), view.eye, view.view_projection, options.bake), "the depths' memory");
+      if (TakeSnapshot() != before) ++state_changes;
+    }
   }
   context->ClearState();
   constexpr D3D11_VIEWPORT VIEWPORT = {.Width = WIDTH, .Height = HEIGHT, .MaxDepth = 1.f};
@@ -930,7 +992,7 @@ static void DrawGame(const View& view, const Options& options) {
   };
   const auto draw = [&](Program& vertex, Program& pixel, const Object& object, terrain::Pass pass, bool bake = true) {
     const auto again = [&]() { context->DrawIndexedInstanced(object.mesh.index_count, 1, 0, 0, 0); };
-    again();
+    IssueDraw(object.mesh.index_count, true);
     if (options.bake == nullptr || !bake || !terrain::IsBaked(pass, vertex.places)) return;
     const Snapshot before = TakeSnapshot();
     terrain::Places vertex_places = vertex.places;
@@ -946,11 +1008,10 @@ static void DrawGame(const View& view, const Options& options) {
       context->VSSetConstantBuffers(vertex.places.camera, 1, buffers["camera_VS_PS"].GetAddressOf());
       again();
     };
-    if (options.depth_by_game && pass == terrain::Pass::DEPTH) {
-      terrain::DrawIntoLevels(device.Get(), context.Get(), pass, vertex_places, pixel_places, options.bake, on_game_camera);
-    } else {
-      terrain::DrawIntoLevels(device.Get(), context.Get(), pass, vertex_places, pixel_places, options.bake, again);
-    }
+    const bool drawn = (options.depth_by_game && pass == terrain::Pass::DEPTH
+                            ? terrain::DrawIntoLevels(device.Get(), context.Get(), pass, vertex_places, pixel_places, options.bake, on_game_camera)
+                            : terrain::DrawIntoLevels(device.Get(), context.Get(), pass, vertex_places, pixel_places, options.bake, again));
+    Require(drawn, "the levels' constants");
     context->OMSetBlendState(blend.Get(), factor.data(), mask);
     if (TakeSnapshot() != before) ++state_changes;
   };
@@ -965,7 +1026,7 @@ static void DrawGame(const View& view, const Options& options) {
     Bind(Game(0xF0B084E0), nullptr);
     draw(Game(0x6ECB6C09), Game(0xF0B084E0), tile, terrain::Pass::DEPTH);
   }
-  cull(D3D11_CULL_NONE);
+  // Front too, as the traces have it; the colour pass draws them from both sides.
   const bool draws_custom = IsInView(view, custom_tile);
   if (draws_custom) {
     Bind(Game(0x829CDC4F), &custom_tile.mesh);
@@ -975,12 +1036,13 @@ static void DrawGame(const View& view, const Options& options) {
   const auto rock_key = [&](const Object& rock) {
     return terrain::ReadRockKey(context.Get(), {.first = 0, .count = rock.mesh.index_count, .base_vertex = 0, .first_instance = 0, .instances = 1});
   };
-  std::vector<terrain::RockKey> captured;
+  cull(D3D11_CULL_NONE);
+  captured_rocks.clear();
   for (const auto& rock : rocks) {
     Bind(Game(0xE03E161C), &rock.mesh);
     Bind(Game(0xB26788DA), nullptr);
-    context->DrawIndexedInstanced(rock.mesh.index_count, 1, 0, 0, 0);
-    captured.push_back(rock_key(rock));
+    IssueDraw(rock.mesh.index_count, true);
+    captured_rocks.push_back(rock_key(rock));
     rock_depth_blends_read = terrain::ReadBlends(context.Get());
   }
 
@@ -991,13 +1053,16 @@ static void DrawGame(const View& view, const Options& options) {
   context->OMSetRenderTargets(3, sums.data(), nullptr);
   context->OMSetDepthStencilState(no_depth_state.Get(), 0);
   context->OMSetBlendState(add_state.Get(), nullptr, UINT_MAX);
+  global_blends_read = terrain::NO_LAYER;
   if (options.global_layer) {
+    global_blends_read = terrain::ReadBlends(context.Get());
     Bind(Game(0x78D5A2EC), nullptr, linear_depth);
     context->VSSetShader(global_vertex_shader.Get(), nullptr, 0);
+    if (hooks.bound != nullptr) hooks.bound(global_vertex_shader.Get(), true);
     context->VSSetConstantBuffers(0, 1, buffers["camera_VS_PS"].GetAddressOf());
     context->IASetInputLayout(nullptr);
     cull(D3D11_CULL_NONE);
-    context->Draw(3, 0);
+    IssueDraw(3, false);
   }
   cull(D3D11_CULL_BACK);
   for (size_t index = 0; index < boxes.size(); ++index) {
@@ -1010,7 +1075,7 @@ static void DrawGame(const View& view, const Options& options) {
   // 3. The rocks; then alone, for the hits' own targets.
   cull(D3D11_CULL_NONE);
   context->OMSetDepthStencilState(depth_state.Get(), 0);
-  if (options.bake != nullptr) options.bake->rocks.clear();
+  std::vector<terrain::Rock> drawn_rocks;
   for (const bool alone : {false, true}) {
     if (alone) sums = {frame.rock_targets[0].target.Get(), frame.rock_targets[1].target.Get(), frame.rock_targets[2].target.Get()};
     context->PSSetShaderResources(0, 1, std::array<ID3D11ShaderResourceView*, 1>{}.data());
@@ -1019,16 +1084,27 @@ static void DrawGame(const View& view, const Options& options) {
     for (const auto& rock : rocks) {
       Bind(Game(0x758C250B), &rock.mesh);
       Bind(Game(options.rock), nullptr);
-      context->DrawIndexedInstanced(rock.mesh.index_count, 1, 0, 0, 0);
-      if (options.bake != nullptr && !alone) options.bake->rocks.push_back({.key = rock_key(rock), .blend = terrain::ReadBlends(context.Get())});
+      IssueDraw(rock.mesh.index_count, true);
+      if (!alone) drawn_rocks.push_back({.key = rock_key(rock), .blend = terrain::ReadBlends(context.Get())});
     }
   }
-  if (options.bake != nullptr) {
-    rock_blends_read = terrain::FindRockBlends(*options.bake, captured[0]);
-    rock_keys_matched = rock_keys_matched && terrain::FindRockBlends(*options.bake, captured[1]) == options.rock_blends && rock_blends_read == options.rock_blends;
-    terrain::RockKey other = captured[0];
+  {
+    const auto pairs = [&](const terrain::RockKey& key, uint32_t blends, bool by_mesh) {
+      bool found_by_mesh = false;
+      rock_blends_read = terrain::FindRockBlends(drawn_rocks, key, &found_by_mesh);
+      rock_keys_matched = rock_keys_matched && rock_blends_read == blends && found_by_mesh == by_mesh;
+    };
+    terrain::RockKey other = captured_rocks[0];
     other.first = 3;
-    rock_keys_matched = rock_keys_matched && terrain::FindRockBlends(*options.bake, other) == terrain::BLENDS_UNKNOWN;
+    pairs(other, terrain::BLENDS_UNKNOWN, false);
+    // Its instances filled again for the material pass: another place of another buffer.
+    other = captured_rocks[1];
+    other.vertex_buffers[1] = nullptr;
+    other.offsets[1] = 64;
+    other.first_instance = 7;
+    pairs(other, options.rock_blends, true);
+    pairs(captured_rocks[1], options.rock_blends, false);
+    pairs(captured_rocks[0], options.rock_blends, false);
   }
 
   // 4. The custom tile.
@@ -1055,10 +1131,11 @@ static void DrawGame(const View& view, const Options& options) {
   Bind(Game(options.join), nullptr, join_inputs);
   if (options.join == 0xC4631712) {
     context->VSSetShader(global_vertex_shader.Get(), nullptr, 0);
+    if (hooks.bound != nullptr) hooks.bound(global_vertex_shader.Get(), true);
     context->IASetInputLayout(nullptr);
-    context->Draw(3, 0);
+    IssueDraw(3, false);
   } else {
-    context->DrawIndexedInstanced(screen.index_count, 1, 0, 0, 0);
+    IssueDraw(screen.index_count, true);
   }
 
   // The test's own: each pixel's class and geometric normal.
@@ -1087,31 +1164,34 @@ static void DrawGame(const View& view, const Options& options) {
 
 struct ProbeConstants {
   std::array<terrain::Level, terrain::LEVELS> levels;
+  std::array<Float4, terrain::LEVELS> ranges = {};
   std::array<uint32_t, 2> size = {WIDTH, HEIGHT};
   float sum_size = 0.f;
   uint32_t join = 0;
   uint32_t rock_blends = 0;
-  uint32_t global_blends = 0b001001001001001001;
+  uint32_t global_blends = terrain::NO_LAYER;
   uint32_t flags = 0;
   float spread = 2.f * 0.57735f / HEIGHT;
-  float top = 0.f;
-  float range = 2.f * terrain::HEIGHT_RANGE;
-  std::array<float, 2> unused = {};
 };
 constexpr uint32_t FLAG_ROCK_NORMAL_WEIGHTED = 1;
 constexpr uint32_t FLAG_EMPTY_THROUGH_SUMS = 2;
-constexpr uint32_t FLAG_GLOBAL_LAYER = 4;
 
-static ComPtr<ID3D11ComputeShader> probe, points_probe;
 static ComPtr<ID3D11Buffer> probe_buffer;
 static std::array<Target, 2> probe_outputs;
-static std::array<ComPtr<ID3D11UnorderedAccessView>, 2> probe_output_views;
+static ComPtr<ID3D11ShaderResourceView> no_number;  // what the game's join does not bind
 
 struct Share {
   size_t count = 0;
-  double colour_mean = 0., colour_95 = 0., normal_median = 0., gloss_mean = 0., reflectance_mean = 0.;
+  size_t not_numbers = 0;
+  double colour_mean = 0., colour_95 = 0., normal_median = 0., gloss_mean = 0., reflectance_mean = 0., specular_mean = 0.;
   [[nodiscard]] bool Passes() const { return count > 0 && colour_mean <= 0.02 && colour_95 <= 0.06 && normal_median <= 5. && gloss_mean <= 0.05; }
   [[nodiscard]] bool ColourPasses() const { return count > 0 && colour_mean <= 0.02 && colour_95 <= 0.06; }
+  // Against the vanilla twin's in the same frame.
+  [[nodiscard]] bool IsTwinOf(const Share& vanilla) const {
+    const auto is_close = [](double value, double twin) { return value <= std::max(1.5 * twin, 0.0005); };
+    return is_close(colour_mean, vanilla.colour_mean) && is_close(colour_95, vanilla.colour_95) && is_close(gloss_mean, vanilla.gloss_mean)
+           && is_close(reflectance_mean, vanilla.reflectance_mean);
+  }
 };
 struct Result {
   Share ground, custom, rock, all_ground;
@@ -1119,7 +1199,8 @@ struct Result {
   double height_99 = 0.;
 };
 
-static void BindHits(const terrain::Bake& bake, const ProbeConstants& constants) {
+// `join`: only its maps are bound, and the whole-map layer's where it is asked for.
+static void BindHits(const terrain::Bake& bake, uint32_t join, const ProbeConstants& constants) {
   if (!probe_buffer) probe_buffer = MakeBuffer(sizeof(ProbeConstants), D3D11_BIND_CONSTANT_BUFFER, nullptr);
   context->UpdateSubresource(probe_buffer.Get(), 0, nullptr, &constants, 0, 0);
   UINT slot = 0;
@@ -1132,7 +1213,13 @@ static void BindHits(const terrain::Bake& bake, const ProbeConstants& constants)
   for (const char* name : {"s_far_diffuse_map", "s_far_normal_map", "s_infield_diffuse_map", "s_infield_normal_map", "s_mask_map", "s_mid_distance_detail_map_colour",
                            "s_mid_distance_detail_map_normal", "s_near_distance_detail_map_colour", "s_snow_normals", "t_diffuse_array", "t_normal_array", "t_lf_normal_map",
                            "t_global_blend"}) {
-    resources.push_back(views.at(name).Get());
+    const auto reads = [&](uint32_t hash) {
+      return std::ranges::any_of(Game(hash).reflection->bindings, [&](const auto& binding) {
+        return binding.kind == twattila::dxbc::Reflection::KIND_TEXTURE && std::string_view(binding.name).substr(1) == std::string_view(name).substr(1);
+      });
+    };
+    const bool is_bound = reads(join) || (constants.global_blends != terrain::NO_LAYER && reads(0x78D5A2EC));
+    resources.push_back(is_bound ? views.at(name).Get() : no_number.Get());
   }
   for (const auto& view : bake.depth_views) resources.push_back(view.Get());
   for (const auto& target : frame.gbuffer) resources.push_back(target.view.Get());
@@ -1146,11 +1233,13 @@ static void BindHits(const terrain::Bake& bake, const ProbeConstants& constants)
 
 static ProbeConstants HitConstants(const terrain::Bake& bake, uint32_t join) {
   const auto shader = std::ranges::find(terrain::SHADERS, join, &terrain::Shader::hash);
-  return {.levels = bake.levels, .sum_size = static_cast<float>(bake.size), .join = shader->join, .rock_blends = rock_blends_read, .top = bake.top};
+  ProbeConstants constants = {.levels = bake.levels, .sum_size = static_cast<float>(bake.size), .join = shader->join, .rock_blends = rock_blends_read, .global_blends = global_blends_read};
+  std::ranges::transform(bake.ranges, constants.ranges.begin(), [](const terrain::DepthRange& range) { return Float4{range.top, range.height}; });
+  return constants;
 }
 
-static Result Hits(const terrain::Bake& bake, const ProbeConstants& constants) {
-  BindHits(bake, constants);
+static Result Hits(const terrain::Bake& bake, const ProbeConstants& constants, uint32_t join = 0x4EF8E3EA) {
+  BindHits(bake, join, constants);
   const std::array<ID3D11UnorderedAccessView*, 2> outputs = {probe_output_views[0].Get(), probe_output_views[1].Get()};
   context->CSSetUnorderedAccessViews(0, 2, outputs.data(), nullptr);
   context->CSSetShader(probe.Get(), nullptr, 0);
@@ -1174,12 +1263,15 @@ static Result Hits(const terrain::Bake& bake, const ProbeConstants& constants) {
       values.colour_mean += whole(differences[index][0]);
       values.gloss_mean += whole(differences[index][2]);
       values.reflectance_mean += whole(differences[index][3]);
+      values.specular_mean += whole(notes[index][3]);
+      values.not_numbers += (std::ranges::all_of(differences[index], [](float value) { return std::isfinite(value); }) ? 0 : 1);
     }
     values.count = colours.size();
     if (values.count == 0) return values;
     values.colour_mean /= static_cast<double>(values.count);
     values.gloss_mean /= static_cast<double>(values.count);
     values.reflectance_mean /= static_cast<double>(values.count);
+    values.specular_mean /= static_cast<double>(values.count);
     std::ranges::nth_element(colours, colours.begin() + static_cast<ptrdiff_t>(values.count * 95 / 100));
     values.colour_95 = colours[values.count * 95 / 100];
     std::ranges::nth_element(normals, normals.begin() + static_cast<ptrdiff_t>(values.count / 2));
@@ -1209,11 +1301,13 @@ struct Empty {
   size_t count = 0;
   float worst = 0.f;
   size_t with_weight = 0;
+  size_t not_whole = 0;  // a part of the material that is no number, or a normal of another length than 1
+  float darkest = 1.f;   // mean of the channels
 };
 
 // Places on the ground that no drawn box covers, a texel of the coarse levels away from its edge: behind the camera and past the
 // outermost boxes.
-static Empty EmptyPlaces(const terrain::Bake& bake, const ProbeConstants& constants, const View& view) {
+static Empty EmptyPlaces(const terrain::Bake& bake, const ProbeConstants& constants, const View& view, uint32_t join = 0x4EF8E3EA) {
   std::vector<Float4> places;
   for (float z = -99.f; z < 100.f; z += 1.3f) {
     for (float x = -99.f; x < 100.f; x += 1.3f) {
@@ -1237,7 +1331,7 @@ static Empty EmptyPlaces(const terrain::Bake& bake, const ProbeConstants& consta
   ComPtr<ID3D11UnorderedAccessView> output_view;
   CHECK_HR(device->CreateShaderResourceView(input.Get(), nullptr, input_view.GetAddressOf()));
   CHECK_HR(device->CreateUnorderedAccessView(output.Get(), nullptr, output_view.GetAddressOf()));
-  BindHits(bake, constants);
+  BindHits(bake, join, constants);
   context->CSSetShaderResources(32, 1, input_view.GetAddressOf());
   context->CSSetUnorderedAccessViews(2, 1, output_view.GetAddressOf(), nullptr);
   context->CSSetShader(points_probe.Get(), nullptr, 0);
@@ -1251,6 +1345,8 @@ static Empty EmptyPlaces(const terrain::Bake& bake, const ProbeConstants& consta
   for (const auto& value : std::span(static_cast<const Float4*>(mapped.pData), places.size())) {
     empty.worst = std::max(empty.worst, std::isfinite(value[0]) ? value[0] : 1.f);
     empty.with_weight += (value[1] != 0.f ? 1 : 0);
+    empty.not_whole += (value[2] == 1.f ? 0 : 1);
+    empty.darkest = std::min(empty.darkest, std::isfinite(value[3]) ? value[3] : 0.f);
   }
   context->Unmap(staging.Get(), 0);
   return empty;
@@ -1259,8 +1355,8 @@ static Empty EmptyPlaces(const terrain::Bake& bake, const ProbeConstants& consta
 // ---- the cells ----
 
 static void Say(const char* cell, const char* part, const Share& share) {
-  std::printf("  %-34s %-7s %7zu px  colour %.4f / 95th %.4f  normal %.2f deg  gloss %.4f  refl %.4f\n", cell, part, share.count, share.colour_mean, share.colour_95,
-              share.normal_median, share.gloss_mean, share.reflectance_mean);
+  std::printf("  %-34s %-7s %7zu px  colour %.4f / 95th %.4f  normal %.2f deg  gloss %.4f  refl %.4f  third %.4f\n", cell, part, share.count, share.colour_mean,
+              share.colour_95, share.normal_median, share.gloss_mean, share.reflectance_mean, share.specular_mean);
 }
 
 static void Bar(const char* cell, bool passes) {
@@ -1273,22 +1369,20 @@ static void Control(const char* cell, bool bar_failed) {
   failures += (bar_failed ? 0 : 1);
 }
 
-int main(int count, char** arguments) {
-  Require(count >= 7, "arguments");
+// The device, the scene and the probes, for both test programs; the arguments as above.
+static void SetUp(int count, char** arguments, bool debug) {
+  Require(count >= 6, "arguments");
   std::setvbuf(stdout, nullptr, _IONBF, 0);
-  // The run's hard limit, twice what it is expected to take.
+  // The run's hard limit, over twice what it is expected to take.
   std::thread([] {
-    Sleep(240000);
-    std::printf("ERROR: over four minutes\n");
+    Sleep(120000);
+    std::printf("ERROR: over two minutes\n");
     TerminateProcess(GetCurrentProcess(), 3);
   }).detach();
   repository = arguments[1];
   vanilla_folder = arguments[2];
   tdd_folder = arguments[3];
-  const auto size = static_cast<uint32_t>(std::atoi(arguments[4]));
-  const std::string mode = (count > 7 ? arguments[7] : "all");
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_1;
-  const bool debug = mode == "debug";
   CHECK_HR(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, debug ? D3D11_CREATE_DEVICE_DEBUG : 0, &LEVEL, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                              context.GetAddressOf()));
   if (debug) {
@@ -1298,45 +1392,71 @@ int main(int count, char** arguments) {
     D3D11_INFO_QUEUE_FILTER filter = {.DenyList = {.NumIDs = static_cast<UINT>(expected.size()), .pIDList = expected.data()}};
     CHECK_HR(messages->AddStorageFilterEntries(&filter));
   }
-  ComPtr<IDXGIDevice> dxgi_device;
-  ComPtr<IDXGIAdapter> adapter;
-  ComPtr<IDXGIAdapter3> adapter3;
-  CHECK_HR(device.As(&dxgi_device));
-  CHECK_HR(dxgi_device->GetAdapter(adapter.GetAddressOf()));
-  CHECK_HR(adapter.As(&adapter3));
-  DXGI_ADAPTER_DESC adapter_desc = {};
-  adapter->GetDesc(&adapter_desc);
-  std::printf("%ls, levels of %u\n", adapter_desc.Description, size);
-  const auto used = [&]() {
-    DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
-    adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info);
-    return info.CurrentUsage;
+  const std::filesystem::path own = arguments[5];
+  const auto load = [&](const char* name) {
+    const auto code = ReadFile(own / name);
+    ComPtr<ID3D11ComputeShader> shader;
+    CHECK_HR(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf()));
+    return shader;
   };
-
-  MakeStates();
-  MakeMaterials();
-  MakeScene();
-  const auto probe_code = ReadFile(arguments[5]);
-  const auto points_code = ReadFile(arguments[6]);
-  CHECK_HR(device->CreateComputeShader(probe_code.data(), probe_code.size(), nullptr, probe.GetAddressOf()));
-  CHECK_HR(device->CreateComputeShader(points_code.data(), points_code.size(), nullptr, points_probe.GetAddressOf()));
+  heights_code = ReadFile(own / "rt_terrain_heights.cso");
+  probe = load("join_probe.cso");
+  points_probe = load("join_probe_points.cso");
   for (size_t index = 0; index < 2; ++index) {
     const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1},
                                        .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
     CHECK_HR(device->CreateTexture2D(&desc, nullptr, probe_outputs[index].texture.GetAddressOf()));
     CHECK_HR(device->CreateUnorderedAccessView(probe_outputs[index].texture.Get(), nullptr, probe_output_views[index].GetAddressOf()));
   }
-  // The rocks' blend states, and what the bake reads of each.
-  constexpr uint32_t ALL_ADD = 0b001001001001001001;
+  {
+    constexpr Float4 NONE = {NAN, NAN, NAN, NAN};
+    const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = NONE.data(), .SysMemPitch = 16};
+    const D3D11_TEXTURE2D_DESC desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1},
+                                       .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    ComPtr<ID3D11Texture2D> texture;
+    CHECK_HR(device->CreateTexture2D(&desc, &initial, texture.GetAddressOf()));
+    CHECK_HR(device->CreateShaderResourceView(texture.Get(), nullptr, no_number.GetAddressOf()));
+  }
+  MakeStates();
+  MakeMaterials();
+  MakeScene();
   rock_states[ALL_ADD] = add_state;
   rock_states[ALL_ADD * terrain::BLEND_ALPHA_ADD] = MakeBlend(D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_OP_ADD);
   rock_states[ALL_ADD * terrain::BLEND_ALPHA] = MakeBlend(D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_BLEND_OP_ADD);
   rock_states[0] = MakeBlend(D3D11_BLEND_ONE, D3D11_BLEND_ZERO, D3D11_BLEND_OP_ADD, D3D11_BLEND_OP_ADD, false);
   rock_states[terrain::BLENDS_UNKNOWN] = MakeBlend(D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_OP_MAX, D3D11_BLEND_OP_MAX);
+}
 
+static uint64_t UsedMemory() {
+  ComPtr<IDXGIDevice> dxgi_device;
+  ComPtr<IDXGIAdapter> adapter;
+  ComPtr<IDXGIAdapter3> adapter3;
+  CHECK_HR(device.As(&dxgi_device));
+  CHECK_HR(dxgi_device->GetAdapter(adapter.GetAddressOf()));
+  CHECK_HR(adapter.As(&adapter3));
+  DXGI_QUERY_VIDEO_MEMORY_INFO info = {};
+  CHECK_HR(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info));
+  return info.CurrentUsage;
+}
+
+#ifndef TERRAIN_GLUE
+int main(int count, char** arguments) {
+  const std::string mode = (count > 6 ? arguments[6] : "all");
+  const bool debug = mode == "debug";
+  SetUp(count, arguments, debug);
+  const auto size = static_cast<uint32_t>(std::atoi(arguments[4]));
+  std::printf("Levels of %u\n", size);
+
+  // The same join with the faults of its first form (run.ps1's $Planted).
+  const auto planted = [&](const char* name) {
+    const auto code = ReadFile(std::filesystem::path(arguments[5]) / name);
+    ComPtr<ID3D11ComputeShader> shader;
+    CHECK_HR(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf()));
+    return shader;
+  };
   const View view_a = MakeView({0.f, 14.f, -58.f}, 0.f, -22.f);
   const View view_b = MakeView({22.f, 14.f, -38.f}, -30.f, -22.f);
-  std::printf("The bars: colour 0.02 / 0.06, normal 5 deg, gloss 0.05, height 0.05 m, empty places 2 / 255\n");
+  std::printf("The bars: colour 0.02 / 0.06, normal 5 deg, gloss 0.05, third target 1 / 255, twins 1.5 x, height 0.05 m, empty places 2 / 255\n");
 
   // The interface's own cells: no draw needed.
   Bar("the far map's and pages' box shaders are not baked", !terrain::IsBaked(terrain::Pass::LAYER, Game(0x17EF129B).places)
@@ -1356,7 +1476,7 @@ int main(int count, char** arguments) {
   {
     // Shared with the helper's device: one NT handle for each sum.
     terrain::Bake shared;
-    bool made = terrain::CreateTargets(device.Get(), 64, true, &shared);
+    bool made = terrain::CreateTargets(device.Get(), 64, true, heights_code, &shared);
     for (const auto& sum : shared.sums) {
       ComPtr<IDXGIResource1> resource;
       HANDLE handle = nullptr;
@@ -1365,9 +1485,9 @@ int main(int count, char** arguments) {
     }
     Bar("the sums can be shared", made);
   }
-  const uint64_t before = used();
+  const uint64_t before = UsedMemory();
   terrain::Bake bake;
-  Require(terrain::CreateTargets(device.Get(), size, false, &bake), "the levels' memory");
+  Require(terrain::CreateTargets(device.Get(), size, false, heights_code, &bake), "the levels' memory");
 
   // A frame of the game's with the shroud on and the bake, then the picture without shroud that the hits must equal.
   const auto bake_and_draw = [&](const View& view, Options options, float snow, bool rain) {
@@ -1391,17 +1511,27 @@ int main(int count, char** arguments) {
     Bar("no message of the debug layer", messages->GetNumStoredMessages() == 0);
   };
 
-  // The first frame reads the map's width back; the last level is widened from it.
+  // The first frame reads the map's width back and its ground's heights; the last level is widened from the one, the depths span the other.
   bake_and_draw(view_a, {}, 0.f, false);
   context->Flush();
-  std::printf("The levels: sums %.0f MiB, depth %.0f MiB; measured with the first frame %.0f MiB\n", 8. * 24. * size * size / 1048576., 8. * 4. * size * size / 1048576.,
-              static_cast<double>(used() - before) / 1048576.);
-  for (int tries = 0; tries < 200 && !bake.map; ++tries) {
+  const auto levels_mib = [&](double bytes) { return 8. * bytes * size * size / 1048576.; };
+  std::printf("The levels: sums %.0f MiB, depth %.0f MiB in 16 bits, %.0f in 32; measured with the first frame, %d bits: %.0f MiB\n", levels_mib(24.), levels_mib(2.),
+              levels_mib(4.), bake.whole_depth ? 32 : 16, static_cast<double>(UsedMemory() - before) / 1048576.);
+  Bar("before the heights are known: 16 bits over the search range", !bake.whole_depth && bake.ranges[0].height == 2.f * terrain::SEARCH_HEIGHT);
+  for (int tries = 0; tries < 200 && !(bake.map && bake.heights); ++tries) {
     Sleep(5);
-    terrain::BeginFrame(context.Get(), view_a.eye, view_a.view_projection, &bake);
+    Require(terrain::BeginFrame(context.Get(), view_a.eye, view_a.view_projection, &bake), "the depths' memory");
   }
   Bar("the map's ends come from its constants", bake.map && std::abs((*bake.map)[0][0] + 80.f) < 1e-3f && std::abs((*bake.map)[1][1] - 80.f) < 1e-3f);
+  if (bake.heights) {
+    // Flat ground at 0 with waves of 0.1 m, a hill of 10 m, the custom tile up to 0.4 m over it.
+    std::printf("  the ground's heights %.2f to %.2f m\n", bake.heights->low, bake.heights->high);
+  }
+  Bar("the ground's heights are found", bake.heights && std::abs(bake.heights->low) <= 1.f && std::abs(bake.heights->high - 10.f) <= 1.f);
   bake_and_draw(view_a, {}, 0.f, false);
+  Bar("the depths span the ground's heights, the last level the search range",
+      bake.heights && bake.ranges[0].top > bake.heights->high && bake.ranges[0].top - bake.ranges[0].height < bake.heights->low && bake.ranges[0].height < 20.f
+          && bake.ranges.back().height == 2.f * terrain::SEARCH_HEIGHT);
   {
     const Result result = Hits(bake, HitConstants(bake, 0x4EF8E3EA));
     std::printf("  redraws %u, steep faces left out %zu px\n", bake.draws, result.steep);
@@ -1443,29 +1573,71 @@ int main(int count, char** arguments) {
   }
 
   if (mode != "bars") {
-    // The other joins, dry and in rain and snow.
+    // The other joins, dry and in rain and snow; the TDD mod's after their vanilla twins.
+    const std::map<uint32_t, uint32_t> twins = {{0x9F311B72u, 0x4EF8E3EAu}, {0x0E413749u, 0x03D1BE47u}, {0x3C8F0186u, 0xC219B2B6u}, {0xDB48F972u, 0xF300474Du}};
+    std::map<std::pair<uint32_t, bool>, Share> grounds;
+    const auto old_join = planted("join_probe_planted.cso");
+    const auto old_points = planted("join_probe_points_planted.cso");
     for (const uint32_t join : {0x4EF8E3EAu, 0x03D1BE47u, 0xC219B2B6u, 0xF300474Du, 0x9F311B72u, 0x0E413749u, 0x3C8F0186u, 0xDB48F972u, 0x7A90748Au, 0xC4631712u}) {
       for (const bool weather : {false, true}) {
         std::array<char, 64> name;
         std::snprintf(name.data(), name.size(), "%08X%s", join, weather ? ", rain and snow" : "");
         bake_and_draw(view_a, {.join = join, .layer = (join == 0x9F311B72u ? 0x9AE10D4Fu : 0x60A41D54u), .rock = (join == 0x9F311B72u ? 0x41741DC5u : 0x17F0F5DCu)},
                       weather ? 0.7f : 0.f, weather);
-        const Result result = Hits(bake, HitConstants(bake, join));
+        const Result result = Hits(bake, HitConstants(bake, join), join);
         Say(name.data(), "ground", result.all_ground);
         Say(name.data(), "rocks", result.rock);
-        Bar(name.data(), result.all_ground.Passes() && result.rock.Passes());
+        Bar(name.data(), result.all_ground.Passes() && result.rock.Passes() && result.all_ground.specular_mean <= 1. / 255. && result.rock.specular_mean <= 1. / 255.
+                             && result.all_ground.not_numbers + result.rock.not_numbers == 0);
+        const Empty empty = EmptyPlaces(bake, HitConstants(bake, join), view_a, join);
+        std::printf("  %-34s where nothing was drawn: %zu places, not whole %zu, the darkest %.3f\n", name.data(), empty.count, empty.not_whole, empty.darkest);
+        Bar("  each of its materials is whole where nothing was drawn", empty.count > 0 && empty.not_whole == 0 && empty.darkest > 0.05f);
+        grounds[{join, weather}] = result.all_ground;
+        const auto twin = twins.find(join);
+        // The first form: the far maps by the distance, a smooth edge of the snow, no form for the pages' empty places.
+        if (join == 0xF300474Du || join == 0xDB48F972u) {
+          const auto kept = std::exchange(points_probe, old_points);
+          const Empty broken = EmptyPlaces(bake, HitConstants(bake, join), view_a, join);
+          points_probe = kept;
+          Control("the pages' join without a form of its own: whole materials", broken.not_whole > 0);
+        }
+        if (twin == twins.end()) continue;
+        const Share& vanilla = grounds.at({twin->second, weather});
+        Bar("  as near as its vanilla twin", result.all_ground.IsTwinOf(vanilla));
+        // Dry the snow says nothing, and only the full join fades by a distance. The pages' join is off by more than the snow's edge
+        // makes, so its twin's bar can not see that edge; the other three share its code.
+        if (join == 0xDB48F972u || (!weather && join != 0x9F311B72u)) continue;
+        const auto kept = std::exchange(probe, old_join);
+        const Share fault = Hits(bake, HitConstants(bake, join), join).all_ground;
+        probe = kept;
+        Say("  the first form of it", "ground", fault);
+        Control("a TDD join with vanilla's fade and snow edge: its twin", !fault.IsTwinOf(vanilla));
       }
+    }
+    {
+      // No layer box in the frame: the infield's join has the game's form for it.
+      const auto kept = std::exchange(boxes, {});
+      for (const uint32_t join : {0x03D1BE47u, 0x0E413749u}) {
+        bake_and_draw(view_a, {.join = join}, 0.f, false);
+        const Result result = Hits(bake, HitConstants(bake, join), join);
+        std::array<char, 64> name;
+        std::snprintf(name.data(), name.size(), "%08X without a box", join);
+        Say(name.data(), "tiles", result.ground);
+        Bar(name.data(), result.ground.Passes());
+      }
+      boxes = kept;
     }
     bake_and_draw(view_a, {.join = 0x7A90748A, .global_layer = true}, 0.f, false);
     {
       ProbeConstants constants = HitConstants(bake, 0x7A90748A);
-      const Result without = Hits(bake, constants);
-      constants.flags = FLAG_GLOBAL_LAYER;
-      const Result result = Hits(bake, constants);
+      const Result result = Hits(bake, constants, 0x7A90748A);
+      constants.global_blends = terrain::NO_LAYER;
+      const Result without = Hits(bake, constants, 0x7A90748A);
       Say("78D5A2EC below 7A90748A", "ground", result.all_ground);
       Say("78D5A2EC below 7A90748A", "rocks", result.rock);
       Bar("78D5A2EC below 7A90748A", result.all_ground.Passes() && result.rock.Passes());
       Say("  without it", "ground", without.all_ground);
+      Control("78D5A2EC forgotten: colour", !without.all_ground.ColourPasses());
     }
   }
   for (const auto& [blends, state] : rock_states) {
@@ -1549,7 +1721,7 @@ int main(int count, char** arguments) {
     // Not cleared: the frame before's sums stay below.
     SetWeather(0.f, false, false);
     DrawGame(view_a, {.bake = &bake});
-    terrain::BeginFrame(context.Get(), view_b.eye, view_b.view_projection, &bake);
+    Require(terrain::BeginFrame(context.Get(), view_b.eye, view_b.view_projection, &bake), "the depths' memory");
     bake.cleared = true;
     DrawGame(view_b, {.bake = &bake, .no_begin = true});
     Control("levels not cleared: (ii)", !second("  not cleared", HitConstants(bake, 0x4EF8E3EA)));
@@ -1560,7 +1732,7 @@ int main(int count, char** arguments) {
     SetWeather(0.f, false, false);
     DrawGame(view_a, {.bake = &bake});
     const auto anchored = bake.levels;
-    terrain::BeginFrame(context.Get(), view_b.eye, view_b.view_projection, &bake);
+    Require(terrain::BeginFrame(context.Get(), view_b.eye, view_b.view_projection, &bake), "the depths' memory");
     uint32_t moved = 0;
     for (uint32_t level = 0; level < terrain::LEVELS; ++level) {
       const auto& old = anchored[level];
@@ -1580,7 +1752,7 @@ int main(int count, char** arguments) {
     second("T-W (measured only)", HitConstants(bake, 0x4EF8E3EA));
     // Its fault: the hits read round the new anchors, the draws went round the old ones.
     DrawGame(view_a, {.bake = &bake});
-    terrain::BeginFrame(context.Get(), view_b.eye, view_b.view_projection, &bake);
+    Require(terrain::BeginFrame(context.Get(), view_b.eye, view_b.view_projection, &bake), "the depths' memory");
     bake.levels = anchored;
     bake.cleared = true;
     DrawGame(view_b, {.bake = &bake, .no_begin = true});
@@ -1603,7 +1775,7 @@ int main(int count, char** arguments) {
   Control("depth left on the game's camera: height", faulty("depth on the game's camera", {.depth_by_game = true}).height_99 > 0.05);
   Control("shroud left on: the custom tile's colour", !faulty("shroud left on", {.shroud_left = true}).custom.ColourPasses());
   {
-    terrain::BeginFrame(context.Get(), view_a.eye, view_a.view_projection, &bake);
+    Require(terrain::BeginFrame(context.Get(), view_a.eye, view_a.view_projection, &bake), "the depths' memory");
     for (auto& level : bake.levels) level.sign = -level.sign;
     const Result result = faulty("sign turned round", {.no_begin = true});
     // Only the tiles are culled (front) and vanish. The boxes are closed, so their other side covers the same ground, and the game
@@ -1618,6 +1790,51 @@ int main(int count, char** arguments) {
     Say("mirrored view", "ground", result.all_ground);
     Bar("a mirrored view", bake.levels[0].sign < 0.f && result.all_ground.Passes() && result.rock.Passes() && result.height_99 <= 0.05);
   }
+  Bar("what is bound after every redraw of every frame is what was before", state_changes == 0);
+  {
+    // The depths' bits. The ground's heights told to the bake: a map with that range, the test's ground somewhere in it.
+    const auto over = [&](std::optional<terrain::Heights> heights) {
+      bake.heights = heights;
+      // Nothing asked and nothing to ask of: what is told stays.
+      bake.heights_asked.reset();
+      bake.cleared = false;
+      bake_and_draw(view_a, {}, 0.f, false);
+      const Result result = Hits(bake, HitConstants(bake, 0x4EF8E3EA));
+      const auto bytes = ReadTexture(probe_outputs[0].texture.Get());
+      std::vector<float> colours;
+      for (size_t at = 0; at < bytes.size(); at += sizeof(Float4)) colours.push_back(*reinterpret_cast<const float*>(bytes.data() + at));
+      return std::pair{result, colours};
+    };
+    // The heights that a range with its margins comes from.
+    const auto heights_of = [](float range, float middle) {
+      const float half = (range - (2.f * terrain::HEIGHT_MARGIN)) / (1.f + (2.f * terrain::HEIGHT_MARGIN_SHARE)) / 2.f;
+      return terrain::Heights{.low = middle - half, .high = middle + half};
+    };
+    const auto [whole, reference] = over(heights_of(1000.f, 0.f));
+    Bar("a map of 1000 m has 32-bit depths", bake.whole_depth);
+    std::printf("  with 32-bit depths: %.0f MiB measured\n", static_cast<double>(UsedMemory() - before) / 1048576.);
+    const auto differs = [&](const char* cell, const Result& result, const std::vector<float>& colours) {
+      size_t changed = 0;
+      float worst = 0.f;
+      for (size_t index = 0; index < colours.size(); ++index) {
+        const float difference = std::abs(colours[index] - reference[index]);
+        worst = std::max(worst, difference);
+        changed += (difference > 1.f / 255.f ? 1 : 0);
+      }
+      std::printf("  %s: %.0f m in %d bits, height 99th %.4f m, colour off by over 1 / 255 at %zu of %zu px, worst %.4f\n", cell, bake.ranges[0].height, bake.whole_depth ? 32 : 16,
+                  result.height_99, changed, whole.all_ground.count, worst);
+      return changed * 1000 > whole.all_ground.count;
+    };
+    for (const float middle : {0.f, 137.3f, -181.7f}) {
+      // A hair under the limit: the margins' rounding.
+      const auto [half, colours] = over(heights_of(terrain::HALF_DEPTH_HEIGHT - 0.01f, middle));
+      const bool is_half = !bake.whole_depth;
+      Bar("16 bits over the longest range that gets them", !differs("the limit", half, colours) && is_half && half.all_ground.Passes() && half.height_99 <= 0.05);
+    }
+    const auto [search, colours] = over({});
+    Control("16 bits over the search range, a new map's first frames: 1 pixel in 1000", differs("the search range", search, colours) && !bake.whole_depth);
+  }
   std::printf("%s: %d\n", failures == 0 ? "ALL PASSED" : "FAILED", failures);
   return (failures == 0 ? 0 : 1);
 }
+#endif
