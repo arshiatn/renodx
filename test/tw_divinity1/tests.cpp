@@ -13,6 +13,9 @@
 //    Control (must fail): today's mode 1 (UC2 Extended + UpgradeToneMap + PsychoV30 on its result).
 //    Output SDR (2b): both modes within BT.709 0 - 1, grey still on the game's mid gray.
 //    Peak under Paper White (2c, 400 / 500): every HDR mode as at Peak = Paper White.
+//    Output SDR against the game (2d): Extended within 1/255 of the game's bytes wherever they lie within 0 - 1 and the
+//    scene within 11.2 (Hable's white), at Hue Clip 0.7; every HDR mode's grey rises with each step up to there and stays
+//    within 1. Control (must fail): the add-on's tone map before (a6762afab^), whose Extended clipped from about 1.5 on.
 // 3. Extended: equal to the game's Hable below its pivot (within 1e-3); fire (1, 0.4, 0.1) turns yellow / white above 1
 //    (G / R rises toward 1 as SDR's clip does), the per-channel shoulder.
 // 4. The grade alone (grade.hlsl, GradeAfterCurve) with Smooth Grade Shoulder (Experimental) on: the stock's grade
@@ -22,7 +25,8 @@
 // 5. Report: luminance falls along the ramps against the game's own, OkLab distance to the game's SDR picture below its
 //    clip, and fire / sky hue at Hue Clip 0 - 1 for both modes (the defaults come from it).
 // 6. Smooth Grade Shoulder off = the add-on's tone map before the shoulder (a6762afab^, built by run.ps1) bit for bit
-//    in SDR (Native), Extended and PsychoV35 (every atmosphere, grade, fade, Hue Clip 0 / 0.7, Output HDR10 / SDR);
+//    in SDR (Native), Extended and PsychoV35 (every atmosphere, grade, fade, Hue Clip 0 / 0.7, Output HDR10 / SDR;
+//    Extended at Output SDR left out: 2d);
 //    control (must fail): the row on differs.
 // 7. V35 FIT: PsychoV35's Contrast, Shadows, Saturation, Highlight Contrast and Shadow Contrast minimax-fitted to the
 //    game's SDR below white with R1's traced save constants; shared.h DIVINITY_V35_* within 5 % and within 0.5 % of the
@@ -620,6 +624,56 @@ int main(int argc, char** argv) {
     CHECK(worst <= 1e-6f);
   }
 
+  // 2d. Output SDR against the game's own picture.
+  {
+    const auto before = LoadPixelShader(argv[6]);
+    const std::vector<Float4> base = SceneColours();
+    constexpr float SDR_WHITE = 11.2f;
+    float worst = 0.f;
+    float worst_before = 0.f;
+    size_t compared = 0;
+    for (const Atmosphere& atmosphere : ATMOSPHERES) {
+      for (const float saturation : {1.f, 1.97f, 0.34f}) {
+        for (const bool black_cove : {false, true}) {
+          const Globals globals = MakeGlobals(atmosphere, saturation, black_cove);
+          const auto injection = Injection(3.f, 1000.f, 0.7f, 2.f);
+          const auto game = Draw(stock.Get(), globals, injection);
+          const auto ours = Draw(addon.Get(), globals, injection);
+          const auto old = Draw(before.Get(), globals, injection);
+          for (size_t i = 0; i < game.size(); ++i) {
+            if (std::max({base[i][0], base[i][1], base[i][2]}) > SDR_WHITE) continue;
+            if (std::min({game[i][0], game[i][1], game[i][2]}) < 0.f || std::max({game[i][0], game[i][1], game[i][2]}) > 1.f) continue;
+            ++compared;
+            for (int c = 0; c < 3; ++c) {
+              worst = std::max(worst, std::abs(ours[i][c] - game[i][c]));
+              worst_before = std::max(worst_before, std::abs(old[i][c] - game[i][c]));
+            }
+          }
+        }
+      }
+    }
+    std::printf("2d. Output SDR, Extended against the game's bytes: largest difference %.4g over %zu texels (bar %.4g); control, the tone map before: %.3g\n",
+                worst, compared, 1.f / 255.f, worst_before);
+    CHECK(compared > 10000 && worst <= 1.f / 255.f);
+    CHECK(worst_before > 1.f / 255.f);
+    for (const float mode : {1.f, 2.f, 3.f, 4.f}) {
+      size_t not_rising = 0;
+      float brightest = 0.f;
+      for (const Atmosphere& atmosphere : ATMOSPHERES) {
+        const auto texels = Draw(addon.Get(), MakeGlobals(atmosphere, 1.f, false), Injection(mode, 1000.f, 0.7f, 2.f));
+        for (UINT row = 1; row < HEIGHT && SceneGrey(row) <= SDR_WHITE; ++row) {
+          for (int c = 0; c < 3; ++c) {
+            const float now = texels[row * WIDTH + GREY][c];
+            not_rising += (now > texels[(row - 1) * WIDTH + GREY][c]) ? 0 : 1;
+            brightest = std::max(brightest, now);
+          }
+        }
+      }
+      std::printf("2d. Output SDR, mode %.0f: grey steps not rising up to %.1f: %zu, brightest %.4f\n", mode, SDR_WHITE, not_rising, brightest);
+      CHECK(not_rising == 0 && brightest <= 1.002f);
+    }
+  }
+
   // 3. Extended's fire: G / R rises toward 1 above the clip.
   {
     const auto extended = Draw(addon.Get(), MakeGlobals(ATMOSPHERES[0], 1.f, false), Injection(3.f, 1000.f, 0.f));
@@ -834,6 +888,7 @@ int main(int argc, char** argv) {
             for (size_t mode = 0; mode < MODES.size(); ++mode) {
               for (const float hue_clip : {0.f, 0.7f}) {
                 for (const float output : {0.f, 2.f}) {
+                  if (MODES[mode] == 3.f && output == 2.f) continue;
                   auto injection = Injection(MODES[mode], 1000.f, hue_clip, output);
                   const auto old = Draw(before.Get(), globals, injection);
                   const auto ours = Draw(addon.Get(), globals, injection);

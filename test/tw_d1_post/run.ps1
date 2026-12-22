@@ -19,7 +19,7 @@ $passes = [ordered]@{
   '88B0D842' = 'pre'; '940951FA' = 'pre'; 'ED93F883' = 'pre'; '93AEBB93' = 'pre'; 'D39E39C8' = 'pre'; '2F56D195' = 'pre'
   '23B84721' = 'pre'; '7CBAA94E' = 'pre'; '25539638' = 'pre'; 'AD516F39' = 'pre'; '47E69078' = 'pre'
   '2400D20A' = 'post'; '35F39F1D' = 'post'; 'B7FC46C3' = 'post'; '6AF33A9B' = 'post'; 'FB839D33' = 'post'; 'DDBCD866' = 'post'
-  '9B114FEF' = 'post'; '83553BB1' = 'post'; '20163A55' = 'post'; 'CB4B3BA6' = 'post'; '8F114E47' = 'post'
+  '9B114FEF' = 'post'; '83553BB1' = 'post'; '20163A55' = 'post'; '8F114E47' = 'post'
 }
 # Point and spot lights, plain and shadowed: the light rows.
 $lightRows = @('D39E39C8', '2F56D195', '23B84721', '7CBAA94E')

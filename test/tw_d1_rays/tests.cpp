@@ -9,13 +9,15 @@
 // 2. The colour's round trip (d1_upscale_inputs' square root, an identity upscaler, d1_upscale_output's square) gives
 //    the scene back within fp16; control (must fail): the square left out.
 // 3. d1_rt_guides' world normals against the game's sun pass's own decode (six draws, the sun along +-x, +-y, +-z: its
-//    N.L), the albedos byte for byte, the roughness from the Blinn exponent; control (must fail): the view's columns
-//    in place of its rows.
+//    N.L), the diffuse albedo byte for byte, the specular one NVIDIA's EnvBRDFApprox2 of gBuffer4 at the pixel's view and
+//    roughness (computed here; within 1 / 255), the roughness from the Blinn exponent, the sky 0.5 / 0 / 0 / 0; controls
+//    (must fail): the view's columns in place of its rows, the specular colour without its Fresnel.
 // 4. d1_rt_shadow's mask = the shadow filter's form (every channel the visibility) byte for byte, and the game's sun
 //    pass gives the same light from it; control (must fail): the visibility in red alone.
 // 5. d1_rt_ambient over the SSAO result (half size): each texel the average of the 2 x 2 render pixels it covers, and
 //    the game's sun pass gives the same light as from that average; control (must fail): the texel step without the
-//    render / target sizes (the top-left quarter stretched).
+//    render / target sizes (the top-left quarter stretched). The sun pass with the full-size visibility at t5: each pixel's
+//    light the blend of the passes at AO 0 and 1 by its own visibility; control (must fail): the half-size result.
 // 6. d1_rt_inputs: each position projected by the jittered camera lands on its pixel's centre (within POSITION_BAR), at
 //    the depth's distance; the sky none; the sun texels from PerFrame. Control (must fail): the jitter not taken out.
 // 7. d1_rt_sky's sky texels (Path-Traced Ambient) against the game's sun pass lighting a white surface facing each world
@@ -26,7 +28,8 @@
 //    Control (must fail): R1's PerFrame as it is (the ambient in).
 // 9. d1_rt_bounce_apply: a uniform resolved light L on a wall gives L x the diffuse colour x the strength, against the game's
 //    sun pass lighting that G-buffer with an ambient of L (sky = ground); the sky pixels nothing. Control (must fail):
-//    gBuffer4's specular colours in gBuffer3's place.
+//    gBuffer4's specular colours in gBuffer3's place. Under a denoiser at a texel a pixel (settings.z): a random light
+//    per pixel comes back as itself x the diffuse colour x the strength; control (must fail): the gather.
 // 10. Skip the Game's SSAO: d1_rt_ambient drawn over SSAO's whole result leaves the same bytes whether the game's SSAO
 //    drew it or not. Control (must fail): drawn over half of it.
 // d1_rays.exe <sun pass cso> <upscale_inputs> <upscale_output> <rt_inputs> <rt_guides> <rt_shadow> <rt_ambient> <full-screen vs>
@@ -659,9 +662,13 @@ int main(int argc, char** argv) {
     struct GuideConstants {
       std::array<float, 12> view;
       std::array<float, 4> size;
+      std::array<float, 4> lens;
+      std::array<float, 4> jitter;
     };
     const auto guides = [&](bool rows) {
-      GuideConstants constants = {.size = {static_cast<float>(WIDTH), static_cast<float>(HEIGHT), 0.f, 0.f}};
+      GuideConstants constants = {.size = {static_cast<float>(WIDTH), static_cast<float>(HEIGHT), 1.f / WIDTH, 1.f / HEIGHT},
+                                  .lens = lens,
+                                  .jitter = {static_cast<float>(jitter_x), static_cast<float>(jitter_y), 0.f, 0.f}};
       for (int r = 0; r < 3; ++r) {
         for (int c = 0; c < 3; ++c) constants.view[r * 4 + c] = static_cast<float>(rows ? VIEW[r][c] : VIEW[c][r]);
       }
@@ -696,7 +703,11 @@ int main(int argc, char** argv) {
     size_t sky_wrong = 0;
     for (size_t i = 0; i < normals.size(); ++i) {
       if (g.depth[i] >= 0.999f) {
-        sky_wrong += (normals[i][0] != 0.f || normals[i][1] != 0.f || normals[i][2] != 0.f) ? 1 : 0;
+        bool right = roughness[i] == 0;
+        for (int c = 0; c < 3; ++c) {
+          right = right && normals[i][c] == 0.f && specular_albedo[i * 4 + c] == 0 && std::abs(diffuse_albedo[i * 4 + c] - 127.5) <= 0.5;
+        }
+        sky_wrong += right ? 0 : 1;
         continue;
       }
       for (int c = 0; c < 3; ++c) {
@@ -705,22 +716,52 @@ int main(int argc, char** argv) {
         control = std::max(control, std::abs(control_normals[i][c] - game));
       }
     }
+    // NVIDIA DLSS-RR Integration Guide 310.9.16, Appendix "Specular Albedo Calculation": alpha the linear roughness's square.
+    const auto env_brdf_approx2 = [](double f0, double f0_green, double alpha, double cosine) {
+      const double c2 = cosine * cosine, c3 = c2 * cosine, a3 = alpha * alpha * alpha;
+      const double bias = ((0.99044 - 1.28514 * cosine) + (1.29678 - 0.755907 * cosine) * alpha)
+                          / ((1.0 + 2.92338 * cosine + 59.4188 * c3) + (20.3225 - 27.0302 * cosine + 222.592 * c3) * alpha
+                             + (121.563 + 626.13 * cosine + 316.627 * c3) * a3);
+      const double scale = ((0.0365463 + 3.32707 * cosine) + (9.0632 - 9.04756 * cosine) * alpha)
+                           / ((1.0 + 3.59685 * c2 - 1.36772 * c3) + (9.04401 - 16.3174 * c2 + 9.22949 * c3) * alpha
+                              + (5.56589 + 19.7886 * c2 - 20.2123 * c3) * a3);
+      return std::clamp(f0 * std::max(scale, 0.0) + std::max(bias * std::clamp(f0_green * 50.0, 0.0, 1.0), 0.0), 0.0, 1.0);
+    };
     size_t albedo_wrong = 0;
     size_t roughness_worst = 0;
+    double specular_worst = 0.0;
+    double specular_control = 0.0;
     for (size_t i = 0; i < g.depth.size(); ++i) {
       if (g.depth[i] >= 0.999f) continue;
       for (int c = 0; c < 3; ++c) {
-        albedo_wrong += (diffuse_albedo[i * 4 + c] != g.diffuse[i * 4 + c] || specular_albedo[i * 4 + c] != g.specular[i * 4 + c]) ? 1 : 0;
+        albedo_wrong += (diffuse_albedo[i * 4 + c] != g.diffuse[i * 4 + c]) ? 1 : 0;
+      }
+      // The view-space normal (gBuffer2's decode) and the pixel's ray (the jittered picture's).
+      const std::array<double, 2> encoded = {g.normals[i][0] * 3.5554 - 1.7777, g.normals[i][1] * 3.5554 - 1.7777};
+      const double decode = 2.0 / (encoded[0] * encoded[0] + encoded[1] * encoded[1] + 1.0);
+      const auto ndc = centre_ndc(static_cast<UINT>(i % WIDTH), static_cast<UINT>(i / WIDTH));
+      const std::array<double, 2> ray = {(ndc[0] - jitter_x - lens[2]) / lens[0], (ndc[1] - jitter_y - lens[3]) / lens[1]};
+      const double cosine = std::abs(decode * encoded[0] * ray[0] + decode * encoded[1] * ray[1] + (decode - 1.0))
+                            / std::sqrt(ray[0] * ray[0] + ray[1] * ray[1] + 1.0);
+      const double alpha = std::sqrt(2.0 / (g.specular[i * 4 + 3] + 2.0));
+      for (int c = 0; c < 3; ++c) {
+        const double f0 = g.specular[i * 4 + c] / 255.0;
+        const double wanted = env_brdf_approx2(f0, g.specular[i * 4 + 1] / 255.0, alpha, cosine) * 255.0;
+        specular_worst = std::max(specular_worst, std::abs(specular_albedo[i * 4 + c] - wanted));
+        specular_control = std::max(specular_control, std::abs(f0 * 255.0 - wanted));
       }
       const double expected = std::sqrt(std::sqrt(2.0 / (g.specular[i * 4 + 3] + 2.0))) * 255.0;
       roughness_worst = std::max(roughness_worst, static_cast<size_t>(std::abs(roughness[i] - expected) + 0.5));
     }
     std::printf("3. guides: world normals against the game's sun pass's N.L, largest difference %.4g (control, the view's columns: %.3g);\n"
-                "   albedos not byte-equal %zu, roughness largest error %zu / 255, sky texels not zero %zu\n",
-                worst, control, albedo_wrong, roughness_worst, sky_wrong);
+                "   diffuse albedo not byte-equal %zu, specular albedo largest error %.3g / 255 (control, the bare colour: %.3g), roughness\n"
+                "   largest error %zu / 255, sky texels wrong %zu\n",
+                worst, control, albedo_wrong, specular_worst, specular_control, roughness_worst, sky_wrong);
     CHECK(worst <= 2e-3);
     CHECK(control > 0.05);
     CHECK(albedo_wrong == 0 && roughness_worst <= 1 && sky_wrong == 0);
+    CHECK(specular_worst <= 1.0);
+    CHECK(specular_control > 10.0);
   }
 
   // Sections 4 and 5: the game's sun pass at R1's light over a random G-buffer.
@@ -802,6 +843,23 @@ int main(int argc, char** argv) {
     CHECK(worst <= 1e-3);
     CHECK(from_ours <= 2e-3f);
     CHECK(Largest(from_stretched, from_average) > 2e-2f);
+    // The full-size visibility at t5.
+    const auto flat = [&](float value) {
+      const std::vector<Float4> texels((WIDTH / 2) * (HEIGHT / 2), Float4{value, value, value, value});
+      return SunPass(lit_inputs, View(Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, WIDTH / 2, HEIGHT / 2, D3D11_BIND_SHADER_RESOURCE, texels.data(), (WIDTH / 2) * 16).Get()).Get(),
+                     unshadowed.Get());
+    };
+    const auto closed = flat(0.f);
+    auto wanted = flat(1.f);
+    for (size_t i = 0; i < wanted.size(); ++i) {
+      for (int c = 0; c < 3; ++c) wanted[i][c] = closed[i][c] + (wanted[i][c] - closed[i][c]) * (visibility[i] / 255.f);
+    }
+    const float full_size = Largest(SunPass(lit_inputs, visibility_view.Get(), unshadowed.Get()), wanted);
+    std::printf("   the visibility itself at t5: the sun pass against each pixel's own blend, largest difference %.3g; control (the half-size\n"
+                "   result) %.3g\n",
+                full_size, Largest(from_average, wanted));
+    CHECK(full_size <= 2e-3f);
+    CHECK(Largest(from_average, wanted) > 2e-2f);
   }
 
   // 6. The rays' positions and sun.
@@ -1062,6 +1120,32 @@ int main(int argc, char** argv) {
     CHECK(worst <= 1e-5);
     CHECK(lit > 1000 && sky_lit == 0);
     CHECK(control > 0.05);
+    // A texel a pixel, the light different in each.
+    std::vector<Float4> raw(WIDTH * HEIGHT);
+    for (auto& texel : raw) texel = {Random(), Random(), Random(), 1.f};
+    const auto raw_view = float4_view(raw, WIDTH, HEIGHT);
+    const auto apply_raw = [&](float denoised) {
+      constants.sizes = {WIDTH, HEIGHT, WIDTH, HEIGHT};
+      constants.settings = {1.5f, 1.f, denoised, 0.f};
+      const auto target = Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, WIDTH, HEIGHT, D3D11_BIND_RENDER_TARGET);
+      Draw(shaders.full_screen.Get(), shaders.rt_bounce_apply.Get(), Target(target.Get()).Get(), WIDTH, HEIGHT,
+           {raw_view.Get(), positions_view.Get(), positions_view.Get(), inputs.normals.Get(), inputs.diffuse.Get(), inputs.depth.Get()},
+           {{0, Constants(constants).Get()}});
+      return ReadFloat4(target.Get());
+    };
+    const auto alone = apply_raw(1.f);
+    const auto gathered = apply_raw(0.f);
+    double raw_worst = 0.0, raw_control = 0.0;
+    for (size_t i = 0; i < alone.size(); ++i) {
+      for (int c = 0; c < 3; ++c) {
+        const double wanted = (wall.depth[i] >= 0.999f) ? 0.0 : raw[i][c] * 1.5 * (wall.diffuse[i * 4 + c] / 255.0);
+        raw_worst = std::max(raw_worst, std::abs(alone[i][c] - wanted));
+        raw_control = std::max(raw_control, std::abs(gathered[i][c] - wanted));
+      }
+    }
+    std::printf("   under a denoiser, a texel a pixel: each pixel's own light, largest difference %.3g; control (the gather) %.3g\n", raw_worst, raw_control);
+    CHECK(raw_worst <= 1e-5);
+    CHECK(raw_control > 0.05);
   }
 
   // 10. Skip the Game's SSAO: d1_rt_ambient over SSAO's result (half size, RGBA16F as the game's) as ray_tracing.hpp draws
