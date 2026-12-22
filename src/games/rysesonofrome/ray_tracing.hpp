@@ -15,6 +15,9 @@
 #include <mutex>
 #include <shared_mutex>
 #include <span>
+#include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -23,6 +26,7 @@
 #include <embed/shaders.h>
 
 #include "../../utils/directx.hpp"
+#include "../../utils/hash.hpp"
 #include "./constant_mirror.hpp"
 #include "./rt_outside_view_uv_gs.h"
 #include "./shadow_skip.hpp"
@@ -30,13 +34,15 @@
 #include "../twwarhammer3/rt_outside_view_gs.h"
 #include "../talesofarise_dlss/matrix.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
+#include "../twattila/dxbc.hpp"
 #include "../twattila/rt_core.hpp"
 #include "./create_failed.hpp"
 
 // Ray tracing (Experimental): Ryse's scene through the Total War helper (twattila/rt_core.hpp; renodx-tw-dlaa64.exe
 // next to the addon, its own D3D12 device with DXR). The scene: every opaque draw into the G-buffer (three RGBA16F
-// targets and the depth, depth written, unblended; too many vertex shader permutations to list; alpha-tested ones with
-// their UV) streamed out through its own vertex shader (those with bone inputs every frame); the camera they were drawn with is VS PER_FRAME (b2, a
+// targets and the depth, a moving object's motion as a fourth, depth written, unblended; too many vertex shader permutations
+// to list; alpha-tested ones with their UV) streamed out through its own vertex shader (what moves every frame: SceneDraw);
+// the camera they were drawn with is VS PER_FRAME (b2, a
 // range of a bigger buffer: rows c0-c3 the jittered view-projection, c6 the camera), read from the game's uploads
 // (constant_mirror.hpp). Before the tiled lighting (cs 0x897232B5: t0 linear depth, b0 its
 // PER_BATCH: the far plane's corners from the camera, the camera, the sun) each pixel's world position and the sun go
@@ -106,6 +112,10 @@ struct State : DeviceObjects {
   uint64_t frame = 0;
   uint64_t guides_frame = UINT64_MAX;  // the frame the guides were written in
   std::array<UINT, 2> render_size = {};  // the G-buffer's depth's, last seen
+  // The meshes the game drew with their motion (SceneDraw), by RigidMesh, and the frame it last did.
+  std::unordered_map<uint64_t, uint64_t> moved_meshes;
+  // The vertex shaders that move their vertices by time (WavingVertexShader), by hash.
+  std::unordered_set<uint32_t> waving_shaders;
 };
 static State state;
 // Settings::casters_out_of_view as Update last set it (SceneDraw's depth-only draws return at once without it).
@@ -148,23 +158,56 @@ inline bool SquareMap(const D3D11_TEXTURE2D_DESC& desc) {
   return desc.Width == desc.Height && desc.ArraySize == 1;
 }
 
+// Whether a vertex shader reads one of the constants the game waves its vertices with (CryEngine's vertex deformation: waves
+// and bends; the wind on plants, their bending; the cloth's and flags' animation): its mesh has another shape each frame.
+// Their names alone are in many more shaders, which declare the same buffers and never read them.
+inline bool WavingVertexShader(std::span<const uint8_t> code) {
+  const auto reflection = twattila::dxbc::ReadReflection(code);
+  return reflection && std::ranges::any_of(reflection->variables, [](const twattila::dxbc::Reflection::Variable& variable) {
+           return variable.used
+                  && (variable.name == "_WaveInfoX" || variable.name == "_WaveAmp" || variable.name == "BendInfo" || variable.name == "g_VS_AnimGenParams"
+                      || variable.name.find("AnimFrequency") != std::string_view::npos);
+         });
+}
+
+// The mesh a draw takes its vertices from: its place in the game's vertex buffer (all its parts share it: they move as one).
+inline uint64_t RigidMesh(ID3D11DeviceContext* native) {
+  ComPtr<ID3D11Buffer> vertices;
+  UINT stride = 0;
+  UINT offset = 0;
+  native->IAGetVertexBuffers(0, 1, vertices.GetAddressOf(), &stride, &offset);
+  uint64_t mesh = 14695981039346656037ull;
+  for (const uint64_t value : {uint64_t{reinterpret_cast<uintptr_t>(vertices.Get())}, uint64_t{offset}}) mesh = (mesh ^ value) * 1099511628211ull;
+  return mesh;
+}
+
 // An opaque G-buffer draw (three RGBA16F targets and the depth, depth written, unblended): the bridge prepared for the
-// depth's size (upscaling.hpp; the render size), its pixel shader's alpha test (rt_core's SceneCoverage: leaves against their diffuse alpha), its vertex
-// shader skinned or not. With Shadow Casters Out of View also a sun caster's (depth only into one of the sun's maps the game
+// depth's size (upscaling.hpp; the render size), its pixel shader's alpha test (rt_core's SceneCoverage: leaves against their diffuse alpha).
+// Captured every frame: skinned ones (the characters: SceneShader::dynamic), waving ones, and meshes that move. Those the
+// game draws with a fourth target, their own motion (R8G8, or the 16 bits addon.cpp gives it), and without it again once they
+// stand: such a mesh stays captured every frame until RELEASE_FRAMES after it last moved, then once more as a still one where
+// it stands now [OURS: that time, rt_core's own for a mesh not seen; the game tells of the motion alone]. The game's draws of
+// other objects with the same mesh count as moving with it. With Shadow Casters Out of View also a sun caster's (depth only into one of the sun's maps the game
 // draws every frame, shadow_skip::SunMap: the cascades and the characters' own, not the far map it keeps): rt_core's cascade
 // capture, every frame, its shadow vertex shader with the main view's matrix in PER_FRAME (Host::cascade_view_slot / _row) and
 // a triangle in the view collapsed (the G-buffer's draw has it): Warhammer III's rt_outside_view for the solid casters (ps
 // 0x78B445B5), rt_outside_view_uv for the alpha-tested ones (ps 0x9112241F: the diffuse map's alpha at TEXCOORD0).
 inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShader* shader) {
+  static constexpr float ALWAYS = 1.f;  // SceneShader::dynamic_row's: every frame, but no character (Characters Ray Tracing Range)
   std::array<ID3D11RenderTargetView*, 4> targets = {};
   ComPtr<ID3D11DepthStencilView> depth_view;
   native->OMGetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), depth_view.GetAddressOf());
   const bool depth_only = targets[0] == nullptr;
-  bool gbuffer = depth_view && targets[3] == nullptr;
-  for (size_t index = 0; index < 3; ++index) {
+  const bool moves = targets[3] != nullptr;
+  bool gbuffer = static_cast<bool>(depth_view);
+  for (size_t index = 0; index < targets.size(); ++index) {
     D3D11_RENDER_TARGET_VIEW_DESC desc = {};
     if (targets[index] != nullptr) targets[index]->GetDesc(&desc);
-    gbuffer = gbuffer && targets[index] != nullptr && desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+    if (index < 3) {
+      gbuffer = gbuffer && desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
+    } else if (moves) {
+      gbuffer = gbuffer && (desc.Format == DXGI_FORMAT_R8G8_UNORM || desc.Format == DXGI_FORMAT_R16G16_UNORM);
+    }
   }
   for (auto* target : targets) {
     if (target != nullptr) target->Release();
@@ -209,7 +252,18 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
       || !twattila::rt_scene::SceneCoverage(native, shader)) {
     return false;
   }
+  // The game writes every object's matrix into one buffer, again for each draw: nothing in the capture's key tells the copies of a mesh apart.
+  shader->every_draw = true;
   shader->dynamic = twattila::rt_scene::SkinnedVertexShader(shader->hash);
+  if (shader->dynamic) return true;
+  shader->mesh = RigidMesh(native);
+  const std::unique_lock lock(state.mutex);
+  if (moves) {
+    state.moved_meshes[shader->mesh] = state.frame;
+  }
+  if (moves || state.moved_meshes.contains(shader->mesh) || state.waving_shaders.contains(shader->hash)) {
+    shader->dynamic_row = &ALWAYS;
+  }
   return true;
 }
 
@@ -252,6 +306,17 @@ inline const twattila::rt_scene::Host HOST = {
     },
     .capture_camera = internal::CaptureCamera,
     .scene_draw = internal::SceneDraw,
+    // Parallax walls and ground with cut-outs in the scene, the detail levels' fades no cut-outs.
+    .trace_masks = true,
+    // At each vertex shader's creation: the waving ones noted; bones as rt_core's own test finds them.
+    .skinned_code = [](std::span<const uint8_t> code) {
+      if (internal::WavingVertexShader(code)) {
+        const uint32_t hash = renodx::utils::hash::ComputeCRC32(code.data(), code.size());
+        const std::unique_lock lock(internal::state.mutex);
+        internal::state.waving_shaders.insert(hash);
+      }
+      return std::string_view(reinterpret_cast<const char*>(code.data()), code.size()).find("BLENDINDICES") != std::string_view::npos;
+    },
     .cascade_view_slot = 2,
     .cascade_view_row = 0,
     .cascade_target = internal::SquareMap,
@@ -571,6 +636,9 @@ inline void Update(const twattila::rt_scene::Settings& settings) {
     const std::unique_lock lock(state.mutex);
     state.settings = settings;
     ++state.frame;
+    std::erase_if(state.moved_meshes, [&](const auto& entry) {
+      return entry.second + twattila::rt_scene::internal::RELEASE_FRAMES < state.frame;
+    });
     // The textures of what is off (made again when it is on).
     if (state.kept_color && !(settings.reflections || settings.path_tracing)) {
       drop(std::addressof(state.kept_color), std::addressof(state.kept_color_uav));

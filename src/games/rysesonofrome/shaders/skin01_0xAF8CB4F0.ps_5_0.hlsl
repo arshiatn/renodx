@@ -16,8 +16,9 @@ static const uint RANDOM_POINT_COUNT = 1u;
 static const float FIXED_SPREAD = 1.5f;
 // The fixed set's points past this many of the widest scatter distances read skin00's bell, moved in by its own spread (the
 // light's mean square distance stays). [OURS: this and SKIN_BELL_WIDTH weigh two faults: a wider bell leaves too much
-// contrast (0.8: 13 to 22 % over the exact curve's in waves of 3 to 5 scatter distances, here at most 7 %), a narrower one
-// copies of a hard edge in the dark (0.5: 3.3 % of the light, here 2.9 %, 0.8: 2.5 %).]
+// contrast in waves of 3 to 8 scatter distances (0.8 from 1.25: up to 23 % over the exact curve's, 49 % in the worst
+// direction; here 10 and 39 %), a narrower one copies of a hard edge in the dark (0.5: 3.3 % of the light, here 2.9 %, 0.8:
+// 2.5 %; the game's own taps draw stronger ones).]
 static const float BELL_FROM = 1.5f;
 
 // R(r) x 8 pi r (finite at 0) for each colour's scatter distance; exp(-r / d) is the cube of exp(-r / 3d).
@@ -68,6 +69,18 @@ void main(
   SkinSurface surface = ReadSkinSurface(v1.xy);
   if (surface.kind == SKIN_NONE) discard;
   float3 scatter = surface.scatter;
+  float3 color = _tex2.Load(int3(surface.pixel, 0)).rgb;
+  // The share of the random points each colour's curve draws: the skin's colour, as in NVIDIA's library (RTXCR,
+  // SubsurfaceScattering.hlsli:55).
+  float3 drawn = color * color + 0.0001f;
+  drawn /= dot(drawn, 1.f);
+
+  SkinSurface disc = surface;
+  if (SKIN_BOTH_DISCS && Random(uint3(surface.pixel, uint(SI.ssao_frame) | 0x80000000u)).x <= 0.5f) {
+    // Faces the camera. The surface's normal stays: a point's surface is still held against the skin's own plane.
+    disc.tangent = float3(1.f, 0.f, 0.f);
+    disc.bitangent = float3(0.f, 1.f, 0.f);
+  }
 
   float3 own_light = _tex4.Load(int3(surface.pixel, 0)).rgb;
   float3 light = 0.f;
@@ -80,14 +93,15 @@ void main(
     float density;  // x 8 pi radius, as Curve
     bool read_bell = false;
     if (SKIN_RANDOM_POINTS) {
-      // The colour whose curve gives the radius at random, the density the mean of the three. The radius held off the
-      // curve's ends, where log rounds to 0 or infinity (3e-5 of the light lies past 30 d).
+      // The colour whose curve gives the radius at random, the density the mean of the three by the same shares. The radius
+      // held off the curve's ends, where log rounds to 0 or infinity (3e-5 of the light lies past 30 d).
       float3 random = Random(uint3(surface.pixel, uint(SI.ssao_frame) * RANDOM_POINT_COUNT + i));
-      radius = clamp(CurveRadius(1.f - random.x), 0.001f, 30.f) * scatter[uint(random.z * 3.f)];
+      radius = clamp(CurveRadius(1.f - random.x), 0.001f, 30.f)
+               * ((random.z < drawn.r) ? scatter.r : (random.z < drawn.r + drawn.g) ? scatter.g : scatter.b);
       sincos(6.28318531f * random.y, offset.y, offset.x);
       offset *= radius;
       float3 curve = Curve(radius, scatter);
-      density = dot(curve, 1.f / 3.f);
+      density = dot(curve, drawn);
       full_weights += curve / density;
     } else {
       offset = FIXED_POINTS[i].xy * surface.widest;
@@ -95,7 +109,7 @@ void main(
       density = FIXED_POINTS[i].w / surface.widest;
       read_bell = FIXED_POINTS[i].z > BELL_FROM;
     }
-    SkinPoint taken = TakeSkinPoint(surface, offset);
+    SkinPoint taken = TakeSkinPoint(disc, offset);
     if (!taken.counts) continue;
     float distance;
     if (read_bell) {
@@ -103,10 +117,12 @@ void main(
       // plane only happens to cross another surface (the nose from the cheek) it would draw a bright line.]
       float half_gap = TakeSkinPoint(surface, 0.5f * offset).depth_gap;
       distance = length(float2(0.5f * radius, half_gap)) + length(float2(0.5f * radius, taken.depth_gap - half_gap));
+    } else if (SKIN_BOTH_DISCS) {
+      distance = radius;
     } else {
       distance = length(float2(radius, taken.depth_gap));
     }
-    float3 weight = Curve(distance, scatter) * (radius / (distance * density));
+    float3 weight = taken.same * Curve(distance, scatter) * (radius / (distance * density));
     light += weight * (read_bell ? _tex0.Load(int3(taken.pixel, 0)).rgb : _tex4.Load(int3(taken.pixel, 0)).rgb);
     weights += weight;
   }
@@ -122,7 +138,6 @@ void main(
 
   // The game's factor: the colour squared, less what the specular takes; the lighting multiplied its root in already, but
   // for kind 1.
-  float3 color = _tex2.Load(int3(surface.pixel, 0)).rgb;
   float specular = _tex3.Load(int3(surface.pixel, 0)).y;
   float3 factor = color * color * max(0.f, 1.f - specular * specular);
   o0.rgb = light * ((surface.kind == 1u) ? factor : sqrt(factor));

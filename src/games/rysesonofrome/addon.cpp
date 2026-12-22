@@ -286,6 +286,7 @@ std::atomic_bool rays_ambient_applied = false;
 bool ssdo_drawn = false;
 float specular_anti_aliasing = 0.f;  // specular_aa.hpp
 float softer_skin_light = 0.f;       // skin00, skin01
+bool skin_disc_on_surface = false;   // [Ryse AA] SkinDiscOnSurface, a test key: skin_curve 3 for 2
 constexpr uint32_t RAYS_TINT = 0x6BE0D8;
 
 // Path-Traced Ambient: with path tracing on the Light Bounce (its paths bring the sky), in place of the ray-traced AO too.
@@ -521,6 +522,17 @@ void BuildRuntimeData() {
         },
         .on_drawn = light_bounce,
     };
+  }
+  // The clouds' shadow into the sun's mask (two versions of one pass): kept apart while the rays take the maps' place there.
+  const auto keep_clouds = [](reshade::api::command_list* cmd_list) {
+    if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return true;
+    auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
+    renodx::utils::directx::TryNativeFromReShadeProxy(&context);
+    rysesonofrome::contact_shadows::KeepClouds(context, ray_tracing_installed && rt_sliders.sun_shadows != 0.f && rt_sliders.replace_sun_maps != 0.f);
+    return true;
+  };
+  for (const uint32_t cloud_shadow : {0xD4E2987Bu, 0x9B730E59u}) {
+    custom_shaders[cloud_shadow] = {.crc32 = cloud_shadow, .on_replace = keep_shader, .on_draw = keep_clouds};
   }
   // ps 0x292F2865 (R0 traces: three draws a frame at a quarter of the render size, before the near cascades' masks; two
   // blurs after): the game's contact-hardening estimate, the blockers' mean distance over 16 map taps, into the edge mask
@@ -1311,7 +1323,7 @@ void BuildRuntimeData() {
           .default_value = 1.f,
           .label = "Rays Replace Shadow Maps",
           .section = "Ray Tracing (Experimental)",
-          .tooltip = "On: the sun's shadow from the rays alone. Off: the darker of the rays' and the game's.\n"
+          .tooltip = "On: the sun's shadow from the rays, with the clouds' kept. Off: the darker of the rays' and the game's.\n"
                      "On, what is out of view casts no sun shadow, unless Shadow Casters Out of View is on.",
           .labels = {"Off", "On"},
           .is_enabled = [] { return rt_sliders.sun_shadows != 0.f; },
@@ -1341,7 +1353,7 @@ void BuildRuntimeData() {
           .label = "Skip the Game's Sun Shadow Maps (Experimental)",
           .section = "Ray Tracing (Experimental)",
           .tooltip = "The game stops drawing its sun shadow maps: the rays alone shadow the sun. Faster.\n"
-                     "Past the Near Ones: hair, smoke, dust and water fog keep the game's shadows near you.\n"
+                     "Past the Near Ones: hair, smoke, dust, water fog and light shafts keep the game's shadows near you.\n"
                      "All: they lose the sun's shadow; out of view only Shadow Casters Out of View casts one.",
           .labels = {"Off", "Past the Near Ones", "All"},
           .is_enabled = [] { return rt_sliders.sun_shadows != 0.f; },
@@ -1814,8 +1826,10 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
   // request).
   if (softer_skin_light == 0.f) {
     shader_injection.skin_curve = 0.f;
+  } else if (twattila::dlaa_bridge::bridge.reconstructing) {
+    shader_injection.skin_curve = (skin_disc_on_surface ? 3.f : 2.f);
   } else {
-    shader_injection.skin_curve = (twattila::dlaa_bridge::bridge.reconstructing ? 2.f : 1.f);
+    shader_injection.skin_curve = 1.f;
   }
   // The Light Bounce in place of the game's indirect light (graphics.hpp's r_SSII row) while it runs.
   rysesonofrome::graphics::own_light_bounce.store(shader_injection.light_bounce > 0.f, std::memory_order_relaxed);
@@ -1925,11 +1939,11 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
     }
   }
 #endif
-  // Not with a modifier held: Shift + Tab is Steam's overlay, Alt + Tab leaves the game.
+  // Tab not with a modifier held: Shift + Tab is Steam's overlay, Alt + Tab leaves the game.
   const bool modifier = std::ranges::any_of(std::array{VK_SHIFT, VK_MENU, VK_CONTROL, VK_LWIN, VK_RWIN},
                                             [](int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; });
   const bool hud_key = KeyWentDown(VK_F6);
-  if ((KeyWentDown(VK_CAPITAL) && !modifier) || hud_key) {
+  if (KeyWentDown(VK_CAPITAL) || hud_key) {
     hud_hidden = !hud_hidden;
   }
   const bool highlights_key = KeyWentDown(VK_F7);
@@ -2301,6 +2315,17 @@ void ConfigureAddon() {
       },
   };
 
+  // The objects' motion apart (R8G8 in the game, a signed square root: over 1 pixel off at 20 pixels a frame in 4K) in 16 bits, so
+  // that what stands still keeps the turning camera's motion [NV: DLSS Programming Guide 3.6.1: 16-bit or 32-bit vectors].
+  renodx::mods::swapchain::resource_upgrade_infos.push_back({
+      .old_format = reshade::api::format::r8g8_unorm,
+      .new_format = reshade::api::format::r16g16_unorm,
+      .use_resource_view_cloning = true,
+      .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
+      .aspect_ratio_tolerance = 0.030002723f,
+      .usage_include = reshade::api::resource_usage::render_target,
+  });
+
   // Post-tonemap frame and everything else RGBA8 at back-buffer aspect, upgraded at creation.
   // No hot swap: CryEngine copies between these and the back buffer (CopyResource), which
   // needs the same format on both sides. sRGB views become FP16 (no decode): the TAA and the
@@ -2478,6 +2503,7 @@ void ConfigureAddon() {
   // Simple / Advanced was Settings Mode's (renodx) and the DLSS add-on's own ([Ryse AA] SettingsMode) until the one
   // add-on: either one's Advanced becomes SettingsAdvanced, once, and Settings Mode starts on HDR & Effects.
   const char* global = renodx::utils::settings::global_name.c_str();
+  reshade::get_config_value(nullptr, "Ryse AA", "SkinDiscOnSurface", skin_disc_on_surface);
   if (float saved = 0.f; !reshade::get_config_value(nullptr, global, "SettingsAdvanced", saved)) {
     float mode = 0.f;
     int overlay_mode = 0;
@@ -2503,6 +2529,10 @@ void ConfigureAddon() {
 
 bool AttachAddon() {
   if (attached) return true;
+  // Scripted runs (RENODX_TW_SET / SHOT / PROFILE, twattila/test_hooks.hpp): nothing without them. Their "trace" key writes
+  // the renodx_trace_now file the frame trace looks for (talesofarise_dlss/frame_trace.hpp). First: renodx_test_hooks.txt
+  // sets the variables the parts below read as they install (RENODX_TW_PASS_DUMP's folder: pass_timing's pass_dump).
+  twattila::test_hooks::Install(&settings, true, "[Ryse]");
   // Time Each Pass: before every other draw hook (a skipped draw still gets its stamp).
   twattila::pass_timing::Install("ryse");
 
@@ -2513,9 +2543,6 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
-  // Scripted runs (RENODX_TW_SET / SHOT / PROFILE, twattila/test_hooks.hpp): nothing without them. Their "trace" key writes
-  // the renodx_trace_now file the frame trace looks for (talesofarise_dlss/frame_trace.hpp).
-  twattila::test_hooks::Install(&settings, true, "[Ryse]");
   // Ray tracing on at launch: its scene's shaders kept from the start, the Light Bounce's trace through rays. Without the
   // helper nothing could be traced: the scene capture stays out (the game's own lighting, as with the rows off).
   ray_tracing_installed = AnyRays() && !HelperAbsent();

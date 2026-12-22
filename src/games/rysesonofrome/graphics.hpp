@@ -2139,8 +2139,10 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
     if (restart || skipped || !current_camera || !runtime.previous_kept) {
       runtime.cut_tracker = {};
     } else {
+      // 3 m [NV: RTX Remix, RtCamera::isCameraCut (rtx_camera.cpp:126) with rtx.uniqueObjectDistance, 300 units of 1 cm]: this
+      // game's cuts are a few metres.
       const auto measure = twattila::camera_cut::Test(runtime.previous_pose, pose, std::chrono::duration<float>(now - runtime.previous_time).count(),
-                                                      twattila::camera_cut::MOVE_LIMIT, &runtime.cut_tracker);
+                                                      3.f, &runtime.cut_tracker);
       cut = measure.cut;
       static bool logged_cut = false;
       if (cut && !std::exchange(logged_cut, true)) {
@@ -3807,7 +3809,7 @@ inline void DrawAntiAliasing(bool advanced) {
   ImGui::TextWrapped("Counted frame: %s", rysesonofrome::particle_counts::LastFrameText().c_str());
   ImGui::TextWrapped("Lights: the game lights 255 at most (Light limit). Particle vertices: the most of the frame's buffer used, "
                      "65535 with the addon (the game: 30720); parts that did not fit are not drawn (they blink). "
-                     "Particles not spawned: Particle memory full. Counted only while Advanced is open.");
+                     "Particles not spawned: Particle memory full. Counted for one frame by the button above.");
   if (performance.gpu_samples != 0) {
     ImGui::Separator();
     ImGui::Text("GPU input preparation: %.3f ms", performance.gpu_ms[1]);

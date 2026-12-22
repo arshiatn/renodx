@@ -1,9 +1,10 @@
 # Ryse's Softer Skin Light against the game's skin blur on the graphics card (tests.cpp). -GameShaders: the folder with the
 # game's 0x<hash>.ps_5_0.cso (only read). -OutDir: where the test's exe goes (default build\tw_ryse_skin_test). -Pictures:
-# a folder for the made head's pictures; -Time: both forms' passes timed; -Ball: how far light spreads on a ball; each in
+# a folder for the made head's pictures; -Time: both forms' passes timed; -Ball: how far light spreads on a ball; -Arms: the forms
+# of random points beside each other; each in
 # place of the tests. The run holds a
 # shared ticket of tools/tw's GPU lock (tw_run_on_card.ps1); -NoLock: the caller already holds it.
-param([string]$GameShaders = '', [string]$OutDir = '', [string]$Pictures = '', [switch]$Time, [switch]$Ball, [switch]$NoLock)
+param([string]$GameShaders = '', [string]$OutDir = '', [string]$Pictures = '', [switch]$Time, [switch]$Ball, [switch]$Arms, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($GameShaders -eq '') { $GameShaders = Join-Path $root 'bin\cmd_Decompiler-1.3.16\dump_shader_ryse' }
@@ -16,6 +17,6 @@ Set-Location -LiteralPath $build
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 /I $root "$PSScriptRoot\tests.cpp" /Fe:ryse_skin.exe /link d3d11.lib d3dcompiler.lib dxgi.lib dxguid.lib
 if ($LASTEXITCODE -ne 0) { throw 'Ryse skin test compile failed' }
 $arguments = @($root, $GameShaders)
-if ($Time) { $arguments += '--time' } elseif ($Ball) { $arguments += '--ball' } elseif ($Pictures -ne '') { $arguments += $Pictures }
+if ($Time) { $arguments += '--time' } elseif ($Ball) { $arguments += '--ball' } elseif ($Arms) { $arguments += '--arms' } elseif ($Pictures -ne '') { $arguments += $Pictures }
 Invoke-OnCard -Exe (Join-Path $build 'ryse_skin.exe') -Arguments $arguments -Minutes 2 -VramGb 1.5 -RamGb 2 -NoLock:$NoLock
 if ($LASTEXITCODE -ne 0) { throw 'Ryse skin test failed' }

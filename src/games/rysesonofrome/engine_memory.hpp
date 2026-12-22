@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -131,6 +132,12 @@ StaticCvar<Value> FindStaticCvar(std::string_view name) {
           Value value = -1;
           const bool usable = reinterpret_cast<uintptr_t>(target) % alignof(Value) == 0 && inside(writable, target, sizeof(Value));
           if (usable) std::memcpy(&value, target, sizeof(value));
+          // A small whole number there reads as a float next to 0.
+          if constexpr (std::is_same_v<Value, float>) {
+            if (usable && std::fpclassify(value) == FP_SUBNORMAL) {
+              value = -1;
+            }
+          }
           if (!(usable && value >= 0 && value <= (std::is_same_v<Value, float> ? 100000 : 64))) {
             seen += std::format(" [code +{:#x}: r8 +{:#x}{}]", at - base, target - base,
                                 (usable ? std::format(" = {}", value) : std::string(" not data")));

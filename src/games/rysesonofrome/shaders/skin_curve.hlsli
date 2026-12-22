@@ -4,9 +4,13 @@
 // Written from the paper's formulas; the form (points drawn from the curve on a disc on the surface, "geometry-normal-
 // facing", then taken to the screen) is NVIDIA's RTX Character Rendering guide's (RtxcrSssGuide.md, Diffusion Profile and
 // step 3). skin00 and skin01 take the places of the game's two passes. SI.skin_curve (addon.cpp):
-//   2, Ray Reconstruction on: NVIDIA's form, random points each pixel and frame (it cleans their noise), all in skin01;
-//   1: one fixed set for all pixels. [OURS: nothing after these passes cleans noise without Ray Reconstruction, and DLSS
-//      smears dots that change every frame.]
+//   2, Ray Reconstruction on: NVIDIA's form, random points each pixel and frame (it cleans their noise), all in skin01. A
+//      coin between the disc on the surface and one that faces the camera, as NVIDIA's sample (RTXCR, subsurface.hlsli:319)
+//      and RTX Remix (rtxcr_material.slangh:153), the curve taken at the point's radius on the disc;
+//   3, a test key: [OURS: always the disc on the surface, the curve taken at the real distance; NVIDIA's coin spreads light
+//      wider than the artists set on skin turned away, 1.3 times at 60 degrees];
+//   1: one fixed set for all pixels, on the surface's disc. [OURS: nothing after these passes cleans noise without Ray
+//      Reconstruction, and DLSS smears dots that change every frame.]
 #ifndef SRC_RYSESONOFROME_SKIN_CURVE_HLSLI_
 #define SRC_RYSESONOFROME_SKIN_CURVE_HLSLI_
 
@@ -23,7 +27,8 @@ Texture2D<float4> _tex0 : register(t0);  // skin00: the skin's light, 0 elsewher
 Texture2D<float4> _tex1 : register(t1);  // depth, 0 - 1 of the far distance
 Texture2D<float4> _tex2 : register(t2);  // the skin's colour (its root), the mark
 
-static const bool SKIN_RANDOM_POINTS = (SI.skin_curve == 2.f);
+static const bool SKIN_RANDOM_POINTS = (SI.skin_curve >= 2.f);
+static const bool SKIN_BOTH_DISCS = (SI.skin_curve == 2.f);
 // The fixed sets' angles: the golden ratio's.
 float2 SkinDirection(float i) {
   float2 direction;
@@ -36,9 +41,13 @@ static const float SKIN_BELL_WIDTH = 0.6f;
 static const uint SKIN_BELL_POINTS = 16u;
 static const float SKIN_BELL_MEAN_SQUARE = 1.957f;
 
-// How far before or behind the disc a point's surface may lie to be the same skin, in metres. [OURS: NVIDIA's sample asks for
-// the same instance and geometry (RTXCR, subsurface.hlsli:345), which the game's buffers do not name. Without a limit dark
-// skin 2 cm before lit skin takes 7.5 % of its light (test/tw_ryse_skin), an arm before a chest glows.]
+// How far from the disc a point's surface may lie to be the same skin, in metres: along the disc's normal (the way NVIDIA's
+// rays go from it) its share falls from 1 at half of this to 0, along the view from 1 at this to 0 at twice (a turned rim
+// before other skin). A fade, as Jimenez's "follow surface" (Separable Subsurface Scattering, 2015): a hard limit draws lines
+// in the dark. [OURS, the lengths: NVIDIA's sample asks for the same instance and geometry (RTXCR, subsurface.hlsli:342), RTX
+// Remix for the same material within twice the largest radius (rtxcr_material.slangh:182), which the game's buffers do not
+// name. Without a limit dark skin 2 cm before lit skin takes 7.5 % of its light (test/tw_ryse_skin), an arm before a chest
+// glows.]
 static const float SKIN_SAME_SURFACE = 0.005f;
 // The least cosine between surface and view, as the game's.
 static const float SKIN_LEAST_FACING = 0.300000012f;
@@ -143,7 +152,8 @@ SkinSurface ReadSkinSurface(float2 uv) {
 struct SkinPoint {
   int2 pixel;
   bool counts;
-  float depth_gap;  // between the surface there and the disc's plane, in "mm"
+  float same;  // 1 near the disc, falling to 0 at SKIN_SAME_SURFACE from it
+  float depth_gap;  // from the disc's plane to the surface there, along its normal, in "mm"
 };
 
 // The point `offset` ("mm") from the middle of the disc on the surface, taken to the screen. Counts: only the same kind of
@@ -158,9 +168,10 @@ SkinPoint TakeSkinPoint(SkinSurface surface, float2 offset) {
   taken.pixel = int2(floor(uv * surface.size));
   taken.counts = all(taken.pixel >= 0) && all(taken.pixel < int2(surface.size))
                  && SkinKind(_tex2.Load(int3(taken.pixel, 0)).w) == surface.kind;
-  float plane_depth = dot(surface.normal, surface.position) / dot(surface.normal, SkinPixelRay(taken.pixel, surface.size));
-  float gap = SkinDepth(taken.pixel) - plane_depth;
-  taken.counts = taken.counts && abs(gap) < SKIN_SAME_SURFACE;
+  float gap = dot(surface.normal, SkinPosition(taken.pixel, surface.size) - surface.position);
+  float view_gap = gap / dot(surface.normal, SkinPixelRay(taken.pixel, surface.size));
+  taken.same = saturate(2.f - max(2.f * abs(gap), abs(view_gap)) / SKIN_SAME_SURFACE);
+  taken.counts = taken.counts && taken.same > 0.f;
   taken.depth_gap = gap / surface.metres;
   return taken;
 }

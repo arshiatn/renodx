@@ -40,8 +40,9 @@
 //    Bend dispatches as sss_setup lists them, 4 cascades of random depths; 32 runs each in turns, as case 1 (up to 128 while
 //    a pixel is apart; the varying ones all among those written twice). CONTROLS (must
 //    differ): Bend's contrast row at 2 (sss00, sss01), the shadow map stability row at 2 (sss02).
-// 9. Torch and Fire Shadows at a battle's light count (5120 instances in 128 draws, repeats and mirrored lights): every
-//    output as f6408aa1's sss_lights gives it (run.ps1's sss_lights_f6408aa1.cso), the pick the CPU's. CONTROL: the CPU's
+// 9. Torch and Fire Shadows at a battle's light count (5120 instances in 128 draws, repeats and mirrored lights): with the
+//    first 102 draws (4080: f6408aa1's pick saw 4096) every output as f6408aa1's sss_lights gives it (run.ps1's
+//    sss_lights_f6408aa1.cso), with all the pick the CPU's of them all (R-2551). CONTROL: the CPU's
 //    pick without the repeat test must differ. A torch on the camera's plane (clip w 0): its coordinate finite (X29, Bend's
 //    w == 0 guard); CONTROL (must fail): f6408aa1's gives an infinite depth.
 // 10. Shogun 2's Light Through Banners and Coloured Shadows through its extended passes (sss_distance / _cascades from this
@@ -1379,7 +1380,7 @@ static void TestTorches() {
   CHECK(in_range);
 }
 
-// A battle's light draws: 128 draws of 40 instances (5120, the pick's first 4096 its candidates) at 9 to 60 m, every
+// A battle's light draws: 128 draws of 40 instances (5120, more than the 4096 the pick before R-2551 saw) at 9 to 60 m, every
 // eighth draw again lights of the draw before it (the same light in two draws), and mirrored lights (x to -x: the same
 // score at another place, kept apart). The draw before the repeats has a bright torch at 9 m (and its mirror): among the
 // best, so the repeats reach the pick.
@@ -1412,8 +1413,9 @@ static std::vector<LightInstance> BattleLights() {
 }
 
 // 9. The pick at a battle's light count: sss_lights since its repeat test reads a light's position only where the scores
-// match against f6408aa1's (run.ps1's csos), on the same draws: the list, the dispatches, their coordinates and arguments to
-// the bit, the lit bits within case 1's variance (0.2%), and the pick the CPU's (repeats once, mirrored lights both).
+// match against f6408aa1's (run.ps1's csos), on the same draws, the first 102 (f6408aa1's pick saw 4096 lights): the list,
+// the dispatches, their coordinates and arguments to the bit, the lit bits within case 1's variance (0.2%); and with every
+// draw the pick the CPU's of the whole list (repeats once, mirrored lights both).
 // CONTROL: the CPU's pick without the repeat test must differ.
 static void TestBattleLights(const std::string& before) {
   std::printf("9. Torch and Fire Shadows at a battle's light count\n");
@@ -1432,22 +1434,24 @@ static void TestBattleLights(const std::string& before) {
     std::vector<uint32_t> arguments;
     std::vector<uint32_t> mask;
   };
-  const auto run = [&] {
-    REQUIRE(LightFrames(frame, std::span<const LightInstance>(battle), WANTED, 0.f, 40));
+  const auto run = [&](std::span<const LightInstance> drawn) {
+    REQUIRE(LightFrames(frame, drawn, WANTED, 0.f, 40));
     return Outputs{.list = ReadBuffer<std::array<float, 4>>(objects.lights.list.Get()),
                    .dispatches = ReadBuffer<std::array<int32_t, 4>>(objects.lights.dispatches.Get()),
                    .coordinates = ReadBuffer<std::array<float, 4>>(objects.lights.coordinates.Get()),
                    .arguments = ReadBuffer<uint32_t>(objects.lights.arguments.Get()),
                    .mask = ReadView<uint32_t>(objects.lights.mask_uav.Get())};
   };
-  Outputs now = run();
+  const auto first_draws = std::span<const LightInstance>(battle).first(102 * 40);
+  const Outputs whole = run(battle);
+  Outputs now = run(first_draws);
   // R-817: the pick is sss_lights_reach (Attila's embedded light forms read its R_j): the z of the header (the session's
   // largest reach) and of each dispatch's second entry (its R_j) is f6408aa1's 0.
   for (size_t index = 0; index < now.dispatches.size(); index += 2) now.dispatches[index][2] = 0;
   const auto old_bytes = ReadFile(before + "\\sss_lights_f6408aa1.cso");
   REQUIRE(!old_bytes.empty());
   REQUIRE(SUCCEEDED(device->CreateComputeShader(old_bytes.data(), old_bytes.size(), nullptr, objects.lights.shader.ReleaseAndGetAddressOf())));
-  const Outputs then = run();
+  const Outputs then = run(first_draws);
   // Pixels Bend's waves write twice in one dispatch vary between runs (case 1): the bits at most 0.2% apart.
   size_t mask_apart = 0;
   for (size_t pixel = 0; pixel < now.mask.size(); ++pixel) mask_apart += (now.mask[pixel] != then.mask[pixel]) ? 1 : 0;
@@ -1457,7 +1461,7 @@ static void TestBattleLights(const std::string& before) {
   const bool same = bytes_equal(now.list, then.list) && bytes_equal(now.dispatches, then.dispatches) && bytes_equal(now.coordinates, then.coordinates)
                     && bytes_equal(now.arguments, then.arguments);
   std::printf("   %zu instances in %zu draws: list, dispatches, coordinates, arguments %s f6408aa1's; lit bits %zu of %zu pixels apart\n",
-              battle.size(), battle.size() / 40, same ? "the same as" : "NOT AS", mask_apart, now.mask.size());
+              first_draws.size(), first_draws.size() / 40, same ? "the same as" : "NOT AS", mask_apart, now.mask.size());
   // Which output and where (the first word apart).
   const auto first_apart = [](const char* name, const auto& a, const auto& b) {
     const auto* x = reinterpret_cast<const uint32_t*>(a.data());
@@ -1477,14 +1481,14 @@ static void TestBattleLights(const std::string& before) {
   first_apart("arguments", now.arguments, then.arguments);
   CHECK(same);
   CHECK(mask_apart * 500 < now.mask.size());
-  // The CPU's pick of the first 4096: a light once (its first), the best WANTED by score, ties in order.
+  // The CPU's pick of all of them: a light once (its first), the best WANTED by score, ties in order.
   const auto score = [](const LightInstance& instance) {
     const auto& l = instance.light;
     return std::max({instance.colour[0], instance.colour[1], instance.colour[2]}) * l[3] * l[3] / std::max((l[0] * l[0]) + (l[1] * l[1]) + (l[2] * l[2]), 1.f);
   };
   const auto pick = [&](bool once) {
     std::vector<LightInstance> candidates;
-    for (size_t index = 0; index < 4096; ++index) {
+    for (size_t index = 0; index < battle.size(); ++index) {
       const auto& instance = battle[index];
       const bool repeat = once && std::any_of(battle.begin(), battle.begin() + static_cast<std::ptrdiff_t>(index), [&](const LightInstance& other) {
                             return score(other) == score(instance) && other.light == instance.light;
@@ -1497,10 +1501,10 @@ static void TestBattleLights(const std::string& before) {
   };
   const auto matches = [&](const std::vector<LightInstance>& expected) {
     uint32_t count = 0;
-    std::memcpy(&count, &now.list[lights::internal::LIST_LIGHTS][0], sizeof(count));
+    std::memcpy(&count, &whole.list[lights::internal::LIST_LIGHTS][0], sizeof(count));
     bool equal = count == WANTED;
     for (uint32_t rank = 0; equal && rank < WANTED; ++rank) {
-      equal = now.list[rank] == expected[rank].light && now.list[lights::internal::LIST_LIGHTS + 1 + rank][0] == expected[rank].colour[0];
+      equal = whole.list[rank] == expected[rank].light && whole.list[lights::internal::LIST_LIGHTS + 1 + rank][0] == expected[rank].colour[0];
     }
     return equal;
   };
@@ -3899,7 +3903,7 @@ static void TestLightFormsGpu(const std::string& before_folder) {
   }
 
   // The cull field. A battle's 5120 instances (128 draws of 40): R_j finite with the shipped pick, +inf with the
-  // candidate rule's (no cull past sss_lights' 4096 candidates).
+  // candidate rule's (no cull past the first 4096 lights).
   const auto battle = BattleLights();
   const LightScene battle_scene = {.name = "battle", .boxes = &box_scene, .lights = battle};
   const auto battle_run = [&](ComPtr<ID3D11ComputeShader> pick) {

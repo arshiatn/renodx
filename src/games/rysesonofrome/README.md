@@ -541,24 +541,38 @@ Changed: Rays Replace Shadow Maps and Shadow Casters Out of View on by default (
 of rays and maps). Rows saved Off are cleared once.
 Changed: sun shafts and lens flares are as bright as the game's up to 90 % of Paper White (they were brighter from 50 %).
 Fixed: GT-VBAO's, Contact Shadows' and Sun Shadow Softness's noise stands still without TAA / DLSS (it crawled).
-Fixed: Tab and Caps Lock do nothing with Shift, Ctrl, Alt or Windows held (Shift + Tab is Steam's overlay).
+Fixed: Tab does nothing with Shift, Ctrl, Alt or Windows held (Shift + Tab is Steam's overlay).
 Fixed: the textures of Light Bounce and of the ray-traced effects are given back when their row is off; a feature that can
 not start says why in ReShade.log ("[Ryse] ... off: could not create ...").
+Fixed: moving soldiers, doors, carts and everything else that moves now casts ray-traced shadows and shows in ray-traced AO,
+bounce light and reflections (it was missing), and leaves no copy of itself where it stood.
+Fixed: the ray-traced shadows of flags, tents, cloth and trees move with them (they stood still).
+Fixed: of flags, soldiers or carts that look the same, every one is in the rays (only one of them was).
+Fixed: Rays Replace Shadow Maps keeps the clouds' shadow (it was gone).
+Fixed: walls and ground with parallax and holes (grates, broken walls) are in the rays; objects that fade between two detail
+levels no longer get holes in their ray-traced shadows.
 New: Specular Anti-Aliasing (Experimental) (specular_anti_aliasing; default Off): calms small sparkles on armour and wet
 stone; some highlights get wider and softer.
+Merge note (internal, goes when done): no install and no release before capture_key_1222 is in and Ryse uses it
+(`Host::object_engine`). Until then of still things that look the same only the first one drawn is in the rays, and with Rays
+Replace Shadow Maps (on by default) the others cast no sun shadow.
 Tests: `test/tw_ryse_permutations` (the built shaders against the game's bytes), `test/tw_ryse_tiled_lights` (the light
-limit's shaders, and their headers made again from the game's).
+limit's shaders, and their headers made again from the game's), `test/tw_ryse_movers` (what moves and waves in the rays'
+scene), `test/tw_ryse_sun_replace` (the clouds' shadow beside the rays'), `test/tw_scene_coverage` parts 7 and 8 (cut-outs).
 To check in game: metal and wet stone with Ray-Traced Reflections (sharper than before), the sun's shadows of things
-behind the camera, a cutscene and an execution with DLSS (no ghost of the last shot).
+behind the camera, a cutscene and an execution with DLSS (no ghost of the last shot), the clouds' shadow passing over the ground
+(ReShade.log: "the clouds' shadow kept", with the game's blend), a door or cart in motion, flags in the sun.
 
 Softer Skin Light (2026-12-22; tested on made surfaces, not run in game):
 New: Softer Skin Light (Experimental) (skin_curve; default Off, section Extra): the light inside skin spreads with Burley's
 curve (NVIDIA's RTX Character Rendering guide; Christensen and Burley 2015) instead of the game's two bell-curve passes:
 sharper pores, a soft warm edge where shadow begins. On skin that faces the camera as wide as the game's for each colour,
-kind of skin and strength the artists set; wider on cheeks turned away. Works on every graphics card and with every
-upscaler; with Ray Reconstruction it takes one random point a pixel, NVIDIA's count (it cleans the noise), else one fixed
-set. Light stays on its own surface: not across an arm's edge onto the chest behind it, and not from or into eyes, hair and
-clothes. Off: the game's own two shaders.
-Tests: `test/tw_ryse_skin` (against the game's two shaders and the exact curve; `-Pictures`, `-Time`, `-Ball`).
+kind of skin and strength the artists set; wider on cheeks turned away, narrower on noses, lips and fingers.
+Works on every graphics card and with every upscaler; with Ray Reconstruction it takes one random point a pixel, NVIDIA's
+form and count (it cleans the noise), else one fixed set. Light stays on its own surface (within about 5 mm): not across an
+arm's edge onto the chest behind it, and not from or into eyes, hair and clothes. Off: the game's own two shaders.
+Test key in ReShade.ini, [Ryse AA] SkinDiscOnSurface=1: with Ray Reconstruction the points stay on the skin's surface
+(NVIDIA's form turns every second one to the camera).
+Tests: `test/tw_ryse_skin` (against the game's two shaders and the exact curve; `-Pictures`, `-Time`, `-Ball`, `-Arms`).
 To check in game: a face close up in a cutscene with the row off and on: the shadow's edge on the cheek, the nostrils, the
 hairline and the eyelids (no dark or bright rim), an arm in front of a body; the same with Ray Reconstruction (no grain).

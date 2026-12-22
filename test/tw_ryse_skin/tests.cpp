@@ -11,18 +11,22 @@
 //   size     the dot's spread in millimetres at 2560x1440, 3840x2160 and 1915x1077 within 3 % of 1280x720's;
 //   random   256 frames of random points averaged: within 1 % of the light of the fixed set, mean absolute, on smooth light;
 //            no pixel infinite or not a number;
-//   width    the contrast 256 frames of random points leave in waves of 5 scatter distances of red: within 5 % of the fixed
-//            set's for each colour, kinds 0 and 1, with the shader's number of points and with 26 (the test arm);
+//   width    the contrast 256 frames of random points leave in waves of 5 scatter distances of red: within 5 % of the exact
+//            curve's for each colour, kinds 0 and 1, with the shader's number of points and with 26;
 //   tilted   the spread on a surface tilted by 60 degrees within 5 % of the facing one's; the same with a dot of 3 x 3 pixels;
+//            random points too, 256 frames. NVIDIA's form can not hold it (half its discs face the camera): it fails, marked;
+//   ball     a ball of 15 and of 85 mm lit from the side: nearer the exact curve than the game's blur, fixed set;
 //   warm     the most red has over blue in the dark beside a hard light edge: within 15 % of the game's, strength 0.3 and 0.6;
 //   flat and edge a second time for random points: the mean of 256 frames over the picture, over the 8 pixels beside the edge.
 // One random point a pixel can not hold flat's and edge's bars in every pixel of one frame (each point's colours weigh
 // differently; Ray Reconstruction has to clean that). Those lines stay as they were and count as failed, marked WAITS: ATN
 // decides whether the 256 frames' mean takes their place.
+// "random": NVIDIA's form (skin_curve 2). "random on the surface": the test key's (3), its discs never turned to the camera.
 // Controls: planted faults in the shader's text, each over its bar.
 // Arguments: the repository, the folder with the game's 0x<hash>.ps_5_0.cso, then optionally a folder for the pictures of a
-// made head (raw RGB float, before and after), --time (both forms' passes on a full screen of skin at 4K) or --ball (how
-// far light spreads on a ball of a head's and of a nose's size, against the game's).
+// made head (raw RGB float, before and after), --time (both forms' passes on a full screen of skin at 4K) --ball (how
+// far light spreads on a ball of a head's and of a nose's size, against the game's) or --arms (the forms of random points beside
+// each other).
 #include <windows.h>
 
 #include <DirectXPackedVector.h>
@@ -68,11 +72,13 @@ void Judge(bool good, const std::string& line) {
   if (!good) ++failures;
 }
 
-// A one-frame bar of the random points (the header's WAITS).
-void JudgeOneFrame(bool good, const std::string& line) {
-  Judge(good, line + (good ? "" : "  (WAITS for ATN's answer, question 16)"));
+// A bar whose failure is known and waits for ATN (the header's).
+void JudgeWaiting(bool good, const std::string& line, const char* reason) {
+  Judge(good, (good ? line : std::format("{}  (WAITS: {})", line, reason)));
   if (!good) ++waiting;
 }
+
+void JudgeOneFrame(bool good, const std::string& line) { JudgeWaiting(good, line, "ATN's answer, question 16"); }
 
 void Need(HRESULT result, const char* what) {
   if (SUCCEEDED(result)) return;
@@ -366,6 +372,12 @@ class Stage {
 
 constexpr float FIXED_POINTS = 1.f;
 constexpr float RANDOM_POINTS = 2.f;
+constexpr float SURFACE_POINTS = 3.f;
+
+const char* PointsName(float mode) {
+  if (mode == FIXED_POINTS) return "fixed";
+  return (mode == RANDOM_POINTS) ? "random" : "random on the surface";
+}
 
 Picture Draw(const Scene& scene, const Passes& passes, float skin_curve = FIXED_POINTS) {
   Stage stage(scene);
@@ -374,12 +386,12 @@ Picture Draw(const Scene& scene, const Passes& passes, float skin_curve = FIXED_
 }
 
 // The mean of 256 frames of random points.
-Picture RandomMean(const Scene& scene, const Passes& passes) {
+Picture RandomMean(const Scene& scene, const Passes& passes, float mode) {
   constexpr uint32_t FRAMES = 256;
   Stage stage(scene);
   std::vector<std::array<double, 3>> sum(scene.pixels.size());
   for (uint32_t frame = 0; frame < FRAMES; ++frame) {
-    stage.Draw(passes, RANDOM_POINTS, frame);
+    stage.Draw(passes, mode, frame);
     const Picture one = stage.Read();
     for (size_t i = 0; i < sum.size(); ++i) {
       for (size_t colour = 0; colour < 3; ++colour) sum[i][colour] += one.texels[i][colour];
@@ -594,12 +606,12 @@ float SilhouetteLeak(const Passes& passes, float mode) {
 
 // The darkest colour's light on the left skin's 8 pixels beside the border, 256 frames of random points. `left` and `right`:
 // how far (metres) behind DistanceFor's surface, and whether `right` is skin.
-float RandomEdge(const Passes& passes, float left, float right, bool skin) {
+float RandomEdge(const Passes& passes, float mode, float left, float right, bool skin) {
   constexpr int BORDER = 304;
   const float distance = DistanceFor(0, FULL, MEAN_HEIGHT, 8.f);
   const Picture mean = RandomMean(EdgeScene(MEAN_WIDTH, MEAN_HEIGHT, BORDER, {.metres = distance + left, .mark = MarkOf(0, FULL), .light = LIT},
                                             {.metres = distance + right, .mark = skin ? MarkOf(0, FULL) : 0.f, .light = skin ? LIT : Float3{}}),
-                                  passes);
+                                  passes, mode);
   std::array<double, 3> sum = {};
   for (int y = 0; y < static_cast<int>(MEAN_HEIGHT); ++y) {
     for (int x = BORDER - 8 - (y / 3); x < BORDER - (y / 3); ++x) {
@@ -623,23 +635,173 @@ Float3 WaveContrast(const Picture& picture) {
   return contrast;
 }
 
-// The worst colour's difference of that contrast, random points against the fixed set of `fixed`.
-float RandomWidthError(const Passes& fixed, const Passes& random, int kind) {
+// What the exact curve leaves of a wave of `wave` d of red: each exp(-r / a) / r leaves 1 / sqrt(1 + (2 pi a / wave)^2) of it.
+float ExactContrast(int kind, int colour, float wave) {
+  const float phase = 2.f * std::numbers::pi_v<float> / wave * ScatterMetres(kind, FULL, colour) / ScatterMetres(kind, FULL, 0);
+  return std::lerp((0.25f / std::hypot(1.f, phase)) + (0.75f / std::hypot(1.f, 3.f * phase)), 1.f, Unblurred(kind, FULL, colour));
+}
+
+// The worst colour's difference of the contrast random points leave in waves of 5 d from the exact curve's.
+float RandomWidthError(const Passes& passes, float mode, int kind) {
   const Scene scene = MakeScene(MEAN_WIDTH, MEAN_HEIGHT, [&](const Scene&, int x, int) {
     const float value = 0.5f + (0.5f * std::sin(2.f * std::numbers::pi_v<float> * static_cast<float>(x) / 40.f));
     return Pixel{.metres = DistanceFor(kind, FULL, MEAN_HEIGHT, 8.f), .mark = MarkOf(kind, FULL), .light = {value, value, value}};
   });
-  const Float3 reference = WaveContrast(Draw(scene, fixed));
-  const Float3 contrast = WaveContrast(RandomMean(scene, random));
-  // The curve's own: each exp(-r / a) / r leaves 1 / sqrt(1 + (2 pi a / wave)^2) of a wave.
-  Float3 exact;
-  for (int colour = 0; colour < 3; ++colour) {
-    const float phase = 2.f * std::numbers::pi_v<float> / 5.f * ScatterMetres(kind, FULL, colour) / ScatterMetres(kind, FULL, 0);
-    exact[static_cast<size_t>(colour)] = std::lerp((0.25f / std::hypot(1.f, phase)) + (0.75f / std::hypot(1.f, 3.f * phase)), 1.f, Unblurred(kind, FULL, colour));
+  const Float3 contrast = WaveContrast(RandomMean(scene, passes, mode));
+  const Float3 exact = {ExactContrast(kind, 0, 5.f), ExactContrast(kind, 1, 5.f), ExactContrast(kind, 2, 5.f)};
+  std::printf("      kind %d: contrast left in waves of 5 d: %s %s, the exact curve %s\n", kind, PointsName(mode), Text(contrast).c_str(), Text(exact).c_str());
+  return WorstRatio(contrast, exact);
+}
+
+// The contrast left of red in waves of 5 d in 12 directions: a line for it.
+std::string WaveDirections(const Passes& passes, float mode) {
+  constexpr int SIDE = 400;
+  constexpr int TURNS = 12;
+  constexpr float WAVE = 40.f;  // pixels
+  float least = 1.f;
+  float most = 0.f;
+  float sum = 0.f;
+  for (int turn = 0; turn < TURNS; ++turn) {
+    const double angle = std::numbers::pi * turn / TURNS;
+    const auto phase = [&](int x, int y) { return 2.0 * std::numbers::pi * (((x - (SIDE / 2)) * std::cos(angle)) + ((y - (SIDE / 2)) * std::sin(angle))) / WAVE; };
+    const Scene scene = MakeScene(SIDE, SIDE, [&](const Scene&, int x, int y) {
+      const auto value = static_cast<float>(0.5 + (0.5 * std::sin(phase(x, y))));
+      return Pixel{.metres = DistanceFor(0, FULL, SIDE, 8.f), .mark = MarkOf(0, FULL), .light = {value, value, value}};
+    });
+    const Picture picture = ((mode == FIXED_POINTS) ? Draw(scene, passes) : RandomMean(scene, passes, mode));
+    // Under a round window that ends 60 pixels from the picture's sides.
+    double sine = 0.0;
+    double cosine = 0.0;
+    double weights = 0.0;
+    for (int y = 60; y < SIDE - 60; ++y) {
+      for (int x = 60; x < SIDE - 60; ++x) {
+        const double away = std::hypot(x - (SIDE / 2), y - (SIDE / 2)) / ((SIDE / 2) - 60);
+        if (away >= 1.0) continue;
+        const double weight = std::pow(std::cos(away * std::numbers::pi / 2.0), 2.0);
+        const double value = picture.At(x, y)[0] - 0.5;
+        sine += weight * value * std::sin(phase(x, y));
+        cosine += weight * value * std::cos(phase(x, y));
+        weights += weight;
+      }
+    }
+    const auto left = static_cast<float>(std::hypot(sine, cosine) * 4.0 / weights);
+    least = std::min(least, left);
+    most = std::max(most, left);
+    sum += left;
   }
-  std::printf("      kind %d: contrast left in waves of 5 d: random %s, fixed %s, the exact curve %s\n", kind, Text(contrast).c_str(),
-              Text(reference).c_str(), Text(exact).c_str());
-  return WorstRatio(contrast, reference);
+  return std::format("waves of 5 d, {}, 12 directions: least {:.3f}, most {:.3f}, mean {:.3f}, the exact curve {:.3f}", PointsName(mode), least, most, sum / TURNS,
+                     ExactContrast(0, 0, 5.f));
+}
+
+// A ball of skin, one far light from the side, and red's exact light on it. (On a sphere a ring at the straight distance c has
+// the plane's area, 2 pi c dc: the exact curve's points serve as they are.)
+struct Ball {
+  Scene scene;
+  std::vector<float> exact;
+};
+
+Ball MakeBall(float radius, float strength) {
+  constexpr UINT SIDE = 360;
+  const float centre = radius / (0.9f * TAN_HALF_HEIGHT);
+  const float inverse = 1.f / std::hypot(0.8f, 0.3f, 0.35f);
+  const auto lit = [&](const Float3& normal) { return std::max(0.f, ((-0.8f * normal[0]) - (0.3f * normal[1]) - (0.35f * normal[2])) * inverse); };
+  std::vector<Float3> normals(size_t{SIDE} * SIDE);
+  Ball ball = {.scene = MakeScene(SIDE, SIDE, [&](const Scene& made, int x, int y) {
+                 const Float3 ray = made.Ray(static_cast<float>(x), static_cast<float>(y));
+                 const float a = (ray[0] * ray[0]) + (ray[1] * ray[1]) + 1.f;
+                 const float root = (centre * centre) - (a * ((centre * centre) - (radius * radius)));
+                 if (root <= 0.f) return Pixel{.metres = 20.f};
+                 const float metres = (centre - std::sqrt(root)) / a;
+                 Float3& normal = normals[(static_cast<size_t>(y) * SIDE) + static_cast<size_t>(x)];
+                 normal = {ray[0] * metres / radius, ray[1] * metres / radius, (metres - centre) / radius};
+                 const float light = lit(normal);
+                 return Pixel{.metres = metres, .mark = MarkOf(0, strength), .light = {light, light, light}};
+               }),
+               .exact = std::vector<float>(normals.size())};
+  const float d = ScatterMetres(0, strength, 0) / radius;
+  constexpr size_t EVERY = 10;  // of the exact curve's points, others for the next pixel
+  for (size_t i = 0; i < normals.size(); ++i) {
+    if (ball.scene.pixels[i].mark == 0.f) continue;
+    const Float3& n = normals[i];
+    // A basis around a normal toward the camera (-z), as the shaders'.
+    const float slope = 1.f / (1.f - n[2]);
+    const Float3 t = {1.f - (n[0] * n[0] * slope), -n[0] * n[1] * slope, n[0]};
+    const Float3 b = {-n[0] * n[1] * slope, 1.f - (n[1] * n[1] * slope), n[1]};
+    float sum = 0.f;
+    int count = 0;
+    for (size_t k = i % EVERY; k < ExactPoints().size(); k += EVERY) {
+      const float u = ExactPoints()[k][0] * d;
+      const float v = ExactPoints()[k][1] * d;
+      const float square = (u * u) + (v * v);
+      if (square >= 4.f) continue;  // farther than the ball is thick
+      const float up = 1.f - (0.5f * square);
+      const float side = std::sqrt(1.f - (0.25f * square));
+      sum += lit({(n[0] * up) + (((t[0] * u) + (b[0] * v)) * side), (n[1] * up) + (((t[1] * u) + (b[1] * v)) * side),
+                  (n[2] * up) + (((t[2] * u) + (b[2] * v)) * side)});
+      ++count;
+    }
+    ball.exact[i] = std::lerp(sum / static_cast<float>(count), ball.scene.pixels[i].light[0], Unblurred(0, strength, 0));
+  }
+  return ball;
+}
+
+struct BallError {
+  float away;  // from the exact light, root mean square over the ball
+  float dark;  // the light in the dark half over the exact one's
+};
+
+BallError JudgeBall(const Ball& ball, const Picture& picture) {
+  double square = 0.0;
+  double count = 0.0;
+  double dark = 0.0;
+  double dark_exact = 0.0;
+  for (size_t i = 0; i < ball.exact.size(); ++i) {
+    if (ball.scene.pixels[i].mark == 0.f) continue;
+    square += std::pow(picture.texels[i][0] - ball.exact[i], 2.0);
+    count += 1.0;
+    if (ball.scene.pixels[i].light[0] == 0.f) {
+      dark += picture.texels[i][0];
+      dark_exact += ball.exact[i];
+    }
+  }
+  return {.away = static_cast<float>(std::sqrt(square / count)), .dark = static_cast<float>(dark / dark_exact)};
+}
+
+// How far random points' spread on a surface tilted by 60 degrees is off the facing one's: a dot of 9 x 9 pixels at 4 pixels a
+// scatter distance, its own spread taken off.
+float RandomTiltError(const Passes& passes, float mode, float across, float down) {
+  const auto spread = [&](float degrees) {
+    const Scene scene = Dot(640, 360, 0, FULL, DistanceFor(0, FULL, 360, 4.f), degrees, across, down, 4);
+    Picture light = {.width = 640, .height = 360, .texels = std::vector<Float4>(scene.pixels.size())};
+    std::ranges::transform(scene.pixels, light.texels.begin(), [](const Pixel& pixel) { return Float4{pixel.light[0], pixel.light[1], pixel.light[2], 0.f}; });
+    const Float3 own = Spread(scene, light);
+    Float3 result = Spread(scene, RandomMean(scene, passes, mode));
+    for (size_t colour = 0; colour < 3; ++colour) result[colour] -= own[colour];
+    return result;
+  };
+  return WorstRatio(spread(60.f), spread(0.f));
+}
+
+// One frame of random points on evenly lit skin: how far each colour and the brightness stray, root mean square.
+std::string OneFrameNoise(const Passes& passes, float mode, int kind) {
+  const Pixel skin = {.metres = DistanceFor(kind, 0.6f, 400, 8.f), .mark = MarkOf(kind, 0.6f), .colour = {0.787f, 0.632f, 0.548f}, .light = LIT};
+  const Scene scene = MakeScene(400, 400, [&](const Scene&, int, int) { return skin; });
+  const Picture picture = Draw(scene, passes, mode);
+  std::array<double, 4> square = {};
+  for (const Float4& texel : picture.texels) {
+    constexpr std::array<double, 3> LUMA = {0.2126, 0.7152, 0.0722};
+    double bright = 0.0;
+    double whole = 0.0;
+    for (size_t colour = 0; colour < 3; ++colour) {
+      const double even = ((kind == 1) ? skin.colour[colour] * skin.colour[colour] : skin.colour[colour]);
+      square[colour] += std::pow((texel[colour] / even) - 1.0, 2.0);
+      bright += LUMA[colour] * texel[colour];
+      whole += LUMA[colour] * even;
+    }
+    square[3] += std::pow((bright / whole) - 1.0, 2.0);
+  }
+  for (double& part : square) part = 100.0 * std::sqrt(part / static_cast<double>(picture.texels.size()));
+  return std::format("one frame, kind {}: red {:.1f} %, green {:.1f} %, blue {:.1f} %, brightness {:.1f} % off", kind, square[0], square[1], square[2], square[3]);
 }
 
 // The most red has over blue in the dark beside an upright hard light edge.
@@ -765,8 +927,9 @@ void HeadPictures(const std::filesystem::path& folder, const Passes& game, const
     return Pixel{.metres = place[2], .mark = MarkOf(0, 0.6f), .colour = root, .light = {lit[0] * root[0], lit[1] * root[1], lit[2] * root[2]}};
   });
   for (const auto& [name, passes, mode] : {std::tuple{"game", &game, FIXED_POINTS}, std::tuple{"curve", &ours, FIXED_POINTS},
-                                           std::tuple{"curve_random", &ours, RANDOM_POINTS}}) {
-    const Picture picture = Draw(scene, *passes, mode);
+                                           std::tuple{"curve_random", &ours, RANDOM_POINTS}, std::tuple{"curve_surface", &ours, SURFACE_POINTS}}) {
+    // Random points: 256 frames' mean, what Ray Reconstruction works toward.
+    const Picture picture = ((mode == FIXED_POINTS) ? Draw(scene, *passes) : RandomMean(scene, *passes, mode));
     std::vector<Float3> shown = others;
     for (size_t i = 0; i < shown.size(); ++i) {
       if (scene.pixels[i].mark != 0.f) shown[i] = {picture.texels[i][0], picture.texels[i][1], picture.texels[i][2]};
@@ -783,7 +946,7 @@ float BallSpread(const Passes& passes, float mode, float radius, float strength)
   constexpr UINT SIDE = 360;
   constexpr int GRID = 11;
   const float centre = radius / (0.9f * TAN_HALF_HEIGHT);
-  const uint32_t frames = ((mode == RANDOM_POINTS) ? 16u : 1u);
+  const uint32_t frames = ((mode == FIXED_POINTS) ? 1u : 16u);
   double square = 0.0;
   int dots = 0;
   Scene scene = MakeScene(SIDE, SIDE, [&](const Scene& made, int x, int y) {
@@ -841,7 +1004,7 @@ void TimePasses(const Passes& game, const Passes& ours) {
   std::map<std::string, std::vector<double>> times;
   for (uint32_t round = 0; round < 40; ++round) {
     for (const auto& [name, passes, mode] : {std::tuple{"game", &game, FIXED_POINTS}, std::tuple{"curve, fixed", &ours, FIXED_POINTS},
-                                             std::tuple{"curve, random", &ours, RANDOM_POINTS}}) {
+                                             std::tuple{"curve, random", &ours, RANDOM_POINTS}, std::tuple{"curve, random on the surface", &ours, SURFACE_POINTS}}) {
       context->Begin(disjoint.Get());
       context->End(begin.Get());
       stage.Draw(*passes, mode, round);
@@ -905,9 +1068,34 @@ int main(int argc, char** argv) {
         const float theirs = BallSpread(game, FIXED_POINTS, radius, strength);
         const float fixed = BallSpread(ours, FIXED_POINTS, radius, strength);
         const float random = BallSpread(ours, RANDOM_POINTS, radius, strength);
-        std::printf("ball (%s), strength %.2f, red: the game %.2f mm, fixed %.2f (x %.2f), random %.2f (x %.2f)\n", name, strength, theirs, fixed, fixed / theirs,
-                    random, random / theirs);
+        const float surface = BallSpread(ours, SURFACE_POINTS, radius, strength);
+        std::printf("ball (%s), strength %.2f, red: the game %.2f mm, fixed x %.2f, random x %.2f, random on the surface x %.2f\n", name, strength, theirs,
+                    fixed / theirs, random / theirs, surface / theirs);
       }
+    }
+    return 0;
+  }
+  if (option == "--arms") {
+    // Between the two: NVIDIA's coin, the curve at the real distance.
+    const Passes real_distance = compile({"      distance = radius;\n", "      distance = length(float2(radius, taken.depth_gap));\n"});
+    for (const auto& [name, passes, mode] : {std::tuple{"NVIDIA's form", &ours, RANDOM_POINTS}, std::tuple{"NVIDIA's discs, the real distance", &real_distance, RANDOM_POINTS},
+                                             std::tuple{"always the surface's disc", &ours, SURFACE_POINTS}}) {
+      std::printf("%s\n", name);
+      for (const float radius : {0.085f, 0.015f, 0.009f}) {
+        for (const float strength : {0.3f, 0.6f, FULL}) {
+          const Ball ball = MakeBall(radius, strength);
+          const BallError mean = JudgeBall(ball, RandomMean(ball.scene, *passes, mode));
+          const BallError theirs = JudgeBall(ball, Draw(ball.scene, game));
+          const BallError one = JudgeBall(ball, Draw(ball.scene, *passes, mode));
+          std::printf("  ball %.0f mm, strength %.2f: away from the exact curve %.4f (one frame %.4f, the game's blur %.4f); light in the dark half %.2f of the exact (the game's %.2f)\n",
+                      1000.f * radius, strength, mean.away, one.away, theirs.away, mean.dark, theirs.dark);
+        }
+      }
+      std::printf("  %s\n", WaveDirections(*passes, mode).c_str());
+      std::printf("  tilted by 60 degrees: mean square spread %.1f %% off down, %.1f %% diagonal\n", 100.f * RandomTiltError(*passes, mode, 0.f, 1.f),
+                  100.f * RandomTiltError(*passes, mode, std::sqrt(0.5f), std::sqrt(0.5f)));
+      std::printf("  %s\n", OneFrameNoise(*passes, mode, 0).c_str());
+      std::printf("  %s\n", OneFrameNoise(*passes, mode, 1).c_str());
     }
     return 0;
   }
@@ -945,9 +1133,10 @@ int main(int argc, char** argv) {
 
     const float one_frame = worst_pixel(Draw(scene, ours, RANDOM_POINTS));
     JudgeOneFrame(one_frame <= 0.002f, std::format("flat: kind {}, random points: worst {:.3f} %", kind, 100.f * one_frame));
+    if (kind != 2) std::printf("      information: %s\n", OneFrameNoise(ours, RANDOM_POINTS, kind).c_str());
 
     const Pixel mean_pixel = skin(MEAN_HEIGHT);
-    const Picture mean = RandomMean(MakeScene(MEAN_WIDTH, MEAN_HEIGHT, [&](const Scene&, int, int) { return mean_pixel; }), ours);
+    const Picture mean = RandomMean(MakeScene(MEAN_WIDTH, MEAN_HEIGHT, [&](const Scene&, int, int) { return mean_pixel; }), ours, RANDOM_POINTS);
     std::array<double, 3> sum = {};
     for (const Float4& texel : mean.texels) {
       for (size_t colour = 0; colour < 3; ++colour) sum[colour] += texel[colour];
@@ -980,8 +1169,8 @@ int main(int argc, char** argv) {
     std::printf("      information: past 2 d in the dark, most %.2f %% of the light from the exact curve; without the bell %.2f %%\n", 100.f * dark, 100.f * dots);
   }
 
-  for (const float mode : {FIXED_POINTS, RANDOM_POINTS}) {
-    const char* points = (mode == FIXED_POINTS) ? "fixed" : "random";
+  for (const float mode : {FIXED_POINTS, RANDOM_POINTS, SURFACE_POINTS}) {
+    const char* points = PointsName(mode);
     const auto judge = ((mode == FIXED_POINTS) ? Judge : JudgeOneFrame);
     const float not_skin = NotSkinEdge(ours, mode);
     judge(not_skin >= 0.99f, std::format("edge: skin beside not-skin, {}: least {:.4f} (the game's {:.4f})", points, not_skin, NotSkinEdge(game, mode)));
@@ -989,11 +1178,11 @@ int main(int argc, char** argv) {
     const Pixel far_skin = {.metres = distance + 0.05f, .mark = MarkOf(0, FULL), .light = LIT};
     const float step = std::min(LeftRange(ours, mode, near_skin, far_skin)[0], LeftRange(ours, mode, far_skin, near_skin)[0]);
     judge(step >= 0.99f, std::format("edge: 5 cm before the background, both sides, {}: least {:.4f}", points, step));
-    if (mode == RANDOM_POINTS) {
-      const float not_skin_mean = RandomEdge(ours, 0.f, 0.f, false);
-      Judge(not_skin_mean >= 0.99f, std::format("edge: skin beside not-skin, random, 256 frames' mean of 8 pixels: {:.4f}", not_skin_mean));
-      const float step_mean = std::min(RandomEdge(ours, 0.f, 0.05f, true), RandomEdge(ours, 0.05f, 0.f, true));
-      Judge(step_mean >= 0.99f, std::format("edge: 5 cm before the background, both sides, random, 256 frames' mean of 8 pixels: {:.4f}", step_mean));
+    if (mode != FIXED_POINTS) {
+      const float not_skin_mean = RandomEdge(ours, mode, 0.f, 0.f, false);
+      Judge(not_skin_mean >= 0.99f, std::format("edge: skin beside not-skin, {}, 256 frames' mean of 8 pixels: {:.4f}", points, not_skin_mean));
+      const float step_mean = std::min(RandomEdge(ours, mode, 0.f, 0.05f, true), RandomEdge(ours, mode, 0.05f, 0.f, true));
+      Judge(step_mean >= 0.99f, std::format("edge: 5 cm before the background, both sides, {}, 256 frames' mean of 8 pixels: {:.4f}", points, step_mean));
     }
     const float leak = SilhouetteLeak(ours, mode);
     Judge(leak <= 0.01f, std::format("edge: dark skin 2 cm before lit skin, {}: most {:.4f} (the game's {:.4f})", points, leak, SilhouetteLeak(game, mode)));
@@ -1029,14 +1218,25 @@ int main(int argc, char** argv) {
       }
       return sum / static_cast<double>(picture.texels.size() * 3);
     };
-    const Passes test_arm = compile({"RANDOM_POINT_COUNT = 1u", "RANDOM_POINT_COUNT = 26u"});
-    for (const auto& [name, passes] : {std::pair{"the shader's points", &ours}, std::pair{"26 points", &test_arm}}) {
-      const double error = difference(RandomMean(scene, *passes));  // not a number where one frame's pixel was none
-      Judge(error <= 0.01, std::format("random, {}: 256 frames against the fixed set: {:.3f} % of the light (one frame's noise {:.2f} %)", name, 100.0 * error,
-                                       100.0 * difference(Draw(scene, *passes, RANDOM_POINTS))));
+    const Passes many = compile({"RANDOM_POINT_COUNT = 1u", "RANDOM_POINT_COUNT = 26u"});
+    for (const auto& [name, passes, mode] : {std::tuple{"1 point", &ours, RANDOM_POINTS}, std::tuple{"26 points", &many, RANDOM_POINTS}, std::tuple{"1 point", &ours, SURFACE_POINTS}}) {
+      const double error = difference(RandomMean(scene, *passes, mode));  // not a number where one frame's pixel was none
+      Judge(error <= 0.01, std::format("random, {}, {}: 256 frames against the fixed set: {:.3f} % of the light (one frame's noise {:.2f} %)", PointsName(mode), name,
+                                       100.0 * error, 100.0 * difference(Draw(scene, *passes, mode))));
       for (const int kind : {0, 1}) {
-        const float width = RandomWidthError(ours, *passes, kind);
-        Judge(width <= 0.05f, std::format("width, {}: kind {}: worst {:.2f} %", name, kind, 100.f * width));
+        const float width = RandomWidthError(*passes, mode, kind);
+        Judge(width <= 0.05f, std::format("width, {}, {}: kind {}: worst {:.2f} %", PointsName(mode), name, kind, 100.f * width));
+      }
+    }
+    for (const float mode : {RANDOM_POINTS, SURFACE_POINTS}) {
+      for (const auto& [name, down] : {std::pair{"down", 1.f}, std::pair{"diagonal", std::sqrt(0.5f)}}) {
+        const float error = RandomTiltError(ours, mode, std::sqrt(1.f - (down * down)), down);
+        const std::string line = std::format("tilted {}, {}, 256 frames: mean square spread {:.2f} % off the facing one's", name, PointsName(mode), 100.f * error);
+        if (mode == RANDOM_POINTS) {
+          JudgeWaiting(error <= 0.05f, line, "NVIDIA's form, by its design; ATN decides");
+        } else {
+          Judge(error <= 0.05f, line);
+        }
       }
     }
   }
@@ -1075,6 +1275,17 @@ int main(int argc, char** argv) {
     Judge(std::abs((mine / theirs) - 1.f) <= 0.15f, std::format("warm: strength {:.1f}: red over blue {:.3f} of the light, the game's {:.3f}", strength, mine, theirs));
   }
 
+  for (const float radius : {0.015f, 0.085f}) {
+    for (const float strength : {0.6f, FULL}) {
+      const Ball ball = MakeBall(radius, strength);
+      const BallError mine = JudgeBall(ball, Draw(ball.scene, ours));
+      const BallError theirs = JudgeBall(ball, Draw(ball.scene, game));
+      Judge(mine.away < theirs.away, std::format("ball {:.0f} mm, strength {:.2f}: away from the exact curve {:.4f}, the game's blur {:.4f} (light in the dark half {:.2f}, {:.2f} of the exact)",
+                                                 1000.f * radius, strength, mine.away, theirs.away, mine.dark, theirs.dark));
+    }
+  }
+  std::printf("      information: %s\n", WaveDirections(ours, FIXED_POINTS).c_str());
+
   // Planted faults.
   {
     const float no_check = NotSkinEdge(compile({"SkinKind(_tex2.Load(int3(taken.pixel, 0)).w) == surface.kind", "true"}), FIXED_POINTS);
@@ -1093,16 +1304,20 @@ int main(int argc, char** argv) {
     Judge(cool < 0.85f, std::format("fault, the unblurred share not given back: the warm edge x {:.2f}", cool));
     const float turned = std::get<0>(tilt(compile({"surface.bitangent = float3(-surface.tangent.y,", "surface.bitangent = float3(surface.tangent.y,"}), half, half, 1));
     Judge(turned > 0.05f, std::format("fault, the disc's second axis with a wrong sign: {:.1f} % on the diagonal", 100.f * turned));
-    const Passes no_limit = compile({"  taken.counts = taken.counts && abs(gap) < SKIN_SAME_SURFACE;\n", ""});
+    const Passes no_limit = compile({"saturate(2.f - max(2.f * abs(gap), abs(view_gap)) / SKIN_SAME_SURFACE)", "1.f"});
     for (const float mode : {FIXED_POINTS, RANDOM_POINTS}) {
       const float crossing = SilhouetteLeak(no_limit, mode);
       Judge(crossing > 0.01f, std::format("fault, no limit between surfaces, {}: {:.3f} of the light crosses 2 cm", (mode == FIXED_POINTS) ? "fixed" : "random", crossing));
     }
     constexpr std::string_view OVER_COUNT = "light = (light + max(0.f, full_weights - weights) * own_light) / float(RANDOM_POINT_COUNT);";
-    const float one_width = RandomWidthError(ours, compile({OVER_COUNT, "light = (weights > 0.f) ? light / weights : own_light;"}), 0);
+    const float one_width = RandomWidthError(compile({OVER_COUNT, "light = (weights > 0.f) ? light / weights : own_light;"}), RANDOM_POINTS, 0);
     Judge(one_width > 0.05f, std::format("fault, one random point over its own weight: {:.1f} %", 100.f * one_width));
-    const float dropped = RandomEdge(compile({OVER_COUNT, "light /= float(RANDOM_POINT_COUNT);"}), 0.f, 0.f, false);
+    const float dropped = RandomEdge(compile({OVER_COUNT, "light /= float(RANDOM_POINT_COUNT);"}), RANDOM_POINTS, 0.f, 0.f, false);
     Judge(dropped < 0.99f, std::format("fault, what the random points miss dropped (NVIDIA's sample): {:.4f} beside not-skin", dropped));
+    const Ball ball = MakeBall(0.015f, 0.6f);
+    const float cut = JudgeBall(ball, Draw(ball.scene, compile({"SKIN_SAME_SURFACE = 0.005f", "SKIN_SAME_SURFACE = 0.0005f"}))).away;
+    const float theirs = JudgeBall(ball, Draw(ball.scene, game)).away;
+    Judge(cut >= theirs, std::format("fault, a tenth of the limit between surfaces: {:.4f} away from the exact curve on a ball of 15 mm, the game's blur {:.4f}", cut, theirs));
   }
 
   if (failures == 0) {

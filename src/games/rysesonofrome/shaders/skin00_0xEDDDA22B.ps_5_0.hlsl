@@ -28,7 +28,7 @@ void main(
     SkinPoint taken = TakeSkinPoint(surface, width * BELL_POINTS[i]);
     if (!taken.counts) continue;
     float gap = taken.depth_gap / width;
-    light += exp(-0.5f * gap * gap) * float4(_tex0.Load(int3(taken.pixel, 0)).rgb, 1.f);
+    light += taken.same * exp(-0.5f * gap * gap) * float4(_tex0.Load(int3(taken.pixel, 0)).rgb, 1.f);
   }
   o0.rgb = (light.a > 0.f) ? light.rgb / light.a : _tex0.Load(int3(surface.pixel, 0)).rgb;
   o0.a = 0.f;
