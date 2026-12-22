@@ -148,13 +148,13 @@ float3 StartPast(float3 origin, float4 position) {
   ray.Origin = origin;
   ray.Direction = to_camera;
   ray.TMin = 0.f;
-  ray.TMax = min(START_PAST_REACH, 0.5f * position.w);
+  ray.TMax = min(START_PAST_REACH, 0.5f * abs(position.w));  // < 0: StartPlace's
   // Solid shapes alone: no alpha test, and a leaf or blade that swayed before the pixel is nothing to start past.
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
   query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE & ~LEAVES, ray);
   query.Proceed();
   if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return origin;
-  return origin + to_camera * (query.CommittedRayT() + SurfaceOffset(position.w));
+  return origin + to_camera * (query.CommittedRayT() + SurfaceOffset(abs(position.w)));
 }
 
 // How far a place unprojected from the depth buffer can lie from its surface (metres): 4 steps of a 24-bit depth there, each
@@ -179,7 +179,9 @@ float DepthPlaceError(float distance_to_camera) {
 // ray from the traced surface is free: two steps of SurfaceOffset 0.278 / 0.152 / 0.057 %, NRD-Sample's quarter pixel alone
 // 0.177 / 0.537 / 0.038 %, this 0.146 / 0.087 / 0.038 %. KickstartRT's direction (the normal plus the way to the camera) has
 // 0.165 / 0.092 / 0.034 % and passes 9 to 14 % more of what blocks that ray.
+// On the traced ground (StartPlace, w < 0) the start is on its surface already: no offset.
 float3 PixelRayStart(float4 position, float3 offset_direction) {
+  if (position.w < 0.f) return StartPast(position.xyz, position);
   const float quarter_pixel = 0.25f * abs(ClipOf(position.xyz, view_projection).w) * 2.f / (float(height) * length(view_projection[1].xyz));
   return StartPast(position.xyz + offset_direction * (quarter_pixel + 2.f * DepthPlaceError(position.w)), position);
 }

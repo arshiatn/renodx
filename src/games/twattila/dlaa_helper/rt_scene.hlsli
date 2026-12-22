@@ -911,8 +911,9 @@ bool Planar(int2 pixel, float4 position, float3 normal) {
 
 // Where a pixel's own rays leave from: off its surface along the normal where it is planar, else toward the camera,
 // whose way is clear (along a wrong normal a start can land in or past the geometry beside it: light in the cracks
-// where wall parts meet, ATN 2026-10-29).
+// where wall parts meet, ATN 2026-10-29). A StartPlace on the traced ground (w < 0) is the start itself.
 float3 RayOrigin(float4 position, float3 normal, bool planar) {
+  if (position.w < 0.f) return position.xyz;
   return position.xyz + (planar ? normal : normalize(sun[uint2(1, 0)].xyz - position.xyz)) * SurfaceOffset(position.w);
 }
 
@@ -925,15 +926,17 @@ static const float GROUND_LIFT = 0.09f;
 static const float GROUND_LIFT_FROM = 20.f;
 static const float GROUND_LIFT_RISE = 0.1f;
 
-// Where the rays of the surface drawn at `position` start (w stays its distance): on the ground the traced triangle straight
-// below, everything else as drawn. The captures (rt_capture_terrain_*.hlsl) write the ground without the lift above height 0
+// Where the rays of the surface drawn at `position` start: on the ground the traced triangle straight below, left as a path
+// leaves a hit (LeavingOrigin; w: minus the distance to the camera, no offset of the depth buffer's is due), everything else
+// as drawn (w its distance). The captures (rt_capture_terrain_*.hlsl) write the ground without the lift above height 0
 // and wholly lowered below it, so the traced ground does not move with the camera; the drawn one lies over it by the lift's
 // share above 0 and by the rest of it below.
 // Which pixel shows ground is asked of the scene: a short ray from just before the pixel's place to just past the place the
 // ground would have. The ground there is all it meets, or the pixel shows something else, met first.
 // [NV: a ray starts on the traced surface, NRD-Sample TraceOpaque.cs.hlsl:473, :491, :665; RTXPT GBufferHelpers.hlsli:191-194.
 // OURS: straight down, not on along the camera's way as theirs: at a flat view that way meets the ground metres behind the
-// place drawn there (R-2613); the tenth of SurfaceOffset each way: past the depth buffer's error there.]
+// place drawn there (R-2613); the tenth of SurfaceOffset each way: past the depth buffer's error there; 4 times the error
+// scale of a point on a triangle, for the height comes from the triangle's plane, not from its corners.]
 float4 StartPlace(float4 position) {
 #if !defined(CONTROL_GROUND_START_DRAWN)
 #if !defined(LAB_GROUND_DRAWN_LIFTED)  // tests only: a recording's camera texel is older than the mark
@@ -948,7 +951,7 @@ float4 StartPlace(float4 position) {
   return float4(position.x, position.y - gap, position.zw);
 #else
   const float3 before = normalize(camera - position.xyz) * (0.1f * SurfaceOffset(position.w));
-  const float3 way = -2.f * before - float3(0.f, gap, 0.f);
+  const float3 way = -2.f * before - float3(0.f, 1.5f * gap, 0.f);  // as far down as the half gap below accepts
   RayDesc ray;
   ray.Origin = position.xyz + before;
   ray.Direction = normalize(way);
@@ -967,10 +970,11 @@ float4 StartPlace(float4 position) {
   const float height_below = met.y + dot(normal.xz, met.xz - position.xz) / normal.y;
   if (abs(height_below - (position.y - gap)) > 0.5f * gap) return position;
 #if defined(MUTANT_GROUND_START_RAISED)
-  return float4(position.x, 2.f * position.y - height_below, position.zw);
+  const float height = 2.f * position.y - height_below;
 #else
-  return float4(position.x, height_below, position.zw);
+  const float height = height_below;
 #endif
+  return float4(LeavingOrigin(float3(position.x, height, position.z), normal, 4.f * max(abs(position.x), max(abs(position.y), abs(position.z)))), -position.w);
 #endif
 #else
   return position;

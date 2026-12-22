@@ -116,7 +116,7 @@ float SunSeen(SunPixel pixel, float3 direction, out float3 colour, out float smo
     RayDesc ray;
     ray.Origin = start;
     ray.Direction = direction;
-    ray.TMin = min(GRASS_SELF_SURFACE_OFFSETS * SurfaceOffset(pixel.position.w), GRASS_SELF_REACH);
+    ray.TMin = min(GRASS_SELF_SURFACE_OFFSETS * SurfaceOffset(abs(pixel.position.w)), GRASS_SELF_REACH);
     ray.TMax = min(GRASS_SHADOW_HEIGHT / max(direction.y, 1.0001413e-3f), GRASS_SHADOW_REACH);
     SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) grass;
     grass.TraceRayInline(scene, scene_ray_flags, GRASS, ray);

@@ -76,7 +76,7 @@
   const bool planar = Planar(int2(id.xy), position, normal);
   const float4 start_place = StartPlace(position);
   const float3 origin = StartPast(RayOrigin(start_place, normal, planar), start_place);
-#if defined(CONTROL_SUN_START_TWO_STEPS)
+#if defined(CONTROL_SUN_START_TWO_STEPS) || defined(NRD_AO_HIT_DISTANCE)
   const bool turned_to_sun = (unselfed && sheet != NO_SHEET) || dot(normal, toward_sun.xyz) > 0.f;
   // A blade of grass: the game lights it by its G-buffer normal whichever way the blade's card is turned, so its pixels
   // take the sun's rays as those turned to the sun do (ShowsGrass). So does a sheet turned away without Banners Without
@@ -84,6 +84,8 @@
   // them), no grass or smoke, and no blocker distance (no penumbra): steps along its seams (bug4.md (e)). Its own sheet
   // still shades it (its folds farther along the ray).
   const bool sun_side = !turned_to_sun && (sheet != NO_SHEET || (near_grass && sun_part && ShowsGrass(position)));
+#endif
+#if defined(CONTROL_SUN_START_TWO_STEPS)
   const bool facing = turned_to_sun || sun_side;
 #endif
   float sun_visibility = 1.f;
@@ -208,7 +210,9 @@
       const bool asks = facing;
 #else
       const bool asks = true;
-      const float3 start = PixelRayStart(start_place, toward) + spot;
+      // Several rays a pixel on the ground: each spot asks for the traced ground under itself (no offset covers a slope beside it).
+      const float3 start = (rays > 1u && start_place.w < 0.f) ? PixelRayStart(StartPlace(float4(position.xyz + spot, position.w)), toward)
+                                                              : PixelRayStart(start_place, toward) + spot;
       float2 result = SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET);
 #endif
       if (asks && near_grass && result.x > 0.f) {
