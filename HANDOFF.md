@@ -1579,6 +1579,7 @@
 - [x] 12-22 22:0x: R-2759: Being fixed (12-22 21:5x).; R-2745: Being coded (12-22 21:5x).; R-2782: The pixel test runs (12-22 21:5x).; R-972: Being coded, stays off (12-22 21:5x).; R-2753: The cause is being looked for (12-22 21:5x).; R-2784: The card arm runs (12-22 21:5x).; R-2779: Being fixed (12-22 21:5x). Owner: coord.
 - [x] 12-22 22:0x: R-2735: Design revision 2 is done: every hit on a body that can move is kept as its triangle with the light that arrives there; no new ray, about 21.5 MB, time not measured. A last reader checks nine own lines, then the first coder starts.; R-2772: Asked ATN 12-22 22:0x (may NVIDIA's research form be carried into the hybrid; only without Ray Reconstruction). Owner: coord.
 - [x] 12-22 22:0x: R-2793: The review's two small points (a triangle with no size must not pass the live check; the check must also end when only some shaders are locked) go in with this row's commit. Owner: coord.
+- [x] 12-22 22:0x: R-2760: Text round done (12-22 22:0x). A forecast says the NRD sample's form reacts too little when torches go out; a 30-second card test decides; if it fails, RTXDI's form (NVIDIA's too) over the whole bounce is next. R-2785 comes first. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
