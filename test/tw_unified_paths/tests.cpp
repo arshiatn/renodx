@@ -9,6 +9,10 @@
 // T4 A camera jump is in that frame's trace word at both places a trace starts (the ambient occlusion pass, the sun draw),
 //    once; none in steady frames; with the mode and the torch light off nothing notes the camera there.
 // T5 What the page's line reads: getting ready, running, ReSTIR GI in its place, not asked.
+// T6 Every move between the Global Illumination slider's places, after every ambient occlusion method: the place asked for,
+//    path-traced AO with ReSTIR PT, its key 0 elsewhere; another AO method falls back to ReSTIR GI; a game without the place.
+// T7 The page in the mode: the rows it takes over greyed, those it never reads hidden, its own two shown; at ReSTIR GI, and in
+//    ReSTIR PT without Ray Reconstruction or with a helper that has none, as without the place.
 // Each edited line (run.ps1's mutants) has to fail its own gate.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -18,6 +22,7 @@
 #include <deps/imgui/imgui.h>
 #include <include/reshade.hpp>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -26,11 +31,13 @@
 #include <mutex>
 #include <optional>
 #include <shared_mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
 #include "../tw_device.hpp"
 #include "src/games/twattila/rt_scene.hpp"
+#include "src/games/twattila/graphics_page.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
 using Microsoft::WRL::ComPtr;
@@ -38,6 +45,7 @@ namespace core = twattila::rt_scene;
 namespace aa = twattila::anti_aliasing;
 namespace bridge_api = twattila::dlaa_bridge;
 namespace history = twattila::frame_history;
+namespace page = twattila::graphics_page;
 namespace action = renodx::utils::command_action;
 using Draw = action::CommandContext<action::DrawArguments>;
 
@@ -388,17 +396,128 @@ static bool State(Scene* scene) {
   return core::UnifiedStateNow() == GETTING_READY;
 }
 
+// The page's settings over sliders of its own (Page::Apply, as an add-on with every place).
+struct PageRows {
+  twattila::feature_settings::SssSliders shadows;
+  twattila::feature_settings::AaSliders aa = {.method = 5.f, .ray_reconstruction = 1.f};
+  core::Sliders rays;
+  float ssao_mode = 0.f;
+  float strength = 1.f;
+  float hierarchical = 0.f;
+  float lights_in_bounce = 0.f;
+  float light_ratio = 0.f;
+  std::vector<renodx::utils::settings::Setting*> settings;
+  page::Bindings bindings;
+};
+static PageRows& Page() {
+  static PageRows rows;
+  if (rows.settings.empty()) {
+    namespace feature = twattila::feature_settings;
+    feature::AppendSss(&rows.settings, &rows.shadows);
+    feature::AppendAa(&rows.settings, &rows.aa, true, true);
+    core::AppendSettings(&rows.settings, &rows.rays, &rows.aa, true, true, feature::AA_SECTION, &rows.strength);
+    for (const auto& [key, binding] : {std::pair{"ssao_mode", &rows.ssao_mode}, std::pair{"light_bounce_strength", &rows.strength}}) {
+      rows.settings.push_back(new renodx::utils::settings::Setting{.key = key, .binding = binding, .label = key, .section = feature::AA_SECTION});
+    }
+    auto& bindings = rows.bindings;
+    bindings.aa = &rows.aa;
+    bindings.sss = &rows.shadows;
+    bindings.rt = &rows.rays;
+    bindings.ssao_mode = &rows.ssao_mode;
+    bindings.light_bounce_strength = &rows.strength;
+    bindings.ssr_hierarchical = &rows.hierarchical;
+    bindings.lights_in_bounce = &rows.lights_in_bounce;
+    bindings.light_ratio = &rows.light_ratio;
+    bindings.torch_di = true;
+    bindings.unified = true;
+    bindings.every_row = false;
+    page::Apply(&rows.settings, bindings);
+    renodx::utils::settings::settings = &rows.settings;
+  }
+  return rows;
+}
+
+static bool Slider(Scene* /*scene*/) {
+  PageRows& rows = Page();
+  const page::Bindings& b = rows.bindings;
+  for (int ao = page::AO_GAME; ao <= page::AO_PATHS; ++ao) {
+    for (int from = page::GI_OFF; from <= page::GI_UNIFIED; ++from) {
+      for (int to = page::GI_OFF; to <= page::GI_UNIFIED; ++to) {
+        page::ChooseAo(b, ao);
+        page::ChooseGi(b, from);
+        page::ChooseGi(b, to);
+        EXPECT(page::GiMethodOf(b) == to);
+        EXPECT((rows.rays.unified != 0.f) == (to == page::GI_UNIFIED));
+        EXPECT(to >= page::GI_PATHS || page::AoMethodOf(b) != page::AO_PATHS);
+        if (to == page::GI_UNIFIED) EXPECT(page::AoMethodOf(b) == page::AO_PATHS && rows.rays.ambient_occlusion == 0.f && rows.rays.light_bounce == 2.f);
+      }
+    }
+    page::ChooseGi(b, page::GI_UNIFIED);
+    page::ChooseAo(b, ao);
+    EXPECT(page::GiMethodOf(b) == (ao == page::AO_PATHS ? page::GI_UNIFIED : page::GI_PATHS));
+    EXPECT((rows.rays.unified != 0.f) == (ao == page::AO_PATHS));
+  }
+  page::ChooseGi(b, page::GI_UNIFIED);
+  page::Bindings other_game = b;
+  other_game.unified = false;
+  EXPECT(page::GiMethodOf(other_game) == page::GI_PATHS);
+  page::ChooseGi(other_game, page::GI_RAYS);
+  return rows.rays.unified == 1.f;
+}
+
+static bool PageInTheMode(Scene* /*scene*/) {
+  PageRows& rows = Page();
+  rows.rays.sun_shadows = 1.f;
+  rows.light_ratio = 1.f;
+  rows.rays.reuse_balanced = 2.f;  // Own Sky Rays' own condition
+  constexpr std::array GREYED = {"RayTracedLightsInBounce", "RayTracedLightShadowRatio", "RayTracedLightRatioFollow", "RayTracedPathTorchLight",
+                                 "RayTracedTorchDi", "RayTracedPathKeptCube", "RayTracedLightImportance", "RayTracedLightSteady"};
+  constexpr std::array HIDDEN = {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "RayTracedPathSkyApart"};
+  constexpr std::array OWN = {"PathTracedUnifiedQuality", "PathTracedUnifiedRange"};
+  const auto row = [&](const char* key) -> const renodx::utils::settings::Setting& {
+    const auto found = std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key);
+    if (found == rows.settings.end()) {
+      std::printf("FAIL: no row %s\n", key);
+      TerminateProcess(GetCurrentProcess(), 2);
+    }
+    return **found;
+  };
+  const auto shown = [&](const char* key) { return row(key).is_visible == nullptr || row(key).is_visible(); };
+  const auto enabled = [&](const char* key) { return row(key).is_enabled == nullptr || row(key).is_enabled(); };
+  const auto as_without = [&] {
+    return std::ranges::all_of(HIDDEN, shown) && std::ranges::none_of(OWN, shown) && enabled("RayTracedPathKeptCube") && enabled("RayTracedPathTorchLight");
+  };
+  rows.aa.ray_reconstruction = 1.f;
+  page::ChooseGi(rows.bindings, page::GI_PATHS);
+  page::ChooseAo(rows.bindings, page::AO_PATHS);
+  EXPECT(as_without() && enabled("RayTracedTorchDi") && enabled("RayTracedLightShadowRatio"));
+  page::ChooseGi(rows.bindings, page::GI_UNIFIED);
+  EXPECT(std::ranges::none_of(GREYED, enabled));
+  EXPECT(std::ranges::none_of(HIDDEN, shown));
+  EXPECT(std::ranges::all_of(OWN, shown) && shown("PathTracingBounces") && enabled("PathTracingBounces"));
+  EXPECT(!shown("PathTracedUnified"));
+  rows.aa.ray_reconstruction = 0.f;
+  const bool without_reconstruction = as_without();
+  rows.aa.ray_reconstruction = 1.f;
+  core::internal::unified_installed = false;
+  const bool without_helper = as_without();
+  core::internal::unified_installed = true;
+  return without_reconstruction && without_helper;
+}
+
 struct Gate {
   const char* name;
   bool (*passes)(Scene* scene);
 };
-static constexpr std::array<Gate, 6> GATES = {{
+static constexpr std::array<Gate, 8> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
     {"T4 a camera cut at the ambient occlusion pass", CutAtAmbientOcclusion},
     {"T4 a camera cut at the sun draw", CutAtSun},
     {"T5 what the page says", State},
+    {"T6 the slider's places", Slider},
+    {"T7 the page in the mode", PageInTheMode},
 }};
 
 int main() {

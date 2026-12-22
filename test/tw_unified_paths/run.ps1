@@ -60,7 +60,19 @@ $mutants = @(
   @{ N = 20; Gate = 3; File = 'rt_core.hpp'; What = 'the cut told in every frame'; Anchor = 'camera_cut::frame_cut.load(std::memory_order_relaxed)) ? dlaa_bridge::RT_DI_RESET'
      Edit = '(camera_cut::frame_cut.load(std::memory_order_relaxed) || tw_unified_mutant == 20)) ? dlaa_bridge::RT_DI_RESET' },
   @{ N = 21; Gate = 5; File = 'rt_core.hpp'; What = 'any answer taken for ReSTIR PT''s'; Anchor = "dlaa_bridge::RT_DI_OK_UNIFIED_PATHS) != 0u;"
-     Edit = "dlaa_bridge::RT_DI_OK_UNIFIED_PATHS) != 0u || tw_unified_mutant == 21;" }
+     Edit = "dlaa_bridge::RT_DI_OK_UNIFIED_PATHS) != 0u || tw_unified_mutant == 21;" },
+  @{ N = 22; Gate = 6; File = 'graphics_page.hpp'; What = 'ReSTIR PT taken for leaving the paths'; Anchor = '== AO_PATHS && method < GI_PATHS;'
+     Edit = '== AO_PATHS && (tw_unified_mutant == 22 ? method != GI_PATHS : method < GI_PATHS);' },
+  @{ N = 23; Gate = 6; File = 'graphics_page.hpp'; What = 'another ambient occlusion method keeps ReSTIR PT'; Anchor = 'if (b.unified && method != AO_PATHS)'
+     Edit = 'if (b.unified && method != AO_PATHS && tw_unified_mutant != 23)' },
+  @{ N = 24; Gate = 6; File = 'graphics_page.hpp'; What = 'a tracer value past the paths'; Anchor = 'std::min<int>(method, GI_PATHS) - GI_GTVBGI'
+     Edit = 'std::min<int>(method, tw_unified_mutant == 24 ? GI_UNIFIED : GI_PATHS) - GI_GTVBGI' },
+  @{ N = 25; Gate = 6; File = 'graphics_page.hpp'; What = 'the place in every game'; Anchor = '(method == GI_PATHS && b.unified && '
+     Edit = '(method == GI_PATHS && (b.unified || tw_unified_mutant == 25) && ' },
+  @{ N = 26; Gate = 7; File = 'graphics_page.hpp'; What = 'the rows not taken over'; Anchor = 'return GiMethodOf(b) == GI_UNIFIED && rt_scene::UnifiedOn('
+     Edit = 'return tw_unified_mutant != 26 && GiMethodOf(b) == GI_UNIFIED && rt_scene::UnifiedOn(' },
+  @{ N = 27; Gate = 7; File = 'graphics_page.hpp'; What = 'Bounces at ReSTIR GI alone'; Anchor = '"PathTracingBounces", .section = section, .shown = path_gi,'
+     Edit = '"PathTracingBounces", .section = section, .shown = [path_gi, unified_on] { return path_gi() && !(tw_unified_mutant == 27 && unified_on()); },' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {

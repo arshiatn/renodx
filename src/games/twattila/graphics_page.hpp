@@ -192,6 +192,8 @@ struct Bindings {
   float* light_ratio = nullptr;
   // The host packs the light surface at its light draws (rt_core.hpp Host::torch_di_ask): Path-Traced Torch Light's row.
   bool torch_di = false;
+  // Path-Traced (ReSTIR PT) on the Global Illumination slider (rt_scene.hpp UnifiedOn), with its rows and lines.
+  bool unified = false;
   const Texts* texts = &ATTILA_TEXTS;
   std::span<const int> aa_methods = ALL_AA_METHODS;  // ascending
   // The status line under the anti-aliasing with any upscaler; null: the helper's (DLSS, FSR, XeSS).
@@ -254,7 +256,7 @@ struct Bindings {
 
 enum AoMethod : int { AO_GAME, AO_GTVBAO, AO_RAYS, AO_PATHS };
 enum ShadowMethod : int { SHADOW_GAME, SHADOW_SCREEN, SHADOW_RAYS };
-enum GiMethod : int { GI_OFF, GI_GTVBGI, GI_RAYS, GI_PATHS };
+enum GiMethod : int { GI_OFF, GI_GTVBGI, GI_RAYS, GI_PATHS, GI_UNIFIED };  // from GI_PATHS on: paths
 enum ReflectionMethod : int { REFLECTION_GAME, REFLECTION_HIERARCHICAL, REFLECTION_RAYS };
 
 inline int AoMethodOf(const Bindings& b) {
@@ -270,7 +272,8 @@ inline int ShadowMethodOf(const Bindings& b) {
 
 inline int GiMethodOf(const Bindings& b) {
   if (*b.light_bounce_strength <= 0.f || (!b.has_gtvbgi && b.rt->light_bounce == 0.f)) return GI_OFF;
-  return GI_GTVBGI + static_cast<int>(b.rt->light_bounce);
+  const int method = GI_GTVBGI + static_cast<int>(b.rt->light_bounce);
+  return (method == GI_PATHS && b.unified && b.rt->unified != 0.f) ? GI_UNIFIED : method;
 }
 
 inline int ReflectionMethodOf(const Bindings& b) {
@@ -280,11 +283,13 @@ inline int ReflectionMethodOf(const Bindings& b) {
 
 // The choices write what the method needs. Path-traced AO is Global Illumination's paths bringing the sky's light: it
 // turns them on, and leaving them falls back to ray-traced AO (the game's ambient would come back with no AO on it).
+// ReSTIR PT brings the sky's light itself: it sets path-traced AO, and another AO method ends it (ReSTIR GI then).
 inline void ChooseAo(const Bindings& b, int method) {
   Values values = {{"RayTracedPathAmbient", (method == AO_PATHS) ? 1.f : 0.f}};
   // Without the add-on's GT-VBAO gate the rays' methods turn GT-VBAO off.
   if (method == AO_GAME || method == AO_GTVBAO || (method >= AO_RAYS && !b.rays_replace_ao)) values.emplace_back("ssao_mode", (method == AO_GTVBAO) ? 1.f : 0.f);
   values.emplace_back("RayTracedAmbientOcclusion", (method == AO_RAYS) ? 1.f : 0.f);
+  if (b.unified && method != AO_PATHS) values.emplace_back("PathTracedUnified", 0.f);
   if (method == AO_PATHS) {
     values.emplace_back("RayTracedLightBounce", 2.f);
     values.emplace_back("light_bounce_strength", std::max(*b.light_bounce_strength, 1.f));
@@ -300,11 +305,16 @@ inline void ChooseShadows(int method) {
 }
 
 inline void ChooseGi(const Bindings& b, int method) {
-  const bool leaves_paths = AoMethodOf(b) == AO_PATHS && method != GI_PATHS;
+  const bool leaves_paths = AoMethodOf(b) == AO_PATHS && method < GI_PATHS;
   Values values = {
       {"light_bounce_strength", (method == GI_OFF) ? 0.f : std::max(*b.light_bounce_strength, 1.f)},
-      {"RayTracedLightBounce", (method >= GI_RAYS) ? static_cast<float>(method - GI_GTVBGI) : 0.f},
+      {"RayTracedLightBounce", (method >= GI_RAYS) ? static_cast<float>(std::min<int>(method, GI_PATHS) - GI_GTVBGI) : 0.f},
   };
+  if (b.unified) values.emplace_back("PathTracedUnified", (method == GI_UNIFIED) ? 1.f : 0.f);
+  if (method == GI_UNIFIED) {
+    values.emplace_back("RayTracedPathAmbient", 1.f);
+    values.emplace_back("RayTracedAmbientOcclusion", 0.f);
+  }
   if (leaves_paths) {
     values.emplace_back("RayTracedPathAmbient", 0.f);
     values.emplace_back("RayTracedAmbientOcclusion", 1.f);
@@ -515,6 +525,18 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   const auto shadows_are = [b](int method) { return [b, method] { return ShadowMethodOf(b) == method; }; };
   const auto gi_is = [b](int method) { return [b, method] { return GiMethodOf(b) == method; }; };
   const auto gi_traced = [b] { return GiMethodOf(b) >= GI_RAYS; };
+  const auto path_gi = [b] { return GiMethodOf(b) >= GI_PATHS; };
+  // Ray Reconstruction as the mapping runs it (DLSS refused: off), as rt_scene::SettingsOf reads it.
+  const auto ray_reconstruction = [b] { return feature_settings::AaSettings(*b.aa).ray_reconstruction; };
+  // ReSTIR PT has the rows below (rt_scene::SettingsOf): what it takes over is greyed, what it never reads hidden.
+  const auto unified_on = [b, ray_reconstruction] {
+    return GiMethodOf(b) == GI_UNIFIED && rt_scene::UnifiedOn(*b.rt, AoMethodOf(b) == AO_PATHS && !screen_space_shadows::AmbientNotAsExpected(), ray_reconstruction());
+  };
+  const auto not_unified = [unified_on] { return !unified_on(); };
+  const auto unless_unified = [unified_on](std::function<bool()> shown) {
+    return [unified_on, shown = std::move(shown)] { return shown() && !unified_on(); };
+  };
+  const std::string part_of_unified = (b.unified ? "\nWith Global Illumination at ReSTIR PT: part of it." : "");
   const auto reflections_are = [b](int method) { return [b, method] { return ReflectionMethodOf(b) == method; }; };
   // Fog Shadows only where a fog is hooked (the RT/PT preset can turn the row on where none is).
   const auto ray_traced = [b] {
@@ -1017,9 +1039,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     }
     const auto more_rays = more(&more_shadows, rays);
     const auto more_lights = [b, more_rays] { return more_rays() && b.rt->local_lights != 0.f; };
-    // Ray Reconstruction as the mapping runs it (DLSS refused: off), as rt_scene::SettingsOf reads it.
-    const auto ray_reconstruction = [b] { return feature_settings::AaSettings(*b.aa).ray_reconstruction; };
-    const auto torch_di_on = [b, ray_reconstruction] { return rt_scene::TorchDiOn(*b.rt, ray_reconstruction()); };
+    const auto torch_di_on = [b, ray_reconstruction, unified_on] {
+      return rt_scene::TorchDiOn(*b.rt, ray_reconstruction()) || unified_on();
+    };
     // Path-Traced Torch Light lights and shadows every torch itself: these two rows do nothing then.
     const auto own_torch_rays = [b, torch_di_on] {
       return feature_settings::Upscaling(*b.aa) && b.rt->sun_shadows != 0.f && !torch_di_on();
@@ -1042,7 +1064,6 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedGamePointShadows", .section = section, .shown = more_lights, .only_some_games = true});
     if (b.lights_in_bounce != nullptr && b.light_ratio != nullptr) {
       // The two rows show greyed under the other GI methods, so their "Needs" line can be read.
-      const auto path_gi = [b] { return GiMethodOf(b) == GI_PATHS; };
       const auto more_path_lights = [more_lights, path_gi] { return more_lights() && path_gi(); };
       page.Add(new Setting{
           .key = "RayTracedLightsInBounce",
@@ -1054,7 +1075,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .tooltip = std::string("Torches and fires lit by the path-traced Light Bounce instead of their own shadow rays: faster with many fires.\n"
                                  "Noisier (most at Half resolution), without the torches' highlights; follows Light Bounce Strength.\n"
                                  "Needs Global Illumination's Path-Traced (ReSTIR GI).")
-                     + (b.torch_di ? "\nNot used with Path-Traced Torch Light on: that lights these torches then." : ""),
+                     + (b.torch_di ? "\nNot used with Path-Traced Torch Light on: that lights these torches then." : "") + part_of_unified,
           .labels = {"Off", "On"},
           .is_enabled = [path_gi, torch_di_on] { return path_gi() && !torch_di_on(); },
           .is_visible = more_lights,
@@ -1068,9 +1089,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .section = section,
           .tooltip = "The torches' and fires' own light, their shadows from the path-traced Light Bounce instead of their own\n"
                      "rays: faster with many fires. Softer shadows that follow moving units a little later; 32 fires at most.\n"
-                     "Needs Global Illumination's Path-Traced (ReSTIR GI).",
+                     "Needs Global Illumination's Path-Traced (ReSTIR GI)."
+                     + part_of_unified,
           .labels = {"Off", "On"},
-          .is_enabled = path_gi,
+          .is_enabled = [path_gi, unified_on] { return path_gi() && !unified_on(); },
           .is_visible = more_lights,
       });
       page.Add(new Setting{
@@ -1081,8 +1103,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .label = "Torch Shadows Follow the Camera (Experimental)",
           .section = section,
           .tooltip = "Those torch and fire shadows trail less behind a moving camera. Best at Half resolution and with\n"
-                     "Ray Reconstruction; at Full resolution without it a little noisier.",
+                     "Ray Reconstruction; at Full resolution without it a little noisier."
+                     + part_of_unified,
           .labels = {"Off", "On"},
+          .is_enabled = not_unified,
           .is_visible = [b, more_path_lights] { return more_path_lights() && *b.light_ratio != 0.f; },
       });
       page.Add(new Setting{
@@ -1093,8 +1117,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .label = "Torch Light in Path-Traced GI (Experimental)",
           .section = section,
           .tooltip = "Torches and fires also light the walls and ground the path-traced bounce reflects: warmer light\n"
-                     "around fires. Costs more with many fires.",
+                     "around fires. Costs more with many fires."
+                     + part_of_unified,
           .labels = {"Off", "On"},
+          .is_enabled = not_unified,
           .is_visible = more_path_lights,
       });
       if (b.torch_di) {
@@ -1108,9 +1134,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .tooltip = "Torches and fires lit NVIDIA's way (RTXDI) where many overlap: a few rays, picked among all of them.\n"
                        "Set Torch and Fire Shadow Lights to 128: at 32 it hardly changes the picture. Torch light then has\n"
                        "no ambient occlusion, so corners near torches are lighter. A little grain where fires crowd.\n"
-                       "Needs Ray Reconstruction.",
+                       "Needs Ray Reconstruction."
+                       + part_of_unified,
             .labels = {"Off", "On"},
-            .is_enabled = ray_reconstruction,
+            .is_enabled = [ray_reconstruction, unified_on] { return ray_reconstruction() && !unified_on(); },
             .is_visible = more_lights,
         });
       }
@@ -1403,8 +1430,11 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedAORange", .section = section, .shown = rays, .label = "Range"});
     page.Take({.match = "RayTracedAORays", .section = section, .shown = rays, .label = "Rays"});
     page.Take({.match = "RayTracedAOQuarter", .section = section, .shown = rays, .label = "Rate"});
-    page.Take({.match = "RayTracedPathSkyApart", .section = section, .shown = ao_is(AO_PATHS), .label = "Own Sky Rays"});
-    page.Take({.match = "RayTracedPathKeptCube", .section = section, .shown = ao_is(AO_PATHS), .label = "Steady Bounce Light (Experimental)"});
+    page.Take({.match = "RayTracedPathSkyApart", .section = section, .shown = unless_unified(ao_is(AO_PATHS)), .label = "Own Sky Rays"});
+    Row kept_cube = {.match = "RayTracedPathKeptCube", .section = section, .shown = ao_is(AO_PATHS), .label = "Steady Bounce Light (Experimental)",
+                     .more_tooltip = part_of_unified};
+    if (b.unified) kept_cube.enabled = not_unified;
+    page.Take(kept_cube);
     page.Take({.match = "RayTracedPathProbeSky", .section = section, .shown = ao_is(AO_PATHS), .only_some_games = true});
     page.Add(Note("Follows Global Illumination below (its Path-Traced settings).", section, MORE_TINT, ao_is(AO_PATHS)));
     // GT-VBAO's More Options, its Thickness too (GT-VBGI's, which reads it, opens it with GT-VBAO off).
@@ -1441,8 +1471,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     std::vector<int> gi_methods = {GI_OFF};
     if (b.has_gtvbgi) gi_methods.push_back(GI_GTVBGI);
     gi_methods.insert(gi_methods.end(), {GI_RAYS, GI_PATHS});
-    const std::array<std::string, 4> gi_labels = {"Off", screen_space_label("GT-VBGI"), rays_label("Ray-Traced (One Bounce)"),
-                                                  rays_label("Path-Traced (ReSTIR GI)")};
+    if (b.unified) gi_methods.push_back(GI_UNIFIED);
+    const std::array<std::string, 5> gi_labels = {"Off", screen_space_label("GT-VBGI"), rays_label("Ray-Traced (One Bounce)"),
+                                                  rays_label("Path-Traced (ReSTIR GI)"), rays_label("Path-Traced (ReSTIR PT)")};
     std::vector<std::string> gi_places;
     for (const int method : gi_methods) gi_places.push_back(gi_labels[method]);
     page.Add(MethodSlider(section,
@@ -1453,6 +1484,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                                               : "One Bounce: DXR rays through the scene, nothing guessed behind what the camera sees.\n"
                                                 "ReSTIR GI: path tracing, several bounces, also from off screen, its samples reused over frames\n"
                                                 "and between neighbours. Heavy. Both need an upscaler.")
+                              + (b.unified ? "\nReSTIR PT: NVIDIA's newest path tracer. It also takes over the torches and the sky's light. Needs Ray\n"
+                                             "Reconstruction; at DLAA also more video memory."
+                                           : "")
                               + b.texts->gi_tooltip_end,
                           std::move(gi_places),
                           [b, gi_methods] {
@@ -1461,14 +1495,70 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                           [b, gi_methods](int place) { ChooseGi(b, gi_methods[place]); }));
     page.Add(Note("Ray-traced effects need an upscaler (Anti-Aliasing above).", section, WARNING_TINT,
                   [b] { return GiMethodOf(b) >= GI_RAYS && !feature_settings::Upscaling(*b.aa); }));
+    if (b.unified) {
+      // What ReSTIR PT does now: the first of these lines that holds.
+      const auto chosen = [b] { return GiMethodOf(b) == GI_UNIFIED && feature_settings::Upscaling(*b.aa); };
+      const auto reconstructs = [ray_reconstruction] { return ray_reconstruction() && !dlaa_bridge::bridge.rr_refused; };
+      const auto able = [chosen, reconstructs] { return chosen() && rt_scene::internal::unified_installed && reconstructs(); };
+      const auto status = [&](const char* text, rt_scene::UnifiedState state) {
+        page.Add(Note(text, section, MORE_TINT, [able, state] {
+          return able() && !screen_space_shadows::AmbientNotAsExpected() && rt_scene::UnifiedStateNow() == state;
+        }));
+      };
+      page.Add(Note("ReSTIR PT is not in this version yet: ReSTIR GI runs.", section, WARNING_TINT,
+                    [chosen] { return chosen() && !rt_scene::internal::unified_installed; }));
+      page.Add(Note("ReSTIR PT needs Ray Reconstruction (Anti-Aliasing above). ReSTIR GI runs until then.", section, WARNING_TINT,
+                    [chosen, reconstructs] { return chosen() && rt_scene::internal::unified_installed && !reconstructs(); }));
+      page.Add(Note("Waiting: another mod changed the game's ambient light.", section, WARNING_TINT,
+                    [able] { return able() && screen_space_shadows::AmbientNotAsExpected(); }));
+      status("ReSTIR PT is running.", rt_scene::UnifiedState::RUNS);
+      status("ReSTIR PT is getting ready, ReSTIR GI runs until then.", rt_scene::UnifiedState::GETTING_READY);
+      status("ReSTIR GI runs (Log Details says why).", rt_scene::UnifiedState::FALLS_BACK);
+      page.Add(Note("Torches keep the game's light: Shadows is not Ray-Traced.", section, MORE_TINT,
+                    [able, b] { return able() && ShadowMethodOf(b) != SHADOW_RAYS; }));
+      settings->push_back(new Setting{
+          .key = "PathTracedUnified",
+          .binding = &b.rt->unified,
+          .value_type = SettingValueType::BOOLEAN,
+          .default_value = 0.f,
+          .label = "Path-Traced (ReSTIR PT)",
+          .section = section,
+          .labels = {"Off", "On"},
+      });
+      page.Keep("PathTracedUnified");
+      page.Add(new Setting{
+          .key = "PathTracedUnifiedQuality",
+          .binding = &b.rt->unified_quality,
+          .value_type = SettingValueType::INTEGER,
+          .default_value = 1.f,
+          .label = "Path Tracing Quality",
+          .section = section,
+          .tooltip = "NVIDIA's three presets. Medium: NVIDIA's default. Fast: more grain where new things appear.\n"
+                     "Ultra: one more bounce and better picked light, heavier.",
+          .labels = {"Fast", "Medium", "Ultra"},
+          .is_visible = unified_on,
+      });
+      page.Add(new Setting{
+          .key = "PathTracedUnifiedRange",
+          .binding = &b.rt->unified_range,
+          .value_type = SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "Range",
+          .section = section,
+          .tooltip = "How far light travels. No limit: NVIDIA's way. Shorter is faster and loses light from far away.",
+          .labels = {"No limit", "100 m", "50 m", "25 m"},
+          .is_visible = unified_on,
+      });
+    }
     page.Take({.match = "gi-presets", .section = section, .shown = gtvbgi});
     page.Take({.match = "light_bounce_strength", .section = section, .shown = on});
     page.Take({.match = "light_bounce_radius", .section = section, .shown = gtvbgi});
     page.Take({.match = "light_bounce_resolution", .section = section, .shown = gtvbgi});
-    page.Take({.match = "RayTracedLightBounceRays", .section = section, .shown = gi_traced, .label = "Rays"});
-    page.Take({.match = "RayTracedLightBounceResolution", .section = section, .shown = gi_traced, .label = "Resolution"});
-    page.Take({.match = "RayTracedLightBounceRange", .section = section, .shown = gi_traced, .label = "Range"});
-    page.Take({.match = "PathTracingBounces", .section = section, .shown = gi_is(GI_PATHS), .label = "Bounces"});
+    page.Take({.match = "RayTracedLightBounceRays", .section = section, .shown = unless_unified(gi_traced), .label = "Rays"});
+    page.Take({.match = "RayTracedLightBounceResolution", .section = section, .shown = unless_unified(gi_traced), .label = "Resolution"});
+    page.Take({.match = "RayTracedLightBounceRange", .section = section, .shown = unless_unified(gi_traced), .label = "Range"});
+    page.Take({.match = "PathTracingBounces", .section = section, .shown = path_gi, .label = "Bounces",
+               .more_tooltip = (b.unified ? "\nWith ReSTIR PT, 1: NVIDIA's own." : "")});
     page.Add(MoreOptions(section, &more_gi, on));
     const auto more_on = more(&more_gi, on);
     const auto more_search = more(&more_gi, gtvbgi);
@@ -1478,24 +1568,26 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "light_bounce_denoise", .section = section, .shown = more_on});
     // Not under Path-Traced: the paths' bounces and SHaRC carry the light (light_bounce.hpp SetRayTraced).
     page.Take({.match = "light_bounce_multi_bounce", .section = section,
-               .shown = [more_on, b, upscaling] { return more_on() && !(GiMethodOf(b) == GI_PATHS && upscaling()); }});
+               .shown = [more_on, b, upscaling] { return more_on() && !(GiMethodOf(b) >= GI_PATHS && upscaling()); }});
     page.Take({.match = "light_bounce_checkerboard", .section = section, .shown = more_search});
     page.Take({.match = "light_bounce_backface", .section = section, .shown = more_search});
     page.Take({.match = "light_bounce_auto_thickness", .section = section, .shown = more_search});
     page.Take({.match = "light_bounce_directional", .section = section, .shown = more_search, .only_some_games = true});
     page.Take({.match = "light_bounce_msaa_pixel", .section = section, .shown = more_on, .only_some_games = true});
     page.Take({.match = "GlobalIlluminationGameSky", .section = section, .shown = more_on, .only_some_games = true});
-    const auto more_paths = more(&more_gi, gi_is(GI_PATHS));
+    const auto more_paths = more(&more_gi, path_gi);
+    const auto more_reuse = more(&more_gi, unless_unified(path_gi));
     page.Take({.match = "RayTracedPathSer", .section = section, .shown = more_paths, .label = "Shader Execution Reordering",
                .tooltip = (b.has_reflections ? "" : "Shader execution reordering for Path Tracing (DXR 1.2, RTX 40 / 50 series). Faster in forests, about the same elsewhere."),
+               .more_tooltip = (b.unified ? "\nWith ReSTIR PT: reflections only." : ""),
                .dxr12 = true});
     page.Take({.match = "RayTracedSharc", .section = section, .shown = more_paths, .label = "SHaRC Radiance Cache", .dxr12 = true});
     page.Take({.match = "RayTracedSharcDepth", .section = section, .shown = more_paths, .label = "Radiance Cache Depth", .dxr12 = true});
     page.Take({.match = "RayTracedSharcDetail", .section = section, .shown = more_paths, .label = "Radiance Cache Detail", .dxr12 = true});
-    page.Take({.match = "RayTracedReuseLean", .section = section, .shown = more_paths});
-    page.Take({.match = "RayTracedReuseNear", .section = section, .shown = more_paths});
-    page.Take({.match = "RayTracedReuseBalanced", .section = section, .shown = more_paths});
-    page.Take({.match = "RayTracedBounceHistory", .section = section, .shown = more_paths});
+    page.Take({.match = "RayTracedReuseLean", .section = section, .shown = more_reuse});
+    page.Take({.match = "RayTracedReuseNear", .section = section, .shown = more_reuse});
+    page.Take({.match = "RayTracedReuseBalanced", .section = section, .shown = more_reuse});
+    page.Take({.match = "RayTracedBounceHistory", .section = section, .shown = more_reuse});
     page.Add(new Setting{
         .key = "RayTracedPathShortRange",
         .binding = &b.rt->path_short_range,
@@ -1506,7 +1598,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .tooltip = "Truer bounce light in narrow gaps and where walls meet the ground. Costs a little.\n"
                    "Turns Shader Execution Reordering off.",
         .labels = {"Off", "On"},
-        .is_visible = more_paths,
+        .is_visible = more_reuse,
     });
     page.Add(EmptyLine(section));
   }
@@ -1534,7 +1626,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "SSRDenoiser", .section = section, .shown = hierarchical, .label = "Denoiser", .only_some_games = true});
     if (b.has_reflections) {
       page.Take({.match = "RayTracedReflectionSamples", .section = section, .shown = rays, .label = "Samples"});
-      page.Take({.match = "RayTracedReflectionReuse", .section = section, .shown = rays, .label = "Reuse"});
+      page.Take({.match = "RayTracedReflectionReuse", .section = section, .shown = rays, .label = "Reuse",
+                 .more_tooltip = (b.unified ? "\nWith ReSTIR PT: Own ReSTIR in place of From ReSTIR GI." : "")});
       page.Take({.match = "RayTracedWaterReflections", .section = section, .shown = rays, .label = b.texts->water_reflections_label, .tooltip = b.texts->water_reflections_tooltip});
       page.Take({.match = "RayTracedWaterSteady", .section = section, .shown = rays});
       page.Take({.match = "RayTracedWaterSoft", .section = section, .shown = rays});
