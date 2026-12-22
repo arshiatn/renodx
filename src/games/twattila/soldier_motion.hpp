@@ -54,8 +54,8 @@ struct GeometryNumbers {
 };
 
 // A draw's records start at a multiple of BLOCK (soldier_past.hlsli SOLDIER_BLOCK); a record's bytes (motion_unit_point.vs) and
-// typed texels; room for the first frame's; a record's number is drawn as a float, exact up to MOST_RECORDS [OURS: blocks, growth
-// and the pages' slots below; NVIDIA's samples own their scene and need none].
+// typed texels; room for the first frame's; a record's number is drawn as a float, exact up to MOST_RECORDS [OURS: blocks, growth,
+// the pages' slots and the meshes' copies below; NVIDIA's samples own their scene and need none].
 constexpr UINT BLOCK = 64;
 constexpr UINT RECORD_BYTES = 64;
 constexpr UINT RECORD_TEXELS = 4;
