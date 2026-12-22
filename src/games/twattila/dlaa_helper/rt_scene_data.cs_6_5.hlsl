@@ -8,7 +8,7 @@
 // thread): where its UVs and normals are, its opacity mask's atlas slice and flags, the alpha threshold. Captures
 // without a place (normal offset ~0) are left out. As Tales of Arise's 0x7A1E0D19. Grass Ray Tracing Range: grass
 // captured as drawn (every frame: Rome II's, WH1's, WH2's) goes empty past it, a triangle at its first vertex (placed
-// and compact grass: rt_compact.cs_6_5.hlsl).
+// and compact grass: rt_compact.cs_6_5.hlsl). What is left out of a structure updated in place becomes a point (CAPTURE_UPDATED).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_scene_data.h -Vn RT_SCENE_DATA.
 #define SCENE_GROUP 64
 #include "./rt_scene_data.hlsli"
@@ -17,6 +17,10 @@
 static const uint CAPTURE_INSTANCED = 8u;  // dlaa_bridge.h RT_INSTANCED
 static const uint CAPTURE_GRASS = 64u;     // RT_GRASS
 static const uint CAPTURE_SUN_ONLY = 128u;  // RT_SUN_ONLY (sprite soldiers and far trees: RT_GRASS too)
+// Not the bridge's (rt_d3d12.hpp sets it in the table): a capture whose structure is updated in place. An update may neither take
+// a triangle out (NaN) nor bring one back (DXR, Raytracing.md "Inactive primitives and instances"), but a triangle that is a
+// point is active and may become any other: a left-out one's three vertices go to one place.
+static const uint CAPTURE_UPDATED = 0x80000000u;
 
 // Per capture: first vertex, vertex count, normal offset, UV offset; record, atlas slice | flags << 16, its first
 // triangle in `triangle_count` (captures need not start at a multiple of three vertices), its bridge flags.
@@ -30,6 +34,15 @@ cbuffer Dispatch : register(b1) {
   float4 view_row3;   // the view-projection's row 3 (InViewRange)
 };
 
+cbuffer Camera : register(b2) {
+  float3 camera;  // CAPTURE_UPDATED alone reads it
+};
+
+// By their bits: a compiler may take a float for a number.
+bool AnyNaN(uint3 bits) {
+  return any((bits & 0x7FFFFFFFu) > 0x7F800000u);
+}
+
 [numthreads(SCENE_GROUP, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
   // Rows of 65535 groups (D3D12's most along x).
@@ -40,6 +53,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
   staged_slots[thread.x] = NO_SLOT;
   uint3 vertex = 0u;
   bool left_out_triangle = false;
+  uint3 left_out_at = INACTIVE;
   if (triangle_index < triangle_count) {
     uint low = 0u;
     uint high = capture_count - 1u;
@@ -56,11 +70,22 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
     const uint local = triangle_index - placement.z;
     if (capture.z != 0xFFFFFFFFu && local * 3u < capture.y) {
       const bool masked = ((placement.y >> 16) & RECORD_MASKED) != 0u;
+      const bool updated = (placement.w & CAPTURE_UPDATED) != 0u;
       vertex = capture.x + local * 3u + uint3(0u, 1u, 2u);
+      // [OURS: DXR leaves the place to us.] The camera's: no ray hits a point, and it is within the structure's box or near it.
+      // Garbage at its own vertex could lie 200 km out and spread the box, which this pass is there to prevent.
+      if (updated) {
+        left_out_at = asuint(camera);
+      }
       // A static capture stays as captured while the camera moves: only those captured every frame.
       if ((placement.w & (CAPTURE_DYNAMIC | CAPTURE_GRASS | CAPTURE_SUN_ONLY | CAPTURE_INSTANCED)) == (CAPTURE_DYNAMIC | CAPTURE_GRASS)
           && !InViewRange(asfloat(vertices_written.Load3(vertex.x * 16u)), view_row3, grass_range)) {
         left_out_triangle = true;
+        // Past the range: where it stands, unless that is garbage too.
+        const uint3 first = vertices_written.Load3(vertex.x * 16u);
+        if (updated && !AnyNaN(first) && !any(abs(asfloat(first)) > MAX_COORDINATE)) {
+          left_out_at = first;
+        }
       } else {
         // The units' sun-alone captures (smoke, sprite soldiers, far trees), as rt_d3d12.hpp's `sun_alone` sorts them into
         // SMOKE_INSTANCE: no positions (WriteTriangle).
@@ -68,6 +93,14 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
                                && (((placement.y >> 16) & RECORD_SMOKE) != 0u || (placement.w & CAPTURE_SUN_ONLY) != 0u);
         left_out_triangle = WriteTriangle(thread.x, vertex, (placement.w & (CAPTURE_DYNAMIC | CAPTURE_TERRAIN)) == CAPTURE_DYNAMIC, low,
                                           capture.z + local, masked ? capture.w + local * 3u : NO_UVS, !sun_alone);
+        // One that came empty (the add-on's, under strips and tessellated terrain) is no garbage, but no triangle for an update.
+        if (updated) {
+          const uint staged = thread.x * 9u;
+          left_out_triangle = left_out_triangle
+                              || AnyNaN(uint3(staged_positions[staged], staged_positions[staged + 1u], staged_positions[staged + 2u]))
+                              || AnyNaN(uint3(staged_positions[staged + 3u], staged_positions[staged + 4u], staged_positions[staged + 5u]))
+                              || AnyNaN(uint3(staged_positions[staged + 6u], staged_positions[staged + 7u], staged_positions[staged + 8u]));
+        }
       }
       if (local == 0u) {
         const float cutoff = ((placement.w & CAPTURE_OWN_CUTOFF) != 0u) ? own_cutoff : LEAF_ALPHA_CUTOFF;
@@ -75,9 +108,9 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
       }
     }
   }
-  GroupMemoryBarrierWithGroupSync();
+  AllMemoryBarrierWithGroupSync();  // the staged words and the vertices (StoreEmpty)
   if (left_out_triangle) {
-    StoreEmpty(vertex);
+    StoreEmpty(vertex, left_out_at);
   }
   StorePositions(thread.x);
 }

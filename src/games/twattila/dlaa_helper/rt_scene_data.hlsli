@@ -76,8 +76,8 @@ bool WriteTriangle(uint thread, uint3 vertex, bool part, uint source, uint norma
 #if defined(CONTROL_POSITIONS_ALWAYS)
   positions = true;  // tests only: the pool as before R-2363
 #endif
-  // Staged for every triangle: with these words written before the barrier, no thread's loads can come after StoreEmpty's
-  // stores there (a group barrier alone orders the groupshared memory, not the vertices').
+  // Staged for every triangle: a left-out one's too, the loop below without a branch. What orders the vertices' loads here and
+  // StoreEmpty's stores is the group's AllMemoryBarrier (D3D12: a UAV's order between threads needs one with device memory).
   const uint words[9] = {asuint(a.x), asuint(a.y), asuint(a.z), asuint(b.x), asuint(b.y), asuint(b.z), asuint(c.x), asuint(c.y), asuint(c.z)};
   [unroll]
   for (uint word = 0u; word < 9u; ++word) {
@@ -92,13 +92,13 @@ bool WriteTriangle(uint thread, uint3 vertex, bool part, uint source, uint norma
   return garbage;
 }
 
-// After the group's barrier: a left-out triangle's vertices empty (their w kept), once every triangle of the group sharing
-// them has read them.
-void StoreEmpty(uint3 vertex) {
-  const uint empty = 0x7FC00000u;
+// After the group's barrier: a left-out triangle's vertices at `at` (their w kept), once every triangle of the group sharing them
+// has read them. INACTIVE: out of the structure (NaN).
+static const uint3 INACTIVE = 0x7FC00000u;
+void StoreEmpty(uint3 vertex, uint3 at) {
   [unroll]
   for (uint corner = 0u; corner < 3u; ++corner) {
-    vertices_written.Store3(vertex[corner] * 16u, uint3(empty, empty, empty));
+    vertices_written.Store3(vertex[corner] * 16u, at);
   }
 }
 
