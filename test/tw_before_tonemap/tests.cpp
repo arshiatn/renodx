@@ -1049,6 +1049,11 @@ float4 ps(float4 position : SV_Position) : SV_Target {
       const ComPtr<ID3D11Texture2D> set = bridge.color.texture;
       refuses = true;
       draw_battle(performance, scene, {});
+      // DLSS runs from here: its own render sizes are asked for at its first frame (R-2647), which has no evaluation.
+      const size_t evaluated = evaluations.size();
+      hooks_quiet = true;
+      draw_battle(performance, scene, {});
+      CHECK("W12", evaluations.size() == evaluated && hooks_quiet && !runtime.objects.color_before.texture && bridge.color.texture == set);
       for (uint32_t index = 0; index < 4; ++index) {
         hooks_quiet = true;
         draw_battle(performance, scene, {.seed = index});
