@@ -17,6 +17,7 @@
 #include <format>
 #include <fstream>
 #include <mutex>
+#include <iterator>
 #include <string>
 #include <utility>
 
@@ -50,7 +51,9 @@
 // block: one walk) and, when the add-on defines RENODX_TEST_HOOKS_MEMORY (a function returning text) before including
 // this, its own reservations (Attila: the constant buffer ring's).
 // RENODX_TW_SET_FILE=<path>: the same entries from a file, one "<seconds>:<key>=<value>;" per line in time order, without
-// RENODX_TW_SET's 8 KB limit (with both set, neither is used). Two keys need the add-on's LiveHooks: "env.<NAME>" sets
+// RENODX_TW_SET's 8 KB limit (with both set, neither is used). While a helper is asked to record (RENODX_TW_RECORD), the
+// file renodx_set_now next to the exe (renamed there when complete) is read, removed and its entries go first: a runner
+// that follows the battle's clock writes "0:record=2 p1 draws;". Two keys need the add-on's LiveHooks: "env.<NAME>" sets
 // that process variable (an empty value clears it) and bumps the add-on's env generation, "mt_trace" opens one trace
 // window of that many presents.
 // A game that restarts itself through Steam (Tales of Arise's SteamStub) doesn't inherit the launching shell's
@@ -186,6 +189,14 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
   if (profile_ms != 0 && !profiled && now >= started + profile_ms) {
     RENODX_TEST_HOOKS_PROFILE();
     profiled = true;
+  }
+  if (dlaa_bridge::RecorderAsked()) {
+    if (std::ifstream now_file(exe_folder / L"renodx_set_now", std::ios::binary); now_file) {
+      changes.insert(0, std::string(std::istreambuf_iterator<char>(now_file), {}));
+      now_file.close();
+      std::error_code ignored;
+      std::filesystem::remove(exe_folder / L"renodx_set_now", ignored);
+    }
   }
   for (size_t colon = changes.find(':'), equals = changes.find('=');
        colon != std::string::npos && equals > colon && equals != std::string::npos
