@@ -726,10 +726,12 @@ int main(int argc, char** argv) {
       double least_samples;
       double mean_bar;
       int seeds;
+      bool point_torch = false;  // the fault: the torch a point, not a sphere
     };
     const std::vector<Case> cases = {
         {"the ball with a spot of 1/64 and a hole", &open_cache, &shipped, room_b, {300}, 1000.0, 0.005, 8},
         {"the box with a torch and a slab", &box_cache, &own_light, {.base = 0.f}, {300}, 1000.0, 0.005, 8},
+        {"the box, its torch a point", &box_cache, &own_light, {.base = 0.f}, {300}, 1000.0, 0.005, 8, true},
         {"the closed ball lit from 1/256, 0.1 elsewhere", &closed_cache, &shipped, {.spot_cosine = SpotCosine(closed, 1.0 / 256), .bright = 256.f, .base = 0.1f}, {100, 300, 900}, 10000.0, 0.05, 24},
     };
     struct Sum {
@@ -749,6 +751,7 @@ int main(int argc, char** argv) {
         sums[loop].resize(each.at.size());
         means[loop].resize(each.at.size());
         each.cache->Start((loop == 0) ? each.update : &remix, &resolve, each.room, REMIX);
+        if (each.point_torch && loop == 0) gpu.Set(each.update, "Settings", "light_size", 0.f);
         for (int seed = 0; seed < each.seeds; ++seed) {
           each.cache->Clear();
           int step = 0;
@@ -783,8 +786,9 @@ int main(int argc, char** argv) {
           const std::string text = std::format("{}, frame {}: {:.2f} % of {} voxels equal the second loop's within 3 standard errors, the mean {:.4f} against {:.4f} ({:+.2f} %)", each.name, each.at[time],
                                                100 * share, judged, means[loop][time], means[1][time], 100 * off);
           if (loop == 0) {
-            Report(judged > 100 && share >= 0.98 && std::abs(off) <= each.mean_bar, text);
-          } else {
+            const bool equal_loops = judged > 100 && share >= 0.98 && std::abs(off) <= each.mean_bar;
+            Report(equal_loops != each.point_torch, (each.point_torch ? "fault caught: " : "") + text);
+          } else if (!each.point_torch) {
             std::printf("     (the second loop with other numbers: %s)\n", text.c_str());
           }
         }

@@ -28,11 +28,22 @@ cbuffer Own : register(b1, space7) {
   float own_torch_size;
 };
 
-static uint random_state;
+// Counter-based numbers (Jarzynski and Olano 2020, "Hash Functions for GPU Rendering", pcg4d), no two alike in a run: a
+// generator of 32 bits repeats itself over the 4e10 numbers of a room, and its seeds then scatter less than they err.
+static uint4 random_at;
 float Next() {
-  random_state = random_state * 747796405u + 2891336453u;
-  const uint word = ((random_state >> ((random_state >> 28u) + 4u)) ^ random_state) * 277803737u;
-  return float(((word >> 22u) ^ word) >> 8u) / 16777216.f;
+  uint4 v = random_at * 1664525u + 1013904223u;
+  v.x += v.y * v.w;
+  v.y += v.z * v.x;
+  v.z += v.x * v.y;
+  v.w += v.y * v.z;
+  v ^= v >> 16u;
+  v.x += v.y * v.w;
+  v.y += v.z * v.x;
+  v.z += v.x * v.y;
+  v.w += v.y * v.z;
+  ++random_at.w;
+  return float(v.z >> 8u) / 16777216.f;
 }
 
 float3 Ball() {
@@ -67,8 +78,7 @@ float3 TorchAt(float3 position, float3 normal) {
 void main(uint3 cell : SV_DispatchThreadID) {
   const float2 place = floor((float2(cell.xy) + own_grid.xy) * own_grid.z);
   if (any(place >= own_lens.zw)) return;
-  random_state = (cell.x + cell.y * 8192u) * 2246822519u + own_seed * 3266489917u;
-  Next();
+  random_at = uint4(own_seed ^ 0x5bd1e995u, cell.xy, 0u);
   SharcParameters params;
   params.hashGridParameters.cameraPosition = 0.f;
   params.hashGridParameters.logarithmBase = 2.f;
