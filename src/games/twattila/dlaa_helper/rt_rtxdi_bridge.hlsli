@@ -172,7 +172,7 @@ float RAB_GetLightSampleTargetPdfForSurface(RAB_LightSample light_sample, RAB_Su
   // light keeps the game's unshadowed light. The tiles list this trace's lights: one of the last trace's by its place here.
   const uint listed = light_sample.last ? DiCurrentLight(light_sample.light) : light_sample.light;
   if (listed >= 128u || SetBit(surface.members, listed) == 0u) return 0.f;
-  const float target = Luminance(DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, light_sample.last)));
+  const float target = Luminance(DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, light_sample.last), light_sample.position));
   // guard inert: a NaN target, only from a non-finite colour the addon sends (inf x 0): at d = 0 DiLight is 0, not NaN
   // (its NaN direction meets max / saturate, which return the other operand / 0:
   // spec:dxspecs@ba0b51c:d3d/archive/D3D11_3_FunctionalSpec.htm:442, :28865); proof pdf_1127-W4-7 (W4 part 7 passes

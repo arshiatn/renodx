@@ -21,7 +21,7 @@ struct NeeatFirstSurface {
   // W: a pick of such a torch, or of one past number 128, is thrown away; right on average, noisier with thousands of them.]
   float3 LightAt(uint light) {
     if (light >= 128u || SetBit(surface.members, light) == 0u) return 0.f;
-    return DiLight(surface.texel, surface.position, DiLightOf(light, false));
+    return DiLight(surface.texel, surface.position, DiLightOf(light, false), lights[light].xyz);
   }
 };
 
@@ -48,7 +48,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       // aim at the centre without it (rt_rtxdi_bridge.hlsli RAB_SamplePolymorphicLight).
       const float2 random = float2(NeeatRandom(rng), NeeatRandom(rng));
       float point_chance;
-      if (!DiVisible(origin, LightPoint(origin, lights[pick.light].xyz, light_size, random, point_chance))) continue;
+      if (!DiVisible(origin, LightPoint(origin, lights[pick.light].xyz, light_size, random, LightReal(pick.light), point_chance))) continue;
       light += NeeatLight(light_sampler, pick, point_chance, path, rng);
     }
   }

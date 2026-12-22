@@ -14,9 +14,11 @@
 // [NV: RTXPT Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.hlsli:107 SphereLight::CalcSample; a radius of 0: :278
 // PointLight::CalcSample, the centre.]
 // `chance`: the point's, over the solid angle (RTXPT's SolidAnglePdf; 1 for the centre, as there).
-// [OURS: from inside the sphere the centre: RTXPT gives no light there, the game lights such a surface.]
-float3 LightPoint(float3 origin, float3 center, float radius, float2 random, out float chance) {
-  chance = 1.f;
+// [OURS: from inside the sphere the centre: RTXPT gives no light there, the game lights such a surface.] A `real` light
+// (torch_falloff.hlsli) stays there as bright as at its radius [NV: the forest sample's shaders/scene/light_sampling.h:133,
+// max(distance^2, radius^2)]: its radiance over this chance, 1 / pi, is that light.
+float3 LightPoint(float3 origin, float3 center, float radius, float2 random, bool real, out float chance) {
+  chance = (real && radius > 0.f) ? 0.318309886f : 1.f;
   const float3 to_center = center - origin;
   const float distance_squared = dot(to_center, to_center);
   const float radius_squared = radius * radius;

@@ -11,6 +11,8 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SCENE_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SCENE_HLSLI_
 
+#include "../torch_falloff.hlsli"
+
 RaytracingAccelerationStructure scene : register(t0);
 RaytracingAccelerationStructure smoke_scene : register(t15);  // the smoke alone (SMOKE_MET: built)
 Texture2D<float4> positions : register(t1);  // world position, its distance from the camera (rt_positions; 0: sky)
@@ -139,7 +141,7 @@ cbuffer Lights : register(b4) {
   uint light_count;
   float4 light_colours[128];  // rgb
   uint4 light_previous[8];    // each light's place in the last trace's list, a byte each (255: new)
-  uint4 light_kinds[8];       // each light's falloff, a byte each (bridge v32 RT_LIGHT_*: 0 smooth, 1 linear)
+  uint4 light_kinds[8];       // each light's falloff, a byte each (bridge v32 RT_LIGHT_*: 0 smooth, 1 linear; + 8 a real light)
 #if defined(PATH_REGIR)
   ReGIR_Parameters regir;  // a paths request's onion around the camera (rt_d3d12.hpp REGIR_OFFSET)
 #endif
@@ -147,18 +149,20 @@ cbuffer Lights : register(b4) {
 
 static const uint LIGHT_LINEAR = 1u;  // dlaa_bridge.h RT_LIGHT_LINEAR
 
+// Light `index`'s kind byte (its word selected, not indexed).
+uint LightKind(uint index) {
+  const uint4 words = light_kinds[index >> 4u];
+  const uint lane = (index >> 2u) & 3u;
+  return (((lane == 0u) ? words.x : (lane == 1u) ? words.y : (lane == 2u) ? words.z : words.w) >> ((index & 3u) * 8u)) & 0xFFu;
+}
+
 // Whether light `index` falls off linearly, 1 - distance / reach, as the game's shader that drew it; else squared (smooth;
 // an older addon's lights all). Each site picks between its linear form and its smooth one written as before the kinds, so
 // the compiler orders the smooth lights' products as it did and their bytes stay.
-bool LightLinear(uint index) {
-  // Its byte (selected, not indexed).
-  const uint4 words = light_kinds[index >> 4u];
-  const uint lane = (index >> 2u) & 3u;
-  const uint kind = (((lane == 0u) ? words.x : (lane == 1u) ? words.y : (lane == 2u) ? words.z : words.w)
-                     >> ((index & 3u) * 8u))
-                    & 0xFFu;
-  return kind == LIGHT_LINEAR;
-}
+bool LightLinear(uint index) { return (LightKind(index) & LIGHT_LINEAR) != 0u; }
+
+// Whether light `index` is a real one (torch_falloff.hlsli): that falloff is then the one its brightness was fitted to.
+bool LightReal(uint index) { return (LightKind(index) & TORCH_REAL) != 0u; }
 
 // Where the rays toward a local light stop before it (metres; at most half the way): its lamp, torch or fire's wood.
 static const float LIGHT_CLEARANCE = 0.5f;
@@ -176,10 +180,32 @@ float Luminance(float3 color) {
 // rt_core.hpp Host::local_light_scale).
 static const uint SUN_LIGHT_TEXEL = 2u;
 
+// A real light's falloff at `surface` toward `light_point`: a point LightPoint picked on its sphere, or its centre for no picked
+// point (the two are the same where LightPoint gives the centre). `place` its centre and reach, `colour` with the diffuse scale.
+float RealLightFalloff(float4 place, float3 colour, bool linear_falloff, float3 surface, float3 light_point) {
+  if (!TorchGivesLight(colour)) return 0.f;
+  const float center_distance = distance(place.xyz, surface);
+  return all(light_point == place.xyz) ? TorchFalloff(linear_falloff, center_distance, place.w, light_size)
+                                       : TorchFalloffAtPoint(linear_falloff, center_distance, place.w, light_size);
+}
+
+// LightArriving's light of a real light, aimed at `light_point` as RealLightFalloff takes it.
+float3 RealLightArriving(uint index, float3 surface, float3 normal, float3 light_point, out float3 direction, out float light_distance) {
+  const float3 to_light = light_point - surface;
+  light_distance = length(to_light);
+  direction = to_light / max(light_distance, 1e-6f);
+  const float n_dot_l = dot(normal, direction);
+  if (n_dot_l <= 0.f) return 0.f;
+  const float diffuse_scale = sun[uint2(SUN_LIGHT_TEXEL, 0)].w;
+  const float3 colour = max(light_colours[index].rgb, 0.f) * ((diffuse_scale > 0.f) ? diffuse_scale : 1.f);
+  return colour * (RealLightFalloff(lights[index], colour, LightLinear(index), surface, light_point) * n_dot_l);
+}
+
 // What local light `index` gives a surface at `surface` facing `normal` (its colour at the game's diffuse scale, its
 // shader's falloff (LightLinear), its angle; 0 out of reach or behind), its direction and distance. Unscaled, the paths'
-// torch light in Attila came out 250 times the game's (walls blown out white, ATN's debug44).
+// torch light in Attila came out 250 times the game's (walls blown out white, ATN's debug44). A real light has no reach.
 float3 LightArriving(uint index, float3 surface, float3 normal, out float3 direction, out float light_distance) {
+  if (LightReal(index)) return RealLightArriving(index, surface, normal, lights[index].xyz, direction, light_distance);
   const float3 to_light = lights[index].xyz - surface;
   light_distance = length(to_light);
   direction = to_light / max(light_distance, 1e-6f);
@@ -194,6 +220,16 @@ float3 LightArriving(uint index, float3 surface, float3 normal, out float3 direc
   return max(light_colours[index].rgb, 0.f) * (falloff * falloff * n_dot_l) * ((diffuse_scale > 0.f) ? diffuse_scale : 1.f);
 }
 
+// The same with the direction and the distance toward `light_point`, a point of its sphere (rt_light_point.hlsli LightPoint).
+// The game's light stays the centre's; a real light is the point's, over its chance.
+float3 LightArriving(uint index, float3 surface, float3 normal, float3 light_point, out float3 direction, out float light_distance) {
+  if (LightReal(index)) return RealLightArriving(index, surface, normal, light_point, direction, light_distance);
+  const float3 arriving = LightArriving(index, surface, normal, direction, light_distance);
+  const float3 to_point = light_point - surface;
+  light_distance = length(to_point);
+  direction = to_point / max(light_distance, 1e-6f);
+  return arriving;
+}
 
 #if defined(OPACITY_MICROMAPS)
 #define SCENE_QUERY(query_flags) RayQuery<(query_flags), RAYQUERY_FLAG_ALLOW_OPACITY_MICROMAPS>

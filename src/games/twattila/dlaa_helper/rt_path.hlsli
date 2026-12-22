@@ -1254,7 +1254,7 @@ float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
     float chance;
     const float2 random = float2(Random(own_seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT)),
                                  Random(own_seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT + TORCH_KIND_SHIFT)));
-    const float3 to_point = LightPoint(surface, lights[pick.index].xyz, light_size, random, chance) - surface;
+    const float3 to_point = LightPoint(surface, lights[pick.index].xyz, light_size, random, LightReal(pick.index), chance) - surface;
     const float point_distance = length(to_point);
     if (LightReaches(surface, to_point / point_distance, point_distance)) sum += pick.arriving * weight;
   }

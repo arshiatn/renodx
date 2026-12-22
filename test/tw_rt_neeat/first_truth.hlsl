@@ -43,6 +43,6 @@ RWStructuredBuffer<float4> light_points : register(u4, space2);
 [numthreads(8, 8, 1)]
 void Points(uint3 id : SV_DispatchThreadID) {
   float chance;
-  const float3 light_point = LightPoint(float3(1.f, 0.f, 2.f), lights[0].xyz, light_size, (float2(id.xy) + 0.5f) / 64.f, chance);
+  const float3 light_point = LightPoint(float3(1.f, 0.f, 2.f), lights[0].xyz, light_size, (float2(id.xy) + 0.5f) / 64.f, false, chance);
   light_points[id.y * 64u + id.x] = float4(light_point, chance);
 }

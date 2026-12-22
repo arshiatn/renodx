@@ -57,12 +57,12 @@ void main(uint3 id : SV_DispatchThreadID) {
       const float weight = RTXDI_GetDIReservoirInvPdf(reservoir);
       if (light_sample.light < 128u && weight > 0.f && RAB_GetConservativeVisibility(surface, light_sample)) {
 #if defined(DI_PAIR)
-        DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, false), matte.rgb, shine.rgb);
+        DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, false), light_sample.position, matte.rgb, shine.rgb);
         const float light_distance = distance(surface.position, light_sample.position);
         matte = float4(DiKept(matte.rgb * weight), light_distance);
         shine = float4(DiKept(shine.rgb * weight / TwPointLightShineColour(DiLightSurface(surface.texel, surface.position))), light_distance);
 #else
-        light = DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, false)) * weight;
+        light = DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, false), light_sample.position) * weight;
 #endif
       }
     }
