@@ -61,7 +61,7 @@ static const uint FOG_LIGHTS = 512u;     // the local lights' light in the fog t
 // micromapped leaves' unknown states as known (no alpha tests for them: SceneRayFlags).
 static const uint FAST_LEAVES = 8192u;
 // The leaves have their opacity micromaps (dlaa_bridge.h RT_MICROMAPS, the player's Opacity Micromaps (Leaves), while the
-// helper bakes them: rt_d3d12.hpp leaf_micromaps_); without, CULL_NON_OPAQUE culls every leaf whole (TRACE_SURFACE).
+// helper bakes them: rt_d3d12.hpp leaf_micromaps_). No kernel asks since R-2609 (TraceSurface); the bit stays the host's.
 static const uint LEAF_MICROMAPS = 128u;
 // Importance-Sampled Torch Shadows (v18, dlaa_bridge.h RT_LIGHT_IMPORTANCE): rt_lights traces a few lights a pixel, picked
 // by what they give it (ReSTIR's candidates), the others keep their bits.
@@ -522,7 +522,7 @@ bool OccludedSolid(float3 origin, float3 direction, float range) {
   return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || Occluded(origin, direction, range, CUT_OUTS);
 }
 
-// TRACE_SURFACE's alpha-tested query (no micromaps, or LEAF_MICROMAPS off): uncapped by default, NVIDIA's way (P14,
+// TRACE_SURFACE's alpha-tested query: uncapped by default, NVIDIA's way (P14,
 // ATN 12-11: audit_ours_designs_1211 #29). Every candidate is alpha-tested and every pass committed, so the call keeps
 // the nearest pass, as RTXPT's scatter ray (src: RTXPT Rtxpt\Shaders\PathTracerBridgeDonut.hlsli :156-182,
 // traceScatterRay's `while (rayQuery.Proceed())`) and RTXDI's final visibility (src: RTXDI
@@ -569,7 +569,7 @@ static const bool SURFACE_CONTINUES = true;
                 query##_cap, query##_cap, SURFACE_CONTINUES)
 #endif
 
-// Whether kind B's alpha-tested scene blocks a ray (no micromaps, or LEAF_MICROMAPS off): TRACE_SURFACE_TESTED's rule
+// Whether kind B's alpha-tested scene blocks a ray: TRACE_SURFACE_TESTED's rule
 // as an accept-first query, so a sample is validated under the rule that made it (X09, Lin et al. 2022). Uncapped, it
 // is RTXPT's visibility ray (src: RTXPT Rtxpt\Shaders\PathTracerBridgeDonut.hlsli :119-142, traceVisibilityRay:
 // accept-first, no cap) and tests every candidate up to the sample, as the sample's ray did. Under SURFACE_CAPPED one
@@ -601,21 +601,12 @@ static bool SurfaceTestedOccluded(float3 origin, float3 direction, float range, 
 // Whether TRACE_SURFACE's surfaces block a ray (the smoke and the grass left out): the visibility of the samples its rays
 // found, the paths' and the reflections' (their validation, reuse, shift and final rays). src: Lin et al. 2022, "Generalized
 // Resampled Importance Sampling" (one target function in every domain: a sample tested by another visibility than the one
-// that made it biases its reuse; critic X09, fidelity rt_core F8 / B1). With opacity micromaps OccludedSolid (TRACE_SURFACE's
-// culled query and its cut-outs' alpha test, X10: the leaves' solid micro-triangles block, their unknown ones not), where
-// Occluded's alpha test let every leaf block: under canopies a reused sample's light went dark that the paths saw lit.
-// Else SurfaceTestedOccluded (TRACE_SURFACE's alpha test, uncapped as its rays; under SURFACE_CAPPED their cap and
-// re-trace too, d_p14_1205), also where the leaves have no micromaps (LEAF_MICROMAPS off), as TRACE_SURFACE
-// alpha-tests them there. CONTROL_VISIBILITY_ALPHA_TESTED: Occluded in every build, as before X10;
-// CONTROL_SURFACE_LEAVES_CULLED: OccludedSolid without leaf micromaps too. A macro where it is one call: the call each
-// site made before, so the controls compile to the same bytes.
-#if defined(OPACITY_MICROMAPS) && !defined(CONTROL_VISIBILITY_ALPHA_TESTED) && !defined(CONTROL_SURFACE_LEAVES_CULLED)
-bool SurfaceOccluded(float3 origin, float3 direction, float range) {
-  if ((flags & LEAF_MICROMAPS) == 0u) return SurfaceTestedOccluded(origin, direction, range, NO_GRASS_SMOKE);
-  return OccludedSolid(origin, direction, range);
-}
-#define SURFACE_OCCLUDED(origin, direction, range) SurfaceOccluded((origin), (direction), (range))
-#elif defined(OPACITY_MICROMAPS) && !defined(CONTROL_VISIBILITY_ALPHA_TESTED)
+// that made it biases its reuse; critic X09, fidelity rt_core F8 / B1): SurfaceTestedOccluded, TRACE_SURFACE's alpha test,
+// uncapped as its rays (under SURFACE_CAPPED their cap and re-trace too, d_p14_1205). Until R-2609 OccludedSolid with opacity
+// micromaps, as TRACE_SURFACE culled the leaves then. CONTROL_VISIBILITY_ALPHA_TESTED: Occluded in every build, as before X10;
+// CONTROL_SURFACE_LEAVES_CULLED: OccludedSolid. A macro where it is one call: the call each site made before, so the controls
+// compile to the same bytes.
+#if defined(OPACITY_MICROMAPS) && !defined(CONTROL_VISIBILITY_ALPHA_TESTED) && defined(CONTROL_SURFACE_LEAVES_CULLED)
 #define SURFACE_OCCLUDED(origin, direction, range) OccludedSolid((origin), (direction), (range))
 #elif defined(CONTROL_VISIBILITY_ALPHA_TESTED)
 #define SURFACE_OCCLUDED(origin, direction, range) Occluded((origin), (direction), (range), NO_GRASS_SMOKE)
@@ -624,10 +615,9 @@ bool SurfaceOccluded(float3 origin, float3 direction, float range) {
 #endif
 
 // The nearest surface along a ray of the Light Bounce, its paths or the reflections (its query, committed:
-// CommittedStatus says whether one was; the smoke left out). With opacity micromaps solid surfaces only, the leaves'
-// solid parts among them (an alpha test for every candidate nearer than the hit, grass by the dozen, made them cost up
-// to 30 ms a frame, ATN 2026-10-29), and the solid cut-outs where their alpha test passes (X10, below); else
-// alpha-tested, uncapped (TRACE_SURFACE_TESTED; with micromaps too where the leaves have none).
+// CommittedStatus says whether one was; the smoke and the grass left out): alpha-tested, uncapped (TRACE_SURFACE_TESTED), in
+// every build. R-2609: with opacity micromaps it was solid surfaces only, for the cost of the alpha tests (up to 30 ms a frame,
+// ATN 2026-10-29, with the grass still in this query).
 #if defined(OPACITY_MICROMAPS) && !defined(CONTROL_SURFACE_CUT_OUTS_CULLED)
 // TRACE_SURFACE's hit with opacity micromaps, read as a RayQuery's committed one (its callers' query.Committed*()).
 struct SurfaceHit {
@@ -680,17 +670,14 @@ struct SurfaceHit {
   SURFACE_TAKE_CENSUS(hit, query)                               \
   SURFACE_TAKE_HIT_OBJECT(query)
 
-// The culled query's nearest solid hit, then the solid cut-outs (CUT_OUTS) up to it, alpha-tested as TRACE_NEAREST (as
-// Occluded, the sun's and the lights' rays, and OccludedSolid's second query see them), the nearer kept. ours (X10, critic
-// rt_core B2): culled with the leaves, a cut-out's micro-triangles of no known state (its bake on its way; a wall's
-// triangle over more than a texture's width is unknown opaque, rt_omm_uvs) were holes to the paths, the bounce, SHaRC and
-// the reflections: light through thatched houses, fences, palisades; PathRadiance's sky test covered its misses only.
-// The leaves stay culled (their alpha tests' cost above); the cut-outs' own query keeps the alpha tests to them (2-state
-// where SceneRayFlags ran: rt_trace's shown ray under Fast Leaf Shadows, as its sun rays). Where the leaves have no
-// micromaps (LEAF_MICROMAPS off: the player's Opacity Micromaps (Leaves) off) the culled query lost every leaf: ours, the
-// alpha-tested query instead, as a GPU without DXR 1.2 traces (review rfx4b_ MUST 2). CONTROL_SURFACE_LEAVES_CULLED: culled
-// there too, as before. CONTROL_SURFACE_CUT_OUTS_CULLED: the culled query alone (and PathRadiance's sky test), today's macro
-// to the byte.
+// R-2609: every candidate the micromaps do not decide is alpha-tested, the leaves' too [NV: RTXPT PathTracerBridgeDonut.hlsli
+// :156-182 traceScatterRay, :119-154 traceVisibilityRay: mask 0xff, no cull; NRD-Sample RaytracingShared.hlsli CastRay]. Culled
+// as non-opaque, the paths' rays passed 99.95 % of the leaves they met first (a leaf without a micromap, or with its solid
+// parts unknown opaque, is a candidate): the bounce light 5.4 % too bright over the picture and twice as bright on leaves
+// (Attila day1, 4K), the trees' crowns missing in the reflections.
+// CONTROL_SURFACE_LEAVES_CULLED (tests): the culled query's nearest solid hit, then the solid cut-outs (CUT_OUTS) up to it,
+// alpha-tested as TRACE_NEAREST, the nearer kept (X10, critic rt_core B2). CONTROL_SURFACE_CUT_OUTS_CULLED (tests): the culled
+// query alone (and PathRadiance's sky test), today's macro to the byte.
 #if defined(SURFACE_HIT_OBJECT)
 SurfaceHit TraceSurface(RayDesc ray, out dx::HitObject hit_object) {
   hit_object = dx::HitObject::MakeNop();  // no hit
@@ -699,14 +686,11 @@ SurfaceHit TraceSurface(RayDesc ray) {
 #endif
   SurfaceHit hit = (SurfaceHit)0;
 #if !defined(CONTROL_SURFACE_LEAVES_CULLED)
-  if ((flags & LEAF_MICROMAPS) == 0u) {
-    TRACE_SURFACE_TESTED(tested, ray)
-    if (tested.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
-      SURFACE_TAKE(hit, tested)
-    }
-    return hit;
+  TRACE_SURFACE_TESTED(tested, ray)
+  if (tested.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+    SURFACE_TAKE(hit, tested)
   }
-#endif
+#else
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) solid;
   solid.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
   solid.Proceed();
@@ -718,6 +702,7 @@ SurfaceHit TraceSurface(RayDesc ray) {
   if (cut_out.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
     SURFACE_TAKE(hit, cut_out)
   }
+#endif
   return hit;
 }
 #if defined(SURFACE_HIT_OBJECT)
