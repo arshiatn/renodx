@@ -1530,6 +1530,7 @@
 - [x] 12-22 19:0x: R-2647: Both reviews' fixes are in (battle_start_b_1222 980ca3649), everything built and green on the card (11 of 11 battle start cases, 12 of 12 start and end cases). One short look at the author's own lines, then it merges first in its group. The times themselves still need the quiet window. Owner: coord.
 - [x] 12-22 19:0x: R-2545: Both last tests passed (edges 0.28 percent off, limit held; the light with and without the change is equal to 0.000 percent in two seeds). torch_history_1222 87bf6a28e is ready to merge: torch light may use last frame's scene, as RTXDI does. Owner: coord.
 - [x] 12-22 19:0x: R-2614: The second run (other random numbers) keeps the pick: with Ray Reconstruction no reuse has 9 to 11 percent less moving noise by day and night. The built form is byte for byte the measured one. Unified does not follow: there RTXDI's Full Sample reuses with its own settings for Ray Reconstruction; that row still has to be run. Owner: coord.
+- [x] 12-22 19:0x: R-2381: Before step N is coded: the MUST of torch_history_review_c (the triangle's own normal) goes into its brief. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
