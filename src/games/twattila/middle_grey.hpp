@@ -77,7 +77,7 @@ class Readback {
     if (!slot.staging || slot.format != desc.Format) {
       ComPtr<ID3D11Device> device;
       context->GetDevice(&device);
-      slot = {.format = desc.Format};
+      slot = {.staging = nullptr, .format = desc.Format};
       if (texture) {
         desc.Usage = D3D11_USAGE_STAGING;
         desc.BindFlags = 0;
@@ -87,7 +87,7 @@ class Readback {
         device->CreateTexture2D(&desc, nullptr, &staging);
         slot.staging = staging;
       } else {
-        const D3D11_BUFFER_DESC buffer_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_STAGING, .BindFlags = 0, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+        const D3D11_BUFFER_DESC buffer_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_STAGING, .BindFlags = 0, .CPUAccessFlags = D3D11_CPU_ACCESS_READ, .MiscFlags = 0, .StructureByteStride = 0};
         ComPtr<ID3D11Buffer> staging;
         device->CreateBuffer(&buffer_desc, nullptr, &staging);
         slot.staging = staging;

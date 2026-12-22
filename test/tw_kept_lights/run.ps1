@@ -65,7 +65,7 @@ $faults = @(
   @('awake_when_back', '(kept_[nearest].light.light == light) ? kept_[nearest].unchanged : 0', '0'),
   @('a_fire_sleeps', '.steady = std::min(known.steady + 1, MOVED_FRAMES)};', '.steady = std::min(known.steady + 1, MOVED_FRAMES), .unchanged = std::min(known.unchanged + 1, SLEEP_FRAMES)};'),
   @('from_the_last_frame', 'if (Distance(known.stood, drawn[now].light) <=', 'if (Distance(light, drawn[now].light) <='),
-  @('cut_not_looked_at', 'if (cut || picture_ == 0 || last_frame_ + 1 != frame)', 'if (picture_ == 0 || last_frame_ + 1 != frame)'),
+  @('cut_not_looked_at', 'if (cut || picture_ == 0 || last_frame_ + 1 != frame)', 'if ((cut && frame == 0) || picture_ == 0 || last_frame_ + 1 != frame)'),
   @('gap_not_looked_at', 'if (cut || picture_ == 0 || last_frame_ + 1 != frame)', 'if (cut || picture_ == 0)'),
   @('an_older_view', 'return (view.frame == frame) ?', 'return (view.frame != frame + 1) ?'),
   @('not_traced_is_a_cut', '    if (!cut && !view) return;', ''),
