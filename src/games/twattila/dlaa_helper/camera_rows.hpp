@@ -70,8 +70,10 @@ struct ClipMotion {
 };
 
 // Both ways from the bridge's view-projections (row vectors: the rows' transposes, frame_generation.hpp SetCamera), each moved
-// to `eye`, this frame's place, for both frames (RowsFromEye: the absolute ones hold numbers the size of the map, and their
-// float32 product was up to 0.2 pixel off at 1 km from the middle, 4K). In doubles, rounded once at the end.
+// to `eye`, this frame's place, for both frames [REF: Streamline 2.14.16 sl_consts.h:193-199, sl_matrix_helpers.h:135-170].
+// [OURS: the whole view-projection's inverse, in doubles, rounded once at the end. NVIDIA's inverts each camera's rigid view
+// and multiplies the projections in; the bridge holds last frame's camera as its view-projection alone.] The absolute rows'
+// float32 product was up to 0.3 pixel off at 1 km from the middle, 4K, near plane 1 m, and more with a nearer one.
 inline ClipMotion MotionBetweenClips(const float* view_projection, const float* previous_view_projection,
                                      std::span<const float, 3> eye) {
   const auto from_eye = [&](const float* stored) {

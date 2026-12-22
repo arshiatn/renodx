@@ -406,7 +406,6 @@ class RayReconstruction12 {
     constexpr size_t MAX_BARRIERS = size_t{INPUT_COUNT} + 1 + EXTRA_INPUTS;
     std::array<D3D12_RESOURCE_BARRIER, MAX_BARRIERS> barriers;
     UINT barrier_count = 0;
-    // The motion NVIDIA reads: its copy's render rect recorded first (motion_xy.hpp).
 #if defined(RENODX_TW_TEST_DLSS_TIMING)
     if (!test_times_) {
       const D3D12_QUERY_HEAP_DESC times = {.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP, .Count = 2};
@@ -424,6 +423,7 @@ class RayReconstruction12 {
       test_timed_width_ = request.width;
     }
 #endif
+    // The motion NVIDIA reads: its copy's render rect recorded first (motion_xy.hpp).
     ID3D12Resource* motion = (internal::MotionDirect() ? inputs_[MOTION].Get() : motion_xy_.Record(list, request.width, request.height));
     if (!created.empty()) {
       // R-2396: the Motion Vector Precision test reads the formats.
@@ -494,6 +494,9 @@ class RayReconstruction12 {
     if (NVSDK_NGX_FAILED(evaluation)) {
       // This list, which can hold the feature's creation, does not run: the feature is made again before its next use.
       created_ = {};
+#if defined(RENODX_TW_TEST_DLSS_TIMING)
+      test_timed_width_ = 0;
+#endif
       Refuse(key, std::format("Ray Reconstruction's evaluation failed (0x{:08X})", static_cast<uint32_t>(evaluation)));
       return false;
     }

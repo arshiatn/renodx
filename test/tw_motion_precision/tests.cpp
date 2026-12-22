@@ -40,12 +40,12 @@
 //    Ultra Performance, K at DLAA, M at Quality; Ray Reconstruction's Default and F at DLAA, Quality and Ultra Performance.
 //    D1: every output bit for bit the copy's with the R32G32B32A32_FLOAT share handed over. D2: the same with 1e9 in its z and
 //    w. The 16-bit pair at Quality: an R16G16B16A16_FLOAT share (z and w also infinite) against the R16G16_FLOAT one.
-//    CONTROLS at Ultra Performance: the same run twice gives the same bits; a motion 1 / 64 pixel further changes every
-//    reader's output; and L, K and M give different outputs at one size (the presets run).
+//    CONTROLS at Ultra Performance (K at DLAA, M at Quality): the same run twice gives the same bits; a motion 1 / 64 pixel
+//    further changes every reader's output; and L and K differ at DLAA, L and M at Quality (the presets run).
 // 6. directtime: Default and F, L, K and M at DLAA and Quality, copy and direct in turn (A B B A ...). A cell's time is the
 //    median of its requests after the first 8; Ray Reconstruction's holds the copy, DLSS's gets the copy's own time added
 //    (this test's, at that size). The direct form loses a cell when it is slower by more than the largest difference
-//    between two runs of one form.
+//    between two runs of one form (the noise), or when that noise is above the copy's own time (nothing decided).
 #include <windows.h>
 #include <d3d11_4.h>
 #include <d3d12.h>
@@ -1053,8 +1053,13 @@ void CheckDirect(Gpu* gpu) {
   constexpr uint32_t REQUESTS = 3;
   const auto run = [&](const std::vector<DirectCell>& of, const DirectForm& form) { return Direct(gpu, of, form, REQUESTS, true); };
   const DirectRun copy = run(cells, COPY_FORM);
+  // No bar: NVIDIA's Default can be F [NV: nvsdk_ngx_defs_dlssd.h:44 "Default model RR2"].
+  for (size_t index = 5; index < 8 && copy.hashes.size() == cells.size(); ++index) {
+    std::printf("REPORT: %s and F: %s output\n", cells[index].name, (copy.hashes[index] == copy.hashes[index + 3] ? "the same" : "different"));
+  }
   // The controls first: without them nothing below says anything.
-  const std::vector<DirectCell> ultra = at(SIZE_ULTRA);
+  std::vector<DirectCell> ultra = at(SIZE_ULTRA);
+  ultra.insert(ultra.begin() + 1, {cells[3], cells[4]});  // K and M run at one size each
   const DirectRun ultra_copy = run(ultra, COPY_FORM);
   const DirectRun ultra_again = run(ultra, {.name = "copy again"});
   CheckSame(ultra, ultra_copy, ultra_again, "CONTROL: the same run twice, the same bits");
@@ -1108,6 +1113,8 @@ void TimeDirect(Gpu* gpu) {
   };
   static const std::regex TIME(R"(inputs: motion |timing: (?:evaluation|Ray Reconstruction).*GPU ([0-9.]+) ms)");
   for (const bool direct : TURNS) {
+    // Before the copy's own time below: its PrepareSet starts this turn's helper, which reads the switch from here.
+    SetEnvironmentVariableW(L"RENODX_TW_TEST_MOTION_DIRECT", direct ? L"1" : nullptr);
     if (!direct) {
       const bridge_api::PrepareOptions options = {.motion_format = DXGI_FORMAT_R32G32_FLOAT, .depth_format = DXGI_FORMAT_R32_FLOAT};
       if (PrepareSet(gpu, options, false, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32_FLOAT) && HelperReady()) {
@@ -1152,8 +1159,16 @@ void TimeDirect(Gpu* gpu) {
       middle[form] = ((values[1] + values[2]) * 0.5) + (form == 0 ? added : 0.);
     }
     const double difference = middle[1] - middle[0];
+    const char* verdict = "no slower beyond the noise";
+    if (difference > noise) {
+      verdict = "SLOWER: this reader keeps its copy";
+    } else if (difference < -noise) {
+      verdict = "faster";
+    } else if (noise > copy_ms[cell.size.width == SIZE_DLAA.width ? 0 : 1]) {
+      verdict = "UNDECIDED (noise above the copy's own time): this reader keeps its copy";
+    }
     std::printf("%s: copy and evaluation %.4f ms, direct %.4f ms, difference %+.4f ms, noise %.4f ms: %s\n", cell.name, middle[0], middle[1], difference,
-                noise, (difference > noise ? "SLOWER: this reader keeps its copy" : (difference < -noise ? "faster" : "no slower beyond the noise")));
+                noise, verdict);
   }
 }
 
