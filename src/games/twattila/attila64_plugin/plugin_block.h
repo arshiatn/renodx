@@ -422,8 +422,10 @@ inline constexpr wchar_t INI_CONTACT_CORES[] = L"ContactCores";
 // out only that many bytes.
 inline constexpr wchar_t INI_OWN_NEAR_CODE_ARM[] = L"OwnNearCodeArm";
 // A test key: 0 gives the game code row's SSE4.1 forms (the line-of-sight multiplies' kernels) no slot, as on a CPU
-// without SSE4.1: their sites are checked only. Absent or any other value: the CPU decides.
+// without SSE4.1: their sites are checked only. STLF_SSE41_ARM_NO_CPU_BIT: the CPU's own answer reads as "no SSE4.1",
+// so a CPU that has it goes the way of one that lacks it. Absent or any other value: the CPU decides.
 inline constexpr wchar_t INI_STLF_SSE41_ARM[] = L"StlfSse41Arm";
+inline constexpr int STLF_SSE41_ARM_NO_CPU_BIT = 2;
 // A test key, 1..7: the PART_ bits of battle_step.hpp the contact split prefetches, of the build's PREFETCH_PARTS (the
 // bench's pair for one part); no key, or ContactPrefetch 0, changes nothing; any other value is said and changes nothing.
 inline constexpr wchar_t INI_CONTACT_PREFETCH_PARTS_ARM[] = L"ContactPrefetchPartsArm";
@@ -439,6 +441,14 @@ inline constexpr wchar_t INI_STLF_PAIR_ARM[] = L"StlfPairArm";
 // A test key: 0 keeps the sprite rows' AVX-512 stub out with GameCodeAvx512 on (the next form down is placed: the
 // bench's pair for that stub alone, on one DLL); any other value, or no key, changes nothing.
 inline constexpr wchar_t INI_SPRITE_ROWS_AVX512_ARM[] = L"SpriteRowsAvx512Arm";
+// Behind the game code row: 1 writes the soldier lists' has-items stubs (game_code.hpp HAS_ITEMS_LABELS), 0 leaves the
+// game's bytes at their four sites, checked, their groups in.
+inline constexpr wchar_t INI_HAS_ITEMS[] = L"HasItemsOnce";
+inline constexpr int HAS_ITEMS_DEFAULT = 0;
+// Behind the game code row: 1 writes the billboard count's prefetch stub (game_code.hpp FLAG_AHEAD), 0 leaves the game's
+// bytes at its site, checked, its group in.
+inline constexpr wchar_t INI_FLAG_AHEAD[] = L"BillboardFlagAhead";
+inline constexpr int FLAG_AHEAD_DEFAULT = 0;
 inline constexpr wchar_t INI_TWEAKS[] = L"Tweaks";  // check and publish the engine values at all
 // Absent: no change (Off); 0 Off, 1 Automatic, 2 On: sets CORE_EFFECTS / CORE_EFFECTS_AUTO at init (an A/B without the
 // add-on).
