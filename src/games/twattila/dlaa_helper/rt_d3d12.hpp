@@ -3486,6 +3486,18 @@ class RtScene12 {
       uploads.clear();
       batch_bytes = 0;
       list = (done && more) ? RecorderList() : nullptr;
+      if (list != nullptr) {
+        // The LOAD_LIST buffers' memory free again (their list done, the buffers let go) for the new list's, which activates it.
+        const std::unique_lock lock(load_rooms_mutex_);
+        for (LoadRoom& room : load_rooms_[LOAD_LIST]) {
+          // A large buffer's own heap goes, as it did: kept, they held 1.1 GB of video memory more at the load's peak.
+          std::erase_if(room.heaps, [](const ComPtr<ID3D12Heap>& heap) { return heap->GetDesc().SizeInBytes > LOAD_HEAP_BYTES; });
+          room.heap = 0;
+          room.used = 0;
+        }
+        const D3D12_RESOURCE_BARRIER aliasing = {.Type = D3D12_RESOURCE_BARRIER_TYPE_ALIASING};
+        list->ResourceBarrier(1, &aliasing);
+      }
       return done && (!more || list != nullptr);
     };
     std::vector<StageJob> resource_jobs;
@@ -3826,7 +3838,11 @@ class RtScene12 {
         std::memcpy(&slice_flags, entry + 8, sizeof(slice_flags));
         sheets_met_ = sheets_met_ || ((slice_flags >> 16) & RECORD_THIN) != 0;
       }
-      ComPtr<ID3D12Resource> vertices = Buffer(vertices_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+      // A mesh that may wait for its bake (below) keeps its vertices past this list: a buffer of its own.
+      ComPtr<ID3D12Resource> vertices =
+          ((bake_unbaked && mesh.foliage)
+               ? Buffer(vertices_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ)
+               : LoadBuffer(vertices_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, LOAD_LIST));
       uint8_t* mapped = nullptr;
       if (!vertices || FAILED(vertices->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) {
         *why = "no memory for a mesh's vertices";
@@ -3838,7 +3854,7 @@ class RtScene12 {
       // x, y, z), as WriteTriangle writes a live capture's: the player never runs the scene data for a recorded mesh.
       // [OURS: an upload of its own through CopyStaged; the BLAS's upload and build stay as they are.]
       const uint64_t positions_bytes = uint64_t{record.triangles} * 36;
-      Staged positions = {.buffer = Buffer(positions_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ),
+      Staged positions = {.buffer = LoadBuffer(positions_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, LOAD_LIST),
                           .offset = uint64_t{record.normal_offset} * 36, .length = positions_bytes};
       uint8_t* positions_mapped = nullptr;
       if (!positions.buffer || FAILED(positions.buffer->Map(0, nullptr, reinterpret_cast<void**>(&positions_mapped)))) {
@@ -3865,7 +3881,7 @@ class RtScene12 {
         ComPtr<ID3D12Resource> inputs;
         uint64_t indices_offset = 0;
         if (!BuildRecordedMicromaps(list, bake_bytes(chunk, sizeof(record) + transforms_bytes + vertices_bytes), std::addressof(mesh.micromaps), std::addressof(inputs), &indices_offset,
-                                    &uploads)) {
+                                    LOAD_LIST, &uploads)) {
           *why = "a mesh's micromaps could not be built";
           break;
         }
@@ -3902,8 +3918,8 @@ class RtScene12 {
       device_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
       mesh.blas = PlaceBlas(info.ResultDataMaxSizeInBytes, KEPT_POOL);
       mesh.bytes = info.ResultDataMaxSizeInBytes;
-      ComPtr<ID3D12Resource> scratch = Buffer(std::max<uint64_t>(info.ScratchDataSizeInBytes, 256), D3D12_HEAP_TYPE_DEFAULT,
-                                              D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+      ComPtr<ID3D12Resource> scratch = LoadBuffer(std::max<uint64_t>(info.ScratchDataSizeInBytes, 256), D3D12_HEAP_TYPE_DEFAULT,
+                                                  D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, LOAD_LIST);
       if (mesh.blas.address == 0 || !scratch) {
         *why = "no memory for a mesh's BLAS";
         break;
@@ -3935,7 +3951,7 @@ class RtScene12 {
       std::memcpy(set.descs.data(), chunk.data() + sizeof(record), uint64_t{record.clusters} * 16);
       if ((record.flags & SET_MICROMAPS) != 0 && !TestNoSetMicromaps()
           && !BuildRecordedMicromaps(list, bake_bytes(chunk, sizeof(record) + (uint64_t{record.clusters} * 16)), std::addressof(set.micromaps), std::addressof(set.micromap_inputs),
-                                     &set.micromap_indices, &uploads)) {
+                                     &set.micromap_indices, LOAD_KEPT, &uploads)) {
         *why = "a cluster set's micromaps could not be built";
       }
     }
@@ -4018,6 +4034,7 @@ class RtScene12 {
       if (why->empty()) *why = "the player's GPU work failed";
       return false;
     }
+    load_rooms_[LOAD_LIST] = {};  // the state's lists are done: their memory goes before the inputs come
     *first_frame = header.frame;
     gi_frame_ = UINT32_MAX;  // RTXDI's reservoirs are not recorded: its first frame starts without a history
     // F-T1K: the first ReSTIR GI history hop reads set 1 - reuse_parity_ of the kept ray starts; only set 0 is recorded
@@ -4237,7 +4254,7 @@ class RtScene12 {
       }
       if (!StageAll(input_jobs, report)) return false;
       for (StageJob& job : input_jobs) {
-        ComPtr<ID3D12Resource> kept = Buffer(job.staged.buffer->GetDesc().Width, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
+        ComPtr<ID3D12Resource> kept = LoadBuffer(job.staged.buffer->GetDesc().Width, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, LOAD_KEPT);
         if (!kept) {
           *report = std::format("{}: its {} has no room in video memory", path.filename().string(), job.name);
           return false;
@@ -4250,6 +4267,9 @@ class RtScene12 {
         *report = std::format("{}: its inputs could not be uploaded", path.filename().string());
         return false;
       }
+      // The copies are done (RunRecorderList waited for their fence): the uploads go, then the heaps they lay in.
+      uploads.clear();
+      load_rooms_[LOAD_LIST] = {};
       // Its inputs in video memory: the request keeps its block's and cluster sets' bytes alone.
       request.data.assign(file.block.begin(), file.block.end());
       request.data.insert(request.data.end(), file.sets.begin(), file.sets.end());
@@ -17516,11 +17536,15 @@ class RtScene12 {
     return joined;
   }
 
+  // How long a LoadBuffer's memory is its own: until its list is done (LoadRecordingState's flush, a request's
+  // copy in LoadPlayback), or as long as the scene.
+  enum LoadLifetime : uint32_t { LOAD_LIST = 0, LOAD_KEPT = 1 };
+
   // A bake's micromaps built again on `list` (LoadRecordingState): its inputs uploaded as Record uploads a CPU bake's (the
   // data, descs, indices at 256-byte places), its array (none when every triangle has a special index); the scratch kept in
-  // `keep` until the list is done. False: a truncated bake or no memory.
+  // `keep` until the list is done, its inputs for `inputs_lifetime`. False: a truncated bake or no memory.
   bool BuildRecordedMicromaps(ID3D12GraphicsCommandList4* list, std::span<const uint8_t> bytes, ComPtr<ID3D12Resource>* array, ComPtr<ID3D12Resource>* inputs,
-                              uint64_t* indices_offset, std::vector<ComPtr<ID3D12Resource>>* keep) {
+                              uint64_t* indices_offset, LoadLifetime inputs_lifetime, std::vector<ComPtr<ID3D12Resource>>* keep) {
     MicromapBytes sizes = {};
     if (bytes.size() < sizeof(sizes)) return false;
     std::memcpy(&sizes, bytes.data(), sizeof(sizes));
@@ -17530,7 +17554,7 @@ class RtScene12 {
     const uint8_t* data = bytes.data() + sizeof(sizes);
     const uint64_t descs_offset = Align(sizes.data, 256);
     *indices_offset = Align(descs_offset + descs_bytes, 256);
-    *inputs = Buffer(*indices_offset + (uint64_t{sizes.indices} * 4), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+    *inputs = LoadBuffer(*indices_offset + (uint64_t{sizes.indices} * 4), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, inputs_lifetime);
     uint8_t* mapped = nullptr;
     if (!*inputs || FAILED((*inputs)->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) return false;
     std::memcpy(mapped, data, sizes.data);
@@ -17555,11 +17579,11 @@ class RtScene12 {
     };
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
     device_->GetRaytracingAccelerationStructurePrebuildInfo(&array_inputs, &info);
-    *array = Buffer(info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
-                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE,
-                    D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
-    ComPtr<ID3D12Resource> scratch = Buffer(std::max<uint64_t>(info.ScratchDataSizeInBytes, 256), D3D12_HEAP_TYPE_DEFAULT,
-                                            D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+    *array = LoadBuffer(info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT,
+                        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_RAYTRACING_ACCELERATION_STRUCTURE,
+                        D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE, LOAD_KEPT);
+    ComPtr<ID3D12Resource> scratch = LoadBuffer(std::max<uint64_t>(info.ScratchDataSizeInBytes, 256), D3D12_HEAP_TYPE_DEFAULT,
+                                                D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON, LOAD_LIST);
     if (!*array || !scratch) return false;
     const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC build = {.DestAccelerationStructureData = (*array)->GetGPUVirtualAddress(),
                                                                        .Inputs = array_inputs,
@@ -17567,6 +17591,35 @@ class RtScene12 {
     list->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
     keep->push_back(std::move(scratch));
     return true;
+  }
+
+  // Buffer for the player's load, placed in a heap it shares (a load makes ~7000 buffers; a committed one waits ~1.3 ms for
+  // its memory). Its memory is not zeroed and may hold an earlier list's bytes: the load writes what the GPU reads.
+  ComPtr<ID3D12Resource> LoadBuffer(uint64_t bytes, D3D12_HEAP_TYPE heap_type, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES state, LoadLifetime lifetime,
+                                    std::source_location where = std::source_location::current()) {
+    const uint64_t taken = Align(bytes, D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT);
+    // A large kept one alone: in a shared heap it would leave the rest of the one before unused for good.
+    if (!load_rooms_on_ || (lifetime == LOAD_KEPT && taken > LOAD_HEAP_BYTES / 4)) return Buffer(bytes, heap_type, flags, state, where);
+    const D3D12_RESOURCE_DESC desc = BufferDesc(bytes, flags);
+    const std::unique_lock lock(load_rooms_mutex_);
+    LoadRoom& room = load_rooms_[lifetime][(heap_type == D3D12_HEAP_TYPE_DEFAULT) ? 1 : 0];
+    while (room.heap < room.heaps.size() && room.used + taken > room.heaps[room.heap]->GetDesc().SizeInBytes) {
+      ++room.heap;
+      room.used = 0;
+    }
+    if (room.heap == room.heaps.size()) {
+      const D3D12_HEAP_DESC heap_desc = {.SizeInBytes = std::max(taken, LOAD_HEAP_BYTES), .Properties = {.Type = heap_type},
+                                         .Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS | D3D12_HEAP_FLAG_CREATE_NOT_ZEROED};
+      ComPtr<ID3D12Heap> heap;
+      if (FAILED(device_->CreateHeap(&heap_desc, IID_PPV_ARGS(heap.GetAddressOf())))) return nullptr;
+      room.heaps.push_back(std::move(heap));
+    }
+    ComPtr<ID3D12Resource> buffer;
+    if (SUCCEEDED(device_->CreatePlacedResource(room.heaps[room.heap].Get(), room.used, &desc, state, nullptr, IID_PPV_ARGS(buffer.GetAddressOf())))) {
+      buffer->SetName(std::format(L"rt_d3d12.hpp:{}", where.line()).c_str());
+      room.used += taken;
+    }
+    return buffer;
   }
 
   // A recorded resource's bytes as StageRecorded laid them out for their target: an upload buffer (the player's: a copy of
@@ -18055,7 +18108,7 @@ class RtScene12 {
   bool UploadRecorded(ID3D12GraphicsCommandList* list, std::string_view name, ID3D12Resource* target, D3D12_RESOURCE_STATES state,
                       std::span<const uint8_t> bytes, std::vector<ComPtr<ID3D12Resource>>* uploads, std::string* why) {
     Staged staged;
-    if (!StageRecorded(name, target, bytes, 0, &staged, why)) return false;
+    if (!StageRecorded(name, target, bytes, 0, false, &staged, why)) return false;
     CopyStaged(list, staged, target, state);
     uploads->push_back(std::move(staged.buffer));
     return true;
@@ -18151,11 +18204,17 @@ class RtScene12 {
   // buffer's size this one's), a texture's subresources (or the top rows of its one: the vertex texture's; with `columns`,
   // a crop's, the left `columns` texels of them) by their footprints here, its format, size and subresources the recorded
   // ones. CopyStaged puts a crop in the target's top-left; the rest keeps what it held. False: `why` says what did not fit.
-  bool StageRecorded(std::string_view name, ID3D12Resource* target, std::span<const uint8_t> bytes, uint32_t columns, Staged* staged, std::string* why) {
+  // `loading`: for the player's load (StageAll), else a buffer the caller keeps as long as it wants.
+  bool StageRecorded(std::string_view name, ID3D12Resource* target, std::span<const uint8_t> bytes, uint32_t columns, bool loading, Staged* staged, std::string* why) {
     D3D12_RESOURCE_DESC desc = target->GetDesc();
     uint8_t* mapped = nullptr;
     const auto staging = [&](uint64_t upload_bytes) {
-      staged->buffer = Buffer(std::max<uint64_t>(upload_bytes, 256), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+      const uint64_t buffer_bytes = std::max<uint64_t>(upload_bytes, 256);
+      if (loading) {
+        staged->buffer = LoadBuffer(buffer_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, LOAD_LIST);
+      } else {
+        staged->buffer = Buffer(buffer_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+      }
       return staged->buffer && SUCCEEDED(staged->buffer->Map(0, nullptr, reinterpret_cast<void**>(&mapped)));
     };
     if (desc.Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
@@ -18207,14 +18266,14 @@ class RtScene12 {
     return true;
   }
 
-  // `jobs` staged at once, each on a thread of its own (StageRecorded only: it touches no shared state; the same bytes in the
-  // same uploads). False: `why` says the first that did not fit.
+  // `jobs` staged at once, each on a thread of its own (StageRecorded only: it shares LoadBuffer's rooms alone, under their
+  // lock; the same bytes in the uploads). False: `why` says the first that did not fit.
   bool StageAll(std::span<StageJob> jobs, std::string* why) {
     std::vector<std::string> reasons(jobs.size());
     std::vector<std::future<bool>> staging;
     for (size_t index = 0; index < jobs.size(); ++index) {
       staging.push_back(std::async(std::launch::async, [this, job = &jobs[index], reason = &reasons[index]] {
-        return StageRecorded(job->name, job->target, job->bytes, job->columns, &job->staged, reason);
+        return StageRecorded(job->name, job->target, job->bytes, job->columns, true, &job->staged, reason);
       }));
     }
     bool staged = true;
@@ -18949,6 +19008,19 @@ class RtScene12 {
 #endif
 
   ComPtr<ID3D12Device5> device_;
+#if defined(RENODX_RECORDER)
+  // The player's load (LoadBuffer): its buffers' heaps, by LoadLifetime and heap type. RENODX_TW_PLAY_COMMITTED_LOAD
+  // (tests): a committed buffer each, as before.
+  struct LoadRoom {
+    std::vector<ComPtr<ID3D12Heap>> heaps;
+    size_t heap = 0;    // the one buffers go into now
+    uint64_t used = 0;  // of it
+  };
+  static constexpr uint64_t LOAD_HEAP_BYTES = uint64_t{64} << 20;
+  std::shared_mutex load_rooms_mutex_;
+  std::array<std::array<LoadRoom, 2>, 2> load_rooms_;
+  const bool load_rooms_on_ = GetEnvironmentVariableW(L"RENODX_TW_PLAY_COMMITTED_LOAD", nullptr, 0) == 0;
+#endif
   bool dxr12_ = false;
   bool sharc_supported_ = false;  // SHaRC's shader model, 64-bit and 16-bit types
   bool warp_ = false;  // WARP (the harness's CPU runs): rt_place's MODE_FILL after the write
