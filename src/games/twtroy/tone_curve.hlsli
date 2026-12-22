@@ -41,8 +41,10 @@ float TroyExtendedWhite(float lift)
 }
 
 // HDR (Extended)'s curve input for the brightest channel, both over the white point: itself up to 1, back to 1 far above.
-// The picture is the curve there times peak / this: with this at 1, straight on. [OURS: no official curve. The game's
-// picture to the bit below white, no edge at white (the same slope on both sides), straight on within a stop above it]
+// The picture is the curve there times peak / this: with this at 1, straight on. [OURS, not RenoDX's Extended (the curve's
+// tangent above its knee, rysesonofrome/uncharted2extended.hlsli): from Troy's knee it leaves the game's picture at 0.26
+// of white, from this white point it halves the highlights. This one: the game's picture up to the white point, the same
+// slope there, straight on above]
 float TroyExtendedInput(float peak)
 {
   const float over = max(peak - 1.f, 0.f);

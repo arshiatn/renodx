@@ -2,9 +2,10 @@
 
 ### Review fixes: HDR picture, smoke, photo mode, sky (2026-12-22; built only, not run in game)
 
-- Fixed: **HDR (Extended)** changed the normal tones too. Up to white it is now the game's SDR picture exactly; only what is
-  brighter goes on into HDR. Just above white it is up to about 20 % (Highlight Expansion on) or 30 % (off) darker than before, the
-  brightest parts as before.
+- Fixed: **HDR (Extended)** changed the normal tones too. Up to about two thirds of SDR white (Highlight Expansion on) or
+  up to where the game clips (off) it is now the game's SDR picture exactly; brighter parts go on into HDR. Bright parts
+  just above that are up to 20 % (on) or 31 % (off) darker than in the last version, which had them too bright; the
+  brightest are as before.
 - Fixed: god rays and glow faded where the HDR picture was bright instead of where the game's picture is (every HDR mode).
 - Fixed: the game's colour grading was read at a slightly wrong brightness in the HDR modes (a small tint in normal tones).
 - Fixed: **Smoke Shadows** work for all ten kinds of smoke, also with the game's MSAA and lower effect settings (were two).
@@ -16,6 +17,8 @@
   0 to 1; the unit markers' highlight is no longer cut at white by the add-on.
 - Changed: **Exposure Meter Fix** is on by default (Extra; a saved Off is cleared once): the same view gets the same
   exposure every time on NVIDIA cards.
+- Changed: **Recommended** sets PsychoV30's Highlight Hue Shift to 1 (was 2). PsychoV35, which Recommended uses, ignores
+  it: you only see it if you switch to PsychoV30 afterwards.
 - Changed: **Shadow Map Size** (Experimental) also works at the second highest Shadows setting (the game's: 4096).
 
 To check in game: god rays and glow against a bright sky in HDR (Extended) and PsychoV35, DOF off and on; HDR (Extended)

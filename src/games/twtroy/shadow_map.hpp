@@ -19,8 +19,9 @@
 // (ATN's traces: 6144 x 6144, 3072 tiles). Troy's shadow setup (+0x2a07b8a) takes them per Shadows quality from a table
 // in its data (+0x2e81920: cascades, size, tile, the shadow LOD scale; quality 4: 4, 6144, 3072) into the shadow object
 // (+0x2978 / +0x297c the size as floats, +0x164 the tile, +0x168 the cascades), as Pharaoh's (twpharaohdynasties/shadow_map.hpp)
-// without its extreme-quality immediates. The two highest qualities' rows (3: 4, 4096, 2048) get the chosen size and half of it; read when the game
-// makes its shadows (start-up, Shadows changed). tools\tw\troy\par_t_shadow_rows.py found the table; test\tw_troy_tweaks reads it.
+// without its extreme-quality immediates. The two highest qualities' rows (3: 4, 4096, 2048) get the chosen size and half
+// of it; read when the game makes its shadows (start-up, Shadows changed). tools\tw\troy\par_t_shadow_rows.py found the
+// table; test\tw_troy_tweaks reads it.
 // Two Shadow Cascades Under Rays: the highest quality's row as the lowest's own (quality 1: 2 cascades, the tile the whole size:
 // they lie side by side) at the highest's size, and the split distances it reads as quality 1's: a table of 4 floats a row
 // (+0x2e81970, right after the sizes) by battle / campaign x quality, (+0x144 x 5 + +0x148) x 4 + cascade (+0x2a04f10,

@@ -355,6 +355,7 @@ struct Data {
   reshade::api::device* device = nullptr;
   reshade::api::resource buffer = {0u};
   bool logged_size = false;
+  bool logged_copy = false;
 };
 
 Data data;
@@ -399,6 +400,10 @@ void Keep(reshade::api::command_list* cmd_list) {
       }
     } else if (data.buffer.handle != 0u) {
       cmd_list->copy_resource({reinterpret_cast<uintptr_t>(source)}, data.buffer);
+      if (!data.logged_copy) {
+        data.logged_copy = true;
+        renodx::utils::log::i("[Total War] God rays and glow: the tone mapper's constants kept.");
+      }
     }
   }
   source->Release();
@@ -582,7 +587,6 @@ void BuildRuntimeData() {
     },
     twattila::graphics_page::Note(twattila::graphics_page::FULL_DOWNLOAD_NOTE, "General", twattila::graphics_page::WARNING_TINT,
                                   [] { return !twattila::dlaa_bridge::HelperInstalled(); }),
-    // Gamma Correction //////////////////////////////////////////////////////////////////////////////////////
     // Peak //////////////////////////////////////////////////////////////////////////////////////
     
     new renodx::utils::settings::Setting{
@@ -683,10 +687,6 @@ void BuildRuntimeData() {
           renodx::utils::settings::UpdateSettings({{"SwapChainEncoding", 2.f}});
         },
     },
-    // Extra //////////////////////////////////////////////////////////////////////////////////////
-
-
-    // FPS Limit //////////////////////////////////////////////////////////////////////////////////////
       new renodx::utils::settings::Setting{
         .key = "exposure",
         .binding = &shader_injection.exposure,
@@ -790,12 +790,9 @@ void BuildRuntimeData() {
         .default_value = 1.f,
         .label = "Highlight Expansion",
         .section = "User Grading",
-        .tooltip = "On: the highlights ACES squeezed into the top of its curve are\n"
-           "stretched back out into HDR headroom - the bright end Troy\n"
-           "compressed away comes back.\n\n"
-           "Off: unclipped SDR. Only what the game actually clipped expands,\n"
-           "which is very little.\n\n"
-           "Below that point it is the SDR image either way.",
+        .tooltip = "On: from about two thirds of SDR white up, highlights open up into HDR.\n"
+                   "Off: only what the game clips goes brighter.\n"
+                   "Everything darker is the game's SDR picture.",
         .labels = {"Off (Unclipped SDR)", "On"},
         .is_enabled = IsExtendedMode,
         .is_visible = IsExtendedMode,
@@ -1827,9 +1824,8 @@ void ConfigureAddon() {
       .default_value = 0.f,
       .label = "Shadow Map Size (Experimental)",
       .section = "Graphics (Experimental)",
-      .tooltip = "Sharper sun shadows that flicker less, at the two highest Shadows settings (the game's: 6144 and\n"
-                 "4096). More video memory\n"
-                 "(16384: 1 GB or more). Applies after a restart or after changing the game's Shadows option.",
+      .tooltip = "Sharper sun shadows that flicker less, at the two highest Shadows settings (game: 6144 and 4096).\n"
+                 "More video memory (16384: 1 GB or more). Applies after a restart or a change of the game's Shadows option.",
       .labels = {"Game's", "8192", "12288", "16384"},
   });
   settings.push_back(new renodx::utils::settings::Setting{
@@ -2234,6 +2230,14 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
   reshade::unregister_event<reshade::addon_event::destroy_device>(frame_copy::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(tone_mapping_constants::OnDestroyDevice);
+  {
+    const std::scoped_lock lock(frame_copy::mutex);
+    frame_copy::Destroy();
+  }
+  {
+    const std::unique_lock lock(tone_mapping_constants::data.mutex);
+    tone_mapping_constants::Destroy();
+  }
   reshade::unregister_event<reshade::addon_event::present>(OnPresent);
   twattila::test_hooks::Uninstall();
   twattila::pass_timing::Uninstall();
