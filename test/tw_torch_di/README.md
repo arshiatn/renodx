@@ -72,8 +72,8 @@ when every gate passes and every control fails.
 | M50 | the light match by place alone (the code before) | twin lights; night lights: >= 1 % of the DI pixels' light lost at 64 |
 | M51-M55 | rt_local_lights.hlsli: no rule for a DI pixel; the reach not compared; no tolerance for a flickering reach; no shadow for the unlisted light outside DI pixels; a shadow ratio of 0 taken for a DI pixel | twin lights |
 | M62 | light_stacks.hpp: a light's neighbours looked for in one search cell only | light stacks |
-| the list cut anywhere | the best lights alone, a stack parted (the code before) | fire stacks: >= 0.1 % of the DI points' light lost |
-| the stacks told by reach too | with both rows on, a stack by place + reach (as with one) | fire stacks: >= 0.1 % lost |
+| the list cut anywhere | the best lights alone, a stack parted (the code before) | fire stacks, each list: the worst point loses >= 1 % of its light (100 times the gate's bar) |
+| the stacks told by reach too | with both rows on, a stack by place + reach (as with one) | fire stacks: the same |
 | M56 | rt_local_lights.hlsli: the SSAO kept in a frame that asked DI | twin lights |
 | M2, M28, M32 | torch_di.hpp: the 8-bit UNORM test; the depth-stencil's ArraySize test; the channel view's kind test, each removed | checks: an sRGB view; a 2-slice depth-stencil; a 4x MSAA channel |
 | M29, M30, M31, M37 | torch_di.hpp: the offered copy's source, width, height test; the output merger's unordered access views, each not tested | game copy |

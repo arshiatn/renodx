@@ -1262,8 +1262,11 @@ void NightLights(const std::filesystem::path& folder, const Gate& gate, const Co
         const double light = std::max(double(total), 1e-6);
         light_sums[0] += total;
         light_sums[1] += wants[record][0];
-        // A share: at a light's rim its own amount is all float rounding (1 - distance / reach).
-        verdict.worst = std::max(verdict.worst, std::abs(game / light - wants[record][1] / std::max(double(wants[record][0]), 1e-6)));
+        // A share, each of its own total: at a light's rim the amount is all float rounding (1 - distance / reach), and a pixel
+        // only a rim reaches holds 6e-7 of light. Lit in one reckoning alone: the amounts.
+        const auto& [want_total, want_game] = wants[record];
+        verdict.worst = std::max(verdict.worst, (total > 0.f && want_total > 0.f) ? std::abs(double(game) / total - double(want_game) / want_total)
+                                                                                  : std::abs(double(total) - want_total));
         if (record_words[record * 16 + 11] == 0u) continue;
         ++verdict.di_pixels;
         all += total;
@@ -1480,10 +1483,10 @@ void FireStacks(const std::filesystem::path& folder, const Gate& gate, const Con
     const Verdict real = run(whole, room, words, both);
     gate("fire stacks, " + arm + ": every light once", real.points >= 10000 && real.worst <= 1e-4, text(real));
     const Verdict cut = run(plain, room, words, both);
-    control("the list cut anywhere (fire stacks, " + arm + ")", cut.points >= 10000 && cut.lost >= 1e-3, text(cut));
+    control("the list cut anywhere (fire stacks, " + arm + ")", cut.points >= 10000 && cut.worst >= 1e-2, text(cut));
     if (both) {
       const Verdict reach = run(by_reach, room, words, both);
-      control("the stacks told by reach too (fire stacks, " + arm + ")", reach.points >= 10000 && reach.lost >= 1e-3, text(reach));
+      control("the stacks told by reach too (fire stacks, " + arm + ")", reach.points >= 10000 && reach.worst >= 1e-2, text(reach));
     }
   }
 }
