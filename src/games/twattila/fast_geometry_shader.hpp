@@ -536,7 +536,9 @@ inline void Step(ID3D11Device* device, ID3D11DeviceContext* context) {
     if (context->GetData(state.window_end.Get(), nullptr, 0, D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK && device->GetDeviceRemovedReason() == S_OK) {
       state.window_end.Reset();
       for (Pattern& pattern : state.patterns) {
-        pattern.proven = pattern.proven || std::ranges::find(state.window_hashes, pattern.hash) != state.window_hashes.end();
+        if (std::ranges::find(state.window_hashes, pattern.hash) == state.window_hashes.end()) continue;
+        pattern.proven = true;
+        pattern.in_window = false;
       }
       internal::SettleShaders(&internal::mark, state.window_hashes, true);
     }

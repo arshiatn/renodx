@@ -19,7 +19,7 @@
 //   device    B-DEVICE: dropped and made again: asked, made, checked again. RENODX_TW_DEVICE_LOST set: no second try.
 //   vendor    RENODX_TW_FAKE_VENDOR=0x1002: 0 NVAPI calls, 0 files.
 //   bindings  what the game had bound is bound after every step (all stages, targets, blend, depth, raster, viewport).
-//   time      at most 2 ms of processor time in any one frame.
+//   time      (its own run) at most 2 ms of processor time in any one frame, the first one (NVAPI's start) too.
 // Device losses are pretended by the call, never made. A geometry shader IsFastGeometryShader refuses is never drawn.
 // tests.exe <twattila folder> <the game's shader dump> <part> [a planted fault (run.ps1 $Faults), which the part must catch]
 #include <windows.h>
@@ -244,6 +244,7 @@ struct Game {
   ComPtr<ID3D11Query> statistics;
   uint64_t primitives = 0;  // drawn by the add-on's steps
   uint64_t last_primitives = 0;
+  double first_ms = 0;
   double worst_ms = 0;
   size_t unmarked_draws = 0;  // steps that drew before the mark named every unproven shader
 };
@@ -318,7 +319,11 @@ static void Present(Game* game) {
   fgs::Step(game->device.Get(), game->context.Get());
   QueryThreadCycleTime(GetCurrentThread(), &end);
   game->context->End(game->statistics.Get());
-  game->worst_ms = std::max(game->worst_ms, static_cast<double>(end - begin) / CYCLES_A_MS);
+  const double step_ms = static_cast<double>(end - begin) / CYCLES_A_MS;
+  if (game->first_ms == 0) {
+    game->first_ms = step_ms;
+  }
+  game->worst_ms = std::max(game->worst_ms, step_ms);
   D3D11_QUERY_DATA_PIPELINE_STATISTICS statistics = {};
   HRESULT got = S_FALSE;
   for (const uint64_t start = GetTickCount64(); got == S_FALSE && GetTickCount64() - start < 5000;) {
@@ -427,6 +432,8 @@ static void PrintDebugMessages(ID3D11Device* device, int* errors) {
     auto* const message = reinterpret_cast<D3D11_MESSAGE*>(bytes.data());
     if (FAILED(queue->GetMessage(index, message, &size)) || message->Severity > D3D11_MESSAGE_SEVERITY_WARNING) continue;
     std::printf("debug layer, severity %d: %s\n", static_cast<int>(message->Severity), message->pDescription);
+    // The check's own target and the depth's are not bound, on purpose: what is written there is dropped.
+    if (message->ID == D3D11_MESSAGE_ID_DEVICE_DRAW_RENDERTARGETVIEW_NOT_SET) continue;
     ++*errors;
   }
 }
@@ -441,7 +448,7 @@ static void FirstPart() {
   int errors = 0;
   PrintDebugMessages(game.device.Get(), &errors);
   Row(calls.made == 1 && fgs::internal::state.checked == 1 && game.primitives == 128, std::format("one shader alone, the debug layer on: made {}, right {}, triangles {}: {}", calls.made, fgs::internal::state.checked, game.primitives, fgs::Name()));
-  Row(errors == 0, std::format("the debug layer: {} errors and warnings", errors));
+  Row(errors == 0, std::format("the debug layer: {} errors and other warnings", errors));
   fgs::Uninstall();
 }
 
@@ -654,6 +661,9 @@ static void ProvenPart() {
   WaitSaved(fgs::internal::mark, fgs::internal::mark.version);
   size_t proven = 0;
   for (const uint64_t hash : hashes) proven += OnFile("good", hash) ? 1 : 0;
+  soldiers({10, 11}, 610);
+  WaitSaved(fgs::internal::mark, fgs::internal::mark.version);
+  Row(MarkLine("good").size() == 4 + (7 * 17), "600 more: no shader written twice");
   Row(OnFile("good", hashes[10]) && OnFile("good", hashes[11]) && proven == 7 && MarkLine("testing") == "testing", std::format("600 frames: the two drawn are proven, {} in all (5 + 2)", proven));
 
   // A pretended loss, 10 frames after the last draw: nothing written.
@@ -872,7 +882,7 @@ static void TimePart() {
     Game game = MakeGame();
     Settle(&game);
     Require(fgs::internal::state.checked == 44, "the check did not pass");
-    std::printf("run %d: %.3f ms\n", run, game.worst_ms);
+    std::printf("run %d: %.3f ms, its first frame %.3f ms\n", run, game.worst_ms, game.first_ms);
     worst = std::max(worst, game.worst_ms);
     fgs::Uninstall();
   }
@@ -906,7 +916,7 @@ int main(int count, char** arguments) {
     fgs::nvapi_function = &CountedFunction;
     bool ran = false;
     for (const auto& [name, run] : parts) {
-      if (part != name && !(part == "all" && std::string_view(name) != "first")) continue;
+      if (part != name && !(part == "all" && std::string_view(name) != "first" && std::string_view(name) != "time")) continue;
       std::printf("---- %s%s%s\n", name, planted.empty() ? "" : ", planted: ", planted.c_str());
       run();
       ran = true;

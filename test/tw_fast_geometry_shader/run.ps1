@@ -76,7 +76,7 @@ $exits = @()
 try {
   $runs = @()
   if ($Parts -eq 'all' -or $asked -contains 'first') { $runs += , @('fast_geometry_shader.exe', 'first') }
-  if ($Parts -eq 'all') { $runs += , @('fast_geometry_shader.exe', 'all') }
+  if ($Parts -eq 'all') { $runs += @(, @('fast_geometry_shader.exe', 'all')) + @(, @('fast_geometry_shader.exe', 'time')) }
   foreach ($part in $asked | Where-Object { $_ -notin 'all', 'first' }) { $runs += , @('fast_geometry_shader.exe', $part) }
   foreach ($fault in $Faults) {
     foreach ($part in $fault.Parts) {
