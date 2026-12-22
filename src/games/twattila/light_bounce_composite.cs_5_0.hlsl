@@ -5,7 +5,9 @@
 
 // Light Bounce (Experimental): the bounce of a run of sun light draws in one compute pass over the light buffer's RGBA16F
 // twin (light_bounce.hpp EndRun), as RTXPT's combine adds its indirect light [NV: RTXPT DeferredLightingCombine.hlsl:47-68,
-// :146: diffuse colour x irradiance, a plain 32-bit sum stored with alpha 1]. The added light is the apply's own (its entry
+// :146: diffuse colour x irradiance, a plain 32-bit sum stored with alpha 1]. [OURS: without its energy term, :93-102's
+// diffuse *= 1 - FssEss + Fms Ems: it belongs to RTXPT's own specular; the game's materials have none on the ambient this light
+// replaces, so what comes in weighs as what was taken out.] The added light is the apply's own (its entry
 // point as a function: it reads SV_Position's pixel alone). Which pixels: those a draw of the run covered, by its stencil
 // test on the pixel's stencil byte (`material_id`); no two draws of a run take the same byte. [OURS: D3D11 draws each
 // lighting model by stencil, where RTXPT's G-buffer holds a material id for every pixel.]

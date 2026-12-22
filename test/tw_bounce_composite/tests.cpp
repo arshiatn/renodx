@@ -7,7 +7,8 @@
 //  1. (G4) At scale 1 with a denoiser on this bounce (Ray Reconstruction, NRD on the rays' bounce, ours) the added light is
 //     diffuse colour x bounce[texel] x strength, bit for bit, on every lighting model alike (RTXPT DeferredLightingCombine
 //     .hlsl:68; per draw also x the game's share where a test binds it), and its neighbours' correlation on independent noise at
-//     most 0.01; with none, or NRD on without the rays' bounce, today's window (correlation >= 0.3, the control). Directional:
+//     most 0.01; with none, NRD on without the rays' bounce, or a bounce that is not this frame's (held, or the frame before's:
+//     12-22 review b S3), today's window (correlation >= 0.3, the control). Directional:
 //     one texel's own gain, within 1e-4 of it; at least half of the pixels take a gain off 1.
 //  2. (G6 (a)) material_id is the stencil byte at every pixel of the view, the targets after it the ones before it.
 //  3. (G6 (b)) The added light alone (a black sun draw, fp32): the pixels above 0 are the same set per draw and by the
@@ -19,13 +20,19 @@
 //     compute unordered access views, the compute shader, its constants and the predicate are what they were, and a reader of
 //     the light (PS t1, PS t6, CS t3) sees the composite's light. A predicate that skips, set before the run's first draw or
 //     after its last, skips neither the camera's copy, material_id nor the composite, and still skips the game's next draw.
-//  6. (G6 (f)) OnRunEnd before a command whose own callback copies the light; the camera's constants written after the run's
+//  6. (G6 (f)) OnRunEnd before a command whose own callback copies the light; a copy command that the resource upgrade makes in
+//     its own callback (registered after InstallRunEnds, called after it) holds the composite's light, and InstallRunEnds after
+//     the resource upgrade leaves the light per draw (review b S2); the camera's constants written after the run's
 //     last draw change nothing; written inside the run (CameraUploaded) they end it at the next draw.
 //  7. (G6 (g)) Each ending command gives one composite, the next one none; a sun draw gives none. Draws that cannot join (a
 //     ninth, an overlapping stencil value, two stencil tests with nothing culled, blending, a depth test, another camera, a
 //     scissor, the game's share bound): the light after the frame within bar 4's step of the per-draw frame's (2 steps where a draw blends).
 //  8. (G6 (d), the module's half) SwitchTwin: rgb as the game's buffer held it bit for bit, alpha 1; slots and targets that
-//     held the game's hold the clone's views; refused with one line without a rule, or with a blend that reads alpha.
+//     held the game's hold the clone's views; refused with one line without a rule, or with a blend that reads alpha. The twin
+//     taken back (12-22, reviews a and b): by such a blend made after the switch, or because the sun draws stayed in the game's
+//     buffer, the clone is off for the buffer and its views, slots and targets hold the game's again, with the twin's light bit
+//     for bit (in the second case its own, untouched). A refusal is for that buffer alone; a resize or a lost device leaves no
+//     twin, refusal, material plane, blend note or reference to a texture of ours or the game's.
 //  9. (the NVIDIA check, 12-22) The RT/PT preset's bounce rays reach 1000 m (RTXPT RTGI.hlsl:108 TMax).
 // Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there).
 // tests.exe <repository root>; exit 0 = every bar holds.
@@ -50,6 +57,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <random>
 #include <string>
 #include <vector>
@@ -63,6 +71,10 @@
 extern "C" __declspec(dllexport) const char* const NAME = "Light Bounce composite test";
 static std::vector<std::string> log_lines;
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { log_lines.emplace_back(message); }
+// ReShade's events, each one's callbacks in the order they were registered.
+static std::map<reshade::addon_event, std::vector<void*>> listeners;
+extern "C" __declspec(dllexport) void ReShadeRegisterEvent(reshade::addon_event event, void* listener) { listeners[event].push_back(listener); }
+extern "C" __declspec(dllexport) void ReShadeUnregisterEvent(reshade::addon_event event, void* listener) { std::erase(listeners[event], listener); }
 
 namespace {
 
@@ -90,7 +102,14 @@ struct List : mock::CommandList {
   void get_private_data(const uint8_t[16], uint64_t* data) const override { *data = 0; }
   void set_private_data(const uint8_t[16], const uint64_t) override {}
 };
-mock::Device mock_device;
+struct Dev : mock::Device {
+  reshade::api::resource get_resource_from_view(reshade::api::resource_view view) const override {
+    ComPtr<ID3D11Resource> resource;
+    reinterpret_cast<ID3D11View*>(view.handle)->GetResource(&resource);
+    return {reinterpret_cast<uint64_t>(resource.Get())};
+  }
+};
+Dev mock_device;
 List commands;
 
 using Half4 = std::array<uint16_t, 4>;
@@ -662,8 +681,25 @@ void OneTexel() {
       }
     }
   }
-  bridge.reconstructing = false;
+  // Under a denoiser, but not this frame's bounce.
+  bridge.reconstructing = true;
   bridge.nrd_bounce = false;
+  for (const bool held : {true, false}) {
+    const Scene scene = MakeScene({.width = 1024, .height = 768, .plain_surface = true});
+    auto& objects = module::runtime.objects;
+    if (held) {
+      objects.held_frame = module::runtime.frame;
+      objects.history_index ^= 1;
+    } else {
+      objects.traced_frame = module::runtime.frame - 1;
+    }
+    for (const int form : {module::FORM_PER_DRAW, module::FORM_COMPOSITE}) {
+      const double correlation = Correlation(Read<Float4>(RunFrame(scene, {ALL}, form, DXGI_FORMAT_R32G32B32A32_FLOAT).texture.Get()), scene.width, scene.height);
+      Bar(1, correlation >= 0.3, Text("Ray Reconstruction, %s, %s: neighbours' correlation %.4f", held ? "a held frame's bounce" : "the frame before's bounce",
+                                      form == module::FORM_COMPOSITE ? "composite" : "per draw", correlation));
+    }
+  }
+  bridge.reconstructing = false;
 }
 
 // ---- 2-4. The composite against the per-draw apply ----
@@ -1022,6 +1058,35 @@ void OrderAndCamera() {
     }
   }
   Bar(6, most <= 1.0, Text("the camera written inside a run: %.2f steps from the per-draw frame", most));
+
+  // A copy command as the add-on's events see it: InstallRunEnds first, then the resource upgrade's callback, which makes the
+  // copy itself and ends the event (resource_upgrade.hpp OnCopyResource).
+  using CopyResource = reshade::addon_event_traits<reshade::addon_event::copy_resource>::decl;
+  SetEnvironmentVariableA("RENODX_TW_COMPOSITE", "2");
+  bounce::InstallRunEnds();
+  const bool taken = module::composite_form.load() == module::FORM_COMPOSITE;
+  const CopyResource upgrade = [](reshade::api::command_list*, reshade::api::resource from, reshade::api::resource to) {
+    context->CopyResource(reinterpret_cast<ID3D11Resource*>(to.handle), reinterpret_cast<ID3D11Resource*>(from.handle));
+    return true;
+  };
+  reshade::register_event<reshade::addon_event::copy_resource>(upgrade);
+  start();
+  for (const Sun& sun : suns) DrawSun(scene, light, sun);
+  bool copied = false;
+  for (void* listener : listeners[reshade::addon_event::copy_resource]) {
+    copied = reinterpret_cast<CopyResource>(listener)(&commands, {reinterpret_cast<uint64_t>(light.texture.Get())}, {reinterpret_cast<uint64_t>(copy.texture.Get())});
+    if (copied) break;
+  }
+  Bar(6, taken && copied && Read<Half4>(copy.texture.Get()) == expected, "a copy the resource upgrade makes in its own callback holds the composite's light");
+  End();
+  reshade::unregister_event<reshade::addon_event::copy_resource>(upgrade);
+  module::RunEnds::Unregister();
+  module::composite_form.store(module::FORM_PER_DRAW);
+  renodx::utils::resource::upgrade::shared.RegisterModule();
+  bounce::InstallRunEnds();
+  Bar(6, module::composite_form.load() == module::FORM_PER_DRAW && listeners[reshade::addon_event::copy_resource].empty(),
+      "the run ends installed after the resource upgrade: per draw");
+  SetEnvironmentVariableA("RENODX_TW_COMPOSITE", nullptr);
 }
 
 // ---- 7. What ends a run ----
@@ -1178,6 +1243,7 @@ void Twin() {
 
   static resource::ResourceUpgradeInfo rule = {
       .old_format = reshade::api::format::r11g11b10_float, .new_format = reshade::api::format::r16g16b16a16_float, .use_resource_view_cloning = true, .use_resource_view_hot_swap = true};
+  rule.usage_set = 0;
   const auto handle = [](auto* object) { return reinterpret_cast<uint64_t>(object); };
   resource::UpsertResourceInfo({handle(light.texture.Get())}, [&](resource::ResourceInfo* info, bool) {
     info->device = &mock_device;
@@ -1202,28 +1268,28 @@ void Twin() {
   Bar(8, runtime.twin.refused, "a rule without unordered access: refused");
   runtime.twin = {};
   rule.usage_set = static_cast<uint32_t>(reshade::api::resource_usage::unordered_access);
-  module::alpha_read.store(false);
   {
     reshade::api::blend_desc blend = {};
     blend.blend_enable[0] = true;
     blend.source_color_blend_factor[0] = reshade::api::blend_factor::one;
     blend.dest_color_blend_factor[0] = reshade::api::blend_factor::one;
     const reshade::api::pipeline_subobject subobject = {reshade::api::pipeline_subobject_type::blend_state, 1, &blend};
-    module::OnInitPipeline(nullptr, {}, 1, &subobject, {});
-    const bool plain = !module::alpha_read.load();
+    module::OnInitPipeline(&mock_device, {}, 1, &subobject, {});
+    const bool plain = module::alpha_reader.load() == nullptr;
     blend.dest_color_blend_factor[0] = reshade::api::blend_factor::dest_alpha;
-    module::OnInitPipeline(nullptr, {}, 1, &subobject, {});
+    module::OnInitPipeline(&mock_device, {}, 1, &subobject, {});
     module::SwitchTwin(context.Get(), device.Get(), light.texture.Get());
-    Bar(8, plain && module::alpha_read.load() && runtime.twin.refused, "a blend that reads the target's alpha: refused; an additive one is not such a blend");
-    module::alpha_read.store(false);
+    Bar(8, plain && module::alpha_reader.load() == &mock_device && runtime.twin.refused, "a blend that reads the target's alpha: refused; an additive one is not such a blend");
+    module::alpha_reader.store(nullptr);
     runtime.twin = {};
   }
-  // Read by a stage, then a target (D3D11 lets it be one of them at a time).
+  // Read by a stage, then a target (D3D11 lets it be one of them at a time): each its own switch, the clone off between them.
   context->OMSetRenderTargets(0, nullptr, nullptr);
   context->VSSetShaderResources(7, 1, light.srv.GetAddressOf());
   module::SwitchTwin(context.Get(), device.Get(), light.texture.Get());
   ComPtr<ID3D11ShaderResourceView> view;
   context->VSGetShaderResources(7, 1, &view);
+  module::TakeTwinBack(false);
   runtime.twin = {};
   ID3D11ShaderResourceView* const nothing = nullptr;
   context->VSSetShaderResources(7, 1, &nothing);
@@ -1237,10 +1303,154 @@ void Twin() {
   context->OMSetRenderTargets(0, nullptr, nullptr);
   const auto after = as_float(clone);
   Bar(8, after == before, "the clone holds the light bit for bit, alpha 1");
-  // Its draws stay in the game's own buffer all the same: refused, not switched again at every present.
-  module::SwitchTwin(context.Get(), device.Get(), light.texture.Get());
-  Bar(8, runtime.twin.refused, "the game's draws stayed in the old buffer: refused");
-  runtime.twin = {};
+  // The clone's state as the resource upgrade has it for the buffer and its two views.
+  const auto clone_on = [&] {
+    int on = 0;
+    resource::GetResourceInfo({handle(light.texture.Get())}, [&](const resource::ResourceInfo& info) { on += info.clone_enabled ? 1 : 0; });
+    for (const uint64_t one : {handle(light.srv.Get()), handle(light.rtv.Get())}) {
+      resource::GetResourceViewInfo({one}, [&](const resource::ResourceViewInfo& info) { on += info.clone_enabled ? 1 : 0; });
+    }
+    return on;
+  };
+  // Whether PS slot 5 and target 1 of the twin's reader and the light's target hold the game's own views (bound as the clone's).
+  Texture other_target = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS);
+  const auto bind_clone = [&](bool as_target) {
+    context->ClearState();
+    if (as_target) {
+      ID3D11RenderTargetView* const targets[] = {other_target.rtv.Get(), clone.rtv.Get()};
+      context->OMSetRenderTargets(2, targets, nullptr);
+    } else {
+      context->GSSetShaderResources(5, 1, clone.srv.GetAddressOf());
+    }
+  };
+  const auto holds_game = [&](bool as_target) {
+    std::array<ComPtr<ID3D11RenderTargetView>, 2> targets;
+    context->OMGetRenderTargets(1, &targets[0], nullptr);
+    std::array<ID3D11RenderTargetView*, 2> both = {};
+    context->OMGetRenderTargets(2, both.data(), nullptr);
+    for (ID3D11RenderTargetView* one : both) {
+      if (one != nullptr) one->Release();
+    }
+    ComPtr<ID3D11ShaderResourceView> read;
+    context->GSGetShaderResources(5, 1, &read);
+    return as_target ? (both[0] == other_target.rtv.Get() && both[1] == light.rtv.Get()) : (read == light.srv);
+  };
+  // A present: `seen` the game's own light buffer the frame's sun draws went to.
+  const auto present = [&](ID3D11Texture2D* seen) {
+    runtime.objects.device = device;
+    runtime.light_seen = seen;
+    bounce::Update(nullptr, {});
+  };
+  constexpr Float4 LATER = {2.5f, 0.375f, 6.f, 1.f};
+  const auto all = [](const std::vector<Float4>& picture, const Float4& value) { return std::ranges::all_of(picture, [&](const Float4& texel) { return texel == value; }); };
+  const auto read_again = [&](const Texture& texture) {
+    context->ClearState();
+    context->RSSetViewports(1, &viewport);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->VSSetShader(shaders.full_screen.Get(), nullptr, 0);
+    return as_float(texture);
+  };
+
+  Bar(8, clone_on() == 3, "the clone is on for the buffer and its views");
+  // Its draws stay in the game's own buffer all the same: refused, not switched again at every present; its light its own.
+  context->ClearRenderTargetView(clone.rtv.Get(), LATER.data());
+  bind_clone(false);
+  present(light.texture.Get());
+  Bar(8, runtime.twin.refused && !runtime.twin.texture && clone_on() == 0 && holds_game(false), "the game's draws stayed in the old buffer: refused, the clone off, the slot the game's");
+  Bar(8, read_again(light) == before, "its own light stays as the game's draws left it");
+  const auto refusals = lines();
+  present(light.texture.Get());
+  Bar(8, runtime.twin.refused && lines() == refusals, "refused for this buffer: not asked again, no second line");
+
+  // A resize: asked anew, the twin on again.
+  mock::Swapchain swapchain;
+  swapchain.owner = &mock_device;
+  bounce::OnDestroySwapchain(&swapchain, true);
+  present(light.texture.Get());
+  Bar(8, !runtime.twin.refused && runtime.twin.texture == clone.texture && clone_on() == 3, "a refusal does not outlive a resize");
+
+  // A blend that reads the target's alpha, made after the switch: the twin back at the next present, its light with it.
+  for (const bool as_target : {true, false}) {
+    context->ClearRenderTargetView(clone.rtv.Get(), LATER.data());
+    bind_clone(as_target);
+    reshade::api::blend_desc blend = {};
+    blend.blend_enable[0] = true;
+    blend.source_color_blend_factor[0] = reshade::api::blend_factor::one_minus_dest_alpha;
+    const reshade::api::pipeline_subobject subobject = {reshade::api::pipeline_subobject_type::blend_state, 1, &blend};
+    module::OnInitPipeline(&mock_device, {}, 1, &subobject, {});
+    present(nullptr);
+    const bool back = holds_game(as_target);
+    Bar(8, runtime.twin.refused && !runtime.twin.texture && clone_on() == 0 && back,
+        Text("a blend that reads alpha made after the switch: the clone off, the %s the game's", as_target ? "target" : "slot"));
+    Bar(8, all(read_again(light), LATER), "the game's buffer holds the twin's light bit for bit");
+    // A lost device takes the blend and the refusal with it.
+    bounce::OnDestroyDevice(&mock_device);
+    Bar(8, module::alpha_reader.load() == nullptr && !runtime.twin.refused, "a lost device leaves no refusal and no note of its blends");
+    present(light.texture.Get());
+    Bar(8, runtime.twin.texture == clone.texture && clone_on() == 3, "the clone goes on again after it");
+  }
+
+  // The references of ours to the textures: none after a resize or a lost device, the twin on and a run pending.
+  const auto references = [&] {
+    std::array<ULONG, 2> counts = {};
+    for (size_t index = 0; index < 2; ++index) {
+      ID3D11Texture2D* texture = (index == 0 ? light : clone).texture.Get();
+      texture->AddRef();
+      counts[index] = texture->Release();
+    }
+    return counts;
+  };
+  const Scene scene = MakeScene({.width = WIDTH, .height = HEIGHT});
+  for (const bool lost : {false, true}) {
+    context->ClearState();
+    bounce::OnDestroySwapchain(&swapchain, true);
+    const auto without = references();
+    present(light.texture.Get());
+    runtime.objects.device = device;
+    context->ClearState();
+    twattila::material_id::Update();
+    twattila::material_id::Write(context.Get(), device.Get(), scene.depth_view.Get(), {scene.view_width, scene.view_height});
+    runtime.run = {.context = context, .light = clone.texture, .light_write = runtime.twin.write};
+    module::run_pending.store(true);
+    const auto with = references();
+    if (lost) {
+      bounce::OnDestroyDevice(&mock_device);
+      twattila::material_id::OnDestroyDevice(device.Get());
+    } else {
+      bounce::OnDestroySwapchain(&swapchain, true);
+    }
+    Bar(8, with[1] > without[1] && references() == without && !runtime.twin.texture && !runtime.twin.refused && !runtime.run.context && !module::run_pending.load()
+               && !twattila::material_id::state.depth,
+        lost ? "a lost device leaves no twin, run or material plane, and no reference" : "a resize leaves no twin, run or material plane, and no reference");
+    if (!lost) Bar(8, clone_on() == 0, "a buffer the game keeps over a resize is in its own format again");
+  }
+
+  // A new light buffer beside a refusal and beside a twin of the last one.
+  const Texture next_light = Make(WIDTH, HEIGHT, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
+  const Texture next_clone = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS);
+  context->ClearRenderTargetView(next_light.rtv.Get(), LATER.data());
+  resource::UpsertResourceInfo({handle(next_light.texture.Get())}, [&](resource::ResourceInfo* info, bool) {
+    info->device = &mock_device;
+    info->resource = {handle(next_light.texture.Get())};
+    info->clone_target = &rule;
+    info->clone = {handle(next_clone.texture.Get())};
+  });
+  for (const bool refused : {true, false}) {
+    if (refused) {
+      runtime.twin = {.original = light.texture.Get(), .refused = true};
+    } else {
+      present(light.texture.Get());
+    }
+    present(next_light.texture.Get());
+    Bar(8, runtime.twin.texture == next_clone.texture && !runtime.twin.refused && all(read_again(next_clone), LATER),
+        refused ? "a new light buffer after a refused one: its twin on, with its light" : "a new light buffer after one with a twin: its twin on, with its light");
+    context->ClearState();
+    bounce::OnDestroySwapchain(&swapchain, true);
+  }
+  // A buffer the game let go between its last draw and the present: no refusal.
+  resource::UpdateResourceInfo({handle(next_light.texture.Get())}, [](resource::ResourceInfo* info) { info->destroyed = true; });
+  present(next_light.texture.Get());
+  Bar(8, !runtime.twin.refused && !runtime.twin.texture, "a buffer already let go at the present: nothing refused");
 }
 
 }  // namespace

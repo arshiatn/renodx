@@ -14,7 +14,7 @@ $external = Join-Path $repairRoot 'external'
 if ($OutDir -eq '') { $OutDir = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_bounce_composite' }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
-# Name, the bar that must fail, file, the text (once in it), its replacement.
+# Name, the bar that must fail, file, the text (once in it), its replacement; of a shader file: the composite's build it changes.
 $bounce = 'light_bounce.hpp'
 $faults = @(
   @('M1', 5, $bounce, "  for (const BoundView& bound : light_views) {`n    (native->*bound.set)(bound.slot, 1, bound.view.GetAddressOf());`n  }`n", ''),
@@ -23,18 +23,30 @@ $faults = @(
   @('M4', 5, $bounce, 'const UINT write_slots = UavSlots(native);', 'const UINT write_slots = 1;'),
   @('M5', 6, $bounce, '{objects.run_camera.Get(), objects.constants.Get(), objects.run_constants.Get()}',
     '{run.camera.Get(), objects.constants.Get(), objects.run_constants.Get()}'),
-  @('M6', 7, $bounce, "    EndRun(native);`n    return false;`n  }`n  EndRun(native);`n  if (reason == nullptr && !objects.run_constants)",
-    "    return false;`n  }`n  EndRun(native);`n  if (reason == nullptr && !objects.run_constants)"),
-  @('M7', 3, $bounce, "`n  run.constants.entries[0] = entry;", "`n  entry.function = D3D11_COMPARISON_ALWAYS;`n  run.constants.entries[0] = entry;"),
-  @('M8', 1, 'light_bounce_composite.cs_5_0.hlsl', 'added.rgb, 1.f);', 'added.rgb * ((material & 3u) == 3u ? 0.6f : 1.f), 1.f);'),
+  @('M6', 7, $bounce, "        internal::EndRun(native);`n        return false;`n      }`n      internal::EndRun(native);`n      if (reason == nullptr && !objects.run_constants)",
+    "        return false;`n      }`n      internal::EndRun(native);`n      if (reason == nullptr && !objects.run_constants)"),
+  @('M7', 3, $bounce, "`n      run.constants.entries[0] = entry;", "`n      entry.function = D3D11_COMPARISON_ALWAYS;`n      run.constants.entries[0] = entry;"),
+  @('M8', 1, 'light_bounce_composite.cs_5_0.hlsl', 'added.rgb, 1.f);', 'added.rgb * ((material & 3u) == 3u ? 0.6f : 1.f), 1.f);',
+    'light_bounce_composite_direct'),
   @('M9', 7, $bounce, "  light_bounce::EndRun(native);`n  return {};", '  return {};'),
   @('M10', 1, $bounce, '.direct = objects.bounce_scale == 1', '.direct = false && objects.bounce_scale == 1'),
-  @('M11', 8, $bounce, 'alpha_read.store(true, std::memory_order_relaxed);', 'alpha_read.store(false, std::memory_order_relaxed);'),
-  @('M12', 5, $bounce, "    const PredicateOff predicate_off(native);`n    frame_history::KeepCamera", '    frame_history::KeepCamera'),
+  @('M11', 8, $bounce, 'alpha_reader.store(device, std::memory_order_relaxed);', 'alpha_reader.store(nullptr, std::memory_order_relaxed);'),
+  @('M12', 5, $bounce, "        const PredicateOff predicate_off(native);`n        frame_history::KeepCamera", '        frame_history::KeepCamera'),
   @('M13', 7, $bounce, '} else if (share) {', '} else if (false) {'),
-  @('M14', 9, 'rays_preset.hpp', '1000.f}', '50.f}'))
+  @('M14', 9, 'rays_preset.hpp', '1000.f}', '50.f}'),
+  # Directional's gain taken at the trace's normal, not the pixel's.
+  @('M15', 1, 'light_bounce_apply.hlsli', 'pinned.zonal, facing);', 'pinned.zonal, normalize(sh.trace_normal));', 'light_bounce_composite_sh_direct'),
+  @('M16', 8, $bounce, 'if (internal::runtime.twin.texture && internal::alpha_reader', 'if (false && internal::alpha_reader'),
+  @('M17', 8, $bounce, 'resource::upgrade::DeactivateCloneHotSwap(owner, {reinterpret_cast<uint64_t>(own.Get())});', ''),
+  @('M18', 8, $bounce, "  internal::TakeTwinBack(false);`n  internal::DropRun();`n", ''),
+  @('M19', 1, $bounce, ' && objects.traced_frame == runtime.frame && !held', ''),
+  @('M20', 6, $bounce, '  internal::RunEnds::Register();', ''),
+  @('M21', 6, $bounce, 'if (renodx::utils::resource::upgrade::shared.data != nullptr)', 'if (false)'),
+  @('M22', 8, $bounce, '  internal::alpha_reader.compare_exchange_strong(reader, nullptr);', ''),
+  @('M23', 8, $bounce, '!(internal::runtime.twin.refused && internal::runtime.twin.original == light)', '!internal::runtime.twin.refused'),
+  @('M24', 8, $bounce, '    if (SUCCEEDED(device->CreateTexture2D(&desc, nullptr, through', '    if (false && SUCCEEDED(device->CreateTexture2D(&desc, nullptr, through'))
 $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
-$programs = @(if ($Mutants) { $faults | Where-Object { $Only.Count -eq 0 -or $Only -contains $_[0] } } else { , @('', 0, '', '', '') })
+$programs = @(if ($Mutants) { $faults | Where-Object { $Only.Count -eq 0 -or $Only -contains $_[0] } } else { , @('', 0, '', '', '', '') })
 
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
@@ -42,20 +54,23 @@ if ($Step -ne 'run') {
   Set-Location -LiteralPath $OutDir
   $fxc = (Select-String -LiteralPath (Join-Path $repairRoot 'build\CMakeCache.txt') -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value
   foreach ($program in $programs) {
-    $name, $bar, $file, $from, $to = $program
+    $name, $bar, $file, $from, $to, $shader = $program
     $overlay = @()
     if ($name -ne '') {
       $source = Join-Path $repairRoot "src\games\twattila\$file"
       $text = [IO.File]::ReadAllText($source) -replace "`r`n", "`n"
       if (($text.Length - $text.Replace($from, '').Length) -ne $from.Length) { throw "$name`: its place in $file changed" }
       $changed = Join-Path $OutDir "$name.hpp"
-      if ($file -like '*.hlsl') {
-        # The composite's shader changed: its `_direct` build (the one bar 1 is about) into a copy of its embedded header.
-        $hlsl = Join-Path $OutDir "$name.hlsl"
-        [IO.File]::WriteAllText($hlsl, "#define LIGHT_BOUNCE_DIRECT`n" + $text.Replace($from, $to))
-        & $fxc /nologo /O3 /T cs_5_0 /E main /I (Split-Path -Parent $source) /Fo (Join-Path $OutDir "$name.cso") $hlsl | Out-Null
+      if ($shader) {
+        # A shader file changed: the build of the composite its bar is about, from a copy of the Light Bounce's shader files,
+        # into a copy of that build's embedded header.
+        $folder = Join-Path $OutDir $name
+        New-Item -ItemType Directory -Force -Path $folder | Out-Null
+        Copy-Item -Force -Path (Join-Path $repairRoot 'src\games\twattila\light_bounce*.hlsl*') -Destination $folder
+        [IO.File]::WriteAllText((Join-Path $folder $file), $text.Replace($from, $to))
+        & $fxc /nologo /O3 /T cs_5_0 /E main /I (Split-Path -Parent $source) /Fo (Join-Path $OutDir "$name.cso") (Join-Path $folder "$shader.cs_5_0.hlsl") | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "$name`: fxc failed" }
-        $source = Join-Path $Include 'embed\light_bounce_composite_direct.h'
+        $source = Join-Path $Include "embed\$shader.h"
         $code = [IO.File]::ReadAllBytes((Join-Path $OutDir "$name.cso")) -join ', '
         [IO.File]::WriteAllText($changed, [regex]::Replace([IO.File]::ReadAllText($source), '(?s)(_base\[\] = \{).*?\};', "`${1}`n$code};"))
       } else {

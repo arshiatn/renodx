@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// The stencil byte of each pixel, the game's lighting model, into `material_id` (light_bounce.hpp WriteMaterial), as
+// The stencil byte of each pixel, the game's lighting model, into `material_id` (material_id.hpp Write), as
 // RTXPT's G-buffer holds an 8-bit shader id [NV: RTXPT GBufferBindings.hlsli:30, :41-46, :61-63]: light_bounce_composite
 // reads it while the depth-stencil texture is the game's target again.
 Texture2D<uint2> t_stencil : register(t0);  // X24_TYPELESS_G8_UINT: the stencil in g
