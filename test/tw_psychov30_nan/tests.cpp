@@ -1,6 +1,6 @@
 // PsychoV30's NaN / infinity guards (twattila/psycho_test30.hlsli) on the GPU, compiled with the build's flags (/Gec, no
 // /Gis). fxc warns X3577 ("value cannot be NaN, isnan() may not be necessary") at some of them and drops the test: a
-// constant argument, a clamped one, but also a value read from a texture or a buffer, NaN or not (attila.cpp); elsewhere
+// constant argument, a clamped one, but also a value read from a texture or a typed buffer, NaN or not (attila.cpp); elsewhere
 // it keeps isnan as `ne x, x` and isinf as a bit test. The guards here are the plain isnan: the games without
 // twattila/shared.h's bit test. v30.hlsl as shipped against the control: the same file with every isnan / isinf false (NO_GUARDS).
 // 1. Finite inputs (grey ramp, 48 hues, fire, out-of-gamut and extreme values) x 15 slider sets (defaults, SDR output,

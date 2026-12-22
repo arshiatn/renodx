@@ -1,6 +1,6 @@
 // Attila's PsychoV30 / V31 / V35 on one colour per pixel, for attila.cpp: twattila/hdr_to_screen.hlsli as the game's last
 // pass has it, compiled by run.ps1 as ps_4_0 and ps_5_0 (t01-t04, t05-t08) with the build's flags, once from this tree and
-// once from the base (/I the tree's root). curve: the tone mapper alone; screen: the whole pass.
+// once from the base (/I the root of its headers). curve: the tone mapper alone; screen: the whole pass.
 cbuffer hdr_to_screen_PS : register(b3) {
   float4x4 colour_matrix : packoffset(c2);
 }

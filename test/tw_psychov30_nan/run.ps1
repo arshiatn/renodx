@@ -1,11 +1,11 @@
 # PsychoV30's NaN / infinity guards on the GPU (tests.cpp): twattila/psycho_test30.hlsli compiled with the build's flags as
 # shipped and without its guards (the control). amd64.
-# Then Attila's V30 / V31 / V35 (attila.cpp, on WARP): this tree's shaders beside -Base's (the commit before the guards
-# tested the bits).
-# The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
+# Then Attila's V30 / V31 / V35 (attila.cpp): this tree's shaders beside the base's, the same headers without shared.h's
+# `#define isnan` (fxc's own isnan).
+# The exe runs hold a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket, not no lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
-param([string]$Lock = '', [switch]$Warp, [switch]$NoLock, [string]$Base = '1d231a516')
+param([string]$Lock = '', [switch]$Warp, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_psychov30_nan'
@@ -29,13 +29,14 @@ foreach ($build in @(@($ours, 'main', @()), @($control, 'main', @('/D', 'NO_GUAR
 
 # Attila's: one source, the headers of this tree or of the base (/I).
 $baseRoot = Join-Path $testBuild 'base_src'
-if (Test-Path -LiteralPath $baseRoot) { Remove-Item -LiteralPath $baseRoot -Recurse -Force }
-New-Item -ItemType Directory -Force -Path $baseRoot | Out-Null
-& git -C $repairRoot archive --format=tar -o "$baseRoot.tar" $Base -- src/shaders src/games/twattila
-if ($LASTEXITCODE -ne 0) { throw "git archive $Base failed" }
-& "$env:SystemRoot\System32\tar.exe" -xf "$baseRoot.tar" -C $baseRoot
-if ($LASTEXITCODE -ne 0) { throw "tar of $baseRoot.tar failed" }
-Remove-Item -LiteralPath "$baseRoot.tar"
+New-Item -ItemType Directory -Force -Path (Join-Path $baseRoot 'src\games') | Out-Null
+Copy-Item -LiteralPath (Join-Path $repairRoot 'src\shaders') -Destination (Join-Path $baseRoot 'src') -Recurse -Force
+Copy-Item -LiteralPath (Join-Path $repairRoot 'src\games\twattila') -Destination (Join-Path $baseRoot 'src\games') -Recurse -Force
+$baseShared = Join-Path $baseRoot 'src\games\twattila\shared.h'
+$sharedText = [IO.File]::ReadAllText($baseShared)
+$isnanLine = [regex]'(?m)^#define isnan\(x\) renodx::math::IsNaN\(x\)\r?\n'
+if ($isnanLine.Matches($sharedText).Count -ne 1) { throw 'twattila/shared.h: not one "#define isnan" line, no base to compare with' }
+[IO.File]::WriteAllText($baseShared, $isnanLine.Replace($sharedText, ''))
 foreach ($side in @(@('tree', $repairRoot), @('base', $baseRoot))) {
   $folder = Join-Path $testBuild $side[0]
   New-Item -ItemType Directory -Force -Path $folder | Out-Null
@@ -56,8 +57,6 @@ Set-Location -LiteralPath $testBuild
 if ($LASTEXITCODE -ne 0) { throw 'PsychoV30 NaN test compile failed' }
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "$testRoot\attila.cpp" /Fe:attila.exe /link /OPT:REF /OPT:ICF d3d11.lib
 if ($LASTEXITCODE -ne 0) { throw 'Attila NaN test compile failed' }
-& (Join-Path $testBuild 'attila.exe') (Join-Path $testBuild 'tree') (Join-Path $testBuild 'base')
-if ($LASTEXITCODE -ne 0) { throw 'Attila NaN test failed' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 $callerWarp = $env:RENODX_TW_TEST_WARP
@@ -76,6 +75,8 @@ if ($Warp) {
 try {
   & (Join-Path $testBuild 'psychov30_nan.exe') $ours $control $oursGuards $controlGuards
   if ($LASTEXITCODE -ne 0) { throw 'PsychoV30 NaN test failed' }
+  & (Join-Path $testBuild 'attila.exe') (Join-Path $testBuild 'tree') (Join-Path $testBuild 'base')
+  if ($LASTEXITCODE -ne 0) { throw 'Attila NaN test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
   $env:RENODX_TW_TEST_WARP = $callerWarp
