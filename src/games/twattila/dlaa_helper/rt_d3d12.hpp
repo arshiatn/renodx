@@ -771,7 +771,9 @@ class RtScene12 {
         }
       }
       if (SUCCEEDED(factory->CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(device_.GetAddressOf())))) sdk = "Agility SDK";
-      if (device_) device_.As(&info_queue_);
+      if (device_ && SUCCEEDED(device_.As(&info_queue_))) {
+        info_queue_->SetMessageCountLimit(UINT64_MAX);  // no limit: its own 1024 drops the ones after
+      }
     }
     if (ComPtr<ID3D12DeviceRemovedExtendedDataSettings1> settings;
         !device_ && SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(settings.GetAddressOf())))) {
@@ -2587,11 +2589,44 @@ class RtScene12 {
   // Nothing submitted can still run (done, or the device removed). Read with no request in flight.
   [[nodiscard]] bool Idle() const { return !own_fence_ || own_fence_->GetCompletedValue() >= own_value_; }
 
+  // The debug layer's messages since the last call, every one of them (RENODX_TW_D3D12_DEBUG; else none): a line for each
+  // different one with its count. GPU-based validation's come once the card ran their list.
+  // They stay stored: a clear could take one a worker's call adds beside it.
+  [[nodiscard]] std::string DrainMessages() const {
+    std::vector<std::pair<std::string, uint64_t>> lines;
+    for (const UINT64 stored = (info_queue_ ? info_queue_->GetNumStoredMessages() : 0); messages_read_ < stored; ++messages_read_) {
+      SIZE_T bytes = 0;
+      info_queue_->GetMessage(messages_read_, nullptr, &bytes);
+      std::vector<uint8_t> message(bytes);
+      std::string line = "a message that could not be read";
+      if (SUCCEEDED(info_queue_->GetMessage(messages_read_, reinterpret_cast<D3D12_MESSAGE*>(message.data()), &bytes))) {
+        const auto* found = reinterpret_cast<const D3D12_MESSAGE*>(message.data());
+        constexpr std::array<std::string_view, 5> SEVERITIES = {"CORRUPTION", "ERROR", "WARNING", "INFO", "MESSAGE"};
+        const auto severity_index = static_cast<size_t>(found->Severity);
+        const std::string_view severity = (severity_index < SEVERITIES.size()) ? SEVERITIES[severity_index] : "?";
+        line = std::format("{} #{}: {}", severity, static_cast<int>(found->ID), found->pDescription);
+      }
+      if (const auto known = std::ranges::find(lines, line, [](const auto& entry) -> const std::string& { return entry.first; }); known != lines.end()) {
+        ++known->second;
+      } else {
+        lines.emplace_back(std::move(line), 1);
+      }
+    }
+    std::string text;
+    for (const auto& [line, count] : lines) {
+      text += std::format("{}[TW ray tracing] D3D12: {}{}", (text.empty() ? "" : "\n"), line, (count > 1) ? std::format(" ({} times)", count) : std::string());
+    }
+    return text;
+  }
+
   // Why the device was removed and, from DRED, where: each command list the GPU did not finish, its operations around
   // the one it stopped in (">"; the passes' markers by name), and a page fault's address with the allocations there.
   [[nodiscard]] std::string LostReport() const {
     std::string report = std::format("[TW ray tracing] The GPU removed the device (0x{:08X}).",
                                      static_cast<uint32_t>(device_->GetDeviceRemovedReason()));
+    if (const std::string messages = DrainMessages(); !messages.empty()) {
+      report += "\n" + messages;
+    }
     const auto narrow = [](const wchar_t* text) {
       std::string narrowed;
       for (; text != nullptr && *text != L'\0'; ++text) narrowed += static_cast<char>(*text);
@@ -2653,6 +2688,9 @@ class RtScene12 {
   [[nodiscard]] std::string TakeReports() {
     std::string reports = std::exchange(slow_report_, {});
     if (!garbage_example_.empty()) reports += (reports.empty() ? "" : "\n") + std::exchange(garbage_example_, {});
+    if (const std::string messages = DrainMessages(); !messages.empty()) {
+      reports += (reports.empty() ? "" : "\n") + messages;
+    }
     if (TestBuffers()) {
       reports += std::format("{}[TW ray tracing] Test: {} buffers made since the last report.", (reports.empty() ? "" : "\n"),
                              buffers_made_.exchange(0, std::memory_order_relaxed));
@@ -5981,21 +6019,8 @@ class RtScene12 {
     test_bad_list_ = reset && test_traces == 3 && GetEnvironmentVariableW(L"RENODX_TW_TEST_BAD_LIST", nullptr, 0) != 0;
     const bool recorded = reset && Record(shared, version, cluster_data, slot_index, &slot);
     if (!recorded) slot.capture_keys.clear();
-    if (info_queue_) {
-      for (UINT64 index = 0; index < std::min<UINT64>(info_queue_->GetNumStoredMessages(), 20); ++index) {
-        SIZE_T bytes = 0;
-        info_queue_->GetMessage(index, nullptr, &bytes);
-        std::vector<uint8_t> message(bytes);
-        if (SUCCEEDED(info_queue_->GetMessage(index, reinterpret_cast<D3D12_MESSAGE*>(message.data()), &bytes))) {
-          const auto* found = reinterpret_cast<const D3D12_MESSAGE*>(message.data());
-          constexpr std::array<std::string_view, 5> SEVERITIES = {"CORRUPTION", "ERROR", "WARNING", "INFO", "MESSAGE"};
-          const auto severity_index = static_cast<size_t>(found->Severity);
-          const std::string_view severity = (severity_index < SEVERITIES.size()) ? SEVERITIES[severity_index] : "?";
-          slow_report_ += std::format("{}[TW ray tracing] D3D12: {} #{}: {}", slow_report_.empty() ? "" : "\n", severity,
-                                      static_cast<int>(found->ID), found->pDescription);
-        }
-      }
-      info_queue_->ClearStoredMessages();
+    if (const std::string messages = DrainMessages(); !messages.empty()) {
+      slow_report_ += (slow_report_.empty() ? "" : "\n") + messages;
     }
     LARGE_INTEGER cpu_recorded;
     QueryPerformanceCounter(&cpu_recorded);
@@ -6238,7 +6263,8 @@ class RtScene12 {
 #if defined(RENODX_NRD)
       NrdSignal* nrd_signal = nullptr;
       NrdSignal* nrd_occlusion = nullptr;
-      bool bounce_sh = false;  // the Light Bounce's in SH mode, resolved at the render pixels
+      bool bounce_sh = false;       // the Light Bounce's in SH mode, resolved at the render pixels
+      bool lights_carried = false;  // Torch and Fire Light in the Light Bounce lately: no SH mode
       // The Light Bounce's denoiser in one of its two forms (they share the inputs' descriptors), made when first asked for;
       // null: refused (said by EnsureNrd).
       const auto bounce_denoiser = [&](bool sh) -> NrdSignal* {
@@ -6314,7 +6340,14 @@ class RtScene12 {
           // SH mode (RT_SCENE_BOUNCE_SH) below the render size [NV: NRD README.md:657], with the normals its resolve needs and a
           // light direction that belongs to the light: whether this request's passes write one is known only at them (below),
           // so the last request's answer picks here, and a pick that proves wrong is changed there.
-          bounce_sh = path_traced && guide_normals_ && version >= 8 && shared.rt_guides != 0 && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_BOUNCE_SH) != 0
+          // While Torch and Fire Light in the Light Bounce is asked, and HISTORY_FRAMES on (the add-on asks it only in frames
+          // with a light), the NORMAL form: the reuse that carries those lights writes no direction, and each change of form
+          // makes a denoiser anew (31 to 191 ms and an empty history).
+          if ((requested & dlaa_bridge::RT_PATH_LIGHTS_IN_BOUNCE) != 0) {
+            nrd_lights_frame_ = frame;
+          }
+          lights_carried = nrd_lights_frame_ != UINT32_MAX && nrd_lights_frame_ + HISTORY_FRAMES >= frame;
+          bounce_sh = path_traced && !lights_carried && guide_normals_ && version >= 8 && shared.rt_guides != 0 && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_BOUNCE_SH) != 0
                       && shared.rt_bounce_scale > 1 && nrd_direction_written_ && !nrd_bounce_sh_.failed;
           if (NrdSignal& other = (bounce_sh ? nrd_bounce_ : nrd_bounce_sh_); other.denoiser && WaitFor(own_value_)) {
             other.denoiser.reset();
@@ -8468,7 +8501,8 @@ class RtScene12 {
       }
       if (!reflections && (requested & dlaa_bridge::RT_PATH_NRD) != 0) {
         // Whether SH mode could take the next request like this one, asked or not (RT_NRD_OFF_BOUNCE_SH): the add-on asks by it.
-        const bool sh_possible = nrd_light_ran && path_traced && guide_normals_ && shared.rt_guides != 0 && nrd_direction_written_ && !nrd_bounce_sh_.failed;
+        const bool sh_possible = nrd_light_ran && path_traced && guide_normals_ && shared.rt_guides != 0 && nrd_direction_written_ && !lights_carried
+                                 && !nrd_bounce_sh_.failed;
         if (version >= 40) {
           NoteNrd(dlaa_bridge::RT_NRD_OFF_BOUNCE_SH, sh_possible);
         }
@@ -18649,6 +18683,7 @@ class RtScene12 {
   // A capture with RT_THIN (RECORD_THIN) seen; sticky: static meshes are captured once (the trace's TRACE_SHEETS).
   bool sheets_met_ = false;
   ComPtr<ID3D12InfoQueue> info_queue_;  // RENODX_TW_D3D12_DEBUG
+  mutable UINT64 messages_read_ = 0;    // DrainMessages'
   HRESULT debug_result_ = S_FALSE;
   HRESULT gpu_validation_result_ = S_FALSE;  // RENODX_TW_D3D12_GBV (S_FALSE: not asked)
   // For the log: the device's start, a slow request's report (GPU over SLOW_MS; at most SLOW_REPORTS), a garbage
@@ -19336,6 +19371,7 @@ class RtScene12 {
   SerPaths nrd_path_ser_;  // Path Tracing SER's
   // Whether the last Light Bounce request NRD denoised left its light's own direction (`direction_written`): SH mode's pick.
   bool nrd_direction_written_ = true;
+  uint32_t nrd_lights_frame_ = UINT32_MAX;  // the last one that asked for Torch and Fire Light in the Light Bounce
   std::string_view nrd_bounce_form_said_;  // the log's last word on the Light Bounce's form
 #endif
   // GPU times (but with RENODX_TW_NO_GPU_TIMES): each slot's timestamps (a trace: its start, its TLAS, its trace, its end; paths:

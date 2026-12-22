@@ -409,6 +409,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                                  },
                                                  &report);
     if (!played && report.empty()) report = player->Status();
+    player->Close();  // waits for its last requests: the debug layer's messages about them too
     if (const std::string reports = player->TakeReports(); !reports.empty()) ReShadeLogMessage(nullptr, 0, reports.c_str());
     LogWithTime(std::format("[TW player] {}: {}", played ? "Played" : "FAILED", report).c_str());
     if (const std::string stamps = player->TakePlayStamps(); !stamps.empty()) {
@@ -2466,7 +2467,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   upscaler.release();
   reconstruction.release();
   generation.release();
-  if (scene) scene->FlushProfile();
+  if (scene) {
+    scene->FlushProfile();
+    if (const std::string reports = scene->TakeReports(); !reports.empty()) ReShadeLogMessage(nullptr, 0, reports.c_str());
+  }
   scene.release();
   making_scene.release();
   backend.Abandon();
