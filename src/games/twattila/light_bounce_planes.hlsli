@@ -39,7 +39,7 @@ void main(float4 v0 : SV_Position0, out uint2 o0 : SV_Target0) {
   const int2 texel = int2(v0.xy) * (int)LB.scale;
   const float depth = BounceDepth(texel);
   const float3 position = BounceViewPositionAt(texel, depth);
-  // No plane (an axis with no side in line) or one within 0.05 of edge-on: facing the camera.
+  // No plane (an axis with no side in line): facing the camera.
   float3 normal = -normalize(position);
   float3 across;
   float3 down;
@@ -47,7 +47,7 @@ void main(float4 v0 : SV_Position0, out uint2 o0 : SV_Target0) {
   const bool down_in = BouncePlaneStep(texel, int2(0, 1), depth, position, down);
   const float3 plane = cross(across, down);
   const float facing = dot(plane, normal);
-  if (across_in && down_in && abs(facing) >= 0.05f * length(plane) && facing != 0.f) {
+  if (across_in && down_in && facing != 0.f) {
     normal = normalize(plane) * ((facing < 0.f) ? -1.f : 1.f);
   }
   float2 octahedron = normal.xy / (abs(normal.x) + abs(normal.y) + abs(normal.z));

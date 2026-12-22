@@ -1625,7 +1625,7 @@ std::vector<std::array<std::array<double, 3>, 2>> SurfaceLight(const View& view,
   struct {
     float tan_x, tan_y, radius;
     UINT ray_first, ray_count, ray_total, seed;
-  } settings = {static_cast<float>(view.tan_x), static_cast<float>(view.tan_y), static_cast<float>(radius), 0, 32, static_cast<UINT>(rays), seed};
+  } settings = {static_cast<float>(view.tan_x), static_cast<float>(view.tan_y), static_cast<float>(radius), 0, std::clamp((1u << 22) / static_cast<UINT>(texels.size()), 1u, 32u), static_cast<UINT>(rays), seed};
   SetConstants(2, &settings, sizeof(settings));
   context->CSSetConstantBuffers(0, 1, constant_buffers[2].GetAddressOf());
   ID3D11ShaderResourceView* views[] = {inverse_z.srv.Get(), normal.srv.Get(), light.srv.Get(), nullptr, list_view.Get()};
@@ -1662,62 +1662,82 @@ std::vector<std::array<std::array<double, 3>, 2>> SurfaceLight(const View& view,
   return found;
 }
 
-// --edges: thin lines. Whole rows and columns of the trace's texels, every 16th; a texel is on a dark line where it alone, or with
-// one neighbour, is darker than the texels on both sides by over 5 % more than the exact light there is; a bright line the same the
-// other way round.
-struct Sections {
-  std::vector<size_t> texels;  // the columns one after another, then the rows
-  std::vector<size_t> starts;  // each one's first
-};
-
-Sections MakeSections() {
-  Sections sections;
-  for (UINT x = 8; x < TRACE_WIDTH; x += 16) {
-    sections.starts.push_back(sections.texels.size());
-    for (UINT y = 0; y < TRACE_HEIGHT; ++y) sections.texels.push_back((size_t{y} * TRACE_WIDTH) + x);
-  }
-  for (UINT y = 8; y < TRACE_HEIGHT; y += 16) {
-    sections.starts.push_back(sections.texels.size());
-    for (UINT x = 0; x < TRACE_WIDTH; ++x) sections.texels.push_back((size_t{y} * TRACE_WIDTH) + x);
-  }
-  sections.starts.push_back(sections.texels.size());
-  return sections;
-}
-
+// --edges: thin lines, over every trace texel (0: nothing there). In 8 directions, the mean over 17 texels along the direction (a line
+// stays, one direction a frame's leftover grain does not) against the same means beside it: on a dark line where one row of texels, or
+// two, is darker than those on both sides by over 5 % more than the exact light's are; a bright line the other way round. Asked only
+// where all of them are lit. `exact` empty: the form's own dips alone.
 struct Lines {
   double dark = 0;  // shares of the texels asked
   double bright = 0;
   double deepest = 0;  // the largest dip beyond the exact light's
 };
 
-Lines FindLines(const Sections& sections, const std::vector<double>& form, const std::vector<double>& exact) {
-  const double mean = std::accumulate(exact.begin(), exact.end(), 0.0) / static_cast<double>(exact.size());
-  Lines lines;
-  size_t asked = 0;
-  size_t dark = 0;
-  size_t bright = 0;
-  for (size_t s = 0; s + 1 < sections.starts.size(); ++s) {
-    for (size_t i = sections.starts[s] + 2; i + 2 < sections.starts[s + 1]; ++i) {
-      bool lit = true;
-      for (size_t j = i - 2; j <= i + 2; ++j) lit = lit && exact[j] > 0.05 * mean;
-      if (!lit) continue;
-      ++asked;
-      double dip = 0;
-      double rise = 0;
-      for (const auto& [from, to] : {std::pair{i, i}, std::pair{i - 1, i}, std::pair{i, i + 1}}) {
-        const auto below = [&](const std::vector<double>& v) { return 1 - (std::max(v[from], v[to]) / std::max(std::min(v[from - 1], v[to + 1]), 1e-9)); };
-        const auto above = [&](const std::vector<double>& v) { return 1 - (std::max(v[from - 1], v[to + 1]) / std::max(std::min(v[from], v[to]), 1e-9)); };
-        dip = std::max(dip, below(form) - std::max(below(exact), 0.0));
-        rise = std::max(rise, above(form) - std::max(above(exact), 0.0));
+Lines FindLines(const std::vector<double>& form, const std::vector<double>& exact) {
+  constexpr int WIDE = static_cast<int>(TRACE_WIDTH);
+  constexpr int HIGH = static_cast<int>(TRACE_HEIGHT);
+  constexpr int ALONG = 8;
+  const std::vector<double>& lit = exact.empty() ? form : exact;
+  const double floor = 0.05 * std::accumulate(lit.begin(), lit.end(), 0.0) / static_cast<double>(std::max<ptrdiff_t>(std::count_if(lit.begin(), lit.end(), [](double v) { return v > 0; }), 1));
+  std::array<Lines, THREADS> parts = {};
+  std::array<size_t, THREADS> asked = {};
+  Parallel(0, 1, [&](UINT first, UINT step) {
+    Lines& lines = parts[first];
+    for (int y = static_cast<int>(first); y < HIGH; y += static_cast<int>(step)) {
+      for (int x = 0; x < WIDE; ++x) {
+        double dip = -1;
+        double rise = -1;
+        bool any = false;
+        for (int direction = 0; direction < 8; ++direction) {
+          const double angle = direction * PI / 8;
+          const double c = std::cos(angle);
+          const double s = std::sin(angle);
+          // The means of the five rows beside each other, k = -2 to 2 across the direction.
+          std::array<double, 5> of_form = {};
+          std::array<double, 5> of_exact = {};
+          bool whole = true;
+          for (int k = -2; k <= 2 && whole; ++k) {
+            for (int along = -ALONG; along <= ALONG && whole; ++along) {
+              const int at_x = x + static_cast<int>(std::lround((along * c) - (k * s)));
+              const int at_y = y + static_cast<int>(std::lround((along * s) + (k * c)));
+              whole = at_x >= 0 && at_y >= 0 && at_x < WIDE && at_y < HIGH;
+              if (!whole) break;
+              const size_t i = (static_cast<size_t>(at_y) * WIDE) + static_cast<size_t>(at_x);
+              whole = lit[i] > floor;
+              of_form[static_cast<size_t>(k + 2)] += form[i];
+              of_exact[static_cast<size_t>(k + 2)] += exact.empty() ? 1.0 : exact[i];
+            }
+          }
+          if (!whole) continue;
+          any = true;
+          for (const auto& [from, to] : {std::pair{2, 2}, std::pair{1, 2}, std::pair{2, 3}}) {
+            const auto below = [&](const std::array<double, 5>& v) { return 1 - (std::max(v[from], v[to]) / std::max(std::min(v[from - 1], v[to + 1]), 1e-9)); };
+            const auto above = [&](const std::array<double, 5>& v) { return 1 - (std::max(v[from - 1], v[to + 1]) / std::max(std::min(v[from], v[to]), 1e-9)); };
+            dip = std::max(dip, below(of_form) - std::max(below(of_exact), 0.0));
+            rise = std::max(rise, above(of_form) - std::max(above(of_exact), 0.0));
+          }
+        }
+        if (!any) continue;
+        ++asked[first];
+        lines.dark += (dip > 0.05) ? 1 : 0;
+        lines.bright += (rise > 0.05) ? 1 : 0;
+        lines.deepest = std::max(lines.deepest, dip);
       }
-      dark += (dip > 0.05) ? 1 : 0;
-      bright += (rise > 0.05) ? 1 : 0;
-      lines.deepest = std::max(lines.deepest, dip);
     }
+  });
+  Lines lines;
+  const double count = static_cast<double>(std::max<size_t>(std::accumulate(asked.begin(), asked.end(), size_t{0}), 1));
+  for (const Lines& part : parts) {
+    lines.dark += part.dark / count;
+    lines.bright += part.bright / count;
+    lines.deepest = std::max(lines.deepest, part.deepest);
   }
-  lines.dark = static_cast<double>(dark) / static_cast<double>(std::max<size_t>(asked, 1));
-  lines.bright = static_cast<double>(bright) / static_cast<double>(std::max<size_t>(asked, 1));
   return lines;
+}
+
+std::vector<size_t> EveryTexel() {
+  std::vector<size_t> every(size_t{TRACE_WIDTH} * TRACE_HEIGHT);
+  std::iota(every.begin(), every.end(), size_t{0});
+  return every;
 }
 
 // SSRT3's compute shader with its settings by name, and one view's pictures for it.
@@ -2388,28 +2408,31 @@ int Motion(const Passes& passes, const std::string& name, const Camera& base, co
       append(g_normal, 16, &normal_bytes);
       append(g_depth, 4, &depth_bytes);
       const View view = FrameView(last_camera, light_bytes, normal_bytes, depth_bytes);
-      const Sections sections = MakeSections();
+      const std::vector<size_t> every = EveryTexel();
       std::array<std::vector<double>, 2> once;
       for (uint32_t seed = 0; seed < 2; ++seed) {
-        for (const auto& value : SurfaceLight(view, sections.texels, 20, 512, seed)) once[seed].push_back(Luminance(value[0][0], value[0][1], value[0][2]));
+        for (const auto& value : SurfaceLight(view, every, 20, 512, seed)) once[seed].push_back(Luminance(value[0][0], value[0][1], value[0][2]));
       }
       std::vector<double> truth(once[0].size());
       for (size_t k = 0; k < truth.size(); ++k) truth[k] = 0.5 * (once[0][k] + once[1][k]);
-      const Lines noise = FindLines(sections, once[0], once[1]);
+      const Lines noise = FindLines(once[0], once[1]);
       std::printf("  -- %s, %s, the last filtered picture's thin lines; the exact one against its other half: dark %.4f %% bright %.4f %%\n", name.c_str(), take.c_str(), 100 * noise.dark,
                   100 * noise.bright);
       for (size_t a = 0; a < arms.size(); ++a) {
-        std::vector<double> values(sections.texels.size(), 0.0);
+        std::vector<double> values(every.size(), 0.0);
         for (const auto& run : states[a].runs) {
           const auto picture = ReadBack(run.smooth[(SETTLE + MEASURED - 1) & 1]);
           for (size_t k = 0; k < values.size(); ++k) {
-            const auto& texel = picture[sections.texels[k]];
+            const auto& texel = picture[k];
             values[k] += Luminance(std::bit_cast<float>(texel[0]), std::bit_cast<float>(texel[1]), std::bit_cast<float>(texel[2])) / RUNS;
           }
         }
-        const Lines lines = FindLines(sections, values, truth);
-        std::printf("     %-26s dark lines %.4f %% bright %.4f %% deepest %.2f\n", arms[a].arm.name.c_str(), 100 * lines.dark, 100 * lines.bright, lines.deepest);
-        std::printf("@lines\t%s\t%s\t%s\t%.6f\t%.6f\t%.6f\t%.6f\n", name.c_str(), take.c_str(), arms[a].arm.name.c_str(), 100 * lines.dark, 100 * lines.bright, 100 * noise.dark, 100 * noise.bright);
+        const Lines lines = FindLines(values, truth);
+        const Lines alone = FindLines(values, {});
+        std::printf("     %-26s dark lines %.4f %% bright %.4f %% deepest %.2f | without the exact: dark %.4f %% bright %.4f %%\n", arms[a].arm.name.c_str(), 100 * lines.dark, 100 * lines.bright,
+                    lines.deepest, 100 * alone.dark, 100 * alone.bright);
+        std::printf("@lines\t%s\t%s\t%s\t%.6f\t%.6f\t%.6f\t%.6f\t%.6f\t%.6f\n", name.c_str(), take.c_str(), arms[a].arm.name.c_str(), 100 * lines.dark, 100 * lines.bright, 100 * noise.dark,
+                    100 * noise.bright, 100 * alone.dark, 100 * alone.bright);
       }
     }
     // [arm][mode]: each run's flicker, whole change, over the own light, the worst 1 % of the spots.
@@ -2488,6 +2511,7 @@ int main(int argc, char** argv) {
   int exact_rays = 1024;
   std::string ssrt3_file;
   std::string ssrt3_stand_in;
+  std::string arms_file;
   bool motion = false;
   std::string only_take;  // --take
   double speed = 0.05;    // --speed: metres a frame
@@ -2512,6 +2536,7 @@ int main(int argc, char** argv) {
     if (arg == "--wall") wall_cells = true;
     if (arg == "--lines") lines = true;
     if (arg == "--exact") exact = true;
+    if (arg == "--arms" && i + 1 < argc) arms_file = argv[++i];
     if (arg == "--edges") edges = true;
     if (arg == "--fix" && i + 1 < argc) fix = std::atoi(argv[++i]);
     if (arg == "--rays" && i + 1 < argc) exact_rays = std::atoi(argv[++i]);
@@ -2931,11 +2956,9 @@ int main(int argc, char** argv) {
                                {{.name = "A", .mutations = {F1, seen, DENSITY}, .light = LightForm::LEVELS_PICKED}, 0},
                                own("B", 0, 0),
                                own("B + ridge", 1, 0),
-                               own("B + ridge, normal", 1, 1),
                                own("B + ridge, edge-on", 1, 2),
-                               own("B + ridge, edge-on, normal", 1, 3),
-                               own("B + edge-on, normal", 0, 3),
-                               own("B + ridge, edge-on, normal, 2 dir", 1, 3, true)};
+                               own("B, 2 directions", 0, 0, true),
+                               own("B + ridge, edge-on, 2 directions", 1, 2, true)};
     for (Form& form : forms) {
       bool found = true;
       form.arm.shader = PixelShader(Compile("light_bounce_trace.ps_5_0.hlsl", "ps_5_0", form.arm.mutations, &found));
@@ -2984,28 +3007,38 @@ int main(int argc, char** argv) {
         prepared.push_back(PrepareFrom({{40, light.srv.Get()}, {42, normal.srv.Get()}, {45, depth.srv.Get()}}, 0, passes));
       }
     }
-    const Sections sections = MakeSections();
-    const std::vector<int> surfaces(sections.texels.size(), 0);
+    const std::vector<size_t> every = EveryTexel();
+    const std::vector<int> surfaces(every.size(), 0);
+    const auto write = [&](const std::string& file, const std::vector<double>& values) {
+      if (pictures.empty()) return;
+      const std::vector<float> plane(values.begin(), values.end());
+      std::ofstream(pictures + "\\" + name.substr(0, name.find(' ')) + "_" + file + ".bin", std::ios::binary)
+          .write(reinterpret_cast<const char*>(plane.data()), static_cast<std::streamsize>(plane.size() * 4));
+    };
     // Two exact ones, apart by their noise alone; their mean is the truth.
     std::array<std::vector<double>, 2> once;
     for (uint32_t seed = 0; seed < 2; ++seed) {
-      for (const auto& value : SurfaceLight(view, sections.texels, 20, exact_rays, seed)) once[seed].push_back(Luminance(value[0][0], value[0][1], value[0][2]));
+      for (const auto& value : SurfaceLight(view, every, 20, exact_rays, seed)) once[seed].push_back(Luminance(value[0][0], value[0][1], value[0][2]));
     }
     std::vector<double> truth(once[0].size());
     for (size_t k = 0; k < truth.size(); ++k) truth[k] = 0.5 * (once[0][k] + once[1][k]);
-    const Lines noise = FindLines(sections, once[0], once[1]);
-    std::printf("\n== %s: %zu texels in rows and columns, exact 2 x %d rays  [%.0f s]\n   the exact one against its other half: dark lines %.4f %% bright %.4f %% deepest %.2f | error %.4f\n", name.c_str(),
-                sections.texels.size(), exact_rays, elapsed(), 100 * noise.dark, 100 * noise.bright, noise.deepest, Compare(once[0], once[1], surfaces).error);
+    const Lines noise = FindLines(once[0], once[1]);
+    write("exact", truth);
+    std::printf("\n== %s: every texel, exact 2 x %d rays  [%.0f s]\n   the exact one against its other half: dark lines %.4f %% bright %.4f %% deepest %.2f | error %.4f\n", name.c_str(), exact_rays, elapsed(),
+                100 * noise.dark, 100 * noise.bright, noise.deepest, Compare(once[0], once[1], surfaces).error);
     for (const Config& config : {SHIPPED, OFF_OFF}) {
       std::printf(" %s\n", config.name);
-      for (const Form& form : forms) {
+      for (size_t f = 0; f < forms.size(); ++f) {
+        const Form& form = forms[f];
         const Traced traced = Trace(prepared[form.planes], passes, form.arm.shader.Get(), form.arm.inputs,
-                                    Settings(20, config.thickness, 32, config.auto_thickness, config.backface), sections.texels, form.arm.light);
+                                    Settings(20, config.thickness, 32, config.auto_thickness, config.backface), every, form.arm.light);
         const auto values = Lum(traced.mean);
-        const Lines lines = FindLines(sections, values, truth);
+        const Lines lines = FindLines(values, truth);
+        const Lines alone = FindLines(values, {});
         const Score score = Compare(values, truth, surfaces);
-        std::printf("   %-34s bias %+.4f error %.4f | dark lines %.4f %% bright %.4f %% deepest %.2f\n", form.arm.name.c_str(), score.bias, score.error, 100 * lines.dark,
-                    100 * lines.bright, lines.deepest);
+        std::printf("   %-34s bias %+.4f error %.4f | dark lines %.4f %% bright %.4f %% deepest %.2f | without the exact: dark %.4f %% bright %.4f %%\n", form.arm.name.c_str(), score.bias, score.error,
+                    100 * lines.dark, 100 * lines.bright, lines.deepest, 100 * alone.dark, 100 * alone.bright);
+        write(std::string(config.auto_thickness ? "shipped_" : "hand_") + std::to_string(f), values);
       }
     }
     std::printf("EDGES: %d INVALID  [%.0f s]\n", invalid, elapsed());
@@ -3048,6 +3081,41 @@ int main(int argc, char** argv) {
       Invalid(arm.shader != nullptr && found, "source text of %s found and compiled", arm.name.c_str());
       if (!arm.shader) return 3;
     }
+    // --arms <file>: more arms, each "#arm <name>", "#base A" (its own steps and levels) or "#base SSRT3" (with its weights), then edits
+    // "#file <name>", "#from", lines, "#to", lines; "#end".
+    if (!arms_file.empty()) {
+      std::ifstream file(arms_file);
+      std::vector<std::array<std::string, 3>> edits;
+      std::string line, arm_name, base;
+      static std::vector<std::string> names;  // Mutation keeps a pointer
+      names.reserve(64);
+      int into = -1;
+      while (std::getline(file, line)) {
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (line.starts_with("#arm ")) {
+          arm_name = line.substr(5), edits.clear(), into = -1;
+        } else if (line.starts_with("#base ")) {
+          base = line.substr(6);
+        } else if (line.starts_with("#file ")) {
+          edits.push_back({line.substr(6), "", ""}), into = -1;
+        } else if (line == "#from" || line == "#to") {
+          into = (line == "#from") ? 1 : 2;
+        } else if (line == "#end") {
+          Arm arm = {.name = arm_name, .mutations = (base == "A") ? arms[1].mutations : as_ssrt3, .light = (base == "A") ? LightForm::LEVELS_PICKED : LightForm::MEAN};
+          for (const auto& edit : edits) {
+            names.push_back(edit[0]);
+            arm.mutations.push_back({names.back().c_str(), edit[1], edit[2]});
+          }
+          bool found = true;
+          arm.shader = PixelShader(Compile("light_bounce_trace.ps_5_0.hlsl", "ps_5_0", arm.mutations, &found));
+          Invalid(arm.shader != nullptr && found, "source text of %s found and compiled", arm.name.c_str());
+          if (!arm.shader) return 3;
+          arms.push_back(arm);
+        } else if (into > 0) {
+          edits.back()[static_cast<size_t>(into)] += line + "\n";
+        }
+      }
+    }
     Ssrt3 ssrt3;
     if (!ssrt3.Load(ssrt3_file, ssrt3_stand_in)) return 3;
     if (compile_only) {
@@ -3073,23 +3141,24 @@ int main(int argc, char** argv) {
       std::printf("\n");
     };
     const auto compare = [&](const Prepared& prepared, double radius, const std::vector<size_t>& texels, const std::vector<int>& surfaces, const std::vector<double>& truth) {
-      for (const Config& config : {OFF_OFF, SHIPPED}) {
+      for (const Config& config : {OFF_OFF, SHIPPED, OFF_ON, SHIPPED_BACKFACE}) {
         std::printf(" %s\n", config.name);
-        std::vector<double> as_paper;
+        std::vector<std::vector<double>> as_paper;  // A with SSRT3's weights, then --arms'
         for (const Arm& arm : arms) {
           const auto values = Lum(Trace(prepared, passes, arm.shader.Get(), arm.inputs, Settings(radius, config.thickness, 32, config.auto_thickness, config.backface), texels, arm.light).mean);
           print(arm.name, values, truth, surfaces, false);
-          if (arm.name == "A with SSRT3's weights") {
-            print(arm.name + ", fitted", values, truth, surfaces, true);
-            as_paper = values;
+          if (&arm - arms.data() >= 3) {
+            print("  fitted", values, truth, surfaces, true);
+            as_paper.push_back(values);
           }
         }
         for (const UINT steps : {32u, 128u}) {
+          if (config.backface) break;  // its own cosine drops what faces away already
           const auto values = Lum(ssrt3.Trace(passes, radius, config.thickness, steps, 64, texels));
           const std::string name = "SSRT3, " + std::to_string(steps) + " steps";
           print(name, values, truth, surfaces, false);
           print(name + ", fitted", values, truth, surfaces, true);
-          if (steps == 32) print("  (A with its weights against it)", as_paper, values, surfaces, false);
+          for (size_t k = 0; k < as_paper.size() && steps == 32; ++k) print("  against it: " + arms[3 + k].name, as_paper[k], values, surfaces, false);
         }
         std::printf("   [%.0f s]\n", elapsed());
       }

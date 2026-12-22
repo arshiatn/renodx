@@ -216,6 +216,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
           float front_cosine = -2.f;
           float back_cosine = 2.f;
           float height = -1.f;
+          float2 heights = 0.f;  // the two ends' above the texel's own plane, metres
           [unroll]
           for (int end = 0; end < 2; ++end) {
             const float3 ray = center_ray + (side * ((end == 0) ? stretch.x : stretch.y)) * ray_step;
@@ -240,10 +241,15 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
             [flatten]
             if (cosines.y < back_cosine) { back_cosine = cosines.y; back = end_back; }
             height = max(height, dot(end_front, center_plane));
+            heights[end] = dot(to_end, center_plane);
           }
           // Nothing of it above the texel's own surface: it covers nothing (0.001: the paper's own code's floor for a sample
           // at the receiver's plane, SSRT3's SSRTCS.compute:280).
           if (!(height > 0.001f)) continue;
+          // A sample below the texel's own surface on a plane that falls away from it: a ridge lies between them. What rises above
+          // that surface is the plane drawn on past the ridge, where the camera sees the texel's surface and nothing before it
+          // (it drew a dark line along every ridge).
+          if (dot(delta, center_plane) <= 0.f && heights.x > heights.y) continue;
 #else
           const float3 front = delta / delta_length;
           // Its thickness along its own camera ray (auto thickness: its occluder's).
