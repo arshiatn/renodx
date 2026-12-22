@@ -45,7 +45,9 @@ class Stack {
   Stack(Stack&&) = delete;
   Stack& operator=(Stack&&) = delete;
   ~Stack() {
-    if (file_ != nullptr) std::fclose(file_);
+    if (file_ != nullptr) {
+      std::fclose(file_);
+    }
   }
 
   bool Add(const void* values, size_t bytes) { return file_ != nullptr && std::fwrite(values, 1, bytes, file_) == bytes; }
@@ -256,7 +258,9 @@ class Plays {
   Plays(Plays&&) = delete;
   Plays& operator=(Plays&&) = delete;
   ~Plays() {
-    if (file_ != nullptr) std::fclose(file_);
+    if (file_ != nullptr) {
+      std::fclose(file_);
+    }
   }
 
   void Line(const std::string& line) {

@@ -72,26 +72,56 @@ class ReuseTest {
     const bool edge = part_ == "edge" || part_ == "board" || part_ == "pair_edge";
     if (part_.starts_with("pair") && !pairs_.Ready()) return Check(false, "patterns\\ (make_patterns.py)");
     if (!(edge ? picture_->CreateSoftEdge(part_ == "board") : picture_->Create())) return Check(false, "the scene");
-    if (part_ == "truth") SumsAlike();
-    if (part_ == "price") Price();
-    if (part_ == "still") StillPlays();
-    if (part_ == "edge") EdgePlays();
-    if (part_ == "walk") WalkPlays(Walk("walk", 0.023));
-    if (part_ == "horse") WalkPlays(Walk("horse", 0.1));
-    if (part_ == "boost") Boost();
-    if (part_ == "lag") Lag();
-    if (part_ == "board") BoardTrails();
+    if (part_ == "truth") {
+      SumsAlike();
+    }
+    if (part_ == "price") {
+      Price();
+    }
+    if (part_ == "still") {
+      StillPlays();
+    }
+    if (part_ == "edge") {
+      EdgePlays();
+    }
+    if (part_ == "walk") {
+      WalkPlays(Walk("walk", 0.023));
+    }
+    if (part_ == "horse") {
+      WalkPlays(Walk("horse", 0.1));
+    }
+    if (part_ == "boost") {
+      Boost();
+    }
+    if (part_ == "lag") {
+      Lag();
+    }
+    if (part_ == "board") {
+      BoardTrails();
+    }
     if (part_ == "pairs") {
       pairs_.Partners();
       pairs_.MovesAndPick(Walk("horse", 0.1));
       pairs_.Colour(Walk("horse", 0.1));
     }
-    if (part_ == "pair_still") PairsStill();
-    if (part_ == "pair_alone") PairsAlone();
-    if (part_ == "pair_edge") PairsEdge();
-    if (part_ == "pair_fresh") PairsFresh();
-    if (part_ == "pair_walk") PairsWalk(Walk("walk", 0.023));
-    if (part_ == "pair_horse") PairsWalk(Walk("horse", 0.1));
+    if (part_ == "pair_still") {
+      PairsStill();
+    }
+    if (part_ == "pair_alone") {
+      PairsAlone();
+    }
+    if (part_ == "pair_edge") {
+      PairsEdge();
+    }
+    if (part_ == "pair_fresh") {
+      PairsFresh();
+    }
+    if (part_ == "pair_walk") {
+      PairsWalk(Walk("walk", 0.023));
+    }
+    if (part_ == "pair_horse") {
+      PairsWalk(Walk("horse", 0.1));
+    }
   }
 
  private:
@@ -108,7 +138,9 @@ class ReuseTest {
         const Row4 light = {shown[pixel][0], shown[pixel][1], shown[pixel][2], luminance * luminance};
         for (size_t channel = 0; channel < 4; ++channel) {
           here[at][channel] += light[channel];
-          if (frame != 17) without[at][channel] += light[channel];
+          if (frame != 17) {
+            without[at][channel] += light[channel];
+          }
         }
       }
       return true;
@@ -220,7 +252,9 @@ class ReuseTest {
             const std::vector<Row4> positions = picture_->Positions();
             const std::array<float, 2> box = at.view.at(number).box;
             for (size_t pixel = 0; pixel < positions.size(); ++pixel) {
-              if (Stage::OnBox(positions[pixel], box)) covered[pixel] = number + 1;
+              if (Stage::OnBox(positions[pixel], box)) {
+                covered[pixel] = number + 1;
+              }
             }
             const uint32_t since = stands ? number + 1 - std::min(STEP_ASIDE, number + 1) : 8;
             if (since == 0 || since > 8 || (!stands && number != at.last)) return true;
@@ -331,7 +365,9 @@ class ReuseTest {
       double after_eight = 0.;
       for (const uint32_t after : {1u, 4u, 8u, 20u, 40u, 60u, 90u}) {
         const double share = (light[0][OFF - 1 + after] - dark) / (lit - dark);
-        if (after == 8) after_eight = share;
+        if (after == 8) {
+          after_eight = share;
+        }
         left += std::format(" {} frames {:.1f} %", after, 100. * share);
       }
       Check(lit > dark * 1.02, std::format("R-2565 step 0: {} off ({:.1f} % of the light): left after{}: {}", source, 100. * (lit - dark) / lit, left, after_eight <= 0.05 ? "at most 5 % after 8 frames" : "MORE than 5 % after 8 frames"));
@@ -375,9 +411,9 @@ class ReuseTest {
       for (int at = 0; at < static_cast<int>(PICTURE_WIDTH); ++at) {
         double lit = 0.;
         double all = 0.;
-        for (int near = std::max(at - 4, 0); near <= std::min(at + 4, static_cast<int>(PICTURE_WIDTH) - 1); ++near) {
-          lit += sums[near];
-          all += open[near];
+        for (int beside = std::max(at - 4, 0); beside <= std::min(at + 4, static_cast<int>(PICTURE_WIDTH) - 1); ++beside) {
+          lit += sums[beside];
+          all += open[beside];
         }
         shares[at] = lit / all;
       }
@@ -442,7 +478,9 @@ class ReuseTest {
         for (const bool near_reach : {false, true}) {
           const Form form = Pair(partners, near_reach, setting);
           ran = ran && plays.Frames(Still(), form, 0, StartsFrom(0, 2), 40, 40, 8);
-          if (setting == Setting::UNBIASED) plays.Line("judge bar=A view=still setting=u arm=" + form.name);
+          if (setting == Setting::UNBIASED) {
+            plays.Line("judge bar=A view=still setting=u arm=" + form.name);
+          }
           plays.Line(std::format("judge bar=C view=still setting={} arm={}", static_cast<char>(setting), form.name));
         }
       }

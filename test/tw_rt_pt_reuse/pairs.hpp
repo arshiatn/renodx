@@ -102,7 +102,7 @@ class PairTest {
       for (const Size& size : SIZES) {
         uint32_t pairs = 0;
         uint32_t past = 0;
-        const uint32_t wrong = off(set, {}, size, size.width > 2000 ? 16 : 64, &pairs, &past);
+        const uint32_t wrong = off(set, {}, size, 64, &pairs, &past);
         Check(wrong == 0 && pairs > 0, std::format("P-1 {} at {} x {}: {} of {} pairs do not point back ({:.1f} % of the partners lie past the edge)", set, size.width, size.height, wrong, pairs, 100. * past / (double{1.} * pairs + past)));
       }
     }
@@ -140,7 +140,9 @@ class PairTest {
       Check(right.judged > 10'000 && right.off == 0 && right.edges * 1000 <= right.judged && right.neighbours > 1000,
             std::format("P-3 {}: {} of {} picks off the rule ({} took a partner's path, {} at a rule's edge)", form.name, right.off, right.judged, right.neighbours, right.edges));
       Check(without_own.off > 100, std::format("P-3 {} control: the sum without the own count: {} off", form.name, without_own.off));
-      if (form.setting == Setting::SHIPPED) Check(not_after.off > 100, std::format("P-3 {} control: took a neighbour although the own path came after it: {} off", form.name, not_after.off));
+      if (form.setting == Setting::SHIPPED) {
+        Check(not_after.off > 100, std::format("P-3 {} control: took a neighbour although the own path came after it: {} off", form.name, not_after.off));
+      }
     }
   }
 
@@ -151,7 +153,9 @@ class PairTest {
         Form form = PairForm(partners, false, Setting::SHIPPED);
         form.colour = true;
         form.defines = {"PT_COLOUR_TEST"};
-        if (control) form.defines.emplace_back("MUTANT_COLOUR_WITHOUT_OWN");
+        if (control) {
+          form.defines.emplace_back("MUTANT_COLOUR_WITHOUT_OWN");
+        }
         size_t off = 0;
         size_t lit = 0;
         double worst = 0.;
@@ -215,7 +219,9 @@ class PairTest {
   }
   static std::vector<std::string> PickDefines(const Form& form) {
     std::vector<std::string> defines = {std::format("PT_PARTNERS={}", form.partners)};
-    if (form.colour) defines.emplace_back("PT_COLOUR");
+    if (form.colour) {
+      defines.emplace_back("PT_COLOUR");
+    }
     defines.insert(defines.end(), form.defines.begin(), form.defines.end());
     return defines;
   }
@@ -269,16 +275,28 @@ class PairTest {
     const bool flip_x = ((random >> 29) & 1u) != 0;
     const bool flip_y = ((random >> 30) & 1u) != 0;
     const bool transpose = (random >> 31) != 0;
-    if (flip_x) x = size - 1 - x;
-    if (flip_y) y = size - 1 - y;
-    if (transpose) std::swap(x, y);
+    if (flip_x) {
+      x = size - 1 - x;
+    }
+    if (flip_y) {
+      y = size - 1 - y;
+    }
+    if (transpose) {
+      std::swap(x, y);
+    }
     const uint32_t number = pattern[index] + (y * size) + x;
     const uint32_t packed = (pattern[8 + (number / 2)] >> ((number % 2) * 16)) & 0xFFFFu;
     int step_x = static_cast<int>(packed & 255u) - 128;
     int step_y = static_cast<int>(packed >> 8) - 128;
-    if (transpose) std::swap(step_x, step_y);
-    if (flip_x) step_x = -step_x;
-    if (flip_y) step_y = -step_y;
+    if (transpose) {
+      std::swap(step_x, step_y);
+    }
+    if (flip_x) {
+      step_x = -step_x;
+    }
+    if (flip_y) {
+      step_y = -step_y;
+    }
     return {static_cast<int>(pixel % PICTURE_WIDTH) + step_x, static_cast<int>(pixel / PICTURE_WIDTH) + step_y};
   }
   // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/Utils/ReservoirAddressing.hlsli:34-47.
@@ -315,7 +333,9 @@ class PairTest {
           partners.push_back((static_cast<uint32_t>(at[1]) * PICTURE_WIDTH) + static_cast<uint32_t>(at[0]));
           sum += before[partners.back()].M();
         }
-        if (rule == without_own) sum -= own.M();
+        if (rule == without_own) {
+          sum -= own.M();
+        }
         const double others = sum - own.M();
         double own_share = own.M() / sum;
         double total = 0.;
