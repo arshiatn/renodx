@@ -515,6 +515,17 @@ void BuildRuntimeData() {
         .on_drawn = light_bounce,
     };
   }
+  // The clouds' shadow into the sun's mask (two versions of one pass): kept apart while the rays take the maps' place there.
+  const auto keep_clouds = [](reshade::api::command_list* cmd_list) {
+    if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return true;
+    auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
+    renodx::utils::directx::TryNativeFromReShadeProxy(&context);
+    rysesonofrome::contact_shadows::KeepClouds(context, ray_tracing_installed && rt_sliders.sun_shadows != 0.f && rt_sliders.replace_sun_maps != 0.f);
+    return true;
+  };
+  for (const uint32_t cloud_shadow : {0xD4E2987Bu, 0x9B730E59u}) {
+    custom_shaders[cloud_shadow] = {.crc32 = cloud_shadow, .on_replace = keep_shader, .on_draw = keep_clouds};
+  }
   // ps 0x292F2865 (R0 traces: three draws a frame at a quarter of the render size, before the near cascades' masks; two
   // blurs after): the game's contact-hardening estimate, the blockers' mean distance over 16 map taps, into the edge mask
   // that only the near mask passes read (t5 edgeMaskS) to widen their kernel. Under Sun Shadow Softness each of them (all
@@ -1322,7 +1333,7 @@ void BuildRuntimeData() {
           .label = "Skip the Game's Sun Shadow Maps (Experimental)",
           .section = "Ray Tracing (Experimental)",
           .tooltip = "The game stops drawing its sun shadow maps: the rays alone shadow the sun. Faster.\n"
-                     "Past the Near Ones: hair, smoke, dust and water fog keep the game's shadows near you.\n"
+                     "Past the Near Ones: hair, smoke, dust, water fog and light shafts keep the game's shadows near you.\n"
                      "All: they lose the sun's shadow; out of view only Shadow Casters Out of View casts one.",
           .labels = {"Off", "Past the Near Ones", "All"},
           .is_enabled = [] { return rt_sliders.sun_shadows != 0.f; },
@@ -1899,11 +1910,11 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
     }
   }
 #endif
-  // Not with a modifier held: Shift + Tab is Steam's overlay, Alt + Tab leaves the game.
+  // Tab not with a modifier held: Shift + Tab is Steam's overlay, Alt + Tab leaves the game.
   const bool modifier = std::ranges::any_of(std::array{VK_SHIFT, VK_MENU, VK_CONTROL, VK_LWIN, VK_RWIN},
                                             [](int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; });
   const bool hud_key = KeyWentDown(VK_F6);
-  if ((KeyWentDown(VK_CAPITAL) && !modifier) || hud_key) {
+  if (KeyWentDown(VK_CAPITAL) || hud_key) {
     hud_hidden = !hud_hidden;
   }
   const bool highlights_key = KeyWentDown(VK_F7);
@@ -2282,6 +2293,16 @@ void ConfigureAddon() {
   // targets (half, quarter, ...: 2960x1665 -> 740x416, off by 1.78 / height): an exact match
   // left the sun shafts' quarter target 8-bit (clipped at white) at DLSS sizes like 77%.
   // Edit. added view cloning to avoid some textures/stuff getting destroyed.
+  // The objects' motion apart (R8G8 in the game, a signed square root: over 1 pixel off at 20 pixels a frame in 4K) in 16 bits, so
+  // that what stands still keeps the turning camera's motion [NV: DLSS Programming Guide 3.6.1: 16-bit or 32-bit vectors].
+  renodx::mods::swapchain::resource_upgrade_infos.push_back({
+      .old_format = reshade::api::format::r8g8_unorm,
+      .new_format = reshade::api::format::r16g16_unorm,
+      .use_resource_view_cloning = true,
+      .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
+      .aspect_ratio_tolerance = 0.030002723f,
+      .usage_include = reshade::api::resource_usage::render_target,
+  });
   for (auto format : {
            reshade::api::format::r8g8b8a8_typeless,
            reshade::api::format::r8g8b8a8_unorm,

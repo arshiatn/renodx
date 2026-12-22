@@ -37,10 +37,12 @@
 // passes these read the maps themselves, and lose the sun's shadow where a map is skipped (the R0 traces and the packs'
 // shader declarations):
 // - the hair's blended strands (six permutations of its forward pass in the traces: depthMapSampler0 / 1);
-// - the water's fog (ps 0x91A72BC2: one test at the water's surface; not a march);
+// - the water's fog (eight shaders: ps 0x31AB6933, 0xE1C958F6, 0xCF3D93D0, 0x91A72BC2, 0x499389A0, 0x4C4390BB, 0x6E25396F,
+//   0xB1752331; a test at the water's surface; not a march);
 // - smoke and dust, in their VERTEX or DOMAIN shaders (312 vs + 44 ds of the packs; ten vs, 15-21 draws a frame, in the
 //   traces): the sun's colour times the map's test at each corner;
-// - the fog's shadow march where a level has one (ps 0x28D63039, 0xD0A40029, 0x77599CB5, 0x1DCF5BA6; in no trace).
+// - the fog's shadow march where a level has one (ps 0x28D63039, 0xD0A40029, 0x77599CB5, 0x1DCF5BA6; the last in the old
+//   traces of the forest at night).
 // The eyes and the hair's first pass read the mask. The 16384 atlas is the lights' shadow pool (torches, fires), not the
 // sun's: never learned. Only while the rays shadowed the mask the frame before (a frame without them draws the maps
 // again). The draws are left out through command_action's

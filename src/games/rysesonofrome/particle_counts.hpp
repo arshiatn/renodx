@@ -50,7 +50,7 @@
 // game's Create (BUFFER_CREATE_CODE) and the lighting cs is the addon's (tiled_lights_cs.h: up to MOST_LIGHTS lights,
 // each 8x8-pixel tile the game's 255; swapped in by the addon while raised). Transparent objects' per-tile list stays
 // 8-bit: the first 255 lights.
-// The counting hooks count only while the overlay shows the counts (KeepCounting).
+// The counting hooks count only for the overlay's button (CountFrame).
 // The game's two particle limits, both raised (ATN v78: torches vanish and come back at 8x):
 // - Live particles: one 256-byte block each from a pool (e_ParticlesPoolSize, 12288 KB: 49152 blocks), a lock-free
 //   free list (SLIST_HEADER first; free pushes, the particle allocation PARTICLE_ALLOC_CODE pops, null when empty: no

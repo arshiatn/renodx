@@ -691,7 +691,7 @@ ATN: e_LodMax 0 (with Detail distance 64x since the shield / armour fix) is heav
 - Settings mode: "Advanced (For debugging and extra information)". Simple shows settings and warnings only: the particle
   counts (lights, particle vertices, parts not drawn, particles not spawned) and the frames-shown-by-the-game count
   moved to Advanced. The counting hooks count only while Advanced is open (particle_counts KeepCounting from the
-  overlay, 120 frames; otherwise they pass straight through).
+  overlay, 120 frames (since 2026-12-22: a button, one frame); otherwise they pass straight through).
 - Per-frame cost of the Advanced tools with the overlay closed: none beyond a few atomic loads per draw (traces,
   captures, shadow trace and option measure run only when started; the GPU timers only within 120 frames of the
   overlay drawn in Advanced).
@@ -988,7 +988,7 @@ shaders' bytecode (when an addon keeps it). Found the sun shadow mask's cascade 
 
 - DLSS preset L is the default, as in every add-on; the old preset E (NVIDIA retired it) is gone, a saved E gives L.
 - The history starts again when the camera cuts to another shot (executions, cutscenes): no ghost of the last one. Told from
-  the two cameras as in the Total War games (twattila/camera_cut.hpp: over 25 m or 45 degrees in a frame, and four times
+  the two cameras as in the Total War games (twattila/camera_cut.hpp: over 3 m or 45 degrees in a frame, and four times
   faster than just before); ReShade.log has the first one.
 - Texture LOD Bias also at DLAA (NVIDIA's -1: sharper textures); preset K gets exposure 1 (it exposed the finished picture
   by itself).
@@ -999,3 +999,5 @@ shaders' bytecode (when an addon keeps it). Found the sun shadow mask's cascade 
   generation: they smeared, because the game writes none past `r_MotionBlurMaxViewDist` (32 m). Raised while an AA mode is
   on, the game's value back with Off. The game's motion blur keeps its 32 m (blended hair and glass on moving objects past it
   may blur a little more). Cost: about 0.05 - 0.2 ms in crowds (an estimate, not measured).
+- The motion of soldiers and objects is kept in 16 bits (the game: 8): a crowd that stands still no longer shimmers while the
+  camera turns.
