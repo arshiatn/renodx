@@ -347,6 +347,17 @@ $listWarmCases = [ordered]@{
   plugin_list_warm_default = @{ plugin = '1 524291 0 2 524291'; ini = @(); offered = '0x80003'; tried = '0x80003' }
   plugin_list_warm_refused = @{ plugin = '1 3 0 2 524291'; ini = @('ListWarm=0'); offered = '0x3'; tried = '0x80003' }
 }
+# Soldier Runs the same way, on when the key is absent (rows 0x2000003), into SoldierRuns.
+$soldierRunsValue = '[Total War] 64-bit Attila: engine value SoldierRuns'
+$soldierRunsCases = [ordered]@{
+  plugin_soldier_runs = @{ plugin = '1 33554435 0 2 33554435'; ini = @('SoldierRuns=0'); offered = '0x2000003'
+                           tried = '0x2000003'; value = "${soldierRunsValue}: 0x0 at the next start (this start: 0x1)" }
+  plugin_soldier_runs_key_off = @{ plugin = '1 33554435 0 2 33554435'; ini = @('[Attila64Plugin.Values]', 'SoldierRuns=0')
+                                   offered = '0x2000003'; tried = '0x2000003'
+                                   value = "${soldierRunsValue}: 0x1 at the next start (this start: 0x0)" }
+  plugin_soldier_runs_default = @{ plugin = '1 33554435 0 2 33554435'; ini = @(); offered = '0x2000003'; tried = '0x2000003' }
+  plugin_soldier_runs_refused = @{ plugin = '1 3 0 2 33554435'; ini = @('SoldierRuns=0'); offered = '0x3'; tried = '0x2000003' }
+}
 # The port's settings revision 6 (Faster Fatigue Lookups on by default, R-1590) the same way, through the game code
 # row's Faster Fatigue Lookups (rows 0x403): FatigueMemo=0 saved, as by a build whose row was Off by default, the key
 # absent (on). plugin_fatigue_memo_revision_6: the ini at revision 5: the saved Off is cleared once, the row at its
@@ -360,7 +371,7 @@ $fatigueMemoCases = [ordered]@{
                                      tried = '0x403'; value = "${fatigueMemoValue}: 0x0 at the next start (this start: 0x1)" }
 }
 foreach ($group in @(@($gameCodeValue, $gameCodeCases), @($spriteShadowValue, $spriteShadowCases),
-                     @($nodeClearsValue, $nodeClearsCases), @($listWarmValue, $listWarmCases),
+                     @($nodeClearsValue, $nodeClearsCases), @($listWarmValue, $listWarmCases), @($soldierRunsValue, $soldierRunsCases),
                      @($fatigueMemoValue, $fatigueMemoCases))) {
   $valueLine, $restartCases = $group
   foreach ($name in $restartCases.Keys) {

@@ -1010,6 +1010,7 @@ enum class PluginRow : uint8_t {
   SOUND_GUARD = twattila::attila64_plugin::ROW_SOUND_GUARD,
   PARTICLE_SUM = twattila::attila64_plugin::ROW_PARTICLE_SUM,
   UNIT_COPY = twattila::attila64_plugin::ROW_UNIT_COPY,
+  SOLDIER_RUNS = twattila::attila64_plugin::ROW_SOLDIER_RUNS,
   TWEAKS = 0xFE,
   NONE = 0xFF,
 };
@@ -1630,6 +1631,10 @@ float sprite_shadow_build_row = 0.f;
 // start, through the engine plugin (attila64_plugin_link::MirrorSwitch). On as the plugin's keys.
 float parallel_node_clears_row = 1.f;
 float list_warm_row = 1.f;
+// Soldier Runs (the port only): the soldier runs row at the next start, through the engine plugin
+// (attila64_plugin_link::MirrorSwitch). Its default is the plugin's key's (on: the same draws, less main-thread time).
+constexpr float SOLDIER_RUNS_ROW_DEFAULT = (twattila::attila64_plugin::SOLDIER_RUNS_DEFAULT != 0 ? 1.f : 0.f);
+float soldier_runs_row = SOLDIER_RUNS_ROW_DEFAULT;
 // Sound Guard (the port only, on: a fix): the sound guard row's relay at the next start, through the engine plugin
 // (attila64_plugin_link::MirrorSwitch). On as the plugin's key.
 float sound_guard_row = 1.f;
@@ -2406,6 +2411,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                                    parallel_node_clears_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::LIST_WARM,
                                                    list_warm_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SOLDIER_RUNS,
+                                                   soldier_runs_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SOUND_GUARD,
                                                    sound_guard_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::CONTACT_PREFETCH,
@@ -4243,9 +4250,19 @@ void ConfigureAddon() {
         .default_value = 1.f,
         .label = "List Warm (restart)",
         .tooltip = "Loads soldier data early, before the game draws it.\n"
-                   "+ Can cut CPU waiting in big battles. - No clear gain in our tests.",
+                   "+ Can cut CPU waiting in big battles. - Does nothing while Soldier Runs is on.",
         .plugin_row = PluginRow::LIST_WARM,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::LIST_WARM,
+    });
+    add_switch_row({
+        .key = "SoldierRuns",
+        .binding = &soldier_runs_row,
+        .default_value = SOLDIER_RUNS_ROW_DEFAULT,
+        .label = "Soldier Runs (restart)",
+        .tooltip = "Prepares soldier draws on several cores.\n"
+                   "+ Less main-thread time in big battles, same picture.",
+        .plugin_row = PluginRow::SOLDIER_RUNS,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SOLDIER_RUNS,
     });
     // Greyed while Multithreaded Collisions is off: the prefetches run inside the split's tick.
     add_switch_row({

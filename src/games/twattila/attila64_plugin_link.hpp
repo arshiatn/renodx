@@ -103,6 +103,7 @@ enum class RestartSwitch : uint8_t {
   SQRT_IN_PLACE,
   HAS_ITEMS,
   FLAG_AHEAD,
+  SOLDIER_RUNS,
   COUNT
 };
 
@@ -188,6 +189,7 @@ inline constexpr auto PERFFIX_BLOCKS_KEY = Narrow(plugin::INI_PERFFIX_BLOCKS);
 inline constexpr auto DETAIL_POOL_KEY = Narrow(plugin::INI_DETAIL_POOL);
 inline constexpr auto OBJECT_LIST_SORT_KEY = Narrow(plugin::INI_OBJECT_LIST_SORT);
 inline constexpr auto SQRT_IN_PLACE_KEY = Narrow(plugin::INI_SQRT_IN_PLACE);
+inline constexpr auto SOLDIER_RUNS_KEY = Narrow(plugin::INI_SOLDIER_RUNS);
 inline constexpr auto HAS_ITEMS_KEY = Narrow(plugin::INI_HAS_ITEMS);
 inline constexpr auto FLAG_AHEAD_KEY = Narrow(plugin::INI_FLAG_AHEAD);
 
@@ -301,6 +303,10 @@ inline constexpr SwitchKey SWITCH_KEYS[] = {
      .name = FLAG_AHEAD_KEY.data(),
      .row = plugin::ROW_GAME_CODE,
      .absent = plugin::FLAG_AHEAD_DEFAULT},
+    {.restart_switch = RestartSwitch::SOLDIER_RUNS,
+     .name = SOLDIER_RUNS_KEY.data(),
+     .row = plugin::ROW_SOLDIER_RUNS,
+     .absent = plugin::SOLDIER_RUNS_DEFAULT},
 };
 static_assert(std::size(SWITCH_KEYS) == static_cast<size_t>(RestartSwitch::COUNT) && [] {
   for (size_t index = 0; index < std::size(SWITCH_KEYS); ++index) {
