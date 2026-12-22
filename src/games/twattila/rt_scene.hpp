@@ -119,7 +119,7 @@ struct Sliders {
   float path_ser = 0.f;
   float sharc = 0.f;
   float sharc_depth = 0.f;  // Radiance Cache Depth: 0 SHaRC's 2, 1 3
-  float sharc_detail = 0.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
+  float sharc_detail = 0.f;  // Radiance Cache Detail: SHaRC's scene scale 50, 40 or 35
   float reuse_lean = 1.f;
   float reuse_near = 1.f;
   float reuse_balanced = 1.f;
@@ -172,10 +172,8 @@ struct Sliders {
   float scene_test = 0.f;  // with the Debug View on
 };
 
-// SHaRC's row (RayTracedSharc) greyed and off, a saved On too: the voxels hold a point's later light alone, as RTX Remix's, and
-// the paths still read them as all of it, so every place out of sight lost its sun and torch light. True with the reader
-// (R-2380 step 3).
-inline constexpr bool SHARC_READY = false;
+// False: SHaRC's row (RayTracedSharc) greyed and off, a saved On too.
+inline constexpr bool SHARC_READY = true;
 
 namespace internal {
 // The sun draws' lighting buffer's ambient cube, its first float (InstallSunDraws; 0: none): the paths' sky.
@@ -2978,8 +2976,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
       },
-      // SHaRC's sceneScale: RTXPT's 35 by default [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:46], a runtime value as RTXPT's
-      // (SharcIntegration.cpp:133, :262); 40 and 50 (the SDK guide's start, SHARC AGENTS.md:312) kept as options (ATN 12-12).
+      // SHaRC's sceneScale: 50 by default, RTX Remix's [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113] and the SDK guide's
+      // start (SHARC AGENTS.md:312); 35 RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:46]; 40 kept as an option (ATN 12-12).
       new renodx::utils::settings::Setting{
           .key = "RayTracedSharcDetail",
           .binding = &sliders->sharc_detail,
@@ -2988,8 +2986,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .label = "Radiance Cache Detail (Experimental)",
           .section = section,
           .tooltip = "Size of the radiance cache's cells. Higher: smaller cells, finer bounce light,\n"
-                     "slower to fill. 35: NVIDIA's default.",
-          .labels = {"35", "40", "50"},
+                     "slower to fill. 50: RTX Remix's, 35: NVIDIA's path tracer's.",
+          .labels = {"50", "40", "35"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && sliders->sharc != 0.f; },
       },
       new renodx::utils::settings::Setting{

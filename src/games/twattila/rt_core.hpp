@@ -49,6 +49,7 @@
 #include "../../utils/settings.hpp"
 #include "../../utils/state.hpp"
 #include "./bound_slots.hpp"
+#include "./camera_cut.hpp"
 #include "./device_end.hpp"
 #include "./dlaa_bridge.hpp"
 #include "./dxbc.hpp"
@@ -308,9 +309,9 @@ constexpr float WATER_SOFT_ROUGHNESS = 0.06f;
 // (rr_specular.hlsli ReflectRoughnessOf): water's raw roughness must stay below it, or the helper decodes it as a lobe's.
 static_assert(WATER_SOFT_ROUGHNESS < 0.08f);
 
-// Radiance Cache Detail's choice (0, 1, 2) as SHaRC's scene scale: 35 (RTXPT's), 40, 50.
+// Radiance Cache Detail's choice (0, 1, 2) as SHaRC's scene scale: 50 (RTX Remix's and the guide's), 40, 35 (RTXPT's).
 inline float SharcSceneScale(float detail) {
-  return std::array{dlaa_bridge::RT_SHARC_SCENE_SCALE, 40.f, 50.f}[std::clamp(static_cast<size_t>(detail), size_t{0}, size_t{2})];
+  return std::array{dlaa_bridge::RT_SHARC_SCENE_SCALE, 40.f, 35.f}[std::clamp(static_cast<size_t>(detail), size_t{0}, size_t{2})];
 }
 
 // A ray-traced effect on besides Specular Occlusion (Path-Traced Ambient and the paths come with the Light Bounce, smoke
@@ -4626,7 +4627,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | (runtime.settings.ambient_half ? dlaa_bridge::RT_SCENE_AO_HALF : 0u)
                      | ((runtime.settings.ambient_half && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u),
       .leaf_cutoff = leaf_cutoff,
-      .di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u),
+      // SHaRC's cache starts empty after a cut [NV: dxvk-remix rtx_context.cpp:423, :444]; a new battle's scene empties it by itself.
+      .di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u)
+                  | ((runtime.settings.sharc && camera_cut::frame_cut.load(std::memory_order_relaxed)) ? dlaa_bridge::RT_DI_RESET : 0u),
   };
   part_done(3);
   const bool traced = dlaa_bridge::TraceScene(native, request);

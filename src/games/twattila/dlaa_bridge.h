@@ -851,8 +851,9 @@ struct Shared {
   // [NV: nvsdk_ngx_defs.h:258 NVSDK_NGX_PerfQuality_Value_UltraQuality], all 0 where NGX gives none.
   RenderSizes render_sizes_ultra_quality[RENDER_SIZES_FEATURES] = {};
 };
-// SHaRC's default scene scale: RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:46] (ATN 12-12).
-constexpr float RT_SHARC_SCENE_SCALE = 35.f;
+// SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's
+// start [NV: SHARC AGENTS.md:312].
+constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
