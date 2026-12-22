@@ -9439,6 +9439,7 @@ class RtScene12 {
   static constexpr uint32_t LIGHTS_SHORT_RANGE = 4096;  // rt_camera.hlsli: a paths request's RT_PATH_SHORT_RANGE
   static constexpr uint32_t LIGHTS_RECONSTRUCTED = 8192;  // rt_camera.hlsli: a paths request's RT_PATH_RECONSTRUCTED
   static constexpr uint32_t LIGHTS_LOBE_GUIDE = 16384;  // rt_camera.hlsli: a reflections request's RT_REFLECTION_LOBE_GUIDE
+  static constexpr uint32_t LIGHTS_ALL = 32768;  // rt_camera.hlsli: a trace's whose first surfaces pick from the torches' whole list
   static constexpr UINT LIGHT_KEPT_TEXELS = 5;  // rt_path.hlsli light_kept
   static constexpr UINT CACHE_ENTRIES = 1u << 20;
   // rt_path.hlsli's b3.
@@ -15483,9 +15484,11 @@ class RtScene12 {
     constexpr bool di = false;
 #endif
 #if defined(RENODX_REGIR)
-    // The torches' list for the frame's picks. (Until step W a trace with Path-Traced Torch Light keeps b4's 128: its picks come from
-    // the tiles' lists.)
-    KeepListedLights(list, shared, version, frame, !di, slot);
+    // The torches' list for the frame's picks. With Torch and Fire Lights "All" the first surfaces pick from its cells too
+    // (LIGHTS_ALL); without the cells, or without the mask's rows for the marker that tells the game's light shaders, they pick
+    // from the tiles' lists, and the frame's list is b4's 128.
+    const bool lights_all = di && shared.rt_light_tile_row != 0 && !SentLights(shared, version).empty() && EnsureTorchCells();
+    KeepListedLights(list, shared, version, frame, !di || lights_all, slot);
 #endif
 #if defined(RENODX_RTXDI_DI)
     di = di && listed_lights_ != 0;
@@ -15528,6 +15531,9 @@ class RtScene12 {
                                  .previous_positions_slice = history_kept ? trace_positions_slice_ : 0u,
                                  // The last bounce's shadow ratio: its texels, the set it wrote.
                                  .lights_in_bounce = (light_ratio ? (3u | ((ratio_parity_ == 0) ? 16u : 0u) | (ratio_kept ? 32u : 0u) | (ratio_bits ? LIGHTS_RATIO_BITS : 0u)) : 0u)};
+#if defined(RENODX_REGIR)
+      if (di && lights_all) constants.lights_in_bounce |= LIGHTS_ALL;
+#endif
       if (light_ratio) {
         constants.bounce_width = ratio_size_[0];
         constants.bounce_height = ratio_size_[1];
@@ -15557,6 +15563,11 @@ class RtScene12 {
                    && !unified_reset;
 #endif
     }
+#if defined(RENODX_REGIR)
+    if (di && lights_all) {
+      BuildTorchCells(list, shared, frame, *slot);
+    }
+#endif
     // The last trace's positions for the trace's and the local lights' dispatches.
     D3D12_RESOURCE_BARRIER history_read = Transition(ambient_positions_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     if (history_kept) {

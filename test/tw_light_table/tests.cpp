@@ -9,6 +9,8 @@
 // tests.exe maker [<a renodx_light_records file>]    the processor's part
 // tests.exe compile <twattila folder> <the same folder before the rule> <cache folder>
 // tests.exe card <cache folder>
+// tests.exe helper <repository> <dxc's folder> <work folder> [<a repository before step W>]    who writes the marker: the
+//   helper's rt_lights (LIGHTS_DI) on the card, each fault in a copy of its folder
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <windows.h>
@@ -35,6 +37,7 @@
 #include <rt_light_table.hpp>
 
 #include "../tw_device.hpp"
+#include "../tw_ryse_torch_shadows/helper_rays.hpp"
 
 namespace {
 
@@ -633,6 +636,115 @@ void OnCard(const std::filesystem::path& cache) {
   }
 }
 
+// The helper's rt_lights (LIGHTS_DI) over a floor whose left half more than four torches reach, the right half one or two.
+void OnHelper(const std::filesystem::path& repository, const std::string& dxc, const std::filesystem::path& work, const std::string& before) {
+  constexpr uint32_t WIDTH = 64;
+  constexpr uint32_t HEIGHT = 32;
+  constexpr uint32_t SKY_ROWS = 4;
+  constexpr uint32_t TILE_ROW = HEIGHT + 32;
+  constexpr uint32_t LISTS = (WIDTH / 8) * 4;
+  constexpr uint32_t WHOLE_LIST = 32768;  // rt_camera.hlsli LIGHTS_ALL
+  helper_rays::Request request = {.triangles = {{-50.f, 0.f, -50.f}, {-50.f, 0.f, 50.f}, {50.f, 0.f, -50.f}, {50.f, 0.f, -50.f}, {-50.f, 0.f, 50.f}, {50.f, 0.f, 50.f}},
+                                  .width = WIDTH, .height = HEIGHT, .camera = {3.2f, 6.f, 1.6f}, .mask_width = WIDTH + 32, .mask_height = TILE_ROW + ((HEIGHT / 8) * 2),
+                                  .tile_row = TILE_ROW, .defines = {L"LIGHTS_DI"}};
+  for (uint32_t y = 0; y < HEIGHT; ++y) {
+    for (uint32_t x = 0; x < WIDTH; ++x) request.positions.push_back({(static_cast<float>(x) + 0.5f) * 0.1f, 0.f, (static_cast<float>(y) + 0.5f) * 0.1f, (y < SKY_ROWS) ? 0.f : 1.f});
+  }
+  for (uint32_t light = 0; light < 6; ++light) request.lights.push_back({0.5f + (0.3f * static_cast<float>(light)), 1.f, 1.6f, 2.5f});
+  request.lights.push_back({5.5f, 1.f, 1.f, 2.f});
+  request.lights.push_back({6.f, 1.f, 2.2f, 1.5f});
+
+  struct Words {
+    std::vector<uint32_t> mask;
+    std::vector<uint32_t> history;
+  };
+  const auto run = [&](const std::filesystem::path& root, bool whole_list, float hdr_state) {
+    helper_rays::Request asked = request;
+    asked.hdr_state = hdr_state;
+    asked.lights_in_bounce = whole_list ? WHOLE_LIST : 0u;
+    Words words;
+    words.mask = helper_rays::Trace(root.string(), dxc, asked, &words.history);
+    return words;
+  };
+  // What is wrong with `root`'s shader ("" none).
+  const auto judge = [&](const std::filesystem::path& root) -> std::string {
+    const Words tiles = run(root, false, 0.004f);
+    const Words whole = run(root, true, 0.004f);
+    const Words dark = run(root, false, 0.f);
+    const Words whole_dark = run(root, true, 0.f);
+    if (whole_dark.mask != dark.mask || whole_dark.history != dark.history) return "without the game's HDR state the bit changes the frame";
+    const auto at = [&](uint32_t x, uint32_t y) { return (size_t{y} * request.mask_width) + x; };
+    if (tiles.mask[at(0, TILE_ROW)] == RT_LIGHT_LIST_MARKER || dark.mask[at(0, TILE_ROW)] == RT_LIGHT_LIST_MARKER) return "the marker without the bit";
+    if (whole.mask[at(0, TILE_ROW)] != RT_LIGHT_LIST_MARKER) return "no marker with the bit";
+    size_t picked = 0;
+    size_t exact = 0;
+    for (uint32_t y = 0; y < request.mask_height; ++y) {
+      for (uint32_t x = 0; x < request.mask_width; ++x) {
+        const bool list = y >= TILE_ROW && x < LISTS;
+        const bool surface = y >= SKY_ROWS && y < HEIGHT && x < WIDTH;
+        if (surface) {
+          picked += (tiles.mask[at(x, y)] == 0) ? 1 : 0;
+          exact += (tiles.mask[at(x, y)] != 0) ? 1 : 0;
+          if (whole.mask[at(x, y)] != 0 || whole.history[at(x, y)] != 0) return std::format("pixel {} {} is not the picks'", x, y);
+        } else if (whole.history[at(x, y)] != tiles.history[at(x, y)] || (whole.mask[at(x, y)] != tiles.mask[at(x, y)] && !(list && x == 0 && y == TILE_ROW))) {
+          return std::format("texel {} {} is not as without the bit", x, y);
+        }
+      }
+    }
+    return (picked > 200 && exact > 200) ? "" : std::format("the scene says nothing: {} pixels of the picks, {} exact", picked, exact);
+  };
+  const std::string wrong = judge(repository);
+  Report(wrong.empty(), "the helper's marker" + (wrong.empty() ? std::string() : ": " + wrong));
+  if (!before.empty()) {
+    bool same = true;
+    for (const float hdr_state : {0.004f, 0.f}) {
+      const Words now = run(repository, false, hdr_state);
+      const Words then = run(before, false, hdr_state);
+      same = same && now.mask == then.mask && now.history == then.history;
+    }
+    Report(same, "without the bit the words are as before step W");
+  }
+  struct HelperFault {
+    const char* name;
+    std::string_view text;
+    std::string_view with;
+  };
+  const std::array<HelperFault, 4> faults = {{
+      {"hdr_state_not_looked_at", "(lights_in_bounce & LIGHTS_ALL) != 0u && DiShadedFrame();", "(lights_in_bounce & LIGHTS_ALL) != 0u;"},
+      {"no_marker", "(whole_list && all(id.xy == 0u)) ? RT_LIGHT_LIST_MARKER : ", ""},
+      {"few_torches_stay_exact", "if (whole_list || (countbits", "if ((countbits"},
+      {"marker_in_the_history", "light_history[parity_written][TileWord(group.xy, index)] = tile_list[index];",
+       "light_history[parity_written][TileWord(group.xy, index)] = (whole_list && all(id.xy == 0u)) ? RT_LIGHT_LIST_MARKER : tile_list[index];"},
+  }};
+  for (const HelperFault& fault : faults) {
+    const std::filesystem::path root = work / fault.name;
+    const std::filesystem::path from = repository / "src" / "games" / "twattila";
+    const std::filesystem::path to = root / "src" / "games" / "twattila";
+    std::filesystem::create_directories(to / "dlaa_helper");
+    for (const char* folder : {"", "dlaa_helper"}) {
+      for (const auto& file : std::filesystem::directory_iterator(from / folder)) {
+        const std::string extension = file.path().extension().string();
+        if (extension == ".hlsl" || extension == ".hlsli" || extension == ".h") {
+          std::filesystem::copy_file(file.path(), to / folder / file.path().filename(), std::filesystem::copy_options::overwrite_existing);
+        }
+      }
+    }
+    const std::filesystem::path changed = to / "dlaa_helper" / "rt_lights_pixel.hlsli";
+    std::ifstream input(changed, std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+    input.close();
+    const size_t place = text.find(fault.text);
+    if (place == std::string::npos || text.find(fault.text, place + 1) != std::string::npos) {
+      Report(false, std::format("fault {}: its text is not there exactly once", fault.name));
+      continue;
+    }
+    text.replace(place, fault.text.size(), fault.with);
+    std::ofstream(changed, std::ios::binary) << text;
+    const std::string caught = judge(root);
+    Report(!caught.empty(), std::format("fault {}: {}", fault.name, caught.empty() ? "NOT CAUGHT" : caught));
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -643,8 +755,10 @@ int main(int argc, char** argv) {
     Compile(argv[2], argv[3], argv[4]);
   } else if (part == "card" && argc > 2) {
     OnCard(argv[2]);
+  } else if (part == "helper" && argc > 4) {
+    OnHelper(argv[2], argv[3], argv[4], argc > 5 ? argv[5] : "");
   } else {
-    std::printf("maker, compile or card\n");
+    std::printf("maker, compile, card or helper\n");
     return 2;
   }
   std::printf(failures == 0 ? "PASS\n" : "FAILED: %d\n", failures);

@@ -1,6 +1,6 @@
 # The place table (tests.cpp, R-802 step W): its maker on the processor with one fault each in copies of rt_light_table.hpp,
 # and Attila's 40 light shaders with its rule on the graphics card, under a shared ticket of tools\tw's GPU
-# lock. Every fault must be caught. amd64.
+# lock, then the helper's rt_lights, which writes the marker (dxc from bin). Every fault must be caught. amd64.
 # -Before: src\games\twattila as it was before the rule (a folder; 'git archive' of the commit), the reference of "without the
 # helper's answer nothing changes". -Out: the test program's folder. -Log: a renodx_light_records file ('' = night1's of 12-18;
 # 'none' = without). -Step build (inside build_lock: everything but the card), then -Step run; without it both.
@@ -21,7 +21,7 @@ if ($Step -ne 'run') {
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   # Compiles tests.cpp against the header in $Folder; returns the exit code of its processor part (output in last_run.txt).
   function Invoke-MakerTest([string]$Folder, [string[]]$Replay) {
-    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "/I$Folder" "/I$twattila" (Join-Path $PSScriptRoot 'tests.cpp') "/Fo$Folder\tests.obj" "/Fe:$Folder\light_table.exe" /link d3d11.lib dxgi.lib dxguid.lib d3dcompiler.lib | Out-Host
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "/I$Folder" "/I$twattila" (Join-Path $PSScriptRoot 'tests.cpp') "/Fo$Folder\tests.obj" "/Fe:$Folder\light_table.exe" /link d3d11.lib d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "place table test compile failed ($Folder)" }
     & "$Folder\light_table.exe" maker @Replay | Out-File -Encoding utf8 -FilePath "$Folder\last_run.txt"
     return $LASTEXITCODE
@@ -79,6 +79,13 @@ try {
   Get-Content -LiteralPath "$Out\last_run.txt"
   if ($stopped) { throw 'place table test stopped after 2 minutes' }
   if ($test.ExitCode -ne 0) { throw 'place table test failed (the card)' }
+  $test = Start-Process -FilePath "$good\light_table.exe" -ArgumentList @('helper', "`"$repairRoot`"", "`"$(Join-Path $repairRoot 'bin')`"", "`"$Out\helper`"") -NoNewWindow -PassThru -RedirectStandardOutput "$Out\last_run_helper.txt"
+  $null = $test.Handle
+  $stopped = -not $test.WaitForExit(180000)
+  if ($stopped) { $test.Kill() }
+  Get-Content -LiteralPath "$Out\last_run_helper.txt"
+  if ($stopped) { throw 'place table test stopped after 3 minutes' }
+  if ($test.ExitCode -ne 0) { throw 'place table test failed (the helper)' }
 } finally {
   Exit-GpuLock -Record $record
   $env:RENODX_TW_TEST_WARP = $callerWarp

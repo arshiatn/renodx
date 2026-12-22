@@ -63,6 +63,7 @@
 #include "./nvapi.hpp"
 #include "./rays_preset.hpp"
 #include "./reflex.hpp"
+#include "./rt_light_table.hpp"
 
 // Ray tracing through the DLAA helper, the part any D3D11 game can use (rt_scene.hpp adds the Total War games' passes and
 // settings; Ryse, Expeditions and Shogun 2 use this alone): DXR runs in the 64-bit helper (dlaa_bridge.h v4-v8,
@@ -882,6 +883,10 @@ struct DeviceObjects {
   ComPtr<ID3D11Buffer> kept_light_constants;
   uint64_t kept_lights_frame = UINT64_MAX;
   ComPtr<ID3D11ShaderResourceView> no_lit_bits;
+  // Torch and Fire Lights "All": the place table (rt_light_table.h), its maker with it: a new buffer is filled whole.
+  ComPtr<ID3D11Buffer> light_table_buffer;
+  ComPtr<ID3D11ShaderResourceView> light_table_srv;
+  light_table::LightTable light_table;
   ComPtr<ID3D11Buffer> water_flags;  // rt_reflection.hlsli's rt_reflection_flags: the water traced
   ComPtr<ID3D11Buffer> ambient_lighting;  // Path-Traced Ambient: the sun light draws' lighting constants, no ambient cube
   UINT ambient_lighting_bytes = 0;
@@ -4849,8 +4854,33 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       constants[index] = light.light;
       constants[dlaa_bridge::RT_ALL_LIGHTS + 1 + index] = {colour[0], colour[1], colour[2], static_cast<float>(kind)};
     }
+    // "All": the light shaders find their torch among those the helper gets (listed_lights below: the same ones); the helper's
+    // marker in the mask says whether its picks were from them (rt_local_lights.hlsli).
+    bool all_ask = di_ask && !runtime.light_history.Lights().empty() && dlaa_bridge::bridge.light_data != nullptr;
+    if (all_ask && !objects.light_table_srv) {
+      const D3D11_BUFFER_DESC table_desc = {.ByteWidth = static_cast<UINT>(light_table::MAX_BYTES),
+                                            .Usage = D3D11_USAGE_DEFAULT,
+                                            .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+                                            .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS};
+      const D3D11_SHADER_RESOURCE_VIEW_DESC table_view = {
+          .Format = DXGI_FORMAT_R32_TYPELESS,
+          .ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX,
+          .BufferEx = {.NumElements = static_cast<UINT>(light_table::MAX_BYTES / 4), .Flags = D3D11_BUFFEREX_SRV_FLAG_RAW}};
+      objects.light_table = {};
+      if (SUCCEEDED(objects.device->CreateBuffer(&table_desc, nullptr, objects.light_table_buffer.ReleaseAndGetAddressOf()))) {
+        objects.device->CreateShaderResourceView(objects.light_table_buffer.Get(), &table_view, objects.light_table_srv.ReleaseAndGetAddressOf());
+      }
+      all_ask = objects.light_table_srv != nullptr;
+    }
+    if (all_ask
+        && objects.light_table.Update(runtime.light_history.Lights() | std::views::take(dlaa_bridge::RT_LISTED_LIGHTS)
+                                      | std::views::transform(&LocalLight::light))) {
+      const std::vector<uint32_t>& words = objects.light_table.Words();
+      const D3D11_BOX box = {.right = static_cast<UINT>(words.size() * 4), .bottom = 1, .back = 1};
+      native->UpdateSubresource(objects.light_table_buffer.Get(), 0, &box, words.data(), 0, 0);
+    }
     constants[dlaa_bridge::RT_ALL_LIGHTS] = {std::bit_cast<float>(static_cast<uint32_t>(picked.size())), runtime.settings.light_glow,
-                                             std::bit_cast<float>(dlaa_bridge::bridge.rt_light_tile_row), std::bit_cast<float>((light_ratio ? 1u : 0u) | (di_ask ? 2u : 0u))};
+                                             std::bit_cast<float>(dlaa_bridge::bridge.rt_light_tile_row), std::bit_cast<float>((light_ratio ? 1u : 0u) | (di_ask ? 2u : 0u) | (all_ask ? 4u : 0u))};
     native->UpdateSubresource(objects.light_constants.Get(), 0, nullptr, constants.data(), 0, 0);
   }
   const bool lights = !runtime.lights.empty();
@@ -7038,13 +7068,14 @@ inline void AddLocalLights(std::span<const LocalLight> lights, uint32_t light_or
   }
 }
 
-// For a light draw (its pixel shader with rt_local_lights.hlsli): this frame's lit bits at t42 and the traced lights'
-// positions at b9; false: none traced this frame, or its DI light did not come (nothing bound).
+// For a light draw (its pixel shader with rt_local_lights.hlsli): this frame's lit bits at t42, the whole list's place table at
+// t60 and the traced lights' positions at b9; false: none traced this frame, or its DI light did not come (nothing bound).
 // A frame without a trace whose Light Bounce keeps the last one for Path-Traced Ambient (TraceLightBounce keep_last): the
 // torches whose own light is in that bounce are dark here too, or they would light the frame twice. [OURS, as the kept bounce
 // itself: NVIDIA's samples trace in their own frame and never miss one.]
 inline bool BindLocalLights(ID3D11DeviceContext* native) {
   ID3D11ShaderResourceView* mask = nullptr;
+  ID3D11ShaderResourceView* table = nullptr;
   ID3D11Buffer* constants = nullptr;
   {
     auto& runtime = internal::runtime;
@@ -7054,6 +7085,7 @@ inline bool BindLocalLights(ID3D11DeviceContext* native) {
     if (runtime.traced_frame == runtime.frame) {
       if (!runtime.lights_traced) return false;
       mask = dlaa_bridge::bridge.rt_light_mask.srv.Get();
+      table = objects.light_table_srv.Get();
       constants = objects.light_constants.Get();
     } else {
       if (!internal::PathsReplaceAmbientNow() || runtime.bounced_lights.empty() || !objects.kept_light_constants) return false;
@@ -7070,6 +7102,9 @@ inline bool BindLocalLights(ID3D11DeviceContext* native) {
     }
   }
   native->PSSetShaderResources(42, 1, &mask);
+  if (table != nullptr) {
+    native->PSSetShaderResources(60, 1, &table);
+  }
   native->PSSetConstantBuffers(9, 1, &constants);
   return true;
 }
@@ -7106,6 +7141,9 @@ inline void UnbindLocalLights(ID3D11DeviceContext* native) {
   ID3D11ShaderResourceView* no_mask = nullptr;
   ID3D11Buffer* no_constants = nullptr;
   native->PSSetShaderResources(42, 1, &no_mask);
+#if defined(RT_LIGHT_LIST)
+  native->PSSetShaderResources(60, 1, &no_mask);
+#endif
   native->PSSetConstantBuffers(9, 1, &no_constants);
 }
 
