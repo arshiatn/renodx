@@ -675,9 +675,15 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
     camera.relative_inverse[12 + axis] = camera.position[axis];
   }
   camera.relative_inverse[15] = 1.f;
-  // NRD takes for its jitter what `view_projection` holds and `jitter_clip` names together (nrd_d3d12.hpp Run; within half a
-  // pixel [NV: NRDSettings.h cameraJitter]): D3D9's constant half pixel, no jitter, taken out again.
-  camera.jitter_clip = {-1.f / static_cast<float>(bridge.width), 1.f / static_cast<float>(bridge.height)};
+  // NRD takes for its jitter what `view_projection` holds as a shear and `jitter_clip` names, together (nrd_d3d12.hpp Run;
+  // within half a pixel [NV: NRDSettings.h cameraJitter]). The shear holds more than the draws' jitter: D3D9's half pixel and
+  // the rounding of the game's float inverse (0.03 pixels at 3840 wide). So the words are the jitter less the shear.
+  const auto shear = [&camera](size_t row) {
+    const float* values = camera.view_projection.data();
+    return (values[row * 4] * values[12]) + (values[(row * 4) + 1] * values[13]) + (values[(row * 4) + 2] * values[14]);
+  };
+  camera.jitter_clip = {(2.f * drawn_jitter[0] / static_cast<float>(bridge.width)) - shear(0),
+                        (-2.f * drawn_jitter[1] / static_cast<float>(bridge.height)) - shear(1)};
   // This frame's clip to last frame's (bridge.hpp); an offset from this frame's eye to this frame's clip and to last
   // frame's (the view-projections with the eye's translation folded in): in doubles (world coordinates near 2e6).
   const std::array<float, 16> to_previous = bridge::ClipToPreviousClip(bridge.camera);
