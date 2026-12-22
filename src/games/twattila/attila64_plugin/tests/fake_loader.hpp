@@ -541,6 +541,10 @@ static Plugin LoadUnpinnedPlugin(const wchar_t* dll_path) {
   return plugin;
 }
 
+// The init of each copy whose thread could not be parked at its case's end (a full processor): that thread still runs the
+// copy's code, so the copy stays loaded.
+static std::vector<uintptr_t> kept_copies;
+
 // A case's copy of the plugin DLL (LoadUnpinnedPlugin) and its init's result (-1: not loaded), freed when the case's
 // scope ends. It has one owner: a helper that returns what its case saw moves the copy out with it, so that the copy
 // stays loaded while the caller still calls it. A copy whose battle core is active stays loaded: its watchdog timer,
@@ -550,12 +554,17 @@ struct CaseCopy {
   Plugin plugin;
   int result;
 
-  CaseCopy(const Plugin& loaded, int init_result) : plugin(loaded), result(init_result) {}
+  CaseCopy(const Plugin& loaded, int init_result) : plugin(loaded), result(init_result) {
+    if (Logged("the failed-check ender is not parked")) {
+      kept_copies.push_back(reinterpret_cast<uintptr_t>(plugin.init));
+    }
+  }
   CaseCopy(CaseCopy&& other) noexcept : plugin(std::exchange(other.plugin, Plugin{})), result(other.result) {}
 
   ~CaseCopy() {
     if (plugin.init == nullptr
-        || ((plugin.block->core_status.load() >> CORE_STATE_SHIFT) & CORE_FIELD_MASK) == CORE_ACTIVE) {
+        || ((plugin.block->core_status.load() >> CORE_STATE_SHIFT) & CORE_FIELD_MASK) == CORE_ACTIVE
+        || std::ranges::find(kept_copies, reinterpret_cast<uintptr_t>(plugin.init)) != kept_copies.end()) {
       return;
     }
     constexpr DWORD BY_ADDRESS = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;

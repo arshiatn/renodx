@@ -1,4 +1,4 @@
-# R-1994 A1's kept G-buffer and trace-point guides (tests.cpp: its bars K1-K4, T2-T5 (T3b, T3c), G1, R1; R1's static bar here).
+# R-1994 A1's kept G-buffer and trace-point guides (tests.cpp: its bars K1-K4, T2-T5 (T3b, T3c), G1, L1-L3, R1; R1's static bar here).
 # Builds tests.cpp twice:
 # against this tree (TW_TRACE_GUIDES_NEW: every part; then once more in "control" mode, C5) and against -Base, the base's
 # src folders (git archive of R-1994 A1's base: src\games\twattila, src\utils, src\shaders, src\mods), part T5 alone.
@@ -96,7 +96,27 @@ $mutantList = @(
   @{ Name = 'M8'; File = 'anti_aliasing.hpp'; Kills = 'T3c'
      Old = 'const bool same_view = runtime.gbuffer_frame + 1 >= runtime.frame && depth_texture == kept;'
      New = 'const bool same_view = runtime.gbuffer_frame == runtime.frame && depth_texture == kept;' },
-  @{ Name = 'M9'; File = 'anti_aliasing.hpp'; Kills = 'T3c'; Old = '  if (same_view && kept_this_frame) {'; New = '  if (same_view) {' }
+  @{ Name = 'M9'; File = 'anti_aliasing.hpp'; Kills = 'T3c'; Old = '  if (same_view && kept_this_frame) {'; New = '  if (same_view) {' },
+  # The stencil read while the game has it as its target; the sun light draws' stencil at the reflection pass, before its water.
+  @{ Name = 'M10'; File = 'anti_aliasing.hpp'; Kills = 'L1'; Old = "  const OutputsOff outputs_off(native);`n  ComPtr<ID3D11ShaderResourceView> game_stencil_slot;"
+     New = '  ComPtr<ID3D11ShaderResourceView> game_stencil_slot;' },
+  @{ Name = 'M11'; File = 'anti_aliasing.hpp'; Kills = 'L3'
+     Old = 'ID3D11ShaderResourceView* const stencil = material_id::Stencil(runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get());'
+     New = @'
+static ComPtr<ID3D11Texture2D> first;
+  static ComPtr<ID3D11ShaderResourceView> first_view;
+  if (ID3D11ShaderResourceView* const now = material_id::Stencil(runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get());
+      runtime.objects.sun_guides_frame != runtime.frame) {
+    D3D11_TEXTURE2D_DESC desc = {};
+    material_id::state.depth->GetDesc(&desc);
+    D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {};
+    now->GetDesc(&view_desc);
+    runtime.objects.device->CreateTexture2D(&desc, nullptr, first.ReleaseAndGetAddressOf());
+    native->CopyResource(first.Get(), material_id::state.depth.Get());
+    runtime.objects.device->CreateShaderResourceView(first.Get(), &view_desc, first_view.ReleaseAndGetAddressOf());
+  }
+  ID3D11ShaderResourceView* const stencil = first_view.Get();
+'@ }
 )
 
 $record = $null

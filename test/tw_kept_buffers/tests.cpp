@@ -1,5 +1,5 @@
 // The kept camera copies (twattila/frame_history.hpp KeepCamera, AttilaCamera) as their callers hand them their buffers, on
-// WARP. WRL's ComPtr operator& gives a ComPtr* only after releasing what it holds, so `KeepCamera(..., &member)` (v157's
+// the graphics card. WRL's ComPtr operator& gives a ComPtr* only after releasing what it holds, so `KeepCamera(..., &member)` (v157's
 // callers) made a new buffer at every call; std::addressof(member) keeps it.
 // 1. Ten frames of a changing camera: KeepCamera keeps one buffer (std::addressof) and holds this frame's camera after each
 //    call, byte for byte the same as the v157 form's new buffer (CONTROL: the v157 form's buffer changes every call).
@@ -15,6 +15,7 @@
 #include <memory>
 #include <vector>
 #include "src/games/twattila/frame_history.hpp"
+#include "test/tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 namespace history = twattila::frame_history;
@@ -44,9 +45,8 @@ static std::vector<uint8_t> Read(ID3D11Buffer* buffer) {
 
 int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
-  // WARP by choice (R-607 class D, wgc_ 12-01): no GPU result is judged here, so no GPU lock to wait for.
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
-    std::printf("FAIL: no WARP device\n");
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) {
+    std::printf("FAIL: no device\n");
     return 1;
   }
   // The game's camera constants: 30 rows (Attila's camera_VS_PS), rewritten each frame.
