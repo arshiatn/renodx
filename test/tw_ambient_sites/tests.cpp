@@ -1184,6 +1184,8 @@ int main(int argc, char** argv) {
               lists_seen ? "ok" : "FAIL");
   std::set<std::pair<std::string, uint32_t>> shadowless_listed;
   for (const auto& listed : SHADOWLESS_TWINS) shadowless_listed.insert({listed.game, listed.hash});
+  // Judged by test/tw_warhammer3_shaders part 8 (SunDraw::shadowless_clouds, shadowless_reads: not in this test's Patch calls).
+  for (const uint32_t hash : {0x76A707E5u, 0xF9F8CE80u}) shadowless_listed.insert({"twwarhammer3", hash});
   const bool shadowless_ok = shadowless_seen == shadowless_listed;
   failures += shadowless_ok ? 0 : 1;
   std::printf("G2: %zu rows with shadowless whose Patch is now not empty (-Base's empty), of %zu listed: %s\n", shadowless_seen.size(),

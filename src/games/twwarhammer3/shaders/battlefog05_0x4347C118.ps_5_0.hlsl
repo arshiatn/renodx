@@ -1,5 +1,5 @@
 // fx_battlefog, the fog's light (inscattering): the game's, with the rays' shafts (it has no cascades of its own)
-// (twwarhammer3/addon.cpp traced_lights; twattila/rt_fog.hlsli). Runs only with t43 bound; otherwise the game's own bytes do.
+// (twwarhammer3/addon.cpp traced_lights; twattila/rt_fog.hlsli). Runs with t43 bound or Fog Strength off 1; otherwise the game's own bytes do.
 // The sky's light stays apart here, so the sun alone goes dark in shadow.
 cbuffer rt_fog_strength : register(b8) {
   float rt_fog_strength_above_one;

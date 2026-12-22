@@ -68,6 +68,7 @@ void main()
       hidden += 1.f - LegFogLeft(fog, camera_position, position.xyz, 0.f);
     }
   }
+  // [OURS: the game's own fog on the leg, learned from its picture; no NVIDIA SDK sample has a game's analytic fog on a reflected ray.]
   // Less hidden than one grid point's all (a clear day): the little light there is, not that over almost nothing.
   texels[0].rgb = added / max(hidden, 1.f);
   [unroll]

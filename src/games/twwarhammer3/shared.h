@@ -1,5 +1,5 @@
-#ifndef SRC_TEMPLATE_SHARED_H_
-#define SRC_TEMPLATE_SHARED_H_
+#ifndef SRC_TWWARHAMMER3_SHARED_H_
+#define SRC_TWWARHAMMER3_SHARED_H_
 
 struct ShaderInjectData {
   float peak_white_nits;
@@ -151,12 +151,10 @@ struct ShaderInjectData {
 // Output SDR has no Paper White (as Attila).
 #define SDR_PAPER_WHITE ((SI.swap_chain_encoding == 2.f) ? 1.f : SI.diffuse_white_nits / SI.graphics_white_nits)
 #define AO_NOISE_FRAME SI.ssao_frame  // twwarhammer2/bitmask_ao.hlsli
-#define HDR_PEAK max(SI.peak_white_nits, SI.diffuse_white_nits) / max(SI.diffuse_white_nits, 0.0001f) //added guard
+#define HDR_PEAK (max(SI.peak_white_nits, SI.diffuse_white_nits) / max(SI.diffuse_white_nits, 0.0001f))
 // t00's HDR tone mappers' Peak, pre-corrected for Gamma Correction's 2.2 decode of the game's gamma g_gamma_output picture
 // (t00's HDR end): their top still lands on Peak. The frame's gamma: twattila/frame_gamma.hlsli.
 #define WH3_TONE_MAP_PEAK ((TW_FRAME_GAMMA == 2.f) ? HDR_PEAK : pow(HDR_PEAK, g_gamma_output / TW_FRAME_GAMMA))
-#define HDR_INTSCALING SI.diffuse_white_nits / SI.graphics_white_nits
-#define HDR_STOPS log2(HDR_MAXEXPECTED / HDR_PEAK)
 
 // PsychoV30 keeps a fixed 1.0 exposure, 0.18 input/output anchors, full target
 // gamut projection, BT.2020 target volume (BT.709 on Output SDR), and automatic compression. The
@@ -234,4 +232,4 @@ ShaderInjectData OutputShaderInjection(ShaderInjectData data) {
 
 #endif
 
-#endif  // SRC_TEMPLATE_SHARED_H_
+#endif  // SRC_TWWARHAMMER3_SHARED_H_

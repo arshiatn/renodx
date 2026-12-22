@@ -158,6 +158,18 @@ $table = [ordered]@{
   # DOF, auto exposure: tests 2, 3, 6, 7 or none).
   'WH3'         = @{ Folder = 'twwarhammer3'; Dump = 'dump_shader_twwarhammer3_pack\cso'; Shaders = '^(t|bloom|lensflare|lensblood|battlefog|indicator|sharpening|vignette)\d+_'
                      NoGamma = '^sharpening\d+_'; FrameGamma = '2'; Modes = '0,1,2,3,4' }
+  # Warhammer III's sky and depth of field with their own inputs (fix round 12-22): sky00 with the sun colour's scale at 1 / 7.61524207e-05
+  # (g_cubemap_sun_colour_scale: at noise the whole output is under 1e-4, its control not caught); the depth of field's compute passes at
+  # Depth of Field 1 (their images are floats): dofcoc00 with inv_projection the identity (the view depth = the raw depth), a tilt shift of a
+  # tenth of the depth's range (g_dof_tilt_shift_angles, in pixels x half the picture), both depth buffers and the far cut-off on and
+  # Shogun2CS's focal info, the heat haze under a pixel (more reads past the picture's edge: 0 in the game, the edge's texel here, on purpose); doffocus00 with eight focus points, a cross of five pixels, no reset and no average with the frame before (every
+  # group of the test's full-screen dispatch writes the one focal info).
+  'WH3PS'       = @{ Folder = 'twwarhammer3'; Dump = 'dump_shader_twwarhammer3_pack\cso'; Shaders = '^(sky00|dofcoc00|doffocus00|dof00|dofbg00)_'; Target = 'float'
+                     Settings = 'dof=1'
+                     Registers = @{ '^sky00_' = 'cb_environment[5]=13131.5'
+                                    '^dofcoc00_' = 'camera[26]=1,0,0,0;camera[27]=0,1,0,0;camera[28]=0,0,1,0;camera[29]=0,0,0,1;Depth_of_field_cb[3]=0.0002,0.0003,u8;Depth_of_field_cb[36]=0.1,u0,0.02,u1;Depth_of_field_cb[37]=u1'
+                                    '^doffocus00_' = 'Depth_of_field_cb[3]=0,0,u8;Depth_of_field_cb[35]=0,0,u5,1;Depth_of_field_cb[36]=1.5,u0,0.02,u1' }
+                     Textures = @{ '^dofcoc00_' = 't_distortion_srv=0.9;t_focal_depth=0.5,0.25,0.35,0.15,0.6,0.85' } }
   # Troy and Pharaoh: their tone mappers, bloom and flares, and the other replaced screen passes that pass here with their
   # control caught (fix round 2026-11-16: tools/tw/troy/vanilla_exact_tp_1116.txt; Troy fxaa00 and menuvideo01 since tw2_ 11-16:
   # the decompile's (int) casts on fxaa00's end-of-edge mask, menuvideo01's sRGB decode the game doesn't do; menuvideo01 without

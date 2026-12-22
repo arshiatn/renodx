@@ -167,6 +167,7 @@ struct Bindings {
   float* rays_banner_light = nullptr;  // Every banner lets light through; null: no such row
   float* rays_branch_cut_outs = nullptr;  // Trunks and branches cut out in the rays as drawn; null: no such row
   float* rays_unseen_cut_outs = nullptr;  // Cut-out masks no trace has shown drawn (rt_core.hpp PixelMask::row); null: no such row
+  bool unseen_cut_outs_tested = false;  // true: on by default, not Experimental (a test ran its masks on the game's bytes)
   float* rays_untraced_casters = nullptr;  // Families drawn in no trace (rt_core.hpp SceneShader::held_row); null: no such row
   bool untraced_casters_on = false;  // that row's default: the shadow maps the rays replace held these casters
   float* rays_start_past = nullptr;  // Rays start past what hides a pixel from the camera; null: no such row
@@ -877,10 +878,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .key = "ScaleFixGiShadowBlur",
           .binding = b.scale_fix_gi_shadow,
           .value_type = SettingValueType::BOOLEAN,
-          .default_value = 0.f,
-          .label = "GI and Shadow Blur at Scale (Experimental)",
+          .default_value = 1.f,
+          .label = "GI and Shadow Blur at Scale",
           .section = section,
-          .tooltip = "Below 100%, with Effects at Output on: the game's GI grid and shadow blur read the right depth.",
+          .tooltip = "Below 100% render scale: the game's GI and shadow blur use the right depth.",
           .is_visible = more(&more_aa, upscaling),
       });
     }
@@ -1247,8 +1248,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .key = "RayTracedCascadeUnitCutOuts",
           .binding = b.rays_cascade_unit_cut_outs,
           .value_type = SettingValueType::BOOLEAN,
-          .default_value = 0.f,
-          .label = "Cut-outs on Units Out of View (Experimental)",
+          .default_value = 1.f,
+          .label = "Cut-outs on Units Out of View",
           .section = section,
           .tooltip = "With Shadow Casters Out of View: units behind the camera cast with the holes the game cuts in them\n"
                      "(capes, feathers, manes), not as solid shapes.",
@@ -1298,8 +1299,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .key = "RayTracedUnseenCutOuts",
           .binding = b.rays_unseen_cut_outs,
           .value_type = SettingValueType::BOOLEAN,
-          .default_value = 0.f,
-          .label = "Cut-outs on More Models (Experimental)",
+          .default_value = (b.unseen_cut_outs_tested ? 1.f : 0.f),
+          .label = (b.unseen_cut_outs_tested ? "Cut-outs on More Models" : "Cut-outs on More Models (Experimental)"),
           .section = section,
           .tooltip = "Rays see more unit parts and props with the holes the game cuts in them.",
           .is_visible = more_rays,
@@ -1657,7 +1658,6 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       page.Take({.match = "RayTracedReflectionLight", .section = section, .shown = rays, .only_some_games = true});
       page.Take({.match = "RayTracedReflectionFog", .section = section, .shown = rays, .only_some_games = true});
       page.Take({.match = "RayTracedReflectionLobe", .section = section, .shown = rays, .only_some_games = true});
-      page.Take({.match = "RayTracedReflectionFaster", .section = section, .shown = rays, .only_some_games = true});
       page.Take({.match = "RayTracedSpecularOcclusion", .section = section, .shown = always, .label = b.texts->specular_occlusion_label});
       page.Take({.match = "RayTracedSkipGameReflections", .section = section, .shown = rays, .only_some_games = true});
       page.Take({.match = "RayTracedSharpReflections", .section = section, .shown = rays, .only_some_games = true});

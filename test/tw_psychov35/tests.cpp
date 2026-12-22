@@ -10,7 +10,7 @@
 //    mode; tw_vanilla_exact checks it and Rendering Mode SDR). WH3's t00 the same with Gamma Correction off, its picture
 //    (its frame since 2026-11-16 in the frame's gamma, 2.0 there; -Before's 2.2) within 1e-5 of each pixel's brightest
 //    channel; its Gamma Correction and Rendering Mode SDR in part 7. Attila's V31 Gamut Compression moved to its two ends
-//    alone: between them it blends since R-2336 S3 (tw_hdr_shared's); WH3's own copy of V31 keeps 0.7. 1b: a pixel with
+//    alone: between them it blends since R-2336 S3 (tw_hdr_shared's); WH3's at 1, its 0.5 in 1c. 1b: a pixel with
 //    Y <= 0 comes out black (X43).
 // 2. Hue Clip alone (twattila/psycho35.hlsli's HueClip, every game's): fire orange and sky blue move their middle
 //    channel toward the clip's place, the smallest and largest channel keep their ratio, BT.709 luminance is kept; grey
@@ -49,6 +49,8 @@
 //    display's decode within Peak (TestGammaCorrection). WH3 at the game's gamma 2.0.
 // 8. Report: PsychoV35's toe against Vanilla below white (Attila, Thrones of Britannia, Rome II, Warhammer I / II / III):
 //    Recommended against Rendering Mode SDR, grey in shadows and mid tones and colour at equal lightness (ReportToe).
+//    8b: Warhammer III's bars at every burn (TestWh3Toe). Both run with --report too, and 1c (TestWh3GamutBlend): Warhammer
+//    III's V31 Gamut Compression at 0.5.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -941,7 +943,7 @@ static void MoveWh3Sliders(wh3::ShaderInjectData* si, int set) {
   si->v31_dechroma = 0.3f;
   si->v31_highlight_saturation = 1.3f;
   si->v31_roll_off = 0.5f;
-  si->v31_gamut_compression = 0.7f;
+  si->v31_gamut_compression = 1.f;  // between 0 and 1 the row scales the fit now, it switched it on before (R-2336 S3)
   si->v31_gamut_compression_mode = (set == 1 ? 0.f : 3.f);
   si->v31_highlight_hue_shift = 0.5f;
   si->v31_highlight_saturation_shift = 0.4f;
@@ -1718,25 +1720,101 @@ static void ReportHue(const Chain& chain) {
 
 // 8. PsychoV35's toe against Vanilla below white ///////////////////////////////////////////////////////////////////
 
+struct Range {
+  float low = 1e9f, high = 0.f;
+};
+
+// PsychoV35's picture over the game's SDR one (Rendering Mode SDR), linear, the UI's white 1 = 203 nits; column 0 grey, the others colours.
+struct Toe {
+  std::array<Range, 3> grey;  // where SDR is 0.05 - 1, 1 - 15, 15 - 100 nits
+  Range shadows;              // 0.05 nits to mid grey (36.5)
+  Range bright;               // mid grey to white (203, a rounding over it too)
+  std::array<Range, 2> per_colour;  // chroma, SDR 1 - 30 and 30 - 150 nits
+  std::array<double, 2> colour;     // their mean
+};
+
+static Toe MeasureToe(const std::vector<Float3>& sdr, const std::vector<Float3>& v35, size_t column_count) {
+  constexpr float NITS = 203.f;
+  Toe toe;
+  const auto widen = [](Range* range, float ratio) {
+    range->low = std::min(range->low, ratio);
+    range->high = std::max(range->high, ratio);
+  };
+  for (UINT y = 0; y < HEIGHT; ++y) {
+    const float sdr_nits = Luminance(sdr[y * WIDTH]) * NITS;
+    const float ratio = Luminance(v35[y * WIDTH]) / std::max(Luminance(sdr[y * WIDTH]), 1e-9f);
+    if (sdr_nits >= 0.05f && sdr_nits <= 100.f) {
+      widen(&toe.grey[(sdr_nits <= 1.f) ? 0 : ((sdr_nits <= 15.f) ? 1 : 2)], ratio);
+    }
+    if (sdr_nits >= 0.05f && sdr_nits <= 203.5f) {
+      widen((sdr_nits <= 36.5f) ? &toe.shadows : &toe.bright, ratio);
+    }
+  }
+  // Chroma at equal lightness: PsychoV35's lightness rises with the rows as SDR's does; its chroma interpolated where its
+  // lightness is SDR's.
+  std::array<double, 2> log_sums = {};
+  std::array<int, 2> counts = {};
+  for (UINT column = 1; column < column_count; ++column) {
+    std::array<double, 2> column_sums = {};
+    std::array<int, 2> column_counts = {};
+    for (UINT y = 0; y < HEIGHT; ++y) {
+      const Float3& game_colour = sdr[y * WIDTH + column];
+      const float sdr_nits = Luminance(game_colour) * NITS;
+      const int band = (sdr_nits >= 1.f && sdr_nits <= 30.f) ? 0 : ((sdr_nits > 30.f && sdr_nits <= 150.f) ? 1 : -1);
+      if (band < 0) continue;
+      const Float3 game_lab = OkLab(game_colour);
+      const float game_chroma = std::hypot(game_lab[1], game_lab[2]);
+      if (game_chroma < 0.01f) continue;
+      for (UINT j = 0; j + 1 < HEIGHT; ++j) {
+        const Float3 below = OkLab(v35[j * WIDTH + column]);
+        const Float3 above = OkLab(v35[(j + 1) * WIDTH + column]);
+        if (game_lab[0] < below[0] || game_lab[0] > above[0]) continue;
+        const float t = (above[0] > below[0]) ? (game_lab[0] - below[0]) / (above[0] - below[0]) : 0.f;
+        const float chroma = std::lerp(std::hypot(below[1], below[2]), std::hypot(above[1], above[2]), t);
+        column_sums[band] += std::log(chroma / game_chroma);
+        ++column_counts[band];
+        break;
+      }
+    }
+    for (int band = 0; band < 2; ++band) {
+      if (column_counts[band] == 0) continue;
+      const float column_ratio = static_cast<float>(std::exp(column_sums[band] / column_counts[band]));
+      widen(&toe.per_colour[band], column_ratio);
+      log_sums[band] += column_sums[band];
+      counts[band] += column_counts[band];
+    }
+  }
+  for (int band = 0; band < 2; ++band) toe.colour[band] = std::exp(log_sums[band] / std::max(counts[band], 1));
+  return toe;
+}
+
+// Grey, then 21 hues x 3 saturations.
+static std::vector<Float3> ToeColumns() {
+  std::vector<Float3> columns = {{1.f, 1.f, 1.f}};
+  for (int h = 0; h < 21; ++h) {
+    for (const float s : {0.4f, 0.8f, 0.95f}) columns.push_back(Hue(h * 360.f / 21.f, s));
+  }
+  return columns;
+}
+
 // Attila's and Thrones' Recommended (PsychoV35 at its defaults, Hue Clip 40; Warhammer III's: Hue Clip 100, its t00 at
 // burn 0.3, the scene's white at its SDR white) against Rendering Mode SDR through the
 // same chain, both as a display shows them (Gamma Correction on: decoded at 2.2), at 1000 / 203 nits, below the game's
 // white: grey where SDR is 0.05 - 1 nits (shadows), 1 - 15 (mid tones), 15 - 100 (upper mid tones); colour (OkLab chroma
 // at equal lightness, as part 6 of Divinity 2's) where SDR is 1 - 30 and 30 - 150 nits. The identity S-curve, and
-// AttilaSCurve's S for Attila (the game's own S-curve texture is data no dump holds). Numbers for ATN, no check.
+// AttilaSCurve's S for Attila (the game's own S-curve texture is data no dump holds). Numbers for ATN; Warhammer III's bars:
+// TestWh3Toe.
 static void ReportToe(const Chain& chain) {
-  std::vector<Float3> columns = {{1.f, 1.f, 1.f}};
-  for (int h = 0; h < 21; ++h) {
-    for (const float s : {0.4f, 0.8f, 0.95f}) columns.push_back(Hue(h * 360.f / 21.f, s));
-  }
+  const auto columns = ToeColumns();
   // 2^-10 .. 2^1.75 of the game's white, a quarter stop a row.
   const auto scene = Scene(columns, -10.f, 0.25f, 1.f);
   struct Game {
     const char* name;
     std::function<std::vector<Float3>(float mode)> run;
     float v35_mode = 3.f;  // PsychoV35's Rendering Mode
+    float burn = 0.f;      // printed with the name; 0: named already
   };
-  const std::vector<Game> games = {
+  std::vector<Game> games = {
       {"Attila, identity S-curve", [&](float mode) {
          auto si = AttilaInjection(mode, 1.f);
          si.hue_clip = 0.4f;
@@ -1750,12 +1828,6 @@ static void ReportToe(const Chain& chain) {
       {"Thrones of Britannia, identity S-curve", [&](float mode) { return RunThrones(chain, scene, ThronesInjection(mode, 1.f)); }},
       // Rome II's Recommended: Hue Clip 0.8 (its HUE_CLIP_DEFAULT 80), the identity curve (RunRome2).
       {"Rome II, identity curve", [&](float mode) { return RunRome2(chain, scene, Rome2Injection(mode, (mode == 0.f) ? 0.f : 0.8f)); }},
-      {"Warhammer III, burn 0.3", [&](float mode) {
-         auto si = Wh3Injection(mode, 1.f);
-         si.hue_clip = 1.f;
-         return RunWh3(chain, Scene(columns, -10.f, 0.25f, Wh3White(0.3f)), si, 0.3f);
-       },
-       4.f},
       // Warhammer's Recommended: Hue Clip 0.4 (HUE_CLIP_DEFAULT 40); the battle traces' whiteout (0 to 10) and the
       // campaign's (0.144 to 10).
       {"Warhammer, identity S-curve, battle whiteout", [&](float mode) {
@@ -1782,65 +1854,138 @@ static void ReportToe(const Chain& chain) {
        },
        4.f},
   };
-  constexpr float NITS = 203.f;
+  // Warhammer III's t00 at the burns its maps can have (Warhammer II's files: 0 - 0.83, most at 0.05 and 0.1).
+  for (const float burn : {0.02f, 0.05f, 0.1f, 0.2f, 0.3f, 0.5f, 0.83f}) {
+    games.push_back({.name = "Warhammer III",
+                     .run = [&, burn](float mode) {
+                       auto si = Wh3Injection(mode, 1.f);
+                       si.hue_clip = 1.f;
+                       return RunWh3(chain, Scene(columns, -15.f, 1.f / 3.f, Wh3White(burn)), si, burn);
+                     },
+                     .v35_mode = 4.f,
+                     .burn = burn});
+  }
   for (const auto& game : games) {
-    const auto sdr = game.run(0.f);
-    const auto v35 = game.run(game.v35_mode);
-    struct Range {
-      float low = 1e9f, high = 0.f;
-    };
-    std::array<Range, 3> grey;  // 0.05 - 1, 1 - 15, 15 - 100 nits
-    for (UINT y = 0; y < HEIGHT; ++y) {
-      const float sdr_nits = Luminance(sdr[y * WIDTH]) * NITS;
-      const float ratio = Luminance(v35[y * WIDTH]) / std::max(Luminance(sdr[y * WIDTH]), 1e-9f);
-      const int band = (sdr_nits >= 0.05f && sdr_nits <= 1.f) ? 0 : ((sdr_nits > 1.f && sdr_nits <= 15.f) ? 1 : ((sdr_nits > 15.f && sdr_nits <= 100.f) ? 2 : -1));
-      if (band < 0) continue;
-      grey[band].low = std::min(grey[band].low, ratio);
-      grey[band].high = std::max(grey[band].high, ratio);
-    }
-    // Chroma at equal lightness: PsychoV35's lightness rises with the rows as SDR's does; its chroma interpolated where its
-    // lightness is SDR's.
-    std::array<double, 2> log_sums = {};
-    std::array<int, 2> counts = {};
-    std::array<Range, 2> per_colour;
-    for (UINT column = 1; column < columns.size(); ++column) {
-      std::array<double, 2> column_sums = {};
-      std::array<int, 2> column_counts = {};
-      for (UINT y = 0; y < HEIGHT; ++y) {
-        const Float3& game_colour = sdr[y * WIDTH + column];
-        const float sdr_nits = Luminance(game_colour) * NITS;
-        const int band = (sdr_nits >= 1.f && sdr_nits <= 30.f) ? 0 : ((sdr_nits > 30.f && sdr_nits <= 150.f) ? 1 : -1);
-        if (band < 0) continue;
-        const Float3 game_lab = OkLab(game_colour);
-        const float game_chroma = std::hypot(game_lab[1], game_lab[2]);
-        if (game_chroma < 0.01f) continue;
-        for (UINT j = 0; j + 1 < HEIGHT; ++j) {
-          const Float3 below = OkLab(v35[j * WIDTH + column]);
-          const Float3 above = OkLab(v35[(j + 1) * WIDTH + column]);
-          if (game_lab[0] < below[0] || game_lab[0] > above[0]) continue;
-          const float t = (above[0] > below[0]) ? (game_lab[0] - below[0]) / (above[0] - below[0]) : 0.f;
-          const float chroma = std::lerp(std::hypot(below[1], below[2]), std::hypot(above[1], above[2]), t);
-          column_sums[band] += std::log(chroma / game_chroma);
-          ++column_counts[band];
-          break;
-        }
-      }
-      for (int band = 0; band < 2; ++band) {
-        if (column_counts[band] == 0) continue;
-        const float column_ratio = static_cast<float>(std::exp(column_sums[band] / column_counts[band]));
-        per_colour[band].low = std::min(per_colour[band].low, column_ratio);
-        per_colour[band].high = std::max(per_colour[band].high, column_ratio);
-        log_sums[band] += column_sums[band];
-        counts[band] += column_counts[band];
-      }
+    const Toe toe = MeasureToe(game.run(0.f), game.run(game.v35_mode), columns.size());
+    if (game.burn > 0.f) {
+      std::printf("8. burn %.2f:\n", game.burn);
     }
     std::printf("8. %s: PsychoV35 (Recommended) over Rendering Mode SDR below white, 1000 / 203 nits\n"
                 "   grey where SDR is 0.05 - 1 nits x%.3f..x%.3f, 1 - 15 nits x%.3f..x%.3f, 15 - 100 nits x%.3f..x%.3f\n"
                 "   colour at equal lightness, SDR 1 - 30 nits x%.3f (per colour x%.2f..x%.2f), 30 - 150 nits x%.3f (x%.2f..x%.2f)\n",
-                game.name, grey[0].low, grey[0].high, grey[1].low, grey[1].high, grey[2].low, grey[2].high,
-                std::exp(log_sums[0] / std::max(counts[0], 1)), per_colour[0].low, per_colour[0].high,
-                std::exp(log_sums[1] / std::max(counts[1], 1)), per_colour[1].low, per_colour[1].high);
+                game.name, toe.grey[0].low, toe.grey[0].high, toe.grey[1].low, toe.grey[1].high, toe.grey[2].low, toe.grey[2].high,
+                toe.colour[0], toe.per_colour[0].low, toe.per_colour[0].high, toe.colour[1], toe.per_colour[1].low, toe.per_colour[1].high);
   }
+}
+
+// Part 8's bars, Warhammer III's t00 (its Recommended: PsychoV35 at its defaults, Hue Clip 100) at every burn from 0 to 1 (its
+// maps': 0 - 0.83), on HDR10, scRGB and SDR output. Below mid grey (36.5 nits of 203) the game's own curve, above it never darker:
+// a. grey where SDR shows 0.05 - 36.5 nits: within 1 % of SDR's, every output.
+// b. grey where SDR shows 36.5 - 203 nits: not under 0.99 x SDR's (V35's own roll-off leaves 0.992 at white). HDR outputs.
+// c. colour where SDR shows 1 - 30 nits: each colour's OkLab chroma at equal lightness within 3 % of SDR's. HDR outputs.
+// d. above mid grey, up to 2^8.75 of the game's white, against 242d6101's (the straight power alone, `pair`.before): grey not
+//    under 0.999 x, any colour's luminance not under 0.99 x; every output, Gamma Correction off (it had none).
+// e. a colour with Y <= 0 gives a black input's values (as 1b, in V35).
+// CONTROLS: 242d6101's own shader misses a; `dimmed` (t00 without the larger of the two: the game's curve alone) misses d.
+static void TestWh3Toe(const Pair& pair, const Shader& dimmed) {
+  const auto columns = ToeColumns();
+  const auto run = [](const Shader& shader, const std::vector<Float4>& scene, float burn, float mode, float encoding, float correction, float gamma) {
+    auto si = Wh3Injection(mode, encoding);
+    si.hue_clip = 1.f;
+    si.gamma_correction = correction;
+    Bindings bindings = Wh3ToneMapper(scene, true, 1.f, burn);
+    bindings.injection = Bytes(si);
+    std::vector<Float3> linear;
+    for (const auto& o : Draw(shader, bindings)) linear.push_back(Decode(o, gamma));
+    return linear;
+  };
+  // The lowest luminance over 242d6101's above mid grey: {grey, colours}.
+  const auto lowest_highlight = [&](const Shader& shader, const std::vector<Float4>& scene, float burn, float encoding) {
+    const auto now = run(shader, scene, burn, 4.f, encoding, 0.f, 2.f);
+    const auto old = run(pair.before, scene, burn, 4.f, encoding, 0.f, 2.2f);
+    std::array<float, 2> lowest = {1e9f, 1e9f};
+    for (UINT i = 0; i < WIDTH * HEIGHT; ++i) {
+      const float old_luminance = Luminance(old[i]);
+      if (old_luminance < 0.18f) continue;
+      float& low = lowest[(i % WIDTH) % columns.size() == 0 ? 0 : 1];
+      low = std::min(low, Luminance(now[i]) / old_luminance);
+    }
+    return lowest;
+  };
+  const auto miss = [](const Range& range) { return std::max(std::abs(range.low - 1.f), std::abs(range.high - 1.f)); };
+  float control_shadows = 0.f;
+  float control_highlights = 1e9f;
+  for (const float burn : {0.f, 0.02f, 0.05f, 0.1f, 0.15f, 0.2f, 0.25f, 0.3f, 0.35f, 0.4f, 0.5f, 0.6f, 0.7f, 0.83f, 1.f}) {
+    // Burn 0 has no white (x / (1 + x)): burn 0.02's scene.
+    const float white = Wh3White(std::max(burn, 0.02f));
+    const auto shadows = Scene(columns, -15.f, 1.f / 3.f, white);
+    const auto highlights = Scene(columns, -3.f, 0.25f, white);
+    for (const float encoding : {0.f, 1.f, 2.f}) {
+      const auto sdr = run(pair.after, shadows, burn, 0.f, encoding, 1.f, 2.2f);
+      const Toe toe = MeasureToe(sdr, run(pair.after, shadows, burn, 4.f, encoding, 1.f, 2.2f), columns.size());
+      const auto [grey_low, colour_low] = lowest_highlight(pair.after, highlights, burn, encoding);
+      std::printf("8b. burn %.2f output %.0f: grey to mid grey x%.4f..x%.4f, to white x%.4f..x%.4f; colour x%.3f..x%.3f; highlights over 242d6101's: grey x%.4f, colours x%.4f\n",
+                  burn, encoding, toe.shadows.low, toe.shadows.high, toe.bright.low, toe.bright.high, toe.per_colour[0].low,
+                  toe.per_colour[0].high, grey_low, colour_low);
+      CHECK(miss(toe.shadows) <= 0.01f);
+      if (encoding != 2.f) {
+        CHECK(toe.bright.low >= 0.99f);
+        CHECK(miss(toe.per_colour[0]) <= 0.03f);
+      }
+      CHECK(grey_low >= 0.999f && grey_low < 1e8f);
+      CHECK(colour_low >= 0.99f);
+    }
+    control_shadows = std::max(control_shadows, miss(MeasureToe(run(pair.after, shadows, burn, 0.f, 1.f, 0.f, 2.f),
+                                                                run(pair.before, shadows, burn, 4.f, 1.f, 0.f, 2.2f), columns.size()).shadows));
+    control_highlights = std::min(control_highlights, lowest_highlight(dimmed, highlights, burn, 1.f)[0]);
+  }
+  const auto below = run(pair.after, std::vector<Float4>(WIDTH * HEIGHT, Float4{-0.3f, 0.f, 0.6f, 1.f}), 0.3f, 4.f, 1.f, 1.f, 2.2f);
+  const auto black = run(pair.after, std::vector<Float4>(WIDTH * HEIGHT, Float4{0.f, 0.f, 0.f, 1.f}), 0.3f, 4.f, 1.f, 1.f, 2.2f);
+  int lit = 0;
+  for (size_t i = 0; i < below.size(); ++i) {
+    lit += (below[i][0] != black[i][0] || below[i][1] != black[i][1] || below[i][2] != black[i][2]) ? 1 : 0;
+  }
+  std::printf("8b. CONTROLS: 242d6101's grey to mid grey misses SDR's by %.3f; without the larger of the two highlights x%.3f; Y <= 0: %d pixels not a black input's (%.3g)\n",
+              control_shadows, control_highlights, lit, black[0][1]);
+  CHECK(control_shadows > 0.1f);
+  CHECK(control_highlights < 0.9f);
+  CHECK(lit == 0);
+}
+
+// 1c. Warhammer III's V31 Gamut Compression at 0.5: half the fit (it switched the whole fit on before). `without_fit`: t00 without
+// V31's last fit. The picture is the mean of that one's and 242d6101's (the whole fit at any value over 0), within 1e-4 of each
+// pixel's brightest channel. CONTROL: 242d6101's own is far from it.
+static void TestWh3GamutBlend(const Pair& pair, const Shader& without_fit) {
+  const auto scene = Scene(PatternColumns(), -8.f, 20.f / 47.f, Wh3White(0.3f));
+  double worst = 0.0;
+  double control = 0.0;
+  for (const float gamut : {0.f, 1.f}) {
+    auto si = Wh3Injection(3.f, 1.f);
+    si.gamma_correction = 0.f;
+    si.v31_gamut_compression = 0.5f;
+    si.v31_gamut_compression_mode = gamut;
+    const auto run = [&](const Shader& shader, float gamma) {
+      Bindings bindings = Wh3ToneMapper(scene, true, 1.f, 0.3f);
+      bindings.injection = Bytes(si);
+      std::vector<Float3> linear;
+      for (const auto& o : Draw(shader, bindings)) linear.push_back(Decode(o, gamma));
+      return linear;
+    };
+    const auto half = run(pair.after, 2.f);
+    const auto none = run(without_fit, 2.f);
+    const auto whole = run(pair.before, 2.2f);
+    for (size_t i = 0; i < half.size(); ++i) {
+      const double brightest = std::max({1e-6f, std::abs(none[i][0]), std::abs(none[i][1]), std::abs(none[i][2])});
+      for (int c = 0; c < 3; ++c) {
+        const double expected = 0.5 * (static_cast<double>(none[i][c]) + whole[i][c]);
+        worst = std::max(worst, std::abs(half[i][c] - expected) / brightest);
+        control = std::max(control, std::abs(whole[i][c] - expected) / brightest);
+      }
+    }
+  }
+  std::printf("1c. WH3 PsychoV31, Gamut Compression 0.5 against half the fit: worst %.3g; CONTROL 242d6101's: %.3g\n", worst, control);
+  CHECK(worst <= 1e-4);
+  CHECK(control > 1e-2);
 }
 
 // 6. R.U.S.E.'s grey, slope and markers ///////////////////////////////////////////////////////////////////////////
@@ -2031,6 +2176,7 @@ struct GammaGame {
   std::vector<float> modes;  // its Rendering Modes, PsychoV35 last
   std::vector<uint8_t> (*injection)(float mode, float encoding, float correction, float peak);
   Bindings bindings;
+  const Shader* v35_after = nullptr;  // 7a's PsychoV35 instead of `shader`'s (Warhammer III's, below)
 };
 
 template <typename T>
@@ -2080,9 +2226,10 @@ static void TestGammaCorrection(const std::vector<GammaGame>& games) {
     double unchanged = 0.0;
     double control = 0.0;
     for (const float mode : game.modes) {
+      const Shader& now = ((game.v35_after != nullptr && mode == game.modes.back()) ? *game.v35_after : game.shader->after);
       for (const float encoding : {0.f, 1.f, 2.f}) {
         for (const float correction : {0.f, 1.f}) {
-          const auto after = run(game.shader->after, mode, encoding, correction, 1000.f, FrameGamma(correction));
+          const auto after = run(now, mode, encoding, correction, 1000.f, FrameGamma(correction));
           if (mode >= 0.5f && correction != 0.f) {
             control = std::max(control, worst_difference(after, run(game.shader->before, mode, encoding, correction, 1000.f, 2.2f)));
             continue;
@@ -2575,8 +2722,11 @@ int main(int argc, char** argv) {
   if (!report_only) TestEdges(before, after, &chain);
   ReportHue(chain);
   ReportToe(chain);
+  TestWh3Toe(shaders["g_wh3"], LoadPixelShader(after / "w_t00_dimmed.cso"));
+  TestWh3GamutBlend(shaders["g_wh3"], LoadPixelShader(after / "w_t00_without_fit.cso"));
   if (!report_only) TestRuse(ruse_post);
   if (!report_only) {
+    const Shader wh3_power = LoadPixelShader(after / "w_t00_power.cso");
     const Bindings gamma = GammaBindings(Scene(PatternColumns(), -6.f, 0.4f, 1.f));
     TestGammaCorrection({
         {"Rome II", &shaders["g_rome2"], {0.f, 1.f, 2.f, 3.f}, GammaInjection<rome2::ShaderInjectData>, gamma},
@@ -2585,7 +2735,9 @@ int main(int argc, char** argv) {
         {"Troy", &shaders["g_troy"], {0.f, 1.f, 2.f, 3.f, 4.f}, GammaInjection<troy::ShaderInjectData>, gamma},
         {"Pharaoh", &shaders["g_pharaoh"], {0.f, 1.f, 2.f, 3.f, 4.f}, GammaInjection<pharaoh::ShaderInjectData>, gamma},
         {"WH3", &shaders["g_wh3"], {0.f, 1.f, 2.f, 3.f, 4.f}, GammaInjection<wh3::ShaderInjectData>,
-         Wh3GammaBindings(Scene(PatternColumns(), -6.f, 0.4f, 1.f))},
+         Wh3GammaBindings(Scene(PatternColumns(), -6.f, 0.4f, 1.f)),
+         // 7a's PsychoV35: t00 without its one new line, the game's own curve, which 242d6101 has not (part 8b judges that one).
+         &wh3_power},
     });
   }
   std::printf("row-constant draws (tile control expects none shifted): %d\n", row_constant_draws);
