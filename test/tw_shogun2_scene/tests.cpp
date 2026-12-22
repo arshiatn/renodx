@@ -357,6 +357,7 @@ void TestScene() {
     SceneShader shader = {.hash = static_cast<uint32_t>(std::stoul(scene_case.vertex_shader, nullptr, 16))};
     const bool taken = rays::HOST.scene_draw(context.Get(), &shader);
     context->ClearState();
+    context->Flush();  // the case's 4K targets freed now
     if (!scene_case.taken) {
       Check(!taken, "scene: %s: %s", scene_case.name, taken ? "taken" : "left out");
       continue;
