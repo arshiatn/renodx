@@ -83,7 +83,8 @@ struct Water {
   std::vector<uint8_t> today_code;
   ComPtr<ID3D11VertexShader> vertex_shader;
 };
-enum : size_t { RIVER, PLANE };
+enum : size_t { RIVER,
+                PLANE };
 std::array<Water, 2> waters = {{{.name = "river", .pixel_hash = 0x2E9F5935, .vertex_hash = 0x07E1944B}, {.name = "plane", .pixel_hash = 0xC9FBACCB, .vertex_hash = 0xAFFFF9EC}}};
 
 struct Texture {
@@ -275,9 +276,9 @@ struct Scene {
   std::array<Texture, 3> gbuffer;
   Texture light, bed_depth;
   Depth depth;
-  Texture late_depth, late_surface, visibility, tint;    // the bridge's
-  Texture answer_visibility, answer_tint;                // what the helper "traces"
-  Texture bed_occlusion, bed_tint;                       // t49 and t50 of today
+  Texture late_depth, late_surface, visibility, tint;  // the bridge's
+  Texture answer_visibility, answer_tint;              // what the helper "traces"
+  Texture bed_occlusion, bed_tint;                     // t49 and t50 of today
   ComPtr<ID3D11Buffer> vertex_camera, camera_constants, shadow_constants, lighting, fog, wind, view_share;
   std::array<ComPtr<ID3D11ShaderResourceView>, 3> inputs;  // normal map, sky cube, refraction
   ComPtr<ID3D11ShaderResourceView> caustics;
@@ -544,9 +545,7 @@ void MakeScene(const View& view) {
   twattila::frame_history::render_width = view.width;
   twattila::frame_history::render_height = view.height;
   const late_light::Textures textures = {
-      .depth_target = scene.late_depth.rtv.Get(), .depth = scene.late_depth.srv.Get(),
-      .surface_target = scene.late_surface.rtv.Get(), .surface = scene.late_surface.srv.Get(),
-      .visibility = scene.visibility.srv.Get(), .tint = scene.tint.srv.Get(), .tint_target = scene.tint.uav.Get(), .width = WIDTH, .height = HEIGHT};
+      .depth_target = scene.late_depth.rtv.Get(), .depth = scene.late_depth.srv.Get(), .surface_target = scene.late_surface.rtv.Get(), .surface = scene.late_surface.srv.Get(), .visibility = scene.visibility.srv.Get(), .tint = scene.tint.srv.Get(), .tint_target = scene.tint.uav.Get(), .width = WIDTH, .height = HEIGHT};
   host_state.frame = {.number = host_state.frame.number + 1, .shadows_only = true, .traced = true, .occluded = true, .occlusion = scene.bed_occlusion.srv.Get(), .tint = scene.bed_tint.srv.Get(), .render_size = {view.width, view.height}, .textures = textures};
   scene.blend.Reset();
   SetCamera(MakeCamera({0.0, 3.0, 0.0}, 0.2));
@@ -627,8 +626,9 @@ Result Over(const View& view, const Hooks& hooks = {}, bool readable = true) {
   const auto kept_depth = scene.depth;
   if (!readable) scene.depth = MakeDepth(WIDTH, HEIGHT, false);
   const std::array<std::vector<WaterDraw>, 3> orders = {{{{PLANE, &raft}, {RIVER, &sea}}, {{RIVER, &sea}, {PLANE, &raft}}, {{RIVER, &sea}, {PLANE, &raft}, {RIVER, &sea_above}}}};
-  static const auto solid = PixelShader("struct Out { float4 a : SV_Target0; float4 b : SV_Target1; float4 c : SV_Target2; float4 light : SV_Target3; };\n"
-                                        "Out main(float4 p : SV_Position) { Out o; o.a = o.b = o.c = 0.25; o.light = float4(3, 2, frac(p.x * 0.013), 1); return o; }");
+  static const auto solid = PixelShader(
+      "struct Out { float4 a : SV_Target0; float4 b : SV_Target1; float4 c : SV_Target2; float4 light : SV_Target3; };\n"
+      "Out main(float4 p : SV_Position) { Out o; o.a = o.b = o.c = 0.25; o.light = float4(3, 2, frac(p.x * 0.013), 1); return o; }");
   size_t wrong = 0, wrong_depth = 0, solid_pixels = 0, solid_changed = 0;
   for (const auto& order : orders) {
     const auto got = Late(order, Columns, hooks);
@@ -963,9 +963,6 @@ struct Condition {
   uint32_t vertex_hash = 0x07E1944B;
 };
 std::vector<Condition> Conditions() {
-  static Texture other_format, small, samples_light;
-  static std::array<Texture, 3> samples_gbuffer, small_gbuffer;
-  static Depth samples_depth;
   static Texture kept_light;
   static std::array<Texture, 3> kept_gbuffer;
   static Depth kept_depth;
@@ -1168,20 +1165,23 @@ void Faults() {
     if (draw == 0) surface_shader = objects.surface;
     objects.surface = draw == 0 ? surface_shader : nullptr; }, [](const Hooks& hooks) { return Surface(FULL, RIVER, {0.0, 0.0}, hooks); });
   // The world position handed on and the normal from its derivatives.
-  const auto by_position = Compile("struct In { float4 position : SV_Position; float4 world : TEXCOORD0; }; struct Out { float4 position : SV_Position; float3 world : TEXCOORD0; };\n"
-                                   "[maxvertexcount(3)] void main(triangle In drawn[3], inout TriangleStream<Out> stream) { for (uint at = 0; at < 3; ++at) { Out o; o.position = drawn[at].position; o.world = drawn[at].world.xyz; stream.Append(o); } }", "gs_5_0");
+  const auto by_position = Compile(
+      "struct In { float4 position : SV_Position; float4 world : TEXCOORD0; }; struct Out { float4 position : SV_Position; float3 world : TEXCOORD0; };\n"
+      "[maxvertexcount(3)] void main(triangle In drawn[3], inout TriangleStream<Out> stream) { for (uint at = 0; at < 3; ++at) { Out o; o.position = drawn[at].position; o.world = drawn[at].world.xyz; stream.Append(o); } }",
+      "gs_5_0");
   ComPtr<ID3D11GeometryShader> hand_on;
   device->CreateGeometryShader(by_position->GetBufferPointer(), by_position->GetBufferSize(), nullptr, &hand_on);
-  const auto by_derivatives = PixelShader("cbuffer late_light : register(b8) { float3 camera_position; uint blended; }\n"
-                                          "void main(float4 position : SV_Position, float3 world : TEXCOORD0, out float depth : SV_Target0, out float4 surface : SV_Target1) { depth = position.z;\n"
-                                          "const float3 normal = normalize(cross(ddx(world), ddy(world))); surface = float4(dot(normal, camera_position - world) < 0 ? -normal : normal, 1); }");
+  const auto by_derivatives = PixelShader(
+      "cbuffer late_light : register(b8) { float3 camera_position; uint blended; }\n"
+      "void main(float4 position : SV_Position, float3 world : TEXCOORD0, out float depth : SV_Target0, out float4 surface : SV_Target1) { depth = position.z;\n"
+      "const float3 normal = normalize(cross(ddx(world), ddy(world))); surface = float4(dot(normal, camera_position - world) < 0 ? -normal : normal, 1); }");
   with("C5", "the normal by ddx / ddy, 1500 m from the origin", [&](size_t) { objects.river_surface = hand_on, objects.surface = by_derivatives; }, [](const Hooks& hooks) { return Surface(FULL, RIVER, {1060.66, 1060.66}, hooks); });
   combine("C6", "the +INF test left out", "(blended != 0u) ? (drawn <= 0.f) : (shadow.r > 65100.f)", "drawn <= 0.f", [](const Hooks& hooks) { return Holes(FULL, hooks); });
   plant("C7", "the size test against the render size, Quality", 21, [] { return RenderScale(QUALITY); });
-  twattila::frame_history::Target small;
+  twattila::frame_history::Target quality_size;
   with("C7", "`dark` of the render size, Quality", [&](size_t) {
-    if (!small.texture) twattila::frame_history::MakeTarget(device.Get(), QUALITY.width, QUALITY.height, DXGI_FORMAT_R11G11B10_FLOAT, &small);
-    objects.dark = small; }, [](const Hooks& hooks) { return RenderScale(QUALITY, hooks); });
+    if (!quality_size.texture) twattila::frame_history::MakeTarget(device.Get(), QUALITY.width, QUALITY.height, DXGI_FORMAT_R11G11B10_FLOAT, &quality_size);
+    objects.dark = quality_size; }, [](const Hooks& hooks) { return RenderScale(QUALITY, hooks); });
   for (const auto& condition : Conditions()) {
     // Each condition's own; a row that several carry falls only when all of them are gone.
     planted = 0;

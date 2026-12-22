@@ -7,8 +7,8 @@
 // on its own surface, not the one of the ground behind it. Attila 64 under Ray-Traced Shadows Only.
 //
 // NVIDIA's order: the opaque picture is lit first, then the see-through surface from its own surface of the same frame, its light
-// put on the finished colour (RTXDI FullSample SceneRenderer.cpp:1144-1145, :1632-1643, GlassPass.hlsl:296-312; NRD-Sample a21da62
-// NRDSample.cpp, "Trace transparent" after "Composition"; Remix lights water set to opaque as a solid surface of the frame).
+// put on the finished colour (RTXDI FullSample SceneRenderer.cpp:1144-1145, :1632-1643, GlassPass.hlsl:296-312; NRD-Sample 6fac9cc
+// NRDSample.cpp:4189 "Composition", then :4220-4221 "Trace transparent"; Remix lights water set to opaque as a solid surface of the frame).
 // Here, between the game's first such draw and the first reader of its light buffer:
 // 1. The game's draw runs with t49 / t50 null: the surface fully lit in the light buffer.
 // 2. Right after it the same draw with t49 = 1 in the shader's whole-light build: the surface in full shadow, into `dark`.
@@ -56,12 +56,12 @@ using Microsoft::WRL::ComPtr;
 
 // The bridge's textures of the late request, all of one size, the display's (below 100% the view is their top-left corner).
 struct Textures {
-  ID3D11RenderTargetView* depth_target = nullptr;    // R32_FLOAT, SV_Position.z
+  ID3D11RenderTargetView* depth_target = nullptr;  // R32_FLOAT, SV_Position.z
   ID3D11ShaderResourceView* depth = nullptr;
   ID3D11RenderTargetView* surface_target = nullptr;  // R16G16B16A16_SNORM: the triangle's normal toward the camera, w 1 (0: none)
   ID3D11ShaderResourceView* surface = nullptr;
-  ID3D11ShaderResourceView* visibility = nullptr;    // R8_UNORM: the sun that arrives (1: all)
-  ID3D11ShaderResourceView* tint = nullptr;          // R8G8B8A8_UNORM: rgb 1 - the light's filter, a 1: traced in this request
+  ID3D11ShaderResourceView* visibility = nullptr;  // R8_UNORM: the sun that arrives (1: all)
+  ID3D11ShaderResourceView* tint = nullptr;        // R8G8B8A8_UNORM: rgb 1 - the light's filter, a 1: traced in this request
   ID3D11UnorderedAccessView* tint_target = nullptr;
   UINT width = 0;
   UINT height = 0;
@@ -70,9 +70,9 @@ struct Textures {
 // What the add-on knows of the frame, asked at each late draw and once at the resolve.
 struct Frame {
   uint64_t number = 0;
-  bool shadows_only = false;  // Ray-Traced Shadows Only, on
-  bool traced = false;        // the rays' visibilities are this frame's
-  bool occluded = false;      // `occlusion` was made in this frame
+  bool shadows_only = false;                      // Ray-Traced Shadows Only, on
+  bool traced = false;                            // the rays' visibilities are this frame's
+  bool occluded = false;                          // `occlusion` was made in this frame
   ID3D11ShaderResourceView* occlusion = nullptr;  // what the forward passes read at t49
   ID3D11ShaderResourceView* tint = nullptr;       // and at t50 (Coloured Shadows; null: none)
   std::array<UINT, 2> render_size = {};
@@ -92,7 +92,10 @@ struct Host {
 };
 
 // What ended the late draws of a frame.
-enum class Trigger : uint8_t { NONE, COPY, BIND, READER };
+enum class Trigger : uint8_t { NONE,
+                               COPY,
+                               BIND,
+                               READER };
 
 // One frame's, for the frame trace.
 struct Report {
@@ -107,8 +110,8 @@ struct Report {
 
 namespace internal {
 
-constexpr UINT LIGHT_TARGET = 3;       // the light buffer's among the late draws' targets
-constexpr UINT OCCLUSION_SLOT = 49;    // screen_space_shadows' MASK_SLOT, with TINT_SLOT after it
+constexpr UINT LIGHT_TARGET = 3;     // the light buffer's among the late draws' targets
+constexpr UINT OCCLUSION_SLOT = 49;  // screen_space_shadows' MASK_SLOT, with TINT_SLOT after it
 constexpr UINT COMBINE_VIEWS_SLOT = 48;
 constexpr UINT CONSTANTS_SLOT = particle_history::CONSTANTS_SLOT;
 
@@ -164,7 +167,7 @@ struct Drawn {
   ID3D11DeviceContext* native = nullptr;
   uint32_t pixel_shader = 0;
   bool plane = false;
-  std::array<ID3D11RenderTargetView*, 2> surface_targets = {};  // the bridge's late depth and surface
+  std::array<ID3D11RenderTargetView*, 2> surface_targets = {};   // the bridge's late depth and surface
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> shadow_views;  // t49 and t50 as they were bound
 };
 
@@ -227,9 +230,7 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
     const D3D11_DEPTH_STENCIL_DESC same_depth = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_EQUAL};
     const D3D11_DEPTH_STENCIL_DESC no_depth = {.DepthEnable = FALSE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_ALWAYS};
     D3D11_BLEND_DESC mix = {};
-    mix.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_SRC1_COLOR, .BlendOp = D3D11_BLEND_OP_ADD,
-                           .SrcBlendAlpha = D3D11_BLEND_ONE, .DestBlendAlpha = D3D11_BLEND_ZERO, .BlendOpAlpha = D3D11_BLEND_OP_ADD,
-                           .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL};
+    mix.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_SRC1_COLOR, .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ONE, .DestBlendAlpha = D3D11_BLEND_ZERO, .BlendOpAlpha = D3D11_BLEND_OP_ADD, .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL};
     const D3D11_RASTERIZER_DESC rasterizer = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
     objects.refused =
         !frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, DXGI_FORMAT_R11G11B10_FLOAT, &objects.dark)
@@ -298,8 +299,8 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
       // Lit and dark are then both the blend over the same light, the one before this draw.
       native->CopyResource(objects.dark.texture.Get(), light.Get());
     } else {
-      constexpr float INFINITE = std::numeric_limits<float>::infinity();
-      constexpr std::array<float, 4> NOT_DRAWN = {INFINITE, INFINITE, INFINITE, INFINITE};
+      constexpr float FARTHEST = std::numeric_limits<float>::infinity();
+      constexpr std::array<float, 4> NOT_DRAWN = {FARTHEST, FARTHEST, FARTHEST, FARTHEST};
       native->ClearRenderTargetView(objects.dark.rtv.Get(), NOT_DRAWN.data());
     }
     const Constants constants = {.camera = frame.camera, .blended = blended ? 1u : 0u};
@@ -426,13 +427,19 @@ inline void Resolve(ID3D11DeviceContext* native, Trigger trigger) {
 
 // The late draws' callback: registered after everything else that binds for them (their caustics, clarity and bed stand then).
 constexpr auto OnLateDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  // The runtime's own context: the module's draws raise no event of ReShade's.
-  auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
-  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
-  if (native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};
-  const uint32_t vertex_shader = renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::vertex_shader);
-  if (!internal::BeforeDraw(native, command.matched_shader_hash, vertex_shader)) return {};
-  return {.post_callback = [](Context& post, const void*) { internal::AfterDraw(post.arguments); }};
+  using Arguments = typename Context::ArgumentType;
+  if constexpr (!std::is_same_v<Arguments, renodx::utils::command_action::DrawArguments>
+                && !std::is_same_v<Arguments, renodx::utils::command_action::DrawIndexedArguments>) {
+    return {};
+  } else {
+    // The runtime's own context: the module's draws raise no event of ReShade's.
+    auto* native = reinterpret_cast<ID3D11DeviceContext*>(command.cmd_list->get_native());
+    renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+    if (native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};
+    const uint32_t vertex_shader = renodx::utils::state::GetCurrentShaderHash(command.cmd_list, reshade::api::pipeline_stage::vertex_shader);
+    if (!internal::BeforeDraw(native, command.matched_shader_hash, vertex_shader)) return {};
+    return {.post_callback = [](Context& post, const void*) { internal::AfterDraw(post.arguments); }};
+  }
 };
 
 // Whether late light waits for its mix: asked first at each trigger, all a frame without late draws pays.
