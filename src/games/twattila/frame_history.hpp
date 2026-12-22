@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <numeric>
+#include <optional>
 #include <span>
 #include <type_traits>
 #include <utility>
@@ -174,6 +175,59 @@ inline std::array<double, 16> RowsFromEye(const std::array<float, 16>& rows, std
     }
   }
   return from_eye;
+}
+
+// Rows with a camera's jitter in them (`jitter_clip`: clip x / y per w), added in float32 as the hosts upload them: those the
+// frame was drawn with.
+inline std::array<float, 16> JitteredRows(std::array<float, 16> rows, std::span<const float, 2> jitter_clip) {
+  for (size_t component = 0; component < 4; ++component) {
+    rows[component] += jitter_clip[0] * rows[12 + component];
+    rows[4 + component] += jitter_clip[1] * rows[12 + component];
+  }
+  return rows;
+}
+
+// A matrix's inverse (the registers hold the transposes: their inverse is the inverse's transpose); null: it has none.
+// In doubles: a view-projection's rows hold the map's coordinates, and float32 cofactors of them cancel.
+inline std::optional<std::array<double, 16>> Inverse(std::span<const double, 16> m) {
+  std::array<double, 16> inverse;
+  inverse[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
+  inverse[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
+  inverse[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
+  inverse[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
+  inverse[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
+  inverse[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
+  inverse[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
+  inverse[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
+  inverse[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
+  inverse[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
+  inverse[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
+  inverse[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
+  inverse[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
+  inverse[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
+  inverse[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
+  inverse[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
+  const double determinant = m[0] * inverse[0] + m[1] * inverse[4] + m[2] * inverse[8] + m[3] * inverse[12];
+  if (determinant == 0.) return std::nullopt;
+  for (double& element : inverse) {
+    element /= determinant;
+  }
+  return inverse;
+}
+
+// A clip position's way back to the world as an offset from `eye`: the inverse of the rows the frame was drawn with
+// (JitteredRows), taken from there [NV: Streamline sl_matrix_helpers.h:154-170, :206-213, clip to view to the camera-centred
+// world; RTXDI FullSample GBufferHelpers.hlsli:101-113, clip to view, then the view's rotation and the camera's place last].
+inline std::optional<std::array<double, 16>> InverseFromEye(const std::array<float, 16>& rows, std::span<const float, 2> jitter_clip,
+                                                            std::span<const float, 3> eye) {
+  return Inverse(RowsFromEye(JitteredRows(rows, jitter_clip), eye));
+}
+
+// Matrices made in doubles, as the shaders take them.
+inline std::array<float, 16> Stored(const std::array<double, 16>& matrix) {
+  std::array<float, 16> elements;
+  std::ranges::transform(matrix, elements.begin(), [](double element) { return static_cast<float>(element); });
+  return elements;
 }
 
 // A run of bytes of a game's camera constants at their place in Attila's camera_VS_PS (c0-c29), for the games whose
