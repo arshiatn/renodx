@@ -257,24 +257,32 @@ static std::vector<ID3D11ComputeShader*>* pick_log = nullptr;
 //   lobe x s^2 + (SSS + 2 rim) x s). A `lobe_reads` row with a shadow of its own: empty. With `end_site` a shader with a
 //   shadow of its own too: that one stays as the game has it and the whole of the sun's light takes t49 once, as NVIDIA's
 //   visibility does (RTXPT PathTracerNEE.hlsli, Remix integrator_direct.slangh).
-// - `reads` (with `end_site` and `shadowless` alone): a rule (SunRead) for each read of the sun's colour in code order, the
-//   fog's counted too (its rule unused). In rC x rT's place each distinct one with a power gets a temp after rC,
+// - `reads` (with `end_site` and `shadowless` alone; without `forward` SunDraw::shadowless_reads): a rule (SunRead) for each read
+//   of the sun's colour in code order, the fog's counted too (its rule unused). In rC x rT's place each distinct one with a power gets a temp after rC,
 //   mad rT.y, rT.x, l(1 - f), l(f) (a floor) / mul rT.y, factor, factor (power 2) / mul rK.xyz, rC.xyzx, factor, and its
 //   reads that temp; {0, 0} reads rC, the sun's colour through t50's filter without the shadow; {0, 1} keeps the game's
 //   operand, as the fog's read. Another number of reads than the shader has: empty. None given: every read from rC x rT.
+//   Without `forward`: each add_sat rN.c, rM.c, cbL[29].x (Warhammer III's environment light: its shadow with N.L, plus
+//   g_environment_specular_shadow_ratio) reads min(rM.c, rT), as the shadowed twin (18A84893) has its shadow there.
+// - `on_clouds` (with `shadowless` alone; SunDraw::shadowless_clouds): the clouds' shadow (t_cloud_shadow) x rT after its last step
+//   (the first min rN.c, rN.c, l(1) past its read), as the shadowed twins have t_shadow x rT there, and the sun colour from rC
+//   alone. No such step: empty.
 // Empty: not such a shader.
 inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = false, uint32_t colour_register = 1,
                                   bool declare_position = false, bool end_site = false, bool shadowless = false,
-                                  uint32_t lobe_reads = 0, std::span<const std::pair<uint8_t, float>> reads = {}) {
+                                  uint32_t lobe_reads = 0, std::span<const std::pair<uint8_t, float>> reads = {},
+                                  bool on_clouds = false) {
   using dxbc::OP_CUSTOMDATA;
   using dxbc::OP_DCL_GLOBAL_FLAGS;
   using dxbc::OP_DCL_TEMPS;
   using dxbc::OP_DIV;
-  constexpr uint32_t OP_FTOU = 28, OP_LD = 45, OP_MAD = 50, OP_MIN = 51, OP_MOV = 54, OP_MUL = 56, OP_SAMPLE = 69, OP_SAMPLE_C = 70,
+  constexpr uint32_t OP_ADD = 0, OP_FTOU = 28, OP_LD = 45, OP_MAD = 50, OP_MIN = 51, OP_MOV = 54, OP_MUL = 56, OP_SAMPLE = 69, OP_SAMPLE_C = 70,
                      OP_SAMPLE_C_LZ = 71, OP_SAMPLE_L = 72, OP_GATHER4 = 109, OP_GATHER4_C = 126, OP_GATHER4_PO_C = 128;
   constexpr uint32_t OP_DCL_RESOURCE = 88, OP_DCL_INPUT = 95, OP_DCL_INPUT_PS_SIV = 100;
   constexpr uint32_t CUSTOMDATA_IMMEDIATE_CONSTANT_BUFFER = 3;
+  constexpr uint32_t ENVIRONMENT_SHADOW_REGISTER = 29;  // Warhammer III's lighting_VS_PS: g_environment_specular_shadow_ratio
   constexpr uint32_t SATURATE = 1u << 13;
+  constexpr uint32_t MINUS_ONE = 0xBF800000, ONE = 0x3F800000;
   constexpr uint32_t EXTENDED = 1u << 31;
   constexpr uint32_t NAME_POSITION = 1;
   constexpr uint32_t TYPE_TEMP = 0, TYPE_INPUT = 1, TYPE_IMMEDIATE = 4, TYPE_RESOURCE = 7, TYPE_CONSTANT_BUFFER = 8;
@@ -286,6 +294,7 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
   // the sun's shadow atlas (g_tShadowBuffer, g_tHardShadowBuffer_SM41); the lighting constants' (type 0, lighting_VS_PS).
   uint32_t mask_slot = UINT32_MAX;
   uint32_t atlas_slot = UINT32_MAX;
+  uint32_t cloud_slot = UINT32_MAX;  // the clouds' shadow, `on_clouds` only
   uint32_t lighting_slot = UINT32_MAX;
   uint32_t fog_slot = UINT32_MAX;  // fog_VS_PS's (its element 0 the volume fog's colour): `end_site` only
   uint32_t signature_position = UINT32_MAX;  // SV_Position's input register (the ISGN chunk's 24-byte elements)
@@ -317,6 +326,9 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
       };
       if (read(binding + 4) == 2 && named("t_shadow")) {
         mask_slot = read(binding + 20);
+      }
+      if (on_clouds && read(binding + 4) == 2 && named("t_cloud_shadow")) {
+        cloud_slot = read(binding + 20);
       }
       if (read(binding + 4) == 2
           && (named("g_tShadowBuffer") || named("g_tHardShadowBuffer_SM41")
@@ -463,6 +475,8 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
   size_t previous_at = 0;
   std::vector<size_t> comparisons;
   std::vector<size_t> mask_reads;
+  std::vector<size_t> environment_shadows;  // `reads`, not `forward`: the add_sat with the environment light's shadow ratio
+  bool cloud_read = false;
   bool atlas_read = false;
   size_t atlas_saturate_at = 0;  // the first mov_sat rN.c, rN.c after the atlas's last read
   // Its resource operand: t (type 7), one immediate index.
@@ -513,6 +527,18 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
     if (mask_slot != UINT32_MAX && sampled && reads_texture(at, length, mask_slot)) {
       mask_reads.push_back(at);
     }
+    if (cloud_slot != UINT32_MAX && sampled && reads_texture(at, length, cloud_slot)) {
+      cloud_read = true;
+    } else if (cloud_read && opcode == OP_MIN && length == 7 && from_itself(at) && tokens[at + 5] == (1u | (TYPE_IMMEDIATE << 12)) && tokens[at + 6] == ONE) {
+      mask_reads.push_back(at);
+      cloud_read = false;
+      cloud_slot = UINT32_MAX;
+    }
+    if (!reads.empty() && !forward && opcode == OP_ADD && (tokens[at] & SATURATE) != 0 && length == 8
+        && ((tokens[at + 1] >> 12) & 0xFF) == TYPE_TEMP && std::has_single_bit((tokens[at + 1] >> 4) & 0xFu) && ((tokens[at + 3] >> 12) & 0xFF) == TYPE_TEMP
+        && ((tokens[at + 5] >> 12) & 0xFF) == TYPE_CONSTANT_BUFFER && tokens[at + 6] == lighting_slot && tokens[at + 7] == ENVIRONMENT_SHADOW_REGISTER) {
+      environment_shadows.push_back(at);
+    }
     // The atlas also through gather4 (the gather 4.1 builds; not the t_shadow reads); `end_site`: any instruction with it.
     if (atlas_slot != UINT32_MAX && (end_site ? !declaration(opcode) : (sampled || opcode == OP_GATHER4))
         && reads_texture(at, length, atlas_slot)) {
@@ -555,6 +581,7 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
       || (lobe != 0 && !on_colour)) {
     return {};
   }
+  if (on_clouds && mask_reads.empty()) return {};
   if (!reads.empty() && (!end_site || !on_colour || lobe != 0 || sun_reads != reads.size())) return {};
 
   // Operands: temp with a write mask, any register with a swizzle, a 1-component immediate.
@@ -564,7 +591,6 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
     return std::array<uint32_t, 2>{2u | (1u << 2) | (swizzle << 4) | (type << 12) | (1u << 20), index};
   };
   constexpr uint32_t XYXX = 0x04, XYZX = 0x24, XYZW = 0xE4, XXXX = 0x00, YYYY = 0x55;
-  constexpr uint32_t MINUS_ONE = 0xBF800000, ONE = 0x3F800000;
   const auto instruction = [](std::vector<uint32_t>* added, uint32_t opcode,
                               std::initializer_list<std::array<uint32_t, 2>> operands, uint32_t flags = 0) {
     added->push_back(opcode | flags | (static_cast<uint32_t>(1 + 2 * operands.size()) << 24));
@@ -651,6 +677,15 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
                                    swizzled(TYPE_TEMP, temp, XXXX)});
       tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(*at + ((tokens[*at] >> 24) & 0x7F)), scale.begin(), scale.end());
     }
+  }
+  for (auto at = environment_shadows.rbegin(); at != environment_shadows.rend(); ++at) {
+    // min rN.c, rM.c, rT.x before it, which then reads rN.c.
+    const std::array<uint32_t, 2> dest = {tokens[*at + 1], tokens[*at + 2]};
+    std::vector<uint32_t> darker;
+    instruction(&darker, OP_MIN, {dest, {tokens[*at + 3], tokens[*at + 4]}, swizzled(TYPE_TEMP, temp, XXXX)});
+    tokens[*at + 3] = 2u | (2u << 2) | (static_cast<uint32_t>(std::countr_zero((dest[0] >> 4) & 0xFu)) << 4) | (1u << 20);
+    tokens[*at + 4] = dest[1];
+    tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(*at), darker.begin(), darker.end());
   }
   // rT (and rC) where the code starts.
   tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(code_at), load.begin(), load.end());
@@ -1240,9 +1275,10 @@ struct Runtime {
   std::unordered_map<uint32_t, uint32_t> shadowless_lobe_reads;
   std::vector<uint32_t> forward_hashes;
   std::vector<uint32_t> position_hashes;  // forward_hashes patched with Patch's declare_position (PatchForwardShadows)
+  std::vector<uint32_t> cloud_hashes;  // light_bounce::SunDraw::shadowless_clouds rows
   std::vector<uint32_t> end_site_hashes;  // forward_hashes patched with Patch's end_site (PatchForwardShadows)
   std::vector<uint32_t> whole_light_hashes;  // forward_hashes patched with Patch's shadowless (PatchForwardShadows)
-  std::unordered_map<uint32_t, std::span<const SunRead>> sun_reads;  // Patch's `reads` by hash (SetForwardSunReads)
+  std::unordered_map<uint32_t, std::span<const SunRead>> sun_reads;  // Patch's `reads` by hash (SetForwardSunReads, SunDraw::shadowless_reads)
   DeviceObjects objects;
   uint32_t off_presents = 0;
   // Light Through Banners (InstallThin): the G-buffer colour's gamma for their colour, the frame their depth is of.
@@ -1963,20 +1999,21 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
       const bool shadowless = !forward && lobe_reads != runtime.shadowless_lobe_reads.end();
       const bool declare_position = forward
                                     && std::ranges::find(runtime.position_hashes, hash) != runtime.position_hashes.end();
-      const bool end_site = forward
-                            && std::ranges::find(runtime.end_site_hashes, hash) != runtime.end_site_hashes.end();
       const bool whole_light = forward
                                && std::ranges::find(runtime.whole_light_hashes, hash) != runtime.whole_light_hashes.end();
       const auto sun_reads = runtime.sun_reads.find(hash);
-      const bool ruled = whole_light && sun_reads != runtime.sun_reads.end();
+      const bool ruled = (whole_light || shadowless) && sun_reads != runtime.sun_reads.end();
+      const bool end_site = (forward ? std::ranges::find(runtime.end_site_hashes, hash) != runtime.end_site_hashes.end() : ruled);
+      const bool on_clouds = shadowless && std::ranges::find(runtime.cloud_hashes, hash) != runtime.cloud_hashes.end();
       entry->second = Patch(code, forward, sun_colour_register, declare_position, end_site, shadowless || whole_light,
-                            (shadowless ? lobe_reads->second : 0u), (ruled ? sun_reads->second : std::span<const SunRead>()));
+                            (shadowless ? lobe_reads->second : 0u), (ruled ? sun_reads->second : std::span<const SunRead>()), on_clouds);
       std::stringstream s;
       s << "[Total War] Screen-space shadows: " << (forward ? "forward shader " : "sun shader ") << PRINT_CRC32(hash);
       if (entry->second.empty()) {
         s << (ruled ? " does not read the sun's colour as its rule has it: not patched." : " has no shadow to patch.");
       } else {
-        s << ((shadowless || whole_light) ? " patched on its sun colour" : " patched") << (shadowless ? " (a shadows-off build)." : ".");
+        s << (on_clouds ? " patched on its clouds' shadow" : ((shadowless || whole_light) ? " patched on its sun colour" : " patched"))
+          << (shadowless ? " (a shadows-off build)." : ".");
       }
       if (sun_reads != runtime.sun_reads.end()) {
         // The strengths tell NVIDIA's form from the game's (forward_shadows.hpp READ_RULES).
@@ -2540,6 +2577,12 @@ inline void Install(std::span<const light_bounce::SunDraw> draws) {
       internal::runtime.sun_hashes.push_back(draw.shader_hash);
       if (draw.shadowless) {
         internal::runtime.shadowless_lobe_reads[draw.shader_hash] = draw.shadowless_lobe_reads;
+        if (draw.shadowless_clouds) {
+          internal::runtime.cloud_hashes.push_back(draw.shader_hash);
+        }
+        if (!draw.shadowless_reads.empty()) {
+          internal::runtime.sun_reads.insert_or_assign(draw.shader_hash, draw.shadowless_reads);
+        }
       }
       if (draw.ambient_final_sites != 0) internal::runtime.ambient_final_sites[draw.shader_hash] = draw.ambient_final_sites;
     }
@@ -2606,6 +2649,7 @@ inline void Uninstall() {
   internal::runtime.ambient_final_sites.clear();
   internal::runtime.forward_hashes.clear();
   internal::runtime.position_hashes.clear();
+  internal::runtime.cloud_hashes.clear();
   internal::runtime.end_site_hashes.clear();
   internal::runtime.whole_light_hashes.clear();
   internal::runtime.sun_reads.clear();
