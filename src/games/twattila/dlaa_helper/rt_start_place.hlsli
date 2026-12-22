@@ -83,6 +83,7 @@ float4 StartPlace(float4 position) {
   // The met triangle's plane straight below the pixel; half the gap: nearer the ground's place than the drawn one.
   const float height_below = PlaneHeight(ray.Origin + ray.Direction * query.CommittedRayT(), normal, position.xyz);
   if (abs(height_below - (position.y - gap)) > 0.5f * gap) return position;
+#if !defined(MUTANT_GROUND_START_NOT_SHOWN)
   ray.TMax = 2.f * (depth_error + quarter_pixel);
   ray.Origin = position.xyz + to_camera * (0.5f * ray.TMax);
   ray.Direction = -to_camera;
@@ -99,6 +100,7 @@ float4 StartPlace(float4 position) {
       return position;
     }
   }
+#endif
 #if defined(MUTANT_GROUND_START_RAISED)
   const float height = 2.f * position.y - height_below;
 #else

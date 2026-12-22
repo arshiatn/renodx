@@ -55,11 +55,12 @@
 //    light 1, the rest's open share 0. CONTROLs, built here: MUTANT_REFLECT_NO_MEAN_WEIGHT (not over the lobe's mean
 //    weight) fails the cube of 1 and the roof, MUTANT_REFLECT_MIRROR_ENVIRONMENT (the cube along the mirror direction) the
 //    two-tone one, MUTANT_REFLECT_NO_LEFT_OUT_MARK (no -1) the mark.
-// 12. Ground drawn off the traced one (R-2613, Attila's lift; rt_scene.hlsli StartPlace; fixed values in either mode): a wall 6 cm
-//    high beside six places, a low sun behind it. From the traced ground the wall blocks the sun's ray, from 9 cm over it none
+// 12. Ground drawn off the traced one (R-2613, Attila's lift; rt_start_place.hlsli; fixed values in either mode): a wall 6 cm
+//    high beside seven places, a low sun behind it. From the traced ground the wall blocks the sun's ray, from 9 cm over it none
 //    does. With the camera's texel marked (2): dark far and near, above and below height 0 and halfway through the lift's rise,
-//    lit on a slab that stands where the ground would be drawn. Unmarked (1): each start where the pixel is. CONTROLs
-//    MUTANT_GROUND_START_RAISED (up, not down) and MUTANT_GROUND_START_ALL (the slab taken as ground) must fail.
+//    lit on a slab that stands where the ground would be drawn and at the foot of an upright board, 6 cm over the ground.
+//    Unmarked (1): each start where the pixel is. CONTROLs MUTANT_GROUND_START_RAISED (up, not down), MUTANT_GROUND_START_ALL (the
+//    slab taken as ground) and MUTANT_GROUND_START_NOT_SHOWN (the board's foot taken as ground) must fail.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -2193,7 +2194,7 @@ int main(int argc, char** argv) {
 
   // 12. Rays of ground drawn off the traced one start on the traced one.
   {
-    constexpr uint32_t PLACES = 6;  // a column each
+    constexpr uint32_t PLACES = 7;  // a column each
     constexpr uint32_t SIDE = 8;
     constexpr uint32_t SUN_SHADOWS = 1u;
     constexpr uint32_t PART_SUN = 1u << 30;
@@ -2201,22 +2202,28 @@ int main(int argc, char** argv) {
       double x;       // from the camera
       double traced;  // the captured ground's height
       double drawn;
-      bool slab;
+      bool slab;   // stands where the ground would be drawn
+      bool board;  // upright, the pixel on its foot
       std::array<uint8_t, 2> lit;  // unmarked, marked
     };
-    constexpr std::array<Place, PLACES> places = {{{100.0, 5.0, 5.09, false, {1, 0}},
-                                                   {110.0, -5.09, -5.09, false, {0, 0}},
-                                                   {10.0, 5.0, 5.0, false, {0, 0}},
-                                                   {14.0, -5.09, -5.0, false, {1, 0}},
-                                                   {25.0, 5.0, 5.045, false, {1, 0}},
-                                                   {120.0, 5.0, 5.09, true, {1, 1}}}};
+    constexpr std::array<Place, PLACES> places = {{{100.0, 5.0, 5.09, false, false, {1, 0}},
+                                                   {110.0, -5.09, -5.09, false, false, {0, 0}},
+                                                   {10.0, 5.0, 5.0, false, false, {0, 0}},
+                                                   {14.0, -5.09, -5.0, false, false, {1, 0}},
+                                                   {25.0, 5.0, 5.045, false, false, {1, 0}},
+                                                   {120.0, 5.0, 5.09, true, false, {1, 1}},
+                                                   {130.0, 5.0, 5.06, false, true, {1, 1}}}};
     std::vector<std::array<float, 3>> ground;
+    std::vector<uint32_t> ground_up;  // the triangles' normals, OctahedralDecode's
     std::vector<std::array<float, 4>> ground_positions(size_t{SIDE} * SIDE);
     for (uint32_t place = 0; place < PLACES; ++place) {
-      const auto& [x, traced, drawn, slab, lit] = places[place];
+      const auto& [x, traced, drawn, slab, board, lit] = places[place];
       quad(&ground, {x, traced, 0.0}, {1.0, 0.0, 0.0}, {0.0, 0.0, 1.0});
       quad(&ground, {x + 0.05, traced + 0.03, 0.0}, {0.0, 0.03, 0.0}, {0.0, 0.0, 1.0});
       if (slab) quad(&ground, {x, drawn, 0.0}, {0.02, 0.0, 0.0}, {0.0, 0.0, 1.0});
+      ground_up.resize(ground.size() / 3, 0x7FFF0000u);  // +y (no low wall's is read)
+      if (board) quad(&ground, {x, traced + 0.05, 0.0}, {0.0, 0.05, 0.0}, {0.0, 0.0, 1.0});
+      ground_up.resize(ground.size() / 3, 0x00008001u);  // -x
       for (uint32_t y = 0; y < SIDE; ++y) {
         ground_positions[size_t{y} * SIDE + place] = {static_cast<float>(x), static_cast<float>(drawn), 0.01f * y,
                                                      static_cast<float>(std::hypot(x, drawn - 50.0))};
@@ -2224,15 +2231,14 @@ int main(int argc, char** argv) {
     }
     const Scene ground_scene = build_scene(ground);
     const std::array<uint32_t, 4> ground_record = {};
-    const std::vector<uint32_t> up(ground.size() / 3, 0x7FFF0000u);  // OctahedralDecode: +y (no wall's is read)
     ComPtr<ID3D12Resource> ground_records = upload(ground_record.data(), sizeof(ground_record));
-    ComPtr<ID3D12Resource> ground_normals = upload(up.data(), up.size() * 4);
+    ComPtr<ID3D12Resource> ground_normals = upload(ground_up.data(), ground_up.size() * 4);
     ComPtr<ID3D12Resource> ground_texture = texture(SIDE, SIDE, DXGI_FORMAT_R32G32B32A32_FLOAT);
     ComPtr<ID3D12Resource> low_sun_texture = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
     ComPtr<ID3D12Resource> lit_texture = texture(SIDE, SIDE, DXGI_FORMAT_R8_UNORM);
     fill(ground_texture.Get(), ground_positions.data(), 16);
     CHECK(execute());
-    const std::array<const wchar_t*, 3> controls = {nullptr, L"MUTANT_GROUND_START_RAISED", L"MUTANT_GROUND_START_ALL"};
+    const std::array<const wchar_t*, 4> controls = {nullptr, L"MUTANT_GROUND_START_RAISED", L"MUTANT_GROUND_START_ALL", L"MUTANT_GROUND_START_NOT_SHOWN"};
     for (const wchar_t* control : controls) {
       Pass trace;
       CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", control != nullptr ? std::vector<std::wstring>{control} : std::vector<std::wstring>{}, &trace));
