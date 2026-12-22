@@ -1623,6 +1623,7 @@
 - [x] 12-22 23:3x:  Owner: coord.
 - [x] 12-22 23:3x: R-2785: waits for R-2801 (both readers 12-22 23:4x): not coded; if the hybrid by the whole ReSTIR PT passes, closed unbuilt; R-2565: takes 'a torch goes out' too: light stored at a bounce hit gets old in NVIDIA's PT module; Falcor's radiance update is NVIDIA's cure; test row in light_change_review_a A5 / _b MUST 2; the part for torches needs a search record first Owner: coord.
 - [x] 12-22 23:3x:  Owner: coord.
+- [x] 12-22 23:3x:  Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
