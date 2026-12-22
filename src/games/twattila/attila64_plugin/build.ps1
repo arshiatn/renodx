@@ -11,7 +11,7 @@
 # trampoline_test, effect_guard_test, hand_over_test, list_warm_test, unit_copy_test, sound_guard_test, light_id_test
 # and soldier_id_test on their own, failed_check_test with the DLL and a copy built without failed_check.hpp, its control
 # (-TestOut's control folder);
-# elf_sites_test, game_code_test, perffix_blocks_test, fatigue_memo_test and the game-file parts of battle_step_test,
+# elf_sites_test, game_code_test, pose_multiply_test, perffix_blocks_test, fatigue_memo_test and the game-file parts of battle_step_test,
 # node_clears_test, soldier_pool_test and soldier_runs_test (no DLL) with -Elf <the game's Linux executable>; without it, with a path that cannot be opened, or with
 # the game's address range taken, those are SKIPPED and say so in the last line); the exit code is the number of failures. -Bench has
 # game_code_test time its code instead of its long runs (every input of the half and of each of the sprite rows'
@@ -178,7 +178,7 @@ New-Item -ItemType Directory -Force $TestOut | Out-Null
 # The tests' intermediate files stay out of the DLL's folder.
 Set-Location $TestOut
 foreach ($name in @('patcher_test', 'tweaks_test', 'elf_sites_test', 'battle_core_test', 'model_lods_test',
-                        'trampoline_test', 'game_code_test', 'los_lanes_test', 'effect_guard_test', 'hand_over_test',
+                        'trampoline_test', 'game_code_test', 'los_lanes_test', 'pose_multiply_test', 'effect_guard_test', 'hand_over_test',
                         'list_warm_test', 'unit_copy_test', 'soldier_runs_test', 'sound_guard_test', 'light_id_test', 'soldier_id_test',
                         'battle_step_test',
                         'node_clears_test',
@@ -288,7 +288,8 @@ if ($memo_end -lt 0 -or ([regex]::Matches($memo_text, '->hook\(')).Count -ne 1 `
 }
 # The tests on the game file exit with 77 when they did not run (tests\fake_loader.hpp EXIT_SKIPPED).
 $elf_results = @()
-foreach ($name in @('elf_sites_test', 'game_code_test', 'los_lanes_test', 'fatigue_memo_test', 'perffix_blocks_test')) {
+foreach ($name in @('elf_sites_test', 'game_code_test', 'los_lanes_test', 'pose_multiply_test', 'fatigue_memo_test',
+                    'perffix_blocks_test')) {
   $elf_arguments = if ($Elf) { @("$Out\renodx_attila64.dll", $Elf) } else { @() }
   if ($Bench -and $Elf -and $name -eq 'game_code_test') { $elf_arguments += '-bench' }
   & "$TestOut\$name.exe" @elf_arguments

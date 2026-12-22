@@ -1604,6 +1604,8 @@ int wmain(int argc, wchar_t** argv) {
         if (row == ROW_GAME_CODE && dll_case.row) continue;
         WritePrivateProfileStringW(INI_SECTION, ROW_INI_KEYS[row], L"0", ini_path.c_str());
       }
+      // The pose multiply asks for its jump behind this step (pose_multiply_test.cpp has its cases): off here too.
+      WritePrivateProfileStringW(INI_SECTION, INI_POSE_MULTIPLY, L"0", ini_path.c_str());
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_LOS_LANES, dll_case.lanes, ini_path.c_str());
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_GAME_CODE_AVX2, dll_case.avx2, ini_path.c_str());
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FASTER_GAME_CODE, dll_case.game_code, ini_path.c_str());

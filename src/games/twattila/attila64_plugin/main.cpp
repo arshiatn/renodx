@@ -62,6 +62,7 @@
 #include "patcher.hpp"
 #include "perffix_module.hpp"
 #include "plugin_block.h"
+#include "pose_multiply.hpp"
 #include "rigid_pool.hpp"
 #include "sites.h"
 #include "soldier_id.hpp"
@@ -205,7 +206,7 @@ inline constexpr auto MODULE_NAME_NARROW = [] {
 
 std::array<AppliedSite, SITES.size()> applied_sites = {};
 // The plugin's own blocks of code near the game (the game code row's stubs, the mid-function sites' stubs, the sprite
-// shadows row's guards, the call sites' pointer slots, the sound relay, the line-of-sight slot, the copies of the soldier
+// shadows row's guards, the call sites' pointer slots, the sound relay, the line-of-sight slot, the pose multiply's jump, the copies of the soldier
 // loops): one region of the plugin's own, handed out front to back through LoaderApi::code_near_game's contract (init's
 // `near_api`). The loader's page is 8 KiB for its own code and every plugin's, and what was left of it no longer held
 // these blocks (loader_api.h LOADER_PAGE_BYTES): only the loader's own block for each entry hook is taken from it now.
@@ -298,6 +299,8 @@ size_t sqrt_written = 0;
 bool sound_guard_in = false;
 // The line-of-sight lanes as init placed them (los_lanes.hpp), for the game-start check.
 los_lanes::Placement los_placement;
+// The pose multiply as init placed it (pose_multiply.hpp), for the game-start check.
+pose_multiply::Placement pose_placement;
 // The fatigue memo's two sites as its hooks left them (fatigue_memo.hpp), for the game-start check.
 std::array<std::array<uint8_t, fatigue_memo::ENTRY_BYTES>, fatigue_memo::ENTRY_COUNT> memo_site_bytes = {};
 // A game start has run the soldier pool's checks (soldier_pool.hpp): only the first one can turn the pool on. The
@@ -1851,6 +1854,25 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       los_lanes::Install(near_api, los_lanes::LANES, &los_placement);
     }
   }
+  // The pose multiply (pose_multiply.hpp): a call of its own behind the game code row, as the lanes above. Left out, the
+  // game's own function runs.
+  if ((block.rows_applied & RowBit(ROW_GAME_CODE)) != 0) {
+    const char* off = nullptr;
+    if (ini_int(INI_POSE_MULTIPLY, POSE_MULTIPLY_DEFAULT) == 0) {
+      off = "PoseMultiply 0";
+    } else if (!game_code_wanted) {
+      off = "FasterGameCpuCode 0";
+    } else if (values_int(INI_GAME_CODE_AVX2, GAME_CODE_AVX2_DEFAULT) == 0) {
+      off = "GameCodeAvx2 0";
+    } else if (isa.avx2 != cpu_isa::ISA_USABLE) {
+      off = "no usable AVX2";
+    }
+    if (off != nullptr) {
+      loader->log("renodx_attila64: pose multiply: off (%s)", off);
+    } else {
+      pose_multiply::Install(near_api, &pose_placement);
+    }
+  }
   // The block pools (block_pool.hpp): the soldier pool (soldier_pool.hpp), then the scenery pool (rigid_pool.hpp), then
   // the vegetation pool (vegetation_pool.hpp), then the two detail pools (detail_pool.hpp: the decal-dirt list's and
   // the billboard list's, both behind one value key), each a step of its own behind the game code row, with a value
@@ -2367,6 +2389,9 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
   }
   if (los_placement.in) {
     los_lanes::RecheckAtGameStart(*loader, &los_placement);
+  }
+  if (pose_placement.in) {
+    pose_multiply::RecheckAtGameStart(*loader, &pose_placement);
   }
   // The block pools, at every start with a pool's hook in: the hook's bytes, the game code once more after the
   // loader's late writes, each object's first word (the game's static init has run), then the list sort that runs on

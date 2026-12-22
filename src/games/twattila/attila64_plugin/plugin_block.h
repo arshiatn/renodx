@@ -693,6 +693,11 @@ inline constexpr int UNIT_COPY_CHECK_MAX = 65536;
 // with the rest of the row.
 inline constexpr wchar_t INI_MATHS_LRINT_ARM[] = L"MathsLrintArm";
 inline constexpr int MATHS_LRINT_ARM_DEFAULT = 1;
+// A test arm of [Attila64Plugin], the ini alone (ProfileInt), read once at init: 0 leaves the game's own multiply of a
+// soldier's bones by the bind pose (pose_multiply.hpp); any other number, or no key, uses ours when the game code row is
+// in, Faster Game CPU Code is on and AVX2 Game Code is usable. The same results either way.
+inline constexpr wchar_t INI_POSE_MULTIPLY[] = L"PoseMultiply";
+inline constexpr int POSE_MULTIPLY_DEFAULT = 1;
 
 // A test arm, in [Attila64Plugin] and never written by the add-on: a number above 0, with ROW_SOLDIER_ID in, has the
 // soldier identity's hooks work without the add-on too and keep a row for each submit and each hand-over of
