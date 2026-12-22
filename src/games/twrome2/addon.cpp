@@ -1687,7 +1687,7 @@ constexpr std::array<uint32_t, 55> RIGID_CUT_OUT_PIXEL_SHADERS = {
 // WARP: test/tw_rays_captures L; 7AD5D079 the same 0.501961 cut). The rigid rows' at their alpha_cutoff (RT_OWN_CUTOFF), the game's own alpha test, 0.35
 // (rigidcommon ps30_shadow_alpha_test 17CAF4B6: the same 8-bit alphas; at 0.5, 38 apart). The plain captures' programs are
 // unchanged (fxc disassembly, 12 of 12).
-constexpr std::array<twattila::rt_scene::SceneShader, 46> SCENE_SHADERS = {{
+constexpr std::array<twattila::rt_scene::SceneShader, 47> SCENE_SHADERS = {{
     {.hash = 0x83AB3AFC, .capture_shader = __rt_capture_terrain_old_sm41_a, .terrain = true},
     // The terrain with the game's Tessellation on (rigidterrain vs50_geom B1C7E29F, HS BE9FC167, DS 93979D65: 3-control-point
     // patches; in no trace, level B): 83AB3AFC's world position (the same instructions and input signature), the patches without
