@@ -610,6 +610,9 @@ struct Host {
   // A metre in the campaign map's world units, for the rays' ranges, the camera-distance cut-offs and the lights' radius
   // (frame_history::campaign_frames; 1: as in a battle).
   float campaign_metre = 1.f;
+  // The game's input layout back where a feature's draw left its own bound (object_motion.hpp RestoreInputLayout): before a capture,
+  // whose vertex shaders read the game's. Null: none does.
+  void (*game_input_layout)(ID3D11DeviceContext* native) = nullptr;
   // The campaign map's land lies at or above its sea (y = 0): rt_positions starts the rays of a lower pixel on the water above
   // it. False: dry land lies lower (Pharaoh's western desert, to -2.7; Warhammer III's sunken city, to -6.9).
   bool campaign_sea_level = true;
@@ -2557,6 +2560,9 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   auto* native = NativeContext(command.cmd_list);
   if (native == nullptr) return;
+  if (host.game_input_layout != nullptr) {
+    host.game_input_layout(native);
+  }
   const CpuTime timed(runtime.timed ? &runtime.costs.capture_ticks : nullptr);
   // Draws after this frame's trace (past its pass: forward and transparent ones) stay out (Trace and Update run on this
   // thread too).

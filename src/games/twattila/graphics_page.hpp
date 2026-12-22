@@ -186,6 +186,7 @@ struct Bindings {
   // Object motion written by the game's own draws and the units' records (object_motion.hpp: the addon reads it at start);
   // null: no such row (Attila: always).
   float* motion_in_draw = nullptr;
+  float* fetch_soldier_vertices = nullptr;  // object_motion.hpp SetFetchVertices (64-bit Attila); null: no such row
   float* motion_precision = nullptr;  // The motion textures' format (anti_aliasing.hpp Settings::motion_format); null: no such row
   // With path-traced Light Bounce (rt_scene::Sliders::lights_in_bounce, light_ratio: rt_core.hpp Settings'): torch and fire
   // light, or their shadows, from the paths' samples; null: no such rows. A game with Path-Traced GI and the rays' torch
@@ -857,6 +858,23 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .is_global = true,
           .is_visible = more(&more_aa, upscaling),
       });
+    }
+    if (b.fetch_soldier_vertices != nullptr) {
+      auto* setting = new Setting{
+          .key = "FastSoldierVertices",
+          .binding = b.fetch_soldier_vertices,
+          .value_type = SettingValueType::BOOLEAN,
+          .default_value = 1.f,
+          .label = "Fast Soldier Vertices",
+          .section = section,
+      };
+      // The vendor is read at the first present, after the page is made.
+      setting->is_visible = [setting, shown = more(&more_aa, upscaling)] {
+        setting->tooltip = (dlaa_bridge::OnNvidia() ? "Reads soldier vertices the way NVIDIA's own renderer does.\n+ Faster in big battles, same picture."
+                                                    : "Reads soldier vertices the way NVIDIA's own renderer does.\nNVIDIA cards only for now.");
+        return shown();
+      };
+      page.Add(setting);
     }
     if (b.motion_precision != nullptr) {
       page.Add(new Setting{
