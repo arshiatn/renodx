@@ -291,8 +291,8 @@ static std::atomic<uint32_t> asked = 0;
 
 static bool TestPairs() {
   const std::string code = R"(
-    void main(float3 p : POSITION, float2 t : TEXCOORD, out float4 position : SV_Position, out float4 a : TEXCOORD0, out float4 b : TEXCOORD1, out float4 c : TEXCOORD2) {
-      position = float4(p, 1); a = p.xyzz * 2; b = float4(t, t * 3); c = sin(p.zyxx); })";
+    void main(float3 p : POSITION, float2 t : TEXCOORD, uint n : SV_InstanceID, out float4 position : SV_Position, out float4 a : TEXCOORD0, out float4 b : TEXCOORD1, out float4 c : TEXCOORD2) {
+      position = float4(p, 1 + n); a = p.xyzz * 2; b = float4(t, t * 3); c = sin(p.zyxx); })";
   ComPtr<ID3DBlob> blob;
   ComPtr<ID3DBlob> errors;
   Require(SUCCEEDED(D3DCompile(code.data(), code.size(), nullptr, nullptr, nullptr, "main", "vs_4_0", 0, 0, &blob, &errors)), "a soldier's shader");
