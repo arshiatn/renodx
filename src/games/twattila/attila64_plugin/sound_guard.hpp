@@ -174,48 +174,17 @@ static_assert(RELAY[RELAY_JUMP] == 0xe9 && RELAY[RELAY_BYTE_ADDRESS - 2] == 0x48
 
 // The row's step, once CheckGameCode and every site's CheckSite passed: exactly the relay's bytes of code near the
 // game (no alignment, no lead: it reads no slot and its page is not written while the game runs), filled for where it
-// lies and whole before a site points at it, then the row's sites one by one through the loader, each with its
-// line. NO_MEMORY without code memory or with the relay out of a rel32's reach of the mix or of a site, before any
-// write; a site the loader refuses ends the row, and the caller's withdraw loop takes the earlier ones out again.
-// *relay_address: where the relay is.
+// lies, then patcher.hpp InstallRelay. NO_MEMORY without code memory or with the relay out of a rel32's reach of the
+// mix or of a site, before any write. *relay_address: where the relay is.
 [[nodiscard]] inline Refusal Install(const LoaderApi& api, uintptr_t first_skip_byte, std::span<AppliedSite> applied,
                                      uintptr_t* relay_address) {
   auto* memory = static_cast<uint8_t*>(api.code_near_game(RELAY.size()));
   *relay_address = reinterpret_cast<uintptr_t>(memory);
-  bool in_reach = memory != nullptr && trampoline::InJumpReach(*relay_address + RELAY_JUMP, SOUND_MIX);
-  for (const Site& site : SITES) {
-    // The site is the rel32 of a 5-byte call or jmp.
-    in_reach = in_reach && (site.row != ROW_SOUND_GUARD || trampoline::InJumpReach(site.address - 1, *relay_address));
+  if (memory != nullptr && !trampoline::InJumpReach(*relay_address + RELAY_JUMP, SOUND_MIX)) {
+    memory = nullptr;
   }
-  Refusal row_refusal = REFUSAL_NONE;
-  DWORD close_error = 0;
-  if (!in_reach) {
-    row_refusal = REFUSAL_NO_MEMORY;
-  } else if (!WriteNearCode(memory, FillRelay(*relay_address, SOUND_MIX, first_skip_byte), &close_error)) {
-    row_refusal = REFUSAL_WRITE_FAILED;
-  } else if (close_error != 0) {
-    api.log("renodx_attila64: sound guard: its code near the game stays writable (error %lu)", close_error);
-  }
-  Refusal first_refusal = row_refusal;
-  for (const Site& site : SITES) {
-    if (site.row != ROW_SOUND_GUARD) continue;
-    Refusal refusal = row_refusal;
-    if (refusal == REFUSAL_NONE) {
-      const auto displacement = static_cast<uint32_t>(*relay_address - (uintptr_t{site.address} + site.length));
-      refusal = ApplyPatch(api, site, reinterpret_cast<const uint8_t*>(&displacement), &applied[site.label]);
-    }
-    if (refusal == REFUSAL_NONE) {
-      api.log("renodx_attila64: site %s %#x: applied", LABEL_WORDS[site.label], site.address);
-      continue;
-    }
-    api.log("renodx_attila64: site %s %#x: skipped (%s)", LABEL_WORDS[site.label], site.address, REFUSAL_WORDS[refusal]);
-    if (row_refusal == REFUSAL_NONE) {
-      // The row's later sites are not tried.
-      first_refusal = refusal;
-      row_refusal = REFUSAL_ROW;
-    }
-  }
-  return first_refusal;
+  return InstallRelay(api, ROW_SOUND_GUARD, "sound guard", memory, FillRelay(*relay_address, SOUND_MIX, first_skip_byte),
+                      applied);
 }
 
 }  // namespace twattila::attila64_plugin::sound_guard
