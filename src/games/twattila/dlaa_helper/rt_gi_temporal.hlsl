@@ -5,8 +5,9 @@
 
 // ReSTIR GI's temporal pass in RTXDI's form (rt_gi_bridge.hlsli) [REF RTXPT Rtxpt\RTXDI\GITemporalResampling.hlsl]: each
 // bounce texel's initial sample merged with last frame's reservoir where its surface was (five taps, then the texel's own
-// place), its age limit drawn anew between a half and the whole, RTXDI's boiling filter. This software contains source
-// code provided by NVIDIA Corporation.
+// place), its age limit drawn anew between a half and the whole. RTXDI's boiling filter by a test switch alone: it empties a
+// bright sample's reservoir; the shown light has RTX Remix's (rt_gi_final.hlsl). This software contains source code provided by
+// NVIDIA Corporation.
 // Build (build.ps1): dxc -T cs_6_5 -I <RTXDI>\Include -Fh rt_gi_temporal.h -Vn RT_GI_TEMPORAL (no ray: no micromap twin); -D GI_BIAS_RAYTRACED
 // -Vn RT_GI_TEMPORAL_RAYTRACED, with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_GI_TEMPORAL_RAYTRACED_OMM.
 #include "./rt_gi_bridge.hlsli"
