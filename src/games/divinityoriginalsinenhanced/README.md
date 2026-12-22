@@ -27,8 +27,8 @@ All four keep Peak, Paper White, UI, Settings Mode and Output (SDR also sets Out
 
 ## Rows
 
-- General: Peak (follows your display's own peak until you move it; hidden with Output SDR), Paper White, UI, Rendering
-  Mode. Page 1 says to keep the game's Gamma Correction at 1: no shader of
+- General: Peak (follows your display's own peak until you move it, also when Windows HDR comes on later; hidden with
+  Output SDR), Paper White, UI, Rendering Mode. Page 1 says to keep the game's Gamma Correction at 1: no shader of
   the game reads it (its value goes to a renderer method as 1 / value; the tone map encodes a fixed 1 / 2.2).
 - Extended: Hue Clip Emulation. PsychoV30 / Pragmap rows only in their modes (Advanced).
 - Extra: Bloom, VFX Brightness (Experimental, 1 the game's, HDR; restart after first moving it from 1: the effects'
@@ -59,11 +59,12 @@ Needs renodx-tw-dlaa64.exe and its DLLs next to the add-on (the full download); 
   the sun pass 0xCCCB7253) and the camera's motion from that depth and both frames' cameras (`d1_upscale_inputs`). At
   the tone mapper's draw its Base goes through the upscaler and the result is written back into it
   (`d1_upscale_output`): fog of war, outlines and the UI stay the game's. Every upscaler and Ray
-  Reconstruction get the scene's light as it is, NVIDIA's form before a tone mapper. Frame generation takes the back buffer before CombineUI as its HUD-less image; Reflex
-  for the game's presents. The in-game anti-aliasing must be off. While an upscaler runs, the ground, walls and characters
-  use sharper texture levels (Texture LOD Bias, Sharper by default: NVIDIA's -1 at DLAA; Off is the game's own). A camera
-  that jumps (a portal, a character on the other side of the map) starts the upscaler's history again: no smear of the
-  old view.
+  Reconstruction get the scene's light as it is, NVIDIA's form before a tone mapper; DLSS Square Root (Experimental, off)
+  gives presets L and M its square root instead: steadier blacks, a little less fine detail. Frame generation takes the
+  back buffer before CombineUI as its HUD-less image; Reflex for the game's presents. The in-game anti-aliasing must be
+  off. While an upscaler runs, the ground, walls and characters use sharper texture levels (Texture LOD Bias, Sharper by
+  default: NVIDIA's -1 at DLAA; Off is the game's own). A camera that jumps (a portal, a character on the other side of
+  the map) starts the upscaler's history again: no smear of the old view.
 - Ray tracing (Experimental, restart after turning the first effect on; `ray_tracing.hpp`): a host of the Total War
   helper's rt_core. Every G-buffer draw goes into the scene (skinned characters every frame, alpha-tested materials
   with their cut-out); the frame is traced at DownsampleDepth (0xEB741AE5: the G-buffer done, before SSAO and the
@@ -72,22 +73,21 @@ Needs renodx-tw-dlaa64.exe and its DLLs next to the add-on (the full download); 
   read); Skip the Game's Shadow Maps (Experimental, off) leaves out every draw into the sun's shadow atlas while the
   frame was traced before them (R1 T1: 705 draws, 0.331 ms of GPU; the atlas's only reader in R1's traces is the filter
   the rays replace). Ray-Traced AO replaces the SSAO result: the sun pass reads it at full size, the forward materials
-  through SSAO's half-size texture (`d1_rt_ambient`; the game's SSAO must stay on); Skip the Game's SSAO (Experimental, off; after the page's last section until the page has a place for it)
-  leaves DeferredSSAO and its two blurs out while the frame was traced before them (R1 T1: 0.086 ms of GPU; their result
-  has no reader before the sun pass, which draws the rays' AO over all of it). Ray Reconstruction gets the G-buffer guides
-  (`d1_rt_guides`, NVIDIA's form: the specular colour through EnvBRDFApprox2, its sky values). The RT/PT preset is Attila's.
-  Global Illumination (Strength, off by default; the rays' One Bounce or the paths' ReSTIR GI, Experimental): before
-  DeferredFog (0xEDA7F8A1) the scene, lit by the sun and every local light, is prepared, traced, resolved over frames
-  (Expeditions' `rt_bounce_prepare` / `rt_bounce_resolve`; under Ray Reconstruction and NRD this frame alone, and at Full
-  no filter of ours over it) and added to it times each pixel's diffuse colour
-  (`d1_rt_bounce_apply`, gBuffer3 as the sun pass's ambient takes it). Path-Traced Ambient (Experimental, off, left out
-  of RT/PT): the sun pass's sky and ground ambient (PerFrame b13) become the paths' sky (`d1_rt_sky`, the bridge's sun
-  texels 3-8); once the paths have learned the game's light the sun pass draws with that ambient zeroed (a PerFrame copy
-  at b13, the game's bound again after) and SSAO is skipped, its result open (1): the paths bring the sky's light and its
-  shade. The forward surfaces (blood, ooze, fire, electrified) keep the game's ambient. The paths' sky is the helper's
-  six-colour cube: exact facing the six axes, up to |sky - ground| / 8 off between them (R1: 0.094 of 0.81 in blue at
-  30 degrees above the horizon).
-  Not yet: reflections.
+  through SSAO's half-size texture (`d1_rt_ambient`; the game's SSAO must stay on); Skip the Game's SSAO (Experimental,
+  off; after the page's last section until the page has a place for it) leaves DeferredSSAO and its two blurs out while
+  the frame was traced before them (R1 T1: 0.086 ms of GPU; their result has no reader before the sun pass, which draws
+  the rays' AO over all of it). Ray Reconstruction gets the G-buffer guides (`d1_rt_guides`, NVIDIA's form: the specular
+  colour through EnvBRDFApprox2, its sky values). The RT/PT preset is Attila's. Global Illumination (Strength, off by
+  default; the rays' One Bounce or the paths' ReSTIR GI, Experimental): before DeferredFog (0xEDA7F8A1) the scene, lit
+  by the sun and every local light, is prepared, traced, resolved over frames (Expeditions' `rt_bounce_prepare` /
+  `rt_bounce_resolve`; under Ray Reconstruction and NRD this frame alone, and at Full no filter of ours over it) and
+  added to it times each pixel's diffuse colour (`d1_rt_bounce_apply`, gBuffer3 as the sun pass's ambient takes it).
+  Path-Traced Ambient (Experimental, off, left out of RT/PT): the sun pass's sky and ground ambient (PerFrame b13)
+  become the paths' sky (`d1_rt_sky`, the bridge's sun texels 3-8); once the paths have learned the game's light the sun
+  pass draws with that ambient zeroed (a PerFrame copy at b13, the game's bound again after) and SSAO is skipped, its
+  result open (1): the paths bring the sky's light and its shade. The forward surfaces (blood, ooze, fire, electrified)
+  keep the game's ambient. The paths' sky is the helper's six-colour cube: exact facing the six axes, up to |sky -
+  ground| / 8 off between them (R1: 0.094 of 0.81 in blue at 30 degrees above the horizon). Not yet: reflections.
 - Sun shadows under NRD (SIGMA) take the helper's new default, NVIDIA Falcor's blue-noise masks, as in Attila; the older
   gradient samples: ReShade.ini `[Total War] SigmaSunNoise=1` (the helper's section name in every game).
 - Ray-Traced Light Bounce Resolution Half / Quarter under DLSS Ray Reconstruction trace Full (2026-12-13; built only, not
@@ -116,6 +116,7 @@ range).
   PsychoV35 on the game's mid gray (control: mode 1's curve on a curve), Smooth Grade Shoulder on (slope, the stock
   below 0.8) with a hard-knee control, the row off bit-equal to the tone map before it (a6762afab^; control: the row on);
   Output SDR: Extended within 1 / 255 of the game's bytes, every HDR mode's grey rising up to the game's white 11.2.
+  Pragmap's colours follow Paper White (control: the tone map before, the same picture at every Paper White).
   Output scRGB: SDR (Native) through the swap chain's shader within one step of the game's 8-bit target, Paper White its
   white; Extended and PsychoV35 the same light in scRGB as in HDR10, none past Peak.
   Part 7, the V35 fit: PsychoV35's Contrast / Shadows / Saturation / Highlight Contrast minimax-fitted to the game's
@@ -130,9 +131,10 @@ range).
   the game's grey (0.00 %).
 - `test/tw_d1_rays/run.ps1`: the helper's inputs and the rays' replacements, the game's sun pass reading them: the motion
   and the rays' positions within 0.002 px, the colour's round trip, the guides against its own normal decode, the shadow
-  mask and the AO (over the SSAO result, and at full size) giving its light, Path-Traced Ambient's sky texels against the pass's ambient
-  facing each axis (1.2e-7), the pass from PerFrame without the ambient bit-equal to it from R1's zeroed, the bounce's
-  apply against the pass's ambient (2.4e-7); each with a control that must fail.
+  mask and the AO (over the SSAO result, and at full size) giving its light, Path-Traced Ambient's sky texels against
+  the pass's ambient facing each axis (1.2e-7), the pass from PerFrame without the ambient bit-equal to it from R1's
+  zeroed, the bounce's apply against the pass's ambient (2.4e-7), under a denoiser its own texel at Full and the same
+  spread as without one at Half; each with a control that must fail.
 - `test/tw_d1_post/run.ps1`: 21 replaced passes Vanilla exact against the game's census bytes, each with a wrong copy
   that must fail; the light rows at 2 give twice the game's light. The PCSS sun shadows (0x8F114E47) also with R1 save
   T1's traced PerShadow / PerView (`pcss_r1_cb0.txt`, `pcss_r1_cb12.txt`; the cascades' projection, not in the trace,

@@ -13,6 +13,8 @@
 //    Control (must fail): today's mode 1 (UC2 Extended + UpgradeToneMap + PsychoV30 on its result).
 //    Output SDR (2b): both modes within BT.709 0 - 1, grey still on the game's mid gray.
 //    Peak under Paper White (2c, 400 / 500): every HDR mode as at Peak = Paper White.
+//    Pragmap at two Paper Whites with the same Peak over Paper White (2c): its JzAzBz takes the scene's absolute light, so
+//    the pictures differ. Control (must fail): the add-on's tone map before (a6762afab^), fixed at 203 nits: the same picture.
 //    Output SDR against the game (2d): Extended within 1/255 of the game's bytes wherever they lie within 0 - 1 and the
 //    scene within 11.2 (Hable's white), at Hue Clip 0.7; every HDR mode's grey rises with each step up to there and stays
 //    within 1. Control (must fail): the add-on's tone map before (a6762afab^), whose Extended clipped from about 1.5 on.
@@ -631,6 +633,32 @@ int main(int argc, char** argv) {
     }
     std::printf("2c. Mode %.0f, Peak 400 / Paper White 500 against 500 / 500: largest difference %.3g\n", mode, worst);
     CHECK(worst <= 1e-6f);
+  }
+
+  // 2c. Pragmap's Paper White: 100 and 200 nits, Peak five times each (every other term of the curve is the same).
+  {
+    const auto before = LoadPixelShader(argv[6]);
+    const Globals globals = MakeGlobals(ATMOSPHERES[0], 1.f, false);
+    const auto apart = [&](ID3D11PixelShader* shader) {
+      std::array<std::vector<Float4>, 2> pictures;
+      for (size_t i = 0; i < pictures.size(); ++i) {
+        const float white = (i == 0) ? 100.f : 200.f;
+        auto injection = Injection(2.f, 5.f * white, 0.f);
+        injection.diffuse_white_nits = injection.graphics_white_nits = white;
+        pictures[i] = Draw(shader, globals, injection);
+      }
+      float worst = 0.f;
+      for (size_t i = 0; i < pictures[0].size(); ++i) {
+        for (int c = 0; c < 3; ++c) worst = std::max(worst, std::abs(pictures[0][i][c] - pictures[1][i][c]));
+      }
+      return worst;
+    };
+    const float ours = apart(addon.Get());
+    const float fixed = apart(before.Get());
+    std::printf("2c. Pragmap at Paper White 100 against 200, Peak x5: largest difference %.3g (over 1e-3); control, fixed at 203 nits: %.3g\n",
+                ours, fixed);
+    CHECK(ours > 1e-3f);
+    CHECK(fixed == 0.f);
   }
 
   // 2d. Output SDR against the game's own picture.

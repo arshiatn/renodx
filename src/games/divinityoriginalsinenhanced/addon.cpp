@@ -78,8 +78,12 @@ float marker_brightness = 1.f;
 float vfx_brightness = 1.f;
 // Installed when VFX or Ground Marker Brightness is not 1 at launch (their shaders are patched as the game creates them).
 bool vfx_brightness_installed = false;
-// No Peak saved at the start: the row follows the display's peak (OnInitSwapchain) until the player moves it.
+// Whose Peak it is, kept over starts: "display" (the row follows the display's peak, OnInitSwapchain) until the player
+// moves it, then "player". A saved Peak alone does not tell: every save writes every row, Auto's first SDR preset too.
+constexpr const char* PEAK_OWNER_KEY = "PeakOwner";
 bool peak_follows_display = false;
+// DLSS Square Root (Experimental): the scene's square root into presets L and M (OnPresent).
+float dlss_square_root = 0.f;
 
 // The page's texts (graphics_page.hpp Texts): the game's FXAA / SMAA, the helper's upscalers at 100% (the tone mapper's
 // input), the rays' sun shadows and AO in place of the game's.
@@ -305,6 +309,10 @@ renodx::utils::settings::Settings settings = {
         .min = 48.f,
         .max = 10000.f,
         .is_enabled = IsHDR,
+        .on_change_value = [](float, float) {
+          peak_follows_display = false;
+          renodx::utils::settings::WriteGlobalString(PEAK_OWNER_KEY, "player");
+        },
         .is_visible = ShowPeak,
     },
     new renodx::utils::settings::Setting{
@@ -761,14 +769,19 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       .width = display.width,
       .height = display.height,
   });
-  // Before the tone mapper every upscaler takes the light as it is (the shared rule, NVIDIA's HDR input).
   const float texture_steps = twattila::texture_lod_bias::SharperSteps(aa.texture_lod_bias, aa.method == twattila::anti_aliasing::Method::XESS);
+  // Before the tone mapper every upscaler takes the light as it is [NV: DLSS Programming Guide 310.9.16 3.1.2]. DLSS Square
+  // Root, off [OURS: this game's tone mapper takes no black point off, so its deepest blacks reach DLSS as they are; there
+  // the root was up to 0.6 Delta E ITP nearer the truth with L and M, and softer (measured 12-22)]: the shared rule's root
+  // for L and M, never under Ray Reconstruction.
+  const auto color_stage = ((dlss_square_root != 0.f && !ray_reconstruction) ? twattila::upscaler_feed::ColorStage::TONE_MAPPED
+                                                                             : twattila::upscaler_feed::ColorStage::SCENE_LINEAR);
   divinity::upscaling::Update(queue,
                               {.upscaling = upscaling,
                                .preset = aa.dlaa_preset,
-                               .square_root = twattila::upscaler_feed::SquareRootFeed(twattila::upscaler_feed::ColorStage::SCENE_LINEAR,
-                                                                                      twattila::upscaler_feed::NamedPreset(aa.dlaa_preset, 1.f),
-                                                                                      ray_reconstruction, aa.method == twattila::anti_aliasing::Method::DLAA, true),
+                               .square_root = twattila::upscaler_feed::SquareRootFeed(
+                                   color_stage, twattila::upscaler_feed::NamedPreset(aa.dlaa_preset, 1.f), ray_reconstruction,
+                                   aa.method == twattila::anti_aliasing::Method::DLAA, true),
                                .ray_reconstruction = ray_reconstruction,
                                .ray_reconstruction_preset = aa.ray_reconstruction_preset,
                                .debug_view = aa_sliders.debug_view != 0.f,
@@ -817,13 +830,12 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
       }
     }
   }
-  // The display's peak: Peak's Reset value, and Peak itself while the player has none (400 where Windows names no peak).
-  // The game makes 2-4 chains a start.
+  // The display's peak: Peak's Reset value, and Peak itself until the player moves it (400 until Windows names one). The
+  // game makes 2-4 chains a start.
   const auto peak = renodx::utils::swapchain::GetPeakNits(swapchain);
   auto* setting = renodx::utils::settings::FindSetting("peak_white_nits");
   setting->can_reset = true;
   if (!peak.has_value() || *peak < setting->min) return;
-  peak_follows_display = peak_follows_display && setting->GetValue() == setting->default_value;
   setting->default_value = *peak;
   setting->max = std::max(*peak, setting->max);
   if (peak_follows_display) {
@@ -891,6 +903,7 @@ void ConfigureAddon() {
         .first_start_key = "tonemap_type",
         .recommended_preset = &ApplyRecommendedPreset,
         .log_name = "[Divinity]",
+        .peak_key = "peak_white_nits",
     });
     settings.push_back(setting);
   }
@@ -1027,6 +1040,19 @@ void ConfigureAddon() {
                                              .rays_tested = false,
                                              .has_fog_shadows = false,
                                              .every_row = false});
+  // Under the page's DLSS Preset row (AppendAa's), whose presets it is for; the presets' buttons leave it, as that section.
+  const auto preset_row = std::ranges::find(settings, "AntiAliasingDlaaPreset", &renodx::utils::settings::Setting::key);
+  settings.insert(std::next(preset_row), new renodx::utils::settings::Setting{
+                                             .key = "DlssSquareRoot",
+                                             .binding = &dlss_square_root,
+                                             .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+                                             .default_value = 0.f,
+                                             .label = "DLSS Square Root (Experimental)",
+                                             .section = twattila::graphics_page::AA_SECTION,
+                                             .tooltip = "Presets L and M: steadier blacks, a little less fine detail. Off: NVIDIA's way.",
+                                             .labels = {"Off", "On"},
+                                             .is_visible = [] { return aa_sliders.method == 5.f; },
+                                         });
   // Settings Mode's pages: Simple and Advanced the HDR rows (and the output's), Graphics the page's; About on every
   // page.
   const std::vector<std::string> page_sections = twattila::graphics_page::Sections();
@@ -1065,8 +1091,15 @@ bool AttachAddon() {
   twattila::device_loss::Install();
   reshade::register_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);  // peak nits
   reshade::register_event<reshade::addon_event::present>(OnPresent);
-  float saved_peak = 0.f;
-  peak_follows_display = !reshade::get_config_value(nullptr, (renodx::utils::settings::global_name + "-preset1").c_str(), "peak_white_nits", saved_peak);
+  std::string peak_owner = renodx::utils::settings::ReadGlobalString(PEAK_OWNER_KEY);
+  if (peak_owner.empty()) {
+    // The first start with this key: a Peak an earlier version saved stays as the player's.
+    const std::string preset = renodx::utils::settings::global_name + "-preset1";
+    float saved_peak = 0.f;
+    peak_owner = (reshade::get_config_value(nullptr, preset.c_str(), "peak_white_nits", saved_peak) ? "player" : "display");
+    renodx::utils::settings::WriteGlobalString(PEAK_OWNER_KEY, peak_owner);
+  }
+  peak_follows_display = (peak_owner == "display");
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
   if (const float mode = NormalizeTonemapMode(shader_injection.tonemap_type); mode != shader_injection.tonemap_type) {
     renodx::utils::settings::UpdateSetting("tonemap_type", mode);

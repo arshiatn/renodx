@@ -56,7 +56,7 @@ using Microsoft::WRL::ComPtr;
 struct Settings {
   bool upscaling = false;  // an upscaler chosen and the helper next to the add-on
   uint32_t preset = 0;     // DLSS's NVSDK_NGX_DLSS_Hint_Render_Preset
-  // The colour's square root, squared back after: twattila/upscaler_feed.hpp SquareRootFeed, off before the tone mapper.
+  // The colour's square root, squared back after (twattila/upscaler_feed.hpp SquareRootFeed): DLSS Square Root's.
   bool square_root = false;
   bool ray_reconstruction = false;
   uint32_t ray_reconstruction_preset = 0;
@@ -348,7 +348,8 @@ inline void Update(reshade::api::command_queue* queue, const Settings& settings,
   }
   twattila::camera_cut::frame_cut.store(false, std::memory_order_relaxed);
   // The materials sample through _DefaultWrapSampler, whose filter is the game's Texture Filtering setting: anisotropic or
-  // trilinear, both biased.
+  // trilinear, both biased. The about 20 that use _DefaultClampSampler keep the game's level at trilinear (a clamping
+  // trilinear sampler is not biased: a full-screen pass's looks the same).
   twattila::texture_lod_bias::SetTracking(queue, texture_lod_bias != 0.f);
   twattila::texture_lod_bias::SetBias(texture_lod_bias);
 }
@@ -429,7 +430,9 @@ inline void OnTonemap(ID3D11DeviceContext* context) {
     frame = state.frame;
     starting = state.evaluated_frame == UINT64_MAX || state.evaluated_frame + 1 != state.frame;
   }
-  const bool reset = starting || twattila::camera_cut::frame_cut.load(std::memory_order_relaxed);
+  // A colour fed another way than last frame starts the history again too: it holds the old one.
+  const bool reset = starting || twattila::camera_cut::frame_cut.load(std::memory_order_relaxed)
+                     || twattila::dlaa_bridge::bridge.color_square_root != settings.square_root;
   ComPtr<ID3D11ShaderResourceView> scene_view;
   context->PSGetShaderResources(0, 1, scene_view.GetAddressOf());
   if (!scene_view) return;

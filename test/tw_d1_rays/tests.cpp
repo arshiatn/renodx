@@ -366,17 +366,22 @@ static float Largest(const std::vector<Float4>& a, const std::vector<Float4>& b)
 // between two compiled variants of that pass at whole draws (its refactoringAllowed lets the driver fold the camera's
 // add and subtract before the view vector away; the specular pow, exponent up to 255, amplifies it; with specular off
 // both agree): the same inputs come out 0.00112641 apart on 4.7 % of the pixels in 1-15 % of the draws (R-641; fx28_'s
-// CPU float emulation: the fold, not FMA fusion, moves the same pixels). So reference, ours, reference, ours are drawn;
-// a try counts when ours equals a reference exactly (the same variant: 0), or when the two references are equal and the
-// two ours are equal (each pinned to one variant; ours judged against the references); otherwise the four are drawn
-// again (8 tries, then INFINITY: the item fails). tw_test::MatchVariant does not fit: it needs ours bit-equal to a
-// variant, and item 5 judges a gap.
+// CPU float emulation: the fold, not FMA fusion, moves the same pixels). So reference, ours, reference, ours are drawn,
+// up to 8 times. A try counts when ours equals a reference exactly (the same variant: 0, done), or when the two references
+// are equal and the two ours are equal: that can still be both references in one variant and both ours in the other
+// (1 of 3 runs on 12-22), so the four are drawn again and the least gap of the tries that count is the item's. A wrong
+// ours differs from both variants in every try. No try counts: INFINITY, the item fails. tw_test::MatchVariant does not
+// fit: it needs ours bit-equal to a variant, and item 5 judges a gap.
 template <typename Ours, typename Reference>
 static float LargestSameWay(const char* item, const Ours& draw_ours, const Reference& draw_reference) {
   float first = 0.f;
   float first_reference_flip = 0.f;
   float first_ours_flip = 0.f;
-  for (int tries = 1; tries <= 8; ++tries) {
+  float least = INFINITY;
+  int counted = 0;
+  int tries = 0;
+  while (tries < 8 && least != 0.f) {
+    ++tries;
     const auto reference_first = draw_reference();
     const auto ours_first = draw_ours();
     const auto reference_second = draw_reference();
@@ -392,16 +397,14 @@ static float LargestSameWay(const char* item, const Ours& draw_ours, const Refer
     }
     const bool ours_equals_a_reference = std::ranges::any_of(apart, [](float gap) { return gap == 0.f; });
     if (ours_equals_a_reference || (reference_flip == 0.f && ours_flip == 0.f)) {
-      std::printf("   %s: %d tries of reference, ours, reference, ours; the first: ours %.3g apart, the references "
-                  "%.3g, ours %.3g; the last: ours %.3g apart\n",
-                  item, tries, first, first_reference_flip, first_ours_flip, std::ranges::min(apart));
-      return std::ranges::min(apart);
+      ++counted;
+      least = std::min(least, std::ranges::min(apart));
     }
   }
-  std::printf("   %s: in 8 tries neither both references and both ours came the same way nor ours equal to a reference "
-              "(the first: ours %.3g apart, the references %.3g, ours %.3g)\n",
-              item, first, first_reference_flip, first_ours_flip);
-  return INFINITY;
+  std::printf("   %s: %d tries of reference, ours, reference, ours, %d count; the first: ours %.3g apart, the references "
+              "%.3g, ours %.3g; the least that counts: ours %.3g apart\n",
+              item, tries, counted, first, first_reference_flip, first_ours_flip, least);
+  return least;
 }
 
 // Random G-buffer contents (R32F linear depth, RG32F encoded normals, RGBA8 colours), a few sky pixels.
@@ -1124,17 +1127,17 @@ int main(int argc, char** argv) {
     std::vector<Float4> raw(WIDTH * HEIGHT);
     for (auto& texel : raw) texel = {Random(), Random(), Random(), 1.f};
     const auto raw_view = float4_view(raw, WIDTH, HEIGHT);
-    const auto apply_raw = [&](float denoised) {
-      constants.sizes = {WIDTH, HEIGHT, WIDTH, HEIGHT};
-      constants.settings = {1.5f, 1.f, denoised, 0.f};
+    const auto apply_light = [&](ID3D11ShaderResourceView* light, ID3D11ShaderResourceView* light_positions, UINT scale, float denoised) {
+      constants.sizes = {WIDTH / scale, HEIGHT / scale, WIDTH, HEIGHT};
+      constants.settings = {1.5f, static_cast<float>(scale), denoised, 0.f};
       const auto target = Texture(DXGI_FORMAT_R32G32B32A32_FLOAT, WIDTH, HEIGHT, D3D11_BIND_RENDER_TARGET);
       Draw(shaders.full_screen.Get(), shaders.rt_bounce_apply.Get(), Target(target.Get()).Get(), WIDTH, HEIGHT,
-           {raw_view.Get(), positions_view.Get(), positions_view.Get(), inputs.normals.Get(), inputs.diffuse.Get(), inputs.depth.Get()},
+           {light, light_positions, positions_view.Get(), inputs.normals.Get(), inputs.diffuse.Get(), inputs.depth.Get()},
            {{0, Constants(constants).Get()}});
       return ReadFloat4(target.Get());
     };
-    const auto alone = apply_raw(1.f);
-    const auto gathered = apply_raw(0.f);
+    const auto alone = apply_light(raw_view.Get(), positions_view.Get(), 1, 1.f);
+    const auto gathered = apply_light(raw_view.Get(), positions_view.Get(), 1, 0.f);
     double raw_worst = 0.0, raw_control = 0.0;
     for (size_t i = 0; i < alone.size(); ++i) {
       for (int c = 0; c < 3; ++c) {
@@ -1146,6 +1149,20 @@ int main(int argc, char** argv) {
     std::printf("   under a denoiser, a texel a pixel: each pixel's own light, largest difference %.3g; control (the gather) %.3g\n", raw_worst, raw_control);
     CHECK(raw_worst <= 1e-5);
     CHECK(raw_control > 0.05);
+    // Half size under a denoiser (NRD): no pixel has its own texel there, so the coarser texels spread as without one.
+    std::vector<Float4> coarse(BOUNCE_WIDTH * BOUNCE_HEIGHT);
+    for (auto& texel : coarse) texel = {Random(), Random(), Random(), 1.f};
+    const auto coarse_view = float4_view(coarse, BOUNCE_WIDTH, BOUNCE_HEIGHT);
+    const auto coarse_denoised = apply_light(coarse_view.Get(), resolved_positions_view.Get(), SCALE, 1.f);
+    const auto coarse_plain = apply_light(coarse_view.Get(), resolved_positions_view.Get(), SCALE, 0.f);
+    size_t coarse_unequal = 0, coarse_lit = 0;
+    for (size_t i = 0; i < coarse_plain.size(); ++i) {
+      coarse_unequal += (std::memcmp(&coarse_denoised[i], &coarse_plain[i], sizeof(Float4)) != 0) ? 1 : 0;
+      coarse_lit += (coarse_plain[i][0] + coarse_plain[i][1] + coarse_plain[i][2] > 0.f) ? 1 : 0;
+    }
+    std::printf("   under a denoiser at half size: %zu pixels unlike the plain spread, %zu lit\n", coarse_unequal, coarse_lit);
+    CHECK(coarse_unequal == 0);
+    CHECK(coarse_lit > 1000);
   }
 
   // 10. Skip the Game's SSAO: d1_rt_ambient over SSAO's result (half size, RGBA16F as the game's) as ray_tracing.hpp draws

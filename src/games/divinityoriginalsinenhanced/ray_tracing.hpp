@@ -42,13 +42,14 @@
 // Reconstruction or the paths want them (d1_rt_guides, at the sun pass). Ray-Traced Shadows replace the
 // filter's mask (the filter left out; d1_rt_shadow): the sun pass and the forward materials that read it get the rays
 // alone. Ray-Traced AO is drawn over the SSAO chain's half-size result at the sun pass (its Base, t5; d1_rt_ambient) for
-// the forward materials (t3 in R1's trace); the sun pass itself reads the rays' full-size AO in its place. Global Illumination (the rays' One Bounce or the
-// paths' ReSTIR GI; Expeditions' route, as Divinity 2's): the scene before DeferredFog (0xEDA7F8A1, its t1: the sun and
-// every local light in) prepared, traced, resolved over frames and added to it times each pixel's diffuse colour
-// (d1_rt_bounce_apply). Path-Traced Ambient (Divinity 2's route for a host without rt_core's ambient cube): the sun pass's
-// sky and ground ambient into the paths' sky (d1_rt_sky: the bridge's sun texels 3-8); once the paths have learned the
-// game's light, the sun pass draws with PerFrame's ambient zeroed and SSAO's result open (1): the paths bring that light
-// and its occlusion. The scene's shaders are kept from the game's start: Install only when ray tracing is on at launch.
+// the forward materials (t3 in R1's trace); the sun pass itself reads the rays' full-size AO in its place. Global
+// Illumination (the rays' One Bounce or the paths' ReSTIR GI; Expeditions' route, as Divinity 2's): the scene before
+// DeferredFog (0xEDA7F8A1, its t1: the sun and every local light in) prepared, traced, resolved over frames and added to
+// it times each pixel's diffuse colour (d1_rt_bounce_apply). Path-Traced Ambient (Divinity 2's route for a host without
+// rt_core's ambient cube): the sun pass's sky and ground ambient into the paths' sky (d1_rt_sky: the bridge's sun
+// texels 3-8); once the paths have learned the game's light, the sun pass draws with PerFrame's ambient zeroed and
+// SSAO's result open (1): the paths bring that light and its occlusion. The scene's shaders are kept from the game's
+// start: Install only when ray tracing is on at launch.
 namespace divinity::ray_tracing {
 
 using Microsoft::WRL::ComPtr;
@@ -742,7 +743,8 @@ constexpr auto OnFog = []<typename Context>(Context& command) -> renodx::utils::
   auto& bridge = twattila::dlaa_bridge::bridge;
   // One denoiser a signal: under Ray Reconstruction the raw rays, under NRD its result, nothing of ours over either [NV:
   // DLSS-RR Integration Guide 310.9.16 3.5 Sampling and Noise: samples independent spatially and temporally, the other
-  // denoising passes off] (Attila's rule, twattila/light_bounce.hpp).
+  // denoising passes off] (Attila's rule under Ray Reconstruction, twattila/light_bounce.hpp; under NRD Attila still
+  // averages its coarser texels over frames).
   const bool denoised = bridge.reconstructing || bridge.nrd_bounce;
   const uint32_t previous = bounce.resolved_index;
   const uint32_t current = previous ^ 1u;
