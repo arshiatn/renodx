@@ -720,10 +720,13 @@ void TestTimes() {
     const auto particles = static_cast<uint32_t>(uploaded.size());
     std::array<char, 400> line = {};
     std::snprintf(line.data(), line.size(),
-                  "effects types: %s, node 0, 5.0 s, a walk: 4.0 types with 2 or more effects, 3.0 with 128 or more, 150 effects in "
-                  "types that update one at a time; %u.0 types on all cores with %u effects; new particles %u, highest %u, room 65536",
-                  mode, types, effects, particles, particles);
-    Expect(Walk(same) && Logged(line.data()), "times: the types' line");
+                  " s, a walk: 4.0 types with 2 or more effects, 3.0 with 128 or more, 150 effects in types that update one at a "
+                  "time; %u.0 types on all cores with %u effects; new particles %u, highest %u, room 65536",
+                  types, effects, particles, particles);
+    // The span's length in between: 5 s and what this PC took for the two walks.
+    Expect(Walk(same) && log_lines.back().starts_with(std::string("renodx_attila64: effects types: ") + mode + ", node 0, 5.")
+               && log_lines.back().ends_with(line.data()),
+           "times: the types' line");
   }
   effect_times::state = {};
 }

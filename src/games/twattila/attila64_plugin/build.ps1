@@ -320,7 +320,7 @@ foreach ($variant in @('', 'on', 'keys-on', 'keys-0', 'add-0', 'limit-0', 'limit
                        'limit-1', 'limit-past', 'row-off', 'add-foreign', 'add-window', 'add-code', 'add-word',
                        'type-foreign', 'type-code', 'add-late', 'type-late', 'sites-late')) {
   if ($variant -and -not $Elf) { continue }
-  $call_arguments = if ($Elf) { @($Elf) } else { @() }
+  $call_arguments = @(if ($Elf) { $Elf })
   if ($variant) { $call_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
   & "$TestOut\effect_calls_test.exe" @call_arguments
   if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
