@@ -9,6 +9,10 @@
 // 1. A light whose three colours are NaN is never listed, wherever it stands: the list is the finite lights' own.
 // 2. A NaN distance keeps the march's lane: a light whose list position is NaN gets the bits it gets without the cull. The
 //    CONTROL is the plain form's: in the precise ones fxc keeps !(a > b) as it is written, so they kept the lane before.
+// 3. Up to 4096 lights (all the pick before saw): every output is the one before, to the bit.
+// 4. Longer lists, a night battle's 9,580 lights among them, the brightest light drawn last: the pick is the CPU's of the whole list, and does not change
+//    with the draws' order. CONTROL: the shader before picks from the first 4096.
+// 5. Each of 9,580 places in turn holds the brightest light: it is listed first, 9,580 of 9,580. CONTROL: 4096 before.
 // tests.exe <folder of the csos>
 
 #include <d3d11.h>
@@ -306,6 +310,122 @@ void TestNanColours(const Scene& scene, const std::string& folder) {
   Check(!run("base_sss_lights_reach"), "CONTROL: the shader before lists one");
 }
 
+// Lights with everything the pick has a rule for: the same light in two draws, mirrored ones (the same score at another
+// place), no reach, no colour.
+std::vector<Light> MixedLights(std::mt19937* random, size_t count) {
+  auto lights = RandomLights(random, count);
+  for (size_t index = 1; index < count; ++index) {
+    Light& light = lights[index];
+    const Light& other = lights[(*random)() % index];
+    switch ((*random)() % 16) {
+      case 0:
+      case 1:
+        light = other;
+        break;
+      case 2:
+        light = other;
+        light.place[0] = -light.place[0];
+        break;
+      case 3:
+        light.place[3] = 0.f;
+        break;
+      case 4:
+        light.colour = {};
+        break;
+      default:
+        break;
+    }
+  }
+  return lights;
+}
+
+// Brighter for the camera than any of RandomLights'.
+constexpr Light BRIGHTEST = {.colour = {9.f, 5.f, 1.f, 0.f}, .place = {1.f, -1.2f, 8.f, 9.f}};
+
+void TestShortLists(const Scene& scene, const std::string& folder) {
+  std::printf("3. Lists of up to 4096 lights\n");
+  std::mt19937 random(7);
+  for (const auto& [now, before] : {std::pair<std::string, std::string>{"sss_lights_reach", "sss_lights_reach"}, {"sss_lights_whole", "sss_lights"}}) {
+    const auto tree = Load(folder + "\\tree_" + now + ".cso");
+    const auto base = Load(folder + "\\base_" + before + ".cso");
+    int apart = 0;
+    size_t listed = 0;
+    constexpr int LISTS = 300;
+    for (int index = 0; index < LISTS; ++index) {
+      const uint32_t count = (index == 0) ? 4096 : ((index == 1) ? 0 : 1 + (random() % ((index % 3 == 0) ? 40 : 4096)));
+      const uint32_t per_draw = std::max(1 + (random() % 64), (count + MAX_DRAWS - 1) / MAX_DRAWS);
+      SetLights(scene, MixedLights(&random, count), per_draw, 32 + (16 * (random() % 3)),
+                {.lights_wanted = (index % 4 == 0) ? 1 + (random() % MAX_LIGHTS) : MAX_LIGHTS, .light_range = (index % 5 == 0) ? 30.f : 0.f,
+                 .light_cull = random() % 2, .light_reach_floor = random() % 2});
+      const auto outputs = [&](ID3D11ComputeShader* shader) {
+        Pick(scene, shader);
+        return std::array{Read(scene.dispatches.buffer.Get()), Read(scene.coordinates.buffer.Get()), Read(scene.arguments.Get()), Read(scene.list.buffer.Get())};
+      };
+      const auto first = outputs(tree.Get());
+      apart += (first == outputs(base.Get())) ? 0 : 1;
+      listed += first[3][LIST_LIGHTS * 4];
+    }
+    std::printf("   %s: %d of %d lists apart, %zu lights listed in all\n", now.c_str(), apart, LISTS, listed);
+    Check(apart == 0 && listed > LISTS, now + ": the dispatches, their coordinates, arguments and the list are the ones before");
+  }
+}
+
+void TestLongLists(const Scene& scene, const std::string& folder) {
+  std::printf("4. Longer lists\n");
+  std::mt19937 random(9);
+  for (const std::string form : {"sss_lights_reach", "sss_lights_whole"}) {
+    const auto tree = Load(folder + "\\tree_" + form + ".cso");
+    const auto base = Load(folder + "\\base_sss_lights_reach.cso");
+    for (const uint32_t count : {4097u, 9580u, 19160u, 32768u}) {
+      int right = 0;
+      int right_before = 0;
+      int ordered = 0;
+      constexpr int LISTS = 25;
+      for (int index = 0; index < LISTS; ++index) {
+        auto lights = MixedLights(&random, count);
+        lights.back() = BRIGHTEST;
+        if (count == 19160u) std::copy_n(lights.begin(), count / 2, lights.begin() + (count / 2));  // each light drawn twice
+        const auto run = [&](ID3D11ComputeShader* shader) {
+          SetLights(scene, lights, 128, sizeof(Light), {});
+          Pick(scene, shader);
+          return Listed(scene);
+        };
+        const auto listed = run(tree.Get());
+        right += RightPick(lights, listed, MAX_LIGHTS) ? 1 : 0;
+        right_before += RightPick(lights, run(base.Get()), MAX_LIGHTS) ? 1 : 0;
+        std::ranges::shuffle(lights, random);
+        ordered += RightPick(lights, run(tree.Get()), MAX_LIGHTS) && RightPick(lights, listed, MAX_LIGHTS) ? 1 : 0;
+      }
+      std::printf("   %s, %u lights: right in %d of %d lists, %d after a shuffle, %d with the shader before\n", form.c_str(), count, right, LISTS, ordered, right_before);
+      Check(right == LISTS && ordered == LISTS, form + ": the pick is the CPU's of the whole list, in any order");
+      Check(right_before < LISTS, "CONTROL: the shader before misses lights");
+    }
+  }
+}
+
+void TestEveryPlace(const Scene& scene, const std::string& folder) {
+  std::printf("5. The brightest light at each of 9,580 places\n");
+  std::mt19937 random(13);
+  const auto lights = RandomLights(&random, 9580);
+  const auto run = [&](const char* name) {
+    const auto shader = Load(folder + "\\" + name + ".cso");
+    SetLights(scene, lights, 40, sizeof(Light), {});
+    int first = 0;
+    for (uint32_t index = 0; index < lights.size(); ++index) {
+      const D3D11_BOX box = {.left = index * 32, .top = 0, .front = 0, .right = (index + 1) * 32, .bottom = 1, .back = 1};
+      context->UpdateSubresource(scene.instances.buffer.Get(), 0, &box, &BRIGHTEST, 0, 0);
+      Pick(scene, shader.Get());
+      const auto listed = Listed(scene);
+      first += (listed.size() == MAX_LIGHTS && Same(listed[0], BRIGHTEST)) ? 1 : 0;
+      context->UpdateSubresource(scene.instances.buffer.Get(), 0, &box, &lights[index], 0, 0);
+    }
+    std::printf("   %s: listed first at %d of %zu places\n", name, first, lights.size());
+    return first;
+  };
+  Check(run("tree_sss_lights_reach") == 9580, "every place is seen");
+  Check(run("base_sss_lights_reach") == 4096, "CONTROL: the shader before sees 4096");
+}
+
 // A floor 2 m below the camera, a wall at 30 m and a pillar before them (|x| <= 0.5 m, its top 1 m below the camera, 9.5 m
 // away), beside a torch.
 Buffer MakeDepth(ComPtr<ID3D11Texture2D>* texture) {
@@ -422,6 +542,9 @@ int main(int argc, char** argv) {
   const Scene scene = MakeScene();
   TestNanColours(scene, argv[1]);
   TestNanDistance(scene, argv[1]);
+  TestShortLists(scene, argv[1]);
+  TestLongLists(scene, argv[1]);
+  TestEveryPlace(scene, argv[1]);
   std::printf("%s: %d failures\n", (failures == 0) ? "ALL PASS" : "FAILED", failures);
   return (failures == 0) ? 0 : 1;
 }

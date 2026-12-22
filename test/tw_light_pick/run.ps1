@@ -10,8 +10,8 @@ $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = if ($OutDir) { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_light_pick' }
 if (-not $NoBuild) {
   $fxc = Join-Path $repairRoot 'bin\fxc.exe'
-  $forms = @('sss_lights_reach', 'sss_bend_lights', 'sss_bend_lights_short_precise')
-  $files = @('sss.hlsli', 'sss_dispatch.hlsli', 'bend_sss_gpu.hlsli', 'sss_bend.cs_5_0.hlsl', 'sss_bend_extended.cs_5_0.hlsl', 'sss_lights.cs_5_0.hlsl',
+  $forms = @('sss_lights_reach', 'sss_lights', 'sss_bend_lights', 'sss_bend_lights_short_precise')
+  $files = @('sss.hlsli', 'sss_dispatch.hlsli', 'bend_sss_gpu.hlsli', 'sss_bend.cs_5_0.hlsl', 'sss_bend_extended.cs_5_0.hlsl',
              'sss_bend_lights_short.cs_5_0.hlsl') +
            @($forms | ForEach-Object { "$_.cs_5_0.hlsl" })
   $baseSource = Join-Path $testBuild 'base_src'
@@ -31,6 +31,7 @@ if (-not $NoBuild) {
     & $compile (Join-Path $repairRoot "src\games\twattila\$form.cs_5_0.hlsl") (Join-Path $testBuild "tree_$form.cso")
     & $compile (Join-Path $baseSource "$form.cs_5_0.hlsl") (Join-Path $testBuild "base_$form.cso")
   }
+  & $compile (Join-Path $repairRoot 'src\games\twattila\sss_lights_whole.cs_5_0.hlsl') (Join-Path $testBuild 'tree_sss_lights_whole.cso')
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
   Push-Location -LiteralPath $testBuild
