@@ -1,0 +1,100 @@
+# Path-Traced (ReSTIR PT)'s requests and rows, the add-on half (tests.cpp, R-2411), amd64.
+# Needs a twattila build's include folder (the add-on's embedded shaders): -Include, by default build\twattila.include.
+# The headers it tests are copied with each mutant's line edited in place (found exactly once, else the run stops): the line as
+# it ships unless tw_unified_mutant names that mutant, so one program holds them all.
+# The run is on the GPU, under a shared ticket of tools\tw's GPU lock (-NoLock: the caller already holds it), never on the
+# software device. -BuildOnly: compile, do not run. -OutDir: the program's folder (two runs beside each other).
+param([string]$Include = '', [switch]$NoLock, [switch]$BuildOnly, [string]$OutDir = '')
+$ErrorActionPreference = 'Stop'
+$repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
+$external = Join-Path $repairRoot 'external'
+$twattila = Join-Path $repairRoot 'src\games\twattila'
+# Test programs only in the maintainer's excluded folder.
+$testBuild = if ($OutDir -ne '') { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_unified_paths' }
+$copies = Join-Path $testBuild 'copies\src\games\twattila'
+New-Item -ItemType Directory -Force -Path $copies | Out-Null
+
+# N: the mutant's number; Gate: the index in tests.cpp's GATES that has to fail; Edit: the line as it ships unless mutant N runs.
+$mutants = @(
+  @{ N = 1; Gate = 0; File = 'rt_core.hpp'; What = 'the route left out'; Anchor = '(dlaa_bridge::RT_DI_UNIFIED | dlaa_bridge::RT_DI_UNIFIED_RR)'
+     Edit = '(dlaa_bridge::RT_DI_UNIFIED | (tw_unified_mutant != 1 ? dlaa_bridge::RT_DI_UNIFIED_RR : 0u))' },
+  @{ N = 2; Gate = 0; File = 'rt_core.hpp'; What = 'a cut told without the mode or the torches'; Anchor = '(((di_ask || unified_ask) && camera_cut'
+     Edit = '(((di_ask || unified_ask || tw_unified_mutant == 2) && camera_cut' },
+  @{ N = 3; Gate = 2; File = 'rt_core.hpp'; What = 'the 150 frames left in'; Anchor = '(runtime.path_frames >= PATH_AMBIENT_FRAMES || unified_starts);'
+     Edit = '(runtime.path_frames >= PATH_AMBIENT_FRAMES || (unified_starts && tw_unified_mutant != 3));' },
+  @{ N = 4; Gate = 2; File = 'rt_core.hpp'; What = 'the sky without the game''s cube'; Anchor = '(runtime.settings.path_kept_cube || unified_sky)'
+     Edit = '(runtime.settings.path_kept_cube || (unified_sky && tw_unified_mutant != 4))' },
+  @{ N = 5; Gate = 2; File = 'rt_core.hpp'; What = 'the sky in the first frame'; Anchor = '(runtime.sun_frame == runtime.frame && shows_last)'
+     Edit = '(runtime.sun_frame == runtime.frame && (shows_last || tw_unified_mutant == 5))' },
+  @{ N = 6; Gate = 2; File = 'rt_core.hpp'; What = 'after a gap the sky on top of the game''s'; Anchor = '(runtime.path_ambient_on && runtime.path_frames != 0)'
+     Edit = '(runtime.path_ambient_on && (runtime.path_frames != 0 || tw_unified_mutant == 6))' },
+  @{ N = 7; Gate = 2; File = 'rt_core.hpp'; What = 'the bounce asks without its frame''s trace'; Anchor = '| ((runtime.unified_ask_frame == runtime.frame)'
+     Edit = '| ((runtime.unified_ask_frame == runtime.frame || tw_unified_mutant == 7)' },
+  @{ N = 8; Gate = 2; File = 'rt_core.hpp'; What = 'asked without Ray Reconstruction running'
+     Anchor = 'runtime.settings.path_tracing && dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_ask_bounce;'
+     Edit = 'runtime.settings.path_tracing && (dlaa_bridge::bridge.reconstructing || tw_unified_mutant == 8) && !dlaa_bridge::bridge.nrd_ask_bounce;' },
+  @{ N = 9; Gate = 2; File = 'rt_core.hpp'; What = 'the quality left out'; Anchor = '(runtime.settings.unified_quality <<'
+     Edit = '((tw_unified_mutant == 9 ? 0u : runtime.settings.unified_quality) <<' },
+  @{ N = 10; Gate = 1; File = 'rt_scene.hpp'; What = 'the bounce''s torch light left as set'; Anchor = '!TorchDiOn(sliders, ray_reconstruction) && !unified,'
+     Edit = '!TorchDiOn(sliders, ray_reconstruction) && (!unified || tw_unified_mutant == 10),' },
+  @{ N = 11; Gate = 1; File = 'rt_scene.hpp'; What = 'the bounce''s torch shadows left as set'; Anchor = '.light_ratio = sliders.light_ratio != 0.f && !unified,'
+     Edit = '.light_ratio = sliders.light_ratio != 0.f && (!unified || tw_unified_mutant == 11),' },
+  @{ N = 12; Gate = 1; File = 'rt_scene.hpp'; What = 'Short Ray Light Fix left as set'; Anchor = 'sliders.path_short_range != 0.f && !unified,'
+     Edit = 'sliders.path_short_range != 0.f && (!unified || tw_unified_mutant == 12),' },
+  @{ N = 13; Gate = 1; File = 'rt_scene.hpp'; What = 'the torches left as set'; Anchor = '.torch_di = sliders.torch_di != 0.f || unified,'
+     Edit = '.torch_di = sliders.torch_di != 0.f || (unified && tw_unified_mutant != 13),' },
+  @{ N = 14; Gate = 1; File = 'rt_scene.hpp'; What = 'the reflections read reservoirs nobody wrote'; Anchor = 'sliders.light_bounce == 2.f && !unified,'
+     Edit = 'sliders.light_bounce == 2.f && (!unified || tw_unified_mutant == 14),' },
+  @{ N = 15; Gate = 1; File = 'rt_scene.hpp'; What = 'the row''s place sent as the bridge''s value'; Anchor = 'std::array<uint32_t, 3>{1u, 0u, 2u}['
+     Edit = 'std::array<uint32_t, 3>{(tw_unified_mutant == 15 ? 0u : 1u), (tw_unified_mutant == 15 ? 1u : 0u), 2u}[' },
+  @{ N = 16; Gate = 1; File = 'rt_scene.hpp'; What = 'on with a helper that has none'; Anchor = 'return internal::unified_installed && sliders.unified'
+     Edit = 'return (internal::unified_installed || tw_unified_mutant == 16) && sliders.unified' },
+  @{ N = 17; Gate = 3; File = 'rt_scene.hpp'; What = 'the cut not told at the ambient occlusion pass'
+     Anchor = 'internal::NoteTraceCamera(native, ao_pass::internal::CAMERA_SLOT);'
+     Edit = 'if (tw_unified_mutant != 17) internal::NoteTraceCamera(native, ao_pass::internal::CAMERA_SLOT);' },
+  @{ N = 18; Gate = 4; File = 'rt_scene.hpp'; What = 'the cut not told at the sun draw'; Anchor = 'internal::NoteTraceCamera(native, draw.camera_slot);'
+     Edit = 'if (tw_unified_mutant != 18) internal::NoteTraceCamera(native, draw.camera_slot);' },
+  @{ N = 19; Gate = 3; File = 'rt_core.hpp'; What = 'the camera noted with both off'; Anchor = 'cut_before_trace.store(settings.torch_di || settings.unified,'
+     Edit = 'cut_before_trace.store(settings.torch_di || settings.unified || tw_unified_mutant == 19,' },
+  @{ N = 20; Gate = 3; File = 'rt_core.hpp'; What = 'the cut told in every frame'; Anchor = 'camera_cut::frame_cut.load(std::memory_order_relaxed)) ? dlaa_bridge::RT_DI_RESET'
+     Edit = '(camera_cut::frame_cut.load(std::memory_order_relaxed) || tw_unified_mutant == 20)) ? dlaa_bridge::RT_DI_RESET' },
+  @{ N = 21; Gate = 5; File = 'rt_core.hpp'; What = 'any answer taken for ReSTIR PT''s'; Anchor = "dlaa_bridge::RT_DI_OK_UNIFIED_PATHS) != 0u;"
+     Edit = "dlaa_bridge::RT_DI_OK_UNIFIED_PATHS) != 0u || tw_unified_mutant == 21;" }
+)
+$utf8 = New-Object System.Text.UTF8Encoding $false
+foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {
+  $text = [IO.File]::ReadAllText($file.FullName).Replace("`r`n", "`n")
+  foreach ($mutant in $mutants) {
+    if ($mutant.File -ne $file.Name) { continue }
+    $count = ([regex]::Matches($text, [regex]::Escape($mutant.Anchor))).Count
+    if ($count -ne 1) { throw "mutant $($mutant.N): its line in $($file.Name) found $count times (want 1): $($mutant.Anchor)" }
+    $text = $text.Replace($mutant.Anchor, $mutant.Edit)
+  }
+  # The copies' includes: the headers beside them, everything else from the repository.
+  $text = $text.Replace('#include "../../../external/', '#include "external/').Replace('#include "../../', '#include "src/').Replace('#include "../', '#include "src/games/')
+  $text = [regex]::Replace($text, '#include "\./([^"/]+/)', '#include "src/games/twattila/$1')
+  $copy = Join-Path $copies $file.Name
+  if (-not (Test-Path -LiteralPath $copy) -or [IO.File]::ReadAllText($copy) -cne $text) { [IO.File]::WriteAllText($copy, $text, $utf8) }
+}
+$list = ($mutants | ForEach-Object { "X($($_.N), $($_.Gate), `"$($_.What)`")" }) -join ' '
+[IO.File]::WriteAllText((Join-Path $testBuild 'mutants.hpp'), "#pragma once`ninline int tw_unified_mutant = 0;`n#define UNIFIED_MUTANTS(X) $list`n", $utf8)
+
+$vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+& (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+Set-Location -LiteralPath $testBuild
+& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /FImutants.hpp /I $testBuild /I "$testBuild\copies" /I $repairRoot /I $Include /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" /Fe:unified_paths.exe /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
+if ($LASTEXITCODE -ne 0) { throw 'ReSTIR PT request test compile failed' }
+if ($BuildOnly) { return }
+$record = $null
+$env:RENODX_TW_TEST_WARP = $null
+if (-not $NoLock) {
+  Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_unified_paths (GPU)' -Kind 'shared' -SettleS 0 -NeedVramGb 1 -NeedRamGb 1
+}
+try {
+  & (Join-Path $testBuild 'unified_paths.exe')
+  if ($LASTEXITCODE -ne 0) { throw 'ReSTIR PT request test failed' }
+} finally {
+  if ($record) { Exit-GpuLock -Record $record }
+}

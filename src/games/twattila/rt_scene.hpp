@@ -133,6 +133,10 @@ struct Sliders {
   float path_torch_light = 0.f;    // Torch Light in Path-Traced GI: its row in graphics_page.hpp, next to light_ratio's
   float path_short_range = 0.f;    // Short Ray Light Fix: its row in graphics_page.hpp (Global Illumination's)
   float torch_di = 0.f;            // Path-Traced Torch Light (Host::torch_di_ask's hosts): its row after path_torch_light's
+  // Path-Traced (ReSTIR PT), the Global Illumination slider's place (graphics_page.hpp ChooseGi), and its two rows.
+  float unified = 0.f;
+  float unified_quality = 1.f;  // 0 Fast, 1 Medium (NVIDIA's default), 2 Ultra
+  float unified_range = 0.f;    // 0 no limit (NVIDIA's), 1 100 m, 2 50 m, 3 25 m
   float light_count = 0.f;  // Torch and Fire Shadow Lights: 32, 64, 128
   float light_range = 0.f;  // metres (0: any distance)
   float game_point_shadows = 0.f;  // Rays Replace Point Light Shadows (games that InstallPointShadowLights)
@@ -177,6 +181,7 @@ namespace internal {
 static UINT ambient_cube = 0;
 static bool fog_shadows_installed = false;
 static bool smoke_shadows_installed = false;
+static bool unified_installed = false;  // the host has ReSTIR PT's place and its helper runs it (dlaa_bridge.h RT_UNIFIED_PATHS)
 
 // Cloth, sails or banners among the captures (thin): what Coloured Shadows colours. Without them it has nothing to do.
 inline bool ThinInScene() {
@@ -190,6 +195,13 @@ inline bool TorchDiOn(const Sliders& sliders, bool ray_reconstruction) {
   return sliders.torch_di != 0.f && ray_reconstruction;
 }
 
+// The unified mode (ReSTIR PT) chosen and able to run: it brings the sky's light (`path_ambient`: SettingsOf's), and its
+// noise is Ray Reconstruction's. It takes the torches and some rows over (SettingsOf; greyed or hidden in graphics_page.hpp);
+// what those rows saved stays.
+inline bool UnifiedOn(const Sliders& sliders, bool path_ambient, bool ray_reconstruction) {
+  return internal::unified_installed && sliders.unified != 0.f && path_ambient && ray_reconstruction;
+}
+
 // `light_bounce_strength`: the game's Light Bounce (its rays and paths replace the Light Bounce's trace; off, nothing to
 // trace for them, so they keep ray tracing off).
 // `game_render_scale` above 0: the render's scale where the game owns it (else the rows').
@@ -198,6 +210,8 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
   const bool bounce = light_bounce_strength > 0.f && dlaa;
   const bool path_ambient = sliders.path_ambient != 0.f && sliders.light_bounce == 2.f && bounce && internal::ambient_cube != 0
                             && !screen_space_shadows::AmbientNotAsExpected();
+  const bool ray_reconstruction = feature_settings::AaSettings(aa).ray_reconstruction;
+  const bool unified = UnifiedOn(sliders, path_ambient, ray_reconstruction);
   // Rays a Pixel: the picture is at the render size until DLSS, nothing traced can be kept finer than that: each render pixel
   // traces more rays instead, each from its own spot of it. Match Output: those of the output pixels it stands for (at most
   // 8), as many on screen as at DLAA (ATN: RR Performance's 1080p rays looked noisy at 4K).
@@ -233,8 +247,9 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .specular_occlusion = sliders.specular_occlusion != 0.f && dlaa,
       .water_reflections = sliders.water_reflections != 0.f,
       .reflection_samples = static_cast<uint32_t>(sliders.reflection_samples) * rays_of(sliders.rays_reflections),
-      .reflection_reuse = sliders.reflection_reuse == 1.f && sliders.light_bounce == 2.f,
-      .reflection_own = sliders.reflection_reuse == 2.f,
+      .reflection_reuse = sliders.reflection_reuse == 1.f && sliders.light_bounce == 2.f && !unified,
+      // ReSTIR PT leaves no reservoirs of ReSTIR GI to read [OURS]: their own then.
+      .reflection_own = sliders.reflection_reuse == 2.f || (unified && sliders.reflection_reuse == 1.f),
       .water_steady = sliders.water_steady != 0.f,
       .water_soft = sliders.water_soft != 0.f && sliders.reflections != 0.f && sliders.water_reflections != 0.f && dlaa,
       .reflection_graze = sliders.reflection_graze != 0.f,
@@ -271,12 +286,16 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .bounce_history = static_cast<uint32_t>(sliders.bounce_history),
       .light_importance = sliders.light_importance != 0.f,
       .light_steady = sliders.light_steady != 0.f,
-      .lights_in_bounce = sliders.lights_in_bounce != 0.f && !TorchDiOn(sliders, feature_settings::AaSettings(aa).ray_reconstruction),
-      .light_ratio = sliders.light_ratio != 0.f,
-      .light_ratio_follow = sliders.light_ratio_follow != 0.f,
+      // In the unified mode the torches' light is ReSTIR DI's alone: no second estimate of it from the bounce.
+      .lights_in_bounce = sliders.lights_in_bounce != 0.f && !TorchDiOn(sliders, ray_reconstruction) && !unified,
+      .light_ratio = sliders.light_ratio != 0.f && !unified,
+      .light_ratio_follow = sliders.light_ratio_follow != 0.f && !unified,
       .path_torch_light = sliders.path_torch_light != 0.f,
-      .path_short_range = sliders.path_short_range != 0.f,
-      .torch_di = sliders.torch_di != 0.f,
+      .path_short_range = sliders.path_short_range != 0.f && !unified,
+      .torch_di = sliders.torch_di != 0.f || unified,
+      .unified = unified,
+      .unified_quality = std::array<uint32_t, 3>{1u, 0u, 2u}[std::clamp(static_cast<int>(sliders.unified_quality), 0, 2)],
+      .unified_range = static_cast<uint32_t>(std::clamp(static_cast<int>(sliders.unified_range), 0, 3)),
       // A page's preset can set it where no fog is hooked: nothing would read the trace.
       .fog_shadows = sliders.fog_shadows != 0.f && dlaa && internal::fog_shadows_installed,
       .micromaps = sliders.micromaps != 0.f,
@@ -285,7 +304,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .smoke_quality = static_cast<uint32_t>(sliders.smoke_quality),
       .nrd = sliders.denoiser != 0.f,
       .faster_ao = sliders.faster_ao != 0.f,
-      .ray_reconstruction = feature_settings::AaSettings(aa).ray_reconstruction,
+      .ray_reconstruction = ray_reconstruction,
       .start_past = sliders.start_past != 0.f,
       .sheets_unselfed = sliders.sheets_unselfed != 0.f,
       .shadows_only = sliders.sun_shadows != 0.f && dlaa,
@@ -461,6 +480,17 @@ inline void InstallSunDebugAmbient(std::span<const light_bounce::SunDraw> sun_dr
   }
 }
 
+namespace internal {
+// The frame's camera cut told before its trace request (RT_DI_RESET), from the main camera a trace's draw reads at `slot`.
+// Before the runtime's lock: the anti-aliasing has its own.
+inline void NoteTraceCamera(ID3D11DeviceContext* native, UINT slot) {
+  if (!cut_before_trace.load(std::memory_order_relaxed)) return;
+  ComPtr<ID3D11Buffer> camera;
+  native->PSGetConstantBuffers(slot, 1, camera.GetAddressOf());
+  anti_aliasing::NoteMainCamera(camera.Get());
+}
+}  // namespace internal
+
 // The game's ambient occlusion pass (pre callback): this frame's trace; after it (post), the traced ambient visibility over
 // its result: the rays' AO replaces the game's and GT-VBAO, the frame the rays start included (the pass writes white for
 // them from the next present on: rt_ambient_alone).
@@ -474,6 +504,7 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
     if (!internal::active.load(std::memory_order_relaxed)) return {};
     auto* native = internal::NativeContext(command.cmd_list);
     if (native == nullptr) return {};
+    internal::NoteTraceCamera(native, ao_pass::internal::CAMERA_SLOT);
     auto& runtime = internal::runtime;
     const std::unique_lock lock(runtime.mutex);
     // The Debug View's Screen-Space AO: this pass's target (the game's or GT-VBAO's ambient occlusion), copied after it
@@ -643,6 +674,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
   const auto& draw = command.template GetCallbackData<light_bounce::SunDraw>();
   auto* native = internal::NativeContext(command.cmd_list);
   if (native == nullptr || !frame_history::MainViewport(native)) return {};
+  internal::NoteTraceCamera(native, draw.camera_slot);
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
   if (runtime.settings.shadows_only && runtime.sun_frame != runtime.frame) {
