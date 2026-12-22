@@ -32,6 +32,8 @@ cbuffer Materials : register(b3) {
 static const uint CAPTURE_MASKED = 1u;
 static const uint CAPTURE_UV_SCALE = 2u;    // bits 2-3: u's component, 4-5: v's
 static const uint CAPTURE_ALPHA_SCALE = 64u;  // bits 7-8: the factor's component
+static const uint CAPTURE_ALPHA_SCALE_2 = 512u;        // a second factor from the same row; bits 10-11: its component
+static const uint CAPTURE_ALPHA_SCALE_UV_ROW = 4096u;  // it lies in the UV scale's row, the alpha clamped to 1 before it
 static const float ALPHA_CUTOFF = 0.3333f;    // UE's opacity mask clip value in every masked prepass shader
 
 [numthreads(256, 1, 1)]
@@ -72,6 +74,12 @@ void main(uint id : SV_DispatchThreadID) {
     if (local == 0u) {
       float factor = 1.f;
       if ((capture_flags & CAPTURE_ALPHA_SCALE) != 0u) factor = material_rows[low * 2u + 1u][(capture_flags >> 7) & 3u];
+      if ((capture_flags & CAPTURE_ALPHA_SCALE_2) != 0u) {
+        const bool clamped = (capture_flags & CAPTURE_ALPHA_SCALE_UV_ROW) != 0u;
+        const float second = material_rows[low * 2u + (clamped ? 0u : 1u)][(capture_flags >> 10) & 3u];
+        // Clamped to 1 before a second factor below the cut-off: never solid.
+        factor = (clamped && second < ALPHA_CUTOFF) ? 0.f : factor * second;
+      }
       // Never solid at a factor of 0 or below.
       capture_params[uint2(low, 0)] = float4((factor > 0.f) ? ALPHA_CUTOFF / factor : 2.f, 0.f, 0.f, 0.f);
     }
