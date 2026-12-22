@@ -828,7 +828,7 @@ std::string BlendingAgainstFloats() {
   };
   const auto value = [](uint32_t code, int bits) { return std::ldexp(1.0 + (static_cast<double>(code & ((1u << bits) - 1u)) / (1 << bits)), static_cast<int>(code >> bits) - 15); };
   double most_got = 0.0, most_want = 0.0;
-  size_t not_nearest = 0;
+  size_t not_cut = 0;
   std::string far_pixels;
   for (size_t at = 0; at < PIXELS; ++at) {
     if (Codes(got[at], want[at]) == 0 && got[at] == lit[at]) continue;
@@ -838,17 +838,19 @@ std::string BlendingAgainstFloats() {
       const auto code = [&](const std::vector<uint32_t>& picture) { return channel == 2 ? picture[at] >> 22 : (picture[at] >> (11 * channel)) & 0x7FFu; };
       const double visibility = (shares[0] / 255.0) * (1.0 - (shares[static_cast<size_t>(channel) + 1] / 255.0));
       const double truth = place(exact[at][static_cast<size_t>(channel)], bits);
-      const double mix = place((value(code(dark), bits) * (1.0 - visibility)) + (value(code(lit), bits) * visibility), bits);
+      const auto half_step = [bits](uint32_t stored) { return std::ldexp(1.0, static_cast<int>(stored >> bits) - 15 - bits - 1); };
+      const double mix = place(((value(code(dark), bits) + half_step(code(dark))) * (1.0 - visibility)) + ((value(code(lit), bits) + half_step(code(lit))) * visibility), bits);
       most_got = std::max(most_got, std::abs(code(got) - truth));
       most_want = std::max(most_want, std::abs(code(want) - truth));
-      not_nearest += std::abs(code(got) - mix) > 0.501 ? 1 : 0;
+      // Cut as a store cuts; the card's 32-bit sum may fall on the other side of a whole code.
+      not_cut += code(got) > mix + 0.001 || code(got) < mix - 1.001 ? 1 : 0;
       if (std::abs(static_cast<int>(code(got)) - static_cast<int>(code(want))) > 2) {
         far_pixels += std::format("\n    pixel {} channel {}: 32-bit {:.2f}, the game's draw {}, the module {}; stored ends {} and {}, visibility {:.3f}, their exact mix {:.2f}", at, channel, truth,
                                   code(want), code(got), code(dark), code(lit), visibility, mix);
       }
     }
   }
-  return std::format("  from 32-bit floats at most: the game's own draw {:.2f} codes, the module {:.2f}; not the nearest code to the stored ends' mix: {}{}", most_want, most_got, not_nearest, far_pixels);
+  return std::format("  from 32-bit floats at most: the game's own draw {:.2f} codes, the module {:.2f}; not the stored ends' mix (each with half its own step) cut once: {}{}", most_want, most_got, not_cut, far_pixels);
 }
 
 // C5: the surface drawn exactly where the dark draw wrote; its normal the triangle's within 0.1 degree on 99.9 %; water 2 m to
@@ -1283,18 +1285,25 @@ Result NewSize() {
   late_light::Release();
   return {taken == 1 && desc.Width == SMALL_WIDTH && most <= 2 && mixed > 100000, std::format("taken {}, `dark` {} wide, at most {} codes from the bed's shadow, {} pixels mixed", taken, desc.Width, most, mixed)};
 }
-// A new resolution, or ray tracing off, and no water since: the present lets the old size's textures go; at the same size it keeps them.
+// No water since: the present lets our textures go at a new resolution, without the bridge's late textures (the bridge keeps its size
+// for DLSS, as the wiring tells it) and with Shadows Only off; with nothing changed it keeps them.
 Result OldSize() {
-  MakeScene(FULL);
   const std::array<WaterDraw, 1> draws = {{{RIVER, &sea}}};
-  Late(draws, AllShadow);
-  late_light::OnPresent();
-  const bool kept = late_light::internal::objects.device != nullptr;
-  host_state.frame.textures = {};
-  late_light::OnPresent();
-  const bool gone = !late_light::internal::objects.device && !late_light::internal::objects.depth_source;
-  late_light::Release();
-  return {kept && gone, std::format("kept at the same size {}, let go at another {}", kept, gone)};
+  const auto let_go = [&draws](const std::function<void()>& change) {
+    MakeScene(FULL);
+    Late(draws, AllShadow);
+    late_light::OnPresent();
+    const bool kept = late_light::internal::objects.device != nullptr;
+    change();
+    late_light::OnPresent();
+    const bool gone = !late_light::internal::objects.device && !late_light::internal::objects.depth_source;
+    late_light::Release();
+    return kept && gone;
+  };
+  const bool size = let_go([] { host_state.frame.textures.width = WIDTH / 2; });
+  const bool textures = let_go([] { host_state.frame.textures = {.width = WIDTH, .height = HEIGHT}; });
+  const bool setting = let_go([] { host_state.frame.shadows_only = false; });
+  return {size && textures && setting, std::format("let go at another size {}, without the late textures {}, with Shadows Only off {}", size, textures, setting)};
 }
 
 // S1: with one condition missing the draw is today's: t49 and t50 as they were, one draw, no request, none of our passes.
@@ -1480,42 +1489,46 @@ void Bars(std::span<const std::filesystem::path> dumps) {
   Report("S3", "a new resolution and no water since", OldSize(), false);
 }
 
-// The card's time for the mix with all it needs (the waits' and the helper's stand-ins do nothing), and for its copy of the light alone.
+// The card's time for what the module adds: the dark and the surface draw behind the game's own, the mix with all it needs (the waits'
+// and the helper's stand-ins do nothing), and its copy of the light alone.
 void Time() {
   MakeScene(FULL);
   host_state.answer = HostState::NONE;
   const std::array<WaterDraw, 1> draws = {{{RIVER, &sea}}};
   constexpr size_t FRAMES = 300, WARM = 50;
   constexpr D3D11_QUERY_DESC STAMP = {.Query = D3D11_QUERY_TIMESTAMP}, CLOCK = {.Query = D3D11_QUERY_TIMESTAMP_DISJOINT};
-  std::array<ComPtr<ID3D11Query>, 3> stamps;
+  std::array<ComPtr<ID3D11Query>, 5> stamps;
   ComPtr<ID3D11Query> clock;
   for (auto& stamp : stamps) device->CreateQuery(&STAMP, &stamp);
   device->CreateQuery(&CLOCK, &clock);
-  std::array<std::vector<double>, 2> times;
+  std::array<std::vector<double>, 3> times;
   for (size_t frame = 0; frame < FRAMES; ++frame) {
     Clear();
-    DrawLate(draws);
-    // The draws' targets are let go outside the measured part.
-    context->OMSetRenderTargets(0, nullptr, nullptr);
     context->Begin(clock.Get());
-    context->End(stamps[0].Get());
-    late_light::OnReader(context.Get());
+    DrawLate(draws, {.drawn = [&](size_t) { context->End(stamps[0].Get()); }});
     context->End(stamps[1].Get());
-    context->CopyResource(late_light::internal::objects.light_copy.texture.Get(), scene.light.texture.Get());
+    // The draws' targets are let go outside the measured parts.
+    context->OMSetRenderTargets(0, nullptr, nullptr);
     context->End(stamps[2].Get());
+    late_light::OnReader(context.Get());
+    context->End(stamps[3].Get());
+    context->CopyResource(late_light::internal::objects.light_copy.texture.Get(), scene.light.texture.Get());
+    context->End(stamps[4].Get());
     context->End(clock.Get());
     D3D11_QUERY_DATA_TIMESTAMP_DISJOINT rate = {};
     while (context->GetData(clock.Get(), &rate, sizeof(rate), 0) == S_FALSE) Sleep(0);
-    std::array<UINT64, 3> ticks = {};
+    std::array<UINT64, 5> ticks = {};
     for (size_t at = 0; at < ticks.size(); ++at) context->GetData(stamps[at].Get(), &ticks[at], sizeof(UINT64), 0);
     if (frame < WARM || rate.Disjoint != FALSE) continue;
-    for (size_t at = 0; at < times.size(); ++at) times[at].push_back(static_cast<double>(ticks[at + 1] - ticks[at]) * 1000.0 / static_cast<double>(rate.Frequency));
+    constexpr std::array<std::array<size_t, 2>, 3> PARTS = {{{0, 1}, {2, 3}, {3, 4}}};
+    for (size_t at = 0; at < times.size(); ++at) times[at].push_back(static_cast<double>(ticks[PARTS[at][1]] - ticks[PARTS[at][0]]) * 1000.0 / static_cast<double>(rate.Frequency));
   }
+  constexpr std::array<const char*, 3> NAMES = {"the dark and the surface draw", "the mix, its copy in it", "that copy alone"};
   for (size_t at = 0; at < times.size(); ++at) {
     std::ranges::sort(times[at]);
     if (times[at].empty()) times[at].push_back(-1.0);
     const auto part = [&](size_t percent) { return times[at][(times[at].size() - 1) * percent / 100]; };
-    std::printf("TIME %s: median %.4f ms, 10 %% %.4f, 90 %% %.4f (%zu frames, 3840 x 2160)\n", at == 0 ? "the mix, its copy in it" : "that copy alone", part(50), part(10), part(90), times[at].size());
+    std::printf("TIME %s: median %.4f ms, 10 %% %.4f, 90 %% %.4f (%zu frames, 3840 x 2160)\n", NAMES[at], part(50), part(10), part(90), times[at].size());
     failures += part(50) > 0.0 ? 0 : 1;
   }
 }
@@ -1549,7 +1562,7 @@ void Faults() {
   with_caustics("C1", [] { return Ends(FULL, RIVER); });
   with_caustics("C2", [] { return Caustics(RIVER); });
   plant("C1", "the dark draw in the bed's shadow", 29, [] { return Ends(FULL, RIVER); });
-  combine("C1", "dark and lit exchanged", "((1.f - visibility) * shadow) + (visibility * lit.Load(pixel))", "(visibility * shadow) + ((1.f - visibility) * lit.Load(pixel))", ends);
+  combine("C1", "dark and lit exchanged", "((1.f - visibility) * shadow) + (visibility * light)", "(visibility * shadow) + ((1.f - visibility) * light)", ends);
   for (const size_t water : {RIVER, PLANE}) {
     late_light::Release();
     host_state.today_in_dark = true;
@@ -1629,6 +1642,7 @@ void Faults() {
   plant("S3", "no wait before the shared writes", 14, Waits);
   plant("S3", "our textures stay at the old size", 25, NewSize);
   plant("S3", "the old size's textures wait for the next water", 31, OldSize);
+  plant("S3", "only another size lets them go", 34, OldSize);
 }
 #endif
 

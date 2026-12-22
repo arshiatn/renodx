@@ -497,9 +497,13 @@ inline void OnReader(ID3D11DeviceContext* native) {
 // At each present: late light still waiting was never mixed, which no known frame does.
 inline void OnPresent() {
   if (internal::objects.device) {
-    // Another size of the bridge's textures, or none: nothing of the old size, the game's depth buffer among it, waits for the next water.
-    const Textures textures = internal::host.frame().textures;
-    if (textures.width != internal::objects.width || textures.height != internal::objects.height) internal::objects = {};
+    // Another size of the bridge's textures, its late ones gone (the bridge itself stays at its size for DLSS) or Shadows Only off:
+    // nothing of ours, the game's depth buffer among it, waits for a water that may never come.
+    const Frame frame = internal::host.frame();
+    if (!frame.shadows_only || frame.textures.depth_target == nullptr || frame.textures.width != internal::objects.width
+        || frame.textures.height != internal::objects.height) {
+      internal::objects = {};
+    }
   }
   if (!internal::waiting.exchange(false, std::memory_order_relaxed)) return;
   internal::pending = {};

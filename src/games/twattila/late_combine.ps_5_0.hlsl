@@ -7,8 +7,10 @@
 // the sun enters their shaders as light = A + visibility x B, so
 //   light = dark x (1 - visibility) + lit x visibility,
 // written whole from a copy of the light, as NVIDIA writes a see-through surface's colour (RTXDI GlassPass.hlsl:300-312).
-// [OURS, ATN 12-17 (R-970)] stored as the nearest of the format's codes, as rt_di_shade.hlsl's DiStore does: the store alone
-// cuts, and the mix of two pictures that were cut already came out half a code darker than the game's own draw.
+// [OURS, ATN 12-17 (R-970)] The game's light has 11 and 10 bits a channel where NVIDIA's has 16 (RTXDI RenderTargets.cpp:235-236),
+// and every store into it cuts (D3D11_3_FunctionalSpec.htm:617). So each of the two pictures gets half of its own last step back, as
+// rt_di_shade.hlsl's DiStore gives it before a store, and the mix is cut once, as the game's own draw is: at most 1 code from one
+// draw. Half a step of the mix in its place was 2 codes off: a bright lit water's steps are wider than those of its shaded mix.
 // One visibility on the whole of the sun's light, as NVIDIA's (RTXPT PathTracerNEE.hlsli:200-216, Remix
 // integrator_direct.slangh:234-237).
 #include "./late_light.hlsli"
@@ -41,8 +43,11 @@ float4 main(float4 position : SV_Position) : SV_Target0
     // No answer: the bed's shadow, on the whole light, for this frame alone.
     visibility = (1.f - bed_occlusion.Load(pixel)) * (1.f - bed_tint.Load(pixel).rgb);
   }
-  const float3 mixed = ((1.f - visibility) * shadow) + (visibility * lit.Load(pixel));
+  const float3 light = lit.Load(pixel);
+  const float3 mixed = ((1.f - visibility) * shadow) + (visibility * light);
   // 6, 6 and 5 bits of mantissa; under 2^-14, both formats' smallest normal, the codes lie as far apart as at it.
-  const float3 half_code = asfloat(asuint(max(mixed, 6.103515625e-5f)) & 0x7F800000u) * float3(1.f / 128.f, 1.f / 128.f, 1.f / 64.f);
+  const float3 shadow_exponent = asfloat(asuint(max(shadow, 6.103515625e-5f)) & 0x7F800000u);
+  const float3 light_exponent = asfloat(asuint(max(light, 6.103515625e-5f)) & 0x7F800000u);
+  const float3 half_code = (((1.f - visibility) * shadow_exponent) + (visibility * light_exponent)) * float3(1.f / 128.f, 1.f / 128.f, 1.f / 64.f);
   return float4(mixed + half_code, 0.f);
 }
