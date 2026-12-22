@@ -3681,7 +3681,7 @@ inline void DrawAntiAliasing(bool advanced) {
   const auto& control = jitter_control;
   const bool active = requested_mode.load() != AAMode::OFF && completed != 0;
   // 8 x (display / render)^2 positions (NVIDIA, DLSS Programming Guide 3.7.1); none while paused is the choice's.
-  const float ratio = (render_width != 0 ? static_cast<float>(output_width) / static_cast<float>(render_width) : 1.f);
+  const float ratio = (extent[0] != 0 ? static_cast<float>(output[0]) / static_cast<float>(extent[0]) : 1.f);
   const auto wanted_phases = static_cast<uint32_t>(std::ceil(JITTER_PHASES * ratio * ratio - 0.01f));
   const bool still = phases == 1 && control.jitter_setup.applied && !jitter_while_paused.load();
   if (active && !still && (!diagnostics.jitter_found.load() || (phases != 0 && phases < wanted_phases))) {
