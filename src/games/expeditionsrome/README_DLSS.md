@@ -31,14 +31,14 @@ Upscaling must be on below 100%. The Temporal Upscaling-off path is not enabled.
 - Fixed: **NRD** (the rays' denoiser without Ray Reconstruction) now runs in this game: the rays' camera gave its view depth in
   centimetres while the scene is in metres, so NRD refused it and the add-on's older filters stood in. Shadows, ambient
   occlusion, light bounce and reflections of the rays look different: look at them.
-- Fixed: soldiers' **shields, swords and helmets** move in the rays (before, each stayed where it was first drawn: its shadow
-  hung in the air and the walking soldier had none for it). A mesh the game's velocity pass draws is captured every frame: 22 to
-  71 draws and 12,000 to 40,000 triangles a frame in the menu's camp (its soldiers: 296,000 to 754,000).
 - Fixed: **cut-out surfaces with a tiled texture** are in the rays (19 % of the camp's triangles; before, no sun shadow at all under
-  them), and leaves are cut where the game cuts them (alpha 0.42 on average, not 0.5).
-- Fixed: **ray-traced reflections** at each of the game's four reflection qualities (before, at one).
+  them), and most leaves are cut where the game cuts them (alpha 0.42 on average, not 0.5).
+- Fixed: **ray-traced reflections** at each of the game's four reflection qualities (before, at one). With the game's
+  Effects at Low or Medium there are no reflections to replace: set Screen-space reflections on the graphics page.
 - Fixed: **GT-VBAO** also where a level asks for a lower ambient occlusion quality (r.AmbientOcclusionMaxQuality -100 and one level
   meanwhile, the game's values back after); the rays' ambient occlusion leaves the lower qualities' passes out too.
+  With Post Processing at Low the game has no ambient occlusion pass, so none of ours runs: set Ambient occlusion levels on the
+  graphics page.
 - Changed: the sun's soft round **capsule shadows** under characters are left out while the rays shadow the sun (they darkened a
   second time); torches keep theirs.
 - Fixed (Path-Traced Ambient, Experimental): no second sky on maps whose sky light uses another shader. **Volumetric Fog**

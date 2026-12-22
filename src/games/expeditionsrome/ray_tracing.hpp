@@ -14,10 +14,10 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <shared_mutex>
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 
 #include <include/reshade.hpp>
@@ -40,8 +40,9 @@
 // renodx-tw-dlaa64.exe next to the addon, its own D3D12 device with DXR), in metres (Unreal's centimetres / 100).
 // The scene: Unreal 4.23's depth prepass into the scene depth (no target, depth written; the shadow maps' and custom
 // depth's buffers stay out), streamed out through the game's own vertex shaders (those with bone indices, ATTRIBUTE3
-// uint4, or a vertex buffer compute writes, the skin cache's, and the rigid meshes the velocity pass draws, soldiers'
-// shields and weapons: every frame). Alpha-tested materials (rt_core's SceneCoverage: a prepass pixel shader that discards
+// uint4, or a vertex buffer compute writes, the skin cache's: every frame; and every mesh of Unreal's GPU scene, soldiers'
+// shields and weapons too: its object's number comes in a dynamic vertex stream, SceneDraw). Alpha-tested materials
+// (rt_core's SceneCoverage: a prepass pixel shader that discards
 // and samples t0 at a texture coordinate, or at one times a material register (tiled), its alpha the mask) stream out that
 // coordinate too; those that sample t0 otherwise stay out. At the sun's deferred light draw (the light rectangle vs
 // 0x7C21DA11, FDeferredLightUniformStruct at ps b1, View at ps b0, both read from the game's uploads:
@@ -84,8 +85,6 @@ constexpr uint32_t VIEW_ROWS = VIEW_SKY_IRRADIANCE + 7;
 // The sky light passes and the slot their Path-Traced Ambient switch reads (shared.h ExrPathAmbient).
 constexpr std::array<uint32_t, 3> SKY_LIGHT_SHADERS = {0x6C9A1DD0, 0x62008428, 0x5E77BB26};
 constexpr UINT PATH_AMBIENT_SLOT = 120;
-// Unreal's velocity target (its pass follows the prepass).
-constexpr DXGI_FORMAT VELOCITY_FORMAT = DXGI_FORMAT_R16G16_UNORM;
 // FDeferredLightUniformStruct: ShadowedBits (c2.x), the light's colour (c4.xyz), the direction toward the light (c5.xyz).
 constexpr uint32_t LIGHT_SHADOWED_BITS = 2;
 constexpr uint32_t LIGHT_COLOR = 4;
@@ -111,13 +110,6 @@ constexpr float BOUNCE_FRAMES = 24.f;
 struct Sun {
   std::array<float, 3> toward = {};
   std::array<float, 4> light = {};
-};
-
-// A rigid mesh of the prepass (by its position buffer, which the velocity pass draws it from too).
-struct RigidMesh {
-  uint64_t first_frame = 0;
-  uint64_t drawn_frame = 0;
-  bool moves = false;
 };
 
 // 0x7A1E0D44's constants.
@@ -176,7 +168,6 @@ struct State {
   uint64_t early_tried_frame = UINT64_MAX;
   uint64_t early_frame = UINT64_MAX;
   uint64_t ambient_frame = UINT64_MAX;
-  std::unordered_map<ID3D11Buffer*, RigidMesh> rigid_meshes;
   bool sun_capsules_left_out = false;  // the compute pass was: its tiles' draw to come too
   // The last frame one of SKY_LIGHT_SHADERS drew, and whether this frame's trace got the sky (TraceScene).
   uint64_t sky_light_frame = UINT64_MAX;
@@ -216,30 +207,17 @@ inline bool Skinned(std::span<const uint8_t> code) {
 }
 
 // A prepass draw into the scene depth (no target, depth written): its pixel shader's coverage (rt_core's
-// SceneCoverage) and whether it is captured every frame: its vertex shader's skinning, or a rigid mesh that moves; false: not
-// in the scene.
-// [OURS] Which rigid meshes move: those the velocity pass draws (Unreal draws there only what moved since the last frame),
-// all their objects together. NVIDIA's form (one BLAS a mesh, an instance's transform an object: DXR's
-// D3D12_RAYTRACING_INSTANCE_DESC) needs the object's place, which Unreal 4.23 keeps in a buffer on the GPU (the vertex
-// shader's t0), so the capture has the mesh where it was drawn and no place of its own.
+// SceneCoverage) and its vertex shader's skinning; false: not in the scene.
+// A rigid mesh that moves needs nothing here: these vertex shaders read their object's place by a number that comes in a second
+// vertex stream, from Unreal's pool of buffers for it (BUF_Volatile: D3D11_USAGE_DYNAMIC), and rt_core captures every draw with
+// a dynamic vertex buffer each frame, from its first one, as RTX Remix captures each draw a vertex shader places
+// [NV: dxvk-remix d3d9_rtx.cpp:796-799]. (NVIDIA's own form, a BLAS a mesh and an instance an object, needs that place, which
+// lies in a buffer on the GPU.)
 inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShader* shader) {
   ComPtr<ID3D11RenderTargetView> target;
   ComPtr<ID3D11DepthStencilView> depth_view;
   native->OMGetRenderTargets(1, target.GetAddressOf(), depth_view.GetAddressOf());
-  if (!depth_view) return false;
-  if (target) {
-    D3D11_RENDER_TARGET_VIEW_DESC target_desc = {};
-    target->GetDesc(&target_desc);
-    if (target_desc.Format == VELOCITY_FORMAT) {
-      ComPtr<ID3D11Buffer> positions;
-      UINT stride = 0;
-      UINT offset = 0;
-      native->IAGetVertexBuffers(0, 1, positions.GetAddressOf(), &stride, &offset);
-      const std::unique_lock lock(state.mutex);
-      if (const auto mesh = state.rigid_meshes.find(positions.Get()); mesh != state.rigid_meshes.end()) mesh->second.moves = true;
-    }
-    return false;
-  }
+  if (target || !depth_view) return false;
   ComPtr<ID3D11Resource> depth_resource;
   depth_view->GetResource(depth_resource.GetAddressOf());
   ComPtr<ID3D11DepthStencilState> depth_state;
@@ -253,6 +231,19 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     if (depth_resource.Get() != state.scene_depth) return false;
   }
   if (!twattila::rt_scene::SceneCoverage(native, shader)) return false;
+  // Masks at a tiled UV leave a quarter of the opacity atlas to the plain ones (soldiers' clothing, leaves), as rt_core's cut-out
+  // units do: a masked mesh without a slice is out of the rays, without any sun shadow. One view of the camp has 160 masks.
+  if (shader->uv_scale_slot != twattila::rt_scene::NO_UV_SCALE) {
+    ComPtr<ID3D11ShaderResourceView> mask;
+    ComPtr<ID3D11Resource> mask_texture;
+    native->PSGetShaderResources(0, 1, mask.GetAddressOf());
+    if (mask) {
+      mask->GetResource(mask_texture.GetAddressOf());
+    }
+    auto& runtime = twattila::rt_scene::internal::runtime;
+    const std::shared_lock lock(runtime.mutex);
+    if (runtime.atlas_slices.size() >= twattila::dlaa_bridge::RT_ATLAS_SLICES / 4 * 3 && !runtime.atlas_slices.contains(mask_texture.Get())) return false;
+  }
   // Skinned: bone indices, or a vertex buffer compute writes (the skin cache).
   ComPtr<ID3D11Buffer> vertices;
   UINT stride = 0;
@@ -261,17 +252,7 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
   D3D11_BUFFER_DESC vertices_desc = {};
   if (vertices) vertices->GetDesc(&vertices_desc);
   shader->dynamic = twattila::rt_scene::SkinnedVertexShader(shader->hash) || (vertices_desc.BindFlags & D3D11_BIND_UNORDERED_ACCESS) != 0;
-  if (shader->dynamic) return true;
-  // A rigid mesh waits for the frame's velocity pass (after the prepass) the first time it is drawn: captured as a still one
-  // before that, a copy of a moving mesh would hang in the scene for 300 frames. Seen moving it stays so while it is drawn:
-  // a still capture's key could be known from before, with an old place, until rt_core forgets it.
-  const std::unique_lock lock(state.mutex);
-  const auto [entry, added] = state.rigid_meshes.try_emplace(vertices.Get());
-  RigidMesh& mesh = entry->second;
-  if (added || mesh.drawn_frame + twattila::rt_scene::internal::RELEASE_FRAMES < state.frame) mesh = {.first_frame = state.frame};
-  mesh.drawn_frame = state.frame;
-  shader->dynamic = mesh.moves;
-  return mesh.moves || mesh.first_frame != state.frame;
+  return true;
 }
 
 // The device's own objects (once); false: not available.
@@ -880,8 +861,9 @@ inline const twattila::rt_scene::Host HOST = {
     },
     .capture_camera = [](ID3D11DeviceContext*, twattila::rt_scene::Camera*) { return true; },
     .scene_draw = internal::SceneDraw,
-    // The masked prepass discards where alpha + dither / 6 - 0.5 < 0.3333, the dither 0 to 5 over a few frames: half covered
-    // at this alpha, its mean. Masks at a tiled UV (465 of the packs' 1,535 masked prepass shaders) are in the scene.
+    // The masked prepass shaders that dither (134 of the packs' 290 at a plain UV, 457 of 465 at a tiled one) discard where
+    // alpha + dither / 6 - 0.5 < 0.3333, the dither 0 to 5 over a few frames: half covered at this alpha, its mean. The others cut
+    // at 0.3333 itself; the rays have one cut-off a game. Masks at a tiled UV are in the scene.
     .leaf_cutoff = 0.4167f,
     .mask_uv_scales = true,
     .skinned_code = internal::Skinned,
@@ -961,7 +943,6 @@ inline void Release(reshade::api::device* device) {
   {
     const std::unique_lock lock(state.mutex);
     state.scene_depth = nullptr;
-    state.rigid_meshes.clear();
     dropped_inputs.swap(state.kept_inputs);
   }
   if (state.device.Get() == reinterpret_cast<ID3D11Device*>(device->get_native())) {

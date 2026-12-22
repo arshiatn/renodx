@@ -4,16 +4,15 @@
  *
  * What the rays have of the game's scene and what they take the place of (ray_tracing.hpp), on the graphics card with the
  * add-on's own callbacks and the game's shaders from the shader dump. Bars, set before the first run:
- * 1. Moving equipment: 40 frames of prepass and velocity pass, a shield (5 cm a frame, in the velocity pass) and a tent. The
- *    scene as rt_core keeps it (a still mesh where it was first captured, a dynamic one where it is drawn): the shield where it
- *    is in every frame, never a still copy of it; the tent captured once, still, one frame late. A position buffer the
- *    velocity pass drew long ago (more than rt_core remembers) starts anew.
- *    Planted fault: the rule before (dynamic: bones or a compute-written buffer only): the shield 1 m off or more at the end.
+ * 1. Moving equipment: a shield that walks a metre a frame, placed by its object's number from a D3D11_USAGE_DYNAMIC vertex stream
+ *    as Unreal's own pool makes it (BUF_Volatile, slot 1), through SceneDraw and rt_core's own Capture: captured where it stands in
+ *    each of 5 frames, its first one too, as RT_DYNAMIC. Planted fault: that stream as a DEFAULT buffer is no such capture.
  * 2. Tiled cut-outs: the five prepass shaders of the camp's traces are in the scene, masked, with their register; and
  *    CF081D1C drawn over an alpha ramp (4 tiles, its dither averaged over its 5 steps) against the rays' cut (the UV times
  *    the register as this add-on's rt_vertices writes it, Host::leaf_cutoff): the same side in 98 % of the columns.
  *    Planted faults: Host::mask_uv_scales off (all five left out); the UV as it comes in (below 90 %); the helper's own cut-off 0.5
  *    and 0.3333 (below 94 %).
+ *    The opacity atlas: with three quarters of its slices taken a new tiled mask stays out, one with a slice and a new plain one come in.
  * 3. Reflections: at each of the four qualities the game's pass is left out and its target holds the traced reflections.
  *    Planted fault: the list before (E36ED33E alone) misses three.
  * 4. Capsule shadows: the sun's compute pass and its tiles' draw left out while the rays shadow the sun, a torch's tiles never;
@@ -215,71 +214,120 @@ struct Part {
 
 bool MovingEquipment() {
   Part part;
-  const std::vector<Float4> vertices(3);
-  const std::array<ComPtr<ID3D11Buffer>, 2> meshes = {Buffer(D3D11_BIND_VERTEX_BUFFER, vertices), Buffer(D3D11_BIND_VERTEX_BUFFER, vertices)};
+  constexpr char SOURCE[] = R"(
+cbuffer View : register(b0) { float4 rows[4]; };
+struct Output { float4 position : SV_POSITION; float4 uv : TEXCOORD0; };
+Output main(float4 position : ATTRIBUTE0, uint number : ATTRIBUTE13) {
+  Output output;
+  output.position = float4(position.xyz + float3(number, 0.f, 0.f), 1.f);
+  output.uv = 0.f;
+  return output;
+})";
+  ComPtr<ID3DBlob> code;
+  Check(D3DCompile(SOURCE, sizeof(SOURCE) - 1, "moving_vs", nullptr, nullptr, "main", "vs_5_0", 0, 0, code.GetAddressOf(), nullptr));
+  ComPtr<ID3D11VertexShader> vertex;
+  Check(Native()->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, vertex.GetAddressOf()));
+  const std::array<D3D11_INPUT_ELEMENT_DESC, 2> elements = {{
+      {.SemanticName = "ATTRIBUTE", .SemanticIndex = 0, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .InputSlot = 0},
+      {.SemanticName = "ATTRIBUTE", .SemanticIndex = 13, .Format = DXGI_FORMAT_R32_UINT, .InputSlot = 1, .InputSlotClass = D3D11_INPUT_PER_INSTANCE_DATA, .InstanceDataStepRate = 1},
+  }};
+  ComPtr<ID3D11InputLayout> layout;
+  Check(Native()->CreateInputLayout(elements.data(), 2, code->GetBufferPointer(), code->GetBufferSize(), layout.GetAddressOf()));
+  constexpr uint32_t HASH = 0x8CE5F452;
+  core::game_code[HASH].assign(static_cast<const uint8_t*>(code->GetBufferPointer()), static_cast<const uint8_t*>(code->GetBufferPointer()) + code->GetBufferSize());
+  core::host = rays::HOST;
+  core::clip_captures = true;
+  auto& runtime = core::runtime;
+  auto& state = rays::internal::state;
+  state.render_size = {WIDTH, HEIGHT};
+  runtime.settings.sun_shadows = true;
+  twattila::dlaa_bridge::bridge.ray_tracing = true;
+  twattila::dlaa_bridge::bridge.width = WIDTH;
+  twattila::dlaa_bridge::bridge.height = HEIGHT;
   const auto depth = Texture(DXGI_FORMAT_D32_FLOAT, WIDTH, HEIGHT, D3D11_BIND_DEPTH_STENCIL);
-  const auto velocity = Texture(DXGI_FORMAT_R16G16_UNORM, WIDTH, HEIGHT, D3D11_BIND_RENDER_TARGET);
-  const auto scene_colour = Texture(DXGI_FORMAT_R16G16B16A16_FLOAT, WIDTH, HEIGHT, D3D11_BIND_RENDER_TARGET);
   ComPtr<ID3D11DepthStencilView> depth_view;
   Check(Native()->CreateDepthStencilView(depth.Get(), nullptr, depth_view.GetAddressOf()));
-  const auto velocity_view = Target(velocity.Get());
-  const auto scene_view = Target(scene_colour.Get());
-  rays::internal::state.scene_depth = depth.Get();
-  const auto draw = [&](size_t mesh, ID3D11RenderTargetView* target, twattila::rt_scene::SceneShader* shader) {
-    constexpr UINT STRIDE = 16;
-    constexpr UINT OFFSET = 0;
-    Context()->PSSetShader(nullptr, nullptr, 0);
-    Context()->IASetVertexBuffers(0, 1, meshes[mesh].GetAddressOf(), &STRIDE, &OFFSET);
-    Context()->OMSetRenderTargets(target != nullptr ? 1 : 0, &target, depth_view.Get());
-    return rays::internal::SceneDraw(Context(), shader);
-  };
-  struct Kept {
-    bool has = false;
-    bool still_copy = false;
-    double place = 0.0;
-    double worst = 0.0;
-    int captures = 0;
-    int missing = 0;
-  };
-  std::array<Kept, 2> scene = {};
-  Kept before = {};
-  for (int frame = 0; frame < 40; ++frame) {
-    const std::array<double, 2> places = {0.05 * frame, 7.0};
-    for (size_t mesh = 0; mesh < meshes.size(); ++mesh) {
-      twattila::rt_scene::SceneShader shader = {.hash = 0x8CE5F452};
-      if (!draw(mesh, nullptr, &shader)) {
-        ++scene[mesh].missing;
+  state.scene_depth = depth.Get();
+  const std::vector<Float4> vertices = {{0, 0, 0, 1}, {1, 0, 0, 1}, {0, 1, 0, 1}};
+  const std::array<uint16_t, 4> indices = {0, 1, 2, 0};
+  ComPtr<ID3D11Buffer> index_buffer;
+  {
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = 8, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_INDEX_BUFFER};
+    const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = indices.data()};
+    Check(Native()->CreateBuffer(&desc, &initial, index_buffer.GetAddressOf()));
+  }
+  for (const bool pool : {true, false}) {
+    const auto positions = Buffer(D3D11_BIND_VERTEX_BUFFER, vertices);
+    const D3D11_BUFFER_DESC number_desc = {.ByteWidth = 1024, .Usage = pool ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_VERTEX_BUFFER,
+                                           .CPUAccessFlags = pool ? static_cast<UINT>(D3D11_CPU_ACCESS_WRITE) : 0u};
+    ComPtr<ID3D11Buffer> numbers;
+    Check(Native()->CreateBuffer(&number_desc, nullptr, numbers.GetAddressOf()));
+    std::string places;
+    uint32_t captured_frames = 0;
+    uint32_t followed = 0;
+    uint32_t every_frame = 0;
+    for (uint32_t frame = 0; frame < 5; ++frame) {
+      ++state.frame;
+      ++runtime.frame;
+      runtime.captured_keys.clear();
+      runtime.captures.clear();
+      runtime.slices.clear();
+      runtime.captured_vertices = 0;
+      runtime.dynamic_vertices = runtime.dynamic_triangles = runtime.dynamic_clusters = 0;
+      runtime.unit_vertices = runtime.unit_triangles = runtime.unit_clusters = 0;
+      runtime.traced_frame = runtime.frame - 1;
+      // The object walks a metre a frame.
+      if (pool) {
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        Check(Context()->Map(numbers.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped));
+        *static_cast<uint32_t*>(mapped.pData) = frame;
+        Context()->Unmap(numbers.Get(), 0);
+      } else {
+        std::array<uint32_t, 256> data = {frame};
+        Context()->UpdateSubresource(numbers.Get(), 0, nullptr, data.data(), 0, 0);
+      }
+      const std::array<ID3D11Buffer*, 2> streams = {positions.Get(), numbers.Get()};
+      constexpr std::array<UINT, 2> STRIDES = {16, 4};
+      constexpr std::array<UINT, 2> OFFSETS = {0, 0};
+      Context()->IASetInputLayout(layout.Get());
+      Context()->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      Context()->IASetVertexBuffers(0, 2, streams.data(), STRIDES.data(), OFFSETS.data());
+      Context()->IASetIndexBuffer(index_buffer.Get(), DXGI_FORMAT_R16_UINT, 0);
+      Context()->VSSetShader(vertex.Get(), nullptr, 0);
+      Context()->PSSetShader(nullptr, nullptr, 0);
+      Context()->OMSetRenderTargets(0, nullptr, depth_view.Get());
+      twattila::rt_scene::SceneShader shader = {.hash = HASH};
+      const bool in = rays::internal::SceneDraw(Context(), &shader);
+      action::CommandContext<action::DrawIndexedArguments> command = {.cmd_list = &command_list, .arguments = {.index_count = 3, .instance_count = 1}};
+      if (in) core::Capture(command, shader);
+      if (runtime.captured_vertices == 0) {
+        places += " -";
         continue;
       }
-      if (shader.dynamic || !scene[mesh].has) {
-        scene[mesh].place = places[mesh];
-        ++scene[mesh].captures;
-      }
-      scene[mesh].still_copy = scene[mesh].still_copy || !shader.dynamic;
-      scene[mesh].has = true;
-      scene[mesh].worst = std::max(scene[mesh].worst, std::abs(scene[mesh].place - places[mesh]));
+      ++captured_frames;
+      const D3D11_BUFFER_DESC read_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+      ComPtr<ID3D11Buffer> read;
+      Check(Native()->CreateBuffer(&read_desc, nullptr, read.GetAddressOf()));
+      const D3D11_BOX box = {.left = 0, .top = 0, .front = 0, .right = 16, .bottom = 1, .back = 1};
+      Context()->CopySubresourceRegion(read.Get(), 0, 0, 0, 0, runtime.objects.captured.Get(), 0, &box);
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      Check(Context()->Map(read.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+      const float x = *static_cast<const float*>(mapped.pData);
+      Context()->Unmap(read.Get(), 0);
+      followed += static_cast<uint32_t>(x == static_cast<float>(frame));
+      const bool dynamic = !runtime.captures.empty() && (runtime.captures.back().flags & twattila::dlaa_bridge::RT_DYNAMIC) != 0;
+      every_frame += static_cast<uint32_t>(dynamic);
+      places += std::format(" {:.0f}{}", x, dynamic ? "d" : "s");
     }
-    // The rule before: this shield has no bones and no compute-written buffer.
-    if (!before.has) before = {.has = true, .place = places[0]};
-    before.worst = std::max(before.worst, std::abs(before.place - places[0]));
-    // The velocity pass draws what moved; the base pass everything.
-    twattila::rt_scene::SceneShader shader = {.hash = 0x6E8E2927};
-    part.Expect(!draw(0, velocity_view.Get(), &shader), "the velocity pass's draw is no scene draw");
-    part.Expect(!draw(1, scene_view.Get(), &shader), "another pass's draw is no scene draw");
-    ++rays::internal::state.frame;
+    if (pool) {
+      part.Expect(captured_frames == 5 && followed == 5 && every_frame == 5, "the shield is captured where it is, from its first frame");
+    } else {
+      part.Expect(every_frame == 0, "a number stream that is no dynamic buffer is caught");
+    }
+    std::cout << std::format("1 moving equipment, the number's stream {}: at 0 1 2 3 4 m; captured at{} (d every frame, s still)\n",
+                             pool ? "from Unreal's pool (DYNAMIC)" : "still (DEFAULT)", places);
+    Context()->ClearState();
   }
-  part.Expect(scene[0].worst == 0.0 && !scene[0].still_copy && scene[0].missing == 1, "the shield is where it is, no still copy");
-  part.Expect(scene[1].captures == 1 && scene[1].missing == 1 && scene[1].still_copy, "the tent is captured once");
-  part.Expect(before.worst >= 1.0, "the rule before is caught");
-  rays::internal::state.frame += core::RELEASE_FRAMES + 2;
-  twattila::rt_scene::SceneShader shader = {.hash = 0x8CE5F452};
-  const bool first = draw(0, nullptr, &shader);
-  ++rays::internal::state.frame;
-  const bool second = draw(0, nullptr, &shader);
-  part.Expect(!first && second && !shader.dynamic, "a buffer not drawn for long starts anew");
-  Context()->ClearState();
-  std::cout << std::format("1 moving equipment: shield at most {:.2f} m off, {} captures in 40 frames, {} frame late; tent {} capture; the rule before {:.2f} m off\n",
-                           scene[0].worst, scene[0].captures, scene[0].missing, scene[1].captures, before.worst);
   return part.passed;
 }
 
@@ -606,6 +654,52 @@ bool Fog() {
   return part.passed;
 }
 
+// The opacity atlas: with three quarters of its slices taken, a new tiled mask stays out, one with a slice and a plain one come in.
+bool AtlasShare() {
+  Part part;
+  auto& runtime = core::runtime;
+  core::host = rays::HOST;
+  const auto depth = Texture(DXGI_FORMAT_D32_FLOAT, WIDTH, HEIGHT, D3D11_BIND_DEPTH_STENCIL);
+  ComPtr<ID3D11DepthStencilView> depth_view;
+  Check(Native()->CreateDepthStencilView(depth.Get(), nullptr, depth_view.GetAddressOf()));
+  rays::internal::state.scene_depth = depth.Get();
+  const std::array<uint32_t, 16> white = {};
+  const auto mask = [&] { return Texture(DXGI_FORMAT_R8G8B8A8_UNORM, 4, 4, D3D11_BIND_SHADER_RESOURCE, white.data(), 16); };
+  const auto drawn = [&](const char* name, ID3D11Texture2D* texture) {
+    const auto code = Game(name);
+    const auto shader = PixelShader(code);
+    core::pixel_coverage[reinterpret_cast<uint64_t>(shader.Get())] = core::ClassifyCoverage(code);
+    const auto view = Source(texture);
+    Context()->PSSetShader(shader.Get(), nullptr, 0);
+    Context()->PSSetShaderResources(0, 1, view.GetAddressOf());
+    Context()->OMSetRenderTargets(0, nullptr, depth_view.Get());
+    twattila::rt_scene::SceneShader found = {.hash = 0x8CE5F452};
+    const bool in = rays::internal::SceneDraw(Context(), &found);
+    Context()->ClearState();
+    return in;
+  };
+  const auto known = mask();
+  const auto fresh = mask();
+  runtime.atlas_slices.clear();
+  const auto add = [&](const ComPtr<ID3D11Texture2D>& texture) {
+    runtime.atlas_slices.emplace(texture.Get(), std::pair{ComPtr<ID3D11Resource>(texture), static_cast<uint32_t>(runtime.atlas_slices.size())});
+  };
+  add(known);
+  constexpr size_t SHARE = twattila::dlaa_bridge::RT_ATLAS_SLICES / 4 * 3;
+  while (runtime.atlas_slices.size() < SHARE - 1) add(mask());
+  const bool below = drawn("0x2E7005B4.ps_5_0.cso", fresh.Get());
+  add(mask());
+  const bool tiled_fresh = drawn("0x2E7005B4.ps_5_0.cso", fresh.Get());
+  const bool tiled_known = drawn("0x2E7005B4.ps_5_0.cso", known.Get());
+  const bool plain_fresh = drawn("0x004F484C.ps_5_0.cso", fresh.Get());
+  runtime.atlas_slices.clear();
+  part.Expect(below && !tiled_fresh && tiled_known && plain_fresh, "the tiled masks leave a quarter of the atlas");
+  std::cout << std::format("2 atlas of {} slices: a new tiled mask at {} taken: {}, at {}: {}; one with a slice: {}; a new plain one: {}\n",
+                           twattila::dlaa_bridge::RT_ATLAS_SLICES, SHARE - 1, below ? "in" : "out", SHARE, tiled_fresh ? "in" : "out", tiled_known ? "in" : "out",
+                           plain_fresh ? "in" : "out");
+  return part.passed;
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -623,7 +717,7 @@ int wmain(int argc, wchar_t** argv) {
     const auto vertex = VertexShader(VERTEX_SHADER);
     bool passed = true;
     if (part == 0 || part == 1) passed = MovingEquipment() && passed;
-    if (part == 0 || part == 2) passed = TiledCutOuts(vertex.Get()) && passed;
+    if (part == 0 || part == 2) passed = TiledCutOuts(vertex.Get()) && AtlasShare() && passed;
     if (part == 0 || part == 3) passed = Reflections() && passed;
     if (part == 0 || part == 4) passed = CapsuleShadows() && passed;
     if (part == 0 || part == 5) passed = PathsSky() && passed;
