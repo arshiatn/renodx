@@ -1062,7 +1062,7 @@ struct Bars {
       if (seen <= 5 || seen == 10 || frame + 1 == scores.size()) std::printf(" %zu: %.2f / %.2f", seen, scores[frame].Right(0), WrongShare(scores[frame]));
     }
     std::printf("\n");
-    if (!good) {
+    if (judged && !good) {
       const auto worst = std::ranges::max_element(scores, {}, WrongShare);
       std::printf("    the worst frame, %zu: ", static_cast<size_t>(worst - scores.begin()));
       PrintScore(*worst);
