@@ -2133,6 +2133,11 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   }
   if ((block.rows_applied & RowBit(ROW_PARALLEL_EFFECTS)) != 0) {
     ApplyEffectsModeKey(&block, ini_int(INI_EFFECTS_MODE, -1));
+    ApplyEffectsLimitKey(ini_int(INI_EFFECTS_LIMIT, -1));
+    effect_times::state.on = ini_int(INI_EFFECTS_TIMES, 0) == 1;
+    if (effect_times::state.on) {
+      loader->log("renodx_attila64: effects times: on (test key EffectsTimes)");
+    }
   }
   // The engine rows: each one's lane of engine_status from here on (not 0: the add-on shows the row), and its switch.
   // Its install key 0 left the site out above, 1 sets the row's bit for a start without the add-on, anything else
@@ -2179,10 +2184,11 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   }
   // The soldier pack (pack_rows.hpp) behind the bone flush row's hook, on the same pool and by the same rule: the game's
   // code here, and again at the game's start. With its value key 0 nothing is read.
-  if (const int pack_key = values_int(INI_PACK_ROWS, PACK_ROWS_DEFAULT);
-      (block.rows_applied & RowBit(ROW_BONE_FLUSH)) != 0 && pack_key == 0) {
+  if (const int pack_key = values_int(INI_PACK_ROWS, PACK_ROWS_DEFAULT); pack_key == 0) {
     loader->log("renodx_attila64: pack rows: PackRows 0 in [Attila64Plugin.Values], the game's own loop runs");
-  } else if ((block.rows_applied & RowBit(ROW_BONE_FLUSH)) != 0) {
+  } else if ((block.rows_applied & RowBit(ROW_BONE_FLUSH)) == 0) {
+    loader->log("renodx_attila64: pack rows: off (the bone flush row is out)");
+  } else {
     pack_rows::state.check = (pack_key == PACK_ROWS_CHECK);
     // Test keys (pack_rows.hpp).
     pack_rows::state.wait_arm = static_cast<pack_rows::WaitArm>(
@@ -2657,9 +2663,14 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
   }
   // A detail pool: its list's sort is read from the list's one sort call window. The game's two calls: the two-part
   // sort is probed, whatever stands at the two entries. A known rewrite, where the pool knows one (`rewrite_known`):
-  // its function is probed, and the two-part sort too, which that function falls back to. Any other bytes leave the
-  // list the game's. A later start also compares the bytes the first start's probe ran through: the window and the
-  // first bytes of each function it called; a change turns the list off for good.
+  // its function is probed, and the two-part sort too, which that function falls back to. PerfFix's rewrite of the
+  // decal-dirt window counts as known while his module is loaded in the version whose sort was read (7.7.1: the key at
+  // +0x50 only; the probe runs it at the start on records of ours, which a later version's might not take) and the call
+  // leads to code of his (a module of his in reach of a near call: not seen yet, no test has it) or outside every
+  // module; whether his function falls back is not known, so both sorts are probed there too, his behind a line of its
+  // own, so that a fault in it names its cause. Any other bytes, and any other version, leave the list the game's. A
+  // later start also compares the bytes the first start's probe ran through: the window and the first bytes of each
+  // function it called; a change turns the list off for good.
   const auto detail_pool_start = [&](const char* name, const Site& site, std::span<const battle_step::CodeRange> ranges,
                                      std::span<const battle_step::TableWord> words,
                                      std::span<const battle_step::TableWord> object_words, const char* code_line,
@@ -2672,8 +2683,30 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
                             && (!start->started || reviewed->load(std::memory_order_relaxed));
     bool holds = probes_run;
     uintptr_t rewrite = 0;
+    bool perffix_sort = false;
     if (holds) {
-      const std::optional<uintptr_t> called = window_sort(window, sort, finish);
+      std::optional<uintptr_t> called = window_sort(window, sort, finish);
+      const HMODULE perffix = GetModuleHandleW(L"perffix64.dll");
+      const auto* bytes = reinterpret_cast<const uint8_t*>(uintptr_t{window});
+      constexpr std::span<const uint8_t> TAIL = detail_pool::decal_dirt::PERFFIX_SORT_TAIL;
+      if (!called.has_value() && bytes[0] == 0xe8
+          && std::memcmp(bytes + trampoline::JUMP_BYTES, TAIL.data(), TAIL.size()) == 0
+          && perffix_module::PerfFixModuleState() == perffix_module::PERFFIX_771) {
+        int32_t displacement = 0;
+        std::memcpy(&displacement, bytes + 1, sizeof(displacement));
+        const uintptr_t target = uintptr_t{window} + trampoline::JUMP_BYTES + displacement;
+        // Readable too: the first bytes there are kept for the later starts' compare.
+        constexpr DWORD RUNS = PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+        MEMORY_BASIC_INFORMATION memory = {};
+        if ((target < loader->game_lo || target >= loader->game_hi)
+            && VirtualQuery(reinterpret_cast<const void*>(target), &memory, sizeof(memory)) != 0
+            && memory.State == MEM_COMMIT && (memory.Protect & RUNS) != 0 && (memory.Protect & PAGE_GUARD) == 0
+            && (memory.Type != MEM_IMAGE || memory.AllocationBase == perffix)
+            && reinterpret_cast<uintptr_t>(memory.BaseAddress) + memory.RegionSize >= target + SORT_ENTRY_BYTES) {
+          called = target;
+          perffix_sort = true;
+        }
+      }
       if (called.has_value() && (*called == 0 || rewrite_known)) {
         rewrite = *called;
       } else {
@@ -2698,12 +2731,18 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
         loader->log("renodx_attila64: %s pool: sort changed since the first start: not used", name);
       }
     }
-    holds = holds && sort_ignores_addresses(name, "list", serial_at, write_keys, two_part_sort(sort, finish), in_order)
-            && (rewrite == 0
-                || sort_ignores_addresses(name, "list", serial_at, write_keys, one_call_sort(rewrite), in_order));
+    holds = holds && sort_ignores_addresses(name, "list", serial_at, write_keys, two_part_sort(sort, finish), in_order);
+    if (holds && rewrite != 0) {
+      if (perffix_sort) {
+        loader->log("renodx_attila64: %s pool: asking PerfFix's sort at %#zx", name, rewrite);
+      }
+      holds = sort_ignores_addresses(name, "list", serial_at, write_keys, one_call_sort(rewrite), in_order);
+    }
     if (probes_run) {
       const char* word = "off";
-      if (holds) {
+      if (holds && perffix_sort) {
+        word = "game + PerfFix";
+      } else if (holds) {
         word = ((rewrite != 0) ? "game + R5" : "game");
       }
       loader->log("renodx_attila64: %s pool: probes: %s", name, word);

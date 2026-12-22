@@ -59,7 +59,14 @@ struct WalkRecord {
   float second_float = 0.f;
 };
 WalkRecord walk_record;
+int64_t walk_ticks = 0;  // how long the game's walk takes at least
 ATTILA64_GAME_CALL void GameWalk(uint8_t* node, float first_float, float second_float) noexcept {
+  LARGE_INTEGER start = {};
+  LARGE_INTEGER now = {};
+  QueryPerformanceCounter(&start);
+  do {
+    QueryPerformanceCounter(&now);
+  } while (now.QuadPart - start.QuadPart < walk_ticks);
   walk_record = {.calls = walk_record.calls + 1,
                  .flag = *reinterpret_cast<const uint8_t*>(EFFECT_FLAG),
                  .node = node,
@@ -443,6 +450,128 @@ int wmain(int argc, wchar_t** argv) {
   block.core_wanted.fetch_and(~CORE_EFFECTS);
   Expect(wanted_is(0, EFFECTS_OFF) && walk(0) && walk_record.flag == 0, "stops: On to Off");
 
+  // The test key EffectsTimes (effect_times.hpp). The span's start is moved back instead of a wait of 5 s.
+  {
+    LARGE_INTEGER frequency = {};
+    QueryPerformanceFrequency(&frequency);
+    effect_times::State& state = effect_times::state;
+    effect_times::NodeTimes& times = state.nodes[0];
+    const auto end_span = [&] { times.line_start -= effect_times::LINE_SECONDS * frequency.QuadPart; };
+    start(OTHER_BITS | CORE_EFFECTS, 0);
+    Expect(walk(0) && times.walks == 0 && times.line_start == 0, "times: without the key nothing is counted");
+    state.on = true;
+    walk_ticks = frequency.QuadPart / 500;  // 2 ms
+    log_lines.clear();
+    Expect(walk_with(0, 100) && walk_with(0, 5000) && walk_with(0, 300) && walk_record.flag == 1 && times.walks == 3
+               && log_lines.empty(),
+           "times: the game's walk runs once with its arguments; no line before the span's end");
+    end_span();
+    double all_median = 0.0;
+    double all_highest = 0.0;
+    constexpr char ON_LINE_START[] =
+        "renodx_attila64: effects times: On, node 0, 5.0 s, 4 walks, table of 5 slots, particles a walk lowest 100, median 300, highest 5000; all cores 4 walks, ";
+    Expect(walk_with(0, 200) && log_lines.size() == 1 && log_lines[0].starts_with(ON_LINE_START)
+               && sscanf_s(log_lines[0].c_str() + sizeof(ON_LINE_START) - 1, "median %lf ms, highest %lf ms", &all_median,
+                              &all_highest)
+                      == 2
+               && all_median >= 2.0 && all_highest >= all_median
+               && log_lines[0].ends_with("; one thread 0 walks, median 0.000 ms, highest 0.000 ms"),
+           "times: On, one line at the span's end with the particles and the time on all cores");
+    Expect(times.walks == 0 && times.counted == 0 && times.timed == std::array<size_t, 2>{} && walk(0) && log_lines.size() == 1,
+           "times: the next span starts empty");
+    // A pause as long as a span: the node's own entry starts empty, the span before it gives no line.
+    times.line_start -= effect_times::LINE_SECONDS * frequency.QuadPart;
+    times.last_walk -= effect_times::LINE_SECONDS * frequency.QuadPart;
+    Expect(walk_with(0, 77) && log_lines.size() == 1 && times.walks == 1 && times.counted == 1 && times.particles[0] == 77
+               && times.timed[1] == 1 && times.last_walk - times.line_start < effect_times::LINE_SECONDS * frequency.QuadPart,
+           "times: after a pause a node's span starts again, empty");
+
+    // Automatic below its limit prints too, and the side is the one the game's flag gave each walk.
+    start(OTHER_BITS | AUTOMATIC_BITS, 0);
+    state = {.on = true};
+    Expect(walk_with(0, 19000) && walk_with(0, 21000) && walk_with(0, 1000) && log_lines.size() == 2, "times: Automatic");
+    end_span();
+    Expect(walk_with(0, 1000)
+               && LoggedCount("effects times: Automatic, node 0, 5.0 s, 4 walks, table of 5 slots, particles a walk lowest 1000, median "
+                              "19000, highest 21000; "
+                              "all cores 1 walks, median ")
+                      == 1
+               && LoggedCount("; one thread 3 walks, median ") == 1,
+           "times: Automatic, each walk on the side the flag gave it");
+
+    // A walk on another thread stays the game's alone; a table above the limit is timed, not counted; past the samples
+    // the walks are still counted.
+    const uint32_t walks_before = times.walks;
+    std::thread([&] { walk(0); }).join();
+    Expect(times.walks == walks_before, "times: a walk on another thread is not counted");
+    walk_ticks = 0;
+    nodes[0].SetCapacity(TABLE_SLOT_LIMIT + 1);
+    Expect(walk(0) && times.walks == walks_before + 1 && times.counted == 0, "times: 4097 slots, timed without a count");
+    nodes[0].SetCapacity(TABLE_SLOT_LIMIT);
+    std::memcpy(nodes[0].node.data() + EFFECT_TABLE_SLOTS, &big_slots, sizeof(big_slots));
+    Expect(walk(0) && times.walks == walks_before + 2 && times.counted == 1, "times: 4096 slots are counted");
+    nodes[0].Build(dead);
+    nodes[0].SetInstances(7);
+    bool all_walked = true;
+    for (size_t index = 0; index < effect_times::SAMPLE_LIMIT + 10; ++index) {
+      all_walked = all_walked && walk(0);
+    }
+    Expect(all_walked && times.counted == effect_times::SAMPLE_LIMIT && times.walks == effect_times::SAMPLE_LIMIT + 12
+               && times.timed[0] == effect_times::SAMPLE_LIMIT,
+           "times: more walks than samples");
+    // Each node has its own line; a fifth one is the game's alone with one line, until an entry had no walk for a span.
+    // Off prints the same line.
+    start(OTHER_BITS, 0);
+    state = {.on = true};
+    Expect(walk_with(0, 400) && walk_with(1, 9000) && walk_with(2, 50) && walk_with(3, 60) && walk_with(0, 500)
+               && times.walks == 2 && state.nodes[1].walks == 1 && log_lines.empty(),
+           "times: nodes are counted apart");
+    Expect(walk(4) && walk(4) && LoggedCount("effects times: more than 4 nodes, the others are not counted") == 1
+               && log_lines.size() == 1 && times.node == nodes[0].node.data(),
+           "times: a fifth node takes no live node's entry");
+    state.nodes[1].line_start -= effect_times::LINE_SECONDS * frequency.QuadPart;
+    Expect(walk_with(1, 8000)
+               && LoggedCount("effects times: Off, node 1, 5.0 s, 2 walks, table of 5 slots, particles a walk lowest 8000, "
+                              "median 9000, highest 9000; all cores 2 walks, ")
+                      == 1
+               && log_lines.size() == 2 && times.walks == 2,
+           "times: Off prints the node's own line, the other nodes' spans go on");
+    times.line_start -= effect_times::LINE_SECONDS * frequency.QuadPart;
+    times.last_walk -= effect_times::LINE_SECONDS * frequency.QuadPart;
+    Expect(walk_with(4, 70) && times.node == nodes[4].node.data() && times.walks == 1 && times.counted == 1
+               && times.particles[0] == 70 && times.timed[0] + times.timed[1] == 1 && log_lines.size() == 2,
+           "times: an entry without a walk for a span is taken by a new node, empty");
+    state = {};
+  }
+
+  // The test key EffectsLimit at init: another limit for Automatic, off below 80 % of it; a value outside 256 to 1000000
+  // changes nothing.
+  start(OTHER_BITS | AUTOMATIC_BITS, 0);
+  ApplyEffectsLimitKey(-1);
+  Expect(effect_walk.auto_on == AUTO_ON && effect_walk.auto_off == AUTO_OFF && log_lines.empty(), "limit: no key, the build's number and no line");
+  for (const int wrong : {0, 255, 1000001, -5}) {
+    log_lines.clear();
+    ApplyEffectsLimitKey(wrong);
+    Expect(effect_walk.auto_on == AUTO_ON && log_lines.size() == 1 && Logged(" is not 256 to 1000000 (no change)"),
+           "limit: a value outside the range changes nothing and says so");
+  }
+  for (const int edge : {256, 1000000}) {
+    ApplyEffectsLimitKey(edge);
+    Expect(effect_walk.auto_on == static_cast<uint32_t>(edge), "limit: the range's ends count");
+  }
+  ApplyEffectsLimitKey(static_cast<int>(AUTO_FLOOR));
+  Expect(effect_walk.auto_off == AUTO_FLOOR, "limit: the off number stays at 256, below which no node runs parallel");
+  ApplyEffectsLimitKey(static_cast<int>(AUTO_ON));
+  Expect(effect_walk.auto_off == AUTO_OFF, "limit: the build's own number as a key gives its own pair");
+  log_lines.clear();
+  ApplyEffectsLimitKey(3000);
+  Expect(log_lines.size() == 1
+             && log_lines[0] == "renodx_attila64: parallel effects: Automatic on from 3000, off below 2400 (test key EffectsLimit)",
+         "limit: the key's line");
+  Expect(walk_with(0, 2999) && walk_record.flag == 0 && walk_with(0, 3000) && walk_record.flag == 1
+             && Logged("node 0 on (3000 instances, from 3000)") && walk_with(0, 2400) && walk_record.flag == 1
+             && walk_with(0, 2399) && walk_record.flag == 0 && Logged("node 0 off (2399, below 2400)"),
+         "limit: on from 3000, off below 2400");
   // The plugin's EffectsMode key at init.
   const auto key_gives = [&](uint32_t before, int key, uint32_t after, const char* mode_line) {
     block.core_wanted.store(OTHER_BITS | before);

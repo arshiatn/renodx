@@ -1405,7 +1405,9 @@ constexpr std::array<uint32_t, 12> PARTICLE_LAYER_READERS = {0x781681E4, 0x8BF6B
 //     mapper, from the tone mapper's output, and the 64-bit game's switch for it is always off.
 //   76F9F40D: reads the luma pass's 256 x 256 image.
 //   C5D13961, 169B6370, 21B5C0B5: a copy, a lens flare and a downsample: none reads the whole scene between the two places.
-//   D9123DE1, 83192B6F: constant tone mappers with their points in cb2, in no trace: the 3D UI's portholes.
+//   D9123DE1, 83192B6F (MSAA: 7104ADE8, 94EE9A57, 787D82F2): constant tone mappers with their points in cb2 that write the
+//     gamma themselves and keep an alpha: only the UI's 3D models are drawn with them, into a target of their own. No
+//     upscaler, no HDR row.
 //   The multisampled builds: no upscaler under the game's MSAA.
 constexpr auto SCENE_READERS = WithTwins<0, &twattila::anti_aliasing::SceneReader::shader_hash>(
     std::array<twattila::anti_aliasing::SceneReader, 4>{{
@@ -4274,9 +4276,9 @@ void ConfigureAddon() {
         .key = "PackRows",
         .binding = &soldier_pack_row,
         .default_value = SOLDIER_PACK_DEFAULT,
-        .label = "Soldier Pack on Several Cores (restart)",
-        .tooltip = "Prepares soldier animations on several CPU cores.\n"
-                   "+ Less main-thread time in big battles, same picture. - Not measured in the game yet.",
+        .label = "Soldier Pack on Several Cores (Experimental, restart)",
+        .tooltip = "Prepares soldier animations on several cores.\n"
+                   "+ Built to cut main-thread time in big battles, same picture. - Not measured in the game yet; more work for the other cores.",
         .plugin_row = PluginRow::BONE_FLUSH,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SOLDIER_PACK,
     });
@@ -4737,8 +4739,8 @@ bool AttachAddon() {
                                    RENDER_SCALE_READS, RENDER_SCALE_VERTEX_SHADERS, FULL_DEPTH_SHADERS,
                                    twattila::view_share::WHOLE_TEXTURES, {.on_demand = true,
                                                                           .at_100 = true,
-                                                                          // The interface's and the lens flares' (R-2402: the HUD layer's blend table).
-                                                                          .blend_hashes = {0xB7E3D83F, 0xE4BE74BC, 0x298E6479, 0x626F9614, 0x160BE6A2, 0x61FE8C3B, 0x28EAE974, 0x37FA1283}});
+                                                                          // The HUD layer's blend table (R-2402): the campaign map's interface has shaders no battle trace shows.
+                                                                          .all_blends = true});
   twattila::frame_generation::Install(__swap_chain_proxy_vertex_shader_dx11, __swap_chain_proxy_pixel_shader_dx11, &shader_injection,
                                       sizeof(shader_injection), __fg_hdr10, twattila::frame_generation::internal::INJECTION_SLOT, __fg_sdr,
                                       &shader_injection.sdr_linear_output);

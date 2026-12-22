@@ -514,15 +514,21 @@ struct SceneShader {
   std::span<const uint8_t> batch_compute;
 };
 
-// The main view's camera as ray tracing needs it (rows acting on column vectors): its view-projection without the
-// upscaler's jitter (NRD's matrices: "non jittered!", NRDSettings.h:96), its inverse with it, as the depth was drawn, and
-// its position. rt_positions unprojects the depth at D3D11's texel centres, so a host gives the inverse of the matrix the
-// depth was drawn with: the draws' jitter in it, and a game with other pixel centres moved onto D3D11's (D3D9's lie half a
-// pixel left of and above them: R.U.S.E.'s rays started under the ground without it).
+// The main view's camera as ray tracing needs it (rows acting on column vectors): its view-projection, either without the
+// upscaler's jitter, which `jitter_clip` then names (the TW games' shared anti-aliasing), or with it and `jitter_clip` 0
+// (every other host; R.U.S.E.: minus D3D9's half pixel, which its matrix holds too), in the positions' unit throughout (clip w
+// the view depth, row 3 of length 1: NRD refuses any other, nrd_d3d12.hpp RigidView); the helper takes the jitter out of NRD's
+// matrices either way ("non jittered!", NRDSettings.h:96); its inverse with the jitter, as the depth was drawn, and its
+// position. rt_positions unprojects the depth at D3D11's texel centres, so a host gives the inverse of the matrix the depth
+// was drawn with: the draws' jitter in it, and a game with other pixel centres moved onto D3D11's (D3D9's lie half a pixel
+// left of and above them: R.U.S.E.'s rays started under the ground without it).
 struct Camera {
   std::array<float, 16> view_projection = {};
   std::array<float, 16> inverse_view_projection = {};
   std::array<float, 3> position = {};
+  // The jitter the depth was drawn with that `view_projection` does not hold, clip x / y per w (0: none, or it holds it;
+  // the two together are the jitter).
+  std::array<float, 2> jitter_clip = {};
   // Host::clip_relative's: rows 0-2 a clip position's world offset from the camera (made in doubles, no division), row 3
   // the camera's position (w 1).
   std::array<float, 16> relative_inverse = {};
@@ -1425,6 +1431,7 @@ struct Runtime {
   ComPtr<ID3D11ShaderResourceView> game_ao;  // the AO it was made from (compared only; to the present: Update)
   std::array<UINT, 2> traced_size = {};   // the render size traced
   std::array<float, 16> traced_view_projection = {};  // its camera's (the ray-traced Light Bounce's)
+  std::array<float, 2> traced_jitter = {};            // its camera's, pixels, x right, y down
   std::array<float, 3> traced_position = {};          // its camera's place
   bool camera_moving = false;                         // it moved at the last trace: every placed mesh is placed every frame
   int logged_bounce = 0;  // the ray-traced Light Bounce's last state, as logged: 0 screen-space, 1 kept, 2 traced
@@ -4694,6 +4701,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   runtime.bounce_sh_asked = resolved_bounce_shown && dlaa_bridge::bridge.nrd_bounce && runtime.settings.path_tracing && runtime.bounce_scale > 1
                             && host.guides_written != nullptr && host.guides_written() && dlaa_bridge::bridge.shared != nullptr
                             && (dlaa_bridge::bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE_SH) == 0;
+  const std::array<float, 2> jitter = {camera.jitter_clip[0] * 0.5f * static_cast<float>(render_size[0]),
+                                       camera.jitter_clip[1] * -0.5f * static_cast<float>(render_size[1])};
   const dlaa_bridge::TraceRequest request = {
       .flags = (runtime.settings.sun_shadows ? dlaa_bridge::RT_SUN_SHADOWS : 0u)
                | (runtime.settings.ambient_occlusion ? dlaa_bridge::RT_AMBIENT_OCCLUSION : 0u)
@@ -4741,6 +4750,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .light_colours = runtime.light_colours,
       .light_kinds = runtime.light_kinds,
       .view_projection = camera.view_projection,
+      .jitter = jitter,
       .placements = runtime.placements,
       .compact = runtime.compact,
       .new_sets = new_sets,
@@ -4853,6 +4863,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     PublishAmbientReplaced();
     runtime.traced_size = render_size;
     runtime.traced_view_projection = camera.view_projection;
+    runtime.traced_jitter = jitter;
     runtime.camera_moving = camera.position != runtime.traced_position;
     runtime.traced_position = camera.position;
   }
@@ -4980,6 +4991,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       .rays = runtime.settings.light_bounce_rays,
       .range = runtime.settings.light_bounce_range * RangeScale(),
       .view_projection = runtime.traced_view_projection,
+      .jitter = runtime.traced_jitter,
       .path_flags = runtime.settings.path_tracing ? (dlaa_bridge::RT_PATH_TRACING | dlaa_bridge::RT_PATH_REUSE
                                                      | ((dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_ask_bounce) ? dlaa_bridge::RT_PATH_RECONSTRUCTED : 0u)
                                                      | (runtime.path_ambient_on ? dlaa_bridge::RT_PATH_AMBIENT : 0u)
@@ -5508,6 +5520,7 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
         .range = runtime.settings.light_bounce_range * internal::RangeScale(),
         .reflection_range = 10.f * internal::RangeScale(),
         .view_projection = runtime.traced_view_projection,
+        .jitter = runtime.traced_jitter,
         .guides = internal::host.guides_written(),
     };
     const bool reflected = dlaa_bridge::TraceReflections(native, request);

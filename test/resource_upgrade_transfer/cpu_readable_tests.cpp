@@ -1,7 +1,8 @@
 // Which textures count as CPU-readable (resource_upgrade.hpp, IsCpuReadableTexture: they never get a clone, nor an in-place
 // format change), API by API, from the descriptions ReShade makes of them, and what is logged when a copy of one has no
 // conversion. The D3D9 and D3D10 rows need the description alone; D3D11's default memory and D3D12's custom heaps are real
-// textures on WARP, and description rows at creation (a null object). Exit code 0 when every check holds.
+// textures on the software device (WARP: it shares its memory with the CPU; made and described, nothing is drawn), and
+// description rows at creation (a null object). Exit code 0 when every check holds.
 
 #include <windows.h>
 
