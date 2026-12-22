@@ -580,33 +580,48 @@ class Game {
     return counts;
   }
 
-  // Writes and reads back `buffers` constant buffers of 256 bytes `rounds` times: ns a write without and with the copy.
+#ifndef PLACES_BASE
+  // Writes `buffers` constant buffers of 256 bytes `rounds` times: the median round's ns a write, and those of the add-on's part of it (its
+  // copy of what the game wrote, from the mapped memory).
   std::array<double, 2> WriteCost(size_t buffers, size_t rounds) {
     std::vector<ComPtr<ID3D11Buffer>> made;
     for (size_t index = 0; index < buffers; ++index) made.push_back(Dynamic(256, D3D11_BIND_CONSTANT_BUFFER));
-    const std::array<float, 64> values = {1.f, 2.f, 3.f};
-    std::array<double, 2> costs = {};
+    std::array<std::vector<int64_t>, 2> ticks;
+    std::vector<void*> mappings(buffers);
+    std::array<float, 64> values = {1.f, 2.f, 3.f};
     LARGE_INTEGER frequency = {};
     QueryPerformanceFrequency(&frequency);
-    for (const bool warm : {true, false}) {
-      for (size_t side = 0; side < costs.size(); ++side) {
-        LARGE_INTEGER began = {};
-        LARGE_INTEGER ended = {};
-        QueryPerformanceCounter(&began);
-        for (size_t round = 0; round < rounds; ++round) {
-          for (const auto& buffer : made) {
-            watched_ = side == 1;
-            Write(buffer.Get(), values.data(), sizeof(values));
-          }
-          context_->Flush();
-        }
-        QueryPerformanceCounter(&ended);
-        if (!warm) costs[side] = double(ended.QuadPart - began.QuadPart) * 1e9 / double(frequency.QuadPart) / double(rounds * buffers);
+    for (size_t round = 0; round < rounds; ++round) {
+      std::array<LARGE_INTEGER, 4> at = {};
+      values[0] += 1.f;
+      QueryPerformanceCounter(&at[0]);
+      for (size_t index = 0; index < buffers; ++index) {
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        if (FAILED(context_->Map(made[index].Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) std::exit(2);
+        mappings[index] = mapped.pData;
+        std::memcpy(mapped.pData, values.data(), sizeof(values));
       }
+      QueryPerformanceCounter(&at[1]);
+      for (size_t index = 0; index < buffers; ++index) {
+        const reshade::api::resource handle = {reinterpret_cast<uint64_t>(made[index].Get())};
+        places::internal::OnMapBuffer(&device_, handle, 0, UINT64_MAX, reshade::api::map_access::write_discard, &mappings[index]);
+        places::internal::OnUnmapBuffer(&device_, handle);
+      }
+      QueryPerformanceCounter(&at[2]);
+      for (const auto& buffer : made) context_->Unmap(buffer.Get(), 0);
+      QueryPerformanceCounter(&at[3]);
+      ticks[0].push_back((at[1].QuadPart - at[0].QuadPart) + (at[3].QuadPart - at[2].QuadPart));
+      ticks[1].push_back(at[2].QuadPart - at[1].QuadPart);
+      context_->Flush();
     }
-    watched_ = true;
+    std::array<double, 2> costs = {};
+    for (size_t part = 0; part < costs.size(); ++part) {
+      std::ranges::nth_element(ticks[part], ticks[part].begin() + static_cast<ptrdiff_t>(rounds / 2));
+      costs[part] = double(ticks[part][rounds / 2]) * 1e9 / double(frequency.QuadPart) / double(buffers);
+    }
     return costs;
   }
+#endif
 
   std::vector<Object> objects;
   std::vector<size_t> order;
@@ -710,11 +725,11 @@ class Game {
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (FAILED(context_->Map(buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) std::exit(2);
 #ifndef PLACES_BASE
-    if (watched_) places::internal::OnMapBuffer(&device_, handle, 0, UINT64_MAX, reshade::api::map_access::write_discard, &mapped.pData);
+    places::internal::OnMapBuffer(&device_, handle, 0, UINT64_MAX, reshade::api::map_access::write_discard, &mapped.pData);
 #endif
     std::memcpy(mapped.pData, data, bytes);
 #ifndef PLACES_BASE
-    if (watched_) places::internal::OnUnmapBuffer(&device_, handle);
+    places::internal::OnUnmapBuffer(&device_, handle);
 #endif
     context_->Unmap(buffer, 0);
   }
@@ -929,7 +944,6 @@ class Game {
   bool marked_ = false;
   bool unreal_ = false;
   bool scene_buffer_ = false;
-  bool watched_ = true;
   uint64_t frame_ = 0;
   std::array<uint32_t, 2> hashes_ = {};
   Streams streams_ = STREAM_PLACED;
@@ -1460,8 +1474,8 @@ int main(int argc, char** argv) {
   game.maps = SHADOW_MAPS;
 #ifndef PLACES_BASE
   for (const size_t buffers : {size_t{500}, size_t{5000}}) {
-    const auto costs = game.WriteCost(buffers, 20);
-    std::printf("H a constant buffer's write: %.0f ns, with its copy kept %.0f ns (%zu buffers)\n", costs[0], costs[1], buffers);
+    const auto costs = game.WriteCost(buffers, 41);
+    std::printf("H a constant buffer's write: %.0f ns, its copy %.0f ns more (%zu buffers)\n", costs[0], costs[1], buffers);
   }
   // F.
   const uint32_t lost_ours = Fence(true);
