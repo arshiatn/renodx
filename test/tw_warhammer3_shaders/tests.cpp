@@ -1728,7 +1728,8 @@ static void TestCutOuts(const std::string& pack, const std::string& repo) {
               && SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, &pixel_shader)),
           "cut-outs: %s: no code", hash);
     if (!pixel_shader) continue;
-    // A vertex shader with this pixel shader's inputs, register for register.
+    // A vertex shader with this pixel shader's inputs, register for register: each a float (a zero's bits are every type's), as the
+    // compiler packs no uint beside a float, which the game's signatures do.
     D3D11_SHADER_DESC shader_desc = {};
     reflection->GetDesc(&shader_desc);
     std::string members;
@@ -1740,8 +1741,7 @@ static void TestCutOuts(const std::string& pack, const std::string& repo) {
       if (input.SystemValueType == D3D_NAME_IS_FRONT_FACE) continue;
       inputs.push_back(input);
       const int components = std::popcount(static_cast<uint32_t>(input.Mask));
-      const char* type = (input.ComponentType == D3D_REGISTER_COMPONENT_FLOAT32) ? "float" : ((input.ComponentType == D3D_REGISTER_COMPONENT_UINT32) ? "uint" : "int");
-      members += std::format("{}{} m{} : {}{};", type, components, index, input.SemanticName, input.SemanticIndex);
+      members += std::format("float{} m{} : {}{};", components, index, input.SemanticName, input.SemanticIndex);
       if (input.SystemValueType == D3D_NAME_POSITION) {
         writes += std::format("o.m{} = float4(uv * float2(2, -2) + float2(-1, 1), 0.5, 1);", index);
       } else if (std::string_view(input.SemanticName) == "TEXCOORD" && input.SemanticIndex == row.uv && components >= 2) {
