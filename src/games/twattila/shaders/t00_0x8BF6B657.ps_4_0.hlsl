@@ -52,6 +52,9 @@ void main(
   float4 bloom_sample = SampleBloom(g_hdr_rgb_bloom_texture_sampler, g_hdr_rgb_bloom_texture_sampler_s,
                                     texcoord / CameraRenderShare(g_screen_size, g_viewport_dimensions));
   float4 scene_sample = g_hdr_rgb_texture_sampler.SampleLevel(g_hdr_rgb_texture_sampler_s, texcoord, 0);
+#ifdef TW_LIGHT_TWIN
+  scene_sample = float4(max(scene_sample.xyz, 0.f), 1.f);
+#endif
 
   float output_alpha = scene_sample.w;
 

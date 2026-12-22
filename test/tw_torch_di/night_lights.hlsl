@@ -13,7 +13,8 @@ struct Light {
   float4 light;  // place, reach
   float brightness;
   int listed;  // its place in the frame's list; -1: not listed
-  float2 padding;
+  float channel;
+  float traced_reach;  // its reach in the list, a few frames older; 0: as drawn
 };
 struct Record {
   uint4 list[2];  // its tile's list, a byte a slot
@@ -40,15 +41,16 @@ void main(uint3 id : SV_DispatchThreadID) {
     const Light light = lights[index];
     const float3 to_light = light.light.xyz - record.position;
     const float reached = length(to_light);
-    if (reached >= light.light.w) continue;
-    const float falloff = 1.f - (reached / light.light.w);
-    const float lit = light.brightness * falloff * falloff * max(dot(to_light, record.normal) / max(reached, 1e-9f), 0.f);
+    const float2 falloff = max(1.f - (reached / float2(light.light.w, light.traced_reach > 0.f ? light.traced_reach : light.light.w)), 0.f);
+    if (all(falloff == 0.f)) continue;
+    // By its draw and by the list.
+    const float2 lit = light.brightness * falloff * falloff * max(dot(to_light, record.normal) / max(reached, 1e-9f), 0.f);
     bool in_tile = false;
     [loop]
     for (uint slot = 0u; slot < 32u; ++slot) {
       if (int((record.list[slot >> 4][(slot >> 2) & 3u] >> ((slot & 3u) * 8u)) & 0xFFu) == light.listed) in_tile = true;
     }
-    sum += lit * float3(1.f, (record.di != 0u && in_tile) ? 1.f : 0.f, RtLocalLightVisibility(pixel, light.light));
+    sum += float3(lit.x, (record.di != 0u && in_tile) ? lit.y : 0.f, lit.x * RtLocalLightVisibility(pixel, light.light));
   }
   sums[id.x] = float4(sum, 0.f);
 }

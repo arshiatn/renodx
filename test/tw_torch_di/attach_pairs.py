@@ -32,8 +32,12 @@ def in_port_branch(addon, line):
     """`line` is inside an `if constexpr (ATTILA64) {` block still open there."""
     before = addon[:addon.index(line)]
     start = before.rfind('if constexpr (ATTILA64) {')
-    inside = before[start:]
-    return start >= 0 and '} else {' not in inside and inside.count('{') > inside.count('}')
+    depth = 0
+    for brace in re.findall(r'[{}]', before[start:]):
+        depth += 1 if brace == '{' else -1
+        if depth == 0:  # its end (an else too); a block opened after it is another
+            return False
+    return start >= 0
 
 
 def problems(addon, host):

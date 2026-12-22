@@ -13,6 +13,7 @@
 //    hdr_to_screen, the swap chain shader, NVIDIA's. HDR (PsychoV35, scRGB) within 4 R16F steps, SDR within 2, in 99.9 % of
 //    the channels it changes. CONTROL: sharpened before hdr_to_screen (the first build's place): over 10 % past that.
 // N8 a lost device: nothing of the pass held; another device's end leaves it.
+// N9 a frame no shader can read (the 32-bit add-on's on an scRGB output): there sharpened as a readable one, byte for byte.
 // CONTROL: NVIDIA's shader for SDR (H0) in place of H1: N1's compare must fail.
 #include <windows.h>
 #include <DirectXPackedVector.h>
@@ -297,8 +298,9 @@ int wmain(int argc, wchar_t** argv) {
     if (index % 4 != 3) picture[index] = XMConvertFloatToHalf(Power(XMConvertHalfToFloat(light[index]), 1.f / 2.2f));
   }
   auto& pass = nis::internal::state.pass;
-  const auto sharpened = [&](const Picture& input, float sharpness, const ShaderInjectData& look, bool* ran) {
-    const auto frame = Upload(DXGI_FORMAT_R16G16B16A16_TYPELESS, input.data(), W * 8, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
+  const auto sharpened = [&](const Picture& input, float sharpness, const ShaderInjectData& look, bool* ran,
+                             UINT bind_flags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET) {
+    const auto frame = Upload(DXGI_FORMAT_R16G16B16A16_TYPELESS, input.data(), W * 8, bind_flags);
     constexpr D3D11_RENDER_TARGET_VIEW_DESC VIEW = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D};
     ComPtr<ID3D11RenderTargetView> target;
     device->CreateRenderTargetView(frame.Get(), &VIEW, &target);
@@ -408,6 +410,16 @@ int wmain(int argc, wchar_t** argv) {
   }
   const ShaderInjectData hdr = Look(3.f, 1.f, 203.f, 203.f, 1.f);
   Check(sharpened(picture, 0.f, hdr, &ran) == picture && !ran, "N3 sharpness 0: nothing runs, the same bytes");
+  // N9: a frame no shader can read, as the 32-bit add-on's on an scRGB output (its swap chain's back buffer).
+  {
+    const Picture readable = sharpened(picture, 1.f, hdr, &ran);
+    const Picture unreadable = sharpened(picture, 1.f, hdr, &ran, D3D11_BIND_RENDER_TARGET);
+#if defined(_WIN64)
+    Check(!ran && unreadable == picture, "N9 64-bit, a frame no shader can read: left as it was (none there)");
+#else
+    Check(ran && unreadable == readable && readable != picture, "N9 32-bit, a frame no shader can read: sharpened, the bytes of a readable one");
+#endif
+  }
   // N8.
   mock::Device ours_lost;
   ours_lost.native = device;
