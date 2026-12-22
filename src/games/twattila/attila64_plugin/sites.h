@@ -2534,7 +2534,7 @@ inline constexpr std::array<HeldRange, 101> HELD_RANGES = {{
     {.lo = 0x3418cf9, .hi = 0x3418d0a, .row = ROW_GAME_CODE, .label = LABEL_HAS_ITEMS_3418CF9, .span_hash = 0x6923a3f90f546de4, .whole_hash = 0xc2ea7125a7538ced},
     {.lo = 0x3418dbb, .hi = 0x3418dcb, .row = ROW_GAME_CODE, .label = LABEL_HAS_ITEMS_3418DBB, .span_hash = 0x6923a3f90f546de4, .whole_hash = 0xb4bca97fd4bdd1fd},
     {.lo = 0x3418e62, .hi = 0x3418e72, .row = ROW_GAME_CODE, .label = LABEL_HAS_ITEMS_3418E62, .span_hash = 0x6923a3f90f546de4, .whole_hash = 0xb4bca97fd4bdd1fd},
-    {.lo = 0x32a9b90, .hi = 0x32a9cb6, .row = ROW_GAME_CODE, .label = LABEL_FLAG_AHEAD_32A9B90, .span_hash = 0xa342cafbd2b2210c, .whole_hash = 0xeb8966e9a9711bfc},
+    {.lo = 0x32a9b6a, .hi = 0x32a9cb6, .row = ROW_GAME_CODE, .label = LABEL_FLAG_AHEAD_32A9B90, .span_hash = 0x8dd049614cf52a28, .whole_hash = 0x90843f7e46c50bd0},
     {.lo = 0x846f6f, .hi = 0x846f99, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_846F6F, .span_hash = 0xec66be9ccd114bc0, .whole_hash = 0xb061bca317a8ffe9},
     {.lo = 0x847073, .hi = 0x84709d, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_847073, .span_hash = 0xbf5dda0fd4200087, .whole_hash = 0xcf95a1f8ef686e42},
     {.lo = 0x84718f, .hi = 0x8471b9, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_84718F, .span_hash = 0x812c4784fe073676, .whole_hash = 0x668c5014efb20b33},
