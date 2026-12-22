@@ -53,6 +53,20 @@ namespace torch = rysesonofrome::torch_shadows;
 using Microsoft::WRL::ComPtr;
 using LightEntry = torch::internal::LightEntry;
 
+// ReShade's exports, for the header's log lines and the constants' copies.
+extern "C" __declspec(dllexport) const char* const NAME = "Ryse torch shadows test";
+extern "C" {
+__declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
+__declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
+__declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) {}
+__declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char*, const char*, char*, size_t*) { return false; }
+__declspec(dllexport) void ReShadeSetConfigValue(void*, void*, const char*, const char*, const char*) {}
+__declspec(dllexport) void ReShadeRegisterEvent(reshade::addon_event, void*) {}
+__declspec(dllexport) void ReShadeRegisterEventForAddon(void*, reshade::addon_event, void*) {}
+__declspec(dllexport) void ReShadeUnregisterEvent(reshade::addon_event, void*) {}
+__declspec(dllexport) void ReShadeUnregisterEventForAddon(void*, reshade::addon_event, void*) {}
+}
+
 namespace {
 
 int failures = 0;
@@ -73,6 +87,21 @@ int planted_failures = 0;
 
 ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
+
+// One part of the test; a crash in it fails it alone.
+void Part(void (*run)(const void*), const void* argument, const char* name) {
+  __try {
+    run(argument);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    std::printf("FAIL %s: crash 0x%08lx\n", name, GetExceptionCode());
+    quiet = false;
+    ++failures;
+  }
+}
+template <typename Run>
+void Part(const char* name, const Run& run) {
+  Part([](const void* argument) { (*static_cast<const Run*>(argument))(); }, &run, name);
+}
 
 uint32_t seed = 9001;
 float Random(float low = 0.f, float high = 1.f) {
@@ -675,14 +704,24 @@ bool ApplyTo(const Mask& mask, const Scene& scene, const torch::Traced& traced) 
 
 size_t WrongValues(const std::vector<uint16_t>& got, const Mask& mask, const Wanted& wanted) {
   size_t wrong = 0;
+  std::array<size_t, 3> by_kind = {};  // written where the game's should stay, not written, the other answer
   for (size_t index = 0; index < got.size(); ++index) {
     const int8_t want = wanted.values[index];
-    if (want == 2) {
-      if (got[index] != mask.game[index] && got[index] != 0 && got[index] != HALF_ONE) ++wrong;
+    const bool as_the_game = got[index] == mask.game[index];
+    if (want == 2 ? (as_the_game || got[index] == 0 || got[index] == HALF_ONE)
+                  : got[index] == (want < 0 ? mask.game[index] : (want == 0 ? uint16_t{0} : HALF_ONE))) {
       continue;
     }
-    if (got[index] != (want < 0 ? mask.game[index] : (want == 0 ? uint16_t{0} : HALF_ONE))) ++wrong;
+    ++by_kind[want < 0 ? 0 : (as_the_game ? 1 : 2)];
+    if (++wrong > 4 || quiet) continue;
+    D3D11_TEXTURE2D_DESC desc = {};
+    mask.texture.texture->GetDesc(&desc);
+    const size_t pixels = size_t{desc.Width} * desc.Height;
+    const size_t pixel = (index / 4) % pixels;
+    std::printf("    wrong: slice %zu channel %zu at %zu, %zu: 0x%04x for %d (the game's 0x%04x)\n", index / 4 / pixels, index % 4, pixel % desc.Width,
+                pixel / desc.Width, got[index], int(want), mask.game[index]);
   }
+  if (wrong != 0 && !quiet) std::printf("    %zu written on the game's, %zu not written, %zu the other answer\n", by_kind[0], by_kind[1], by_kind[2]);
   return wrong;
 }
 
@@ -1637,54 +1676,60 @@ int main(int argc, char** argv) {
   const Atlas atlas = MakeAtlas(ATLAS);
   const Scene odd = MakeScene(641, 359);
   const Scene large = MakeScene(1280, 720);
-  TestList(odd);
+  Part("T1", [&] { TestList(odd); });
   std::printf("T2 the mask\n");
-  for (const UINT slices : {3u, 5u}) {
-    CHECK(TestMask(odd, slices, atlas) == 0);
-    CHECK(TestMask(large, slices, atlas) == 0);
-  }
-  TestSameBits(odd, atlas);
-  TestFaces();
+  Part("T2", [&] {
+    for (const UINT slices : {3u, 5u}) {
+      CHECK(TestMask(odd, slices, atlas) == 0);
+      CHECK(TestMask(large, slices, atlas) == 0);
+    }
+  });
+  Part("T9 / T6", [&] { TestSameBits(odd, atlas); });
+  Part("T3", [&] { TestFaces(); });
   std::printf("T4 the game's own lighting\n");
   const auto game = ReadFile(dumps / "0x897232B5.cs_5_0.cso");
   const auto game_sun = ReadFile(argv[3]);
   const auto& plain = rysesonofrome::tiled_lights_cs::CODE;
   const auto& sun = rysesonofrome::tiled_lights_488bf732_cs::CODE;
-  CHECK(TestLighting(odd, game, "0x897232B5", atlas) <= 1e-4);
-  CHECK(TestLighting(odd, game_sun, "0x488BF732", atlas) <= 1e-4);
-  CHECK(TestLighting(odd, {plain.begin(), plain.end()}, "our 0x897232B5", atlas) <= 1e-4);
-  CHECK(TestLighting(odd, {sun.begin(), sun.end()}, "our 0x488BF732", atlas) <= 1e-4);
+  Part("T4", [&] {
+    CHECK(TestLighting(odd, game, "0x897232B5", atlas) <= 1e-4);
+    CHECK(TestLighting(odd, game_sun, "0x488BF732", atlas) <= 1e-4);
+    CHECK(TestLighting(odd, {plain.begin(), plain.end()}, "our 0x897232B5", atlas) <= 1e-4);
+    CHECK(TestLighting(odd, {sun.begin(), sun.end()}, "our 0x488BF732", atlas) <= 1e-4);
+  });
 
   std::printf("T5 planted faults (each must be caught)\n");
-  const auto caught = [](const char* fault, bool seen) {
-    std::printf("  %s: %s\n", fault, seen ? "caught" : "NOT CAUGHT");
-    CHECK(seen);
-  };
-  quiet = true;
-  const size_t wrong_channel = TestMask(odd, 3, atlas, [](std::vector<MadeLamp>* lamps) { (*lamps)[2].mask_places[0] ^= 1u; (*lamps)[2].mask_places[2] ^= 1u; }, false);
-  const size_t wrong_slice = TestMask(odd, 3, atlas, [](std::vector<MadeLamp>* lamps) { for (auto& place : (*lamps)[2].mask_places) place = (place + 4) % 12; }, false);
-  const auto mask_wrong = [&] { return TestMask(odd, 3, atlas, {}, false); };
-  const size_t no_face = WithShader(repository, "const uint face_word = lamps[index].faces[face];", "const uint face_word = lamps[index].faces[0];", mask_wrong);
-  const size_t world_metres = WithShader(repository, "position.xyz - camera_position.xyz, 1.f)", "position.xyz, 1.f)", mask_wrong);
-  const std::string away = "if (planar && dot(normal, to_lamp) <= start_offset + (TURNED_AWAY_MARGIN * lamp_distance)) continue;";
-  const size_t no_away = WithShader(repository, away, "", mask_wrong);
-  const size_t undrawn = WithShader(repository, "if ((face_word & FACE_TRACED) == 0u) continue;", "", mask_wrong);
-  const double away_light = WithShader(repository, away, "", [&] { return TestLighting(odd, game, "", atlas, false); });
-  const double metres_light = WithShader(repository, "position.xyz - camera_position.xyz, 1.f)", "position.xyz, 1.f)", [&] { return TestLighting(odd, game, "", atlas, false); });
-  const double face_light = WithShader(repository, "const uint face_word = lamps[index].faces[face];", "const uint face_word = lamps[index].faces[0];",
-                                       [&] { return TestLighting(odd, game, "", atlas, false); });
-  quiet = false;
-  caught("a wrong channel", wrong_channel > 0);
-  caught("the slice after", wrong_slice > 0);
-  caught("no face rule", no_face > 0 && face_light > 1e-4);
-  caught("the projector in world metres", world_metres > 0 && metres_light > 1e-4);
-  caught("no rule for turned-away surfaces", no_away > 0 && away_light > 1e-4);
-  caught("a square not drawn counted as drawn", undrawn > 0);
+  Part("T5", [&] {
+    const auto caught = [](const char* fault, bool seen) {
+      std::printf("  %s: %s\n", fault, seen ? "caught" : "NOT CAUGHT");
+      CHECK(seen);
+    };
+    quiet = true;
+    const size_t wrong_channel = TestMask(odd, 3, atlas, [](std::vector<MadeLamp>* lamps) { (*lamps)[2].mask_places[0] ^= 1u; (*lamps)[2].mask_places[2] ^= 1u; }, false);
+    const size_t wrong_slice = TestMask(odd, 3, atlas, [](std::vector<MadeLamp>* lamps) { for (auto& place : (*lamps)[2].mask_places) place = (place + 4) % 12; }, false);
+    const auto mask_wrong = [&] { return TestMask(odd, 3, atlas, {}, false); };
+    const size_t no_face = WithShader(repository, "const uint face_word = lamps[index].faces[face];", "const uint face_word = lamps[index].faces[0];", mask_wrong);
+    const size_t world_metres = WithShader(repository, "position.xyz - camera_position.xyz, 1.f)", "position.xyz, 1.f)", mask_wrong);
+    const std::string away = "if (planar && dot(normal, to_lamp) <= start_offset + (TURNED_AWAY_MARGIN * lamp_distance)) continue;";
+    const size_t no_away = WithShader(repository, away, "", mask_wrong);
+    const size_t undrawn = WithShader(repository, "if ((face_word & FACE_TRACED) == 0u) continue;", "", mask_wrong);
+    const double away_light = WithShader(repository, away, "", [&] { return TestLighting(odd, game, "", atlas, false); });
+    const double metres_light = WithShader(repository, "position.xyz - camera_position.xyz, 1.f)", "position.xyz, 1.f)", [&] { return TestLighting(odd, game, "", atlas, false); });
+    const double face_light = WithShader(repository, "const uint face_word = lamps[index].faces[face];", "const uint face_word = lamps[index].faces[0];",
+                                         [&] { return TestLighting(odd, game, "", atlas, false); });
+    quiet = false;
+    caught("a wrong channel", wrong_channel > 0);
+    caught("the slice after", wrong_slice > 0);
+    caught("no face rule", no_face > 0 && face_light > 1e-4);
+    caught("the projector in world metres", world_metres > 0 && metres_light > 1e-4);
+    caught("no rule for turned-away surfaces", no_away > 0 && away_light > 1e-4);
+    caught("a square not drawn counted as drawn", undrawn > 0);
+  });
 
-  TestHelper(repository, atlas);
-  TestSquares(odd);
-  TestTaking(odd, atlas);
-  TestCasterShaders(argv[4]);
+  Part("T8", [&] { TestHelper(repository, atlas); });
+  Part("T7 squares", [&] { TestSquares(odd); });
+  Part("T7 taking", [&] { TestTaking(odd, atlas); });
+  Part("T7 shaders", [&] { TestCasterShaders(argv[4]); });
   torch::Release();
   std::printf("%s: %d failure(s); %.2f GB at most\n", (failures == 0) ? "ALL PASS" : "FAILED", failures, tw_test::PrivateGb(true));
   return (failures == 0) ? 0 : 1;
