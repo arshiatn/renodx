@@ -254,7 +254,7 @@ struct Bake {
   uint32_t draws = 0;  // this frame's, the levels' together
 };
 
-// The levels' depths, 32 bits or 16. Textures of their own: the game's shaders read a depth as a Texture2D, never as an array's slice.
+// The levels' depths, 32 bits or 16 (the game's own is 24). Textures of their own: the game's shaders read a depth as a Texture2D, never as an array's slice.
 inline bool CreateDepths(ID3D11Device* device, bool whole, Bake* bake) {
   const D3D11_TEXTURE2D_DESC desc = {
       .Width = bake->size,

@@ -37,7 +37,10 @@ extern "C" __declspec(dllexport) const char* const NAME = "Terrain bake glue tes
 extern "C" {
 __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
 __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
-__declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { log_lines.emplace_back(message); }
+__declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
+  log_lines.emplace_back(message);
+  if (log_lines.back().find("Terrain at ray hits") != std::string::npos) std::printf("  log: %s\n", message);
+}
 __declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char*, const char*, char*, size_t*) { return false; }
 __declspec(dllexport) void ReShadeSetConfigValue(void*, void*, const char*, const char*, const char*) {}
 __declspec(dllexport) void ReShadeRegisterEvent(Event event, void* callback) { event_lists[static_cast<size_t>(event)].push_back(callback); }
@@ -338,14 +341,23 @@ int main(int count, char** arguments) {
   auto output = HandOver();
   bar("nothing is baked before a join was seen", runtime.bake.size == 0 && output && output->join == terrain::JOIN_FULL && output->levels.front().half_width == 0.f);
   Present();
+  // Frames until one is baked: a frame after the levels went has none yet.
+  const auto baked_again = [&]() {
+    for (int tries = 0; tries < 4; ++tries) {
+      GameFrame(view_a);
+      output = HandOver();
+      Present();
+      if (IsBaked(output)) return true;
+    }
+    return false;
+  };
   const uint64_t empty = UsedMemory();
   GameFrame(view_a);
   output = HandOver();
   bar("the next frame is baked", IsBaked(output) && output->size == size && output->generation == 1 && runtime.bake.draws > 0);
   Require(IsBaked(output), "a baked frame");
   const uint32_t draws = runtime.bake.draws;
-  const Result plain = CompareHits(view_a, *output, {}, 0x4EF8E3EA);
-  bar("(i) through the hooks", say("through the hooks", plain));
+  bar("(i) through the hooks", say("through the hooks", CompareHits(view_a, *output, {}, 0x4EF8E3EA)));
   bar("nothing is baked after the hand-over", runtime.bake.draws == draws);
   bar("the rocks' blends come by their depth draws", output->rock_blends == std::vector<uint32_t>(rocks.size(), ALL_ADD));
   WaitForCard();
@@ -389,7 +401,7 @@ int main(int count, char** arguments) {
   SetMainCamera(view_a, false);
   DrawGame(view_a, {});
   output = HandOver();
-  bar("another camera's draws are not baked", output && !IsBaked(output) && output->levels.front().half_width == 0.f);
+  bar("another camera's draws are not baked, its join is not the frame's", !output && runtime.begun_frame != runtime.frame);
   Present();
 
   // 6. The upscaler's biased samplers.
@@ -399,6 +411,18 @@ int main(int count, char** arguments) {
     desc.MipLODBias = -3.f;
     CHECK_HR(device->CreateSamplerState(&desc, biased_clone.GetAddressOf()));
     const auto slots = lod_bias::SlotsFor(game_device.get(), true);
+    // Both frames with the depths over the ground's own heights, which are read back some frames late.
+    for (int tries = 0; tries < 50 && !(IsBaked(output) && runtime.bake.ranges.front().height < 20.f); ++tries) {
+      WaitForCard();
+      Require(baked_again(), "a baked frame");
+    }
+    bar("the ground's heights are known", runtime.bake.heights && runtime.bake.ranges.front().height < 20.f);
+    GameFrame(view_a);
+    output = HandOver();
+    Require(IsBaked(output), "a baked frame");
+    const Result unbiased = CompareHits(view_a, *output, {}, 0x4EF8E3EA);
+    say("without clones", unbiased);
+    Present();
     slots->tracking = true;
     slots->biased = true;
     upscaler_biases = true;
@@ -412,8 +436,8 @@ int main(int count, char** arguments) {
     const Result biased = CompareHits(view_a, *output, {}, 0x4EF8E3EA);
     say("with the upscaler's clones bound", biased);
     cell("a layer drawn again reads through the game's samplers",
-         biased.all_ground.colour_mean == plain.all_ground.colour_mean && biased.all_ground.colour_95 == plain.all_ground.colour_95
-             && biased.all_ground.gloss_mean == plain.all_ground.gloss_mean);
+         biased.all_ground.colour_mean == unbiased.all_ground.colour_mean && biased.all_ground.colour_95 == unbiased.all_ground.colour_95
+             && biased.all_ground.gloss_mean == unbiased.all_ground.gloss_mean);
     Present();
   }
 
@@ -465,10 +489,8 @@ int main(int count, char** arguments) {
   Present();
 
   // 8. A join without sums: nothing to bake, and the levels' memory goes.
-  GameFrame(view_a);
-  HandOver();
-  Present();
-  bar("the levels are there before", runtime.bake.size == size);
+  Require(baked_again() && baked_again(), "a baked frame");
+  output.reset();
   uint64_t before = UsedMemory();
   for (uint64_t index = 0; index < terrain::internal::RETAIN_FRAMES + 1; ++index) {
     GameFrame(view_a, {.join = 0xC219B2B6});
@@ -480,16 +502,7 @@ int main(int count, char** arguments) {
   bar("the levels go two frames after the last bake", runtime.bake.size == 0 && GivenBack(before, levels_bytes) >= 0.9);
 
   // 9. Another size, the sums shared with the helper's device.
-  const auto baked_again = [&]() {
-    for (int tries = 0; tries < 4; ++tries) {
-      GameFrame(view_a);
-      output = HandOver();
-      Present();
-      if (IsBaked(output)) return true;
-    }
-    return false;
-  };
-  Require(baked_again(), "a baked frame");
+  Require(baked_again() && baked_again(), "a baked frame");
   uint32_t generation = output->generation;
   output.reset();
   BeforeFree();
