@@ -10,8 +10,8 @@ Buffer<float4> captured : register(t0);
 Buffer<float2> captured_uv : register(t1);
 RWTexture2D<float4> vertices : register(u0);
 #if defined(RT_VERTICES_UV_SCALES)
-// rt_core Host::mask_uv_scales: the frame's masks read at the UV times a material register, by first vertex (first vertex,
-// vertices, the register's components for u and v), and each one's register as its draw had it.
+// rt_core Host::mask_uv_scales: the frame's masks read at a scaled or moved UV, by first vertex (Runtime::UvScale, 3 texels a
+// mask), and each one's two material registers (its scale's, its offset's) as its draw had them.
 Buffer<uint4> uv_scale_ranges : register(t2);
 Buffer<float4> uv_scales : register(t3);
 #endif
@@ -25,8 +25,8 @@ cbuffer rt_vertices : register(b0)
 #endif
 }
 
-// Captured vertex `id`'s UV (a clip-space capture's foliage); with RT_VERTICES_UV_SCALES times its draw's register where it is
-// a scaled mask's.
+// Captured vertex `id`'s UV (a clip-space capture's foliage); with RT_VERTICES_UV_SCALES scaled and moved as its draw's
+// pixel shader does where it is a scaled mask's.
 float2 CapturedUv(uint id)
 {
   float2 uv = captured_uv[id];
@@ -36,16 +36,29 @@ float2 CapturedUv(uint id)
   [loop]
   while (low < high) {
     const uint middle = (low + high) / 2u;
-    if (uv_scale_ranges[middle].x <= id) {
+    if (uv_scale_ranges[middle * 3u].x <= id) {
       low = middle + 1u;
     } else {
       high = middle;
     }
   }
   if (low != 0u) {
-    const uint4 range = uv_scale_ranges[low - 1u];
-    const float4 scale = uv_scales[low - 1u];
-    if (id - range.x < range.y) uv *= float2(scale[range.z], scale[range.w]);
+    const uint first = (low - 1u) * 3u;
+    const uint4 range = uv_scale_ranges[first];  // first vertex, vertices, the registers there are, their components
+    if (id - range.x < range.y) {
+      const float4 numbers = asfloat(uv_scale_ranges[first + 1u]);  // the scale, the offset
+      float2 scale = numbers.xy;
+      float2 offset = numbers.zw;
+      if ((range.z & 1u) != 0u) {
+        const float4 material = uv_scales[(low - 1u) * 2u];
+        scale *= float2(material[range.w & 3u], material[(range.w >> 2u) & 3u]);
+      }
+      if ((range.z & 2u) != 0u) {
+        const float4 material = uv_scales[(low - 1u) * 2u + 1u];
+        offset += asfloat(uv_scale_ranges[first + 2u].xy) * float2(material[(range.w >> 4u) & 3u], material[(range.w >> 6u) & 3u]);
+      }
+      uv = uv * scale + offset;
+    }
   }
 #endif
   return uv;
