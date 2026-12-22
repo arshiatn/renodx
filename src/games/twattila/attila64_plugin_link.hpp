@@ -85,6 +85,7 @@ inline std::atomic<SoldierMovesReader> soldier_moves_reader = nullptr;
 enum class RestartSwitch : uint8_t {
   SPRITE_SHADOW_BUILD,
   PARALLEL_NODE_CLEARS,
+  SOLDIER_PACK,
   LIST_WARM,
   SOUND_GUARD,
   GAME_CODE_AVX2,
@@ -103,6 +104,7 @@ enum class RestartSwitch : uint8_t {
   SQRT_IN_PLACE,
   HAS_ITEMS,
   FLAG_AHEAD,
+  SOLDIER_RUNS,
   COUNT
 };
 
@@ -172,6 +174,7 @@ inline constexpr auto FASTER_GAME_CODE_KEY = Narrow(plugin::INI_FASTER_GAME_CODE
 inline constexpr auto ANIMATION_PAGES_KEY = Narrow(plugin::INI_ANIMATION_PAGES);
 inline constexpr auto SPRITE_SHADOW_BUILD_KEY = Narrow(plugin::INI_SPRITE_SHADOW_BUILD);
 inline constexpr auto PARALLEL_NODE_CLEARS_KEY = Narrow(plugin::INI_PARALLEL_NODE_CLEARS);
+inline constexpr auto PACK_ROWS_KEY = Narrow(plugin::INI_PACK_ROWS);
 inline constexpr auto LIST_WARM_KEY = Narrow(plugin::INI_LIST_WARM);
 inline constexpr auto SOUND_GUARD_KEY = Narrow(plugin::INI_SOUND_GUARD);
 inline constexpr auto GAME_CODE_AVX2_KEY = Narrow(plugin::INI_GAME_CODE_AVX2);
@@ -188,6 +191,7 @@ inline constexpr auto PERFFIX_BLOCKS_KEY = Narrow(plugin::INI_PERFFIX_BLOCKS);
 inline constexpr auto DETAIL_POOL_KEY = Narrow(plugin::INI_DETAIL_POOL);
 inline constexpr auto OBJECT_LIST_SORT_KEY = Narrow(plugin::INI_OBJECT_LIST_SORT);
 inline constexpr auto SQRT_IN_PLACE_KEY = Narrow(plugin::INI_SQRT_IN_PLACE);
+inline constexpr auto SOLDIER_RUNS_KEY = Narrow(plugin::INI_SOLDIER_RUNS);
 inline constexpr auto HAS_ITEMS_KEY = Narrow(plugin::INI_HAS_ITEMS);
 inline constexpr auto FLAG_AHEAD_KEY = Narrow(plugin::INI_FLAG_AHEAD);
 
@@ -250,6 +254,9 @@ inline constexpr SwitchKey SWITCH_KEYS[] = {
      .name = SPRITE_SHADOW_BUILD_KEY.data(), .row = plugin::ROW_SPRITE_SHADOWS, .absent = 0, .on_only_at_one = true},
     {.restart_switch = RestartSwitch::PARALLEL_NODE_CLEARS,
      .name = PARALLEL_NODE_CLEARS_KEY.data(), .row = plugin::ROW_NODE_CLEARS, .absent = plugin::PARALLEL_NODE_CLEARS_DEFAULT},
+    // The soldier pack lives behind the bone flush row's hook. 2 is its check mode: on, for one start.
+    {.restart_switch = RestartSwitch::SOLDIER_PACK,
+     .name = PACK_ROWS_KEY.data(), .row = plugin::ROW_BONE_FLUSH, .absent = plugin::PACK_ROWS_DEFAULT},
     {.restart_switch = RestartSwitch::LIST_WARM,
      .name = LIST_WARM_KEY.data(), .row = plugin::ROW_LIST_WARM, .absent = plugin::LIST_WARM_DEFAULT},
     // The sound guard: no key is on, as the plugin reads it (lane P1's c8: 0 skips the relay, the row stays offered).
@@ -301,6 +308,10 @@ inline constexpr SwitchKey SWITCH_KEYS[] = {
      .name = FLAG_AHEAD_KEY.data(),
      .row = plugin::ROW_GAME_CODE,
      .absent = plugin::FLAG_AHEAD_DEFAULT},
+    {.restart_switch = RestartSwitch::SOLDIER_RUNS,
+     .name = SOLDIER_RUNS_KEY.data(),
+     .row = plugin::ROW_SOLDIER_RUNS,
+     .absent = plugin::SOLDIER_RUNS_DEFAULT},
 };
 static_assert(std::size(SWITCH_KEYS) == static_cast<size_t>(RestartSwitch::COUNT) && [] {
   for (size_t index = 0; index < std::size(SWITCH_KEYS); ++index) {

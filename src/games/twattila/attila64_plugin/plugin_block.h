@@ -649,6 +649,13 @@ inline constexpr int FATIGUE_MEMO_DEFAULT = 1;
 // The add-on writes 0 or 1.
 inline constexpr wchar_t INI_PARALLEL_NODE_CLEARS[] = L"ParallelNodeClears";
 inline constexpr int PARALLEL_NODE_CLEARS_DEFAULT = 1;
+// Soldier Pack on Several Cores for the next start, a whole number (ProfileInt): 0, or no key, keeps the game's own loop
+// behind the bone flush row's hook; 2 is the check mode (each call runs ours, then the game's own, and compares; a
+// test's, never a player's); any other number runs ours (pack_rows.hpp). Off until its check run has passed. The add-on
+// writes 0 or 1.
+inline constexpr wchar_t INI_PACK_ROWS[] = L"PackRows";
+inline constexpr int PACK_ROWS_DEFAULT = 0;
+inline constexpr int PACK_ROWS_CHECK = 2;
 // List Warm for the next start, a whole number (ProfileInt): 0 prefetches nothing in the list warm row's hook (the row
 // is still checked, and in when its checks pass), any other number, or no key, prefetches while Soldier Runs is off (its
 // marks load the same data). The add-on writes 0 or 1.
@@ -656,8 +663,7 @@ inline constexpr wchar_t INI_LIST_WARM[] = L"ListWarm";
 inline constexpr int LIST_WARM_DEFAULT = 1;
 // Soldier Runs for the next start, a whole number (ProfileInt): 0 leaves the soldier runs row's two hooks out, so the
 // game's loops run as they are (the row is still checked, and in when its checks pass), any other number, or no key, uses
-// the marks.
-// The add-on writes 0 or 1.
+// the marks. The add-on writes 0 or 1.
 inline constexpr wchar_t INI_SOLDIER_RUNS[] = L"SoldierRuns";
 inline constexpr int SOLDIER_RUNS_DEFAULT = 1;
 // A test key of [Attila64Plugin.Values], the ini alone (ProfileInt), read once at init and never written by the
@@ -673,8 +679,8 @@ inline constexpr int CONTACT_PREFETCH_DEFAULT = 1;
 inline constexpr wchar_t INI_SOUND_GUARD[] = L"SoundGuard";
 // Cached Particle Count for the next start, a whole number (ProfileInt): 0, or no key, leaves the particle sum row's
 // three hooks passing every call on (the row is still checked, and in when its checks pass); any other number answers
-// a view's second sum of one generation from the first (hooks.hpp ParticleSumEntry). Off until its check run has
-// passed. The add-on writes 0 or 1.
+// a view's second sum of one generation from the first (hooks.hpp ParticleSumEntry), and the first from a thread that has
+// counted it ahead (particle_ahead.hpp). Off until its check run has passed. The add-on writes 0 or 1.
 inline constexpr wchar_t INI_CACHED_PARTICLE_COUNT[] = L"CachedParticleCount";
 inline constexpr int CACHED_PARTICLE_COUNT_DEFAULT = 0;
 // Unit Copy for the next start, a whole number (ProfileInt): 0, or no key, keeps the game's own copies in the unit copy
