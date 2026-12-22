@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <format>
@@ -29,7 +30,8 @@ inline constexpr uint64_t CLUSTER_BLOCK_BYTES = 128;  // NVAPI_D3D12_RAYTRACING_
 inline constexpr uint64_t ClusterBlocks(uint64_t bytes) { return (bytes + CLUSTER_BLOCK_BYTES - 1) / CLUSTER_BLOCK_BYTES; }
 
 // The room `count` template instances take when each may be as large as the driver's most. An EXPLICIT query answers for one
-// result, an IMPLICIT one for all of them (DirectX-Specs Raytracing2.md:542): this takes the EXPLICIT answer.
+// result, an IMPLICIT one for all of them (DirectX-Specs Raytracing2.md:542): this takes the EXPLICIT answer. For EXPLICIT
+// places and address space only: the room of an IMPLICIT batch is the driver's answer for that whole batch.
 inline constexpr uint64_t RoomBytes(uint64_t explicit_answer, uint32_t count) {
   return ClusterBlocks(explicit_answer) * CLUSTER_BLOCK_BYTES * count;
 }
@@ -78,7 +80,7 @@ inline std::optional<ClusterPlaces> SumPlaces(std::span<const uint32_t> sizes, u
 // A size question's argument, NVAPI's MULTI_INDIRECT_INSTANTIATE_TEMPLATE_ARGS: no corners ("the maximum size for all
 // possible vertex inputs", nvapi.h), and the cluster id and geometry number the largest a frame builds with. [OURS: NVIDIA
 // asks and builds with geometry number 0 (renderer_raytrace_clusters.cpp:956); we build with the cluster's number, and
-// nvapi.h doesn't say whether the size depends on it.]
+// nvapi.h doesn't say whether the size depends on it. On an RTX 5090 it doesn't.]
 inline std::array<uint32_t, 8> SizeArguments(uint64_t template_address, uint32_t cluster_limit) {
   return {cluster_limit - 1, cluster_limit - 1, static_cast<uint32_t>(template_address), static_cast<uint32_t>(template_address >> 32),
           0, 0, 0, 0};
@@ -99,43 +101,80 @@ struct SizeRequest {
 };
 
 // A slot's answers, `sizes` in the order asked, given to use(request, sizes) one set at a time; the slot's list is empty
-// after it, so no answer is read twice. The caller empties the list itself (clear) when the driver refused the question: the
-// read-back then still holds an older request's sizes.
+// after it, so no answer is read twice. The caller empties the list itself (clear) when the driver refused the question or the
+// templates' build: the read-back then still holds an older request's sizes.
 template <typename Use>
 void TakeSizes(std::vector<SizeRequest>* asked, std::span<const uint32_t> sizes, const Use& use) {
   size_t first = 0;
   for (const SizeRequest& request : std::exchange(*asked, {})) {
-    if (first + request.count > sizes.size()) return;
+    assert(first + request.count <= sizes.size());
     use(request, sizes.subspan(first, request.count));
     first += request.count;
   }
 }
 
-// The CLASes' memory, in bytes: this frame's template instances from 0, then the clusters built from triangles. `limit`: the
-// most it may grow to; the caller lowers it to `mapped` when a growth is refused.
+// The CLASes' memory, in bytes: this frame's template instances from 0, then the clusters built from triangles.
 struct ClusterBudget {
   // [NV: vk_lod_clusters 5da505b scene_streaming_utils.hpp:24, :45-46 and docs/clas_allocation.md:15-24, a strictly growing
   // sparse buffer in steps of 128 MiB]
   static constexpr uint64_t STEP_BYTES = 128ull << 20;
 
   uint64_t mapped = 0;
-  uint64_t limit = 0;
+  uint64_t limit = 0;    // the most it may grow to; a refused growth doesn't lower it
+  bool refused = false;  // the last growth's last step was
 
-  // `kept_free`: bytes another run needs behind this one.
+  // `kept_free`: bytes another run needs behind this one. `wanted` may be a refused query's UINT64_MAX.
   [[nodiscard]] constexpr bool Fits(uint64_t used, uint64_t wanted, uint64_t kept_free) const {
-    return used + wanted + kept_free <= mapped;
+    return used <= mapped && wanted <= mapped - used && kept_free <= mapped - used - wanted;
   }
 
-  // Clusters built from triangles that fit from `built_start` on, when the driver may need `built_most` bytes for each.
-  [[nodiscard]] constexpr uint64_t BuiltThatFit(uint64_t built_start, uint64_t built_most) const {
-    return (built_start < mapped) ? (mapped - built_start) / built_most : 0;
+  // The bytes the template instances, placed first, leave free for the clusters built from triangles: all the last request's
+  // needed, or when both runs together needed more than is mapped, the same share of its need as the other run gets. [OURS:
+  // RTXMG lowers the detail of everything by one scale from the last build's load (update_tess_rate.hlsl); we have no detail
+  // to lower, so both runs leave clusters out by that load.]
+  [[nodiscard]] constexpr uint64_t KeptForBuilt(uint64_t last_templated_need, uint64_t last_built_need) const {
+    const uint64_t needed = last_templated_need + last_built_need;
+    if (needed <= mapped) return last_built_need;
+    return static_cast<uint64_t>(static_cast<double>(last_built_need) * (static_cast<double>(mapped) / static_cast<double>(needed)));
+  }
+
+  // Clusters built from triangles that fit from `built_start` on: `wanted`, or fewer, but the `admitted` ones Fits let in
+  // before. They are one IMPLICIT batch, so batch_bytes(count) is the driver's answer for that whole batch (UINT64_MAX: it
+  // refused): answers for its parts summed up are no upper bound (DirectX-Specs Raytracing2.md:542). One question when all fit.
+  template <typename BatchBytes>
+  [[nodiscard]] uint32_t BuiltThatFit(uint64_t built_start, uint32_t admitted, uint32_t wanted, const BatchBytes& batch_bytes) const {
+    const uint64_t room = mapped - std::min(built_start, mapped);
+    uint32_t fits = admitted;
+    uint32_t most = wanted;
+    for (uint32_t count = wanted; fits < most; count = fits + ((most - fits + 1) / 2)) {
+      if (batch_bytes(count) <= room) {
+        fits = count;
+      } else {
+        most = count - 1;
+      }
+    }
+    return fits;
   }
 
   // What should be mapped (a growth is due when that is more than `mapped`): a step to spare past the known bytes; none past
-  // the clusters still waiting for their size, whose bytes shrink when it is back.
+  // the clusters still waiting for their size, whose bytes shrink when it is back. After a refusal one step at a time.
   [[nodiscard]] constexpr uint64_t Target(uint64_t known, uint64_t waiting) const {
     const uint64_t wanted = std::max(known + waiting, known + STEP_BYTES);
-    return std::min((wanted + STEP_BYTES - 1) / STEP_BYTES * STEP_BYTES, limit);
+    const uint64_t target = std::min((wanted + STEP_BYTES - 1) / STEP_BYTES * STEP_BYTES, limit);
+    return refused ? std::min(target, mapped + STEP_BYTES) : target;
+  }
+
+  [[nodiscard]] constexpr uint64_t StepsTo(uint64_t target) const {
+    return (target - std::min(target, mapped) + STEP_BYTES - 1) / STEP_BYTES;
+  }
+
+  // A growth to `target` of which the card gave the first `steps` (asked for one after the other, up to the first refusal):
+  // they are kept, and nothing else changes, so the next request asks again [NV: vk_lod_clusters scene_streaming.cpp:535-550,
+  // :2655-2666: one step a request, a refused one returns 0]. The caller asks on its worker while `refused` is set. [OURS:
+  // the worker, as for every heap after the opening; NVIDIA grows inside the frame.]
+  constexpr void TakeSteps(uint64_t target, uint64_t steps) {
+    refused = steps < StepsTo(target);
+    mapped = std::max(mapped, std::min(target, mapped + (steps * STEP_BYTES)));
   }
 };
 
@@ -150,9 +189,10 @@ struct PlaceFaults {
 };
 
 // `places`: byte offsets in clas_ (one before it wraps around, so it is past the budget). A cluster's end counts the larger of
-// its two sizes.
+// its two sizes. The run built from triangles is one more entry: its start, and its whole answer twice (under 4 GB).
 inline PlaceFaults ComparePlaces(std::span<const uint64_t> places, std::span<const uint32_t> real_sizes,
                                  std::span<const uint32_t> asked_sizes, uint64_t budget_bytes) {
+  assert(places.size() == real_sizes.size() && places.size() == asked_sizes.size());
   PlaceFaults faults;
   const auto count_fault = [&](uint32_t cluster, uint32_t* count) {
     ++*count;
@@ -177,27 +217,32 @@ inline PlaceFaults ComparePlaces(std::span<const uint64_t> places, std::span<con
   return faults;
 }
 
-// The step log of one request (the check switch writes it, `tests.exe <log>` reads it): each write, wait and read of a byte
-// range, in the order recorded. The log starts with what the request finds: a MAP for each buffer's mapped bytes, a WRITE for
+// The step log of one request (the check switch writes it, `tests.exe <log>` reads it): each write, copy, wait and read of a
+// byte range, in the order recorded, the scratch every cluster call writes among them. The log starts with what the request finds: a MAP for each buffer's mapped bytes, a WRITE for
 // what earlier requests left in it, a WAIT on STEP_ALL. A writer's name says which request's data it is ("compact:41", a set's
 // "sized:12" with its templates' request), else what an earlier request left would pass for this one's.
 enum class StepKind : uint8_t {
   MAP,
-  WRITE,
-  WAIT,  // on the whole buffer, whatever its range says
-  READ,
+  WRITE,      // by a shader or a cluster call
+  COPY,       // a write by a copy (the buffer in COPY_DEST)
+  WAIT,       // on the whole buffer, whatever its range says; on one buffer: its transition or, for a read-back, the fence
+  READ,       // on the card
+  HOST_READ,  // on the processor, over before anything recorded after it
 };
-inline constexpr std::array<std::string_view, 4> STEP_NAMES = {"map", "write", "wait", "read"};
+inline constexpr std::array<std::string_view, 6> STEP_NAMES = {"map", "write", "copy", "wait", "read", "host_read"};
 inline constexpr std::string_view STEP_MARK = "RT step ";
 inline constexpr std::string_view STEP_ALL = "all";    // a WAIT on every buffer (a UAV barrier without a resource)
 inline constexpr std::string_view STEP_CLAS = "clas";  // clas_: no write in a request may meet an earlier one of it
+inline constexpr std::string_view STEP_TEMPLATES = "templates";
+// They rest in NON_PIXEL_SHADER_RESOURCE: a transition lies between a read and a write of them, not only at a copy.
+inline constexpr std::array<std::string_view, 3> STEP_SHADER_RESOURCES = {"cluster_args", "sway_args", "template_offsets"};
 
 struct Step {
   StepKind kind = StepKind::MAP;
   std::string buffer;  // no spaces, as `writer`
   uint64_t first = 0;
   uint64_t end = 0;
-  std::string writer = "-";  // a WRITE's own name; a READ's: who must have written the bytes last
+  std::string writer = "-";  // a write's own name; a read's: who must have written the bytes last
 };
 
 inline std::string StepLine(const Step& step) {
