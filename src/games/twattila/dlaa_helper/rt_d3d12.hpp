@@ -4359,11 +4359,12 @@ class RtScene12 {
     // A trace that asks Path-Traced Torch Light (RT_DI_LIGHTS) or the unified mode's primary (RT_DI_UNIFIED with neither its
     // primary nor its DI back to the hybrid: the primary needs DI, Trace's unified_primary), as recorded or as an edit (the
     // player's RENODX_TW_PLAY_DI_FLAGS, the resident's field edits) plays it, needs a v35 recording with the light surface
-    // and the DI textures (format 2, recorded while the addon asked DI). Without them neither runs and the unified GI waits
-    // every frame (" no primary"): refused, never played with them zeroed.
+    // and the DI textures (format 2, recorded while the addon asked DI). Without them neither runs and the older unified GI
+    // waits every frame (" no primary"): refused, never played with them zeroed. ReSTIR PT needs no listed light: the mode alone
+    // plays on any recording.
     const bool di_recorded = playback_.version >= 35 && playback_.textures.contains("light_surface")
                              && std::ranges::find(playback_.di_light_handles, uint64_t{0}) == playback_.di_light_handles.end();
-    const bool primary = (block->rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0
+    const bool primary = GiTwinTest() && (block->rt_di_flags & dlaa_bridge::RT_DI_UNIFIED) != 0
                          && (block->rt_di_flags & (dlaa_bridge::RT_DI_UNIFIED_HYBRID_PRIMARY | dlaa_bridge::RT_DI_UNIFIED_HYBRID_DI)) == 0;
     if (request.header.request == 1 && !di_recorded && (primary || (block->rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0)) {
       *report = std::format(
@@ -4533,6 +4534,10 @@ class RtScene12 {
     // Unset: as recorded.
     std::optional<uint32_t> path_bounces;
     if (!ReadWholeNumber("RENODX_TW_PLAY_PATH_BOUNCES", &path_bounces, report)) return false;
+    // RENODX_TW_PLAY_LIFT=<version> (tests: the unified mode's words on older recordings): every request read as that bridge
+    // version's where its own is older, the fields past its block at their defaults. Unset: as recorded.
+    std::optional<uint32_t> lift;
+    if (!ReadWholeNumber("RENODX_TW_PLAY_LIFT", &lift, report)) return false;
     // RENODX_TW_PLAY_LOOPS=<n> (Nsight Graphics' GPU trace): the requests n times over, each pass's frames after the last
     // pass's (the state loaded once: later passes are the same work, not the same pixels; only the first is dumped).
     std::array<wchar_t, 16> loops_value = {};
@@ -4687,6 +4692,7 @@ class RtScene12 {
         const auto edit = [&](dlaa_bridge::Shared* block) {
           const uint32_t recorded_flags = std::exchange(block->rt_flags, (block->rt_flags & ~trace_masks.second) | trace_masks.first);
           const uint32_t recorded_path_flags = std::exchange(block->rt_path_flags, (block->rt_path_flags & ~path_masks.second) | path_masks.first);
+          block->version = std::max(block->version, lift.value_or(0));
           const uint32_t recorded_di_flags = std::exchange(block->rt_di_flags, (block->rt_di_flags & ~di_masks.second) | di_masks.first);
           const uint32_t recorded_restir_flags = std::exchange(block->rt_restir_flags, (block->rt_restir_flags & ~restir_masks.second) | restir_masks.first);
           if (loop == 0
