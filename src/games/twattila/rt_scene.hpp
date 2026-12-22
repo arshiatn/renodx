@@ -123,7 +123,7 @@ struct Sliders {
   float reuse_lean = 1.f;
   float reuse_near = 1.f;
   float reuse_balanced = 1.f;
-  float bounce_history = 0.f;  // Bounce History Check: 0 Default, 1 RTXDI, 2 kajiya
+  float bounce_history = 0.f;  // Bounce History Check: 0 Default (RTXDI's form), 1 RTXDI, 2 kajiya
   float light_importance = 0.f;
   float light_steady = 0.f;
   // Torch and Fire Light / Shadows from Path Tracing (graphics_page.hpp Bindings::lights_in_bounce, light_ratio).
@@ -158,7 +158,7 @@ struct Sliders {
   float light_bounce_resolution = LIGHT_BOUNCE_RESOLUTION_DEFAULT;  // 0 full, 1 half, 2 quarter
   float path_bounces = PATH_BOUNCES_DEFAULT;
   float path_ambient = 0.f;  // Path-Traced Ambient (games InstallSunDraws gives the ambient cube's place)
-  float path_sky_apart = 1.f;
+  float path_sky_apart = 0.f;  // Own Sky Rays (the helper's own reuse alone): off, the sky's samples go through ReSTIR GI
   float path_kept_cube = 0.f;  // Path-Traced AO: the bounces' stand-in light from the game's cube
   float reflections = 0.f;
   float specular_occlusion = 0.f;
@@ -2916,15 +2916,18 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .key = "RayTracedPathSkyApart",
           .binding = &sliders->path_sky_apart,
           .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-          .default_value = 1.f,
+          .default_value = 0.f,
           .label = "Path-Traced AO: Own Sky Rays",
           .section = section,
           .tooltip = "The sky's light averaged from each pixel's own rays, as in Ray-Traced AO:\n"
                      "less noise, and more rays help. Off: through ReSTIR GI.\n"
-                     "Balanced ReSTIR Light Off and Basic always use them.",
+                     "Only while Lean or Near ReSTIR Reuse is off or Bounce History Check is kajiya.",
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && sliders->path_ambient != 0.f; },
-          .is_visible = [sliders] { return internal::ambient_cube != 0 && sliders->reuse_balanced == 2.f; },
+          .is_visible = [sliders] {
+            return internal::ambient_cube != 0 && sliders->reuse_balanced == 2.f
+                   && (sliders->reuse_lean == 0.f || sliders->reuse_near == 0.f || sliders->bounce_history == 2.f);
+          },
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedPathKeptCube",
@@ -3024,10 +3027,10 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 1.f,
           .label = "Balanced ReSTIR Light (Experimental)",
           .section = section,
-          .tooltip = "Basic: ReSTIR GI keeps each sample's stored light when it re-checks it,\n"
-                     "as NVIDIA's RTXDI does.\n"
-                     "Raytraced: the same, and neighbours share their light more exactly. Heavier.",
-          .labels = {"Off", "Basic", "Raytraced"},
+          .tooltip = "How ReSTIR GI shares light between pixels, as NVIDIA's RTXDI does.\n"
+                     "Basic: RTXDI's default. A little dark right beside objects.\n"
+                     "Ray Traced: rays check each share, so that light stays. Heavier.",
+          .labels = {"Off", "Basic", "Ray Traced"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
       },
       new renodx::utils::settings::Setting{
@@ -3037,8 +3040,10 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 0.f,
           .label = "Bounce History Check (Experimental)",
           .section = section,
-          .tooltip = "How bounce light checks what it kept from past frames.\n"
-                     "Default: closest to full path tracing. RTXDI: skips the check (faster). kajiya: refreshes it (only with Balanced ReSTIR Light on).",
+          .tooltip = "How bounce light reuses what it kept from past frames.\n"
+                     "Default: NVIDIA's ReSTIR GI while Lean, Near and Balanced ReSTIR are on.\n"
+                     "RTXDI: its history in every case, with no new check.\n"
+                     "kajiya: the earlier reuse, which checks its light again (only with Balanced ReSTIR Light on).",
           .labels = {"Default", "RTXDI", "kajiya"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
       },

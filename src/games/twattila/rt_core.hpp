@@ -205,7 +205,8 @@ struct Settings {
   bool reuse_near = false;
   // Balanced ReSTIR Light (Experimental, with Path Tracing; bridge RT_PATH_REUSE_BALANCED): 0 Off; 1 Basic, RTXDI's Basic bias
   // correction in ReSTIR GI's spatial merge, a sample's stored light kept when its history is checked again; 2 Raytraced, its
-  // ray-traced bias correction instead (RT_PATH_REUSE_BALANCED_RAYTRACED too). Basic by default (R-1817; Basic is RTXDI
+  // ray-traced bias correction instead (RT_PATH_REUSE_BALANCED_RAYTRACED too; both of them RTXDI's own passes at the other
+  // ReSTIR rows' defaults, dlaa_helper/rt_gi_bridge.hlsli: the notes below are the helper's own reuse's). Basic by default (R-1817; Basic is RTXDI
   // GI's default biasCorrectionMode, RTXDI-Library ReSTIRGI.cpp:38): what an add-on without the row traces with.
   // Not RTXDI's Basic alone yet, in the helper:
   // [OURS: Basic's second walk zeroes a neighbour whose Jacobian is outside 0.1-10 (rt_path.hlsli jacobian_cut, older code
@@ -4803,7 +4804,9 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                                                      | ((dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_ask_bounce) ? dlaa_bridge::RT_PATH_RECONSTRUCTED : 0u)
                                                      | (runtime.path_ambient_on ? dlaa_bridge::RT_PATH_AMBIENT : 0u)
                                                      // Own Sky Rays always with Balanced ReSTIR Light Off or Basic (ATN 2026-12-08, R-162 (c)): the sky
-                                                     // through their spatial merge reads up to 3 % dark beside taller faces (gq 58's T1 before).
+                                                     // through the helper's own spatial merge reads up to 3 % dark beside taller faces (gq 58's T1
+                                                     // before). ReSTIR GI in RTXDI's passes, the ReSTIR rows' defaults, drops the bit: its reservoirs
+                                                     // hold the sky, as RTXPT's (dlaa_helper/rt_gi_bridge.hlsli).
                                                      | ((runtime.path_ambient_on && (runtime.settings.path_sky_apart || runtime.settings.reuse_balanced != 2))
                                                             ? dlaa_bridge::RT_PATH_SKY_APART : 0u)
                                                      | ((runtime.path_ambient_on && runtime.settings.path_kept_cube) ? dlaa_bridge::RT_PATH_KEPT_CUBE : 0u)

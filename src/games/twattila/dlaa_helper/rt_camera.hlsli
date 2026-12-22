@@ -96,6 +96,16 @@ float4 ClipOf(float3 world, float4 registers[4]) {
   return float4(dot(position, registers[0]), dot(position, registers[1]), dot(position, registers[2]), dot(position, registers[3]));
 }
 
+// Where `world` lies on the trace's pixels (continuous) through `registers` without the jitter's shear: rows 0 and 1 less
+// their part along row 3 (nrd_d3d12.hpp Run's decomposition), which holds under a rigid, symmetric view.
+float2 UnshearedScreen(float3 world, float4 registers[4]) {
+  const float4 position = float4(world, 1.f);
+  const float3 forward = registers[3].xyz;
+  const float4 right = registers[0] - (dot(registers[0].xyz, forward) / dot(forward, forward)) * registers[3];
+  const float4 up = registers[1] - (dot(registers[1].xyz, forward) / dot(forward, forward)) * registers[3];
+  return (float2(dot(position, right), dot(position, up)) / dot(position, registers[3]) * float2(0.5f, -0.5f) + 0.5f) * float2(width, height);
+}
+
 // Where the last trace saw `world` (its pixel), if it saw the same surface there.
 bool SeenByLastTrace(float3 world, out uint2 seen_pixel) {
   seen_pixel = 0u;

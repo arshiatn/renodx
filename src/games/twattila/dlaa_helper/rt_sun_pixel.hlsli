@@ -88,6 +88,30 @@
 #endif
   float sun_visibility = 1.f;
   float blocker_distance = 0.f;
+#if defined(NRD_AO_HIT_DISTANCE)
+  // SIGMA (R-2378 N37): no ray where the sun's unshadowed light is 0, its input then blocked at distance 0 [NV: NRD-Sample
+  // TraceOpaque.cs.hlsl:586 `Luminance( Ldirect ) != 0`, sandbox 515d0d5; NRD README.md "NoL <= 0"]. That light is 0 where
+  // the shading normal (the guides') faces away on a solid surface; cloth, grass, leaves and blades the game also lights
+  // from behind still trace. [OURS: which pixel is a solid is asked by one extra ray across its own surface, as `shown`
+  // above; NVIDIA tests the unshadowed light's luminance, made of the material, and the G-buffer here holds none.]
+  bool sun_unlit = false;
+  if (sun_part && !sun_side && sheet == NO_SHEET && (flags & NRD_SUN) != 0u && (path_flags & PATH_GUIDES) != 0u) {
+    const float3 shading_normal = guide_normals[id.xy].xyz;
+    if (dot(shading_normal, shading_normal) > 0.5f && dot(shading_normal, toward_sun.xyz) <= 0.f) {
+      RayDesc own;
+      own.Direction = normalize(position.xyz - sun[uint2(1, 0)].xyz);
+      own.Origin = position.xyz - own.Direction * (2.f * offset);
+      own.TMin = 0.f;
+      own.TMax = 4.f * offset;
+      TRACE_SURFACE(own_query, own)
+      sun_unlit = own_query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+    }
+  }
+  if (sun_unlit) sun_visibility = 0.f;
+#define SUN_TRACED (sun_part && !sun_unlit)
+#else
+#define SUN_TRACED sun_part
+#endif
   float3 tint_out = 0.f;  // Coloured Shadows: 1 - the colour of the light that came through (0: none)
   // R-2609: every surface with the sun's rays from its own place (PixelRayStart), whichever way it is turned: thin leaves by
   // their own alpha test and those beside them, a thick thing turned away by its own far side. Before
@@ -99,7 +123,7 @@
   // to darken them: grass shades with its own normal and normal-mapped walls light texels at grazing angles, both lit
   // in other objects' shadows (grass behind a city wall, a tower's edge, ATN 2026-10-29). Corners, cracks and edges
   // (normal from the depth wrong: the sun into the cracks where wall parts meet) start toward the camera.
-  if (sun_part) {
+  if (SUN_TRACED) {
     // With several rays a pixel (Ray Tracing at Output Resolution) each from its own spot of a planar pixel, averaged.
     // NRD's SIGMA one: it takes a ray's blocker distance and what came through blockers (their mean counted the lit
     // rays' distances as 0 and passed the lit share as translucency).
@@ -193,8 +217,21 @@
         grass_ray.Direction = toward;
         grass_ray.TMin = min(GRASS_SELF_SURFACE_OFFSETS * offset, GRASS_SELF_REACH);
         grass_ray.TMax = min(GRASS_SHADOW_HEIGHT / max(toward.y, 1.0001413e-3f), GRASS_SHADOW_REACH);
+#if defined(NRD_AO_HIT_DISTANCE)
+        // SIGMA's blocker is the nearest hit, one ray for the shadow and its distance [NV: NRD README.md:526: accept-first
+        // "can't be used", "potentially very long hit distances from random distant occluders"; NRD-Sample's sun ray]. Only
+        // Grass Shadow Fix (GRASS_BLOCKER_FIRST) and the lab's capped search still end at the first blade. [OURS: past
+        // MAX_CANDIDATES cards it is the nearest of those met, NVIDIA's ray has no such end: grass whose micromaps are still on
+        // their way makes every blade a candidate (below).]
+        const bool grass_nearest = (flags & NRD_SUN) != 0u && (flags & (GRASS_BLOCKER_FIRST | TEST_GRASS_BLOCKER_CAP)) == 0u;
+        SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) grass;
+        grass.TraceRayInline(scene, scene_ray_flags | (grass_nearest ? RAY_FLAG_NONE : RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH), GRASS, grass_ray);
+#define GRASS_SEARCH_AGAIN ((flags & GRASS_BLOCKER_FIRST) == 0u && !grass_nearest)
+#else
         SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) grass;
         grass.TraceRayInline(scene, scene_ray_flags, GRASS, grass_ray);
+#define GRASS_SEARCH_AGAIN ((flags & GRASS_BLOCKER_FIRST) == 0u)
+#endif
         // Past MAX_CANDIDATES blades the grass counts as letting the sun through: grass whose micromaps are still on
         // their way (its set's corners, bake and templates: 1-2 s) makes every blade a candidate, and counted as
         // blocked it went black after each camera move until they came (ATN's debug29-30).
@@ -206,11 +243,11 @@
             grass.CommitNonOpaqueTriangleHit();
           }
         }
-        // Under NRD the blocker distance: GRASS_BLOCKER_FIRST (Grass Shadow Fix, the default) the first blade met; else
+        // Under NRD the blocker distance: GRASS_BLOCKER_FIRST (Grass Shadow Fix) the first blade met; else
         // the nearest blade from the grass ray's start (not the pixel's own blade), TEST_GRASS_BLOCKER_CAP of fewer blades.
         if (grass.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
           float blocker = grass.CommittedRayT();
-          if ((flags & GRASS_BLOCKER_FIRST) == 0u) {
+          if (GRASS_SEARCH_AGAIN) {
             const uint candidates = ((flags & TEST_GRASS_BLOCKER_CAP) != 0u) ? GRASS_BLOCKER_CANDIDATES : TRACE_NEAREST_CANDIDATES;
             blocker = NearestBlocker(start, toward, GRASS, grass_ray.TMin, blocker, candidates);
           }
@@ -245,3 +282,5 @@
   origin_hash ^= origin_hash >> 8;
   visibility[id.xy] = float(origin_hash & 0xFFu) / 255.f;
 #endif
+#undef SUN_TRACED
+#undef GRASS_SEARCH_AGAIN

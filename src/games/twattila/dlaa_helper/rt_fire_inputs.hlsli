@@ -14,8 +14,13 @@ static const uint FIRE_NO_KEY = 0xFFFFFFFFu;
 
 // A placement: one instance of the ray tracing scene.
 struct FireSlot {
-  float4 rows[3];  // mesh to world
-  float3 box_low;  // the mesh's box, in its own space
+  // The TLAS instance's: from where the mesh's ray structure has its corners (a still mesh's first placement in the world) to
+  // this placement in the world.
+  float4 rows[3];
+  // The game's own, from the mesh's space to this placement: rows x the first placement's (rt_place build_rows). The box is in
+  // that space; one around the structure's corners would be the turned first placement's world box, metres too wide.
+  float4 box_rows[3];
+  float3 box_low;
   uint triangles;
   float3 box_high;
   uint first_corner;
@@ -34,7 +39,7 @@ struct FireTorch {
 };
 
 struct FireCorner {
-  float3 place;  // mesh space
+  float3 place;  // as the ray structure has it
   float2 uv;
 };
 
@@ -56,6 +61,15 @@ FireCorner FireCornerAt(FireSlot slot, uint triangle_index, uint corner) {
   return fire_corners[slot.first_corner + triangle_index * 3u + corner];
 }
 
+// The texels of a placement's colour map (xy) and fire map (zw), finest level.
+float4 FireTexels(FireSlot slot) {
+  uint2 colour;
+  uint2 fire;
+  fire_colour_maps[NonUniformResourceIndex(slot.maps)].GetDimensions(colour.x, colour.y);
+  fire_maps[NonUniformResourceIndex(slot.maps)].GetDimensions(fire.x, fire.y);
+  return float4(colour, fire);
+}
+
 // The formula's inputs at `uv`, or their means over a footprint (`across`, `along`: SampleGrad's), one read a map and the
 // fire map's two. The light list and the rays both read points (0, 0): the glow of the maps' means is not the mean glow.
 FireInputs FireRead(FireSlot slot, float2 uv, float2 across, float2 along, float time) {
@@ -67,7 +81,8 @@ FireInputs FireRead(FireSlot slot, float2 uv, float2 across, float2 along, float
   FireInputs inputs;
   inputs.colour = colour.rgb;
   inputs.alpha = colour.a;
-  inputs.burnt = fire_burnt_maps[maps].SampleGrad(fire_sampler, uv, across, along).rgb;
+  inputs.burnt = 0.f;
+  if (slot.form == FIRE_BRANCH || slot.form == FIRE_LEAF) inputs.burnt = fire_burnt_maps[maps].SampleGrad(fire_sampler, uv, across, along).rgb;
   inputs.still = fire_maps[maps].SampleGrad(fire_sampler, fire_uv, fire_across, fire_along).zw;
   inputs.scroll = fire_maps[maps].SampleGrad(fire_sampler, fire_uv + float2(0.f, FIRE_SCROLL * time), fire_across, fire_along).x;
   inputs.burn = slot.burn;

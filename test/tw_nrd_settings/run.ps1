@@ -1,9 +1,12 @@
 # The settings the helper hands NVIDIA's NRD against NRD-Sample's (tests.cpp): dlaa_helper/nrd_d3d12.hpp as it is must
 # pass; then each of $mutants, one changed copy of the header a row, must fail in that row. No NRD.lib (stubs), no pass
-# runs: WARP device, no GPU lock. amd64.
+# runs, but the device is the graphics card's: a shared ticket of tools/tw's GPU lock around the runs (-NoLock: the caller
+# holds it). amd64.
+# -CompileOnly / -NoCompile: the programs alone (inside build_lock), then the runs.
 # -Nrd: NRD's Include folder. -Sample: a clone of NVIDIA-RTX/NRD-Sample holding $sampleCommit: the lines the test's
 # numbers come from are looked up in it ('' or no such folder: said, not checked).
-param([string]$Nrd = '', [string]$Sample = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nvsdk\newest_1221\NRD-Sample'))
+param([string]$Nrd = '', [string]$Sample = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\nvsdk\newest_1221\NRD-Sample'),
+      [string]$Lock = '', [switch]$NoLock, [switch]$CompileOnly, [switch]$NoCompile)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $sampleCommit = '515d0d5'
@@ -168,30 +171,52 @@ Set-Location -LiteralPath $testBuild
 Set-Content -LiteralPath (Join-Path $testBuild 'rt_recorder_build.h') -Value '#pragma once' -Encoding ascii
 $text = [IO.File]::ReadAllText($header).Replace("`r`n", "`n")
 
-# The test over `source` as the header: the exe's lines.
-function Invoke-Header([string]$source) {
+# The test over `source` as the header, as `name`.exe.
+function Build-Header([string]$source, [string]$name) {
   [IO.File]::WriteAllText((Join-Path $testBuild 'nrd_d3d12.hpp'), $source)
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /Od /MT /DNOMINMAX -I $testBuild "-imsvc$Nrd" "$PSScriptRoot\tests.cpp" /Fe:nrd_settings.exe /link d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /Od /MT /DNOMINMAX -I $testBuild -I (Split-Path $PSScriptRoot) "-imsvc$Nrd" "$PSScriptRoot\tests.cpp" "/Fe:$name.exe" /link d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib
   if ($LASTEXITCODE -ne 0) { throw 'NRD settings test compile failed' }
-  & (Join-Path $testBuild 'nrd_settings.exe')
 }
 
-$lines = @(Invoke-Header $text)
-$lines
-if ($LASTEXITCODE -ne 0) { throw 'NRD settings test failed' }
-$missed = 0
-foreach ($mutant in $mutants) {
-  $row, $before, $after = $mutant
-  if ($text.Split([string[]]@($before), [StringSplitOptions]::None).Count -ne 2) { throw "$row`: the header must say once: $before" }
-  $out = @(Invoke-Header $text.Replace($before, $after))
-  $caught = $LASTEXITCODE -eq 1 -and @($out | Where-Object { $_.StartsWith("FAIL ${row}:") }).Count -eq 1
-  if (-not $caught) {
-    ++$missed
-    "MUTANT NOT CAUGHT by $row`: $before -> $after"
-    $out
+if (-not $NoCompile) {
+  Build-Header $text 'nrd_settings'
+  for ($i = 0; $i -lt $mutants.Count; ++$i) {
+    $row, $before, $after = $mutants[$i]
+    if ($text.Split([string[]]@($before), [StringSplitOptions]::None).Count -ne 2) { throw "$row`: the header must say once: $before" }
+    Build-Header $text.Replace($before, $after) "mutant_$i"
   }
 }
-"$($mutants.Count) mutants, $missed not caught by their row"
-if ($missed -ne 0) { throw 'NRD settings: a mutant passed' }
+if ($CompileOnly) { return }
+
+$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
+$record = $null
+if ($NoLock) {
+  'The runs under the caller''s lock (-NoLock).'
+} elseif (Test-Path -LiteralPath $lockModule) {
+  Import-Module $lockModule -Force
+  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_nrd_settings (GPU device)' -Kind shared -SettleS 0 -NeedVramGb 1 -NeedRamGb 1 -Lock $Lock
+} else {
+  "No $lockModule`: the runs without the lock."
+}
+try {
+  & (Join-Path $testBuild 'nrd_settings.exe')
+  if ($LASTEXITCODE -ne 0) { throw 'NRD settings test failed' }
+  $missed = 0
+  for ($i = 0; $i -lt $mutants.Count; ++$i) {
+    $row, $before, $after = $mutants[$i]
+    $out = @(& (Join-Path $testBuild "mutant_$i.exe"))
+    $caught = $LASTEXITCODE -eq 1 -and @($out | Where-Object { $_.StartsWith("FAIL ${row}:") }).Count -eq 1
+    if (-not $caught) {
+      ++$missed
+      "MUTANT NOT CAUGHT by $row`: $before -> $after"
+      $out
+    }
+  }
+  "$($mutants.Count) mutants, $missed not caught by their row"
+  if ($missed -ne 0) { throw 'NRD settings: a mutant passed' }
+} finally {
+  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+}
 # The last mutant ended the exe with 1.
 $global:LASTEXITCODE = 0
