@@ -157,8 +157,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   if ((pair_flags & PAIR_PATHS) != 0u) {
     paths = float4(bounce[pixel].rgb * pair_strength, hit_distance[pixel]);
     // One bad path must not take the torches' light with it: REBLUR's own guard takes the whole pixel [NV: FullSample
-    // PT/FinalShading.hlsl:40-47, before it adds; there each channel by itself].
-    if (!all(isfinite(paths.rgb))) paths.rgb = 0.f;
+    // PT/FinalShading.hlsl:40-47 InvalidPixelGuard, before it adds: a channel not finite or below 0 is 0].
+    paths.rgb = select(isfinite(paths.rgb), max(paths.rgb, 0.f), 0.f);
     if (!isfinite(paths.w)) paths.w = 0.f;
   }
   const float3 matte = paths.rgb + torch.rgb;

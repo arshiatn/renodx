@@ -20,7 +20,11 @@ $mutants = @(
   @('FAIL refused_both:', 1, "    if (!ran) {`n      slot_ = slot;", "    if (!ran) {"),  # the last Run's slot
   @('FAIL refused_both:', 2, '(ran && denoised)', 'denoised'),  # the outputs of an older frame
   @('FAIL run_packed:', 1, '(strength > 0.f) ? 1.f / strength : 0.f', 'strength'),
-  @('Assertion failed', 1, '((flags & PAIR_PATHS) == 0 || strength > 0.f)', 'strength > 0.f')  # the torches alone at Strength 0
+  @('Assertion failed', 1, '((flags & PAIR_PATHS) == 0 || strength > 0.f)', 'strength > 0.f'),  # the torches alone at Strength 0
+  @('FAIL refused_first:', 2, 'list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);', 'list->Dispatch((last_width_ + 7) / 8, (last_height_ + 7) / 8, 1);'),  # the last Run's rect
+  @('FAIL refused_both:', 1, "    device_->CreateShaderResourceView(light_surface, &surface_view, Cpu(table + 3));`n    device_->CreateShaderResourceView(positions, &positions_view, Cpu(table + 4));", "    device_->CreateShaderResourceView(light_surface, &surface_view, Cpu(table + 4));`n    device_->CreateShaderResourceView(positions, &positions_view, Cpu(table + 3));"),
+  @('FAIL debug:', 1, '{.Format = light_format, .ViewDimension', '{.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension'),  # R11G11B10 as the bounce's format
+  @('FAIL refused_both:', 1, "uint64_t{table / (srv_count_ + uav_count_)} * constants_size_;`n    std::memcpy(constants_data_ + offset, &pair", "uint64_t{ran ? table / (srv_count_ + uav_count_) : 0u} * constants_size_;`n    std::memcpy(constants_data_ + offset, &pair")  # every slot's constants in the first one's place
 )
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild

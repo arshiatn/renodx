@@ -80,7 +80,9 @@ $mutants = @(
   @('PAIR.no_add.shine', '(added || (pair_flags & PAIR_PATHS_SHINE) != 0u)', '((pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) != 0u)'),
   @('PAIR.rect.matte', 'id.x >= pair_width || id.y >= pair_height', 'id.x >= pair_height || id.y >= pair_height'),
   @('PAIR.both.matte_distance', '(torch_hit == 0.f) ? paths_hit : ((paths_hit == 0.f) ? torch_hit : lerp(paths_hit, torch_hit, share))', 'lerp(paths_hit, torch_hit, share)'),  # F22
-  @('PAIR.both.matte', '    if (!all(isfinite(paths.rgb))) paths.rgb = 0.f;', ''),
+  @('PAIR.both.matte', 'select(isfinite(paths.rgb), max(paths.rgb, 0.f), 0.f)', 'max(paths.rgb, 0.f)'),
+  @('PAIR.both.matte', 'select(isfinite(paths.rgb), max(paths.rgb, 0.f), 0.f)', 'all(isfinite(paths.rgb)) ? max(paths.rgb, 0.f) : 0.f'),  # the whole colour for one channel
+  @('PAIR.both.matte', 'max(paths.rgb, 0.f)', 'paths.rgb'),  # below 0
   @('PAIR.no_pack.matte_distance', '    if (!isfinite(paths.w)) paths.w = 0.f;', ''),
   @('PAIR.no_add.matte', '((pair_flags & (PAIR_TORCHES | PAIR_ADD)) == (PAIR_TORCHES | PAIR_ADD))', '((pair_flags & PAIR_TORCHES) != 0u)'),
   @('PAIR.no_pack.view_untouched', '    if (pack) {', '    {'),

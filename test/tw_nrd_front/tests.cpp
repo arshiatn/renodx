@@ -851,6 +851,7 @@ int main(int argc, char** argv) {
       paths_raw[index] = half4(static_cast<float>(index % 6) * 0.4f, static_cast<float>(index % 4) * 0.6f, static_cast<float>(index % 9) * 0.3f, (index % 23 == 0) ? 0.f : 7.f);
       if (index % 101 == 0) paths_raw[index][index % 3] = 0x7E00;  // NaN
       if (index % 103 == 0) paths_raw[index][index % 3] = 0x7C00;  // infinite
+      if (index % 113 == 0) paths_raw[index][index % 3] = 0xC000;  // -2
       metres[index] = (index % 19 == 0) ? 0.f : ((index % 19 == 1) ? FAR_AWAY : 0.1f + (static_cast<float>(index % 97) * 0.25f));
       if (index % 107 == 0) metres[index] = std::numeric_limits<float>::quiet_NaN();
       if (index % 109 == 0) metres[index] = std::numeric_limits<float>::infinity();
@@ -863,7 +864,7 @@ int main(int argc, char** argv) {
     const auto shine = [&](size_t index, size_t channel) { return half_of(shine_raw[index][channel]); };
     const auto path_light = [&](size_t index) {
       std::array<float, 3> light = {half_of(paths_raw[index][0]), half_of(paths_raw[index][1]), half_of(paths_raw[index][2])};
-      if (!std::isfinite(light[0]) || !std::isfinite(light[1]) || !std::isfinite(light[2])) light = {};
+      for (float& channel : light) channel = (std::isfinite(channel) ? std::max(channel, 0.f) : 0.f);  // [NV: PT/FinalShading.hlsl:40-47]
       return light;
     };
     const auto path_metres = [&](size_t index) { return std::isfinite(metres[index]) ? metres[index] : 0.f; };

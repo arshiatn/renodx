@@ -8,6 +8,7 @@
 //   within a step of the texture plus 4 half steps of the brightest channel (tw_nrd_front's bar). On: over the wall 64 pixels in
 //   from every side, the mean within 5 % of the light without its noise, the root mean square off it at most 0.35 of the packed
 //   one's (8 frames put together alone leave 0.35: one frame's light can not pass).
+// - refused_first: Run refuses before it ever went through: nothing of a last Run (its rect) may be asked.
 // - refused_both, refused_torches, refused_paths: Run refuses (a view that is not rigid) and FinishPair is called as if nothing
 //   had happened (`ran` false, `denoised` on), with another heap and root signature on the list, as the helper's: the packed
 //   light, the bar as above. Three slots on one list; the paths' 100 times, more than a slot has tables. The torches alone at
@@ -348,11 +349,44 @@ int main(int argc, char** argv) {
     failures += right ? 0 : 1;
   };
 
+  const nrd::ReblurSettings settings = NrdResampledSettings(60.f, 1.f);
+  // The caller's own heap and root signature.
+  const D3D12_DESCRIPTOR_HEAP_DESC other_heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 16, .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+  ComPtr<ID3D12DescriptorHeap> other_heap;
+  CHECK(SUCCEEDED(device->CreateDescriptorHeap(&other_heap_desc, IID_PPV_ARGS(&other_heap))));
+  const std::array<D3D12_DESCRIPTOR_RANGE, 1> ranges = {{{.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 16}}};
+  const std::array<D3D12_ROOT_PARAMETER, 2> parameters = {{
+      {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV},
+      {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {.NumDescriptorRanges = 1, .pDescriptorRanges = ranges.data()}},
+  }};
+  const D3D12_ROOT_SIGNATURE_DESC other_root_desc = {.NumParameters = static_cast<UINT>(parameters.size()), .pParameters = parameters.data()};
+  ComPtr<ID3DBlob> serialized;
+  ComPtr<ID3D12RootSignature> other_root;
+  CHECK(SUCCEEDED(D3D12SerializeRootSignature(&other_root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, nullptr))
+        && SUCCEEDED(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&other_root))));
+  const auto other_on_list = [&]() {
+    ID3D12DescriptorHeap* heaps[] = {other_heap.Get()};
+    list->SetDescriptorHeaps(1, heaps);
+    list->SetComputeRootSignature(other_root.Get());
+  };
+
+  // Run refuses in the first frame.
+  {
+    Finish first;
+    CHECK(prepared("refused_first", PAIR_TORCHES | PAIR_PATHS, 4.f, &first) && new_light() && execute());
+    other_on_list();
+    const bool ran = denoiser.Run(list.Get(), 1, not_rigid.data(), {}, 0, false, RECT_WIDTH, RECT_HEIGHT, &settings, nullptr);
+    CHECK(!ran);
+    finished(first, 1, ran, true);
+    if (!execute()) return 1;
+    CHECK(read(&first));
+    judge_packed(first);
+  }
+
   // Run goes through.
   Finish run_packed;
   Finish run_denoised;
   CHECK(prepared("run_packed", PAIR_TORCHES | PAIR_PATHS, 2.f, &run_packed) && prepared("run_denoised", PAIR_TORCHES | PAIR_PATHS, 2.f, &run_denoised) && execute());
-  const nrd::ReblurSettings settings = NrdResampledSettings(60.f, 1.f);
   for (uint32_t frame = 1; frame <= FRAMES; ++frame) {
     CHECK(new_light());
     CHECK(denoiser.Run(list.Get(), 0, camera.data(), {}, frame, false, RECT_WIDTH, RECT_HEIGHT, &settings, nullptr));
@@ -397,27 +431,12 @@ int main(int argc, char** argv) {
   }
 
   // Run refuses, on three slots, another heap and root signature on the list each time.
-  const D3D12_DESCRIPTOR_HEAP_DESC other_heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 16, .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
-  ComPtr<ID3D12DescriptorHeap> other_heap;
-  CHECK(SUCCEEDED(device->CreateDescriptorHeap(&other_heap_desc, IID_PPV_ARGS(&other_heap))));
-  const std::array<D3D12_DESCRIPTOR_RANGE, 1> ranges = {{{.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 16}}};
-  const std::array<D3D12_ROOT_PARAMETER, 2> parameters = {{
-      {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV},
-      {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {.NumDescriptorRanges = 1, .pDescriptorRanges = ranges.data()}},
-  }};
-  const D3D12_ROOT_SIGNATURE_DESC other_root_desc = {.NumParameters = static_cast<UINT>(parameters.size()), .pParameters = parameters.data()};
-  ComPtr<ID3DBlob> serialized;
-  ComPtr<ID3D12RootSignature> other_root;
-  CHECK(SUCCEEDED(D3D12SerializeRootSignature(&other_root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, nullptr))
-        && SUCCEEDED(device->CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&other_root))));
   std::array<Finish, SLOTS> refused;
   CHECK(prepared("refused_both", PAIR_TORCHES | PAIR_PATHS, 4.f, &refused[1]) && prepared("refused_torches", PAIR_TORCHES | PAIR_R11G11B10, 0.f, &refused[2])
         && prepared("refused_paths", PAIR_PATHS, 0.5f, refused.data()) && new_light() && execute());
   for (const UINT slot : {1u, 2u, 0u}) {
     for (uint32_t time = 0; time < ((slot == 0) ? 100u : 1u); ++time) {
-      ID3D12DescriptorHeap* heaps[] = {other_heap.Get()};
-      list->SetDescriptorHeaps(1, heaps);
-      list->SetComputeRootSignature(other_root.Get());
+      other_on_list();
       const bool ran = denoiser.Run(list.Get(), slot, not_rigid.data(), {}, FRAMES + 1, false, RECT_WIDTH, RECT_HEIGHT, &settings, nullptr);
       CHECK(!ran);
       finished(refused[slot], slot, ran, true);
