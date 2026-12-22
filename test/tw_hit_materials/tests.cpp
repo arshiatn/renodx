@@ -14,8 +14,8 @@
 //   V1n the vectors interpolated and normalized as the pixel shaders do, at 1,000 random points of each triangle: within 0.01
 //      degrees (the design's bar);
 //   V1p a placed copy: instance A's words turned to instance B by the rows (rt_place's rows B x inverse(rows A), then the
-//      input's Turn) against the game's vectors of B, within 0.01 degrees: rows that turn, scale and mirror, then skewed ones;
-//      grass at distances up to 100 m;
+//      input's Turn) against the game's vectors of B, within 0.01 degrees: rows that turn, scale and mirror, then ones that
+//      scale each axis on its own (0.5 to 2: a copy's turn from another's is then skewed); grass at distances up to 100 m;
 //   V1c every capture and cut-out capture of addon.cpp's SCENE_SHADERS but the terrain's has its values version and a case here,
 //      TDD's twins too;
 //   V1r the rocks' depth capture (0xE03E161C's) holds what their material's vertex shader (0x758C250B) hands out;
@@ -31,7 +31,7 @@
 // Card families turned to the sun instead of the camera (far trees, sprite soldiers) are held with the camera far away in the
 // sun's direction; the far trees' card values (computed twice over, from the camera and from the sun) within 1e-3.
 // tests.exe <tree root> <packs: the folder holding twattila\cso and twattila_tdd\cso> <census_places.py's file> <the dump's cso folder>
-//           [parts: RV]
+//           [parts: RV; R, V1c and V3 with it, only reads code: no graphics card]
 #include <windows.h>
 
 #include <d3d11_4.h>
@@ -202,10 +202,15 @@ struct NotHandedOut {
   uint32_t vertex_shader = 0;
   std::string_view semantic;
   UINT index = 0;
+  UINT first = 0;
   std::string_view reason;
 };
 constexpr auto NOT_HANDED_OUT = std::to_array<NotHandedOut>({
-    {0x9AEE504E, "NORMAL", 0, "nor does its domain shader 0x1C0B3B3A: 0 at a hit (RIGID_INPUTS)"},
+    {0x9AEE504E, "NORMAL", 0, 0, "nor does its domain shader 0x1C0B3B3A: 0 at a hit (RIGID_INPUTS)"},
+    {0xD11B5EC7, "TEXCOORD", 4, 3, "a plain sail's scroll is in z"},
+    {0x202FA188, "TEXCOORD", 4, 3, "a plain sail's scroll is in z"},
+    {0xB2CCA764, "TEXCOORD", 4, 2, "an emblem sail's scroll is in w"},
+    {0xE9C34FAB, "TEXCOORD", 4, 2, "an emblem sail's scroll is in w"},
 });
 
 static bool ReadCensus(const std::filesystem::path& path, std::map<uint32_t, CensusShader>* census) {
@@ -460,7 +465,7 @@ static std::vector<uint32_t> ReadBack(ID3D11Buffer* buffer, UINT bytes) {
 // For V1p: the instances stand at places of their own (grass within 100 m of the camera), and the trees' vectors have no fourth
 // number (their vertex shaders' dp4 would add the place to them; a placed copy is right only without it).
 struct Placed {
-  bool skewed = false;  // else each instance's rows are a turn times one scale, every other one mirrored
+  bool skewed = false;  // the turn after a scale of its own for each axis (0.5 to 2); else one scale. Every other one mirrored
 };
 
 // Random vertices and instances for a game vertex shader (`vertices`, `instances`), as its input signature orders them.
@@ -503,16 +508,18 @@ static bool MakeStreams(const std::vector<uint8_t>& vs, material::Layout layout,
     std::vector<uint8_t> data(size_t{counts[slot]} * streams->strides[slot]);
     for (UINT row = 0; row < counts[slot]; ++row) {
       std::array<std::array<float, 3>, 3> turned;
-      if (slot == 1 && placed && !placed->skewed) {
+      if (slot == 1 && placed) {
         std::array<float, 4> q;
         for (float& value : q) value = Range(-1.f, 1.f);
         const float square = (q[0] * q[0]) + (q[1] * q[1]) + (q[2] * q[2]) + (q[3] * q[3]);
-        const float scale = Range(0.5f, 2.f);
+        std::array<float, 3> scales;
+        for (float& scale : scales) scale = Range(0.5f, 2.f);
+        if (!placed->skewed) scales[1] = scales[2] = scales[0];
         for (size_t i = 0; i < 3; ++i) {
           for (size_t k = 0; k < 3; ++k) {
             const float cross = (i == k ? 0.f : ((k + 3 - i) % 3 == 1 ? -1.f : 1.f) * q[3] * q[3 - i - k]);
             const float whole = (i == k ? 1.f : 0.f) + (2.f * ((q[i] * q[k]) + cross - (i == k ? square - (q[3] * q[3]) : 0.f)) / square);
-            turned[i][k] = whole * scale * (k == 0 && row % 2 == 1 ? -1.f : 1.f);
+            turned[i][k] = whole * scales[k] * (k == 0 && row % 2 == 1 ? -1.f : 1.f);
           }
         }
       }
@@ -528,7 +535,7 @@ static bool MakeStreams(const std::vector<uint8_t>& vs, material::Layout layout,
           for (float& value : values) value = Range(-32.f, 32.f);
         }
         if (slot == 1 && form.rows_from != ~0u && index >= form.rows_from && index < form.rows_from + 3) {
-          if (placed && !placed->skewed) std::ranges::copy(turned[index - form.rows_from], values.begin());
+          if (placed) std::ranges::copy(turned[index - form.rows_from], values.begin());
           // Grass within reach of the camera: its capture shrinks a blade another way than the game does with the distance.
           values[3] = (layout != material::Layout::GRASS ? Range(-500.f, 500.f) : placed ? Range(-60.f, 60.f) : 0.f);
         }
@@ -572,7 +579,7 @@ static bool MakeStreams(const std::vector<uint8_t>& vs, material::Layout layout,
 // The game's constants (random but the camera's place and the animation's size) and textures at the slots `vs` declares.
 struct Frame {
   std::array<ComPtr<ID3D11Buffer>, 4> constants;
-  std::array<std::vector<float>, 4> values;  // what they hold
+  std::array<std::array<float, 4>, 8> tiles = {};  // the texture-blend families' g_texture<n>_output_offset_scale
   ComPtr<ID3D11Buffer> injected;  // the add-on's own settings
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> views;
 };
@@ -613,7 +620,10 @@ static Frame MakeFrame(const std::vector<uint8_t>& vs, material::Layout layout, 
       if (binding.name == "wind_VS" && !form.wind) std::ranges::fill(values, 0.f);
       if (binding.name == "variant_animation_size") values = {float(ANIMATION_HEIGHT), 0.f, float(ANIMATION_WIDTH), 0.f};
       frame.constants[binding.slot] = MakeBuffer(values.data(), static_cast<UINT>(values.size() * 4), D3D11_BIND_CONSTANT_BUFFER);
-      frame.values[binding.slot] = std::move(values);
+      for (const auto& variable : reflection->variables) {
+        if (reflection->buffers[variable.buffer].name != binding.name || !variable.name.ends_with("_output_offset_scale")) continue;
+        std::copy_n(values.begin() + (variable.offset / 4), 4, frame.tiles[variable.name[std::string_view("g_texture").size()] - '0'].begin());
+      }
     }
     if (binding.kind == dxbc::Reflection::KIND_TEXTURE && binding.slot < frame.views.size()) {
       if (binding.name == "t_animation_map") {
@@ -790,9 +800,9 @@ static Result Compare(material::Layout layout, uint32_t hash, const GameOutputs&
     const auto found = outputs.places.find({std::string(input.semantic), index});
     if (found == outputs.places.end() || found->second[input.first] < 0) {
       if (std::ranges::none_of(NOT_HANDED_OUT, [&](const NotHandedOut& known) {
-            return known.vertex_shader == hash && known.semantic == input.semantic && known.index == input.index;
+            return known.vertex_shader == hash && known.semantic == input.semantic && known.index == input.index && known.first == input.first;
           })) {
-        result.missing += std::format(" {}{}", input.semantic, input.index);
+        result.missing += std::format(" {}{}.{}", input.semantic, input.index, "xyzw"[input.first]);
       }
       continue;
     }
@@ -806,7 +816,7 @@ static Result Compare(material::Layout layout, uint32_t hash, const GameOutputs&
       return v;
     };
     if (input.source == material::Source::DERIVED) {
-      // COLOR0-3: two tiles each, (UV - offset) / scale by the tile's row of texture_blend_VS (c17 on), in the shader's precision.
+      // COLOR0-3: two tiles each, (UV - offset) / scale by the tile's constants, in the shader's precision.
       result.next_tile = std::min(result.next_tile, 1e8);
       double next_off = 0;
       for (size_t corner = 0; corner < CORNERS; ++corner) {
@@ -814,7 +824,7 @@ static Result Compare(material::Layout layout, uint32_t hash, const GameOutputs&
           const float uv = std::bit_cast<float>(kept.vertex[(corner * material::VERTEX_WORDS) + (i % 2)]);
           const double truth = std::bit_cast<float>(game_word(corner, i));
           const auto off = [&](size_t tile) {
-            const float* row = &frame.values[1][(17 + (tile % 8)) * 4];
+            const auto& row = frame.tiles[tile % 8];
             return std::abs(((uv - row[i % 2]) / row[2 + (i % 2)]) - truth) / std::max(std::abs(truth), 1e-3);
           };
           const size_t tile = (size_t{input.index} * 2) + (i / 2);
@@ -1697,10 +1707,12 @@ int main(int argc, char** argv) {
   packs_root = argv[2];
   dump_root = argv[4];
   const std::string parts = (argc > 5 ? argv[5] : "RV");
-  if (parts.find('R') != std::string::npos) CheckRoles(argv[3]);
-  if (parts.find('V') != std::string::npos) {
+  if (parts.find('R') != std::string::npos) {
+    CheckRoles(argv[3]);
     CheckInputs();
     CheckSceneTable();
+  }
+  if (parts.find('V') != std::string::npos) {
     const auto adapter = tw_test::Adapter();
     constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
     if (!adapter

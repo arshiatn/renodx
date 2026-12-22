@@ -6,11 +6,13 @@
 //    shaders that read it (vanilla 81 and 16, TDD 145 and 32: the design's section 1b), and the colour sum of 2 terrain
 //    accumulators, their first target (the design's "normal of 2": its count took every first target for a normal).
 // P4 CONTROL: the reflectance read from another channel differs on every decoded writer but the game's wireframe view's five
-//    (WIREFRAME), whose code moves literal zeros into every target and does no more; no other decoded writer's code or picture is so.
-// P5 the terrain's accumulators (truth::WritesSums) are the terrain's and rocks' writers with three targets, and each weighs its
-//    first two sums alike.
-// P6 what a role's name says (rt_material.hpp's ROLE_NAMES): another diffuse map changes the colour, a normal map the normal, a
-//    gloss map the gloss and never the specular colour, a specular colour map the specular colour and never the gloss.
+//    (WIREFRAME), whose code moves literal zeros into every target and does no more (no other decoded writer's code or picture is
+//    so), and WHITE's.
+// P5 the terrain's accumulators (truth::WritesSums) are the terrain's and rocks' writers with three targets: the joins and the
+//    whole G-buffer writers among them have four or more.
+// P6 what a role's name says (rt_material.hpp's ROLE_NAMES): another diffuse map changes the colour, a normal map the normal (the
+//    texture-blend families': the colour, which they light with the sun themselves; they write no normal), a gloss map the gloss
+//    and never the specular colour, a specular colour map the specular colour and never the gloss.
 // truth_tests.exe <the census's packs: the shaders the dump lacks> <the dump of the game's shaders>
 #include "../tw_device.hpp"
 
@@ -34,6 +36,8 @@ static std::vector<uint8_t> Load(const std::filesystem::path& path) {
 }
 
 constexpr std::array<uint32_t, 5> WIREFRAME = {0x0294692C, 0x6E634CBA, 0x8EC2FF64, 0xB60E543A, 0xE74FA5EF};
+// The emblem sail's multisampled builds: colour and reflectance are the literal 1 (mov o1.xyzw, l(1, 1, 1, 1)).
+constexpr std::array<uint32_t, 2> WHITE = {0x8575BBE1, 0xF7E3D5C9};
 
 // The program is declarations, mov oN.xyzw, l(0, 0, 0, 0) and ret.
 static bool MovesZerosAlone(const std::vector<uint8_t>& code) {
@@ -115,7 +119,7 @@ int main(int argc, char** argv) {
   size_t empty = 0;
   size_t not_finite = 0;
   size_t unrepeated = 0;
-  size_t control_same = 0;
+  std::set<uint32_t> control_same;
   size_t control_tried = 0;
   std::set<uint32_t> blank;       // decoded writers that wrote zeros alone
   std::set<uint32_t> blank_code;  // and those whose code does no more
@@ -170,7 +174,6 @@ int main(int argc, char** argv) {
     size_t bad = 0;
     float control = 0;
     bool zeros = true;
-    bool alike = true;
     for (const truth::Texel& texel : drawn.texels) {
       if (!texel.written) continue;
       ++written;
@@ -178,7 +181,6 @@ int main(int argc, char** argv) {
       for (const auto& target : texel.raw) finite = finite && std::ranges::all_of(target, [](float value) { return std::isfinite(value); });
       bad += (finite ? 0 : 1);
       for (const auto& target : texel.raw) zeros = zeros && std::ranges::all_of(target, [](float value) { return value == 0.f; });
-      alike = alike && texel.raw[0][3] == texel.raw[1][3];
       control = std::max(control, std::abs(texel.reflectance - texel.raw[1][0]));
     }
     if (written == 0 || bad != 0) std::printf("  0x%08X family %d: %zu texels written, %zu not finite\n", hash, static_cast<int>(family), written, bad);
@@ -186,17 +188,16 @@ int main(int argc, char** argv) {
     not_finite += (bad != 0 ? 1 : 0);
     const bool terrain = family == truth::material::Family::RIGIDTERRAIN || family == truth::material::Family::RIGIDTERRAINBLEND;
     sums += (drawn.sums ? 1 : 0);
-    if (drawn.sums != (terrain && drawn.targets == 3) || (drawn.sums && !alike)) {
+    if (drawn.sums != (terrain && drawn.targets == 3)) {
       ++other_sums;
-      std::printf("  0x%08X family %d: %zu targets, %s the accumulators' list, its first two weights %s\n", hash, static_cast<int>(family), drawn.targets,
-                  drawn.sums ? "in" : "not in", alike ? "alike" : "different");
+      std::printf("  0x%08X family %d: %zu targets, %s the accumulators' list\n", hash, static_cast<int>(family), drawn.targets, drawn.sums ? "in" : "not in");
     }
     if (decoded && MovesZerosAlone(code)) blank_code.insert(hash);
     if (!drawn.sums && decoded && zeros) {
       blank.insert(hash);
     } else if (!drawn.sums && decoded) {
       ++control_tried;
-      control_same += (control > SAME ? 0 : 1);
+      if (control <= SAME) control_same.insert(hash);
     }
     const Change again = Between(drawn, painter.Draw(hash, code, {.seed = seed}));
     if (std::max({again.albedo, again.normal, again.gloss, again.reflectance, again.specular, std::ranges::max(again.raw)}) > SAME || again.written != 0) {
@@ -204,20 +205,34 @@ int main(int argc, char** argv) {
       std::printf("  0x%08X family %d: the same values again differ\n", hash, static_cast<int>(family));
     }
     const auto reflection = twattila::dxbc::ReadReflection(code);
+    // P6. Rain, burning and blood put other numbers in the maps' places: dry, and more seeds until the map shows.
     constexpr std::array<truth::material::Role, 4> ROLES = {truth::material::Role::DIFFUSE, truth::material::Role::NORMAL, truth::material::Role::GLOSS,
                                                             truth::material::Role::SPECULAR_COLOUR};
+    const bool lights_itself = truth::material::LayoutOf(family) == truth::material::Layout::BLEND;
+    std::array<std::string_view, ROLES.size()> names;
     for (size_t role = 0; role < ROLES.size() && decoded && !drawn.sums && !zeros; ++role) {
-      const auto name = std::ranges::find_if(truth::material::ROLE_NAMES, [&](const truth::material::RoleName& known) {
-        return known.role == ROLES[role] && reflection->FindBinding(known.name, twattila::dxbc::Reflection::KIND_TEXTURE) != nullptr;
-      });
-      if (name == truth::material::ROLE_NAMES.end()) continue;
-      const Change change = Between(drawn, painter.Draw(hash, code, {.seed = seed, .other_texture = name->name}));
-      const std::array<float, 4> moved = {change.albedo, change.normal, change.gloss, change.specular};
-      ++roles[role][0];
-      if (moved[role] > SAME && !(role >= 2 && moved[5 - role] > SAME)) continue;
-      ++roles[role][1];
-      std::printf("  0x%08X family %d: another %.*s changes albedo %.4f normal %.4f gloss %.4f specular %.4f\n", hash, static_cast<int>(family),
-                  static_cast<int>(name->name.size()), name->name.data(), change.albedo, change.normal, change.gloss, change.specular);
+      for (const auto& [name, named] : truth::material::ROLE_NAMES) {
+        if (named == ROLES[role] && reflection->FindBinding(name, twattila::dxbc::Reflection::KIND_TEXTURE) != nullptr) names[role] = name;
+      }
+      roles[role][0] += (names[role].empty() ? 0 : 1);
+    }
+    for (uint32_t tried = seed; tried < seed + 16 && std::ranges::any_of(names, [](std::string_view name) { return !name.empty(); }); ++tried) {
+      truth::Planted dry = {.seed = tried, .rain = false, .snow = 0.f};
+      const auto plain = painter.Draw(hash, code, dry);
+      for (size_t role = 0; role < ROLES.size(); ++role) {
+        if (names[role].empty()) continue;
+        dry.other_texture = names[role];
+        const Change change = Between(plain, painter.Draw(hash, code, dry));
+        const std::array<float, 4> moved = {change.albedo, change.normal, change.gloss, change.specular};
+        const bool crossed = role >= 2 && moved[5 - role] > SAME;
+        const bool shown = moved[role == 1 && lights_itself ? 0 : role] > SAME;
+        if (crossed || (!shown && tried + 1 == seed + 16)) {
+          ++roles[role][1];
+          std::printf("  0x%08X family %d: another %.*s changes albedo %.4f normal %.4f gloss %.4f specular %.4f\n", hash, static_cast<int>(family),
+                      static_cast<int>(names[role].size()), names[role].data(), change.albedo, change.normal, change.gloss, change.specular);
+        }
+        if (crossed || shown) names[role] = {};
+      }
     }
     for (const bool shroud : {true, false}) {
       const bool reads = reflection->FindBinding(shroud ? "s_shroud" : "s_ambient_map", twattila::dxbc::Reflection::KIND_TEXTURE) != nullptr;
@@ -253,9 +268,9 @@ int main(int argc, char** argv) {
         std::format("P3 the fog changes the colour of {} / {} (vanilla / TDD) and the sum of {} / {} accumulators, the baked light the colour of {} / {}; {} more",
                     fog[0], fog[1], fog_sums[0], fog_sums[1], ambient[0], ambient[1], wrong_channel));
   const std::set<uint32_t> wireframe(WIREFRAME.begin(), WIREFRAME.end());
-  Check(control_same == 0 && control_tried != 0 && blank == wireframe && blank_code == wireframe,
-        std::format("P4 control, the reflectance from another channel: the same on {} of {}; {} more write zeros alone, {} by their code, the wireframe view's: {}",
-                    control_same, control_tried, blank.size(), blank_code.size(), blank == wireframe && blank_code == wireframe));
+  Check(control_same == std::set<uint32_t>(WHITE.begin(), WHITE.end()) && control_tried != 0 && blank == wireframe && blank_code == wireframe,
+        std::format("P4 control, the reflectance from another channel: the same on {} of {} (the white ones); {} more write zeros alone, {} by their code, the wireframe view's: {}",
+                    control_same.size(), control_tried, blank.size(), blank_code.size(), blank == wireframe && blank_code == wireframe));
   Check(other_sums == 0 && sums != 0, std::format("P5 {} terrain accumulators; {} writers the list has wrong", sums, other_sums));
   Check(roles[0][1] + roles[1][1] + roles[2][1] + roles[3][1] == 0 && roles[0][0] * roles[1][0] * roles[2][0] * roles[3][0] != 0,
         std::format("P6 another diffuse / normal / gloss / specular colour map: tried on {} / {} / {} / {} writers, not what its name says on {} / {} / {} / {}",

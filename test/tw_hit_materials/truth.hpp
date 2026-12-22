@@ -219,9 +219,10 @@ void main(uint id : SV_VertexID, out Output o)
 {}  o.position = float4(id == 1 ? 3.f : -1.f, id == 2 ? -3.f : 1.f, 0.5f, 1.f);
 }}
 )", outputs, body);
-    ComPtr<ID3DBlob> blob;
+    auto& blob = vertex_codes_[source];
     ComPtr<ID3DBlob> messages;
-    if (FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, blob.GetAddressOf(),
+    if (!blob
+        && FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, blob.GetAddressOf(),
                           messages.GetAddressOf()))) {
       *error = std::format("its vertex shader: {}\n{}", static_cast<const char*>(messages->GetBufferPointer()), source);
       return false;
@@ -370,7 +371,8 @@ void main(uint id : SV_VertexID, out Output o)
           if (name == "g_snowing_intensity") value = planted.snow;
           if (name == "g_weather_type") value = std::bit_cast<float>(planted.rain ? 1 : 0);
           if (name == "g_shroud_enabled") value = (planted.shroud ? 1.f : 0.f);
-          if (name == "g_dissolve_enable" || name == "g_unlit") value = 0.f;
+          // (g_untextured past a half: the editor's view of a rigid object without its maps.)
+          if (name == "g_dissolve_enable" || name == "g_unlit" || name == "g_untextured") value = 0.f;
           // The *_ms shaders discard where alpha + 0.1 of these samples is less than one: 4, as the textures below have.
           if (name == "g_num_of_samples") value = std::bit_cast<float>(4);
           if (name == "g_screen_size" || name == "g_viewport_dimensions") value = (word % 4 < 2 ? float(SIDE) : 1.f / float(SIDE));
@@ -420,6 +422,7 @@ void main(uint id : SV_VertexID, out Output o)
   ComPtr<ID3D11RasterizerState> raster_;
   ComPtr<ID3D11DepthStencilState> depth_;
   ComPtr<ID3D11Texture2D> staging_;
+  std::map<std::string, ComPtr<ID3DBlob>> vertex_codes_;  // by their source
   std::map<std::pair<uint32_t, uint32_t>, ComPtr<ID3D11ShaderResourceView>> textures_;
   std::map<std::pair<UINT, DXGI_FORMAT>, std::pair<ComPtr<ID3D11Texture2D>, ComPtr<ID3D11RenderTargetView>>> targets_;
 };
