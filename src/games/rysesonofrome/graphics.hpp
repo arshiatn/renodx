@@ -59,6 +59,7 @@
 #include "./tiled_lights_cs.h"
 #include "./upscaling.hpp"
 #include "../talesofarise_dlss/frame_trace.hpp"
+#include "../talesofarise_dlss/native_state.hpp"
 #include "../twattila/camera_cut.hpp"
 #include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/frame_generation.hpp"
