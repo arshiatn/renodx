@@ -1997,13 +1997,23 @@ int main(int argc, char** argv) {
     // Rays Replace Shadow Maps' skip (SkipsShadowMapDraw), its conditions, the target set as learned (learning asks the
     // bound pixel shader's hash: the mock list has none): its draws skipped while last frame's rays were shown, this
     // frame's recording whole and the eye under Rays Off Above; none into another target, a frame-sized one, with the row
-    // off or without the object shadows (the object shaders read the map then).
+    // off or without the object shadows (the object shaders read the map then). The forests' two sprite shaders stay in the
+    // map under all of them.
     {
+      struct GameList : mock::CommandList {
+        renodx::utils::state::internal::CommandListState<reshade::api::device_api::d3d9> bound;
+        void get_private_data(const uint8_t guid[16], uint64_t* data) const override {
+          *data = std::memcmp(guid, &__uuidof(renodx::utils::state::internal::CommandListStateHandle), sizeof(GUID)) == 0 ? reinterpret_cast<uint64_t>(&bound.handle) : 0u;
+        }
+      } game_list;
+      renodx::utils::pipeline::PipelineInfo vertex_shader;
+      vertex_shader.shader_details.push_back({.stage = reshade::api::pipeline_stage::vertex_shader, .shader_hash = 0x134D3279u});
+      game_list.bound.snapshot.bound_pipeline_infos[renodx::utils::pipeline::GetShaderStageIndex(reshade::api::pipeline_stage::vertex_shader)] = &vertex_shader;
       rays.replace_maps = 1.f;
       rays.objects = true;
       state.render_target = reinterpret_cast<uint64_t>(scratch_surface.Get());
       state.render_target_is_frame_sized = false;
-      const auto skips = [&] { return ruse::ray_tracing::SkipsShadowMapDraw(&command_list); };
+      const auto skips = [&] { return ruse::ray_tracing::SkipsShadowMapDraw(&game_list); };
       rays.shadow_map_target = state.render_target;
       rays.visibility_frame = state.frame - 1;
       replay.previous_whole = true;
@@ -2022,8 +2032,14 @@ int main(int argc, char** argv) {
       kept_when(&state.render_target_is_frame_sized, true);
       kept_when(&rays.replace_maps, 0.f);
       kept_when(&rays.objects, false);
-      std::printf("Rays Replace Shadow Maps: a draw into the map skipped %d, kept under each of 7 conditions %zu\n", skipped_draw ? 1 : 0, kept_draws);
-      CHECK(skipped_draw && kept_draws == 7);
+      size_t kept_sprites = 0;
+      for (const uint32_t sprite : {0x40B1E645u, 0x61E4A91Du}) {
+        vertex_shader.shader_details[0].shader_hash = sprite;
+        kept_sprites += skips() ? 0u : 1u;
+      }
+      std::printf("Rays Replace Shadow Maps: a draw into the map skipped %d, kept under each of 7 conditions %zu, the forests' sprites kept %zu of 2\n",
+                  skipped_draw ? 1 : 0, kept_draws, kept_sprites);
+      CHECK(skipped_draw && kept_draws == 7 && kept_sprites == 2);
       rays.replace_maps = 0.f;
       rays.objects = false;
       rays.shadow_map_target = 0;
