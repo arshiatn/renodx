@@ -4392,7 +4392,7 @@ int main(int argc, char** argv) {
     const auto found = std::ranges::find(arguments, "--arms");
     Frame frame;
     if (found + 2 >= arguments.end() || !LoadFrame(*(found + 2), &frame)) return 1;
-    return arms::Run(frame, std::stoi(n), option("--out"), option("--composite"), option("--direct")) ? 0 : 1;
+    return arms::Run(&frame, std::stoi(n), option("--out"), option("--composite"), option("--direct")) ? 0 : 1;
   }
   if (const auto n = option("--time"); !n.empty()) {
     const auto found = std::ranges::find(arguments, "--time");

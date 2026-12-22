@@ -576,8 +576,9 @@ static int HalfPlace(const std::vector<uint8_t>& bytes, size_t texel, size_t cha
   return ((half & 0x8000u) != 0) ? -static_cast<int>(half & 0x7FFFu) : static_cast<int>(half);
 }
 
-// J2: the arms' light buffers against each other and the dump's.
-static bool Judge(const Frame& frame, const std::vector<const json*>& suns, int set, UINT width, UINT height, json* out, std::string* why) {
+// J2: the arms' light buffers against each other and the dump's. The camera in `loaded` is moved for V0b and put back.
+static bool Judge(Frame* loaded, const std::vector<const json*>& suns, int set, UINT width, UINT height, json* out, std::string* why) {
+  const Frame& frame = *loaded;
   const auto light_of = [&](const Arm& arm, std::vector<uint8_t>* bytes) {
     Light light;
     if (!MakeLight(arm, width, height, &light)) {
@@ -619,7 +620,7 @@ static bool Judge(const Frame& frame, const std::vector<const json*>& suns, int 
     result["fallback_different_texels"] = different;
   }
   if (set == 1) {
-    // V0: today's arm against the dump's own light after its last sun draw, byte for byte.
+    // V0: today's arm against the dump's own light after its last sun draw, byte for byte; V0b below where it is not.
     const Copy* last = Find(frame, *suns.back(), "after", "bounce.light");
     size_t different = texels;
     if (last != nullptr && last->subresources[0].data.size() == today.size()) {
@@ -665,6 +666,96 @@ static bool Judge(const Frame& frame, const std::vector<const json*>& suns, int 
       report["without_bounce"] = unlit;
       report["sun_alone_differs"] = suns.size() == 1 ? json(sun_differs) : json(nullptr);
       result["v0_report"] = report;
+      // V0b (12-22, written before its first run): the dump may differ only where one float step in the first sun draw's camera
+      // already moves the light, a yes / no edge of the game's own arithmetic. The replay against itself with that camera moved,
+      // the CPU's bytes and the card's kept copies of them both. Controls: nothing moved changes nothing, every float 4096 steps up
+      // at least a tenth of the picture. The bar: at least 95 % of the differing texels among those any of the 12 patterns moves
+      // (by chance a third at most), fewer of them than one pattern moves, none further off than the patterns move one. Must
+      // fail: the same with a wrong patch of 96 x 96 texels beside them.
+      constexpr int PATTERNS = 12;
+      constexpr UINT PATCH = 96;
+      const auto camera_slot = static_cast<UINT>(Value(*suns.front(), "bounce.camera_slot"));
+      size_t camera = frame.copies.size();
+      for (const auto& item : (*suns.front())["host"]["ps"]["cb"]) {
+        if (item[0].get<UINT>() == camera_slot) {
+          camera = item[1].get<size_t>();
+        }
+      }
+      if (camera == frame.copies.size()) {
+        *why = "V0b: the sun draw's camera is not in the dump";
+        return false;
+      }
+      std::vector<std::pair<size_t, std::vector<uint8_t>>> kept;
+      for (size_t copy = 0; copy < frame.copies.size(); ++copy) {
+        if ((copy == camera || frame.copies[copy].id == frame.copies[camera].id)
+            && frame.copies[copy].subresources[0].data.size() == frame.copies[camera].subresources[0].data.size()) {
+          kept.emplace_back(copy, frame.copies[copy].subresources[0].data);
+        }
+      }
+      const std::vector<uint8_t> original = frame.copies[camera].subresources[0].data;
+      std::mt19937 random(2385);
+      std::vector<uint8_t> moved(texels);  // by any pattern
+      // Today's arm with every camera float that is no whole number `steps` up (0: as it was; 1: -1, 0 or +1 at random).
+      const auto move = [&](int steps, bool mark, size_t* count, int* most) {
+        std::vector<uint8_t> data = original;
+        for (size_t offset = 0; offset + 4 <= data.size(); offset += 4) {
+          float value = 0.f;
+          std::memcpy(&value, data.data() + offset, 4);
+          if (!std::isfinite(value) || std::fabs(value) < 1e-6f || std::fabs(value) > 1e7f || value == std::floor(value)) continue;
+          int32_t bits = std::bit_cast<int32_t>(value) + (steps == 1 ? static_cast<int>(random() % 3) - 1 : steps);
+          std::memcpy(data.data() + offset, &bits, 4);
+        }
+        for (const auto& [copy, bytes] : kept) {
+          loaded->copies[copy].subresources[0].data = data;
+          frame.resident.erase(copy);
+        }
+        std::vector<uint8_t> picture;
+        const bool drawn = light_of({.name = "V0b", .format = R11, .uav = false, .form = Form::PER_DRAW}, &picture);
+        for (const auto& [copy, bytes] : kept) {
+          loaded->copies[copy].subresources[0].data = bytes;
+          frame.resident.erase(copy);
+        }
+        if (!drawn) return false;
+        *count = 0;
+        for (size_t texel = 0; texel < texels; ++texel) {
+          const uint32_t now = packed_texel(picture.data(), texel), was = packed_texel(today.data(), texel);
+          if (now == was) continue;
+          ++*count;
+          for (const auto& [shift, mask] : {std::pair{0u, 0x7FFu}, std::pair{11u, 0x7FFu}, std::pair{22u, 0x3FFu}}) {
+            *most = std::max(*most, std::abs(static_cast<int>((now >> shift) & mask) - static_cast<int>((was >> shift) & mask)));
+          }
+          if (mark) {
+            moved[texel] = 1;
+          }
+        }
+        return true;
+      };
+      size_t still = 0, far_off = 0, sum = 0;
+      int unused = 0, moved_furthest = 0;
+      if (!move(0, false, &still, &unused) || !move(4096, false, &far_off, &unused)) return false;
+      for (int pattern = 0; pattern < PATTERNS; ++pattern) {
+        size_t count = 0;
+        if (!move(1, true, &count, &moved_furthest)) return false;
+        sum += count;
+      }
+      size_t any = 0, among = 0, planted = 0, planted_among = 0;
+      const size_t patch_x = (box[0] + box[2]) / 2, patch_y = (box[1] + box[3]) / 2;
+      for (size_t texel = 0; texel < texels; ++texel) {
+        const bool differs = packed_texel(today.data(), texel) != packed_texel(dumped, texel);
+        const size_t x = texel % width, y = texel / width;
+        const bool wrong = x >= patch_x && x < patch_x + PATCH && y >= patch_y && y < patch_y + PATCH;  // one step in red
+        any += moved[texel];
+        among += (differs && moved[texel] != 0) ? 1 : 0;
+        planted += (differs || wrong) ? 1 : 0;
+        planted_among += ((differs || wrong) && moved[texel] != 0) ? 1 : 0;
+      }
+      const auto lie_there = [](size_t count, size_t of_them) { return of_them * 100 >= count * 95; };
+      const bool controls = still == 0 && far_off * 10 >= texels && !lie_there(planted, planted_among);
+      const bool passed = lie_there(different, among) && any * 3 <= texels && static_cast<double>(different) < static_cast<double>(sum) / PATTERNS
+                          && furthest <= moved_furthest;
+      result["v0b"] = {{"verdict", !controls ? "INVALID" : (passed ? "PASS" : "FAIL")}, {"texels", texels}, {"differing", different}, {"furthest", furthest}, {"nothing_moved", still}, {"far_moved", far_off},
+                       {"patterns", PATTERNS}, {"one_pattern", static_cast<double>(sum) / PATTERNS}, {"any_pattern", any}, {"among", among},
+                       {"moved_furthest", moved_furthest}, {"planted", planted}, {"planted_among", planted_among}};
     }
   }
   size_t set_differs = 0;
@@ -841,7 +932,8 @@ static bool AmbientDraw(const Frame& frame, int n, json* out, std::string* why) 
   return true;
 }
 
-static bool Run(const Frame& frame, int n, const fs::path& out, const fs::path& composite, const fs::path& direct) {
+static bool Run(Frame* loaded, int n, const fs::path& out, const fs::path& composite, const fs::path& direct) {
+  const Frame& frame = *loaded;
   std::vector<const json*> suns;
   for (const auto& event : frame.manifest["events"]) {
     if (event["name"] == "bounce.sun_draw") {
@@ -862,7 +954,7 @@ static bool Run(const Frame& frame, int n, const fs::path& out, const fs::path& 
     } else if (MakeObjects(width, height, composite, direct, &why)) {
       for (const int set : {1, 2}) {
         json& row = result["sets"][std::to_string(set)];
-        if (!Judge(frame, suns, set, width, height, &row, &why) || (n > 0 && !Time(frame, suns, set, n, width, height, &row, &why))) break;
+        if (!Judge(loaded, suns, set, width, height, &row, &why) || (n > 0 && !Time(frame, suns, set, n, width, height, &row, &why))) break;
         // The set's objects go before the next one's (set 2's at scale 1: ~2 GB of video memory for the three formats).
         module_objects.clear();
       }

@@ -64,13 +64,22 @@
 //    B0 (bytes, Attila's rows: no other game's add-on has the macro, part 1 has their bytes): Patch the same with and without
 //    the macro; PatchAmbient the same but on the 24 rows of BOUNCES, each another; the 24 of PLAIN_AO (the foliage ones) seen
 //    and the same.
-//    B1 |Pb - (Gc + (G - Gc) F)| <= 4 x 2^-23 x (|G| + |Gc|) x F per rgb value, o0's alpha G's bit for bit; ao in
-//    BOUNCE_AO on a 1 x 1 AO. A saturated o0: only values whose G, Gc and expected value lie in [0, 0.999], at least a
+//    B1 |Pb - (Gc + (G - Gc) F)| <= 4 x 2^-23 x (|G| + |Gc|) x F + 2^-24 x (|Lp| + F |L| + |F - 1| |Lc|) per rgb value,
+//    o0's alpha G's bit for bit; ao in BOUNCE_AO on a 1 x 1 AO. The second term (R-2385's blind review b, 12-22, written before
+//    its data; in the bar since 12-22 03:1x, before this test's next run): the game's last step lays its overlay on the light
+//    (B6DA03C5: light + w (overlay - light), where G-buffer 2's w has bit 0) and that subtraction rounds at the size of the light
+//    BEFORE it, L in G's draw, Lc in Gc's, Lp = Lc + (L - Lc) F in Pb's: half a unit in the last place for each of the three
+//    draws the bar joins. Where the overlay leaves little of the light, that rounding is larger than the whole first term,
+//    which knows the result alone: the first term by itself called today's shipped scale (the null) wrong as often as W6.
+//    L and Lc: G's and Gc's draws with the overlay's branch off and o0 not saturated (NoOverlay). The first term alone is told
+//    beside it. A saturated o0: only values whose G, Gc and expected value lie in [0, 0.999], at least a
 //    quarter of them so, else a setup failure. B2 ao = 1: Pb == G bit for bit. B3 traced GI's texel (R32_FLOAT 1): Gc bit for bit,
 //    at every pixel. B4 t51 unbound, and R32_FLOAT 0.5: the picture of the chain without the macro, bit for bit (GT-VBGI
 //    and the game's AO: the game's picture). B5 B1 again with a random AO picture (per texel, in [0, 1]) of the target's
-//    size and of half of it, view_share's patch first with cb12 at 1, 0.67 and 0.5. B6 B1 with g_apply_environment_specular 1.
-//    Each must FAIL: C1 (B1) the chain without the macro, on every value with a > 0.1, ao < 1 and a cube term above 1e-4 x
+//    size and of half of it, view_share's patch first with cb12 at 1, 0.67 and 0.5. B6 B1 with g_apply_environment_specular 1. B7 B1 at
+//    ao 0.25 with bit 0 of G-buffer 2's w 0 at every pixel (review a's case): no overlay anywhere, so it can neither make nor
+//    hide a difference. The null, told, no bar: today's shipped scale by 4 / 3 and 3 at B1's ao 0.25 and at B6, 4 / 3 at B5.
+//    Each must FAIL: C1 (B1, B7) the chain without the macro, on every value with a > 0.1, ao < 1 and a cube term above 1e-4 x
 //    max(1, |Gc|), at ao 0.5 to 0.05; C2 (B6) the factor on the environment specular too (Pb + its part (F - 1)); C3 (B3) a load
 //    of the 1 x 1 texture at the pixel: past its texel (0, 0) it reads 0, as t51 unbound; C4 (B5) the AO one texel to the right
 //    (at least a quarter of the values outside).
@@ -325,6 +334,7 @@ GBuffer main(float4 position : SV_Position, uint sample_index : SV_SampleIndex) 
   o.colour = float4(Unit(key, 3), Unit(key, 4), Unit(key, 5), Unit(key, 6));
   if (grid != 0u) o.colour = floor(o.colour * 6.0) / 5.0;  // part 4
   o.constants = float4(sheen_off != 0u ? 0.0 : Unit(key, 7), Unit(key, 8), Unit(key, 9), Unit(key, 10));
+  if (grid == 2u) o.constants.w = floor(o.constants.w * 127.0) * 2.0 / 255.0;  // part 4's B7: the overlay's bit 0
   o.depth = float4(0.05 + 0.9 * Unit(key, 11), Unit(key, 12), Unit(key, 13), Unit(key, 14));
   return o;
 })";
@@ -450,8 +460,8 @@ static void SetBand(UINT first_row) {
 }
 
 static void FillDraw(ID3D11PixelShader* shader, std::span<ID3D11RenderTargetView* const> outputs, bool sheen_off, UINT first_row,
-                     bool back_lit = false, bool grid = false) {
-  const std::array<uint32_t, 4> constants = {sheen_off ? 1u : 0u, W, back_lit ? 1u : 0u, grid ? 1u : 0u};
+                     bool back_lit = false, uint32_t grid = 0) {
+  const std::array<uint32_t, 4> constants = {sheen_off ? 1u : 0u, W, back_lit ? 1u : 0u, grid};
   std::vector<uint8_t> bytes(16);
   std::memcpy(bytes.data(), constants.data(), 16);
   const auto buffer = Constants(bytes);
@@ -467,7 +477,7 @@ static void FillDraw(ID3D11PixelShader* shader, std::span<ID3D11RenderTargetView
 
 // The band from `first_row`; `sheen_off`: G-buffer 3 .x = 0 (Gs's inputs); `back_lit`: FILL's. The shaders read their own
 // pixel's G-buffer.
-static void FillGBuffer(const Targets& targets, bool sheen_off, UINT first_row, bool back_lit = false, bool grid = false) {
+static void FillGBuffer(const Targets& targets, bool sheen_off, UINT first_row, bool back_lit = false, uint32_t grid = 0) {
   const std::array<ID3D11RenderTargetView*, 4> outputs = {targets.gbuffer[0].target.Get(), targets.gbuffer[1].target.Get(),
                                                           targets.gbuffer[2].target.Get(), targets.gbuffer[3].target.Get()};
   FillDraw(fill_shader.Get(), outputs, sheen_off, first_row, back_lit, grid);
@@ -851,22 +861,55 @@ static std::vector<uint8_t> CutAfterRead(const std::vector<uint8_t>& code, UINT 
   return {};
 }
 
+// `code` with its last step's branch off (the last if_nz on `and x, y, l(1)`: the overlay on the light) and o0 not saturated.
+// Empty: no such branch.
+static std::vector<uint8_t> NoOverlay(const std::vector<uint8_t>& code) {
+  namespace dxbc = twattila::dxbc;
+  constexpr uint32_t OP_AND = 1, TYPE_OUTPUT = 2, SATURATE = 1u << 13;
+  dxbc::Program program = dxbc::Read(code);
+  auto& tokens = program.tokens;
+  size_t mask = 0;  // that l(1)
+  size_t last = 0;  // the instruction before: its last token where it is an `and`
+  for (size_t at = 2; at < tokens.size();) {
+    const uint32_t opcode = tokens[at] & 0x7FF;
+    const size_t length = dxbc::Length(tokens, at);
+    if (length == 0) return {};
+    if (opcode == dxbc::OP_IF && last != 0 && tokens[last] == 1) {
+      mask = last;
+    }
+    if (opcode != dxbc::OP_CUSTOMDATA && (opcode < dxbc::OP_DCL_RESOURCE || opcode > dxbc::OP_DCL_GLOBAL_FLAGS) && length > 2) {
+      size_t next = at + 1;
+      for (uint32_t token = tokens[at]; (token >> 31) != 0; ++next) token = tokens[next];
+      if (dxbc::Operand dest; dxbc::ParseOperand(tokens, next, at + length, &dest) != 0 && dest.type == TYPE_OUTPUT) {
+        tokens[at] &= ~SATURATE;
+      }
+    }
+    last = (opcode == OP_AND) ? (at + length - 1) : 0;
+    at += length;
+  }
+  if (mask == 0) return {};
+  tokens[mask] = 0;
+  return dxbc::Write(code, program);
+}
+
 struct BounceCount {
   uint64_t judged = 0, outside = 0, alpha = 0, values = 0;
   uint64_t must_fail = 0, passed = 0;  // C1's values, and those within the tolerance
   uint64_t beyond = 0;                 // outside and more than 2^-23 off (told, no bar)
+  uint64_t outside_first = 0;          // of the bar's first term alone (told, no bar)
   double largest = 0.0;                // |p - expected| / tol
+  double largest_first = 0.0;
   std::array<double, 4> worst = {};    // there: G, Gc, F, the difference in 2^-24
 };
 
 // `p` against the bar B1; `ao_offset`: the AO taken that many pixels to the right (C4). `game_ao` / `colour`: what the shader
-// read, its channels at `ao_channels` / `colour_channels`. `fixed_factor`: this factor instead of RTXPT's (the null).
-static BounceCount JudgeBounce(const std::vector<float>& p, const std::vector<float>& g, const std::vector<float>& gc, const std::vector<float>& ao,
-                               const std::array<uint32_t, 4>& ao_channels, const std::vector<float>& colour,
+// read, its channels at `ao_channels` / `colour_channels`. `lit` / `lit_none`: L and Lc. `fixed_factor`: this factor instead of RTXPT's (the null).
+static BounceCount JudgeBounce(const std::vector<float>& p, const std::vector<float>& g, const std::vector<float>& gc, const std::vector<float>& lit,
+                               const std::vector<float>& lit_none, const std::vector<float>& ao, const std::array<uint32_t, 4>& ao_channels, const std::vector<float>& colour,
                                const std::array<uint32_t, 4>& colour_channels, bool clamped, UINT samples, UINT ao_offset = 0,
                                double fixed_factor = 0.0) {
   BounceCount count;
-  if (p.empty() || g.size() != p.size() || gc.size() != p.size() || ao.size() != p.size() || colour.size() != p.size()) {
+  if (p.empty() || g.size() != p.size() || gc.size() != p.size() || lit.size() != p.size() || lit_none.size() != p.size() || ao.size() != p.size() || colour.size() != p.size()) {
     count.outside = UINT64_MAX;  // a draw not read back
     return count;
   }
@@ -892,10 +935,16 @@ static BounceCount JudgeBounce(const std::vector<float>& p, const std::vector<fl
       ++count.values;
       if (clamped && !(inside(game) && inside(without) && inside(expected))) continue;
       ++count.judged;
-      const double tolerance = 4.0 * std::ldexp(1.0, -23) * (std::fabs(game) + std::fabs(without)) * factor;
+      const double first_term = 4.0 * std::ldexp(1.0, -23) * (std::fabs(game) + std::fabs(without)) * factor;
+      const double before = lit[pixel + channel], before_none = lit_none[pixel + channel];
+      const double tolerance = first_term
+                               + std::ldexp(1.0, -24) * (std::fabs(before_none + (before - before_none) * factor) + factor * std::fabs(before)
+                                                         + std::fabs(factor - 1.0) * std::fabs(before_none));
       const double difference = apart(factor);
       const bool outside = !(difference <= tolerance);
       count.outside += outside ? 1 : 0;
+      count.outside_first += !(difference <= first_term) ? 1 : 0;
+      if (first_term > 0.0) count.largest_first = std::max(count.largest_first, difference / first_term);
       count.beyond += (outside && difference > std::ldexp(1.0, -23)) ? 1 : 0;
       if (tolerance > 0.0 && difference / tolerance > count.largest) {
         count.largest = difference / tolerance;
@@ -1270,8 +1319,15 @@ int main(int argc, char** argv) {
         targets = {};
         targets = MakeTargets(frame.samples);
       }
+      const auto light_shader = Shader(NoOverlay(today));
+      const auto shared_light_shader = Shader(NoOverlay(Chain(shared, row.colour_register, row.sites, false, row.shadowless, row.lobe_reads).code));
+      if (!light_shader || !shared_light_shader) {
+        std::printf("%08X: no overlay step found: SETUP FAIL\n", row.hash);
+        ++failures;
+        continue;
+      }
       const bool clamped = std::regex_search(Disassembly(code), std::regex(R"(_sat o0\.)"));
-      FillGBuffer(targets, false, BOUNCE_ROW, false, true);
+      FillGBuffer(targets, false, BOUNCE_ROW, false, 1);
       Frame specular = frame;
       for (auto& buffer : specular.buffers) buffer.SetInteger("g_apply_environment_specular", 1);
       const auto draw = [&](const Frame& inputs_frame, ID3D11PixelShader* pixel_shader, const Inputs& inputs) {
@@ -1285,7 +1341,23 @@ int main(int argc, char** argv) {
       };
       bool ok = true;
       std::string line;
-      double largest = 0.0;
+      // The row's cases of the bar, and the null's: outside, their largest, the same by the first term alone.
+      struct Sum {
+        uint64_t cases = 0, outside = 0, outside_first = 0;
+        double largest = 0.0, largest_first = 0.0;
+        void Add(const BounceCount& count) {
+          ++cases;
+          outside += count.outside;
+          outside_first += count.outside_first;
+          largest = std::max(largest, count.largest);
+          largest_first = std::max(largest_first, count.largest_first);
+        }
+        std::string Text() const {
+          return std::format("{} cases, outside {} (largest {:.2f} tol), by the first term alone {} ({:.2f})", cases, outside, largest, outside_first, largest_first);
+        }
+      };
+      Sum bar, nulls;
+      uint64_t c1_values = 0, c1_passed = 0;
       uint64_t c2_outside = 0, c4_outside = 0, c4_judged = 0;
       for (const bool hdr : {true, false}) {
         for (const float level : BOUNCE_AO) {
@@ -1299,9 +1371,15 @@ int main(int argc, char** argv) {
           const auto half_today = draw(frame, today_shader.Get(), {.hdr = hdr, .share = 0.5f, .ao = ao.Get()});
           const auto ao_values = draw(frame, ao_read.Get(), {.hdr = hdr, .ao = ao.Get()});
           const auto colour_values = draw(frame, colour_read.Get(), {.hdr = hdr, .ao = ao.Get()});
-          const auto count = JudgeBounce(p, g, gc, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples);
-          const auto plain = JudgeBounce(g, g, gc, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples);
-          largest = std::max(largest, count.largest);
+          const auto lit = draw(frame, light_shader.Get(), {.hdr = hdr, .ao = ao.Get()});
+          const auto lit_none = draw(frame, light_shader.Get(), {.hdr = hdr, .zero_cubes = true, .ao = ao.Get()});
+          const auto count = JudgeBounce(p, g, gc, lit, lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples);
+          const auto plain = JudgeBounce(g, g, gc, lit, lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples);
+          bar.Add(count);
+          if (level != 1.f && level > 1e-3f) {
+            c1_values += plain.must_fail;
+            c1_passed += plain.passed;
+          }
           const uint64_t b2 = (level == 1.f) ? BitsApart(p, g) : 0;
           const uint64_t b3 = BitsApart(traced, gc);
           const uint64_t c3 = BitsApart(unbound, gc);
@@ -1323,17 +1401,24 @@ int main(int argc, char** argv) {
           for (const float texel : {-1.f / 3.f, -2.f}) {
             const auto scaled_view = Texel(texel);
             const auto scaled = draw(frame, today_shader.Get(), {.hdr = hdr, .ambient = scaled_view.Get(), .ao = ao.Get()});
-            const auto null = JudgeBounce(scaled, g, gc, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples, 0,
-                                          1.0 - static_cast<double>(texel));
-            line += std::format("\n  hdr {} null, today's chain x {:.4f}: outside {} of {}, largest {:.2f} tol", hdr, 1.f - texel, null.outside, null.judged,
-                                null.largest);
+            nulls.Add(JudgeBounce(scaled, g, gc, lit, lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples, 0,
+                                  1.0 - static_cast<double>(texel)));
           }
           // B6, C2.
           const auto sg = draw(specular, today_shader.Get(), {.hdr = hdr, .ao = ao.Get()});
           const auto sgc = draw(specular, today_shader.Get(), {.hdr = hdr, .zero_cubes = true, .ao = ao.Get()});
           const auto sp = draw(specular, shader.Get(), {.hdr = hdr, .ambient = kept_view.Get(), .ao = ao.Get()});
-          const auto b6 = JudgeBounce(sp, sg, sgc, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples);
-          largest = std::max(largest, b6.largest);
+          const auto specular_lit = draw(specular, light_shader.Get(), {.hdr = hdr, .ao = ao.Get()});
+          const auto specular_lit_none = draw(specular, light_shader.Get(), {.hdr = hdr, .zero_cubes = true, .ao = ao.Get()});
+          const auto b6 = JudgeBounce(sp, sg, sgc, specular_lit, specular_lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped,
+                                      frame.samples);
+          bar.Add(b6);
+          for (const float texel : {-1.f / 3.f, -2.f}) {
+            const auto scaled_view = Texel(texel);
+            nulls.Add(JudgeBounce(draw(specular, today_shader.Get(), {.hdr = hdr, .ambient = scaled_view.Get(), .ao = ao.Get()}), sg, sgc, specular_lit,
+                                  specular_lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples, 0,
+                                  1.0 - static_cast<double>(texel)));
+          }
           auto both = sp;
           for (size_t pixel = 0; pixel < both.size(); pixel += 4) {
             for (size_t channel = 0; channel < 3; ++channel) {
@@ -1342,13 +1427,36 @@ int main(int argc, char** argv) {
               both[pixel + channel] += (sgc[pixel + channel] - gc[pixel + channel]) * (1.f / (1.f - albedo * 0.75f) - 1.f);
             }
           }
-          const auto c2 = JudgeBounce(both, sg, sgc, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples);
+          const auto c2 = JudgeBounce(both, sg, sgc, specular_lit, specular_lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples);
           c2_outside += c2.outside;
           if (b6.outside != 0 || b6.alpha != 0 || c2.outside == 0) {
             ok = false;
             line += std::format("\n  hdr {}: B6 outside {} of {} (alpha {}, largest {:.2f} tol), C2 outside {}", hdr, b6.outside, b6.judged, b6.alpha, b6.largest,
                                 c2.outside);
           }
+          // B7, its C1: no overlay anywhere.
+          FillGBuffer(targets, false, BOUNCE_ROW, false, 2);
+          {
+            const auto bare = draw(frame, today_shader.Get(), {.hdr = hdr, .ao = ao.Get()});
+            const auto bare_none = draw(frame, today_shader.Get(), {.hdr = hdr, .zero_cubes = true, .ao = ao.Get()});
+            const auto bare_lit = draw(frame, light_shader.Get(), {.hdr = hdr, .ao = ao.Get()});
+            const auto bare_lit_none = draw(frame, light_shader.Get(), {.hdr = hdr, .zero_cubes = true, .ao = ao.Get()});
+            const auto b7 = JudgeBounce(draw(frame, shader.Get(), {.hdr = hdr, .ambient = kept_view.Get(), .ao = ao.Get()}), bare, bare_none, bare_lit,
+                                        bare_lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples);
+            const auto bare_plain = JudgeBounce(bare, bare, bare_none, bare_lit, bare_lit_none, ao_values, ao_channels, colour_values, colour_channels,
+                                                clamped, frame.samples);
+            bar.Add(b7);
+            c1_values += bare_plain.must_fail;
+            c1_passed += bare_plain.passed;
+            // The bit is off: the light before the overlay step is what a shader without the saturation puts out.
+            const uint64_t overlaid = clamped ? 0 : BitsApart(bare, bare_lit);
+            if (b7.outside != 0 || b7.alpha != 0 || 4 * b7.judged < b7.values || overlaid != 0 || bare_plain.must_fail == 0 || bare_plain.passed != 0) {
+              ok = false;
+              line += std::format("\n  hdr {}: B7 outside {} of {} (alpha {}, largest {:.2f} tol), {} still with an overlay, C1 {} of {} passed", hdr, b7.outside,
+                                  b7.judged, b7.alpha, b7.largest, overlaid, bare_plain.passed, bare_plain.must_fail);
+            }
+          }
+          FillGBuffer(targets, false, BOUNCE_ROW, false, 1);
         }
         for (size_t picture = 0; picture < pictures.size(); ++picture) {
           for (const float share : {1.f, 0.67f, 0.5f}) {
@@ -1361,10 +1469,12 @@ int main(int argc, char** argv) {
             const auto p = draw(frame, shared_shader.Get(), bound);
             const auto ao_values = draw(frame, shared_ao_read.Get(), base);
             const auto colour_values = draw(frame, shared_colour_read.Get(), base);
-            const auto count = JudgeBounce(p, g, gc, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples);
+            const auto lit = draw(frame, shared_light_shader.Get(), base);
+            const auto lit_none = draw(frame, shared_light_shader.Get(), none);
+            const auto count = JudgeBounce(p, g, gc, lit, lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples);
             const UINT texel = static_cast<UINT>(std::ceil((picture == 0 ? 1.f : 2.f) / share));
-            const auto shifted = JudgeBounce(p, g, gc, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples, texel);
-            largest = std::max(largest, count.largest);
+            const auto shifted = JudgeBounce(p, g, gc, lit, lit_none, ao_values, ao_channels, colour_values, colour_channels, clamped, frame.samples, texel);
+            bar.Add(count);
             c4_outside += shifted.outside;
             c4_judged += shifted.judged;
             const bool setup = NotFinite(g) + NotFinite(gc) == 0 && 4 * count.judged >= count.values;
@@ -1372,21 +1482,19 @@ int main(int argc, char** argv) {
               ok = false;
               line += std::format("\n  hdr {} AO picture {} share {}: setup {}, B5 outside {} of {} (alpha {}, largest {:.2f} tol), C4 outside {}", hdr, picture,
                                   share, setup, count.outside, count.judged, count.alpha, count.largest, shifted.outside);
-              Inputs scaled = base;
-              const auto scaled_view = Texel(-1.f / 3.f);
-              scaled.ambient = scaled_view.Get();
-              const auto null = JudgeBounce(draw(frame, shared_today_shader.Get(), scaled), g, gc, ao_values, ao_channels, colour_values, colour_channels, clamped,
-                                            frame.samples, 0, 1.0 + static_cast<double>(1.f / 3.f));
-              line += std::format("\n    its worst: G {:.6f} Gc {:.6f} F {:.4f}, {:.1f} x 2^-24 off; {} more than 2^-23 off; null, today's chain x 1.3333: outside {}, "
-                                  "largest {:.2f} tol",
-                                  count.worst[0], count.worst[1], count.worst[2], count.worst[3], count.beyond, null.outside, null.largest);
             }
+            Inputs scaled = base;
+            const auto scaled_view = Texel(-1.f / 3.f);
+            scaled.ambient = scaled_view.Get();
+            nulls.Add(JudgeBounce(draw(frame, shared_today_shader.Get(), scaled), g, gc, lit, lit_none, ao_values, ao_channels, colour_values, colour_channels,
+                                  clamped, frame.samples, 0, 1.0 + static_cast<double>(1.f / 3.f)));
           }
         }
       }
-      std::printf("%08X: %u sample(s), o0 %s, largest %.3f tol, C2 outside %llu, C4 outside %.3f: %s%s\n", row.hash, frame.samples,
-                  clamped ? "saturated" : "not saturated", largest, static_cast<unsigned long long>(c2_outside),
-                  double(c4_outside) / double(std::max<uint64_t>(c4_judged, 1)), ok ? "ok" : "FAIL", line.c_str());
+      std::printf("%08X: %u sample(s), o0 %s, C1 %llu of %llu passed, C2 outside %llu, C4 outside %.3f: %s%s\n  W6: %s\n  the null: %s\n", row.hash, frame.samples,
+                  clamped ? "saturated" : "not saturated", static_cast<unsigned long long>(c1_passed), static_cast<unsigned long long>(c1_values),
+                  static_cast<unsigned long long>(c2_outside), double(c4_outside) / double(std::max<uint64_t>(c4_judged, 1)), ok ? "ok" : "FAIL", line.c_str(),
+                  bar.Text().c_str(), nulls.Text().c_str());
       bad_rows += ok ? 0 : 1;
     }
     failures += bad_rows + ((rows == 0) ? 1 : 0);
