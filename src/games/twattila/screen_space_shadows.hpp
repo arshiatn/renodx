@@ -581,7 +581,7 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
       || (lobe != 0 && !on_colour)) {
     return {};
   }
-  if (on_clouds && mask_reads.empty()) return {};
+  if (on_clouds && (mask_reads.empty() || saturate_at != 0)) return {};
   if (!reads.empty() && (!end_site || !on_colour || lobe != 0 || sun_reads != reads.size())) return {};
 
   // Operands: temp with a write mask, any register with a swizzle, a 1-component immediate.
