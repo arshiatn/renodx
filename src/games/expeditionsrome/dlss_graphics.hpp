@@ -1878,8 +1878,8 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings,
       .default_value = 0.f,
       .label = "Two Shadow Cascades Under Rays (Experimental)",
       .section = "Graphics (Experimental)",
-      .tooltip = "With ray-traced sun shadows: the game draws 2 sun shadow cascades instead of up to 4, and the rays shadow\n"
-                 "the rest. Fewer shadow draws; shadows of things off screen reach less far.",
+      .tooltip = "With ray-traced sun shadows: the game draws 2 sun shadow cascades instead of up to 4. Faster; light through\n"
+                 "leaves and the fog take coarser shadows.",
       .labels = {"Off", "On"},
   });
   // One frame's GPU time of every pass (twattila/pass_timing.hpp, the add-on's first draw hooks).
