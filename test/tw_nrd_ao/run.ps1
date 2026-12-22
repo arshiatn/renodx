@@ -27,7 +27,7 @@ $mutants = @(
   @('own_range/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', '(path_flags & PATH_AO_NRD_PARAMETERS) != 0u) ?', 'true) ?'),  # the row's range not its own
   @('nvidia/solid_at_90', 'rt_trace.cs_6_5.hlsl', '} else if (below && !blade) {', '} else if (false) {'),  # the drop left out
   @('nvidia/blade_up_normal', 'rt_trace.cs_6_5.hlsl', '} else if (below && !blade) {', '} else if (below) {'),  # blades as solids
-  @('nvidia/blade_up_normal', 'rt_trace.cs_6_5.hlsl', 'ray_start = (leaf ? through_leaf : below) ? position.xyz', 'ray_start = false ? position.xyz'),  # from the near side: into the card itself
+  @('nvidia/blade_before_wall', 'rt_trace.cs_6_5.hlsl', 'ray_start = (leaf ? through_leaf : below) ? position.xyz', 'ray_start = false ? position.xyz'),  # from the near side: into the card itself
   @('nvidia/leaf_from_behind', 'rt_trace.cs_6_5.hlsl', 'leaf = ShowsCard(position, LEAVES);', 'leaf = false;'),  # leaves as solids
   @('nvidia/leaf_at_90', 'rt_trace.cs_6_5.hlsl', 'LEAF_THROUGH_SHARE = 0.25f', 'LEAF_THROUGH_SHARE = 1.f'),  # every draw of a leaf through it
   @('nvidia/leaf_from_behind', 'rt_trace.cs_6_5.hlsl', '          direction = -direction;', '          direction = direction;'),  # through, but not turned round

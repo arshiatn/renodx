@@ -107,8 +107,9 @@ const std::vector<Patch>& Patches() {
       {.name = "hit_at_10_metres", .side = BACK, .guide = BACK, .planes = {{.normal = BACK, .away = 1.0}}},
       {.name = "hit_at_100_metres", .depth = 100.0, .side = BACK, .guide = BACK, .planes = {{.normal = BACK, .away = 1.0}}},
       {.name = "leaf_at_90", .mask = LEAVES, .side = BACK, .guide = UP},
-      // Past this patch's ray start (0.35 m: it stands 350 m to the side), within GRASS_REACH of it.
-      {.name = "solid_before_grass", .side = BACK, .guide = BACK, .planes = {{.normal = BACK, .away = 0.6, .mask = PLACED_GRASS}}},
+      // Past this patch's ray start (0.35 m: it stands 350 m to the side), within GRASS_REACH of it; a wall behind the
+      // blades, so the ring where they end is a small step (one frame's mean of 4 rays misses a large one by 0.005).
+      {.name = "solid_before_grass", .side = BACK, .guide = BACK, .planes = {{.normal = BACK, .away = 0.6, .mask = PLACED_GRASS}, {.normal = BACK, .away = 1.0}}},
       // The normal of its other side, 130 degrees to this one: turned.
       {.name = "solid_guide_at_130", .side = BACK, .guide = Turned(130.0)},
       // A blade stands 10 cm behind it: still a solid, its low draws 0.
