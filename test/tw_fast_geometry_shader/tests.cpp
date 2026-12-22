@@ -50,10 +50,12 @@
 #include "../tw_device.hpp"
 
 extern "C" __declspec(dllexport) const char* const NAME = "Attila fast geometry shader test";
+// Printed by PrintLog, not as they come: unbuffered into run.ps1's file one line takes 12 to 45 ms, and it comes in the middle of a timed step.
 static std::vector<std::string> log_lines;
-extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
-  log_lines.emplace_back(message);
-  std::printf("log: %s\n", message);
+static size_t log_printed = 0;
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { log_lines.emplace_back(message); }
+static void PrintLog() {
+  for (; log_printed < log_lines.size(); ++log_printed) std::printf("log: %s\n", log_lines[log_printed].c_str());
 }
 
 // The planted fault this run carries (the faults' exe asks for it at each changed line).
@@ -358,6 +360,7 @@ static void Present(Game* game) {
   const double step_wall_ms = static_cast<double>(wall_end.QuadPart - wall_begin.QuadPart) * 1000.0 / static_cast<double>(frequency.QuadPart);
   game->worst_ms = std::max(game->worst_ms, step_ms);
   game->worst_wall_ms = std::max(game->worst_wall_ms, step_wall_ms);
+  PrintLog();
   if (!game->count) {
     if (step_ms > 1.0) {
       std::printf("time: a step that began in phase %d took %.3f ms of processor time, %.3f ms by the clock\n", static_cast<int>(phase), step_ms, step_wall_ms);
@@ -423,7 +426,9 @@ static void NewProcess() {
   SetEnvironmentVariableW(twattila::device_loss::DEVICE_LOST_MARK, nullptr);
   calls = {};
   pretend_no = pretend_missing = pretend_all = false;
+  PrintLog();
   log_lines.clear();
+  log_printed = 0;
   flush_threads.clear();
 }
 
