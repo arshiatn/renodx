@@ -39,6 +39,8 @@ Buffer<float> neeat_boost : register(t6, space2);
 Texture2D<uint> neeat_sky_lights : register(t7, space2);
 RWTexture2D<float> neeat_vote_weight : register(u0, space2);
 RWTexture2D<uint> neeat_vote_light : register(u1, space2);
+// SHaRC's training paths have their own in every DLSS mode: strength 0.50, and 1 ray compiled in [NV: SharcIntegration.h:56-58,
+// SharcIntegration.cpp:355, :390-394].
 cbuffer NeeatFirefly : register(b0, space2) {
   float neeat_firefly_threshold;  // rt_neeat_host.hpp NeeatFrame; 0: no filter
 };
