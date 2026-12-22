@@ -1214,8 +1214,27 @@ float rays_untraced_casters_row = 1.f;
 // Shadow Maps (Experimental): twattila/sun_replace_maps.hpp on the sun draws reading the per-frame atlas through s2: the
 // twins of Pharaoh's 12 (same names; tools\tw\troy\troy_atlas_twins.py). WARP on the game's bytes with the traces'
 // constants, tools\tw\troy\sun_test v54: P1-P3 0 of 2,752,512 values (the rays' shadow alone), CONTROL P3c 1,264,414.
-constexpr std::array<uint32_t, 12> ATLAS_SUN_SHADERS = {0x049C3CFB, 0x2599D799, 0xD38FA7E4, 0x66D6229E, 0x5B17424A, 0xEB98DED2,
-                                                        0x707B069C, 0x6D3D2B69, 0xE1707311, 0x089D1B5B, 0x5835F96C, 0xE885C018};
+// The last six: in-game Shadows 1, the baked map alone, compared through s1 and read by nothing else (Pharaoh's six; every build's bytes).
+constexpr std::array<twattila::sun_replace_maps::AtlasSunShader, 18> ATLAS_SUN_SHADERS = {{
+    {.hash = 0x049C3CFB},
+    {.hash = 0x2599D799},
+    {.hash = 0xD38FA7E4},
+    {.hash = 0x66D6229E},
+    {.hash = 0x5B17424A},
+    {.hash = 0xEB98DED2},
+    {.hash = 0x707B069C},
+    {.hash = 0x6D3D2B69},
+    {.hash = 0xE1707311},
+    {.hash = 0x089D1B5B},
+    {.hash = 0x5835F96C},
+    {.hash = 0xE885C018},
+    {.hash = 0x3120FEA6, .sampler_slot = 1},
+    {.hash = 0x76E178F0, .sampler_slot = 1},
+    {.hash = 0x32FC67C6, .sampler_slot = 1},
+    {.hash = 0x3E215AAC, .sampler_slot = 1},
+    {.hash = 0xA8D1CDD2, .sampler_slot = 1},
+    {.hash = 0xE616A792, .sampler_slot = 1},
+}};
 constexpr float RAYS_REPLACE_MAPS = 1.f;  // sun_replace_maps' row, always on
 float rays_skip_cascades_row = 0.f;
 
@@ -1329,10 +1348,13 @@ constexpr std::array<twattila::rt_scene::PixelMask, 1> CAMPAIGN_TREE_MASKS = {{{
 
 // The sprite soldiers' G-buffer pixel shader (imposter ps40_main_gbuffer): their scene draws (SCENE_SHADERS' imposter rows).
 constexpr std::array<twattila::rt_scene::PixelMask, 1> IMPOSTER_MASKS = {{{.pixel_shader = 0x264532AD}}};
-constexpr std::array<twattila::rt_scene::SceneShader, 45> SCENE_SHADERS = {{
+constexpr std::array<twattila::rt_scene::SceneShader, 47> SCENE_SHADERS = {{
     {.hash = 0x981F929B, .capture_shader = __rt_capture_terrain_geom_new, .terrain = true},
     {.hash = 0x8BE644E7, .capture_shader = __rt_capture_terrain_custom_material, .terrain = true},
     {.hash = 0x8974E616, .capture_shader = __rt_capture_terrain_custom, .terrain = true},
+    // The campaign's ground meshes that take no height map (geometry_41_global, its pixel shader A34C0DDA, the tiles' own), up to 92
+    // draws a frame in all 10 traces with it.
+    {.hash = 0x347B13ED, .capture_shader = __rt_capture_terrain_global, .terrain = true},
     {.hash = 0xA96ACBCB, .capture_shader = __rt_capture_rigid_default, .rows_shader = __motion_record_rigid_rigidambientmapground_b057,
      .cut_out_shader = __rt_capture_rigid_default_cut_out, .clip_cut_outs = true, .pixel_masks = BUILDING_MASKS},
     {.hash = 0xB057851F, .capture_shader = __rt_capture_rigid_standard, .rows_shader = __motion_record_rigid_rigidambientmapground_b057,
@@ -1409,10 +1431,11 @@ constexpr std::array<twattila::rt_scene::SceneShader, 45> SCENE_SHADERS = {{
     // 33, depth only; its main pass 981F929B held): AF7C4636's output signature (fxc /dumpbin), TEXCOORD0 the world its
     // SV_Position is made from (o1 = r2, o0 = r2 x cb0[9-12]). Its sibling vs41_custom_geom_shadow 38232691 (tiles with their own
     // mesh: 190 of the atlas' draws a frame) writes SV_Position alone, so its main pass 8974E616's capture version runs in its
-    // place (the same inputs, constants, height map and formula: test/tw_pharaoh, part 14). geometry_41_global_shadow 86308DEA is
-    // left out: two meshes of the whole map without its height map, which would lie over the ground.
+    // place (the same inputs, constants, height map and formula: test/tw_pharaoh, part 14). geometry_41_global_shadow 86308DEA
+    // (up to 31 draws, the same meshes as the main pass's 347B13ED) the same way with that one's capture version.
     {.hash = 0x0D70D820, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world},
     {.hash = 0x38232691, .capture_shader = __rt_capture_terrain_custom, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world, .cascade_world = true},
+    {.hash = 0x86308DEA, .capture_shader = __rt_capture_terrain_global, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world, .cascade_world = true},
     {.hash = 0x83A7A039, .dynamic = true, .cascade_keep = __rt_outside_view_world},
     {.hash = 0xCB8BA7B6, .dynamic = true, .cascade_keep = __rt_outside_view_unit},
     {.hash = 0xAEE2A80A, .dynamic = true, .cascade_keep = __rt_outside_view_unit},
