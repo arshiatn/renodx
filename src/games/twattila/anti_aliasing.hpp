@@ -2735,7 +2735,6 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
   runtime.view_3d_frame = runtime.frame;
-  if (runtime.settings.method == Method::OFF) return;
   auto* native = internal::ImmediateContext(cmd_list);
   if (native == nullptr) return;
   ComPtr<ID3D11RenderTargetView> target_view;
@@ -2754,11 +2753,13 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
     }
     return;
   }
+  // With Anti-Aliasing off too: the views after it (portholes) are not the main one's (frame_history::MainViewport).
+  frame_history::tonemapped.store(true, std::memory_order_relaxed);
+  if (runtime.settings.method == Method::OFF) return;
   // The tone mapper's own draw after the upscaler's place before it (EvaluateScene); a later pass of its output otherwise.
   const bool own_draw = runtime.scene_end_frame == runtime.frame && runtime.tonemapped_frame != runtime.frame;
   runtime.tonemapped_frame = runtime.frame;
   runtime.scene_end_frame = runtime.frame;
-  frame_history::tonemapped.store(true, std::memory_order_relaxed);
   // DLSS: the 3D span ends with the tone mapper at the latest (the UI after it at the display's size).
   const bool scaled = internal::scaling.exchange(false);
   internal::main_view.store(false, std::memory_order_relaxed);

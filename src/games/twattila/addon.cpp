@@ -60,7 +60,9 @@
 #include "../twrome2/engine_tweaks.hpp"
 #include "./graphics_hooks.hpp"
 #include "./anti_aliasing.hpp"
+#include "./ao_at_sun.hpp"
 #include "./ao_pass.hpp"
+#include "./ao_readers.hpp"
 #include "./attila64_plugin/cpu_isa.hpp"
 #include "./attila64_plugin/perffix_module.hpp"
 #include "./attila64_plugin_link.hpp"
@@ -1246,6 +1248,32 @@ constexpr std::array<twattila::ao_pass::AmbientOcclusionDraw, 1> AO_DRAWS = {{
      .resolve = __ao_resolve, .denoise = __ao_denoise, .blurs = {0xB4026AF2, 0x6203C824},  // ssao00, blur_x, blur_y
      .frame_offset = offsetof(ShaderInjectData, ssao_frame)},
 }};
+// The same shaders at the sun draws in the frames without that pass (twattila/ao_at_sun.hpp: the in-game SSAO off, every graphics
+// preset's but the top one): the field of view and the resolution, ssao00's own constants, from the camera (the same bits in the
+// 12 frame recordings of 2026-12-04 and 12-13).
+constexpr std::array<uint32_t, 1> GAME_AO_PASSES = {0xBD389EF1};
+constexpr twattila::ao_pass::AmbientOcclusionDraw AO_AT_SUN_DRAW = {
+    .bitmask = __ao_at_sun_bitmask, .sky = __ao_at_sun_bitmask_sky, .upsample = __ao_at_sun_upsample, .resolve = __ao_at_sun_resolve,
+    .denoise = __ao_at_sun_denoise, .frame_offset = offsetof(ShaderInjectData, ssao_frame)};
+// The AO's readers after the sun draws (twattila/ao_readers.hpp): the environment pass's builds (ssr*), s_ssao at t7. Under the
+// game's MSAA (its *_ms builds) neither is drawn.
+constexpr std::array<twattila::ao_readers::AoReader, 6> AO_READERS = {{
+    {.shader_hash = 0x485F33D7, .ao_slot = 7}, {.shader_hash = 0x66006BEA, .ao_slot = 7}, {.shader_hash = 0x8E734BAA, .ao_slot = 7},
+    {.shader_hash = 0x0AC579F6, .ao_slot = 7}, {.shader_hash = 0x47D75349, .ao_slot = 7}, {.shader_hash = 0xC8BD2B2F, .ao_slot = 7},
+}};
+// The Graphics page's texts, the ambient occlusion's its own: no method but the game's needs the in-game SSAO (Thrones of
+// Britannia shows ATTILA_TEXTS).
+constexpr twattila::graphics_page::Texts PAGE_TEXTS = [] {
+  twattila::graphics_page::Texts texts = twattila::graphics_page::ATTILA_TEXTS;
+  texts.ao_tooltip = "Soft shadows in corners and where objects meet the ground.\n"
+                     "Game's SSAO: the in-game setting's. Everything counts as solid, so soldiers and trees get dark halos.\n"
+                     "GT-VBAO (Ground Truth AO with a visibility bitmask): objects have a thickness, so light gets behind\n"
+                     "thin ones. With in-game MSAA it needs in-game SSAO on.\n"
+                     "RTAO: from rays through the scene, in place of both. Needs an upscaler.\n"
+                     "ReSTIR GI: Global Illumination's paths bring the sky's light in place of the game's ambient;\n"
+                     "turns it on below. Needs an upscaler.";
+  return texts;
+}();
 
 // The Dawnless Days (TDD 1.1.x: its shader pack tdd_pack1_main v1.1.0) rebuilds these game shaders. Ours apply to its
 // builds as to the game's: the same logic, or logic our hooks don't copy (they patch, name or mark its draws; TDD's
@@ -1438,35 +1466,37 @@ constexpr std::array<uint32_t, 4> FULL_DEPTH_SHADERS = {0x2823783C, 0xF1CA8DC6, 
 // The game's shadows-off sun builds (dx11_sm_3_0 and sm_4_1 _ms without enable_shadows: 837C91EB, CA3AAE00, 592DA747,
 // D40229F1, 66A4E910, B3D8781B, 0969A752, B8693711) have no shadow of their own: the rays' and screen-space shadows go on
 // their sun colour as their shadowed twins take theirs (SunDraw::shadowless; the skins' translucency lobe twice).
+// ao_slot: s_ssao of the 24 builds of the main view without the game's MSAA (9ECED7F8 and DCD5E5BA, the water's mirror view, read
+// none), a white 1 x 1 with the in-game SSAO off (a frame trace of 2026-12-16).
 // diffuse_rule 1: the skin model's 24 (ps30_skinlm_* / ps41_skinlm_*), whose G-buffer colour is no square root (light_bounce.hlsli).
 using twattila::light_bounce::AMBIENT_SECOND_CUBE;
 constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {{
-    {.shader_hash = 0x4816852C, .standard = true},
-    {.shader_hash = 0x73310E1D, .standard = true},
-    {.shader_hash = 0x837C91EB, .standard = true, .lighting_slot = 1, .shadowless = true},
-    {.shader_hash = 0x95A706E4, .standard = true},
-    {.shader_hash = 0x9A79AB20, .standard = true},
+    {.shader_hash = 0x4816852C, .standard = true, .ao_slot = 5},
+    {.shader_hash = 0x73310E1D, .standard = true, .ao_slot = 5},
+    {.shader_hash = 0x837C91EB, .standard = true, .lighting_slot = 1, .ao_slot = 4, .shadowless = true},
+    {.shader_hash = 0x95A706E4, .standard = true, .ao_slot = 5},
+    {.shader_hash = 0x9A79AB20, .standard = true, .ao_slot = 5},
     {.shader_hash = 0x9ECED7F8, .standard = true, .lighting_slot = 1},
-    {.shader_hash = 0xB01BD600, .standard = true},
-    {.shader_hash = 0xB6DA03C5, .standard = true},
-    {.shader_hash = 0xC64DB947, .standard = true},
-    {.shader_hash = 0xCA3AAE00, .standard = true, .lighting_slot = 1, .shadowless = true},
+    {.shader_hash = 0xB01BD600, .standard = true, .ao_slot = 4},
+    {.shader_hash = 0xB6DA03C5, .standard = true, .ao_slot = 4},
+    {.shader_hash = 0xC64DB947, .standard = true, .ao_slot = 4},
+    {.shader_hash = 0xCA3AAE00, .standard = true, .lighting_slot = 1, .ao_slot = 4, .shadowless = true},
     {.shader_hash = 0xDCD5E5BA, .standard = true, .lighting_slot = 1},
-    {.shader_hash = 0xE7BAB48E, .standard = true},
-    {.shader_hash = 0xFAD02810, .standard = true},
-    {.shader_hash = 0xFE8DFAA1, .standard = true},
-    {.shader_hash = 0x00D1F51E, .diffuse_rule = 1.f},
-    {.shader_hash = 0x085807B8, .diffuse_rule = 1.f},
-    {.shader_hash = 0x23E4B7D8, .diffuse_rule = 1.f},
-    {.shader_hash = 0x39BCCAB9, .diffuse_rule = 1.f},
-    {.shader_hash = 0x592DA747, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2, .diffuse_rule = 1.f},
-    {.shader_hash = 0x6202730B, .diffuse_rule = 1.f},
-    {.shader_hash = 0x94E77C68, .diffuse_rule = 1.f},
-    {.shader_hash = 0xBA04D236, .diffuse_rule = 1.f},
-    {.shader_hash = 0xCC911898, .diffuse_rule = 1.f},
-    {.shader_hash = 0xD40229F1, .lighting_slot = 1, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2, .diffuse_rule = 1.f},
-    {.shader_hash = 0xD620D623, .diffuse_rule = 1.f},
-    {.shader_hash = 0xDF104626, .diffuse_rule = 1.f},
+    {.shader_hash = 0xE7BAB48E, .standard = true, .ao_slot = 4},
+    {.shader_hash = 0xFAD02810, .standard = true, .ao_slot = 5},
+    {.shader_hash = 0xFE8DFAA1, .standard = true, .ao_slot = 5},
+    {.shader_hash = 0x00D1F51E, .ao_slot = 4, .diffuse_rule = 1.f},
+    {.shader_hash = 0x085807B8, .ao_slot = 4, .diffuse_rule = 1.f},
+    {.shader_hash = 0x23E4B7D8, .ao_slot = 4, .diffuse_rule = 1.f},
+    {.shader_hash = 0x39BCCAB9, .ao_slot = 5, .diffuse_rule = 1.f},
+    {.shader_hash = 0x592DA747, .lighting_slot = 1, .ao_slot = 4, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2, .diffuse_rule = 1.f},
+    {.shader_hash = 0x6202730B, .ao_slot = 4, .diffuse_rule = 1.f},
+    {.shader_hash = 0x94E77C68, .ao_slot = 5, .diffuse_rule = 1.f},
+    {.shader_hash = 0xBA04D236, .ao_slot = 5, .diffuse_rule = 1.f},
+    {.shader_hash = 0xCC911898, .ao_slot = 5, .diffuse_rule = 1.f},
+    {.shader_hash = 0xD40229F1, .lighting_slot = 1, .ao_slot = 4, .ambient_final_sites = AMBIENT_SECOND_CUBE, .shadowless = true, .shadowless_lobe_reads = 2, .diffuse_rule = 1.f},
+    {.shader_hash = 0xD620D623, .ao_slot = 5, .diffuse_rule = 1.f},
+    {.shader_hash = 0xDF104626, .ao_slot = 5, .diffuse_rule = 1.f},
     // The game's MSAA (*_ms; its G-buffer multisampled, the camera as the others').
     {.shader_hash = 0x32539E8C, .standard = true, .gbuffer_slot = 5, .camera_slot = 0},  // slm_highdef
     {.shader_hash = 0x54C48CB4, .standard = true, .gbuffer_slot = 5, .camera_slot = 0},  // slm_highdef
@@ -1961,6 +1991,24 @@ bool configured = false;
 bool attached = false;
 bool addon_registered = false;
 
+// The rigid meshes' G-buffer pixel shaders that clip at t0's alpha, s_diffuse_map.w < 0.5 as the shadow pass's F79BFB14 does:
+// the rigid* ps30_gbuffer_alpha_test* and ps30_gbuffer_shroud builds and blood.pack's ps30_gbuffer_unlit (54), and The Dawnless
+// Days' own builds of them (38, Thrones of Britannia's bytes; ED1DF335's is in TDD_TWINS). The game's MSAA ones left out: nothing
+// is traced then.
+constexpr auto RIGID_CUT_OUT_PIXEL_SHADERS = WithTwins<1>(std::array<uint32_t, 92>{
+    0x0069F57A, 0x066ED02C, 0x09498A96, 0x0A8BBC5F, 0x0B2E4EF3, 0x16E43D59, 0x1733561B, 0x1AC82C71, 0x1C00E2A7, 0x24B20769,
+    0x28A81CD9, 0x2FCED6CB, 0x3396177D, 0x3C06254D, 0x3C1933B5, 0x3C9421DE, 0x3ECE23B2, 0x3EF5FA61, 0x44DC5130, 0x45C72D95,
+    0x5560D020, 0x55DD232B, 0x5B1C190B, 0x6271F240, 0x63770DE9, 0x6A12625A, 0x6F37D4B5, 0x747C526F, 0x74A3660B, 0x77EB1C4C,
+    0x78FC6631, 0x7BC34D3D, 0x7CD688A6, 0x82339694, 0x8CAC9102, 0x9D4B9483, 0xA2FDC7F0, 0xA2FFDE1A, 0xA4B53502, 0xABA095DC,
+    0xB1DE96D0, 0xB73E79EA, 0xB86CB3E9, 0xBE73BF09, 0xC000EF5D, 0xC52BDF44, 0xCEC593C4, 0xD31C766E, 0xD647EB4D, 0xDDF8DF8D,
+    0xED1DF335, 0xFB375073, 0xFE75A608, 0xFF8F4ECD,
+    // The Dawnless Days'
+    0x0056B78C, 0x01ACD6C2, 0x0E5307A6, 0x1510CB48, 0x1EE6AEC5, 0x21398457, 0x23757057, 0x2402AF6E, 0x242A1BF7, 0x2A0DA9AE,
+    0x3629E93B, 0x45D2BF7F, 0x4B7ECF95, 0x4D25E7A7, 0x525E78EA, 0x56DE86E2, 0x5956D876, 0x59E5F1B0, 0x661E61E8, 0x6D717B4A,
+    0x77CB4EED, 0x789B6AA8, 0x7CBAFFD5, 0x84994418, 0x8B6D36E6, 0x8C335013, 0x8CFC9F30, 0xA130A3B1, 0xA2AA8862, 0xA3BE1B1A,
+    0xB80057C6, 0xBB4B5936, 0xBB883B12, 0xC2218373, 0xC650CB59, 0xCA9A7075, 0xDC717A92, 0xE9F95198,
+});
+
 // The units' G-buffer pixel shaders that clip at t0's alpha (weighted ps30_gbuffer without noclip; names.tsv; with the
 // three weightedcloth / unlit builds the every-shader census found clipping the same way, s_diffuse_map.w < 128 / 255:
 // 56DC88E4, 11EF5BB2, 8D6387CF), and the 78 weighted* ps30_alpha_overlay* builds without no_clip (data.pack and
@@ -2279,6 +2327,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                 shader_injection.ssao_scale, shader_injection.ssao_denoise != 0.f,
                                 shader_injection.ssao_sky != 0.f,
                                 shader_injection.rt_ambient_alone != 0.f && !rt_settings.path_ambient);
+  twattila::ao_at_sun::Update(shader_injection.ssao_mode >= 1.f && shader_injection.rt_ambient_alone == 0.f);
   if constexpr (ATTILA64) {
     // The game's ELF image, mapped by the loader's game thread before the first frame (the probe and test devices never
     // present): its build id and code ranges for the map trace's callers, read inside its first page only.
@@ -3641,6 +3690,7 @@ void ConfigureAddon() {
                                              .unified = ATTILA64 && twattila::dlaa_bridge::RT_UNIFIED_PATHS,
                                              .river_mirror = ATTILA64 && twattila::dlaa_bridge::RT_WATER_HITS,
                                              .keep_seen_casters = ATTILA64,
+                                             .texts = &PAGE_TEXTS,
                                              .has_dlss_auto = true, .has_dlss_input = ATTILA64, .has_dlss_sharpness = true});
   if constexpr (ATTILA64) {
     namespace plugin = twattila::attila64_plugin;
@@ -4720,6 +4770,7 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::screen_space_shadows::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::smoke_map::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ao_pass::OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(twattila::ao_at_sun::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::anti_aliasing::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::nis_sharpen::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
@@ -4826,6 +4877,8 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::present>(twattila::rt_scene::OnPresentAddressSpace);
 #endif
 
+  // Before every other hook of the sun draws, and before the replacements (ao_at_sun.hpp Install).
+  twattila::ao_at_sun::Install({.game_passes = GAME_AO_PASSES, .pass = &AO_AT_SUN_DRAW}, LIGHT_BOUNCE_DRAWS);
   renodx::mods::shader::Use(DLL_PROCESS_ATTACH, custom_shaders, &shader_injection);
   twattila::draw_dispatch::Use(DLL_PROCESS_ATTACH);
   if constexpr (ATTILA64) {
@@ -4892,8 +4945,10 @@ bool AttachAddon() {
   // own 25 m a unit (its sea's absorption against a battle's), and this map's trees stand at 0.04 to 0.055 units a metre (drawn
   // at 0.4 of their model). Its buildings and wonders stand at 0.012 to 0.017 (0.42 and 0.4 of their models).
   host.campaign_metre = 0.04f;
+  host.sun_ao_whole_view = true;
   twattila::rt_scene::Install(SCENE_SHADERS, AO_DRAWS, host);
-  twattila::rt_scene::InstallCutOuts(0xF79BFB14, UNIT_CUT_OUT_PIXEL_SHADERS);  // rigidcommon ps30_shadow_alpha_test
+  twattila::ao_readers::Install(AO_READERS);
+  twattila::rt_scene::InstallCutOuts(0xF79BFB14, UNIT_CUT_OUT_PIXEL_SHADERS, RIGID_CUT_OUT_PIXEL_SHADERS);  // rigidcommon ps30_shadow_alpha_test
   for (const uint32_t shader_hash : CAMPAIGN_SHADERS) {
     renodx::utils::command_action::Register(
         OnCampaignDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
@@ -5021,6 +5076,7 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::screen_space_shadows::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::smoke_map::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ao_pass::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ao_at_sun::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::anti_aliasing::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::nis_sharpen::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
@@ -5065,6 +5121,8 @@ void DetachAddon() {
   renodx::utils::pipeline::UnregisterOnCreateCallback(twattila::water_effects::OnCreateWater);
   twattila::grass_fade::Uninstall();
   twattila::light_bounce::Uninstall();
+  twattila::ao_readers::Uninstall();
+  twattila::ao_at_sun::Uninstall();
   twattila::ao_pass::Uninstall();
   twattila::rt_scene::Uninstall();
   twattila::screen_space_shadows::SetExtraOcclusion(nullptr);

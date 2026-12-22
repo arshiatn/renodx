@@ -436,7 +436,7 @@ struct SceneShader {
   std::span<const uint8_t> plant_facts_shader;
   // Captured every frame as drawn (as `dynamic`) while this row is on, placed otherwise.
   const float* dynamic_row = nullptr;
-  // A mesh the game's shadow pass alpha-tests (its diffuse map noted: internal::CutOutTexture: palm and pine cards, fences) is
+  // A mesh the game alpha-tests (its diffuse map noted: internal::CutOutTexture: palm and pine cards, fences) is
   // captured by this version, with the UV, cut out as leaves are but still. A unit (dynamic): its draws whose G-buffer pixel
   // shader clips (cut_out_pixel_shaders: beards, fur, leaves on a tree unit; solid cards in the scene shaded them black).
   std::span<const uint8_t> cut_out_shader;
@@ -636,6 +636,10 @@ struct Host {
   // The main view's depth (and the tone mapper's output the Debug View draws on) at render_size, its own texture below 100%
   // (Rome Remastered, DLSS in its upscaler's place); false: at the bridge's (the display's) size, the render in its corner.
   bool depth_at_render_size = false;
+  // The sun draws read their AO texture (SunDraw::ao_slot) as the whole view, whatever its size (view_share.hpp WHOLE_TEXTURES'
+  // s_ssao: Attila, Rome II, Thrones of Britannia, whose AO blur draws its whole target): ours there has the render's size.
+  // False: as their G-buffer, the render in the corner of a display-size texture.
+  bool sun_ao_whole_view = false;
   // The game's rt_vertices built with RT_VERTICES_RELATIVE: clip-space captures go back to the world with the camera's
   // relative_inverse, no division by w (Rome Remastered: near 1 m, far 25 km; the inverse's w row cancels to metres of noise
   // at a kilometre in floats). False: the inverse view-projection.
@@ -881,6 +885,7 @@ struct DeviceObjects {
   ComPtr<ID3D11Texture2D> combined;
   ComPtr<ID3D11ShaderResourceView> combined_srv;
   ComPtr<ID3D11UnorderedAccessView> combined_uav;
+  ComPtr<ID3D11ShaderResourceView> open_ao;  // 1 x 1, white: the AO of a sun draw with nothing at its ao_slot
   // The cost report's GPU timestamps: a disjoint query and stamps a frame (the trace's start, after each of TRACE_PARTS, the
   // last at its request, then the helper's answer), four frames in turn, read back when done.
   struct Timing {
@@ -1484,7 +1489,7 @@ struct Runtime {
   ComPtr<ID3D11Buffer> ambient_game_lighting;  // the game's, put back after the draw at ambient_slot
   UINT ambient_slot = 0;
   PositionConstants positions = {};       // the trace's positions pass's (the reflection pass runs it again for the water)
-  ComPtr<ID3D11ShaderResourceView> game_ao;  // the AO it was made from (compared only; to the present: Update)
+  ComPtr<ID3D11ShaderResourceView> game_ao;  // the AO it was made from, null: none bound (compared only; to the present: Update)
   std::array<UINT, 2> traced_size = {};   // the render size traced
   std::array<float, 16> traced_view_projection = {};  // its camera's (the ray-traced Light Bounce's)
   std::array<float, 2> traced_jitter = {};            // its camera's, pixels, x right, y down
@@ -1494,7 +1499,7 @@ struct Runtime {
   // The atlas's textures (kept alive while they have a slice; for the bridge's atlas `atlas_generation`), its free
   // slices and the frame each was last used.
   std::unordered_map<ID3D11Resource*, std::pair<ComPtr<ID3D11Resource>, uint32_t>> atlas_slices;
-  // The diffuse maps of the meshes the game's shadow pass alpha-tests: each carries this number (CUT_OUT_TEXTURE), so the
+  // The diffuse maps of the meshes the game alpha-tests (InstallCutOuts): each carries this number (CUT_OUT_TEXTURE), so the
   // note goes with its texture (kept by address here, another texture made there was cut out by mistake); how many do.
   uint32_t cut_out_scene = 1;
   size_t cut_out_textures = 0;
@@ -1521,6 +1526,7 @@ static bool resolved_bounce_shown = false;
 // The addon's (Install), kept while installed.
 static std::span<const SceneShader> scene_shaders;
 static std::span<const uint32_t> cut_out_pixel_shaders;  // sorted
+static uint32_t cut_out_shadow_shader = 0u;                // the shadow pass's that alpha-tests (InstallCutOuts)
 static std::span<const PixelMask> cut_out_masks;  // sorted by pixel shader (SceneShader::clip_cut_outs)
 static Host host;
 // Where the game's lighting buffer holds its sun colour, the paths' sun light with Path-Traced Ambient (rt_scene.hpp
@@ -1788,10 +1794,10 @@ inline void ForgetGoneBuffers() {
   }
 }
 
-// On a diffuse map the game's shadow pass alpha-tests: Runtime::cut_out_scene, as the texture's own private data.
+// On a diffuse map the game alpha-tests: Runtime::cut_out_scene, as the texture's own private data.
 constexpr GUID CUT_OUT_TEXTURE = {0x5C1D0E52, 0x8B7A, 0x4C36, {0x9E, 0x41, 0x3B, 0x6F, 0x72, 0x0A, 0xD8, 0x15}};
 
-// Whether the game's shadow pass alpha-tested `texture` since the last loading screen. Under the lock.
+// Whether the game alpha-tested `texture` (InstallCutOuts' shaders) since the last loading screen. Under the lock.
 inline bool CutOutTexture(ID3D11Resource* texture) {
   uint32_t scene = 0;
   UINT bytes = sizeof(scene);
@@ -2784,7 +2790,7 @@ void Capture(Context& command, const SceneShader& shader) {
     return mask_resource;
   };
   bool cut_out = false;
-  // A static mesh's mask counts only where the game's shadow pass alpha-tests its texture (CutOutTexture):
+  // A static mesh's mask counts only where the game alpha-tests its texture (CutOutTexture):
   // looked up in the scene's lock below, not a lock of its own (its writer, OnCutOutShadowDraw, is a draw callback on this
   // thread's context too: the same answer); the key takes the mask there, the mask dropped after it when not a cut-out.
   bool cut_out_texture_asked = false;
