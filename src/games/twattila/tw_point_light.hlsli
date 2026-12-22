@@ -121,8 +121,10 @@ float3 TwPointLight(TwPointLightSurface surface, float4 light, float3 colour, bo
     const float3 diffuse_light = (1.f - max(specular, reflectance)) * (albedo * lit_n_dot_l * colour) * diffuse_hdr;
     lit = mad(specular_light, colour, diffuse_light) * falloff * ssao;
 #if defined(TW_POINT_LIGHT_PARTS)
-    // The matte colour holds 1 - reflectance (BounceDiffuseAlbedo); at a reflectance of 1 there is no matte light.
-    matte_light = ((reflectance < 1.f) ? (1.f - max(specular, reflectance)) / (1.f - reflectance) : 0.f)
+    // [OURS] Shown through a matte colour that holds 1 - reflectance (BounceDiffuseAlbedo). At a reflectance of 1 that colour is
+    // 0 and the light its limit, not 0: a denoiser's blur takes it to the pixels beside it [NV: RTXDI FullSample
+    // ShadingHelpers.hlsli:44, Lambert whatever the material].
+    matte_light = ((reflectance < 1.f) ? (1.f - max(specular, reflectance)) / (1.f - reflectance) : 1.f)
             * lit_n_dot_l * colour * diffuse_hdr * falloff;
     shine_light = specular_light * colour * falloff;
 #endif

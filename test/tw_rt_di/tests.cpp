@@ -78,7 +78,8 @@
 //    the same reservoirs: matte x its colour + shine x max(0.01, F0), put together on the CPU, is the shipped build's light
 //    within one step of R11G11B10; the metres to the picked point within 1 mm (or a half float's step) of the point
 //    di_probe.hlsl gives; 0 and 0 without a light; the reservoirs as they were. Mutants: the metres to the lamp's centre; no
-//    floor under F0; the matte light without its division by 1 - reflectance; the matte light without the reservoir's weight.
+//    floor under F0; the matte light without its division by 1 - reflectance; none at a reflectance of 1; the matte light without
+//    the reservoir's weight.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
 #include <windows.h>
 #include <d3d12.h>
@@ -2181,12 +2182,13 @@ int main(int argc, char** argv) {
     const std::vector<uint8_t> origins = read_texture(origin_textures[1].Get(), 8);  // each ray origin less its position (DiParity 1: no path_flags)
 
     // Values the shipped build lights, off its light by over a step; the worst share; metres read and off; light or metres
-    // where there is no reservoir; reservoir bytes changed.
+    // where there is no reservoir; pixels of reflectance 1 with matte light (no colour shows it, a denoiser's blur does); reservoir
+    // bytes changed.
     struct Parts {
-      size_t lit = 0, apart = 0, read = 0, far_off = 0, stray = 0;
+      size_t lit = 0, apart = 0, read = 0, far_off = 0, stray = 0, metal = 0;
       double worst = 0.0, worst_metres = 0.0;
       bool reservoirs_kept = false;
-      [[nodiscard]] bool Right() const { return lit > 1000000 && apart == 0 && read > 1000 && far_off == 0 && stray == 0 && reservoirs_kept; }
+      [[nodiscard]] bool Right() const { return lit > 1000000 && apart == 0 && read > 1000 && far_off == 0 && stray == 0 && metal > 1000 && reservoirs_kept; }
     };
     const auto judge = [&](const Shader& shader, Parts* found) {
       std::array<Pass, 1> pass;
@@ -2203,6 +2205,7 @@ int main(int argc, char** argv) {
         const bool picked = (reservoir.lightData & 0x80000000u) != 0 && reservoir.weight > 0.f;
         const double metres = half(pair[0], (pixel * 4) + 3);
         if (metres != half(pair[1], (pixel * 4) + 3) || (!picked && metres != 0.0)) ++found->stray;
+        found->metal += (model == 1 && channel(1, 3) == 1.0 && half(pair[0], pixel * 4) > 0.0) ? 1 : 0;
         for (uint32_t rgb = 0; rgb < 3; ++rgb) {
           const double whole = half((model == 3) ? skin : slm, (pixel * 4) + rgb);
           const double matte_colour = (model == 3) ? channel(1, rgb) : (channel(1, rgb) * channel(1, rgb) * (1.0 - channel(1, 3)));
@@ -2238,8 +2241,8 @@ int main(int argc, char** argv) {
     CHECK(judge(pair_shader, &parts));
     const auto text = [](const Parts& found) {
       return std::format("{} of {} lit values off by over a step (the worst by {:.3f} %), {} of {} distances off (the worst by {:.2f} mm), {} pixels with something "
-                         "where no light was picked, the reservoirs {}",
-                         found.apart, found.lit, found.worst * 100.0, found.far_off, found.read, found.worst_metres * 1000.0, found.stray, found.reservoirs_kept ? "kept" : "CHANGED");
+                         "where no light was picked, {} of reflectance 1 with matte light, the reservoirs {}",
+                         found.apart, found.lit, found.worst * 100.0, found.far_off, found.read, found.worst_metres * 1000.0, found.stray, found.metal, found.reservoirs_kept ? "kept" : "CHANGED");
     };
     std::printf("%s 23 the light in two parts: %s\n", parts.Right() ? "PASS" : "FAIL", text(parts).c_str());
     failures += parts.Right() ? 0 : 1;
@@ -2248,18 +2251,20 @@ int main(int argc, char** argv) {
       const wchar_t* file;
       const char* from;
       const char* to;
-      bool metres;  // the distances must fail, not the light
+      bool (*caught)(const Parts& found);
     };
-    constexpr std::array<PairMutant, 4> MUTANTS = {{
-        {"the metres to the lamp's centre", L"rt_di_shade.hlsl", "distance(surface.position, light_sample.position)", "distance(surface.position, lights[light_sample.light].xyz)", true},
-        {"no floor under F0", L"tw_point_light.hlsli", "return max(0.01f, (surface.model", "return max(0.f, (surface.model", false},
-        {"no division by 1 - reflectance", L"tw_point_light.hlsli", "(1.f - max(specular, reflectance)) / (1.f - reflectance)", "(1.f - max(specular, reflectance))", false},
-        {"the matte light without the weight", L"rt_di_shade.hlsl", "DiKept(matte.rgb * weight)", "DiKept(matte.rgb)", false},
+    constexpr auto LIGHT_APART = [](const Parts& found) { return found.apart > 0; };
+    constexpr std::array<PairMutant, 5> MUTANTS = {{
+        {"the metres to the lamp's centre", L"rt_di_shade.hlsl", "distance(surface.position, light_sample.position)", "distance(surface.position, lights[light_sample.light].xyz)", [](const Parts& found) { return found.far_off > 0; }},
+        {"no floor under F0", L"tw_point_light.hlsli", "return max(0.01f, (surface.model", "return max(0.f, (surface.model", LIGHT_APART},
+        {"no division by 1 - reflectance", L"tw_point_light.hlsli", "(1.f - max(specular, reflectance)) / (1.f - reflectance)", "(1.f - max(specular, reflectance))", LIGHT_APART},
+        {"no matte light at reflectance 1", L"tw_point_light.hlsli", "/ (1.f - reflectance) : 1.f)", "/ (1.f - reflectance) : 0.f)", [](const Parts& found) { return found.metal == 0; }},
+        {"the matte light without the weight", L"rt_di_shade.hlsl", "DiKept(matte.rgb * weight)", "DiKept(matte.rgb)", LIGHT_APART},
     }};
     for (const PairMutant& mutant : MUTANTS) {
       Parts found;
       CHECK(judge(with_mutant(pair_shader, mutant.file, mutant.from, mutant.to), &found));
-      const bool caught = (mutant.metres ? found.far_off : found.apart) > 0;
+      const bool caught = mutant.caught(found);
       std::printf("%s 23 mutant (%s; must fail): %s\n", caught ? "PASS" : "FAIL", mutant.what, text(found).c_str());
       failures += caught ? 0 : 1;
     }
