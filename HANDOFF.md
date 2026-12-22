@@ -1364,6 +1364,7 @@
 - [x] 12-22 03:5x: R-2386: ground for ray hits built (step S7): right to 0.2 percent in colour, the game's own picture unchanged; 3.5 GB at the largest size, 0.9 GB one step lower; two reviews running Owner: coord.
 - [x] 12-22 04:0x: R-2377: second review: the default form passes on the host; two small faults left (history lost beside reflections, moving bodies in the ray-traced correction), fix running Owner: coord.
 - [x] 12-22 04:1x: R-2401: reference pictures done: 47 of 48 rows usable; the newest shader changes move them by at most 0.0013 percent; the sun set waits for one closer picture; R-475: HDR switch final on its branch, waits for the add-on step; R-2520: NVIDIA's light picker: last fixes in, card test passes, one review running Owner: coord.
+- [x] 12-22 04:1x: R-2386: hit materials S1 + S2: every review point worked in (grass normals, cut-outs, emblem sails); being joined with the upright trees, then one last review; the emblem on sails is missing at ray hits until its own step (13 words) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
