@@ -12,7 +12,7 @@ param(
   [string[]]$Arms = @('32', '16', 'switch', 'nohost', 'fsr', 'identity', 'direct'),
   [switch]$NoLock,
   [switch]$Exclusive,
-  [double]$NeedVramGb = 8,
+  [double]$NeedVramGb = 4,
   [double]$NeedRamGb = 3,
   [ValidateSet('all', 'build', 'run')][string]$Step = 'all'
 )
