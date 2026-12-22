@@ -17,10 +17,9 @@
 //            random points too, 256 frames. NVIDIA's form can not hold it (half its discs face the camera): it fails, marked;
 //   ball     a ball of 15 and of 85 mm lit from the side: nearer the exact curve than the game's blur, fixed set;
 //   warm     the most red has over blue in the dark beside a hard light edge: within 15 % of the game's, strength 0.3 and 0.6;
-//   flat and edge a second time for random points: the mean of 256 frames over the picture, over the 8 pixels beside the edge.
-// One random point a pixel can not hold flat's and edge's bars in every pixel of one frame (each point's colours weigh
-// differently; Ray Reconstruction has to clean that). Those lines stay as they were and count as failed, marked WAITS: ATN
-// decides whether the 256 frames' mean takes their place.
+// Random points in flat and edge: the mean of 256 frames, over the picture and over the 8 pixels beside the edge, the same
+// limits (ATN's decision of 2026-12-22, asked after the first data: one random point a pixel can not hold them in every pixel of
+// one frame, each point's colours weigh differently and Ray Reconstruction has to clean that). One frame: information.
 // "random": NVIDIA's form (skin_curve 2). "random on the surface": the test key's (3), its discs never turned to the camera.
 // Controls: planted faults in the shader's text, each over its bar.
 // Arguments: the repository, the folder with the game's 0x<hash>.ps_5_0.cso, then optionally a folder for the pictures of a
@@ -77,8 +76,6 @@ void JudgeWaiting(bool good, const std::string& line, const char* reason) {
   Judge(good, (good ? line : std::format("{}  (WAITS: {})", line, reason)));
   if (!good) ++waiting;
 }
-
-void JudgeOneFrame(bool good, const std::string& line) { JudgeWaiting(good, line, "ATN's answer, question 16"); }
 
 void Need(HRESULT result, const char* what) {
   if (SUCCEEDED(result)) return;
@@ -1132,7 +1129,7 @@ int main(int argc, char** argv) {
     Judge(fixed <= 0.002f, std::format("flat: kind {}, fixed points: worst {:.3f} % (the game's {:.3f} %)", kind, 100.f * fixed, 100.f * worst_pixel(Draw(scene, game))));
 
     const float one_frame = worst_pixel(Draw(scene, ours, RANDOM_POINTS));
-    JudgeOneFrame(one_frame <= 0.002f, std::format("flat: kind {}, random points: worst {:.3f} %", kind, 100.f * one_frame));
+    std::printf("      information: flat: kind %d, random points, one frame: worst pixel %.1f %%\n", kind, 100.f * one_frame);
     if (kind != 2) std::printf("      information: %s\n", OneFrameNoise(ours, RANDOM_POINTS, kind).c_str());
 
     const Pixel mean_pixel = skin(MEAN_HEIGHT);
@@ -1171,7 +1168,13 @@ int main(int argc, char** argv) {
 
   for (const float mode : {FIXED_POINTS, RANDOM_POINTS, SURFACE_POINTS}) {
     const char* points = PointsName(mode);
-    const auto judge = ((mode == FIXED_POINTS) ? Judge : JudgeOneFrame);
+    const auto judge = [&](bool good, const std::string& line) {
+      if (mode == FIXED_POINTS) {
+        Judge(good, line);
+      } else {
+        std::printf("      information: one frame, %s\n", line.c_str());
+      }
+    };
     const float not_skin = NotSkinEdge(ours, mode);
     judge(not_skin >= 0.99f, std::format("edge: skin beside not-skin, {}: least {:.4f} (the game's {:.4f})", points, not_skin, NotSkinEdge(game, mode)));
     const Pixel near_skin = {.metres = distance, .mark = MarkOf(0, FULL), .light = LIT};
@@ -1221,7 +1224,7 @@ int main(int argc, char** argv) {
     const Passes many = compile({"RANDOM_POINT_COUNT = 1u", "RANDOM_POINT_COUNT = 26u"});
     for (const auto& [name, passes, mode] : {std::tuple{"1 point", &ours, RANDOM_POINTS}, std::tuple{"26 points", &many, RANDOM_POINTS}, std::tuple{"1 point", &ours, SURFACE_POINTS}}) {
       const double error = difference(RandomMean(scene, *passes, mode));  // not a number where one frame's pixel was none
-      Judge(error <= 0.01, std::format("random, {}, {}: 256 frames against the fixed set: {:.3f} % of the light (one frame's noise {:.2f} %)", PointsName(mode), name,
+      Judge(error <= 0.01, std::format("mean, {}, {}: 256 frames against the fixed set: {:.3f} % of the light (one frame's noise {:.2f} %)", PointsName(mode), name,
                                        100.0 * error, 100.0 * difference(Draw(scene, *passes, mode))));
       for (const int kind : {0, 1}) {
         const float width = RandomWidthError(*passes, mode, kind);
