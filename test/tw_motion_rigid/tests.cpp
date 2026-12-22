@@ -3047,6 +3047,37 @@ static void CountContextCalls(ID3D11DeviceContext1* counted_context, bool counte
 #undef COUNTED
 }
 
+// Every slot of the compute stage.
+struct ComputeSlots {
+  ComPtr<ID3D11ComputeShader> shader;
+  std::array<ComPtr<ID3D11ShaderResourceView>, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT> views;
+  std::array<ComPtr<ID3D11UnorderedAccessView>, D3D11_PS_CS_UAV_REGISTER_COUNT> outputs;
+  std::array<ComPtr<ID3D11Buffer>, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT> constants;
+};
+
+static void BindComputeSlots(const ComputeSlots& slots) {
+  context->CSSetShader(slots.shader.Get(), nullptr, 0);
+  context->CSSetUnorderedAccessViews(0, static_cast<UINT>(slots.outputs.size()), slots.outputs[0].GetAddressOf(), nullptr);
+  context->CSSetShaderResources(0, static_cast<UINT>(slots.views.size()), slots.views[0].GetAddressOf());
+  context->CSSetConstantBuffers(0, static_cast<UINT>(slots.constants.size()), slots.constants[0].GetAddressOf());
+}
+
+static size_t WrongComputeSlots(const ComputeSlots& slots) {
+  ComputeSlots now;
+  context->CSGetShader(now.shader.GetAddressOf(), nullptr, nullptr);
+  context->CSGetUnorderedAccessViews(0, static_cast<UINT>(now.outputs.size()), now.outputs[0].GetAddressOf());
+  context->CSGetShaderResources(0, static_cast<UINT>(now.views.size()), now.views[0].GetAddressOf());
+  context->CSGetConstantBuffers(0, static_cast<UINT>(now.constants.size()), now.constants[0].GetAddressOf());
+  size_t wrong = (now.shader == slots.shader ? 0u : 1u);
+  const auto count = [&wrong](const auto& found, const auto& bound) {
+    for (size_t slot = 0; slot < found.size(); ++slot) wrong += (found[slot] == bound[slot] ? 0u : 1u);
+  };
+  count(now.views, slots.views);
+  count(now.outputs, slots.outputs);
+  count(now.constants, slots.constants);
+  return wrong;
+}
+
 // T-NUMBERS (R-2397): the soldiers' draws with the numbers of their record and triangle (object_motion.hpp Shaders::soldiers), from the game's own shader, input
 // layout and pages as its events hand them over, between rigid objects and leaves. Read back: every soldier's pixel names the record whose rows put it
 // there and the triangle that covers it (by the vertex number, or behind an ordinary geometry shader of dxbc::FastGeometryShader's), the picture and
@@ -3135,6 +3166,9 @@ static void TestSoldierNumbers() {
     bool half = false;          // 16-bit motion asked for
     int bytes_from = 0;         // the frame the vertex shader's bytes come in
     int device_goes_after = -1;
+    // T-PASSES: who reads the motion before the frame's end: the upscaler alone (Resolve, then Target), one in its middle too (the
+    // ambient occlusion), or Resolve before the last soldiers.
+    enum class Readers : uint8_t { END, MIDDLE, LATE } readers = Readers::END;
   };
   struct Seen {
     std::vector<std::vector<uint8_t>> pictures;  // the last frame's colours, depth, motion, its depth
@@ -3163,6 +3197,9 @@ static void TestSoldierNumbers() {
     ContextCalls calls;        // of one soldier's draw behind another, in the last frame
     ContextCalls frame_calls;  // of all its soldiers' draws
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    size_t bindings_apart = 0;  // of the compute stage's, after Target and Resolve
+    size_t resolves = 0;        // times the last frame's pixels went from one pair of targets to the other
+    size_t views_apart = 0;     // a pair's targets not among the four that are ours
   };
 
   const auto run = [&](const Run& arm) {
@@ -3234,6 +3271,42 @@ static void TestSoldierNumbers() {
     Seen seen;
     om::SetActive(arm.motion);
     auto& objects = om::internal::state.objects;
+    const bool passes = arm.soldiers && !arm.soldiers->passes.pixels.empty();
+    // Every compute slot the game's: a reader's Resolve and Target leave them as they are.
+    ComPtr<ID3D11Texture2D> filled;
+    ComPtr<ID3D11ShaderResourceView> filled_view;
+    ComputeSlots game_slots;
+    if (passes) {
+      constexpr D3D11_TEXTURE2D_DESC DESC = {.Width = 4, .Height = 4, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_UINT, .SampleDesc = {1, 0}, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+      Require(SUCCEEDED(device->CreateTexture2D(&DESC, nullptr, filled.GetAddressOf()))
+                  && SUCCEEDED(device->CreateShaderResourceView(filled.Get(), nullptr, filled_view.GetAddressOf())), "a view for every slot");
+      const auto code = CompileText("RWBuffer<uint> written : register(u0); [numthreads(1, 1, 1)] void main() { written[0] = 1u; }", "a compute shader of the game's", "cs_5_0");
+      Require(SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, game_slots.shader.GetAddressOf())), "a compute shader");
+      game_slots.views.fill(filled_view);
+      for (auto& output : game_slots.outputs) {
+        const auto buffer = MakeBuffer(16, D3D11_BIND_UNORDERED_ACCESS, nullptr);
+        constexpr D3D11_UNORDERED_ACCESS_VIEW_DESC VIEW = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D11_UAV_DIMENSION_BUFFER, .Buffer = {.NumElements = 4}};
+        Require(SUCCEEDED(device->CreateUnorderedAccessView(buffer.Get(), &VIEW, output.GetAddressOf())), "an output for every slot");
+      }
+      for (auto& constants : game_slots.constants) constants = MakeBuffer(16, D3D11_BIND_CONSTANT_BUFFER, nullptr);
+    }
+    const auto read = [&](bool resolve, bool target) {
+      if (!passes) return;
+      BindComputeSlots(game_slots);
+      if (resolve) om::Resolve(context.Get(), frame_number);
+      if (target) {
+        const auto* before = objects.drawn_motion.Get();
+        const auto targets = om::Target(context.Get(), frame_number);
+        seen.resolves += (objects.drawn_motion.Get() != before ? 1u : 0u);
+        seen.bindings_apart += (targets.drawn_motion != objects.drawn_motion_srv || targets.drawn_depth != objects.drawn_depth_srv ? 1u : 0u);
+        seen.views_apart += (om::internal::DrawnTargetView(reinterpret_cast<uint64_t>(objects.drawn_motion_rtv.Get()), 0)
+                                     && om::internal::DrawnTargetView(reinterpret_cast<uint64_t>(objects.drawn_depth_rtv.Get()), 1)
+                                 ? 0u
+                                 : 1u);
+      }
+      seen.bindings_apart += WrongComputeSlots(game_slots);
+      BindComputeSlots({});
+    };
     for (int frame = 0; frame < FRAMES; ++frame) {
       if (frame == arm.bytes_from) {
         tell(reshade::api::pipeline_subobject_type::vertex_shader, reshade::api::pipeline_stage::vertex_shader, SOLDIER.hash, hosts[UNITS].game_shader.Get(), hosts[UNITS].game_code);
@@ -3371,6 +3444,8 @@ static void TestSoldierNumbers() {
       draw_soldiers(110000, 3, 1, 1);
       draw_soldiers(1, 4, 0, 0, false);  // no room in its pixel shader
       draw_soldiers(0, 1, 0, 0);
+      seen.resolves = 0;
+      if (arm.readers == Run::Readers::MIDDLE) read(false, true);
       write_page(0, 50.f + static_cast<float>(frame));  // packed again inside the frame
       draw_soldiers(0, 6, 0, 1);
       draw_other(RIGID);
@@ -3384,10 +3459,13 @@ static void TestSoldierNumbers() {
         context->VSGetShader(bound_vertex.GetAddressOf(), nullptr, nullptr);
         seen.left += (bound_geometry || bound_record || bound_vertex != hosts[RIGID].game_shader ? 1u : 0u);
       }
+      if (arm.readers == Run::Readers::LATE) read(true, false);
       draw_soldiers(0, 2, 0, 0);
       draw_soldiers(0, 2, 0, 0, true, true);
       draw_soldiers(0, 2, 0, 0, true, true);
-      EndFrame();
+      if (arm.readers != Run::Readers::LATE) EndFrame();
+      // The late ones: their frame's end is the present alone, but for the frame that is looked at.
+      if (arm.readers != Run::Readers::LATE || last_frame) read(false, true);
       seen.pictures.clear();
       for (const auto& color : colors) seen.pictures.push_back(ReadTexture(color.Get(), 16));
       seen.pictures.push_back(ReadTexture(depth_texture.Get(), 4));
@@ -3541,6 +3619,63 @@ static void TestSoldierNumbers() {
                       seen.calls.binds, seen.calls.draws, seen.calls.asks, today.calls.maps, today.calls.binds, today.calls.draws, today.calls.asks, seen.frame_calls.maps, seen.frame_calls.binds,
                       seen.frame_calls.draws, seen.frame_calls.asks, today.frame_calls.maps, today.frame_calls.binds, today.frame_calls.draws, today.frame_calls.asks));
     if (!control_header.empty() && failures != failures_before) break;
+  }
+  // T-PASSES (R-2397, brief 4): the same frames with the passes behind the draws. What the last reader gets: every soldier known in the
+  // last frame, his motion within 1e-3 pixels of today's; every other pixel's two values today's byte for byte (32 bits asked for);
+  // no mark left; the pictures the game's; the compute stage's every slot as it was; the pixels gone over once for a reader at the end,
+  // twice with one in the middle and soldiers after him.
+  if (failures == failures_before) {
+    std::array<std::vector<uint8_t>, 4> codes;
+    for (size_t at = 0; at < codes.size(); ++at) codes[at] = CompileFile(std::array{"soldier_lists.cs_5_0", "soldier_past.cs_5_0", "soldier_corners.cs_5_0", "soldier_pixels.cs_5_0"}[at]);
+    const twattila::soldier_motion::PassShaders passes = {.lists = codes[0], .past = codes[1], .corners = codes[2], .pixels = codes[3]};
+    auto passes_by_geometry = with_geometry;
+    passes_by_geometry.passes = passes;
+    const twattila::soldier_motion::GeometryNumbers passes_by_vertex = {.passes = passes};
+    for (const Run& arm : {Run{.name = "the upscaler alone reads", .soldiers = passes_by_vertex}, Run{.name = "the upscaler alone reads, behind a geometry shader", .soldiers = passes_by_geometry},
+                           Run{.name = "a reader in the middle", .soldiers = passes_by_vertex, .readers = Run::Readers::MIDDLE},
+                           Run{.name = "soldiers after Resolve, no reader until the last frame", .soldiers = passes_by_vertex, .readers = Run::Readers::LATE},
+                           Run{.name = "a reader in the middle, 16-bit motion asked for", .soldiers = passes_by_geometry, .half = true, .readers = Run::Readers::MIDDLE},
+                           Run{.name = "a device that goes after the 3rd frame", .soldiers = passes_by_vertex, .device_goes_after = 2}}) {
+      const Seen seen = run(arm);
+      const Seen numbered = run({.name = "which pixels are soldiers'", .soldiers = by_vertex});
+      size_t pixels = 0;
+      size_t not_known = 0;
+      size_t apart = 0;
+      double worst = 0.0;
+      size_t marks = 0;
+      size_t others = 0;
+      size_t others_apart = 0;
+      const auto at_pixel = [](const std::vector<uint8_t>& picture, size_t bytes, size_t at) {
+        std::array<float, 2> values = {};
+        std::memcpy(values.data(), &picture[at * bytes], bytes);
+        return values;
+      };
+      for (size_t at = 0; at < size_t{WIDTH} * HEIGHT; ++at) {
+        const float word = at_pixel(seen.pictures[5], 4, at)[0];
+        marks += (word >= 2.f ? 1u : 0u);
+        if (at_pixel(numbered.pictures[5], 4, at)[0] >= 2.f) {
+          ++pixels;
+          not_known += (word <= 0.f ? 1u : 0u);
+          const auto motion = at_pixel(seen.pictures[4], 8, at);
+          const auto as_today = at_pixel(today.pictures[4], 8, at);
+          const double off = std::hypot(motion[0] - as_today[0], motion[1] - as_today[1]);
+          apart += (off > 1e-3 ? 1u : 0u);
+          worst = std::max(worst, off);
+        } else {
+          ++others;
+          others_apart += (std::memcmp(&seen.pictures[5][at * 4], &today.pictures[5][at * 4], 4) != 0 || std::memcmp(&seen.pictures[4][at * 8], &today.pictures[4][at * 8], 8) != 0 ? 1u : 0u);
+        }
+      }
+      const size_t resolves = (arm.readers == Run::Readers::MIDDLE ? 2 : 1);
+      Check(seen.digests == game.digests && pixels != 0 && not_known == 0 && apart * 1000 <= pixels && marks == 0 && others_apart == 0 && seen.bindings_apart == 0 && seen.resolves == resolves
+                && seen.views_apart == 0 && seen.wrong_bindings == 0 && seen.left == 0 && seen.kept_wrong == 0 && seen.objects_left == 0,
+            "T-PASSES " + arm.name,
+            std::format("picture {}; {} soldiers' pixels: {} not known, {} above 1e-3 px from today's (worst {:.2e}), {} marks left; {} others, {} apart; {} compute slots changed, {} resolves (of {}), {} targets unknown, "
+                        "{} wrong bindings, {} left bound, {} kept slots wrong, {} objects left",
+                        (seen.digests == game.digests ? "the game's" : "NOT the game's"), pixels, not_known, apart, worst, marks, others, others_apart, seen.bindings_apart, seen.resolves, resolves,
+                        seen.views_apart, seen.wrong_bindings, seen.left, seen.kept_wrong, seen.objects_left));
+      if (!control_header.empty() && failures != failures_before) break;
+    }
   }
   if (!control_header.empty()) {
     const bool caught = failures != failures_before;

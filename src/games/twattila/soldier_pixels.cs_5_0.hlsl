@@ -31,12 +31,13 @@ static const uint SOLDIER_MOVED = 0x80000000u;  // soldier_past.cs's
 static const uint SOLDIER_OPEN = 0xFFFFFFFFu;
 // A list of triangles is walked this far at most [OURS: a vertex begins about 10].
 static const uint CORNER_STEPS = 256u;
-// How far outside its triangle the raster's own rounding may leave a pixel's centre (pixels): the corners are snapped here as
-// the raster snaps them, what is left is this sum's.
-static const float SOLDIER_INSIDE = 1e-4f;
+// How far outside its triangle a pixel's centre may lie here (pixels): the raster snaps the corners to 1/256 pixel
+// (D3D11.3 functional specification 3.4.1), and a corner this sum puts near the middle of two steps may go to the other one.
+static const float SOLDIER_INSIDE = 1.f / 256.f;
 // The live check [OURS: NVIDIA's triangle is the raster's own; here it is read again from the game's buffers, which may have
 // changed]: a triangle further from the pixel than this (pixels), or whose surface lies further from the depth drawn (metres,
-// and the mark's own steps), is not the one drawn: not known, and counted.
+// the mark's own steps, and what the raster's snapped corners change on a triangle seen nearly on its edge), is not the one
+// drawn: not known, and counted.
 static const float SOLDIER_OUTSIDE = 0.25f;
 static const float SOLDIER_OFF_DEPTH = 0.01f;
 static const float SOLDIER_OFF_STEPS = 3.f;
@@ -210,7 +211,10 @@ float2 MotionOf(float3 place, float3 before)
   precise const float4 previous = MotionClip(motion_previous, float4(before, 1.f));
   precise const float4 current = MotionClip(motion_current, float4(place, 1.f));
   if (previous.w <= 0.f) return 0.f;
-  const float2 motion = (previous.xy / previous.w - current.xy / current.w) * float2(0.5f, -0.5f) * motion_times.zw;
+  // precise: the driver would merge one of the two divides with the difference, and its rounding would be left where nothing moves.
+  precise const float2 was = previous.xy / previous.w;
+  precise const float2 is = current.xy / current.w;
+  precise const float2 motion = (was - is) * float2(0.5f, -0.5f) * motion_times.zw;
   return all(isfinite(motion)) ? motion : 0.f;
 }
 
@@ -297,9 +301,14 @@ uint2 ResolvePixel(uint2 pixel, uint2 id, float depth, uint4 draw[4])
     }
     const float3 found = Weighted(hit.corners.now, hit.weights) + Origin(now);
     const float off = abs(dot(motion_current[3], float4(found, 1.f)) - view_depth);
+    // The surface's view depth changes this much (relative) over SOLDIER_INSIDE: the ray's own change against the plane.
+    const float3 normal = cross(hit.corners.now[1] - hit.corners.now[0], hit.corners.now[2] - hit.corners.now[0]);
+    const float3 ray_x = cross(motion_current[3].xyz, rows.y.xyz) * (2.f / motion_times.z);
+    const float3 ray_y = cross(rows.x.xyz, motion_current[3].xyz) * (2.f / motion_times.w);
+    const float slope = SOLDIER_INSIDE * (abs(dot(normal, ray_x)) + abs(dot(normal, ray_y))) / max(abs(dot(normal, ray)), 1e-30f);
     checked = true;
     known = hit.drawn && hit.outside <= SOLDIER_OUTSIDE
-            && off <= SOLDIER_OFF_DEPTH + SOLDIER_OFF_STEPS * SOLDIER_MARK_STEP * view_depth * view_depth / abs(across);
+            && off <= SOLDIER_OFF_DEPTH + (SOLDIER_OFF_STEPS * SOLDIER_MARK_STEP * view_depth / abs(across) + slope) * view_depth;
     if (known) {
       place = found;
       before = Weighted(hit.corners.then, hit.weights) + Origin(then);

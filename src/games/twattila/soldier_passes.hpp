@@ -200,8 +200,9 @@ inline void RestoreComputeState(ID3D11DeviceContext* native, const ComputeState&
 }
 
 inline HRESULT MakePasses(ID3D11Device* device, const PassShaders& code, Passes* passes) {
-  for (const auto& [bytes, shader] : {std::pair{code.lists, &passes->lists}, {code.past, &passes->past}, {code.corners, &passes->corners},
-                                      {code.pixels, &passes->pixels}}) {
+  using Shader = std::pair<std::span<const uint8_t>, ComPtr<ID3D11ComputeShader>*>;
+  for (const auto& [bytes, shader] : {Shader{code.lists, &passes->lists}, Shader{code.past, &passes->past}, Shader{code.corners, &passes->corners},
+                                      Shader{code.pixels, &passes->pixels}}) {
     if (const HRESULT result = device->CreateComputeShader(bytes.data(), bytes.size(), nullptr, shader->GetAddressOf()); FAILED(result)) return result;
   }
   const auto make = [device](UINT bytes, ComPtr<ID3D11Buffer>* buffer) {

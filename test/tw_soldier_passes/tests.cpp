@@ -169,7 +169,7 @@ struct Camera {
 
 // A camera's rows for places from `eye` (another one's too: last frame's from this frame's eye).
 Rows CameraRows(const Camera& camera, const Place3& eye, double near_plane, double aspect) {
-  constexpr double FAR = 1000.;
+  constexpr double FAR_PLANE = 1000.;
   const double cy = std::cos(camera.yaw);
   const double sy = std::sin(camera.yaw);
   const double cp = std::cos(camera.pitch);
@@ -187,7 +187,7 @@ Rows CameraRows(const Camera& camera, const Place3& eye, double near_plane, doub
     out[3] = static_cast<float>(w);
     return out;
   };
-  const double a = FAR / (FAR - near_plane);
+  const double a = FAR_PLANE / (FAR_PLANE - near_plane);
   return {row(0, SCALE / aspect, 0.), row(1, SCALE, 0.), row(2, a, -near_plane * a), row(2, 1., 0.)};
 }
 
@@ -313,6 +313,8 @@ struct Seen {
   size_t refused = 0;
   size_t draw_apart = 0;      // known, more than 1e-3 pixels from the draw's own motion
   size_t truth_apart = 0;     // more than 1e-2 from the one in double
+  size_t own_apart = 0;       // the draw's own, more than 1e-3 from the one in double
+  size_t passes_apart = 0;    // the passes', the same
   double worst = 0.;
   double largest = 0.;        // the largest motion
   size_t moved = 0;           // known and not exactly 0
@@ -697,6 +699,8 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
       const double truth_off = std::hypot(motion[pixel][0] - true_motion[0], motion[pixel][1] - true_motion[1]);
       now.truth_apart += (truth_off > 1e-2 ? 1 : 0);
       now.worst = std::max(now.worst, truth_off);
+      now.passes_apart += (truth_off > 1e-3 ? 1 : 0);
+      now.own_apart += (std::hypot(drawn_motion[pixel][0] - true_motion[0], drawn_motion[pixel][1] - true_motion[1]) > 1e-3 ? 1 : 0);
       now.largest = std::max(now.largest, std::hypot(true_motion[0], true_motion[1]));
       now.draw_apart += (std::hypot(motion[pixel][0] - drawn_motion[pixel][0], motion[pixel][1] - drawn_motion[pixel][1]) > 1e-3 ? 1 : 0);
       now.moved += (motion[pixel][0] != 0.f || motion[pixel][1] != 0.f ? 1 : 0);
@@ -716,6 +720,7 @@ void JudgeMotion(const Scene& scene, const std::vector<Seen>& seen) {
   Bar(seen[0].known == 0, "nobody has a last frame in the first one");
   Bar(last.pixels > 100000 && last.known > last.pixels * 9 / 10, "B-MOT: most are known after 7 frames");
   Bar(last.draw_apart * 1000 <= last.known, Say("B-MOT: %zu above 1e-3 px from the draw's own motion (at most 0.1 %%)", last.draw_apart));
+  std::printf("       above 1e-3 px from the true motion: the draw's own %zu, the passes' %zu\n", last.own_apart, last.passes_apart);
   Bar(last.truth_apart * 1000 <= last.known && last.worst <= 0.1, Say("B-MOT: %zu above 1e-2 px from the true motion (at most 0.1 %%), worst %.2e (0.1)", last.truth_apart, last.worst));
   size_t refused = 0;
   size_t left = 0;
