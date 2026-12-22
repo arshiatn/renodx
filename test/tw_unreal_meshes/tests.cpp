@@ -36,6 +36,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <format>
 #include <fstream>
 #include <iterator>
@@ -166,7 +167,7 @@ struct Fade {
   float far_end = LARGEST;
   float alpha = 0.f;
   std::array<Vector, 2> cameras = {};
-  float hidden = 1.f;  // of an instance marked hidden (its first row's w 256)
+  float hidden = 1.f;  // shown: an instance marked hidden (its first row's w 256)
 };
 
 std::atomic<bool> helper_stop = false;
@@ -311,7 +312,7 @@ class Game {
         }
         rows[r - 3][3] = 1.f - fade.alpha;
         rows[r - 2][3] = fade.alpha;
-        rows[r - 1] = {0.f, 0.f, 1.f - fade.hidden, 1.f};
+        rows[r - 1] = {0.f, 0.f, fade.hidden, 1.f};
         rows[r] = {std::bit_cast<float>(start), 0.f, 0.f, 0.f};
       } else if (slot == program.layout->view_slot) {
         for (size_t axis = 0; axis < 4; ++axis) rows[axis][axis] = 1.f;
@@ -380,7 +381,7 @@ class Game {
 
   // The game's draw, then the add-on's Capture of it (`scale`: its mask's material scale; none: opaque).
   void Draw(const Program& program, UINT mesh, UINT start, UINT count, const Fade& fade, const meshes::Layout* layout, const std::array<float, 2>* scale = nullptr,
-            bool dynamic = false) {
+            bool dynamic = false, UINT triangles = TRIANGLES) {
     Bind(program, start, fade);
     core::SceneShader shader = {.hash = program.hash, .layout = layout, .dynamic = dynamic};
     if (scale != nullptr) {
@@ -397,7 +398,7 @@ class Game {
     }
     const auto before = State();
     action::CommandContext<action::DrawIndexedArguments> command = {
-        .cmd_list = &commands_, .arguments = {.index_count = TRIANGLES * 3, .instance_count = count, .first_index = mesh * TRIANGLES * 3}};
+        .cmd_list = &commands_, .arguments = {.index_count = triangles * 3, .instance_count = count, .first_index = mesh * TRIANGLES * 3}};
     core::internal::Capture(command, shader);
     state_lost += (State() != before) ? 1 : 0;
   }
@@ -649,6 +650,15 @@ size_t CopiesAt(const std::vector<place_card::Desc>& scene, const Vector& place)
 
 int main(int argc, char** argv) {
   REQUIRE(argc >= 2);
+  // A call the mock doesn't know ends the test with its name, not in Windows' error report.
+  std::set_terminate([] {
+    try {
+      if (const auto thrown = std::current_exception()) std::rethrow_exception(thrown);
+    } catch (const std::exception& error) {
+      std::printf("SETUP FAILED: %s\n", error.what());
+    }
+    std::_Exit(3);
+  });
   const std::vector<std::string> folders(argv + 1, argv + argc);
   Game game(folders);
   const Vector eye = {0.0, 2.0, 0.0};
@@ -683,6 +693,12 @@ int main(int argc, char** argv) {
   const std::array<Float4, 4> turned = {{{0.8f, 0.f, 0.6f, 0.f}, {-0.6f, 0.f, 0.8f, 0.f}, {0.f, 1.f, 0.f, 0.f}, {150.f, -40.f, 6000.f, 1.f}}};
   const std::array<Float4, 4> plain = {{{1.f, 0.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 0.f, 1.f}}};
 
+  // 20 in a row, 1 m apart, 30 m ahead.
+  auto field = scattered(20);
+  for (size_t index = 0; index < field.size(); ++index) {
+    field[index].transform[0][3] = 0.f;
+    field[index].origin = {-900.f + (100.f * static_cast<float>(index)), 3000.f, 0.f, 0.5f};
+  }
 #ifndef UNREAL_FAULTS
   // A1.
   {
@@ -792,7 +808,9 @@ int main(int argc, char** argv) {
     game.object = turned;
     game.Install(unreal);
     game.Tell(grass);
-    game.Draw(rock, 3, GROUP, GROUP, marked, nullptr);  // the objects made (not told: no code of it, nothing captured)
+    // A frame before: the add-on's objects made.
+    game.Draw(grass, 3, GROUP, GROUP, marked, grass.layout);
+    game.Trace(ahead, eye);
     if (!kernel.empty()) game.Vertices(kernel);
     const std::array<std::array<float, 2>, 3> scales = {{{2.f, 1.5f}, {0.5f, 0.75f}, {1.25f, 1.75f}}};
     std::array<std::vector<std::array<float, 6>>, 3> references;
@@ -830,11 +848,6 @@ int main(int argc, char** argv) {
     for (const Instance& instance : instances) places.push_back({instance.origin[0] * 0.01, instance.origin[2] * 0.01, instance.origin[1] * 0.01});  // `plain`: y up
     return places;
   };
-  auto field = scattered(20);
-  for (size_t index = 0; index < field.size(); ++index) {
-    field[index].transform[0][3] = 0.f;
-    field[index].origin = {-900.f + (100.f * static_cast<float>(index)), 3000.f, 0.f, 0.5f};
-  }
   const auto field_places = expected_places(field);
   const auto each_once = [&](const std::vector<place_card::Desc>& scene, size_t first, size_t count) {
     bool once = scene.size() == count;
@@ -933,7 +946,8 @@ int main(int argc, char** argv) {
       coarse.near_end = 3000.f;
       coarse.far_end = LARGEST;
       game.Draw(rock, 0, 0, 1, fine, rock.layout);
-      game.Draw(rock, 1, 0, 1, coarse, rock.layout);
+      // Another triangle count, as real levels: the turn of 4 frames is by the draw's key, the same turn for both would hide its fault.
+      game.Draw(rock, 1, 0, 1, coarse, rock.layout, nullptr, false, TRIANGLES - 1);
       const Vector at = {0.0, 2.0, (way == WALKING) ? -0.01 * step : 0.0};
       const auto sent = game.Trace(Endless(at, (way == TURNING) ? -10.0 + (0.1 * step) : 0.0), at);
       wrong += (CopiesAt(sent.scene, {0.0, 0.0, 30.0}) != 1 || sent.scene.size() != 1) ? 1 : 0;

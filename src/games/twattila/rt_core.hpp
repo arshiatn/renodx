@@ -3510,7 +3510,9 @@ void Capture(Context& command, const SceneShader& shader) {
   // it could not be).
   // A SceneShader::cascade_world cascade draw's capture version streams out through its cascade_keep in a world-space game too
   // (clip-space games take that path already).
-  const bool clip_space = shader.capture_shader.empty() || ((clip_captures || (cascade_draw && shader.cascade_world)) && !placed && !sun_card);
+  // A new Unreal mesh's still copy goes through rt_unreal_rest, in its own space.
+  const bool clip_space = build_texels == 0
+                          && (shader.capture_shader.empty() || ((clip_captures || (cascade_draw && shader.cascade_world)) && !placed && !sun_card));
   const bool clip_uv = clip_space && foliage && shader.uv_semantic != nullptr;
   // A new Unreal mesh's mask: its UV streamed beside its still copy, packed into it by rt_vertices.
   const bool world_uv = build_texels != 0 && foliage && shader.uv_semantic != nullptr;
