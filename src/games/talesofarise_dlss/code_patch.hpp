@@ -139,6 +139,13 @@ inline bool ApplyCodePatch(CodePatch* patch, bool apply) {
     patch->address = nullptr;
     return false;
   }
+  // Callers try again at every present: each reason is noted once.
+  const auto failed = [patch](std::string_view reason) {
+    if (patch->details.find(reason) == std::string::npos) {
+      patch->details += reason;
+    }
+    return false;
+  };
   const auto first = reinterpret_cast<uintptr_t>(patch->address);
   const auto block = first & ~uintptr_t{7};
   const bool atomic = first + bytes.size() <= block + 8;
@@ -146,8 +153,7 @@ inline bool ApplyCodePatch(CodePatch* patch, bool apply) {
   const size_t protect_size = (atomic ? 8 : bytes.size());
   DWORD protection = 0;
   if (!VirtualProtect(protect_begin, protect_size, PAGE_EXECUTE_READWRITE, &protection)) {
-    patch->details += std::format("; the code can't be written (error {})", GetLastError());
-    return false;
+    return failed(std::format("; the code can't be written (error {})", GetLastError()));
   }
   bool written = true;
   if (atomic) {
@@ -163,8 +169,7 @@ inline bool ApplyCodePatch(CodePatch* patch, bool apply) {
   VirtualProtect(protect_begin, protect_size, protection, &protection);
   FlushInstructionCache(GetCurrentProcess(), protect_begin, protect_size);
   if (!written) {
-    patch->details += "; changed by something else meanwhile";
-    return false;
+    return failed("; changed by something else meanwhile");
   }
   patch->applied = apply;
   return true;

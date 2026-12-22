@@ -14,12 +14,13 @@ ReShade addon (DX11, x64), separate from the HDR addon (`talesofarise`):
 ### Fixes 2026-12-22 (built only, not run in game)
 
 - Fixed: doubled edges and halos on moving things with DLSS (motion and depth read at the pixel, as NVIDIA's Unreal plugin),
-  a short smear of the old picture after camera cuts, wrong shine under Ray Reconstruction (its guides and camera).
+  a short smear of the old picture after camera cuts, wrong shine under Ray Reconstruction (its guides and camera; with
+  Ray Tracing in the Helper it took every reflection's hit 100 times too near, which can smear them while the camera moves).
 - Changed: DLSS preset L is the default; textures are one step sharper at 100% too (NVIDIA's programming guide 3.5).
 - Changed: with Ray Tracing in the Helper the traced sun shadows replace the game's shadow map; the in-process rays stay
   the darker of both.
-- Fixed: seven cut-out materials keep their holes in the in-process rays; the rays come back after a short memory failure;
-  the skit resolution option can no longer patch code the game is running.
+- Fixed: seven cut-out materials keep their holes in the in-process rays; after a short memory failure, switching a
+  ray-traced effect off and on brings the rays back; the skit resolution option can no longer patch code the game is running.
 - New: **Landscape Texture LOD Bias (Experimental)**, off: the texture LOD bias on the ground textures too, which the game
   samples without it. To check in game: sharper ground at DLSS Performance, no shimmer.
 - Removed: the test row "Sun shadow layers".

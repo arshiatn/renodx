@@ -61,6 +61,7 @@
 #include "../talesofarise_dlss/code_patch.hpp"
 #include "../talesofarise_dlss/engine_cvars.hpp"
 #include "../talesofarise_dlss/engine_scale.hpp"
+#include "../talesofarise_dlss/matrix.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../talesofarise_dlss/performance.hpp"
 #include "../talesofarise_dlss/frame_trace.hpp"
@@ -1256,9 +1257,10 @@ bool Evaluate(Frame* frame, bool replace) {
                                                    {frame->render_width, frame->render_height});
     }
     // The scene colour is not pre-exposed (the tonemapper does not scale it); FSR and XeSS get the forward projection.
+    // Ray Reconstruction's matrices in metres, as the helper's specular hit distance (integration guide 3.4.9: one world space).
     const twattila::dlaa_bridge::RayReconstruction reconstruction = {.preset = (use.ray_reconstruction != 0) ? use.ray_reconstruction - 1 : 0u,
-                                                                     .world_to_view = world_to_view,
-                                                                     .view_to_clip = view_to_clip};
+                                                                     .world_to_view = talesofarise::dlss::InMetres(world_to_view),
+                                                                     .view_to_clip = talesofarise::dlss::InMetres(view_to_clip)};
     evaluated = twattila::dlaa_bridge::Evaluate(context, frame->render_width, frame->render_height, frame->pixel_jitter[0], frame->pixel_jitter[1],
                                                 reset, preset.load(), reconstruct ? &reconstruction : nullptr,
                                                 nvidia_model ? nullptr : &view_to_clip, {.fsr_sharpness = fsr_sharpness.load()});
@@ -1850,11 +1852,12 @@ void CaptureDepthDraw(Command& command, const void*) {
 // and not with the View's MaterialTextureMipBias, the only material shaders of the dumps that do, so the bias misses them
 // (src: DLSS programming guide 3.5 asks for it on every texture). Their wrapping samplers (tiled layers; a lookup that clamps
 // keeps its own) are bound as clones with the View's bias for the draw, then the game's again: it skips binding what a slot holds.
-constexpr std::array<uint32_t, 34> LANDSCAPE_SHADERS = {
-    0x073BFA28u, 0x0C256830u, 0x14FD8444u, 0x227FB717u, 0x2A0F716Du, 0x2C5AE36Cu, 0x4E5B4496u, 0x4EDB63D4u, 0x5622CA9Eu,
-    0x5C2C7A5Cu, 0x69F5D0BEu, 0x724C877Cu, 0x7A42E140u, 0x810363F0u, 0x847080B1u, 0x8F4ECD11u, 0x8F9F8BB2u, 0x9F7C51DBu,
-    0xA112679Fu, 0xB447505Au, 0xB55875B8u, 0xB7FF9B1Au, 0xB84E01B3u, 0xBAC55BDDu, 0xBEEE0AE6u, 0xC7435D7Au, 0xD695B4AAu,
-    0xD885ED90u, 0xDA6190E7u, 0xDB0C497Bu, 0xE0CC2873u, 0xE930F144u, 0xFD522D60u, 0xFF7C351Au,
+constexpr std::array<uint32_t, 44> LANDSCAPE_SHADERS = {
+    0x073BFA28u, 0x0C256830u, 0x14FD8444u, 0x21014AA5u, 0x227FB717u, 0x23C6C87Bu, 0x2A0F716Du, 0x2C5AE36Cu, 0x40715DE4u,
+    0x4E5B4496u, 0x4EDB63D4u, 0x5622CA9Eu, 0x5C2C7A5Cu, 0x63DDF47Fu, 0x69F5D0BEu, 0x724C877Cu, 0x7A42E140u, 0x7CDAF141u,
+    0x810363F0u, 0x847080B1u, 0x8F4ECD11u, 0x8F9F8BB2u, 0x9F107707u, 0x9F7C51DBu, 0xA112679Fu, 0xAAEBCE9Cu, 0xB447505Au,
+    0xB55875B8u, 0xB7FF9B1Au, 0xB84E01B3u, 0xBAC55BDDu, 0xBEEE0AE6u, 0xC1FDD77Au, 0xC7435D7Au, 0xC92F4006u, 0xD695B4AAu,
+    0xD885ED90u, 0xDA6190E7u, 0xDB0C497Bu, 0xE0CC2873u, 0xE930F144u, 0xEAD84639u, 0xFD522D60u, 0xFF7C351Au,
 };
 constexpr UINT LANDSCAPE_SAMPLERS = 11;
 std::atomic<float> landscape_lod_bias = 0.f;  // 0: none
@@ -1916,8 +1919,9 @@ constexpr auto OnLandscapeDraw = []<DrawCommand Command>(Command& command) -> re
         samplers[slot] = known.clone.Get();
       }
     }
+    // Under the lock: another draw with a new bias lets these clones go.
+    context->PSSetSamplers(0, LANDSCAPE_SAMPLERS, samplers.data());
   }
-  context->PSSetSamplers(0, LANDSCAPE_SAMPLERS, samplers.data());
   return {.post_callback = RestoreLandscapeSamplers<Command>};
 };
 
@@ -3251,6 +3255,7 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings)
                                            .default_value = 0.f,
                                            .label = "Ray Tracing in the Helper (Experimental)",
                                            .tooltip = "The ray-traced effects traced in the helper, as in the Total War games.\n"
+                                                      "Its sun shadows replace the game's shadow maps.\n"
                                                       "Restart the game after changing it.",
                                            .is_enabled = [] { return twattila::feature_settings::Upscaling(aa_sliders); },
                                        });
