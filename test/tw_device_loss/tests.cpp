@@ -515,6 +515,52 @@ static int Parent(const wchar_t* self) {
       std::printf("stall dump beside 8 busy threads: 200 of 200, %.1f ms each\n", static_cast<double>(took) / 200.0);
       CHECK(Logged("could not be written") == 0);
     }
+    // The same on a full processor (this process held to two of its threads, both busy) with 64 sleeping threads of idle
+    // priority, as the driver's: a stopped one is not scheduled for seconds there, and the watch would wait for each.
+    {
+      const HANDLE wake = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+      std::atomic_int asleep = 0;
+      std::vector<std::thread> sleepers;
+      for (int index = 0; index < 64; ++index) {
+        sleepers.emplace_back([&asleep, wake] {
+          ++asleep;
+          WaitForSingleObject(wake, INFINITE);
+        });
+      }
+      while (asleep < 64) Sleep(1);
+      Sleep(100);
+      for (auto& thread : sleepers) CHECK(SetThreadPriority(thread.native_handle(), THREAD_PRIORITY_IDLE) != FALSE);
+      DWORD_PTR process_mask = 0;
+      DWORD_PTR system_mask = 0;
+      CHECK(GetProcessAffinityMask(GetCurrentProcess(), &process_mask, &system_mask) != FALSE);
+      const DWORD_PTR first = process_mask & (~process_mask + 1);
+      const DWORD_PTR second = (process_mask ^ first) & (~(process_mask ^ first) + 1);
+      CHECK(SetProcessAffinityMask(GetCurrentProcess(), first | second) != FALSE);
+      std::atomic_bool stop = false;
+      std::vector<std::thread> busy;
+      for (int index = 0; index < 2; ++index) {
+        busy.emplace_back([&stop] {
+          while (!stop) YieldProcessor();
+        });
+      }
+      loss::present_thread = GetThreadId(busy[0].native_handle());
+      std::array<uint64_t, 5> took = {};
+      for (uint64_t& dump_ms : took) {
+        const ULONGLONG started = GetTickCount64();
+        loss::LogStall(20000, true);
+        dump_ms = GetTickCount64() - started;
+      }
+      stop = true;
+      for (auto& thread : busy) thread.join();
+      SetEvent(wake);
+      for (auto& thread : sleepers) thread.join();
+      CloseHandle(wake);
+      CHECK(SetProcessAffinityMask(GetCurrentProcess(), process_mask) != FALSE);
+      std::ranges::sort(took);
+      std::printf("stall dump on a full processor beside 64 idle threads: %llu ms in the middle, %llu at most\n", took[2], took[4]);
+      CHECK(took[2] < 1500);
+      CHECK(Logged(", 64 of idle priority)") >= 5);
+    }
     Reset();
     const std::unique_lock lock(log_mutex);
     log_lines.clear();

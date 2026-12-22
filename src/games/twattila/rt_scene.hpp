@@ -79,7 +79,14 @@ using Microsoft::WRL::ComPtr;
 // 2026-11-22: the paths 6.50 -> 2.82 ms). The rows below, graphics_page.hpp and add-ons with their own rows (Ryse) read these.
 constexpr float LIGHT_BOUNCE_RAYS_DEFAULT = 1.f;
 constexpr float LIGHT_BOUNCE_RESOLUTION_DEFAULT = 0.f;  // full
+#if defined(RENODX_TW_TRACED_GI_FORM)
+// [NV: RTXPT RTGI.hlsl:108 TMax]: past a ray's end the open sky is seen (the game's ambient is out).
+constexpr float LIGHT_BOUNCE_RANGE_DEFAULT = 1000.f;
+constexpr float LIGHT_BOUNCE_RANGE_MAX = 1000.f;
+#else
 constexpr float LIGHT_BOUNCE_RANGE_DEFAULT = 50.f;
+constexpr float LIGHT_BOUNCE_RANGE_MAX = 50.f;
+#endif
 constexpr float PATH_BOUNCES_DEFAULT = 1.f;
 // Ray-Traced AO Range's default, metres: NVIDIA's (R-2000) [NV: RTXPT 1.9.0 SampleUI.h:365 AORadius]. Before: 6 m.
 constexpr float AMBIENT_RANGE_DEFAULT = 50.f;
@@ -917,6 +924,49 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
   return {};
 };
 
+#if defined(RENODX_TW_TRACED_GI_FORM)
+// Our AO on the game's own ambient in RTXPT's multi-bounce form (screen_space_shadows.hpp PatchAmbient; DeferredLightingCombine.hlsl
+// :56-66: only where no bounce is traced), the add-on's OnPresent: Global Illumination Off.
+static std::atomic_bool multi_bounce_ao = false;
+
+// At each main view's sun draw patched for it, with our AO (GT-VBAO's or the rays') in the pass's target this frame: t51 = (0, 1),
+// the game's ambient cube kept and the factor on; unbound after the draw (the Light Bounce's bypass skips post callbacks).
+constexpr auto OnMultiBounceDraw = []<typename T, typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if (!multi_bounce_ao.load(std::memory_order_relaxed)) return {};
+  const auto& draw = command.template GetCallbackData<light_bounce::SunDraw>();
+  auto* native = internal::NativeContext(command.cmd_list);
+  bool foliage = false;
+  if (native == nullptr || !frame_history::MainViewport(native) || PathsReplaceAmbient() || !ao_pass::OursThisFrame()
+      || !screen_space_shadows::AmbientPatched(draw.shader_hash, &foliage)) {
+    return {};
+  }
+  auto& runtime = internal::runtime;
+  const std::unique_lock lock(runtime.mutex);
+  ComPtr<ID3D11Device> device;
+  native->GetDevice(device.GetAddressOf());
+  if (runtime.ambient_kept_device != device) {
+    constexpr std::array<float, 2> KEPT = {0.f, 1.f};
+    const D3D11_TEXTURE2D_DESC desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32_FLOAT,
+                                       .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_SUBRESOURCE_DATA data = {.pSysMem = KEPT.data(), .SysMemPitch = sizeof(KEPT)};
+    ComPtr<ID3D11Texture2D> texture;
+    runtime.ambient_kept_device = device;
+    runtime.ambient_kept.Reset();
+    if (SUCCEEDED(device->CreateTexture2D(&desc, &data, texture.GetAddressOf()))) {
+      device->CreateShaderResourceView(texture.Get(), nullptr, runtime.ambient_kept.GetAddressOf());
+    }
+  }
+  if (!runtime.ambient_kept) return {};
+  native->PSSetShaderResources(screen_space_shadows::internal::AMBIENT_SLOT, 1, runtime.ambient_kept.GetAddressOf());
+  return {.finalize_callback = [](Context& post, const void*) {
+    if (auto* post_native = internal::NativeContext(post.cmd_list); post_native != nullptr) {
+      ID3D11ShaderResourceView* none = nullptr;
+      post_native->PSSetShaderResources(screen_space_shadows::internal::AMBIENT_SLOT, 1, &none);
+    }
+  }};
+};
+#endif
+
 // Path-Traced Ambient, at each sun light draw after OnSunDraw (its rt_sun read the game's ambient cube first: the
 // paths' sky; the paths bring the occluded sky's light instead). A sun shader whose diffuse ambient screen_space_shadows
 // patched: t51 a texel of 1 (its diffuse ambient off, the foliage's sky sheen from the cube kept; ATN's debug32: zeroing
@@ -952,6 +1002,14 @@ constexpr auto OnPathAmbientDraw = []<typename T, typename Context>(Context& com
       }
     }
     std::array<ID3D11ShaderResourceView*, 2> views = {objects.ambient_off.Get(), foliage ? dlaa_bridge::bridge.rt_sun.srv.Get() : nullptr};
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    // The rays' whole light on every lighting model [NV: RTXPT DeferredLightingCombine.hlsl:68]. The game's share on its foliage and
+    // skin (0.6 or 0.8) belongs to the ambient cube taken out here: a test alone (RENODX_TW_BOUNCE_GAME_SHARE set).
+    static const bool game_share = GetEnvironmentVariableA("RENODX_TW_BOUNCE_GAME_SHARE", nullptr, 0) != 0;
+    if (!game_share) {
+      views[1] = nullptr;
+    }
+#endif
     native->PSSetShaderResources(screen_space_shadows::internal::AMBIENT_SLOT, static_cast<UINT>(views.size()), views.data());
     return {.finalize_callback = [](Context& post, const void*) {
       auto* post_native = internal::NativeContext(post.cmd_list);
@@ -2227,6 +2285,10 @@ inline void InstallSunDraws(std::span<const light_bounce::SunDraw> sun_draws, UI
     internal::runtime.sun_draw_shaders.insert(draw.shader_hash);
     renodx::utils::command_action::Register(
         OnSunDraw, {.shader_hash = draw.shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &draw);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    renodx::utils::command_action::Register(
+        OnMultiBounceDraw, {.shader_hash = draw.shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW}, &draw);
+#endif
     if (ambient_cube != 0) {
       renodx::utils::command_action::Register(
           OnPathAmbientDraw, {.shader_hash = draw.shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW},
@@ -2242,6 +2304,9 @@ inline void Uninstall() {
   renodx::utils::command_action::Unregister(OnSunDraw);
   renodx::utils::command_action::Unregister(OnSunDebugAmbient);
   if (internal::ambient_cube != 0) renodx::utils::command_action::Unregister(OnPathAmbientDraw);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  renodx::utils::command_action::Unregister(OnMultiBounceDraw);
+#endif
   if (std::exchange(internal::fog_shadows_installed, false)) renodx::utils::command_action::Unregister(OnFogDraw);
   if (std::exchange(internal::smoke_shadows_installed, false)) {
     renodx::utils::command_action::Unregister(OnParticleDraw);
@@ -2327,6 +2392,14 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
       return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedAORange", value) && value != 6.f;
     });
   }
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // Ray-Traced Light Bounce Range at NVIDIA's 1000 m: a preset saved at exactly the old default (and top) 50 m is cleared once,
+  // another value kept. At 50 m the open sky would come in behind every ray's end, the game's ambient being out.
+  graphics_page::ClearSavedRows(1, {"RayTracedLightBounceRange"}, "LightBounceRangeRevision", [](const std::string& preset) {
+    float value = 0.f;
+    return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedLightBounceRange", value) && value != 50.f;
+  });
+#endif
   const auto dlaa_on = [aa] { return feature_settings::Upscaling(*aa); };
   // Turned on: the Light Bounce (Lighting) on with them when it was off (they trace its light: without it they did
   // nothing, ATN 2026-10-28).
@@ -3026,7 +3099,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .section = section,
           .tooltip = "How far its rays look for light.",
           .min = 1.f,
-          .max = 50.f,
+          .max = LIGHT_BOUNCE_RANGE_MAX,
           .format = "%.0f m",
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce != 0.f; },
       },

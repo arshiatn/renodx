@@ -34,14 +34,26 @@
 //     for bit (in the second case its own, untouched). A refusal is for that buffer alone; a resize or a lost device leaves no
 //     twin, refusal, material plane, blend note or reference to a texture of ours or the game's.
 //  9. (the NVIDIA check, 12-22) The RT/PT preset's bounce rays reach 1000 m (RTXPT RTGI.hlsl:108 TMax).
+// 10. (12-22, R-2610; written before its data) Each lighting model's diffuse colour: every sun shader of the table, the game's own
+//     bytes, drawn under a black sun and a grey ambient (no environment specular, sky sheen or overlay; HDR on and off; the _ms
+//     ones on 4 samples), gives light_bounce.hlsli's colour for that model x the game's ambient scale within 1e-5 at every channel
+//     (UNORM colours on fp32); with the other model's (the skin model's old, squared colour) most channels miss. Where the table
+//     names models, each row's is right. And per draw, by the composite and in the prepare each pixel takes its own model's (bars
+//     1, 3 and 11).
+// 11. (12-22, R-2610) Multi-Bounce's light in the prepare: at every pixel its own model's colour x the last bounce, within 3.2 % (its
+//     10-bit channel's largest step).
+// 12. (12-22, amb_fix_review S1) proxy.cpp: the twin taken back under the real ReShade.
+// 13. (12-22, R-2610) Ray Reconstruction's diffuse albedo guide (aa_rr_guides_models): each pixel's own model's colour, to its 8 bits;
+//     without material_id most skin pixels miss.
 // Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there).
-// tests.exe <repository root>; exit 0 = every bar holds.
+// tests.exe <repository root> <the game's shader dump>; exit 0 = every bar holds.
 
 #define RENODX_TW_TRACED_GI_FORM
 #define ImTextureID ImU64
 
 #include <windows.h>
 #include <d3d11_4.h>
+#include <d3d11shader.h>
 #include <d3dcompiler.h>
 #include <DirectXPackedVector.h>
 #include <wrl/client.h>
@@ -56,10 +68,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <functional>
 #include <map>
 #include <random>
+#include <regex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -213,7 +228,13 @@ float4 main(float4 v0 : SV_Position) : SV_Target0 {
     }
   }
   const float share = t_share.Load(int3(5, 0, 0)).w;
-  return float4(BounceDiffuseAlbedo(p) * light * LB.strength * ((share > 0.f) ? share : 1.f), gain);
+  const float4 colour = gbuffer_colour.Load(int3(p, 0));
+#if defined(SKIN)
+  const float3 diffuse = colour.rgb;
+#else
+  const float3 diffuse = colour.rgb * colour.rgb * (1.f - colour.a);
+#endif
+  return float4(diffuse * light * LB.strength * ((share > 0.f) ? share : 1.f), gain);
 }
 )";
 
@@ -260,7 +281,7 @@ struct Shaders {
   ComPtr<ID3D11PixelShader> read1;
   ComPtr<ID3D11PixelShader> read6;
   ComPtr<ID3D11ComputeShader> read3;
-  ComPtr<ID3D11PixelShader> reference;
+  std::array<ComPtr<ID3D11PixelShader>, 2> references;  // REFERENCE on the standard model, on the skin model
 } shaders;
 
 std::mt19937 random(2385);
@@ -315,11 +336,16 @@ Scene MakeScene(const SceneOptions& options) {
     const float ny = Uniform(-tilt, tilt);
     const float nz = -std::sqrt(1.f - (nx * nx + ny * ny) * 0.9f);
     normals[index] = byte(nx * 0.5f + 0.5f) | (byte(ny * 0.5f + 0.5f) << 8) | (byte(nz * 0.5f + 0.5f) << 16) | (128u << 24);
-    colours[index] = options.plain_surface ? 0x00C0C0C0u
-                                           : (byte(Uniform(0.1f, 1.f)) | (byte(Uniform(0.1f, 1.f)) << 8) | (byte(Uniform(0.1f, 1.f)) << 16)
-                                              | (byte(Uniform(0.f, 0.6f)) << 24));
     others[index] = 0x40404040u;
     scene.stencil.push_back(STENCILS[(x * STENCILS.size()) / scene.width]);
+    // The skin model's pixels as the game's skin shaders store them (A482BA91): no square root. x 0.7: as bright as the others,
+    // whose 1 - reflectance is that on average.
+    const bool skin = (scene.stencil.back() & 3) == 3;
+    const auto colour = [&] {
+      const float root = Uniform(0.1f, 1.f);
+      return byte(skin ? 0.7f * root * root : root);
+    };
+    colours[index] = options.plain_surface ? 0x00C0C0C0u : (colour() | (colour() << 8) | (colour() << 16) | (byte(Uniform(0.f, 0.6f)) << 24));
     // A slope, with a step in the middle: windows on and off one plane.
     const float depth = 0.5f + 0.0001f * static_cast<float>(x) + ((index / scene.width) > scene.height / 3 ? 0.1f : 0.f);
     depths[index] = (uint32_t{scene.stencil.back()} << 24) | static_cast<uint32_t>(depth * 16777215.f);
@@ -426,15 +452,15 @@ struct Sun {
   bool scissor = false;
   ID3D11Buffer* camera = nullptr;  // null: the scene's
   bool black = false;
+  float rule = 0.f;  // SunDraw::diffuse_rule
+  bool standard = false;
 };
 constexpr Sun SLM = {.reference = 1};
-constexpr Sun SKINLM = {.reference = 3};
-constexpr Sun FOLIAGE = {.reference = 3, .share = true};  // the game's share of its ambient, as the test arm binds it
+constexpr Sun SKINLM = {.reference = 3, .rule = 1.f};
+constexpr Sun FOLIAGE = {.reference = 3, .share = true, .rule = 1.f};  // the game's share of its ambient, as the test arm binds it
 
 ID3D11UnorderedAccessView* twin_write = nullptr;
 ID3D11Texture2D* twin_texture = nullptr;
-
-const bounce::SunDraw ROW = {.standard = false, .gbuffer_slot = 0, .camera_slot = 0};
 
 void SetFrame(const Scene& scene, const Texture& light) {
   context->ClearState();
@@ -479,7 +505,8 @@ void DrawSun(const Scene& scene, const Texture& light, const Sun& sun) {
   if (module::composite_form.load() == module::FORM_COMPOSITE) {
     twattila::material_id::Write(context.Get(), device.Get(), scene.depth_view.Get(), {scene.view_width, scene.view_height});
   }
-  action::CommandContext<action::DrawArguments> command = {.cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = &ROW};
+  const bounce::SunDraw row = {.standard = sun.standard, .gbuffer_slot = 0, .camera_slot = 0, .diffuse_rule = sun.rule};
+  action::CommandContext<action::DrawArguments> command = {.cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = &row};
   if (!bounce::OnSunDraw.template operator()<bounce::SunDraw>(command).bypass) context->Draw(3, 0);
 }
 
@@ -619,11 +646,14 @@ void OneTexel() {
         bridge.nrd_bounce = route.nrd;
         module::runtime.objects.traced_rays = route.rays;
         module::runtime.denoise = route.denoise;
-        for (const int form : {module::FORM_PER_DRAW, module::FORM_COMPOSITE}) {
+        for (const auto& [form, skin] : {std::pair{module::FORM_PER_DRAW, false}, std::pair{module::FORM_COMPOSITE, false},
+                                         std::pair{module::FORM_PER_DRAW, true}, std::pair{module::FORM_COMPOSITE, true}}) {
           Sun sun = ALL;
+          sun.rule = skin ? 1.f : 0.f;
           sun.share = !plain && form == module::FORM_PER_DRAW;
           const auto light = Read<Float4>(RunFrame(scene, {sun}, form, DXGI_FORMAT_R32G32B32A32_FLOAT).texture.Get());
-          const std::string where = Text("%s, %s%s", route.name, form == module::FORM_COMPOSITE ? "composite" : "per draw", directional ? ", Directional" : "");
+          const std::string where = Text("%s, %s, %s%s", route.name, form == module::FORM_COMPOSITE ? "composite" : "per draw", skin ? "skin" : "standard",
+                                         directional ? ", Directional" : "");
           if (plain) {
             const double correlation = Correlation(light, scene.width, scene.height);
             Bar(1, route.direct ? std::abs(correlation) <= 0.01 : correlation >= 0.3, Text("%s: neighbours' correlation %.4f", where.c_str(), correlation));
@@ -647,7 +677,7 @@ void OneTexel() {
           context->PSSetShaderResources(40, 18, views.data());
           const std::array<ID3D11Buffer*, 2> constants = {scene.camera.Get(), objects.constants.Get()};
           context->PSSetConstantBuffers(11, 2, constants.data());
-          context->PSSetShader(shaders.reference.Get(), nullptr, 0);
+          context->PSSetShader(shaders.references[skin ? 1 : 0].Get(), nullptr, 0);
           context->Draw(3, 0);
           const auto truth = Read<Float4>(expected.texture.Get());
           size_t off = 0;
@@ -1456,9 +1486,357 @@ void Twin() {
 
 }  // namespace
 
+// ---- 11. Multi-Bounce's light in the prepare ----
+void Prepared() {
+  const Scene scene = MakeScene({.width = 1024, .height = 768});
+  auto& objects = module::runtime.objects;
+  // The last frame's bounce: one value, at every surface's own distance, so any blend of its texels is that value.
+  constexpr Float4 LAST = {0.5f, 0.25f, 2.f};
+  auto last = Read<Half4>(objects.history[objects.history_index].texture.Get());
+  for (Half4& texel : last) {
+    for (size_t channel = 0; channel < 3; ++channel) texel[channel] = packed::XMConvertFloatToHalf(LAST[channel]);
+  }
+  context->UpdateSubresource(objects.history[objects.history_index].texture.Get(), 0, nullptr, last.data(), scene.width * 8, 0);
+  // The last frame's camera, this one's: positions (ndc.xy, 1) / w at w = 0.2 depth + 0.1, so its own projection is the identity
+  // with w = z.
+  std::vector<float> camera = scene.camera_values;
+  camera[9 * 4 + 0] = 1.f;
+  camera[10 * 4 + 1] = 1.f;
+  camera[12 * 4 + 2] = 1.f;
+  for (size_t index = 0; index < 4; ++index) camera[(13 + index) * 4 + index] = 1.f;
+  objects.previous_camera = Constants(camera.data(), static_cast<UINT>(camera.size() * 4));
+  const auto current = Constants(camera.data(), static_cast<UINT>(camera.size() * 4));
+  module::runtime.settings.bounces = 1.f;
+  module::runtime.settings.radius = 1.f;
+  module::runtime.settings.steps = 2.f;
+  module::runtime.settings.slices = 1.f;
+  objects.traced_frame = module::runtime.frame - 1;
+  Texture light = Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS);
+  SetForm(&light, module::FORM_PER_DRAW);
+  module::material_id_of.store(twattila::material_id::View, std::memory_order_relaxed);
+  twattila::material_id::Update();
+  Need(twattila::material_id::Write(context.Get(), device.Get(), scene.depth_view.Get(), {scene.view_width, scene.view_height}), "material_id");
+  SetFrame(scene, light);
+  Sun sun = ALL;
+  sun.standard = true;
+  sun.camera = current.Get();
+  DrawSun(scene, light, sun);
+  Texture wide = Make(scene.width, scene.height, DXGI_FORMAT_R32G32B32A32_FLOAT, ALL_BINDS);
+  ComPtr<ID3D11ShaderResourceView> prepared;
+  Need(SUCCEEDED(device->CreateShaderResourceView(objects.prepared_light.texture.Get(), nullptr, &prepared)), "the prepared light");
+  SetFrame(scene, wide);
+  context->OMSetRenderTargets(1, wide.rtv.GetAddressOf(), nullptr);
+  context->PSSetShader(shaders.read1.Get(), nullptr, 0);
+  context->PSSetShaderResources(1, 1, prepared.GetAddressOf());
+  context->Draw(3, 0);
+  const auto got = Read<Float4>(wide.texture.Get());
+  const auto colours = Read<std::array<uint8_t, 4>>(scene.gbuffer[1].texture.Get());
+  std::array<size_t, 2> right = {};
+  std::array<size_t, 2> pixels = {};
+  std::array<size_t, 2> other = {};
+  for (size_t index = 0; index < got.size(); ++index) {
+    const size_t model = (scene.stencil[index] & 3) == 3 ? 1 : 0;
+    std::array<double, 2> furthest = {};
+    for (size_t channel = 0; channel < 3; ++channel) {
+      const double colour = colours[index][channel] / 255.0;
+      const std::array<double, 2> wanted = {colour * colour * (1.0 - colours[index][3] / 255.0) * LAST[channel], colour * LAST[channel]};
+      for (size_t rule = 0; rule < 2; ++rule) furthest[rule] = std::max(furthest[rule], std::abs(got[index][channel] - wanted[rule]) / std::max(wanted[rule], 1e-3));
+    }
+    ++pixels[model];
+    right[model] += furthest[model] <= 0.032 ? 1 : 0;
+    other[model] += furthest[1 - model] <= 0.032 ? 1 : 0;
+  }
+  // The prepared light is R11G11B10_FLOAT: within 3.2 % (its 10-bit channel's largest step).
+  Bar(11, pixels[1] > 1000 && right[0] == pixels[0] && right[1] == pixels[1],
+      Text("the prepare takes each pixel's own model: %zu of %zu standard, %zu of %zu skin pixels hold colour x the last bounce (the other model's fits %zu, %zu)",
+           right[0], pixels[0], right[1], pixels[1], other[0], other[1]));
+  module::runtime.settings.bounces = 0.f;
+}
+
+// ---- 10. Each lighting model's diffuse colour against the game's own shaders ----
+constexpr const char* MODEL_SHADERS = R"(
+#define LIGHT_BOUNCE_MODELS
+#include "light_bounce.hlsli"
+float4 OursPs(float4 v0 : SV_Position) : SV_Target0 { return float4(BounceDiffuseAlbedo(int2(v0.xy)), 1.f); }
+Texture2D<float4> t_plain : register(t0);
+float4 CopyPs(float4 v0 : SV_Position) : SV_Target0 { return t_plain.Load(int3(v0.xy, 0)); }
+Texture2DMS<float4> t_samples : register(t1);
+float4 SamplePs(float4 v0 : SV_Position) : SV_Target0 { return t_samples.Load(int2(v0.xy), 2); }
+)";
+
+// A constant buffer as a game shader declares it: its numbers 0.5, its integers 1 (no long loop), then `values` (register x 4 +
+// component) over them.
+ComPtr<ID3D11Buffer> FilledConstants(ID3D11ShaderReflectionConstantBuffer* declared, const std::map<size_t, float>& values) {
+  D3D11_SHADER_BUFFER_DESC desc = {};
+  Need(SUCCEEDED(declared->GetDesc(&desc)), "a constant buffer's description");
+  std::vector<float> data((desc.Size + 15) / 16 * 4, 0.5f);
+  for (UINT index = 0; index < desc.Variables; ++index) {
+    ID3D11ShaderReflectionVariable* variable = declared->GetVariableByIndex(index);
+    D3D11_SHADER_VARIABLE_DESC place = {};
+    D3D11_SHADER_TYPE_DESC type = {};
+    variable->GetDesc(&place);
+    variable->GetType()->GetDesc(&type);
+    if (type.Type == D3D_SVT_FLOAT) continue;
+    std::fill_n(data.begin() + place.StartOffset / 4, place.Size / 4, std::bit_cast<float>(1u));
+  }
+  for (const auto& [at, value] : values) {
+    if (at < data.size()) data[at] = value;
+  }
+  const D3D11_BUFFER_DESC buffer = {.ByteWidth = static_cast<UINT>(data.size() * 4), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  const D3D11_SUBRESOURCE_DATA content = {.pSysMem = data.data()};
+  ComPtr<ID3D11Buffer> made;
+  Need(SUCCEEDED(device->CreateBuffer(&buffer, &content, &made)), "a constant buffer");
+  return made;
+}
+
+void Models(const std::string& root, const std::string& dump) {
+  // The table's rows, as addon.cpp has them.
+  struct Row {
+    std::string hash;
+    bool standard = false;
+    UINT gbuffer = 0;
+    UINT camera = 0;
+    UINT lighting = 2;
+    float rule = 0.f;
+    bool has_rule = false;
+  };
+  std::vector<Row> rows;
+  {
+    std::ifstream file(root + "\\src\\games\\twattila\\addon.cpp");
+    const std::string text((std::istreambuf_iterator<char>(file)), {});
+    const size_t table = text.find("LIGHT_BOUNCE_DRAWS = {{");
+    Need(table != std::string::npos, "addon.cpp's LIGHT_BOUNCE_DRAWS");
+    const std::string body = text.substr(table, text.find("}};", table) - table);
+    const std::regex row_form(R"(\{\.shader_hash = 0x([0-9A-F]{8})([^}]*)\})");
+    const auto number = [](const std::string& fields, const char* name, float otherwise) {
+      std::smatch found;
+      return std::regex_search(fields, found, std::regex(std::string("\\.") + name + " = ([0-9.]+)")) ? std::stof(found[1]) : otherwise;
+    };
+    for (auto found = std::sregex_iterator(body.begin(), body.end(), row_form); found != std::sregex_iterator(); ++found) {
+      const std::string fields = (*found)[2];
+      rows.push_back({.hash = (*found)[1], .standard = fields.find(".standard = true") != std::string::npos,
+                      .gbuffer = static_cast<UINT>(number(fields, "gbuffer_slot", 0)), .camera = static_cast<UINT>(number(fields, "camera_slot", 0)),
+                      .lighting = static_cast<UINT>(number(fields, "lighting_slot", 2)), .rule = number(fields, "diffuse_rule", 0),
+                      .has_rule = fields.find(".diffuse_rule") != std::string::npos});
+    }
+  }
+  Bar(10, rows.size() == 50, Text("%zu rows in the table", rows.size()));
+
+  constexpr UINT WIDTH = 256;
+  constexpr UINT HEIGHT = 128;
+  std::vector<uint32_t> normals(size_t{WIDTH} * HEIGHT, 0);
+  std::vector<uint32_t> colours(normals.size());
+  const auto any_byte = [] { return static_cast<uint32_t>(std::lround(Uniform(0.f, 255.f))); };
+  for (size_t index = 0; index < normals.size(); ++index) {
+    normals[index] = any_byte() | (any_byte() << 8) | ((any_byte() / 2) << 16) | (any_byte() << 24);  // z below 0: never no normal
+    colours[index] = any_byte() | (any_byte() << 8) | (any_byte() << 16) | (any_byte() << 24);
+  }
+  const std::vector<uint32_t> none(normals.size(), 0);  // channel 3: no specular colour, no sky sheen, no overlay
+  const std::vector<float> depths(normals.size(), 0.5f);
+  const std::array gbuffer = {Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, normals.data(), 4),
+                              Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, colours.data(), 4),
+                              Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, none.data(), 4),
+                              Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, depths.data(), 4)};
+  const float one = 1.f;
+  const Texture white = Make(1, 1, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, &one, 4);
+  const auto ours_shader = Pixel(MODEL_SHADERS, "OursPs");
+  const auto copy_shader = Pixel(MODEL_SHADERS, "CopyPs");
+  const auto sample_shader = Pixel(MODEL_SHADERS, "SamplePs");
+  const Texture target = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, ALL_BINDS);
+  const auto samples = [](UINT width, UINT height, DXGI_FORMAT format) {
+    const D3D11_TEXTURE2D_DESC desc = {width, height, 1, 1, format, {4, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0, 0};
+    Texture made;
+    Need(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &made.texture)) && SUCCEEDED(device->CreateShaderResourceView(made.texture.Get(), nullptr, &made.srv))
+             && SUCCEEDED(device->CreateRenderTargetView(made.texture.Get(), nullptr, &made.rtv)),
+         "a texture with samples");
+    return made;
+  };
+  const auto draw = [](ID3D11RenderTargetView* into, ID3D11PixelShader* shader) {
+    context->OMSetRenderTargets(1, &into, nullptr);
+    context->PSSetShader(shader, nullptr, 0);
+    context->Draw(3, 0);
+  };
+  const auto clean = [] {
+    context->ClearState();
+    const D3D11_VIEWPORT viewport = {0.f, 0.f, WIDTH, HEIGHT, 0.f, 1.f};
+    context->RSSetViewports(1, &viewport);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->VSSetShader(shaders.full_screen.Get(), nullptr, 0);
+  };
+  std::array<Texture, 4> gbuffer_ms;
+  for (size_t channel = 0; channel < gbuffer.size(); ++channel) {
+    gbuffer_ms[channel] = samples(WIDTH, HEIGHT, channel == 3 ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM);
+    clean();
+    context->PSSetShaderResources(0, 1, gbuffer[channel].srv.GetAddressOf());
+    draw(gbuffer_ms[channel].rtv.Get(), copy_shader.Get());
+  }
+  const Texture target_ms = samples(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
+
+  std::array<std::vector<Float4>, 2> ours;  // by rule
+  for (const float rule : {0.f, 1.f}) {
+    const LightBounceConstants settings = {.diffuse_rule = rule};
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = sizeof(settings), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    const D3D11_SUBRESOURCE_DATA content = {.pSysMem = &settings};
+    ComPtr<ID3D11Buffer> constants;
+    Need(SUCCEEDED(device->CreateBuffer(&desc, &content, &constants)), "our constants");
+    clean();
+    context->PSSetConstantBuffers(12, 1, constants.GetAddressOf());
+    context->PSSetShaderResources(43, 1, gbuffer[1].srv.GetAddressOf());
+    draw(target.rtv.Get(), ours_shader.Get());
+    ours[rule == 1.f ? 1 : 0] = Read<Float4>(target.texture.Get());
+  }
+
+  constexpr float AMBIENT = 0.5f;  // the lowdef builds' saturate cuts nothing
+  const bool table_has_rules = std::ranges::any_of(rows, &Row::has_rule);
+  std::array<size_t, 2> right = {};
+  std::array<size_t, 2> wrong_form_fails = {};
+  double most = 0.0;
+  bool rules_fit = true;
+  for (const Row& row : rows) {
+    std::vector<char> code;
+    for (const char* target_name : {"ps_4_0", "ps_4_1", "ps_5_0"}) {
+      std::ifstream file(dump + "\\0x" + row.hash + "." + target_name + ".cso", std::ios::binary);
+      if (!file) file = std::ifstream(dump + "\\" + row.hash + "." + target_name + ".cso", std::ios::binary);
+      if (file) code.assign(std::istreambuf_iterator<char>(file), {});
+    }
+    Need(!code.empty(), ("the game's shader " + row.hash).c_str());
+    ComPtr<ID3D11PixelShader> shader;
+    ComPtr<ID3D11ShaderReflection> reflection;
+    Need(SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, &shader))
+             && SUCCEEDED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(&reflection))), row.hash.c_str());
+    const size_t model = row.standard ? 0 : 1;
+    for (const float hdr : {1.f, 0.f}) {
+      clean();
+      D3D11_SHADER_DESC desc = {};
+      reflection->GetDesc(&desc);
+      bool ms = false;
+      for (UINT index = 0; index < desc.BoundResources; ++index) {
+        D3D11_SHADER_INPUT_BIND_DESC bind = {};
+        reflection->GetResourceBindingDesc(index, &bind);
+        if (bind.Type == D3D_SIT_CBUFFER) {
+          std::map<size_t, float> values;
+          if (bind.BindPoint == row.lighting) {
+            // No environment specular, no sun, a grey ambient, HDR or not.
+            values[0] = 0.f;
+            for (size_t at = 4; at < 7; ++at) values[at] = 0.f;
+            for (size_t at = 8; at < 32; ++at) values[at] = AMBIENT;
+            values[44] = hdr;
+          } else if (bind.BindPoint == row.camera) {
+            // A view at the origin, positions (ndc, 1, 1), pixels to the target's size.
+            for (size_t at = 0; at < 120; ++at) values[at] = 0.f;
+            for (const size_t matrix : {1, 5, 9, 13, 17, 21}) {
+              for (size_t at = 0; at < 4; ++at) values[(matrix + at) * 4 + at] = 1.f;
+            }
+            values[104] = 0.5f;
+            const std::array<float, 4> size = {WIDTH, HEIGHT, 1.f / WIDTH, 1.f / HEIGHT};
+            for (size_t at = 0; at < 4; ++at) values[27 * 4 + at] = values[29 * 4 + at] = size[at];
+          }
+          const auto constants = FilledConstants(reflection->GetConstantBufferByName(bind.Name), values);
+          context->PSSetConstantBuffers(bind.BindPoint, 1, constants.GetAddressOf());
+        } else if (bind.Type == D3D_SIT_TEXTURE && bind.BindPoint >= row.gbuffer && bind.BindPoint < row.gbuffer + 4) {
+          ms = ms || bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DMS;
+          const auto& channels = (bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DMS ? gbuffer_ms : gbuffer);
+          context->PSSetShaderResources(bind.BindPoint, 1, channels[bind.BindPoint - row.gbuffer].srv.GetAddressOf());
+        } else if (bind.Type == D3D_SIT_TEXTURE && std::string(bind.Name).starts_with("s_ssao")) {
+          context->PSSetShaderResources(bind.BindPoint, 1, white.srv.GetAddressOf());
+        }
+      }
+      draw((ms ? target_ms : target).rtv.Get(), shader.Get());
+      if (ms) {
+        clean();
+        context->PSSetShaderResources(1, 1, target_ms.srv.GetAddressOf());
+        draw(target.rtv.Get(), sample_shader.Get());
+      }
+      const auto game = Read<Float4>(target.texture.Get());
+      // The game's grey ambient on this model: x 360 x 0.004 with HDR on; the skin model's own share 0.6 (0.8 without HDR).
+      const double ambient = (hdr > 0.f ? 360.0 * 0.004 : 1.0) * (row.standard ? 1.0 : (hdr > 0.f ? 0.6 : 0.8)) * AMBIENT;
+      const auto off = [&](size_t rule, double* furthest) {
+        size_t count = 0;
+        for (size_t index = 0; index < game.size(); ++index) {
+          for (size_t channel = 0; channel < 3; ++channel) {
+            const double apart = std::abs(game[index][channel] / ambient - double{ours[rule][index][channel]});
+            if (!(apart <= 1e-5)) ++count;
+            if (furthest != nullptr) *furthest = std::max(*furthest, std::isfinite(apart) ? apart : 1e9);
+          }
+        }
+        return count;
+      };
+      const size_t missed = off(model, &most);
+      const size_t missed_other = off(1 - model, nullptr);
+      if (missed == 0) {
+        ++right[model];
+      } else {
+        const auto& at = game[game.size() / 2];
+        Bar(10, false, Text("%s (%s, HDR %.0f): %zu of %zu channels are not the game's diffuse colour (its middle pixel %.4f %.4f %.4f, ours %.4f)",
+                            row.hash.c_str(), row.standard ? "standard" : "skin", hdr, missed, game.size() * 3, at[0], at[1], at[2], ours[model][game.size() / 2][0]));
+      }
+      if (missed_other * 2 > game.size() * 3) ++wrong_form_fails[model];
+    }
+    rules_fit = rules_fit && (!table_has_rules || row.rule == (row.standard ? 0.f : 1.f));
+  }
+  Bar(10, right[0] == 52, Text("the standard model: colour ^ 2 x (1 - reflectance) is the game's ambient in %zu of 52 draws (26 shaders, HDR on and off)", right[0]));
+  Bar(10, right[1] == 48, Text("the skin model: the colour as it is is the game's ambient in %zu of 48 draws (24 shaders); furthest %.2e", right[1], most));
+  Bar(10, wrong_form_fails[0] == 52 && wrong_form_fails[1] == 48,
+      Text("control: with the other model's colour %zu + %zu draws miss at most channels (the old form on the skin model)", wrong_form_fails[0], wrong_form_fails[1]));
+  Bar(10, rules_fit, table_has_rules ? "the table names each row's model right" : "OPEN: the table (addon.cpp) names no row's model yet");
+  clean();
+}
+
+// ---- 13. Ray Reconstruction's diffuse albedo guide ----
+void Guides() {
+  const char* const source = "#include \"aa_rr_guides_models.cs_5_0.hlsl\"";
+  if (GetFileAttributesW((attila_folder + L"aa_rr_guides_models.cs_5_0.hlsl").c_str()) == INVALID_FILE_ATTRIBUTES) {
+    std::printf("OPEN bar 13: no aa_rr_guides_models.cs_5_0.hlsl yet\n");
+    return;
+  }
+  const Scene scene = MakeScene({.width = 1024, .height = 768});
+  const auto code = Compile(source, "main", "cs_5_0");
+  ComPtr<ID3D11ComputeShader> shader;
+  Need(SUCCEEDED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader)), "the guides' shader");
+  const std::array guides = {Make(scene.width, scene.height, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS), Make(scene.width, scene.height, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS),
+                             Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS), Make(scene.width, scene.height, DXGI_FORMAT_R8_UNORM, ALL_BINDS)};
+  std::array<float, 32> camera = {};
+  for (size_t index = 0; index < 4; ++index) camera[index * 5] = 1.f;
+  const auto constants = Constants(camera.data(), sizeof(camera));
+  const auto colours = Read<std::array<uint8_t, 4>>(scene.gbuffer[1].texture.Get());
+  twattila::material_id::Update();
+  Need(twattila::material_id::Write(context.Get(), device.Get(), scene.depth_view.Get(), {scene.view_width, scene.view_height}), "material_id");
+  for (const bool plane : {true, false}) {
+    context->ClearState();
+    const std::array<ID3D11ShaderResourceView*, 5> inputs = {scene.gbuffer[0].srv.Get(), scene.gbuffer[1].srv.Get(), scene.gbuffer[2].srv.Get(), nullptr,
+                                                             plane ? twattila::material_id::View() : nullptr};
+    const std::array<ID3D11UnorderedAccessView*, 4> outputs = {guides[0].uav.Get(), guides[1].uav.Get(), guides[2].uav.Get(), guides[3].uav.Get()};
+    context->CSSetShader(shader.Get(), nullptr, 0);
+    context->CSSetConstantBuffers(0, 1, constants.GetAddressOf());
+    context->CSSetShaderResources(0, 5, inputs.data());
+    context->CSSetUnorderedAccessViews(0, 4, outputs.data(), nullptr);
+    context->Dispatch((scene.width + 7) / 8, (scene.height + 7) / 8, 1);
+    const auto got = Read<std::array<uint8_t, 4>>(guides[0].texture.Get());
+    std::array<size_t, 2> right = {};
+    std::array<size_t, 2> pixels = {};
+    for (size_t index = 0; index < got.size(); ++index) {
+      const size_t skin = (scene.stencil[index] & 3) == 3 ? 1 : 0;
+      double furthest = 0;
+      for (size_t channel = 0; channel < 3; ++channel) {
+        const double colour = colours[index][channel] / 255.0;
+        const double wanted = (skin != 0 ? colour : colour * colour * (1.0 - colours[index][3] / 255.0));
+        furthest = std::max(furthest, std::abs(got[index][channel] - wanted * 255.0));
+      }
+      ++pixels[skin];
+      right[skin] += furthest <= 0.6 ? 1 : 0;
+    }
+    if (plane) {
+      Bar(13, right == pixels, Text("the diffuse albedo guide: %zu of %zu standard and %zu of %zu skin pixels hold the game's diffuse colour", right[0], pixels[0], right[1], pixels[1]));
+    } else {
+      Bar(13, right[0] == pixels[0] && right[1] * 2 < pixels[1], Text("control: without material_id %zu of %zu skin pixels do", right[1], pixels[1]));
+    }
+  }
+  context->ClearState();
+}
+
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash loses no line
-  Need(argc > 1, "tests.exe <repository root>");
+  Need(argc > 2, "tests.exe <repository root> <the game's shader dump>");
   const std::string root(argv[1]);
   attila_folder = std::wstring(root.begin(), root.end()) + L"\\src\\games\\twattila\\";
   const auto adapter = tw_test::Adapter();
@@ -1475,7 +1853,7 @@ int main(int argc, char** argv) {
   shaders.read6 = Pixel(SHADERS, "Read6Ps");
   const auto read3 = Compile(SHADERS, "Read3Cs", "cs_5_0");
   Need(SUCCEEDED(device->CreateComputeShader(read3->GetBufferPointer(), read3->GetBufferSize(), nullptr, &shaders.read3)), "Read3Cs");
-  shaders.reference = Pixel(REFERENCE, "main");
+  shaders.references = {Pixel(REFERENCE, "main"), Pixel((std::string("#define SKIN\n") + REFERENCE).c_str(), "main")};
 
   OneTexel();
   Forms();
@@ -1483,6 +1861,9 @@ int main(int argc, char** argv) {
   OrderAndCamera();
   Ends();
   Twin();
+  Prepared();
+  Models(root, argv[2]);
+  Guides();
   // ---- 9. The bounce rays' reach ----
   const auto& preset = twattila::graphics_page::RAYS_PRESET;
   const auto reach = std::ranges::find(preset, "RayTracedLightBounceRange", &twattila::graphics_page::Values::value_type::first);

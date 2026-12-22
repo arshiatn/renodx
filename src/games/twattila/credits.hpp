@@ -64,12 +64,13 @@ constexpr const char* FULL_DOWNLOAD_NOTE = "DLSS, FSR, XeSS, Frame Generation an
 // What ships with the Total War helper (renodx-tw-dlaa64.exe; Shogun 2's, Ryse's and Expeditions: Rome's ray tracing too).
 constexpr const char* HELPER =
     "NVIDIA DLSS (Super Resolution, Ray Reconstruction and Frame Generation), NVIDIA Reflex, Streamline, "
-    "NVAPI, the Opacity Micro-Map SDK, SHaRC, RTXDI and NRD: NVIDIA Corporation, under NVIDIA's licenses (this software "
-    "contains source code provided by NVIDIA Corporation). The Nsight Graphics SDK: NVIDIA Corporation (Apache "
+    "NVAPI, the Opacity Micro-Map SDK, SHaRC, RTXDI, RTXPT and NRD: NVIDIA Corporation, under NVIDIA's licenses (this "
+    "software contains source code provided by NVIDIA Corporation). NRD's sampling sequence: NVIDIA MathLib, Copyright (c) 2021 "
+    "NVIDIA CORPORATION, MIT License. The Nsight Graphics SDK: NVIDIA Corporation (Apache "
     "License 2.0). NVIDIA, GeForce "
     "RTX, DLSS and Reflex are trademarks and/or registered trademarks of NVIDIA Corporation. DirectX "
     "Agility SDK: Microsoft. Ray tracing: ideas from Embark Studios' kajiya (MIT) and Bustanity's "
-    "Phantom FX (MIT). Paired-neighbour reuse patterns and the sun shadows' blue-noise masks: NVIDIA Falcor, Copyright "
+    "Phantom FX (MIT). Paired-neighbour reuse patterns and the blue-noise masks of the sun shadows and Ray-Traced AO: NVIDIA Falcor, Copyright "
     "(c) 2020 NVIDIA Corporation, BSD 3-Clause License (its text: FALCOR_PAIRING_LICENSE.md). AMD FSR: Advanced Micro Devices, Inc. (MIT License). "
     "XeSS: Intel Corporation (Intel Simplified Software License). Every license ships with the mod.";
 

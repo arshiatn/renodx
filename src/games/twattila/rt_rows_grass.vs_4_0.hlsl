@@ -23,7 +23,11 @@ void main(
   out float4 row0 : TEXCOORD0,
   out float4 row1 : TEXCOORD1,
   out float4 row2 : TEXCOORD2,
-  out uint4 record : TEXCOORD3)
+  out uint4 record : TEXCOORD3
+#if defined(RT_CAPTURE_VALUES)
+  , out RtInstanceValues rt_values
+#endif
+)
 {
   // The rows times the shrink's: y' = shrink (y + 0.6) - 0.6.
   const float shrink = RtGrassShrink(float3(v5.w, v6.w, v7.w), camera_position);
@@ -33,4 +37,14 @@ void main(
   row1 = v6 * scale + float4(0, 0, 0, lift * v6.y);
   row2 = v7 * scale + float4(0, 0, 0, lift * v7.y);
   record = 0u;
+#if defined(RT_CAPTURE_VALUES)
+  rt_values = (RtInstanceValues)0;
+  // The shrink, the game's rows' second column and their inverse's second row: a hit takes the shrink back out of the normal it
+  // turned by the rows above (rt_material_inputs.hpp, Turn::GRASS).
+  const float3 up = float3(v5.y, v6.y, v7.y);
+  const float3 across = cross(float3(v5.z, v6.z, v7.z), float3(v5.x, v6.x, v7.x));
+  rt_values.words0.xy = asuint(float2(v8.y, shrink));
+  rt_values.words4.xyz = asuint(up);
+  rt_values.words8.xyz = asuint(across / dot(up, across));
+#endif
 }

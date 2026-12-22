@@ -345,6 +345,7 @@ struct Row {
   std::function<bool()> shown;
   std::string label = {};
   std::string tooltip = {};
+  std::string more_tooltip = {};  // added to its tooltip
   std::function<bool()> enabled = {};
   bool only_some_games = false;  // No such setting is no mistake.
   // A DXR 1.2 row (opacity micromaps, SER, SHaRC): off NVIDIA's GPUs its tooltip says it is untested there.
@@ -372,6 +373,7 @@ class Page {
       setting->section = row.section;
       if (!row.label.empty()) setting->label = row.label;
       if (!row.tooltip.empty()) setting->tooltip = row.tooltip;
+      setting->tooltip += row.more_tooltip;
       // This page's Anti-Aliasing calls it DLSS, with the other upscalers beside it.
       if (const size_t at = setting->tooltip.find("Needs DLAA"); at != std::string::npos) setting->tooltip.replace(at, 10, "Needs an upscaler");
       if (row.enabled) setting->is_enabled = row.enabled;
@@ -1015,23 +1017,33 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     }
     const auto more_rays = more(&more_shadows, rays);
     const auto more_lights = [b, more_rays] { return more_rays() && b.rt->local_lights != 0.f; };
+    // Ray Reconstruction as the mapping runs it (DLSS refused: off), as rt_scene::SettingsOf reads it.
+    const auto ray_reconstruction = [b] { return feature_settings::AaSettings(*b.aa).ray_reconstruction; };
+    const auto torch_di_on = [b, ray_reconstruction] { return rt_scene::TorchDiOn(*b.rt, ray_reconstruction()); };
+    // Path-Traced Torch Light lights and shadows every torch itself: these two rows do nothing then.
+    const auto own_torch_rays = [b, torch_di_on] {
+      return feature_settings::Upscaling(*b.aa) && b.rt->sun_shadows != 0.f && !torch_di_on();
+    };
+    const std::string not_with_torch_di = (b.torch_di ? "\nNot used with Path-Traced Torch Light on." : "");
     page.Take({.match = "RayTracedSmokeQuality", .section = section, .shown = more_rays});
     page.Take({.match = "RayTracedSmokeFastBuild", .section = section, .shown = more_rays});
     page.Take({.match = "RayTracedPointLightShadows", .section = section, .shown = more_rays, .only_some_games = true});
     page.Take({.match = "RayTracedParticleLightShadows", .section = section, .shown = more_lights, .only_some_games = true});
     page.Take({.match = "RayTracedLightSoftness", .section = section, .shown = more_lights});
-    page.Take({.match = "RayTracedLightImportance", .section = section, .shown = more_lights, .label = "Importance-Sampled Torch Shadows (RIS)"});
-    page.Take({.match = "RayTracedLightSteady", .section = section, .shown = more_lights});
-    page.Take({.match = "RayTracedLightCount", .section = section, .shown = more_lights});
+    page.Take({.match = "RayTracedLightImportance", .section = section, .shown = more_lights, .label = "Importance-Sampled Torch Shadows (RIS)",
+               .more_tooltip = not_with_torch_di, .enabled = own_torch_rays});
+    page.Take({.match = "RayTracedLightSteady", .section = section, .shown = more_lights, .more_tooltip = not_with_torch_di,
+               .enabled = own_torch_rays});
+    page.Take({.match = "RayTracedLightCount", .section = section, .shown = more_lights,
+               .more_tooltip = (b.torch_di ? "\nWith Path-Traced Torch Light and Torch and Fire Shadows from Path Tracing both on, about a fifth fewer\n"
+                                             "torches keep ray-traced shadows."
+                                           : "")});
     page.Take({.match = "RayTracedLightRange", .section = section, .shown = more_lights});
     page.Take({.match = "RayTracedGamePointShadows", .section = section, .shown = more_lights, .only_some_games = true});
     if (b.lights_in_bounce != nullptr && b.light_ratio != nullptr) {
       // The two rows show greyed under the other GI methods, so their "Needs" line can be read.
       const auto path_gi = [b] { return GiMethodOf(b) == GI_PATHS; };
       const auto more_path_lights = [more_lights, path_gi] { return more_lights() && path_gi(); };
-      // Ray Reconstruction as the mapping runs it (DLSS refused: off), as rt_scene::SettingsOf reads it.
-      const auto ray_reconstruction = [b] { return feature_settings::AaSettings(*b.aa).ray_reconstruction; };
-      const auto torch_di_on = [b, ray_reconstruction] { return rt_scene::TorchDiOn(*b.rt, ray_reconstruction()); };
       page.Add(new Setting{
           .key = "RayTracedLightsInBounce",
           .binding = b.lights_in_bounce,
@@ -1093,8 +1105,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .default_value = 0.f,
             .label = "Path-Traced Torch Light (Experimental)",
             .section = section,
-            .tooltip = "Torches and fires lit NVIDIA's way (RTXDI) where many overlap: a few sampled rays instead of\n"
-                       "one to each fire. A little grain where fires crowd. Needs Ray Reconstruction.",
+            .tooltip = "Torches and fires lit NVIDIA's way (RTXDI) where many overlap: a few rays, picked among all of them.\n"
+                       "Set Torch and Fire Shadow Lights to 128: at 32 it hardly changes the picture. Torch light then has\n"
+                       "no ambient occlusion, so corners near torches are lighter. A little grain where fires crowd.\n"
+                       "Needs Ray Reconstruction.",
             .labels = {"Off", "On"},
             .is_enabled = ray_reconstruction,
             .is_visible = more_lights,

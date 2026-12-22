@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -17,7 +18,8 @@
 
 // DXBC (Shader Model 4 / 5 bytecode) for the shaders the addon patches as the game creates them
 // (screen_space_shadows.hpp's sun light, grass_fade.hpp's grass): the program's tokens out and back in; the
-// signatures' elements (ray tracing's scene shaders, rt_core.hpp); the in-draw object motion's targets
+// signatures' elements (ray tracing's scene shaders, rt_core.hpp); the resource definitions' names (rt_material.hpp); the
+// in-draw object motion's targets
 // (object_motion.hpp); WH3's velocity (twwarhammer3/object_motion.hpp).
 namespace twattila::dxbc {
 
@@ -164,38 +166,148 @@ struct Program {
   size_t chunk = 0;               // the program's
 };
 
-inline Program Read(std::span<const uint8_t> code) {
+// A container's chunks, each whole; empty: not DXBC, or malformed.
+inline std::vector<uint32_t> ReadChunks(std::span<const uint8_t> code) {
   const auto read = [&](size_t at) {
     uint32_t value = 0;
     std::memcpy(&value, code.data() + at, 4);
     return value;
   };
-  Program program;
   if (code.size() < 32 || std::memcmp(code.data(), "DXBC", 4) != 0 || read(24) != code.size()) return {};
   // Each size against what is left, never as a sum (a malformed one would wrap it, 32-bit's size_t too).
   const uint32_t chunk_count = read(28);
   if (chunk_count > (code.size() - 32) / 4) return {};
-  program.offsets.resize(chunk_count);
-  program.chunk = chunk_count;
+  std::vector<uint32_t> offsets(chunk_count);
   for (uint32_t index = 0; index < chunk_count; ++index) {
-    program.offsets[index] = read(32 + 4 * size_t{index});
+    offsets[index] = read(32 + 4 * size_t{index});
     // Every chunk whole, not the program's alone: ReadElements and ReplaceChunks read the others by their sizes.
-    if (program.offsets[index] > code.size() - 8
-        || read(size_t{program.offsets[index]} + 4) > code.size() - 8 - program.offsets[index]) {
-      return {};
-    }
+    if (offsets[index] > code.size() - 8 || read(size_t{offsets[index]} + 4) > code.size() - 8 - offsets[index]) return {};
+  }
+  return offsets;
+}
+
+inline Program Read(std::span<const uint8_t> code) {
+  Program program = {.offsets = ReadChunks(code)};
+  program.chunk = program.offsets.size();
+  for (size_t index = 0; index < program.offsets.size(); ++index) {
     if (std::memcmp(code.data() + program.offsets[index], "SHDR", 4) == 0
         || std::memcmp(code.data() + program.offsets[index], "SHEX", 4) == 0) {
       program.chunk = index;
     }
   }
-  if (program.chunk == chunk_count) return {};
-  const uint32_t size = read(program.offsets[program.chunk] + 4);
+  if (program.chunk == program.offsets.size()) return {};
+  uint32_t size = 0;
+  std::memcpy(&size, code.data() + program.offsets[program.chunk] + 4, 4);
   if (size % 4 != 0) return {};
   program.tokens.resize(size / 4);
   std::memcpy(program.tokens.data(), code.data() + program.offsets[program.chunk] + 8, size);
   if (program.tokens.size() < 2 || program.tokens[1] != program.tokens.size()) return {};
   return program;
+}
+
+// A shader's resource definitions (its RDEF chunk): which slot each texture, sampler and constant buffer name is bound to,
+// and each constant's place. No constant's type is read.
+struct Reflection {
+  // D3D_SHADER_INPUT_TYPE, D3D_SHADER_VARIABLE_FLAGS.
+  static constexpr uint32_t KIND_CONSTANT_BUFFER = 0;
+  static constexpr uint32_t KIND_TEXTURE = 2;
+  static constexpr uint32_t VARIABLE_USED = 2;
+
+  struct Binding {
+    std::string_view name;
+    uint32_t kind = 0;
+    uint32_t dimension = 0;  // D3D_SRV_DIMENSION
+    uint32_t slot = 0;
+    uint32_t count = 0;
+  };
+  struct Variable {
+    std::string_view name;
+    uint32_t buffer = 0;  // buffers' index
+    uint32_t offset = 0;
+    uint32_t size = 0;
+    bool used = false;
+  };
+  struct ConstantBuffer {
+    std::string_view name;
+    uint32_t size = 0;
+  };
+  // The names point into the shader's code: they live as long as it does.
+  std::vector<Binding> bindings;
+  std::vector<ConstantBuffer> buffers;
+  std::vector<Variable> variables;
+
+  [[nodiscard]] const Binding* FindBinding(std::string_view name, uint32_t kind) const {
+    const auto found = std::ranges::find_if(bindings, [&](const Binding& binding) { return binding.kind == kind && binding.name == name; });
+    return (found != bindings.end() ? &*found : nullptr);
+  }
+};
+
+// `code`'s definitions; none: not DXBC, no RDEF (a stripped shader), or malformed. The layout is d3d11shader.h's structures
+// as fxc writes them: a header of 28 bytes (Shader Model 5.0's goes on with "RD11"), bindings of 32, constant buffers of
+// 24, constants of 24 (Shader Model 5.0: 40). Every offset counts from the chunk's data and is checked.
+inline std::optional<Reflection> ReadReflection(std::span<const uint8_t> code) {
+  const auto read = [](std::span<const uint8_t> data, size_t at) {
+    uint32_t value = 0;
+    std::memcpy(&value, data.data() + at, 4);
+    return value;
+  };
+  std::span<const uint8_t> data;
+  for (const uint32_t offset : ReadChunks(code)) {
+    if (std::memcmp(code.data() + offset, "RDEF", 4) == 0) data = code.subspan(size_t{offset} + 8, read(code, size_t{offset} + 4));
+  }
+  if (data.size() < 28) return {};
+  // `count` rows of `size` bytes at `offset`, all inside the chunk.
+  const auto fits = [&](uint32_t offset, uint32_t count, uint32_t size) {
+    return offset <= data.size() && count <= (data.size() - offset) / size;
+  };
+  bool names_whole = true;
+  const auto name_at = [&](uint32_t offset) -> std::string_view {
+    if (offset < data.size()) {
+      const auto* text = reinterpret_cast<const char*>(data.data() + offset);
+      const size_t length = strnlen(text, data.size() - offset);
+      if (length < data.size() - offset) return {text, length};
+    }
+    names_whole = false;
+    return {};
+  };
+  const uint32_t buffer_count = read(data, 0);
+  const uint32_t buffer_offset = read(data, 4);
+  const uint32_t binding_count = read(data, 8);
+  const uint32_t binding_offset = read(data, 12);
+  // Shader Model 5.1 has other rows; D3D11 has none of it.
+  const uint32_t version = read(data, 16) & 0xFFFF;
+  if (version > 0x0500 || !fits(buffer_offset, buffer_count, 24) || !fits(binding_offset, binding_count, 32)) return {};
+  const uint32_t variable_size = (version == 0x0500 ? 40 : 24);
+  Reflection reflection;
+  for (uint32_t index = 0; index < binding_count; ++index) {
+    const size_t at = binding_offset + (32 * size_t{index});
+    reflection.bindings.push_back({
+        .name = name_at(read(data, at)),
+        .kind = read(data, at + 4),
+        .dimension = read(data, at + 12),
+        .slot = read(data, at + 20),
+        .count = read(data, at + 24),
+    });
+  }
+  for (uint32_t index = 0; index < buffer_count; ++index) {
+    const size_t at = buffer_offset + (24 * size_t{index});
+    const uint32_t variable_count = read(data, at + 4);
+    const uint32_t variable_offset = read(data, at + 8);
+    if (!fits(variable_offset, variable_count, variable_size)) return {};
+    reflection.buffers.push_back({.name = name_at(read(data, at)), .size = read(data, at + 12)});
+    for (uint32_t variable = 0; variable < variable_count; ++variable) {
+      const size_t row = variable_offset + (variable_size * size_t{variable});
+      reflection.variables.push_back({
+          .name = name_at(read(data, row)),
+          .buffer = index,
+          .offset = read(data, row + 4),
+          .size = read(data, row + 8),
+          .used = (read(data, row + 12) & Reflection::VARIABLE_USED) != 0,
+      });
+    }
+  }
+  if (!names_whole) return {};
+  return reflection;
 }
 
 // An instruction's (or declaration's) length in tokens at `at`; 0: malformed.

@@ -137,7 +137,11 @@ void main(
   float4 v9 : POSITION5,
   float4 v10 : POSITION6,
   out float4 motion_position : SV_Position0,
-  out float4 motion_world : TEXCOORD0)
+  out float4 motion_world : TEXCOORD0
+#if defined(RT_CAPTURE_VALUES)
+  , out RtValues rt_values
+#endif
+)
 {
   float4 o0 = 0;
   float4 o1 = 0;
@@ -158,5 +162,8 @@ void main(
   // The view-space position the game projects, back to the world.
   motion_world = float4(dot(world, inv_view._m00_m10_m20_m30), dot(world, inv_view._m01_m11_m21_m31),
                         dot(world, inv_view._m02_m12_m22_m32), dot(world, inv_view._m03_m13_m23_m33));
+#if defined(RT_CAPTURE_VALUES)
+  rt_values = RtUnitFrameValues(o4.xy, 0.f, 0, o1.xyz, o2.xyz, o3.xyz);
+#endif
   motion_position = 0.f;
 }
