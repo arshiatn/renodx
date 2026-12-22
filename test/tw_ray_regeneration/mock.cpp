@@ -4,7 +4,7 @@
  *
  * A stand-in for amd_fidelityfx_loader_dx12.dll in the test's own folder (R-2413): nobody has an AMD card here. Of AMD's code
  * nothing is in it: the denoiser's calls are checked against what AMD's header and guide ask for (ffx_denoiser.h: H,
- * denoising.md: G) and its "denoised" picture is its input. Every other effect goes to AMD's real loader (the path in
+ * denoising.md: G) and its "denoised" picture is its input, a last bit beside it. Every other effect goes to AMD's real loader (the path in
  * RENODX_RRG_REAL_LOADER). mock.hpp's plan makes it fail in every way the helper must live through.
  * Never in a release: it exports RenodxMockLoader, and release_zip.py refuses a loader that is not the kit's.
  */
@@ -43,11 +43,11 @@ using Microsoft::WRL::ComPtr;
 constexpr uint64_t KIT_VERSION = 0x5000000000120100ull;     // any ids: only the query names them
 constexpr uint64_t DRIVER_VERSION = 0x5000000000130000ull;
 constexpr UINT FRAMES = 4;  // in flight, as AMD's backend allows
-constexpr UINT VIEWS = 10;  // t0-t6, u0-u2
+constexpr UINT VIEWS = 11;  // t0-t6, u0-u3
 constexpr UINT COUNTS = 8;
 
 constexpr const char* SHADER = R"(
-cbuffer Words : register(b0) { uint2 size; uint picture; uint first_kind; uint second_kind; uint still; float ahead; };  // kind: 0 none, 1 sun, 2 share, 3 light
+cbuffer Words : register(b0) { uint2 size; uint picture; uint first_kind; uint second_kind; uint still; float ahead; uint keep; };  // kind: 0 none, 1 sun, 2 share, 3 light
 Texture2D<float4> depth : register(t0);
 Texture2D<float4> motion : register(t1);
 Texture2D<float4> normals : register(t2);
@@ -58,6 +58,7 @@ Texture2D<float4> second_in : register(t6);
 RWTexture2D<float4> first_out : register(u0);
 RWTexture2D<float4> second_out : register(u1);
 RWByteAddressBuffer counts : register(u2);
+RWByteAddressBuffer kept : register(u3);  // both pictures of the first dispatch of LAST_AGAIN; keep: 1 written, 2 shown
 bool Broken(float value) { return (asuint(value) & 0x7f800000u) == 0x7f800000u; }
 bool Broken3(float3 value) { return Broken(value.x) || Broken(value.y) || Broken(value.z); }
 void Fault(uint index, bool wrong) { if (wrong) counts.InterlockedAdd(index * 4u, 1u); }
@@ -71,6 +72,11 @@ float4 Out(Texture2D<float4> from, uint2 pixel, uint kind, bool through) {
     if (picture == 3u) value = 1.f;
     if (picture == 4u) value = 0.5f;
     if (picture == 5u && kind == 3u) value *= 4.f;
+    if (picture == 9u && kind == 3u) value = 0.f;
+    // The last bit: a light's half float, a share's 8 bits.
+    const bool good = picture == 0u || picture == 7u || (picture == 5u && kind != 3u) || (picture == 9u && kind != 3u);
+    if (good && kind == 3u) value *= 1.f + 1.f / 1024.f;
+    if (good && kind == 2u) value = max(value - 1.f / 255.f, 0.f);
   }
   value.a = asfloat(0x7fc00000u);
   return value;
@@ -90,8 +96,19 @@ void main(uint3 id : SV_DispatchThreadID) {
   Fault(4u, first_kind == 3u && (Broken3(a) || any(a < 0.f)));
   Fault(5u, second_kind == 3u && (Broken3(b) || any(b < 0.f)));
   const bool through = z > 60000.f;
-  if (first_kind != 0u) first_out[id.xy] = Out(first_in, id.xy, first_kind, through);
-  if (second_kind != 0u) second_out[id.xy] = Out(second_in, id.xy, second_kind, through);
+  float4 first = Out(first_in, id.xy, first_kind, through);
+  float4 second = Out(second_in, id.xy, second_kind, through);
+  const uint at = (id.y * size.x + id.x) * 32u;
+  if (keep == 1u) {
+    kept.Store4(at, asuint(first));
+    kept.Store4(at + 16u, asuint(second));
+  }
+  if (keep == 2u) {
+    first = asfloat(kept.Load4(at));
+    second = asfloat(kept.Load4(at + 16u));
+  }
+  if (first_kind != 0u) first_out[id.xy] = first;
+  if (second_kind != 0u) second_out[id.xy] = second;
   counts.InterlockedAdd(28u, 1u);
 }
 )";
@@ -136,6 +153,8 @@ struct Context {
   std::array<ComPtr<ID3D12Resource>, FRAMES> counts;
   std::array<ComPtr<ID3D12Resource>, FRAMES> readback;
   std::array<bool, FRAMES> pending = {};
+  ComPtr<ID3D12Resource> kept;
+  bool keeps = false;
 };
 std::set<Context*> contexts;
 
@@ -156,9 +175,9 @@ const ffxFunctions& RealLoader() {
 
 bool IsDenoiser(uint64_t type) { return (type & FFX_API_EFFECT_MASK) == FFX_API_EFFECT_ID_DENOISER; }
 
-ComPtr<ID3D12Resource> Buffer(ID3D12Device* device, D3D12_HEAP_TYPE type, D3D12_RESOURCE_STATES start) {
+ComPtr<ID3D12Resource> Buffer(ID3D12Device* device, D3D12_HEAP_TYPE type, D3D12_RESOURCE_STATES start, UINT64 bytes = COUNTS * 4) {
   const D3D12_HEAP_PROPERTIES heap = {.Type = type};
-  const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = COUNTS * 4, .Height = 1, .DepthOrArraySize = 1, .MipLevels = 1,
+  const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = bytes, .Height = 1, .DepthOrArraySize = 1, .MipLevels = 1,
                                     .SampleDesc = {.Count = 1}, .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
                                     .Flags = (type == D3D12_HEAP_TYPE_DEFAULT ? D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS : D3D12_RESOURCE_FLAG_NONE)};
   ComPtr<ID3D12Resource> buffer;
@@ -169,10 +188,10 @@ ComPtr<ID3D12Resource> Buffer(ID3D12Device* device, D3D12_HEAP_TYPE type, D3D12_
 bool Build(Context* context) {
   const std::array<D3D12_DESCRIPTOR_RANGE, 2> ranges = {{
       {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 7, .OffsetInDescriptorsFromTableStart = 0},
-      {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 3, .OffsetInDescriptorsFromTableStart = 7},
+      {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 4, .OffsetInDescriptorsFromTableStart = 7},
   }};
   const std::array<D3D12_ROOT_PARAMETER, 2> parameters = {{
-      {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.Num32BitValues = 7}},
+      {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.Num32BitValues = 8}},
       {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {.NumDescriptorRanges = 2, .pDescriptorRanges = ranges.data()}},
   }};
   const D3D12_ROOT_SIGNATURE_DESC root = {.NumParameters = 2, .pParameters = parameters.data()};
@@ -194,6 +213,8 @@ bool Build(Context* context) {
     context->readback[frame] = Buffer(context->device.Get(), D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
     if (!context->counts[frame] || !context->readback[frame]) return false;
   }
+  context->kept = Buffer(context->device.Get(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, UINT64{context->size[0]} * context->size[1] * 32);
+  if (!context->kept) return false;
   return true;
 }
 
@@ -417,17 +438,25 @@ ffxReturnCode_t Dispatch(Context* context, const ffxApiHeader* head) {
   const D3D12_UNORDERED_ACCESS_VIEW_DESC counts = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
                                                    .Buffer = {.NumElements = COUNTS, .Flags = D3D12_BUFFER_UAV_FLAG_RAW}};
   context->device->CreateUnorderedAccessView(context->counts[frame].Get(), nullptr, &counts, at(9));
+  const D3D12_UNORDERED_ACCESS_VIEW_DESC kept = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
+                                                 .Buffer = {.NumElements = context->size[0] * context->size[1] * 8, .Flags = D3D12_BUFFER_UAV_FLAG_RAW}};
+  context->device->CreateUnorderedAccessView(context->kept.Get(), nullptr, &kept, at(10));
   // Its own heap, root signature and pipeline stay bound, as AMD's do.
   ID3D12DescriptorHeap* heaps[] = {context->heap.Get()};
   list->SetDescriptorHeaps(1, heaps);
   list->SetComputeRootSignature(context->root.Get());
   const bool shown = state.plan.picture_context == 0 || state.plan.picture_context == static_cast<int32_t>(context->number);
-  const std::array<uint32_t, 7> constants = {context->size[0], context->size[1], (shown ? static_cast<uint32_t>(state.plan.picture) : 0u), kinds[0], kinds[1],
-                                             static_cast<uint32_t>(state.plan.still), std::bit_cast<uint32_t>(words.projection[11] < 0.f ? -1.f : 1.f)};
+  const bool again = shown && state.plan.picture == static_cast<int32_t>(MockPicture::LAST_AGAIN);
+  const uint32_t keep = (!again ? 0u : context->keeps ? 2u : 1u);
+  context->keeps = again;
+  const std::array<uint32_t, 8> constants = {context->size[0], context->size[1], (shown ? static_cast<uint32_t>(state.plan.picture) : 0u), kinds[0], kinds[1],
+                                             static_cast<uint32_t>(state.plan.still), std::bit_cast<uint32_t>(words.projection[11] < 0.f ? -1.f : 1.f), keep};
   list->SetComputeRoot32BitConstants(0, static_cast<UINT>(constants.size()), constants.data(), 0);
   list->SetComputeRootDescriptorTable(1, {context->heap->GetGPUDescriptorHandleForHeapStart().ptr + (UINT64{frame} * VIEWS * step)});
   list->SetPipelineState(context->pipeline.Get());
   list->Dispatch((context->size[0] + 7) / 8, (context->size[1] + 7) / 8, 1);
+  const D3D12_RESOURCE_BARRIER written = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV, .UAV = {.pResource = context->kept.Get()}};
+  list->ResourceBarrier(1, &written);
   D3D12_RESOURCE_BARRIER barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
                                     .Transition = {.pResource = context->counts[frame].Get(), .StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS, .StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE}};
   list->ResourceBarrier(1, &barrier);

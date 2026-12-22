@@ -2,6 +2,7 @@
 # against mock.cpp, a stand-in for AMD's loader. No AMD denoiser runs; AMD's real loader answers one version query.
 # -Step build (inside build_lock, cached_build.ps1 in front), then -Step run. -Cells: driver.cpp's cells (none: all).
 # -Mutants: also build (build) or run (run) changed copies of the headers; each must fail in the cell it names.
+# Cell recorded reads <Out>\recordings.tiles: python -I recording.py <Out>\recordings.tiles <recorded frame's folder>...
 # -Bin: the folder of dxc.exe. -Fsr: AMD's kit (Kits\FidelityFX). -Out: the test's folder.
 param([ValidateSet('build', 'run')][string]$Step = 'build', [string[]]$Cells = @(), [switch]$Mutants, [string]$Bin = '', [string]$Fsr = '', [string]$Out = '')
 $ErrorActionPreference = 'Stop'
@@ -24,6 +25,11 @@ $changes = @(
   @('set_fence_lost', 'library', 'rrg_d3d12.hpp', '        fence = set_->fence;', '        // lost'),
   @('loss_forgotten', 'library', 'rrg_d3d12.hpp', 'LastDispatch() const { return value_; }', 'LastDispatch() const { return (dispatches_ != 0 ? value_ : 0); }'),
   @('messages_unasked', 'library', 'rrg_d3d12.hpp', 'if (!configured_ && (identity', 'if (configured_ && (identity'),
+  @('grid_projection_left', 'words', 'rrg_d3d12.hpp', 'sent_camera_.projection[0] *= static_cast<float>(request.render_size[0]) / static_cast<float>(size_[0] * request.scale);', ''),
+  @('grid_middle_left', 'words', 'rrg_place.hpp', '((covered[0] - static_cast<float>(render_size[0])) * 0.5f)', '0.f'),
+  @('tiles_half_full', 'recorded', 'rrg_place.hpp', 'RRG_ENOUGH_TILES = 16;', 'RRG_ENOUGH_TILES = 256;'),
+  @('raw_unseen', 'pictures', 'rrg_place.hpp', 'raw * 10 >= noisy * 9', 'raw > noisy'),
+  @('still_unseen', 'pictures', 'rrg_d3d12.hpp', 'last_tiles_[whole ? 1 : 0]', 'last_tiles_[1]'),
   @('view_depth_left', 'words', 'rrg_d3d12.hpp', '(request.view_down_z ? RRG_VIEW_DOWN_Z : 0u)', '0u'),
   @('view_projection_left', 'words', 'rrg_d3d12.hpp', 'sent_camera_.projection[8 + column] *= -1.f;', 'sent_camera_.projection[8 + column] *= 1.f;'),
   @('bindings_left', 'words', 'rrg_d3d12.hpp', '      bind(FINISH, finish_.Get());', '      list->SetPipelineState(finish_.Get());'),

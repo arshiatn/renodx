@@ -662,11 +662,26 @@ void TestExtremes(Suite& suite) {
   }
 }
 
-// The jitter the host sends, in AMD's clip units (brief section 2): the whole render size on every grid, less half a render
-// pixel where a grid's texel stands for several.
+// The render pixels a grid covers, rounded up.
+std::array<double, 2> Covered(const View& view, uint32_t scale) {
+  return {static_cast<double>((view.width + scale - 1) / scale * scale), static_cast<double>((view.height + scale - 1) / scale * scale)};
+}
+
+// The jitter the host sends, in AMD's clip units (brief section 2): less half a render pixel where a grid's texel stands for
+// several, and against the middle of what the grid covers.
 std::array<double, 2> SentJitter(const View& view, uint32_t scale) {
   const double inside = (scale > 1) ? 1.0 : 0.0;
-  return {(2.0 * view.jitter[0] - inside) / view.width, (-2.0 * view.jitter[1] + inside) / view.height};
+  const std::array<double, 2> covered = Covered(view, scale);
+  return {(2.0 * view.jitter[0] - inside - (covered[0] - view.width)) / covered[0], (-2.0 * view.jitter[1] + inside + (covered[1] - view.height)) / covered[1]};
+}
+
+// The host's camera for a grid: the projection of what it covers.
+SentCamera GridCamera(const View& view, uint32_t scale, const Registers& rows, double view_metres, double projection_metres) {
+  SentCamera camera = CameraOf(rows, view_metres, projection_metres);
+  const std::array<double, 2> covered = Covered(view, scale);
+  camera.projection[0][0] = static_cast<float>(camera.projection[0][0] * view.width / covered[0]);
+  camera.projection[1][1] = static_cast<float>(camera.projection[1][1] * view.height / covered[1]);
+  return camera;
 }
 
 struct Measures {
@@ -738,8 +753,9 @@ Measures Measure(const View& view, const Packed& packed, uint32_t scale, const S
       out.motion_steps = std::max({out.motion_steps, std::abs(got[0] - motion[0]) / std::max(HalfStep(motion[0]), 1e-3 / view.width), std::abs(got[1] - motion[1]) / std::max(HalfStep(motion[1]), 1e-3 / view.height)});
       out.motion_beyond = std::max({out.motion_beyond, (std::abs(got[0] - motion[0]) - HalfStep(motion[0])) * grid_width * 1000.0, (std::abs(got[1] - motion[1]) - HalfStep(motion[1])) * grid_height * 1000.0});
       out.motion_z_steps = std::max(out.motion_z_steps, std::abs(got[2] - motion[2]) / std::max(HalfStep(motion[2]), 1e-5 * std::abs(z)));
-      // AMD's own way from a texel to the world, with what we send and the depth the game drew.
-      const Vec3 ndc = {((x + 0.5) * scale / view.width * 2.0) - 1.0, 1.0 - ((y + 0.5) * scale / view.height * 2.0), now[2] / now[3]};
+      // AMD's own way from a texel to the world, with what we send and the depth the game drew: the texel's middle by the size
+      // of the grid, the only one it knows (DenoisingPrepare.cs.hlsl:106).
+      const Vec3 ndc = {((x + 0.5) / packed.width * 2.0) - 1.0, 1.0 - ((y + 0.5) / packed.height * 2.0), now[2] / now[3]};
       const Vec3 unshifted = {ndc[0] - sent[0], ndc[1] - sent[1], ndc[2]};
       const Vec3 world = NdcSpaceTo(unshifted, clip_to_world);
       const Vec3 truth = Vec3{position[0], position[1], position[2]} * view.metres;
@@ -747,8 +763,8 @@ Measures Measure(const View& view, const Packed& packed, uint32_t scale, const S
       const Vec3 sent_ndc = {unshifted[0], unshifted[1], camera.projection[2][2] + camera.projection[3][2] / depth};
       if (!past_edge) sent_position_errors.push_back(Length(NdcSpaceTo(sent_ndc, clip_to_world) - truth) / (position[3] * view.metres));
       if (z < 300.0) amd_depth_errors.push_back(std::abs(NdcSpaceTo(unshifted, clip_to_view)[2] - depth) / std::abs(z));
-      if (!past_edge) jitter_x.push_back((ndc[0] - now[0] / now[3] - sent[0]) * 0.5 * view.width);
-      if (!past_edge) jitter_y.push_back((ndc[1] - now[1] / now[3] - sent[1]) * -0.5 * view.height);
+      if (!past_edge) jitter_x.push_back((ndc[0] - (now[0] / now[3] * view.width / grid_width) - sent[0]) * 0.5 * grid_width);
+      if (!past_edge) jitter_y.push_back((ndc[1] - (now[1] / now[3] * view.height / grid_height) - sent[1]) * -0.5 * grid_height);
       // Last frame's picture there, on still, smooth ground.
       if (!view.moving.empty() && view.moving[pixel] != 0) continue;
       const auto last_x = static_cast<int64_t>(std::floor(px + 0.5 + got[0] * grid_width));
@@ -812,7 +828,7 @@ void MeasureView(Suite& suite, const View& view, bool made_up, bool jitter_known
     const size_t place = (scale == 1) ? TRACE : BOUNCE;
     const Inputs inputs = InputsOf(view, place, scale);
     RrgConstants constants = ConstantsOf(view, inputs, place);
-    const SentCamera camera = CameraOf(view.now, view.metres, view.metres);
+    const SentCamera camera = GridCamera(view, scale, view.now, view.metres, view.metres);
     const std::array<double, 2> sent = SentJitter(view, scale);
     const Packed packed = suite.Pack(suite.pack[place], place, inputs, constants);
     const Measures m = Measure(view, packed, scale, camera, sent, false);
@@ -861,7 +877,12 @@ void MeasureView(Suite& suite, const View& view, bool made_up, bool jitter_known
         late.view_projection[row] = view.before[row];
         late.previous_view_projection[row] = view.before[row];
       }
-      Control(Measure(view, suite.Pack(suite.pack[place], place, inputs, late), scale, CameraOf(view.before, view.metres, view.metres), sent, false).position_99 > 1e-4, "AMD position", "the camera a frame late");
+      Control(Measure(view, suite.Pack(suite.pack[place], place, inputs, late), scale, GridCamera(view, scale, view.before, view.metres, view.metres), sent, false).position_99 > 1e-4, "AMD position", "the camera a frame late");
+    }
+    if (packed.width * scale != view.width || packed.height * scale != view.height) {
+      // What the host sent first: the picture's own projection and jitter on a grid that covers more.
+      const std::array<double, 2> first = {(2.0 * view.jitter[0] - 1.0) / view.width, (-2.0 * view.jitter[1] + 1.0) / view.height};
+      Control(Measure(view, packed, scale, CameraOf(view.now, view.metres, view.metres), first, false).position_99 > 1e-4, "AMD position", "the grid taken for the picture");
     }
     SentCamera turned = camera;
     for (size_t row = 0; row < 4; ++row) {
@@ -869,8 +890,8 @@ void MeasureView(Suite& suite, const View& view, bool made_up, bool jitter_known
     }
     Control(!(Measure(view, packed, scale, turned, sent, false).position_99 <= 1e-4), "AMD position", "the view transposed");
     if (view.metres != 1.0) {
-      Control(Measure(view, packed, scale, CameraOf(view.now, 1.0, view.metres), sent, false).position_99 > 1e-4, "AMD position", "the metres missing in the view");
-      const Measures bad = Measure(view, packed, scale, CameraOf(view.now, view.metres, 1.0), sent, false);
+      Control(Measure(view, packed, scale, GridCamera(view, scale, view.now, 1.0, view.metres), sent, false).position_99 > 1e-4, "AMD position", "the metres missing in the view");
+      const Measures bad = Measure(view, packed, scale, GridCamera(view, scale, view.now, view.metres, 1.0), sent, false);
       Control(bad.position_99 > 1e-4 && bad.amd_depth_99 > 1e-4, "AMD position", "the metres missing in the projection");
     }
   }
@@ -1261,12 +1282,14 @@ struct Verdict {
   uint32_t dim_enough = 0;
   uint32_t all_lit = 0;
   double not_finite = 0.0;
-  bool Switches() const { return not_finite > 0.001 || (lit >= 256 && black >= 0.9 * lit) || (dim_enough >= 256 && all_lit >= 0.9 * dim_enough); }
+  uint32_t enough = 16;  // the host's; 256: the design's first number
+  bool Switches() const { return not_finite > 0.001 || (lit >= enough && black >= 0.9 * lit) || (dim_enough >= enough && all_lit >= 0.9 * dim_enough); }
 };
 
-// The host's judgement as design_r3.md 7 words it (rrg_d3d12.hpp has the real one).
-Verdict Judge(const std::vector<RrgTile>& tiles, size_t slot, const std::array<uint32_t, 2>& size, uint32_t frames, bool light) {
-  Verdict verdict;
+// The host's judgement (rrg_place.hpp has the real one): 16 tiles, an eighth of a tile's pixels, a light against the median
+// tile. `first`: as design_r3.md 7 words it, 256 tiles, half of one, against the mean.
+Verdict Judge(const std::vector<RrgTile>& tiles, size_t slot, const std::array<uint32_t, 2>& size, uint32_t frames, bool light, bool first) {
+  Verdict verdict = {.enough = first ? 256u : 16u};
   const uint32_t tile_pixels = ((size[0] + RRG_TILES_X - 1) / RRG_TILES_X) * ((size[1] + RRG_TILES_Y - 1) / RRG_TILES_Y);
   double input = 0.0;
   double pixels = 0.0;
@@ -1278,13 +1301,23 @@ Verdict Judge(const std::vector<RrgTile>& tiles, size_t slot, const std::array<u
     not_finite += sums.not_finite;
   }
   verdict.not_finite = not_finite / std::max(pixels, 1.0);
-  const double picture_mean = input / std::max(pixels, 1.0);
+  const uint32_t share = first ? 2 : 8;
+  double usual = input / std::max(pixels, 1.0);
+  if (!first) {
+    std::vector<double> means;
+    for (size_t tile = 0; tile < RRG_TILES; ++tile) {
+      const RrgTile& sums = tiles[(slot * RRG_TILES) + tile];
+      if (sums.pixels != 0 && sums.pixels * share >= tile_pixels * frames) means.push_back(sums.input_sum / sums.pixels);
+    }
+    std::ranges::sort(means);
+    usual = means.empty() ? 0.0 : means[means.size() / 2];
+  }
   for (size_t tile = 0; tile < RRG_TILES; ++tile) {
     const RrgTile& sums = tiles[(slot * RRG_TILES) + tile];
-    if (sums.pixels * 2 < tile_pixels * frames || sums.pixels == 0) continue;
+    if (sums.pixels * share < tile_pixels * frames || sums.pixels == 0) continue;
     const double in = sums.input_sum / sums.pixels;
     const double out = sums.output_sum / sums.pixels;
-    if (light ? (in > picture_mean / 100.0 && in > 0.0) : (in >= 0.2)) {
+    if (light ? (in >= usual / 100.0 && in > 0.0) : (in >= 0.2)) {
       ++verdict.lit;
       verdict.black += (out < in / 100.0) ? 1 : 0;
     }
@@ -1389,11 +1422,12 @@ void TestCheck(Suite& suite) {
   }
   if (quiet) return;  // no planted fault is the self-check's alone
   // The six bad pictures and a good one, 8 frames summed, by the design's bars.
-  const std::array<const char*, 7> names = {"good", "black", "not a number", "all lit", "frozen", "4 x bright", "shifted"};
+  // The last two in the reflections alone: 1 / 16 of the pixels hold their light, as on land.
+  const std::array<const char*, 9> names = {"good", "black", "not a number", "all lit", "frozen", "4 x bright", "shifted", "good, few pixels", "black light, few pixels"};
   for (const std::array<uint32_t, 2>& size : std::to_array<std::array<uint32_t, 2>>({{640, 360}, {1280, 720}, {3840, 2160}})) {
     for (const size_t place : {TRACE, BOUNCE, REFLECT}) {
       if (size[0] > 2000 && place != TRACE) continue;
-      for (size_t kind = 0; kind < names.size(); ++kind) {
+      for (size_t kind = 0; kind < ((place == REFLECT) ? names.size() : 7); ++kind) {
         const uint32_t frames = (size[0] > 640) ? 1 : 8;  // the larger ones: the sums are the same kind
         for (uint32_t frame = 0; frame < frames; ++frame) {
           Picture picture = {.width = size[0], .height = size[1]};
@@ -1411,7 +1445,8 @@ void TestCheck(Suite& suite) {
               const auto shape = [&](float move) { return 0.5f + 0.5f * std::sin((static_cast<float>(x) / static_cast<float>(size[0]) * 25.f) + move) * std::sin((static_cast<float>(y) / static_cast<float>(size[1]) * 17.f) + move); };
               const float truth = shape(static_cast<float>(frame) * 0.02f);
               if (y * 10 < size[1]) picture.depth[index] = 65504.f;
-              if (place == REFLECT && (x / 80) % 2 == 0) picture.normals[index][3] = 1.f / 3.f;
+              const uint32_t block = size[0] / 16;
+              if (place == REFLECT && (kind < 7 ? (x / 80) % 2 == 0 : (x / block) % 4 != 0 || (y / block) % 4 != 1)) picture.normals[index][3] = 1.f / 3.f;
               float shown = truth;
               if (kind == 1) shown = 0.f;
               if (kind == 2 && index % 50 == 0) shown = NOT_A_NUMBER;
@@ -1424,7 +1459,7 @@ void TestCheck(Suite& suite) {
                 const bool light = place == BOUNCE || (place == REFLECT && part == 0);
                 const float noisy = light ? (truth * 2.f * noise) : ((noise < truth) ? 1.f : 0.f);
                 const float in = (place == TRACE && part == 0) ? ((noisy > 0.f) ? 65504.f : 5.f) : noisy;
-                const float out = (light || !(shown > 1.f)) ? shown : 1.f;
+                const float out = (kind == 8 && part == 0) ? 0.f : (light || !(shown > 1.f)) ? shown : 1.f;
                 picture.input[part][index] = {in, in, in, 0.f};
                 picture.output[part][index] = {out, out, out, 0.f};
               }
@@ -1435,10 +1470,13 @@ void TestCheck(Suite& suite) {
         const std::vector<RrgTile> got = suite.card.Read<RrgTile>(tiles);
         for (size_t part = 0; part < ((place == BOUNCE) ? 1u : 2u); ++part) {
           const bool light = place == BOUNCE || (place == REFLECT && part == 0);
-          const Verdict verdict = Judge(got, part, size, frames, light);
+          const Verdict verdict = Judge(got, part, size, frames, light, false);
           // A light that is all white is no fault the bars know; 4 x a share is cut at 1.
-          const bool must = kind == 1 || kind == 2 || (kind == 3 && !light);
+          const bool must = kind == 1 || kind == 2 || (kind == 3 && !light) || (kind == 8 && part == 0);
           Row(verdict.Switches() == must, "self-check", "%s signal %zu, %u x %u, %s: %s (%u lit tiles, %u black, %u of %u all lit, not finite %.4f)", PLACES[place], part + 1, size[0], size[1], names[kind], verdict.Switches() ? "switches" : "stays", verdict.lit, verdict.black, verdict.all_lit, verdict.dim_enough, verdict.not_finite);
+          // The first numbers beside them: the same but for the black light that few pixels hold, which they never saw.
+          const Verdict first = Judge(got, part, size, frames, light, true);
+          Row(first.Switches() == (must && kind != 8), "self-check, first numbers", "%s signal %zu, %u x %u, %s: %s (%u lit tiles, %u black)", PLACES[place], part + 1, size[0], size[1], names[kind], first.Switches() ? "switches" : "stays", first.lit, first.black);
         }
       }
     }

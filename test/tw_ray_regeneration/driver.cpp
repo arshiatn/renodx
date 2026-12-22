@@ -7,6 +7,7 @@
  * code that wrote it: the camera from its own axes, the jitter measured from the positions. No AMD code of the denoiser runs.
  *   driver.exe <folder> [cell ...]   folder: the mock, the compiled passes; cells: names below, none: all but the children
  *   driver.exe child <folder> <marker> <session> <frames>   one helper's life; its mock's plan in RENODX_RRG_MOCK
+ *   cell recorded: the self-check on <folder>\recordings.tiles (recording.py)
  *   driver.exe removed <folder>      a device given back and made again
  * Exit code 0: every line PASS.
  */
@@ -47,6 +48,7 @@ using Microsoft::WRL::ComPtr;
 namespace {
 
 int failures = 0;
+std::filesystem::path folder;
 
 void Line(bool good, const std::string& text) {
   failures += (good ? 0 : 1);
@@ -67,30 +69,32 @@ std::string Told(const Faults& faults) {
 
 RrgFrame Frame(uint32_t frame) { return {.frame = frame, .asked = true, .ready = true}; }
 
+// The frames shown of `frames`, each check answered with `check`; an answer comes two frames later, as a readback's.
+uint32_t Play(RrgPlace* place, uint32_t* frame, uint32_t frames, const RrgCheck& check, bool* refused) {
+  std::vector<std::pair<uint32_t, bool>> due;
+  uint32_t window = 0;
+  uint32_t shown = 0;
+  for (uint32_t index = 0; index < frames; ++index) {
+    const RrgDecision decision = place->Begin(Frame(++*frame));
+    shown += (decision.show ? 1 : 0);
+    window = (decision.check_first ? 1 : window + (decision.check ? 1 : 0));
+    if (decision.check_last) due.push_back({*frame + 2, window > 1});
+    if (!due.empty() && due.front().first == *frame) {
+      if (place->Checked(check, due.front().second)) {
+        *refused = true;
+        return shown;
+      }
+      due.erase(due.begin());
+    }
+  }
+  return shown;
+}
+
 void PlaceCells() {
   const RrgCheck good = {.enough = true};
   const RrgCheck bad = {.broken = true, .why = "black"};
   const RrgCheck dark = {};
-  // Frames until `count` checks have been answered with `check` (a check's answer comes two frames later, as a readback's).
-  const auto run = [](RrgPlace* place, uint32_t* frame, uint32_t frames, const RrgCheck& check, bool* refused) {
-    std::vector<std::pair<uint32_t, bool>> due;
-    uint32_t window = 0;
-    uint32_t shown = 0;
-    for (uint32_t index = 0; index < frames; ++index) {
-      const RrgDecision decision = place->Begin(Frame(++*frame));
-      shown += (decision.show ? 1 : 0);
-      window = (decision.check_first ? 1 : window + (decision.check ? 1 : 0));
-      if (decision.check_last) due.push_back({*frame + 2, window > 1});
-      if (!due.empty() && due.front().first == *frame) {
-        if (place->Checked(check, due.front().second)) {
-          *refused = true;
-          return shown;
-        }
-        due.erase(due.begin());
-      }
-    }
-    return shown;
-  };
+  const auto run = Play;
   {
     RrgPlace place;
     uint32_t frame = 10;
@@ -167,6 +171,98 @@ void PlaceCells() {
     run(&place, &frame, 60, good, &refused);
     Line(place.State() == RrgState::SHOWN && !refused, "place: one broken frame, then good ones = stays");
   }
+}
+
+// The self-check on recorded battles (recording.py's file: what this frame's picture gives each tile, as rays and denoised).
+struct Recorded {
+  std::array<char, 32> name;
+  std::array<uint32_t, 2> size;
+  std::array<std::array<RrgTile, size_t{2} * RRG_TILES>, 4> places;  // TRACE, BOUNCE, REFLECT with the game's environment and without
+};
+
+constexpr uint32_t RECORDED_FRAMES = 8;
+
+// The numbers the check began with, for the rows beside the new ones: 256 tiles, half full, a light from 1/100 of the mean on.
+bool FirstForm(const RrgTile* tiles, uint32_t signals, const std::array<uint32_t, 2>& size, bool* enough) {
+  const uint32_t tile_pixels = ((size[0] + RRG_TILES_X - 1) / RRG_TILES_X) * ((size[1] + RRG_TILES_Y - 1) / RRG_TILES_Y) * RECORDED_FRAMES;
+  const std::array<uint32_t, 2> parts = RrgSignals(signals);
+  bool broken = false;
+  *enough = true;
+  for (size_t part = 0; part < parts.size(); ++part) {
+    if (parts[part] == 0) continue;
+    const RrgTile* first = tiles + (part * RRG_TILES);
+    double input = 0.;
+    double pixels = 0.;
+    for (size_t index = 0; index < RRG_TILES; ++index) {
+      input += first[index].input_sum;
+      pixels += first[index].pixels;
+    }
+    const double lit_from = (RrgIsShare(parts[part]) ? 0.2 : 0.01 * input / std::max(pixels, 1.));
+    uint32_t lit = 0;
+    uint32_t black = 0;
+    for (size_t index = 0; index < RRG_TILES; ++index) {
+      if (first[index].pixels == 0 || first[index].pixels * 2 < tile_pixels) continue;
+      const double mean = first[index].input_sum / static_cast<double>(first[index].pixels);
+      if (!(mean > 0.) || mean < lit_from) continue;
+      ++lit;
+      black += (first[index].output_sum < 0.01 * first[index].input_sum ? 1 : 0);
+    }
+    broken = broken || (lit >= 256 && black * 10 >= lit * 9);
+    *enough = *enough && lit >= 256;
+  }
+  return broken;
+}
+
+void RecordedCells() {
+  const std::filesystem::path path = folder / L"recordings.tiles";
+  std::ifstream file(path, std::ios::binary);
+  if (!file) {
+    std::printf("SKIPPED recorded: no recordings.tiles in the test's folder (recording.py makes it)\n");
+    return;
+  }
+  const auto recorded = std::make_unique<Recorded>();
+  const std::array<std::pair<const char*, uint32_t>, 4> places = {{{"sun and ambient", RRG_SIGNAL_DOMINANT_LIGHT | RRG_SIGNAL_AMBIENT_OCCLUSION},
+                                                                   {"bounce", RRG_SIGNAL_INDIRECT_DIFFUSE},
+                                                                   {"reflections", RRG_SIGNAL_INDIRECT_SPECULAR | RRG_SIGNAL_SPECULAR_OCCLUSION},
+                                                                   {"reflections, the light alone", RRG_SIGNAL_INDIRECT_SPECULAR}}};
+  uint32_t files = 0;
+  uint32_t first_missed = 0;
+  while (file.read(reinterpret_cast<char*>(recorded.get()), sizeof(Recorded))) {
+    ++files;
+    for (size_t place = 0; place < places.size(); ++place) {
+      const auto& [name, signals] = places[place];
+      const auto& tiles = recorded->places[place];
+      // What the game would see of a picture that stays as it is.
+      const auto told = [&](const auto& picture, uint32_t* shown_from, bool* refused) {
+        const RrgCheck check = RrgJudge(picture.data(), signals, recorded->size, RECORDED_FRAMES);
+        RrgPlace game;
+        uint32_t frame = 0;
+        *refused = false;
+        const uint32_t shown = Play(&game, &frame, 80, check, refused);
+        *shown_from = (shown == 0 ? 0 : 81 - shown);
+        return check;
+      };
+      uint32_t from = 0;
+      bool refused = false;
+      bool first_enough = false;
+      const RrgCheck good = told(tiles, &from, &refused);
+      const bool first_alarm = FirstForm(tiles.data(), signals, recorded->size, &first_enough);
+      Line(!good.broken && good.enough && good.raw.empty() && !refused && from != 0 && from <= 12,
+           std::format("recorded {}, {}: a good picture is shown from frame {} {}(first numbers: {}{})", recorded->name.data(), name, from, good.why, (first_enough ? "from frame 12" : "from frame 64"),
+                       (first_alarm ? ", a false alarm" : "")));
+      const std::array<uint32_t, 2> parts = RrgSignals(signals);
+      for (size_t part = 0; part < parts.size(); ++part) {
+        if (parts[part] == 0) continue;
+        auto black = tiles;
+        for (size_t index = part * RRG_TILES; index < (part + 1) * RRG_TILES; ++index) black[index].output_sum = 0.f;
+        told(black, &from, &refused);
+        const bool first_seen = FirstForm(black.data(), signals, recorded->size, &first_enough);
+        first_missed += (first_seen ? 0 : 1);
+        Line(refused && from == 0, std::format("recorded {}, {}, signal {} black: never shown (first numbers: {})", recorded->name.data(), name, part + 1, (first_seen ? "seen too" : "NOT seen")));
+      }
+    }
+  }
+  Line(files != 0 && first_missed != 0, std::format("recorded: {} files; the first numbers miss {} black pictures", files, first_missed));
 }
 
 void MarkerCells(const std::filesystem::path& folder) {
@@ -306,6 +402,7 @@ struct Cell {
   RrgJitter jitter_mode = RrgJitter::SAMPLE;
   float in_matrix = 0.f;  // the share of the jitter the camera registers hold, the rest is in the request's words
   bool view_down_z = false;
+  bool few_smooth = false;  // REFLECT: a land battle's, 1 / 16 of the pixels hold the light
 };
 
 struct Texture {
@@ -323,7 +420,7 @@ struct Texture {
 class Card {
  public:
   static constexpr UINT SLOTS = RrgContext::SLOTS;
-  static constexpr uint64_t SPACE = 48ull << 20;
+  static constexpr uint64_t SPACE = 64ull << 20;
   ComPtr<IDXGIAdapter1> adapter;
   ComPtr<ID3D12Device> device;
   ComPtr<ID3D12CommandQueue> queue;
@@ -445,7 +542,6 @@ struct Mock {
 };
 
 Mock mock;
-std::filesystem::path folder;
 std::vector<std::string> recorded;                                 // the passes' order in one Record
 std::function<void(ffxDispatchDescHeader*)> planted;               // a fault put into the chain
 std::string dropped;                                               // a pass the order is told without
@@ -568,6 +664,9 @@ class Stage {
     jitter = {halton((frame % 8) + 1, 2) - 0.5f, halton((frame % 8) + 1, 3) - 0.5f};
   }
 
+  // The picture's part of what the grid covers.
+  [[nodiscard]] float GridShare(size_t axis) const { return static_cast<float>(cell.render[axis]) / static_cast<float>(grid[axis] * cell.scale); }
+
   // The registers a game with a jittered matrix sends.
   [[nodiscard]] std::array<float, 16> Sent(const Camera& of, const std::array<float, 2>& with) const {
     std::array<float, 16> rows = of.Rows();
@@ -658,7 +757,8 @@ class Stage {
             second.As<uint16_t>()[index] = Half((noise < 0.3f ? 50.f : 5.f * noise) * unit);
             break;
           case RrgPlaceKind::REFLECT: {
-            const bool out = surface && (((x / 40) + (y / 40)) & 1) != 0;  // too rough for its own rays
+            // Too rough for its own rays.
+            const bool out = surface && (cell.few_smooth ? ((x / 40) % 4 != 0 || (y / 40) % 4 != 1) : (((x / 40) + (y / 40)) & 1) != 0);
             first.As<std::array<uint16_t, 4>>()[index] = {Half(surface && !out ? light : 0.f), Half(surface && !out ? light * 0.5f : 0.f), 0, Half(out ? -1.f : noise < 0.3f ? 65504.f : 30.f * noise * unit)};
             second.data[index] = share;
             written_first.As<std::array<uint16_t, 4>>()[index] = {0, 0, 0, Half(surface && !out ? 0.5f : 0.f)};
@@ -680,6 +780,7 @@ class Stage {
   }
 
   // The picture's own middle against the positions': the jitter the grid was drawn with, in clip units, whatever anybody says.
+  // AMD's middle of a texel: (texel + 0.5) / grid (DenoisingPrepare.cs.hlsl:106), and the grid is all it knows of the picture.
   std::array<float, 2> MeasuredJitter() {
     const std::array<float, 16> rows = camera.Rows();
     const auto* position = positions.As<std::array<float, 4>>();
@@ -692,8 +793,8 @@ class Stage {
         const std::array<float, 4>& at = position[(size_t{py} * cell.render[0]) + px];
         if (at[3] <= 0.f) continue;
         const auto row = [&](size_t line) { return (at[0] * rows[line * 4]) + (at[1] * rows[(line * 4) + 1]) + (at[2] * rows[(line * 4) + 2]) + rows[(line * 4) + 3]; };
-        across.push_back((((static_cast<float>(x) + 0.5f) * static_cast<float>(cell.scale) / static_cast<float>(cell.render[0]) * 2.f) - 1.f) - (row(0) / row(3)));
-        down.push_back((1.f - ((static_cast<float>(y) + 0.5f) * static_cast<float>(cell.scale) / static_cast<float>(cell.render[1]) * 2.f)) - (row(1) / row(3)));
+        across.push_back((((static_cast<float>(x) + 0.5f) / static_cast<float>(grid[0]) * 2.f) - 1.f) - (GridShare(0) * row(0) / row(3)));
+        down.push_back((1.f - ((static_cast<float>(y) + 0.5f) / static_cast<float>(grid[1]) * 2.f)) - (GridShare(1) * row(1) / row(3)));
       }
     }
     const auto median = [](std::vector<float>* values) {
@@ -890,11 +991,39 @@ class Helper {
       const std::array<float, 4> seen = times_matrix({point.x, point.y, point.z, 1.f}, said.view);
       if (!near_to(seen[0], offset.x, 0.01f) || !near_to(seen[1], offset.y, 0.01f) || !near_to(seen[2], ahead * offset.z, 0.01f) || !near_to(seen[3], 1.f, 1e-5f)) Fault("view");
       const std::array<float, 4> clip = times_matrix({offset.x, offset.y, ahead * offset.z, 1.f}, said.projection);
-      if (!near_to(clip[0], offset.x * camera.x_scale, 0.01f) || !near_to(clip[1], offset.y * camera.y_scale, 0.01f) || !near_to(clip[2], camera.near_plane * metres, 1e-4f) || !near_to(clip[3], offset.z, 1e-4f)) {
+      if (!near_to(clip[0], offset.x * camera.x_scale * stage.GridShare(0), 0.01f) || !near_to(clip[1], offset.y * camera.y_scale * stage.GridShare(1), 0.01f) || !near_to(clip[2], camera.near_plane * metres, 1e-4f) || !near_to(clip[3], offset.z, 1e-4f)) {
         Fault("projection");
       }
     }
     if (!near_to(said.determinant, ahead * Dot(Cross(camera.right, camera.up), camera.forward), 1e-3f)) Fault("view's side");
+    // Each texel back to the world as AMD's code does it: its middle by the grid, less the jitter, the depth, the two matrices.
+    // Against the pixel the rays started from; nothing here knows the picture's size or the scale. Texels past the picture's edge
+    // hold the edge's pixel.
+    if (cell.jitter_mode == RrgJitter::SAMPLE) {
+      const auto* position = stage.positions.As<std::array<float, 4>>();
+      float farthest = 0.f;
+      for (uint32_t y = 0; y < said.size[1]; y += 3) {
+        for (uint32_t x = 0; x < said.size[0]; x += 3) {
+          const uint32_t px = (x * cell.scale) + (cell.scale / 2);
+          const uint32_t py = (y * cell.scale) + (cell.scale / 2);
+          if (px >= cell.render[0] || py >= cell.render[1]) continue;
+          const std::array<float, 4>& at = position[(size_t{py} * cell.render[0]) + px];
+          if (at[3] <= 0.f) continue;
+          const Vec truth = Vec{at[0], at[1], at[2]} * metres;
+          const float z = ahead * Dot(truth - eye, camera.forward);
+          const float w = z * said.projection[11];
+          const std::array<float, 3> seen = {((((static_cast<float>(x) + 0.5f) / static_cast<float>(said.size[0]) * 2.f) - 1.f - said.jitter[0]) * w) / said.projection[0],
+                                             ((1.f - ((static_cast<float>(y) + 0.5f) / static_cast<float>(said.size[1]) * 2.f) - said.jitter[1]) * w) / said.projection[5], z};
+          std::array<float, 3> world = {};
+          for (size_t line = 0; line < 3; ++line) {
+            for (size_t column = 0; column < 3; ++column) world[line] += (seen[column] - said.view[12 + column]) * said.view[(line * 4) + column];
+          }
+          const Vec off = Vec{world[0], world[1], world[2]} - truth;
+          farthest = std::max(farthest, std::sqrt(Dot(off, off)) / (at[3] * metres));
+        }
+      }
+      if (farthest > 3e-4f) Fault("AMD's position");
+    }
     const Vec moved = (reset ? Vec{} : (stage.last_camera.position - camera.position) * metres);
     if (!near_to(said.camera_delta[0], moved.x, 0.002f) || !near_to(said.camera_delta[1], moved.y, 0.002f) || !near_to(said.camera_delta[2], moved.z, 0.002f)) Fault("camera delta");
     if (said.sun) {
@@ -1126,6 +1255,9 @@ void WordCells(Card* card) {
       {.name = "reflections and occlusion", .kind = RrgPlaceKind::REFLECT, .signals = REFLECTIONS, .render = {640, 360}, .frames = 80},
       {.name = "specular occlusion alone", .kind = RrgPlaceKind::REFLECT, .signals = RRG_SIGNAL_SPECULAR_OCCLUSION, .frames = 80},
       {.name = "torches", .kind = RrgPlaceKind::TORCHES, .signals = TORCHES, .frames = 80},
+      {.name = "bounce at 1/4 of 1477 x 831", .kind = RrgPlaceKind::BOUNCE, .signals = RRG_SIGNAL_INDIRECT_DIFFUSE, .render = {1477, 831}, .scale = 4, .frames = 20, .path = Path::WALK},
+      {.name = "bounce at 1/4 of 1477 x 831, the jitter in the matrix, a view along -z", .kind = RrgPlaceKind::BOUNCE, .signals = RRG_SIGNAL_INDIRECT_DIFFUSE, .render = {1477, 831}, .scale = 4, .frames = 20, .in_matrix = 1.f, .view_down_z = true},
+      {.name = "bounce at 1/2 of 853 x 481, jitter in pixels", .kind = RrgPlaceKind::BOUNCE, .signals = RRG_SIGNAL_INDIRECT_DIFFUSE, .render = {853, 481}, .scale = 2, .frames = 20, .jitter_mode = RrgJitter::PIXELS},
       {.name = "a view along -z, a turn with a cut", .frames = 80, .cut_at = 40, .path = Path::TURN, .view_down_z = true},
       {.name = "a view along -z, bounce at 1/2, 25 m a unit", .kind = RrgPlaceKind::BOUNCE, .signals = RRG_SIGNAL_INDIRECT_DIFFUSE, .render = {640, 360}, .scale = 2, .metres_per_unit = 25.f, .frames = 40, .path = Path::WALK, .view_down_z = true},
       {.name = "a view along -z, reflections and occlusion", .kind = RrgPlaceKind::REFLECT, .signals = REFLECTIONS, .render = {640, 360}, .frames = 40, .view_down_z = true},
@@ -1417,6 +1549,31 @@ void PictureCells(Card* card) {
     }
     const Ran ran = Run(card, cell);
     Line(ran.faults.empty() && !Has(ran.lines, "looks off") && ran.shown > 60, std::format("{}, a good picture: no line ({})", cell.name, Told(ran.faults)));
+    // The rays handed back: what the player would see is noise.
+    const Ran raw = Run(card, cell, {.picture = static_cast<int32_t>(MockPicture::RAW)});
+    Line(raw.faults.empty() && raw.shown > 60 && Count(raw.lines, "is its rays, not denoised") == 1, std::format("{}, the rays themselves: shown, one line ({})", cell.name, Told(raw.faults)));
+    // The last picture again and again while the camera turns.
+    Cell turning = cell;
+    turning.path = Path::TURN;
+    mock.Start({});
+    Helper helper(card, NewLibrary(card, folder), turning);
+    helper.WaitMade();
+    while (helper.frame < 100) helper.Step();
+    const bool silent = !Has(helper.ran.lines, "looks off");
+    mock.state->plan.picture = static_cast<int32_t>(MockPicture::LAST_AGAIN);
+    while (helper.frame < 124) helper.Step();
+    helper.Close();
+    Line(silent && without_pictures(helper.ran.faults).empty() && Count(helper.ran.lines, "it stands still") == 1, std::format("{}, the last picture again from frame 100 on: a line within 24 frames ({})", cell.name, Told(without_pictures(helper.ran.faults))));
+  }
+  // A land battle's reflections: few pixels hold their light, the occlusion of all others is good.
+  {
+    Cell land = reflect;
+    land.name = "reflections on land";
+    land.few_smooth = true;
+    const Ran good = Run(card, land);
+    Line(good.faults.empty() && !Has(good.lines, "looks off") && good.first_shown != 0 && good.first_shown <= good.made_at + 14, std::format("{}, a good picture: AMD's from frame {} ({})", land.name, good.first_shown - good.made_at, Told(good.faults)));
+    const Ran black = Run(card, land, {.picture = static_cast<int32_t>(MockPicture::BLACK_LIGHT)});
+    Line(without_pictures(black.faults).empty() && black.shown == 0 && Has(black.lines, "the light is black"), std::format("{}, the light alone black: never shown ({})", land.name, Told(black.faults)));
   }
 }
 
@@ -1796,6 +1953,7 @@ int wmain(int argc, wchar_t** argv) {
     std::printf("-- %ls: %.1f s\n", name, std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
   };
   timed(L"place", PlaceCells);
+  timed(L"recorded", RecordedCells);
   timed(L"marker", [] { MarkerCells(folder); });
   if (wanted(L"words") || wanted(L"planted") || wanted(L"errors") || wanted(L"pictures") || wanted(L"library")) {
     auto* card = new Card;  // the libraries' threads outlive main

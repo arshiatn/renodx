@@ -8,9 +8,11 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <format>
 #include <string>
+#include <vector>
 
 #include "./nrd_d3d12.hpp"  // RigidView
 #include "./rt_rrg_constants.h"
@@ -38,9 +40,14 @@ struct RrgCheck {
   bool enough = false;    // enough lit tiles of every signal to say so
   std::string why;        // broken: what
   std::string looks_off;  // for the report alone: far brighter or darker than what came in, or not where it came in
+  std::string raw;        // for the report alone: what came in itself, bit for bit
 };
 
-inline constexpr uint32_t RRG_ENOUGH_TILES = 256;
+// [OURS, both numbers from recorded battles: with the game's environment in the rays' light only pixels of roughness 0.75 and
+// less hold a reflection's light, 5 to 10 % of a picture on land: 99 to 231 tiles are half full of them, 195 to 298 to an
+// eighth. The first form (256 half full tiles) never saw black reflections there.]
+inline constexpr uint32_t RRG_ENOUGH_TILES = 16;
+inline constexpr uint32_t RRG_TILE_SHARE = 8;  // a tile counts from one pixel in so many that hold the signal
 
 // `tiles`: rt_rrg_check.hlsl's buffer (both signals) summed over `frames` of `size`.
 inline RrgCheck RrgJudge(const RrgTile* tiles, uint32_t signals, const std::array<uint32_t, 2>& size, uint32_t frames) {
@@ -55,24 +62,36 @@ inline RrgCheck RrgJudge(const RrgTile* tiles, uint32_t signals, const std::arra
     if (parts[part] == 0) continue;
     const RrgTile* first = tiles + (part * RRG_TILES);
     const bool share = RrgIsShare(parts[part]);
-    double all_input = 0.;
     uint64_t all_pixels = 0;
     uint64_t not_finite = 0;
     for (const RrgTile* tile = first; tile != first + RRG_TILES; ++tile) {
-      all_input += tile->input_sum;
       all_pixels += tile->pixels;
       not_finite += tile->not_finite;
     }
-    const double lit_from = (share ? 0.2 : 0.01 * all_input / static_cast<double>(std::max<uint64_t>(all_pixels, 1)));
+    const auto counts = [&](const RrgTile& tile) { return tile.pixels != 0 && tile.pixels * RRG_TILE_SHARE >= tile_pixels; };
+    // A light: from 1/100 of the median tile's. A mean follows single very bright rays, which a denoiser may drop: by night
+    // only their tiles were lit then, and black.
+    double lit_from = 0.2;
+    if (!share) {
+      std::vector<double> means;
+      for (const RrgTile* tile = first; tile != first + RRG_TILES; ++tile) {
+        if (counts(*tile)) means.push_back(tile->input_sum / static_cast<double>(tile->pixels));
+      }
+      const auto middle = means.begin() + static_cast<std::ptrdiff_t>(means.size() / 2);
+      std::nth_element(means.begin(), middle, means.end());
+      lit_from = (means.empty() ? 0. : 0.01 * *middle);
+    }
     uint32_t lit = 0;
     uint32_t black = 0;
     uint32_t shaded = 0;
     uint32_t open = 0;
+    uint32_t noisy = 0;  // lit and not all open: its rays are no picture yet
+    uint32_t raw = 0;
     double lit_input = 0.;
     double lit_output = 0.;
     double apart = 0.;  // tile by tile: a picture in the wrong place keeps its sum
     for (const RrgTile* tile = first; tile != first + RRG_TILES; ++tile) {
-      if (tile->pixels == 0 || tile->pixels * 2 < tile_pixels || tile->not_finite == tile->pixels) continue;
+      if (!counts(*tile) || tile->not_finite == tile->pixels) continue;
       const double input = tile->input_sum / static_cast<double>(tile->pixels);
       const double output = tile->output_sum / static_cast<double>(tile->pixels - tile->not_finite);
       if (input > 0. && input >= lit_from) {
@@ -81,6 +100,10 @@ inline RrgCheck RrgJudge(const RrgTile* tiles, uint32_t signals, const std::arra
         lit_output += output;
         apart += std::abs(output - input);
         if (output < 0.01 * input) ++black;
+        if (!share || tile->input_sum < static_cast<float>(tile->pixels)) {
+          ++noisy;
+          if (tile->output_sum == tile->input_sum) ++raw;
+        }
       }
       if (share && input < 0.8) {
         ++shaded;
@@ -91,6 +114,11 @@ inline RrgCheck RrgJudge(const RrgTile* tiles, uint32_t signals, const std::arra
     if (not_finite * 1000 > all_pixels) broken(std::format("{} has {} broken pixels of {}", name, not_finite, all_pixels));
     if (lit >= RRG_ENOUGH_TILES && black * 10 >= lit * 9) broken(name + " is black");
     if (shaded >= RRG_ENOUGH_TILES && open * 10 >= shaded * 9) broken(name + " is open everywhere");
+    // Every pixel taken for one outside the depth bounds comes back as it went in. Not the sun's: without half shadows its
+    // denoised picture is its rays'.
+    if (parts[part] != RRG_SIGNAL_DOMINANT_LIGHT && noisy >= RRG_ENOUGH_TILES && raw * 10 >= noisy * 9) {
+      check.raw += (check.raw.empty() ? "" : ", ") + name + " is its rays, not denoised";
+    }
     check.enough = check.enough && lit >= RRG_ENOUGH_TILES;
     if (lit != 0) {
       const double ratio = lit_output / std::max(lit_input, 1e-12);
@@ -300,13 +328,19 @@ enum class RrgJitter : uint32_t { NONE = 0, SAMPLE = 1, PIXELS = 2 };
 
 // `jitter`: the picture's whole move in render pixels, x right, y down. On a grid of `scale` render pixels a texel the traced
 // pixel's middle is half a render pixel right of and below the texel's [OURS, worked out: AMD's sample has no smaller grid].
-inline std::array<float, 2> RrgJitterOffsets(RrgJitter mode, const std::array<float, 2>& jitter, const std::array<uint32_t, 2>& render_size, uint32_t scale) {
+// `grid`: rounded up, so it can cover more than the picture (rrg_d3d12.hpp widens the projection by as much), its middle half the rest right of and below the
+// picture's; AMD's texel middle is (texel + 0.5) / grid (its sample's DenoisingPrepare.cs.hlsl:106).
+inline std::array<float, 2> RrgJitterOffsets(RrgJitter mode, const std::array<float, 2>& jitter, const std::array<uint32_t, 2>& render_size, const std::array<uint32_t, 2>& grid,
+                                             uint32_t scale) {
   const float beside = (scale > 1) ? 0.5f : 0.f;
+  const std::array<float, 2> covered = {static_cast<float>(grid[0] * scale), static_cast<float>(grid[1] * scale)};
+  const std::array<float, 2> moved = {jitter[0] - beside - ((covered[0] - static_cast<float>(render_size[0])) * 0.5f),
+                                      jitter[1] - beside - ((covered[1] - static_cast<float>(render_size[1])) * 0.5f)};
   switch (mode) {
     case RrgJitter::SAMPLE:
-      return {2.f * (jitter[0] - beside) / static_cast<float>(render_size[0]), -2.f * (jitter[1] - beside) / static_cast<float>(render_size[1])};
+      return {2.f * moved[0] / covered[0], -2.f * moved[1] / covered[1]};
     case RrgJitter::PIXELS:
-      return {(jitter[0] - beside) / static_cast<float>(scale), (jitter[1] - beside) / static_cast<float>(scale)};
+      return {moved[0] / static_cast<float>(scale), moved[1] / static_cast<float>(scale)};
     case RrgJitter::NONE:
       break;
   }

@@ -1097,7 +1097,7 @@ class RrgContext {
     };
     const std::array<float, 2> drawn_jitter = {request.jitter[0] + (camera_.shift[0] * 0.5f * static_cast<float>(request.render_size[0])),
                                                request.jitter[1] - (camera_.shift[1] * 0.5f * static_cast<float>(request.render_size[1]))};
-    const std::array<float, 2> jitter = RrgJitterOffsets(request.jitter_mode, drawn_jitter, request.render_size, request.scale);
+    const std::array<float, 2> jitter = RrgJitterOffsets(request.jitter_mode, drawn_jitter, request.render_size, size_, request.scale);
     const std::array<float, 3> last_position = (decision_.reset ? camera_.position : last_position_);
     ffxDispatchDescDenoiser dispatch = {
         .header = {.type = FFX_API_DISPATCH_DESC_TYPE_DENOISER},
@@ -1117,6 +1117,9 @@ class RrgContext {
     };
     static_assert(sizeof(dispatch.view) == sizeof(camera_.view));
     sent_camera_ = camera_;
+    // Of what the grid covers: a rounded-up one is a little wider than the picture [OURS: AMD's sample has no such grid].
+    sent_camera_.projection[0] *= static_cast<float>(request.render_size[0]) / static_cast<float>(size_[0] * request.scale);
+    sent_camera_.projection[5] *= static_cast<float>(request.render_size[1]) / static_cast<float>(size_[1] * request.scale);
     if (request.view_down_z) {
       for (size_t line = 0; line < 4; ++line) sent_camera_.view[(line * 4) + 2] *= -1.f;
       for (size_t column = 0; column < 4; ++column) sent_camera_.projection[8 + column] *= -1.f;
@@ -1262,25 +1265,33 @@ class RrgContext {
       reading.value = 0;
       const RrgCheck check = RrgJudge(reading.tiles, signals_, size_, reading.frames);
       const bool whole = reading.frames > 1;
-      if (whole) {
-        // Frozen: not one tile's sum moved since the last whole check while what came in did.
-        std::vector<RrgTile> tiles(reading.tiles, reading.tiles + (size_t{2} * RRG_TILES));
-        const std::array<uint32_t, 2> parts = RrgSignals(signals_);
-        for (size_t part = 0; part < parts.size(); ++part) {
-          if (parts[part] == 0 || last_tiles_.empty()) continue;
-          const auto same = [&](auto member) {
-            for (size_t index = part * RRG_TILES; index < (part + 1) * RRG_TILES; ++index) {
-              if (tiles[index].*member != last_tiles_[index].*member) return false;
-            }
-            return true;
-          };
-          if (same(&RrgTile::output_sum) && !same(&RrgTile::input_sum)) {
-            LooksOff("it stands still", &still_told_);
-          }
+      // Frozen: not one tile's sum moved since the last check of its kind while what came in did. Tiles that are dark or open
+      // through and through say nothing: an open sea's occlusion is 1 in every frame.
+      std::vector<RrgTile>& last_tiles = last_tiles_[whole ? 1 : 0];
+      const std::vector<RrgTile> tiles(reading.tiles, reading.tiles + (size_t{2} * RRG_TILES));
+      const std::array<uint32_t, 2> parts = RrgSignals(signals_);
+      for (size_t part = 0; part < parts.size(); ++part) {
+        if (parts[part] == 0 || last_tiles.empty()) continue;
+        const bool share = RrgIsShare(parts[part]);
+        bool output_same = true;
+        bool input_same = true;
+        uint32_t telling = 0;
+        for (size_t index = part * RRG_TILES; index < (part + 1) * RRG_TILES; ++index) {
+          output_same = output_same && tiles[index].output_sum == last_tiles[index].output_sum;
+          input_same = input_same && tiles[index].input_sum == last_tiles[index].input_sum;
+          telling += ((tiles[index].output_sum > 0.f && (!share || tiles[index].output_sum < static_cast<float>(tiles[index].pixels))) ? 1 : 0);
         }
-        last_tiles_ = std::move(tiles);
+        if (output_same && !input_same && telling >= RRG_ENOUGH_TILES) {
+          LooksOff("it stands still", &still_told_);
+        }
+      }
+      last_tiles = tiles;
+      if (whole) {
         if (!check.looks_off.empty()) {
           LooksOff(check.looks_off, &looks_off_told_);
+        }
+        if (!check.raw.empty()) {
+          LooksOff(check.raw, &raw_told_);
         }
       }
       const RrgState before = place_.State();
@@ -1322,9 +1333,10 @@ class RrgContext {
     }
     set_.reset();
     for (Reading& reading : readings_) reading.value = 0;
-    last_tiles_.clear();
+    last_tiles_ = {};
     looks_off_told_ = false;
     still_told_ = false;
+    raw_told_ = false;
     library_->Destroy(handle_, objects, device_, fence, value);
     handle_.reset();
     dispatches_ = 0;
@@ -1406,9 +1418,10 @@ class RrgContext {
   RrgJitter jitter_mode_ = RrgJitter::SAMPLE;
   std::array<float, 2> sent_jitter_ = {};
   uint32_t check_frames_ = 0;
-  std::vector<RrgTile> last_tiles_;
+  std::array<std::vector<RrgTile>, 2> last_tiles_;  // of the last check of one frame, of the last whole one
   bool looks_off_told_ = false;
   bool still_told_ = false;
+  bool raw_told_ = false;
 };
 
 }  // namespace twattila::dlaa_helper

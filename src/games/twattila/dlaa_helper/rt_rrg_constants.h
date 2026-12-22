@@ -20,6 +20,8 @@
 //   the second.
 // Finish: t40 / t41 AMD's outputs of the first / second signal, t42 / t43 the same packed inputs, t44 the packed depth, t45
 //   sun_rays (TRACE), t46 the packed normals (the material type); u0 / u1 what the game reads of the first / second signal.
+//   REFLECT's two signals together only with the game's environment in the rays' light: else no pixel is marked -1 and the
+//   occlusion would be lost, so the light alone (as rt_d3d12.hpp asks NRD for it).
 // Check: finish's t40-t44 and t46; u0 the RrgTile buffer (structured).
 // The first signal: the sun, a diffuse light or a reflections' light; the second: the ambient, the specular occlusion or the
 // torches' specular light. A place without one of them leaves its two registers null and its bit in `signals` clear.

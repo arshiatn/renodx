@@ -13,7 +13,9 @@
 #include <cstdint>
 
 enum class MockEnd : int32_t { NEVER, LOAD, QUERY, CREATE, DISPATCH, DESTROY };
-enum class MockPicture : int32_t { LIGHT, BLACK, NOT_A_NUMBER, ALL_LIT, FROZEN, BRIGHT, SHIFTED };
+// GOOD: what came in, a last bit beside it, as nothing denoised is its rays. LAST_AGAIN: the picture of the first dispatch with it
+// comes back in each later one. RAW: what came in. BLACK_LIGHT: a light alone is black, an occlusion good.
+enum class MockPicture : int32_t { GOOD, BLACK, NOT_A_NUMBER, ALL_LIT, FROZEN, BRIGHT, SHIFTED, LAST_AGAIN, RAW, BLACK_LIGHT };
 
 // What it does wrong; 0: nothing. A child process gets it from RENODX_RRG_MOCK ("name=value name=value"), read as the DLL is
 // loaded; the test writes it through RenodxMockState.
