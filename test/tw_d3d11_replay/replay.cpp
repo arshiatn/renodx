@@ -39,6 +39,8 @@
 //   replay.exe --arms <n> <frame> --out <file.json> --composite <cso> [--direct <cso>] [--settle] [--warp]
 //     (replay_arms.hpp, R-2385: the Light Bounce's composite against its per-draw apply on the frame's sun draws, each
 //     arm's light compared and, n > 0, timed; the game's AO draw with the rays' beside theirs alone)
+//   replay.exe --draws <frame>               a "draws" frame (pass_dump.hpp), every draw and dispatch again in order
+//     (replay_draws.hpp); --draws-self-test <folder>: its own small frames, their controls (1 minute)
 //   replay.exe --profile [<exe name> ...]                            the driver profile's filtering keys (NVAPI DRS, read only)
 // Replayed: sss.compute (screen_space_shadows' Compute), ssr.build / ssr.resolve (ssr_hiz), ao_filter.filter, and the
 // draw-hosted ones (d3d11_draw_replay.md 3): ao.draw and bounce.sun_draw through the modules' own callbacks (the tests'
@@ -168,6 +170,7 @@ struct Subresource {
   UINT row_bytes = 0;
   UINT rows = 1;
   std::vector<uint8_t> data;
+  std::string blob;  // its file in blobs
 };
 
 struct Copy {
@@ -176,6 +179,7 @@ struct Copy {
   json desc;
   bool multisampled = false;
   std::vector<Subresource> subresources;
+  std::string reason;  // a "draws" frame's (pass_dump.hpp): first, changed, drawn or again
 };
 
 // A copy's GPU-resident initial resource (made once with its bytes) and, for a host resource, the live one each run
@@ -203,8 +207,34 @@ static std::vector<uint8_t> ReadFile(const fs::path& path) {
   return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
-// A frame folder (void without done.txt).
-static bool LoadFrame(const fs::path& folder, Frame* frame) {
+// A subresource's blob into its data; a missing or short one: false (printed).
+static bool ReadBlob(const fs::path& folder, Subresource* subresource) {
+  const std::string& blob = subresource->blob;
+  const size_t want = size_t{subresource->row_bytes} * subresource->rows * subresource->depth;
+  subresource->data = ReadFile(folder / "blobs" / blob);
+  // pass_dump's "<hash>_<size>.bin": a name without its size refuses the frame (R-076: stoull threw on one).
+  constexpr std::string_view BIN = ".bin";
+  const size_t mark = blob.rfind('_');
+  const std::string_view digits = ((mark == std::string::npos || !blob.ends_with(BIN))
+                                       ? std::string_view()
+                                       : std::string_view(blob).substr(mark + 1, blob.size() - mark - 1 - BIN.size()));
+  size_t named = 0;
+  const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), named);
+  if (digits.empty() || parsed.ec != std::errc() || parsed.ptr != digits.data() + digits.size()) {
+    std::printf("%s: blob %s has no size in its name: refused\n", folder.string().c_str(), blob.c_str());
+    return false;
+  }
+  if (subresource->data.size() != named || subresource->data.size() != want) {
+    std::printf("%s: blob %s is %zu bytes (its name %zu, its rows %zu): refused\n", folder.string().c_str(), blob.c_str(), subresource->data.size(), named,
+                want);
+    return false;
+  }
+  return true;
+}
+
+// A frame folder (void without done.txt). `by_need`: a resource's bytes stay on the disk until ReadBlob (a "draws" frame's
+// copies are more than the memory holds).
+static bool LoadFrame(const fs::path& folder, Frame* frame, bool by_need = false) {
   if (!fs::exists(folder / "done.txt") || !fs::exists(folder / "manifest.json")) {
     std::printf("%s: no done.txt (void)\n", folder.string().c_str());
     return false;
@@ -212,36 +242,18 @@ static bool LoadFrame(const fs::path& folder, Frame* frame) {
   frame->folder = folder;
   frame->manifest = json::parse(std::ifstream(folder / "manifest.json"));
   for (const auto& entry : frame->manifest["copies"]) {
-    Copy copy = {.id = entry["id"], .kind = entry["kind"], .desc = entry["desc"], .multisampled = entry["multisampled"]};
+    Copy copy = {.id = entry["id"], .kind = entry["kind"], .desc = entry["desc"], .multisampled = entry["multisampled"],
+                 .reason = entry.value("reason", std::string())};
     for (const auto& sub : entry["subresources"]) {
       Subresource subresource = {.index = sub["index"], .width = sub["width"], .height = sub["height"], .depth = sub["depth"],
-                                 .row_bytes = sub["row_bytes"], .rows = sub["rows"]};
-      const std::string blob = sub["blob"];
+                                 .row_bytes = sub["row_bytes"], .rows = sub["rows"], .blob = sub["blob"]};
       const size_t want = size_t{subresource.row_bytes} * subresource.rows * subresource.depth;
-      if (blob.empty() && want != 0) {
+      if (subresource.blob.empty() && want != 0) {
         std::printf("%s: a subresource of copy %zu has no blob (refused)\n", folder.string().c_str(), frame->copies.size());
         return false;
       }
-      if (!blob.empty()) {
-        subresource.data = ReadFile(folder / "blobs" / blob);
-        // pass_dump's "<hash>_<size>.bin": a name without its size refuses the frame (R-076: stoull threw on one).
-        constexpr std::string_view BIN = ".bin";
-        const size_t mark = blob.rfind('_');
-        const std::string_view digits = ((mark == std::string::npos || !blob.ends_with(BIN))
-                                             ? std::string_view()
-                                             : std::string_view(blob).substr(mark + 1, blob.size() - mark - 1 - BIN.size()));
-        size_t named = 0;
-        const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), named);
-        if (digits.empty() || parsed.ec != std::errc() || parsed.ptr != digits.data() + digits.size()) {
-          std::printf("%s: blob %s has no size in its name: refused\n", folder.string().c_str(), blob.c_str());
-          return false;
-        }
-        if (subresource.data.size() != named || subresource.data.size() != want) {
-          std::printf("%s: blob %s is %zu bytes (its name %zu, its rows %zu): refused\n", folder.string().c_str(), blob.c_str(),
-                      subresource.data.size(), named, want);
-          return false;
-        }
-      }
+      const bool later = by_need && copy.kind != "shader" && copy.kind != "bytes";
+      if (!subresource.blob.empty() && !later && !ReadBlob(folder, &subresource)) return false;
       copy.subresources.push_back(std::move(subresource));
     }
     frame->copies.push_back(std::move(copy));
@@ -399,6 +411,11 @@ static ComPtr<ID3D11Resource> Make(const Copy& copy, bool bound = false) {
                                     .StructureByteStride = d["StructureByteStride"]};
     ComPtr<ID3D11Buffer> buffer;
     if (SUCCEEDED(device->CreateBuffer(&desc, initial.data(), buffer.GetAddressOf()))) made = buffer;
+  } else if (copy.kind == "texture1d") {
+    const D3D11_TEXTURE1D_DESC desc = {.Width = d["Width"], .MipLevels = d["MipLevels"], .ArraySize = d["ArraySize"],
+                                       .Format = static_cast<DXGI_FORMAT>(d["Format"].get<int>()), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = d["BindFlags"]};
+    ComPtr<ID3D11Texture1D> texture;
+    if (SUCCEEDED(device->CreateTexture1D(&desc, initial.data(), texture.GetAddressOf()))) made = texture;
   } else if (copy.kind == "texture2d") {
     if (copy.multisampled) return nullptr;
     UINT bind = d["BindFlags"];
@@ -1579,7 +1596,9 @@ using HostResources = std::map<std::string, std::pair<ID3D11Resource*, const Cop
 // 7): the game keeps them across frames, so a later run (the second replay, D2's timed runs) creates nothing, no first-use
 // shader compile inside a timed window, and D2's create hooks (3.6, S6) see each create once. Keyed by what made each one
 // too (its bytes' CRC, its resource, its desc words): a self-test control's changed copy of the frame makes its own.
-static std::string BindHost(const Frame& frame, const json& event, HostResources* resources) {
+// `of_frame` (replay_draws.hpp): the frame's own resource a copy is of, instead of `resources`; any command then.
+static std::string BindHost(const Frame& frame, const json& event, HostResources* resources,
+                            const std::function<ID3D11Resource*(const Copy&)>& of_frame = {}) {
   const json& host = event["host"];
   context->ClearState();
   ComPtr<ID3D11DeviceContext1> context1;
@@ -1590,7 +1609,7 @@ static std::string BindHost(const Frame& frame, const json& event, HostResources
       refused = std::move(why);
     }
   };
-  const std::string event_label = std::format("{}#{}", event["name"].get<std::string>(), event["index"].get<int>());
+  const std::string event_label = (of_frame ? std::string("frame") : std::format("{}#{}", event["name"].get<std::string>(), event["index"].get<int>()));
   const auto keep = [&]<typename T>(const std::string& site, const std::string& made_from, ComPtr<T>* object,
                                     const auto& create) {
     auto& kept = frame.host_objects[std::format("{} {} {}", event_label, site, made_from)];
@@ -1615,6 +1634,13 @@ static std::string BindHost(const Frame& frame, const json& event, HostResources
   };
   const auto resource = [&](const json& index) -> ID3D11Resource* {
     const Copy& copy = frame.copies[index.get<size_t>()];
+    if (of_frame) {
+      ID3D11Resource* const own = of_frame(copy);
+      if (own == nullptr) {
+        refuse(std::format("{} ({}) could not be made", copy.id, copy.kind));
+      }
+      return own;
+    }
     if (const auto found = resources->find(copy.id); found != resources->end()) {
       const auto& [made, made_from] = found->second;
       if (!SameBytes(*made_from, copy)) {
@@ -1819,7 +1845,7 @@ static std::string BindHost(const Frame& frame, const json& event, HostResources
   if (!ia["ib"].is_null()) {
     context->IASetIndexBuffer(static_cast<ID3D11Buffer*>(resource(ia["ib"][0])), static_cast<DXGI_FORMAT>(ia["ib"][1].get<int>()), ia["ib"][2].get<UINT>());
   }
-  if (host["draw"].is_null() || (host["draw"]["kind"] != "draw" && host["draw"]["kind"] != "indexed")) {
+  if (!of_frame && (host["draw"].is_null() || (host["draw"]["kind"] != "draw" && host["draw"]["kind"] != "indexed"))) {
     refuse("its host command is not a draw");
   }
   return refused;
@@ -4281,6 +4307,7 @@ static bool SelfTest(const fs::path& folder) {
 // ---- Main -------------------------------------------------------------------------------------------------------------
 
 #include "./replay_arms.hpp"
+#include "./replay_draws.hpp"
 
 int main(int argc, char** argv) {
   std::vector<std::string> arguments(argv + 1, argv + argc);
@@ -4380,6 +4407,16 @@ int main(int argc, char** argv) {
     const bool passed = SelfTest(folder);
     std::printf("%s (%d failures)\n", passed ? "PASS" : "FAILED", failures);
     return passed ? 0 : 1;
+  }
+  if (const auto folder = option("--draws-self-test"); !folder.empty()) {
+    const bool passed = draws::SelfTest(folder);
+    std::printf("%s (%d failures)\n", passed ? "PASS" : "FAILED", failures);
+    return passed ? 0 : 1;
+  }
+  if (const auto path = option("--draws"); !path.empty()) {
+    Frame frame;
+    if (!LoadFrame(path, &frame, true)) return 1;
+    return draws::Judge(frame) ? 0 : 1;
   }
   if (const auto path = option("--exact"); !path.empty()) {
     Frame frame;

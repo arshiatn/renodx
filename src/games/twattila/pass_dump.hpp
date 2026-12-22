@@ -859,9 +859,11 @@ inline void EndStatistics(ID3D11DeviceContext* native) {
 
 inline void AddEvent(const OpenEvent& event, std::string_view after) {
   auto& frame = *state.frame;
-  frame.events += std::format(R"({}{{"index":{},"name":{},"host":{},"before":{{{}}},"after":{{{}}},"values":{{{}}},"bytes":{{{}}}}})",
-                              (frame.event_count == 0 ? "" : ",\n"), frame.event_count, Quoted(event.name), event.host, event.before, after, event.values,
-                              event.bytes);
+  // "copies" ("draws"): how many copies there were at its end, so a replay takes each one where it was made.
+  frame.events += std::format(R"({}{{"index":{},{}"name":{},"host":{},"before":{{{}}},"after":{{{}}},"values":{{{}}},"bytes":{{{}}}}})",
+                              (frame.event_count == 0 ? "" : ",\n"), frame.event_count,
+                              (frame.draws ? std::format(R"("copies":{},)", frame.copies.size()) : ""), Quoted(event.name), event.host, event.before, after,
+                              event.values, event.bytes);
   ++frame.event_count;
 }
 
