@@ -7,7 +7,8 @@
 // bounce texel's initial sample merged with last frame's reservoir where its surface was (five taps, then the texel's own
 // place), its age limit drawn anew between a half and the whole, RTXDI's boiling filter. This software contains source
 // code provided by NVIDIA Corporation.
-// Build (build.ps1): dxc -T cs_6_5 -I <RTXDI>\Include -Fh rt_gi_temporal.h -Vn RT_GI_TEMPORAL (no ray: no micromap twin).
+// Build (build.ps1): dxc -T cs_6_5 -I <RTXDI>\Include -Fh rt_gi_temporal.h -Vn RT_GI_TEMPORAL (no ray: no micromap twin); -D GI_BIAS_RAYTRACED
+// -Vn RT_GI_TEMPORAL_RAYTRACED, with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_GI_TEMPORAL_RAYTRACED_OMM.
 #include "./rt_gi_bridge.hlsli"
 #include "Rtxdi/GI/TemporalResampling.hlsli"
 #define RTXDI_ENABLE_BOILING_FILTER
@@ -22,7 +23,8 @@ void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
   if (inside) {
     const uint2 pixel = min(id.xy * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
     const bool guides = (path_flags & PATH_GUIDES) != 0u;
-    const uint2 packed = PackGiSurface(surface_normal[id.xy].xyz, guides ? guide_albedo[pixel].rgb : UNSEEN_ALBEDO, guides ? guide_roughness[pixel] : 1.f);
+    const uint2 packed = PackGiSurface(surface_normal[id.xy].xyz, guides ? guide_albedo[pixel].rgb : UNSEEN_ALBEDO, guides ? guide_roughness[pixel] : 1.f,
+                                       guides ? Luminance(guide_specular_albedo[pixel].rgb) : 0.f);
     gi_surfaces[REUSE_SET][id.xy] = packed;
     surface = GiSurface(surface_origins[REUSE_SET][id.xy], packed, false);
   }
@@ -30,10 +32,13 @@ void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
   if (RAB_IsSurfaceValid(surface)) {
     reservoir = GiInitialReservoir(id.xy);
     if ((path_flags & PATH_REUSE_HISTORY) != 0u) {
+#if defined(GI_BIAS_RAYTRACED)
+      surface.moved = GiMoved(id.xy, surface);
+#endif
       RTXDI_RandomSamplerState rng = GiSampler(id.xy, DIM_GI_TEMPORAL);
       RTXDI_GITemporalResamplingParameters parameters = gi_temporal;
       parameters.maxReservoirAge *= (0.5f + RTXDI_GetNextRandom(rng) * 0.5f);
-      reservoir = RTXDI_GITemporalResampling(id.xy, surface, GiMotion(surface), GI_ARRAY(GI_TEMPORAL_INPUT), reservoir, rng, GiRuntimeParameters(),
+      reservoir = RTXDI_GITemporalResampling(id.xy, surface, GiMotion(id.xy, surface), GI_ARRAY(GI_TEMPORAL_INPUT), reservoir, rng, GiRuntimeParameters(),
                                              GiReservoirParameters(), parameters);
     }
   }
@@ -44,14 +49,14 @@ void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
   }
   if (!inside) return;
   StoreGiReservoir(reservoir, id.xy, GI_TEMPORAL_OUTPUT);
-  // Reflection Reuse "From ReSTIR GI" (rt_path.hlsli ReflectPixel) reads the surfaces' samples with ContactShade in their
-  // light, the sky's as none (their hit's normal 0).
+  // Reflection Reuse "From ReSTIR GI" (rt_path.hlsli ReflectPixel) divides ContactShade out of the surfaces' samples, the
+  // other builds' paths having it in their light; the sky's are none (their hit's normal 0).
   Reservoir shown = (Reservoir)0;
   const float sample_distance = distance(reservoir.position, surface.position);
   if (reservoir.weightSum > 0.f && !GiSampleIsSky(sample_distance)) {
     shown.hit = reservoir.position;
     shown.hit_normal = reservoir.normal;
-    shown.light = reservoir.radiance * GiShare(sample_distance);
+    shown.light = GiLightAt(surface, reservoir.radiance, sample_distance) * ContactShade(sample_distance);
     shown.weight = reservoir.weightSum;
     shown.count = (float)reservoir.M;
   }

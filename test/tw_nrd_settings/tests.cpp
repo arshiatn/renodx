@@ -36,6 +36,7 @@
 #include <vector>
 
 #include "nrd_d3d12.hpp"
+#include "tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 using twattila::dlaa_helper::Nrd12;
@@ -217,14 +218,12 @@ std::unique_ptr<Nrd12> MakeNrd(const Helper& helper) {
 }
 
 bool Setup(Helper* helper) {
-  ComPtr<IDXGIFactory4> factory;
-  ComPtr<IDXGIAdapter> warp;  // no pass runs: any adapter would do, and WARP needs no GPU lock
+  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
   constexpr char FINISH[] = "[numthreads(8, 8, 1)] void main() {}";
   const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
   const D3D12_RESOURCE_DESC motion = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = 16, .Height = 16, .DepthOrArraySize = 1, .MipLevels = 1,
                                       .Format = DXGI_FORMAT_R16G16_FLOAT, .SampleDesc = {.Count = 1}};
-  return SUCCEEDED(CreateDXGIFactory2(0, IID_PPV_ARGS(factory.GetAddressOf()))) && SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(warp.GetAddressOf())))
-         && SUCCEEDED(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(helper->device.GetAddressOf())))
+  return adapter && SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(helper->device.GetAddressOf())))
          && SUCCEEDED(helper->device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(helper->allocator.GetAddressOf())))
          && SUCCEEDED(helper->device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, helper->allocator.Get(), nullptr, IID_PPV_ARGS(helper->list.GetAddressOf())))
          && SUCCEEDED(D3DCompile(FINISH, sizeof(FINISH) - 1, "finish", nullptr, nullptr, "main", "cs_5_0", 0, 0, helper->finish.GetAddressOf(), nullptr))

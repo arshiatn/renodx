@@ -6,7 +6,8 @@
 // ReSTIR GI's spatial pass in RTXDI's form (rt_gi_bridge.hlsli) [REF RTXPT Rtxpt\RTXDI\GISpatialResampling.hlsl]: each
 // bounce texel's temporal reservoir merged with two neighbours' within 32 render pixels; its result is the next frame's
 // history. This software contains source code provided by NVIDIA Corporation.
-// Build (build.ps1): dxc -T cs_6_5 -I <RTXDI>\Include -Fh rt_gi_spatial.h -Vn RT_GI_SPATIAL (no ray: no micromap twin).
+// Build (build.ps1): dxc -T cs_6_5 -I <RTXDI>\Include -Fh rt_gi_spatial.h -Vn RT_GI_SPATIAL (no ray: no micromap twin); -D GI_BIAS_RAYTRACED
+// -Vn RT_GI_SPATIAL_RAYTRACED, with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_GI_SPATIAL_RAYTRACED_OMM.
 #include "./rt_gi_bridge.hlsli"
 #include "Rtxdi/GI/SpatialResampling.hlsli"
 
