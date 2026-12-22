@@ -490,7 +490,7 @@ static void Help(uint32_t thread_index) noexcept {
   if (state.pause != nullptr) {
     state.pause(PAUSE_ENTER, thread_index);
   }
-  // The count behind `open`: it is then the one main waits by, however long ago this thread was woken.
+  // The count is a test's and the bench's way to fewer helpers; main waits for every thread that may have seen `open`.
   if (job.open.load(std::memory_order_seq_cst) && thread_index < state.helper_count) {
     for (;;) {
       // Read first: what main placed before it is then seen by the two tries.
@@ -499,7 +499,8 @@ static void Help(uint32_t thread_index) noexcept {
       if (helper.has_piece.load(std::memory_order_relaxed)) {
         helper.has_piece.store(false, std::memory_order_relaxed);
       }
-      if (helper.lent.load(std::memory_order_acquire)) {
+      // With main's loop over it stays until Close takes it back: main waits for this thread there.
+      if (!stopped && helper.lent.load(std::memory_order_acquire)) {
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
         helper.lent.store(false, std::memory_order_release);
       }
@@ -521,7 +522,7 @@ static void WaitForHelper(std::atomic<bool> Helper::* awaited, int64_t* since) n
     return;
   }
   if (state.wait_arm == WAIT_LEND && now - *since >= state.lend_after) {
-    for (uint32_t index = 0; index < state.helper_count; ++index) {
+    for (uint32_t index = 0; index < node_clears::state.pool_threads; ++index) {
       Helper& helper = helpers[index];
       if (helper.lent.load(std::memory_order_acquire) || !(helper.*awaited).load(std::memory_order_relaxed)) continue;
       SetThreadPriority(node_clears::state.threads[index], THREAD_PRIORITY_HIGHEST);
@@ -542,13 +543,14 @@ static void Close() noexcept {
   while (TryWriteBack(nullptr)) {
   }
   job.open.store(false, std::memory_order_seq_cst);
-  for (uint32_t index = 0; index < state.helper_count; ++index) {
+  // Every pool thread, also one the count leaves out: it may have seen the open job and not looked at the count yet.
+  for (uint32_t index = 0; index < node_clears::state.pool_threads; ++index) {
     int64_t since = 0;
     while (helpers[index].inside.load(std::memory_order_seq_cst)) {
       WaitForHelper(&Helper::inside, &since);
     }
   }
-  for (uint32_t index = 0; index < state.helper_count; ++index) {
+  for (uint32_t index = 0; index < node_clears::state.pool_threads; ++index) {
     if (!helpers[index].lent.exchange(false, std::memory_order_acq_rel)) continue;
     SetThreadPriority(node_clears::state.threads[index], THREAD_PRIORITY_NORMAL);
   }
@@ -930,8 +932,8 @@ static ATTILA64_GAME_CALL bool Run(void* self, void* context, bool flag, void* l
 
 // Whether the game's code in memory is the code the row was written for; the first difference is logged. `push_site`:
 // what the game code row wrote over the push's record copy (sites.h LABEL_STLF_34F37F6), nullptr while that site is out.
-// At the loop's top the game's bytes, or, with PerfFix in, his jump out of the game and out of this module and the
-// loader: his block prefetches for the game's loop, which runs only for the calls the row does not take.
+// At the loop's top the game's bytes, or, with PerfFix in, his jump out of the game into his module or memory of no
+// module: his block prefetches for the game's loop, which runs only for the calls the row does not take.
 [[nodiscard]] static bool CheckGameCode(bool perffix_loaded, const uint8_t* push_site, const LoaderApi& loader) noexcept {
   constexpr const char* DIFFERS = "renodx_attila64: pack rows: game code differs (%#x+%#x)";
   if (!battle_step::CheckCodeRanges(CODE_RANGES, {}, DIFFERS, loader)) return false;
@@ -957,9 +959,7 @@ static ATTILA64_GAME_CALL bool Run(void* self, void* context, bool flag, void* l
     const uintptr_t target = reinterpret_cast<uintptr_t>(jump) + trampoline::JUMP_BYTES + static_cast<intptr_t>(distance);
     void* image = nullptr;
     RtlPcToFileHeader(reinterpret_cast<void*>(target), &image);
-    void* own_image = nullptr;
-    RtlPcToFileHeader(&state, &own_image);
-    his = (target < GAME_LO || target >= GAME_HI_MIN) && image != GetModuleHandleW(nullptr) && image != own_image;
+    his = (target < GAME_LO || target >= GAME_HI_MIN) && (image == nullptr || image == GetModuleHandleW(L"perffix64.dll"));
   }
   if (!his) {
     loader.log(DIFFERS, LOOP_TOP, static_cast<uint32_t>(LOOP_TOP_BYTES.size()));
