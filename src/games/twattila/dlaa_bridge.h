@@ -117,7 +117,7 @@ constexpr uint32_t RT_DI_UNIFIED_HYBRID_FOG = 128;
 // - RT_DI_OK_UNIFIED_PATHS: the last Light Bounce request ran ReSTIR PT; that request alone sets and clears it (a trace
 //   request without RT_DI_UNIFIED clears it too).
 // The later values are the design's, each defined by its step: 4 column lists written, 8 smoke shadows written, 16 can run FSR
-// Ray Regeneration, 32 the DI pair demodulated, 64 guided paths ran (the bounce request's, PG). 1u << 31: a CONTROL helper's
+// Ray Regeneration, 64 guided paths ran (the bounce request's, PG). 1u << 31: a CONTROL helper's
 // test bit (rt_d3d12.hpp UNIFIED_PT_CONTROL, tests only), never a player's.
 constexpr uint32_t RT_DI_OK_LIGHTS = 1;
 constexpr uint32_t RT_DI_OK_UNIFIED = 2;
@@ -825,8 +825,8 @@ struct Shared {
   uint32_t rt_di_ok = 0;
   // The addon's (v32): Rough Diffuse's roughness (vMF diffuse at the receivers, 0-1; 0: Lambert).
   float rt_diffuse_roughness = 0.f;
-  // The addon's (v32; 0: none): Path-Traced Torch Light's two helper-written DI textures (RT_DI_LIGHTS' rules: the light
-  // SSAO dims and the light it does not), for the addon's composite.
+  // The addon's (v32; 0: none): Path-Traced Torch Light's two helper-written DI textures (RT_DI_LIGHTS' rules: slm,
+  // skinlm: the game's two light models; no ambient occlusion on either), for the addon's composite.
   uint64_t rt_di_light[2] = {};
   // The addon's (v33, at the start and with every request; older addons: none, 1): the game's view-space unit in
   // metres, FSR's viewSpaceToMetersFactor (src: FSR SDK 2.4.0 ffx_upscale.h:110, ffx_framegeneration.h:241, "The scale

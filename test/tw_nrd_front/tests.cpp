@@ -24,9 +24,17 @@
 //    penumbra, translucency, radiance, hit distance: NRD's own packing worked out here [NV: NRD.hlsli:438-445, :588-602,
 //    :822-843, :991-1018], at the campaign's A too (3 m of 25 m units).
 //    signal: the AO's R16 one as the trace wrote it with PATH_AO_SIGNAL, else a copy of the R8 `ambient`.
+// 7. The torches and the paths in one denoiser (R-2412, NRD_FRONT_PAIR and rt_nrd_finish.hlsl NRD_FINISH_PAIR), every texel, rows
+//    PAIR.* and PAIR_FINISH.*. The front: torches, paths, both or none of them, Strength 0.5 to 4, a distance 0 on one side or
+//    both, a path that met nothing (65504 m), light and distances not finite, no guides, "add" and "pack" on and off, the target
+//    apart, a rect smaller than the textures, REBLUR's A 3 and 60: the light within 2 steps of a half float (at each packed value), the distance within 0.001,
+//    the raw forms the same light and metres. The finish over the front's own output (no denoiser between: arm A7): the paths'
+//    light and the torches' matte light within 4 half steps of the brightest channel, the torch texture (both its formats)
+//    within one step of R11G11B10 beside that; 0 there at the sky and without a light model; what a frame does not hold
+//    stays as it was; the bounce's w as rt_nrd_finish.hlsl says.
 // CONTROL: the same passes built with -D NRD_FRONT_DISTANCE_Z (the code before X19) must fail 1 and 2 at the off-centre
 // texels (the corner's distance is >= 1.2 x its view z), so the checks see the bug.
-// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <NRD's Shaders folder> [values]: part 6 alone.
+// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <NRD's Shaders folder> [values | pair]: part 6 (and 7) alone, part 7 alone.
 #include <windows.h>
 #include <d3d12.h>
 #include <d3d12shader.h>
@@ -41,10 +49,13 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "../../src/games/twattila/dlaa_helper/rt_nrd_pair.h"
 #include "../tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
@@ -253,6 +264,9 @@ int main(int argc, char** argv) {
     std::vector<uint32_t> normal_roughness;
   };
   std::array<uint32_t, 5> resolve = {WIDTH, HEIGHT, WIDTH, HEIGHT, 1u};  // rt_nrd_finish_sh.hlsl's grid, pixels, scale
+  uint32_t pair_flags = 0;  // part 7's
+  std::array<uint32_t, 2> pair_rect = {WIDTH, HEIGHT};
+  float pair_strength = 1.f;
   const auto run = [&](const std::vector<std::wstring>& defines, const std::map<std::string, ID3D12Resource*>& bound, Signal kind, bool dispatch,
                        uint32_t path_flags = 0u, const wchar_t* file = L"rt_nrd_front.hlsl", float reblur_a = 0.f) {
     Result out;
@@ -297,6 +311,11 @@ int main(int argc, char** argv) {
       if (path.find(L"rt_nrd_finish_sh") != std::wstring::npos
           && bind.Space != ((type == D3D12_DESCRIPTOR_RANGE_TYPE_CBV) ? 1u : 0u)) {
         std::printf("FAIL SH_FINISH.layout: %s is not where NRD's root signature has it\n", bind.Name);
+        return out;
+      }
+      if (std::ranges::find(defines, L"NRD_FINISH_PAIR") != defines.end()
+          && bind.Space != ((type == D3D12_DESCRIPTOR_RANGE_TYPE_CBV) ? 1u : 0u)) {
+        std::printf("FAIL PAIR_FINISH.layout: %s is not where NRD's root signature has it\n", bind.Name);
         return out;
       }
       ranges.push_back({.RangeType = type, .NumDescriptors = 1, .BaseShaderRegister = bind.BindPoint, .RegisterSpace = bind.Space,
@@ -366,6 +385,13 @@ int main(int argc, char** argv) {
         set("scale", &resolve[4], 4);
         set("depth_row", &view_projection[12], 16);
         set("camera", &camera, sizeof(camera));
+        set("pair_width", &pair_rect[0], 4);
+        set("pair_height", &pair_rect[1], 4);
+        set("pair_size", pair_rect.data(), 8);
+        set("pair_strength", &pair_strength, 4);
+        const float one_over_strength = 1.f / pair_strength;
+        set("one_over_strength", &one_over_strength, 4);
+        set("pair_flags", &pair_flags, 4);
         set("view_projection", view_projection.data(), sizeof(view_projection));
         const D3D12_CONSTANT_BUFFER_VIEW_DESC view = {.BufferLocation = constants.back()->GetGPUVirtualAddress(), .SizeInBytes = size};
         device->CreateConstantBufferView(&view, handle);
@@ -573,7 +599,9 @@ int main(int argc, char** argv) {
                                                         {"translucency", translucency_texture.Get()},
                                                         {"ambient_view_z", ambient_view_z_texture.Get()},
                                                         {"ambient_normal_roughness", ambient_normal_texture.Get()}};
+  const bool pair_alone = argc > 4 && std::strcmp(argv[4], "pair") == 0;
   for (const uint32_t path_flags : {PATH_GUIDES | PATH_AO_SIGNAL, 0u}) {
+    if (pair_alone) break;
     const bool guides = path_flags != 0u;
     const std::string with = guides ? "" : "no flags ";
     // The ambient's signal holds the trace's own before the front runs.
@@ -800,6 +828,281 @@ int main(int argc, char** argv) {
       return positions[index][3] > 0.f && !(std::abs(decoded(reflect.normal_roughness[index])[3] - lobe_roughness(lane_rough[index])) <= 2e-3f);
     });
     staging.clear();
+  }
+
+  // 7. The pair.
+  {
+    using DirectX::PackedVector::XMConvertFloatToHalf;
+    using Half4 = std::array<uint16_t, 4>;
+    using namespace twattila::dlaa_helper;
+    constexpr uint32_t TORCHES = PAIR_TORCHES, PATHS = PAIR_PATHS, PATHS_SHINE = PAIR_PATHS_SHINE, GUIDES = PAIR_GUIDES, ADD = PAIR_ADD, PACK = PAIR_PACK,
+                       R11G11B10 = PAIR_R11G11B10;
+    constexpr float FAR_AWAY = 65504.f;
+    std::vector<Half4> torch_raw(WIDTH * HEIGHT), shine_raw(WIDTH * HEIGHT), paths_raw(WIDTH * HEIGHT);
+    std::vector<float> metres(WIDTH * HEIGHT);
+    std::vector<std::array<uint32_t, 4>> surfaces(WIDTH * HEIGHT);
+    for (uint32_t index = 0; index < WIDTH * HEIGHT; ++index) {
+      const auto half4 = [](float r, float g, float b, float a) { return Half4{XMConvertFloatToHalf(r), XMConvertFloatToHalf(g), XMConvertFloatToHalf(b), XMConvertFloatToHalf(a)}; };
+      const float torch_metres = (index % 13 == 0) ? 0.f : 0.3f + (static_cast<float>(index % 17) * 0.5f);  // 0: no torch here
+      const float lit = (torch_metres > 0.f) ? 1.f : 0.f;
+      torch_raw[index] = half4(static_cast<float>(index % 7) * 0.5f * lit, static_cast<float>(index % 5) * 0.75f * lit, static_cast<float>(index % 11) * 0.25f * lit, torch_metres);
+      shine_raw[index] = half4(static_cast<float>(index % 5) * 1.5f * lit, static_cast<float>(index % 3) * 0.5f * lit, static_cast<float>(index % 7) * 0.125f * lit, torch_metres);
+      // The w: the bounce's own, 0 where no path was traced.
+      paths_raw[index] = half4(static_cast<float>(index % 6) * 0.4f, static_cast<float>(index % 4) * 0.6f, static_cast<float>(index % 9) * 0.3f, (index % 23 == 0) ? 0.f : 7.f);
+      if (index % 101 == 0) paths_raw[index][index % 3] = 0x7E00;  // NaN
+      if (index % 103 == 0) paths_raw[index][index % 3] = 0x7C00;  // infinite
+      metres[index] = (index % 19 == 0) ? 0.f : ((index % 19 == 1) ? FAR_AWAY : 0.1f + (static_cast<float>(index % 97) * 0.25f));
+      if (index % 107 == 0) metres[index] = std::numeric_limits<float>::quiet_NaN();
+      if (index % 109 == 0) metres[index] = std::numeric_limits<float>::infinity();
+      const uint32_t mixed = index * 2654435761u;
+      surfaces[index] = {mixed, mixed ^ (index * 40503u), (index % 10 == 0) ? 0u : (mixed >> 7), std::array<uint32_t, 4>{1, 3, 0, 1}[(index / 3) % 4]};
+      if (index % 9 == 0) surfaces[index][1] &= 0x01FFFFFFu;  // a reflectance under 0.01
+      if (index % 14 == 0) surfaces[index][1] &= 0xFF000000u;  // a black colour
+    }
+    const auto torch = [&](size_t index, size_t channel) { return half_of(torch_raw[index][channel]); };
+    const auto shine = [&](size_t index, size_t channel) { return half_of(shine_raw[index][channel]); };
+    const auto path_light = [&](size_t index) {
+      std::array<float, 3> light = {half_of(paths_raw[index][0]), half_of(paths_raw[index][1]), half_of(paths_raw[index][2])};
+      if (!std::isfinite(light[0]) || !std::isfinite(light[1]) || !std::isfinite(light[2])) light = {};
+      return light;
+    };
+    const auto path_metres = [&](size_t index) { return std::isfinite(metres[index]) ? metres[index] : 0.f; };
+    const auto half_step = [](float value) { return std::exp2(std::floor(std::log2(std::max(std::abs(value), std::exp2(-14.f)))) - 10.f); };
+    const auto luminance = [](const std::array<float, 3>& light) { return (light[0] * 0.2126f) + (light[1] * 0.7152f) + (light[2] * 0.0722f); };
+    const ComPtr<ID3D12Resource> metres_texture = filled(DXGI_FORMAT_R32_FLOAT, metres.data(), 4);
+    CHECK(execute());
+
+    // One front, its two outputs read; `apart`: the target apart.
+    struct Front {
+      Result result;
+      std::vector<Half4> diffuse, specular;
+      ComPtr<ID3D12Resource> diffuse_texture, specular_texture;
+    };
+    const auto front = [&](uint32_t flags, float strength, float a, bool apart, Front* out) {
+      pair_flags = flags;
+      pair_strength = strength;
+      const ComPtr<ID3D12Resource> torch_texture = filled(DXGI_FORMAT_R16G16B16A16_FLOAT, torch_raw.data(), 8);
+      const ComPtr<ID3D12Resource> shine_texture = filled(DXGI_FORMAT_R16G16B16A16_FLOAT, shine_raw.data(), 8);
+      const ComPtr<ID3D12Resource> paths_texture = filled(DXGI_FORMAT_R16G16B16A16_FLOAT, paths_raw.data(), 8);
+      if (!execute()) return false;
+      out->diffuse_texture = apart ? texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT) : torch_texture;
+      out->specular_texture = apart ? texture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT) : shine_texture;
+      std::vector<std::wstring> defines = {L"NRD_FRONT_PAIR"};
+      if (apart) defines.insert(defines.end(), {L"PAIR_TARGET_APART", L"PAIR_OUT_DIFFUSE=u140", L"PAIR_OUT_SPECULAR=u141"});
+      out->result = run(defines, {{"positions", positions_texture.Get()}, {"sun", sun_texture.Get()}, {"guide_normals", lane_normal_texture.Get()},
+                                  {"guide_roughness", lane_rough_texture.Get()}, {"bounce", paths_texture.Get()}, {"hit_distance", metres_texture.Get()},
+                                  {"pair_diffuse", torch_texture.Get()}, {"pair_specular", shine_texture.Get()},
+                                  {"pair_out_diffuse", out->diffuse_texture.Get()}, {"pair_out_specular", out->specular_texture.Get()}},
+                        Signal::COLOUR, true, 0u, L"rt_nrd_front.hlsl", a);
+      out->diffuse.resize(WIDTH * HEIGHT);
+      out->specular.resize(WIDTH * HEIGHT);
+      const bool read = out->result.ran && copy(out->diffuse_texture.Get(), out->diffuse.data(), 8, false) && copy(out->specular_texture.Get(), out->specular.data(), 8, false);
+      if (read && apart) {
+        std::vector<Half4> kept(WIDTH * HEIGHT);
+        if (!copy(torch_texture.Get(), kept.data(), 8, false)) return false;
+        expect("PAIR.apart.raw_diffuse", [&](size_t index) { return kept[index] != torch_raw[index]; });
+        if (!copy(shine_texture.Get(), kept.data(), 8, false)) return false;
+        expect("PAIR.apart.raw_specular", [&](size_t index) { return kept[index] != shine_raw[index]; });
+      }
+      staging.clear();
+      return read;
+    };
+    // The light a front of these flags hands on: matte, shine and their metres.
+    const auto matte_of = [&](size_t index, uint32_t flags, float strength) {
+      std::array<float, 3> light = {};
+      const std::array<float, 3> paths = path_light(index);
+      for (size_t channel = 0; channel < 3; ++channel) {
+        if ((flags & PATHS) != 0) light[channel] += paths[channel] * strength;
+        if ((flags & (TORCHES | ADD)) == (TORCHES | ADD)) light[channel] += torch(index, channel);
+      }
+      return light;
+    };
+    const auto normalized = [&](size_t index, float distance_metres, float a, float roughness) {
+      const float lobe = (1.f - std::exp2(-200.f * roughness * roughness)) * std::sqrt(roughness);
+      return (distance_metres > 0.f) ? std::clamp(distance_metres / ((a + (0.1f * view_z[index])) * (20.f + ((1.f - 20.f) * lobe))), 0.f, 1.f) : 0.f;
+    };
+    struct Case {
+      const char* name;
+      uint32_t flags;
+      float strength;
+      float a;
+      bool apart;
+    };
+    const std::array<Case, 15> cases = {{
+        {"both", TORCHES | PATHS | GUIDES | ADD | PACK, 1.f, 3.f, false},
+        {"both_half", TORCHES | PATHS | GUIDES | ADD | PACK, 0.5f, 60.f, false},
+        {"both_four", TORCHES | PATHS | GUIDES | ADD | PACK, 4.f, 3.f, false},
+        {"torches", TORCHES | GUIDES | ADD | PACK, 1.f, 3.f, false},
+        {"paths", PATHS | GUIDES | ADD | PACK, 0.5f, 3.f, false},
+        {"neither", GUIDES | ADD | PACK, 1.f, 3.f, false},
+        {"no_guides", TORCHES | PATHS | ADD | PACK, 1.f, 3.f, false},
+        {"paths_shine", TORCHES | PATHS | PATHS_SHINE | GUIDES | ADD | PACK, 1.f, 3.f, false},
+        {"paths_shine_alone", PATHS | PATHS_SHINE | GUIDES | ADD | PACK, 1.f, 3.f, false},
+        {"no_add", TORCHES | PATHS | GUIDES | PACK, 1.f, 3.f, false},
+        {"no_pack", TORCHES | PATHS | GUIDES | ADD, 0.5f, 3.f, false},
+        {"no_add_no_pack", TORCHES | PATHS | GUIDES, 0.5f, 3.f, false},
+        {"torches_no_pack", TORCHES | GUIDES | ADD, 1.f, 3.f, false},
+        {"apart", TORCHES | PATHS | GUIDES | ADD | PACK, 1.f, 3.f, true},
+        {"apart_no_pack", TORCHES | PATHS | GUIDES, 0.5f, 3.f, true},
+    }};
+    for (const Case& one : cases) {
+      const std::string row = std::string("PAIR.") + one.name;
+      Front made;
+      CHECK(front(one.flags, one.strength, one.a, one.apart, &made));
+      const bool pack = (one.flags & PACK) != 0;
+      const bool guides = (one.flags & GUIDES) != 0;
+      const bool added = (one.flags & (TORCHES | ADD)) == (TORCHES | ADD);
+      const bool shine_held = added || (one.flags & PATHS_SHINE) != 0;
+      const auto same_light = [&](const Half4& found, const std::array<float, 3>& light) {
+        const std::array<float, 3> packed = {(light[0] * 0.25f) + (light[1] * 0.5f) + (light[2] * 0.25f), (light[0] - light[2]) * 0.5f,
+                                             (light[1] * 0.5f) - ((light[0] + light[2]) * 0.25f)};
+        bool same = true;
+        for (size_t channel = 0; channel < 3; ++channel) {
+          const float expected = pack ? packed[channel] : light[channel];
+          same = same && std::abs(half_of(found[channel]) - expected) <= (2.f * half_step(expected)) + (1e-6f * std::max({light[0], light[1], light[2]}));
+        }
+        return same;
+      };
+      expect(row + ".matte", [&](size_t index) {
+        const std::array<float, 3> light = (positions[index][3] > 0.f) ? matte_of(index, one.flags, one.strength) : std::array<float, 3>{};
+        return !same_light(made.diffuse[index], light);
+      });
+      expect(row + ".shine", [&](size_t index) {
+        std::array<float, 3> light = {};
+        if (positions[index][3] > 0.f && shine_held) light = {shine(index, 0), shine(index, 1), shine(index, 2)};
+        return !same_light(made.specular[index], light);
+      });
+      expect(row + ".matte_distance", [&](size_t index) {
+        const float found = half_of(made.diffuse[index][3]);
+        if (positions[index][3] <= 0.f) return found != 0.f;
+        const float paths_metres = ((one.flags & PATHS) != 0) ? path_metres(index) : 0.f;
+        const float plain_metres = (paths_metres > 0.f || !added) ? paths_metres : torch(index, 3);
+        if (!pack) return !(std::abs(found - plain_metres) <= half_step(plain_metres));
+        const float near_torch = added ? normalized(index, torch(index, 3), one.a, 1.f) : 0.f;
+        const float paths_hit = normalized(index, paths_metres, one.a, 1.f);
+        float expected = std::max(near_torch, paths_hit);  // one of them 0: the other
+        if (near_torch > 0.f && paths_hit > 0.f) {
+          const float torch_light = luminance({torch(index, 0), torch(index, 1), torch(index, 2)});
+          const float all_light = torch_light + (((one.flags & PATHS) != 0) ? luminance(path_light(index)) * one.strength : 0.f);
+          expected = std::lerp(paths_hit, near_torch, std::min(torch_light / std::max(all_light, 1e-6f), 0.5f));
+        }
+        return !(std::abs(found - expected) <= 1e-3f);
+      });
+      expect(row + ".shine_distance", [&](size_t index) {
+        const float found = half_of(made.specular[index][3]);
+        const bool there = positions[index][3] > 0.f && shine_held;
+        float shine_metres = there ? shine(index, 3) : 0.f;
+        if (!pack) return !(std::abs(found - shine_metres) <= half_step(shine_metres));
+        if (there && (one.flags & PATHS_SHINE) != 0 && path_metres(index) > 0.f) shine_metres = path_metres(index);
+        return !(std::abs(found - normalized(index, shine_metres, one.a, guides ? std::max(lane_rough[index], 0.08f) : 1.f)) <= 1e-3f);
+      });
+      if (!pack) {
+        expect(row + ".view_untouched", [&](size_t index) { return made.result.view_z[index] != 0.f || made.result.normal_roughness[index] != 0u; });
+        continue;
+      }
+      expect_depth(row + ".view_z", made.result.view_z);
+      expect_normal(row + ".normal", made.result.normal_roughness, guides, false);
+      expect(row + ".roughness", [&](size_t index) {
+        // Never under the lobes' narrowest (rr_specular.hlsli LEAST_REFLECT_ALPHA).
+        const float expected = (guides && positions[index][3] > 0.f) ? std::max(lane_rough[index], 0.08f) : 1.f;
+        return !(std::abs(decoded(made.result.normal_roughness[index])[3] - expected) <= 1.01f / 511.f);
+      });
+    }
+
+    // The rect smaller than the textures, as DLSS draws it: the whole picture's values in it, nothing past it.
+    {
+      Front whole;
+      Front part;
+      CHECK(front(cases[0].flags, cases[0].strength, cases[0].a, false, &whole));
+      pair_rect = {(WIDTH * 2) / 3, (HEIGHT * 2) / 3};
+      const bool made = front(cases[0].flags, cases[0].strength, cases[0].a, false, &part);
+      const std::array<uint32_t, 2> rect = std::exchange(pair_rect, {WIDTH, HEIGHT});
+      CHECK(made);
+      const auto inside = [&](size_t index) { return index % WIDTH < rect[0] && index / WIDTH < rect[1]; };
+      expect("PAIR.rect.matte", [&](size_t index) { return part.diffuse[index] != (inside(index) ? whole.diffuse[index] : torch_raw[index]); });
+      expect("PAIR.rect.shine", [&](size_t index) { return part.specular[index] != (inside(index) ? whole.specular[index] : shine_raw[index]); });
+      expect("PAIR.rect.view_z", [&](size_t index) { return part.result.view_z[index] != (inside(index) ? whole.result.view_z[index] : 0.f); });
+      expect("PAIR.rect.normal", [&](size_t index) { return part.result.normal_roughness[index] != (inside(index) ? whole.result.normal_roughness[index] : 0u); });
+    }
+
+    // The finish over the front's own output. The few texels of the test's plane past the front's mark of the sky (1e7, up to 5e7 m
+    // at its horizon; NRD's own range ends at 1e6; no game's far plane) are its sky.
+    const auto finished = [&](size_t index) { return positions[index][3] > 0.f && view_z[index] < 1e7f; };
+    const ComPtr<ID3D12Resource> surface_texture = filled(DXGI_FORMAT_R32G32B32A32_UINT, surfaces.data(), 16);
+    CHECK(execute());
+    const std::array<Case, 7> finishes = {{
+        {"torches", TORCHES | GUIDES | ADD | PACK, 1.f, 3.f, false},
+        {"torches_r11g11b10", TORCHES | GUIDES | ADD | PACK | R11G11B10, 1.f, 3.f, false},
+        {"paths_half", PATHS | GUIDES | ADD | PACK, 0.5f, 3.f, false},
+        {"paths_four", PATHS | GUIDES | ADD | PACK, 4.f, 3.f, false},
+        {"both", TORCHES | PATHS | GUIDES | ADD | PACK, 1.f, 3.f, false},
+        {"paths_shine_alone", PATHS | PATHS_SHINE | GUIDES | ADD | PACK, 1.f, 3.f, false},
+        {"both_four_r11g11b10", TORCHES | PATHS | GUIDES | ADD | PACK | R11G11B10, 4.f, 3.f, false},
+    }};
+    for (const Case& one : finishes) {
+      const std::string row = std::string("PAIR_FINISH.") + one.name;
+      Front made;
+      CHECK(front(one.flags, one.strength, one.a, false, &made));
+      const bool in_11_bits = (one.flags & R11G11B10) != 0;
+      constexpr float BEFORE = 0.25f;  // what stood in the torch texture
+      std::vector<Half4> light(WIDTH * HEIGHT, Half4{XMConvertFloatToHalf(BEFORE), XMConvertFloatToHalf(BEFORE), XMConvertFloatToHalf(BEFORE), 0});
+      const DirectX::XMFLOAT3 before(BEFORE, BEFORE, BEFORE);
+      DirectX::PackedVector::XMFLOAT3PK before_small;
+      DirectX::PackedVector::XMStoreFloat3PK(&before_small, DirectX::XMLoadFloat3(&before));
+      std::vector<uint32_t> light_small(WIDTH * HEIGHT, before_small.v);
+      std::vector<Half4> bounced = paths_raw;
+      const ComPtr<ID3D12Resource> light_texture = in_11_bits ? filled(DXGI_FORMAT_R11G11B10_FLOAT, light_small.data(), 4) : filled(DXGI_FORMAT_R16G16B16A16_FLOAT, light.data(), 8);
+      const ComPtr<ID3D12Resource> bounced_texture = filled(DXGI_FORMAT_R16G16B16A16_FLOAT, bounced.data(), 8);
+      const ComPtr<ID3D12Resource> depth_texture = filled(DXGI_FORMAT_R32_FLOAT, made.result.view_z.data(), 4);
+      CHECK(execute());
+      const Result done = run({L"NRD_FINISH_PAIR"}, {{"denoised", made.diffuse_texture.Get()}, {"denoised_shine", made.specular_texture.Get()}, {"view_z", depth_texture.Get()},
+                                                     {"light_surface", surface_texture.Get()}, {"positions", positions_texture.Get()}, {"bounce", bounced_texture.Get()},
+                                                     {"torch_light", light_texture.Get()}},
+                              Signal::COLOUR, true, 0u, L"rt_nrd_finish.hlsl");
+      CHECK(done.ran && copy(bounced_texture.Get(), bounced.data(), 8, false)
+            && copy(light_texture.Get(), in_11_bits ? static_cast<void*>(light_small.data()) : static_cast<void*>(light.data()), in_11_bits ? 4 : 8, false));
+      staging.clear();
+      const auto light_at = [&](size_t index) {
+        if (!in_11_bits) return std::array<float, 3>{half_of(light[index][0]), half_of(light[index][1]), half_of(light[index][2])};
+        DirectX::XMFLOAT3 value;
+        const DirectX::PackedVector::XMFLOAT3PK packed(light_small[index]);
+        DirectX::XMStoreFloat3(&value, DirectX::PackedVector::XMLoadFloat3PK(&packed));
+        return std::array<float, 3>{value.x, value.y, value.z};
+      };
+      expect(row + ".torch_light", [&](size_t index) {
+        const std::array<float, 3> found = light_at(index);
+        if ((one.flags & (TORCHES | PATHS_SHINE)) == 0) return found != std::array<float, 3>{BEFORE, BEFORE, BEFORE};
+        const uint32_t model = surfaces[index][3];
+        if (!finished(index) || model == 0) return found != std::array<float, 3>{};
+        const auto texel = [&](size_t word, uint32_t byte) { return static_cast<float>((surfaces[index][word] >> (byte * 8)) & 255u) / 255.f; };
+        const std::array<float, 3> matte = matte_of(index, one.flags, one.strength);
+        bool same = true;
+        for (uint32_t channel = 0; channel < 3; ++channel) {
+          const float colour = (model == 3) ? texel(1, channel) : (texel(1, channel) * texel(1, channel) * (1.f - texel(1, 3)));
+          const float shine_colour = std::max(0.01f, (model == 3) ? texel(1, 3) : (texel(1, 3) * texel(2, channel)));
+          const bool matte_too = (one.flags & PATHS) == 0;
+          const float expected = (shine(index, channel) * shine_colour) + (matte_too ? matte[channel] * colour : 0.f);
+          const float packing = 4.f * ((half_step(std::max({shine(index, 0), shine(index, 1), shine(index, 2)})) * shine_colour)
+                                       + (matte_too ? half_step(std::max({matte[0], matte[1], matte[2]})) * colour : 0.f));
+          same = same && std::abs(found[channel] - expected) <= (half_step(expected) * (in_11_bits ? ((channel == 2) ? 32.f : 16.f) : 1.f)) + packing;
+        }
+        return !same;
+      });
+      expect(row + ".bounce", [&](size_t index) {
+        if ((one.flags & PATHS) == 0 || !finished(index)) return std::memcmp(bounced[index].data(), paths_raw[index].data(), 6) != 0;
+        const std::array<float, 3> matte = matte_of(index, one.flags, one.strength);
+        const float brightest = std::max({matte[0], matte[1], matte[2]}) / one.strength;
+        bool same = true;
+        for (size_t channel = 0; channel < 3; ++channel) same = same && std::abs(half_of(bounced[index][channel]) - (matte[channel] / one.strength)) <= 4.f * half_step(brightest);
+        return !same;
+      });
+      expect(row + ".bounce_w", [&](size_t index) {
+        const float was = half_of(paths_raw[index][3]);
+        const float found = half_of(bounced[index][3]);
+        if ((one.flags & (TORCHES | PATHS)) != (TORCHES | PATHS) || !finished(index) || was != 0.f) return found != was;
+        return !(std::abs(found - std::min(positions[index][3], FAR_AWAY)) <= half_step(std::min(positions[index][3], FAR_AWAY)));
+      });
+    }
   }
   if (argc > 4) {
     std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);

@@ -47,6 +47,9 @@ caller's input lines (the probe's position is written with mad() for that reason
 - W1 fxc edge (R-107): 4 more runs (HDR on / off): seed 1 with a zero-length normal (channel_1.xyz 0.5) on every 4th
   pixel, seed 2 with a light of reach 0; W1's bar on their own gate, outside the lit share, and inside W1 dxc.
 - W1 dxc: the compute probe on the same inputs (73,728 rgb values a variant), the same bar.
+- parts (R-2412): the light put together again from `TW_POINT_LIGHT_PARTS`' two parts (matte x its colour + shine) on the
+  same records, against `TwPointLight`'s own value: within 1e-5 of it, 0 where it is 0. Controls: the colour divided out
+  instead of left out; the matte light without its division by 1 - reflectance (slm).
 - model: per slm / skinlm pair, a random stencil & 3 per pixel: 1 = the slm DXBC's value, 3 = the skinlm one's, 0 / 2
   = rgb 0 (20 pairs, bit-exact).
 - table: the variant's DXBC binds `s_ssao` exactly when the table says slm. static: fxc ps_4_0 / ps_4_1 / ps_5_0 /
