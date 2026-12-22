@@ -2411,6 +2411,7 @@ int main(int argc, char** argv) {
       CHECK(state.evaluated_frame == state.frame);
       return shared.reset;
     };
+    state.evaluated_frame = 0;  // no upscaled frame before the first
     const uint32_t first = reset_sent(0.f);
     const uint32_t still = reset_sent(0.f);
     const uint32_t jumped = reset_sent(60.f);
