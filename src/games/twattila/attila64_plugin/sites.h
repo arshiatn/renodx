@@ -191,6 +191,7 @@ enum SiteLabel : uint8_t {
   LABEL_RIGID_PART_ADD_2,
   LABEL_SOLDIER_COLOUR_LOOP,
   LABEL_SOLDIER_DEPTH_LOOP,
+  LABEL_FORMATION_SORT_ENTRY,
   LABEL_COUNT
 };
 inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
@@ -234,6 +235,7 @@ inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
     "HAS_ITEMS_3418E62", "FLAG_AHEAD_32A9B90", "LIGHT_FRAME_ENTRY", "LIGHT_PLAIN_ENTRY",
     "LIGHT_ANIMATED_ENTRY", "LIGHT_DEFINITION_ENTRY", "SOLDIER_SUBMIT_ENTRY", "SKINNED_ADD_ENTRY",
     "RIGID_PART_ADD_1", "RIGID_PART_ADD_2", "SOLDIER_COLOUR_LOOP", "SOLDIER_DEPTH_LOOP",
+    "FORMATION_SORT_ENTRY",
 };
 
 // HOOK: a function's first whole instructions, replaced by the loader's entry hook. PATCH: one instruction's
@@ -276,7 +278,7 @@ struct Site {
   std::array<uint8_t, (2 * SITE_MARGIN) + SITE_MAX_LENGTH> window = {};
 };
 
-inline constexpr std::array<Site, 160> SITES = {{
+inline constexpr std::array<Site, 161> SITES = {{
     {
         .address = 0x3416d50,
         .length = 5,
@@ -2355,6 +2357,19 @@ inline constexpr std::array<Site, 160> SITES = {{
             0x67, 0xb1, 0x54, 0x03, 0x00, 0x00, 0x00, 0x00, 0x72, 0xb1, 0x54, 0x03, 0x00, 0x00, 0x00, 0x00,
             0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x78, 0x45, 0x89,
             0xc7, 0x89, 0xcd, 0x48, 0x89, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x7453c0,
+        .length = 5,
+        .row = ROW_FORMATION_SORT,
+        .label = LABEL_FORMATION_SORT_ENTRY,
+        .kind = SITE_HOOK,
+        .group = LABEL_FORMATION_SORT_ENTRY,
+        .window = {
+            0xc0, 0x41, 0x89, 0x04, 0x24, 0x5b, 0x41, 0x5c, 0x41, 0x5d, 0x41, 0x5e, 0x41, 0x5f, 0xc3, 0x90,
+            0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0xc8, 0x00, 0x00,
+            0x00, 0xf3, 0x0f, 0x11, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         },
     },
 }};

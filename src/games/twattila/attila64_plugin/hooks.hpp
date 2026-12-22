@@ -30,6 +30,7 @@
 #include "battle_core.hpp"
 #include "battle_step.hpp"
 #include "effect_times.hpp"
+#include "formation_sort.hpp"
 #include "game_code.hpp"
 #include "hand_over.hpp"
 #include "loader_api.h"
@@ -2384,6 +2385,17 @@ static ATTILA64_GAME_CALL void RigidPartHandler(trampoline::MidContext* context)
                                                          + trampoline::RED_ZONE + RIGID_PART_ROWS));
 }
 
+// ROW_FORMATION_SORT: the men of a unit sorted to the places of its formation (formation_sort.hpp Run), or the game's own
+// sort by a tail call. Its pairs, all of them written by then, are the only memory of the game's that ours changes.
+static ATTILA64_GAME_CALL bool FormationSortEntry(const formation_sort::EmptyCosts* empty_costs, formation_sort::Pair* first,
+                                                  formation_sort::Pair* last, void* calculator, uint32_t passes,
+                                                  float limit) {
+  LogFirstCall(LABEL_FORMATION_SORT_ENTRY);
+  const auto original = reinterpret_cast<formation_sort::SortFn>(originals[LABEL_FORMATION_SORT_ENTRY]);
+  if (formation_sort::Run(original, empty_costs, first, last, calculator, passes, limit, *loader)) return true;
+  [[clang::musttail]] return original(empty_costs, first, last, calculator, passes, limit);
+}
+
 // Each hook site's hook and each mid-function site's handler, by SiteLabel; a patch site has none (patcher_test checks
 // that each label holds its own).
 static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
@@ -2421,6 +2433,7 @@ static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
   hooks[LABEL_RIGID_PART_ADD_2] = reinterpret_cast<void*>(&RigidPartHandler<LABEL_RIGID_PART_ADD_2>);
   hooks[LABEL_SOLDIER_COLOUR_LOOP] = reinterpret_cast<void*>(&SoldierColourLoopEntry);
   hooks[LABEL_SOLDIER_DEPTH_LOOP] = reinterpret_cast<void*>(&SoldierDepthLoopEntry);
+  hooks[LABEL_FORMATION_SORT_ENTRY] = reinterpret_cast<void*>(&FormationSortEntry);
   return hooks;
 }();
 // Each mid-function site's gate: its handler is called only while it is open (trampoline.hpp MidGate). The sprite
