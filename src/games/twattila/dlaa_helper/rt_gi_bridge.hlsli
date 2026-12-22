@@ -169,10 +169,12 @@ bool GiSampleVisible(RAB_Surface surface, float3 sample_position) {
 bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 sample_position) {
   return GiSampleVisible(surface, sample_position);
 }
-// RTX Remix's rule without last frame's scene [REF dxvk-remix src/dxvk/shaders/rtx/algorithm/rtxdi/RtxdiApplicationBridge.slangh:
-// 1026-1049 RAB_GetSurfaceForTemporalBiasCorrection]: a still surface asks from last frame's position, a moving one from this
-// frame's, for at its last position its own body now blocks the ray (test/tw_rt_gi part 15). From this frame's position for every
-// surface (RTXPT's, RtxdiApplicationBridge.hlsli:814-819) a tenth of the light beside a plate stays lost (part 14: 0.88 at its edge).
+// The rule of RTX Remix's direct light without last frame's scene [REF dxvk-remix src/dxvk/shaders/rtx/algorithm/rtxdi/
+// RtxdiApplicationBridge.slangh:1026-1049 RAB_GetSurfaceForTemporalBiasCorrection; pass/rtxdi/rtxdi_temporal_reuse.comp.slang:93 alone
+// sets hasStaticObjectMotion, its GI pass, restir_gi_temporal_reuse.comp.slang, does not]: a still surface asks from last frame's
+// position, a moving one from this frame's, for at its last position its own body now blocks the ray (test/tw_rt_gi part 15). From
+// this frame's position for every surface (RTXPT's, RtxdiApplicationBridge.hlsli:814-819) a tenth of the light beside a plate stays
+// lost (part 14: 0.88 at its edge).
 bool RAB_GetTemporalConservativeVisibility(RAB_Surface surface, RAB_Surface previous_surface, float3 sample_position) {
   if (surface.moved) return GiSampleVisible(surface, sample_position);
   return GiSampleVisible(previous_surface, sample_position);

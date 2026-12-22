@@ -1,6 +1,6 @@
 // The ambient occlusion's noise, filter and history in NVIDIA's form (twattila/noise.hlsli, ao_denoise.hlsli and NR11's arms
-// of bitmask_ssao.hlsli, AO_TEST_ARM, built from arms.py's ARMS_COMMIT): design D4 ao_noise, section 5.1's B1-B3, on WARP at
-// 3840 x 2160 (the passes are the arms' own .cso files, built by arms.py with the add-on build's flags). The shipped files
+// of bitmask_ssao.hlsli, AO_TEST_ARM, built from arms.py's ARMS_COMMIT): design D4 ao_noise, section 5.1's B1-B3, on the graphics
+// card at 3840 x 2160 (the passes are the arms' own .cso files, built by arms.py with the add-on build's flags). The shipped files
 // are N* (ruling_nr11.md) and W under Ray Reconstruction at Full: R shows their filter byte-equal to arm Nstar's and their
 // raw pass's pictures bit-equal to Nstar's and W's, B3 their resolve's and upsample's pictures bit-equal to Nstar's but where
 // an object's motion is not known (there the camera's, brief 12-20 10:0x), so every bar of those arms is the shipped form's.
@@ -1236,7 +1236,7 @@ void TestLine() {
 // One frame on a history whose every texel tells its place.
 void TestMotion() {
   // Both projections of a point and the motion between them as `precise` instructions (D3D11.3 functional spec 22.3.2):
-  // WARP never refactors, so only the code can tell that a driver must not either. From b11's first row the motion reads to
+  // only the code can tell that no driver may refactor them. From b11's first row the motion reads to
   // the view's size (c9): arm N's two kinds each project twice (12 dp4, 2 div); the shipped form (V16) picks each kind's
   // rows with movc on one path, its own inverse first (4 + 3 + 3 dp4, 3 div).
   for (const std::string pass : {"N\\ao_resolve", "N\\ao_upsample", "shipped\\ao_resolve", "shipped\\ao_upsample"}) {
