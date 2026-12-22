@@ -15,7 +15,7 @@ New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 $twattila = Join-Path $repairRoot 'src\games\twattila'
 $Controls = @(
   @{ Name = 'eight_rings'; Part = 'rings'; From = 'constexpr size_t MOTION_RINGS = 64;'; To = 'constexpr size_t MOTION_RINGS = 8;' },
-  @{ Name = 'no_camera'; Part = 'camera'; From = 'frame_history::KeepCamera(device, native, camera, &objects.cameras[frame & 1]);'; To = '' },
+  @{ Name = 'no_camera'; Part = 'camera'; From = 'frame_history::KeepCamera(device, native, camera, std::addressof(objects.cameras[frame & 1]));'; To = '' },
   @{ Name = 'no_reread'; Part = 'word'; From = "note_camera(camera);`n        if (!host_view(camera, &view)) return false;"; To = 'note_camera(camera);' },
   @{ Name = 'half_motion'; Part = 'word'; From = 'drawn_motion_format = DXGI_FORMAT_R32G32_FLOAT;'; To = 'drawn_motion_format = DXGI_FORMAT_R16G16_FLOAT;' },
   @{ Name = 'redrawn_with_word'; Part = 'word'; From = 'if (!in_draw && has_word) {'; To = 'if (false) {' },
@@ -32,7 +32,15 @@ $Controls = @(
   @{ Name = 'page_missed'; Part = 'kept'; From = '(known_views & 1u) != 0 && objects.last_animation_map'; To = '(known_views & 1u) != 0' },
   @{ Name = 'run_end_missed'; Part = 'kept'; From = '!bindings_kept.load(std::memory_order_relaxed) || state.objects.context != native'; To = 'state.objects.context != native' },
   @{ Name = 'context_missed'; Part = 'kept'; From = '!bindings_kept.load(std::memory_order_relaxed) || state.objects.context != native'; To = '!bindings_kept.load(std::memory_order_relaxed)' },
-  @{ Name = 'present_missed'; Part = 'kept'; From = "internal::kept_views.store(0, std::memory_order_relaxed);`n  internal::kept_buffers.store(0, std::memory_order_relaxed);"; To = '' }
+  @{ Name = 'present_missed'; Part = 'kept'; From = 'internal::ForgetKeptSlots();'; To = '' },
+  @{ Name = 'present_views_missed'; Part = 'kept'; From = "  kept_views.store(0, std::memory_order_relaxed);`n  kept_buffers.store("; To = '  kept_buffers.store(' },
+  @{ Name = 'many_missed'; Part = 'kept'; From = 'update.count >= 32u ? UINT32_MAX'; To = 'update.count >= 32u ? 0u' },
+  @{ Name = 'push_not_registered'; Part = 'kept'; From = 'reshade::register_event<reshade::addon_event::push_descriptors>(internal::OnPushDescriptors);'; To = '' },
+  @{ Name = 'effects_not_registered'; Part = 'kept'; From = 'reshade::register_event<reshade::addon_event::reshade_finish_effects>(internal::OnFinishEffects);'; To = '' },
+  @{ Name = 'camera_made_anew'; Part = 'kept'; From = 'std::addressof(objects.cameras[frame & 1])'; To = '&objects.cameras[frame & 1]' },
+  @{ Name = 'game_constants_lost'; Part = 'kept'; From = 'ID3D11Buffer* game_vs_constants = kept.vs_constants.Get();'; To = 'ID3D11Buffer* game_vs_constants = nullptr;' },
+  @{ Name = 'game_camera_lost'; Part = 'kept'; From = '(CameraOurs(objects, bound_vs_camera) ? kept.vs_camera.Get() : bound_vs_camera)'; To = '(CameraOurs(objects, bound_vs_camera) ? nullptr : bound_vs_camera)' },
+  @{ Name = 'game_views_lost'; Part = 'kept'; From = 'GameBinding(bound_views[slot], kept.our_views[slot], kept.motion_views[slot]);'; To = 'GameBinding(bound_views[slot], kept.our_views[slot], ComPtr<ID3D11ShaderResourceView>());' }
 )
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath

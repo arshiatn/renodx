@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstring>
 #include <format>
+#include <memory>
 #include <mutex>
 #include <ranges>
 #include <shared_mutex>
@@ -665,8 +666,8 @@ static std::atomic_bool bindings_kept = false;
 // The vertex stage's slots (a bit each: t0, t9-t23; b0, b11, b12) known, while `bindings_kept`, to hold what the last in-draw motion draw saw
 // or left there (InDraw's; t0: DeviceObjects::last_animation_map), so that the next one neither gets nor releases them [OURS:
 // the same bindings, less CPU; NVIDIA has no form of an add-on's own draw hook]. All are read again in the first moving draw of
-// a run (RestoreBindings, before any other draw and at the frame's end, clears `bindings_kept`), of another context and of a
-// frame (SetActive). Within a run a bit goes with whatever can change its slot:
+// a run (RestoreBindings, before any other draw and at the frame's end, clears `bindings_kept`), of another context, of a
+// frame (SetActive) and after ReShade's effects (OnFinishEffects). Within a run a bit goes with whatever can change its slot:
 //   the game's own calls, ClearState and a command list run without its state kept: ReShade's push_descriptors after them
 //     (OnPushDescriptors), as `targets_kept` goes with its bind_render_targets_and_depth_stencil;
 //   a view's resource bound for writing (D3D11 then takes the view off the inputs): both of those events. Here the captures
@@ -674,10 +675,17 @@ static std::atomic_bool bindings_kept = false;
 //     a Get saw it in its slot (D3D11 refuses one still bound for writing);
 //   the add-on's own natively set buffers and views (no event): only in a draw that is not a moving one, after OnAnyDraw (the
 //     command-wide callbacks run first), or at a present: view_share's b12, particle_layer's b0, rt_core's t0 and b0.
+// Not told by anything (as for `targets_kept`): another DLL's binds on the context under ReShade's, SwapDeviceContextState.
 // What a known slot holds is referenced, so no other object can come to its address. The shaders, the blend, depth and index
 // bindings are read each draw: utils::pipeline and the captures after the draw bind shaders without an event.
 static std::atomic_uint32_t kept_views = 0;
 static std::atomic_uint32_t kept_buffers = 0;
+
+inline void ForgetKeptSlots() {
+  kept_views.store(0, std::memory_order_relaxed);
+  kept_buffers.store(0, std::memory_order_relaxed);
+}
+
 // Unit records streamed out this frame and not yet recorded (FlushUnitRecords returns at once without).
 static std::atomic_bool unit_records_pending = false;
 // Targets 6 and 7's views (PrepareDevice): the game binding them back (a set it read while they were kept) drops them.
@@ -1703,7 +1711,9 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   if (has_word && objects.camera_frame != frame) {
     objects.previous_camera = objects.camera_frame + 1 == frame && !view.camera_cut;
     objects.camera_frame = frame;
-    frame_history::KeepCamera(device, native, camera, &objects.cameras[frame & 1]);
+    // ComPtr's own & would let go of the buffer first: one made anew each frame, and the old one, still at b11 after a draw past the
+    // frame's end, taken for the game's.
+    frame_history::KeepCamera(device, native, camera, std::addressof(objects.cameras[frame & 1]));
   }
   // Whether the draw may have a past (with Shaders::past_compute_shader; the shader answers for each of its objects).
   bool may_know = !view.camera_cut;
@@ -2410,6 +2420,12 @@ inline void OnPushDescriptors(reshade::api::command_list*, reshade::api::shader_
   }
 }
 
+// Effects drawn between two moving draws (another add-on's render_effects or render_technique): ReShade then sets the game's
+// state back natively, no event after it, and the vertex shader's buffers without D3D11.1's offsets.
+inline void OnFinishEffects(reshade::api::effect_runtime*, reshade::api::command_list*, reshade::api::resource_view, reshade::api::resource_view) {
+  ForgetKeptSlots();
+}
+
 // The game's pixel shaders as it creates them: kept where one can follow an in-draw vertex shader (its inputs, but
 // system values, among that shader's outputs: same semantic, register, components within).
 inline void OnInitPipeline(renodx::utils::pipeline::PipelineInfo* info, uint32_t subobject_count,
@@ -2565,8 +2581,7 @@ inline bool KnowsPast() { return internal::by_past.load(std::memory_order_relaxe
 // a host that keeps the motion objects meanwhile (Shogun 2) would keep an old depth alive after a resolution change.
 inline void SetActive(bool active) {
   // A present may bind anything natively: every slot is read again (internal::kept_views).
-  internal::kept_views.store(0, std::memory_order_relaxed);
-  internal::kept_buffers.store(0, std::memory_order_relaxed);
+  internal::ForgetKeptSlots();
   if (!internal::active.exchange(active, std::memory_order_relaxed) || active) return;
   ComPtr<ID3D11DepthStencilView> released;  // after the lock
   const std::unique_lock lock(internal::state.mutex);
@@ -2790,6 +2805,7 @@ inline void Install(const Shaders& shaders, MakeView make_view) {
                                                  }});
     reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(internal::OnBindRenderTargets);
     reshade::register_event<reshade::addon_event::push_descriptors>(internal::OnPushDescriptors);
+    reshade::register_event<reshade::addon_event::reshade_finish_effects>(internal::OnFinishEffects);
   }
   // Units: the game's writes of their animation pages.
   if (std::ranges::any_of(shaders.shaders, [](const MotionShader& shader) { return shader.kind == MotionKind::UNIT; })) {
@@ -2804,6 +2820,7 @@ inline void Uninstall() {
   renodx::utils::command_action::Unregister(internal::OnAnyDraw);
   reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(internal::OnBindRenderTargets);
   reshade::unregister_event<reshade::addon_event::push_descriptors>(internal::OnPushDescriptors);
+  reshade::unregister_event<reshade::addon_event::reshade_finish_effects>(internal::OnFinishEffects);
   reshade::unregister_event<reshade::addon_event::map_texture_region>(internal::OnMapTextureRegion);
   reshade::unregister_event<reshade::addon_event::update_texture_region>(internal::OnUpdateTextureRegion);
   renodx::utils::pipeline::UnregisterOnInitCallback(internal::OnInitPipeline);

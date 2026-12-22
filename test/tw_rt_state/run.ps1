@@ -19,7 +19,9 @@ Set-Location -LiteralPath $testBuild
 $Controls = @(
   @{ Name = 'first_draw'; From = 'runtime.main_view_frame == runtime.frame && !runtime.address_space_capture) {'; To = '!runtime.address_space_capture) {' },
   @{ Name = 'chain'; From = 'runtime.main_view_frame == runtime.frame && !runtime.address_space_capture) {'; To = 'runtime.main_view_frame == runtime.frame) {' },
-  @{ Name = 'cascades'; From = '!cascade_draw && !cascade_captures && host.main_view'; To = '!cascade_draw && host.main_view' }
+  @{ Name = 'cascades'; From = '!cascade_draw && !cascade_captures && host.main_view'; To = '!cascade_draw && host.main_view' },
+  @{ Name = 'keep_untold'; From = 'host.scene_draw != nullptr || std::ranges::any_of(shaders, [](const SceneShader& shader) { return !shader.cascade_keep.empty(); });'; To = 'host.scene_draw != nullptr;' },
+  @{ Name = 'scene_draw_untold'; From = 'host.scene_draw != nullptr || std::ranges::any_of(shaders, [](const SceneShader& shader) { return !shader.cascade_keep.empty(); });'; To = 'std::ranges::any_of(shaders, [](const SceneShader& shader) { return !shader.cascade_keep.empty(); });' }
 )
 if ($NoControls) { $Controls = @() }
 $twattila = Join-Path $repairRoot 'src\games\twattila'

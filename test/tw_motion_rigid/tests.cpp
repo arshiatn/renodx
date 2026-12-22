@@ -71,10 +71,13 @@
 //           moving, stopped again), as before. CONTROL: past_compute_shader set for it (the count must change: with the
 //           word nothing is drawn again, ruling V32).
 //   T-KEPT  (R-2372) the vertex stage's slots kept known through a run (object_motion.hpp kept_views): 35 draws a frame of soldiers,
-//           rigid objects, a leaf, a cloth and the ocean, between them the game's calls that change a slot (told as ReShade tells them)
-//           and the add-on's own that tell nothing: the motions, their targets, the picture and its depth byte-equal to a run that
-//           reads every slot again before each draw, no known slot wrong. CONTROLS (run.ps1, part kept): each thing that makes a slot
-//           unknown left out. Its digest is the read-again run's: equal to an older header's, whose draws read every slot.
+//           rigid objects, a leaf, a cloth and the ocean, between them the game's calls that change a slot (told through what Install
+//           registered, as ReShade tells them), another add-on's effects and the add-on's own binds that tell nothing: the motions,
+//           their targets, the picture and its depth byte-equal to a run that reads every slot again before each draw, no known slot
+//           wrong; in both runs none of the game's own buffers and views at our slots lost (bound, or kept to be put back, after
+//           each draw). CONTROLS (run.ps1, part kept): each thing that makes a slot unknown left out, a listener not registered, a
+//           binding of the game's not kept. Its digest is the read-again run's: equal to an older header's, whose draws read every
+//           slot.
 //   COST    (ruling V34; part "cost", only when named: run.ps1 -Cost) V27's cost: 64 full-screen layers in the draw, the
 //           game's draw timed with the motion in 32 and in 16 bits (half_motion's exe). Untimed numbers, no bar.
 //   CPU     (R-2372; part "cpu", only when named: this exe and one with the header before) DrawObjectMotion's CPU time a frame over the
@@ -113,6 +116,16 @@
 
 extern "C" __declspec(dllexport) const char* const NAME = "Attila rigid motion by place test";
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("log: %s\n", message); }
+
+// ReShade's events: who listens to each now, and an event raised to them.
+static std::map<reshade::addon_event, std::vector<void*>> listeners;
+extern "C" __declspec(dllexport) void ReShadeRegisterEvent(reshade::addon_event event, void* listener) { listeners[event].push_back(listener); }
+extern "C" __declspec(dllexport) void ReShadeUnregisterEvent(reshade::addon_event event, void* listener) { std::erase(listeners[event], listener); }
+
+template <reshade::addon_event EVENT, typename... Arguments>
+static void Raise(const Arguments&... arguments) {
+  for (void* listener : listeners[EVENT]) reinterpret_cast<typename reshade::addon_event_traits<EVENT>::decl>(listener)(arguments...);
+}
 
 using Microsoft::WRL::ComPtr;
 namespace om = twattila::object_motion;
@@ -2379,25 +2392,23 @@ static void TestKept() {
     size_t in_draw = 0;
     size_t known = 0;  // slots taken as known, over the draws
     size_t wrong = 0;  // of them, holding something else
+    size_t lost = 0;   // of the game's buffers and views at our slots, over the draws
     size_t written = 0;  // pixels with a motion of their own
     size_t reused = 0;   // cameras made at the address of one still known
   };
   // `kept`: as the add-on draws; else every slot read again before each draw.
   const auto run = [&](bool kept) {
     std::vector<om::MotionShader> rows;
-    auto& signatures = om::internal::pixel_shaders.draw_signatures;
-    std::remove_reference_t<decltype(signatures)> all;
     for (size_t kind = KINDS; kind-- > 0;) {
       Start(&hosts[kind], *ROWS[kind]);
       rows.insert(rows.begin(), hosts[kind].rows[0]);
-      all.insert(all.begin(), signatures[0]);
     }
-    signatures = all;
-    auto& shaders = om::internal::state.shaders;
+    om::Shaders shaders = om::internal::state.shaders;
     shaders.shaders = rows;
     shaders.unit_records_compute_shader = hosts[UNITS].unit_records_code;
     shaders.capture_pixel_shader = hosts[DRAPED].capture_code;
-    om::internal::make_view.store([](ID3D11Buffer* camera, om::View* view) { return camera == main_camera && MakeView(camera, view); });
+    // As the add-on installs it: the game's calls below reach what it registered.
+    om::Install(shaders, [](ID3D11Buffer* camera, om::View* view) { return camera == main_camera && MakeView(camera, view); });
     frame_number = 1000;
     camera_now = Camera(-0.05f, 1.5f, -20.f);
     time_now = 1.f;
@@ -2433,29 +2444,61 @@ static void TestKept() {
     const auto mirror_camera = MakeBuffer(36 * 16, D3D11_BIND_CONSTANT_BUFFER, strange.data());
     const auto motion = MakeBuffer(32, D3D11_BIND_STREAM_OUTPUT);
     const auto motions = MakeBuffer(32 * MOST, D3D11_BIND_VERTEX_BUFFER);
+    Seen seen;
+    // The game's own at the slots that ours take too (b11, b12, t9-t23), as last set by it or, natively, for it.
+    std::array<ID3D11Buffer*, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT> game_buffers = {};
+    std::array<ID3D11ShaderResourceView*, 32> game_views = {};
+    // Each of them must be bound now, or be what is put back for ours that is. Two cases are not made here, as they lose a view of the
+    // game's with every slot read again too: under a null of ours (the ocean's slots without a texture, t16-t23: no vertex shader of the
+    // games with an ocean's row reads t9 or up), and under a view of ours that D3D11 takes off because its table is bound for writing:
+    // by the game (it cannot), or by a frame's first rigid draw (BeginPasts, t14 and t15) with nothing but moving draws since one past
+    // the last frame's end.
+    const auto count_lost = [&] {
+      const auto& kept_bindings = om::internal::state.in_draw;
+      const bool ours = om::internal::bindings_kept.load();
+      for (const auto& [slot, our, game] : {std::tuple{om::internal::CAMERA_SLOT, kept_bindings.our_vs_camera.Get(), kept_bindings.vs_camera.Get()},
+                                            std::tuple{om::internal::MOTION_SLOT, kept_bindings.our_vs_constants.Get(), kept_bindings.vs_constants.Get()}}) {
+        ComPtr<ID3D11Buffer> bound;
+        context->VSGetConstantBuffers(slot, 1, bound.GetAddressOf());
+        seen.lost += ((ours && bound && bound.Get() == our ? game : bound.Get()) != game_buffers[slot] ? 1u : 0u);
+      }
+      for (UINT slot = 0; slot < om::internal::MOTION_VIEWS; ++slot) {
+        ComPtr<ID3D11ShaderResourceView> bound;
+        context->VSGetShaderResources(om::internal::DEFORMED_SRV_SLOT + slot, 1, bound.GetAddressOf());
+        const auto* game = (ours && bound && bound == kept_bindings.our_views[slot] ? kept_bindings.motion_views[slot] : bound).Get();
+        seen.lost += (game != game_views[om::internal::DEFORMED_SRV_SLOT + slot] ? 1u : 0u);
+      }
+    };
     // The game's calls: made, then told as ReShade tells them.
     const auto tell = [](Stage stages, Type type, UINT first, UINT count) {
-      om::internal::OnPushDescriptors(&cmd_list, stages, {}, 0, {.binding = first, .count = count, .type = type});
+      const reshade::api::descriptor_table_update update = {.binding = first, .count = count, .type = type};
+      Raise<reshade::addon_event::push_descriptors>(&cmd_list, stages, reshade::api::pipeline_layout{}, 0u, update);
     };
     const auto set_buffer = [&](UINT slot, ID3D11Buffer* buffer) {
+      game_buffers[slot] = buffer;
       context->VSSetConstantBuffers(slot, 1, &buffer);
       tell(Stage::vertex, Type::constant_buffer, slot, 1);
     };
     const auto set_views = [&](UINT slot, const std::vector<ID3D11ShaderResourceView*>& views) {
+      std::ranges::copy(views, game_views.begin() + slot);
       context->VSSetShaderResources(slot, static_cast<UINT>(views.size()), views.data());
       tell(Stage::vertex, Type::shader_resource_view, slot, static_cast<UINT>(views.size()));
     };
     const auto tell_targets = [](const std::vector<ID3D11RenderTargetView*>& targets) {
       std::vector<reshade::api::resource_view> handles;
       for (auto* target : targets) handles.push_back({reinterpret_cast<uint64_t>(target)});
-      om::internal::OnBindRenderTargets(&cmd_list, static_cast<uint32_t>(handles.size()), handles.data(), {0});
+      Raise<reshade::addon_event::bind_render_targets_and_depth_stencil>(&cmd_list, static_cast<uint32_t>(handles.size()), handles.data(), reshade::api::resource_view{});
+    };
+    // A buffer the add-on's own code sets at b12 without a call of the game's: from then on it stands for the game's.
+    const auto set_natively = [&] {
+      game_buffers[om::internal::MOTION_SLOT] = game_constants.Get();
+      context->VSSetConstantBuffers(om::internal::MOTION_SLOT, 1, game_constants.GetAddressOf());
     };
     const auto bind_all = [&](size_t kind, size_t index) {
       BindGame(hosts[kind], vertices[index].Get(), instances[index].Get(), depth_less.Get());
       tell(Stage::vertex, Type::constant_buffer, 0, 4);
       tell_targets({color_views[0].Get(), color_views[1].Get(), color_views[2].Get()});
     };
-    Seen seen;
     const auto count_known = [] {
       const auto known = om::internal::KnownSlots(context.Get());
       return static_cast<size_t>(std::popcount(known.views) + std::popcount(known.buffers));
@@ -2499,6 +2542,7 @@ static void TestKept() {
       } else {
         om::internal::RestoreBindings(context.Get());  // OnMovingDraw
       }
+      count_lost();
       context->DrawInstanced(VERTICES, 1, 0, 0);
       ++index;
     };
@@ -2598,6 +2642,10 @@ static void TestKept() {
       draw(UNITS);
       set_views(0, {pages[0].view.Get()});
       draw(UNITS);
+      // Every slot at once.
+      std::vector<ID3D11ShaderResourceView*> many(game_views.begin(), game_views.end());
+      many[om::internal::DEFORMED_SRV_SLOT + 2] = stray.view.Get();
+      set_views(0, many);
       draw(UNITS);
       context->OMSetRenderTargets(1, pages[0].target.GetAddressOf(), nullptr);
       tell_targets({pages[0].target.Get()});
@@ -2608,6 +2656,8 @@ static void TestKept() {
       draw(UNITS);
       // All state gone (ClearState, a command list run without keeping it), the game's set again.
       context->ClearState();
+      game_buffers = {};
+      game_views = {};
       tell(Stage::all, Type::shader_resource_view, 0, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT);
       tell(Stage::all, Type::constant_buffer, 0, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT);
       tell(Stage::all, Type::unordered_access_view, 0, D3D11_1_UAV_SLOT_COUNT);
@@ -2628,6 +2678,17 @@ static void TestKept() {
       // The bones packed again into the page still bound.
       pack(1, 0.1 + (0.05 * frame));
       draw(UNITS);
+      {
+        // Another add-on's effects drawn here: ReShade sets the state back after them, no call of it told, the buffers without offsets.
+        std::array<ID3D11Buffer*, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT> buffers = {};
+        context->VSGetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
+        Raise<reshade::addon_event::reshade_finish_effects>(static_cast<reshade::api::effect_runtime*>(nullptr), &cmd_list, reshade::api::resource_view{},
+                                                            reshade::api::resource_view{});
+        context->VSSetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
+        for (auto* buffer : buffers) {
+          if (buffer != nullptr) buffer->Release();
+        }
+      }
       draw(UNITS);
       // A table of ours still bound for writing while it is set (refused), let go without a call of the game's.
       output = om::internal::state.objects.placement_uavs[om::internal::state.objects.placement_index ^ 1].Get();
@@ -2639,7 +2700,8 @@ static void TestKept() {
       draw(UNITS);
       // A draw that is not a moving one: the game's bindings back, a buffer of the add-on's own set without a call of the game's.
       om::internal::RestoreBindings(context.Get());
-      context->VSSetConstantBuffers(om::internal::MOTION_SLOT, 1, game_constants.GetAddressOf());
+      count_lost();
+      set_natively();
       draw(UNITS);
       if (kept && frame + 1 == FRAMES) {
         // The game's device lost its place to another: nothing is known of that one's context.
@@ -2654,7 +2716,8 @@ static void TestKept() {
       // A moving draw after the frame's end, still bound at the present, where the add-on sets a buffer without a call of the game's.
       draw(UNITS);
       om::SetActive(true);
-      context->VSSetConstantBuffers(om::internal::MOTION_SLOT, 1, game_constants.GetAddressOf());
+      seen.wrong += count_known();  // none is known past it (the views' part: the next frame's targets, bound first, would hide it)
+      set_natively();
       Require(index <= ORDER.size(), "more draws than things");
       seen.motions.push_back(ReadBuffer(motions.Get(), 32 * MOST));
       const auto& objects = om::internal::state.objects;
@@ -2668,7 +2731,14 @@ static void TestKept() {
                               Digest(ReadTexture(colors[1].Get(), 16)), Digest(ReadTexture(colors[2].Get(), 16)), Digest(ReadTexture(depth_texture.Get(), 4))});
     }
     om::internal::RestoreBindings(context.Get());
+    count_lost();
     om::SetActive(false);
+    om::Uninstall();
+    for (const auto& [event, still] : listeners) {
+      constexpr std::array EVENTS = {reshade::addon_event::bind_render_targets_and_depth_stencil, reshade::addon_event::push_descriptors,
+                                     reshade::addon_event::reshade_finish_effects};
+      Require(still.empty() || std::ranges::find(EVENTS, event) == EVENTS.end(), "Uninstall leaves no listener");
+    }
     return seen;
   };
   const Seen again = run(false);
@@ -2683,13 +2753,14 @@ static void TestKept() {
   for (const auto& frame : again.targets) {
     for (const uint64_t target : frame) digest = (digest ^ target) * 0x100000001B3ull;
   }
-  const bool good = draws_differ == 0 && targets_differ == 0 && kept.wrong == 0 && kept.reused == 0 && again.known == 0;
+  const bool good = draws_differ == 0 && targets_differ == 0 && kept.wrong == 0 && kept.lost == 0 && again.lost == 0 && kept.reused == 0 && again.known == 0;
   const bool drawn = kept.draws == again.draws && kept.in_draw == again.in_draw && kept.written > 100000 && kept.known > kept.draws * 4;
   Check(control_header.empty() ? good && drawn : !good,
         control_header.empty() ? "T-KEPT the slots kept known: every draw as with each slot read again" : "CONTROL T-KEPT " + control_header + " must fail",
-        std::format("{} draws ({} in the draw) in {} frames, {} pixels with a motion of their own; {} slots taken as known, {} of them wrong; differ: {} draws' motions, {} of "
-                    "{} targets; every slot read again: digest 0x{:016X}",
-                    kept.draws, kept.in_draw, FRAMES, kept.written, kept.known, kept.wrong, draws_differ, targets_differ, kept.targets.size() * 6, digest));
+        std::format("{} draws ({} in the draw) in {} frames, {} pixels with a motion of their own; {} slots taken as known, {} of them wrong; the game's own lost {} "
+                    "(every slot read again: {}); differ: {} draws' motions, {} of {} targets; every slot read again: digest 0x{:016X}",
+                    kept.draws, kept.in_draw, FRAMES, kept.written, kept.known, kept.wrong, kept.lost, again.lost, draws_differ, targets_differ,
+                    kept.targets.size() * 6, digest));
 }
 
 // CPU (R-2372 M1; part "cpu", only when named, no bar here): DrawObjectMotion's CPU time a frame over the 12-20 stress replay's

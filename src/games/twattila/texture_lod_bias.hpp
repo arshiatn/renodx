@@ -118,16 +118,14 @@ inline std::shared_ptr<Slots> SlotsFor(reshade::api::device* device, bool create
   return result;
 }
 
-inline bool Immediate(reshade::api::command_list* cmd_list) {
-  return cmd_list->get_device()->get_api() == reshade::api::device_api::d3d11
-         && reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE;
-}
-
 // The Slots of `cmd_list`'s device where it is its immediate context and has some, else null (`held`: keeps looked-up ones).
 inline Slots* ImmediateSlots(reshade::api::command_list* cmd_list, std::shared_ptr<Slots>* held) {
   auto* tracked = tracked_slots.load(std::memory_order_acquire);
   if (tracked != nullptr && tracked->commands == cmd_list) return tracked;
-  if (!Immediate(cmd_list)) return nullptr;
+  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11
+      || reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) {
+    return nullptr;
+  }
   *held = SlotsFor(cmd_list->get_device(), false);
   return held->get();
 }
@@ -277,7 +275,7 @@ inline void SetTracking(reshade::api::command_queue* queue, bool tracking) {
       state->game[slot].Attach(current[slot]);
       state->bound[slot] = reinterpret_cast<uintptr_t>(current[slot]);
     }
-    state->commands = cmd_list;
+    if (state->commands != cmd_list) state->commands = cmd_list;  // ImmediateSlots reads it without the lock
     internal::tracked_slots.store(state.get(), std::memory_order_release);
     internal::tracking_devices.fetch_add(1u, std::memory_order_relaxed);
   } else {

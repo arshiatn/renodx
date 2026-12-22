@@ -25,7 +25,8 @@
 // 10. Dynamic draws past a full share (R-2372 M2): a host with a main_view test takes them out before their camera and depth are
 //    read, and leaves the scene, step for step, as one without it (every draw goes the whole way): the frame's first draw marks
 //    the main view, a new address space's chain goes on, a draw that fits is captured after them, and where cascades are
-//    captured the last draw's camera is theirs. CONTROLS (run.ps1): each condition of the early return left out.
+//    captured the last draw's camera is theirs. InstallScene says where that is: a scene shader with cascade_keep, or a host
+//    whose own test finds the scene's draws. CONTROLS (run.ps1): each condition of the early return, and of that, left out.
 // tests.exe [left_out: part 10 alone] [control: its difference must be found]; or cpu (R-2372: the left-out draws' CPU time, a number)
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -450,6 +451,15 @@ int main(int argc, char** argv) {
     const auto host = core::internal::host;
     const bool clip_captures = core::internal::clip_captures;
     const bool ray_tracing = std::exchange(bridge.ray_tracing, true);
+    const auto installed_cascades = [](std::span<const uint8_t> cascade_keep, bool (*scene_draw)(ID3D11DeviceContext*, core::SceneShader*)) {
+      const std::array shaders = {core::SceneShader{.hash = 0x5EED0011}, core::SceneShader{.hash = 0x5EED0012, .cascade_keep = cascade_keep}};
+      core::InstallScene(shaders, {.scene_draw = scene_draw});
+      core::UninstallScene();
+      return std::exchange(core::internal::cascade_captures, false);
+    };
+    constexpr std::array<uint8_t, 4> KEEP = {};
+    const bool cascades_known = !installed_cascades({}, nullptr) && installed_cascades(KEEP, nullptr)
+                                && installed_cascades({}, [](ID3D11DeviceContext*, core::SceneShader*) { return false; });
     const LeftOutRun whole = RunLeftOut(device.Get(), immediate.Get(), &cmd_list, false);
     const LeftOutRun early = RunLeftOut(device.Get(), immediate.Get(), &cmd_list, true);
     core::internal::host = host;
@@ -463,10 +473,10 @@ int main(int argc, char** argv) {
     }
     const auto& after_first = early.steps.front();
     const auto& after_fitting = early.steps[4];
-    const bool good = differ == 0 && after_first[0] == 9000 && after_first[1] == 0 && after_first[5] == 0 && after_first[7] == 3000 && after_fitting[1] == 1;
+    const bool good = cascades_known && differ == 0 && after_first[0] == 9000 && after_first[1] == 0 && after_first[5] == 0 && after_first[7] == 3000 && after_fitting[1] == 1;
     std::printf("10 %zu draws round a full share: %zu steps leave another scene than with every draw's camera and depth read (digest 0x%016llX); cameras read %u against "
-                "%u\n",
-                early.steps.size(), differ, static_cast<unsigned long long>(digest), early.cameras, whole.cameras);
+                "%u; InstallScene's cascades %s\n",
+                early.steps.size(), differ, static_cast<unsigned long long>(digest), early.cameras, whole.cameras, (cascades_known ? "right" : "wrong"));
     if (control) {
       CHECK(!good);
       return 0;
