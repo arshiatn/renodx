@@ -17655,7 +17655,6 @@ class RtScene12 {
       for (UINT row = 0; row < side; ++row) {
         std::memcpy(bytes + (uint64_t{pitch} * ((face * side) + row)), texels.data() + (size_t{side} * 8 * ((face * side) + row)), size_t{side} * 8);
       }
-      // COMMON is promoted to COPY_DEST by the copy and decays after the list.
       const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = environment_.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = face};
       const D3D12_TEXTURE_COPY_LOCATION from = {
           .pResource = upload.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
@@ -17664,6 +17663,9 @@ class RtScene12 {
       list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
     }
     upload->Unmap(0, nullptr);
+    // The copy promoted it to COPY_DEST, which a texture without simultaneous access keeps after the list.
+    const auto copied = Transition(environment_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+    list->ResourceBarrier(1, &copied);
     if (!RunRecorderList(list)) {
       *report = "RENODX_TW_PLAY_ENVIRONMENT: its copy failed";
       return false;
