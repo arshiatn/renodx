@@ -839,16 +839,19 @@ static void* CopyTaskRecords(void* task, SiteLabel label, uint8_t* ring, const u
 // prefetched on this thread, so that the drawing thread's draw loop over the same range, right after the write, gets
 // them from this core's L2 by a transfer inside the core complex (or from its L3 after an eviction) instead of memory
 // [OURS: helper-thread prefetching (Collins et al., ISCA 2001) placed in the game's own parallel phase]. It reads only
-// what the game's task reads next. Then, while the unit copy is live (ROW_UNIT_COPY), the range is copied here and the
-// game's execute does not run; else the game's task with its own frame (a tail call).
+// what the game's task reads next. Then, while the soldier runs row is live (ROW_SOLDIER_RUNS), the range's parts that
+// can start a new draw are marked (soldier_runs.hpp MarkRuns; it also reads the part before the range and the meshes),
+// and while the unit copy is live (ROW_UNIT_COPY), the range is copied here and the game's execute does not run; else
+// the game's task with its own frame (a tail call).
 static ATTILA64_GAME_CALL void* ListWarmEntry(void* task) {
   LogFirstCall(LABEL_LIST_WARM_ENTRY);
   const uint32_t first = battle_step::At<uint32_t>(task, TASK_RANGE_FIRST);
   const uint32_t end = battle_step::At<uint32_t>(task, TASK_RANGE_END);
   const bool copies = unit_copy.live.load(std::memory_order_relaxed);
+  const bool runs = soldier_runs::state.live.load(std::memory_order_acquire);
   // The game reads the body only for a range that is not empty (0x354ca22); `<` keeps these loops bounded where the
   // game's `!=` would not, and a reversed range runs the game's own code.
-  if (first < end && (list_warm_prefetches || copies)) {
+  if (first < end && (list_warm_prefetches || copies || runs)) {
     void* body = battle_step::At<void*>(task, TASK_BODY);
     void* list = battle_step::At<void*>(body, BODY_LIST);
     const uint8_t* const* const instances = battle_step::At<const uint8_t* const*>(list, LIST_ITEMS);
@@ -857,6 +860,9 @@ static ATTILA64_GAME_CALL void* ListWarmEntry(void* task) {
         // 5 lines at 8-byte alignment, 6 at worst.
         PrefetchLines(reinterpret_cast<uintptr_t>(instances[index]), SOLDIER_INSTANCE_BYTES);
       }
+    }
+    if (runs) {
+      soldier_runs::MarkRuns(list, instances, first, end, battle_step::At<uint32_t>(body, BODY_FIRST_RING_INDEX));
     }
     if (copies) {
       void* target = battle_step::At<void*>(body, BODY_TARGET);
@@ -870,22 +876,44 @@ static ATTILA64_GAME_CALL void* ListWarmEntry(void* task) {
 }
 
 // ROW_SOLDIER_RUNS: the drawing thread's loops over a chunk of soldier parts, and the submit function they draw through
-// (every mesh's, also from other threads).
+// (every mesh's, also from other threads). A chunk the row plays goes to the game's loop as the list of its heads
+// alone; a call with no parts (the game makes them at a mesh whose first part has a shader set) passes as it is.
 static ATTILA64_GAME_CALL void SoldierColourLoopEntry(void* node, void* tracker, void* list, void* view, uint32_t begin,
                                                       uint32_t end) {
   LogFirstCall(LABEL_SOLDIER_COLOUR_LOOP);
   const auto original = reinterpret_cast<SoldierColourFn>(originals[LABEL_SOLDIER_COLOUR_LOOP]);
+  if (soldier_runs::Begin(tracker, list, begin, end)) {
+    if (soldier_runs::state.checking) {
+      original(node, tracker, list, view, begin, end);
+    } else {
+      original(node, tracker, &soldier_runs::state.short_list, view, 0, soldier_runs::state.head_count);
+    }
+    soldier_runs::End(*loader);
+    return;
+  }
   [[clang::musttail]] return original(node, tracker, list, view, begin, end);
 }
 static ATTILA64_GAME_CALL void SoldierDepthLoopEntry(void* node, void* tracker, void* list, uint32_t begin, uint32_t end) {
   LogFirstCall(LABEL_SOLDIER_DEPTH_LOOP);
   const auto original = reinterpret_cast<SoldierDepthFn>(originals[LABEL_SOLDIER_DEPTH_LOOP]);
+  if (soldier_runs::Begin(tracker, list, begin, end)) {
+    if (soldier_runs::state.checking) {
+      original(node, tracker, list, begin, end);
+    } else {
+      original(node, tracker, &soldier_runs::state.short_list, 0, soldier_runs::state.head_count);
+    }
+    soldier_runs::End(*loader);
+    return;
+  }
   [[clang::musttail]] return original(node, tracker, list, begin, end);
 }
 static ATTILA64_GAME_CALL void MeshSubmitEntry(void* mesh, void* context, void* view, void* technique, uint8_t* dirty,
                                                uint32_t count, void* buffer, uint32_t* start, uint32_t flags, void* state,
                                                uint32_t skip_draw) {
   const auto original = reinterpret_cast<MeshSubmitFn>(originals[LABEL_MESH_SUBMIT]);
+  if (count != 0 && start == soldier_runs::state.start.load(std::memory_order_relaxed)) {
+    count = soldier_runs::ExpandRuns(mesh, count);
+  }
   [[clang::musttail]] return original(mesh, context, view, technique, dirty, count, buffer, start, flags, state, skip_draw);
 }
 

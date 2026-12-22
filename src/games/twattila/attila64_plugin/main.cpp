@@ -2212,6 +2212,11 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       loader->log("renodx_attila64: soldier runs: SoldierRuns 0 in [Attila64Plugin.Values], the game's loops run");
     } else {
       soldier_runs::state.start_pending.store(true, std::memory_order_relaxed);
+      if (const int check_key = std::max(-1, values_int(INI_SOLDIER_RUNS_CHECK, -1)); check_key >= 0) {
+        soldier_runs::state.checks_left = static_cast<uint32_t>(check_key);
+        soldier_runs::state.check_parts = 0;
+        loader->log("renodx_attila64: soldier runs: test key SoldierRunsCheck=%d", check_key);
+      }
     }
   }
   // A test key: the core count the contact split's helper cap uses in place of the CPU's. With the row's site in,
