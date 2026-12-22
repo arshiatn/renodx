@@ -4615,9 +4615,11 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   };
   part_done(3);
   const bool traced = dlaa_bridge::TraceScene(native, request);
+  const bool di_asked_before = runtime.di_frame + 1 == runtime.frame;
   runtime.di_frame = ((traced && di_ask) ? runtime.frame : UINT64_MAX);
-  // This request's answer came with the last DI request's: whether that one ran the passes (logged at each change).
-  if (runtime.settings.torch_di) {
+  // This request's answer came with the last DI request's: whether that one ran the passes (logged at each change). Only where
+  // this frame and the last both asked: a trace without torches in view clears the bit.
+  if (di_ask && di_asked_before) {
     // The helper may be writing it for this request already (a steady request returns before its answer).
     const bool di_ok = traced
                        && (std::atomic_ref(dlaa_bridge::bridge.shared->rt_di_ok).load(std::memory_order_acquire)
@@ -6484,6 +6486,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   internal::runtime.depth_seen = {};
   internal::runtime.game_ao.Reset();
   internal::runtime.ambient_off_source.Reset();
+  internal::runtime.trace_depth.Reset();
   internal::runtime.indirect_arguments_buffer.Reset();
   if (internal::runtime.objects.device.Get() == native) {
     internal::runtime.objects = {};
