@@ -603,6 +603,9 @@ int wmain(int argc, wchar_t** argv) {
   using namespace twattila::attila64_plugin::test;
 
   std::setvbuf(stdout, nullptr, _IONBF, 0);
+  // A crash (a planted fault's) ends the test with its exit code and no window.
+  SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+  WerSetFlags(WER_FAULT_REPORTING_NO_UI);
   if (argc < 2) {
     std::printf("SKIPPED: formation_sort_test needs the game's Linux executable\n");
     return EXIT_SKIPPED;
