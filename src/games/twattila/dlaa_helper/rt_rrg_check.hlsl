@@ -28,13 +28,12 @@ RWStructuredBuffer<RrgTile> tiles : register(u0);
 
 groupshared RrgTile thread_sums[2][THREADS * THREADS];
 
-// One pixel of a signal into its thread's sum: rgb the light's mean, else r alone.
+// One pixel of a signal into its thread's sum: the light's mean of rgb, else r alone, whatever the others hold.
 void Count(float3 input, float3 output, bool light, inout RrgTile sum) {
-  const float3 weights = light ? (1.f / 3.f) : float3(1.f, 0.f, 0.f);
   const bool finite = light ? all(isfinite(output)) : isfinite(output.r);
-  sum.input_sum += dot(input, weights);
+  sum.input_sum += light ? dot(input, 1.f / 3.f) : input.r;
   if (finite) {
-    sum.output_sum += dot(output, weights);
+    sum.output_sum += light ? dot(output, 1.f / 3.f) : output.r;
   } else {
     ++sum.not_finite;
   }

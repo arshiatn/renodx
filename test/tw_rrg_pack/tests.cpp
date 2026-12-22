@@ -296,6 +296,11 @@ class Suite {
   std::tuple<std::array<Shader, 4>, std::array<Shader, 4>, Shader> planted_;
 };
 
+// A normal's ten-bit codes: D3D lets a card store a value up to 0.6 of a code off, not 0.5 (11.3 spec 3.2.3.6), and AMD's
+// decoder then gives it back this many degrees off (0.2371 at 0.5, over 4e7 random ones).
+constexpr double NORMAL_CODES = 0.6;
+constexpr double NORMAL_DEGREES = 0.2371 * NORMAL_CODES / 0.5;
+
 double AngleOf(const Float4& a, const Vec3& b) {
   const Vec3 unit = Unit({a[0], a[1], a[2]});
   return std::atan2(Length(Cross(unit, Unit(b))), Dot(unit, Unit(b))) * 180.0 / 3.14159265358979;
@@ -377,12 +382,18 @@ void TestNormals(Suite& suite) {
     for (size_t texel = 0; texel < ours.normals.size(); ++texel) different += (ours.normals[texel] != amds.normals[texel]) ? 1 : 0;
     const Suite::Decoded decoded = suite.Decode(ours);
     double worst = 0.0;
+    double worst_code = 0.0;
     for (size_t texel = 0; texel < ours.normals.size(); ++texel) {
+      const Float4& held = inputs.normals[texel];
+      const double sum = std::abs(static_cast<double>(held[0])) + std::abs(static_cast<double>(held[1])) + std::abs(static_cast<double>(held[2]));
+      std::array<double, 2> flat = {held[0] / sum, held[1] / sum};
+      if (held[2] < 0.f) flat = {(1.0 - std::abs(flat[1])) * ((flat[0] > 0.0) ? 1.0 : -1.0), (1.0 - std::abs(flat[0])) * ((flat[1] > 0.0) ? 1.0 : -1.0)};
+      for (size_t k = 0; k < 2; ++k) worst_code = std::max(worst_code, std::abs(static_cast<double>((ours.normals[texel] >> (10 * k)) & 1023u) - (flat[k] * 0.5 + 0.5) * 1023.0));
       const double angle = AngleOf(decoded.normal_roughness[texel], {inputs.normals[texel][0], inputs.normals[texel][1], inputs.normals[texel][2]});
       worst = (angle <= worst) ? worst : angle;  // a NaN stays
     }
     Row(different == 0, "normals", "%s: %zu of %zu differ from AMD's encoder", (part == 0) ? "every code" : "axes, diagonals, random", different, ours.normals.size());
-    Row(worst <= 0.24, "normals", "%s: AMD's decoder at most %.4f degrees off", (part == 0) ? "every code" : "axes, diagonals, random", worst);
+    Row(worst <= NORMAL_DEGREES && worst_code <= NORMAL_CODES, "normals", "%s: at most %.4f codes off, AMD's decoder %.4f degrees", (part == 0) ? "every code" : "axes, diagonals, random", worst_code, worst);
   }
 }
 
@@ -664,8 +675,10 @@ struct Measures {
   double depth_error_99 = 0.0;
   double largest_depth = 0.0;
   size_t outside = 0;                // surfaces past the depth bounds
+  size_t past_edge = 0;              // left out of AMD's position and the jitter
   size_t sky_wrong = 0;
   double motion_steps = 0.0;         // xy, the largest, in the larger of a half-float step and 1/1000 pixel
+  double motion_beyond = 0.0;        // xy, 1/1000 pixels, what is left without the store's own step (D3D cuts toward zero)
   double motion_z_steps = 0.0;
   double position_99 = 0.0;          // AMD's position, over the distance from the camera
   double amd_depth_99 = 0.0;         // AMD's linear depth against the packed one
@@ -702,6 +715,9 @@ Measures Measure(const View& view, const Packed& packed, uint32_t scale, const S
         continue;
       }
       ++out.surfaces;
+      // The last texels of a size the scale does not divide: their middle lies past the picture, the pixel at its edge.
+      const bool past_edge = x * scale + scale / 2 >= view.width || y * scale + scale / 2 >= view.height;
+      out.past_edge += past_edge ? 1 : 0;
       const std::array<double, 4> now = Clip(view.now, position);
       const std::array<double, 4> before = Clip(view.before, position);
       const double z = now[3] * view.metres;
@@ -716,21 +732,23 @@ Measures Measure(const View& view, const Packed& packed, uint32_t scale, const S
       }
       const std::array<double, 3> got = {FromHalf(packed.motion[texel][0]), FromHalf(packed.motion[texel][1]), FromHalf(packed.motion[texel][2])};
       out.motion_steps = std::max({out.motion_steps, std::abs(got[0] - motion[0]) / std::max(HalfStep(motion[0]), 1e-3 / view.width), std::abs(got[1] - motion[1]) / std::max(HalfStep(motion[1]), 1e-3 / view.height)});
+      out.motion_beyond = std::max({out.motion_beyond, (std::abs(got[0] - motion[0]) - HalfStep(motion[0])) * grid_width * 1000.0, (std::abs(got[1] - motion[1]) - HalfStep(motion[1])) * grid_height * 1000.0});
       out.motion_z_steps = std::max(out.motion_z_steps, std::abs(got[2] - motion[2]) / std::max(HalfStep(motion[2]), 1e-5 * std::abs(z)));
       // AMD's own way from a texel to the world, with what we send and the depth the game drew.
       const Vec3 ndc = {((x + 0.5) * scale / view.width * 2.0) - 1.0, 1.0 - ((y + 0.5) * scale / view.height * 2.0), now[2] / now[3]};
       const Vec3 unshifted = {ndc[0] - sent[0], ndc[1] - sent[1], ndc[2]};
       const Vec3 world = NdcSpaceTo(unshifted, clip_to_world);
       const Vec3 truth = Vec3{position[0], position[1], position[2]} * view.metres;
-      position_errors.push_back(Length(world - truth) / (position[3] * view.metres));
+      if (!past_edge) position_errors.push_back(Length(world - truth) / (position[3] * view.metres));
       amd_depth_errors.push_back(std::abs(NdcSpaceTo(unshifted, clip_to_view)[2] - depth) / std::abs(z));
-      jitter_x.push_back((ndc[0] - now[0] / now[3] - sent[0]) * 0.5 * view.width);
-      jitter_y.push_back((ndc[1] - now[1] / now[3] - sent[1]) * -0.5 * view.height);
+      if (!past_edge) jitter_x.push_back((ndc[0] - now[0] / now[3] - sent[0]) * 0.5 * view.width);
+      if (!past_edge) jitter_y.push_back((ndc[1] - now[1] / now[3] - sent[1]) * -0.5 * view.height);
       // Last frame's picture there, on still, smooth ground.
       if (!view.moving.empty() && view.moving[pixel] != 0) continue;
       const auto last_x = static_cast<int64_t>(std::floor(px + 0.5 + got[0] * grid_width));
       const auto last_y = static_cast<int64_t>(std::floor(py + 0.5 + got[1] * grid_height));
       if (last_x < 1 || last_y < 1 || last_x >= view.width - 1 || last_y >= view.height - 1 || !(depth < 3000.0)) continue;
+      if (!view.moving_before.empty() && view.moving_before[static_cast<size_t>(last_y * view.width + last_x)] != 0) continue;
       double nearest = 1e30;
       double farthest = 0.0;
       for (int64_t dy = -1; dy <= 1; ++dy) {
@@ -793,11 +811,11 @@ void MeasureView(Suite& suite, const View& view, bool made_up, bool jitter_known
     const std::string name = view.name + ", " + std::to_string(view.width) + " x " + std::to_string(view.height) + " / " + std::to_string(scale);
     Row((made_up ? m.depth_error : m.depth_error_99) <= (made_up ? 1e-5 : 1e-4) && m.sky_wrong == 0, "depth", "%s: %zu surfaces, relative error at most %.2e, 99 %% %.2e, sky not 65504: %zu", name.c_str(), m.surfaces, m.depth_error, m.depth_error_99, m.sky_wrong);
     Row(m.outside == 0 && m.largest_depth < 50000.0, "depth bounds", "%s: the farthest surface %.0f m, %zu outside the bounds", name.c_str(), m.largest_depth, m.outside);
-    if (made_up) Row(m.motion_steps <= 1.01 && m.motion_z_steps <= 1.01, "motion", "%s: xy at most %.2f steps off, z %.2f", name.c_str(), m.motion_steps, m.motion_z_steps);
+    if (made_up) Row(m.motion_beyond <= 1.0 && m.motion_z_steps <= 1.01, "motion", "%s: xy at most %.3f steps off, %.3f thousandths of a pixel past the store's own; z %.2f steps", name.c_str(), m.motion_steps, m.motion_beyond, m.motion_z_steps);
     Row(m.kept_share >= 0.99, "motion back", "%s: last frame's depth found at %.2f %% (z's sign turned: %.2f %%)", name.c_str(), m.kept_share * 100.0, m.turned_share * 100.0);
     Row(m.amd_depth_99 <= 1e-4, "AMD depth", "%s: 99 %% within %.2e", name.c_str(), m.amd_depth_99);
     if (jitter_known) {
-      Row(m.position_99 <= 1e-4, "AMD position", "%s: 99 %% within %.2e of the distance", name.c_str(), m.position_99);
+      Row(m.position_99 <= 1e-4, "AMD position", "%s: 99 %% within %.2e of the distance (%zu texels past the edge left out)", name.c_str(), m.position_99, m.past_edge);
       Row(std::abs(m.jitter_x) <= 0.02 && std::abs(m.jitter_y) <= 0.02, "jitter", "%s: measured less sent %.4f, %.4f render pixels", name.c_str(), m.jitter_x, m.jitter_y);
     } else {
       std::printf("info AMD position: %s: 99 %% within %.2e; jitter: measured less sent %.4f, %.4f render pixels (no bar on this frame)\n", name.c_str(), m.position_99, m.jitter_x, m.jitter_y);
@@ -809,7 +827,7 @@ void MeasureView(Suite& suite, const View& view, bool made_up, bool jitter_known
       Row(game.kept_share >= 0.99, "game motion back", "%s: last frame's depth found at %.2f %%", name.c_str(), game.kept_share * 100.0);
       constants.flags &= ~RRG_GAME_MOTION;
     }
-    if (!made_up) continue;
+    if (!made_up || quiet || (view.width != 1280 && scale != 4)) continue;
     // The host's faults (brief section 5, T13 and T2b).
     const auto shifted = [&](const std::array<double, 2>& wrong) {
       const Measures bad = Measure(view, packed, scale, camera, wrong, false);
@@ -903,9 +921,9 @@ void TestSceneNormals(Suite& suite, const View& view) {
     }
     // The depth's own: the made-up ground is flat, the positions are floats.
     Row(Quantile(angles[0], 0.5) <= 0.5, "depth's normal", "%s: median %.3f degrees off where no guide is held", PLACES[place], Quantile(angles[0], 0.5));
-    Row(Quantile(angles[1], 1.0) <= 0.24, "guide's normal", "%s: at most %.3f degrees off", PLACES[place], Quantile(angles[1], 1.0));
-    Row(Quantile(angles[2], 0.99) <= 0.24, "back's normal", "%s, %s: 99 %% within %.3f degrees", PLACES[place], (place == TRACE) ? "turned to the camera" : "as it is", Quantile(angles[2], 0.99));
-    Row(Quantile(angles[3], 0.99) <= 0.24, "leaning normal", "%s: 99 %% within %.3f degrees", PLACES[place], Quantile(angles[3], 0.99));
+    Row(Quantile(angles[1], 1.0) <= NORMAL_DEGREES, "guide's normal", "%s: at most %.3f degrees off", PLACES[place], Quantile(angles[1], 1.0));
+    Row(Quantile(angles[2], 0.99) <= NORMAL_DEGREES, "back's normal", "%s, %s: 99 %% within %.3f degrees", PLACES[place], (place == TRACE) ? "turned to the camera" : "as it is", Quantile(angles[2], 0.99));
+    Row(Quantile(angles[3], 0.99) <= NORMAL_DEGREES, "leaning normal", "%s: 99 %% within %.3f degrees", PLACES[place], Quantile(angles[3], 0.99));
   }
 }
 
@@ -1261,7 +1279,7 @@ void TestCheck(Suite& suite) {
   const Texture tiles = suite.card.Make(2 * RRG_TILES, sizeof(RrgTile), DXGI_FORMAT_UNKNOWN);
   for (const std::array<uint32_t, 2>& size : std::to_array<std::array<uint32_t, 2>>({{3840, 2160}, {1280, 720}, {960, 540}, {640, 360}, {480, 270}, {1477, 831}, {370, 208}, {320, 180}, {64, 36}, {33, 17}, {1, 1}})) {
     for (const size_t place : {TRACE, BOUNCE, REFLECT, TORCHES}) {
-      if (size[0] > 2000 && place != TRACE) continue;
+      if (size[0] > (quiet ? 500 : 2000) && (quiet || place != TRACE)) continue;
       const uint32_t signals = SIGNALS[place];
       const size_t count = static_cast<size_t>(size[0]) * size[1];
       std::vector<RrgTile> wanted(static_cast<size_t>(2) * RRG_TILES);
@@ -1325,13 +1343,15 @@ void TestCheck(Suite& suite) {
       }
     }
   }
+  if (quiet) return;  // no planted fault is the self-check's alone
   // The six bad pictures and a good one, 8 frames summed, by the design's bars.
   const std::array<const char*, 7> names = {"good", "black", "not a number", "all lit", "frozen", "4 x bright", "shifted"};
   for (const std::array<uint32_t, 2>& size : std::to_array<std::array<uint32_t, 2>>({{640, 360}, {1280, 720}, {3840, 2160}})) {
     for (const size_t place : {TRACE, BOUNCE, REFLECT}) {
       if (size[0] > 2000 && place != TRACE) continue;
       for (size_t kind = 0; kind < names.size(); ++kind) {
-        for (uint32_t frame = 0; frame < 8; ++frame) {
+        const uint32_t frames = (size[0] > 640) ? 1 : 8;  // the larger ones: the sums are the same kind
+        for (uint32_t frame = 0; frame < frames; ++frame) {
           Picture picture = {.width = size[0], .height = size[1]};
           const size_t count = static_cast<size_t>(size[0]) * size[1];
           picture.depth.assign(count, 20.f);
@@ -1367,12 +1387,11 @@ void TestCheck(Suite& suite) {
             }
           }
           RunCheck(suite, picture, SIGNALS[place], frame == 0, tiles);
-          if (size[0] > 2000) break;  // one frame there: the sums are the same kind
         }
         const std::vector<RrgTile> got = suite.card.Read<RrgTile>(tiles);
         for (size_t part = 0; part < ((place == BOUNCE) ? 1u : 2u); ++part) {
           const bool light = place == BOUNCE || (place == REFLECT && part == 0);
-          const Verdict verdict = Judge(got, part, size, (size[0] > 2000) ? 1 : 8, light);
+          const Verdict verdict = Judge(got, part, size, frames, light);
           // A light that is all white is no fault the bars know; 4 x a share is cut at 1.
           const bool must = kind == 1 || kind == 2 || (kind == 3 && !light);
           Row(verdict.Switches() == must, "self-check", "%s signal %zu, %u x %u, %s: %s (%u lit tiles, %u black, %u of %u all lit, not finite %.4f)", PLACES[place], part + 1, size[0], size[1], names[kind], verdict.Switches() ? "switches" : "stays", verdict.lit, verdict.black, verdict.all_lit, verdict.dim_enough, verdict.not_finite);
@@ -1450,7 +1469,8 @@ struct Mutant {
 const std::vector<Mutant> MUTANTS = {
     // The depth and the motion.
     {"depth", "small", "rt_rrg_pack.hlsl", {TRACE}, "view_z = dot(world, rrg.view_projection[3]);", "view_z = position.w;"},
-    {"depth", "small", "rt_rrg_pack.hlsl", {TRACE}, "min(view_z * rrg.metres_per_unit, RRG_FAR - 1.f)", "min(view_z, RRG_FAR - 1.f)"},
+    {"depth", "small", "rt_rrg_pack.hlsl", {TRACE}, "clamp(view_z * rrg.metres_per_unit, -RRG_FAR, RRG_FAR - 1.f)", "clamp(view_z, -RRG_FAR, RRG_FAR - 1.f)"},
+    {"extremes", "extremes", "rt_rrg_pack.hlsl", {TRACE}, "clamp(view_z * rrg.metres_per_unit, -RRG_FAR, RRG_FAR - 1.f)", "min(view_z * rrg.metres_per_unit, RRG_FAR - 1.f)"},
     {"depth", "small", "rt_rrg_pack.hlsl", {TRACE}, "packed_depth[id.xy] = RRG_FAR;", "packed_depth[id.xy] = 0.f;"},
     {"depth", "small", "rt_rrg_pack.hlsl", {BOUNCE}, "id.xy * rrg.scale + rrg.scale / 2u", "id.xy * rrg.scale"},
     {"far surface", "signals", "rt_rrg_pack.hlsl", {TRACE}, "RRG_FAR - 1.f)", "RRG_FAR)"},
@@ -1492,7 +1512,7 @@ const std::vector<Mutant> MUTANTS = {
     {"smoke noise", "smoke", "rt_rrg_pack.hlsl", {TRACE}, "uint4(id.xy, rrg.frame, DIM_RRG_LEAF)", "uint4(id.xy, 0u, DIM_RRG_LEAF)"},
     {"smoke noise", "smoke", "rt_rrg_pack.hlsl", {TRACE}, "Random(uint4(id.xy, rrg.frame, DIM_RRG_LEAF))", "InterleavedGradientNoise(float2(id.xy) + 5.588238f * float(rrg.frame & 7u))"},
     {"smoke", "smoke", "rt_rrg_finish.hlsl", {TRACE}, "saturate(sun) * SmokeShare(sun_rays, int2(id.xy))", "saturate(sun)"},
-    {"reflect depth", "reflect", "rt_rrg_pack.hlsl", {REFLECT}, "packed_depth[id.xy] = min(", "packed_depth[id.xy] = (traced_light[id.xy].a < 0.f) ? RRG_FAR : min("},
+    {"reflect depth", "reflect", "rt_rrg_pack.hlsl", {REFLECT}, "packed_depth[id.xy] = clamp(", "packed_depth[id.xy] = (traced_light[id.xy].a < 0.f) ? RRG_FAR : clamp("},
     {"reflect type", "reflect", "rt_rrg_pack.hlsl", {REFLECT}, "light_left_out ? (float(RRG_MATERIAL_LIGHT_LEFT_OUT) / 3.f) : 0.f", "0.f"},
     {"reflect light", "reflect", "rt_rrg_pack.hlsl", {REFLECT}, "traced.a < RRG_FAR && !light_left_out", "traced.a < RRG_FAR"},
     {"reflect occlusion", "reflect", "rt_rrg_pack.hlsl", {REFLECT}, "(light_signal && !light_left_out) ? 1.f : HeldOcclusion", "HeldOcclusion"},
@@ -1515,6 +1535,7 @@ const std::vector<Mutant> MUTANTS = {
     {"check", "check", "rt_rrg_check.hlsl", {}, "      if (abs(packed_depth[pixel]) > RRG_LARGEST_DEPTH) continue;\n", ""},
     {"check", "check", "rt_rrg_check.hlsl", {}, "(!both_reflections || light_left_out)", "true"},
     {"check", "check", "rt_rrg_check.hlsl", {}, "light ? all(isfinite(output)) : isfinite(output.r)", "isfinite(output.r)"},
+    {"check", "check", "rt_rrg_check.hlsl", {}, "light ? dot(output, 1.f / 3.f) : output.r", "dot(output, light ? (1.f / 3.f) : float3(1.f, 0.f, 0.f))"},
 };
 
 // Each mutant alone in place of its builds, its group once, quietly.

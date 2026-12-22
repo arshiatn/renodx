@@ -102,7 +102,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     return;
   }
   // A surface past the bounds goes through as it is, but only the sky holds RRG_FAR: the finish knows it by that.
-  packed_depth[id.xy] = min(view_z * rrg.metres_per_unit, RRG_FAR - 1.f);
+  packed_depth[id.xy] = clamp(view_z * rrg.metres_per_unit, -RRG_FAR, RRG_FAR - 1.f);
 
   // Where the pixel was last frame, UV, y down, without jitter, and how much deeper it was: "PreviousUV - CurrentUV",
   // "PreviousLinearDepth - CurrentLinearDepth" (H motionVectors; the host's motionVectorScale is 1). The UV of the grid
