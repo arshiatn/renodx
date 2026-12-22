@@ -4,13 +4,14 @@
 # (psycho35.hlsli), whose call gains Musa's own clip_point default (100) and human_gamut_conditioning:
 #   m1: human_gamut_conditioning true (the row); m0: false (the add-on's call before 0e543e1c: the CONTROL, must fail).
 # Each runs as part 9a's -Before side against this tree's PsychoV35 (D1-D3) as "ours" (must stay at 0 failures).
-# Test-only: the add-on's files are not changed. On WARP (CPU, no GPU lock), amd64. -CMakeCache: the build tree whose fxc
-# to use (a worktree without a build: the main checkout's). Logs to tools\tw\testbin\musa_edges\last_run.txt (UTF-8).
-param([string]$Musa = '58170a0ff', [string]$CMakeCache = '')
+# Test-only: the add-on's files are not changed. On the graphics card (tw_run_on_card.ps1's shared ticket; -NoLock: the caller holds it), amd64. -CMakeCache: the build tree whose fxc
+# to use (a worktree without a build: the main checkout's). Logs to tools\tw\testbin\musa_edges\last_run.txt (UTF-8), or in -OutDir.
+param([string]$Musa = '58170a0ff', [string]$CMakeCache = '', [string]$OutDir = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_psychov35'
-$testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\musa_edges'
+$testBuild = if ($OutDir) { $OutDir } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\musa_edges' }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 $cache = @('build\CMakeCache.txt', 'build32\CMakeCache.txt') | ForEach-Object { Join-Path $repairRoot $_ } |
          Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
@@ -60,18 +61,17 @@ if ($LASTEXITCODE -ne 0) { throw 'PsychoV35 test compile failed' }
 $ErrorActionPreference = 'Stop'
 $lastRun = Join-Path $testBuild 'last_run.txt'
 Remove-Item -LiteralPath $lastRun -ErrorAction SilentlyContinue
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$env:RENODX_TW_TEST_WARP = '1'
 $exitCodes = @()
+$record = if ($env:RENODX_TW_TEST_STEP -ne 'build') { Enter-CardTicket 'tw_psychov35 musa_edges' 1 2 -NoLock:$NoLock }
 try {
   foreach ($arm in @('m1', 'm0')) {
     "=== $arm (part 9a's CONTROL column = Musa's copy, human_gamut_conditioning $(if ($arm -eq 'm1') { 'true' } else { 'false' }))" |
         ForEach-Object { $_; Add-Content -Encoding utf8 -LiteralPath $lastRun -Value $_ }
-    & (Join-Path $testBuild 'psychov35_edges.exe') (Join-Path $testBuild $arm) (Join-Path $testBuild 'ours') '--edges' |
+    Invoke-OnCard (Join-Path $testBuild 'psychov35_edges.exe') @((Join-Path $testBuild $arm), (Join-Path $testBuild 'ours'), '--edges') -RamGb 2 -NoLock |
         ForEach-Object { $_; Add-Content -Encoding utf8 -LiteralPath $lastRun -Value $_ }
     $exitCodes += "$arm $LASTEXITCODE"
   }
 } finally {
-  $env:RENODX_TW_TEST_WARP = $callerWarp
+  if ($record) { Exit-GpuLock -Record $record }
 }
 "exit codes: $($exitCodes -join ', ')" | ForEach-Object { $_; Add-Content -Encoding utf8 -LiteralPath $lastRun -Value $_ }
