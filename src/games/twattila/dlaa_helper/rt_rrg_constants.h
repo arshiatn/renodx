@@ -23,6 +23,8 @@
 // Check: finish's t40-t44 and t46; u0 the RrgTile buffer (structured).
 // The first signal: the sun, a diffuse light or a reflections' light; the second: the ambient, the specular occlusion or the
 // torches' specular light. A place without one of them leaves its two registers null and its bit in `signals` clear.
+// The host dispatches pack and finish in groups of 8 x 8 pixels over `size`, the check as RRG_TILES_X x RRG_TILES_Y groups, a tile
+// each.
 // Compiled names: RT_RRG_PACK_<place>, RT_RRG_FINISH_<place>, RT_RRG_CHECK.
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_RRG_CONSTANTS_H_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_RRG_CONSTANTS_H_
