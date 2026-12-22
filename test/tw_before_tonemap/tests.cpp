@@ -679,9 +679,9 @@ float4 ps(float4 position : SV_Position) : SV_Target {
       device->CreateDepthStencilView(texture.Get(), &view, display.read_only.GetAddressOf());
       return display;
     };
-    const Display large = make_display(W, H);
-    const Display small = make_display(SMALL_W, SMALL_H);
-    const Display* display = &large;
+    const Display full_display = make_display(W, H);
+    const Display half_display = make_display(SMALL_W, SMALL_H);
+    const Display* display = &full_display;
     const Target eight_bit = MakeTarget(W, H, DXGI_FORMAT_R8G8B8A8_UNORM);
     ComPtr<ID3D11RenderTargetView> multisampled;
     {
@@ -691,7 +691,7 @@ float4 ps(float4 position : SV_Position) : SV_Target {
       device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf());
       device->CreateRenderTargetView(texture.Get(), nullptr, multisampled.GetAddressOf());
     }
-    CHECK("W0", vertex && pixel && quad_buffer && indices && over && added && tested_depth && rasterizer && large.read_only && small.read_only
+    CHECK("W0", vertex && pixel && quad_buffer && indices && over && added && tested_depth && rasterizer && full_display.read_only && half_display.read_only
                     && eight_bit.rtv && multisampled);
 
     // The context's state with the output merger's, the rasterizer's and the draw's own.
@@ -1063,12 +1063,12 @@ float4 ps(float4 position : SV_Position) : SV_Target {
         return written() && rest == 0;
       };
       ComPtr<ID3D11DepthStencilView> kept = dsv;
-      display = &small;
+      display = &half_display;
       mock_device.back_buffer.texture.width = SMALL_W;
       mock_device.back_buffer.texture.height = SMALL_H;
-      dsv = small.depth;
+      dsv = half_display.depth;
       CHECK("W13", exact(small_scene) && runtime.render_width == 1280);
-      display = &large;
+      display = &full_display;
       mock_device.back_buffer.texture.width = W;
       mock_device.back_buffer.texture.height = H;
       dsv = kept;
