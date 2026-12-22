@@ -100,6 +100,9 @@ constexpr uint32_t RAYS_RETRY_FRAMES = 60;
 constexpr float OBJECT_BLOCKED = 1.f / 16.f;
 // The game's sun shadow-map pass's pixel shaders (the census's "shadow map render" family; sorted).
 constexpr std::array<uint32_t, 8> SHADOW_MAP_SHADERS = {0x338AA7E8, 0x55DC36D4, 0x74025FE8, 0x88D38D93, 0x8EF277DA, 0x920A6850, 0x976EA15C, 0xE046E148};
+// Its vertex shaders for the forests' sprites, which it turns toward the sun. They stay in the map while the rays replace
+// it [OURS: a card that turns to the camera or the sun has no shape of its own for the rays; the replay leaves them out].
+constexpr std::array<uint32_t, 2> SPRITE_CASTERS = {0x40B1E645, 0x61E4A91D};
 
 using Microsoft::WRL::ComPtr;
 
@@ -119,7 +122,8 @@ struct State {
   float vbao_exact = 0.f;  // the Exact Depth Samples row (live): 1 each GT-VBAO sample's depth at its own place (GT-VBGI's always)
   // The Ground Debug View row (live): 0 off, 1 the ground mask's red, 2 our sun visibility, 3 the ground's occlusion.
   float debug_view = 0.f;
-  // The Rays Replace Shadow Maps row (live): the rays in place of the game's shadow-map term; off, the darker of the two
+  // The Rays Replace Shadow Maps row (live): the rays in place of the game's shadow maps, which keep the forests' sprites
+  // alone (SkipsShadowMapDraw): the two multiplied; off, the darker of the two
   // on the ground and the rays' umbra over the game's factor on objects (until a run proves the rays hold the maps' casters).
   float replace_maps = 0.f;
   // With it, the game's sun shadow map's render target (its pass's first draw's), whose draws are skipped.
@@ -151,7 +155,7 @@ struct State {
   bridge::SharedTexture visibility;  // R32F: the traced sun visibility for the D3D9 pass
   // The frame whose rays (or Bend's march: never with the objects' rays) it holds, with or in place of the game's maps.
   uint32_t visibility_frame = UINT32_MAX;
-  // The object shaders' s15 (RGBA16F: the visibility, alpha 1 where they take it) and its pass (rt_object_visibility).
+  // The object shaders' s15 (RGBA16F: their shadow-map factor x alpha + x) and its pass (rt_object_visibility).
   bridge::SharedTexture object_visibility;
   ComPtr<ID3D11ComputeShader> object_copy;
   ComPtr<ID3D11Buffer> object_settings;
@@ -206,6 +210,7 @@ struct State {
   bridge::SharedTexture reflection;
   uint32_t reflection_frame = UINT32_MAX;
   ComPtr<IDirect3DTexture9> unlit;  // s13 / the bounce's s14 when untraced: (1, 0, 0, 0), the game's shading
+  ComPtr<IDirect3DTexture9> maps_alone;  // s15 when untraced: (0, 0, 0, 1), the game's shadow maps
   // The guide targets (render targets 1-3 from the trace until the bloom: `guides_frame`'s main pass, bound beside a
   // frame-sized scene target), what the gather reads of them, and the frame the helper's guides hold; last frame's eye.
   bridge::SharedTexture guide_albedo;  // B8G8R8A8: oC1
@@ -370,8 +375,8 @@ inline bool SceneWanted() {
 // Rays Replace Shadow Maps: whether a D3D9 draw goes into the game's sun shadow map (its target learned from the first
 // draw of SHADOW_MAP_SHADERS into a target that isn't frame-sized) while the rays stand in for every reader the census
 // found (the ground mask's pre-pass and the 642 patched object and water shaders): last frame's rays shown, this frame's
-// recording whole (its trace shown), the eye under Rays Off Above. The game's clear and resolves stay: a frame whose
-// trace fails shades from the cleared map; the next draws the map again.
+// recording whole (its trace shown), the eye under Rays Off Above. The forests' sprites stay in it. The game's clear and
+// resolves stay: a frame whose trace fails shades from the forests' map; the next draws the whole map again.
 inline bool SkipsShadowMapDraw(reshade::api::command_list* cmd_list) {
   const auto& bridge = bridge::state;
   if (state.replace_maps == 0.f || !state.objects || bridge.render_target == 0u || bridge.render_target_is_frame_sized) return false;
@@ -387,7 +392,9 @@ inline bool SkipsShadowMapDraw(reshade::api::command_list* cmd_list) {
                               .c_str());
   }
   return bridge.render_target == state.shadow_map_target && state.visibility_frame != UINT32_MAX && state.visibility_frame + 1 == bridge.frame
-         && replay::state.previous_whole && !state.above_ceiling;
+         && replay::state.previous_whole && !state.above_ceiling
+         && std::ranges::find(SPRITE_CASTERS, renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::vertex_shader))
+                == SPRITE_CASTERS.end();
 }
 
 // The ground's sun shadows once a frame (the rays, Bend's march or both) into the ground mask, before the main pass draws
@@ -821,8 +828,8 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
     run(state.copy.Get(), visibility, state.visibility.work_uav.Get());
     state.visibility_frame = bridge.frame;
     if (state.objects) {
-      const std::array<float, 4> blocked = {(state.replace_maps != 0.f ? 2.f : OBJECT_BLOCKED), 0.f, 0.f, 0.f};
-      context->UpdateSubresource(state.object_settings.Get(), 0, nullptr, blocked.data(), 0, 0);
+      const std::array<float, 4> mode = {OBJECT_BLOCKED, (state.replace_maps != 0.f ? 1.f : 0.f), 0.f, 0.f};
+      context->UpdateSubresource(state.object_settings.Get(), 0, nullptr, mode.data(), 0, 0);
       context->CSSetConstantBuffers(0, 1, state.object_settings.GetAddressOf());
       run(state.object_copy.Get(), visibility, state.object_visibility.work_uav.Get());
       context->CSSetConstantBuffers(0, 1, NO_CONSTANTS.data());
@@ -1018,9 +1025,11 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
   const std::array<IDirect3DSurface9*, 1> mask_target = {mask_surface.Get()};
   const std::array<IDirect3DBaseTexture9*, 1> shaded = {state.visibility.host.Get()};
   if (visibility != nullptr && state.replace_maps != 0.f) {
-    // The rays in place of the game's shadow maps: the pre-pass (0x8588D239) writes only their term into the mask's red.
-    // A frame without a trace keeps the game's.
-    bridge::DrawQuad(host, mask_target, state.shadows.Get(), shaded, {}, {{D3DRS_COLORWRITEENABLE, D3DCOLORWRITEENABLE_RED}});
+    // The rays x the game's shadow maps, which hold the forests' sprites alone then (SkipsShadowMapDraw): the pre-pass
+    // (0x8588D239) writes only their term into the mask's red. A frame without a trace keeps the game's.
+    bridge::DrawQuad(host, mask_target, state.shadows.Get(), shaded, {},
+                     {{D3DRS_ALPHABLENDENABLE, TRUE}, {D3DRS_SEPARATEALPHABLENDENABLE, FALSE}, {D3DRS_BLENDOP, D3DBLENDOP_ADD},
+                      {D3DRS_SRCBLEND, D3DBLEND_DESTCOLOR}, {D3DRS_DESTBLEND, D3DBLEND_ZERO}, {D3DRS_COLORWRITEENABLE, D3DCOLORWRITEENABLE_RED}});
   } else if (visibility != nullptr || state.bend) {
     // The rays or Bend with the game's shadow maps (the shadows they miss): the darker of the two. The rays keep the
     // maps' term until a run proves they hold the maps' casters (the sprite-drawn imposters, off-screen casters).
@@ -1032,9 +1041,9 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
 }
 
 // The patched shaders' textures, read by VPOS (point, clamped: one texel a pixel): s15 the sun visibility (the object
-// shaders' shadow: the rays' where its alpha is 1, rt_object_visibility's), s14 the ambient
+// shaders' shadow: the maps' factor x its alpha + x, rt_object_visibility's), s14 the ambient
 // occlusion (the terrain's; with the bounce x it, yzw the light), s13 the reflection (the water's); white or
-// (1, 0, 0, 0) (the game's shading: alpha 0 keeps its shadow maps) unless `traced` this frame.
+// (1, 0, 0, 0) (the game's shading), s15 (0, 0, 0, 1) (its shadow maps) unless `traced` this frame.
 inline void BindTraced(IDirect3DDevice9* host, bool traced) {
   const auto bind = [host](DWORD stage, IDirect3DTexture9* texture) {
     host->SetTexture(stage, texture);
@@ -1049,7 +1058,7 @@ inline void BindTraced(IDirect3DDevice9* host, bool traced) {
   // shadow maps there without O1).
   if (state.objects || state.traced_bounce != 0) {
     const bool shadowed = state.objects && traced && state.visibility_frame == bridge::state.frame;
-    bind(15, shadowed ? state.object_visibility.host.Get() : state.unlit.Get());
+    bind(15, shadowed ? state.object_visibility.host.Get() : state.maps_alone.Get());
   }
   if (state.bounce) {
     bind(14, (traced && state.bounce_frame == bridge::state.frame) ? state.ground_light.host.Get() : state.unlit.Get());
@@ -1082,6 +1091,7 @@ inline void BindUntraced(IDirect3DDevice9* host) {
   };
   make_texel(D3DCOLOR_ARGB(255, 255, 255, 255), std::addressof(state.unshadowed));
   make_texel(D3DCOLOR_ARGB(0, 255, 0, 0), std::addressof(state.unlit));
+  make_texel(D3DCOLOR_ARGB(255, 0, 0, 0), std::addressof(state.maps_alone));
   BindTraced(host, false);
 }
 
@@ -1333,6 +1343,7 @@ inline void ReleaseHost() {
   state.shadows.Reset();
   state.unshadowed.Reset();
   state.unlit.Reset();
+  state.maps_alone.Reset();
   state.bound_frame = UINT32_MAX;
   // At the old size, and nothing in a new one until the next bloom writes it.
   state.kept_depth.Reset();

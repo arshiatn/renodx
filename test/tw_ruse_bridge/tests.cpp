@@ -2720,14 +2720,16 @@ int main(int argc, char** argv) {
             }
           }
           count.lit_red /= static_cast<double>(std::max<size_t>(lit, 1));
-          // The objects' s15: x the visibility, alpha 1 where they take it (the rays' umbra; everywhere when replacing).
+          // The objects' s15: the game's factor x alpha + x (the rays' umbra alone; when replacing the rays x the factor).
           const std::vector<uint8_t> objects = ReadHost(host, rays.object_visibility.host_surface.Get(), 8);
           for (size_t index = 0; index < expected.size(); ++index) {
-            const float sun = Half(objects, index * 4);
-            const float taken = Half(objects, (index * 4) + 3);
-            const bool want = count.replaced || sun < ruse::ray_tracing::OBJECT_BLOCKED;
-            if (taken != (want ? 1.f : 0.f)) ++count.object_alpha_wrong;
-            if (expected[index] == 0 && taken == 1.f) ++count.object_shadowed;
+            const float added = Half(objects, index * 4);
+            const float kept = Half(objects, (index * 4) + 3);
+            const bool right = count.replaced ? (added == 0.f && kept >= 0.f && kept <= 1.f)
+                                              : ((added == 0.f && kept == 1.f) || (kept == 0.f && added < ruse::ray_tracing::OBJECT_BLOCKED));
+            if (!right) ++count.object_alpha_wrong;
+            // The factor of an object the game's maps leave lit.
+            if (expected[index] == 0 && kept + added < ruse::ray_tracing::OBJECT_BLOCKED) ++count.object_shadowed;
           }
           if (traced.empty()) {
             // The rays' start positions (the helper's, metres) against the CPU's ground hits at D3D9's pixel centres in the
@@ -2784,8 +2786,8 @@ int main(int argc, char** argv) {
       CHECK(depth_scale_error < 0.005 && jitter_error < 0.001 && jitter_error_without > 0.4 && ahead_error < 0.1);
       for (const Count& count : traced) {
         CHECK(count.shadowed_right * 10 >= expected_shadowed * 9 && count.lit_right * 100 >= expected_lit * 99);
-        // Lit: the game's 0.5 kept, or the rays' 1 in its place.
-        CHECK(std::abs(count.lit_red - (count.replaced ? 255.0 : 128.0)) < 2.0);
+        // Lit: the game's 0.5 (replacing: the maps' forests, times the rays' 1).
+        CHECK(std::abs(count.lit_red - 128.0) < 2.0);
         CHECK(count.object_alpha_wrong == 0 && count.object_shadowed * 10 >= expected_shadowed * 9);
       }
 
