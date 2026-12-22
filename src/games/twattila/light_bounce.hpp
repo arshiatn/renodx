@@ -60,7 +60,8 @@
 // resolve), the prepare pass
 // (light_bounce_prepare: light, position and normal per texel, t46-t47; with Multi-Bounce the last trace's output at
 // t41 too) and its levels at 1/2 to 1/32 of that
-// (light_bounce_levels: the trace's far samples read them, in the texture cache), then the trace (light_bounce_trace)
+// (light_bounce_levels: the trace's far samples read them, in the texture cache; in Attila's 64-bit build with Back-Face
+// Rejection the planes of its samples first, light_bounce_planes), then the trace (light_bounce_trace)
 // into the raw target (light_bounce_trace, the history at t41 for Checkerboard), the resolve (light_bounce_resolve: this
 // frame and the last frames' bounce held within the frame's neighbourhood) into one of two history textures, reading
 // the other (t41) and the last frame's camera (b10, a copy made after each trace), and with the Denoiser
@@ -133,7 +134,7 @@ struct Sliders {
   float msaa_pixel = 0.f;  // 1: with the game's MSAA the apply once per pixel (else each sample)
   float multi_bounce = 0.f;  // 0-1: the share of the last frame's bounce that bounces again (0: one bounce)
   float checkerboard = 0.f;  // 1: with temporal, half the texels traced each frame
-  float backface = 0.f;        // 1: light from a surface's back side rejected
+  float backface = 0.f;        // 1: light from a surface's back side rejected (Attila 64: its direction the depth buffer's)
   float auto_thickness = 0.f;  // 1: each occluder as thick as it is wide
   float denoise = 0.f;         // 1: the resolved bounce smoothed along surfaces before the apply
   float directional = 0.f;     // 1: Directional Light Bounce (the screen-space trace's; light_bounce.h)
@@ -161,12 +162,19 @@ struct Passes {
 };
 // The trace and its levels: where the add-on holds them, Attila's 64-bit build, the published reach with more steps where it is
 // wider on screen (Therrien, Levesque and Gilet 2023, light_bounce_trace.hlsli LIGHT_BOUNCE_SCREEN_REACH), each level's texel with
-// its own light (light_bounce_levels_texel). Its 32-bit build and every other add-on keep the capped reach.
+// its own light (light_bounce_levels_texel), and the pass of the directions its Back-Face Rejection goes by (SAMPLE_PLANES,
+// light_bounce_planes). Its 32-bit build and every other add-on keep the capped reach and the G-buffer's normals.
 #if defined(_WIN64) && __has_include(<embed/light_bounce_trace_screen_reach.h>)
+constexpr bool PLANES_BUILT = true;
+constexpr std::span<const uint8_t> SAMPLE_PLANES = __light_bounce_planes;
+constexpr std::span<const uint8_t> SAMPLE_PLANES_MSAA = __light_bounce_planes_ms;
 constexpr std::span<const uint8_t> LEVELS = __light_bounce_levels_texel;
 constexpr std::span<const uint8_t> TRACE = __light_bounce_trace_screen_reach;
 constexpr std::span<const uint8_t> TRACE_DIRECTIONAL = __light_bounce_trace_screen_reach_sh;
 #else
+constexpr bool PLANES_BUILT = false;
+constexpr std::span<const uint8_t> SAMPLE_PLANES = {};
+constexpr std::span<const uint8_t> SAMPLE_PLANES_MSAA = {};
 constexpr std::span<const uint8_t> LEVELS = __light_bounce_levels;
 constexpr std::span<const uint8_t> TRACE = __light_bounce_trace;
 #if __has_include(<embed/light_bounce_apply_sh.h>)
@@ -225,6 +233,7 @@ constexpr size_t HISTORY_VIEW = 1;   // the trace's last output, then the apply'
 constexpr size_t GBUFFER_VIEW = 2;   // the sun draw's 4 G-buffer channels
 constexpr size_t PREPARED_VIEW = 6;  // the prepared light and geometry
 constexpr size_t FRAMES_VIEW = 8;    // the resolve's last frame counts; Attila's prepare: material_id::Stencil
+constexpr size_t RECEIVER_VIEW = 8;  // PLANES_BUILT's trace: the prepared geometry, its samples' at PREPARED_VIEW + 1
 constexpr UINT VIEW_COUNT = 9;
 // Its constant buffers at b9-b12: the sun draw's lighting constants (the prepare's diffuse bound), the last frame's
 // camera, the sun draw's camera, the Light Bounce constants.
@@ -342,6 +351,8 @@ struct DeviceObjects {
   ComPtr<ID3D11VertexShader> full_screen;
   ComPtr<ID3D11PixelShader> prepare;
   ComPtr<ID3D11PixelShader> prepare_msaa;
+  ComPtr<ID3D11PixelShader> planes;  // PLANES_BUILT's, as planes_msaa and prepared_planes
+  ComPtr<ID3D11PixelShader> planes_msaa;
   ComPtr<ID3D11PixelShader> levels;
   ComPtr<ID3D11PixelShader> trace;
   ComPtr<ID3D11PixelShader> resolve;
@@ -372,6 +383,7 @@ struct DeviceObjects {
   ComPtr<ID3D11ShaderResourceView> light_copy_srv;
   PreparedTarget prepared_light;
   PreparedTarget prepared_geometry;
+  PreparedTarget prepared_planes;
   UINT prepared_levels = 0;
   frame_history::Target traced;  // this frame's trace
   std::array<frame_history::Target, 2> history;
@@ -412,6 +424,7 @@ struct Runtime {
   bool apply_per_pixel = false;  // with the game's MSAA
   bool denoise = false;
   bool directional = false;
+  bool stored_faces = false;  // tests alone: Back-Face Rejection by the G-buffer's normals (RENODX_TW_BOUNCE_STORED_FACES)
   DeviceObjects objects;
   // The readout's (step_readout): the light's means, the held frame whose window is due, the windows logged, and
   // whether it stopped (STEP_WINDOWS logged, or the light or its objects refused).
@@ -507,6 +520,9 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
     objects.failed =
         FAILED(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr, objects.full_screen.GetAddressOf()))
         || FAILED(device->CreatePixelShader(LEVELS.data(), LEVELS.size(), nullptr, objects.levels.GetAddressOf()))
+        || (PLANES_BUILT
+            && (FAILED(device->CreatePixelShader(SAMPLE_PLANES.data(), SAMPLE_PLANES.size(), nullptr, objects.planes.GetAddressOf()))
+                || FAILED(device->CreatePixelShader(SAMPLE_PLANES_MSAA.data(), SAMPLE_PLANES_MSAA.size(), nullptr, objects.planes_msaa.GetAddressOf()))))
         || FAILED(device->CreateBlendState(&replace, objects.replace_blend.GetAddressOf()))
         || FAILED(device->CreateBlendState(&add, objects.add_blend.GetAddressOf()))
         || FAILED(device->CreateRasterizerState(&rasterizer, objects.rasterizer.GetAddressOf()))
@@ -515,17 +531,19 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
     if (objects.failed) renodx::utils::log::w("[Total War] Light Bounce: could not create its shaders: off.");
   }
   if (objects.failed || objects.passes_failed[directional ? 1 : 0]) return false;
+  const bool planes = PLANES_BUILT && runtime.settings.backface != 0.f;
   if (objects.light_copy && objects.light_desc.Width == light_desc.Width && objects.light_desc.Height == light_desc.Height
       && objects.light_desc.Format == light_desc.Format
       && objects.light_desc.SampleDesc.Count == light_desc.SampleDesc.Count
       && objects.light_view_format == light_view_format && objects.bounce_scale == scale
-      && objects.directional == directional) {
+      && objects.directional == directional && (!planes || objects.prepared_planes.texture)) {
     return true;
   }
   objects.light_copy.Reset();
   objects.light_copy_srv.Reset();
   objects.prepared_light = {};
   objects.prepared_geometry = {};
+  objects.prepared_planes = {};
   objects.traced = {};
   objects.history = {};
   objects.history_frames = {};
@@ -628,6 +646,7 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
       || FAILED(device->CreateShaderResourceView(objects.light_copy.Get(), &copy_view, objects.light_copy_srv.GetAddressOf()))
       || !make_prepared(DXGI_FORMAT_R11G11B10_FLOAT, &objects.prepared_light)
       || !make_prepared(DXGI_FORMAT_R32G32_UINT, &objects.prepared_geometry)
+      || (planes && !make_prepared(DXGI_FORMAT_R32G32_UINT, &objects.prepared_planes))
       || !frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.traced)
       || !frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.history[0])
       || !frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.history[1])
@@ -1323,6 +1342,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       pass_dump::Resource(native, "bounce.light_copy", objects.light_copy.Get());
       pass_dump::Resource(native, "bounce.prepared_light", objects.prepared_light.texture.Get());
       pass_dump::Resource(native, "bounce.prepared_geometry", objects.prepared_geometry.texture.Get());
+      if (objects.prepared_planes.texture) {
+        pass_dump::Resource(native, "bounce.prepared_planes", objects.prepared_planes.texture.Get());
+      }
       pass_dump::Resource(native, "bounce.traced", objects.traced.texture.Get());
       pass_dump::Resource(native, "bounce.history_0", objects.history[0].texture.Get());
       pass_dump::Resource(native, "bounce.history_1", objects.history[1].texture.Get());
@@ -1498,16 +1520,27 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       objects.sh_traced = objects.directional && !rays;
       runtime.settings.directional = (objects.sh_traced ? 1.f : 0.f);
       upload("bounce.constants_trace");
-      // Else the prepared light and geometry's levels, each from the one above (that level only, at t46-t47).
+      // Else the prepared light and geometry's levels, each from the one above (that level only, at t46-t47): with Back-Face
+      // Rejection the planes' in the geometry's place, drawn first.
+      const bool by_planes = internal::PLANES_BUILT && !rays && runtime.settings.backface != 0.f && !runtime.stored_faces;
+      const internal::PreparedTarget& sampled_geometry = (by_planes ? objects.prepared_planes : objects.prepared_geometry);
+      if (by_planes) {
+        const pass_timing::OwnPass mark(native, msaa ? "light_bounce_planes_ms" : "light_bounce_planes", pass_timing::Stage::PIXEL);
+        ID3D11RenderTargetView* planes_target = objects.prepared_planes.level_rtvs[0].Get();
+        native->OMSetRenderTargets(1, &planes_target, nullptr);
+        const ComPtr<ID3D11PixelShader>& planes = (msaa ? objects.planes_msaa : objects.planes);
+        native->PSSetShader(planes.Get(), nullptr, 0);
+        native->Draw(3, 0);
+      }
       if (!rays) {
         const pass_timing::OwnPass mark(native, "light_bounce_levels", pass_timing::Stage::PIXEL);
         native->PSSetShader(objects.levels.Get(), nullptr, 0);
         for (UINT level = 1; level < objects.prepared_levels; ++level) {
           ID3D11RenderTargetView* level_targets[] = {objects.prepared_light.level_rtvs[level].Get(),
-                                                     objects.prepared_geometry.level_rtvs[level].Get()};
+                                                     sampled_geometry.level_rtvs[level].Get()};
           native->OMSetRenderTargets(2, level_targets, nullptr);
           ID3D11ShaderResourceView* above[] = {objects.prepared_light.level_srvs[level - 1].Get(),
-                                               objects.prepared_geometry.level_srvs[level - 1].Get()};
+                                               sampled_geometry.level_srvs[level - 1].Get()};
           native->PSSetShaderResources(internal::VIEWS_SLOT + internal::PREPARED_VIEW, 2, above);
           const D3D11_VIEWPORT level_viewport = {
               .Width = static_cast<FLOAT>(std::max(1u, prepared_desc.Width >> level)),
@@ -1553,8 +1586,13 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         inputs[internal::PREPARED_VIEW + 1] = objects.prepared_geometry.srv.Get();
         sh_inputs = {nullptr, nullptr, previous_sh.direction.srv.Get(), previous_sh.zonal.srv.Get()};
         if (!rays) {
+          if (internal::PLANES_BUILT) {
+            inputs[internal::PREPARED_VIEW + 1] = sampled_geometry.srv.Get();
+            inputs[internal::RECEIVER_VIEW] = objects.prepared_geometry.srv.Get();
+          }
           pass(sh ? "light_bounce_trace_sh" : "light_bounce_trace", {&objects.traced, &objects.traced_sh.direction, &objects.traced_sh.zonal},
                objects.trace.Get());
+          inputs[internal::PREPARED_VIEW + 1] = objects.prepared_geometry.srv.Get();
         }
         // Under Ray Reconstruction the resolve keeps no history (Update) and passes the trace on: it stays, as a held frame
         // shows the history before it, which the rays' next trace into `traced` would write over. The denoiser is off
@@ -1743,6 +1781,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
 inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
   reshade::api::resource_desc display = {};
   bool diffuse_light = false;
+  bool stored_faces = false;
   if (sliders.strength > 0.f) {
     display = swapchain->get_device()->get_resource_desc(swapchain->get_current_back_buffer());
     // R-687's diffuse light, for ATN's A/B before any row: RENODX_TW_BOUNCE_DIFFUSE=1, read every present while the
@@ -1751,6 +1790,12 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
     diffuse_light = GetEnvironmentVariableA("RENODX_TW_BOUNCE_DIFFUSE", diffuse_switch.data(),
                                             static_cast<DWORD>(diffuse_switch.size())) == 1
                     && diffuse_switch[0] == '1';
+    // Back-Face Rejection as NVIDIA's, by the G-buffer's normals (light_bounce_trace.hlsli), against the planes': tests alone.
+    if constexpr (internal::PLANES_BUILT) {
+      std::array<char, 2> faces_switch = {};
+      stored_faces = GetEnvironmentVariableA("RENODX_TW_BOUNCE_STORED_FACES", faces_switch.data(), static_cast<DWORD>(faces_switch.size())) == 1
+                     && faces_switch[0] == '1';
+    }
   }
   const bool temporal = (sliders.temporal != 0.f);
   // Under Ray Reconstruction none of our history (and so no Checkerboard, which keeps half the texels from it): RR takes
@@ -1794,6 +1839,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
       .transport = internal::DIRECTIONAL_TRANSPORT,
       .diffuse_light = (diffuse_light ? 1.f : 0.f),
   };
+  internal::runtime.stored_faces = stored_faces;
   internal::runtime.display_width = display.texture.width;
   internal::runtime.display_height = display.texture.height;
   internal::runtime.apply_per_pixel = (sliders.msaa_pixel != 0.f);

@@ -47,6 +47,11 @@
 //     has its colour as the diffuse albedo, the specular albedo of a grey F0 (channel 2's alpha) and its own roughness, whatever
 //     channel 3 holds; another pixel its own model's colour, or with the flag 4 water's (none); each to its 8 bits. Without the
 //     stencil most skin pixels miss.
+// 14. (12-22, R-1959; written before its data) Back-Face Rejection's directions, through OnSunDraw: with it on, the planes' first level has
+//     every texel's own depth and the made surface's plane (where it is flat, within 0.01), its levels the depths the geometry's levels
+//     have; the trace is the module's trace shader on them with the prepared geometry at t48, bit for bit, and not the one with either
+//     of the two at both places; with RENODX_TW_BOUNCE_STORED_FACES' switch (NVIDIA's own form) it is the one on the geometry alone.
+//     Off: no planes are made or drawn, and the trace is the one on the geometry alone.
 // Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there).
 // tests.exe <repository root> <the game's shader dump>; exit 0 = every bar holds.
 
@@ -1552,6 +1557,134 @@ void Prepared() {
   module::runtime.settings.bounces = 0.f;
 }
 
+// ---- 14. Back-Face Rejection's directions ----
+void Faces() {
+  const Scene scene = MakeScene({.width = 1024, .height = 768, .scale = 2});
+  auto& runtime = module::runtime;
+  auto& objects = runtime.objects;
+  std::vector<float> camera = scene.camera_values;
+  camera[6 * 4 + 1] = 1.f;  // the reach on screen
+  const auto current = Constants(camera.data(), static_cast<UINT>(camera.size() * 4));
+  Texture light = Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS);
+  using Words = std::array<uint32_t, 2>;
+  const auto level_of = [&](const module::PreparedTarget& target, UINT level) {
+    D3D11_TEXTURE2D_DESC desc;
+    target.texture->GetDesc(&desc);
+    const UINT width = std::max(1u, desc.Width >> level);
+    const UINT height = std::max(1u, desc.Height >> level);
+    const Texture one = Make(width, height, desc.Format, D3D11_BIND_SHADER_RESOURCE);
+    context->CopySubresourceRegion(one.texture.Get(), 0, 0, 0, 0, target.texture.Get(), level, nullptr);
+    return Read<Words>(one.texture.Get());
+  };
+  // The game's first standard draw of a frame, the module's trace after it.
+  const auto traced = [&](bool backface, bool stored) {
+    ++runtime.frame;
+    runtime.settings.radius = 1.f;
+    runtime.settings.thickness = 0.1f;
+    runtime.settings.steps = 16.f;
+    runtime.settings.slices = 1.f;
+    runtime.settings.frame = 5.f;
+    runtime.settings.backface = backface ? 1.f : 0.f;
+    runtime.stored_faces = stored;
+    twattila::material_id::state = {};
+    SetForm(&light, module::FORM_PER_DRAW);
+    SetFrame(scene, light);
+    Sun sun = ALL;
+    sun.standard = true;
+    sun.black = false;
+    sun.camera = current.Get();
+    DrawSun(scene, light, sun);
+    return Read<Half4>(objects.traced.texture.Get());
+  };
+  // The module's trace shader over its own prepared light, a sample's geometry at t47, the texel's own at t48.
+  const auto drawn = [&](const module::PreparedTarget& samples, const module::PreparedTarget& own) {
+    D3D11_TEXTURE2D_DESC desc;
+    objects.traced.texture->GetDesc(&desc);
+    const Texture target = Make(desc.Width, desc.Height, desc.Format, ALL_BINDS);
+    SetFrame(scene, target);
+    context->OMSetRenderTargets(1, target.rtv.GetAddressOf(), nullptr);
+    const D3D11_VIEWPORT viewport = {0.f, 0.f, runtime.settings.region_width, runtime.settings.region_height, 0.f, 1.f};
+    context->RSSetViewports(1, &viewport);
+    const std::array<ID3D11ShaderResourceView*, 3> views = {objects.prepared_light.srv.Get(), samples.srv.Get(), own.srv.Get()};
+    context->PSSetShaderResources(module::VIEWS_SLOT + module::PREPARED_VIEW, 3, views.data());
+    const std::array<ID3D11Buffer*, 2> constants = {current.Get(), objects.constants.Get()};
+    context->PSSetConstantBuffers(module::CONSTANTS_SLOT + module::CAMERA_CONSTANTS, 2, constants.data());
+    context->PSSetShader(objects.trace.Get(), nullptr, 0);
+    context->Draw(3, 0);
+    const auto texels = Read<Half4>(target.texture.Get());
+    context->ClearState();
+    return texels;
+  };
+  const auto differ = [&](const std::vector<Half4>& one, const std::vector<Half4>& other) {
+    size_t count = 0;
+    for (size_t index = 0; index < one.size(); ++index) count += one[index] != other[index] ? 1 : 0;
+    return count;
+  };
+  const auto lit = [](const std::vector<Half4>& texels) { return std::ranges::count_if(texels, [](const Half4& texel) { return Un(texel[0]) > 0.f; }); };
+
+  const auto off = traced(false, false);
+  const bool none = !objects.prepared_planes.texture;
+  std::vector<std::vector<Words>> geometry_levels;
+  for (UINT level = 0; level < objects.prepared_levels; ++level) geometry_levels.push_back(level_of(objects.prepared_geometry, level));
+  const size_t off_apart = differ(off, drawn(objects.prepared_geometry, objects.prepared_geometry));
+  Bar(14, none && off_apart == 0 && lit(off) * 2 > static_cast<ptrdiff_t>(off.size()),
+      Text("off: %s planes, %zu texels off the trace on the geometry alone, %zd of %zu lit", none ? "no" : "MADE", off_apart, static_cast<size_t>(lit(off)), off.size()));
+
+  const auto on = traced(true, false);
+  Need(objects.prepared_planes.texture != nullptr, "the planes");
+  size_t depths_apart = 0;
+  size_t flat = 0;
+  size_t right = 0;
+  const auto planes = level_of(objects.prepared_planes, 0);
+  for (UINT level = 0; level < objects.prepared_levels; ++level) {
+    const auto words = level_of(objects.prepared_planes, level);
+    for (size_t index = 0; index < words.size(); ++index) depths_apart += words[index][0] != geometry_levels[level][index][0] ? 1 : 0;
+  }
+  const UINT width = (scene.width + 1) / 2;
+  const auto position = [&](double x, double y) {
+    // MakeScene's surface: depth 0.5 + 0.0001 x, its step after the first third of the rows.
+    const double w = 1.0 / (0.2 * (0.5 + 0.0001 * x + (y > scene.height / 3 ? 0.1 : 0.0)) + 0.1);
+    return std::array<double, 3>{((x + 0.5) / scene.view_width * 2.0 - 1.0) * w, ((y + 0.5) / scene.view_height * -2.0 + 1.0) * w, w};
+  };
+  for (size_t index = 0; index < planes.size(); ++index) {
+    const double x = static_cast<double>((index % width) * 2);
+    const double y = static_cast<double>((index / width) * 2);
+    if (x < 8 || y < 8 || x + 8 >= scene.view_width || y + 8 >= scene.view_height || std::abs(y - scene.height / 3) < 8) continue;
+    const auto middle = position(x, y);
+    const auto across = position(x + 4, y);
+    const auto down = position(x, y + 4);
+    std::array<double, 3> normal;
+    for (size_t axis = 0; axis < 3; ++axis) {
+      const size_t second = (axis + 1) % 3;
+      const size_t third = (axis + 2) % 3;
+      normal[axis] = (across[second] - middle[second]) * (down[third] - middle[third]) - (across[third] - middle[third]) * (down[second] - middle[second]);
+    }
+    const double length = std::sqrt(normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]);
+    const double side = (normal[0] * middle[0] + normal[1] * middle[1] + normal[2] * middle[2]) > 0 ? -1.0 : 1.0;  // toward the camera
+    std::array<double, 3> read = {(planes[index][1] & 0xFFFF) / 65535.0 * 2 - 1, (planes[index][1] >> 16) / 65535.0 * 2 - 1};
+    read[2] = 1 - std::abs(read[0]) - std::abs(read[1]);
+    const double fold = std::max(-read[2], 0.0);
+    for (size_t axis = 0; axis < 2; ++axis) read[axis] += read[axis] >= 0 ? -fold : fold;
+    const double read_length = std::sqrt(read[0] * read[0] + read[1] * read[1] + read[2] * read[2]);
+    double apart = 0;
+    for (size_t axis = 0; axis < 3; ++axis) apart = std::max(apart, std::abs(read[axis] / read_length - side * normal[axis] / length));
+    ++flat;
+    right += apart <= 0.01 ? 1 : 0;
+  }
+  Bar(14, depths_apart == 0 && flat > 100000 && right == flat,
+      Text("the planes: %zu depths of all levels apart from the geometry's; %zu of %zu flat texels hold the surface's own plane", depths_apart, right, flat));
+  const size_t apart = differ(on, drawn(objects.prepared_planes, objects.prepared_geometry));
+  const size_t both_planes = differ(on, drawn(objects.prepared_planes, objects.prepared_planes));
+  Bar(14, apart == 0 && both_planes > 0, Text("on: %zu texels off the trace on the planes with the geometry's own normals (%zu with the planes' at t48 too)", apart, both_planes));
+
+  const auto stored = traced(true, true);
+  const size_t stored_apart = differ(stored, drawn(objects.prepared_geometry, objects.prepared_geometry));
+  Bar(14, stored_apart == 0 && differ(on, stored) > 0,
+      Text("the test arm: %zu texels off the trace on the geometry alone; %zu differ from the planes' form", stored_apart, differ(on, stored)));
+  runtime.settings.backface = 0.f;
+  runtime.stored_faces = false;
+}
+
 // ---- 10. Each lighting model's diffuse colour against the game's own shaders ----
 constexpr const char* MODEL_SHADERS = R"(
 #define LIGHT_BOUNCE_MODELS
@@ -1876,6 +2009,7 @@ int main(int argc, char** argv) {
   Ends();
   Twin();
   Prepared();
+  Faces();
   Models(root, argv[2]);
   Guides();
   // ---- 9. The bounce rays' reach ----

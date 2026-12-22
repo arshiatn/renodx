@@ -24,8 +24,14 @@
 // LIGHT_BOUNCE_SCREEN_REACH (an entry that defines it first, with BOUNCE_SKY_DEPTH, the depth buffer value where nothing is
 // drawn): the reach as published, the whole radius on screen, no cut by a sample's distance, and more steps where the
 // radius is wider on screen. Without it: at most a quarter of the view's height, nothing farther than the radius.
-// LIGHT_BOUNCE_PLANES (beside it; the host binds light_bounce_planes' output at t47 with light_bounce_levels_texel's levels,
-// the prepared geometry at t48) [OURS, R-1959]: the published sample is a point with a thickness behind it, so sectors stay
+// There the texel's own normal is the prepared geometry's at t48; the samples' come with their places at t47: with LB.backface
+// light_bounce_planes' output (light_bounce_levels_texel its levels), the direction of the depth buffer's own surface. The rule is
+// NVIDIA's (a sample lights only what its normal faces: DeepGBufferRadiosity.pix:264), that direction [OURS, R-1959]: NVIDIA takes
+// the G-buffer's normal, but Attila gives every blade of grass the ground's, so a field's own light would not reach its ground.
+// SSRT3 has a switch for a normal from the depth too (NORMAL_APPROXIMATION, sample to sample): farther from the exact light here.
+// The test arm binds the prepared geometry at both: NVIDIA's own form (light_bounce.hpp, RENODX_TW_BOUNCE_STORED_FACES).
+// LIGHT_BOUNCE_PLANES (beside it; the same views, the planes always) [OURS, R-1959]: the published sample is a point with a
+// thickness behind it, so sectors stay
 // open between two samples on one surface: the test rooms' bounce came out 49% off, 4% with this. Here a sample is the piece
 // of its surface's plane across its stretch of the slice's line (NVIDIA Research's sample is such a patch, one pixel wide,
 // with nothing blocking it: Mara, McGuire, Nowrouzezahrai and Luebke 2013, NVR-2013-004 sec. 4.2). Nothing published has
@@ -38,7 +44,7 @@
 
 // With its levels (light_bounce_levels).
 Texture2D<float4> t_prepared_light : register(t46);
-#if defined(LIGHT_BOUNCE_PLANES)
+#if defined(LIGHT_BOUNCE_SCREEN_REACH)
 Texture2D<uint2> t_receiver_geometry : register(t48);  // the prepared geometry: the G-buffer's normal
 
 // LoadGeometry's decode (shared with it, the other passes' and add-ons' compiled code moved).
@@ -63,15 +69,19 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
   o1 = 0.f;
   o2 = 0.f;
   const bool directional = BOUNCE_DIRECTIONAL;
+#if defined(LIGHT_BOUNCE_SCREEN_REACH)
+  BounceGeometry center = LoadGeometry(int2(v0.xy), 0u, 0u);
 #if defined(LIGHT_BOUNCE_PLANES)
   // Its hemisphere is the G-buffer normal's, its own surface's plane hides what lies behind it. Where the depth buffer gave no
   // plane (light_bounce_planes: facing the camera) the G-buffer's normal alone does both (the paper's own code knows no other:
   // SSRT3's SSRTCS.compute:276-280, where a sample below it gives no light but still covers its sectors).
-  BounceGeometry center = LoadGeometry(int2(v0.xy), 0u, 0u);
   float3 center_plane = center.normal;
+#endif
   center.normal = ReceiverNormal(int2(v0.xy));
+#if defined(LIGHT_BOUNCE_PLANES)
   if (abs(dot(center_plane, center.position)) > 0.999999f * length(center.position)) center_plane = center.normal;
   if (dot(center_plane, center.position) > 0.f) center_plane = -center_plane;
+#endif
 #else
   const BounceGeometry center = LoadGeometry(int2(v0.xy), 0u, 0u);
 #endif
