@@ -5,9 +5,10 @@
  * The numbers are those of NVIDIA's RTXDI SDK and RTXPT (NVIDIA RTX SDKs License); no code of them is copied.
  */
 
-// The values of one direct-light memory for torches, sun and sky (R-2545, step A1): four sets NVIDIA ships, each whole.
-// FULLSAMPLE_UNBIASED is the one in use. Never mix two sets: which rays agree with which rule is what makes a set right
-// (test/tw_rt_sun_light: the sun's half shadow with each set against the light known by formula).
+// The values of one direct-light memory for torches, sun and sky (R-2545, step A1): four sets NVIDIA ships, each whole, and
+// the torches' own. Never mix two sets: which rays agree with which rule is what makes a set right (test/tw_rt_sun_light: the
+// sun's half shadow with each set against the light known by formula). The last frame's part of a set gives way to one of
+// three whole history forms (DiHistoryForm); rt_di_settings.hpp fills NVIDIA's block from both.
 //
 // Sources, by their short names below:
 //   UI    RTXDI SDK fdbd9b3, Samples/FullSample/Source/UserInterface.cpp (ApplyPreset; its start is LIB's defaults, :138-142)
@@ -16,6 +17,7 @@
 //         (IntroSample.cpp:924-944, :965-969)
 //   PIN   RTXDI-Library a14e079c, Source/ReSTIRDI.cpp:38-118: the library RTXPT 303b408 is built with (its External/Rtxdi), older
 //         than LIB: no fallback for last frame's pixel and one neighbour table
+//   RMX   RTX Remix dxvk-remix a437ee8, src/dxvk/rtx_render and src/dxvk/shaders/rtx/pass/rtxdi (the forms F4 and R)
 // test/tw_rt_sun_light/presets_check.py reads the same files, compares every field and reports a field of the library's
 // parameters (Rtxdi/DI/ReSTIRDIParameters.h) that DiPreset does not hold. Not values of a set, so not here:
 // uniformRandomNumber (drawn anew each frame) and enableDenoiserInputPacking (which pass writes FullSample's denoiser inputs).
@@ -43,6 +45,9 @@ enum class NeighbourTable : uint32_t {
   EVEN_SPREAD = 0,
   QUADRANTS = 1,  // an even count, two and two in opposite quadrants
 };
+
+// DiPreset::boost_below_history: as many frames as the history form keeps.
+inline constexpr uint32_t BOOST_BELOW_FORM = UINT32_MAX;
 
 struct DiPreset {
   // The first pick. The tries are for each kind; a kind that is not in the list yet passes 0 (the surface ray only pays
@@ -91,7 +96,7 @@ struct DiPreset {
   bool drop_blocked_light;  // only right if every ray sees the same things (with leaves in the final ray alone: -76 %)
 };
 
-// The set in use: a ray at every reused pixel, the final ray always new.
+// With the sun or the sky in the list: a ray at every reused pixel, the final ray always new.
 inline constexpr DiPreset FULLSAMPLE_UNBIASED = {
     .torch_tries = 8,                              // UI:247, :250
     .torch_pick = TorchPick::EVEN,                 // UI:246; its number for the cells would be 16 (UI:249)
@@ -122,6 +127,45 @@ inline constexpr DiPreset FULLSAMPLE_UNBIASED = {
     .leave_out_naive_samples = false,              // LIB:85
     .neighbour_table = NeighbourTable::QUADRANTS,  // LIB:87
     .flicker_filter = 0.f,                         // UI:254-255
+    .final_ray = true,                             // LIB:95
+    .reuse_final_ray = false,                      // UI:260
+    .final_ray_max_age = 4,                        // LIB:96, not read without the reuse
+    .final_ray_max_distance = 16.f,                // LIB:97, as above
+    .drop_blocked_light = false,                   // UI:253: FullSample's one switch for both ("Discard Invisible Samples", UI:928)
+};
+
+// A request without the sun and the sky in its list: FULLSAMPLE_UNBIASED without their tries, with the neighbours' boost of
+// RTXPT and Medium's filter.
+inline constexpr DiPreset TORCHES_ONLY = {
+    .torch_tries = 8,                              // UI:247, :250
+    .torch_pick = TorchPick::EVEN,                 // UI:246; its number for the cells would be 16 (UI:249)
+    .light_triangle_tries = 0,                     // FullSample has them among the torches
+    .sun_tries = 0,                                // not in the list
+    .sky_tries = 0,                                // not in the list
+    .surface_ray_tries = 0,                        // without a sky it finds nothing
+    .surface_ray_cutoff = 0.0001f,                 // LIB:41
+    .surface_ray_min_distance = 0.001f,            // LIB:42
+    .sky_by_importance = true,                     // LIB:44; FullSample: while the frame has a sky (SceneRenderer.cpp:1484)
+    .first_pick_ray = true,                        // LIB:43
+    .history_frames = 20,                          // LIB:56
+    .history_test = ReuseTest::RAY,                // UI:256
+    .history_depth_threshold = 0.1f,               // LIB:58
+    .history_normal_threshold = 0.5f,              // LIB:59
+    .skip_fresh_history_ray = false,               // UI:253
+    .permutation = true,                           // LIB:61
+    .permutation_roughness_threshold = 0.f,        // LIB:55, never set
+    .history_fallback = true,                      // LIB:63
+    .neighbours = 2,                               // UI:258, 1 before the rounding
+    .boost_neighbours = 8,                         // UI:259
+    .boost_below_history = BOOST_BELOW_FORM,       // RTXPT 303b408, Rtxpt/RTXDI/SpatialResampling.hlsl:49
+    .neighbour_radius = 32.f,                      // LIB:83
+    .neighbour_test = ReuseTest::RAY,              // UI:257
+    .neighbour_depth_threshold = 0.1f,             // LIB:81
+    .neighbour_normal_threshold = 0.5f,            // LIB:82
+    .neighbour_material_test = true,               // LIB:84
+    .leave_out_naive_samples = false,              // LIB:85
+    .neighbour_table = NeighbourTable::QUADRANTS,  // LIB:87
+    .flicker_filter = 0.2f,                        // FULLSAMPLE_MEDIUM's, UI:229-230
     .final_ray = true,                             // LIB:95
     .reuse_final_ray = false,                      // UI:260
     .final_ray_max_age = 4,                        // LIB:96, not read without the reuse
@@ -241,6 +285,54 @@ inline constexpr DiPreset INTRO_STEP_8 = {
     .final_ray_max_age = 4,                          // PIN:114, not read without the reuse
     .final_ray_max_distance = 16.f,                  // PIN:115, as above
     .drop_blocked_light = true,                      // its own code, IntroReSTIRDI_Final.hlsl:96
+};
+
+// The scene that the ray from last frame's pixel asks.
+enum class HistoryScene : uint32_t {
+  THIS_FRAME,
+  LAST_FRAME,  // kept whole, with its own light places: only a frame that has it may run such a form
+};
+
+// How last frame's light is reused, whole: it takes the place of DiPreset's history_frames, history_test (a ray in each form),
+// history_depth_threshold and history_normal_threshold. Never one field alone: how long a history may be depends on the scene
+// its ray asks (20 frames asked in this frame's scene leave a trail behind a moving shadow).
+struct DiHistoryForm {
+  uint32_t frames;
+  float normal_threshold;
+  float depth_threshold;
+  bool depth_over_cosine;  // the depth threshold is divided by the cosine between the view and the surface, 0.01 at least
+  HistoryScene scene;
+  bool drop_turned;  // a surface that turns toward the camera loses its history by chance: its old pixel stood for less of it
+};
+
+// FullSample's (UI, LIB:56-59; its LightingPasses.h:81 for the scene). A test arm: more of a moving shadow stays wrong than with F4.
+inline constexpr DiHistoryForm HISTORY_F20 = {
+    .frames = 20,
+    .normal_threshold = 0.5f,
+    .depth_threshold = 0.1f,
+    .depth_over_cosine = false,
+    .scene = HistoryScene::LAST_FRAME,
+    .drop_turned = false,
+};
+
+// RTX Remix's with ReSTIR GI beside it, as here (RMX rtx_options.h:652-654). The default wherever the last scene is kept.
+inline constexpr DiHistoryForm HISTORY_F4 = {
+    .frames = 4,                // RMX rtx_rtxdi_rayquery.h:95
+    .normal_threshold = 0.8f,   // RMX rtxdi_temporal_reuse.comp.slang:110
+    .depth_threshold = 0.01f,   // RMX rtxdi_temporal_reuse.comp.slang:109
+    .depth_over_cosine = true,  // as above
+    .scene = HistoryScene::LAST_FRAME,
+    .drop_turned = true,  // RMX rtx_rtxdi_rayquery.h:81
+};
+
+// RTX Remix's without a kept scene: every frame that has no whole last scene.
+inline constexpr DiHistoryForm HISTORY_R = {
+    .frames = 4,
+    .normal_threshold = 0.8f,
+    .depth_threshold = 0.01f,
+    .depth_over_cosine = true,
+    .scene = HistoryScene::THIS_FRAME,
+    .drop_turned = true,
 };
 
 }  // namespace twattila::dlaa_helper
