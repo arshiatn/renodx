@@ -13,6 +13,7 @@
 // - R9 CONTROL: a buffer of no mesh destroyed, and a known mesh's draws: no capture. R10 without draws the list of ends is
 //   empty after a present. R11 a known mesh's buffer let go by the game really ends (nobody else holds it): its address is free.
 // - R12 another object's constant buffer at a known one's address: captured, R13 then known.
+// - R14 a known one's place taken twice in one frame: the last is captured at the next frame's draw, R15 then known.
 #include <windows.h>
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
@@ -262,6 +263,19 @@ int main() {
   REQUIRE(trace());
   present();
   Judge("R13", draw(second, indices), 0, "it again");
+  REQUIRE(trace());
+
+  present();
+  replace(second);
+  Judge("setup", draw(second, indices), 1, "a third mesh there");
+  replace(second);
+  draw(second, indices);
+  REQUIRE(trace());
+  present();
+  Judge("R14", draw(second, indices), 1, "a fourth, in the frame the third was captured in");
+  REQUIRE(trace());
+  present();
+  Judge("R15", draw(second, indices), 0, "it again");
   REQUIRE(trace());
   present();
   draw(vertices, indices);
