@@ -1528,6 +1528,7 @@
 - [x] 12-22 18:5x: R-2739: ATN 12-22 18:5x: the recordings' motion check goes to one agent now; at 19:39 the waiting reviews start if the weekly usage is at 98 percent or lower. Coders and designs still wait for his word. Owner: coord.
 - [x] 12-22 19:0x: R-2613: Card runs of ground_traced_1222 are through: 99.97 to 100 percent of the ground's pixels stand on their traced ground now (0.6 to 2.6 percent before), sun light unchanged, but AO on the ground gets slightly worse in all four scenes (0.027 to 0.028 by day, 0.075 to 0.088 with the low day camera), so its limits fail: no merge yet. Likely our AO's own step off the surface, which the exact surface (R-2725) replaces by NVIDIA's start. Two readers look at it; the light cache part was not judged (script stopped). Owner: coord.
 - [x] 12-22 19:0x: R-2647: Both reviews' fixes are in (battle_start_b_1222 980ca3649), everything built and green on the card (11 of 11 battle start cases, 12 of 12 start and end cases). One short look at the author's own lines, then it merges first in its group. The times themselves still need the quiet window. Owner: coord.
+- [x] 12-22 19:0x: R-2545: Both last tests passed (edges 0.28 percent off, limit held; the light with and without the change is equal to 0.000 percent in two seeds). torch_history_1222 87bf6a28e is ready to merge: torch light may use last frame's scene, as RTXDI does. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
