@@ -49,7 +49,15 @@ enum class HitTextureFault : uint32_t {
 
 class HitTextures {
  public:
-  static constexpr uint32_t DESCRIPTORS = 65536;  // the views' range in the caller's heap [RX rtx_bindless_resource_manager.h:46]
+  static constexpr uint32_t VIEWS = 65536;             // [RX rtx_bindless_resource_manager.h:46]
+  static constexpr uint32_t DESCRIPTORS = 2 + VIEWS;  // the places in the caller's heap: the table's, the feedback's, the textures'
+  // rt_hit_textures.hlsli's registers in one descriptor table of the caller's root signature, set at `first_descriptor`: one
+  // DWORD (the helper's root signature has 61 of its 64 in use, so no root descriptors).
+  static constexpr std::array<D3D12_DESCRIPTOR_RANGE, 3> RANGES = {{
+      {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .RegisterSpace = 10, .OffsetInDescriptorsFromTableStart = 0},
+      {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = 1, .RegisterSpace = 10, .OffsetInDescriptorsFromTableStart = 1},
+      {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = UINT_MAX, .RegisterSpace = 11, .OffsetInDescriptorsFromTableStart = 2},
+  }};
 
   HitTextures() = default;
   HitTextures(const HitTextures&) = delete;
@@ -61,8 +69,8 @@ class HitTextures {
     }
   }
 
-  // `heap`: the shader-visible heap the traces bind; the views take DESCRIPTORS places from `first_descriptor` on. False: no
-  // block (an add-on without it) or no memory for its buffers; asked again with a later request.
+  // `heap`: the shader-visible heap the traces bind; this takes DESCRIPTORS places from `first_descriptor` on (RANGES). False:
+  // no block (an add-on without it) or no memory for its buffers; asked again with a later request.
   bool Open(ID3D12Device* device, IDXGIAdapter3* adapter, uint32_t game_process, ID3D12DescriptorHeap* heap, uint32_t first_descriptor) {
     if (block_ != nullptr) return true;
     HANDLE mapping = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, hit_textures::BlockName(game_process).c_str());
@@ -84,6 +92,12 @@ class HitTextures {
     descriptor_size_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     D3D12_FEATURE_DATA_D3D12_OPTIONS8 options = {};
     unaligned_blocks_ = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS8, &options, sizeof(options))) && options.UnalignedBlockTexturesSupported;
+    const D3D12_SHADER_RESOURCE_VIEW_DESC table_view = {.ViewDimension = D3D12_SRV_DIMENSION_BUFFER, .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                                        .Buffer = {.NumElements = HIT_TEXTURE_COUNT + 1u, .StructureByteStride = sizeof(HitTextureEntry)}};
+    device_->CreateShaderResourceView(table_.Get(), &table_view, Descriptor(0));
+    const D3D12_UNORDERED_ACCESS_VIEW_DESC feedback_view = {.ViewDimension = D3D12_UAV_DIMENSION_BUFFER,
+                                                            .Buffer = {.NumElements = static_cast<UINT>(FEEDBACK_BYTES / sizeof(UINT)), .StructureByteStride = sizeof(UINT)}};
+    device_->CreateUnorderedAccessView(feedback_.Get(), nullptr, &feedback_view, Descriptor(1));
     fixed_bytes_ = TABLE_BYTES + (2 * FEEDBACK_BYTES) + TRANSIT_BYTES;
     QueryPerformanceFrequency(&frequency_);
     QueryPerformanceCounter(&started_);
@@ -123,8 +137,9 @@ class HitTextures {
     Receive(input);
     Budget(input.game_bytes);
     if (sampled) {
-      Stream();
+      Decide();
     }
+    Change();
     RecordFeedback(list);
     RecordCopies(list);
     RecordProbes(list);
@@ -168,8 +183,6 @@ class HitTextures {
   }
 
   [[nodiscard]] bool Live() const { return block_ != nullptr && taken_ != 0; }
-  [[nodiscard]] D3D12_GPU_VIRTUAL_ADDRESS Table() const { return table_->GetGPUVirtualAddress(); }
-  [[nodiscard]] D3D12_GPU_VIRTUAL_ADDRESS Feedback() const { return feedback_->GetGPUVirtualAddress(); }
   // What the budget pays beside the textures and this class's own (the terrain's levels: W8).
   void SetOtherBytes(uint64_t bytes) { other_bytes_ = bytes; }
   // What is really allocated now, a texture's old and new one while both live.
@@ -309,6 +322,12 @@ class HitTextures {
     return SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr, IID_PPV_ARGS(buffer->ReleaseAndGetAddressOf())));
   }
 
+  D3D12_CPU_DESCRIPTOR_HANDLE Descriptor(uint32_t index) const {
+    D3D12_CPU_DESCRIPTOR_HANDLE place = heap_->GetCPUDescriptorHandleForHeapStart();
+    place.ptr += SIZE_T{first_descriptor_ + index} * descriptor_size_;
+    return place;
+  }
+
   static D3D12_RESOURCE_DESC Describe(const Texture& texture, uint32_t first) {
     return {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = hit_textures::Side(texture.width, first), .Height = hit_textures::Side(texture.height, first),
             .DepthOrArraySize = 1, .MipLevels = static_cast<UINT16>(texture.mips - first), .Format = texture.typeless, .SampleDesc = {.Count = 1}};
@@ -331,7 +350,7 @@ class HitTextures {
 
   // `texture` from mip `first` on, empty and in COPY_DEST, with a view of its own.
   bool Make(const Texture& texture, uint32_t first, Stored* stored) {
-    if (free_descriptors_.empty() && next_descriptor_ == DESCRIPTORS) return false;
+    if (free_descriptors_.empty() && next_descriptor_ == VIEWS) return false;
     Stored made = {.bytes = BytesFrom(texture, first), .first = first};
     D3D12_RESOURCE_DESC desc = Describe(texture, first);
     if (IsSmall(made.bytes)) {
@@ -378,9 +397,7 @@ class HitTextures {
     }
     const D3D12_SHADER_RESOURCE_VIEW_DESC view = {.Format = texture.view, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                   .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = desc.MipLevels}};
-    D3D12_CPU_DESCRIPTOR_HANDLE place = heap_->GetCPUDescriptorHandleForHeapStart();
-    place.ptr += SIZE_T{first_descriptor_ + made.descriptor} * descriptor_size_;
-    device_->CreateShaderResourceView(made.resource.Get(), &view, place);
+    device_->CreateShaderResourceView(made.resource.Get(), &view, Descriptor(2 + made.descriptor));
     *stored = std::move(made);
     return true;
   }
@@ -706,12 +723,11 @@ class HitTextures {
     return (small_heaps_bytes_ - small_used_bytes_ >= bytes) ? 0 : SMALL_HEAP_BYTES;
   }
 
-  // Which mips each texture is to have (Remix's policy, whole), and the changes that start now. Remix counts the larger of a
-  // texture's old and new size and may pass its budget; here both are counted and it is not passed (W2, check M2).
-  void Stream() {
-    uint64_t largest = 0;      // a raise's new texture
-    uint64_t largest_cut = 0;  // the reserve: a cut's
-    uint64_t kept_tops = 0;    // what the opacity sources still lack
+  // Which mips each texture is to have (Remix's policy, whole), from new samples.
+  void Decide() {
+    uint64_t largest = 0;    // a raise's new texture
+    uint64_t kept_tops = 0;  // what the opacity sources still lack
+    largest_cut_ = 0;
     for (uint32_t id = hit_textures::FIRST_ID; id < textures_.size(); ++id) {
       Texture& texture = textures_[id];
       auto& record = policy_.m_texturesByStamp[id];
@@ -730,7 +746,7 @@ class HitTextures {
         continue;
       }
       largest = std::max(largest, record.bytesForMips[record.mipLevels]);
-      largest_cut = std::max(largest_cut, record.bytesForMips[record.mipLevels - 1]);
+      largest_cut_ = std::max(largest_cut_, record.bytesForMips[record.mipLevels - 1]);
       record.residentMips = static_cast<uint8_t>(texture.now.resource ? texture.mips - texture.now.first : 0);
       record.inScene = !texture.released;
       record.isLoading = texture.load.resource != nullptr;
@@ -742,18 +758,23 @@ class HitTextures {
     }
     // The policy's textures end one raise and one cut below the budget: else a full one lets no raise start any more, whose
     // old texture is still there while its new one loads.
-    const uint64_t apart = fixed_bytes_ + other_bytes_ + (small_heaps_bytes_ - small_used_bytes_) + largest + largest_cut + kept_tops;
+    const uint64_t apart = fixed_bytes_ + other_bytes_ + (small_heaps_bytes_ - small_used_bytes_) + largest + largest_cut_ + kept_tops;
     LARGE_INTEGER now = {};
     QueryPerformanceCounter(&now);
     policy_.update(budget_ - std::min(budget_, apart), 0, static_cast<double>(now.QuadPart - started_.QuadPart) / static_cast<double>(frequency_.QuadPart));
+  }
 
+  // The changes that start with this list, new samples or not. Remix counts the larger of a texture's old and new size and may
+  // pass its budget; here both are counted and it is not passed (W2, check M2).
+  void Change() {
     uint32_t cuts = 0;
     uint32_t loads = 0;
     raises_.clear();
     for (uint32_t id = hit_textures::FIRST_ID; id < textures_.size(); ++id) {
       Texture& texture = textures_[id];
       if (!texture.now.resource || std::ranges::binary_search(touched_, id)) continue;
-      uint32_t first = texture.mips - policy_.m_texturesByStamp[id].requestedMips;
+      const uint32_t requested = policy_.m_texturesByStamp[id].requestedMips;
+      uint32_t first = (requested != 0 ? std::min(texture.mips - requested, texture.minimum_first) : texture.minimum_first);  // 0: out of the budget
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
       if (test_targets_) {
         first = (id < test_first_mip_.size() ? test_first_mip_[id] : texture.now.first);
@@ -772,7 +793,7 @@ class HitTextures {
         raises_.push_back({id, first});
       } else if (first > texture.now.first) {
         ++cuts;
-        Cut(id, std::min(first, texture.minimum_first));
+        Cut(id, first);
       }
     }
     // The budget is below what the opacity sources alone take: the largest goes down a mip.
@@ -794,7 +815,7 @@ class HitTextures {
     short_tops_ = 0;
     for (const auto& [id, first] : raises_) {
       Texture& texture = textures_[id];
-      const auto fits = [&](uint32_t mip) { return Used() + Growth(BytesFrom(texture, mip)) + largest_cut <= budget_; };
+      const auto fits = [&](uint32_t mip) { return Used() + Growth(BytesFrom(texture, mip)) + largest_cut_ <= budget_; };
       uint32_t reached = first;
       if (!fits(reached)) {
         if (!texture.keep_top) continue;
@@ -1069,6 +1090,7 @@ class HitTextures {
   uint32_t next_descriptor_ = 0;
   uint32_t resident_count_ = 0;
   uint32_t short_tops_ = 0;
+  uint64_t largest_cut_ = 0;  // the reserve below the budget: the largest new texture a cut can make
   uint64_t budget_ = 0;
   uint64_t other_bytes_ = 0;
   uint64_t fixed_bytes_ = 0;        // the buffers and the pages

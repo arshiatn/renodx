@@ -4,7 +4,7 @@
  */
 
 // Reads of the hit materials' textures (R-2386, d_hit_materials_1220.md W2 / W5; rt_hit_textures.hpp keeps them). Bound
-// by HitTextures::Table(), Feedback() and the heap's Descriptors() range, in register spaces of their own.
+// by HitTextures::RANGES, in register spaces of their own.
 #ifndef RENODX_TWATTILA_HIT_TEXTURES_HLSLI_
 #define RENODX_TWATTILA_HIT_TEXTURES_HLSLI_
 

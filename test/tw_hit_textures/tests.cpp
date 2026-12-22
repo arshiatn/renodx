@@ -119,6 +119,7 @@ struct TestBlock {
   double record_ms = 0;
   double record_ms_most = 0;
   uint32_t records = 0;
+  uint32_t messages = 0;  // the debug layer's errors and warnings (-Validate)
 };
 
 uint32_t UnitTexels(DXGI_FORMAT format) { return hit::PAGES[hit::FamilyOf(format).kind].unit_texels; }
@@ -183,11 +184,17 @@ class Helper {
     done_ = OpenEventW(EVENT_MODIFY_STATE, FALSE, (name + L"_done").c_str());
     request_ = OpenEventW(SYNCHRONIZE, FALSE, (name + L"_request").c_str());
     if (shared_ == nullptr || test_ == nullptr || done_ == nullptr || request_ == nullptr) End("helper: the bridge's objects");
+    ComPtr<ID3D12Debug> debug;
+    if (GetEnvironmentVariableW(L"RENODX_TW_TEST_VALIDATE", nullptr, 0) != 0) {
+      Check(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)), "D3D12's debug layer");
+      debug->EnableDebugLayer();
+    }
     ComPtr<IDXGIFactory4> factory;
     Check(CreateDXGIFactory1(IID_PPV_ARGS(&factory)), "helper factory");
     const LUID luid = {shared_->adapter_luid_low, shared_->adapter_luid_high};
     Check(factory->EnumAdapterByLuid(luid, IID_PPV_ARGS(&adapter_)), "helper adapter");
     Check(D3D12CreateDevice(adapter_.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device_)), "helper device");
+    device_.As(&messages_);  // with the debug layer only
     const D3D12_COMMAND_QUEUE_DESC queue = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
     Check(device_->CreateCommandQueue(&queue, IID_PPV_ARGS(&queue_)), "helper queue");
     Check(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&own_)), "helper fence");
@@ -195,15 +202,14 @@ class Helper {
     const D3D12_DESCRIPTOR_HEAP_DESC heap = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 8 + twattila::dlaa_helper::HitTextures::DESCRIPTORS,
                                              .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     Check(device_->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&heap_)), "helper heap");
-    const D3D12_DESCRIPTOR_RANGE range = {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = UINT_MAX, .RegisterSpace = 11, .OffsetInDescriptorsFromTableStart = 8};
-    const std::array<D3D12_ROOT_PARAMETER, 5> parameters = {{
+    const auto& ranges = twattila::dlaa_helper::HitTextures::RANGES;
+    const std::array<D3D12_ROOT_PARAMETER, 3> parameters = {{
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.Num32BitValues = 5}},
-        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.RegisterSpace = 10}},
-        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {.RegisterSpace = 10}},
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {}},
-        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {1, &range}},
+        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE, .DescriptorTable = {static_cast<UINT>(ranges.size()), ranges.data()}},
     }};
-    const D3D12_STATIC_SAMPLER_DESC sampler = {.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR, .MaxLOD = D3D12_FLOAT32_MAX};
+    const D3D12_STATIC_SAMPLER_DESC sampler = {.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP, .AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+                                               .AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP, .ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER, .MaxLOD = D3D12_FLOAT32_MAX};
     const D3D12_ROOT_SIGNATURE_DESC desc = {static_cast<UINT>(parameters.size()), parameters.data(), 1, &sampler};
     ComPtr<ID3DBlob> blob;
     Check(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr), "root signature");
@@ -239,6 +245,7 @@ class Helper {
         continue;
       }
       const bool ran = Request();
+      ReadMessages();
       shared_->fence_generation = generation_;
       shared_->fence_completed = fence_->GetCompletedValue();
       shared_->evaluated = (ran && test_->no_result == 0) ? 1u : 0u;
@@ -258,6 +265,21 @@ class Helper {
     uint32_t frame = 0;
     uint32_t changes = 0;
   };
+
+  void ReadMessages() {
+    if (!messages_) return;
+    for (UINT64 index = 0; index < messages_->GetNumStoredMessages(); ++index) {
+      SIZE_T bytes = 0;
+      messages_->GetMessage(index, nullptr, &bytes);
+      std::vector<uint8_t> data(bytes);
+      auto* message = reinterpret_cast<D3D12_MESSAGE*>(data.data());
+      if (FAILED(messages_->GetMessage(index, message, &bytes)) || message->Severity > D3D12_MESSAGE_SEVERITY_WARNING) continue;
+      constexpr int NOT_SMALL = 1380;  // the answer to asking for D3D12's 4 KiB alignment, which D3D12 itself says to try first
+      if (static_cast<int>(message->ID) == NOT_SMALL) continue;
+      if (++test_->messages <= 10) std::printf("  D3D12 #%d: %.400s\n", static_cast<int>(message->ID), message->pDescription);
+    }
+    messages_->ClearStoredMessages();
+  }
 
   void Fresh() {
     if (manager_) Finish();
@@ -378,10 +400,10 @@ class Helper {
       list->SetPipelineState(pipeline_.Get());
       const std::array<uint32_t, 5> constants = {test_->first_id, test_->count, test_->view_first, test_->view_count, std::bit_cast<uint32_t>(test_->unit_level)};
       list->SetComputeRoot32BitConstants(0, static_cast<UINT>(constants.size()), constants.data(), 0);
-      list->SetComputeRootShaderResourceView(1, manager_->Table());
-      list->SetComputeRootUnorderedAccessView(2, manager_->Feedback());
-      list->SetComputeRootUnorderedAccessView(3, seen_->GetGPUVirtualAddress());
-      list->SetComputeRootDescriptorTable(4, heap_->GetGPUDescriptorHandleForHeapStart());
+      list->SetComputeRootUnorderedAccessView(1, seen_->GetGPUVirtualAddress());
+      D3D12_GPU_DESCRIPTOR_HANDLE table = heap_->GetGPUDescriptorHandleForHeapStart();
+      table.ptr += uint64_t{8} * device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+      list->SetComputeRootDescriptorTable(2, table);
       list->Dispatch((test_->count + 63) / 64, 1, 1);
       const D3D12_RESOURCE_BARRIER barrier = {.Transition = {.pResource = seen_.Get(), .StateBefore = D3D12_RESOURCE_STATE_UNORDERED_ACCESS, .StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE}};
       list->ResourceBarrier(1, &barrier);
@@ -490,6 +512,7 @@ class Helper {
   uint32_t generation_ = 0;
   ComPtr<IDXGIAdapter3> adapter_;
   ComPtr<ID3D12Device> device_;
+  ComPtr<ID3D12InfoQueue> messages_;
   ComPtr<ID3D12CommandQueue> queue_;
   ComPtr<ID3D12Fence> fence_;
   ComPtr<ID3D12Fence> own_;
@@ -543,6 +566,11 @@ struct Game {
   void Start() {
     bridge_api::first_answer_ms = 20000;
     if (!bridge_api::Prepare(device.Get(), 64, 64)) End("the bridge");
+    const ULONGLONG until = GetTickCount64() + 20000;
+    while (std::atomic_ref(bridge_api::bridge.shared->ready).load() == 0) {
+      if (GetTickCount64() > until) End("the helper was not ready in 20 s");
+      Sleep(5);
+    }
   }
 
   GameTexture Make(const Plan& plan, uint32_t number, uint32_t layers = 1) {
@@ -668,11 +696,12 @@ void Flat(Game* game, std::string_view cell) {
       const uint32_t id = game->writer.Use(textures[index].view.Get());
       if (id != hit::FIRST_ID + index) End("ids not in order");
     }
+    // The route's probes come before any texture: drawn from the first frame whose list can hold one.
+    const bool drawn = game->writer.Route() != hit::ROUTE_NONE;
     game->on_fill = [&] {
       test->frame = frame;
       test->first_id = hit::FIRST_ID;
-      // The route's probes come before any texture.
-      test->count = (game->writer.Route() != hit::ROUTE_NONE ? COUNT : 0);
+      test->count = (drawn ? COUNT : 0);
       for (uint32_t index = 0; index < COUNT; ++index) {
         test->versions[frame][index] = static_cast<uint16_t>(test->count != 0 ? textures[index].version : 0);
         test->targets[frame][index] = targets[index];
@@ -902,8 +931,13 @@ void Memory(Game* game) {
 }  // namespace
 
 int main(int count, char** arguments) {
+  if (count > 2) {
+    FILE* output = nullptr;
+    if (freopen_s(&output, "helper.txt", "w", stdout) != 0) return 1;  // it has no console
+    std::setvbuf(stdout, nullptr, _IONBF, 0);
+    return Helper(static_cast<uint32_t>(std::strtoul(arguments[1], nullptr, 10))).Run();
+  }
   std::setvbuf(stdout, nullptr, _IONBF, 0);
-  if (count > 2) return Helper(static_cast<uint32_t>(std::strtoul(arguments[1], nullptr, 10))).Run();
   const std::string_view asked = (count > 1) ? arguments[1] : "list";
   if (asked == "list") {
     for (const char* cell : {"flat_a", "flat_b", "flat_none", "lost", "bytes_a", "bytes_b", "life", "memory", "flat_none:nowait", "flat_a:freed", "flat_a:descriptor", "flat_a:index",
@@ -938,6 +972,7 @@ int main(int count, char** arguments) {
   const auto* test = game->test;
   std::printf("  processor, ms a frame: Write %.3f (most %.2f), Record %.3f (most %.2f); %.1f s\n", game->write_ms / game->writes, game->write_ms_most,
               test->record_ms / std::max(test->records, 1u), test->record_ms_most, static_cast<double>(GetTickCount64() - started) / 1000.);
+  game->Bar("no errors or warnings of D3D12's", test->messages == 0);
   const bool good = (game->failed == 0) == fault.empty();
   std::printf("%s: %s\n", arguments[1], (good ? (fault.empty() ? "PASS" : "PASS (the planted fault is caught)") : (fault.empty() ? "FAIL" : "FAIL (the planted fault went by)")));
   game->writer.Reset();

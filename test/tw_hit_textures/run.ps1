@@ -1,8 +1,8 @@
 # The hit materials' textures (R-2386 S3; src/games/twattila: hit_textures.h, hit_texture_pages.hpp, dlaa_helper/rt_hit_textures.hpp)
 # between two processes, over the real bridge's shared fence (tests.cpp has the bars). amd64, on the card.
 # -Step build: shaders and exe (the build queue's part: build_lock.py run -- ... -Step build); -Step run: the cells, under a
-# shared ticket of tools/tw's GPU lock. -Cells: names, comma-separated (default: every cell and planted fault but the 4 GiB one).
-param([ValidateSet('build', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Cells = '', [double]$NeedVramGb = 3, [int]$LimitSeconds = 60)
+# shared ticket of tools/tw's GPU lock; -Validate: the helper under D3D12's debug layer (slower). -Cells: names, comma-separated (default: every cell and planted fault but the 4 GiB one).
+param([ValidateSet('build', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Cells = '', [double]$NeedVramGb = 3, [double]$NeedRamGb = 2, [int]$LimitSeconds = 60, [switch]$Validate)
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
@@ -26,8 +26,9 @@ if ($Step -eq 'build') {
   exit 0
 }
 Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1')
-$record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_hit_textures' -Kind shared -SettleS 0 -NeedVramGb $NeedVramGb -NeedRamGb 3
+$record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_hit_textures' -Kind shared -SettleS 0 -NeedVramGb $NeedVramGb -NeedRamGb $NeedRamGb
 $failed = 0
+if ($Validate) { $env:RENODX_TW_TEST_VALIDATE = '1' }
 try {
   Set-Location -LiteralPath $out
   foreach ($cell in $(if ($Cells) { $Cells -split ',' } else { & "$out\hit_textures.exe" list })) {
@@ -35,6 +36,7 @@ try {
     $null = $process.Handle
     if (-not $process.WaitForExit($LimitSeconds * 1000)) { $process.Kill(); $process.WaitForExit(); "$cell : STOPPED at $LimitSeconds s"; ++$failed; continue }
     Get-Content "$out\$($cell -replace ':', '_').txt"
+    if (Test-Path "$out\helper.txt") { Get-Content "$out\helper.txt" -TotalCount 20 }
     if ($process.ExitCode -ne 0) { ++$failed; Get-Content "$out\$($cell -replace ':', '_').err.txt" }
   }
 } finally {
