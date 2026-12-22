@@ -14,8 +14,9 @@
 //    di_origin, so no StartPast of its own; 0 when RTXDI_ALLOWED_BIAS_CORRECTION is left undefined and the pass compiles
 //    1/M alone).
 // 4. The temporal pass (DI_HISTORY, spatial off) over a last trace whose surface no light reaches (100 m below; the light
-//    places the same; its reservoirs empty with M 20, as after a disocclusion's fallback): ray traced and basic bias
-//    correction keep the one-frame light (within 1 %); CONTROL: OFF (1/M) divides it by 21. Today's 1/M-only build fails.
+//    places the same; its reservoirs empty with M 20, as after a disocclusion's fallback, which count as RTX Remix's 4):
+//    ray traced and basic bias correction keep the one-frame light (within 1 %); CONTROL: OFF (1/M) divides it by 5
+//    (within 1 % of the light; a history of 20 by 21).
 // 5. Light colours with a negative channel (the addon sends the game's unclamped: fa1_ B2, fa9_ U3): every pixel's slm
 //    light finite and > 0, its green 0 (DiLight takes the colour at 0 and up, as LightArriving). CONTROL: a build before
 //    the fix (DiStore zeroed a pixel with any negative channel) fails every pixel.
@@ -29,7 +30,7 @@
 // 8. A light at a pixel's ray origin (d = 0 for DiVisible, review pdr_ S1), its tile listing that light alone: the pixel
 //    picks it and its slm light is > 0 (DiVisible reads a light within LIGHT_RAY_FLOOR visible, as rt_lights keeps its
 //    bit). CONTROL: 6c81d89c5's rt_di_surface.hlsli (read it shadowed) gives 0 there and fails.
-// Parts 9-21 (R-2379), each with mutants: builds of the shaders with one text changed, which must fail the part's check.
+// Parts 9-22 (R-2379), each with mutants: builds of the shaders with one text changed, which must fail the part's check.
 // 9. Stratified picks (I2): eight listed lights, one of them lit: each candidate has its own light, so W is 1 at every
 //    pixel. Mutant: independent picks.
 // 10. Always eight candidates (I3): five listed lights, one lit: its W is 5 / 8 or 10 / 8 (the second in 0.6 of the
@@ -52,20 +53,25 @@
 //    mode and the table rt_d3d12.hpp uploads agree. Mutants: the controls.
 // 17. The paths' torch light (B2, G2-G5): rt_path's TorchLight over rt_light_pdf's and rt_regir_presample's passes, over 1024
 //    frames and a cloud of surfaces among walls, in and out of the cells, against the sum over all lights: the mean within
-//    3 standard errors (of 16 blocks of frames; at most 0.5 %) at 29 and 128 lights, cells of 0.5 m (and the 2 m before
-//    R-2379), the cells' centre 1.7 m and (128) 40 m up; a surface's noise is told, with another repository's (its uniform
-//    candidates) beside it. Mutants: lights that reach a part of the volume alone, or none of it, left out.
+//    4 standard errors (of 16 blocks of frames: 0.1 % false alarms a cell, 3 gave 0.9 %; 3 of them at most 0.5 %) at 29
+//    and 128 lights, cells of 0.5 m (and the 2 m before R-2379), the cells' centre 1.7 m and (128) 40 m up; a surface's
+//    noise is told, with another repository's (its uniform candidates) beside it. Mutants: lights left out that do not
+//    reach a cell's centre, or its volume.
 // 18. The lights' powers (G3, G4): every MIP of light_pdf against the CPU's averages; the power tiles' picks in proportion to
 //    the powers (chi-square over their 131072, |z| <= 4), each pick's weight one over its light's share, no light of power
 //    0 picked. Mutants: powers without the reach; MIPs of the wrong lights.
 // 19. The last trace's lights (B1): di_last_lights' 128 lights read as b4's are; and a light twice as bright as in the last
-//    trace, its history M 20: W is 21 / 22 or 21 / 11 (the second in 1 / 21 of the pixels), mean 1. Mutants: the colours read
-//    a light off; the last light's colour this trace's (W 1 everywhere).
+//    trace, its history M 20 counted as 4: W is 5 / 6 (the history's pick) or 5 / 3 (this trace's, in 1 / 5 of the pixels),
+//    mean 1. Mutants: the colours read a light off; the last light's colour this trace's (W 1 everywhere).
 // 20. The three reservoir arrays (S1): RTXDI's own ReSTIRDIContext turns them as rt_d3d12.hpp's di_last_array and the
-//    shaders do; at each of the three turns the passes leave the last trace's array as it was and carry its picks. Mutant:
-//    the shading over the history's array.
+//    shaders do, after a play's frame shift too (both lines read from rt_d3d12.hpp; CONTROL: no turn); at each of the
+//    three turns the passes leave the last trace's array as it was and carry its picks. Mutant: the shading over the
+//    history's array.
 // 21. The conservative rays (B5): the initial, temporal and spatial builds trace solid surfaces alone (every query of their
 //    DXIL culls the others), the shading's does not; part 15's answers the same with DI_CONSERVATIVE. Mutant: without it.
+// 22. The power tiles (G4): every ReGIR call of the helper's shaders is given RegirLightTiles(); with an empty segment the
+//    pick outside the cells reads slot 0 of the buffer, one light for every surface there. Mutant: the ReSTIR PT bridge's
+//    call as before R-2379's fix round.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
 #include <windows.h>
 #include <d3d12.h>
@@ -89,6 +95,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <fstream>
 #include <iterator>
@@ -122,6 +129,9 @@ constexpr uint32_t OFFSETS = 1024;
 constexpr uint32_t MASK_ROWS = HEIGHT + TILES_Y * 2;  // the pixels, then the tiles' lists (dlaa_bridge.h LightTileRows)
 constexpr uint32_t RECONSTRUCTED = 256u;
 constexpr uint32_t DI_HISTORY = 1u;
+// The history that counts, whatever M the last trace's reservoirs hold (20 here): RTX Remix's [NV: dxvk-remix
+// src\dxvk\rtx_render\rtx_rtxdi_rayquery.h:95], as DiTemporalParameters.
+constexpr double HISTORY_FRAMES = 4.0;
 constexpr uint32_t DI_BIAS_SHIFT = 1u;
 constexpr uint32_t DI_NO_TEMPORAL = 8u;
 constexpr uint32_t DI_NO_SPATIAL = 16u;
@@ -928,10 +938,11 @@ int main(int argc, char** argv) {
     std::swap(passes[2], discounting);
   }
   const auto ratio = [&](double value) { return (reference > 0.0) ? value / reference : 0.0; };
-  const bool part4 = reference > 0.0 && std::abs(ratio(ray_traced) - 1.0) <= 0.01 && std::abs(ratio(basic) - 1.0) <= 0.01 && ratio(off) < 0.1;
+  constexpr double EMPTY_SHARE = 1.0 / (HISTORY_FRAMES + 1.0);  // this frame's sample among the empty history's
+  const bool part4 = reference > 0.0 && std::abs(ratio(ray_traced) - 1.0) <= 0.01 && std::abs(ratio(basic) - 1.0) <= 0.01 && std::abs(ratio(off) - EMPTY_SHARE) <= 0.01;
   std::printf("%s 4 temporal bias correction: the light over the one-frame reference: ray traced %.4f, basic %.4f (each within 1 %%); CONTROL off %.4f "
-              "(1/21 = 0.0476, must be < 0.1)\n",
-              part4 ? "PASS" : "FAIL", ratio(ray_traced), ratio(basic), ratio(off));
+              "(%.4f within 0.01)\n",
+              part4 ? "PASS" : "FAIL", ratio(ray_traced), ratio(basic), ratio(off), EMPTY_SHARE);
   const bool part4_spatial = std::abs(ratio(spatial_alone) - 1.0) <= 0.01 && ratio(naive_discounted) < 0.5;
   std::printf("%s 4 the first frame without a history: the spatial reuse's light %.4f of the reference (within 1 %%); CONTROL naive samples discounted %.4f "
               "(must be < 0.5)\n",
@@ -1092,7 +1103,7 @@ int main(int argc, char** argv) {
               part8 ? "PASS" : "FAIL", origin_bad, origin_light);
   failures += part8 ? 0 : 1;
 
-  // Parts 9-21: a mutant's build must fail its part's check. The lights as in parts 1-3 again.
+  // Parts 9-22: a mutant's build must fail its part's check. The lights as in parts 1-3 again.
   const auto place_lights = [&] {
     for (uint32_t light = 0; light < LIGHTS; ++light) {
       lights[light] = {1.6f, 2.f, 0.9f, 20.f};
@@ -1511,15 +1522,16 @@ int main(int argc, char** argv) {
     failures += part15 ? 0 : 1;
   }
 
-  // 16. DiSpatialParameters against the library's settings (ReSTIRDI.cpp:74-89), ray traced, with RTXPT's target history
-  // (SpatialResampling.hlsl:46-55).
+  // 16. DiSpatialParameters against the library's settings (ReSTIRDI.cpp:74-89), ray traced, with RTXPT's target history,
+  // the temporal pass's longest (SpatialResampling.hlsl:46-55), which is RTX Remix's.
   {
     const auto settings = [&](std::vector<std::wstring> defines, float neighbours, ReSTIRDI_SpatialSamplingMode mode, bool* same, std::string* found) {
       defines.emplace_back(L"PROBE_PARAMETERS");
       std::vector<Float4> values;
       if (!probe(probe_shader(std::move(defines)), std::vector<Float4>(6), RECONSTRUCTED, &values)) return false;
-      const std::array<Float4, 3> expected = {{{neighbours, 8.f, 20.f, 0.f},
-                                               {static_cast<float>(mode), static_cast<float>(ReSTIRDI_SpatialBiasCorrectionMode::Raytraced), 1.f, 20.f},
+      const std::array<Float4, 3> expected = {{{neighbours, 8.f, static_cast<float>(HISTORY_FRAMES), 0.f},
+                                               {static_cast<float>(mode), static_cast<float>(ReSTIRDI_SpatialBiasCorrectionMode::Raytraced), 1.f,
+                                                static_cast<float>(HISTORY_FRAMES)},
                                                {32.f, 0.1f, 0.5f, 0.f}}};
       *same = std::equal(expected.begin(), expected.end(), values.begin());
       *found = std::format("{} neighbours (boost {} to M {}), naive ones discounted {}, mode {}", values[0][0], values[0][1], values[0][2], values[0][3], values[1][0]);
@@ -1532,7 +1544,7 @@ int main(int argc, char** argv) {
     CHECK(settings({L"DI_OFFSETS_LOW_DISCREPANCY"}, 1.f, ReSTIRDI_SpatialSamplingMode::LowDiscrepancy, &plain, &plain_values));
     CHECK(settings({}, 2.f, ReSTIRDI_SpatialSamplingMode::StratifiedLowDiscrepancy, &stratified, &stratified_values));
     uint32_t passing_mutants = 0;
-    for (const wchar_t* control : {L"CONTROL_DI_TARGET_HISTORY_0", L"CONTROL_DI_TARGET_HISTORY_4", L"CONTROL_DI_DISCOUNT_NAIVE"}) {
+    for (const wchar_t* control : {L"CONTROL_DI_TARGET_HISTORY_0", L"CONTROL_DI_TARGET_HISTORY_20", L"CONTROL_DI_DISCOUNT_NAIVE"}) {
       bool same = false;
       std::string ignored;
       CHECK(settings({control}, 2.f, ReSTIRDI_SpatialSamplingMode::StratifiedLowDiscrepancy, &same, &ignored));
@@ -1731,9 +1743,14 @@ int main(int argc, char** argv) {
                                                     {.lightData = LIGHT_VALID, .mVisibility = 20u << 18, .targetPdf = 1.f, .weight = 1.f});
     struct Weights {
       uint32_t wrong = 0;
-      double second = 0.0;  // of the pixels, W 21 / 11
+      double second = 0.0;  // of the pixels, W OWN_PICK
       double mean = 0.0;
     };
+    // One light, its target 2 now and 1 in the last trace: the summed weights 2 (H + 1) over the target 2, times the pick's
+    // own target (the history's 1, this trace's 2) over the balance heuristic's 2 + H.
+    constexpr double HISTORY_PICK = (HISTORY_FRAMES + 1.0) / (HISTORY_FRAMES + 2.0);
+    constexpr double OWN_PICK = 2.0 * HISTORY_PICK;
+    constexpr double OWN_SHARE = 1.0 / (HISTORY_FRAMES + 1.0);
     const auto brighter = [&](const Shader& shader, Weights* found) {
       Pass temporal;
       if (!make_pass(shader, &temporal) || !load_history(kept)) return false;
@@ -1748,8 +1765,8 @@ int main(int argc, char** argv) {
       for (uint32_t y = 0; y < HEIGHT; ++y) {
         for (uint32_t x = 0; x < WIDTH; ++x) {
           const double weight = shaded[place(x, y)].weight;
-          const bool second = std::abs(weight - (21.0 / 11.0)) <= 2e-2;
-          found->wrong += (second || std::abs(weight - (21.0 / 22.0)) <= 2e-3) ? 0 : 1;
+          const bool second = std::abs(weight - OWN_PICK) <= 2e-2;
+          found->wrong += (second || std::abs(weight - HISTORY_PICK) <= 2e-3) ? 0 : 1;
           found->second += second ? 1.0 / PIXELS : 0.0;
           found->mean += weight / PIXELS;
         }
@@ -1760,12 +1777,12 @@ int main(int argc, char** argv) {
     Weights this_trace;
     CHECK(brighter(shipped[1], &last));
     CHECK(brighter(with_mutant(shipped[1], BRIDGE, "DiLightOf(light_sample.light, light_sample.last)", "DiLightOf(listed, false)"), &this_trace));
-    const double error = 4.0 * std::sqrt((1.0 / 21.0) * (20.0 / 21.0) / PIXELS);
-    const bool part19 = misread == 0 && misread_mutant > 0 && last.wrong == 0 && std::abs(last.second - (1.0 / 21.0)) <= error && std::abs(last.mean - 1.0) <= 2e-4 + error
+    const double error = 4.0 * std::sqrt(OWN_SHARE * (1.0 - OWN_SHARE) / PIXELS);
+    const bool part19 = misread == 0 && misread_mutant > 0 && last.wrong == 0 && std::abs(last.second - OWN_SHARE) <= error && std::abs(last.mean - 1.0) <= 2e-4 + error
                         && this_trace.wrong > 0;
-    std::printf("%s 19 the last trace's lights: %u of 256 reads wrong (mutant %u); a light twice as bright: W not 21 / 22 or 21 / 11 at %u pixels, the second at "
-                "%.5f of them (1 / 21 = 0.04762 within 4 standard errors), mean %.5f; mutant (this trace's colour) %u wrong, mean %.5f (each must be > 0)\n",
-                part19 ? "PASS" : "FAIL", misread, misread_mutant, last.wrong, last.second, last.mean, this_trace.wrong, this_trace.mean);
+    std::printf("%s 19 the last trace's lights: %u of 256 reads wrong (mutant %u); a light twice as bright: W not %.4f or %.4f at %u pixels, the second at "
+                "%.5f of them (%.5f within 4 standard errors), mean %.5f; mutant (this trace's colour) %u wrong, mean %.5f (each must be > 0)\n",
+                part19 ? "PASS" : "FAIL", misread, misread_mutant, HISTORY_PICK, OWN_PICK, last.wrong, last.second, OWN_SHARE, last.mean, this_trace.wrong, this_trace.mean);
     failures += part19 ? 0 : 1;
   }
 
@@ -1787,6 +1804,24 @@ int main(int argc, char** argv) {
                        && indices.spatialResamplingOutputBufferIndex == (last + 2) % ARRAYS && indices.shadingInputBufferIndex == (last + 2) % ARRAYS)
                           ? 0
                           : 1;
+    }
+    // The host's two lines, then what they do: after a shift the next trace reads the array the snapshot's last trace shaded.
+    const std::string host = text_of(helper + "rt_d3d12.hpp");
+    const bool host_lines =
+        host.find("(((frame % DI_RESERVOIR_ARRAYS) * 2) + di_array_turn) % DI_RESERVOIR_ARRAYS}") != std::string::npos
+        && host.find("di_array_turn_ = (objects.di_array_turn + (((objects.di_frame + 1) % DI_RESERVOIR_ARRAYS) * 2) + (DI_RESERVOIR_ARRAYS * 2)\n"
+                     "                      - (((di_frame_ + 1) % DI_RESERVOIR_ARRAYS) * 2))\n                     % DI_RESERVOIR_ARRAYS;")
+               != std::string::npos;
+    uint32_t shifted_wrong = 0;
+    uint32_t unturned_wrong = 0;
+    for (uint32_t at = 0; at < 3 * 3 * 7; ++at) {
+      const uint32_t frame = 1000 + (at % 3);
+      const uint32_t turn = (at / 3) % 3;
+      const uint32_t shifted = frame + (at / 9);
+      const uint32_t next = ((((frame + 1) % ARRAYS) * 2) + turn) % ARRAYS;
+      const uint32_t shifted_turn = (turn + (((frame + 1) % ARRAYS) * 2) + (ARRAYS * 2) - (((shifted + 1) % ARRAYS) * 2)) % ARRAYS;
+      shifted_wrong += ((((shifted + 1) % ARRAYS) * 2) + shifted_turn) % ARRAYS == next ? 0 : 1;
+      unturned_wrong += ((((shifted + 1) % ARRAYS) * 2) + turn) % ARRAYS == next ? 0 : 1;
     }
     place_far_lights();
     CHECK(keep_lights());
@@ -1837,10 +1872,11 @@ int main(int argc, char** argv) {
     uint32_t not_carried_mutant = 0;
     CHECK(turn(shipped, &changed, &not_carried));
     CHECK(turn(over_history, &changed_mutant, &not_carried_mutant));
-    const bool part20 = turned_wrong == 0 && changed == 0 && not_carried == 0 && changed_mutant > 0;
-    std::printf("%s 20 the three reservoir arrays: %u of 7 frames unlike RTXDI's own indices; over the three turns %u of the last trace's reservoirs changed, %u "
+    const bool part20 = turned_wrong == 0 && host_lines && shifted_wrong == 0 && unturned_wrong > 0 && changed == 0 && not_carried == 0 && changed_mutant > 0;
+    std::printf("%s 20 the three reservoir arrays: %u of 7 frames unlike RTXDI's own indices; the host's lines found %d, %u of 63 frame shifts "
+                "off the shaded array (CONTROL without the turn %u, must be > 0); over the three turns %u of the last trace's reservoirs changed, %u "
                 "pixels without their light at W 1; mutant (the shading over the history) %u changed (must be > 0)\n",
-                part20 ? "PASS" : "FAIL", turned_wrong, changed, not_carried, changed_mutant);
+                part20 ? "PASS" : "FAIL", turned_wrong, host_lines ? 1 : 0, shifted_wrong, unturned_wrong, changed, not_carried, changed_mutant);
     failures += part20 ? 0 : 1;
     fill(last_positions_texture.Get(), last_positions.data(), 16);
     CHECK(execute());
@@ -1867,6 +1903,40 @@ int main(int argc, char** argv) {
                 "DI_CONSERVATIVE) %u (must be > 0)\n",
                 part21 ? "PASS" : "FAIL", exact[0], exact[1], exact[2], exact[3], exact[4]);
     failures += part21 ? 0 : 1;
+  }
+
+  // 22. Every ReGIR call of the helper's shaders that takes the light tiles' segment.
+  {
+    const auto calls = [](const std::string& text, uint32_t* found) {
+      uint32_t without_tiles = 0;
+      for (const std::string_view call : {"RTXDI_InitializeLocalLightSelectionContextReGIRRIS(", "RTXDI_PresampleLocalLightsForReGIR("}) {
+        for (size_t at = text.find(call); at != std::string::npos; at = text.find(call, at + 1)) {
+          ++*found;
+          without_tiles += std::string_view(text).substr(at, text.find(';', at) - at).find("RegirLightTiles()") == std::string_view::npos ? 1 : 0;
+        }
+      }
+      return without_tiles;
+    };
+    uint32_t found = 0;
+    uint32_t without_tiles = 0;
+    std::string where;
+    for (const auto& entry : std::filesystem::directory_iterator(helper)) {
+      if (!entry.path().extension().string().starts_with(".hlsl")) continue;
+      const uint32_t here = calls(text_of(entry.path().string()), &found);
+      without_tiles += here;
+      if (here != 0) where += " " + entry.path().filename().string();
+    }
+    std::string emptied = text_of(helper + "rt_rtxdi_pt_bridge.hlsli");
+    const size_t tiles = emptied.find("RegirLightTiles()");
+    CHECK(tiles != std::string::npos);
+    emptied.replace(tiles, std::string_view("RegirLightTiles()").size(), "(RTXDI_RISBufferSegmentParameters)0");
+    uint32_t ignored = 0;
+    const uint32_t mutant = calls(emptied, &ignored);
+    const bool part22 = found >= 3 && without_tiles == 0 && mutant > 0;
+    std::printf("%s 22 the picks' power tiles: %u of %u ReGIR calls without RegirLightTiles()%s (must be 0 of at least 3); mutant (the ReSTIR PT bridge's empty) %u "
+                "(must be > 0)\n",
+                part22 ? "PASS" : "FAIL", without_tiles, found, where.c_str(), mutant);
+    failures += part22 ? 0 : 1;
   }
 
   // 17, the last: it changes the scene and the lights. 129600 surfaces within 90 m of the cells' centre, at any height to 3 m
@@ -1908,7 +1978,7 @@ int main(int argc, char** argv) {
     const ComPtr<ID3D12Resource> input = default_buffer(surfaces.data(), surfaces.size() * sizeof(Float4));
     struct Torch {
       double mean = 0.0;    // the frames' light over the exact sum
-      double floor = 0.0;   // 3 standard errors of it, by the blocks
+      double error = 0.0;     // its standard error, by the blocks
       double noise_50 = 0.0;  // a frame's deviation over the exact light, by surface: the middle one and the 75th in 100
       double noise_75 = 0.0;
       size_t lit = 0;
@@ -2007,7 +2077,7 @@ int main(int argc, char** argv) {
         found->mean += block / BLOCKS;
       }
       for (const double block : blocks) deviation += (block - found->mean) * (block - found->mean) / (BLOCKS - 1);
-      found->floor = 3.0 * std::sqrt(deviation / BLOCKS);
+      found->error = std::sqrt(deviation / BLOCKS);
       std::ranges::sort(noise);
       found->lit = noise.size();
       found->noise_50 = noise[noise.size() / 2];
@@ -2019,28 +2089,29 @@ int main(int argc, char** argv) {
                                Cells{2.f, 40.f, 128}}) {
       Torch now;
       CHECK(torch({}, {}, scene, &now));
-      const bool passed = std::abs(now.mean - 1.0) <= now.floor && now.floor <= 0.005;
+      const bool passed = std::abs(now.mean - 1.0) <= 4.0 * now.error && 3.0 * now.error <= 0.005;
       part17 = part17 && passed;
       std::string beside;
       if (argc > 4) {
         Torch other;
         CHECK(torch(argv[4], {}, {.size = 2.f, .centre = scene.centre, .lights = scene.lights}, &other));
-        beside = std::format("; the other repository's (2 m, uniform) {:.5f} (3 errors {:.5f}), noise {:.3f} / {:.3f}", other.mean, other.floor, other.noise_50,
+        beside = std::format("; the other repository's (2 m, uniform) {:.5f} (standard error {:.5f}), noise {:.3f} / {:.3f}", other.mean, other.error, other.noise_50,
                              other.noise_75);
       }
-      std::printf("%s 17 the paths' torch light, %u lights, cells of %g m, their centre %g m up: %.5f of the exact sum (3 standard errors %.5f), noise %.3f / %.3f "
+      std::printf("%s 17 the paths' torch light, %u lights, cells of %g m, their centre %g m up: %.5f of the exact sum (standard error %.5f, %.1f of them off), noise %.3f / %.3f "
                   "(median / p75 of %zu lit surfaces)%s\n",
-                  passed ? "PASS" : "FAIL", scene.lights, scene.size, scene.centre, now.mean, now.floor, now.noise_50, now.noise_75, now.lit, beside.c_str());
+                  passed ? "PASS" : "FAIL", scene.lights, scene.size, scene.centre, now.mean, now.error, std::abs(now.mean - 1.0) / now.error,
+                  now.noise_50, now.noise_75, now.lit, beside.c_str());
     }
-    const std::array<std::pair<const char*, const char*>, 2> mutants = {{{"a part of the volume alone", "if (light_distance + radius >= reach) return 0.f;"},
-                                                                        {"none of the volume", "if (inside >= reach) return 0.f;"}}};
+    const std::array<std::pair<const char*, const char*>, 2> mutants = {{{"the volume's centre alone", "if (light_distance >= reach) return 0.f;"},
+                                                                        {"the volume", "if (inside >= reach) return 0.f;"}}};
     for (const auto& [lights_left_out, reach_test] : mutants) {
       Torch left_out;
       CHECK(torch({}, {REACH_TEST, reach_test}, {2.f, 40.f, 128}, &left_out));
-      const bool caught = left_out.mean < 1.0 - left_out.floor;
+      const bool caught = left_out.mean < 1.0 - (4.0 * left_out.error);
       part17 = part17 && caught;
-      std::printf("%s 17 mutant (lights that reach %s left out): %.5f (3 standard errors %.5f; must be under 1 by more)\n", caught ? "PASS" : "FAIL",
-                  lights_left_out, left_out.mean, left_out.floor);
+      std::printf("%s 17 mutant (only the lights that reach %s): %.5f (standard error %.5f; must be under 1 by over 4)\n", caught ? "PASS" : "FAIL",
+                  lights_left_out, left_out.mean, left_out.error);
     }
     failures += part17 ? 0 : 1;
   }

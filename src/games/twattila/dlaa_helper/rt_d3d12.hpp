@@ -11206,6 +11206,7 @@ class RtScene12 {
   // What the DI passes read of b4 (rt_scene.hlsli Lights: the places, the count, the colours, the falloffs), kept for the
   // next trace's temporal pass (rt_di_surface.hlsli di_last_lights).
   static constexpr UINT DI_LAST_LIGHT_BYTES = LIGHT_KINDS_OFFSET + dlaa_bridge::RT_ALL_LIGHTS;
+  static_assert(LIGHT_COLOURS_OFFSET == 2064 && LIGHT_KINDS_OFFSET == 4240);  // rt_di_surface.hlsli DiLightOf's
 #endif
 
   // RTXDI's neighbour offsets (`mode`'s layout, OFFSET pairs a power of two) into `offsets`, once: snorm8 pairs as floats (its
@@ -14258,7 +14259,12 @@ class RtScene12 {
       // b2 (rt_di_surface.hlsli DiPass): the layout, the flags (with the DI textures' formats: DiStore's rounding), the
       // temporal pass's permutation number, the offsets' mask, the array the last trace's shading read.
       // src: spec:rtxdi-lib@b67f61c:Source/ReSTIRDI.cpp:244-254 the shading reads the array two after the last trace's, which
-      // is by the frame's number alone (a history is always the frame before's).
+      // is by the frame's number alone (a history is always the frame before's), after a play's shift by di_array_turn_ too.
+#if defined(RENODX_RECORDER)
+      const uint32_t di_array_turn = di_array_turn_;
+#else
+      constexpr uint32_t di_array_turn = 0;
+#endif
       const uint32_t di_formats = ((di_light_[0]->GetDesc().Format == DXGI_FORMAT_R11G11B10_FLOAT) ? DI_LIGHT_R11G11B10 : 0u)
                                   | ((di_light_[1]->GetDesc().Format == DXGI_FORMAT_R11G11B10_FLOAT) ? DI_LIGHT_R11G11B10 << 1 : 0u);
       di_trace_ = {.frame = frame,
@@ -14266,7 +14272,7 @@ class RtScene12 {
                    .slot = slot_index,
                    .settings = settings,
                    .di_pass = {di_layout.reservoirBlockRowPitch, di_layout.reservoirArrayPitch, (di_history ? 1u : 0u) | di_test | di_formats,
-                               rtxdi::JenkinsHash(frame), NEIGHBOR_OFFSETS - 1, ((frame % DI_RESERVOIR_ARRAYS) * 2) % DI_RESERVOIR_ARRAYS},
+                               rtxdi::JenkinsHash(frame), NEIGHBOR_OFFSETS - 1, (((frame % DI_RESERVOIR_ARRAYS) * 2) + di_array_turn) % DI_RESERVOIR_ARRAYS},
                    .scene = scene_address,
                    .smoke = smoke_address,
                    .textures = textures,
@@ -18150,6 +18156,9 @@ class RtScene12 {
   ComPtr<ID3D12Resource> di_offsets_;
   ComPtr<ID3D12Resource> di_last_lights_;
   uint32_t di_frame_ = UINT32_MAX;  // the last DI request that ran the passes (the next trace's DI history)
+#if defined(RENODX_RECORDER)
+  uint32_t di_array_turn_ = 0;  // how far a play's frame shift turned the reservoirs' arrays from the frame number's (RestoreObjects)
+#endif
   std::array<uint32_t, 2> di_trace_size_ = {};  // di_frame_'s rt_width x rt_height
   uint32_t di_decided_frame_ = UINT32_MAX;  // the last trace that decided DI (the resources' lifetime: ExpireHistory)
   // What a trace that decided DI leaves its frame's DI request (Di, bridge v35): Di replays its states and bindings in a list
@@ -18439,6 +18448,7 @@ class RtScene12 {
 #endif
 #if defined(RENODX_RTXDI_DI)
     uint32_t di_frame = UINT32_MAX;
+    uint32_t di_array_turn = 0;
     std::array<uint32_t, 2> di_trace_size = {};
     uint32_t di_decided_frame = UINT32_MAX;
 #endif
@@ -18461,6 +18471,7 @@ class RtScene12 {
     objects.room_requests = room_requests_;
 #if defined(RENODX_RTXDI_DI)
     objects.di_frame = di_frame_;
+    objects.di_array_turn = di_array_turn_;
     objects.di_trace_size = di_trace_size_;
     objects.di_decided_frame = di_decided_frame_;
 #endif
@@ -18506,6 +18517,11 @@ class RtScene12 {
     room_requests_ = objects.room_requests;
 #if defined(RENODX_RTXDI_DI)
     di_frame_ = shifted(objects.di_frame);
+    // The next trace reads the array the snapshot's last one shaded, whatever the shift [NV: RTXDI-Library
+    // Source\ReSTIRDI.cpp:239-256 keeps the index itself].
+    di_array_turn_ = (objects.di_array_turn + (((objects.di_frame + 1) % DI_RESERVOIR_ARRAYS) * 2) + (DI_RESERVOIR_ARRAYS * 2)
+                      - (((di_frame_ + 1) % DI_RESERVOIR_ARRAYS) * 2))
+                     % DI_RESERVOIR_ARRAYS;
     di_trace_size_ = objects.di_trace_size;
     di_decided_frame_ = shifted(objects.di_decided_frame);
 #endif
