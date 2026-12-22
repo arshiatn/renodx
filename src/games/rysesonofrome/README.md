@@ -574,7 +574,8 @@ frame, a caster the rays can't take, a surface turned away from the lamp (light 
 Not yet: someone inside the picture but hidden behind a wall or pillar casts no shadow from a traced lamp (the game does not
 draw them where the rays look). The row stays off by default until that is closed.
 With the row on a mesh in several of the sun's maps and the lamps' goes into the rays once a frame.
-Test: `test/tw_ryse_torch_shadows` (the header and its pass with the game's own lighting and caster shaders).
+Tests: `test/tw_ryse_torch_shadows` (the header and its pass with the game's own lighting and caster shaders),
+`test/tw_ryse_torch_casters` (the casters through the ray scene's own code).
 The rays end 0.5 m before the flame: what is nearer to it (a fire basket's bars, the arm that holds the torch) casts no shadow.
 To check in game: a torch in someone's hand, a fire basket, a person behind the camera between a fire and a wall, people behind a pillar,
 the sun's shadows of the same people with the row on and off.
