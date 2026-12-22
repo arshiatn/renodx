@@ -159,8 +159,8 @@ struct Mutant {
   Play first_play = Play::CAMERA;  // the plays before it are left out: they do not reach what it breaks
 };
 const std::vector<Edit> JITTER_KEPT = {
-    {"rt_ao_filter.hlsl", "registers[0] - (dot(registers[0].xyz, forward) / dot(forward, forward)) * registers[3]", "registers[0]"},
-    {"rt_ao_filter.hlsl", "registers[1] - (dot(registers[1].xyz, forward) / dot(forward, forward)) * registers[3]", "registers[1]"},
+    {"rt_camera.hlsli", "registers[0] - (dot(registers[0].xyz, forward) / dot(forward, forward)) * registers[3]", "registers[0]"},
+    {"rt_camera.hlsli", "registers[1] - (dot(registers[1].xyz, forward) / dot(forward, forward)) * registers[3]", "registers[1]"},
 };
 const std::vector<Mutant> MUTANTS = {
     {"the 4 x 4 filter's depth test 0.05 -> 0.5", {{"rt_ao_filter.hlsl", "abs(z - centre) < 0.05f * z", "abs(z - centre) < 0.5f * z"}}},

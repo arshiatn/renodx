@@ -3,8 +3,8 @@
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
 # The runs hold a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock ticket, not
 # no lock). -NoLock: the caller already holds the GPU lock. Never on WARP.
-# -NoMutants: the shaders as they are only.
-param([string]$Bin = '', [string]$Lock = '', [switch]$NoLock, [switch]$NoMutants)
+# -NoMutants: the shaders as they are only. -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run.
+param([string]$Bin = '', [string]$Lock = '', [switch]$NoLock, [switch]$NoMutants, [switch]$CompileOnly, [switch]$NoCompile)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
@@ -14,18 +14,29 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 $testBuild = Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_ao"
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "$PSScriptRoot\tests.cpp" /Fe:nrd_ao.exe /link d3d12.lib dxgi.lib dxguid.lib
-if ($LASTEXITCODE -ne 0) { throw 'NRD AO test compile failed' }
+if (-not $NoCompile) {
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "$PSScriptRoot\tests.cpp" /Fe:nrd_ao.exe /link d3d12.lib dxgi.lib dxguid.lib
+  if ($LASTEXITCODE -ne 0) { throw 'NRD AO test compile failed' }
+}
+if ($CompileOnly) { return }
 
 # The patch that must fail (<run>/<patch>), the file, what it says, what the mutant says.
 $mutants = @(
   @('nvidia/hit_at_100_metres', 'rt_trace.cs_6_5.hlsl', '.w) * REBLUR_HIT_DISTANCE_PARAMETERS.y', '.w) * 0.f'),  # B left out
   @('campaign/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', 'const float ray_range = ambient_range', 'const float ray_range = REBLUR_HIT_DISTANCE_PARAMETERS.x'),  # 3 world units
   @('own_range/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', '(path_flags & PATH_AO_NRD_PARAMETERS) != 0u) ?', 'true) ?'),  # the row's range not its own
-  @('nvidia/solid_at_90', 'rt_trace.cs_6_5.hlsl', 'if (below && !card) continue;', ''),  # the drop left out
-  @('nvidia/blade_up_normal', 'rt_trace.cs_6_5.hlsl', 'if (below && !card) continue;', 'if (below) continue;'),  # cards as solids
-  @('nvidia/blade_up_normal', 'rt_trace.cs_6_5.hlsl', 'ray_start = below ? position.xyz', 'ray_start = false ? position.xyz'),  # from the near side: into the card itself
-  @('nvidia/leaf_from_behind', 'rt_trace.cs_6_5.hlsl', 'GRASS | GRASS_STILL | LEAVES, ray', 'GRASS | GRASS_STILL, ray', 'rt_nrd_normal.hlsli', '? -normal : normal', '? normal : normal'),  # leaves as solids, not turned
+  @('nvidia/solid_at_90', 'rt_trace.cs_6_5.hlsl', '} else if (below && !blade) {', '} else if (false) {'),  # the drop left out
+  @('nvidia/blade_up_normal', 'rt_trace.cs_6_5.hlsl', '} else if (below && !blade) {', '} else if (below) {'),  # blades as solids
+  @('nvidia/blade_before_wall', 'rt_trace.cs_6_5.hlsl', 'ray_start = (leaf ? through_leaf : below) ? position.xyz', 'ray_start = false ? position.xyz'),  # from the near side: into the card itself
+  @('nvidia/leaf_from_behind', 'rt_trace.cs_6_5.hlsl', 'leaf = ShowsCard(position, LEAVES);', 'leaf = false;'),  # leaves as solids
+  @('nvidia/leaf_at_90', 'rt_trace.cs_6_5.hlsl', 'LEAF_THROUGH_SHARE = 0.25f', 'LEAF_THROUGH_SHARE = 1.f'),  # every draw of a leaf through it
+  @('nvidia/leaf_from_behind', 'rt_trace.cs_6_5.hlsl', '          direction = -direction;', '          direction = direction;'),  # through, but not turned round
+  @('nvidia/solid_before_grass', 'rt_trace.cs_6_5.hlsl', 'TRACE_NEAREST(grass_hit, grass_ray, GRASS_STILL)', 'TRACE_NEAREST(grass_hit, grass_ray, 0u)'),  # grass no occluder
+  @('nvidia/solid_guide_at_130', 'rt_nrd_normal.hlsli', 'GUIDE_BEHIND = -0.5f', 'GUIDE_BEHIND = -0.99f'),  # turned from 172 degrees only
+  @('nvidia/solid_with_grass_behind', 'rt_trace.cs_6_5.hlsl', 'const float reach = 2.f * SurfaceOffset', 'const float reach = 200.f * SurfaceOffset'),  # a card looked for too wide
+  @('nvidia/solid_at_an_outline', 'rt_nrd_normal.hlsli', ' && dot(normal, to_camera) < 0.f', ''),  # turned by the depth's normal alone
+  @('sun/solid_in_grass', 'rt_sun_pixel.hlsli', '(grass_nearest ? RAY_FLAG_NONE : RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH)', 'RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH'),  # the first blade's distance
+  @('open_share/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', ' && (path_flags & PATH_AO_OPEN_SHARE) == 0u', ''),  # hit distances where the open share is asked
   @('nvidia/sail_from_behind', 'rt_nrd_normal.hlsli', '? -normal : normal', '? normal : normal'),  # the turn left out
   @('nvidia/blade_leaning_over_ground', 'rt_nrd_normal.hlsli', 'GUIDE_BEHIND = -0.5f', 'GUIDE_BEHIND = 0.f'),  # an up normal turned into the ground
   @('no_guides/sail_from_behind', 'rt_trace.cs_6_5.hlsl', '((path_flags & PATH_GUIDES) != 0u) ? guide_normals[id.xy].xyz : 0.f', '-guide_normals[id.xy].xyz.zxy'),  # guides read where none are

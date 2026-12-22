@@ -111,6 +111,7 @@ RT_REUSE_BIT GI_SPATIAL_OUTPUT = 8u;
 RT_REUSE_BIT GI_FINAL_INPUT = 16u;
 RT_REUSE_BIT GI_FINAL_VISIBILITY = 32u;
 RT_REUSE_BIT GI_FINAL_MIS = 64u;
+RT_REUSE_BIT GI_OBJECT_MOTION = 128u;  // render_motion holds this frame's motion (dlaa_bridge.h RT_SCENE_TRACE_MOTION)
 #undef RT_REUSE_BIT
 #if defined(__cplusplus)
 }  // namespace twattila::dlaa_helper
