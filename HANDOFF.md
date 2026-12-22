@@ -1628,6 +1628,7 @@
 - [x] 12-22 23:3x:  Owner: coord.
 - [x] 12-22 23:3x:  Owner: coord.
 - [x] 12-22 23:3x: R-842: NVIDIA's sample page + GDC 2013 talk are public (own_sweep/S10_processor.md points 7 and 8): record, then replay on the main context is NVIDIA's own published form; command lists only when processor-bound with over about 3000 draws and a dozen draws a list Owner: coord.
+- [x] 12-22 23:3x: R-2797: reader B: NVIDIA's own code exists (Falcor 2 collapse_exact_opposite_triangles); with Swaying Shadows Range 50 m 95 to 98 % of the copied vertices are thrown away; the helper asks the range before it makes vertices; no question to the maintainer left Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
