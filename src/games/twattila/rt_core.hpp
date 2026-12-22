@@ -12,6 +12,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <bitset>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -55,6 +56,7 @@
 #include "./dxbc.hpp"
 #include "./frame_history.hpp"
 #include "./frame_trace.hpp"
+#include "./kept_casters.hpp"
 #include "./light_stacks.hpp"
 #include "./nvapi.hpp"
 #include "./rays_preset.hpp"
@@ -310,6 +312,9 @@ struct Settings {
   // Casters out of the view from the shadow maps' draws (SceneShader::cascade_keep).
   bool casters_out_of_view = false;
   bool one_at_a_place = false;  // dlaa_bridge.h RT_ONE_AT_A_PLACE
+  // Keep Buildings and Trees Out of View (Host::keep_placed; R-2508): what was seen stays in the rays until the scene ends, with
+  // no cascade_keep of its own; the helper judges it by its box and its own motion (dlaa_bridge.h RT_SCENE_OWN_MOTION).
+  bool keep_seen_casters = false;
 
   bool operator==(const Settings&) const = default;
 };
@@ -573,7 +578,8 @@ struct Host {
   std::span<const uint8_t> light_copy;
   // A row (0: off) for placed draws in a clip-space game; off, they are captured every frame. Null: always placed.
   const float* placed_row = nullptr;
-  // With placed_row on: what was placed stays until the scene ends, bounded by KEPT_TRIANGLES and KEPT_MESHES, not RECENT_FRAMES.
+  // With placed_row on (or none), and Settings::casters_out_of_view or keep_seen_casters: what was placed stays until the scene
+  // ends, within kept_casters.hpp's limits, not RECENT_FRAMES.
   bool keep_placed = false;
   // A light draw's colour to light in the rays (the paths): times the game's light shader's own scale of its diffuse.
   float local_light_scale = 1.f;
@@ -649,11 +655,6 @@ constexpr UINT MAX_TREE_VERTICES = 3u << 20;
 constexpr UINT MAX_UV_SCALES = 16384;
 // As the helper's: meshes unseen this long are released there, and forgotten here.
 constexpr uint64_t RELEASE_FRAMES = 3600;
-// Host::keep_placed. The kept meshes' room, oldest out first: the helper's STATIC_TRIANGLES and STATIC_RECORDS less a quarter for
-// what the frame draws new.
-constexpr uint64_t KEPT_TRIANGLES = 6u << 20;
-constexpr size_t KEPT_MESHES = 12288;
-constexpr uint32_t KEPT_FOREVER = 0xFFFFFF;  // rt_place's frames wrap there
 // Presents without a scene draw: a loading screen (Host::scene_release: in front, and SCENE_GONE_MS since the last scene draw
 // too: 30 presents are 0.1 s at 300 fps, a 2D panel's moment). The scene it left is forgotten (its buffers' addresses come
 // back as other meshes).
@@ -688,6 +689,7 @@ constexpr size_t TERRAIN_CRUMBS = 256;
 constexpr uint64_t TESSELLATED_KEY = 0x54455353ull;
 // A placed mesh not seen moving is placed every this many frames, in turn (Capture; the helper keeps its instances).
 constexpr uint64_t PLACE_TURNS = 4;
+static_assert(kept_casters::UNSEEN_FRAMES == PLACE_TURNS * 2);
 // The local lights a frame keeps for the next trace to pick from: all a full POINT_LIGHT_BYTES ring holds (rt_scene.hpp). They
 // come sorted by x: a smaller limit drops every light east of a line over the map, those beside the camera too.
 constexpr size_t MAX_LOCAL_LIGHTS = 32768;
@@ -1286,10 +1288,21 @@ struct Runtime {
     bool drawn_before_trace = false;
     uint32_t triangles = 0;
     bool placed_mesh = false;
+    uint32_t corners = 0;  // alpha-tested ones
+    uint32_t slice = kept_casters::NO_SLICE;
+    bool grass = false;
+    uint64_t set_key = 0;  // its swaying copy's cluster set (cluster_meshes; 0: none)
   };
   std::unordered_map<uint64_t, Known> known;
   uint32_t kept_frames = 0;  // TraceRequest::kept_frames
   bool scene_gone = false;   // the next trace's kept_frames is 1
+  bool keep_seen = false;    // Settings::keep_seen_casters with a host that keeps
+  kept_casters::Kept kept;   // the last walk over the known meshes (Update)
+  kept_casters::SceneReturn scene_return;
+  size_t kept_cut_most = 0;  // the most meshes a limit let go in one walk since the last report
+  // The atlas slices of placed meshes that stay: not reused however long nobody drew them.
+  std::bitset<dlaa_bridge::RT_ATLAS_SLICES> kept_slices;
+  std::unordered_set<const ID3D11Resource*> slices_wanted;  // this frame's masks that found no slice (compared only)
   // A static draw's short key (its shader, arguments, first vertex buffer and index buffer) and the full key it stood
   // for; ambiguous once it stood for two (instances told apart by their constants): Capture's fast path.
   struct ShortKey {
@@ -2084,8 +2097,18 @@ inline void Dispatch(ID3D11DeviceContext* native, ID3D11ComputeShader* shader, s
   native->Dispatch(groups_x, groups_y, 1);
 }
 
+// The slices the known placed meshes hold (Settings::keep_seen_casters). runtime.mutex held.
+inline void HoldKeptSlices() {
+  runtime.kept_slices.reset();
+  for (const auto& [key, seen] : runtime.known) {
+    if (seen.placed_mesh && seen.slice != kept_casters::NO_SLICE) {
+      runtime.kept_slices.set(seen.slice);
+    }
+  }
+}
+
 // The atlas slice holding the opacity mask `texture` (copied into a free slice when new; the least recently used one
-// unused for RELEASE_FRAMES reused); false: none free, or no atlas.
+// unused for RELEASE_FRAMES, and no kept mesh's, reused); false: none free, or no atlas.
 inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* texture, uint32_t* slice) {
   auto& objects = runtime.objects;
   auto& atlas = dlaa_bridge::bridge.rt_atlas;
@@ -2105,8 +2128,17 @@ inline bool AtlasSlice(ID3D11DeviceContext* native, ID3D11ShaderResourceView* te
     return true;
   }
   if (runtime.free_slices.empty()) {
-    const auto oldest = std::ranges::min_element(runtime.atlas_slices, {}, [](const auto& entry) { return runtime.slice_used[entry.second.second]; });
-    if (oldest == runtime.atlas_slices.end() || runtime.slice_used[oldest->second.second] + RELEASE_FRAMES >= runtime.frame) return false;
+    const auto last_used = [](const auto& entry) {
+      const uint32_t used_slice = entry.second.second;
+      return runtime.kept_slices.test(used_slice) ? runtime.frame : runtime.slice_used[used_slice];
+    };
+    const auto oldest = std::ranges::min_element(runtime.atlas_slices, {}, last_used);
+    if (oldest == runtime.atlas_slices.end() || last_used(*oldest) + RELEASE_FRAMES >= runtime.frame) {
+      if (runtime.keep_seen) {
+        runtime.slices_wanted.insert(resource.Get());
+      }
+      return false;
+    }
     runtime.free_slices.push_back(oldest->second.second);
     runtime.atlas_slices.erase(oldest);
   }
@@ -2880,6 +2912,9 @@ void Capture(Context& command, const SceneShader& shader) {
         return;
       }
       Runtime::Known& seen = known->second;
+      if (mesh != runtime.cluster_meshes.end()) {
+        seen.set_key = set_key;
+      }
       if (seen.counted_frame != runtime.frame) {
         seen.drawn_before_trace = seen.traced_frame == seen.counted_frame && seen.traced_instances == seen.instances;
         seen.all_draws = seen.instances != seen.last_instances;
@@ -3107,10 +3142,10 @@ void Capture(Context& command, const SceneShader& shader) {
   uint32_t slice = 0;
   // A unit stays solid (left out, it would lose its shadow) without room for its mask, or with Leaf Micromaps off (rays that
   // skip alpha tests would pass through it for good), and leaves a quarter of the atlas to leaves and rigid cut-outs (a slice
-  // in use is never reused; without one they leave the scene).
+  // in use is never reused; without one they leave the scene). Slices only unseen things hold do not count: they give way.
   if (cut_out && (shader.dynamic || shader.clip_cut_outs)) {
     if (!runtime.settings.micromaps || runtime.tree_corners + (triangles * 3) > runtime.alpha_corners - (runtime.alpha_corners / 2)
-        || (!runtime.atlas_slices.contains(read_mask_resource()) && runtime.atlas_slices.size() >= dlaa_bridge::RT_ATLAS_SLICES / 4 * 3)
+        || (!runtime.atlas_slices.contains(read_mask_resource()) && runtime.atlas_slices.size() >= (dlaa_bridge::RT_ATLAS_SLICES / 4 * 3) + runtime.kept.unseen_slices)
         || !AtlasSlice(native, mask.Get(), &slice)) {
       cut_out = false;
       foliage = false;
@@ -4616,6 +4651,24 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   runtime.bounce_sh_asked = resolved_bounce_shown && dlaa_bridge::bridge.nrd_bounce && runtime.settings.path_tracing && runtime.bounce_scale > 1
                             && host.guides_written != nullptr && host.guides_written() && dlaa_bridge::bridge.shared != nullptr
                             && (dlaa_bridge::bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE_SH) == 0;
+  uint32_t kept_frames = (runtime.scene_gone ? 1u : runtime.kept_frames);
+  // A leaf in view found no slice of the atlas: the longest unseen ones give theirs, in this one request; free for the next.
+  const bool slices_asked = !runtime.scene_gone && runtime.keep_seen && !runtime.slices_wanted.empty();
+  std::bitset<dlaa_bridge::RT_ATLAS_SLICES> fixed_slices;  // of meshes placed once, as captured: the helper has them RECENT_FRAMES
+  if (slices_asked) {
+    std::vector<kept_casters::Mesh> leaves;
+    std::bitset<dlaa_bridge::RT_ATLAS_SLICES> slices_in_use;
+    for (const auto& [texture, slice] : std::views::values(runtime.atlas_slices)) slices_in_use.set(slice);
+    for (const auto& [key, seen] : runtime.known) {
+      if (seen.slice == kept_casters::NO_SLICE) continue;
+      if (seen.placed_mesh) {
+        leaves.push_back({.frame = seen.frame, .slice = seen.slice});
+      } else {
+        fixed_slices.set(seen.slice);
+      }
+    }
+    kept_frames = std::min(kept_frames, kept_casters::FramesForSlices(leaves, runtime.slice_used, slices_in_use, fixed_slices, runtime.slices_wanted.size(), runtime.frame));
+  }
   const dlaa_bridge::TraceRequest request = {
       .flags = (runtime.settings.sun_shadows ? dlaa_bridge::RT_SUN_SHADOWS : 0u)
                | (runtime.settings.ambient_occlusion ? dlaa_bridge::RT_AMBIENT_OCCLUSION : 0u)
@@ -4642,7 +4695,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                | (runtime.profile.file.is_open() ? dlaa_bridge::RT_PROFILE : 0u)
                | (runtime.settings.debug_log ? dlaa_bridge::RT_DETAILS : 0u)
                | (std::array<uint32_t, 6>{0u, 1u, 2u, 2u, 3u, 3u}[std::min(runtime.settings.smoke_quality, 5u)] << dlaa_bridge::RT_SMOKE_QUALITY_SHIFT),
-      .kept_frames = (runtime.scene_gone ? 1u : runtime.kept_frames),
+      .kept_frames = kept_frames,
 #if defined(RENODX_TW_TRACED_GI_FORM)
       // The paths' first ray ends at the smaller of the bounce's reach and this one (rt_path.hlsli FirstRange): with no AO of its own the
       // request carries the bounce's, or a hidden AO Range would cut the bounce and let the sky in behind it.
@@ -4682,7 +4735,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | (((runtime.settings.ambient_half || (nrd && host.trace_guides != nullptr)) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u)
                      | (runtime.settings.ambient_nrd_range ? dlaa_bridge::RT_SCENE_AO_NRD_RANGE : 0u)
                      | (runtime.bounce_sh_asked ? dlaa_bridge::RT_SCENE_BOUNCE_SH : 0u)
-                     | (runtime.settings.river_real_water ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER : 0u),
+                     | (runtime.settings.river_real_water ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER : 0u)
+                     | ((runtime.keep_seen && host.moving_indexed != nullptr) ? dlaa_bridge::RT_SCENE_OWN_MOTION : 0u),
       .leaf_cutoff = leaf_cutoff,
       .di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u)
                   | (unified_ask ? (dlaa_bridge::RT_DI_UNIFIED | dlaa_bridge::RT_DI_UNIFIED_RR) : 0u)
@@ -4757,13 +4811,32 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   runtime.lights_in_bounce = (runtime.lights_traced && lights_in_bounce) ? (light_ratio ? 3u : 1u) : 0u;
   if (traced) {
     runtime.scene_gone = false;
-    for (const auto& capture : runtime.captures) {
+    for (size_t index = 0; index < runtime.captures.size(); ++index) {
+      const auto& capture = runtime.captures[index];
       if ((capture.flags & dlaa_bridge::RT_DYNAMIC) == 0) {
+        const bool alpha_tested = (capture.flags & dlaa_bridge::RT_FOLIAGE) != 0;
         Runtime::Known& seen = runtime.known[capture.key];
         seen.frame = runtime.frame;
         seen.triangles = capture.vertex_count / 3;
         seen.placed_mesh = (capture.flags & dlaa_bridge::RT_INSTANCED) != 0;
+        seen.corners = (alpha_tested ? capture.vertex_count : 0u);
+        seen.slice = (alpha_tested ? runtime.slices[index] : kept_casters::NO_SLICE);
+        seen.grass = (capture.flags & dlaa_bridge::RT_GRASS) != 0;
       }
+    }
+    if (slices_asked) {
+      // As the helper let them go in this request (its age test is this one), so no slice comes free under a mesh it still has.
+      std::erase_if(runtime.known, [&](const auto& entry) {
+        const auto& [key, seen] = entry;
+        return seen.placed_mesh && seen.frame + kept_frames < runtime.frame;
+      });
+      HoldKeptSlices();
+      std::erase_if(runtime.atlas_slices, [&](const auto& entry) {
+        const uint32_t slice = entry.second.second;
+        if (runtime.kept_slices.test(slice) || fixed_slices.test(slice) || runtime.slice_used[slice] + kept_casters::UNSEEN_FRAMES >= runtime.frame) return false;
+        runtime.free_slices.push_back(slice);
+        return true;
+      });
     }
     for (const uint64_t set_key : runtime.new_sets) runtime.cluster_meshes.at(set_key).sent = true;
     runtime.traced_frame = runtime.frame;
@@ -5251,6 +5324,8 @@ inline void ForgetScene() {
   ++runtime.cut_out_scene;
   runtime.cut_out_textures = 0;
   runtime.objects.indirect_probe_source.Reset();
+  runtime.kept = {};
+  runtime.kept_slices.reset();
   runtime.first_set_frame = 0;
   runtime.all_small_frame = 0;
 }
@@ -5680,6 +5755,9 @@ inline void Update(const Settings& settings) {
                                      std::memory_order_relaxed);
   internal::active.store(internal::Enabled(), std::memory_order_relaxed);
   internal::cut_before_trace.store(settings.torch_di || settings.unified, std::memory_order_relaxed);
+  const bool keep_placed = internal::host.keep_placed && (settings.casters_out_of_view || settings.keep_seen_casters)
+                           && (internal::host.placed_row == nullptr || *internal::host.placed_row != 0.f);
+  runtime.keep_seen = keep_placed && settings.keep_seen_casters;
   const uint64_t tick = GetTickCount64();
   if (runtime.traced_frame == runtime.frame) runtime.traced_tick = tick;
   // The traced frame's census (this present comes before the frame trace's, which saves it), then cleared.
@@ -6090,6 +6168,14 @@ inline void Update(const Settings& settings) {
                                                                        : std::string("no frame yet with every draw small")));
       }
       renodx::utils::log::i("[Total War] Ray tracing: the game's memory: ", internal::GameMemory(), ".");
+      if (runtime.keep_seen) {
+        const kept_casters::Kept& kept = runtime.kept;
+        renodx::utils::log::i(std::format("[Total War] Ray tracing: kept out of view: {} meshes, {:.2f} M triangles, {:.2f} M leaf corners, {} leaf masks of "
+                                          "their own; meshes cut by a limit: {}{}.",
+                                          kept.unseen, static_cast<double>(kept.unseen_triangles) / 1.0e6, static_cast<double>(kept.unseen_corners) / 1.0e6,
+                                          kept.unseen_slices, runtime.kept_cut_most,
+                                          kept.limit != kept_casters::LIMIT_COUNT ? std::format(" (now: {})", kept_casters::LIMIT_NAMES[kept.limit]) : std::string()));
+      }
       if (costs.particles != 0) {
         renodx::utils::log::i(std::format("[Total War] Ray tracing: Smoke Shadows, {:.0f} particles a frame, most quads {}, least {:.2f}.",
                                           static_cast<double>(costs.particles) / costs.frames, costs.most_smoke_quads, runtime.objects.smoke_least));
@@ -6103,12 +6189,16 @@ inline void Update(const Settings& settings) {
     runtime.profile.left_out = 0;
     runtime.profile.no_room = 0;
     runtime.new_static_time = now;
+    runtime.kept_cut_most = 0;
     // Meshes not drawn for RELEASE_FRAMES give their sets (and the game's index buffers) back.
     std::erase_if(runtime.cluster_meshes, [&](const auto& entry) { return entry.second.used_frame + internal::RELEASE_FRAMES < runtime.frame; });
-    std::erase_if(runtime.plants, [&](const auto& entry) {
-      const auto& [key, plant] = entry;
-      return plant.used_frame + internal::RELEASE_FRAMES < runtime.frame;
-    });
+    // A kept tree seen again under the facts' defaults would be another mesh, in the rays twice.
+    if (!runtime.keep_seen) {
+      std::erase_if(runtime.plants, [&](const auto& entry) {
+        const auto& [key, plant] = entry;
+        return plant.used_frame + internal::RELEASE_FRAMES < runtime.frame;
+      });
+    }
     runtime.index_buffer_sets.clear();
     for (const auto& [set_key, mesh] : runtime.cluster_meshes) {
       if (mesh.indices) runtime.index_buffer_sets[reinterpret_cast<uint64_t>(mesh.indices.Get())].push_back(set_key);
@@ -6117,7 +6207,7 @@ inline void Update(const Settings& settings) {
     // Mask textures not used for as long give their atlas slices (and the textures themselves) back.
     std::erase_if(runtime.atlas_slices, [&](const auto& entry) {
       const uint32_t slice = entry.second.second;
-      if (runtime.slice_used[slice] + internal::RELEASE_FRAMES >= runtime.frame) return false;
+      if (runtime.kept_slices.test(slice) || runtime.slice_used[slice] + internal::RELEASE_FRAMES >= runtime.frame) return false;
       runtime.free_slices.push_back(slice);
       return true;
     });
@@ -6155,12 +6245,13 @@ inline void Update(const Settings& settings) {
   internal::batch_pending.store(false, std::memory_order_relaxed);
   std::swap(runtime.lights_last, runtime.lights_drawn);
   runtime.lights_drawn.clear();
-  const bool keep_placed = internal::host.keep_placed && runtime.settings.casters_out_of_view && internal::host.placed_row != nullptr
-                           && *internal::host.placed_row != 0.f;
+  runtime.slices_wanted.clear();
   // Presents since the last that drew the scene (0: this one did). Only those in front count towards a loading screen (out of
   // front the game draws no scene either, and after a short alt-tab the helper still has the scene), up to SCENE_GONE_FRAMES:
   // no foreground asked after.
   const uint64_t sceneless = runtime.frame - runtime.scene_frame - 1;
+  runtime.scene_return.Present(sceneless == 0, runtime.frame - 1, tick - runtime.scene_tick, internal::SCENE_GONE_MS,
+                               runtime.sceneless_presents > internal::SCENE_GONE_FRAMES);
   if (sceneless == 0) {
     runtime.sceneless_presents = 0;
     runtime.scene_tick = tick;
@@ -6169,8 +6260,9 @@ inline void Update(const Settings& settings) {
     ++runtime.sceneless_presents;
   }
   const bool loading_screen = runtime.sceneless_presents == internal::SCENE_GONE_FRAMES && tick >= runtime.scene_tick + internal::SCENE_GONE_MS;
-  // WH3's (Host::keep_placed, no scene_release) kept meshes forgotten when the scene is gone, in front or not.
-  const bool kept_forgotten = keep_placed && internal::Enabled() && sceneless == internal::SCENE_GONE_FRAMES;
+  // WH3's (Host::keep_placed, no scene_release) kept meshes forgotten when the scene is gone, in front or not. With scene_release
+  // the rule above does it: 30 presents are 0.1 s at 300 fps, or an alt-tab.
+  const bool kept_forgotten = keep_placed && !internal::host.scene_release && internal::Enabled() && sceneless == internal::SCENE_GONE_FRAMES;
   // A loading screen: the scene it left is forgotten (its buffers' addresses come back as other meshes) and what it holds
   // let go now, not RELEASE_FRAMES later inside the next battle's load (the 32-bit games' address space then): its cluster
   // sets with the game's index buffers, its masks' atlas slices with the game's textures (its meshes captured again take
@@ -6212,27 +6304,34 @@ inline void Update(const Settings& settings) {
   // Host::keep_placed: as long as there's room. Then the oldest meshes go, here and in the helper by the one number it's sent.
   if (keep_placed) {
     if (!loading_screen && !kept_forgotten && (runtime.kept_frames == 0 || (runtime.frame % 64) == 0)) {
-      std::vector<std::pair<uint64_t, uint32_t>> kept;
+      std::vector<kept_casters::Mesh> meshes;
       for (const auto& [key, seen] : runtime.known) {
-        if (seen.placed_mesh) kept.emplace_back(seen.frame, seen.triangles);
-      }
-      std::ranges::sort(kept, std::ranges::greater{});
-      uint64_t kept_triangles = 0;
-      runtime.kept_frames = internal::KEPT_FOREVER;
-      for (size_t mesh = 0; mesh < kept.size(); ++mesh) {
-        kept_triangles += kept[mesh].second;
-        if (kept_triangles > internal::KEPT_TRIANGLES || mesh >= internal::KEPT_MESHES) {
-          runtime.kept_frames = static_cast<uint32_t>(std::max<uint64_t>(runtime.frame - kept[mesh].first, internal::PLACE_TURNS * 2));
-          break;
+        if (!seen.placed_mesh) continue;
+        meshes.push_back({.frame = seen.frame, .triangles = seen.triangles, .corners = seen.corners,
+                          .slice = (runtime.keep_seen ? seen.slice : kept_casters::NO_SLICE), .grass = runtime.keep_seen && seen.grass});
+        // Its cluster set stays with it: made anew, the set's order asks for the mesh's corners once more, and the capture gives
+        // the mesh another place in the helper, away from its unseen instances.
+        if (!runtime.keep_seen || seen.set_key == 0) continue;
+        if (const auto set = runtime.cluster_meshes.find(seen.set_key); set != runtime.cluster_meshes.end()) {
+          set->second.used_frame = runtime.frame;
         }
       }
+      runtime.kept = kept_casters::Fit(&meshes, runtime.frame, runtime.keep_seen ? kept_casters::SEEN_LIMITS : kept_casters::OLD_LIMITS);
+      runtime.kept_cut_most = std::max(runtime.kept_cut_most, runtime.kept.cut);
     }
+    runtime.kept_frames = (runtime.keep_seen ? runtime.scene_return.Frames(runtime.kept.frames, runtime.frame) : runtime.kept.frames);
   } else {
     runtime.kept_frames = 0;
+    runtime.kept = {};
   }
   const uint64_t kept_release = (runtime.kept_frames != 0 ? runtime.kept_frames : internal::RELEASE_FRAMES);
   if (std::erase_if(runtime.known, [&](const auto& entry) { return entry.second.frame + (entry.second.placed_mesh ? kept_release : internal::RELEASE_FRAMES) < runtime.frame; }) != 0) {
     std::erase_if(runtime.short_keys, [&](const auto& entry) { return !runtime.known.contains(entry.second.key); });
+  }
+  if (!runtime.keep_seen) {
+    runtime.kept_slices.reset();
+  } else if ((runtime.frame % 64) == 0) {
+    HoldKeptSlices();
   }
 }
 

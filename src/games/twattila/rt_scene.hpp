@@ -117,6 +117,7 @@ struct Sliders {
   float units_range = 0.f;         // metres (0: everywhere; compact unit draws)
   float batched_units = 1.f;       // Batched Unit Capture (games whose scene shaders have batch versions)
   float river_mirror = 0.f;        // River Mirror in Rays (graphics_page.hpp's row): 0 the game's 15 %, 1 real water's 2 %
+  float keep_seen_casters = 0.f;   // Keep Buildings and Trees Out of View (graphics_page.hpp's row)
   float path_ser = 0.f;
   float sharc = 0.f;
   float sharc_depth = 0.f;  // Radiance Cache Depth: 0 SHaRC's 2, 1 3
@@ -317,6 +318,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .debug_log = sliders.debug_log != 0.f,
       .sprite_shadows = sliders.sprite_shadows != 0.f,
       .far_tree_shadows = sliders.far_tree_shadows != 0.f,
+      .keep_seen_casters = sliders.keep_seen_casters != 0.f,
   };
   // Alone it would start the whole ray tracing for itself: off then, the game's look (RaysBesideSpecularOcclusion).
   settings.specular_occlusion = settings.specular_occlusion && RaysBesideSpecularOcclusion(settings);

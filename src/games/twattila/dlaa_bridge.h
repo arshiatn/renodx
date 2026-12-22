@@ -502,6 +502,11 @@ constexpr uint32_t RT_SCENE_BOUNCE_SH = 1024;
 // without the bit as a material's number does in NVIDIA's programs. The sea and the campaign's water store 2 % already. It
 // holds for every ray of the frame: a Light Bounce or reflections request reads its frame's trace's.
 constexpr uint32_t RT_SCENE_RIVER_REAL_WATER = 2048;
+// Keep Buildings and Trees Out of View (R-2508; older helpers ignore it): the add-on says itself which rigid meshes move
+// (RT_PLACE_MOVING), so rt_place judges a kept instance by that, not by its neighbours, as RTX Remix does [NV: dxvk-remix
+// rtx_draw_call_tracker.cpp:566-583], by its box, not its origin, in view [NV: :585-595], and drops a mesh drawn in one frame
+// alone 300 frames later [NV: :563, isStable]. Without it (Warhammer III's kept meshes) the old rules.
+constexpr uint32_t RT_SCENE_OWN_MOTION = 1u << 20;
 // The helper this header is built with gives water at a ray's hit its own mirror (R-2386 S4 and its water part turn it on
 // and read RT_SCENE_RIVER_REAL_WATER). Off, the add-on has no row for it.
 constexpr bool RT_WATER_HITS = false;

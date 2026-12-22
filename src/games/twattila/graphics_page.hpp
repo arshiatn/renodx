@@ -196,6 +196,8 @@ struct Bindings {
   bool unified = false;
   // The helper gives water at a ray's hit its own mirror (dlaa_bridge.h RT_WATER_HITS): River Mirror in Rays' row.
   bool river_mirror = false;
+  // The host keeps placed meshes (rt_core.hpp Host::keep_placed) and says which move: Keep Buildings and Trees Out of View's row.
+  bool keep_seen_casters = false;
   const Texts* texts = &ATTILA_TEXTS;
   std::span<const int> aa_methods = ALL_AA_METHODS;  // ascending
   // The status line under the anti-aliasing with any upscaler; null: the helper's (DLSS, FSR, XeSS).
@@ -1173,6 +1175,19 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                          ? "Trees, buildings, rocks and units behind the camera, as far as the game's shadow distance reaches, stay in\n"
                            "the rays: ray-traced AO and Global Illumination near the screen's edges see them."
                          : "Rays' sun shadows: trees, buildings, rocks and units behind the camera keep their shadows, as far as the game's shadow distance reaches.",
+          .is_visible = more_rays,
+      });
+    }
+    if (b.keep_seen_casters) {
+      page.Add(new Setting{
+          .key = "RayTracedKeepSeenCasters",
+          .binding = &b.rt->keep_seen_casters,
+          .value_type = SettingValueType::BOOLEAN,
+          .default_value = 0.f,
+          .label = "Keep Buildings and Trees Out of View (Experimental)",
+          .section = section,
+          .tooltip = "Buildings and trees behind the camera keep their shadows and reflections.\n"
+                     "Off: they leave a few seconds after you look away.",
           .is_visible = more_rays,
       });
     }
