@@ -3378,11 +3378,11 @@ inline void KeepWaterBed(ID3D11DeviceContext* native, UINT depth_slot, UINT refr
         native->CopySubresourceRegion(kept.texture.Get(), 0, 0, 0, 0, source.Get(), 0, &rendered);
       }
     }
-    if (!keep_constants(lighting_slot, &bed.lighting)) return;
+    if (!keep_constants(lighting_slot, std::addressof(bed.lighting))) return;
     native->PSGetShaderResources(refraction_slot, 1, runtime.water_refraction.ReleaseAndGetAddressOf());
     bed.frame = runtime.frame;
   }
-  if (first_sea && keep_constants(sea_slot, &bed.sea)) {
+  if (first_sea && keep_constants(sea_slot, std::addressof(bed.sea))) {
     bed.sea_frame = runtime.frame;
   }
 }
