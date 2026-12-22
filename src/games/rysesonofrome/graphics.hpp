@@ -68,6 +68,7 @@
 #include "../twattila/frame_generation.hpp"
 #include "../twattila/reflex.hpp"
 #include "../twattila/texture_lod_bias.hpp"
+#include "../twattila/upscaler_feed.hpp"
 
 // The anti-aliasing (DLAA / DLSS, FSR or XeSS in place of the game's TAA), frame generation and the game's settings
 // above its High, once the separate DLSS add-on (rysesonofrome_dlss): addon.cpp calls Install after its own attach and
@@ -342,6 +343,7 @@ struct Runtime {
   Texture motion;
   DXGI_FORMAT motion_format = DXGI_FORMAT_UNKNOWN;  // of `motion` (upscaling.hpp BridgeUse's)
   Texture color;
+  bool square_root = false;  // the last evaluation's colour was its square root
   Texture output;  // the helper's result: render size (DLAA) or the display size (upscaling)
   rysesonofrome::hair_motion::HairMotion hair;
   // Upscaling, at the display size: the helper's result encoded like the game's TAA target (its format and view; the
@@ -378,6 +380,7 @@ struct State {
 
 std::atomic<AAMode> requested_mode = AAMode::OFF;
 std::atomic<uint32_t> preset = NVSDK_NGX_DLSS_Hint_Render_Preset_L;  // every game's default (ATN 12-18)
+std::atomic_bool dlss_square_root = false;                           // DLSS Square Root (Experimental)
 std::atomic<int> upscaler = twattila::dlaa_bridge::UPSCALER_DLSS;     // UPSCALERS' item
 std::atomic<int> ray_reconstruction = 0;                              // RAY_RECONSTRUCTION_CHOICES' item
 std::atomic_bool reflection_distance_hint = true;                     // upscaling.hpp BridgeUse's
@@ -2208,18 +2211,18 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
     runtime.previous_time = now;
     const bool reset = restart || skipped || cut;
     // Ray Reconstruction with this frame's guides (the ray tracing's, while a ray-traced effect is on) and the camera.
-    // Its denoiser takes the colour's square root (upscale_output squares it back), as DLSS presets L and M; DLSS's other
-    // presets, FSR and XeSS the light as it is. [OURS: NVIDIA's form is linear colour (Programming Guide 3.1.2). L and M
-    // always expose by themselves and Ray Reconstruction takes no exposure (3.9): given linear colour they flatten dark
-    // tones, measured in the Total War games (twattila anti_aliasing.hpp; ATN 12-18: stays).]
+    // Every upscaler takes the light as it is [NV: DLSS Programming Guide 310.9.16 3.1.2]; DLSS Square Root: the shared rule's
+    // root for L, M and Ray Reconstruction (twattila/upscaler_feed.hpp SquareRootFeed; upscale_output squares it back).
     const auto use = upscaling::CurrentUse();
     const bool reconstruct = nvidia_model && use.ray_reconstruction != 0 && current_camera && bridge.guides
                              && rysesonofrome::ray_tracing::HOST.guides_written();
     const uint32_t chosen_preset = preset.load();
-    const bool square_root = reconstruct
-                             || (nvidia_model
-                                 && (chosen_preset == NVSDK_NGX_DLSS_Hint_Render_Preset_L || chosen_preset == NVSDK_NGX_DLSS_Hint_Render_Preset_M));
+    const bool square_root = twattila::upscaler_feed::SquareRootFeed(twattila::upscaler_feed::ColorStage::TONE_MAPPED, chosen_preset,
+                                                                     reconstruct, nvidia_model, dlss_square_root.load());
     bridge.color_square_root = square_root;
+    // A colour fed another way than last frame starts the upscaler's history again: it holds the old one. Not told from the
+    // bridge's: the rays' copy of last frame's light (ray_tracing.hpp) changes that one within the frame.
+    const bool new_encoding = std::exchange(runtime.square_root, square_root) != square_root;
     const UpscaleSettings settings = {
         .square_root = square_root ? 1.f : 0.f,
         .render_size = {width, height},
@@ -2248,11 +2251,12 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
       context->CSSetConstantBuffers(0, 1, &upscale_settings);
       context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
       context->ClearState();
-      evaluated = twattila::dlaa_bridge::Evaluate(context.Get(), width, height, jitter_x, jitter_y, reset, chosen_preset,
+      evaluated = twattila::dlaa_bridge::Evaluate(context.Get(), width, height, jitter_x, jitter_y, reset || new_encoding, chosen_preset,
                                                   reconstruct ? &reconstruction : nullptr,
                                                   nvidia_model ? nullptr : &reconstruction.view_to_clip,
-                                                  // The picture is display-referred: exposure 1 for the presets that take one.
-                                                  {.exposure = square_root ? 0.f : 1.f});
+                                                  // The picture is display-referred: exposure 1, but none for L, M and Ray
+                                                  // Reconstruction, which expose by themselves [NV: ibid. 3.9: only J and K read it].
+                                                  {.exposure = (reconstruct || (nvidia_model && chosen_preset != NVSDK_NGX_DLSS_Hint_Render_Preset_K)) ? 0.f : 1.f});
       if (evaluated) {
         const std::array<ID3D11ShaderResourceView*, 3> results = {bridge.output.srv.Get(), bridge.motion.srv.Get(), bridge.color.srv.Get()};
         ID3D11UnorderedAccessView* output = runtime.output.uav.Get();
@@ -3657,6 +3661,13 @@ inline void DrawAntiAliasing(bool advanced) {
       ImGui::EndCombo();
     }
     if (nvidia_model) {
+      if (bool enabled = dlss_square_root.load(); ImGui::Checkbox("DLSS Square Root (Experimental)", &enabled)) {
+        dlss_square_root.store(enabled);
+        reshade::set_config_value(nullptr, "Ryse AA", "DlssSquareRoot", enabled);
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Presets L and M, and Ray Reconstruction: steadier blacks, a little less fine detail. Off: NVIDIA's way.");
+      }
       combo("Motion Vector Precision", "MotionPrecision", &motion_precision, MOTION_PRECISIONS,
             "32-bit: more precise for fast motion; uses more video memory at 4K.\n"
             "16-bit: less video memory; fast motion is a little less precise.");
@@ -4296,6 +4307,7 @@ inline void Install(std::span<const uint8_t> vertex_code, std::span<const uint8_
                                  && std::ranges::find(PRESETS, saved_preset, &PresetSettings::value) != PRESETS.end()) {
     preset.store(saved_preset);
   }
+  if (bool value = false; reshade::get_config_value(nullptr, "Ryse AA", "DlssSquareRoot", value)) dlss_square_root.store(value);
   if (bool value = true; reshade::get_config_value(nullptr, "Ryse AA", "OwnJitter", value)) own_jitter.store(value);
   if (bool value = false; reshade::get_config_value(nullptr, "Ryse AA", "JitterWhilePaused", value)) jitter_while_paused.store(value);
   if (bool value = false; reshade::get_config_value(nullptr, "Ryse AA", "SaveAttackPatterns", value)) {

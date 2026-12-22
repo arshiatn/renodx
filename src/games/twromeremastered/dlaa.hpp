@@ -35,6 +35,7 @@
 #include "../twattila/frame_trace.hpp"
 #include "../twattila/reflex.hpp"
 #include "../twattila/texture_lod_bias.hpp"
+#include "../twattila/upscaler_feed.hpp"
 
 // DLAA (Graphics (Experimental) > Anti-Aliasing, off by default; tools\tw\romeremastered\plan_1114.md item 3) through
 // the TW helper's bridge. The game has no TAA, jitter or motion vectors. ATN's 2026-11-14 traces (level A): every scene
@@ -55,6 +56,8 @@ using Microsoft::WRL::ComPtr;
 // The page's anti-aliasing rows (feature_settings::AppendAa, graphics_page.hpp): method 0 the game's, 5 DLSS (DLAA, or
 // DLSS below 100%), 6 FSR, 7 XeSS (the helper's, in DLSS's place); DLSS's preset, frame generation and Reflex.
 static twattila::feature_settings::AaSliders sliders;
+// DLSS Square Root (Experimental): the picture's square root into presets L and M (OnToneMapped).
+static float dlss_square_root = 0.f;
 // Ray tracing (ray_tracing.hpp) is on: the main camera and the scene's depth are kept without DLAA too, the bridge made
 // with its ray tracing textures and kept.
 static bool rays = false;
@@ -716,13 +719,15 @@ inline void OnToneMapped(reshade::api::command_list* cmd_list) {
     return;
   }
 
-  // DLSS's presets L and M crush dark tones on a linear frame: its square root for them (Attila's c243f7c4). FSR and XeSS
-  // take the frame as it is, and the camera's near, far and field of view from its projection (the game's rows, as the
-  // helper reads them; without the jitter).
+  // Every upscaler takes the frame's light as it is [NV: DLSS Programming Guide 310.9.16 3.1.2]; DLSS Square Root: the shared
+  // rule's root for L and M (upscaler_feed.hpp SquareRootFeed). FSR and XeSS take the camera's near, far and field of view from
+  // its projection (the game's rows, as the helper reads them; without the jitter).
   const auto aa = twattila::feature_settings::AaSettings(sliders);
   const bool dlss = aa.method == twattila::anti_aliasing::Method::DLAA;
   const uint32_t preset = aa.dlaa_preset;
-  const bool square_root = dlss && (preset == 12u || preset == 13u);
+  const bool square_root = twattila::upscaler_feed::SquareRootFeed(
+      twattila::upscaler_feed::ColorStage::TONE_MAPPED,
+      twattila::upscaler_feed::NamedPreset(preset, static_cast<float>(width) / static_cast<float>(output[0])), false, dlss, dlss_square_root != 0.f);
   // aa_dlaa_prepare at the tone mapper's size, aa_dlaa_finish at the output's (the input size its Debug View's).
   const auto update_settings = [&](UINT pass_width, UINT pass_height) {
     // The DLSS Debug View: its Motion Vectors (1) alone here (no object motion).
@@ -764,13 +769,15 @@ inline void OnToneMapped(reshade::api::command_list* cmd_list) {
   };
   const std::array<ID3D11Buffer*, 2> constants = {objects.settings.Get(), objects.taa.Get()};
   native->CSSetConstantBuffers(0, 2, constants.data());
+  // A colour fed another way than last frame starts the history again too: it holds the old one (Attila's, anti_aliasing.hpp).
+  const bool restart = !continued || bridge.color_square_root != square_root;
   bridge.color_square_root = square_root;
   twattila::dlaa_bridge::BeforeSharedWrites(native);
   bind(objects.prepare.Get(), {objects.frame_srv.Get(), depth.Get()},
        {bridge.color.uav.Get(), bridge.depth.uav.Get(), bridge.motion.uav.Get()});
   native->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
   bind(nullptr, {}, {});
-  const bool resolved = twattila::dlaa_bridge::Evaluate(native, width, height, camera.jitter[0], -camera.jitter[1], !continued, preset,
+  const bool resolved = twattila::dlaa_bridge::Evaluate(native, width, height, camera.jitter[0], -camera.jitter[1], restart, preset,
                                                         nullptr, (dlss ? nullptr : &camera.projection), {.fsr_sharpness = aa.fsr_sharpness});
   const bool upscaled = output[0] != width;
   if (resolved) {
