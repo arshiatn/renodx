@@ -22,7 +22,7 @@ Upscaling must be on below 100%. The Temporal Upscaling-off path is not enabled.
   centimetres: every reflection counted as 100 times too near, so it could smear while the camera moves).
 - Changed: **Ray-traced sun shadows** take the place of the game's shadow maps (before: the darker of the two). Light
   through leaves comes from the rays too, as NVIDIA's RTXCR does it: a ray from the leaf's shaded side starts past the leaf
-  (all 971 of the game's leaf materials in the shader dump are cut out by a texture, none is solid). The baked shadows far
+  (all 971 of the dumped shaders with Unreal's two-sided foliage model are cut out by a mask, none is solid). The baked shadows far
   away, cloud shadows (the light function) and light through skin, wax, hair and eyes stay the game's: its shadow maps hold how
   thick a body is, a ray does not. What the rays do not have (masks read another way than the first texture, particles) casts
   no sun shadow under them. **Shadow Map Size** stays on the page under the rays for what still uses the maps.
