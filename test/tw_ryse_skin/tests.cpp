@@ -946,8 +946,8 @@ int main(int argc, char** argv) {
     const float one_frame = worst_pixel(Draw(scene, ours, RANDOM_POINTS));
     JudgeOneFrame(one_frame <= 0.002f, std::format("flat: kind {}, random points: worst {:.3f} %", kind, 100.f * one_frame));
 
-    const Pixel small = skin(MEAN_HEIGHT);
-    const Picture mean = RandomMean(MakeScene(MEAN_WIDTH, MEAN_HEIGHT, [&](const Scene&, int, int) { return small; }), ours);
+    const Pixel mean_pixel = skin(MEAN_HEIGHT);
+    const Picture mean = RandomMean(MakeScene(MEAN_WIDTH, MEAN_HEIGHT, [&](const Scene&, int, int) { return mean_pixel; }), ours);
     std::array<double, 3> sum = {};
     for (const Float4& texel : mean.texels) {
       for (size_t colour = 0; colour < 3; ++colour) sum[colour] += texel[colour];
