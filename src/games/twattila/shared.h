@@ -150,6 +150,10 @@ struct ShaderInjectData {
 };
 
 #define SI shader_injection
+
+// The whole ray-traced reflections (rt_reflection.hlsli, rt_reflection_blur.hlsli): this game's reflection pass and its
+// blurs take them. The games that share those files do not define it and keep their shaders.
+#define RENODX_ATTILA_REFLECT
 // SDR output (displays without HDR): the display's white is the game's and the UI's.
 #define ATTILA_SDR_OUTPUT (SI.swap_chain_encoding == 2.f)
 #define TW_SDR_LINEAR_OUTPUT SI.sdr_linear_output  // swap_chain_proxy.hlsli
