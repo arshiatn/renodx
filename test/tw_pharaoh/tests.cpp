@@ -47,7 +47,10 @@
 //    movement (or the height map) they're elsewhere.
 // 15. In-game Shadows Off (Pharaoh's 6 sun shaders without a shadow map, Troy's 6): the rays' and Bend's shadow at t49 takes the sun's
 //    light, unshadowed the game's picture. CONTROL: without the mark no patch (the add-ons before).
-// 16. In-game Shadows 1 (the baked map alone, 6 shaders): under the rays the baked shadow is gone. CONTROL: the game's sampler.
+// 16. In-game Shadows 1 (the baked map alone, 6 shaders of each game): under the rays the baked shadow is gone. CONTROL: the game's sampler.
+// 17. Every made vertex shader of both games (made_shaders.py's list: the motion versions, the rays' captures, as the add-ons wire them)
+//    against the game's own: where it puts each vertex this frame and last frame, in metres, over 12 seeds of random vertices, maps and
+//    constants with the time running. The rows that differ on purpose are named with the reason. CONTROL: 1 cm on the vertex's place is seen.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -63,7 +66,9 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -86,6 +91,7 @@ using Microsoft::WRL::ComPtr;
 
 static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
+static ComPtr<ID3D11SamplerState> wrap_sampler;  // Run's vertex stage samplers (null: none)
 static int failures = 0;
 
 #define CHECK(x, ...)                                  \
@@ -196,6 +202,9 @@ static std::vector<float> Run(const std::vector<char>& vertex_code, ID3D11Geomet
   context->IASetPrimitiveTopology(topology);
   for (UINT slot = 0; slot < constants.size(); ++slot) context->VSSetConstantBuffers(slot, 1, constants[slot].GetAddressOf());
   for (UINT slot = 0; slot < textures.size(); ++slot) context->VSSetShaderResources(slot, 1, textures[slot].GetAddressOf());
+  if (wrap_sampler) {
+    for (UINT slot = 0; slot < 8; ++slot) context->VSSetSamplers(slot, 1, wrap_sampler.GetAddressOf());
+  }
   if (geometry_constant != nullptr) context->GSSetConstantBuffers(0, 1, &geometry_constant);
   context->VSSetShader(shader.Get(), nullptr, 0);
   context->GSSetShader(geometry, nullptr, 0);
@@ -936,8 +945,16 @@ static void TestFeathers(const std::string& game_folder, const std::string& buil
     constants.push_back(ConstantBuffer(sway.data(), sizeof(sway)));
     std::vector<ComPtr<ID3D11Buffer>> still_constants(bindings.constants.begin(), bindings.constants.end());
     const std::array<float, 28> nothing = {};
-    still_constants.push_back(ConstantBuffer(nothing.data(), sizeof(nothing)));
-    still_constants.push_back(ConstantBuffer(nothing.data(), sizeof(nothing)));
+    if (std::string_view(feather.capture).starts_with("feather_helmets")) {
+      still_constants.push_back(ConstantBuffer(nothing.data(), sizeof(nothing)));
+      still_constants.push_back(ConstantBuffer(nothing.data(), sizeof(nothing)));
+    } else {
+      // Its two waves' amplitudes alone 0: no wind at all makes the game's shader divide 0 by 0.
+      auto flat = sway;
+      flat[3] = flat[7] = 0.f;
+      still_constants.push_back(constants[3]);
+      still_constants.push_back(ConstantBuffer(flat.data(), sizeof(flat)));
+    }
     std::vector<ComPtr<ID3D11ShaderResourceView>> textures(bindings.textures.begin(), bindings.textures.end());
     for (int map = 0; map < 3; ++map) {
       std::vector<float> texels(64 * 64 * 4);
@@ -1060,10 +1077,6 @@ static void TestRigidDefaultMotion(const std::string& game_folder, const std::st
               error, motion_error, control_error);
 }
 
-// Rigid shaders with their own vertex movement: the campaign's palms (their sway), the three standards (their waves) and the
-// campaign's mountains (the height map under them): the motion shader's SV_Position and the captures' world position against the
-// game's own vertex shader's, from the same random vertices.
-// Troy's two trees with the palms' integer noise: from its own dump beside `game_folder`'s, when its built csos are given.
 // The largest difference in metres (Worst is relative: small beside the camera's clip values).
 static double Farthest(const std::vector<float>& reference, const std::vector<float>& values) {
   double farthest = 0.0;
@@ -1114,6 +1127,10 @@ static void TestCustomTerrain(const std::string& game_folder) {
   std::printf("14 Troy 38232691: its main pass 8974E616 (the capture's) within %.2g of its SV_Position; CONTROL without the height map %.2g off\n", error, control);
 }
 
+// Rigid shaders with their own vertex movement: the campaign's palms (their sway), the three standards (their waves) and the
+// campaign's mountains (the height map under them): the motion shader's SV_Position and the captures' world position against the
+// game's own vertex shader's, from the same random vertices.
+// Troy's two trees with the palms' integer noise: from its own dump beside `game_folder`'s, when its built csos are given.
 static void TestMovedRigids(const std::string& game_folder, const std::string& built_folder, const std::string& troy_built_folder) {
   struct Moved {
     const char* game;
@@ -1242,10 +1259,11 @@ static void TestMovedRigids(const std::string& game_folder, const std::string& b
 }
 
 #include "./patched_shaders.hpp"
+#include "./made_shaders.hpp"
 
 int main(int argc, char** argv) {
   if (argc < 3) {
-    std::printf("usage: pharaoh.exe <the game's csos> <the add-on's built csos> [Pharaoh.exe] [Troy's built csos]\n");
+    std::printf("usage: pharaoh.exe <the game's csos> <the add-on's built csos> [Pharaoh.exe] [Troy's built csos] [made_shaders.py's list]\n");
     return 2;
   }
   const std::string exe = (argc > 3) ? argv[3] : R"(C:\Program Files (x86)\Steam\steamapps\common\Total War PHARAOH DYNASTIES\Pharaoh.exe)";
@@ -1271,6 +1289,11 @@ int main(int argc, char** argv) {
   TestFogShadowCopies(argv[1], argv[2]);
   TestShadowsOff(argv[1]);
   TestBakedOnly(argv[1]);
+  if (argc > 5) {
+    TestEveryMade(argv[5]);
+  } else {
+    std::printf("17 every made vertex shader: NOT RUN (no list: made_shaders.py)\n");
+  }
   std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
   return failures == 0 ? 0 : 1;
 }

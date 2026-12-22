@@ -550,10 +550,11 @@ static void TestShadowsOff(const std::string& game_folder) {
     double shadowed = 0.0;
     double ruled_shadowed = 0.0;
     double lit = 0.0;
-    double sun = 0.0;  // in the seed that shows it most: the multisampled G-buffer is one material a seed, and some take no sun
+    double sun = 0.0;  // in the seed that shows it most: a multisampled G-buffer's random material can take no sun
     for (uint32_t seed = 1; seed <= 16; ++seed) {
-      const std::array<std::pair<const char*, float>, 1> no_sun = {{{"sun_colour", 0.f}}};
-      const std::array<std::pair<const char*, float>, 1> a_sun = {{{"sun_colour", 1e5f}}};
+      // The campaign's flat map (1) skips the whole lighting.
+      const std::array<std::pair<const char*, float>, 2> no_sun = {{{"sun_colour", 0.f}, {"g_campaign_flat_map", 0.f}}};
+      const std::array<std::pair<const char*, float>, 2> a_sun = {{{"sun_colour", 1e5f}, {"g_campaign_flat_map", 0.f}}};
       draw.views.assign(64, nullptr);
       draw.Fill(seed, nullptr, no_sun);
       const auto dark = draw.Draw(shader.Get(), 13, nullptr);
@@ -583,8 +584,15 @@ static void TestBakedOnly(const std::string& game_folder) {
                                           .ComparisonFunc = D3D11_COMPARISON_ALWAYS, .MaxLOD = D3D11_FLOAT32_MAX};
   ComPtr<ID3D11SamplerState> always;
   device->CreateSamplerState(&always_desc, &always);
-  for (const char* const hash : {"5FF8081D", "6C317272", "8213B16B", "C69A7EEB", "0F955270", "64FD79C8"}) {
-    const auto game = ReadFile(game_folder + "\\0x" + hash + ".ps_5_0.cso");
+  const std::string troy_folder = game_folder + "\\..\\..\\dump_shader_twtroy_pack\\cso";
+  struct Build {
+    const char* hash;
+    bool troy = false;
+  };
+  for (const auto& [hash, troy] : {Build{"5FF8081D"}, Build{"6C317272"}, Build{"8213B16B"}, Build{"C69A7EEB"}, Build{"0F955270"}, Build{"64FD79C8"},
+                                   Build{"3120FEA6", true}, Build{"76E178F0", true}, Build{"32FC67C6", true}, Build{"3E215AAC", true}, Build{"A8D1CDD2", true},
+                                   Build{"E616A792", true}}) {
+    const auto game = ReadFile((troy ? troy_folder : game_folder) + "\\0x" + hash + ".ps_5_0.cso");
     CHECK(!game.empty(), "Shadows 1 %s: the game's cso", hash);
     if (game.empty()) continue;
     const std::span<const uint8_t> code(reinterpret_cast<const uint8_t*>(game.data()), game.size());
@@ -609,7 +617,8 @@ static void TestBakedOnly(const std::string& game_folder) {
     double off = 0.0;
     double before = 0.0;  // in the seed that shows it most, as above
     for (uint32_t seed = 1; seed <= 16; ++seed) {
-      const std::array<std::pair<const char*, float>, 1> a_sun = {{{"sun_colour", 1e5f}}};
+      // The baked map fades with the distance x g_vBakedShadowmapParams.x.
+      const std::array<std::pair<const char*, float>, 3> a_sun = {{{"sun_colour", 1e5f}, {"g_campaign_flat_map", 0.f}, {"g_vBakedShadowmapParams", 1e-4f}}};
       draw.views.assign(64, nullptr);
       draw.Fill(seed, nullptr, a_sun);
       draw.views[twattila::screen_space_shadows::internal::MASK_SLOT] = FlatTexture(0.f);
