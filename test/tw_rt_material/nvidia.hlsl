@@ -376,20 +376,8 @@ void MeshNormals(uint3 id : SV_DispatchThreadID) {
   nvidia.V = -hit.ray;
   nvidia.N = dot(-hit.ray, hit.face) >= 0.f ? normalize(hit.turned) : -normalize(hit.turned);
   nvidia.AdjustShadingNormalAndComputeTangentSpace(true, true);
-  test_results[id.x * 2u] = Largest(MaterialTurnNormals(MATERIAL_KIND_RIGID, hit.face, hit.mesh, normalize(hit.mesh), hit.ray).shading, nvidia.N);
-  test_results[id.x * 2u + 1u] = Largest(MaterialTurnNormals(MATERIAL_KIND_RIGID, hit.face, hit.face, normalize(hit.mesh), hit.ray).shading, nvidia.N);
-}
-
-// The same meshes as leaves, grass and far trees, their normals bent up as the game bends its leaves', hit from above. 2 numbers a
-// hit: 1 where the shading normal points down; the CONTROL's, turned whole.
-[numthreads(64, 1, 1)]
-void PlantNormals(uint3 id : SV_DispatchThreadID) {
-  static const uint PLANTS[3] = {MATERIAL_KIND_LEAF, MATERIAL_KIND_GRASS, MATERIAL_KIND_BILLBOARD};
-  MeshHit hit = MakeMeshHit(id.x);
-  hit.ray.y = -abs(hit.ray.y);
-  const float3 bent = normalize(lerp(normalize(hit.mesh), float3(0.f, 1.f, 0.f), 0.65f));
-  test_results[id.x * 2u] = MaterialTurnNormals(PLANTS[id.x % 3u], hit.face, hit.mesh, bent, hit.ray).shading.y < 0.f ? 1.f : 0.f;
-  test_results[id.x * 2u + 1u] = MaterialTurnNormals(MATERIAL_KIND_RIGID, hit.face, hit.mesh, bent, hit.ray).shading.y < 0.f ? 1.f : 0.f;
+  test_results[id.x * 2u] = Largest(MaterialTurnNormals(hit.face, hit.mesh, normalize(hit.mesh), hit.ray).shading, nvidia.N);
+  test_results[id.x * 2u + 1u] = Largest(MaterialTurnNormals(hit.face, hit.face, normalize(hit.mesh), hit.ray).shading, nvidia.N);
 }
 
 // 6 numbers a hit: the face normal looks at the ray (0: it does), the shading normal's distance from RTXPT's, the starts of a
@@ -413,7 +401,7 @@ void Normals(uint3 id : SV_DispatchThreadID) {
   nvidia.N = front ? shading : -shading;
   nvidia.AdjustShadingNormalAndComputeTangentSpace(true, true);
 
-  const MaterialNormals ours = MaterialTurnNormals(MATERIAL_KIND_RIGID, flat_normal, flat_normal, shading, ray);
+  const MaterialNormals ours = MaterialTurnNormals(flat_normal, flat_normal, shading, ray);
   // RTXPT's own start, 100 of its small steps out so that a float shows the side.
   const float scale = 100.f * max(abs(place.x), max(abs(place.y), abs(place.z)));
   const float3 to_side = -ray;

@@ -221,9 +221,12 @@ float MaterialCutOff(uint form);
 
 // A colour map of a form. The ray was stopped by the finest level, where the hit is solid; the hit's own level can be see-through
 // there: most of the game's cut-outs have one bit of alpha and are black in their holes. Under the cut-off the game shows no texel
-// and divides by no alpha, so there the finest level is read. [OURS, the maintainer's yes: RTXPT tests the finest level too and
-// reads the colour at the cone's (DonutBridgeCommon.hlsli:121), but its colours are not black where they are cut.] Not for sails
-// and the units without a clip: this map does not cut them.
+// and divides by no alpha, so there the finest level is read. [OURS, the maintainer's yes: a switch between two of NVIDIA's
+// forms. RTXPT's path tracer tests the finest level too and reads the colour at the cone's (DonutBridgeCommon.hlsli:121), but its
+// colours are not black where they are cut; its IntroSample reads every colour at the finest (IntroCommon.hlsli:66-70). Remix tests
+// the hit again at the colour's own level and lets the ray go on (opaque_surface_material_blending.slangh:73-82,
+// resolve.slangh:523-575): the game's one-bit levels would take 68 % of a thatched roof away at level 4.] Not for sails and the
+// units without a clip: this map does not cut them.
 float4 MaterialColour(MATERIAL_INPUTS inputs, uint form, uint map, float2 uv, float level) {
   const uint kind = form & MATERIAL_KIND;
   const float4 texel = inputs.Sample(map, float3(uv, 0.f), level);
@@ -314,6 +317,8 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
   float alpha = diffuse.a;
   const bool unlit = (form & MATERIAL_UNLIT) != 0u;
   if (!unit) {
+    // (The game also divides the colour by the pattern's alpha there, 0.5 to 1: a dissolving wall is up to 2 x brighter in the
+    // picture. Taken as 1.)
     decoded.dissolves = draw.dissolves;
     if (draw.dissolves || !(draw.unlit || unlit)) decoded.fade = floor(hit.instance[0].w) * 0.001f;
     alpha = draw.dissolves ? 1.f : alpha * decoded.fade;
@@ -538,6 +543,10 @@ MaterialDecoded MaterialDecodeTree(MATERIAL_INPUTS inputs, uint form, MaterialDr
 }
 
 // Grass: its writer stores blend weights where others store gloss and reflectance, so it has none of its own.
+// Not here: the cut of cards that the camera sees edge-on (campaign plants and trees have it too); it is the picture's view, not a
+// ray's.
+// Nor g_clip_bias (grass_PS, byte 40), which one depth pre-pass adds to its cut (125A0DD5) and its colour pass does not: the wiring
+// reads it once, and where it is not 0 adds it to grass' cut.
 MaterialDecoded MaterialDecodeGrass(MATERIAL_INPUTS inputs, uint form, MaterialDraw draw, MaterialFrame frame, MaterialPoint hit) {
   const float2 uv = hit.uv.xy;
   const float burn = saturate(hit.instance[0].x);
@@ -846,19 +855,14 @@ struct MaterialNormals {
 // triangle's side, then all of them to the ray, DonutGeometryHelpers.hlsli:207-212, PathTracerSurfaceBridgeDonut.hlsli:360-365;
 // Remix the same, surface_interaction.slangh:281-282]. A shading normal that faces away from the view is pulled back towards it
 // [NV: ShadingData.hlsli:225-229].
-// [OURS, the maintainer's yes: after that step leaves, grass and far trees keep the height of their normal, the rest of it turns.
-// The game's grass has normals straight up on upright blades, its leaves are bent 65 % up after the mesh's own: turned whole, half
-// of all hits look at the ground, and the sun on them is 0.29 to 0.42 where the game's picture has 0.58 to 0.79. NVIDIA's forest
-// sample has two-sided leaves too and takes the world's up for theirs, for the sky's light only (dx12_forest_ray_tracing,
-// raytrace_beauty_gi.rgen.hlsl:657-660).]
-MaterialNormals MaterialTurnNormals(uint form, float3 face, float3 mesh, float3 shading, float3 ray) {
+// Leaves, grass and far trees turn whole like all others, as NVIDIA's do (dx12_forest_ray_tracing, raytrace_forest_utils.h); what shines
+// through them is a lobe of its own [NV: RTXPT's DiffuseTransmissionLambert, BxDF.hlsli:214-237; the forest sample's backlight,
+// raytrace_beauty_gi.rgen.hlsl:692-717]: the wiring must give them one, or the side away from the sun is black.
+MaterialNormals MaterialTurnNormals(float3 face, float3 mesh, float3 shading, float3 ray) {
   static const float EARLIER = 0.05f;
   MaterialNormals normals;
   normals.face = dot(face, ray) <= 0.f ? face : -face;
-  const uint kind = form & MATERIAL_KIND;
-  const bool plant = kind == MATERIAL_KIND_LEAF || kind == MATERIAL_KIND_GRASS || kind == MATERIAL_KIND_BILLBOARD;
-  const float3 turned = float3(-shading.x, plant ? shading.y : -shading.y, -shading.z);
-  normals.shading = all(shading == 0.f) ? normals.face : dot(mesh, normals.face) < 0.f ? turned : shading;
+  normals.shading = all(shading == 0.f) ? normals.face : dot(mesh, normals.face) < 0.f ? -shading : shading;
   const float away = (max(-EARLIER, dot(ray, normals.shading) + 1e-4f) + EARLIER) / (1.f + EARLIER);
   normals.shading = normalize(normals.shading - away * ray);
   return normals;

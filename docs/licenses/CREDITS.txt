@@ -118,6 +118,8 @@ Ray tracing:
 - Turquin 2019: Practical multiple scattering compensation for microfacet models
 - Waechter, Binder 2019: A Fast and Robust Method for Avoiding Self-Intersection (Ray Tracing Gems)
 - Hillaire 2015: Physically Based and Unified Volumetric Rendering in Frostbite
+- Akenine-Moller et al. 2019: Strategies for Texture Level-of-Detail for Real-Time Ray Tracing (Ray Tracing Gems)
+- Akenine-Moller et al. 2021: Improved Shader and Texture Level-of-Detail using Ray Cones
 - Cigolle et al. 2014: A Survey of Efficient Representations for Independent Unit Vectors
 - Wolfe et al. 2022: Spatiotemporal Blue Noise Masks
 CPU work in the 64-bit version:
