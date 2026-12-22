@@ -71,7 +71,7 @@ struct StaticCvar {
 // REGISTER_CVAR2(name, &static_int, ...): the code that loads the name (lea rdx) loads the static's address
 // (lea r8) within a few instructions. The renderer reads the static every frame, so writing it sets the cvar.
 // `Value`: int or float, as the game registers it; a value it cannot have (an int over 64, a float below 0 or over
-// 100000) is another static.
+// 100000) is none. Only the nearest lea r8 counts: a farther one is the next registration's (another cvar's static).
 template <typename Value>
 StaticCvar<Value> FindStaticCvar(std::string_view name) {
   const auto base = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
@@ -122,7 +122,8 @@ StaticCvar<Value> FindStaticCvar(std::string_view name) {
     for (const uint8_t* at = range.begin; at + 7 <= range.end; ++at) {
       if (lea_target(at, 0x48, 0x15) != text) continue;
       ++references;
-      for (int32_t distance = 7; distance <= 64; ++distance) {
+      bool refused = false;
+      for (int32_t distance = 7; distance <= 64 && !refused; ++distance) {
         for (const uint8_t* next : {at + distance, at - distance}) {
           if (next < range.begin || next + 7 > range.end) continue;
           const uint8_t* target = lea_target(next, 0x4C, 0x05);
@@ -133,7 +134,8 @@ StaticCvar<Value> FindStaticCvar(std::string_view name) {
           if (!(usable && value >= 0 && value <= (std::is_same_v<Value, float> ? 100000 : 64))) {
             seen += std::format(" [code +{:#x}: r8 +{:#x}{}]", at - base, target - base,
                                 (usable ? std::format(" = {}", value) : std::string(" not data")));
-            continue;
+            refused = true;
+            break;
           }
           return {
               .value = reinterpret_cast<Value*>(const_cast<uint8_t*>(target)),
