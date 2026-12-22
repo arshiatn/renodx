@@ -200,6 +200,7 @@ void TestDraws(std::span<const std::unique_ptr<Emitter>> emitters, bool own, uin
   bool same = true;
   bool moved = true;
   bool untouched = true;
+  uint32_t past_aside = 0;
   for (uint32_t draw = 0; draw < 200000; ++draw) {
     const uint32_t word = random();
     GameWord() = (own ? GAME_WORD_MARK : word);
@@ -211,17 +212,16 @@ void TestDraws(std::span<const std::unique_ptr<Emitter>> emitters, bool own, uin
     } else {
       const uint32_t emitter = random() % emitters.size();
       same = same && emitters[emitter]->Placed([word] { return word; });
-      steps = piece_steps;
-      if (steps == 0) {
-        uint32_t at = word;
-        const uint32_t refused = 0xffff % PIECE_COUNTS[emitter / 3];
-        for (steps = 3; Next(&at) <= refused; ++steps) {
-        }
-        // A piece that the list leaves out ends the draw before the place's two numbers.
-        if (emitter % 3 == 2 && ((at >> 16) % PIECE_COUNTS[emitter / 3]) % 2 == 1) {
-          steps -= 2;
-        }
+      uint32_t at = word;
+      const uint32_t refused = 0xffff % PIECE_COUNTS[emitter / 3];
+      for (steps = 3; Next(&at) <= refused; ++steps) {
       }
+      // A piece that the list leaves out ends the draw before the place's two numbers.
+      if (emitter % 3 == 2 && ((at >> 16) % PIECE_COUNTS[emitter / 3]) % 2 == 1) {
+        steps -= 2;
+      }
+      past_aside += ((steps > PIECE_NUMBERS) ? 1 : 0);
+      steps = ((piece_steps != 0) ? piece_steps : steps);
     }
     moved = moved && (own ? thread_numbers.word : GameWord()) == StrideOf(steps).From(word);
     untouched = untouched && (own ? GameWord() == GAME_WORD_MARK && thread_numbers.left == BLOCK_NUMBERS - steps
@@ -232,6 +232,8 @@ void TestDraws(std::span<const std::unique_ptr<Emitter>> emitters, bool own, uin
   Expect(same, "draws: the numbers of the generator from the same word, bit by bit");
   Expect(moved, "draws: the word is as many numbers further as the draw took");
   Expect(untouched, "draws: the other word stays as it is");
+  // The worst number of pieces, one draw in ten here, needs more in below one of 10,000.
+  Expect(past_aside <= 10, "draws: the numbers set aside for a place are enough");
 }
 
 LoaderApi QuietApi() {
