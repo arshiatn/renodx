@@ -108,8 +108,7 @@ void main(
   motion_world = world;
 #if defined(RT_CAPTURE_VALUES)
   // What the game's 0x758C250B, the same mesh's material pass later in the frame, hands out of the same vertex.
-  rt_values = RtUnitFrameValues(v1.xy, v1.zw, RtColourBits(v5), RtTurnedUnit(v2.xyz, v6, v7, v8), RtTurnedUnit(v3.xyz, v6, v7, v8),
-                                RtTurnedUnit(v4.xyz, v6, v7, v8));
+  rt_values = RtCodesFrameValues(v1.xy, v1.zw, v5, v2, v3, v4);
 #endif
   motion_position = 0.f;
 }

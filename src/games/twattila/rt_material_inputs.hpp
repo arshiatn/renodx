@@ -40,9 +40,10 @@ enum class Encoding : uint8_t {
   // A vector the game's vertex shader hands out with its length (its pixel shader normalizes after the interpolation, so
   // three corners' lengths weigh their directions): its direction as above, its length one of LENGTHS_WORD's three.
   VECTOR,
-  // A vector as the mesh stores it, its three 8-bit codes of -1 to 1 from the lowest byte up: exact. Where the game turns it
-  // by skewed rows, a rounded direction's error would grow with them.
+  // A vector as the mesh stores it, its three 8-bit codes from the lowest byte up, each code x 2 / 255 - 1: exact. Where the
+  // game turns it by skewed rows, a rounded direction's error would grow with them.
   CODES,
+  FLOAT_VECTOR,  // a vector as the game's vertex shader hands it out, its length too: three 32-bit floats, exact
   HALF,  // a 16-bit float as the mesh has it, two a word: exact
   // A vector and its fourth number as the mesh stores them, four 16-bit floats in two words: exact (Turn::OWN_ROWS).
   HALF_VECTOR,
@@ -56,18 +57,24 @@ constexpr std::array<uint32_t, 2> HALF_FORMATS = {10, 34};
 
 // How an instance's rows turn a kept direction or vector.
 enum class Turn : uint8_t {
-  BY_ROWS,       // kept as the first instance's rows turned it: a placed copy's rows turn it on, as its positions
-  NONE,          // kept as the mesh has it, and the game hands it out so
-  BACK_BY_ROWS,  // kept as the mesh has it: the game sums the instance's rows (its INSTANCE words 0-11) by its components
+  BY_ROWS,  // kept as the first instance's rows turned it: a placed copy's rows turn it on, as its positions
+  NONE,     // kept as the mesh has it, and the game hands it out so
+  // Kept as the mesh has it: the game sums the instance's rows (its INSTANCE words 0-11) by its components, then normalizes.
+  BACK_BY_ROWS,
   // As BY_ROWS, then the blades' shrink out again: the placed copies' rows carry it (rt_rows_grass), the game's normal does
   // not. With v the vector the rows turned: v + (VERTEX word GRASS_BUILT_SHRINK / INSTANCE word GRASS_SHRINK - 1) x
   // dot(INSTANCE words GRASS_INVERSE_UP on, v) x INSTANCE words GRASS_UP on, then normalized.
   GRASS,
   // Kept as the mesh has it, turned at the hit by the instance's own rows (INSTANCE words OWN_ROWS on, three times four: each
-  // word is the dot product of a row and the vector with its fourth number), as RTXPT turns a mesh's normal by its instance's
-  // transform (DonutGeometryHelpers.hlsli:216). The trees': a tree stands upright and the game turns its normal by the rows
-  // along the ground, so the rows that place its shape (SceneShader::upright_rows_shader) are not its normal's.
+  // component is the dot product of a row and the vector with its fourth number, 0 for CODES), as RTXPT turns a mesh's normal
+  // by its instance's transform (DonutGeometryHelpers.hlsli:216) and Remix a game's own (surface_interaction.slangh:269-279).
+  // CODES: each corner normalized before the three are weighted, as the game's vertex shaders do; HALF_VECTOR: not. The trees'
+  // too: a tree stands upright and the game turns its normal by the rows along the ground, so the rows that place its shape
+  // (SceneShader::upright_rows_shader) are not its normal's.
   OWN_ROWS,
+  // OWN_ROWS for an instance whose 16 words are full: the rows are the rows version's first three outputs (motion_row0-2), kept
+  // beside its words. Never the placement's matrix: that is these rows x the inverse of the first copy's.
+  ROWS_BESIDE,
 };
 
 constexpr uint8_t OWN_ROWS = 4;  // INSTANCE, 12 words
@@ -89,7 +96,7 @@ struct Input {
   Encoding encoding = Encoding::FLOAT;
   uint8_t byte = 0;             // UNORM8, HALF (0 or 2)
   uint8_t length = 0;           // VECTOR: 0 to 2
-  Turn turn = Turn::BY_ROWS;    // DIRECTION, VECTOR, CODES, HALF_VECTOR
+  Turn turn = Turn::BY_ROWS;    // DIRECTION and the vectors
 };
 
 // The families that share a vertex shader's outputs.
@@ -116,9 +123,9 @@ constexpr size_t LAYOUT_COUNT = 14;
 constexpr auto RIGID_INPUTS = std::to_array<Input>({
     {.semantic = "TEXCOORD", .index = 1, .count = 4, .word = 0},
     {.semantic = "COLOR", .index = 2, .count = 4, .word = 4, .encoding = Encoding::UNORM8},
-    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::DIRECTION},
-    {.semantic = "TEXCOORD", .index = 3, .count = 3, .word = 6, .encoding = Encoding::DIRECTION},
-    {.semantic = "TEXCOORD", .index = 4, .count = 3, .word = 7, .encoding = Encoding::DIRECTION},
+    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::CODES, .turn = Turn::ROWS_BESIDE},
+    {.semantic = "TEXCOORD", .index = 3, .count = 3, .word = 6, .encoding = Encoding::CODES, .turn = Turn::ROWS_BESIDE},
+    {.semantic = "TEXCOORD", .index = 4, .count = 3, .word = 7, .encoding = Encoding::CODES, .turn = Turn::ROWS_BESIDE},
     {.semantic = "TEXCOORD", .index = 5, .count = 4, .source = Source::INSTANCE, .word = 0},
     {.semantic = "TEXCOORD", .index = 6, .count = 4, .source = Source::INSTANCE, .word = 4},
     {.semantic = "TEXCOORD", .index = 7, .count = 4, .source = Source::INSTANCE, .word = 8},
@@ -133,9 +140,9 @@ constexpr auto BLEND_INPUTS = std::to_array<Input>({
     {.semantic = "TEXCOORD", .index = 4, .count = 2, .word = 0},
     {.semantic = "TEXCOORD", .index = 5, .count = 1, .word = 4, .encoding = Encoding::UNORM8, .byte = 3},
     {.semantic = "TEXCOORD", .index = 5, .first = 1, .count = 1, .word = 4, .encoding = Encoding::UNORM8, .byte = 0},
-    {.semantic = "TEXCOORD", .index = 1, .count = 3, .word = 5, .encoding = Encoding::DIRECTION},
-    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 6, .encoding = Encoding::DIRECTION},
-    {.semantic = "TEXCOORD", .index = 3, .count = 3, .word = 7, .encoding = Encoding::DIRECTION},
+    {.semantic = "TEXCOORD", .index = 1, .count = 3, .word = 5, .encoding = Encoding::CODES, .turn = Turn::OWN_ROWS},
+    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 6, .encoding = Encoding::CODES, .turn = Turn::OWN_ROWS},
+    {.semantic = "TEXCOORD", .index = 3, .count = 3, .word = 7, .encoding = Encoding::CODES, .turn = Turn::OWN_ROWS},
     {.semantic = "TEXCOORD", .index = 5, .first = 2, .count = 2, .source = Source::INSTANCE, .word = 0},
     {.semantic = "COLOR", .index = 0, .count = 4, .source = Source::DERIVED},
     {.semantic = "COLOR", .index = 1, .count = 4, .source = Source::DERIVED},
@@ -190,14 +197,14 @@ constexpr auto UNIT_INPUTS = std::to_array<Input>({
 constexpr auto GRASS_INPUTS = std::to_array<Input>({
     {.semantic = "TEXCOORD", .index = 1, .count = 2, .word = 0},
     {.semantic = "COLOR", .index = 0, .first = 3, .count = 1, .word = 4},
-    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::DIRECTION, .turn = Turn::GRASS},
+    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::FLOAT_VECTOR, .turn = Turn::GRASS},
     {.semantic = "TEXCOORD", .index = 6, .first = 3, .count = 1, .source = Source::INSTANCE, .word = 0},
     {.semantic = "TEXCOORD", .index = 0, .count = 3, .source = Source::POSITION},
 });
 
 constexpr auto CLOTH_INPUTS = std::to_array<Input>({
     {.semantic = "TEXCOORD", .index = 3, .count = 2, .word = 0},
-    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::VECTOR, .length = 0},
+    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::FLOAT_VECTOR},
     {.semantic = "TEXCOORD", .index = 1, .count = 3, .source = Source::POSITION},
 });
 
@@ -249,7 +256,7 @@ constexpr auto BILLBOARD_INPUTS = std::to_array<Input>({
 constexpr auto CAMPAIGN_VEGETATION_INPUTS = std::to_array<Input>({
     {.semantic = "TEXCOORD", .index = 0, .first = 3, .count = 1, .word = 0},
     {.semantic = "TEXCOORD", .index = 1, .first = 3, .count = 1, .word = 1},
-    {.semantic = "TEXCOORD", .index = 1, .count = 3, .word = 5, .encoding = Encoding::VECTOR, .length = 0},
+    {.semantic = "TEXCOORD", .index = 1, .count = 3, .word = 5, .encoding = Encoding::FLOAT_VECTOR},
     {.semantic = "TEXCOORD", .index = 0, .count = 3, .source = Source::POSITION},
 });
 

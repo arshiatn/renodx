@@ -51,14 +51,26 @@ uint RtColourBits(float4 colour)
   return codes.x | (codes.y << 8) | (codes.z << 16) | (codes.w << 24);
 }
 
-// A vector of 8-bit codes turned by an instance's rows and normalized, as the game's rigid vertex shaders do.
-float3 RtTurnedUnit(float3 codes, float4 row0, float4 row1, float4 row2)
+// Two UV sets, the vertex colour and the three vectors in the mesh's own 8-bit codes: the instance's own rows turn them at the
+// hit (rt_material_inputs.hpp, Turn::ROWS_BESIDE and OWN_ROWS).
+RtValues RtCodesFrameValues(float2 uv, float2 second_uv, float4 colour, float4 x, float4 y, float4 z)
 {
-  const float3 v = codes * 2.f - 1.f;
-  return normalize(float3(dot(v, row0.xyz), dot(v, row1.xyz), dot(v, row2.xyz)));
+  RtValues values;
+  values.low = uint4(asuint(uv), asuint(second_uv));
+  values.high = uint4(RtColourBits(colour), RtColourBits(x), RtColourBits(y), RtColourBits(z));
+  return values;
 }
 
-// Two UV sets, the vertex colour and the three vectors the game's vertex shader normalized.
+// A UV, two numbers of the family's own and its one vector, whole.
+RtValues RtVectorValues(float2 uv, float number, float second_number, float3 v)
+{
+  RtValues values;
+  values.low = uint4(asuint(uv), asuint(number), 0);
+  values.high = asuint(float4(second_number, v));
+  return values;
+}
+
+// Two UV sets, a word of the family's own and the three vectors the game's vertex shader normalized.
 RtValues RtUnitFrameValues(float2 uv, float2 second_uv, uint word, float3 x, float3 y, float3 z)
 {
   RtValues values;
