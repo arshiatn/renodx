@@ -73,6 +73,7 @@ constexpr std::array CONTROLS = {
     Control{"two_corners", "cross(hit.corners.now[1] - hit.corners.now[0], hit.corners.now[2] - hit.corners.now[0]));", "cross(hit.corners.now[1] - hit.corners.now[0], hit.corners.now[2] + hit.corners.now[0]));"},
     Control{"no_further", "previous.w - current.w;", "0.f;"},
     Control{"depth_before", "MotionClip(motion_current, float4(place, 1.f)).w", "MotionClip(motion_previous, float4(before, 1.f)).w"},
+    Control{"no_raster_rule", "(candidate.covers ? 0.f : 1.f)", "0.f"},
     Control{"no_check", "    known = hit.drawn", "    known = true || hit.drawn"},
 };
 // Changes that the live check has to refuse: not faults of ours but what a changed mesh would do.
@@ -123,11 +124,12 @@ float3 Skin(StructuredBuffer<float4> from, uint base, float4 p, float4 b, float4
 }
 float4 Place(float4 rows[4], float3 p) { return float4(dot(rows[0], float4(p, 1.f)) - eye.x, dot(rows[1], float4(p, 1.f)) - eye.y, dot(rows[2], float4(p, 1.f)) - eye.z, 1.f); }
 float4 Clip(float4 rows[4], float4 p) { return float4(dot(rows[0], p), dot(rows[1], p), dot(rows[2], p), dot(rows[3], p)); }
+float4 Absolute(float4 rows[4], float3 p) { return float4(dot(rows[0], float4(p, 1.f)), dot(rows[1], float4(p, 1.f)), dot(rows[2], float4(p, 1.f)), 1.f); }
 Out main(float4 p : POSITION0, float4 b : POSITION1, float4 w : POSITION2, uint vertex : SV_VertexID, uint instance : SV_InstanceID) {
   Instance at = instances[first_record + instance];
   float4 place = Place(at.rows, Skin(bones, (uint)at.rows[3].y, float4(p.xyz, 1.f), b, w));
   Out o;
-  o.position = Clip(raster, place);
+  o.position = Clip(raster, (eye.w != 0.f) ? Absolute(at.rows, Skin(bones, (uint)at.rows[3].y, float4(p.xyz, 1.f), b, w)) : place);
   o.clip = Clip(now, place);
   o.past = Clip(before, Place(at.past, Skin(past_bones, (uint)at.rows[3].y, float4(p.xyz, 1.f), b, w)));
   o.number = uint2(first_record + instance, vertex);
@@ -309,6 +311,8 @@ struct Scene {
   bool by_primitive = false;
   bool in_two = false;  // half of the draws come after the frame's first reader
   bool with_depth = false;  // SOLDIER_WITH_DEPTH: the rays' channels in the targets
+  bool as_the_game = false;  // the raster's sums in float32 from the map's origin, as the game's vertex shader's
+  double away = 1.;  // times the recorded battle's place (0.92 km from the origin)
 };
 
 struct Seen {
@@ -481,17 +485,17 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
     const Soldier& soldier = soldiers[i];
     const auto c = static_cast<float>(std::cos(soldier.heading));
     const auto s = static_cast<float>(std::sin(soldier.heading));
-    return Rows{{{c, 0.f, s, static_cast<float>(-812.8 + soldier.x + (std::sin(soldier.heading) * soldier.speed * time))},
+    return Rows{{{c, 0.f, s, static_cast<float>((-812.8 * scene.away) + soldier.x + (std::sin(soldier.heading) * soldier.speed * time))},
                  {0.f, 1.f, 0.f, 90.f},
-                 {-s, 0.f, c, static_cast<float>(424.2 + soldier.z + (std::cos(soldier.heading) * soldier.speed * time))},
+                 {-s, 0.f, c, static_cast<float>((424.2 * scene.away) + soldier.z + (std::cos(soldier.heading) * soldier.speed * time))},
                  {static_cast<float>((i / PAGES) * BONE_TEXELS), static_cast<float>(i * BONE_TEXELS), 0.f, 0.f}}};
   };
   const auto camera_at = [&](double frame) {
     Camera camera = scene.start;
     camera.yaw += scene.turn * frame;
-    camera.eye[0] += -812.8 + (scene.walk * frame);
+    camera.eye[0] += (-812.8 * scene.away) + (scene.walk * frame);
     camera.eye[1] += 90.;
-    camera.eye[2] += 424.2;
+    camera.eye[2] += (424.2 * scene.away);
     return camera;
   };
 
@@ -542,6 +546,10 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
     for (size_t i = 0; i < 4; ++i) {
       draw_view.raster[0][i] += jitter[0] * view.current[3][i];
       draw_view.raster[1][i] += jitter[1] * view.current[3][i];
+    }
+    if (scene.as_the_game) {
+      draw_view.eye[3] = 1.f;
+      for (auto& row : draw_view.raster) row[3] = static_cast<float>(double{row[3]} - (double{row[0]} * view.eye[0]) - (double{row[1]} * view.eye[1]) - (double{row[2]} * view.eye[2]));
     }
     context->UpdateSubresource(view_buffer.Get(), 0, nullptr, &draw_view, 0, 0);
     const auto bones = poses(time);
@@ -668,7 +676,7 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
       now.refused = static_cast<const uint32_t*>(mapped.pData)[1];
       context->Unmap(staging.Get(), 0);
     }
-    if (sm::ReadChecked(context.Get(), records, &passes)) std::printf("       frame %u: the live check gives the geometry shader's numbers up\n", frame);
+    if (sm::ReadChecked(context.Get(), records, true, &passes)) std::printf("       frame %u: the live check gives the geometry shader's numbers up\n", frame);
     std::vector<std::array<float, 2>> motion;
     std::vector<float> depth;
     std::vector<std::array<float, 2>> channels;  // the rays': the view depth's change and the view depth
@@ -890,7 +898,28 @@ int main(int argc, char** argv) try {
   still.name = "nothing moves";
   still.still = true;
 
-  for (const Scene& scene : {battle, by_primitive, near_by, near_primitive, in_two, with_depth, primitive_depth, near_depth}) JudgeMotion(scene, bench.Run(scene, changes));
+  Scene game_primitive = by_primitive;
+  game_primitive.name = "battle, the triangle's own number, drawn as the game draws";
+  game_primitive.as_the_game = true;
+  Scene game_near = near_primitive;
+  game_near.name = "among them, the triangle's own number, drawn as the game draws";
+  game_near.as_the_game = true;
+  Scene game_far = game_primitive;
+  game_far.name = "battle 2 km from the map's origin seen from 100 m, drawn as the game draws";
+  game_far.away = 2.2;
+  game_far.near_plane = 1.;
+  game_far.start = {.eye = {0., 40., -95.}, .pitch = -0.3};
+  Scene game_vertex = game_primitive;
+  game_vertex.name = "battle, drawn as the game draws";
+  game_vertex.by_primitive = false;
+  Scene game_near_vertex = game_near;
+  game_near_vertex.name = "among them, drawn as the game draws";
+  game_near_vertex.by_primitive = false;
+  Scene game_far_vertex = game_far;
+  game_far_vertex.name = "battle 2 km from the map's origin seen from 100 m, the vertex number, drawn as the game draws";
+  game_far_vertex.by_primitive = false;
+
+  for (const Scene& scene : {battle, by_primitive, near_by, near_primitive, in_two, with_depth, primitive_depth, near_depth, game_primitive, game_near, game_far, game_vertex, game_near_vertex, game_far_vertex}) JudgeMotion(scene, bench.Run(scene, changes));
   const Seen rest = bench.Run(still, changes, 4).back();
   std::printf("%s: %zu soldier pixels, known %zu\n", still.name.c_str(), rest.pixels, rest.known);
   Bar(rest.known > rest.pixels * 9 / 10 && rest.moved == 0, Say("B-ZERO: %zu of the known are not exactly 0 (0)", rest.moved));

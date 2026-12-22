@@ -561,6 +561,10 @@ static void FirstPart() {
   PrintDebugMessages(game.device.Get(), &errors);
   Row(calls.made == 1 && fgs::internal::state.checked == 1 && game.primitives == 4 * PICTURE_TRIANGLES, std::format("one shader alone, the debug layer on: made {}, right {}, triangles {}: {}", calls.made, fgs::internal::state.checked, game.primitives, fgs::Name()));
   Row(errors == 0, std::format("the debug layer: {} errors and other warnings", errors));
+  AskAll();
+  Presents(&game, 2);
+  const auto gone = std::ranges::count_if(std::views::iota(1u, 45u), [](uint32_t pattern) { return fgs::Gone(pattern); });
+  Row(gone == 43 && !fgs::Gone(44) && !fgs::Gone(45), std::format("{} of 44 are gone for good: the 43 the file locks", gone));
   fgs::Uninstall();
 }
 
@@ -762,7 +766,7 @@ static void FormPart() {
   pretend_missing = true;
   Game game = MakeGame();
   Settle(&game);
-  Row(calls.made == 0 && fgs::Name().starts_with("our vertex number") && fgs::Name().find("NVAPI") != std::string::npos, "B-FORM: NVIDIA's function missing: " + fgs::Name());
+  Row(calls.made == 0 && fgs::Name().starts_with("SV_PrimitiveID") && fgs::Gone(1) && fgs::Name().find("NVAPI") != std::string::npos, "B-FORM: NVIDIA's function missing: " + fgs::Name());
   fgs::Uninstall();
   NewProcess();
   const std::vector<uint64_t> hashes = KnownHashes();
@@ -770,10 +774,10 @@ static void FormPart() {
   AskAll();
   game = MakeGame();
   Settle(&game);
-  Row(FindHash(hashes[0]) != nullptr && fgs::Name().find(fgs::FUNCTION_NAME) != std::string::npos, "all proven: answered without a mark: " + fgs::Name());
+  Row(FindHash(hashes[0]) != nullptr && !fgs::Gone(1) && fgs::Name().find(fgs::FUNCTION_NAME) != std::string::npos, "all proven: answered without a mark: " + fgs::Name());
   Row(OnFile("good", hashes[43]) && flush_threads.size() == 1, "and nothing written (the one flush is this test's)");
   fgs::Refuse("the live check: three bad frames");
-  Row(FindHash(hashes[0]) == nullptr && fgs::Name() == "our vertex number (the live check: three bad frames)" && LinesWith("three bad frames") == 1, "a refusal: " + fgs::Name());
+  Row(FindHash(hashes[0]) == nullptr && fgs::Gone(1) && fgs::Name() == "SV_PrimitiveID (the live check: three bad frames)" && LinesWith("three bad frames") == 1, "a refusal: " + fgs::Name());
   fgs::Uninstall();
   Row(MarkLine("bad") == "bad all", "and bad all on the disk, at the unload right behind it at the latest");
 }
@@ -951,7 +955,7 @@ static void HostPart() {
   const auto start = [] {
     NewProcess();
     const auto numbers = host::Install({}, fgs::shaders);
-    Row(numbers && numbers->ask == fgs::Ask && numbers->find == fgs::Find && numbers->step != nullptr && destroy_listeners.size() == 1, "installed with no key: NVIDIA's form asked for");
+    Row(numbers && numbers->ask == fgs::Ask && numbers->find == fgs::Find && numbers->gone == fgs::Gone && numbers->step != nullptr && destroy_listeners.size() == 1, "installed with no key: NVIDIA's form asked for");
     return *numbers;
   };
   DeleteMark();

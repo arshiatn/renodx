@@ -3224,6 +3224,7 @@ static void TestSoldierNumbers() {
       .primitive_id = twattila::soldier_motion::PrimitiveId::OTHER_CARDS,
       .ask = fast::Ask,
       .find = fast::Find,
+      .gone = fast::Gone,
       .step = [](ID3D11Device* of, ID3D11DeviceContext* native, bool drew) {
         if (drew) fast::NoteSoldierFrame();
         fast::Step(of, native);
@@ -3250,6 +3251,8 @@ static void TestSoldierNumbers() {
     // ambient occlusion), or Resolve before the last soldiers.
     enum class Readers : uint8_t { END, MIDDLE, LATE } readers = Readers::END;
     float step = 0.1f;  // the game's seconds a frame
+    int frames = FRAMES;
+    bool other_triangles = false;  // the passes are told other triangles than the drawn ones in five frames, from the second on
   };
   struct Seen {
     std::vector<std::vector<uint8_t>> pictures;  // the last frame's colours, depth, motion, its depth
@@ -3286,6 +3289,9 @@ static void TestSoldierNumbers() {
     size_t bindings_apart = 0;  // of the compute stage's, after Target and Resolve
     size_t resolves = 0;        // times the last frame's pixels went from one pair of targets to the other
     size_t views_apart = 0;     // a pair's targets not among the four that are ours
+    size_t last_by_primitive_id = 0;  // the last frame's draws whose pixel shader read SV_PrimitiveID
+    bool meshes_let_go = true;        // with `pages_let_go`: the passes' views of the game's meshes
+    UINT most_refused = 0;            // frames in a row whose triangles the live check refused
   };
 
   const auto run = [&](const Run& arm) {
@@ -3430,24 +3436,26 @@ static void TestSoldierNumbers() {
       seen.bindings_apart += WrongComputeSlots(game_slots);
       BindComputeSlots({});
     };
-    for (int frame = 0; frame < FRAMES; ++frame) {
+    for (int frame = 0; frame < arm.frames; ++frame) {
       if (frame == arm.bytes_from) {
         tell(reshade::api::pipeline_subobject_type::vertex_shader, reshade::api::pipeline_stage::vertex_shader, SOLDIER.hash, hosts[UNITS].game_shader.Get(), hosts[UNITS].game_code);
         tell(reshade::api::pipeline_subobject_type::vertex_shader, reshade::api::pipeline_stage::vertex_shader, SOLDIER_FOUR_BONES.hash, hosts[FOUR_BONES].game_shader.Get(), hosts[FOUR_BONES].game_code);
       }
       om::ClearMotionTargets();
-      if (frame == FRAMES - 1) {  // presents without a soldier: this frame's draws copy their pages anew
+      if (objects.soldiers.passes) seen.most_refused = std::max(seen.most_refused, objects.soldiers.passes->frames_refused);
+      if (frame == arm.frames - 1) {  // presents without a soldier: this frame's draws copy their pages anew
         for (uint64_t present = 0; present < twattila::soldier_motion::PAGE_KEPT_FRAMES; ++present) om::ClearMotionTargets();
         seen.pages_held = !objects.soldiers.pages.pages.empty();
         om::ClearMotionTargets();
         seen.pages_let_go = objects.soldiers.pages.pages.empty();
+        seen.meshes_let_go = !objects.soldiers.passes || objects.soldiers.passes->mesh_views.views.empty();
       }
       om::SetActive(arm.motion);
       if (frame == arm.resized_before) objects.motion_size = {1, 1};
       const float camera_x = 0.05f * static_cast<float>(frame);
       BeginFrame(Camera(camera_x, 1.5f, static_cast<float>(EYE_Z)), arm.step);
       for (const auto& view : color_views) context->ClearRenderTargetView(view.Get(), std::array<float, 4>{}.data());
-      const bool last_frame = frame == FRAMES - 1;
+      const bool last_frame = frame == arm.frames - 1;
       struct Drawn {
         std::vector<std::array<double, 2>> places;  // an instance's x and y; none: not to be seen
         float page_mark = 0.f;
@@ -3461,7 +3469,7 @@ static void TestSoldierNumbers() {
       };
       std::vector<Drawn> drawn_soldiers;  // those with numbers, as soldiers.draws
       size_t thing = 0;
-      const auto place_of = [&](size_t of) { return std::array<double, 2>{-9.0 + (static_cast<double>(of % 18) * 1.0) + (0.02 * (arm.last_at_rest ? (std::min)(frame, FRAMES - 2) : frame)), -3.5 + (1.6 * static_cast<double>(of / 18))}; };
+      const auto place_of = [&](size_t of) { return std::array<double, 2>{-9.0 + (static_cast<double>(of % 18) * 1.0) + (0.02 * (arm.last_at_rest ? (std::min)(frame, arm.frames - 2) : frame)), -3.5 + (1.6 * static_cast<double>(of / 18))}; };
       const auto draw_other = [&](size_t kind) {
         const Host& host = hosts[kind];
         const auto [x, y] = place_of(thing++);
@@ -3574,7 +3582,8 @@ static void TestSoldierNumbers() {
             });
             const bool right = version != soldiers.shaders->versions.end() && bound_record == soldiers.records.first_records && first == entry.first_record / 4 && count == 16
                                && (arm.wait_checked || primitive == (own_number || arm.soldiers->find != nullptr))
-                               && (primitive && !own_number ? bound_geometry && bound_geometry.Get() == arm.soldiers->find(version->second->pattern) : !bound_geometry);
+                               && (entry.by_geometry ? bound_geometry && bound_geometry.Get() == arm.soldiers->find(version->second->pattern) : !bound_geometry)
+                               && (arm.wait_checked || entry.by_geometry == (primitive && !own_number));
             seen.wrong_bindings += (right ? 0u : 1u);
             const bool fetches = version != soldiers.shaders->versions.end() && version->second->fetch
                                  && (bound_vertex == version->second->fetch->with_record || bound_vertex == version->second->fetch->with_vertex_number);
@@ -3586,6 +3595,7 @@ static void TestSoldierNumbers() {
             ++seen.numbered;
             seen.with_geometry += (bound_geometry ? 1u : 0u);
             seen.last_with_geometry += (last_frame && bound_geometry ? 1u : 0u);
+            seen.last_by_primitive_id += (last_frame && primitive && !bound_geometry ? 1u : 0u);
             seen.early += (frame < arm.bytes_from ? 1u : 0u);
             drawn_soldiers.push_back({.places = places, .page_mark = page_marks[page], .first_index = first_index, .base_vertex = base_vertex,
                                       .mesh = (special == Special::NONE ? mesh_of : 1 + static_cast<size_t>(special)), .material = mesh_of, .vertices = buffers[0], .stride = strides[0], .primitive = primitive});
@@ -3669,6 +3679,9 @@ static void TestSoldierNumbers() {
         context->UpdateSubresource(mesh.Get(), 0, nullptr, NOTHING.data(), 0, 0);
       }
       if (arm.readers != Run::Readers::LATE) EndFrame();
+      if (arm.other_triangles && frame >= 1 && frame <= 5) {
+        for (auto& draw : objects.soldiers.draws) draw.first_index += 3;
+      }
       // The late ones: their frame's end is the present alone, but for the frame that is looked at.
       if (arm.readers != Run::Readers::LATE || last_frame) read(false, true);
       if (arm.mesh_written) context->UpdateSubresource(mesh.Get(), 0, nullptr, vertices.data(), 0, 0);
@@ -3786,7 +3799,7 @@ static void TestSoldierNumbers() {
         return state.phase == fast::internal::Phase::STOPPED || (!fast::internal::asked.patterns.empty() && state.pattern_of.size() == fast::internal::asked.patterns.size()
                                                                  && std::ranges::all_of(state.pattern_of, [&](uint32_t at) { return state.patterns[at].checked; }));
       };
-      for (int present = 0; arm.wait_checked && frame < FRAMES - 2 && present < 1000 && !checked(); ++present) {
+      for (int present = 0; arm.wait_checked && frame < arm.frames - 2 && present < 1000 && !checked(); ++present) {
         om::ClearMotionTargets();
         Sleep(2);
       }
@@ -3910,6 +3923,17 @@ static void TestSoldierNumbers() {
     const Seen today_kept = run({.name = "today's", .step = STEP});
     const Seen today_gone = run({.name = "today's", .device_goes_after = 2, .step = STEP});
     constexpr double TRUE_X = (0.05 - 0.02) * WIDTH / (2.0 * -EYE_Z);  // where he was last frame, from here
+    // The live check's word: other triangles than the drawn ones for five frames give a geometry shader's numbers up, once; never on the
+    // word of frames the vertex number drew.
+    static int refusals = 0;
+    for (const bool by_geometry : {false, true}) {
+      auto numbers = (by_geometry ? passes_by_geometry : passes_by_vertex);
+      numbers.refuse = [] { ++refusals; };
+      refusals = 0;
+      const Seen seen = run({.name = "other triangles in five frames", .soldiers = numbers, .step = STEP, .frames = 13, .other_triangles = true});
+      Check(refusals == (by_geometry ? 1 : 0) && seen.most_refused == 5, std::format("T-PASSES other triangles in five frames, {}", by_geometry ? "behind a geometry shader" : "by the vertex number"),
+            std::format("the geometry shader given up {} times, {} frames in a row refused", refusals, seen.most_refused));
+    }
     for (Run arm : {Run{.name = "the upscaler alone reads", .soldiers = passes_by_vertex}, Run{.name = "the upscaler alone reads, behind a geometry shader", .soldiers = passes_by_geometry},
                            Run{.name = "the upscaler alone reads, by SV_PrimitiveID", .soldiers = passes_by_primitive},
                            Run{.name = "the upscaler alone reads, behind NVIDIA's fast geometry shader", .soldiers = passes_by_nvidia, .wait_checked = true},
@@ -3985,7 +4009,7 @@ static void TestSoldierNumbers() {
       }
       const size_t resolves = (arm.readers == Run::Readers::MIDDLE ? 2 : 1);
       Check(seen.digests == game.digests && pixels != 0 && not_known == 0 && untrue * 1000 <= pixels && today_unknown * 2 < pixels && apart * 1000 <= pixels && marks == 0 && others_apart == 0 && seen.bindings_apart == 0 && seen.resolves == resolves
-                && (!arm.wait_checked || seen.last_with_geometry == NUMBERED) && seen.views_apart == 0 && seen.wrong_bindings == 0 && seen.left == 0 && seen.kept_wrong == 0 && seen.objects_left == 0,
+                && (!arm.wait_checked || seen.last_with_geometry == NUMBERED) && seen.views_apart == 0 && seen.meshes_let_go && seen.wrong_bindings == 0 && seen.left == 0 && seen.kept_wrong == 0 && seen.objects_left == 0,
             "T-PASSES " + arm.name,
             std::format("picture {}; {} soldiers' pixels: {} not known, {} above 1e-3 px from the scene's (worst {:.2e}), {} from today's (worst {:.2e}; {} today's does not know), {} marks left; {} others, {} apart; {} compute slots changed, {} resolves (of {}), {} targets unknown, "
                         "{} wrong bindings, {} left bound, {} kept slots wrong, {} objects left",
@@ -3994,14 +4018,15 @@ static void TestSoldierNumbers() {
       if (!control_header.empty() && failures != failures_before) break;
     }
   }
-  // Without NVIDIA's functions the row of its name fails (B-FORM's planted fault): the vertex number draws, all else as it was.
+  // Without NVIDIA's functions the row of its name fails (B-FORM's planted fault): SV_PrimitiveID numbers the last frame, all else as it was.
   fast::Uninstall();
-  if (control_header.empty()) {
+  if (control_header.empty() || control_header == "numbers_gone_unasked") {
     DeleteFileW(fast::internal::MarkPath().c_str());
     fast::nvapi_function = [](uint32_t) -> void* { return nullptr; };
     const Seen seen = run({.name = "NVIDIA's functions missing", .soldiers = with_nvidia, .wait_checked = true});
     Check(seen.digests == game.digests && seen.numbered == size_t{FRAMES} * NUMBERED && seen.with_geometry == 0 && seen.wrong_triangle == 0 && seen.wrong_record == 0 && seen.wrong_bindings == 0
-              && fast::Name().starts_with("our vertex number"), "T-NUMBERS NVIDIA's functions missing: the vertex number", fast::Name());
+              && seen.last_by_primitive_id == NUMBERED && fast::Name().starts_with("SV_PrimitiveID"), "T-NUMBERS NVIDIA's functions missing: SV_PrimitiveID",
+          std::format("{}; {} of the last frame's {} draws by it", fast::Name(), seen.last_by_primitive_id, NUMBERED));
     fast::Uninstall();
     fast::nvapi_function = &twattila::nvapi::Function;
   }

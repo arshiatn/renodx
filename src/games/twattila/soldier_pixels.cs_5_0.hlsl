@@ -55,6 +55,9 @@ static const float SOLDIER_INSIDE = 1.f / 256.f;
 static const float SOLDIER_OUTSIDE = 0.25f;
 static const float SOLDIER_OFF_DEPTH = 0.01f;
 static const float SOLDIER_OFF_STEPS = 3.f;
+// The game's vertex shader makes clip z and w in float32 from the map's origin: so many halves of the last bit of that distance may both be off
+// [OURS: four, twice what a simulation of its sums needed 0.9 to 2.1 km from the origin].
+static const float SOLDIER_OFF_SUMS = 4.f / 16777216.f;
 
 groupshared uint group_checked[2];
 
@@ -185,6 +188,7 @@ struct Hit {
   float off;
   float slope;
   bool drawn;
+  bool covers;    // the pixel's centre is its by the raster's own rule (D3D11.3 functional specification 3.4.2.1, top-left)
   bool at_depth;  // `off` is within the live check's limits
 };
 
@@ -207,6 +211,7 @@ Hit HitTriangle(uint4 draw[4], Pose now, Pose then, Pixel at, uint triangle_inde
   // As the raster sees it, its corners snapped to 1/256 pixel (D3D11.3 functional specification 3.4.1): that also says which side
   // of a triangle seen on its edge is drawn. A corner behind the eye: by the weights alone.
   hit.outside = (min(hit.weights.x, min(hit.weights.y, hit.weights.z)) >= 0.f) ? 0.f : 1e6f;
+  hit.covers = hit.outside == 0.f;
   [branch]
   if (min(hit.corners.w[0], min(hit.corners.w[1], hit.corners.w[2])) > 0.f) {
     float2 snapped[3];
@@ -217,11 +222,16 @@ Hit HitTriangle(uint4 draw[4], Pose now, Pose then, Pixel at, uint triangle_inde
     }
     turned = Cross(snapped[1] - snapped[0], snapped[2] - snapped[0]);
     hit.outside = 0.f;
+    hit.covers = turned != 0.f;
     [unroll]
     for (uint edge = 0u; edge < 3u; ++edge) {
       const float2 from = snapped[edge];
       const float2 to = snapped[(edge + 1u) % 3u];
-      hit.outside = max(hit.outside, ((turned < 0.f) ? 1.f : -1.f) * Cross(from, to) / max(length(to - from), 1e-9f));
+      const float outwards = ((turned < 0.f) ? 1.f : -1.f) * Cross(from, to);
+      // The edge as it runs clockwise on the screen (y is up here): a top one goes right, a left one up.
+      const float2 along = (turned < 0.f) ? (to - from) : (from - to);
+      hit.outside = max(hit.outside, outwards / max(length(along), 1e-9f));
+      hit.covers = hit.covers && (outwards < 0.f || (outwards == 0.f && ((along.y == 0.f) ? (along.x > 0.f) : (along.y > 0.f))));
     }
   }
   // Clip space has y up, so a clockwise triangle, a front face, has a negative sum.
@@ -286,7 +296,7 @@ uint2 ResolvePixel(uint2 pixel, uint2 id, float depth, uint4 draw[4])
   at.depth_steps = 0.f;
 #else
   at.view_depth = across / (depth - along);
-  at.depth_steps = SOLDIER_OFF_STEPS * SOLDIER_MARK_STEP * at.view_depth * at.view_depth / abs(across);
+  at.depth_steps = (SOLDIER_OFF_STEPS * SOLDIER_MARK_STEP * at.view_depth + SOLDIER_OFF_SUMS * (length(motion_eye.xyz) + at.view_depth)) * at.view_depth / abs(across);
 #endif
   at.ray = cross(at.rows.x.xyz, at.rows.y.xyz);
   float3 place = at.ray * ((at.view_depth - motion_current[3].w) / dot(motion_current[3].xyz, at.ray));
@@ -330,8 +340,8 @@ uint2 ResolvePixel(uint2 pixel, uint2 id, float depth, uint4 draw[4])
     if ((draw[1].w & DRAW_BY_VERTEX) == 0u) {
       if (id.y < draw[0].w) hit = HitTriangle(draw, now, then, at, id.y);
     } else {
-      // Of the triangles that begin with the vertex the one that covers the pixel; of several the one at its depth, and of two that
-      // share the edge there the one that is less on its own edge: its place is the better known.
+      // Of the triangles that begin with the vertex the one that covers the pixel, by the raster's own rule at a shared edge. The game's sums may
+      // put a corner a step beside ours: then the one at the drawn depth that is less on its own edge.
       float least = 1e30f;
       uint entry = soldier_corner_cells[draw[3].y + (id.y & draw[3].w)];
       [loop]
@@ -341,8 +351,9 @@ uint2 ResolvePixel(uint2 pixel, uint2 id, float depth, uint4 draw[4])
         if (corner.x == id.y) {
           const Hit candidate = HitTriangle(draw, now, then, at, entry - 1u - draw[3].z);
           // Those at the depth drawn first, however much they are on their edge.
-          const float score = (candidate.outside > SOLDIER_INSIDE) ? 2.f + candidate.outside
-                                                                   : (candidate.at_depth ? 0.f : 1.f) + min(candidate.off + candidate.slope, 0.999f);
+          const float score = (candidate.outside > SOLDIER_INSIDE)
+                                  ? 3.f + candidate.outside
+                                  : (candidate.at_depth ? 0.f : 2.f) + (candidate.covers ? 0.f : 1.f) + min(candidate.off + candidate.slope, 0.999f);
           if (candidate.drawn && score < least) {
             least = score;
             hit = candidate;

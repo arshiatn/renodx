@@ -58,7 +58,8 @@ struct PassShaders {
 
 // A host's soldiers whose triangles a geometry shader numbers where it can (fast_geometry_shader.hpp's Ask and Find; none: the
 // vertex shader numbers all): the pattern of a version's shaders, asked once from its bytes on any thread, and that pattern's
-// geometry shader, asked at every draw (null: the vertex number). `step`: every present, after the frame's last draw, whether it
+// geometry shader, asked at every draw (null: the vertex number); `gone`: whether that one can't be had any more on this device, then
+// the pixel shader reads SV_PrimitiveID. `step`: every present, after the frame's last draw, whether it
 // drew soldiers; `refuse`: that shader's numbers named other triangles than the drawn ones. `primitive_id`: where the pixel shader
 // reads SV_PrimitiveID itself instead, as NVIDIA's do (vk_lod_clusters render_raster.frag.glsl:198, gl_PrimitiveID).
 enum class PrimitiveId : uint8_t { NEVER, OTHER_CARDS, EVERY_CARD };
@@ -66,6 +67,7 @@ struct GeometryNumbers {
   PrimitiveId primitive_id = PrimitiveId::NEVER;
   uint32_t (*ask)(std::span<const uint8_t> vertex_shader) = nullptr;
   ID3D11GeometryShader* (*find)(uint32_t pattern) = nullptr;
+  bool (*gone)(uint32_t pattern) = nullptr;
   void (*step)(ID3D11Device* device, ID3D11DeviceContext* native, bool drew) = nullptr;
   void (*refuse)() = nullptr;
   PassShaders passes;
@@ -292,8 +294,8 @@ inline HRESULT TakePage(ID3D11Device* device, ID3D11DeviceContext* native, uint6
   return S_OK;
 }
 
-// The triangle's number: its own as NVIDIA's, or its first vertex' [OURS: on an NVIDIA card whose fast geometry shader can not be
-// had, where SV_PrimitiveID made the game's draw take 2.7 x as long (R-2397), and behind a pixel shader that can not take it].
+// The triangle's number: its own as NVIDIA's, or its first vertex' [OURS: on an NVIDIA card while its fast geometry shader is being
+// checked, the first second after a start, and behind a pixel shader that can not take SV_PrimitiveID].
 enum class NumberForm : uint8_t { VERTEX, PRIMITIVE };
 struct VertexLayout {
   UINT position = 0;  // four halves
@@ -319,6 +321,7 @@ struct Draw {
   VertexLayout layout;
   bool four_bones = false;
   NumberForm number = NumberForm::VERTEX;
+  bool by_geometry = false;  // `number` is a geometry shader's
   UINT page = NO_SLOT;
   UINT page_width = 0;
   D3D11_CULL_MODE cull = D3D11_CULL_BACK;  // as if clockwise were the front

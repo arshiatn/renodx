@@ -42,6 +42,14 @@
 - Changed: **Rarer Objects in the Rays (Experimental)** is on by default: moving ropes and objects the game tessellates cast
   shadows again with ray-traced sun shadows (the game's own shadow map stays empty then). A saved Off is cleared once.
 
+## Dev, soldiers' motion per pixel (2026-12-22; 64-bit; built only, not installed, not run in game)
+
+- Changed: every pixel of a soldier gets the motion of its own point of the body, made in passes after the draws (`soldier_passes.hpp`).
+  The motion's in-draw targets are 32 bits a channel then, whatever Motion Vector Precision says, and there are two pairs of them
+  (12 more bytes a pixel of the render size: 100 MB at 4K DLAA, 44 MB at DLSS Quality). No room for the second pair: the old way at that size.
+- New: **Fast Soldier Vertices** (on, NVIDIA cards): the soldiers' vertex shaders read their vertices themselves.
+- ReShade.ini, for tests: [Attila] SoldierMotion=old, SoldierNumber=vertex / primitive / nvidia.
+
 ## Dev, bounce light's check (2026-12-22; 64-bit; built only, not installed, not run in game)
 
 - Changed: the **RT/PT** button sets **Balanced ReSTIR Light** to Ray Traced, as RTX Remix does at its High and Ultra

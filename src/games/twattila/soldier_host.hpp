@@ -25,8 +25,8 @@
 
 // 64-bit Attila's soldiers (R-2397): their draws keep the game's vertex shaders, which hand on the numbers of the record and the
 // triangle, and the passes after them make the motion (soldier_motion.hpp, soldier_passes.hpp). The triangle's number comes from
-// NVIDIA's fast geometry shader where the card passes its checks (fast_geometry_shader.hpp), else from the vertex number; on other
-// cards from SV_PrimitiveID in the pixel shader. ReShade.ini, read at the start, for tests: [Attila] SoldierMotion=old (in the draws,
+// NVIDIA's fast geometry shader where the card passes its checks (fast_geometry_shader.hpp), from the vertex number while they run; on
+// other cards, and where that shader can't be had for good, from SV_PrimitiveID in the pixel shader. ReShade.ini, read at the start, for tests: [Attila] SoldierMotion=old (in the draws,
 // as before), SoldierNumber=vertex (always that), primitive (SV_PrimitiveID on every card) or nvidia (its geometry shader tried again
 // once where the mark locks it).
 namespace twattila::soldier_host {
@@ -89,6 +89,7 @@ inline std::optional<soldier_motion::GeometryNumbers> Install(const soldier_moti
     fast_geometry_shader::lift_mark = number == "nvidia";
     numbers.ask = fast_geometry_shader::Ask;
     numbers.find = fast_geometry_shader::Find;
+    numbers.gone = fast_geometry_shader::Gone;
     numbers.step = internal::Step;
     numbers.refuse = internal::Refuse;
     device_loss::note_removed.store(fast_geometry_shader::NoteDeviceLoss, std::memory_order_release);
