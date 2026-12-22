@@ -20,6 +20,11 @@
 - New: **Fewer Draw List Writes** and **Faster Billboard Count**, both on: a little less CPU time in battles, same
   results. Measured in test programs only so far. Each needs Faster Game CPU Code and a restart.
 
+## Dev, Ray Reconstruction on ropes and nets (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- Fixed: **Ray Reconstruction** was told the ground behind ropes and nets, with their own depth. It now gets their own
+  surface.
+
 ## Dev, torches (2026-12-22; built only, not stamped, not installed, not run in game)
 
 - Fixed: in night battles with very many torches the ray-traced torch shadows left some torches out before choosing the

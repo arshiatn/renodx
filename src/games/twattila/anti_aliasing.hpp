@@ -124,6 +124,10 @@ struct SceneReaders {
   std::span<const uint32_t> late_draws;      // can draw into the scene after its first reader (OnLateSceneDraw)
 };
 
+// aa_rr_surface_guides.cs_5_0.hlsl, a host's whose solid things lit in their own draw give Ray Reconstruction their own
+// surface (surface_export.hpp), set before the device's objects are made; empty: none do.
+static std::span<const uint8_t> surface_guides_shader = {};
+
 // Settings::water_guide's values, aa_rr_guides' g_water_guide (its comment says what each writes).
 constexpr uint32_t WATER_GUIDE_NVIDIA = 0;
 constexpr uint32_t WATER_GUIDE_CONSTANT = 1;
@@ -334,6 +338,7 @@ struct DeviceObjects {
   ComPtr<ID3D11ComputeShader> dlaa_prepare;
   ComPtr<ID3D11ComputeShader> dlaa_finish;
   ComPtr<ID3D11ComputeShader> rr_guides;  // Ray Reconstruction's guides, written in `guides_frame`
+  ComPtr<ID3D11ComputeShader> rr_surface_guides;  // surface_guides_shader
   ComPtr<ID3D11Buffer> guides_camera;
   uint64_t guides_frame = UINT64_MAX;
   // The last frame they were written from that frame's sun light draws' G-buffer (OnSunDraw, or TraceGuides at a trace
@@ -1316,6 +1321,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
                     && compute(__aa_taa_resolve, &objects.taa_resolve) && compute(__aa_taa_sharpen, &objects.taa_sharpen)
                     && compute(__aa_dlaa_prepare, &objects.dlaa_prepare) && compute(__aa_dlaa_finish, &objects.dlaa_finish)
                     && compute(__aa_rr_guides, &objects.rr_guides)
+                    && (surface_guides_shader.empty() || compute(surface_guides_shader, &objects.rr_surface_guides))
                     && sampler(D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, &objects.linear_clamp)
                     && sampler(D3D11_FILTER_MIN_MAG_MIP_POINT, &objects.point_clamp)
                     && lookup(AREATEX_WIDTH, AREATEX_HEIGHT, DXGI_FORMAT_R8G8_UNORM, areaTexBytes, AREATEX_PITCH,
@@ -2006,6 +2012,20 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
             MOTION_CENSUS, input_width, input_height, counts[0], counts[1], counts[2], counts[3], counts[4]));
       }
     }
+    // Ray Reconstruction's guides where a solid thing lit itself in its own draw since they were written: its own surface
+    // (surface_export.hpp), at the camera they were written with.
+    if (const auto surface = object_motion::Surface(runtime.frame);
+        reconstruct && objects.rr_surface_guides && surface[surface_export::DEPTH]) {
+      const auto& bridge = dlaa_bridge::bridge;
+      native->CSSetConstantBuffers(0, 1, objects.guides_camera.GetAddressOf());
+      bind(objects.rr_surface_guides.Get(),
+           {surface[surface_export::NORMAL].Get(), surface[surface_export::ALBEDO].Get(), surface[surface_export::SPECULAR].Get(),
+            surface[surface_export::DEPTH].Get(), depth_view},
+           {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(), bridge.normals.uav.Get(), bridge.roughness.uav.Get()});
+      native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
+      bind(nullptr, {}, {});
+      native->CSSetConstantBuffers(0, 1, objects.settings.GetAddressOf());
+    }
     if (scaled) UploadSettings(native, settings);
     if (input.exposure) {
       const auto& points = FramePoints();
@@ -2659,6 +2679,8 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   object_motion::SetActive(object_motion_on);
   // The in-draw targets' format from the next moving draw on (a change makes them again).
   object_motion::internal::drawn_motion_format.store(internal::MotionFormatsFor(settings).drawn, std::memory_order_relaxed);
+  object_motion::SetSurfaceTargets(object_motion_on && Upscales(settings.method) && settings.ray_reconstruction
+                                   && !surface_guides_shader.empty());
   // Its anti-aliasing gone, nothing bound in the game's draws: its memory back (made again with its next draw; the views'
   // zeros as before its first). Not in SetActive: Shogun 2's DLSS calls that each present.
   if (!object_motion_on && !object_motion::internal::targets_kept.load(std::memory_order_relaxed)

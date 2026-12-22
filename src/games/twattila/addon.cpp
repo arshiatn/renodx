@@ -4480,6 +4480,8 @@ bool AttachAddon() {
     renodx::mods::swapchain::ignored_device_apis = {reshade::api::device_api::d3d9, reshade::api::device_api::d3d10,
                                                     reshade::api::device_api::d3d12, reshade::api::device_api::opengl,
                                                     reshade::api::device_api::vulkan};
+    // Ropes and nets are Ray Reconstruction's surface where they are drawn.
+    twattila::anti_aliasing::surface_guides_shader = __aa_rr_surface_guides;
   }
 
   twattila::device_loss::Install();
