@@ -46,12 +46,11 @@ function Edit-Once([string]$Text, [string]$Old, [string]$New) {
   $Text.Replace($Old, $New)
 }
 $read = { param($path) [System.IO.File]::ReadAllText($path).Replace("`r`n", "`n") }
-$traced = & $read (Join-Path $PSScriptRoot 'traced_here.hlsli')
 $blurInclude = & $read (Join-Path $twattila 'rt_reflection_blur.hlsli')
 $includeLine = '#include "../rt_reflection_blur.hlsli"'
 $inPass = @{
   unwhole = @('rt_reflection_flags.y == 0u || ', '')
-  flags = @(' || (pass_flags & 28) != 0', '')
+  flags = @(' || RtWholeBarred(pass_flags)', '')
   water = @(' && !RtWaterReflections()', ' && false')
   mark = @('return RtTracedHere(render_pixel, 0.f);', 'return true;')
 }
@@ -64,14 +63,14 @@ $blurs = [ordered]@{
 }
 foreach ($blur in $blurs.Keys) {
   $text = & $read (Join-Path $twattila "shaders\$($blurs[$blur].file).ps_4_0.hlsl")
-  Build-Shader $blur 'ps_4_0' ($traced + $text)
-  Build-Shader "$blur.weight" 'ps_4_0' ($traced + (Edit-Once $text '{0.05f, 0.09f, 0.12f, 0.15f, 0.16f' '{0.05f, 0.09f, 0.12f, 0.1515f, 0.16f'))
+  Build-Shader $blur 'ps_4_0' $text
+  Build-Shader "$blur.weight" 'ps_4_0' (Edit-Once $text '{0.05f, 0.09f, 0.12f, 0.15f, 0.16f' '{0.05f, 0.09f, 0.12f, 0.1515f, 0.16f')
   foreach ($fault in $blurs[$blur].own.Keys) {
-    Build-Shader "$blur.$fault" 'ps_4_0' ($traced + (Edit-Once $text $blurs[$blur].own[$fault][0] $blurs[$blur].own[$fault][1]))
+    Build-Shader "$blur.$fault" 'ps_4_0' (Edit-Once $text $blurs[$blur].own[$fault][0] $blurs[$blur].own[$fault][1])
   }
   foreach ($fault in $inPass.Keys) {
     $faulty = Edit-Once $blurInclude $inPass[$fault][0] $inPass[$fault][1]
-    Build-Shader "$blur.$fault" 'ps_4_0' ($traced + (Edit-Once $text $includeLine $faulty))
+    Build-Shader "$blur.$fault" 'ps_4_0' (Edit-Once $text $includeLine $faulty)
   }
 }
 $copy = & $read (Join-Path $twattila 'rt_environment_copy.cs_5_0.hlsl')

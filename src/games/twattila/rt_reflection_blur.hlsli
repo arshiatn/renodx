@@ -14,11 +14,9 @@
 #include "./rt_reflection.hlsli"
 
 // Whether a pixel takes the rays' light in place of the taps. `material`: the G-buffer's third target's w (its flag 4: water,
-// which has the rays' light only while it was traced from its own surface); `pass_flags`: g_flags, the same value as the
-// reflection pass's own. With its reflectance 1 (4), colour 1 (8) or gloss 1 (16) set the rays' mark does not hold: the
-// weight behind it was worked out without them.
+// which has the rays' light only while it was traced from its own surface); `pass_flags`: g_flags.
 bool RtBlurSkipped(float2 render_pixel, float material, int pass_flags) {
-  if (rt_reflection_flags.y == 0u || (pass_flags & 28) != 0) return false;
+  if (rt_reflection_flags.y == 0u || RtWholeBarred(pass_flags)) return false;
   if (((uint)floor(material * 255.f + 0.5f) & 4u) != 0u && !RtWaterReflections()) return false;
   return RtTracedHere(render_pixel, 0.f);  // no roughness to give: with flags.y set the mark alone decides
 }

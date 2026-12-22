@@ -41,14 +41,15 @@ SamplerState s_blur_parameters_buffer_s : register(s2);
 Texture2D<float4> gbuffer_channel_1_sampler : register(t0);
 Texture2D<float4> s_reflection_buffer : register(t1);
 Texture2D<float4> s_blur_parameters_buffer : register(t2);
-#ifdef RENODX_ATTILA_REFLECT
-Texture2D<float4> t_rt_material : register(t48);  // the reflection pass's t2: the G-buffer's third target, material flags in w
-#endif
 
 #ifndef SI
 #include "../shared.h"
 #endif
 #include "../rt_reflection_blur.hlsli"
+
+#ifdef RENODX_ATTILA_REFLECT
+Texture2D<float4> t_rt_material : register(t48);  // the reflection pass's t2: the G-buffer's third target, material flags in w
+#endif
 
 
 void main(
