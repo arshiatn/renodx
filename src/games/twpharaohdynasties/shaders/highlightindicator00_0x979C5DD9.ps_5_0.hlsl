@@ -95,11 +95,9 @@ void main(
   }
   r2.xy = (int2)r0.zw;
   r2.zw = float2(0,0);
-  r0.z = t_stencil_ms.Load(r2.xy, 0).y;
-  r0.w = t_stencil.Load(r2.xyz).y;
-  r0.z = r1.x ? r0.z : r0.w;
-  r0.z = (int)r0.z & 24;
-  if (r0.z == 0) discard;
+  // As integers, as the game's (the decompile's went through a float).
+  const uint stencil = (r1.x != 0) ? t_stencil_ms.Load((int2)r2.xy, 0).y : t_stencil.Load((int3)r2.xyz).y;
+  if ((stencil & 24) == 0) discard;
   r3.xy = r0.xy * float2(2,-2) + float2(-1,1);
   r3.w = 1;
   r0.x = dot(r3.xyzw, inv_projection._m02_m12_m22_m32);
