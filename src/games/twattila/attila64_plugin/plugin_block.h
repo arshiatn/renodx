@@ -445,12 +445,12 @@ inline constexpr wchar_t INI_STLF_PAIR_ARM[] = L"StlfPairArm";
 // A test key: 0 keeps the sprite rows' AVX-512 stub out with GameCodeAvx512 on (the next form down is placed: the
 // bench's pair for that stub alone, on one DLL); any other value, or no key, changes nothing.
 inline constexpr wchar_t INI_SPRITE_ROWS_AVX512_ARM[] = L"SpriteRowsAvx512Arm";
-// Behind the game code row: 1 writes the soldier lists' has-items stubs (game_code.hpp HAS_ITEMS_LABELS), 0 leaves their
-// four sites checked only, their groups in.
+// Behind the game code row: 1 writes the soldier lists' has-items stubs (game_code.hpp HAS_ITEMS_LABELS), 0 leaves the
+// game's bytes at their four sites, checked, their groups in.
 inline constexpr wchar_t INI_HAS_ITEMS[] = L"HasItemsOnce";
 inline constexpr int HAS_ITEMS_DEFAULT = 0;
-// Behind the game code row: 1 writes the billboard count's prefetch stub (game_code.hpp FLAG_AHEAD), 0 leaves its site
-// checked only, its group in.
+// Behind the game code row: 1 writes the billboard count's prefetch stub (game_code.hpp FLAG_AHEAD), 0 leaves the game's
+// bytes at its site, checked, its group in.
 inline constexpr wchar_t INI_FLAG_AHEAD[] = L"BillboardFlagAhead";
 inline constexpr int FLAG_AHEAD_DEFAULT = 0;
 inline constexpr wchar_t INI_TWEAKS[] = L"Tweaks";  // check and publish the engine values at all

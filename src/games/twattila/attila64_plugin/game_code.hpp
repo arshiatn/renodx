@@ -696,8 +696,10 @@ static_assert(std::ranges::all_of(SPRITE_ROWS_AVX512_EXITS, [](const StubExit& s
 // 1 already: after either form the byte is 1. That is the usual cure for a flag many threads set (Intel's Optimization
 // Reference Manual on false sharing: do not write shared data that does not change).
 // Why the check may miss nothing: the byte goes to 0 only in a list's merge and clear, which run after the wait for the
-// task group that appends (a merge beside an append would lose the append itself in the game's own code too), so a
-// thread that reads 1 here reads what stays until the merge that also takes its append.
+// task group that appends, so a thread that reads 1 here reads what stays until the merge that also takes its append.
+// The stubs need that wait: a clear between a skipped store and its append's merge would leave the append unmerged,
+// which the game's own store all but hides. The game needs it too: a merge reads the memory an append frees when a part
+// grows.
 // The four sites are the stores behind the appends, never the append function: another party checks that one's first
 // bytes. The flags the compare changes are read by nobody: only mov and lea follow up to the game's next cmp, the end of
 // each site's held range.
@@ -754,8 +756,10 @@ static_assert([] {
 // at a scheduling distance is Intel's and AMD's optimization guides' method; the distance is ours: 8, 16, 32 and 64
 // were measured, and 16 to 64 were alike.
 // The stub changes rcx and the flags only: at the loop's head both are dead (the loop's first compare and its setne cl
-// come before any read), and no way out of the loop reads rcx (the generator holds that over the site's held range).
+// come before any read), and no way out of the loop reads rcx (the generator holds that over the site's held range,
+// which starts at the game's load of the count the stub compares).
 inline constexpr uint8_t FLAG_AHEAD_ENTRIES = 16;
+inline constexpr uint32_t FLAG_AHEAD_ENTRY_BYTES = 0x50;
 inline constexpr std::array<uint8_t, 30> FLAG_AHEAD = {
     /* +0x0 mov rdi, qword ptr [rbx + 0xb8] (the game's) */ 0x48, 0x8b, 0xbb, 0xb8, 0x00, 0x00, 0x00,
     /* +0x7 cmp eax, 16 (the entries left, this one included) */ 0x83, 0xf8, FLAG_AHEAD_ENTRIES,
@@ -773,9 +777,27 @@ static_assert(FLAG_AHEAD[FLAG_AHEAD_EXITS[0].rel32_offset - 1] == 0xe9
                                     std::span(SITES[LABEL_FLAG_AHEAD_32A9B90].window)
                                         .subspan(SITE_MARGIN, SITES[LABEL_FLAG_AHEAD_32A9B90].length)),
               "the prefetch stub starts with its site's own instruction and ends with its jump back");
+// The two instructions the game runs next, in the site's window: mov rbp, qword ptr [rdi + rsi] (48 8b 2c 37), the
+// entry's object, and cmp byte ptr [rbp + r13], 0 (42 80 7c 2d 00 00), its flag. A prefetch of another address changes
+// no result and would only lose the gain.
+static_assert([] {
+  const Site& site = SITES[LABEL_FLAG_AHEAD_32A9B90];
+  const auto game_load = std::span(site.window).subspan(SITE_MARGIN + size_t{site.length}, 4);
+  const auto game_compare = std::span(site.window).subspan(SITE_MARGIN + size_t{site.length} + game_load.size(), 6);
+  const auto load = std::span(FLAG_AHEAD).subspan(0xc, 8);
+  const auto prefetch = std::span(FLAG_AHEAD).subspan(0x14, 5);
+  const uint32_t ahead = load[4] | (uint32_t{load[5]} << 8) | (uint32_t{load[6]} << 16) | (uint32_t{load[7]} << 24);
+  const int object_register = (load[2] >> 3) & 7;
+  return load[0] == game_load[0] && load[1] == game_load[1] && (load[2] & 0xc7) == 0x84 && load[3] == game_load[3]
+         && ahead == FLAG_AHEAD_ENTRIES * FLAG_AHEAD_ENTRY_BYTES && prefetch[0] == game_compare[0]
+         && prefetch[1] == 0x0f && prefetch[2] == 0x0d && prefetch[3] == 0x0c
+         && (prefetch[4] & 7) == object_register && (prefetch[4] & 0xf8) == (game_compare[3] & 0xf8)
+         && (game_compare[3] & 7) == ((game_load[2] >> 3) & 7) && game_compare[4] == 0;
+}(), "the prefetch reads the object of the entry FLAG_AHEAD_ENTRIES further on as the game reads its entry's, and names "
+     "the byte of it that the game compares");
 
-// The key a stub is written behind, on top of the row's own (main.cpp reads each; a site whose stub is not wanted is
-// checked only).
+// The key a stub is written behind, on top of the row's own (main.cpp reads each; a site whose stub is not wanted keeps
+// the game's bytes).
 enum StubKey : uint8_t { STUB_KEY_NONE, STUB_KEY_HAS_ITEMS, STUB_KEY_FLAG_AHEAD, STUB_KEY_COUNT };
 // A site's stub: its bytes and its jumps back into the game. No bytes: none is placed, the site is only checked.
 struct Stub {

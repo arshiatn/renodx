@@ -936,10 +936,11 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                                         "%s%s %#x bytes at %#zx", ((stub_words_length == 0) ? "" : ", "), stub.word,
                                         static_cast<uint32_t>(stub.code.size()), stub_address);
         stub_words_length = std::min(stub_words_length + std::max(words, 0), sizeof(stub_words) - 1);
-      } else if (game_code_wanted) {
-        // No stub of its own is placed: the site and its held code stay watched for the row's other stubs.
+      } else if (game_code_wanted && stub_keys[stub.key]) {
+        // The half's site, which has no stub of its own: it and its held code stay watched for the sprite rows' stub.
         loader->log("renodx_attila64: site %s %#x: checked (check only)", LABEL_WORDS[site.label], site.address);
       } else {
+        // The row's value key or the stub's own key is 0: nothing of ours stands on the site.
         loader->log("renodx_attila64: site %s %#x: checked (value 0)", LABEL_WORDS[site.label], site.address);
       }
     }
@@ -1097,7 +1098,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // must keep both.
   // Each pair or thunk rewrite and the check site behind it are one group of one rewrite: a refusal takes out that
   // group alone and nothing of it is written. With [Attila64Plugin] StlfPairArm 0 (a test arm) the three pair rewrites
-  // are only checked, and their groups stay in.
+  // are only checked, and their groups stay in (they hold no row: nothing of them is written).
   // The 20-byte element copy (STLF_DEFC29 and the three sites behind it, one group, then their check site): the game
   // copies an element's last 8 bytes with one load right after its callers stored them as two floats; the four sites
   // together copy the element as five dwords through edx. They leave rdx and xmm0 with other values than the game's:
@@ -1427,25 +1428,27 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                   reinterpret_cast<uintptr_t>(maths_lrint_slot));
     }
   }
-  // The game code row is in while one of its groups is (each went in whole or not at all above); with every group out
-  // the row is refused, and the loop below takes the written sites of its groups out. A row that was not tried (its
-  // install key 0) has every group out too. A list sort window or a stub's site that was only checked (its own key is
-  // 0) counts as a group in for the line and holds no row: with every other group out nothing of the row is there, and
-  // the row's later steps must not run.
+  // The game code row is in while one of its groups is written (each went in whole or not at all above); with none the
+  // row is refused, and the loop below takes the written sites of its groups out. A row that was not tried (its install
+  // key 0) has every group out too. A group whose sites were only checked (a key of its own or a test arm at 0, no
+  // SSE4.1, no memory for the kernels or a form's slot) counts as in for the line and holds no row: with every other
+  // group out nothing of the row is there, and the row's later steps must not run. With the row's value key 0 nothing
+  // is written at all, and the row is in while a group is.
   {
     size_t groups = 0;
     size_t groups_in = 0;
     bool row_held = false;
     const Site* first_out = nullptr;
     for (const Site& site : SITES) {
-      if (site.row != ROW_GAME_CODE || site.group != site.label) continue;
+      if (site.row != ROW_GAME_CODE) continue;
+      const bool group_in = (group_refusals[site.group] == REFUSAL_NONE);
+      // A check site's `applied` says that it was compared: nothing is written there.
+      const bool written = (site.kind != SITE_CHECK && applied_sites[site.label].applied);
+      row_held = row_held || (group_in && (written || !game_code_wanted));
+      if (site.group != site.label) continue;
       ++groups;
-      if (group_refusals[site.label] == REFUSAL_NONE) {
+      if (group_in) {
         ++groups_in;
-        // A stub's key is the same in every form.
-        const bool own_key = site.kind == SITE_SLOT_CALL
-                             || game_code::STUBS[game_code::STUB_FORM_SSE2][site.label].key != game_code::STUB_KEY_NONE;
-        row_held = row_held || !own_key || applied_sites[site.label].applied;
       } else if (first_out == nullptr) {
         first_out = &site;
       }
@@ -1681,9 +1684,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
     if (RevertPatch(*api, site, &applied_sites[index])) {
       // A check site was only compared: nothing of ours comes out, the game's start just no longer looks at it.
-      // The game code row's sites say "group": its other groups stay in.
+      // The game code row's sites say "group": its other groups stay in. But for a check site of a group that was only
+      // checked: it goes out with the row.
       // Each text whole: a log reader matches it.
-      const bool by_group = (site.row == ROW_GAME_CODE);
+      const bool by_group = (site.row == ROW_GAME_CODE && group_refusals[site.group] != REFUSAL_NONE);
       const char* words = (by_group ? "withdrawn (a later site of its group failed)"
                                     : "withdrawn (a later site of its row failed)");
       if (site.kind == SITE_CHECK) {
