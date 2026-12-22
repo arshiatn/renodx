@@ -4,6 +4,8 @@
 // there (in pixels from the surface's own pixel size); the rays within it are averaged (tent, on this pixel's plane).
 // No noise and no history, so moving shadows stay with their casters; shadows harden where they touch their caster.
 // The result is the visibility the HDR addon's sun shadow mask reads (t40).
+// [OURS] One ray to the sun's centre and this filter. Official: NRD SIGMA on rays over the sun's disk.
+// ATN keeps the in-process rays as an off alternative (12-18); the helper's official form is meant to be the default.
 #include "./rt_surface.hlsli"
 
 RWTexture2D<unorm float> visibility : register(u0);

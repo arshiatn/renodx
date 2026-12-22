@@ -14,6 +14,8 @@
 // nothing (the game's own sky light covers it); from an unseen surface the learned shade light stands for the sky.
 // Accumulated over frames here (by world position), filtered after (0x7A1E0D14 the bounce light, 0x7A1E0D1E the
 // reflections). World units: UE's centimetres.
+// [OURS] This path tracer, for the learned lighting above. Official: RTXPT.
+// ATN keeps the in-process rays as an off alternative (12-18); the helper's official form is meant to be the default.
 #ifndef SRC_GAMES_TALESOFARISE_DLSS_RT_PATH_HLSLI_
 #define SRC_GAMES_TALESOFARISE_DLSS_RT_PATH_HLSLI_
 

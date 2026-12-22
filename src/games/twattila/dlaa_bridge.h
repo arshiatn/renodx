@@ -844,8 +844,8 @@ struct Shared {
   uint64_t rt_di_light[2] = {};
   // The addon's (v33, at the start and with every request; older addons: none, 1): the game's view-space unit in
   // metres, FSR's viewSpaceToMetersFactor (src: FSR SDK 2.4.0 ffx_upscale.h:110, ffx_framegeneration.h:241, "The scale
-  // factor to convert view space units to meters"): 1 for the games in metres, 0.01 for Unreal's and R.U.S.E.'s
-  // centimetres, WH3's campaign map 1 / its metre.
+  // factor to convert view space units to meters"): 1 for the games in metres (the Unreal games send metres too), 0.01 for
+  // R.U.S.E.'s centimetres, WH3's campaign map 1 / its metre.
   float metres_per_unit = 1.f;
   // The addon's (in v33's padding; an older v33 addon leaves it 0: none): RT_REFLECTION_* in a reflections request.
   uint32_t rt_reflection_flags = 0;

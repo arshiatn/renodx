@@ -2,7 +2,7 @@
  * Copyright (C) 2026 ArshiaTN
  * SPDX-License-Identifier: MIT
  *
- * The rays' camera (view_matrix.hpp ViewProjectionInMetres) from cameras as Unreal 4.23 makes them: WorldToClip in centimetres,
+ * The rays' camera (matrix.hpp ViewProjectionInMetres) from cameras as Unreal 4.23 makes them: WorldToClip in centimetres,
  * row vectors, depth reversed without a far plane. On the processor. Bars, set before the first run:
  * 1. the forward row's length (row 3, xyz) is 1 within 0.5 %: NRD's own condition here (dlaa_helper/nrd_d3d12.hpp RigidView);
  * 2. a point's clip w is its view depth in metres within 0.01 %;
@@ -20,7 +20,6 @@
 #include <random>
 
 #include "../../talesofarise_dlss/matrix.hpp"
-#include "../view_matrix.hpp"
 
 namespace {
 
@@ -59,7 +58,7 @@ Worst Measure(bool before) {
     }
     world_to_clip[3] = {static_cast<float>(-Dot(origin, right) * zoom), static_cast<float>(-Dot(origin, up) * zoom * WIDTH / HEIGHT),
                         static_cast<float>(near_plane), static_cast<float>(-Dot(origin, forward))};
-    auto matrix = expeditionsrome::dlss::ViewProjectionInMetres(world_to_clip);
+    auto matrix = talesofarise::dlss::ViewProjectionInMetres(world_to_clip);
     if (before) {
       for (float& value : matrix) value *= 100.f;
     }
