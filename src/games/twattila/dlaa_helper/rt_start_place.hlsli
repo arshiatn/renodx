@@ -8,13 +8,17 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_START_PLACE_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_START_PLACE_HLSLI_
 
+// The projection's near plane (metres): clip z = a x clip w + b, |b| = near.
+float NearPlane() {
+  const float a = dot(view_projection[2].xyz, view_projection[3].xyz) / dot(view_projection[3].xyz, view_projection[3].xyz);
+  return abs(view_projection[2].w - a * view_projection[3].w);
+}
+
 // How far a place unprojected from the depth buffer can lie from its surface (metres): 4 steps of a 24-bit depth there, each
 // distance^2 / (near plane x 2^24), and 16 float32 steps of the place itself (SurfaceOffset's SURFACE_OFFSET_DERIVED, whose
-// comment derives both; here the near plane is the projection's own: clip z = a x clip w + b, |b| = near).
+// comment derives both; here the near plane is the projection's own).
 float DepthPlaceError(float distance_to_camera) {
-  const float a = dot(view_projection[2].xyz, view_projection[3].xyz) / dot(view_projection[3].xyz, view_projection[3].xyz);
-  const float near_plane = abs(view_projection[2].w - a * view_projection[3].w);
-  return distance_to_camera * distance_to_camera * (4.f / 16777216.f) / near_plane
+  return distance_to_camera * distance_to_camera * (4.f / 16777216.f) / NearPlane()
          + (length(sun[uint2(1, 0)].xyz) + distance_to_camera) * (16.f / 8388608.f);
 }
 
@@ -46,7 +50,8 @@ static const bool GROUND_START_BELOW = false;
 // [NV: the start is the camera ray's hit, the first surface met, NRD-Sample TraceOpaque.cs.hlsl:473 (0 to INF), :491, :665;
 // RTXPT GBufferHelpers.hlsli:191-194 (ComputeRayOrigin). Here the ray goes on from the drawn place, which the raster shows it
 // reaches. OURS: which pixel is ground, for NVIDIA draws what it traces and needs no such question; how far off its height a
-// pixel can lie: DepthPlaceError along the camera's way, half the gap at most, nearer the drawn ground than the traced one.]
+// pixel can lie: the depth's and the vertex shader's rounding along the camera's way, half the gap at most, nearer the drawn
+// ground than the traced one.]
 float4 StartPlaceFrom(float4 position, float3 camera) {
 #if !defined(CONTROL_GROUND_START_DRAWN)
 #if !defined(LAB_GROUND_DRAWN_LIFTED)  // tests only: a recording's camera texel is older than the mark
@@ -56,7 +61,11 @@ float4 StartPlaceFrom(float4 position, float3 camera) {
   return float4(position.x, position.y - GROUND_LIFT * saturate((distance(position.xz, camera.xz) - GROUND_LIFT_FROM) * GROUND_LIFT_RISE), position.zw);
 #else
   const float3 to_camera = normalize(camera - position.xyz);
-  const float depth_error = DepthPlaceError(position.w);
+  // With what the game's own vertex shader rounds: clip z and w are float32 sums of terms up to |the place| + |the camera|, some
+  // 1000 m, near all of which cancels. Two standard deviations of those roundings: 2^-23 of that size, each metre of clip z
+  // `distance / near plane` metres along the camera's way. [OURS] Measured on plain ground beyond 60 m (Attila day1, night1,
+  // stress_1220): off by -6 to 12 depth steps; four steps alone took 95 / 80 / 33 % of it as ground, with this 100 / 100 / 97 %.
+  const float depth_error = DepthPlaceError(position.w) + (2.f * length(camera) + position.w) * (1.f / 8388608.f) * position.w / NearPlane();
   const float3 way = -2.f * depth_error * to_camera - float3(0.f, 1.5f * GROUND_LIFT, 0.f);  // as far down as the half gap below accepts
   RayDesc ray;
   ray.Origin = position.xyz + to_camera * depth_error;
