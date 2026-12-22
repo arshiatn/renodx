@@ -1,0 +1,68 @@
+param(
+  # A folder with build.ps1's renodx-tw-dlaa64.exe and its runtime DLLs (frame generation's too): the test runs there.
+  [Parameter(Mandatory)][string]$RealHelper,
+  # One line a run: the program's words, then optionally '|NAME=value' for its environment. None: every case.
+  [string[]]$Rows = @(),
+  # The program's folder (the built one, or an own copy of it: two trees' runs must not share one).
+  [string]$Build = '',
+  [double]$NeedVramGb = 4,
+  [double]$NeedRamGb = 4,
+  [switch]$BuildOnly,
+  [switch]$RunOnly,
+  # The caller holds the card (an exclusive ticket, for the times).
+  [switch]$NoLock
+)
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+if ($Build -eq '') { $Build = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_battle_start' }
+New-Item -ItemType Directory -Force -Path $Build | Out-Null
+$exe = Join-Path $Build 'battle_start.exe'
+if (-not $RunOnly) {
+  $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+  & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+  Push-Location $Build
+  try {
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' '--target=x86_64-pc-windows-msvc' /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 /I $root /I "$root\external\reshade" /I "$root\external\frozen\include" /I "$root\external\Detours\include" /I "$root\external\gtl\include" "$PSScriptRoot\tests.cpp" "/Fe:$exe" /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib
+    if ($LASTEXITCODE -ne 0) { throw 'tw_battle_start compile failed' }
+  } finally { Pop-Location }
+}
+if ($BuildOnly) { return }
+. (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
+if ($Rows.Count -eq 0) {
+  $Rows = @('case=nothing', 'case=hold', 'case=change', 'case=reconstruction_stays',
+    'case=reconstruction_freed|RENODX_TW_TEST_FREE_RECONSTRUCTION=1', 'case=killed', 'case=restarted', 'case=change_after_battle', 'case=change_and_back',
+    'case=change_in_battle', 'case=switched_away|RENODX_TW_TEST_WARM_DELAY_MS=4000', 'case=never_ends|RENODX_TW_TEST_WARM_DELAY_MS=30000',
+    'case=unload', 'case=low_memory|RENODX_TW_TEST_FREE_COMMIT_GB=3', 'case=low_memory_ends|RENODX_TW_TEST_FREE_COMMIT_GB=3 5', 'case=untold',
+    'case=changed_while_warming|RENODX_TW_TEST_WARM_DELAY_MS=3000', 'case=making_taken|RENODX_TW_TEST_SCENE_MAKING_DELAY_MS=6000',
+    'case=generation', 'case=generation_loss|RENODX_TW_TEST_DEVICE_REMOVAL=20')
+}
+$folder = (Resolve-Path -LiteralPath $RealHelper).Path
+Copy-Item -LiteralPath $exe -Destination $folder -Force
+$failed = @()
+$record = Enter-CardTicket 'tw_battle_start' $NeedVramGb $NeedRamGb -NoLock:$NoLock
+try {
+  $log = Join-Path $folder 'renodx-tw-dlaa64.log'
+  foreach ($row in $Rows) {
+    # A case counts its own helper's lines: not the last row's.
+    if (Test-Path -LiteralPath $log) { Remove-Item -LiteralPath $log -Force }
+    $words, $variable = $row -split '\|', 2
+    $name, $value = "$variable" -split '=', 2
+    # Enough commit left, whatever else this PC runs: low memory is `low_memory`'s own case.
+    $env:RENODX_TW_TEST_FREE_COMMIT_GB = '64'
+    if ($name) { Set-Item "Env:$name" $value }
+    try { Invoke-OnCard (Join-Path $folder 'battle_start.exe') ($words -split ' ') -Minutes $(if ($words -like '*cold_start*') { 17 } else { 3 }) -NoLock } catch { "$_"; $global:LASTEXITCODE = 1 } finally {
+      if ($name) { Remove-Item "Env:$name" }
+      $env:RENODX_TW_TEST_FREE_COMMIT_GB = $null
+    }
+    if ($LASTEXITCODE -ne 0) { $failed += $row }
+    if (Test-Path -LiteralPath $log) {
+      # A failed row's helper ends after its game: its log and the card are its own until then.
+      for ($wait = 0; $wait -lt 100; $wait++) {
+        try { [IO.File]::Open($log, 'Open', 'ReadWrite', 'None').Close(); break } catch { Start-Sleep -Milliseconds 200 }
+      }
+      Copy-Item -LiteralPath $log -Destination (Join-Path $folder ("log_{0:D2}_{1}.txt" -f [array]::IndexOf($Rows, $row), ($words -replace '[^\w]+', '_'))) -Force
+    }
+  }
+} finally { if ($record) { Exit-GpuLock -Record $record } }
+if ($failed.Count) { throw "FAILED: $($failed -join '; ')" }
+"tw_battle_start: $($Rows.Count) row(s) passed"

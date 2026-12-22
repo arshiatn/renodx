@@ -26,6 +26,9 @@
 // B12 one history reset on a camera cut, a preset change that changes the exposure, and none on a steady frame.
 // B14 a Debug View at 50 %: over the whole display; the same evaluations as without.
 // B15 from a cold start at 50 %: every evaluation asks for the same feature (size, preset, exposure): one is ever made.
+// B15c (R-2647) the sizes asked for are those of the feature in use alone: Ray Reconstruction's once, when it is picked; none on the way
+//     back. B15d 120 answers without its sizes, then Ray Reconstruction refused in the same set: DLSS's are asked for all the same.
+// B15e (R-2647) what the menus tell the helper to make is what the settings' set opens, told once; B15f no object motion before a set.
 // The review pair's bars (ruling_s04 E2-E12, 12-19, set before their data):
 // B1b a pixel shader view_share patches is found by the game's hash: one draw callback on its pipeline.
 // B2  the engine draws into the scene after its first reader (SCENE_LATE_DRAWS) in frame n: from n + 1 one evaluation a frame,
@@ -265,9 +268,12 @@ void AnswerRequest(bridge_ns::Shared* shared) {
       for (size_t mode = 0; mode < std::size(modes); ++mode) modes[mode] = {.width = sizes[mode][0], .height = sizes[mode][1]};
     }
     for (auto& size : shared->render_sizes_ultra_quality) size = ultra_quality;
+    if (shared->render_sizes_output_width != shared->output_width || shared->render_sizes_output_height != shared->output_height) {
+      shared->render_sizes_known = 0;
+    }
     shared->render_sizes_output_width = shared->output_width;
     shared->render_sizes_output_height = shared->output_height;
-    shared->render_sizes_known = (sizes_given ? shared->render_sizes_request : 0u);
+    shared->render_sizes_known |= (sizes_given ? shared->render_sizes_request : 0u);
   } else {
     auto& bridge = bridge_ns::bridge;
     Evaluation evaluation = {.width = shared->width, .height = shared->height, .preset = shared->preset, .reset = shared->reset != 0,
@@ -556,6 +562,39 @@ int main() {
   CHECK("B15", evaluations.size() >= 3 && features() == 1 && size_requests == 1);
   CHECK("B15", !evaluations.empty() && evaluations[0].width == 1920 && evaluations[0].height == 1080);
   std::printf("  B15: %zu evaluations in 6 frames from a cold start, %zu feature(s), %u size request(s)\n", evaluations.size(), features(), size_requests);
+
+  // B15c.
+  aa::Settings reconstructed = half;
+  reconstructed.ray_reconstruction = true;
+  {
+    cold();
+    for (int index = 0; index < 6; ++index) frame(half, scene);
+    CHECK("B15c", size_requests == 1 && shared.render_sizes_known == (1u << bridge_ns::RENDER_SIZES_DLSS));
+    for (int index = 0; index < 6; ++index) frame(reconstructed, scene);
+    CHECK("B15c", size_requests == 2 && shared.render_sizes_known == 3u);
+    for (int index = 0; index < 6; ++index) frame(half, scene);
+    CHECK("B15c", size_requests == 2 && runtime.upscaled_frame == runtime.frame);
+    CHECK("B15c", std::ranges::all_of(evaluations, [](const Evaluation& evaluation) { return evaluation.width == 1920 && evaluation.height == 1080; }));
+  }
+
+  // B15d: a Balanced of 2226 x 1252, which the picked share does not give.
+  {
+    aa::Settings balanced = reconstructed;
+    balanced.render_scale = 0.58f;
+    balanced.dlss_mode = bridge_ns::RENDER_SIZES_BALANCED;
+    cold();
+    sizes_given = false;
+    for (int index = 0; index < 130; ++index) frame(balanced, scene);
+    CHECK("B15d", size_requests == 120);
+    sizes_given = true;
+    for (int index = 0; index < 6; ++index) {
+      bridge_ns::bridge.rr_refused = true;  // the helper's word; an evaluation without the G-buffer's guides (here) takes it back
+      frame(balanced, scene);
+    }
+    CHECK("B15d", size_requests == 121 && evaluations.back().width == 2226 && evaluations.back().height == 1252);
+    cold();
+    for (int index = 0; index < 6; ++index) frame(half, scene);
+  }
 
   // B1, B1d.
   {
@@ -1661,6 +1700,47 @@ int main() {
     reflex::state.running = false;
     reflex::state.set_latency_marker = nullptr;
     reflex::state.device.Reset();
+  }
+
+  // B15e (R-2647, reviewer b): what the menus tell the helper is what the settings' set opens; B15f: no object motion before a set.
+  {
+    cold();
+    const uint32_t vendor = bridge_ns::gpu_vendor.exchange(0x10DE);
+    aa::Settings told = half;
+    told.warm_ahead = true;
+    told.object_motion = true;
+    present(told);
+    CHECK("B15f", !twattila::object_motion::Active());
+    told.object_motion = false;
+    struct Case { const char* name; uint32_t wanted; void (*change)(aa::Settings*); };
+    constexpr uint32_t D = bridge_ns::WARM_DLSS, R = bridge_ns::WARM_RECONSTRUCTION, T = bridge_ns::WARM_RAY_TRACING, G = bridge_ns::WARM_FRAME_GENERATION;
+    const Case cases[] = {
+        {"DLSS", D, [](aa::Settings*) {}},
+        {"DLAA", D, [](aa::Settings* s) { s->render_scale = 1.f; s->dlss_mode = bridge_ns::RENDER_SIZES_DLAA; }},
+        {"Ray Reconstruction", R, [](aa::Settings* s) { s->ray_reconstruction = true; }},
+        {"DLSS beside path tracing", D | R | T, [](aa::Settings* s) { s->ray_tracing = true; s->ray_traced_guides = true; }},
+        {"DLSS, the guides at the trace point", D | R | T, [](aa::Settings* s) { s->ray_tracing = true; s->trace_guides = true; }},
+        {"Ray Reconstruction with the rays", R | T, [](aa::Settings* s) { s->ray_reconstruction = true; s->ray_tracing = true; }},
+        {"FSR", 0u, [](aa::Settings* s) { s->method = aa::Method::FSR; }},
+        {"XeSS with the rays", T, [](aa::Settings* s) { s->method = aa::Method::XESS; s->ray_tracing = true; s->trace_guides = true; }},
+        {"DLSS and frame generation, Auto", D | G, [](aa::Settings* s) { s->frame_generation = 2; s->frame_backend = bridge_ns::FG_BACKEND_AUTO; }},
+        {"FSR and FSR's frame generation", 0u, [](aa::Settings* s) { s->method = aa::Method::FSR; s->frame_generation = 2; s->frame_backend = bridge_ns::FG_BACKEND_FSR; }},
+        {"TAA with the rays", 0u, [](aa::Settings* s) { s->method = aa::Method::TAA; s->ray_tracing = true; }},
+        {"Off", 0u, [](aa::Settings* s) { s->method = aa::Method::OFF; }},
+    };
+    for (const Case& one : cases) {
+      aa::Settings settings = told;
+      one.change(&settings);
+      present(settings);
+      const uint32_t serial = shared.warm_serial;
+      present(settings);
+      if (shared.warm_features != one.wanted) std::printf("  B15e %s: told %u, wanted %u\n", one.name, shared.warm_features, one.wanted);
+      CHECK("B15e", shared.warm_features == one.wanted && shared.warm_serial == serial);
+      CHECK("B15e", one.wanted == 0 || (shared.warm_output_width == W && shared.warm_output_height == H));
+    }
+    present(half);
+    bridge_ns::gpu_vendor.store(vendor);
+    cold();
   }
 
   stop.store(true);

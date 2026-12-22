@@ -37,6 +37,15 @@
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, battles start sooner (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- Changed: **DLSS**, **Ray Reconstruction**, ray tracing and NVIDIA's frame generation get ready in the main menu instead of in the
+  first battle's first picture, so that battle no longer stands still for seconds. The helper runs in the menus for it: about 0.3 GB of
+  memory with DLSS, up to about 1.3 GB of video memory and 1.8 GB of memory with ray tracing. Without them nothing is started.
+- Changed: **Ray Reconstruction** stays loaded between battles while it is chosen, so later battles start it at once. Turned off, its
+  memory comes back after 10 s. Ray tracing is still made again for a battle after more than 10 s in the menus.
+- Changed: right after DLSS is turned on, and on the first start after a new driver, a battle shows the game's own picture until it is ready.
+
 ## Dev, rarer objects in the rays (2026-12-22; 64-bit; built only, not installed, not run in game)
 
 - Changed: **Rarer Objects in the Rays (Experimental)** is on by default: moving ropes and objects the game tessellates cast

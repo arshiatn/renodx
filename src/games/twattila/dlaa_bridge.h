@@ -20,9 +20,10 @@ namespace twattila::dlaa_bridge {
 // this block instead ("another bridge version"). A v38 helper takes older blocks' RG16F as before.
 // v39 (R-2382): NGX's Ultra Quality sizes, at the block's end (render_sizes_ultra_quality).
 // v40 (no bytes, as v38): RT_SCENE_BOUNCE_SH asked. An older helper would leave the bounce at its texels and say nothing.
+// v41 (R-2647): what the settings will ask for, at the block's end (warm_features), made by the helper in the menus.
 // VERSION: <N> at the merge (R-2411): with NVIDIA's ReSTIR PT in the helper (RT_UNIFIED_PATHS) the number goes up by one, no new
 // bytes (SharedBytes(<N>) = SharedBytes(<N> - 1)); a helper before it is refused, it would run the older unified GI.
-constexpr uint32_t VERSION = 40;
+constexpr uint32_t VERSION = 41;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -147,7 +148,7 @@ constexpr uint32_t RT_RESTIR_UNIFIED_RANGE_SHIFT = 10;
 // The helper this header is built with has ReSTIR PT (R-1865's host commit turns it on with VERSION <N>). Off, the add-on
 // asks for none of the unified mode: its helper would run the older unified GI.
 constexpr bool RT_UNIFIED_PATHS = false;
-static_assert(!RT_UNIFIED_PATHS || VERSION > 40, "ReSTIR PT needs a VERSION of its own: a v40 helper would run the older unified GI");
+static_assert(!RT_UNIFIED_PATHS || VERSION > 41, "ReSTIR PT needs a VERSION of its own: a v41 helper would run the older unified GI");
 // Placed draws (v14) a frame at most, besides the new captures (v20: 16384).
 constexpr uint32_t RT_PLACEMENTS = 16384;
 
@@ -558,6 +559,11 @@ struct RenderSizes {
   uint32_t max_width = 0;
   uint32_t max_height = 0;
 };
+// What the settings will ask the helper for (Shared::warm_features).
+constexpr uint32_t WARM_DLSS = 1u << 0;
+constexpr uint32_t WARM_RECONSTRUCTION = 1u << 1;
+constexpr uint32_t WARM_RAY_TRACING = 1u << 2;
+constexpr uint32_t WARM_FRAME_GENERATION = 1u << 3;  // DLSS's (Streamline)
 enum RenderSizesFeature : uint32_t { RENDER_SIZES_DLSS, RENDER_SIZES_RR, RENDER_SIZES_FEATURES };
 enum RenderSizesMode : uint32_t {
   RENDER_SIZES_DLAA,
@@ -889,6 +895,12 @@ struct Shared {
   // v39 (R-2382). The helper's, with `render_sizes`: each feature's sizes for NGX's Ultra Quality mode
   // [NV: nvsdk_ngx_defs.h:258 NVSDK_NGX_PerfQuality_Value_UltraQuality], all 0 where NGX gives none.
   RenderSizes render_sizes_ultra_quality[RENDER_SIZES_FEATURES] = {};
+  // v41 (R-2647). The addon's: what its settings will ask for (WARM_*) at the display's size, written before any set and at
+  // each change, then `warm_serial`; the helper makes it while nothing is asked of it (`ready` is READY_WARMING meanwhile).
+  uint32_t warm_features = 0;
+  uint32_t warm_output_width = 0;
+  uint32_t warm_output_height = 0;
+  uint32_t warm_serial = 0;
 };
 // SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's
 // start [NV: SHARC AGENTS.md:312].
@@ -896,7 +908,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 39) return sizeof(Shared);
+  if (version >= 41) return sizeof(Shared);
+  if (version >= 39) return offsetof(Shared, warm_features);
   if (version >= 37) return offsetof(Shared, render_sizes_ultra_quality);  // v38: no bytes
   if (version == 36) return offsetof(Shared, rt_environment);
   if (version >= 34) return offsetof(Shared, dlss_exposure_texture);
@@ -938,7 +951,9 @@ static_assert(SharedBytes(36) == offsetof(Shared, render_sizes) + sizeof(Shared:
               "v37 starts right after v36's block in both builds");
 static_assert(SharedBytes(38) == offsetof(Shared, reflect_denoise_off) + sizeof(uint32_t),
               "v39 starts right after v37's and v38's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, render_sizes_ultra_quality) + sizeof(Shared::render_sizes_ultra_quality),
+static_assert(SharedBytes(39) == offsetof(Shared, render_sizes_ultra_quality) + sizeof(Shared::render_sizes_ultra_quality),
+              "v41 starts right after v39's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, warm_serial) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 

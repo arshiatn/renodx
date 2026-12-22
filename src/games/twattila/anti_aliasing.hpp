@@ -172,6 +172,9 @@ struct Settings {
   // Before the tone mapper, DLSS's mode (dlaa_bridge::RenderSizesMode): the scene drawn at NGX's own size for it. None
   // (Custom; FSR, XeSS), or no size of NGX's: at `render_scale`.
   std::optional<dlaa_bridge::RenderSizesMode> dlss_mode = std::nullopt;
+  // The helper started at the first present with DLSS on, its runtimes made in the menus (dlaa_bridge::WarmAhead); off: at
+  // the first battle picture.
+  bool warm_ahead = false;
   bool ray_tracing = false;               // DLAA / DLSS: the bridge's ray tracing textures (rt_scene.hpp)
   // DLAA / DLSS: the G-buffer guides for ray tracing's paths (path tracing, reflections) and the reflections' textures.
   bool ray_traced_guides = false;
@@ -484,7 +487,8 @@ struct Runtime {
   ComPtr<ID3D11ShaderResourceView> reader_view;
   uint64_t scene_seen_frame = UINT64_MAX;
   bool scene_waits = false;
-  uint32_t size_asks = 0;  // requests of this set the helper answered without NGX's render sizes (NGX_SIZE_ASKS)
+  // By feature: the requests of this set the helper answered without NGX's render sizes for it (NGX_SIZE_ASKS).
+  std::array<uint32_t, dlaa_bridge::RENDER_SIZES_FEATURES> size_asks = {};
   std::array<uint32_t, 3> no_size_logged = {};  // the mode and the display NGX last had no size for
   // The exposure's points: the last noted and those before; the tone mapper drew and none were noted (AutoExposure then).
   std::array<ExposurePoints, 2> points;
@@ -1852,7 +1856,7 @@ inline bool PrepareBridge(ID3D11Device* device) {
        .torch_di = settings.torch_di});
   // A new set (its fence not used yet; another display size or device makes one too): NGX's sizes may be asked for again.
   if (prepared && dlaa_bridge::bridge.value == 0) {
-    runtime.size_asks = 0;
+    runtime.size_asks = {};
   }
   return prepared;
 }
@@ -2436,13 +2440,13 @@ inline void EvaluateScene(ID3D11DeviceContext* native, ID3D11Texture2D* scene, I
   }
   if (seen && runtime.scene_waits) {
     if (PrepareBridge(device.Get()) && HelperAnswers() && runtime.settings.dlss_mode && method == Method::DLAA
-        && runtime.size_asks < NGX_SIZE_ASKS && !dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings))) {
+        && runtime.size_asks[NgxSizesFeature(runtime.settings)] < NGX_SIZE_ASKS && !dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings))) {
       // Of the feature in use alone: for Ray Reconstruction's the helper starts its D3D12 device and NVIDIA's runtime on it,
-      // 0.7 s more of this thread's wait at every battle's start with it off (R-2647). Turned on later: asked for then.
+      // 0.7 s more of this thread's wait at a session's first battle with it off (R-2647). Turned on later: asked for then.
       dlaa_bridge::AskRenderSizes(native, 1u << NgxSizesFeature(runtime.settings));
       // Not while the helper still opens (no answer: seconds to minutes after a driver update; the sizes come with it).
       if (!dlaa_bridge::Opening() && !dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings))
-          && ++runtime.size_asks == NGX_SIZE_ASKS) {
+          && ++runtime.size_asks[NgxSizesFeature(runtime.settings)] == NGX_SIZE_ASKS) {
         renodx::utils::log::w("[Total War] Anti-aliasing: NGX gave no render sizes: the picked share of the display is drawn.");
       }
     }
@@ -2825,7 +2829,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   internal::camera_watched.store(camera_watched, std::memory_order_relaxed);
   // Objects' motion: TAA's at once (all in this D3D11 addon; MotionView waits for TAA's first frame), an upscaler's once the
   // helper runs (the menus before a battle draw none of it for nothing).
-  const bool object_motion_on = settings.object_motion && (settings.method == Method::TAA || (Upscales(settings.method) && dlaa_bridge::bridge.started));
+  const bool object_motion_on = settings.object_motion && (settings.method == Method::TAA || (Upscales(settings.method) && dlaa_bridge::bridge.width != 0));
   object_motion::SetActive(object_motion_on);
   // The in-draw targets' format from the next moving draw on (a change makes them again).
   object_motion::internal::drawn_motion_format.store(internal::MotionFormatsFor(settings).drawn, std::memory_order_relaxed);
@@ -2863,7 +2867,8 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   if (settings.method == Method::OFF && runtime.objects.width != 0) {
     internal::ReleaseStorage();
   }
-  // Another anti-aliasing took over and frame generation's window is hidden: the shared set and the helper's DLSS back.
+  // Another anti-aliasing took over and frame generation's window is hidden: the shared set and the helper's DLSS back (each
+  // present until the set is gone: Release waits for a warm-up's end).
   if (auto& bridge = dlaa_bridge::bridge; !Upscales(settings.method) && bridge.width != 0 && bridge.shared != nullptr && bridge.shared->ready != 0
       && frame_generation::Format() == DXGI_FORMAT_UNKNOWN) {
     dlaa_bridge::Release(true);
@@ -2909,7 +2914,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   bool sizes_known = true;
   if (below_display && before_tone_map && settings.method == Method::DLAA && settings.dlss_mode) {
     const auto sizes = dlaa_bridge::NgxRenderSizes(internal::NgxSizesFeature(settings));
-    sizes_known = sizes || runtime.size_asks >= internal::NGX_SIZE_ASKS;
+    sizes_known = sizes || runtime.size_asks[internal::NgxSizesFeature(settings)] >= internal::NGX_SIZE_ASKS;
     if (sizes && (*sizes)[*settings.dlss_mode].width != 0) {
       wanted = {(*sizes)[*settings.dlss_mode].width, (*sizes)[*settings.dlss_mode].height};
     } else if (const std::array<uint32_t, 3> asked = {static_cast<uint32_t>(*settings.dlss_mode), display_size[0], display_size[1]};
@@ -2945,6 +2950,24 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
       renodx::utils::directx::TryNativeFromReShadeProxy(&device);
       if (device != nullptr) {
         device->GetImmediateContext(context.GetAddressOf());
+        if (settings.warm_ahead) {
+          // What the set will open (PrepareBridge): one with the guides opens Ray Reconstruction, also when DLSS runs. Another
+          // anti-aliasing: nothing (what waits for its first use goes).
+          const bool guides = settings.ray_reconstruction || settings.ray_traced_guides || settings.trace_guides;
+          uint32_t features = 0;
+          if (settings.method == Method::DLAA) {
+            features = (settings.ray_reconstruction ? 0u : dlaa_bridge::WARM_DLSS) | (guides ? dlaa_bridge::WARM_RECONSTRUCTION : 0u);
+          }
+          if (Upscales(settings.method) && settings.ray_tracing) {
+            features |= dlaa_bridge::WARM_RAY_TRACING;
+          }
+          // FSR's and XeSS's make their chain on a thread of their own (main.cpp open_generation): not told.
+          if (Upscales(settings.method) && settings.frame_generation != 0u && dlaa_bridge::OnNvidia()
+              && (settings.frame_backend == dlaa_bridge::FG_BACKEND_DLSS || settings.frame_backend == dlaa_bridge::FG_BACKEND_AUTO)) {
+            features |= dlaa_bridge::WARM_FRAME_GENERATION;
+          }
+          dlaa_bridge::WarmAhead(device, features, UpscalerOf(settings.method), display_size[0], display_size[1]);
+        }
       }
     }
     view_share::Update(context.Get(), scaled, render, display_size);

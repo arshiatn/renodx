@@ -379,6 +379,8 @@ struct Bridge {
   ComPtr<ID3D11Fence> fence;
   uint64_t value = 0;
   bool answered = false;  // the helper's first answer came (NVIDIA's set-up: up to seconds)
+  uint64_t warming_since = 0;  // QueryUnbiasedInterruptTime when WarmAhead first saw the helper start or warm (0: it does not)
+  bool warming_rays = false;   // ray tracing asked for since then (turned off meanwhile, its making goes on)
   // R-863 (grs_first_frame v6): a request that may open the helper's devices (a set's first, a kind's first or one idle
   // past STEADY_GAP_MS) unanswered in OPEN_FIRST_MS, as on a cold shader cache (NVIDIA's DXCache empty after an update, a
   // new driver or a cleared cache). Frames go on without the helper until its late answer (PollOpening), OPEN_BUDGET_MS
@@ -1030,8 +1032,9 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
 
 // An empty set for the helper, read at once: the last set's handles and what it opened of them go there (DLSS's feature
 // too, the rest with its idle release). Nothing when the last set was empty or the helper is gone. While the helper
-// warms ahead, the game's goes unanswered: no request of the game's came yet (Request), so the helper opened nothing of
-// any set, and its answer would wait for the warm (an AA switch, a failed Prepare: 20 s, then off, on a cold driver).
+// warms ahead, the game's goes unanswered: no request of the game's came yet (Request; after one, Release waits for the
+// warm-up's end), so the helper opened nothing of any set, and its answer would wait for the warm (an AA switch, a failed
+// Prepare: 20 s, then off, on a cold driver).
 inline void PublishEmptySet() {
   if (bridge.shared == nullptr || bridge.shared->color == 0 || bridge.watchdog.failed.load()
       || WaitForSingleObject(bridge.process, 0) == WAIT_OBJECT_0) {
@@ -1055,7 +1058,11 @@ inline void PublishEmptySet() {
 // grs_first_frame v6 section 5 (ffr_'s tuning): the first block never above 5 s; the budget 180 s until a logged cold
 // open passes 60 s (then 3 x the slowest, never below 120 s).
 constexpr DWORD OPEN_FIRST_MS = 5000;
+#if defined(RENODX_TW_TEST_OPEN_BUDGET)
+inline uint64_t OPEN_BUDGET_MS = 180000;  // tw_battle_start sets it
+#else
 constexpr uint64_t OPEN_BUDGET_MS = 180000;
+#endif
 
 // The helper is still opening what a request asked for (Bridge::opening): DLAA, Ray Reconstruction, ray tracing and
 // frame generation wait for it.
@@ -1113,8 +1120,14 @@ inline bool PollOpening(bool set_follows = false) {
 // at once, the rest with its idle release); the device and the leaves' atlas stay for a quick return, its meshes still point
 // there (rt_scene frees it).
 // While the helper is still opening, its request is orphaned instead (Bridge::opening): no wait for it, and the empty set
-// (which would write `shared` under the busy helper) goes after its late answer.
+// (which would write `shared` under the busy helper) goes after its late answer. `tell_helper` while a helper that had a set
+// warms ahead again (WarmAhead): nothing yet, it would not read the empty set and keep the last one's feature and textures
+// for the session; the callers ask each present while a set is there.
 inline void Release(bool tell_helper = false) {
+  if (tell_helper && bridge.answered && bridge.shared != nullptr && first_answer_ms == 0 && !bridge.watchdog.failed.load()
+      && std::atomic_ref(bridge.shared->ready).load(std::memory_order_acquire) == READY_WARMING) {
+    return;
+  }
   if (tell_helper) {
     PollOpening();
   }
@@ -1194,6 +1207,7 @@ inline void Shutdown() {
   bridge.pending = false;
   bridge.value = 0;
   bridge.answered = false;
+  bridge.warming_since = 0;
   bridge.opening = {};
   bridge.reset_next = {};
   bridge.last_open_ms = 0;
@@ -1617,6 +1631,53 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
         format_name(depth_desc.Format), width, height));
   }
   return true;
+}
+
+// The helper started and told what the settings will ask for (`features`: WARM_*), before there is a set: it makes them while
+// the menus and the loading screen are drawn, so the first battle picture finds them [NV: RTX Remix a437ee8
+// rtx_ngx_wrapper.cpp:347 starts NGX on a thread of its own from the device's creation, "so the game can present its loading
+// screen while it completes"; rtx_initializer.h:58 its pipelines in "the initial loading screen of a game"]. Each present;
+// written when it changes. [OURS] Nothing to make: no helper started for it (Remix starts NGX always): memory for players who
+// never use it.
+inline void WarmAhead(ID3D11Device* device, uint32_t features, uint32_t upscaler, UINT width, UINT height) {
+  if (width == 0 || height == 0 || (features == 0 && (bridge.shared == nullptr || bridge.shared->warm_features == 0))
+      || internal::HelperLost() || !internal::Start(device)) {
+    return;
+  }
+  auto& shared = *bridge.shared;
+  // A start or a warm-up that never ends is given up after an opening's time, as inside a request (PollOpening).
+  if (const uint32_t ready = std::atomic_ref(shared.ready).load(std::memory_order_acquire); ready != 0 && ready != READY_WARMING) {
+    bridge.warming_since = 0;
+  } else {
+    ULONGLONG now = 0;
+    QueryUnbiasedInterruptTime(&now);
+    if (bridge.warming_since == 0) {
+      bridge.warming_since = now;
+      bridge.warming_rays = false;
+    }
+    bridge.warming_rays = bridge.warming_rays || (features & WARM_RAY_TRACING) != 0;
+    // Ray tracing's pipelines after a new driver come from threads of the lowest priority (R-2595: over 40 s on 32 processors,
+    // minutes on 4 cores beside a loading game): five times the time [OURS: not measured on a slow processor; Remix waits without
+    // a limit, which hides a hanging start].
+    if ((now - bridge.warming_since) / 10000 >= OPEN_BUDGET_MS * (bridge.warming_rays ? 5 : 1)) {
+      // The watcher ends the helper.
+      bridge.watchdog.failed.store(true);
+      internal::Fail(std::format("DLAA: the helper did not start in {} s (off).", (now - bridge.warming_since) / 10000000));
+      return;
+    }
+  }
+  // The helper reads the block inside the request that opens: told at a later present.
+  if (bridge.opening.active) return;
+  if (shared.warm_features == features && shared.warm_output_width == width && shared.warm_output_height == height) return;
+  // Ray tracing's device is made for its Log Details and the upscaler's GPUs (Prepare writes both with a set).
+  if (bridge.width == 0) {
+    shared.rt_flags = (bridge.details ? RT_DETAILS : 0u);
+    shared.upscaler = upscaler;
+  }
+  shared.warm_features = features;
+  shared.warm_output_width = width;
+  shared.warm_output_height = height;
+  std::atomic_ref(shared.warm_serial).fetch_add(1, std::memory_order_release);
 }
 
 namespace internal {
@@ -2093,11 +2154,12 @@ inline bool AskRenderSizes(ID3D11DeviceContext* context, uint32_t features) {
   });
 }
 
-// NGX's render sizes of `feature` for the set's output size, by RenderSizesMode (none: not known yet, AskRenderSizes; a
-// mode's width 0: NGX gives none for it).
+// NGX's render sizes of `feature` for the set's output size, by RenderSizesMode (none: not known yet, AskRenderSizes or the
+// helper's warm-up, WarmAhead; a mode's width 0: NGX gives none for it).
 inline std::optional<std::array<RenderSizes, RENDER_SIZES_MODES>> NgxRenderSizes(RenderSizesFeature feature) {
-  const Shared* shared = bridge.shared;
-  if (shared == nullptr || bridge.width == 0 || (shared->render_sizes_known & (1u << feature)) == 0
+  Shared* shared = bridge.shared;
+  if (shared == nullptr || bridge.width == 0
+      || (std::atomic_ref(shared->render_sizes_known).load(std::memory_order_acquire) & (1u << feature)) == 0
       || shared->render_sizes_output_width != bridge.width || shared->render_sizes_output_height != bridge.height) {
     return std::nullopt;
   }
