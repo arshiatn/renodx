@@ -265,7 +265,14 @@ Total War helper (`renodx-tw-dlaa64.exe` and its DLLs next to `EoCApp.exe`):
   shadows: the traced visibility in the full-screen mask's place (every filter
   and cascade count). AO: the SAO chain not drawn, its two blurs write the
   traced visibility into the texture PPApplyAO and ClusteredLightingWithSSAO
-  read. Skip the Game's Shadow Maps (Experimental, off): under the rays' sun
+  read. With in-game Shadows or SSAO off both still work
+  (`divinityoriginalsinenhanced/game_switches.hpp`): the lighting pass gets the
+  rays' textures and a copy of its constants with the switches on for its draw,
+  the AO also on the sky's light (PPApplyAO's work where it isn't drawn); lit
+  surfaces drawn later stay without them. In-game Shadows off is read from
+  graphicSettings.lsx, so a level whose sun casts no shadow keeps its look.
+  Bend's shadows and GT-VBAO still need the in-game ones on.
+  Skip the Game's Shadow Maps (Experimental, off): under the rays' sun
   nothing is drawn into the cascades' atlas (learned at the mask's draw).
 - **Global Illumination** (rays or paths, Experimental, Strength 0 = off):
   the lit scene right after ClusteredLightingWithSSAO prepared, traced by the

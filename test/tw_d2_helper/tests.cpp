@@ -73,6 +73,10 @@
 // 15. Fog (fog.hpp): the row in the game's PerFrame upload, read by the game's DeferredFog (0xBEB56048) and a particle's
 //    vertex shader (0xD25E3352): 1 - strength x (1 - the game's term) in both (CONTROLS: the game's numbers, the row at 1,
 //    another buffer).
+// 16. In-game Shadows or SSAO off (OnLighting, game_switches.hpp): the game's ClusteredLightingWithSSAO (0xA6E6A660) with its
+//    switches off and nothing at t8 / t9 gives the light of the same pass handed the rays' sun and AO with its switches on,
+//    the sky's light times the AO where PPApplyAO wasn't drawn; each alone; its b0, t8 and t9 bound again (CONTROLS: the
+//    pass without the fix, a level without sun shadows, the rows off).
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -84,6 +88,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <mutex>
@@ -2959,6 +2964,208 @@ int main(int argc, char** argv) {
     CHECK(deferred < 1e-3 && particles < 1e-3);
     CHECK(deferred_game > .1 && particles_game > .1);
     CHECK(at_one && before_the_fog && other_buffer && device_gone && rest_kept && half != game);
+  }
+
+  // 16. In-game Shadows or SSAO off.
+  {
+    namespace switches = divinity::game_switches;
+    auto& runtime = twattila::rt_scene::internal::runtime;
+    auto& bridge = twattila::dlaa_bridge::bridge;
+    auto& ray_state = rays::internal::state;
+    const size_t pixels = static_cast<size_t>(WIDTH) * HEIGHT;
+    dlaa::rays = true;
+    dlaa::guides = false;
+    rays::sliders.sun_shadows = 1.f;
+    rays::sliders.ambient_occlusion = 1.f;
+    state.display = {WIDTH, HEIGHT};
+    state.depth_size = {WIDTH, HEIGHT};
+    bridge.width = WIDTH;
+    bridge.height = HEIGHT;
+    REQUIRE(rays::internal::MakeObjects(device.Get()));
+    std::vector<uint8_t> sun(pixels);
+    std::vector<uint8_t> open(pixels);
+    for (size_t at = 0; at < pixels; ++at) {
+      sun[at] = static_cast<uint8_t>((at * 37) % 256);
+      open[at] = static_cast<uint8_t>(64 + ((at * 11) % 192));
+    }
+    bridge.rt_visibility.srv = Srv(MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE, sun.data(), WIDTH).Get());
+    bridge.rt_ambient.srv = Srv(MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE, open.data(), WIDTH).Get());
+    // The game's lighting pass on a random G-buffer (no lamps: its cluster lists unbound), added onto the sky's light.
+    const auto lighting_code = game_code("0xA6E6A660.ps_5_0.cso", 0xA6E6A660);
+    ComPtr<ID3D11PixelShader> lighting;
+    REQUIRE(SUCCEEDED(device->CreatePixelShader(lighting_code.data(), lighting_code.size(), nullptr, lighting.GetAddressOf())));
+    const char* vertex_source =
+        "struct V { float4 position : SV_Position0; float2 uv : TexCoord0; float3 ray : TexCoord1; };\n"
+        "V main(uint id : SV_VertexID) { V v; v.uv = float2((id << 1) & 2, id & 2);\n"
+        "  v.position = float4(v.uv * float2(2, -2) + float2(-1, 1), 0, 1); v.ray = float3(v.uv - .5f, 1.f); return v; }\n";
+    ComPtr<ID3DBlob> vertex_blob;
+    REQUIRE(SUCCEEDED(D3DCompile(vertex_source, std::strlen(vertex_source), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, vertex_blob.GetAddressOf(), nullptr)));
+    ComPtr<ID3D11VertexShader> vertex;
+    REQUIRE(SUCCEEDED(device->CreateVertexShader(vertex_blob->GetBufferPointer(), vertex_blob->GetBufferSize(), nullptr, vertex.GetAddressOf())));
+    uint32_t random_state = 12345u;
+    const auto random = [&] {
+      random_state = (random_state * 1664525u) + 1013904223u;
+      return static_cast<float>(random_state >> 8) / 16777216.f;
+    };
+    // t1-t7: GBuffer0-4, LinearDepth, the IBL specular (none: the reflections' part is another test's).
+    std::array<ComPtr<ID3D11ShaderResourceView>, 6> surfaces;
+    for (size_t index = 0; index < surfaces.size(); ++index) {
+      std::vector<std::array<uint8_t, 4>> texels(pixels);
+      for (auto& texel : texels) texel = {static_cast<uint8_t>(random() * 255.f), static_cast<uint8_t>(random() * 255.f), static_cast<uint8_t>(random() * 255.f), 0};
+      if (index == 5) {
+        for (auto& texel : texels) texel[0] = std::min<uint8_t>(texel[0], 250);  // the distance: 255 is the sky
+      }
+      surfaces[index] = Srv(MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, texels.data(), WIDTH * 4).Get());
+    }
+    constexpr float one = 1.f;
+    const auto exposure = Srv(MakeTexture(1, 1, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, &one, 4).Get());
+    const auto constants_of = [&](const auto& values) {
+      const auto buffer = MakeBuffer(sizeof(values), D3D11_USAGE_DEFAULT);
+      context->UpdateSubresource(buffer.Get(), 0, nullptr, values.data(), 0, 0);
+      return buffer;
+    };
+    PerView view = CITY;
+    view[54] = static_cast<float>(WIDTH);
+    view[55] = static_cast<float>(HEIGHT);
+    const auto per_view = constants_of(view);
+    // PerFrame: toward the sun in c0-c2's x, the sun's colour in their z and w.
+    std::array<float, 36> frame_values = {};
+    const std::array<float, 3> toward = {-.4f, .8f, -.45f};
+    for (size_t axis = 0; axis < 3; ++axis) {
+      frame_values[axis * 4] = toward[axis];
+      frame_values[(axis * 4) + 2] = frame_values[(axis * 4) + 3] = 1.f;
+    }
+    const auto per_frame = constants_of(frame_values);
+    const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                             .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
+    ComPtr<ID3D11SamplerState> sampler;
+    REQUIRE(SUCCEEDED(device->CreateSamplerState(&sampler_desc, sampler.GetAddressOf())));
+    using Texel = std::array<float, 4>;
+    const auto scene = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET);
+    const auto scene_target = Rtv(scene.Get());
+    constexpr float SKY = .25f;
+    bool put_back = true;
+    // The pass as the game draws it: shaderProperties (c2) `properties`, t8 and t9 as given, the sky's light in its target;
+    // `hooked` with the add-on's callbacks around it.
+    const auto draw = [&](const std::array<float, 4>& properties, float sky, ID3D11ShaderResourceView* occlusion, ID3D11ShaderResourceView* shadow, bool hooked) {
+      std::array<float, 24> values = {};
+      std::ranges::copy(properties, values.begin() + 8);
+      values[12] = values[17] = values[22] = 1.f;  // invViewMatrix
+      const auto globals = constants_of(values);
+      const std::array<ID3D11ShaderResourceView*, 10> views = {exposure.Get(), surfaces[0].Get(), surfaces[1].Get(), surfaces[2].Get(), surfaces[3].Get(),
+                                                               surfaces[4].Get(), surfaces[5].Get(), nullptr, occlusion, shadow};
+      const std::array<float, 4> clear = {sky, sky, sky, 0.f};
+      const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(WIDTH), .Height = static_cast<float>(HEIGHT), .MaxDepth = 1.f};
+      context->ClearState();
+      context->ClearRenderTargetView(scene_target.Get(), clear.data());
+      context->OMSetRenderTargets(1, scene_target.GetAddressOf(), nullptr);
+      context->OMSetBlendState(ray_state.objects.add.Get(), nullptr, 0xFFFFFFFF);
+      context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      context->VSSetShader(vertex.Get(), nullptr, 0);
+      context->PSSetShader(lighting.Get(), nullptr, 0);
+      context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+      context->PSSetConstantBuffers(0, 1, globals.GetAddressOf());
+      context->PSSetConstantBuffers(12, 1, per_view.GetAddressOf());
+      context->PSSetConstantBuffers(13, 1, per_frame.GetAddressOf());
+      context->PSSetSamplers(0, 1, sampler.GetAddressOf());
+      context->RSSetViewports(1, &viewport);
+      if (hooked) rays::OnLighting(&mock_list);
+      context->Draw(3, 0);
+      if (hooked) {
+        rays::OnLightingDrawn(&mock_list);
+        ComPtr<ID3D11Buffer> bound_constants;
+        std::array<ComPtr<ID3D11ShaderResourceView>, 2> bound;
+        context->PSGetConstantBuffers(0, 1, bound_constants.GetAddressOf());
+        context->PSGetShaderResources(8, 1, bound[0].GetAddressOf());
+        context->PSGetShaderResources(9, 1, bound[1].GetAddressOf());
+        put_back = put_back && bound_constants == globals && bound[0].Get() == occlusion && bound[1].Get() == shadow;
+      }
+      context->ClearState();
+      return ReadBack<Texel>(scene.Get(), WIDTH, HEIGHT);
+    };
+    const auto next_frame = [&](bool rows) {
+      ray_state.settings = {.sun_shadows = rows, .ambient_occlusion = rows};
+      ++ray_state.frame;
+      ++runtime.frame;
+      runtime.traced_frame = runtime.frame;
+    };
+    // The largest of |a - (b + sky x AO)|; `sky` 0: of |a - b|.
+    const auto largest = [&](const std::vector<Texel>& a, const std::vector<Texel>& b, float sky) {
+      float worst = 0.f;
+      for (size_t at = 0; at < pixels; ++at) {
+        for (size_t channel = 0; channel < 3; ++channel) {
+          const float difference = std::abs(a[at][channel] - b[at][channel] - (sky * static_cast<float>(open[at]) / 255.f));
+          if (std::isnan(difference)) return difference;
+          worst = std::max(worst, difference);
+        }
+      }
+      return worst;
+    };
+    const auto settings_file = std::filesystem::path(argv[0]).parent_path() / "graphicSettings_test.lsx";
+    const auto shadows_in_file = [&](int value) {
+      std::ofstream(settings_file, std::ios::binary) << "<attribute id=\"MapKey\" value=\"ShadowsEnabled\" type=\"22\" />\r\n<attribute id=\"Type\" value=\"0\" type=\"5\" />\r\n"
+                                                     << "<attribute id=\"Value\" value=\"" << value << "\" type=\"4\" />\r\n";
+      switches::state.file = settings_file;
+      switches::state.written = {};
+      switches::state.checked = 0;
+    };
+    constexpr float BAR = 1e-3f;
+    auto* rays_open = bridge.rt_ambient.srv.Get();
+    auto* rays_sun = bridge.rt_visibility.srv.Get();
+    shadows_in_file(0);
+    // a. Both off, PPApplyAO not drawn: the rays' sun and AO in the lights' part, the AO on the sky's light too.
+    const auto expected = draw({1.f, .5f, .7f, 1.f}, 0.f, rays_open, rays_sun, false);
+    const auto without = draw({0.f, .5f, .7f, 0.f}, SKY, nullptr, nullptr, false);
+    next_frame(true);
+    const float both = largest(draw({0.f, .5f, .7f, 0.f}, SKY, nullptr, nullptr, true), expected, SKY);
+    const float both_today = largest(without, expected, SKY);
+    // b. PPApplyAO drawn by the game: the sky's light is left to it.
+    next_frame(true);
+    context->OMSetRenderTargets(1, scene_target.GetAddressOf(), nullptr);
+    rays::NoteAppliedAo(&mock_list);
+    const float applied = largest(draw({0.f, .5f, .7f, 0.f}, 0.f, nullptr, nullptr, true), expected, 0.f);
+    next_frame(true);
+    context->OMSetRenderTargets(1, scene_target.GetAddressOf(), nullptr);
+    rays::NoteAppliedAo(&mock_list);
+    const float applied_twice = largest(draw({0.f, .5f, .7f, 0.f}, SKY, nullptr, nullptr, true), expected, SKY);
+    // c. Shadows off alone (the AO's blur drawn): the AO at t8 stays the game's, its sky's light too.
+    next_frame(true);
+    {
+      const auto blur_target = Rtv(MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R10G10B10A2_UNORM, D3D11_BIND_RENDER_TARGET).Get());
+      context->PSSetShaderResources(0, 1, surfaces[0].GetAddressOf());
+      context->OMSetRenderTargets(1, blur_target.GetAddressOf(), nullptr);
+      REQUIRE(rays::ReplaceAmbientBlur(&mock_list));
+    }
+    const float shadows_alone = largest(draw({1.f, .5f, .7f, 0.f}, 0.f, rays_open, nullptr, true), expected, 0.f);
+    // d. SSAO off alone (the sun's mask drawn): t9 stays the game's.
+    next_frame(true);
+    {
+      const auto mask_target = Rtv(MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_RENDER_TARGET).Get());
+      context->OMSetRenderTargets(1, mask_target.GetAddressOf(), nullptr);
+      REQUIRE(rays::ReplaceSunMask(&mock_list));
+    }
+    const float occlusion_alone = largest(draw({0.f, .5f, .7f, 1.f}, SKY, nullptr, rays_sun, true), expected, SKY);
+    // e. The rays' rows off; a level without sun shadows (Shadows on in the file, no mask, the AO's row off).
+    next_frame(false);
+    const float rows_off = largest(draw({0.f, .5f, .7f, 0.f}, SKY, nullptr, nullptr, true), without, 0.f);
+    shadows_in_file(1);
+    next_frame(true);
+    ray_state.settings.ambient_occlusion = false;
+    const float no_sun_shadow = largest(draw({0.f, .5f, .7f, 0.f}, SKY, nullptr, nullptr, true), without, 0.f);
+    std::printf("in-game Shadows and SSAO off: the light against the rays' sun and AO %.2g (CONTROL without the fix %.3f); PPApplyAO drawn: the lights' part %.2g "
+                "(CONTROL the sky's light left alone %.3f); Shadows off alone %.2g; SSAO off alone %.2g; the rows off %.2g and a level without sun "
+                "shadows %.2g off the game's light; the game's b0, t8, t9 bound again %d\n",
+                both, both_today, applied, applied_twice, shadows_alone, occlusion_alone, rows_off, no_sun_shadow, put_back);
+    CHECK(both < BAR && both_today > .1f);
+    CHECK(applied < BAR && applied_twice > .1f);
+    CHECK(shadows_alone < BAR && occlusion_alone < BAR);
+    CHECK(rows_off == 0.f && no_sun_shadow == 0.f);
+    CHECK(put_back);
+    std::error_code error;
+    std::filesystem::remove(settings_file, error);
+    bridge.rt_visibility.srv.Reset();
+    bridge.rt_ambient.srv.Reset();
+    dlaa::rays = false;
   }
 
   std::printf("%s: %d failure(s)\n", (failures == 0 ? "PASS" : "FAIL"), failures);

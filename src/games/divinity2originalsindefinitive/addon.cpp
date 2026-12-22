@@ -745,9 +745,9 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
                     "this page at its default.\n"
                     "Needs an upscaler (Anti-Aliasing above). Restart the game after turning ray tracing on.",
     .shadow_tooltip = "Game's Shadow Maps: the original. Bend Screen-Space (Experimental): fine contact shadows from what is on\n"
-                      "screen over the game's maps. DXR: ray-traced sun shadows in their place (keep in-game shadows on).\n"
+                      "screen over the game's maps (keep in-game shadows on). DXR: ray-traced sun shadows in their place.\n"
                       "Needs an upscaler. Restart the game after turning it on.",
-    .ao_tooltip = "Soft shadows in corners and where objects meet the ground. Keep in-game SSAO on.\n"
+    .ao_tooltip = "Soft shadows in corners and where objects meet the ground. GT-VBAO: keep in-game SSAO on.\n"
                   "Game's SSAO: the original. GT-VBAO (Experimental): in its place, objects have a thickness, so light\n"
                   "gets behind thin ones. RTAO: from rays through the scene, in its place.\n"
                   "Path-Traced: the sky's light itself from Global Illumination's paths, its shade included.\n"
@@ -1090,6 +1090,7 @@ void ConfigureAddon() {
         return true;
       },
       .on_drawn = [](reshade::api::command_list* cmd_list) {
+        divinity2::ray_tracing::OnLightingDrawn(cmd_list);
         divinity2::ray_tracing::LightBounce(cmd_list);
         divinity2::screen_space::OnLit(cmd_list);
       },
@@ -1144,6 +1145,13 @@ void ConfigureAddon() {
   custom_shaders[divinity2::ray_tracing::internal::AO_BLUR_SHADER] = {
       .crc32 = divinity2::ray_tracing::internal::AO_BLUR_SHADER,
       .on_draw = [](reshade::api::command_list* cmd_list) { return !divinity2::ray_tracing::ReplaceAmbientBlur(cmd_list); },
+  };
+  custom_shaders[divinity2::ray_tracing::internal::APPLY_AO_SHADER] = {
+      .crc32 = divinity2::ray_tracing::internal::APPLY_AO_SHADER,
+      .on_draw = [](reshade::api::command_list* cmd_list) {
+        divinity2::ray_tracing::NoteAppliedAo(cmd_list);
+        return true;
+      },
   };
   custom_shaders[SMAA_WEIGHTS_HASH] = {
       .crc32 = SMAA_WEIGHTS_HASH,

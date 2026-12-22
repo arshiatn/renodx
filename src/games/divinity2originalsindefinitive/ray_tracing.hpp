@@ -22,6 +22,7 @@
 
 #include "../../utils/directx.hpp"
 #include "../../utils/hash.hpp"
+#include "../divinityoriginalsinenhanced/game_switches.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../talesofarise_dlss/ue_light_bounce.hpp"
 #include "../twattila/camera_cut.hpp"
@@ -82,6 +83,10 @@ constexpr auto SUN_MASK_SHADERS = std::to_array<uint32_t>({0xD91F061A, 0xC1768ED
 // The AO chain before its blurs, and its blur (two draws, the second's target the one read).
 constexpr std::array<uint32_t, 3> AO_CHAIN_SHADERS = {0x4F0C572C, 0xB4AF6326, 0x2CA00ABD};
 constexpr uint32_t AO_BLUR_SHADER = 0x6FFB511E;
+// PPApplyAO: the AO onto the sky's and the probes' light, right before ClusteredLightingWithSSAO.
+constexpr uint32_t APPLY_AO_SHADER = 0xF3A764F3;
+// The game's folder in Documents\Larian Studios (its graphicSettings.lsx).
+constexpr const wchar_t* SETTINGS_FOLDER = L"Divinity Original Sin 2 Definitive Edition";
 // The G-buffer pixel shaders (sorted) of overlays laid on other surfaces: decals, the surfaces (blood, oil, Source:
 // RS3_Surface_*), footprints and water (NAT_Water_*, RS3_FX_PBR_Overlay_Water) (level B: every live _DEF_ pixel shader all
 // of whose materials are such, none shared with another material; R1's city: 284 of the G-buffer pass's 1,205 draws).
@@ -150,6 +155,7 @@ struct Objects {
   ComPtr<ID3D11PixelShader> copy;
   ComPtr<ID3D11RasterizerState> no_cull;
   ComPtr<ID3D11BlendState> add;
+  ComPtr<ID3D11BlendState> shade;    // zero / source colour (RGB): the target times the visibility, as PPApplyAO
   ComPtr<ID3D11BlendState> reflect;  // one / inverse source alpha (RGB): rt_reflect_apply over the IBL specular
   ComPtr<ID3D11SamplerState> linear;
   ComPtr<ID3D11Buffer> bounce_constants;  // 96 bytes: the resolve's (the most), the prepare's and the apply's
@@ -192,6 +198,15 @@ struct State {
   ComPtr<ID3D11Resource> specular;
   ComPtr<ID3D11RenderTargetView> specular_target;
   uint64_t reflected_frame = UINT64_MAX;
+  // In-game Shadows or SSAO off: the last frames the main view's sun mask, AO blur and PPApplyAO were drawn in, and the game's b0, t8
+  // and t9 while ClusteredLightingWithSSAO draws with ours (`switched`; the render thread's).
+  uint64_t mask_frame = UINT64_MAX;
+  uint64_t occlusion_frame = UINT64_MAX;
+  uint64_t applied_frame = UINT64_MAX;
+  ComPtr<ID3D11Buffer> kept_constants;
+  ComPtr<ID3D11ShaderResourceView> kept_occlusion;
+  ComPtr<ID3D11ShaderResourceView> kept_shadow;
+  bool switched = false;
 };
 static State state;
 // The G-buffer guides written since the last present (rt_core reads it through HOST under its own lock: no state.mutex).
@@ -365,6 +380,9 @@ inline bool MakeObjects(ID3D11Device* device) {
   const D3D11_RASTERIZER_DESC raster_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
   D3D11_BLEND_DESC add_desc = {};
   add_desc.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ONE, .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ZERO, .DestBlendAlpha = D3D11_BLEND_ONE, .BlendOpAlpha = D3D11_BLEND_OP_ADD, .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE};
+  D3D11_BLEND_DESC shade_desc = add_desc;
+  shade_desc.RenderTarget[0].SrcBlend = D3D11_BLEND_ZERO;
+  shade_desc.RenderTarget[0].DestBlend = D3D11_BLEND_SRC_COLOR;
   D3D11_BLEND_DESC reflect_desc = add_desc;
   reflect_desc.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
   const D3D11_SAMPLER_DESC linear_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
@@ -389,6 +407,7 @@ inline bool MakeObjects(ID3D11Device* device) {
                    || FAILED(device->CreatePixelShader(__rt_copy.data(), __rt_copy.size(), nullptr, objects.copy.GetAddressOf()))
                    || FAILED(device->CreateRasterizerState(&raster_desc, objects.no_cull.GetAddressOf()))
                    || FAILED(device->CreateBlendState(&add_desc, objects.add.GetAddressOf()))
+                   || FAILED(device->CreateBlendState(&shade_desc, objects.shade.GetAddressOf()))
                    || FAILED(device->CreateBlendState(&reflect_desc, objects.reflect.GetAddressOf()))
                    || FAILED(device->CreateSamplerState(&linear_desc, objects.linear.GetAddressOf()))
                    || FAILED(device->CreateBuffer(&bounce_desc, nullptr, objects.bounce_constants.GetAddressOf()))
@@ -529,6 +548,9 @@ inline void Trace(reshade::api::command_list* cmd_list) {
 // once a frame: Ray Reconstruction, the paths, the reflections); then the rays' reflections and specular occlusion into
 // the IBL specular before it reads it (rt_reflect_apply, one / inverse source alpha: the game's IBL specular stays where
 // the rays met nothing). The light probes and the sky have all drawn into it by then: one method whatever their order.
+// With in-game Shadows or SSAO off the game draws no sun mask or AO, and shaderProperties (b0's c2) leaves t9 and t8 unread:
+// the rays' own there and the switches on in a copy of b0 for this draw (OnLightingDrawn binds the game's back), the rays' AO
+// onto the sky's and the probes' light first where PPApplyAO didn't put it there.
 inline void OnLighting(reshade::api::command_list* cmd_list) {
   ID3D11DeviceContext* native = internal::ImmediateContext(cmd_list);
   if (native == nullptr || !internal::MainViewTarget(native)) return;
@@ -547,6 +569,38 @@ inline void OnLighting(reshade::api::command_list* cmd_list) {
     frame = state.frame;
     reflected = state.reflected_frame == frame;
     if (state.lut_frame == frame) lut = state.lut;
+  }
+  const auto visibilities = twattila::rt_scene::Visibilities();
+  const auto scene_size = dlaa::SceneSize();
+  const bool sun_alone = settings.sun_shadows && visibilities[0] != nullptr && state.mask_frame != frame
+                         && divinity::game_switches::ShadowsOff(internal::SETTINGS_FOLDER);
+  // Sampled over the whole screen: only where the rays' texture is the scene's size.
+  const bool ambient_alone = settings.ambient_occlusion && visibilities[1] != nullptr && state.occlusion_frame != frame
+                             && bridge.width == scene_size[0] && bridge.height == scene_size[1] && !internal::PathsBringSky();
+  ComPtr<ID3D11Buffer> constants;
+  native->PSGetConstantBuffers(0, 1, constants.GetAddressOf());
+  if ((sun_alone || ambient_alone) && constants) {
+    // shaderProperties: x reads t8, w t9; y, SSAO's strength on the direct light, stays the game's.
+    std::array<std::array<UINT, 2>, 2> ones = {};
+    size_t count = 0;
+    if (ambient_alone) ones[count++] = {32, 4};
+    if (sun_alone) ones[count++] = {44, 4};
+    if (auto* switched = divinity::game_switches::WithOnes(native, constants.Get(), std::span(ones).first(count)); switched != nullptr) {
+      state.kept_constants = constants;
+      native->PSGetShaderResources(8, 1, state.kept_occlusion.ReleaseAndGetAddressOf());
+      native->PSGetShaderResources(9, 1, state.kept_shadow.ReleaseAndGetAddressOf());
+      state.switched = true;
+      native->PSSetConstantBuffers(0, 1, &switched);
+      if (ambient_alone) {
+        native->PSSetShaderResources(8, 1, &visibilities[1]);
+        const std::shared_lock lock(state.mutex);
+        if (state.applied_frame != frame && !state.objects.failed && state.objects.write) {
+          internal::FullScreen(native, internal::MainViewTarget(native).Get(), scene_size, state.objects.write.Get(),
+                               std::span(visibilities).last(1), nullptr, state.objects.shade.Get());
+        }
+      }
+      if (sun_alone) native->PSSetShaderResources(9, 1, &visibilities[0]);
+    }
   }
   const bool write_guides = dlaa::guides && bridge.guides && !internal::guides_written.load(std::memory_order_relaxed);
   const bool reflect = (settings.reflections || settings.specular_occlusion) && !reflected;
@@ -624,6 +678,29 @@ inline void OnLighting(reshade::api::command_list* cmd_list) {
   internal::FullScreen(native, state.specular_target.Get(), size, objects.reflect_apply.Get(), views, objects.ibl_view.Get(), objects.reflect.Get());
 }
 
+// ClusteredLightingWithSSAO drawn: the game's own b0, t8 and t9 bound again where OnLighting switched them.
+inline void OnLightingDrawn(reshade::api::command_list* cmd_list) {
+  auto& state = internal::state;
+  if (!state.switched) return;
+  if (ID3D11DeviceContext* native = dlaa::internal::ImmediateContext(cmd_list); native != nullptr) {
+    native->PSSetConstantBuffers(0, 1, state.kept_constants.GetAddressOf());
+    native->PSSetShaderResources(8, 1, state.kept_occlusion.GetAddressOf());
+    native->PSSetShaderResources(9, 1, state.kept_shadow.GetAddressOf());
+  }
+  state.kept_constants.Reset();
+  state.kept_occlusion.Reset();
+  state.kept_shadow.Reset();
+  state.switched = false;
+}
+
+// PPApplyAO's draw (before it): the main view's AO reaches the sky's and the probes' light by itself this frame.
+inline void NoteAppliedAo(reshade::api::command_list* cmd_list) {
+  ID3D11DeviceContext* native = internal::ImmediateContext(cmd_list);
+  if (native == nullptr || !internal::MainViewTarget(native)) return;
+  const std::unique_lock lock(internal::state.mutex);
+  internal::state.applied_frame = internal::state.frame;
+}
+
 // A sun shadow mask's draw (before it): under Ray-Traced Sun Shadows this frame's traced visibility into its target in
 // place of the game's filter (true: drawn, the game's draw skipped).
 inline bool ReplaceSunMask(reshade::api::command_list* cmd_list) {
@@ -649,6 +726,10 @@ inline bool ReplaceSunMask(reshade::api::command_list* cmd_list) {
   const D3D11_TEXTURE2D_DESC desc = dlaa::internal::TextureOf(target.Get());
   const auto [width, height] = dlaa::SceneSize();
   if (desc.Width != width || desc.Height != height) return false;
+  {
+    const std::unique_lock lock(internal::state.mutex);
+    internal::state.mask_frame = internal::state.frame;
+  }
   internal::DrawVisibility(native, target.Get(), visibility);
   return true;
 }
@@ -670,6 +751,10 @@ inline bool SkipAmbientChain(reshade::api::command_list* cmd_list) {
 inline bool ReplaceAmbientBlur(reshade::api::command_list* cmd_list) {
   ID3D11DeviceContext* native = internal::ImmediateContext(cmd_list);
   if (native == nullptr || !internal::MainViewInput(native)) return false;
+  {
+    const std::unique_lock lock(internal::state.mutex);
+    internal::state.occlusion_frame = internal::state.frame;
+  }
   ComPtr<ID3D11RenderTargetView> target;
   native->OMGetRenderTargets(1, target.GetAddressOf(), nullptr);
   if (!target) return false;
