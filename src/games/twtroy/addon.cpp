@@ -1226,7 +1226,7 @@ bool graphics_found = false;
 // DLAA / DLSS object motion (twattila/anti_aliasing.hpp, as Attila's): the game's shaders whose things move on
 // their own and their motion versions (tools\tw\attila_motion\port_motion.py, GPU-checked by test_motion.py).
 using twattila::anti_aliasing::MotionKind;
-constexpr std::array<twattila::anti_aliasing::MotionShader, 23> MOTION_SHADERS = {{
+constexpr std::array<twattila::anti_aliasing::MotionShader, 24> MOTION_SHADERS = {{
     // The rigid_default family (walls, gates, props, arrows): B057851F's vertex layout and position to the instruction.
     {.hash = 0xA96ACBCB, .motion_shader = __motion_rigid_rigidambientmapground_b057, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidambientmapground_b057},
     {.hash = 0x04C7C807, .motion_shader = __motion_tree_campaignvegetation_04c7},
@@ -1239,6 +1239,8 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 23> MOTION_SHADERS =
     {.hash = 0x3CEE34E8, .motion_shader = __motion_unit_weighted4_default_alpha_3cee, .kind = MotionKind::UNIT},
     {.hash = 0x459A414F, .motion_shader = __motion_ocean_coast_ocean2_459a, .kind = MotionKind::HISTORY, .history_textures = 0b10101},
     {.hash = 0x4EA73F65, .motion_shader = __motion_leaf_leaf_v3_4ea7},
+    // The pushed rigid objects (rigid_vertexpush; in no trace): their rows and time last frame.
+    {.hash = 0x86534458, .motion_shader = __motion_rigid_vertexpush_8653, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_vertexpush_8653},
     // The campaign's trees (rigidstandard vs40_main_campaign_trees): their sway at last frame's time.
     {.hash = 0x54D2CFBD, .motion_shader = __motion_tree_rigidstandard_campaign_trees_54d2},
     {.hash = 0x592E666F, .motion_shader = __motion_sail_sailsymbol_592e, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_sailsymbol_592e},
@@ -1578,20 +1580,22 @@ constexpr std::array<twattila::view_share::RegionRead, 42> RENDER_SCALE_READS = 
     {.shader_hash = 0xEBE580AB, .slots = 0b10000},  // campaignmapquadonly fragment_shader
 }};
 
+// `shadowless`: the builds the game draws with its Shadows Off read no shadow map, so the rays' and Bend's shadow go on their sun
+// colour. Their skins once, as their shadowed twins (66D6229E: the shadow scales the whole sum at the end), unlike Attila's (no lobe reads).
 constexpr std::array<twattila::light_bounce::SunDraw, 25> LIGHT_BOUNCE_DRAWS = {{
     {.shader_hash = 0x049C3CFB, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4},
-    {.shader_hash = 0x0989C3CE, .standard = true, .gbuffer_slot = 4, .camera_slot = 1, .sun_direction = 4, .ao_slot = 1},
+    {.shader_hash = 0x0989C3CE, .standard = true, .gbuffer_slot = 4, .camera_slot = 1, .sun_direction = 4, .ao_slot = 1, .shadowless = true},
     {.shader_hash = 0x2599D799, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4},
     {.shader_hash = 0x76E178F0, .standard = true, .gbuffer_slot = 6, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 3},
     {.shader_hash = 0xA137BA4D, .standard = true, .gbuffer_slot = 3, .camera_slot = 1, .sun_direction = 4},
     {.shader_hash = 0x3120FEA6, .gbuffer_slot = 5, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 3},
-    {.shader_hash = 0x43A9A4D2, .gbuffer_slot = 3, .camera_slot = 1, .sun_direction = 4, .ao_slot = 1},
+    {.shader_hash = 0x43A9A4D2, .gbuffer_slot = 3, .camera_slot = 1, .sun_direction = 4, .ao_slot = 1, .shadowless = true},
     {.shader_hash = 0x66D6229E, .gbuffer_slot = 6, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4},
     {.shader_hash = 0xD38FA7E4, .gbuffer_slot = 6, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4},
     // The game's MSAA (*_ms; its G-buffer multisampled, the camera as the others').
-    {.shader_hash = 0x0EFE48EB, .standard = true, .gbuffer_slot = 4, .camera_slot = 1, .sun_direction = 4, .ao_slot = 1},  // slm_edges
+    {.shader_hash = 0x0EFE48EB, .standard = true, .gbuffer_slot = 4, .camera_slot = 1, .sun_direction = 4, .ao_slot = 1, .shadowless = true},  // slm_edges
     {.shader_hash = 0x3E215AAC, .standard = true, .gbuffer_slot = 6, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 3},  // slm_edges
-    {.shader_hash = 0x464036D6, .standard = true, .gbuffer_slot = 4, .camera_slot = 1, .sun_direction = 4, .ao_slot = 1},  // slm_interior
+    {.shader_hash = 0x464036D6, .standard = true, .gbuffer_slot = 4, .camera_slot = 1, .sun_direction = 4, .ao_slot = 1, .shadowless = true},  // slm_interior
     {.shader_hash = 0x5B17424A, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4},  // slm_interior
     {.shader_hash = 0x6D3D2B69, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4},  // slm_edges
     {.shader_hash = 0x707B069C, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4},  // slm_interior
@@ -1601,8 +1605,8 @@ constexpr std::array<twattila::light_bounce::SunDraw, 25> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0x32FC67C6, .gbuffer_slot = 5, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 3},  // skinlm_edges
     {.shader_hash = 0x5835F96C, .gbuffer_slot = 6, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4},  // skinlm_interior
     {.shader_hash = 0xA8D1CDD2, .gbuffer_slot = 5, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 3},  // skinlm_interior
-    {.shader_hash = 0xB9910A51, .gbuffer_slot = 3, .camera_slot = 1, .sun_direction = 4, .ao_slot = 1},  // skinlm_edges
-    {.shader_hash = 0xD07380B1, .gbuffer_slot = 3, .camera_slot = 1, .sun_direction = 4, .ao_slot = 1},  // skinlm_interior
+    {.shader_hash = 0xB9910A51, .gbuffer_slot = 3, .camera_slot = 1, .sun_direction = 4, .ao_slot = 1, .shadowless = true},  // skinlm_edges
+    {.shader_hash = 0xD07380B1, .gbuffer_slot = 3, .camera_slot = 1, .sun_direction = 4, .ao_slot = 1, .shadowless = true},  // skinlm_interior
     {.shader_hash = 0xE1707311, .gbuffer_slot = 6, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4},  // skinlm_edges
     {.shader_hash = 0xE885C018, .gbuffer_slot = 6, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 4},  // skinlm_interior
 }};
@@ -1757,7 +1761,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
                     "settings. The rest of this page at its default. Needs an upscaler (Anti-Aliasing above).\n"
                     "On NVIDIA also turns DLSS Ray Reconstruction on. Elsewhere Experimental, slower: its own denoisers.",
     .shadow_tooltip = "Game's Shadow Maps: the original. Bend Screen-Space Shadows: those plus fine contact shadows from\n"
-                      "what is on screen (Bend Studio's; soldiers, weapons, grass; needs in-game shadows on).\n"
+                      "what is on screen (Bend Studio's; soldiers, weapons, grass).\n"
                       "DXR: DirectX Raytracing, the sun's shadow from rays in place of the game's shadow maps and of Bend's.\n"
                       "Needs an upscaler.",
     .ao_tooltip = "Soft shadows in corners and where objects meet the ground. Keep in-game SSAO on for all of these.\n"
