@@ -1,0 +1,1283 @@
+// The Light Bounce's apply at the render resolution and its composite (R-2385: d_gi_ambient_1220.md rev 4.1, W4 and W7;
+// G4 and G6), through light_bounce.hpp itself (OnSunDraw, EndRun, OnRunEnd, SwitchTwin) on a D3D11 device with ReShade's
+// command list mocked, a made-up G-buffer and made-up sun draws. WARP is the gate; the RTX 5090 runs the same (the write's
+// rounding is its own).
+//
+// The bars (the design's, written before the code; they may only tighten):
+//  1. (G4) At scale 1 with a denoiser on this bounce (Ray Reconstruction, NRD on the rays' bounce, ours) the added light is
+//     diffuse colour x bounce[texel] x strength, bit for bit, on every lighting model alike (RTXPT DeferredLightingCombine
+//     .hlsl:68; per draw also x the game's share where a test binds it), and its neighbours' correlation on independent noise at
+//     most 0.01; with none, or NRD on without the rays' bounce, today's window (correlation >= 0.3, the control). Directional:
+//     one texel's own gain, within 1e-4 of it; at least half of the pixels take a gain off 1.
+//  2. (G6 (a)) material_id is the stencil byte at every pixel of the view, the targets after it the ones before it.
+//  3. (G6 (b)) The added light alone (a black sun draw, fp32): the pixels above 0 are the same set per draw and by the
+//     composite, on every class, share, scale and form; the largest difference is printed.
+//  4. (G6 (c)) Into the RGBA16F twin: at most 1 fp16 step per channel between the two at every pixel, the mean signed
+//     difference within -0.6 to +0.1 step, pixels without added light bit for bit, alpha 1; the kept share (stored change /
+//     added) at least 0.95 per channel in both, on random light and on a faint case (added 1 % to 3 % of the light).
+//  5. (G6 (e)) After the composite every shader resource slot of the six stages, the targets, the depth view, the output and
+//     compute unordered access views, the compute shader, its constants and the predicate are what they were, and a reader of
+//     the light (PS t1, PS t6, CS t3) sees the composite's light. A predicate that skips, set before the run's first draw or
+//     after its last, skips neither the camera's copy, material_id nor the composite, and still skips the game's next draw.
+//  6. (G6 (f)) OnRunEnd before a command whose own callback copies the light; the camera's constants written after the run's
+//     last draw change nothing; written inside the run (CameraUploaded) they end it at the next draw.
+//  7. (G6 (g)) Each ending command gives one composite, the next one none; a sun draw gives none. Draws that cannot join (a
+//     ninth, an overlapping stencil value, two stencil tests with nothing culled, blending, a depth test, another camera, a
+//     scissor, the game's share bound): the light after the frame within bar 4's step of the per-draw frame's (2 steps where a draw blends).
+//  8. (G6 (d), the module's half) SwitchTwin: rgb as the game's buffer held it bit for bit, alpha 1; slots and targets that
+//     held the game's hold the clone's views; refused with one line without a rule, or with a blend that reads alpha.
+//  9. (the NVIDIA check, 12-22) The RT/PT preset's bounce rays reach 1000 m (RTXPT RTGI.hlsl:108 TMax).
+// Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there).
+// tests.exe <repository root>; exit 0 = every bar holds.
+
+#define RENODX_TW_TRACED_GI_FORM
+#define ImTextureID ImU64
+
+#include <windows.h>
+#include <d3d11_4.h>
+#include <d3dcompiler.h>
+#include <DirectXPackedVector.h>
+#include <wrl/client.h>
+#include <deps/imgui/imgui.h>
+#include <include/reshade.hpp>
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <random>
+#include <string>
+#include <vector>
+
+#include "../tw_device.hpp"
+#include "src/games/twattila/light_bounce.hpp"
+#include "src/games/twattila/material_id.hpp"
+#include "src/games/twattila/rays_preset.hpp"
+#include "test/tw_particle_history/mock_reshade.hpp"
+
+extern "C" __declspec(dllexport) const char* const NAME = "Light Bounce composite test";
+static std::vector<std::string> log_lines;
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { log_lines.emplace_back(message); }
+
+namespace {
+
+using Microsoft::WRL::ComPtr;
+namespace bounce = twattila::light_bounce;
+namespace module = twattila::light_bounce::internal;
+namespace packed = DirectX::PackedVector;
+namespace action = renodx::utils::command_action;
+
+int failures = 0;
+void Bar(int bar, bool passed, const std::string& what) {
+  failures += passed ? 0 : 1;
+  std::printf("%s bar %d: %s\n", passed ? "PASS" : "FAIL", bar, what.c_str());
+}
+void Need(bool made, const char* what) {
+  if (made) return;
+  std::printf("SETUP FAILED: %s\n", what);
+  std::exit(2);
+}
+
+ComPtr<ID3D11Device> device;
+ComPtr<ID3D11DeviceContext> context;
+
+struct List : mock::CommandList {
+  void get_private_data(const uint8_t[16], uint64_t* data) const override { *data = 0; }
+  void set_private_data(const uint8_t[16], const uint64_t) override {}
+};
+mock::Device mock_device;
+List commands;
+
+using Half4 = std::array<uint16_t, 4>;
+using Float4 = std::array<float, 4>;
+
+struct Texture {
+  ComPtr<ID3D11Texture2D> texture;
+  ComPtr<ID3D11ShaderResourceView> srv;
+  ComPtr<ID3D11RenderTargetView> rtv;
+  ComPtr<ID3D11UnorderedAccessView> uav;
+};
+constexpr UINT ALL_BINDS = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS;
+
+Texture Make(UINT width, UINT height, DXGI_FORMAT format, UINT bind, const void* texels = nullptr, UINT texel_bytes = 0) {
+  const D3D11_TEXTURE2D_DESC desc = {width, height, 1, 1, format, {1, 0}, D3D11_USAGE_DEFAULT, bind, 0, 0};
+  const D3D11_SUBRESOURCE_DATA data = {texels, width * texel_bytes, 0};
+  Texture made;
+  Need(SUCCEEDED(device->CreateTexture2D(&desc, texels != nullptr ? &data : nullptr, &made.texture)), "a texture");
+  if ((bind & D3D11_BIND_DEPTH_STENCIL) != 0) return made;
+  if ((bind & D3D11_BIND_SHADER_RESOURCE) != 0) Need(SUCCEEDED(device->CreateShaderResourceView(made.texture.Get(), nullptr, &made.srv)), "a view");
+  if ((bind & D3D11_BIND_RENDER_TARGET) != 0) Need(SUCCEEDED(device->CreateRenderTargetView(made.texture.Get(), nullptr, &made.rtv)), "a target");
+  if ((bind & D3D11_BIND_UNORDERED_ACCESS) != 0) {
+    Need(SUCCEEDED(device->CreateUnorderedAccessView(made.texture.Get(), nullptr, &made.uav)), "a write view");
+  }
+  return made;
+}
+
+template <typename Texel>
+std::vector<Texel> Read(ID3D11Texture2D* texture) {
+  const twattila::PredicateOff predicate_off(context.Get());
+  D3D11_TEXTURE2D_DESC desc;
+  texture->GetDesc(&desc);
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Texture2D> staging;
+  Need(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &staging)), "a staging texture");
+  context->CopyResource(staging.Get(), texture);
+  D3D11_MAPPED_SUBRESOURCE mapped;
+  Need(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "a map");
+  std::vector<Texel> texels(size_t{desc.Width} * desc.Height);
+  for (UINT row = 0; row < desc.Height; ++row) {
+    std::memcpy(&texels[size_t{row} * desc.Width], static_cast<const char*>(mapped.pData) + size_t{row} * mapped.RowPitch, desc.Width * sizeof(Texel));
+  }
+  context->Unmap(staging.Get(), 0);
+  return texels;
+}
+
+ComPtr<ID3D11Buffer> Constants(const void* data, UINT bytes) {
+  const D3D11_BUFFER_DESC desc = {bytes, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+  const D3D11_SUBRESOURCE_DATA init = {data, 0, 0};
+  ComPtr<ID3D11Buffer> buffer;
+  Need(SUCCEEDED(device->CreateBuffer(&desc, &init, &buffer)), "a constant buffer");
+  return buffer;
+}
+
+float Un(uint16_t half) { return packed::XMConvertHalfToFloat(half); }
+// fp16's step at a stored value.
+double Step(uint16_t half) { return std::ldexp(1.0, std::max((half >> 10) & 31, 1) - 25); }
+
+std::wstring attila_folder;  // <root>\src\games\twattila\, for the reference shader's includes
+
+constexpr const char* SHADERS = R"(
+Texture2D<float4> t_pattern : register(t10);
+float4 SunPs(float4 position : SV_Position) : SV_Target0 { return float4(t_pattern.Load(int3(position.xy, 0)).rgb, 1.f); }
+float4 DepthPs(float4 position : SV_Position) : SV_Target0 { return float4(0.25f, 0.5f, 0.125f, 1.f); }
+Texture2D<float4> t_light1 : register(t1);
+Texture2D<float4> t_light6 : register(t6);
+Texture2D<float4> t_light3 : register(t3);
+RWTexture2D<float4> u_read : register(u2);
+float4 Read1Ps(float4 position : SV_Position) : SV_Target0 { return t_light1.Load(int3(position.xy, 0)); }
+float4 Read6Ps(float4 position : SV_Position) : SV_Target0 { return t_light6.Load(int3(position.xy, 0)); }
+[numthreads(8, 8, 1)]
+void Read3Cs(uint3 id : SV_DispatchThreadID) { u_read[id.xy] = t_light3.Load(int3(id.xy, 0)); }
+)";
+// The apply's form written out beside it: a texel's bounce x the diffuse colour, Directional's gain of that texel alone.
+constexpr const char* REFERENCE = R"(
+#define LIGHT_BOUNCE_DIRECTIONAL
+#include "light_bounce.hlsli"
+#include "bitmask_sh.hlsli"
+#include "light_bounce_geometry.hlsli"
+Texture2D<float4> t_bounce : register(t41);
+Texture2D<float4> t_share : register(t52);
+Texture2D<float4> t_sh : register(t56);
+Texture2D<float> t_zonal : register(t57);
+float4 main(float4 v0 : SV_Position) : SV_Target0 {
+  const int2 p = int2(v0.xy);
+  float3 light = t_bounce.Load(int3(p, 0)).rgb;
+  float gain = 1.f;
+  if (LB.directional > 0.5f) {
+    const float3 position = BounceViewPosition(p);
+    const float3 view = -position / length(position);
+    const float3 n = BitmaskShFacing(BounceViewNormal(p), view);
+    const float3 traced = BitmaskShFacing(LoadGeometry(p, 0u, 0u).normal, view);
+    if (dot(traced, n) > 0.f) {
+      const float y0 = dot(light, BITMASK_SH_LUMINANCE);
+      const float4 g_w = t_sh.Load(int3(p, 0));
+      const BitmaskShLight pinned = BitmaskShPinned(g_w.xyz, t_zonal.Load(int3(p, 0)), traced);
+      gain = clamp(BitmaskShEvaluate(y0, float4(pinned.g, pinned.w), pinned.zonal, n) / max(y0, 0.01f * y0 + 1e-6f), 0.f, 4.f);
+      light *= gain;
+    }
+  }
+  const float share = t_share.Load(int3(5, 0, 0)).w;
+  return float4(BounceDiffuseAlbedo(p) * light * LB.strength * ((share > 0.f) ? share : 1.f), gain);
+}
+)";
+
+ComPtr<ID3DBlob> Compile(const char* source, const char* entry, const char* target) {
+  struct Include : ID3DInclude {
+    HRESULT __stdcall Open(D3D_INCLUDE_TYPE, LPCSTR name, LPCVOID, LPCVOID* data, UINT* bytes) override {
+      const std::string file(name);
+      FILE* opened = _wfopen((attila_folder + std::wstring(file.begin(), file.end())).c_str(), L"rb");
+      if (opened == nullptr) return E_FAIL;
+      std::fseek(opened, 0, SEEK_END);
+      *bytes = static_cast<UINT>(std::ftell(opened));
+      std::fseek(opened, 0, SEEK_SET);
+      auto* text = new char[*bytes];
+      std::fread(text, 1, *bytes, opened);
+      std::fclose(opened);
+      *data = text;
+      return S_OK;
+    }
+    HRESULT __stdcall Close(LPCVOID data) override {
+      delete[] static_cast<const char*>(data);
+      return S_OK;
+    }
+  } include;
+  ComPtr<ID3DBlob> code;
+  ComPtr<ID3DBlob> errors;
+  if (FAILED(D3DCompile(source, std::strlen(source), "tests.cpp", nullptr, &include, entry, target,
+                        D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY, 0, &code, &errors))) {
+    std::printf("%s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "no compiler message");
+  }
+  Need(code != nullptr, entry);
+  return code;
+}
+ComPtr<ID3D11PixelShader> Pixel(const char* source, const char* entry) {
+  const auto code = Compile(source, entry, "ps_5_0");
+  ComPtr<ID3D11PixelShader> shader;
+  Need(SUCCEEDED(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader)), entry);
+  return shader;
+}
+
+struct Shaders {
+  ComPtr<ID3D11VertexShader> full_screen;
+  ComPtr<ID3D11PixelShader> sun;
+  ComPtr<ID3D11PixelShader> colour;
+  ComPtr<ID3D11PixelShader> read1;
+  ComPtr<ID3D11PixelShader> read6;
+  ComPtr<ID3D11ComputeShader> read3;
+  ComPtr<ID3D11PixelShader> reference;
+} shaders;
+
+std::mt19937 random(2385);
+float Uniform(float low, float high) { return std::uniform_real_distribution<float>(low, high)(random); }
+
+// One size's inputs: the G-buffer, the stencil, the camera, the bounce and Directional's views.
+constexpr std::array<uint8_t, 16> STENCILS = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0x81, 0x83, 0x41, 0x43, 0x81, 0};
+struct Scene {
+  UINT width = 0;
+  UINT height = 0;
+  UINT view_width = 0;
+  UINT view_height = 0;
+  UINT scale = 1;
+  bool directional = false;
+  std::array<Texture, 3> gbuffer;
+  Texture depth;
+  ComPtr<ID3D11DepthStencilView> dsv;
+  ComPtr<ID3D11ShaderResourceView> depth_view;
+  std::vector<uint8_t> stencil;
+  std::vector<float> camera_values;
+  ComPtr<ID3D11Buffer> camera;
+  Texture share;
+  Texture pattern;       // what a sun draw writes
+  Texture pattern_black;
+};
+
+struct SceneOptions {
+  UINT width = 256;
+  UINT height = 144;
+  float render_share = 1.f;
+  UINT scale = 1;
+  bool directional = false;
+  bool plain_surface = false;  // one colour, one normal (bar 1's correlation)
+  float bounce = 1.f;          // the bounce's largest value
+};
+
+Scene MakeScene(const SceneOptions& options) {
+  Scene scene = {.width = options.width, .height = options.height, .scale = options.scale, .directional = options.directional};
+  scene.view_width = static_cast<UINT>(std::lround(options.width * options.render_share));
+  scene.view_height = static_cast<UINT>(std::lround(options.height * options.render_share));
+  const size_t count = size_t{scene.width} * scene.height;
+  std::vector<uint32_t> normals(count);
+  std::vector<uint32_t> colours(count);
+  std::vector<uint32_t> others(count);
+  std::vector<uint32_t> depths(count);
+  std::vector<Float4> pattern(count);
+  const auto byte = [](float value) { return static_cast<uint32_t>(std::lround(std::clamp(value, 0.f, 1.f) * 255.f)); };
+  for (size_t index = 0; index < count; ++index) {
+    const UINT x = static_cast<UINT>(index % scene.width);
+    const float tilt = options.plain_surface ? 0.f : 0.6f;
+    const float nx = Uniform(-tilt, tilt);
+    const float ny = Uniform(-tilt, tilt);
+    const float nz = -std::sqrt(1.f - (nx * nx + ny * ny) * 0.9f);
+    normals[index] = byte(nx * 0.5f + 0.5f) | (byte(ny * 0.5f + 0.5f) << 8) | (byte(nz * 0.5f + 0.5f) << 16) | (128u << 24);
+    colours[index] = options.plain_surface ? 0x00C0C0C0u
+                                           : (byte(Uniform(0.1f, 1.f)) | (byte(Uniform(0.1f, 1.f)) << 8) | (byte(Uniform(0.1f, 1.f)) << 16)
+                                              | (byte(Uniform(0.f, 0.6f)) << 24));
+    others[index] = 0x40404040u;
+    scene.stencil.push_back(STENCILS[(x * STENCILS.size()) / scene.width]);
+    // A slope, with a step in the middle: windows on and off one plane.
+    const float depth = 0.5f + 0.0001f * static_cast<float>(x) + ((index / scene.width) > scene.height / 3 ? 0.1f : 0.f);
+    depths[index] = (uint32_t{scene.stencil.back()} << 24) | static_cast<uint32_t>(depth * 16777215.f);
+    pattern[index] = {Uniform(0.01f, 4.f), Uniform(0.01f, 4.f), Uniform(0.01f, 4.f), 1.f};
+  }
+  scene.gbuffer[0] = Make(scene.width, scene.height, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS, normals.data(), 4);
+  scene.gbuffer[1] = Make(scene.width, scene.height, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS, colours.data(), 4);
+  scene.gbuffer[2] = Make(scene.width, scene.height, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS, others.data(), 4);
+  scene.depth = Make(scene.width, scene.height, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE, depths.data(), 4);
+  // As the game's: read-only in depth alone.
+  const D3D11_DEPTH_STENCIL_VIEW_DESC dsv = {DXGI_FORMAT_D24_UNORM_S8_UINT, D3D11_DSV_DIMENSION_TEXTURE2D, D3D11_DSV_READ_ONLY_DEPTH, {{0}}};
+  Need(SUCCEEDED(device->CreateDepthStencilView(scene.depth.texture.Get(), &dsv, &scene.dsv)), "the depth view");
+  const D3D11_SHADER_RESOURCE_VIEW_DESC srv = {.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
+                                               .Texture2D = {.MipLevels = 1}};
+  Need(SUCCEEDED(device->CreateShaderResourceView(scene.depth.texture.Get(), &srv, &scene.depth_view)), "the depth channel");
+  // camera_VS_PS: the view the identity, a perspective whose inverse gives (ndc.xy, 1, 1 / z) (light_bounce.hlsli).
+  scene.camera_values.assign(4 * 32, 0.f);
+  auto& camera = scene.camera_values;
+  for (size_t index = 0; index < 4; ++index) camera[(1 + index) * 4 + index] = 1.f;
+  camera[17 * 4 + 0] = 1.f;
+  camera[18 * 4 + 1] = 1.f;
+  camera[19 * 4 + 3] = 1.f;   // z = 1
+  camera[20 * 4 + 2] = 0.2f;  // w = 0.2 depth + 0.1
+  camera[20 * 4 + 3] = 0.1f;
+  camera[29 * 4 + 0] = static_cast<float>(scene.view_width);
+  camera[29 * 4 + 1] = static_cast<float>(scene.view_height);
+  camera[29 * 4 + 2] = 1.f / static_cast<float>(scene.view_width);
+  camera[29 * 4 + 3] = 1.f / static_cast<float>(scene.view_height);
+  scene.camera = Constants(camera.data(), static_cast<UINT>(camera.size() * 4));
+  const std::array<Float4, 8> share = {Float4{}, {}, {}, {}, {}, Float4{0.f, 0.f, 0.f, 0.6f}, {}, {}};
+  scene.share = Make(8, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE, share.data(), 16);
+  scene.pattern = Make(scene.width, scene.height, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE, pattern.data(), 16);
+  std::ranges::fill(pattern, Float4{0.f, 0.f, 0.f, 1.f});
+  scene.pattern_black = Make(scene.width, scene.height, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE, pattern.data(), 16);
+
+  // The module's own objects at this size, as after a trace this frame: the bounce, Directional's views, its geometry.
+  auto& runtime = module::runtime;
+  runtime.objects = {};
+  runtime.run = {};
+  twattila::frame_history::render_width = scene.view_width;
+  twattila::frame_history::render_height = scene.view_height;
+  runtime.display_width = scene.width;
+  runtime.display_height = scene.height;
+  runtime.directional = options.directional;
+  runtime.denoise = false;
+  runtime.settings = {.strength = 0.85f, .scale = static_cast<float>(options.scale)};
+  ++runtime.frame;
+  const D3D11_TEXTURE2D_DESC light = {scene.width, scene.height, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, ALL_BINDS, 0, 0};
+  Need(module::Prepare(context.Get(), device.Get(), light, DXGI_FORMAT_R16G16B16A16_FLOAT, options.scale, options.directional), "the module's objects");
+  auto& objects = runtime.objects;
+  objects.traced_frame = runtime.frame;
+  objects.traced_rays = true;
+  objects.sh_traced = options.directional;
+  runtime.settings.directional = options.directional ? 1.f : 0.f;
+  const UINT width = (scene.width + options.scale - 1) / options.scale;
+  const UINT height = (scene.height + options.scale - 1) / options.scale;
+  std::vector<Half4> kept(size_t{width} * height);
+  std::vector<Half4> smoothed(kept.size());
+  std::vector<Half4> directions(kept.size());
+  std::vector<uint16_t> zonals(kept.size());
+  std::vector<std::array<uint32_t, 2>> geometry(kept.size());
+  for (size_t index = 0; index < kept.size(); ++index) {
+    const size_t x = std::min<size_t>((index % width) * options.scale, scene.width - 1);
+    const size_t y = std::min<size_t>((index / width) * options.scale, scene.height - 1);
+    const float depth = static_cast<float>(depths[y * scene.width + x] & 0xFFFFFFu) / 16777215.f;
+    const float w = 1.f / (0.2f * depth + 0.1f);
+    const float u = ((static_cast<float>(x) + 0.5f) * camera[29 * 4 + 2]) * 2.f - 1.f;
+    const float v = ((static_cast<float>(y) + 0.5f) * camera[29 * 4 + 3]) * -2.f + 1.f;
+    const uint16_t distance = packed::XMConvertFloatToHalf(std::sqrt(u * u + v * v + 1.f) * w);
+    const auto value = [&](float most) { return packed::XMConvertFloatToHalf(Uniform(0.02f * most, most)); };
+    kept[index] = {value(options.bounce), value(options.bounce), value(options.bounce), distance};
+    smoothed[index] = {value(options.bounce), value(options.bounce), value(options.bounce), distance};
+    directions[index] = {packed::XMConvertFloatToHalf(Uniform(-0.2f, 0.2f)), packed::XMConvertFloatToHalf(Uniform(-0.2f, 0.2f)),
+                         packed::XMConvertFloatToHalf(Uniform(-0.4f, 0.f)), packed::XMConvertFloatToHalf(Uniform(0.f, 0.3f))};
+    zonals[index] = packed::XMConvertFloatToHalf(Uniform(-0.05f, 0.05f));
+    // light_bounce_geometry.hlsli's texel: the depth's bits, the normal (its encoding: any bits decode to a unit vector).
+    geometry[index] = {std::bit_cast<uint32_t>(depth), static_cast<uint32_t>(random())};
+  }
+  const auto fill = [&](ID3D11Texture2D* texture, const void* texels, UINT texel_bytes) {
+    context->UpdateSubresource(texture, 0, nullptr, texels, width * texel_bytes, 0);
+  };
+  fill(objects.history[objects.history_index].texture.Get(), kept.data(), 8);
+  fill(objects.denoised.texture.Get(), smoothed.data(), 8);
+  fill(objects.prepared_geometry.texture.Get(), geometry.data(), 8);
+  if (options.directional) {
+    for (const module::ShTargets* sh : {&objects.history_sh[objects.history_index], &objects.denoised_sh}) {
+      fill(sh->direction.texture.Get(), directions.data(), 8);
+      fill(sh->zonal.texture.Get(), zonals.data(), 2);
+    }
+  }
+  twattila::material_id::Update();
+  return scene;
+}
+
+// One sun draw of a frame.
+struct Sun {
+  UINT reference = 1;
+  UINT read_mask = 3;
+  D3D11_COMPARISON_FUNC function = D3D11_COMPARISON_EQUAL;
+  bool share = false;
+  bool blends = false;
+  bool tests_depth = false;
+  bool two_faces = false;
+  bool scissor = false;
+  ID3D11Buffer* camera = nullptr;  // null: the scene's
+  bool black = false;
+};
+constexpr Sun SLM = {.reference = 1};
+constexpr Sun SKINLM = {.reference = 3};
+constexpr Sun FOLIAGE = {.reference = 3, .share = true};  // the game's share of its ambient, as the test arm binds it
+
+ID3D11UnorderedAccessView* twin_write = nullptr;
+ID3D11Texture2D* twin_texture = nullptr;
+
+const bounce::SunDraw ROW = {.standard = false, .gbuffer_slot = 0, .camera_slot = 0};
+
+void SetFrame(const Scene& scene, const Texture& light) {
+  context->ClearState();
+  const D3D11_VIEWPORT viewport = {0.f, 0.f, static_cast<float>(scene.view_width), static_cast<float>(scene.view_height), 0.f, 1.f};
+  context->RSSetViewports(1, &viewport);
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context->VSSetShader(shaders.full_screen.Get(), nullptr, 0);
+  context->OMSetRenderTargets(1, light.rtv.GetAddressOf(), scene.dsv.Get());
+}
+
+// The game's sun draw as the add-on's callback sees it: the module draws it, or the test does after it (no bypass).
+void DrawSun(const Scene& scene, const Texture& light, const Sun& sun) {
+  D3D11_DEPTH_STENCIL_DESC stencil = {.DepthEnable = sun.tests_depth, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_GREATER_EQUAL,
+                                      .StencilEnable = TRUE, .StencilReadMask = static_cast<UINT8>(sun.read_mask), .StencilWriteMask = 0};
+  stencil.FrontFace = {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, sun.function};
+  stencil.BackFace = stencil.FrontFace;
+  if (sun.two_faces) {
+    stencil.BackFace.StencilFunc = D3D11_COMPARISON_NEVER;
+  }
+  ComPtr<ID3D11DepthStencilState> stencil_state;
+  Need(SUCCEEDED(device->CreateDepthStencilState(&stencil, &stencil_state)), "a stencil state");
+  D3D11_BLEND_DESC blend = {};
+  blend.RenderTarget[0] = {sun.blends, D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_ZERO, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, 15};
+  ComPtr<ID3D11BlendState> blend_state;
+  Need(SUCCEEDED(device->CreateBlendState(&blend, &blend_state)), "a blend state");
+  const D3D11_RASTERIZER_DESC raster = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE, .ScissorEnable = sun.scissor};
+  ComPtr<ID3D11RasterizerState> raster_state;
+  Need(SUCCEEDED(device->CreateRasterizerState(&raster, &raster_state)), "a rasterizer state");
+  const D3D11_RECT half = {0, 0, static_cast<LONG>(scene.view_width / 2), static_cast<LONG>(scene.view_height)};
+  context->RSSetScissorRects(1, &half);
+  context->RSSetState(raster_state.Get());
+  context->OMSetDepthStencilState(stencil_state.Get(), sun.reference);
+  context->OMSetBlendState(blend_state.Get(), nullptr, 0xFFFFFFFF);
+  context->PSSetShader(shaders.sun.Get(), nullptr, 0);
+  const std::array<ID3D11ShaderResourceView*, 4> gbuffer = {scene.gbuffer[0].srv.Get(), scene.gbuffer[1].srv.Get(), scene.gbuffer[2].srv.Get(),
+                                                            scene.depth_view.Get()};
+  context->PSSetShaderResources(0, 4, gbuffer.data());
+  context->PSSetShaderResources(10, 1, (sun.black ? scene.pattern_black : scene.pattern).srv.GetAddressOf());
+  context->PSSetShaderResources(module::SHARE_SLOT, 1, sun.share ? scene.share.srv.GetAddressOf() : std::array<ID3D11ShaderResourceView*, 1>{}.data());
+  ID3D11Buffer* camera = (sun.camera != nullptr ? sun.camera : scene.camera.Get());
+  context->PSSetConstantBuffers(0, 1, &camera);
+  if (module::composite_form.load() == module::FORM_COMPOSITE) {
+    twattila::material_id::Write(context.Get(), device.Get(), scene.depth_view.Get(), {scene.view_width, scene.view_height});
+  }
+  action::CommandContext<action::DrawArguments> command = {.cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = &ROW};
+  if (!bounce::OnSunDraw.template operator()<bounce::SunDraw>(command).bypass) context->Draw(3, 0);
+}
+
+int composites = 0;
+bool End() {
+  const bool ran = bounce::EndRun(context.Get());
+  composites += ran ? 1 : 0;
+  return ran;
+}
+
+void SetForm(const Texture* twin, int form) {
+  twin_texture = twin != nullptr ? twin->texture.Get() : nullptr;
+  twin_write = twin != nullptr ? twin->uav.Get() : nullptr;
+  module::twin_of.store([](ID3D11Texture2D* light) { return light == twin_texture ? twin_write : nullptr; });
+  module::material_id_of.store(&twattila::material_id::View);
+  module::composite_form.store(form);
+}
+
+// A frame's draws in one form into a new light buffer: `between` after the draw it is asked for (its index).
+Texture RunFrame(const Scene& scene, const std::vector<Sun>& suns, int form, DXGI_FORMAT format, const std::function<void(size_t)>& between = {}) {
+  std::vector<Float4> start(size_t{scene.width} * scene.height, Float4{0.5f, 0.25f, 0.125f, 1.f});
+  Texture light = Make(scene.width, scene.height, format, ALL_BINDS);
+  constexpr Float4 START = {0.5f, 0.25f, 0.125f, 1.f};
+  context->ClearRenderTargetView(light.rtv.Get(), START.data());
+  // The scene's trace belongs to this light too: another format would make the module's textures anew, black (Prepare).
+  module::runtime.objects.light_desc.Format = format;
+  module::runtime.objects.light_view_format = format;
+  SetForm(&light, form);
+  twattila::material_id::Update();
+  SetFrame(scene, light);
+  for (size_t index = 0; index < suns.size(); ++index) {
+    DrawSun(scene, light, suns[index]);
+    if (between) between(index);
+  }
+  End();
+  return light;
+}
+
+bool Covered(const Sun& sun, uint8_t stencil) {
+  return module::StencilPasses({.read_mask = sun.read_mask, .function = static_cast<uint32_t>(sun.function), .reference = sun.reference}, stencil);
+}
+
+struct Distance {
+  double most = 0;       // steps
+  double mean = 0;       // signed, second - first
+  size_t alpha_off = 0;
+  size_t uncovered_off = 0;
+  double added_share = 0;  // the added light / the game's under it
+  std::array<double, 3> kept_first = {};
+  std::array<double, 3> kept_second = {};
+};
+
+// Two fp16 pictures: `game` the frame without any added light, `added` the fp32 light alone.
+Distance Compare(const std::vector<Half4>& first, const std::vector<Half4>& second, const std::vector<Half4>& game, const std::vector<Float4>& added) {
+  Distance distance;
+  size_t lit = 0;
+  double under = 0;
+  std::array<double, 3> all = {};
+  for (size_t index = 0; index < first.size(); ++index) {
+    distance.alpha_off += (Un(first[index][3]) != 1.f || Un(second[index][3]) != 1.f) ? 1 : 0;
+    for (size_t channel = 0; channel < 3; ++channel) {
+      const double a = Un(first[index][channel]);
+      const double b = Un(second[index][channel]);
+      if (added[index][channel] > 0.f) {
+        const double steps = (b - a) / Step(std::max(first[index][channel], second[index][channel]));
+        distance.most = std::max(distance.most, std::abs(steps));
+        distance.mean += steps;
+        ++lit;
+        all[channel] += added[index][channel];
+        under += Un(game[index][channel]);
+        distance.kept_first[channel] += a - Un(game[index][channel]);
+        distance.kept_second[channel] += b - Un(game[index][channel]);
+      } else {
+        distance.uncovered_off += (first[index][channel] != second[index][channel]) ? 1 : 0;
+      }
+    }
+  }
+  distance.mean /= static_cast<double>(std::max<size_t>(lit, 1));
+  distance.added_share = (all[0] + all[1] + all[2]) / under;
+  for (size_t channel = 0; channel < 3; ++channel) {
+    distance.kept_first[channel] /= all[channel];
+    distance.kept_second[channel] /= all[channel];
+  }
+  return distance;
+}
+
+std::string Text(const char* format, auto... values) {
+  std::array<char, 512> text = {};
+  std::snprintf(text.data(), text.size(), format, values...);
+  return text.data();
+}
+
+double Correlation(const std::vector<Float4>& light, UINT width, UINT height) {
+  double sum = 0;
+  double squares = 0;
+  double products = 0;
+  size_t count = 0;
+  for (UINT y = 0; y < height / 3; ++y) {
+    for (UINT x = 0; x + 1 < width; ++x) {
+      sum += light[size_t{y} * width + x][1];
+      ++count;
+    }
+  }
+  const double mean = sum / static_cast<double>(count);
+  for (UINT y = 0; y < height / 3; ++y) {
+    for (UINT x = 0; x + 1 < width; ++x) {
+      const double a = light[size_t{y} * width + x][1] - mean;
+      squares += a * a;
+      products += a * (light[size_t{y} * width + x + 1][1] - mean);
+    }
+  }
+  return products / squares;
+}
+
+constexpr Sun ALL = {.reference = 0, .read_mask = 0, .function = D3D11_COMPARISON_ALWAYS, .black = true};
+
+// ---- 1. The apply's one texel ----
+void OneTexel() {
+  struct Route {
+    const char* name;
+    bool reconstructing;
+    bool nrd;
+    bool rays;
+    bool denoise;
+    bool direct;
+  };
+  constexpr std::array ROUTES = {Route{"Ray Reconstruction", true, false, true, false, true}, Route{"NRD, the rays' bounce", false, true, true, false, true},
+                                 Route{"our Denoiser", false, false, false, true, true}, Route{"no denoiser", false, false, true, false, false},
+                                 Route{"NRD on, not the rays' bounce", false, true, false, false, false}};
+  auto& bridge = twattila::dlaa_bridge::bridge;
+  for (const bool directional : {false, true}) {
+    for (const bool plain : {true, false}) {
+      if (directional && plain) continue;
+      const Scene scene = MakeScene({.width = 1024, .height = 768, .directional = directional, .plain_surface = plain});
+      for (const Route& route : ROUTES) {
+        bridge.reconstructing = route.reconstructing;
+        bridge.nrd_bounce = route.nrd;
+        module::runtime.objects.traced_rays = route.rays;
+        module::runtime.denoise = route.denoise;
+        for (const int form : {module::FORM_PER_DRAW, module::FORM_COMPOSITE}) {
+          Sun sun = ALL;
+          sun.share = !plain && form == module::FORM_PER_DRAW;
+          const auto light = Read<Float4>(RunFrame(scene, {sun}, form, DXGI_FORMAT_R32G32B32A32_FLOAT).texture.Get());
+          const std::string where = Text("%s, %s%s", route.name, form == module::FORM_COMPOSITE ? "composite" : "per draw", directional ? ", Directional" : "");
+          if (plain) {
+            const double correlation = Correlation(light, scene.width, scene.height);
+            Bar(1, route.direct ? std::abs(correlation) <= 0.01 : correlation >= 0.3, Text("%s: neighbours' correlation %.4f", where.c_str(), correlation));
+            continue;
+          }
+          if (!route.direct) continue;
+          // The reference over the same inputs.
+          Texture expected = Make(scene.width, scene.height, DXGI_FORMAT_R32G32B32A32_FLOAT, ALL_BINDS);
+          SetFrame(scene, expected);
+          context->OMSetRenderTargets(1, expected.rtv.GetAddressOf(), nullptr);
+          const auto& objects = module::runtime.objects;
+          const auto& sh = (route.denoise ? objects.denoised_sh : objects.history_sh[objects.history_index]);
+          std::array<ID3D11ShaderResourceView*, 18> views = {};
+          views[1] = (route.denoise ? objects.denoised : objects.history[objects.history_index]).srv.Get();
+          for (size_t channel = 0; channel < 3; ++channel) views[2 + channel] = scene.gbuffer[channel].srv.Get();
+          views[5] = scene.depth_view.Get();
+          views[7] = objects.prepared_geometry.srv.Get();
+          views[12] = sun.share ? scene.share.srv.Get() : nullptr;
+          views[16] = sh.direction.srv.Get();
+          views[17] = sh.zonal.srv.Get();
+          context->PSSetShaderResources(40, 18, views.data());
+          const std::array<ID3D11Buffer*, 2> constants = {scene.camera.Get(), objects.constants.Get()};
+          context->PSSetConstantBuffers(11, 2, constants.data());
+          context->PSSetShader(shaders.reference.Get(), nullptr, 0);
+          context->Draw(3, 0);
+          const auto truth = Read<Float4>(expected.texture.Get());
+          size_t off = 0;
+          size_t gained = 0;
+          size_t apart = 0;
+          double most = 0;
+          double gain_most = 0;  // the bar's; the light against itself (told) has no meaning where a gain cancels to about 0
+          const auto bounce_texels = Read<Half4>((route.denoise ? objects.denoised : objects.history[objects.history_index]).texture.Get());
+          for (size_t index = 0; index < truth.size(); ++index) {
+            for (size_t channel = 0; channel < 3; ++channel) {
+              off += (truth[index][channel] != light[index][channel]) ? 1 : 0;
+              const double difference = std::abs(double{truth[index][channel]} - light[index][channel]) / std::max(double{truth[index][channel]}, 1e-4);
+              most = std::max(most, difference);
+              apart += difference > 1e-4 ? 1 : 0;
+              if (truth[index][channel] == 0.f) {
+                gain_most = std::max(gain_most, light[index][channel] / 4e-5);  // a gain of 0, over the least light the scene has (0.004 x 0.02 x 0.85 x 0.6)
+              } else {
+                gain_most = std::max(gain_most, std::abs(double{truth[index][channel]} - light[index][channel]) / truth[index][channel] * truth[index][3]);
+              }
+            }
+            gained += (directional ? truth[index][3] != 1.f : (truth[index][1] > 0.f && bounce_texels[index][1] != 0)) ? 1 : 0;
+          }
+          if (directional) {
+            Bar(1, gain_most <= 1e-4 && gained * 2 >= truth.size(),
+                Text("%s: %.2e off one texel's gain at most (the light %.2e of itself, %zu channels beyond 1e-4), %zu of %zu pixels gained", where.c_str(),
+                     gain_most, most, apart, gained, truth.size()));
+          } else {
+            Bar(1, off == 0 && gained == truth.size(), Text("%s: %zu of %zu channels off colour x texel x strength%s", where.c_str(), off, truth.size() * 3, sun.share ? " x share" : ""));
+          }
+        }
+      }
+    }
+  }
+  bridge.reconstructing = false;
+  bridge.nrd_bounce = false;
+}
+
+// ---- 2-4. The composite against the per-draw apply ----
+void Forms() {
+  struct Case {
+    const char* name;
+    std::vector<Sun> suns;
+    bool split = false;  // a copy between the two draws
+  };
+  const std::vector<Case> cases = {{"slm", {SLM}}, {"skinlm", {SKINLM}}, {"slm + skinlm", {SLM, SKINLM}}, {"slm | skinlm", {SLM, SKINLM}, true}};
+  double furthest = 0;
+  size_t runs = 0;
+  bool planes = true;
+  bool coverage = true;
+  bool writes = true;
+  bool kept = true;
+  Distance worst;
+  std::array<double, 2> means = {1.0, -1.0};
+  double least_kept = 1.0;
+  std::array<double, 2> faint = {1.0, 0.0};
+  for (const float render_share : {1.f, 0.67f, 0.5f}) {
+    for (const UINT scale : {1u, 2u}) {
+      for (const bool directional : {false, true}) {
+        for (const float bounce_most : {1.f, 0.35f}) {
+          const Scene scene = MakeScene({.render_share = render_share, .scale = scale, .directional = directional, .bounce = bounce_most});
+          for (const bool denoise : {false, true}) {
+            module::runtime.denoise = denoise;
+            for (const Case& one : cases) {
+              ++runs;
+              const std::string where = Text("%s, share %.2f, scale %u%s%s%s", one.name, render_share, scale, directional ? ", Directional" : "",
+                                             denoise ? ", Denoiser" : "", bounce_most < 1.f ? ", faint" : "");
+              const auto split = [&](size_t index) {
+                if (one.split && index == 0) End();
+              };
+              std::vector<Sun> black = one.suns;
+              for (Sun& sun : black) sun.black = true;
+              composites = 0;
+              const Texture added = RunFrame(scene, black, module::FORM_COMPOSITE, DXGI_FORMAT_R32G32B32A32_FLOAT, split);
+              const int wanted = one.split ? 2 : 1;
+              if (composites != wanted) {
+                Bar(7, false, Text("%s: %d composites, not %d", where.c_str(), composites, wanted));
+              }
+              const auto by_composite = Read<Float4>(added.texture.Get());
+              // material_id: the stencil byte over the view.
+              const auto plane = Read<uint8_t>([] {
+                ComPtr<ID3D11Resource> resource;
+                twattila::material_id::View()->GetResource(&resource);
+                ComPtr<ID3D11Texture2D> texture;
+                resource.As(&texture);
+                return texture;
+              }().Get());
+              for (UINT y = 0; y < scene.view_height; ++y) {
+                for (UINT x = 0; x < scene.view_width; ++x) {
+                  planes = planes && plane[size_t{y} * scene.width + x] == scene.stencil[size_t{y} * scene.width + x];
+                }
+              }
+              const auto per_draw = Read<Float4>(RunFrame(scene, black, module::FORM_TWIN, DXGI_FORMAT_R32G32B32A32_FLOAT, split).texture.Get());
+              constexpr Float4 START = {0.5f, 0.25f, 0.125f, 1.f};
+              size_t lit = 0;
+              std::vector<Float4> light_alone(per_draw.size());
+              for (size_t index = 0; index < per_draw.size(); ++index) {
+                const size_t x = index % scene.width;
+                const bool in_view = x < scene.view_width && index / scene.width < scene.view_height;
+                const bool drawn = in_view && std::ranges::any_of(one.suns, [&](const Sun& sun) { return Covered(sun, scene.stencil[index]); });
+                for (size_t channel = 0; channel < 3; ++channel) {
+                  const float base = drawn ? 0.f : START[channel];
+                  if ((by_composite[index][channel] != base) != (per_draw[index][channel] != base)) {
+                    coverage = false;
+                  }
+                  if (!drawn) continue;
+                  lit += by_composite[index][channel] > 0.f ? 1 : 0;
+                  light_alone[index][channel] = per_draw[index][channel];
+                  furthest = std::max(furthest, std::abs(double{by_composite[index][channel]} - per_draw[index][channel]) / std::max(double{per_draw[index][channel]}, 1e-6));
+                }
+              }
+              if (lit == 0) coverage = false;
+
+              const auto twin = Read<Half4>(RunFrame(scene, one.suns, module::FORM_TWIN, DXGI_FORMAT_R16G16B16A16_FLOAT, split).texture.Get());
+              const auto composite = Read<Half4>(RunFrame(scene, one.suns, module::FORM_COMPOSITE, DXGI_FORMAT_R16G16B16A16_FLOAT, split).texture.Get());
+              const float strength = std::exchange(module::runtime.settings.strength, 1e-30f);
+              const auto game = Read<Half4>(RunFrame(scene, one.suns, module::FORM_TWIN, DXGI_FORMAT_R16G16B16A16_FLOAT, split).texture.Get());
+              module::runtime.settings.strength = strength;
+              const Distance distance = Compare(twin, composite, game, light_alone);
+              const bool good = distance.most <= 1.0 && distance.mean >= -0.6 && distance.mean <= 0.1 && distance.uncovered_off == 0 && distance.alpha_off == 0;
+              if (!good) {
+                std::printf("  %s: %.2f steps at most, mean %.3f, %zu uncovered channels off, %zu alphas off 1\n", where.c_str(), distance.most, distance.mean,
+                            distance.uncovered_off, distance.alpha_off);
+              }
+              writes = writes && good;
+              worst.most = std::max(worst.most, distance.most);
+              means = {std::min(means[0], distance.mean), std::max(means[1], distance.mean)};
+              for (size_t channel = 0; channel < 3; ++channel) {
+                least_kept = std::min({least_kept, distance.kept_first[channel], distance.kept_second[channel]});
+              }
+              kept = least_kept >= 0.95;
+              if (bounce_most < 1.f) faint = {std::min(faint[0], distance.added_share), std::max(faint[1], distance.added_share)};
+            }
+          }
+        }
+      }
+    }
+  }
+  Bar(2, planes, Text("material_id is the stencil byte in %zu runs", runs));
+  Bar(3, coverage, Text("the lit pixels are the same set in %zu runs (the added light %.2e apart at most)", runs, furthest));
+  Bar(4, writes, Text("composite against per draw in the twin: %.2f steps at most, means %.3f to %.3f", worst.most, means[0], means[1]));
+  Bar(4, kept && faint[0] >= 0.01 && faint[1] <= 0.03,
+      Text("the kept share of the added light: %.4f at least (the faint case adds %.2f %% to %.2f %%)", least_kept, faint[0] * 100.0, faint[1] * 100.0));
+}
+
+// ---- 5. The next command's state ----
+struct State {
+  std::array<std::array<ID3D11ShaderResourceView*, 128>, 6> views = {};
+  std::array<ID3D11RenderTargetView*, 8> targets = {};
+  ID3D11DepthStencilView* depth = nullptr;
+  std::array<ID3D11UnorderedAccessView*, 64> output_writes = {};
+  std::array<ID3D11UnorderedAccessView*, 64> compute_writes = {};
+  ID3D11ComputeShader* compute = nullptr;
+  std::array<ID3D11Buffer*, 14> compute_constants = {};
+  ID3D11Predicate* predicate = nullptr;
+  BOOL predicate_value = FALSE;
+  bool operator==(const State&) const = default;
+};
+
+// The pointers alone (the scene holds each object).
+State Now(UINT first_write) {
+  State state;
+  const auto drop = [](auto& slots) {
+    for (auto* object : slots) {
+      if (object != nullptr) object->Release();
+    }
+  };
+  for (size_t stage = 0; stage < module::STAGE_VIEWS.size(); ++stage) {
+    (context.Get()->*module::STAGE_VIEWS[stage].get)(0, 128, state.views[stage].data());
+    drop(state.views[stage]);
+  }
+  context->OMGetRenderTargets(8, state.targets.data(), &state.depth);
+  drop(state.targets);
+  if (state.depth != nullptr) state.depth->Release();
+  const UINT slots = twattila::UavSlots(context.Get());
+  context->OMGetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, first_write, slots - first_write, state.output_writes.data());
+  drop(state.output_writes);
+  context->CSGetUnorderedAccessViews(0, slots, state.compute_writes.data());
+  drop(state.compute_writes);
+  context->CSGetShader(&state.compute, nullptr, nullptr);
+  if (state.compute != nullptr) state.compute->Release();
+  context->CSGetConstantBuffers(0, 14, state.compute_constants.data());
+  drop(state.compute_constants);
+  context->GetPredication(&state.predicate, &state.predicate_value);
+  if (state.predicate != nullptr) state.predicate->Release();
+  return state;
+}
+
+ComPtr<ID3D11Predicate> SkippingPredicate() {
+  // An occlusion predicate no pixel passed: with FALSE the commands under it are skipped.
+  const D3D11_QUERY_DESC desc = {D3D11_QUERY_OCCLUSION_PREDICATE, 0};
+  ComPtr<ID3D11Predicate> predicate;
+  Need(SUCCEEDED(device->CreatePredicate(&desc, &predicate)), "a predicate");
+  context->Begin(predicate.Get());
+  context->End(predicate.Get());
+  BOOL passed = TRUE;
+  while (context->GetData(predicate.Get(), &passed, sizeof(passed), 0) == S_FALSE) SwitchToThread();
+  Need(passed == FALSE, "a predicate that skips");
+  return predicate;
+}
+
+void NextCommand() {
+  const Scene scene = MakeScene({});
+  const std::vector<Sun> suns = {SLM, SKINLM};
+  const auto expected = Read<Half4>(RunFrame(scene, suns, module::FORM_COMPOSITE, DXGI_FORMAT_R16G16B16A16_FLOAT).texture.Get());
+  Texture target = Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS);
+  Texture write = Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS);
+  Texture other = Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS);
+  const auto draw_reader = [&](ID3D11PixelShader* shader) {
+    context->OMSetDepthStencilState(nullptr, 0);
+    context->RSSetState(nullptr);
+    context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+    context->PSSetShader(shader, nullptr, 0);
+    context->Draw(3, 0);
+  };
+  const auto same_view = [&](const std::vector<Half4>& picture) {
+    size_t off = 0;
+    for (UINT y = 0; y < scene.view_height; ++y) {
+      for (UINT x = 0; x < scene.view_width; ++x) off += (picture[size_t{y} * scene.width + x] != expected[size_t{y} * scene.width + x]) ? 1 : 0;
+    }
+    return off;
+  };
+  struct Next {
+    const char* name;
+    std::function<void(const Texture& light)> bind;
+    std::function<size_t(const Texture& light)> run;  // pixels off what it must see
+    UINT first_write = 1;
+  };
+  ID3D11DepthStencilView* const no_depth = nullptr;
+  const std::vector<Next> nexts = {
+      {"the water refraction (the light at PS t1, no depth view)",
+       [&](const Texture& light) {
+         context->OMSetRenderTargets(1, target.rtv.GetAddressOf(), no_depth);
+         context->PSSetShaderResources(1, 1, light.srv.GetAddressOf());
+       },
+       [&](const Texture&) {
+         draw_reader(shaders.read1.Get());
+         return same_view(Read<Half4>(target.texture.Get()));
+       }},
+      {"the water (the G-buffer as targets 0-2, the light 3)",
+       [&](const Texture& light) {
+         ID3D11ShaderResourceView* const none[4] = {};
+         context->PSSetShaderResources(0, 4, none);
+         ID3D11RenderTargetView* const targets[] = {scene.gbuffer[0].rtv.Get(), scene.gbuffer[1].rtv.Get(), scene.gbuffer[2].rtv.Get(), light.rtv.Get()};
+         context->OMSetRenderTargets(4, targets, scene.dsv.Get());
+       },
+       [&](const Texture& light) { return same_view(Read<Half4>(light.texture.Get())); }},
+      {"a point light (the light the target, the depth channel at PS t3)", [&](const Texture&) {},
+       [&](const Texture& light) { return same_view(Read<Half4>(light.texture.Get())); }},
+      {"the reflections (the light at PS t6, the depth at t8)",
+       [&](const Texture& light) {
+         context->OMSetRenderTargets(1, target.rtv.GetAddressOf(), no_depth);
+         context->PSSetShaderResources(6, 1, light.srv.GetAddressOf());
+         context->PSSetShaderResources(8, 1, scene.depth_view.GetAddressOf());
+         context->VSSetShaderResources(2, 1, light.srv.GetAddressOf());
+       },
+       [&](const Texture&) {
+         draw_reader(shaders.read6.Get());
+         return same_view(Read<Half4>(target.texture.Get()));
+       }},
+      {"a dispatch (the light at CS t3, writes at u2 and u5)",
+       [&](const Texture& light) {
+         context->OMSetRenderTargets(0, nullptr, nullptr);
+         context->CSSetShaderResources(3, 1, light.srv.GetAddressOf());
+         context->CSSetShaderResources(41, 1, scene.share.srv.GetAddressOf());
+         context->CSSetUnorderedAccessViews(2, 1, write.uav.GetAddressOf(), nullptr);
+         context->CSSetUnorderedAccessViews(5, 1, other.uav.GetAddressOf(), nullptr);
+         context->CSSetShader(shaders.read3.Get(), nullptr, 0);
+         context->CSSetConstantBuffers(11, 1, scene.camera.GetAddressOf());
+       },
+       [&](const Texture&) {
+         context->Dispatch((scene.view_width + 7) / 8, (scene.view_height + 7) / 8, 1);
+         return same_view(Read<Half4>(write.texture.Get()));
+       }},
+      {"a dispatch that writes the light at u3",
+       [&](const Texture& light) {
+         context->OMSetRenderTargets(0, nullptr, nullptr);
+         context->CSSetUnorderedAccessViews(3, 1, light.uav.GetAddressOf(), nullptr);
+       },
+       [&](const Texture& light) { return same_view(Read<Half4>(light.texture.Get())); }},
+      {"a target with output writes from slot 1",
+       [&](const Texture& light) {
+         ID3D11UnorderedAccessView* const writes[] = {write.uav.Get(), other.uav.Get()};
+         context->OMSetRenderTargetsAndUnorderedAccessViews(1, light.rtv.GetAddressOf(), scene.dsv.Get(), 1, 2, writes, nullptr);
+       },
+       [&](const Texture& light) { return same_view(Read<Half4>(light.texture.Get())); }},
+  };
+  for (const Next& next : nexts) {
+    Texture light = Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS);
+    constexpr Float4 START = {0.5f, 0.25f, 0.125f, 1.f};
+    context->ClearRenderTargetView(light.rtv.Get(), START.data());
+    SetForm(&light, module::FORM_COMPOSITE);
+    SetFrame(scene, light);
+    for (const Sun& sun : suns) DrawSun(scene, light, sun);
+    next.bind(light);
+    const State before = Now(next.first_write);
+    const bool ran = End();
+    const State after = Now(next.first_write);
+    const size_t off = next.run(light);
+    Bar(5, ran && before == after && off == 0, Text("%s: its state %s, %zu pixels off", next.name, before == after ? "as before" : "CHANGED", off));
+  }
+  // material_id's own pass: the same.
+  {
+    Texture light = Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS);
+    SetFrame(scene, light);
+    context->PSSetShaderResources(3, 1, scene.depth_view.GetAddressOf());
+    context->CSSetUnorderedAccessViews(0, 1, write.uav.GetAddressOf(), nullptr);
+    twattila::material_id::Update();
+    const State before = Now(1);
+    const bool wrote = twattila::material_id::Write(context.Get(), device.Get(), scene.depth_view.Get(), {scene.view_width, scene.view_height});
+    Bar(2, wrote && before == Now(1), "material_id's pass leaves the state as it was");
+  }
+  // A predicate that skips: before the first draw (the game's sun draws run by themselves first, as the picture under it), after the last.
+  for (const bool from_start : {true, false}) {
+    Texture light = Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS);
+    const auto predicate = SkippingPredicate();
+    constexpr Float4 START = {0.5f, 0.25f, 0.125f, 1.f};
+    context->ClearRenderTargetView(light.rtv.Get(), START.data());
+    if (from_start) {
+      // The sun draws' own light first, so the skipped ones leave the picture they would have drawn.
+      SetForm(nullptr, module::FORM_PER_DRAW);
+      SetFrame(scene, light);
+      const float strength = std::exchange(module::runtime.settings.strength, 0.f);
+      for (const Sun& sun : suns) DrawSun(scene, light, sun);
+      module::runtime.settings.strength = strength;
+    }
+    twattila::material_id::Update();
+    module::runtime.objects.run_camera.Reset();
+    SetForm(&light, module::FORM_COMPOSITE);
+    SetFrame(scene, light);
+    if (from_start) context->SetPredication(predicate.Get(), FALSE);
+    for (const Sun& sun : suns) DrawSun(scene, light, sun);
+    if (!from_start) context->SetPredication(predicate.Get(), FALSE);
+    const bool ran = End();
+    context->OMSetDepthStencilState(nullptr, 0);
+    context->PSSetShader(shaders.colour.Get(), nullptr, 0);
+    context->Draw(3, 0);  // the game's, skipped
+    const size_t off = same_view(Read<Half4>(light.texture.Get()));
+    context->SetPredication(nullptr, FALSE);
+    Bar(5, ran && off == 0, Text("a predicate that skips, set %s: %zu pixels off", from_start ? "before the run" : "after its last draw", off));
+  }
+}
+
+// ---- 6. The order and the camera ----
+void OrderAndCamera() {
+  const Scene scene = MakeScene({.scale = 2});
+  const std::vector<Sun> suns = {SLM, SKINLM};
+  const auto expected = Read<Half4>(RunFrame(scene, suns, module::FORM_COMPOSITE, DXGI_FORMAT_R16G16B16A16_FLOAT).texture.Get());
+  Texture light = Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS);
+  const auto start = [&] {
+    constexpr Float4 START = {0.5f, 0.25f, 0.125f, 1.f};
+    context->ClearRenderTargetView(light.rtv.Get(), START.data());
+    SetForm(&light, module::FORM_COMPOSITE);
+    SetFrame(scene, light);
+  };
+  std::vector<float> other_camera = scene.camera_values;
+  other_camera[20 * 4 + 3] = 2.f;
+  const auto put_camera = [&](const std::vector<float>& values) {
+    context->UpdateSubresource(scene.camera.Get(), 0, nullptr, values.data(), 0, 0);
+    bounce::CameraUploaded(scene.camera.Get());
+  };
+
+  // A command whose own callback copies the light: OnRunEnd, command-wide, runs before it (command_action.hpp).
+  start();
+  for (const Sun& sun : suns) DrawSun(scene, light, sun);
+  put_camera(other_camera);
+  action::CommandContext<action::DrawArguments> command = {.cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}};
+  module::runtime.draws = {};
+  module::OnRunEnd(command);
+  Texture copy = Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS);
+  context->CopyResource(copy.texture.Get(), light.texture.Get());
+  put_camera(scene.camera_values);
+  Bar(6, Read<Half4>(copy.texture.Get()) == expected, "the next command's own copy holds the composite's light, the camera written after the run changes nothing");
+
+  // The camera's constants written inside the run: the second draw does not join, both draws' light is right.
+  start();
+  composites = 0;
+  DrawSun(scene, light, SLM);
+  put_camera(other_camera);
+  DrawSun(scene, light, SKINLM);
+  End();
+  const auto two_cameras = Read<Half4>(light.texture.Get());
+  put_camera(scene.camera_values);
+  const auto per_draw = Read<Half4>(RunFrame(scene, suns, module::FORM_TWIN, DXGI_FORMAT_R16G16B16A16_FLOAT, [&](size_t index) {
+                                      if (index == 0) put_camera(other_camera);
+                                    }).texture.Get());
+  put_camera(scene.camera_values);
+  double most = 0;
+  for (size_t index = 0; index < per_draw.size(); ++index) {
+    for (size_t channel = 0; channel < 3; ++channel) {
+      most = std::max(most, std::abs(double{Un(per_draw[index][channel])} - Un(two_cameras[index][channel])) / Step(std::max(per_draw[index][channel], two_cameras[index][channel])));
+    }
+  }
+  Bar(6, most <= 1.0, Text("the camera written inside a run: %.2f steps from the per-draw frame", most));
+}
+
+// ---- 7. What ends a run ----
+template <reshade::addon_event Event, typename... Arguments>
+void FireEvent(Arguments... arguments) {
+  module::RunEndEvent<typename reshade::addon_event_traits<Event>::decl>::On(&commands, arguments...);
+}
+
+void Ends() {
+  using reshade::addon_event;
+  const Scene scene = MakeScene({});
+  const auto expected = Read<Half4>(RunFrame(scene, {SLM, SKINLM}, module::FORM_COMPOSITE, DXGI_FORMAT_R16G16B16A16_FLOAT).texture.Get());
+  const auto command = [](auto arguments, std::span<const bounce::SunDraw> draws) {
+    action::CommandContext<decltype(arguments)> context_ = {.cmd_list = &commands, .arguments = arguments};
+    module::runtime.draws = draws;
+    module::OnRunEnd(context_);
+  };
+  // The bound shader's hash is 0 here (the mock tracks none): a row of hash 0 makes the draw a sun draw.
+  static constexpr std::array HASHLESS = {bounce::SunDraw{.shader_hash = 0u}};
+  const std::vector<std::pair<const char*, std::function<void()>>> endings = {
+      {"a draw", [&] { command(action::DrawArguments{}, {}); }},
+      {"an indexed draw", [&] { command(action::DrawIndexedArguments{}, {}); }},
+      {"a dispatch", [&] { command(action::DispatchArguments{}, HASHLESS); }},
+      {"an indirect command", [&] { command(action::IndirectArguments{}, HASHLESS); }},
+      {"a sun draw of another view",
+       [&] {
+         twattila::frame_history::render_width = scene.view_width + 1;
+         command(action::DrawArguments{}, HASHLESS);
+         twattila::frame_history::render_width = scene.view_width;
+       }},
+      {"copy_resource", [] { FireEvent<addon_event::copy_resource>(reshade::api::resource{}, reshade::api::resource{}); }},
+      {"clear_render_target_view",
+       [] { FireEvent<addon_event::clear_render_target_view>(reshade::api::resource_view{}, static_cast<const float*>(nullptr), 0u, static_cast<const reshade::api::rect*>(nullptr)); }},
+      {"clear_depth_stencil_view",
+       [] {
+         FireEvent<addon_event::clear_depth_stencil_view>(reshade::api::resource_view{}, static_cast<const float*>(nullptr), static_cast<const uint8_t*>(nullptr), 0u,
+                                                          static_cast<const reshade::api::rect*>(nullptr));
+       }},
+      {"generate_mipmaps", [] { FireEvent<addon_event::generate_mipmaps>(reshade::api::resource_view{}); }},
+      {"execute_secondary_command_list", [] { FireEvent<addon_event::execute_secondary_command_list>(static_cast<reshade::api::command_list*>(nullptr)); }},
+      {"resolve_texture_region",
+       [] {
+         FireEvent<addon_event::resolve_texture_region>(reshade::api::resource{}, 0u, static_cast<const reshade::api::subresource_box*>(nullptr), reshade::api::resource{}, 0u, 0u, 0u,
+                                                        0u, reshade::api::format::unknown);
+       }},
+      {"copy_texture_region",
+       [] {
+         FireEvent<addon_event::copy_texture_region>(reshade::api::resource{}, 0u, static_cast<const reshade::api::subresource_box*>(nullptr), reshade::api::resource{}, 0u,
+                                                     static_cast<const reshade::api::subresource_box*>(nullptr), reshade::api::filter_mode{});
+       }},
+  };
+  for (const auto& [name, end] : endings) {
+    Texture light = Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS);
+    constexpr Float4 START = {0.5f, 0.25f, 0.125f, 1.f};
+    context->ClearRenderTargetView(light.rtv.Get(), START.data());
+    SetForm(&light, module::FORM_COMPOSITE);
+    SetFrame(scene, light);
+    DrawSun(scene, light, SLM);
+    command(action::DrawArguments{}, HASHLESS);
+    const bool goes_on = module::run_pending.load();
+    DrawSun(scene, light, SKINLM);
+    end();
+    const auto once = Read<Half4>(light.texture.Get());
+    end();
+    Bar(7, goes_on && once == expected && Read<Half4>(light.texture.Get()) == expected && !module::run_pending.load(),
+        Text("%s ends the run once, a sun draw does not", name));
+  }
+
+  // Draws that cannot join.
+  std::vector<float> other = scene.camera_values;
+  other[20 * 4 + 3] = 0.5f;
+  const auto other_camera = Constants(other.data(), static_cast<UINT>(other.size() * 4));
+  std::vector<Sun> nine;
+  for (UINT reference = 1; reference <= 9; ++reference) nine.push_back({.reference = reference, .read_mask = 0xFF});
+  const std::vector<std::tuple<const char*, std::vector<Sun>, double>> frames = {
+      {"nine draws", nine, 1.0},
+      {"an overlapping stencil value", {SLM, {.reference = 1, .read_mask = 1}, SKINLM}, 1.0},
+      {"an overlap in the third draw", {SLM, SKINLM, {.reference = 0, .read_mask = 0, .function = D3D11_COMPARISON_ALWAYS}}, 1.0},
+      {"two stencil tests, nothing culled", {SLM, {.reference = 3, .two_faces = true}, {.reference = 2}}, 1.0},
+      {"another camera", {SLM, {.reference = 3, .camera = other_camera.Get()}, {.reference = 2}}, 1.0},
+      {"a blend over the run's light", {SLM, {.reference = 1, .blends = true}, SKINLM}, 2.0},
+      {"a depth test", {SLM, {.reference = 3, .tests_depth = true}, {.reference = 2}}, 1.0},
+      {"a scissor", {SLM, {.reference = 3, .scissor = true}, {.reference = 2}}, 1.0},
+      {"the game's share on the second draw", {SLM, FOLIAGE}, 1.0},
+      {"the game's share on the first draw", {FOLIAGE, SLM}, 1.0},
+  };
+  for (const auto& [name, suns, steps] : frames) {
+    const auto wanted = Read<Half4>(RunFrame(scene, suns, module::FORM_TWIN, DXGI_FORMAT_R16G16B16A16_FLOAT).texture.Get());
+    const auto got = Read<Half4>(RunFrame(scene, suns, module::FORM_COMPOSITE, DXGI_FORMAT_R16G16B16A16_FLOAT).texture.Get());
+    double most = 0;
+    size_t off = 0;
+    for (size_t index = 0; index < wanted.size(); ++index) {
+      for (size_t channel = 0; channel < 3; ++channel) {
+        const double apart = std::abs(double{Un(wanted[index][channel])} - Un(got[index][channel])) / Step(std::max(wanted[index][channel], got[index][channel]));
+        most = std::max(most, apart);
+        off += apart > steps ? 1 : 0;
+      }
+    }
+    Bar(7, off == 0, Text("%s: %.2f steps from the per-draw frame at most", name, most));
+  }
+  // No stencil read this frame, no twin: per draw, the bounce is there.
+  for (const bool no_twin : {true, false}) {
+    const auto wanted = Read<Half4>(RunFrame(scene, {SLM, SKINLM}, module::FORM_TWIN, DXGI_FORMAT_R16G16B16A16_FLOAT).texture.Get());
+    Texture light = Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS);
+    constexpr Float4 START = {0.5f, 0.25f, 0.125f, 1.f};
+    context->ClearRenderTargetView(light.rtv.Get(), START.data());
+    SetForm(no_twin ? nullptr : &light, module::FORM_COMPOSITE);
+    if (!no_twin) module::material_id_of.store([]() -> ID3D11ShaderResourceView* { return nullptr; });
+    SetFrame(scene, light);
+    DrawSun(scene, light, SLM);
+    DrawSun(scene, light, SKINLM);
+    const bool ran = End();
+    Bar(7, !ran && Read<Half4>(light.texture.Get()) == wanted, no_twin ? "no twin: per draw, bit for bit" : "no stencil read: per draw, bit for bit");
+  }
+}
+
+// ---- 8. The light buffer's twin ----
+void Twin() {
+  namespace resource = renodx::utils::resource;
+  constexpr UINT WIDTH = 64;
+  constexpr UINT HEIGHT = 40;
+  auto& runtime = module::runtime;
+  resource::view_filter.RegisterModule();
+  resource::shared.RegisterModule();
+  std::vector<Float4> texels(size_t{WIDTH} * HEIGHT);
+  for (Float4& texel : texels) texel = {Uniform(0.f, 8.f), Uniform(0.f, 8.f), Uniform(0.f, 8.f), 1.f};
+  const Texture source = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_SHADER_RESOURCE, texels.data(), 16);
+  const Texture light = Make(WIDTH, HEIGHT, DXGI_FORMAT_R11G11B10_FLOAT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
+  const Texture clone = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS);
+  context->ClearState();
+  const D3D11_VIEWPORT viewport = {0.f, 0.f, WIDTH, HEIGHT, 0.f, 1.f};
+  context->RSSetViewports(1, &viewport);
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context->VSSetShader(shaders.full_screen.Get(), nullptr, 0);
+  context->PSSetShader(shaders.sun.Get(), nullptr, 0);
+  context->PSSetShaderResources(10, 1, source.srv.GetAddressOf());
+  context->OMSetRenderTargets(1, light.rtv.GetAddressOf(), nullptr);
+  context->Draw(3, 0);
+  const auto as_float = [&](const Texture& texture) {
+    Texture wide = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, ALL_BINDS);
+    context->OMSetRenderTargets(1, wide.rtv.GetAddressOf(), nullptr);
+    context->PSSetShader(shaders.read1.Get(), nullptr, 0);
+    context->PSSetShaderResources(1, 1, texture.srv.GetAddressOf());
+    context->Draw(3, 0);
+    return Read<Float4>(wide.texture.Get());
+  };
+  const auto before = as_float(light);
+  const auto lines = [] { return std::ranges::count_if(log_lines, [](const std::string& line) { return line.find("the light buffer stays") != std::string::npos; }); };
+
+  runtime.twin = {};
+  module::SwitchTwin(context.Get(), device.Get(), light.texture.Get());
+  Bar(8, runtime.twin.refused && lines() == 1, "no upgrade rule: refused, one line");
+  runtime.twin = {};
+
+  static resource::ResourceUpgradeInfo rule = {
+      .old_format = reshade::api::format::r11g11b10_float, .new_format = reshade::api::format::r16g16b16a16_float, .use_resource_view_cloning = true, .use_resource_view_hot_swap = true};
+  const auto handle = [](auto* object) { return reinterpret_cast<uint64_t>(object); };
+  resource::UpsertResourceInfo({handle(light.texture.Get())}, [&](resource::ResourceInfo* info, bool) {
+    info->device = &mock_device;
+    info->resource = {handle(light.texture.Get())};
+    info->clone_target = &rule;
+    info->clone = {handle(clone.texture.Get())};
+    info->resource_view_handles.insert(handle(light.srv.Get()));
+    info->resource_view_handles.insert(handle(light.rtv.Get()));
+  });
+  const auto track = [&](uint64_t view, uint64_t cloned) {
+    resource::UpsertResourceViewInfo({view}, [&](resource::ResourceViewInfo* info, bool) {
+      info->device = &mock_device;
+      info->view = {view};
+      info->original_resource = {handle(light.texture.Get())};
+      info->clone_target = &rule;
+      info->clone = {cloned};
+    });
+  };
+  track(handle(light.srv.Get()), handle(clone.srv.Get()));
+  track(handle(light.rtv.Get()), handle(clone.rtv.Get()));
+  module::SwitchTwin(context.Get(), device.Get(), light.texture.Get());
+  Bar(8, runtime.twin.refused, "a rule without unordered access: refused");
+  runtime.twin = {};
+  rule.usage_set = static_cast<uint32_t>(reshade::api::resource_usage::unordered_access);
+  module::alpha_read.store(false);
+  {
+    reshade::api::blend_desc blend = {};
+    blend.blend_enable[0] = true;
+    blend.source_color_blend_factor[0] = reshade::api::blend_factor::one;
+    blend.dest_color_blend_factor[0] = reshade::api::blend_factor::one;
+    const reshade::api::pipeline_subobject subobject = {reshade::api::pipeline_subobject_type::blend_state, 1, &blend};
+    module::OnInitPipeline(nullptr, {}, 1, &subobject, {});
+    const bool plain = !module::alpha_read.load();
+    blend.dest_color_blend_factor[0] = reshade::api::blend_factor::dest_alpha;
+    module::OnInitPipeline(nullptr, {}, 1, &subobject, {});
+    module::SwitchTwin(context.Get(), device.Get(), light.texture.Get());
+    Bar(8, plain && module::alpha_read.load() && runtime.twin.refused, "a blend that reads the target's alpha: refused; an additive one is not such a blend");
+    module::alpha_read.store(false);
+    runtime.twin = {};
+  }
+  // Read by a stage, then a target (D3D11 lets it be one of them at a time).
+  context->OMSetRenderTargets(0, nullptr, nullptr);
+  context->VSSetShaderResources(7, 1, light.srv.GetAddressOf());
+  module::SwitchTwin(context.Get(), device.Get(), light.texture.Get());
+  ComPtr<ID3D11ShaderResourceView> view;
+  context->VSGetShaderResources(7, 1, &view);
+  runtime.twin = {};
+  ID3D11ShaderResourceView* const nothing = nullptr;
+  context->VSSetShaderResources(7, 1, &nothing);
+  context->OMSetRenderTargets(1, light.rtv.GetAddressOf(), nullptr);
+  module::SwitchTwin(context.Get(), device.Get(), light.texture.Get());
+  ComPtr<ID3D11RenderTargetView> target;
+  context->OMGetRenderTargets(1, &target, nullptr);
+  Bar(8, !runtime.twin.refused && module::TwinOf(clone.texture.Get()) != nullptr && module::TwinOf(light.texture.Get()) == nullptr,
+      "with a rule the clone is the light's twin");
+  Bar(8, target == clone.rtv && view == clone.srv, "the target and the slot that held the game's buffer hold the clone's views");
+  context->OMSetRenderTargets(0, nullptr, nullptr);
+  const auto after = as_float(clone);
+  Bar(8, after == before, "the clone holds the light bit for bit, alpha 1");
+  // Its draws stay in the game's own buffer all the same: refused, not switched again at every present.
+  module::SwitchTwin(context.Get(), device.Get(), light.texture.Get());
+  Bar(8, runtime.twin.refused, "the game's draws stayed in the old buffer: refused");
+  runtime.twin = {};
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash loses no line
+  Need(argc > 1, "tests.exe <repository root>");
+  const std::string root(argv[1]);
+  attila_folder = std::wstring(root.begin(), root.end()) + L"\\src\\games\\twattila\\";
+  const auto adapter = tw_test::Adapter();
+  const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_1;
+  Need(adapter && SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &device, nullptr, &context)),
+       "a D3D11.1 device");
+  mock_device.native = device;
+  commands.owner = &mock_device;
+  commands.native = context;
+  Need(SUCCEEDED(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr, &shaders.full_screen)), "the vertex shader");
+  shaders.sun = Pixel(SHADERS, "SunPs");
+  shaders.colour = Pixel(SHADERS, "DepthPs");
+  shaders.read1 = Pixel(SHADERS, "Read1Ps");
+  shaders.read6 = Pixel(SHADERS, "Read6Ps");
+  const auto read3 = Compile(SHADERS, "Read3Cs", "cs_5_0");
+  Need(SUCCEEDED(device->CreateComputeShader(read3->GetBufferPointer(), read3->GetBufferSize(), nullptr, &shaders.read3)), "Read3Cs");
+  shaders.reference = Pixel(REFERENCE, "main");
+
+  OneTexel();
+  Forms();
+  NextCommand();
+  OrderAndCamera();
+  Ends();
+  Twin();
+  // ---- 9. The bounce rays' reach ----
+  const auto& preset = twattila::graphics_page::RAYS_PRESET;
+  const auto reach = std::ranges::find(preset, "RayTracedLightBounceRange", &twattila::graphics_page::Values::value_type::first);
+  Bar(9, reach != preset.end() && reach->second == 1000.f, Text("the preset's bounce rays reach %.0f m", reach != preset.end() ? reach->second : 0.f));
+  module::DropRun();
+  Need(device->GetDeviceRemovedReason() == S_OK, "the device");
+  std::printf("%s: %d failed\n", failures == 0 ? "PASS" : "FAIL", failures);
+  return failures == 0 ? 0 : 1;
+}
