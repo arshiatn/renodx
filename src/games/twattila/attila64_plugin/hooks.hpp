@@ -28,6 +28,7 @@
 #include "../prefetch.hpp"
 #include "battle_core.hpp"
 #include "battle_step.hpp"
+#include "effect_times.hpp"
 #include "game_code.hpp"
 #include "hand_over.hpp"
 #include "loader_api.h"
@@ -1903,6 +1904,15 @@ static ATTILA64_GAME_CALL void EffectWalkEntry(uint8_t* node, float first_float,
       }
       walk->mode = mode;
     }
+  }
+  if (on_walk_thread && effect_times::state.on) {
+    // The test key's frame around the game's walk: no frame above the site catches (gate 32fbf60).
+    effect_times::TimeWalk(node, EFFECTS_MODE_WORDS[EffectsModeOf(block.core_wanted.load(std::memory_order_relaxed))],
+                           *loader, [node, first_float, second_float]() noexcept {
+                             reinterpret_cast<EffectWalkFn>(originals[LABEL_EFFECT_WALK_ENTRY])(node, first_float,
+                                                                                               second_float);
+                           });
+    return;
   }
   [[clang::musttail]] return reinterpret_cast<EffectWalkFn>(originals[LABEL_EFFECT_WALK_ENTRY])(node, first_float,
                                                                                              second_float);

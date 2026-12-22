@@ -59,7 +59,14 @@ struct WalkRecord {
   float second_float = 0.f;
 };
 WalkRecord walk_record;
+int64_t walk_ticks = 0;  // how long the game's walk takes at least
 ATTILA64_GAME_CALL void GameWalk(uint8_t* node, float first_float, float second_float) noexcept {
+  LARGE_INTEGER start = {};
+  LARGE_INTEGER now = {};
+  QueryPerformanceCounter(&start);
+  do {
+    QueryPerformanceCounter(&now);
+  } while (now.QuadPart - start.QuadPart < walk_ticks);
   walk_record = {.calls = walk_record.calls + 1,
                  .flag = *reinterpret_cast<const uint8_t*>(EFFECT_FLAG),
                  .node = node,
@@ -442,6 +449,64 @@ int wmain(int argc, wchar_t** argv) {
   Expect(wanted_is(CORE_EFFECTS, EFFECTS_ON) && walk(0) && walk_record.flag == 1, "stops: Off to On");
   block.core_wanted.fetch_and(~CORE_EFFECTS);
   Expect(wanted_is(0, EFFECTS_OFF) && walk(0) && walk_record.flag == 0, "stops: On to Off");
+
+  // The test key EffectsTimes (effect_times.hpp). The span's start is moved back instead of a wait of 10 s.
+  {
+    LARGE_INTEGER frequency = {};
+    QueryPerformanceFrequency(&frequency);
+    effect_times::State& times = effect_times::state;
+    const auto end_span = [&] { times.line_start -= effect_times::LINE_SECONDS * frequency.QuadPart; };
+    start(OTHER_BITS | CORE_EFFECTS, 0);
+    Expect(walk(0) && times.walks == 0 && times.line_start == 0, "times: without the key nothing is counted");
+    times.on = true;
+    walk_ticks = frequency.QuadPart / 500;  // 2 ms
+    log_lines.clear();
+    Expect(walk_with(0, 100) && walk_with(0, 5000) && walk_with(0, 300) && walk_record.flag == 1 && times.walks == 3
+               && log_lines.empty(),
+           "times: the game's walk runs once with its arguments; no line before the span's end");
+    end_span();
+    double all_median = 0.0;
+    double all_highest = 0.0;
+    constexpr char ON_LINE_START[] =
+        "renodx_attila64: effects times: On, 10.0 s, 4 walks, particles a walk median 300, highest 5000; all cores 4 walks, ";
+    Expect(walk_with(0, 200) && log_lines.size() == 1 && log_lines[0].starts_with(ON_LINE_START)
+               && sscanf_s(log_lines[0].c_str() + sizeof(ON_LINE_START) - 1, "median %lf ms, highest %lf ms", &all_median,
+                              &all_highest)
+                      == 2
+               && all_median >= 2.0 && all_highest >= all_median
+               && log_lines[0].ends_with("; one thread 0 walks, median 0.000 ms, highest 0.000 ms"),
+           "times: On, one line at the span's end with the particles and the time on all cores");
+    Expect(times.walks == 0 && times.counted == 0 && walk(0) && log_lines.size() == 1, "times: the next span starts empty");
+
+    // Automatic below its limit prints too, and the side is the one the game's flag gave each walk.
+    start(OTHER_BITS | AUTOMATIC_BITS, 0);
+    times = {.on = true};
+    Expect(walk_with(0, 19000) && walk_with(0, 21000) && walk_with(0, 1000) && log_lines.size() == 2, "times: Automatic");
+    end_span();
+    Expect(walk_with(0, 1000)
+               && LoggedCount("effects times: Automatic, 10.0 s, 4 walks, particles a walk median 19000, highest 21000; "
+                              "all cores 1 walks, median ")
+                      == 1
+               && LoggedCount("; one thread 3 walks, median ") == 1,
+           "times: Automatic, each walk on the side the flag gave it");
+
+    // A walk on another thread stays the game's alone; a table above the limit is timed, not counted; past the samples
+    // the walks are still counted.
+    const uint32_t walks_before = times.walks;
+    std::thread([&] { walk(0); }).join();
+    Expect(times.walks == walks_before, "times: a walk on another thread is not counted");
+    walk_ticks = 0;
+    nodes[0].SetCapacity(TABLE_SLOT_LIMIT + 1);
+    Expect(walk(0) && times.walks == walks_before + 1 && times.counted == 0, "times: 4097 slots, timed without a count");
+    nodes[0].SetCapacity(5);
+    bool all_walked = true;
+    for (size_t index = 0; index < effect_times::SAMPLE_LIMIT + 10; ++index) {
+      all_walked = all_walked && walk(0);
+    }
+    Expect(all_walked && times.counted == effect_times::SAMPLE_LIMIT && times.walks == effect_times::SAMPLE_LIMIT + 11,
+           "times: more walks than samples");
+    times = {};
+  }
 
   // The plugin's EffectsMode key at init.
   const auto key_gives = [&](uint32_t before, int key, uint32_t after, const char* mode_line) {

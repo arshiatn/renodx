@@ -449,6 +449,9 @@ inline constexpr wchar_t INI_TWEAKS[] = L"Tweaks";  // check and publish the eng
 // Absent: no change (Off); 0 Off, 1 Automatic, 2 On: sets CORE_EFFECTS / CORE_EFFECTS_AUTO at init (an A/B without the
 // add-on).
 inline constexpr wchar_t INI_EFFECTS_MODE[] = L"EffectsMode";
+// A test key: 1 counts the particles and times the walk of the parallel effects row, in every mode, one log line per
+// 10 s (effect_times.hpp); any other value, or no key, does nothing.
+inline constexpr wchar_t INI_EFFECTS_TIMES[] = L"EffectsTimes";
 inline constexpr int ENABLED_DEFAULT = 1;
 inline constexpr int TWEAKS_DEFAULT = 1;
 // Install the row's sites at all.

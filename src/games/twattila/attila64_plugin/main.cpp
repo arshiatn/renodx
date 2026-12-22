@@ -2125,6 +2125,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   }
   if ((block.rows_applied & RowBit(ROW_PARALLEL_EFFECTS)) != 0) {
     ApplyEffectsModeKey(&block, ini_int(INI_EFFECTS_MODE, -1));
+    effect_times::state.on = ini_int(INI_EFFECTS_TIMES, 0) == 1;
+    if (effect_times::state.on) {
+      loader->log("renodx_attila64: effects times: on (test key EffectsTimes)");
+    }
   }
   // The engine rows: each one's lane of engine_status from here on (not 0: the add-on shows the row), and its switch.
   // Its install key 0 left the site out above, 1 sets the row's bit for a start without the add-on, anything else
