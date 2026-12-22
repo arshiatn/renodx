@@ -1147,7 +1147,8 @@ static PointLightReadback point_light_readback;
 // removed) starts a window: the plugin's row is wanted from then on, LIGHT_ID_LEAD_FRAMES read frames go unlogged, the
 // next <read frames> are logged, and the window's file is written at its end on the render thread. The file
 // (renodx_light_records_<window>.bin): a LightRecordLogHeader, then per read frame a LightRecordFrame and, per copy of
-// the frame's ring slot, a LightRecordCopy and its records' four floats (position and reach, LIGHT_RECORD_BYTES each),
+// the frame's ring slot, a LightRecordCopy and its records (LIGHT_RECORD_BYTES each: position and reach, then the colour as
+// the game's own record holds it and 0; version 1, before 12-22: position and reach alone),
 // every copy (a twin draw's too) in copy order.
 inline constexpr wchar_t LIGHT_ID_LOG_ENV[] = L"RENODX_TW_LIGHT_ID_LOG";
 inline constexpr wchar_t LIGHT_ID_MARKER[] = L"renodx_light_id_now";
@@ -1157,10 +1158,10 @@ inline constexpr uint32_t LIGHT_ID_MARKER_FRAMES = 60;
 inline constexpr uint32_t LIGHT_ID_LEAD_FRAMES = 8;
 inline constexpr uint32_t LIGHT_ID_FRAMES_MAX = 100000;
 inline constexpr std::array<char, 4> LIGHT_RECORD_LOG_MAGIC = {'R', 'L', 'I', 'A'};
-inline constexpr uint32_t LIGHT_RECORD_BYTES = 16;
+inline constexpr uint32_t LIGHT_RECORD_BYTES = 32;
 struct LightRecordLogHeader {
   std::array<char, 4> magic = LIGHT_RECORD_LOG_MAGIC;
-  uint32_t version = 1;
+  uint32_t version = 2;
   uint32_t window = 0;
   uint32_t frames = 0;  // read frames in the file
   uint32_t lead_frames = LIGHT_ID_LEAD_FRAMES;
@@ -1488,7 +1489,11 @@ constexpr auto OnPointLightDraw = []<typename Context>(Context& command) -> reno
                        | (uint32_t{copy.falloff} << internal::LIGHT_COPY_FALLOFF_SHIFT)};
           append_light_id(&copy_header, sizeof(copy_header));
           for (UINT index = 0; index < copy.count; ++index) {
-            append_light_id(records + copy.offset + (index * copy.stride) + copy.layout.position, internal::LIGHT_RECORD_BYTES);
+            const auto* instance = records + copy.offset + (index * copy.stride);
+            std::array<float, internal::LIGHT_RECORD_BYTES / sizeof(float)> record = {};
+            std::memcpy(record.data(), instance + copy.layout.position, 4 * sizeof(float));
+            std::memcpy(&record[4], instance + copy.layout.colour, 3 * sizeof(float));
+            append_light_id(record.data(), sizeof(record));
           }
         }
       }
