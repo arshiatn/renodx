@@ -453,13 +453,14 @@ inline constexpr uint32_t HOOK_SITE_COUNT = [] {
   }
   return count;
 }();
-// The fake game's sites outside the shadow row: the hooks, the mid-function sites, the check sites, the data site and
-// the sound guard row's five patch sites (the fake game has no sound mix: the row stands aside, its sites checked).
+// The fake game's sites outside the shadow row: the hooks, the mid-function sites, the check sites, the data site, the
+// sound guard row's five patch sites (the fake game has no sound mix: the row stands aside, its sites checked) and the
+// step pieces row's one (checked: no key turns it on here).
 inline constexpr uint32_t REST_SITE_COUNT = [] {
   uint32_t count = 0;
   for (const Site& site : SITES) {
     count += ((site.kind == SITE_HOOK || site.kind == SITE_MID || site.kind == SITE_CHECK || site.kind == SITE_DATA
-               || site.row == ROW_SOUND_GUARD)
+               || site.row == ROW_SOUND_GUARD || site.row == ROW_STEP_PIECES_FIRST)
               && (ALL_ROWS & RowBit(static_cast<Row>(site.row))) != 0)
                  ? 1
                  : 0;
@@ -725,7 +726,8 @@ int wmain(int argc, wchar_t** argv) {
                && REPLACEMENTS[LABEL_LIGHT_ANIMATED_ENTRY] == reinterpret_cast<void*>(&LightAnimatedEntry)
                && REPLACEMENTS[LABEL_LIGHT_DEFINITION_ENTRY] == reinterpret_cast<void*>(&LightDefinitionEntry)
                && REPLACEMENTS[LABEL_SOLDIER_SUBMIT_ENTRY] == reinterpret_cast<void*>(&SoldierSubmitEntry)
-               && REPLACEMENTS[LABEL_SKINNED_ADD_ENTRY] == reinterpret_cast<void*>(&SkinnedAddEntry),
+               && REPLACEMENTS[LABEL_SKINNED_ADD_ENTRY] == reinterpret_cast<void*>(&SkinnedAddEntry)
+               && REPLACEMENTS[LABEL_FORMATION_SORT_ENTRY] == reinterpret_cast<void*>(&FormationSortEntry),
            "labels: each holds its own hook");
     Expect(LABEL_STEP_ENTRY == 2 && SITES[LABEL_STEP_ENTRY].row == ROW_CPU_PLACEMENT
                && SITES[ROW_BONE_FLUSH].label == LABEL_PACK_ENTRY && SITES[ROW_PASS_DRAW].label == LABEL_VIEW_DRAW_ENTRY
@@ -739,10 +741,10 @@ int wmain(int argc, wchar_t** argv) {
     uint32_t shadow_sites = 0;
     for (const Site& site : SITES) {
       Expect((site.kind == SITE_PATCH)
-                 == (site.row == ROW_SHADOW_MAP || site.row == ROW_SOUND_GUARD
+                 == (site.row == ROW_SHADOW_MAP || site.row == ROW_SOUND_GUARD || site.row == ROW_STEP_PIECES_FIRST
                      || std::ranges::count(CODE_PATCHES, site.label, &CodePatch::label) != 0),
-             "kinds: the patches are the shadow row's sites, the sound guard row's and the game code row's rewrites in "
-             "place");
+             "kinds: the patches are the shadow row's sites, the sound guard row's, the step pieces row's and the game "
+             "code row's rewrites in place");
       shadow_sites += (site.row == ROW_SHADOW_MAP) ? 1 : 0;
     }
     Expect(shadow_sites == 7 && SITES[LABEL_SPRITE_DISTANCE].kind == SITE_MID
@@ -752,11 +754,11 @@ int wmain(int argc, wchar_t** argv) {
                && (CORE_WANTED_DEFAULT & CORE_HAND_OVER_POINT_2) == 0
                && SITES[LABEL_PARTS_PROLOGUE].kind == SITE_CHECK && SITES[LABEL_PARTS_CALL].kind == SITE_CHECK
                && SITES[LABEL_ANIM_PAGES].kind == SITE_DATA && SITES[LABEL_ANIM_PAGES].row == ROW_ANIM_PAGES
-               && REST_SITE_COUNT == HOOK_SITE_COUNT + 6 + 5 && REST_SITE_COUNT == FAKE_GAME_SITE_COUNT - shadow_sites,
+               && REST_SITE_COUNT == HOOK_SITE_COUNT + 6 + 5 + 1 && REST_SITE_COUNT == FAKE_GAME_SITE_COUNT - shadow_sites,
            "kinds: the shadow row's 7 immediates, the sprite row's and the hand-over row's two mid-function sites (the "
            "second point's place and length, its bit not in the default), the soldier parts row's 2 check sites, the "
-           "animation pages row's data site, the sound guard row's 5 patch sites, every other site of the fake game a "
-           "hook");
+           "animation pages row's data site, the sound guard row's 5 patch sites, the step pieces row's one, every other "
+           "site of the fake game a hook");
   }
 
   // Site checks on the real sites' windows.
@@ -1873,7 +1875,7 @@ int wmain(int argc, wchar_t** argv) {
   Expect(soldier_id::state.submit_slot < TLS_MINIMUM_AVAILABLE, "hooks: a TLS slot among the thread's own 64");
   for (const Site& site : SITES) {
     if (site.kind == SITE_PATCH || site.kind == SITE_CHECK || site.kind == SITE_DATA || site.kind == SITE_CALL
-        || site.kind == SITE_SLOT_CALL) {
+        || site.kind == SITE_SLOT_CALL || site.kind == SITE_RAW_STUB) {
       continue;
     }
     if (site.kind == SITE_MID) {
@@ -2253,6 +2255,12 @@ int wmain(int argc, wchar_t** argv) {
   for (const int mode_key : {1, 2, 0, 7}) {
     DeleteFileW(ini_path.c_str());
     WritePrivateProfileStringW(INI_SECTION, INI_EFFECTS_MODE, std::to_wstring(mode_key).c_str(), ini_path.c_str());
+    if (mode_key == 1) {  // the two test keys beside it, in the case that walks no node
+      WritePrivateProfileStringW(INI_SECTION, INI_EFFECTS_LIMIT, L"3000", ini_path.c_str());
+      WritePrivateProfileStringW(INI_SECTION, INI_EFFECTS_TIMES, L"1", ini_path.c_str());
+    } else if (mode_key == 2) {  // no value of the key: the walk below reads no node
+      WritePrivateProfileStringW(INI_SECTION, INI_EFFECTS_TIMES, L"2", ini_path.c_str());
+    }
     write_game();
     const auto [plugin, result] = init_copy((std::wstring(L"effects_mode_") + std::to_wstring(mode_key)).c_str(), MODULE_NAME, api);
     if (result != 0) {
@@ -2266,6 +2274,9 @@ int wmain(int argc, wchar_t** argv) {
     Expect(plugin.block->core_wanted.load() == (CORE_WANTED_DEFAULT | effect_bits) && Logged(mode_line)
                && Logged("EffectsMode=7 is not 0, 1 or 2 (no change)") == (mode_key == 7),
            "dll: the EffectsMode key sets the two effect bits at init and says the mode");
+    Expect(Logged("parallel effects: Automatic on from 3000, off below 2400 (test key EffectsLimit)") == (mode_key == 1)
+               && Logged("effects times: on (test key EffectsTimes)") == (mode_key == 1),
+           "dll: the test keys EffectsLimit and EffectsTimes are read at init, and silent without them");
     plugin.game_started(&api);
     if (mode_key == 1) continue;  // Automatic reads a node's table: effect_guard_test
     const auto walk_site = reinterpret_cast<EffectWalkFn>(uintptr_t{SITES[LABEL_EFFECT_WALK_ENTRY].address});
@@ -2979,6 +2990,16 @@ int wmain(int argc, wchar_t** argv) {
            "dll: ContactPrefetch=0 keeps every row in, with its line; the other rows say nothing");
     Expect(value_key_case(L"contact_prefetch_value_2", INI_CONTACT_PREFETCH, L"2", false, false, false),
            "dll: ContactPrefetch=2 is on, as no key");
+    // FormationSort the same way, with the code check's line on this image where it is not 0.
+    for (const wchar_t* key_text : {static_cast<const wchar_t*>(nullptr), L"0", L"2"}) {
+      const bool off = key_text != nullptr && key_text[0] == L'0';
+      const bool in = value_key_case((off ? L"formation_sort_0" : ((key_text == nullptr) ? L"formation_sort_absent" : L"formation_sort_2")),
+                                     ((key_text == nullptr) ? nullptr : INI_FORMATION_SORT), key_text, false, false, false);
+      Expect(in && Logged(", formation sort on")
+                 && Logged("renodx_attila64: formation sort: FormationSort 0 in [Attila64Plugin.Values], the game's own sort runs") == off
+                 && Logged("renodx_attila64: formation sort: game code differs (") == !off,
+             "dll: FormationSort keeps its row in; 0 is said in one line and reads no code");
+    }
     set_ini_key_off(nullptr);
   }
 
@@ -3567,8 +3588,10 @@ int wmain(int argc, wchar_t** argv) {
   hook_mode = HOOK_NO_MEMORY;
   {
     const auto [plugin, result] = init_copy(L"no_memory", MODULE_NAME, api);
-    // The sound guard row stands aside on the fake game (no sound mix there): in, its sites only checked.
-    constexpr uint32_t NO_CODE_ROWS = RowBit(ROW_SHADOW_MAP) | RowBit(ROW_ANIM_PAGES) | RowBit(ROW_SOUND_GUARD);
+    // The sound guard row stands aside on the fake game (no sound mix there): in, its sites only checked. The step pieces
+    // row's site too, without its key.
+    constexpr uint32_t NO_CODE_ROWS =
+        RowBit(ROW_SHADOW_MAP) | RowBit(ROW_ANIM_PAGES) | RowBit(ROW_SOUND_GUARD) | RowBit(ROW_STEP_PIECES_FIRST);
     Expect(result == 0 && status_of(plugin) == STATUS_READY && plugin.block->rows_applied == NO_CODE_ROWS
                && plugin.block->rows_refused == ((ALL_ROWS & ~NO_CODE_ROWS) | OFF_ROWS) && plugin.block->core_status.load() == 0
                && Logged("PACK_ENTRY 0x3416d50: skipped (NO_MEMORY)") && Logged("SPRITE_DISTANCE 0xa5049c: skipped (NO_MEMORY)")
@@ -3593,8 +3616,8 @@ int wmain(int argc, wchar_t** argv) {
   {
     const auto [plugin, result] = init_copy(L"hook_write_fails", MODULE_NAME, api);
     hook_mode = HOOK_NORMAL;
-    constexpr uint32_t NO_HOOK_ROWS =
-        RowBit(ROW_SHADOW_MAP) | RowBit(ROW_SPRITES) | RowBit(ROW_ANIM_PAGES) | RowBit(ROW_SOUND_GUARD);
+    constexpr uint32_t NO_HOOK_ROWS = RowBit(ROW_SHADOW_MAP) | RowBit(ROW_SPRITES) | RowBit(ROW_ANIM_PAGES)
+                                      | RowBit(ROW_SOUND_GUARD) | RowBit(ROW_STEP_PIECES_FIRST);
     Expect(result == 0 && status_of(plugin) == STATUS_READY && plugin.block->rows_applied == NO_HOOK_ROWS
                && plugin.block->rows_refused == ((ALL_ROWS & ~NO_HOOK_ROWS) | OFF_ROWS)
                && Logged("site PACK_ENTRY 0x3416d50: skipped (WRITE_FAILED)") && !Logged("skipped (NO_MEMORY)")

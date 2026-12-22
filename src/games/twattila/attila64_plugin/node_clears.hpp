@@ -317,12 +317,9 @@ static DWORD WINAPI PoolThread(void* thread_index) noexcept {
   }
 }
 
-// The pool, once, on the game's main thread at the game's start; its line. The thread count is the whole cores the
-// game may use (the process's default CPU sets when it has any, else its affinity mask) minus the battle core and
-// the render core, up to the cap; fewer than two threads are no pool. Not the machine's CPU count: it counts CPUs
-// the process may not use. Without a pool `pool_threads` stays 0 and the row's hook stays the game's function: the
-// transcription could never split.
-static void StartPool(const LoaderApi& loader) noexcept {
+// The logical CPUs the game may use: the process's default CPU sets when it has any, else its affinity mask. Not the
+// machine's CPU count: it counts CPUs the process may not use.
+[[nodiscard]] static ULONG UsableLogicalCpus() noexcept {
   // Without a buffer the call fails and still gives the count.
   ULONG logical = 0;
   GetProcessDefaultCpuSets(GetCurrentProcess(), nullptr, 0, &logical);
@@ -333,6 +330,14 @@ static void StartPool(const LoaderApi& loader) noexcept {
       logical = static_cast<ULONG>(std::popcount(process_affinity));
     }
   }
+  return logical;
+}
+
+// The pool, once, on the game's main thread at the game's start; its line. The thread count is the whole cores the
+// game may use minus the battle core and the render core, up to the cap; fewer than two threads are no pool. Without a
+// pool `pool_threads` stays 0 and the row's hook stays the game's function: the transcription could never split.
+static void StartPool(const LoaderApi& loader) noexcept {
+  const ULONG logical = UsableLogicalCpus();
   const uint32_t threads = ((logical / 2 > 2) ? std::min<uint32_t>(POOL_THREADS_CAP, (logical / 2) - 2) : 0);
   if (threads < 2) {
     loader.log("renodx_attila64: node clears: no pool (%lu logical CPUs), the game's own clears run", logical);

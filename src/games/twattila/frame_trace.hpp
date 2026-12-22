@@ -148,6 +148,7 @@ struct Options {
   // A draw of these pixel shaders, once for each blend state in a trace: that state in full (each target's blend and write mask, the
   // blend factor and sample mask; D3D11_BLEND and D3D11_BLEND_OP values).
   std::vector<uint32_t> blend_hashes;
+  bool all_blends = false;  // every pixel shader's draws so, not only blend_hashes'
   // Each draw of these vertex shaders: its VS shader resources (a buffer's size, stride and flags, its view's format, first
   // element and count).
   std::vector<uint32_t> vertex_input_hashes;
@@ -497,12 +498,14 @@ inline void TraceDraw(reshade::api::command_list* cmd_list, std::string_view kin
         values = true;
       }
     }
-    if (std::ranges::find(state.options.blend_hashes, pixel_hash) != state.options.blend_hashes.end()) {
+    if (state.options.all_blends || std::ranges::find(state.options.blend_hashes, pixel_hash) != state.options.blend_hashes.end()) {
       ComPtr<ID3D11BlendState> bound;
       context->OMGetBlendState(bound.GetAddressOf(), nullptr, nullptr);
       const std::pair<uint32_t, const ID3D11BlendState*> written = {pixel_hash, bound.Get()};
       blend = std::ranges::find(state.blends_written, written) == state.blends_written.end();
-      if (blend) state.blends_written.push_back(written);
+      if (blend) {
+        state.blends_written.push_back(written);
+      }
     }
     vertex_inputs = std::ranges::find(state.options.vertex_input_hashes, vertex_hash) != state.options.vertex_input_hashes.end();
   }

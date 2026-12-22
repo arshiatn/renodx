@@ -8,13 +8,17 @@
 // The test plays the game and the helper: which meshes a frame draws (their exact box against the view), the records' table,
 // the jobs. No ray structure is built and nothing is traced.
 // Bars (written before any run) and, with each, the planted fault that must fail it:
-//   box  200 meshes with left-out triangles in them: the smallest and largest corner equal the processor's, bit for bit; a
-//        dynamic capture writes none. Fault: the left-out triangles counted.
+//   box  200 meshes with left-out triangles in them: the smallest and largest corner in the mesh's own space equal the processor's,
+//        bit for bit where its first instance stands at the world's origin, within 2 mm where it is turned and stands up to 4 km
+//        off; a dynamic capture writes none. Faults: the left-out triangles counted; the box round the turned instance.
 //   view 20,000 random boxes in 100 views against an exact processor answer (the box's faces clipped by the view, in doubles):
 //        none different, but those whose answer changes with the box 0.1 % larger or smaller. Fault: the view's five normals alone.
-//   C1   a street of 200 meshes and 100 equal stakes 1 m apart leaves the view as the camera turns; 5,000 frames away: the
-//        instance list equals the whole street's (count and rows). Faults: 300 frames; the neighbours' "moved" rule.
-//   C2   in view and not drawn for more than 8 frames: 0. Fault: the in-view rule off.
+//   C1   a street of 200 meshes, each turned its own way and captured where it stands, ten turned houses of one more mesh and 100
+//        equal stakes 1 m apart leaves the view as the camera turns; 5,000 frames away: the
+//        instance list equals the whole street's (count and rows). Faults: 300 frames; the neighbours' "moved" rule; the boxes round the turned first instances.
+//   C2   in view and not drawn for more than 8 frames, its mesh drawn elsewhere and its turn come: 0. Fault: the in-view rule off.
+//   back a house 5,000 frames out of view comes back while its mesh rests its turn: one instance in every frame; of two of one mesh
+//        the fallen one goes at the turn. Fault: the rest not told.
 //   C3   an object moves while drawn: its old place gone in that frame. Fault: it rests its turn (PLACE_TURNS).
 //   C11  two meshes at one origin, one of them alone in the picture: both stay. Fault: one_at_a_place sent.
 //   C13  a long wall removed in view, its origin 20 m outside the picture: gone. Fault: the origin test.
@@ -46,9 +50,11 @@
 
 #include "kept_boxes.h"
 #include "kept_boxes_all.h"
+#include "kept_boxes_world.h"
 #include "place.h"
 #include "place_five_axes.h"
 #include "place_turned.h"
+#include "place_world.h"
 
 using Microsoft::WRL::ComPtr;
 
@@ -67,6 +73,7 @@ static constexpr uint32_t DRAWN = 4;
 static constexpr uint32_t WHOLE = 8;
 static constexpr uint32_t MOVED = 16;
 static constexpr uint32_t DRAWN_ONCE = 64;
+static constexpr uint32_t RESTED = 128;
 
 static void Need(HRESULT result, const char* what) {
   if (SUCCEEDED(result)) return;
@@ -262,7 +269,8 @@ class Card {
     for (uint32_t record = 0; record < RECORDS; ++record) table_[record] = 0;
   }
 
-  // The meshes' build rows, and their boxes by `kernel` from their corners (`corners`: those of each mesh; its capture's flags).
+  // The meshes' build rows, and their boxes by `kernel` from their corners (`corners`: those of each mesh as captured, its build
+  // rows applied; the rows follow them as Capture leaves them), with the captures' `flags`.
   void Build(std::span<const Mesh> meshes, const std::vector<std::vector<std::array<float, 4>>>& corners, ID3D12PipelineState* kernel, uint32_t flags = 8) {
     for (size_t first = 0; first < meshes.size(); first += CAPTURES) {
       const size_t count = std::min<size_t>(meshes.size() - first, CAPTURES);
@@ -275,6 +283,8 @@ class Card {
         std::memcpy(vertex_data_ + (size_t{next} * 16), own.data(), own.size() * 16);
         std::memcpy(row_data_ + (index * 48), mesh.build.data(), 48);
         next += static_cast<uint32_t>(own.size());
+        std::memcpy(vertex_data_ + (size_t{next} * 16), mesh.build.data(), 48);
+        next += 4;
         if (next > VERTICES) Need(E_FAIL, "vertices");
         table_[mesh.record] = uint64_t{mesh.record + 1} << 16;
       }
@@ -461,6 +471,15 @@ static std::vector<std::array<float, 4>> Corners(const Box& box) {
   return corners;
 }
 
+// `corners` as captured with the first instance at `build`.
+static std::vector<std::array<float, 4>> Captured(std::vector<std::array<float, 4>> corners, const Rows& build) {
+  for (auto& corner : corners) {
+    const std::array<float, 4> own = corner;
+    for (size_t row = 0; row < 3; ++row) corner[row] = (build[row * 4] * own[0]) + (build[(row * 4) + 1] * own[1]) + (build[(row * 4) + 2] * own[2]) + build[(row * 4) + 3];
+  }
+  return corners;
+}
+
 static int failures = 0;
 static void Bar(const char* name, bool pass, bool fault_fails, const std::string& note) {
   std::printf("%-4s %s; fault %s. %s\n", name, pass ? "PASS" : "FAIL", fault_fails ? "caught" : "NOT CAUGHT", note.c_str());
@@ -471,8 +490,10 @@ int main() {
   Card card;
   const auto boxes_kernel = card.Pipeline(KEPT_BOXES);
   const auto boxes_all = card.Pipeline(KEPT_BOXES_ALL);
+  const auto boxes_world = card.Pipeline(KEPT_BOXES_WORLD);
   const auto place = card.Pipeline(PLACE);
   const auto turned = card.Pipeline(PLACE_TURNED);
+  const auto place_world = card.Pipeline(PLACE_WORLD);
   const auto five_axes = card.Pipeline(PLACE_FIVE_AXES);
   std::mt19937 random(2508);
   const auto uniform = [&](double low, double high) { return std::uniform_real_distribution<double>(low, high)(random); };
@@ -484,7 +505,9 @@ int main() {
     std::vector<std::array<float, 8>> expected(meshes.size());
     for (uint32_t index = 0; index < meshes.size(); ++index) {
       meshes[index].record = index;
-      const Vector middle = {uniform(-3000.0, 3000.0), uniform(-50.0, 300.0), uniform(-3000.0, 3000.0)};
+      const bool stands_off = index % 2 != 0;
+      if (stands_off) meshes[index].build = Place(uniform(-4000.0, 4000.0), uniform(0.0, 200.0), uniform(-4000.0, 4000.0), uniform(-3.1, 3.1), uniform(0.5, 2.0));
+      const Vector middle = {uniform(-30.0, 30.0), uniform(-5.0, 30.0), uniform(-30.0, 30.0)};
       const size_t triangles = 1 + (random() % (index % 10 == 0 ? 3000 : 90));
       std::array<float, 3> low = {std::numeric_limits<float>::max(), std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
       std::array<float, 3> high = {-low[0], -low[1], -low[2]};
@@ -504,6 +527,7 @@ int main() {
           corners[index].push_back(position);
         }
       }
+      corners[index] = Captured(std::move(corners[index]), meshes[index].build);
       if (any) expected[index] = {low[0], low[1], low[2], 1.f, high[0], high[1], high[2], 0.f};
     }
     const auto wrong = [&](ID3D12PipelineState* kernel) {
@@ -511,16 +535,23 @@ int main() {
       card.Build(meshes, corners, kernel);
       const std::vector<uint8_t> made = card.Boxes(static_cast<uint32_t>(meshes.size()));
       size_t count = 0;
-      for (size_t index = 0; index < meshes.size(); ++index) count += std::memcmp(made.data() + (index * 32), expected[index].data(), 32) != 0 ? 1 : 0;
+      for (size_t index = 0; index < meshes.size(); ++index) {
+        std::array<float, 8> box = {};
+        std::memcpy(box.data(), made.data() + (index * 32), 32);
+        const bool same = (index % 2 == 0) ? std::memcmp(box.data(), expected[index].data(), 32) == 0
+                                           : std::ranges::equal(box, expected[index], [](float a, float b) { return std::abs(a - b) <= 0.002f; });
+        count += same ? 0 : 1;
+      }
       return count;
     };
     const size_t own = wrong(boxes_kernel.Get());
     const size_t all = wrong(boxes_all.Get());
+    const size_t world = wrong(boxes_world.Get());
     card.Clear();
     card.Build(meshes, corners, boxes_kernel.Get(), 8 | 2);
     const std::vector<uint8_t> dynamic = card.Boxes(200);
     const bool none = std::ranges::all_of(dynamic, [](uint8_t byte) { return byte == 0; });
-    Bar("box", own == 0 && none, all != 0, std::format("{} of 200 wrong, {} with the left-out triangles; dynamic captures: {}", own, all, none ? "none" : "WRITTEN"));
+    Bar("box", own == 0 && none, all != 0 && world != 0, std::format("{} of 200 wrong, {} with the left-out triangles, {} round the turned instance; dynamic captures: {}", own, all, world, none ? "none" : "WRITTEN"));
   }
 
   // view.
@@ -594,16 +625,21 @@ int main() {
   // The street: C1, C2, C18.
   const Box house = {.low = {-4.f, 0.f, -4.f}, .high = {4.f, 7.f, 4.f}};
   const Box stake = {.low = {-0.1f, 0.f, -0.1f}, .high = {0.1f, 2.f, 0.1f}};
-  std::vector<Mesh> street(201);
+  std::vector<Mesh> street(202);
   std::vector<std::vector<Rows>> street_places(street.size());
   std::vector<std::vector<std::array<float, 4>>> street_corners;
   for (uint32_t index = 0; index < street.size(); ++index) {
     street[index].record = index + 1;
-    street[index].box = (index < 200 ? house : stake);
-    street_corners.push_back(Corners(street[index].box));
+    street[index].box = (index == 200 ? stake : house);
     if (index < 200) street_places[index].push_back(Place((index % 2 == 0) ? -12.0 : 12.0, 0.0, 10.0 + (index * 5.0), index * 0.1));
   }
+  for (int number = 0; number < 10; ++number) street_places[201].push_back(Place((number % 2 == 0) ? -26.0 : 26.0, 0.0, 60.0 + (number * 20.0), 0.4 + (number * 0.7)));
   for (int number = 0; number < 100; ++number) street_places[200].push_back(Place(-5.0, 0.0, 5.0 + number));
+  // Captured where the first instance of each stands.
+  for (size_t index = 0; index < street.size(); ++index) {
+    street[index].build = street_places[index][0];
+    street_corners.push_back(Captured(Corners(street[index].box), street[index].build));
+  }
   const auto camera = [](double degrees) { return MakeView({0.0, 2.0, -15.0}, degrees * 3.14159265358979 / 180.0, 0.0, 0.4, 16.0 / 9.0, 1.0, 5000.0); };
   // What the game draws: a hundredth more than what the view meets (its culling volumes are larger than the boxes).
   const auto drawn_in = [&](const View& view) {
@@ -624,20 +660,21 @@ int main() {
     std::ranges::sort(list);
     return list;
   };
-  const auto away = [&](uint32_t recent_frames, uint32_t flags, Listed* whole) {
+  const auto away = [&](uint32_t recent_frames, uint32_t flags, Listed* whole, bool world_boxes = false) {
+    ID3D12PipelineState* kernel = (world_boxes ? place_world.Get() : place.Get());
     card.Clear();
-    card.Build(street, street_corners, boxes_kernel.Get());
+    card.Build(street, street_corners, world_boxes ? boxes_world.Get() : boxes_kernel.Get());
     uint32_t frame = 1000;
     View view = camera(0.0);
-    card.Frame(place.Get(), frame, drawn_in(view), &view, recent_frames, flags);
+    card.Frame(kernel, frame, drawn_in(view), &view, recent_frames, flags);
     *whole = listed(card.Scene());
     for (double degrees = 0.0; degrees <= 180.0; degrees += 0.5) {
       view = camera(degrees);
-      card.Frame(place.Get(), ++frame, drawn_in(view), &view, recent_frames, flags);
+      card.Frame(kernel, ++frame, drawn_in(view), &view, recent_frames, flags);
     }
     for (int step = 0; step < 100; ++step) {
       frame += 50;
-      card.Frame(place.Get(), frame, {}, &view, recent_frames, flags);
+      card.Frame(kernel, frame, {}, &view, recent_frames, flags);
     }
     return listed(card.Scene());
   };
@@ -646,8 +683,10 @@ int main() {
   const size_t all_count = whole.size();
   const Listed short_street = away(300, OWN_MOTION, &whole);
   const Listed neighbour_street = away(FOREVER, 0, &whole);
-  Bar("C1", all_count == 300 && kept_street == whole, short_street != whole && neighbour_street != whole,
-      std::format("{} of {} after 5000 frames away; {} with 300 frames, {} with the neighbours' rule", kept_street.size(), all_count, short_street.size(), neighbour_street.size()));
+  const Listed world_street = away(FOREVER, OWN_MOTION, &whole, true);
+  Bar("C1", all_count == 310 && kept_street == whole, short_street != whole && neighbour_street != whole && world_street != whole,
+      std::format("{} of {} after 5000 frames away; {} with 300 frames, {} with the neighbours' rule, {} with boxes round the turned houses", kept_street.size(), all_count,
+                  short_street.size(), neighbour_street.size(), world_street.size()));
 
   const auto in_view_undrawn = [&](bool rule) {
     card.Clear();
@@ -656,19 +695,24 @@ int main() {
     std::vector<Draw> draws = drawn_in(view);
     uint32_t frame = 1000;
     card.Frame(place.Get(), frame, draws, &view, FOREVER, OWN_MOTION);
-    // Drawn, but placed in turns: they stay up to two turns.
+    // Drawn, but placed in turns: they stay until their mesh's turn.
     for (Draw& draw : draws) {
       draw.places.clear();
-      draw.bits = DRAWN;
+      draw.bits = DRAWN | RESTED;
     }
     card.Frame(place.Get(), frame + 3, draws, &view, FOREVER, OWN_MOTION);
     const size_t resting = card.Scene().size();
+    // The turn: each mesh stands behind the camera alone.
+    for (Draw& draw : draws) {
+      draw.places.push_back(Place(0.0, 0.0, -200.0));
+      draw.bits = DRAWN;
+    }
     card.Frame(place.Get(), frame + 9, draws, rule ? &view : nullptr, FOREVER, OWN_MOTION);
-    return std::pair{resting, card.Scene().size()};
+    return std::pair{resting, card.Scene().size() - draws.size()};
   };
   const auto [resting, undrawn] = in_view_undrawn(true);
   const size_t undrawn_fault = in_view_undrawn(false).second;
-  Bar("C2", resting == 300 && undrawn == 0, undrawn_fault != 0, std::format("{} while their turn rests, {} after 9 frames; {} without the rule", resting, undrawn, undrawn_fault));
+  Bar("C2", resting == 310 && undrawn == 0, undrawn_fault != 0, std::format("{} while their turn rests, {} after 9 frames; {} without the rule", resting, undrawn, undrawn_fault));
 
   const auto new_battle = [&](uint32_t frames) {
     card.Clear();
@@ -699,6 +743,33 @@ int main() {
     for (const Mesh& mesh : meshes) corners.push_back(Corners(mesh.box));
     card.Build(meshes, corners, boxes_kernel.Get());
   };
+
+  const auto comes_back = [&](bool told) {
+    std::array<std::vector<size_t>, 2> counts;
+    for (const size_t houses : {size_t{1}, size_t{2}}) {
+      start({engine});
+      const std::array<Rows, 2> places = {Place(0.0, 0.0, 30.0), Place(6.0, 0.0, 30.0)};
+      const std::vector<Draw> first = {{.mesh = &engine, .places = {places.begin(), places.begin() + houses}}};
+      card.Frame(place.Get(), 1000, first, &ahead, FOREVER, OWN_MOTION);
+      const View behind = camera(180.0);
+      card.Frame(place.Get(), 1001, {}, &behind, FOREVER, OWN_MOTION);
+      card.Frame(place.Get(), 5999, {}, &behind, FOREVER, OWN_MOTION);
+      // Back in view: three frames at rest, then its turn; the second house fell meanwhile.
+      for (uint32_t frame = 6000; frame < 6004; ++frame) {
+        std::vector<Draw> draws = {{.mesh = &engine, .bits = DRAWN | (told ? RESTED : 0u)}};
+        if (frame == 6003) draws = {{.mesh = &engine, .places = {places[0]}}};
+        card.Frame(place.Get(), frame, draws, &ahead, FOREVER, OWN_MOTION);
+        counts[houses - 1].push_back(count_of(5));
+      }
+    }
+    return counts;
+  };
+  const auto back = comes_back(true);
+  const auto back_untold = comes_back(false);
+  const std::array<std::vector<size_t>, 2> back_right = {{{1, 1, 1, 1}, {2, 2, 2, 1}}};
+  Bar("back", back == back_right, back_untold != back_right,
+      std::format("one house {} {} {} {}, two with one fallen {} {} {} {}; untold {} {} {} {}", back[0][0], back[0][1], back[0][2], back[0][3], back[1][0], back[1][1], back[1][2],
+                  back[1][3], back_untold[0][0], back_untold[0][1], back_untold[0][2], back_untold[0][3]));
 
   const auto moves = [&](bool rests) {
     start({engine});
@@ -735,24 +806,12 @@ int main() {
     // At 30 m the picture ends 21 m to the side (0.4 x 16 / 9 x 30): the origin at 41 m, the wall along x toward the middle.
     const Rows at = Place(outside ? -41.0 : 41.0, 0.0, 15.0, -3.14159265358979 / 2.0);
     wall.build = Place(300.0, 5.0, -200.0, 0.7);
-    // Its corners in the captured space: the first instance's.
-    std::vector<std::array<float, 4>> corners = Corners(wall.box);
-    Box captured = {.low = {1e30f, 1e30f, 1e30f}, .high = {-1e30f, -1e30f, -1e30f}};
-    for (auto& corner : corners) {
-      std::array<float, 4> moved = {};
-      for (size_t row = 0; row < 3; ++row) {
-        moved[row] = (wall.build[row * 4] * corner[0]) + (wall.build[(row * 4) + 1] * corner[1]) + (wall.build[(row * 4) + 2] * corner[2]) + wall.build[(row * 4) + 3];
-        captured.low[row] = std::min(captured.low[row], moved[row]);
-        captured.high[row] = std::max(captured.high[row], moved[row]);
-      }
-      corner = moved;
-    }
     card.Clear();
-    card.Build(std::span(&wall, 1), {corners}, boxes_kernel.Get());
+    card.Build(std::span(&wall, 1), {Captured(Corners(wall.box), wall.build)}, boxes_kernel.Get());
     const std::vector<Draw> drawn = {{.mesh = &wall, .places = {at}}};
     card.Frame(place.Get(), 1000, drawn, nullptr, FOREVER, flags);
     const std::vector<Desc> scene = card.Scene();
-    if (scene.size() != 1 || Meets(captured, scene[0].rows, ahead, 1.0) == outside) return size_t{99};
+    if (scene.size() != 1 || Meets(wall.box, at, ahead, 1.0) == outside) return size_t{99};
     for (uint32_t frame = 1001; frame < 1020; ++frame) card.Frame(kernel, frame, {}, &ahead, FOREVER, flags);
     return count_of(5);
   };

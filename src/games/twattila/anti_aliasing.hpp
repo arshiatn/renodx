@@ -2431,8 +2431,9 @@ inline void EvaluateScene(ID3D11DeviceContext* native, ID3D11Texture2D* scene, I
   if (seen && runtime.scene_waits) {
     if (PrepareBridge(device.Get()) && HelperAnswers() && runtime.settings.dlss_mode && method == Method::DLAA
         && runtime.size_asks < NGX_SIZE_ASKS && !dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings))) {
-      // Both features' at once: Ray Reconstruction's are known before it is first turned on.
-      dlaa_bridge::AskRenderSizes(native, (1u << dlaa_bridge::RENDER_SIZES_DLSS) | (1u << dlaa_bridge::RENDER_SIZES_RR));
+      // Of the feature in use alone: for Ray Reconstruction's the helper starts its D3D12 device and NVIDIA's runtime on it,
+      // 0.7 s more of this thread's wait at every battle's start with it off (R-2647). Turned on later: asked for then.
+      dlaa_bridge::AskRenderSizes(native, 1u << NgxSizesFeature(runtime.settings));
       // Not while the helper still opens (no answer: seconds to minutes after a driver update; the sizes come with it).
       if (!dlaa_bridge::Opening() && !dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings))
           && ++runtime.size_asks == NGX_SIZE_ASKS) {

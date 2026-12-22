@@ -1187,8 +1187,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .label = "Keep Buildings and Trees Out of View (Experimental)",
           .section = section,
           .tooltip = "Buildings and trees behind the camera keep their shadows and reflections.\n"
-                     "Off: they leave a few seconds after you look away.",
-          .is_visible = more_rays,
+                     "Needs TAA or an upscaler. Off: they leave a few seconds after you look away.",
+          .is_visible = more(&more_shadows, ray_traced),
       });
     }
     if (b.rays_skip_cascade_trees != nullptr) {

@@ -13,17 +13,23 @@
 //       oldest go first. Fault: Warhammer III's two limits.
 //   C7  Warhammer III's four combinations of its two rows, 300 random scenes: the frames sent equal to the old code's (its
 //       copy below). Fault: the new limits.
-//   C8  the row off: 0 frames sent, no scene bit.
+//   C8  the row off, or on while nobody says what moves (no TAA, no upscaler): 0 frames sent, the scene bit's condition false. Fault: the row on.
 //   C9  0.5 s without the scene, in front, at 100 presents; and an alt-tab of 0.5 s: everything still known, no scene_gone.
 //       Fault: the rule as it was (a host without scene_release).
 //   C10 a load behind another window (2 s without the scene): 300 frames after the new scene starts nothing of the old one is
 //       known or held by the helper, and what the new one drew is. Fault: frames without SceneReturn.
+//   C10 also: a tree's facts of the old battle are gone at the report 3,601 frames into the new one.
 //   C12 all 256 slices taken, new leaves come into view: as many are free in the next frame, none of a mesh still held by the
 //       helper, none of a drawn one. Fault: only the walk every 64 frames.
 //   C16 a tree unseen for 5,000 frames, then seen: its facts, its cluster set and itself still known: the same key, nothing
 //       captured again. Fault: the row off.
 //   C18 a second battle after a loading screen: nothing known, no slice held, the helper told to drop all. Fault: the loading
 //       screen's rule off.
+//   C19 a frame that drew the scene was not traced, then a leaf asks for a slice: 5,000 frames later no mesh is known here that the
+//       helper let go. Fault: the houses' frame as drawn.
+//   age every frame of every bar above: no mesh known past its time (the walk is left out while none can be). Fault: that
+//       frame found too late.
+//   wire Trace's and AtlasSlice's lines that this test copies stand in rt_core.hpp as copied.
 //   sky a wall 30 km off is no sky for the bounce's reuse, the sky mark is (rt_gi_bridge.hlsli's and rt_path.hlsli's own
 //       numbers). Fault: half the mark's distance.
 // tests.exe <repository>
@@ -80,6 +86,9 @@ static Runtime& Fresh(bool scene_release, bool row) {
   runtime.scene_return = {};
   runtime.scene_gone = false;
   runtime.kept_frames = 0;
+  runtime.forget_after = 0;
+  runtime.forget_kept = 0;
+  runtime.traced_frame = UINT64_MAX;
   runtime.sceneless_presents = 0;
   runtime.frame = 10000;
   runtime.scene_frame = runtime.frame;
@@ -106,6 +115,16 @@ static void Draw(Runtime& runtime, uint64_t key, uint32_t triangles = 100, uint3
   helper[key] = runtime.frame;
 }
 
+// The meshes known past their time, by the plain rule over all of them.
+static size_t PastTheirTime(const Runtime& runtime) {
+  const uint64_t release = core::internal::RELEASE_FRAMES;
+  const uint64_t kept_release = (runtime.kept_frames != 0 ? runtime.kept_frames : release);
+  return static_cast<size_t>(std::ranges::count_if(runtime.known, [&](const auto& entry) {
+    return entry.second.frame + (entry.second.placed_mesh ? kept_release : release) < runtime.frame;
+  }));
+}
+static size_t past_their_time = 0;
+
 // A frame with the scene: its trace, then its present. The number of frames the trace was sent.
 static uint32_t Frame(Runtime& runtime) {
   runtime.scene_frame = runtime.frame;
@@ -114,7 +133,9 @@ static uint32_t Frame(Runtime& runtime) {
   std::erase_if(helper, [&](const auto& entry) { return entry.second + (sent != 0 ? sent : core::internal::RELEASE_FRAMES) < runtime.frame; });
   runtime.scene_gone = false;
   core::internal::FreeKeptSlices(asked);
+  runtime.traced_frame = runtime.frame;
   core::Update(settings);
+  past_their_time += PastTheirTime(runtime);
   return sent;
 }
 
@@ -271,8 +292,18 @@ int main(int argc, char** argv) {
     }
     const bool off = sent == 0 && !runtime.keep_seen;
     settings.keep_seen_casters = true;
+    core::internal::host.moving_known = [] { return false; };
+    uint32_t untold = 0;
+    bool untold_bit = false;
+    for (int frame = 0; frame < 200; ++frame) {
+      Draw(runtime, 7);
+      untold |= Frame(runtime);
+      untold_bit = untold_bit || runtime.keep_seen;
+    }
+    core::internal::host.moving_known = [] { return true; };
     core::Update(settings);
-    Bar("C8", off, runtime.kept_frames != 0 && runtime.keep_seen, std::format("sent {} with the row off, {} on", sent, runtime.kept_frames));
+    Bar("C8", off && untold == 0 && !untold_bit, runtime.kept_frames != 0 && runtime.keep_seen,
+        std::format("sent {} with the row off, {} with nobody telling what moves, {} on", sent, untold, runtime.kept_frames));
   }
 
   // C9.
@@ -296,8 +327,9 @@ int main(int argc, char** argv) {
   Bar("C9", gap && tab, !gap_keeps(false, true) && !gap_keeps(false, false), std::format("0.5 s in front {}, alt-tab {}", gap ? "kept" : "LOST", tab ? "kept" : "LOST"));
 
   // C10.
-  const auto old_left = [](bool with_return, size_t* fresh) {
+  const auto old_left = [](bool with_return, size_t* fresh, bool* facts_gone) {
     Runtime& runtime = Fresh(true, true);
+    runtime.plants[1] = {.used_frame = runtime.frame};
     for (uint64_t key = 0; key < 200; ++key) Draw(runtime, key);
     for (int frame = 0; frame < 100; ++frame) Frame(runtime);
     in_front = false;
@@ -311,14 +343,26 @@ int main(int argc, char** argv) {
     }
     for (int frame = 0; frame < 500; ++frame) Frame(runtime);  // and they do not come back, the new ones stay
     *fresh = static_cast<size_t>(std::ranges::count_if(helper, [](const auto& entry) { return entry.first >= 1000; }));
-    return static_cast<size_t>(std::ranges::count_if(helper, [](const auto& entry) { return entry.first < 1000; }))
-           + static_cast<size_t>(std::ranges::count_if(runtime.known, [](const auto& entry) { return entry.first < 1000; }));
+    const size_t old = static_cast<size_t>(std::ranges::count_if(helper, [](const auto& entry) { return entry.first < 1000; }))
+                       + static_cast<size_t>(std::ranges::count_if(runtime.known, [](const auto& entry) { return entry.first < 1000; }));
+    for (int frame = 0; frame < 2801; ++frame) {
+      if (!with_return) runtime.scene_return = {};
+      Frame(runtime);
+    }
+    runtime.new_static_time = 0;  // the report's walk
+    if (!with_return) runtime.scene_return = {};
+    Frame(runtime);
+    *facts_gone = runtime.plants.empty();
+    return old;
   };
   size_t fresh = 0;
   size_t fresh_fault = 0;
-  const size_t left = old_left(true, &fresh);
-  const size_t left_fault = old_left(false, &fresh_fault);
-  Bar("C10", left == 0 && fresh == 50, left_fault != 0, std::format("{} old left, {} of 50 new kept; {} old left with the fault", left, fresh, left_fault));
+  bool facts_gone = false;
+  bool facts_gone_fault = false;
+  const size_t left = old_left(true, &fresh, &facts_gone);
+  const size_t left_fault = old_left(false, &fresh_fault, &facts_gone_fault);
+  Bar("C10", left == 0 && fresh == 50 && facts_gone, left_fault != 0 && !facts_gone_fault,
+      std::format("{} old left, {} of 50 new kept, the old tree's facts {}; {} old left with the fault", left, fresh, facts_gone ? "gone" : "LEFT", left_fault));
 
   // C12: 256 leaves, one more of them out of view each frame until `unseen` are; two share the oldest one's mask. Past 64 unseen the
   // limit has let the oldest go before the new ones come: their slices are free without a mesh more leaving.
@@ -430,6 +474,73 @@ int main(int argc, char** argv) {
     return empty && sent == 1 && helper.empty();
   };
   Bar("C18", second_battle(true), !second_battle(false), "a loading screen between two battles");
+
+  // C19: leaves 0 to 9 leave the view, then 20 solid houses, whose last frame is not traced; then a new leaf wants a slice.
+  const auto lost_here = [](bool fault) {
+    Runtime& runtime = Fresh(true, true);
+    FillAtlas(runtime);
+    std::array<uint32_t, 256> slices = {};
+    for (size_t leaf = 0; leaf < 256; ++leaf) TakeSlice(runtime, Texture(leaf), &slices[leaf]);
+    const auto draw_leaves = [&](size_t first) {
+      for (size_t leaf = first; leaf < 256; ++leaf) Draw(runtime, leaf, 100, slices[leaf]);
+    };
+    const auto draw_houses = [&] {
+      for (uint64_t house = 1000; house < 1020; ++house) Draw(runtime, house);
+    };
+    draw_leaves(0);
+    draw_houses();
+    Frame(runtime);
+    const std::map<uint64_t, uint64_t> told = helper;
+    draw_leaves(10);
+    draw_houses();
+    helper = told;
+    runtime.scene_frame = runtime.frame;
+    const uint64_t drawn = runtime.frame;
+    core::Update(settings);  // no trace
+    if (fault) {
+      for (uint64_t house = 1000; house < 1020; ++house) runtime.known.at(house).frame = drawn;
+    }
+    for (int frame = 0; frame < 30; ++frame) {
+      draw_leaves(10);
+      Frame(runtime);
+    }
+    draw_leaves(10);
+    uint32_t slice = 0;
+    TakeSlice(runtime, Texture(5000), &slice);
+    for (int frame = 0; frame < 5000; ++frame) {
+      if (frame != 0) draw_leaves(10);
+      Frame(runtime);
+    }
+    return static_cast<size_t>(std::ranges::count_if(runtime.known, [](const auto& entry) { return !helper.contains(entry.first); }));
+  };
+  const size_t lost = lost_here(false);
+  const size_t lost_fault = lost_here(true);
+  Bar("C19", lost == 0, lost_fault != 0, std::format("{} known here alone, {} with the fault", lost, lost_fault));
+
+  // age.
+  {
+    const size_t past = past_their_time;
+    Runtime& runtime = Fresh(true, false);
+    Draw(runtime, 1);
+    Frame(runtime);
+    runtime.forget_after = UINT64_MAX;
+    for (int frame = 0; frame < 3700; ++frame) Frame(runtime);
+    Bar("age", past == 0, past_their_time != past, std::format("{} meshes known past their time in all the frames above", past));
+  }
+
+  // wire: the lines of Trace and AtlasSlice that this test copies (they need the card), by the source itself.
+  {
+    std::ifstream stream(std::string(argv[1]) + "\\src\\games\\twattila\\rt_core.hpp");
+    const std::string text((std::istreambuf_iterator<char>(stream)), {});
+    const auto once = [&](const char* line) { return text.find(line) != std::string::npos && text.find(line) == text.rfind(line); };
+    constexpr std::array WIRES = {
+        "const uint32_t kept_frames = KeptFramesForSlices();", ".kept_frames = (runtime.scene_gone ? 1u : kept_frames),", "    FreeKeptSlices(kept_frames);",
+        "((runtime.keep_seen && host.moving_indexed != nullptr) ? dlaa_bridge::RT_SCENE_OWN_MOTION : 0u)",
+        "seen.slice = (alpha_tested ? runtime.slices[index] : kept_casters::NO_SLICE);",
+        "return runtime.kept_slices.test(used_slice) ? runtime.frame : runtime.slice_used[used_slice];",
+    };
+    Bar("wire", std::ranges::all_of(WIRES, once), !once(".kept_frames = (runtime.scene_gone ? 1u : runtime.kept_frames),"), "Trace's and AtlasSlice's own lines");
+  }
 
   // sky.
   const auto number_before = [&](const char* file, const std::string& start, const std::string& end) {

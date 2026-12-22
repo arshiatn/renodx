@@ -4,7 +4,7 @@
  */
 
 // The boxes of a request's new placed meshes (dlaa_helper/rt_d3d12.hpp, right after rt_scene_data.cs_6_5.hlsl): the
-// smallest and largest corner in the mesh's own space (its first instance's, as its BLAS is built), by record, once a mesh.
+// smallest and largest corner in the mesh's own space (its first instance's rows undone), by record, once a mesh.
 // rt_place.cs_6_5.hlsl asks them whether a kept instance is in view (rt_kept_view.hlsli). The triangles the scene data left
 // out (not numbers) do not count. A group a capture.
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_kept_boxes.h -Vn RT_KEPT_BOXES.
@@ -36,10 +36,18 @@ void main(uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
   float3 low = largest;
   float3 high = -largest;
   const uint count = placed ? capture.y : 0u;
+  // Its first instance's rows, after its corners (rt_core.hpp Capture; rt_d3d12.hpp built_placed): the corners back in the mesh's
+  // own space, or a turned house's box is up to 1.4 times as wide as the house and reaches into the view after the game's has left.
+  const float4 row0 = vertex_positions[capture.x + capture.y];
+  const float4 row1 = vertex_positions[capture.x + capture.y + 1u];
+  const float4 row2 = vertex_positions[capture.x + capture.y + 2u];
+  const float3x3 to_own = transpose(float3x3(cross(row1.xyz, row2.xyz), cross(row2.xyz, row0.xyz), cross(row0.xyz, row1.xyz)))
+                          / dot(row0.xyz, cross(row1.xyz, row2.xyz));
   [loop]
   for (uint corner = lane; corner < count; corner += GROUP) {
-    const float3 position = vertex_positions[capture.x + corner].xyz;
-    if (any((asuint(position) & EXPONENT) == EXPONENT)) continue;
+    const float3 captured = vertex_positions[capture.x + corner].xyz;
+    if (any((asuint(captured) & EXPONENT) == EXPONENT)) continue;
+    const float3 position = mul(to_own, captured - float3(row0.w, row1.w, row2.w));
     low = min(low, position);
     high = max(high, position);
   }

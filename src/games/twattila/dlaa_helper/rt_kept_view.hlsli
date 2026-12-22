@@ -8,7 +8,8 @@
 // the view by separating axes: the view's five normals, the box's three, and the crosses of their edges [NV: dxvk-remix
 // rtx_draw_call_tracker.cpp:585-595, rtx_intersection_test_helpers.h:135-290].
 // [OURS: its view comes as angles and planes, ours as the view-projection's rows alone, so the camera's place, the four edges
-// and the near and far distance are solved from those.]
+// and the near and far distance are solved from those: the view needs a far plane, and it is the game's own (Remix: ten times it,
+// rtx_options.h:670): what stands past it is still there.]
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_KEPT_VIEW_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_KEPT_VIEW_HLSLI_
 

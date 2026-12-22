@@ -13,9 +13,13 @@
 - Things that move leave 300 frames after they go out of view, as before. A building that is gone when you look at its place
   leaves at once: the whole building is checked against the view, not only its origin.
 - When there is too much to keep, what you have not seen for the longest goes first.
-- Known limits: a building destroyed behind you keeps its old shape in the rays until you look there again. More than a
-  second outside the battle's picture (a long alt-tab) lets go of what is behind you. In rare cases the game can use a
-  destroyed model's memory for a new one: the old one then stays out of the rays.
+- Known limits: a building destroyed behind you keeps its old shape in the rays until you look there again.
+  So does a siege tower, ram or ship that stood still when you last saw it and moved behind you. Models that moved once in
+  the battle (gates, siege engines) stay 300 frames only, with all their copies. More than a second outside the battle's
+  picture (a long alt-tab, ray tracing switched off for a moment) lets go of what is behind you. In rare cases the game can
+  use a destroyed model's memory for a new one of the same size: the rays then show the old shape in the new one's place.
+- Works with TAA or an upscaler only: they tell which things move. Without them things leave after 300 frames.
+- Processor cost: one frame in 64 walks the list of everything kept (about 0.3 ms in today's cities, about 2 ms at the most).
 - Needs the new helper; with an older one, long rows of equal pieces can still leave while the camera turns.
 
 ## Dev, bounce light's check (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
@@ -52,6 +56,18 @@
   results. Measured in test programs only so far. Each needs Faster Game CPU Code and a restart.
 - New: **Soldier Runs**, on: soldier draws are prepared on several cores, same picture. In a test program it took about
   1.2 ms off the drawing thread in a big battle. Needs a restart. **List Warm** does nothing while it is on.
+- New: **Soldier Pack on Several Cores (Experimental)**, off: soldier animations are prepared on several cores, same
+  picture. Not measured in the game yet. Needs a restart.
+- Changed: **Cached Particle Count (Experimental)**, off as before: effect particles are now counted on another CPU
+  thread, so it no longer needs the game's Distortion option to help. Needs a restart.
+- New, on: **Faster Formation Sorting** (same places) and **Faster Soldier Bones** (same picture; needs AVX2 Game Code).
+- New, off until measured in the game, all with the same picture and battle results: **Early Soldier Sort**, **Load
+  Soldiers Ahead**, **Faster Soldier Part Copy** and **Battle Step First**. Each needs a restart.
+
+## Dev, latency markers (2026-12-22; built only, not stamped, not installed, not run in game)
+
+- Changed: PC latency tools such as FrameView now get their markers on AMD and Intel cards too, and on NVIDIA cards
+  Reflex's flash square also works without frame generation.
 
 ## Dev, sharpness (2026-12-22; 32-bit; built only, not stamped, not installed, not run in game)
 

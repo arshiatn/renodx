@@ -706,8 +706,8 @@ int main(int count, char** arguments) {
       GameFrame(view_a);
       if (kind != Kind::WHOLE) {
         const std::unique_lock lock(runtime.mutex);
-        // As a frame with terrain draws and no join, or with a join whose levels were not begun.
-        (kind == Kind::NO_JOIN ? runtime.join_frame : runtime.begun_frame) = 0;
+        // As a frame with terrain draws and no join, or with a join whose levels were not begun: the last were the frame's before.
+        --(kind == Kind::NO_JOIN ? runtime.join_frame : runtime.begun_frame);
       }
       output = HandOver(last_was_read);
       Present();
@@ -717,14 +717,18 @@ int main(int count, char** arguments) {
     // The first frames have room for every level: the map read back, the textures are made anew once more (a generation of their own).
     int renewed = 0;
     int renewed_sent = 0;
-    for (int index = 0; index < 8; ++index) {
-      const auto textures_before = output->sums[0];
-      const bool sent = hand_over(Kind::WHOLE, true);
-      Require(IsBaked(output), "a baked frame");
-      const bool is_new = output->sums[0] != textures_before;
-      renewed += (is_new ? 1 : 0);
-      renewed_sent += (is_new && sent ? 1 : 0);
-    }
+    int same_sent = 0;
+    const auto settle = [&]() {
+      for (int index = 0; index < 8; ++index) {
+        const auto textures_before = output->sums[0];
+        const bool sent = hand_over(Kind::WHOLE, true);
+        Require(IsBaked(output), "a baked frame");
+        const bool is_new = output->sums[0] != textures_before;
+        renewed += (is_new ? 1 : 0);
+        (is_new ? renewed_sent : same_sent) += (sent ? 1 : 0);
+      }
+    };
+    settle();
     const uint32_t first_generation = output->generation;
     const bool second = hand_over(Kind::WHOLE, true);
     const bool without_join = hand_over(Kind::NO_JOIN, true) || output.has_value();
@@ -732,12 +736,14 @@ int main(int count, char** arguments) {
     const bool same = output && output->generation == first_generation;
     const bool settled = hand_over(Kind::WHOLE, true);
     const bool without_levels = hand_over(Kind::NO_LEVELS, true) || !output || output->size != 0;
-    const bool after_no_levels = hand_over(Kind::WHOLE, true);
-    const bool settled_again = hand_over(Kind::WHOLE, true);
+    // The levels went with that frame: the next that is baked has textures of its own.
+    const bool levels_gone = runtime.bake.size == 0;
+    const bool after_no_levels = baked_again() && output->send_sums;
+    settle();
     const bool unread = hand_over(Kind::WHOLE, false);
-    std::printf("  handles sent: first %d, for %d of %d renewed textures, second %d, after a frame without a join %d (the same textures: %d), then %d, after one without levels %d, "
-                "then %d, after an unread request %d\n", first, renewed_sent, renewed, second, after_none, same, settled, after_no_levels, settled_again, unread);
-    bar("the handles go with the first frame, not with the next", first && !second && !without_join && !settled && !without_levels && !settled_again && same);
+    std::printf("  handles sent: first %d, for %d of %d renewed textures, second %d, after a frame without a join %d (the same textures: %d), then %d, after one without levels %d "
+                "(the levels gone: %d), %d times without need, after an unread request %d\n", first, renewed_sent, renewed, second, after_none, same, settled, after_no_levels, levels_gone, same_sent, unread);
+    bar("the handles go with the first frame, not with the next", first && !second && !without_join && !settled && !without_levels && levels_gone && same_sent == 0 && same);
     cell("textures made anew by their slices are sent", renewed != 0 && renewed_sent == renewed);
     cell("they go again after a frame without an output", after_none);
     cell("and after a frame without levels", after_no_levels);

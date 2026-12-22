@@ -515,15 +515,21 @@ struct SceneShader {
   std::span<const uint8_t> batch_compute;
 };
 
-// The main view's camera as ray tracing needs it (rows acting on column vectors): its view-projection without the
-// upscaler's jitter (NRD's matrices: "non jittered!", NRDSettings.h:96), its inverse with it, as the depth was drawn, and
-// its position. rt_positions unprojects the depth at D3D11's texel centres, so a host gives the inverse of the matrix the
-// depth was drawn with: the draws' jitter in it, and a game with other pixel centres moved onto D3D11's (D3D9's lie half a
-// pixel left of and above them: R.U.S.E.'s rays started under the ground without it).
+// The main view's camera as ray tracing needs it (rows acting on column vectors): its view-projection, either without the
+// upscaler's jitter, which `jitter_clip` then names (the TW games' shared anti-aliasing), or with it and `jitter_clip` 0
+// (every other host; R.U.S.E.: minus D3D9's half pixel, which its matrix holds too), in the positions' unit throughout (clip w
+// the view depth, row 3 of length 1: NRD refuses any other, nrd_d3d12.hpp RigidView); the helper takes the jitter out of NRD's
+// matrices either way ("non jittered!", NRDSettings.h:96); its inverse with the jitter, as the depth was drawn, and its
+// position. rt_positions unprojects the depth at D3D11's texel centres, so a host gives the inverse of the matrix the depth
+// was drawn with: the draws' jitter in it, and a game with other pixel centres moved onto D3D11's (D3D9's lie half a pixel
+// left of and above them: R.U.S.E.'s rays started under the ground without it).
 struct Camera {
   std::array<float, 16> view_projection = {};
   std::array<float, 16> inverse_view_projection = {};
   std::array<float, 3> position = {};
+  // The jitter the depth was drawn with that `view_projection` does not hold, clip x / y per w (0: none, or it holds it;
+  // the two together are the jitter).
+  std::array<float, 2> jitter_clip = {};
   // Host::clip_relative's: rows 0-2 a clip position's world offset from the camera (made in doubles, no division), row 3
   // the camera's position (w 1).
   std::array<float, 16> relative_inverse = {};
@@ -561,6 +567,8 @@ struct Host {
   // Whether a rigid draw's mesh moves, by its bound index buffer and offset and its arguments.
   bool (*moving)(ID3D11Buffer* index_buffer, UINT index_offset, const renodx::utils::command_action::DrawArguments& arguments) = nullptr;
   bool (*moving_indexed)(ID3D11Buffer* index_buffer, UINT index_offset, const renodx::utils::command_action::DrawIndexedArguments& arguments) = nullptr;
+  // Whether that is told now (null: always): the TW games' comes from the anti-aliasing's object motion.
+  bool (*moving_known)() = nullptr;
   // Whether a draw is the main view's (null: every draw into its depth is).
   bool (*main_view)(ID3D11DeviceContext* native) = nullptr;
   // The G-buffer guides again from the reflection pass's G-buffer (null: none; the water's reflections need it).
@@ -1295,6 +1303,8 @@ struct Runtime {
   };
   std::unordered_map<uint64_t, Known> known;
   uint32_t kept_frames = 0;  // TraceRequest::kept_frames
+  uint64_t forget_after = 0;  // no known mesh ages out before it (Update)
+  uint64_t forget_kept = 0;   // the kept frames it was found with
   bool scene_gone = false;   // the next trace's kept_frames is 1
   bool keep_seen = false;    // Settings::keep_seen_casters with a host that keeps
   kept_casters::Kept kept;   // the last walk over the known meshes (Update)
@@ -1430,6 +1440,7 @@ struct Runtime {
   ComPtr<ID3D11ShaderResourceView> game_ao;  // the AO it was made from (compared only; to the present: Update)
   std::array<UINT, 2> traced_size = {};   // the render size traced
   std::array<float, 16> traced_view_projection = {};  // its camera's (the ray-traced Light Bounce's)
+  std::array<float, 2> traced_jitter = {};            // its camera's, pixels, x right, y down
   std::array<float, 3> traced_position = {};          // its camera's place
   bool camera_moving = false;                         // it moved at the last trace: every placed mesh is placed every frame
   int logged_bounce = 0;  // the ray-traced Light Bounce's last state, as logged: 0 screen-space, 1 kept, 2 traced
@@ -2138,14 +2149,20 @@ inline void FreeKeptSlices(uint32_t kept_frames) {
     return seen.placed_mesh && seen.frame + kept_frames < runtime.frame;
   });
   HoldKeptSlices();
-  std::erase_if(runtime.atlas_slices, [&](const auto& entry) {
-    const uint32_t slice = entry.second.second;
-    if (runtime.kept_slices.test(slice) || runtime.fixed_slices.test(slice) || runtime.slice_used[slice] + kept_casters::UNSEEN_FRAMES >= runtime.frame) {
-      return false;
+  // As many as were asked for, the longest unused first: the rest keep their textures' copies.
+  std::vector<std::pair<uint64_t, ID3D11Resource*>> idle;
+  for (const auto& [texture, entry] : runtime.atlas_slices) {
+    const uint32_t slice = entry.second;
+    if (!runtime.kept_slices.test(slice) && !runtime.fixed_slices.test(slice) && runtime.slice_used[slice] + kept_casters::UNSEEN_FRAMES < runtime.frame) {
+      idle.emplace_back(runtime.slice_used[slice], texture);
     }
-    runtime.free_slices.push_back(slice);
-    return true;
-  });
+  }
+  std::ranges::sort(idle);
+  for (const auto& [used, texture] : idle | std::views::take(runtime.slices_wanted.size())) {
+    const auto found = runtime.atlas_slices.find(texture);
+    runtime.free_slices.push_back(found->second.second);
+    runtime.atlas_slices.erase(found);
+  }
 }
 
 // The atlas slice holding the opacity mask `texture` (copied into a free slice when new; the least recently used one
@@ -4693,6 +4710,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                             && host.guides_written != nullptr && host.guides_written() && dlaa_bridge::bridge.shared != nullptr
                             && (dlaa_bridge::bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE_SH) == 0;
   const uint32_t kept_frames = KeptFramesForSlices();
+  const std::array<float, 2> jitter = {camera.jitter_clip[0] * 0.5f * static_cast<float>(render_size[0]),
+                                       camera.jitter_clip[1] * -0.5f * static_cast<float>(render_size[1])};
   const dlaa_bridge::TraceRequest request = {
       .flags = (runtime.settings.sun_shadows ? dlaa_bridge::RT_SUN_SHADOWS : 0u)
                | (runtime.settings.ambient_occlusion ? dlaa_bridge::RT_AMBIENT_OCCLUSION : 0u)
@@ -4740,6 +4759,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .light_colours = runtime.light_colours,
       .light_kinds = runtime.light_kinds,
       .view_projection = camera.view_projection,
+      .jitter = jitter,
       .placements = runtime.placements,
       .compact = runtime.compact,
       .new_sets = new_sets,
@@ -4855,6 +4875,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     PublishAmbientReplaced();
     runtime.traced_size = render_size;
     runtime.traced_view_projection = camera.view_projection;
+    runtime.traced_jitter = jitter;
     runtime.camera_moving = camera.position != runtime.traced_position;
     runtime.traced_position = camera.position;
   }
@@ -4976,6 +4997,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       .rays = runtime.settings.light_bounce_rays,
       .range = runtime.settings.light_bounce_range * RangeScale(),
       .view_projection = runtime.traced_view_projection,
+      .jitter = runtime.traced_jitter,
       .path_flags = runtime.settings.path_tracing ? (dlaa_bridge::RT_PATH_TRACING | dlaa_bridge::RT_PATH_REUSE
                                                      | ((dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_ask_bounce) ? dlaa_bridge::RT_PATH_RECONSTRUCTED : 0u)
                                                      | (runtime.path_ambient_on ? dlaa_bridge::RT_PATH_AMBIENT : 0u)
@@ -5505,6 +5527,7 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
         .range = runtime.settings.light_bounce_range * internal::RangeScale(),
         .reflection_range = 10.f * internal::RangeScale(),
         .view_projection = runtime.traced_view_projection,
+        .jitter = runtime.traced_jitter,
         .guides = internal::host.guides_written(),
     };
     const bool reflected = dlaa_bridge::TraceReflections(native, request);
@@ -5766,9 +5789,11 @@ inline void Update(const Settings& settings) {
                                      std::memory_order_relaxed);
   internal::active.store(internal::Enabled(), std::memory_order_relaxed);
   internal::cut_before_trace.store(settings.torch_di || settings.unified, std::memory_order_relaxed);
-  const bool keep_placed = internal::host.keep_placed && (settings.casters_out_of_view || settings.keep_seen_casters)
+  // Only while the host says what moves: else a ship or siege tower that left the view would stay where it left it.
+  const bool keep_seen = settings.keep_seen_casters && (internal::host.moving_known == nullptr || internal::host.moving_known());
+  const bool keep_placed = internal::host.keep_placed && (settings.casters_out_of_view || keep_seen)
                            && (internal::host.placed_row == nullptr || *internal::host.placed_row != 0.f);
-  runtime.keep_seen = keep_placed && settings.keep_seen_casters;
+  runtime.keep_seen = keep_placed && keep_seen;
   const uint64_t tick = GetTickCount64();
   if (runtime.traced_frame == runtime.frame) runtime.traced_tick = tick;
   // The traced frame's census (this present comes before the frame trace's, which saves it), then cleared.
@@ -6181,8 +6206,8 @@ inline void Update(const Settings& settings) {
       renodx::utils::log::i("[Total War] Ray tracing: the game's memory: ", internal::GameMemory(), ".");
       if (runtime.keep_seen) {
         const kept_casters::Kept& kept = runtime.kept;
-        renodx::utils::log::i(std::format("[Total War] Ray tracing: kept out of view: {} meshes, {:.2f} M triangles, {:.2f} M leaf corners, {} leaf masks of "
-                                          "their own; meshes cut by a limit: {}{}.",
+        renodx::utils::log::i(std::format("[Total War] Ray tracing: kept out of view: {} meshes remembered (what is in the rays: \"placed instances with those kept\" on "
+                                          "the helper's line), {:.2f} M triangles, {:.2f} M leaf corners, {} leaf masks of their own; meshes cut by a limit: {}{}.",
                                           kept.unseen, static_cast<double>(kept.unseen_triangles) / 1.0e6, static_cast<double>(kept.unseen_corners) / 1.0e6,
                                           kept.unseen_slices, runtime.kept_cut_most,
                                           kept.limit != kept_casters::LIMIT_COUNT ? std::format(" (now: {})", kept_casters::LIMIT_NAMES[kept.limit]) : std::string()));
@@ -6203,13 +6228,12 @@ inline void Update(const Settings& settings) {
     runtime.kept_cut_most = 0;
     // Meshes not drawn for RELEASE_FRAMES give their sets (and the game's index buffers) back.
     std::erase_if(runtime.cluster_meshes, [&](const auto& entry) { return entry.second.used_frame + internal::RELEASE_FRAMES < runtime.frame; });
-    // A kept tree seen again under the facts' defaults would be another mesh, in the rays twice.
-    if (!runtime.keep_seen) {
-      std::erase_if(runtime.plants, [&](const auto& entry) {
-        const auto& [key, plant] = entry;
-        return plant.used_frame + internal::RELEASE_FRAMES < runtime.frame;
-      });
-    }
+    // As long as a kept mesh may be (kept_frames; 0: none is kept): a kept tree seen again under the facts' defaults would be another
+    // mesh, in the rays twice.
+    std::erase_if(runtime.plants, [&](const auto& entry) {
+      const auto& [key, plant] = entry;
+      return plant.used_frame + std::max<uint64_t>(runtime.kept_frames, internal::RELEASE_FRAMES) < runtime.frame;
+    });
     runtime.index_buffer_sets.clear();
     for (const auto& [set_key, mesh] : runtime.cluster_meshes) {
       if (mesh.indices) runtime.index_buffer_sets[reinterpret_cast<uint64_t>(mesh.indices.Get())].push_back(set_key);
@@ -6257,6 +6281,16 @@ inline void Update(const Settings& settings) {
   std::swap(runtime.lights_last, runtime.lights_drawn);
   runtime.lights_drawn.clear();
   runtime.slices_wanted.clear();
+  // A frame that drew the scene and was not traced (a resize, no camera, a refused request) told the helper nothing: its meshes keep the
+  // last traced frame, or a cut by age between the two would leave one known here that the helper let go.
+  if (runtime.keep_seen && runtime.scene_frame + 1 == runtime.frame && runtime.traced_frame + 1 != runtime.frame) {
+    for (auto& [key, seen] : runtime.known) {
+      if (seen.placed_mesh) {
+        seen.frame = std::min(seen.frame, runtime.traced_frame);
+      }
+    }
+    runtime.forget_after = 0;
+  }
   // Presents since the last that drew the scene (0: this one did). Only those in front count towards a loading screen (out of
   // front the game draws no scene either, and after a short alt-tab the helper still has the scene), up to SCENE_GONE_FRAMES:
   // no foreground asked after.
@@ -6336,8 +6370,19 @@ inline void Update(const Settings& settings) {
     runtime.kept = {};
   }
   const uint64_t kept_release = (runtime.kept_frames != 0 ? runtime.kept_frames : internal::RELEASE_FRAMES);
-  if (std::erase_if(runtime.known, [&](const auto& entry) { return entry.second.frame + (entry.second.placed_mesh ? kept_release : internal::RELEASE_FRAMES) < runtime.frame; }) != 0) {
-    std::erase_if(runtime.short_keys, [&](const auto& entry) { return !runtime.known.contains(entry.second.key); });
+  // Nothing ages out up to the frame the last walk found (a mesh's frame only grows, a new one's is later): no walk over every known
+  // mesh in between, unless they may stay for less than then.
+  if (runtime.frame > runtime.forget_after || kept_release < runtime.forget_kept) {
+    runtime.forget_after = runtime.frame + std::min(kept_release, internal::RELEASE_FRAMES);
+    runtime.forget_kept = kept_release;
+    if (std::erase_if(runtime.known, [&](const auto& entry) {
+          const uint64_t last = entry.second.frame + (entry.second.placed_mesh ? kept_release : internal::RELEASE_FRAMES);
+          if (last < runtime.frame) return true;
+          runtime.forget_after = std::min(runtime.forget_after, last);
+          return false;
+        }) != 0) {
+      std::erase_if(runtime.short_keys, [&](const auto& entry) { return !runtime.known.contains(entry.second.key); });
+    }
   }
   if (!runtime.keep_seen) {
     runtime.kept_slices.reset();

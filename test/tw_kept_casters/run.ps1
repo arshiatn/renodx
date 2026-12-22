@@ -1,6 +1,8 @@
 # Keep Buildings and Trees Out of View (R-2508): the add-on's half on the processor (cpu.cpp) and the helper's two shaders on
 # the card (card.cpp; shaders.py makes them with their planted faults). The first needs the Attila add-on's embedded shaders
 # (<Tree>\build\twattila.include, after renodx-twattila.addon64).
+# The box pass inside the helper (rt_d3d12.hpp `kept boxes`): play tw_recordings\siege_smoke\frame_3248 with
+# RENODX_TW_D3D12_DEBUG=1; day1_battle brings no new placed mesh, so it does not run there.
 # -OutDir: where the test exes are built and run (ATN's antivirus-excluded test folder, tools\tw\testbin).
 # -Step build | cpu | card: one part alone (build: the build queue's; card: a small shared ticket of tools/tw's GPU lock).
 # -Dxc: the compiler (default bin\dxc.exe).

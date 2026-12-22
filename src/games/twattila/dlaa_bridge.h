@@ -503,13 +503,20 @@ constexpr uint32_t RT_SCENE_BOUNCE_SH = 1024;
 // holds for every ray of the frame: a Light Bounce or reflections request reads its frame's trace's.
 constexpr uint32_t RT_SCENE_RIVER_REAL_WATER = 2048;
 // Keep Buildings and Trees Out of View (R-2508; older helpers ignore it): the add-on says itself which rigid meshes move
-// (RT_PLACE_MOVING), so rt_place judges a kept instance by that, not by its neighbours, as RTX Remix does [NV: dxvk-remix
-// rtx_draw_call_tracker.cpp:566-583], by its box, not its origin, in view [NV: :585-595], and drops a mesh drawn in one frame
-// alone 300 frames later [NV: :563, isStable]. Without it (Warhammer III's kept meshes) the old rules.
+// (RT_PLACE_MOVING), so rt_place judges a kept instance by that, not by its neighbours, and by its box in view, not its origin
+// [NV: dxvk-remix rtx_draw_call_tracker.cpp:566-595]. [OURS: by mesh, not by object, for a stream of rows names no object: a
+// mesh ever seen moving goes 300 frames after its last draw, and while it moves it takes every kept copy of the mesh with it;
+// NVIDIA drops the one object that moved in its last frame (:577-583). A mesh drawn in one frame alone goes after 300 frames
+// too, NVIDIA's at once (:563). At a jump of the camera everything stays, where NVIDIA drops all it does not see (:549, :565):
+// it is the same battle; a new one is told by the loading screen.] Without it (Warhammer III's kept meshes) the old rules.
 constexpr uint32_t RT_SCENE_OWN_MOTION = 1u << 20;
 // The helper this header is built with gives water at a ray's hit its own mirror (R-2386 S4 and its water part turn it on
 // and read RT_SCENE_RIVER_REAL_WATER). Off, the add-on has no row for it.
 constexpr bool RT_WATER_HITS = false;
+// `jitter_x` / `jitter_y` are this frame's in the trace, Light Bounce and reflections requests too: what the depth was drawn
+// with and `rt_view_projection` does not hold, for NRD's cameraJitter (R-2633). Without it (older add-ons and recordings) they
+// still hold the last upscale's, a frame old, and are not read. 4096 is kept free (R-2413); older helpers ignore the bit.
+constexpr uint32_t RT_SCENE_JITTER = 8192;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;
@@ -581,7 +588,7 @@ struct Shared {
   uint64_t value = 0;
   uint32_t width = 0;   // the input's active size (its top-left; DLSS: the render size)
   uint32_t height = 0;
-  float jitter_x = 0.f;  // pixels, x right, y down
+  float jitter_x = 0.f;  // pixels, x right, y down (RT_SCENE_JITTER: in the ray tracing requests too, the jitter less what rt_view_projection holds)
   float jitter_y = 0.f;
   uint32_t reset = 1;    // 1: no history (first frame, a cut)
   uint32_t preset = 0;   // NVSDK_NGX_DLSS_Hint_Render_Preset

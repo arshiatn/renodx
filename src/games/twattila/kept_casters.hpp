@@ -37,9 +37,11 @@ struct Mesh {
   bool grass = false;           // in no limit: few meshes, their instances last UNSEEN_FRAMES (rt_place GRASS_KEPT_FRAMES)
 };
 
-// [OURS: RTX Remix has one limit, a number of instances (rtx_options.h:668), RTXPT no fixed room. The helper's rooms for still
-// meshes are fixed (rt_d3d12.hpp STATIC_*), so the kept ones stop at three quarters of each, a quarter left for what the frame
-// draws new; of the atlas's slices, a quarter at most is for masks nobody sees.]
+// [OURS: RTX Remix has one limit, a number of instances (rtx_options.h:668), RTXPT no fixed room. Instances are
+// not counted: the helper's room for them grows (rt_d3d12.hpp placed_growing_). Its rooms for still meshes are fixed (STATIC_*),
+// so the kept ones stop at three quarters of each, a quarter left for what the frame draws new; of the atlas's slices, a quarter
+// at most is for masks nobody sees. The same for every card so far: about 0.75 GB when full. R-430 lowers them here, on the
+// add-on's side, when the card is full: the helper alone would drop meshes that the add-on still knows.]
 struct Limits {
   uint64_t triangles = 6u << 20;
   size_t meshes = 12288;
@@ -142,7 +144,7 @@ struct Kept {
 
 // A load the loading screen's rule missed (rt_core.hpp Host::scene_release counts presents in front alone; the game may load
 // behind another window): the scene came back after `gone_ms` without one. Long enough, and whatever was last drawn before
-// that goes the way it goes without this: RECENT_FRAMES later. An alt-tab is not told from it (the helper lets its scene go
+// that goes: at once what was unseen for more than RECENT_FRAMES, the rest when it is. An alt-tab is not told from it (the helper lets its scene go
 // after 10 s without a trace anyway).
 class SceneReturn {
  public:

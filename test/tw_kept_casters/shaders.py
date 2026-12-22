@@ -14,8 +14,12 @@ BUILDS = [
     # view: the view's own five normals alone (the box beside a corner of the view counts as in it).
     ("PLACE_FIVE_AXES", "rt_place", "rt_kept_view.hlsli", "box_axis < 3u; ++box_axis", "box_axis < 0u; ++box_axis"),
     # box: the left-out triangles' corners counted (0 in place of not a number).
-    ("KEPT_BOXES_ALL", "rt_kept_boxes", "rt_kept_boxes.cs_6_5.hlsl", "if (any((asuint(position) & EXPONENT) == EXPONENT)) continue;",
-     "if (any((asuint(position) & EXPONENT) == EXPONENT)) { low = min(low, 0.f); high = max(high, 0.f); }"),
+    ("KEPT_BOXES_ALL", "rt_kept_boxes", "rt_kept_boxes.cs_6_5.hlsl", "if (any((asuint(captured) & EXPONENT) == EXPONENT)) continue;",
+     "if (any((asuint(captured) & EXPONENT) == EXPONENT)) { low = min(low, 0.f); high = max(high, 0.f); continue; }"),
+    # box, C1: the box along the world's axes round the first instance, as it was before the reviews; its pair in rt_place.
+    ("KEPT_BOXES_WORLD", "rt_kept_boxes", "rt_kept_boxes.cs_6_5.hlsl", "mul(to_own, captured - float3(row0.w, row1.w, row2.w))", "captured"),
+    ("PLACE_WORLD", "rt_place", "rt_place.cs_6_5.hlsl", "float3x4(build_rows[record * 3u], build_rows[record * 3u + 1u], build_rows[record * 3u + 2u])",
+     "float3x4(1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f)"),
 ]
 for name, kernel, changed, old, new in BUILDS:
     folder = out / "shaders" / name
