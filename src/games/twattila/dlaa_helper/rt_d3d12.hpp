@@ -4556,15 +4556,16 @@ class RtScene12 {
         (GetEnvironmentVariableW(L"RENODX_TW_PLAY_HOLD", hold_value.data(), static_cast<DWORD>(hold_value.size())) != 0) ? _wtoi(hold_value.data()) : 0, 0));
     // RENODX_TW_PLAY_STEPS=<file> (tests: settings changed while it plays; with RENODX_TW_PLAY_HOLD_OUTPUTS=1): the held frames
     // in steps, a line each: "<frames> <path set> <path clear> <ReSTIR set> <ReSTIR clear> <scene set> <scene clear> <bounce
-    // scale>", over the masks and the scale above; of the held frames only each step's last is dumped. In place of _HOLD.
-    std::vector<std::array<uint32_t, 8>> steps;
+    // scale> [<DI set> <DI clear> <bounces, 0: as they are> <trace set> <trace clear>]", over the masks and the scale above; of the
+    // held frames only each step's last is dumped. In place of _HOLD.
+    std::vector<std::array<uint32_t, 13>> steps;
     std::vector<uint32_t> step_ends;  // the held frame after each step's last, counted from 1
     if (std::array<char, MAX_PATH> steps_path = {}; GetEnvironmentVariableA("RENODX_TW_PLAY_STEPS", steps_path.data(), static_cast<DWORD>(steps_path.size())) != 0) {
       hold = 0;
       std::ifstream file(steps_path.data());
       for (std::string line; std::getline(file, line);) {
         const char* text = line.c_str();
-        std::array<uint32_t, 8> step = {};
+        std::array<uint32_t, 13> step = {};
         for (uint32_t& value : step) {
           char* rest = nullptr;
           value = static_cast<uint32_t>(std::strtoul(text, &rest, 0));
@@ -4674,7 +4675,7 @@ class RtScene12 {
       const bool held = loop >= loops;
       const uint32_t frame_offset = (held ? ((loops - 1) * pass_frames) + (loop - loops + 1) : (loop * pass_frames));
       playback_.held_frames = (held ? (loop - loops + 1) : 0u);
-      const std::array<uint32_t, 8>* step = nullptr;
+      const std::array<uint32_t, 13>* step = nullptr;
       if (!steps.empty()) {
         recording_.skipped = !held || !std::ranges::binary_search(step_ends, playback_.held_frames + 1);
         if (held) {
@@ -4720,11 +4721,15 @@ class RtScene12 {
           }
           // RENODX_TW_PLAY_BOUNCE_SCALE=<1, 2, 4>: the Light Bounce's grid as the add-on asks for it at Full, Half and Quarter.
           if (step != nullptr) {
-            const auto [frames, path_set, path_clear, restir_set, restir_clear, scene_set, scene_clear, step_scale] = *step;
+            const auto [frames, path_set, path_clear, restir_set, restir_clear, scene_set, scene_clear, step_scale, di_set, di_clear, step_bounces,
+                        trace_set, trace_clear] = *step;
             block->rt_path_flags = (block->rt_path_flags & ~path_clear) | path_set;
             block->rt_restir_flags = (block->rt_restir_flags & ~restir_clear) | restir_set;
             if (restir_set != 0) block->version = std::max(block->version, 32u);  // the word's first version
             block->rt_scene_flags = (block->rt_scene_flags & ~scene_clear) | scene_set;
+            block->rt_di_flags = (block->rt_di_flags & ~di_clear) | di_set;
+            block->rt_flags = (block->rt_flags & ~trace_clear) | trace_set;
+            if (step_bounces != 0) block->rt_path_bounces = step_bounces;
           }
           if (const uint32_t scale = ((step != nullptr) ? (*step)[7] : bounce_scale.value_or(0u)); scale != 0u && block->rt_bounce_scale != 0u) {
             if (loop == 0) flags += std::format("; {}: bounce scale {} -> {}", playback_.requests[index].path.filename().string(), block->rt_bounce_scale, scale);
@@ -7647,6 +7652,9 @@ class RtScene12 {
           }
           const PtConstants pt_constants = MakePtConstants(pt_frame);
           pt_passes = PtPassesOf(pt_constants.restirPT);
+#if defined(RENODX_RECORDER)
+          pt_shown_slice_ = pt_constants.restirPT.bufferIndices.finalShadingInputBufferIndex;
+#endif
           std::memcpy(slot.pt_data, &pt_constants, sizeof(pt_constants));
           list->SetComputeRootConstantBufferView(ROOT_PT, slot.pt->GetGPUVirtualAddress());
         }
@@ -12301,6 +12309,9 @@ class RtScene12 {
     gi_reservoirs_.Reset();
     if (!sized) gi_surfaces_ = {};
     bool made = GrowBuffer(std::addressof(gi_reservoirs_), bytes);
+#if defined(RENODX_UNIFIED_PT_MODULE) && (defined(RENODX_RECORDER) || defined(RENODX_REFERENCE))
+    made = made && !PtPieceRefused(L"buffers");
+#endif
     for (auto& surfaces : gi_surfaces_) {
       made = made && (surfaces || Texture(DXGI_FORMAT_R32G32_UINT, std::addressof(surfaces), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, scale));
     }
@@ -12391,7 +12402,7 @@ class RtScene12 {
     }
     const auto make = [&] {
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
-      if (PtPieceRefused(L"buffer")) return false;
+      if (PtPieceRefused(L"buffer") || PtPieceRefused(L"buffers")) return false;
 #endif
       const auto buffer = [&](ComPtr<ID3D12Resource>* resource, uint64_t size) {
         if (!*resource) {
@@ -12441,7 +12452,8 @@ class RtScene12 {
     return made;
   }
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
-  // RENODX_TW_TEST_NO_PT_MODULE=<piece> (tests only): that piece of ReSTIR PT ("buffer", "pipeline") can not be made.
+  // RENODX_TW_TEST_NO_PT_MODULE=<piece> (tests only): that piece of ReSTIR PT ("buffer", "pipeline") can not be made; "buffers":
+  // nor ReSTIR GI's.
   static bool PtPieceRefused(std::wstring_view piece) {
     static const std::wstring refused = [] {
       std::array<wchar_t, 16> value = {};
@@ -19076,6 +19088,15 @@ class RtScene12 {
       }
     }
 #endif
+#if defined(RENODX_UNIFIED_PT_MODULE)
+    // RENODX_TW_PLAY_PT_LENGTH=1 (tests): beside each kept Light Bounce of ReSTIR PT, length_<stem>.txt: its shown reservoirs' mean
+    // history length and their classes. No output of its own: its slice alone is up to 531 MB.
+    static const bool pt_length = GetEnvironmentVariableW(L"RENODX_TW_PLAY_PT_LENGTH", nullptr, 0) != 0;
+    if (pt_length && outputs_kept && request == 2 && pt_frame_ == frame && pt_reservoirs_) {
+      const uint64_t slice = PtSizesOf(pt_size_[0], pt_size_[1]).slice_reservoirs * uint64_t{PT_RESERVOIR_BYTES};
+      CopyToReadback(list, "pt_reservoirs", pt_reservoirs_.Get(), COMMON, digest_reads.get(), slice * pt_shown_slice_, slice);
+    }
+#endif
     std::vector<D3D12_RAYTRACING_INSTANCE_DESC> descs;
     std::unordered_map<uint64_t, uint64_t> blas_names;
     std::vector<std::array<uint64_t, 4>> scene;
@@ -19125,6 +19146,32 @@ class RtScene12 {
         }
         WriteRecordingFile(folder / ("output_" + stem + ".bin"), header, {}, outputs.get(), false, file_form);
       }
+#if defined(RENODX_UNIFIED_PT_MODULE)
+      for (const Readback& read : *digest_reads) {
+        uint8_t* mapped = nullptr;
+        if (read.name != "pt_reservoirs" || FAILED(read.buffer->Map(0, nullptr, reinterpret_cast<void**>(&mapped)))) continue;
+        // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Reservoir.hlsli:255-297 (the packed words).
+        using Words = std::array<uint32_t, PT_RESERVOIR_BYTES / sizeof(uint32_t)>;
+        double lengths = 0.;
+        std::array<uint64_t, 5> counts = {};  // live; a length of 20 at least; joined at the first hit, drawn again, at a light
+        for (const Words& words : std::span(reinterpret_cast<const Words*>(mapped), read.bytes / PT_RESERVOIR_BYTES)) {
+          const float length = DirectX::PackedVector::XMConvertHalfToFloat(static_cast<uint16_t>(words[5] >> 16));
+          if (!(length > 0.f)) continue;
+          lengths += length;
+          ++counts[0];
+          counts[1] += (length >= 20.f) ? 1u : 0u;
+          if (!(std::bit_cast<float>(words[3]) > 0.f)) continue;
+          const uint32_t joined = (words[11] >> 8) & 255u;
+          const bool at_light = joined == ((words[11] >> 16) & 255u) && std::isinf(std::bit_cast<float>(words[8]));
+          ++counts[at_light ? 4 : ((joined == 2) ? 2 : 3)];
+        }
+        const D3D12_RANGE none = {};
+        read.buffer->Unmap(0, &none);
+        std::ofstream(folder / ("length_" + stem + ".txt"))
+            << std::format("frame {} mean length {:.4f} of {} reservoirs, {} at 20 or more; joined at the first hit {}, drawn again {}, at a light {}\n", frame,
+                           lengths / static_cast<double>(std::max<uint64_t>(counts[0], 1)), counts[0], counts[1], counts[2], counts[3], counts[4]);
+      }
+#endif
       if (request != 1 || disk_stopped_) {
         digest_reads->clear();
         return;
@@ -19590,6 +19637,9 @@ class RtScene12 {
   uint32_t pt_unasked_ = 0;                 // the traces in a row that did not ask it, or whose last Light Bounce request did not
   uint32_t pt_frame_ = UINT32_MAX;          // the last frame it ran (UINT32_MAX: none, no history)
   uint32_t pt_run_ = 0;                     // the frames in a row it ran
+#if defined(RENODX_RECORDER)
+  uint32_t pt_shown_slice_ = 0;  // the reservoirs' slice its last final pass read (RENODX_TW_PLAY_PT_LENGTH)
+#endif
   uint32_t pt_smoothed_set_ = 0;            // the smoothed map its next frame writes
   std::array<std::array<float, 4>, 2> pt_eyes_ = {};  // its last frame's eye and the one's before
   std::string pt_said_ = "off: not asked";  // how it ran at the last log line
