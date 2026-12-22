@@ -109,7 +109,7 @@ bool IsModdedAutoExposureEnabled() {
   return shader_injection.auto_exposure_highlight_protection == 1.f;
 }
 
-float auto_exposure_meter_fix = 0.f;  // Exposure Meter Fix (Experimental): 1 autoexposure00_meter_fix in 96BCFCBB's place
+float auto_exposure_meter_fix = 1.f;  // Exposure Meter Fix: 1 autoexposure00_meter_fix in 96BCFCBB's place
 
 void ApplyHDRPreset(
     float exposure,
@@ -156,7 +156,9 @@ void ApplyHDRPreset(
       {"some_indicators", some_indicators},
       {"auto_exposure_highlight_protection", auto_exposure_highlight_protection},
       {"auto_exposure_highlight_headroom_stops", auto_exposure_highlight_headroom_stops},
-      {"auto_exposure_meter_fix", 0.f},
+      {"video_dithering", 1.f},
+      {"VfxParticleSmoothing", 0.f},
+      {"auto_exposure_meter_fix", 1.f},
       {"vfx_fire_brightness", vfx_fire_brightness},
       {"vfx_blood_splash_brightness", vfx_blood_splash_brightness},
       {"vfx_fog_brightness", vfx_fog_brightness},
@@ -455,7 +457,16 @@ constexpr std::array<twattila::rt_scene::SmokeVertexShader, 1> SMOKE_VERTEX_SHAD
     // cb3 for smoke_map's weather test.
     {.hash = 0x9FD3EC63, .quad_shader = __rt_particle_quads, .indirect = true},
 }};
-constexpr std::array<twattila::rt_scene::SmokePixelShader, 1> SMOKE_PIXEL_SHADERS = {{{.hash = 0x122F218C}}};
+constexpr std::array<twattila::rt_scene::SmokePixelShader, 7> SMOKE_PIXEL_SHADERS = {{
+    {.hash = 0x122F218C},  // ps_main_high_quality
+    // The other shadow settings' builds (in no trace), at the slots their bytes declare.
+    {.hash = 0xAF3A79AA},                                       // shader model 4.1
+    {.hash = 0xD6120DB1},                                       // hardware PCF
+    {.hash = 0xE7DBD180},                                       // software shadows
+    {.hash = 0x1AB1B250, .view_shift = 1, .sampler_shift = 1},  // no shadows
+    {.hash = 0x63D80213, .view_shift = 1, .sampler_shift = 1},  // ps_main
+    {.hash = 0x5B12950D, .view_shift = 1, .sampler_shift = 1},  // ps_main, shader model 4.1
+}};
 // Smoke Shadows without rays (twattila/smoke_map.hpp; Experimental, off; Warhammer II's): last frame's lit particles from the
 // same stream, splatted into a map seen from the sun, dimming the sun draws' t49 (Bend's, the rays' or none).
 twattila::smoke_map::Sliders smoke_map_sliders;
@@ -1307,17 +1318,17 @@ void BuildRuntimeData() {
         .format = "%.0f",
         .is_enabled = IsModdedAutoExposureEnabled,
     },
-    // Exposure Meter Fix (Experimental, off; ATN 2026-12-01): compute_luma_stats with a barrier after its groupshared set
-    // (autoexposure00_meter_fix), so the metered sum is the true one, the same every run; off: the game's own bytes
-    // (R-642).
+    // Exposure Meter Fix (on by default, ATN's rule for the four games that have it): compute_luma_stats with a barrier after
+    // its groupshared set (autoexposure00_meter_fix), so the metered sum is the true one, the same every run; off: the
+    // game's own bytes (R-642).
     new renodx::utils::settings::Setting{
         .key = "auto_exposure_meter_fix",
         .binding = &auto_exposure_meter_fix,
         .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-        .default_value = 0.0f,
+        .default_value = 1.f,
         .label = "Exposure Meter Fix",
-        .section = "Extra (Experimental)",
-        .tooltip = "Fixes the game's light meter on some GPUs. Changes the exposure.",
+        .section = "Extra",
+        .tooltip = "Fixes the game's light meter on NVIDIA GPUs: the same view gets the same exposure every time.",
         .labels = {"Off", "On"},
     },
     // VFX //////////////////////////////////////////////////////////////////////////////////////
@@ -1826,12 +1837,12 @@ constexpr std::array<twattila::rt_scene::SceneShader, 51> SCENE_SHADERS = {{
     {.hash = 0x883D12E7, .dynamic = true, .foliage = true, .sun_facing = true, .capture_geometry_shader = __rt_capture_imposter_gs, .pixel_masks = IMPOSTER_MASKS},
 }};
 
-// The game's passes that read render-size textures at the display's size (texture slots), below 100%.
 // The 3D sprites (unit markers, routing flags): they test against the scene's depth after the upscaler, stretched for them
 // below 100% (Attila's FULL_DEPTH_SHADERS): sprite.hlsl vertex_3d, vertex_3d_gamma, routing_flag_vertex_3d_gamma,
 // sprite_depth_out_gamma_correct.
 constexpr std::array<uint32_t, 4> FULL_DEPTH_SHADERS = {0xFA658C01, 0x6FF808D1, 0xB68904FA, 0x814F1360};
 
+// The game's passes that read render-size textures at the display's size (texture slots), below 100%.
 // The overlays' readers, as Attila's (twattila/addon.cpp RENDER_SCALE_READS): the overlays are drawn by the main camera into
 // display-sized targets, so below 100% into their render share; the ocean reads them at the uv its vertex shader projects,
 // the sun (slm) and the campaign's planes through g_overlay_view_projection: no camera chain view_share finds. Their share
@@ -1916,8 +1927,20 @@ constexpr std::array<twattila::light_bounce::SunDraw, 31> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0xCAD9815A, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // skinlm_interior
 }};
 
+// What only the campaign map draws: its borders and the shroud (vertex shaders; in every campaign trace of ATN's, in no battle's).
+constexpr std::array<uint32_t, 2> CAMPAIGN_SHADERS = {0x7414407E, 0x42A7712F};
+constexpr auto OnCampaignDraw = []<typename Context>(Context&) -> renodx::utils::command_action::CallbackResult<Context> {
+  twattila::frame_history::campaign_frames.store(2, std::memory_order_relaxed);
+  return {};
+};
+
 void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain, const reshade::api::rect*,
                const reshade::api::rect*, uint32_t, const reshade::api::rect*) {
+  if (auto& campaign_frames = twattila::frame_history::campaign_frames; campaign_frames.load(std::memory_order_relaxed) != 0) {
+    campaign_frames.fetch_sub(1, std::memory_order_relaxed);
+  }
+  // FSR's view-space unit (Shared::metres_per_unit), as Warhammer III's: a campaign unit is 1 / campaign_metre metres.
+  twattila::dlaa_bridge::bridge.metres_per_unit = 1.f / twattila::rt_scene::RangeScale();
   twwarhammer2::sun_ambient::OnPresent();
   // Before any setting is read this frame (as Attila's): DLSS never starts on another vendor's GPU, a saved DLSS or a
   // preset's is XeSS on Intel's, else FSR.
@@ -1969,6 +1992,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   aa_settings.sdr_output = !IsHdrOutput();
   // DLAA's and CMAA2's passes in the frame's own curve (2.2 with Gamma Correction on: the swap chain proxy's decode).
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
+  aa_settings.camera_cut = true;  // the AO, reflection and Light Bounce histories start again on a camera cut under every method
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
   // After the at-start tests' thread (one writer at a time).
@@ -2650,6 +2674,8 @@ bool AttachAddon() {
   twattila::graphics_page::ClearSavedRows(3, {"RayTracedReplaceShadowMaps"});
   // Rarer Objects in the Rays was saved at its old Experimental 0; now on by default (off, they cast no sun shadow).
   twattila::graphics_page::ClearSavedRows(4, {"RayTracedUntracedCasters"});
+  // Exposure Meter Fix was saved at its old Experimental 0; now on by default.
+  twattila::graphics_page::ClearSavedRows(5, {"auto_exposure_meter_fix"});
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
 
   // The at-start tests: written as the game sets its own values (twattila/engine_tests.hpp).
@@ -2665,7 +2691,6 @@ bool AttachAddon() {
   // The shadow pass's casters (cascade_keep) as Warhammer II's: their constants kept, world positions; the atlas the sun's
   // one 8192 R32 map (the sun draws' t1 in ATN's traces).
   twattila::rt_scene::Host rt_host = twattila::rt_scene::TW_HOST;
-  rt_host.lobe_roughness_guide = true;  // aa_rr_guides, as Attila's
   rt_host.cascade_world = true;
   rt_host.cascade_target = [](const D3D11_TEXTURE2D_DESC& desc) {
     return desc.ArraySize == 1 && desc.Width == desc.Height && desc.Format == DXGI_FORMAT_R32_TYPELESS;
@@ -2675,7 +2700,15 @@ bool AttachAddon() {
   // Ray-Traced Water Reflections (F2CCEF86): the guides again from the sun draw's G-buffer channels, the water drawn into
   // them since (TW_HOST's RewriteGuides reads PS slots 0-2: the reflection pass is compute).
   rt_host.rewrite_guides = twattila::anti_aliasing::RewriteSunGuides;
+  // The campaign map's scale, from this game's own models: a large campaign tree stands about 4.8 units, its battle trees 29 m
+  // (oak) and 45 m (spruce), so a metre is 0.07 to 0.12 units (Warhammer III's 0.1 too). The scale the map places them at is
+  // not read.
+  rt_host.campaign_metre = 0.1f;
   twattila::rt_scene::Install(SCENE_SHADERS, {}, rt_host);
+  for (const uint32_t shader_hash : CAMPAIGN_SHADERS) {
+    renodx::utils::command_action::Register(
+        OnCampaignDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
   // Torch and Fire Shadows: the point lights (one instanced draw each, VS B5B5BFA4 with PS D0C67938 or 5D1695BC; its
   // instances POSITION1 the colour, POSITION2 the place and reach, as Warhammer II's), then ours over the game's shader
   // while their rays are bound (PointLightRays).
@@ -2800,6 +2833,7 @@ void DetachAddon() {
   renodx::utils::pipeline::UnregisterOnCreateCallback(twattila::water_effects::OnCreateWater);
   twwarhammer::grass_height::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(twwarhammer::grass_height::OnDestroyDevice);
+  renodx::utils::command_action::Unregister(OnCampaignDraw);
   renodx::utils::command_action::Unregister(PointLightRays::OnDraw);
   renodx::utils::command_action::Unregister(LinearPointLightRays::OnDraw);
   twwarhammer2::sun_ambient::Uninstall();

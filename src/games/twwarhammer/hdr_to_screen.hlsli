@@ -2,7 +2,7 @@
 #define SRC_TWWARHAMMER_HDR_TO_SCREEN_HLSLI_
 
 // hdr_to_screen, every permutation (t01-t08): the HDR end. Include after the shader's cbuffers and textures
-// (colour_matrix, lut_texture_1-3, lut_sampler_1-3_s, lut_weights).
+// (colour_matrix, lut_texture_1-3, lut_sampler_1-3_s, lut_weights, g_brightness, g_gamma_output, g_inv_gamma_output).
 #include "./shared.h"
 #include "../twattila/psycho_test30.hlsli"
 #include "../twattila/psycho_test31.hlsli"
@@ -55,12 +55,11 @@ float3 ApplyPsychoV31(float3 color)
 // UI, in the frame's gamma.
 float4 HdrToScreenOutput(float3 hdr_color, float output_alpha)
 {
-  // The stock matrix and 3D LUTs expect bounded gamma-domain coordinates.
-  // Compress the HDR signal reversibly, apply both native grading stages in
-  // their expected domain, then expand back to HDR before PsychoV30.
-  float grade_scale = renodx::tonemap::neutwo::ComputeMaxChannelScale(hdr_color, 1.f, TW_TONE_MAP_PEAK);
-  float3 grade_input_linear = hdr_color * grade_scale;
-  float3 grade_input_gamma =  renodx::color::gamma::EncodeSafe(grade_input_linear);
+  // The game's matrix + LUTs, made for the gamma-encoded 0-1 picture: read where SDR reads them up to 1, a brighter colour
+  // scaled to a brightest channel of 1 before and back after (Warhammer II's).
+  const float grade_peak = g_brightness * max(hdr_color.r, max(hdr_color.g, hdr_color.b));
+  const float grade_scale = (grade_peak > 1.f) ? rcp(grade_peak) : 1.f;
+  float3 grade_input_gamma = pow(saturate(g_brightness * hdr_color * grade_scale), g_inv_gamma_output.xxx);
 
   float4 matrix_input = float4(grade_input_gamma, 1.f);
   float3 matrix_output_gamma;
@@ -76,7 +75,7 @@ float4 HdrToScreenOutput(float3 hdr_color, float output_alpha)
 
   float3 graded_gamma = lut_1 * lut_weights[0] + lut_2 * lut_weights[1] + lut_3 * lut_weights[2];
 
-  float3 graded_proxy = renodx::color::gamma::DecodeSafe(graded_gamma);
+  float3 graded_proxy = renodx::color::gamma::DecodeSafe(graded_gamma, g_gamma_output);
   float3 graded_hdr = renodx::math::DivideSafe(graded_proxy, grade_scale.xxx, graded_proxy);
 
   float3 color;

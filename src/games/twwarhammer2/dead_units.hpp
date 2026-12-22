@@ -134,7 +134,10 @@ inline void Update(const Game& game, float dead_scale, renodx::utils::settings::
     status->label += "; " + result;
     renodx::utils::log::i("[Total War] Graphics: ", result);
   }
-  if (internal::scale != nullptr) internal::scale->store(dead_scale, std::memory_order_relaxed);
+  // Beside running code: written only when it changed.
+  if (internal::scale != nullptr && internal::scale->load(std::memory_order_relaxed) != dead_scale) {
+    internal::scale->store(dead_scale, std::memory_order_relaxed);
+  }
 }
 
 // Addon detach: the game's code back (the stub stays: a soldier update may still be in it).

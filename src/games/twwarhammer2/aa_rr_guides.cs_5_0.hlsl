@@ -7,9 +7,9 @@
 // draw of the main view: its G-buffer channels 1-3) from their G-buffer as their sun light reads it (light_bounce.hlsli):
 // diffuse albedo the game's ambient (albedo x (1 - specular colour)), specular albedo the specular colour with its
 // Fresnel at this view, world normals from channel 1's spherical angles (xy), linear roughness from its z (gloss), at the
-// G-buffer's size (src: RRG 3.4.4 and 4.2.1, alpha = roughness^2). Warhammer II: 1 - gloss itself: its sun (1AB80044) and its
-// cube light take it so (both visibility terms' k = (1 - gloss)^2 / 2). Warhammer (GUIDES_LOBE_ROUGHNESS): its lights'
-// highlight is Attila's, so the traced lobe's (twattila/rr_specular.hlsli, Host::lobe_roughness_guide).
+// G-buffer's size (src: RRG 3.4.4 and 4.2.1, alpha = roughness^2). 1 - gloss in both games: Warhammer II's sun (1AB80044) and
+// cube light take it so (k = (1 - gloss)^2 / 2); Warhammer's lights raise the gloss to 4 x g_gamma_output (2.2: gloss^8.8), as
+// wide a highlight.
 // Water (the material flag 64), as Attila's: no diffuse albedo, F0 0.02 pre-integrated at its own roughness (src: RRG 3.4.2
 // and its Appendix "Specular Albedo Calculation"), that roughness at least 0.03 (Softer Water Reflections: its row).
 // The sky (no G-buffer write: channels 1 and 3 cleared to 0; channel 2 holds its colour): src: RRG 3.4.1 / 3.4.2: diffuse
@@ -30,8 +30,7 @@ cbuffer guides_camera : register(b0) {
   float4x4 g_inverse_view_projection;  // as the depth was drawn (anti_aliasing.hpp GuidesCamera)
   float3 g_camera_position;
   float2 g_inverse_render_size;  // starts the next register, as GuidesCamera's padding keeps it
-  float g_water_roughness;         // GuidesCamera::water_roughness (0: 0.03)
-  uint g_reflection_squared_lobe;  // GuidesCamera::reflection_squared_lobe (1: Squared Lobe); GUIDES_LOBE_ROUGHNESS only
+  float g_water_roughness;  // GuidesCamera::water_roughness (0: 0.03)
 };
 
 [numthreads(8, 8, 1)]
@@ -51,12 +50,7 @@ void main(uint3 id : SV_DispatchThreadID)
   float2 cosines;
   sincos(angles, sines, cosines);
   const float3 world_normal = float3(cosines.y * cosines.x, sines.x, sines.y * cosines.x);
-  const float gbuffer_roughness = saturate(1.f - normal.z);
-#ifdef GUIDES_LOBE_ROUGHNESS
-  const float linear_roughness = (gbuffer_roughness < MIRROR_ROUGHNESS) ? 0.f : sqrt(ReflectAlphaOf(gbuffer_roughness, g_reflection_squared_lobe != 0u));
-#else
-  const float linear_roughness = gbuffer_roughness;
-#endif
+  const float linear_roughness = saturate(1.f - normal.z);
   const float water_roughness = max(0.0300061f, g_water_roughness);
   const float2 uv = (float2(id.xy) + 0.5f) * g_inverse_render_size;
   const float4 on_ray = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), 0.5f, 1.f), g_inverse_view_projection);

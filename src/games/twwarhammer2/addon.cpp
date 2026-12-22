@@ -119,7 +119,7 @@ bool IsModdedAutoExposureEnabled() {
   return shader_injection.auto_exposure_highlight_protection == 1.f;
 }
 
-float auto_exposure_meter_fix = 0.f;  // Exposure Meter Fix (Experimental): 1 autoexposure00_meter_fix in A50883CE's place
+float auto_exposure_meter_fix = 1.f;  // Exposure Meter Fix: 1 autoexposure00_meter_fix in A50883CE's place
 
 void ApplyResetPreset() {
   // Reset only controls that are currently active in this addon.
@@ -132,7 +132,7 @@ void ApplyResetPreset() {
       {"lensflare", 1.f},
       {"auto_exposure_highlight_protection", 0.f},
       {"auto_exposure_highlight_headroom_stops", 4.f},
-      {"auto_exposure_meter_fix", 0.f},
+      {"auto_exposure_meter_fix", 1.f},
       // PsychoV31
       {"v31_exposure", 1.f},
       {"v31_highlights", 1.f},
@@ -430,10 +430,15 @@ constexpr std::array<twattila::rt_scene::SmokeVertexShader, 1> SMOKE_VERTEX_SHAD
 // Smoke Shadows without rays (twattila/smoke_map.hpp; Experimental, off): last frame's lit particles from the same stream,
 // splatted into a map seen from the sun, dimming the sun draws' t49 (Bend's, the rays' or none).
 twattila::smoke_map::Sliders smoke_map_sliders;
-constexpr std::array<twattila::rt_scene::SmokePixelShader, 3> SMOKE_PIXEL_SHADERS = {{
+constexpr std::array<twattila::rt_scene::SmokePixelShader, 7> SMOKE_PIXEL_SHADERS = {{
     {.hash = 0xF32116B4},
     {.hash = 0xDDABB799, .view_shift = 1, .sampler_shift = 1},
     {.hash = 0x687378DB, .view_shift = 1, .sampler_shift = 1},
+    // The other shadow settings' builds of the same two (in no trace), at the slots their bytes declare.
+    {.hash = 0x6591A0F4},
+    {.hash = 0x691E875A},
+    {.hash = 0x95EF8A02},
+    {.hash = 0xBDD7104D, .view_shift = 1, .sampler_shift = 1},
 }};
 
 // The rays replace the shadow maps' sun shadow, always (one method: ATN 2026-11-16, no Rays Replace Shadow Maps row; WARP
@@ -458,138 +463,6 @@ constexpr std::array<uint32_t, 18> ATLAS_SAMPLED_SUN_SHADERS = {
     0xB9663621, 0xB9FC954D, 0xC7D72E8C, 0xA03688A3, 0xDF7EA1A3, 0x488C845F, 0x6257DF22, 0x8D1F7560, 0xCBA032CA};
 constexpr UINT ATLAS_SLOT = 1;
 
-// PsychoV35 at the game's response per map (shared.h WH2_V35_*, hdr_to_screen.hlsli): t00's tone_mapping (b1: the
-// map's brightness and burn) copied on the GPU at t00's draw into c0 of a 32-byte buffer of ours (c1.x
-// WH2_TONE_MAPPING_COPY_TAG), bound at hdr_to_screen's b4 at t01 - t08's draws (the game's b4 bound again after).
-// Only in Rendering Mode PsychoV35; nothing read back, except one traced frame's log check. Where the hook can't run
-// (a deferred context, no buffer) b4 keeps the game's buffer, which has no tag: the shader gives Musa's own.
-struct ToneMappingCopyState {
-  std::shared_mutex mutex;
-  reshade::api::device* device = nullptr;     // the copy's (kept after a failed creation: not tried again)
-  Microsoft::WRL::ComPtr<ID3D11Buffer> copy;  // c0 zeros until t00's first copy (brightness 0: Musa's own)
-  Microsoft::WRL::ComPtr<ID3D11Buffer> game_b4;
-};
-struct ToneMappingCopy {
-  static constexpr uint32_t TONE_MAPPER = 0x2333E142;
-  static constexpr std::array<uint32_t, 8> HDR_TO_SCREEN = {0x187C9C6D, 0x4B738F1E, 0xF4B4EBD5, 0x76357B37,
-                                                            0x6122F5DA, 0x0B975FC2, 0xACA23A57, 0x100DB7F6};
-  static constexpr UINT GAME_SLOT = 1;
-  static constexpr UINT COPY_SLOT = 4;
-  static inline ToneMappingCopyState state;
-
-  // The immediate context in PsychoV35 with the copy made on its device, else nullptr. The caller holds state.mutex.
-  static ID3D11DeviceContext* Native(reshade::api::command_list* cmd_list) {
-    auto* device = cmd_list->get_device();
-    if (!IsPsychoV35Mode() || device->get_api() != reshade::api::device_api::d3d11) return nullptr;
-    auto* native = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
-    renodx::utils::directx::TryNativeFromReShadeProxy(&native);
-    if (native == nullptr || native->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) return nullptr;
-    if (state.device != device) {
-      state.device = device;
-      state.game_b4.Reset();
-      Microsoft::WRL::ComPtr<ID3D11Device> native_device;
-      native->GetDevice(native_device.GetAddressOf());
-      const std::array<uint32_t, 8> initial = {0, 0, 0, 0, WH2_TONE_MAPPING_COPY_TAG};
-      const D3D11_BUFFER_DESC desc = {
-          .ByteWidth = sizeof(initial),
-          .Usage = D3D11_USAGE_DEFAULT,
-          .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
-      };
-      const D3D11_SUBRESOURCE_DATA data = {.pSysMem = initial.data()};
-      const HRESULT created = native_device->CreateBuffer(&desc, &data, state.copy.ReleaseAndGetAddressOf());
-      if (SUCCEEDED(created)) {
-        renodx::utils::log::i(
-            "[Total War] First run: PsychoV35 at the map's tone mapping (t00's burn copied to hdr_to_screen).");
-      } else {
-        renodx::utils::log::w(std::format(
-            "[Total War] PsychoV35 at the map's tone mapping: could not create the copy (0x{:08X}; Musa's own stays).",
-            static_cast<uint32_t>(created)));
-      }
-    }
-    if (!state.copy) return nullptr;
-    return native;
-  }
-
-  static constexpr auto OnToneMapper = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-    const std::unique_lock lock(state.mutex);
-    auto* native = Native(command.cmd_list);
-    if (native == nullptr) return {};
-    // The game's b1 and where it starts (a D3D11.1 offset binding, else 0).
-    Microsoft::WRL::ComPtr<ID3D11Buffer> game;
-    UINT first = 0;
-    UINT count = 0;
-    Microsoft::WRL::ComPtr<ID3D11DeviceContext1> native1;
-    if (SUCCEEDED(native->QueryInterface(IID_PPV_ARGS(native1.GetAddressOf())))) {
-      native1->PSGetConstantBuffers1(GAME_SLOT, 1, game.GetAddressOf(), &first, &count);
-    } else {
-      native->PSGetConstantBuffers(GAME_SLOT, 1, game.GetAddressOf());
-    }
-    if (!game) return {};
-    const D3D11_BOX box = {.left = first * 16, .top = 0, .front = 0, .right = (first * 16) + 16, .bottom = 1, .back = 1};
-    native->CopySubresourceRegion(state.copy.Get(), 0, 0, 0, 0, game.Get(), 0, &box);
-    return {};
-  };
-
-  static constexpr auto OnHdrToScreen = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-    const std::unique_lock lock(state.mutex);
-    auto* native = Native(command.cmd_list);
-    if (native == nullptr) return {};
-    native->PSGetConstantBuffers(COPY_SLOT, 1, state.game_b4.ReleaseAndGetAddressOf());
-    native->PSSetConstantBuffers(COPY_SLOT, 1, state.copy.GetAddressOf());
-    // The traced frame only (frame_trace's own draw line reads b4 before this bind): what the draw gets, read back.
-    if (twattila::frame_trace::Tracing()) {
-      Microsoft::WRL::ComPtr<ID3D11Buffer> bound;
-      native->PSGetConstantBuffers(COPY_SLOT, 1, bound.GetAddressOf());
-      constexpr UINT COPY_WORDS = 8;
-      const std::vector<uint32_t> copied = twattila::frame_trace::ReadBuffer<uint32_t>(native, state.copy.Get(), 0, COPY_WORDS);
-      const std::string values = (copied.size() == COPY_WORDS
-                                      ? std::format("c0={} {} c1x=0x{:08X}", std::bit_cast<float>(copied[0]),
-                                                    std::bit_cast<float>(copied[1]), copied[4])
-                                      : std::string("c0=unread"));
-      renodx::utils::log::i(std::format("[Total War] hdr_to_screen b4 bind: ours={} {}",
-                                        (bound.Get() == state.copy.Get() ? "yes" : "no"), values));
-    }
-    return {.finalize_callback = [](Context& drawn, const void*) {
-      auto* drawn_native = reinterpret_cast<ID3D11DeviceContext*>(drawn.cmd_list->get_native());
-      renodx::utils::directx::TryNativeFromReShadeProxy(&drawn_native);
-      const std::unique_lock drawn_lock(state.mutex);
-      if (drawn_native != nullptr) {
-        drawn_native->PSSetConstantBuffers(COPY_SLOT, 1, state.game_b4.GetAddressOf());
-        if (twattila::frame_trace::Tracing()) {
-          Microsoft::WRL::ComPtr<ID3D11Buffer> bound;
-          drawn_native->PSGetConstantBuffers(COPY_SLOT, 1, bound.GetAddressOf());
-          renodx::utils::log::i(std::format("[Total War] hdr_to_screen b4 after: game's={}",
-                                            ((bound.Get() == state.game_b4.Get() && bound.Get() != state.copy.Get()) ? "yes" : "no")));
-        }
-      }
-      state.game_b4.Reset();
-    }};
-  };
-
-  static void Install() {
-    renodx::utils::command_action::Register(
-        OnToneMapper, {.shader_hash = TONE_MAPPER, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
-    for (const uint32_t shader_hash : HDR_TO_SCREEN) {
-      renodx::utils::command_action::Register(
-          OnHdrToScreen, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
-    }
-  }
-
-  static void Uninstall() {
-    renodx::utils::command_action::Unregister(OnToneMapper);
-    renodx::utils::command_action::Unregister(OnHdrToScreen);
-    OnDestroyDevice(nullptr);
-  }
-
-  // Only the copy's device (nullptr: the addon's end, Uninstall).
-  static void OnDestroyDevice(reshade::api::device* device) {
-    const std::unique_lock lock(state.mutex);
-    if (device != nullptr && device != state.device) return;
-    state.copy.Reset();
-    state.game_b4.Reset();
-    state.device = nullptr;
-  }
-};
 constexpr float RAYS_REPLACE_MAPS = 1.f;  // sun_replace_maps' row, always on
 float rays_skip_cascades_row = 0.f;
 // The shadow pass's casters in the rays' scene (SCENE_SHADERS' cascade_keep entries): Shadow Casters Out of View, and Hills Out of
@@ -1550,17 +1423,17 @@ void BuildRuntimeData() {
         .format = "%.0f",
         .is_enabled = IsModdedAutoExposureEnabled,
     },
-    // Exposure Meter Fix (Experimental, off; ATN 2026-12-01; Warhammer's): compute_luma_stats with a barrier after its
-    // groupshared set (autoexposure00_meter_fix), so the metered sum is the true one, the same every run; off: the game's
-    // own bytes (R-642).
+    // Exposure Meter Fix (on by default, ATN's rule for the four games that have it): compute_luma_stats with a barrier after
+    // its groupshared set (autoexposure00_meter_fix), so the metered sum is the true one, the same every run; off: the
+    // game's own bytes (R-642).
     new renodx::utils::settings::Setting{
         .key = "auto_exposure_meter_fix",
         .binding = &auto_exposure_meter_fix,
         .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-        .default_value = 0.0f,
+        .default_value = 1.f,
         .label = "Exposure Meter Fix",
-        .section = "Extra (Experimental)",
-        .tooltip = "Fixes the game's light meter on some GPUs. Changes the exposure.",
+        .section = "Extra",
+        .tooltip = "Fixes the game's light meter on NVIDIA GPUs: the same view gets the same exposure every time.",
         .labels = {"Off", "On"},
     },
     // VFX //////////////////////////////////////////////////////////////////////////////////////
@@ -2201,14 +2074,14 @@ constexpr std::array<twattila::rt_scene::SceneShader, 49> SCENE_SHADERS = {{
     {.hash = 0x370A7440, .dynamic = true, .foliage = true, .sun_facing = true, .capture_geometry_shader = __rt_capture_imposter_gs, .pixel_masks = IMPOSTER_MASKS},
 }};
 
-// The SSR's copy (environment_specular_light ps40_copy) samples the resolve's output (7E1CDD0A, its content at the render
-// share) at the quad's whole uv: ATN's 2026-11-14 traces 07-14 and 22-30 (vp 1920x1080 / 1280x720 reading t0 3840x2160).
-// The portraits' tone mapper 1C42B26B (sprite.hlsl, vp 214x214) reads a display-size chain: left.
 // The 3D sprites (unit markers, routing flags): they test against the scene's depth after the upscaler, stretched for them
 // below 100% (Attila's FULL_DEPTH_SHADERS): sprite.hlsl vertex_3d, vertex_3d_gamma, routing_flag_vertex_3d_gamma,
 // sprite_depth_out_gamma_correct.
 constexpr std::array<uint32_t, 4> FULL_DEPTH_SHADERS = {0x22475965, 0x45A3B2DF, 0xE7EF7E30, 0xF53A6FF1};
 
+// The SSR's copy (environment_specular_light ps40_copy) samples the resolve's output (7E1CDD0A, its content at the render
+// share) at the quad's whole uv: ATN's 2026-11-14 traces 07-14 and 22-30 (vp 1920x1080 / 1280x720 reading t0 3840x2160).
+// The portraits' tone mapper 1C42B26B (sprite.hlsl, vp 214x214) reads a display-size chain: left.
 // The overlays' readers, as Attila's (twattila/addon.cpp RENDER_SCALE_READS): the overlays are drawn by the main camera into
 // display-sized targets, so below 100% into their render share; the ocean reads them at the uv its vertex shader projects,
 // the sun (slm) and the campaign's planes through g_overlay_view_projection: no camera chain view_share finds. Their share
@@ -2303,8 +2176,20 @@ constexpr std::array<twattila::light_bounce::SunDraw, 31> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0xDF071F9D, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS, .sky_harmonics_slot = 3},  // skinlm_edges
 }};
 
+// What only the campaign map draws: its borders and the shroud (vertex shaders; in every campaign trace of ATN's, in no battle's).
+constexpr std::array<uint32_t, 2> CAMPAIGN_SHADERS = {0x5950530A, 0x35A6F921};
+constexpr auto OnCampaignDraw = []<typename Context>(Context&) -> renodx::utils::command_action::CallbackResult<Context> {
+  twattila::frame_history::campaign_frames.store(2, std::memory_order_relaxed);
+  return {};
+};
+
 void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain, const reshade::api::rect*,
                const reshade::api::rect*, uint32_t, const reshade::api::rect*) {
+  if (auto& campaign_frames = twattila::frame_history::campaign_frames; campaign_frames.load(std::memory_order_relaxed) != 0) {
+    campaign_frames.fetch_sub(1, std::memory_order_relaxed);
+  }
+  // FSR's view-space unit (Shared::metres_per_unit), as Warhammer III's: a campaign unit is 1 / campaign_metre metres.
+  twattila::dlaa_bridge::bridge.metres_per_unit = 1.f / twattila::rt_scene::RangeScale();
   // Before any setting is read this frame (as Attila's): DLSS never starts on another vendor's GPU, a saved DLSS or a
   // preset's is XeSS on Intel's, else FSR.
   twattila::dlaa_bridge::ReadGpuVendor(reinterpret_cast<ID3D11Device*>(swapchain->get_device()->get_native()));
@@ -2359,6 +2244,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   aa_settings.sdr_output = !IsHdrOutput();
   // DLAA's and CMAA2's passes in the frame's own curve (2.2 with Gamma Correction on: the swap chain proxy's decode).
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
+  aa_settings.camera_cut = true;  // the AO, reflection and Light Bounce histories start again on a camera cut under every method
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
   // After the at-start tests' thread (one writer at a time).
@@ -3083,6 +2969,8 @@ bool AttachAddon() {
   twattila::graphics_page::ClearSavedRows(3, {"RayTracedReplaceShadowMaps"});
   // Rarer Units and Props in the Rays was saved at its old Experimental 0; now on by default (off, they cast no sun shadow).
   twattila::graphics_page::ClearSavedRows(4, {"RayTracedUntracedCasters"});
+  // Exposure Meter Fix was saved at its old Experimental 0; now on by default.
+  twattila::graphics_page::ClearSavedRows(5, {"auto_exposure_meter_fix"});
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
 
   // The at-start tests: written as the game sets its own values (twattila/engine_tests.hpp).
@@ -3106,7 +2994,15 @@ bool AttachAddon() {
   // Ray-Traced Water Reflections (FD885574): the guides again from the sun draw's G-buffer channels, the water drawn into
   // them since (TW_HOST's RewriteGuides reads PS slots 0-2: the reflection pass is compute).
   rt_host.rewrite_guides = twattila::anti_aliasing::RewriteSunGuides;
+  // The campaign map's scale, from this game's own models: a large campaign tree stands about 4.8 units, its battle trees 29 m
+  // (oak) and 45 m (spruce), so a metre is 0.07 to 0.12 units (Warhammer III's 0.1 too). The scale the map places them at is
+  // not read.
+  rt_host.campaign_metre = 0.1f;
   twattila::rt_scene::Install(SCENE_SHADERS, {}, rt_host);
+  for (const uint32_t shader_hash : CAMPAIGN_SHADERS) {
+    renodx::utils::command_action::Register(
+        OnCampaignDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
   twattila::rt_scene::InstallCutOutMasks(CUT_OUT_MASKS);
   // Torch and Fire Shadows: the point lights (one instanced draw each, VS D2A0FF23 with PS D96A8DC3 or 9DD90B27; its instances
   // POSITION1 the colour, POSITION2 the place and reach: FrameTraceReads in the data run's B, 131 lights at 25 m), then
@@ -3148,15 +3044,13 @@ bool AttachAddon() {
   // Maps through Ray-Traced Shadows Only (rt_settings.shadows_only, OnPresent).
   twattila::sun_replace_maps::Install(ATLAS_SUN_SHADERS, &RAYS_REPLACE_MAPS, ATLAS_SAMPLER_SLOT);
   twwarhammer2::atlas_far_plane::Install({}, ATLAS_SAMPLED_SUN_SHADERS, ATLAS_SLOT);
-  reshade::register_event<reshade::addon_event::destroy_device>(ToneMappingCopy::OnDestroyDevice);
-  ToneMappingCopy::Install();
   twattila::rt_scene::InstallShadowsOnly();
   // The data run's frame traces (tools\tw\wh2\plan_1114.md; twattila/frame_trace.hpp): on demand (renodx_trace_now next to the
   // exe) and at 100% too. The camera's g_screen_size / g_viewport_dimensions at c27 / c29 as Attila's (the sun PS's camera RDEF).
   // Constants once each: the 11 single-sampled sun PS (directionallight slm / skinlm), the tone mapper (reinhard 2333E142), the
   // point and spot lights' VS (D2A0FF23, 5E0BC81E), the battle fog (inscattering 492B87C7, extinction 16AB86F4), the battle water
   // and river (31AB3DFB, A5294D06), the lit particles (F32116B4, DDABB799; their blend and 687378DB's) and their VS's buffers
-  // (C3300B96, 1FC776EF), hdr_to_screen t01 - t03 (ToneMappingCopy's b4); the lights' instances with FrameTraceReads (trace_reads.hpp).
+  // (C3300B96, 1FC776EF), hdr_to_screen t01 - t03; the lights' instances with FrameTraceReads (trace_reads.hpp).
   // The game maps some uvs to its viewport itself (uv x (c29.zw x c31.xy): the MSAA SSR resolve 4CFEBDF1, the particle
   // collision 537C77D0; tools\tw\wh2\scale_census_wh2_base.txt): view_share leaves them.
   twattila::view_share::SetViewportChains(true);
@@ -3238,6 +3132,11 @@ void DetachAddon() {
   tw::engine_tweaks::Uninstall(graphics_options);
   twwarhammer2::dead_units::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(frame_copy::OnDestroyDevice);
+  {
+    const std::scoped_lock lock(frame_copy::mutex);
+    frame_copy::Destroy();
+  }
+  renodx::utils::command_action::Unregister(OnCampaignDraw);
   renodx::utils::command_action::Unregister(PointLightRays::OnDraw);
   renodx::utils::command_action::Unregister(LinearPointLightRays::OnDraw);
   renodx::utils::command_action::Unregister(SpotLightRays::OnDraw);
@@ -3245,8 +3144,6 @@ void DetachAddon() {
   renodx::utils::command_action::Unregister(FogRays::OnDraw);
   twattila::sun_replace_maps::Uninstall();
   twwarhammer2::atlas_far_plane::Uninstall();
-  reshade::unregister_event<reshade::addon_event::destroy_device>(ToneMappingCopy::OnDestroyDevice);
-  ToneMappingCopy::Uninstall();
   twwarhammer2::sun_ambient::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(PointLightRays::OnDestroyDevice);
   PointLightRays::OnDestroyDevice(nullptr);
