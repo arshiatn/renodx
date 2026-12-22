@@ -7031,7 +7031,9 @@ class RtScene12 {
                               && !compatible && !history_kajiya && carried_mode == 0 && !unified_gi && !probe_frame && !gi_swapped && !reuse_suspects && keep_light
                               && (reuse_tests & GI_OTHER_TESTS) == 0 && EnsureGi(list, gi_layout, std::max(shared.rt_bounce_scale, 1u), frame);
         // RENODX_TW_TEST_GI_OFF=<bits> (recorder / reference builds, tests only): parts of that form left out: 1 the history,
-        // 2 the boiling filter, 4 the spatial neighbours, 8 the final visibility ray, 16 the final MIS, 32 the permutation.
+        // 2 the bright spots' filter, 4 the spatial neighbours, 8 the final visibility ray, 16 the final MIS, 32 the permutation;
+        // 64 RTXPT's boiling filter (0.35, on the kept samples) for the filter of the shown light, 128 the own path's sample for it
+        // (a CONTROL_GI_FRESH build alone).
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
         static const uint32_t gi_off = [] {
           std::array<wchar_t, 16> value = {};
@@ -7678,7 +7680,10 @@ class RtScene12 {
         ProfileStamp(list, slot_index, 1);
         if (gi_rtxdi) {
           // RTXPT's settings [REF Rtxpt\RTXDI\RtxdiApplicationSettings.cpp:80-112], each one set here, whatever the library's own
-          // defaults; the spatial radius, 32 render pixels, in bounce texels.
+          // defaults; the spatial radius, 32 render pixels, in bounce texels. Not its boiling filter: that empties a bright sample's
+          // reservoir, and its light is lost for every later frame and neighbour. RTX Remix's filters the shown light (rt_gi_final.hlsl).
+          // Ray Traced is RTXDI's own ray-traced bias correction; Remix's default is pairwise weights with a ray, which RTXDI 3.2's
+          // GI library does not have (ReSTIRGIParameters.h: Off, Basic, Raytraced). Both are free of the bias.
           const RTXDI_GIBiasCorrectionMode bias_correction = (gi_raytraced ? RTXDI_GIBiasCorrectionMode::Raytraced : RTXDI_GIBiasCorrectionMode::Basic);
           rtxdi::ReSTIRGIContext gi({.RenderWidth = shared.rt_bounce_width, .RenderHeight = shared.rt_bounce_height});
           gi.SetFrameIndex(frame);
@@ -7697,7 +7702,14 @@ class RtScene12 {
                                              .biasCorrectionMode = bias_correction});
           const RTXDI_GIBufferIndices indices = gi.GetBufferIndices();
           uint32_t roles = ((NEIGHBOR_OFFSETS - 1) << 16) | (((gi_off & 8u) == 0) ? GI_FINAL_VISIBILITY : 0u) | (((gi_off & 16u) == 0) ? GI_FINAL_MIS : 0u)
-                           | ((gi_motion != nullptr && bounce_motion_views_[0] == gi_motion) ? GI_OBJECT_MOTION : 0u);
+                           | ((gi_motion != nullptr && bounce_motion_views_[0] == gi_motion) ? GI_OBJECT_MOTION : 0u)
+                           | (((gi_off & (2u | 64u | 128u)) == 0) ? GI_FILTER_SHOWN : 0u)
+                           | (((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? GI_FILTER_RECONSTRUCTED : 0u);
+#if defined(CONTROL_GI_FRESH)
+          if ((gi_off & 128u) != 0) {
+            roles |= GI_FILTER_FRESH;
+          }
+#endif
           for (const auto& [index, role] : {std::pair{indices.temporalResamplingInputBufferIndex, GI_TEMPORAL_INPUT},
                                             std::pair{indices.temporalResamplingOutputBufferIndex, GI_TEMPORAL_OUTPUT},
                                             std::pair{indices.spatialResamplingInputBufferIndex, GI_SPATIAL_INPUT},
@@ -7709,7 +7721,7 @@ class RtScene12 {
                                   .spatial = gi.GetSpatialResamplingParameters(),
                                   .block_row_pitch = gi_layout.reservoirBlockRowPitch,
                                   .array_pitch = gi_layout.reservoirArrayPitch,
-                                  .boil_strength = ((gi_off & 2u) == 0) ? 0.35f : 0.f,
+                                  .boil_strength = ((gi_off & 64u) != 0) ? 0.35f : 0.f,
                                   .roles = roles};
           list->SetComputeRoot32BitConstants(ROOT_BOUNCE, sizeof(gi_pass) / sizeof(uint32_t), &gi_pass, 0);
           const ComPtr<ID3D12PipelineState>& gi_temporal = (gi_raytraced ? gi_temporal_raytraced_pipeline_ : gi_temporal_pipeline_);
