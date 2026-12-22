@@ -881,10 +881,11 @@ struct Reference {
 };
 
 // Sec. 6.1's reference texels and their surfaces, no light yet.
-Reference ReferenceTexels(const Scene& scene, UINT stride = REFERENCE_STRIDE) {
+// `columns`: only these trace columns, every row (stride 1).
+Reference ReferenceTexels(const Scene& scene, UINT stride = REFERENCE_STRIDE, std::array<UINT, 2> columns = {0, TRACE_WIDTH}) {
   Reference reference;
   for (UINT y = stride / 2; y < TRACE_HEIGHT; y += stride) {
-    for (UINT x = stride / 2; x < TRACE_WIDTH; x += stride) {
+    for (UINT x = columns[0] + (stride / 2); x < columns[1]; x += stride) {
       const size_t pixel = (size_t{y} * SCALE * WIDTH) + (size_t{x} * SCALE);
       const double depth = scene.depth[pixel];
       if (!(depth > 1e-5 && depth < 1e3)) continue;
@@ -897,8 +898,9 @@ Reference ReferenceTexels(const Scene& scene, UINT stride = REFERENCE_STRIDE) {
 
 // `rays` cosine-weighted rays per reference texel from its exact place (the exact depth, also in G9d), around the
 // prepared normal (G9: the tilted one; rays below the geometric plane carry nothing); `seed` per texel.
-Reference MakeReference(const Geometry& room, const Scene& scene, const Prepared& prepared, uint32_t seed, UINT stride = REFERENCE_STRIDE, int rays = RAYS) {
-  Reference reference = ReferenceTexels(scene, stride);
+Reference MakeReference(const Geometry& room, const Scene& scene, const Prepared& prepared, uint32_t seed, UINT stride = REFERENCE_STRIDE, int rays = RAYS,
+                        std::array<UINT, 2> columns = {0, TRACE_WIDTH}) {
+  Reference reference = ReferenceTexels(scene, stride, columns);
   reference.share.resize(reference.texels.size());
   const auto texel_of = [](V3 q, double* px, double* py) {
     // The full-size pixel q projects to (the inverse of Position), and whether its trace texel is on screen.
@@ -1865,6 +1867,7 @@ int main(int argc, char** argv) {
   bool compile_only = false;
   bool self_cells = false;
   bool wall_cells = false;
+  bool lines = false;
   bool motion = false;
   std::string only_take;  // --take
   double speed = 0.05;    // --speed: metres a frame
@@ -1887,6 +1890,7 @@ int main(int argc, char** argv) {
     if (arg == "--compile") compile_only = true;
     if (arg == "--self") self_cells = true;
     if (arg == "--wall") wall_cells = true;
+    if (arg == "--lines") lines = true;
     if (arg == "--motion") motion = true;
     if (arg == "--take" && i + 1 < argc) only_take = argv[++i];
     if (arg == "--speed" && i + 1 < argc) speed = std::atof(argv[++i]);
@@ -2280,6 +2284,80 @@ int main(int argc, char** argv) {
       }
     }
     std::printf("\nSHIPPED %s: %d INVALID  [%.0f s]\n", (invalid == 0) ? "VALID" : "NOT VALID", invalid, elapsed());
+    return (invalid == 0) ? 0 : 1;
+  }
+
+  // --lines: the floor in strips row by row, across its ridges: the own form, single changes to it and the exact light.
+  if (lines) {
+    const Mutation element = Element(DISK_REACH, "1.f", false, true);
+    const auto changed = [&](Mutation mutation, const std::string& from, const std::string& to) {
+      const size_t at = mutation.to.find(from);
+      Invalid(at != std::string::npos, "the change's text found");
+      if (at != std::string::npos) mutation.to.replace(at, from.size(), to);
+      return mutation;
+    };
+    const auto variant = [&](const char* name, const Mutation& piece, Inputs inputs = Inputs::PLANE) {
+      return Arm{.name = name, .mutations = OwnForm({F1, P, DENSITY}, piece), .inputs = inputs, .light = LightForm::LEVELS_PICKED};
+    };
+    const std::string stretch = "          const float3 ray_step =";
+    const std::string gate = "if (!(height > 0.001f)) continue;";
+    std::vector<Arm> cells = {
+        {.name = "A", .mutations = {F1, P, DENSITY}, .light = LightForm::LEVELS_PICKED},
+        variant("B", element),
+        variant("inner end at sample", changed(element, "((end == 0) ? stretch.x : stretch.y)", "((end == 0) ? max(stretch.x, length(offset)) : stretch.y)")),
+        variant("both ends at sample", Element(DISK_REACH, "1.f", true, true)),
+        variant("exact normals", element, Inputs::GBUFFER_AS_PLANE),
+        variant("body Thickness", Element(DISK_REACH, "0.f")),
+        variant("no gate", changed(element, gate, "")),
+        variant("sample below: none", changed(element, gate, "if (!(height > 0.001f) || !(dot(normalize(source.position - center.position), center_plane) > 0.001f)) continue;")),
+        variant("no near samples", changed(element, gate, "if (!(height > 0.001f) || length(offset) < 2.f) continue;")),
+    };
+    for (Arm& arm : cells) {
+      bool found = true;
+      arm.shader = PixelShader(Compile("light_bounce_trace.ps_5_0.hlsl", "ps_5_0", arm.mutations, &found));
+      Invalid(arm.shader != nullptr && found, "source text of %s found and compiled", arm.name.c_str());
+      if (!arm.shader) return 3;
+    }
+    if (compile_only) {
+      std::printf("COMPILED: %d INVALID  [%.0f s]\n", invalid, elapsed());
+      return (invalid == 0) ? 0 : 1;
+    }
+    Geometry room = four[2];
+    room.slope = 0.2;
+    const Scene scene = Build(room);
+    const Prepared prepared = Prepare(scene, LightSet::NORMAL, room, passes);
+    constexpr UINT FIRST = 420;
+    constexpr UINT COLUMNS = 16;
+    const Reference reference = MakeReference(room, scene, prepared, 7, 1, 1024, {FIRST, FIRST + COLUMNS});
+    // Each floor row's mean over the columns, the exact one first.
+    const auto rows = [&](const std::vector<double>& values) {
+      std::vector<double> mean(TRACE_HEIGHT);
+      for (size_t k = 0; k < values.size(); ++k) mean[reference.texels[k] / TRACE_WIDTH] += (reference.surface[k] == 2) ? values[k] / COLUMNS : 0;
+      return mean;
+    };
+    for (const Config& config : {SHIPPED, OFF_OFF}) {
+      std::vector<std::vector<double>> light = {rows(Values(reference, DISK_VIS, false, NORMAL_LUMINANCE))};
+      for (const Arm& arm : cells) {
+        light.push_back(rows(Lum(Trace(prepared, passes, arm.shader.Get(), arm.inputs, Settings(room.radius, config.thickness, 32, config.auto_thickness, config.backface),
+                                       reference.texels, arm.light)
+                                     .mean)));
+      }
+      std::printf("\n== floor in strips, %s: the rows beside each ridge, light of: exact", config.name);
+      for (const Arm& arm : cells) std::printf(" | %s", arm.name.c_str());
+      std::printf("\n");
+      const auto strip = [&](UINT y) { return static_cast<int>(1 / scene.depth[(size_t{y} * SCALE * WIDTH) + (FIRST * SCALE)] / StripHalf(room.size)); };
+      for (UINT y = 2; y + 2 < TRACE_HEIGHT; ++y) {
+        if (light[0][y - 2] == 0 || light[0][y + 2] == 0) continue;
+        bool ridge = false;
+        for (UINT row = y - 1; row <= y + 2; ++row) ridge = ridge || strip(row) != strip(row - 1);
+        if (!ridge) continue;
+        const int k = strip(y);
+        std::printf("row %3u z %.2f strip %2d %s%s", y, 1 / scene.depth[(size_t{y} * SCALE * WIDTH) + (FIRST * SCALE)], k, (k % 2 == 0) ? "up  " : "down", (strip(y) != strip(y - 1)) ? " <ridge above" : "             ");
+        for (const auto& values : light) std::printf(" %6.4f", values[y]);
+        std::printf("\n");
+      }
+    }
+    std::printf("LINES: %d INVALID  [%.0f s]\n", invalid, elapsed());
     return (invalid == 0) ? 0 : 1;
   }
 
