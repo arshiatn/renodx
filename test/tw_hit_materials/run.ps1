@@ -8,9 +8,11 @@
 # caller already holds the GPU lock. Always on the card, never on WARP.
 # -Step build: the exe alone (the build queue's part: build_lock.py run -- ... -Step build); -Step run: the exe -Step build
 # made, run alone; default both.
+# -GameData: the game's data folder: its packs' meshes are V1m's corners (real_corners.py; only read).
 # -LimitS: a part that runs longer on the card is stopped and fails (each took under two minutes on 12-22, the wait for the card apart).
 param([Parameter(Mandatory = $true)][string]$OutDir, [string]$Census = '',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', [string]$Lock = '', [switch]$NoLock,
+      [string]$GameData = 'C:\Program Files (x86)\Steam\steamapps\common\Total War Attila\data',
       [string]$Parts = 'RVBP', [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [int]$LimitS = 180)
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -33,6 +35,10 @@ if ($Step -ne 'run') {
 }
 & python -I (Join-Path $testRoot 'census_places.py') $Census (Join-Path $OutDir 'census_places.tsv')
 if ($LASTEXITCODE -ne 0) { throw 'census_places.py failed' }
+if ($Parts -match 'V' -and -not (Test-Path -LiteralPath (Join-Path $OutDir 'real_corners.bin'))) {
+  & python -I (Join-Path $testRoot 'real_corners.py') $tools $GameData (Join-Path $OutDir 'real_corners.bin')
+  if ($LASTEXITCODE -ne 0) { throw 'real_corners.py failed' }
+}
 $lockModule = Join-Path $tools 'lab\GpuLock.psm1'
 $record = $null
 $callerWarp = $env:RENODX_TW_TEST_WARP
@@ -61,7 +67,7 @@ try {
   $failed = @()
   $packs = Join-Path $Census 'packs'
   if ($Parts -match '[RV]') {
-    if (-not (Invoke-Part 'hit_materials.exe' @($repoRoot, $packs, (Join-Path $OutDir 'census_places.tsv'), $GameShaders, $Parts) 'last_run.txt')) { $failed += 'hit materials' }
+    if (-not (Invoke-Part 'hit_materials.exe' @($repoRoot, $packs, (Join-Path $OutDir 'census_places.tsv'), $GameShaders, (Join-Path $OutDir 'real_corners.bin'), $Parts) 'last_run.txt')) { $failed += 'hit materials' }
   }
   if ($Parts -match 'B') {
     if (-not (Invoke-Part 'hit_materials_log.exe' @($repoRoot, $GameShaders) 'last_run_log.txt')) { $failed += 'the log' }
