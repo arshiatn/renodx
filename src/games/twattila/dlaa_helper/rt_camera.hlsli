@@ -33,10 +33,8 @@ cbuffer Paths : register(b3) {
 #if defined(SHARC) || defined(PATH_PROBE)
   float sharc_scene_scale;
 // SHaRC's other numbers, run-time constants as in RTXPT and RTX Remix [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:35-62;
-// dxvk-remix rtx_spatially_hashed_radiance_cache.h:94-163]: 48 bytes at 184, probe_mode then at 232. Read with
-// SHARC_NUMBERS_IN_B3 only: rt_d3d12.hpp's PathConstants gets the fields and the define in one commit; until then the
-// shaders use the constants below.
-#if defined(SHARC_NUMBERS_IN_B3)
+// dxvk-remix rtx_spatially_hashed_radiance_cache.h:94-163]: 48 bytes at 184, probe_mode then at 232 (rt_d3d12.hpp
+// PathConstants).
   uint sharc_frames;           // frames a voxel's mean holds
   uint sharc_stale_frames;     // a voxel without samples for so many frames goes
   uint sharc_downscale;        // one update path a block of downscale x downscale texels
@@ -47,18 +45,10 @@ cbuffer Paths : register(b3) {
   float3 sharc_last_camera;    // the last update's camera
   float2 sharc_jitter;         // this frame's pixel in every block (0 to 1)
 #endif
-#endif
 #if defined(PATH_PROBE)
   uint probe_mode;  // RENODX_TW_PATH_PROBE (tests): rt_path.hlsli ProbeTexel's mode, its rays a texel << 8
 #endif
 };
-#if defined(SHARC) && !defined(SHARC_NUMBERS_IN_B3)
-// SHaRC's guide's starting values [NV: SHARC AGENTS.md:309-311, :315].
-static const uint sharc_frames = 32u;
-static const uint sharc_stale_frames = 64u;
-static const uint sharc_downscale = 5u;  // rt_d3d12.hpp SHARC_BLOCK: 4% of the texels a frame
-static const float sharc_radiance_scale = 1000.f;
-#endif
 // lights_in_bounce's LIGHTS_IN_PATHS (a paths request's, every build): Torch Light in Path-Traced GI, the local lights on
 // every surface a path meets, the screen's as well as one nobody saw (rt_path.hlsli SeenDiffuseLight, UnseenLight).
 static const uint LIGHTS_IN_PATHS = 128u;

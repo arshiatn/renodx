@@ -2916,6 +2916,12 @@ class RtScene12 {
         CopyToReadback(list, resource.name, resource.member->Get(), resource.state, readbacks.get(), resource.offset, resource.bytes);
       }
     }
+    // What SHaRC's voxels hold, and the camera of its last update (not among RecordedFields: older recordings stay playable).
+    if (sharc_buffers_[0] && sharc_camera_) {
+      const recording::SharcContent content = SharcContentOf(sharc_fill_);
+      AddChunk(&chunks, recording::CHUNK_FIELD, recording::SHARC_CONTENT, std::as_bytes(std::span(&content, 1)));
+      AddChunk(&chunks, recording::CHUNK_FIELD, SHARC_CAMERA, std::as_bytes(std::span(&*sharc_camera_, 1)));
+    }
     size_t denoisers = 0;
 #if defined(RENODX_NRD)
     // NRD's denoisers: each one's textures' size and last frame's fields ("nrd<signal>"), its history ("nrd<signal>_<n>").
@@ -3122,6 +3128,16 @@ class RtScene12 {
     // A dropped SHaRC table: its recorded frame would skip the cold table's update at that frame.
     if (sharc_dropped) {
       sharc_frame_ = UINT32_MAX;
+    }
+    // Its cache's content is compared at its first frame (Paths). Without its last update's camera (an older recording): last
+    // frame's, whose update ran.
+    sharc_recorded_.emplace();
+    if (const auto content = fields.find(std::string(recording::SHARC_CONTENT)); content != fields.end() && content->second.size() == sizeof(recording::SharcContent)) {
+      std::memcpy(&sharc_recorded_->emplace(), content->second.data(), sizeof(recording::SharcContent));
+    }
+    sharc_camera_ = CameraOf(previous_view_projection_.data());
+    if (const auto camera = fields.find(SHARC_CAMERA); camera != fields.end() && camera->second.size() == sizeof(std::array<float, 3>)) {
+      std::memcpy(&sharc_camera_.emplace(), camera->second.data(), sizeof(std::array<float, 3>));
     }
     const auto ranges = [&](const char* name, Ranges* into) {
       const std::span<const uint8_t> bytes = fields[name];
@@ -6705,9 +6721,8 @@ class RtScene12 {
                            | ((balanced && keep_light && !history_kajiya) ? REUSE_TEST_VALIDATE_KEEP_LIGHT : 0u),
             // SHaRC's scene scale, a runtime constant as RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.cpp:262]: Radiance
             // Cache Detail's (bridge v34's rt_sharc_scene_scale; 0 from older addons and the harness: RT_SHARC_SCENE_SCALE),
-            // RENODX_TW_SHARC_SCENE_SCALE over it. Within the SDK's 1-100 [NV: SHARC AGENTS.md:312]. A change keeps the cache:
-            // old voxels age out by SHaRC's stale frames [NV: SHARC include\SharcCommon.h:847-855], as under RTXPT's slider
-            // (SharcIntegration.cpp:133, no clear: :318-330).
+            // RENODX_TW_SHARC_SCENE_SCALE over it. Within the SDK's 1-100 [NV: SHARC AGENTS.md:312]. A change empties the cache
+            // [NV: SHARC AGENTS.md:249-260, a parameter reset] (sharc_fill_).
             .sharc_scene_scale = std::clamp((sharc_scale_test > 0.f) ? sharc_scale_test
                                                                      : ((version >= 34 && shared.rt_sharc_scene_scale > 0.f) ? shared.rt_sharc_scene_scale
                                                                                                                              : dlaa_bridge::RT_SHARC_SCENE_SCALE),
@@ -6715,6 +6730,8 @@ class RtScene12 {
         };
         std::copy_n(shared.rt_view_projection, 16, constants.view_projection.begin());
         std::copy_n(previous_view_projection_.begin(), 16, constants.previous_view_projection.begin());
+        const std::array<float, 3> camera = CameraOf(shared.rt_view_projection).value_or(std::array<float, 3>{});
+        constants.sharc_last_camera = sharc_camera_.value_or(camera);
 #if defined(RENODX_PATH_PROBE)
         // RENODX_TW_PATH_PROBE=<mode>[,<rays a texel>] (tests): the paths' probe build at the bounce texels
         // (rt_path.hlsli ProbeTexel). <mode>'s bits 0-7 = the kind, bits 16-23 = PROBE_FURNACE's albedo code
@@ -6739,7 +6756,7 @@ class RtScene12 {
         constexpr bool probe_twin = false;
 #endif
         // SHaRC Radiance Cache (bridge v18, with Path Tracing): its buffers at u6-u8, its update (a bounce texel of each
-        // SHARC_BLOCK x SHARC_BLOCK) and resolve, then the paths read it (their SHaRC variant). Not the reflections: their
+        // sharc_downscale x sharc_downscale) and resolve, then the paths read it (their SHaRC variant). Not the reflections: their
         // SHaRC variant hung the GPU at 4K in the harness (the 5090).
         bool sharc = sharc_path_pipeline_ && path_traced && version >= 18 && (requested & dlaa_bridge::RT_PATH_SHARC) != 0;
         // ReSTIR GI's suspects or a bias correction other than Basic asked (tests; no bias bit: 1 / M, RENODX_TW_REUSE_BIAS=0):
@@ -7273,9 +7290,32 @@ class RtScene12 {
           const ID3D12Resource* const kept = sharc_buffers_[index].Get();
           sharc = GrowBuffer(std::addressof(sharc_buffers_[index]), uint64_t{SHARC_ENTRIES} * SHARC_STRIDES[index]);
           if (sharc && sharc_buffers_[index].Get() != kept) {
-            sharc_uncleared_ |= 1u << index;
+            ClearSharc();
           }
         }
+        if (const SharcFill fill = {.scene_scale = constants.sharc_scene_scale}; sharc && fill != sharc_fill_) {
+          bool keeps = false;
+#if defined(RENODX_RECORDER)
+          // A recording's cache, at its first frame here: kept when it holds what this helper's holds. One without
+          // SHARC_CONTENT (written before it) was filled at the scale its own request asks.
+          if (sharc_recorded_) {
+            const float asked = (version >= 34 && shared.rt_sharc_scene_scale > 0.f) ? shared.rt_sharc_scene_scale : dlaa_bridge::RT_SHARC_SCENE_SCALE;
+            const recording::SharcContent content = sharc_recorded_->value_or(recording::SharcContent{.scene_scale = asked});
+            keeps = content == SharcContentOf(fill);
+            if (!keeps) {
+              slow_report_ += std::format("{}[TW ray tracing] sharc: the recording's cache holds other light (scale {}): it starts empty",
+                                          slow_report_.empty() ? "" : "\n", content.scene_scale);
+            }
+          }
+#endif
+          if (!keeps) {
+            ClearSharc();
+          }
+          sharc_fill_ = fill;
+        }
+#if defined(RENODX_RECORDER)
+        sharc_recorded_.reset();
+#endif
         // The scale SHaRC runs at, said once a change (a job's proof of its arm).
         if (sharc && sharc_scale_reported_ != constants.sharc_scene_scale) {
           sharc_scale_reported_ = constants.sharc_scene_scale;
@@ -7311,7 +7351,7 @@ class RtScene12 {
           slow_report_ += std::format("{}[TW ray tracing] sharc: propagation depth {}", (slow_report_.empty() ? "" : "\n"), (sharc_depth_3 ? 3 : 2));
         }
         if (sharc && sharc_uncleared_ != 0) {
-          // R-1813: a buffer just made is cleared to 0 before its first update: "All buffers should be initially cleared
+          // R-1813: a buffer just made, or filled with other numbers, is cleared to 0 before its next update: "All buffers should be initially cleared
           // with '0'" [NV: SHARC docs\Integration.md:28]; RTXPT clears all three [NV: RTXPT Rtxpt\Sharc\SharcIntegration.cpp
           // :477-482] (key 0: an empty slot, HashGridTypes.h:15). A committed buffer is only "almost always zeroed".
           // TRACE_TEST_SHARC_DIRTY (tests only, R-1813's proof): filled with SHARC_DIRTY first; TRACE_TEST_SHARC_NO_CLEAR (its
@@ -7393,28 +7433,9 @@ class RtScene12 {
               copy->copied_before = before;
               copy->reset_frame = sharc_test_.reset_frame;
               copy->targets = std::move(targets);
-              // The camera from a view-projection's rows 0, 1 and 3 (where their x, y and w are 0), as
-              // rt_sharc_resolve.hlsl finds last frame's; its speed against last frame's.
-              const auto camera_of = [](const float* view_projection) -> std::optional<std::array<float, 3>> {
-                const auto row = [&](size_t index) { return std::array<float, 3>{view_projection[index * 4], view_projection[(index * 4) + 1], view_projection[(index * 4) + 2]}; };
-                const auto cross = [](const std::array<float, 3>& a, const std::array<float, 3>& b) {
-                  return std::array<float, 3>{(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0])};
-                };
-                const std::array<float, 3> row0 = row(0);
-                const std::array<float, 3> row1 = row(1);
-                const std::array<float, 3> row3 = row(3);
-                const std::array<std::array<float, 3>, 3> cofactors = {cross(row1, row3), cross(row3, row0), cross(row0, row1)};
-                const float determinant = (row0[0] * cofactors[0][0]) + (row0[1] * cofactors[0][1]) + (row0[2] * cofactors[0][2]);
-                if (std::abs(determinant) <= 1e-12f) return std::nullopt;
-                const std::array<float, 3> w = {view_projection[3], view_projection[7], view_projection[15]};
-                std::array<float, 3> camera = {};
-                for (size_t axis = 0; axis < camera.size(); ++axis) {
-                  camera[axis] = -((cofactors[0][axis] * w[0]) + (cofactors[1][axis] * w[1]) + (cofactors[2][axis] * w[2])) / determinant;
-                }
-                return camera;
-              };
-              const std::optional<std::array<float, 3>> now = camera_of(shared.rt_view_projection);
-              const std::optional<std::array<float, 3>> before_camera = camera_of(previous_view_projection_.data());
+              // The camera's speed against last frame's.
+              const std::optional<std::array<float, 3>> now = CameraOf(shared.rt_view_projection);
+              const std::optional<std::array<float, 3>> before_camera = CameraOf(previous_view_projection_.data());
               copy->camera_speed = std::nullopt;
               if (now && before_camera) {
                 copy->camera_speed = std::hypot((*now)[0] - (*before_camera)[0], (*now)[1] - (*before_camera)[1], (*now)[2] - (*before_camera)[2]);
@@ -7429,8 +7450,8 @@ class RtScene12 {
               }
             }
 #endif
-            const uint32_t blocks_x = (shared.rt_bounce_width + SHARC_BLOCK - 1) / SHARC_BLOCK;
-            const uint32_t blocks_y = (shared.rt_bounce_height + SHARC_BLOCK - 1) / SHARC_BLOCK;
+            const uint32_t blocks_x = (shared.rt_bounce_width + constants.sharc_downscale - 1) / constants.sharc_downscale;
+            const uint32_t blocks_y = (shared.rt_bounce_height + constants.sharc_downscale - 1) / constants.sharc_downscale;
             Mark(list, L"SHaRC");
             const ComPtr<ID3D12PipelineState>& plain_update = (sharc_depth_3 ? sharc_update_depth_pipeline_ : sharc_update_pipeline_);
             const ComPtr<ID3D12PipelineState>& regir_update = (sharc_depth_3 ? sharc_update_depth_regir_pipeline_ : sharc_update_regir_pipeline_);
@@ -7474,6 +7495,7 @@ class RtScene12 {
             }
 #endif
             sharc_frame_ = frame;
+            sharc_camera_ = camera;
           }
         }
         ProfileStamp(list, slot_index, 0);
@@ -8877,10 +8899,48 @@ class RtScene12 {
     uint32_t lights_in_bounce = 0;  // rt_camera.hlsli LIGHTS_*: the mode (RT_PATH_LIGHTS_IN_BOUNCE 1, with RT_PATH_LIGHT_RATIO 3), the ratio's set and validity
     uint32_t reuse_tests = 0;  // REUSE_TEST_* (tests, and RT_PATH_REUSE_BALANCED's kept light; 0: none)
     float sharc_scene_scale = 0.f;  // rt_camera.hlsli: SHaRC's (rt_sharc.hlsli), a paths request's
+    // SHaRC's other numbers (rt_camera.hlsli): its guide's starting values [NV: SHARC AGENTS.md:309-311, :315].
+    uint32_t sharc_frames = 32;
+    uint32_t sharc_stale_frames = 64;
+    uint32_t sharc_downscale = 5;  // the update's dispatch takes it too: 4% of the texels a frame
+    uint32_t sharc_flags = 0;
+    float sharc_too_bright = 0.f;
+    float sharc_cone_voxels = 0.f;
+    float sharc_radiance_scale = 1000.f;
+    std::array<float, 3> sharc_last_camera = {};
+    std::array<float, 2> sharc_jitter = {};
 #if defined(RENODX_PATH_PROBE)
     uint32_t probe_mode = 0;  // RENODX_TW_PATH_PROBE: ProbeTexel's kind | rays a texel << 8 | furnace albedo << 16
 #endif
   };
+  static_assert(offsetof(PathConstants, sharc_frames) == 184 && offsetof(PathConstants, sharc_last_camera) == 212 && sizeof(PathConstants) <= 256);
+  // What a reference's frozen constants keep of them (their hash is in its key): no reference pass reads the numbers after it.
+  static constexpr size_t REFERENCE_PATH_BYTES = offsetof(PathConstants, sharc_frames);
+#if defined(RENODX_PATH_PROBE)
+  static_assert(offsetof(PathConstants, probe_mode) == 232);
+#endif
+  // Where the camera of a view-projection's rows 0, 1 and 3 is (their x, y and w are 0 there); none: a singular matrix. In
+  // double: SHaRC takes a camera over a millimetre from the last one as moved [NV: SHARC include\SharcCommon.h:949-950].
+  static std::optional<std::array<float, 3>> CameraOf(const float* view_projection) {
+    const auto row = [&](size_t index) {
+      return std::array<double, 3>{view_projection[index * 4], view_projection[(index * 4) + 1], view_projection[(index * 4) + 2]};
+    };
+    const auto cross = [](const std::array<double, 3>& a, const std::array<double, 3>& b) {
+      return std::array<double, 3>{(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0])};
+    };
+    const std::array<double, 3> row0 = row(0);
+    const std::array<double, 3> row1 = row(1);
+    const std::array<double, 3> row3 = row(3);
+    const std::array<std::array<double, 3>, 3> cofactors = {cross(row1, row3), cross(row3, row0), cross(row0, row1)};
+    const double determinant = (row0[0] * cofactors[0][0]) + (row0[1] * cofactors[0][1]) + (row0[2] * cofactors[0][2]);
+    if (std::abs(determinant) <= 1e-12) return std::nullopt;
+    const std::array<double, 3> w = {view_projection[3], view_projection[7], view_projection[15]};
+    std::array<float, 3> camera = {};
+    for (size_t axis = 0; axis < camera.size(); ++axis) {
+      camera[axis] = static_cast<float>(-((cofactors[0][axis] * w[0]) + (cofactors[1][axis] * w[1]) + (cofactors[2][axis] * w[2])) / determinant);
+    }
+    return camera;
+  }
   // Torch and Fire Light in the Light Bounce for the harness without an addon asking (RENODX_TW_LIGHTS_IN_BOUNCE: 1 as asked,
   // 2 the bounce holding only the lights' light: a measurement, 3 Torch and Fire Shadows from the Light Bounce); 0 none.
   static uint32_t LightsInBounceTest() {
@@ -10317,7 +10377,7 @@ class RtScene12 {
     std::array<ComPtr<ID3D12Resource>, REF_STATE - REF_CANDIDATE_BATCH + 1> outputs;
     std::vector<ReferenceFrozen> frozen;
     ComPtr<ID3D12Resource> constants;       // the frozen b3 (at 0) and b4 (at 256), an upload buffer
-    std::vector<uint8_t> frozen_constants;  // b0, b3 and b4's bytes at the freeze (the frame's number left out)
+    std::vector<uint8_t> frozen_constants;  // b0, b3 (REFERENCE_PATH_BYTES) and b4's bytes at the freeze (the frame's number left out)
     ComPtr<ID3D12Resource> readback;
     std::vector<ReferenceRead> reads;
   };
@@ -10481,9 +10541,9 @@ class RtScene12 {
       std::string settings;
       for (const uint32_t word : run.frozen_settings) settings += std::format("{}{}", settings.empty() ? "" : ", ", word);
       PathConstants paths = {};
-      std::memcpy(&paths, run.frozen_constants.data() + sizeof(run.frozen_settings), sizeof(paths));
+      std::memcpy(&paths, run.frozen_constants.data() + sizeof(run.frozen_settings), REFERENCE_PATH_BYTES);
       uint32_t light_count = 0;
-      std::memcpy(&light_count, run.frozen_constants.data() + sizeof(run.frozen_settings) + sizeof(PathConstants) + LIGHT_COUNT_OFFSET, sizeof(light_count));
+      std::memcpy(&light_count, run.frozen_constants.data() + sizeof(run.frozen_settings) + REFERENCE_PATH_BYTES + LIGHT_COUNT_OFFSET, sizeof(light_count));
       std::ofstream(run.folder / "meta.json", std::ios::trunc) << std::format(
           "{{\n  \"suite\": \"ref1\",\n  \"effect\": \"{}\",\n  \"variant\": \"{}\",\n  \"scale\": {},\n"
           "  \"sharc_scene_scale\": {},\n"
@@ -10813,7 +10873,7 @@ class RtScene12 {
       hashed_settings[0] = 0;
       run.frozen_constants.assign(reinterpret_cast<const uint8_t*>(hashed_settings.data()), reinterpret_cast<const uint8_t*>(hashed_settings.data() + 12));
       run.frozen_constants.insert(run.frozen_constants.end(), reinterpret_cast<const uint8_t*>(&frozen_paths),
-                                  reinterpret_cast<const uint8_t*>(&frozen_paths + 1));
+                                  reinterpret_cast<const uint8_t*>(&frozen_paths) + REFERENCE_PATH_BYTES);
       run.frozen_constants.insert(run.frozen_constants.end(), call.light_data, call.light_data + LIGHT_CONSTANT_BYTES);
       state_op(REF_OP_DIGEST_FREEZE, 0, 0);
       run.phase = ReferencePhase::SLICES;
@@ -18246,10 +18306,30 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> sharc_resolve_pipeline_;
   static constexpr UINT SHARC_BUFFERS = 3;
   static constexpr std::array<const char*, SHARC_BUFFERS> SHARC_NAMES = {"sharc_0", "sharc_1", "sharc_2"};  // their recorded rows
+  static constexpr const char* SHARC_CAMERA = "sharc_camera";  // sharc_camera_'s recorded field
   static constexpr UINT SHARC_CLEAR_VIEWS = DESCRIPTOR_COUNT * TABLES;
   std::array<ComPtr<ID3D12Resource>, SHARC_BUFFERS> sharc_buffers_;
   ComPtr<ID3D12DescriptorHeap> sharc_clear_views_;
-  uint32_t sharc_uncleared_ = 0;  // a bit a buffer made and not yet cleared
+  uint32_t sharc_uncleared_ = 0;  // a bit a buffer to clear before its next update (ClearSharc)
+  // What the cache was filled with; a request with another value empties it.
+  struct SharcFill {
+    float scene_scale = 0.f;
+    bool operator==(const SharcFill&) const = default;
+  };
+  SharcFill sharc_fill_;
+  // The camera of the last update [NV: SHARC AGENTS.md:297-303: it must not move while no update runs]. After a clear the
+  // old one stays until the next update: an empty table has no light of another level to blend.
+  std::optional<std::array<float, 3>> sharc_camera_;
+#if defined(RENODX_RECORDER)
+  // A loaded recording's cache not yet asked for: what it says it holds (none inside: a recording from before SHARC_CONTENT).
+  std::optional<std::optional<recording::SharcContent>> sharc_recorded_;
+  static recording::SharcContent SharcContentOf(const SharcFill& fill) { return {.scene_scale = fill.scene_scale}; }
+#endif
+  // Empties the cache at its next request, which then runs its update in a frame that already had one too.
+  void ClearSharc() {
+    sharc_uncleared_ = (1u << SHARC_BUFFERS) - 1u;
+    sharc_frame_ = UINT32_MAX;
+  }
   float sharc_scale_reported_ = 0.f;  // the scene scale the log last said
   // Radiance Cache Depth 3's update and its ReGIR twin (made on the first request that asks; null: not asked yet, or
   // their builds failed), whether they were tried, the depth the log last said (false: 2), and whether the log said the
@@ -18277,7 +18357,6 @@ class RtScene12 {
 #endif
   static_assert(SHARC_ENTRIES % SHARC_RESOLVE_THREADS == 0 && SHARC_ENTRIES / SHARC_RESOLVE_THREADS <= D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION);
   static constexpr std::array<uint64_t, 3> SHARC_STRIDES = {8, 16, 16};
-  static constexpr uint32_t SHARC_BLOCK = 5;  // rt_sharc_update.hlsl's
 #if defined(RENODX_RECORDER)
   static constexpr uint32_t SHARC_WINDOW = 16;  // SHaRC 1.8.3's HASH_GRID_HASH_MAP_BUCKET_SIZE: a key's probe window
   static constexpr uint8_t SHARC_SENTINEL = 0xA5;  // the census read-back's bytes before its copy
