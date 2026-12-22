@@ -1799,6 +1799,19 @@ void ConfigureAddon() {
       .format = "%.0f m",
       .is_enabled = [] { return ruse::ray_tracing::state.ground; },
   });
+  // The other games' row (live). The rays need the helper's anti-aliasing, whose set NRD uses; no Ray Reconstruction here.
+  settings.push_back(new renodx::utils::settings::Setting{
+      .key = "RayTracingDenoiser",
+      .binding = &ruse::ray_tracing::state.denoiser,
+      .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+      .default_value = 1.f,
+      .label = "Ray Tracing Denoiser (Experimental)",
+      .section = RAYS_SECTION,
+      .tooltip = "Cleans the ray-traced shadows, ambient occlusion, light bounce and reflections.\n"
+                 "Built-in: the mod's own filters. NRD: NVIDIA's denoisers, steadier, uses more memory.",
+      .labels = {"Built-in", "NRD"},
+      .is_enabled = [] { return ruse::ray_tracing::state.ground; },
+  });
   {
     auto* setting = new renodx::utils::settings::Setting{
         .key = "RuseRayTracedGroundOcclusion",

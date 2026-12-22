@@ -96,7 +96,9 @@
 //    start positions within 5 cm of the CPU's ground points at D3D9's pixel centres in the first traced frame (with the
 //    game's unjittered camera at D3D11's texel centres: up to 0.69 m under the ground, every pixel shadowed). Each traced
 //    frame's request as NRD's Run reads it (nrd_d3d12.hpp): clip w the view depth in metres (its row's length 1 within 0.5%), the
-//    jitter the pre-pass was drawn with within 0.001 pixels (off by D3D9's half pixel without the request's own words).
+//    jitter the pre-pass was drawn with within 0.001 pixels (off by D3D9's half pixel without the request's own words); a point
+//    50 m before the camera at view depth 50 (Units Ray Tracing Range compares it: rt_sway.hlsli InViewRange); NRD SIGMA in the
+//    helper's status (12b's: the row's default).
 // 12b. The CPU's steps a frame at the game's scene draw count (run_rn3_rt_093315's capture line: 1,806 scene draws,
 //    1,654 kept, 152 captured): 1,654 still tiles and 152 moving 40 units a frame (512 triangles each) over the ground,
 //    recorded as the replay records them and traced each frame with object shadows, rt_core's profile on (ray_tracing.hpp's
@@ -2504,6 +2506,7 @@ int main(int argc, char** argv) {
       double depth_scale_error = 0;    // the traces' requests: | |clip w's row| - 1 |, their jitter against the drawn one
       double jitter_error = 0;         // (pixels), and the same without the request's words
       double jitter_error_without = 1;
+      double ahead_error = 0;  // the view depth of a point 50 m ahead, metres
       std::array<float, 16> drawn = VIEW_PROJECTION;  // the pre-pass's camera as drawn (OnDraw's jitter)
       const auto play_frame = [&] {
         bridge::OnPresent(host);
@@ -2557,6 +2560,12 @@ int main(int argc, char** argv) {
           const std::array<float, 2> jitter = bridge::DrawnJitter();
           CHECK((request->rt_scene_flags & twattila::dlaa_bridge::RT_SCENE_JITTER) != 0);
           depth_scale_error = std::max(depth_scale_error, std::abs(std::sqrt(along_view(3)) - 1));
+          double ahead = camera[15];
+          std::array<double, 16> view_projection = {};
+          std::array<double, 3> eye = {};
+          CHECK(bridge::CurrentCamera(&view_projection, &eye));
+          for (int axis = 0; axis < 3; ++axis) ahead += camera[12 + axis] * ((eye[axis] + (5000.0 * view_projection[12 + axis])) * 0.01);
+          ahead_error = std::max(ahead_error, std::abs(ahead - 50));
           jitter_error = std::max({jitter_error, std::abs(held[0] + request->jitter_x - jitter[0]), std::abs(held[1] + request->jitter_y - jitter[1])});
           jitter_error_without = std::min({jitter_error_without, std::abs(held[0] - jitter[0]), std::abs(held[1] - jitter[1])});
         }
@@ -2657,9 +2666,9 @@ int main(int argc, char** argv) {
       }
       CHECK(traced.size() == 24 && expected_shadowed > 100 * SCENE_AREA && expected_lit > 1000 * SCENE_AREA);
       std::printf("  the requests as NRD reads them: clip w's row off a unit by %.5f at most, the jitter by %.5f pixels at most (without the "
-                  "request's words by %.3f at least)\n",
-                  depth_scale_error, jitter_error, jitter_error_without);
-      CHECK(depth_scale_error < 0.005 && jitter_error < 0.001 && jitter_error_without > 0.4);
+                  "request's words by %.3f at least), a point 50 m ahead by %.4f m\n",
+                  depth_scale_error, jitter_error, jitter_error_without, ahead_error);
+      CHECK(depth_scale_error < 0.005 && jitter_error < 0.001 && jitter_error_without > 0.4 && ahead_error < 0.1);
       for (const Count& count : traced) {
         CHECK(count.shadowed_right * 10 >= expected_shadowed * 9 && count.lit_right * 100 >= expected_lit * 99);
         // Lit: the game's 0.5 kept, or the rays' 1 in its place.
@@ -2711,6 +2720,7 @@ int main(int argc, char** argv) {
                   step_ms(steps.trace), step_ms(steps.proxy_wait), step_ms(steps.evaluate),
                   step_ms(twattila::dlaa_bridge::bridge.answer_ticks - answer_ticks));
       CHECK(bench_traced == BENCH_FRAMES && steps.frames >= BENCH_FRAMES - 1);
+      CHECK(twattila::rt_scene::Status().find("NRD SIGMA") != std::string::npos);
       tiles.clear();
       rays = ruse::ray_tracing::State{};
       replay.enabled = false;

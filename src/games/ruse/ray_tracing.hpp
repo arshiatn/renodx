@@ -115,6 +115,7 @@ struct State {
   bool traced_reflections = false;  // the Water Reflections row's rays (restart; with the ground's)
   float units_range = 0.f;  // the Units Ray Tracing Range row (live), metres; 0: every unit
   float ambient_range = AMBIENT_RANGE_DEFAULT;  // the Ray-Traced AO Range row (live), metres
+  float denoiser = 1.f;  // the Ray Tracing Denoiser row (live): 0 the helper's own filters, 1 NVIDIA's NRD
   float vbao_exact = 0.f;  // the Exact Depth Samples row (live): 1 each GT-VBAO sample's depth at its own place (GT-VBGI's always)
   // The Ground Debug View row (live): 0 off, 1 the ground mask's red, 2 our sun visibility, 3 the ground's occlusion.
   float debug_view = 0.f;
@@ -678,6 +679,9 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
   // NRD takes for its jitter what `view_projection` holds as a shear and `jitter_clip` names, together (nrd_d3d12.hpp Run;
   // within half a pixel [NV: NRDSettings.h cameraJitter]). The shear holds more than the draws' jitter: D3D9's half pixel and
   // the rounding of the game's float inverse (0.03 pixels at 3840 wide). So the words are the jitter less the shear.
+  // [OURS: NVIDIA's matrix would keep the constant half pixel as an off-centre projection (viewToClipMatrix [8], [9]); Run
+  // makes one without any shear and the two words can't tell the constant part from the jitter. Both frames lack it: it
+  // moves NRD's reprojection by 0.03 pixels at most (R-2633's second review, R4).]
   const auto shear = [&camera](size_t row) {
     const float* values = camera.view_projection.data();
     return (values[row * 4] * values[12]) + (values[(row * 4) + 1] * values[13]) + (values[(row * 4) + 2] * values[14]);
@@ -1293,6 +1297,7 @@ inline void OnPresent() {
       // as Ryse's and Shogun 2's defaults, reuse -46 %).
       .reuse_lean = state.traced_bounce == 2,
       .reuse_near = state.traced_bounce == 2,
+      .nrd = state.denoiser != 0.f,
   });
   // The profile's steps: present to present while it records; at its end one line, each step's milliseconds a frame.
   LARGE_INTEGER now;
