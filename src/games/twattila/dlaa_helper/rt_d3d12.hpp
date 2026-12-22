@@ -42,6 +42,7 @@
 #include <shared_mutex>
 #include <source_location>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -4545,6 +4546,15 @@ class RtScene12 {
         return false;
       }
     }
+    // RENODX_TW_PLAY_SEQUENCE=<frame>[,<frame>...] (tests, with RENODX_TW_PLAY_HOLD): the held frames as a game can send them, a word a
+    // frame of c a camera cut, m its paths request missed, r the reflections before the paths, w the reflections without SHaRC's
+    // bit, t without the torches'. The log then says what every request did with SHaRC's cache.
+    std::vector<std::string> sequence;
+    if (std::array<char, 256> text = {}; GetEnvironmentVariableA("RENODX_TW_PLAY_SEQUENCE", text.data(), static_cast<DWORD>(text.size())) != 0) {
+      std::istringstream words(text.data());
+      for (std::string word; std::getline(words, word, ',');) sequence.push_back(word);
+      sharc_test_.tell = true;
+    }
     // RENODX_TW_PLAY_FRAME_OFFSET=<n> (U0b's seeds, h0u_spec.md 2): set (0 too), the loaded scene settled, then its frame
     // fields and the GPU's frame stamps n frames later (`shift_frames`), every request played n frames later (held ones
     // too) and its files named by the recorded frames. Without the shift the first played frame would find every history
@@ -4646,8 +4656,16 @@ class RtScene12 {
           step = std::addressof(steps[std::ranges::upper_bound(step_ends, playback_.held_frames) - step_ends.begin()]);
         }
       }
-      for (size_t index = (held ? last_frame_request : 0); index < PlaybackRequests(); ++index) {
-        if (index == last_frame_request) {
+      const std::string_view told = ((held && playback_.held_frames <= sequence.size()) ? std::string_view(sequence[playback_.held_frames - 1]) : std::string_view());
+      for (size_t place = (held ? last_frame_request : 0); place < PlaybackRequests(); ++place) {
+        size_t index = place;
+        if (const uint32_t request = playback_.requests[place].header.request; told.contains('r') && request != 1) {
+          index = std::ranges::find(playback_.requests.begin() + last_frame_request, playback_.requests.end(), 5u - request,
+                                    [](const PlaybackRequest& other) { return other.header.request; })
+                  - playback_.requests.begin();
+        }
+        if (told.contains('m') && playback_.requests[index].header.request == 2) continue;
+        if (place == last_frame_request) {
           if (held) {
             next_slot_ = held_frame_slot;
           } else {
@@ -4696,6 +4714,13 @@ class RtScene12 {
             block->rt_bounce_scale = scale;
             block->rt_bounce_width = (block->rt_width + scale - 1u) / scale;
             block->rt_bounce_height = (block->rt_height + scale - 1u) / scale;
+          }
+          if (told.contains('c') && playback_.requests[index].header.request == 1) {
+            block->rt_di_flags |= dlaa_bridge::RT_DI_RESET;
+            block->version = std::max(block->version, 32u);  // the word's first version
+          }
+          if (playback_.requests[index].header.request == 3) {
+            block->rt_path_flags &= ~((told.contains('w') ? dlaa_bridge::RT_PATH_SHARC : 0u) | (told.contains('t') ? dlaa_bridge::RT_PATH_TORCH_LIGHT : 0u));
           }
           if (rays.has_value()) {
             const uint32_t recorded_rays = std::exchange(block->rt_bounce_rays, *rays);
@@ -6958,7 +6983,9 @@ class RtScene12 {
         // diffuse_validate.rgen.hlsl:89-90]. Neither: today's.
         const bool history_rtxdi = (restir_flags & dlaa_bridge::RT_RESTIR_HISTORY_RTXDI) != 0;
         const bool history_kajiya = (restir_flags & dlaa_bridge::RT_RESTIR_HISTORY_KAJIYA) != 0;
-        const bool torch_light = path_traced && light_count != 0 && (requested & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0;
+        // The reflections' too where they read SHaRC: its voxels hold the torches' later light, the hit's own is theirs to make.
+        const bool torch_light = (path_traced || (reflections && (requested & dlaa_bridge::RT_PATH_SHARC) != 0)) && light_count != 0
+                                 && (requested & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0;
 #if defined(RENODX_REGIR)
         // Torch Light in Path-Traced GI's ReGIR (PT DI step 3, T2): RTXDI's onion of cells around the camera (its defaults,
         // 5 detail and 10 coverage layers, the radii in cells: REGIR_CELL_SIZE), REGIR_LIGHTS_PER_CELL lights a cell, each
@@ -7103,8 +7130,8 @@ class RtScene12 {
         std::copy_n(previous_view_projection_.begin(), 16, constants.previous_view_projection.begin());
         const std::array<float, 3> camera = CameraOf(shared.rt_view_projection).value_or(std::array<float, 3>{});
         constants.sharc_last_camera = sharc_camera_.value_or(camera);
-        // A later request of the frame reads the voxels at the size its first one filled them with.
-        if (sharc_frame_ == frame) {
+        // The voxels are read at the size the paths filled them with.
+        if (sharc_fill_.scene_scale > 0.f && (reflections || sharc_frame_ == frame)) {
           constants.sharc_scene_scale = sharc_fill_.scene_scale;
         }
         // RENODX_TW_SHARC_NUMBERS=<name>=<number>[,...] (tests: the arms of rt_sharc_bits.h's programs, one build): frames, stale,
@@ -7165,8 +7192,8 @@ class RtScene12 {
         constexpr bool probe_twin = false;
 #endif
         // SHaRC Radiance Cache (bridge v18, with Path Tracing): its buffers at u6-u8, its update (a render pixel of each
-        // sharc_downscale x sharc_downscale) and resolve, once a frame, by the frame's first request that asks (sharc_frame_), then the
-        // paths and the reflections read it (their SHaRC variants).
+        // sharc_downscale x sharc_downscale) and resolve, once a frame, by the paths' request (sharc_frame_), then the paths and the
+        // reflections read it (their SHaRC variants).
         bool sharc = sharc_path_pipeline_ && version >= 18 && (requested & dlaa_bridge::RT_PATH_SHARC) != 0 && !(reflections && test_rows);
 #if defined(RENODX_RECORDER)
         // A play's reflections only with RENODX_TW_SHARC_REFLECTIONS=<n>[,held|,cleared]: their variant of October hung the GPU at 4K, so
@@ -7180,7 +7207,7 @@ class RtScene12 {
         const auto sharc_reflections_from = static_cast<uint32_t>(std::strtoul(sharc_reflections.c_str(), nullptr, 10));
         const bool sharc_reflected = sharc_reflections_from != 0 && frame + 1 >= sharc_test_.reset_frame.value_or(frame) + sharc_reflections_from;
         const bool sharc_held = sharc_reflected && sharc_reflections.ends_with(",held");
-        if (sharc && sharc_frame_ != frame && sharc_reflections.ends_with(",cleared")) {
+        if (sharc && !reflections && sharc_frame_ != frame && sharc_reflections.ends_with(",cleared")) {
           ClearSharc();
         }
         sharc = sharc && (!reflections || sharc_reflected);
@@ -7475,23 +7502,27 @@ class RtScene12 {
                 .Format = DXGI_FORMAT_R32_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D, .Texture2D = {.MipSlice = mip}};
             device_->CreateUnorderedAccessView(light_pdf_.Get(), nullptr, &mip_view, Descriptor(LIGHT_PDF_WRITTEN + mip));
           }
-          // The lights' powers, the picks by them, then the cells from those picks.
-          Mark(list, L"ReGIR cells");
-          list->SetPipelineState(light_pdf_pipeline_.Get());
-          list->Dispatch(1, 1, 1);
-          const D3D12_RESOURCE_BARRIER powers_read =
-              Transition(light_pdf_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-          list->ResourceBarrier(1, &powers_read);
-          list->SetPipelineState(light_power_tiles_pipeline_.Get());
-          list->Dispatch(LIGHT_POWER_TILE_SIZE / 256, LIGHT_POWER_TILES, 1);
-          const std::array<D3D12_RESOURCE_BARRIER, 2> tiles_made = {
-              uav_barrier,
-              Transition(light_pdf_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
-          };
-          list->ResourceBarrier(static_cast<UINT>(tiles_made.size()), tiles_made.data());
-          list->SetPipelineState(regir_pipeline_.Get());
-          list->Dispatch((onion_slots + 63) / 64, 1, 1);
-          list->ResourceBarrier(1, &uav_barrier);
+          // The lights' powers, the picks by them, then the cells from those picks: once a frame, the reflections take the paths'
+          // [NV: RTXDI fdbd9b3 Samples/FullSample/Source/App/SceneRenderer.cpp:1547-1549].
+          if (!reflections || regir_frame_ != frame) {
+            Mark(list, L"ReGIR cells");
+            list->SetPipelineState(light_pdf_pipeline_.Get());
+            list->Dispatch(1, 1, 1);
+            const D3D12_RESOURCE_BARRIER powers_read =
+                Transition(light_pdf_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+            list->ResourceBarrier(1, &powers_read);
+            list->SetPipelineState(light_power_tiles_pipeline_.Get());
+            list->Dispatch(LIGHT_POWER_TILE_SIZE / 256, LIGHT_POWER_TILES, 1);
+            const std::array<D3D12_RESOURCE_BARRIER, 2> tiles_made = {
+                uav_barrier,
+                Transition(light_pdf_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),
+            };
+            list->ResourceBarrier(static_cast<UINT>(tiles_made.size()), tiles_made.data());
+            list->SetPipelineState(regir_pipeline_.Get());
+            list->Dispatch((onion_slots + 63) / 64, 1, 1);
+            list->ResourceBarrier(1, &uav_barrier);
+            regir_frame_ = frame;
+          }
         }
         if (torch_traced) {
           Written(torch_irradiance_.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, TORCH_IRRADIANCE);
@@ -7729,6 +7760,12 @@ class RtScene12 {
             if (buffer) releases_.push_back({.value = own_value_ + 1, .resource = std::move(buffer)});
           }
         }
+        // The reflections read alone: their request knows neither the paths' torches nor their sky. A frame whose paths were missed
+        // leaves them the last frame's voxels, then their builds without SHaRC [OURS: in NVIDIA's programs no frame goes without an
+        // update, SHARC Integration.md:82-92; here a game's frame can lose its paths request].
+        if (reflections) {
+          sharc = sharc && sharc_buffers_[0] && sharc_uncleared_ == 0 && (sharc_held || frame - sharc_frame_ <= 1u);
+        }
         for (size_t index = 0; index < sharc_buffers_.size() && sharc; ++index) {
           const ID3D12Resource* const kept = sharc_buffers_[index].Get();
           sharc = GrowBuffer(std::addressof(sharc_buffers_[index]), uint64_t{SHARC_ENTRIES} * SHARC_STRIDES[index]);
@@ -7771,7 +7808,7 @@ class RtScene12 {
                                     .depth_3 = sharc_depth_3,
                                     .torch_light = (requested & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0,
                                     .size = {width, height}};
-            sharc && sharc_frame_ != frame && fill != sharc_fill_) {
+            sharc && !reflections && sharc_frame_ != frame && fill != sharc_fill_) {
           bool keeps = false;
 #if defined(RENODX_RECORDER)
           // A recording's cache, at its first frame here: kept when it holds what this helper's holds. One without
@@ -7843,7 +7880,7 @@ class RtScene12 {
           list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, sharc_buffers_[0]->GetGPUVirtualAddress());
           list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_INDICES, sharc_buffers_[1]->GetGPUVirtualAddress());
           list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, sharc_buffers_[2]->GetGPUVirtualAddress());
-          if (sharc_frame_ != frame && !sharc_held) {
+          if (!reflections && sharc_frame_ != frame && !sharc_held) {
 #if defined(RENODX_RECORDER)
             // The census's copy of all three buffers into a free read-back (at most SHARC_CENSUS_COPIES in flight; nullptr:
             // none free). `before` (ahead of this frame's update): in COMMON (decayed after their last list, or just made and
@@ -7948,6 +7985,13 @@ class RtScene12 {
             sharc_camera_ = camera;
           }
         }
+#if defined(RENODX_RECORDER)
+        if (sharc_test_.tell) {
+          slow_report_ += std::format("{}[TW ray tracing] sharc: frame {}: the {} {}{}, its memory {}", (slow_report_.empty() ? "" : "\n"), frame, (reflections ? "reflections" : "paths"),
+                                      (sharc ? (reflections ? "read it" : "fill and read it") : "go without it"),
+                                      ((!reflections && sharc_test_.reset_frame == frame) ? ", emptied" : ""), (sharc_buffers_[0] ? "held" : "given back"));
+        }
+#endif
         ProfileStamp(list, slot_index, 0);
         Mark(list, L"path tracing");
         // With Path Tracing SER (bridge v18) the paths' ray generation shaders.
@@ -19329,6 +19373,7 @@ class RtScene12 {
     std::array<SharcCensusCopy, SHARC_CENSUS_COPIES> copies;
     std::vector<uint64_t> previous_keys;
     std::optional<uint32_t> previous_frame;
+    bool tell = false;  // RENODX_TW_PLAY_SEQUENCE
   };
   SharcTest sharc_test_;
 #endif
@@ -19385,6 +19430,7 @@ class RtScene12 {
   std::array<ComPtr<ID3D12PipelineState>, 2> lights_torch_pipelines_;  // rt_lights' and rt_lights_bounce's twins with T1
   ComPtr<ID3D12PipelineState> sharc_update_regir_pipeline_;            // rt_sharc_update's twin with T2 (SHaRC builds)
   ComPtr<ID3D12Resource> regir_cells_;
+  uint32_t regir_frame_ = UINT32_MAX;  // its cells' frame
   ComPtr<ID3D12Resource> light_pdf_;
   ComPtr<ID3D12Resource> torch_irradiance_;
   uint32_t torch_light_frame_ = UINT32_MAX;

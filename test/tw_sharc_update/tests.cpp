@@ -1256,7 +1256,7 @@ int main(int argc, char** argv) {
       std::string must;
       std::string fault;
     };
-    const std::string host = text_of(helper + "\\rt_d3d12.hpp") + text_of(helper + "\\..\\rt_core.hpp") + text_of(helper + "\\..\\rt_scene.hpp")
+    const std::string host = text_of(helper + "\\rt_d3d12.hpp") + text_of(helper + "\\rt_path.hlsli") + text_of(helper + "\\..\\rt_core.hpp") + text_of(helper + "\\..\\rt_scene.hpp")
                              + text_of(helper + "\\..\\anti_aliasing.hpp");
     const std::vector<Rule> rules = {
         {"100 frames kept", "uint32_t sharc_frames = 100;", "uint32_t sharc_frames = 10;"},
@@ -1279,8 +1279,8 @@ int main(int argc, char** argv) {
          "                                    .depth_3 = sharc_depth_3,\n"
          "                                    .torch_light = (requested & dlaa_bridge::RT_PATH_TORCH_LIGHT) != 0,\n"
          "                                    .size = {width, height}};\n"
-         "            sharc && sharc_frame_ != frame && fill != sharc_fill_) {\n",
-         "        if (const SharcFill fill = {.scene_scale = constants.sharc_scene_scale};\n            sharc && sharc_frame_ != frame && fill != sharc_fill_) {\n"},
+         "            sharc && !reflections && sharc_frame_ != frame && fill != sharc_fill_) {\n",
+         "        if (const SharcFill fill = {.scene_scale = constants.sharc_scene_scale};\n            sharc && !reflections && sharc_frame_ != frame && fill != sharc_fill_) {\n"},
         {"all of them compared", "bool operator==(const SharcFill&) const = default;", "bool operator==(const SharcFill& other) const { return scene_scale == other.scene_scale; }"},
         {"a camera cut empties it", "      if ((di_flags & dlaa_bridge::RT_DI_RESET) != 0) {\n        ClearSharc();\n", "      if ((di_flags & dlaa_bridge::RT_DI_RESET) != 0) {\n"},
         {"a new buffer starts empty", "sharc_buffers_[index].Get() != kept) {\n            ClearSharc();\n", "sharc_buffers_[index].Get() != kept) {\n"},
@@ -1291,7 +1291,17 @@ int main(int argc, char** argv) {
         {"every request for the cache is noted", "        if (sharc) {\n          sharc_asked_frame_ = frame;\n        }\n", ""},
         {"the memory goes back after the last request, not after a clear", "        if (sharc_buffers_[0] && frame - sharc_asked_frame_ > 1u) {\n",
          "        if (!sharc && sharc_buffers_[0] && frame - sharc_frame_ > 1u) {\n"},
-        {"a later request reads at the size its first one filled with", "        if (sharc_frame_ == frame) {\n          constants.sharc_scene_scale = sharc_fill_.scene_scale;\n", "        if (sharc_frame_ == frame) {\n"},
+        {"it is read at the size it was filled with", "        if (sharc_fill_.scene_scale > 0.f && (reflections || sharc_frame_ == frame)) {\n          constants.sharc_scene_scale = sharc_fill_.scene_scale;\n",
+         "        if (sharc_fill_.scene_scale > 0.f && (reflections || sharc_frame_ == frame)) {\n"},
+        {"the paths alone fill it", "          if (!reflections && sharc_frame_ != frame && !sharc_held) {\n", "          if (sharc_frame_ != frame && !sharc_held) {\n"},
+        {"the reflections read this frame's or the last one's", "          sharc = sharc && sharc_buffers_[0] && sharc_uncleared_ == 0 && (sharc_held || frame - sharc_frame_ <= 1u);\n", "          sharc = sharc && sharc_buffers_[0];\n"},
+        {"their hits get the torches' own light", "(path_traced || (reflections && (requested & dlaa_bridge::RT_PATH_SHARC) != 0)) && light_count != 0\n", "path_traced && light_count != 0\n"},
+        {"in their SHaRC builds", "#if (defined(REFLECT) || defined(REFLECT_RESERVOIR)) && !defined(SHARC)\n#define TORCH_LIGHT_IN_PATHS false\n", "#if defined(REFLECT) || defined(REFLECT_RESERVOIR)\n#define TORCH_LIGHT_IN_PATHS false\n"},
+        {"a diffuse ray's width and roughness", "path_start = ScreenCone(position.w, dot(normal, direction) / 3.14159265f, 1.f);\n", "path_start = ScreenCone(position.w, 1.f, 1.f);\n"},
+        {"a reflected ray's", "    path_start = ScreenCone(position.w, mirror ? 1e30f : (GgxReflectionDensity(n_dot_v, saturate(dot(normal, normalize(view + direction))), alpha) / cap_share),\n"
+                              "                            mirror ? 0.f : sqrt(alpha));\n",
+         "    path_start = ScreenCone(position.w, 1.f, 1.f);\n"},
+        {"a reflection reservoir's", "path_start = ScreenCone(position.w, GgxReflectionDensity(n_dot_v, saturate(dot(normal, normalize(view + direction))), alpha), sqrt(alpha));\n", "path_start = ScreenCone(position.w, 1.f, 1.f);\n"},
         {"the add-on tells every camera cut", "                  | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),\n",
          "                  | ((runtime.settings.sharc && camera_cut::untold_cut.load(std::memory_order_relaxed)) ? dlaa_bridge::RT_DI_RESET : 0u),\n"},
         {"one it saw waits for a trace", "  if (measure.cut) {\n    camera_cut::untold_cut.store(true, std::memory_order_relaxed);\n  }\n", ""},
