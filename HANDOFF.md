@@ -1585,6 +1585,7 @@
 - [x] 12-22 22:1x: R-2779: done: the last ten tests use the graphics card and fail without one, all seven programs pass; the test program for ray tracing refuses Windows' software card.; R-2791: cut down to buildings and siege machines (one shader, at most 0.2 to 0.45 ms in the siege); timed together with R-2797. Soldiers in the shadow maps, trees, grass, terrain: not worth it. Owner: coord.
 - [x] 12-22 22:1x: R-2757: the last text round is read: go with fixes (alpha as a mark must not double the light in three readers; the settings block needs the next free number; mirror and ray-hit test cells added); two own parts wait for the maintainer's word. Owner: coord.
 - [x] 12-22 22:1x: R-2752: design 2 ready: the helper keeps or drops things out of view by RTX Remix's rule (no time limit; in view and not drawn = gone; a camera jump over 3 m drops the undrawn), six own numbers and three own rules fall away; two readers next. Owner: coord.
+- [x] 12-22 22:1x: R-2759: second reader: fault and fix confirmed (NVIDIA's PCL guide, exactly one frame time); so far proven for Attila alone, not for all nine; the check in the game must record both programs (with DLSS frame generation the helper sends the marks) and run with V-Sync off and on. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
