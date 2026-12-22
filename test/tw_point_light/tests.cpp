@@ -43,8 +43,8 @@
 //            forced false (the 20 lowdef), C-W2 the SSAO after the saturate (the 10 slm lowdef at s 0.5 and 0.25), C-W3
 //            lowdef read from bit 0 (the 10 smooth lowdef and the 10 linear highdef), C-W5 the slm bit read for every
 //            model (the 10 skinlm lowdef).
-// tests.exe <repository> <the dump's cso folder> <folder of dxcompiler.dll and dxil.dll>; exit 0 when every gate passes
-// and every control fails.
+// tests.exe <repository> <the dump's cso folder> <folder of dxcompiler.dll and dxil.dll> [parts: that part alone]; exit 0
+// when every gate passes and every control fails.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
@@ -537,6 +537,7 @@ int main(int argc, char** argv) {
   const std::filesystem::path repository = argv[1];
   const std::filesystem::path cso_folder = argv[2];
   const std::string dxc_folder = argv[3];
+  const bool parts_only = argc > 4 && std::string(argv[4]) == "parts";
   int gates_failed = 0;
   int controls_passed = 0;
   const auto gate = [&](const std::string& what, bool pass, const std::string& detail) {
@@ -843,6 +844,7 @@ int main(int argc, char** argv) {
     size_t apart = 0;
     size_t lit = 0;
     double worst = 0.0;
+    double largest = 0.0;  // the largest value apart
   };
   std::array<std::array<Parts, 4>, 3> parts = {};
   std::vector<size_t> zero_apart(VARIANTS.size(), 0);
@@ -864,6 +866,7 @@ int main(int argc, char** argv) {
     // The probe's targets 1-3 (position / SSAO, light, colour): what the dxc records read.
     std::vector<std::vector<float>> read_back;
     for (const Variant& variant : VARIANTS) {
+      if (parts_only && !read_back.empty()) break;  // the first one's records do for the parts
       const GameShader& game_shader = games[variant.index];
       const auto& [probe_code, probe_ps] = probes[variant.target];
       const uint32_t model = variant.skin ? MODEL_SKIN : MODEL_SLM;
@@ -934,11 +937,11 @@ int main(int argc, char** argv) {
     }
 
     // W1 dxc: this run's records, combination c (bit 0 skinlm, bit 1 linear, bit 2 lowdef) at a time.
-    for (uint32_t c = 0; c < 8; ++c) {
+    for (uint32_t c = 0; c < (parts_only ? parts[0].size() : 8u); ++c) {
       const std::vector<float> lights = dxc_lights(inputs, read_back, c, false);
       if (lights.empty()) return setup_failed("the W1 dispatch");
       for (const Variant& variant : VARIANTS) {
-        if (c != ((variant.skin ? 1u : 0u) | (variant.linear_falloff ? 2u : 0u) | (variant.low_def ? 4u : 0u))) continue;
+        if (parts_only || c != ((variant.skin ? 1u : 0u) | (variant.linear_falloff ? 2u : 0u) | (variant.low_def ? 4u : 0u))) continue;
         const auto game = Draw(games[variant.index].written.Get(), games[variant.index].code.Get(), inputs);
         if (game.size() != 1) return setup_failed("a draw");
         dxc_distances[variant.index].Add(Compare(game[0], lights, true));
@@ -953,7 +956,13 @@ int main(int argc, char** argv) {
           const double whole = normal(lights[value]), sum = normal(sums[value]);
           total.lit += (whole > 0.0) ? 1 : 0;
           const double share = (whole == sum) ? 0.0 : ((whole == 0.0) ? 1.0 : std::abs(sum - whole) / std::abs(whole));
-          if (!(share <= 1e-5)) ++total.apart;
+          if (!(share <= 1e-5)) {
+            ++total.apart;
+            total.largest = std::max({total.largest, std::abs(whole), std::abs(sum)});
+            if (arm == 0 && total.apart <= 4) {
+              std::printf("  apart: run %zu, combination %u, pixel %zu channel %zu: %.9g whole, %.9g from the parts\n", r + 1, c, value / 4, value % 4, lights[value], sums[value]);
+            }
+          }
           if (!(share <= total.worst)) total.worst = share;
         }
       }
@@ -961,6 +970,20 @@ int main(int argc, char** argv) {
     std::printf("run %zu of %zu (seed %u, HDR %s) done; private bytes %.2f GB, peak %.2f GB\n", r + 1, runs.size(), runs[r].seed,
                 runs[r].hdr ? "on" : "off", tw_test::PrivateGb(false), tw_test::PrivateGb(true));
     if (tw_test::PrivateGb(true) > tw_test::MaxPrivateGb()) return setup_failed("private bytes past RENODX_TW_TEST_MAX_PRIVATE_GB");
+  }
+
+  for (uint32_t c = 0; c < parts[0].size(); ++c) {
+    const std::string what = Format("parts %s %s", ((c & 1u) != 0) ? "skinlm" : "slm", ((c & 2u) != 0) ? "linear" : "smooth");
+    const auto text = [&](size_t arm) { return Format("%zu of %zu lit values apart, the worst by %.3g, the largest of them %.3g", parts[arm][c].apart, parts[arm][c].lit,
+                                                      parts[arm][c].worst, parts[arm][c].largest); };
+    gate(what, parts[0][c].apart == 0 && parts[0][c].lit > 1000000, text(0));
+    control(what + ", the colour divided out", parts[1][c].apart > 0, text(1));
+    if ((c & 1u) == 0) control(what + ", 1 - reflectance forgotten", parts[2][c].apart > 0, text(2));
+  }
+  if (parts_only) {
+    std::printf("\n%s (parts alone): %d gate(s) failed, %d control(s) passed that must fail\n", (gates_failed == 0 && controls_passed == 0) ? "ALL OK" : "NOT OK",
+                gates_failed, controls_passed);
+    return (gates_failed == 0 && controls_passed == 0) ? 0 : 1;
   }
 
   // W-L1 (stage 1), set by set as W1's runs: the sets by seed, then HDR / SDR, then s.
@@ -1162,13 +1185,6 @@ int main(int argc, char** argv) {
     const auto [within, text] = bar(variant, dxc_distances[variant.index]);
     dxc_text[variant.index] = text;
     byte_gate("W1 dxc cs_6_5 (D3D12, rgb) " + Name(variant), within, dxc_distances[variant.index].max_ulp != UINT64_MAX, text);
-  }
-  for (uint32_t c = 0; c < parts[0].size(); ++c) {
-    const std::string what = Format("parts %s %s", ((c & 1u) != 0) ? "skinlm" : "slm", ((c & 2u) != 0) ? "linear" : "smooth");
-    const auto text = [&](size_t arm) { return Format("%zu of %zu lit values apart, the worst by %.3g", parts[arm][c].apart, parts[arm][c].lit, parts[arm][c].worst); };
-    gate(what, parts[0][c].apart == 0 && parts[0][c].lit > 1000000, text(0));
-    control(what + ", the colour divided out", parts[1][c].apart > 0, text(1));
-    if ((c & 1u) == 0) control(what + ", 1 - reflectance forgotten", parts[2][c].apart > 0, text(2));
   }
   std::vector<std::string> kind_clip_text(VARIANTS.size(), "-");
   std::vector<std::string> kind_control_text(VARIANTS.size());

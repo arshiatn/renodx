@@ -75,8 +75,8 @@ float3 TwPointLight(TwPointLightSurface surface, float4 light, float3 colour, bo
   const float diffuse_hdr = hdr ? 0.004f : 1.f;
   precise float3 lit = 0.f;
 #if defined(TW_POINT_LIGHT_PARTS)
-  matte = 0.f;
-  shine = 0.f;
+  precise float3 matte_light = 0.f;  // as `lit`: dxc keeps their operations' order (precise on the out parameters does nothing there)
+  precise float3 shine_light = 0.f;
 #endif
   if (surface.model == TW_POINT_LIGHT_SLM) {
     const float3 albedo = surface.channel_2.rgb * surface.channel_2.rgb;
@@ -122,9 +122,9 @@ float3 TwPointLight(TwPointLightSurface surface, float4 light, float3 colour, bo
     lit = mad(specular_light, colour, diffuse_light) * falloff * ssao;
 #if defined(TW_POINT_LIGHT_PARTS)
     // The matte colour holds 1 - reflectance (BounceDiffuseAlbedo); at a reflectance of 1 there is no matte light.
-    matte = ((reflectance < 1.f) ? (1.f - max(specular, reflectance)) / (1.f - reflectance) : 0.f)
+    matte_light = ((reflectance < 1.f) ? (1.f - max(specular, reflectance)) / (1.f - reflectance) : 0.f)
             * lit_n_dot_l * colour * diffuse_hdr * falloff;
-    shine = specular_light * colour * falloff;
+    shine_light = specular_light * colour * falloff;
 #endif
   } else if (surface.model == TW_POINT_LIGHT_SKIN) {
     // Phong (R.V)^(63 gloss + 1.6) x reflectance x N.L, and wrap light by channel 3's y (the albedo not squared).
@@ -143,10 +143,14 @@ float3 TwPointLight(TwPointLightSurface surface, float4 light, float3 colour, bo
     const float3 skin_diffuse = saturate(mad(surface.channel_3.y, wrapped, n_dot_l)) * surface.channel_2.rgb * colour;
     lit = mad(specular_light, diffuse_hdr, diffuse_hdr * skin_diffuse * 0.9f) * falloff;
 #if defined(TW_POINT_LIGHT_PARTS)
-    matte = saturate(mad(surface.channel_3.y, wrapped, n_dot_l)) * colour * diffuse_hdr * 0.9f * falloff;
-    shine = specular_light * diffuse_hdr * falloff;
+    matte_light = saturate(mad(surface.channel_3.y, wrapped, n_dot_l)) * colour * diffuse_hdr * 0.9f * falloff;
+    shine_light = specular_light * diffuse_hdr * falloff;
 #endif
   }
+#if defined(TW_POINT_LIGHT_PARTS)
+  matte = matte_light;
+  shine = shine_light;
+#endif
   return low_def ? saturate(lit) : lit;
 }
 

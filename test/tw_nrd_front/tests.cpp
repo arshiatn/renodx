@@ -994,12 +994,15 @@ int main(int argc, char** argv) {
       expect_depth(row + ".view_z", made.result.view_z);
       expect_normal(row + ".normal", made.result.normal_roughness, guides, false);
       expect(row + ".roughness", [&](size_t index) {
-        const float expected = (guides && positions[index][3] > 0.f) ? lane_rough[index] : 1.f;
+        // NRD stores no 0, whose sign the normal's z needs [NV: NRD.hlsli:409].
+        const float expected = (guides && positions[index][3] > 0.f) ? std::max(lane_rough[index], 1.5f / 512.f) : 1.f;
         return !(std::abs(decoded(made.result.normal_roughness[index])[3] - expected) <= 1.01f / 511.f);
       });
     }
 
-    // The finish over the front's own output.
+    // The finish over the front's own output. The few texels of the test's plane past NRD's own range (1e7, up to 5e7 m at its
+    // horizon; no game's far plane) are its sky.
+    const auto finished = [&](size_t index) { return positions[index][3] > 0.f && view_z[index] < 1e7f; };
     const ComPtr<ID3D12Resource> surface_texture = filled(DXGI_FORMAT_R32G32B32A32_UINT, surfaces.data(), 16);
     CHECK(execute());
     const std::array<Case, 6> finishes = {{
@@ -1044,7 +1047,7 @@ int main(int argc, char** argv) {
         const std::array<float, 3> found = light_at(index);
         if ((one.flags & TORCHES) == 0) return found != std::array<float, 3>{BEFORE, BEFORE, BEFORE};
         const uint32_t model = surfaces[index][3];
-        if (positions[index][3] <= 0.f || model == 0) return found != std::array<float, 3>{};
+        if (!finished(index) || model == 0) return found != std::array<float, 3>{};
         const auto texel = [&](size_t word, uint32_t byte) { return static_cast<float>((surfaces[index][word] >> (byte * 8)) & 255u) / 255.f; };
         const std::array<float, 3> matte = matte_of(index, one.flags, one.strength);
         bool same = true;
@@ -1060,7 +1063,7 @@ int main(int argc, char** argv) {
         return !same;
       });
       expect(row + ".bounce", [&](size_t index) {
-        if ((one.flags & PATHS) == 0 || positions[index][3] <= 0.f) return std::memcmp(bounced[index].data(), paths_raw[index].data(), 6) != 0;
+        if ((one.flags & PATHS) == 0 || !finished(index)) return std::memcmp(bounced[index].data(), paths_raw[index].data(), 6) != 0;
         const std::array<float, 3> matte = matte_of(index, one.flags, one.strength);
         const float brightest = std::max({matte[0], matte[1], matte[2]}) / one.strength;
         bool same = true;
@@ -1070,7 +1073,7 @@ int main(int argc, char** argv) {
       expect(row + ".bounce_w", [&](size_t index) {
         const float was = half_of(paths_raw[index][3]);
         const float found = half_of(bounced[index][3]);
-        if ((one.flags & (TORCHES | PATHS)) != (TORCHES | PATHS) || positions[index][3] <= 0.f || was != 0.f) return found != was;
+        if ((one.flags & (TORCHES | PATHS)) != (TORCHES | PATHS) || !finished(index) || was != 0.f) return found != was;
         return !(std::abs(found - std::min(positions[index][3], FAR_AWAY)) <= half_step(std::min(positions[index][3], FAR_AWAY)));
       });
     }
