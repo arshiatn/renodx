@@ -29,6 +29,7 @@
 #include "../prefetch.hpp"
 #include "battle_core.hpp"
 #include "battle_step.hpp"
+#include "effect_times.hpp"
 #include "game_code.hpp"
 #include "hand_over.hpp"
 #include "loader_api.h"
@@ -120,7 +121,8 @@ static NearCodeWatch near_code_watch;
 // call while the add-on wants the row, and no frame above any of the four sites catches (gates 3321940, 3321ac0,
 // 3320190 and 3321de0). The soldier identity row's submit hook keeps a frame around the game's submit while the row
 // works, and no frame above its site or above its one caller, the parallel loop's body, catches (gates a56ad0 and
-// a5a9b0); its instance hook leaves none (gate 34185f0). The soldier runs row's two loop hooks keep one around their copy of
+// a5a9b0); its instance hook leaves none (gate 34185f0). The effect walk hook leaves none but with the test key
+// EffectsTimes, whose clock stands around the game's walk (gate 32fbf60). The soldier runs row's two loop hooks keep one around their copy of
 // the game's loop while the row plays a chunk, and no frame above either site catches (gates 354ba30 and 354b670).
 using PackFn = pack_rows::PackFn;
 using ViewDrawFn = void(ATTILA64_GAME_CALL*)(void* node, void* context, void* view) noexcept;
@@ -471,6 +473,9 @@ struct EffectWalk {
   bool change_logged = false;      // the first state change's line carries the table's capacity and the sum's time
   bool node_limit_logged = false;
   bool slot_limit_logged = false;
+  // The rule's two numbers: written at init (ApplyEffectsLimitKey), before effects_offered.
+  uint32_t auto_on = AUTO_ON;
+  uint32_t auto_off = AUTO_OFF;
   uint64_t walks = 0;  // in Automatic
   std::array<EffectNode, EFFECT_NODE_LIMIT> nodes = {};
 };
@@ -1815,6 +1820,23 @@ static void ApplyEffectsModeKey(Block* shared, int key) noexcept {
               ((key >= 0 && key <= 2) ? "" : " until the add-on's Effects on All Cores sets it"));
 }
 
+// The test key EffectsLimit at init: Automatic on from this number, off below 80 % of it, as AUTO_OFF is of AUTO_ON, and
+// never below AUTO_FLOOR.
+// Absent (-1): no change and no line.
+inline constexpr int EFFECTS_LIMIT_MAX = 1000000;
+static void ApplyEffectsLimitKey(int key) noexcept {
+  if (key == -1) return;
+  if (key < static_cast<int>(AUTO_FLOOR) || key > EFFECTS_LIMIT_MAX) {
+    loader->log("renodx_attila64: parallel effects: EffectsLimit=%d is not %u to %d (no change)", key, AUTO_FLOOR,
+                EFFECTS_LIMIT_MAX);
+    return;
+  }
+  effect_walk.auto_on = static_cast<uint32_t>(key);
+  effect_walk.auto_off = std::max(effect_walk.auto_on * 4 / 5, AUTO_FLOOR);
+  loader->log("renodx_attila64: parallel effects: Automatic on from %u, off below %u (test key EffectsLimit)",
+              effect_walk.auto_on, effect_walk.auto_off);
+}
+
 // ROW_PARALLEL_EFFECTS: the walk over a scene node's effect types, once per node and frame on the game's main thread
 // (twice for a node the sky's environment bake draws again: the same sum, so no second store). Sets the game's
 // parallel flag for this walk (EffectWalk's note), then the game's walk with its own frame.
@@ -1882,7 +1904,8 @@ static ATTILA64_GAME_CALL void EffectWalkEntry(uint8_t* node, float first_float,
           instances += *reinterpret_cast<const uint32_t*>(type + EFFECT_TYPE_COUNT);
           return true;
         });
-        const bool parallel = (instances >= AUTO_FLOOR && instances >= (state->parallel ? AUTO_OFF : AUTO_ON));
+        const bool parallel = (instances >= AUTO_FLOOR
+                               && instances >= (state->parallel ? walk->auto_off : walk->auto_on));
         if (parallel != state->parallel) {
           state->parallel = parallel;
           char first_change[64] = "";
@@ -1897,7 +1920,8 @@ static ATTILA64_GAME_CALL void EffectWalkEntry(uint8_t* node, float first_float,
           }
           loader->log((parallel ? "renodx_attila64: parallel effects: node %td on (%u instances, from %u)%s"
                                 : "renodx_attila64: parallel effects: node %td off (%u, below %u)%s"),
-                      state - walk->nodes.begin(), instances, (parallel ? AUTO_ON : AUTO_OFF), first_change);
+                      state - walk->nodes.begin(), instances,
+                      (parallel ? walk->auto_on : walk->auto_off), first_change);
         }
         target = (parallel ? 1 : 0);
       } else if (capacity > TABLE_SLOT_LIMIT && !walk->slot_limit_logged) {
@@ -1914,6 +1938,15 @@ static ATTILA64_GAME_CALL void EffectWalkEntry(uint8_t* node, float first_float,
       }
       walk->mode = mode;
     }
+  }
+  if (on_walk_thread && effect_times::state.on) {
+    // The test key's frame around the game's walk: no frame above the site catches (gate 32fbf60).
+    effect_times::TimeWalk(node, EFFECTS_MODE_WORDS[EffectsModeOf(block.core_wanted.load(std::memory_order_relaxed))],
+                           *loader, [node, first_float, second_float]() noexcept {
+                             reinterpret_cast<EffectWalkFn>(originals[LABEL_EFFECT_WALK_ENTRY])(node, first_float,
+                                                                                               second_float);
+                           });
+    return;
   }
   [[clang::musttail]] return reinterpret_cast<EffectWalkFn>(originals[LABEL_EFFECT_WALK_ENTRY])(node, first_float,
                                                                                              second_float);

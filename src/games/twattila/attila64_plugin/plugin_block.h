@@ -449,6 +449,12 @@ inline constexpr wchar_t INI_TWEAKS[] = L"Tweaks";  // check and publish the eng
 // Absent: no change (Off); 0 Off, 1 Automatic, 2 On: sets CORE_EFFECTS / CORE_EFFECTS_AUTO at init (an A/B without the
 // add-on).
 inline constexpr wchar_t INI_EFFECTS_MODE[] = L"EffectsMode";
+// A test key: 1 counts the particles and times the walk of the parallel effects row, in every mode, one log line per
+// node and 5 s (effect_times.hpp), only where the log says the row is offered; any other value, or no key, does nothing.
+inline constexpr wchar_t INI_EFFECTS_TIMES[] = L"EffectsTimes";
+// A test key: the particles of a node from which Automatic runs its update on all cores (hooks.hpp AUTO_ON), 256 to
+// 1000000; off again below 80 % of it, never below 256. Any other value, or no key, keeps the build's number.
+inline constexpr wchar_t INI_EFFECTS_LIMIT[] = L"EffectsLimit";
 inline constexpr int ENABLED_DEFAULT = 1;
 inline constexpr int TWEAKS_DEFAULT = 1;
 // Install the row's sites at all.
