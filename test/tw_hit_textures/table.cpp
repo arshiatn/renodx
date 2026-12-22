@@ -6,17 +6,24 @@
 // The helper's part of the hit materials' textures (dlaa_helper/rt_hit_textures.hpp) as it ships, over a D3D12 of plain C++
 // (no_card.hpp): what a texture that needs a new chunk goes through, every state crossed with every pair of events, the lists a
 // chunk takes and the lists the fence is behind. No card, no driver, no clock: the same rows give the same lists. The add-on's
-// side is a stand-in that answers as hit_texture_pages.hpp does (Again, ReadAnswer, WriteTextures). Bars, written before a run:
+// side is a stand-in in hit_texture_pages.hpp's order (Write: this frame's list; Fill: the answer to the last one, then this one
+// goes; Again, ReadAnswer, WriteTextures). Bars, written before a run:
 //   rows    after 40 lists without events the last 20 make, ask for and let go of nothing and change no size; every texture ends
 //           at the size it is asked for, or the budget has no room for that; where the budget never binds, as in the same row
 //           with room for everything; in every list a texture that waits though its chunk came has its bytes awaited or was
 //           written in that list, no raise takes the budget's room of one that waits, at most 16 changes that Change begins, one empty chunk of a
-//           kind; nothing destroyed early, no place given twice, no wrong barrier or copy; memory short: at most one chunk of
-//           each kind an event goes unused.
+//           kind; every mip a row names has the bytes of the texture's version, no descriptor is written while a list may read
+//           it; nothing destroyed early, no place given twice or not at its alignment, no wrong barrier or copy; at the end every
+//           texture that is drawn has its newest bytes; memory short: at most one chunk of each kind an event goes unused.
 //   probes  no memory for a probe of kind 0 or 1 in any of 6 lists: none that is answered is awaited, the probing ends.
 //   ahead   every use of the card in steps of 256 KiB: at most 4 chunks made in 160 lists, none made or let go of in the last 40.
-// table.exe [threads] [every so many of the rows] [from this row on; after 0 without the probes and the chunks ahead] [only rows with
-// this event] | table.exe row <number>: one row, list by list.
+//   jitter  the same, and the game's use goes up and down by 512 KiB every five lists: no chunk made in the last 200.
+//   refused the PC gives no chunk or only small ones, the card is far from full: no chunk made, let go of or asked for in 200 lists.
+//   first   an opacity source and textures of lower ids want their finest mip in the same list, room for one: the source has it.
+//   random  up to 8 events over 45 lists and what a row may have beside them (Arm), all from the seed: the bars of the rows.
+// table.exe [threads] [every so many of the rows] [from this row on; after 0 the rows alone] [only rows with this event]
+// table.exe random <threads> <rows> <first seed> [arms, else each seed its own]
+// table.exe row <number> | one <seed> [arms]: one row, list by list.
 #include "../no_dialogs.hpp"
 
 #include <array>
@@ -24,9 +31,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <random>
 #include <span>
 #include <string>
 #include <string_view>
@@ -46,6 +56,21 @@ using Microsoft::WRL::ComPtr;
 constexpr uint64_t KIB = 1ull << 10;
 constexpr uint64_t MIB = 1ull << 20;
 constexpr uint64_t NO_MEMORY_LEFT = 1ull << 40;
+constexpr uint32_t PAGE_STEP = 600;  // units between two runs of a list on their page: more than a run is wide
+
+// What a random row may have beside its events.
+enum Arm : uint32_t {
+  OWN_HEAPS = 1,        // the texture A is larger than a chunk
+  TWO_LISTS = 2,        // a frame has a second list of traces, with the same serial
+  FENCE_JUMPS = 4,      // it goes on in every fifth list only
+  KINDS_APART = 8,      // the small textures' chunks are late where the large ones' are not, and the other way round
+  THREE_TOPS = 16,      // three of the others are opacity sources
+  KEYS_LATE = 32,       // a texture's content key is there four lists later
+  NEVER_OUT = 64,       // a lost list's request never goes out, six in a row
+  PAGES_FULL = 128,     // the first bytes of a texture come two lists after its define
+  ALL_ARMS = 255,
+  AGAIN_BEFORE = 256,   // planted fault: a lost list goes again as it did before review 5 (its M1)
+};
 
 struct GameTexture {
   DXGI_FORMAT view = DXGI_FORMAT_BC3_UNORM;
@@ -63,6 +88,7 @@ struct GameTexture {
   uint32_t version = 1;
   bool held = false;
   bool content = true;  // drawn again, the helper's copy is still of its bytes
+  uint64_t content_at = 0;  // the list its key is there from
   uint32_t first = 0;
   bool sending = false;
   bool sent_before = false;
@@ -85,6 +111,7 @@ struct World {
   uint32_t heap_lists = 1;  // a chunk is there so many lists after the one that asked for it
   uint32_t behind = 1;      // the fence
   uint32_t send_later = 0;  // the add-on's pages are full: what the helper asks for comes so many lists later
+  uint32_t arms = 0;
   uint64_t game_bytes = 0;
   uint64_t budget = 1ull << 34;
   uint32_t next_id = hit::FIRST_ID;
@@ -96,14 +123,19 @@ struct World {
   bool trace = false;
   std::vector<std::pair<uint64_t, std::pair<Manager::HeapOrder, ComPtr<ID3D12Heap>>>> later;
   std::map<uint32_t, uint32_t> rows;  // the table as the lists that ran leave it
-  std::vector<uint32_t> sent_defines;
-  std::vector<uint32_t> sent_runs;
-  std::vector<uint32_t> sent_releases;
+  struct Frame {
+    bool probes = false;
+    std::vector<hit::Define> defines;
+    std::vector<hit::Run> runs;
+    std::vector<uint32_t> releases;
+  };
+  Frame written;  // this frame's, not in the block yet
+  Frame sent;     // the block's, not answered yet
   std::vector<uint32_t> releases;
   std::string broken;  // the first bar a list broke
   uint32_t sizes_changed = 0;
 
-  World(uint32_t process, uint64_t card_bytes) {
+  World(uint32_t process, uint64_t card_bytes, uint32_t given_arms = 0) : arms(given_arms) {
     card.bytes = card_bytes;
     device.Attach(new no_card::Device(&card));
     adapter.Attach(new no_card::Adapter(&card));
@@ -145,7 +177,7 @@ struct World {
   }
   void Release(GameTexture* texture) {
     if (texture->state != State::LIVE && texture->state != State::NEW) return;
-    texture->content = texture->content && !texture->sending && texture->state == State::LIVE;
+    texture->content = texture->content && !(texture->sending && texture->end == texture->mips) && texture->state == State::LIVE && value >= texture->content_at;
     texture->sending = false;
     texture->state = State::RELEASED;
     releases.push_back(texture->id);
@@ -155,7 +187,6 @@ struct World {
     if (texture.state != State::RELEASED && texture.state != State::FREE) return;
     if (texture.state == State::RELEASED && texture.content) {
       texture.state = State::NEW;
-      std::erase(releases, texture.id);
       return;
     }
     GameTexture fresh = {.view = texture.view, .width = texture.width, .height = texture.height, .mips = texture.mips, .target = texture.target, .keep_top = texture.keep_top};
@@ -164,41 +195,40 @@ struct World {
     textures.push_back(old);
   }
 
-  void Fill() {
-    auto& input = block->to_helper;
-    input.session = session;
-    input.serial = ++serial;
-    input.epoch = 0;
-    input.route = hit::ROUTE_BYTES;
-    input.pages_serial = pages;
-    input.game_bytes = game_bytes;
-    input.define_count = input.run_count = input.relation_count = 0;
-    sent_defines.clear();
-    sent_runs.clear();
-    sent_releases = std::exchange(releases, {});
-    input.release_count = static_cast<uint32_t>(sent_releases.size());
-    std::ranges::copy(sent_releases, input.releases.begin());
+  // PageWriter::Write: this frame's list, before the answer to the last one is read.
+  void Write() {
+    Again(std::exchange(written, {}));  // of a frame whose request never went out
+    const auto add_run = [&](hit::Run run) {
+      run.page_x = static_cast<uint16_t>(PAGE_STEP * written.runs.size());  // which run a copy is of, see JudgeBytes
+      if (written.runs.size() >= 65536 / PAGE_STEP) Broke("more runs than the test can tell apart");
+      written.runs.push_back(run);
+    };
     if (probing) {
-      if (!std::exchange(probes_sent, true)) {
-        constexpr std::array<DXGI_FORMAT, 4> FORMATS = {DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC3_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8X8_UNORM};
-        for (uint32_t kind = 0; kind < FORMATS.size(); ++kind) {
-          input.defines[input.define_count++] = {.id = kind + 1, .size = hit::PROBE_SIZE | (hit::PROBE_SIZE << 16u), .mips = hit::PROBE_MIPS, .view_format = static_cast<uint32_t>(FORMATS[kind])};
-          input.runs[input.run_count++] = {.id = kind + 1, .version = 1, .mips = hit::PROBE_MIPS, .whole_update = 1};
-        }
+      written.probes = !std::exchange(probes_sent, true);
+      if (!written.probes) return;
+      constexpr std::array<DXGI_FORMAT, 4> FORMATS = {DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC3_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8X8_UNORM};
+      for (uint32_t kind = 0; kind < FORMATS.size(); ++kind) {
+        written.defines.push_back({.id = kind + 1, .size = hit::PROBE_SIZE | (hit::PROBE_SIZE << 16u), .mips = hit::PROBE_MIPS, .view_format = static_cast<uint32_t>(FORMATS[kind])});
+        add_run({.id = kind + 1, .version = 1, .mips = hit::PROBE_MIPS, .whole_update = 1});
       }
       return;
     }
+    std::erase_if(releases, [&](uint32_t id) {  // drawn again since
+      const GameTexture* texture = Find(id);
+      return texture == nullptr || texture->state != State::RELEASED;
+    });
+    written.releases = std::exchange(releases, {});
     uint32_t first_textures = 0;
     for (GameTexture& texture : textures) {
       if (texture.state == State::NEW && (texture.held || first_textures < hit::MAX_FIRST_TEXTURES)) {
-        input.defines[input.define_count++] = {.id = texture.id, .size = texture.width | (texture.height << 16u), .mips = texture.mips, .view_format = static_cast<uint32_t>(texture.view),
-                                               .flags = texture.keep_top ? hit::DEFINE_KEEP_TOP : 0u};
-        sent_defines.push_back(texture.id);
+        written.defines.push_back({.id = texture.id, .size = texture.width | (texture.height << 16u), .mips = texture.mips, .view_format = static_cast<uint32_t>(texture.view),
+                                   .flags = texture.keep_top ? hit::DEFINE_KEEP_TOP : 0u});
         texture.state = State::LIVE;
         if (!std::exchange(texture.held, true)) {
           ++first_textures;
           texture.first = hit::FirstOfMinimum(texture.width, texture.height, texture.mips, hit::PAGES[hit::FamilyOf(texture.view).kind].unit_texels, true);
           Send(&texture, texture.first, texture.first, texture.mips);
+          texture.later = ((arms & PAGES_FULL) != 0 ? 2 : 0);
         }
       }
       if (texture.state != State::LIVE || !texture.sending) continue;
@@ -209,13 +239,57 @@ struct World {
       const bool whole = !texture.sent_before && texture.end == texture.mips && texture.slow == 0;
       const uint32_t mips = (texture.slow != 0 && texture.next + 1 < texture.end) ? 1 : texture.end - texture.next;
       texture.slow -= (texture.slow != 0) ? 1 : 0;
-      input.runs[input.run_count++] = {.id = texture.id, .version = texture.version, .target_first = static_cast<uint8_t>(texture.send_target), .first_mip = static_cast<uint8_t>(texture.next),
-                                       .mips = static_cast<uint8_t>(mips), .whole_update = static_cast<uint8_t>(whole ? 1 : 0)};
-      sent_runs.push_back(texture.id);
+      add_run({.id = texture.id, .version = texture.version, .target_first = static_cast<uint8_t>(texture.send_target), .first_mip = static_cast<uint8_t>(texture.next),
+               .mips = static_cast<uint8_t>(mips), .whole_update = static_cast<uint8_t>(whole ? 1 : 0)});
       texture.next += mips;
       texture.sent_before = true;
       texture.sending = texture.next < texture.end;
     }
+  }
+
+  // PageWriter::Fill: the answer to the last list, then this one into the block.
+  void Fill() {
+    if (serial != 0) ReadAnswer();
+    auto& input = block->to_helper;
+    input.session = session;
+    input.serial = ++serial;
+    input.epoch = 0;
+    input.route = hit::ROUTE_BYTES;
+    input.pages_serial = pages;
+    input.game_bytes = game_bytes;
+    input.relation_count = 0;
+    input.define_count = static_cast<uint32_t>(written.defines.size());
+    input.run_count = static_cast<uint32_t>(written.runs.size());
+    input.release_count = static_cast<uint32_t>(written.releases.size());
+    std::ranges::copy(written.defines, input.defines.begin());
+    std::ranges::copy(written.runs, input.runs.begin());
+    std::ranges::copy(written.releases, input.releases.begin());
+    sent = std::exchange(written, {});
+  }
+
+  // PageWriter::Again: `frame` never reached the helper.
+  void Again(const Frame& frame) {
+    if (frame.probes) {
+      probes_sent = false;
+    }
+    for (const hit::Define& define : frame.defines) {
+      GameTexture* texture = Find(define.id);
+      if (texture == nullptr || texture->state != State::LIVE) continue;
+      texture->state = State::NEW;
+      if ((arms & AGAIN_BEFORE) != 0) continue;
+      Send(texture, texture->first, texture->first, texture->mips);
+      texture->later = ((arms & PAGES_FULL) != 0 ? 2 : 0);
+    }
+    for (const hit::Run& run : frame.runs) {
+      GameTexture* texture = Find(run.id);
+      if (texture == nullptr) continue;
+      if (texture->state == State::RELEASED) {
+        texture->content = texture->content && (arms & AGAIN_BEFORE) != 0;
+        continue;
+      }
+      Send(texture, texture->first, texture->first, texture->mips);
+    }
+    releases.insert(releases.end(), frame.releases.begin(), frame.releases.end());
   }
 
   GameTexture* Find(uint32_t id) {
@@ -228,6 +302,8 @@ struct World {
     if (output.session != session) {
       session = output.session;
       ++pages;
+      written = {};
+      sent = {};
       releases.clear();
       for (GameTexture& texture : textures) {
         if (texture.state == State::RELEASED) {
@@ -236,24 +312,15 @@ struct World {
           texture.state = State::NEW;
           texture.held = texture.sending = false;
           texture.content = true;
+          texture.content_at = ((arms & KEYS_LATE) != 0 ? value + 4 : 0);
         }
       }
       probes_sent = false;
       return;
     }
+    const Frame last = std::exchange(sent, {});
     if (output.serial != serial) {  // never read: all of it again
-      probes_sent = false;
-      for (const uint32_t id : sent_defines) {
-        if (GameTexture* texture = Find(id); texture != nullptr && texture->state == State::LIVE) {
-          texture->state = State::NEW;
-        }
-      }
-      for (const uint32_t id : sent_runs) {
-        if (GameTexture* texture = Find(id); texture != nullptr && texture->state != State::RELEASED) {
-          Send(texture, texture->first, texture->first, texture->mips);
-        }
-      }
-      releases.insert(releases.end(), sent_releases.begin(), sent_releases.end());
+      Again(last);
       return;
     }
     const auto wants = std::span(output.wants).first(output.want_count);
@@ -302,7 +369,7 @@ struct World {
     manager->TestWorkerIdle();
     {
       const std::scoped_lock lock(manager->worker_mutex_);
-      for (auto& made : manager->made_) later.emplace_back(value + heap_lists - 1, std::move(made));
+      for (auto& made : manager->made_) later.emplace_back(value + ((arms & KINDS_APART) != 0 && made.first.kind == Manager::POOL_SMALL ? 3 - heap_lists : heap_lists - 1), std::move(made));
       manager->made_.clear();
       std::erase_if(later, [&](auto& entry) {
         if (entry.first > value) return false;
@@ -310,7 +377,10 @@ struct World {
         return true;
       });
     }
-    Fill();
+    Write();
+    if (kind != Kind::LOST || (arms & NEVER_OUT) == 0) {
+      Fill();
+    }
     if (kind != Kind::LOST) {
       manager->test_budget_ = budget;
       manager->test_seconds_ = static_cast<double>(value) / 60.;
@@ -323,9 +393,38 @@ struct World {
       }
       Record(kind);
       manager->TestWorkerIdle();  // what it destroys is judged by this list's fence
+      if ((arms & TWO_LISTS) != 0) {
+        card.list = ++value;
+        card.completed = std::max<uint64_t>(card.completed, value - std::min<uint64_t>(value, behind + 1));
+        const bool traced = std::exchange(trace, false);
+        Record(Kind::RUNS);
+        trace = traced;
+      }
     }
-    card.completed = std::max<uint64_t>(card.completed, value - std::min<uint64_t>(value, behind));
-    ReadAnswer();
+    if ((arms & FENCE_JUMPS) == 0 || value % 5 == 0) {
+      card.completed = std::max<uint64_t>(card.completed, value - std::min<uint64_t>(value, behind));
+    }
+  }
+
+  // Whose bytes each mip on the card has, from the list's copies: every row's texture is whole, of its version.
+  void JudgeBytes() {
+    if (card.wrong_places != 0) Broke("a place not at its alignment");
+    const auto content = [](ID3D12Resource* resource) -> auto& { return static_cast<no_card::Resource*>(resource)->content; };
+    for (const auto& copy : manager->copies_) {
+      const hit::Run& run = block->to_helper.runs[copy.from[0] / PAGE_STEP];
+      content(copy.to)[copy.mip] = {run.id, run.version, copy.mip + run.target_first};
+    }
+    for (const auto& move : manager->moves_) std::ranges::copy(std::span(content(move.from)).subspan(move.from_mip, move.mips), content(move.to).begin() + move.to_mip);
+    for (const auto& [id, descriptor] : rows) {
+      if (id >= manager->textures_.size() || !manager->textures_[id].now.resource) continue;
+      const auto& texture = manager->textures_[id];
+      uint32_t mip = texture.now.first;
+      if (std::ranges::any_of(content(texture.now.resource.Get()), [&](const auto& bytes) { return bytes != std::tuple(id, texture.version, mip++); })) Broke("a texture's bytes are not its version's");
+    }
+    for (const uint64_t view : card.views) {
+      const auto named = manager->test_named_.find(static_cast<uint32_t>(view - 2));  // the first two: the table, the feedback
+      if (view >= 2 && named != manager->test_named_.end() && named->second > card.completed) Broke("a descriptor written while a list may read it");
+    }
   }
 
   void Record(Kind kind) {
@@ -334,6 +433,7 @@ struct World {
     const bool reset = manager->rows_reset_;
     std::vector<bool> loaded;
     for (const auto& texture : manager->textures_) loaded.push_back(texture.load.resource != nullptr);
+    card.views.clear();
     manager->Record(list.Get(), value, card.completed);
     const bool took = manager->taken_ != taken;
     if ((reset || manager->session_ != session_before) && !manager->rows_reset_) {
@@ -348,6 +448,7 @@ struct World {
         }
         ++sizes_changed;
       }
+      JudgeBytes();
       for (const auto& pool : manager->pools_) {
         if (pool.waiting && !pool.asked && !manager->textures_[pool.waiting->id].awaited && !std::ranges::binary_search(manager->touched_, pool.waiting->id)) {
           Broke("one waits though its chunk came");
@@ -419,8 +520,13 @@ struct World {
     manager->TestWorkerIdle();
     const uint64_t used = manager->Used();
     for (const GameTexture& texture : textures) {
-      if (texture.state != State::LIVE || !manager->TestResident(texture.id)) continue;
+      if (texture.state != State::LIVE) continue;
+      if (!manager->TestResident(texture.id)) {
+        Broke("drawn without bytes at the end");
+        continue;
+      }
       const auto& held = manager->textures_[texture.id];
+      if (held.version != texture.version) Broke("old bytes at the end");
       const auto bytes = [&](uint32_t first) { return manager->BytesFrom(held, first); };
       const bool lowest = !texture.keep_top && !texture.fixed && used > budget;
       const uint32_t target = (lowest ? held.minimum_first : std::min(texture.target, held.minimum_first));
@@ -500,6 +606,8 @@ struct Row {
   uint32_t behind = 1;
   uint32_t send_later = 0;
   bool memory_short = true;
+  uint32_t arms = 0;
+  std::vector<std::pair<uint32_t, uint32_t>> more;  // events and their lists
   explicit Row(uint32_t number) {
     const auto take = [&number](uint32_t count) { return std::exchange(number, number / count) % count; };
     if (const uint32_t time = take(TIMES); time == TIMES - 1) {
@@ -515,7 +623,7 @@ struct Row {
     first = take(EVENTS);
     role = number;
   }
-  [[nodiscard]] bool Has(Event event) const { return first == event || second == event; }
+  [[nodiscard]] bool Has(Event event) const { return first == event || second == event || std::ranges::any_of(more, [&](const auto& one) { return one.first == event; }); }
   // Then who comes first keeps its size, and an opacity source goes up only with a cut's room to spare: more than one end is right.
   [[nodiscard]] bool BudgetBinds() const { return role == TOP_RAISE_COARSER || role == TOP_CUT || Has(BUDGET_DOWN) || Has(BUDGET_TIGHT) || Has(SECOND_TAKES_BUDGET); }
   [[nodiscard]] std::string Name() const {
@@ -530,20 +638,24 @@ struct Played {
   std::vector<int> ends;
   std::string broken;
   uint32_t unused = 0;
-  uint32_t chunks = 0;
 };
 // `room`: the same row with large chunks and memory never short.
 Played Play(const Row& row, uint32_t process, bool room, bool trace) {
-  World world(process, room ? 8192 * MIB : 40 * MIB);  // chunks of 320 and 16 MiB, or of 2.5 and 2
+  World world(process, room ? 8192 * MIB : 40 * MIB, row.arms);  // chunks of 320 and 16 MiB, or of 2.5 and 2
   const bool from_top = row.role == CUT || row.role == TOP_CUT || row.role == UPDATE;
-  // A: 1,408 KiB, from mip 1 on 384.
-  GameTexture a = {.width = 1024, .height = 1024, .mips = 11, .target = from_top ? 0u : 4u, .keep_top = row.role == TOP_CUT};
+  // A: 1,408 KiB, from mip 1 on 384; four times that where it is larger than a chunk.
+  const bool own = (row.arms & OWN_HEAPS) != 0;
+  GameTexture a = {.width = own ? 2048u : 1024u, .height = own ? 2048u : 1024u, .mips = own ? 12u : 11u, .target = from_top ? 0u : 4u, .keep_top = row.role == TOP_CUT};
   if (row.role == FIRST) {
     a = {.view = DXGI_FORMAT_B8G8R8A8_UNORM, .width = 128, .height = 128, .mips = 8, .target = 1, .state = State::FREE};
   }
   world.Add(a);
   // 384 KiB each: six fill a chunk but for 256 KiB, three fill it beside A.
   for (uint32_t index = 0; index < FILLERS; ++index) world.Add({.width = 512, .height = 512, .mips = 10, .target = (from_top || index < 6) ? 0u : 3u, .fixed = true});
+  for (uint32_t index = 4; index < 7 && (row.arms & THREE_TOPS) != 0; ++index) {
+    world.textures[index].keep_top = true;
+    world.textures[index].fixed = false;
+  }
   const size_t crowd = world.textures.size();
   for (uint32_t index = 0; index < 20 && row.Has(CROWD); ++index) world.Add({.width = 128, .height = 128, .mips = 8, .target = 1, .fixed = true});
   const size_t crowd_end = world.textures.size();
@@ -575,11 +687,10 @@ Played Play(const Row& row, uint32_t process, bool room, bool trace) {
   world.send_later = row.send_later;
   world.trace = trace;
   const uint64_t used = world.manager->Used();
-  constexpr uint64_t LARGEST_CUT = 384 * KIB;
-  constexpr uint64_t FOR_MIP_1 = 584 * KIB;
+  const uint64_t largest_cut = (own ? 1408 : 384) * KIB;
+  const uint64_t for_mip_1 = (own ? 1608 : 584) * KIB;
   const uint32_t start = world.textures[0].target;
   const uint32_t unused = world.card.heaps_unused;
-  const uint32_t made = world.card.heaps_made;
   std::vector<size_t> seconds;
   uint32_t write_until = 0;
   uint32_t draw_at = UINT32_MAX;
@@ -589,10 +700,15 @@ Played Play(const Row& row, uint32_t process, bool room, bool trace) {
     GameTexture& texture = world.textures[0];
     if (texture.state != State::LIVE) return;
     ++texture.version;
+    texture.content = true;
+    texture.content_at = ((row.arms & KEYS_LATE) != 0 ? world.value + 4 : 0);
     texture.slow = slow;
     World::Send(&texture, texture.first, texture.first, texture.mips);
   };
-  const uint32_t lists = row.second_list + 1 + QUIET + (row.Has(OTHERS_CHANGE) || row.Has(WRITE_SIX) || row.Has(CROWD) ? 16 : 0);
+  uint32_t lost_until = 0;
+  std::vector<std::pair<uint32_t, uint32_t>> events = {{row.first, row.first_list}, {row.second, row.second_list}};
+  events.insert(events.end(), row.more.begin(), row.more.end());
+  const uint32_t lists = std::ranges::max(events, {}, &std::pair<uint32_t, uint32_t>::second).second + 1 + QUIET + (row.more.empty() && row.arms == 0 ? 0 : 40) + (row.Has(OTHERS_CHANGE) || row.Has(WRITE_SIX) || row.Has(CROWD) ? 16 : 0);
   uint32_t calm_heaps = 0;
   uint32_t calm_let_go = 0;
   uint32_t calm_sizes = 0;
@@ -610,7 +726,7 @@ Played Play(const Row& row, uint32_t process, bool room, bool trace) {
       } else if (row.role == TOP_RAISE || row.role == TOP_RAISE_COARSER) {
         texture.keep_top = true;
         texture.state = State::NEW;
-        world.budget = (row.role == TOP_RAISE ? world.budget : used + FOR_MIP_1 + LARGEST_CUT);
+        world.budget = (row.role == TOP_RAISE ? world.budget : used + for_mip_1 + largest_cut);
       } else if (row.role == TOP_CUT) {
         world.budget = used - (512 * KIB);
       } else if (row.role == UPDATE) {
@@ -618,7 +734,7 @@ Played Play(const Row& row, uint32_t process, bool room, bool trace) {
       }
     }
     auto kind = World::Kind::RUNS;
-    for (const auto& [event, at] : {std::pair(row.first, row.first_list), std::pair(row.second, row.second_list)}) {
+    for (const auto& [event, at] : events) {
       if (number != at) continue;
       GameTexture& texture = world.textures[0];
       switch (event) {
@@ -656,7 +772,7 @@ Played Play(const Row& row, uint32_t process, bool room, bool trace) {
           world.budget = used + (64 * MIB);
           break;
         case BUDGET_TIGHT:
-          world.budget = used + FOR_MIP_1 + LARGEST_CUT;
+          world.budget = used + for_mip_1 + largest_cut;
           break;
         case MEMORY_FREE:
           world.game_bytes = 0;
@@ -668,7 +784,7 @@ Played Play(const Row& row, uint32_t process, bool room, bool trace) {
           kind = World::Kind::NOT_RUN;
           break;
         case LOST:
-          kind = World::Kind::LOST;
+          lost_until = number + ((row.arms & NEVER_OUT) != 0 ? 6 : 1);
           break;
         case OTHERS_CHANGE:
           others_until = number + 16;
@@ -685,7 +801,7 @@ Played Play(const Row& row, uint32_t process, bool room, bool trace) {
         case SECOND_TAKES_BUDGET:
           // The last filler wants its mip 1 (128 KiB), and the budget has room for A's change or for that.
           world.textures[FILLERS].target = 1;
-          world.budget = used + (1472 * KIB) + LARGEST_CUT;
+          world.budget = used + ((own ? 5568 : 1472) * KIB) + largest_cut;
           break;
         case NO_HEAP:
           world.card.no_memory = (room ? 0 : 2);
@@ -705,6 +821,9 @@ Played Play(const Row& row, uint32_t process, bool room, bool trace) {
         default:
           break;
       }
+    }
+    if (number < lost_until) {
+      kind = World::Kind::LOST;
     }
     if (number == draw_at) {
       world.DrawAgain(0);
@@ -726,14 +845,14 @@ Played Play(const Row& row, uint32_t process, bool room, bool trace) {
   world.Close();
   if (world.card.heaps_made != calm_heaps || world.manager->test_heaps_let_go_ != calm_let_go) world.Broke("chunks come or go in the last lists");
   if (world.sizes_changed != calm_sizes) world.Broke("sizes change in the last lists");
-  Played played = {.broken = world.broken, .unused = world.card.heaps_unused - unused, .chunks = world.card.heaps_made - made};
+  Played played = {.broken = world.broken, .unused = world.card.heaps_unused - unused};
   for (size_t index = 0; index <= FILLERS; ++index) played.ends.push_back(world.End(index));
   for (const size_t second : seconds) played.ends.push_back(world.End(second));
   return played;
 }
 
 // "": as it should be.
-std::string Judge(uint32_t number, uint32_t process, bool trace, uint32_t* chunks) {
+std::string Judge(uint32_t number, uint32_t process, bool trace) {
   const Row row(number);
   if (trace) {
     std::printf("row %u: %s\n with room:\n", number, row.Name().c_str());
@@ -743,7 +862,6 @@ std::string Judge(uint32_t number, uint32_t process, bool trace, uint32_t* chunk
     std::puts(" the row:");
   }
   const Played played = Play(row, process, false, trace);
-  *chunks = played.chunks;
   if (!with_room.broken.empty()) return "with room: " + with_room.broken;
   if (!played.broken.empty()) return played.broken;
   if (!row.BudgetBinds() && played.ends != with_room.ends) {
@@ -805,70 +923,175 @@ std::string Ahead(uint32_t number, uint32_t process) {
   return world.broken;
 }
 
-}  // namespace
-
-int main(int count, char** arguments) {
-  std::setvbuf(stdout, nullptr, _IONBF, 0);
-  const uint32_t process = 0x80000000u + (GetCurrentProcessId() * 16);  // no process has it, nor its next ones: the threads' blocks
-  if (count > 2 && std::string_view(arguments[1]) == "row") {
-    uint32_t chunks = 0;
-    const std::string broken = Judge(static_cast<uint32_t>(std::strtoul(arguments[2], nullptr, 10)), process, true, &chunks);
-    std::printf("%u chunks made; %s\n", chunks, broken.empty() ? "PASS" : broken.c_str());
-    return broken.empty() ? 0 : 1;
+// As Ahead, and the game's use goes up and down by a little around every place.
+std::string Jitter(uint32_t number, uint32_t process) {
+  World world(process, 40 * MIB);
+  world.heap_lists = 1 + (number % 3);
+  world.Add({.width = 1024, .height = 1024, .mips = 11});
+  world.Add({.width = 64, .height = 64, .mips = 1});
+  world.card.others = 40 * MIB;
+  for (uint32_t list = 0; list < 20; ++list) world.Step();
+  uint32_t made = 0;
+  for (uint32_t list = 0; list < 320; ++list) {
+    if (list == 120) {
+      made = world.card.heaps_made;
+    }
+    world.card.others = ((number / 3) * (256 * KIB)) + ((list / 5 % 2 == 0) ? 0 : 512 * KIB);
+    world.Step();
   }
-  const uint32_t threads = (count > 1) ? static_cast<uint32_t>(std::strtoul(arguments[1], nullptr, 10)) : 4;
-  const uint32_t every = (count > 2) ? static_cast<uint32_t>(std::strtoul(arguments[2], nullptr, 10)) : 1;
-  const uint32_t from = (count > 3) ? static_cast<uint32_t>(std::strtoul(arguments[3], nullptr, 10)) : 0;
-  const uint32_t event = (count > 4) ? static_cast<uint32_t>(std::strtoul(arguments[4], nullptr, 10)) : EVENTS;
-  const uint32_t others = (from == 0 && event == EVENTS) ? PROBE_ROWS + AHEAD_ROWS : 0;
+  if (world.card.heaps_made != made) world.Broke("chunks made: " + std::to_string(world.card.heaps_made - made));
+  world.Close();
+  return world.broken;
+}
+
+// The PC gives no whole chunk any more (its commit limit), though the card is far from full and less than half a chunk is free.
+constexpr std::array<uint64_t, 5> REFUSED_ABOVE = {200, 100, 40, 12, 5};  // MiB, of a chunk's 320
+constexpr uint32_t REFUSED_ROWS = 2 * REFUSED_ABOVE.size();
+std::string Refused(uint32_t number, uint32_t process) {
+  World world(process, 8192 * MIB);
+  world.Add({.width = 1024, .height = 1024, .mips = 11});
+  world.Add({.width = 64, .height = 64, .mips = 1});
+  for (uint32_t list = 0; list < 20; ++list) world.Step();
+  for (uint32_t index = 0; index < 34; ++index) world.Add({.width = 2048, .height = 2048, .mips = 12});
+  world.card.limit_all = number % 2 != 0;
+  world.card.heap_limit = (REFUSED_ABOVE[number / 2] * MIB) + (world.card.limit_all ? world.card.heap_bytes.load() : 0);
+  for (uint32_t list = 0; list < 60; ++list) world.Step();
+  const auto count = [&] { return std::array{world.card.heaps_made.load(), world.manager->test_heaps_let_go_, world.card.refused.load()}; };
+  const auto before = count();
+  for (uint32_t list = 0; list < 200; ++list) world.Step();
+  if (count() != before) world.Broke("chunks asked for in quiet lists, made: " + std::to_string(world.card.heaps_made - before[0]) + ", refused: " + std::to_string(world.card.refused - before[2]));
+  world.Close();
+  return world.broken;
+}
+
+// The policy's order of two raises is the ids'; an opacity source is paid first.
+constexpr uint32_t FIRST_ROWS = 3 * 3 * 2 * 3;
+std::string First(uint32_t number, uint32_t process) {
+  World world(process, 40 * MIB);
+  world.heap_lists = 1 + (number % 3);
+  world.behind = 1 + (number / 3 % 3);
+  const uint32_t others = 1 + (number / 18);
+  for (uint32_t index = 0; index <= others; ++index) world.Add({.width = 1024, .height = 1024, .mips = 11, .target = 4, .keep_top = index == others, .fixed = true});
+  for (uint32_t list = 0; list < 16; ++list) world.Step();
+  world.game_bytes = (number / 9 % 2 != 0) ? NO_MEMORY_LEFT : 0;
+  for (uint32_t list = 0; list < 8; ++list) world.Step();
+  world.budget = world.manager->Used() + ((1408 + 384 + 64) * KIB);  // one whole texture and a cut's room
+  for (GameTexture& texture : world.textures) texture.target = 0;
+  for (uint32_t list = 0; list < QUIET; ++list) world.Step();
+  if (world.End(others) != 0) world.Broke("an opacity source that did not go first");
+  world.Close();
+  return world.broken;
+}
+
+// Review 5's rows: the same seed gives the same row, whatever the arms.
+std::string Random(uint32_t seed, uint32_t process, std::optional<uint32_t> arms, bool trace) {
+  std::mt19937 random((seed * 2654435761u) + 77u);
+  const auto take = [&](uint32_t bound) { return static_cast<uint32_t>(random() % bound); };
+  Row row(0);
+  row.role = take(ROLES);
+  row.first = take(EVENTS);
+  row.second = take(EVENTS);
+  row.first_list = take(6);
+  row.second_list = row.first_list + take(6);
+  row.heap_lists = 1 + take(3);
+  row.behind = 1 + take(3);
+  row.send_later = (take(3) == 0 ? 2 : 0);
+  row.memory_short = take(6) != 0;
+  for (uint32_t more = take(7); more > 0; --more) {
+    const uint32_t event = take(EVENTS);
+    row.more.emplace_back(event, take(40));
+  }
+  row.arms = arms.value_or(take(ALL_ARMS + 1));
+  if (trace) {
+    std::printf("random %u, arms %u: %s\n", seed, row.arms, row.Name().c_str());
+    for (const auto& [event, at] : row.more) std::printf("  and %s in list %u\n", EVENT_NAMES[event], at);
+  }
+  const Played with_room = Play(row, process, true, false);
+  return with_room.broken.empty() ? Play(row, process, false, trace).broken : "with room: " + with_room.broken;
+}
+
+// `play` for every number below `count`; it names the row ("" : not one) and says what broke. The exit code.
+int RunAll(const char* name, uint32_t threads, uint32_t count, const std::function<std::string(uint32_t number, uint32_t process, std::string* row)>& play) {
   const ULONGLONG started = GetTickCount64();
   std::mutex mutex;
   std::map<std::string, std::pair<uint32_t, std::string>> failures;  // the bar -> how often, the first
   std::atomic<uint32_t> next = 0;
   uint32_t played = 0;
-  uint32_t most_chunks = 0;
   std::vector<std::jthread> workers;
   for (uint32_t thread = 0; thread < threads; ++thread) {
-    workers.emplace_back([&, thread] {
-      for (uint32_t number = next++; number < others + ((ROWS - from + every - 1) / every); number = next++) {
+    workers.emplace_back([&, process = 0x80000000u + (GetCurrentProcessId() * 16) + thread] {  // no process has it: the thread's block
+      for (uint32_t number = next++; number < count; number = next++) {
         std::string broken;
-        std::string name;
-        uint32_t chunks = 0;
+        std::string row;
         for (uint32_t tries = 0; tries < 20; ++tries) {
           try {
-            if (number < std::min(others, PROBE_ROWS)) {
-              name = "probes " + std::to_string(number);
-              broken = Probes(number, process + thread);
-            } else if (number < others) {
-              name = "ahead " + std::to_string(number - PROBE_ROWS);
-              broken = Ahead(number - PROBE_ROWS, process + thread);
-            } else {
-              const uint32_t row = from + ((number - others) * every);
-              if (event != EVENTS && !Row(row).Has(static_cast<Event>(event))) break;
-              name = "row " + std::to_string(row) + ": " + Row(row).Name();
-              broken = Judge(row, process + thread, false, &chunks);
-            }
+            broken = play(number, process, &row);
             break;
           } catch (const std::exception& error) {  // the PC's, such as no memory for a thread: again in a while
             broken = std::string("not judged, ") + error.what();
             std::this_thread::sleep_for(std::chrono::seconds(1));
           }
         }
-        if (name.empty()) continue;
+        if (row.empty()) continue;
         const std::scoped_lock lock(mutex);
         ++played;
-        most_chunks = std::max(most_chunks, chunks);
         if (broken.empty()) continue;
-        auto& [times, first] = failures[name.substr(0, name.find(' ')) + "s: " + broken.substr(0, broken.find_first_of("0123456789"))];
+        auto& [times, first] = failures[row.substr(0, row.find(' ')) + ": " + broken.substr(0, broken.find_first_of("0123456789"))];
         if (times++ < 6) {
-          first += "\n    " + name + " -> " + broken;
+          first += "\n    " + row + " -> " + broken;
         }
       }
     });
   }
   workers.clear();
-  for (const auto& [bar, found] : failures) std::printf("  BAR FAILED in %u %s; the first: %s\n", found.first, bar.c_str(), found.second.c_str());
-  std::printf("table: %u rows (%u of them the probes' and the chunks' ahead), at most %u chunks made in one, %.1f s\ntable: %s\n", played, others, most_chunks,
-              static_cast<double>(GetTickCount64() - started) / 1000., failures.empty() ? "PASS" : "FAIL");
+  for (const auto& [bar, found] : failures) std::printf("  BAR FAILED in %u, %s; the first: %s\n", found.first, bar.c_str(), found.second.c_str());
+  std::printf("%s: %u rows, %.1f s\n%s: %s\n", name, played, static_cast<double>(GetTickCount64() - started) / 1000., name, failures.empty() ? "PASS" : "FAIL");
   return failures.empty() ? 0 : 1;
+}
+
+}  // namespace
+
+int main(int count, char** arguments) {
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
+  const std::string_view mode = (count > 1) ? arguments[1] : "";
+  const auto given = [&](int index, uint32_t otherwise) { return (count > index) ? static_cast<uint32_t>(std::strtoul(arguments[index], nullptr, 10)) : otherwise; };
+  const auto given_arms = [&](int index) { return (count > index) ? std::optional(given(index, 0)) : std::nullopt; };
+  if (mode == "row" || mode == "one") {
+    const uint32_t process = 0x80000000u + (GetCurrentProcessId() * 16);
+    const std::string broken = (mode == "row") ? Judge(given(2, 0), process, true) : Random(given(2, 0), process, given_arms(3), true);
+    std::puts(broken.empty() ? "PASS" : broken.c_str());
+    return broken.empty() ? 0 : 1;
+  }
+  if (mode == "random") {
+    const uint32_t seed = given(4, 0);
+    const auto arms = given_arms(5);
+    return RunAll("random", given(2, 4), given(3, 0), [&](uint32_t number, uint32_t process, std::string* row) {
+      *row = "random " + std::to_string(seed + number);
+      return Random(seed + number, process, arms, false);
+    });
+  }
+  struct Group {
+    const char* name;
+    uint32_t rows;
+    std::function<std::string(uint32_t number, uint32_t process)> play;
+  };
+  const std::array groups = {Group{"probes", PROBE_ROWS, Probes}, Group{"ahead", AHEAD_ROWS, Ahead}, Group{"jitter", AHEAD_ROWS, Jitter}, Group{"refused", REFUSED_ROWS, Refused}, Group{"first", FIRST_ROWS, First},
+                             Group{"random", 6000, [](uint32_t number, uint32_t process) { return Random(number, process, std::nullopt, false); }}};
+  const uint32_t every = given(2, 1);
+  const uint32_t from = given(3, 0);
+  const uint32_t event = given(4, EVENTS);
+  uint32_t others = 0;
+  for (const Group& group : groups) others += (from == 0 && event == EVENTS) ? group.rows : 0;
+  return RunAll("table", given(1, 4), others + ((ROWS - from + every - 1) / every), [&](uint32_t number, uint32_t process, std::string* row) -> std::string {
+    if (number >= others) {
+      const uint32_t at = from + ((number - others) * every);
+      if (event != EVENTS && !Row(at).Has(static_cast<Event>(event))) return "";
+      *row = "row " + std::to_string(at) + ": " + Row(at).Name();
+      return Judge(at, process, false);
+    }
+    const Group* group = groups.data();
+    for (; number >= group->rows; ++group) number -= group->rows;
+    *row = std::string(group->name) + " " + std::to_string(number);
+    return group->play(number, process);
+  });
 }

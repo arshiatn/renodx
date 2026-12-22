@@ -318,7 +318,7 @@ class HitTextures {
     for (const Pool& pool : pools_) ahead += (pool.asked ? pool.chunk_bytes : 0);
     for (uint32_t kind = 0; kind < POOLS; ++kind) {
       const Pool& pool = pools_[kind];
-      if (pool.asked || pool.free_bytes >= pool.spare_bytes || ShortWith(ahead + pool.chunk_bytes)) continue;
+      if (!pool.ahead || pool.asked || pool.free_bytes >= pool.spare_bytes || ShortWith(ahead + pool.chunk_bytes)) continue;
       AskForHeap(kind, 0);
       ahead += pool.chunk_bytes;
     }
@@ -507,6 +507,10 @@ class HitTextures {
     std::vector<std::unique_ptr<Heap>> heaps;
     uint64_t free_bytes = 0;  // in its chunks
     bool asked = false;       // one is being made
+    // Whether a chunk may be asked for before a texture needs it. Not after one came smaller or not at all, or went without a
+    // texture ever in it: the next one is a texture's own asking (Make) [RX dxvk_memory.cpp:651-674, the only way there], and
+    // one that comes whole allows it again.
+    bool ahead = true;
     // The texture the heap on its way is for, until it has its place. In Remix both come in one call, so no chunk is ever let go
     // of before its first texture is in it [RX dxvk_memory.cpp:651-674; :816-834 only a texture's end asks whether a chunk
     // goes]. Here the heap comes with a later list: it stays for that texture, whose change counts as begun from the asking.
@@ -630,6 +634,7 @@ class HitTextures {
           --empty;
           pool.free_bytes -= bytes;
         }
+        pool.ahead = pool.ahead && heap->used;
         heaps_bytes_ -= bytes;
         let_go.push_back(heap->heap);
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
@@ -655,6 +660,7 @@ class HitTextures {
     for (auto& [order, heap] : made) {
       Pool& pool = pools_[order.kind];
       pool.asked = false;
+      pool.ahead = heap && heap->GetDesc().SizeInBytes >= order.bytes;
       if (!heap) continue;  // no memory: asked for again while it is needed
       const uint64_t bytes = heap->GetDesc().SizeInBytes;
       const auto units = static_cast<uint32_t>(bytes / UNIT);
@@ -1291,9 +1297,9 @@ class HitTextures {
   // samples of its own would run it twice on the same ones]. Remix counts the larger of a texture's old and new size and may
   // pass its budget; here both are counted, by their own bytes, and it is not passed (W2, check M2). At most MAX_LOADS on their
   // way at once, the cuts among them until their larger textures are gone. A texture that waits for a heap is one of them, with
-  // its bytes, so that nothing that begins after it keeps it out of the heap made for it; also one whose first bytes wait. The
-  // others whose first bytes found no room are none: they have nothing yet, and up to 32 a list would hold up the cuts that
-  // give memory back.
+  // its bytes, so that nothing that begins after it keeps it out of the heap made for it; the bytes of one whose first ones wait
+  // are held too, but it is none of the 16, nor are the others whose first bytes found no room: they have nothing yet, and up to
+  // 32 a list would hold up the cuts that give memory back.
   void Change() {
     auto changes = static_cast<uint32_t>(
         std::ranges::count_if(textures_, [this](const Texture& texture) { return (texture.now.resource || texture.load.resource) && Changing(texture); }));
@@ -1313,7 +1319,7 @@ class HitTextures {
         if (Used() <= budget_ || first <= texture.load.first) continue;
         // The budget fell while it was on its way.
         DropLoad(id);
-        --changes;
+        changes -= (Changing(texture) ? 0u : 1u);  // a cut of it may still be on its way
       } else if (texture.awaited) {
         continue;  // as Remix leaves a texture that is queued for upload [RX rtx_texture_manager.cpp:1004-1008]
       }

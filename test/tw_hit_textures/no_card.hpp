@@ -21,6 +21,7 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <tuple>
 #include <vector>
 
 namespace no_card {
@@ -33,6 +34,9 @@ struct Card {
   std::atomic<uint32_t> heaps_made = 0;
   std::atomic<uint32_t> heaps_unused = 0;      // gone without a texture ever in them
   std::atomic<uint32_t> no_memory = 0;         // so many calls for a heap fail from now on
+  std::atomic<uint64_t> heap_limit = 0;        // no heap above it, 0: none; or no more than it in all of them together
+  std::atomic<bool> limit_all = false;
+  std::atomic<uint32_t> refused = 0;           // by that limit
   uint32_t no_place = 0;                       // a bit for each of NO_PLACE: no texture of that format is made now
   uint64_t list = 0;                           // the one that is recorded
   std::atomic<uint64_t> completed = 0;         // the last one the card is done with
@@ -40,6 +44,8 @@ struct Card {
   uint32_t overlaps = 0;
   uint32_t wrong_barriers = 0;
   uint32_t wrong_copies = 0;
+  uint32_t wrong_places = 0;     // not at their alignment
+  std::vector<uint64_t> views;  // the descriptors written since the test cleared this
 };
 constexpr DXGI_FORMAT NO_PLACE[] = {DXGI_FORMAT_BC1_TYPELESS, DXGI_FORMAT_BC3_TYPELESS, DXGI_FORMAT_B8G8R8A8_TYPELESS, DXGI_FORMAT_B8G8R8X8_TYPELESS};
 
@@ -97,6 +103,7 @@ struct Resource final : Child<ID3D12Resource> {
   Microsoft::WRL::ComPtr<Heap> heap;
   uint64_t offset = 0;
   std::atomic<uint64_t> last_list = 0;  // that uses it
+  std::vector<std::tuple<uint32_t, uint32_t, uint32_t>> content;  // the test's: each mip's bytes are this texture's, version's and mip's
   Resource(Card* owner, const D3D12_RESOURCE_DESC& given, D3D12_RESOURCE_STATES first) : card(owner), desc(given), state(first) {}
   ~Resource() override {
     if (last_list > card->completed) {
@@ -241,6 +248,10 @@ struct Device final : Object<ID3D12Device> {
       --card->no_memory;
       return E_OUTOFMEMORY;
     }
+    if (card->heap_limit != 0 && (card->limit_all ? card->heap_bytes.load() : uint64_t{0}) + desc->SizeInBytes > card->heap_limit) {
+      ++card->refused;
+      return E_OUTOFMEMORY;
+    }
     *made = static_cast<ID3D12Heap*>(new Heap(card, *desc));
     return S_OK;
   }
@@ -251,6 +262,8 @@ struct Device final : Object<ID3D12Device> {
     auto* resource = new Resource(card, *desc, state);
     resource->heap = static_cast<Heap*>(heap);
     resource->offset = offset;
+    resource->content.resize(desc->MipLevels);
+    card->wrong_places += (offset % GetResourceAllocationInfo(0, 1, desc).Alignment != 0) ? 1u : 0u;
     const uint64_t end = offset + GetResourceAllocationInfo(0, 1, desc).SizeInBytes;
     auto& places = resource->heap->places;
     const auto after = places.lower_bound(offset);
@@ -282,7 +295,7 @@ struct Device final : Object<ID3D12Device> {
   HRESULT STDMETHODCALLTYPE CreateDescriptorHeap(const D3D12_DESCRIPTOR_HEAP_DESC*, REFIID, void**) override { return {}; }
   HRESULT STDMETHODCALLTYPE CreateRootSignature(UINT, const void*, SIZE_T, REFIID, void**) override { return {}; }
   void STDMETHODCALLTYPE CreateConstantBufferView(const D3D12_CONSTANT_BUFFER_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) override {}
-  void STDMETHODCALLTYPE CreateShaderResourceView(ID3D12Resource*, const D3D12_SHADER_RESOURCE_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) override {}
+  void STDMETHODCALLTYPE CreateShaderResourceView(ID3D12Resource*, const D3D12_SHADER_RESOURCE_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE place) override { card->views.push_back(place.ptr / 32); }
   void STDMETHODCALLTYPE CreateUnorderedAccessView(ID3D12Resource*, ID3D12Resource*, const D3D12_UNORDERED_ACCESS_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) override {}
   void STDMETHODCALLTYPE CreateRenderTargetView(ID3D12Resource*, const D3D12_RENDER_TARGET_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) override {}
   void STDMETHODCALLTYPE CreateDepthStencilView(ID3D12Resource*, const D3D12_DEPTH_STENCIL_VIEW_DESC*, D3D12_CPU_DESCRIPTOR_HANDLE) override {}
