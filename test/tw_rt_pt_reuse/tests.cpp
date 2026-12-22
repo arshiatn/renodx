@@ -36,10 +36,10 @@ inline View Still() {
 // The box walks `step` metres a frame away to the left, one face leading and one trailing in the picture, while the camera goes
 // 3 cm a frame to the right and the first lamp swings by `swing` over 20 frames. The swing alone takes NVIDIA's unbiased form out of
 // bar A in most tiles (it trails by up to 11 %), so bar M is judged without it as well.
-inline View Walk(const std::string& name, double step, double swing = 0.3) {
-  return {.name = name, .at = [step, swing](uint32_t number) {
+inline View Walk(const std::string& name, double step, double swing = 0.3, double camera = 0.03) {
+  return {.name = name, .at = [step, swing, camera](uint32_t number) {
             const double along = step * number * std::sqrt(0.5);
-            return Moment{.camera = PictureCameraAt({-2. + (0.03 * number), 3.1, -9.}, 0.15, -0.12),
+            return Moment{.camera = PictureCameraAt({-2. + (camera * number), 3.1, -9.}, 0.15, -0.12),
                           .box = {static_cast<float>(-along), static_cast<float>(along)},
                           .lamps = {static_cast<float>(1. + (swing * std::sin(2. * PI * number / 20.))), 1.f, 1.f}};
           }};
@@ -114,6 +114,11 @@ class ReuseTest {
     }
     if (part_ == "horse_steady") {
       WalkPlays(Walk("horse_steady", 0.1, 0.));
+    }
+    // Which of the two motions takes the base's light: the camera's or the box's.
+    if (part_ == "one_motion") {
+      WalkPlays(Walk("only_camera", 0., 0.), {36}, 32);
+      WalkPlays(Walk("only_box", 0.023, 0., 0.), {36}, 32);
     }
     if (part_ == "boost") {
       Boost();
@@ -249,7 +254,7 @@ class ReuseTest {
   }
 
   // The soft edge: each start the mean of frames 40 to 103. 16 starts leave an error of 0.45 % a band, bar B asks for 0.33 %.
-  static constexpr uint32_t EDGE_STARTS = 32;
+  static constexpr uint32_t EDGE_STARTS = 40;
   void EdgePlays() {
     Plays plays(&crew_, part_);
     plays.Line("view name=edge edge=rows");
@@ -262,10 +267,9 @@ class ReuseTest {
   }
 
   // The walking body: frames 24, 36 and 48 of 64 starts, each against its own truth.
-  void WalkPlays(const View& view) {
-    Plays plays(&crew_, part_);
-    constexpr std::array<uint32_t, 3> JUDGED = {24, 36, 48};
-    for (const uint32_t frame : JUDGED) {
+  void WalkPlays(const View& view, const std::vector<uint32_t>& judged = {24, 36, 48}, uint32_t starts = 64) {
+    Plays plays(&crew_, view.name);
+    for (const uint32_t frame : judged) {
       const std::string name = std::format("{}_{}", view.name, frame);
       if (!plays.SaveTruth(name + "_truth", crew_.Truth(view, frame))) return Ended(false, view.name + ": the truth");
       // The view as it stands at that frame: one more frame of it here.
@@ -276,9 +280,10 @@ class ReuseTest {
       plays.Line(std::format("view name={} regions={}_regions.npy names=front,back,ground,rest", name, name));
       plays.Line(std::format("truth view={} file={}_truth.npy paths={},{}", name, name, TRUTH_FRAMES / 2, TRUTH_FRAMES / 2));
     }
-    const bool ran = plays.Frames(view, NearForm(Setting::UNBIASED, 1), 0, StartsFrom(0, 64), JUDGED[0], 12, 3, true) && plays.Frames(view, NearForm(Setting::UNBIASED, 1), 1, StartsFrom(64, 64), JUDGED[0], 12, 3, true)
-                     && plays.Frames(view, Unshadowed(), 0, StartsFrom(0, 64), JUDGED[0], 12, 3, true);
-    for (const uint32_t frame : JUDGED) {
+    const bool ran = plays.Frames(view, NearForm(Setting::UNBIASED, 1), 0, StartsFrom(0, starts), judged[0], 12, static_cast<uint32_t>(judged.size()), true)
+                     && plays.Frames(view, NearForm(Setting::UNBIASED, 1), 1, StartsFrom(starts, starts), judged[0], 12, static_cast<uint32_t>(judged.size()), true)
+                     && plays.Frames(view, Unshadowed(), 0, StartsFrom(0, starts), judged[0], 12, static_cast<uint32_t>(judged.size()), true);
+    for (const uint32_t frame : judged) {
       for (const char* arm : {"near1", "unshadowed"}) plays.Line(std::format("judge bar=M view={}_{} setting=u arm={}", view.name, frame, arm));
     }
     Ended(ran, view.name + ": the plays");
@@ -546,13 +551,12 @@ class ReuseTest {
     }
     Ended(ran, "P-4 alone: the plays");
   }
-  // P-5: the soft edge with the temporal pass's shadow test, without it (printed), and without the moves' shadow rays.
+  // P-5: the soft edge, and without the moves' shadow rays. The temporal pass's shadow test changes no bit where nothing moves (a
+  // path of the same pixel is as visible as it was): P-10 leaves it out instead.
   void PairsEdge() {
     Plays plays(&crew_, part_);
     bool ran = true;
     std::vector<Form> forms = {Pair(1), Pair(3), Pair(1, true), Pair(3, true), Pair(1, false, Setting::SHIPPED), Pair(3, false, Setting::SHIPPED)};
-    forms.push_back(Named(Pair(1), "pair1_untested"));
-    forms.back().temporal_shadow_test = false;
     forms.push_back(Named(Pair(1), "pair1_unshadowed"));
     forms.back().move_defines = {"MUTANT_BRIDGE_VIS_1"};
     for (const Form& form : forms) {
@@ -599,6 +603,8 @@ class ReuseTest {
     std::vector<Form> forms = {Pair(1), Pair(3)};
     forms.push_back(Named(Pair(1), "pair1_last_scene"));
     forms.back().move_in_last_scene = true;
+    forms.push_back(Named(Pair(1), "pair1_untested"));
+    forms.back().temporal_shadow_test = false;
     for (const Form& form : forms) {
       ran = ran && plays.Frames(view, form, 0, StartsFrom(0, 64), 24, 12, 3, true);
       for (const uint32_t frame : {24u, 36u, 48u}) plays.Line(std::format("judge bar=M view={}_{} setting=u arm={}", view.name, frame, form.name));
@@ -618,7 +624,7 @@ class ReuseTest {
 int main(int argc, char** argv) {
   using namespace tw_rt_pt;
   if (argc < 5) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> truth | price | still | edge | walk | horse | walk_steady | horse_steady | boost | lag | board | pairs | pair_still | pair_alone | pair_edge | pair_fresh | pair_walk | pair_horse | pair_walk_steady | pair_horse_steady\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> truth | price | still | edge | walk | horse | walk_steady | horse_steady | one_motion | boost | lag | board | pairs | pair_still | pair_alone | pair_edge | pair_fresh | pair_walk | pair_horse | pair_walk_steady | pair_horse_steady\n");
     return 2;
   }
   CreateDirectoryA("planes", nullptr);

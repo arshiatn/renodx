@@ -203,18 +203,22 @@ def edge(truth, without, arm, along="rows", limit=.01, axes=(LUMA,)):
             verdict = UNJUDGED if verdict == PASS else verdict
         elif (np.abs(ratio - 1) > limit).any():
             verdict = FAIL
-    mean = np.zeros(truth.y.shape)
-    for _, plane in arm:
-        mean += np.asarray(plane[..., :3], "f8") @ LUMA / len(arm)
     # 10, 50 and 90 % of the way from the truth's darkest line to fully lit: what covers the panel sends some light itself.
     dark = np.convolve(line, np.ones(9) / 9, "valid").min()
-    marks = [crossings(((p * without.lit).sum(cut) / np.maximum(without.y.sum(cut), 1e-12) - dark) / (1 - dark)) for p in (truth.y, mean)]
+    profile = lambda y: ((y * without.lit).sum(cut) / np.maximum(without.y.sum(cut), 1e-12) - dark) / (1 - dark)
+    starts = np.stack([profile(np.asarray(plane[..., :3], "f8") @ LUMA) for _, plane in arm])
+    marks = [crossings(profile(truth.y)), crossings(starts.mean(0))]
     if None in marks:
         return UNJUDGED if verdict == PASS else verdict, "; ".join(texts) + "; B2: no whole edge in the picture"
     (t10, t50, t90), (a10, a50, a90) = marks
     wide, moved = abs(a90 - a10) / abs(t90 - t10) - 1, a50 - t50
-    texts.append(f"B2 width {abs(t90 - t10):.1f} pixels, the arm's {wide:+.2%}, middle {moved:+.3f} pixel")
-    if verdict != FAIL and abs(t90 - t10) < 60:
+    # The error of both, one start left out at a time and the truth's halves; judged where it is at most half the bar.
+    others = np.array([crossings(np.delete(starts, i, 0).mean(0)) or marks[1] for i in range(len(starts))])
+    halves = [crossings(profile(h @ LUMA)) or marks[0] for h in truth.halves]
+    of = lambda what: np.hypot(np.std([what(o) for o in others]) * (len(starts) - 1) ** .5, abs(what(halves[0]) - what(halves[1])) / 2)
+    wide_error, moved_error = of(lambda m: abs(m[2] - m[0])) / abs(t90 - t10), of(lambda m: m[1])
+    texts.append(f"B2 width {abs(t90 - t10):.1f} pixels, the arm's {wide:+.2%} (error {wide_error:.2%}), middle {moved:+.3f} pixel (error {moved_error:.3f})")
+    if verdict != FAIL and (abs(t90 - t10) < 60 or wide_error > .015 or moved_error > .125):
         verdict = UNJUDGED
     elif abs(wide) > .03 or abs(moved) > .25:
         verdict = FAIL
