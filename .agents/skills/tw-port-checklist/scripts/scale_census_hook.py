@@ -18,8 +18,15 @@ def main():
     text = text.replace('#include "../../utils/', f'#include "{utils}/')
     text = re.sub(r'#include "\./([^"]+)"', lambda m: f'#include "{here}/{m.group(1)}"', text)
     text = text.replace("#include <vector>", "#include <vector>\n#include <functional>", 1)
+    # The kinds of a site as Patch() names them today: a list of our own fell behind when OFFSET and FOOTPRINT came (R-874), and
+    # the replay read past its end.
+    kinds = re.search(r"enum class Kind \{([^}]*)\};", text)
+    if not kinds or "=" in kinds.group(1):
+        raise SystemExit("Patch()'s enum class Kind not found in view_share.hpp (or no plain list any more)")
+    names = ", ".join(f'"{name.strip()}"' for name in kinds.group(1).split(",") if name.strip())
     hook_declaration = (
-        "// census: the sites Patch() found (instruction index, kind: 0 NDC 1 PROJECTED 2 REGION 3 SPLIT 4 WHOLE).\n"
+        "// census: the sites Patch() found (instruction index, kind: an index into CENSUS_KINDS).\n"
+        f"inline constexpr const char* CENSUS_KINDS[] = {{{names}}};\n"
         "struct CensusSite { size_t instruction = 0; int kind = 0; std::array<uint32_t, 2> components = {}; };\n"
         "inline std::function<void(const std::vector<Instruction>&, const std::vector<CensusSite>&, const Reflection&)> census_hook;\n\n"
     )
