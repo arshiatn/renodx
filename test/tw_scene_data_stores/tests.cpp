@@ -2,7 +2,7 @@
 // compiles them) on the GPU against a CPU model of what they write (R-2363, R-2364): the position pool, normals, UVs,
 // records, cluster arguments, the vertices with the left-out triangles emptied, the garbage counts. Every output starts as
 // 0xCD bytes, so a store too many shows as much as one missing.
-// 1. The position pool is the model's byte for byte: a triangle's three vertices as loaded at 36 x its normal's slot, none
+// 1. The position pool is the model's byte for byte: a triangle's three vertices at 36 x its normal's slot (garbage's empty), none
 //    for the triangles no position reader's ray meets (the sun-alone captures: R-2363).
 // 2. The counts of left-out triangles are exact, their example is one of them; the vertices after the pass, UVs, records
 //    and cluster arguments are the model's byte for byte, the normals within NORMAL_ANGLE.
@@ -165,7 +165,8 @@ void ModelTriangle(Scene* scene, const std::array<uint32_t, 3>& vertex, bool par
     const auto& to = at[(corner + 1) % 3];
     longest = std::max(longest, std::hypot(to[0] - from[0], to[1] - from[1], to[2] - from[2]));
   }
-  if (far_off || longest > (part ? 200.0 : 5000.0)) {
+  const bool garbage = far_off || longest > (part ? 200.0 : 5000.0);
+  if (garbage) {
     ++scene->left_out[far_off ? 0 : (part ? 1 : 2)];
     std::array<uint32_t, 13> example = {source};
     for (size_t corner = 0; corner < 3; ++corner) {
@@ -183,7 +184,12 @@ void ModelTriangle(Scene* scene, const std::array<uint32_t, 3>& vertex, bool par
   if (positions) {
     scene->written.push_back(slot);
     for (size_t corner = 0; corner < 3; ++corner) {
-      std::copy_n(scene->vertices[vertex[corner]].begin(), 3, scene->positions.begin() + (size_t{slot} * 9) + (corner * 3));
+      const auto placed = scene->positions.begin() + (size_t{slot} * 9) + (corner * 3);
+      if (garbage) {
+        std::fill_n(placed, 3, EMPTY);
+      } else {
+        std::copy_n(scene->vertices[vertex[corner]].begin(), 3, placed);
+      }
     }
   } else {
     scene->skipped.push_back(slot);

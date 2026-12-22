@@ -9744,7 +9744,7 @@ class RtScene12 {
     bool grass = false;  // grass_micromap_level_
     float cutoff = LEAF_ALPHA_CUTOFF;  // its draw's alpha cut-off (RT_OWN_CUTOFF's own)
     // Its request's buffers (one of each for all its reads) and its places in them: its vertices (16 bytes each) for the
-    // rebuild; read back: a packed half UV a corner, its atlas slice.
+    // rebuild (none: MicromapRead's, from the position pool); read back: a packed half UV a corner, its atlas slice.
     ComPtr<ID3D12Resource> positions;
     uint64_t positions_offset = 0;
     ComPtr<ID3D12Resource> uvs;
@@ -9831,6 +9831,9 @@ class RtScene12 {
     ComPtr<ID3D12Resource> uvs;                 // resting in NON_PIXEL_SHADER_RESOURCE
     ComPtr<ID3D12PipelineState> clamp;          // rt_omm_uvs
     bool no_memory_said = false;                // the log's last word on the bakes' buffers
+    // The bakes' outputs by kind (BakeMicromapsOnGpu's), used again: "It's recommended to reuse the scratch memory and the
+    // output buffers between baking jobs" [NV: OMM docs/integration_guide.md:629].
+    std::array<std::vector<ComPtr<ID3D12Resource>>, 6> outputs;
   };
 #endif
   // A pool's free ranges (offset -> count), first fit (as Tales of Arise's rt_shadows.hpp).
@@ -9910,9 +9913,10 @@ class RtScene12 {
   // A micromap bake's read: a static alpha-tested mesh's (a new one's positions copied from its build request, or a bake
   // queue entry's kept ones) or an alpha-tested cluster set's (its first instance's UVs this request, in its templates'
   // triangle order). Also the bake queue's entries (micromap_waiting_, R-1968): a static mesh waiting for its bake with its
-  // kept positions (`positions` at `positions_offset`: its build request's copy, or a play's loaded vertices) and the scene
+  // kept positions (`positions` at `positions_offset`: its build request's copy, or a play's loaded vertices; none: that
+  // copy found no memory, its rebuild reads the position pool, which holds them as long as the mesh lives) and the scene
   // frame of its build (the queue walk's (c3), Record). `kept`: a new mesh's read without room this request, its
-  // positions copied for its queue entry alone.
+  // positions copied for its queue entry alone. `waited`: a read taken from the queue.
   struct MicromapRead {
     uint64_t key = 0;
     uint64_t build = 0;
@@ -9928,6 +9932,7 @@ class RtScene12 {
     uint64_t positions_offset = 0;
     uint32_t built_frame = 0;
     bool kept = false;
+    bool waited = false;
   };
 #if defined(RENODX_RECORDER)
   // R-1968's lab mutants (recorder builds only: each plants a wrong queue or a wrong bake, a bar's control; set and not 0):
@@ -13232,6 +13237,7 @@ class RtScene12 {
         if (micromap_room == 0 || !atlas_) break;
         micromap_reads.push_back(waiting);
         micromap_reads.back().gpu = gpu_bakes;
+        micromap_reads.back().waited = true;
         --micromap_room;
       }
 #if defined(RENODX_RECORDER)
@@ -13347,9 +13353,13 @@ class RtScene12 {
             .IndexFormat = DXGI_FORMAT_UNKNOWN,
             .VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT,
             .VertexCount = (mesh.triangles - shift) * 3,
-            .VertexBuffer = {.StartAddress = made.bake->positions->GetGPUVirtualAddress() + made.bake->positions_offset + (uint64_t{shift} * 48),
-                             .StrideInBytes = 16},
         };
+        if (made.bake->positions) {
+          micromap_triangles[index].VertexBuffer = {.StartAddress = made.bake->positions->GetGPUVirtualAddress() + made.bake->positions_offset + (uint64_t{shift} * 48),
+                                                    .StrideInBytes = 16};
+        } else {
+          micromap_triangles[index].VertexBuffer = {.StartAddress = position_pool_->GetGPUVirtualAddress() + ((uint64_t{mesh.normal_offset} + shift) * 36), .StrideInBytes = 12};
+        }
         micromap_linkages[index] = {
             .OpacityMicromapIndexBuffer = {.StartAddress = made.inputs->GetGPUVirtualAddress() + made.indices_offset, .StrideInBytes = 4},
             .OpacityMicromapIndexFormat = DXGI_FORMAT_R32_UINT,
@@ -13867,7 +13877,7 @@ class RtScene12 {
         uint64_t gpu_uvs_bytes = 0;
         // Positions: the new meshes' (a queue entry's are kept); UVs and masks: the reads baked this request (not `kept`).
         for (const MicromapRead& read : micromap_reads) {
-          if (!read.set && !read.positions) positions_bytes = Align(positions_bytes + (uint64_t{read.triangles} * 48), 256);
+          if (!read.set && !read.waited) positions_bytes = Align(positions_bytes + (uint64_t{read.triangles} * 48), 256);
           if (read.kept) continue;
           if (read.gpu) {
             gpu_uvs_bytes = Align(gpu_uvs_bytes + (uint64_t{read.triangles} * 12), 256);
@@ -13891,17 +13901,22 @@ class RtScene12 {
             mask = Buffer(masks.size() * MASK_BYTES, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
           }
         }
-        // A failed buffer (R-1968 3.1 (e)): every bake of this request is skipped and the queue's entries stay; without the
-        // positions buffer the new meshes' bakes fail (the session leaves them unbaked, R-1971), with it they wait in the queue.
-        if (positions_bytes != 0 && !positions) {
-          const auto lost = static_cast<uint64_t>(std::ranges::count_if(micromap_reads, [](const MicromapRead& read) { return !read.set && !read.positions; }));
-          micromap_tally_[2] += lost;
-#if defined(RENODX_RECORDER)
-          bake_counts_.failed += lost;
-#endif
-          micromap_reads.clear();
-        } else if ((uvs_bytes != 0 && (!uvs || !mask)) || (gpu_uvs_bytes != 0 && !gpu_uvs)) {
-          std::erase_if(micromap_reads, [](const MicromapRead& read) { return read.set || read.positions; });
+        // A grass set's read that came to no bake: asked again at the set's next draw.
+        const auto ask_again = [&](const MicromapRead& read) {
+          if (const auto set = sets_.find(read.key); set != sets_.end() && set->second.generation == read.build) {
+            set->second.micromaps_tried = false;
+          }
+        };
+        // A failed buffer (R-1968 3.1 (e)): every bake of this request is skipped and asked again, as Remix's items stay listed
+        // [NVIDIA RTX Remix, rtx_opacity_micromap_manager.cpp:2357-2360, :2468-2470]: the queue's entries stay in it, the new
+        // meshes join it, the grass sets are read at their next draw.
+        if ((positions_bytes != 0 && !positions) || (uvs_bytes != 0 && (!uvs || !mask)) || (gpu_uvs_bytes != 0 && !gpu_uvs)) {
+          for (const MicromapRead& read : micromap_reads) {
+            if (read.set) {
+              ask_again(read);
+            }
+          }
+          std::erase_if(micromap_reads, [](const MicromapRead& read) { return read.set || read.waited; });
           for (MicromapRead& read : micromap_reads) read.kept = true;
           masks.clear();
           uvs = nullptr;
@@ -13930,7 +13945,7 @@ class RtScene12 {
           }
         }
         // A new mesh without its bake pushed this request (no room, its GPU mask texture failed, or a failed buffer above)
-        // waits at the queue's back with its copied positions, in build order (R-1968 3.1 (b)).
+        // waits at the queue's back, in build order (R-1968 3.1 (b)), with its copied positions if there was memory for them.
         const auto keep = [&](const MicromapRead& read, uint64_t positions_offset) {
           if (defer_drop) return;
           micromap_waiting_.push_back({.key = read.key, .build = read.build, .triangles = read.triangles, .uv_offset = read.uv_offset, .slice = read.slice,
@@ -13939,7 +13954,7 @@ class RtScene12 {
 #if defined(RENODX_RECORDER)
           ++bake_counts_.kept_at_build;
           // Read by its BLAS rebuild requests later (not logged), as a bake's inputs below.
-          if (uses_) {
+          if (uses_ && positions) {
             uses_->External(UseResource(positions.Get()));
           }
 #endif
@@ -13949,9 +13964,9 @@ class RtScene12 {
         uint64_t gpu_uvs_at = 0;
         for (const MicromapRead& read : micromap_reads) {
           // A new mesh's positions copied (a queue entry's kept ones are its bake's).
-          const bool new_mesh = !read.set && !read.positions;
+          const bool new_mesh = !read.set && !read.waited;
           const uint64_t copied_at = positions_at;
-          if (new_mesh) {
+          if (new_mesh && positions) {
             list->CopyBufferRegion(positions.Get(), positions_at, vertex_buffer_.Get(), uint64_t{read.first_vertex} * 16, uint64_t{read.triangles} * 48);
             positions_at = Align(positions_at + (uint64_t{read.triangles} * 48), 256);
           }
@@ -13965,7 +13980,7 @@ class RtScene12 {
                    .positions_offset = (new_mesh ? copied_at : read.positions_offset), .uvs = read.gpu ? gpu_uvs : uvs,
                    .uvs_offset = read.gpu ? gpu_uvs_at : uvs_at, .mask = mask, .mask_offset = read.gpu ? 0u : masks.at(read.slice), .gpu = read.gpu};
 #if defined(RENODX_RECORDER)
-          bake->queued = read.positions != nullptr;
+          bake->queued = read.waited;
 #endif
           if (read.gpu) {
             list->CopyBufferRegion(gpu_uvs.Get(), gpu_uvs_at, uvs_.Get(), uint64_t{read.uv_offset} * 4, uint64_t{read.triangles} * 12);
@@ -13990,9 +14005,11 @@ class RtScene12 {
                 for (const auto& copied : {positions, gpu_uvs}) {
                   if (copied) releases_.push_back({.value = own_value_ + 1, .resource = copied});
                 }
-                // No bake this request: a new mesh waits in the queue, a queue entry stays in it.
+                // No bake this request: a new mesh waits in the queue, a queue entry stays in it, a grass set is read again.
                 if (new_mesh) {
                   keep(read, copied_at);
+                } else if (read.set) {
+                  ask_again(read);
                 }
                 continue;
               }
@@ -14030,7 +14047,7 @@ class RtScene12 {
 #endif
           // A queue entry leaves the queue once its bake is on its way (RTXPT's task once finished, OmmBuildQueue.cpp:723-741);
           // a build number names one mesh build.
-          if (read.positions) {
+          if (read.waited) {
             const auto taken = std::ranges::find(micromap_waiting_, read.build, &MicromapRead::build);
             assert(taken != micromap_waiting_.end());
             micromap_waiting_.erase(taken);
@@ -16134,8 +16151,19 @@ class RtScene12 {
   // builds wait for them, the rest stays on the GPU). A bake the SDK refuses keeps its leaves alpha-tested; without memory
   // for their buffers all of them wait on (`value` UINT64_MAX again).
   void BakeMicromapsOnGpu(ID3D12GraphicsCommandList4* list, const std::vector<MicromapBake*>& bakes) {
-    if (bakes.empty()) return;
     auto& gpu = omm_gpu_;
+    // An output buffer nobody but the list of them holds: no bake, no grass set, and no release, so the GPU is past it too.
+    const auto unused = [](const ComPtr<ID3D12Resource>& buffer) {
+      buffer->AddRef();
+      return buffer->Release() == 1;
+    };
+    if (bakes.empty()) {
+      // They go once nothing is on its way: 100 MB and more at a battle's start.
+      if (micromap_reads_.empty() && micromap_waiting_.empty()) {
+        for (auto& kept : gpu.outputs) std::erase_if(kept, unused);
+      }
+      return;
+    }
     // A dispatch of a bake's chain, copied.
     struct Step {
       const wchar_t* name = nullptr;
@@ -16217,15 +16245,29 @@ class RtScene12 {
       return;
     }
     // The clamped UVs and the scratch (kept, grown: the SDK's transient pools "can be reused after baking", omm.h), the
-    // request's outputs and the histograms' read-back.
+    // request's outputs (the smallest unused ones with room; without one the unused are too small and go) and the histograms'
+    // read-back.
     bool made = GrowBuffer(std::addressof(gpu.uvs), totals[0]);
     for (size_t pool = 0; pool < transient_bytes.size() && made; ++pool) {
       if (transient_bytes[pool] != 0) made = GrowBuffer(std::addressof(gpu.transient[pool]), transient_bytes[pool]);
     }
     std::array<ComPtr<ID3D12Resource>, 6> outputs;
     for (size_t kind = 0; kind < outputs.size() && made; ++kind) {
-      outputs[kind] = Buffer(totals[kind + 1], D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                             D3D12_RESOURCE_STATE_COMMON);
+      auto& kept = gpu.outputs[kind];
+      for (const auto& buffer : kept) {
+        const uint64_t bytes = buffer->GetDesc().Width;
+        if (bytes >= totals[kind + 1] && (!outputs[kind] || bytes < outputs[kind]->GetDesc().Width) && unused(buffer)) {
+          outputs[kind] = buffer;
+        }
+      }
+      if (!outputs[kind]) {
+        std::erase_if(kept, unused);
+        outputs[kind] = Buffer(Align(totals[kind + 1], 1u << 16), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                               D3D12_RESOURCE_STATE_COMMON);
+        if (outputs[kind]) {
+          kept.push_back(outputs[kind]);
+        }
+      }
       made = static_cast<bool>(outputs[kind]);
     }
     ComPtr<ID3D12Resource> readback;
@@ -16250,8 +16292,8 @@ class RtScene12 {
     }
     gpu.no_memory_said = false;
     Mark(list, L"micromap bakes");
-    // RENODX_TW_TEST_BAKE_POOL_POISON=<byte> (tests, R-902): the transient pools' parts this request's bakes use filled with
-    // that byte first. They are kept from bake to bake ("can be reused after baking", omm.h), so a bake that read what an
+    // RENODX_TW_TEST_BAKE_POOL_POISON=<byte> (tests, R-902): the parts of the transient pools and of the outputs this
+    // request's bakes use filled with that byte first. They are kept from bake to bake, so a bake that read what an
     // earlier one left there bakes other bytes under another byte (the player's rebake report hashes them). Unset: as left.
     static const int poison = [] {
       std::array<wchar_t, 16> value = {};
@@ -16259,11 +16301,7 @@ class RtScene12 {
       return set ? static_cast<int>(std::wcstoul(value.data(), nullptr, 0) & 0xFFu) : -1;
     }();
     ComPtr<ID3D12Resource> poison_upload;
-#if defined(CONTROL_BAKE_POISON_INDICES)
-    const uint64_t poison_bytes = std::max(std::ranges::max(transient_bytes), totals[4]);
-#else
-    const uint64_t poison_bytes = std::ranges::max(transient_bytes);
-#endif
+    const uint64_t poison_bytes = std::max(std::ranges::max(transient_bytes), std::ranges::max(totals));
     if (poison >= 0 && poison_bytes != 0) {
       poison_upload = Buffer(poison_bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
       uint8_t* poison_data = nullptr;
@@ -16274,22 +16312,27 @@ class RtScene12 {
       } else {
         std::memset(poison_data, poison, poison_bytes);
         poison_upload->Unmap(0, nullptr);
-        std::vector<D3D12_RESOURCE_BARRIER> to_fill;
+        std::vector<std::pair<ID3D12Resource*, uint64_t>> filled;
         for (size_t pool = 0; pool < transient_bytes.size(); ++pool) {
           if (transient_bytes[pool] != 0) {
-            to_fill.push_back(Transition(gpu.transient[pool].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST));
+            filled.emplace_back(gpu.transient[pool].Get(), transient_bytes[pool]);
           }
         }
+        for (size_t kind = 0; kind < outputs.size(); ++kind) {
+          filled.emplace_back(outputs[kind].Get(), totals[kind + 1]);
+        }
+        std::vector<D3D12_RESOURCE_BARRIER> to_fill;
+        for (const auto& [resource, bytes] : filled) {
+          to_fill.push_back(Transition(resource, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_DEST));
+        }
         list->ResourceBarrier(static_cast<UINT>(to_fill.size()), to_fill.data());
-        for (size_t pool = 0; pool < transient_bytes.size(); ++pool) {
-          if (transient_bytes[pool] != 0) {
-            list->CopyBufferRegion(gpu.transient[pool].Get(), 0, poison_upload.Get(), 0, transient_bytes[pool]);
-          }
+        for (const auto& [resource, bytes] : filled) {
+          list->CopyBufferRegion(resource, 0, poison_upload.Get(), 0, bytes);
         }
         for (auto& barrier : to_fill) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
         list->ResourceBarrier(static_cast<UINT>(to_fill.size()), to_fill.data());
         if (static bool said = false; !std::exchange(said, true)) {
-          slow_report_ += std::format("{}[TW ray tracing] Test: the GPU micromap bake pools filled with 0x{:02X} before each request's bakes.",
+          slow_report_ += std::format("{}[TW ray tracing] Test: the GPU micromap bake pools and outputs filled with 0x{:02X} before each request's bakes.",
                                       slow_report_.empty() ? "" : "\n", poison);
         }
       }
@@ -19607,6 +19650,8 @@ class RtScene12 {
     std::array<std::optional<std::pair<Nrd12::Kept, uint32_t>>, 6> nrd;
     // A play's recorded denoisers not made yet (EnsureNrd takes each at its first request): their last frames.
     std::array<std::optional<uint32_t>, 6> recorded_nrd;
+    bool nrd_direction_written = true;
+    uint32_t nrd_lights_frame = UINT32_MAX;
 #endif
 #if defined(RENODX_RTXDI_DI)
     uint32_t di_frame = UINT32_MAX;
@@ -19659,6 +19704,8 @@ class RtScene12 {
       if (nrd.denoiser) objects.nrd[signal] = std::pair{nrd.denoiser->Saved(), nrd.used_frame};
       if (recorded_nrd_[signal]) objects.recorded_nrd[signal] = recorded_nrd_[signal]->kept.last_frame;
     }
+    objects.nrd_direction_written = nrd_direction_written_;
+    objects.nrd_lights_frame = nrd_lights_frame_;
 #endif
     return objects;
   }
@@ -19724,6 +19771,8 @@ class RtScene12 {
       nrd.denoiser->Restore(kept);
       nrd.used_frame = shifted(objects.nrd[signal]->second);
     }
+    nrd_direction_written_ = objects.nrd_direction_written;
+    nrd_lights_frame_ = shifted(objects.nrd_lights_frame);
 #endif
   }
 
