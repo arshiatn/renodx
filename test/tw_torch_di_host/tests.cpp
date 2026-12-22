@@ -164,10 +164,12 @@ struct FrameIn {
   bool ratio = false;             // Torch and Fire Shadows from the Light Bounce
   bool reconstruction_ends = false;  // Ray Reconstruction off between the trace and the lights
   uint32_t refuse = 0;            // the request kind the helper answers without a result
+  std::vector<core::LocalLight> lights = {};  // drawn this frame, the next one's list; none: LIGHTS of them, 1 m apart
 };
 struct FrameOut {
   uint32_t words = 0;   // b9's word of the mask's kind
   uint32_t lights = 0;  // b9's count
+  std::array<std::array<float, 4>, bridge_api::RT_ALL_LIGHTS> list = {};  // b9's places and reaches
   std::vector<Request> asked;
   std::vector<Seen> seen;
   bool fog_lights = false;
@@ -186,9 +188,10 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   scene->settings.light_bounce = in.ratio;
   scene->settings.path_tracing = in.ratio;
   scene->settings.light_ratio = in.ratio;
-  for (uint32_t light = 0; light < LIGHTS; ++light) {
+  for (uint32_t light = 0; light < LIGHTS && in.lights.empty(); ++light) {
     core::AddLocalLight({.light = {static_cast<float>(light), 0.f, 0.f, 4.f}, .colour = {1.f, 1.f, 1.f, 0.f}});
   }
+  for (const core::LocalLight& light : in.lights) core::AddLocalLight(light);
   core::Update(scene->settings);
   aa::internal::depth_copy.store(0);
   aa::internal::kept_depth.store(reinterpret_cast<uintptr_t>(scene->depth.Get()));
@@ -208,6 +211,7 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   if (D3D11_MAPPED_SUBRESOURCE mapped = {}; SUCCEEDED(context->Map(scene->constants_read.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
     std::array<uint32_t, 4> row = {};
     std::memcpy(row.data(), static_cast<const std::byte*>(mapped.pData) + (size_t{bridge_api::RT_ALL_LIGHTS} * 16), sizeof(row));
+    std::memcpy(out.list.data(), mapped.pData, sizeof(out.list));
     context->Unmap(scene->constants_read.Get(), 0);
     out.lights = row[0];
     out.words = row[3];
@@ -487,7 +491,66 @@ static bool NoCopy(Scene* scene) {
   return lit && objects.own_copy != nullptr && objects.game_stencil == nullptr && objects.live_stencil == nullptr;
 }
 
-static constexpr std::array<Gate, 15> GATES = {{
+// The list's end (32 lights) in a burning house: a frame that asks lists its lights whole or none of them, any other the 32 best.
+static bool StacksWhole(Scene* scene) {
+  scene->settings.light_count = 32;
+  scene->settings.light_range = 0.f;
+  // All far from the camera, so their colours alone rank them: `singles` bright ones 1 m apart, the house's 3 with these
+  // reaches, 5 dim ones.
+  const auto lights = [](uint32_t singles, const std::array<float, 3>& reaches) {
+    std::vector<core::LocalLight> all;
+    const auto add = [&](float x, float reach, float score) {
+      const float colour = score / (reach * reach);
+      all.push_back({.light = {x, 0.f, 0.f, reach}, .colour = {colour, colour, colour, 0.f}});
+    };
+    for (uint32_t light = 0; light < singles; ++light) add(10000.f + static_cast<float>(light), 4.f, 100.f);
+    for (size_t light = 0; light < reaches.size(); ++light) add(10100.f + (static_cast<float>(light) * 0.125f), reaches[light], 10.f - static_cast<float>(light));
+    for (uint32_t light = 0; light < 5; ++light) add(10200.f + static_cast<float>(light), 4.f, 1.f);
+    return all;
+  };
+  const auto house = [](const FrameOut& frame) {
+    return std::ranges::count_if(frame.list, [](const auto& light) { return light[0] >= 10099.f && light[0] < 10199.f; });
+  };
+  // The second frame's list is the first one's draws.
+  const auto listed = [&](const std::vector<core::LocalLight>& drawn, bool ratio) {
+    RunFrame(scene, {.ratio = ratio, .lights = drawn});
+    return RunFrame(scene, {.ratio = ratio, .lights = drawn});
+  };
+  constexpr std::array<float, 3> FIRE = {4.f, 3.5f, 3.f};
+  constexpr std::array<float, 3> TORCH = {10.8f, 4.09f, 1.5f};  // no two within 30 % of each other
+  const FrameOut fits = listed(lights(29, FIRE), false);
+  const FrameOut parted = listed(lights(31, FIRE), false);
+  const FrameOut torch = listed(lights(31, TORCH), false);
+  const FrameOut both = listed(lights(31, TORCH), true);
+  bool ok = fits.words == 2u && fits.lights == 32u && house(fits) == 3 && parted.words == 2u && parted.lights == 32u && house(parted) == 0
+            && torch.words == 2u && torch.lights == 32u && house(torch) == 1 && both.words == 3u && both.lights == 32u && house(both) == 0;
+  // More lights at one place than the list holds: the 32 best, and no ask.
+  std::vector<core::LocalLight> heap;
+  for (int light = 0; light < 40; ++light) {
+    heap.push_back({.light = {10100.f, 0.f, static_cast<float>(light) * 0.0625f, 4.f}, .colour = {1.f, 1.f, 1.f, 0.f}});
+  }
+  const FrameOut large = listed(heap, false);
+  ok = ok && large.words == 0u && large.lights == 32u;
+  scene->settings.torch_di = false;
+  const FrameOut off = listed(lights(31, FIRE), false);
+  return ok && off.words == 0u && off.lights == 32u && house(off) == 1;
+}
+
+// Torch and Fire Light from Path Tracing gives way to the row, but only with Ray Reconstruction (designs d_s8_1205.md [K M7]).
+static bool Mapping(Scene* /*scene*/) {
+  const auto in_bounce = [](float torch_di, float ray_reconstruction) {
+    core::Sliders sliders;
+    sliders.lights_in_bounce = 1.f;
+    sliders.torch_di = torch_di;
+    twattila::feature_settings::AaSliders aa_sliders;
+    aa_sliders.method = 5.f;
+    aa_sliders.ray_reconstruction = ray_reconstruction;
+    return core::SettingsOf(sliders, aa_sliders, 1.f).lights_in_bounce;
+  };
+  return !in_bounce(1.f, 1.f) && in_bounce(1.f, 0.f) && in_bounce(0.f, 1.f);
+}
+
+static constexpr std::array<Gate, 17> GATES = {{
     {"the depth copy's source", CopySource},
     {"the 40 light shaders' callbacks in order", Registered},
     {"asked: request, composite, the game's stencil copy", AskedFrames},
@@ -503,6 +566,8 @@ static constexpr std::array<Gate, 15> GATES = {{
     {"a deferred context's light draw", Deferred},
     {"the game's copy overwritten: our own copy", CopyOverwritten},
     {"no copy of the game's: our own copy", NoCopy},
+    {"a burning house at the list's end: whole or not at all", StacksWhole},
+    {"the bounce's torch light gives way to the row", Mapping},
 }};
 
 // RENODX_TW_DI_LIVE_STENCIL=1, no copy of the game's: the live stencil read, no copy made.

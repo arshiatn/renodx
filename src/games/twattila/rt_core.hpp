@@ -53,6 +53,7 @@
 #include "./dxbc.hpp"
 #include "./frame_history.hpp"
 #include "./frame_trace.hpp"
+#include "./light_stacks.hpp"
 #include "./nvapi.hpp"
 #include "./rays_preset.hpp"
 #include "./reflex.hpp"
@@ -1203,6 +1204,8 @@ struct Runtime {
     uint32_t index = 0;
   };
   std::vector<LightRank> light_ranks;
+  std::vector<uint32_t> lights_picked;  // the frame's list: places in lights_last (its room kept, as the workspace's)
+  light_stacks::Workspace stack_workspace;
   std::vector<LocalLight> lights_ranked;
   bool lights_traced = false;
   // This frame's trace's Torch and Fire Light in the Light Bounce: 0 none, 1 the lights' light in the bounce, 3 the
@@ -4197,8 +4200,23 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                                * light.light[3] / std::max(distance_squared(light), 1.f),
                       .index = index};
     }
-    std::partial_sort(ranks.begin(), ranks.begin() + static_cast<ptrdiff_t>(count), ranks.end(),
+    di_ask = count != 0 && runtime.settings.torch_di && dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.options.torch_di
+             && host.torch_di_ask != nullptr && host.torch_di_ask(runtime.frame);
+    // With DI no stack of lights is parted (light_stacks.hpp): the next ones, up to twice the list, fill a left-out one's room.
+    const size_t sorted = (di_ask ? std::min(count * 2, ranks.size()) : count);
+    std::partial_sort(ranks.begin(), ranks.begin() + static_cast<ptrdiff_t>(sorted), ranks.end(),
                       [](const Runtime::LightRank& a, const Runtime::LightRank& b) { return a.score > b.score; });
+    auto& picked = runtime.lights_picked;
+    if (di_ask) {
+      light_stacks::PickWhole(candidates | std::views::transform(&LocalLight::light),
+                              ranks | std::views::take(sorted) | std::views::transform(&Runtime::LightRank::index), count, light_ratio,
+                              &runtime.stack_workspace, &picked);
+      di_ask = !picked.empty();  // empty: every stack larger than the list
+    }
+    if (!di_ask) {
+      const auto best = ranks | std::views::take(count) | std::views::transform(&Runtime::LightRank::index);
+      picked.assign(best.begin(), best.end());
+    }
     // RENODX_TW_SQUARED_FALLOFF=1 (a test switch, for A/B runs against the helpers before bridge v32): every light's
     // falloff squared, the linear-falloff shaders' lights too.
     static const bool squared_falloff = [] {
@@ -4206,14 +4224,12 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       return GetEnvironmentVariableA("RENODX_TW_SQUARED_FALLOFF", value.data(), static_cast<DWORD>(value.size())) == 1
              && value[0] == '1';
     }();
-    di_ask = count != 0 && runtime.settings.torch_di && dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.options.torch_di
-             && host.torch_di_ask != nullptr && host.torch_di_ask(runtime.frame);
     // b9 (rt_local_lights.hlsli): positions and reach, the count, the glow (torch and fire light in fog and smoke), the
     // lit mask's first tile row (bridge v31) and what its words are (RT_LIGHT_WORDS_RATIO, RT_LIGHT_WORDS_DI), the colours
     // with the falloff in w.
     std::array<std::array<float, 4>, (dlaa_bridge::RT_ALL_LIGHTS * 2) + 1> constants = {};
-    for (size_t index = 0; index < count; ++index) {
-      const LocalLight& light = candidates[ranks[index].index];
+    for (size_t index = 0; index < picked.size(); ++index) {
+      const LocalLight& light = candidates[picked[index]];
       const std::array<float, 4> colour = (light.shadows_only ? std::array<float, 4>{} : light.colour);
       const uint8_t kind = (squared_falloff ? dlaa_bridge::RT_LIGHT_SMOOTH : light.falloff);
       runtime.lights.push_back(light.light);
@@ -4222,7 +4238,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       constants[index] = light.light;
       constants[dlaa_bridge::RT_ALL_LIGHTS + 1 + index] = {colour[0], colour[1], colour[2], static_cast<float>(kind)};
     }
-    constants[dlaa_bridge::RT_ALL_LIGHTS] = {std::bit_cast<float>(static_cast<uint32_t>(count)), runtime.settings.light_glow,
+    constants[dlaa_bridge::RT_ALL_LIGHTS] = {std::bit_cast<float>(static_cast<uint32_t>(picked.size())), runtime.settings.light_glow,
                                              std::bit_cast<float>(dlaa_bridge::bridge.rt_light_tile_row), std::bit_cast<float>((light_ratio ? 1u : 0u) | (di_ask ? 2u : 0u))};
     native->UpdateSubresource(objects.light_constants.Get(), 0, nullptr, constants.data(), 0, 0);
   }

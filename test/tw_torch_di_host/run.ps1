@@ -80,7 +80,15 @@ $mutants = @(
   @{ N = 28; Gate = 9; File = 'rt_core.hpp'; What = 'the light draw''s own test of Ray Reconstruction'
      Anchor = "&& runtime.settings.torch_di && dlaa_bridge::bridge.reconstructing`n                  && dlaa_bridge::bridge.options.torch_di;"
      Edit = "&& runtime.settings.torch_di && (dlaa_bridge::bridge.reconstructing || tw_host_mutant == 28)`n                  && dlaa_bridge::bridge.options.torch_di;" },
-  @{ N = 29; Gate = 3; File = 'rt_core.hpp'; What = 'the refusal ignored'; Anchor = "  if (lights_back) {`n"; Edit = "  if (lights_back && tw_host_mutant != 29) {`n" }
+  @{ N = 29; Gate = 3; File = 'rt_core.hpp'; What = 'the refusal ignored'; Anchor = "  if (lights_back) {`n"; Edit = "  if (lights_back && tw_host_mutant != 29) {`n" },
+  @{ N = 30; Gate = 15; File = 'rt_core.hpp'; What = 'the list cut anywhere'; Anchor = "    if (!di_ask) {`n      const auto best"
+     Edit = "    if (!di_ask || tw_host_mutant == 30) {`n      const auto best" },
+  @{ N = 31; Gate = 15; File = 'rt_core.hpp'; What = 'lights at one place told by reach with both rows on'; Anchor = 'count, light_ratio,'
+     Edit = 'count, light_ratio && tw_host_mutant != 31,' },
+  @{ N = 32; Gate = 15; File = 'rt_core.hpp'; What = 'an ask without a list'; Anchor = 'di_ask = !picked.empty();'; Edit = 'di_ask = !picked.empty() || tw_host_mutant == 32;' },
+  @{ N = 33; Gate = 16; File = 'rt_scene.hpp'; What = 'both torch lights at once'
+     Anchor = '!TorchDiOn(sliders, feature_settings::AaSettings(aa).ray_reconstruction),'
+     Edit = '(tw_host_mutant == 33 || !TorchDiOn(sliders, feature_settings::AaSettings(aa).ray_reconstruction)),' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {
