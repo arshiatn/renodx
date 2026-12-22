@@ -1,7 +1,8 @@
 // The ray tracing's known meshes (twattila/rt_core.hpp Capture, Trace, ForgetGoneBuffers; R-1663) when the game destroys a mesh's
 // buffers and makes another mesh's at the same address, on the graphics card: the real InstallScene, Update, Capture and Trace, a
 // stand-in helper that takes every request, buffers whose real end calls ReShade's destroy_resource listeners (as ReShade
-// does, by the buffer's private data) and new ones made until one lies at the old one's address (none: VOID, a failure).
+// does, by the buffer's private data). Where D3D puts a new buffer is chance (4096 new ones: none at the old one's address), so
+// R1 to R8 take the draw's side of it alone: the listeners told of the end, then a draw with that very address.
 // A draw's answer is the number of its captures: 1, its triangles go to the helper (over those of the same key), 0, the mesh is
 // known and only marked drawn.
 // - R1 another mesh at a known one's vertex buffer: captured at its first draw (before the fix: 0, the old mesh stayed in
@@ -10,7 +11,7 @@
 //   (the frame's trace knew the old one), R6 then known.
 // - R7 a known mesh drawn, destroyed and another one drawn in one frame: captured in it, R8 known two frames later.
 // - R9 CONTROL: a buffer of no mesh destroyed, and a known mesh's draws: no capture. R10 without draws the list of ends is
-//   empty after a present.
+//   empty after a present. R11 a known mesh's buffer let go by the game really ends (nobody else holds it): its address is free.
 #include <windows.h>
 #include <d3d11_4.h>
 #include <d3dcompiler.h>
@@ -195,23 +196,11 @@ int main() {
     const std::unique_lock lock(runtime.mutex);
     return runtime.traced_frame == runtime.frame;
   };
-  // `buffer` destroyed, then another one at its address (false: none came to lie there).
-  const auto replace = [&](ComPtr<ID3D11Buffer>* buffer, UINT bind) {
-    const ID3D11Buffer* const address = buffer->Get();
-    const uint32_t ends_before = ends.load();
-    buffer->Reset();
-    context->Flush();
-    std::vector<ComPtr<ID3D11Buffer>> elsewhere;
-    for (int attempt = 0; attempt < 4096; ++attempt) {
-      auto made = buffer_of(bind);
-      if (made.Get() == address) {
-        *buffer = made;
-        std::printf("  the old buffer's end told %u time(s), another at its address after %d others\n", ends.load() - ends_before, attempt);
-        return true;
-      }
-      elsewhere.push_back(std::move(made));
+  // The end of the buffer at `address`, told as ReShade does; a draw with it after this is another mesh's.
+  const auto replace = [&](const ComPtr<ID3D11Buffer>& address) {
+    for (void* listener : event_lists[static_cast<size_t>(api_event::destroy_resource)]) {
+      reinterpret_cast<reshade::addon_event_traits<api_event::destroy_resource>::decl>(listener)(&device_proxy, {reinterpret_cast<uintptr_t>(address.Get())});
     }
-    return false;
   };
 
   auto vertices = buffer_of(D3D11_BIND_VERTEX_BUFFER);
@@ -224,7 +213,7 @@ int main() {
   REQUIRE(trace());
 
   present();
-  REQUIRE(replace(&vertices, D3D11_BIND_VERTEX_BUFFER));
+  replace(vertices);
   Judge("R1", draw(vertices, indices), 1, "another mesh at the known one's vertex buffer");
   REQUIRE(trace());
   present();
@@ -232,7 +221,7 @@ int main() {
   REQUIRE(trace());
 
   present();
-  REQUIRE(replace(&indices, D3D11_BIND_INDEX_BUFFER));
+  replace(indices);
   Judge("R3", draw(vertices, indices), 1, "another mesh at the known one's index buffer");
   REQUIRE(trace());
   present();
@@ -242,7 +231,7 @@ int main() {
   auto second = buffer_of(D3D11_BIND_VERTEX_BUFFER);
   present();
   Judge("setup", draw(second, indices), 1, "a second new mesh");
-  REQUIRE(replace(&second, D3D11_BIND_VERTEX_BUFFER));
+  replace(second);
   draw(second, indices);
   REQUIRE(trace());
   present();
@@ -254,7 +243,7 @@ int main() {
 
   present();
   Judge("setup", draw(second, indices), 0, "known, drawn");
-  REQUIRE(replace(&second, D3D11_BIND_VERTEX_BUFFER));
+  replace(second);
   Judge("R7", draw(second, indices), 1, "another in its place in the same frame");
   REQUIRE(trace());
   present();
@@ -275,6 +264,15 @@ int main() {
   present();
   Judge("R10", core::internal::gone_buffers.handles.size(), 0, "(ends kept after a present without draws)");
 #endif
+  for (int frame = 0; frame < 4; ++frame) {
+    present();
+    draw(vertices, indices);
+    REQUIRE(trace());
+  }
+  const uint32_t ends_before = ends.load();
+  second.Reset();
+  context->Flush();
+  Judge("R11", ends.load() - ends_before, 1, "(ends) a known mesh's buffer let go");
   core::UninstallScene();
   std::printf(failures == 0 ? "MESH REUSE PASS\n" : "MESH REUSE: %d FAILED\n", failures);
   return failures == 0 ? 0 : 1;
