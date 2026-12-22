@@ -199,8 +199,8 @@ constexpr UINT VISIBILITY_SLOT = 40;
 // the game's sky light (SkyLightColor, the 7 rows of SkyIrradianceEnvironmentMap: rt_surface.hlsli SkyLight).
 constexpr UINT SUN_TEXELS = 16;
 
-// Ray-traced sun shadows (Experimental): the HDR addon's sun shadow mask keeps the darker of its shadow map and these
-// (t40). Soft: the sun's disk angular radius (degrees; 0 hard): penumbras from each ray's blocker distance.
+// Ray-traced sun shadows (Experimental): the HDR part's sun shadow mask keeps the darker of its shadow map and these
+// (t40; the helper's replace the map). Soft: the sun's disk angular radius (degrees; 0 hard): penumbras from each ray's blocker distance.
 static std::atomic_bool enabled = false;
 static std::atomic<float> sun_softness = twattila::graphics_page::SUN_SOFTNESS_DEFAULT;
 // Characters cast ray-traced sun shadows on the world (not on themselves: the game's shadow maps shade them).

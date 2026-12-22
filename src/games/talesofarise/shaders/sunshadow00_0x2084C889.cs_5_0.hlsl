@@ -12,8 +12,9 @@ Texture2D<float4> t1 : register(t1);
 
 Texture2D<float4> t0 : register(t0);
 
-// Ray-traced sun shadows (the DLSS addon's Experimental option, rt_shadows.hpp): its visibility (0 blocked, 1 lit),
-// bound only while it runs.
+// Ray-traced sun shadows: their visibility (0 blocked, 1 lit), bound only while they run. The helper's (ray_tracing.hpp,
+// SI.rays_replace_sun_shadows) take the shadow map's place everywhere, also in the tiles it calls all lit or all shadowed;
+// the in-process ones (rt_shadows.hpp) only darken it. The clouds' and the far shadow stay either way.
 Texture2D<float> t40 : register(t40);
 
 // Bend's screen-space shadows in place of Bandai's contact shadows (talesofarise_dlss/ue_screen_space_shadows.hpp,
@@ -100,7 +101,10 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
   r1.yzw = r0.xxx * cb1[44].xyz + r1.yzw;
   r1.yzw = r1.xxx * cb1[46].xyz + r1.yzw;
   r1.yzw = cb1[47].xyz + r1.yzw;
-  r2.x = t2.SampleLevel(s2_s, r0.zw, 0).w;
+  uint traced_width, traced_height;
+  t40.GetDimensions(traced_width, traced_height);
+  const bool rays_only = traced_width != 0u && SI.rays_replace_sun_shadows != 0.f;
+  r2.x = (rays_only ? 0.5f : t2.SampleLevel(s2_s, r0.zw, 0).w);  // the map's tile: 1 lit, 0 shadowed, else its texels
   r2.y = cmp(r2.x == 1.000000);
   if (r2.y != 0) {
     r2.z = cmp(cb0[40].w == 0.000000);
@@ -238,7 +242,9 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
       r0.xy = float2(0.5,0.5) + r0.xy;
       r0.xy = cb0[1].zw * r0.xy;
       [branch]
-      if (SI.sun_shadow_smoothing != 0.f && SI.sun_shadow_distance > 1.f) {
+      if (rays_only) {
+        r2.w = t40.Load(int3(vThreadID.xy, 0));
+      } else if (SI.sun_shadow_smoothing != 0.f && SI.sun_shadow_distance > 1.f) {
         r2.w = SunShadowTent(r0.xy, r3.yz, r3.x, 6.f / (SI.sun_shadow_smoothing + 1.f));
       } else {
         r5.xyzw = t1.Gather(s1_s, r0.xy, int2(-2, -2)).xyzw;
@@ -294,14 +300,11 @@ void main(uint3 vThreadID : SV_DispatchThreadID)
       // Thin Sun Shadow Edges: either filter's edge is about 3 texels wide, so it widens with the sun shadow distance
       // (ATN: a wide halo at 4 x and 8192). A contrast around half shadow narrows it by the distance ratio (at 1: the
       // game's width on the ground); where the edge lies still comes from the smooth filter (no stairs, little flicker).
-      if (SI.sun_shadow_edge > 0.f && SI.sun_shadow_distance > 1.f) {
+      if (!rays_only && SI.sun_shadow_edge > 0.f && SI.sun_shadow_distance > 1.f) {
         r2.w = saturate((r2.w - 0.5f) * (1.f + (SI.sun_shadow_distance - 1.f) * SI.sun_shadow_edge) + 0.5f);
       }
-      // Ray-traced sun shadows: the darker of the shadow map and the traced visibility (shadows from solid static
-      // geometry at every distance; leaves and characters stay the shadow map's).
-      uint traced_width, traced_height;
-      t40.GetDimensions(traced_width, traced_height);
-      if (traced_width != 0u) {
+      // The in-process rays: the darker of the shadow map and the traced visibility (characters' own pixels are the map's).
+      if (traced_width != 0u && !rays_only) {
         r2.w = min(r2.w, t40.Load(int3(vThreadID.xy, 0)));
       }
       r2.w *= 1.f - t41.Load(int3(vThreadID.xy, 0));

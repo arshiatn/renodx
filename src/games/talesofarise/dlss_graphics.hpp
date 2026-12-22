@@ -2818,6 +2818,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       .screen_space_shadows = (shadows_drawn ? 1.f : 0.f),
       .gtvbgi = ((bounce_drawn || rays_gi) ? ((game_gi_open_sky_row != 0.f) ? 2.f : 1.f) : 0.f),
       .ao_exact_depth = ao_exact_depth,
+      .rays_replace_sun_shadows = (helper_rays.sun_shadows ? 1.f : 0.f),
   });
   talesofarise::engine_hooks::Update();
 }
@@ -3084,6 +3085,7 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings)
                                             .has_foliage_light = false,
                                             .path_ambient_tested = false,
                                             .rays_replace_ao = false,
+                                            // The in-process rays' (the default until the helper's are checked in the game).
                                             .rays_multiply_maps = true,
                                             .rays_tested = false,
                                             .has_fog_shadows = false,
