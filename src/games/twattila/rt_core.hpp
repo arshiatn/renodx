@@ -603,6 +603,10 @@ struct Host {
   // The main view's depth (and the tone mapper's output the Debug View draws on) at render_size, its own texture below 100%
   // (Rome Remastered, DLSS in its upscaler's place); false: at the bridge's (the display's) size, the render in its corner.
   bool depth_at_render_size = false;
+  // The sun draws read their AO texture (SunDraw::ao_slot) as the whole view, whatever its size (view_share.hpp WHOLE_TEXTURES'
+  // s_ssao: Attila, Rome II, Thrones of Britannia, whose AO blur draws its whole target): ours there has the render's size.
+  // False: as their G-buffer, the render in the corner of a display-size texture.
+  bool sun_ao_whole_view = false;
   // The game's rt_vertices built with RT_VERTICES_RELATIVE: clip-space captures go back to the world with the camera's
   // relative_inverse, no division by w (Rome Remastered: near 1 m, far 25 km; the inverse's w row cancels to metres of noise
   // at a kilometre in floats). False: the inverse view-projection.
@@ -847,6 +851,7 @@ struct DeviceObjects {
   ComPtr<ID3D11Texture2D> combined;
   ComPtr<ID3D11ShaderResourceView> combined_srv;
   ComPtr<ID3D11UnorderedAccessView> combined_uav;
+  ComPtr<ID3D11ShaderResourceView> open_ao;  // 1 x 1, white: the AO of a sun draw with nothing at its ao_slot
   // The cost report's GPU timestamps: a disjoint query and stamps a frame (the trace's start, after each of TRACE_PARTS, the
   // last at its request, then the helper's answer), four frames in turn, read back when done.
   struct Timing {
@@ -1412,7 +1417,7 @@ struct Runtime {
   ComPtr<ID3D11Buffer> ambient_game_lighting;  // the game's, put back after the draw at ambient_slot
   UINT ambient_slot = 0;
   PositionConstants positions = {};       // the trace's positions pass's (the reflection pass runs it again for the water)
-  ComPtr<ID3D11ShaderResourceView> game_ao;  // the AO it was made from (compared only; to the present: Update)
+  ComPtr<ID3D11ShaderResourceView> game_ao;  // the AO it was made from, null: none bound (compared only; to the present: Update)
   std::array<UINT, 2> traced_size = {};   // the render size traced
   std::array<float, 16> traced_view_projection = {};  // its camera's (the ray-traced Light Bounce's)
   std::array<float, 3> traced_position = {};          // its camera's place

@@ -749,19 +749,35 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
     // frame left the sun draws without AO.
     ComPtr<ID3D11ShaderResourceView> game_ao;
     ID3D11ShaderResourceView* const traced_ambient = internal::TracedAmbient();
-    if (traced_ambient != nullptr && draw.ao_slot != UINT_MAX) {
+    const bool reads_ao = traced_ambient != nullptr && draw.ao_slot != UINT_MAX;
+    if (reads_ao) {
       native->PSGetShaderResources(draw.ao_slot, 1, game_ao.GetAddressOf());
     }
-    if (game_ao && runtime.combined_frame != runtime.frame) {
+    if (reads_ao && runtime.combined_frame != runtime.frame) {
+      // Nothing bound there reads as 0, every ambient black: open in its place. (With its SSAO off Attila binds a white 1 x 1.)
+      if (!game_ao && !objects.open_ao) {
+        constexpr uint32_t WHITE = UINT32_MAX;
+        const D3D11_TEXTURE2D_DESC desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8G8B8A8_UNORM,
+                                           .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+        const D3D11_SUBRESOURCE_DATA data = {.pSysMem = &WHITE, .SysMemPitch = sizeof(WHITE)};
+        ComPtr<ID3D11Texture2D> texture;
+        if (SUCCEEDED(objects.device->CreateTexture2D(&desc, &data, texture.GetAddressOf()))) {
+          objects.device->CreateShaderResourceView(texture.Get(), nullptr, objects.open_ao.GetAddressOf());
+        }
+      }
+      ID3D11ShaderResourceView* const drawn_ao = (game_ao ? game_ao.Get() : objects.open_ao.Get());
+      const std::array<UINT, 2> combined_size = (internal::host.sun_ao_whole_view
+                                                     ? runtime.traced_size
+                                                     : std::array<UINT, 2>{dlaa_bridge::bridge.width, dlaa_bridge::bridge.height});
       D3D11_TEXTURE2D_DESC current = {};
       if (objects.combined) objects.combined->GetDesc(&current);
-      if (current.Width != dlaa_bridge::bridge.width || current.Height != dlaa_bridge::bridge.height) {
+      if (current.Width != combined_size[0] || current.Height != combined_size[1]) {
         objects.combined.Reset();
         objects.combined_srv.Reset();
         objects.combined_uav.Reset();
         const D3D11_TEXTURE2D_DESC desc = {
-            .Width = dlaa_bridge::bridge.width,
-            .Height = dlaa_bridge::bridge.height,
+            .Width = combined_size[0],
+            .Height = combined_size[1],
             .MipLevels = 1,
             .ArraySize = 1,
             .Format = DXGI_FORMAT_R16G16B16A16_FLOAT,
@@ -777,7 +793,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
           objects.combined_uav.Reset();
         }
       }
-      if (objects.combined) {
+      if (objects.combined && drawn_ao != nullptr) {
         const internal::ComputeState kept(native);
         ComPtr<ID3D11SamplerState> game_sampler;
         native->CSGetSamplers(0, 1, game_sampler.GetAddressOf());
@@ -790,9 +806,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
           native->CSSetConstantBuffers(1, 1, sun_mapping.GetAddressOf());
         }
         const std::array<uint32_t, 4> size = {runtime.traced_size[0], runtime.traced_size[1], runtime.settings.ambient_alone ? 1u : 0u, 0u};
-        internal::Dispatch(native, objects.combine_shader.Get(), {game_ao.Get(), traced_ambient},
-                           {objects.combined_uav.Get(), nullptr}, size.data(), sizeof(size), (dlaa_bridge::bridge.width + 7) / 8,
-                           (dlaa_bridge::bridge.height + 7) / 8);
+        internal::Dispatch(native, objects.combine_shader.Get(), {drawn_ao, traced_ambient},
+                           {objects.combined_uav.Get(), nullptr}, size.data(), sizeof(size), (combined_size[0] + 7) / 8,
+                           (combined_size[1] + 7) / 8);
         if (draw.ssao_constants_slot != UINT_MAX) native->CSSetConstantBuffers(1, 1, game_second.GetAddressOf());
         native->CSSetSamplers(0, 1, game_sampler.GetAddressOf());
         runtime.combined_frame = runtime.frame;
@@ -903,7 +919,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
         }
       }
     }
-    if (game_ao && game_ao == runtime.game_ao && runtime.combined_frame == runtime.frame) {
+    if (reads_ao && game_ao == runtime.game_ao && runtime.combined_frame == runtime.frame) {
       native->PSSetShaderResources(draw.ao_slot, 1, objects.combined_srv.GetAddressOf());
     }
   }
