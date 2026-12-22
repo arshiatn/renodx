@@ -442,6 +442,7 @@
 #include <tuple>
 
 #include "./rt_recording.h"
+#include "./rt_recording_layout.h"
 #include "./rt_uses.h"
 #if defined(RENODX_NRD)
 #include "rt_nrd_finish_BOUNCE_SH_NO_REJITTER.h"  // dxc -Fh (build.ps1)
@@ -2865,6 +2866,8 @@ class RtScene12 {
     TakePlacedCount(own_value_);
     ForgetDynamicBlases();
     std::vector<uint8_t> chunks;
+    const std::string layout = recording::LayoutText(LayoutRows());
+    AddChunk(&chunks, recording::CHUNK_LAYOUT, "layout", std::as_bytes(std::span(layout)));
     std::apply([&](const auto&... field) { (AddChunk(&chunks, recording::CHUNK_FIELD, field.first, std::as_bytes(std::span(&(this->*field.second), 1))), ...); },
                RecordedFields());
     const auto add_ranges = [&](const char* name, const Ranges& ranges) {
@@ -2974,8 +2977,7 @@ class RtScene12 {
     }
     std::memcpy(&header, data.data(), sizeof(header));
     if (header.magic != recording::MAGIC || !recording::FormatPlayable(header.format)
-        || header.bridge_version < dlaa_bridge::OLDEST_VERSION || header.bridge_version > dlaa_bridge::VERSION
-        || header.layout != RecordingLayout()) {
+        || header.bridge_version < dlaa_bridge::OLDEST_VERSION || header.bridge_version > dlaa_bridge::VERSION) {
       *why = std::format(
           "state.bin is another build's (format {} bridge v{} layout {:016X}, written by {}; this helper: formats {} to {} "
           "bridge v{} layout {:016X})",
@@ -2988,6 +2990,7 @@ class RtScene12 {
     std::unordered_map<std::string, std::span<const uint8_t>> resources;
     std::vector<std::span<const uint8_t>> mesh_chunks;
     std::vector<std::span<const uint8_t>> set_chunks;
+    std::string_view layout_chunk;
     bool ended = false;
     for (uint64_t at = sizeof(header); !ended;) {
       recording::ChunkHeader chunk = {};
@@ -3015,6 +3018,9 @@ class RtScene12 {
         case recording::CHUNK_SET:
           set_chunks.push_back(bytes);
           break;
+        case recording::CHUNK_LAYOUT:
+          layout_chunk = {reinterpret_cast<const char*>(bytes.data()), bytes.size()};
+          break;
         default:
           break;
       }
@@ -3023,12 +3029,20 @@ class RtScene12 {
       *why = "state.bin is truncated (no end chunk)";
       return false;
     }
-    bool fitting = true;
-    std::apply([&](const auto&... field) { ((fitting = fitting && fields.contains(field.first) && fields[field.first].size() == sizeof(this->*field.second)), ...); },
-               RecordedFields());
-    if (!fitting) {
-      *why = "state.bin's fields do not fit this helper";
+    recording::RecordedLayout recorded_layout;
+    std::string unread;
+    if (const std::string refused = recording::RefuseLayout(LayoutRows(), layout_chunk, header.layout, fields, resources, &recorded_layout, &unread); !refused.empty()) {
+      *why = std::format("state.bin (written by {}) does not fit this helper: {}", std::string_view(header.helper, strnlen(header.helper, sizeof(header.helper))), refused);
       return false;
+    }
+    std::deque<std::vector<uint8_t>> widened;  // the chunks whose records were shorter when they were recorded
+    for (std::span<const uint8_t>& chunk : mesh_chunks) {
+      const MeshRecord defaults = {};
+      chunk = recording::WidenRecord(chunk, recorded_layout.find("record mesh_record")->second.bytes, std::as_bytes(std::span(&defaults, 1)), &widened);
+    }
+    for (std::span<const uint8_t>& chunk : set_chunks) {
+      const SetRecord defaults = {};
+      chunk = recording::WidenRecord(chunk, recorded_layout.find("record set_record")->second.bytes, std::as_bytes(std::span(&defaults, 1)), &widened);
     }
     // The device's own choices must be the recording's (the pools' sizes and the passes depend on them).
     const auto recorded = [&](const char* name, auto* value) { std::memcpy(value, fields[name].data(), sizeof(*value)); };
@@ -3124,7 +3138,20 @@ class RtScene12 {
         return false;
       }
     }
-    std::apply([&](const auto&... field) { (std::memcpy(&(this->*field.second), fields[field.first].data(), sizeof(this->*field.second)), ...); }, RecordedFields());
+    std::string layout_report;  // the fields that start at their first value
+    for (const auto& [name, value] : FieldSpans()) {
+      const auto found = fields.find(std::string(name));
+      const size_t recorded_bytes = ((found != fields.end()) ? std::min(found->second.size(), value.size()) : 0u);
+      if (recorded_bytes != 0) {
+        std::memcpy(value.data(), found->second.data(), recorded_bytes);
+      }
+      if (recorded_bytes != value.size()) {
+        layout_report += (layout_report.empty() ? "; not recorded, start at their first value: " : ", ") + recording::FirstValueText(name, value, recorded_bytes);
+      }
+    }
+    if (!unread.empty()) {
+      layout_report += "; recorded, not read by this helper: " + unread;
+    }
     // A dropped SHaRC table: its recorded frame would skip the cold table's update at that frame.
     if (sharc_dropped) {
       sharc_frame_ = UINT32_MAX;
@@ -3173,7 +3200,11 @@ class RtScene12 {
     for (size_t signal = 0; signal < recorded_nrd_.size(); ++signal) {
       recorded_nrd_[signal].reset();
       const auto found = fields.find(std::format("nrd{}", signal));
-      if (found == fields.end() || found->second.size() != sizeof(RecordedNrd::size) + sizeof(Nrd12::Kept)) continue;
+      if (found == fields.end()) continue;
+      if (constexpr size_t NRD_BYTES = sizeof(RecordedNrd::size) + sizeof(Nrd12::Kept); found->second.size() != NRD_BYTES) {
+        layout_report += std::format("; nrd{} has {} bytes recorded, {} here: that denoiser starts cold", signal, found->second.size(), NRD_BYTES);
+        continue;
+      }
       RecordedNrd& nrd = recorded_nrd_[signal].emplace();
       std::memcpy(nrd.size.data(), found->second.data(), sizeof(nrd.size));
       std::memcpy(&nrd.kept, found->second.data() + sizeof(nrd.size), sizeof(nrd.kept));
@@ -3713,8 +3744,8 @@ class RtScene12 {
       first_hop = (reuse_parity_ != 0) ? "; ReSTIR GI's first history hop reads the recorded ray starts (set 0)"
                                        : "; ReSTIR GI's first history hop has no kept ray starts (set 1, not recorded: this frame's start, F-T1K's fallback)";
     }
-    *why = std::format("state of frame {} loaded: {} meshes, {} cluster sets, {} GPU resources{}{}{}", header.frame, meshes_.size(), sets_.size(), resources.size(),
-                       first_hop, rebake_report, sharc_report);
+    *why = std::format("state of frame {} loaded: {} meshes, {} cluster sets, {} GPU resources{}{}{}{}", header.frame, meshes_.size(), sets_.size(), resources.size(),
+                       first_hop, rebake_report, sharc_report, layout_report);
     return true;
   }
 
@@ -16513,6 +16544,29 @@ class RtScene12 {
                            .made_by = row.made_by, .history = row.history, .written_by = row.written_by, .output = row.output});
     }
     return resources;
+  }
+
+  // state.bin's rows by their names (CHUNK_LAYOUT, rt_recording_layout.h): what this helper writes and needs back.
+  std::vector<recording::LayoutRow> LayoutRows() {
+    using recording::LayoutKind;
+    std::vector<recording::LayoutRow> rows;
+    for (const auto& [name, value] : FieldSpans()) {
+      rows.push_back({.name = name, .bytes = value.size()});
+    }
+    for (const char* name : {"free_triangles", "free_uvs", "free_instances", "free_set_units", "free_templates"}) {
+      rows.push_back({.kind = LayoutKind::LIST, .name = name, .bytes = 8});
+    }
+    rows.push_back({.kind = LayoutKind::LIST, .name = "free_records", .bytes = 4});
+    rows.push_back({.kind = LayoutKind::LIST, .name = "pending_frees", .bytes = 24});
+    rows.push_back({.kind = LayoutKind::LIST, .name = "pending_set_frees", .bytes = 16});
+    for (const ResourceRow& row : ResourceRows()) {
+      rows.push_back({.kind = LayoutKind::RESOURCE, .name = row.name, .bytes = row.bytes, .index = row.index});
+    }
+    rows.push_back({.kind = LayoutKind::RECORD, .name = recording::MESH_RECORD, .bytes = sizeof(MeshRecord)});
+    rows.push_back({.kind = LayoutKind::RECORD, .name = recording::SET_RECORD, .bytes = sizeof(SetRecord)});
+    rows.push_back({.kind = LayoutKind::RECORD, .name = recording::MICROMAP_BYTES, .bytes = sizeof(MicromapBytes)});
+    rows.push_back({.kind = LayoutKind::RECORD, .name = recording::MICROMAP_DESC, .bytes = sizeof(D3D12_RAYTRACING_OPACITY_MICROMAP_DESC)});
+    return rows;
   }
 
   // The snapshot's layout (FileHeader::layout): its fields' names and sizes, the resources' names, the chunks' structs.
