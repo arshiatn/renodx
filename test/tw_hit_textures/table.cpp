@@ -11,11 +11,13 @@
 //   rows    after 40 lists without events the last 20 make, ask for and let go of nothing and change no size; every texture ends
 //           at the size it is asked for, or the budget has no room for that; where the budget never binds, as in the same row
 //           with room for everything; in every list a texture that waits though its chunk came has its bytes awaited or was
-//           written in that list, no raise takes the budget's room of one that waits, at most 16 changes that Change begins, one empty chunk of a
-//           kind; every mip a row names has the bytes of the texture's version, no descriptor is written while a list may read
-//           it; nothing destroyed early, no place given twice or not at its alignment, no wrong barrier or copy; at the end every
-//           texture that is drawn has its newest bytes; memory short: at most one chunk of each kind an event goes unused.
-//   probes  no memory for a probe of kind 0 or 1 in any of the 6 lists that send them: none that is answered is awaited, the probing ends.
+//           written in that list, no raise takes the budget's room of one that waits, at most 16 changes that Change begins, one
+//           empty chunk of a kind; every mip a row names has the bytes of the texture's version, no descriptor is written while a
+//           list may read it; nothing destroyed early, no place given twice or not at its alignment, no wrong barrier or copy; at
+//           the end every texture that is drawn has its newest bytes; memory short: at most one chunk of each kind an event goes
+//           unused.
+//   probes  no memory for a probe of kind 0 or 1 in any of the 6 lists that send them: none that is answered is awaited, the
+//           probing ends.
 //   ahead   every use of the card in steps of 256 KiB: at most 4 chunks made in 160 lists, none of them let go of without a
 //           texture ever in it, none made or let go of in the last 40.
 //   jitter  the same, and the game's use goes up and down by 512 KiB every five lists: no chunk made in the last 200.
