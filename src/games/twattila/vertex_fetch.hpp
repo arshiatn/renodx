@@ -194,7 +194,7 @@ inline std::vector<uint8_t> FetchInputs(std::span<const uint8_t> code, std::span
     vertex_id = static_cast<uint32_t>(inputs.size());
     inputs.push_back({.name = "SV_VertexID", .system_value = VALUE_VERTEX_ID, .component_type = TYPE_UINT, .reg = *vertex_id, .mask = 0x1, .rw_mask = 0x1});
   }
-  const uint32_t places = temps++;   // x, y: the vertex in units of four bytes and in bytes, z: the row in bytes
+  const uint32_t places = temps++;  // x, y: the vertex in units of four bytes and in bytes, z: the row in bytes
   const uint32_t scratch = temps++;
 
   // The declarations without the inputs that are loaded now (the parts of each that are read: `parts`), then the instructions.
