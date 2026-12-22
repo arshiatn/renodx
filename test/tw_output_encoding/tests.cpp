@@ -13,6 +13,7 @@
 #include <cstring>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -84,7 +85,7 @@ constexpr output::WindowsHdr QUERY_FAILED = {.known = false, .on = false};
 // A game start: the addon loads its rows from the ini (settings::Use's order) and configures the output.
 static void Start(int output_setting = output::AUTO, const char* first_start_key = output::Config{}.first_start_key,
                   bool game_owned_output = false) {
-  output::decided.reset();
+  output::decided = std::nullopt;
   output::first_start = false;
   for (auto* row : rows) row->Set(row->default_value);
   settings::LoadGlobalSettings();
@@ -323,14 +324,14 @@ static int NotConfigured() {
   output::Decide(HDR_OFF);
   CHECK(renodx::mods::swapchain::target_color_space == reshade::api::color_space::srgb_nonlinear);
   output::config = {};
-  output::decided.reset();
+  output::decided = std::nullopt;
   renodx::mods::swapchain::SetUseHDR10(true);
   last_log.clear();
   output::Decide(HDR_OFF);
   output::Apply(output::SDR);
   CHECK(renodx::mods::swapchain::target_format == reshade::api::format::r10g10b10a2_unorm);
   CHECK(renodx::mods::swapchain::target_color_space == reshade::api::color_space::hdr10_st2084);
-  CHECK(!output::decided.has_value() && last_log.empty());
+  CHECK(!output::decided.load().has_value() && last_log.empty());
   std::printf("PASS not configured: Decide and Apply leave the addon's own output\n");
   return 0;
 }
@@ -390,7 +391,7 @@ static int RyseConfig() {
   // ("Ryse AA" FrameGeneration: no scRGB there) and for Auto, scRGB only where chosen without it; Windows HDR off is SDR
   // either way; its log prefix.
   const auto start_ryse = [](int output_setting) {
-    output::decided.reset();
+    output::decided = std::nullopt;
     output::first_start = false;
     for (auto* row : rows) row->Set(row->default_value);
     settings::LoadGlobalSettings();
@@ -452,6 +453,7 @@ struct World {
   std::map<HMONITOR, float> peak = {{FIRST_MONITOR, 1000.f}, {SECOND_MONITOR, 600.f}};
   HMONITOR monitor = FIRST_MONITOR;
   bool minimised = false;
+  std::set<HWND> windows;           // that exist
   bool answers = true;              // the window's display is found
   bool makes_factory = true;
   bool factory_ever_current = true;
@@ -573,6 +575,7 @@ static void StartFollowing(int output_setting) {
       .now_ms = [] { return world.now_us / 1000; },
       .monitor = [](HWND) { return world.monitor; },
       .minimised = [](HWND) { return world.minimised; },
+      .window_exists = [](HWND window) { return world.windows.contains(window); },
       .factory_current = [] { return world.factory == world.displays && world.factory_ever_current; },
       .display_hdr = &Ask,
       .change_color_space = [](reshade::api::swapchain* swapchain, reshade::api::color_space color_space) {
@@ -591,11 +594,11 @@ static void StartFollowing(int output_setting) {
 static bool Shows(int encoding, reshade::api::color_space color_space, bool linear = false) {
   const bool shown = shader_encoding == static_cast<float>(encoding) && renodx::mods::swapchain::target_color_space == color_space
                      && (world.color_spaces.empty() || world.color_spaces.back() == color_space) && sdr_linear_output == (linear ? 1.f : 0.f)
-                     && output::decided == encoding;
+                     && output::decided.load() == encoding;
   if (!shown) {
     std::printf("  output %g, colour space %d (last set %d), linear %g, decided %d\n", shader_encoding,
                 static_cast<int>(renodx::mods::swapchain::target_color_space),
-                world.color_spaces.empty() ? -1 : static_cast<int>(world.color_spaces.back()), sdr_linear_output, output::decided.value_or(-1));
+                world.color_spaces.empty() ? -1 : static_cast<int>(world.color_spaces.back()), sdr_linear_output, output::decided.load().value_or(-1));
   }
   return shown;
 }
@@ -734,12 +737,12 @@ static int FollowNoAnswer() {
       Present(&chain, 2.);
       const auto kept_ini = ini;
       const auto kept_encoding = shader_encoding;
-      const auto kept_decided = output::decided;
+      const auto kept_decided = output::decided.load();
       const auto kept_space = renodx::mods::swapchain::target_color_space;
       world.answers = false;
       world.SetHdr(!from_hdr);
       Present(&chain, 3.);
-      CHECK(shader_encoding == kept_encoding && output::decided == kept_decided && renodx::mods::swapchain::target_color_space == kept_space);
+      CHECK(shader_encoding == kept_encoding && output::decided.load() == kept_decided && renodx::mods::swapchain::target_color_space == kept_space);
       CHECK(ini == kept_ini && output::following.pending);
     }
   }
@@ -805,6 +808,22 @@ static int FollowRefusedAtStart() {
       Present(&chain, 2.);
       CHECK(!output::following.pending);
     }
+  }
+  // Refused, and Windows gives no answer: SDR's picture too, until there is one. A float chain has scRGB's colour space from
+  // its start and keeps the picture it was made with.
+  for (const int setting : {output::HDR10, output::SCRGB}) {
+    Fresh();
+    StartFollowing(setting);
+    world.accepts = false;
+    world.answers = false;
+    Chain chain;
+    Make(&chain);
+    Present(&chain, 2.);
+    CHECK(setting == output::HDR10 ? Shows(output::SDR, SDR_SPACE) : Shows(output::SCRGB, SCRGB_SPACE));
+    world.accepts = true;
+    world.answers = true;
+    Present(&chain, 2.);
+    CHECK(setting == output::HDR10 ? Shows(output::HDR10, HDR10_SPACE) : Shows(output::SCRGB, SCRGB_SPACE));
   }
   std::printf("PASS follow: a colour space refused at the chain's start is set as soon as it is taken\n");
   return 0;
@@ -901,6 +920,54 @@ static int FollowBesideOthers() {
   Present(&float_chain);
   CHECK(Shows(output::HDR10, HDR10_SPACE));
   std::printf("PASS follow: another chain in the process keeps nothing of the game's output, nor its place\n");
+  return 0;
+}
+
+// 16: a tool's upgraded chain presents between the end of the game's chain and its next one, from a window on the same
+// display or on one without HDR: the game's window is still there, so the tool's chain never takes the place.
+static int FollowToolWindow() {
+  const HWND game_window = reinterpret_cast<HWND>(static_cast<uintptr_t>(1));
+  const HWND tool_window = reinterpret_cast<HWND>(static_cast<uintptr_t>(2));
+  for (const HMONITOR tool_monitor : {SECOND_MONITOR, FIRST_MONITOR}) {
+    Fresh();
+    StartFollowing(output::AUTO);
+    world.hdr[SECOND_MONITOR] = false;
+    world.windows = {game_window, tool_window};
+    Chain game;
+    game.window = game_window;
+    Chain tool;
+    tool.window = tool_window;
+    const auto tool_presents = [&tool, tool_monitor] {
+      world.monitor = tool_monitor;
+      Present(&tool);
+      world.monitor = FIRST_MONITOR;
+    };
+    const auto both_present = [&game, &tool_presents] {
+      for (int frame = 0; frame < 240; ++frame) {
+        Present(&game);
+        tool_presents();
+      }
+    };
+    Make(&game);
+    Present(&game, 2.);
+    Make(&tool);
+    both_present();
+    Destroy(&game);
+    tool_presents();
+    CHECK(output::followed_chain == nullptr);
+    Make(&game);
+    both_present();
+    CHECK(output::followed_chain == &game && Shows(output::HDR10, HDR10_SPACE) && game.color_space == HDR10_SPACE);
+    world.SetHdr(false);
+    both_present();
+    CHECK(Shows(output::SDR, SDR_SPACE) && game.color_space == SDR_SPACE);
+    // The game's window is gone too: the next chain is another window's.
+    Destroy(&game);
+    world.windows.erase(game_window);
+    tool_presents();
+    CHECK(output::followed_chain == &tool);
+  }
+  std::printf("PASS follow: a chain of another window takes the place only once the game's window is gone\n");
   return 0;
 }
 
@@ -1132,7 +1199,7 @@ int main(int argc, char** argv) {
       || NotConfigured() != 0 || GameOwnedOutput() != 0 || DefaultHdr() != 0 || RyseConfig() != 0) {
     return 1;
   }
-  const int follow_failures = FollowSwitch() + FollowDisplays() + FollowNoAnswer() + FollowRefused() + FollowRefusedAtStart() + FollowOtherChains() + FollowBesideOthers() + FollowFactory() + FollowQuestions()
+  const int follow_failures = FollowSwitch() + FollowDisplays() + FollowNoAnswer() + FollowRefused() + FollowRefusedAtStart() + FollowOtherChains() + FollowBesideOthers() + FollowToolWindow() + FollowFactory() + FollowQuestions()
                               + FollowPresets() + FollowMinimised() + FollowOff();
   if (follow_failures != 0) {
     std::printf("%d Follow rows failed\n", follow_failures);
