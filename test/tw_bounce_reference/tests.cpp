@@ -1320,8 +1320,10 @@ struct CellResult {
 // (light_bounce_denoise). A recorded frame (or a room) drawn as a surface through every one of its pixels (the sky left out),
 // from a camera that moves; boxes the size of soldiers walk over it in one take. The measure is the harness's flicker
 // (rt_harness quality_mode.hpp:61, the mean |Y(t) - Y(t-1)| over a common mean) along the surface: a bounce texel against the
-// same spot a frame earlier (light_bounce_history.hlsli's own test, all four texels kept), each form's settled light (the mean
-// of its 64 noise frames at that very camera place) taken off both frames.
+// same spot a frame earlier (light_bounce_history.hlsli's own test, all four texels kept). Printed beside it: the same less each
+// form's settled light (the mean of its 64 noise frames at that very camera place), which shimmers with the texels where the
+// filter has already removed that. The control: A with 2 directions has A's light and less noise, A must read worse than it
+// (fewer samples are no control: they find less light, so their noise is smaller too).
 using Matrix = std::array<std::array<double, 4>, 4>;  // of row vectors
 
 Matrix operator*(const Matrix& a, const Matrix& b) {
@@ -1518,7 +1520,7 @@ ComPtr<ID3DBlob> CompileText(const std::string& source, const char* entry, const
 
 struct MotionArm {
   Arm arm;
-  UINT steps = 32;
+  UINT directions = 1;
 };
 
 int Motion(const Passes& passes, const std::string& name, const Camera& base, const Texture& light, const Texture& normal, const Texture& depth,
@@ -1721,6 +1723,7 @@ int Motion(const Passes& passes, const std::string& name, const Camera& base, co
         Invalid(off_places <= 1.0, "   CONTROL drawn from the recorded place: %.3f %% of the pixels off the recorded depth by over 1 %%", off_places);
       }
       // The prepare and its levels.
+      lb.slices = 1;
       SetConstants(11, camera.data(), sizeof(camera));
       SetConstants(10, last_camera.data(), sizeof(last_camera));
       lb.steps = 32, lb.history = 0, lb.checkerboard = 0, lb.frame = 0;
@@ -1736,7 +1739,7 @@ int Motion(const Passes& passes, const std::string& name, const Camera& base, co
       for (size_t a = 0; a < arms.size(); ++a) {
         const Arm& arm = arms[a].arm;
         State& state = states[a];
-        lb.steps = static_cast<float>(arms[a].steps);
+        lb.slices = static_cast<float>(arms[a].directions);
         Views views = {{46, lit[(arm.light == LightForm::MEAN) ? 0 : 1].srv.Get()}, {47, ((arm.inputs == Inputs::PLANE) ? plane_geometry : geometry).srv.Get()}};
         if (arm.inputs == Inputs::PLANE) views.emplace_back(48, receiver.srv.Get());
         const auto trace = [&](const Texture& target, const Texture& history, UINT frame, bool filtered) {
@@ -1802,11 +1805,11 @@ int Motion(const Passes& passes, const std::string& name, const Camera& base, co
             const double count = std::bit_cast<float>(texel[3]);
             if (!(count > 0)) continue;
             change += std::bit_cast<float>(texel[0]), whole += std::bit_cast<float>(texel[1]), light_sum += std::bit_cast<float>(texel[2]), samples += count;
-            each.push_back(std::bit_cast<float>(texel[0]) / count);
+            each.push_back(std::bit_cast<float>(texel[1]) / count);
           }
           std::nth_element(each.begin(), each.begin() + static_cast<std::ptrdiff_t>(each.size() * 99 / 100), each.end());
           own_mean[a][mode] = light_sum / samples;
-          read[a][mode][r] = {change / samples, whole / samples, change / light_sum, each[each.size() * 99 / 100]};
+          read[a][mode][r] = {change / samples, whole / samples, whole / light_sum, each[each.size() * 99 / 100]};
           spots = each.size();
         }
       }
@@ -1815,18 +1818,18 @@ int Motion(const Passes& passes, const std::string& name, const Camera& base, co
       const double common = own_mean[A_ARM][mode];
       double low = 1e30;
       double high = 0;
-      for (const auto& run : read[A_ARM][mode]) low = std::min(low, run[0] / common), high = std::max(high, run[0] / common);
+      for (const auto& run : read[A_ARM][mode]) low = std::min(low, run[1] / common), high = std::max(high, run[1] / common);
       const double tolerance = high - low;
       double held = 0;
-      for (const auto& run : read[A_ARM][mode]) held += run[0] / common / RUNS;
+      for (const auto& run : read[A_ARM][mode]) held += run[1] / common / RUNS;
       std::printf("  -- %s, %s, %s: %zu spots, tolerance %.4f %%\n", name.c_str(), take.c_str(), MODE_NAMES[mode], spots, 100 * tolerance);
       for (size_t a = 0; a < arms.size(); ++a) {
         std::array<double, 4> mean = {};
         for (const auto& run : read[a][mode]) {
           for (int i = 0; i < 4; ++i) mean[i] += run[i] / ((i == 2) ? 1 : common) / RUNS;
         }
-        const bool holds = mean[0] <= held + tolerance;
-        std::printf("     %-26s flicker %8.4f %% | whole change %8.4f %% | over its own light %8.4f %% | worst 1 %% of spots %8.4f %% | settled light x %.3f | %s\n",
+        const bool holds = mean[1] <= held + tolerance;
+        std::printf("     %-26s less the settled light's %8.4f %% | flicker %8.4f %% | over its own light %8.4f %% | worst 1 %% of spots %8.4f %% | settled light x %.3f | %s\n",
                     arms[a].arm.name.c_str(), 100 * mean[0], 100 * mean[1], 100 * mean[2], 100 * mean[3], own_mean[a][mode] / common,
                     (a == A_ARM) ? "-" : (holds ? "holds" : "MORE THAN A"));
         std::printf("@flicker\t%s\t%s\t%s\t%s\t%.6f\t%.6f\t%.6f\t%.6f\t%.6f\t%d\n", name.c_str(), take.c_str(), MODE_NAMES[mode], arms[a].arm.name.c_str(), 100 * mean[0],
@@ -2401,11 +2404,12 @@ int main(int argc, char** argv) {
     std::vector<MotionArm> moving = {
         {{.name = "today", .mutations = {}}},
         {published},
-        {{.name = "B before its fix", .mutations = OwnForm({F1, reach, DENSITY}, Element(DISK_REACH, "1.f")), .inputs = Inputs::PLANE, .light = LightForm::LEVELS_PICKED}},
         {{.name = "B", .mutations = OwnForm({F1, reach, DENSITY}, Element(DISK_REACH, "1.f", false, true)), .inputs = Inputs::PLANE, .light = LightForm::LEVELS_PICKED}},
-        {published, 8},
+        {published, 2},  // the control: the same light on average, about half the noise's variance
     };
-    moving.back().arm.name = "CONTROL A, 8 samples";
+    moving.back().arm.name = "CONTROL A, 2 directions";
+    moving.push_back({moving[2].arm, 2});
+    moving.back().arm.name = "B, 2 directions";
     for (MotionArm& arm : moving) {
       bool found = true;
       arm.arm.shader = PixelShader(Compile("light_bounce_trace.ps_5_0.hlsl", "ps_5_0", arm.arm.mutations, &found));
