@@ -1,5 +1,5 @@
 // Shogun 2's own ray tracing and helper-upscaler compute shaders (src/games/twshogun2completeedition) on the GPU.
-// tests <repo root> <DLSS input capture folder>
+// tests <repo root> <DLSS input capture folder, or none: a made picture>
 // 1. rt_sun (Shogun 2's own) with the 2026-11-14 data run's three sun draws (battle, sea, campaign: lighting_VS_PS,
 //    the camera, environment_PS) and synthetic harmonics against the sun shaders' ambient (TestSun).
 // 2. upscale_inputs with the capture's frame 0 (render 2560x1440: RGBA16F colour, R24G8 depth, RG16F motion, NGX motion
@@ -32,6 +32,7 @@
 //     the environment under Ray-Traced Specular Occlusion, the radiance (t9) unread under the rays' reflections (TestResolve;
 //     the csos' folder third).
 // 22. rt_ambient_into_game (Ray-Traced AO into the game's SSAO target for its other readers) (TestAmbientIntoGame).
+// 23. rt_guides (TestGuides).
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
@@ -344,7 +345,33 @@ static void TestSun(const std::string& games) {
   }
 }
 
+// "none" for the capture folder: a made picture of 2560 x 1440 in its formats (its colour by turns below 0, its depth 1 down to 0.2,
+// its motion never 0).
+static std::vector<uint8_t> Made(const std::string& path, UINT* width, UINT* height) {
+  *width = 2560;
+  *height = 1440;
+  const size_t pixels = static_cast<size_t>(*width) * *height;
+  std::mt19937 random(20261222);
+  if (path.ends_with("depth.bin")) {
+    std::vector<uint32_t> depth(pixels);
+    for (size_t pixel = 0; pixel < pixels; ++pixel) {
+      depth[pixel] = (random() << 24) | (0xFFFFFFu - (static_cast<uint32_t>(pixel / *width) * 9000u) - (random() % 4096u));
+    }
+    const auto* bytes = reinterpret_cast<const uint8_t*>(depth.data());
+    return {bytes, bytes + (depth.size() * 4)};
+  }
+  // Halves: a random sign and fraction, the exponent of 2^-6 to 2^9.
+  std::vector<uint16_t> halves(pixels * (path.ends_with("color.bin") ? 4 : 2));
+  std::ranges::generate(halves, [&random] {
+    const uint32_t bits = random();
+    return static_cast<uint16_t>(((bits % 8u == 0u) ? 0x8000u : 0u) | ((9u + ((bits >> 8) % 16u)) << 10) | ((bits >> 16) & 0x3FFu));
+  });
+  const auto* bytes = reinterpret_cast<const uint8_t*>(halves.data());
+  return {bytes, bytes + (halves.size() * 2)};
+}
+
 static std::vector<uint8_t> Load(const std::string& path, UINT* width, UINT* height) {
+  if (path.starts_with("none/")) return Made(path, width, height);
   std::ifstream file(path, std::ios::binary);
   std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
   if (bytes.size() < 16) {
@@ -868,28 +895,66 @@ static ComPtr<ID3D11ShaderResourceView> Srv(ID3D11Resource* resource) {
   return view;
 }
 
-static void TestWaterPlane(const std::string& games) {
-  const auto shader = Compile(games + "/twshogun2completeedition/rt_water_plane.cs_5_0.hlsl");
-  constexpr UINT WIDTH = 3840;
-  constexpr UINT HEIGHT = 2160;
-  constexpr double CAMERA_HEIGHT = 50.0;
-  constexpr double FOCAL = 1.5;
-  const double a = 1000.0 / 999.0;
-  const double b = -a;
-  // clip = (x, y, z, 1) M: looking down from (0, 50, 0), screen up along +z, depth a + b / (50 - y); its columns at c10-13.
-  const std::array<std::array<double, 4>, 4> matrix = {
-      {{FOCAL, 0, 0, 0}, {0, 0, -a, -1}, {0, FOCAL, 0, 0}, {0, 0, (a * CAMERA_HEIGHT) + b, CAMERA_HEIGHT}}};
+// camera_VS_PS looking down from (0, DOWN_HEIGHT, 0), screen up along +z: clip = (x, y, z, 1) M (its columns at c10-13, its inverse's
+// at c30-33), the depth DownDepth's, g_viewport_dimensions at c38.
+constexpr double DOWN_HEIGHT = 50.0;
+constexpr double DOWN_FOCAL = 1.5;
+constexpr double DOWN_DEPTH = 1000.0 / 999.0;
+
+static float DownDepth(double y) {
+  return static_cast<float>(DOWN_DEPTH - (DOWN_DEPTH / (DOWN_HEIGHT - y)));
+}
+
+static ComPtr<ID3D11Buffer> DownCamera(UINT width, UINT height) {
+  const std::array<std::array<double, 4>, 4> matrix = {{{DOWN_FOCAL, 0, 0, 0},
+                                                       {0, 0, -DOWN_DEPTH, -1},
+                                                       {0, DOWN_FOCAL, 0, 0},
+                                                       {0, 0, (DOWN_DEPTH * DOWN_HEIGHT) - DOWN_DEPTH, DOWN_HEIGHT}}};
   const auto inverse = Inverse(matrix);
-  std::array<float, 34 * 4> camera = {};
-  camera[1] = static_cast<float>(CAMERA_HEIGHT);
+  std::array<float, 39 * 4> camera = {};
+  camera[1] = static_cast<float>(DOWN_HEIGHT);
   for (int row = 0; row < 4; ++row) {
     for (int column = 0; column < 4; ++column) {
       camera[((10 + column) * 4) + row] = static_cast<float>(matrix[row][column]);
       camera[((30 + column) * 4) + row] = static_cast<float>(inverse[row][column]);
     }
   }
-  const auto camera_buffer = Constants(camera.data(), sizeof(camera));
-  const auto depth_at = [&](double y) { return static_cast<float>(a + (b / (CAMERA_HEIGHT - y))); };
+  const std::array<float, 4> viewport = {static_cast<float>(width), static_cast<float>(height), 1.f / static_cast<float>(width), 1.f / static_cast<float>(height)};
+  std::ranges::copy(viewport, camera.begin() + (38 * 4));
+  return Constants(camera.data(), sizeof(camera));
+}
+
+// The way from a pixel's surface to DownCamera's camera, whatever its depth.
+static std::array<double, 3> DownToCamera(UINT x, UINT y, UINT width, UINT height) {
+  const double right = (((x + 0.5) / width * 2.0) - 1.0) / DOWN_FOCAL;
+  const double up = (1.0 - ((y + 0.5) / height * 2.0)) / DOWN_FOCAL;
+  const double length = std::sqrt((right * right) + 1.0 + (up * up));
+  return {-right / length, 1.0 / length, -up / length};
+}
+
+// Ray Reconstruction's specular albedo in 8 bits (not rounded), written from NVIDIA's DLSS-RR Integration Guide 310.9.16, Appendix
+// "Specular Albedo Calculation" (EnvBRDFApprox2, alpha = roughness^2), not from ours. `f0_green`: its rule for a reflectance of 0.
+static double SpecularGuide(double f0, double f0_green, double roughness, double n_dot_v) {
+  const double alpha = roughness * roughness;
+  const double cosine = std::fabs(n_dot_v);
+  const double cosine2 = cosine * cosine;
+  const double cosine3 = cosine2 * cosine;
+  const double alpha3 = alpha * alpha * alpha;
+  const double bias = ((0.99044 - (1.28514 * cosine)) + ((1.29678 - (0.755907 * cosine)) * alpha))
+                      / ((1.0 + (2.92338 * cosine) + (59.4188 * cosine3)) + ((20.3225 - (27.0302 * cosine) + (222.592 * cosine3)) * alpha)
+                         + ((121.563 + (626.13 * cosine) + (316.627 * cosine3)) * alpha3));
+  const double scale = ((0.0365463 + (3.32707 * cosine)) + ((9.0632 - (9.04756 * cosine)) * alpha))
+                       / ((1.0 + (3.59685 * cosine2) - (1.36772 * cosine3)) + ((9.04401 - (16.3174 * cosine2) + (9.22949 * cosine3)) * alpha)
+                          + ((5.56589 + (19.7886 * cosine2) - (20.2123 * cosine3)) * alpha3));
+  return 255.0 * std::clamp((f0 * std::max(scale, 0.0)) + std::max(bias * std::clamp(f0_green * 50.0, 0.0, 1.0), 0.0), 0.0, 1.0);
+}
+
+static void TestWaterPlane(const std::string& games) {
+  const auto shader = Compile(games + "/twshogun2completeedition/rt_water_plane.cs_5_0.hlsl");
+  constexpr UINT WIDTH = 3840;
+  constexpr UINT HEIGHT = 2160;
+  const auto camera_buffer = DownCamera(WIDTH, HEIGHT);
+  const auto depth_at = DownDepth;
   constexpr size_t PIXELS = static_cast<size_t>(WIDTH) * HEIGHT;
   std::vector<float> depth(PIXELS);
   std::vector<float> meshes(PIXELS, 1.f);
@@ -958,8 +1023,10 @@ static void TestWaterPlane(const std::string& games) {
       }
       marked += (mask[pixel] == 255) ? 1 : 0;
       by_mesh += (mask[pixel] == 255 && meshes[pixel] == surface_depth) ? 1 : 0;
+      const double specular_guide =
+          SpecularGuide(0.02, 0.02, 0.03, DownToCamera(static_cast<UINT>(pixel % WIDTH), static_cast<UINT>(pixel / WIDTH), WIDTH, HEIGHT)[1]);
       const bool water_ok = std::fabs(surface_depth - expected[pixel]) < 1e-5f && mask[pixel] == 255 && normal[0] == 0.f && normal[1] == 1.f
-                            && normal[2] == 0.f && roughness[pixel] == 8 && specular[pixel * 4] == 5;
+                            && normal[2] == 0.f && roughness[pixel] == 8 && std::fabs(specular[pixel * 4] - specular_guide) <= 1.0;
       const bool land_ok = surface_depth == depth[pixel] && mask[pixel] == 0 && normal[1] == 9.f && roughness[pixel] == 0x80 && specular[pixel * 4] == 0x80;
       bad += ((expected[pixel] != 0.f) ? water_ok : land_ok) ? 0 : 1;
     }
@@ -970,6 +1037,111 @@ static void TestWaterPlane(const std::string& games) {
   CHECK(soft_bad == 0, "Softer Water Reflections: %zu pixels' roughness not 15 on water / kept elsewhere", soft_bad);
   std::printf("rt_water_plane %ux%u: %zu water pixels (%zu the meshes') their depth and guides, the rest kept; 0 in the control; "
               "Softer Water Reflections' roughness 0.06 on them alone\n", WIDTH, HEIGHT, marked, by_mesh);
+}
+
+// 23. rt_guides (Ray Reconstruction's and the rays' guides) on a synthetic G-buffer: roughness and metal by the pixel's column, the
+//     normal by its row, the top quarter sky: diffuse albedo, NVIDIA's specular albedo, normal and roughness of each pixel against the
+//     formulas, NVIDIA's defaults in the sky (0.5, 0, 0, 0). CONTROL: the bare F0 (the guide before) must differ.
+static void TestGuides(const std::string& games) {
+  const auto shader = Compile(games + "/twshogun2completeedition/rt_guides.cs_5_0.hlsl");
+  constexpr UINT WIDTH = 1280;
+  constexpr UINT HEIGHT = 720;
+  constexpr size_t PIXELS = static_cast<size_t>(WIDTH) * HEIGHT;
+  constexpr double PI = 3.14159265358979;
+  constexpr std::array<double, 3> COLOUR = {0.8, 0.45, 0.1};
+  std::vector<float> normal_angles(PIXELS * 4);
+  std::vector<float> colour(PIXELS * 4);
+  std::vector<float> constants(PIXELS * 4);
+  std::vector<float> depth(PIXELS);
+  const auto metal_at = [](UINT x) { return static_cast<double>((x / 5) % 5) / 4.0; };
+  const auto gloss_at = [](UINT x) { return static_cast<double>(x % 5) / 4.0; };
+  for (UINT y = 0; y < HEIGHT; ++y) {
+    for (UINT x = 0; x < WIDTH; ++x) {
+      const size_t pixel = (static_cast<size_t>(y) * WIDTH) + x;
+      normal_angles[pixel * 4] = 0.55f + (0.4f * static_cast<float>(y % 16) / 16.f);
+      normal_angles[(pixel * 4) + 1] = static_cast<float>(y % 7) / 7.f;
+      for (size_t channel = 0; channel < 3; ++channel) colour[(pixel * 4) + channel] = static_cast<float>(COLOUR[channel]);
+      constants[pixel * 4] = static_cast<float>(metal_at(x));
+      constants[(pixel * 4) + 1] = static_cast<float>(gloss_at(x));
+      depth[pixel] = (y < HEIGHT / 4) ? 1.f : DownDepth(2.0);
+    }
+  }
+  const auto wide = [&](const std::vector<float>& data) {
+    return Srv(Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, data.data(), WIDTH * 16, D3D11_BIND_SHADER_RESOURCE).Get());
+  };
+  const std::array<ComPtr<ID3D11ShaderResourceView>, 4> inputs = {
+      wide(normal_angles), wide(colour), wide(constants),
+      Srv(Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, depth.data(), WIDTH * 4, D3D11_BIND_SHADER_RESOURCE).Get())};
+  const std::vector<float> nines(PIXELS * 4, 9.f);
+  const std::vector<uint8_t> grey(PIXELS * 4, 0x33);
+  const std::array<ComPtr<ID3D11Texture2D>, 4> targets = {
+      Texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, grey.data(), WIDTH * 4, D3D11_BIND_UNORDERED_ACCESS),
+      Texture(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, grey.data(), WIDTH * 4, D3D11_BIND_UNORDERED_ACCESS),
+      Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, nines.data(), WIDTH * 16, D3D11_BIND_UNORDERED_ACCESS),
+      Texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, grey.data(), WIDTH, D3D11_BIND_UNORDERED_ACCESS)};
+  std::array<ComPtr<ID3D11UnorderedAccessView>, 4> views;
+  std::ranges::transform(targets, views.begin(), [](const auto& target) { return Uav(target.Get()); });
+  const std::array<ID3D11ShaderResourceView*, 4> read = {inputs[0].Get(), inputs[1].Get(), inputs[2].Get(), inputs[3].Get()};
+  const std::array<ID3D11UnorderedAccessView*, 4> written = {views[0].Get(), views[1].Get(), views[2].Get(), views[3].Get()};
+  const auto camera = DownCamera(WIDTH, HEIGHT);
+  context->CSSetShader(shader.Get(), nullptr, 0);
+  context->CSSetConstantBuffers(0, 1, camera.GetAddressOf());
+  context->CSSetShaderResources(0, static_cast<UINT>(read.size()), read.data());
+  context->CSSetUnorderedAccessViews(0, static_cast<UINT>(written.size()), written.data(), nullptr);
+  context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
+  context->ClearState();
+  const auto diffuse = Read(targets[0].Get(), 4);
+  const auto specular = Read(targets[1].Get(), 4);
+  const auto normals = Read(targets[2].Get(), 16);
+  const auto roughness = Read(targets[3].Get(), 1);
+  size_t sky_bad = 0, diffuse_bad = 0, specular_bad = 0, normal_bad = 0, roughness_bad = 0, bare_differs = 0, ground = 0;
+  for (UINT y = 0; y < HEIGHT; ++y) {
+    for (UINT x = 0; x < WIDTH; ++x) {
+      const size_t pixel = (static_cast<size_t>(y) * WIDTH) + x;
+      std::array<float, 4> normal = {};
+      std::memcpy(normal.data(), normals.data() + (pixel * 16), 16);
+      if (depth[pixel] == 1.f) {
+        const bool grey_diffuse = std::abs(diffuse[pixel * 4] - 128) <= 1 && std::abs(diffuse[(pixel * 4) + 2] - 128) <= 1;
+        const bool black = specular[pixel * 4] == 0 && specular[(pixel * 4) + 1] == 0 && specular[(pixel * 4) + 2] == 0 && roughness[pixel] == 0;
+        sky_bad += (grey_diffuse && black && normal[0] == 0.f && normal[1] == 0.f && normal[2] == 0.f) ? 0 : 1;
+        continue;
+      }
+      ++ground;
+      const double tilt = (normal_angles[pixel * 4] * PI) - (PI / 2.0);
+      const double turn = (normal_angles[(pixel * 4) + 1] * 2.0 * PI) - PI;
+      const std::array<double, 3> expected_normal = {std::cos(turn) * std::cos(tilt), std::sin(tilt), std::sin(turn) * std::cos(tilt)};
+      const auto to_camera = DownToCamera(x, y, WIDTH, HEIGHT);
+      double n_dot_v = 0.0;
+      bool normal_ok = true;
+      for (size_t axis = 0; axis < 3; ++axis) {
+        n_dot_v += expected_normal[axis] * to_camera[axis];
+        normal_ok = normal_ok && std::fabs(normal[axis] - expected_normal[axis]) < 1e-3;
+      }
+      normal_bad += normal_ok ? 0 : 1;
+      const double metal = metal_at(x);
+      const double rough = 1.0 - gloss_at(x);
+      roughness_bad += (std::fabs(roughness[pixel] - (rough * 255.0)) <= 1.0) ? 0 : 1;
+      const double f0_green = 0.04 + ((COLOUR[1] - 0.04) * metal);
+      bool diffuse_ok = true;
+      bool specular_ok = true;
+      bool bare = true;
+      for (size_t channel = 0; channel < 3; ++channel) {
+        const double f0 = 0.04 + ((COLOUR[channel] - 0.04) * metal);
+        diffuse_ok = diffuse_ok && std::fabs(diffuse[(pixel * 4) + channel] - (COLOUR[channel] * (1.0 - metal) * 0.96 * 255.0)) <= 1.0;
+        specular_ok = specular_ok && std::fabs(specular[(pixel * 4) + channel] - SpecularGuide(f0, f0_green, rough, n_dot_v)) <= 1.0;
+        bare = bare && std::fabs(specular[(pixel * 4) + channel] - (f0 * 255.0)) <= 1.0;
+      }
+      diffuse_bad += diffuse_ok ? 0 : 1;
+      specular_bad += specular_ok ? 0 : 1;
+      bare_differs += bare ? 0 : 1;
+    }
+  }
+  CHECK(sky_bad == 0, "%zu sky pixels not NVIDIA's defaults", sky_bad);
+  CHECK(diffuse_bad == 0 && specular_bad == 0 && normal_bad == 0 && roughness_bad == 0, "diffuse %zu, specular %zu, normal %zu, roughness %zu of %zu",
+        diffuse_bad, specular_bad, normal_bad, roughness_bad, ground);
+  CHECK(bare_differs * 2 > ground, "CONTROL: the bare F0 differs at only %zu of %zu", bare_differs, ground);
+  std::printf("rt_guides %ux%u: %zu surface pixels the formulas', the sky NVIDIA's defaults; the bare F0 differs at %zu\n", WIDTH, HEIGHT, ground,
+              bare_differs);
 }
 
 // A water pixel shader of the game's and ours (shaders/), what their draw needs: the vertex shader giving their inputs,
@@ -3642,7 +3814,7 @@ static void TestAmbientIntoGame(const std::string& games) {
 
 int main(int argc, char** argv) {
   if (argc < 3) {
-    std::printf("tests <repo root> <capture folder>\n");
+    std::printf("tests <repo root> <capture folder or none>\n");
     return 2;
   }
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
@@ -3655,6 +3827,7 @@ int main(int argc, char** argv) {
   TestOutput(games);
   TestFoliage(games, argv[2]);
   TestWaterPlane(games);
+  TestGuides(games);
   if (argc > 3) {
     TestBillboard(games, argv[3]);
     TestImposter(games, argv[3]);

@@ -1,6 +1,6 @@
 # Shogun 2's rt_sun and upscale_inputs compute shaders on the GPU (tests.cpp): rt_sun with the 2026-11-14 data run's
 # lighting buffers, upscale_inputs with a DLSS input capture (the DLSS addon's "Capture DLSS inputs": its folder holds
-# shogun2_dlss_capture_0_*.bin; only read).
+# shogun2_dlss_capture_0_*.bin; only read), or none: a made picture.
 # -GameShaders: the folder of the game's dumped csos (0xFAAE535B, 0x03FB2979, 0xAC25DAB8, 0x8A00A1D4, 0xE3DA20D4 .vs_5_0.cso,
 # 0x16ADFD60, 0x6B8954A6, 0x5487502A, 0xE73D4A5E, 0x9B9EC116, 0x892D56F9 .ps_5_0.cso: parts 5, 6, 8, 9, 10, 11; part 18: 0x5074655A,
 # 0xC24D8705 .vs_5_0.cso with 0x91442562, 0x54F0069F .hs_5_0.cso and 0x94CEC8A9, 0x4FE62BBA .ds_5_0.cso; part 20: 0xBDFF60D4
@@ -33,7 +33,7 @@ if ($Warp) {
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
   # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_shogun2_shaders (GPU)' -Kind shared -SettleS 0 -Lock $Lock
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_shogun2_shaders (GPU)' -Kind shared -SettleS 0 -NeedVramGb 4 -NeedRamGb 3 -Lock $Lock
 } else {
   "No $lockModule`: the GPU run without the lock."
 }
