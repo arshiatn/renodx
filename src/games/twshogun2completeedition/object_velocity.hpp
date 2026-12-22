@@ -43,9 +43,14 @@ using twattila::object_motion::MotionKind;
 namespace internal {
 
 // The game's vertex shaders whose draws move on their own (tools\tw\attila_motion\port_motion.py, MOTION_DUMP=
-// dump_shader_shogun2_pack).
-constexpr std::array<twattila::object_motion::MotionShader, 7> MOTION_SHADERS = {{
+// dump_shader_shogun2_pack). Ships' own shader (rigidambientmapmesh_mtb 3E7B4490) and banner plates and crests (rigidtextureblend
+// E093C89F) place their corner as rigidstandard's 41913E64 does and have its inputs in its registers; burning ones (rigidburning
+// E872F033) take the vertex's own w. None of their pixel shaders writes the game's velocity.
+constexpr std::array<twattila::object_motion::MotionShader, 10> MOTION_SHADERS = {{
     {.hash = 0x41913E64, .motion_shader = __motion_rigid_standard, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_standard},
+    {.hash = 0x3E7B4490, .motion_shader = __motion_rigid_standard, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_standard},
+    {.hash = 0xE093C89F, .motion_shader = __motion_rigid_standard, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_standard},
+    {.hash = 0xE872F033, .motion_shader = __motion_rigid_burning, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_standard},
     {.hash = 0x0798A33F, .motion_shader = __motion_rigid_vertex_wind, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_vertex_wind},
     {.hash = 0xD5EA871E, .motion_shader = __motion_sail, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail},
     {.hash = 0xB6498207, .motion_shader = __motion_sail_symbol, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_symbol},
