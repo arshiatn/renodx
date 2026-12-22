@@ -425,9 +425,9 @@ void main(uint3 id : SV_DispatchThreadID) {
         float3 hit_normal;
         SurfacePoint hit_point;
         bool solid_inside;  // a surface met either side: specular occlusion's share (no light read)
-        counted = RefNearest(origin, direction, 1.0e4f, NO_GRASS_SMOKE, hit_distance, record_index, hit_normal, hit_point, solid_inside, overflow);
+        counted = RefNearest(origin, direction, 1.0e4f, RefInstances(NO_GRASS_SMOKE), hit_distance, record_index, hit_normal, hit_point, solid_inside, overflow);
       } else if (above && !light) {
-        counted = !RefBlocked(origin, direction, reflection_range, NO_GRASS_SMOKE, overflow);
+        counted = !RefBlocked(origin, direction, reflection_range, RefInstances(NO_GRASS_SMOKE), overflow);
       }
       if (light) {
         // RefIncoming's first ray repeats the met test's (the same query: the same hit).

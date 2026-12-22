@@ -186,10 +186,35 @@ static const uint REF_LIGHT_DISK = 1u << 15;
 // lights, RefSky past the first vertex), not the module's later one; meta.json's light_set names it (rt_d3d12.hpp
 // REF_LIGHT_SET: a change of RefEmitted or RefSky is a new id). ref_aux's lanes are REF_PATHS': w the inside hits.
 static const uint REF_REFLECT_LIGHT = 1u << 16;
+// The word's bits 17-18 (RENODX_TW_REF_MASK, rt_d3d12.hpp REF_MASKS; R-2509): which grass the rays meet. 0 no_grass: the
+// helper's own (none but the sun's rays, 0xFD, and the sky's contact, GRASS_STILL). 1 all: every ray meets everything but
+// the smoke and the still copies of swaying blades, 0xDD. [NV: every ray's mask 0xff, every instance in it (RTXPT
+// PathTracerBridgeDonut.hlsli:123, :161; its reference mode the same scene, Sample.cpp:1891).] [OURS: the two kinds left out:
+// the smoke has a pass of its own, a still copy is a second copy of the same blade.] 2 all_still: 0xFD, the control that
+// meets a swaying blade and its still copy.
+static const uint REF_MASK_SHIFT = 17u;
+static const uint REF_MASK_NO_GRASS = 0u;
+static const uint REF_MASK_ALL = 1u;
+static const uint REF_MASK_ALL_STILL = 2u;
+static const uint GRASS_STILL_COPIES = 0x20u;  // rt_d3d12.hpp GRASS_STILL_INSTANCE
 
 // A slice's break (REF_BREAK_*; 0: none).
 uint RefBreak() {
   return (ref_word >> REF_BREAK_SHIFT) & 15u;
+}
+
+// A slice's mask (REF_MASK_*).
+uint RefMask() {
+  return (ref_word >> REF_MASK_SHIFT) & 3u;
+}
+
+// The instances a slice's rays meet: `helper`'s without a mask of the run's own.
+uint RefInstances(uint helper) {
+  switch (RefMask()) {
+    case REF_MASK_ALL: return ALL_INSTANCES & ~(SMOKE | GRASS_STILL_COPIES);
+    case REF_MASK_ALL_STILL: return ALL_INSTANCES & ~SMOKE;
+    default: return helper;
+  }
 }
 
 static const float REF_PI = 3.14159265f;
@@ -403,7 +428,7 @@ float RefSunTransmittance(float3 origin, float3 direction, float range, inout ui
   ray.TMin = 0.f;
   ray.TMax = range;
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
-  query.TraceRayInline(scene, RAY_FLAG_NONE, ALL_INSTANCES & ~SMOKE, ray);
+  query.TraceRayInline(scene, RAY_FLAG_NONE, RefInstances(ALL_INSTANCES & ~SMOKE), ray);
   float transmittance = 1.f;
   uint candidates = 0u;
   while (query.Proceed()) {
@@ -502,7 +527,7 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
 }
 
 // A texel's primary surface as the reference sees it: the camera's ray toward its frozen position, to half a metre (or 8 depth steps) past it,
-// against the solids (the G-buffer's surface): its exact point and geometric normal facing the camera (false: nothing
+// against the solids (the G-buffer's surface; with a mask of the run's own the grass too): its exact point and geometric normal facing the camera (false: nothing
 // there within the half metre, or 8 depth steps, either side, a coverage gap: the position and its depth normal then); `inside`: RefNearest's.
 // `surface_point`: RefNearest's (R-1974); in a gap the position with max |p| and the depth normal (RTXPT's overload for a
 // point without a triangle, PathTracerHelpers.hlsli:34-38).
@@ -520,7 +545,7 @@ bool RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 nor
   // some steps of the 24-bit depth off (t^2 / 2^24 at Attila's near plane of 1 m; night1's far water 2.7 behind its plane, 99 % within 5.2).
   const float window = max(0.5f, distance_to * distance_to * (8.f / 16777216.f));
   const float before = min(distance_to, window);
-  const bool met = RefNearest(camera + direction * (distance_to - before), direction, before + window, NO_GRASS_SMOKE, hit_distance, record_index,
+  const bool met = RefNearest(camera + direction * (distance_to - before), direction, before + window, RefInstances(NO_GRASS_SMOKE), hit_distance, record_index,
                               hit_normal, surface_point, inside, overflow);
   surface = position.xyz;
   normal = SurfaceNormal(int2(pixel), position);
@@ -576,7 +601,7 @@ float RefSunVisibility(float3 surface, float3 normal, float2 u, inout uint overf
 }
 
 // Whether the ray from `origin` toward local light `index` (its centre `direction` at `light_distance`) reaches it,
-// stopping LIGHT_CLEARANCE short; leaves block, grass and smoke pass. With `on_disk`, REF_LIGHT_DISK and a light_size,
+// stopping LIGHT_CLEARANCE short; leaves block, grass (REF_MASK_NO_GRASS) and smoke pass. With `on_disk`, REF_LIGHT_DISK and a light_size,
 // toward one point of the light's disk instead (RefConcentricDisk: uniform by area; `u` turned by the light's index along
 // the R2 sequence so two lights' points are not the same draw; ours: each light's marginal stays uniform). Off the disk
 // the ray is cf893e33a's centre ray, the same expressions (u0a1b_, ku0a_ SHOULD: no-disk runs bit-exact as before).
@@ -591,7 +616,7 @@ bool RefLightReaches(uint index, float3 origin, float3 direction, float light_di
     light_distance = length(toward);
     direction = toward / light_distance;
   }
-  return !RefBlocked(origin, direction, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE, overflow);
+  return !RefBlocked(origin, direction, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), RefInstances(NO_GRASS_SMOKE), overflow);
 }
 
 // Every local light's direct light at a surface (pbrt's sum over all lights, each with its own ray; the first `most` of b4's:
@@ -684,7 +709,8 @@ float3 RefEmitted(SurfacePoint hit, float3 normal, uint record_index, float3 alb
 // The light arriving at `origin` along `direction` (the integral's Li): Russian roulette after REF_ROULETTE_FROM vertices,
 // REF_MAX_VERTICES at most (a path cut there counted in `cut`); one sun disk point and every local light at each vertex;
 // an escape brings the game's sky at the surface it left (RefSky; none from the first ray without Path-Traced Ambient,
-// whose screen pixel the game's ambient lights then, or where grass within GRASS_AMBIENT_RANGE blocks it, as the AO's;
+// whose screen pixel the game's ambient lights then, or, without a mask of the run's own, where grass within
+// GRASS_AMBIENT_RANGE blocks it, as the AO's;
 // the furnace's box has no sky); a hit `inside` a solid (RefNearest's) is counted in `inside` and, with REF_INSIDE_DARK,
 // ends it with no light there.
 // The first ray reaches `first_range` (the integral's), the rest 10 km. `contact`: the
@@ -703,10 +729,12 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
     float3 normal;
     SurfacePoint surface_point;
     bool solid_inside;
-    if (!RefNearest(origin, direction, (vertex == 0u) ? first_range : 1.0e4f, NO_GRASS_SMOKE, hit_distance, record_index, normal, surface_point, solid_inside,
-                    overflow)) {
+    if (!RefNearest(origin, direction, (vertex == 0u) ? first_range : 1.0e4f, RefInstances(NO_GRASS_SMOKE), hit_distance, record_index, normal, surface_point,
+                    solid_inside, overflow)) {
+      // With a mask of its own the path's ray has met the grass already: the still copies would block a second time.
       const bool sky_seen = !furnace && (vertex > 0u || ((path_flags & PATH_AMBIENT) != 0u
-                                                          && !RefBlocked(origin, direction, min(first_range, GRASS_AMBIENT_RANGE), GRASS_STILL, overflow)));
+                                                          && (RefMask() != REF_MASK_NO_GRASS
+                                                              || !RefBlocked(origin, direction, min(first_range, GRASS_AMBIENT_RANGE), GRASS_STILL, overflow))));
       if (sky_seen) {
         radiance += throughput * ((helper_sky && vertex > 0u) ? SkyLight(direction, KeptShade()) * SkyCalibration(leaving_normal) : RefSky(direction, leaving_normal));
       }
