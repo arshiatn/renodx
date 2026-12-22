@@ -1543,6 +1543,7 @@
 - [x] 12-22 19:4x: R-2617: Warhammer III: leaves, feathers and hair keep their holes in the rays by default (82 of 82 cut-outs right). One README sentence is corrected with the merge. Owner: coord.
 - [x] 12-22 19:4x: R-203: Review: NVIDIA's input bit for bit (RR guide 3.4.11, RTX Remix). 3 of 4 one-pixel sparks vanish without it and stay with it. The pixels beside sparks are 0.03 % darker, not 6 to 8 %. Its time is measured in the quiet window, then it merges. Owner: coord.
 - [x] 12-22 19:4x: R-2617: Rome II and Thrones round 4: flags and poles in the rays are right. One fault: GT-VBAO with the in-game SSAO off does nothing while our Anti-Aliasing is Off (display size 0 x 0 there). The fix is written and waits for the coders. Owner: coord.
+- [x] 12-22 19:5x: R-2409: Third review: no fault. The one pixel that missed the limit gets a better rounding, the limit stays. Two small texts (rounding, 75 MB freed when the rays go off) wait for the coders. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
