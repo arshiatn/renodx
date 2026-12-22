@@ -44,7 +44,7 @@ $twattila = Join-Path $repairRoot 'src\games\twattila'
 $stamp = Join-Path $testBuild $(if ($Whole) { 'sources_whole.txt' } else { 'sources.txt' })
 $sources = @($PSCommandPath, (Join-Path $testRoot 'tests.cpp'))
 if ($Whole) {
-  $sources += (Get-ChildItem -Path (Join-Path $twattila 'shaders\*') -Include 'reflections_blur_*.hlsl', 'ssr0[0-5]_*.hlsl').FullName
+  $sources += (Get-ChildItem -Path (Join-Path $twattila 'shaders\*') -Include 'reflections_blur_*.hlsl', 'ssr0[0-5]_*.hlsl').FullName + (Join-Path $twattila 'reflection_pixel.hlsli')
 }
 if ($RunOnly) { Assert-SourceStamp $stamp $sources } else { Remove-Item -LiteralPath $stamp -ErrorAction SilentlyContinue }
 if ($Whole -and -not $RunOnly) {
