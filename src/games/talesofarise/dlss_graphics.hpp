@@ -103,7 +103,8 @@ constexpr std::array<ModeSettings, 8> AA_MODES = {{
     {.label = "Performance (50%)", .name = "Performance", .minimum_scale = .50f, .maximum_scale = .52f, .live_percentage = 50},
     {.label = "Custom (1-100%)", .name = "Custom", .minimum_scale = .01f, .maximum_scale = 1},
     {.label = "Ultra Performance (33%)", .name = "Ultra Performance", .minimum_scale = .32f, .maximum_scale = .35f, .live_percentage = 100.f / 3.f},
-    // Not an NVIDIA SDK mode: the common 77%.
+    // [OURS, as Custom: ATN keeps both. NVIDIA's form: the modes its optimal-settings query offers (programming guide
+    // 3.2.1); DLSS also "processes arbitrary input buffer sizes" there.] The common 77%.
     {.label = "Ultra Quality (77%)", .name = "Ultra Quality", .minimum_scale = .74f, .maximum_scale = .80f, .live_percentage = 77},
 }};
 
@@ -131,6 +132,7 @@ constexpr uint32_t UPSCALE_SHADER = 0x57192B01u;
 // 114..117, TemporalAAJitter 118 (NDC), ViewSizeAndInvSize 122.
 constexpr size_t TAA_VECTORS = 52;
 constexpr size_t VIEW_VECTORS = 124;
+constexpr uint32_t VIEW_TRANSLATED_WORLD_TO_CLIP = 0;  // the jitter in it
 constexpr uint32_t VIEW_TRANSLATED_WORLD_TO_VIEW = 8;
 constexpr uint32_t VIEW_VIEW_TO_CLIP = 24;
 constexpr uint32_t VIEW_VIEW_TO_CLIP_NO_AA = 28;
@@ -139,6 +141,8 @@ constexpr uint32_t VIEW_UP = 53;
 constexpr uint32_t VIEW_RIGHT = 54;
 constexpr uint32_t VIEW_TRANSLATED_CAMERA_ORIGIN = 60;
 constexpr uint32_t VIEW_PRE_VIEW_TRANSLATION = 62;
+constexpr uint32_t VIEW_PREV_TRANSLATED_WORLD_TO_CLIP = 83;
+constexpr uint32_t VIEW_PREV_PRE_VIEW_TRANSLATION = 105;
 constexpr uint32_t VIEW_CLIP_TO_PREV_CLIP = 114;
 constexpr uint32_t VIEW_TEMPORAL_AA_JITTER = 118;
 // UE's world size (centimetres): frame generation's far plane (the projection's is at infinity).
@@ -148,8 +152,8 @@ constexpr uint32_t VIEW_SIZE_AND_INV_SIZE = 122;
 // dumped pixel shaders' samples, cb0[133].x in 53). The game leaves it 0 (UE sets it only for its temporal upscaling).
 constexpr uint32_t VIEW_MATERIAL_TEXTURE_MIP_BIAS = 133;
 
-// Texture LOD bias while DLSS renders below 100%: 0 the game's (none), 1 matched (log2(input / output)), 2 one step
-// sharper (NVIDIA's), 3 two steps sharper.
+// Texture LOD bias while an upscaler runs, at 100% too: 0 the game's (none), 1 matched (log2(input / output)), 2 one
+// step sharper (NVIDIA's), 3 two steps sharper.
 int texture_lod_bias = 2;
 // Bandai's sharpening before the TAA (HDR part, post_filters.hpp): off under DLAA / DLSS unless kept.
 bool keep_game_sharpening = false;
@@ -233,6 +237,9 @@ struct Runtime {
   bool temporal_upscaling = false;
   uint32_t temporal_shader_hash = 0;
   uint64_t last_frame = UINT64_MAX;
+  // The last upscaled frame's camera and the one before it, as its View held them (camera cuts).
+  std::array<float, 20> last_camera = {};
+  std::array<float, 20> last_previous_camera = {};
 };
 
 struct State {
@@ -319,6 +326,9 @@ struct UeEffects {
   uint64_t bounce_frame = UINT64_MAX;
   ID3D11ShaderResourceView* bounce_view = nullptr;
   uint64_t rays_bounce_frame = UINT64_MAX;
+  // The last frames Bend's shadows and GT-VBGI gave a result: Bandai's own stay out only while they do.
+  uint64_t shadows_result_frame = UINT64_MAX;
+  uint64_t bounce_result_frame = UINT64_MAX;
 } ue_effects;
 
 // Frame generation's inputs from this frame's upscaling (KeepFrame after the tone mapper), around the camera (UE's
@@ -333,7 +343,7 @@ struct FrameGenerationFrame {
 } frame_generation_frame;
 
 std::atomic<AAMode> requested_mode = AAMode::OFF;
-std::atomic<uint32_t> preset = 13u;  // NVSDK_NGX_DLSS_Hint_Render_Preset M
+std::atomic<uint32_t> preset = 12u;  // NVSDK_NGX_DLSS_Hint_Render_Preset L
 std::atomic<float> fsr_sharpness = 0.f;  // FSR's RCAS, 0-1 (0: off)
 // The page's upscaler (dlaa_bridge::UPSCALER_*) and its name.
 std::atomic<uint32_t> requested_upscaler = twattila::dlaa_bridge::UPSCALER_DLSS;
@@ -454,9 +464,9 @@ constexpr std::string_view JITTER_SCALE =
 constexpr size_t JITTER_SCALE_BRANCH = 8;
 // DLAA / DLSS use NVIDIA's pattern instead: Halton (2, 3) over the whole pixel, 8 * (output / input)^2 positions (8 for
 // DLAA, at least 32 under Ray Reconstruction; UE's is a Gaussian inside a circle, denser in the middle, r.TemporalAASamples positions, and it keeps the
-// position in a signed byte: at most 127, too few below 25%). The skipped multiply becomes two loads of the addon's sample, written every present
+// position in a signed byte: at most 127, too few below 25%). The skipped multiply becomes one load of the addon's sample, written every present
 // next to the code (rip-relative reach), and the jmp's displacement 0x12 becomes 0 (it then falls through):
-//   movss xmm7, [rip + x]; movss xmm8, [rip + y]; nop
+//   movsd xmm7, [rip + sample]; movshdup xmm8, xmm7; nop (only their lowest floats are used after it)
 // The multiply is rewritten only while the jmp skips it; the jmp itself changes one byte. UE's projection jitter and
 // TemporalJitterPixels are computed from xmm7 / xmm8 after it, so DLSS reads the same jitter from the View as always.
 constexpr size_t JITTER_SCALE_MULTIPLY = 10;
@@ -468,7 +478,7 @@ struct CameraJitter {
   talesofarise::code_patch::CodePatch patch;
   talesofarise::code_patch::CodePatch halton_multiply;
   talesofarise::code_patch::CodePatch halton_branch;
-  float* halton_sample = nullptr;  // x, y in input pixels
+  uint64_t* halton_sample = nullptr;  // two floats: x, y in input pixels
   uint32_t halton_positions = 0;
   uint32_t halton_index = 0;
   bool searched = false;
@@ -719,7 +729,7 @@ constexpr size_t SettingIndex(std::wstring_view name) {
   return std::ranges::find(GRAPHICS_SETTINGS, name, [](const GraphicsSetting& setting) { return std::wstring_view(setting.name); })
          - GRAPHICS_SETTINGS.begin();
 }
-// "Effects at output resolution" (off by default): while DLSS renders below 100%, settings sized in render pixels
+// "Effects at output resolution": while DLSS renders below 100%, settings sized in render pixels
 // follow the render scale s (render / output), so these effects keep the detail they have at 100% and cost about as
 // much: cell sizes and resolution divisors x s (nearest, at least 1), shadow texels per pixel / s (Unreal sizes object,
 // spot and point light shadows by their size in render pixels), half-resolution switches at full resolution (1 where
@@ -945,7 +955,7 @@ bool Evaluate(Frame* frame, bool replace) {
     seen_input.store(static_cast<uint64_t>(render_width) | (static_cast<uint64_t>(render_height) << 32));
     seen_frames.fetch_add(1);
   }
-  // TemporalAAJitter is in NDC; UE's jitter stays within half a pixel.
+  // TemporalAAJitter is in NDC. src: DLSS programming guide 3.7.3: the offset is between -0.5 and +0.5 pixel.
   const std::array<float, 2> pixel_jitter = {view[VIEW_TEMPORAL_AA_JITTER][0] * render_width / 2,
                                              -view[VIEW_TEMPORAL_AA_JITTER][1] * render_height / 2};
   if (!std::isfinite(render_width) || !std::isfinite(render_height)
@@ -955,7 +965,7 @@ bool Evaluate(Frame* frame, bool replace) {
       || !std::isfinite(view_size[2]) || !std::isfinite(view_size[3])
       || std::abs(view_size[2] * render_width - 1.f) > 0.0010000911f || std::abs(view_size[3] * render_height - 1.f) > .001f
       || !std::isfinite(pixel_jitter[0]) || !std::isfinite(pixel_jitter[1])
-      || std::abs(pixel_jitter[0]) > 1 || std::abs(pixel_jitter[1]) > 1) {
+      || std::abs(pixel_jitter[0]) > 0.501f || std::abs(pixel_jitter[1]) > 0.501f) {
     SetStatus("Game TAA: unsupported temporal view layout", frame->generation);
     return false;
   }
@@ -1139,15 +1149,36 @@ bool Evaluate(Frame* frame, bool replace) {
   const bool nvidia_model = use.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS + 1;
   // UE's camera (row vectors, centimetres around the camera: the translated world): the view, and the projection without
   // its jitter with the depth turned forward as the bridge's is (1 - the device depth: z' = w - z; near 0, infinity 1).
-  std::array<float, 16> world_to_view = {};
+  std::array<float, 16> translated_world_to_view = {};
   std::array<float, 16> view_to_clip = {};
   for (size_t row = 0; row < 4; ++row) {
-    std::memcpy(&world_to_view[row * 4], frame->view[VIEW_TRANSLATED_WORLD_TO_VIEW + row].data(), 16);
+    std::memcpy(&translated_world_to_view[row * 4], frame->view[VIEW_TRANSLATED_WORLD_TO_VIEW + row].data(), 16);
     std::memcpy(&view_to_clip[row * 4], frame->view[VIEW_VIEW_TO_CLIP_NO_AA + row].data(), 16);
     view_to_clip[(row * 4) + 2] = view_to_clip[(row * 4) + 3] - view_to_clip[(row * 4) + 2];
   }
-  // UE 4.21's TAA buffer has no camera-cut flag (UE 4.26: b0[0].z); cuts are not detected yet.
-  constexpr bool camera_cut = false;
+  // Ray Reconstruction's world to view (integration guide 3.4.9) moves with the camera: PreViewTranslation first.
+  std::array<float, 16> world_to_view = translated_world_to_view;
+  const auto& pre_view_translation = frame->view[VIEW_PRE_VIEW_TRANSLATION];
+  for (size_t column = 0; column < 4; ++column) {
+    for (size_t row = 0; row < 3; ++row) {
+      world_to_view[12 + column] += pre_view_translation[row] * translated_world_to_view[(row * 4) + column];
+    }
+  }
+  // Camera cuts by the engine's own word: on a cut (also a time reset or a very large camera movement) UE makes this
+  // frame's camera, jitter included, its previous one and drops its TAA's history (exe+0x1A873C9-0x1A87756). Otherwise the
+  // previous camera is the last frame's (another jitter, or a still camera without jitter: then the same as the last
+  // frame's own). A paused world keeps an old previous camera, which can match by chance: unchanged since the last frame.
+  const auto camera_of = [&view](uint32_t matrix, uint32_t translation) {
+    std::array<float, 20> camera = {};
+    std::memcpy(camera.data(), view[matrix].data(), 64);
+    std::memcpy(camera.data() + 16, view[translation].data(), 12);
+    return camera;
+  };
+  const auto camera = camera_of(VIEW_TRANSLATED_WORLD_TO_CLIP, VIEW_PRE_VIEW_TRANSLATION);
+  const auto previous_camera = camera_of(VIEW_PREV_TRANSLATED_WORLD_TO_CLIP, VIEW_PREV_PRE_VIEW_TRANSLATION);
+  const bool camera_cut = previous_camera == camera && camera != runtime.last_camera && previous_camera != runtime.last_previous_camera;
+  runtime.last_camera = camera;
+  runtime.last_previous_camera = previous_camera;
   const bool restart = runtime.last_frame == UINT64_MAX;
   const bool skipped = !restart && frame->frame != runtime.last_frame + 1;
   const bool reset = camera_cut || restart || skipped;
@@ -1181,7 +1212,7 @@ bool Evaluate(Frame* frame, bool replace) {
     } constants = {
         .width = frame->render_width,
         .height = frame->render_height,
-        .pixel_jitter = (frame->temporal_upscaling ? frame->pixel_jitter : std::array<float, 2>{}),
+        .pixel_jitter = frame->pixel_jitter,
         .copy_color = 1u,
         .particle_mask = (translucency ? 1u : 0u),
         .previous_particle_mask_valid = ((translucency && runtime.particle_mask_valid) ? 1u : 0u),
@@ -1290,7 +1321,7 @@ bool Evaluate(Frame* frame, bool replace) {
     std::array<float, 16> view_projection = {};
     for (size_t row = 0; row < 4; ++row) {
       for (size_t column = 0; column < 4; ++column) {
-        for (size_t k = 0; k < 4; ++k) view_projection[(row * 4) + column] += world_to_view[(row * 4) + k] * view_to_clip[(k * 4) + column];
+        for (size_t k = 0; k < 4; ++k) view_projection[(row * 4) + column] += translated_world_to_view[(row * 4) + k] * view_to_clip[(k * 4) + column];
       }
     }
     const auto& translation = frame->view[VIEW_PRE_VIEW_TRANSLATION];
@@ -1864,6 +1895,11 @@ constexpr auto OnSunShadowMask = [](Context& command) -> renodx::utils::command_
     context1->CSGetConstantBuffers1(0, 1, inputs.sun.buffer.GetAddressOf(), &inputs.sun.first, &inputs.sun.count);
     context1->CSGetConstantBuffers1(1, 1, inputs.view.buffer.GetAddressOf(), &inputs.view.first, &inputs.view.count);
     occlusion = talesofarise::ue_screen_space_shadows::Compute(context, inputs, shadows);
+    if (occlusion != nullptr) {
+      const uint64_t frame = CurrentFrame();
+      const std::unique_lock lock(ue_effects.mutex);
+      ue_effects.shadows_result_frame = frame;
+    }
   }
   if (occlusion == nullptr && !traced) return {};
   context->CSSetShaderResources(SCREEN_SPACE_SHADOWS_SLOT, 1, &occlusion);
@@ -2039,6 +2075,7 @@ constexpr auto OnLightingDraw = []<DrawCommand Command>(Command& command) -> ren
       context1->PSGetConstantBuffers1(1, 1, inputs.view.buffer.GetAddressOf(), &inputs.view.first, &inputs.view.count);
       ue_effects.bounce_view = talesofarise::ue_light_bounce::Apply(context, inputs, ue_effects.bounce, ue_effects.denoise, nullptr);
       ue_effects.bounce_frame = frame;
+      if (ue_effects.bounce_view != nullptr) ue_effects.bounce_result_frame = frame;
     }
     if (ue_effects.bounce_frame == frame) {
       bounce = ue_effects.bounce_view;
@@ -2514,12 +2551,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       uint8_t* multiply = site + JITTER_SCALE_MULTIPLY;
       // The jne skips exactly the multiply.
       if (sample != nullptr && region_size >= 8 && site[JITTER_SCALE_BRANCH + 1] == JITTER_SCALE_MULTIPLY_SIZE) {
-        std::vector<uint8_t> loads = {0xF3, 0x0F, 0x10, 0x3D, 0, 0, 0, 0, 0xF3, 0x44, 0x0F, 0x10, 0x05, 0, 0, 0, 0, 0x90};
-        const auto x = static_cast<int32_t>(sample - (multiply + 8));
-        const auto y = static_cast<int32_t>(sample + 4 - (multiply + 17));
-        std::memcpy(loads.data() + 4, &x, sizeof(x));
-        std::memcpy(loads.data() + 13, &y, sizeof(y));
-        camera_jitter.halton_sample = reinterpret_cast<float*>(sample);
+        std::vector<uint8_t> loads = {0xF2, 0x0F, 0x10, 0x3D, 0, 0, 0, 0, 0xF3, 0x44, 0x0F, 0x16, 0xC7, 0x0F, 0x1F, 0x44, 0x00, 0x00};
+        const auto distance = static_cast<int32_t>(sample - (multiply + 8));
+        std::memcpy(loads.data() + 4, &distance, sizeof(distance));
+        camera_jitter.halton_sample = reinterpret_cast<uint64_t*>(sample);
         camera_jitter.halton_multiply = {
             .address = multiply,
             .original = std::vector<uint8_t>(multiply, multiply + JITTER_SCALE_MULTIPLY_SIZE),
@@ -2559,9 +2594,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       }
       return result;
     };
-    // Read by the render thread at any time: each value on its own (both stay inside the pixel).
-    std::atomic_ref(camera_jitter.halton_sample[0]).store(radical_inverse(camera_jitter.halton_index + 1, 2) - .5f, std::memory_order_relaxed);
-    std::atomic_ref(camera_jitter.halton_sample[1]).store(radical_inverse(camera_jitter.halton_index + 1, 3) - .5f, std::memory_order_relaxed);
+    // Read by the render thread at any time: x and y in one store, as the patched code loads them.
+    const std::array<float, 2> sample = {radical_inverse(camera_jitter.halton_index + 1, 2) - .5f,
+                                         radical_inverse(camera_jitter.halton_index + 1, 3) - .5f};
+    std::atomic_ref(*camera_jitter.halton_sample).store(std::bit_cast<uint64_t>(sample), std::memory_order_relaxed);
   }
   // The multiply is rewritten only while the jmp skips it: Halton off before the jmp goes, on after it.
   auto& halton_branch = camera_jitter.halton_branch;
@@ -2700,17 +2736,18 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     entry.written = desired;
   }
   if (wrote) graphics.console.Refresh();
-  // Texture LOD bias at every render scale below 100%, from the next View upload on: the row's choice while upscaling,
-  // log2(scale) (Matched) at the game's own scale. XeSS: src: XeSS SR developer guide 3.0.2
+  // Texture LOD bias from the next View upload on: the row's choice while an upscaler runs, at 100% too (src: DLSS
+  // programming guide 3.5: NativeBias + log2(render / display) - 1), log2(scale) (Matched) at the game's own scale. XeSS: src: XeSS SR developer guide 3.0.2
   // (doc/xess_sr_developer_guide_english.md:90-94, :495-502), its bias is log2(scale) with no -1, so the default (Sharper)
   // gives Intel's and Sharpest one step past it.
   const bool xess = requested_upscaler.load() == twattila::dlaa_bridge::UPSCALER_XESS;
-  talesofarise::dlss::constants::ViewMipBias mip_bias ={.size_vector = VIEW_SIZE_AND_INV_SIZE, .bias_vector = VIEW_MATERIAL_TEXTURE_MIP_BIAS};
-  if (below_native && texture_lod_bias != 0) {
+  talesofarise::dlss::constants::ViewMipBias mip_bias = {.size_vector = VIEW_SIZE_AND_INV_SIZE, .bias_vector = VIEW_MATERIAL_TEXTURE_MIP_BIAS};
+  const bool upscaler_runs = expected[0] != 0;
+  if ((below_native || upscaler_runs) && texture_lod_bias != 0) {
     mip_bias.width = render_size[0];
     mip_bias.height = render_size[1];
     mip_bias.bias = std::log2(std::min(static_cast<float>(render_size[0]) / static_cast<float>(width), static_cast<float>(render_size[1]) / static_cast<float>(height)))
-                    - (upscaling ? static_cast<float>(xess ? std::max(texture_lod_bias - 2, 0) : (texture_lod_bias - 1)) : 0.f);
+                    - (upscaler_runs ? static_cast<float>(xess ? std::max(texture_lod_bias - 2, 0) : (texture_lod_bias - 1)) : 0.f);
   }
   if (mip_bias.width != applied_mip_bias.width || mip_bias.height != applied_mip_bias.height || mip_bias.bias != applied_mip_bias.bias) {
     talesofarise::dlss::constants::SetViewMipBias(mip_bias);
@@ -2753,13 +2790,18 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   constexpr uint64_t RECENT_FRAMES = 30;
   const uint64_t frame = CurrentFrame();
   bool rays_gi = false;
+  bool shadows_drawn = false;
+  bool bounce_drawn = false;
   {
     const std::unique_lock lock(ue_effects.mutex);
     ue_effects.shadows = shadows;
     ue_effects.bounce = bounce;
     ue_effects.denoise = gi.denoise != 0.f;
     ue_effects.render_share = render_scale;
-    rays_gi = rt_sliders.light_bounce != 0.f && ue_effects.rays_bounce_frame != UINT64_MAX && ue_effects.rays_bounce_frame + RECENT_FRAMES >= frame;
+    const auto recent = [&](uint64_t last) { return last != UINT64_MAX && last + RECENT_FRAMES >= frame; };
+    rays_gi = rt_sliders.light_bounce != 0.f && recent(ue_effects.rays_bounce_frame);
+    shadows_drawn = shadows.enabled && recent(ue_effects.shadows_result_frame);
+    bounce_drawn = bounce.strength > 0.f && recent(ue_effects.bounce_result_frame);
   }
   talesofarise::post_filters::Store({
       .scale = render_scale,
@@ -2777,8 +2819,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       .ao_quality = static_cast<float>(ao_quality),
       .ao_frame = static_cast<float>(ao_frame),
       .ao_auto_thickness = ao_auto_thickness,
-      .screen_space_shadows = (shadows.enabled ? 1.f : 0.f),
-      .gtvbgi = ((bounce.strength > 0.f || rays_gi) ? ((game_gi_open_sky_row != 0.f) ? 2.f : 1.f) : 0.f),
+      .screen_space_shadows = (shadows_drawn ? 1.f : 0.f),
+      .gtvbgi = ((bounce_drawn || rays_gi) ? ((game_gi_open_sky_row != 0.f) ? 2.f : 1.f) : 0.f),
       .ao_exact_depth = ao_exact_depth,
   });
   talesofarise::engine_hooks::Update();
@@ -2994,8 +3036,7 @@ inline void AppendPage(std::vector<renodx::utils::settings::Setting*>* settings)
                                      &gi_rows.light_bounce_strength, 2.f);
   erase({"RayTracedLightBounceResolution"});
   for (Setting* setting : *settings) {
-    // The former overlay's defaults and ranges: preset M, 1-8 bounce rays a pixel (1).
-    if (setting->key == "AntiAliasingDlaaPreset") setting->default_value = 1.f;
+    // The former overlay's range: 1-8 bounce rays a pixel (1).
     if (setting->key == "RayTracedLightBounceRays") {
       setting->default_value = 1.f;
       setting->max = 8.f;

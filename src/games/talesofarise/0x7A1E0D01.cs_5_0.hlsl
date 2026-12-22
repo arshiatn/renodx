@@ -4,8 +4,7 @@
  */
 
 // Private input-preparation shader, not a game replacement registration: the helper's inputs (twattila/dlaa_bridge.hpp's
-// color, depth and motion, the render size at their top-left). Expeditions: Rome's (0xB69D8215) with Tales of Arise's
-// (UE 4.21) TAA dilation: nearest depth among the diagonals 2 texels away.
+// color, depth and motion, the render size at their top-left).
 Texture2D<float> SceneDepth : register(t0);
 Texture2D<float2> PackedVelocity : register(t1);
 Texture2D<float4> SceneColor : register(t2);
@@ -42,50 +41,29 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     const float3 color = SceneColor.Load(int3(pixel, 0)).rgb;
     OutputColor[pixel] = float4(all(isfinite(color)) ? color : 0.f, 0.f);
   }
-  const float center_depth = SceneDepth.Load(int3(pixel, 0));
+  const float scene_depth = SceneDepth.Load(int3(pixel, 0));
+  const float depth = (isfinite(scene_depth) ? scene_depth : 0.f);
   // The helper's depth runs forward (Attila's: 0 near, 1 far); UE's is reversed (1 near, 0 at infinity).
-  OutputDepth[pixel] = 1.f - (isfinite(center_depth) ? center_depth : 0.f);
+  OutputDepth[pixel] = 1.f - depth;
 
-  // Match scene TAA's reverse-Z foreground dilation (2 texels in UE 4.21), including its diagonal tie order.
-  const int2 top_left = clamp(pixel + int2(-2, -2), int2(0, 0), last_pixel);
-  const int2 top_right = clamp(pixel + int2(2, -2), int2(0, 0), last_pixel);
-  const int2 bottom_left = clamp(pixel + int2(-2, 2), int2(0, 0), last_pixel);
-  const int2 bottom_right = clamp(pixel + int2(2, 2), int2(0, 0), last_pixel);
-  const float4 diagonal_samples = float4(
-      SceneDepth.Load(int3(top_left, 0)), SceneDepth.Load(int3(top_right, 0)),
-      SceneDepth.Load(int3(bottom_left, 0)), SceneDepth.Load(int3(bottom_right, 0)));
-  const float4 diagonal_depth = float4(
-      (isfinite(diagonal_samples.x) ? diagonal_samples.x : -1.f),
-      (isfinite(diagonal_samples.y) ? diagonal_samples.y : -1.f),
-      (isfinite(diagonal_samples.z) ? diagonal_samples.z : -1.f),
-      (isfinite(diagonal_samples.w) ? diagonal_samples.w : -1.f));
-  const int2 top_pixel = (diagonal_depth.y < diagonal_depth.x ? top_left : top_right);
-  const int2 bottom_pixel = (diagonal_depth.w < diagonal_depth.z ? bottom_left : bottom_right);
-  const float top_depth = max(diagonal_depth.x, diagonal_depth.y);
-  const float bottom_depth = max(diagonal_depth.z, diagonal_depth.w);
-  const float foreground_depth = max(top_depth, bottom_depth);
-  int2 velocity_pixel = pixel;
-  float camera_depth = (isfinite(center_depth) ? center_depth : 0.f);
-  if (foreground_depth > camera_depth) {
-    camera_depth = foreground_depth;
-    velocity_pixel = (bottom_depth < top_depth ? top_pixel : bottom_pixel);
-  }
-
+  // Velocity and depth of the pixel itself, not dilated: NVIDIA's "Dense Motion Vector Resolve Shader" for UE4 (DLSS
+  // programming guide 310.9.16, 3.6.1.1; 3.6.2: render-size motion vectors "do not need to be dilated, DLSS dilates them
+  // internally"; DLSS-RR integration guide 3.4.7: the depth the motion was made from).
   // Input pixels include projection jitter; the camera matrix operates in unjittered clip space.
   const float2 current_ndc = (float2(pixel) + 0.5f - PixelJitter) / float2(Extent) * float2(2.f, -2.f) + float2(-1.f, 1.f);
   const float2 ndc_to_pixels = float2(Extent) * float2(0.5f, -0.5f);
   float2 motion_pixels = float2(0.f, 0.f);
-  const float2 packed_velocity = PackedVelocity.Load(int3(velocity_pixel, 0));
-  if (packed_velocity.x > 0.f && all(isfinite(packed_velocity))) {
+  const float2 packed_velocity = PackedVelocity.Load(int3(pixel, 0));
+  if (all(packed_velocity > 0.f) && all(isfinite(packed_velocity))) {
     // UE stores current-minus-previous NDC; DLSS wants current-to-previous pixels.
     motion_pixels = -(packed_velocity * 4.00801611f - 2.00397754f) * ndc_to_pixels;
   } else {
     // ClipToPrevious must be unjittered. SDK evaluation receives pixel jitter separately.
     const float4 previous_clip = current_ndc.x * ClipToPrevious[0]
                                  + current_ndc.y * ClipToPrevious[1]
-                                 + camera_depth * ClipToPrevious[2]
+                                 + depth * ClipToPrevious[2]
                                  + ClipToPrevious[3];
-    if (all(isfinite(previous_clip)) && abs(previous_clip.w) > 9.999947e-7f) {
+    if (all(isfinite(previous_clip)) && previous_clip.w > 0.f) {
       motion_pixels = (previous_clip.xy / previous_clip.w - current_ndc) * ndc_to_pixels;
     }
   }
@@ -95,11 +73,11 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     motion_pixels = float2(0.f, 0.f);
   }
 
-  // Spark trails fix: small bright particles have no motion vectors, so the upscaler (DLSS preset L most) keeps them in its history
-  // where they were. Where a particle adds more light than its background has (sparks, embers, flames; not smoke or
+  // Spark trails fix [OURS: NVIDIA has no form for presets L and M, its bias current color mask "should not be used" with
+  // them (DLSS programming guide 3.15) and changed nothing in the game]: small bright particles have no motion vectors, so
+  // the upscaler (DLSS preset L most) keeps them in its history where they were. Where a particle adds more light than its background has (sparks, embers, flames; not smoke or
   // haze), and where one was last frame (its mask moved with the motion, x 3/4 a frame), the motion points off the
-  // screen: DLSS finds no history there and shows this frame (NVIDIA's bias current color mask does nothing for
-  // presets L and M).
+  // screen: DLSS finds no history there and shows this frame.
   if (ParticleMask != 0) {
     uint2 translucency_size;
     Translucency.GetDimensions(translucency_size.x, translucency_size.y);

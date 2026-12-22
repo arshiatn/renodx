@@ -6,8 +6,10 @@
 // DLSS Ray Reconstruction's guides (the helper's, twattila/dlaa_bridge.hpp) from UE 4.21's G-buffer (copied at Bandai's
 // lighting pass; the render size, at the bridge textures' top-left): the
 // diffuse albedo (base colour x (1 - metallic)), the specular albedo (F0 = lerp(0.08 x specular, base colour, metallic)
-// through Karis' analytical environment BRDF at the pixel's N.V), the world normal and the roughness. Sky and unlit
-// pixels (no normal): zero.
+// through NVIDIA's EnvBRDFApprox2 at the pixel's N.V), the world normal and the roughness. Sky and unlit pixels (no normal):
+// the guide's sky values (DLSS-RR integration guide 310.9.16, 3.4.1-3.4.4: diffuse 0.5, specular 0, normal 0, roughness 0).
+#include "../twattila/rr_specular.hlsli"
+
 Texture2D<float4> GBufferA : register(t0);  // world normal x 0.5 + 0.5
 Texture2D<float4> GBufferB : register(t1);  // metallic, specular, roughness, shading model
 Texture2D<float4> GBufferC : register(t2);  // base colour
@@ -31,11 +33,12 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 base_colour = GBufferC.Load(pixel).rgb;
   float3 normal = encoded * 2.f - 1.f;
   const float normal_length = length(normal);
-  if (!(normal_length > 0.099986546f)) {
-    DiffuseAlbedo[id.xy] = 0.f;
+  // Unlit: a normal of length 0 (encoded 0.5). Sky: the G-buffer cleared to 0, which no unit normal encodes to.
+  if (!(normal_length > 0.099986546f) || all(encoded == 0.f)) {
+    DiffuseAlbedo[id.xy] = 0.5f;
     SpecularAlbedo[id.xy] = 0.f;
     Normals[id.xy] = 0.f;
-    Roughness[id.xy] = 1.f;
+    Roughness[id.xy] = 0.f;
     return;
   }
   normal /= normal_length;
@@ -48,14 +51,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 view_ray = normalize(float3(ndc / projection, 1.f));
   const float3 view_normal = normal.x * world_to_view[0].xyz + normal.y * world_to_view[1].xyz + normal.z * world_to_view[2].xyz;
   const float n_dot_v = saturate(dot(view_normal, -view_ray));
-  // Karis 2014, "Physically Based Shading on Mobile".
-  const float4 c0 = float4(-1.f, -0.0275f, -0.572f, 0.022f);
-  const float4 c1 = float4(1.f, 0.0425f, 1.04f, -0.04f);
-  const float4 r = roughness * c0 + c1;
-  const float a004 = min(r.x * r.x, exp2(-9.28f * n_dot_v)) * r.x + r.y;
-  const float2 scale_bias = float2(-1.04f, 1.04f) * a004 + r.zw;
   DiffuseAlbedo[id.xy] = float4(base_colour * (1.f - metallic), 1.f);
-  SpecularAlbedo[id.xy] = float4(saturate(f0 * scale_bias.x + scale_bias.y), 1.f);
+  SpecularAlbedo[id.xy] = float4(RrSpecularAlbedo(f0, roughness, n_dot_v), 1.f);
   Normals[id.xy] = float4(normal, 0.f);
   Roughness[id.xy] = roughness;
 }
