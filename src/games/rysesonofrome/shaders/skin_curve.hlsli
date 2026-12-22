@@ -1,26 +1,54 @@
 // Softer Skin Light: Burley's diffusion profile. Christensen and Burley, "Approximate Reflectance Profiles for Efficient
 // Subsurface Scattering", Pixar Technical Memo 15-04, 2015:
 //   R(r) = (exp(-r / d) + exp(-r / 3d)) / (8 pi d r), its share of the light past r: exp(-r / d) / 4 + 3 exp(-r / 3d) / 4.
-// Written from the paper's formulas; the form (a disc on the surface, points drawn from the curve, screen space) is NVIDIA's
-// RTX Character Rendering guide's (RtxcrSssGuide.md, Diffusion Profile and step 3).
+// Written from the paper's formulas; the form (points drawn from the curve on a disc on the surface, "geometry-normal-
+// facing", then taken to the screen) is NVIDIA's RTX Character Rendering guide's (RtxcrSssGuide.md, Diffusion Profile and
+// step 3). skin00 and skin01 take the places of the game's two passes. SI.skin_curve (addon.cpp):
+//   2, Ray Reconstruction on: NVIDIA's form, random points each pixel and frame (it cleans their noise), all in skin01;
+//   1: one fixed set for all pixels. [OURS: nothing after these passes cleans noise without Ray Reconstruction, and DLSS
+//      smears dots that change every frame.]
 #ifndef SRC_RYSESONOFROME_SKIN_CURVE_HLSLI_
 #define SRC_RYSESONOFROME_SKIN_CURVE_HLSLI_
 
 #include "../shared.h"
 
-// R(r) x 8 pi r (finite at 0) for each colour's scatter distance.
-float3 SkinCurve(float radius, float3 scatter_distance) {
-  return (exp(-radius / scatter_distance) + exp(-radius / (3.f * scatter_distance))) / scatter_distance;
+cbuffer PER_BATCH : register(b0)
+{
+  float4 SSSBlurDir : packoffset(c0);
+  float4 PS_NearFarClipDist : packoffset(c1);
+  float4 ViewSpaceParams : packoffset(c2);
 }
 
-// The radius, in scatter distances, past which `share` (0 excluded, to 1) of the curve's light falls: with y = exp(-r / 3d)
-// y^3 + 3 y = 4 share, whose one real root is y = 2 sinh(asinh(2 share) / 3).
-float SkinCurveRadius(float share) {
-  float root = log(2.f * share + sqrt(4.f * share * share + 1.f)) / 3.f;
-  return -3.f * log(2.f * sinh(root));
-}
+Texture2D<float4> _tex0 : register(t0);  // skin00: the skin's light, 0 elsewhere; skin01: skin00's target
+Texture2D<float4> _tex1 : register(t1);  // depth, 0 - 1 of the far distance
+Texture2D<float4> _tex2 : register(t2);  // the skin's colour (its root), the mark
 
-// The game's mark (the colour buffer's w): the kind of skin in its whole part, the strength in the rest; kind 3 has none.
+static const bool SKIN_RANDOM_POINTS = (SI.skin_curve == 2.f);
+static const float SKIN_GOLDEN_ANGLE = 2.39996323f;
+// skin00's bell: its standard deviation in the widest colour's scatter distances, its points and their mean square distance
+// (of the deviation's square).
+static const float SKIN_BELL_WIDTH = 0.8f;
+static const uint SKIN_BELL_POINTS = 16u;
+static const float SKIN_BELL_MEAN_SQUARE = 1.957f;
+
+// The least cosine between surface and view, as the game's.
+static const float SKIN_LEAST_FACING = 0.300000012f;
+// Per kind. Scatter distance (d) of red, green and blue in the game's "mm". [OURS: the game has none; from the mean square
+// spread of its 13 taps (14 d^2 for Burley's curve).] w: the game's width factor, its "mm" to real ones.
+static const float4 SKIN_SCATTER[3] = {
+  float4(0.492f, 0.471f, 0.375f, 8.f),
+  float4(0.492f, 0.375f, 0.343f, 1.f),
+  float4(0.331f, 0.331f, 0.331f, 10.f),
+};
+// The game's share of unblurred light at strength 0, over 10. Burley's curve has its own sharp middle, so the share makes
+// the curve narrower (the same mean square spread) and is not added again.
+static const float3 SKIN_UNBLURRED[3] = {
+  float3(0.0299999993f, 0.0299999993f, 0.0799999982f),
+  float3(0.0149999997f, 0.0199999996f, 0.0250000004f),
+  float3(0.100000001f, 0.100000001f, 0.100000001f),
+};
+
+// The game's mark (_tex2's w): the kind of skin in its whole part, the strength in the rest; kind 3 has none.
 static const uint SKIN_NONE = 3u;
 
 float SkinStrength(float mark) {
@@ -30,6 +58,98 @@ float SkinStrength(float mark) {
 
 uint SkinKind(float mark) {
   return (SkinStrength(mark) < 0.00999999978f) ? SKIN_NONE : uint(mark * 3.99900007f);
+}
+
+// The view ray (z 1) through a pixel's centre.
+float3 SkinPixelRay(int2 pixel, float2 size) {
+  return float3((float2(pixel) + 0.5f) / size * ViewSpaceParams.xy + ViewSpaceParams.zw, 1.f);
+}
+
+float SkinDepth(int2 pixel) {
+  return _tex1.Load(int3(pixel, 0)).x * PS_NearFarClipDist.y;
+}
+
+float3 SkinPosition(int2 pixel, float2 size) {
+  return SkinPixelRay(pixel, size) * SkinDepth(pixel);
+}
+
+// The surface's step to the next pixel along one axis, from the side whose depth is nearer: no slope across an edge.
+float3 SkinStep(int2 pixel, int2 axis, float3 position, float2 size) {
+  float3 after = SkinPosition(pixel + axis, size) - position;
+  float3 before = position - SkinPosition(pixel - axis, size);
+  return (abs(after.z) < abs(before.z)) ? after : before;
+}
+
+struct SkinSurface {
+  float2 size;  // the textures'
+  int2 pixel;
+  uint kind;  // SKIN_NONE: not skin, the rest not set
+  float3 position;
+  float3 normal;  // at most SKIN_LEAST_FACING's angle from the view
+  float3 tangent;
+  float3 bitangent;
+  float3 scatter;  // the colours' scatter distances, in "mm"
+  float widest;
+  float metres;  // of one "mm" along the surface
+};
+
+SkinSurface ReadSkinSurface(float2 uv) {
+  SkinSurface surface = (SkinSurface)0;
+  _tex1.GetDimensions(surface.size.x, surface.size.y);
+  surface.pixel = int2(uv * surface.size);
+  float mark = _tex2.Load(int3(surface.pixel, 0)).w;
+  surface.kind = SkinKind(mark);
+  if (surface.kind == SKIN_NONE) return surface;
+  float strength = SkinStrength(mark);
+
+  surface.position = SkinPosition(surface.pixel, surface.size);
+  float3 view = -normalize(surface.position);
+  float3 normal = normalize(cross(SkinStep(surface.pixel, int2(1, 0), surface.position, surface.size),
+                                  SkinStep(surface.pixel, int2(0, 1), surface.position, surface.size)));
+  float facing = dot(normal, view);
+  if (facing < 0.f) {
+    normal = -normal;
+    facing = -facing;
+  }
+  if (facing < SKIN_LEAST_FACING) {
+    normal = SKIN_LEAST_FACING * view + sqrt(1.f - SKIN_LEAST_FACING * SKIN_LEAST_FACING) * normalize(normal - facing * view);
+  }
+  surface.normal = normal;
+  // Duff et al., "Building an Orthonormal Basis, Revisited", JCGT 6 (1), 2017, for a normal toward the camera (-z).
+  float slope = 1.f / (1.f - normal.z);
+  surface.tangent = float3(1.f - normal.x * normal.x * slope, -normal.x * normal.y * slope, normal.x);
+  surface.bitangent = float3(-surface.tangent.y, normal.y * normal.y * slope - 1.f, -normal.y);
+
+  float3 unblurred = min(1.f, (1.f - strength) * SKIN_UNBLURRED[surface.kind] * 10.f);
+  surface.scatter = SKIN_SCATTER[surface.kind].rgb * sqrt(1.f - unblurred);
+  surface.widest = max(surface.scatter.r, max(surface.scatter.g, surface.scatter.b));
+  // The game's "mm" to metres; its projection scale over the view ray's (1 where they are the same camera's).
+  surface.metres = 0.001f * SKIN_SCATTER[surface.kind].w * ((surface.kind == 1u) ? 1.f : strength)
+                   * ((SSSBlurDir.x > 0.00100000005f) ? SSSBlurDir.x * abs(ViewSpaceParams.x) : SSSBlurDir.y * abs(ViewSpaceParams.y));
+  return surface;
+}
+
+struct SkinPoint {
+  int2 pixel;
+  bool counts;
+  float depth_gap;  // between the surface there and the disc's plane, in real mm
+};
+
+// The point `radius` "mm" from the middle of the disc on the surface, taken to the screen. Counts: only the same kind of
+// skin (eyes, hair and cloth hold no such light, 0: dark edges). NVIDIA's sample: only the same instance and geometry, which
+// the game's buffers do not name.
+// depth_gap in real mm. [OURS: the game widens the blur along the surface (SKIN_SCATTER's w) but not in depth, so light
+// does not cross from an arm to the chest behind it; NVIDIA's sample has the instance test for that.]
+SkinPoint TakeSkinPoint(SkinSurface surface, float radius, float angle) {
+  float3 disc_point = surface.position + (radius * surface.metres) * (cos(angle) * surface.tangent + sin(angle) * surface.bitangent);
+  float2 uv = (disc_point.xy / disc_point.z - ViewSpaceParams.zw) / ViewSpaceParams.xy;
+  SkinPoint taken;
+  taken.pixel = int2(floor(uv * surface.size));
+  taken.counts = all(taken.pixel >= 0) && all(taken.pixel < int2(surface.size))
+                 && SkinKind(_tex2.Load(int3(taken.pixel, 0)).w) == surface.kind;
+  float plane_depth = dot(surface.normal, surface.position) / dot(surface.normal, SkinPixelRay(taken.pixel, surface.size));
+  taken.depth_gap = 1000.f * (SkinDepth(taken.pixel) - plane_depth);
+  return taken;
 }
 
 #endif  // SRC_RYSESONOFROME_SKIN_CURVE_HLSLI_

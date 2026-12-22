@@ -5,7 +5,8 @@
 //   dot      one bright pixel: the mean square spread per colour within 5 % of the game's two passes, kinds 0, 1, 2 at full
 //            and at 0.3 strength;
 //   curve    a hard light edge at 8 angles and a lit disc against the exact curve (20,000 points on the processor): mean
-//            absolute error at most 2 % of the light, over the pixels the blur reaches;
+//            absolute error at most 2 % of the light, over the pixels the blur reaches; in the dark past 2 d from an edge at
+//            most 1 % anywhere (no copies of the edge);
 //   edge     flat light, skin beside not-skin and a near surface 5 cm before a far one: no pixel under 0.99 of it; dark skin
 //            2 cm before lit skin: at most 1 % of the light on it; another kind's or an unmarked pixel's light: none;
 //   size     the dot's spread in millimetres at 2560x1440, 3840x2160 and 1915x1077 within 3 % of 1280x720's;
@@ -151,10 +152,30 @@ Target MakeTexture(UINT width, UINT height, DXGI_FORMAT format, const void* texe
   return made;
 }
 
+// One planted change in the shaders' text (the shared include too).
+struct Mutation {
+  std::string_view from;
+  std::string_view to;
+};
+
+// A shader file's text, the change made where it is there; `made` counts it.
+std::vector<char> ReadShader(const std::filesystem::path& path, const Mutation& mutation, int* made) {
+  const std::vector<char> bytes = ReadFile(path);
+  std::string text(bytes.begin(), bytes.end());
+  std::erase(text, '\r');
+  if (!mutation.from.empty()) {
+    if (const size_t at = text.find(mutation.from); at != std::string::npos) {
+      text.replace(at, mutation.from.size(), mutation.to);
+      ++*made;
+    }
+  }
+  return {text.begin(), text.end()};
+}
+
 // Includes relative to the including file, as fxc (the standard handler takes the first file's folder for all).
 class Includes final : public ID3DInclude {
  public:
-  explicit Includes(std::filesystem::path folder) : root_(std::move(folder)) {}
+  Includes(std::filesystem::path folder, const Mutation& mutation, int* made) : root_(std::move(folder)), mutation_(mutation), made_(made) {}
 
   HRESULT __stdcall Open(D3D_INCLUDE_TYPE /*type*/, LPCSTR name, LPCVOID parent, LPCVOID* data, UINT* bytes) override {
     std::filesystem::path folder = root_;
@@ -162,7 +183,7 @@ class Includes final : public ID3DInclude {
       if (text->data() == parent) folder = path;
     }
     const std::filesystem::path path = folder / name;
-    opened_.emplace_back(std::make_unique<std::vector<char>>(ReadFile(path)), path.parent_path());
+    opened_.emplace_back(std::make_unique<std::vector<char>>(ReadShader(path, mutation_, made_)), path.parent_path());
     *data = opened_.back().first->data();
     *bytes = static_cast<UINT>(opened_.back().first->size());
     return S_OK;
@@ -171,30 +192,17 @@ class Includes final : public ID3DInclude {
 
  private:
   std::filesystem::path root_;
+  Mutation mutation_;
+  int* made_;
   std::vector<std::pair<std::unique_ptr<std::vector<char>>, std::filesystem::path>> opened_;
 };
 
-// One planted change in a shader's text.
-struct Mutation {
-  std::string_view from;
-  std::string_view to;
-};
-
-ComPtr<ID3D11PixelShader> CompileOurs(const std::filesystem::path& path, const Mutation& mutation) {
-  const std::vector<char> bytes = ReadFile(path);
-  std::string text(bytes.begin(), bytes.end());
-  if (!mutation.from.empty()) {
-    const size_t at = text.find(mutation.from);
-    if (at == std::string::npos || text.find(mutation.from, at + 1) != std::string::npos) {
-      std::printf("the planted fault's text is not there once: %s\n", std::string(mutation.from).c_str());
-      std::exit(2);
-    }
-    text.replace(at, mutation.from.size(), mutation.to);
-  }
+ComPtr<ID3D11PixelShader> CompileOurs(const std::filesystem::path& path, const Mutation& mutation, int* made) {
+  const std::vector<char> text = ReadShader(path, mutation, made);
+  Includes includes(path.parent_path(), mutation, made);
+  constexpr std::array<D3D_SHADER_MACRO, 3> MACROS = {{{"__SHADER_TARGET_MAJOR", "5"}, {"__SHADER_TARGET_MINOR", "0"}, {}}};
   ComPtr<ID3DBlob> code;
   ComPtr<ID3DBlob> errors;
-  Includes includes(path.parent_path());
-  constexpr std::array<D3D_SHADER_MACRO, 3> MACROS = {{{"__SHADER_TARGET_MAJOR", "5"}, {"__SHADER_TARGET_MINOR", "0"}, {}}};
   const HRESULT result = D3DCompile(text.data(), text.size(), path.string().c_str(), MACROS.data(), &includes, "main", "ps_5_0",
                                     D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
   if (FAILED(result)) {
@@ -459,6 +467,67 @@ std::array<float, 2> LeftRange(const Passes& passes, float mode, const Pixel& le
 constexpr float FULL = 0.98f;
 constexpr Float3 LIT = {1.f, 1.f, 1.f};
 
+struct CurveError {
+  Float3 mean = {};
+  float most = 0.f;
+  float dark = 0.f;  // the most past 2 d from an edge, on its dark side
+};
+
+constexpr int DISC = 8;
+
+// The fixed set against the exact curve: a hard light edge at one of 8 angles, or a lit disc (3 d of red) for `shape` DISC.
+CurveError AgainstExactCurve(const Passes& passes, int shape) {
+  const float distance = DistanceFor(0, FULL, 720, 8.f);
+  const float per_pixel = MetresPerPixel(distance, 720);
+  const float disc_radius = 3.f * ScatterMetres(0, FULL, 0);
+  const float angle = (static_cast<float>(shape) * std::numbers::pi_v<float> / 4.f) + 0.2f;
+  // The exact light by the distance (in d) from the edge or from the disc's centre, per colour.
+  constexpr int STEPS = 1600;
+  constexpr float REACH = 20.f;
+  static std::map<bool, std::array<std::vector<float>, 3>> tables;
+  auto& table = tables[shape == DISC];
+  if (table[0].empty()) {
+    for (size_t colour = 0; colour < 3; ++colour) {
+      const float radius = disc_radius / ScatterMetres(0, FULL, static_cast<int>(colour));
+      for (int i = 0; i <= STEPS; ++i) {
+        const float t = ((2.f * static_cast<float>(i) / STEPS) - 1.f) * REACH;
+        const auto lit = std::ranges::count_if(ExactPoints(), [&](const auto& point) {
+          return (shape == DISC) ? std::hypot(point[0] + t, point[1]) < radius : point[0] + t > 0.f;
+        });
+        table[colour].push_back(static_cast<float>(lit) / static_cast<float>(ExactPoints().size()));
+      }
+    }
+  }
+  const auto along = [&](int x, int y) {
+    const float across = (static_cast<float>(x) - 639.5f) * per_pixel;
+    const float down = (static_cast<float>(y) - 359.5f) * per_pixel;
+    return (shape == DISC) ? std::hypot(across, down) : (across * std::cos(angle)) + (down * std::sin(angle));
+  };
+  const Scene scene = MakeScene(1280, 720, [&](const Scene&, int x, int y) {
+    const bool lit = (shape == DISC) ? along(x, y) < disc_radius : along(x, y) > 0.f;
+    return Pixel{.metres = distance, .mark = MarkOf(0, FULL), .light = lit ? LIT : Float3{}};
+  });
+  const Picture picture = Draw(scene, passes);
+  std::array<double, 3> sum = {};
+  std::array<double, 3> count = {};
+  CurveError result;
+  for (int y = 100; y < 620; ++y) {
+    for (int x = 380; x < 900; ++x) {
+      for (size_t colour = 0; colour < 3; ++colour) {
+        const float t = along(x, y) / ScatterMetres(0, FULL, static_cast<int>(colour));
+        if (std::abs(t) > ((shape == DISC) ? 9.f : 6.f)) continue;
+        const float error = std::abs(picture.At(x, y)[colour] - table[colour][static_cast<size_t>(std::lround(((t / REACH) + 1.f) * STEPS / 2.f))]);
+        sum[colour] += error;
+        count[colour] += 1.0;
+        result.most = std::max(result.most, error);
+        if (shape != DISC && t < -2.f) result.dark = std::max(result.dark, error);
+      }
+    }
+  }
+  for (size_t colour = 0; colour < 3; ++colour) result.mean[colour] = static_cast<float>(sum[colour] / count[colour]);
+  return result;
+}
+
 float ScreenSizeError(const Passes& passes, const std::vector<std::array<UINT, 2>>& sizes) {
   const float distance = DistanceFor(0, FULL, 720, 8.f);
   const Scene base = Dot(1280, 720, 0, FULL, distance);
@@ -665,7 +734,14 @@ int main(int argc, char** argv) {
   const Passes game = {.first = load_game("0xEDDDA22B"), .second = load_game("0xAF8CB4F0")};
   const std::filesystem::path shaders = repository / "src/games/rysesonofrome/shaders";
   const auto compile = [&](const Mutation& mutation) {
-    return Passes{.first = CompileOurs(shaders / "skin00_0xEDDDA22B.ps_5_0.hlsl", {}), .second = CompileOurs(shaders / "skin01_0xAF8CB4F0.ps_5_0.hlsl", mutation)};
+    int made = 0;
+    Passes passes = {.first = CompileOurs(shaders / "skin00_0xEDDDA22B.ps_5_0.hlsl", mutation, &made),
+                     .second = CompileOurs(shaders / "skin01_0xAF8CB4F0.ps_5_0.hlsl", mutation, &made)};
+    if (!mutation.from.empty() && made == 0) {
+      std::printf("the planted fault's text is not there: %s\n", std::string(mutation.from).c_str());
+      std::exit(2);
+    }
+    return passes;
   };
   const Passes ours = compile({});
 
@@ -711,54 +787,15 @@ int main(int argc, char** argv) {
   }
 
   {
-    const float per_pixel = MetresPerPixel(distance, 720);
-    // The exact curve's light at a signed distance from the edge, and at a distance from a lit disc's centre (3 d of red).
-    constexpr int STEPS = 1600;
-    constexpr float REACH = 20.f;
-    const float disc_radius = 3.f * ScatterMetres(0, FULL, 0);
-    std::array<std::vector<float>, 2> tables = {std::vector<float>(STEPS + 1), std::vector<float>(size_t{3} * (STEPS + 1))};
-    for (int i = 0; i <= STEPS; ++i) {
-      const float t = ((2.f * static_cast<float>(i) / STEPS) - 1.f) * REACH;
-      tables[0][i] = static_cast<float>(std::ranges::count_if(ExactPoints(), [&](const auto& point) { return point[0] + t > 0.f; })) / 20000.f;
-      for (size_t colour = 0; colour < 3; ++colour) {
-        const float radius = disc_radius / ScatterMetres(0, FULL, static_cast<int>(colour));
-        tables[1][(colour * (STEPS + 1)) + i] =
-            static_cast<float>(std::ranges::count_if(ExactPoints(), [&](const auto& point) { return std::hypot(point[0] + t, point[1]) < radius; })) / 20000.f;
-      }
+    float dark = 0.f;
+    for (int shape = 0; shape <= DISC; ++shape) {
+      const CurveError error = AgainstExactCurve(ours, shape);
+      dark = std::max(dark, error.dark);
+      Judge(std::ranges::max(error.mean) <= 0.02f,
+            std::format("curve: {}: mean error {} % of the light, most {:.1f} %, in the dark {:.2f} %", (shape < DISC) ? std::format("edge {}", shape) : "disc",
+                        Text(error.mean, 100.f), 100.f * error.most, 100.f * error.dark));
     }
-    for (int shape = 0; shape < 9; ++shape) {
-      const float angle = static_cast<float>(shape) * std::numbers::pi_v<float> / 4.f + 0.2f;
-      const auto along = [&](int x, int y) {
-        const float across = (static_cast<float>(x) - 639.5f) * per_pixel;
-        const float down = (static_cast<float>(y) - 359.5f) * per_pixel;
-        return (shape < 8) ? (across * std::cos(angle)) + (down * std::sin(angle)) : std::hypot(across, down);
-      };
-      const Scene scene = MakeScene(1280, 720, [&](const Scene&, int x, int y) {
-        const bool lit = (shape < 8) ? along(x, y) > 0.f : along(x, y) < disc_radius;
-        return Pixel{.metres = distance, .mark = MarkOf(0, FULL), .light = lit ? LIT : Float3{}};
-      });
-      const Picture picture = Draw(scene, ours);
-      std::array<double, 3> sum = {};
-      std::array<double, 3> count = {};
-      float most = 0.f;
-      for (int y = 100; y < 620; ++y) {
-        for (int x = 380; x < 900; ++x) {
-          for (size_t colour = 0; colour < 3; ++colour) {
-            const float t = along(x, y) / ScatterMetres(0, FULL, static_cast<int>(colour));
-            if (std::abs(t) > ((shape < 8) ? 6.f : 9.f)) continue;
-            const auto entry = static_cast<size_t>(std::lround(((t / REACH) + 1.f) * STEPS / 2.f));
-            const float exact = (shape < 8) ? tables[0][entry] : tables[1][(colour * (STEPS + 1)) + entry];
-            const float error = std::abs(picture.At(x, y)[colour] - exact);
-            sum[colour] += error;
-            count[colour] += 1.0;
-            most = std::max(most, error);
-          }
-        }
-      }
-      const Float3 mean = {static_cast<float>(sum[0] / count[0]), static_cast<float>(sum[1] / count[1]), static_cast<float>(sum[2] / count[2])};
-      Judge(std::ranges::max(mean) <= 0.02f, std::format("curve: {}: mean error {} % of the light, most {:.1f} %",
-                                                         (shape < 8) ? std::format("edge at {:.0f} degrees", angle * 57.2958f) : "disc", Text(mean, 100.f), 100.f * most));
-    }
+    Judge(dark <= 0.01f, std::format("curve: past 2 d in the dark: most {:.2f} % of the light", 100.f * dark));
   }
 
   for (const float mode : {FIXED_POINTS, RANDOM_POINTS}) {
@@ -835,18 +872,25 @@ int main(int argc, char** argv) {
 
   // Planted faults.
   {
-    const float no_check = NotSkinEdge(compile({"if (SkinKind(_tex2.Load(int3(point_pixel, 0)).w) != kind) continue;", ""}), FIXED_POINTS);
+    const float no_check = NotSkinEdge(compile({"SkinKind(_tex2.Load(int3(taken.pixel, 0)).w) == surface.kind", "true"}), FIXED_POINTS);
     Judge(no_check < 0.99f, std::format("fault, no skin check: least at the edge {:.4f}", no_check));
-    const float pixels = ScreenSizeError(compile({"float2 uv = (disc_point.xy / disc_point.z - ViewSpaceParams.zw) / ViewSpaceParams.xy;",
-                                                  "float2 uv = v1.xy + (disc_point.xy - position.xy) * 4000.f / size;"}), {{2560, 1440}});
+    const float pixels = ScreenSizeError(
+        compile({"float2 uv = (disc_point.xy / disc_point.z - ViewSpaceParams.zw) / ViewSpaceParams.xy;",
+                 "float2 uv = (float2(surface.pixel) + 0.5f + (disc_point.xy - surface.position.xy) * 4000.f) / surface.size;"}),
+        {{2560, 1440}});
     Judge(pixels > 0.03f, std::format("fault, width in pixels: {:.1f} %", 100.f * pixels));
-    const float swapped = DotSpreadError(game, compile({"float3 scatter = SCATTER[kind].rgb", "float3 scatter = SCATTER[kind].bgr"}), 0, FULL);
+    const float swapped = DotSpreadError(game, compile({"SKIN_SCATTER[surface.kind].rgb", "SKIN_SCATTER[surface.kind].bgr"}), 0, FULL);
     Judge(swapped > 0.05f, std::format("fault, red and blue swapped: {:.1f} %", 100.f * swapped));
-    const float added = DotSpreadError(game, compile({"  float specular = _tex3", "  light = lerp(light, _tex4.Load(int3(pixel, 0)).rgb, unblurred);\n  float specular = _tex3"}), 0, 0.3f);
+    const float added = DotSpreadError(game, compile({"  // The game's factor:",
+                                                      "  light = lerp(light, _tex4.Load(int3(surface.pixel, 0)).rgb, min(1.f, (1.f - SkinStrength(_tex2.Load(int3("
+                                                      "surface.pixel, 0)).w)) * SKIN_UNBLURRED[surface.kind] * 10.f));\n  // The game's factor:"}), 0, 0.3f);
     Judge(added > 0.05f, std::format("fault, the unblurred share added again: {:.1f} %", 100.f * added));
-    const float crossing = SilhouetteLeak(compile({"float distance = sqrt(radius * radius + depth_gap * depth_gap);", "float distance = radius;"}), FIXED_POINTS);
+    constexpr std::string_view GAP = "taken.depth_gap = 1000.f * (SkinDepth(taken.pixel) - plane_depth);";
+    const float crossing = SilhouetteLeak(compile({GAP, "taken.depth_gap = 0.f;"}), FIXED_POINTS);
     Judge(crossing > 0.01f, std::format("fault, the depth between surfaces not counted: {:.3f} of the light crosses", crossing));
-    const float scaled = SilhouetteLeak(compile({"float depth_gap = 1000.f *", "float depth_gap = 1.f / metres *"}), FIXED_POINTS);
+    const float dots = AgainstExactCurve(compile({"read_bell = radius > BELL_FROM * surface.widest;", ""}), 0).dark;
+    Judge(dots > 0.01f, std::format("fault, dots without the bell: {:.2f} % in the dark", 100.f * dots));
+    const float scaled = SilhouetteLeak(compile({GAP, "taken.depth_gap = (SkinDepth(taken.pixel) - plane_depth) / surface.metres;"}), FIXED_POINTS);
     std::printf("      information: the depth counted as wide as the blur (the real distance): %.3f of the light crosses 2 cm\n", scaled);
   }
 
