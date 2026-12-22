@@ -69,6 +69,7 @@ $Controls = @(
   @{ Name = 'passes_slots_left'; Part = 'numbers'; From = "soldier_motion::RestoreComputeState(native, game);`n    if (FAILED"; To = 'if (FAILED' },
   @{ Name = 'passes_resolve_only'; Part = 'numbers'; From = '  if (soldiers.frame == frame && soldiers.resolved_draws < soldiers.draws.size()) {'; To = '  if (soldiers.frame == frame && soldiers.resolved_draws == 0) {' },
   @{ Name = 'passes_any_form'; Part = 'numbers'; From = 'if (refused && refused_by_geometry) {'; To = 'if (refused) {' },
+  @{ Name = 'passes_all_by_geometry'; Part = 'numbers'; From = 'std::ranges::any_of(soldiers.draws, &soldier_motion::Draw::by_geometry)'; To = 'std::ranges::all_of(soldiers.draws, &soldier_motion::Draw::by_geometry)' },
   @{ Name = 'passes_meshes_held'; Part = 'numbers'; From = 'soldiers.passes->mesh_views.views.clear();'; To = '' },
   @{ Name = 'numbers_gone_unasked'; Part = 'numbers'; From = '!by_primitive_id && gone != nullptr && '; To = 'false && gone != nullptr && ' },
   @{ Name = 'numbers_vertex_first'; Part = 'numbers'; From = 'if (state.shaders.soldiers->primitive_id_first && !own_number'; To = 'if (false && !own_number' },

@@ -228,7 +228,9 @@ Hit HitTriangle(uint4 draw[4], Pose now, Pose then, Pixel at, uint triangle_inde
     hit.outside = 0.f;
     hit.covers = turned != 0.f;
     const float longest = max(length(snapped[1] - snapped[0]), max(length(snapped[2] - snapped[1]), length(snapped[0] - snapped[2])));
-    on_edge = abs(turned) <= (SOLDIER_INSIDE + sums_pixels.x + sums_pixels.y) * longest;
+    // Its corners' box too: where it has no side its edges' lines have no ends (all corners in one place: a buffer read past its end gives zeros).
+    on_edge = abs(turned) <= (SOLDIER_INSIDE + sums_pixels.x + sums_pixels.y) * longest
+              && all(min(snapped[0], min(snapped[1], snapped[2])) <= SOLDIER_OUTSIDE) && all(max(snapped[0], max(snapped[1], snapped[2])) >= -SOLDIER_OUTSIDE);
     [unroll]
     for (uint edge = 0u; edge < 3u; ++edge) {
       const float2 from = snapped[edge];

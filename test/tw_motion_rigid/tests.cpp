@@ -3590,7 +3590,7 @@ static void TestSoldierNumbers() {
             const bool right = version != soldiers.shaders->versions.end() && bound_record == soldiers.records.first_records && first == entry.first_record / 4 && count == 16
                                && (arm.wait_checked || primitive == (own_number || arm.soldiers->find != nullptr))
                                && (entry.by_geometry ? bound_geometry && bound_geometry.Get() == arm.soldiers->find(version->second->pattern) : !bound_geometry)
-                               && (arm.wait_checked || entry.by_geometry == (primitive && !own_number));
+                               && (arm.wait_checked || entry.by_geometry == (primitive && !own_number && !arm.soldiers->primitive_id_first));
             seen.wrong_bindings += (right ? 0u : 1u);
             const bool fetches = version != soldiers.shaders->versions.end() && version->second->fetch
                                  && (bound_vertex == version->second->fetch->with_record || bound_vertex == version->second->fetch->with_vertex_number);
@@ -3946,14 +3946,47 @@ static void TestSoldierNumbers() {
     constexpr double TRUE_X = (0.05 - 0.02) * WIDTH / (2.0 * -EYE_Z);  // where he was last frame, from here
     // The live check's word: other triangles than the drawn ones for five frames give a geometry shader's numbers up, once; never on the
     // word of frames the vertex number drew.
+    // Nor does a shader that the mark's file locks (the four bones') keep NVIDIA's: its draws have SV_PrimitiveID.
     static int refusals = 0;
-    for (const bool by_geometry : {false, true}) {
-      auto numbers = (by_geometry ? passes_by_geometry : passes_by_vertex);
+    static std::vector<bool> locked;  // by pattern - 1
+    static size_t locked_inputs = 0;
+    static uint32_t (*stand_in)(std::span<const uint8_t>) = nullptr;
+    const auto inputs_of = [](std::span<const uint8_t> code) {
+      twattila::dxbc::internal::OpenShader shader;
+      Require(twattila::dxbc::internal::Open(code, twattila::dxbc::internal::VERTEX_PROGRAM, &shader), "a soldiers' vertex shader");
+      return shader.inputs.size();
+    };
+    static const auto count_inputs = inputs_of;
+    locked_inputs = inputs_of(hosts[FOUR_BONES].game_code);
+    Require(locked_inputs != inputs_of(hosts[UNITS].game_code), "the two shaders told apart");
+    stand_in = with_geometry.ask;
+    auto one_locked = passes_by_geometry;
+    one_locked.ask = [](std::span<const uint8_t> code) {
+      const uint32_t pattern = stand_in(code);
+      const std::unique_lock lock(stand_ins_mutex);
+      if (locked.size() < pattern) locked.resize(pattern);
+      if (pattern != 0) locked[pattern - 1] = count_inputs(code) == locked_inputs;
+      return pattern;
+    };
+    one_locked.find = [](uint32_t pattern) -> ID3D11GeometryShader* {
+      const std::shared_lock lock(stand_ins_mutex);
+      return locked[pattern - 1] ? nullptr : stand_ins[pattern - 1].Get();
+    };
+    one_locked.gone = [](uint32_t pattern) {
+      const std::shared_lock lock(stand_ins_mutex);
+      return pattern == 0 || locked[pattern - 1];
+    };
+    using Host = std::tuple<const twattila::soldier_motion::GeometryNumbers*, bool, const char*>;
+    for (const auto& [host, by_geometry, name] : {Host{&passes_by_vertex, false, "by the vertex number"}, Host{&passes_by_geometry, true, "behind a geometry shader"},
+                                                  Host{&one_locked, true, "behind a geometry shader, one shader locked"}}) {
+      auto numbers = *host;
       numbers.refuse = [] { ++refusals; };
       refusals = 0;
       const Seen seen = run({.name = "other triangles in five frames", .soldiers = numbers, .step = STEP, .frames = 13, .other_triangles = true});
-      Check(refusals == (by_geometry ? 1 : 0) && seen.most_refused == 5, std::format("T-PASSES other triangles in five frames, {}", by_geometry ? "behind a geometry shader" : "by the vertex number"),
-            std::format("the geometry shader given up {} times, {} frames in a row refused", refusals, seen.most_refused));
+      const bool draws = host != &one_locked || (seen.with_geometry != 0 && seen.by_primitive_id != 0);
+      Check(refusals == (by_geometry ? 1 : 0) && seen.most_refused == 5 && draws, std::format("T-PASSES other triangles in five frames, {}", name),
+            std::format("the geometry shader given up {} times, {} frames in a row refused; draws {} by geometry, {} by SV_PrimitiveID, {} by the vertex number", refusals, seen.most_refused, seen.with_geometry,
+                        seen.by_primitive_id, seen.by_vertex));
     }
     for (Run arm : {Run{.name = "the upscaler alone reads", .soldiers = passes_by_vertex}, Run{.name = "the upscaler alone reads, behind a geometry shader", .soldiers = passes_by_geometry},
                            Run{.name = "the upscaler alone reads, by SV_PrimitiveID", .soldiers = passes_by_primitive},

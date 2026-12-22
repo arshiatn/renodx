@@ -76,10 +76,15 @@ constexpr std::array CONTROLS = {
     Control{"no_raster_rule", "(candidate.covers ? 0.f : 1.f)", "0.f"},
     Control{"no_sums", "4.f / 16777216.f", "0.f"},
     Control{"no_check", "    known = hit.drawn", "    known = true || hit.drawn"},
+    Control{"no_box", "&& all(min(snapped[0], min(snapped[1], snapped[2])) <= SOLDIER_OUTSIDE) && all(max(snapped[0], max(snapped[1], snapped[2])) >= -SOLDIER_OUTSIDE);", ";"},
 };
 // Changes that the live check has to refuse: not faults of ours but what a changed mesh would do.
 constexpr Control RECORD_MOVED = {"record + 1", "asfloat(soldier_now[id.x * 4u + row])", "asfloat(soldier_now[(id.x + 1u) * 4u + row])"};
 constexpr Control TRIANGLE_MOVED = {"triangle + 1", "at, id.y)", "at, (id.y + 1u) % draw[0].w)"};
+constexpr Control ONE_PLACE = {"all corners one vertex", "SoldierIndices(draw[1].w & DRAW_INDEX_BUFFER, draw[0].z + triangle_index * 3u);", "(uint3)0u;"};
+// For "price": without what the game's sums do to a triangle seen on its edge.
+constexpr Control NO_MOVED = {"no shift of the plane", "hit.slope + moved + at.depth_steps", "hit.slope + at.depth_steps"};
+constexpr Control NO_EDGE = {"no word on the side", " || (on_edge && (draw[1].w & DRAW_BY_VERTEX) == 0u);", ";"};
 
 std::string ReadText(const std::string& path) {
   std::ifstream file(path, std::ios::binary);
@@ -313,6 +318,7 @@ struct Scene {
   bool in_two = false;  // half of the draws come after the frame's first reader
   bool with_depth = false;  // SOLDIER_WITH_DEPTH: the rays' channels in the targets
   bool as_the_game = false;  // the raster's sums in float32 from the map's origin, as the game's vertex shader's
+  int timed = 0;  // the pixels' pass alone this many times in the last frame: Seen::milliseconds, nothing else judged
   double away = 1.;  // times the recorded battle's place (0.92 km from the origin)
 };
 
@@ -340,6 +346,7 @@ struct Seen {
   double worst_angle = 0.;    // of the normals (radians)
   size_t normals_away = 0;    // facing away from the eye
   size_t normals_lost = 0;    // one written where no triangle is known, or none where one is
+  std::vector<double> milliseconds;  // Scene::timed's, sorted
 };
 
 struct Target {
@@ -530,6 +537,7 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
   for (size_t i = 0; i < 2; ++i) Check(device->CreateShaderResourceView(bone_buffers[i].Get(), nullptr, &bone_views[i]), "bones");
 
   std::vector<Seen> seen;
+  std::vector<double> milliseconds;
   for (uint32_t frame = 1; frame <= frames; ++frame) {
     const double time = scene.still ? 1. : frame * STEP;
     const double time_before = scene.still ? 1. : (frame - 1) * STEP;
@@ -655,14 +663,44 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
       const sm::FrameDraws frame_draws = {.frame = frame, .draws = std::span(draws).first(last_draw), .records = &records, .pages = &pages,
                                           .time_step = static_cast<float>(time - time_before)};
       Check(sm::LookUp(device.Get(), context.Get(), frame_draws, {}, &passes), "look-up");
-      Check(sm::ResolvePixels(device.Get(), context.Get(), frame_draws, std::as_bytes(std::span(&view, 1)), {scene.width, scene.height},
-                              {motions[current].srv.Get(), depths[current].srv.Get()}, {motions[current ^ 1].uav.Get(), depths[current ^ 1].uav.Get()}, &passes,
-                              (scene.with_depth ? normals.uav.Get() : nullptr)),
-            "pixels");
+      const auto resolve = [&] {
+        Check(sm::ResolvePixels(device.Get(), context.Get(), frame_draws, std::as_bytes(std::span(&view, 1)), {scene.width, scene.height},
+                                {motions[current].srv.Get(), depths[current].srv.Get()}, {motions[current ^ 1].uav.Get(), depths[current ^ 1].uav.Get()}, &passes,
+                                (scene.with_depth ? normals.uav.Get() : nullptr)),
+              "pixels");
+      };
+      resolve();
+      for (int time_at = 0; frame == frames && time_at < scene.timed; ++time_at) {
+        constexpr D3D11_QUERY_DESC SPAN = {.Query = D3D11_QUERY_TIMESTAMP_DISJOINT};
+        constexpr D3D11_QUERY_DESC STAMP = {.Query = D3D11_QUERY_TIMESTAMP};
+        ComPtr<ID3D11Query> span;
+        std::array<ComPtr<ID3D11Query>, 2> stamps;
+        Check(device->CreateQuery(&SPAN, &span), "query");
+        for (auto& stamp : stamps) Check(device->CreateQuery(&STAMP, &stamp), "query");
+        context->Begin(span.Get());
+        context->End(stamps[0].Get());
+        resolve();
+        context->End(stamps[1].Get());
+        context->End(span.Get());
+        D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock = {};
+        std::array<UINT64, 2> ticks = {};
+        while (context->GetData(span.Get(), &clock, sizeof(clock), 0) == S_FALSE) SwitchToThread();
+        for (size_t end = 0; end < 2; ++end) {
+          while (context->GetData(stamps[end].Get(), &ticks[end], sizeof(UINT64), 0) == S_FALSE) SwitchToThread();
+        }
+        if (clock.Disjoint == FALSE) milliseconds.push_back(static_cast<double>(ticks[1] - ticks[0]) * 1000. / static_cast<double>(clock.Frequency));
+      }
       current ^= 1;
       context->ClearState();
     }
     records.sides[records.index].count = all_records;
+    if (scene.timed != 0) {
+      if (frame == frames) {
+        std::ranges::sort(milliseconds);
+        seen.push_back({.milliseconds = milliseconds});
+      }
+      continue;
+    }
 
     Seen now;
     {
@@ -863,7 +901,7 @@ void JudgeMotion(const Scene& scene, const std::vector<Seen>& seen) {
 }  // namespace
 
 int main(int argc, char** argv) try {
-  if (argc < 2) throw std::runtime_error("soldier_passes.exe <twattila folder> [control, or first]");
+  if (argc < 2) throw std::runtime_error("soldier_passes.exe <twattila folder> [control, first or price]");
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   const std::string_view name = argc > 2 ? argv[2] : "";
   std::vector<const Control*> changes;
@@ -871,7 +909,8 @@ int main(int argc, char** argv) try {
     if (name == control.name) changes.push_back(&control);
   }
   const bool first = name == "first";
-  if (!name.empty() && !first && changes.empty()) throw std::runtime_error("no such control");
+  const bool price = name == "price";
+  if (!name.empty() && !first && !price && changes.empty()) throw std::runtime_error("no such control");
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
   Check(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, &device, nullptr, &context), "device");
   const Bench bench(std::string(argv[1]) + "\\");
@@ -923,6 +962,24 @@ int main(int argc, char** argv) try {
   game_far_vertex.name = "battle 2 km from the map's origin seen from 100 m, the vertex number, drawn as the game draws";
   game_far_vertex.by_primitive = false;
 
+  // "price", not judged: the pixels' pass at 4K with and without what the live check says of a triangle on its edge, in turn.
+  if (price) {
+    for (const Scene* of : {&by_primitive, &battle, &near_primitive, &near_by}) {
+      Scene scene = *of;
+      scene.width = 3840;
+      scene.height = 2160;
+      scene.timed = 60;
+      for (int round = 0; round < 3; ++round) {
+        for (const bool with_lines : {false, true}) {
+          const auto times = bench.Run(scene, (with_lines ? std::vector<const Control*>{} : std::vector<const Control*>{&NO_MOVED, &NO_EDGE}), 5).back().milliseconds;
+          if (times.empty()) throw std::runtime_error("no time");
+          std::printf("PRICE %s, %s: %.4f ms (%.4f to %.4f, least %.4f, %zu)\n", scene.name.c_str(), with_lines ? "with the lines" : "without", times[times.size() / 2], times[times.size() / 4],
+                      times[times.size() * 3 / 4], times.front(), times.size());
+        }
+      }
+    }
+    return 0;
+  }
   // "first": the first second after a start and a pair's first draw with SV_PrimitiveID there too (SoldierNumber=first), so those that draw with the
   // vertex number above draw with the triangle's own, their bars unchanged.
   if (first) {
@@ -941,6 +998,9 @@ int main(int argc, char** argv) try {
   with.back() = &TRIANGLE_MOVED;
   const Seen triangle = bench.Run(by_primitive, with, 5).back();
   Bar(triangle.checked != 0 && triangle.refused * 2 >= triangle.checked, Say("B-LIVE: another triangle: %zu of %zu refused (50 %%)", triangle.refused, triangle.checked));
+  with.back() = &ONE_PLACE;
+  const Seen point = bench.Run(by_primitive, with, 5).back();
+  Bar(point.checked != 0 && point.refused * 100 >= point.checked * 99, Say("B-LIVE: all corners one vertex: %zu of %zu refused (99 %%)", point.refused, point.checked));
 
   std::printf("SOLDIER PASSES%s%s: %s\n", name.empty() ? "" : " with ", std::string(name).c_str(), failures == 0 ? "PASS" : "FAIL");
   return failures == 0 ? 0 : 1;

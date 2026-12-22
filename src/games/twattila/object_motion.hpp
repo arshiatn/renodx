@@ -3423,7 +3423,9 @@ inline void ClearMotionTargets() {
   if (soldiers.passes) {
     auto& passes = *soldiers.passes;
     const UINT counted = passes.frames_counted;
-    const bool by_geometry = std::ranges::all_of(soldiers.draws, &soldier_motion::Draw::by_geometry);
+    // Its word counts for a geometry shader's numbers where none of the frame's are the vertex number's: SV_PrimitiveID's are the raster's own.
+    const bool by_geometry = std::ranges::any_of(soldiers.draws, &soldier_motion::Draw::by_geometry)
+                             && std::ranges::none_of(soldiers.draws, [](const auto& draw) { return draw.number == soldier_motion::NumberForm::VERTEX; });
     refused = soldier_motion::ReadChecked(native.Get(), soldiers.records, by_geometry, &passes);
     refused_by_geometry = passes.refused_by_geometry;
     if (counted < soldier_motion::COUNTED_FRAMES && passes.frames_counted == soldier_motion::COUNTED_FRAMES) {
