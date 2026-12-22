@@ -57,7 +57,7 @@ void main(
 {
   float4 r0,r1;
   const bool hdr_lut = t3.Load(int4(0, 0, 0, 0)).w > 0.5f;
-  const float pre_exposure = cb1[129].z;
+  const float one_over_pre_exposure = cb1[129].z;
 
   // Grain noise (dither; with the grain features also jitter and intensity).
   float grain = v2.w * 543.309998 + v2.z;
@@ -107,7 +107,7 @@ void main(
 #else
   scene = t1.Sample(s1_s, uv).xyz;
 #endif
-  scene = pre_exposure * scene;
+  scene = one_over_pre_exposure * scene;
 
 #if EXR_SHARPEN
   {
@@ -117,12 +117,12 @@ void main(
     const float3 side_x = t1.Sample(s1_s, float2(cb0[0].z * quad_side.x, 0) + uv).xyz;
     const float3 side_y = t1.Sample(s1_s, float2(0, quad_side.y) * cb0[0].zw + uv).xyz;
     float3 laplacian = -ddx_fine(scene) * quad_side.x + scene;
-    laplacian = side_x * pre_exposure + laplacian;
-    laplacian = side_y * pre_exposure + laplacian;
+    laplacian = side_x * one_over_pre_exposure + laplacian;
+    laplacian = side_y * one_over_pre_exposure + laplacian;
     laplacian = laplacian + (-ddy_fine(scene) * quad_side.y + scene);
     laplacian = -scene * float3(4,4,4) + laplacian;
     const float center = LumaSharpen(scene);
-    float4 delta = center - float4(LumaSharpen(pre_exposure * side_x), LumaSharpen(pre_exposure * side_y),
+    float4 delta = center - float4(LumaSharpen(one_over_pre_exposure * side_x), LumaSharpen(one_over_pre_exposure * side_y),
                                    -ddx_fine(center) * quad_side.x + center, -ddy_fine(center) * quad_side.y + center);
     delta.xy = max(abs(delta.xz), abs(delta.yw));
     float amount = saturate(-v1.x * max(delta.x, delta.y) + 1);
@@ -142,7 +142,7 @@ void main(
   r1.xy = max(cb0[44].xy, v0.xy);
   r1.xy = min(cb0[44].zw, r1.xy);
   r1.xyz = t2.Sample(s2_s, r1.xy).xyz;
-  r1.xyz = pre_exposure * r1.xyz;
+  r1.xyz = one_over_pre_exposure * r1.xyz;
   r0.xyz = r1.xyz * r0.xyz;
   if (hdr_lut) r0.xyz *= SI.bloom;
   r0.xyz = scene * cb0[38].xyz + r0.xyz;

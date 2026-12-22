@@ -215,9 +215,13 @@
       const bool asks = facing;
 #else
       const bool asks = true;
+#if defined(TEST_SUN_START_TRACED)
+      const float3 start = PixelSunStart(float4(position.xyz + spot, position.w), depth_normal, toward);  // each spot its own surface
+#else
       // Several rays a pixel on the ground: each spot asks for the traced ground under itself (no offset covers a slope beside it).
       const float3 start = (rays > 1u && start_place.w < 0.f) ? PixelSunStart(StartPlace(float4(position.xyz + spot, position.w)), depth_normal, toward)
                                                               : PixelSunStart(start_place, depth_normal, toward) + spot;
+#endif
       float2 result = SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET);
 #endif
       if (asks && near_grass && result.x > 0.f) {

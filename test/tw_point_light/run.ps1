@@ -6,7 +6,8 @@
 # ticket, not no lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
 # -Out: the build and log folder (default: testbin\tw_point_light).
-param([string]$Bin = '', [string]$Cso = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [string]$Out = '')
+# -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run. -Parts: the light in two parts alone (~2 minutes).
+param([string]$Bin = '', [string]$Cso = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [string]$Out = '', [switch]$CompileOnly, [switch]$NoCompile, [switch]$Parts)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_point_light'
@@ -20,8 +21,11 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 $testBuild = if ($Out -ne '') { $Out } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_point_light' }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /I $repairRoot "$testRoot\tests.cpp" /Fe:point_light.exe /link d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib
-if ($LASTEXITCODE -ne 0) { throw 'point-light test compile failed' }
+if (-not $NoCompile) {
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /I $repairRoot "$testRoot\tests.cpp" /Fe:point_light.exe /link d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib
+  if ($LASTEXITCODE -ne 0) { throw 'point-light test compile failed' }
+}
+if ($CompileOnly) { return }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 $callerWarp = $env:RENODX_TW_TEST_WARP
@@ -33,7 +37,7 @@ if ($Warp) {
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
   # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_point_light (GPU)' -Kind shared -SettleS 0 -Lock $Lock
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_point_light (GPU)' -Kind shared -SettleS 0 -NeedVramGb 3 -NeedRamGb 8 -Lock $Lock
 } else {
   "No $lockModule`: the GPU run without the lock."
 }
@@ -43,7 +47,7 @@ try {
   $lastRun = Join-Path $testBuild 'last_run.txt'
   Remove-Item -LiteralPath $lastRun -ErrorAction SilentlyContinue
   # Cmdlets in the pipeline: $LASTEXITCODE stays the test's.
-  & (Join-Path $testBuild 'point_light.exe') $repairRoot $Cso $Bin | ForEach-Object { $_; Add-Content -Encoding utf8 -LiteralPath $lastRun -Value $_ }
+  & (Join-Path $testBuild 'point_light.exe') $repairRoot $Cso $Bin $(if ($Parts) { 'parts' }) | ForEach-Object { $_; Add-Content -Encoding utf8 -LiteralPath $lastRun -Value $_ }
   if ($LASTEXITCODE -ne 0) { throw 'point-light test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }

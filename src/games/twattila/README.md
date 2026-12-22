@@ -5,13 +5,24 @@
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
   Textures and NVIDIA Reflex on, Balanced ReSTIR Light Basic, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Light
-  Bounce Range 1000 m (was 50 m), Water Caustics 0.5 (was 1), Ray-Traced Shadow Softness.
+  Bounce Range 1000 m (was 50 m; 64-bit), Water Caustics 0.5 (was 1), Ray-Traced Shadow Softness, Rarer Objects in the
+  Rays on (64-bit).
   Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
 - Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
 - Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
   (ReSTIR GI): they need it. The Light row also stays grey while Path-Traced Torch Light is on (64-bit).
-- Changed: Reset and a first start give the traced Light Bounce Rays 1, Range 1000 m, Resolution Full and Path Tracing
-  Bounces 1.
+- Changed: Reset and a first start give the traced Light Bounce Rays 1, Range 1000 m (32-bit: 50 m), Resolution Full and
+  Path Tracing Bounces 1.
+- New (64-bit): **Ray-Traced AO Darkens** (Ambient Occlusion's **Darkens**). NVIDIA's, the default: only light from the sky and
+  light that bounced gets darker. Game's Look: torch light and reflections too, as before. Reflections on the game's lowest
+  shader level keep the game's look.
+- Changed (64-bit): with Half Resolution (NVIDIA) the game's blurs no longer soften the ray-traced ambient occlusion again.
+- Fixed: a new building or tree could keep the ray-traced shadow of one that was gone. Torches no longer blink, or light
+  twice, for a frame when a trace is late.
+- Fixed (64-bit): parts of soldiers could leave the ray tracing at the edge of Units Ray Tracing Range; the sun's disc is now
+  smoothed like the rest.
+- Fixed (64-bit): with DLSS, FSR or XeSS below 100%, the fog of war, the depth blur and heat haze no longer read past the
+  picture's right and bottom edge.
 - Fixed: **Gamma Correction** on an SDR monitor shows the gamma 2.2 look in every Rendering Mode. Its dark tones came out too
   light there.
 - Needs Windows 10 (version 1607) or newer; DLSS Frame Generation needs Windows 10 version 2004 or newer.
@@ -25,6 +36,38 @@
   send `ReShade.log` and `renodx-tw-dlaa64.log`. Switched on while the game runs, part of the log is missing.
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
+
+## Dev, battles start sooner (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- Changed: **DLSS**, **Ray Reconstruction**, ray tracing and NVIDIA's frame generation get ready in the main menu instead of in the
+  first battle's first picture, so that battle no longer stands still for seconds. The helper runs in the menus for it: about 0.3 GB of
+  memory with DLSS, up to about 1.3 GB of video memory and 1.8 GB of memory with ray tracing. Without them nothing is started.
+- Changed: **Ray Reconstruction** stays loaded between battles while it is chosen, so later battles start it at once. Turned off, its
+  memory comes back after 10 s. Ray tracing is still made again for a battle after more than 10 s in the menus.
+- Changed: right after DLSS is turned on, and on the first start after a new driver, a battle shows the game's own picture until it is ready.
+
+## Dev, rarer objects in the rays (2026-12-22; 64-bit; built only, not installed, not run in game)
+
+- Changed: **Rarer Objects in the Rays (Experimental)** is on by default: moving ropes and objects the game tessellates cast
+  shadows again with ray-traced sun shadows (the game's own shadow map stays empty then). A saved Off is cleared once.
+
+## Dev, buildings and trees out of view (2026-12-22; 64-bit; built only, not installed, not run in game)
+
+- New, off by default (its cost is not measured yet): **Keep Buildings and Trees Out of View (Experimental)**. Buildings and
+  trees you have seen keep their shadows and reflections after you look away. When off, they leave after 300 frames.
+- Things that move leave 300 frames after they go out of view, as before. A building that is gone when you look at its place
+  leaves at once: the whole building is checked against the view, not only its origin.
+- When there is too much to keep, what you have not seen for the longest goes first; with far too many copies, all you have
+  not seen for 300 frames. Far trees drawn as flat pictures are not kept.
+- Known limits: a building destroyed behind you keeps its old shape in the rays until you look there again.
+  So does a siege tower, ram or ship that stood still when you last saw it and moved behind you. Models that moved once in
+  the battle (gates, siege engines) stay 300 frames only, with all their copies. More than a second outside the battle's
+  picture (a long alt-tab, ray tracing switched off for a moment) lets go of what is behind you.
+- When the game frees a destroyed model's memory and puts a new one there, the new one's own shape is taken and what was
+  kept of the old one goes.
+- Works with TAA or an upscaler only: they tell which things move. Without them things leave after 300 frames.
+- Processor cost: one frame in 64 walks the list of everything kept (about 0.3 ms in today's cities, about 2 ms at the most).
+- Needs the new helper; with an older one, long rows of equal pieces can still leave while the camera turns.
 
 ## Dev, bounce light's check (2026-12-22; 64-bit; built only, not installed, not run in game)
 
@@ -68,6 +111,14 @@
 - New, off until measured in the game, all with the same picture and battle results: **Early Soldier Sort**, **Load
   Soldiers Ahead**, **Faster Soldier Part Copy** and **Battle Step First**. Each needs a restart.
 
+## Dev, low graphics settings (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- Fixed: **Ambient Occlusion**'s GT-VBAO and Ray-Traced (RTAO) did nothing with in-game SSAO off, as every in-game graphics
+  preset but the highest sets it. Both work with it on or off now. With in-game MSAA, GT-VBAO still needs in-game SSAO on.
+- Fixed: with in-game shadows off, fences, nets and tents cast solid ray-traced shadows. Light goes through their holes now, in
+  The Dawnless Days too.
+- Fixed: with **Anti-Aliasing** off, a small 3D view (a portrait) could take the main picture's ambient occlusion.
+
 ## Dev, latency markers (2026-12-22; built only, not installed, not run in game)
 
 - Changed: PC latency tools such as FrameView now get their markers on AMD and Intel cards too, and on NVIDIA cards
@@ -90,6 +141,12 @@
 
 - Fixed: **Ray Reconstruction** was told the ground behind ropes and nets, with their own depth. It now gets their own
   surface.
+
+## Dev, Ray Reconstruction behind smoke and fire (2026-12-22; 64-bit; built only, not installed, not run in game)
+
+- New: **Picture Before Particles (Experimental)**, on by default, in Ray Reconstruction's options: **Ray Reconstruction** also
+  gets the picture without smoke, fire and the other see-through things (NVIDIA's input for it), for less ghosting behind
+  them. Works with **DLSS Input** Before Tone Mapping, where the game draws its battle fog. Takes about 100 MB of video memory at 4K.
 
 ## Dev, Ray Tracing Denoiser NRD (2026-12-22; 64-bit; built only, not installed, not run in game)
 
@@ -197,7 +254,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
 
 - Fixed: on the campaign map the rays' AO and sky reach, the Light Bounce's range, the reflections' occlusion and the
   torches' shadow softness used battle metres in a world about 25 times smaller (so 6 m reached across whole cities).
-  They now take the campaign's scale (0.04 units a metre, from the game's own pyramid models: campaign vs battle). FSR
+  They now take the campaign's scale (0.04 units a metre: its trees' scale). FSR
   gets the campaign's unit too. Battles unchanged.
 
 ## Dev, Radiance Cache Depth (2026-12-15; built only, not installed, not run in game)

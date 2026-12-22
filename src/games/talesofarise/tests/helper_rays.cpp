@@ -4,9 +4,12 @@
  *
  * Ray Tracing in the Helper's inputs (ray_tracing.hpp) on the GPU and the CPU: TowardSun on the CPU against
  * sun_direction.hlsli's TowardSun (0x7A1E0D12's, the in-process rays' sun) on the GPU over random ScreenToShadow /
- * ScreenToWorld rows; ViewCamera's metres against TranslatedWorldToClip on (centimetres + PreViewTranslation). Controls:
- * the direction negated (what TowardSun without its sign test gives in about half the cases), the camera without
- * PreViewTranslation, both caught.
+ * ScreenToWorld rows; ViewCamera's metres against TranslatedWorldToClip on (centimetres + PreViewTranslation), its clip a
+ * hundredth of the game's (w the view depth in metres). Of 64 of the game's cameras (a perspective view with a jitter) the
+ * length of its forward row is 1 within 0.5 %, NRD's own check takes it (dlaa_helper/nrd_d3d12.hpp RigidView), and clip w is
+ * the view depth in metres. Controls: the direction negated (what TowardSun without its sign test gives in about half the
+ * cases), the camera without PreViewTranslation, and the matrix as it was before 2026-12-22 (columns 0 to 2 x 100, w in
+ * centimetres: the forward row 100 long, refused by NRD), all caught.
  * Run by test/tw_tales_unit (after the talesofarise target), or from an x64 VS developer prompt at the repository root
  * (join these lines):
  * clang-cl /nologo /std:c++20 /EHsc /MTd /DWIN32=1 /D_WINDOWS /D_DEBUG /D_ITERATOR_DEBUG_LEVEL=0 /DNOMINMAX /w
@@ -32,6 +35,7 @@
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 
+#include "../../twattila/dlaa_helper/nrd_d3d12.hpp"
 #include "../ray_tracing.hpp"
 #include "./warp.hpp"
 
@@ -149,11 +153,53 @@ int wmain(int argc, wchar_t** argv) {
           untranslated += metres[column] * 100.0 * view[column][row];
           ours += camera.view_projection[(row * 4) + column] * metres[column];
         }
+        ours *= 100.0;
         const double scale = std::max(1.0, std::abs(expected));
         camera_error = std::max(camera_error, static_cast<float>(std::abs(ours - expected) / scale));
         camera_control = std::max(camera_control, static_cast<float>(std::abs(untranslated - expected) / scale));
       }
     }
+    // The game's cameras: the forward row's length, NRD's check of it, and clip w against the view depth.
+    float forward_error = 0.f;
+    double depth_error = 0.0;
+    float planted_length = 0.f;
+    bool taken = true;
+    bool planted_taken = false;
+    for (UINT index = 0; index < CASES; ++index) {
+      const double yaw = 3.14159265 * unit(random);
+      const double pitch = 1.3 * unit(random);
+      const std::array<std::array<double, 3>, 3> axes = {{{-std::sin(yaw), std::cos(yaw), 0.0},
+                                                          {-std::cos(yaw) * std::sin(pitch), -std::sin(yaw) * std::sin(pitch), std::cos(pitch)},
+                                                          {std::cos(yaw) * std::cos(pitch), std::sin(yaw) * std::cos(pitch), std::sin(pitch)}}};
+      const std::array<double, 2> scales = {1.2 + (0.5 * unit(random)), 2.1 + (0.5 * unit(random))};
+      const std::array<double, 2> jitter = {unit(random) / 3840.0, unit(random) / 2160.0};
+      for (size_t row = 0; row < 3; ++row) {
+        view[row] = {static_cast<float>((axes[0][row] * scales[0]) + (axes[2][row] * jitter[0])),
+                     static_cast<float>((axes[1][row] * scales[1]) + (axes[2][row] * jitter[1])), 0.f, static_cast<float>(axes[2][row])};
+      }
+      view[3] = {0.f, 0.f, 10.f, 0.f};
+      const auto seen = talesofarise::dlss::ray_tracing::internal::ViewCamera(view);
+      const auto length_of = [](const std::array<float, 16>& matrix) {
+        return std::sqrt((matrix[12] * matrix[12]) + (matrix[13] * matrix[13]) + (matrix[14] * matrix[14]));
+      };
+      forward_error = std::max(forward_error, std::abs(length_of(seen.view_projection) - 1.f));
+      taken = taken && twattila::dlaa_helper::RigidView(seen.view_projection.data());
+      const double depth = 60.0 + (59.0 * unit(random));
+      double clip_w = seen.view_projection[15];
+      for (size_t axis = 0; axis < 3; ++axis) {
+        clip_w += seen.view_projection[12 + axis] * ((-view[62][axis] / 100.0) + (axes[2][axis] * depth) + (axes[0][axis] * 3.0));
+      }
+      depth_error = std::max(depth_error, std::abs(clip_w - depth));
+      auto planted = seen.view_projection;
+      for (float& value : planted) value *= 100.f;
+      planted_length = std::max(planted_length, length_of(planted));
+      planted_taken = planted_taken || twattila::dlaa_helper::RigidView(planted.data());
+    }
+    std::cout << "The forward row's length: 1 within " << forward_error << " (limit 0.005), NRD's check " << (taken ? "takes" : "REFUSES")
+              << " it; clip w against the view depth: " << depth_error << " m off at most (limit 0.001); control, the matrix with w in "
+              << "centimetres: length " << planted_length << ", " << (planted_taken ? "TAKEN" : "refused") << "\n";
+    if (!(forward_error <= 0.005f) || !taken || !(depth_error <= 1e-3)) throw std::runtime_error("the camera's w is not the view depth in metres");
+    if (planted_taken || !(planted_length > 99.f)) throw std::runtime_error("the matrix in centimetres was not caught");
     const bool position = std::abs(camera.position[0] - 1234.56f) < 0.01f && std::abs(camera.position[1] + 654.32f) < 0.01f;
     std::cout << "TowardSun CPU vs GPU: max error " << sun_error << " (limit 0.0001), control " << control_error
               << "; camera relative error " << camera_error << " (limit 0.0001), control " << camera_control << "; position "

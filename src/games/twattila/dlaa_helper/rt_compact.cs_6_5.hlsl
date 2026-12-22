@@ -43,7 +43,7 @@ cbuffer Templates : register(b2) {
   uint template_bytes;      // a template's place
   uint templated_clusters;  // the first clusters, instantiated
   uint built_arguments;     // where the triangles' arguments start (bytes)
-  uint sway_flags;          // rt_sway.hlsli; its high 16 bits Units Ray Tracing Range (whole metres; 0: any)
+  uint sway_flags;          // rt_sway.hlsli; its high 16 bits Units Ray Tracing Range (a half float; 0: any)
   float sway_range;
   float grass_range;        // Grass Ray Tracing Range (rt_sway.hlsli InViewRange; 0: any)
   float4 sway_view[3];  // the view-projection's rows 0, 1 and 3
@@ -52,6 +52,10 @@ cbuffer Templates : register(b2) {
 static const uint NO_ROWS = 0xFFFFFFFFu;
 static const uint DRAW_GRASS = 64u;  // dlaa_bridge.h RT_GRASS, in a draw's bridge flags
 static const uint DRAW_UNIT = 2048u;  // RT_UNIT
+// A left-out triangle's vertices in a unit's block inside Units Ray Tracing Range: another NaN, so a group that reads the
+// block's first vertex after another emptied it still learns the block's answer. [OURS: no official form; the answer
+// travels in the vertex, no pass or buffer before this one.]
+static const uint3 INACTIVE_IN_RANGE = 0x7FC00001u;
 static const uint INDEX_FORMAT_8BIT = 1u;  // NVAPI's cluster index format
 static const uint GEOMETRY_NO_DUPLICATE_ANYHIT = 1u << 30;  // and geometry flags
 static const uint GEOMETRY_OPAQUE = 1u << 31;
@@ -85,14 +89,17 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
   const uint instance = local / draw.w;
   // Its instance's origin (its rows' translation, as rt_place reads it).
   bool left_out = false;
+  uint3 emptied = INACTIVE;
   if ((sway_flags & SWAY_CUT) != 0u && rows != NO_ROWS) {
     const uint row = (rows + (instance * 4u)) * 16u;
     const float3 origin = asfloat(uint3(vertices_written.Load(row + 12u), vertices_written.Load(row + 28u), vertices_written.Load(row + 44u)));
     left_out = !SwayTraced(origin, sway_view[0], sway_view[1], sway_view[2], sway_range, sway_flags)
                || ((kind.z & DRAW_GRASS) != 0u && !InViewRange(origin, sway_view[2], grass_range));
   } else if ((sway_flags & SWAY_CUT) != 0u && (sway_flags >> 16) != 0u && (kind.z & DRAW_UNIT) != 0u) {
-    const float3 origin = asfloat(vertices_written.Load3((draw.y + instance * block.x) * 16u));
-    left_out = !InViewRange(origin, sway_view[2], float(sway_flags >> 16));
+    // Any of the three: the load can meet the store half way.
+    const uint3 place = vertices_written.Load3((draw.y + instance * block.x) * 16u);
+    left_out = !any(place == INACTIVE_IN_RANGE) && !InViewRange(asfloat(place), sway_view[2], f16tof32(sway_flags >> 16));
+    emptied = left_out ? INACTIVE : INACTIVE_IN_RANGE;
   }
   const uint4 desc = sets.Load4(draw.z + (local - instance * draw.w) * 16u);
   const uint first_vertex = draw.y + instance * block.x + desc.x;
@@ -118,7 +125,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
   }
   const bool written = !left_out || instance == 0u;
   // The whole group's at once, before its barrier: by its rows, which this pass never writes. A unit's is by its block's first
-  // vertex, which another group may be emptying (StoreEmpty), so its threads may differ: they go on, each by its own.
+  // vertex, which another group may be emptying (StoreEmpty): a thread's own load, so its threads go on.
   if (rows != NO_ROWS && !written) return;
   staged_slots[thread.x] = NO_SLOT;
   uint3 vertex = 0u;
@@ -136,7 +143,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
   }
   AllMemoryBarrierWithGroupSync();  // the staged words and the vertices (StoreEmpty)
   if (left_out_triangle) {
-    StoreEmpty(vertex, INACTIVE);
+    StoreEmpty(vertex, emptied);
   }
   // Without the first triangle's none has any: the cluster its first thread marked left out.
   if (staged_slots[0] != NO_SLOT) {

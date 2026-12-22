@@ -746,14 +746,31 @@ float3 OctahedralDecode(uint packed) {
   return normalize(normal);
 }
 
-// f32tof16 rounds toward zero (D3D11.3 3.2.2), so a value stored again each frame would drift toward 0. This returns
-// the nearer of the truncated half and the next one away from zero (a tie keeps the truncated one, not the even one).
-// From 65504 on, inf and NaN come back as f32tof16 gives them, and the result stays within 16 bits.
-uint F32ToF16Nearest(float value) {
-  const uint truncated = f32tof16(value);
-  if ((truncated & 0x7FFFu) >= 0x7BFFu) return truncated;
-  const float magnitude = abs(value);
-  return (magnitude - abs(f16tof32(truncated)) > abs(f16tof32(truncated + 1u)) - magnitude) ? truncated + 1u : truncated;
+// The nearest half-precision value, ties to the even one (IEEE 754-2019 4.3.1 roundTiesToEven); NaN, infinity and what is
+// past 65504 stay as they are (D3D's store makes 65504 of the last, D3D11.3 3.2.2). Up to 65504 a store of the result into
+// a 16-bit float loses nothing, whatever its own rounding. [OURS, ATN 12-17 (R-970, cf367f70a): NVIDIA does no rounding of
+// her own, her values take the plain conversion, and f32tof16 and typed stores cut off: SHARC SharcCommon.h:349-352, RTXPT
+// Packing.hlsli:222-237, RTXDI PT/Reservoir.hlsli:273, NRD's stores. Here that cut is a dark bias. Measured on the 5090
+// (pdi5_'s f16store 11-26; tw_rt_open_sky part 5: 4096 of 4096 stores of k + 0.75 read back k): the cut. Calculated from
+// it: an average kept over frames stops 0.5 to 1 half step / blend share low, AO's 0.12 to 0.24 %, the torch ratio's 0.3
+// to 1.2 % (fidelity rt_core.md B3); one frame's value half a step. Her form for the textures: CONTROL_F16_STORE_RAW.]
+float4 NearestHalf(float4 value) {
+  const uint4 bits = asuint(value);
+  const uint4 magnitude = bits & 0x7FFFFFFFu;
+  return select(magnitude < 0x38800000u, round(value * 16777216.f) * 5.9604645e-8f,
+                select(magnitude <= 0x477FE000u, asfloat((bits + 0x0FFFu + ((bits >> 13) & 1u)) & 0xFFFFE000u), value));
+}
+
+// A running average's value as an f16 texture (R16F / RGBA16F) keeps it: the nearest half (X11), stored exactly. A
+// typed store of the float rounds toward zero on the 5090 (pdi5_ 11-26, testbin\scratch\pdi5_\f16store: typed R16_FLOAT
+// and R16G16B16A16_FLOAT, as f32tof16, D3D11.3 3.2.2), so each frame's lerp toward a steady value stopped short below
+// it: a dark bias of ~0.5-1 f16 ULP / blend share (fidelity rt_core.md B3). CONTROL_F16_STORE_RAW: the plain store.
+float4 StoredHalf(float4 value) {
+#if defined(CONTROL_F16_STORE_RAW)
+  return value;
+#else
+  return NearestHalf(value);
+#endif
 }
 
 // A hit triangle's normal (the record's pool, in its BLAS's space: turned by the instance's transform), facing back

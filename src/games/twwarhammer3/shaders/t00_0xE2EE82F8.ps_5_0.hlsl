@@ -5,7 +5,7 @@
 // (exposure = brightness^2 from auto exposure or manual, white^2 = 1/burn - 0.999)
 // -> saturate(g_brightness * x) -> pow(1/gamma) -> colour_matrix -> 3 weighted LUTs
 // -> secondary LUT set blended in by camera distance on flagged G-buffer pixels.
-// HDR 0: stock, then Paper White.
+// HDR 0: stock but for the bloom's smoother filter (every mode's), then Paper White.
 // HDR 1 (Extended): unclipped Reinhard -> HDR-safe native grade -> user grading -> shoulder.
 // HDR 3 (PsychoV31): as HDR 2 with PsychoV31.
 // HDR 2 (Psycho): Reinhard dropped, scene-linear with SDR's mid grey pinned to 0.18
@@ -158,8 +158,8 @@ Texture3D<float4> lut_secondary_texture_3 : register(t11);
 // 3Dmigoto declarations
 #define cmp -
 #include "../shared.h"
-#include "../psycho_test30.hlsli"
-#include "../psycho_test31.hlsli"
+#include "../../twattila/psycho_test30.hlsli"
+#include "../../twattila/psycho_test31.hlsli"
 #include "../../twattila/psycho35.hlsli"
 
 // PsychoV31, on the scene-linear handoff (mid gray at 0.18); target-only where its source cage returns
@@ -200,7 +200,7 @@ float3 ApplyPsychoV31(float3 color)
   }
   [branch]
   if (SI.v31_gamut_compression > 0.f) {
-    result = renodx::tonemap::psychov::FitToTargetGamut(result, target_gamut);
+    result = lerp(result, renodx::tonemap::psychov::FitToTargetGamut(result, target_gamut), SI.v31_gamut_compression);
   }
   return result;
 }
@@ -378,12 +378,17 @@ void main(
     float x_mid = 0.36f / (0.82f + sqrt(0.6724f + 0.72f * inv_w));
     float slope = 1.f + (x_mid * inv_w) / (1.f + x_mid * inv_w) - x_mid / (1.f + x_mid);
     float handoff_y = 0.18f * pow(max(exposure * y / x_mid, 0.f), slope);
+    // PsychoV35: the game's own curve below mid grey (its shadows at every burn), above it the larger of the two: never under
+    // the game's curve, never under the power (test/tw_psychov35 part 8b). Y <= 0 stays black.
+    const float stock_x = max(exposure * y, 0.f);
+    const float stock_y = stock_x * (1.f + stock_x * inv_w) / (1.f + stock_x);
+    if (HDR >= 3.5f) {
+      handoff_y = (stock_x < x_mid) ? stock_y : max(handoff_y, stock_y);
+    }
     hdr_color = (y == 0.f) ? 0.f : color * (handoff_y / y);
     // PsychoV35: Hue Clip toward the hue the stock Reinhard's per-channel clip, saturate(g_brightness * x), gives.
     [branch]
     if (HDR >= 3.5f && SI.hue_clip > 0.f && handoff_y > 0.f) {
-      float stock_x = exposure * y;
-      float stock_y = stock_x * (1 + stock_x / white_sq) / (stock_x + 1);
       hdr_color = renodx::tonemap::psychov::HueClip(hdr_color, g_brightness * stock_y / handoff_y, SI.hue_clip);
     }
   }

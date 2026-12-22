@@ -60,6 +60,15 @@ inline bool MotionFullCopy() {
   return on;
 }
 
+// RENODX_TW_TEST_MOTION_DIRECT=1 (tests only, R-2381 D): DLSS and Ray Reconstruction read the four-channel share itself, no
+// copy (tw_motion_precision's direct arm: the same output). [OURS: against the guide's words, "must be sent ... RG32_FLOAT or
+// RG16_FLOAT" (DLSS PG 310.9.16 3.6.1); for it: 3.3 "should handle most input buffer formats", and NVIDIA's RTXPT hands both an
+// RGBA16F motion (Sample.cpp:3713-3718, RenderTargets.cpp:76-79). No source of NVIDIA's hands on R32G32B32A32_FLOAT.]
+inline bool MotionDirect() {
+  static const bool on = SwitchOn(L"RENODX_TW_TEST_MOTION_DIRECT");
+  return on;
+}
+
 // The render rect's corners (its top-left `width` x `height`), the probe's texels in its line's order.
 inline std::array<std::array<UINT, 2>, 4> Corners(UINT width, UINT height) {
   return {{{0, 0}, {width - 1, 0}, {0, height - 1}, {width - 1, height - 1}}};

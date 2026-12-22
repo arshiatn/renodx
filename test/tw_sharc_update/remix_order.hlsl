@@ -19,13 +19,18 @@ RWStructuredBuffer<uint64_t> sharc_keys : register(u6);
 RWStructuredBuffer<SharcAccumulationData> sharc_accumulated : register(u7);
 RWStructuredBuffer<SharcPackedData> sharc_resolved : register(u8);
 cbuffer Own : register(b1, space7) {
-  float4 own_lens;      // the picture's half width and height at 1 m, its size in pixels
-  float4 own_torch;     // its place and reach
-  float4 own_grid;      // the block's jitter, its pixels, the cache's scene scale
+  float4 own_lens;       // the picture's half width and height at 1 m, its size in pixels
+  float4 own_torches[3];  // each one's place and reach
+  float4 own_lights;     // each one's light
+  float4 own_grid;       // the block's jitter, its pixels, the cache's scene scale
+  float3 own_to_sun;
+  float own_sun;         // its light
   uint own_seed;
-  uint own_torch_room;  // 1: the torch lights the room, not the formula
-  float own_torch_light;
+  uint own_torch_count;
   float own_torch_size;
+  uint own_lamps;        // 1: torches, sun and sky light the room, not the formula
+  float own_sky;
+  uint own_cloth;        // the first triangle of the cloth, the second mesh
 };
 
 // Counter-based numbers (Jarzynski and Olano 2020, "Hash Functions for GPU Rendering", pcg4d), no two alike in a run: a
@@ -52,11 +57,30 @@ float3 Ball() {
   return float3(sqrt(max(0.f, 1.f - z * z)) * float2(cos(turn), sin(turn)), z);
 }
 
-float3 TorchAt(float3 position, float3 normal) {
-  const float3 way = own_torch.xyz - position;
+bool Blocked(RayDesc ray) {
+  RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+  query.TraceRayInline(scene, RAY_FLAG_NONE, 0xFF, ray);
+  while (query.Proceed()) {
+  }
+  return query.CommittedStatus() != COMMITTED_NOTHING;
+}
+
+// Cloth sends on what its far side gets, CLOTH_SHARE of it.
+static const float CLOTH_SHARE = 0.35f;
+float SunAt(float3 position, float3 normal, bool cloth) {
+  const float slope = dot(normal, own_to_sun);
+  const float side = (slope > 0.f) ? 1.f : -1.f;
+  if (own_sun <= 0.f || (side < 0.f && !cloth)) return 0.f;
+  const RayDesc ray = {position + normal * side * 1e-4f, 0.f, own_to_sun, 1e4f};
+  return Blocked(ray) ? 0.f : own_sun * abs(slope) * ((side < 0.f) ? CLOTH_SHARE : 1.f);
+}
+
+float TorchAt(uint index, float3 position, float3 normal) {
+  const float4 torch = own_torches[index];
+  const float3 way = torch.xyz - position;
   const float far = length(way);
   const float slope = dot(normal, way) / far;
-  if (far >= own_torch.w || slope <= 0.f) return 0.f;
+  if (far >= torch.w || slope <= 0.f) return 0.f;
   // A point of the torch's sphere, even over the angle it covers: of the directions inside its cone, by rejection.
   const float edge = sqrt(1.f - own_torch_size * own_torch_size / (far * far));
   const float height = edge + (1.f - edge) * Next();
@@ -65,13 +89,9 @@ float3 TorchAt(float3 position, float3 normal) {
   const float3 aim = way / far * height + side * sqrt(max(0.f, 1.f - height * height));
   const float middle = dot(aim, way);
   const float reach = middle - sqrt(max(0.f, middle * middle - far * far + own_torch_size * own_torch_size));
-  RayDesc ray = {position + normal * 1e-4f, 0.f, aim, reach - min(0.5f, 0.5f * reach)};
-  RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
-  query.TraceRayInline(scene, RAY_FLAG_NONE, 0xFF, ray);
-  while (query.Proceed()) {
-  }
-  const float fade = 1.f - far / own_torch.w;
-  return (query.CommittedStatus() == COMMITTED_NOTHING) ? own_torch_light * fade * fade * slope : 0.f;
+  const RayDesc ray = {position + normal * 1e-4f, 0.f, aim, reach - min(0.5f, 0.5f * reach)};
+  const float fade = 1.f - far / torch.w;
+  return Blocked(ray) ? 0.f : own_lights[index] * fade * fade * slope;
 }
 
 [numthreads(8, 8, 1)]
@@ -98,12 +118,13 @@ void main(uint3 cell : SV_DispatchThreadID) {
     query.TraceRayInline(scene, RAY_FLAG_NONE, 0xFF, ray);
     while (query.Proceed()) {
     }
-    float3 light = room_sky;
+    float3 light = (own_lamps != 0u) ? own_sky : room_sky;
     float3 position = 0.f;
     float3 normal = 0.f;
+    const bool cloth = query.CommittedGeometryIndex() == 1u;
     const bool met = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
     if (met) {
-      const uint at = query.CommittedPrimitiveIndex() * 36u;
+      const uint at = (query.CommittedPrimitiveIndex() + (cloth ? own_cloth : 0u)) * 36u;
       const float3 a = asfloat(position_pool.Load3(at));
       const float3 b = asfloat(position_pool.Load3(at + 12u));
       const float3 c = asfloat(position_pool.Load3(at + 24u));
@@ -111,7 +132,12 @@ void main(uint3 cell : SV_DispatchThreadID) {
       position = a + (b - a) * share.x + (c - a) * share.y;
       normal = normalize(cross(b - a, c - a));
       normal *= -sign(dot(normal, ray.Direction));
-      light = (bounce == 0u) ? 0.f : ((own_torch_room != 0u) ? room_colour * TorchAt(position, normal) : RoomLight(position));
+      light = (bounce == 0u || own_lamps != 0u) ? 0.f : RoomLight(position);
+      if (bounce != 0u && own_lamps != 0u) {
+        float sum = SunAt(position, normal, cloth);
+        for (uint index = 0u; index < own_torch_count; ++index) sum += TorchAt(index, position, normal);
+        light = room_colour * sum;
+      }
     }
     // clampUpdateRadiance against the nearest earlier voxel.
     if (state.pathLength > 0u) {
@@ -130,6 +156,7 @@ void main(uint3 cell : SV_DispatchThreadID) {
     hit.emissive = light;
     if (!SharcUpdateHit(params, state, hit, 0.f, Next())) return;
     SharcSetThroughput(state, room_colour);
+    if (cloth && Next() < CLOTH_SHARE) normal = -normal;
     // A cosine-weighted direction: a point of the ball that touches the surface.
     ray.Origin = position + normal * 1e-4f;
     ray.Direction = normalize(normal + Ball() * 0.99999f);

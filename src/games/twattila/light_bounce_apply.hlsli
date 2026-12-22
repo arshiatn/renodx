@@ -60,10 +60,9 @@ bool BounceTexelOnPlane(int2 neighbour, int scale, float3 position, float3 norma
 }
 
 // The bounce texels first..last weighed by their distance from `at` and by how close their depth is to `distance` (rgb x
-// weight, weight); with `on_plane` only those on the pixel's plane (BounceTexelOnPlane). Directional: `sh` (`facing`:
-// the pixel's normal turned toward the view, as the trace's).
+// weight, weight); with `on_plane` only those on the pixel's plane (BounceTexelOnPlane). Directional: `sh`.
 float4 BounceWindowSum(int2 first, int2 last, float2 at, float distance, bool on_plane, int scale, float3 position, float3 normal,
-                       float3 facing, out BounceShSum sh) {
+                       out BounceShSum sh) {
   float4 sum = 0.f;
   sh = (BounceShSum)0;
   [loop]
@@ -85,14 +84,14 @@ float4 BounceWindowSum(int2 first, int2 last, float2 at, float distance, bool on
         sum += float4(bounce.rgb, 1.f) * weight;
         [branch]
         if (BOUNCE_DIRECTIONAL && weight > 0.f) {
-          const float3 trace_normal = BitmaskShFacing(LoadGeometry(neighbour, 0u, 0u).normal, -position / distance);
-          const float sh_weight = weight * pow(saturate(dot(trace_normal, facing)), 8.f);
+          const float3 trace_normal = LoadGeometry(neighbour, 0u, 0u).normal;
+          const float sh_weight = weight * pow(saturate(dot(trace_normal, normal)), 8.f);
           [branch]
           if (sh_weight > 0.f) {
             const float4 g_w = t_bounce_sh.Load(int3(neighbour, 0));
             const float zonal = t_bounce_zonal.Load(int3(neighbour, 0));
             const float g_squared = dot(g_w.xyz, g_w.xyz);
-            const float axis_cosine = (g_squared > 0.f) ? dot(facing, g_w.xyz) * rsqrt(g_squared) : 0.f;
+            const float axis_cosine = (g_squared > 0.f) ? dot(normal, g_w.xyz) * rsqrt(g_squared) : 0.f;
             const float y0 = dot(bounce.rgb, BITMASK_SH_LUMINANCE);
             sh.y0 += y0 * sh_weight;
             sh.sh += g_w * sh_weight;
@@ -126,18 +125,17 @@ void main(float4 v0 : SV_Position0,
   // combine takes its denoised or DLSS-RR's irradiance [NV: RTXPT DeferredLightingCombine.hlsl:50, no filter]. Directional
   // Light Bounce's sums: this texel's alone, by weight 1 (its depth and plane are the pixel's own; a weight divided out
   // again took some of them one 16-bit step down, BitmaskShPinned), where its trace faced the pixel's side.
-  const float3 facing = BitmaskShFacing(normal, -position / distance);
   float3 bounce = t_bounce.Load(int3(texel, 0)).rgb;
   BounceShSum sh = (BounceShSum)0;
   [branch]
   if (BOUNCE_DIRECTIONAL) {
-    const float3 trace_normal = BitmaskShFacing(LoadGeometry(texel, 0u, 0u).normal, -position / distance);
+    const float3 trace_normal = LoadGeometry(texel, 0u, 0u).normal;
     [branch]
-    if (dot(trace_normal, facing) > 0.f) {
+    if (dot(trace_normal, normal) > 0.f) {
       sh.sh = t_bounce_sh.Load(int3(texel, 0));
       sh.zonal = t_bounce_zonal.Load(int3(texel, 0));
       const float g_squared = dot(sh.sh.xyz, sh.sh.xyz);
-      const float axis_cosine = (g_squared > 0.f) ? dot(facing, sh.sh.xyz) * rsqrt(g_squared) : 0.f;
+      const float axis_cosine = (g_squared > 0.f) ? dot(normal, sh.sh.xyz) * rsqrt(g_squared) : 0.f;
       sh.zonal_at_pixel = sh.zonal * (3.f * axis_cosine * axis_cosine - 1.f);
       sh.y0 = dot(bounce, BITMASK_SH_LUMINANCE);
       sh.brightest = sh.y0;
@@ -154,9 +152,9 @@ void main(float4 v0 : SV_Position0,
   [branch]
   if (LB.texel_centre < 0.f && t_bounce.Load(int3(0, 0, 0)).w < 0.f) {
     BounceShSum unused;
-    float4 resolved = BounceWindowSum(texel, texel, float2(texel), distance, false, 1, position, normal, normal, unused);
+    float4 resolved = BounceWindowSum(texel, texel, float2(texel), distance, false, 1, position, normal, unused);
     [branch]
-    if (!(resolved.a > 0.f)) resolved = BounceWindowSum(texel - 1, texel + 1, float2(texel), distance, false, 1, position, normal, normal, unused);
+    if (!(resolved.a > 0.f)) resolved = BounceWindowSum(texel - 1, texel + 1, float2(texel), distance, false, 1, position, normal, unused);
     const float share = t_bounce_share.Load(int3(5, 0, 0)).w;
     o0 = float4((resolved.a > 0.f) ? BounceDiffuseAlbedo(texel) * (resolved.rgb / resolved.a) * LB.strength * ((share > 0.f) ? share : 1.f) : 0.f, 0.f);
     return;
@@ -179,16 +177,15 @@ void main(float4 v0 : SV_Position0,
   // the apply 0.14 -> 0.33 ms at 4K, the corners 0.19). None on the plane: all of them, as before.
   const bool window_planar = BounceTexelOnPlane(first, scale, position, normal) && BounceTexelOnPlane(int2(last.x, first.y), scale, position, normal)
                              && BounceTexelOnPlane(int2(first.x, last.y), scale, position, normal) && BounceTexelOnPlane(last, scale, position, normal);
-  const float3 facing = BitmaskShFacing(normal, -position / distance);
   float4 kept = 0.f;
   BounceShSum sh = (BounceShSum)0;
   [branch]
-  if (!window_planar) kept = BounceWindowSum(first, last, at, distance, true, scale, position, normal, facing, sh);
+  if (!window_planar) kept = BounceWindowSum(first, last, at, distance, true, scale, position, normal, sh);
   [branch]
-  if (!(kept.a > 0.f)) kept = BounceWindowSum(first, last, at, distance, false, scale, position, normal, facing, sh);
+  if (!(kept.a > 0.f)) kept = BounceWindowSum(first, last, at, distance, false, scale, position, normal, sh);
   float3 bounce = (kept.a > 0.f) ? (kept.rgb / kept.a) : 0.f;
 #endif
-  // Directional: at the pixel's normal (`facing`). With taps almost 90 degrees off it the sums are tiny: each divided by
+  // Directional: at the pixel's normal. With taps almost 90 degrees off it the sums are tiny: each divided by
   // the weight first (the square of the trace normals' own sum underflowed, its normalize made a black pixel:
   // test/tw_bounce_sh item 7). [OURS: below 1e-30 the sums themselves leave the float's range; the bounce as without it.]
   [branch]
@@ -197,9 +194,9 @@ void main(float4 v0 : SV_Position0,
     const float4 g_w = sh.sh / sh.weight;
     // Each texel's own value at the pixel's normal; their blend pinned at their mean trace normal (each within 90 degrees
     // of the pixel's: never 0), then taken to it.
-    const float sharp = y0 - g_w.w + dot(g_w.xyz, facing) + sh.zonal_at_pixel / sh.weight;
+    const float sharp = y0 - g_w.w + dot(g_w.xyz, normal) + sh.zonal_at_pixel / sh.weight;
     const BitmaskShLight pinned = BitmaskShPinned(g_w.xyz, sh.zonal / sh.weight, normalize(sh.trace_normal / sh.weight));
-    const float smooth = BitmaskShEvaluate(y0, float4(pinned.g, pinned.w), pinned.zonal, facing);
+    const float smooth = BitmaskShEvaluate(y0, float4(pinned.g, pinned.w), pinned.zonal, normal);
     // Against their own Y0 (the same weights: Y(n) / Y0, the design's gain), on the window's light.
     bounce *= clamp(lerp(smooth, sharp, LB.transport) / max(y0, 0.01f * sh.brightest + 1e-6f), 0.f, 4.f);
   }

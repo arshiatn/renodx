@@ -28,17 +28,24 @@
 #include "../../utils/log.hpp"
 
 // Skip the Game's Sun Shadow Maps (Experimental, with the ray-traced sun shadows): the draws into the game's sun shadow
-// maps are left out. The game clears each map before its casters, and its mask passes (sunshadow00-04) clamp the
+// maps are left out. The game clears each map before its casters, and its mask passes (sunshadow00-18) clamp the
 // receiver's depth below 1, so a map without casters shadows nothing: the sun's shadow mask then holds the rays' alone
 // (contact_shadows.hpp max-blends them in before the tiled lighting). The maps are learned from those mask passes, each
 // reading one at t2 (the frame before's are skipped): 00 / 01 the two nearest cascades and the character's own map,
 // 02 / 03 the middle cascade (three quarters of the sun's caster draws in the R0 traces), 04 the far map the game keeps
 // between its rare redraws (never skipped: no cost a frame, and its shadows of what is out of view stay). Besides the mask
-// passes (R0 census, tools/nontw/ryse/r0/shadow_readers.py) only the hair's blended strands (six permutations of its
-// forward pass: depthMapSampler0 / 1) and the fog volumes' shadows (ps 0x91A72BC2: all four maps) read the maps: they
-// lose the sun's shadow where a map is skipped. The eyes, the hair's first pass and the particles read the mask. The
-// 16384 atlas is the lights' shadow pool (torches, fires), not the sun's: never learned. Only while the rays shadowed the
-// mask the frame before (a frame without them draws the maps again). The draws are left out through command_action's
+// passes these read the maps themselves, and lose the sun's shadow where a map is skipped (the R0 traces and the packs'
+// shader declarations):
+// - the hair's blended strands (six permutations of its forward pass in the traces: depthMapSampler0 / 1);
+// - the water's fog (eight shaders: ps 0x31AB6933, 0xE1C958F6, 0xCF3D93D0, 0x91A72BC2, 0x499389A0, 0x4C4390BB, 0x6E25396F,
+//   0xB1752331; a test at the water's surface; not a march);
+// - smoke and dust, in their VERTEX or DOMAIN shaders (312 vs + 44 ds of the packs; ten vs, 15-21 draws a frame, in the
+//   traces): the sun's colour times the map's test at each corner;
+// - the fog's shadow march where a level has one (ps 0x28D63039, 0xD0A40029, 0x77599CB5, 0x1DCF5BA6; the last in the old
+//   traces of the forest at night).
+// The eyes and the hair's first pass read the mask. The 16384 atlas is the lights' shadow pool (torches, fires), not the
+// sun's: never learned. Only while the rays shadowed the mask the frame before (a frame without them draws the maps
+// again). The draws are left out through command_action's
 // bypass, not a draw event's skip: a draw that any command_action callback gives a post callback is drawn by
 // command_action itself and reaches the GPU whatever a later draw event returns (rt_core's OnAnyDraw captures before the
 // draw since 300fd8323, so the scene's capture no longer does that).
@@ -60,13 +67,28 @@ constexpr uint8_t NEAR_MAP = 1;
 constexpr uint8_t MIDDLE_MAP = 2;
 constexpr uint8_t KEPT_MAP = 4;
 
-// The mask passes (the add-on's sunshadow00-04) and what the map each reads at t2 is.
-constexpr std::array<std::pair<uint32_t, uint8_t>, 5> MASK_PASSES = {{
+// The mask passes (the add-on's sunshadow00-18) and what the map each reads at t2 is. The other shadow settings' passes
+// read the maps the same way: near ones with the edge mask, a cascade's second pass blended by distance. With fewer taps the
+// middle cascade's first pass is the far map's shader too: KEPT_MAP then, and its second pass tells it apart (OnPresent).
+constexpr std::array<std::pair<uint32_t, uint8_t>, 18> MASK_PASSES = {{
     {0xE9264ADE, NEAR_MAP},
     {0xB5DC6E36, NEAR_MAP},
     {0xF2B4EF30, MIDDLE_MAP},
     {0xF864A048, MIDDLE_MAP},
     {0xF81C7168, KEPT_MAP},
+    {0x361344F1, NEAR_MAP},
+    {0x3D8309D7, NEAR_MAP},
+    {0x954DEA3C, NEAR_MAP},
+    {0x3017167D, NEAR_MAP},
+    {0x51BA8CEA, NEAR_MAP},
+    {0xC7EEE343, NEAR_MAP},
+    {0xC3C994D9, MIDDLE_MAP},
+    {0x2324CF7A, MIDDLE_MAP},
+    {0x34BADB04, MIDDLE_MAP},
+    {0x64E43791, MIDDLE_MAP},
+    {0xAB2EF5E5, MIDDLE_MAP},
+    {0xD52F4576, KEPT_MAP},
+    {0xD8BC3AE2, KEPT_MAP},
 }};
 
 struct State {
@@ -127,9 +149,9 @@ inline void OnPresent(Choice choice) {
   state.sun_maps.clear();
   const bool skips = choice != OFF && state.rays_frame == state.frame;
   for (const auto& [map, kinds] : state.read) {
-    if ((kinds & internal::KEPT_MAP) != 0) continue;
+    if (kinds == internal::KEPT_MAP) continue;
     state.sun_maps.insert(map);
-    if (skips && (choice == ALL || kinds == internal::MIDDLE_MAP)) state.skipped.insert(map);
+    if (skips && (choice == ALL || (kinds & internal::NEAR_MAP) == 0)) state.skipped.insert(map);
   }
   state.read.clear();
   ++state.frame;

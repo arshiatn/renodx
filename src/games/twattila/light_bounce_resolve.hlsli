@@ -61,7 +61,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float o1 : S
     o1 = frames;
     [branch]
     if (directional) {
-      const BitmaskShLight pinned = BitmaskShPinned(o2.xyz, o3, BitmaskShFacing(geometry.normal, -position / length(position)));
+      const BitmaskShLight pinned = BitmaskShPinned(o2.xyz, o3, geometry.normal);
       o2 = float4(pinned.g, pinned.w);
       o3 = pinned.zonal;
     }
@@ -123,7 +123,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float o1 : S
   }
   [branch]
   if (directional) {
-    const BitmaskShLight pinned = BitmaskShPinned(o2.xyz, o3, BitmaskShFacing(geometry.normal, -position / length(position)));
+    const BitmaskShLight pinned = BitmaskShPinned(o2.xyz, o3, geometry.normal);
     o2 = float4(pinned.g, pinned.w);
     o3 = pinned.zonal;
   }

@@ -507,7 +507,7 @@ void main(
   r0.xyz = r1.www ? r0.xyz : r1.xyz;
   r0.xyz = cb2[47].xyz + r0.xyz;
   // Negative BT.709 channels carry wide-gamut HDR; SDR keeps the original clip.
-  o0.xyz = (HDR >= 1.f && SI.peak_white_nits > 0.f) ? r0.xyz : max(float3(0,0,0), r0.xyz);
+  o0.xyz = (HDR >= 1.f) ? r0.xyz : max(float3(0,0,0), r0.xyz);
   o0.w = 1;
   return;
 }

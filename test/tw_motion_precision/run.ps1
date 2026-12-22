@@ -2,18 +2,24 @@
 # with build.ps1's renodx-tw-dlaa64.exe, nvngx_dlss.dll, nvngx_dlssd.dll and FSR's DLLs (the test copies itself there: the
 # bridge starts the helper beside its module) and its shader headers (motion_xy.h, motion_xy_11.h: the test runs the
 # helper's copies). Needs a twattila build's include folder (-Include, by default build\twattila.include: anti_aliasing.hpp's
-# shaders). Each arm is its own process (the switches are read once a process). The GPU run holds a shared ticket of
+# shaders). Each arm is its own process (the switches are read once a process); arm directtime (not in the default list)
+# needs a helper built with RENODX_TW_CONTROL_DEFINES=RENODX_TW_TEST_DLSS_TIMING and the card alone (-Exclusive). The GPU run holds a shared ticket of
 # tools/tw's GPU lock (-NoLock: the caller holds it). -Step build: the exe alone, run: what is built.
 param(
   [Parameter(Mandatory)][string]$Helper,
   [string]$Include = '',
   [string]$Build = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_motion_precision'),
-  [string[]]$Arms = @('32', '16', 'switch', 'nohost', 'fsr', 'identity'),
+  [string[]]$Arms = @(),
   [switch]$NoLock,
+  [switch]$Exclusive,
+  [double]$NeedVramGb = 4,
+  [double]$NeedRamGb = 3,
   [ValidateSet('all', 'build', 'run')][string]$Step = 'all'
 )
 $ErrorActionPreference = 'Stop'
-$Arms = @($Arms | ForEach-Object { $_ -split ',' } | Where-Object { $_ -ne '' })  # -File passes "a,b" as one string
+. (Join-Path $PSScriptRoot '..\part_names.ps1')
+$every = '32', '16', 'switch', 'nohost', 'fsr', 'identity', 'direct'
+$Arms = if ($Arms) { Get-PartNames $Arms ($every + 'directtime') } else { $every }
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 $helperRoot = (Resolve-Path -LiteralPath $Helper).Path
@@ -41,7 +47,8 @@ Copy-Item -LiteralPath (Join-Path $Build 'motion_precision.exe') -Destination $e
 $record = $null
 if (-not $NoLock) {
   Import-Module (Join-Path $tools 'lab\GpuLock.psm1') -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_motion_precision (GPU, real helper)' -Kind shared -SettleS 0
+  $kind = if ($Exclusive) { 'exclusive' } else { 'shared' }
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_motion_precision (GPU, real helper)' -Kind $kind -SettleS 0 -NeedVramGb $NeedVramGb -NeedRamGb $NeedRamGb
 }
 $failed = @()
 try {

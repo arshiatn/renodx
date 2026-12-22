@@ -19,9 +19,17 @@ import sys
 LITERAL = re.compile(r'constexpr std::string_view (\w+) =((?:\s*"[^"]*")+)\s*;')
 PIECE = re.compile(r'"([^"]*)"')
 HEX = re.compile(r'^(?:(?:[0-9A-F]{2}|\?\?) )*(?:[0-9A-F]{2}|\?\?)$')
-# graphics.hpp's CodePatches inside a pattern (offset, replacement): LOD_LIST_JUMP's je -> jmp, PAUSE_FLAG_CHECK's
-# "and cl, al" -> two nops.
-PATCHED = {'LOD_LIST_TEST': (26, 'EB'), 'JITTER_APPLY': (84, '90 90')}
+# The CodePatches inside a pattern ((offset, replacement), ...): graphics.hpp's LOD_LIST_JUMP's je -> jmp, PAUSE_FLAG_CHECK's
+# "and cl, al" -> two nops; hair_motion_code.hpp's.
+PATCHED = {
+    'LOD_LIST_TEST': ((26, 'EB'),),
+    'JITTER_APPLY': ((84, '90 90'),),
+    'BLENDED_DRAWS_CODE': ((6, '00'),),
+    'LAST_PLACE_CODE': ((13, '66 90'),),
+    'BLUR_EFFECT_CODE': ((10, 'EB'),),
+    'QUALITY_BEGIN_CODE': ((6, '00'), (29, '00')),
+    'QUALITY_END_CODE': ((7, '00'), (33, '00')),
+}
 DETOUR_PADDING = 12  # int3s after a detour's jmp, at most
 
 
@@ -57,9 +65,13 @@ def executable_sections(image):
 def variants(name, pieces):
     result = [(pieces, set())]
     if name in PATCHED:
-        offset, replacement = PATCHED[name]
-        bytes_ = replacement.split(' ')
-        result.append((pieces[:offset] + bytes_ + pieces[offset + len(bytes_):], set(range(offset, offset + len(bytes_)))))
+        patched = list(pieces)
+        changed = set()
+        for offset, replacement in PATCHED[name]:
+            bytes_ = replacement.split(' ')
+            patched[offset:offset + len(bytes_)] = bytes_
+            changed.update(range(offset, offset + len(bytes_)))
+        result.append((patched, changed))
     for padding in range(DETOUR_PADDING + 1):
         changed = 5 + padding
         if changed < len(pieces):

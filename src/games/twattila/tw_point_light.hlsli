@@ -50,8 +50,15 @@ struct TwPointLightSurface {
 // SDR constants, 250x / 273x too bright for an HDR game), `ssao` the slm pixel's SSAO (1 = without SSAO; the caller
 // multiplies it later, see lowdef above), `low_def` the lowdef shaders' saturate. 0 where the model is neither slm nor
 // skinlm.
+// TW_POINT_LIGHT_PARTS (R-2412): the same light in two parts too, without the material's colours in the first, as a denoiser
+// wants it [NV: NRD README.md "Noisy inputs", all materials de-modulated]: matte x TwPointLightMatteColour + shine is the
+// value (highdef, ssao 1). The colour is left out, not divided out: a black one loses nothing.
 float3 TwPointLight(TwPointLightSurface surface, float4 light, float3 colour, bool linear_falloff, float3 camera_position,
-                    float diffuse_scale, float ssao, bool low_def) {
+                    float diffuse_scale, float ssao, bool low_def
+#if defined(TW_POINT_LIGHT_PARTS)
+                    , out float3 matte, out float3 shine
+#endif
+                    ) {
   const bool hdr = diffuse_scale > 0.f && diffuse_scale < 1.f;
   const float3 from_light = surface.position - light.xyz;
   const float distance_squared = dot(from_light, from_light);
@@ -67,6 +74,10 @@ float3 TwPointLight(TwPointLightSurface surface, float4 light, float3 colour, bo
   // The game's diffuse x 0.004 and specular x 1 with HDR, x 1 and x 273 without.
   const float diffuse_hdr = hdr ? 0.004f : 1.f;
   precise float3 lit = 0.f;
+#if defined(TW_POINT_LIGHT_PARTS)
+  precise float3 matte_light = 0.f;  // as `lit`: dxc keeps their operations' order (precise on the out parameters does nothing there)
+  precise float3 shine_light = 0.f;
+#endif
   if (surface.model == TW_POINT_LIGHT_SLM) {
     const float3 albedo = surface.channel_2.rgb * surface.channel_2.rgb;
     const float reflectance = surface.channel_2.w;
@@ -109,6 +120,14 @@ float3 TwPointLight(TwPointLightSurface surface, float4 light, float3 colour, bo
     const float3 specular_light = saturate(specular * (hdr ? 1.f : 273.f)) * surface.channel_3.rgb;
     const float3 diffuse_light = (1.f - max(specular, reflectance)) * (albedo * lit_n_dot_l * colour) * diffuse_hdr;
     lit = mad(specular_light, colour, diffuse_light) * falloff * ssao;
+#if defined(TW_POINT_LIGHT_PARTS)
+    // [OURS] Shown through a matte colour that holds 1 - reflectance (BounceDiffuseAlbedo). At a reflectance of 1 that colour is
+    // 0 and the light its limit, not 0: a denoiser's blur takes it to the pixels beside it [NV: RTXDI FullSample
+    // ShadingHelpers.hlsli:44, Lambert whatever the material].
+    matte_light = ((reflectance < 1.f) ? (1.f - max(specular, reflectance)) / (1.f - reflectance) : 1.f)
+            * lit_n_dot_l * colour * diffuse_hdr * falloff;
+    shine_light = specular_light * colour * falloff;
+#endif
   } else if (surface.model == TW_POINT_LIGHT_SKIN) {
     // Phong (R.V)^(63 gloss + 1.6) x reflectance x N.L, and wrap light by channel 3's y (the albedo not squared).
     const float exponent = mad(surface.channel_1.w, 63.f, 1.6f);
@@ -125,8 +144,31 @@ float3 TwPointLight(TwPointLightSurface surface, float4 light, float3 colour, bo
     const float3 wrapped = mad(wrap_deep, mad(-wrap_tint, wrap_back, 1.f), wrap_front) - n_dot_l;
     const float3 skin_diffuse = saturate(mad(surface.channel_3.y, wrapped, n_dot_l)) * surface.channel_2.rgb * colour;
     lit = mad(specular_light, diffuse_hdr, diffuse_hdr * skin_diffuse * 0.9f) * falloff;
+#if defined(TW_POINT_LIGHT_PARTS)
+    matte_light = saturate(mad(surface.channel_3.y, wrapped, n_dot_l)) * colour * diffuse_hdr * 0.9f * falloff;
+    shine_light = specular_light * diffuse_hdr * falloff;
+#endif
   }
+#if defined(TW_POINT_LIGHT_PARTS)
+  matte = matte_light;
+  shine = shine_light;
+#endif
   return low_def ? saturate(lit) : lit;
 }
+
+#if defined(TW_POINT_LIGHT_PARTS)
+// What TwPointLight's matte part leaves out, the pixel's matte colour as the Light Bounce's composite takes it
+// (light_bounce.hlsli BounceDiffuseAlbedo); 0 without one of the two models.
+float3 TwPointLightMatteColour(TwPointLightSurface surface) {
+  if (surface.model == TW_POINT_LIGHT_SKIN) return surface.channel_2.rgb;
+  return (surface.model == TW_POINT_LIGHT_SLM) ? surface.channel_2.rgb * surface.channel_2.rgb * (1.f - surface.channel_2.w) : 0.f;
+}
+
+// The shine's colour a denoiser's input is divided by and its output multiplied with: the reflectance straight on, never
+// under 0.01 [NV: RTXDI FullSample ShadingHelpers.hlsli DemodulateSpecular, "max(0.01, specularF0)"].
+float3 TwPointLightShineColour(TwPointLightSurface surface) {
+  return max(0.01f, (surface.model == TW_POINT_LIGHT_SKIN) ? surface.channel_2.w : surface.channel_2.w * surface.channel_3.rgb);
+}
+#endif
 
 #endif  // SRC_GAMES_TWATTILA_TW_POINT_LIGHT_HLSLI_

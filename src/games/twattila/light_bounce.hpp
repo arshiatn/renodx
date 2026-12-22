@@ -60,7 +60,8 @@
 // resolve), the prepare pass
 // (light_bounce_prepare: light, position and normal per texel, t46-t47; with Multi-Bounce the last trace's output at
 // t41 too) and its levels at 1/2 to 1/32 of that
-// (light_bounce_levels: the trace's far samples read them, in the texture cache), then the trace (light_bounce_trace)
+// (light_bounce_levels: the trace's far samples read them, in the texture cache; in Attila's 64-bit build with Back-Face
+// Rejection the planes of its samples first, light_bounce_planes), then the trace (light_bounce_trace)
 // into the raw target (light_bounce_trace, the history at t41 for Checkerboard), the resolve (light_bounce_resolve: this
 // frame and the last frames' bounce held within the frame's neighbourhood) into one of two history textures, reading
 // the other (t41) and the last frame's camera (b10, a copy made after each trace), and with the Denoiser
@@ -112,6 +113,13 @@ struct SunDraw {
   // With `shadowless`: its first sun colour reads that take (1 - t49) twice, the skinlm builds' translucency lobe (2), as
   // their shadowed twins shadow it (screen_space_shadows::Patch's `lobe_reads`).
   uint32_t shadowless_lobe_reads = 0;
+  // With `shadowless`: a rule for each read of its sun colour in code order (screen_space_shadows::Patch's `reads`), where a
+  // shader reads it for the environment light's share in the shadow too, which keeps the whole sun (Warhammer III). Empty: every
+  // read takes (1 - t49).
+  std::span<const std::pair<uint8_t, float>> shadowless_reads = {};
+  // With `shadowless`: (1 - t49) goes into its clouds' shadow instead of its sun colour, where its shadowed twins put theirs (Warhammer
+  // III's 76A707E5; screen_space_shadows::Patch's `on_clouds`).
+  bool shadowless_clouds = false;
   // For its light_bounce.hlsli's BounceDiffuseAlbedo, where a game's sun shaders differ (Attila's: 0 standard, 1 skin).
   float diffuse_rule = 0.f;
   // Warhammer III: its t_world_spherical_harmonics, for the sky rt_sun builds (UINT_MAX: rt_sun reads no texture).
@@ -133,7 +141,7 @@ struct Sliders {
   float msaa_pixel = 0.f;  // 1: with the game's MSAA the apply once per pixel (else each sample)
   float multi_bounce = 0.f;  // 0-1: the share of the last frame's bounce that bounces again (0: one bounce)
   float checkerboard = 0.f;  // 1: with temporal, half the texels traced each frame
-  float backface = 0.f;        // 1: light from a surface's back side rejected
+  float backface = 0.f;        // 1: light from a surface's back side rejected (Attila 64: its direction the depth buffer's)
   float auto_thickness = 0.f;  // 1: each occluder as thick as it is wide
   float denoise = 0.f;         // 1: the resolved bounce smoothed along surfaces before the apply
   float directional = 0.f;     // 1: Directional Light Bounce (the screen-space trace's; light_bounce.h)
@@ -159,6 +167,27 @@ struct Passes {
   std::span<const uint8_t> composite_direct;
 #endif
 };
+// The trace and its levels: where the add-on holds them, Attila's 64-bit build, the published reach with more steps where it is
+// wider on screen (Therrien, Levesque and Gilet 2023, light_bounce_trace.hlsli LIGHT_BOUNCE_SCREEN_REACH), each level's texel with
+// its own light (light_bounce_levels_texel), and the pass of the directions its Back-Face Rejection goes by (SAMPLE_PLANES,
+// light_bounce_planes). Its 32-bit build and every other add-on keep the capped reach and the G-buffer's normals.
+#if defined(_WIN64) && __has_include(<embed/light_bounce_trace_screen_reach.h>)
+constexpr bool PLANES_BUILT = true;
+constexpr std::span<const uint8_t> SAMPLE_PLANES = __light_bounce_planes;
+constexpr std::span<const uint8_t> SAMPLE_PLANES_MSAA = __light_bounce_planes_ms;
+constexpr std::span<const uint8_t> LEVELS = __light_bounce_levels_texel;
+constexpr std::span<const uint8_t> TRACE = __light_bounce_trace_screen_reach;
+constexpr std::span<const uint8_t> TRACE_DIRECTIONAL = __light_bounce_trace_screen_reach_sh;
+#else
+constexpr bool PLANES_BUILT = false;
+constexpr std::span<const uint8_t> SAMPLE_PLANES = {};
+constexpr std::span<const uint8_t> SAMPLE_PLANES_MSAA = {};
+constexpr std::span<const uint8_t> LEVELS = __light_bounce_levels;
+constexpr std::span<const uint8_t> TRACE = __light_bounce_trace;
+#if __has_include(<embed/light_bounce_apply_sh.h>)
+constexpr std::span<const uint8_t> TRACE_DIRECTIONAL = __light_bounce_trace_sh;
+#endif
+#endif
 constexpr Passes PASSES = {
 #if defined(RENODX_TW_TRACED_GI_FORM)
     .prepare = __light_bounce_prepare_models,
@@ -166,7 +195,7 @@ constexpr Passes PASSES = {
     .prepare = __light_bounce_prepare,
 #endif
     .prepare_msaa = __light_bounce_prepare_ms,
-    .trace = __light_bounce_trace,
+    .trace = TRACE,
     .resolve = __light_bounce_resolve,
     .denoise = __light_bounce_denoise,
 #if defined(RENODX_TW_TRACED_GI_FORM)
@@ -187,7 +216,7 @@ constexpr bool DIRECTIONAL_BUILT = true;
 constexpr Passes DIRECTIONAL_PASSES = {
     .prepare = __light_bounce_prepare_sh,
     .prepare_msaa = __light_bounce_prepare_ms_sh,
-    .trace = __light_bounce_trace_sh,
+    .trace = TRACE_DIRECTIONAL,
     .resolve = __light_bounce_resolve_sh,
     .denoise = __light_bounce_denoise_sh,
     .apply = __light_bounce_apply_sh,
@@ -211,6 +240,7 @@ constexpr size_t HISTORY_VIEW = 1;   // the trace's last output, then the apply'
 constexpr size_t GBUFFER_VIEW = 2;   // the sun draw's 4 G-buffer channels
 constexpr size_t PREPARED_VIEW = 6;  // the prepared light and geometry
 constexpr size_t FRAMES_VIEW = 8;    // the resolve's last frame counts; Attila's prepare: material_id::Stencil
+constexpr size_t RECEIVER_VIEW = 8;  // PLANES_BUILT's trace: the prepared geometry, its samples' at PREPARED_VIEW + 1
 constexpr UINT VIEW_COUNT = 9;
 // Its constant buffers at b9-b12: the sun draw's lighting constants (the prepare's diffuse bound), the last frame's
 // camera, the sun draw's camera, the Light Bounce constants.
@@ -328,6 +358,8 @@ struct DeviceObjects {
   ComPtr<ID3D11VertexShader> full_screen;
   ComPtr<ID3D11PixelShader> prepare;
   ComPtr<ID3D11PixelShader> prepare_msaa;
+  ComPtr<ID3D11PixelShader> planes;  // PLANES_BUILT's, as planes_msaa and prepared_planes
+  ComPtr<ID3D11PixelShader> planes_msaa;
   ComPtr<ID3D11PixelShader> levels;
   ComPtr<ID3D11PixelShader> trace;
   ComPtr<ID3D11PixelShader> resolve;
@@ -358,6 +390,7 @@ struct DeviceObjects {
   ComPtr<ID3D11ShaderResourceView> light_copy_srv;
   PreparedTarget prepared_light;
   PreparedTarget prepared_geometry;
+  PreparedTarget prepared_planes;
   UINT prepared_levels = 0;
   frame_history::Target traced;  // this frame's trace
   std::array<frame_history::Target, 2> history;
@@ -371,6 +404,7 @@ struct DeviceObjects {
   ShTargets denoised_sh;
   bool sh_traced = false;  // the last trace was the screen-space one with it on (the rays' have none)
   bool traced_rays = false;  // `traced` holds the rays' bounce (the screen-space trace writes over it)
+  bool held_rays = false;    // the bounce a held frame shows was the rays'
   ComPtr<ID3D11ShaderResourceView> resolved_bounce;  // the last trace's, resolved at the render pixels (none: the passes')
   uint64_t traced_frame = UINT64_MAX;
   float texel_centre = 0.f;  // the last trace's LightBounceConstants::texel_centre (its history's)
@@ -397,6 +431,7 @@ struct Runtime {
   bool apply_per_pixel = false;  // with the game's MSAA
   bool denoise = false;
   bool directional = false;
+  bool stored_faces = false;  // tests alone: Back-Face Rejection by the G-buffer's normals (RENODX_TW_BOUNCE_STORED_FACES)
   DeviceObjects objects;
   // The readout's (step_readout): the light's means, the held frame whose window is due, the windows logged, and
   // whether it stopped (STEP_WINDOWS logged, or the light or its objects refused).
@@ -420,6 +455,14 @@ inline float PowerOfTwo(float exponent, float most) {
 }
 
 static Runtime runtime;
+
+// Our Denoiser smooths the bounce the frame shows: not one NRD cleaned (the rays'; its resolve over frames stays, NRD's texels are
+// coarser). The screen-space trace that stands in for rays that gave none is no signal of NRD's.
+inline bool DenoiserSmooths() {
+  const auto& objects = runtime.objects;
+  const bool rays = (objects.held_frame == runtime.frame ? objects.held_rays : objects.traced_rays);
+  return runtime.denoise && !(rays && dlaa_bridge::bridge.nrd_bounce);
+}
 // The trace through rays (rt_scene.hpp: the prepared light's first level, its texels' size and scale, the raw target;
 // `traced_kept`: `traced` holds the rays' last bounce; false: the screen-space trace; `held`: in, the history holds this
 // caller's traces since its targets were made; out, this frame shows its last frame's bounce); null: off.
@@ -483,7 +526,10 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
     };
     objects.failed =
         FAILED(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr, objects.full_screen.GetAddressOf()))
-        || FAILED(device->CreatePixelShader(__light_bounce_levels.data(), __light_bounce_levels.size(), nullptr, objects.levels.GetAddressOf()))
+        || FAILED(device->CreatePixelShader(LEVELS.data(), LEVELS.size(), nullptr, objects.levels.GetAddressOf()))
+        || (PLANES_BUILT
+            && (FAILED(device->CreatePixelShader(SAMPLE_PLANES.data(), SAMPLE_PLANES.size(), nullptr, objects.planes.GetAddressOf()))
+                || FAILED(device->CreatePixelShader(SAMPLE_PLANES_MSAA.data(), SAMPLE_PLANES_MSAA.size(), nullptr, objects.planes_msaa.GetAddressOf()))))
         || FAILED(device->CreateBlendState(&replace, objects.replace_blend.GetAddressOf()))
         || FAILED(device->CreateBlendState(&add, objects.add_blend.GetAddressOf()))
         || FAILED(device->CreateRasterizerState(&rasterizer, objects.rasterizer.GetAddressOf()))
@@ -492,17 +538,19 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
     if (objects.failed) renodx::utils::log::w("[Total War] Light Bounce: could not create its shaders: off.");
   }
   if (objects.failed || objects.passes_failed[directional ? 1 : 0]) return false;
+  const bool planes = PLANES_BUILT && runtime.settings.backface != 0.f;
   if (objects.light_copy && objects.light_desc.Width == light_desc.Width && objects.light_desc.Height == light_desc.Height
       && objects.light_desc.Format == light_desc.Format
       && objects.light_desc.SampleDesc.Count == light_desc.SampleDesc.Count
       && objects.light_view_format == light_view_format && objects.bounce_scale == scale
-      && objects.directional == directional) {
+      && objects.directional == directional && (!planes || objects.prepared_planes.texture)) {
     return true;
   }
   objects.light_copy.Reset();
   objects.light_copy_srv.Reset();
   objects.prepared_light = {};
   objects.prepared_geometry = {};
+  objects.prepared_planes = {};
   objects.traced = {};
   objects.history = {};
   objects.history_frames = {};
@@ -605,6 +653,7 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
       || FAILED(device->CreateShaderResourceView(objects.light_copy.Get(), &copy_view, objects.light_copy_srv.GetAddressOf()))
       || !make_prepared(DXGI_FORMAT_R11G11B10_FLOAT, &objects.prepared_light)
       || !make_prepared(DXGI_FORMAT_R32G32_UINT, &objects.prepared_geometry)
+      || (planes && !make_prepared(DXGI_FORMAT_R32G32_UINT, &objects.prepared_planes))
       || !frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.traced)
       || !frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.history[0])
       || !frame_history::MakeTarget(device, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, &objects.history[1])
@@ -651,7 +700,7 @@ struct ShownBounce {
 inline ShownBounce Shown() {
   const auto& objects = runtime.objects;
   const bool held = (objects.held_frame == runtime.frame);
-  const bool smoothed = runtime.denoise && !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);
+  const bool smoothed = DenoiserSmooths() && !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);
   const size_t index = (held ? (objects.history_index ^ 1) : objects.history_index);
   const ShTargets& sh = (smoothed ? objects.denoised_sh : objects.history_sh[index]);
   const auto& bridge = dlaa_bridge::bridge;
@@ -1300,6 +1349,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       pass_dump::Resource(native, "bounce.light_copy", objects.light_copy.Get());
       pass_dump::Resource(native, "bounce.prepared_light", objects.prepared_light.texture.Get());
       pass_dump::Resource(native, "bounce.prepared_geometry", objects.prepared_geometry.texture.Get());
+      if (objects.prepared_planes.texture) {
+        pass_dump::Resource(native, "bounce.prepared_planes", objects.prepared_planes.texture.Get());
+      }
       pass_dump::Resource(native, "bounce.traced", objects.traced.texture.Get());
       pass_dump::Resource(native, "bounce.history_0", objects.history[0].texture.Get());
       pass_dump::Resource(native, "bounce.history_1", objects.history[1].texture.Get());
@@ -1440,6 +1492,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       // Under this module's lock (the passes after it use the objects a device's end would clear): rt_core's is taken
       // inside it, never the other way round.
       bool held = (objects.traced_frame != UINT64_MAX);
+      const bool last_rays = objects.traced_rays;
       const bool rays = ray_traced != nullptr
                         && ray_traced(native, objects.prepared_light.texture.Get(), static_cast<UINT>(trace_viewport.Width),
                                       static_cast<UINT>(trace_viewport.Height), scale, objects.traced.texture.Get(),
@@ -1459,6 +1512,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         objects.held_frame = runtime.frame;
         objects.held_texel_centre = objects.texel_centre;
         objects.held_sh = objects.sh_traced;
+        objects.held_rays = last_rays;
         shows_held = true;
       }
       // The apply weighs the texels where this trace took them: the rays' at their block's centre pixel (scale / 2 off the
@@ -1473,16 +1527,27 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       objects.sh_traced = objects.directional && !rays;
       runtime.settings.directional = (objects.sh_traced ? 1.f : 0.f);
       upload("bounce.constants_trace");
-      // Else the prepared light and geometry's levels, each from the one above (that level only, at t46-t47).
+      // Else the prepared light and geometry's levels, each from the one above (that level only, at t46-t47): with Back-Face
+      // Rejection the planes' in the geometry's place, drawn first.
+      const bool by_planes = internal::PLANES_BUILT && !rays && runtime.settings.backface != 0.f && !runtime.stored_faces;
+      const internal::PreparedTarget& sampled_geometry = (by_planes ? objects.prepared_planes : objects.prepared_geometry);
+      if (by_planes) {
+        const pass_timing::OwnPass mark(native, msaa ? "light_bounce_planes_ms" : "light_bounce_planes", pass_timing::Stage::PIXEL);
+        ID3D11RenderTargetView* planes_target = objects.prepared_planes.level_rtvs[0].Get();
+        native->OMSetRenderTargets(1, &planes_target, nullptr);
+        const ComPtr<ID3D11PixelShader>& planes = (msaa ? objects.planes_msaa : objects.planes);
+        native->PSSetShader(planes.Get(), nullptr, 0);
+        native->Draw(3, 0);
+      }
       if (!rays) {
         const pass_timing::OwnPass mark(native, "light_bounce_levels", pass_timing::Stage::PIXEL);
         native->PSSetShader(objects.levels.Get(), nullptr, 0);
         for (UINT level = 1; level < objects.prepared_levels; ++level) {
           ID3D11RenderTargetView* level_targets[] = {objects.prepared_light.level_rtvs[level].Get(),
-                                                     objects.prepared_geometry.level_rtvs[level].Get()};
+                                                     sampled_geometry.level_rtvs[level].Get()};
           native->OMSetRenderTargets(2, level_targets, nullptr);
           ID3D11ShaderResourceView* above[] = {objects.prepared_light.level_srvs[level - 1].Get(),
-                                               objects.prepared_geometry.level_srvs[level - 1].Get()};
+                                               sampled_geometry.level_srvs[level - 1].Get()};
           native->PSSetShaderResources(internal::VIEWS_SLOT + internal::PREPARED_VIEW, 2, above);
           const D3D11_VIEWPORT level_viewport = {
               .Width = static_cast<FLOAT>(std::max(1u, prepared_desc.Width >> level)),
@@ -1528,8 +1593,13 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         inputs[internal::PREPARED_VIEW + 1] = objects.prepared_geometry.srv.Get();
         sh_inputs = {nullptr, nullptr, previous_sh.direction.srv.Get(), previous_sh.zonal.srv.Get()};
         if (!rays) {
+          if (internal::PLANES_BUILT) {
+            inputs[internal::PREPARED_VIEW + 1] = sampled_geometry.srv.Get();
+            inputs[internal::RECEIVER_VIEW] = objects.prepared_geometry.srv.Get();
+          }
           pass(sh ? "light_bounce_trace_sh" : "light_bounce_trace", {&objects.traced, &objects.traced_sh.direction, &objects.traced_sh.zonal},
                objects.trace.Get());
+          inputs[internal::PREPARED_VIEW + 1] = objects.prepared_geometry.srv.Get();
         }
         // Under Ray Reconstruction the resolve keeps no history (Update) and passes the trace on: it stays, as a held frame
         // shows the history before it, which the rays' next trace into `traced` would write over. The denoiser is off
@@ -1548,7 +1618,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
           runtime.settings.directional = (objects.held_sh ? 1.f : 0.f);
           upload("bounce.constants_held");
         }
-        if (runtime.denoise) {
+        if (internal::DenoiserSmooths()) {
           inputs[internal::LIGHT_VIEW] = objects.history[shows_held ? previous_index : objects.history_index].srv.Get();
           inputs[internal::HISTORY_VIEW] = nullptr;
           const internal::ShTargets& smoothed_sh = (shows_held ? previous_sh : resolved_sh);
@@ -1611,7 +1681,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     // The denoised bounce, but not while the last trace was a held frame's and not this frame's (the frame after it
     // before its trace, or later ones with no standard draw since): `denoised` holds the held bounce smoothed again,
     // the resolve's output is the last trace's own.
-    const bool smoothed = runtime.denoise
+    const bool smoothed = internal::DenoiserSmooths()
                           && !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);
     const size_t shown_index = (shows_held ? (objects.history_index ^ 1) : objects.history_index);
     inputs[internal::HISTORY_VIEW] = objects.resolved_bounce ? objects.resolved_bounce.Get()
@@ -1718,6 +1788,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
 inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
   reshade::api::resource_desc display = {};
   bool diffuse_light = false;
+  bool stored_faces = false;
   if (sliders.strength > 0.f) {
     display = swapchain->get_device()->get_resource_desc(swapchain->get_current_back_buffer());
     // R-687's diffuse light, for ATN's A/B before any row: RENODX_TW_BOUNCE_DIFFUSE=1, read every present while the
@@ -1726,6 +1797,12 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
     diffuse_light = GetEnvironmentVariableA("RENODX_TW_BOUNCE_DIFFUSE", diffuse_switch.data(),
                                             static_cast<DWORD>(diffuse_switch.size())) == 1
                     && diffuse_switch[0] == '1';
+    // Back-Face Rejection as NVIDIA's, by the G-buffer's normals (light_bounce_trace.hlsli), against the planes': tests alone.
+    if constexpr (internal::PLANES_BUILT) {
+      std::array<char, 2> faces_switch = {};
+      stored_faces = GetEnvironmentVariableA("RENODX_TW_BOUNCE_STORED_FACES", faces_switch.data(), static_cast<DWORD>(faces_switch.size())) == 1
+                     && faces_switch[0] == '1';
+    }
   }
   const bool temporal = (sliders.temporal != 0.f);
   // Under Ray Reconstruction none of our history (and so no Checkerboard, which keeps half the texels from it): RR takes
@@ -1769,13 +1846,14 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
       .transport = internal::DIRECTIONAL_TRANSPORT,
       .diffuse_light = (diffuse_light ? 1.f : 0.f),
   };
+  internal::runtime.stored_faces = stored_faces;
   internal::runtime.display_width = display.texture.width;
   internal::runtime.display_height = display.texture.height;
   internal::runtime.apply_per_pixel = (sliders.msaa_pixel != 0.f);
   internal::runtime.directional = internal::DIRECTIONAL_BUILT && (sliders.directional != 0.f);
-  // Ray Reconstruction or NRD denoises it: one denoiser a signal (src: RRG 3.5, "turn off other denoisers"; NRD the same
-  // rule). NRD's: the bounce's resolve over frames stays, its texels are coarser.
-  internal::runtime.denoise = (sliders.denoise != 0.f) && !dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_bounce;
+  // Ray Reconstruction denoises it: one denoiser a signal (src: RRG 3.5, "turn off other denoisers"; NRD the same rule: its own
+  // bounces, DenoiserSmooths).
+  internal::runtime.denoise = (sliders.denoise != 0.f) && !dlaa_bridge::bridge.reconstructing;
   if (sliders.strength <= 0.f) {
     internal::runtime.objects.resolved_bounce.Reset();  // no draw lets go of it
   }

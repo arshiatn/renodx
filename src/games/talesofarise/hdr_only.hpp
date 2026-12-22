@@ -7,6 +7,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <functional>
 #include <string>
 #include <utility>
@@ -14,6 +15,7 @@
 
 #include "../../utils/platform.hpp"
 #include "../../utils/settings.hpp"
+#include "../talesofarise_dlss/post_filters.hpp"
 #include "../twattila/credits.hpp"
 #include "../twattila/dlaa_bridge.hpp"
 
@@ -22,6 +24,7 @@
 namespace talesofarise::hdr_only {
 
 constexpr uint32_t WARNING_TINT = 0xFF5050;
+constexpr uint32_t NOTE_TINT = 0xFFD23C;
 
 // Shown while renodx-tw-dlaa64.exe is not next to the add-on (read as the page draws).
 inline renodx::utils::settings::Setting* FullDownloadNote() {
@@ -31,6 +34,36 @@ inline renodx::utils::settings::Setting* FullDownloadNote() {
       .section = "General",
       .tint = WARNING_TINT,
       .is_visible = [] { return !twattila::dlaa_bridge::HelperInstalled(); },
+  };
+}
+
+// Windows' display scaling above 100% gives these games (they do not say they know about it) a smaller screen than the
+// monitor's, 2194 x 1234 on a 4K one at 175%.
+inline std::atomic<bool> screen_scaled = false;
+
+// At each new swap chain: the screen Windows tells the game of against the monitor's own mode.
+inline void ReadDisplayScaling(HWND window) {
+  MONITORINFOEXW info = {};
+  info.cbSize = sizeof(info);
+  DEVMODEW mode = {};
+  mode.dmSize = sizeof(mode);
+  if (GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &info) == FALSE
+      || EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode) == FALSE) {
+    return;
+  }
+  screen_scaled.store(static_cast<LONG>(mode.dmPelsWidth) > info.rcMonitor.right - info.rcMonitor.left, std::memory_order_relaxed);
+}
+
+// Shown while the game's screen is the smaller one (read as the page draws).
+inline renodx::utils::settings::Setting* DisplayScalingNote(const std::string& exe) {
+  return new renodx::utils::settings::Setting{
+      .value_type = renodx::utils::settings::SettingValueType::TEXT,
+      .label = "Windows display scaling shrinks the game's picture: HDR can clip and DLSS may not start.\n"
+               "Fix: right-click \"" + exe + "\" > Properties > Compatibility > Change high DPI settings,\n"
+               "tick \"Override high DPI scaling behavior\" (Application), then restart the game.",
+      .section = "General",
+      .tint = NOTE_TINT,
+      .is_visible = [] { return screen_scaled.load(std::memory_order_relaxed); },
   };
 }
 
@@ -66,7 +99,7 @@ inline std::vector<renodx::utils::settings::Setting*> AmbientOcclusionRows(const
       new Setting{
           .key = "ssao_radius",
           .binding = b.radius,
-          .default_value = 1.5f,
+          .default_value = talesofarise::post_filters::AO_RADIUS_DEFAULT,
           .label = "Radius",
           .section = "Ambient Occlusion",
           .tooltip = "How far around a point other surfaces shade it (metres).",
@@ -88,7 +121,7 @@ inline std::vector<renodx::utils::settings::Setting*> AmbientOcclusionRows(const
       new Setting{
           .key = "ssao_thickness",
           .binding = b.thickness,
-          .default_value = 0.1f,
+          .default_value = talesofarise::post_filters::AO_THICKNESS_DEFAULT,
           .label = "Thickness",
           .section = "Ambient Occlusion",
           .tooltip = "How thick things are taken to be: thicker shades more behind them.",

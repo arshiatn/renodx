@@ -1,7 +1,7 @@
 // Attila wind motion (anti_aliasing.hpp): the game's 0x3EF23291 with its wind at this frame's and last frame's time; outputs SV_Position as the game's, this frame's
 // and last frame's clip positions without the jitter.
 // Made by tools\tw\attila_motion\make_wind_motion_vs.py.
-
+// Translated from the disassembly by tools\tw\attila_motion\asm_to_hlsl.py --bits (3Dmigoto's decompiler crashed on it).
 cbuffer camera : register(b0)
 {
   float3 camera_position : packoffset(c0);
@@ -84,12 +84,23 @@ cbuffer cb_environment : register(b2)
   float g_campaign_vegetation_tint_scale : packoffset(c6);
 }
 
-Texture2D<uint> t_pixel_selection_object_id_texture : register(t0);
+Texture2D<uint4> t_pixel_selection_object_id_texture : register(t0);
 
+uint Ubfe(uint width, uint offset, uint value)
+{
+  width &= 31u;
+  offset &= 31u;
+  if (width == 0u) return 0u;
+  return (width + offset < 32u) ? (value << (32u - width - offset)) >> (32u - width) : value >> offset;
+}
 
-// 3Dmigoto declarations
-#define cmp -
-
+int Ibfe(uint width, uint offset, int value)
+{
+  width &= 31u;
+  offset &= 31u;
+  if (width == 0u) return 0;
+  return (width + offset < 32u) ? (value << (32u - width - offset)) >> (32u - width) : value >> offset;
+}
 
 #include "./motion.hlsli"
 
@@ -127,147 +138,155 @@ void GameMain(
   inout uint4 o13,
   inout float4 p13)
 {
-  float4 r0,r1,r2,r3;
-  uint4 bitmask, uiDest;
-  float4 fDest;
-
-  r0.xyz = v0.xyz;
-  r0.w = 1;
-  r1.x = dot(r0.xyzw, v6.xyzw);
-  r2.y = dot(r0.xyzw, v7.xyzw);
-  r1.z = dot(r0.xyzw, v8.xyzw);
-  r0.x = saturate(-0.200000003 + v5.w);
-  r0.x = 1.25 * r0.x;
-  r0.x = r0.x * r0.x;
-  r0.x = g_wind_vegetation_multiplier * r0.x;
-  r0.x = 0.0199999996 * r0.x;
-  r0.y = 0.125 * motion_time;
-  r0.y = frac(r0.y);
-  r0.z = motion_time * 0.125 + -r0.y;
-  r0.z = (uint)r0.z;
-  r0.w = (int)r0.z * 0x07d3adeb;
-  if (10 == 0) r0.w = 0; else if (10+13 < 32) {   r0.w = (uint)r0.w << (32-(10 + 13)); r0.w = (uint)r0.w >> (32-10);  } else r0.w = (uint)r0.w >> 13;
-  r0.z = mad((int)r0.z, 0x07d3adeb, 0x07d3adeb);
-  if (10 == 0) r0.z = 0; else if (10+13 < 32) {   r0.z = (uint)r0.z << (32-(10 + 13)); r0.z = (uint)r0.z >> (32-10);  } else r0.z = (uint)r0.z >> 13;
-  r0.zw = (uint2)r0.zw;
-  r1.y = r0.y * r0.y;
-  r0.y = -r0.y * 2 + 3;
-  r0.y = r1.y * r0.y;
-  r0.z = r0.z + -r0.w;
-  r0.y = r0.z * r0.y + r0.w;
-  r0.y = r0.y * 0.00782013685 + motion_time;
-  r0.zw = r1.xz + r1.xz;
-  r0.zw = r0.yy * float2(2,2) + r0.zw;
-  r1.yw = frac(r0.zw);
-  r0.zw = -r1.yw + r0.zw;
-  r0.zw = (uint2)r0.zw;
-  r3.xy = (int2)r0.zw * int2(0x7d3adeb,0x7d3adeb);
-  if (10 == 0) r3.x = 0; else if (10+13 < 32) {   r3.x = (uint)r3.x << (32-(10 + 13)); r3.x = (uint)r3.x >> (32-10);  } else r3.x = (uint)r3.x >> 13;
-  if (10 == 0) r3.y = 0; else if (10+13 < 32) {   r3.y = (uint)r3.y << (32-(10 + 13)); r3.y = (uint)r3.y >> (32-10);  } else r3.y = (uint)r3.y >> 13;
-  r3.xy = (uint2)r3.xy;
-  r0.zw = mad((int2)r0.zw, int2(0x7d3adeb,0x7d3adeb), int2(0x7d3adeb,0x7d3adeb));
-  if (10 == 0) r0.z = 0; else if (10+13 < 32) {   r0.z = (uint)r0.z << (32-(10 + 13)); r0.z = (uint)r0.z >> (32-10);  } else r0.z = (uint)r0.z >> 13;
-  if (10 == 0) r0.w = 0; else if (10+13 < 32) {   r0.w = (uint)r0.w << (32-(10 + 13)); r0.w = (uint)r0.w >> (32-10);  } else r0.w = (uint)r0.w >> 13;
-  r0.zw = (uint2)r0.zw;
-  r3.zw = r1.yw * r1.yw;
-  r1.yw = -r1.yw * float2(2,2) + float2(3,3);
-  r1.yw = r3.zw * r1.yw;
-  r0.zw = r0.zw + -r3.xy;
-  r0.zw = r0.zw * r1.yw + r3.xy;
-  r0.zw = r0.zw * float2(0.00195503421,0.00195503421) + float2(-1,-1);
-  r0.zw = r0.zw * r0.xx + r1.xz;
-  r1.xy = float2(0.150000006,0.150000006) * r1.xz;
-  r1.xy = r0.yy * float2(0.5,0.5) + r1.xy;
-  r1.zw = frac(r1.xy);
-  r1.xy = r1.xy + -r1.zw;
-  r1.xy = (uint2)r1.xy;
-  r3.xy = (int2)r1.xy * int2(0x7d3adeb,0x7d3adeb);
-  if (10 == 0) r3.x = 0; else if (10+13 < 32) {   r3.x = (uint)r3.x << (32-(10 + 13)); r3.x = (uint)r3.x >> (32-10);  } else r3.x = (uint)r3.x >> 13;
-  if (10 == 0) r3.y = 0; else if (10+13 < 32) {   r3.y = (uint)r3.y << (32-(10 + 13)); r3.y = (uint)r3.y >> (32-10);  } else r3.y = (uint)r3.y >> 13;
-  r3.xy = (uint2)r3.xy;
-  r1.xy = mad((int2)r1.xy, int2(0x7d3adeb,0x7d3adeb), int2(0x7d3adeb,0x7d3adeb));
-  if (10 == 0) r1.x = 0; else if (10+13 < 32) {   r1.x = (uint)r1.x << (32-(10 + 13)); r1.x = (uint)r1.x >> (32-10);  } else r1.x = (uint)r1.x >> 13;
-  if (10 == 0) r1.y = 0; else if (10+13 < 32) {   r1.y = (uint)r1.y << (32-(10 + 13)); r1.y = (uint)r1.y >> (32-10);  } else r1.y = (uint)r1.y >> 13;
-  r1.xy = (uint2)r1.xy;
-  r3.zw = r1.zw * r1.zw;
-  r1.zw = -r1.zw * float2(2,2) + float2(3,3);
-  r1.zw = r3.zw * r1.zw;
-  r1.xy = r1.xy + -r3.xy;
-  r1.xy = r1.xy * r1.zw + r3.xy;
-  r1.xy = r1.xy * float2(0.00195503421,0.00195503421) + float2(-1,-1);
-  r0.xy = r1.xy * r0.xx;
-  r2.xz = r0.xy * float2(5,5) + r0.zw;
-  r0.xyz = v2.xyz * float3(2,2,2) + float3(-1,-1,-1);
-  r0.w = dot(r0.xyz, r0.xyz);
-  r0.w = rsqrt(r0.w);
-  r0.xyz = r0.xyz * r0.www;
-  r1.x = dot(r0.xyz, v6.xyz);
-  r1.y = dot(r0.xyz, v7.xyz);
-  r1.z = dot(r0.xyz, v8.xyz);
-  r0.x = dot(r1.xyz, r1.xyz);
-  r0.x = rsqrt(r0.x);
-  o3.xyz = r1.xyz * r0.xxx;
-  r0.xyz = v3.xyz * float3(2,2,2) + float3(-1,-1,-1);
-  r0.w = dot(r0.xyz, r0.xyz);
-  r0.w = rsqrt(r0.w);
-  r0.xyz = r0.xyz * r0.www;
-  r1.x = dot(r0.xyz, v6.xyz);
-  r1.y = dot(r0.xyz, v7.xyz);
-  r1.z = dot(r0.xyz, v8.xyz);
-  r0.x = dot(r1.xyz, r1.xyz);
-  r0.x = rsqrt(r0.x);
-  o4.xyz = r1.xyz * r0.xxx;
-  r0.xyz = v4.xyz * float3(2,2,2) + float3(-1,-1,-1);
-  r0.w = dot(r0.xyz, r0.xyz);
-  r0.w = rsqrt(r0.w);
-  r0.xyz = r0.xyz * r0.www;
-  r1.x = dot(r0.xyz, v6.xyz);
-  r1.y = dot(r0.xyz, v7.xyz);
-  r1.z = dot(r0.xyz, v8.xyz);
-  r0.x = dot(r1.xyz, r1.xyz);
-  r0.x = rsqrt(r0.x);
-  o5.xyz = r1.xyz * r0.xxx;
-  r0.x = v3.w;
-  r0.y = v4.w;
-  r0.z = v2.w;
-  o9.xyz = r0.xyz * float3(2,2,2) + float3(-1,-1,-1);
+  uint4 r0, r1, r2, r3;
+  o0 = 0;
+  o1 = 0;
+  o2 = 0;
+  o3 = 0;
+  o4 = 0;
+  o5 = 0;
+  o6 = 0;
+  o7 = 0;
+  o8 = 0;
+  o9 = 0;
+  o10 = 0;
+  o11 = 0;
+  o12 = 0;
+  o13 = 0;
+  p13 = 0;
+  r0.xyz = uint3(asuint(v0.x), asuint(v0.y), asuint(v0.z));
+  r0.w = 1065353216u;
+  r1.x = asuint(dot(asfloat(r0.xyzw), v6.xyzw));
+  r2.y = asuint(dot(asfloat(r0.xyzw), v7.xyzw));
+  r1.z = asuint(dot(asfloat(r0.xyzw), v8.xyzw));
+  r0.x = asuint(saturate((v5.w + -0.20000000298023224)));
+  r0.x = asuint((asfloat(r0.x) * 1.25));
+  r0.x = asuint((asfloat(r0.x) * asfloat(r0.x)));
+  r0.x = asuint((asfloat(r0.x) * g_wind_vegetation_multiplier));
+  r0.x = asuint((asfloat(r0.x) * 0.019999999552965164));
+  r0.y = asuint((motion_time * 0.125));
+  r0.y = asuint(frac(asfloat(r0.y)));
+  r0.z = asuint((motion_time * 0.125 + -(asfloat(r0.y))));
+  r0.z = (uint)asfloat(r0.z);
+  r0.w = asuint((asint(r0.z) * 131313131));
+  r0.w = Ubfe(10u, 13u, r0.w);
+  r0.z = asuint((asint(r0.z) * 131313131 + 131313131));
+  r0.z = Ubfe(10u, 13u, r0.z);
+  r0.zw = uint2(asuint((float)r0.z), asuint((float)r0.w));
+  r1.y = asuint((asfloat(r0.y) * asfloat(r0.y)));
+  r0.y = asuint((-(asfloat(r0.y)) * 2.0 + 3.0));
+  r0.y = asuint((asfloat(r0.y) * asfloat(r1.y)));
+  r0.z = asuint((-(asfloat(r0.w)) + asfloat(r0.z)));
+  r0.y = asuint((asfloat(r0.z) * asfloat(r0.y) + asfloat(r0.w)));
+  r0.y = asuint((asfloat(r0.y) * 0.007819999940693378 + motion_time));
+  r0.zw = uint2(asuint((asfloat(r1.x) + asfloat(r1.x))), asuint((asfloat(r1.z) + asfloat(r1.z))));
+  r0.zw = uint2(asuint((asfloat(r0.y) * 2.0 + asfloat(r0.z))), asuint((asfloat(r0.y) * 2.0 + asfloat(r0.w))));
+  r1.yw = uint2(asuint(frac(asfloat(r0.z))), asuint(frac(asfloat(r0.w))));
+  r0.zw = uint2(asuint((asfloat(r0.z) + -(asfloat(r1.y)))), asuint((asfloat(r0.w) + -(asfloat(r1.w)))));
+  r0.zw = uint2((uint)asfloat(r0.z), (uint)asfloat(r0.w));
+  r3.xy = uint2(asuint((asint(r0.z) * 131313131)), asuint((asint(r0.w) * 131313131)));
+  r3.xy = uint2(Ubfe(10u, 13u, r3.x), Ubfe(10u, 13u, r3.y));
+  r3.xy = uint2(asuint((float)r3.x), asuint((float)r3.y));
+  r0.zw = uint2(asuint((asint(r0.z) * 131313131 + 131313131)), asuint((asint(r0.w) * 131313131 + 131313131)));
+  r0.zw = uint2(Ubfe(10u, 13u, r0.z), Ubfe(10u, 13u, r0.w));
+  r0.zw = uint2(asuint((float)r0.z), asuint((float)r0.w));
+  r3.zw = uint2(asuint((asfloat(r1.y) * asfloat(r1.y))), asuint((asfloat(r1.w) * asfloat(r1.w))));
+  r1.yw = uint2(asuint((-(asfloat(r1.y)) * 2.0 + 3.0)), asuint((-(asfloat(r1.w)) * 2.0 + 3.0)));
+  r1.yw = uint2(asuint((asfloat(r1.y) * asfloat(r3.z))), asuint((asfloat(r1.w) * asfloat(r3.w))));
+  r0.zw = uint2(asuint((-(asfloat(r3.x)) + asfloat(r0.z))), asuint((-(asfloat(r3.y)) + asfloat(r0.w))));
+  r0.zw = uint2(asuint((asfloat(r0.z) * asfloat(r1.y) + asfloat(r3.x))), asuint((asfloat(r0.w) * asfloat(r1.w) + asfloat(r3.y))));
+  r0.zw = uint2(asuint((asfloat(r0.z) * 0.0019549999851733446 + -1.0)), asuint((asfloat(r0.w) * 0.0019549999851733446 + -1.0)));
+  r0.zw = uint2(asuint((asfloat(r0.z) * asfloat(r0.x) + asfloat(r1.x))), asuint((asfloat(r0.w) * asfloat(r0.x) + asfloat(r1.z))));
+  r1.xy = uint2(asuint((asfloat(r1.x) * 0.15000000596046448)), asuint((asfloat(r1.z) * 0.15000000596046448)));
+  r1.xy = uint2(asuint((asfloat(r0.y) * 0.5 + asfloat(r1.x))), asuint((asfloat(r0.y) * 0.5 + asfloat(r1.y))));
+  r1.zw = uint2(asuint(frac(asfloat(r1.x))), asuint(frac(asfloat(r1.y))));
+  r1.xy = uint2(asuint((-(asfloat(r1.z)) + asfloat(r1.x))), asuint((-(asfloat(r1.w)) + asfloat(r1.y))));
+  r1.xy = uint2((uint)asfloat(r1.x), (uint)asfloat(r1.y));
+  r3.xy = uint2(asuint((asint(r1.x) * 131313131)), asuint((asint(r1.y) * 131313131)));
+  r3.xy = uint2(Ubfe(10u, 13u, r3.x), Ubfe(10u, 13u, r3.y));
+  r3.xy = uint2(asuint((float)r3.x), asuint((float)r3.y));
+  r1.xy = uint2(asuint((asint(r1.x) * 131313131 + 131313131)), asuint((asint(r1.y) * 131313131 + 131313131)));
+  r1.xy = uint2(Ubfe(10u, 13u, r1.x), Ubfe(10u, 13u, r1.y));
+  r1.xy = uint2(asuint((float)r1.x), asuint((float)r1.y));
+  r3.zw = uint2(asuint((asfloat(r1.z) * asfloat(r1.z))), asuint((asfloat(r1.w) * asfloat(r1.w))));
+  r1.zw = uint2(asuint((-(asfloat(r1.z)) * 2.0 + 3.0)), asuint((-(asfloat(r1.w)) * 2.0 + 3.0)));
+  r1.zw = uint2(asuint((asfloat(r1.z) * asfloat(r3.z))), asuint((asfloat(r1.w) * asfloat(r3.w))));
+  r1.xy = uint2(asuint((-(asfloat(r3.x)) + asfloat(r1.x))), asuint((-(asfloat(r3.y)) + asfloat(r1.y))));
+  r1.xy = uint2(asuint((asfloat(r1.x) * asfloat(r1.z) + asfloat(r3.x))), asuint((asfloat(r1.y) * asfloat(r1.w) + asfloat(r3.y))));
+  r1.xy = uint2(asuint((asfloat(r1.x) * 0.0019549999851733446 + -1.0)), asuint((asfloat(r1.y) * 0.0019549999851733446 + -1.0)));
+  r0.xy = uint2(asuint((asfloat(r0.x) * asfloat(r1.x))), asuint((asfloat(r0.x) * asfloat(r1.y))));
+  r2.xz = uint2(asuint((asfloat(r0.x) * 5.0 + asfloat(r0.z))), asuint((asfloat(r0.y) * 5.0 + asfloat(r0.w))));
+  r0.xyz = uint3(asuint((v2.x * 2.0 + -1.0)), asuint((v2.y * 2.0 + -1.0)), asuint((v2.z * 2.0 + -1.0)));
+  r0.w = asuint(dot(asfloat(r0.xyz), asfloat(r0.xyz)));
+  r0.w = asuint(rsqrt(asfloat(r0.w)));
+  r0.xyz = uint3(asuint((asfloat(r0.w) * asfloat(r0.x))), asuint((asfloat(r0.w) * asfloat(r0.y))), asuint((asfloat(r0.w) * asfloat(r0.z))));
+  r1.x = asuint(dot(asfloat(r0.xyz), v6.xyz));
+  r1.y = asuint(dot(asfloat(r0.xyz), v7.xyz));
+  r1.z = asuint(dot(asfloat(r0.xyz), v8.xyz));
+  r0.x = asuint(dot(asfloat(r1.xyz), asfloat(r1.xyz)));
+  r0.x = asuint(rsqrt(asfloat(r0.x)));
+  o3.xyz = float3((asfloat(r0.x) * asfloat(r1.x)), (asfloat(r0.x) * asfloat(r1.y)), (asfloat(r0.x) * asfloat(r1.z)));
+  r0.xyz = uint3(asuint((v3.x * 2.0 + -1.0)), asuint((v3.y * 2.0 + -1.0)), asuint((v3.z * 2.0 + -1.0)));
+  r0.w = asuint(dot(asfloat(r0.xyz), asfloat(r0.xyz)));
+  r0.w = asuint(rsqrt(asfloat(r0.w)));
+  r0.xyz = uint3(asuint((asfloat(r0.w) * asfloat(r0.x))), asuint((asfloat(r0.w) * asfloat(r0.y))), asuint((asfloat(r0.w) * asfloat(r0.z))));
+  r1.x = asuint(dot(asfloat(r0.xyz), v6.xyz));
+  r1.y = asuint(dot(asfloat(r0.xyz), v7.xyz));
+  r1.z = asuint(dot(asfloat(r0.xyz), v8.xyz));
+  r0.x = asuint(dot(asfloat(r1.xyz), asfloat(r1.xyz)));
+  r0.x = asuint(rsqrt(asfloat(r0.x)));
+  o4.xyz = float3((asfloat(r0.x) * asfloat(r1.x)), (asfloat(r0.x) * asfloat(r1.y)), (asfloat(r0.x) * asfloat(r1.z)));
+  r0.xyz = uint3(asuint((v4.x * 2.0 + -1.0)), asuint((v4.y * 2.0 + -1.0)), asuint((v4.z * 2.0 + -1.0)));
+  r0.w = asuint(dot(asfloat(r0.xyz), asfloat(r0.xyz)));
+  r0.w = asuint(rsqrt(asfloat(r0.w)));
+  r0.xyz = uint3(asuint((asfloat(r0.w) * asfloat(r0.x))), asuint((asfloat(r0.w) * asfloat(r0.y))), asuint((asfloat(r0.w) * asfloat(r0.z))));
+  r1.x = asuint(dot(asfloat(r0.xyz), v6.xyz));
+  r1.y = asuint(dot(asfloat(r0.xyz), v7.xyz));
+  r1.z = asuint(dot(asfloat(r0.xyz), v8.xyz));
+  r0.x = asuint(dot(asfloat(r1.xyz), asfloat(r1.xyz)));
+  r0.x = asuint(rsqrt(asfloat(r0.x)));
+  o5.xyz = float3((asfloat(r0.x) * asfloat(r1.x)), (asfloat(r0.x) * asfloat(r1.y)), (asfloat(r0.x) * asfloat(r1.z)));
+  r0.x = asuint(v3.w);
+  r0.y = asuint(v4.w);
+  r0.z = asuint(v2.w);
+  o9.xyz = float3((asfloat(r0.x) * 2.0 + -1.0), (asfloat(r0.y) * 2.0 + -1.0), (asfloat(r0.z) * 2.0 + -1.0));
   if (g_pixel_selection_active != 0) {
-    r0.x = (int)v13.x + g_pixel_selection_start_pixel_index;
-    r0.yzw = float3(0,0,0);
-    r0.x = t_pixel_selection_object_id_texture.Load(r0.xyz).x;
+    r0.x = asuint((asint(v13) + g_pixel_selection_start_pixel_index));
+    r0.yzw = uint3(0u, 0u, 0u);
+    r0.x = t_pixel_selection_object_id_texture.Load(int3(asint(r0.x), asint(r0.y), asint(r0.w))).x;
   }
-  o13.x = g_pixel_selection_active ? r0.x : -1;
-  r2.w = 1;
-  r0.x = dot(r2.xyzw, motion_rows[0]);
-  r0.y = dot(r2.xyzw, motion_rows[1]);
-  o0.z = dot(r2.xyzw, motion_rows[2]);
-  r0.w = dot(r2.xyzw, motion_rows[3]);
-  r0.z = cmp(0 != v9.z);
-  if (r0.z != 0) {
-    r1.xyz = camera_position.xyz + -r2.xyz;
-    r0.z = dot(r1.xyz, r1.xyz);
-    r0.z = sqrt(r0.z);
-    r0.z = 80 + -r0.z;
-    r1.x = saturate(0.0250000004 * r0.z);
+  o13 = ((g_pixel_selection_active != 0) ? r0.x : 4294967295u);
+  r2.w = 1065353216u;
+  r0.x = asuint(dot(asfloat(r2.xyzw), motion_rows[0]));
+  r0.y = asuint(dot(asfloat(r2.xyzw), motion_rows[1]));
+  o0.z = dot(asfloat(r2.xyzw), motion_rows[2]);
+  r0.w = asuint(dot(asfloat(r2.xyzw), motion_rows[3]));
+  r0.z = ((0.0 != v9.z) ? 0xffffffffu : 0u);
+  if (asint(r0.z) != 0) {
+    r1.xyz = uint3(asuint((-(asfloat(r2.x)) + camera_position.x)), asuint((-(asfloat(r2.y)) + camera_position.y)), asuint((-(asfloat(r2.z)) + camera_position.z)));
+    r0.z = asuint(dot(asfloat(r1.xyz), asfloat(r1.xyz)));
+    r0.z = asuint(sqrt(asfloat(r0.z)));
+    r0.z = asuint((-(asfloat(r0.z)) + 80.0));
+    r1.x = asuint(saturate((asfloat(r0.z) * 0.02500000037252903)));
   } else {
-    r1.x = 0;
+    r1.x = 0u;
   }
-  o0.xyw = r0.xyw;
-  o1.xyzw = r2.xyzw;
-  o2.xyzw = v1.xyzw;
-  o3.w = g_wind_direction.x;
-  o4.w = g_wind_direction.y;
-  r1.yzw = v9.xyw;
-  o6.xyzw = r1.yzxw;
-  o7.xyzw = v10.xyzw;
-  o8.xyzw = v11.xyzw;
-  o10.xyz = r0.xyw;
-  o10.w = v9.y;
-  o11.xyzw = v5.xyzw;
-  o12.xyzw = v12.xyzw;
-  p13.x = v6.w;
-  p13.y = v7.w;
-  p13.z = v8.w;
+  o0.xyw = float3(asfloat(r0.x), asfloat(r0.y), asfloat(r0.w));
+  o1.xyzw = float4(asfloat(r2.x), asfloat(r2.y), asfloat(r2.z), asfloat(r2.w));
+  o2.xyzw = float4(asfloat(asuint(v1.x)), asfloat(asuint(v1.y)), asfloat(asuint(v1.z)), asfloat(asuint(v1.w)));
+  o3.w = asfloat(asuint(g_wind_direction.x));
+  o4.w = asfloat(asuint(g_wind_direction.y));
+  r1.yzw = uint3(asuint(v9.x), asuint(v9.y), asuint(v9.w));
+  o6.xyzw = float4(asfloat(r1.y), asfloat(r1.z), asfloat(r1.x), asfloat(r1.w));
+  o7.xyzw = float4(asfloat(asuint(v10.x)), asfloat(asuint(v10.y)), asfloat(asuint(v10.z)), asfloat(asuint(v10.w)));
+  o8.xyzw = float4(asfloat(asuint(v11.x)), asfloat(asuint(v11.y)), asfloat(asuint(v11.z)), asfloat(asuint(v11.w)));
+  o10.xyz = float3(asfloat(r0.x), asfloat(r0.y), asfloat(r0.w));
+  o10.w = asfloat(asuint(v9.y));
+  o11.xyzw = float4(asfloat(asuint(v5.x)), asfloat(asuint(v5.y)), asfloat(asuint(v5.z)), asfloat(asuint(v5.w)));
+  o12.xyzw = float4(asfloat(asuint(v12.x)), asfloat(asuint(v12.y)), asfloat(asuint(v12.z)), asfloat(asuint(v12.w)));
+  p13.x = asfloat(asuint(v6.w));
+  p13.y = asfloat(asuint(v7.w));
+  p13.z = asfloat(asuint(v8.w));
   return;
 }
 
@@ -318,8 +337,14 @@ void main(
   const float4 previous_world = o0;
   motion_position = float4(dot(world, view_projection._m00_m10_m20_m30), dot(world, view_projection._m01_m11_m21_m31),
                            dot(world, view_projection._m02_m12_m22_m32), dot(world, view_projection._m03_m13_m23_m33));
+#ifdef MOTION_PAST
+  motion_clip = MotionClip(motion_current, MotionFromEye(world));
+  motion_previous_clip = MotionClip(motion_previous, MotionFromEye(previous_world));
+#else
   motion_clip = float4(dot(world, motion_current[0]), dot(world, motion_current[1]), dot(world, motion_current[2]),
                        dot(world, motion_current[3]));
   motion_previous_clip = float4(dot(previous_world, motion_previous[0]), dot(previous_world, motion_previous[1]),
                                 dot(previous_world, motion_previous[2]), dot(previous_world, motion_previous[3]));
+#endif
+  MOTION_WORD(motion_clip);
 }

@@ -39,6 +39,7 @@
 #include <string>
 #include <vector>
 
+#include "../part_names.hpp"
 #include "../tw_device.hpp"
 #include "ambient_patch.h"
 
@@ -516,9 +517,11 @@ float4 main(float4 position : SV_Position) : SV_Target {
   const std::string attila_forward = ReadText(repo / "src/games/twattila/forward_shadows.hpp");
   const char* only_hash = std::getenv("CHANGES_HASH");
 
-  uint64_t total_changed = 0;
-  for (const char* game : {"twattila", "twthronesofbritannia", "twrome2", "twwarhammer", "twwarhammer2", "twtroy", "twpharaohdynasties"}) {
-    if (const char* only = std::getenv("CHANGES_GAME"); only != nullptr && std::string(only) != game) continue;
+  uint64_t total_changed = 0, total_shaders = 0;
+  std::vector<std::string> games = {"twattila", "twthronesofbritannia", "twrome2", "twwarhammer", "twwarhammer2", "twtroy", "twpharaohdynasties"};
+  if (const char* only = std::getenv("CHANGES_GAME"); only != nullptr) games = renodx_test::PartNames(only, games);
+  for (const auto& game_name : games) {
+    const char* game = game_name.c_str();
     const std::string text = ReadText(repo / "src/games" / game / "addon.cpp");
     const auto cso = dumps / (std::string("dump_shader_") + game + "_pack") / "cso";
     std::vector<std::string> whole;
@@ -701,8 +704,13 @@ float4 main(float4 position : SV_Position) : SV_Target {
                   static_cast<unsigned long long>(old_apart), static_cast<unsigned long long>(new_apart), verdict, ok ? "ok" : "FAIL", notes.c_str());
     }
     total_changed += changed;
+    total_shaders += shaders;
     std::printf("%s: %u pixel shaders, %u changed: %u FIXED, %u BETTER, %u SAME (%u both exact here), %u WORSE; %d failed\n\n", game, shaders,
                 changed, fixed, better, same, unreached, worse, failures - game_failures);
+  }
+  if (total_shaders == 0) {
+    std::printf("NOTHING RAN: no pixel shader %s in these games' dumps\n", (only_hash != nullptr ? only_hash : "at all"));
+    return 2;
   }
   std::printf("%llu changed shaders\n", static_cast<unsigned long long>(total_changed));
   std::printf(failures == 0 ? "VIEW SHARE CHANGES ALL PASSED\n" : "VIEW SHARE CHANGES: %d FAILED\n", failures);

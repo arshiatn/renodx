@@ -14,10 +14,11 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <shared_mutex>
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_map>
+#include <utility>
 
 #include <include/reshade.hpp>
 
@@ -29,20 +30,23 @@
 #include "../twattila/dxbc.hpp"
 #include "../twattila/rt_core.hpp"
 #include "../talesofarise_dlss/constant_mirror.hpp"
-#include "./contact_shadows.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../talesofarise_dlss/upscaling.hpp"
+#include "./contact_shadows.hpp"
+#include "./sun_light.hpp"
 
 // Ray tracing (Experimental): Expeditions: Rome's scene through the Total War helper (twattila/rt_core.hpp;
 // renodx-tw-dlaa64.exe next to the addon, its own D3D12 device with DXR), in metres (Unreal's centimetres / 100).
 // The scene: Unreal 4.23's depth prepass into the scene depth (no target, depth written; the shadow maps' and custom
 // depth's buffers stay out), streamed out through the game's own vertex shaders (those with bone indices, ATTRIBUTE3
-// uint4, or a vertex buffer compute writes, the skin cache's: every frame). Alpha-tested materials (rt_core's
-// SceneCoverage: a prepass pixel shader that discards and samples t0 at a texture coordinate, its alpha the mask) stream
-// out that coordinate too; those that sample t0 otherwise (tiled masks) stay out. At the sun's deferred light draw (the light rectangle vs
+// uint4, or a vertex buffer compute writes, the skin cache's: every frame; and every mesh of Unreal's GPU scene, soldiers'
+// shields and weapons too: its object's number comes in a dynamic vertex stream, SceneDraw). Alpha-tested materials
+// (rt_core's SceneCoverage: a prepass pixel shader that discards
+// and samples t0 at a texture coordinate, or at one times a material register (tiled), its alpha the mask) stream out that
+// coordinate too; those that sample t0 otherwise stay out. At the sun's deferred light draw (the light rectangle vs
 // 0x7C21DA11, FDeferredLightUniformStruct at ps b1, View at ps b0, both read from the game's uploads:
 // constant_mirror.hpp): the G-buffer guides (0x7A1E0D44), the trace (the scene depth at t1, the sun's direction), then
-// the traced sun into the light attenuation (t8, 0x7A1E0D45: the darker of the game's and the traced) and the traced
+// the traced sun into the light attenuation (t8, 0x7A1E0D45: in place of the game's shadow maps) and the traced
 // ambient into the screen-space AO (t7, 0x7A1E0D46: in its place, never on top of it, ATN 2026-11-16). With the rays' AO
 // the trace comes earlier, at Unreal's AO passes (OnGameAo: the last sun draw's G-buffer and sun, this frame's View),
 // which it leaves out, and the traced ambient goes into the AO at the base pass AO (192686A0), its first reader: the
@@ -58,14 +62,20 @@ namespace expeditionsrome::dlss::ray_tracing {
 
 using Microsoft::WRL::ComPtr;
 
-// The screen-space reflections' pixel shader (the game's SSR quality).
-constexpr uint32_t REFLECTION_SHADER = 0xE36ED33E;
+// The screen-space reflections' pixel shader, one a quality (8 and 16 steps; two that march several rays): the same seven
+// textures and constants, the same one target.
+constexpr std::array<uint32_t, 4> REFLECTION_SHADERS = {0x4CCD02E0, 0xE36ED33E, 0x6C3D599C, 0xE2036976};
 
 namespace internal {
 
-// Unreal 4.23's View: WorldToClip (rows 4-7), WorldCameraOrigin (63), the scale the light pass's output takes (129.y: the
+constexpr double CENTIMETRES = 100.0;
+
+// Unreal 4.23's View: WorldToClip (rows 4-7), TranslatedWorldToView (12-14), ViewToClip without jitter (32-33),
+// WorldCameraOrigin (63), the scale the light pass's output takes (129.y: the
 // sun's PS C38C91CD ends o0.xyz = cb0[129].yyy x its light).
 constexpr uint32_t VIEW_WORLD_TO_CLIP = 4;
+constexpr uint32_t VIEW_TRANSLATED_WORLD_TO_VIEW = 12;
+constexpr uint32_t VIEW_VIEW_TO_CLIP_NO_AA = 32;
 constexpr uint32_t VIEW_WORLD_CAMERA_ORIGIN = 63;
 constexpr uint32_t VIEW_LIGHT_OUTPUT_SCALE = 129;
 // The sky light (Path-Traced Ambient's sky): SkyLightColor (162) and SkyIrradianceEnvironmentMap (163-169: Unreal's
@@ -76,20 +86,23 @@ constexpr uint32_t VIEW_ROWS = VIEW_SKY_IRRADIANCE + 7;
 // The sky light passes and the slot their Path-Traced Ambient switch reads (shared.h ExrPathAmbient).
 constexpr std::array<uint32_t, 3> SKY_LIGHT_SHADERS = {0x6C9A1DD0, 0x62008428, 0x5E77BB26};
 constexpr UINT PATH_AMBIENT_SLOT = 120;
-// FDeferredLightUniformStruct: ShadowedBits (c2.x), the light's colour (c4.xyz), the direction toward the light (c5.xyz);
-// bound 144 - 256 bytes.
+// FDeferredLightUniformStruct: ShadowedBits (c2.x), the light's colour (c4.xyz), the direction toward the light (c5.xyz).
 constexpr uint32_t LIGHT_SHADOWED_BITS = 2;
 constexpr uint32_t LIGHT_COLOR = 4;
 constexpr uint32_t LIGHT_DIRECTION = 5;
-constexpr UINT MIN_LIGHT_BYTES = 144;
-constexpr UINT MAX_LIGHT_BYTES = 256;
-constexpr uint32_t LIGHT_RECTANGLE_SHADER = 0x7C21DA11;
 // The base pass AO (BasePassAO, ps 192686A0: the scene colour so far, emissive and the baked light, x lerp(1, AO, the
 // static fraction)), the first reader of the AO; Unreal's AO passes before it: the setups 73FDC01C / FB43A251, the levels
-// 2491478D / A45907DE, the final pass ao00 31A1C68C / ao01 BD381E21 (run_epic_173834: 0.97 ms at 4K DLAA with the rays).
+// 2491478D / A45907DE, the final pass ao00 31A1C68C / ao01 BD381E21 (run_epic_173834: 0.97 ms at 4K DLAA with the rays);
+// then the same passes with fewer samples, for levels that ask for a lower quality: 79A13949 / 55663184, the final one with
+// levels 0D066F00 / EBACB737 and without B8250076 / 4A442C07.
 constexpr uint32_t BASE_PASS_AO_SHADER = 0x192686A0;
-constexpr std::array<uint32_t, 6> GAME_AO_SHADERS = {0x73FDC01C, 0xFB43A251, 0x2491478D, 0xA45907DE, 0x31A1C68C, 0xBD381E21};
-constexpr double CENTIMETRES = 100.0;
+constexpr std::array<uint32_t, 12> GAME_AO_SHADERS = {0x73FDC01C, 0xFB43A251, 0x2491478D, 0xA45907DE, 0x31A1C68C, 0xBD381E21,
+                                                      0x79A13949, 0x55663184, 0x0D066F00, 0xEBACB737, 0xB8250076, 0x4A442C07};
+// Unreal's capsule shadows (the soft round ones under characters) of a directional light: the compute pass that finds them
+// (its rays go along one direction, cb0[9]; a torch's, 5825A4C5, go toward a position, cb0[10]), then their tiles' draw into
+// the light attenuation (its vertex shader: the pixel shader is another one at half resolution).
+constexpr uint32_t SUN_CAPSULES_SHADER = 0xFC2FB49F;
+constexpr uint32_t CAPSULE_TILES_SHADER = 0xFE1C7B9B;
 // The light bounce: the most frames its resolve averages (its texels: Ray-Traced Light Bounce Resolution's 1, 2 or 4
 // render pixels each way).
 constexpr float BOUNCE_FRAMES = 24.f;
@@ -98,6 +111,13 @@ constexpr float BOUNCE_FRAMES = 24.f;
 struct Sun {
   std::array<float, 3> toward = {};
   std::array<float, 4> light = {};
+};
+
+// 0x7A1E0D44's constants.
+struct GuidesConstants {
+  std::array<std::array<float, 4>, 3> world_to_view;
+  std::array<float, 2> projection;
+  std::array<UINT, 2> render_size;
 };
 
 struct State {
@@ -114,12 +134,9 @@ struct State {
   ComPtr<ID3D11PixelShader> shadow;
   ComPtr<ID3D11PixelShader> ambient;
   ComPtr<ID3D11PixelShader> reflection;
-  ComPtr<ID3D11BlendState> multiply_blue;
   ComPtr<ID3D11BlendState> occlude_alpha;  // alpha only: a + (1 - a) x the shader's
   ComPtr<ID3D11Buffer> guides_constants;
-  ComPtr<ID3D11Texture2D> attenuation_copy;
-  ComPtr<ID3D11ShaderResourceView> attenuation_copy_srv;
-  std::unordered_map<ID3D11Resource*, ComPtr<ID3D11RenderTargetView>> targets;  // the light attenuation's, the AO's
+  sun_light::KeptView<ID3D11RenderTargetView> ambient_target;  // the game's AO
   bool failed = false;
   // The light bounce: its strength, shaders and textures (the bounce size), the two resolves (and their surfaces)
   // taking turns, this and last frame's camera.
@@ -129,7 +146,7 @@ struct State {
   ComPtr<ID3D11PixelShader> apply;
   ComPtr<ID3D11BlendState> add;
   ComPtr<ID3D11Buffer> bounce_constants;
-  std::unordered_map<ID3D11Resource*, ComPtr<ID3D11ShaderResourceView>> scene_views;
+  sun_light::KeptView<ID3D11ShaderResourceView> scene_view;  // the scene colour
   std::array<UINT, 2> bounce_size = {};
   twattila::dlaa_bridge::Texture prepared;
   ComPtr<ID3D11RenderTargetView> prepared_rtv;
@@ -152,8 +169,32 @@ struct State {
   uint64_t early_tried_frame = UINT64_MAX;
   uint64_t early_frame = UINT64_MAX;
   uint64_t ambient_frame = UINT64_MAX;
+  bool sun_capsules_left_out = false;  // the compute pass was: its tiles' draw to come too
+  // The last frame one of SKY_LIGHT_SHADERS drew, and whether this frame's trace got the sky (TraceScene).
+  uint64_t sky_light_frame = UINT64_MAX;
+  bool sky_given = false;
 };
 static State state;
+
+}  // namespace internal
+
+enum class Traced : uint8_t {
+  SUN_SHADOWS,
+  LIGHT_BOUNCE,  // path traced or not
+};
+
+constexpr uint64_t RECENT_FRAMES = 30;
+
+// Whether the rays' `effect` reached the scene within the last half second: the game's own method stays off meanwhile
+// (Unreal's screen-space GI under the light bounce; under the sun shadows its capsule shadows and, with Two Shadow Cascades
+// Under Rays, its far sun cascades).
+inline bool TracedRecently(Traced effect) {
+  const std::unique_lock lock(internal::state.mutex);
+  const uint64_t traced = (effect == Traced::SUN_SHADOWS ? internal::state.shadowed_frame : internal::state.resolved_frame);
+  return traced != UINT64_MAX && traced + RECENT_FRAMES >= internal::state.frame;
+}
+
+namespace internal {
 
 // A vertex shader's code: Unreal's bone indices (ATTRIBUTE3, uint) in its input signature.
 inline bool Skinned(std::span<const uint8_t> code) {
@@ -168,6 +209,11 @@ inline bool Skinned(std::span<const uint8_t> code) {
 
 // A prepass draw into the scene depth (no target, depth written): its pixel shader's coverage (rt_core's
 // SceneCoverage) and its vertex shader's skinning; false: not in the scene.
+// A rigid mesh that moves needs nothing here: these vertex shaders read their object's place by a number that comes in a second
+// vertex stream, from Unreal's pool of buffers for it (BUF_Volatile: D3D11_USAGE_DYNAMIC), and rt_core captures every draw with
+// a dynamic vertex buffer each frame, from its first one, as RTX Remix captures each draw a vertex shader places
+// [NV: dxvk-remix d3d9_rtx.cpp:796-799]. (NVIDIA's own form, a BLAS a mesh and an instance an object, needs that place, which
+// lies in a buffer on the GPU.)
 inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShader* shader) {
   ComPtr<ID3D11RenderTargetView> target;
   ComPtr<ID3D11DepthStencilView> depth_view;
@@ -186,6 +232,19 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     if (depth_resource.Get() != state.scene_depth) return false;
   }
   if (!twattila::rt_scene::SceneCoverage(native, shader)) return false;
+  // Masks at a tiled UV leave a quarter of the opacity atlas to the plain ones (soldiers' clothing, leaves), as rt_core's cut-out
+  // units do: a masked mesh without a slice is out of the rays, without any sun shadow. One view of the camp has 160 masks.
+  if (shader->uv_scale_slot != twattila::rt_scene::NO_UV_SCALE) {
+    ComPtr<ID3D11ShaderResourceView> mask;
+    ComPtr<ID3D11Resource> mask_texture;
+    native->PSGetShaderResources(0, 1, mask.GetAddressOf());
+    if (mask) {
+      mask->GetResource(mask_texture.GetAddressOf());
+    }
+    auto& runtime = twattila::rt_scene::internal::runtime;
+    const std::shared_lock lock(runtime.mutex);
+    if (runtime.atlas_slices.size() >= twattila::dlaa_bridge::RT_ATLAS_SLICES / 4 * 3 && !runtime.atlas_slices.contains(mask_texture.Get())) return false;
+  }
   // Skinned: bone indices, or a vertex buffer compute writes (the skin cache).
   ComPtr<ID3D11Buffer> vertices;
   UINT stride = 0;
@@ -201,20 +260,14 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
 inline bool PrepareDevice(ID3D11Device* device) {
   if (state.device.Get() == device) return !state.failed;
   state.device = device;
-  state.targets.clear();
-  state.attenuation_copy.Reset();
-  state.attenuation_copy_srv.Reset();
-  state.scene_views.clear();
+  state.ambient_target = {};
+  state.scene_view = {};
   state.bounce_size = {};
   ComPtr<ID3D11Device1> device1;
   const auto feature_level = device->GetFeatureLevel();
   const UINT state_flags = ((device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0)
                                ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED
                                : 0;
-  D3D11_BLEND_DESC multiply_desc = {};
-  multiply_desc.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_ZERO, .DestBlend = D3D11_BLEND_SRC_COLOR,
-                                   .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ZERO, .DestBlendAlpha = D3D11_BLEND_ONE,
-                                   .BlendOpAlpha = D3D11_BLEND_OP_ADD, .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_BLUE};
   D3D11_BLEND_DESC add_desc = {};
   add_desc.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ONE, .BlendOp = D3D11_BLEND_OP_ADD,
                               .SrcBlendAlpha = D3D11_BLEND_ZERO, .DestBlendAlpha = D3D11_BLEND_ONE, .BlendOpAlpha = D3D11_BLEND_OP_ADD,
@@ -224,7 +277,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
   occlude_desc.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_ZERO, .DestBlend = D3D11_BLEND_ONE, .BlendOp = D3D11_BLEND_OP_ADD,
                                   .SrcBlendAlpha = D3D11_BLEND_INV_DEST_ALPHA, .DestBlendAlpha = D3D11_BLEND_ONE,
                                   .BlendOpAlpha = D3D11_BLEND_OP_ADD, .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALPHA};
-  const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = sizeof(GuidesConstants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC bounce_desc = {.ByteWidth = 96, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   constexpr uint8_t SWITCH_ON = 255;
   const D3D11_TEXTURE2D_DESC switch_desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R8_UNORM,
@@ -241,7 +294,6 @@ inline bool PrepareDevice(ID3D11Device* device) {
                  || FAILED(device->CreatePixelShader(__0x7A1E0D46.data(), __0x7A1E0D46.size(), nullptr, state.ambient.ReleaseAndGetAddressOf()))
                  || FAILED(device->CreatePixelShader(__0x7A1E0D47.data(), __0x7A1E0D47.size(), nullptr,
                                                      state.reflection.ReleaseAndGetAddressOf()))
-                 || FAILED(device->CreateBlendState(&multiply_desc, state.multiply_blue.ReleaseAndGetAddressOf()))
                  || FAILED(device->CreateBlendState(&occlude_desc, state.occlude_alpha.ReleaseAndGetAddressOf()))
                  || FAILED(device->CreateBuffer(&constants_desc, nullptr, state.guides_constants.ReleaseAndGetAddressOf()))
                  || FAILED(device->CreatePixelShader(__0x7A1E0D48.data(), __0x7A1E0D48.size(), nullptr, state.prepare.ReleaseAndGetAddressOf()))
@@ -253,17 +305,6 @@ inline bool PrepareDevice(ID3D11Device* device) {
                  || FAILED(device->CreateShaderResourceView(switch_texture.Get(), nullptr, state.path_ambient_switch.ReleaseAndGetAddressOf()));
   if (state.failed) renodx::utils::log::w("[Rome ray tracing] Could not create its shaders or states.");
   return !state.failed;
-}
-
-// A render target view of `resource` (its typed format); null: none.
-inline ID3D11RenderTargetView* Target(ID3D11Device* device, ID3D11Resource* resource, DXGI_FORMAT format) {
-  auto& target = state.targets[resource];
-  if (!target) {
-    const D3D11_RENDER_TARGET_VIEW_DESC desc = {.Format = format, .ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D};
-    if (FAILED(device->CreateRenderTargetView(resource, &desc, target.GetAddressOf()))) state.targets.erase(resource);
-  }
-  const auto found = state.targets.find(resource);
-  return (found == state.targets.end()) ? nullptr : found->second.Get();
 }
 
 // A full-screen draw of `pixel_shader` into `target` over `size` (the render pixels when 0), in the addon's own context
@@ -323,13 +364,7 @@ inline UINT ReadView(ID3D11Buffer* buffer, UINT first, UINT count, std::array<st
 // G-buffer A - C, the trace from the scene depth (`inputs`: the depth, then A - C); false: not traced.
 inline bool TraceScene(ID3D11DeviceContext1* context, std::span<const std::array<float, 4>> view, const Sun& sun,
                        const std::array<ID3D11ShaderResourceView*, 4>& inputs, const twattila::rt_scene::Settings& settings, uint64_t frame) {
-  // Unreal's WorldToClip (row vectors, centimetres) as rows acting on metres.
-  std::array<float, 16> view_projection = {};
-  for (size_t row = 0; row < 4; ++row) {
-    for (size_t column = 0; column < 4; ++column) {
-      view_projection[(row * 4) + column] = static_cast<float>(view[VIEW_WORLD_TO_CLIP + column][row] * (column < 3 ? CENTIMETRES : 1.0));
-    }
-  }
+  const std::array<float, 16> view_projection = talesofarise::dlss::ViewProjectionInMetres(view.subspan<VIEW_WORLD_TO_CLIP, 4>());
   const auto& origin = view[VIEW_WORLD_CAMERA_ORIGIN];
   const twattila::rt_scene::Camera camera = {
       .view_projection = view_projection,
@@ -342,9 +377,16 @@ inline bool TraceScene(ID3D11DeviceContext1* context, std::span<const std::array
   // Path-Traced Ambient's sky (dlaa_helper/rt_path.hlsli SkyLight, OpenSky): Unreal's sky light toward +x, -x, +y, -y,
   // +z, -z (GetSkySHDiffuse x SkyLightColor x View 129.y, as skylight00-02 light the diffuse colour) into the sun
   // texture's texels 3-8, w 1 (texel 4's: the sky's scale, the game's units), texel 6's w 0 (Unreal's up is z: no
-  // stretch of y, which Attila's sun light shaders have). Without it, or without the View's sky rows: zeros (no sky).
+  // stretch of y, which Attila's sun light shaders have). Without it, without the View's sky rows, or on a map whose sky
+  // light pass is none of SKY_LIGHT_SHADERS (Unreal's sky stays there: twice otherwise): zeros (no sky).
   std::array<std::array<float, 4>, 6> sky = {};
-  if (settings.path_ambient && view.size() == VIEW_ROWS && bridge.rt_sun.texture) {
+  bool replaceable_sky = false;
+  {
+    const std::unique_lock lock(state.mutex);
+    replaceable_sky = state.sky_light_frame != UINT64_MAX && state.sky_light_frame + RECENT_FRAMES >= frame;
+  }
+  state.sky_given = settings.path_ambient && replaceable_sky && view.size() == VIEW_ROWS && bridge.rt_sun.texture;
+  if (state.sky_given) {
     for (size_t side = 0; side < sky.size(); ++side) {
       std::array<float, 3> normal = {};
       normal[side / 2] = (side % 2 == 0) ? 1.f : -1.f;
@@ -369,15 +411,19 @@ inline bool TraceScene(ID3D11DeviceContext1* context, std::span<const std::array
   // The guides for the reflections, the paths and Ray Reconstruction.
   if (talesofarise::upscaling::Guides() && bridge.guides) {
     const talesofarise::dlss::ContextStateScope scope(context, state.private_state.Get());
-    const std::array<UINT, 4> size = {state.render_size[0], state.render_size[1], 0, 0};
-    context->UpdateSubresource(state.guides_constants.Get(), 0, nullptr, size.data(), 0, 0);
+    const GuidesConstants constants = {
+        .world_to_view = {view[VIEW_TRANSLATED_WORLD_TO_VIEW], view[VIEW_TRANSLATED_WORLD_TO_VIEW + 1], view[VIEW_TRANSLATED_WORLD_TO_VIEW + 2]},
+        .projection = {view[VIEW_VIEW_TO_CLIP_NO_AA][0], view[VIEW_VIEW_TO_CLIP_NO_AA + 1][1]},
+        .render_size = state.render_size,
+    };
+    context->UpdateSubresource(state.guides_constants.Get(), 0, nullptr, &constants, 0, 0);
     const std::array<ID3D11UnorderedAccessView*, 4> outputs = {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(),
                                                                bridge.normals.uav.Get(), bridge.roughness.uav.Get()};
     context->CSSetShader(state.guides.Get(), nullptr, 0);
     context->CSSetShaderResources(0, 3, inputs.data() + 1);
     context->CSSetUnorderedAccessViews(0, static_cast<UINT>(outputs.size()), outputs.data(), nullptr);
     context->CSSetConstantBuffers(0, 1, state.guides_constants.GetAddressOf());
-    context->Dispatch((size[0] + 7) / 8, (size[1] + 7) / 8, 1);
+    context->Dispatch((state.render_size[0] + 7) / 8, (state.render_size[1] + 7) / 8, 1);
     const std::unique_lock lock(state.mutex);
     state.guides_frame = frame;
   }
@@ -401,11 +447,8 @@ void OnSunLit(Context& command, const void*) {
   target->GetResource(scene.GetAddressOf());
   ComPtr<ID3D11Device> device;
   context->GetDevice(device.GetAddressOf());
-  auto& scene_view = state.scene_views[scene.Get()];
-  if (!scene_view && FAILED(device->CreateShaderResourceView(scene.Get(), nullptr, scene_view.GetAddressOf()))) {
-    state.scene_views.erase(scene.Get());
-    return;
-  }
+  auto* scene_view = sun_light::SourceOf(device.Get(), scene.Get(), &state.scene_view);
+  if (scene_view == nullptr) return;
   uint64_t frame = 0;
   float strength = 1.f;
   UINT scale = 2;
@@ -441,7 +484,7 @@ void OnSunLit(Context& command, const void*) {
   const std::array<uint32_t, 4> sizes = {bounce_size[0], bounce_size[1], state.render_size[0], state.render_size[1]};
   const ApplyConstants prepare_constants = {.sizes = sizes, .settings = {0.f, static_cast<float>(scale)}, .padding = {}};
   context->UpdateSubresource(state.bounce_constants.Get(), 0, nullptr, &prepare_constants, 0, 0);
-  const std::array<ID3D11ShaderResourceView*, 1> scene_views = {scene_view.Get()};
+  const std::array<ID3D11ShaderResourceView*, 1> scene_views = {scene_view};
   const std::array<ID3D11Buffer*, 1> constant_buffers = {state.bounce_constants.Get()};
   FullScreen(context1.Get(), state.prepared_rtv.Get(), nullptr, state.prepare.Get(), scene_views, constant_buffers, {}, {}, bounce_size);
   if (!twattila::rt_scene::internal::TraceLightBounce(context, state.prepared.texture.Get(), bounce_size[0], bounce_size[1], scale,
@@ -449,6 +492,11 @@ void OnSunLit(Context& command, const void*) {
     return;
   }
   auto& bridge = twattila::dlaa_bridge::bridge;
+  // This frame's bounce alone, without our average over frames, under Ray Reconstruction, which takes it raw [NV: DLSS-RR
+  // Integration Guide 3.5 Sampling and Noise, printed p21: samples independent spatially and temporally], and after NRD,
+  // which has averaged it already; at Full each pixel takes its own texel [NV: NRD-Sample Composition.cs.hlsl:75-76 reads
+  // NRD's output at the pixel, nothing after it].
+  const bool one_denoiser = bridge.reconstructing || bridge.nrd_bounce;
   const uint32_t previous = state.resolved_index;
   const uint32_t current = previous ^ 1u;
   {
@@ -457,12 +505,10 @@ void OnSunLit(Context& command, const void*) {
       std::array<uint32_t, 4> sizes;
       std::array<float, 4> settings;
     };
-    // Under Ray Reconstruction this frame's bounce alone (1 frame), as the GT-VBGI resolve's: RR takes it raw [NV: DLSS-RR
-    // Integration Guide 3.5 Sampling and Noise, printed p21: samples independent spatially and temporally].
     const ResolveConstants constants = {
         .previous_view_projection = state.previous_view_projection,
         .sizes = sizes,
-        .settings = {(bridge.reconstructing ? 1.f : BOUNCE_FRAMES), (state.resolved_frame + 1 == frame) ? 1.f : 0.f,
+        .settings = {(one_denoiser ? 1.f : BOUNCE_FRAMES), (state.resolved_frame + 1 == frame) ? 1.f : 0.f,
                      static_cast<float>(scale)},
     };
     const talesofarise::dlss::ContextStateScope scope(context1.Get(), state.private_state.Get());
@@ -490,7 +536,7 @@ void OnSunLit(Context& command, const void*) {
     for (size_t index = 0; index < pointers.size(); ++index) gbuffer[index].Attach(pointers[index]);
   }
   if (!gbuffer[0] || !gbuffer[1] || !gbuffer[2]) return;
-  const ApplyConstants apply_constants = {.sizes = sizes, .settings = {strength, static_cast<float>(scale)}, .padding = {}};
+  const ApplyConstants apply_constants = {.sizes = sizes, .settings = {strength, static_cast<float>(scale), ((one_denoiser && scale == 1) ? 1.f : 0.f)}, .padding = {}};
   context->UpdateSubresource(state.bounce_constants.Get(), 0, nullptr, &apply_constants, 0, 0);
   const std::array<ID3D11ShaderResourceView*, 6> views = {state.resolved[current].srv.Get(), state.resolved_positions[current].srv.Get(),
                                                           bridge.rt_positions.srv.Get(), gbuffer[0].Get(), gbuffer[1].Get(), gbuffer[2].Get()};
@@ -498,7 +544,7 @@ void OnSunLit(Context& command, const void*) {
   // Path-Traced Ambient: this bounce brought the paths' sky (rt_core's path_ambient_on, once they learned the game's
   // light): this frame's sky light passes leave Unreal's diffuse sky light out (OnSkyLight).
   bool paths_sky = false;
-  {
+  if (state.sky_given) {
     auto& runtime = twattila::rt_scene::internal::runtime;
     const std::unique_lock runtime_lock(runtime.mutex);
     paths_sky = runtime.path_ambient_on;
@@ -523,24 +569,16 @@ constexpr auto OnLightRectangle = []<typename Context>(Context& command) -> reno
     const std::unique_lock lock(state.mutex);
     settings = state.settings;
   }
-  // The View (ps b0) and the light (ps b1, a directional light's 144 - 256 bytes) as last uploaded.
-  std::array<ComPtr<ID3D11Buffer>, 2> buffers;
-  std::array<UINT, 2> first_constants = {};
-  std::array<UINT, 2> constant_counts = {};
-  for (UINT slot = 0; slot < 2; ++slot) {
-    context1->PSGetConstantBuffers1(slot, 1, buffers[slot].GetAddressOf(), &first_constants[slot], &constant_counts[slot]);
-    if (!buffers[slot]) return {};
-  }
-  D3D11_BUFFER_DESC light_desc = {};
-  buffers[1]->GetDesc(&light_desc);
-  const UINT light_first = std::min(first_constants[1] * 16, light_desc.ByteWidth);
-  const UINT light_bytes = std::min(light_desc.ByteWidth - light_first, constant_counts[1] * 16);
-  if (light_bytes < MIN_LIGHT_BYTES || light_bytes > MAX_LIGHT_BYTES) return {};
+  // The View (ps b0) and the light (ps b1) as last uploaded.
+  sun_light::Constants bindings;
+  if (!sun_light::ReadConstants(context1.Get(), &bindings)) return {};
   std::array<std::array<float, 4>, VIEW_ROWS> view = {};
-  const UINT view_rows = ReadView(buffers[0].Get(), first_constants[0], constant_counts[0], &view);
+  const UINT view_rows = ReadView(bindings[0].buffer.Get(), bindings[0].first, bindings[0].count, &view);
   std::array<std::array<float, 4>, LIGHT_DIRECTION + 1> light = {};
-  talesofarise::dlss::constants::Watch(buffers[1].Get(), light_first + static_cast<uint32_t>(sizeof(light)));
-  if (view_rows == 0 || !talesofarise::dlss::constants::Read(buffers[1].Get(), light_first, std::as_writable_bytes(std::span(light)))) {
+  const UINT light_first = bindings[1].first * 16;
+  talesofarise::dlss::constants::Watch(bindings[1].buffer.Get(), light_first + static_cast<uint32_t>(sizeof(light)));
+  if (view_rows == 0
+      || !talesofarise::dlss::constants::Read(bindings[1].buffer.Get(), light_first, std::as_writable_bytes(std::span(light)))) {
     return {};
   }
   uint32_t shadowed_bits = 0;
@@ -559,16 +597,10 @@ constexpr auto OnLightRectangle = []<typename Context>(Context& command) -> reno
                        .light = {color[0] * scale, color[1] * scale, color[2] * scale, 1.f}};
 
   // The scene depth (t1) and the G-buffer the light reads, the render size (the draw's viewport).
-  std::array<ComPtr<ID3D11ShaderResourceView>, 9> inputs;
-  {
-    std::array<ID3D11ShaderResourceView*, 9> pointers = {};
-    context->PSGetShaderResources(0, static_cast<UINT>(pointers.size()), pointers.data());
-    for (size_t index = 0; index < pointers.size(); ++index) inputs[index].Attach(pointers[index]);
-  }
-  constexpr size_t DEPTH = 1, GBUFFER_A = 2, GBUFFER_B = 3, GBUFFER_C = 4, GBUFFER_E = 6, AMBIENT = 7, ATTENUATION = 8;
-  if (!inputs[DEPTH] || !inputs[GBUFFER_A] || !inputs[GBUFFER_B] || !inputs[GBUFFER_C]) return {};
+  const sun_light::Inputs inputs = sun_light::ReadInputs(context);
+  if (!inputs[sun_light::DEPTH] || !inputs[sun_light::GBUFFER_A] || !inputs[sun_light::GBUFFER_B] || !inputs[sun_light::GBUFFER_C]) return {};
   ComPtr<ID3D11Resource> depth_resource;
-  inputs[DEPTH]->GetResource(depth_resource.GetAddressOf());
+  inputs[sun_light::DEPTH]->GetResource(depth_resource.GetAddressOf());
   ComPtr<ID3D11Texture2D> depth_texture;
   if (FAILED(depth_resource.As(&depth_texture))) return {};
   D3D11_TEXTURE2D_DESC depth_desc = {};
@@ -587,17 +619,17 @@ constexpr auto OnLightRectangle = []<typename Context>(Context& command) -> reno
   uint64_t frame = 0;
   bool traced_early = false;
   bool ambient_written = false;
-  // The scene colour's views of the last render size, the last kept inputs: each holds its texture, which Unreal makes
+  // The scene colour's view of the last render size, the last kept inputs: each holds its texture, which Unreal makes
   // again at a new size (let go after the lock: the game's texture may go with its last view).
-  std::unordered_map<ID3D11Resource*, ComPtr<ID3D11ShaderResourceView>> dropped_scene_views;
-  std::array<ComPtr<ID3D11ShaderResourceView>, 4> kept_inputs = {inputs[DEPTH], inputs[GBUFFER_A], inputs[GBUFFER_B], inputs[GBUFFER_C]};
+  sun_light::KeptView<ID3D11ShaderResourceView> dropped_scene_view;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 4> kept_inputs = {inputs[sun_light::DEPTH], inputs[sun_light::GBUFFER_A], inputs[sun_light::GBUFFER_B], inputs[sun_light::GBUFFER_C]};
   {
     const std::unique_lock lock(state.mutex);
     state.scene_depth = depth_resource.Get();
     if (state.render_size != render_size) {
       state.render_size = render_size;
-      state.targets.clear();
-      dropped_scene_views.swap(state.scene_views);
+      state.ambient_target = {};
+      std::swap(dropped_scene_view, state.scene_view);
     }
     frame = state.frame;
     // For the next frame's trace at Unreal's AO passes (OnGameAo); traced there this frame: not again.
@@ -609,45 +641,22 @@ constexpr auto OnLightRectangle = []<typename Context>(Context& command) -> reno
   }
   if (!traced_early
       && !TraceScene(context1.Get(), std::span(view).first(view_rows), sun_now,
-                     {inputs[DEPTH].Get(), inputs[GBUFFER_A].Get(), inputs[GBUFFER_B].Get(), inputs[GBUFFER_C].Get()}, settings, frame)) {
+                     {inputs[sun_light::DEPTH].Get(), inputs[sun_light::GBUFFER_A].Get(), inputs[sun_light::GBUFFER_B].Get(), inputs[sun_light::GBUFFER_C].Get()}, settings, frame)) {
     return {};
   }
 
   const auto [sun, ambient] = twattila::rt_scene::Visibilities();
-  // The traced sun: the light attenuation copied (its shader reads the game's), then scaled.
-  if (settings.sun_shadows && sun != nullptr && inputs[ATTENUATION] && inputs[GBUFFER_E]) {
-    ComPtr<ID3D11Resource> attenuation;
-    inputs[ATTENUATION]->GetResource(attenuation.GetAddressOf());
-    ComPtr<ID3D11Texture2D> attenuation_texture;
-    D3D11_TEXTURE2D_DESC desc = {};
-    if (SUCCEEDED(attenuation.As(&attenuation_texture))) attenuation_texture->GetDesc(&desc);
-    D3D11_TEXTURE2D_DESC copy_desc = {};
-    if (state.attenuation_copy) state.attenuation_copy->GetDesc(&copy_desc);
-    if (desc.Width != copy_desc.Width || desc.Height != copy_desc.Height || desc.Format != copy_desc.Format) {
-      D3D11_TEXTURE2D_DESC made = desc;
-      made.MipLevels = 1;
-      made.ArraySize = 1;
-      made.Usage = D3D11_USAGE_DEFAULT;
-      made.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-      made.CPUAccessFlags = 0;
-      made.MiscFlags = 0;
-      const D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = DXGI_FORMAT_B8G8R8A8_UNORM, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
-                                                         .Texture2D = {.MipLevels = 1}};
-      state.attenuation_copy.Reset();
-      state.attenuation_copy_srv.Reset();
-      if (desc.Format != DXGI_FORMAT_B8G8R8A8_TYPELESS && desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) return {};
-      if (FAILED(device->CreateTexture2D(&made, nullptr, state.attenuation_copy.GetAddressOf()))
-          || FAILED(device->CreateShaderResourceView(state.attenuation_copy.Get(), &view_desc, state.attenuation_copy_srv.GetAddressOf()))) {
-        state.attenuation_copy.Reset();
-        return {};
-      }
-    }
-    if (auto* target = Target(device.Get(), attenuation.Get(), DXGI_FORMAT_B8G8R8A8_UNORM); target != nullptr && desc.MipLevels == 1) {
-      context->CopyResource(state.attenuation_copy.Get(), attenuation.Get());
-      const std::array<ID3D11ShaderResourceView*, 5> views = {state.attenuation_copy_srv.Get(), inputs[DEPTH].Get(),
-                                                              inputs[GBUFFER_B].Get(), inputs[GBUFFER_E].Get(), sun};
-      const std::array<ID3D11Buffer*, 2> constant_buffers = {buffers[0].Get(), buffers[1].Get()};
-      FullScreen(context1.Get(), target, state.multiply_blue.Get(), state.shadow.Get(), views, constant_buffers, first_constants, constant_counts);
+  // The traced sun into the light attenuation (its shader reads a copy of the game's).
+  if (settings.sun_shadows && sun != nullptr && inputs[sun_light::GBUFFER_E] && contact_shadows::Prepare(device.Get())) {
+    if (auto* target = sun_light::OpenAttenuation(context, inputs[sun_light::ATTENUATION].Get(), render_size); target != nullptr) {
+      const std::array<ID3D11ShaderResourceView*, 5> views = {sun_light::attenuation.copy_view.Get(), inputs[sun_light::DEPTH].Get(),
+                                                              inputs[sun_light::GBUFFER_B].Get(), inputs[sun_light::GBUFFER_E].Get(), sun};
+      const std::array<ID3D11Buffer*, 2> constant_buffers = {bindings[0].buffer.Get(), bindings[1].buffer.Get()};
+      const std::array<UINT, 2> first_constants = {bindings[0].first, bindings[1].first};
+      const std::array<UINT, 2> constant_counts = {bindings[0].count, bindings[1].count};
+      FullScreen(context1.Get(), target, sun_light::attenuation.replace.Get(), state.shadow.Get(), views, constant_buffers,
+                 first_constants, constant_counts);
+      sun_light::attenuation.written = true;
       contact_shadows::ray_traced.store(true, std::memory_order_relaxed);
       const std::unique_lock lock(state.mutex);
       state.shadowed_frame = frame;
@@ -655,14 +664,14 @@ constexpr auto OnLightRectangle = []<typename Context>(Context& command) -> reno
   }
   // The traced ambient: in place of the AO where the game made one (not its 1 x 1 default; R8, its one channel the AO),
   // unless the base pass AO took it this frame (OnBasePassAo).
-  if (settings.ambient_occlusion && !ambient_written && ambient != nullptr && inputs[AMBIENT]) {
+  if (settings.ambient_occlusion && !ambient_written && ambient != nullptr && inputs[sun_light::AMBIENT]) {
     ComPtr<ID3D11Resource> occlusion;
-    inputs[AMBIENT]->GetResource(occlusion.GetAddressOf());
+    inputs[sun_light::AMBIENT]->GetResource(occlusion.GetAddressOf());
     ComPtr<ID3D11Texture2D> occlusion_texture;
     D3D11_TEXTURE2D_DESC desc = {};
     if (SUCCEEDED(occlusion.As(&occlusion_texture))) occlusion_texture->GetDesc(&desc);
     if (desc.Width >= render_size[0] && desc.Height >= render_size[1] && desc.Format == DXGI_FORMAT_R8_UNORM) {
-      if (auto* target = Target(device.Get(), occlusion.Get(), DXGI_FORMAT_R8_UNORM); target != nullptr) {
+      if (auto* target = sun_light::TargetOf(device.Get(), occlusion.Get(), DXGI_FORMAT_R8_UNORM, &state.ambient_target); target != nullptr) {
         const std::array<ID3D11ShaderResourceView*, 1> views = {ambient};
         FullScreen(context1.Get(), target, nullptr, state.ambient.Get(), views);
       }
@@ -747,7 +756,7 @@ constexpr auto OnBasePassAo = []<typename Context>(Context& command) -> renodx::
   if (desc.Format != DXGI_FORMAT_R8_UNORM || desc.Width < state.render_size[0] || desc.Height < state.render_size[1]) return {};
   ComPtr<ID3D11Device> device;
   context->GetDevice(device.GetAddressOf());
-  auto* target = Target(device.Get(), occlusion.Get(), DXGI_FORMAT_R8_UNORM);
+  auto* target = sun_light::TargetOf(device.Get(), occlusion.Get(), DXGI_FORMAT_R8_UNORM, &state.ambient_target);
   if (target == nullptr) return {};
   if (auto* ambient = twattila::rt_scene::Visibilities()[1]; ambient != nullptr) {
     FullScreen(context1.Get(), target, nullptr, state.ambient.Get(), std::span(&ambient, 1));
@@ -803,12 +812,27 @@ constexpr auto OnReflection = []<typename Context>(Context& command) -> renodx::
   return {.bypass = true};
 };
 
+// The sun's capsule shadows left out while the rays shadow the sun: characters are in the rays, and these shadows
+// would darken them a second time: their draw blends the minimum into the attenuation's per-object channels alone (blue and
+// alpha: the blend state the game's code gives it), which sun_attenuation.hlsli keeps. A torch's stay.
+constexpr auto OnSunCapsules = []<typename Context>(Context&) -> renodx::utils::command_action::CallbackResult<Context> {
+  const bool traced = TracedRecently(Traced::SUN_SHADOWS);
+  const std::unique_lock lock(state.mutex);
+  state.sun_capsules_left_out = traced && state.settings.sun_shadows;
+  return {.bypass = state.sun_capsules_left_out};
+};
+constexpr auto OnCapsuleTiles = []<typename Context>(Context&) -> renodx::utils::command_action::CallbackResult<Context> {
+  const std::unique_lock lock(state.mutex);
+  return {.bypass = std::exchange(state.sun_capsules_left_out, false)};
+};
+
 // The sky light passes (shaders/skylight00-02): Path-Traced Ambient's switch at t120 while this frame's light bounce
 // brought the paths' sky (OnSunLit; a frame without it keeps Unreal's diffuse sky light), unbound in a finalize callback.
 constexpr auto OnSkyLight = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   ComPtr<ID3D11ShaderResourceView> path_ambient_switch;
   {
     const std::unique_lock lock(state.mutex);
+    state.sky_light_frame = state.frame;
     if (state.sky_frame != state.frame) return {};
     path_ambient_switch = state.path_ambient_switch;
   }
@@ -838,6 +862,11 @@ inline const twattila::rt_scene::Host HOST = {
     },
     .capture_camera = [](ID3D11DeviceContext*, twattila::rt_scene::Camera*) { return true; },
     .scene_draw = internal::SceneDraw,
+    // The masked prepass shaders that dither (134 of the packs' 290 at a plain UV, 457 of 465 at a tiled one) discard where
+    // alpha + dither / 6 - 0.5 < 0.3333, the dither 0 to 5 over a few frames: half covered at this alpha, its mean. The others cut
+    // at 0.3333 itself; the rays have one cut-off a game. Masks at a tiled UV are in the scene.
+    .leaf_cutoff = 0.4167f,
+    .mask_uv_scales = true,
     .skinned_code = internal::Skinned,
     .characters_dynamic = true,
 };
@@ -851,21 +880,6 @@ inline void Update(const twattila::rt_scene::Settings& settings, float bounce_st
     ++internal::state.frame;
   }
   twattila::rt_scene::Update(settings);
-}
-
-enum class Traced : uint8_t {
-  SUN_SHADOWS,
-  LIGHT_BOUNCE,  // path traced or not
-};
-
-// Whether the rays' `effect` reached the scene within the last half second: the game's own method stays off meanwhile
-// (Unreal's screen-space GI under the light bounce; its far sun cascades under the sun shadows with Two Shadow Cascades
-// Under Rays).
-inline bool TracedRecently(Traced effect) {
-  constexpr uint64_t RECENT_FRAMES = 30;
-  const std::unique_lock lock(internal::state.mutex);
-  const uint64_t traced = (effect == Traced::SUN_SHADOWS ? internal::state.shadowed_frame : internal::state.resolved_frame);
-  return traced != UINT64_MAX && traced + RECENT_FRAMES >= internal::state.frame;
 }
 
 // At the temporal pass: its scene colour (`color`, the render pixels at its top-left) is the helper's last frame's
@@ -889,7 +903,7 @@ inline void KeepColor(ID3D11DeviceContext* context, ID3D11Texture2D* color) {
 // Before the contact shadows' callback on the same draw (it rebinds the light's constants).
 inline void Install() {
   twattila::rt_scene::InstallScene({}, HOST);
-  renodx::utils::command_action::Register(internal::OnLightRectangle, {.shader_hash = internal::LIGHT_RECTANGLE_SHADER,
+  renodx::utils::command_action::Register(internal::OnLightRectangle, {.shader_hash = sun_light::LIGHT_RECTANGLE_SHADER,
                                                                        .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   renodx::utils::command_action::Register(internal::OnBasePassAo, {.shader_hash = internal::BASE_PASS_AO_SHADER,
                                                                    .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
@@ -897,8 +911,14 @@ inline void Install() {
     renodx::utils::command_action::Register(internal::OnGameAo, {.shader_hash = game_ao_shader,
                                                                  .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
-  renodx::utils::command_action::Register(internal::OnReflection, {.shader_hash = REFLECTION_SHADER,
-                                                                   .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  for (const uint32_t reflection_shader : REFLECTION_SHADERS) {
+    renodx::utils::command_action::Register(internal::OnReflection, {.shader_hash = reflection_shader,
+                                                                     .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+  renodx::utils::command_action::Register(internal::OnSunCapsules, {.shader_hash = internal::SUN_CAPSULES_SHADER,
+                                                                    .command_types = renodx::utils::command_action::COMMAND_TYPE_DISPATCH});
+  renodx::utils::command_action::Register(internal::OnCapsuleTiles, {.shader_hash = internal::CAPSULE_TILES_SHADER,
+                                                                     .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   for (const uint32_t sky_light_shader : internal::SKY_LIGHT_SHADERS) {
     renodx::utils::command_action::Register(internal::OnSkyLight, {.shader_hash = sky_light_shader,
                                                                    .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
@@ -910,6 +930,8 @@ inline void Uninstall() {
   renodx::utils::command_action::Unregister(internal::OnBasePassAo);
   renodx::utils::command_action::Unregister(internal::OnGameAo);
   renodx::utils::command_action::Unregister(internal::OnReflection);
+  renodx::utils::command_action::Unregister(internal::OnSunCapsules);
+  renodx::utils::command_action::Unregister(internal::OnCapsuleTiles);
   renodx::utils::command_action::Unregister(internal::OnSkyLight);
   twattila::rt_scene::UninstallScene();
 }
@@ -927,10 +949,8 @@ inline void Release(reshade::api::device* device) {
   if (state.device.Get() == reinterpret_cast<ID3D11Device*>(device->get_native())) {
     state.device.Reset();
     state.private_state.Reset();
-    state.targets.clear();
-    state.attenuation_copy.Reset();
-    state.attenuation_copy_srv.Reset();
-    state.scene_views.clear();
+    state.ambient_target = {};
+    state.scene_view = {};
     state.prepared = {};
     state.prepared_rtv.Reset();
     state.traced = {};

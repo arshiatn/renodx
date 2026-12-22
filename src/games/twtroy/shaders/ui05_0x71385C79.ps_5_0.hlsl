@@ -66,7 +66,7 @@ Texture2DMS<float> g_stencil_texture_ms : register(t2);
 
 // 3Dmigoto declarations
 #define cmp -
-#include "../shared.h"
+#include "../highlights.hlsli"
 
 
 void main(
@@ -133,37 +133,6 @@ void main(
   o0.xyz = float3(0.5,0.5,0.5) * r0.xyw;
   o0.w = r0.z;
 
-  if (HDR >= 0.5f)
-  {
-    // Stock's sqrt() is gamma 2.0, decoded with the frame's gamma (the swapchain's decode: 2.2 with Gamma Correction,
-    // as the display did in stock): the round trip stays exact below the knee.
-    float3 backdrop = DecodeFrame(max(o0.xyz, 0.f.xxx));
-
-    // 1.0 in this compositing buffer corresponds to UI white.
-    // Allow recovered scene detail to use the actual display peak.
-    float ui_white = max(SI.graphics_white_nits, 0.0001f);
-    float ceiling =
-        max(SI.peak_white_nits / ui_white, 1.0001f);
-
-    // Preserve hue with a max-channel shoulder. Values <= 1.0 remain exact.
-    float max_channel = max(backdrop.r, max(backdrop.g, backdrop.b));
-    if (max_channel > 1.f)
-    {
-      float mapped =
-          1.f
-          + renodx::tonemap::Neutwo(
-              max_channel - 1.f,
-              ceiling - 1.f);
-
-      backdrop *= mapped / max_channel;
-    }
-
-    // The finished frame is gamma-encoded, matching the swapchain decode.
-    o0.xyz = EncodeFrame(backdrop);
-    return;
-  }
-
-  // Restore the stock normalized-target RGB clamp in SDR.
-  o0.xyz = saturate(o0.xyz);
+  o0.xyz = UiBackdrop(o0.xyz);
   return;
 }
