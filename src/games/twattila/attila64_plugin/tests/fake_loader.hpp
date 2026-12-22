@@ -100,6 +100,12 @@ static bool Logged(const char* text) {
   return false;
 }
 
+static size_t LoggedCount(std::string_view text) {
+  const std::shared_lock lock(log_mutex);
+  return static_cast<size_t>(
+      std::ranges::count_if(log_lines, [&](const std::string& line) { return line.find(text) != std::string::npos; }));
+}
+
 // The loader's own room near the game: one 8 KB page for a whole game run, its own stubs included.
 inline constexpr size_t LOADER_NEAR_CODE_BYTES = 0x2000;
 // Execute-read-write memory in rel32 reach of the game, handed out front to back: FAKE_NEAR_CODE_BYTES, many of the

@@ -29,6 +29,7 @@
 #include "../prefetch.hpp"
 #include "battle_core.hpp"
 #include "battle_step.hpp"
+#include "effect_calls.hpp"
 #include "effect_times.hpp"
 #include "game_code.hpp"
 #include "hand_over.hpp"
@@ -122,8 +123,10 @@ static NearCodeWatch near_code_watch;
 // 3320190 and 3321de0). The soldier identity row's submit hook keeps a frame around the game's submit while the row
 // works, and no frame above its site or above its one caller, the parallel loop's body, catches (gates a56ad0 and
 // a5a9b0); its instance hook leaves none (gate 34185f0). The effect walk hook leaves none but with the test key
-// EffectsTimes, whose clock stands around the game's walk (gate 32fbf60). The soldier runs row's two loop hooks keep one around their copy of
-// the game's loop while the row plays a chunk, and no frame above either site catches (gates 354ba30 and 354b670).
+// EffectsTimes, whose clock stands around the game's walk (gate 32fbf60); the type call inside that walk the same, and
+// the particle add (effect_calls.hpp) calls no game code but by a tail call. The soldier runs row's two loop hooks keep
+// one around their copy of the game's loop while the row plays a chunk, and no frame above either site catches (gates
+// 354ba30 and 354b670).
 using PackFn = pack_rows::PackFn;
 using ViewDrawFn = void(ATTILA64_GAME_CALL*)(void* node, void* context, void* view) noexcept;
 using ViewKindFn = uint32_t(ATTILA64_GAME_CALL*)(void* view) noexcept;
@@ -149,6 +152,8 @@ using CampaignTreeFn = void*(ATTILA64_GAME_CALL*)(const uint8_t* node, const uin
                                                   uintptr_t fourth, uintptr_t fifth, uintptr_t sixth, float first_float,
                                                   float second_float) noexcept;
 using EffectWalkFn = void(ATTILA64_GAME_CALL*)(uint8_t* node, float first_float, float second_float) noexcept;
+// The walk's update of one effect type: the type, then the time, the wind and the camera it hands to every effect.
+using EffectTypeFn = void(ATTILA64_GAME_CALL*)(uint8_t* type, void* time, void* wind, void* camera) noexcept;
 // The game's compare of two counted strings (lengths, then bytes): it only reads, and the order does not matter.
 // The view pass (the render's context, viewport and cube face; `face` a whole register so that it reaches the game as it
 // came), an effects node's update and its visible particle sum.
@@ -431,9 +436,10 @@ struct CallbackScope {
 //
 // The mode is two bits of core_wanted (plugin_block.h): Off = no CORE_EFFECTS, Automatic = both, On = CORE_EFFECTS
 // alone. Each walk sets the game's flag for the update the walk then runs: Off = the loader's value, On = 1,
-// Automatic = this node's state by the rule below. The flag is stored only when the target is not the plugin's last
-// store, or at the first deciding walk in a new mode that is not Off (the loader's own switches may have changed the
-// byte meanwhile; they are not supported in Automatic and On). In Off the plugin stores only to undo its own store.
+// Automatic = per effect type, or this node's state, by the rule below. The flag is stored only when the target is not
+// the plugin's last store, or at the first deciding walk in a new mode that is not Off (the loader's own switches may
+// have changed the byte meanwhile; they are not supported in Automatic and On). In Off the plugin stores only to undo
+// its own store.
 enum EffectsMode : uint8_t {
   EFFECTS_OFF,
   EFFECTS_AUTOMATIC,
@@ -444,8 +450,9 @@ inline constexpr std::array<const char*, 3> EFFECTS_MODE_WORDS = {"Off", "Automa
   if ((wanted & CORE_EFFECTS) == 0) return EFFECTS_OFF;
   return ((wanted & CORE_EFFECTS_AUTO) != 0) ? EFFECTS_AUTOMATIC : EFFECTS_ON;
 }
-// The Automatic rule, the 32-bit add-on's (src/games/twattila/effect_update.hpp, its UnitRule and Automatic L1 note):
-// each walk sums the node's effect instances with the game's own slot test; the node runs parallel from AUTO_ON
+// In Automatic each effect type decides (EffectTypeEntry); with INI_EFFECT_TYPE_LIMIT 0, or without that hook, the node
+// does. The node's rule is the 32-bit add-on's (src/games/twattila/effect_update.hpp, its UnitRule and Automatic L1
+// note): each walk sums the node's effect instances with the game's own slot test; the node runs parallel from AUTO_ON
 // instances on and serial again below AUTO_OFF, never below AUTO_FLOOR; a table with more slots than TABLE_SLOT_LIMIT
 // (particle_ahead.hpp) is not summed. The four numbers are that file's, measured on the 32-bit game's own parallel
 // walk: no 64-bit number exists yet. Deviations from it, ours: the state is per node (that file has one walk state: its walk has one node),
@@ -473,6 +480,13 @@ struct EffectWalk {
   bool change_logged = false;      // the first state change's line carries the table's capacity and the sum's time
   bool node_limit_logged = false;
   bool slot_limit_logged = false;
+  bool type_logged = false;
+  // This walk's types decide where they run (EffectTypeEntry): set at the walk's start, so a mode that changes while it
+  // runs changes the next one. Then `stored` is the last type's.
+  bool by_type = false;
+  // From how many effects on a type runs on all cores in Automatic; 0: the rule per node. Written at the game's start,
+  // before effects_offered, with the type call's hook in.
+  uint32_t type_limit = 0;
   // The rule's two numbers: written at init (ApplyEffectsLimitKey), before effects_offered.
   uint32_t auto_on = AUTO_ON;
   uint32_t auto_off = AUTO_OFF;
@@ -1868,7 +1882,11 @@ static ATTILA64_GAME_CALL void EffectWalkEntry(uint8_t* node, float first_float,
     // A walk that cannot decide (a node beyond the entries, a table above the limit) leaves the flag and the last mode
     // as they are, so the first store of a new mode waits for a walk that can.
     bool decided = true;
-    if (mode == EFFECTS_AUTOMATIC) {
+    walk->by_type = (mode == EFFECTS_AUTOMATIC && walk->type_limit != 0);
+    if (walk->by_type) {
+      // One effect after the other until a type says otherwise; between two such walks the flag stays the last type's.
+      target = ((walk->mode == mode) ? walk->stored : 0);
+    } else if (mode == EFFECTS_AUTOMATIC) {
       ++walk->walks;
       auto state = std::ranges::find(walk->nodes, node, &EffectNode::node);
       if (state == walk->nodes.end()) {
@@ -1939,7 +1957,7 @@ static ATTILA64_GAME_CALL void EffectWalkEntry(uint8_t* node, float first_float,
   if (on_walk_thread && effect_times::state.on) {
     // The test key's frame around the game's walk: no frame above the site catches (gate 32fbf60).
     effect_times::TimeWalk(node, EFFECTS_MODE_WORDS[EffectsModeOf(block.core_wanted.load(std::memory_order_relaxed))],
-                           *loader, [node, first_float, second_float]() noexcept {
+                           effect_walk.by_type, *loader, [node, first_float, second_float]() noexcept {
                              reinterpret_cast<EffectWalkFn>(originals[LABEL_EFFECT_WALK_ENTRY])(node, first_float,
                                                                                                second_float);
                            });
@@ -1947,6 +1965,35 @@ static ATTILA64_GAME_CALL void EffectWalkEntry(uint8_t* node, float first_float,
   }
   [[clang::musttail]] return reinterpret_cast<EffectWalkFn>(originals[LABEL_EFFECT_WALK_ENTRY])(node, first_float,
                                                                                              second_float);
+}
+
+// The walk's call of the per-type update (effect_calls.hpp TYPE_CALL), once per effect type of the node: in Automatic by
+// type the game's flag for this type, which its update reads once on this thread before it hands anything out. Then the
+// game's update with its own frame. A walk on another thread leaves all of it alone, as EffectWalkEntry does.
+static ATTILA64_GAME_CALL void EffectTypeEntry(uint8_t* type, void* time, void* wind, void* camera) {
+  const auto update = reinterpret_cast<EffectTypeFn>(effect_calls::GAME_TYPE_UPDATE);
+  if (GetCurrentThreadId() == effect_walk_thread.load(std::memory_order_relaxed)) {
+    const uint32_t effects = *reinterpret_cast<const uint32_t*>(type + EFFECT_TYPE_COUNT);
+    if (EffectWalk* walk = &effect_walk; walk->by_type) {
+      const uint8_t target = ((effects >= walk->type_limit && !effect_calls::RunsAlone(type)) ? 1 : 0);
+      if (target != walk->stored) {
+        *reinterpret_cast<uint8_t*>(EFFECT_FLAG) = target;
+        walk->stored = target;
+      }
+      if (target != 0 && !walk->type_logged) {
+        walk->type_logged = true;
+        loader->log("renodx_attila64: parallel effects: first effect type on all cores (%u effects, from %u)", effects,
+                    walk->type_limit);
+      }
+    }
+    if (effect_times::state.on) {
+      // The test key's frame, inside the one around the walk.
+      update(type, time, wind, camera);
+      effect_times::CountType(effects);
+      return;
+    }
+  }
+  [[clang::musttail]] return update(type, time, wind, camera);
 }
 
 // The add-on's value key CachedParticleCount and the check mode at init, with the particle sum row's hooks in, and

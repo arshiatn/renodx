@@ -80,7 +80,7 @@ ATTILA64_GAME_CALL void GameWalk(uint8_t* node, float first_float, float second_
 struct FakeNode {
   std::array<uint8_t, EFFECT_DELETED_KEY + sizeof(Key)> node = {};
   std::array<uint8_t, 5 * EFFECT_SLOT_BYTES> slots = {};
-  std::array<std::array<uint8_t, EFFECT_TYPE_COUNT + sizeof(uint32_t)>, 2> types = {};
+  std::array<std::array<uint8_t, effect_calls::TYPE_EFFECTS + sizeof(void*)>, 2> types = {};
 
   void Build(const uint8_t* dead) {
     const std::array<Key, 5> keys = {Key{4, "fire"}, EMPTY_KEY, DELETED_KEY, Key{5, "smoke"}, Key{4, "dust"}};
@@ -95,6 +95,13 @@ struct FakeNode {
     std::memcpy(node.data() + EFFECT_EMPTY_KEY, &EMPTY_KEY, sizeof(Key));
     std::memcpy(node.data() + EFFECT_DELETED_KEY, &DELETED_KEY, sizeof(Key));
     SetInstances(7);
+    // Each type's first effect, all the test key EffectsTimes looks at: one without an emitter.
+    static constexpr std::array<uint8_t, effect_calls::EFFECT_EMITTERS + sizeof(void*)> EFFECT = {};
+    static constexpr const uint8_t* EFFECTS = EFFECT.data();
+    static constexpr const uint8_t* const* LIST = &EFFECTS;
+    for (std::array<uint8_t, effect_calls::TYPE_EFFECTS + sizeof(void*)>& type : types) {
+      std::memcpy(type.data() + effect_calls::TYPE_EFFECTS, &LIST, sizeof(LIST));
+    }
   }
   void SetCapacity(uint32_t capacity) { std::memcpy(node.data() + EFFECT_TABLE_CAPACITY, &capacity, sizeof(capacity)); }
   void SetInstances(uint32_t instances) {
@@ -144,11 +151,6 @@ struct UpdateRecord {
 UpdateRecord update_record;
 ATTILA64_GAME_CALL void GameUpdate(uint8_t* node, float step) noexcept {
   update_record = {.calls = update_record.calls + 1, .node = node, .step = step};
-}
-
-size_t LoggedCount(std::string_view text) {
-  return static_cast<size_t>(
-      std::ranges::count_if(log_lines, [&](const std::string& line) { return line.find(text) != std::string::npos; }));
 }
 
 }  // namespace
@@ -470,19 +472,24 @@ int wmain(int argc, wchar_t** argv) {
     double all_highest = 0.0;
     constexpr char ON_LINE_START[] =
         "renodx_attila64: effects times: On, node 0, 5.0 s, 4 walks, table of 5 slots, particles a walk lowest 100, median 300, highest 5000; all cores 4 walks, ";
-    Expect(walk_with(0, 200) && log_lines.size() == 1 && log_lines[0].starts_with(ON_LINE_START)
+    Expect(walk_with(0, 200) && log_lines.size() == 2 && log_lines[0].starts_with(ON_LINE_START)
                && sscanf_s(log_lines[0].c_str() + sizeof(ON_LINE_START) - 1, "median %lf ms, highest %lf ms", &all_median,
                               &all_highest)
                       == 2
                && all_median >= 2.0 && all_highest >= all_median
                && log_lines[0].ends_with("; one thread 0 walks, median 0.000 ms, highest 0.000 ms"),
            "times: On, one line at the span's end with the particles and the time on all cores");
-    Expect(times.walks == 0 && times.counted == 0 && times.timed == std::array<size_t, 2>{} && walk(0) && log_lines.size() == 1,
+    // The fake walk updates no type and adds nothing (effect_calls_test does both).
+    Expect(log_lines[1] == "renodx_attila64: effects types: On, node 0, 5.0 s, a walk: 2.0 types with 2 or more effects, 0.8 with 128 "
+                           "or more, 0 effects in types that update one at a time; 0.0 types on all cores with 0 effects; new "
+                           "particles 0, highest 0, room 0",
+           "times: the line of the types");
+    Expect(times.walks == 0 && times.counted == 0 && times.timed == std::array<size_t, 2>{} && walk(0) && log_lines.size() == 2,
            "times: the next span starts empty");
     // A pause as long as a span: the node's own entry starts empty, the span before it gives no line.
     times.line_start -= effect_times::LINE_SECONDS * frequency.QuadPart;
     times.last_walk -= effect_times::LINE_SECONDS * frequency.QuadPart;
-    Expect(walk_with(0, 77) && log_lines.size() == 1 && times.walks == 1 && times.counted == 1 && times.particles[0] == 77
+    Expect(walk_with(0, 77) && log_lines.size() == 2 && times.walks == 1 && times.counted == 1 && times.particles[0] == 77
                && times.timed[1] == 1 && times.last_walk - times.line_start < effect_times::LINE_SECONDS * frequency.QuadPart,
            "times: after a pause a node's span starts again, empty");
 
@@ -534,12 +541,12 @@ int wmain(int argc, wchar_t** argv) {
                && LoggedCount("effects times: Off, node 1, 5.0 s, 2 walks, table of 5 slots, particles a walk lowest 8000, "
                               "median 9000, highest 9000; all cores 2 walks, ")
                       == 1
-               && log_lines.size() == 2 && times.walks == 2,
+               && log_lines.size() == 3 && times.walks == 2,
            "times: Off prints the node's own line, the other nodes' spans go on");
     times.line_start -= effect_times::LINE_SECONDS * frequency.QuadPart;
     times.last_walk -= effect_times::LINE_SECONDS * frequency.QuadPart;
     Expect(walk_with(4, 70) && times.node == nodes[4].node.data() && times.walks == 1 && times.counted == 1
-               && times.particles[0] == 70 && times.timed[0] + times.timed[1] == 1 && log_lines.size() == 2,
+               && times.particles[0] == 70 && times.timed[0] + times.timed[1] == 1 && log_lines.size() == 3,
            "times: an entry without a walk for a span is taken by a new node, empty");
     state = {};
   }

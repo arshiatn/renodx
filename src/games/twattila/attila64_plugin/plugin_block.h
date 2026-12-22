@@ -453,7 +453,8 @@ inline constexpr wchar_t INI_EFFECTS_MODE[] = L"EffectsMode";
 // node and 5 s (effect_times.hpp), only where the log says the row is offered; any other value, or no key, does nothing.
 inline constexpr wchar_t INI_EFFECTS_TIMES[] = L"EffectsTimes";
 // A test key: the particles of a node from which Automatic runs its update on all cores (hooks.hpp AUTO_ON), 256 to
-// 1000000; off again below 80 % of it, never below 256. Any other value, or no key, keeps the build's number.
+// 1000000; off again below 80 % of it, never below 256. Any other value, or no key, keeps the build's number. It says
+// nothing while Automatic decides per effect type (INI_EFFECT_TYPE_LIMIT).
 inline constexpr wchar_t INI_EFFECTS_LIMIT[] = L"EffectsLimit";
 inline constexpr int ENABLED_DEFAULT = 1;
 inline constexpr int TWEAKS_DEFAULT = 1;
@@ -690,6 +691,17 @@ inline constexpr wchar_t INI_SOUND_GUARD[] = L"SoundGuard";
 // counted it ahead (particle_ahead.hpp). Off until its check run has passed. The add-on writes 0 or 1.
 inline constexpr wchar_t INI_CACHED_PARTICLE_COUNT[] = L"CachedParticleCount";
 inline constexpr int CACHED_PARTICLE_COUNT_DEFAULT = 0;
+// Effects on All Cores' two calls for the next start (effect_calls.hpp), whole numbers (ProfileInt), each 0 = the game's
+// own call as without this build. The add: any other number, or no key, adds new particles without the loader's lock. The
+// type: 1, or no key, lets Automatic decide per effect type, on all cores from EFFECT_TYPE_LIMIT_DEFAULT effects on; 2 to
+// EFFECT_TYPE_LIMIT_MAX is another such number (a test: the add-on writes 0 or 1), any other counts as 1. With 0 the rule
+// per node runs (hooks.hpp AUTO_ON). 128 is a bench's number, an estimate for the game.
+inline constexpr wchar_t INI_PARTICLE_ADD[] = L"ParticleAddWithoutLock";
+inline constexpr int PARTICLE_ADD_DEFAULT = 1;
+inline constexpr wchar_t INI_EFFECT_TYPE_LIMIT[] = L"EffectKindLimit";
+inline constexpr int EFFECT_TYPES_DEFAULT = 1;
+inline constexpr int EFFECT_TYPE_LIMIT_DEFAULT = 128;
+inline constexpr int EFFECT_TYPE_LIMIT_MAX = 1000000;
 // Unit Copy for the next start, a whole number (ProfileInt): 0, or no key, keeps the game's own copies in the unit copy
 // row's hooks (the row is still checked, and in when its checks pass), any other number copies in the plugin. Off
 // until its in-game bar has passed. The add-on writes 0 or 1.
