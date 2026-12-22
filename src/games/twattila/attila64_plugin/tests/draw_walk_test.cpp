@@ -613,19 +613,18 @@ int wmain(int argc, wchar_t** argv) {
   GameImage image;
   if (const int mapped = MapGameElf(argv[1], &image); mapped != 0) return mapped;
   const LoaderApi api = MakeApi("", GAME_HI_MIN);
-  if (argc > 4 && std::wstring_view(argv[2]) == L"dll") {
+  const bool dll = argc > 4 && std::wstring_view(argv[2]) == L"dll";
+  if (dll && std::wstring_view(argv[4]) != L"on") {
     // The plugin checks the game's code before the stand-ins below change it.
-    if (std::wstring_view(argv[4]) != L"on") {
-      TestDll(api, argv[3], argv[4]);
-      std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
-      return failures;
-    }
+    TestDll(api, argv[3], argv[4]);
+    std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
+    return failures;
   }
   WriteJump(GAME_SCENE_GETTER, reinterpret_cast<void*>(&SceneOf));
   WriteJump(GAME_DRAW_SOLDIER, reinterpret_cast<void*>(&DrawSoldier));
   scene_node_table[0x100 / 8] = reinterpret_cast<void*>(&SceneQuery);
   Put(scene.data(), 0x28, &scene_node);
-  if (argc > 4) {
+  if (dll) {
     TestDll(api, argv[3], argv[4]);
   } else {
     const uint32_t rounds = (argc > 2) ? static_cast<uint32_t>(_wtoi(argv[2])) : 1000000;
