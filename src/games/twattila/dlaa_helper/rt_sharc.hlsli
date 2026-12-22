@@ -55,7 +55,7 @@ RWStructuredBuffer<SharcPackedData> sharc_resolved : register(u8);
 // bias 0) [NV: SHARC include\HashGridCommon.h:144-159], so between d / 2s and d / s from 2 m on (2 / s below: level 1):
 // at 10 m 0.23 m (s 35), 0.20 m (s 40), 0.16 m (s 50, the default: RTX Remix's and the guide's). A runtime constant as RTXPT's [NV: RTXPT
 // Rtxpt\Sharc\SharcIntegration.cpp:133, :262; SHaRC's tunables are "configurable", SHARC AGENTS.md:305-317]:
-// rt_camera.hlsli sharc_scene_scale, Radiance Cache Detail 35 (RTXPT's, dlaa_bridge.h RT_SHARC_SCENE_SCALE) / 40 / 50.
+// rt_camera.hlsli sharc_scene_scale, Radiance Cache Detail 50 (dlaa_bridge.h RT_SHARC_SCENE_SCALE) / 40 / 35 (RTXPT's).
 // SHaRC asks debug validation before a hard-coded scale (AGENTS.md:317): V35 passes before 35 ships to players.
 #if defined(CONTROL_SHARC_SCALE_40) || defined(CONTROL_SHARC_SCALE_50) || defined(LAB_SHARC_SCALE_35)
 #error The SHaRC scale arms are gone: the scale is a runtime constant (Radiance Cache Detail, RENODX_TW_SHARC_SCENE_SCALE)

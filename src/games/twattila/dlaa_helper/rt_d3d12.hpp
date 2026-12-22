@@ -7070,13 +7070,12 @@ class RtScene12 {
             .reuse_tests = reuse_tests | (history_rtxdi ? REUSE_TEST_NO_VALIDATE : 0u)
                            | ((balanced && keep_light && !history_kajiya) ? REUSE_TEST_VALIDATE_KEEP_LIGHT : 0u),
             // SHaRC's scene scale, a runtime constant as RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.cpp:262]: Radiance
-            // Cache Detail's (bridge v34's rt_sharc_scene_scale; 0 from older addons and the harness: SHARC_SCENE_SCALE, without SHaRC
-            // the 35 a reference's key had from the start: ref_cache.py takes it),
+            // Cache Detail's (bridge v34's rt_sharc_scene_scale; 0 from older addons and the harness: RT_SHARC_SCENE_SCALE),
             // RENODX_TW_SHARC_SCENE_SCALE over it. Within the SDK's 1-100 [NV: SHARC AGENTS.md:312]. A change empties the cache
             // [NV: SHARC AGENTS.md:249-260, a parameter reset] (sharc_fill_).
             .sharc_scene_scale = std::clamp((sharc_scale_test > 0.f) ? sharc_scale_test
                                                                      : ((version >= 34 && shared.rt_sharc_scene_scale > 0.f) ? shared.rt_sharc_scene_scale
-                                                                                                                             : (((requested & dlaa_bridge::RT_PATH_SHARC) != 0) ? SHARC_SCENE_SCALE : dlaa_bridge::RT_SHARC_SCENE_SCALE)),
+                                                                                                                             : dlaa_bridge::RT_SHARC_SCENE_SCALE),
                                             1.f, 100.f),
         };
         std::copy_n(shared.rt_view_projection, 16, constants.view_projection.begin());
@@ -7731,9 +7730,9 @@ class RtScene12 {
           bool keeps = false;
 #if defined(RENODX_RECORDER)
           // A recording's cache, at its first frame here: kept when it holds what this helper's holds. One without
-          // SHARC_CONTENT (written before it) was filled at the scale its own request asks.
+          // SHARC_CONTENT (written before it) was filled at the scale its own request asks (none: 35, that time's default).
           if (sharc_recorded_) {
-            const float asked = (version >= 34 && shared.rt_sharc_scene_scale > 0.f) ? shared.rt_sharc_scene_scale : dlaa_bridge::RT_SHARC_SCENE_SCALE;
+            const float asked = (version >= 34 && shared.rt_sharc_scene_scale > 0.f) ? shared.rt_sharc_scene_scale : 35.f;
             const recording::SharcContent content = sharc_recorded_->value_or(recording::SharcContent{.scene_scale = asked});
             keeps = content == SharcContentOf(fill);
             if (!keeps) {
@@ -11412,10 +11411,11 @@ class RtScene12 {
         return;
       }
       // SHaRC's scene scale left out of the frozen b3 (0): no reference pass reads it (build.ps1 compiles them without
-      // SHARC). The candidate's SHaRC hits still change the radiance cache a reference may read (same_route's HitLight),
-      // so meta.json records the scale apart and ref_cache.py's key takes it (R-1824).
+      // SHARC), and the paths that read SHaRC add nothing to the own cache a reference may read (same_route's HitLight). meta.json
+      // and ref_cache.py's key keep a field for it (R-1824): 35 whatever the row, as every reference made before.
       PathConstants frozen_paths = *call.path_constants;
-      run.frozen_sharc_scene_scale = std::exchange(frozen_paths.sharc_scene_scale, 0.f);
+      frozen_paths.sharc_scene_scale = 0.f;
+      run.frozen_sharc_scene_scale = 35.f;
       std::memcpy(constants, &frozen_paths, sizeof(frozen_paths));
       std::memcpy(constants + 256, call.light_data, LIGHT_CONSTANT_BYTES);
       run.constants->Unmap(0, nullptr);
@@ -19163,7 +19163,6 @@ class RtScene12 {
   static constexpr std::array<const char*, SHARC_BUFFERS> SHARC_NAMES = {"sharc_0", "sharc_1", "sharc_2"};  // their recorded rows
   static constexpr const char* SHARC_CAMERA = "sharc_camera";  // sharc_camera_'s recorded field
   static constexpr UINT SHARC_CLEAR_VIEWS = DESCRIPTOR_COUNT * TABLES;
-  static constexpr float SHARC_SCENE_SCALE = 50.f;  // RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113]
   std::array<ComPtr<ID3D12Resource>, SHARC_BUFFERS> sharc_buffers_;
   ComPtr<ID3D12DescriptorHeap> sharc_clear_views_;
   uint32_t sharc_uncleared_ = 0;  // a bit a buffer to clear before its next update (ClearSharc)
