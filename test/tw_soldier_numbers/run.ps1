@@ -45,6 +45,7 @@ try {
     $null = $process.Handle  # keeps the exit code readable
     $ended = $process.WaitForExit(120000)
     if (-not $ended) { $process.Kill() }
+    if ($ended -and $process.ExitCode -eq 2) { exit 2 }  # nothing ran: the program said why
     if ($ended -and $process.ExitCode -ne 0) { $failed += "$list (exit $($process.ExitCode))" }
     if (-not $ended -or $process.ExitCode -gt 1) { break }  # a lost device: nothing more is drawn
   }

@@ -87,6 +87,7 @@
 #include <tuple>
 #include <vector>
 
+#include "../part_names.hpp"
 #include "../tw_device.hpp"
 
 #include "../../src/games/twattila/rt_material.hpp"
@@ -2030,6 +2031,7 @@ int main(int argc, char** argv) {
   packs_root = argv[2];
   dump_root = argv[4];
   const std::string parts = (argc > 6 ? argv[6] : "RV");
+  renodx_test::PartNames(parts, {"R", "V"});
   if (parts.find('R') != std::string::npos) {
     CheckRoles(argv[3]);
     CheckInputs();

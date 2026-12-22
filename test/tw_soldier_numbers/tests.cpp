@@ -43,6 +43,7 @@
 #include <vector>
 
 #include "src/games/twattila/nvapi.hpp"
+#include "test/part_names.hpp"
 #include "test/tw_device.hpp"
 #include "test/tw_soldier_numbers/shaders.hpp"
 
@@ -239,6 +240,7 @@ bool StopIfLost(const std::string& where) {
 int main(int argc, char** argv) {
   if (argc < 4) return 3;
   const std::string folder = argv[2];
+  renodx_test::PartNames(argv[3], {"again", "trim", "vertex", "explicit", "converted", "forced", "order", "controls"});
   const std::string arms = "," + std::string(argv[3]) + ",";
   const auto wants = [&arms](const std::string& arm) { return arms.find("," + arm + ",") != std::string::npos; };
   size_t first_pair = 0;

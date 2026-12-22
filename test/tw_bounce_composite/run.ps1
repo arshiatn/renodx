@@ -10,6 +10,7 @@ param([string]$Include = '', [switch]$Warp, [switch]$NoLock, [ValidateSet('both'
       [string[]]$Only = @(), [string]$OutDir = '', [string]$Dump = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
       [string]$ReShade = '')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 $external = Join-Path $repairRoot 'external'
@@ -62,13 +63,14 @@ $faults = @(
   @('M28', 12, $bounce, 'ID3D11Device* const device = twin.device.Get();', "ComPtr<ID3D11Device> of;`n  twin.texture->GetDevice(of.GetAddressOf());`n  ID3D11Device* const device = of.Get();"),
   @('M29', 12, $bounce, 'if (const ComPtr<ID3D11Device>& twin_device = internal::runtime.twin.device; !twin_device || twin_device.Get() == native) {',
     'if (ComPtr<ID3D11Device> twin_device; !internal::runtime.twin.texture || (internal::runtime.twin.texture->GetDevice(twin_device.GetAddressOf()), twin_device.Get() == native)) {'))
-$Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+if ($Only) { $Only = Get-PartNames $Only ($faults | ForEach-Object { $_[0] }) }
 # Bar 12 is proxy.cpp's.
 $programOf = { param($name, $bar) if ($bar -eq 12) { "twin_proxy$name" } else { "bounce_composite$name" } }
 $programs = @(if ($Mutants) { $faults | Where-Object { $Only.Count -eq 0 -or $Only -contains $_[0] } } else { @('', 0, '', '', '', ''), @('', 12, '', '', '', '') })
 if ($ReShade -eq '') {
   'OPEN bar 12: no -ReShade, the twin under the real ReShade is not run'
   $programs = @($programs | Where-Object { $_[1] -ne 12 })
+  if ($programs.Count -eq 0) { Write-Host 'NOTHING RAN: every fault asked for needs -ReShade'; exit 2 }
 }
 
 if ($Step -ne 'run') {

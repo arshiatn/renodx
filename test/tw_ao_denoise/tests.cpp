@@ -54,6 +54,7 @@
 #include <string>
 #include <vector>
 
+#include "../part_names.hpp"
 #include "../tw_device.hpp"
 #include "src/games/twattila/shared.h"
 
@@ -2134,8 +2135,11 @@ Output main(uint id : SV_VertexID) {
       {"motion", TestMotion}, {"still", TestStillTexel}, {"moving", TestMovingCamera}, {"body", TestOneBody}, {"raw", TestRaw}, {"bias", TestBias},
       {"eye", [&] { TestFromEye(repository); }},
   };
+  std::vector<std::string> names;
+  for (const auto& [name, test] : tests) names.emplace_back(name);
+  if (!only.empty()) names = renodx_test::PartNames(only, names);
   for (const auto& [name, test] : tests) {
-    if (!only.empty() && only != name) continue;
+    if (std::ranges::find(names, name) == names.end()) continue;
     const ULONGLONG start = GetTickCount64();
     test();
     context->ClearState();

@@ -15,6 +15,8 @@ param([Parameter(Mandatory = $true)][string]$OutDir, [string]$Census = '',
       [string]$GameData = 'C:\Program Files (x86)\Steam\steamapps\common\Total War Attila\data',
       [string]$Parts = 'RVBP', [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [int]$LimitS = 180)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\part_names.ps1')
+$names = Get-PartNames $Parts 'R', 'V', 'B', 'P'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repoRoot 'test\tw_hit_materials'
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
@@ -35,7 +37,7 @@ if ($Step -ne 'run') {
 }
 & python -I (Join-Path $testRoot 'census_places.py') $Census (Join-Path $OutDir 'census_places.tsv')
 if ($LASTEXITCODE -ne 0) { throw 'census_places.py failed' }
-if ($Parts -match 'V' -and -not (Test-Path -LiteralPath (Join-Path $OutDir 'real_corners.bin'))) {
+if ($names -contains 'V' -and -not (Test-Path -LiteralPath (Join-Path $OutDir 'real_corners.bin'))) {
   & python -I (Join-Path $testRoot 'real_corners.py') $tools $GameData (Join-Path $OutDir 'real_corners.bin')
   if ($LASTEXITCODE -ne 0) { throw 'real_corners.py failed' }
 }
@@ -66,13 +68,14 @@ function Invoke-Part([string]$Exe, [string[]]$Arguments, [string]$Output) {
 try {
   $failed = @()
   $packs = Join-Path $Census 'packs'
-  if ($Parts -match '[RV]') {
-    if (-not (Invoke-Part 'hit_materials.exe' @($repoRoot, $packs, (Join-Path $OutDir 'census_places.tsv'), $GameShaders, (Join-Path $OutDir 'real_corners.bin'), $Parts) 'last_run.txt')) { $failed += 'hit materials' }
+  $values = ($names | Where-Object { $_ -in 'R', 'V' }) -join ''
+  if ($values) {
+    if (-not (Invoke-Part 'hit_materials.exe' @($repoRoot, $packs, (Join-Path $OutDir 'census_places.tsv'), $GameShaders, (Join-Path $OutDir 'real_corners.bin'), $values) 'last_run.txt')) { $failed += 'hit materials' }
   }
-  if ($Parts -match 'B') {
+  if ($names -contains 'B') {
     if (-not (Invoke-Part 'hit_materials_log.exe' @($repoRoot, $GameShaders) 'last_run_log.txt')) { $failed += 'the log' }
   }
-  if ($Parts -match 'P') {
+  if ($names -contains 'P') {
     if (-not (Invoke-Part 'hit_materials_truth.exe' @($packs, $GameShaders) 'last_run_truth.txt')) { $failed += 'the truth path' }
   }
   if ($failed) { throw "Hit materials test failed: $($failed -join ', ')" }

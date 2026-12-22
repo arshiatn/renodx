@@ -76,6 +76,7 @@ if ($Warp) {
 }
 try {
   & (Join-Path $testBuild 'view_share_changes.exe') $repairRoot $Dumps
+  if ($LASTEXITCODE -eq 2) { exit 2 }  # nothing ran: the program said why
   if ($LASTEXITCODE -ne 0) { throw 'view share changes test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }

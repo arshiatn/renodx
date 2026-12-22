@@ -46,6 +46,7 @@
 
 #include "../../src/games/twattila/dlaa_helper/rt_sharc_bits.h"
 #include "../../src/games/twattila/dlaa_helper/rt_sharc_host.hpp"
+#include "../part_names.hpp"
 
 using namespace twattila::dlaa_helper;
 using gpu::ComPtr;
@@ -443,7 +444,12 @@ int main(int argc, char** argv) {
   const std::string parts = (argc > 7) ? argv[7] : "1234";
   const std::string helper = repository + "\\src\\games\\twattila\\dlaa_helper";
   const std::string own = repository + "\\test\\tw_sharc_update";
+  renodx_test::PartNames(parts, {"0", "1", "2", "3", "4"});
   const bool validated = parts == "0";
+  if (!validated && parts.find('0') != std::string::npos) {
+    std::printf("NOTHING RAN: part 0 (the debug layer) only alone\n");
+    return 2;
+  }
   if (validated) {
     ComPtr<ID3D12Debug1> debug;
     if (FAILED(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)))) gpu::Fail("no debug layer");

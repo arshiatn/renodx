@@ -35,6 +35,7 @@ try {
   if ($stopped) { $test.Kill() }
   Get-Content -LiteralPath $log
   if ($stopped) { throw "SHaRC update test stopped after $Seconds s" }
+  if ($test.ExitCode -eq 2) { exit 2 }  # nothing ran: the program said why
   if ($test.ExitCode -ne 0) { throw 'SHaRC update test failed' }
 } finally {
   Exit-GpuLock -Record $record
