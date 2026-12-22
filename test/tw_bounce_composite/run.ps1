@@ -1,7 +1,7 @@
 # The Light Bounce's apply at the render resolution and its composite (tests.cpp: G4 and G6 of R-2385), light_bounce.hpp itself on
 # a D3D11 device. Needs a twattila build's include folder (the embedded shaders): -Include, by default build\twattila.include.
-# -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), the gate, no lock; else the run holds a shared ticket of tools\tw's GPU lock
-# (-NoLock: the caller already holds it). -Step build / run: one half (the build queue's part, the GPU lock's part).
+# The run holds a shared ticket of tools\tw's GPU lock (-NoLock: the caller already holds it); -Warp (or RENODX_TW_TEST_WARP=1):
+# on the processor, only on the coordinator's word (ATN 12-22). -Step build / run: one half (the build queue's part, the GPU lock's part).
 # -Mutants: the planted faults instead, each a build of its own with one place of the module changed (clang's file overlay; no
 # file of this tree is written); each must fail its bar. -Only M3,M5: those alone. -OutDir: where the programs are built and run.
 param([string]$Include = '', [switch]$Warp, [switch]$NoLock, [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [switch]$Mutants,

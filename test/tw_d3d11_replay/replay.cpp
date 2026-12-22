@@ -36,6 +36,9 @@
 //     the open OwnPass (3.6, S6)
 //   --crumbs (--exact, never --time): each draw-hosted replay's passes one at a time, a "crumb" line as each finishes
 //     (Crumb); --debug-layer (never --time): the D3D11 debug layer on, its errors and warnings printed ("debug" lines)
+//   replay.exe --arms <n> <frame> --out <file.json> --composite <cso> [--direct <cso>] [--settle] [--warp]
+//     (replay_arms.hpp, R-2385: the Light Bounce's composite against its per-draw apply on the frame's sun draws, each
+//     arm's light compared and, n > 0, timed; the game's AO draw with the rays' beside theirs alone)
 //   replay.exe --profile [<exe name> ...]                            the driver profile's filtering keys (NVAPI DRS, read only)
 // Replayed: sss.compute (screen_space_shadows' Compute), ssr.build / ssr.resolve (ssr_hiz), ao_filter.filter, and the
 // draw-hosted ones (d3d11_draw_replay.md 3): ao.draw and bounce.sun_draw through the modules' own callbacks (the tests'
@@ -4147,6 +4150,8 @@ static bool SelfTest(const fs::path& folder) {
 
 // ---- Main -------------------------------------------------------------------------------------------------------------
 
+#include "./replay_arms.hpp"
+
 int main(int argc, char** argv) {
   std::vector<std::string> arguments(argv + 1, argv + argc);
   const auto option = [&](const char* name) -> std::string {
@@ -4203,8 +4208,8 @@ int main(int argc, char** argv) {
   crumbs = std::ranges::find(arguments, "--crumbs") != arguments.end();
   const bool debug_layer = std::ranges::find(arguments, "--debug-layer") != arguments.end();
   for (const auto& [flag, on] : {std::pair{"--log-shaders", log_shaders}, std::pair{"--crumbs", crumbs}, std::pair{"--debug-layer", debug_layer}}) {
-    if (on && !option("--time").empty()) {
-      std::printf("%s: never with --time (its CPU time between draws)\n", flag);
+    if (on && (!option("--time").empty() || !option("--arms").empty())) {
+      std::printf("%s: never with --time / --arms (its CPU time between draws)\n", flag);
       return 2;
     }
   }
@@ -4252,6 +4257,12 @@ int main(int argc, char** argv) {
     const bool all = Exact(frame, option("--out"), option("--against"));
     PrintDebugMessages();
     return all ? 0 : 1;
+  }
+  if (const auto n = option("--arms"); !n.empty()) {
+    const auto found = std::ranges::find(arguments, "--arms");
+    Frame frame;
+    if (found + 2 >= arguments.end() || !LoadFrame(*(found + 2), &frame)) return 1;
+    return arms::Run(frame, std::stoi(n), option("--out"), option("--composite"), option("--direct")) ? 0 : 1;
   }
   if (const auto n = option("--time"); !n.empty()) {
     const auto found = std::ranges::find(arguments, "--time");

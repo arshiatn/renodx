@@ -1,7 +1,7 @@
 // The Light Bounce's apply at the render resolution and its composite (R-2385: d_gi_ambient_1220.md rev 4.1, W4 and W7;
 // G4 and G6), through light_bounce.hpp itself (OnSunDraw, EndRun, OnRunEnd, SwitchTwin) on a D3D11 device with ReShade's
-// command list mocked, a made-up G-buffer and made-up sun draws. WARP is the gate; the RTX 5090 runs the same (the write's
-// rounding is its own).
+// command list mocked, a made-up G-buffer and made-up sun draws. The GPU is the gate (ATN 12-22: no graphics
+// work on the processor); its blend rounds to nearest, the composite's store truncates.
 //
 // The bars (the design's, written before the code; they may only tighten):
 //  1. (G4) At scale 1 with a denoiser on this bounce (Ray Reconstruction, NRD on the rays' bounce, ours) the added light is

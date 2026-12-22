@@ -1,4 +1,4 @@
-// R-2019 (PA / PA2): screen_space_shadows::PatchAmbient's site in the Total War sun light shaders, on WARP (D3D11).
+// R-2019 (PA / PA2): screen_space_shadows::PatchAmbient's site in the Total War sun light shaders, on the GPU (D3D11).
 // tests.exe <repo> <dumps folder> <base folder>
 // run.ps1 copies Patch / PatchAmbient out of this tree (ambient_patch) and out of -Base (ambient_patch_base: the code
 // before the fix), and view_share.hpp's Reflect / Patch out of this tree (view_share_patch), into ambient_patch.h, and
@@ -13,7 +13,7 @@
 //    PA2 rows must (each listed), none of them with -Base. A row with SunDraw::shadowless may also differ by that patch
 //    alone (its chain without it -Base's bytes; part 3 judges it). AMBIENT_SITES_G2_BASE=1 (run.ps1 -G2Base, -Base
 //    R-2019's merged b937f713e): every other row -Base's bytes, every flagged row different by its shadowless patch alone.
-// 2. Draws (WARP, 3840 x 2160 R32G32B32A32_FLOAT, the _ms rows on 4-sample targets with every sample read back, lighting
+// 2. Draws (3840 x 2160 R32G32B32A32_FLOAT, the _ms rows on 4-sample targets with every sample read back, lighting
 //    c11.x 1 and 0; drawn and judged in bands of BAND rows, every count summed, one shader at a time): the PA rows, the controls B6DA03C5 / 00D1F51E (Attila) and the PA2 rows. G = the game's shader,
 //    Gs = G with G-buffer 3 .x = 0, Gc = G with c2-c7 = 0; Dd = Gs - Gc; P1 / P2 / Ph = the fixed chain with t51 unbound /
 //    a texel of 1 / of 0.5 (P2s: P2 at Gs's inputs); tol = 4 x 2^-23 x (|G| + |Gs| + |Gc|) per value.
@@ -37,7 +37,7 @@
 // positive; g_apply_environment_specular 0 (class A's environment specular, x G-buffer 3 .xyz, left out); other
 // textures small random pictures, other constants random in [0.1, 0.9] and integers 1, the matrices a perspective and its
 // inverse. A NaN or Inf in G, Gs or Gc is a setup failure.
-// 3. R-2042 G2 (WARP, 3840 x 2160, drawn before part 2): the shadows-off sun builds of Attila, Rome II and Thrones, the
+// 3. R-2042 G2 (3840 x 2160, drawn before part 2): the shadows-off sun builds of Attila, Rome II and Thrones, the
 //    _ms ones on 4-sample targets (SunDraw::shadowless, the skins' shadowless_lobe_reads; part 1: each one's Patch is now
 //    not empty, -Base's empty) through part 1's chain, each beside its shadowed twin (the same entry's hardware
 //    fetch4 build, its shadow patched) with every constant and picture seeded by name and the twin's shadow maps all lit.
@@ -55,7 +55,7 @@
 //    (4 x sum |single - fix| at t49 = 0.5 over sum |G - G0|) >= 10% on the skins, else a setup failure (moved from (b),
 //    whose share came out 0.074: bars_g2_fix.md 11:07).
 // 4. R-2385 W6 (G5; written before its data, 12-22): RTXPT's multi-bounce occlusion on the kept cube (RENODX_TW_TRACED_GI_FORM,
-//    Attila 64 alone: ambient_patch_traced_gi, this tree's code with it; every other namespace here is without). WARP, the
+//    Attila 64 alone: ambient_patch_traced_gi, this tree's code with it; every other namespace here is without). The
 //    band from BOUNCE_ROW, lighting c11.x 1 and 0, G-buffer 2 on FILL's 6 x 6 grid (each colour channel and the metalness
 //    a random multiple of 1/5). RTXPT's factor over the plain AO, F = 1 / (1 - a (1 - ao)) where ao > 1e-3, else 1
 //    (DeferredLightingCombine.hlsl:56-66), a = colour ^ 2 (1 - metalness), in float32 as RTXPT's shader has it; the AO and the
@@ -1145,10 +1145,6 @@ int main(int argc, char** argv) {
   }
 
   // 2. Draws.
-  if (!tw_test::Warp()) {
-    std::printf("not on WARP (RENODX_TW_TEST_WARP=1: run.ps1): FAIL\n");
-    return 1;
-  }
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 1;
   for (const DXGI_FORMAT format : {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32G32B32A32_FLOAT}) {
     UINT levels = 0;
