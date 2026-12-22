@@ -966,6 +966,57 @@ int main() {
     }
   }
 
+  // Part 5 (P5): the Denoiser beside NRD: Update's setting (the row on), then two sun draws whose rays give a bounce or none.
+  // Only a bounce of the rays that NRD cleans goes without our smoothing; the screen-space trace in their place keeps it.
+  static bool part5_rays = false;
+  bounce::SetRayTracedTrace([](ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* traced_target, bool, bool*) {
+    ComPtr<ID3D11Device> stub_device;
+    ComPtr<ID3D11RenderTargetView> view;
+    native->GetDevice(stub_device.GetAddressOf());
+    if (part5_rays && SUCCEEDED(stub_device->CreateRenderTargetView(traced_target, nullptr, view.GetAddressOf()))) {
+      constexpr std::array<float, 4> COLOUR = {1.f, 1.f, 1.f, STUB_DISTANCE};
+      native->ClearRenderTargetView(view.Get(), COLOUR.data());
+    }
+    return part5_rays;
+  });
+  for (const bool nrd : {false, true}) {
+    for (const bool rays : {false, true}) {
+      part5_rays = rays;
+      auto& light_bounce = bounce::internal::runtime;
+      auto& bridge = twattila::dlaa_bridge::bridge;
+      bridge.nrd_bounce = nrd;
+      bounce::Update(nullptr, bounce::Sliders{.strength = 0.f, .denoise = 1.f});
+      const ComPtr<ID3D11Texture2D> light = Texture(device.Get(), RENDER_WIDTH, RENDER_HEIGHT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+      const ComPtr<ID3D11RenderTargetView> light_rtv = make_rtv(light.Get());
+      light_bounce.settings.strength = 1.f;
+      light_bounce.settings.scale = 2.f;
+      light_bounce.display_width = RENDER_WIDTH;
+      light_bounce.display_height = RENDER_HEIGHT;
+      light_bounce.directional = false;
+      const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(RENDER_WIDTH), .Height = static_cast<float>(RENDER_HEIGHT), .MaxDepth = 1.f};
+      context->RSSetViewports(1, &viewport);
+      constexpr std::array<float, 4> UNTOUCHED = {9.f, 9.f, 9.f, 9.f};
+      uint64_t untouched = 0;
+      for (int draw = 0; draw < 2; ++draw) {
+        ++light_bounce.frame;
+        context->OMSetRenderTargets(1, light_rtv.GetAddressOf(), nullptr);
+        sun_draw(&SUN);
+        context->OMSetRenderTargets(0, nullptr, nullptr);
+        CHECK("setup", light_bounce.objects.denoised.rtv != nullptr);
+        if (draw == 0 && light_bounce.objects.denoised.rtv) {
+          context->ClearRenderTargetView(light_bounce.objects.denoised.rtv.Get(), UNTOUCHED.data());
+          untouched = light_hash(light_bounce.objects.denoised.texture.Get());
+        }
+      }
+      const bool smoothed = light_hash(light_bounce.objects.denoised.texture.Get()) != untouched;
+      std::printf("Part 5: NRD %d, the rays' bounce %d: smoothed %d\n", nrd ? 1 : 0, rays ? 1 : 0, smoothed ? 1 : 0);
+      CHECK("P5", smoothed == !(nrd && rays));
+    }
+  }
+  twattila::dlaa_bridge::bridge.nrd_bounce = false;
+  bounce::SetRayTracedTrace(nullptr);
+  settle("part 5");
+
   if (failures != 0) {
     std::printf("BOUNCE KEPT FAIL (%d)\n", failures);
     return 1;
