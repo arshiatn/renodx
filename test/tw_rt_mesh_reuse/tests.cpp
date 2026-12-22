@@ -158,7 +158,8 @@ int main() {
   })> helper_joined(&helper);
 
   static const std::array<core::SceneShader, 1> SHADERS = {{{.hash = 0x57EA4ED0}}};
-  core::InstallScene(SHADERS, {.camera = [](ID3D11Buffer*, core::Camera*) { return true; }});
+  core::InstallScene(SHADERS, {.camera = [](ID3D11Buffer*, core::Camera*) { return true; },
+                                .render_size = [] { return std::array<UINT, 2>{WIDTH, HEIGHT}; }});
   auto& runtime = core::internal::runtime;
   {
     const std::unique_lock lock(runtime.mutex);

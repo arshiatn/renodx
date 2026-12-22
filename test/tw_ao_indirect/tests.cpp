@@ -305,8 +305,8 @@ int main(int argc, char** argv) {
     if (cell.specular) {
       // As if Reflections had asked and got them this frame.
       const std::unique_lock lock(runtime.mutex);
-      bridge.rt_reflection.srv = traced_specular.srv;
-      bridge.rt_specular_occlusion.srv = traced_specular.srv;
+      bridge.rt_reflection.texture = traced_specular.texture;
+      bridge.rt_specular.srv = traced_specular.srv;
       runtime.reflected_frame = runtime.frame;
       runtime.reflected = true;
     }
