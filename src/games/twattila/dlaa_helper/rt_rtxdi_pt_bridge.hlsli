@@ -177,7 +177,11 @@ bool PtClearOfFace(RAB_Surface surface, float3 direction) {
 // PathRadiance's draw: the pass-through coin (only where the surface passes light), then the cosine direction.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md RAB_SurfaceImportanceSampleBrdf.
 bool RAB_SurfaceImportanceSampleBrdf(RAB_Surface surface, inout RTXDI_RandomSamplerState rng, out float3 direction) {
+#if defined(MUTANT_LEAF_COIN)
+  const bool through = surface.transmittance > 0.f && RTXDI_GetNextRandom(rng) >= 1.f - surface.transmittance;  // tests only
+#else
   const bool through = surface.transmittance > 0.f && RTXDI_GetNextRandom(rng) < surface.transmittance;
+#endif
   const float u = RTXDI_GetNextRandom(rng);
   direction = CosineDirection(through ? -surface.normal : surface.normal, u, RTXDI_GetNextRandom(rng));
   return true;
@@ -261,7 +265,11 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
 #if defined(MUTANT_BRIDGE_VIS_1)
   return true;
 #endif
+#if defined(MUTANT_LEAF_START)
+  const float3 start = surface.origin;  // tests only: from a leaf's front, also toward a vertex behind it
+#else
   const float3 start = (dot(position - surface.position, surface.normal) >= 0.f) ? surface.origin : surface.behind;
+#endif
   const float vertex_distance = distance(position, start);
   const float3 direction = (position - start) / max(vertex_distance, 1e-6f);
   if (vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) {
@@ -581,13 +589,13 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     surface.origin = LeavingOrigin(surface_point.position, surface_point.face_normal, 10.f * surface_point.error_scale);
     surface.behind = LeavingOrigin(surface_point.position, -surface_point.face_normal, 10.f * surface_point.error_scale);
 #endif
-    const uint record_index = query.CommittedInstanceID() + query.CommittedGeometryIndex();
-    surface.normal = HitNormal(record_index, query.CommittedPrimitiveIndex(), ray.Direction, query.CommittedObjectToWorld3x4());
+    // The triangle's own normal for both, as PathRadiance's hits (R-2365).
+    surface.normal = surface_point.face_normal;
     surface.face_normal = surface_point.face_normal;
     surface.view_direction = -ctx.GetContinuationRay().Direction;
 #if defined(PATH_PROBE)
     if (ProbeFurnace()) {
-      // K-U9-0's furnace (rt_pt_bridge_lab.cs_6_5.hlsl sets probe_running): rt_path.hlsli PROBE_FURNACE's, every
+      // K-U9-0's furnace (rt_pt_bridge_lab.hlsl sets probe_running): rt_path.hlsli PROBE_FURNACE's, every
       // surface albedo a emitting a x E (E = 1); no sky, sun, local lights or pass-through.
       surface.albedo = FurnaceAlbedo();
       ctx.RecordPathIntersection(surface);
@@ -601,7 +609,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       continue;
     }
 #endif
-    surface.transmittance = SurfaceTransmittance(records[record_index].z >> 16);
+    surface.transmittance = SurfaceTransmittance(records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16);
     surface.albedo = HitAlbedo(surface.position, surface.normal);
     ctx.RecordPathIntersection(surface);
     if (ctx.IsPathTerminated()) break;

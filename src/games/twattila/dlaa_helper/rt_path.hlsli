@@ -766,7 +766,7 @@ struct NeeCensusVertex {
   float3 ray_point;      // o + t d
   float3 origin;
   float ray_t;
-  float3 normal;  // HitNormal's
+  float3 normal;  // the surface's face normal
   uint record_index;
   float2 barycentrics;
   float3 object_origin;
@@ -996,8 +996,9 @@ void PathCensusStart(float3 leaving_normal, float3 direction) {
     if (d1) crossed = f_from_p;
     other = crossed.instance_id != vertex.instance_id || any(crossed.object_to_world[0] != vertex.object_to_world[0])
             || any(crossed.object_to_world[1] != vertex.object_to_world[1]) || any(crossed.object_to_world[2] != vertex.object_to_world[2]);
-    const float3 crossed_normal = HitNormal(crossed.instance_id + crossed.geometry_index, crossed.primitive_index, direction, crossed.object_to_world);
-    coplanar = abs(dot(crossed_normal, vertex.surface.face_normal)) >= 0.9999f;
+    const SurfacePoint crossed_point = HitSurfacePoint(crossed.instance_id + crossed.geometry_index, crossed.primitive_index, 0.f,  // any point of it: the normal alone
+                                                       crossed.object_to_world, direction);
+    coplanar = abs(dot(crossed_point.face_normal, vertex.surface.face_normal)) >= 0.9999f;
   }
   const bool d1_far = d1 && f_from_p.t > hab_reach;
   const CensusCrossing fr_from_q = CensusSegment(vertex.ray_point, starts.fr);
@@ -1009,7 +1010,7 @@ void PathCensusStart(float3 leaving_normal, float3 direction) {
 #endif
 
 // When the MUTANT_BRIDGE_PATHRADIANCE_* controls below fire (tests only). MUTANT_BRIDGE_PROBE_ONLY (R-1953 M1: the K job's
-// ref2_mut builds, R3 (b)): only on the probe's own paths (probe_running: the bridge in rt_pt_bridge_lab.cs_6_5.hlsl after
+// ref2_mut builds, R3 (b)): only on the probe's own paths (probe_running: the bridge in rt_pt_bridge_lab.hlsl after
 // its PathTraceTexel, ProbeTexel), never in a kernel without PATH_PROBE, so the radiance cache, the screen and light_kept
 // stay u9_0's and only the bridge's own call can change its stream. probe_running is declared here for it (its home is the
 // probe block below). Else (the bytes job's probe_mut builds, R3 (a)): always.
@@ -1196,7 +1197,7 @@ float3 TorchLight(float3 surface, float3 normal, uint4 seed) {
     RTXDI_RandomSamplerState rng = RabSampler(seed + uint4(0u, 0u, 0u, TORCH_KIND_SHIFT));
     const RAB_Surface at = {surface, normal};
     const RTXDI_LocalLightSelectionContext cell =
-        RTXDI_InitializeLocalLightSelectionContextReGIRRIS(rng, RegirLights(), (RTXDI_RISBufferSegmentParameters)0, regir, at);
+        RTXDI_InitializeLocalLightSelectionContextReGIRRIS(rng, RegirLights(), RegirLightTiles(), regir, at);
     const LightPick pick = PickTorchLight(cell, surface, normal, rng);
     if (pick.weight <= 0.f || !LightReaches(surface, pick.direction, pick.light_distance)) return 0.f;
     return pick.arriving * pick.weight;
@@ -1380,8 +1381,19 @@ bool HitLight(float3 hit, float3 hit_normal, out float3 light_there, bool cached
 #if defined(REFLECT_ONE_SAMPLE) || (defined(PATH_ONE_COMPUTE) && !defined(CONTROL_PATH_ONE_UNSEEN_HELD))
 #define UNSEEN_IN_GROUP
 #endif
-#if defined(PATH_ONE_COMPUTE) && !defined(CONTROL_PATH_ONE_TEXEL_HELD)
+#if (defined(PATH_ONE_COMPUTE) && !defined(CONTROL_PATH_ONE_TEXEL_HELD)) || defined(GI_RTXDI)
 #define TEXEL_READ_AGAIN
+#endif
+
+// ReSTIR GI in RTXDI's own form (R-2377, rt_gi_bridge.hlsli; the host's default, the other picks of the ReSTIR rows run the
+// fused reuse here): with GI_RTXDI the paths of one ray a texel only store their sample, a path that met nothing one of the
+// sky this far along its ray, facing back [REF RTXPT PathTracer.hlsli:260-261, Config.h:91 kMaxSceneDistance].
+static const float GI_SKY_DISTANCE = 50000.f;
+#if defined(GI_RTXDI)
+#if !defined(PATH_ONE_SAMPLE) || defined(REUSE) || defined(UNIFIED_PT)
+#error "GI_RTXDI: the paths of one ray a texel alone"
+#endif
+static float3 first_position;  // the first surface PathRadiance met: its exact point (HitSurfacePoint), not start + t x direction
 #endif
 
 #if defined(UNSEEN_IN_GROUP)
@@ -1677,6 +1689,24 @@ static float2 PathDirectionPair(uint2 seed, uint path, uint vertex) {
 }
 #endif
 
+#if defined(GI_RTXDI)
+// RTXPT's realtime Russian roulette after a path vertex's scatter (R-1950's; the Light Bounce's paths in RTXDI's ReSTIR GI
+// form alone: the other builds and the reflections' paths keep none). True: the path ends at its next ray; else `boost` =
+// 1 / (1 - p) for the kept path. The chance p = saturate(saturate(0.85 - sqrt(luminance(throughput)))^2 + max(0, vertex / L -
+// 0.4)) [NV: RTXPT 1.9.0 Rtxpt/Shaders/PathTracer/PathTracer.hlsli:184-209, Utils/Utils.hlsli:51-53]; `vertex` RTXPT's number
+// (PathState.hlsli:124: 0 the camera, 1 the surface the screen shows, this loop's vertex v is v + 2). L, RTXPT's limit of all
+// bounces, by the preset with our count of diffuse ones, its 1 / 2 / 3 our Bounces 0 / 1 / 2 [NV: Rtxpt/SampleUI.cpp:55-76:
+// Performance 10, Balanced 14, Quality 24]. dev: the boost stays fp32 (RTXPT packs it fp16); a white number of its own
+// (RTXPT draws it from its path's sequence).
+bool RouletteEnds(float3 throughput, uint vertex, uint2 seed, uint path, out float boost) {
+  const float limit = (path_bounces == 0u) ? 10.f : ((path_bounces == 1u) ? 14.f : 24.f);
+  const float kept = saturate(0.85f - sqrt(Luminance(throughput)));
+  const float chance = saturate(kept * kept + max(0.f, (float)vertex / limit - 0.4f));
+  boost = 1.f / (1.f - chance);
+  return Random(uint4(seed, frame, DIM_PATH_ROULETTE + path * 32u + vertex)) < chance;
+}
+#endif
+
 // The light arriving along a ray (`first_distance`: how far its first surface is, 1e30: none; `first_normal` its normal;
 // `sky_calibration`: SkyCalibration's, for the sky it meets first; `path`: its path id, rt_scene.hlsli DIM_*; `may_relearn`:
 // CACHE_RELEARN of its hits leave the cache out; `short_go_on`: with SHORT_RANGE_ASKED a first surface nearer than
@@ -1697,6 +1727,15 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
   float3 unseen_normal = 0.f;
   float3 unseen_throughput = 1.f;
   float3 radiance_before = 0.f;
+#endif
+#if defined(GI_RTXDI)
+  // The roulette runs after each vertex before the deepest lit one (which stops by the cap). Not after the screen's surface:
+  // a path that feeds ReSTIR GI leaves it with a throughput of 1, its BRDF applied in the final shading, and a chance of 0
+  // [NV: RTXPT PathTracerHandleHit.hlsli:47-66]. An ended path still traces its next ray and takes that ray's answers (the
+  // sky, the screen's, the own cache's or SHaRC's light); a kept path's boost comes after them, before that vertex's sun and
+  // lights [NV: PathTracerHandleHit.hlsli:361-376, :409-418, :487-493].
+  float roulette_boost = 1.f;
+  bool roulette_ended = false;
 #endif
   [loop]
   for (uint vertex = 0u; vertex <= PATH_VERTICES; ++vertex) {
@@ -1758,12 +1797,16 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     if (vertex == 0u) first_distance = query.CommittedRayT();
     const uint record_index = query.CommittedInstanceID() + query.CommittedGeometryIndex();
     // RTXPT's one point at the vertex (R-1974): posW from the triangle's vertices for everything here, its error scale and
-    // face normal for every start below (rt_scene.hlsli HitSurfacePoint, LeavingOrigin). `normal` stays the pool's
-    // ([OURS, existing: no vertex normals at path hits; R-1974c moves its source to the vertices]): shading and the sides.
+    // face normal for every start below (rt_scene.hlsli HitSurfacePoint, LeavingOrigin). `normal`, for the shading, the sides
+    // and the stored hit, is that face normal too (R-2365; RTXPT's faceNCorrected, PathTracerNEE.hlsli:180,
+    // PathTracerHandleHit.hlsli:223), not the pool's rounded one ([OURS, existing: no vertex normals at path hits]).
     const SurfacePoint surface_point = HitSurfacePoint(record_index, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(),
                                                        query.CommittedObjectToWorld3x4(), direction);
     const float3 position = surface_point.position;
-    const float3 normal = HitNormal(record_index, query.CommittedPrimitiveIndex(), direction, query.CommittedObjectToWorld3x4());
+    const float3 normal = surface_point.face_normal;
+#if defined(GI_RTXDI)
+    if (vertex == 0u) first_position = position;
+#endif
     // CACHE_RELEARN of the paths leave the radiance cache out and go on: a cell nobody sees took its first frame's paths and
     // kept them until it was dropped, as only a path that found no light there adds to it. The light from out of sight never
     // followed a change, the count of bounces among them (ATN: Bounces showed nothing). Not the reflections': a mirror's one
@@ -1806,6 +1849,13 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // The extra segment's hit: SHaRC's answer above (RTXPT's), the screen's or the own cache's (ours, existing: HitLight's
     // routes at every hit), else nothing (no NEE, no emission, no next ray).
     if (vertex > PATH_BOUNCES) break;
+#endif
+#if defined(GI_RTXDI)
+    // The boost is in the unseen record's throughput too, so the own cache's deposit below stays this surface's light: an
+    // ended path records nothing here.
+    if (roulette_ended) break;
+    throughput *= roulette_boost;
+    roulette_boost = 1.f;
 #endif
     const float3 albedo = HitAlbedo(position, normal);
 #if defined(PATH_PROBE)
@@ -1938,6 +1988,9 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
 #else
     direction = CosineDirection(leaving_normal, Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                 Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
+#endif
+#if defined(GI_RTXDI)
+    if (vertex < PATH_BOUNCES) roulette_ended = RouletteEnds(throughput, vertex + 2u, seed, path, roulette_boost);
 #endif
 #if defined(START_CENSUS_ON)
     PathCensusStart(leaving_normal, direction);
@@ -2336,7 +2389,7 @@ float Validate(inout Reservoir previous, float3 origin, bool contact) {
 
 // A neighbour's sample moved to this receiver: the Jacobian of its surface's solid angles from here over from there (the
 // sky's samples, no surface, as far as the sky: the same solid angle from either). The cosines saturated (X06): the hit's
-// normal faces the ray that made it (rt_scene.hlsli HitNormal), so a receiver behind its surface (a thin two-sided card)
+// normal faces the ray that made it (rt_scene.hlsli HitSurfacePoint), so a receiver behind its surface (a thin two-sided card)
 // gets 0, cut, not the front's light. src: RTXDI-Library Utils/Math.hlsli:144-151 (RTXDI_CalculatePartialJacobian's
 // saturate), :153-166 (RTXDI_CalculateJacobian). Today's abs() is the control: REUSE_TEST_JACOBIAN_ABS's bit
 // selects it (RENODX_TW_REUSE_JACOBIAN_ABS, rt_d3d12.hpp).
@@ -2581,7 +2634,10 @@ void PathTraceTexel(uint2 id) {
     float3 first_normal;
     const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, SHORT_GO_ON(true)
                                              first_distance, first_normal)
-                                * ContactShade(first_distance);
+#if !defined(GI_RTXDI)  // RTXDI's passes take ContactShade at each receiver's own distance (rt_gi_bridge.hlsli GiShare)
+                                * ContactShade(first_distance)
+#endif
+                                ;
     arriving += sample_light * first_weight;
 #if !defined(TEXEL_READ_AGAIN)
     hit_sum += REBLUR_PATH_HIT(first_distance) * first_weight;
@@ -2636,6 +2692,19 @@ void PathTraceTexel(uint2 id) {
 #endif
     return;
   }
+#if defined(GI_RTXDI)
+  // RTXDI ReSTIR GI's initial sample (rt_gi_bridge.hlsli GiInitialReservoir), W one over its cosine density [REF RTXPT's
+  // u_SecondarySurfacePositionNormal and u_SecondarySurfaceRadiance], in the set the passes leave free: the other takes the
+  // temporal pass's result for the reflections. The origin and the normal read back as below.
+  const bool escaped = ray_distance >= 1e29f;
+  const float cosine = dot(surface_normal[id].xyz, ray_direction);
+  reservoir.hit = escaped ? THIS_SURFACE_ORIGIN[id].xyz + ray_direction * GI_SKY_DISTANCE : first_position;
+  reservoir.hit_normal = escaped ? -ray_direction : ray_normal;
+  reservoir.light = ray_light;
+  reservoir.count = 1.f;
+  reservoir.weight = (cosine > 0.f) ? 3.14159265f / cosine : 0.f;
+  StoreReservoir(reuse_samples[RESERVOIR_HISTORY], reuse_data[RESERVOIR_HISTORY], id, reservoir, 0.f);
+#else
 #if defined(TEXEL_READ_AGAIN)
   // D-2 P2: the rays' origin and the normal as this thread wrote them before the path (THIS_SURFACE_ORIGIN, u86 / u87
   // or the controls' u58, and surface_normal, u59: all R32G32B32A32_FLOAT, the same bits). A thread's own UAV write
@@ -3037,6 +3106,7 @@ void PathTraceTexel(uint2 id) {
 #endif
   StoreReservoir(reuse_samples[RESERVOIR_OUT], reuse_data[RESERVOIR_OUT], id, reservoir, normal);
   if (sky_apart) bounce[id] = float4(sky / samples, 0.f);
+#endif  // GI_RTXDI
 }
 
 #if defined(PATH_PROBE)

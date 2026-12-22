@@ -3,7 +3,8 @@
 `src/games/twattila/torch_di.hpp` (the light-draw core: the checks, the stencil's source, the DI clears, the pack, the DI
 request's flags, the composite, the answer "the game's lights back") with the add-on's two new shaders,
 `rt_light_surface.cs_5_0.hlsl` (the pack) and `rt_di_composite.ps_5_0.hlsl` (the composite), and the point-light shaders' match of a
-light against the traced ones (`rt_local_lights.hlsli` in `shaders/pointlight*`), at 3840 x 2160. Design:
+light against the traced ones (`rt_local_lights.hlsli` in `shaders/pointlight*`), and the light list's pick by whole stacks
+(`light_stacks.hpp`), at 3840 x 2160. Design:
 `designs/d_s8_1205.md` (3.2-3.6, 5.3, 5.4, 5.9). The core takes the bridge's DI request as a callable; the host half
 (`torch_di_host.hpp`, rt_core.hpp `TorchDiLightDraw` / `Host::torch_di_ask`, anti_aliasing.hpp `DepthCopySource`) is
 `test\tw_torch_di_host`'s, its place in the add-on `attach_pairs.py`'s.
@@ -21,7 +22,9 @@ when every gate passes and every control fails.
   textures of a helper play (`output_<frame>_<index>_di.bin`) as the raw planes `run.ps1 -Frame <folder>` reads.
 - `night_lights.py`: the lights of that frame's light draw (its instances) and, for lists of 64 and 128, the records of the real
   include's light match with what it has to answer (`lights_<n>.bin` in the same folder); `night_lights.hlsl` runs them through
-  `rt_local_lights.hlsli`. Needs only the pass dump: the bins are kept beside the frame's planes.
+  `rt_local_lights.hlsli`. Needs only the pass dump: the bins are kept beside the frame's planes. 12000 tiles (13 s) give about
+  600 DI pixels at 64 lights and 8800 at 128. A listed light of the tile counts as lit there: the test proves that DI and the
+  game's draws share the lights, not the helper's DI passes.
 - `run.ps1 -Frame <folder> -Time <runs>`: no gate; that frame's own passes timed on the GPU at 3840 x 2160 and
   2560 x 1440 in three arms taken in turn: the game's depth copy offered, our own copy, the live stencil
   (`LightDraw::live_stencil`). The row "all own passes" compares them. An exclusive ticket: only while nothing else runs.
@@ -41,6 +44,8 @@ when every gate passes and every control fails.
 | game copy | one State, 9 asked frames: the game's own copy of the bound depth-stencil offered, a copy of another resource (other stencils), the good one again, one of half the width, of half the height, of another format, none with the live stencil's switch, that with an unordered access view on the output merger | every word = the CPU's from the bound depth-stencil; the own copy runs only where neither of the other two serves; the output merger's view still bound | the offered textures hold other stencils |
 | B-4 (`-Frame`) | a recorded night frame's light draw (channels, depth-stencil, camera; the ambient occlusion pass's own depth copy offered; a random SSAO bound), the DI textures the helper itself wrote, the composite into a cleared RGBA16F target | every pixel: the light added = DI[0] + DI[1], <= 1 half-float ulp; the pack = the CPU's; no own depth copy | >= 10 000 torch pixels, both planes lit |
 | night lights (`-Frame`) | the light match of the add-on's shaders for that frame's own lights (4815 instances), lists of 64 and 128 | DI pixels: DI's lights + the game's draws = every light once, within 1e-4; everywhere the draws' share of the pixel's light as worked out by `night_lights.py`, within 1e-4 (a share: at a light's rim the amount itself is float rounding) | >= 100 DI pixels; all light the same as `night_lights.py`'s within 1e-4 |
+| light stacks (`-Frame`) | `light_stacks.hpp` PickWhole on 200 made-up sets (heaps of lights on its search cells' borders, both signs, one not a number), by place + reach and by place alone | the same lights, stack by stack, as comparing every light with every other | heaps of up to 9 |
+| fire stacks (`-Frame`) | that night's lights again, 40 cameras 10 to 60 m from a burning house (the recorded view's nearest is 164 m away), flat ground 1 m under each fire (made up); the add-on's pick at lists of 32, 64 and 128, and at 32 with Torch and Fire Shadows from Path Tracing on too (b9's w 3) | every DI point: DI's lights + the game's draws = every light once, within 1e-4 | >= 10 000 DI points a list |
 | twin lights | the add-on's pointlight00 with the mask and the list bound: a listed and an unlisted light at one place, both listed, a flickering reach, over pixel words 0, some bits, all bits, b9's words 0 / 1 / 2 | each draw = the draw with nothing bound x its expected share, bit for bit | the lights are there |
 | W3 | pack -> `di_probe` -> composite against the game's slm + skinlm shaders (dump 0x6426B042 / 0x90981DA1, SSAO 1) drawn with stencil EQUAL ref 1 / 3, instanced, added; one light (HDR), 8 lights (SDR); at a 50 % render against the add-on's builds; a random SSAO bound at the composite's draw | \|S8 - game\| <= (n + 2) ulp of R11G11B10 at the game value's binade, n = the pixel's lights with a non-zero term (max printed by n) | lit >= 10 % of the rect, slm and skinlm each >= 1 % |
 | W3b | frame 1 lit (fake helper); frame 2 asks, the helper lights nothing; frame 3 lit; frame 4 does not ask; over a base of 0.25 | frames 2 and 4 change no pixel | frame 1 lights >= 10 % |
@@ -66,6 +71,9 @@ when every gate passes and every control fails.
 | planes | the DI planes one pixel to the right; DI[0] empty; DI[1] empty | B-4: >= 1 % of the torch pixels past the bar |
 | M50 | the light match by place alone (the code before) | twin lights; night lights: >= 1 % of the DI pixels' light lost at 64 |
 | M51-M55 | rt_local_lights.hlsli: no rule for a DI pixel; the reach not compared; no tolerance for a flickering reach; no shadow for the unlisted light outside DI pixels; a shadow ratio of 0 taken for a DI pixel | twin lights |
+| M62 | light_stacks.hpp: a light's neighbours looked for in one search cell only | light stacks |
+| the list cut anywhere | the best lights alone, a stack parted (the code before) | fire stacks, each list: the worst point loses >= 1 % of its light (100 times the gate's bar) |
+| the stacks told by reach too | with both rows on, a stack by place + reach (as with one) | fire stacks: the same |
 | M56 | rt_local_lights.hlsli: the SSAO kept in a frame that asked DI | twin lights |
 | M2, M28, M32 | torch_di.hpp: the 8-bit UNORM test; the depth-stencil's ArraySize test; the channel view's kind test, each removed | checks: an sRGB view; a 2-slice depth-stencil; a 4x MSAA channel |
 | M29, M30, M31, M37 | torch_di.hpp: the offered copy's source, width, height test; the output merger's unordered access views, each not tested | game copy |
