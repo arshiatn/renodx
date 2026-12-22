@@ -43,6 +43,8 @@
 // 11. (12-22, R-2610) Multi-Bounce's light in the prepare: at every pixel its own model's colour x the last bounce, within 3.2 % (its
 //     10-bit channel's largest step).
 // 12. (12-22, amb_fix_review S1) proxy.cpp: the twin taken back under the real ReShade.
+// 13. (12-22, R-2610) Ray Reconstruction's diffuse albedo guide (aa_rr_guides_models): each pixel's own model's colour, to its 8 bits;
+//     without material_id most skin pixels miss.
 // Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there).
 // tests.exe <repository root> <the game's shader dump>; exit 0 = every bar holds.
 
@@ -72,6 +74,7 @@
 #include <random>
 #include <regex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -333,11 +336,16 @@ Scene MakeScene(const SceneOptions& options) {
     const float ny = Uniform(-tilt, tilt);
     const float nz = -std::sqrt(1.f - (nx * nx + ny * ny) * 0.9f);
     normals[index] = byte(nx * 0.5f + 0.5f) | (byte(ny * 0.5f + 0.5f) << 8) | (byte(nz * 0.5f + 0.5f) << 16) | (128u << 24);
-    colours[index] = options.plain_surface ? 0x00C0C0C0u
-                                           : (byte(Uniform(0.1f, 1.f)) | (byte(Uniform(0.1f, 1.f)) << 8) | (byte(Uniform(0.1f, 1.f)) << 16)
-                                              | (byte(Uniform(0.f, 0.6f)) << 24));
     others[index] = 0x40404040u;
     scene.stencil.push_back(STENCILS[(x * STENCILS.size()) / scene.width]);
+    // The skin model's pixels as the game's skin shaders store them (A482BA91): no square root. x 0.7: as bright as the others,
+    // whose 1 - reflectance is that on average.
+    const bool skin = (scene.stencil.back() & 3) == 3;
+    const auto colour = [&] {
+      const float root = Uniform(0.1f, 1.f);
+      return byte(skin ? 0.7f * root * root : root);
+    };
+    colours[index] = options.plain_surface ? 0x00C0C0C0u : (colour() | (colour() << 8) | (colour() << 16) | (byte(Uniform(0.f, 0.6f)) << 24));
     // A slope, with a step in the middle: windows on and off one plane.
     const float depth = 0.5f + 0.0001f * static_cast<float>(x) + ((index / scene.width) > scene.height / 3 ? 0.1f : 0.f);
     depths[index] = (uint32_t{scene.stencil.back()} << 24) | static_cast<uint32_t>(depth * 16777215.f);
@@ -1666,7 +1674,7 @@ void Models(const std::string& root, const std::string& dump) {
 
   std::array<std::vector<Float4>, 2> ours;  // by rule
   for (const float rule : {0.f, 1.f}) {
-    bounce::LightBounceConstants settings = {.diffuse_rule = rule};
+    const LightBounceConstants settings = {.diffuse_rule = rule};
     const D3D11_BUFFER_DESC desc = {.ByteWidth = sizeof(settings), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
     const D3D11_SUBRESOURCE_DATA content = {.pSysMem = &settings};
     ComPtr<ID3D11Buffer> constants;
@@ -1774,6 +1782,58 @@ void Models(const std::string& root, const std::string& dump) {
   clean();
 }
 
+// ---- 13. Ray Reconstruction's diffuse albedo guide ----
+void Guides() {
+  const char* const source = "#include \"aa_rr_guides_models.cs_5_0.hlsl\"";
+  if (GetFileAttributesW((attila_folder + L"aa_rr_guides_models.cs_5_0.hlsl").c_str()) == INVALID_FILE_ATTRIBUTES) {
+    std::printf("OPEN bar 13: no aa_rr_guides_models.cs_5_0.hlsl yet\n");
+    return;
+  }
+  const Scene scene = MakeScene({.width = 1024, .height = 768});
+  const auto code = Compile(source, "main", "cs_5_0");
+  ComPtr<ID3D11ComputeShader> shader;
+  Need(SUCCEEDED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader)), "the guides' shader");
+  const std::array guides = {Make(scene.width, scene.height, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS), Make(scene.width, scene.height, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS),
+                             Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS), Make(scene.width, scene.height, DXGI_FORMAT_R8_UNORM, ALL_BINDS)};
+  std::array<float, 32> camera = {};
+  for (size_t index = 0; index < 4; ++index) camera[index * 5] = 1.f;
+  const auto constants = Constants(camera.data(), sizeof(camera));
+  const auto colours = Read<std::array<uint8_t, 4>>(scene.gbuffer[1].texture.Get());
+  twattila::material_id::Update();
+  Need(twattila::material_id::Write(context.Get(), device.Get(), scene.depth_view.Get(), {scene.view_width, scene.view_height}), "material_id");
+  for (const bool plane : {true, false}) {
+    context->ClearState();
+    const std::array<ID3D11ShaderResourceView*, 5> inputs = {scene.gbuffer[0].srv.Get(), scene.gbuffer[1].srv.Get(), scene.gbuffer[2].srv.Get(), nullptr,
+                                                             plane ? twattila::material_id::View() : nullptr};
+    const std::array<ID3D11UnorderedAccessView*, 4> outputs = {guides[0].uav.Get(), guides[1].uav.Get(), guides[2].uav.Get(), guides[3].uav.Get()};
+    context->CSSetShader(shader.Get(), nullptr, 0);
+    context->CSSetConstantBuffers(0, 1, constants.GetAddressOf());
+    context->CSSetShaderResources(0, 5, inputs.data());
+    context->CSSetUnorderedAccessViews(0, 4, outputs.data(), nullptr);
+    context->Dispatch((scene.width + 7) / 8, (scene.height + 7) / 8, 1);
+    const auto got = Read<std::array<uint8_t, 4>>(guides[0].texture.Get());
+    std::array<size_t, 2> right = {};
+    std::array<size_t, 2> pixels = {};
+    for (size_t index = 0; index < got.size(); ++index) {
+      const size_t skin = (scene.stencil[index] & 3) == 3 ? 1 : 0;
+      double furthest = 0;
+      for (size_t channel = 0; channel < 3; ++channel) {
+        const double colour = colours[index][channel] / 255.0;
+        const double wanted = (skin != 0 ? colour : colour * colour * (1.0 - colours[index][3] / 255.0));
+        furthest = std::max(furthest, std::abs(got[index][channel] - wanted * 255.0));
+      }
+      ++pixels[skin];
+      right[skin] += furthest <= 0.6 ? 1 : 0;
+    }
+    if (plane) {
+      Bar(13, right == pixels, Text("the diffuse albedo guide: %zu of %zu standard and %zu of %zu skin pixels hold the game's diffuse colour", right[0], pixels[0], right[1], pixels[1]));
+    } else {
+      Bar(13, right[0] == pixels[0] && right[1] * 2 < pixels[1], Text("control: without material_id %zu of %zu skin pixels do", right[1], pixels[1]));
+    }
+  }
+  context->ClearState();
+}
+
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash loses no line
   Need(argc > 2, "tests.exe <repository root> <the game's shader dump>");
@@ -1803,6 +1863,7 @@ int main(int argc, char** argv) {
   Twin();
   Prepared();
   Models(root, argv[2]);
+  Guides();
   // ---- 9. The bounce rays' reach ----
   const auto& preset = twattila::graphics_page::RAYS_PRESET;
   const auto reach = std::ranges::find(preset, "RayTracedLightBounceRange", &twattila::graphics_page::Values::value_type::first);

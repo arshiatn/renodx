@@ -14,9 +14,11 @@
 #include <include/reshade.hpp>
 
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 
 #include "src/games/twattila/light_bounce.hpp"
 #include "src/utils/resource_upgrade.hpp"
@@ -129,6 +131,13 @@ int main() {
       return 2;
     }
   }
+  // The device's end run twice crashes: that is this bar's fault, said as one.
+  SetUnhandledExceptionFilter([](EXCEPTION_POINTERS*) -> LONG {
+    std::printf("FAIL bar 12: the device's end crashed, its destroy_device event came %d time(s)\n", ended);
+    std::fflush(stdout);
+    TerminateProcess(GetCurrentProcess(), 1);
+    return EXCEPTION_EXECUTE_HANDLER;
+  });
   game_context->Release();
   game->Release();
   Bar(ended == 1 && module::runtime.twin.texture == nullptr, "the device ends once and takes the twin that was still on along");
