@@ -6,7 +6,7 @@
 // Path-Traced Torch Light's add-on half (design d_s8_1205.md 5.3 / 5.4 / 5.9; the gates, their bars and controls: README.md):
 // src/games/twattila/torch_di.hpp's own code with the add-on's two new shaders (rt_light_surface, rt_di_composite: their
 // embedded bytes, built by run.ps1 as CMake builds them) and its point-light shaders' match of a light against the traced
-// ones, at 3840 x 2160. WARP (run.ps1 -Warp) is the gate; the GPU run is information.
+// ones, at 3840 x 2160, on the GPU.
 // The mutants (each must FAIL its gate; CONTROL lines) are run.ps1's: torch_di.hpp or a shader with one line edited, the
 // C++ ones one copy each in its own namespace, all in this one program.
 // W3b, guards, state and C1 draw over a base light of 0.25 (the game's lights before the composite): the composite
@@ -648,19 +648,19 @@ struct C1Frame {
   bool game = false;      // ... = the game's own light whole, as with no mask bound (bit for bit)
   bool checks_ok = false;
   uint64_t failures = 0;
-  size_t lit = 0;  // pixels the game's own light lights
-  std::vector<uint32_t> surface;
+  size_t lit = 0;      // pixels the game's own light lights
+  size_t changed = 0;  // the surface's pixels that differ from the frame before's
 };
 bool operator==(const C1Frame& a, const C1Frame& b) {
   return a.ask == b.ask && a.requested_flags == b.requested_flags && a.packed == b.packed && a.sentinel == b.sentinel
          && a.added == b.added && a.game == b.game && a.checks_ok == b.checks_ok && a.failures == b.failures;
 }
 std::string Text(const C1Frame& frame) {
-  return Format("ask %d request %s pack %s light %s checks %d failures %llu", frame.ask ? 1 : 0,
+  return Format("ask %d request %s pack %s light %s checks %d failures %llu lit %zu", frame.ask ? 1 : 0,
                 (frame.requested_flags == UINT32_MAX) ? "none" : ((frame.requested_flags != 0) ? "RT_DI_LIGHTS" : "flags 0"),
                 frame.packed ? "packed" : (frame.sentinel ? "untouched" : "WRONG"),
                 frame.added ? "DI" : (frame.game ? "the game's" : "WRONG"), frame.checks_ok ? 1 : 0,
-                static_cast<unsigned long long>(frame.failures));
+                static_cast<unsigned long long>(frame.failures), frame.lit);
 }
 
 // C1: frames 0-7 through the core (the ask of frame F reads frame F-1's checks). Scenes: 0, 1 A; 2 B (a camera cut);
@@ -674,6 +674,7 @@ std::vector<C1Frame> RunC1(const std::array<const Scene*, 8>& scenes, const ComP
   typename Core::State state;
   const auto views = Views<Core>();
   std::vector<C1Frame> frames(8);
+  std::vector<uint32_t> last_surface;
   for (uint64_t f = 0; f < 8; ++f) {
     const Scene& scene = *scenes[f];
     C1Frame& frame = frames[f];
@@ -699,7 +700,7 @@ std::vector<C1Frame> RunC1(const std::array<const Scene*, 8>& scenes, const ComP
     context->PSSetShader(pipeline.replacement[0].Get(), nullptr, 0);
     if (!lights_back || !heed) mask.Bind();
     context->DrawInstanced(3, 1, 0, 0);
-    frame.surface = ReadBack(pipeline.surface.Get());
+    std::vector<uint32_t> surface = ReadBack(pipeline.surface.Get());
     const std::vector<uint32_t> target = ReadBack(target_texture);
     UnbindMask();
     ClearTarget(target_view, BASE);
@@ -711,8 +712,9 @@ std::vector<C1Frame> RunC1(const std::array<const Scene*, 8>& scenes, const ComP
     frame.sentinel = true;
     for (size_t y = 0; y < H; ++y) {
       for (size_t x = 0; x < W; ++x) {
+        if (!last_surface.empty()) frame.changed += (std::memcmp(&surface[(y * W + x) * 4], &last_surface[(y * W + x) * 4], 16) != 0) ? 1 : 0;
         for (int k = 0; k < 4; ++k) {
-          const uint32_t word = frame.surface[(y * W + x) * 4 + k];
+          const uint32_t word = surface[(y * W + x) * 4 + k];
           frame.packed = frame.packed && word == scene.Packed(x, y, k);
           frame.sentinel = frame.sentinel && word == SENTINEL;
         }
@@ -721,6 +723,7 @@ std::vector<C1Frame> RunC1(const std::array<const Scene*, 8>& scenes, const ComP
     frame.added = CheckTarget(target).added;
     frame.checks_ok = state.checks_ok;
     frame.failures = state.check_failures;
+    last_surface = std::move(surface);
   }
   return frames;
 }
@@ -1212,7 +1215,8 @@ void NightLights(const std::filesystem::path& folder, const Gate& gate, const Co
       size_t di_pixels = 0;
       double lost = 0.;     // the DI pixels' light in neither part, over all of theirs
       double worst_di = 0.; // a DI pixel's error over its light
-      double worst = 0.;    // any record's draws' part off the rule's, over its light
+      double worst = 0.;    // any record's draws' share of its light off the rule's
+      double off = 0.;      // all records' light off the rule's, over all of it (the two reckonings read the same lights)
     };
     const auto run = [&](std::span<const uint8_t> shader_bytes) {
       ComPtr<ID3D11ComputeShader> shader;
@@ -1230,10 +1234,14 @@ void NightLights(const std::filesystem::path& folder, const Gate& gate, const Co
       if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return verdict;
       const auto* read = static_cast<const std::array<float, 4>*>(mapped.pData);
       double all = 0.;
+      std::array<double, 2> light_sums = {};
       for (size_t record = 0; record < records; ++record) {
         const auto& [total, di, game, unused] = read[record];
-        const double light = std::max(double(wants[record][0]), 1e-6);
-        verdict.worst = std::max({verdict.worst, std::abs(total - wants[record][0]) / light, std::abs(game - wants[record][1]) / light});
+        const double light = std::max(double(total), 1e-6);
+        light_sums[0] += total;
+        light_sums[1] += wants[record][0];
+        // A share: at a light's rim its own amount is all float rounding (1 - distance / reach).
+        verdict.worst = std::max(verdict.worst, std::abs(game / light - wants[record][1] / std::max(double(wants[record][0]), 1e-6)));
         if (record_words[record * 16 + 11] == 0u) continue;
         ++verdict.di_pixels;
         all += total;
@@ -1241,15 +1249,16 @@ void NightLights(const std::filesystem::path& folder, const Gate& gate, const Co
         verdict.worst_di = std::max(verdict.worst_di, std::abs(double(total) - di - game) / light);
       }
       verdict.lost /= std::max(all, 1e-6);
+      verdict.off = std::abs(light_sums[0] / std::max(light_sums[1], 1e-6) - 1.);
       context->Unmap(staging.Get(), 0);
       return verdict;
     };
     const auto text = [&](const Verdict& verdict) {
-      return Format("%zu DI pixels of %u: %.4f %% of their light in neither part, the worst pixel %.2e of its light off; every record's draws within %.2e of the rule's",
-                    verdict.di_pixels, records, verdict.lost * 100., verdict.worst_di, verdict.worst);
+      return Format("%zu DI pixels of %u: %.4f %% of their light in neither part, the worst pixel %.2e of its light off; every record's draws' share within %.2e of the rule's, all light within %.2e",
+                    verdict.di_pixels, records, verdict.lost * 100., verdict.worst_di, verdict.worst, verdict.off);
     };
     const Verdict real = run(__night_lights);
-    gate(Format("night lights, a list of %u: every light once", listed), real.di_pixels >= 100 && real.worst_di <= 1e-4 && real.worst <= 1e-4, text(real));
+    gate(Format("night lights, a list of %u: every light once", listed), real.di_pixels >= 100 && real.worst_di <= 1e-4 && real.worst <= 1e-4 && real.off <= 1e-4, text(real));
     if (listed == 64u) {
       const Verdict placed = run(__night_lights_place);
       control("lights matched by place alone (night lights, a list of 64)", placed.lost >= 0.01, text(placed));
@@ -1280,8 +1289,7 @@ int main(int argc, char** argv) {
     std::printf("FAIL setup: %s\n", what);
     return 1;
   };
-  const bool warp = tw_test::Warp();
-  std::printf("INFO %s run (%s)\n", warp ? "WARP" : "GPU", warp ? "the gates" : "information: the gates are WARP's");
+  std::printf("INFO %s run\n", tw_test::Warp() ? "software (not a gate run)" : "GPU");
 
   // table: the core's two lists = test\tw_point_light's README table.
   const std::filesystem::path readme = repository / "test" / "tw_point_light" / "README.md";
@@ -1772,7 +1780,14 @@ int main(int argc, char** argv) {
     const auto sentinel_texture = MakeTexture(16, 16, DXGI_FORMAT_R32_UINT, D3D11_BIND_UNORDERED_ACCESS);
     ComPtr<ID3D11UnorderedAccessView> sentinel_uav;
     device->CreateUnorderedAccessView(sentinel_texture.Get(), nullptr, sentinel_uav.GetAddressOf());
-    if (sentinel_uav == nullptr) return setup_failed("the state gate's sentinel view");
+    // The game's blend state there: red alone, replaced (the game's own light draws add: the composite in it would look right).
+    D3D11_BLEND_DESC sentinel_desc = {};
+    sentinel_desc.RenderTarget[0] = {.BlendEnable = FALSE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ZERO,
+                                     .BlendOp = D3D11_BLEND_OP_ADD, .SrcBlendAlpha = D3D11_BLEND_ONE, .DestBlendAlpha = D3D11_BLEND_ZERO,
+                                     .BlendOpAlpha = D3D11_BLEND_OP_ADD, .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED};
+    ComPtr<ID3D11BlendState> sentinel_blend;
+    device->CreateBlendState(&sentinel_desc, sentinel_blend.GetAddressOf());
+    if (sentinel_uav == nullptr || sentinel_blend == nullptr) return setup_failed("the state gate's sentinels");
     // `live_stencil`: the pack's stencil read where it lies; `game_copy`: from the game's own copy; else from the own one.
     const auto state_copy = MakeTexture(W, H, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_SHADER_RESOURCE);
     const auto second_target = MakeTexture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
@@ -1798,7 +1813,7 @@ int main(int argc, char** argv) {
       context->CSSetConstantBuffers(0, 1, pipeline.camera.GetAddressOf());
       context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
       constexpr std::array<FLOAT, 4> FACTOR = {0.125f, 0.25f, 0.5f, 1.f};
-      context->OMSetBlendState(pipeline.add.Get(), FACTOR.data(), 0x0F);
+      context->OMSetBlendState(sentinel_blend.Get(), FACTOR.data(), 0x0F);
       const std::array<ID3D11ShaderResourceView*, 2> di_slots = {scene.ssao_view.Get(), scene.channel_views[0].Get()};
       context->PSSetShaderResources(twattila::torch_di::DI_LIGHT_SLOT, static_cast<UINT>(di_slots.size()), di_slots.data());
       const auto views = Views<Core>();
@@ -2016,9 +2031,9 @@ int main(int argc, char** argv) {
       pipeline = first_pipeline;
       const bool right = back == std::array{false, false, true, false, false} && flags[1] == twattila::dlaa_bridge::RT_DI_LIGHTS
                          && flags[2] == UINT32_MAX && asks_3 && flags[3] == twattila::dlaa_bridge::RT_DI_LIGHTS && pack.wrong == 0 && held > before
-                         && after == before;
+                         && after + 1 == before;  // `device`, the test's own, points at the second one by then
       gate("two devices: the first one's objects let go, the frame between refused, the second one's pack right", right,
-           Format("the first device's count %lu before, %lu held, %lu after; frame 2 given back %d, request %s; frame 3 asks %d, request 0x%X, %zu wrong words",
+           Format("the first device's count %lu before, %lu held, %lu after (want one less than before: the test's own pointer); frame 2 given back %d, request %s; frame 3 asks %d, request 0x%X, %zu wrong words",
                   before, held, after, back[2] ? 1 : 0, (flags[2] == UINT32_MAX) ? "none" : "sent", asks_3 ? 1 : 0, flags[3], pack.wrong));
     }
   }
@@ -2032,8 +2047,16 @@ int main(int argc, char** argv) {
         || !MakeScene(14, W, H, &scenes[3])) {
       return setup_failed("C1's scenes");
     }
+    for (Scene& scene : scenes) {
+      // Light 0, the one C1 draws: every frame must have light to lose. The whole scene in reach, and bright: an HDR frame's
+      // light is 0.004 of its colour, over the base of 0.25 a target's step is 0.004.
+      scene.lights[3] = 20.f;
+      std::fill_n(scene.lights.begin() + 8 * 4, 3, 1000.f);
+    }
     const std::array<const Scene*, 8> frames = {&scenes[0], &scenes[0], &scenes[1], &scenes[2], &scenes[2], &scenes[2], &scenes[2], &scenes[3]};
-    const auto small_texture = MakeTexture(W / 2, H / 2, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE);
+    // Grey, not black: the game's light on it in frames 4 and 5.
+    const std::vector<uint32_t> small_words(size_t(W / 2) * (H / 2), 0x80808080u);
+    const auto small_texture = MakeTexture(W / 2, H / 2, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, small_words.data(), W / 2 * 4);
     const auto small_view = MakeView(small_texture.Get(), DXGI_FORMAT_B8G8R8A8_UNORM);
     constexpr uint32_t LIGHTS = twattila::dlaa_bridge::RT_DI_LIGHTS;
     constexpr uint32_t NONE = UINT32_MAX;
@@ -2064,18 +2087,9 @@ int main(int argc, char** argv) {
     const std::vector<C1Frame> real = RunC1<Real>(frames, small_view, true);
     std::string text;
     const bool right = judge(real, &text);
-    const auto changed = [&](size_t a, size_t b) {
-      size_t count = 0;
-      for (size_t pixel = 0; pixel < size_t(W) * H; ++pixel) {
-        count += std::memcmp(&real[a].surface[pixel * 4], &real[b].surface[pixel * 4], 16) != 0 ? 1 : 0;
-      }
-      return count;
-    };
-    const size_t changed_12 = (real.size() == 8) ? changed(1, 2) : 0;
-    const size_t changed_23 = (real.size() == 8) ? changed(2, 3) : 0;
     const size_t half = size_t(W) * H / 2;
-    gate("C1 frames 0-7", right && changed_12 >= half && changed_23 >= half,
-         Format("packed pixels changed 1 -> 2: %zu, 2 -> 3: %zu (want >= %zu); ", changed_12, changed_23, half) + text);
+    gate("C1 frames 0-7", right && real[2].changed >= half && real[3].changed >= half,
+         Format("packed pixels changed 1 -> 2: %zu, 2 -> 3: %zu (want >= %zu); ", real[2].changed, real[3].changed, half) + text);
     std::string live_text;
     gate("C1 frames 0-7, the live stencil", judge(RunC1<Real>(frames, small_view, true, true), &live_text), live_text);
     std::string heedless_text;

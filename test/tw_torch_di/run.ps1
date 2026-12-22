@@ -1,6 +1,6 @@
 # Path-Traced Torch Light's add-on half, part 1 (tests.cpp): src/games/twattila/torch_di.hpp with the add-on's two new
-# shaders at 3840 x 2160, amd64. -Warp (or RENODX_TW_TEST_WARP=1): on WARP (the gates), no lock; without it the GPU run
-# (information) under a shared ticket of tools\tw's GPU lock (-Lock: another lock file; -NoLock: the caller holds it).
+# shaders at 3840 x 2160, amd64. The run is on the GPU, under a shared ticket of tools\tw's GPU lock (-Lock: another lock
+# file; -NoLock: the caller holds it), never on the software device.
 # -Bin: the folder of cmd_Decompiler-1.3.16 (the game's point-light DXBC; default the repository's bin, a worktree
 # without one: the main checkout's). -External: a checkout's external folder (ReShade's include; a worktree's
 # submodules can be empty). -BuildOnly: compile, do not run. -Frame: a folder of frame_inputs.py (the real-frame gate too);
@@ -9,7 +9,7 @@
 # __SHADER_TARGET defines) and embedded as its embed_file does. The mutants: torch_di.hpp and the shaders with one line
 # edited each (found exactly once, else the run stops), the C++ ones renamed into their own namespace so one program
 # holds them all (design d_s8_1205.md [K-S12]: one run per test). Builds and logs into tools\tw\testbin\tw_torch_di.
-param([string]$Bin = '', [string]$External = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$BuildOnly, [string]$Frame = '',
+param([string]$Bin = '', [string]$External = '', [string]$Lock = '', [switch]$NoLock, [switch]$BuildOnly, [string]$Frame = '',
       [int]$Time = 0)
 $ErrorActionPreference = 'Stop'
 if ($Time -gt 0 -and $Frame -eq '') { throw '-Time needs -Frame' }
@@ -207,18 +207,15 @@ if ($BuildOnly) { return }
 
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+$env:RENODX_TW_TEST_WARP = $null
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
   $record = if ($Time -gt 0) {
     Enter-GpuLock -Script $PSCommandPath -Note 'tw_torch_di -Time (GPU)' -Kind exclusive -Lock $Lock
   } else {
-    Enter-GpuLock -Script $PSCommandPath -Note 'tw_torch_di (GPU)' -Kind shared -SettleS 0 -Lock $Lock
+    Enter-GpuLock -Script $PSCommandPath -Note 'tw_torch_di (GPU)' -Kind shared -SettleS 0 -NeedVramGb 3 -NeedRamGb 3 -Lock $Lock
   }
 } else {
   "No $lockModule`: the GPU run without the lock."
@@ -230,5 +227,4 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'torch DI test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }
