@@ -4882,10 +4882,9 @@ bool AttachAddon() {
 #endif
   // aa_rr_guides' roughness: the traced lobe's linear roughness (R-2033).
   host.lobe_roughness_guide = true;
-  // Giza's pyramid in the packs: the campaign map's model (settlements\wonders\pyramide_wonder) 6.22 units tall and 7.91
-  // wide, the battle's (buildings\pyramid, true to the real one) 147 m and 221 m: 0.042 and 0.036 units a metre (the
-  // models' own sizes; their placed scale not yet read from a campaign frame). motion.hlsli's PlacementScale takes about
-  // a twentieth, from the camera's planes.
+  // The campaign map's scale [OURS: no official number, the map has no one scale]: Thrones' map, of this engine, is the makers'
+  // own 25 m a unit (its sea's absorption against a battle's), and this map's trees stand at 0.04 to 0.055 units a metre (drawn
+  // at 0.4 of their model). Its buildings and wonders stand at 0.012 to 0.017 (0.42 and 0.4 of their models).
   host.campaign_metre = 0.04f;
   twattila::rt_scene::Install(SCENE_SHADERS, AO_DRAWS, host);
   twattila::rt_scene::InstallCutOuts(0xF79BFB14, UNIT_CUT_OUT_PIXEL_SHADERS);  // rigidcommon ps30_shadow_alpha_test

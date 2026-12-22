@@ -600,7 +600,7 @@ struct Host {
   // (frame_history::campaign_frames; 1: as in a battle).
   float campaign_metre = 1.f;
   // The campaign map's land lies at or above its sea (y = 0): rt_positions starts the rays of a lower pixel on the water above
-  // it. False: dry land lies lower (Pharaoh's western desert, to -2.7).
+  // it. False: dry land lies lower (Pharaoh's western desert, to -2.7; Warhammer III's sunken city, to -6.9).
   bool campaign_sea_level = true;
   // Pixel shaders (sorted) that discard by their instance's fade, and the row (0: off) that leaves such instances out of the
   // rays (SceneShader::faded_rows_shader). Null: no such rule.
