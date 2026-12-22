@@ -48,7 +48,7 @@ using Microsoft::WRL::ComPtr;
 
 constexpr UINT STREAM_OUTPUT_BYTES = 64u << 20;  // 4 M clip positions a frame
 constexpr UINT STREAMS = 4;
-// A placement's model is the camera pass's inverse view-projection (0x88292FC6's c4-c7) x the draw's c0-c3: that float
+// A placement's model is the camera pass's inverse view-projection (0x88292FC6's c4-c7) x the draw's camera rows: that float
 // inverse at world coordinates near 2e6 is a few units off, differently as the camera moves, so a placement keeps its
 // place while its translation stays within PLACE_TOLERANCE world units; unseen for PLACE_RELEASE_FRAMES it is forgotten
 // [OURS: the game names no object, its draws are told apart by where they are].
@@ -141,6 +141,7 @@ struct Counts {
   uint32_t no_buffer = 0;
   uint32_t fan = 0;
   uint32_t ground_layers = 0;
+  uint32_t see_through = 0;
 };
 
 struct State {
@@ -165,6 +166,11 @@ struct State {
   uint32_t index_offset = 0;
   uint32_t index_size = 2;
   uint32_t topology = 4;
+  // The game's render states, at D3D9's defaults until it sets them (Record leaves out what isn't solid).
+  bool blended = false;
+  bool depth_tested = true;
+  bool depth_written = true;
+  uint32_t color_mask = 0xF;
   uint64_t ground_declaration = 0;  // this frame's ground pre-pass's (0: not drawn yet)
   std::vector<Draw> draws;
   std::vector<float> constants;
@@ -290,7 +296,14 @@ inline void OnBindPipelineStates(reshade::api::command_list* cmd_list, uint32_t 
                                  const uint32_t* values) {
   if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d9) return;
   for (uint32_t index = 0; index < count; ++index) {
-    if (states[index] == reshade::api::dynamic_state::primitive_topology) state.topology = values[index];
+    switch (states[index]) {
+      case reshade::api::dynamic_state::primitive_topology:       state.topology = values[index]; break;
+      case reshade::api::dynamic_state::blend_enable:             state.blended = values[index] != 0; break;
+      case reshade::api::dynamic_state::depth_enable:             state.depth_tested = values[index] != 0; break;
+      case reshade::api::dynamic_state::depth_write_mask:         state.depth_written = values[index] != 0; break;
+      case reshade::api::dynamic_state::render_target_write_mask: state.color_mask = values[index]; break;
+      default:                                                    break;
+    }
   }
 }
 
@@ -313,6 +326,14 @@ inline void Record(const ReplayShader* shader, uint32_t index_count, uint32_t fi
     state.ground_declaration = state.declaration;
   } else if (state.ground_declaration != 0 && state.declaration == state.ground_declaration) {
     ++state.counts.ground_layers;
+    return;
+  }
+  // See-through draws, not solid in the rays: blended (water, shores, smoke, propellers, the forests' sprites, whose cards
+  // turn with the camera: 483 of the trace's 1,806), without depth (the sky dome, the map's lines and text) or colour.
+  // The game's shadow maps keep the shadows of those that cast one. The trace's blended terrain (0x801A516E, 192 draws)
+  // is a ground layer above: each inside one of the pre-pass's patches (the same vertices and indices).
+  if (state.blended || !state.depth_tested || !state.depth_written || state.color_mask == 0) {
+    ++state.counts.see_through;
     return;
   }
   const size_t constants = state.constants.size();
@@ -462,14 +483,15 @@ inline void Replay(std::span<const float> inverse_view_projection) {
   for (auto& draw : state.draws) {
     const auto inputs = std::span(draw.shader->inputs).first(draw.shader->input_count);
     draw.skinned = std::ranges::any_of(inputs, [](const ShaderInput& input) { return std::strcmp(input.semantic, "BLENDINDICES") == 0; });
-    if (draw.skinned || inverse_view_projection.size() != 16 || draw.shader->registers < 4) continue;
-    // Its model's rows 0-2 (the inverse x its c0-c3, rows acting on column vectors), in doubles.
+    if (draw.skinned || inverse_view_projection.size() != 16 || draw.shader->clip < 0) continue;
+    // Its model's rows 0-2 (the inverse x its camera rows, acting on column vectors), in doubles.
     const float* registers = state.constants.data() + draw.constants;
+    const float* camera = registers + (draw.shader->clip * 4);
     std::array<double, 12> model = {};
     for (int row = 0; row < 3; ++row) {
       for (int column = 0; column < 4; ++column) {
         for (int k = 0; k < 4; ++k) {
-          model[(row * 4) + column] += static_cast<double>(inverse_view_projection[(row * 4) + k]) * registers[(k * 4) + column];
+          model[(row * 4) + column] += static_cast<double>(inverse_view_projection[(row * 4) + k]) * camera[(k * 4) + column];
         }
       }
     }
@@ -492,7 +514,9 @@ inline void Replay(std::span<const float> inverse_view_projection) {
         mix(static_cast<uint64_t>(std::llround(model[(row * 4) + column] * 1024.0)));
       }
     }
-    for (uint32_t index = 16; index < draw.shader->registers * 4u; ++index) mix(std::bit_cast<uint32_t>(registers[index]));
+    for (uint32_t index = 0; index < draw.shader->registers * 4u; ++index) {
+      if ((draw.shader->place_constants >> (index / 4) & 1) != 0) mix(std::bit_cast<uint32_t>(registers[index]));
+    }
     const std::array<double, 3> translation = {model[3], model[7], model[11]};
     auto& candidates = state.placements[key];
     const auto nearby = [&](const Placement& placement) {
@@ -626,10 +650,10 @@ inline void Replay(std::span<const float> inverse_view_projection) {
     reshade::log::message(reshade::log::level::info,
                           std::format("[R.U.S.E.] Scene Replay: {} scene draws, {} at their earlier place, {} replayed ({} triangles, {} "
                                       "needed), skipped: {} unknown shader, {} screen quads, {} no layout, {} unmirrored buffer, {} fan, {} ground "
-                                      "layers (the pre-pass's patches hold them); {} mirrored buffers, {} placement keys",
+                                      "layers (the pre-pass's patches hold them), {} see-through; {} mirrored buffers, {} placement keys",
                                       counts.recorded, counts.placed, counts.replayed, written.NumPrimitivesWritten,
                                       written.PrimitivesStorageNeeded, counts.no_shader, counts.screen_quads, counts.no_layout, counts.no_buffer, counts.fan,
-                                      counts.ground_layers, state.mirrors.size(), state.placements.size())
+                                      counts.ground_layers, counts.see_through, state.mirrors.size(), state.placements.size())
                               .c_str());
     state.log_next = false;
   }
@@ -639,7 +663,7 @@ inline void Replay(std::span<const float> inverse_view_projection) {
 }
 
 // A5, at this frame's trace (ray_tracing.hpp; rays): the last frame's scene draws into rt_core's scene in this frame's
-// camera (their c0-c3 x the camera's move: `view_projection`, rows acting on column vectors, x the last frame's inverse),
+// camera (their camera rows x the camera's move: `view_projection`, rows acting on column vectors, x the last frame's inverse),
 // bound natively on the proxy's device. A still rigid draw at a placement rt_core still has is only marked drawn; a still
 // one not captured yet becomes a static mesh at its placement's key (Placement::serial); the others (skinned: their bones
 // are in b0, outside rt_core's key; moving, new or unplaced) are captured as drawn each frame.
@@ -715,15 +739,17 @@ inline void CaptureScene(reshade::api::command_list* cmd_list, const std::array<
       ++skipped;
       continue;
     }
-    // c0-c3 in this frame's camera, the other registers as the game set them.
+    // Its camera rows (c0-c3, c4-c7, or c192-c195 after a skinned draw's bones) in this frame's camera, the other registers
+    // as the game set them.
     const float* game = state.previous_constants.data() + draw.constants;
     const size_t floats = draw.shader->registers * 4u;
+    const size_t camera = draw.shader->clip * 4u;
     std::copy_n(game, floats, registers.begin());
     for (int row = 0; row < 4; ++row) {
       for (int column = 0; column < 4; ++column) {
         double moved = 0.0;
-        for (int k = 0; k < 4; ++k) moved += move[(row * 4) + k] * game[(k * 4) + column];
-        registers[(row * 4) + column] = static_cast<float>(moved);
+        for (int k = 0; k < 4; ++k) moved += move[(row * 4) + k] * game[camera + (k * 4) + column];
+        registers[camera + (row * 4) + column] = static_cast<float>(moved);
       }
     }
     std::memcpy(mapped.pData, registers.data(), floats * sizeof(float));

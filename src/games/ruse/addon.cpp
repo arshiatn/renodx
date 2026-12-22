@@ -1236,7 +1236,7 @@ void BuildRuntimeData() {
           .default_value = 1.f,
           .label = "Depth of Field",
           .section = "Extra",
-          .tooltip = "0 = off, 1 = the game's strength. Values between soften the blur and its reach.\n"
+          .tooltip = "0 = off, 1 = the game's strength. Values between soften the blur.\n"
                      "Works in every Rendering Mode, where the game applies depth of field.",
           .min = 0.f,
           .max = 1.f,
@@ -1480,7 +1480,8 @@ void ConfigureAddon() {
         .label = "Anti-Aliasing (Experimental)",
         .section = AA_SECTION,
         .tooltip = "NVIDIA DLAA, AMD FSR or Intel XeSS at native resolution instead of the game's anti-aliasing\n"
-                   "(it sets the in-game anti-aliasing to 1x). Needs the full download. Restart after changing this setting.",
+                   "(it sets the in-game anti-aliasing to 1x). Needs the full download and the in-game HDR setting on.\n"
+                   "Restart after changing this setting.",
         .labels = {"Game's", "DLAA", "FSR Native AA", "XeSS Native AA"},
         .is_global = true,
         .is_visible = [] { return twattila::dlaa_bridge::OnNvidia(); },
@@ -1536,6 +1537,13 @@ void ConfigureAddon() {
     // With it the shadow map's size (ShadowMapReplaced): every row's value.
     setting->on_change_value = [](float, float) { ApplyGameOptions(); };
     game_options.emplace_back(setting, GameOption{.option_keys = {"MainRTAA"}, .values = {1.f, 1.f, 1.f}, .needs_helper = true});
+    settings.push_back(new renodx::utils::settings::Setting{
+        .value_type = renodx::utils::settings::SettingValueType::TEXT,
+        .label = "No anti-aliasing and no ray tracing now: turn on the in-game HDR setting.",
+        .section = AA_SECTION,
+        .tint = 0xFF5050,
+        .is_visible = [] { return ruse::bridge::state.enabled && ruse::bridge::state.frames_without_bloom >= 60; },
+    });
     settings.push_back(new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::TEXT,
         .label = "The in-game anti-aliasing was on at this start (now 1x): restart the game.",

@@ -817,19 +817,25 @@ int main(int argc, char** argv) {
   state.render_target_is_frame_sized = true;
   bridge::OnDraw(&command_list, 0);
   CHECK(state.scene_depth == state.depth_stencil);
+  state.frames_without_bloom = 0;
   bridge::OnPresent(host);
   CHECK(state.scene_depth == 0);
+  // A scene frame that never reached the bloom (the in-game HDR setting off); a frame without a scene (a menu) says nothing.
+  CHECK(state.frames_without_bloom == 1);
+  bridge::OnPresent(host);
+  CHECK(state.frames_without_bloom == 1);
   bridge::OnDestroyDepthView(&host_device, {state.depth_stencil});
   CHECK(!bridge::IsSceneDraw());
   register_depth();
   // No scene draws from the bloom (Evaluate, here returning at once) to the present, none with the final post's depth
   // (another INTZ depth: the back buffer's), the scene's own depth never the post's.
   CHECK(bridge::IsSceneDraw());
+  bridge::OnDraw(&command_list, 0);
   state.camera_valid = false;
   bridge::Evaluate(&command_list, __bridge_quad, __bridge_prepare, __bridge_writeback);
   CHECK(!bridge::IsSceneDraw());
   bridge::OnPresent(host);
-  CHECK(bridge::IsSceneDraw());
+  CHECK(bridge::IsSceneDraw() && state.frames_without_bloom == 0);
   const uint64_t scene_depth_handle = state.depth_stencil;
   constexpr uint64_t POST_DEPTH = 0x7E57D00Du;
   bridge::OnInitDepthView(&host_device, {}, reshade::api::resource_usage::depth_stencil,
@@ -2838,6 +2844,110 @@ int main(int argc, char** argv) {
       replay.constants.clear();
       state.ray_tracing = false;
       twattila::rt_scene::Update({});
+
+      // 12c. What the rays' scene takes of the game's draws: only solid ones, each with its camera rows (c192 after a skinned
+      // draw's bones, c4, c0) moved into this frame's camera and every other constant the game's; a rigid draw keeps its
+      // place when only constants its position doesn't read change (0xA4DF8616: the sun's matrix in c0-c3).
+      {
+        const Matrix last_camera = {1.2, 0, 0, 3, 0, 1.9, 0, -2, 0, 0, 1.0001, -1, 0, 0, 1, 40};
+        const double turn = 0.035;
+        const Matrix this_camera = Multiply(last_camera, {std::cos(turn), 0, std::sin(turn), 1.5, 0, 1, 0, -0.75, -std::sin(turn), 0, std::cos(turn), 2, 0, 0, 0, 1});
+        const std::array<float, 16> last_inverse = ToFloat(Inverse(last_camera));
+        const Matrix model = {0.8, -0.6, 0, 12, 0.6, 0.8, 0, -7, 0, 0, 1, 5, 0, 0, 0, 1};
+        const std::array<float, 16> drawn_rows = ToFloat(Multiply(last_camera, model));
+        const Matrix wanted_rows = Multiply(this_camera, model);
+        constexpr uint64_t SKINNED_DECLARATION = 0xDEC2;
+        constexpr uint64_t SKINNED_VERTICES = 0xB0F5;
+        const std::array<reshade::api::input_element, 2> skinned_elements = {{
+            {.semantic = "POSITION", .semantic_index = 0, .format = reshade::api::format::r32g32b32_float},
+            {.semantic = "BLENDINDICES", .semantic_index = 0, .format = reshade::api::format::r8g8b8a8_uint, .offset = 12},
+        }};
+        const reshade::api::pipeline_subobject skinned_input = {.type = reshade::api::pipeline_subobject_type::input_layout, .count = 2,
+                                                                .data = const_cast<reshade::api::input_element*>(skinned_elements.data())};
+        ruse::replay::OnInitPipeline(&game_device, {}, 1, &skinned_input, {SKINNED_DECLARATION});
+        mirror(SKINNED_VERTICES, std::vector<uint8_t>(4 * 16));
+        rays = ruse::ray_tracing::State{};
+        replay.enabled = true;
+        replay.rays = true;
+        replay.streams = {SKINNED_VERTICES};
+        replay.offsets = {};
+        replay.strides = {16};
+        replay.index_buffer = INDICES;
+        replay.index_offset = 0;
+        replay.index_size = 2;
+        const auto shader_of = [](uint32_t hash) {
+          const auto found = std::ranges::lower_bound(ruse::replay::SHADERS, hash, {}, &ruse::replay::ReplayShader::hash);
+          return (found != ruse::replay::SHADERS.end() && found->hash == hash) ? &*found : nullptr;
+        };
+        using reshade::api::dynamic_state;
+        const auto set_states = [&](std::array<uint32_t, 5> values) {
+          constexpr std::array<dynamic_state, 5> STATES = {dynamic_state::primitive_topology, dynamic_state::blend_enable, dynamic_state::depth_enable,
+                                                           dynamic_state::depth_write_mask, dynamic_state::render_target_write_mask};
+          ruse::replay::OnBindPipelineStates(&command_list, STATES.size(), STATES.data(), values.data());
+        };
+        constexpr uint32_t TRIANGLES = static_cast<uint32_t>(reshade::api::primitive_topology::triangle_list);
+        constexpr std::array<uint32_t, 5> SOLID = {TRIANGLES, 0, 1, 1, 0xF};
+        for (const auto [hash, camera] : {std::pair{0x1992D6A0u, 192}, std::pair{0xA4DF8616u, 4}, std::pair{0x0C9E1A84u, 0}}) {
+          const ruse::replay::ReplayShader* shader = shader_of(hash);
+          REQUIRE(shader != nullptr);
+          replay.declaration = (camera == 192) ? SKINNED_DECLARATION : DECLARATION;
+          std::array<float, 1024> constants = {};
+          for (size_t index = 0; index < constants.size(); ++index) constants[index] = 0.25f + (0.001f * static_cast<float>(index));
+          std::ranges::copy(drawn_rows, constants.begin() + (camera * 4));
+          for (int frame = 0; frame < 2; ++frame) {
+            if (camera == 4) constants[1] += 0.125f;  // the sun's matrix changes from frame to frame
+            bridge::OnPushConstants(2, 0, static_cast<uint32_t>(constants.size()), constants.data());
+            // Blended, not depth-tested, not depth-written, no colour: none of them recorded; then the solid one.
+            for (const std::array<uint32_t, 5>& states : {std::array<uint32_t, 5>{TRIANGLES, 1, 1, 1, 0xF}, {TRIANGLES, 0, 0, 1, 0xF}, {TRIANGLES, 0, 1, 0, 0xF},
+                                                          {TRIANGLES, 0, 1, 1, 0}}) {
+              set_states(states);
+              ruse::replay::Record(shader, 6, 0, 0);
+              CHECK(replay.draws.empty());
+            }
+            set_states(SOLID);
+            ruse::replay::Record(shader, 6, 0, 0);
+            CHECK(replay.draws.size() == 1 && replay.counts.see_through == 4);
+            ruse::replay::Replay(last_inverse);
+          }
+          CHECK(replay.previous.size() == 1 && replay.previous[0].placed == (camera != 192));
+          std::array<double, 16> now = {};
+          std::ranges::copy(this_camera, now.begin());
+          ruse::replay::CaptureScene(&proxy_list, now);
+          D3D11_BUFFER_DESC desc = {};
+          replay.game_constants->GetDesc(&desc);
+          desc.Usage = D3D11_USAGE_STAGING;
+          desc.BindFlags = 0;
+          desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+          ComPtr<ID3D11Buffer> staging;
+          REQUIRE(SUCCEEDED(devices.proxy->CreateBuffer(&desc, nullptr, staging.GetAddressOf())));
+          devices.context->CopyResource(staging.Get(), replay.game_constants.Get());
+          D3D11_MAPPED_SUBRESOURCE mapped = {};
+          REQUIRE(SUCCEEDED(devices.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+          std::array<float, 1024> captured = {};
+          std::memcpy(captured.data(), mapped.pData, sizeof(captured));
+          devices.context->Unmap(staging.Get(), 0);
+          double worst_row = 0;
+          size_t changed = 0;
+          for (int row = 0; row < 4; ++row) {
+            double length = 0;
+            for (int column = 0; column < 4; ++column) length = std::max(length, std::abs(wanted_rows[(row * 4) + column]));
+            for (int column = 0; column < 4; ++column) {
+              worst_row = std::max(worst_row, std::abs(captured[((camera + row) * 4) + column] - wanted_rows[(row * 4) + column]) / length);
+            }
+          }
+          for (size_t index = 0; index < shader->registers * 4u; ++index) {
+            if (index / 4 >= static_cast<size_t>(camera) && index / 4 < static_cast<size_t>(camera) + 4) continue;
+            if (captured[index] != constants[index]) ++changed;
+          }
+          std::printf("Rays' scene, 0x%08X (camera at c%d): its rows in this frame's camera off by %.1e, %zu other constants changed\n", hash, camera,
+                      worst_row, changed);
+          CHECK(worst_row < 1e-5 && changed == 0);
+        }
+        rays = ruse::ray_tracing::State{};
+        replay.enabled = false;
+        replay.rays = false;
+        replay.previous.clear();
+      }
     }
     state = bridge::State{};
     twattila::dlaa_bridge::Shutdown();

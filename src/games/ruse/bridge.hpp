@@ -96,6 +96,9 @@ struct State {
   uint32_t game_samples = 0;
   bool ready = false;
   bool scene_closed = false;  // from the bloom to the present: no scene draws (the final post's and the UI's)
+  // Scene frames in a row that ended without the bloom's first pass, the anti-aliasing's place (the in-game HDR setting
+  // off: that pass is its own): the red line in the Anti-Aliasing section.
+  uint32_t frames_without_bloom = 0;
   int jittered_group = -1;    // the first of the four vertex constants that hold the jittered camera now (OnDraw; -1: the game's)
   // The game's own bias of each sampler while the scene draws are jittered (SamplerBias), and whether they are biased now.
   // `sampler_hook`: SetSamplerState comes through SamplerBias (addon.cpp); without it no bias.
@@ -790,6 +793,9 @@ inline void KeepFrame(ID3D11DeviceContext* context) {
 inline void OnPresent(IDirect3DDevice9* host) {
   KeepHudless(host);
   state.generation_ready = state.hudless_frame == state.frame && state.generation_frame == state.frame;
+  if (state.scene_depth != 0) {
+    state.frames_without_bloom = state.scene_closed ? 0 : (state.frames_without_bloom + 1);
+  }
   state.scene_closed = false;
   state.scene_depth = 0;  // this frame's: the next Evaluate takes the next frame's scene draws' (none in a menu)
   auto& timing = state.pass_timing;

@@ -117,7 +117,8 @@ passes draw into it), else at the main pass's first draw. A frame without rays (
 point: menus, the map table) asks again 60 frames on; the replay records only a try's frame and the one before, and a
 try whose last frame wasn't recorded whole shows the game's shadows that frame. Scene draws: a frame-sized target and
 viewport (not the sprite atlas or the bloom, which draw into the pre-pass's target); the replay leaves out vertex
-shaders without a camera (the camera pass's quad).
+shaders without a camera (the camera pass's quad) and see-through draws (blended, no depth test or write, no colour: water, forest
+sprites, smoke, the sky dome, map lines and text), whose shadows the game's shadow maps keep.
 
 Balanced ReSTIR Light Basic by default (2026-12-11; built only, not run in game): path tracing's ReSTIR GI now uses
 RTXDI's Basic bias correction (no row here). About 0.2 ms heavier.
@@ -135,8 +136,8 @@ bloom and packed scene-range restoration:
 | Single tap | — | `0x0106B253` |
 
 Advanced → Extra: Bloom and Vignette (HDR modes), Motion Blur (0 = the centre sample only; the multi-tap posts) and
-Depth of Field (the two DOF filters `0x6F08A739` / `0xDC8B14DB` bypassed, the masks `0x971790DF` / `0x7E5A7D9B` alpha
-scaled), Video AutoHDR (default 0) and Video Dithering on every video and loading-screen draw.
+Depth of Field (the two DOF filters `0x6F08A739` / `0xDC8B14DB` softened or bypassed; `0x971790DF` / `0x7E5A7D9B`, the map table's lines
+and their shadow, stay the game's), Video AutoHDR (default 0) and Video Dithering on every video and loading-screen draw.
 
 UI and video: 28 replacements (ScaleForm, interface, text effects, the cutscene videos `0x1D8E1FA8` / `0x66D7BE52`, the
 loading screens) keep the game's math and scale only their final back-buffer draw (UI by the UI row, video by Paper
