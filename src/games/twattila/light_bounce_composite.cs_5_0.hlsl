@@ -11,6 +11,8 @@
 // point as a function: it reads SV_Position's pixel alone). Which pixels: those a draw of the run covered, by its stencil
 // test on the pixel's stencil byte (`material_id`); no two draws of a run take the same byte. [OURS: D3D11 draws each
 // lighting model by stencil, where RTXPT's G-buffer holds a material id for every pixel.]
+static float run_diffuse_rule = 0.f;  // the pixel's draw's
+#define BOUNCE_DIFFUSE_RULE(texel) run_diffuse_rule
 #define main BounceApply
 #include "./light_bounce_apply.ps_5_0.hlsl"
 #undef main
@@ -19,7 +21,7 @@ struct RunEntry {
   uint read_mask;
   uint function;  // D3D11_COMPARISON_FUNC
   uint reference;
-  uint padding;
+  float diffuse_rule;  // SunDraw::diffuse_rule
 };
 
 cbuffer light_bounce_run : register(b13) {
@@ -55,6 +57,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   for (uint index = 0u; index < run_entry_count; ++index) {
     [branch]
     if (!RunEntryPasses(run_entries[index], material)) continue;
+    run_diffuse_rule = run_entries[index].diffuse_rule;
     float4 added;
     BounceApply(float4(float2(id.xy) + 0.5f, 0.f, 1.f), added);
     u_light[id.xy] = float4(max(u_light[id.xy].rgb, 0.f) + added.rgb, 1.f);
