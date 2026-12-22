@@ -1242,7 +1242,12 @@ const Mutation S_RAYS = {"light_bounce_trace.hlsli", "    const float jitter = n
 // the texel its sample was read from (2^level level-0 texels), whose plane stands for all of it (NVIDIA Research's patch is as
 // wide as the pixel it is read from: Mara, McGuire, Nowrouzezahrai and Luebke 2013, NVR-2013-004 sec. 4.2): where a level's
 // texel lies across a ridge, its plane misses the next surface by up to that width, and a shorter stretch left the gap open.
-Mutation Element(const char* reach, const char* width, bool own_place = false, bool texel = false) {
+// `beside` (with `texel`; -1: --fix's): what it does beside an edge, bits: 1 the ridge (a sample below the receiver's plane whose own
+// plane falls away from it covers nothing: what rises above the receiver's plane is its plane drawn on past the ridge between them, where
+// the camera sees the receiver's surface).
+int fix = 0;
+Mutation Element(const char* reach, const char* width, bool own_place = false, bool texel = false, int beside = -1) {
+  const bool ridge = texel && (((beside < 0) ? fix : beside) & 1) != 0;
   const std::string stretch =
       own_place ? std::string("length(offset).xx")
                 : (std::string("max(") + reach + " * places * places, float2(0.5f, 1.5f))");
@@ -1268,6 +1273,7 @@ Mutation Element(const char* reach, const char* width, bool own_place = false, b
           "          float front_cosine = -2.f;\n"
           "          float back_cosine = 2.f;\n"
           "          float height = -1.f;\n"
+              + std::string(ridge ? "          float2 heights = 0.f;\n" : "") +
           "          [unroll]\n"
           "          for (int end = 0; end < 2; ++end) {\n"
           "            const float3 ray = center_ray + (side * ((end == 0) ? stretch.x : stretch.y)) * ray_step;\n"
@@ -1275,6 +1281,7 @@ Mutation Element(const char* reach, const char* width, bool own_place = false, b
           "            const float3 place = ray * (source.position.z * ((depth_ratio > 0.f) ? clamp(depth_ratio, 0.5f, 2.f) : 1.f));\n"
           "            const float3 to_end = place - center.position;\n"
           "            const float3 end_front = normalize(to_end);\n"
+              + std::string(ridge ? "            heights[end] = dot(to_end, center_plane);\n" : "") +
           "            float3 end_back;\n"
           "            [branch]\n"
           "            if (LB.auto_thickness > 0.f) {\n"
@@ -1295,7 +1302,16 @@ Mutation Element(const char* reach, const char* width, bool own_place = false, b
           "          }\n"
           "          // No point above the receiver's geometric plane (0.001: the reference code's own floor for a sample at\n"
           "          // the receiver's plane, SSRTCS.compute:280): it covers nothing.\n"
-          "          if (!(height > 0.001f)) continue;\n"};
+          "          if (!(height > 0.001f)) continue;\n"
+              + std::string(ridge ? "          if (dot(delta, center_plane) <= 0.f && heights.x > heights.y) continue;\n" : "")};
+}
+// F4's normal with --fix's bits: 2 the G-buffer's normal where the depth buffer gives no plane, 4 no limit edge-on.
+Mutation PlaneNormal(int beside) {
+  Mutation plane = F4_NORMAL;
+  const auto change = [&](const std::string& from, const std::string& to) { plane.to.replace(plane.to.find(from), from.size(), to); };
+  if ((beside & 2) != 0) change("facing != 0.f)) return to_camera;", "facing != 0.f)) return BounceViewNormal(texel);");
+  if ((beside & 4) != 0) change("abs(facing) >= 0.05f * length(plane) && ", "");
+  return plane;
 }
 // LightForm::PICKED: the prepare's light the pixel's whose depth and normal the texel holds, a level's its picked texel's.
 const Mutation PICKED_PIXEL = {"light_bounce_prepare.hlsli", "      light += pixel_light;\n", "      if (x == 0 && y == 0) light = pixel_light * (scale * scale);\n"};
@@ -1379,11 +1395,6 @@ struct View {
   std::vector<std::array<float, 3>> light;
 };
 
-V3 ViewPosition(const View& view, int x, int y) {
-  const double z = 1 / static_cast<double>(view.inverse_z[(static_cast<size_t>(y) * WIDTH) + x]);
-  return V3{view.tan_x * (((x + 0.5) / WIDTH * 2) - 1), view.tan_y * (1 - ((y + 0.5) / HEIGHT * 2)), 1} * z;
-}
-
 View RoomView(const Scene& scene) {
   View view = {.tan_x = A, .tan_y = B, .inverse_z = scene.depth};
   for (size_t i = 0; i < scene.depth.size(); ++i) {
@@ -1394,149 +1405,260 @@ View RoomView(const Scene& scene) {
 }
 
 // The light at `texels` by `rays` cosine-weighted rays each around the G-buffer's normal over the surface through every pixel of a
-// depth buffer: on screen a plane's 1 / z is affine and a ray a straight line with an affine 1 / z, so a ray is followed pixel cell
-// by pixel cell, each cell two triangles, to its first crossing. A cell is open where an edge of it leaves both neighbours' line
-// (more than half the larger of their steps, and more than 2 cm): what lies behind a thing's edge is not known. [0] every hit gives
-// its pixel's light, [1] only hits from the side the camera sees; both within `radius` metres on screen (the published reach).
-std::vector<std::array<std::array<double, 3>, 2>> SurfaceLight(const View& view, const std::vector<size_t>& texels, double radius, int rays, uint32_t seed = 0) {
-  const auto at = [&](int x, int y) { return static_cast<double>(view.inverse_z[(static_cast<size_t>(y) * WIDTH) + x]); };
-  std::vector<uint8_t> closed(size_t{WIDTH} * HEIGHT, 0);
-  Parallel(0, 1, [&](UINT first, UINT step) {
-    const auto joined = [&](int x, int y, int dx, int dy) {
-      const double w[4] = {(x - dx >= 0 && y - dy >= 0) ? at(x - dx, y - dy) : 0, at(x, y), at(x + dx, y + dy),
-                           (x + (2 * dx) < static_cast<int>(WIDTH) && y + (2 * dy) < static_cast<int>(HEIGHT)) ? at(x + (2 * dx), y + (2 * dy)) : 0};
-      if (w[1] == 0 || w[2] == 0) return false;
-      if (std::abs((1 / w[1]) - (1 / w[2])) <= 0.02) return true;
-      const double middle = w[2] - w[1];
-      const double before = (w[0] > 0) ? w[1] - w[0] : w[3] - w[2];
-      const double after = (w[3] > 0) ? w[3] - w[2] : before;
-      const double slack = 0.5 * std::max(std::abs(before), std::abs(after));
-      return middle >= std::min(before, after) - slack && middle <= std::max(before, after) + slack;
-    };
-    for (UINT y = first; y + 1 < HEIGHT; y += step) {
-      for (UINT x = 0; x + 1 < WIDTH; ++x) {
-        const int i = static_cast<int>(x);
-        const int j = static_cast<int>(y);
-        closed[(size_t{y} * WIDTH) + x] = (joined(i, j, 1, 0) && joined(i, j + 1, 1, 0) && joined(i, j, 0, 1) && joined(i + 1, j, 0, 1)) ? 1 : 0;
-      }
-    }
-  });
-  const double scale_x = WIDTH / (2 * view.tan_x);
-  const double scale_y = HEIGHT / (2 * view.tan_y);
-  std::vector<std::array<std::array<double, 3>, 2>> found(texels.size());
-  Parallel(0, 1, [&](UINT first, UINT step) {
-    for (size_t k = first; k < texels.size(); k += step) {
-      const int x = static_cast<int>(texels[k] % TRACE_WIDTH) * static_cast<int>(SCALE);
-      const int y = static_cast<int>(texels[k] / TRACE_WIDTH) * static_cast<int>(SCALE);
-      const size_t pixel = (static_cast<size_t>(y) * WIDTH) + x;
-      if (view.inverse_z[pixel] == 0) continue;
-      const V3 p = ViewPosition(view, x, y);
-      const double distance = Length(p);
-      const auto facing = [&](V3 v) { return (Dot(v, p) > 0) ? v * -1 : v; };
-      const V3 n = facing(Unit({view.normal[pixel][0], view.normal[pixel][1], view.normal[pixel][2]}));
-      // The surface's own normal: per axis the neighbour nearer in 1 / z.
-      const auto side = [&](int dx, int dy) {
-        const bool less = x - dx >= 0 && y - dy >= 0 && at(x - dx, y - dy) > 0;
-        const bool more = x + dx < static_cast<int>(WIDTH) && y + dy < static_cast<int>(HEIGHT) && at(x + dx, y + dy) > 0;
-        if (!less && !more) return V3{};
-        const bool take_less = !more || (less && std::abs(at(x - dx, y - dy) - at(x, y)) < std::abs(at(x + dx, y + dy) - at(x, y)));
-        return take_less ? p - ViewPosition(view, x - dx, y - dy) : ViewPosition(view, x + dx, y + dy) - p;
-      };
-      V3 g = facing(Unit(Cross(side(1, 0), side(0, 1))));
-      if (Length(g) < 0.5) g = n;
-      const V3 helper = (std::abs(n.x) < 0.9) ? V3{1, 0, 0} : V3{0, 1, 0};
-      const V3 t = Unit(Cross(helper, n));
-      const V3 b = Cross(n, t);
-      const V3 origin = p + (g * (1e-4 * distance));
-      const double reach = radius * 0.5 * HEIGHT / view.tan_y / distance;  // pixels
-      const double from_x = (origin.x * scale_x / origin.z) + (0.5 * WIDTH) - 0.5;
-      const double from_y = (0.5 * HEIGHT) - 0.5 - (origin.y * scale_y / origin.z);
-      const double from_w = 1 / origin.z;
-      const uint32_t hash = Hash(static_cast<uint32_t>(texels[k]) + (seed * 0x9E3779B9u));
-      for (int ray = 0; ray < rays; ++ray) {
-        // The R2 sequence (Roberts 2018), turned per texel.
-        const double r1 = std::fmod((0.7548776662466927 * (ray + 1)) + (hash / 4294967296.0), 1.0);
-        const double r2 = std::fmod((0.5698402909980532 * (ray + 1)) + (Hash(hash) / 4294967296.0), 1.0);
-        const V3 d = Unit((t * (std::sqrt(r1) * std::cos(2 * PI * r2))) + (b * (std::sqrt(r1) * std::sin(2 * PI * r2))) + (n * std::sqrt(1 - r1)));
-        if (Dot(d, g) <= 0) continue;
-        double way_x = ((d.x * origin.z) - (origin.x * d.z)) * scale_x;
-        double way_y = -((d.y * origin.z) - (origin.y * d.z)) * scale_y;
-        const double length = std::hypot(way_x, way_y);
-        if (length < 1e-12) continue;
-        way_x /= length;
-        way_y /= length;
-        const double slope = -d.z / length;  // of 1 / z a pixel
-        double end = (d.z > 0) ? from_w / -slope : 1e30;
-        end = std::min(end, reach + (2 * SCALE));
-        int cell_x = static_cast<int>(std::floor(from_x));
-        int cell_y = static_cast<int>(std::floor(from_y));
-        const int step_x = (way_x > 0) ? 1 : -1;
-        const int step_y = (way_y > 0) ? 1 : -1;
-        const double each_x = (std::abs(way_x) > 1e-12) ? 1 / std::abs(way_x) : 1e30;
-        const double each_y = (std::abs(way_y) > 1e-12) ? 1 / std::abs(way_y) : 1e30;
-        double next_x = (std::abs(way_x) > 1e-12) ? (((way_x > 0) ? cell_x + 1 - from_x : from_x - cell_x) * each_x) : 1e30;
-        double next_y = (std::abs(way_y) > 1e-12) ? (((way_y > 0) ? cell_y + 1 - from_y : from_y - cell_y) * each_y) : 1e30;
-        double u = 0;
-        while (u < end && cell_x >= 0 && cell_y >= 0 && cell_x + 1 < static_cast<int>(WIDTH) && cell_y + 1 < static_cast<int>(HEIGHT)) {
-          const double leave = std::min({next_x, next_y, end});
-          const size_t corner = (static_cast<size_t>(cell_y) * WIDTH) + cell_x;
-          if (closed[corner] != 0) {
-            const double w00 = view.inverse_z[corner];
-            const double w10 = view.inverse_z[corner + 1];
-            const double w01 = view.inverse_z[corner + WIDTH];
-            const double w11 = view.inverse_z[corner + WIDTH + 1];
-            const double w_in = from_w + (slope * u);
-            const double w_out = from_w + (slope * leave);
-            if (std::max(w_in, w_out) >= std::min({w00, w10, w01, w11}) && std::min(w_in, w_out) <= std::max({w00, w10, w01, w11})) {
-              // The ray's place in the cell where it comes in, where it crosses the diagonal and where it leaves.
-              const auto fx = [&](double v) { return from_x + (way_x * v) - cell_x; };
-              const auto fy = [&](double v) { return from_y + (way_y * v) - cell_y; };
-              const double apart_in = fx(u) - fy(u);
-              const double apart_out = fx(leave) - fy(leave);
-              std::array<double, 3> cuts = {u, leave, leave};
-              if (apart_in * apart_out < 0) cuts[1] = u + ((leave - u) * apart_in / (apart_in - apart_out));
-              int hit = 0;
-              double place = 0;
-              for (int part = 0; part < 2 && hit == 0; ++part) {
-                if (cuts[part + 1] <= cuts[part]) continue;
-                const double middle = 0.5 * (cuts[part] + cuts[part + 1]);
-                const bool lower = fx(middle) >= fy(middle);
-                const auto before = [&](double v) {
-                  const double surface = lower ? w00 + (fx(v) * (w10 - w00)) + (fy(v) * (w11 - w10)) : w00 + (fy(v) * (w01 - w00)) + (fx(v) * (w11 - w01));
-                  return from_w + (slope * v) - surface;
-                };
-                const double start = before(cuts[part]);
-                const double stop = before(cuts[part + 1]);
-                if ((start > 0) == (stop > 0)) continue;
-                hit = (start > 0) ? 1 : 2;  // from the camera's side, from behind
-                place = cuts[part] + ((cuts[part + 1] - cuts[part]) * start / (start - stop));
-              }
-              if (hit != 0) {
-                const double px = from_x + (way_x * place);
-                const double py = from_y + (way_y * place);
-                if (std::hypot(px - x - 1.5, py - y - 1.5) <= reach) {
-                  const auto& light = view.light[(static_cast<size_t>(std::lround(py)) * WIDTH) + static_cast<size_t>(std::lround(px))];
-                  for (int c = 0; c < 3; ++c) {
-                    found[k][0][c] += static_cast<double>(light[c]) / rays;
-                    if (hit == 1) found[k][1][c] += static_cast<double>(light[c]) / rays;
-                  }
-                }
-                break;
-              }
-            }
+// depth buffer (a compute shader, 32 rays a texel in one dispatch): on screen a plane's 1 / z is affine and a ray a straight line
+// with an affine 1 / z, so a ray is followed pixel cell by pixel cell, each cell two triangles, to its first crossing. A cell is open
+// where an edge of it leaves both neighbours' line (by more than half the larger of their steps, and more than 2 cm): what lies behind
+// a thing's edge is not known. [0] every hit gives its pixel's light, [1] only hits from the side the camera sees; both within
+// `radius` metres on screen (the published reach).
+constexpr char SURFACE_SOURCE[] = R"(
+cbuffer settings : register(b0) {
+  float2 tan_half;
+  float radius;
+  uint ray_first;
+  uint ray_count;
+  uint ray_total;
+  uint seed;
+}
+static const int2 SIZE = int2(3840, 2160);
+static const int SCALE = 4;
+Texture2D<float> inverse_z : register(t0);
+Texture2D<float4> view_normal : register(t1);
+Texture2D<float4> view_light : register(t2);
+Texture2D<float4> cells : register(t3);       // a cell's corners (0 0, 1 0, 0 1, 1 1); x below 0: open
+StructuredBuffer<uint> texels : register(t4);  // y x 960 + x
+RWTexture2D<float4> cells_out : register(u0);
+RWStructuredBuffer<float4> found : register(u1);  // two a texel
+
+float At(int2 at) { return (any(at < 0) || any(at >= SIZE)) ? 0.f : inverse_z.Load(int3(at, 0)); }
+
+bool Joined(int2 at, int2 axis) {
+  const float4 w = float4(At(at - axis), At(at), At(at + axis), At(at + 2 * axis));
+  if (w.y == 0.f || w.z == 0.f) return false;
+  if (abs(1.f / w.y - 1.f / w.z) <= 0.02f) return true;
+  const float middle = w.z - w.y;
+  const float before = (w.x > 0.f) ? w.y - w.x : w.w - w.z;
+  const float after = (w.w > 0.f) ? w.w - w.z : before;
+  const float slack = 0.5f * max(abs(before), abs(after));
+  return middle >= min(before, after) - slack && middle <= max(before, after) + slack;
+}
+
+[numthreads(8, 8, 1)]
+void make_cells(uint3 id : SV_DispatchThreadID) {
+  const int2 at = int2(id.xy);
+  float4 cell = float4(At(at), At(at + int2(1, 0)), At(at + int2(0, 1)), At(at + 1));
+  if (any(at + 1 >= SIZE) || !(Joined(at, int2(1, 0)) && Joined(at + int2(0, 1), int2(1, 0)) && Joined(at, int2(0, 1)) && Joined(at + int2(1, 0), int2(0, 1)))) cell.x = -1.f;
+  cells_out[id.xy] = cell;
+}
+
+float3 PositionAt(int2 at) { return float3(tan_half * float2((at.x + 0.5f) / SIZE.x * 2.f - 1.f, 1.f - (at.y + 0.5f) / SIZE.y * 2.f), 1.f) / inverse_z.Load(int3(at, 0)); }
+
+uint Hash(uint x) {  // Chris Wellons' lowbias32
+  x = (x ^ (x >> 16)) * 0x7feb352du;
+  x = (x ^ (x >> 15)) * 0x846ca68bu;
+  return x ^ (x >> 16);
+}
+
+// Along an axis the step to the neighbour nearer in 1 / z.
+float3 Side(int2 at, int2 axis, float3 p) {
+  const float here = At(at);
+  const float less = At(at - axis);
+  const float more = At(at + axis);
+  if (less == 0.f && more == 0.f) return 0.f;
+  const bool take_less = more == 0.f || (less != 0.f && abs(less - here) < abs(more - here));
+  return take_less ? p - PositionAt(at - axis) : PositionAt(at + axis) - p;
+}
+
+[numthreads(64, 1, 1)]
+void trace_rays(uint3 id : SV_DispatchThreadID) {
+  uint count, stride;
+  texels.GetDimensions(count, stride);
+  if (id.x >= count) return;
+  const uint texel = texels[id.x];
+  const int2 at = int2(texel % 960u, texel / 960u) * SCALE;
+  if (At(at) == 0.f) return;
+  const float3 p = PositionAt(at);
+  const float distance = length(p);
+  float3 n = normalize(view_normal.Load(int3(at, 0)).xyz);
+  n = (dot(n, p) > 0.f) ? -n : n;
+  // The surface's own normal.
+  const float3 crossed = cross(Side(at, int2(1, 0), p), Side(at, int2(0, 1), p));
+  float3 g = (dot(crossed, crossed) > 0.f) ? normalize(crossed) : n;
+  g = (dot(g, p) > 0.f) ? -g : g;
+  const float3 t = normalize(cross((abs(n.x) < 0.9f) ? float3(1.f, 0.f, 0.f) : float3(0.f, 1.f, 0.f), n));
+  const float3 b = cross(n, t);
+  const float3 origin = p + g * (1e-4f * distance);
+  const float2 scale = SIZE / (2.f * tan_half) * float2(1.f, -1.f);
+  const float reach = radius * 0.5f * SIZE.y / tan_half.y / distance;
+  const float2 from = float2(at) + (origin.xy / origin.z - p.xy / p.z) * scale;
+  const float from_w = 1.f / origin.z;
+  const uint hash = Hash(texel + seed * 0x9E3779B9u);
+  float4 all = 0.f;
+  float4 camera_side = 0.f;
+  [loop]
+  for (uint ray = ray_first; ray < ray_first + ray_count; ++ray) {
+    // The R2 sequence (Roberts 2018), turned per texel.
+    const float r1 = ((ray + 1u) * 3242174889u + hash) / 4294967296.f;
+    const float r2 = ((ray + 1u) * 2447445414u + Hash(hash)) / 4294967296.f;
+    float sine, cosine;
+    sincos(6.28318530718f * r2, sine, cosine);
+    const float3 d = normalize(sqrt(r1) * (cosine * t + sine * b) + sqrt(max(0.f, 1.f - r1)) * n);
+    if (dot(d, g) <= 0.f) continue;
+    float2 way = (d.xy * origin.z - origin.xy * d.z) * scale;
+    const float len = length(way);
+    if (!(len > 1e-9f)) continue;
+    way /= len;
+    const float slope = -d.z / len;  // of 1 / z a pixel
+    const float end = min((d.z > 0.f) ? from_w * len / d.z : 1e30f, reach + 2.f * SCALE);
+    int2 cell = int2(floor(from));
+    const int2 cell_step = (way > 0.f) ? 1 : -1;
+    const int2 ahead = (way > 0.f) ? 1 : 0;
+    const float2 each = (abs(way) > 1e-9f) ? 1.f / way : 1e30f;
+    float u = 0.f;
+    [loop]
+    for (uint guard = 0; guard < 8192u; ++guard) {
+      if (!(u < end) || any(cell < 0) || any(cell + 1 >= SIZE)) break;
+      const float2 next = (abs(way) > 1e-9f) ? (float2(cell + ahead) - from) * each : 1e30f;
+      const float leave = max(min(min(next.x, next.y), end), u);
+      const float4 w = cells.Load(int3(cell, 0));
+      if (w.x >= 0.f) {
+        const float w_in = from_w + slope * u;
+        const float w_out = from_w + slope * leave;
+        if (max(w_in, w_out) >= min(min(w.x, w.y), min(w.z, w.w)) && min(w_in, w_out) <= max(max(w.x, w.y), max(w.z, w.w))) {
+          // The ray's place in the cell where it comes in, where it crosses the diagonal and where it leaves.
+          const float2 start = from - float2(cell);
+          const float2 f_in = start + way * u;
+          const float2 f_out = start + way * leave;
+          const float apart_in = f_in.x - f_in.y;
+          const float apart_out = f_out.x - f_out.y;
+          const float middle = (apart_in * apart_out < 0.f) ? lerp(u, leave, apart_in / (apart_in - apart_out)) : leave;
+          float cuts[3] = {u, middle, leave};
+          uint hit = 0u;
+          float place = 0.f;
+          [unroll]
+          for (int part = 0; part < 2; ++part) {
+            if (hit != 0u || cuts[part + 1] <= cuts[part]) continue;
+            const float2 centre = start + way * (0.5f * (cuts[part] + cuts[part + 1]));
+            const float2 slopes = (centre.x >= centre.y) ? float2(w.y - w.x, w.w - w.y) : float2(w.w - w.z, w.z - w.x);
+            const float2 f0 = start + way * cuts[part];
+            const float2 f1 = start + way * cuts[part + 1];
+            const float before = from_w + slope * cuts[part] - (w.x + dot(f0, slopes));
+            const float after = from_w + slope * cuts[part + 1] - (w.x + dot(f1, slopes));
+            if ((before > 0.f) == (after > 0.f)) continue;
+            hit = (before > 0.f) ? 1u : 2u;  // from the camera's side, from behind
+            place = lerp(cuts[part], cuts[part + 1], before / (before - after));
           }
-          u = leave;
-          if (next_x <= next_y) {
-            cell_x += step_x;
-            next_x += each_x;
-          } else {
-            cell_y += step_y;
-            next_y += each_y;
+          if (hit != 0u) {
+            const float2 on_screen = from + way * place;
+            if (length(on_screen - float2(at) - 1.5f) <= reach) {
+              const float3 light = view_light.Load(int3(int2(round(on_screen)), 0)).rgb;
+              all.rgb += light;
+              if (hit == 1u) camera_side.rgb += light;
+            }
+            break;
           }
         }
       }
+      u = leave;
+      if (next.x <= next.y) {
+        cell.x += cell_step.x;
+      } else {
+        cell.y += cell_step.y;
+      }
     }
-  });
+  }
+  found[2u * id.x] += all / ray_total;
+  found[2u * id.x + 1u] += camera_side / ray_total;
+}
+)";
+
+std::vector<std::array<std::array<double, 3>, 2>> SurfaceLight(const View& view, const std::vector<size_t>& texels, double radius, int rays, uint32_t seed = 0) {
+  static std::array<ComPtr<ID3D11ComputeShader>, 2> shaders;
+  if (!shaders[0]) {
+    for (const auto& [index, entry] : {std::pair{0, "make_cells"}, std::pair{1, "trace_rays"}}) {
+      ComPtr<ID3DBlob> blob;
+      ComPtr<ID3DBlob> errors;
+      if (FAILED(D3DCompile(SURFACE_SOURCE, sizeof(SURFACE_SOURCE) - 1, entry, nullptr, nullptr, entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &errors))
+          || FAILED(device->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &shaders[index]))) {
+        std::printf("%s not compiled: %s\n", entry, errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
+        std::exit(4);
+      }
+    }
+  }
+  const auto four = [](const std::vector<std::array<float, 3>>& from) {
+    std::vector<std::array<float, 4>> to(from.size());
+    for (size_t i = 0; i < from.size(); ++i) to[i] = {from[i][0], from[i][1], from[i][2], 0.f};
+    return to;
+  };
+  const Texture inverse_z = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, 1, view.inverse_z.data());
+  const Texture normal = Make(WIDTH, HEIGHT, RGBA32, 1, four(view.normal).data());
+  const Texture light = Make(WIDTH, HEIGHT, RGBA32, 1, four(view.light).data());
+  ComPtr<ID3D11Texture2D> cells;
+  ComPtr<ID3D11UnorderedAccessView> cells_target;
+  ComPtr<ID3D11ShaderResourceView> cells_view;
+  const D3D11_TEXTURE2D_DESC desc = {WIDTH, HEIGHT, 1, 1, RGBA32, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+  device->CreateTexture2D(&desc, nullptr, &cells);
+  device->CreateUnorderedAccessView(cells.Get(), nullptr, &cells_target);
+  device->CreateShaderResourceView(cells.Get(), nullptr, &cells_view);
+  const std::vector<uint32_t> list(texels.begin(), texels.end());
+  const auto buffer = [](UINT bytes, UINT stride, UINT bind, D3D11_USAGE usage, UINT read, const void* data) {
+    const D3D11_BUFFER_DESC buffer_desc = {bytes, usage, bind, read, (bind != 0) ? D3D11_RESOURCE_MISC_BUFFER_STRUCTURED : 0u, stride};
+    const D3D11_SUBRESOURCE_DATA init = {data, 0, 0};
+    ComPtr<ID3D11Buffer> made;
+    if (FAILED(device->CreateBuffer(&buffer_desc, (data != nullptr) ? &init : nullptr, &made))) std::exit(4);
+    return made;
+  };
+  const auto list_buffer = buffer(static_cast<UINT>(list.size() * 4), 4, D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 0, list.data());
+  const UINT found_bytes = static_cast<UINT>(list.size() * 32);
+  const auto found_buffer = buffer(found_bytes, 16, D3D11_BIND_UNORDERED_ACCESS, D3D11_USAGE_DEFAULT, 0, nullptr);
+  const auto staging = buffer(found_bytes, 16, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ, nullptr);
+  ComPtr<ID3D11ShaderResourceView> list_view;
+  ComPtr<ID3D11UnorderedAccessView> found_target;
+  device->CreateShaderResourceView(list_buffer.Get(), nullptr, &list_view);
+  device->CreateUnorderedAccessView(found_buffer.Get(), nullptr, &found_target);
+  constexpr float ZERO[4] = {};
+  context->ClearUnorderedAccessViewFloat(cells_target.Get(), ZERO);
+  constexpr UINT ZERO_WORDS[4] = {};
+  context->ClearUnorderedAccessViewUint(found_target.Get(), ZERO_WORDS);
+  ComPtr<ID3D11Query> done;
+  const D3D11_QUERY_DESC event = {.Query = D3D11_QUERY_EVENT};
+  device->CreateQuery(&event, &done);
+  struct {
+    float tan_x, tan_y, radius;
+    UINT ray_first, ray_count, ray_total, seed;
+  } settings = {static_cast<float>(view.tan_x), static_cast<float>(view.tan_y), static_cast<float>(radius), 0, 32, static_cast<UINT>(rays), seed};
+  SetConstants(2, &settings, sizeof(settings));
+  context->CSSetConstantBuffers(0, 1, constant_buffers[2].GetAddressOf());
+  ID3D11ShaderResourceView* views[] = {inverse_z.srv.Get(), normal.srv.Get(), light.srv.Get(), nullptr, list_view.Get()};
+  context->CSSetShaderResources(0, 5, views);
+  ID3D11UnorderedAccessView* targets[] = {cells_target.Get(), nullptr};
+  context->CSSetUnorderedAccessViews(0, 2, targets, nullptr);
+  context->CSSetShader(shaders[0].Get(), nullptr, 0);
+  context->Dispatch(WIDTH / 8, HEIGHT / 8, 1);
+  targets[0] = nullptr, targets[1] = found_target.Get();
+  context->CSSetUnorderedAccessViews(0, 2, targets, nullptr);
+  context->CSSetShaderResources(3, 1, cells_view.GetAddressOf());
+  context->CSSetShader(shaders[1].Get(), nullptr, 0);
+  for (; settings.ray_first < settings.ray_total; settings.ray_first += settings.ray_count) {
+    SetConstants(2, &settings, sizeof(settings));
+    context->Dispatch(static_cast<UINT>((list.size() + 63) / 64), 1, 1);
+    context->End(done.Get());
+    while (context->GetData(done.Get(), nullptr, 0, 0) == S_FALSE) Sleep(0);
+  }
+  targets[1] = nullptr;
+  context->CSSetUnorderedAccessViews(0, 2, targets, nullptr);
+  ID3D11ShaderResourceView* none[5] = {};
+  context->CSSetShaderResources(0, 5, none);
+  context->CopyResource(staging.Get(), found_buffer.Get());
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) std::exit(4);
+  const auto* read = static_cast<const std::array<float, 4>*>(mapped.pData);
+  std::vector<std::array<std::array<double, 3>, 2>> found(texels.size());
+  for (size_t k = 0; k < found.size(); ++k) {
+    for (int side = 0; side < 2; ++side) {
+      for (int c = 0; c < 3; ++c) found[k][side][c] = read[(2 * k) + side][c];
+    }
+  }
+  context->Unmap(staging.Get(), 0);
   return found;
 }
 
@@ -2391,6 +2513,7 @@ int main(int argc, char** argv) {
     if (arg == "--lines") lines = true;
     if (arg == "--exact") exact = true;
     if (arg == "--edges") edges = true;
+    if (arg == "--fix" && i + 1 < argc) fix = std::atoi(argv[++i]);
     if (arg == "--rays" && i + 1 < argc) exact_rays = std::atoi(argv[++i]);
     if (arg == "--ssrt3" && i + 2 < argc) ssrt3_file = argv[i + 1], ssrt3_stand_in = argv[i + 2], i += 2;
     if (arg == "--motion") motion = true;
@@ -2429,7 +2552,7 @@ int main(int argc, char** argv) {
                    .levels = PixelShader(Compile("light_bounce_levels.ps_5_0.hlsl", "ps_5_0"))};
   {
     bool found = true;
-    passes.prepare_plane = PixelShader(Compile("light_bounce_prepare.ps_5_0.hlsl", "ps_5_0", {F4_NORMAL, F4_STORE}, &found));
+    passes.prepare_plane = PixelShader(Compile("light_bounce_prepare.ps_5_0.hlsl", "ps_5_0", {PlaneNormal(fix), F4_STORE}, &found));
     Invalid(passes.prepare_plane != nullptr && found, "source text of S's prepare (F4) found and compiled (2 mutations)");
     if (!passes.prepare_plane) return 3;
     passes.prepare_picked = PixelShader(Compile("light_bounce_prepare.ps_5_0.hlsl", "ps_5_0", {PICKED_PIXEL}, &found));
@@ -2794,41 +2917,25 @@ int main(int argc, char** argv) {
   // (FindLines) against the exact light, in the room with its floor in strips or on a recorded frame (--frame).
   if (edges) {
     const Mutation seen = {P.file, P.from, "if (!(delta_length > 1e-4f) || asfloat(t_prepared_geometry.Load(int3(sample_texel, level)).x) == 1.f) continue;"};
-    const auto changed = [&](Mutation mutation, const std::string& from, const std::string& to) {
-      const size_t at = mutation.to.find(from);
-      Invalid(at != std::string::npos, "the change's text found");
-      if (at != std::string::npos) mutation.to.replace(at, from.size(), to);
-      return mutation;
-    };
-    // A sample below the receiver's plane whose own plane falls away from it outward: a ridge lies between them.
-    const Mutation element = Element(DISK_REACH, "1.f", false, true);
-    Mutation ridge = changed(element, "          float height = -1.f;\n", "          float height = -1.f;\n          float2 heights = 0.f;\n");
-    ridge = changed(ridge, "            const float3 end_front = normalize(to_end);\n", "            const float3 end_front = normalize(to_end);\n            heights[end] = dot(to_end, center_plane);\n");
-    ridge = changed(ridge, "if (!(height > 0.001f)) continue;",
-                    "if (!(height > 0.001f)) continue;\n          if (dot(delta, center_plane) <= 0.f && heights.x > heights.y) continue;");
-    // The planes' pass: today's; the G-buffer's normal where the depth buffer gives no plane; no limit edge-on; both.
-    const std::string none = "facing != 0.f)) return to_camera;";
-    const std::string limit = "abs(facing) >= 0.05f * length(plane) && ";
-    const Mutation by_normal = changed(F4_NORMAL, none, "facing != 0.f)) return BounceViewNormal(texel);");
-    const std::vector<Mutation> planes = {F4_NORMAL, by_normal, changed(F4_NORMAL, limit, ""), changed(by_normal, limit, "")};
+    const std::vector<Mutation> planes = {PlaneNormal(0), PlaneNormal(2), PlaneNormal(4), PlaneNormal(6)};
     struct Form {
       Arm arm;
       size_t planes;
     };
-    const auto own = [&](const char* name, const Mutation& piece, size_t plane, bool two = false) {
+    const auto own = [&](const char* name, int beside, size_t plane, bool two = false) {
       std::vector<Mutation> reach = {F1, seen, DENSITY};
       if (two) reach.push_back(TWO_DIRECTIONS);
-      return Form{{.name = name, .mutations = OwnForm(reach, piece), .inputs = Inputs::PLANE, .light = LightForm::LEVELS_PICKED}, plane};
+      return Form{{.name = name, .mutations = OwnForm(reach, Element(DISK_REACH, "1.f", false, true, beside)), .inputs = Inputs::PLANE, .light = LightForm::LEVELS_PICKED}, plane};
     };
     std::vector<Form> forms = {{{.name = "today", .mutations = {}}, 0},
                                {{.name = "A", .mutations = {F1, seen, DENSITY}, .light = LightForm::LEVELS_PICKED}, 0},
-                               own("B", element, 0),
-                               own("B + ridge", ridge, 0),
-                               own("B + ridge, normal", ridge, 1),
-                               own("B + ridge, edge-on", ridge, 2),
-                               own("B + ridge, edge-on, normal", ridge, 3),
-                               own("B + edge-on, normal", element, 3),
-                               own("B + ridge, edge-on, normal, 2 dir", ridge, 3, true)};
+                               own("B", 0, 0),
+                               own("B + ridge", 1, 0),
+                               own("B + ridge, normal", 1, 1),
+                               own("B + ridge, edge-on", 1, 2),
+                               own("B + ridge, edge-on, normal", 1, 3),
+                               own("B + edge-on, normal", 0, 3),
+                               own("B + ridge, edge-on, normal, 2 dir", 1, 3, true)};
     for (Form& form : forms) {
       bool found = true;
       form.arm.shader = PixelShader(Compile("light_bounce_trace.ps_5_0.hlsl", "ps_5_0", form.arm.mutations, &found));
@@ -3024,15 +3131,50 @@ int main(int argc, char** argv) {
       if (turn++ == 1) room.slope = 0.2, room.name += ", floor in strips";
       const Scene scene = Build(room);
       const Prepared prepared = Prepare(scene, LightSet::NORMAL, room, passes);
-      const Reference reference = MakeReference(room, scene, prepared, 7, REFERENCE_STRIDE, 65536);
+      const Reference reference = MakeReference(room, scene, prepared, 7, REFERENCE_STRIDE, 16384);
       const View view = RoomView(scene);
       std::printf("\n== %s: bias and mean error against the exact light\n", room.name.c_str());
+      const auto over_depth = SurfaceLight(view, reference.texels, room.radius, 8192);
       for (const int side : {0, 1}) {
         std::vector<double> rays;
-        for (const auto& value : SurfaceLight(view, reference.texels, room.radius, 65536)) rays.push_back(Luminance(value[side][0], value[side][1], value[side][2]));
+        for (const auto& value : over_depth) rays.push_back(Luminance(value[side][0], value[side][1], value[side][2]));
         print((side == 0) ? "rays over the depth buffer, all" : "rays over it, camera's side only", rays, Values(reference, DISK_VIS, side == 1, NORMAL_LUMINANCE), reference.surface, false);
       }
       ssrt3.Show(view);
+      if (!pictures.empty()) {
+        // The room with its strips for ATN: every trace texel's mean bounce (float rgb), B as before --fix and with it, the exact light at every
+        // texel.
+        if (room.slope == 0) continue;
+        const auto write = [&](const std::string& file, const std::vector<std::array<double, 3>>& mean) {
+          std::vector<std::array<float, 3>> grid;
+          for (const auto& value : mean) grid.push_back({static_cast<float>(value[0]), static_cast<float>(value[1]), static_cast<float>(value[2])});
+          std::ofstream(pictures + "\\" + file + ".bin", std::ios::binary)
+              .write(reinterpret_cast<const char*>(grid.data()), static_cast<std::streamsize>(grid.size() * sizeof(grid[0])));
+        };
+        std::vector<size_t> every(size_t{TRACE_WIDTH} * TRACE_HEIGHT);
+        std::iota(every.begin(), every.end(), size_t{0});
+        passes.prepare_plane = PixelShader(Compile("light_bounce_prepare.ps_5_0.hlsl", "ps_5_0", {PlaneNormal(0), F4_STORE}));
+        const Prepared before = Prepare(scene, LightSet::NORMAL, room, passes);
+        const auto b_before = PixelShader(Compile("light_bounce_trace.ps_5_0.hlsl", "ps_5_0", OwnForm({F1, P, DENSITY}, Element(DISK_REACH, "1.f", false, true, 0))));
+        for (const Config& config : {OFF_OFF, SHIPPED}) {
+          const std::string kind = config.auto_thickness ? "_shipped" : "_hand";
+          const LightBounceConstants lb = Settings(room.radius, config.thickness, 32, config.auto_thickness, config.backface);
+          write("today" + kind, Trace(prepared, passes, arms[0].shader.Get(), arms[0].inputs, lb, every, arms[0].light).mean);
+          write("a" + kind, Trace(prepared, passes, arms[1].shader.Get(), arms[1].inputs, lb, every, arms[1].light).mean);
+          write("b_before" + kind, Trace(before, passes, b_before.Get(), arms[2].inputs, lb, every, arms[2].light).mean);
+          write("b" + kind, Trace(prepared, passes, arms[2].shader.Get(), arms[2].inputs, lb, every, arms[2].light).mean);
+          write("ssrt3" + kind, ssrt3.Trace(passes, room.radius, config.thickness, 32, 64, every));
+        }
+        const Reference whole = MakeReference(room, scene, prepared, 7, 1, exact_rays);
+        std::vector<std::array<double, 3>> grid(every.size());
+        for (size_t k = 0; k < whole.texels.size(); ++k) {
+          for (int surface = 1; surface < SURFACES; ++surface) {
+            for (int c = 0; c < 3; ++c) grid[whole.texels[k]][c] += whole.share[k][DISK_VIS][0][surface] * NORMAL_LIGHTS[surface][c];
+          }
+        }
+        write("right", grid);
+        break;
+      }
       compare(prepared, room.radius, reference.texels, reference.surface, Values(reference, DISK_VIS, false, NORMAL_LUMINANCE));
     }
     std::printf("SSRT3: %d INVALID  [%.0f s]\n", invalid, elapsed());
