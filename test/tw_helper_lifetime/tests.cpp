@@ -721,7 +721,8 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
       // Ray tracing's release counts its device (rt_device), in the same idle wake as Ray Reconstruction's, after it.
       Reached([&] { return bridge.shared->rt_device != device_before; }, bridge.process);
       released_ms = ms_since(ready);
-      Sleep(1500);
+      Reached([&] { return read_log().find("Off for 10 s: its memory released") != std::string::npos; }, bridge.process);
+      Sleep(500);
     }
     Sleep(start.lead_ms);
     long block_ms = -1;
