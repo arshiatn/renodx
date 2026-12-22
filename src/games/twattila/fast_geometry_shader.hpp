@@ -16,6 +16,7 @@
 #include <array>
 #include <atomic>
 #include <charconv>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -316,7 +317,9 @@ static Mark mark;
 constexpr UINT CHECK_SIZE = 64;  // the private target's sides
 constexpr UINT CHECK_INSTANCES = 8;
 constexpr std::array<uint16_t, 24> CHECK_INDICES = {0, 1, 5, 5, 1, 6, 1, 2, 6, 6, 2, 7, 2, 3, 7, 7, 3, 8, 3, 4, 8, 8, 4, 9};
-constexpr size_t SHADERS_A_FRAME = 4;    // made, drawn or compared: at most 2 ms of the frame thread
+constexpr size_t SHADERS_A_FRAME = 4;    // made, drawn or compared: about 1 ms of processor time
+// No further shader is made in a frame after this: NVIDIA's function waits for the driver's compiler, 1.5 to 2.2 ms a shader it has not seen (RTX 5090).
+constexpr std::chrono::milliseconds MAKING_TIME(1);
 constexpr uint64_t READBACK_FRAMES = 3;  // the frames the game runs ahead of its GPU
 constexpr uint32_t PROVING_FRAMES = 600;
 
@@ -608,6 +611,7 @@ inline void Step(ID3D11Device* device, ID3D11DeviceContext* context) {
     }
 
     case Phase::MAKING: {
+      const auto started = std::chrono::steady_clock::now();
       for (const size_t end = std::min(round, state.next + internal::SHADERS_A_FRAME); state.next < end; ++state.next) {
         Pattern& pattern = patterns[state.next];
         dxbc::PartMasks parts = {};
@@ -649,6 +653,10 @@ inline void Step(ID3D11Device* device, ID3D11DeviceContext* context) {
         if (status != 0 || !pattern.shader || FAILED(device->CreateVertexShader(vertex.data(), vertex.size(), nullptr, pattern.check_vertex_shader.GetAddressOf()))) {
           internal::Stop(std::format("a geometry shader could not be made, {} status {}", FUNCTION_NAME, status));
           return;
+        }
+        if (std::chrono::steady_clock::now() - started >= internal::MAKING_TIME) {
+          ++state.next;
+          break;
         }
       }
       if (state.next < round) break;

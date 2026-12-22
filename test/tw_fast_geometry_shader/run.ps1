@@ -38,7 +38,9 @@ $Faults = @(
   @{ Name = 'bindings_left'; Parts = , 'bindings'; Places = @(
       @('      context->GSSetShader(nullptr, nullptr, 0);', '      if (!Fault("bindings_left")) context->GSSetShader(nullptr, nullptr, 0);'),
       @('      context1->SwapDeviceContextState(game_state.Get(), nullptr);', '      if (!Fault("bindings_left")) context1->SwapDeviceContextState(game_state.Get(), nullptr);')) },
-  @{ Name = 'all_in_one_frame'; Parts = , 'time'; Places = @(, @('constexpr size_t SHADERS_A_FRAME = 4;', "struct ShadersAFrame {`n  operator size_t() const { return Fault(`"all_in_one_frame`") ? 44 : 4; }`n};`nconstexpr ShadersAFrame SHADERS_A_FRAME;")) }
+  @{ Name = 'all_in_one_frame'; Parts = , 'time'; Places = @(
+      @('        if (std::chrono::steady_clock::now() - started >= internal::MAKING_TIME) {', '        if (std::chrono::steady_clock::now() - started >= internal::MAKING_TIME && !Fault("all_in_one_frame")) {'),
+      @('constexpr size_t SHADERS_A_FRAME = 4;', "struct ShadersAFrame {`n  operator size_t() const { return Fault(`"all_in_one_frame`") ? 44 : 4; }`n};`nconstexpr ShadersAFrame SHADERS_A_FRAME;")) }
 )
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
