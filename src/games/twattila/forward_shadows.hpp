@@ -57,8 +57,11 @@ static_assert(
 // test/tw_forward_shadows C4 holds them to it).
 // - `nvidia`, what ships: one visibility on the whole of the sun's light (RTXPT PathTracerNEE.hlsli, Remix
 //   integrator_direct.slangh). The battle sea reads the sun's colour once more as a mere brightness, for the picture of the
-//   orders on the water: no light, so it stays bare [OURS: NVIDIA's renderers have no such read].
-// - `game`, the test arm (Install): the strengths of the game's shadowed build.
+//   orders on the water: no light, so it stays the game's own, without the shadow and without the sails' colour (t50)
+//   [OURS: NVIDIA's renderers have no such read].
+// - `game`, the test arm (Install): the strengths of the game's shadowed build; a water that has none takes its family's. The
+//   open sea's three surfaces (2D1628C2, 3E246D7F, 878D129C): the floor .15 is the battle sea's (2BD86A89) [OURS: no shadowed
+//   build of them exists to read it from].
 // Empty: every read once, or in the game's form a shader with a shadow map of its own, which takes it at that shadow's end.
 struct ReadRule {
   std::span<const uint32_t> hashes = {};
@@ -66,13 +69,14 @@ struct ReadRule {
   std::span<const screen_space_shadows::SunRead> game = {};
 };
 
+constexpr screen_space_shadows::SunRead NO_LIGHT = {uint8_t{0}, 1.f};
 constexpr screen_space_shadows::SunRead BARE = {uint8_t{0}, 0.f};
 constexpr screen_space_shadows::SunRead ONCE = {uint8_t{1}, 0.f};
 constexpr screen_space_shadows::SunRead SQUARED = {uint8_t{2}, 0.f};
 
-constexpr std::array<screen_space_shadows::SunRead, 5> ORDER_OVERLAY_BARE = {ONCE, ONCE, ONCE, ONCE, BARE};
+constexpr std::array<screen_space_shadows::SunRead, 5> ORDER_OVERLAY_BARE = {ONCE, ONCE, ONCE, ONCE, NO_LIGHT};
 // The campaign's shaders have its first three reads.
-constexpr std::array<screen_space_shadows::SunRead, 5> SEA_STRENGTHS = {{{uint8_t{1}, 0.15f}, ONCE, ONCE, {uint8_t{1}, 0.2f}, BARE}};
+constexpr std::array<screen_space_shadows::SunRead, 5> SEA_STRENGTHS = {{{uint8_t{1}, 0.15f}, ONCE, ONCE, {uint8_t{1}, 0.2f}, NO_LIGHT}};
 // Last the fog's read, which some builds do not have.
 constexpr std::array<screen_space_shadows::SunRead, 4> RIVER_STRENGTHS = {BARE, ONCE, ONCE, BARE};
 constexpr std::array<screen_space_shadows::SunRead, 5> SKIN_STRENGTHS = {ONCE, SQUARED, SQUARED, ONCE, BARE};

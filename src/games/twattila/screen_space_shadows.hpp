@@ -131,8 +131,9 @@ static uint32_t foliage_material_bit = 0;
 static uint32_t sun_colour_register = 1;
 
 // One read of the sun's colour under a rule of its own (Patch's `reads`): its power k (0 to 2) and floor f, the read x
-// (f + (1 - f) v)^k at the visibility v = 1 - t49. {1, 0}: the whole light once. A pair, spelled out in Patch's signature:
-// the tests take Patch's text alone.
+// (f + (1 - f) v)^k at the visibility v = 1 - t49. {1, 0}: the whole light once; {0, 0}: light without the shadow, still
+// through t50's filter; {0, 1}: no light, the game's own operand. A pair, spelled out in Patch's signature: the tests take
+// Patch's text alone.
 using SunRead = std::pair<uint8_t, float>;
 
 namespace internal {
@@ -259,8 +260,8 @@ static std::vector<ID3D11ComputeShader*>* pick_log = nullptr;
 // - `reads` (with `end_site` and `shadowless` alone): a rule (SunRead) for each read of the sun's colour in code order, the
 //   fog's counted too (its rule unused). In rC x rT's place each distinct one with a power gets a temp after rC,
 //   mad rT.y, rT.x, l(1 - f), l(f) (a floor) / mul rT.y, factor, factor (power 2) / mul rK.xyz, rC.xyzx, factor, and its
-//   reads that temp; power 0 reads rC, the sun's colour through t50's filter without the shadow. Another number of reads
-//   than the shader has: empty. None given: every read from rC x rT.
+//   reads that temp; {0, 0} reads rC, the sun's colour through t50's filter without the shadow; {0, 1} keeps the game's
+//   operand, as the fog's read. Another number of reads than the shader has: empty. None given: every read from rC x rT.
 // Empty: not such a shader.
 inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = false, uint32_t colour_register = 1,
                                   bool declare_position = false, bool end_site = false, bool shadowless = false,
@@ -386,7 +387,8 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
       if (operand_length == 0) break;
       const bool sun_colour = operand.type == TYPE_CONSTANT_BUFFER && operand.index[0] == lighting_slot && operand.index[1] == colour_register;
       sun_reads += sun_colour ? 1 : 0;
-      if (sun_colour && !fog_read) {
+      const bool no_light = sun_colour && sun_reads <= reads.size() && reads[sun_reads - 1] == std::pair(uint8_t{0}, 1.f);
+      if (sun_colour && !fog_read && !no_light) {
         const bool reads_w = (operand.mode == 1) ? std::ranges::any_of(std::array{0u, 2u, 4u, 6u}, [&](uint32_t shift) { return ((operand.select >> shift) & 3) == 3; })
                                                  : (operand.mode == 2 && operand.select == 3);
         if (operand.relative || reads_w) {
@@ -1773,6 +1775,12 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
         s << (ruled ? " does not read the sun's colour as its rule has it: not patched." : " has no shadow to patch.");
       } else {
         s << ((shadowless || whole_light) ? " patched on its sun colour" : " patched") << (shadowless ? " (a shadows-off build)." : ".");
+      }
+      if (sun_reads != runtime.sun_reads.end()) {
+        // The strengths tell NVIDIA's form from the game's (forward_shadows.hpp READ_RULES).
+        s << (ruled ? " Its rule, each read's power and floor:" : " NOT under its rule (not on the whole light):");
+        for (const auto& [power, floor] : sun_reads->second) s << ' ' << uint32_t{power} << '/' << floor;
+        s << '.';
       }
       // Its diffuse ambient for Path-Traced Ambient (on the shadow's patch, else on the game's code).
       bool foliage = false;
