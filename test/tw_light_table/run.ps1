@@ -1,5 +1,5 @@
 # The place table (tests.cpp, R-802 step W): its maker on the processor with one fault each in copies of rt_light_table.hpp,
-# and Attila's 20 high-definition light shaders with its rule on the graphics card, under a shared ticket of tools\tw's GPU
+# and Attila's 40 light shaders with its rule on the graphics card, under a shared ticket of tools\tw's GPU
 # lock. Every fault must be caught. amd64.
 # -Before: src\games\twattila as it was before the rule (a folder; 'git archive' of the commit), the reference of "without the
 # helper's answer nothing changes". -Out: the test program's folder. -Log: a renodx_light_records file ('' = night1's of 12-18;
@@ -40,8 +40,8 @@ if ($Step -ne 'run') {
     @('cells_cut_toward_zero', 'std::floor(metres)', 'std::trunc(metres)'),
     @('first_entry_off', 'buckets[bucket] = next;', 'buckets[bucket] = next + 1;'),
     @('last_entry_missing', 'buckets[bucket] += 1u << RT_LIGHT_TABLE_COUNT_SHIFT;', 'if (index + 1 < count) buckets[bucket] += 1u << RT_LIGHT_TABLE_COUNT_SHIFT;'),
-    @('kept_too_far', 'MADE_AGAIN_DISTANCE = 0.05f', 'MADE_AGAIN_DISTANCE = 0.07f'),
-    @('made_too_near', 'MADE_AGAIN_DISTANCE = 0.05f', 'MADE_AGAIN_DISTANCE = 0.03f'),
+    @('kept_too_far', 'MADE_AGAIN_DISTANCE = dlaa_helper::SHAKEN_LIGHT_DISTANCE', 'MADE_AGAIN_DISTANCE = 0.03f'),
+    @('made_too_near', 'MADE_AGAIN_DISTANCE = dlaa_helper::SHAKEN_LIGHT_DISTANCE', 'MADE_AGAIN_DISTANCE = 0.01f'),
     @('kept_too_long_a_reach', 'MADE_AGAIN_REACH = 0.05f', 'MADE_AGAIN_REACH = 0.07f'),
     @('made_for_every_flicker', 'MADE_AGAIN_REACH = 0.05f', 'MADE_AGAIN_REACH = 0.03f'),
     @('one_torch_for_two', 'taken_[index] != 0 || ', ''),

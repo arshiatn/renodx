@@ -10,13 +10,15 @@
 
 // The torches that left the view stay in the list (R-2521): the game hands over only the torches it draws, so a wall, a
 // puddle or a path would lose the light of every torch behind the camera (Constantinople: 648 in one second of a turn).
-// [NV: RTX Remix's anti-culling for lights, rtx_light_manager.cpp:109-140 and :149-186: a light the game no longer hands over
-// is kept while its sphere lies outside the camera's frustum, for at most 1,000 frames (rtx_options.h:677
-// numFramesToExtendLightLifetime).]
+// [NV: RTX Remix's anti-culling for lights, rtx_light_manager.cpp:121-131 and :149-186: a light the game no longer hands over
+// is kept while its sphere lies outside the camera's frustum: for 1,000 frames (rtx_options.h:677
+// numFramesToExtendLightLifetime), one that stood unchanged for 50 without an end (:129).]
 // [OURS: the option, off by default there: Remix's default keeps by time alone, 100 frames, or for good what stood that long;
 // a torch put out in full view would burn on.]
-// [OURS: one that is missing inside the view goes at once, one that moved is not kept: that is Remix's rule for its moving
-// lights (:118-123). Its option keeps those too outside the view; a carried torch would then burn on where it was last seen.]
+// [OURS: one that is missing inside the view goes at once.]
+// [OURS, the two rules put together: standing torches by the option, moving ones by the default (:124-128: gone at once). With
+// the option a moving one stays where it was last seen: men who walk out of a still view one behind the other would leave a heap
+// of torches at its edge. No torch moved in the logs of 12-18.]
 
 #include <algorithm>
 #include <array>
@@ -36,13 +38,17 @@
 namespace twattila::kept_lights {
 
 inline constexpr uint64_t KEPT_FRAMES = 1000;
+// One drawn with the same place and reach in so many frames in a row is kept past them too, until its place is looked at
+// [NV: a light that slept is never let go for its age, rtx_light_manager.cpp:129 with :692 and :602; the number:
+// rtx_options.h:1530, :633]. A fire's reach pulses, so it does not sleep.
+inline constexpr uint32_t SLEEP_FRAMES = 50;
 // A torch that moved within so many of the frames it was last seen in is not kept. [OURS]
 inline constexpr uint32_t MOVED_FRAMES = 10;
-// How far inside the view's edge a torch still counts as outside, a share of its depth or, where that is more, of how far
-// aside it stands: the game tests its own camera, ours can be off by the frame's jitter (half a pixel of a 1,280 wide picture:
-// 0.0008), which turns the edge about the eye. By the depth alone a torch beside the camera got next to none. [OURS; for such
-// differences Remix has a scale on the frustum's angle, rtx_options.h:678.] Without it a torch at the very edge would be taken
-// for burnt out.
+// How far inside the view's edge a torch still counts as outside, a share of the largest of |x|, |y| and |w| in clip space:
+// the game tests its own camera, ours can be off by the frame's jitter (half a pixel of a 1,280 wide picture: 0.0008). That
+// moves a side by such a share of the torch's depth and of its reach, and at the edge |x| or |w| is at least half the reach.
+// [OURS; for such differences Remix has a scale on the frustum's angle, rtx_options.h:678.] Without it a torch at the very edge
+// would be taken for burnt out.
 inline constexpr float EDGE_SLACK = 0.002f;
 
 // `Light`: its `light` is xyz the place, w the reach (rt_core.hpp LocalLight).
@@ -57,7 +63,7 @@ class KeptLights {
     const std::array<float, 16> camera = view_projection.value_or(std::array<float, 16>{});
     if (!view_projection) {
       drawn_.clear();
-      steady_.clear();
+      known_.clear();
       kept_.clear();
     }
     const std::array<std::array<float, 4>, 6> planes = Planes(camera);
@@ -72,16 +78,28 @@ class KeptLights {
     };
 
     MatchDrawn(drawn);
-    now_steady_.assign(drawn.size(), MOVED_FRAMES);
+    now_known_.clear();
+    for (const Light& light : drawn) now_known_.push_back({.stood = light.light});
     const size_t kept_before = kept_.size();
     for (size_t before = 0; before < drawn_.size(); ++before) {
       const std::array<float, 4>& light = drawn_[before].light;
       const uint32_t now = to_now_[before];
-      const bool stands = steady_[before] >= MOVED_FRAMES;
+      const Known& known = known_[before];
+      const bool stands = known.steady >= MOVED_FRAMES;
       if (now != dlaa_helper::NO_MATCHING_LIGHT) {
+        if (light == drawn[now].light) {
+          now_known_[now] = {.stood = known.stood, .steady = std::min(known.steady + 1, MOVED_FRAMES), .unchanged = std::min(known.unchanged + 1, SLEEP_FRAMES)};
+          continue;
+        }
         if (Distance(light, drawn[now].light) <= dlaa_helper::SHAKEN_LIGHT_DISTANCE
             && std::abs(light[3] - drawn[now].light[3]) <= RT_LIGHT_MATCH_REACH * std::max(light[3], drawn[now].light[3])) {
-          now_steady_[now] = std::min(steady_[before] + 1, MOVED_FRAMES);
+          // Shaken or carried: by how far it is from where its count began. From one frame to the next a walking man's torch
+          // moves less than 2 cm above 75 frames a second.
+          if (Distance(known.stood, drawn[now].light) <= dlaa_helper::SHAKEN_LIGHT_DISTANCE) {
+            now_known_[now] = {.stood = known.stood, .steady = std::min(known.steady + 1, MOVED_FRAMES)};
+          } else {
+            now_known_[now].steady = 0;
+          }
           continue;
         }
         // MatchLights took the other light of one place, or the nearest new torch within 3 m, for this one. A kept one may
@@ -89,11 +107,11 @@ class KeptLights {
         // edge took it and brought the other.
         is_new_[now] = 1;
         if (!stands || !outside(light)) {
-          now_steady_[now] = 0;
+          now_known_[now].steady = 0;
           continue;
         }
       }
-      if (stands && outside(light)) kept_.push_back({.light = drawn_[before], .seen = last_frame_});
+      if (stands && outside(light)) kept_.push_back({.light = drawn_[before], .seen = last_frame_, .unchanged = known.unchanged});
     }
     const auto place_x = [](const Kept& kept) { return kept.light.light[0]; };
     if (kept_.size() != kept_before) {
@@ -120,12 +138,15 @@ class KeptLights {
       }
       if (nearest != kept_.size()) {
         returned_[nearest] = 1;
-        now_steady_[now] = MOVED_FRAMES;
+        // One that comes back as it was goes on sleeping.
+        now_known_[now] = {.stood = light, .unchanged = (kept_[nearest].light.light == light) ? kept_[nearest].unchanged : 0};
       }
     }
     size_t left = 0;
     for (size_t index = 0; index < kept_.size(); ++index) {
-      if (returned_[index] != 0 || kept_[index].seen + KEPT_FRAMES <= frame || !outside(kept_[index].light.light)) continue;
+      const Kept& kept = kept_[index];
+      const bool too_old = kept.unchanged < SLEEP_FRAMES && kept.seen + KEPT_FRAMES <= frame;
+      if (returned_[index] != 0 || too_old || !outside(kept.light.light)) continue;
       kept_[left++] = kept_[index];
     }
     kept_.resize(left);
@@ -138,17 +159,28 @@ class KeptLights {
     }
 
     drawn_.assign(drawn.begin(), drawn.end());
-    std::swap(steady_, now_steady_);
+    std::swap(known_, now_known_);
     last_frame_ = frame;
     lights_ = drawn_;
     for (const Kept& kept : kept_) lights_.push_back(kept.light);
     return lights_;
   }
 
+  // The last call's result.
+  const std::vector<Light>& Lights() const { return lights_; }
+
  private:
   struct Kept {
     Light light;
-    uint64_t seen;  // the last frame the game drew it in
+    uint64_t seen;       // the last frame the game drew it in
+    uint32_t unchanged;  // Known's
+  };
+  // What is known of a drawn torch: where its count began, the frames it was seen in since it last moved (MOVED_FRAMES at most;
+  // a new one stands), those in a row in which nothing of it changed (SLEEP_FRAMES at most).
+  struct Known {
+    std::array<float, 4> stood = {};
+    uint32_t steady = MOVED_FRAMES;
+    uint32_t unchanged = 0;
   };
 
   static float Distance(const std::array<float, 4>& a, const std::array<float, 4>& b) {
@@ -220,13 +252,13 @@ class KeptLights {
     }
   }
 
-  std::vector<Light> drawn_;      // the last readback's
-  std::vector<uint32_t> steady_;  // for each of them the frames it was seen in since it last moved, MOVED_FRAMES at most
+  std::vector<Light> drawn_;  // the last readback's
+  std::vector<Known> known_;  // for each of them
   uint64_t last_frame_ = 0;
   std::vector<Kept> kept_;  // by x
   std::vector<Light> lights_;
   // Kept between calls for their room.
-  std::vector<uint32_t> now_steady_;
+  std::vector<Known> now_known_;
   std::vector<uint8_t> returned_;
   std::vector<uint32_t> to_now_;  // of the last readback's torches, in this one
   std::vector<uint8_t> is_new_;   // of this one's: no torch of the last readback stood there
@@ -235,6 +267,71 @@ class KeptLights {
   std::vector<dlaa_helper::LightPlace> rest_before_places_;
   std::vector<dlaa_helper::LightPlace> rest_now_places_;
   dlaa_helper::LightMaps maps_;
+};
+
+// What a readback buffer's lights belong to: the frame they were drawn in and its picture, another number after each cut or
+// gap; 0: never filled.
+struct LightsFill {
+  uint64_t frame = 0;
+  uint64_t picture = 0;
+};
+
+// KeptLights behind a readback that comes frames after its draws. The readback turns once in every frame that draws the
+// scene, also one without a light draw (its list is then empty), or a torch put out alone in the view would burn on for good.
+// A cut is a number that goes with each fill, not a mark on one: a fill that can't be read would take the mark with it.
+// Not thread-safe (its caller's lock).
+template <typename Light>
+class LightHistory {
+ public:
+  // The frame's turn: what to keep beside the buffer it fills. `cut`: the picture jumped from the last frame's; a gap in the
+  // frames (a loading screen, another battle) counts as one.
+  LightsFill BeginFrame(uint64_t frame, bool cut) {
+    if (cut || picture_ == 0 || last_frame_ + 1 != frame) ++picture_;
+    last_frame_ = frame;
+    return {.frame = frame, .picture = picture_};
+  }
+
+  // The main view of a frame that is traced, before or after its turn.
+  void NoteView(const std::array<float, 16>& view_projection, uint64_t frame) {
+    views_[frame % views_.size()] = {.view_projection = view_projection, .frame = frame};
+  }
+
+  // The main view of a frame of late; none: it was not traced.
+  std::optional<std::array<float, 16>> ViewOf(uint64_t frame) const {
+    const View& view = views_[frame % views_.size()];
+    return (view.frame == frame) ? std::optional(view.view_projection) : std::nullopt;
+  }
+
+  // A buffer read: the torches the game drew in the main view in `fill`'s frame (each once), also when they are none. A frame
+  // that was not traced has no view: the list stays, nothing is judged.
+  void TakeIn(std::span<const Light> drawn, const LightsFill& fill) {
+    if (fill.picture == 0) return;
+    const std::optional<std::array<float, 16>> view = ViewOf(fill.frame);
+    const bool cut = std::exchange(picture_taken_, fill.picture) != fill.picture;
+    if (!cut && !view) return;
+    // The first frame after a cut starts the list again [NV: rtx_scene_manager.cpp:2901-2905, :794-797].
+    kept_.Update(drawn, cut ? std::nullopt : view, fill.frame);
+  }
+
+  // While nobody wants the list; the turns go on, so a cut in that time is seen.
+  void Clear() {
+    kept_ = {};
+    picture_taken_ = 0;
+  }
+
+  // The drawn torches of the last readback, then the kept ones.
+  const std::vector<Light>& Lights() const { return kept_.Lights(); }
+
+ private:
+  struct View {
+    std::array<float, 16> view_projection = {};
+    uint64_t frame = std::numeric_limits<uint64_t>::max();
+  };
+  std::array<View, 8> views_;  // more than the readback is late
+  uint64_t last_frame_ = 0;
+  uint64_t picture_ = 0;
+  uint64_t picture_taken_ = 0;
+  KeptLights<Light> kept_;
 };
 
 }  // namespace twattila::kept_lights

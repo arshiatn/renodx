@@ -1201,7 +1201,8 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   run(first_pass(own_file, {3, 2}), 0.25f, 384, 1, "3 looked at, 2 rays");
   run(first_pass(own_file, {3, 1}), 0.25f, 384, 1, "3 looked at, 1 ray");
   run(first_pass(own_file, {5, 1}), 1.f, 3072, 256, "5 looked at, 1 ray");
-  // b3's end (rt_camera.hlsli) as this build sees it: behind the SHaRC block, whether or not the build reads that.
+  // b3's end (rt_camera.hlsli) as this build sees it: where the host writes (rt_d3d12.hpp PathConstants), behind the SHaRC
+  // block, whether or not the build reads that.
   const auto last_two = [&](const std::string& file) {
     const gpu::Pass pass = gpu->Compile(file, "main", flags_of({3, 2}));
     ID3D12ShaderReflectionConstantBuffer* const camera = pass.reflection->GetConstantBufferByName("Paths");
@@ -1209,11 +1210,10 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
       D3D12_SHADER_VARIABLE_DESC variable = {};
       return FAILED(camera->GetVariableByName(name)->GetDesc(&variable)) ? 0u : variable.StartOffset;
     };
-    const uint32_t numbers = offset("sharc_jitter");  // SHaRC's other run-time numbers, where they are merged
-    const uint32_t behind = (numbers != 0) ? numbers + 8 : offset("sharc_scene_scale") + 4;
+    const uint32_t behind = offset("sharc_jitter") + 8;
     D3D12_SHADER_INPUT_BIND_DESC bind = {};
     pass.reflection->GetResourceBindingDescByName("Paths", &bind);
-    return std::tuple(bind.BindPoint == 3 && bind.Space == 0 && behind >= 184 && offset("neeat_firefly_threshold") == behind && offset("neeat_firefly_training") == behind + 4,
+    return std::tuple(bind.BindPoint == 3 && bind.Space == 0 && offset("neeat_firefly_threshold") == 232 && offset("neeat_firefly_training") == 236,
                       std::format("b{} space {}, bytes {} and {}, SHaRC's end at {}", bind.BindPoint, bind.Space, offset("neeat_firefly_threshold"), offset("neeat_firefly_training"), behind));
   };
   const auto [placed, places] = last_two(own_file);

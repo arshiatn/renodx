@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// The place table (R-802 step W): its maker (rt_light_table.hpp) on the processor, and Attila's 20 high-definition light
+// The place table (R-802 step W): its maker (rt_light_table.hpp) on the processor, and Attila's 40 light
 // shaders with its rule (rt_local_lights.hlsli, RT_LIGHT_LIST) on the graphics card. run.ps1 also builds this against
 // copies of the maker with one fault each: those must fail. The shader rule's faults are in here.
 // tests.exe maker [<a renodx_light_records file>]    the processor's part
@@ -127,11 +127,11 @@ void Maker(const std::string& log) {
   };
   after("the same torches", false, [](std::vector<Light>*) {});
   after("in another order", false, [&](std::vector<Light>* list) { std::ranges::shuffle(*list, random); });
-  after("one torch moved by 4 cm, the order other", false, [&](std::vector<Light>* list) {
-    (*list)[77][0] += 0.04f;
+  after("one torch moved by 1.5 cm, the order other", false, [&](std::vector<Light>* list) {
+    (*list)[77][0] += 0.015f;
     std::ranges::shuffle(*list, random);
   });
-  after("one torch moved by 6 cm", true, [](std::vector<Light>* list) { (*list)[77][0] += 0.06f; });
+  after("one torch moved by 2.5 cm", true, [](std::vector<Light>* list) { (*list)[77][0] += 0.025f; });
   after("one reach 4 % longer", false, [](std::vector<Light>* list) { (*list)[77][3] *= 1.04f; });
   after("one reach 6 % longer", true, [](std::vector<Light>* list) { (*list)[77][3] *= 1.065f; });
   after("one torch gone", true, [](std::vector<Light>* list) { list->pop_back(); });
@@ -144,10 +144,10 @@ void Maker(const std::string& log) {
   walked.Update(walking);
   int made_at = 0;
   for (int step = 1; step <= 5 && made_at == 0; ++step) {
-    walking[9][2] += 0.02f;
+    walking[9][2] += 0.008f;
     if (walked.Update(walking)) made_at = step;
   }
-  Report(made_at == 3, std::format("a torch carried 2 cm a frame: made again at frame {}", made_at));
+  Report(made_at == 3, std::format("a torch carried 0.8 cm a frame: made again at frame {}", made_at));
   LightTable none;
   Report(none.Update(std::vector<Light>{}) && !Listed(none.Words(), {0.f, 0.f, 0.f, 4.f}) && !none.Update(std::vector<Light>{}), "no torch: an empty table, once");
 
@@ -224,7 +224,7 @@ struct Shader {
   int number;
   std::filesystem::path path;
 };
-std::vector<Shader> HighDefinition(const std::filesystem::path& folder) {
+std::vector<Shader> LightShaders(const std::filesystem::path& folder) {
   std::vector<Shader> shaders;
   for (const auto& entry : std::filesystem::directory_iterator(folder / "shaders")) {
     const std::string name = entry.path().filename().string();
@@ -233,7 +233,7 @@ std::vector<Shader> HighDefinition(const std::filesystem::path& folder) {
     std::string head;
     std::string line;
     for (int count = 0; count < 5 && std::getline(file, line); ++count) head += line;
-    if (head.find(" highdef") != std::string::npos) shaders.push_back({std::stoi(name.substr(10, 2)), entry.path()});
+    if (head.find(" highdef") != std::string::npos || head.find(" lowdef") != std::string::npos) shaders.push_back({std::stoi(name.substr(10, 2)), entry.path()});
   }
   std::ranges::sort(shaders, {}, &Shader::number);
   return shaders;
@@ -290,9 +290,9 @@ int Compile(const std::filesystem::path& now, const std::filesystem::path& befor
     }
     std::ofstream(cache / std::format("pointlight{:02}_{}.cso", shader.number, rule), std::ios::binary).write(static_cast<const char*>(code->GetBufferPointer()), static_cast<std::streamsize>(code->GetBufferSize()));
   };
-  const std::vector<Shader> shaders = HighDefinition(now);
-  const std::vector<Shader> old_shaders = HighDefinition(before);
-  Report(shaders.size() == 20 && old_shaders.size() == 20, std::format("high-definition light shaders: {} now, {} before", shaders.size(), old_shaders.size()));
+  const std::vector<Shader> shaders = LightShaders(now);
+  const std::vector<Shader> old_shaders = LightShaders(before);
+  Report(shaders.size() == 40 && old_shaders.size() == 40, std::format("light shaders: {} now, {} before", shaders.size(), old_shaders.size()));
   for (const Shader& shader : shaders) build(now, shader, "new", nullptr);
   for (const Shader& shader : old_shaders) build(before, shader, "old", nullptr);
   for (const Fault& fault : FAULTS) {
@@ -617,7 +617,7 @@ void OnCard(const std::filesystem::path& cache) {
     Report(lit * 10 >= size_t{SIZE} * SIZE * 9 && wrong == 0, std::format("pointlight{:02}: {} of {} pixels lit, {} of {} cases wrong{}", number, lit, SIZE * SIZE, wrong, cases.size(), wrong != 0 ? ", first: " + first : ""));
     if (TakesFaults(number)) loaded.push_back({number, {now, old}});
   }
-  Report(shaders == 20 && loaded.size() == 2, std::format("{} shaders", shaders));
+  Report(shaders == 40 && loaded.size() == 2, std::format("{} shaders", shaders));
   for (const Fault& fault : FAULTS) {
     std::string caught;
     bool all = true;

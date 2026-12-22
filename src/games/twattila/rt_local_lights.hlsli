@@ -5,8 +5,8 @@
 
 // Ray-traced local light shadows in the games' light passes (rt_core.hpp BindLocalLights; the helper's rt_trace traces
 // them at the render pixels): t42 the lit bits of this frame's traced lights, b9 their world positions and count (b12 is
-// the render scale's: render_scale.hlsli), t60 the place table of the whole list (RT_LIGHT_LIST). Up to 128 lights (bridge v31): each 8 x 8 tile of t42 traces its own 32 (its
-// list in t42's rows from b9's z down: tile (x, y)'s 8 words at column x * 4 + (word & 3), row z + y * 2 + (word >> 2),
+// the render scale's: render_scale.hlsli), t60 the place table of the whole list (RT_LIGHT_LIST).
+// Up to 128 lights (bridge v31): each 8 x 8 tile of t42 traces its own 32 (its list in t42's rows from b9's z down: tile (x, y)'s 8 words at column x * 4 + (word & 3), row z + y * 2 + (word >> 2),
 // a light's index a byte each in the list's order, 0xFF past its end) and the pixel's bits are the list's order. z 0
 // (screen-space torch shadows): the bits are the first 32 lights' own. A light not traced at the pixel, or nothing
 // bound, stays as the game draws it.
@@ -28,8 +28,8 @@ cbuffer rt_local_lights : register(b9) {
 static const uint RT_LIGHT_WORDS_RATIO = 1u;
 static const uint RT_LIGHT_WORDS_DI = 2u;
 #if defined(RT_LIGHT_LIST)
-// The frame asked for a picker over the whole list of torches (Torch and Fire Lights "All"; Attila's high-definition light
-// shaders alone define RT_LIGHT_LIST). The helper's answer is in the mask: RT_LIGHT_LIST_MARKER at the tile lists' first
+// The frame asked for a picker over the whole list of torches (Torch and Fire Lights "All"; Attila's light shaders alone
+// define RT_LIGHT_LIST). The helper's answer is in the mask: RT_LIGHT_LIST_MARKER at the tile lists' first
 // texel; without it (it fell back) the frame's words are the other two bits'.
 static const uint RT_LIGHT_WORDS_ALL = 4u;
 #include "./rt_light_table.h"

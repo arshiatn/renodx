@@ -14,6 +14,7 @@
 #include <wrl/client.h>
 
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -114,5 +115,8 @@ class Readback {
   size_t next_ = 0;
   float grey_ = 0.f;
 };
+
+// The frame's grey, from the anti-aliasing's reading of the points to the trace (each has a lock of its own).
+inline std::atomic<float> latest = 0.f;
 
 }  // namespace twattila::middle_grey

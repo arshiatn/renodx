@@ -31,6 +31,8 @@
 namespace {
 
 using twattila::kept_lights::KeptLights;
+using twattila::kept_lights::LightHistory;
+using twattila::kept_lights::LightsFill;
 
 struct Torch {
   std::array<float, 4> light;
@@ -101,12 +103,14 @@ struct Step {
   Lights drawn;
   std::optional<Registers> camera;
   uint64_t frames = 1;
+  uint64_t skipped = 0;  // frames without a readback before it
 };
 void Case(const std::string& what, const std::vector<Step>& steps, const std::multiset<int>& want) {
   KeptLights<Torch> kept;
   uint64_t frame = 100;
   std::multiset<int> got;
   for (const Step& step : steps) {
+    frame += step.skipped;
     for (uint64_t repeat = 0; repeat < step.frames; ++repeat) got = Names(kept.Update(Sorted(step.drawn), step.camera, frame++));
   }
   std::string names;
@@ -124,6 +128,19 @@ void KnownAnswers() {
   Case("a full turn: each torch once", {{{near_one, far_one}, AHEAD, 12}, {{}, BEHIND, 5}, {{near_one, far_one}, AHEAD, 2}}, {1, 2});
   Case("999 frames out of view: still there", {{{near_one}, AHEAD, 12}, {{}, BEHIND, 999}}, {1});
   Case("1,000 frames out of view: gone", {{{near_one}, AHEAD, 12}, {{}, BEHIND, 1000}}, {});
+  Case("one that stood unchanged for 50 frames sleeps: there after 5,000 frames", {{{near_one}, AHEAD, 51}, {{}, BEHIND, 5000}}, {1});
+  Case("for 49: gone after 1,000", {{{near_one}, AHEAD, 50}, {{}, BEHIND, 1000}}, {});
+  Case("one that slept comes back for a moment: still there after 5,000 frames", {{{near_one}, AHEAD, 51}, {{}, BEHIND, 5}, {{near_one}, AHEAD, 1}, {{}, BEHIND, 5000}}, {1});
+  Case("one that slept, put out while the camera looked away: gone when its place is seen", {{{near_one}, AHEAD, 51}, {{}, BEHIND, 5000}, {{}, AHEAD}}, {});
+  std::vector<Step> fire;
+  for (int step = 0; step < 80; ++step) fire.push_back({{{{3, 0, 20, 4.f + 0.05f * static_cast<float>(step % 5)}, 1}}, AHEAD});
+  fire.push_back({{}, BEHIND, 999});
+  Case("a fire that pulsed for 80 frames: there after 999", fire, {1});
+  fire.back().frames = 1000;
+  Case("gone after 1,000", fire, {});
+  Case("999 frames since it was drawn, 499 of them without a readback: still there", {{{near_one}, AHEAD, 12}, {{}, BEHIND, 500, 499}}, {1});
+  Case("1,000 frames since it was drawn, 499 of them without a readback: gone", {{{near_one}, AHEAD, 12}, {{}, BEHIND, 501, 499}}, {});
+  Case("torches above and below the view stay", {{{{{0, 30, 20, 4}, 1}, {{0, -30, 20, 4}, 2}}, AHEAD, 12}, {{}, AHEAD, 5}}, {1, 2});
   Case("a camera cut forgets the kept ones", {{{near_one}, AHEAD, 12}, {{}, BEHIND, 2}, {{}, std::nullopt}, {{}, BEHIND}}, {});
   Case("a cut at the very readback that lacks it", {{{near_one}, AHEAD, 12}, {{}, std::nullopt}, {{}, BEHIND}}, {});
   Case("a torch 1.5 m from where one stood before the cut is another one, not that one moved", {{{{{3, 0, 20, 4}, 1}}, AHEAD, 12}, {{{{4.5f, 0, 20, 4}, 2}}, std::nullopt}, {{}, BEHIND}}, {2});
@@ -169,6 +186,14 @@ void KnownAnswers() {
   Case("nor 9 frames after it stopped", carried, {});
   carried[carried.size() - 2].frames = 10;
   Case("10 frames after it stopped it is a standing torch", carried, {1});
+  std::vector<Step> walked;
+  for (int step = 0; step < 40; ++step) walked.push_back({{{{0.015f * static_cast<float>(step), 0, 20, 4}, 1}}, AHEAD});
+  walked.push_back({{}, BEHIND});
+  Case("a torch carried 1.5 cm a frame (a walking man at 100 frames a second) is not kept", walked, {});
+  std::vector<Step> shaken;
+  for (int step = 0; step < 40; ++step) shaken.push_back({{{{0.015f * static_cast<float>(step % 2), 0, 20, 4}, 1}}, AHEAD});
+  shaken.push_back({{}, BEHIND});
+  Case("one that shakes by 1.5 cm is", shaken, {1});
   // The view's edge takes one torch and brings another 2 m beside it in the same readback (a camera that rolls).
   Case("one torch leaves as another comes in 2 m beside it: both", {{{{{25, 0, 20, 4}, 1}}, turned, 12}, {{{{25, 2, 20, 9}, 2}}, AHEAD}}, {1, 2});
 
@@ -252,6 +277,144 @@ void Town() {
   Report(missing == 0 && twice == 0 && late == 0 && drawn_least > 100.,
          std::format("a town of {} torches, two full turns with a jittered camera, a seventh put out: missing {}, twice {}, still burning in view {} (least drawn {}){}", town.size(), missing,
                      twice, late, drawn_least, first_missing));
+}
+
+// The add-on's readback (rt_scene.hpp PointLightReadback): 3 buffers, turned once in every frame that draws the scene, each
+// read when its turn comes again.
+class Ring {
+ public:
+  // `camera` null: the frame is not traced. `wanted`: the list is asked for.
+  void Frame(uint64_t frame, const std::optional<Registers>& camera, bool cut, const Lights& drawn, bool wanted = true) {
+    Buffer& buffer = buffers_[next_];
+    next_ = (next_ + 1) % buffers_.size();
+    if (wanted) {
+      history_.TakeIn(buffer.drawn, buffer.fill);
+    } else {
+      history_.Clear();
+    }
+    buffer = {.drawn = Sorted(drawn), .fill = history_.BeginFrame(frame, cut)};
+    if (camera) history_.NoteView(*camera, frame);
+  }
+  const Lights& Now() const { return history_.Lights(); }
+
+ private:
+  struct Buffer {
+    Lights drawn;
+    LightsFill fill;
+  };
+  std::array<Buffer, 3> buffers_;
+  size_t next_ = 0;
+  LightHistory<Torch> history_;
+};
+
+enum class Kind : uint8_t {
+  PLAIN,
+  CUT,       // in its first frame
+  NO_SCENE,  // no scene drawn: no turn
+  OFF,       // the list not asked for; a cut in its first frame
+};
+struct RingStep {
+  Lights drawn;
+  std::optional<Registers> camera;
+  uint64_t frames = 1;
+  Kind kind = Kind::PLAIN;
+};
+void RingCase(const std::string& what, const std::vector<RingStep>& steps, const std::multiset<int>& want) {
+  Ring ring;
+  uint64_t frame = 100;
+  for (const RingStep& step : steps) {
+    for (uint64_t repeat = 0; repeat < step.frames; ++repeat, ++frame) {
+      if (step.kind == Kind::NO_SCENE) continue;
+      ring.Frame(frame, step.camera, repeat == 0 && step.kind != Kind::PLAIN, step.drawn, step.kind != Kind::OFF);
+    }
+  }
+  std::string names;
+  const std::multiset<int> got = Names(ring.Now());
+  for (const int name : got) names += std::format(" {}", name);
+  Report(got == want, std::format("readback: {}: the list holds{}", what, names.empty() ? " nothing" : names));
+}
+
+void Readbacks() {
+  const Torch one = {{3, 0, 20, 4}, 1};
+  const Torch two = {{-5, 0, 40, 11}, 2};
+  const Torch behind = {{3, 0, -20, 4}, 3};
+  RingCase("the only torch in the view put out: 3 frames later still there", {{{one}, AHEAD, 12}, {{}, AHEAD, 3}}, {1});
+  RingCase("then gone", {{{one}, AHEAD, 12}, {{}, AHEAD, 4}}, {});
+  RingCase("no torch in the view for 50 frames: those behind stay", {{{one, two}, AHEAD, 12}, {{}, BEHIND, 50}}, {1, 2});
+  RingCase("put out while the camera looked away, seen again with no other torch there: gone", {{{one}, AHEAD, 12}, {{}, BEHIND, 20}, {{}, AHEAD, 4}}, {});
+  RingCase("a cut to a view without torches", {{{one}, AHEAD, 12}, {{}, BEHIND, 5, Kind::CUT}}, {});
+  RingCase("a cut to other torches: only they", {{{one, two}, AHEAD, 12}, {{behind}, BEHIND, 8, Kind::CUT}}, {3});
+  RingCase("a cut in a frame that is not traced", {{{one}, AHEAD, 12}, {{}, std::nullopt, 1, Kind::CUT}, {{}, BEHIND, 5}}, {});
+  RingCase("a night battle, 10 frames without a scene, a day battle: empty", {{{one, two}, AHEAD, 12}, {{}, std::nullopt, 10, Kind::NO_SCENE}, {{}, BEHIND, 4}}, {});
+  RingCase("20 frames that are not traced: nothing lost", {{{one, two}, AHEAD, 12}, {{}, BEHIND, 10}, {{}, std::nullopt, 20}, {{}, BEHIND, 5}}, {1, 2});
+  RingCase("the camera turns away in frames that are not traced: nothing judged by an older one", {{{one}, AHEAD, 12}, {{}, std::nullopt, 3}, {{}, BEHIND, 5}}, {1});
+  RingCase("the list off, a cut meanwhile, on again: empty", {{{one}, AHEAD, 12}, {{}, BEHIND, 10, Kind::OFF}, {{}, BEHIND, 8}}, {});
+}
+
+// A sparse town: the camera turns to and fro, often sees no torch at all, jumps at times; one frame in 20 is not traced;
+// torches are put out all the while.
+void SparseTown() {
+  constexpr int LATE = 3;
+  constexpr int NEVER = 1 << 30;
+  std::mt19937 random(11);
+  std::uniform_real_distribution<float> place(-150.f, 150.f);
+  Lights town;
+  while (town.size() < 60) {
+    const Torch torch = {{place(random), place(random) * 0.05f, place(random), 6.f}, static_cast<int>(town.size())};
+    if (std::ranges::none_of(town, [&](const Torch& other) { return std::hypot(other.light[0] - torch.light[0], other.light[2] - torch.light[2]) < 8.f; })) town.push_back(torch);
+  }
+  Ring ring;
+  std::vector<uint8_t> burns(town.size(), 1);
+  std::vector<int> drawn_at(town.size(), NEVER);      // since the last cut, first
+  std::vector<int> seen_out_at(town.size(), NEVER);  // put out and its middle in a traced view, first; or a cut since
+  size_t missing = 0;
+  size_t burning_on = 0;
+  size_t twice = 0;
+  size_t without_lights = 0;
+  size_t not_traced = 0;
+  size_t cuts = 0;
+  double yaw = 0.;
+  std::array<double, 3> eye = {0., 3., 0.};
+  for (int frame = 1; frame <= 6000; ++frame) {
+    const bool cut = frame % 700 == 0;
+    if (cut) {
+      ++cuts;
+      eye = {place(random) * 0.5, 3., place(random) * 0.5};
+      yaw += 2.;
+      std::ranges::fill(drawn_at, NEVER);
+      for (size_t name = 0; name < town.size(); ++name) {
+        if (burns[name] == 0) seen_out_at[name] = std::min(seen_out_at[name], frame);
+      }
+    }
+    yaw += ((frame / 90) % 4 == 3) ? -0.05 : 0.05;
+    if (frame % 150 == 0) burns[random() % burns.size()] = 0;
+    // Half of the time a narrow view.
+    const double tangent = ((frame / 200) % 2 == 0) ? 0.5 : 0.08;
+    const Registers camera = Camera(eye, yaw, -0.05, tangent);
+    const bool traced = random() % 20 != 0;
+    not_traced += traced ? 0 : 1;
+    Lights drawn;
+    for (const Torch& torch : town) {
+      const size_t name = torch.name;
+      if (burns[name] != 0 && Drawn(camera, torch.light)) {
+        drawn.push_back(torch);
+        if (traced) drawn_at[name] = std::min(drawn_at[name], frame);
+      }
+      if (burns[name] == 0 && traced && Drawn(camera, {torch.light[0], torch.light[1], torch.light[2], 0.f})) seen_out_at[name] = std::min(seen_out_at[name], frame);
+    }
+    without_lights += drawn.empty() ? 1 : 0;
+    ring.Frame(frame, traced ? std::optional(Camera(eye, yaw, -0.05, tangent, ((frame % 2) == 0 ? 0.5 : -0.5) / 1280.)) : std::nullopt, cut, drawn);
+    std::vector<uint8_t> times(town.size(), 0);
+    for (const Torch& torch : ring.Now()) ++times[torch.name];
+    for (size_t name = 0; name < town.size(); ++name) {
+      if (times[name] > 1) ++twice;
+      if (burns[name] != 0 && drawn_at[name] + LATE <= frame && times[name] == 0) ++missing;
+      if (seen_out_at[name] + LATE <= frame && times[name] != 0) ++burning_on;
+    }
+  }
+  Report(missing == 0 && burning_on == 0 && twice == 0 && without_lights > 500 && not_traced > 200 && cuts == 8,
+         std::format("readback: a sparse town, 6,000 frames, {} of them without a light, {} not traced, {} cuts, {} torches put out: missing {}, seen put out and still there {}, twice {}",
+                     without_lights, not_traced, cuts, std::ranges::count(burns, uint8_t{0}), missing, burning_on, twice));
 }
 
 // The battle's windows: what the game drew in each frame, and the camera of that frame.
@@ -376,6 +539,8 @@ void Battle(const std::string& cameras_path, const std::string& folder) {
 int main(int argc, char** argv) {
   KnownAnswers();
   Town();
+  Readbacks();
+  SparseTown();
   if (argc > 2) Battle(argv[1], argv[2]);
   std::printf(failures == 0 ? "PASS\n" : "FAILED: %d\n", failures);
   return (failures == 0) ? 0 : 1;

@@ -17,6 +17,7 @@
 #include <ranges>
 #include <vector>
 
+#include "./dlaa_helper/rt_light_list.hpp"
 #include "./rt_light_match.h"
 #include "./rt_light_table.h"
 
@@ -28,9 +29,10 @@ inline constexpr size_t MAX_BYTES = RT_LIGHT_TABLE_HEADER_BYTES + (size_t{RT_LIG
 static_assert(MAX_LIGHTS * 8 <= RT_LIGHT_TABLE_FIRST_MASK + 1);
 
 // The table is made again only when a torch is new or gone, moved farther than this (metres), or its reach is off by more
-// than this share. [OURS: together with what a torch moves and a fire flickers in the records' few frames (22 %,
-// RT_LIGHT_REACH_FLICKER) they stay inside the shaders' rule: 0.25 m and 30 %.]
-inline constexpr float MADE_AGAIN_DISTANCE = 0.05f;
+// than this share. [The distance: RTX Remix's for a light that only shook. OURS: that the table has such a room at all;
+// together with what a torch moves and a fire flickers in the records' few frames (22 %, RT_LIGHT_REACH_FLICKER) it stays
+// inside the shaders' rule: 0.25 m and 30 %.]
+inline constexpr float MADE_AGAIN_DISTANCE = dlaa_helper::SHAKEN_LIGHT_DISTANCE;
 inline constexpr float MADE_AGAIN_REACH = 0.05f;
 
 class LightTable {
