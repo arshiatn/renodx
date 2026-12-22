@@ -748,7 +748,8 @@ size_t WrongValues(const std::vector<uint16_t>& got, const Mask& mask, const Wan
 
 // 26 lamps in the room: point lights with 6 and with 4 faces, projectors; clip volumes; places shared on purpose (two lamps on
 // one channel, a projector and a point light at one place, two half-rooms on one channel).
-std::vector<MadeLamp> RoomLamps(const Scene& scene, UINT slices, float least_reach = 0.f) {
+// `crowded`: point lights that all reach through the room, on five channels: each held by many in turn, also from the second row of a tile's list.
+std::vector<MadeLamp> RoomLamps(const Scene& scene, UINT slices, bool crowded = false) {
   std::vector<MadeLamp> lamps;
   uint32_t square = 0;
   uint32_t mask_place = 1;  // 0: the sun's
@@ -761,9 +762,9 @@ std::vector<MadeLamp> RoomLamps(const Scene& scene, UINT slices, float least_rea
   for (int index = 0; index < 26; ++index) {
     MadeLamp lamp;
     lamp.place = {scene.camera[0] + Random(-4.8f, 5.5f), scene.camera[1] + Random(2.f, 13.5f), Random(0.2f, 3.2f)};
-    lamp.reach = std::max(Random(1.5f, 7.f), least_reach);
+    lamp.reach = Random(1.5f, 7.f) + (crowded ? 12.f : 0.f);
     lamp.colour = {Random(0.5f, 4.f), Random(0.5f, 4.f), Random(0.5f, 4.f), 1.f};
-    if (index % 3 == 1) {
+    if (index % 3 == 1 && !crowded) {
       lamp.type = torch::internal::PROJECTOR;
       const Float3 axis = {Random(-1.f, 1.f), Random(-1.f, 1.f), Random(-1.f, 0.2f)};
       lamp.axis = {axis[0] / Length(axis), axis[1] / Length(axis), axis[2] / Length(axis)};
@@ -780,6 +781,7 @@ std::vector<MadeLamp> RoomLamps(const Scene& scene, UINT slices, float least_rea
       lamp.squares[face] = square++;
     }
     if (index == 9) lamp.mask_places = lamps[8].mask_places;
+    if (crowded) lamp.mask_places.fill(1 + (uint32_t(index) % 5));
     lamps.push_back(lamp);
   }
   return lamps;
@@ -915,9 +917,9 @@ void TestList(const Scene& scene) {
 }
 
 // ---- T2, T9 and the faults a mask shows
-size_t TestMask(const Scene& scene, UINT slices, const Atlas& atlas, const std::function<void(std::vector<MadeLamp>*)>& planted = {}, bool print = true, float least_reach = 0.f) {
+size_t TestMask(const Scene& scene, UINT slices, const Atlas& atlas, const std::function<void(std::vector<MadeLamp>*)>& planted = {}, bool print = true, bool crowded = false) {
   seed = 4242 + slices;
-  const std::vector<MadeLamp> lamps = RoomLamps(scene, slices, least_reach);
+  const std::vector<MadeLamp> lamps = RoomLamps(scene, slices, crowded);
   std::vector<MadeLamp> noted = lamps;
   if (planted) planted(&noted);
   const std::set<uint32_t> undrawn = {lamps[0].squares[2], lamps[1].squares[0], lamps[3].squares[0], lamps[8].squares[4]};
@@ -1889,7 +1891,7 @@ int main(int argc, char** argv) {
       CHECK(TestMask(odd, slices, atlas) == 0);
       CHECK(TestMask(large, slices, atlas) == 0);
     }
-    CHECK(TestMask(odd, 5, atlas, {}, true, 12.f) == 0);  // most of the 26 lamps reach every tile: channels held from the list's second row
+    CHECK(TestMask(odd, 5, atlas, {}, true, true) == 0);
   });
   Part("T2 moved", [&] {
     CHECK(TestMoved(odd, atlas) == 0);
@@ -1952,7 +1954,7 @@ int main(int argc, char** argv) {
     for (const auto& [name, from, to] : changes) {
       wrong.push_back(WithShader(repository, from, to, [&] { return TestMask(odd, 3, atlas, {}, false) + TestMask(odd, 5, atlas, {}, false); }));
     }
-    const size_t fifth_bit = WithShader(repository, "((holders_high & channel_bit) != 0u) ? 16u : 0u", "0u", [&] { return TestMask(odd, 5, atlas, {}, false, 12.f); });
+    const size_t fifth_bit = WithShader(repository, "((holders_high & channel_bit) != 0u) ? 16u : 0u", "0u", [&] { return TestMask(odd, 5, atlas, {}, false, true); });
     const std::string squares_by_place = TestTurns(odd, atlas, [] { torch::internal::state.row_takes_all = false; });
     const std::string one_frame = TestTurns(odd, atlas, [] {  // as if each face had been whole the frame before
       auto& state = torch::internal::state;
