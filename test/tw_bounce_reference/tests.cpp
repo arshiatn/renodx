@@ -3150,6 +3150,7 @@ int main(int argc, char** argv) {
         std::printf("%s, radius 20 m, %s, frames 0-%u: %zu of %zu texels sky\n", recorded.c_str(), config.name, frames - 1, sky_count, sky.size());
         const Traced before = Trace(prepared, passes, shipped_today.Get(), Inputs::TODAY, lb, every);
         double before_mean = 0;
+        double published_mean = 0;
         for (const auto& [name, shader] : {std::pair{"today's reach", shipped_today.Get()}, std::pair{"the published reach", shipped_published.Get()},
                                            std::pair{"  (information) with the sky as a light", with_sky.Get()}}) {
           const Traced traced = Trace(prepared, passes, shader, Inputs::TODAY, lb, every);
@@ -3173,7 +3174,11 @@ int main(int argc, char** argv) {
           if (shader == shipped_today.Get()) before_mean = mean;
           std::printf("   %-40s surfaces' mean bounce %.4f (x %.3f of today's), median %.4f, p99 %.3f, largest %.3f\n", name, mean, mean / before_mean,
                       luminance[luminance.size() / 2], luminance[luminance.size() * 99 / 100], luminance.back());
-          if (shader == with_sky.Get()) continue;
+          if (shader == shipped_published.Get()) published_mean = mean;
+          if (shader == with_sky.Get()) {
+            Invalid(mean != published_mean, "   CONTROL with the sky as a light the published reach must differ (else its sky test is gone)");
+            continue;
+          }
           Invalid(traced.finite, "   [S-1] every texel of every frame finite");
           Invalid(sky_count > 0 && sky_differs == 0, "   [S-1] the sky's texels as with today's reach: %zu differ", sky_differs);
         }
@@ -3206,6 +3211,16 @@ int main(int argc, char** argv) {
         Invalid(control > 0, "   CONTROL the shipped screen reach against C0 must differ: %zu texels", control);
         const size_t fixed_count = differing(without_density, shipped_published, lb);
         Invalid(fixed_count > 0, "   CONTROL the shipped screen reach against F1 + P with a fixed count must differ: %zu texels", fixed_count);
+        // At 128 samples the near surfaces ask for more than the 256 a side may take (at the default 32 none here does).
+        LightBounceConstants most = lb;
+        most.steps = 128.f;
+        size_t at_cap = 0;
+        for (UINT frame = 0; frame < 4; ++frame) {
+          const auto one = trace_frame(prepared, published.Get(), Inputs::TODAY, most, frame);
+          const auto other = trace_frame(prepared, shipped_published.Get(), Inputs::TODAY, most, frame);
+          for (size_t i = 0; i < one.size(); ++i) at_cap += (one[i] != other[i]) ? 1 : 0;
+        }
+        Invalid(at_cap == 0, "   the same at 128 samples, where the count reaches its cap: %zu texels differ", at_cap);
         std::printf("   (information) the directional entry's bounce against it: %zu texels differ; the slices that end off the view: %zu\n",
                     differing(published, shipped_directional, directional), differing(published, ending, lb));
         // The shipped trace with its levels, as the host binds them, against the test's own form with one texel's light in the levels.

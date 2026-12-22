@@ -123,7 +123,8 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
     // More steps for a wider reach, to keep the samples' density on screen: "it's typical to increase sample count for a
     // wider radius" (Therrien, Levesque and Gilet 2023, sec. 4.1, no formula). [OURS: the density kept is LB.steps' at a
     // quarter of the view's height; with the t x t spacing below it goes with steps / sqrt(radius_texels); at most 256, the
-    // setting's own largest: more, with every other setting at its highest too, made one draw longer than Windows allows (2 s).]
+    // setting's own largest: without an end the highest settings near the ground take about four times as long in one draw, and Windows
+    // resets a card whose draw takes 2 s.]
     const uint steps = min(clamp((uint)ceil(LB.steps * sqrt(max(1.f, radius_texels / (0.25f * viewport.y)))), 1u, 256u), max(4u, (uint)radius_texels));
 #else
     const uint steps = min(max((uint)LB.steps, 1u), max(4u, (uint)radius_texels));
