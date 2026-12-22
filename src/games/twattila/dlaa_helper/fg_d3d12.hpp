@@ -168,7 +168,8 @@ struct FgWindow {
 };
 
 // Gauss-Jordan with partial pivoting, in doubles.
-inline std::array<float, 16> InverseMatrix(const float* matrix) {
+template <typename Real>
+inline std::array<double, 16> InverseMatrix(const Real* matrix) {
   std::array<std::array<double, 8>, 4> rows = {};
   for (int row = 0; row < 4; ++row) {
     for (int column = 0; column < 4; ++column) rows[row][column] = matrix[(row * 4) + column];
@@ -188,9 +189,24 @@ inline std::array<float, 16> InverseMatrix(const float* matrix) {
       for (int index = 0; index < 8; ++index) rows[row][index] -= factor * rows[column][index];
     }
   }
-  std::array<float, 16> result = {};
+  std::array<double, 16> result = {};
   for (int row = 0; row < 4; ++row) {
-    for (int column = 0; column < 4; ++column) result[(row * 4) + column] = static_cast<float>(rows[row][4 + column]);
+    for (int column = 0; column < 4; ++column) result[(row * 4) + column] = rows[row][4 + column];
+  }
+  return result;
+}
+
+// Clip to last frame's clip (row vectors): back to the world with this frame's camera, through last frame's. In doubles until it is
+// whole: the world's coordinates cancel in it (Streamline moves both cameras to this one's place for that
+// [NV: sl_matrix_helpers.h:154-170]); through a float32 inverse a camera that stood still moved by up to 0.2 pixels at 4K, 700 m
+// from the map's origin.
+inline std::array<double, 16> ClipToPreviousClip(const float* view_projection, const float* previous_view_projection) {
+  const auto clip_to_world = InverseMatrix(view_projection);
+  std::array<double, 16> result = {};
+  for (int row = 0; row < 4; ++row) {
+    for (int column = 0; column < 4; ++column) {
+      for (int k = 0; k < 4; ++k) result[(row * 4) + column] += clip_to_world[(row * 4) + k] * previous_view_projection[(k * 4) + column];
+    }
   }
   return result;
 }
@@ -1033,10 +1049,11 @@ class FrameGeneration12 {
 
   // The camera as Streamline takes it (row vectors, without the jitter; standard depth, 0 near).
   void SetConstants(const dlaa_bridge::Shared& shared, sl::FrameToken& token) {
-    const auto to_matrix = [](const float* values) {
+    const auto to_matrix = [](const auto* values) {
+      const auto value = [&](int index) { return static_cast<float>(values[index]); };
       sl::float4x4 result;
       for (int row = 0; row < 4; ++row) {
-        result[row] = sl::float4(values[row * 4], values[(row * 4) + 1], values[(row * 4) + 2], values[(row * 4) + 3]);
+        result[row] = sl::float4(value(row * 4), value((row * 4) + 1), value((row * 4) + 2), value((row * 4) + 3));
       }
       return result;
     };
@@ -1046,16 +1063,7 @@ class FrameGeneration12 {
     constants.cameraViewToClip = to_matrix(projection);
     constants.clipToCameraView = to_matrix(InverseMatrix(projection).data());
     constants.clipToLensClip = to_matrix(IDENTITY.data());
-    // Clip to last frame's clip: back to the world with this frame's camera, through last frame's.
-    const auto clip_to_world = InverseMatrix(shared.fg_view_projection);
-    std::array<float, 16> clip_to_previous_clip = {};
-    for (int row = 0; row < 4; ++row) {
-      for (int column = 0; column < 4; ++column) {
-        for (int k = 0; k < 4; ++k) {
-          clip_to_previous_clip[(row * 4) + column] += clip_to_world[(row * 4) + k] * shared.fg_previous_view_projection[(k * 4) + column];
-        }
-      }
-    }
+    const auto clip_to_previous_clip = ClipToPreviousClip(shared.fg_view_projection, shared.fg_previous_view_projection);
     constants.clipToPrevClip = to_matrix(clip_to_previous_clip.data());
     constants.prevClipToClip = to_matrix(InverseMatrix(clip_to_previous_clip.data()).data());
     constants.jitterOffset = sl::float2(shared.jitter_x, shared.jitter_y);
