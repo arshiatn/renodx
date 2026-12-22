@@ -596,8 +596,9 @@ float rays_skip_cascades_row = 0.f;
 // View for its terrain (Experimental, off: no game run has shown them yet).
 float rays_units_out_of_view_row = 0.f;
 float rays_hills_out_of_view_row = 0.f;
-// The scene's families drawn in no trace (level B: SCENE_SHADERS' held_row), Experimental, off.
-float rays_untraced_casters_row = 0.f;
+// The scene's families drawn in no trace (level B: SCENE_SHADERS' held_row). On: the rays always replace the shadow maps, so
+// without it these models have no sun shadow at all.
+float rays_untraced_casters_row = 1.f;
 
 #define FrameCopyShader(value)              \
   {                                         \
@@ -1914,8 +1915,9 @@ void OnInitDevice(reshade::api::device*) {
 // DLAA / DLSS object motion (twattila/anti_aliasing.hpp, as Attila's): the game's shaders whose things move on
 // their own and their motion versions (tools\tw\attila_motion\port_motion.py, GPU-checked by test_motion.py).
 using twattila::anti_aliasing::MotionKind;
-constexpr std::array<twattila::anti_aliasing::MotionShader, 24> MOTION_SHADERS = {{
-    {.hash = 0x048B32D8, .motion_shader = __motion_ocean_deep_ocean2_048b, .kind = MotionKind::HISTORY, .history_textures = 0b1},
+constexpr std::array<twattila::anti_aliasing::MotionShader, 29> MOTION_SHADERS = {{
+     {.hash = 0x0334E480, .motion_shader = __motion_rigid_rope_0334, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rope_0334},
+   {.hash = 0x048B32D8, .motion_shader = __motion_ocean_deep_ocean2_048b, .kind = MotionKind::HISTORY, .history_textures = 0b1},
     {.hash = 0x0959BF4F, .motion_shader = __motion_ocean_coast_ocean2_0959, .kind = MotionKind::HISTORY, .history_textures = 0b10101},
     {.hash = 0x16AFAF14, .motion_shader = __motion_rigid_rigidstandard_16af, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidstandard_16af},
     {.hash = 0x3FCE3B26, .motion_shader = __motion_unit_weighted2_liquid_xml_3fce, .kind = MotionKind::UNIT},
@@ -1924,11 +1926,15 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 24> MOTION_SHADERS =
     {.hash = 0x56382151, .motion_shader = __motion_oldocean_ocean_5638},
     {.hash = 0x59D73E4C, .motion_shader = __motion_unit_weighted4_animated_overl_59d7, .kind = MotionKind::UNIT},
     {.hash = 0x6609B69E, .motion_shader = __motion_unit_weighted_6609, .kind = MotionKind::UNIT},
+    {.hash = 0x6AB52702, .motion_shader = __motion_vortex_tendrils_6ab5},
+    {.hash = 0x6B25B4D2, .motion_shader = __motion_rigid_rigid_default_6b25, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigid_default_6b25},
     {.hash = 0x6BEF6138, .motion_shader = __motion_unit_weightedwithburn_6bef, .kind = MotionKind::UNIT},
     {.hash = 0x71EB7463, .motion_shader = __motion_grass_grass_71eb},
     {.hash = 0x772F13E0, .motion_shader = __motion_unit_weighted4_animated_overl_772f, .kind = MotionKind::UNIT},
     {.hash = 0x7FDEE7B4, .motion_shader = __motion_branch_branch_v3_7fde},
+    {.hash = 0x8F4BAB8C, .motion_shader = __motion_vertexpush_8f4b},
     {.hash = 0x9ECDC023, .motion_shader = __motion_rope_rope_9ecd, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_rope_rope_9ecd},
+    {.hash = 0xA52E5460, .motion_shader = __motion_vortex_beam_a52e},
     {.hash = 0xB228811C, .motion_shader = __motion_unit_weighted2_emissive_wind_b228, .kind = MotionKind::UNIT},
     {.hash = 0xB7CE3413, .motion_shader = __motion_rigid_rigidtextureblendwind_b7ce, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidtextureblendwind_b7ce},
     {.hash = 0xBB80BC52, .motion_shader = __motion_sail_sailsymbol_bb80, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_sailsymbol_bb80},
@@ -1954,17 +1960,135 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 24> MOTION_SHADERS =
 // in battle; every campaign object through the shroud's material (45 diffuse maps, most solid).
 // The alpha units' and props' G-buffer pixel shaders (level B, in no trace; their materials' only G-buffer shaders in the
 // pack, tools/tw/wh2/parity_1114.md): the same test of their diffuse map at TEXCOORD1.
-constexpr std::array<twattila::rt_scene::PixelMask, 10> CUT_OUT_MASKS = {{
-    {.pixel_shader = 0x192DF32F, .slot = 3},  // weighted4_wind_alpha ps_main_gbuffer
+// Every other G-buffer pixel shader of the pack with that test, drawn by the units' and props' vertex shaders (6609B69E,
+// F43EAAD7, their dismembering twins, 6B25B4D2) or by 16AFAF14: fur, feathers, capes, hair, torn cloth, shields, fences. The
+// game's shadow pass cuts them too (F4F35F7B, 3B1D3F8C). Each row drawn on the card: test/tw_warhammer_shaders part 38.
+constexpr std::array<twattila::rt_scene::PixelMask, 125> CUT_OUT_MASKS = {{
+     {.pixel_shader = 0x0160E24C, .slot = 1},  // weighted4_phoenix_standard_overlay
+    {.pixel_shader = 0x028AD59A, .slot = 1},  // rigid_character_prop_emissive_alpha
+    {.pixel_shader = 0x07F300F7, .slot = 1},  // rigidtileddirtmapmesh ps40_gbuffer_shroud
+    {.pixel_shader = 0x085F7982, .slot = 1},  // rigidwithdirtmesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x1011AE12, .slot = 0},  // weighted2_character_alpha and 1 more
+    {.pixel_shader = 0x1296275B, .slot = 1},  // weighted2_faction_colours_skin_emissive_alpha and 1 more
+    {.pixel_shader = 0x12ADEFE9, .slot = 0},  // weightedwithdecaldirt
+    {.pixel_shader = 0x14C45025, .slot = 1},  // rigidtileddirtmapfiremesh ps40_gbuffer_shroud
+    {.pixel_shader = 0x14CC0695, .slot = 0},  // weightedwithdirt
+    {.pixel_shader = 0x15640F1F, .slot = 0},  // weightedwithdecaldirt
+   {.pixel_shader = 0x192DF32F, .slot = 3},  // weighted4_wind_alpha ps_main_gbuffer
+    {.pixel_shader = 0x1B2743EF, .slot = 1},  // rigidwithdecaldirtburnmesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x1EF8135C, .slot = 0},  // weightedwithdirtburn
+    {.pixel_shader = 0x20E46B1F, .slot = 0},  // weightedwithdecal
+    {.pixel_shader = 0x2232D953, .slot = 1},  // weighted2_tinted_metal_emissive_alpha_optimized
+    {.pixel_shader = 0x23FBE236, .slot = 1},  // weighted4_tinted_skin_alpha
+    {.pixel_shader = 0x26F79853, .slot = 0},  // rigid_character_emissive_alpha
+    {.pixel_shader = 0x280185AA, .slot = 1},  // weighted2_ethereal_standard_overlay_optimized and 1 more
+    {.pixel_shader = 0x2802FFBC, .slot = 0},  // weightedwithdirtburn
     {.pixel_shader = 0x2BE667BC, .slot = 1},  // rigidstandard ps40_gbuffer_shroud
+    {.pixel_shader = 0x2D3521AF, .slot = 1},  // rigidstandardfire ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x2DF24515, .slot = 1},  // weighted2_emissive_colour_alpha
+    {.pixel_shader = 0x32F284A2, .slot = 0},  // weighted
+    {.pixel_shader = 0x346C73DA, .slot = 0},  // weightedwithdecaldirt
     {.pixel_shader = 0x34858FD0},             // rigidstandard ps40_gbuffer_alpha_test
+    {.pixel_shader = 0x3494DFA0, .slot = 1},  // rigidwithdirtmesh ps40_gbuffer_shroud
+    {.pixel_shader = 0x3850504F, .slot = 0},  // rigidtileddirtmapmesh ps40_gbuffer_alpha_test
+    {.pixel_shader = 0x39238BB8, .slot = 0},  // weightedwithdirt
+    {.pixel_shader = 0x396C5385, .slot = 0},  // weighted2_emissive_flow_alpha and 1 more
+    {.pixel_shader = 0x3CAAA90C, .slot = 0},  // weightedwithdirtburn
     {.pixel_shader = 0x40EE89BC, .slot = 1},  // rigidstandard ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
     {.pixel_shader = 0x47BE2827},             // rigid_vertexpush_battle_alpha ps_main_gbuffer
+    {.pixel_shader = 0x47D1B95E, .slot = 0},  // rigidwithdecaldirtburnmesh ps40_gbuffer_alpha_test
+    {.pixel_shader = 0x492F27C1, .slot = 0},  // weighted
+    {.pixel_shader = 0x4A822D22, .slot = 0},  // weightedwithdirt
     {.pixel_shader = 0x4E6DC1CA, .slot = 1},  // rigid_wind_plane_alpha ps_main_gbuffer
+    {.pixel_shader = 0x4F89ED02, .slot = 1},  // rigidambientmapfiremesh ps40_gbuffer_shroud
+    {.pixel_shader = 0x5185840C, .slot = 1},  // rigidwithdirtburnmesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
     {.pixel_shader = 0x5395F751},             // rigidstandard ps_pixel_selection_alpha_test
+    {.pixel_shader = 0x557356BD, .slot = 1},  // test__test_character_fuzz
+    {.pixel_shader = 0x55D06DB6, .slot = 0},  // rigidwithdecalmesh ps40_gbuffer_alpha_test
+    {.pixel_shader = 0x59AC0C64, .slot = 0},  // rigidwithdirtmesh ps40_gbuffer_alpha_test
+    {.pixel_shader = 0x5C20BE5C, .slot = 1},  // weighted4_character_emissive_ghost_alpha
+    {.pixel_shader = 0x61E2FB72, .slot = 0},  // weightedwithdecaldirt
+    {.pixel_shader = 0x64F88C5B, .slot = 4},  // rigid_default_alpha
+    {.pixel_shader = 0x6526AD85, .slot = 0},  // weighted and 4 more
+    {.pixel_shader = 0x653AAE18, .slot = 1},  // weighted2_faction_colours_alpha
+    {.pixel_shader = 0x6CCB5A73, .slot = 3},  // weighted2_random_colours_alpha and 1 more
+    {.pixel_shader = 0x6DF10884, .slot = 1},  // rigidtileddirtmapmesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x6FB96C88, .slot = 1},  // weighted2_tinted_metal_emissive_alpha
+    {.pixel_shader = 0x7059A02C, .slot = 0},  // weightedwithdecalburn
+    {.pixel_shader = 0x729E8B50, .slot = 0},  // weighted
+    {.pixel_shader = 0x72EA5A64, .slot = 0},  // rigid_flow_overlay_alpha
+    {.pixel_shader = 0x734797D1, .slot = 1},  // weighted2_ethereal_standard and 2 more
+    {.pixel_shader = 0x73D12A3E, .slot = 0},  // weightedwithdirtburn
+    {.pixel_shader = 0x73F01AC2, .slot = 0},  // fx__weighted and 1 more
+    {.pixel_shader = 0x75F50641, .slot = 1},  // rigidwithdecaldirtburnmesh ps40_gbuffer_shroud
+    {.pixel_shader = 0x76A3CA77, .slot = 0},  // rigidambientmapfiremesh ps40_gbuffer_alpha_test
+    {.pixel_shader = 0x76B05493, .slot = 0},  // weightedwithdirtburn
+    {.pixel_shader = 0x7F600AD7, .slot = 0},  // rigidstandardfire ps40_gbuffer_alpha_test
+    {.pixel_shader = 0x830D05AC, .slot = 1},  // rigid_ethereal_standard and 1 more
+    {.pixel_shader = 0x848C2EEB, .slot = 0},  // weightedwithdirtburn
+    {.pixel_shader = 0x85A1BEA1, .slot = 0},  // weighted
+    {.pixel_shader = 0x86B4F47E, .slot = 0},  // weightedwithdecaldirt
+    {.pixel_shader = 0x8704B531, .slot = 0},  // weightedwithdecal
+    {.pixel_shader = 0x87192A2C, .slot = 1},  // weighted2_random_overlay
+    {.pixel_shader = 0x8727D0E2, .slot = 0},  // weighted2_character_emissive_alpha and 1 more
+    {.pixel_shader = 0x8834DF7C, .slot = 0},  // weightedwithburn
     {.pixel_shader = 0x8D776EA7, .slot = 1},  // weighted2 / weighted4_emissive_wind_alpha ps_main_gbuffer
+    {.pixel_shader = 0x8DC9DDBA, .slot = 0},  // weightedwithburn
+    {.pixel_shader = 0x98666FDA, .slot = 0},  // weightedwithdecaldirt
+    {.pixel_shader = 0x9A4DFF97, .slot = 1},  // weighted2_faction_colours_skin_alpha and 1 more
+    {.pixel_shader = 0x9C34B72C, .slot = 0},  // weighted2_character_emissive_ghost_alpha
+    {.pixel_shader = 0xA05673AD, .slot = 1},  // rigid_faction_colours_skin_alpha
+    {.pixel_shader = 0xA07E4AC2, .slot = 0},  // rigidanisotropic ps40_gbuffer_alpha_test
+    {.pixel_shader = 0xA32DB390, .slot = 0},  // wef_arrows
+    {.pixel_shader = 0xA40DB0FB, .slot = 1},  // rigid_tinted_metal_emissive_alpha
+    {.pixel_shader = 0xA51FF88B, .slot = 2},  // rigid_building_emissive_alpha
+    {.pixel_shader = 0xAB0B7450, .slot = 1},  // rigid_faction_colours_alpha
+    {.pixel_shader = 0xAD0B9AB8, .slot = 0},  // weightedwithdecaldirtburn
+    {.pixel_shader = 0xADE8883D, .slot = 1},  // rigidambientmapfiremesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xB0F4E946, .slot = 0},  // weighted2_emissive_colour_alpha and 2 more
+    {.pixel_shader = 0xB5F5F4CE, .slot = 1},  // rigid_character_emissive_ghost_alpha
+    {.pixel_shader = 0xB963864E, .slot = 1},  // rigidwithdirtburnmesh ps40_gbuffer_shroud
+    {.pixel_shader = 0xBB425097, .slot = 0},  // weightedwithdecal
+    {.pixel_shader = 0xBCF1AFC7, .slot = 2},  // rigid_flow_overlay_alpha
+    {.pixel_shader = 0xBE092277, .slot = 0},  // weightedwithdecalburn
+    {.pixel_shader = 0xBE8ACADE, .slot = 2},  // weighted2_flow_overlay_alpha and 1 more
+    {.pixel_shader = 0xBF7D1498, .slot = 0},  // weighted
+    {.pixel_shader = 0xC21C1973, .slot = 1},  // rigidwithdecaldirtmesh ps40_gbuffer_shroud
+    {.pixel_shader = 0xC2941D7E, .slot = 0},  // weightedwithdirt
+    {.pixel_shader = 0xC6292566, .slot = 0},  // weightedwithdirt
+    {.pixel_shader = 0xCAB76C28, .slot = 0},  // weightedwithdecal
+    {.pixel_shader = 0xCCFC1721, .slot = 1},  // rigid_random_overlay
+    {.pixel_shader = 0xCD1C17EE, .slot = 0},  // rigidwithdirtburnmesh ps40_gbuffer_alpha_test
+    {.pixel_shader = 0xCD528642, .slot = 0},  // weightedwithburn
+    {.pixel_shader = 0xCF1DC2C2, .slot = 1},  // weighted4_tinted_metal_emissive_alpha
+    {.pixel_shader = 0xCFB6B9AD, .slot = 0},  // weightedwithdirt
+    {.pixel_shader = 0xCFD2C01D, .slot = 0},  // weightedwithdecal
+    {.pixel_shader = 0xD0A89C7B, .slot = 1},  // weighted2_default_alpha and 2 more
+    {.pixel_shader = 0xD1CF5B03, .slot = 1},  // weighted2_tinted_metal_skin_alpha and 1 more
+    {.pixel_shader = 0xD64F6BD7, .slot = 0},  // weightedwithdecaldirtburn
+    {.pixel_shader = 0xD79C2D6B, .slot = 1},  // rigidwithdecalmesh ps40_gbuffer_shroud
+    {.pixel_shader = 0xD7D99759, .slot = 0},  // weightedwithdecal
+    {.pixel_shader = 0xD8E26D6A, .slot = 0},  // rigid_character_alpha
+    {.pixel_shader = 0xD9037702, .slot = 1},  // weighted2_ethereal_standard_optimized
     {.pixel_shader = 0xD960DC10},             // rigidambientmapmesh ps40_gbuffer_alpha_test
+    {.pixel_shader = 0xDAC3FAD8, .slot = 0},  // weighted2_tinted_skin_alpha
+    {.pixel_shader = 0xDC2C44D3, .slot = 0},  // weightedwithburn
+    {.pixel_shader = 0xDC516735, .slot = 1},  // rigidwithdecaldirtmesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xDDA9B024, .slot = 1},  // rigidanisotropic ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xE0C06D2F, .slot = 1},  // rigidanisotropic ps40_gbuffer_shroud
+    {.pixel_shader = 0xE3B6F9D1, .slot = 0},  // weightedwithburn
     {.pixel_shader = 0xE5C2B901, .slot = 2},  // weighted4_animated_overlay_alpha ps_main_gbuffer
+    {.pixel_shader = 0xE66D04EB, .slot = 1},  // weighted4_faction_colours_alpha
+    {.pixel_shader = 0xEBF62032, .slot = 0},  // rigidwithdecaldirtmesh ps40_gbuffer_alpha_test
+    {.pixel_shader = 0xEFB4DBB6, .slot = 0},  // rigidtileddirtmapfiremesh ps40_gbuffer_alpha_test
+    {.pixel_shader = 0xF226F8F8, .slot = 1},  // rigidambientmapmesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xF2A93C54, .slot = 0},  // weighted
+    {.pixel_shader = 0xF2F65107, .slot = 1},  // rigidtileddirtmapfiremesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xF339579F, .slot = 0},  // weightedwithburn
+    {.pixel_shader = 0xF758F9A7, .slot = 1},  // rigidambientmapmesh ps40_gbuffer_shroud
+    {.pixel_shader = 0xFA411BBC, .slot = 1},  // rigidwithdecalmesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xFBBFC85F, .slot = 1},  // rigidstandardfire ps40_gbuffer_shroud
+    {.pixel_shader = 0xFC20BC1D, .slot = 1},  // rigid_tinted_metal_alpha
 }};
 
 // The sprite soldiers' G-buffer pixel shader (imposter ps40_main_gbuffer): their scene draws (SCENE_SHADERS' imposter rows).
@@ -1974,7 +2098,7 @@ constexpr std::array<twattila::rt_scene::SceneShader, 49> SCENE_SHADERS = {{
     {.hash = 0x1FC50EA9, .capture_shader = __rt_capture_terrain_geom_new_b, .terrain = true},
     {.hash = 0xE50F6CDF, .capture_shader = __rt_capture_terrain_custom_material, .terrain = true},
     {.hash = 0xE8291DEF, .capture_shader = __rt_capture_terrain_custom, .terrain = true},
-    {.hash = 0x6B25B4D2, .capture_shader = __rt_capture_rigid_default},
+    {.hash = 0x6B25B4D2, .capture_shader = __rt_capture_rigid_default, .cut_out_shader = __rt_capture_rigid_default_cut_out, .clip_cut_outs = true},
     {.hash = 0x16AFAF14, .capture_shader = __rt_capture_rigid_standard, .rows_shader = __motion_record_rigid_rigidstandard_16af,
      .cut_out_shader = __rt_capture_rigid_standard_cut_out, .clip_cut_outs = true},
     // Rigid objects with the game's Tessellation on (vs40_displacement 4CC2D68F, HS EB3218C8, DS C92A2D5F: 3-control-point patches; in no
@@ -1988,10 +2112,10 @@ constexpr std::array<twattila::rt_scene::SceneShader, 49> SCENE_SHADERS = {{
     {.hash = 0x8F4BAB8C, .capture_shader = __rt_capture_rigid_vertexpush},
     {.hash = 0x7FDEE7B4, .capture_shader = __rt_capture_branch},
     {.hash = 0xCD0E0357, .capture_shader = __rt_capture_leaf, .foliage = true},
-    {.hash = 0x6609B69E, .capture_shader = __rt_capture_unit, .dynamic = true},
-    {.hash = 0xF43EAAD7, .capture_shader = __rt_capture_unit_4_bones, .dynamic = true},
-    {.hash = 0x6BEF6138, .capture_shader = __rt_capture_unit_dismember, .dynamic = true},
-    {.hash = 0x407C1E30, .capture_shader = __rt_capture_unit_4_bones_dismember, .dynamic = true},
+    {.hash = 0x6609B69E, .capture_shader = __rt_capture_unit, .cut_out_shader = __rt_capture_unit_cut_out, .clip_cut_outs = true, .dynamic = true},
+    {.hash = 0xF43EAAD7, .capture_shader = __rt_capture_unit_4_bones, .cut_out_shader = __rt_capture_unit_4_bones_cut_out, .clip_cut_outs = true, .dynamic = true},
+    {.hash = 0x6BEF6138, .capture_shader = __rt_capture_unit_dismember, .cut_out_shader = __rt_capture_unit_dismember_cut_out, .clip_cut_outs = true, .dynamic = true},
+    {.hash = 0x407C1E30, .capture_shader = __rt_capture_unit_4_bones_dismember, .cut_out_shader = __rt_capture_unit_4_bones_dismember_cut_out, .clip_cut_outs = true, .dynamic = true},
     {.hash = 0x71EB7463, .capture_shader = __rt_capture_grass_71eb, .dynamic = true, .foliage = true, .grass = true},
     // Far trees' cards (rigidtreebillboard vs40_main and vs40_main_block; the data run's A: 70 and 314 draws a frame), turned to
     // the sun (Far Tree Shadows), cut out by their tree map's alpha (72E40C15 t4, B3758A01 t3).
@@ -2875,11 +2999,11 @@ void ConfigureAddon() {
       .key = "RayTracedUntracedCasters",
       .binding = &rays_untraced_casters_row,
       .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-      .default_value = 0.f,
-      .label = "Rarer Units and Props in the Rays (Experimental)",
+      .default_value = 1.f,
+      .label = "Rarer Units and Props in the Rays",
       .section = twattila::feature_settings::AA_SECTION,
       .tooltip = "Units with liquid or animated surfaces, liquid or wind-blown props, ropes and objects the game\n"
-                 "tessellates (its Tessellation on) also cast ray-traced shadows. Not yet seen in game.",
+                 "tessellates (its Tessellation on) also cast ray-traced shadows. Off: they cast none.",
       .is_visible = [] { return twattila::dlaa_bridge::bridge.ray_tracing; },
   });
   settings.push_back(new renodx::utils::settings::Setting{
@@ -2907,7 +3031,6 @@ void ConfigureAddon() {
                                              .foliage_light_tested = false,
                                              .smoke_map_tested = false,
                                              .smoke_shadows_tested = false,
-                                             .far_cards_tested = false,
                                              .water_caustics_tested = false,
                                              .rays_preset_as_attila = true,
                                              .lights_own_row = true});
@@ -2958,6 +3081,8 @@ bool AttachAddon() {
   // Rays Replace Shadow Maps was saved at its old Experimental 0; the row is gone since (the rays always replace) and nothing
   // reads the key.
   twattila::graphics_page::ClearSavedRows(3, {"RayTracedReplaceShadowMaps"});
+  // Rarer Units and Props in the Rays was saved at its old Experimental 0; now on by default (off, they cast no sun shadow).
+  twattila::graphics_page::ClearSavedRows(4, {"RayTracedUntracedCasters"});
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
 
   // The at-start tests: written as the game sets its own values (twattila/engine_tests.hpp).

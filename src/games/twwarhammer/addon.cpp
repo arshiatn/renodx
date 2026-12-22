@@ -332,29 +332,118 @@ float rays_banner_light_row = 0.f;
 constexpr std::array<twattila::water_effects::WaterShader, 1> WATER_SHADERS = {{
     {.hash = 0x44B4A2F0, .lighting_slot = 3, .world_input = 3, .refraction_slot = 4, .normal_slot = 3},
 }};
-// Cut-outs on More Models (Experimental, off): the pixel shaders that clip at their base map's alpha 0.5 at TEXCOORD1
-// (tools/tw/wh1/cut_out_census_wh1.txt, by their asm), cut out in the rays through their vertex shaders' captures with that UV
-// (rt_capture_unit*_cut_out, rt_capture_rigid_*_cut_out; part 13). Units: fx__weighted's G-buffer 1ACA3E8C / F4333A3C,
-// alpha overlay F0BB1D3C, forward 0BF2DB7F. Props (51EDFD6E: rigidstandard and rigidambientmapmesh; 875BB987: the
-// buildings' emissive alpha), each discard read (rt-scene.md row 52): G-buffer alpha_test 62D6B112 / AC040709 (t0), shroud
-// 290E3252 (t1), alpha_test_shroud_fizzle 187DE6F6 (t1; its second discard, oblique triangles against a noise, is a
-// dissolve: level C, left), alpha overlay E4BDB3C0 (t4; its second discard is the screen's clip rectangle), emissive alpha
-// 7C0A909C (t0). Their alpha is the diffuse map's x the instance's fade (TEXCOORD5.w / 1000, 1 when shown), or a vertex
+// The pixel shaders that clip at their base map's alpha 0.5 at TEXCOORD1 (tools/tw/wh1/cut_out_census_wh1.txt and the pack's
+// G-buffer shaders, by their asm), cut out in the rays through their vertex shaders' captures with that UV
+// (rt_capture_*_cut_out; test/tw_warhammer_shaders parts 13 and 38), always, as Attila's and Warhammer II's. Units (20A9E5FD,
+// 3FC5424C, their dismembering twins, the wind units 86460214 / 2335CB90): fur, feathers, capes, hair. Props (51EDFD6E,
+// 875BB987): shields, fences, the shroud's (its second discard, oblique triangles against a noise, is a dissolve: left). Beside the
+// G-buffer's: the alpha overlays F0BB1D3C / E4BDB3C0 (t4; the latter's second discard is the screen's clip rectangle) and
+// forward 0BF2DB7F. Their alpha is the diffuse map's x the instance's fade (TEXCOORD5.w / 1000, 1 when shown), or a vertex
 // colour's with g_untextured (debug). Left solid: the screen clip rectangles (7865CDC9, 897EDF09, BCB9B1D6), the
 // two-layer and burning masks (rigidtextureblend D855CF5B, branches 4CF47121: level C); the leaves 744FDFF0, campaign
 // plants 73C9A8D6 and far cards C5875F67 are masked already (their mask slots).
-float rays_unit_cut_outs_row = 0.f;
-constexpr std::array<twattila::rt_scene::PixelMask, 10> CUT_OUT_MASKS = {{
-    {.pixel_shader = 0x0BF2DB7F, .slot = 5, .uv_semantic_index = 1},
+constexpr std::array<twattila::rt_scene::PixelMask, 101> CUT_OUT_MASKS = {{
+     {.pixel_shader = 0x00C84145, .slot = 0, .uv_semantic_index = 1},  // weighted2_default_alpha and 1 more
+    {.pixel_shader = 0x04B805CB, .slot = 0, .uv_semantic_index = 1},  // weighted
+    {.pixel_shader = 0x05914802, .slot = 0, .uv_semantic_index = 1},  // rigidwithdecaldirtburnmesh ps40_gbuffer_alpha_test
+    {.pixel_shader = 0x097E4309, .slot = 0, .uv_semantic_index = 1},  // rigid_character_prop_emissive_alpha
+   {.pixel_shader = 0x0BF2DB7F, .slot = 5, .uv_semantic_index = 1},
+    {.pixel_shader = 0x0F3BB2E1, .slot = 0, .uv_semantic_index = 1},  // weightedwithburn
+    {.pixel_shader = 0x12B1EBA8, .slot = 1, .uv_semantic_index = 1},  // rigidambientmapfiremesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x1599DDC8, .slot = 0, .uv_semantic_index = 1},  // weightedwithburn
+    {.pixel_shader = 0x17F8A7AA, .slot = 0, .uv_semantic_index = 1},  // rigidwithdecaldirtmesh ps40_gbuffer_alpha_test
     {.pixel_shader = 0x187DE6F6, .slot = 1, .uv_semantic_index = 1},
+    {.pixel_shader = 0x192266AA, .slot = 0, .uv_semantic_index = 1},  // weighted
     {.pixel_shader = 0x1ACA3E8C, .slot = 0, .uv_semantic_index = 1},
+    {.pixel_shader = 0x1D98FD0A, .slot = 0, .uv_semantic_index = 1},  // rigidanisotropic ps40_gbuffer_alpha_test
+    {.pixel_shader = 0x1F5A0237, .slot = 1, .uv_semantic_index = 1},  // rigidwithdecaldirtmesh ps40_gbuffer_shroud
+    {.pixel_shader = 0x235FF6BC, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirtburn
+    {.pixel_shader = 0x248ED4C5, .slot = 1, .uv_semantic_index = 1},  // rigidtileddirtmapmesh ps40_gbuffer_shroud
     {.pixel_shader = 0x290E3252, .slot = 1, .uv_semantic_index = 1},
+    {.pixel_shader = 0x2A6ABE8C, .slot = 1, .uv_semantic_index = 1},  // rigidwithdirtburnmesh ps40_gbuffer_shroud
+    {.pixel_shader = 0x2BD454A6, .slot = 1, .uv_semantic_index = 1},  // rigidambientmapfiremesh ps40_gbuffer_shroud
+    {.pixel_shader = 0x2C08C9AF, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecal
+    {.pixel_shader = 0x3215C2FC, .slot = 0, .uv_semantic_index = 1},  // rigidambientmapfiremesh ps40_gbuffer_alpha_test
+    {.pixel_shader = 0x3310FD74, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecaldirt
+    {.pixel_shader = 0x33E54BAF, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecaldirt
+    {.pixel_shader = 0x34A05BBD, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecaldirtburn
+    {.pixel_shader = 0x35A3732E, .slot = 0, .uv_semantic_index = 1},  // weighted2_tinted_metal_skin_alpha and 1 more
+    {.pixel_shader = 0x3622C556, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecaldirt
+    {.pixel_shader = 0x39117F51, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecalburn
+    {.pixel_shader = 0x3C52434D, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirt
+    {.pixel_shader = 0x3EE5C066, .slot = 1, .uv_semantic_index = 1},  // rigidanisotropic ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x3F2B61C5, .slot = 1, .uv_semantic_index = 1},  // rigidtileddirtmapmesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x443CFA59, .slot = 0, .uv_semantic_index = 1},  // rigid_faction_colours_alpha
+    {.pixel_shader = 0x45438E4B, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecal
+    {.pixel_shader = 0x46CD8277, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecaldirt
+    {.pixel_shader = 0x4A866FB7, .slot = 1, .uv_semantic_index = 1},  // weighted2_ethereal_standard and 1 more
+    {.pixel_shader = 0x4BEC6B08, .slot = 0, .uv_semantic_index = 1},  // weightedwithburn
+    {.pixel_shader = 0x4E5AEC90, .slot = 3, .uv_semantic_index = 1},  // weighted2_emissive_wind_alpha.xml ps_main_gbuffer
+    {.pixel_shader = 0x50E4EFA6, .slot = 0, .uv_semantic_index = 1},  // weighted2_tinted_metal_emissive_alpha
+    {.pixel_shader = 0x54D9FAED, .slot = 0, .uv_semantic_index = 1},  // weighted
+    {.pixel_shader = 0x55A5DF52, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecalburn
+    {.pixel_shader = 0x57E593E7, .slot = 0, .uv_semantic_index = 1},  // weighted and 4 more
+    {.pixel_shader = 0x602386E3, .slot = 1, .uv_semantic_index = 1},  // rigidwithdirtmesh ps40_gbuffer_shroud
+    {.pixel_shader = 0x629C15B3, .slot = 0, .uv_semantic_index = 1},  // rigidtileddirtmapmesh ps40_gbuffer_alpha_test
     {.pixel_shader = 0x62D6B112, .slot = 0, .uv_semantic_index = 1},
+    {.pixel_shader = 0x66FAED7A, .slot = 1, .uv_semantic_index = 1},  // rigidwithdecaldirtburnmesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x6B221536, .slot = 1, .uv_semantic_index = 1},  // weighted2_ethereal_standard_optimized and 1 more
+    {.pixel_shader = 0x701DA54D, .slot = 0, .uv_semantic_index = 1},  // rigidwithdecalmesh ps40_gbuffer_alpha_test
+    {.pixel_shader = 0x70578B38, .slot = 0, .uv_semantic_index = 1},  // rigidstandard ps_pixel_selection_alpha_test
+    {.pixel_shader = 0x7174422B, .slot = 1, .uv_semantic_index = 1},  // rigidwithdecalmesh ps40_gbuffer_shroud
+    {.pixel_shader = 0x73233AE1, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecaldirtburn
+    {.pixel_shader = 0x7384A1BE, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecal
+    {.pixel_shader = 0x73E9648B, .slot = 1, .uv_semantic_index = 1},  // rigidambientmapmesh ps40_gbuffer_shroud
+    {.pixel_shader = 0x7655A130, .slot = 1, .uv_semantic_index = 1},  // rigidtileddirtmapfiremesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x7A55AF0D, .slot = 0, .uv_semantic_index = 1},  // weightedwithburn
     {.pixel_shader = 0x7C0A909C, .slot = 0, .uv_semantic_index = 1},
+    {.pixel_shader = 0x7C4B0F77, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecal
+    {.pixel_shader = 0x82E1FC04, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirtburn
+    {.pixel_shader = 0x837FBC3E, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirtburn
+    {.pixel_shader = 0x878F755F, .slot = 0, .uv_semantic_index = 1},  // weighted4_tinted_metal_emissive_alpha
+    {.pixel_shader = 0x87B81B08, .slot = 1, .uv_semantic_index = 1},  // rigidwithdirtmesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x8D01372A, .slot = 0, .uv_semantic_index = 1},  // weighted2_faction_colours_alpha
+    {.pixel_shader = 0x92782099, .slot = 0, .uv_semantic_index = 1},  // weighted4_random_colours_alpha
+    {.pixel_shader = 0x93CD8B0A, .slot = 1, .uv_semantic_index = 1},  // rigidstandardfire ps40_gbuffer_shroud
+    {.pixel_shader = 0x95CA6C62, .slot = 1, .uv_semantic_index = 1},  // rigidanisotropic ps40_gbuffer_shroud
+    {.pixel_shader = 0x9BD9E140, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirtburn
+    {.pixel_shader = 0x9D28B024, .slot = 0, .uv_semantic_index = 1},  // rigidtileddirtmapfiremesh ps40_gbuffer_alpha_test
+    {.pixel_shader = 0xA69AD769, .slot = 0, .uv_semantic_index = 1},  // weighted2_tinted_skin_alpha and 1 more
+    {.pixel_shader = 0xA700E98C, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirt
+    {.pixel_shader = 0xAB9A9B2D, .slot = 1, .uv_semantic_index = 1},  // rigidstandardfire ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xABE9B60B, .slot = 0, .uv_semantic_index = 1},  // rigid_tinted_metal_emissive_alpha
     {.pixel_shader = 0xAC040709, .slot = 0, .uv_semantic_index = 1},
+    {.pixel_shader = 0xAD88F6F5, .slot = 0, .uv_semantic_index = 1},  // rigidwithdirtburnmesh ps40_gbuffer_alpha_test
+    {.pixel_shader = 0xAF859766, .slot = 0, .uv_semantic_index = 1},  // weightedwithburn
+    {.pixel_shader = 0xB11C5F26, .slot = 1, .uv_semantic_index = 1},  // rigidwithdecalmesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xB5BC776F, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirt
+    {.pixel_shader = 0xB8E61797, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecaldirt
+    {.pixel_shader = 0xB96A98EA, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirt
+    {.pixel_shader = 0xBA0C1C66, .slot = 0, .uv_semantic_index = 1},  // rigid_tinted_metal_alpha
+    {.pixel_shader = 0xBD8453B9, .slot = 1, .uv_semantic_index = 1},  // rigidwithdirtburnmesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xBEBF5C7D, .slot = 1, .uv_semantic_index = 1},  // weighted2_ethereal_standard_overlay and 1 more
+    {.pixel_shader = 0xC0A698F9, .slot = 0, .uv_semantic_index = 1},  // rigid_random_decal
+    {.pixel_shader = 0xC0C96767, .slot = 0, .uv_semantic_index = 1},  // rigidwithdirtmesh ps40_gbuffer_alpha_test
+    {.pixel_shader = 0xC14B280E, .slot = 0, .uv_semantic_index = 1},  // weighted4_orion_wolves
+    {.pixel_shader = 0xCB04437C, .slot = 1, .uv_semantic_index = 1},  // rigidwithdecaldirtburnmesh ps40_gbuffer_shroud
+    {.pixel_shader = 0xCB3C5387, .slot = 0, .uv_semantic_index = 1},  // weighted
+    {.pixel_shader = 0xCB96093D, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirt
+    {.pixel_shader = 0xCE7FA2FD, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecaldirt
+    {.pixel_shader = 0xCFA5D4E6, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirtburn
+    {.pixel_shader = 0xD6C636D7, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirt
+    {.pixel_shader = 0xD81BCA10, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecal
+    {.pixel_shader = 0xD939A3F2, .slot = 1, .uv_semantic_index = 1},  // rigidwithdecaldirtmesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xD9A2BDE3, .slot = 1, .uv_semantic_index = 1},  // rigidtileddirtmapfiremesh ps40_gbuffer_shroud
+    {.pixel_shader = 0xDDCC1A22, .slot = 0, .uv_semantic_index = 1},  // rigidstandardfire ps40_gbuffer_alpha_test
+    {.pixel_shader = 0xE0483B98, .slot = 1, .uv_semantic_index = 1},  // rigidambientmapmesh ps40_gbuffer_alpha_test_shroud_fizzle_oblique_tris
     {.pixel_shader = 0xE4BDB3C0, .slot = 4, .uv_semantic_index = 1},
+    {.pixel_shader = 0xE6104B81, .slot = 0, .uv_semantic_index = 1},  // weighted
+    {.pixel_shader = 0xEBF76DA9, .slot = 0, .uv_semantic_index = 1},  // weightedwithburn
+    {.pixel_shader = 0xEF98231F, .slot = 0, .uv_semantic_index = 1},  // weightedwithdecal
     {.pixel_shader = 0xF0BB1D3C, .slot = 4, .uv_semantic_index = 1},
+    {.pixel_shader = 0xF2EE049B, .slot = 0, .uv_semantic_index = 1},  // weightedwithdirtburn
     {.pixel_shader = 0xF4333A3C, .slot = 0, .uv_semantic_index = 1},
+    {.pixel_shader = 0xFA74B57F, .slot = 0, .uv_semantic_index = 1},  // weighted4_faction_colours_alpha
 }};
 // Smoke Shadows' particles (Experimental, off): of the particles' pixel shaders in ATN's 36 traces only ps_main_high_quality
 // 122F218C (34 traces) is lit and blended over the light buffer, drawn indexed indirect with vs50_main_instancing 9FD3EC63
@@ -1540,8 +1629,9 @@ float lod_bias_trilinear_row = 0.f;
 // The shadow pass's casters in the rays' scene (SCENE_SHADERS' cascade_keep entries): Shadow Casters Out of View
 // (Experimental, off: no game run has shown them yet).
 float rays_units_out_of_view_row = 0.f;
-// The scene's families drawn in no trace (level B: SCENE_SHADERS' held_row): Rarer Objects in the Rays, Experimental, off.
-float rays_untraced_casters_row = 0.f;
+// The scene's families drawn in no trace (level B: SCENE_SHADERS' held_row): Rarer Objects in the Rays. On: the rays always
+// replace the shadow maps, so without it these objects have no sun shadow at all.
+float rays_untraced_casters_row = 1.f;
 
 void SyncEarlyLoad() { twattila::engine_tests::SyncEarlyLoad(addon_module_handle, engine_tests); }
 renodx::utils::settings::Setting* graphics_status = nullptr;
@@ -1598,10 +1688,11 @@ void OnInitDevice(reshade::api::device*) {
 // DLAA / DLSS object motion (twattila/anti_aliasing.hpp, as Attila's): the game's shaders whose things move on
 // their own and their motion versions (tools\tw\attila_motion\port_motion.py, GPU-checked by test_motion.py).
 using twattila::anti_aliasing::MotionKind;
-constexpr std::array<twattila::anti_aliasing::MotionShader, 33> MOTION_SHADERS = {{
+constexpr std::array<twattila::anti_aliasing::MotionShader, 36> MOTION_SHADERS = {{
     {.hash = 0x0EA8B7F1, .motion_shader = __motion_unit_weighted_0ea8, .kind = MotionKind::UNIT},
     {.hash = 0x1857BB54, .motion_shader = __motion_ocean_shallow_ocean2_1857, .kind = MotionKind::HISTORY, .history_textures = 0b101},
     {.hash = 0x1A7891F6, .motion_shader = __motion_tree_campaignvegetation_1a78},
+    {.hash = 0x1CEFE3BB, .motion_shader = __motion_rigid_rope_1cef, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rope_1cef},
     {.hash = 0x1CF62070, .motion_shader = __motion_grass_grass_1cf6},
     {.hash = 0x20A9E5FD, .motion_shader = __motion_unit_weighted_20a9, .kind = MotionKind::UNIT},
     {.hash = 0x2335CB90, .motion_shader = __motion_unit_weighted4_wind_alpha_xml_2335, .kind = MotionKind::UNIT},
@@ -1620,10 +1711,12 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 33> MOTION_SHADERS =
     {.hash = 0x84797031, .motion_shader = __motion_tree_campaignvegetation_8479},
     {.hash = 0x851C6D2A, .motion_shader = __motion_grass_grass_851c},
     {.hash = 0x86460214, .motion_shader = __motion_unit_weighted2_emissive_wind_8646, .kind = MotionKind::UNIT},
+    {.hash = 0x875BB987, .motion_shader = __motion_rigid_rigid_default_875b, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigid_default_875b},
     {.hash = 0x8CC6A6C1, .motion_shader = __motion_ocean_coast_ocean2_8cc6, .kind = MotionKind::HISTORY, .history_textures = 0b10101},
     {.hash = 0xA8612F21, .motion_shader = __motion_sail_sailsymbol_a861, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_sailsymbol_a861},
     {.hash = 0xC1334DA8, .motion_shader = __motion_unit_weightedwithburn_c133, .kind = MotionKind::UNIT},
     {.hash = 0xC1E79772, .motion_shader = __motion_rigid_rigidtextureblendwind_c1e7, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidtextureblendwind_c1e7},
+    {.hash = 0xD1A96B76, .motion_shader = __motion_vertexpush_d1a9},
     {.hash = 0xD26C7B7A, .motion_shader = __motion_branch_branch_v3_d26c},
     {.hash = 0xD2CBAF72, .motion_shader = __motion_oldocean_ocean_d2cb},
     {.hash = 0xDA2B125C, .motion_shader = __motion_unit_weightedwithburn_da2b, .kind = MotionKind::UNIT},
@@ -1651,7 +1744,7 @@ constexpr std::array<twattila::rt_scene::SceneShader, 51> SCENE_SHADERS = {{
     {.hash = 0x7858BE0F, .capture_shader = __rt_capture_terrain_custom_sm41, .terrain = true},
     {.hash = 0xBDCF1803, .capture_shader = __rt_capture_terrain_custom_material_sm41, .terrain = true},
     {.hash = 0x51EDFD6E, .capture_shader = __rt_capture_rigid_standard, .rows_shader = __motion_record_rigid_rigidstandard_51ed, .cut_out_shader = __rt_capture_rigid_standard_cut_out, .clip_cut_outs = true,
-     .cut_out_row = &rays_unit_cut_outs_row, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1},
+     .uv_semantic = "TEXCOORD", .uv_semantic_index = 1},
     {.hash = 0xF6DBA4F4, .capture_shader = __rt_capture_rigid_standard_sm41, .rows_shader = __motion_record_rigid_rigidambientmapfiremesh_f6db},
     // Rigid objects with the game's Tessellation on (vs40_displacement E168387B, HS F04A8DF4, DS 7C266A97: 3-control-point patches; in no
     // trace, level B): F6DBA4F4's placement and world position (the same instructions and input signature), the patches without the
@@ -1660,7 +1753,7 @@ constexpr std::array<twattila::rt_scene::SceneShader, 51> SCENE_SHADERS = {{
     {.hash = 0xE168387B, .capture_shader = __rt_capture_rigid_standard_sm41, .rows_shader = __motion_record_rigid_rigidambientmapfiremesh_f6db,
      .patch_triangles = true, .held_row = &rays_untraced_casters_row},
     {.hash = 0x875BB987, .capture_shader = __rt_capture_rigid_default, .cut_out_shader = __rt_capture_rigid_default_cut_out, .clip_cut_outs = true,
-     .cut_out_row = &rays_unit_cut_outs_row, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1},
+     .uv_semantic = "TEXCOORD", .uv_semantic_index = 1},
     {.hash = 0xD1A96B76, .capture_shader = __rt_capture_rigid_vertexpush},
     {.hash = 0xDBCC30FD, .capture_shader = __rt_capture_rigid_blend, .rows_shader = __motion_record_rigid_rigidtextureblend_dbcc, .thin_row = &rays_banner_light_row},
     {.hash = 0xC1E79772, .capture_shader = __rt_capture_rigid_blend_wind, .rows_shader = __motion_record_rigid_rigidtextureblendwind_c1e7},
@@ -1670,16 +1763,16 @@ constexpr std::array<twattila::rt_scene::SceneShader, 51> SCENE_SHADERS = {{
     {.hash = 0xF336AA76, .capture_shader = __rt_capture_leaf, .foliage = true},
     {.hash = 0x308BB4D5, .capture_shader = __rt_capture_leaf_sm40, .foliage = true},
     {.hash = 0xEDAC68AD, .capture_shader = __rt_capture_leaf_sm41, .foliage = true},
-    {.hash = 0x20A9E5FD, .capture_shader = __rt_capture_unit, .cut_out_shader = __rt_capture_unit_cut_out, .clip_cut_outs = true, .cut_out_row = &rays_unit_cut_outs_row, .dynamic = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1},
-    {.hash = 0x3FC5424C, .capture_shader = __rt_capture_unit_4_bones, .cut_out_shader = __rt_capture_unit_4_bones_cut_out, .clip_cut_outs = true, .cut_out_row = &rays_unit_cut_outs_row, .dynamic = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1},
+    {.hash = 0x20A9E5FD, .capture_shader = __rt_capture_unit, .cut_out_shader = __rt_capture_unit_cut_out, .clip_cut_outs = true, .dynamic = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1},
+    {.hash = 0x3FC5424C, .capture_shader = __rt_capture_unit_4_bones, .cut_out_shader = __rt_capture_unit_4_bones_cut_out, .clip_cut_outs = true, .dynamic = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1},
     {.hash = 0x0EA8B7F1, .capture_shader = __rt_capture_unit_sm41, .dynamic = true},
     {.hash = 0x2F6FFDA0, .capture_shader = __rt_capture_unit_4_bones_sm41, .dynamic = true},
-    {.hash = 0x3F139F3D, .capture_shader = __rt_capture_unit_4_bones_dismember, .dynamic = true},
+    {.hash = 0x3F139F3D, .capture_shader = __rt_capture_unit_4_bones_dismember, .cut_out_shader = __rt_capture_unit_4_bones_dismember_cut_out, .clip_cut_outs = true, .dynamic = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1},
     {.hash = 0x306EDC60, .capture_shader = __rt_capture_unit_4_bones_dismember_sm41, .dynamic = true},
-    {.hash = 0xC1334DA8, .capture_shader = __rt_capture_unit_dismember, .dynamic = true},
+    {.hash = 0xC1334DA8, .capture_shader = __rt_capture_unit_dismember, .cut_out_shader = __rt_capture_unit_dismember_cut_out, .clip_cut_outs = true, .dynamic = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1},
     {.hash = 0xDA2B125C, .capture_shader = __rt_capture_unit_dismember_sm41, .dynamic = true},
-    {.hash = 0x86460214, .capture_shader = __rt_capture_unit_emissive_wind, .dynamic = true},
-    {.hash = 0x2335CB90, .capture_shader = __rt_capture_unit_4_bones_wind, .dynamic = true},
+    {.hash = 0x86460214, .capture_shader = __rt_capture_unit_emissive_wind, .cut_out_shader = __rt_capture_unit_emissive_wind_cut_out, .clip_cut_outs = true, .dynamic = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1},
+    {.hash = 0x2335CB90, .capture_shader = __rt_capture_unit_4_bones_wind, .cut_out_shader = __rt_capture_unit_4_bones_wind_cut_out, .clip_cut_outs = true, .dynamic = true, .uv_semantic = "TEXCOORD", .uv_semantic_index = 1},
     {.hash = 0x1CF62070, .capture_shader = __rt_capture_grass_1cf6, .dynamic = true, .foliage = true, .grass = true},
     {.hash = 0x851C6D2A, .capture_shader = __rt_capture_grass_851c, .dynamic = true, .foliage = true, .grass = true},
     // The campaign's plants and forests (rigidcampaignvegetation vs40_main; ATN's trace 13: 116 draws), placed, standing and
@@ -2496,7 +2589,6 @@ void ConfigureAddon() {
                                              .units_out_of_view_tested = false,
                                              .rays_skip_cascades = &rays_skip_cascades_row,
                                              .rays_banner_light = &rays_banner_light_row,
-                                             .rays_unseen_cut_outs = &rays_unit_cut_outs_row,
                                              .rays_untraced_casters = &rays_untraced_casters_row,
                                              .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
                                              .lights_in_bounce = &rt_sliders.lights_in_bounce, .light_ratio = &rt_sliders.light_ratio,
@@ -2504,12 +2596,15 @@ void ConfigureAddon() {
                                              .foliage_light_tested = false,
                                              .smoke_map_tested = false,
                                              .smoke_shadows_tested = false,
-                                             .far_cards_tested = false,
                                              .water_caustics_tested = false,
                                              .rays_preset_as_attila = true,
                                              .lights_own_row = true});
   // Skip the Shadow Maps here: the water and the forward-lit units take the rays' shadow (SHADOW_READER_SHADERS).
   for (auto* setting : settings) {
+    if (setting->key == "RayTracedUntracedCasters") {
+      setting->default_value = 1.f;
+      setting->label = "Rarer Objects in the Rays";
+    }
     if (setting->key == "RayTracedSkipCascades") {
       setting->tooltip = "Nothing is drawn into the game's shadow maps. Faster with many units and buildings. Water and the\n"
                          "other forward-lit surfaces take the rays' shadow too.";
@@ -2553,6 +2648,8 @@ bool AttachAddon() {
   // Rays Replace Shadow Maps was saved at its old Experimental 0; the row is gone since (the rays always replace) and nothing
   // reads the key.
   twattila::graphics_page::ClearSavedRows(3, {"RayTracedReplaceShadowMaps"});
+  // Rarer Objects in the Rays was saved at its old Experimental 0; now on by default (off, they cast no sun shadow).
+  twattila::graphics_page::ClearSavedRows(4, {"RayTracedUntracedCasters"});
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
 
   // The at-start tests: written as the game sets its own values (twattila/engine_tests.hpp).
