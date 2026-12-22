@@ -39,8 +39,9 @@
 // `--self`: no gate; G5's leak in single cells: S and four other forms with today's mean light, with one pixel's light at every
 // level, and with each of the two passes alone changed (LightForm).
 // `--dense --light` with `--shipped` and `--frame`: no gate; today's mean light and one pixel's (LightForm) on a recorded frame,
-// each against a dense march that reads every sample at full detail (`--pictures <folder>`: today's and the published reach's
-// mean bounce with today's levels and NVIDIA's, float rgb a trace texel). With `--time N` instead: the trace draw's GPU time of
+// each against a dense march that reads every sample at full detail (`--pictures <folder>`: the march's mean bounce, and
+// today's, the growing published reach's and S's with both step counts, each with today's levels and NVIDIA's, float rgb a
+// trace texel). With `--time N` instead: the trace draw's GPU time of
 // today, the published reach with both step counts, S and `--own`'s two (the prepare's passes are not timed).
 // `--compile`: only the shaders, into RENODX_TW_SHADER_CACHE's folder (before a run takes the card).
 // `--shipped <folder> --frame <planes folder>`: no gate; both shipped entries on a recorded game frame (frame_planes.py's
@@ -1579,10 +1580,22 @@ int main(int argc, char** argv) {
               return Trace(prepared, passes, dense_arms[arm].shader.Get(), dense_arms[arm].inputs,
                            Settings(20, config.thickness, steps, config.auto_thickness, config.backface), every, form);
             };
+            // The mean bounce of one arm, float rgb a trace texel (the sky's 0), with the shipped settings.
+            const auto picture = [&](const Traced& traced, const std::string& name) {
+              if (pictures.empty() || config.name != SHIPPED.name) return;
+              std::vector<std::array<float, 3>> grid(sky.size());
+              for (size_t k = 0; k < every.size(); ++k) {
+                for (int c = 0; c < 3; ++c) grid[every[k]][c] = static_cast<float>(traced.mean[k][c]);
+              }
+              std::ofstream(pictures + "\\" + name + ".bin", std::ios::binary)
+                  .write(reinterpret_cast<const char*>(grid.data()), static_cast<std::streamsize>(grid.size() * sizeof(grid[0])));
+            };
             const UINT cycle = frames;
             frames = 16;
             // The light of level 0: the mean of its 4 x 4 pixels, and one pixel's.
-            const auto mean_light = Lum(lit(8, 1024, LightForm::MEAN).mean);
+            const Traced marched = lit(8, 1024, LightForm::MEAN);
+            picture(marched, "reference_mean");
+            const auto mean_light = Lum(marched.mean);
             const auto pixel_light = Lum(lit(8, 1024, LightForm::PICKED).mean);
             frames = cycle;
             const Score references = Compare(pixel_light, mean_light, surfaces);
@@ -1596,14 +1609,8 @@ int main(int argc, char** argv) {
                 std::printf("   %-22s %-34s against full detail, mean light: bias %+.4f L1 %.4f | one pixel's light: %+.4f %.4f | half cycles %.4f\n",
                             dense_arms[arm].name.c_str(), LIGHT_FORM_NAMES[static_cast<int>(form)], mean.bias, mean.error, pixel.bias, pixel.error,
                             Compare(traced.first_half, traced.second_half, surfaces).error);
-                if (!pictures.empty() && config.name == SHIPPED.name && (arm == 0 || arm == 6) && form != LightForm::PICKED) {
-                  std::vector<std::array<float, 3>> grid(sky.size());
-                  for (size_t k = 0; k < every.size(); ++k) {
-                    for (int c = 0; c < 3; ++c) grid[every[k]][c] = static_cast<float>(traced.mean[k][c]);
-                  }
-                  std::ofstream(pictures + ((arm == 0) ? "\\today" : "\\published") + ((form == LightForm::MEAN) ? "_mean.bin" : "_texel.bin"), std::ios::binary)
-                      .write(reinterpret_cast<const char*>(grid.data()), static_cast<std::streamsize>(grid.size() * sizeof(grid[0])));
-                }
+                const std::string file = (arm == 0) ? "today" : ((arm == 6) ? "published" : ((arm == 5) ? "own" : "own_density"));
+                if (arm != 2 && form != LightForm::PICKED) picture(traced, file + ((form == LightForm::MEAN) ? "_mean" : "_texel"));
               }
             }
             std::printf("   [%.0f s]\n", elapsed());
