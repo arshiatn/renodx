@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <exception>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -42,6 +43,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -1511,7 +1513,125 @@ class RtScene12 {
       }
     }
 #endif
+    // The pipelines of the MakePso calls below and those the graphics menu's rows ask for first later on (the NRD Light
+    // Bounce's, Radiance Cache Depth 3's, Grazing-Angle Reflections'), made on compiler threads for them to take [NVIDIA RTX
+    // Remix, RtxOptions.md :776: it makes ahead what is "accessible by user-facing graphics menus", not the developer menu's
+    // variants]. One after another, a driver that does not know them (a new helper or driver, an emptied shader cache) needs
+    // over 40 s, and DLSS waits for them too (R-2595). A kernel missing here (the lab builds' own) or failing is made at its call.
+    const auto make_ahead = [&] {
+      made_ahead_.clear();
+#if defined(RENODX_RECORDER)
+      if (!pipelines_ahead_.empty()) return;  // the player's list makes them
+#endif
+      const auto add_ahead = [&](std::span<const unsigned char> code) { made_ahead_.push_back({.code = code}); };
+      const auto add_query_ahead = [&](std::span<const unsigned char> code, std::span<const unsigned char> code_omm) {
+        add_ahead(dxr12_ ? code_omm : code);
+      };
+      for (const std::span<const unsigned char> code : std::initializer_list<std::span<const unsigned char>>{
+               RT_SOFT, RT_SCENE_DATA, RT_PLACE, RT_CACHE_RESOLVE, RT_REFLECT_FILTER, RT_AO_SPATIAL, RT_AO_TEMPORAL, RT_GI_TEMPORAL, RT_GI_SPATIAL}) {
+        add_ahead(code);
+      }
+      add_query_ahead(RT_TRACE, RT_TRACE_OMM);
+      add_query_ahead(RT_TRACE_AO_HIT, RT_TRACE_AO_HIT_OMM);
+      add_query_ahead(RT_BOUNCE, RT_BOUNCE_OMM);
+      add_query_ahead(RT_PATH, RT_PATH_OMM);
+      add_query_ahead(RT_REFLECT, RT_REFLECT_OMM);
+      add_query_ahead(RT_REUSE, RT_REUSE_OMM);
+      add_query_ahead(RT_REFLECT_RESERVOIR, RT_REFLECT_RESERVOIR_OMM);
+      add_query_ahead(RT_FOG, RT_FOG_OMM);
+      add_query_ahead(RT_LIGHTS, RT_LIGHTS_OMM);
+      add_ahead((dxr12_ && QUERY_TWINS) ? std::span<const unsigned char>(RT_CACHE_FILL_OMM) : std::span<const unsigned char>(RT_CACHE_FILL));
+      add_query_ahead(RT_REUSE_LIGHTS, RT_REUSE_LIGHTS_OMM);
+      add_query_ahead(RT_LIGHTS_BOUNCE, RT_LIGHTS_BOUNCE_OMM);
+      add_query_ahead(RT_AO_HALF, RT_AO_HALF_OMM);
+      add_query_ahead(RT_REUSE_LEAN, RT_REUSE_LEAN_OMM);
+      add_query_ahead(RT_REUSE_NEAR, RT_REUSE_NEAR_OMM);
+#if defined(RENODX_REUSE_COMPATIBLE)
+      add_query_ahead(RT_REUSE_COMPATIBLE, RT_REUSE_COMPATIBLE_OMM);
+      add_query_ahead(RT_REUSE_COMPATIBLE_BALANCED, RT_REUSE_COMPATIBLE_BALANCED_OMM);
+      add_query_ahead(RT_REUSE_COMPATIBLE_BALANCED_RAYTRACED, RT_REUSE_COMPATIBLE_BALANCED_RAYTRACED_OMM);
+#endif
+      for (const BalancedTwin& twin : BalancedTwins()) {
+        add_query_ahead(twin.code, twin.code_omm);
+        add_query_ahead(twin.code_raytraced, twin.code_raytraced_omm);
+      }
+#if defined(RENODX_RTXDI)
+      add_ahead(RT_REUSE_BOIL);
+#endif
+#if defined(RENODX_REGIR)
+      add_ahead(RT_LIGHT_PDF);
+      add_ahead(RT_LIGHT_POWER_TILES);
+      add_ahead(RT_REGIR_PRESAMPLE);
+      add_query_ahead(RT_LIGHTS_TORCH, RT_LIGHTS_TORCH_OMM);
+      add_query_ahead(RT_LIGHTS_BOUNCE_TORCH, RT_LIGHTS_BOUNCE_TORCH_OMM);
+#endif
+#if defined(RENODX_RTXDI_DI)
+      add_query_ahead(RT_LIGHTS_DI, RT_LIGHTS_DI_OMM);
+      add_query_ahead(RT_LIGHTS_DI_TORCH, RT_LIGHTS_DI_TORCH_OMM);
+      add_query_ahead(RT_LIGHTS_DI_BOUNCE, RT_LIGHTS_DI_BOUNCE_OMM);
+      add_query_ahead(RT_LIGHTS_DI_BOUNCE_TORCH, RT_LIGHTS_DI_BOUNCE_TORCH_OMM);
+      add_query_ahead(RT_DI_INITIAL, RT_DI_INITIAL_OMM);
+      add_query_ahead(RT_DI_TEMPORAL, RT_DI_TEMPORAL_OMM);
+      add_query_ahead(RT_DI_SPATIAL, RT_DI_SPATIAL_OMM);
+      add_query_ahead(RT_DI_SHADE, RT_DI_SHADE_OMM);
+#endif
+#if defined(RENODX_RTXDI_GI)
+      add_ahead(RT_REUSE_RTXDI_PACK);
+      add_query_ahead(RT_REUSE_RTXDI, RT_REUSE_RTXDI_OMM);
+#endif
+      add_query_ahead(RT_REFLECT_ONE, RT_REFLECT_ONE_OMM);
+      add_query_ahead(RT_PATH_ONE, RT_PATH_ONE_OMM);
+      add_query_ahead(RT_PATH_GI, RT_PATH_GI_OMM);
+      add_query_ahead(RT_GI_FINAL, RT_GI_FINAL_OMM);
+      add_query_ahead(RT_GI_TEMPORAL_RAYTRACED, RT_GI_TEMPORAL_RAYTRACED_OMM);
+      add_query_ahead(RT_GI_SPATIAL_RAYTRACED, RT_GI_SPATIAL_RAYTRACED_OMM);
+      add_query_ahead(RT_REFLECT_GRAZE, RT_REFLECT_GRAZE_OMM);
+      add_query_ahead(RT_REFLECT_ONE_GRAZE, RT_REFLECT_ONE_GRAZE_OMM);
+      add_query_ahead(RT_REFLECT_RESERVOIR_GRAZE, RT_REFLECT_RESERVOIR_GRAZE_OMM);
+      if (clusters_) {
+        add_ahead(RT_COMPACT);
+        add_ahead(RT_SWAY);
+      }
+#if defined(RENODX_NRD)
+      add_query_ahead(RT_PATH_NRD, RT_PATH_NRD_OMM);
+      add_query_ahead(RT_PATH_ONE_NRD, RT_PATH_ONE_NRD_OMM);
+      add_query_ahead(RT_PATH_GI_NRD, RT_PATH_GI_NRD_OMM);
+      add_query_ahead(RT_GI_FINAL_NRD, RT_GI_FINAL_NRD_OMM);
+#endif
+#if defined(RENODX_SHARC)
+      if (sharc_supported_) {
+        add_query_ahead(RT_PATH_SHARC, RT_PATH_SHARC_OMM);
+        add_query_ahead(RT_PATH_SHARC_ONE, RT_PATH_SHARC_ONE_OMM);
+        add_query_ahead(RT_PATH_SHARC_GI, RT_PATH_SHARC_GI_OMM);
+        add_query_ahead(RT_SHARC_UPDATE, RT_SHARC_UPDATE_OMM);
+        add_query_ahead(RT_SHARC_RESOLVE, RT_SHARC_RESOLVE_OMM);
+        add_query_ahead(RT_SHARC_UPDATE_D3R2, RT_SHARC_UPDATE_D3R2_OMM);
+#if defined(RENODX_REGIR)
+        add_query_ahead(RT_SHARC_UPDATE_REGIR, RT_SHARC_UPDATE_REGIR_OMM);
+        add_query_ahead(RT_SHARC_UPDATE_D3R2_REGIR, RT_SHARC_UPDATE_D3R2_REGIR_OMM);
+#endif
+#if defined(RENODX_NRD)
+        add_query_ahead(RT_PATH_SHARC_NRD, RT_PATH_SHARC_NRD_OMM);
+        add_query_ahead(RT_PATH_SHARC_ONE_NRD, RT_PATH_SHARC_ONE_NRD_OMM);
+        add_query_ahead(RT_PATH_SHARC_GI_NRD, RT_PATH_SHARC_GI_NRD_OMM);
+#endif
+      }
+#endif
+#if defined(RENODX_OMM_SDK)
+      if (dxr12_ && bake_micromaps_) {
+        add_ahead(RT_OMM_UVS);
+      }
+#endif
+      OnCompilerThreads(made_ahead_.size(), [&](size_t index) {
+        MadeAhead& ahead = made_ahead_[index];
+        const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {.pRootSignature = root_signature_.Get(),
+                                                        .CS = {.pShaderBytecode = ahead.code.data(), .BytecodeLength = ahead.code.size()}};
+        device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(ahead.state.GetAddressOf()));
+      });
+    };
+    make_ahead();
     // DXR 1.2: the ray queries that use the micromaps; else (or when they fail) DXR 1.1.
+    const bool dxr12_reported = dxr12_;
     dxr12_ = dxr12_ && MakePso(RT_TRACE_OMM, sizeof(RT_TRACE_OMM), &trace_pipeline_)
              && MakePso(RT_TRACE_AO_HIT_OMM, sizeof(RT_TRACE_AO_HIT_OMM), &trace_ao_hit_pipeline_)
              && MakePso(RT_BOUNCE_OMM, sizeof(RT_BOUNCE_OMM), &bounce_pipeline_) && MakePso(RT_PATH_OMM, sizeof(RT_PATH_OMM), &path_pipeline_)
@@ -1530,6 +1650,9 @@ class RtScene12 {
       fog_pipeline_.Reset();
       lights_pipeline_.Reset();
       cache_fill_pipeline_.Reset();
+      if (dxr12_reported) {
+        make_ahead();  // the DXR 1.1 builds of all of them
+      }
     }
     if ((!trace_pipeline_ && !MakePso(RT_TRACE, sizeof(RT_TRACE), &trace_pipeline_))
         || (!trace_ao_hit_pipeline_ && !MakePso(RT_TRACE_AO_HIT, sizeof(RT_TRACE_AO_HIT), &trace_ao_hit_pipeline_))
@@ -1762,12 +1885,10 @@ class RtScene12 {
         {.code = RT_DI_SHADE, .code_omm = RT_DI_SHADE_OMM, .state = &di_shade_pipeline_},
     }};
     bool di_made = true;
-    const Clock::time_point di_started = Clock::now();  // the init line's (pdi4c_ N7: made with the row off too)
     for (const DiBuild& build : di_builds) {
       const std::span<const unsigned char> code = (dxr12_ ? build.code_omm : build.code);
       di_made = di_made && MakePso(code.data(), code.size(), build.state);
     }
-    const Clock::duration di_took = Clock::now() - di_started;
     if (!di_made) {
       for (const DiBuild& build : di_builds) {
         build.state->Reset();
@@ -1811,7 +1932,14 @@ class RtScene12 {
     }
     clusters_ = clusters_ && MakePso(RT_COMPACT, sizeof(RT_COMPACT), &compact_pipeline_);
     // DXR 1.2: the paths as ray generation shaders for Path Tracing SER (none: their compute shaders).
-    if (dxr12_) MakeSerPaths({RT_PATH_SER, RT_PATH_SER_ONE, RT_PATH_SER_GI}, std::addressof(path_ser_));
+    if (dxr12_) {
+      MakeSerPaths({RT_PATH_SER, RT_PATH_SER_ONE, RT_PATH_SER_GI}, std::addressof(path_ser_));
+#if defined(RENODX_NRD)
+      if (path_ser_.general) {
+        MakeSerPaths({RT_PATH_SER_NRD, RT_PATH_SER_ONE_NRD, RT_PATH_SER_GI_NRD}, std::addressof(nrd_path_ser_));
+      }
+#endif
+    }
     if (clusters_ && !MakePso(RT_SWAY, sizeof(RT_SWAY), &sway_pipeline_)) sway_pipeline_.Reset();
 #if defined(RENODX_PATH_PROBE)
     if (!(dxr12_ ? MakePso(RT_PATH_PROBE_OMM, sizeof(RT_PATH_PROBE_OMM), &path_probe_pipeline_)
@@ -2059,10 +2187,6 @@ class RtScene12 {
     const auto ms = [](Clock::duration took) { return std::chrono::duration_cast<std::chrono::milliseconds>(took).count(); };
     slow_report_ += std::format(" Made in {} ms: the device {} ms, the rooms {} ms, the pipelines {} ms, the micromap bakers {} ms.",
                                 ms(Clock::now() - initialize_started), ms(device_took), ms(rooms_made - device_made), ms(pipelines_made - rooms_made), ms(bakers_took));
-#if defined(RENODX_RTXDI_DI)
-    slow_report_ += std::format(" Path-Traced Torch Light's {} builds: {} ms of the pipelines'.", di_builds.size(),
-                                ms(di_took));
-#endif
     slow_report_ += probe_note;
     slow_report_ += ao_half_note;
     slow_report_ += drawn_grass_release_note;
@@ -2137,6 +2261,8 @@ class RtScene12 {
     pipeline_list_open_ = false;
     PlayStamp("initialized");
 #endif
+    // What is left: the menu rows' first requests take them.
+    std::erase_if(made_ahead_, [](const MadeAhead& ahead) { return ahead.state == nullptr; });
     return true;
   }
 
@@ -6401,8 +6527,8 @@ class RtScene12 {
                                  && (requested & dlaa_bridge::RT_REFLECTIONS_OWN) != 0 && EnsureHistory(HISTORY_REFLECT, frame);
         const bool reflect_made = reflect_own && reflect_frame_ == frame;
         // Grazing-Angle Reflections (in v33's padding; older addons leave it 0): the reflection passes' twins
-        // (BACK_FACING_COSINE 0.05), made on the first request that asks (not at start for every player; a cold shader cache
-        // compiles them here, like NRD's), all or none; none: today's builds, said once.
+        // (BACK_FACING_COSINE 0.05), taken by the first request that asks (Initialize made them ahead), all or none; none:
+        // today's builds, said once.
         const bool graze_asked = reflections && version >= 33 && (shared.rt_reflection_flags & dlaa_bridge::RT_REFLECTION_GRAZE) != 0;
         if (graze_asked && !graze_tried_) {
           graze_tried_ = true;
@@ -6442,7 +6568,7 @@ class RtScene12 {
           slow_report_ += std::format("{}[TW ray tracing] Grazing-Angle Reflections: {}.", (slow_report_.empty() ? "" : "\n"), (graze ? "on" : "off"));
         }
         // The test rows (Sky Light at Path End, Short Ray Light Fix): the paths' and reflections' PATH_TEST_ROWS twins, made
-        // on the first request that asks (a cold shader cache compiles them here, like Grazing-Angle Reflections'), then
+        // on the first request that asks (the developer's rows: not made ahead, a cold shader cache compiles them here), then
         // swapped in while a request asks and out while one does not; a failed build: the rows off, said once.
         bool test_rows = !rows_failed_ && (requested & (dlaa_bridge::RT_PATH_TAIL_SKY | dlaa_bridge::RT_PATH_SHORT_RANGE)) != 0;
         if (test_rows) {
@@ -7436,9 +7562,9 @@ class RtScene12 {
           }
         }
         // Radiance Cache Depth 3 (rt_restir_flags RT_RESTIR_SHARC_DEPTH_3): the update at propagation depth 3 with cache
-        // resampling from depth 2 [NV: RTXPT 1.9.0 Rtxpt\Shaders\Bindings\SharcBindings.hlsli:23-26], made on the first
-        // request that asks (not at start for every player, as Grazing-Angle Reflections'), with its ReGIR twin where today's
-        // update has one, all or none; none: depth 2, said once. Unasked, today's update runs (the same buffers either way).
+        // resampling from depth 2 [NV: RTXPT 1.9.0 Rtxpt\Shaders\Bindings\SharcBindings.hlsli:23-26], taken by the first
+        // request that asks (Initialize made it ahead), with its ReGIR twin where today's update has one, all or none; none:
+        // depth 2, said once. Unasked, today's update runs (the same buffers either way).
         // Another depth starts from an empty cache, as every other number (SharcFill).
         const bool sharc_depth_asked = sharc && (restir_flags & dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3) != 0;
 #if defined(RENODX_SHARC)
@@ -7656,9 +7782,6 @@ class RtScene12 {
         // NRD's Light Bounce takes the paths' NRD builds (with SER its own library alone: not made, their compute twins).
         const bool nrd_paths = nrd_light && !unified_gi && !test_rows;
         if (nrd_paths) {
-          if (path_ser_.general && version >= 18 && (requested & dlaa_bridge::RT_PATH_SER) != 0 && !std::exchange(nrd_path_ser_tried_, true)) {
-            MakeSerPaths({RT_PATH_SER_NRD, RT_PATH_SER_ONE_NRD, RT_PATH_SER_GI_NRD}, std::addressof(nrd_path_ser_));
-          }
           ser_paths = std::addressof(nrd_path_ser_);
         }
 #endif
@@ -7677,7 +7800,7 @@ class RtScene12 {
 #if defined(RENODX_NRD)
         bool nrd_build = nrd_paths && ser;
         if (nrd_paths && !ser) {
-          // Its build for NRD (nrd_path_twins_), made at its first use; `path_build` itself where that failed (said).
+          // Its build for NRD (nrd_path_twins_), taken at its first use; `path_build` itself where that failed (said).
           const auto twin = std::ranges::find(nrd_path_twins_, path_build, &NrdPathTwin::own);
           if (twin != nrd_path_twins_.end() && !std::exchange(twin->tried, true)) {
             const std::span<const unsigned char> code = (dxr12_ ? twin->code_omm : twin->code);
@@ -9688,6 +9811,7 @@ class RtScene12 {
 
   bool Fail(std::string status) {
     failed_ = true;
+    made_ahead_.clear();
     status_ = std::move(status);
     return false;
   }
@@ -16262,6 +16386,32 @@ class RtScene12 {
     }
   }
 
+  // Calls `make` with every index below `count` on threads of its own and waits for them [NVIDIA RTX Remix, which compiles
+  // beside a running game too: dxvk_state_cache.cpp :209-226: 5/7 of the other processors, 1 to 32 threads, the lowest
+  // priority; RTXPT's own pool (PTPipelineBaker.cpp :786-796) takes every processor at normal priority, with no game beside].
+  static void OnCompilerThreads(size_t count, const auto& make) {
+    std::atomic<size_t> next = 0;
+    const auto work = [&] {
+      for (size_t index = next.fetch_add(1); index < count; index = next.fetch_add(1)) {
+        make(index);
+      }
+    };
+    const size_t processors = std::max(std::thread::hardware_concurrency(), 1u);
+    const size_t workers = std::min(std::clamp<size_t>((processors - 1) * 5 / 7, 1, 32), count);
+    std::vector<std::jthread> threads;
+    try {
+      threads.reserve(workers);
+      while (threads.size() < workers) {
+        SetThreadPriority(threads.emplace_back(work).native_handle(), THREAD_PRIORITY_LOWEST);
+      }
+    } catch (const std::exception&) {
+      // No memory for (another) thread: the ones there do the work, or this one.
+    }
+    if (threads.empty()) {
+      work();
+    }
+  }
+
   // Path Tracing SER's state objects (the general build, the one of one ray a texel, ReSTIR GI's in RTXDI's form) and their
   // records in `table`, PATH_SER_RECORD apart in that order. All null where the general one fails.
   struct SerPaths {
@@ -16283,7 +16433,8 @@ class RtScene12 {
       paths->table.Reset();
       return;
     }
-    for (size_t index = 0; index < states.size(); ++index) {
+    // As Initialize's pipelines (each thread writes only its own state and record).
+    OnCompilerThreads(states.size(), [&](size_t index) {
       const D3D12_DXIL_LIBRARY_DESC library = {.DXILLibrary = {.pShaderBytecode = codes[index].data(), .BytecodeLength = codes[index].size()},
                                                .NumExports = 1,
                                                .pExports = const_cast<D3D12_EXPORT_DESC*>(&ray_generation)};
@@ -16303,7 +16454,7 @@ class RtScene12 {
       } else {
         states[index]->Reset();
       }
-    }
+    });
     paths->table->Unmap(0, nullptr);
     if (!paths->general) *paths = {};
   }
@@ -16333,7 +16484,13 @@ class RtScene12 {
       }
     }
 #endif
-    const HRESULT made_result = device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(state->GetAddressOf()));
+    HRESULT made_result = S_OK;
+    if (const auto ahead = std::ranges::find(made_ahead_, code, [](const MadeAhead& made) -> const void* { return made.code.data(); });
+        ahead != made_ahead_.end() && ahead->state) {
+      *state = std::move(ahead->state);
+    } else {
+      made_result = device_->CreateComputePipelineState(&desc, IID_PPV_ARGS(state->GetAddressOf()));
+    }
     if (result != nullptr) {
       *result = made_result;
     }
@@ -18290,6 +18447,13 @@ class RtScene12 {
   uint32_t units_record_ = 0;
   bool units_masked_ = false;  // grass among them
   ComPtr<ID3D12RootSignature> root_signature_;
+  // The pipelines Initialize made on compiler threads and no MakePso has taken yet (none: failed, or taken). Its list stands
+  // still after Initialize, so the unified mode's worker may look for its own while a request takes another.
+  struct MadeAhead {
+    std::span<const unsigned char> code;
+    ComPtr<ID3D12PipelineState> state;
+  };
+  std::vector<MadeAhead> made_ahead_;
   ComPtr<ID3D12PipelineState> trace_pipeline_;
   ComPtr<ID3D12PipelineState> trace_ao_hit_pipeline_;  // NRD Hit Distance AO's (rt_trace_ao_hit)
   ComPtr<ID3D12PipelineState> soft_pipeline_;
@@ -18538,7 +18702,7 @@ class RtScene12 {
     sharc_uncleared_ = (1u << SHARC_BUFFERS) - 1u;
     sharc_frame_ = UINT32_MAX;
   }
-  // Radiance Cache Depth 3's update and its ReGIR twin (made on the first request that asks; null: not asked yet, or
+  // Radiance Cache Depth 3's update and its ReGIR twin (taken by the first request that asks; null: not asked yet, or
   // their builds failed), whether they were tried, and whether the log said the
   // twin's first dispatch.
   ComPtr<ID3D12PipelineState> sharc_update_depth_pipeline_;
@@ -18829,7 +18993,6 @@ class RtScene12 {
 #endif
   };
   SerPaths nrd_path_ser_;  // Path Tracing SER's
-  bool nrd_path_ser_tried_ = false;
   // Whether the last Light Bounce request NRD denoised left its light's own direction (`direction_written`): SH mode's pick.
   bool nrd_direction_written_ = true;
   std::string_view nrd_bounce_form_said_;  // the log's last word on the Light Bounce's form

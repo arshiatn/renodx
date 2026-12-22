@@ -1234,7 +1234,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   const auto take_made_scene = [&](bool whole) {
     if (!scene_making.valid()) return true;
     if (whole) {
-      scene_making.wait();
+      // This wait has no limit (the game's requests are skipped meanwhile), so it says that it goes on (R-2595): with its
+      // processor time growing the driver compiles pipelines it does not know, without it the driver hangs.
+      while (scene_making.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
+        FILETIME created = {};
+        FILETIME exited = {};
+        FILETIME kernel = {};
+        FILETIME user = {};
+        GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+        const auto seconds = [](FILETIME time) { return ((uint64_t{time.dwHighDateTime} << 32) | time.dwLowDateTime) / 10'000'000; };
+        LogWithTime(std::format("[TW DLAA helper] Ray tracing's device and pipelines still being made after {} s ({} s of processor time).",
+                                ms_since(scene_making_started) / 1000, seconds(kernel) + seconds(user))
+                        .c_str());
+      }
     } else if (scene_making.wait_until(scene_making_started + SCENE_MAKING_WAIT) != std::future_status::ready) {
       return false;
     }
@@ -1347,10 +1359,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // is undocumented: that they run side by side safely is shown by runs only (GL-a: 40 starts, GF10), not by any guarantee.
   // The thread reads nothing shared (its values copied first), writes only its scene and is joined before anything else
   // uses either object.
-  // Normal priority, not the idle one NVIDIA gives PSOs made with no hurry (T. Cheblokov, "Advanced API Performance:
-  // Pipeline State Objects"): the game waits for these. open_reconstruction and open_scene then find their devices made
-  // and open the set alone; a failure stays theirs to say (Initialize again: sticky, or tried again as before). `what`:
-  // the line's start; nothing to make, no line.
+  // Ray tracing's pipelines are compiled at the lowest priority, as NVIDIA's RTX Remix does beside a running game
+  // (RtScene12::OnCompilerThreads): the game skips its requests while the helper warms, and a later making is waited for
+  // no longer than SCENE_MAKING_WAIT. open_reconstruction and open_scene then find their devices made and open the set
+  // alone; a failure stays theirs to say (Initialize again: sticky, or tried again as before). `what`: the line's start;
+  // nothing to make, no line.
   const auto make_side_by_side = [&](bool make_reconstruction, bool make_scene, const char* what, bool in_request) {
     if (replayable) return;
     make_reconstruction = make_reconstruction && !reconstruction->Settled();

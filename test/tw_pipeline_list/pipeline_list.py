@@ -1,0 +1,102 @@
+# R-2595: every kernel RtScene12::Initialize makes with MakePso is on the list its compiler threads make ahead (make_ahead), every
+# other name on that list is one a menu row's first request takes, and what was made ahead is taken. A kernel left out of the list
+# is compiled alone, one after another, and a cold start grows again (0.3-2.6 s each). The lab builds' own kernels are excepted.
+# Then the test's own faults: each one planted in the text must be found.
+# usage: python -I pipeline_list.py <rt_d3d12.hpp>
+import re
+import sys
+
+LAB = {'RENODX_REUSE_TESTS', 'RENODX_BOIL_PLANT', 'RENODX_PATH_PROBE', 'RENODX_PATH_PROBE_UNIFIED', 'RENODX_PT_BRIDGE_LAB', 'RENODX_REFERENCE'}
+PROBE = {'RT_PROBE', 'RT_PROBE_OMM'}  # made only for a harness's probe list
+NAME = r'\bRT_[A-Z0-9_]+\b'
+
+
+def plain(text):
+    """The text without comments and the lab builds' blocks."""
+    lines, stack = [], []
+    for line in text.split('\n'):
+        mark = line.strip()
+        if mark.startswith('#if'):
+            stack.append(any(re.search(r'\b%s\b' % name, mark) for name in LAB))
+        elif mark.startswith('#endif'):
+            stack.pop()
+        elif not mark.startswith('#') and not any(stack):
+            lines.append(line.split('//')[0])
+    return '\n'.join(lines)
+
+
+def faults(text):
+    start = text.index('  bool Initialize(IDXGIAdapter1* adapter,')
+    end = text.index('\n  }\n', start)
+    initialize = plain(text[start:end])
+    begin, call = initialize.find('const auto make_ahead ='), initialize.find('\n    make_ahead();')
+    if begin < 0 or call < begin:
+        return ['Initialize makes its pipelines one after another (no make_ahead)']
+    listing, rest = initialize[begin:call], initialize[call:]
+    later = plain(text[:start]) + plain(text[end:])
+    listed = re.findall(NAME, listing)
+    bad = ['twice on the list: ' + name for name in sorted({name for name in listed if listed.count(name) > 1})]
+    # The pairs: the DXR 1.1 build first, its DXR 1.2 build second.
+    for first, second in re.findall(r'add_query_ahead\((RT_[A-Z0-9_]+), (RT_[A-Z0-9_]+)\)', listing):
+        if second != first + '_OMM':
+            bad.append(f'no pair: {first}, {second}')
+    made = set(re.findall(r'MakePso\(\s*(RT_[A-Z0-9_]+)', rest))
+    for table in re.finditer(r'(?:ao_half_passes|di_builds|sharc_pipelines|code) = (.*?);\n', rest, re.S):
+        made |= set(re.findall(NAME, table.group(1)))
+    bad += ['made one after another, not on the list: ' + name for name in sorted(made - set(listed) - PROBE)]
+    rows = set(re.findall(r'MakePso\(\s*(RT_[A-Z0-9_]+)', later))
+    rows |= set(re.findall(r'\.code(?:_omm)? = (RT_[A-Z0-9_]+)', later[later.index('nrd_path_twins_ = {'):].split('};')[0]))
+    bad += ['on the list, never made: ' + name for name in sorted(set(listed) - made - rows)]
+    if ('BalancedTwins()' in rest) != ('BalancedTwins()' in listing):
+        bad.append('BalancedTwins(): in one of the two only')
+    if 'OnCompilerThreads(made_ahead_.size()' not in listing:
+        bad.append('the list is not made on the compiler threads')
+    if not re.search(r'if \(dxr12_reported\) \{\s*make_ahead\(\);', rest):
+        bad.append('a card that refuses a DXR 1.2 kernel makes the DXR 1.1 ones one after another')
+    whole = plain(text)
+    pso = whole[whole.index('  bool MakePso(const void* code'):]
+    pso = pso[:pso.index('\n  }\n')]
+    take, make = pso.find('*state = std::move(ahead->state)'), pso.find('CreateComputePipelineState')
+    if take < 0 or make < take:
+        bad.append('MakePso does not take what was made ahead')
+    ser = whole[whole.index('  void MakeSerPaths('):]
+    if 'OnCompilerThreads(states.size()' not in ser[:ser.index('\n  }\n')]:
+        bad.append("Path Tracing SER's state objects are made one after another")
+    # Emptied where the list is made and at a failed start alone: anywhere else everything would be compiled twice.
+    if whole.count('made_ahead_.clear()') != 2 or 'made_ahead_.clear()' not in listing or 'made_ahead_.clear()' in rest:
+        bad.append('made_ahead_ emptied elsewhere')
+    threads = whole[whole.index('  static void OnCompilerThreads('):]
+    threads = threads[:threads.index('\n  }\n')]
+    if 'THREAD_PRIORITY_LOWEST' not in threads or '(processors - 1) * 5 / 7, 1, 32' not in threads:
+        bad.append("the compiler threads are not RTX Remix's (dxvk_state_cache.cpp:209-226)")
+    return bad
+
+
+def main():
+    text = open(sys.argv[1], encoding='utf-8').read().replace('\r\n', '\n')
+    bad = faults(text)
+    for line in bad:
+        print('FAIL:', line)
+    planted = {
+        'a kernel off the list': ('add_query_ahead(RT_FOG, RT_FOG_OMM);', ''),
+        "a row's kernel nobody takes": ('MakePso(RT_SHARC_UPDATE_D3R2, ', 'MakePso(RT_SHARC_UPDATE, '),
+        'a pair turned round': ('add_query_ahead(RT_PATH, RT_PATH_OMM)', 'add_query_ahead(RT_PATH_OMM, RT_PATH)'),
+        'one thread': ('OnCompilerThreads(made_ahead_.size(), ', 'OneAfterAnother(made_ahead_.size(), '),
+        'made and not taken': ('*state = std::move(ahead->state);', ''),
+        'emptied before its use': ('\n    make_ahead();', '\n    make_ahead();\n    made_ahead_.clear();'),
+        'the state objects one after another': ('OnCompilerThreads(states.size(), ', 'OneAfterAnother(states.size(), '),
+        'the refused card': ('      if (dxr12_reported) {\n        make_ahead();', '      if (dxr12_reported) {\n'),
+        'normal priority': ('THREAD_PRIORITY_LOWEST', 'THREAD_PRIORITY_NORMAL'),
+    }
+    for what, (old, new) in planted.items():
+        if text.count(old) != 1:
+            bad.append(what)
+            print(f'FAIL: the planted fault "{what}" no longer fits ({text.count(old)} places)')
+        elif not faults(text.replace(old, new)):
+            bad.append(what)
+            print(f'FAIL: the planted fault "{what}" was not found')
+    print('ALL PASSED' if not bad else 'SOME FAILED', f'(the list against the source, {len(planted)} planted faults)')
+    return 1 if bad else 0
+
+
+sys.exit(main())
