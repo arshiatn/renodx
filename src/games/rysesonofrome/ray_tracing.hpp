@@ -109,7 +109,6 @@ struct State : DeviceObjects {
   std::shared_mutex mutex;
   twattila::rt_scene::Camera camera;  // the G-buffer's, last captured
   bool camera_found = false;
-  uint64_t camera_frame = UINT64_MAX;  // the frame it was captured in
   twattila::rt_scene::Settings settings;  // the addon's (Update)
   uint64_t frame = 0;
   uint64_t guides_frame = UINT64_MAX;  // the frame the guides were written in
@@ -206,7 +205,6 @@ inline bool CaptureCamera(ID3D11DeviceContext* native, twattila::rt_scene::Camer
   const std::unique_lock lock(state.mutex);
   state.camera = *camera;
   state.camera_found = true;
-  state.camera_frame = state.frame;
   return true;
 }
 
@@ -224,6 +222,7 @@ inline bool CaptureCamera(ID3D11DeviceContext* native, twattila::rt_scene::Camer
 // and Lamp Shadows the casters of the chosen lamps' squares in the lamps' atlas too, the same way (torch_shadows::TakeCaster).
 inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShader* shader) {
   if (torch_shadows::Active()) {
+    static_assert(torch_shadows::internal::MOST_CORNERS < twattila::rt_scene::internal::MAX_DYNAMIC_VERTICES / 4 * 3);
     uint32_t scene_corners = 0;
     {
       const std::shared_lock lock(twattila::rt_scene::internal::runtime.mutex);
@@ -258,15 +257,14 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     shader->cascade_keep = __rt_outside_view;
     shader->cascade_keep_uv = __rys_outside_view_uv;
     shader->dynamic = true;
-    // The game writes every object's matrix into one buffer, again for each draw: nothing in rt_core's key tells the copies of
-    // a mesh apart, and it would keep the first alone. TakeOnce below tells them apart.
-    shader->every_draw = torch_shadows::Active();
+    shader->every_draw = true;  // as below; once a map, a caster in two of them twice
     const bool covered = twattila::rt_scene::SceneCoverage(native, shader);
     const bool skinned = twattila::rt_scene::SkinnedVertexShader(shader->hash);
     bool camera_known = false;
     {
-      const std::shared_lock lock(state.mutex);
-      camera_known = state.camera_frame == state.frame;
+      const auto& runtime = twattila::rt_scene::internal::runtime;
+      const std::shared_lock lock(runtime.mutex);
+      camera_known = runtime.main_view_frame == runtime.frame;
     }
     // Before this frame's main view rt_core takes no caster: none is marked as taken there.
     if (sun_map) return covered && (!camera_known || torch_shadows::TakeSunCaster(native, skinned));
@@ -303,19 +301,19 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
       || !twattila::rt_scene::SceneCoverage(native, shader)) {
     return false;
   }
-  // rt_core learns this frame's view from a capture alone: with nothing but known still things in view it has none, and every
-  // caster out of the view would be left out.
-  bool camera_known = false;
-  {
-    const std::shared_lock lock(state.mutex);
-    camera_known = state.camera_frame == state.frame;
-  }
-  if (twattila::rt_scene::Camera camera; !camera_known && casters_out_of_view.load(std::memory_order_relaxed) && CaptureCamera(native, &camera)) {
+  // rt_core takes the casters' view from this frame's captures; with nothing but known still things in the picture there is none,
+  // and every caster out of the view would be left out: from the frame's first G-buffer draw.
+  if (casters_out_of_view.load(std::memory_order_relaxed)) {
     auto& runtime = twattila::rt_scene::internal::runtime;
     const std::unique_lock lock(runtime.mutex);
-    runtime.main_view_projection = camera.view_projection;
-    runtime.main_view_frame = runtime.frame;
+    if (twattila::rt_scene::Camera camera; runtime.main_view_frame != runtime.frame && CaptureCamera(native, &camera)) {
+      runtime.main_view_projection = camera.view_projection;
+      runtime.main_view_frame = runtime.frame;
+    }
   }
+  // The game writes every object's matrix into one buffer, again for each draw: nothing in the capture's key tells the
+  // copies of a mesh apart.
+  shader->every_draw = true;
   shader->dynamic = twattila::rt_scene::SkinnedVertexShader(shader->hash);
   if (shader->dynamic) {
     torch_shadows::CountCorners();

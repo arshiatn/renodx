@@ -27,6 +27,7 @@
 // count and both steps): H1 held, R1 the answer, R2 the request, R3 the picture (the 0.95 resolve on the CPU over the rows, against
 // today's: the old live expression after the call, never held), R4 the steps, R5 the sky requests, B1-B10 re-based.
 // Part 1b: the plan through the 6-argument call throughout (R6: the direct callers as today).
+// Part 1c (B11): no bounce kept from `traced` as the denoiser goes off where the last one was resolved at every pixel (M41).
 // Part 2 (P2): the twattila caller (light_bounce.hpp OnSunDraw, a mock command list, a 4K G-buffer, a stub trace) hands
 // `traced_kept` and `held` (in) as KEPT_ARGS / HELD_INPUTS, and shows the held history: the light bit-exact as the frame
 // before's look at the held calls 13, 16 and 20 (scale 4, Denoiser, Directional; 12's and 19's screen-space histories,
@@ -383,6 +384,27 @@ int main() {
   }
   uint64_t direct_b9 = 0;
   const std::vector<Row> direct_rows = run_plan(true, &direct_b9);
+
+  // Part 1c (B11): the denoiser off (Update) and no rays that very frame. The rays' last bounce was in `traced`: kept; it was
+  // resolved at every pixel (NRD's SH mode), so `traced` is older than it: not kept.
+  std::array<bool, 2> kept_after_denoiser = {};
+  for (const size_t resolved : {size_t{0}, size_t{1}}) {
+    {
+      const std::unique_lock lock(core::runtime.mutex);
+      core::runtime.bounce_resolved = (resolved != 0);
+    }
+    twattila::rt_scene::Settings settings = {};
+    settings.light_bounce = true;
+    settings.path_tracing = true;
+    settings.path_ambient = true;
+    twattila::rt_scene::Update(settings);
+    bool held = true;
+    kept_after_denoiser[resolved] = core::TraceLightBounce(context.Get(), prepared.Get(), 1280, 720, 2, traced.Get(), true, &held);
+  }
+  std::printf("Part 1c: a miss as the denoiser goes off: kept %d from `traced`, %d after a resolved bounce\n",
+              kept_after_denoiser[0], kept_after_denoiser[1]);
+  CHECK("B11", kept_after_denoiser[0]);
+  CHECK("B11", !kept_after_denoiser[1]);
   helper_stop.store(true);
   helper.join();
   settle("part 1b");

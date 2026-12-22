@@ -1321,7 +1321,7 @@ void BuildRuntimeData() {
           .default_value = 1.f,
           .label = "Rays Replace Shadow Maps",
           .section = "Ray Tracing (Experimental)",
-          .tooltip = "On: the sun's shadow from the rays alone. Off: the darker of the rays' and the game's.\n"
+          .tooltip = "On: the sun's shadow from the rays, with the clouds' kept. Off: the darker of the rays' and the game's.\n"
                      "Torch and Lamp Shadows needs it on.\n"
                      "On, what is out of view casts no sun shadow, unless Shadow Casters Out of View is on.",
           .labels = {"Off", "On"},
@@ -2331,13 +2331,6 @@ void ConfigureAddon() {
       },
   };
 
-  // Post-tonemap frame and everything else RGBA8 at back-buffer aspect, upgraded at creation.
-  // No hot swap: CryEngine copies between these and the back buffer (CopyResource), which
-  // needs the same format on both sides. sRGB views become FP16 (no decode): the TAA and the
-  // upscaler decode by hand. The aspect tolerance takes the game's rounding of its reduced
-  // targets (half, quarter, ...: 2960x1665 -> 740x416, off by 1.78 / height): an exact match
-  // left the sun shafts' quarter target 8-bit (clipped at white) at DLSS sizes like 77%.
-  // Edit. added view cloning to avoid some textures/stuff getting destroyed.
   // The objects' motion apart (R8G8 in the game, a signed square root: over 1 pixel off at 20 pixels a frame in 4K) in 16 bits, so
   // that what stands still keeps the turning camera's motion [NV: DLSS Programming Guide 3.6.1: 16-bit or 32-bit vectors].
   renodx::mods::swapchain::resource_upgrade_infos.push_back({
@@ -2348,6 +2341,14 @@ void ConfigureAddon() {
       .aspect_ratio_tolerance = 0.030002723f,
       .usage_include = reshade::api::resource_usage::render_target,
   });
+
+  // Post-tonemap frame and everything else RGBA8 at back-buffer aspect, upgraded at creation.
+  // No hot swap: CryEngine copies between these and the back buffer (CopyResource), which
+  // needs the same format on both sides. sRGB views become FP16 (no decode): the TAA and the
+  // upscaler decode by hand. The aspect tolerance takes the game's rounding of its reduced
+  // targets (half, quarter, ...: 2960x1665 -> 740x416, off by 1.78 / height): an exact match
+  // left the sun shafts' quarter target 8-bit (clipped at white) at DLSS sizes like 77%.
+  // Edit. added view cloning to avoid some textures/stuff getting destroyed.
   for (auto format : {
            reshade::api::format::r8g8b8a8_typeless,
            reshade::api::format::r8g8b8a8_unorm,

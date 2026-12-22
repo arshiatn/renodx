@@ -543,14 +543,18 @@ Fixed: GT-VBAO's, Contact Shadows' and Sun Shadow Softness's noise stands still 
 Fixed: Tab does nothing with Shift, Ctrl, Alt or Windows held (Shift + Tab is Steam's overlay).
 Fixed: the textures of Light Bounce and of the ray-traced effects are given back when their row is off; a feature that can
 not start says why in ReShade.log ("[Ryse] ... off: could not create ...").
-Fixed: doors, carts and everything else that moves without a skeleton now casts ray-traced shadows and shows in ray-traced AO,
+Fixed: moving soldiers, doors, carts and everything else that moves now casts ray-traced shadows and shows in ray-traced AO,
 bounce light and reflections (it was missing), and leaves no copy of itself where it stood.
 Fixed: the ray-traced shadows of flags, tents, cloth and trees move with them (they stood still).
+Fixed: of flags, soldiers or carts that look the same, every one is in the rays (only one of them was).
 Fixed: Rays Replace Shadow Maps keeps the clouds' shadow (it was gone).
 Fixed: walls and ground with parallax and holes (grates, broken walls) are in the rays; objects that fade between two detail
 levels no longer get holes in their ray-traced shadows.
 New: Specular Anti-Aliasing (Experimental) (specular_anti_aliasing; default Off): calms small sparkles on armour and wet
 stone; some highlights get wider and softer.
+Merge note (internal, goes when done): no install and no release before capture_key_1222 is in and Ryse uses it
+(`Host::object_engine`). Until then of still things that look the same only the first one drawn is in the rays, and with Rays
+Replace Shadow Maps (on by default) the others cast no sun shadow.
 Tests: `test/tw_ryse_permutations` (the built shaders against the game's bytes), `test/tw_ryse_tiled_lights` (the light
 limit's shaders, and their headers made again from the game's), `test/tw_ryse_movers` (what moves and waves in the rays'
 scene), `test/tw_ryse_sun_replace` (the clouds' shadow beside the rays'), `test/tw_scene_coverage` parts 7 and 8 (cut-outs).
