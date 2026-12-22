@@ -2069,6 +2069,7 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
     if (scaled) UploadSettings(native, settings);
     // The guides are the sun light draws' G-buffer's (on water RewriteGuides', the water's alone, as its rays need them); the
     // depth and motion above have what was drawn since, or Ray Reconstruction gets two surfaces in one pixel.
+    // First of the passes that write guides here: one that knows more of what was drawn since (the ropes) goes after it.
     if (reconstruct && runtime.settings.late_guides && objects.rr_late_guides && runtime.gbuffer_frame == runtime.frame) {
       WriteGuides(native, {runtime.guides_gbuffer[0].Get(), runtime.guides_gbuffer[1].Get(), runtime.guides_gbuffer[2].Get()},
                   (runtime.settings.water_guide == WATER_GUIDE_FADED ? dlaa_bridge::bridge.motion.srv.Get() : nullptr), nullptr, depth_view);
