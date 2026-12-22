@@ -106,7 +106,7 @@ Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\
 $failed = 0
 foreach ($program in $programs) {
   $log = Join-Path $OutDir "$program.log"
-  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_late_light $program" -Kind shared -NeedVramGb 2 -NeedRamGb 2 -SettleS 0
+  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_late_light $program" -Kind shared -NeedVramGb 2 -NeedRamGb 3 -SettleS 0
   try {
     $started = Get-Date
     $test = Start-Process -FilePath (Join-Path $OutDir "late_light_$program.exe") -NoNewWindow -PassThru -RedirectStandardOutput $log -ArgumentList "`"$Dumps`"", "`"$twattila`"", $program
