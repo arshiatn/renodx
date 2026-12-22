@@ -29,6 +29,8 @@
 
 namespace tw_rt_pt {
 
+constexpr uint32_t TRUTH_FRAMES = 4096;
+
 inline double Luminance(const Row4& colour) { return (colour[0] * 0.2126) + (colour[1] * 0.7152) + (colour[2] * 0.0722); }
 
 // A picture stack as NumPy reads it: 32-bit floats of `shape`, added in its order.
@@ -262,8 +264,33 @@ class Crew {
  public:
   explicit Crew(std::vector<Stage*> stages) : stages_(std::move(stages)) {}
 
-  // `job` for each number under `count`, in no order. The first stage's first frames compile the kernels, kept in files; the others wait for them.
-  bool Each(uint32_t count, const std::function<bool(Stage*, uint32_t)>& job) const {
+  // The card is shared: a run hands out no new work after a while and what it has stays in planes, so the next one goes on from there.
+  bool Paused() const { return paused_; }
+  bool Late(double seconds) const {
+    if (std::chrono::duration<double>(std::chrono::steady_clock::now() - begun_).count() < seconds) return false;
+    paused_ = true;
+    return true;
+  }
+  // `values` as planes\<name>.bin has them from a run before, else as `make` fills them; at most a minute's work.
+  template <class Value>
+  bool Kept(const std::string& name, std::vector<Value>* values, const std::function<bool()>& make) const {
+    const std::string path = std::format("planes\\{}.bin", name);
+    const size_t bytes = values->size() * sizeof(Value);
+    if (FILE* file = std::fopen(path.c_str(), "rb"); file != nullptr) {
+      const bool whole = std::fread(values->data(), 1, bytes, file) == bytes;
+      std::fclose(file);
+      return whole;
+    }
+    if (Late(80.) || !make()) return false;
+    FILE* file = std::fopen((path + ".part").c_str(), "wb");
+    if (file == nullptr) return false;
+    const bool whole = std::fwrite(values->data(), 1, bytes, file) == bytes;
+    std::fclose(file);
+    return whole && MoveFileExA((path + ".part").c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+  }
+
+  // `job` for each number under `count`, in no order, none begun after `latest` seconds. The first stage's first frames compile the kernels, kept in files; the others wait for them.
+  bool Each(uint32_t count, const std::function<bool(Stage*, uint32_t)>& job, double latest = 1e9) const {
     std::atomic<uint32_t> next = 1;
     std::atomic<bool> ran = count != 0;
     std::atomic<bool> compiled = false;
@@ -272,14 +299,14 @@ class Crew {
     for (Stage* stage : stages_) {
       threads.emplace_back([&, stage] {
         if (stage == stages_[0]) {
-          if (ran && !job(stage, 0)) {
+          if (ran && (Late(latest) || !job(stage, 0))) {
             ran = false;
           }
           compiled = true;
         }
         while (!compiled && stages_[0]->frames_done - before < 4) std::this_thread::sleep_for(std::chrono::milliseconds(1));
         for (uint32_t number = next++; number < count && ran; number = next++) {
-          if (!job(stage, number)) {
+          if (Late(latest) || !job(stage, number)) {
             ran = false;
           }
         }
@@ -290,9 +317,9 @@ class Crew {
   }
 
   // Stage::Truth in pieces of 128 frames.
-  std::vector<Row4> Truth(const View& view, uint32_t number, uint32_t frames) const {
+  bool Sum(const View& view, uint32_t number, std::vector<Row4>* sums, uint32_t frames) const {
     constexpr uint32_t PIECE = 128;
-    std::vector<std::array<double, 4>> sum(size_t{PICTURE_PIXELS} * 2);
+    std::vector<std::array<double, 4>> sum(sums->size());
     std::mutex adding;
     if (!Each(frames / PIECE, [&](Stage* stage, uint32_t piece) {
           const std::vector<Row4> part = stage->Truth(view, number, PIECE, nullptr, piece * PIECE);
@@ -302,17 +329,24 @@ class Crew {
           }
           return !part.empty();
         })) {
-      return {};
+      return false;
     }
-    std::vector<Row4> rounded(sum.size());
     for (size_t entry = 0; entry < sum.size(); ++entry) {
-      for (size_t channel = 0; channel < 4; ++channel) rounded[entry][channel] = static_cast<float>(sum[entry][channel]);
+      for (size_t channel = 0; channel < 4; ++channel) (*sums)[entry][channel] = static_cast<float>(sum[entry][channel]);
     }
-    return rounded;
+    return true;
+  }
+  // The view's 4,096 frames, kept.
+  std::vector<Row4> Truth(const View& view, uint32_t number) const {
+    std::vector<Row4> sums(size_t{PICTURE_PIXELS} * 2);
+    if (!Kept(std::format("truth_{}_{}", view.name, number), &sums, [&] { return Sum(view, number, &sums, TRUTH_FRAMES); })) return {};
+    return sums;
   }
 
  private:
   std::vector<Stage*> stages_;
+  std::chrono::steady_clock::time_point begun_ = std::chrono::steady_clock::now();
+  mutable std::atomic<bool> paused_ = false;
 };
 
 // The list of plays reuse_judge.py reads, and the pictures beside it (folder planes).
@@ -344,12 +378,10 @@ class Plays {
     const bool ran = crew_->Each(static_cast<uint32_t>(starts.size()), [&](Stage* stage, uint32_t job) {
       const uint32_t start = starts[job];
       const std::string name = std::format("{}_{}_{}_{}", view.name, form.name, static_cast<char>(form.setting), start);
-      Stack stack("planes\\" + name + ".npy", std::format("{}, {}", samples, PictureShape(3)));
       std::string frames;
-      if (!stage->Play(view, form, start, first + ((samples - 1) * step) + 1, [&](uint32_t number, Chain*) {
-            if (number < first || (number - first) % step != 0) return true;
-            frames += std::format("{}{}", frames.empty() ? "" : ",", number);
-            return stack.AddLight(stage->Shown()->Bounce());
+      for (uint32_t sample = 0; sample < samples; ++sample) frames += std::format("{}{}", sample == 0 ? "" : ",", first + (sample * step));
+      if (!Written(name, std::format("{}, {}", samples, PictureShape(3)), [&](Stack* stack) {
+            return stage->Play(view, form, start, first + ((samples - 1) * step) + 1, [&](uint32_t number, Chain*) { return number < first || (number - first) % step != 0 || stack->AddLight(stage->Shown()->Bounce()); });
           })) {
         return false;
       }
@@ -359,7 +391,7 @@ class Plays {
                          static_cast<char>(form.setting), set, start, name, frames, form.Moves(), apart ? std::format(" only={}", frame) : "");
       }
       return true;
-    });
+    }, LATEST);
     for (const std::string& line : lines) Line(line);
     return ran;
   }
@@ -368,24 +400,39 @@ class Plays {
     std::vector<std::string> lines(starts.size());
     const bool ran = crew_->Each(static_cast<uint32_t>(starts.size()), [&](Stage* stage, uint32_t job) {
       const uint32_t start = starts[job];
-      stage->ClearSum();
-      if (!stage->Play(view, form, start, last + 1, [&](uint32_t number, Chain* chain) { return number < first || stage->AddToSum(*chain); })) return false;
-      const std::vector<Row4> sum = stage->Sum();
-      std::vector<Row4> mean(PICTURE_PIXELS);
-      for (size_t pixel = 0; pixel < mean.size(); ++pixel) {
-        for (size_t channel = 0; channel < 3; ++channel) mean[pixel][channel] = (sum[pixel * 2][channel] + sum[(pixel * 2) + 1][channel]) / static_cast<float>(last - first + 1);
-      }
       const std::string name = std::format("{}_{}_{}_{}", view.name, form.name, static_cast<char>(form.setting), start);
-      Stack stack("planes\\" + name + ".npy", std::format("1, {}", PictureShape(3)));
-      if (!stack.AddLight(mean)) return false;
+      if (!Written(name, std::format("1, {}", PictureShape(3)), [&](Stack* stack) {
+            stage->ClearSum();
+            if (!stage->Play(view, form, start, last + 1, [&](uint32_t number, Chain* chain) { return number < first || stage->AddToSum(*chain); })) return false;
+            const std::vector<Row4> sum = stage->Sum();
+            std::vector<Row4> mean(PICTURE_PIXELS);
+            for (size_t pixel = 0; pixel < mean.size(); ++pixel) {
+              for (size_t channel = 0; channel < 3; ++channel) mean[pixel][channel] = (sum[pixel * 2][channel] + sum[(pixel * 2) + 1][channel]) / static_cast<float>(last - first + 1);
+            }
+            return stack->AddLight(mean);
+          })) {
+        return false;
+      }
       lines[job] = std::format("play view={} form={} word={} setting={} set={} start={} path={}.npy frames={}", view.name, form.name, (form.no_word || !form.defines.empty()) ? "none" : form.name, static_cast<char>(form.setting), set, start, name, last);
       return true;
-    });
+    }, LATEST);
     for (const std::string& line : lines) Line(line);
     return ran;
   }
 
  private:
+  static constexpr double LATEST = 130.;
+  // planes\<name>.npy, from this run or from one before: there once it is whole.
+  static bool Written(const std::string& name, const std::string& shape, const std::function<bool(Stack*)>& play) {
+    const std::string path = "planes\\" + name + ".npy";
+    if (GetFileAttributesA(path.c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+    {
+      Stack stack(path + ".part", shape);
+      if (!play(&stack)) return false;
+    }
+    return MoveFileExA((path + ".part").c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+  }
+
   const Crew* crew_;
   FILE* file_;
 };

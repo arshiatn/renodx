@@ -1,6 +1,7 @@
 # The path reuse arms' tests on the ReSTIR PT module's small picture (tests.cpp), on the graphics card under the maintainer's
 # shared GPU lock where there is one, a ticket a part; reuse_judge.py then reads what the parts wrote (-Out\planes).
 # -Bin, -Rtxdi, -Agility, -Out: as test\tw_rt_pt\run.ps1's. -Hard: the most seconds the card may take for a part. -Parts: which.
+# A part that needs longer ends by itself and is called again with a new ticket. After a change of a shader or a view: empty planes first.
 # -BuildOnly: the program only (in a build slot); -NoBuild: the tests with the program as it is.
 param([string]$Bin = '', [string]$Rtxdi = '', [string]$Agility = '', [string]$Out = '', [int]$Hard = 180, [string[]]$Parts = @('truth', 'price', 'still', 'edge', 'walk', 'horse', 'boost', 'lag', 'board', 'pairs', 'pair_still', 'pair_alone', 'pair_edge', 'pair_fresh', 'pair_walk', 'pair_horse'), [switch]$BuildOnly, [switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
@@ -33,6 +34,7 @@ $locked = Test-Path -LiteralPath $lockModule
 if ($locked) { Import-Module $lockModule -Force }
 $failed = @()
 foreach ($part in $Parts) {
+  do {
   $record = $null
   if ($locked) { $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_rt_pt_reuse $part (GPU), at most 3 min, limit $Hard s" -Kind shared -SettleS 0 -NeedVramGb 2 -NeedRamGb 2 }
   try {
@@ -51,6 +53,7 @@ foreach ($part in $Parts) {
   }
   Get-Content -LiteralPath (Join-Path $Out "$part.txt")
   "($part`: $([int]$clock.Elapsed.TotalSeconds) s)"
+  } while ($process.ExitCode -eq 3)  # its next run goes on from what planes has
   if ($process.ExitCode -ne 0) { $failed += $part }
 }
 if ($failed) { throw "path reuse test failed ($($failed -join ', '))" }

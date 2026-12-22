@@ -26,7 +26,6 @@
 namespace tw_rt_pt {
 
 constexpr double PI = 3.14159265358979;
-constexpr uint32_t TRUTH_FRAMES = 4096;
 
 inline PictureCamera FirstCamera() { return PictureCameraAt({-2., 3.1, -9.}, 0.15, -0.12); }
 
@@ -58,7 +57,7 @@ constexpr uint32_t BOARD_STANDS = 40;
 constexpr uint32_t BOARD_END = 99;
 constexpr double BOARD_STEP = 1.4 / 60.;
 inline View Board(double aside, bool open) {
-  return {.name = open ? "board_open" : "board", .at = [aside, open](uint32_t number) {
+  return {.name = open ? "board_open" : (aside == 0. ? "board" : "board_before"), .at = [aside, open](uint32_t number) {
             const double walked = BOARD_STEP * (static_cast<double>(std::clamp(number, BOARD_STANDS - 1, BOARD_END)) - BOARD_END);
             return Moment{.camera = PictureCameraAt({0., 3.9, 3.5}, 0., -PI / 2.), .box = {open ? 1000.f : static_cast<float>(0.9 + walked + aside), 0.f}, .lamps = {}};
           },
@@ -143,11 +142,20 @@ class ReuseTest {
     }
   }
 
+  bool Paused() const { return crew_.Paused(); }
+
  private:
   static std::vector<Stage*> StagesOf(const std::vector<Worker>& workers) {
     std::vector<Stage*> stages;
     for (const Worker& worker : workers) stages.push_back(worker.stage.get());
     return stages;
+  }
+
+  // A part's end, but not where its next run goes on.
+  void Ended(bool ran, const std::string& text) const {
+    if (ran || !crew_.Paused()) {
+      Check(ran, text);
+    }
   }
 
   // The card's sum of 64 frames against the same 64 read back and added here.
@@ -192,7 +200,10 @@ class ReuseTest {
       Check(ran, std::format("price: {}: {:.2f} ms a frame", what, 1000. * seconds / frames));
     };
     const auto look = [](uint32_t, Chain*) { return true; };
-    clock("a truth's frame, all stages", 2048, [&] { return !crew_.Truth(Still(), 0, 2048).empty(); });
+    clock("a truth's frame, all stages", 2048, [&] {
+      std::vector<Row4> sums(size_t{PICTURE_PIXELS} * 2);
+      return crew_.Sum(Still(), 0, &sums, 2048);
+    });
     clock("near1, all stages", 64 * 32, [&] { return crew_.Each(32, [&](Stage* stage, uint32_t start) { return stage->Play(Still(), {.name = "near1"}, start, 64, look); }); });
     // Each twice: the first run compiles.
     for (int turn = 0; turn < 2; ++turn) {
@@ -212,7 +223,7 @@ class ReuseTest {
   void StillPlays() {
     Plays plays(&crew_, part_);
     plays.Line("view name=still clock=moves");
-    if (!plays.SaveTruth("still_truth", crew_.Truth(Still(), 0, TRUTH_FRAMES))) return Check(false, "still: the truth");
+    if (!plays.SaveTruth("still_truth", crew_.Truth(Still(), 0))) return Ended(false, "still: the truth");
     plays.Line(std::format("truth view=still file=still_truth.npy paths={},{}", TRUTH_FRAMES / 2, TRUTH_FRAMES / 2));
     bool ran = true;
     for (const Setting setting : {Setting::SHIPPED, Setting::UNBIASED}) {
@@ -221,19 +232,19 @@ class ReuseTest {
     }
     ran = ran && plays.Frames(Still(), Unshadowed(), 0, StartsFrom(0, 2), 40, 40, 8);
     for (const char* line : {"judge bar=A view=still setting=u arm=near1", "judge bar=A view=still setting=u arm=near4", "judge bar=A view=still setting=u arm=unshadowed", "judge bar=C view=still setting=s arm=near4", "judge bar=C view=still setting=u arm=near4"}) plays.Line(line);
-    Check(ran, "still: the plays");
+    Ended(ran, "still: the plays");
   }
 
   // The soft edge: 16 starts, each the mean of frames 40 to 103.
   void EdgePlays() {
     Plays plays(&crew_, part_);
     plays.Line("view name=edge edge=rows");
-    if (!plays.SaveTruth("edge_truth", crew_.Truth(Edge(false), 0, TRUTH_FRAMES)) || !plays.SaveTruth("edge_open", crew_.Truth(Edge(true), 0, TRUTH_FRAMES))) return Check(false, "edge: the truths");
+    if (!plays.SaveTruth("edge_truth", crew_.Truth(Edge(false), 0)) || !plays.SaveTruth("edge_open", crew_.Truth(Edge(true), 0))) return Ended(false, "edge: the truths");
     plays.Line(std::format("truth view=edge file=edge_truth.npy without=edge_open.npy paths={},{}", TRUTH_FRAMES / 2, TRUTH_FRAMES / 2));
     const bool ran = plays.Mean(Edge(false), NearForm(Setting::UNBIASED, 1), 0, StartsFrom(0, 16), 40, 103) && plays.Mean(Edge(false), NearForm(Setting::SHIPPED, 1), 0, StartsFrom(0, 16), 40, 103)
                      && plays.Mean(Edge(false), Unshadowed(), 0, StartsFrom(0, 16), 40, 103);
     for (const char* line : {"judge bar=B view=edge setting=u arm=near1", "judge bar=B view=edge setting=s arm=near1", "judge bar=B view=edge setting=u arm=unshadowed"}) plays.Line(line);
-    Check(ran, "edge: the plays");
+    Ended(ran, "edge: the plays");
   }
 
   // The walking body: frames 24, 36 and 48 of 64 starts, each against its own truth.
@@ -242,9 +253,9 @@ class ReuseTest {
     constexpr std::array<uint32_t, 3> JUDGED = {24, 36, 48};
     for (const uint32_t frame : JUDGED) {
       const std::string name = std::format("{}_{}", view.name, frame);
-      if (!plays.SaveTruth(name + "_truth", crew_.Truth(view, frame, TRUTH_FRAMES))) return Check(false, view.name + ": the truth");
+      if (!plays.SaveTruth(name + "_truth", crew_.Truth(view, frame))) return Ended(false, view.name + ": the truth");
       // The view as it stands at that frame: one more frame of it here.
-      if (stage_.Truth(view, frame, 1).empty()) return Check(false, view.name + ": the regions");
+      if (stage_.Truth(view, frame, 1).empty()) return Ended(false, view.name + ": the regions");
       const std::vector<uint8_t> regions = stage_.Regions(view.at(frame).box);
       Stack labels("planes\\" + name + "_regions.npy", std::format("{}, {}", PICTURE_HEIGHT, PICTURE_WIDTH), "|u1");
       labels.Add(regions.data(), regions.size());
@@ -256,7 +267,7 @@ class ReuseTest {
     for (const uint32_t frame : JUDGED) {
       for (const char* arm : {"near1", "unshadowed"}) plays.Line(std::format("judge bar=M view={}_{} setting=u arm={}", view.name, frame, arm));
     }
-    Check(ran, view.name + ": the plays");
+    Ended(ran, view.name + ": the plays");
   }
 
   // R-2564 step 0a: NVIDIA's shipped form with 4 and with 8 neighbours where the history was lost: the noise of freshly
@@ -269,8 +280,8 @@ class ReuseTest {
     };
     for (const Place& at : {Place{Uncovered(), 16, STEP_ASIDE + 7}, Place{Walk("horse", 0.1), 64, 48}}) {
       const bool stands = at.view.name == "uncovered";
-      const std::vector<Row4> sum = crew_.Truth(at.view, at.last, TRUTH_FRAMES);
-      if (sum.empty()) return Check(false, "boost: the truth");
+      const std::vector<Row4> sum = crew_.Truth(at.view, stands ? STEP_ASIDE : at.last);
+      if (sum.empty()) return Ended(false, "boost: the truth");
       std::vector<double> truth(PICTURE_PIXELS);
       for (size_t pixel = 0; pixel < truth.size(); ++pixel) truth[pixel] = (Luminance(sum[pixel * 2]) + Luminance(sum[(pixel * 2) + 1])) / TRUTH_FRAMES;
       // The frames since each pixel was last the box's, 1 to 8; 0: the others. Still: every uncovered pixel at every age.
@@ -301,7 +312,7 @@ class ReuseTest {
             }
             return true;
           })) {
-        return Check(false, "boost: the pixels");
+        return Ended(false, "boost: the pixels");
       }
       double mean = 0.;
       double lit = 0.;
@@ -318,7 +329,8 @@ class ReuseTest {
           std::vector<std::array<double, 2>> sums(size_t{PICTURE_PIXELS} * 9);
           const Form form = {.name = "near1", .setting = Setting::SHIPPED, .uncovered_neighbours = arm == 0 ? 4u : 8u};
           std::mutex adding;
-          if (!crew_.Each(at.starts, [&](Stage* stage, uint32_t job) {
+          const auto play = [&] {
+            return crew_.Each(at.starts, [&](Stage* stage, uint32_t job) {
                 return stage->Play(at.view, form, (static_cast<uint32_t>(set) * at.starts) + job, at.last + 1, [&](uint32_t number, Chain*) {
                   if (number < (stands ? STEP_ASIDE : at.last)) return true;
                   const std::vector<Row4> shown = stage->Shown()->Bounce();
@@ -332,9 +344,9 @@ class ReuseTest {
                   }
                   return true;
                 });
-              })) {
-            return Check(false, "boost: the plays");
-          }
+            });
+          };
+          if (!crew_.Kept(std::format("boost_{}_{}_{}", at.view.name, arm, set), &sums, play)) return Ended(false, "boost: the plays");
           pixels.fill(0);
           for (size_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
             for (size_t of_age = 1; of_age <= 8; ++of_age) {
@@ -377,16 +389,17 @@ class ReuseTest {
       for (size_t off = 0; off < 2; ++off) {
         light[off].resize(FRAMES);
         std::mutex adding;
-        if (!crew_.Each(STARTS, [&](Stage* stage, uint32_t start) {
+        const auto play = [&] {
+          return crew_.Each(STARTS, [&](Stage* stage, uint32_t start) {
               return stage->Play(room("lag", sun, off == 0 ? OFF : 0), SHIPPED, start, FRAMES, [&](uint32_t number, Chain*) {
                 const std::vector<Row4> shown = stage->Shown()->Bounce();
                 const std::scoped_lock lock(adding);
                 for (const Row4& pixel : shown) light[off][number] += Luminance(pixel) / PICTURE_PIXELS / STARTS;
                 return true;
               });
-            })) {
-          return Check(false, "lag: the plays");
-        }
+          });
+        };
+        if (!crew_.Kept(std::format("lag_{}_{}", sun ? "sun" : "lamp", off), &light[off], play)) return Ended(false, "lag: the plays");
       }
       const auto mean = [](const std::vector<double>& values, uint32_t first, uint32_t last) {
         double sum = 0.;
@@ -418,27 +431,34 @@ class ReuseTest {
     };
     const auto truth = [&](const View& view) {
       std::vector<double> light(PICTURE_PIXELS);
-      const std::vector<Row4> sum = crew_.Truth(view, BOARD_END, TRUTH_FRAMES);
+      const std::vector<Row4> sum = crew_.Truth(view, BOARD_END);
+      if (sum.empty()) return std::vector<double>{};
       for (size_t pixel = 0; pixel * 2 < sum.size(); ++pixel) light[pixel] = (Luminance(sum[pixel * 2]) + Luminance(sum[(pixel * 2) + 1])) / TRUTH_FRAMES;
       return columns(light);
     };
     const std::vector<double> open = truth(Board(0., true));
     const std::vector<double> here = truth(Board(0., false));
     const std::vector<double> back = truth(Board(-10. * BOARD_STEP, false));
+    if (open.empty() || here.empty() || back.empty() || stage_.Truth(Board(0., false), BOARD_END, 1).empty()) return Ended(false, "board: the truths");
     const std::vector<Row4> positions = picture_->Positions();
     const double column = (positions[PICTURE_WIDTH - 1][0] - positions[0][0]) / (PICTURE_WIDTH - 1);
     std::vector<double> light(PICTURE_PIXELS);
-    std::mutex adding;
-    if (!crew_.Each(STARTS, [&](Stage* stage, uint32_t start) {
-          return stage->Play(Board(0., false), SHIPPED, start, BOARD_END + 1, [&](uint32_t number, Chain*) {
+    for (uint32_t half = 0; half < 2; ++half) {
+      std::vector<double> part(PICTURE_PIXELS);
+      std::mutex adding;
+      const auto play = [&] {
+        return crew_.Each(STARTS / 2, [&](Stage* stage, uint32_t start) {
+          return stage->Play(Board(0., false), SHIPPED, (half * STARTS / 2) + start, BOARD_END + 1, [&](uint32_t number, Chain*) {
             if (number != BOARD_END) return true;
             const std::vector<Row4> shown = stage->Shown()->Bounce();
             const std::scoped_lock lock(adding);
-            for (size_t pixel = 0; pixel < shown.size(); ++pixel) light[pixel] += Luminance(shown[pixel]) / STARTS;
+            for (size_t pixel = 0; pixel < shown.size(); ++pixel) part[pixel] += Luminance(shown[pixel]) / STARTS;
             return true;
           });
-        })) {
-      return Check(false, "board: the plays");
+        });
+      };
+      if (!crew_.Kept(std::format("board_plays_{}", half), &part, play)) return Ended(false, "board: the plays");
+      for (size_t pixel = 0; pixel < light.size(); ++pixel) light[pixel] += part[pixel];
     }
     const std::vector<double> shown = columns(light);
     // The share of the open floor's light a column has, over nine columns; the shipped form's own loss of light goes with `scale`.
@@ -523,7 +543,7 @@ class ReuseTest {
     }
     ran = ran && plays.Frames(Still(), OneWay(), 0, StartsFrom(0, 2), 40, 40, 8);
     plays.Line("judge bar=A view=still setting=u arm=one_way");
-    Check(ran, "P-4: the plays");
+    Ended(ran, "P-4: the plays");
   }
   // P-4 with the spatial pass alone: no frame hangs on another, so 64 frames in a row are 64 samples.
   void PairsAlone() {
@@ -537,7 +557,7 @@ class ReuseTest {
       ran = ran && plays.Frames(Still(), alone(form), 0, StartsFrom(4, 1), 0, 1, 64);
       plays.Line(std::format("judge bar=A view=still setting=u arm={}_alone base=near1_alone", form.name));
     }
-    Check(ran, "P-4 alone: the plays");
+    Ended(ran, "P-4 alone: the plays");
   }
   // P-5: the soft edge with the temporal pass's shadow test, without it (printed), and without the moves' shadow rays.
   void PairsEdge() {
@@ -552,21 +572,21 @@ class ReuseTest {
       ran = ran && plays.Mean(Edge(false), form, 0, StartsFrom(0, 16), 40, 103);
       plays.Line(std::format("judge bar=B view=edge setting={} arm={}", static_cast<char>(form.setting), form.name));
     }
-    Check(ran, "P-5: the plays");
+    Ended(ran, "P-5: the plays");
   }
   // P-6: freshly uncovered ground 1, 2, 4 and 8 frames after, against NVIDIA's four neighbours there.
   void PairsFresh() {
     Plays plays(&crew_, part_);
     const View view = Uncovered();
-    const std::vector<Row4> truth = crew_.Truth(view, STEP_ASIDE, TRUTH_FRAMES);
-    if (!plays.SaveTruth("uncovered_truth", truth)) return Check(false, "P-6: the truth");
+    const std::vector<Row4> truth = crew_.Truth(view, STEP_ASIDE);
+    if (!plays.SaveTruth("uncovered_truth", truth)) return Ended(false, "P-6: the truth");
     std::vector<uint8_t> fresh(PICTURE_PIXELS, 2);
     if (!stage_.Play(view, NearForm(Setting::UNBIASED, 1), 0, 1, [&](uint32_t, Chain*) {
           const std::vector<Row4> positions = picture_->Positions();
           for (size_t pixel = 0; pixel < fresh.size(); ++pixel) fresh[pixel] = Stage::OnBox(positions[pixel], {0.f, 0.f}) ? 1 : 2;
           return true;
         })) {
-      return Check(false, "P-6: the pixels");
+      return Ended(false, "P-6: the pixels");
     }
     Stack labels("planes\\uncovered_fresh.npy", std::format("{}, {}", PICTURE_HEIGHT, PICTURE_WIDTH), "|u1");
     labels.Add(fresh.data(), fresh.size());
@@ -583,7 +603,7 @@ class ReuseTest {
       ran = ran && plays.Frames(view, Pair(partners), 0, StartsFrom(0, 32), STEP_ASIDE, 1, 8, true);
       for (const uint32_t after : AFTER) plays.Line(std::format("judge bar=FRESH view=uncovered_{} setting=u arm=pair{}", STEP_ASIDE - 1 + after, partners));
     }
-    Check(ran, "P-6: the plays");
+    Ended(ran, "P-6: the plays");
   }
   // P-10: bar M, its control the moves' shadow rays among last frame's things.
   void PairsWalk(const View& view) {
@@ -596,7 +616,7 @@ class ReuseTest {
       ran = ran && plays.Frames(view, form, 0, StartsFrom(0, 64), 24, 12, 3, true);
       for (const uint32_t frame : {24u, 36u, 48u}) plays.Line(std::format("judge bar=M view={}_{} setting=u arm={}", view.name, frame, form.name));
     }
-    Check(ran, "P-10: the plays");
+    Ended(ran, "P-10: the plays");
   }
 
   Picture* picture_;
@@ -629,9 +649,15 @@ int main(int argc, char** argv) {
       });
     }
   }
+  constexpr int CALL_AGAIN = 3;  // run.ps1's
   if (made) {
-    ReuseTest(workers, part).Run();
+    ReuseTest test(workers, part);
+    test.Run();
     workers[0].gpu->PrintMessages();
+    if (test.Paused() && failures == 0) {
+      std::printf("the next run goes on from here\n");
+      return CALL_AGAIN;
+    }
   } else {
     Check(false, "the graphics card, DXC and the scene");
   }
