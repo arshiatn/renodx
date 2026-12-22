@@ -1808,14 +1808,14 @@ renodx::utils::settings::Setting* DrawRecordingGroupRow(const char* key, const c
 
 constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::hash>(
     std::array<twattila::rt_scene::SceneShader, 44>{{
-    {.hash = 0x51FCE4CC, .capture_shader = __rt_capture_terrain_sm3, .terrain = true},
-    {.hash = 0x2FF76986, .capture_shader = __rt_capture_terrain_sm41, .terrain = true},
-    {.hash = 0x6ECB6C09, .capture_shader = __rt_capture_terrain_old_sm41, .terrain = true},
-    {.hash = 0x28399869, .capture_shader = __rt_capture_terrain_old_sm3, .terrain = true},
-    {.hash = 0x6A0D0455, .capture_shader = __rt_capture_terrain_custom_material_sm3, .terrain = true},
-    {.hash = 0xD8DA0B13, .capture_shader = __rt_capture_terrain_custom_material_sm41, .terrain = true},
-    {.hash = 0x829CDC4F, .capture_shader = __rt_capture_terrain_custom_sm41, .terrain = true},
-    {.hash = 0xF1C6020E, .capture_shader = __rt_capture_terrain_custom_sm3, .terrain = true},
+    {.hash = 0x51FCE4CC, .capture_shader = __rt_capture_terrain_sm3, .terrain = true, .follows_camera = true},
+    {.hash = 0x2FF76986, .capture_shader = __rt_capture_terrain_sm41, .terrain = true, .follows_camera = true},
+    {.hash = 0x6ECB6C09, .capture_shader = __rt_capture_terrain_old_sm41, .terrain = true, .follows_camera = true},
+    {.hash = 0x28399869, .capture_shader = __rt_capture_terrain_old_sm3, .terrain = true, .follows_camera = true},
+    {.hash = 0x6A0D0455, .capture_shader = __rt_capture_terrain_custom_material_sm3, .terrain = true, .follows_camera = true},
+    {.hash = 0xD8DA0B13, .capture_shader = __rt_capture_terrain_custom_material_sm41, .terrain = true, .follows_camera = true},
+    {.hash = 0x829CDC4F, .capture_shader = __rt_capture_terrain_custom_sm41, .terrain = true, .follows_camera = true},
+    {.hash = 0xF1C6020E, .capture_shader = __rt_capture_terrain_custom_sm3, .terrain = true, .follows_camera = true},
     {.hash = 0x347F3DD9, .capture_shader = __rt_capture_rigid_sm3, .rows_shader = __motion_record_rigid_sm3, .cut_out_shader = __rt_capture_rigid_cut_out_sm3, .thin_sheets_row = &rays_banner_light_row,
      .thin_sheets_pixel_shaders = FLAG_PIXEL_SHADERS},
     {.hash = 0xD830AD9B, .capture_shader = __rt_capture_rigid_sm41, .rows_shader = __motion_record_rigid_sm41, .cut_out_shader = __rt_capture_rigid_cut_out_sm41, .thin_sheets_row = &rays_banner_light_row,
