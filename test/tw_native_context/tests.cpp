@@ -1,5 +1,5 @@
 // The ray tracing's context lookup (twattila/rt_core.hpp rt_scene::internal::NativeContext: every captured draw and the rt_scene
-// draw callbacks) against v157's (copied below), on WARP with ReShade's command list mocked.
+// draw callbacks) against v157's (copied below), on the graphics card with ReShade's command list mocked.
 // 1. Same answer: the immediate context; a deferred context (null); another API (null); a command list whose context
 //    changes (the new one at once); a null context; back to the first.
 // 2. Cost a call, old and new (printed), with the d3d11 runtime's per-call prices our draw callbacks pay (QueryInterface
@@ -169,15 +169,13 @@ int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> immediate;
-  // WARP by choice (R-607 class D, wgc_ 12-01): no GPU result is judged here, so no GPU lock to wait for.
-  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr,
+  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr,
                                     &immediate)));
   ComPtr<ID3D11DeviceContext> deferred;
   CHECK(SUCCEEDED(device->CreateDeferredContext(0, &deferred)));
   ComPtr<ID3D11Device> second_device;
   ComPtr<ID3D11DeviceContext> second_immediate;
-  // WARP by choice (R-607 class D, wgc_ 12-01): no GPU result is judged here, so no GPU lock to wait for.
-  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &second_device,
+  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &second_device,
                                     nullptr, &second_immediate)));
   mock::Device game_device;
   mock::CommandList cmd_list;
