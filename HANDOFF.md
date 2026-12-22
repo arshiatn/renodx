@@ -1533,6 +1533,7 @@
 - [x] 12-22 19:0x: R-2381: Before step N is coded: the MUST of torch_history_review_c (the triangle's own normal) goes into its brief. Owner: coord.
 - [x] 12-22 19:1x: R-1959: Done: ssgi_b_1222 798c9da70 merges in step 16 (town flicker 2.1 to 1.8 percent and 2.9 to 2.3). Back-Face Rejection (ssgi_faces_1222 8a6bb573f, on by default there) halves the error against the exact light in the four scenes. NVIDIA's stored direction is nearer in the two towns, the depth's own plane in the others and in grass; a reader checks which one should ship, then ATN hears it. Owner: coord.
 - [x] 12-22 19:1x: R-2692: Round 4 done (fix_rome2_thrones_1222 72a40c3e3): flags and banner poles are in the rays now (2,394 of 2,394 triangles bit for bit), our AO also works with the in-game SSAO off. Both games build. One reader, then the merge right after low_presets_1222; no game start yet.; R-2731: Not needed: the 24 shaders are old copies in data.pack that never load (0 draws in 71 traces). Owner: coord.
+- [x] 12-22 19:1x: R-2751: Tool half done (motion_tools_1222 45bf19847): it reads the motion DLSS gets out of tomorrow's recordings; the self test passes on the card and eight planted faults are caught, each in its own line. A real pair could not be tried (no recording holds that motion yet). One reader for the author's own lines. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
