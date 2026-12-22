@@ -285,7 +285,7 @@ fix53 (ATN's batch 5, untested in game; the helper GPU-tested): helper22 (in the
 (compared with Embark Studios' kajiya, MIT / Apache 2.0, not copied: a light switched on or off shows within 3
 frames), the partitioned TLAS fixed and on again.
 
-fix54 (draft, 2026-11-15, not stamped, built only, not run in game; DLSS add-on v116 draft): the fast draw dispatch
+fix54 (draft, 2026-11-15, built only, not run in game; DLSS add-on v116 draft): the fast draw dispatch
 (both add-ons opted in; off while the DevKit or an older partner build is loaded, the log says so); one constant mirror
 for both add-ons (cross_addon, its events once); a red full-download note on General and Ray Tracing while
 renodx-tw-dlaa64.exe is missing, a GitHub (Downloads) button; an **SDR (monitors without HDR)** preset, applied on a
@@ -552,6 +552,8 @@ Fixed: walls and ground with parallax and holes (grates, broken walls) are in th
 levels no longer get holes in their ray-traced shadows.
 New: Specular Anti-Aliasing (Experimental) (specular_anti_aliasing; default Off): calms small sparkles on armour and wet
 stone; some highlights get wider and softer.
+Fixed: soldiers, flags and carts out of view that look the same all keep their sun shadow (only one of them did), also while
+nothing in the picture moves (then none did).
 Merge note (internal, goes when done): no install and no release before capture_key_1222 is in and Ryse uses it
 (`Host::object_engine`). Until then of still things that look the same only the first one drawn is in the rays, and with Rays
 Replace Shadow Maps (on by default) the others cast no sun shadow.
