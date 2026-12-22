@@ -49,6 +49,12 @@
 //            Remix's policy run alone on the same views. Then 512 MiB: under it within 60 frames, never more than 22 MiB above
 //            where it stood (16 textures of 1.375 MiB: 16 cuts at once). The budget with the game's own use, the room in our own
 //            heaps free as in Remix.
+//   holes, holes_small  memory short, room only in holes: a large texture has its mip 0 within 60 frames, one chunk made for it.
+//   tops, tops_cut  the same for an opacity source of which only its mip 1 fits the budget, raised to it or cut to it.
+//   thrash, thrash_short, emptied  chunks do not come and go with the sizes; one empty one of a kind stays, none while memory is short.
+//   random_<seed>  both parts in one process, 2,500 random frames and 400 quiet ones, lists recorded only, all of it from the seed
+//            (the printed hash is the same in every run): nothing freed or given again early, all right at the end (Random).
+//   table.cpp, an exe of its own and without a card: every state of a texture that waits for a chunk, with every event.
 //   cuts and memory, without the debug layer, the helper at high priority (the bars are for this module's work, not for the time
 //            slices of the jobs beside it): a texture made and one let go of under 0.05 ms each (median); at most 2.4 ms of that in
 //            one Record (48 textures: 32 first ones and 16 changes); no Record over 8 ms, half a frame at 60 fps.
@@ -62,14 +68,18 @@
 #include <dxgi1_6.h>
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <deque>
 #include <functional>
+#include <map>
+#include <memory>
 #include <random>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "src/games/twattila/dlaa_bridge.hpp"
@@ -1648,6 +1658,43 @@ void Holes(Game* game, uint32_t count, const Plan& filler, const Plan& wanted, u
   game->Bar("it waited in at most 10 lists", test->no_room - waited <= 10);
 }
 
+// An opacity source of 4096 x 4096 (21.4 MiB, from mip 1 on 5.4) while memory is short and every free place in the only large
+// chunk is a hole of 1.4 MiB. `cut` false: it is asked for whole, and the budget has room from its mip 1 on. `cut` true: it is
+// whole, and the budget falls below what is there.
+void Tops(Game* game, bool cut) {
+  auto* test = game->test;
+  const uint32_t count = (cut ? 216 : 232);
+  const Plan filler = {DXGI_FORMAT_BC3_UNORM, 1024, 1024, 11};
+  const Plan top = {DXGI_FORMAT_BC3_UNORM, 4096, 4096, 13};
+  test->budget = 2048 * MIB;
+  test->targets_given = 1;
+  std::vector<GameTexture> textures;
+  for (uint32_t number = 0; number < count; ++number) textures.push_back(game->Make(filler, number));
+  textures.push_back(game->Make(top, count));
+  const auto smallest = [](const Plan& plan) { return static_cast<uint8_t>(plan.mips - 7); };  // 64 x 64
+  const uint8_t top_first = (cut ? uint8_t{0} : smallest(top));
+  Targets(game, textures, 250, [&](uint32_t, uint32_t index) { return (index == count) ? top_first : uint8_t{0}; });
+  game->writer.Use(textures[count].view.Get(), hit::DEFINE_KEEP_TOP);
+  game->writer.test_game_bytes_ = NO_MEMORY_LEFT;
+  Targets(game, textures, 150, [&](uint32_t, uint32_t index) { return (index == count) ? top_first : (index % 2 == 0) ? uint8_t{0} : smallest(filler); });
+  const uint32_t made = test->heaps_made;
+  const uint32_t let_go = test->heaps_let_go;
+  std::printf("  before: used %llu MiB of %llu, held %llu; the opacity source from mip %u\n", test->used / MIB, test->budget_seen / MIB, test->held_bytes / MIB, test->held[count]);
+  game->Bar("the opacity source is where it starts", test->held[count] == top_first);
+  test->budget = (cut ? test->used - (10 * MIB) : test->used + (16 * MIB));
+  uint32_t came_at = UINT32_MAX;
+  Targets(game, textures, 200, [&](uint32_t, uint32_t index) { return (index == count || index % 2 == 0) ? uint8_t{0} : smallest(filler); }, [&](uint32_t frame) {
+    if (came_at == UINT32_MAX && test->held[count] == 1) {
+      came_at = frame + 1;
+    }
+  });
+  std::printf("  from its mip 1 on after %d frames, at the end from mip %u; used %llu MiB of %llu, held %llu; in 200 frames %u heaps made, %u let go of\n", static_cast<int>(came_at), test->held[count],
+              test->used / MIB, test->budget_seen / MIB, test->held_bytes / MIB, test->heaps_made - made, test->heaps_let_go - let_go);
+  game->Bar("from its mip 1 on within 60 frames", came_at <= 60);
+  game->Bar("one heap made for it", test->heaps_made - made <= 1);
+  game->Bar("not above the budget at the end", test->used <= test->budget_seen);
+}
+
 // Three textures of 31 go between mip 0 and mip 1 every eighth frame, the room in the only large chunk about half of it.
 void Thrash(Game* game, bool memory_short) {
   constexpr uint32_t FIXED = 28;
@@ -1694,6 +1741,417 @@ void Emptied(Game* game) {
   game->Bar("no empty chunk while memory is short", test->held_bytes - test->used <= 16 * MIB);
 }
 
+// ---------------------------------------------------------------- random_<seed>
+
+// What the random test knows by itself, beside the class's own guard: a mark on every D3D12 texture, page and small heap notes
+// the last list that uses it and is told when D3D12 really destroys it; every place in every chunk has one too.
+struct Marks {
+  std::atomic<uint64_t> completed = 0;
+  std::atomic<uint64_t> early = 0;  // destroyed while a list that uses it was not done
+  std::atomic<uint64_t> destroyed = 0;
+  uint64_t count = 0;
+  uint64_t places_early = 0;  // a place given to another texture, or its chunk let go of, before its last list was done
+  uint64_t places_again = 0;  // given to another one at all
+  uint64_t unknown = 0;       // used by a list, but no texture of the class's
+  uint64_t heaps_seen = 0;
+  uint64_t heaps_gone = 0;
+  uint64_t bad_rows = 0;  // a trace's row that names something else than what the manager holds for that id
+  uint64_t row_checks = 0;
+};
+struct Mark : IUnknown {
+  Marks* marks = nullptr;
+  uint64_t number = 0;
+  std::atomic<uint64_t> last_use = 0;
+  std::atomic<ULONG> references = 1;
+  explicit Mark(Marks* owner) : marks(owner), number(++owner->count) {}
+  virtual ~Mark() = default;
+  HRESULT STDMETHODCALLTYPE QueryInterface(REFIID, void** object) override {
+    *object = nullptr;
+    return E_NOINTERFACE;
+  }
+  ULONG STDMETHODCALLTYPE AddRef() override { return ++references; }
+  ULONG STDMETHODCALLTYPE Release() override {
+    const ULONG left = --references;
+    if (left == 0) {
+      ++marks->destroyed;
+      if (last_use > marks->completed && ++marks->early <= 5) {
+        std::printf("  destroyed early: its last list %llu, the GPU at %llu\n", last_use.load(), marks->completed.load());
+      }
+      delete this;
+    }
+    return left;
+  }
+};
+constexpr GUID MARK_ID = {0x5b1c0d31, 0x2386, 0x4c1e, {0x9a, 0x11, 0x20, 0x26, 0x12, 0x22, 0x05, 0x30}};
+ComPtr<Mark> MarkOf(ID3D12Object* object) {
+  ComPtr<Mark> mark;
+  UINT size = sizeof(Mark*);
+  object->GetPrivateData(MARK_ID, &size, mark.GetAddressOf());  // null where it has none
+  return mark;
+}
+// The mark's number.
+uint64_t Use(Marks* marks, ID3D12Object* object, uint64_t list) {
+  ComPtr<Mark> mark = MarkOf(object);
+  if (!mark) {
+    mark.Attach(new Mark(marks));
+    Check(object->SetPrivateDataInterface(MARK_ID, mark.Get()), "mark");
+  }
+  mark->last_use = list;
+  return mark->number;
+}
+
+// The add-on's page writer and the helper's manager as they ship, in one process, 2,500 random frames whose D3D12 lists are
+// RECORDED ONLY (none runs; the fence's progress is given by hand), then 400 quiet ones. All of it comes from the seed, also
+// how many lists a chunk and a hash take: the worker is waited for after every list and the clock is the lists', so the same
+// seed is the same run, and its hash says so. seed % 2: the policy's sizes, or given ones; % 3 != 0: a card with small chunks;
+// % 4 == 3: the first route is refused; from 100 on memory is always short. test_* fields of the class beside the bars.
+void Random(Game* game, uint32_t seed) {
+  using Manager = twattila::dlaa_helper::HitTextures;
+  constexpr uint32_t FRAMES = 2500;
+  constexpr uint32_t QUIET = 400;
+  std::mt19937 random(seed);
+  const auto chance = [&](double percent) { return (random() % 100000) < percent * 1000.; };
+  ComPtr<IDXGIDevice> dxgi_device;
+  ComPtr<IDXGIAdapter> dxgi_adapter;
+  ComPtr<IDXGIAdapter3> adapter;
+  ComPtr<ID3D12Device> device;
+  Check(game->device.As(&dxgi_device), "DXGI device");
+  Check(dxgi_device->GetAdapter(&dxgi_adapter), "DXGI adapter");
+  Check(dxgi_adapter.As(&adapter), "DXGI adapter");
+  Check(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)), "device");
+  const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = Manager::DESCRIPTORS, .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+  ComPtr<ID3D12DescriptorHeap> heap;
+  Check(device->CreateDescriptorHeap(&heap_desc, IID_PPV_ARGS(&heap)), "heap");
+  ComPtr<ID3D12CommandAllocator> allocator;
+  ComPtr<ID3D12GraphicsCommandList2> list;
+  Check(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)), "allocator");
+  Check(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator.Get(), nullptr, IID_PPV_ARGS(&list)), "list");
+  Check(list->Close(), "close");
+  bridge_api::bridge.process = GetCurrentProcess();
+
+  struct Places {
+    std::vector<uint64_t> last;   // by unit: the last list
+    std::vector<uint64_t> whose;  // the mark's number
+  };
+  Marks marks;
+  auto& writer = game->writer;
+  if (seed % 4 == 3) {
+    writer.test_refused_route_ = 0;
+  }
+  writer.test_late_ = [&] { return chance(50); };
+  const bool by_policy = seed % 2 == 1;
+  const uint32_t fault = game->test->fault;
+  const uint64_t card = (seed % 3 == 0 ? 0 : (64ull << (seed % 5)) * MIB);  // chunks of 2.5 to 40 MiB, or this card's of 320
+  auto manager = std::make_unique<Manager>();
+  manager->fault_ = static_cast<Fault>(fault);
+  std::vector<std::pair<uint64_t, std::pair<Manager::HeapOrder, ComPtr<ID3D12Heap>>>> later;  // chunks, and the list that finds them
+  std::vector<GameTexture> textures;
+  std::map<const Manager::Heap*, Places> places;
+  std::map<uint32_t, uint32_t> rows;    // the table as the lists that ran leave it: id -> descriptor
+  std::map<uint32_t, uint32_t> wanted;  // id -> first mip asked for
+  uint64_t value = 0;
+  uint64_t budget = 2ull << 30;
+  uint64_t hash = 14695981039346656037ull;
+  uint32_t number = 0;
+  uint32_t lost = 0;
+  uint32_t not_run = 0;
+  uint32_t fresh_writers = 0;
+  uint32_t fresh_managers = 0;
+  uint32_t writes = 0;
+  uint32_t maps = 0;
+  uint32_t most_changes = 0;
+  uint32_t most_first = 0;      // first textures whose bytes found no room
+  uint32_t answered_waits = 0;  // lists with an answered probe still awaited
+  uint32_t left_waiting = 0;    // lists in which one waits though its chunk came, its bytes are there and it was not written
+  uint32_t guard = 0;           // the class's own count, of every manager
+  const auto note = [&](uint64_t what) { hash = (hash ^ what) * 1099511628211ull; };
+  const auto lag = [&] { marks.completed = std::max<uint64_t>(marks.completed, value - std::min<uint64_t>(value, random() % 10)); };
+  for (uint32_t frame = 0; frame < FRAMES + QUIET; ++frame) {
+    const bool busy = frame < FRAMES;
+    if (busy) {
+      if (textures.size() < 40 && chance(25)) {
+        constexpr std::array<DXGI_FORMAT, 3> FORMATS = {DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC3_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM};
+        const uint32_t width = 32u << (random() % 6);
+        const uint32_t height = 32u << (random() % 6);
+        Plan plan = {FORMATS[random() % 3], width, height, WholeChain(width, height)};
+        uint32_t like = number++ % 1000;
+        if (!textures.empty() && chance(30)) {  // the same bytes again
+          const GameTexture& twin = textures[random() % textures.size()];
+          if (twin.version == 1) {
+            plan = twin.plan;
+            like = twin.number;
+          }
+        }
+        textures.push_back(game->Make(plan, like));
+      }
+      if (!textures.empty() && chance(8)) {
+        textures.erase(textures.begin() + static_cast<ptrdiff_t>(random() % textures.size()));
+      }
+      for (uint32_t times = random() % 4; times-- > 0 && !textures.empty();) {
+        game->WriteAnew(&textures[random() % textures.size()]);
+        ++writes;
+      }
+      if (chance(0.6)) {
+        writer.ReleaseAll();
+        if (chance(70)) {
+          textures.clear();
+        }
+        ++maps;
+      }
+      if (chance(0.3)) {
+        writer.Reset();
+        ++fresh_writers;
+      }
+      if (chance(0.3)) {
+        marks.completed = value;  // the owner waits for the GPU first (Close)
+        guard += manager->test_freed_in_flight_;
+        later.clear();
+        manager = std::make_unique<Manager>();
+        manager->fault_ = static_cast<Fault>(fault);
+        rows.clear();
+        places.clear();
+        ++fresh_managers;
+      }
+      if (chance(1.5)) {
+        budget = (random() % 3 == 0 ? 2048ull : 99ull + (random() % 12)) * MIB;
+      }
+    } else {
+      budget = 2ull << 30;
+    }
+    std::vector<uint32_t> ids;
+    for (const GameTexture& texture : textures) ids.push_back(writer.Use(texture.view.Get(), chance(10) && busy ? hit::DEFINE_KEEP_TOP : 0));
+    if (ids.size() > 1) {
+      writer.Relate(ids[0], ids[1]);
+    }
+    writer.test_game_bytes_ = (seed >= 100 || frame / 64 % 2 != 0) ? NO_MEMORY_LEFT : 1;  // memory short: always, or every other 64 frames
+    writer.Write(game->context.Get());
+    game->context->Flush();
+    writer.Fill();
+    const uint32_t parts = 1 + (random() % 3);
+    const bool lost_now = busy && chance(3);
+    const uint32_t not_run_part = (busy && chance(0.7)) ? random() % parts : UINT32_MAX;
+    lost += lost_now ? 1u : 0u;
+    Check(allocator->Reset(), "allocator");
+    Check(list->Reset(allocator.Get(), nullptr), "list");
+    for (uint32_t part = 0; part < parts; ++part) {
+      ++value;
+      if (lost_now && part == 0) {  // the trace found nothing to do: no Record in it, and it reads no table
+        lag();
+        continue;
+      }
+      manager->test_card_ = card;
+      while (!manager->Open(device.Get(), adapter.Get(), GetCurrentProcessId(), heap.Get(), 0) && writer.block_ != nullptr) manager->TestWorkerIdle();
+      manager->test_card_ = 0;
+      auto* block = manager->block_;
+      if (block == nullptr) continue;
+      manager->test_seconds_ = static_cast<double>(value) / 120.;
+      manager->test_budget_ = budget;
+      manager->test_targets_ = !by_policy;
+      if (by_policy) {
+        for (auto& readback : manager->readbacks_) {
+          if (readback.value == 0 || readback.value > marks.completed) continue;
+          auto* data = const_cast<uint32_t*>(readback.data);
+          std::fill_n(data, size_t{readback.count} * HIT_TEXTURE_FEEDBACK_LEVELS, 0u);
+          for (const uint32_t id : ids) {
+            if (id < readback.count && id != 0 && (id + frame / 200) % 3 != 0) {
+              data[(size_t{id} * HIT_TEXTURE_FEEDBACK_LEVELS) + 4 + (id % 5)] = 1 + (random() % 100);
+            }
+          }
+        }
+      } else {
+        // Another size for some of them; those let go of go down to their smallest.
+        manager->test_first_mip_.assign(manager->textures_.size() + hit::MAX_DEFINES, 0);
+        for (uint32_t id = hit::FIRST_ID; id < manager->textures_.size(); ++id) {
+          const auto& texture = manager->textures_[id];
+          uint32_t& first = wanted.emplace(id, texture.minimum_first).first->second;
+          if (busy && chance(4)) {
+            first = random() % 12;
+          }
+          first = std::min(first, texture.minimum_first);
+          manager->test_first_mip_[id] = static_cast<uint8_t>((texture.released || manager->Used() > budget) ? texture.minimum_first : first);
+        }
+      }
+      if (fault != 0) {  // the class's guard off, so that a planted fault really frees: only the marks can tell (no list runs)
+        manager->test_rows_.clear();
+        manager->test_named_.clear();
+      }
+      // What has memory of its own and leaves the class's hands in this Record goes on the worker: looked at here.
+      for (const auto& stored : manager->retired_) {
+        if (stored.heap != nullptr || !stored.resource) continue;
+        const ComPtr<Mark> mark = MarkOf(stored.resource.Get());
+        marks.places_early += (mark && stored.value <= marks.completed && mark->last_use > marks.completed) ? 1u : 0u;
+      }
+      const uint32_t taken = manager->taken_;
+      const uint32_t session = manager->session_;
+      const bool reset_before = manager->rows_reset_;
+      manager->Record(list.Get(), value, marks.completed);
+      manager->TestWorkerIdle();
+      {
+        const std::scoped_lock lock(manager->worker_mutex_);
+        for (auto& made : manager->made_) later.emplace_back(value + 1 + (random() % 4), std::move(made));
+        manager->made_.clear();
+        std::erase_if(later, [&](auto& entry) {
+          if (entry.first > value + 1) return false;
+          manager->made_.push_back(std::move(entry.second));
+          return true;
+        });
+      }
+      const bool took = manager->taken_ != taken;
+      // The chunks let go of in it.
+      std::erase_if(places, [&](const auto& entry) {
+        const bool there = std::ranges::any_of(manager->pools_, [&](const auto& pool) { return std::ranges::any_of(pool.heaps, [&](const auto& one) { return one.get() == entry.first; }); });
+        if (there) return false;
+        ++marks.heaps_gone;
+        marks.places_early += (std::ranges::max(entry.second.last) > marks.completed) ? 1u : 0u;
+        return true;
+      });
+      for (const auto& pool : manager->pools_) {
+        for (const auto& one : pool.heaps) {
+          if (places.contains(one.get())) continue;
+          places[one.get()] = {std::vector<uint64_t>(one->units), std::vector<uint64_t>(one->units)};
+          ++marks.heaps_seen;
+        }
+        left_waiting += (took && pool.waiting && !pool.asked && !manager->textures_[pool.waiting->id].awaited && !std::ranges::binary_search(manager->touched_, pool.waiting->id)) ? 1u : 0u;
+      }
+      std::map<ID3D12Resource*, const Manager::Stored*> placed;
+      for (const auto& texture : manager->textures_) {
+        for (const auto* stored : {&texture.now, &texture.load}) {
+          if (stored->resource) {
+            placed[stored->resource.Get()] = stored;
+          }
+        }
+      }
+      for (const auto& stored : manager->retired_) {
+        if (stored.heap != nullptr) {
+          placed[stored.resource.Get()] = &stored;
+        }
+      }
+      const auto use = [&](ID3D12Resource* resource) {
+        const uint64_t mark = Use(&marks, resource, value);
+        const auto found = placed.find(resource);
+        if (found == placed.end()) {
+          ++marks.unknown;
+          return;
+        }
+        auto& [last, whose] = places.at(found->second->heap);
+        for (uint32_t unit = found->second->unit; unit < found->second->unit + found->second->units; ++unit) {
+          if (whose[unit] != mark) {
+            marks.places_again += (whose[unit] != 0 && unit == found->second->unit) ? 1u : 0u;
+            if (whose[unit] != 0 && last[unit] > marks.completed && ++marks.places_early <= 5) {
+              std::printf("  a place given early: its last list %llu, the GPU at %llu\n", last[unit], marks.completed.load());
+            }
+            whose[unit] = mark;
+          }
+          last[unit] = value;
+        }
+      };
+      // No list runs, so the probes' bytes can not be compared: what ReadProbes answers counts as passed, when it answers it.
+      manager->probe_passed_ = manager->probe_done_;
+      block->to_addon.probe_passed = block->to_addon.probe_done;
+      bool answered_waits_now = false;
+      for (uint32_t id = 1; id < hit::FIRST_ID && id < manager->textures_.size(); ++id) {
+        answered_waits_now = answered_waits_now || (manager->textures_[id].awaited && (manager->probe_done_ & (1u << (id - 1))) != 0);
+      }
+      answered_waits += answered_waits_now ? 1u : 0u;
+      for (const uint64_t what : {uint64_t{manager->taken_}, uint64_t{manager->session_}, manager->Used(), manager->HeldBytes(), uint64_t{manager->test_no_room_}, uint64_t{manager->retired_.size()},
+                                  uint64_t{manager->resident_count_}, uint64_t{block->to_addon.want_count}, marks.completed.load()}) {
+        note(what);
+      }
+      if (part == not_run_part) {  // Close failed: the value is signalled all the same, the owner says Restart
+        manager->Restart();
+        ++not_run;
+        lag();
+        continue;
+      }
+      if ((reset_before || manager->session_ != session) && !manager->rows_reset_) {  // this list cleared the table
+        rows.clear();
+      }
+      if (took) {
+        for (const auto& [id, row] : manager->rows_) {
+          note((uint64_t{id} << 32u) | row.descriptor);
+          if (row.mips == 0) {
+            rows.erase(id);
+          } else {
+            rows[id] = row.descriptor;
+          }
+        }
+        for (const auto& copy : manager->copies_) {
+          use(copy.to);
+          Use(&marks, manager->pages_[copy.kind].Get(), value);
+        }
+        for (const auto& move : manager->moves_) {
+          use(move.from);
+          use(move.to);
+        }
+      }
+      for (const auto& [id, descriptor] : rows) {
+        ++marks.row_checks;
+        if (id >= manager->textures_.size() || !manager->textures_[id].now.resource || manager->textures_[id].now.descriptor != descriptor) {
+          if (++marks.bad_rows <= 5) {
+            std::printf("  frame %u, list %llu: row %u names descriptor %u, not what is held\n", frame, value, id, descriptor);
+          }
+          continue;
+        }
+        use(manager->textures_[id].now.resource.Get());
+      }
+      manager->TestTraced(value);
+      most_changes = std::max(most_changes, static_cast<uint32_t>(std::ranges::count_if(manager->textures_, [&](const auto& texture) { return (texture.now.resource || texture.load.resource) && manager->Changing(texture); })));
+      most_first = std::max(most_first, static_cast<uint32_t>(std::ranges::count_if(manager->textures_, [&](const auto& texture) { return !texture.now.resource && !texture.load.resource && texture.awaited; })));
+      lag();
+    }
+    Check(list->Close(), "close");
+  }
+
+  marks.completed = value;
+  uint32_t on_their_way = 0;
+  uint32_t awaited = 0;
+  uint32_t absent = 0;
+  uint32_t old_bytes = 0;
+  uint32_t other_size = 0;
+  for (const auto& texture : manager->textures_) {
+    on_their_way += texture.load.resource ? 1u : 0u;
+    awaited += texture.awaited ? 1u : 0u;
+  }
+  for (const GameTexture& texture : textures) {
+    const uint32_t id = writer.Use(texture.view.Get());
+    if (!manager->TestResident(id)) {
+      ++absent;
+      continue;
+    }
+    const auto& held = manager->textures_[id];
+    old_bytes += (held.version != writer.textures_[id].version) ? 1u : 0u;
+    other_size += ((!by_policy && held.now.first != wanted[id]) || writer.textures_[id].first != held.now.first) ? 1u : 0u;
+  }
+  const auto waits = std::ranges::count_if(manager->pools_, [](const auto& pool) { return pool.waiting.has_value(); });
+  const auto asked = std::ranges::count_if(manager->pools_, [](const auto& pool) { return pool.asked; });
+  guard += manager->test_freed_in_flight_;
+  std::printf("  seed %u (%s): %llu lists, %u writes, %u lost, %u not run, %u maps, %u fresh writers, %u fresh managers, %llu merged; at most %u changes at once\n", seed, by_policy ? "the policy" : "sizes given",
+              value, writes, lost, not_run, maps, fresh_writers, fresh_managers, writer.TestMerged(), most_changes);
+  std::printf("  %llu destroyed, %llu of them early, %llu rows read, %llu wrong; the class's own guard: %u\n", marks.destroyed.load(), marks.early.load(), marks.row_checks, marks.bad_rows, guard);
+  std::printf("  chunks of %.1f and %.1f MiB: %llu made, %llu let go of; %llu places given again, %llu of all early; %llu unknown\n", static_cast<double>(manager->pools_[0].chunk_bytes) / static_cast<double>(MIB),
+              static_cast<double>(manager->pools_[1].chunk_bytes) / static_cast<double>(MIB), marks.heaps_seen, marks.heaps_gone, marks.places_again, marks.places_early, marks.unknown);
+  std::printf("  at the end: %zu drawn, %u absent, %u old bytes, %u another size, %u loads on their way, %u awaited, %lld wait for a chunk, %lld chunks asked for; used %llu, alive %llu\n", textures.size(), absent, old_bytes,
+              other_size, on_their_way, awaited, static_cast<long long>(waits), static_cast<long long>(asked), manager->Used(), manager->TestCountAlive());
+  std::printf("  at most %u first textures without room at once; %u times one waited for a chunk (the last manager's); the run's hash %016llx\n", most_first, manager->test_no_room_, hash);
+  game->Bar("nothing destroyed early", marks.early == 0 && guard == 0);
+  game->Bar("no place given early", marks.places_early == 0 && marks.places_again != 0 && marks.unknown == 0);
+  game->Bar("held = D3D12's heaps", manager->HeldBytes() == manager->TestCountHeld());
+  game->Bar("every row names what is held", marks.bad_rows == 0);
+  game->Bar("all there, newest, at its size", absent == 0 && old_bytes == 0 && other_size == 0);
+  game->Bar("nothing on its way", on_their_way == 0 && awaited == 0 && asked == 0);
+  game->Bar("no answered probe is awaited", answered_waits == 0);
+  game->Bar("counted = alive", manager->Used() == manager->TestCountAlive());
+  game->Bar("at most 16 changes at once", most_changes <= 16);
+  game->Bar("no texture still waits for a chunk", waits == 0);
+  game->Bar("none waits though its chunk came", left_waiting == 0);
+  game->Bar("one empty chunk of a kind at most, each first copy after its barrier", manager->test_idle_heaps_ <= 1 && manager->test_unaliased_ == 0);
+  bridge_api::bridge.process = nullptr;
+  const bool good = (game->failed == 0) == (fault == 0);
+  std::printf("random_%u: %s\n", seed, good ? "PASS" : "FAIL");
+  std::fflush(stdout);
+  std::_Exit(good ? 0 : 1);
+}
+
 }  // namespace
 
 int main(int count, char** arguments) {
@@ -1707,8 +2165,8 @@ int main(int count, char** arguments) {
   const std::string_view asked = (count > 1) ? arguments[1] : "list";
   if (asked == "list") {
     // All but `life` and its faults, which run alone on the card, and those that make it read what is being written.
-    for (const char* cell : {"restart", "present", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "parts_lost", "policy", "relate_lost", "channels", "release", "short", "off", "many", "holes_small", "holes", "thrash", "thrash_short", "emptied",
-                             "memory", "restart:value", "flat_a:freed", "memory:record", "memory:larger", "memory:game", "cuts:cuts", "emptied:kept", "restart:alias"}) {
+    for (const char* cell : {"restart", "present", "flat_a", "flat_b", "flat_none", "lost", "cross", "cut_write", "cuts", "bytes_a", "bytes_b", "parts_lost", "policy", "relate_lost", "channels", "release", "short", "off", "many", "holes_small", "holes", "tops", "tops_cut", "thrash", "thrash_short", "emptied",
+                             "memory", "random_1", "random_2", "random_100", "random_101", "restart:value", "flat_a:freed", "memory:record", "memory:larger", "memory:game", "cuts:cuts", "emptied:kept", "restart:alias"}) {
       std::puts(cell);
     }
     return 0;
@@ -1732,6 +2190,9 @@ int main(int count, char** arguments) {
     game->test->fault = static_cast<uint32_t>(Fault::PAGES_NOT_OPENED);
   }
   game->test->measured = (cell == "cuts" || cell == "memory") ? 1u : 0u;
+  if (cell.starts_with("random_")) {
+    Random(game.get(), static_cast<uint32_t>(std::strtoul(std::string(cell.substr(7)).c_str(), nullptr, 10)));
+  }
   if (cell != "restart" && cell != "present") {
     game->Start();
   }
@@ -1769,6 +2230,8 @@ int main(int count, char** arguments) {
     Holes(game.get(), 232, {DXGI_FORMAT_BC3_UNORM, 1024, 1024, 11}, {DXGI_FORMAT_BC3_UNORM, 2048, 2048, 12}, 300 * MIB);
   } else if (cell == "holes") {
     Holes(game.get(), 118, {DXGI_FORMAT_BC3_UNORM, 2048, 2048, 12}, {DXGI_FORMAT_BC3_UNORM, 4096, 4096, 13}, 500 * MIB);
+  } else if (cell.starts_with("tops")) {
+    Tops(game.get(), cell == "tops_cut");
   } else if (cell.starts_with("thrash")) {
     Thrash(game.get(), cell == "thrash_short");
   } else if (cell == "emptied") {

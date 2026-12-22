@@ -153,6 +153,9 @@ class HitTextures {
         lock.lock();
         buffers_there_ = true;
         while (worker_wakes_.wait(lock, stop, [this] { return !orders_.empty() || !let_go_.empty() || page_order_; }) && !stop.stop_requested()) {
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+          test_worker_busy_ = true;
+#endif
           auto let_go = std::exchange(let_go_, {});
           const auto orders = std::exchange(orders_, {});
           const auto page_order = std::exchange(page_order_, {});
@@ -200,6 +203,9 @@ class HitTextures {
           }
           lock.lock();
           std::ranges::move(made, std::back_inserter(made_));
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+          test_worker_busy_ = false;
+#endif
         }
       });
     }
@@ -306,11 +312,14 @@ class HitTextures {
       Decide();
     }
     Change();
+    // None ahead that would be let go of at once: this is the test DropEmptyHeaps makes, with every new chunk in it.
+    uint64_t ahead = 0;
+    for (const Pool& pool : pools_) ahead += (pool.asked ? pool.chunk_bytes : 0);
     for (uint32_t kind = 0; kind < POOLS; ++kind) {
-      // None ahead that would be let go of at once: this is the test DropEmptyHeaps makes, with the new chunk in it.
-      if (pools_[kind].free_bytes < pools_[kind].spare_bytes && !ShortWith(pools_[kind].chunk_bytes)) {
-        AskForHeap(kind, 0);
-      }
+      const Pool& pool = pools_[kind];
+      if (pool.asked || pool.free_bytes >= pool.spare_bytes || ShortWith(ahead + pool.chunk_bytes)) continue;
+      AskForHeap(kind, 0);
+      ahead += pool.chunk_bytes;
     }
     RecordFeedback(list);
     RecordCopies(list);
@@ -389,6 +398,16 @@ class HitTextures {
       if (descriptor != UINT32_MAX) test_named_[descriptor] = value;
     }
   }
+  // Until the worker did all it was asked so far, so that the same calls always find the same: no test's result hangs on how
+  // long a heap took.
+  bool test_worker_busy_ = false;           // (worker_mutex_)
+  void TestWorkerIdle() {
+    for (bool idle = false; !idle; std::this_thread::yield()) {
+      const std::scoped_lock lock(worker_mutex_);
+      idle = !worker_.joinable() || (buffers_there_ && orders_.empty() && let_go_.empty() && !page_order_ && !test_worker_busy_);
+    }
+  }
+  std::optional<double> test_seconds_;      // the policy's clock
   bool test_targets_ = false;               // each id's first mip from test_first_mip_ in place of the policy's
   std::vector<uint8_t> test_first_mip_;
   [[nodiscard]] uint32_t TestCount() const { return static_cast<uint32_t>(textures_.size()); }
@@ -469,6 +488,7 @@ class HitTextures {
   };
   struct Waiting {
     uint32_t id = HIT_TEXTURE_NONE;
+    uint32_t first = 0;  // what the heap is for: the texture from this mip on
     uint64_t bytes = 0;
   };
   struct Pool {
@@ -578,7 +598,9 @@ class HitTextures {
     worker_wakes_.notify_one();
   }
 
-  // Four fifths of the card are taken with `more` on it [RX dxvk_memory.cpp:902-913 shouldFreeEmptyChunks].
+  // Four fifths of the card are taken with `more` on it [RX dxvk_memory.cpp:902-913 shouldFreeEmptyChunks] [OURS: Remix counts
+  // what its own allocator holds (:912), which in the game's process is the game's textures too; here the game's use is another
+  // process's and comes with its list, so both processes' whole use is counted].
   [[nodiscard]] bool ShortWith(uint64_t more) const { return card_used_ + more > card_limit_; }
 
   // Empty chunks go to the worker: all but one of each kind, and that one too where `more` would leave memory short
@@ -721,7 +743,7 @@ class HitTextures {
       ++test_no_room_;
 #endif
       if (!pool.waiting || pool.waiting->id == id) {
-        pool.waiting = {.id = id, .bytes = made.bytes};
+        pool.waiting = {.id = id, .first = first, .bytes = made.bytes};
       }
       if (!pool.asked) {
         DropEmptyHeaps(std::max(made.bytes, pool.chunk_bytes));
@@ -1245,15 +1267,20 @@ class HitTextures {
     const uint64_t apart = fixed_bytes_ + other_bytes_ + largest + largest_cut_ + kept_tops;
     LARGE_INTEGER now = {};
     QueryPerformanceCounter(&now);
-    policy_.update(budget_ - std::min(budget_, apart), 0, static_cast<double>(now.QuadPart - started_.QuadPart) / static_cast<double>(frequency_.QuadPart));
+    double seconds = static_cast<double>(now.QuadPart - started_.QuadPart) / static_cast<double>(frequency_.QuadPart);
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+    seconds = test_seconds_.value_or(seconds);
+#endif
+    policy_.update(budget_ - std::min(budget_, apart), 0, seconds);
   }
 
   // The changes that start with this list, new samples or not [OURS: Remix runs its policy every frame; here a list without
   // samples of its own would run it twice on the same ones]. Remix counts the larger of a texture's old and new size and may
   // pass its budget; here both are counted, by their own bytes, and it is not passed (W2, check M2). At most MAX_LOADS on their
   // way at once, the cuts among them until their larger textures are gone. A texture that waits for a heap is one of them, with
-  // its bytes, so that nothing that begins after it keeps it out of the heap made for it. One whose first bytes found no room
-  // is none: it has nothing yet, and up to 32 of them a list would hold up the cuts that give memory back.
+  // its bytes, so that nothing that begins after it keeps it out of the heap made for it; also one whose first bytes wait. The
+  // others whose first bytes found no room are none: they have nothing yet, and up to 32 a list would hold up the cuts that
+  // give memory back.
   void Change() {
     auto changes = static_cast<uint32_t>(
         std::ranges::count_if(textures_, [this](const Texture& texture) { return (texture.now.resource || texture.load.resource) && Changing(texture); }));
@@ -1286,18 +1313,30 @@ class HitTextures {
         changes += (!waited && (cut || Waits(id))) ? 1u : 0u;
       }
     }
-    // The budget is below what the opacity sources alone take: the largest goes down a mip [OURS: Remix passes its budget].
-    if (changes == 0 && retired_.empty() && Used() > budget_) {
-      uint32_t largest_id = HIT_TEXTURE_NONE;
-      for (uint32_t id = hit_textures::FIRST_ID; id < textures_.size(); ++id) {
-        const Texture& texture = textures_[id];
-        if (texture.now.resource && texture.keep_top && texture.now.first < texture.minimum_first
-            && (largest_id == HIT_TEXTURE_NONE || texture.now.bytes > textures_[largest_id].now.bytes)) {
-          largest_id = id;
+    // The budget is below what the opacity sources alone take: the largest goes down a mip [OURS: Remix passes its budget]. One
+    // whose cut waits for its heap goes on: the change on its way is its own.
+    if (Used() > budget_) {
+      uint32_t cut_id = HIT_TEXTURE_NONE;
+      for (const Pool& pool : pools_) {
+        if (!pool.waiting) continue;
+        const Texture& texture = textures_[pool.waiting->id];
+        if (texture.keep_top && texture.now.resource && !Changing(texture) && pool.waiting->first > texture.now.first) {
+          cut_id = pool.waiting->id;
         }
       }
-      if (largest_id != HIT_TEXTURE_NONE) {
-        changes += (Cut(largest_id, textures_[largest_id].now.first + 1) ? 1u : 0u);
+      const bool waited = cut_id != HIT_TEXTURE_NONE;
+      if (!waited && changes == 0 && retired_.empty()) {
+        for (uint32_t id = hit_textures::FIRST_ID; id < textures_.size(); ++id) {
+          const Texture& texture = textures_[id];
+          if (texture.now.resource && texture.keep_top && texture.now.first < texture.minimum_first
+              && (cut_id == HIT_TEXTURE_NONE || texture.now.bytes > textures_[cut_id].now.bytes)) {
+            cut_id = id;
+          }
+        }
+      }
+      if (cut_id != HIT_TEXTURE_NONE) {
+        const bool cut = Cut(cut_id, textures_[cut_id].now.first + 1);
+        changes += (!waited && (cut || Waits(cut_id))) ? 1u : 0u;
       }
     }
     // An opacity source first [RX rtx_texture_streaming.h:61: always all mips, paid before the budget].
@@ -1314,8 +1353,8 @@ class HitTextures {
       if (!fits(reached)) {
         if (!texture.keep_top) continue;
         ++short_tops_;
-        // With nothing left to go, the finest that fits.
-        if (changes != 0 || !retired_.empty()) continue;
+        // With nothing left to go, the finest that fits; one that waits for its heap goes on: the change on its way is its own.
+        if (!waited && (changes != 0 || !retired_.empty())) continue;
         while (reached < texture.now.first && !fits(reached)) ++reached;
       }
       if (reached == texture.now.first || (!waited && changes >= MAX_LOADS)) continue;

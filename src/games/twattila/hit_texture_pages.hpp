@@ -299,6 +299,7 @@ class PageWriter {
 #ifdef RENODX_TW_TEST_HIT_TEXTURES
   bool test_no_wait_ = false;  // the pages written without BeforeSharedWrites
   uint32_t test_refused_route_ = ROUTE_NONE;
+  std::function<bool()> test_late_;  // whether a hash is not there yet: the test's word in place of the card's
   uint64_t test_game_bytes_ = 0;  // 0: this process's
   [[nodiscard]] uint64_t TestMerged() const { return merged_; }
   [[nodiscard]] bool TestOff() const { return route_known_ && route_ == ROUTE_NONE; }
@@ -480,6 +481,7 @@ class PageWriter {
     pages_made_ = true;
     probing_ = true;
     probes_sent_ = false;
+    probe_waits_ = 0;
     return true;
   }
 
@@ -803,7 +805,14 @@ class PageWriter {
     for (auto& readback : hash_readbacks_) {
       if (readback.slots.empty()) continue;
       D3D11_MAPPED_SUBRESOURCE mapped = {};
-      if (FAILED(context_->Map(readback.buffer.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) continue;
+      UINT flags = D3D11_MAP_FLAG_DO_NOT_WAIT;
+#ifdef RENODX_TW_TEST_HIT_TEXTURES
+      if (test_late_) {
+        if (test_late_()) continue;
+        flags = 0;
+      }
+#endif
+      if (FAILED(context_->Map(readback.buffer.Get(), 0, D3D11_MAP_READ, flags, &mapped))) continue;
       const auto* values = static_cast<const uint32_t*>(mapped.pData);
       for (const uint32_t slot : std::exchange(readback.slots, {})) {
         const HashJob job = std::exchange(hash_jobs_[slot], {});
@@ -1005,6 +1014,9 @@ class PageWriter {
         const auto wants = std::span(output.wants).first(std::min(output.want_count, MAX_WANTS));
         if (std::ranges::any_of(wants, [](const Want& want) { return want.id < FIRST_ID; })) {
           probes_sent_ = false;  // no memory for one of them yet, which says nothing of the route: they go again
+          if (++probe_waits_ == PROBE_LISTS) {
+            renodx::utils::log::w(std::format("[Total War] Hit materials: not started yet, the helper had no video memory for the first pages in {} lists; it goes on asking.", PROBE_LISTS));
+          }
         } else if (++probe_lists_ == PROBE_LISTS) {
           NextRoute(std::format("no answer from the pages of kinds {:#x} in {} lists", asked & ~output.probe_done, PROBE_LISTS));
         }
@@ -1133,6 +1145,7 @@ class PageWriter {
   bool probing_ = false;
   bool probes_sent_ = false;
   uint32_t probe_lists_ = 0;  // read since then
+  uint32_t probe_waits_ = 0;  // those that said there was no memory for a probe
   std::array<Page, PAGE_KINDS> pages_;
   std::array<HANDLE, PAGE_KINDS> page_handles_ = {};  // held as long as the pages: an object's name ends with its last handle
   uint32_t pages_serial_ = 0;

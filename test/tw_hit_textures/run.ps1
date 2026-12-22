@@ -1,11 +1,13 @@
 # The hit materials' textures (R-2386 S3; src/games/twattila: hit_textures.h, hit_texture_pages.hpp, dlaa_helper/rt_hit_textures.hpp)
-# between two processes, over the real bridge's shared fence (tests.cpp has the bars). amd64, on the card.
-# -Step build: shaders and exe (the build queue's part: build_lock.py run -- ... -Step build); -Step run: the cells, under a
+# between two processes, over the real bridge's shared fence (tests.cpp has the bars). amd64, on the card; and the state table of
+# its helper's part (table.cpp), which needs no card.
+# -Step build: shaders and exes (the build queue's part: build_lock.py run -- ... -Step build); -Step table: the state table, no
+# ticket, -Threads of them; -Step run: the cells, under a
 # shared ticket of tools/tw's GPU lock; -Validate: the helper under D3D12's debug layer (slower). -Cells: names, comma-separated
 # (default: every cell and planted fault that may share the card, about 4 minutes: split them by -Cells). It stops at the first
 # cell that fails: a fault that resets the card would do it again in the next one, and Windows shows a blue screen after more
 # than five resets in a minute. `life` and its faults life:rows and life:value: -Kind exclusive.
-param([ValidateSet('build', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Cells = '', [double]$NeedVramGb = 3, [double]$NeedRamGb = 2, [int]$LimitSeconds = 60, [switch]$Validate, [ValidateSet('shared', 'exclusive')][string]$Kind = 'shared')
+param([ValidateSet('build', 'table', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Cells = '', [double]$NeedVramGb = 3, [double]$NeedRamGb = 2, [int]$LimitSeconds = 60, [int]$Threads = 4, [switch]$Validate, [ValidateSet('shared', 'exclusive')][string]$Kind = 'shared')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $out = [IO.Path]::GetFullPath($OutDir)
@@ -23,10 +25,16 @@ if ($Step -eq 'build') {
   $vs = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vs 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
   Set-Location -LiteralPath $out
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /W3 /DNOMINMAX /DWIN32=1 /DRENODX_TW_TEST_HIT_TEXTURES -Wno-missing-field-initializers /I $root /I $out /I "$root\external\reshade" /I "$root\external\reshade\include" /I "$root\external\frozen\include" /I "$root\external\Detours\include" /I "$root\external\gtl\include" "$PSScriptRoot\tests.cpp" "$root\src\games\twattila\dlaa_helper\remix\rtx_texture_streaming.cpp" /Fe:hit_textures.exe /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib dxguid.lib
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /W3 /clang:-fno-access-control /DNOMINMAX /DWIN32=1 /DRENODX_TW_TEST_HIT_TEXTURES -Wno-missing-field-initializers /I $root /I $out /I "$root\external\reshade" /I "$root\external\reshade\include" /I "$root\external\frozen\include" /I "$root\external\Detours\include" /I "$root\external\gtl\include" "$PSScriptRoot\tests.cpp" "$root\src\games\twattila\dlaa_helper\remix\rtx_texture_streaming.cpp" /Fe:hit_textures.exe /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw 'compile failed' }
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /W3 /clang:-fno-access-control /DNOMINMAX /DWIN32=1 /DRENODX_TW_TEST_HIT_TEXTURES -Wno-missing-field-initializers /I $root "$PSScriptRoot\table.cpp" "$root\src\games\twattila\dlaa_helper\remix\rtx_texture_streaming.cpp" /Fe:table.exe /link /OPT:REF /OPT:ICF user32.lib dxguid.lib
+  if ($LASTEXITCODE -ne 0) { throw 'compile failed: table.cpp' }
   Copy-Item -Force "$out\hit_textures.exe" "$out\renodx-tw-dlaa64.exe"  # the bridge starts its helper by this name beside itself
   exit 0
+}
+if ($Step -eq 'table') {
+  & "$out\table.exe" $Threads
+  exit $LASTEXITCODE
 }
 Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1')
 $needs = $(if ($Kind -eq 'shared') { @{NeedVramGb = $NeedVramGb; NeedRamGb = $NeedRamGb} } else { @{} })  # a shared ticket's only
