@@ -47,6 +47,10 @@
 #include "test/tw_particle_history/mock_reshade.hpp"
 
 extern "C" __declspec(dllexport) constexpr const char* NAME = "kept casters test";  // the add-on's (settings.hpp)
+// ReShade's side of the log.
+extern "C" __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
+extern "C" __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char*) {}
 
 namespace core = twattila::rt_scene;
 namespace kept = twattila::kept_casters;
