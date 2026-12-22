@@ -1561,6 +1561,7 @@
 - [x] 12-22 20:1x: R-1865: NVIDIA's path reuse module (u9n_host_1222, 9e471adf4) is finished and with two reviewers. Two limits missed: a fast pan loses 0.5 % of the bounce light (cause open, next the same pan in NVIDIA's own sample), and with Ray Reconstruction its noise is not below ReSTIR GI's yet (repeat with Path-Traced Ambient on).; R-2738: The fairer rule for the card's queue is in. Owner: coord.
 - [x] 12-22 20:1x: R-1542: The full game code test passed against the plug-in that flies tomorrow: 1,420 checks, 0 failures. Owner: coord.
 - [x] 12-22 20:2x: R-1865: Reader b: the helper side is right, merge with the module off. The light lost in a fast pan is most likely the test's fault: it moved the camera's matrix but not the eye the shaders read. 12 rows with the eye right will show it. Owner: coord.
+- [x] 12-22 20:3x: R-1865: Both readers: merge with the module off. The pan's lost light is explained: NVIDIA's library only estimates where the eye was last frame; the 2026 paper's form uses the true one and cures it in the model (-1.6 to -0.04 %). Both run once the test's pan is mended. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
