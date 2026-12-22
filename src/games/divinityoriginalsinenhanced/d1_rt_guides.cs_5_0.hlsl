@@ -8,8 +8,8 @@
 // the factor its light multiplies, linear), the specular colour (gBuffer4.rgb) with its Fresnel, pre-integrated at this view
 // and roughness (twattila/rr_specular.hlsli, NVIDIA's EnvBRDFApprox2), the world normal (gBuffer2's stereographic
 // view-space normal, x 1.7777, turned by the view's rotation transposed: the pass's invViewMatrix) and the roughness from
-// the Blinn exponent (gBuffer4.a x 255): alpha sqrt(2 / (n + 2)) [REF: Walter et al. 2007, Microfacet Models for Refraction,
-// 5.2: the Phong exponent n = 2 / alpha^2 - 2], the linear roughness its square root. The sky (linear depth 1): diffuse 0.5,
+// the Blinn exponent (gBuffer4.a x 255): alpha sqrt(2 / (n + 2)) [NV: KickstartRT DirectLightingCache/brdf.h:243
+// shininessToBeckmannAlpha, after Walter et al. 2007], the linear roughness its square root. The sky (linear depth 1): diffuse 0.5,
 // specular, normal and roughness 0 [NV: DLSS-RR Integration Guide 310.9.16 3.4.1 - 3.4.4], as twattila/aa_rr_guides.
 #include "../twattila/rr_specular.hlsli"
 
