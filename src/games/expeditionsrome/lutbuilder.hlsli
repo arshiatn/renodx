@@ -9,8 +9,9 @@
 // HDR modes (sRGB output device only, alpha tag 1 for the tonemappers): the curve is replaced on the
 // graded AP1 color (without UE's Expand Gamut), the SDR LUTs and post grade (incl. fades) are kept:
 //   Extended: marat569's UE Filmic Extended from RenoDX UE Extended (../talesofarise/ue_extended.hlsli, shared).
-//   PsychoV31, like Pharaoh: Dynasties: the artist's grading + PsychoV31 only (optionally the game's toe).
-// Both: sRGB-on-2.2 display emulation (GammaSafe), gamma 2.2 encoded.
+//   PsychoV31, like Pharaoh: Dynasties: the artist's grading + PsychoV31 only.
+//   PsychoV35: the same with Musa's PsychoV35 and Hue Clip Emulation.
+// All: sRGB-on-2.2 display emulation (GammaSafe), gamma 2.2 encoded.
 
 #include "./shared.h"
 #include "../twattila/psycho_test31.hlsli"
@@ -384,15 +385,24 @@ float GameCurveY(float x)
 }
 
 // Stock post grade without its [0, 1] / sRGB gamut assumptions: polynomial cb0[26] (linear
-// beyond [0, 1]), color scale cb0[42], overlay cb0[43] (fades), signed inverse gamma cb0[27].y.
-float3 PostGradeHDR(float3 color)
+// beyond [0, 1]), color scale cb0[42], overlay cb0[43] (fades), signed inverse gamma cb0[27].y (the in-game Brightness).
+// [OURS: the gamma up to Paper White (1) as the game's SDR has it; above it a curve that leaves 1 at the gamma's slope and
+// meets `peak` at `peak` (t the way from 1 to it: gamma t / (1 + (gamma - 1) t)). The gamma alone puts Peak at 826 of 1000
+// nits at Brightness 50 and clips below 40. RenoDX's UE Extended leaves this gamma out of HDR.]
+float3 PostGradeHDR(float3 color, float peak)
 {
   float3 x = saturate(color);
   float3 mapped = (cb0[26].x * x + cb0[26].y) * x + cb0[26].z
                   + cb0[26].y * min(color, 0.f)
                   + (2.f * cb0[26].x + cb0[26].y) * max(color - 1.f, 0.f);
   mapped = lerp(mapped * cb0[42].yzw, cb0[43].xyz, cb0[43].w);
-  return renodx::math::SignPow(mapped, cb0[27].y);
+  const float gamma = cb0[27].y;
+  const float range = peak - 1.f;
+  if (range <= 0.f) return renodx::math::SignPow(mapped, gamma);
+  const float3 above = max(mapped - 1.f, 0.f) / range;
+  const float3 within = min(above, 1.f);
+  return renodx::math::SignPow(min(mapped, 1.f), gamma)
+         + (gamma * within / (1.f + (gamma - 1.f) * within) + (above - within)) * range;
 }
 
 // Extended's grading sliders: PsychoV31 grading on the graded AP1 color before the curve; all at 1: skipped.
@@ -463,17 +473,7 @@ float3 ApplyPsychoV31(float3 untonemapped_ap1, float peak)
     if (cb0[35].w == 0.f) return ToneCurve(untonemapped_ap1 * SI.exposure);
     const ue_extended::FilmCurve curve = GameFilmCurve();
     return ue_extended::DisplayMap(ue_extended::ToneMap(untonemapped_ap1 * SI.exposure, curve),
-                                   ue_extended::ToneMap(0.18f.xxx, curve), peak);
-  }
-
-  // Game Shadows: the game's toe instead of V31's power law below mid gray, faded in over the stop
-  // below it (the curve is steeper at mid gray). Contrast and Shadows still apply.
-  float y_exposed = y_in * SI.exposure;
-  [branch]
-  if (SI.game_shadows != 0.f && y_exposed < 0.18f) {
-    float toe = GameCurveY(y_exposed) / (anchor_out * y_exposed / 0.18f);
-    float weight = smoothstep(0.f, 1.f, log2(0.18f / y_exposed));
-    result *= pow(max(toe, 0.f), SI.contrast * weight);
+                                   ue_extended::ToneMap(0.18f * SI.exposure, curve), peak);
   }
   return result;
 }
@@ -633,11 +633,11 @@ float4 GenerateHDRLut(float3 untonemapped_ap1, float3 scene_ap1)
           untonemapped_bt709, saturate(ToneCurve(GradeAP1(scene_ap1, true))), sky ? min(SI.hue_clip, 0.5f) : SI.hue_clip);
     }
     color = renodx::color::correct::GammaSafe(
-        PostGradeHDR(ApplySDRLuts(ApplyPsychoV35(untonemapped_bt709, peak, EXR_SDR_OUTPUT, GameMidGray()))));
+        PostGradeHDR(ApplySDRLuts(ApplyPsychoV35(untonemapped_bt709, peak, EXR_SDR_OUTPUT, GameMidGray())), peak));
   } else {
     // HDR (PsychoV31): the game's post grade after the complete tone curve (fades must not be undone by the HDR
     // shoulder).
-    color = renodx::color::correct::GammaSafe(PostGradeHDR(ApplySDRLuts(ApplyPsychoV31(untonemapped_ap1, peak))));
+    color = renodx::color::correct::GammaSafe(PostGradeHDR(ApplySDRLuts(ApplyPsychoV31(untonemapped_ap1, peak)), peak));
   }
 
   color = LimitToPeak(color, EXR_PEAK);

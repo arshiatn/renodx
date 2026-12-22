@@ -96,7 +96,6 @@ void ApplyResetPreset() {
       {"saturation", 1.f},
       {"highlight_saturation", 1.f},
       {"roll_off", 1.f},
-      // {"game_shadows", 0.f},
       {"bloom", 1.f},
       {"vignette", 1.f},
       {"sharpening", 0.f},
@@ -262,8 +261,7 @@ void BuildRuntimeData() {
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = "Use this in-game setting: Brightness 40.",
           .section = "General",
-          .tooltip = "40 leaves the picture's gamma as made. The game's default 50 brightens dark tones and, in HDR, dims\n"
-                     "highlights.",
+          .tooltip = "40 leaves the picture's gamma as made. The game's default 50 brightens dark tones.",
           .tint = 0xFFD23C,
       },
       new renodx::utils::settings::Setting{
@@ -387,21 +385,6 @@ void BuildRuntimeData() {
       slider("roll_off", &shader_injection.roll_off, "Highlight Roll-off", "PsychoV31",
              "How soon highlights start to compress toward Peak.\n0 = latest, 1 = default, 2 = soonest.",
              IsPsychoMode, IsPsychoMode),
-      // Game Shadows (ATN, 2026-10-09: shadows look like SDR / Extended, colors desaturated). Off (0) without it.
-      // new renodx::utils::settings::Setting{
-      //     .key = "game_shadows",
-      //     .binding = &shader_injection.game_shadows,
-      //     .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-      //     .default_value = 0.f,
-      //     .label = "Game Shadows (experimental)",
-      //     .section = "PsychoV31",
-      //     .tooltip = "Off: PsychoV31's own shadows.\n"
-      //                "On: the game's darker shadows (Filmic toe of ACES) below mid gray, faded in over the stop\n"
-      //                "below it. Not recommended",
-      //     .labels = {"Off", "On"},
-      //     .is_enabled = IsPsychoMode,
-      //     .is_visible = IsPsychoMode,
-      // },
 
       // Extra (HDR only) /////////////////////////////////////////////////////////////////////////
       slider("bloom", &shader_injection.bloom, "Bloom", "Extra", "Bloom multiplier (incl. lens dirt). Probably needs in-game Post Processing on.",
