@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <d3d11.h>
 #include <windows.h>
 
 #include <algorithm>
@@ -98,6 +99,7 @@ struct PixelCoverage {
 inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
   constexpr uint32_t OPERAND_TEMP = 0, OPERAND_INPUT = 1, OPERAND_INDEXABLE_TEMP = 3, OPERAND_RESOURCE = 7, OPERAND_CONSTANT_BUFFER = 8;
   constexpr uint32_t VALUE_POSITION = 1;
+  constexpr uint32_t TEXTURE_2D = 3;
   constexpr uint32_t MAX_TEMPS = 4096;
   constexpr size_t MAX_READS = 256;
   constexpr uint32_t ALPHA = 3;
@@ -117,10 +119,14 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
   if (tokens.empty()) return {.coverage = Coverage::LEFT_OUT};
   // Most shaders have no discard: nothing to follow.
   bool discards = false;
+  std::bitset<D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT> flat;  // the slots of 2D textures: no other is a mask
   for (size_t at = 2; at < tokens.size() && !discards;) {
     const size_t length = dxbc::Length(tokens, at);
     if (length == 0) return {.coverage = Coverage::LEFT_OUT};
     discards = (tokens[at] & 0x7FF) == dxbc::OP_DISCARD;
+    if ((tokens[at] & 0x7FF) == dxbc::OP_DCL_RESOURCE && ((tokens[at] >> 11) & 0x1F) == TEXTURE_2D && length > 2 && tokens[at + 2] < flat.size()) {
+      flat.set(tokens[at + 2]);
+    }
     at += length;
   }
   if (!discards) return {};
@@ -285,8 +291,12 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
         }
       }
     }
-    // A UV shifted by what is no number and no constant (parallax: along the view, as far as a height map says): the UV before the
-    // shift, NVIDIA's form for the mask of such a surface.
+    // A UV shifted by what is no number and no constant (parallax: along the view, as far as a height map says; step by step along a
+    // view that is an input as it comes): the UV before the shift, NVIDIA's form for the mask of such a surface.
+    if (joining != 0 && left.affine.Moving() && right.affine.Moving() && left.affine.inputs[0] / 4 != right.affine.inputs[0] / 4
+        && (left.affine.factors[0] == ONE) != (right.affine.factors[0] == ONE)) {
+      value.affine = (left.affine.factors[0] == ONE) ? left.affine : right.affine;
+    }
     if (left.affine.Moving() != right.affine.Moving() && !value.affine.known) {
       const Value& base = left.affine.Moving() ? left : right;
       const Value& shift = left.affine.Moving() ? right : left;
@@ -484,7 +494,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
       }
       results.fill(value);
       const bool sampled = opcode == dxbc::OP_SAMPLE || opcode == dxbc::OP_SAMPLE_L || opcode == dxbc::OP_SAMPLE_D || opcode == dxbc::OP_SAMPLE_B;
-      if (resource != sources.end() && sampled && !resource->relative) {
+      if (resource != sources.end() && sampled && !resource->relative && resource->index[0] < flat.size() && flat[resource->index[0]]) {
         const std::array<Value, 2> uv = {read(sources[0], 0), read(sources[0], 1)};
         // At the pixel's place (a dither's noise) or at one place: no mask.
         const uint64_t uv_inputs = uv[0].inputs | uv[1].inputs;

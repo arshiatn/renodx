@@ -19,7 +19,8 @@
 //    rt_atlas, its UVs through rt_vertices, cut below 0.5 as the helper does (rt_scene.hlsli). The mask's texture has a hole in the
 //    channel the shader is said to cut by and another hole in the other three. A masked card has the game's holes in the rays;
 //    a solid one none (what fades casts whole, NVIDIA's form). CONTROLS: the mask's alpha for another channel, the UV as it
-//    comes in for a scaled or moved one: other holes.
+//    comes in for a scaled or moved one: other holes. The shader's other tests (dithers, opacities) are settled first, with a white
+//    mask: the first of a few values for its other inputs and constants at which the whole card shows.
 // tests.exe <repository> [<dump folder> <masked_ps.tsv> | --cards <cards.tsv>]
 #include <DirectXPackedVector.h>
 #include <d3dcompiler.h>
@@ -306,7 +307,7 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
     return false;
   }
 
-  // The vertex shader: a triangle over the target, the mask's UV at its input, 0.5 everywhere else.
+  // The vertex shader: a triangle over the target, the mask's UV at its input, `other` everywhere else.
   const dxbc::Program program = dxbc::Read(code);
   std::vector<dxbc::internal::Element> elements;
   if (!dxbc::internal::ReadElements(code, program, dxbc::internal::FindChunk(code, program, "ISGN"), &elements)) return false;
@@ -321,13 +322,13 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
     if (element.system_value == 1) {
       body += std::format("  o.o{} = float4(uv.x * 2 - 1, 1 - uv.y * 2, 0.5, 1);\n", index);
     } else {
-      body += std::format("  o.o{} = {};\n", index, whole ? "0" : "0.5");
+      body += std::format("  o.o{} = {};\n", index, whole ? "0" : "other");
       if (masked && element.name == coverage.uv_semantic && element.index == coverage.uv_index) {
         body += std::format("  o.o{}.{} = uv;\n", index, std::string_view("xyzw").substr(coverage.uv_component, 2));
       }
     }
   }
-  const std::string source = "struct Out {\n" + outputs + "};\nOut main(uint id : SV_VertexID) {\n  float2 uv = float2(id == 1 ? 2 : 0, id == 2 ? 2 : 0);\n  Out o;\n"
+  const std::string source = "cbuffer inputs : register(b0) { float4 other; }\nstruct Out {\n" + outputs + "};\nOut main(uint id : SV_VertexID) {\n  float2 uv = float2(id == 1 ? 2 : 0, id == 2 ? 2 : 0);\n  Out o;\n"
                              + body + "  return o;\n}\n";
   ComPtr<ID3DBlob> vertex_code;
   ComPtr<ID3DBlob> errors;
@@ -355,19 +356,29 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
     return false;
   }
 
-  // Every constant 1, the UV's Constant().
+  // The UV's constants are Constant(). What a fade by a dither is switched on by ("0.001 < |constant|").
   std::array<std::vector<std::array<float, 4>>, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT> constants;
-  constants.fill(std::vector<std::array<float, 4>>(D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT, {1.f, 1.f, 1.f, 1.f}));
   const auto& transform = coverage.transform;
   const auto registers = Registers(transform);
-  for (size_t at = 0; at < transform.registers.size(); ++at) constants[transform.registers[at].slot][transform.registers[at].index] = registers[at];
-  context->ClearState();
-  for (UINT slot = 0; slot < constants.size(); ++slot) {
-    const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(constants[slot].size() * 16), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-    const D3D11_SUBRESOURCE_DATA init = {.pSysMem = constants[slot].data()};
-    ComPtr<ID3D11Buffer> buffer;
-    if (FAILED(device->CreateBuffer(&desc, &init, &buffer))) return false;
-    context->PSSetConstantBuffers(slot, 1, buffer.GetAddressOf());
+  std::vector<std::array<uint32_t, 3>> dithers;
+  for (size_t at = 2; at < program.tokens.size();) {
+    const size_t length = dxbc::Length(program.tokens, at);
+    if (length == 0) return false;
+    if ((program.tokens[at] & 0x7FF) == dxbc::OP_LT) {
+      std::vector<dxbc::Operand> operands;
+      for (size_t next = dxbc::internal::FirstOperand(program.tokens, at); next < at + length;) {
+        dxbc::Operand operand;
+        if (dxbc::ParseOperand(program.tokens, next, at + length, &operand) == 0) return false;
+        next += operand.length;
+        operands.push_back(operand);
+      }
+      constexpr uint32_t CONSTANT_BUFFER = 8;
+      if (operands.size() == 3 && operands[1].type == dxbc::OPERAND_IMMEDIATE && std::bit_cast<float>(operands[1].values[0]) == 0.001f
+          && operands[2].type == CONSTANT_BUFFER && !operands[2].relative) {
+        dithers.push_back({operands[2].index[0], operands[2].index[1], operands[2].select & 3});
+      }
+    }
+    at += length;
   }
   // The mask: a hole in its channel, another in the rest; every other flat texture white.
   const auto texture = [](UINT size, const std::vector<std::array<uint8_t, 4>>& texels) {
@@ -393,20 +404,16 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
   }
   const auto mask = texture(MASK_SIZE, texels);
   const auto white = texture(1, {{255, 255, 255, 255}});
-  for (size_t at = 2; at < program.tokens.size();) {
-    const size_t length = dxbc::Length(program.tokens, at);
-    if (length == 0) return false;
+  std::array<bool, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT> flat = {};
+  for (size_t at = 2; at < program.tokens.size(); at += dxbc::Length(program.tokens, at)) {
     if ((program.tokens[at] & 0x7FF) == dxbc::OP_DCL_RESOURCE && ((program.tokens[at] >> 11) & 0x1F) == 3) {
-      const UINT slot = program.tokens[at + 2];
-      context->PSSetShaderResources(slot, 1, (masked && slot == coverage.mask_slot) ? mask.GetAddressOf() : white.GetAddressOf());
+      flat.at(program.tokens[at + 2]) = true;
     }
-    at += length;
   }
   const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP, .AddressV = D3D11_TEXTURE_ADDRESS_WRAP,
                                            .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxLOD = D3D11_FLOAT32_MAX};
   ComPtr<ID3D11SamplerState> sampler;
   if (FAILED(device->CreateSamplerState(&sampler_desc, &sampler))) return false;
-  for (UINT slot = 0; slot < D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT; ++slot) context->PSSetSamplers(slot, 1, sampler.GetAddressOf());
 
   // What the game keeps: its depth.
   const D3D11_TEXTURE2D_DESC depth_desc = {SIZE, SIZE, 1, 1, DXGI_FORMAT_D32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_DEPTH_STENCIL, 0, 0};
@@ -422,27 +429,67 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
     return false;
   }
   const D3D11_VIEWPORT viewport = {.Width = SIZE, .Height = SIZE, .MaxDepth = 1.f};
-  context->ClearDepthStencilView(depth_view.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
-  context->OMSetRenderTargets(0, nullptr, depth_view.Get());
-  context->RSSetViewports(1, &viewport);
-  context->RSSetState(rasterizer.Get());
-  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-  context->VSSetShader(vertex_shader.Get(), nullptr, 0);
-  context->PSSetShader(pixel_shader.Get(), nullptr, 0);
-  context->Draw(3, 0);
-  context->ClearState();
-  context->CopyResource(depth_read.Get(), depth.Get());
   std::vector<uint8_t> kept(size_t{SIZE} * SIZE);
-  D3D11_MAPPED_SUBRESOURCE mapped = {};
-  if (FAILED(context->Map(depth_read.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
-  for (UINT y = 0; y < SIZE; ++y) {
-    const auto* row = reinterpret_cast<const float*>(static_cast<const char*>(mapped.pData) + (size_t{y} * mapped.RowPitch));
-    for (UINT x = 0; x < SIZE; ++x) kept[(size_t{y} * SIZE) + x] = row[x] != 1.f ? 1 : 0;
+  // The card with this in the mask's place: how many pixels show.
+  const auto draw = [&](ID3D11ShaderResourceView* in_mask, float inputs, float others) {
+    context->ClearState();
+    constants.fill(std::vector<std::array<float, 4>>(D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT, {others, others, others, others}));
+    for (const auto& [slot, index, component] : dithers) constants[slot][index][component] = 0.f;
+    for (size_t at = 0; at < transform.registers.size(); ++at) constants[transform.registers[at].slot][transform.registers[at].index] = registers[at];
+    const auto constant_buffer = [](const void* data, size_t bytes) {
+      const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(bytes), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      const D3D11_SUBRESOURCE_DATA init = {.pSysMem = data};
+      ComPtr<ID3D11Buffer> buffer;
+      device->CreateBuffer(&desc, &init, &buffer);
+      return buffer;
+    };
+    for (UINT slot = 0; slot < constants.size(); ++slot) {
+      context->PSSetConstantBuffers(slot, 1, constant_buffer(constants[slot].data(), constants[slot].size() * 16).GetAddressOf());
+    }
+    const std::array<float, 4> other = {inputs, inputs, inputs, inputs};
+    context->VSSetConstantBuffers(0, 1, constant_buffer(other.data(), sizeof(other)).GetAddressOf());
+    for (UINT slot = 0; slot < D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT; ++slot) {
+      if (flat[slot]) {
+        context->PSSetShaderResources(slot, 1, (masked && slot == coverage.mask_slot) ? &in_mask : white.GetAddressOf());
+      }
+    }
+    for (UINT slot = 0; slot < D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT; ++slot) context->PSSetSamplers(slot, 1, sampler.GetAddressOf());
+    context->ClearDepthStencilView(depth_view.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
+    context->OMSetRenderTargets(0, nullptr, depth_view.Get());
+    context->RSSetViewports(1, &viewport);
+    context->RSSetState(rasterizer.Get());
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->VSSetShader(vertex_shader.Get(), nullptr, 0);
+    context->PSSetShader(pixel_shader.Get(), nullptr, 0);
+    context->Draw(3, 0);
+    context->ClearState();
+    context->CopyResource(depth_read.Get(), depth.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    context->Map(depth_read.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+    for (UINT y = 0; y < SIZE; ++y) {
+      const auto* row = reinterpret_cast<const float*>(static_cast<const char*>(mapped.pData) + (size_t{y} * mapped.RowPitch));
+      for (UINT x = 0; x < SIZE; ++x) kept[(size_t{y} * SIZE) + x] = row[x] != 1.f ? 1 : 0;
+    }
+    context->Unmap(depth_read.Get(), 0);
+    return std::ranges::count(kept, 1);
+  };
+  float inputs = 0.f;
+  float others = 0.f;
+  bool settled = false;
+  for (const float some_inputs : {0.5f, 0.f, 1.f, 2.f}) {
+    for (const float some_others : {1.f, 0.f, 0.5f, 2.f}) {
+      if (settled) continue;
+      inputs = some_inputs, others = some_others;
+      settled = draw(white.Get(), inputs, others) == kept.size();
+    }
   }
-  context->Unmap(depth_read.Get(), 0);
-  const auto shown = std::ranges::count(kept, 1);
+  if (!settled) {
+    std::printf(" whole at none of the inputs and constants tried%s\n", masked ? ": NOT SETTLED" : "");
+    return !masked;
+  }
+  const auto shown = draw(mask.Get(), inputs, others);
   if (!masked) {
-    std::printf(" the rays' card whole; the game shows %.1f %% of it with every constant 1\n", 100. * static_cast<double>(shown) / (SIZE * SIZE));
+    std::printf(" the rays' card whole; the game's too with its inputs %g, its constants %g\n", inputs, others);
     return true;
   }
 
@@ -507,7 +554,7 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
     };
     const VertexConstants vertex_constants = {.counts = {3u, 4u, 1u, 0u},
                                               .inverse_view_projection = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
-                                              .world_part = {0u, transformed ? 1u : 0u, 0u, 0u}};
+                                              .world_part = {0u, (transformed && !transform.steps.empty()) ? 1u : 0u, 0u, 0u}};
     const D3D11_TEXTURE2D_DESC vertices_desc = {4, 1, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0};
     const auto vertices = dispatch(__rt_vertices, views, nullptr, &vertex_constants, sizeof(vertex_constants), vertices_desc, 1);
 
