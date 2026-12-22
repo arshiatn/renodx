@@ -1385,6 +1385,7 @@
 - [x] 12-22 06:0x: R-2377: bounce light in NVIDIA's form passed its last review; it merges together with torches and denoiser; R-2381: motion with depth also replaces our own test for moving bodies in the bounce light with RTX Remix's rule; tests 14 and 15 of the bounce light are its gate Owner: coord.
 - [x] 12-22 06:1x: R-2041: step 6 (each shader's shadow read has its own rule) passed its last review; it goes into the joint build now; R-2409: the two battle waters move to the whole sun together with step A4; where the water has no shadow of its own yet it stays lit Owner: coord.
 - [x] 12-22 06:1x: R-2512: a soldier left out of the rays for lack of room now gets a small simple form; built and tested, two reviews running; R-2511: triangles left out of an updated structure become points; two reviews running; R-2542: the log now tells what is asked of the rays, what is in and what is missing; more room is the next step Owner: coord.
+- [x] 12-22 06:1x: R-2378: denoiser: all review points fixed; at Half and Quarter resolution the bounce light keeps about twice the fine detail (68 MB more memory at 4K); one review running Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
