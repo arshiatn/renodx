@@ -6822,12 +6822,13 @@ class RtScene12 {
             .reuse_tests = reuse_tests | (history_rtxdi ? REUSE_TEST_NO_VALIDATE : 0u)
                            | ((balanced && keep_light && !history_kajiya) ? REUSE_TEST_VALIDATE_KEEP_LIGHT : 0u),
             // SHaRC's scene scale, a runtime constant as RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.cpp:262]: Radiance
-            // Cache Detail's (bridge v34's rt_sharc_scene_scale; 0 from older addons and the harness: SHARC_SCENE_SCALE),
+            // Cache Detail's (bridge v34's rt_sharc_scene_scale; 0 from older addons and the harness: SHARC_SCENE_SCALE, without SHaRC
+            // the 35 a reference's key had from the start: ref_cache.py takes it),
             // RENODX_TW_SHARC_SCENE_SCALE over it. Within the SDK's 1-100 [NV: SHARC AGENTS.md:312]. A change empties the cache
             // [NV: SHARC AGENTS.md:249-260, a parameter reset] (sharc_fill_).
             .sharc_scene_scale = std::clamp((sharc_scale_test > 0.f) ? sharc_scale_test
                                                                      : ((version >= 34 && shared.rt_sharc_scene_scale > 0.f) ? shared.rt_sharc_scene_scale
-                                                                                                                             : SHARC_SCENE_SCALE),
+                                                                                                                             : (((requested & dlaa_bridge::RT_PATH_SHARC) != 0) ? SHARC_SCENE_SCALE : dlaa_bridge::RT_SHARC_SCENE_SCALE)),
                                             1.f, 100.f),
         };
         std::copy_n(shared.rt_view_projection, 16, constants.view_projection.begin());
