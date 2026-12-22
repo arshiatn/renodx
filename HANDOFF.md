@@ -1386,6 +1386,7 @@
 - [x] 12-22 06:1x: R-2041: step 6 (each shader's shadow read has its own rule) passed its last review; it goes into the joint build now; R-2409: the two battle waters move to the whole sun together with step A4; where the water has no shadow of its own yet it stays lit Owner: coord.
 - [x] 12-22 06:1x: R-2512: a soldier left out of the rays for lack of room now gets a small simple form; built and tested, two reviews running; R-2511: triangles left out of an updated structure become points; two reviews running; R-2542: the log now tells what is asked of the rays, what is in and what is missing; more room is the next step Owner: coord.
 - [x] 12-22 06:1x: R-2378: denoiser: all review points fixed; at Half and Quarter resolution the bounce light keeps about twice the fine detail (68 MB more memory at 4K); one review running Owner: coord.
+- [x] 12-22 06:2x: R-2610: only the bare skin of close soldiers was too dark (2 to 5 times, since 27 October); trees, horses and cloth were right; fixed and tested, one review running Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
