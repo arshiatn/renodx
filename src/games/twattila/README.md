@@ -6,6 +6,18 @@
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, buildings and trees out of view (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- New, off by default (its cost is not measured yet): **Keep Buildings and Trees Out of View (Experimental)**. Buildings and
+  trees you have seen keep their shadows and reflections after you look away. When off, they leave after 300 frames.
+- Things that move leave 300 frames after they go out of view, as before. A building that is gone when you look at its place
+  leaves at once: the whole building is checked against the view, not only its origin.
+- When there is too much to keep, what you have not seen for the longest goes first.
+- Known limits: a building destroyed behind you keeps its old shape in the rays until you look there again. More than a
+  second outside the battle's picture (a long alt-tab) lets go of what is behind you. In rare cases the game can use a
+  destroyed model's memory for a new one: the old one then stays out of the rays.
+- Needs the new helper; with an older one, long rows of equal pieces can still leave while the camera turns.
+
 ## Dev, bounce light's check (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
 
 - Changed: the **RT/PT** button sets **Balanced ReSTIR Light** to Ray Traced, as RTX Remix does at its High and Ultra
