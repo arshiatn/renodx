@@ -1,6 +1,6 @@
 // The Total War addons' device-loss handling and output choice (twattila/device_loss.hpp, output_encoding.hpp) and the
-// line-sweep AO's device change (twwarhammer2/line_sweep_ao.hpp) on WARP.
-// A removed device cannot be made on WARP: the test answers GetDeviceRemovedReason for chosen devices through the
+// line-sweep AO's device change (twwarhammer2/line_sweep_ao.hpp) on the graphics card.
+// No device is really removed: the test answers GetDeviceRemovedReason for chosen devices through the
 // device's vtable; everything else (ClearState, Flush, the swap chains, the window rules) is the real thing.
 #include <windows.h>
 #include <d3d11.h>
@@ -103,14 +103,17 @@ static size_t AskedOnThread(ID3D11Device* device, DWORD thread) {
 static ComPtr<IDXGIFactory1> factory;
 
 static bool MakeDevice(mock::Device* device, ComPtr<ID3D11DeviceContext>* context, UINT flags = 0) {
-  // WARP by choice (R-607 class D, wgc_ 12-01): no GPU result is judged here, so no GPU lock to wait for.
-  return SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, device->native.GetAddressOf(),
+  return SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, device->native.GetAddressOf(),
                                      nullptr, context->GetAddressOf()))
          && Patch(device->native.Get());
 }
 
+// run.ps1 -Foreground: the windows on the screen, one of them in front. Else beside it, without that case.
+static const bool foreground = GetEnvironmentVariableA("RENODX_TW_TEST_FOREGROUND", nullptr, 0) != 0;
+
 static HWND MakeWindow(int show) {
-  HWND window = CreateWindowExW(0, L"STATIC", L"tw_device_loss", WS_OVERLAPPEDWINDOW, 40, 40, 320, 200, nullptr, nullptr, nullptr, nullptr);
+  const int position = (foreground ? 40 : -4000);
+  HWND window = CreateWindowExW(0, L"STATIC", L"tw_device_loss", WS_OVERLAPPEDWINDOW, position, position, 320, 200, nullptr, nullptr, nullptr, nullptr);
   ShowWindow(window, show);
   return window;
 }
@@ -300,7 +303,8 @@ static int Parent(const wchar_t* self) {
   // The no-frame line's children first: they run beside the rest.
   const wchar_t* const modes[] = {L"front", L"background", L"minimised", L"hung", L"presents", L"refused", L"new_image"};
   HANDLE children[std::size(modes)] = {};
-  for (size_t index = 0; index < std::size(modes); ++index) {
+  const size_t first_mode = (foreground ? 0 : 1);
+  for (size_t index = first_mode; index < std::size(modes); ++index) {
     std::wstring command = std::wstring(L"\"") + self + L"\" " + modes[index];
     STARTUPINFOW startup = {.cb = sizeof(startup)};
     PROCESS_INFORMATION process = {};
@@ -1039,11 +1043,37 @@ static int Parent(const wchar_t* self) {
     }
   }
 
+  // 7. The followed output (output_encoding.hpp Follow; its rows are tw_output_encoding's): another API's chain does not
+  // decide it, and the chain is let go when it is destroyed, not when it is resized.
+  {
+    float followed_encoding = 0.f;
+    output::Configure({.shader_encoding = &followed_encoding, .setting = output::HDR10, .follow_display = true});
+    output::follow_calls.display_hdr = [](HWND, ComPtr<IDXGIFactory1>*) { return output::WindowsHdr{.known = true, .on = true}; };
+    followed_encoding = static_cast<float>(output::SDR);
+    HWND window = MakeWindow(SW_SHOWNOACTIVATE);
+    auto desc = GameDesc(DXGI_SWAP_EFFECT_FLIP_DISCARD);
+    loss::BeforeSwapchainMod(reshade::api::device_api::d3d12, desc, window);
+    CHECK(followed_encoding == static_cast<float>(output::SDR));
+    loss::BeforeSwapchainMod(reshade::api::device_api::d3d11, desc, window);
+    CHECK(followed_encoding == static_cast<float>(output::HDR10));
+    loss::release_flip_chains_before_recreate = false;
+    mock::Swapchain chain;
+    output::followed_chain = &chain;
+    loss::OnDestroySwapchain(&chain, true);
+    CHECK(output::followed_chain == &chain);
+    loss::OnDestroySwapchain(&chain, false);
+    CHECK(output::followed_chain == nullptr);
+    output::Uninstall();
+    output::follow_calls = {};
+    output::config = {};
+    DestroyWindow(window);
+  }
+
   // 6. The no-frame line after a loss: said once for a game in front and for one that does not answer, not for one in the
   // background, minimised or drawing; a game whose Presents all fail has not drawn. Every game goes on (exit 0 is the
   // child's own).
-  int skipped = 0;
-  for (size_t index = 0; index < std::size(modes); ++index) {
+  int skipped = static_cast<int>(first_mode);
+  for (size_t index = first_mode; index < std::size(modes); ++index) {
     DWORD exit_code = STILL_ACTIVE;
     if (WaitForSingleObject(children[index], 60000) != WAIT_OBJECT_0) TerminateProcess(children[index], 99);
     WaitForSingleObject(children[index], 5000);
@@ -1056,7 +1086,7 @@ static int Parent(const wchar_t* self) {
     }
     CHECK(exit_code == 0);
   }
-  std::printf("PASS (%d no-frame cases skipped: the window could not be put in front or kept behind)\n", skipped);
+  std::printf("PASS (%d no-frame cases skipped: no -Foreground, or the window could not be put in front or kept behind)\n", skipped);
   return 0;
 }
 

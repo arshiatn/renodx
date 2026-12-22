@@ -909,6 +909,7 @@ static void OnDestroyDevice(reshade::api::device* device) {
 
 static void OnDestroySwapchain(reshade::api::swapchain* swapchain, bool resize) {
   resizing = resize;
+  output_encoding::OnDestroySwapchain(swapchain, resize);
   if (resize || !release_flip_chains_before_recreate || swapchain->get_device()->get_api() != reshade::api::device_api::d3d11) return;
   auto* chain = reinterpret_cast<IDXGISwapChain*>(swapchain->get_native());
   DXGI_SWAP_CHAIN_DESC chain_desc = {};
@@ -960,9 +961,9 @@ static HRESULT STDMETHODCALLTYPE CreateSwapChainOrGameChain(IDXGIFactory* factor
   return S_OK;
 }
 
-static void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
+static void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
   resizing = false;
-  output_encoding::OnInitSwapchain(swapchain, resize);
+  output_encoding::OnInitSwapchain(swapchain);
   if (!release_flip_chains_before_recreate || create_swapchain_slot.installed_address != nullptr
       || swapchain->get_device()->get_api() != reshade::api::device_api::d3d11) {
     return;
@@ -984,7 +985,7 @@ static void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
 
 // Registered before the swapchain mod: the old chain goes with its context's bindings and a Flush (D3D11 destroys late),
 // and a new chain's output is decided.
-static bool BeforeSwapchainMod(reshade::api::device_api, reshade::api::swapchain_desc& desc, void* hwnd) {
+static bool BeforeSwapchainMod(reshade::api::device_api device_api, reshade::api::swapchain_desc& desc, void* hwnd) {
   auto* window = static_cast<HWND>(hwnd);
   game_window.store(window, std::memory_order_relaxed);
   {
@@ -1016,7 +1017,10 @@ static bool BeforeSwapchainMod(reshade::api::device_api, reshade::api::swapchain
     if (desc.present_mode == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL || desc.present_mode == DXGI_SWAP_EFFECT_FLIP_DISCARD) {
       native_flip_window = window;
     }
-    output_encoding::Decide(window);
+    // A followed output is the game's D3D11 chain's: another API's chain in the process has no say in it.
+    if (!output_encoding::config.follow_display || device_api == reshade::api::device_api::d3d11) {
+      output_encoding::Decide(window);
+    }
   }
   // A blt request for a window the game itself gave a flip chain: the game's fallback after 0x80070005. A game that
   // always asks for blt (Attila) has no such request to tell apart, and keeps its upgrade.

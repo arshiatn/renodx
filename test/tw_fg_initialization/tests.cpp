@@ -139,8 +139,13 @@ static void ScrgbChainInSdr(ID3D11Device* device, ID3D11DeviceContext* context, 
   CHECK(frame(false) && shared.reset == 0);
   // Windows HDR goes: the flag turns after a present, the settings at the next. The first HUD-less image is SDR already.
   sdr_linear_output = 1.f;
-  CHECK(frame(true) && shared.reset == 1 && shared.fg_sdr == 1 && shows(SDR_PIXEL));
-  CHECK(frame(true) && shared.reset == 0 && shows(SDR_PIXEL));
+  CHECK(frame(true) && shared.fg_sdr == 1);
+  CHECK(shared.reset == 1);
+  CHECK(pixel_of(bridge.fg_frame.Get()) == SDR_PIXEL);
+  const uint32_t first_hudless = pixel_of(bridge.fg_hudless.Get());
+  CHECK(frame(true) && shared.reset == 0 && pixel_of(bridge.fg_frame.Get()) == SDR_PIXEL);
+  CHECK(pixel_of(bridge.fg_hudless.Get()) == SDR_PIXEL);
+  CHECK(first_hudless == SDR_PIXEL);
   CHECK(frame(true, true) && shared.reset == 1);
   // It comes back while ReShade's menu is open: the menu's frames carry the new value, the first frame after them resets.
   sdr_linear_output = 0.f;

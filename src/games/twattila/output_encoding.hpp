@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstdint>
 #include <format>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -107,9 +108,16 @@ inline int Encoding(int setting, const WindowsHdr& windows_hdr, std::optional<in
   return (setting == SCRGB) ? SCRGB : HDR10;
 }
 
+// The output was written for a new chain, the followed one's or another's: Follow asks again at its next present.
+static std::atomic<bool> output_rewritten = false;
+
 inline void Apply(int encoding) {
   if (config.shader_encoding == nullptr) return;
   *config.shader_encoding = static_cast<float>(encoding);
+  if (config.sdr_linear_output != nullptr) {
+    *config.sdr_linear_output = 0.f;
+  }
+  output_rewritten.store(true);
   if (config.game_owned_output) return;
   if (encoding == SDR) {
     renodx::mods::swapchain::target_format = reshade::api::format::r10g10b10a2_unorm;
@@ -122,24 +130,24 @@ inline void Apply(int encoding) {
   }
 }
 
-// The factory of DisplayHdr's last question, kept: IsCurrent turns false at any change of the displays after it.
-static Microsoft::WRL::ComPtr<IDXGIFactory1> display_factory;
-
 // Whether HDR is active on the display with the largest part of `window`. [OFFICIAL: Microsoft, "Use DirectX with Advanced
-// Color on high/standard dynamic range displays" and the D3D12HDR sample's CheckDisplayHDRSupport: a new factory, the
-// output by the window's overlap (GetContainingOutput is stale after a change), HDR = its colour space is G2084 / P2020]
-inline WindowsHdr DisplayHdr(HWND window) {
+// Color on high/standard dynamic range displays" and the D3D12HDR sample's CheckDisplayHDRSupport: a new factory only where
+// IsCurrent is false (or none is kept), the output by the window's overlap (GetContainingOutput is stale after a change),
+// HDR = its colour space is G2084 / P2020] `factory` by std::addressof: ComPtr's own & releases it.
+inline WindowsHdr DisplayHdr(HWND window, Microsoft::WRL::ComPtr<IDXGIFactory1>* factory) {
   WindowsHdr answer = {.known = false, .on = false};
-  display_factory.Reset();
-  if (!renodx::utils::directx::Initialize()
-      || FAILED(renodx::utils::directx::pCreateDXGIFactory2(0, IID_PPV_ARGS(display_factory.GetAddressOf())))) {
-    return answer;
+  if (*factory == nullptr || (*factory)->IsCurrent() == FALSE) {
+    factory->Reset();
+    if (!renodx::utils::directx::Initialize()
+        || FAILED(renodx::utils::directx::pCreateDXGIFactory2(0, IID_PPV_ARGS(factory->GetAddressOf())))) {
+      return answer;
+    }
   }
   const HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY);
   bool other_on = false;
   // Every adapter: a laptop's display can hang on another one than the game's.
   Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
-  for (UINT adapter_index = 0; display_factory->EnumAdapters1(adapter_index, adapter.ReleaseAndGetAddressOf()) == S_OK; ++adapter_index) {
+  for (UINT adapter_index = 0; (*factory)->EnumAdapters1(adapter_index, adapter.ReleaseAndGetAddressOf()) == S_OK; ++adapter_index) {
     Microsoft::WRL::ComPtr<IDXGIOutput> output;
     for (UINT output_index = 0; adapter->EnumOutputs(output_index, output.ReleaseAndGetAddressOf()) == S_OK; ++output_index) {
       Microsoft::WRL::ComPtr<IDXGIOutput6> output6;
@@ -251,13 +259,17 @@ inline void Decide(const WindowsHdr& windows_hdr) {
   decided = encoding;
 }
 
+// The factory of Follow's last question, kept: IsCurrent turns false at any change of the displays after it. Only the thread
+// that presents uses it: a chain can be made on another one meanwhile, and Decide has its own.
+static Microsoft::WRL::ComPtr<IDXGIFactory1> display_factory;
+
 // Follow's calls to Windows and to the chain: a test replaces them.
 struct FollowCalls {
   uint64_t (*now_ms)() = [] { return static_cast<uint64_t>(GetTickCount64()); };
   HMONITOR (*monitor)(HWND window) = [](HWND window) { return MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY); };
   bool (*minimised)(HWND window) = [](HWND window) { return IsIconic(window) != FALSE; };
   bool (*factory_current)() = [] { return display_factory != nullptr && display_factory->IsCurrent() != FALSE; };
-  WindowsHdr (*display_hdr)(HWND window) = &DisplayHdr;
+  WindowsHdr (*display_hdr)(HWND window, Microsoft::WRL::ComPtr<IDXGIFactory1>* factory) = &DisplayHdr;
   bool (*change_color_space)(reshade::api::swapchain* swapchain, reshade::api::color_space color_space) = &renodx::utils::swapchain::ChangeColorSpace;
 };
 
@@ -266,7 +278,8 @@ static FollowCalls follow_calls;
 // A new swap chain for `window`, before the swapchain mod reads the output.
 inline void Decide(HWND window) {
   if (config.follow_display) {
-    Decide(follow_calls.display_hdr(window));
+    Microsoft::WRL::ComPtr<IDXGIFactory1> factory;
+    Decide(follow_calls.display_hdr(window, std::addressof(factory)));
     return;
   }
   const auto hdr_of = [](const DISPLAYCONFIG_PATH_INFO& path) {
@@ -309,36 +322,39 @@ inline void Decide(HWND window) {
 }
 
 // [OURS: Microsoft asks once per change, at the present that sees it, and gives no rate for more: a display can need
-// seconds to switch, and a driver whose factory never is current would cost a new factory every frame]
+// seconds to switch, and a driver whose factory never is current would cost a new factory every frame. Its event
+// AdvancedColorInfoChanged needs a thread with a running DispatcherQueue, which the add-on would have to own in the game]
 constexpr uint64_t FOLLOW_ASK_MS = 500;         // between two questions,
 constexpr uint64_t FOLLOW_FAST_MS = 10000;      // this long after a change;
 constexpr uint64_t FOLLOW_SLOW_ASK_MS = 10000;  // between two after that
 
-// The chain Follow follows. Only Follow uses it, on the thread that presents.
+// The game's chain: the first upgraded D3D11 one that presents, until it is destroyed. Not owned: compared, used only while
+// it presents. Known limit: another such chain in the process (a tool's window) that is still there when the game makes its
+// next one is followed instead.
+static std::atomic<reshade::api::swapchain*> followed_chain = nullptr;
+
+// What Follow knows of it. Only Follow uses it, on the thread that presents that chain.
 struct Following {
-  reshade::api::swapchain* chain = nullptr;  // not owned: compared, used only while it presents
   HMONITOR monitor = nullptr;
   bool pending = false;       // the display changed, and its answers have not settled
   uint64_t pending_ms = 0;    // for this long, the time without presents left out
   uint64_t presented_ms = 0;  // the last present
   std::optional<uint64_t> asked_ms;  // the last question
   std::optional<bool> answered_on;   // and its answer, if it had one
+  std::optional<int> encoding;       // the output Follow last gave the chain
   bool factory_was_current = false;  // the kept factory, at a present after its question
   bool refusal_logged = false;
 };
 
 static Following following;
-static std::atomic<reshade::api::swapchain*> new_chain = nullptr;  // from its init_swapchain to its first present
-static bool answers_settled = false;                               // once in this session
+static bool answers_settled = false;  // once in this session
 
 // A swap chain's buffers were made, before the swapchain mod's init_swapchain (its upgraded_swapchain_desc: this chain's).
-inline void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
-  if (!config.follow_display || config.shader_encoding == nullptr) return;
-  if (!resize) {
-    new_chain.store(swapchain, std::memory_order_relaxed);
-  }
+inline void OnInitSwapchain(reshade::api::swapchain* swapchain) {
+  if (!config.follow_display || config.shader_encoding == nullptr || config.sdr_linear_output == nullptr) return;
+  if (const auto* followed = followed_chain.load(); followed != nullptr && followed != swapchain) return;
   auto* device = swapchain->get_device();
-  if (config.sdr_linear_output == nullptr || device->get_api() != reshade::api::device_api::d3d11
+  if (device->get_api() != reshade::api::device_api::d3d11
       || !(renodx::mods::swapchain::upgraded_swapchain_desc.has_value() || renodx::mods::swapchain::IsUpgraded(swapchain))) {
     return;
   }
@@ -346,26 +362,35 @@ inline void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
   *config.sdr_linear_output = (float_chain && *config.shader_encoding == static_cast<float>(SDR)) ? 1.f : 0.f;
 }
 
+// The game's next chain is followed from its first present, at the old one's address too.
+inline void OnDestroySwapchain(reshade::api::swapchain* swapchain, bool resize) {
+  if (resize) return;
+  followed_chain.compare_exchange_strong(swapchain, nullptr);
+}
+
 // After a present of `swapchain`: the game's own chain gets the output its window's display takes now. Its format stays
 // (the game holds its buffers): Windows HDR on is HDR10 on a 10-bit chain and scRGB on a float one, whatever was chosen
 // [OFFICIAL: Microsoft's D3D12HDR sample, EnsureSwapChainColorSpace: the colour space by the chain's bit depth]; off is
-// SDR, on a float chain as linear light, which Windows takes to the SDR signal itself.
+// SDR, on a float chain as linear light, which Windows takes to the SDR signal itself. Known limit there: ReShade's own menu
+// still counts the chain as scRGB and is drawn brighter than the display's white, its bright tones clip.
 inline void Follow(reshade::api::swapchain* swapchain) {
   if (!config.follow_display || config.shader_encoding == nullptr) return;
-  auto* device = swapchain->get_device();
-  const auto has_format = [device, swapchain](reshade::api::format format) {
-    return device->get_resource_desc(swapchain->get_back_buffer(0)).texture.format == format;
+  const auto chain_format = [swapchain] {
+    return swapchain->get_device()->get_resource_desc(swapchain->get_back_buffer(0)).texture.format;
   };
-  if (auto* presented = swapchain; new_chain.compare_exchange_strong(presented, nullptr, std::memory_order_relaxed)) {
+  if (reshade::api::swapchain* followed = followed_chain.load(); followed != swapchain) {
     // Not a chain of the swapchain mod's (the 8-bit fallbacks, other windows' and other APIs' chains): left alone.
-    if (device->get_api() == reshade::api::device_api::d3d11 && renodx::mods::swapchain::IsUpgraded(swapchain)
-        && (has_format(reshade::api::format::r10g10b10a2_unorm) || has_format(reshade::api::format::r16g16b16a16_float))) {
-      following = {.chain = swapchain, .presented_ms = follow_calls.now_ms()};
-    } else if (following.chain == swapchain) {
-      following = {};
+    if (followed != nullptr || swapchain->get_device()->get_api() != reshade::api::device_api::d3d11
+        || !renodx::mods::swapchain::IsUpgraded(swapchain)) {
+      return;
     }
+    if (const auto format = chain_format();
+        format != reshade::api::format::r10g10b10a2_unorm && format != reshade::api::format::r16g16b16a16_float) {
+      return;
+    }
+    if (!followed_chain.compare_exchange_strong(followed, swapchain)) return;
+    following = {.presented_ms = follow_calls.now_ms()};
   }
-  if (swapchain != following.chain) return;
 
   const uint64_t now_ms = follow_calls.now_ms();
   const uint64_t since_present_ms = now_ms - std::exchange(following.presented_ms, now_ms);
@@ -373,7 +398,11 @@ inline void Follow(reshade::api::swapchain* swapchain) {
   if (follow_calls.minimised(window)) return;
   const HMONITOR monitor = follow_calls.monitor(window);
   const bool factory_current = follow_calls.factory_current();
-  if (monitor != following.monitor || (following.factory_was_current && !factory_current)) {
+  const bool rewritten = output_rewritten.exchange(false);
+  if (rewritten) {
+    following.asked_ms.reset();  // the frame drawn next may have another chain's output: at once
+  }
+  if (rewritten || monitor != following.monitor || (following.factory_was_current && !factory_current)) {
     following.monitor = monitor;
     following.pending = true;
     following.pending_ms = 0;
@@ -390,51 +419,66 @@ inline void Follow(reshade::api::swapchain* swapchain) {
   }
   following.asked_ms = now_ms;
 
-  WindowsHdr answer = follow_calls.display_hdr(window);
-  if (!answer.known) {
-    following.answered_on.reset();
-    return;
-  }
-  // The window is where it shows now: another display's HDR counts for a new chain only (Decide).
-  answer.on_elsewhere = false;
-  const bool float_chain = has_format(reshade::api::format::r16g16b16a16_float);
-  int encoding = Encoding(config.setting, answer);
-  if (encoding != SDR) {
-    encoding = (float_chain ? SCRGB : HDR10);
-  }
-  if (*config.shader_encoding != static_cast<float>(encoding)) {
-    auto color_space = reshade::api::color_space::extended_srgb_linear;
-    if (!float_chain) {
-      color_space = (encoding == SDR ? reshade::api::color_space::srgb_nonlinear : reshade::api::color_space::hdr10_st2084);
-    }
-    const char* listed = "not asked";
-    if (color_space != renodx::mods::swapchain::target_color_space) {
-      // [OFFICIAL: CheckColorSpaceSupport, then SetColorSpace1, as D3D12HDR] A chain can often show a colour space that
-      // the check does not list (Microsoft, CheckColorSpaceSupport): with Windows HDR on there, SetColorSpace1 decides.
-      const bool is_listed = swapchain->check_color_space_support(color_space);
-      listed = (is_listed ? "yes" : "no");
-      if (!(is_listed || answer.on) || !follow_calls.change_color_space(swapchain, color_space)) {
-        following.answered_on.reset();
-        if (!std::exchange(following.refusal_logged, true)) {
-          renodx::utils::log::w(config.log_name, " Output: ", OUTPUT_NAMES[encoding], " refused for the running swap chain (Windows HDR ",
-                                (answer.on ? "on" : "off"), " for the game's display, color space listed: ", listed, "), asked again.");
-        }
-        return;
-      }
-      renodx::mods::swapchain::target_color_space = color_space;  // a resize of the chain sets it again
-    }
+  const auto format = chain_format();
+  const bool float_chain = format == reshade::api::format::r16g16b16a16_float;
+  // Everything a new chain's Decide writes, for this chain.
+  const auto show = [format, float_chain](int encoding, reshade::api::color_space color_space) {
     *config.shader_encoding = static_cast<float>(encoding);
     if (config.sdr_linear_output != nullptr) {
       *config.sdr_linear_output = (float_chain && encoding == SDR) ? 1.f : 0.f;
     }
+    renodx::mods::swapchain::target_format = format;
+    renodx::mods::swapchain::target_color_space = color_space;  // a resize of the chain sets it again
     decided = encoding;
+    following.encoding = encoding;
+  };
+  // The chain's own: SetColorSpace1 can have been refused when it was made.
+  const auto chain_color_space = swapchain->get_color_space();
+  WindowsHdr answer = follow_calls.display_hdr(window, std::addressof(display_factory));
+  if (!answer.known) {
+    following.answered_on.reset();
+    if (following.encoding.has_value()) {
+      show(*following.encoding, chain_color_space);
+    }
+    return;
+  }
+  // The window is where it shows now: another display's HDR counts for a new chain only (Decide).
+  answer.on_elsewhere = false;
+  int encoding = Encoding(config.setting, answer);
+  if (encoding != SDR) {
+    encoding = (float_chain ? SCRGB : HDR10);
+  }
+  auto color_space = reshade::api::color_space::extended_srgb_linear;
+  if (!float_chain) {
+    color_space = (encoding == SDR ? reshade::api::color_space::srgb_nonlinear : reshade::api::color_space::hdr10_st2084);
+  }
+  const char* listed = "not asked";
+  if (color_space != chain_color_space) {
+    // [OFFICIAL: CheckColorSpaceSupport, then SetColorSpace1, as D3D12HDR] A chain can often show a colour space that
+    // the check does not list (Microsoft, CheckColorSpaceSupport): with Windows HDR on there, SetColorSpace1 decides.
+    const bool is_listed = swapchain->check_color_space_support(color_space);
+    listed = (is_listed ? "yes" : "no");
+    if (!(is_listed || answer.on) || !follow_calls.change_color_space(swapchain, color_space)) {
+      following.answered_on.reset();
+      // The picture for the colour space the chain has meanwhile. (A float chain always has scRGB's: never here.)
+      show((chain_color_space == reshade::api::color_space::hdr10_st2084) ? HDR10 : SDR, chain_color_space);
+      if (!std::exchange(following.refusal_logged, true)) {
+        renodx::utils::log::w(config.log_name, " Output: ", OUTPUT_NAMES[encoding], " refused for the running swap chain (Windows HDR ",
+                              (answer.on ? "on" : "off"), " for the game's display, color space listed: ", listed, "), asked again.");
+      }
+      return;
+    }
+  }
+  const bool changed = color_space != chain_color_space || *config.shader_encoding != static_cast<float>(encoding);
+  show(encoding, color_space);
+  if (changed) {
     renodx::utils::log::i(config.log_name, " Output now ", OUTPUT_NAMES[encoding], (float_chain ? " on a 16-bit chain" : ""), " (Windows HDR ",
                           (answer.on ? "on" : "off"), " for the game's display, color space listed: ", listed, ").");
   }
 
   const bool same_again = following.answered_on == answer.on;
   following.answered_on = answer.on;
-  if (!same_again || !follow_calls.factory_current()) return;
+  if (!same_again || !follow_calls.factory_current()) return;  // asked again: the display can have changed during the question
   following.pending = false;
   following.factory_was_current = true;
   if (config.display_peak != nullptr && answer.on && answer.peak_nits > 0.f) {
@@ -445,7 +489,7 @@ inline void Follow(reshade::api::swapchain* swapchain) {
 
 // The kept factory goes with the add-on.
 inline void Uninstall() {
-  new_chain.store(nullptr, std::memory_order_relaxed);
+  followed_chain.store(nullptr);
   following = {};
   display_factory.Reset();
 }

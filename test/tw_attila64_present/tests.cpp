@@ -202,7 +202,8 @@ struct HdrScript {
   static constexpr GUID FIRST_ASKED = {0x5c0e1f5b, 0x6b0c, 0x4c0b, {0x9e, 0x0e, 0x52, 0xa1, 0xd7, 0xc3, 0xa4, 0x75}};
   static inline bool hdr = true;
   static inline std::atomic<uint32_t> changes = 0;
-  static inline std::atomic<uint32_t> descriptions = 0;  // GetDesc1 calls
+  static inline std::atomic<uint32_t> descriptions = 0;  // GetDesc1 calls: a question has one for each of the PC's outputs
+  static inline uint32_t outputs = 0;
   static inline std::atomic<uint64_t> asked_ms = 0;      // the last one
   static inline IsCurrentFunction original_is_current = nullptr;
   static inline GetDesc1Function original_get_desc1 = nullptr;
@@ -250,7 +251,9 @@ struct HdrScript {
       for (UINT output_index = 0; adapter->EnumOutputs(output_index, output.ReleaseAndGetAddressOf()) == S_OK; ++output_index) {
         ComPtr<IDXGIOutput6> output6;
         DXGI_OUTPUT_DESC1 output_desc = {};
-        if (FAILED(output.As(&output6)) || FAILED(output6->GetDesc1(&output_desc)) || output_desc.Monitor != primary) continue;
+        if (FAILED(output.As(&output6)) || FAILED(output6->GetDesc1(&output_desc))) continue;
+        ++outputs;
+        if (output_desc.Monitor != primary) continue;
         primary_output = output6;
         desc = output_desc;
       }
@@ -264,7 +267,7 @@ struct HdrScript {
     const auto checked = Clock::now();
     using Milliseconds = std::chrono::duration<double, std::milli>;
     const bool pc_hdr = desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
-    std::cout << std::format("this PC: Windows HDR {} on the primary display; one question {:.2f} ms, a present's check {:.5f} ms ({} of {} current)\n",
+    std::cout << std::format("this PC: Windows HDR {} on the primary display; one question {:.2f} ms, IsCurrent and MonitorFromWindow {:.5f} ms ({} of {} current)\n",
                              (pc_hdr ? "on" : "off"), Milliseconds(asked - started).count(), Milliseconds(checked - asked).count() / CHECKS, current, CHECKS);
     if (!pc_hdr) return false;
     IDXGIFactory1* system_factory = factory.Get();
@@ -854,7 +857,8 @@ void RunHdrSwitch(D3D11Game* game, const ProxySettings& chosen) {
   uint32_t chain_frame = 0;
   const auto output_of = [&](bool hdr) { return hdr ? (shown.float_chain ? 1 : 0) : 2; };
   // `first`: the output of the part's first frame, the one whose present sees the change; `rest`: of all after it.
-  const auto part = [&](const char* name, int first, int rest, bool settles = true) {
+  const auto part = [&](const char* name, int first, int rest, uint32_t questions = 2) {
+    const bool settles = questions != 0;
     std::vector<std::pair<Frame, ProxySettings>> compared;
     size_t wrong_space = 0;
     uint32_t frames = 0;
@@ -892,6 +896,9 @@ void RunHdrSwitch(D3D11Game* game, const ProxySettings& chosen) {
     std::cout << std::format("{}: {} -> {}{}, {} frames, {} wrong colour spaces, {} descriptions, quiet for {} ms\n", name, OUTPUTS[first], OUTPUTS[rest],
                              (shown.float_chain ? " on a float chain" : ""), frames, wrong_space, HdrScript::descriptions - asked_before, quiet_ms);
     if (settles && quiet_ms < SETTLED_MS) Fail(std::format("{}: still asking at its end", name));
+    if (const uint32_t asked = HdrScript::descriptions - asked_before; asked != questions * HdrScript::outputs) {
+      Fail(std::format("{}: {} descriptions, expected {} questions of {} outputs", name, asked, questions, HdrScript::outputs));
+    }
     bool ignored = false;
     for (const auto& [frame, settings] : compared) {
       CheckFrame(frame, Expect::UPGRADED, settings, &ignored);
@@ -918,7 +925,7 @@ void RunHdrSwitch(D3D11Game* game, const ProxySettings& chosen) {
   MakeBackBufferView(game);
   MakePicture(game);
   chain_frame = 0;
-  part("mode change", output_of(false), output_of(false), false);
+  part("mode change", output_of(false), output_of(false), 0);
 
   game->context->ClearState();
   ReleasePicture(game);
