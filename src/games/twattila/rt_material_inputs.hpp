@@ -45,26 +45,30 @@ enum class Encoding : uint8_t {
   CODES,
 };
 
+// The vertex formats (DXGI_FORMAT: R8G8B8A8_UNORM, B8G8R8A8_UNORM, B8G8R8X8_UNORM) whose codes UNORM8 and CODES keep exactly.
+// Any other format of such an input (S4 has the draw's input layout): the hit takes the floor material, with one log line.
+constexpr std::array<uint32_t, 3> CODE_FORMATS = {28, 87, 88};
+
 // How an instance's rows turn a kept direction or vector.
 enum class Turn : uint8_t {
   BY_ROWS,       // kept as the first instance's rows turned it: a placed copy's rows turn it on, as its positions
   NONE,          // kept as the mesh has it, and the game hands it out so
   BACK_BY_ROWS,  // kept as the mesh has it: the game sums the instance's rows (its INSTANCE words 0-11) by its components
-};
-
-// Encoding::VECTOR's lengths, 21 bits each from the lowest bit up: a float's bits without its sign and lowest 10 (rounded).
-constexpr uint8_t LENGTHS_WORD = 2;
   // As BY_ROWS, then the blades' shrink out again: the placed copies' rows carry it (rt_rows_grass), the game's normal does
   // not. With v the vector the rows turned: v + (VERTEX word GRASS_BUILT_SHRINK / INSTANCE word GRASS_SHRINK - 1) x
   // dot(INSTANCE words GRASS_INVERSE_UP on, v) x INSTANCE words GRASS_UP on, then normalized.
   GRASS,
+};
 
-struct Input {
 constexpr uint8_t GRASS_BUILT_SHRINK = 2;  // VERTEX: of the copy the mesh was captured from
 constexpr uint8_t GRASS_SHRINK = 1;        // INSTANCE, as the two below
 constexpr uint8_t GRASS_UP = 4;            // the second column of the game's rows, 3 words
 constexpr uint8_t GRASS_INVERSE_UP = 8;    // the second row of their inverse, 3 words
 
+// Encoding::VECTOR's lengths, 21 bits each from the lowest bit up: a float's bits without its sign and lowest 10 (rounded).
+constexpr uint8_t LENGTHS_WORD = 2;
+
+struct Input {
   std::string_view semantic;
   uint8_t index = 0;
   uint8_t first = 0;  // component
@@ -96,6 +100,8 @@ enum class Layout : uint8_t {
 };
 constexpr size_t LAYOUT_COUNT = 14;
 
+// NORMAL0 (the instance's colour): the Tessellation's domain shader (0x1C0B3B3A, after 0x9AEE504E) has no such output, so a
+// tessellated object's is 0 at a hit too.
 constexpr auto RIGID_INPUTS = std::to_array<Input>({
     {.semantic = "TEXCOORD", .index = 1, .count = 4, .word = 0},
     {.semantic = "COLOR", .index = 2, .count = 4, .word = 4, .encoding = Encoding::UNORM8},
@@ -206,6 +212,8 @@ constexpr auto ROPE_INPUTS = std::to_array<Input>({
     {.semantic = "TEXCOORD", .index = 5, .count = 3, .source = Source::POSITION},
 });
 
+// No normal among them: the pixel shader writes the picture's view direction (camera_VS_PS.view's third axis, turned back). A
+// hit takes the captured card's own facing, toward the sun, never the frame's view.
 constexpr auto IMPOSTER_INPUTS = std::to_array<Input>({
     {.semantic = "TEXCOORD", .index = 1, .count = 2, .word = 0},
     {.semantic = "TEXCOORD", .index = 6, .count = 4, .word = 2},
@@ -224,7 +232,8 @@ constexpr auto BILLBOARD_INPUTS = std::to_array<Input>({
     {.semantic = "TEXCOORD", .index = 2, .count = 3, .source = Source::POSITION},
 });
 
-// Captured standing (the game leans each plant by the camera's height), its normal too.
+// Captured standing, its normal too: the game leans each plant by the camera's height over it (17 degrees for a camera 60 units
+// up that sees it at 45 degrees). There a hit and the picture differ by design, as for The Dawnless Days' far trees.
 constexpr auto CAMPAIGN_VEGETATION_INPUTS = std::to_array<Input>({
     {.semantic = "TEXCOORD", .index = 0, .first = 3, .count = 1, .word = 0},
     {.semantic = "TEXCOORD", .index = 1, .first = 3, .count = 1, .word = 1},
