@@ -189,10 +189,20 @@ float RAB_GetGISampleTargetPdfForSurface(float3 sample_position, float3 sample_r
   return max(0.f, Luminance(GiLobe(surface, to_sample / sample_distance) * GiLightAt(surface, sample_radiance, sample_distance)));
 }
 
-// [REF RtxdiApplicationBridge.hlsli:785-795.]
+// [REF RtxdiApplicationBridge.hlsli:785-795.] CONTROL_GI_REMIX_JACOBIAN (tests): RTX Remix's bounds, which drop no sample for its Jacobian's
+// size [REF RTXDI's remix branch, ResamplingFunctions.slangh:1277-1291 (history, at most 3), :1503-1517 (neighbours, at most 10)].
 bool RAB_ValidateGISampleWithJacobian(inout float jacobian) {
+#if defined(CONTROL_GI_REMIX_JACOBIAN)
+  if (jacobian <= 0.f) return false;
+#if defined(GI_TEMPORAL)
+  jacobian = min(jacobian, 3.f);
+#else
+  jacobian = min(jacobian, 10.f);
+#endif
+#else
   if (jacobian > 10.f || jacobian < 0.1f) return false;
   jacobian = clamp(jacobian, 1.f / 3.f, 3.f);
+#endif
   return true;
 }
 

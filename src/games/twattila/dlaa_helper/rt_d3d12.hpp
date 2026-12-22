@@ -7382,7 +7382,7 @@ class RtScene12 {
         // RENODX_TW_TEST_GI_OFF=<bits> (recorder / reference builds, tests only): parts of that form left out: 1 the history,
         // 2 the bright spots' filter, 4 the spatial neighbours, 8 the final visibility ray, 16 the final MIS, 32 the permutation;
         // 64 RTXPT's boiling filter (0.35, on the kept samples) for the filter of the shown light, 128 the own path's sample for it
-        // (a CONTROL_GI_FRESH build alone).
+        // (a CONTROL_GI_FRESH build alone); 256 RTX Remix's history of 30 frames [REF rtx_restir_gi_rayquery.h:136] for RTXPT's 10.
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
         static const uint32_t gi_off = [] {
           std::array<wchar_t, 16> value = {};
@@ -8055,7 +8055,7 @@ class RtScene12 {
           gi.SetResamplingMode(rtxdi::ReSTIRGI_ResamplingMode::TemporalAndSpatial);
           gi.SetTemporalResamplingParameters({.depthThreshold = 0.1f,
                                               .normalThreshold = 0.6f,
-                                              .maxHistoryLength = 10,
+                                              .maxHistoryLength = ((gi_off & 256u) == 0) ? 10u : 30u,
                                               .enableFallbackSampling = 1,
                                               .biasCorrectionMode = bias_correction,
                                               .maxReservoirAge = 50,
