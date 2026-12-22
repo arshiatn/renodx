@@ -134,7 +134,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
     left_out_triangle = WriteTriangle(thread.x, vertex, (kind.z & CAPTURE_TERRAIN) == 0u, kind.y, block.z + triangle_index,
                                       masked ? block.w + triangle_index * 3u : NO_UVS, true);
   }
-  GroupMemoryBarrierWithGroupSync();
+  AllMemoryBarrierWithGroupSync();  // the staged words and the vertices (StoreEmpty)
   if (left_out_triangle) {
     StoreEmpty(vertex);
   }

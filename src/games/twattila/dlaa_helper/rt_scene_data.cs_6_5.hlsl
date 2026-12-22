@@ -75,7 +75,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
       }
     }
   }
-  GroupMemoryBarrierWithGroupSync();
+  AllMemoryBarrierWithGroupSync();  // the staged words and the vertices (StoreEmpty)
   if (left_out_triangle) {
     StoreEmpty(vertex);
   }
