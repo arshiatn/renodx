@@ -427,7 +427,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         bool solid_inside;  // a surface met either side: specular occlusion's share (no light read)
         counted = RefNearest(origin, direction, 1.0e4f, RefInstances(NO_GRASS_SMOKE), hit_distance, record_index, hit_normal, hit_point, solid_inside, overflow);
 #if defined(REF_GRASS_HITS)
-        RefCountNearest(REF_RAY_FIRST_REFLECTION, origin, direction, counted, hit_distance, record_index);
+        RefCountNearest(REF_RAY_FIRST_REFLECTION, origin, direction, counted, hit_distance);
 #endif
       } else if (above && !light) {
         counted = !RefBlocked(origin, direction, reflection_range, RefInstances(NO_GRASS_SMOKE), overflow);

@@ -18,9 +18,9 @@
 //    64-bin chi-square a dimension at points 0, 1 and 511; index 0 jointly on 16 x 16), four exact values equal to
 //    sobol_selftest.py's uint32 mirror (tools/tw/testbin/scratch/sobol_1209). CONTROLS: the index mixed by a non-nested
 //    hash first must break the nets; one scramble shared by every set must fail the uniformity.
-// 7. The reference's grass (R-2509 step 0; grass.hlsl): at 4K a wall with a card before it in each of seven columns: grass as
-//    shown (0x08), a swaying blade (0x10), its still copy (0x20), something solid, grass 1 cm off the wall, nothing, and grass
-//    behind a still copy of the same mesh. For each mask of a run (none, `no_grass`, `all`, `all_still`) every texel of a
+// 7. The reference's grass (R-2509 step 0; grass.hlsl): at 4K a wall with a card before it in each of eight columns: grass as
+//    shown (0x08), a swaying blade (0x10), its still copy (0x20), something solid, grass 1 cm off the wall, nothing, grass
+//    behind a still copy of the same mesh, and a swaying blade half a millimetre before its still copy (a blade's root). For each mask of a run (none, `no_grass`, `all`, `all_still`) every texel of a
 //    column must answer alike: whether a light and the sun are seen, whether the camera's first hit lies on its pixel
 //    (RefPrimary: 1 on it, 2 more than 2 cm off), and with REF_GRASS_HITS which rays grass and a still copy blocked. CONTROLS: 0xC5
 //    under the name `all` must fail the grass as shown (the light seen), 0xFD the still copy (not seen); a build that does not
@@ -618,7 +618,7 @@ int main(int argc, char** argv) {
     // The camera at the origin (the light and the sun there too) looks along +z at a wall WALL metres off, a centimetre a texel.
     constexpr float WALL = 10.f;
     constexpr float TEXEL = 0.01f;
-    constexpr uint32_t COLUMNS = 7;
+    constexpr uint32_t COLUMNS = 8;
     constexpr uint32_t COUNTS = 13;
     struct Card {
       uint32_t column = 0;
@@ -627,7 +627,8 @@ int main(int argc, char** argv) {
       bool solid = false;
     };
     const std::vector<Card> cards = {{.column = 0, .mask = 0x08}, {.column = 1, .mask = 0x10}, {.column = 2, .mask = 0x20}, {.column = 3, .mask = 0x01, .solid = true},
-                                     {.column = 4, .before = 0.01f, .mask = 0x08}, {.column = 6, .before = 0.2f, .mask = 0x20}, {.column = 6, .mask = 0x08}};
+                                     {.column = 4, .before = 0.01f, .mask = 0x08}, {.column = 6, .before = 0.2f, .mask = 0x20}, {.column = 6, .mask = 0x08},
+                                     {.column = 7, .mask = 0x10}, {.column = 7, .before = 0.0995f, .mask = 0x20}};
     // One quad for all of them, as a mesh's instances share theirs: record 0 grass (alpha-tested, every texel passes), 1 solid.
     const std::array<std::array<float, 3>, 6> quad = {{{-1.f, -1.f, 0.f}, {-1.f, 1.f, 0.f}, {1.f, 1.f, 0.f}, {-1.f, -1.f, 0.f}, {1.f, 1.f, 0.f}, {1.f, -1.f, 0.f}}};
     const ComPtr<ID3D12Resource> quad_buffer = upload(quad.data(), sizeof(quad));
@@ -841,12 +842,12 @@ int main(int argc, char** argv) {
       const char* first = "";  // 0 no surface, 1 on the pixel, 2 off it
       const char* light = "";  // 1 seen
       const char* sun = "";
-      const char* camera_grass = "0000000";
-      const char* camera_still = "0000000";
-      const char* light_grass = "0000000";
-      const char* light_still = "0000000";
-      const char* sun_grass = "0000000";
-      const char* sun_still = "0000000";
+      const char* camera_grass = "00000000";
+      const char* camera_still = "00000000";
+      const char* light_grass = "00000000";
+      const char* light_still = "00000000";
+      const char* sun_grass = "00000000";
+      const char* sun_still = "00000000";
     };
     // The columns that do not answer so in every texel (an empty string: all do).
     const auto wrong = [&](const std::array<std::array<uint32_t, COUNTS>, COLUMNS>& counts, const Answers& answers) {
@@ -858,7 +859,7 @@ int main(int argc, char** argv) {
             found += " " + std::string(what) + " in column " + std::to_string(column) + ": " + std::to_string(count[index]) + " of " + std::to_string(count[0]) + ";";
           }
         };
-        if (count[0] < 1000u * TEXELS_HEIGHT / 4u) found += " column " + std::to_string(column) + " has " + std::to_string(count[0]) + " texels;";
+        if (count[0] < TEXELS_WIDTH * TEXELS_HEIGHT / COLUMNS / 2u) found += " column " + std::to_string(column) + " has " + std::to_string(count[0]) + " texels;";
         for (uint32_t first = 0; first < 3; ++first) differs("first hits", 1 + first, answers.first[column] == static_cast<char>('0' + first));
         differs("light", 4, answers.light[column] == '1');
         differs("sun", 5, answers.sun[column] == '1');
@@ -882,25 +883,25 @@ int main(int argc, char** argv) {
     constexpr uint32_t NO_GRASS = 1;
     constexpr uint32_t ALL = 2;
     constexpr uint32_t ALL_STILL = 3;
-    const Answers all = {.first = "2212112", .light = "0010010", .sun = "0010010"};
-    judge("no mask: lights seen through grass, the sun not", plain.Get(), UNSET, {.first = "1111111", .light = "1110111", .sun = "0000010"});
-    judge("no_grass: the same, the solid card off its pixel", plain.Get(), NO_GRASS, {.first = "1112111", .light = "1110111", .sun = "0000010"});
+    const Answers all = {.first = "22121122", .light = "00100100", .sun = "00100100"};
+    judge("no mask: lights seen through grass, the sun not", plain.Get(), UNSET, {.first = "11111111", .light = "11101111", .sun = "00000100"});
+    judge("no_grass: the same, the solid card off its pixel", plain.Get(), NO_GRASS, {.first = "11121111", .light = "11101111", .sun = "00000100"});
     judge("all: grass blocks, a still copy does not", plain.Get(), ALL, all);
-    judge("all_still: the still copies too", plain.Get(), ALL_STILL, {.first = "2222112", .light = "0000010", .sun = "0000010"});
+    judge("all_still: the still copies too", plain.Get(), ALL_STILL, {.first = "22221122", .light = "00000100", .sun = "00000100"});
     judge("counting, no mask: the solid card off its pixel", counting.Get(), UNSET,
-          {.first = "1112111", .light = "1110111", .sun = "0000010", .sun_grass = "1110101", .sun_still = "0010000"});
+          {.first = "11121111", .light = "11101111", .sun = "00000100", .sun_grass = "11101011", .sun_still = "00100000"});
     judge("counting, all", counting.Get(), ALL,
-          {.first = "2212112", .light = "0010010", .sun = "0010010", .camera_grass = "1100101", .light_grass = "1100101", .sun_grass = "1100101"});
+          {.first = "22121122", .light = "00100100", .sun = "00100100", .camera_grass = "11001011", .light_grass = "11001011", .sun_grass = "11001011"});
     judge("counting, all_still", counting.Get(), ALL_STILL,
-          {.first = "2222112",
-           .light = "0000010",
-           .sun = "0000010",
-           .camera_grass = "1100100",
-           .camera_still = "0010001",
-           .light_grass = "1110101",
-           .light_still = "0010000",
-           .sun_grass = "1110101",
-           .sun_still = "0010000"});
+          {.first = "22221122",
+           .light = "00000100",
+           .sun = "00000100",
+           .camera_grass = "11001001",
+           .camera_still = "00100010",
+           .light_grass = "11101011",
+           .light_still = "00100000",
+           .sun_grass = "11101011",
+           .sun_still = "00100000"});
     // CONTROLS: each must miss `all`'s answers, and in the column it is for.
     const auto control = [&](const char* what, const wchar_t* define, const char* expected) {
       const ComPtr<ID3D12PipelineState> build = grass_pipeline({define});

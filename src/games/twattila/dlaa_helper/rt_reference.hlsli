@@ -494,6 +494,10 @@ static uint ref_cap_near_leaks = 0u;
 static uint ref_cap_far_leaks = 0u;
 #endif
 
+#if defined(REF_GRASS_HITS)
+static uint ref_met_instance = 0u;  // the instance RefNearest's last hit lies on
+#endif
+
 bool RefNearest(float3 origin, float3 direction, float range, uint instances, out float hit_distance, out uint record_index, out float3 hit_normal,
                 out SurfacePoint surface_point, out bool inside, inout uint overflow) {
   RayDesc ray;
@@ -529,6 +533,9 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
   if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
   hit_distance = query.CommittedRayT();
   record_index = query.CommittedInstanceID() + query.CommittedGeometryIndex();
+#if defined(REF_GRASS_HITS)
+  ref_met_instance = query.CommittedInstanceIndex();
+#endif
   // RTXPT's point, start and face normal at the hit, as the helper's paths (R-1974, R-2365, rt_scene.hlsli HitSurfacePoint).
   surface_point = HitSurfacePoint(record_index, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(),
                                   direction);
@@ -551,12 +558,13 @@ static const uint REF_RAY_KINDS = 7u;
 static uint3 ref_grass_hits[REF_RAY_KINDS] = {uint3(0u, 0u, 0u), uint3(0u, 0u, 0u), uint3(0u, 0u, 0u), uint3(0u, 0u, 0u),
                                               uint3(0u, 0u, 0u), uint3(0u, 0u, 0u), uint3(0u, 0u, 0u)};
 
-// A nearest hit (`met` at `hit_distance`, `record_index`): on grass where the same ray among the grass alone ends within 1 mm of it on
-// the same record; on a still copy where it does among those. (The record alone would not do: a mesh's instances share it, and a
-// ray that passes the still copies may cross one of the same mesh before its hit.)
-void RefCountNearest(uint kind, float3 origin, float3 direction, bool met, float hit_distance, uint record_index) {
+// RefNearest's last hit (`met` at `hit_distance`): on grass where the same ray among the grass alone, to 1 mm past it, ends on the
+// same instance; on a still copy where it does among those. [OURS, for the brief's same record: a mesh's instances share their
+// record, and at its root a swaying blade lies within that millimetre of its still copy.]
+void RefCountNearest(uint kind, float3 origin, float3 direction, bool met, float hit_distance) {
   ref_grass_hits[kind].x += 1u;
   if (!met) return;
+  const uint met_instance = ref_met_instance;
   const uint sets[2] = {GRASS, GRASS_STILL_COPIES};
   [unroll]
   for (uint set = 0u; set < 2u; ++set) {
@@ -567,7 +575,7 @@ void RefCountNearest(uint kind, float3 origin, float3 direction, bool met, float
     bool set_inside;
     uint set_overflow = 0u;
     const bool same = RefNearest(origin, direction, hit_distance + 1e-3f, sets[set], set_distance, set_record, set_normal, set_point, set_inside, set_overflow)
-                      && set_record == record_index && set_distance >= hit_distance - 1e-3f;
+                      && ref_met_instance == met_instance;
     ref_grass_hits[kind][set + 1u] += same ? 1u : 0u;
   }
 }
@@ -621,7 +629,7 @@ uint RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 nor
   const bool met = RefNearest(camera + direction * (distance_to - before), direction, before + window, RefInstances(NO_GRASS_SMOKE), hit_distance, record_index,
                               hit_normal, surface_point, inside, overflow);
 #if defined(REF_GRASS_HITS)
-  RefCountNearest(REF_RAY_CAMERA, camera + direction * (distance_to - before), direction, met, hit_distance, record_index);
+  RefCountNearest(REF_RAY_CAMERA, camera + direction * (distance_to - before), direction, met, hit_distance);
 #endif
   surface = position.xyz;
   normal = SurfaceNormal(int2(pixel), position);
@@ -826,7 +834,7 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
     if (vertex > 0u)
 #endif
     {
-      RefCountNearest((vertex == 0u) ? REF_RAY_FIRST_PATH : REF_RAY_LATER_PATH, origin, direction, met, hit_distance, record_index);
+      RefCountNearest((vertex == 0u) ? REF_RAY_FIRST_PATH : REF_RAY_LATER_PATH, origin, direction, met, hit_distance);
     }
 #endif
     if (!met) {
