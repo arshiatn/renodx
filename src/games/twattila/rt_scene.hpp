@@ -344,7 +344,12 @@ inline const Host TW_HOST = {
     .camera = [](ID3D11Buffer* buffer, Camera* camera) {
       anti_aliasing::internal::Camera main;
       if (!anti_aliasing::MainCamera(buffer, &main)) return false;
-      *camera = {.view_projection = main.view_projection, .inverse_view_projection = main.inverse_view_projection, .position = main.position};
+      *camera = {
+          .view_projection = main.view_projection,
+          .inverse_view_projection = main.inverse_view_projection,
+          .position = main.position,
+          .jitter_clip = main.jitter_clip,
+      };
       return true;
     },
     .render_size = anti_aliasing::RenderSize,

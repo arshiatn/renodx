@@ -494,6 +494,10 @@ constexpr uint32_t RT_SCENE_AO_NRD_RANGE = 512;
 // the two it will read. A request the helper could not answer so holds rt_bounce_scale's texels: told from the resolved form
 // by the shared bounce's own first pixel, whose w is below 0 (minus the camera distance) in that form alone.
 constexpr uint32_t RT_SCENE_BOUNCE_SH = 1024;
+// `jitter_x` / `jitter_y` are this frame's in the trace, Light Bounce and reflections requests too: what the depth was drawn
+// with and `rt_view_projection` does not hold, for NRD's cameraJitter (R-2633). Without it (older add-ons and recordings) they
+// still hold the last upscale's, a frame old, and are not read. 4096 is kept free (R-2413); older helpers ignore the bit.
+constexpr uint32_t RT_SCENE_JITTER = 8192;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;
@@ -565,7 +569,7 @@ struct Shared {
   uint64_t value = 0;
   uint32_t width = 0;   // the input's active size (its top-left; DLSS: the render size)
   uint32_t height = 0;
-  float jitter_x = 0.f;  // pixels, x right, y down
+  float jitter_x = 0.f;  // pixels, x right, y down (RT_SCENE_JITTER: in the ray tracing requests too)
   float jitter_y = 0.f;
   uint32_t reset = 1;    // 1: no history (first frame, a cut)
   uint32_t preset = 0;   // NVSDK_NGX_DLSS_Hint_Render_Preset

@@ -84,6 +84,7 @@ struct TraceRequest {
   std::span<const std::array<float, 4>> light_colours;  // v11: as `lights`
   std::span<const uint8_t> light_kinds;                  // v32: as `lights`, RT_LIGHT_* (none: smooth)
   std::array<float, 16> view_projection = {};            // v11: the camera's registers (the ambient's history)
+  std::array<float, 2> jitter = {};                      // RT_SCENE_JITTER: pixels, x right, y down
   std::span<const RtPlacement> placements;               // v14: the known placed draws (RT_PLACEMENTS at most)
   // v16: the compact draws and the cluster sets new to the helper, each one's data as `new_set_data` (copied into the
   // second mapping, the offsets packed there; once the helper answered the last request it no longer reads it).
@@ -114,6 +115,7 @@ struct BounceRequest {
   uint32_t rays = 4;
   float range = 10.f;
   std::array<float, 16> view_projection = {};
+  std::array<float, 2> jitter = {};  // as TraceRequest's
   // v8: path tracing (RT_PATH_TRACING), its surfaces past the first and paths a texel; the guides written this frame.
   uint32_t path_flags = 0;
   uint32_t path_bounces = 2;
@@ -146,6 +148,7 @@ struct ReflectRequest {
   float range = 10.f;
   float reflection_range = 10.f;
   std::array<float, 16> view_projection = {};
+  std::array<float, 2> jitter = {};  // as TraceRequest's
   bool guides = false;
   // The faces' size in `bridge.rt_environment` and how many times they were written (PrepareOptions::environment; 0: none).
   uint32_t environment_size = 0;
@@ -1744,7 +1747,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     shared->rt_grass_shadow_range = request.grass_shadow_range;
     shared->rt_grass_range = request.grass_range;
     shared->rt_units_range = request.units_range;
-    shared->rt_scene_flags = request.scene_flags;
+    shared->rt_scene_flags = request.scene_flags | RT_SCENE_JITTER;
     shared->rt_leaf_cutoff = request.leaf_cutoff;
     shared->rt_di_flags = request.di_flags;
     shared->rt_frame = request.frame;
@@ -1766,6 +1769,8 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
       shared->rt_light_kinds[light] = (light < request.light_kinds.size() ? request.light_kinds[light] : RT_LIGHT_SMOOTH);
     }
     std::copy_n(request.view_projection.begin(), 16, shared->rt_view_projection);
+    shared->jitter_x = request.jitter[0];
+    shared->jitter_y = request.jitter[1];
     shared->rt_placement_count = static_cast<uint32_t>(std::min<size_t>(request.placements.size(), RT_PLACEMENTS));
     std::copy_n(request.placements.begin(), shared->rt_placement_count, shared->rt_placements);
     shared->rt_compact_count = static_cast<uint32_t>(std::min<size_t>(request.compact.size(), RT_COMPACT_DRAWS));
@@ -1902,6 +1907,8 @@ inline bool TraceBounce(ID3D11DeviceContext* context, const BounceRequest& reque
     shared->rt_bounce_rays = request.rays;
     shared->rt_bounce_range = request.range;
     std::copy_n(request.view_projection.begin(), 16, shared->rt_view_projection);
+    shared->jitter_x = request.jitter[0];
+    shared->jitter_y = request.jitter[1];
     shared->rt_path_flags = request.path_flags | (bridge.color_square_root ? RT_PATH_COLOR_SQUARE_ROOT : 0u);
     shared->rt_path_bounces = request.path_bounces;
     shared->rt_path_samples = request.path_samples;
@@ -1930,6 +1937,8 @@ inline bool TraceReflections(ID3D11DeviceContext* context, const ReflectRequest&
     shared->rt_environment_size = request.environment_size;
     shared->rt_environment_count = request.environment_count;
     std::copy_n(request.view_projection.begin(), 16, shared->rt_view_projection);
+    shared->jitter_x = request.jitter[0];
+    shared->jitter_y = request.jitter[1];
     shared->rt_guides = (request.guides && bridge.guides) ? 1u : 0u;
   });
   constexpr uint32_t RAW_REFLECTIONS = RT_REFLECTIONS | RT_REFLECTIONS_RAW;
