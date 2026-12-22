@@ -1,5 +1,12 @@
 # Total War: ATTILA (RenoDX HDR, ATN)
 
+## Credits
+
+This mod is built on RenoDX (ShortFuse), Musa's PsychoV versions, GT-VBAO / GT-VBGI (Mirko Salm), Bend Studio's
+screen-space shadows, SMAA, CMAA2, AMD's FidelityFX and FSR, Intel's XeSS and NVIDIA's DLSS, Reflex, Streamline, Image
+Scaling, RTXDI, SHaRC, NRD and Falcor, among others. Everyone, with licenses and papers: `docs/licenses/CREDITS.txt` (in
+the download: `licenses\CREDITS.txt`). This software contains source code provided by NVIDIA Corporation.
+
 ## Next release: notes draft
 
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
