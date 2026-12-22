@@ -8,18 +8,21 @@
 // chunk takes and the lists the fence is behind. No card, no driver, no clock: the same rows give the same lists. The add-on's
 // side is a stand-in that answers as hit_texture_pages.hpp does (Again, ReadAnswer, WriteTextures). Bars, written before a run:
 //   rows    after 40 lists without events the last 20 make, ask for and let go of nothing and change no size; every texture ends
-//           as in the same row with room for everything; in every list a texture that waits though its chunk came has its bytes
-//           awaited or was written in that list, at most 16 changes, one empty chunk of a kind; nothing destroyed early, no
-//           place given twice, no wrong barrier or copy; memory short: at most one chunk of each kind an event goes unused.
+//           at the size it is asked for, or the budget has no room for that; where the budget never binds, as in the same row
+//           with room for everything; in every list a texture that waits though its chunk came has its bytes awaited or was
+//           written in that list, no raise takes the budget's room of one that waits, at most 16 changes, one empty chunk of a
+//           kind; nothing destroyed early, no place given twice, no wrong barrier or copy; memory short: at most one chunk of
+//           each kind an event goes unused.
 //   probes  no memory for a probe of kind 0 or 1 in any of 6 lists: none that is answered is awaited, the probing ends.
 //   ahead   every use of the card in steps of 256 KiB: at most 4 chunks made in 160 lists, none made or let go of in the last 40.
-// table.exe [threads] [every so many of the rows] | table.exe row <number>: one row, list by list.
+// table.exe [threads] [every so many of the rows] [from this row on] | table.exe row <number>: one row, list by list.
 #include "../no_dialogs.hpp"
 
 #include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -328,6 +331,8 @@ struct World {
     const uint32_t taken = manager->taken_;
     const uint32_t session_before = manager->session_;
     const bool reset = manager->rows_reset_;
+    std::vector<bool> loaded;
+    for (const auto& texture : manager->textures_) loaded.push_back(texture.load.resource != nullptr);
     manager->Record(list.Get(), value, card.completed);
     const bool took = manager->taken_ != taken;
     if ((reset || manager->session_ != session_before) && !manager->rows_reset_) {
@@ -346,13 +351,21 @@ struct World {
         if (pool.waiting && !pool.asked && !manager->textures_[pool.waiting->id].awaited && !std::ranges::binary_search(manager->touched_, pool.waiting->id)) {
           Broke("one waits though its chunk came");
         }
+        if (!pool.waiting || !manager->textures_[pool.waiting->id].now.resource || pool.waiting->first >= manager->textures_[pool.waiting->id].now.first) continue;
+        for (uint32_t id = 0; id < manager->textures_.size() && id < loaded.size(); ++id) {
+          const auto& texture = manager->textures_[id];
+          const bool raised = texture.load.resource && !loaded[id] && texture.now.resource && texture.load.first < texture.now.first;
+          if (raised && manager->Used() + pool.waiting->bytes + manager->largest_cut_ > manager->budget_) Broke("a raise took the room of one that waits");
+        }
       }
       for (uint32_t id = 1; id < hit::FIRST_ID && id < manager->textures_.size(); ++id) {
         if (manager->textures_[id].awaited && (manager->probe_done_ & (1u << (id - 1))) != 0) {
           Broke("an answered probe is awaited");
         }
       }
-      if (std::ranges::count_if(manager->textures_, [&](const auto& texture) { return (texture.now.resource || texture.load.resource) && manager->Changing(texture); }) > 16) {
+      // An update of more than one list makes its second texture beside the 16: the game's write can not be refused.
+      if (std::ranges::count_if(manager->textures_, [&](const auto& texture) { return (texture.now.resource || texture.load.resource) && manager->Changing(texture) && !(texture.now.resource && texture.load.resource && texture.load.first == texture.now.first); })
+          > 16) {
         Broke("more than 16 changes");
       }
     }
@@ -402,6 +415,20 @@ struct World {
   // The bars of a whole row's end.
   void Close() {
     manager->TestWorkerIdle();
+    const uint64_t used = manager->Used();
+    for (const GameTexture& texture : textures) {
+      if (texture.state != State::LIVE || !manager->TestResident(texture.id)) continue;
+      const auto& held = manager->textures_[texture.id];
+      const auto bytes = [&](uint32_t first) { return manager->BytesFrom(held, first); };
+      const bool lowest = !texture.keep_top && !texture.fixed && used > budget;
+      const uint32_t target = (lowest ? held.minimum_first : std::min(texture.target, held.minimum_first));
+      if (target > held.now.first && (used > budget || used + bytes(target) <= budget)) Broke("a cut that did not come");
+      if (used > budget && texture.keep_top && held.now.first < held.minimum_first) Broke("above the budget with an opacity source to cut");
+      for (uint32_t first = target; first < held.now.first; ++first) {
+        if (used + bytes(first) + manager->largest_cut_ <= budget) Broke("a raise that did not come");
+        if (!texture.keep_top) break;
+      }
+    }
     for (const auto& pool : manager->pools_) {
       if (pool.waiting) Broke("one waits at the end");
       if (pool.asked) Broke("a chunk on its way at the end");
@@ -451,7 +478,8 @@ constexpr std::array<const char*, EVENTS> EVENT_NAMES = {
     "nothing", "let go of", "let go of and drawn again", "its old size again", "another size", "an opacity source now", "written", "written in two lists", "written in six lists", "budget down", "budget up", "budget tight",
     "memory free", "memory short", "a list did not run", "a list lost", "others change", "others go", "a second large one", "a second small one", "a second one takes the budget", "no heap", "no heap three times",
     "half a heap", "new pages", "twenty others change all the time"};
-constexpr std::array<uint32_t, EVENTS> WEIGHTS = {0, 1, 2, 1, 1, 1, 1, 1, 6, 1, 1, 1, 2, 1, 2, 1, 12, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+// How many changes each is that may leave a chunk without its texture (the crowd has room in the chunks there are).
+constexpr std::array<uint32_t, EVENTS> WEIGHTS = {0, 1, 2, 1, 1, 1, 1, 1, 6, 1, 1, 1, 2, 1, 2, 1, 12, 1, 1, 1, 1, 1, 1, 1, 1, 0};
 constexpr uint32_t FIRST_LISTS = 4;
 constexpr uint32_t GAPS = 4;
 constexpr uint32_t TIMES = 10;  // a chunk takes 1 to 3 lists; the fence 1 or 3 behind, or 2 and the bytes two lists later; and memory not short
@@ -485,6 +513,8 @@ struct Row {
     role = number;
   }
   [[nodiscard]] bool Has(Event event) const { return first == event || second == event; }
+  // Then who comes first keeps its size, and an opacity source goes up only with a cut's room to spare: more than one end is right.
+  [[nodiscard]] bool BudgetBinds() const { return role == TOP_RAISE_COARSER || role == TOP_CUT || Has(BUDGET_DOWN) || Has(BUDGET_TIGHT) || Has(SECOND_TAKES_BUDGET); }
   [[nodiscard]] std::string Name() const {
     return std::string(ROLE_NAMES[role]) + "; " + EVENT_NAMES[first] + " in list " + std::to_string(first_list) + ", " + EVENT_NAMES[second] + " in list " + std::to_string(second_list) + "; a chunk takes "
            + std::to_string(heap_lists) + ", the fence " + std::to_string(behind) + " behind" + (send_later != 0 ? ", bytes two lists later" : "") + (memory_short ? "" : ", memory not short");
@@ -713,7 +743,7 @@ std::string Judge(uint32_t number, uint32_t process, bool trace, uint32_t* chunk
   *chunks = played.chunks;
   if (!with_room.broken.empty()) return "with room: " + with_room.broken;
   if (!played.broken.empty()) return played.broken;
-  if (played.ends != with_room.ends) {
+  if (!row.BudgetBinds() && played.ends != with_room.ends) {
     std::string ends = "another end than with room:";
     for (size_t index = 0; index < played.ends.size(); ++index) {
       if (played.ends[index] != with_room.ends[index]) {
@@ -785,6 +815,7 @@ int main(int count, char** arguments) {
   }
   const uint32_t threads = (count > 1) ? static_cast<uint32_t>(std::strtoul(arguments[1], nullptr, 10)) : 4;
   const uint32_t every = (count > 2) ? static_cast<uint32_t>(std::strtoul(arguments[2], nullptr, 10)) : 1;
+  const uint32_t from = (count > 3) ? static_cast<uint32_t>(std::strtoul(arguments[3], nullptr, 10)) : 0;
   const ULONGLONG started = GetTickCount64();
   std::mutex mutex;
   std::map<std::string, std::pair<uint32_t, std::string>> failures;  // the bar -> how often, the first
@@ -794,20 +825,24 @@ int main(int count, char** arguments) {
   std::vector<std::jthread> workers;
   for (uint32_t thread = 0; thread < threads; ++thread) {
     workers.emplace_back([&, thread] {
-      for (uint32_t number = next++; number < PROBE_ROWS + AHEAD_ROWS + (ROWS / every); number = next++) {
+      for (uint32_t number = next++; number < PROBE_ROWS + AHEAD_ROWS + ((ROWS - from) / every); number = next++) {
         std::string broken;
         std::string name;
         uint32_t chunks = 0;
-        if (number < PROBE_ROWS) {
-          broken = Probes(number, process + thread);
-          name = "probes " + std::to_string(number);
-        } else if (number < PROBE_ROWS + AHEAD_ROWS) {
-          broken = Ahead(number - PROBE_ROWS, process + thread);
-          name = "ahead " + std::to_string(number - PROBE_ROWS);
-        } else {
-          const uint32_t row = (number - PROBE_ROWS - AHEAD_ROWS) * every;
-          broken = Judge(row, process + thread, false, &chunks);
-          name = "row " + std::to_string(row) + ": " + Row(row).Name();
+        try {
+          if (number < PROBE_ROWS) {
+            name = "probes " + std::to_string(number);
+            broken = Probes(number, process + thread);
+          } else if (number < PROBE_ROWS + AHEAD_ROWS) {
+            name = "ahead " + std::to_string(number - PROBE_ROWS);
+            broken = Ahead(number - PROBE_ROWS, process + thread);
+          } else {
+            const uint32_t row = from + ((number - PROBE_ROWS - AHEAD_ROWS) * every);
+            name = "row " + std::to_string(row) + ": " + Row(row).Name();
+            broken = Judge(row, process + thread, false, &chunks);
+          }
+        } catch (const std::exception& error) {  // the PC's, such as no memory for a thread: the row is not judged
+          broken = std::string("not judged, ") + error.what();
         }
         const std::scoped_lock lock(mutex);
         ++played;
