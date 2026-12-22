@@ -260,6 +260,6 @@ void main(
   r0.yzw = mad(r1.xyz, r0.yyy, r3.xyz);
   o0.xyz = saturate(r0.xxx * r0.yzw);
   o0.w = 1;
-  o0.xyz *= RtLocalLightVisibility(int2(v0.xy), v3.xyz);
+  o0.xyz *= RtLocalLightVisibility(int2(v0.xy), v3);
   return;
 }
