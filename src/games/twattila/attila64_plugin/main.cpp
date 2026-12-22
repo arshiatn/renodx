@@ -2180,6 +2180,16 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   if ((block.rows_applied & RowBit(ROW_PARTICLE_SUM)) != 0) {
     ApplyParticleSumKey(values_int(INI_CACHED_PARTICLE_COUNT, CACHED_PARTICLE_COUNT_DEFAULT) != 0,
                         GetEnvironmentVariableW(L"RENODX_TW_COUNT_CHECK", nullptr, 0) != 0);
+    // Its thread (particle_ahead.hpp) runs only on the game's code as read: here, and again at the game's start, where
+    // it is made. RENODX_TW_COUNT_AHEAD=0 is a bench's, never a player's: the row without the thread.
+    if (particle_sum.on) {
+      wchar_t ahead[2] = {};
+      if (GetEnvironmentVariableW(L"RENODX_TW_COUNT_AHEAD", ahead, 2) == 1 && ahead[0] == L'0') {
+        loader->log("renodx_attila64: particles ahead: off (RENODX_TW_COUNT_AHEAD=0)");
+      } else {
+        particle_ahead::state.start_pending.store(particle_ahead::CheckGameCode(*api), std::memory_order_relaxed);
+      }
+    }
   }
   // The light identity row's test arm (hooks.hpp LightLog), only with the row in: its room committed here (128 MB,
   // touched only as rows come) and the exe's folder for the windows' files.
@@ -2836,6 +2846,12 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
     if (node_clears::state.pool_threads != 0) {
       node_clears::state.main_tid.store(GetCurrentThreadId(), std::memory_order_release);
     }
+  }
+  // The particle sum row's thread by the same rule.
+  if (particle_ahead::state.start_pending.exchange(false, std::memory_order_relaxed)
+      && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_PARTICLE_SUM)) == 0
+      && particle_ahead::CheckGameCode(*loader)) {
+    particle_ahead::StartThread(*loader);
   }
   // The unit copy row by the same rule, at the first start only (it takes init's result; a later start changes
   // nothing, so a copy a check has ended stays off): neither its own site nor the list warm row's, whose hook holds

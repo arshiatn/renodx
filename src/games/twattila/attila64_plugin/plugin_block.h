@@ -673,8 +673,8 @@ inline constexpr int CONTACT_PREFETCH_DEFAULT = 1;
 inline constexpr wchar_t INI_SOUND_GUARD[] = L"SoundGuard";
 // Cached Particle Count for the next start, a whole number (ProfileInt): 0, or no key, leaves the particle sum row's
 // three hooks passing every call on (the row is still checked, and in when its checks pass); any other number answers
-// a view's second sum of one generation from the first (hooks.hpp ParticleSumEntry). Off until its check run has
-// passed. The add-on writes 0 or 1.
+// a view's second sum of one generation from the first (hooks.hpp ParticleSumEntry), and the first from a thread that has
+// counted it ahead (particle_ahead.hpp). Off until its check run has passed. The add-on writes 0 or 1.
 inline constexpr wchar_t INI_CACHED_PARTICLE_COUNT[] = L"CachedParticleCount";
 inline constexpr int CACHED_PARTICLE_COUNT_DEFAULT = 0;
 // Unit Copy for the next start, a whole number (ProfileInt): 0, or no key, keeps the game's own copies in the unit copy

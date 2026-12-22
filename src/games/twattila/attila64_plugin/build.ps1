@@ -12,7 +12,7 @@
 # and soldier_id_test on their own, failed_check_test with the DLL and a copy built without failed_check.hpp, its control
 # (-TestOut's control folder);
 # elf_sites_test, game_code_test, perffix_blocks_test, fatigue_memo_test and the game-file parts of battle_step_test,
-# node_clears_test, soldier_pool_test and soldier_runs_test (no DLL) with -Elf <the game's Linux executable>; without it, with a path that cannot be opened, or with
+# node_clears_test, soldier_pool_test, soldier_runs_test and particle_ahead_test (no DLL) with -Elf <the game's Linux executable>; without it, with a path that cannot be opened, or with
 # the game's address range taken, those are SKIPPED and say so in the last line); the exit code is the number of failures. -Bench has
 # game_code_test time its code instead of its long runs (every input of the half and of each of the sprite rows'
 # lanes, about 15 minutes on four threads) and soldier_pool_test time the game's allocator against the pool's
@@ -180,7 +180,7 @@ Set-Location $TestOut
 foreach ($name in @('patcher_test', 'tweaks_test', 'elf_sites_test', 'battle_core_test', 'model_lods_test',
                         'trampoline_test', 'game_code_test', 'los_lanes_test', 'effect_guard_test', 'hand_over_test',
                         'list_warm_test', 'unit_copy_test', 'soldier_runs_test', 'sound_guard_test', 'light_id_test', 'soldier_id_test',
-                        'battle_step_test',
+                        'particle_ahead_test', 'battle_step_test',
                         'node_clears_test',
                         'fatigue_memo_test', 'soldier_pool_test', 'perffix_blocks_test', 'failed_check_test')) {
   Remove-Item "$TestOut\$name.exe" -ErrorAction SilentlyContinue
@@ -300,6 +300,11 @@ foreach ($name in @('elf_sites_test', 'game_code_test', 'los_lanes_test', 'fatig
 $runs_arguments = if ($Elf) { @($Elf) } else { @() }
 & "$TestOut\soldier_runs_test.exe" @runs_arguments
 $elf_results += if ($LASTEXITCODE -eq 77) { 'soldier_runs_test game file SKIPPED' } else { 'soldier_runs_test ran' }
+if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
+# The particle sums counted ahead against the game's own sum, on made-up effects, with the thread held back, two closers
+# and busy threads beside it; the same 77.
+& "$TestOut\particle_ahead_test.exe" @runs_arguments
+$elf_results += if ($LASTEXITCODE -eq 77) { 'particle_ahead_test SKIPPED' } else { 'particle_ahead_test ran' }
 if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
 # The battle step row against the game's pair resolver; the same 77 when its game-file part did not run.
 & "$TestOut\battle_step_test.exe" "$Out\renodx_attila64.dll" $Elf

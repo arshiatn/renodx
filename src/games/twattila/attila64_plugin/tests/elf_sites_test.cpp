@@ -129,6 +129,7 @@ int wmain(int argc, wchar_t** argv) {
     for (const auto& ranges : {std::span<const battle_step::CodeRange>(battle_step::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(hand_over::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(node_clears::CODE_RANGES),
+                               std::span<const battle_step::CodeRange>(particle_ahead::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(UNIT_COPY_CODE_RANGES),
                                std::span<const battle_step::CodeRange>(soldier_runs::CODE_RANGES)}) {
       for (const battle_step::CodeRange& range : ranges) {
@@ -886,6 +887,14 @@ int wmain(int argc, wchar_t** argv) {
     };
     Expect(calls(0x32fd01c, SITES[LABEL_PARTICLE_SUM].address),
            "particle sum: the node's draw into a view calls the sum (its one live caller)");
+    // What particle_ahead.hpp takes from the game's code: the sum's count per type, the scene the pass reads
+    // (mov rdi, [rbx + 0x10], its first argument in rbx) and that scene's node list, as the loop right before the pass
+    // walks it (cmp ebp, [rbx + 0x724]; mov rcx, [rbx + 0x728]), and the types' list and the emitters' table slot.
+    Expect(calls(0x32fbade, particle_ahead::TYPE_COUNT) && *at(0x3108ceb + 2) == 0xfb
+               && *at(0x3108d51 + 3) == particle_ahead::RENDER_SCENE
+               && word_at(0x30b6268 + 2) == particle_ahead::SCENE_NODE_COUNT
+               && word_at(0x30b6252 + 3) == particle_ahead::SCENE_NODES && *at(0x34ace2e + 3) == EFFECT_TYPE_COUNT,
+           "particles ahead: the count per type is the sum's own, and the live scene's list is where the hand-out reads it");
     // cmp byte [rip + disp32], 0 at 0x32fba64, the sum's first test.
     Expect(*at(0x32fba64) == 0x80 && *at(0x32fba65) == 0x3d && *at(0x32fba6a) == 0
                && 0x32fba6b + static_cast<int32_t>(word_at(0x32fba66)) == PARTICLE_DEBUG_FLAG,
