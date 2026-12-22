@@ -228,7 +228,7 @@ constexpr size_t JUMP_SIZE = 5;          // jmp rel32
 constexpr uint32_t RR_JITTER_POSITIONS = 32;
 static struct HaltonJitter {
   talesofarise::code_patch::CodePatch patch;  // the jump into the block
-  float* sample = nullptr;                       // x, y in input pixels
+  uint64_t* sample = nullptr;                    // x (low half), y in input pixels
   uint32_t positions = 0;
   uint32_t index = 0;
 } halton_jitter;
@@ -523,11 +523,12 @@ static struct Graphics {
   std::array<talesofarise::graphics_table::Entry, GRAPHICS_SETTINGS.size()> entries;
 } graphics;
 
-// Texture LOD bias below 100% (DLSS section). With temporal upscaling UE 4.23 biases material textures (599 of the
-// game's pixel shaders sample with View.MaterialTextureMipBias) by max(log2(scale) + r.ViewTextureMipBias.Offset,
-// r.ViewTextureMipBias.Min), read every frame (PreVisibilityFrameSetup); the game's -0.3 and -1 leave textures blurrier
-// than NVIDIA's log2(scale) - 1 below ~57%. While DLSS renders below 100%: offset 0 / -1 / -2 (Matched / Sharper /
-// Sharpest; XeSS 0 / 0 / -1) and no minimum; otherwise the game's values. XeSS: src: XeSS SR developer guide 3.0.2
+// Texture LOD bias at every render scale (DLSS section). With temporal upscaling UE 4.23 biases material textures (599 of
+// the game's pixel shaders sample with View.MaterialTextureMipBias) by max(log2(scale) + r.ViewTextureMipBias.Offset,
+// r.ViewTextureMipBias.Min), read every frame (PreVisibilityFrameSetup), at 100% too: its code tests the method (TAA with
+// r.TemporalAA.Upsampling), never the scale. The game's -0.3 and -1 leave textures blurrier than NVIDIA's log2(scale) - 1
+// at 100% (-1: src: DLSS programming guide 3.5) and below ~57%. While the upscaler runs: offset 0 / -1 / -2 (Matched /
+// Sharper / Sharpest; XeSS 0 / 0 / -1) and no minimum; otherwise the game's values. XeSS: src: XeSS SR developer guide 3.0.2
 // (doc/xess_sr_developer_guide_english.md:90-94, :495-502), its bias is log2(scale) with no -1, so the default (Sharper)
 // gives Intel's and Sharpest one step past it.
 constexpr std::array<const wchar_t*, 2> TEXTURE_LOD_BIAS_CVARS = {L"r.ViewTextureMipBias.Offset", L"r.ViewTextureMipBias.Min"};
@@ -666,6 +667,8 @@ inline bool Evaluate(Frame* frame, bool replace) {
   const auto height = static_cast<float>(frame->height);
   const auto& taa = frame->taa;
   const auto& view = frame->view;
+  // src: DLSS programming guide 3.7.3: a jitter lies between -0.5 and 0.5 pixels (and its rounding in the constants).
+  constexpr float MAX_JITTER = 0.501f;
   const float render_width = taa[25][0];
   const float render_height = taa[25][1];
   if (std::isfinite(render_width) && std::isfinite(render_height) && render_width >= 1 && render_height >= 1
@@ -685,13 +688,19 @@ inline bool Evaluate(Frame* frame, bool replace) {
       || std::abs(taa[26][2] - render_width / width) > 0.0010002436f
       || std::abs(taa[26][3] - width / render_width) > .001f
       || !std::isfinite(taa[26][0]) || !std::isfinite(taa[26][1])
-      || std::abs(taa[26][0]) > 1 || std::abs(taa[26][1]) > 1
+      || std::abs(taa[26][0]) > MAX_JITTER || std::abs(taa[26][1]) > MAX_JITTER
       || !std::isfinite(view[129][1]) || view[129][1] <= 0
       || !std::isfinite(view[129][2]) || !std::isfinite(view[122][0]) || !std::isfinite(view[122][1])
       || std::abs(view[129][1] * view[129][2] - 1.f) > 0.0010000403f
       || std::abs(view[122][0] * render_width / 2 - taa[26][0]) > .001f
       || std::abs(-view[122][1] * render_height / 2 - taa[26][1]) > 0.0010002838f) {
     SetStatus("Stock TAA: unsupported temporal view layout", frame->generation);
+    return false;
+  }
+  // src: DLSS programming guide 3.9.2: "If there is a pre-exposure value, you must pass it". The helper's bridge has none:
+  // refused (this game's is 1, measured: README_DLSS.md).
+  if (std::abs(view[129][1] - 1.f) > 0.001f) {
+    SetStatus("Stock TAA: the scene is pre-exposed, which the upscaler is not told", frame->generation);
     return false;
   }
   frame->render_width = static_cast<uint32_t>(render_width);
@@ -840,12 +849,20 @@ inline bool Evaluate(Frame* frame, bool replace) {
   const bool nvidia_model = use.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS + 1;
   // UE's camera (row vectors, centimetres around the camera: the translated world): the view, and the projection without
   // its jitter with the depth turned forward as the bridge's is (1 - the device depth: z' = w - z; near 0, infinity 1).
-  std::array<float, 16> world_to_view = {};
+  std::array<float, 16> translated_world_to_view = {};
   std::array<float, 16> view_to_clip = {};
   for (size_t row = 0; row < 4; ++row) {
-    std::memcpy(&world_to_view[row * 4], frame->view[VIEW_TRANSLATED_WORLD_TO_VIEW + row].data(), 16);
+    std::memcpy(&translated_world_to_view[row * 4], frame->view[VIEW_TRANSLATED_WORLD_TO_VIEW + row].data(), 16);
     std::memcpy(&view_to_clip[row * 4], frame->view[VIEW_VIEW_TO_CLIP_NO_AA + row].data(), 16);
     view_to_clip[(row * 4) + 2] = view_to_clip[(row * 4) + 3] - view_to_clip[(row * 4) + 2];
+  }
+  // Ray Reconstruction's is the world's own, with the camera's position (src: DLSS-RR integration guide 3.4.9 "World To View
+  // Matrix"): UE's PreViewTranslation first.
+  std::array<float, 16> world_to_view = translated_world_to_view;
+  for (size_t column = 0; column < 4; ++column) {
+    for (size_t row = 0; row < 3; ++row) {
+      world_to_view[12 + column] += frame->view[VIEW_PRE_VIEW_TRANSLATION][row] * translated_world_to_view[(row * 4) + column];
+    }
   }
   const bool camera_cut = std::bit_cast<uint32_t>(frame->taa[0][2]) != 0;
   const bool restart = runtime.last_frame == UINT64_MAX;
@@ -872,9 +889,7 @@ inline bool Evaluate(Frame* frame, bool replace) {
     } constants = {
         .width = frame->render_width,
         .height = frame->render_height,
-        .pixel_jitter = (frame->temporal_upscaling
-                             ? std::array<float, 2>{frame->taa[26][0], frame->taa[26][1]}
-                             : std::array<float, 2>{}),
+        .pixel_jitter = {frame->taa[26][0], frame->taa[26][1]},
         .copy_color = 1u,
         .debug_view = upscaling_debug_view.load() ? 1u : 0u,
     };
@@ -931,7 +946,7 @@ inline bool Evaluate(Frame* frame, bool replace) {
     std::array<float, 16> view_projection = {};
     for (size_t row = 0; row < 4; ++row) {
       for (size_t column = 0; column < 4; ++column) {
-        for (size_t k = 0; k < 4; ++k) view_projection[(row * 4) + column] += world_to_view[(row * 4) + k] * view_to_clip[(k * 4) + column];
+        for (size_t k = 0; k < 4; ++k) view_projection[(row * 4) + column] += translated_world_to_view[(row * 4) + k] * view_to_clip[(k * 4) + column];
       }
     }
     const auto& translation = frame->view[VIEW_PRE_VIEW_TRANSLATION];
@@ -1504,9 +1519,9 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
       }
       return result;
     };
-    // Read by the render thread at any time: each value on its own (both stay inside the pixel).
-    std::atomic_ref(halton_jitter.sample[0]).store(radical_inverse(halton_jitter.index + 1, 2) - .5f, std::memory_order_relaxed);
-    std::atomic_ref(halton_jitter.sample[1]).store(radical_inverse(halton_jitter.index + 1, 3) - .5f, std::memory_order_relaxed);
+    // Read by the render thread at any time: x and y in one store, as the block loads them.
+    const std::array<float, 2> sample = {radical_inverse(halton_jitter.index + 1, 2) - .5f, radical_inverse(halton_jitter.index + 1, 3) - .5f};
+    std::atomic_ref(*halton_jitter.sample).store(std::bit_cast<uint64_t>(sample), std::memory_order_relaxed);
   }
   if (halton_jitter.patch.address != nullptr && halton_jitter.patch.applied != halton) {
     if (talesofarise::code_patch::ApplyCodePatch(&halton_jitter.patch, halton)) {
@@ -1629,10 +1644,8 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
   shadows.enabled = shadows.enabled && !(ray_tracing_installed && ray_tracing_settings.sun_shadows);
   expeditionsrome::dlss::ue_effects::Update(shadows, gi, render_scale);
 
-  const bool below_native = (mode == AAMode::DLSS_CUSTOM ? (live.custom < 100.f)
-                                                          : (mode != AAMode::OFF && AA_MODES[static_cast<size_t>(mode)].maximum_scale < 1.f));
   const bool found = std::ranges::all_of(texture_lod_bias.cvars, [](const auto& cvar) { return cvar.values[0] != nullptr; });
-  if (found && below_native && texture_lod_bias.choice != 0) {
+  if (found && mode != AAMode::OFF && texture_lod_bias.choice != 0) {
     if (!texture_lod_bias.controlling) {
       for (size_t index = 0; index < TEXTURE_LOD_BIAS_CVARS.size(); ++index) {
         texture_lod_bias.game_values[index] = texture_lod_bias.cvars[index].Get();
@@ -2207,17 +2220,17 @@ inline bool Install() {
     auto* region = static_cast<uint8_t*>(DetourAllocateRegionWithinJumpBounds(site, &region_size));
     DWORD protection = 0;
     if (region != nullptr && region_size >= 64 && VirtualProtect(region, 64, PAGE_EXECUTE_READWRITE, &protection)) {
-      // The sample at +0, the block at +16: movss xmm7, [x]; movss xmm8, [y]; the game's store; jmp back.
+      // The sample at +0, the block at +16: movsd xmm7, [x, y]; insertps xmm8, xmm7, y alone; insertps xmm7, xmm7, x alone
+      // (the rest 0, as the game's movss leaves it); the game's store; jmp back.
       auto* sample = region;
       uint8_t* block = region + 16;
-      std::vector<uint8_t> code = {0xF3, 0x0F, 0x10, 0x3D, 0, 0, 0, 0, 0xF3, 0x44, 0x0F, 0x10, 0x05, 0, 0, 0, 0};
+      std::vector<uint8_t> code = {0xF2, 0x0F, 0x10, 0x3D, 0, 0, 0, 0, 0x66, 0x44, 0x0F, 0x3A, 0x21, 0xC7, 0x4E,
+                                   0x66, 0x0F, 0x3A, 0x21, 0xFF, 0x0E};
       code.insert(code.end(), site, site + JITTER_STORE_SIZE);
       code.insert(code.end(), {0xE9, 0, 0, 0, 0});
-      const auto x = static_cast<int32_t>(sample - (block + 8));
-      const auto y = static_cast<int32_t>(sample + 4 - (block + 17));
+      const auto to_sample = static_cast<int32_t>(sample - (block + 8));
       const auto back = static_cast<int32_t>(site + JITTER_STORE_SIZE - (block + code.size()));
-      std::memcpy(code.data() + 4, &x, sizeof(x));
-      std::memcpy(code.data() + 13, &y, sizeof(y));
+      std::memcpy(code.data() + 4, &to_sample, sizeof(to_sample));
       std::memcpy(code.data() + code.size() - 4, &back, sizeof(back));
       std::memset(sample, 0, 8);
       std::memcpy(block, code.data(), code.size());
@@ -2225,7 +2238,7 @@ inline bool Install() {
       std::vector<uint8_t> jump = {0xE9, 0, 0, 0, 0};
       const auto to_block = static_cast<int32_t>(block - (site + JUMP_SIZE));
       std::memcpy(jump.data() + 1, &to_block, sizeof(to_block));
-      halton_jitter.sample = reinterpret_cast<float*>(sample);
+      halton_jitter.sample = reinterpret_cast<uint64_t*>(sample);
       halton_jitter.patch.address = site;
       halton_jitter.patch.original = std::vector<uint8_t>(site, site + JUMP_SIZE);
       halton_jitter.patch.replacement = std::move(jump);
