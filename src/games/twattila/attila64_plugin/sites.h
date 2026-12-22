@@ -181,6 +181,8 @@ enum SiteLabel : uint8_t {
   LABEL_HAS_ITEMS_3418DBB,
   LABEL_HAS_ITEMS_3418E62,
   LABEL_FLAG_AHEAD_32A9B90,
+  LABEL_SOLDIERS_AHEAD_A5AA70,
+  LABEL_PART_COPY_33F2907,
   LABEL_LIGHT_FRAME_ENTRY,
   LABEL_LIGHT_PLAIN_ENTRY,
   LABEL_LIGHT_ANIMATED_ENTRY,
@@ -191,6 +193,8 @@ enum SiteLabel : uint8_t {
   LABEL_RIGID_PART_ADD_2,
   LABEL_SOLDIER_COLOUR_LOOP,
   LABEL_SOLDIER_DEPTH_LOOP,
+  LABEL_FORMATION_SORT_ENTRY,
+  LABEL_STEP_PIECES_FETCH,
   LABEL_COUNT
 };
 inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
@@ -231,9 +235,10 @@ inline constexpr std::array<const char*, LABEL_COUNT> LABEL_WORDS = {
     "SORT_CALL_35142DD", "SORT_CALL_350E86D", "SORT_CALL_351A97D", "PB_ENTRY_6B7F50",
     "PB_ENTRY_6877B0", "RIGID_WRITE_ENTRY", "STLF_DCD0EB", "STLF_DCD785",
     "STLF_DCD83E", "HAS_ITEMS_3418C2C", "HAS_ITEMS_3418CF9", "HAS_ITEMS_3418DBB",
-    "HAS_ITEMS_3418E62", "FLAG_AHEAD_32A9B90", "LIGHT_FRAME_ENTRY", "LIGHT_PLAIN_ENTRY",
-    "LIGHT_ANIMATED_ENTRY", "LIGHT_DEFINITION_ENTRY", "SOLDIER_SUBMIT_ENTRY", "SKINNED_ADD_ENTRY",
-    "RIGID_PART_ADD_1", "RIGID_PART_ADD_2", "SOLDIER_COLOUR_LOOP", "SOLDIER_DEPTH_LOOP",
+    "HAS_ITEMS_3418E62", "FLAG_AHEAD_32A9B90", "SOLDIERS_AHEAD_A5AA70", "PART_COPY_33F2907",
+    "LIGHT_FRAME_ENTRY", "LIGHT_PLAIN_ENTRY", "LIGHT_ANIMATED_ENTRY", "LIGHT_DEFINITION_ENTRY",
+    "SOLDIER_SUBMIT_ENTRY", "SKINNED_ADD_ENTRY", "RIGID_PART_ADD_1", "RIGID_PART_ADD_2",
+    "SOLDIER_COLOUR_LOOP", "SOLDIER_DEPTH_LOOP", "FORMATION_SORT_ENTRY", "STEP_PIECES_FETCH",
 };
 
 // HOOK: a function's first whole instructions, replaced by the loader's entry hook. PATCH: one instruction's
@@ -276,7 +281,7 @@ struct Site {
   std::array<uint8_t, (2 * SITE_MARGIN) + SITE_MAX_LENGTH> window = {};
 };
 
-inline constexpr std::array<Site, 160> SITES = {{
+inline constexpr std::array<Site, 164> SITES = {{
     {
         .address = 0x3416d50,
         .length = 5,
@@ -2228,6 +2233,32 @@ inline constexpr std::array<Site, 160> SITES = {{
         },
     },
     {
+        .address = 0xa5aa70,
+        .length = 13,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_SOLDIERS_AHEAD_A5AA70,
+        .kind = SITE_RAW_STUB,
+        .group = LABEL_SOLDIERS_AHEAD_A5AA70,
+        .window = {
+            0x5c, 0x66, 0x66, 0x66, 0x66, 0x66, 0x66, 0x2e, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x48, 0x8b, 0x3b, 0x48, 0x8b, 0x43, 0x08, 0x89, 0xe9, 0x48, 0x8b, 0x40, 0x08, 0x8b, 0x04, 0x88,
+            0x48, 0x8b, 0x8f, 0x88, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x34, 0xc1, 0x48, 0x8d, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x33f2907,
+        .length = 12,
+        .row = ROW_GAME_CODE,
+        .label = LABEL_PART_COPY_33F2907,
+        .kind = SITE_RAW_STUB,
+        .group = LABEL_PART_COPY_33F2907,
+        .window = {
+            0x48, 0x89, 0x8c, 0x24, 0xc8, 0x00, 0x00, 0x00, 0x8b, 0x40, 0x04, 0x48, 0x89, 0x44, 0x24, 0x70,
+            0x49, 0x8b, 0x47, 0x4d, 0x48, 0x89, 0x84, 0x24, 0xed, 0x02, 0x00, 0x00, 0x41, 0x0f, 0x10, 0x47,
+            0x40, 0x0f, 0x29, 0x84, 0x24, 0xe0, 0x02, 0x00, 0x00, 0x41, 0x0f, 0x10, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
         .address = 0x3321940,
         .length = 10,
         .row = ROW_LIGHT_ID,
@@ -2355,6 +2386,32 @@ inline constexpr std::array<Site, 160> SITES = {{
             0x67, 0xb1, 0x54, 0x03, 0x00, 0x00, 0x00, 0x00, 0x72, 0xb1, 0x54, 0x03, 0x00, 0x00, 0x00, 0x00,
             0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x83, 0xec, 0x78, 0x45, 0x89,
             0xc7, 0x89, 0xcd, 0x48, 0x89, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x7453c0,
+        .length = 5,
+        .row = ROW_FORMATION_SORT,
+        .label = LABEL_FORMATION_SORT_ENTRY,
+        .kind = SITE_HOOK,
+        .group = LABEL_FORMATION_SORT_ENTRY,
+        .window = {
+            0xc0, 0x41, 0x89, 0x04, 0x24, 0x5b, 0x41, 0x5c, 0x41, 0x5d, 0x41, 0x5e, 0x41, 0x5f, 0xc3, 0x90,
+            0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x53, 0x48, 0x81, 0xec, 0xc8, 0x00, 0x00,
+            0x00, 0xf3, 0x0f, 0x11, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        },
+    },
+    {
+        .address = 0x5dfbd7,
+        .length = 4,
+        .row = ROW_STEP_PIECES_FIRST,
+        .label = LABEL_STEP_PIECES_FETCH,
+        .kind = SITE_PATCH,
+        .group = LABEL_STEP_PIECES_FETCH,
+        .window = {
+            0x85, 0xc9, 0x74, 0x6d, 0x44, 0x0f, 0xb6, 0xf0, 0x90, 0x4c, 0x89, 0xff, 0x44, 0x89, 0xf6, 0xe8,
+            0x15, 0x8d, 0x10, 0x00, 0x48, 0x89, 0xc5, 0x48, 0x85, 0xed, 0x74, 0x4d, 0x48, 0x8b, 0x5d, 0x20,
+            0x48, 0x8b, 0x45, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         },
     },
 }};
@@ -2553,7 +2610,7 @@ struct HeldRange {
   uint64_t span_hash = 0;
   uint64_t whole_hash = 0;
 };
-inline constexpr std::array<HeldRange, 101> HELD_RANGES = {{
+inline constexpr std::array<HeldRange, 103> HELD_RANGES = {{
     {.lo = 0x3009b90, .hi = 0x3009c43, .row = ROW_GAME_CODE, .label = LABEL_HALF_ENTRY, .span_hash = 0x60bdddb446795942, .whole_hash = 0xeb2efd4ede0b8a3a},
     {.lo = 0x32d9d49, .hi = 0x32da032, .row = ROW_GAME_CODE, .label = LABEL_SPRITE_ROWS, .span_hash = 0x8d9bee2c05a30924, .whole_hash = 0x71aed05d902f839e},
     {.lo = 0x32d93a0, .hi = 0x32d9593, .row = ROW_SPRITE_SHADOWS, .label = LABEL_SPRITE_SHADOWS, .span_hash = 0xcaff5de53229ebd4, .whole_hash = 0x7e8cfae6157847ac},
@@ -2563,6 +2620,8 @@ inline constexpr std::array<HeldRange, 101> HELD_RANGES = {{
     {.lo = 0x3418dbb, .hi = 0x3418dcb, .row = ROW_GAME_CODE, .label = LABEL_HAS_ITEMS_3418DBB, .span_hash = 0x6923a3f90f546de4, .whole_hash = 0xb4bca97fd4bdd1fd},
     {.lo = 0x3418e62, .hi = 0x3418e72, .row = ROW_GAME_CODE, .label = LABEL_HAS_ITEMS_3418E62, .span_hash = 0x6923a3f90f546de4, .whole_hash = 0xb4bca97fd4bdd1fd},
     {.lo = 0x32a9b6a, .hi = 0x32a9cb6, .row = ROW_GAME_CODE, .label = LABEL_FLAG_AHEAD_32A9B90, .span_hash = 0x8dd049614cf52a28, .whole_hash = 0x90843f7e46c50bd0},
+    {.lo = 0xa5aa70, .hi = 0xa5aac3, .row = ROW_GAME_CODE, .label = LABEL_SOLDIERS_AHEAD_A5AA70, .span_hash = 0xd09728dfd0e7388b, .whole_hash = 0x7ca0c381f61c83be},
+    {.lo = 0x33f2907, .hi = 0x33f2ae5, .row = ROW_GAME_CODE, .label = LABEL_PART_COPY_33F2907, .span_hash = 0x683221e133c5aa2d, .whole_hash = 0xd5922a7d738a2d51},
     {.lo = 0x846f6f, .hi = 0x846f99, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_846F6F, .span_hash = 0xec66be9ccd114bc0, .whole_hash = 0xb061bca317a8ffe9},
     {.lo = 0x847073, .hi = 0x84709d, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_847073, .span_hash = 0xbf5dda0fd4200087, .whole_hash = 0xcf95a1f8ef686e42},
     {.lo = 0x84718f, .hi = 0x8471b9, .row = ROW_GAME_CODE, .label = LABEL_X87_ATAN2_84718F, .span_hash = 0x812c4784fe073676, .whole_hash = 0x668c5014efb20b33},
@@ -3075,6 +3134,14 @@ inline constexpr std::array<SoundRange, 6> SOUND_RANGES = {{
     {.lo = 0x3726170, .field = 0x37261ab, .hi = 0x37261af, .hash = 0x14758d33cc51d4c3},
     {.lo = 0x3726222, .field = 0x372627a, .hi = 0x372627e, .hash = 0xd07a689e565944c6},
     {.lo = 0x37262f0, .field = 0x372632d, .hi = 0x3726331, .hash = 0x4e50eab064ff7702},
+}};
+
+// The step pieces row (step_pieces.hpp): the code its one site (the rel32 of the wait loop's fetch) stands on: from the lock
+// under which the battle step appends its own pieces to the end of the loop that waits for them, then the fetch behind
+// its first five bytes. Hashed as SOUND_RANGES.
+inline constexpr std::array<SoundRange, 2> STEP_PIECES_RANGES = {{
+    {.lo = 0x5df9a5, .field = 0x5dfbd7, .hi = 0x5dfc38, .hash = 0xcdec106b51237801},
+    {.lo = 0x6e88f5, .field = 0x6e89fd, .hi = 0x6e89fd, .hash = 0x4042fdbb65bfeef4},
 }};
 
 // The game's parallel effect update (hooks.hpp EffectWalkEntry). The entries the loader guards it with (its particle
