@@ -226,9 +226,10 @@ static std::vector<ID3D11ComputeShader*>* pick_log = nullptr;
 //   mov_sat rN.c, rN.c past the last read of the atlas (g_tShadowBuffer, g_tHardShadowBuffer_SM41; where both cascades
 //   and their fades end, outside every branch in each such build), mul_sat rN.c, rN.c, rT.xxxx as Attila's.
 // - With lighting_VS_PS (the RDEF's slot for it; its sun colour at c`colour_register`, Attila's and the others' c1,
-//   Pharaoh's c3): every read of that register from rC (one more temp), the colour x the filter at t50 (Coloured Shadows:
-//   light through cloth and sails), before rT's ld: ld rC.xyzw, rT.xyzw, t50.xyzw / mad rC.xyz, rC.xyzx, l(-1), l(1) /
-//   mul rC.xyz, rC.xyzx, cbL[colour_register].xyzx. None when one reads it relatively or its w.
+//   Pharaoh's c3): every read of that register (`end_site`: but the fog's) from rC (one more temp), the colour x the
+//   filter at t50 (Coloured Shadows: light through cloth and sails), before rT's ld: ld rC.xyzw, rT.xyzw, t50.xyzw /
+//   mad rC.xyz, rC.xyzx, l(-1), l(1) / mul rC.xyz, rC.xyzx, cbL[colour_register].xyzx. None when one reads it relatively
+//   or its w.
 // - Else (Warhammer III's shadow mask): rT first, and after each read of the texture named t_shadow (ld / sample) the
 //   same mul.
 // - A forward pass reading the sun's shadow map (`forward`: Attila's under Ray-Traced Shadows Only) as Troy's.
@@ -2302,7 +2303,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
 // occlusion at t49 too (each comparison x (1 - t49 at the pixel); t49 unbound reads 0: the game's shadow); their draws
 // bind it themselves (Attila: rt_scene::InstallShadowReaders, under Ray-Traced Shadows Only). After Install.
 // `declare_position`: Patch's (their SV_Position's xy declared first; Warhammer's forward-lit units). `end_site`: Patch's
-// (at the shadow's end, every shadow build; Attila's, with declare_position).
+// (at the shadow's end, every shadow build, the fog in the sun's own colour; Attila's, with declare_position).
 inline void PatchForwardShadows(std::span<const uint32_t> hashes, bool declare_position = false, bool end_site = false) {
   const std::unique_lock lock(internal::runtime.mutex);
   internal::runtime.forward_hashes.insert(internal::runtime.forward_hashes.end(), hashes.begin(), hashes.end());

@@ -39,7 +39,7 @@
 //   W8 (the fog keeps the sun's own colour: every row with a fog read, the 240 readers and the 545 shadowless rows below): fog
 //   on (the frames' fog constants), visibility 1, t50 = 0.25: equal to the test-only reference (the unpatched bytes with
 //   sun_colour x 0.75 at the census's sun-term reads alone, the fog's read kept) <= 1e-6; controls: the reference at t50 = 0
-//   equals the game, at 0.25 it moves the picture (an OIT row whose node words are too coarse for it is named); must fail: the tint at every read, the fog's too (Patch on a copy of the
+//   equals the game, at 0.25 it moves the picture (an OIT row whose node words are too coarse for that: at 1, the bar there too); must fail: the tint at every read, the fog's too (Patch on a copy of the
 //   bytes whose RDEF calls the fog's buffer another name) > 1e-3 from the reference on rev 2.3.1 SH-3's 38 rows and the extra
 //   2E9F5935, the other rows' number printed.
 //   W8T (every row the patch gives t50's tint): the same bar on the rows without a fog read (their reference tints every
@@ -979,15 +979,19 @@ ComPtr<ID3D11PixelShader> Shader(std::span<const uint8_t> code) {
 // W8's and W8T's shaders of one row beside its patch.
 struct TintShaders {
   ComPtr<ID3D11PixelShader> reference;  // the sun terms' reads x (1 - W8_TINT), the fog's kept
+  ComPtr<ID3D11PixelShader> reference_whole;  // an OIT row's (4 to 5 bits a channel in its node words): the same at t50 = 1
   // With a fog read alone: the reference at t50 = 0, and the two forms with the tint at every read.
   ComPtr<ID3D11PixelShader> reference_zero;
   ComPtr<ID3D11PixelShader> every_reference;
   ComPtr<ID3D11PixelShader> every_patch;
 };
 
-TintShaders MakeTintShaders(const std::vector<uint8_t>& code, bool shadowless) {
+TintShaders MakeTintShaders(const std::vector<uint8_t>& code, bool shadowless, bool oit) {
   uint32_t fog_reads = 0;
   TintShaders shaders = {.reference = Shader(SunTermsTinted(code, W8_TINT, &fog_reads))};
+  if (oit) {
+    shaders.reference_whole = Shader(SunTermsTinted(code, 1.f, &fog_reads));
+  }
   if (fog_reads != 0) {
     shaders.reference_zero = Shader(SunTermsTinted(code, 0.f, &fog_reads));
     shaders.every_reference = Shader(SunTermsTinted(code, W8_TINT, &fog_reads, true));
@@ -1009,6 +1013,11 @@ TintDraws DrawTint(const Frame& frame, const TintShaders& shaders, ID3D11PixelSh
   const auto reference = Run(frame, shaders.reference.Get(), Atlas::LIT, -1.f, true);
   const auto ours = Run(frame, patched, Atlas::LIT, 0.f, true, W8_TINT);
   TintDraws draws = {.bar = Compare(ours, reference), .control = Compare(reference, game_lit)};
+  if (shaders.reference_whole && draws.bar.values == 0 && draws.control.values == 0) {
+    const auto whole = Run(frame, shaders.reference_whole.Get(), Atlas::LIT, -1.f, true);
+    draws.bar = Compare(Run(frame, patched, Atlas::LIT, 0.f, true, 1.f), whole);
+    draws.control = Compare(whole, game_lit);
+  }
   if (shaders.reference_zero) {
     draws.zero = Compare(Run(frame, shaders.reference_zero.Get(), Atlas::LIT, -1.f, true), game_lit);
     draws.every_reference = Compare(ours, Run(frame, shaders.every_reference.Get(), Atlas::LIT, -1.f, true));
@@ -1225,7 +1234,7 @@ int Draws(const std::filesystem::path& site_rows, const std::filesystem::path& d
     // W8 and W8T: t50's tint against the reference.
     TintShaders tint_shaders;
     if (tint || fog_row) {
-      tint_shaders = MakeTintShaders(code, false);
+      tint_shaders = MakeTintShaders(code, false, kind.starts_with("OIT_FOLIAGE"));
       if (!tint_shaders.reference || (fog_row && !(tint_shaders.reference_zero && tint_shaders.every_reference && tint_shaders.every_patch))) {
         fail("W8: a reference not made");
         tint_shaders = {};
@@ -1363,7 +1372,7 @@ int Draws(const std::filesystem::path& site_rows, const std::filesystem::path& d
     missed(!full || result.w3, "W3 CONTROL: the reference at v 0.5 moves the lit game by 1e-5 or less (at most:" + w3_moves + ")");
     missed(!full || result.w3_reach, "W3 MUST-FAIL: a visibility 0.0001 off passes W3's bar");
     missed(!full || result.w3_picture, "W3P MUST-FAIL: the picture with x and y exchanged, or one texel off, passes");
-    missed(result.w8_tint || kind.starts_with("OIT_FOLIAGE"), "W8 CONTROL: t50's tint moves nothing");
+    missed(result.w8_tint, "W8 CONTROL: t50's tint moves nothing");
     if (reader.m) {
       missed(result.w4, "W4: today's scale passes W3");
       notes.push_back(std::format("W4: today's scale fails W3 {}, W1 {}", result.w4 ? "yes" : "NO", w4_w1 ? "yes" : "no"));
@@ -1399,7 +1408,7 @@ int Draws(const std::filesystem::path& site_rows, const std::filesystem::path& d
     const auto code = ReadBytes(files[row.hash]);
     const auto game = Shader(code);
     const auto ours = Shader(ambient_patch::Patch(code, true, 1, true, true, true));
-    const TintShaders tint_shaders = MakeTintShaders(code, true);
+    const TintShaders tint_shaders = MakeTintShaders(code, true, row.family == twattila::forward_census::ForwardFamily::OIT_FOLIAGE);
     if (!game || !ours || !tint_shaders.reference || !tint_shaders.reference_zero || !tint_shaders.every_reference || !tint_shaders.every_patch) {
       std::printf("  %08X shadowless: a shader not made: FAIL\n", row.hash);
       ++failures;
@@ -1448,7 +1457,7 @@ int Draws(const std::filesystem::path& site_rows, const std::filesystem::path& d
       }
     }
     if (!result.w1) fail("W1 CONTROL: t49 at visibility 0 equal");
-    if (!result.w8_tint && row.family != twattila::forward_census::ForwardFamily::OIT_FOLIAGE) fail("W8 CONTROL: t50's tint moves nothing");
+    if (!result.w8_tint) fail("W8 CONTROL: t50's tint moves nothing");
     std::printf("  %08X %s: %sW8: the every-read tint %.3g from the reference\n", row.hash, row.kind == ForwardKind::TWIN ? "twin" : "never shadowed",
                 text.c_str(), result.w8_most);
   }
@@ -1548,7 +1557,7 @@ int Draws(const std::filesystem::path& site_rows, const std::filesystem::path& d
       fog_every += row.result.w8 ? 1 : 0;
       fog_every_reference += row.result.w8_every ? 1 : 0;
     }
-    const bool fog_short = only.empty() && fog_drawn != FOG_ROWS[set];
+    const bool fog_short = (only.empty() && fog_drawn != FOG_ROWS[set]) || (all && fog_every != FOG_ROWS[set]);
     std::printf("  W8, the rows with a fog read: %u of %u drawn, %u with a bar failure; W1's must-fail fires on %u, the reference moves %u%s, the every-read"
                 " tint is over 1e-3 on %u, its reference fails W8's bar on %u%s\n",
                 fog_drawn, FOG_ROWS[set], fog_failed, fog_shadow, fog_moved, unmoved.empty() ? "" : std::format(" (not{})", unmoved).c_str(), fog_every, fog_every_reference, fog_short ? ": FAIL" : "");
