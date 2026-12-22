@@ -524,6 +524,8 @@ int main(int argc, char** argv) {
   const auto number_buffer = MakeBuffer(numbers.data(), static_cast<UINT>(numbers.size() * 4), D3D11_BIND_VERTEX_BUFFER, 0, D3D11_USAGE_IMMUTABLE);
   const auto every_vertex = MakeBuffer(numbers.data(), static_cast<UINT>(numbers.size() * 4), D3D11_BIND_INDEX_BUFFER, 0, D3D11_USAGE_IMMUTABLE);
   constexpr std::array<uint32_t, 16> ZEROS = {};
+  const std::vector<float> one_values(numbers.size(), 1.f);
+  const auto ones = MakeBuffer(one_values.data(), static_cast<UINT>(one_values.size() * 4), D3D11_BIND_VERTEX_BUFFER);
   const auto zeros = MakeBuffer(ZEROS.data(), sizeof(ZEROS), D3D11_BIND_VERTEX_BUFFER);
 
   // The rows: three soldiers over each other, random ones, recorded places. The buffer is dynamic, as the game's, and filled in two steps: thrown away and
@@ -1135,30 +1137,30 @@ int main(int argc, char** argv) {
       both(game, false);
       both(drawn, true);
       judge(drawn, 1, {.arm = "back", .name = job.name});
-      // Planted: slot 15 keeps our numbers, the layout is the game's again.
-      clear(drawn);
-      add_draw(drawn, first);
-      const auto keep = [&](bool layout) {
-        // add_draw binds everything; what is not put back is bound again over it by a draw of its own.
+      // Slot 15 keeps our numbers, the layout is the game's again: a small whole number read as a float is below the smallest normal one, so nothing shows
+      // (only told). Planted: ones there (the input is read), and our layout kept.
+      const auto keep = [&](ID3D11Buffer* slot_15, bool layout) {
+        clear(drawn);
+        add_draw(drawn, first);
         const std::array<ID3D11RenderTargetView*, 8> targets = targets_of(drawn);
         context->OMSetRenderTargets(static_cast<UINT>(targets.size()), targets.data(), drawn.depth.Get());
         second.source.base_vertex = meshes[1].base_vertex;
         bind(second.source);
         constexpr UINT FOUR = 4;
         constexpr UINT FROM = 40;
-        context->IASetVertexBuffers(15, 1, number_buffer.GetAddressOf(), &FOUR, &FROM);
+        context->IASetVertexBuffers(15, 1, &slot_15, &FOUR, &FROM);
         if (layout) context->IASetInputLayout(number_layout.Get());
         context->VSSetShader(second.vertex, nullptr, 0);
         context->DrawIndexedInstanced(meshes[1].index_count, second.source.instances, meshes[1].first_index, meshes[1].base_vertex, 0);
         context->OMSetRenderTargets(0, nullptr, nullptr);
         context->Flush();
       };
-      keep(false);
-      judge(drawn, 1, {.arm = "CONTROL slot 15 not put back", .name = job.name});
+      keep(number_buffer.Get(), false);
+      judge(drawn, 1, {.arm = "slot 15 not put back", .name = job.name});
+      keep(ones.Get(), false);
+      judge(drawn, 1, {.arm = "CONTROL ones in slot 15", .name = job.name});
       if (!debug) {  // a linkage error in the debug layer, as it has to be
-        clear(drawn);
-        add_draw(drawn, first);
-        keep(true);
+        keep(number_buffer.Get(), true);
         judge(drawn, 1, {.arm = "CONTROL the layout not put back", .name = job.name});
       }
     }
@@ -1284,6 +1286,10 @@ int main(int argc, char** argv) {
     if (sum.targets != 0) text += ", parts " + std::to_string(sum.targets);
     if (sum.empty != 0) text += "; " + std::to_string(sum.empty) + " draws show too little";
     if (!sum.first.empty()) text += "; first: " + sum.first;
+    if (arm == "slot 15 not put back") {
+      std::printf("ONLY %s\n", text.c_str());
+      continue;
+    }
     const bool shown = (arm.starts_with("recorded") ? sum.empty * 20 <= sum.draws : sum.empty == 0);  // a small part may lie outside
     say((control ? sum.bad == sum.draws : sum.bad == 0) && shown, (control ? "must fail in every draw: " : "") + text);
   }
