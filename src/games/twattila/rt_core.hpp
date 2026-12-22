@@ -209,7 +209,7 @@ struct Settings {
   bool reuse_lean = false;
   // Near ReSTIR Reuse (Experimental, with Path Tracing; bridge RT_PATH_REUSE_NEAR): three neighbours within half the reach.
   bool reuse_near = false;
-  // Balanced ReSTIR Light (Experimental, with Path Tracing; bridge RT_PATH_REUSE_BALANCED): 0 Off; 1 Basic, RTXDI's Basic bias
+  // Balanced ReSTIR Light (with Path Tracing; bridge RT_PATH_REUSE_BALANCED): 0 Off; 1 Basic, RTXDI's Basic bias
   // correction in ReSTIR GI's spatial merge, a sample's stored light kept when its history is checked again; 2 Raytraced, its
   // ray-traced bias correction instead (RT_PATH_REUSE_BALANCED_RAYTRACED too; both of them RTXDI's own passes at the other
   // ReSTIR rows' defaults, dlaa_helper/rt_gi_bridge.hlsli: the notes below are the helper's own reuse's). Basic by default (R-1817; Basic is RTXDI

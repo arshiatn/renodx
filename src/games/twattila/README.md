@@ -84,6 +84,8 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   ones that matter most. Now every torch counts.
 - Changed: **Torch and Fire Shadows** without ray tracing, at 100% render scale: the skipping of torches too far away to
   matter now works in those night battles too. It switched itself off there before.
+- Fixed: **Torch and Fire Shadows** without ray tracing chose among the first 4,096 torches and fires alone, so in a big
+  night battle strong ones near you could be left without a shadow. Now all of them count.
 - New (64-bit, off by default): **Path-Traced Torch Light (Experimental)**, NVIDIA's RTXDI: where many torches and fires
   overlap, a few rays picked among all of them light a pixel. Set Torch and Fire Shadow Lights to 128 for it: at 32 it
   hardly changes the picture. Torch light then has no ambient occlusion, as in NVIDIA's form, so corners near torches are

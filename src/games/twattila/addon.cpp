@@ -4261,6 +4261,7 @@ void ConfigureAddon() {
         .plugin_row = PluginRow::BONE_FLUSH,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SOLDIER_PACK,
     });
+    // Greyed while Soldier Runs is on: its marks load the same data.
     add_switch_row({
         .key = "ListWarm",
         .binding = &list_warm_row,
@@ -4270,6 +4271,7 @@ void ConfigureAddon() {
                    "+ Can cut CPU waiting in big battles. - Does nothing while Soldier Runs is on.",
         .plugin_row = PluginRow::LIST_WARM,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::LIST_WARM,
+        .is_enabled = [] { return soldier_runs_row == 0.f || !GameCodeRowShown(PluginRow::SOLDIER_RUNS); },
     });
     add_switch_row({
         .key = "SoldierRuns",
@@ -4277,7 +4279,7 @@ void ConfigureAddon() {
         .default_value = SOLDIER_RUNS_ROW_DEFAULT,
         .label = "Soldier Runs (restart)",
         .tooltip = "Prepares soldier draws on several cores.\n"
-                   "+ Less main-thread time in big battles, same picture.",
+                   "+ Less main-thread time in big battles, same picture. - A little more work for the other cores.",
         .plugin_row = PluginRow::SOLDIER_RUNS,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SOLDIER_RUNS,
     });
@@ -4300,7 +4302,7 @@ void ConfigureAddon() {
         .default_value = 0.f,
         .label = "Cached Particle Count (Experimental, restart)",
         .tooltip = "Counts effect particles on another CPU thread. Same picture.\n"
-                   "+ Less CPU work in battles with many effects. - Uses one more thread.",
+                   "+ Less main-thread time in battles with many effects. - Uses one more thread.",
         .plugin_row = PluginRow::PARTICLE_SUM,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::CACHED_PARTICLE_COUNT,
     });

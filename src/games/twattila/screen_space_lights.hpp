@@ -34,8 +34,7 @@
 // LIGHT_FORMS_LENGTH, light_forms_timed_length and light_forms_culled_length) the pick is sss_lights_reach (each light's
 // cull radius R_j too) and the march R-817's sss_bend_lights* forms; below it, and in games without those forms,
 // sss_lights (Attila's sss_lights_whole: of every light, not of the first 4096) and sss_bend_extended's light mode.
-// Positions one frame late, matched within
-// the hook's 0.25 m. D3D11.
+// Positions one frame late, matched within the hook's 0.25 m. D3D11.
 namespace twattila::screen_space_lights {
 
 using Microsoft::WRL::ComPtr;

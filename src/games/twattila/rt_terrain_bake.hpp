@@ -1132,8 +1132,9 @@ struct FrameOutput {
 };
 
 // The frame goes to the helper, after its join: nothing more is baked in it. `captured_rocks`: ray tracing's, by their depth draws.
-// None: the game drew no terrain join, so there is no terrain material for the hits. `last_was_read`: the helper took the last
-// frame's (its request was answered); else it may hold none of it.
+// None: the game drew no terrain join, so there is no terrain material for the hits. `last_was_read`: the helper
+// that runs now took the last frame's (its request was answered, and no new helper was started and no new set of textures
+// published since); else it may hold none of it.
 inline std::optional<FrameOutput> EndFrame(std::span<const RockKey> captured_rocks, bool last_was_read) {
   using internal::Fault;
   auto& runtime = internal::runtime;

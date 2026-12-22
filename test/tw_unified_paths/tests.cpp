@@ -455,10 +455,10 @@ struct PageRows {
   std::vector<renodx::utils::settings::Setting*> settings;
   page::Bindings bindings;
 };
-static PageRows& Page(bool with_river_mirror = true) {
+static PageRows& Page(bool with_river_mirror = true, bool fresh = false) {
   static PageRows shown;
-  // The page of a helper without water at hits: made anew each time, its rows kept to the end (they point into it).
-  PageRows& rows = (with_river_mirror ? shown : *new PageRows);
+  // The page of a helper without water at hits, or one whose rows are looked at: made anew each time, its rows kept to the end (they point into it).
+  PageRows& rows = (with_river_mirror && !fresh ? shown : *new PageRows);
   if (rows.settings.empty()) {
     namespace feature = twattila::feature_settings;
     feature::AppendSss(&rows.settings, &rows.shadows);
@@ -608,21 +608,32 @@ static bool RiverMirror(Scene* scene) {
   twattila::feature_settings::AaSliders aa_sliders;
   aa_sliders.method = 5.f;
   core::Sliders sliders;
+  std::optional<uint32_t> without;
   for (const float value : {0.f, 1.f, 0.f}) {
     sliders.river_mirror = value;
     scene->settings.river_real_water = core::SettingsOf(sliders, aa_sliders, 1.f).river_real_water;
     const Bounced frame = BounceFrame(scene, {});
     EXPECT(frame.trace.has_value() && ((frame.trace->scene & bridge_api::RT_SCENE_RIVER_REAL_WATER) != 0u) == (value == 1.f));
+    // Its own bit alone.
+    if (!without) {
+      without = frame.trace->scene;
+    }
+    EXPECT((frame.trace->scene ^ *without) == (value == 1.f ? bridge_api::RT_SCENE_RIVER_REAL_WATER : 0u));
   }
   const auto find = [](PageRows* rows) -> renodx::utils::settings::Setting* {
     const auto found = std::ranges::find(rows->settings, std::string("RayTracedRiverMirror"), &renodx::utils::settings::Setting::key);
     return (found == rows->settings.end()) ? nullptr : *found;
   };
-  PageRows& rows = Page();
+  PageRows& rows = Page(true, true);
   PageRows& helper_without = Page(false);
   renodx::utils::settings::settings = &rows.settings;
-  const auto* row = find(&rows);
-  EXPECT(find(&helper_without) == nullptr && row != nullptr && row->default_value == 0.f && row->labels.size() == 2 && !row->tooltip.empty());
+  auto* const row = find(&rows);
+  EXPECT(find(&helper_without) == nullptr && row != nullptr && row->default_value == 0.f && row->labels.size() == 2 && row->labels[1].starts_with("Real Water") && !row->tooltip.empty());
+  // The row moves that slider. (Whether it shows is not looked at: More Options opens as ImGui draws it.)
+  *row->binding = 1.f;
+  EXPECT(rows.rays.river_mirror == 1.f);
+  *row->binding = 0.f;
+  renodx::utils::settings::settings = &Page().settings;
   return true;
 }
 
