@@ -130,6 +130,11 @@ static uint32_t foliage_material_bit = 0;
 // the game makes its sun shaders.
 static uint32_t sun_colour_register = 1;
 
+// One read of the sun's colour under a rule of its own (Patch's `reads`): its power k (0 to 2) and floor f, the read x
+// (f + (1 - f) v)^k at the visibility v = 1 - t49. {1, 0}: the whole light once. A pair, spelled out in Patch's signature:
+// the tests take Patch's text alone.
+using SunRead = std::pair<uint8_t, float>;
+
 namespace internal {
 
 constexpr UINT MASK_SLOT = 49;      // the patched sun shaders' occlusion
@@ -251,10 +256,15 @@ static std::vector<ID3D11ComputeShader*>* pick_log = nullptr;
 //   lobe x s^2 + (SSS + 2 rim) x s). A `lobe_reads` row with a shadow of its own: empty. With `end_site` a shader with a
 //   shadow of its own too: that one stays as the game has it and the whole of the sun's light takes t49 once, as NVIDIA's
 //   visibility does (RTXPT PathTracerNEE.hlsli, Remix integrator_direct.slangh).
+// - `reads` (with `end_site` and `shadowless` alone): a rule (SunRead) for each read of the sun's colour in code order, the
+//   fog's counted too (its rule unused). In rC x rT's place each distinct one with a power gets a temp after rC,
+//   mad rT.y, rT.x, l(1 - f), l(f) (a floor) / mul rT.y, factor, factor (power 2) / mul rK.xyz, rC.xyzx, factor, and its
+//   reads that temp; power 0 reads rC, the sun's colour through t50's filter without the shadow. Another number of reads
+//   than the shader has: empty. None given: every read from rC x rT.
 // Empty: not such a shader.
 inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = false, uint32_t colour_register = 1,
                                   bool declare_position = false, bool end_site = false, bool shadowless = false,
-                                  uint32_t lobe_reads = 0) {
+                                  uint32_t lobe_reads = 0, std::span<const std::pair<uint8_t, float>> reads = {}) {
   using dxbc::OP_CUSTOMDATA;
   using dxbc::OP_DCL_GLOBAL_FLAGS;
   using dxbc::OP_DCL_TEMPS;
@@ -335,6 +345,13 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
   }
   const uint32_t lobe = (shadowless ? lobe_reads : 0u);
   uint32_t colour_reads = 0;
+  size_t sun_reads = 0;  // every read of the sun's colour so far, the fog's too: `reads`' order
+  std::vector<std::pair<uint8_t, float>> factors;  // `reads`' distinct ones with a power, a temp each after rC
+  for (const auto& read : reads) {
+    if (read.first != 0 && std::ranges::find(factors, read) == factors.end()) {
+      factors.push_back(read);
+    }
+  }
   bool coloured = lighting_slot != UINT32_MAX && colour_temp != UINT32_MAX;
   const auto declaration = [](uint32_t opcode) {
     return (opcode >= OP_DCL_RESOURCE && opcode <= OP_DCL_GLOBAL_FLAGS) || (opcode >= 143 && opcode <= 162) || opcode == OP_CUSTOMDATA;
@@ -368,6 +385,7 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
       const size_t operand_length = dxbc::ParseOperand(tokens, operand_at, at + length, &operand);
       if (operand_length == 0) break;
       const bool sun_colour = operand.type == TYPE_CONSTANT_BUFFER && operand.index[0] == lighting_slot && operand.index[1] == colour_register;
+      sun_reads += sun_colour ? 1 : 0;
       if (sun_colour && !fog_read) {
         const bool reads_w = (operand.mode == 1) ? std::ranges::any_of(std::array{0u, 2u, 4u, 6u}, [&](uint32_t shift) { return ((operand.select >> shift) & 3) == 3; })
                                                  : (operand.mode == 2 && operand.select == 3);
@@ -380,7 +398,14 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
         recoloured.push_back((tokens[operand_at] & ~((0xFFu << 12) | (3u << 20) | (0x3Fu << 22))) | (TYPE_TEMP << 12) | (1u << 20));
         recoloured.insert(recoloured.end(), tokens.begin() + static_cast<ptrdiff_t>(operand_at + 1),
                           tokens.begin() + static_cast<ptrdiff_t>(indices_at));
-        recoloured.push_back((colour_reads < lobe) ? colour_temp + 1 : colour_temp);
+        uint32_t from = (colour_reads < lobe) ? colour_temp + 1 : colour_temp;
+        if (!reads.empty()) {
+          if (sun_reads > reads.size()) return {};
+          if (const auto factor = std::ranges::find(factors, reads[sun_reads - 1]); factor != factors.end()) {
+            from = colour_temp + 1 + static_cast<uint32_t>(factor - factors.begin());
+          }
+        }
+        recoloured.push_back(from);
         ++colour_reads;
         changed = true;
       } else {
@@ -528,6 +553,7 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
       || (lobe != 0 && !on_colour)) {
     return {};
   }
+  if (!reads.empty() && (!end_site || !on_colour || lobe != 0 || sun_reads != reads.size())) return {};
 
   // Operands: temp with a write mask, any register with a swizzle, a 1-component immediate.
   const uint32_t temp = tokens[temps_at + 1];
@@ -535,7 +561,7 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
   const auto swizzled = [](uint32_t type, uint32_t index, uint32_t swizzle) {
     return std::array<uint32_t, 2>{2u | (1u << 2) | (swizzle << 4) | (type << 12) | (1u << 20), index};
   };
-  constexpr uint32_t XYXX = 0x04, XYZX = 0x24, XYZW = 0xE4, XXXX = 0x00;
+  constexpr uint32_t XYXX = 0x04, XYZX = 0x24, XYZW = 0xE4, XXXX = 0x00, YYYY = 0x55;
   constexpr uint32_t MINUS_ONE = 0xBF800000, ONE = 0x3F800000;
   const auto instruction = [](std::vector<uint32_t>* added, uint32_t opcode,
                               std::initializer_list<std::array<uint32_t, 2>> operands, uint32_t flags = 0) {
@@ -559,7 +585,24 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
                               {1u | (TYPE_IMMEDIATE << 12), ONE}});
   if (on_colour) {
     const uint32_t colour = temp + 1;
-    instruction(&load, OP_MUL, {masked(colour, 0b0111), swizzled(TYPE_TEMP, colour, XYZX), swizzled(TYPE_TEMP, temp, XXXX)});
+    if (reads.empty()) {
+      instruction(&load, OP_MUL, {masked(colour, 0b0111), swizzled(TYPE_TEMP, colour, XYZX), swizzled(TYPE_TEMP, temp, XXXX)});
+    }
+    uint32_t factor_temp = colour + 1;
+    for (const auto& [power, floor] : factors) {
+      uint32_t factor = XXXX;  // rT's component with it: x the visibility itself, y anything else
+      if (floor != 0.f) {
+        instruction(&load, OP_MAD, {masked(temp, 0b0010), swizzled(TYPE_TEMP, temp, factor),
+                                    {1u | (TYPE_IMMEDIATE << 12), std::bit_cast<uint32_t>(1.f - floor)}, {1u | (TYPE_IMMEDIATE << 12), std::bit_cast<uint32_t>(floor)}});
+        factor = YYYY;
+      }
+      if (power == 2) {
+        instruction(&load, OP_MUL, {masked(temp, 0b0010), swizzled(TYPE_TEMP, temp, factor), swizzled(TYPE_TEMP, temp, factor)});
+        factor = YYYY;
+      }
+      instruction(&load, OP_MUL, {masked(factor_temp, 0b0111), swizzled(TYPE_TEMP, colour, XYZX), swizzled(TYPE_TEMP, temp, factor)});
+      ++factor_temp;
+    }
     if (lobe != 0) {
       instruction(&load, OP_MUL,
                   {masked(colour + 1, 0b0111), swizzled(TYPE_TEMP, colour, XYZX), swizzled(TYPE_TEMP, temp, XXXX)});
@@ -615,7 +658,7 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
     if (slot == TINT_SLOT && !coloured) continue;
     declarations.insert(declarations.end(), {OP_DCL_RESOURCE | (3u << 11) | (4u << 24), (TYPE_RESOURCE << 12) | (1u << 20), slot, 0x5555});
   }
-  tokens[temps_at + 1] += (coloured ? 2 : 1) + (lobe != 0 ? 1 : 0);
+  tokens[temps_at + 1] += (coloured ? 2 : 1) + (lobe != 0 ? 1 : 0) + static_cast<uint32_t>(factors.size());
   tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(temps_at), declarations.begin(), declarations.end());
   tokens[1] = static_cast<uint32_t>(tokens.size());
   return dxbc::Write(code, program);
@@ -995,6 +1038,7 @@ struct Runtime {
   std::vector<uint32_t> position_hashes;  // forward_hashes patched with Patch's declare_position (PatchForwardShadows)
   std::vector<uint32_t> end_site_hashes;  // forward_hashes patched with Patch's end_site (PatchForwardShadows)
   std::vector<uint32_t> whole_light_hashes;  // forward_hashes patched with Patch's shadowless (PatchForwardShadows)
+  std::unordered_map<uint32_t, std::span<const SunRead>> sun_reads;  // Patch's `reads` by hash (SetForwardSunReads)
   DeviceObjects objects;
   uint32_t off_presents = 0;
   // Light Through Banners (InstallThin): the G-buffer colour's gamma for their colour, the frame their depth is of.
@@ -1719,12 +1763,14 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
                             && std::ranges::find(runtime.end_site_hashes, hash) != runtime.end_site_hashes.end();
       const bool whole_light = forward
                                && std::ranges::find(runtime.whole_light_hashes, hash) != runtime.whole_light_hashes.end();
+      const auto sun_reads = runtime.sun_reads.find(hash);
+      const bool ruled = whole_light && sun_reads != runtime.sun_reads.end();
       entry->second = Patch(code, forward, sun_colour_register, declare_position, end_site, shadowless || whole_light,
-                            (shadowless ? lobe_reads->second : 0u));
+                            (shadowless ? lobe_reads->second : 0u), (ruled ? sun_reads->second : std::span<const SunRead>()));
       std::stringstream s;
       s << "[Total War] Screen-space shadows: " << (forward ? "forward shader " : "sun shader ") << PRINT_CRC32(hash);
       if (entry->second.empty()) {
-        s << " has no shadow to patch.";
+        s << (ruled ? " does not read the sun's colour as its rule has it: not patched." : " has no shadow to patch.");
       } else {
         s << ((shadowless || whole_light) ? " patched on its sun colour" : " patched") << (shadowless ? " (a shadows-off build)." : ".");
       }
@@ -2329,6 +2375,12 @@ inline void PatchForwardShadows(std::span<const uint32_t> hashes, bool declare_p
   }
 }
 
+// Patch's `reads` for those of `hashes` that PatchForwardShadows patches on the whole light. `reads` stays the caller's.
+inline void SetForwardSunReads(std::span<const uint32_t> hashes, std::span<const SunRead> reads) {
+  const std::unique_lock lock(internal::runtime.mutex);
+  for (const uint32_t hash : hashes) internal::runtime.sun_reads.insert_or_assign(hash, reads);
+}
+
 inline void Uninstall() {
   renodx::utils::pipeline::UnregisterOnCreateCallback(internal::OnCreatePipeline);
   renodx::utils::command_action::Unregister(OnSunDraw);
@@ -2346,6 +2398,7 @@ inline void Uninstall() {
   internal::runtime.position_hashes.clear();
   internal::runtime.end_site_hashes.clear();
   internal::runtime.whole_light_hashes.clear();
+  internal::runtime.sun_reads.clear();
 }
 
 }  // namespace twattila::screen_space_shadows
