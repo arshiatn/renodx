@@ -422,6 +422,7 @@ int main(int argc, char** argv) {
     runtime.drawn.clear();
     runtime.captured_vertices = 0;
     ++runtime.frame;
+    runtime.camera_moving = true;
     context->Flush();
   };
   {
@@ -430,6 +431,9 @@ int main(int argc, char** argv) {
     runtime.settings.casters_out_of_view = casters_with_sun;
     runtime.frame = 100;
     runtime.traced_frame = 0;
+    // A placed mesh rests in some frames under a still camera, and this scene has one alone: no main-view capture at all then,
+    // which the shadow pass waits for (the game's terrain, dynamic, is captured every frame).
+    runtime.camera_moving = true;
     runtime.atlas_generation = bridge.rt_atlas_generation;
   }
   // A frame before the first: the main view alone (the shadow pass's test takes its camera).
