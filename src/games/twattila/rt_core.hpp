@@ -309,9 +309,10 @@ constexpr float WATER_SOFT_ROUGHNESS = 0.06f;
 // (rr_specular.hlsli ReflectRoughnessOf): water's raw roughness must stay below it, or the helper decodes it as a lobe's.
 static_assert(WATER_SOFT_ROUGHNESS < 0.08f);
 
-// Radiance Cache Detail's choice (0, 1, 2) as SHaRC's scene scale: 50 (RTX Remix's and the guide's), 40, 35 (RTXPT's).
+// Radiance Cache Detail's choice (0, 1, 2) as SHaRC's scene scale: 35 (RTXPT's), 40, 50 (RTX Remix's and the guide's). The order is
+// every game's saved choices'.
 inline float SharcSceneScale(float detail) {
-  return std::array{dlaa_bridge::RT_SHARC_SCENE_SCALE, 40.f, 35.f}[std::clamp(static_cast<size_t>(detail), size_t{0}, size_t{2})];
+  return std::array{35.f, 40.f, dlaa_bridge::RT_SHARC_SCENE_SCALE}[std::clamp(static_cast<size_t>(detail), size_t{0}, size_t{2})];
 }
 
 // A ray-traced effect on besides Specular Occlusion (Path-Traced Ambient and the paths come with the Light Bounce, smoke

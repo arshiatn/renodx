@@ -40,7 +40,7 @@ cbuffer Paths : register(b3) {
   uint sharc_downscale;        // one update path a block of downscale x downscale render pixels
   uint sharc_flags;            // SHARC_* (rt_sharc_bits.h)
   float sharc_too_bright;      // a sample's limit in means of the voxel it is handed to (0: none)
-  float sharc_cone_voxels;     // the read gate's ray cone in voxels (0: none)
+  float sharc_cone_voxels;     // RTXPT's read gate's ray cone in voxels (0: RTX Remix's gate)
   float sharc_radiance_scale;  // the update's fixed point: counts for 1 of light
   float3 sharc_last_camera;    // the last update's camera
   float2 sharc_jitter;         // this frame's pixel in every block (0 to 1)

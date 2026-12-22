@@ -3,7 +3,9 @@
 // touches it keeps today's update (the helper's half: test\tw_sharc_depth on the helper's branch). Checked in rt_scene.hpp
 // (the slider's default, the Setting's default_value and its two labels, the slider into RtSettings), rt_core.hpp (the
 // RtSettings default, the bit's term) and dlaa_bridge.h (128, the helper's value).
-// CONTROL: each rule against a mutant (the row on by default, the bit without SHaRC) must fail.
+// Radiance Cache Detail's saved choice keeps its meaning (R-2380): in every game with the row its labels are SharcSceneScale's
+// numbers in their order, 35, 40, 50 as always, and this add-on's row starts at 50, RTX Remix's and the helper's.
+// CONTROL: each rule against a mutant (the row on by default, the bit without SHaRC, the choices turned round) must fail.
 // tests.exe <repository>: exit 0 when every check passes and every CONTROL fails.
 #include <cstdio>
 #include <fstream>
@@ -57,6 +59,17 @@ bool CoreRules(const std::string& core) {
          && term > restir && term - restir < 600;
 }
 
+// The text of the Setting of `key` (up to the next one) says `labels` and, where given, `start`.
+bool DetailRow(const std::string& file, std::string_view key, std::string_view next_row, std::string_view start) {
+  const size_t at = file.find(key);
+  if (at == std::string::npos) return false;
+  const std::string_view row = std::string_view(file).substr(at, file.find(next_row, at + key.size()) - at);
+  return row.find("{\"35\", \"40\", \"50\"}") != std::string_view::npos && row.find(start) != std::string_view::npos;
+}
+constexpr std::string_view DETAIL_SCALES = "std::array{35.f, 40.f, dlaa_bridge::RT_SHARC_SCENE_SCALE}";
+constexpr std::string_view DETAIL_KEY = ".key = \"RayTracedSharcDetail\",";
+constexpr std::string_view DETAIL_CHOICE = "ray_choice(\"RayTracedSharcDetail\"";
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -85,5 +98,19 @@ int main(int argc, char** argv) {
   const bool controls_ok = control_default && control_setting && control_bit;
   std::printf("%s CONTROL: slider on by default %s, RtSettings on by default %s, bit without SHaRC %s (each must fail)\n", controls_ok ? "PASS" : "FAIL",
               control_default ? "fails" : "PASSES", control_setting ? "fails" : "PASSES", control_bit ? "fails" : "PASSES");
-  return (bit_ok && scene_ok && core_ok && controls_ok) ? 0 : 1;
+  const auto detail = [](const std::string& scene_text, const std::string& core_text) {
+    return Count(core_text, DETAIL_SCALES) == 1 && twattila::dlaa_bridge::RT_SHARC_SCENE_SCALE == 50.f && Count(scene_text, "float sharc_detail = 2.f;") == 1
+           && DetailRow(scene_text, DETAIL_KEY, "new renodx::utils::settings::Setting{", ".default_value = 2.f,");
+  };
+  const bool detail_ok = detail(scene, core);
+  std::printf("%s Radiance Cache Detail: 35, 40, 50 in every place, 50 to start with\n", detail_ok ? "PASS" : "FAIL");
+  bool others_ok = true;
+  for (const char* game : {"rysesonofrome", "twshogun2completeedition"}) {
+    others_ok = others_ok && DetailRow(ReadFile(repository + "/src/games/" + game + "/addon.cpp"), DETAIL_CHOICE, "ray_choice(", "");
+  }
+  std::printf("%s its rows in the other add-ons that send SharcSceneScale: the same three\n", others_ok ? "PASS" : "FAIL");
+  const bool control_detail = !detail(Replaced(scene, "{\"35\", \"40\", \"50\"}", "{\"50\", \"40\", \"35\"}"), core)
+                              && !detail(scene, Replaced(core, DETAIL_SCALES, "std::array{dlaa_bridge::RT_SHARC_SCENE_SCALE, 40.f, 35.f}"));
+  std::printf("%s CONTROL: its choices or their numbers turned round %s (must fail)\n", control_detail ? "PASS" : "FAIL", control_detail ? "fail" : "PASS");
+  return (bit_ok && scene_ok && core_ok && controls_ok && detail_ok && others_ok && control_detail) ? 0 : 1;
 }

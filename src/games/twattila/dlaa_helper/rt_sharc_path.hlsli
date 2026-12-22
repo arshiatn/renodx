@@ -5,8 +5,8 @@
 
 // The paths that read SHaRC Radiance Cache (rt_path.hlsli's PathRadiance in SHaRC's builds; rt_sharc.hlsli: compiled with
 // NVIDIA's SHaRC 1.8.3 headers, not part of this file), RTX Remix's order [NV: dxvk-remix a437ee8c src\dxvk\shaders\rtx:
-// RXu = pass\sharc\sharc_integrator_utilities.slangh, RXi = algorithm\integrator_indirect.slangh] with RTXPT's read gate as the
-// default and Remix's by a number [NV: RTXPT 303b408 Rtxpt\Shaders\PathTracer].
+// RXu = pass\sharc\sharc_integrator_utilities.slangh, RXi = algorithm\integrator_indirect.slangh] with its read gate, and
+// RTXPT's by a number [NV: RTXPT 303b408 Rtxpt\Shaders\PathTracer].
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_PATH_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_PATH_HLSLI_
 
@@ -37,9 +37,9 @@ PathCone ScreenCone(float depth, float density, float roughness) {
 }
 
 // The light a voxel at a path's hit knows (false: none), `ray_length` the ray's, `cone` the path's there. The ray is longer
-// than the voxel's diagonal, and the cone wider than sharc_cone_voxels voxels [NV: RTXPT PathTracerSHaRC.hlsli:274-279,
-// Rtxpt\Sharc\SharcIntegration.h:60]; with 0 the ray's footprint by the roughnesses met wider than a voxel [NV: RXu:251-262]. A
-// hit's glow is not the voxel's: 0 [NV: RXu:232].
+// than the voxel's diagonal, and its footprint by the roughnesses met wider than a voxel [NV: RXu:251-262]; with sharc_cone_voxels
+// over 0 the cone wider than that many voxels instead [NV: RTXPT PathTracerSHaRC.hlsli:274-279, Rtxpt\Sharc\SharcIntegration.h:60].
+// A hit's glow is not the voxel's: 0 [NV: RXu:232].
 bool CacheRead(float3 position, float3 normal, float ray_length, PathCone cone, float3 demodulation, out float3 light_there) {
   light_there = 0.f;
   const float voxel = SharcVoxelSize(position);

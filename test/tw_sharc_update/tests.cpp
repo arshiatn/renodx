@@ -1029,12 +1029,12 @@ int main(int argc, char** argv) {
     const double later = Mean(wide_closed.Read());
     const Changes lit = {{own_call, "1.f"}};
     gpu::Pass real_reader = reader_of(lit, true);
-    for (const float cone : {3.5f, 0.f}) {
+    for (const float cone : {0.f, 3.5f}) {
       judge(&wide_closed, &real_reader, {.bounces = 2, .sky = 0.f, .cone = cone, .frames = 8}, 1.0 + later, 0.005, "", std::format("the update's own voxels ({:.4f}), gate {}", later, (cone > 0.f) ? "RTXPT's" : "Remix's"));
     }
     const auto real_fault = [&](const std::string& name, const std::string& changed) {
       gpu::Pass reader = reader_of(also(lit, {{lookup, changed}}), true);
-      judge(&wide_closed, &reader, {.bounces = 2, .sky = 0.f, .cone = 3.5f, .frames = 8}, 1.0 + later, 0.005, name, "those voxels");
+      judge(&wide_closed, &reader, {.bounces = 2, .sky = 0.f, .frames = 8}, 1.0 + later, 0.005, name, "those voxels");
     };
     real_fault("a glow of 1 in the reader's hit", "  return SharcGetCachedRadiance(Sharc(), MakeSharcHit(position, normal, 1.f, demodulation), light_there, false);\n");
     real_fault("the reader's normal the other way", "  return SharcGetCachedRadiance(Sharc(), MakeSharcHit(position, -normal, 0.f, demodulation), light_there, false);\n");
@@ -1048,7 +1048,7 @@ int main(int argc, char** argv) {
     const Changes coloured = also(lit, {{"struct PathCone {", "#include \"room.hlsli\"\nstruct PathCone {"}, {"HitColour(position, normal)", "RoomColour(position)"}});
     for (const bool without : {false, true}) {
       gpu::Pass reader = reader_of(without ? also(coloured, {{"SharcDemodulation(colour), light_there)", "1.f, light_there)"}}) : coloured, true);
-      judge(&wide_closed, &reader, {.bounces = 2, .sky = 0.f, .numbers = demodulated, .cone = 3.5f, .frames = 8, .room = two}, 1.0 / 0.55, 0.02, without ? "the reader's colour factor left out" : "", "two colours in each voxel");
+      judge(&wide_closed, &reader, {.bounces = 2, .sky = 0.f, .numbers = demodulated, .frames = 8, .room = two}, 1.0 / 0.55, 0.02, without ? "the reader's colour factor left out" : "", "two colours in each voxel");
     }
 
     // Both gates, ray by ray: light 1 is an answer at the first hit. The expected answers in double.

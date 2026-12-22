@@ -119,7 +119,7 @@ struct Sliders {
   float path_ser = 0.f;
   float sharc = 0.f;
   float sharc_depth = 0.f;  // Radiance Cache Depth: 0 SHaRC's 2, 1 3
-  float sharc_detail = 0.f;  // Radiance Cache Detail: SHaRC's scene scale 50, 40 or 35
+  float sharc_detail = 2.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
   float reuse_lean = 1.f;
   float reuse_near = 1.f;
   float reuse_balanced = 1.f;
@@ -2982,12 +2982,12 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .key = "RayTracedSharcDetail",
           .binding = &sliders->sharc_detail,
           .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 0.f,
+          .default_value = 2.f,
           .label = "Radiance Cache Detail (Experimental)",
           .section = section,
           .tooltip = "Size of the radiance cache's cells. Higher: smaller cells, finer bounce light,\n"
                      "slower to fill. 50: RTX Remix's, 35: NVIDIA's path tracer's.",
-          .labels = {"50", "40", "35"},
+          .labels = {"35", "40", "50"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && sliders->sharc != 0.f; },
       },
       new renodx::utils::settings::Setting{

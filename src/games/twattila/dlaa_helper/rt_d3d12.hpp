@@ -7746,10 +7746,11 @@ class RtScene12 {
           }
           sharc_fill_ = fill;
           // What it runs with, said once a change (a job's proof of its arm).
-          slow_report_ += std::format("{}[TW ray tracing] sharc: scale {}, frames {} / {}, a path a {} x {} block, depth {}, too bright {}, forms {}, a voxel holds {}, read by a cone of {} voxels (0: the ray's footprint)",
+          slow_report_ += std::format("{}[TW ray tracing] sharc: scale {}, frames {} / {}, a path a {} x {} block, depth {}, too bright {}, forms {}, a voxel holds {}, read by {}",
                                       slow_report_.empty() ? "" : "\n", fill.scene_scale, fill.frames, fill.stale_frames, fill.downscale, fill.downscale,
                                       fill.depth_3 ? 3 : 2, fill.too_bright, fill.flags,
-                                      ((fill.flags & SHARC_WHOLE_LIGHT) != 0) ? "all light" : "later light", constants.sharc_cone_voxels);
+                                      ((fill.flags & SHARC_WHOLE_LIGHT) != 0) ? "all light" : "later light",
+                                      (constants.sharc_cone_voxels > 0.f) ? std::format("RTXPT's cone of {} voxels", constants.sharc_cone_voxels) : "RTX Remix's footprint");
         }
 #if defined(RENODX_RECORDER)
         sharc_recorded_.reset();
@@ -9385,13 +9386,13 @@ class RtScene12 {
     uint32_t reuse_tests = 0;  // REUSE_TEST_* (tests, and RT_PATH_REUSE_BALANCED's kept light; 0: none)
     float sharc_scene_scale = 0.f;  // rt_camera.hlsli: SHaRC's (rt_sharc.hlsli), a paths request's
     // SHaRC's other numbers (rt_camera.hlsli): RTX Remix's [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:94-140, .cpp:163],
-    // but for the read gate, RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:60; ATN 12-17]. RENODX_TW_SHARC_NUMBERS over them.
+    // its read gate too (cone 0; RTXPT's is 3.5 [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:60], an arm). RENODX_TW_SHARC_NUMBERS over them.
     uint32_t sharc_frames = 100;
     uint32_t sharc_stale_frames = 64;
     uint32_t sharc_downscale = 4;  // the update's dispatch takes it too
     uint32_t sharc_flags = 0;      // rt_sharc_bits.h
     float sharc_too_bright = 100.f;
-    float sharc_cone_voxels = 3.5f;
+    float sharc_cone_voxels = 0.f;
     float sharc_radiance_scale = 1000.f;
     std::array<float, 3> sharc_last_camera = {};
     std::array<float, 2> sharc_jitter = {};
