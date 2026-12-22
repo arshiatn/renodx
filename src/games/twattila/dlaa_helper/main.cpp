@@ -1234,7 +1234,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   const auto take_made_scene = [&](bool whole) {
     if (!scene_making.valid()) return true;
     if (whole) {
-      scene_making.wait();
+      // This wait has no limit (the game's requests are skipped meanwhile), so it says that it goes on (R-2595): with its
+      // processor time growing the driver compiles pipelines it does not know (40 to 75 s), without it the driver hangs.
+      while (scene_making.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
+        FILETIME created = {};
+        FILETIME exited = {};
+        FILETIME kernel = {};
+        FILETIME user = {};
+        GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user);
+        const auto seconds = [](FILETIME time) { return ((uint64_t{time.dwHighDateTime} << 32) | time.dwLowDateTime) / 10'000'000; };
+        LogWithTime(std::format("[TW DLAA helper] Ray tracing's device and pipelines still being made after {} s ({} s of processor time).",
+                                ms_since(scene_making_started) / 1000, seconds(kernel) + seconds(user))
+                        .c_str());
+      }
     } else if (scene_making.wait_until(scene_making_started + SCENE_MAKING_WAIT) != std::future_status::ready) {
       return false;
     }
