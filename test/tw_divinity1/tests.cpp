@@ -36,7 +36,8 @@
 // 7. V35 FIT: PsychoV35's Contrast, Shadows, Saturation, Highlight Contrast and Shadow Contrast minimax-fitted to the
 //    game's SDR below white with R1's traced save constants; shared.h DIVINITY_V35_* within 5 % and within 0.5 % of the
 //    fit's best, PsychoV35's highlights within 15 % at 1000 / 203 (the guard) and 20 % at 2500 / 275; controls: Musa's
-//    own sliders must fail the 5 %, HDR (Extended) must be the game's grey. The menu's constants: a report.
+//    own sliders must fail the 5 %, HDR (Extended) must be the game's grey. The menu's constants: a report. The search takes
+//    minutes: RENODX_TW_SKIP_FIT=1 leaves part 7 out (a change that does not touch PsychoV35 in HDR).
 // tests.exe <game cso> <add-on cso> <grade cso> <grade control cso> <grade off cso> <add-on before the shoulder cso>
 // <the swap chain's pixel shader cso>.
 #include <windows.h>
@@ -529,6 +530,7 @@ static void Report(const char* name, const std::vector<Float3>& sdr, const std::
 
 int main(int argc, char** argv) {
   REQUIRE(argc >= 8);
+  const bool skip_fit = std::getenv("RENODX_TW_SKIP_FIT") != nullptr;
   REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
                                       D3D11_SDK_VERSION, &device, nullptr, &context)));
   // A full-screen triangle with the stock's interface (SV_Position, TexCoord0).
@@ -1034,7 +1036,9 @@ int main(int argc, char** argv) {
   //    in the save (ThePrisonGardenOfStoneKing Sunny: A 0.22, B 0.18, D 0.2, saturation 1.1, Source / Target white, the
   //    matrix's alpha row 0 0 0 1); the menu's (Menuscreen_Cyseal) a report. The scene: grey and 21 hues x saturation
   //    0.4 / 0.8 / 0.95 at one luminance a row, a quarter stop a row from 2^-16 (96 rows).
-  {
+  if (skip_fit) {
+    std::printf("7. V35 fit: left out (RENODX_TW_SKIP_FIT)\n");
+  } else {
     constexpr UINT FIT_HEIGHT = 96;
     std::vector<Float3> columns = {{1.f, 1.f, 1.f}};
     for (int h = 0; h < 21; ++h) {
