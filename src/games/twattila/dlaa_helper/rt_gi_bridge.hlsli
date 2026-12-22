@@ -84,7 +84,7 @@ float RAB_GetSurfaceLinearDepth(RAB_Surface surface) {
   return surface.depth;
 }
 float3 RAB_GetSurfaceWorldPos(RAB_Surface surface) {
-  return surface.position;
+  return GlobalPlace(surface.position);  // the reservoirs' frame
 }
 RAB_Material RAB_GetMaterial(RAB_Surface surface) {
   return surface;
@@ -114,7 +114,8 @@ RAB_Surface GiSurface(float4 start, uint2 packed, bool previous) {
 RAB_Surface RAB_GetGBufferSurface(int2 texel, bool previous) {
   if (any(texel < 0) || any(texel >= int2(bounce_width, bounce_height))) return RAB_EmptySurface();
   const uint set = previous ? 1u - REUSE_SET : REUSE_SET;
-  return GiSurface(surface_origins[set][texel], gi_surfaces[set][texel], previous);
+  const float4 start = surface_origins[set][texel];
+  return GiSurface(previous ? MovedPlace(start, history_step) : start, gi_surfaces[set][texel], previous);
 }
 
 int2 RAB_ClampSamplePositionIntoView(int2 texel, bool previous) {
@@ -159,7 +160,7 @@ static const float GI_VISIBILITY_END = 0.02f;
 // Whether the light of a sample reaches a surface: as the paths that found it, no surface before it, for the sky no surface within
 // reach and no grass beside the start.
 bool GiSampleVisible(RAB_Surface surface, float3 sample_position) {
-  const float3 to_sample = sample_position - surface.position;
+  const float3 to_sample = EyePlace(sample_position) - surface.position;
   const float sample_distance = length(to_sample);
   const float3 direction = to_sample / sample_distance;
   if (GiSampleIsSky(sample_distance)) {
@@ -185,7 +186,7 @@ bool RAB_GetTemporalConservativeVisibility(RAB_Surface surface, RAB_Surface prev
 
 // [REF RtxdiApplicationBridge.hlsli:797-803: the luminance of the reflected light.]
 float RAB_GetGISampleTargetPdfForSurface(float3 sample_position, float3 sample_radiance, RAB_Surface surface) {
-  const float3 to_sample = sample_position - surface.position;
+  const float3 to_sample = EyePlace(sample_position) - surface.position;
   const float sample_distance = length(to_sample);
   return max(0.f, Luminance(GiLobe(surface, to_sample / sample_distance) * GiLightAt(surface, sample_radiance, sample_distance)));
 }
@@ -230,8 +231,8 @@ bool GiMoved(uint2 texel, RAB_Surface surface) {
   const uint2 low = uint2(place);
   const uint2 high = min(low + 1u, last);
   const float2 part = frac(place);
-  const float3 above = lerp(previous_positions[uint3(low, previous_positions_slice)].xyz, previous_positions[uint3(high.x, low.y, previous_positions_slice)].xyz, part.x);
-  const float3 below = lerp(previous_positions[uint3(low.x, high.y, previous_positions_slice)].xyz, previous_positions[uint3(high, previous_positions_slice)].xyz, part.x);
+  const float3 above = lerp(KeptPosition(low).xyz, KeptPosition(uint2(high.x, low.y)).xyz, part.x);
+  const float3 below = lerp(KeptPosition(uint2(low.x, high.y)).xyz, KeptPosition(high).xyz, part.x);
   return !(abs(dot(lerp(above, below, part.y) - position.xyz, surface.normal)) <= 0.5f * SurfaceOffset(position.w));
 }
 #endif

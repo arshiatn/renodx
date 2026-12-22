@@ -68,7 +68,7 @@ RWStructuredBuffer<SharcPackedData> sharc_resolved : register(u8);
 
 SharcParameters Sharc() {
   SharcParameters parameters;
-  parameters.hashGridParameters.cameraPosition = Camera();
+  parameters.hashGridParameters.cameraPosition = GlobalPlace(Camera());  // the voxels' keys are global places
   parameters.hashGridParameters.logarithmBase = SHARC_GRID_LOGARITHM_BASE;
   parameters.hashGridParameters.sceneScale = sharc_scene_scale;
   parameters.hashGridParameters.levelBias = SHARC_GRID_LEVEL_BIAS;
@@ -84,7 +84,7 @@ SharcParameters Sharc() {
 // its glow (never kept in the voxel), `demodulation` the colour factor taken out of the voxel's light and put back at a read.
 SharcHitData MakeSharcHit(float3 position, float3 face_normal, float3 emissive, float3 demodulation) {
   SharcHitData hit;
-  hit.positionWorld = position;
+  hit.positionWorld = GlobalPlace(position);
   hit.normalWorld = face_normal;
   hit.materialDemodulation = demodulation;
   hit.emissive = emissive;
@@ -112,7 +112,7 @@ float3 SharcInput(float3 light) {
 // SHaRC 1.8.3's validSegmentLength).
 float SharcVoxelSize(float3 position) {
   const HashGridParameters grid = Sharc().hashGridParameters;
-  return HashGridGetVoxelSize(HashGridGetLevel(position, grid), grid);
+  return HashGridGetVoxelSize(HashGridGetLevel(GlobalPlace(position), grid), grid);
 }
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_HLSLI_

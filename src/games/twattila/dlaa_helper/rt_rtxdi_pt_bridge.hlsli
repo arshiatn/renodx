@@ -133,8 +133,9 @@ void RAB_PathTracerUserDataSetPathType(inout RAB_PathTracerUserData user_data, u
 
 RAB_Surface RAB_EmptySurface() { return (RAB_Surface)0; }
 bool RAB_IsSurfaceValid(RAB_Surface surface) { return surface.view_depth > 0.f; }
-float3 RAB_GetSurfaceWorldPos(RAB_Surface surface) { return surface.position; }
-void RAB_SetSurfaceWorldPos(inout RAB_Surface surface, float3 position) { surface.position = position; }
+// The library's places, its eyes (PtConstants) and the kept vertices are from the map's origin, a surface's from this frame's eye.
+float3 RAB_GetSurfaceWorldPos(RAB_Surface surface) { return GlobalPlace(surface.position); }
+void RAB_SetSurfaceWorldPos(inout RAB_Surface surface, float3 position) { surface.position = EyePlace(position); }
 float3 RAB_GetSurfaceNormal(RAB_Surface surface) { return surface.normal; }
 void RAB_SetSurfaceNormal(inout RAB_Surface surface, float3 normal) { surface.normal = normal; }
 float3 RAB_GetSurfaceViewDir(RAB_Surface surface) { return surface.view_direction; }
@@ -192,7 +193,7 @@ RAB_LightSample RAB_EmptyLightSample() {
   light_sample.light = RTXDI_InvalidLightIndex;
   return light_sample;
 }
-float3 RAB_LightSamplePosition(RAB_LightSample light_sample) { return light_sample.position; }
+float3 RAB_LightSamplePosition(RAB_LightSample light_sample) { return GlobalPlace(light_sample.position); }
 float3 RAB_LightSampleRadiance(RAB_LightSample light_sample) { return light_sample.radiance; }
 // [NV: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/PolymorphicLight.hlsli:251-256] RAB_LightSampleSolidAnglePdf:
 // 1 for the point lights, their radiance the limit radiance / pdf (flux / d^2 there, LightArriving here); the sun, a
@@ -236,7 +237,7 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surf
 
 // The surface's response to a light sample: its base colour times the light arriving (RAB_LightSample's radiance).
 float3 RAB_GetReflectedBsdfRadianceForSurface(float3 light_position, float3 light_radiance, RAB_Surface surface) {
-  return PtClearOfFace(surface, light_position - surface.position) ? PtLobeColour(surface) * light_radiance : 0.f;
+  return PtClearOfFace(surface, EyePlace(light_position) - surface.position) ? PtLobeColour(surface) * light_radiance : 0.f;
 }
 
 // A light sample's shadow ray, UnseenLight's: the sun's (SunReaches: from the surface's front, or from behind it through
@@ -265,6 +266,7 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
 #if defined(MUTANT_BRIDGE_VIS_1)
   return true;
 #endif
+  position = EyePlace(position);
 #if defined(MUTANT_LEAF_START)
   const float3 start = surface.origin;  // tests only: from a leaf's front, also toward a vertex behind it
 #else
@@ -290,6 +292,7 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_LightSampling.hlsli:96
 // RAB_GetPTSampleTargetPdfForSurface (the reflected radiance, BSDF x cosine).
 float3 RAB_GetPTSampleTargetPdfForSurface(float3 position, float3 radiance, RAB_Surface surface) {
+  position = EyePlace(position);
   const float3 to_vertex = position - surface.position;
   const float vertex_distance = length(to_vertex);
 #if !defined(MUTANT_TARGET_PAST_RANGE)
@@ -367,12 +370,12 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   Neighbours neighbours;
   if (previous) {
     const int2 last = int2(width, height) - 1;
-    position = previous_positions[uint3(at, previous_positions_slice)];
-    neighbours.left = previous_positions[uint3(clamp(pixel - int2(1, 0), 0, last), previous_positions_slice)];
-    neighbours.right = previous_positions[uint3(clamp(pixel + int2(1, 0), 0, last), previous_positions_slice)];
-    neighbours.above = previous_positions[uint3(clamp(pixel - int2(0, 1), 0, last), previous_positions_slice)];
-    neighbours.below = previous_positions[uint3(clamp(pixel + int2(0, 1), 0, last), previous_positions_slice)];
-    eye = PT_PREVIOUS_EYE;
+    position = KeptPosition(at);
+    neighbours.left = KeptPosition(clamp(pixel - int2(1, 0), 0, last));
+    neighbours.right = KeptPosition(clamp(pixel + int2(1, 0), 0, last));
+    neighbours.above = KeptPosition(clamp(pixel - int2(0, 1), 0, last));
+    neighbours.below = KeptPosition(clamp(pixel + int2(0, 1), 0, last));
+    eye = EyePlace(PT_PREVIOUS_EYE);
     surface.normal = OctahedralDecode(pt_previous_normals[at]);
     const uint2 words = uint2(pt_previous_base_colour[at], pt_previous_specular_rough[at]);
     planar = (words.x & PT_PLANAR) != 0u;
@@ -415,7 +418,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
 bool RAB_GetNeighborSelectionSurface(int2 pixel, out float3 world_normal, out float3 world_position, out float view_depth) {
   const RAB_Surface surface = RAB_GetGBufferSurface(pixel, false);
   world_normal = surface.normal;
-  world_position = surface.position;
+  world_position = RAB_GetSurfaceWorldPos(surface);
   view_depth = surface.view_depth;
   return RAB_IsSurfaceValid(surface);
 }
@@ -439,7 +442,7 @@ template <typename PTContextType>
 void PtSampleLight(inout RTXDI_PathTracerContext<PTContextType> ctx, RAB_Surface surface, uint index, float factor,
                    inout RTXDI_RandomSamplerState rng) {
   const RAB_LightSample light_sample = RAB_SamplePolymorphicLight(RAB_LoadLightInfo(index, false), surface, 0.f);
-  const float3 light = RAB_GetReflectedBsdfRadianceForSurface(light_sample.position, light_sample.radiance, surface) * factor;
+  const float3 light = RAB_GetReflectedBsdfRadianceForSurface(RAB_LightSamplePosition(light_sample), light_sample.radiance, surface) * factor;
   if (!any(light > 0.f) || !RAB_GetConservativeVisibility(surface, light_sample)) return;
   RTXDI_SampledLightData light_data = RTXDI_SampledLightData_CreateInvalidData();  // no uv: no area
   RTXDI_SampledLightData_SetLightData(light_data, index);
@@ -502,7 +505,9 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
     // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/PathTracer/
     // RAB_PathTracer.hlsli:488-494 (the ray recorded, then the reconnection's test, then the trace).
     if (!primary) {
-      ctx.SetContinuationRay(ray);
+      RayDesc segment = ray;
+      segment.Origin = GlobalPlace(ray.Origin);
+      ctx.SetContinuationRay(segment);
       if (!ctx.AnalyzePathReconnectibilityBeforeTrace()) break;
     }
     TRACE_SURFACE(query, ray)
@@ -532,7 +537,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       // onto a path's own surface would not return the path. The break fires only at a degenerate segment: a hit behind
       // the surface's plane, from a start moved toward the camera at an edge pixel.
       RayDesc segment = ray;
-      segment.Origin = from.position;
+      segment.Origin = RAB_GetSurfaceWorldPos(from);
       if (hit) {
         payload.hit_distance = distance(surface_point.position, from.position);
         segment.Direction = (surface_point.position - from.position) / max(payload.hit_distance, 1e-6f);

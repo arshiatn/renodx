@@ -52,7 +52,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 local : SV_GroupThreadID) {
   // Reflection Reuse "From ReSTIR GI" (rt_path.hlsli ReflectPixel) divides ContactShade out of the surfaces' samples, the
   // other builds' paths having it in their light; the sky's are none (their hit's normal 0).
   Reservoir shown = (Reservoir)0;
-  const float sample_distance = distance(reservoir.position, surface.position);
+  const float sample_distance = distance(EyePlace(reservoir.position), surface.position);
   if (reservoir.weightSum > 0.f && !GiSampleIsSky(sample_distance)) {
     shown.hit = reservoir.position;
     shown.hit_normal = reservoir.normal;

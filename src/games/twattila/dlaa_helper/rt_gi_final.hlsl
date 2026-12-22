@@ -49,7 +49,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   float3 coming = 0.f;
 #endif
   if (RTXDI_IsValidGIReservoir(reservoir)) {
-    const float3 to_sample = reservoir.position - surface.position;
+    const float3 to_sample = EyePlace(reservoir.position) - surface.position;
     const float sample_distance = length(to_sample);
     const float3 direction = to_sample / sample_distance;
     arriving = GiArriving(surface, reservoir, direction, sample_distance);
@@ -59,7 +59,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #endif
     if ((gi_roles & GI_FINAL_MIS) != 0u) {
       const RTXDI_GIReservoir initial = GiInitialReservoir(id.xy);
-      const float3 to_initial = initial.position - surface.position;
+      const float3 to_initial = EyePlace(initial.position) - surface.position;
       const float initial_distance = length(to_initial);
       const float3 initial_direction = to_initial / initial_distance;
       // Each sample weighed by its own direction's rough lobe [REF RTXDI Samples\FullSample\Shaders\LightingPasses\GI\

@@ -90,6 +90,7 @@ DiLocalLight DiLightOf(uint index, bool last) {
   if (last) {
     // rt_scene.hlsli Lights' layout: the places from 0, the colours from 2064, a falloff byte a light from 4240.
     light.place = asfloat(di_last_lights.Load4(index * 16u));
+    if (trace_step.w != 0.f) light.place.xyz += trace_step.xyz;  // kept from the last trace's eye
     light.colour = asfloat(di_last_lights.Load3(2064u + index * 16u));
     light.linear_falloff = ((di_last_lights.Load(4240u + (index & ~3u)) >> ((index & 3u) * 8u)) & 0xFFu) == LIGHT_LINEAR;
   } else {
