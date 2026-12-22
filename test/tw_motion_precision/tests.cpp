@@ -7,6 +7,8 @@
 //   nohost    a host without the row (Settings{}; Thrones' DLSS: method DLAA, no row)
 //   fsr       FSR under the row's 32-bit
 //   identity  DLSS's and Ray Reconstruction's output with the whole-texture copy and with the render-rect copy
+//   direct    both with the four-channel share itself (RENODX_TW_TEST_MOTION_DIRECT, R-2381 D) and with the copy
+//   directtime  the same forms' GPU time, the copy and NVIDIA's evaluation together (a timing helper, in a quiet window)
 // Checks:
 // 1. The formats: MotionFormatsFor and Update's in-draw format for each kind of host and method (nohost, fsr); the set's
 //    textures in them; the add-on's line (ReShade.log) read by the game batch's regex, once per change.
@@ -33,6 +35,17 @@
 //    the render rect with two requests' motion changed (CONTROL: the output follows the motion) and the render rect with
 //    that depth reaching 10 columns into the rect (CONTROL: the depth is read). Each request's output the same bit for bit
 //    with either copy.
+// 5. direct (bars D1, D2, written before any run): a fresh helper a run, three requests a cell (the history's start and two
+//    after it; the share's z 0 in the first, real in the others). The cells: Super Resolution's preset L at DLAA, Quality and
+//    Ultra Performance, K at DLAA, M at Quality; Ray Reconstruction's Default and F at DLAA, Quality and Ultra Performance.
+//    D1: every output bit for bit the copy's with the R32G32B32A32_FLOAT share handed over. D2: the same with 1e9 in its z and
+//    w. The 16-bit pair at Quality: an R16G16B16A16_FLOAT share (z and w also infinite) against the R16G16_FLOAT one.
+//    CONTROLS at Ultra Performance: the same run twice gives the same bits; a motion 1 / 64 pixel further changes every
+//    reader's output; and L, K and M give different outputs at one size (the presets run).
+// 6. directtime: Default and F, L, K and M at DLAA and Quality, copy and direct in turn (A B B A ...). A cell's time is the
+//    median of its requests after the first 8; Ray Reconstruction's holds the copy, DLSS's gets the copy's own time added
+//    (this test's, at that size). The direct form loses a cell when it is slower by more than the largest difference
+//    between two runs of one form.
 #include <windows.h>
 #include <d3d11_4.h>
 #include <d3d12.h>
@@ -118,16 +131,25 @@ float DepthAt(uint32_t x, uint32_t y) { return std::bit_cast<float>(0x3E800000u 
 
 // Also a colour that varies over the frame and with the seed (the identity arm's DLSS has something to resolve).
 constexpr char PATTERN_HLSL[] = R"(
-cbuffer frame : register(b0) { uint seed; float edge_depth; uint edge_x; uint edge_y; };
+cbuffer frame : register(b0) { uint seed; float edge_depth; uint edge_x; uint edge_y; float2 motion_zw; float motion_shift; };
+#ifdef FOUR_CHANNELS
+RWTexture2D<float4> motion : register(u0);
+#else
 RWTexture2D<float2> motion : register(u0);
+#endif
 RWTexture2D<float> depth : register(u1);
 RWTexture2D<float4> color : register(u2);
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   const uint x = id.x;
   const uint y = id.y;
-  motion[id.xy] = float2(asfloat(0x41200000u + ((x * 2654435761u + y * 40503u + seed * 2246822519u) & 0x7FFFFu)),
-                         -asfloat(0x3F000000u + ((y * 97u + x * 13u + seed * 3266489917u) & 0x7FFFFu)));
+  const float2 xy = float2(asfloat(0x41200000u + ((x * 2654435761u + y * 40503u + seed * 2246822519u) & 0x7FFFFu)),
+                           -asfloat(0x3F000000u + ((y * 97u + x * 13u + seed * 3266489917u) & 0x7FFFFu)));
+#ifdef FOUR_CHANNELS
+  motion[id.xy] = float4(xy.x + motion_shift, xy.y, motion_zw);
+#else
+  motion[id.xy] = xy;
+#endif
   depth[id.xy] = (x >= edge_x || y >= edge_y) ? edge_depth : asfloat(0x3E800000u + ((x * 7u + y * 3u) & 0x7FFFFu));
   color[id.xy] = float4(frac(x * 0.0137f + seed * 0.071f), frac(y * 0.0173f + seed * 0.029f), frac((x ^ y) * 0.0019f), 1.f);
 }
@@ -152,6 +174,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 const char* FormatName(DXGI_FORMAT format) {
   switch (format) {
     case DXGI_FORMAT_R32G32B32A32_FLOAT: return "R32G32B32A32_FLOAT";
+    case DXGI_FORMAT_R16G16B16A16_FLOAT: return "R16G16B16A16_FLOAT";
     case DXGI_FORMAT_R32G32_FLOAT:       return "R32G32_FLOAT";
     case DXGI_FORMAT_R16G16_FLOAT:       return "R16G16_FLOAT";
     case DXGI_FORMAT_R32_FLOAT:          return "R32_FLOAT";
@@ -194,6 +217,8 @@ struct Gpu {
   ComPtr<ID3D12GraphicsCommandList> list;
   ComPtr<ID3D12Fence> fence12;
   uint64_t fence12_value = 0;
+  // The direct arms' pattern (FOUR_CHANNELS): the motion's z and w, and what its x is further by.
+  std::array<float, 4> motion_extra = {};
 
   // Everything queued on the game's context so far done on the GPU (the helper's work it waits for too), within 10 s.
   bool Finish() {
@@ -378,7 +403,8 @@ void WritePattern(Gpu* gpu, ID3D11UnorderedAccessView* motion, ID3D11UnorderedAc
   gpu->context->CSSetConstantBuffers(0, 1, gpu->frame.GetAddressOf());
   gpu->context->CSSetUnorderedAccessViews(0, 3, views.data(), nullptr);
   for (UINT pass = passes; pass > 0; --pass) {
-    const std::array<uint32_t, 4> constants = {(pass == 1) ? seed : seed + 0x5A5A5A5Au, std::bit_cast<uint32_t>(edge.depth), edge.x, edge.y};
+    std::array<uint32_t, 8> constants = {(pass == 1) ? seed : seed + 0x5A5A5A5Au, std::bit_cast<uint32_t>(edge.depth), edge.x, edge.y};
+    std::ranges::transform(gpu->motion_extra, constants.begin() + 4, [](float value) { return std::bit_cast<uint32_t>(value); });
     gpu->context->UpdateSubresource(gpu->frame.Get(), 0, nullptr, constants.data(), 0, 0);
     gpu->context->Dispatch(W / 8, H / 8, 1);
   }
@@ -521,12 +547,14 @@ const bridge_api::RayReconstruction RECONSTRUCTION = {.world_to_view = {1, 0, 0,
 // One request of `size` after `seed`'s pattern (motion, depth, colour) behind 99 passes of another seed on the same
 // textures: evaluated, the game's GPU done with it.
 bool Request(Gpu* gpu, const Size& size, uint32_t seed, bool reset, bool reconstruct, uint32_t frame,
-             const std::array<float, 16>* view_to_clip = nullptr, const Edge& edge = {}) {
+             const std::array<float, 16>* view_to_clip = nullptr, const Edge& edge = {}, uint32_t preset = 0) {
   auto& bridge = bridge_api::bridge;
   WritePattern(gpu, bridge.motion.uav.Get(), bridge.depth.uav.Get(), bridge.color.uav.Get(), seed, 100, edge);
   const std::array<float, 2> jitter = Jitter(frame);
-  const bool evaluated = bridge_api::Evaluate(gpu->context.Get(), size.width, size.height, jitter[0], jitter[1], reset, 0,
-                                              reconstruct ? &RECONSTRUCTION : nullptr, view_to_clip);
+  bridge_api::RayReconstruction reconstruction = RECONSTRUCTION;
+  reconstruction.preset = preset;
+  const bool evaluated = bridge_api::Evaluate(gpu->context.Get(), size.width, size.height, jitter[0], jitter[1], reset, preset,
+                                              reconstruct ? &reconstruction : nullptr, view_to_clip);
   return gpu->Finish() && evaluated;
 }
 
@@ -916,12 +944,226 @@ IdentityRun Identity(Gpu* gpu, DXGI_FORMAT motion_share, bool whole, bool change
   return run;
 }
 
+// direct, directtime: one reader at one size with one preset.
+struct DirectCell {
+  Size size;
+  bool reconstruct = false;
+  uint32_t preset = 0;
+  const char* name = "";
+};
+constexpr uint32_t RR_DEFAULT = 0;
+constexpr uint32_t RR_F = 6;  // NVSDK_NGX_RayReconstruction_Hint_Render_Preset_F
+constexpr uint32_t PRESET_K = twattila::upscaler_feed::PRESET_K;
+constexpr uint32_t PRESET_L = twattila::upscaler_feed::PRESET_L;
+constexpr uint32_t PRESET_M = twattila::upscaler_feed::PRESET_M;
+
+// How a run hands the motion over.
+struct DirectForm {
+  const char* name = "";
+  DXGI_FORMAT motion_format = DXGI_FORMAT_R32G32_FLOAT;  // PrepareOptions'
+  DXGI_FORMAT share = DXGI_FORMAT_R32G32B32A32_FLOAT;
+  DXGI_FORMAT read = DXGI_FORMAT_R32G32_FLOAT;  // what the helper's creation lines must name
+  bool direct = false;
+  float z = 0.f;  // from each cell's second request on
+  float w = 0.f;
+  float shift = 0.f;
+};
+constexpr DirectForm COPY_FORM = {.name = "copy"};
+constexpr DirectForm DIRECT_FORM = {.name = "direct", .read = DXGI_FORMAT_R32G32B32A32_FLOAT, .direct = true, .z = 3.25f};
+
+struct DirectRun {
+  std::vector<std::vector<uint64_t>> hashes;  // each cell's outputs
+  std::string log;                            // the helper's
+};
+
+// A fresh helper's run of `requests` requests a cell; `outputs`: each one's output hashed (the timing run reads none).
+DirectRun Direct(Gpu* gpu, const std::vector<DirectCell>& cells, const DirectForm& form, uint32_t requests, bool outputs) {
+  SetEnvironmentVariableW(L"RENODX_TW_TEST_MOTION_DIRECT", form.direct ? L"1" : nullptr);
+  const bridge_api::PrepareOptions options = {.motion_format = form.motion_format, .depth_format = DXGI_FORMAT_R32_FLOAT};
+  DirectRun run;
+  size_t evaluated = 0;
+  size_t refused = 0;
+  std::optional<bool> prepared;
+  for (const DirectCell& cell : cells) {
+    if (prepared != cell.reconstruct) {
+      if (!PrepareSet(gpu, options, cell.reconstruct, form.share, options.depth_format) || !HelperReady()) break;
+      prepared = cell.reconstruct;
+    }
+    auto& hashes = run.hashes.emplace_back();
+    for (uint32_t index = 0; index < requests; ++index) {
+      gpu->motion_extra = {(index == 0 && form.w == 0.f ? 0.f : form.z), form.w, form.shift, 0.f};
+      if (Request(gpu, cell.size, 500 + index, index == 0, cell.reconstruct, index, nullptr, {}, cell.preset)) {
+        ++evaluated;
+      } else if (index == 0) {
+        std::printf("  %s: not evaluated: %s\n", cell.name, bridge_api::bridge.status.c_str());
+      }
+      refused += (cell.reconstruct && bridge_api::bridge.shared->rr_refused != 0) ? 1 : 0;
+      if (outputs) hashes.push_back(ReadOutput(gpu).hash);
+    }
+  }
+  bridge_api::Shutdown();
+  Sleep(1000);  // the helper's log closed with its end
+  run.log = HelperLog();
+  const std::string wanted = std::format("inputs: motion DXGI_FORMAT_{}, depth", FormatName(form.read));
+  const size_t created = HelperLines(run.log, wanted).size();
+  std::printf("  run %s: %zu of %zu evaluated, %zu refused, %zu features created with %s motion, %zu copy lines\n", form.name, evaluated,
+              cells.size() * requests, refused, created, FormatName(form.read), CopyLines(run.log).size());
+  Check(evaluated == cells.size() * requests && refused == 0, std::format("run {}: every request evaluated, none refused", form.name).c_str());
+  Check(created == cells.size() && HelperLines(run.log, "inputs: motion ").size() == cells.size()
+            && CopyLines(run.log).empty() == (form.direct || form.share == form.read),
+        std::format("run {}: every feature created for {} motion, a copy only where one is wanted", form.name, FormatName(form.read)).c_str());
+  // Each cell's preset as the creation lines name it, in order (DescribeNgxMode).
+  const std::vector<std::string> presets = HelperLines(run.log, "; preset ");
+  bool named = presets.size() == cells.size();
+  for (size_t index = 0; named && index < cells.size(); ++index) {
+    const std::string preset = (cells[index].preset == 0 ? std::string("NVIDIA default") : std::string(1, static_cast<char>('A' + cells[index].preset - 1)));
+    named = presets[index].starts_with("; preset " + preset + ";");
+  }
+  Check(named, std::format("run {}: every feature created with its cell's preset", form.name).c_str());
+  return run;
+}
+
+// `run`'s outputs bit for bit `reference`'s, cell by cell.
+void CheckSame(const std::vector<DirectCell>& cells, const DirectRun& reference, const DirectRun& run, const char* what) {
+  for (size_t index = 0; index < cells.size(); ++index) {
+    const bool there = index < reference.hashes.size() && index < run.hashes.size() && !run.hashes[index].empty();
+    Check(there && run.hashes[index] == reference.hashes[index], std::format("{}: {}", what, cells[index].name).c_str());
+  }
+}
+
+void CheckDirect(Gpu* gpu) {
+  const std::vector<DirectCell> cells = {
+      {.size = SIZE_DLAA, .preset = PRESET_L, .name = "DLSS preset L at DLAA"},
+      {.size = SIZE_QUALITY, .preset = PRESET_L, .name = "DLSS preset L at Quality"},
+      {.size = SIZE_ULTRA, .preset = PRESET_L, .name = "DLSS preset L at Ultra Performance"},
+      {.size = SIZE_DLAA, .preset = PRESET_K, .name = "DLSS preset K at DLAA"},
+      {.size = SIZE_QUALITY, .preset = PRESET_M, .name = "DLSS preset M at Quality"},
+      {.size = SIZE_DLAA, .reconstruct = true, .preset = RR_DEFAULT, .name = "Ray Reconstruction Default at DLAA"},
+      {.size = SIZE_QUALITY, .reconstruct = true, .preset = RR_DEFAULT, .name = "Ray Reconstruction Default at Quality"},
+      {.size = SIZE_ULTRA, .reconstruct = true, .preset = RR_DEFAULT, .name = "Ray Reconstruction Default at Ultra Performance"},
+      {.size = SIZE_DLAA, .reconstruct = true, .preset = RR_F, .name = "Ray Reconstruction F at DLAA"},
+      {.size = SIZE_QUALITY, .reconstruct = true, .preset = RR_F, .name = "Ray Reconstruction F at Quality"},
+      {.size = SIZE_ULTRA, .reconstruct = true, .preset = RR_F, .name = "Ray Reconstruction F at Ultra Performance"},
+  };
+  const auto at = [&](const Size& size) {
+    std::vector<DirectCell> found;
+    std::ranges::copy_if(cells, std::back_inserter(found), [&](const DirectCell& cell) { return cell.size.width == size.width; });
+    return found;
+  };
+  constexpr uint32_t REQUESTS = 3;
+  const auto run = [&](const std::vector<DirectCell>& of, const DirectForm& form) { return Direct(gpu, of, form, REQUESTS, true); };
+  const DirectRun copy = run(cells, COPY_FORM);
+  // The controls first: without them nothing below says anything.
+  const std::vector<DirectCell> ultra = at(SIZE_ULTRA);
+  const DirectRun ultra_copy = run(ultra, COPY_FORM);
+  const DirectRun ultra_again = run(ultra, {.name = "copy again"});
+  CheckSame(ultra, ultra_copy, ultra_again, "CONTROL: the same run twice, the same bits");
+  const DirectRun ultra_shifted = run(ultra, {.name = "copy, motion 1 / 64 pixel further", .shift = 1.f / 64.f});
+  for (size_t index = 0; index < ultra.size(); ++index) {
+    Check(index < ultra_shifted.hashes.size() && index < ultra_copy.hashes.size() && ultra_shifted.hashes[index].back() != ultra_copy.hashes[index].back(),
+          std::format("CONTROL: a motion 1 / 64 pixel further changes the output: {}", ultra[index].name).c_str());
+  }
+  Check(copy.hashes.size() == cells.size() && copy.hashes[0] != copy.hashes[3] && copy.hashes[1] != copy.hashes[4],
+        "CONTROL: presets L and K at DLAA, L and M at Quality give different outputs");
+  CheckSame(cells, copy, run(cells, DIRECT_FORM), "D1 the share itself, the copy's bits");
+  DirectForm large = DIRECT_FORM;
+  large.name = "direct, 1e9 in z and w";
+  large.z = 1e9f;
+  large.w = 1e9f;
+  CheckSame(cells, copy, run(cells, large), "D2 1e9 in z and w, the copy's bits");
+  // The 16-bit pair: 1e9 is infinity there.
+  const std::vector<DirectCell> quality = at(SIZE_QUALITY);
+  const DirectRun narrow = run(quality, {.name = "R16G16_FLOAT share", .motion_format = DXGI_FORMAT_R16G16_FLOAT, .share = DXGI_FORMAT_R16G16_FLOAT, .read = DXGI_FORMAT_R16G16_FLOAT});
+  DirectForm wide = {.name = "R16G16B16A16_FLOAT share", .motion_format = DXGI_FORMAT_R16G16B16A16_FLOAT, .share = DXGI_FORMAT_R16G16B16A16_FLOAT,
+                     .read = DXGI_FORMAT_R16G16B16A16_FLOAT, .direct = true, .z = 3.25f};
+  CheckSame(quality, narrow, run(quality, wide), "D1 16-bit: four channels, two channels' bits");
+  wide.name = "R16G16B16A16_FLOAT share, infinity in z and w";
+  wide.z = 1e9f;
+  wide.w = 1e9f;
+  CheckSame(quality, narrow, run(quality, wide), "D2 16-bit: infinity in z and w, two channels' bits");
+}
+
+void TimeDirect(Gpu* gpu) {
+  const std::vector<DirectCell> cells = {
+      {.size = SIZE_DLAA, .preset = PRESET_L, .name = "DLSS preset L at DLAA"},
+      {.size = SIZE_QUALITY, .preset = PRESET_L, .name = "DLSS preset L at Quality"},
+      {.size = SIZE_DLAA, .preset = PRESET_K, .name = "DLSS preset K at DLAA"},
+      {.size = SIZE_QUALITY, .preset = PRESET_M, .name = "DLSS preset M at Quality"},
+      {.size = SIZE_DLAA, .reconstruct = true, .preset = RR_DEFAULT, .name = "Ray Reconstruction Default at DLAA"},
+      {.size = SIZE_QUALITY, .reconstruct = true, .preset = RR_DEFAULT, .name = "Ray Reconstruction Default at Quality"},
+      {.size = SIZE_DLAA, .reconstruct = true, .preset = RR_F, .name = "Ray Reconstruction F at DLAA"},
+      {.size = SIZE_QUALITY, .reconstruct = true, .preset = RR_F, .name = "Ray Reconstruction F at Quality"},
+  };
+  constexpr uint32_t REQUESTS = 72;
+  constexpr size_t SETTLE = 8;
+  constexpr std::array<bool, 8> TURNS = {false, true, true, false, false, true, true, false};
+  std::array<std::vector<std::vector<double>>, 2> times;  // [direct][cell]: each run's median
+  for (auto& form : times) form.resize(cells.size());
+  std::array<double, 2> copy_ms = {};  // DLSS's copy at DLAA and at Quality, the median of its runs' medians below
+  std::array<std::vector<double>, 2> copies;
+  const auto median = [](std::vector<double> values) {
+    if (values.empty()) return 0.;
+    std::ranges::sort(values);
+    return values[values.size() / 2];
+  };
+  static const std::regex TIME(R"(inputs: motion |timing: (?:evaluation|Ray Reconstruction).*GPU ([0-9.]+) ms)");
+  for (const bool direct : TURNS) {
+    if (!direct) {
+      const bridge_api::PrepareOptions options = {.motion_format = DXGI_FORMAT_R32G32_FLOAT, .depth_format = DXGI_FORMAT_R32_FLOAT};
+      if (PrepareSet(gpu, options, false, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32_FLOAT) && HelperReady()) {
+        helper::MotionXy11 copy;
+        copy.Open(gpu->device.Get(), bridge_api::bridge.motion.texture.Get());
+        for (size_t index = 0; index < 2; ++index) {
+          const Size& size = (index == 0 ? SIZE_DLAA : SIZE_QUALITY);
+          gpu->Timed11([&] { copy.Record(gpu->context.Get(), size.width, size.height); });
+          copies[index].push_back(gpu->Timed11([&] { copy.Record(gpu->context.Get(), size.width, size.height); }).median_ms);
+        }
+      }
+    }
+    const DirectRun run = Direct(gpu, cells, (direct ? DIRECT_FORM : COPY_FORM), REQUESTS, false);
+    // The log in order: a feature's creation line starts the next cell.
+    std::vector<std::vector<double>> found;
+    for (auto match = std::sregex_iterator(run.log.begin(), run.log.end(), TIME); match != std::sregex_iterator(); ++match) {
+      if (!(*match)[1].matched) {
+        found.emplace_back();
+      } else if (!found.empty()) {
+        found.back().push_back(std::stod((*match)[1].str()));
+      }
+    }
+    bool whole = found.size() == cells.size();
+    for (size_t index = 0; whole && index < cells.size(); ++index) {
+      whole = found[index].size() + 1 >= REQUESTS;
+      if (whole) times[direct ? 1 : 0][index].push_back(median({found[index].begin() + SETTLE, found[index].end()}));
+    }
+    Check(whole, "every cell timed (a helper built with RENODX_TW_TEST_DLSS_TIMING)");
+  }
+  for (size_t index = 0; index < 2; ++index) copy_ms[index] = median(copies[index]);
+  std::printf("DLSS's copy on D3D11: %.4f ms at DLAA, %.4f ms at Quality\n", copy_ms[0], copy_ms[1]);
+  for (size_t index = 0; index < cells.size(); ++index) {
+    const DirectCell& cell = cells[index];
+    if (times[0][index].size() != 4 || times[1][index].size() != 4) continue;
+    const double added = (cell.reconstruct ? 0. : copy_ms[cell.size.width == SIZE_DLAA.width ? 0 : 1]);
+    double noise = 0.;
+    std::array<double, 2> middle = {};
+    for (size_t form = 0; form < 2; ++form) {
+      auto values = times[form][index];
+      std::ranges::sort(values);
+      noise = std::max(noise, values.back() - values.front());
+      middle[form] = ((values[1] + values[2]) * 0.5) + (form == 0 ? added : 0.);
+    }
+    const double difference = middle[1] - middle[0];
+    std::printf("%s: copy and evaluation %.4f ms, direct %.4f ms, difference %+.4f ms, noise %.4f ms: %s\n", cell.name, middle[0], middle[1], difference,
+                noise, (difference > noise ? "SLOWER: this reader keeps its copy" : (difference < -noise ? "faster" : "no slower beyond the noise")));
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   const std::string arm = (argc > 1) ? argv[1] : "";
-  if (arm != "32" && arm != "16" && arm != "switch" && arm != "nohost" && arm != "fsr" && arm != "identity") {
-    std::fputs("usage: motion_precision.exe 32 | 16 | switch | nohost | fsr | identity\n", stderr);
+  const bool direct_arm = arm == "direct" || arm == "directtime";
+  if (arm != "32" && arm != "16" && arm != "switch" && arm != "nohost" && arm != "fsr" && arm != "identity" && !direct_arm) {
+    std::fputs("usage: motion_precision.exe 32 | 16 | switch | nohost | fsr | identity | direct | directtime\n", stderr);
     return 2;
   }
   // This process's copies (TestCopies) neither probe nor copy the whole texture: their switches read here, before the
@@ -935,12 +1177,13 @@ int main(int argc, char** argv) {
   const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
   ComPtr<ID3DBlob> code;
   ComPtr<ID3DBlob> errors;
-  const D3D11_BUFFER_DESC frame_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  const D3D11_BUFFER_DESC frame_desc = {.ByteWidth = 32, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  const std::array<D3D_SHADER_MACRO, 2> four_channels = {{{"FOUR_CHANNELS", "1"}, {nullptr, nullptr}}};
   if (!adapter
       || FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, gpu.device.GetAddressOf(),
                                   nullptr, gpu.context.GetAddressOf()))
       || FAILED(gpu.context.As(&gpu.context4))
-      || FAILED(D3DCompile(PATTERN_HLSL, sizeof(PATTERN_HLSL) - 1, "pattern", nullptr, nullptr, "main", "cs_5_0", 0, 0, code.GetAddressOf(),
+      || FAILED(D3DCompile(PATTERN_HLSL, sizeof(PATTERN_HLSL) - 1, "pattern", (direct_arm ? four_channels.data() : nullptr), nullptr, "main", "cs_5_0", 0, 0, code.GetAddressOf(),
                            errors.GetAddressOf()))
       || FAILED(gpu.device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, gpu.pattern.GetAddressOf()))
       || FAILED(gpu.device->CreateBuffer(&frame_desc, nullptr, gpu.frame.GetAddressOf()))
@@ -1013,6 +1256,20 @@ int main(int argc, char** argv) {
     Check(depth_read, "CONTROL: the near depth reaching 10 columns into the rect changes every request's output after each reset");
     Check(whole.hashes == rect.hashes && whole.hashes.size() == IDENTITY_REQUESTS,
           "DLSS's and Ray Reconstruction's output the same bit for bit with the whole-texture and the render-rect copy");
+    std::printf("%s: arm %s, %d failure(s)\n", failures == 0 ? "PASS" : "FAIL", arm.c_str(), failures);
+    return failures == 0 ? 0 : 1;
+  }
+
+  if (direct_arm) {
+    if (wide_share != DXGI_FORMAT_R32G32B32A32_FLOAT) {
+      std::printf("arm %s: no R32G32B32A32_FLOAT share on this GPU (%s): nothing to hand over\n", arm.c_str(), FormatName(wide_share));
+      return 0;
+    }
+    if (arm == "direct") {
+      CheckDirect(&gpu);
+    } else {
+      TimeDirect(&gpu);
+    }
     std::printf("%s: arm %s, %d failure(s)\n", failures == 0 ? "PASS" : "FAIL", arm.c_str(), failures);
     return failures == 0 ? 0 : 1;
   }

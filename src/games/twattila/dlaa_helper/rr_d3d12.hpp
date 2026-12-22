@@ -307,6 +307,18 @@ class RayReconstruction12 {
     HRESULT list_reset = slot->allocator->Reset();
     if (SUCCEEDED(list_reset)) list_reset = list->Reset(slot->allocator.Get(), nullptr);
     if (FAILED(list_reset)) return Fail(std::format("Ray Reconstruction: D3D12 stopped (its list's reset 0x{:08X})", static_cast<uint32_t>(list_reset)));
+#if defined(RENODX_TW_TEST_DLSS_TIMING)
+    UINT64 test_frequency = 0;
+    void* test_mapped = nullptr;
+    if (const UINT width = std::exchange(test_timed_width_, 0u);
+        width != 0 && SUCCEEDED(queue_->GetTimestampFrequency(&test_frequency)) && SUCCEEDED(test_ticks_->Map(0, nullptr, &test_mapped))) {
+      const auto* ticks = static_cast<const uint64_t*>(test_mapped);
+      const double ms = 1000.0 * static_cast<double>(ticks[1] - ticks[0]) / static_cast<double>(test_frequency);
+      test_ticks_->Unmap(0, nullptr);
+      reshade::log::message(reshade::log::level::info,
+                            std::format("[TW DLAA helper] timing: Ray Reconstruction with its motion, input width {}: GPU {:.4f} ms", width, ms).c_str());
+    }
+#endif
     const Key key = {request.width, request.height, request.output_width, request.output_height, request.preset};
     std::string created;  // the creation's line (logged with the motion NVIDIA gets, below)
     if (feature_ == nullptr || created_ != key) {
@@ -395,7 +407,24 @@ class RayReconstruction12 {
     std::array<D3D12_RESOURCE_BARRIER, MAX_BARRIERS> barriers;
     UINT barrier_count = 0;
     // The motion NVIDIA reads: its copy's render rect recorded first (motion_xy.hpp).
-    ID3D12Resource* motion = motion_xy_.Record(list, request.width, request.height);
+#if defined(RENODX_TW_TEST_DLSS_TIMING)
+    if (!test_times_) {
+      const D3D12_QUERY_HEAP_DESC times = {.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP, .Count = 2};
+      const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_READBACK};
+      const D3D12_RESOURCE_DESC ticks = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = 2 * sizeof(uint64_t), .Height = 1,
+                                         .DepthOrArraySize = 1, .MipLevels = 1, .SampleDesc = {.Count = 1},
+                                         .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+      if (SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &ticks, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                     IID_PPV_ARGS(test_ticks_.ReleaseAndGetAddressOf())))) {
+        device_->CreateQueryHeap(&times, IID_PPV_ARGS(test_times_.GetAddressOf()));
+      }
+    }
+    if (test_times_) {
+      list->EndQuery(test_times_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
+      test_timed_width_ = request.width;
+    }
+#endif
+    ID3D12Resource* motion = (internal::MotionDirect() ? inputs_[MOTION].Get() : motion_xy_.Record(list, request.width, request.height));
     if (!created.empty()) {
       // R-2396: the Motion Vector Precision test reads the formats.
       std::ostringstream inputs;
@@ -451,6 +480,12 @@ class RayReconstruction12 {
         .pInTransparencyLayer = extra[PARTICLE_LAYER],
     };
     const NVSDK_NGX_Result evaluation = NGX_D3D12_EVALUATE_DLSSD_EXT(list, feature_, parameters_, &parameters);
+#if defined(RENODX_TW_TEST_DLSS_TIMING)
+    if (test_times_) {
+      list->EndQuery(test_times_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
+      list->ResolveQueryData(test_times_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, test_ticks_.Get(), 0);
+    }
+#endif
     for (UINT index = 0; index < barrier_count; ++index) std::swap(barriers[index].Transition.StateBefore, barriers[index].Transition.StateAfter);
     list->ResourceBarrier(barrier_count, barriers.data());
     if (const HRESULT closed = list->Close(); FAILED(closed)) {
@@ -467,6 +502,14 @@ class RayReconstruction12 {
     status_ = "DLSS Ray Reconstruction active (D3D12)";
     return true;
   }
+
+#if defined(RENODX_TW_TEST_DLSS_TIMING)
+  // Test builds only (RENODX_TW_CONTROL_DEFINES, as ngx_backend.hpp's): the GPU time of the motion's copy, where one runs, and
+  // NVIDIA's evaluation together, logged at the next request (the test waits for each answer first).
+  ComPtr<ID3D12QueryHeap> test_times_;
+  ComPtr<ID3D12Resource> test_ticks_;
+  UINT test_timed_width_ = 0;  // the timed request's input (0: none waits)
+#endif
 
   ComPtr<ID3D12Device> device_;
   ComPtr<ID3D12CommandQueue> queue_;
