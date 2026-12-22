@@ -1389,6 +1389,7 @@
 - [x] 12-22 06:2x: R-2610: only the bare skin of close soldiers was too dark (2 to 5 times, since 27 October); trees, horses and cloth were right; fixed and tested, one review running Owner: coord.
 - [x] 12-22 06:2x: R-2520: light picker: judge checked by a third reader and frozen; NVIDIA's filter for bright specks costs no torch light at Quality and at most about 3 percent at Ultra Performance in a night battle; its test needs one new recording from the game; R-2558: water for Ray Reconstruction: rivers right at full size, below 100 percent DLSS one more fix running, then the sea; half-size reflections get NVIDIA's start point Owner: coord.
 - [x] 12-22 06:3x: R-2386: surface materials at ray hits: the first two steps passed all tests and reviews and go into the joint build; ground, textures and fires follow Owner: coord.
+- [x] 12-22 06:3x: R-2401: the two stored sun pictures were made again and are right on leaves now; two new bounce light pictures around the drawn surface Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
