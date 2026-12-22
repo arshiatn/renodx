@@ -141,8 +141,8 @@ inline size_t MoveInput(std::vector<uint32_t>* tokens, size_t at, size_t end, co
 // `vertex_stride` bytes in slot 0 and the rows of `row_stride` bytes in slot 1, each input by its element of the draw's input `layout`. Its own instructions stay as
 // they are, and its global flags too (whether the driver may merge a multiply and an add decides the last bit of a depth); its inputs become temporaries
 // loaded before them. Shader model 5.0 (raw loads, f16tof32); inputs left: NUMBER_LAYOUT's two, SV_InstanceID, SV_VertexID.
-// Empty: refused, the draw goes the game's way (malformed, not a vertex shader, no temporaries, an input by a computed index, the views' slots in use, an input the
-// layout lacks or has in a slot, step, format or place not listed here).
+// Empty: refused, the draw goes the game's way (malformed, not a vertex shader, no temporaries, SV_InstanceID not declared, an input by a computed index, the
+// views' slots in use, an input the layout lacks or has in a slot, step, format or place not listed here).
 inline std::vector<uint8_t> FetchInputs(std::span<const uint8_t> code, std::span<const D3D11_INPUT_ELEMENT_DESC> layout, UINT vertex_stride, UINT row_stride) {
   using namespace internal;
   using dxbc::IMMEDIATE_SCALAR;
@@ -183,7 +183,6 @@ inline std::vector<uint8_t> FetchInputs(std::span<const uint8_t> code, std::span
     inputs.push_back(input);
     inputs.back().reg = reg;
   }
-  if (!instance_id) return {};
   const bool own_vertex_id = !vertex_id;
   if (own_vertex_id) {
     vertex_id = static_cast<uint32_t>(inputs.size());
@@ -194,6 +193,7 @@ inline std::vector<uint8_t> FetchInputs(std::span<const uint8_t> code, std::span
 
   // The declarations without the inputs that are loaded now (the parts of each that are read: `parts`), then the instructions.
   dxbc::PartMasks parts = {};
+  uint32_t declared = 0;  // the system's inputs, by register: a signature may name one that the program never declares
   std::vector<uint32_t> patched = {VERSION_5_0, 0};
   size_t first_instruction = 0;
   for (size_t at = 2; at < tokens.size();) {
@@ -217,6 +217,7 @@ inline std::vector<uint8_t> FetchInputs(std::span<const uint8_t> code, std::span
         continue;
       }
       tokens[at + 2] = moved[input.index[0]]->reg;
+      declared |= 1u << moved[input.index[0]]->reg;
     } else if (opcode == dxbc::OP_DCL_INPUT_SIV || opcode == OP_DCL_INDEX_RANGE) {
       return {};
     } else if (opcode == dxbc::OP_DCL_RESOURCE || opcode == OP_DCL_RESOURCE_RAW || opcode == OP_DCL_RESOURCE_STRUCTURED) {
@@ -228,6 +229,7 @@ inline std::vector<uint8_t> FetchInputs(std::span<const uint8_t> code, std::span
     patched.insert(patched.end(), tokens.begin() + static_cast<std::ptrdiff_t>(at), tokens.begin() + static_cast<std::ptrdiff_t>(at + length));
     at += length;
   }
+  if (!instance_id || ((declared >> *instance_id) & 1) == 0 || (!own_vertex_id && ((declared >> *vertex_id) & 1) == 0)) return {};
 
   // imad places.x, v<vertex>.x, l(stride / 4), v<first vertex>.x; ishl places.y, places.x, l(2); the same for the instance's row in places.z
   const uint32_t input_x = ComponentOperand(OPERAND_INPUT, 0);

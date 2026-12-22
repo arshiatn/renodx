@@ -402,6 +402,15 @@ int main(int argc, char** argv) {
     say(vertex_fetch::FetchInputs(shaders.pixel[0].code, elements[kind], STRIDES[kind], ROW_BYTES).empty() && vertex_fetch::FetchInputs(fetch(0, game), elements[kind], STRIDES[kind], ROW_BYTES).empty()
             && vertex_fetch::FetchInputs({}, elements[kind], STRIDES[kind], ROW_BYTES).empty(),
         "refused: a pixel shader, a shader that loads its inputs already, no bytes");
+    const Bytes undeclared = Changed(game, [](std::vector<uint32_t>* tokens) {
+      for (size_t at = 2; at < tokens->size(); at += dxbc::Length(*tokens, at)) {
+        if (((*tokens)[at] & 0x7FF) != dxbc::OP_DCL_INPUT_SGV) continue;
+        const auto first = tokens->begin() + static_cast<std::ptrdiff_t>(at);
+        tokens->erase(first, first + static_cast<std::ptrdiff_t>(dxbc::Length(*tokens, at)));
+        return;
+      }
+    });
+    say(!undeclared.empty() && undeclared.size() < game.size() && vertex_fetch::FetchInputs(undeclared, elements[kind], STRIDES[kind], ROW_BYTES).empty(), "refused: SV_InstanceID in the signature alone (the game's shadow shaders)");
     const auto places = [](const vertex_fetch::Draw& draw, UINT numbers) { return vertex_fetch::PlaceNumbers(draw, numbers); };
     constexpr vertex_fetch::Draw DRAW = {.vertex_offset = 5938944, .vertex_stride = 28, .base_vertex = -4, .row_offset = 2784};  // offsets of a recorded draw
     vertex_fetch::Draw draw = DRAW;
