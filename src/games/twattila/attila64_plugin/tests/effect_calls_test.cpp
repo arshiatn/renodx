@@ -298,6 +298,21 @@ void TestAdds(uint32_t rounds) {
       }
     }
   }
+  // What it answers: the maker does not ask, the game's own add tells.
+  std::array<uint8_t, effect_calls::PARTICLE_ROW + sizeof(Row)> particle = {};
+  std::array<uint8_t, 0x240> node = {};
+  At<uint8_t*>(node.data(), effect_calls::NODE_PIPELINE) = pipeline.pipeline.data();
+  for (const bool without_lock : {false, true}) {
+    effect_calls::add_without_lock = without_lock;
+    pipeline.Empty(1);
+    Expect(effect_calls::AddParticle(node.data(), particle.data()) && !effect_calls::AddParticle(node.data(), particle.data())
+               && pipeline.Count() == 1 && pipeline.rows[0] == Row{} && pipeline.NothingBehind(1),
+           "add: true with room, false without");
+    pipeline.Empty(4);
+    At<Row*>(pipeline.buffer.data(), effect_calls::BUFFER_ROWS) = nullptr;
+    Expect(!effect_calls::AddParticle(node.data(), particle.data()) && pipeline.Count() == 1, "add: a buffer without memory");
+    At<Row*>(pipeline.buffer.data(), effect_calls::BUFFER_ROWS) = pipeline.rows.data();
+  }
   // Another pipeline's add was not read: its table decides.
   std::array<uint8_t, TABLE_ADD + sizeof(void*)> other_table = {};
   At<effect_calls::AddFn>(other_table.data(), TABLE_ADD) = &OtherAdd;
@@ -440,8 +455,8 @@ ATTILA64_GAME_CALL void Fork(void* /*threads*/, const Range* range, void* const*
 
 // The scene's camera, as the walk asks for it.
 struct Camera {
+  void** own_table = table.data();  // first: what the game reads the table through
   std::array<void*, 32> table = {};
-  void* self = table.data();
 };
 Camera camera;
 ATTILA64_GAME_CALL void* CameraOf(void* /*scene*/) noexcept { return &camera; }
@@ -554,7 +569,7 @@ struct World {
   }
 };
 
-EffectWalkFn walk_entry = &EffectWalkEntry;
+void(ATTILA64_GAME_CALL* walk_entry)(uint8_t* node, float first_float, float second_float) = &EffectWalkEntry;
 // One walk; false when the game's walk did not run once, or an effect got another walk's values.
 bool Walk(const World& world) {
   forked.clear();
@@ -873,7 +888,7 @@ constexpr std::array<Variant, 20> VARIANTS = {{
 }};
 
 int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view name) {
-  const auto* const found = std::ranges::find(VARIANTS, name, &Variant::name);
+  const auto found = std::ranges::find(VARIANTS, name, &Variant::name);
   if (found == VARIANTS.end()) {
     std::printf("FAIL: no such variant\n");
     return 1;

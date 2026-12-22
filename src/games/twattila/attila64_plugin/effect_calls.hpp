@@ -128,7 +128,8 @@ inline constexpr size_t JUMP_BLOCK_BYTES = 16;
 // without it, the add is the game's. Never changed while the game runs: one way for every add (above).
 static std::atomic<bool> add_without_lock = false;
 
-static ATTILA64_GAME_CALL bool AddParticle(uint8_t* node, const uint8_t* particle) noexcept {
+// Throws nothing, and is not noexcept: the compiler refuses a guaranteed tail call inside a noexcept function's scope.
+static ATTILA64_GAME_CALL bool AddParticle(uint8_t* node, const uint8_t* particle) {
   auto* pipeline = battle_step::At<uint8_t*>(node, NODE_PIPELINE);
   if (!add_without_lock.load(std::memory_order_relaxed)
       || battle_step::At<uintptr_t>(pipeline, 0) != PIPELINE_TABLE) {
@@ -143,6 +144,8 @@ static ATTILA64_GAME_CALL bool AddParticle(uint8_t* node, const uint8_t* particl
   do {
     if (place >= size) return false;
   } while (!count.compare_exchange_weak(place, place + 1, std::memory_order_relaxed));
+  // As the game's: the first particle of a buffer without memory is counted, then refused.
+  if (rows == nullptr && place == 0) return false;
   for (size_t offset = 0; offset < ROW_BYTES; offset += sizeof(__m128)) {
     _mm_storeu_ps(reinterpret_cast<float*>(rows + (size_t{place} * ROW_BYTES) + offset),
                   _mm_loadu_ps(reinterpret_cast<const float*>(particle + PARTICLE_ROW + offset)));

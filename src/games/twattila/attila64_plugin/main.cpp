@@ -314,6 +314,7 @@ AppliedSite vegetation_pool_site;
 AppliedSite particle_add_site;
 AppliedSite effect_type_site;
 uint32_t effect_type_limit = 0;
+bool effect_calls_started = false;
 // A detail pool (detail_pool.hpp) across the game's starts: its entry as the loader's hook left it, whether a start
 // has run its checks, and the bytes the first start's probe of its list sort ran through (the sort call window, then
 // the first bytes at the window's two game functions and at a rewrite's function, zero without one).
@@ -3038,23 +3039,24 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
     }
   }
   // The effect update's two calls by the same rule: neither changed after we patched it, and the code behind each after
-  // the loader's late writes. Before any game thread runs, so no walk and no add is under way when they turn on.
-  const auto call_unchanged = [](const effect_calls::Call& call, const AppliedSite& applied) {
-    if (!SiteUnchanged(call.site, applied)) {
-      loader->log("renodx_attila64: effect calls: %s: off (site changed after we patched it)", call.name);
-      return false;
+  // the loader's late writes. At the first start only, before any game thread runs: no walk and no add is under way when
+  // they turn on, and one that stays off stays so.
+  if (!std::exchange(effect_calls_started, true)) {
+    const auto call_unchanged = [](const effect_calls::Call& call, const AppliedSite& applied) {
+      if (!SiteUnchanged(call.site, applied)) {
+        loader->log("renodx_attila64: effect calls: %s: off (site changed after we patched it)", call.name);
+        return false;
+      }
+      return battle_step::CheckCodeRanges(call.ranges, call.words, call.code_line, *loader);
+    };
+    if (particle_add_site.applied && call_unchanged(effect_calls::ADD_CALL, particle_add_site)) {
+      effect_calls::add_without_lock.store(true, std::memory_order_relaxed);
+      loader->log("renodx_attila64: effect calls: particle add: on (no lock)");
     }
-    return battle_step::CheckCodeRanges(call.ranges, call.words, call.code_line, *loader);
-  };
-  if (particle_add_site.applied && !effect_calls::add_without_lock.load(std::memory_order_relaxed)
-      && call_unchanged(effect_calls::ADD_CALL, particle_add_site)) {
-    effect_calls::add_without_lock.store(true, std::memory_order_relaxed);
-    loader->log("renodx_attila64: effect calls: particle add: on (no lock)");
-  }
-  if (effect_type_site.applied && effect_type_limit != 0 && effect_walk.type_limit == 0
-      && call_unchanged(effect_calls::TYPE_CALL, effect_type_site)) {
-    effect_walk.type_limit = effect_type_limit;
-    loader->log("renodx_attila64: effect calls: effect type: on (all cores from %u effects)", effect_type_limit);
+    if (effect_type_site.applied && effect_type_limit != 0 && call_unchanged(effect_calls::TYPE_CALL, effect_type_site)) {
+      effect_walk.type_limit = effect_type_limit;
+      loader->log("renodx_attila64: effect calls: effect type: on (all cores from %u effects)", effect_type_limit);
+    }
   }
   // The engine values, once: the game's static constructors have built them, and its sound start (the reader of the
   // restart-only ones) comes later in its main.
