@@ -88,13 +88,18 @@ inline void Set(uint32_t size, bool medium_cascades) {
   }
   const auto write = [](uint8_t* at, const void* bytes, size_t size) {
     DWORD protection;
-    if (VirtualProtect(at, size, PAGE_EXECUTE_READWRITE, &protection) == FALSE) return;
+    if (VirtualProtect(at, size, PAGE_EXECUTE_READWRITE, &protection) == FALSE) return false;
     std::memcpy(at, bytes, size);
     VirtualProtect(at, size, protection, &protection);
     FlushInstructionCache(GetCurrentProcess(), at, size);
+    return true;
   };
-  write(internal::rows, rows.data(), rows.size());
-  write(internal::extreme, extreme.data(), extreme.size());
+  const bool rows_written = write(internal::rows, rows.data(), rows.size());
+  const bool extreme_written = write(internal::extreme, extreme.data(), extreme.size());
+  if (!rows_written || !extreme_written) {
+    renodx::utils::log::e("[Total War] Graphics: the shadow map size could not be written, the game's stays");
+  }
+  // Also after a failure: the same values are not tried again every frame.
   internal::written_size = size;
   internal::written_cascades = medium_cascades;
 }

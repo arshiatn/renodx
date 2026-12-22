@@ -113,12 +113,12 @@ float3 ApplyPsychoV31(float3 color)
   }
   [branch]
   if (SI.v31_gamut_compression > 0.f) {
-    result = renodx::tonemap::psychov::FitToTargetGamut(result, target_gamut);
+    result = lerp(result, renodx::tonemap::psychov::FitToTargetGamut(result, target_gamut), SI.v31_gamut_compression);
   }
   return result;
 }
 
-// The Psycho modes: PsychoV30 (Rendering Mode 2) or PsychoV31 (3).
+// The Psycho modes: PsychoV30 (Rendering Mode 2), PsychoV31 (3) or PsychoV35 (4).
 float3 ApplyPharaohPsycho(float3 color)
 {
   [branch]

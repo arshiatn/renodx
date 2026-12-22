@@ -163,7 +163,7 @@ void ApplyResetPreset() {
       {"sky_smooth_strength", 1.f},
       {"distortion", 1.f},
       {"chromaticaberration", 1.f},
-      {"sharpening", 1.f},
+      {"sharpening", 0.f},
       {"some_indicators", 1.f},
       {"v31_exposure", 1.f},
       {"v31_highlights", 1.f},
@@ -200,102 +200,18 @@ void ApplySdrPreset() {
   renodx::utils::settings::UpdateSettings({{"tonemapper", 0.f}});
 }
 
-void ApplyPsychoRecommendedNoVFXBoost() {
-  // ATN 2026-11-12: every recommended preset in PsychoV35 (its sliders at their defaults), Video AutoHDR 0.20.
+// ATN 2026-11-12: every recommended preset in PsychoV35 (its sliders at their defaults), Video AutoHDR 0.20; what else Reset
+// writes stays at it.
+void ApplyRecommended(float fire_brightness, float particle_brightness) {
   ApplyResetPreset();
   renodx::utils::settings::UpdateSettings({
       {"tonemapper", 4.f},
       {"video_autohdr", 0.2f},
-      {"exposure", 1.f},
-      {"highlights", 1.f},
-      {"shadows", 1.f},
-      {"contrast", 1.f},
-      {"purity_scale", 1.f},
-      {"cone_response_exponent", 1.f},
       {"hue_shift", 2.f},
-      // {"current_adaptive_state_bt709", 0.18f},
-      // {"current_background_state_bt709", 0.18f},
-
-      {"bloom", 1.f},
-      {"lensflare", 1.f},
-      {"godrays", 1.f},
-      {"vignette", 1.f},
-      {"distortion", 1.f},
-      {"chromaticaberration", 1.f},
-
-      {"auto_exposure_highlight_protection", 0.f},
-      {"auto_exposure_highlight_headroom_stops", 2.f},
-      {"vfx_fire_brightness", 1.f},
-      {"vfx_base_brightness", 1.f},
-      {"sky_deband", 0.f},
-      {"filmgrain", 0.f},
+      {"vfx_fire_brightness", fire_brightness},
+      {"vfx_base_brightness", particle_brightness},
   });
 }
-
-void ApplyPsychoRecommendedVFXBoost2500() {
-  // ATN 2026-11-12: every recommended preset in PsychoV35 (its sliders at their defaults), Video AutoHDR 0.20.
-  ApplyResetPreset();
-  renodx::utils::settings::UpdateSettings({
-      {"tonemapper", 4.f},
-      {"video_autohdr", 0.2f},
-      {"exposure", 1.f},
-      {"highlights", 1.f},
-      {"shadows", 1.f},
-      {"contrast", 1.f},
-      {"purity_scale", 1.f},
-      {"cone_response_exponent", 1.f},
-      {"hue_shift", 2.f},
-      // {"current_adaptive_state_bt709", 0.18f},
-      // {"current_background_state_bt709", 0.18f},
-
-      {"bloom", 1.f},
-      {"lensflare", 1.f},
-      {"godrays", 1.f},
-      {"vignette", 1.f},
-      {"distortion", 1.f},
-      {"chromaticaberration", 1.f},
-
-      {"auto_exposure_highlight_protection", 0.f},
-      {"auto_exposure_highlight_headroom_stops", 2.0f},
-      {"vfx_fire_brightness", 6.f},
-      {"vfx_base_brightness", 4.5f},
-      {"sky_deband", 0.f},
-      {"filmgrain", 0.f},
-  });
-}
-
-void ApplyPsychoRecommendedVFXBoost1000() {
-  // ATN 2026-11-12: every recommended preset in PsychoV35 (its sliders at their defaults), Video AutoHDR 0.20.
-  ApplyResetPreset();
-  renodx::utils::settings::UpdateSettings({
-      {"tonemapper", 4.f},
-      {"video_autohdr", 0.2f},
-      {"exposure", 1.f},
-      {"highlights", 1.f},
-      {"shadows", 1.f},
-      {"contrast", 1.f},
-      {"purity_scale", 1.f},
-      {"cone_response_exponent", 1.f},
-      {"hue_shift", 2.f},
-      // {"current_adaptive_state_bt709", 0.18f},
-      // {"current_background_state_bt709", 0.18f},
-
-      {"bloom", 1.f},
-      {"lensflare", 1.f},
-      {"godrays", 1.f},
-      {"vignette", 1.f},
-      {"distortion", 1.f},
-      {"chromaticaberration", 1.f},
-
-      {"auto_exposure_highlight_protection", 0.f},
-      {"auto_exposure_highlight_headroom_stops", 2.0f},
-      {"vfx_fire_brightness", 4.f},
-      {"vfx_base_brightness", 2.4f},
-      {"sky_deband", 0.f},
-      {"filmgrain", 0.f},
-  });
-}
-
 
 // Frame copy for sharpening / CA ///////////////////////////////////////////////////////
 // The game copies the frame into an 8-bit texture (dropped in HDR -> black scene).
@@ -310,7 +226,7 @@ struct Data {
 };
 
 Data data;
-std::mutex mutex;
+std::shared_mutex mutex;
 thread_local ID3D11ShaderResourceView* game_srv = nullptr;
 thread_local bool swapped = false;
 
@@ -329,7 +245,7 @@ reshade::api::resource_view CopyFrame(reshade::api::command_list* cmd_list, resh
   const auto frame_desc = device->get_resource_desc(frame);
   if (frame_desc.type != reshade::api::resource_type::texture_2d || frame_desc.texture.samples != 1) return {0u};
 
-  const std::scoped_lock lock(mutex);
+  const std::unique_lock lock(mutex);
   if (data.device != device
       || data.desc.texture.width != frame_desc.texture.width
       || data.desc.texture.height != frame_desc.texture.height
@@ -348,11 +264,13 @@ reshade::api::resource_view CopyFrame(reshade::api::command_list* cmd_list, resh
         reshade::api::memory_heap::gpu_only,
         reshade::api::resource_usage::shader_resource | reshade::api::resource_usage::copy_dest);
     if (!device->create_resource(data.desc, nullptr, reshade::api::resource_usage::shader_resource, &data.texture)) {
+      renodx::utils::log::e("[Total War] Sharpening and Chromatic Aberration: the frame's copy could not be created, the game's draws.");
       data.texture = {0u};
       return {0u};
     }
     const reshade::api::resource_view_desc view_desc(reshade::api::format_to_default_typed(frame_desc.texture.format));
     if (!device->create_resource_view(data.texture, reshade::api::resource_usage::shader_resource, view_desc, &data.srv)) {
+      renodx::utils::log::e("[Total War] Sharpening and Chromatic Aberration: the frame copy's view could not be created, the game's draws.");
       data.srv = {0u};
       return {0u};
     }
@@ -401,9 +319,10 @@ void OnDrawn(reshade::api::command_list* cmd_list) {
   }
 }
 
+// nullptr: the addon's end (DetachAddon).
 void OnDestroyDevice(reshade::api::device* device) {
-  const std::scoped_lock lock(mutex);
-  if (data.device == device) Destroy();
+  const std::unique_lock lock(mutex);
+  if (device == nullptr || data.device == device) Destroy();
 }
 
 }  // namespace frame_copy
@@ -429,7 +348,7 @@ void OnDestroyDevice(reshade::api::device* device) {
             auto rtvs = renodx::utils::swapchain::GetRenderTargets(cmd_list);                         \
             bool changed = false;                                                                     \
             for (auto rtv : rtvs) {                                                                   \
-              changed = renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtv);   \
+              changed |= renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtv);  \
             }                                                                                         \
             if (changed) {                                                                            \
               renodx::mods::swapchain::FlushDescriptors(cmd_list);                                    \
@@ -695,7 +614,7 @@ void BuildRuntimeData() {
         .group = "preset-line-1",
         .tooltip = "HDR (PsychoV35) and Video AutoHDR 0.20, the rest at its default.\nPeak, Paper White, UI brightness, Settings Mode and output settings are kept.",
         .on_change = []() {
-          ApplyPsychoRecommendedNoVFXBoost();
+          ApplyRecommended(1.f, 1.f);
         },
     },
     new renodx::utils::settings::Setting{
@@ -705,7 +624,7 @@ void BuildRuntimeData() {
         .group = "preset-line-2",
         .tooltip = "As Recommended, with brighter fire and effects for ~1000 nit displays.\nPeak, Paper White, UI brightness, Settings Mode and output settings are kept.",
         .on_change = []() {
-          ApplyPsychoRecommendedVFXBoost1000();
+          ApplyRecommended(4.f, 2.4f);
         },
     },
     new renodx::utils::settings::Setting{
@@ -715,7 +634,7 @@ void BuildRuntimeData() {
         .group = "preset-line-2",
         .tooltip = "As Recommended, with brighter fire and effects for ~2500 nit displays.\nPeak, Paper White, UI brightness, Settings Mode and output settings are kept.",
         .on_change = []() {
-          ApplyPsychoRecommendedVFXBoost2500();
+          ApplyRecommended(6.f, 4.5f);
         },
     },
     new renodx::utils::settings::Setting{
@@ -926,12 +845,9 @@ void BuildRuntimeData() {
         .default_value = 1.f,
         .label = "Highlight Expansion",
         .section = "User Grading",
-        .tooltip = "On: the highlights ACES squeezed into the top of its curve are\n"
-           "stretched back out into HDR headroom - the bright end Troy\n"
-           "compressed away comes back.\n\n"
-           "Off: unclipped SDR. Only what the game actually clipped expands,\n"
-           "which is very little.\n\n"
-           "Below that point it is the SDR image either way.",
+        .tooltip = "On: brings back the bright detail the game's own tone mapper squeezed together.\n"
+                   "Off: only what the game clipped gets brighter, which is very little.\n"
+                   "Dark and middle tones stay close to SDR either way.",
         .labels = {"Off (Unclipped SDR)", "On"},
         .is_enabled = IsExtendedMode,
         .is_visible = IsExtendedMode,
@@ -1121,7 +1037,7 @@ void BuildRuntimeData() {
         .default_value = 1.f,
         .label = "Depth of Field",
         .section = "Extra",
-        .tooltip = "Multiplier on depth of field blur. Needs in-game Depth of Field on.",
+        .tooltip = "Multiplier on depth of field blur. Needs in-game Depth of Field on. Photo mode has its own control.",
         .min = 0.f,
         .max = 2.f,
         .format = "%.2f",
@@ -1185,10 +1101,10 @@ void BuildRuntimeData() {
     new renodx::utils::settings::Setting{
         .key = "sharpening",
         .binding = &shader_injection.sharpening,
-        .default_value = 1.f,
+        .default_value = 0.f,
         .label = "Sharpening",
         .section = "Extra",
-        .tooltip = "RenoDX's own sharpening (the game has none). 0 = off, 1 = default.",
+        .tooltip = "RenoDX's own sharpening (the game has none). 0 = off, 1 = light.",
         .min = 0.f,
         .max = 4.f,
         .format = "%.2f",
@@ -1762,6 +1678,17 @@ constexpr auto OnFogShadowsDraw = []<typename Context>(Context& command) -> reno
     }
     drawn_state.game_shader.Reset();
   }};
+};
+
+// The fog's in-scattering in its other builds (other shadow qualities, shader model 4.1, the low spec and new fog): the game's
+// own under Fog Shadows, said once in the log.
+constexpr std::array<uint32_t, 8> OTHER_FOG_SHADERS = {0x3041D79C, 0x14F6BAC1, 0xE2BCC579, 0xA405C54B, 0xFB05A88A, 0x7E7BE619, 0xC42BE764, 0xB9671779};
+constexpr auto OnOtherFogDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  static std::atomic<bool> logged = false;
+  if (rt_sliders.fog_shadows != 0.f && !logged.load(std::memory_order_relaxed) && !logged.exchange(true)) {
+    renodx::utils::log::w("[Total War] Fog Shadows: at these in-game shadow or fog settings the fog keeps the game's own shadows.");
+  }
+  return {};
 };
 
 // Only our shader's device (nullptr: the addon's end, DetachAddon).
@@ -2381,7 +2308,10 @@ constexpr std::array<twattila::ao_readers::AoReader, 4> AO_READERS = {{
 
 // The shadow map size and cascades, before the game builds its shadows.
 void OnInitDevice(reshade::api::device*) {
-  tw::engine_tweaks::Update(nullptr, graphics_options, nullptr, &graphics_found, graphics_status);
+  // After the at-start tests' thread (one writer at a time), as at present.
+  if (at_start_done.load()) {
+    tw::engine_tweaks::Update(nullptr, graphics_options, nullptr, &graphics_found, graphics_status);
+  }
   twpharaohdynasties::shadow_map::Install(
       SHADOW_MAP_SIZES[static_cast<size_t>(shadow_map_size)],
       shadow_cascades_row != 0.f && twattila::rt_scene::SettingsOf(rt_sliders, aa_sliders, shader_injection.light_bounce_strength).sun_shadows);
@@ -2447,7 +2377,7 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
 }
 
 extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX";
-extern "C" __declspec(dllexport) constexpr const char* DESCRIPTION = "RenoDX - Total War: PHARAOH DYNASTIES by ATN";  // TODO: change me!
+extern "C" __declspec(dllexport) constexpr const char* DESCRIPTION = "RenoDX - Total War: PHARAOH DYNASTIES by ATN";
 
 namespace {
 
@@ -2533,7 +2463,7 @@ void ConfigureAddon() {
           .old_format = reshade::api::format::r8g8b8a8_unorm,
           .new_format = reshade::api::format::r16g16b16a16_float,
           .ignore_size = false,
-          .use_resource_view_cloning = true,  // TODO: needed?
+          .use_resource_view_cloning = true,
           .use_resource_view_hot_swap = true,
           .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
           .usage_include = reshade::api::resource_usage::render_target,
@@ -2549,7 +2479,7 @@ void ConfigureAddon() {
     //       .new_format = reshade::api::format::r16g16b16a16_float,
     //       .ignore_size = false,
     //       .shader_hash = 0x6F09FC39,
-    //       // .use_resource_view_cloning = true,  // TODO: needed?
+    //       // .use_resource_view_cloning = true,
     //       .use_resource_view_hot_swap = true,
     //       .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
     //       .usage_include = reshade::api::resource_usage::copy_source
@@ -2566,7 +2496,7 @@ void ConfigureAddon() {
     //       .old_format = reshade::api::format::r8g8b8a8_unorm,
     //       .new_format = reshade::api::format::r16g16b16a16_float,
     //       .ignore_size = false,
-    //       .use_resource_view_cloning = true,  // TODO: needed?
+    //       .use_resource_view_cloning = true,
     //       .use_resource_view_hot_swap = true,
     //       .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
     //       .usage_include = reshade::api::resource_usage::copy_dest,
@@ -2580,7 +2510,7 @@ void ConfigureAddon() {
     //       .old_format = reshade::api::format::r8g8b8a8_unorm,
     //       .new_format = reshade::api::format::r16g16b16a16_float,
     //       .ignore_size = false,
-    //       .use_resource_view_cloning = true,  // TODO: needed?
+    //       .use_resource_view_cloning = true,
     //       .use_resource_view_hot_swap = true,
     //       .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
     //       .usage_include = reshade::api::resource_usage::shader_resource,
@@ -2960,7 +2890,7 @@ void ConfigureAddon() {
         .shader_encoding = &shader_injection.swap_chain_encoding,
         .setting = value,
         .first_start_without_hdr = &ApplySdrPreset,
-        .recommended_preset = &ApplyPsychoRecommendedNoVFXBoost,
+        .recommended_preset = [] { ApplyRecommended(1.f, 1.f); },
     });
     settings.push_back(setting);
   }
@@ -3022,8 +2952,8 @@ void ConfigureAddon() {
   twattila::graphics_page::SetRaysPresetDefaults(&settings);
   // Fog Shadows and the torches' light in it start off too (Experimental: no game run has shown them here yet); RT/PT turns them
   // on, as ATN's list does. Bend's Light Through Banners and Coloured Shadows (v55: the cloth and flags, InstallThin) also start
-  // off, Experimental, before the page reads its defaults (the presets write them). Sprite Soldier Shadows too (Experimental and
-  // left out of RT/PT: sprites_tested).
+  // off, Experimental, before the page reads its defaults (the presets write them). Sprite Soldier Shadows too
+  // (Experimental); RT/PT turns it on, as Attila's (rays_preset_as_attila).
   for (auto* setting : settings) {
     if (setting->key == "RayTracedFogShadows" || setting->key == "RayTracedLightGlow" || setting->key == "RayTracedSpriteShadows") {
       setting->default_value = 0.f;
@@ -3035,11 +2965,8 @@ void ConfigureAddon() {
       setting->default_value = 0.f;
       setting->label = "Coloured Shadows (Experimental)";
       setting->tooltip = "The sun through cloth and flags takes their colour.";
-    } else if (setting->key == "WaterCaustics") {
-      // Experimental, off (v58: no game run has shown the caustics yet); RT/PT turns them on, as ATN's list does.
-      setting->default_value = 0.f;
     } else if (setting->key == "RayTracedSmokeShadows") {
-      // Experimental, off (v57: no game run has shown the particles' records yet); RT/PT leaves it off (smoke_shadows_tested).
+      // Experimental, off (v57: no game run has shown the particles' records yet); RT/PT turns it on, as Attila's (rays_preset_as_attila).
       setting->default_value = 0.f;
     }
   }
@@ -3056,6 +2983,7 @@ void ConfigureAddon() {
       .max = 16.f,
       .format = "%.2f",
   });
+  // Off (v58: no game run has shown the caustics yet); RT/PT turns them on, as ATN's list does.
   settings.push_back(new renodx::utils::settings::Setting{
       .key = "WaterCaustics",
       .binding = &twattila::water_effects::water_caustics,
@@ -3112,6 +3040,7 @@ void ConfigureAddon() {
                                              .smoke_map_tested = false,
                                              .smoke_shadows_tested = false,
                                              .sprites_tested = false,
+                                             .rays_preset_as_attila = true,
                                              .lights_own_row = true,
                                              // Fog Shadows / Specular Occlusion defaulted to 1 here before f41f04fd0.
                                              .fog_shadows_defaulted_on = true});
@@ -3290,6 +3219,10 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyFogShadowsDevice);
   renodx::utils::command_action::Register(
       OnFogShadowsDraw, {.shader_hash = FOG_SHADERS[0], .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  for (const uint32_t hash : OTHER_FOG_SHADERS) {
+    renodx::utils::command_action::Register(
+        OnOtherFogDraw, {.shader_hash = hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
   // Fog Strength, VFX and Fire Brightness: after the render scale's create callback (view_share), so their patches go on top
   // of that one; before Particle Resolution's (their finalize after its).
   renodx::utils::pipeline::RegisterOnCreateCallback(OnCreatePatchedPipeline);
@@ -3335,6 +3268,7 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(tw::modded_auto_exposure::OnDestroyDevice);
   tw::modded_auto_exposure::OnDestroyDevice(nullptr);
   reshade::unregister_event<reshade::addon_event::destroy_device>(tw::line_sweep_ao::OnDestroyDevice);
+  tw::line_sweep_ao::internal::ReleaseObjects();
   reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
   reshade::unregister_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::unregister_event<reshade::addon_event::present>(OnPresent);
@@ -3344,6 +3278,7 @@ void DetachAddon() {
   twpharaohdynasties::dead_units::Uninstall();
   twpharaohdynasties::shadow_map::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(frame_copy::OnDestroyDevice);
+  frame_copy::OnDestroyDevice(nullptr);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::light_bounce::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ao_filter::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ao_pass::OnDestroyDevice);
@@ -3363,6 +3298,7 @@ void DetachAddon() {
   twattila::ao_readers::Uninstall();
   twattila::rt_scene::Uninstall();
   renodx::utils::command_action::Unregister(OnFogShadowsDraw);
+  renodx::utils::command_action::Unregister(OnOtherFogDraw);
   reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyFogShadowsDevice);
   OnDestroyFogShadowsDevice(nullptr);
   renodx::utils::pipeline::UnregisterOnCreateCallback(OnCreatePatchedPipeline);

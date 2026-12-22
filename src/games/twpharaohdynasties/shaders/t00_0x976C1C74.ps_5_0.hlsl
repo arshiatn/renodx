@@ -18,8 +18,9 @@
 // MODES
 //   0  native SDR, untouched.
 //   1  faithful. The stock curve runs inside a reversible NeuTwo proxy so its internal
-//      saturate() never fires. Below the white point this is bit-identical to SDR;
-//      above it the signal expands into HDR headroom instead of the shoulder. burn
+//      saturate() never fires. Close to SDR in dark and middle tones (Highlight Expansion on:
+//      +2 % at SDR 0.46, +9 % at 0.6, +19 % at 0.69; off: +2.5 % at 0.9);
+//      above the white point the signal expands into HDR headroom instead of the shoulder. burn
 //      still works. t01 adds user grading + the peak shoulder.
 //   2  curve dropped entirely, scene-linear handoff anchored so mid-grey arrives at
 //      0.18 for PsychoV30 in t01. No lift, so shadows behave like burn 0.
@@ -147,7 +148,7 @@ void main(
     {
       // Faithful: keep the stock curve, remove only its clipping. NeuTwo compresses the
       // max channel into the curve's domain, the curve runs there, the same scalar
-      // divides back out. At or below the white point scale == 1, so it is SDR exactly.
+      // divides back out. The scale is 1 / sqrt(1 + m^2): close to 1 for dark and middle tones.
       // The lift is added after the scale, so it still cancels the black offset.
 
       // Where the fit saturates: AcesFit(x) == 1 gives x = (7 + sqrt(56))/2 = 7.2416574,
@@ -155,8 +156,8 @@ void main(
       const float kStockCurveCeilingInput = 7.2416574f;
       float ceiling_input = max(kStockCurveCeilingInput - curve_lift, 0.000000999922f);
 
-      // EXTENDED WHITE POINT. The NeuTwo normaliser IS the white point: below it the
-      // output is the SDR image, above it the signal expands into HDR headroom.
+      // EXTENDED WHITE POINT. The NeuTwo normaliser IS the white point: well below it the
+      // output is close to the SDR image, above it the signal expands into HDR headroom.
       //   Off: the curve's own ceiling, ~5 stops over mid-grey, so almost nothing
       //        reaches it - only what stock actually clipped expands.
       //   On:  3.5 stops lower, pulling ACES' heavily compressed top end back out.
