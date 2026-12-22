@@ -1697,7 +1697,8 @@ static std::vector<Float4> DrawForward(std::span<const uint8_t> code, std::span<
   for (UINT index = 0; index < desc.OutputParameters; ++index) {
     D3D11_SIGNATURE_PARAMETER_DESC output = {};
     reflection->GetOutputParameterDesc(index, &output);
-    if (output.SystemValueType != D3D_NAME_TARGET) continue;
+    // The selection ids' whole numbers stay unbound (a float target under them drops the draw).
+    if (output.SystemValueType != D3D_NAME_TARGET || output.ComponentType != D3D_REGISTER_COMPONENT_FLOAT32) continue;
     targets.push_back(Texture(4, 4, nullptr, D3D11_BIND_RENDER_TARGET));
     rtvs.resize(std::max<size_t>(rtvs.size(), output.SemanticIndex + 1), nullptr);
     device->CreateRenderTargetView(targets.back().Get(), nullptr, &rtvs[output.SemanticIndex]);
@@ -5599,12 +5600,14 @@ static void TestCutOutMasks(const std::string& games, const std::string& dump, c
     };
     uint32_t expected = 0;
     for (size_t pixel = 0; pixel < 16; ++pixel) expected |= (CUT_OUT_ALPHA[((pixel % 4) + (pixel / 4)) % 4] < 0.5f) ? (1u << pixel) : 0u;
-    // The scene whose other tests (fades, dismemberment, burning) keep every pixel, every alpha 1.
+    // The scene whose other tests (fades, dismemberment, burning) keep every pixel, every alpha 1: a solid model (TEXCOORD5's w its
+    // opacity x 1000), textured, not dissolving.
     bool kept = false;
-    for (const float fill : {1.f, 0.5f, 0.f, 0.25f, 2.f}) {
-      for (const float input_w : {1.f, 0.f}) {
+    for (const float fill : {0.5f, 1.f, 0.f, 0.25f, 2.f}) {
+      for (const float input_w : {1000.f, 1.f, 0.f}) {
         if (kept) continue;
-        ForwardScene scene = {.fill = fill, .input_w = input_w, .clear = CLEAR};
+        ForwardScene scene = {.fill = fill, .input_w = input_w, .constants = {{"g_untextured", 0, {0.f}}, {"g_dissolve_enable", 0, {0.f}}, {"g_unlit", 0, {0.f}}},
+                              .clear = CLEAR};
         if (cut(scene) != 0) continue;
         kept = true;
         ++drawn;
@@ -5666,14 +5669,28 @@ static void TestShadowlessSuns(const std::string& games, const std::string& dump
     // The game's bytes with the sun's colour `sun` (Warhammer II's reflected environment off or on), and ours with it at 1 under t49.
     const auto constants = [](float sun, float environment) {
       return std::vector<NamedConstant>{{"sun_colour", 0, {sun, sun, sun}}, {"g_apply_environment_specular", 0, {environment}},
-                                        {"g_gamma_output", 0, {1.f}}, {"g_inv_gamma_output", 0, {1.f}}};
+                                        {"g_gamma_output", 0, {1.f}}, {"g_inv_gamma_output", 0, {1.f}}, {"camera_position", 0, {3.f, 1.f, 0.f}},
+                                        {"inv_view_projection", 0, {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f}},
+                                        {"g_screen_size", 0, {4.f, 4.f, 0.25f, 0.25f}}, {"g_viewport_dimensions", 0, {4.f, 4.f, 0.25f, 0.25f}},
+                                        {"g_viewport_origin", 0, {0.f, 0.f}}, {"g_vpos_texel_offset", 0, {0.f}}};
+    };
+    // One plain surface facing +x, its gloss 0.6.
+    const std::vector<std::pair<std::string, Float4>> surface = {{"gbuffer_channel_1_texture", {0.5f, 0.5f, 0.6f, 0.f}},
+                                                                 {"gbuffer_channel_2_texture", {0.5f, 0.4f, 0.3f, 0.f}},
+                                                                 {"gbuffer_channel_3_texture", {0.2f, 0.25f, 0.3f, 0.f}}};
+    const auto apart = [](const std::vector<Float4>& a, const std::vector<Float4>& b) {
+      float largest = 0.f;
+      for (size_t pixel = 0; pixel < std::min(a.size(), b.size()); ++pixel) {
+        for (size_t channel = 0; channel < 3; ++channel) largest = std::max(largest, std::fabs(a[pixel][channel] - b[pixel][channel]));
+      }
+      return largest;
     };
     for (const float sun : {1.f, -1.f}) {
-      ForwardScene scene = {.sun = sun, .constants = constants(1.f, 0.f)};
+      ForwardScene scene = {.sun = sun, .constants = constants(1.f, 0.f), .textures = surface};
       const auto lit = DrawForward(code, code, scene);
       scene.constants = constants(0.f, 0.f);
       const auto dark = DrawForward(code, code, scene);
-      if (same_bits(lit, dark)) continue;
+      if (apart(lit, dark) < 1e-2f) continue;
       ++drawn;
       scene.constants = constants(1.f, 0.f);
       const bool unbound = same_bits(DrawForward(ours, code, scene), lit);
@@ -5698,12 +5715,11 @@ static void TestShadowlessSuns(const std::string& games, const std::string& dump
         }
       }
       shares += (misses == 0) ? 1 : 0;
-      // CONTROL: what t49 = 1 takes away.
-      controls += (std::fabs(lit[5][0] - dark[5][0]) > 1e-3f) ? 1 : 0;
       // The reflected environment under t49 = 1: as much as without a shadow.
       scene.occlusion = -1.f;
       scene.constants = constants(1.f, 1.f);
       const auto environment = DrawForward(code, code, scene);
+      controls += (game_name == "twwarhammer" || apart(environment, lit) > 1e-3f) ? 1 : 0;
       scene.occlusion = 1.f;
       const auto shaded = DrawForward(ours, code, scene);
       float level = 0.f;
@@ -5714,16 +5730,16 @@ static void TestShadowlessSuns(const std::string& games, const std::string& dump
         }
       }
       reflected += (level < 1e-4f) ? 1 : 0;
-      std::printf("  %s %08X (sun %g): t49 unbound and 0 %s; t49 0.25 and 1 against the sun's colour x (1 - t49): %d misses (largest %.3g); the reflected "
-                  "environment under t49 1 off by %.3g\n",
-                  game_name.c_str(), hash, sun, (unbound && open) ? "bit-identical" : "DIFFER", misses, largest, level);
+      std::printf("  %s %08X (sun %g): t49 unbound and 0 %s; t49 0.25 and 1 against the sun's colour x (1 - t49): %d misses (largest %.3g; the sun's light %.3g); the "
+                  "reflected environment (%.3g) under t49 1 off by %.3g\n",
+                  game_name.c_str(), hash, sun, (unbound && open) ? "bit-identical" : "DIFFER", misses, largest, apart(lit, dark), apart(environment, lit), level);
       break;
     }
   }
   const int count = static_cast<int>(rows);
   CHECK(listed == rows && bare == count && patched == count && created == count, "%s suns without a shadow: %zu listed, %d unpatched without the flag, %d patched, %d created",
         game_name.c_str(), listed, bare, patched, created);
-  CHECK(drawn > 0 && identical == drawn && shares == drawn && controls == drawn, "%s suns without a shadow: %d drawn, %d bit-identical, %d x (1 - t49), CONTROL %d lit",
+  CHECK(drawn > 0 && identical == drawn && shares == drawn && controls == drawn, "%s suns without a shadow: %d drawn, %d bit-identical, %d x (1 - t49), CONTROL %d with a reflected environment",
         game_name.c_str(), drawn, identical, shares, controls);
   CHECK(game_name == "twwarhammer2" && !REFLECTED_LEVEL_KEPT ? reflected < drawn : reflected == drawn, "%s suns without a shadow: the reflected environment kept in %d of %d",
         game_name.c_str(), reflected, drawn);
