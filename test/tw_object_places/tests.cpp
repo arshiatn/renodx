@@ -163,6 +163,7 @@ struct Object {
   bool every_frame = false;  // the host has it captured every frame (skinned, waving)
   bool casts = false;        // drawn into every shadow map (CryEngine's styles); not `drawn`: there alone
   UINT shadow_mesh = UINT32_MAX;  // the mesh its shadow is drawn with: another level of detail
+  UINT material = 0;              // its pixel shader's constants: 1 or 2 (0: none), the scale of its mask's UV
   bool shadow_alone = false;      // not `drawn` for so long that the rays have that mesh whole
   int passes = 1;
   bool written = false;  // its constants as they are now
@@ -324,6 +325,10 @@ class Game {
     light_view_ = Dynamic(256, D3D11_BIND_CONSTANT_BUFFER);
     loose_ = Loose(4096);
     for (auto& buffer : turn_buffers_) buffer = Dynamic(256, D3D11_BIND_CONSTANT_BUFFER);
+    for (size_t material = 0; material < materials_.size(); ++material) {
+      materials_[material] = Dynamic(256, D3D11_BIND_CONSTANT_BUFFER);
+      WriteMaterial(material + 1, static_cast<float>(material + 1));
+    }
     const D3D11_BUFFER_DESC scene_desc = {.ByteWidth = MAX_OBJECTS * OBJECT_ROWS * 16, .Usage = D3D11_USAGE_DEFAULT,
                                           .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS,
                                           .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, .StructureByteStride = 16};
@@ -365,6 +370,11 @@ class Game {
       }
       object.number = UINT32_MAX;
     }
+  }
+
+  void WriteMaterial(size_t material, float scale) {
+    const std::array<float, 4> values = {scale, scale, 0.f, 0.f};
+    Write(materials_[material - 1].Get(), values.data(), sizeof(values));
   }
 
   void Bend(size_t index, float by) {
@@ -434,6 +444,10 @@ class Game {
       context_->VSSetShader(vertex_shaders_[moving].Get(), nullptr, 0);
       core::SceneShader shader = {.hash = hashes_[moving]};
       shader.dynamic = object.every_frame || (marked_ && object.moves);
+      if (object.material != 0) {
+        shader.uv_scale_slot = 3;
+        context_->PSSetConstantBuffers(3, 1, materials_[object.material - 1].GetAddressOf());
+      }
       QueryPerformanceCounter(&began);
       for (int pass = 0; pass < object.passes; ++pass) core::internal::Capture(command, shader);
       QueryPerformanceCounter(&ended);
@@ -912,6 +926,7 @@ class Game {
   ComPtr<ID3D11Buffer> view_;
   ComPtr<ID3D11Buffer> loose_;
   std::array<ComPtr<ID3D11Buffer>, 8> turn_buffers_;
+  std::array<ComPtr<ID3D11Buffer>, 2> materials_;
   std::vector<ComPtr<ID3D11Buffer>> pool_;
   std::vector<size_t> numbered_;
   std::vector<size_t> changed_;
@@ -1140,6 +1155,34 @@ void PlayEveryFrame(Game* game, Style style) {
 }
 
 #ifndef PLACES_BASE
+// L: one mesh with two materials whose masks are scaled otherwise: their UVs are captured with the mesh, so each has its own.
+void PlayMaterials(Game* game) {
+  game->Begin(UE_421, false);
+  game->eye = {0.f, -30.f, 6.f};
+  game->yaw = 0.f;
+  game->Add({.name = "a fence", .mesh = 1, .place = {-3.f, 5.f, 0.f}, .material = 1});
+  game->Add({.name = "a second fence", .mesh = 1, .place = {3.f, 5.f, 0.f}, .material = 1});
+  const size_t other = game->Add({.name = "a fence of another material", .mesh = 1, .place = {6.f, 5.f, 0.f}, .material = 2});
+  const auto captures = [&](uint32_t count) {
+    uint32_t still = 0;
+    for (uint32_t index = 0; index < count; ++index) {
+      const Counts counts = game->Frame();
+      CHECK(counts.missing == 0 && counts.extra == 0 && counts.moving == 0);
+      still += counts.still;
+    }
+    return still;
+  };
+  const uint32_t first = captures(4);
+  game->Move(other, {0.f, 0.3f, 0.f}, 0.f);
+  const uint32_t moved = captures(4);
+  game->WriteMaterial(2, 3.f);
+  const uint32_t changed = captures(4);
+  std::printf("L one mesh, two materials: %u captures, %u once one was moved, %u once a material changed\n", first, moved, changed);
+  CHECK(first == 2);
+  CHECK(moved == 0);
+  CHECK(changed == 1);
+}
+
 // J: casters that stand, in one of CryEngine's styles.
 void PlayCasters(Game* game, Style style) {
   constexpr uint32_t LEFT_FRAMES = static_cast<uint32_t>(places::KEPT_FRAMES) + 8;
@@ -1239,6 +1282,7 @@ int main(int argc, char** argv) {
   for (int style = 0; style < STYLES; ++style) PlayEveryFrame(&game, static_cast<Style>(style));
 #ifndef PLACES_BASE
   for (const Style style : {CRY_OWN, CRY_ONE, CRY_POOL}) PlayCasters(&game, style);
+  PlayMaterials(&game);
 #endif
 
   LARGE_INTEGER frequency = {};

@@ -784,6 +784,20 @@ inline const Source* AddShader(uint32_t hash, std::span<const uint8_t> code) {
   return &internal::sources.insert_or_assign(hash, std::move(source)).first->second;
 }
 
+// `key` with the 16 bytes `buffer` holds from byte `at` on (a constant register), or with their address where they aren't kept.
+inline uint64_t MixConstant(uint64_t key, ID3D11Buffer* buffer, uint32_t at) {
+  std::array<uint64_t, 2> values = {reinterpret_cast<uintptr_t>(buffer), at};
+  {
+    const std::unique_lock lock(internal::mutex);
+    if (const auto content = internal::contents.find(values[0]);
+        content != internal::contents.end() && content->second.valid && size_t{at} + sizeof(values) <= content->second.bytes.size()) {
+      std::memcpy(values.data(), content->second.bytes.data() + at, sizeof(values));
+    }
+  }
+  for (const uint64_t value : values) key = (key ^ value) * 1099511628211ull;
+  return key;
+}
+
 // The object of the draw as bound on `native`: instances `first_instance` on, `instances` of them. `camera_position` (metres) gives the
 // view's own place for a matrix that counts from it (false: not known).
 inline Object ReadObject(ID3D11DeviceContext* native, ID3D11DeviceContext1* native1, const Source& source, UINT first_instance, UINT instances,

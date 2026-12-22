@@ -2477,6 +2477,18 @@ void Capture(Context& command, const SceneShader& shader) {
       runtime.objects_unsure = true;
     }
     dynamic = dynamic || other_camera || (cascade_draw && !world_object.read);
+    if (world_object.read && shader.uv_scale_slot != NO_UV_SCALE) {
+      // Its mask's scale is in the UVs captured with its mesh: a part of its shape.
+      ComPtr<ID3D11Buffer> material;
+      UINT first_constant = 0;
+      UINT constant_count = 0;
+      if (auto* native1 = Context1(native, shader.hash); native1 != nullptr) {
+        native1->PSGetConstantBuffers1(shader.uv_scale_slot, 1, material.GetAddressOf(), &first_constant, &constant_count);
+      } else {
+        native->PSGetConstantBuffers(shader.uv_scale_slot, 1, material.GetAddressOf());
+      }
+      world_object.place.shape = object_places::MixConstant(world_object.place.shape, material.Get(), (first_constant + shader.uv_scale_register) * 16);
+    }
   }
   if (!dynamic) {
     const UINT slots = (shader.rows_shader.empty() ? static_cast<UINT>(input.vertex_buffers.size()) : 1u);
