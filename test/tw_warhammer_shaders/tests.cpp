@@ -5601,13 +5601,13 @@ static void TestCutOutMasks(const std::string& games, const std::string& dump, c
     uint32_t expected = 0;
     for (size_t pixel = 0; pixel < 16; ++pixel) expected |= (CUT_OUT_ALPHA[((pixel % 4) + (pixel / 4)) % 4] < 0.5f) ? (1u << pixel) : 0u;
     // The scene whose other tests (fades, dismemberment, burning) keep every pixel, every alpha 1: a solid model (TEXCOORD5's w its
-    // opacity x 1000), textured, not dissolving.
+    // opacity x 1000), textured, not dissolving (nor at grazing angles: 12 rows each).
     bool kept = false;
     for (const float fill : {0.5f, 1.f, 0.f, 0.25f, 2.f}) {
       for (const float input_w : {1000.f, 1.f, 0.f}) {
         if (kept) continue;
         ForwardScene scene = {.fill = fill, .input_w = input_w, .constants = {{"g_untextured", 0, {0.f}}, {"g_dissolve_enable", 0, {0.f}}, {"g_unlit", 0, {0.f}}},
-                              .clear = CLEAR};
+                              .textures = {{"t_dissolve_map", {0.f, 0.f, 0.f, 1.f}}}, .clear = CLEAR};
         if (cut(scene) != 0) continue;
         kept = true;
         ++drawn;
@@ -5668,7 +5668,7 @@ static void TestShadowlessSuns(const std::string& games, const std::string& dump
     if (Multisampled(code)) continue;
     // The game's bytes with the sun's colour `sun` (Warhammer II's reflected environment off or on), and ours with it at 1 under t49.
     const auto constants = [](float sun, float environment) {
-      return std::vector<NamedConstant>{{"sun_colour", 0, {sun, sun, sun}}, {"g_apply_environment_specular", 0, {environment}},
+      return std::vector<NamedConstant>{{"sun_colour", 0, {sun, sun, sun}}, {"g_apply_environment_specular", 0, {environment}}, {"g_hdr_on", 0, {0.f}},
                                         {"g_gamma_output", 0, {1.f}}, {"g_inv_gamma_output", 0, {1.f}}, {"camera_position", 0, {3.f, 1.f, 0.f}},
                                         {"inv_view_projection", 0, {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f}},
                                         {"g_screen_size", 0, {4.f, 4.f, 0.25f, 0.25f}}, {"g_viewport_dimensions", 0, {4.f, 4.f, 0.25f, 0.25f}},
@@ -5795,7 +5795,7 @@ int main(int argc, char** argv) {
       {10, [&] { TestThin(argv[2]); }},
       {11, [&] { TestFoliage(argv[2]); }},
       {12, [&] { TestWater(games, argv[2]); }},
-      {13, [&] { TestCutOuts(argv[1], argv[2], "twwarhammer", 8), TestCutOuts(argv[1], argv[3], "twwarhammer2", 13); }},
+      {13, [&] { TestCutOuts(argv[1], argv[2], "twwarhammer", 8), TestCutOuts(argv[1], argv[3], "twwarhammer2", 12); }},
       {14, [&] { TestReflectionInputs(games, argv[2]); }},
       {15, [&] { TestAoAlone(games, argv[2]); }},
       {16, [&] { TestFog(argv[1], argv[2]); }},
