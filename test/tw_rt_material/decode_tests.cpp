@@ -3,8 +3,8 @@
 // its pack's bytes (tw_hit_materials/truth.hpp binds it), its inputs made of the words a hit keeps, by the rules of
 // rt_material_inputs.hpp, in doubles; decode.hlsl unpacks the same words at the same points.
 // D1 every texel the game writes: colour, specular colour, reflectance, F0 and gloss within 2/255, the normal within 1 degree.
-//    Left out: texels where the game's own answer moves by more than half of that when each input moves by one part in a million,
-//    0.5 % of a writer's at most.
+//    Left out: texels where the game's own answer moves by more than half of that when each input moves by one part in a million
+//    (all to one side, or each to its own), 0.5 % of a writer's at most.
 // D2 the alpha cuts where the game's shader cuts.
 // D3 is RUNS: rain, snow, time, the editor's view without maps, fades.
 // D4 skin converts to metalness 0 and F0 0.04, grass has no F0.
@@ -63,9 +63,11 @@ struct Run {
   bool snows_on_it = true;  // the instance's own switch
   float highlight = 0;
   float grey = 0;
+  uint32_t tinted = 0;  // 1 to 3: the layer that the instance's own colour takes; 0: none, the faction's stay
 };
-constexpr float EARLY = 123.4f;
-constexpr float LATE = 871.9f;
+// (Whole numbers, which nothing moves: a part in a million of a time slides the scrolling maps by a texel's hundredth.)
+constexpr float EARLY = 123.f;
+constexpr float LATE = 872.f;
 constexpr auto RUNS = std::to_array<Run>({
     {.rain = false, .snow = 0.f, .time = EARLY},
     {.rain = true, .snow = 0.f, .time = LATE, .fade = 0.7f},
@@ -284,7 +286,6 @@ static Case MakeCase(material::Layout layout, const Run& run, std::mt19937* rng)
     }
   }
   const auto set = [&](size_t word, double value) { made.instance[word] = Bits(value); };
-  const double which = static_cast<double>((*rng)() % 4);  // the instance colour's w: 1 to 3 pick the layer it tints
   switch (layout) {
     case material::Layout::RIGID:
       set(3, (run.fade * 1000) + 0.5);
@@ -292,14 +293,14 @@ static Case MakeCase(material::Layout layout, const Run& run, std::mt19937* rng)
       if (!run.snows_on_it) set(7, 0);
       set(9, run.highlight);
       set(10, run.grey);
-      set(15, which);
+      set(15, run.tinted);
       break;
     case material::Layout::UNIT:
       set(2, random(0.f, 15.4f));
       set(4, run.highlight);
       set(5, run.grey);
       set(8, random(0.f, 0.5f));
-      set(15, which);
+      set(15, run.tinted);
       break;
     case material::Layout::BLEND:
       set(0, run.highlight);
@@ -615,9 +616,9 @@ class Bench {
     }
     set("fake_ui_light_direction", {random(-1.f, 1.f), random(-1.f, 0.f), random(-1.f, 1.f)});
     if (run.highlight != 0) {
-      // Cloth of one colour on both sides shows its own map.
-      set("g_fore_colour", {0.5, 0.5, 0.5, 0.5});
-      set("g_back_colour", {0.5, 0.5, 0.5, 0.5});
+      // Cloth of one colour on both sides shows its own map. (Whole numbers: moved, they were no longer the same.)
+      set("g_fore_colour", {1, 1, 1, 1});
+      set("g_back_colour", {1, 1, 1, 1});
     }
     return constants;
   }
@@ -729,11 +730,12 @@ class Bench {
     return error->empty();
   }
 
-  // The game's own answer; every number that is no whole one moved by one part in a million, to a side of its own, for `side` not 0.
-  void DrawTruth(size_t which, const std::array<Floats, 96>& values, const Shader& shader, const std::array<std::vector<uint32_t>, 14>& constants, double side) {
+  // The game's own answer; for `side` not 0 every number that is no whole one moved by one part in a million, all to that side or
+  // (`apart`) each to its own.
+  void DrawTruth(size_t which, const std::array<Floats, 96>& values, const Shader& shader, const std::array<std::vector<uint32_t>, 14>& constants, double side, bool apart) {
     std::mt19937 sides(17);
     const auto moved = [&](float value) {
-      const double step = ((sides() & 1) != 0 ? MOVE : -MOVE) * side;
+      const double step = ((sides() & 1) != 0 || !apart ? MOVE : -MOVE) * side;
       return (std::floor(value) == value) ? value : static_cast<float>(value * (1 + step));
     };
     std::array<Floats, 96> moved_values = values;
@@ -873,7 +875,7 @@ class Bench {
   ComPtr<ID3D11Buffer> results_;
   ComPtr<ID3D11UnorderedAccessView> results_view_;
   ComPtr<ID3D11Buffer> results_staging_;
-  std::array<ComPtr<ID3D11Texture2D>, 9> target_staging_;
+  std::array<ComPtr<ID3D11Texture2D>, 15> target_staging_;  // three a draw
 };
 
 // ---------------------------------------------------------------- the comparison
@@ -900,7 +902,7 @@ static float Largest(const std::array<float, 3>& a, const std::array<float, 3>& 
   return largest;
 }
 
-static std::vector<uint8_t> LeftOut(const Shader& shader, const std::vector<Truth>& truth, const std::array<std::vector<Truth>, 2>& moved) {
+static std::vector<uint8_t> LeftOut(const Shader& shader, const std::vector<Truth>& truth, const std::array<std::vector<Truth>, 4>& moved) {
   const Compared what = WhatOf(shader);
   std::vector<uint8_t> left_out(truth.size());
   for (size_t i = 0; i < truth.size(); ++i) {
@@ -1171,7 +1173,8 @@ int main(int argc, char** argv) {
     std::array<bool, static_cast<size_t>(Fault::COUNT)> caught = {};
     std::string line;
     for (size_t r = 0; r < RUNS.size(); ++r) {
-      const Run& run = RUNS[r];
+      Run run = RUNS[r];
+      run.tinted = static_cast<uint32_t>(r % 4);
       std::mt19937 rng((static_cast<uint32_t>(r + 1) * 7919u) ^ hash);
       const Case made = MakeCase(shader.layout, run, &rng);
       const auto constants = Bench::MakeConstants(shader, run, made, &rng);
@@ -1182,11 +1185,11 @@ int main(int argc, char** argv) {
         std::printf("  0x%08X reads inputs without words:%s\n", hash, error.c_str());
         break;
       }
-      constexpr std::array<double, 3> SIDES = {0, 1, -1};
-      for (size_t side = 0; side < SIDES.size(); ++side) bench.DrawTruth(side, values, shader, constants, SIDES[side]);
+      bench.DrawTruth(0, values, shader, constants, 0, false);
+      for (size_t i = 1; i <= 4; ++i) bench.DrawTruth(i, values, shader, constants, (i & 1) != 0 ? 1 : -1, i > 2);
       const auto results = bench.Decode(parameters);
       const auto truth = bench.ReadTruth(0, shader.skin);
-      const auto left_out = LeftOut(shader, truth, {bench.ReadTruth(1, shader.skin), bench.ReadTruth(2, shader.skin)});
+      const auto left_out = LeftOut(shader, truth, {bench.ReadTruth(1, shader.skin), bench.ReadTruth(2, shader.skin), bench.ReadTruth(3, shader.skin), bench.ReadTruth(4, shader.skin)});
       const Differences differences = Compare(shader, truth, left_out, results);
       all.Add(differences);
       if (differences.wrong != 0 || differences.cut_wrong != 0) {

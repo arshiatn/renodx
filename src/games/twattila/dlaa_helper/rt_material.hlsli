@@ -282,7 +282,7 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
       decoded.dissolves = false;
     }
   }
-  decoded.alpha = alpha;
+  decoded.alpha = ((form & MATERIAL_NO_CLIP) != 0u) ? 1.f : alpha;
   if (unlit) {
     decoded.colour = diffuse.rgb * diffuse.rgb;
     decoded.normal = normalize(hit.normal);
@@ -325,6 +325,7 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
     }
   }
   const float2 tiled = uv * draw.tile_interval;
+  const bool samples = (form & MATERIAL_SAMPLES) != 0u;
   if ((form & MATERIAL_DIRT) != 0u) {
     const float4 dirt = inputs.Sample(MATERIAL_MAP_DIRT, float3(dirt_offset + tiled, 0.f));
     const float dirt_mask = inputs.Sample(MATERIAL_MAP_DIRT_MASK, float3(uv, 0.f)).w;
@@ -344,11 +345,13 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
     colour *= lerp(1.f, damaged.rgb, damage);
     burn = hit.instance[2].z;
     const float left = diffuse.a - (1.7f * burn - 0.7f);
-    if (damaged.a < damage || left < 0.f) decoded.alpha = 0.f;
     decoded.fire_form = FIRE_CLOTH;
     decoded.fire.alpha = diffuse.a;
     decoded.fire.colour = colour;
-    colour = MaterialBurn(inputs, FIRE_CLOTH, float4(colour, 1.f), uv, 1.f - MaterialSmooth(saturate(left / 0.7f)), frame.time, decoded.fire).rgb;
+    const float4 burnt = MaterialBurn(inputs, FIRE_CLOTH, float4(colour, diffuse.a), uv, 1.f - MaterialSmooth(saturate(left / 0.7f)), frame.time, decoded.fire);
+    colour = burnt.rgb;
+    if (samples) decoded.alpha = burnt.a;
+    if (damaged.a < damage || left < 0.f) decoded.alpha = 0.f;
     decoded.fire.burn = burn;
     tangent = normalize(tangent + MaterialWindNormal(inputs, uv, frame.time));
   } else if ((form & MATERIAL_BLOOD) != 0u) {
@@ -360,6 +363,7 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
       gloss = 0.8f;
       reflectance = 0.02f;
       specular = float3(1.f, 0.8f, 0.8f);
+      if (samples && !dark) decoded.alpha = 1.f;
     }
     // A cut limb's side.
     if (unit && hit.uv.z < hit.instance[2].x) decoded.alpha = 0.f;
@@ -367,7 +371,9 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
     decoded.fire_form = FIRE_MESH;
     decoded.fire.alpha = diffuse.a;
     decoded.fire.colour = colour;
-    colour = MaterialBurn(inputs, FIRE_MESH, float4(colour, 1.f), uv, burn, frame.time, decoded.fire).rgb;
+    const float4 burnt = MaterialBurn(inputs, FIRE_MESH, float4(colour, diffuse.a), uv, burn, frame.time, decoded.fire);
+    colour = burnt.rgb;
+    if (samples) decoded.alpha = burnt.a;
   }
 
   const float3 normal = normalize(hit.normal);
@@ -436,7 +442,7 @@ MaterialDecoded MaterialDecodeTree(MATERIAL_INPUTS inputs, uint form, MaterialDr
   float4 colour = float4(lerp(diffuse.rgb, burnt.rgb, burn), lerp(diffuse.a, burnt.a, leaf ? saturate(burn) : burn));
   if (leaf) {
     const float pattern = inputs.Sample(MATERIAL_MAP_DISSOLVE, float3(uv * 10.f, 0.f)).x;
-    const float fade = hit.instance[0].y;
+    const float fade = ((form & MATERIAL_NO_CLIP) != 0u) ? 0.f : hit.instance[0].y;
     const float opacity = saturate(colour.a);
     decoded.alpha = min(opacity * pattern - (0.05f + burn * burn), opacity - fade * saturate(pattern + fade) - 0.5f) + 0.5f;
     if (diffuse.a > 0.f) colour.rgb /= diffuse.a;
@@ -565,8 +571,14 @@ MaterialDecoded MaterialDecodeBillboard(MATERIAL_INPUTS inputs, uint form, Mater
 // and stores no normal: the decode gives that colour, and the normal its light reads.
 MaterialDecoded MaterialDecodeBlend(MATERIAL_INPUTS inputs, uint form, MaterialFrame frame, MaterialPoint hit) {
   const float2 uv = hit.uv.xy;
-  const float2 wind = (form & MATERIAL_WIND) == 0u ? 0.f
-                      : 0.02f * hit.colour.w * hit.colour.x * MaterialWindNormal(inputs, uv, frame.time + inputs.BlendScale(8u).x).xy;
+  // The wind moves every texture's place; its normal lies over the map's as a picture stores one, 0 to 1.
+  float2 wind = 0.f;
+  float3 over = float3(0.f, 0.f, 1.f);
+  if ((form & MATERIAL_WIND) != 0u) {
+    const float3 ripple = MaterialWindNormal(inputs, uv, frame.time + inputs.BlendScale(8u).x);
+    wind = 0.02f * hit.colour.w * hit.colour.x * ripple.xy;
+    over = lerp(over, 0.5f * ripple + 0.5f, hit.colour.w);
+  }
   float3 colour = 0.f;
   float opacity = 1.f;
   for (uint i = 0u; i < 8u; ++i) {
@@ -590,7 +602,7 @@ MaterialDecoded MaterialDecodeBlend(MATERIAL_INPUTS inputs, uint form, MaterialF
     const float share = ((vertical ? uv.y : uv.x) < 1.f - height.y) ? 0.f : height.x * max(global_alpha, texel.a);
     colour = layer * share + colour * (1.f - share);
   }
-  const float3 tangent = normalize(MaterialMapNormal(inputs.Sample(MATERIAL_MAP_NORMAL, float3(uv, 0.f))));
+  const float3 tangent = normalize(over + MaterialMapNormal(inputs.Sample(MATERIAL_MAP_NORMAL, float3(uv + wind, 0.f))));
   const float3 world = normalize(hit.across) * tangent.x + normalize(hit.along) * tangent.y + normalize(hit.normal) * tangent.z;
   const float3 sun = -inputs.BlendConstant(16u).xyz;
   const float shine = 0.05f * pow(abs(dot(world, normalize(sun + normalize(frame.camera - hit.place)))), 5.f);
@@ -689,7 +701,7 @@ MaterialDecoded MaterialDecode(MATERIAL_INPUTS inputs, uint form, MaterialDraw d
 }
 
 // The alpha a hit is cut under, one a material [NV: Donut's alphaCutoff]: the one the game's writer tests against. The writers
-// of its MSAA rows cover samples by the same alpha: theirs is that of the same material without MSAA. Nothing is under it for a
+// of its MSAA rows cover samples by their alpha: theirs is that of the same material without MSAA. Nothing is under it for a
 // writer that cuts nothing.
 float MaterialCutOff(uint form) {
   if ((form & MATERIAL_CUTS) == 0u) return -3.402823466e+38f;
