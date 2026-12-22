@@ -32,9 +32,12 @@
 #include <functional>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <numbers>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -103,11 +106,12 @@ struct Scene {
   UINT height = 720;
   std::vector<Pixel> pixels;
 
-  // The view ray (z 1) of a pixel's centre, as the shaders have it.
+  // The view ray (z 1) of a pixel's centre, as the shaders have it: y down (CryEngine's view space for its screen passes;
+  // with y up the game's own facing would be negative everywhere, its blur always at its least).
   [[nodiscard]] Float3 Ray(float x, float y) const {
     const float aspect = static_cast<float>(width) / static_cast<float>(height);
     return {((2.f * (x + 0.5f) / static_cast<float>(width)) - 1.f) * TAN_HALF_HEIGHT * aspect,
-            (1.f - (2.f * (y + 0.5f) / static_cast<float>(height))) * TAN_HALF_HEIGHT, 1.f};
+            ((2.f * (y + 0.5f) / static_cast<float>(height)) - 1.f) * TAN_HALF_HEIGHT, 1.f};
   }
 };
 
@@ -147,7 +151,30 @@ Target MakeTexture(UINT width, UINT height, DXGI_FORMAT format, const void* texe
   return made;
 }
 
-// A shader's text with one planted change; its includes read from the shader's folder.
+// Includes relative to the including file, as fxc (the standard handler takes the first file's folder for all).
+class Includes final : public ID3DInclude {
+ public:
+  explicit Includes(std::filesystem::path folder) : root_(std::move(folder)) {}
+
+  HRESULT __stdcall Open(D3D_INCLUDE_TYPE /*type*/, LPCSTR name, LPCVOID parent, LPCVOID* data, UINT* bytes) override {
+    std::filesystem::path folder = root_;
+    for (const auto& [text, path] : opened_) {
+      if (text->data() == parent) folder = path;
+    }
+    const std::filesystem::path path = folder / name;
+    opened_.emplace_back(std::make_unique<std::vector<char>>(ReadFile(path)), path.parent_path());
+    *data = opened_.back().first->data();
+    *bytes = static_cast<UINT>(opened_.back().first->size());
+    return S_OK;
+  }
+  HRESULT __stdcall Close(LPCVOID /*data*/) override { return S_OK; }
+
+ private:
+  std::filesystem::path root_;
+  std::vector<std::pair<std::unique_ptr<std::vector<char>>, std::filesystem::path>> opened_;
+};
+
+// One planted change in a shader's text.
 struct Mutation {
   std::string_view from;
   std::string_view to;
@@ -166,8 +193,10 @@ ComPtr<ID3D11PixelShader> CompileOurs(const std::filesystem::path& path, const M
   }
   ComPtr<ID3DBlob> code;
   ComPtr<ID3DBlob> errors;
-  const HRESULT result = D3DCompile(text.data(), text.size(), path.string().c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main",
-                                    "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
+  Includes includes(path.parent_path());
+  constexpr std::array<D3D_SHADER_MACRO, 3> MACROS = {{{"__SHADER_TARGET_MAJOR", "5"}, {"__SHADER_TARGET_MINOR", "0"}, {}}};
+  const HRESULT result = D3DCompile(text.data(), text.size(), path.string().c_str(), MACROS.data(), &includes, "main", "ps_5_0",
+                                    D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors);
   if (FAILED(result)) {
     std::printf("%s\n", (errors != nullptr) ? static_cast<const char*>(errors->GetBufferPointer()) : "no compiler text");
     std::exit(2);
@@ -229,6 +258,14 @@ class Stage {
     context->RSSetViewports(1, &viewport);
   }
 
+  Stage(const Stage&) = delete;
+  Stage& operator=(const Stage&) = delete;
+  // The scene's textures given back now, not some draws later.
+  ~Stage() {
+    context->ClearState();
+    context->Flush();
+  }
+
   void Draw(const Passes& passes, float skin_curve, uint32_t frame) {
     const float aspect = static_cast<float>(width_) / static_cast<float>(height_);
     const float across = 2.f * TAN_HALF_HEIGHT * aspect;
@@ -242,7 +279,7 @@ class Stage {
     for (const bool second : {false, true}) {
       const std::array<Float4, 3> batch = {{{second ? 0.f : 1.f / across, second ? 1.f / DOWN : 0.f, 0.f, 0.f},
                                             {0.25f, FAR_METRES, 0.f, 0.f},
-                                            {across, -DOWN, -across / 2.f, DOWN / 2.f}}};
+                                            {across, DOWN, -across / 2.f, -DOWN / 2.f}}};
       const auto batch_buffer = Constants(batch.data(), sizeof(batch));
       context->PSSetConstantBuffers(0, 1, batch_buffer.GetAddressOf());
       context->PSSetShaderResources(0, 5, NONE.data());
@@ -392,6 +429,7 @@ const std::vector<std::array<float, 2>>& ExactPoints() {
   return points;
 }
 
+// The worst colour's difference from the game's two passes.
 float DotSpreadError(const Passes& game, const Passes& ours, int kind, float strength) {
   const Scene scene = Dot(1280, 720, kind, strength, DistanceFor(kind, strength, 720, 8.f));
   const Float3 theirs = Spread(scene, Draw(scene, game));
@@ -515,7 +553,8 @@ void HeadPictures(const std::filesystem::path& folder, const Passes& game, const
   constexpr UINT SIDE = 1080;
   std::vector<Float3> others(size_t{SIDE} * SIDE);
   const Scene scene = MakeScene(SIDE, SIDE, [&](const Scene& made, int x, int y) {
-    const Float3 ray = made.Ray(static_cast<float>(x), static_cast<float>(y));
+    Float3 ray = made.Ray(static_cast<float>(x), static_cast<float>(y));
+    ray[1] = -ray[1];  // the head's y is up
     const Hit hit = Trace({}, ray);
     Float3& other = others[(static_cast<size_t>(y) * SIDE) + static_cast<size_t>(x)];
     if (hit.shape == nullptr) {
