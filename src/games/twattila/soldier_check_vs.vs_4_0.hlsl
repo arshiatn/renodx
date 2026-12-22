@@ -12,7 +12,7 @@ struct Output {
   float4 texcoord6 : TEXCOORD6;
   float4 texcoord7 : TEXCOORD7;
   float3 texcoord8 : TEXCOORD8;
-  float2 texcoord9 : TEXCOORD9;
+  nointerpolation float2 texcoord9 : TEXCOORD9;  // so that fxc puts the uint beside it into register 10, as in the game's
   uint position2 : POSITION2;
   float4 position1 : POSITION1;
 };

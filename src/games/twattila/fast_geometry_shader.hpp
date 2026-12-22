@@ -57,7 +57,7 @@ constexpr uint32_t FORM_NUMBER = 1;
 constexpr std::string_view FUNCTION_NAME = (FORM == dxbc::FastGeometryForm::ONE_VERTEX ? "NvAPI_D3D11_CreateFastGeometryShaderExplicit" : "NvAPI_D3D11_CreateFastGeometryShader");
 constexpr const wchar_t* MARK_FILE = L"renodx-soldier-numbers.txt";
 
-// soldier_check.vs_4_0.hlsl and soldier_check.ps_4_0.hlsl, compiled: the add-on's, set before the first Step.
+// soldier_check_vs.vs_4_0.hlsl and soldier_check.ps_4_0.hlsl, compiled (__soldier_check_vs, __soldier_check): the add-on's, set before the first Step.
 struct Shaders {
   std::span<const uint8_t> check_vertex_shader;
   std::span<const uint8_t> check_pixel_shader;

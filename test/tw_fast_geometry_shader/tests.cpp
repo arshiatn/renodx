@@ -385,7 +385,8 @@ constexpr std::array<const char*, 8> SOLDIERS = {"5F9CD405", "0ECFE74C", "DAC80E
 static std::vector<uint8_t> SoldierShader(size_t soldier, uint64_t parts) {
   static std::array<std::vector<uint8_t>, SOLDIERS.size()> game_bytes;
   if (game_bytes[soldier].empty()) {
-    game_bytes[soldier] = ReadBytes(dump_folder + "\\0x" + SOLDIERS[soldier] + ".vs_4_0.cso");
+    const std::string path = dump_folder + "\\0x" + SOLDIERS[soldier] + ".vs_4_";
+    game_bytes[soldier] = ReadBytes(path + (std::ifstream(path + "0.cso").good() ? "0.cso" : "1.cso"));
   }
   dxbc::PartMasks read = {};
   for (uint32_t reg = 1; reg < 12; ++reg) read[reg] = static_cast<uint8_t>((parts >> (4 * (11 - reg))) & 0xF);
@@ -899,7 +900,7 @@ int main(int count, char** arguments) {
       const auto* const bytes = static_cast<const uint8_t*>(code->GetBufferPointer());
       return std::vector<uint8_t>(bytes, bytes + code->GetBufferSize());
     };
-    check_vertex_bytes = compile("soldier_check.vs_4_0.hlsl", "vs_4_0");
+    check_vertex_bytes = compile("soldier_check_vs.vs_4_0.hlsl", "vs_4_0");
     check_pixel_bytes = compile("soldier_check.ps_4_0.hlsl", "ps_4_0");
     fgs::shaders = {.check_vertex_shader = check_vertex_bytes, .check_pixel_shader = check_pixel_bytes};
     fgs::nvapi_function = &CountedFunction;
