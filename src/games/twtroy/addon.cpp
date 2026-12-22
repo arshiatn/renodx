@@ -1208,8 +1208,8 @@ constexpr std::array<uint32_t, 1> PARTICLE_LAYER_DISPATCH_READERS = {0xF9B80B32}
 // Shadow Casters Out of View and the hills' (Graphics 1 of 2, Experimental): SCENE_SHADERS' cascade_keep casters.
 float rays_units_out_of_view_row = 0.f;
 float rays_hills_out_of_view_row = 0.f;
-// Rarer Objects in the Rays (Experimental): the scene's families drawn in no trace (level B: SCENE_SHADERS' held_row).
-float rays_untraced_casters_row = 0.f;
+// Rarer Objects in the Rays (on, AttachAddon): the scene's families drawn in no trace (level B: SCENE_SHADERS' held_row).
+float rays_untraced_casters_row = 1.f;
 // The rays replace the per-frame shadow maps' sun shadow, always (one method: ATN 2026-11-16, no Multiply row), and Skip the
 // Shadow Maps (Experimental): twattila/sun_replace_maps.hpp on the sun draws reading the per-frame atlas through s2: the
 // twins of Pharaoh's 12 (same names; tools\tw\troy\troy_atlas_twins.py). WARP on the game's bytes with the traces'
@@ -1226,7 +1226,9 @@ bool graphics_found = false;
 // DLAA / DLSS object motion (twattila/anti_aliasing.hpp, as Attila's): the game's shaders whose things move on
 // their own and their motion versions (tools\tw\attila_motion\port_motion.py, GPU-checked by test_motion.py).
 using twattila::anti_aliasing::MotionKind;
-constexpr std::array<twattila::anti_aliasing::MotionShader, 20> MOTION_SHADERS = {{
+constexpr std::array<twattila::anti_aliasing::MotionShader, 21> MOTION_SHADERS = {{
+    // The rigid_default family (walls, gates, props, arrows): B057851F's vertex layout and position to the instruction.
+    {.hash = 0xA96ACBCB, .motion_shader = __motion_rigid_rigidambientmapground_b057, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidambientmapground_b057},
     {.hash = 0x04C7C807, .motion_shader = __motion_tree_campaignvegetation_04c7},
     {.hash = 0x0AF83680, .motion_shader = __motion_grass_grass_0af8},
     {.hash = 0x18CE6F5A, .motion_shader = __motion_sail_sail_18ce, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_sail_18ce},
@@ -1256,22 +1258,58 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 20> MOTION_SHADERS =
 // as Pharaoh's FE92BA2D.
 // A96ACBCB (rigid_default.xml and its building materials) also draws the sea and lakes (water_troy), the roads' spline
 // overlays, vfx borders and random-colour meshes, and the emissive buildings' second pass (deferred_alpha AC1DC303): only
-// its G-buffer pixel shaders are in the scene, the three ATN's traces drew (sessions 2 / 3, 2026-10-27; tools\tw\troy\runs),
-// as Pharaoh's BUILDING_MASKS. None alpha-tests (a dither, t2 / t0, or nothing).
-constexpr std::array<twattila::rt_scene::PixelMask, 3> BUILDING_MASKS = {{
+// its G-buffer pixel shaders are in the scene: the three ATN's traces drew (sessions 2 / 3, 2026-10-27; tools\tw\troy\runs)
+// and the four others of the game's models (12-22, from the packs), as Pharaoh's BUILDING_MASKS. Cut out: CUT_OUT_MASKS.
+constexpr std::array<twattila::rt_scene::PixelMask, 7> BUILDING_MASKS = {{
+    {.pixel_shader = 0x146D55C3},  // rigid_emissive (t6 dither)
     {.pixel_shader = 0x42AE1C31},  // rigid_default
+    {.pixel_shader = 0x54EB9F70},  // rigid_ethereal_standard (t_diffuse.w, t1)
+    {.pixel_shader = 0x5C388BE1},  // rigid_building_terrain_blend (the vertex's COLOR.w, can't fire)
+    {.pixel_shader = 0x6B0152EF},  // rigid_default_alpha (t_diffuse.w, t1)
     {.pixel_shader = 0xB6F037CC},  // rigid_building_default
     {.pixel_shader = 0xD64BE263},  // rigid_building_emissive (all discarded where g_dynamic_light_scale <= 0.2)
 }};
 
 // B057851F's alpha-tested materials (sorted): each discards where t0.w x the fade (v6.w) is below 0.5 at TEXCOORD1.xy (the
 // vertex's TEXCOORD0.xy, the VS's o2), the helper's cut-out (LEAF_ALPHA_CUTOFF 0.5); captured with that UV
-// (rt_capture_rigid_standard_cut_out). Pharaoh's CUT_OUT_MASKS' twins; 8A83B40C 472 of session 3's captures.
-constexpr std::array<twattila::rt_scene::PixelMask, 4> CUT_OUT_MASKS = {{
+// (rt_capture_rigid_standard_cut_out; every G-buffer build with that test, 12-22). A96ACBCB's two: t_diffuse at t1, the same
+// UV (rt_capture_rigid_default_cut_out). Pharaoh's CUT_OUT_MASKS' twins; 8A83B40C 472 of session 3's captures.
+constexpr std::array<twattila::rt_scene::PixelMask, 35> CUT_OUT_MASKS = {{
     {.pixel_shader = 0x18A8AF9B},  // rigidstandard gbuffer_alpha_test_shroud_fizzle_oblique_tris
     {.pixel_shader = 0x1C0705F6},  // rigidambientmapground gbuffer_shroud, rigidambientmapmesh gbuffer_alpha_test
+    {.pixel_shader = 0x2740AF5B},  // rigidwithdecaldirtburnmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x3052AB6F},  // rigidstandardblood gbuffer_shroud
+    {.pixel_shader = 0x34E6F3D3},  // rigidwithdirtburnmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
     {.pixel_shader = 0x36A9A33D},  // rigidwithdirtmesh gbuffer_alpha_test
+    {.pixel_shader = 0x38F07E6C},  // rigidwithdecaldirtburnmesh gbuffer_shroud
+    {.pixel_shader = 0x3B6A4672},  // rigidwithdecaldirtmesh gbuffer_shroud
+    {.pixel_shader = 0x48F65A8C},  // rigidwithdecalmesh gbuffer_shroud
+    {.pixel_shader = 0x502CB241},  // rigidanisotropic gbuffer_shroud
+    {.pixel_shader = 0x54EB9F70, .slot = 1},  // rigid_ethereal_standard (A96ACBCB)
+    {.pixel_shader = 0x558CB1BB},  // rigidtileddirtmapfiremesh gbuffer_shroud
+    {.pixel_shader = 0x63460185},  // rigidwithdirtbloodmesh gbuffer_shroud
+    {.pixel_shader = 0x657E2C63},  // rigidwithdirtmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x6B0152EF, .slot = 1},  // rigid_default_alpha (A96ACBCB)
+    {.pixel_shader = 0x76989841},  // rigidwithdirtburnmesh gbuffer_shroud
+    {.pixel_shader = 0x87CC721A},  // rigidwithdecalmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x87F1EEFE},  // rigidstandard gbuffer_unlit
     {.pixel_shader = 0x8A83B40C},  // rigidstandard gbuffer_alpha_test
+    {.pixel_shader = 0x8AC1EFE1},  // rigidstandardfire gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x8D4E1AC4},  // rigidwithdecaldirtmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x90B2158B},  // rigidwithdecalbloodmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x9568EEA3},  // rigidwithdecalbloodmesh gbuffer_shroud
+    {.pixel_shader = 0x982B2DC7},  // rigidambientmapmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xAC5DA7A8},  // rigidstandardblood gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xACB3D1D6},  // rigidstandardfire gbuffer_shroud
+    {.pixel_shader = 0xBA41FB0A},  // rigidanisotropic gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xBA42E779},  // rigidtileddirtmapmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xBA4DDCCD},  // rigidwithdecaldirtbloodmesh gbuffer_shroud
+    {.pixel_shader = 0xC9EAC322},  // rigidwithdecaldirtbloodmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xCA75FCDD},  // rigidwithdirtbloodmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xCBE16F4B},  // rigidtileddirtmapfiremesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xDCACA2A6},  // rigidtileddirtmapmesh gbuffer_shroud
+    {.pixel_shader = 0xDFF61C7B},  // rigidambientmapfiremesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xE37659BD},  // rigidambientmapfiremesh gbuffer_shroud
 }};
 
 // The campaign's trees and plants (rigidcampaignvegetation vs40_main 04C7C807) draw twice: the depth prefill BD1C437E (t0.w)
@@ -1289,7 +1327,8 @@ constexpr std::array<twattila::rt_scene::SceneShader, 44> SCENE_SHADERS = {{
     {.hash = 0x981F929B, .capture_shader = __rt_capture_terrain_geom_new, .terrain = true},
     {.hash = 0x8BE644E7, .capture_shader = __rt_capture_terrain_custom_material, .terrain = true},
     {.hash = 0x8974E616, .capture_shader = __rt_capture_terrain_custom, .terrain = true},
-    {.hash = 0xA96ACBCB, .capture_shader = __rt_capture_rigid_default, .pixel_masks = BUILDING_MASKS},
+    {.hash = 0xA96ACBCB, .capture_shader = __rt_capture_rigid_default, .rows_shader = __motion_record_rigid_rigidambientmapground_b057,
+     .cut_out_shader = __rt_capture_rigid_default_cut_out, .clip_cut_outs = true, .pixel_masks = BUILDING_MASKS},
     {.hash = 0xB057851F, .capture_shader = __rt_capture_rigid_standard, .rows_shader = __motion_record_rigid_rigidambientmapground_b057,
      .cut_out_shader = __rt_capture_rigid_standard_cut_out, .clip_cut_outs = true},
     // The campaign's trees (rigidstandard vs40_main_campaign_trees, Pharaoh's 1C4B8681): B057851F's vertex shader and instance
@@ -1315,7 +1354,7 @@ constexpr std::array<twattila::rt_scene::SceneShader, 44> SCENE_SHADERS = {{
     {.hash = 0x18CE6F5A, .capture_shader = __rt_capture_sail, .dynamic = true, .thin = true},
     // The ropes (in no trace, level B): ribbons the game turns to the camera, solid, captured every frame as drawn, as Warhammer's
     // (rope vs40_main 5F79A748 and the placed vs40_main_rigid 88D8E9E9: Warhammer's 7BD6E8CB / 1CEFE3BB instruction for
-    // instruction, so its capture shaders), only with Rarer Objects in the Rays (Experimental, off), as Attila's.
+    // instruction, so its capture shaders), only with Rarer Objects in the Rays (on).
     {.hash = 0x5F79A748, .capture_shader = __rt_capture_rope, .dynamic = true, .held_row = &rays_untraced_casters_row},
     {.hash = 0x88D8E9E9, .capture_shader = __rt_capture_rope_rigid, .dynamic = true, .held_row = &rays_untraced_casters_row},
     {.hash = 0x0AF83680, .capture_shader = __rt_capture_grass_0af8, .dynamic = true, .foliage = true, .grass = true},
@@ -2068,6 +2107,16 @@ bool AttachAddon() {
   twattila::graphics_page::ClearSavedRows(2, {"RayTracedReplaceShadowMaps"});
   // Exposure Meter Fix, on by default since 2026-12-22.
   twattila::graphics_page::ClearSavedRows(3, {"auto_exposure_meter_fix"});
+  // Rarer Objects in the Rays, the same.
+  twattila::graphics_page::ClearSavedRows(4, {"RayTracedUntracedCasters"});
+
+  // Rarer Objects in the Rays on: the rays always replace the game's shadow maps here, so its ropes would have no shadow.
+  for (auto* setting : settings) {
+    if (setting->key == "RayTracedUntracedCasters") {
+      setting->default_value = 1.f;
+      setting->label = "Rarer Objects in the Rays";
+    }
+  }
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
 
   // The at-start tests: written as the game sets its own values (twattila/engine_tests.hpp).
