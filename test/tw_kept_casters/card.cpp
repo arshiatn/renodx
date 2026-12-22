@@ -23,6 +23,10 @@
 //   C11  two meshes at one origin, one of them alone in the picture: both stay. Fault: one_at_a_place sent.
 //   C13  a long wall removed in view, its origin 20 m outside the picture: gone. Fault: the origin test.
 //   C14  the same wall wholly outside the view: stays. Fault: the box test turned round.
+//   A6   Unreal's view, which has no far plane: a tree drawn 600 frames behind a wall stays; out of view 1,200 frames it stays; taken
+//        away in view it is gone in the next frame; another level of detail drawn in its place while its foot is outside the picture
+//        and its crown inside: that level alone; at a camera cut (recent frames 0) what is unseen is gone. Faults: no far plane
+//        known; the foot in place of the box; the cut not told.
 //   C15  an engine that moves, then leaves the view: nothing on its way, gone after 300 frames. Fault: its mark not sent.
 //   C17  a mesh drawn in one frame alone: gone after 300 frames. Fault: not told.
 //   C18  a new battle (kept frames 1): nothing of the old one. Fault: the old number.
@@ -58,6 +62,7 @@
 #include "place_before.h"
 #include "place_five_axes.h"
 #include "place_no_box.h"
+#include "place_no_far.h"
 #include "place_once_without.h"
 #include "place_rest_without.h"
 #include "place_turned.h"
@@ -502,6 +507,7 @@ int main() {
   const auto turned = card.Pipeline(PLACE_TURNED);
   const auto place_world = card.Pipeline(PLACE_WORLD);
   const auto five_axes = card.Pipeline(PLACE_FIVE_AXES);
+  const auto no_far = card.Pipeline(PLACE_NO_FAR);
   std::mt19937 random(2508);
   const auto uniform = [&](double low, double high) { return std::uniform_real_distribution<double>(low, high)(random); };
 
@@ -828,6 +834,51 @@ int main() {
   const size_t outside = wall_left(place.Get(), OWN_MOTION, true);
   const size_t outside_turned = wall_left(turned.Get(), OWN_MOTION, true);
   Bar("C14", outside == 1, outside_turned == 0, std::format("{} of 1 outside the view, {} with the test turned", outside, outside_turned));
+
+  // Its clip depth is the near plane's distance everywhere: 0 at no distance.
+  const auto endless = [&](double yaw) {
+    View view = camera(yaw);
+    view.rows[8] = view.rows[9] = view.rows[10] = 0.f;
+    view.rows[11] = 0.1f;
+    return view;
+  };
+  const View endless_ahead = endless(0.0);
+  const View endless_behind = endless(180.0);
+  const Mesh fine = {.record = 5, .box = {.low = {-7.f, 0.f, -7.f}, .high = {7.f, 14.f, 7.f}}};
+  const Mesh coarse = {.record = 6, .box = fine.box};
+  const Rows in_picture = Place(0.0, 0.0, 30.0);
+  const auto after = [&](ID3D12PipelineState* kernel, const Rows& at, bool drawn, uint32_t frames, const View& view, uint32_t recent_frames) {
+    start({fine, coarse});
+    const std::vector<Draw> tree = {{.mesh = &fine, .places = {at}}};
+    card.Frame(kernel, 1000, tree, &endless_ahead, FOREVER, OWN_MOTION);
+    for (uint32_t frame = 1; frame <= frames; ++frame) {
+      card.Frame(kernel, 1000 + frame, drawn ? std::span<const Draw>(tree) : std::span<const Draw>(), &view, recent_frames, OWN_MOTION);
+    }
+    return count_of(5);
+  };
+  // 30 m deep the picture ends 21 m to the side: the foot at 24 m is outside, the crown reaches in to 17 m.
+  const Rows at_edge = Place(-24.0, 0.0, 15.0);
+  const auto levels = [&](uint32_t flags) {
+    start({fine, coarse});
+    const std::vector<Draw> first = {{.mesh = &fine, .places = {at_edge}}};
+    const std::vector<Draw> second = {{.mesh = &coarse, .places = {at_edge}}};
+    card.Frame(place.Get(), 1000, first, &endless_ahead, FOREVER, flags);
+    card.Frame(place.Get(), 1001, second, &endless_ahead, FOREVER, flags);
+    return std::array<size_t, 2>{count_of(5), count_of(6)};
+  };
+  const auto foot = ahead.Clip({at_edge[3], at_edge[7], at_edge[11]});
+  const bool foot_outside = std::abs(foot[0]) > foot[3] && Meets(fine.box, at_edge, ahead, 1.0);
+  const size_t walled = after(place.Get(), in_picture, true, 600, endless_ahead, FOREVER);
+  const size_t unseen = after(place.Get(), in_picture, false, 1200, endless_behind, FOREVER);
+  const size_t taken = after(place.Get(), in_picture, false, 1, endless_ahead, FOREVER);
+  const size_t taken_no_far = after(no_far.Get(), in_picture, false, 1, endless_ahead, FOREVER);
+  const std::array<size_t, 2> level = levels(OWN_MOTION);
+  const std::array<size_t, 2> level_by_foot = levels(0);
+  const size_t cut = after(place.Get(), in_picture, false, 1, endless_behind, 0);
+  Bar("A6", foot_outside && walled == 1 && unseen == 1 && taken == 0 && level == std::array<size_t, 2>{0, 1} && cut == 0,
+      taken_no_far == 1 && level_by_foot != std::array<size_t, 2>{0, 1} && unseen != cut,
+      std::format("behind a wall {} of 1, unseen {} of 1, taken away {} ({} without the far plane's text), levels {} + {} ({} + {} by the foot), after a cut {}{}", walled, unseen,
+                  taken, taken_no_far, level[0], level[1], level_by_foot[0], level_by_foot[1], cut, foot_outside ? "" : "; the foot is not outside"));
 
   const auto engine_leaves = [&](bool told) {
     start({engine});
