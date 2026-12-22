@@ -28,16 +28,20 @@
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <limits>
+#include <numeric>
 #include <random>
 #include <ranges>
 #include <span>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <embed/shaders.h>
 
 #include "../tw_device.hpp"
+#include "src/games/twattila/light_stacks.hpp"
 #include "src/games/twattila/torch_di.hpp"
 #include "core_mutants.hpp"
 
@@ -1156,6 +1160,64 @@ bool TwinLights(const Gate& gate, const Control& control) {
   return true;
 }
 
+// night_lights.hlsl's answer a record: all lights' light, DI's part, the draws' part. `lights`: 8 words each, `records`: 16
+// words each, `list`: the frame's, `listed` of them, `words`: b9's w. Record i is the pixel at the corner of the mask's tile
+// (i % 480, i / 480).
+std::vector<std::array<float, 4>> LightSums(std::span<const uint8_t> shader_bytes, std::span<const uint32_t> lights, std::span<const uint32_t> records,
+                                            const std::array<std::array<float, 4>, 128>& list, uint32_t listed, uint32_t words) {
+  const auto count = static_cast<UINT>(records.size() / 16);
+  const UINT tile_row = (count + 479) / 480 * 8;
+  std::vector<uint32_t> texels(size_t(W) * (tile_row + tile_row / 4), 0xFFFFFFFFu);
+  for (size_t record = 0; record < count; ++record) {
+    const size_t x = record % 480;
+    const size_t y = record / 480;
+    texels[y * 8 * W + x * 8] = records[record * 16 + 15];
+    for (size_t word = 0; word < 8; ++word) {
+      texels[(tile_row + y * 2 + word / 4) * W + x * 4 + word % 4] = records[record * 16 + word];
+    }
+  }
+  const auto mask = MakeView(MakeTexture(W, tile_row + tile_row / 4, DXGI_FORMAT_R32_UINT, D3D11_BIND_SHADER_RESOURCE, texels.data(), W * 4).Get(), DXGI_FORMAT_R32_UINT);
+  std::array<float, 257 * 4> constants = {};
+  std::memcpy(constants.data(), list.data(), sizeof(list));
+  const std::array<uint32_t, 4> counts = {listed, 0u, tile_row, words};
+  std::memcpy(constants.data() + 128 * 4, counts.data(), sizeof(counts));
+  context->UpdateSubresource(pipeline.mask_constants.Get(), 0, nullptr, constants.data(), 0, 0);
+  const auto structured = [&](const void* data, UINT stride, UINT elements, UINT bind) {
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = stride * elements, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = bind,
+                                    .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, .StructureByteStride = stride};
+    const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = data};
+    ComPtr<ID3D11Buffer> buffer;
+    device->CreateBuffer(&desc, (data != nullptr) ? &initial : nullptr, buffer.GetAddressOf());
+    return buffer;
+  };
+  std::array<ComPtr<ID3D11ShaderResourceView>, 2> inputs;
+  device->CreateShaderResourceView(structured(lights.data(), 32, static_cast<UINT>(lights.size() / 8), D3D11_BIND_SHADER_RESOURCE).Get(), nullptr, inputs[0].GetAddressOf());
+  device->CreateShaderResourceView(structured(records.data(), 64, count, D3D11_BIND_SHADER_RESOURCE).Get(), nullptr, inputs[1].GetAddressOf());
+  const auto sums = structured(nullptr, 16, count, D3D11_BIND_UNORDERED_ACCESS);
+  ComPtr<ID3D11UnorderedAccessView> sums_view;
+  device->CreateUnorderedAccessView(sums.Get(), nullptr, sums_view.GetAddressOf());
+  const D3D11_BUFFER_DESC staging_desc = {.ByteWidth = 16 * count, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+  ComPtr<ID3D11Buffer> staging;
+  device->CreateBuffer(&staging_desc, nullptr, staging.GetAddressOf());
+  ComPtr<ID3D11ComputeShader> shader;
+  device->CreateComputeShader(shader_bytes.data(), shader_bytes.size(), nullptr, shader.GetAddressOf());
+  context->ClearState();
+  context->CSSetShader(shader.Get(), nullptr, 0);
+  context->CSSetShaderResources(0, 2, std::array{inputs[0].Get(), inputs[1].Get()}.data());
+  context->CSSetShaderResources(42, 1, mask.GetAddressOf());
+  context->CSSetConstantBuffers(9, 1, pipeline.mask_constants.GetAddressOf());
+  context->CSSetUnorderedAccessViews(0, 1, sums_view.GetAddressOf(), nullptr);
+  context->Dispatch((count + 15) / 16, 1, 1);
+  context->CopyResource(staging.Get(), sums.Get());
+  std::vector<std::array<float, 4>> read;
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return read;
+  read.resize(count);
+  std::memcpy(read.data(), mapped.pData, read.size() * 16);
+  context->Unmap(staging.Get(), 0);
+  return read;
+}
+
 // night lights: a recorded night frame's own torches (night_lights.py) through the add-on's visibility, at lists of 64 and 128:
 // in a DI pixel the helper's DI and the game's draws give every light once; elsewhere each light's share by the rule.
 template <typename Gate, typename Control>
@@ -1178,39 +1240,10 @@ void NightLights(const std::filesystem::path& folder, const Gate& gate, const Co
     std::memcpy(record_words.data(), bytes.data() + records_at, record_words.size() * 4);
     std::vector<std::array<float, 2>> wants(records);
     std::memcpy(wants.data(), bytes.data() + wants_at, wants.size() * 8);
-    // The mask: record i's tile (i % 480, i / 480), its pixel the tile's first; b9 with the frame's list.
-    std::vector<uint32_t> texels(size_t(W) * (H + H / 4), 0xFFFFFFFFu);
-    for (size_t record = 0; record < records; ++record) {
-      const size_t x = record % 480;
-      const size_t y = record / 480;
-      texels[y * 8 * W + x * 8] = record_words[record * 16 + 15];
-      for (size_t word = 0; word < 8; ++word) {
-        texels[(H + y * 2 + word / 4) * W + x * 4 + word % 4] = record_words[record * 16 + word];
-      }
-    }
-    const auto mask = MakeView(MakeTexture(W, H + H / 4, DXGI_FORMAT_R32_UINT, D3D11_BIND_SHADER_RESOURCE, texels.data(), W * 4).Get(), DXGI_FORMAT_R32_UINT);
-    std::array<float, 257 * 4> constants = {};
-    std::memcpy(constants.data(), bytes.data() + list_at, 128 * 16);
-    const std::array<uint32_t, 4> count = {listed, 0u, H, WORDS_DI};
-    std::memcpy(constants.data() + 128 * 4, count.data(), sizeof(count));
-    context->UpdateSubresource(pipeline.mask_constants.Get(), 0, nullptr, constants.data(), 0, 0);
-    const auto structured = [&](const void* data, UINT stride, UINT elements, UINT bind) {
-      const D3D11_BUFFER_DESC desc = {.ByteWidth = stride * elements, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = bind,
-                                      .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, .StructureByteStride = stride};
-      const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = data};
-      ComPtr<ID3D11Buffer> buffer;
-      device->CreateBuffer(&desc, (data != nullptr) ? &initial : nullptr, buffer.GetAddressOf());
-      return buffer;
-    };
-    std::array<ComPtr<ID3D11ShaderResourceView>, 2> inputs;
-    device->CreateShaderResourceView(structured(bytes.data() + lights_at, 32, light_count, D3D11_BIND_SHADER_RESOURCE).Get(), nullptr, inputs[0].GetAddressOf());
-    device->CreateShaderResourceView(structured(bytes.data() + records_at, 64, records, D3D11_BIND_SHADER_RESOURCE).Get(), nullptr, inputs[1].GetAddressOf());
-    const auto sums = structured(nullptr, 16, records, D3D11_BIND_UNORDERED_ACCESS);
-    ComPtr<ID3D11UnorderedAccessView> sums_view;
-    device->CreateUnorderedAccessView(sums.Get(), nullptr, sums_view.GetAddressOf());
-    const D3D11_BUFFER_DESC staging_desc = {.ByteWidth = 16 * records, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
-    ComPtr<ID3D11Buffer> staging;
-    device->CreateBuffer(&staging_desc, nullptr, staging.GetAddressOf());
+    std::vector<uint32_t> light_words(size_t(light_count) * 8);
+    std::memcpy(light_words.data(), bytes.data() + lights_at, light_words.size() * 4);
+    std::array<std::array<float, 4>, 128> list = {};
+    std::memcpy(list.data(), bytes.data() + list_at, sizeof(list));
     struct Verdict {
       size_t di_pixels = 0;
       double lost = 0.;     // the DI pixels' light in neither part, over all of theirs
@@ -1219,20 +1252,9 @@ void NightLights(const std::filesystem::path& folder, const Gate& gate, const Co
       double off = 0.;      // all records' light off the rule's, over all of it (the two reckonings read the same lights)
     };
     const auto run = [&](std::span<const uint8_t> shader_bytes) {
-      ComPtr<ID3D11ComputeShader> shader;
-      device->CreateComputeShader(shader_bytes.data(), shader_bytes.size(), nullptr, shader.GetAddressOf());
-      context->ClearState();
-      context->CSSetShader(shader.Get(), nullptr, 0);
-      context->CSSetShaderResources(0, 2, std::array{inputs[0].Get(), inputs[1].Get()}.data());
-      context->CSSetShaderResources(42, 1, mask.GetAddressOf());
-      context->CSSetConstantBuffers(9, 1, pipeline.mask_constants.GetAddressOf());
-      context->CSSetUnorderedAccessViews(0, 1, sums_view.GetAddressOf(), nullptr);
-      context->Dispatch((records + 15) / 16, 1, 1);
-      context->CopyResource(staging.Get(), sums.Get());
       Verdict verdict;
-      D3D11_MAPPED_SUBRESOURCE mapped = {};
-      if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return verdict;
-      const auto* read = static_cast<const std::array<float, 4>*>(mapped.pData);
+      const auto read = LightSums(shader_bytes, light_words, record_words, list, listed, WORDS_DI);
+      if (read.size() != records) return verdict;
       double all = 0.;
       std::array<double, 2> light_sums = {};
       for (size_t record = 0; record < records; ++record) {
@@ -1240,8 +1262,11 @@ void NightLights(const std::filesystem::path& folder, const Gate& gate, const Co
         const double light = std::max(double(total), 1e-6);
         light_sums[0] += total;
         light_sums[1] += wants[record][0];
-        // A share: at a light's rim its own amount is all float rounding (1 - distance / reach).
-        verdict.worst = std::max(verdict.worst, std::abs(game / light - wants[record][1] / std::max(double(wants[record][0]), 1e-6)));
+        // A share, each of its own total: at a light's rim the amount is all float rounding (1 - distance / reach), and a pixel
+        // only a rim reaches holds 6e-7 of light. Lit in one reckoning alone: the amounts.
+        const auto& [want_total, want_game] = wants[record];
+        verdict.worst = std::max(verdict.worst, (total > 0.f && want_total > 0.f) ? std::abs(double(game) / total - double(want_game) / want_total)
+                                                                                  : std::abs(double(total) - want_total));
         if (record_words[record * 16 + 11] == 0u) continue;
         ++verdict.di_pixels;
         all += total;
@@ -1250,7 +1275,6 @@ void NightLights(const std::filesystem::path& folder, const Gate& gate, const Co
       }
       verdict.lost /= std::max(all, 1e-6);
       verdict.off = std::abs(light_sums[0] / std::max(light_sums[1], 1e-6) - 1.);
-      context->Unmap(staging.Get(), 0);
       return verdict;
     };
     const auto text = [&](const Verdict& verdict) {
@@ -1262,6 +1286,207 @@ void NightLights(const std::filesystem::path& folder, const Gate& gate, const Co
     if (listed == 64u) {
       const Verdict placed = run(__night_lights_place);
       control("lights matched by place alone (night lights, a list of 64)", placed.lost >= 0.01, text(placed));
+    }
+  }
+}
+
+// light stacks: the pick itself against one that compares every light with every other, over made-up lights in heaps of up to
+// 9 on the search cells' borders, both signs, one of them no number.
+template <typename Pick>
+size_t WrongPicks(const Pick& pick) {
+  std::mt19937 random(5);
+  const auto between = [&](float low, float high) { return std::uniform_real_distribution<float>(low, high)(random); };
+  size_t wrong = 0;
+  for (int set = 0; set < 200; ++set) {
+    std::vector<std::array<float, 4>> lights;
+    for (int heap = 0; heap < 60; ++heap) {
+      const std::array<float, 3> at = {std::floor(between(-9.f, 9.f)) * 0.5f, std::floor(between(-2.f, 2.f)) * 0.5f, std::floor(between(-9.f, 9.f)) * 0.5f};
+      for (int left = static_cast<int>(random() % 9u); left >= 0; --left) {
+        lights.push_back({at[0] + between(-0.2f, 0.2f), at[1] + between(-0.2f, 0.2f), at[2] + between(-0.2f, 0.2f), between(1.f, 9.f)});
+      }
+    }
+    lights[random() % lights.size()][0] = std::numeric_limits<float>::quiet_NaN();
+    std::vector<uint32_t> leads(lights.size());
+    std::iota(leads.begin(), leads.end(), 0u);
+    std::ranges::shuffle(leads, random);
+    const size_t room = 8 + random() % 121u;
+    const bool any_reach = set % 2 == 1;
+    std::vector<std::vector<uint32_t>> wanted;
+    std::vector<bool> seen(lights.size());
+    size_t taken = 0;
+    for (const uint32_t lead : leads) {
+      if (seen[lead] || taken == room) continue;
+      std::vector<uint32_t> stack = {lead};
+      seen[lead] = true;
+      for (size_t place = 0; place < stack.size(); ++place) {
+        for (uint32_t other = 0; other < lights.size(); ++other) {
+          const auto& [x, y, z, reach] = lights[stack[place]];
+          const auto& mate = lights[other];
+          const bool close_by = std::hypot(mate[0] - x, mate[1] - y, mate[2] - z) < 0.25f;
+          if (seen[other] || !close_by || (!any_reach && std::abs(mate[3] - reach) > 0.52f * std::max(mate[3], reach))) continue;
+          seen[other] = true;
+          stack.push_back(other);
+        }
+      }
+      if (stack.size() > room - taken) continue;
+      taken += stack.size();
+      std::ranges::sort(stack);
+      wanted.push_back(stack);
+    }
+    std::vector<uint32_t> picked;
+    pick(lights, leads, room, any_reach, &picked);
+    size_t at = 0;
+    bool same = picked.size() == taken;
+    for (const auto& stack : wanted) {
+      if (!same) break;
+      std::ranges::sort(picked.begin() + at, picked.begin() + at + stack.size());
+      same = std::ranges::equal(stack, std::span(picked).subspan(at, stack.size()));
+      at += stack.size();
+    }
+    wrong += same ? 0 : 1;
+  }
+  return wrong;
+}
+
+// fire stacks: the same night's torches with the camera beside a burning house (the recorded view's nearest is 164 m away),
+// flat ground 1 m under each fire: the add-on's own pick (light_stacks.hpp), then as NightLights: every light once.
+template <typename Gate, typename Control>
+void FireStacks(const std::filesystem::path& folder, const Gate& gate, const Control& control) {
+  const auto whole = [](const auto& lights, const auto& leads, size_t room, bool any_reach, std::vector<uint32_t>* picked) {
+    twattila::light_stacks::Workspace workspace;
+    twattila::light_stacks::PickWhole(lights, leads, room, any_reach, &workspace, picked);
+  };
+  const auto one_cell = [](const auto& lights, const auto& leads, size_t room, bool any_reach, std::vector<uint32_t>* picked) {
+    twattila::light_stacks_m62::Workspace workspace;
+    twattila::light_stacks_m62::PickWhole(lights, leads, room, any_reach, &workspace, picked);
+  };
+  const auto plain = [](const auto&, const auto& leads, size_t room, bool, std::vector<uint32_t>* picked) {
+    const auto best = leads | std::views::take(room);
+    picked->assign(best.begin(), best.end());
+  };
+  const auto by_reach = [&](const auto& lights, const auto& leads, size_t room, bool, std::vector<uint32_t>* picked) {
+    whole(lights, leads, room, false, picked);
+  };
+  const size_t wrong = WrongPicks(whole);
+  gate("light stacks, the pick", wrong == 0, Format("%zu of 200 made-up sets differ from comparing every light with every other", wrong));
+  const size_t missed = WrongPicks(one_cell);
+  control("M62 only one cell searched for a light's neighbours", missed > 0, Format("%zu of 200 made-up sets differ", missed));
+
+  // night_lights.py's table: place, reach, brightness, the list's place, the brightest channel.
+  struct NightLight {
+    std::array<float, 4> light;
+    float brightness;
+    int32_t listed;
+    float channel;
+    float padding;
+  };
+  std::ifstream file(folder / "lights_64.bin", std::ios::binary);
+  std::array<uint32_t, 2> counts = {};
+  file.read(reinterpret_cast<char*>(counts.data()), sizeof(counts));
+  std::vector<NightLight> night(file ? std::min(counts[0], 100000u) : 0u);
+  file.read(reinterpret_cast<char*>(night.data()), static_cast<std::streamsize>(night.size() * sizeof(NightLight)));
+  if (!file || night.empty() || night[0].channel <= 0.f) {
+    gate("fire stacks", false, "no lights_64.bin of today's night_lights.py in the frame's folder");
+    return;
+  }
+  const auto close_by = [&](const NightLight& a, const NightLight& b) {
+    return std::hypot(a.light[0] - b.light[0], a.light[1] - b.light[1], a.light[2] - b.light[2]) < 0.25f;
+  };
+  struct Verdict {
+    size_t points = 0;
+    double all = 0.;
+    double lost = 0.;
+    double worst = 0.;
+    size_t listed = 0;
+  };
+  // Every arm sees the same cameras and points.
+  const auto run = [&](const auto& pick, uint32_t room, uint32_t words, bool any_reach) {
+    std::vector<size_t> fires;
+    for (size_t index = 0; index < night.size(); ++index) {
+      const bool several = std::ranges::any_of(night, [&](const NightLight& other) {
+        return &other != &night[index] && close_by(other, night[index])
+               && (any_reach || std::abs(other.light[3] - night[index].light[3]) <= 0.3f * std::max(other.light[3], night[index].light[3]));
+      });
+      if (several && std::ranges::none_of(fires, [&](size_t fire) { return close_by(night[fire], night[index]); })) fires.push_back(index);
+    }
+    Verdict verdict;
+    std::mt19937 random(3);
+    const auto between = [&](float low, float high) { return std::uniform_real_distribution<float>(low, high)(random); };
+    for (int camera = 0; camera < 40 && !fires.empty(); ++camera) {
+      const auto& beside = night[fires[random() % fires.size()]].light;
+      const float angle = between(0.f, 6.2831853f);
+      const float distance = between(10.f, 60.f);
+      const std::array<float, 3> eye = {beside[0] + (distance * std::cos(angle)), beside[1] + (distance * 0.5f), beside[2] + (distance * std::sin(angle))};
+      // rt_core.hpp Trace's score and its leads: up to twice the list.
+      std::vector<std::pair<float, uint32_t>> ranks;
+      for (uint32_t index = 0; index < night.size(); ++index) {
+        const auto& [x, y, z, reach] = night[index].light;
+        const float squared = ((x - eye[0]) * (x - eye[0])) + ((y - eye[1]) * (y - eye[1])) + ((z - eye[2]) * (z - eye[2]));
+        ranks.emplace_back(night[index].channel * reach * reach / std::max(squared, 1.f), index);
+      }
+      std::ranges::stable_sort(ranks, std::greater{}, &std::pair<float, uint32_t>::first);
+      std::vector<uint32_t> picked;
+      pick(night | std::views::transform(&NightLight::light), ranks | std::views::take(room * 2) | std::views::values, size_t{room}, any_reach, &picked);
+      verdict.listed += picked.size();
+      std::vector<NightLight> lights = night;
+      for (NightLight& light : lights) light.listed = -1;
+      std::array<std::array<float, 4>, 128> list = {};
+      for (size_t place = 0; place < picked.size(); ++place) {
+        lights[picked[place]].listed = static_cast<int32_t>(place);
+        list[place] = lights[picked[place]].light;
+      }
+      std::vector<uint32_t> records;
+      for (const size_t fire : fires) {
+        const auto& [x, y, z, reach] = night[fire].light;
+        if (std::hypot(x - eye[0], y - eye[1], z - eye[2]) >= 150.f) continue;
+        for (int point = 0; point < 16; ++point) {
+          const float around = between(0.f, 6.2831853f);
+          const float away = 3.5f * std::sqrt(between(0.f, 1.f));
+          const std::array<float, 3> at = {x + (away * std::cos(around)), y - 1.f, z + (away * std::sin(around))};
+          std::array<uint8_t, 32> slots;
+          slots.fill(255);
+          size_t reached = 0;
+          for (size_t place = 0; place < picked.size() && reached < slots.size(); ++place) {
+            const auto& listed = list[place];
+            if (listed[1] > at[1] && std::hypot(listed[0] - at[0], listed[1] - at[1], listed[2] - at[2]) < listed[3]) {
+              slots[reached++] = static_cast<uint8_t>(place);
+            }
+          }
+          if (reached <= 4) continue;  // no DI pixel
+          std::array<uint32_t, 16> record = {};
+          std::memcpy(record.data(), slots.data(), slots.size());
+          std::memcpy(record.data() + 8, at.data(), sizeof(at));
+          record[11] = 1u;
+          record[13] = std::bit_cast<uint32_t>(1.f);
+          records.insert(records.end(), record.begin(), record.end());
+        }
+      }
+      if (records.empty()) continue;
+      const std::span light_words(reinterpret_cast<const uint32_t*>(lights.data()), lights.size() * 8);
+      for (const auto& [total, di, game, unused] : LightSums(__night_lights, light_words, records, list, static_cast<uint32_t>(picked.size()), words)) {
+        ++verdict.points;
+        verdict.all += total;
+        verdict.lost += double(total) - di - game;
+        verdict.worst = std::max(verdict.worst, std::abs(double(total) - di - game) / std::max(double(total), 1e-6));
+      }
+    }
+    verdict.lost /= std::max(verdict.all, 1e-6);
+    return verdict;
+  };
+  const auto text = [](const Verdict& verdict) {
+    return Format("%zu DI points at 40 cameras: %.4f %% of their light in neither part, the worst point %.2e of its light off; %.1f lights listed a frame",
+                  verdict.points, verdict.lost * 100., verdict.worst, double(verdict.listed) / 40.);
+  };
+  for (const auto& [room, words] : {std::pair{32u, WORDS_DI}, {64u, WORDS_DI}, {128u, WORDS_DI}, {32u, WORDS_DI | WORDS_RATIO}}) {
+    const bool both = words != WORDS_DI;
+    const std::string arm = Format("a list of %u%s", room, both ? ", Torch and Fire Shadows from Path Tracing on too" : "");
+    const Verdict real = run(whole, room, words, both);
+    gate("fire stacks, " + arm + ": every light once", real.points >= 10000 && real.worst <= 1e-4, text(real));
+    const Verdict cut = run(plain, room, words, both);
+    control("the list cut anywhere (fire stacks, " + arm + ")", cut.points >= 10000 && cut.worst >= 1e-2, text(cut));
+    if (both) {
+      const Verdict reach = run(by_reach, room, words, both);
+      control("the stacks told by reach too (fire stacks, " + arm + ")", reach.points >= 10000 && reach.worst >= 1e-2, text(reach));
     }
   }
 }
@@ -1428,6 +1653,7 @@ int main(int argc, char** argv) {
     must_fail("DI[1] left empty", RunFrame(frame, 0, 1));
     must_fail("M4 the SSAO back in the composite", RunFrame(frame, 0, SIZE_MAX, __rt_di_composite_m4));
     NightLights(argv[3], gate, control);
+    FireStacks(argv[3], gate, control);
   }
 
   // W-S1: the pack, at the two render rects; its controls at 3840 x 2160.

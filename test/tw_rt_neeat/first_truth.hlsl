@@ -17,7 +17,7 @@ void Truth(uint3 id : SV_DispatchThreadID) {
   const float4 position = float4(first.surface.position, first.surface.depth);
   const float3 normal = SurfaceNormal(int2(id.xy), position);
   const float3 origin = StartPast(RayOrigin(position, normal, Planar(int2(id.xy), position, normal)), position);
-  RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, 12345u, DIM_DI_INITIAL));
+  RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, 12345u + frame, DIM_DI_INITIAL));
   const uint side = (light_size > 0.f) ? 16u : 1u;
   float3 light = 0.f;
   for (uint torch = 0u; torch < light_count; ++torch) {

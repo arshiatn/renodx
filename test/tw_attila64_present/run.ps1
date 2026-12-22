@@ -32,7 +32,7 @@ if (-not $NoBuild) {
   & rc.exe /nologo /fo attila64.res "$testRoot\attila64.rc"
   if ($LASTEXITCODE -ne 0) { throw 'attila64.rc failed' }
   $clang = 'C:\Program Files\LLVM\bin\clang-cl.exe'
-  & $clang --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32_LEAN_AND_MEAN /I $repoRoot "$testRoot\tests.cpp" /Fe:attila64.exe /link attila64.res d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib user32.lib gdi32.lib
+  & $clang --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32_LEAN_AND_MEAN /I $repoRoot /I "$repoRoot\external\reshade" /I "$repoRoot\external\Detours\include" "$testRoot\tests.cpp" /Fe:attila64.exe /link attila64.res d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib user32.lib gdi32.lib
   if ($LASTEXITCODE -ne 0) { throw 'attila64.exe compile failed' }
   & $clang --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /LD /DNOMINMAX /DWIN32_LEAN_AND_MEAN /I $repoRoot /I "$repoRoot\external\reshade" "$testRoot\capture.cpp" /Fe:zz_capture.addon64 /link
   if ($LASTEXITCODE -ne 0) { throw 'zz_capture.addon64 compile failed' }
@@ -546,6 +546,16 @@ foreach ($encoding in 'hdr10', 'scrgb', 'sdr') {
                                        loader_shots = '1'; readback = 'loader_shot_plain'; allow = @($eightBitDraw)
                                        lines = $table["${encoding}_fixed"].lines + @($loaderShot, $eightBitDraw) }
 }
+# R-475: Windows HDR switched while the game runs (scripted in the exe: the PC's setting is only read, and must be on), for
+# Output Auto, HDR10 and scRGB. The window stays hidden. The exe checks every frame's colour space and the first five
+# frames of each part. An add-on without the fix must fail them (-Addon).
+$followed = @('Output now SDR', 'Output now HDR10', "for the game's display, color space listed: ")
+foreach ($name in 'auto', 'hdr10', 'scrgb') {
+  $table["hdr_switch_$name"] = @{ addon = 'current'; args = 'd3d11 fixed upgraded hdr_switch'; switch = $true
+                                  encoding = $(if ($name -eq 'auto') { 3 } else { $encodings[$name] })
+                                  lines = @($identity) + $upgraded + $followed + @(if ($name -eq 'scrgb') { 'Output now scRGB on a 16-bit chain' })
+                                  forbid = @('refused for the running swap chain') }
+}
 $Cases = @($Cases | ForEach-Object { $_ -split "," } | Where-Object { $_ })
 if ($Cases.Count -eq 0) { $Cases = @($table.Keys | Where-Object { $_ -ne 'C2_scrgb_1320' }) }
 
@@ -599,7 +609,7 @@ foreach ($name in $Cases) {
   ) + @(if (-not $case.no_revision) { "Attila64SettingsRevision=$(if ($case.revision) { $case.revision } else { 2 })" }) + @(
     '[renodx-preset1]', 'tonemapper=3', 'peak_white_nits=1000', 'diffuse_white_nits=203', 'graphics_white_nits=203', 'gamma_correction=1'
   ) + @($case.ini | Where-Object { $_ })) | Set-Content -LiteralPath (Join-Path $dir 'ReShade.ini') -Encoding ascii
-  $env:RENODX_CAPTURE_EVERY = '1'
+  $env:RENODX_CAPTURE_EVERY = $(if ($case.switch) { 'app' } else { '1' })
   $env:RENODX_CAPTURE_LOADER_SHOTS = $case.loader_shots
   # R-2311c: the plain read-back a loader_shot case's bytes are held against (tests.cpp); none: the case fails below.
   $env:RENODX_F7_READBACK_REFERENCE = ''
@@ -626,11 +636,11 @@ foreach ($name in $Cases) {
   $captureAt = $log.LastIndexOf("zz_capture.addon64' ...")
   if ($captureAt -lt 0) { $problems += 'zz_capture not loaded' }
   if ($case.addon -ne 'none' -and ($renodxAt -lt 0 -or $renodxAt -gt $captureAt)) { $problems += 'zz_capture did not load after RenoDX' }
-  if ($case.args.StartsWith('d3d11') -and $case.addon -ne 'none' -and $case.addon -ne 'c2' -and -not $log.Contains($outputNames[$case.encoding])) {
+  if ($case.args.StartsWith('d3d11') -and $case.addon -ne 'none' -and $case.addon -ne 'c2' -and -not $case.switch -and -not $log.Contains($outputNames[$case.encoding])) {
     $problems += "no '$($outputNames[$case.encoding])' line (Windows HDR off?)"
   }
   foreach ($line in $case.lines) { if (-not $log.Contains($line)) { $problems += "ReShade.log lacks '$line'" } }
-  if ($case.args.StartsWith('d3d11') -and $case.addon -ne 'none' -and -not $controlCrash) {
+  if ($case.args.StartsWith('d3d11') -and $case.addon -ne 'none' -and -not $case.switch -and -not $controlCrash) {
     $spaces = @([regex]::Matches($log, 'OnInitEffectRuntime\(Runtime: \d+, colorspace: (\w+)\)') | ForEach-Object { $_.Groups[1].Value })
     $wrong = @($spaces | Where-Object { $_ -ne $colorSpaces[$case.encoding] })
     if ($spaces.Count -eq 0) { $problems += 'no colorspace line' }
@@ -670,7 +680,7 @@ foreach ($name in $Cases) {
     if ($compareSources -notcontains $name) { Get-ChildItem -LiteralPath $dir -Filter '*.raw' | Where-Object { $_.Name -like 'capture_*' -or $_.Name -like 'loadershot_*' } | Remove-Item -Force }
     if ($readbackSources -notcontains $name) { Remove-Item -LiteralPath (Join-Path $dir 'loader_readback.raw') -Force -ErrorAction SilentlyContinue }
   } else { "FAIL: ${name}: $($problems -join '; ')"; $failed += $name }
-  $summary | Where-Object { $_ -match 'FAIL|present (2|5|7|10) |freed|loader picture' } | ForEach-Object { "  $_" }
+  $summary | Where-Object { $_ -match 'FAIL|present (2|5|7|10) |freed|loader picture|this PC|quiet for' } | ForEach-Object { "  $_" }
 }
 "F7: $($passed.Count) passed, $($failed.Count) failed of $($Cases.Count)"
 if ($failed.Count -ne 0) { throw "F7 failed: $($failed -join ', ')" }
