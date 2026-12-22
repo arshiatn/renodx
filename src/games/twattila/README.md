@@ -4,7 +4,7 @@
 
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
-  Textures and NVIDIA Reflex on, Balanced ReSTIR Light Basic, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Light
+  Textures and NVIDIA Reflex on, Balanced ReSTIR Light Ray Traced, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Light
   Bounce Range 1000 m (was 50 m; 64-bit), Water Caustics 0.5 (was 1), Ray-Traced Shadow Softness, Rarer Objects in the
   Rays on (64-bit).
   Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
@@ -46,7 +46,7 @@
   the two. On cards with up to 12 GB the largest battles still have more soldiers than room: some are in no ray (R-2713).
   Happens in big battles on cards with up to about 16 GB, and for a moment on any card while that room grows.
 
-## Dev, battles start sooner (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+## Dev, battles start sooner (2026-12-22; 64-bit; built only, not installed, not run in game)
 
 - Changed: **DLSS**, **Ray Reconstruction**, ray tracing and NVIDIA's frame generation get ready in the main menu instead of in the
   first battle's first picture, so that battle no longer stands still for seconds. The helper runs in the menus for it: about 0.3 GB of
