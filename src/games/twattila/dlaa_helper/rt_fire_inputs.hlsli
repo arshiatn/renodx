@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Where the fire passes (rt_fire_lights.cs_6_5.hlsl) read the frame: its placements, their triangles and maps, its torches.
+// Where the fire passes (rt_fire_lights.hlsl) read the frame: its placements, their triangles and maps, its torches.
 // Plain buffers so far, which test/tw_rt_fire fills; the wiring replaces the accessors' bodies with the helper's own data.
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_FIRE_INPUTS_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_FIRE_INPUTS_HLSLI_

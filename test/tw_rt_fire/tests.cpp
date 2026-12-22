@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Fires as lights (rt_fire_lights.cs_6_5.hlsl; run.ps1), R-2386's T8 (a)-(b3): planted burning meshes, whose light on an open
+// Fires as lights (rt_fire_lights.hlsl; run.ps1), R-2386's T8 (a)-(b3): planted burning meshes, whose light on an open
 // floor is known, through the fire passes, NVIDIA's own list passes and its light sampler, and as a path's rays meet them; the
 // matches, the room, the votes; the fire formula against the game's own shaders. Every planted fault must be caught.
 #include <algorithm>
@@ -94,7 +94,7 @@ struct Corner {
   std::array<float, 3> place;
   std::array<float, 2> uv;
 };
-// rt_fire_lights.cs_6_5.hlsl's.
+// rt_fire_lights.hlsl's.
 struct Run {
   uint32_t slot;
   uint32_t triangles;
@@ -141,7 +141,7 @@ constexpr uint32_t MAP_SIZE = 256;
 // All of a torch's light from this area x weight on, at BURN (rt_fire_weight.hlsli FireReach, FireAlight).
 constexpr double WHOLE_AREA = 0.2 * 0.0855;
 constexpr uint32_t PROBE_SAMPLES = 16384;
-constexpr uint32_t TURNS = 8;  // rt_fire_lights.cs_6_5.hlsl FIRE_TURNS
+constexpr uint32_t TURNS = 8;  // rt_fire_lights.hlsl FIRE_TURNS
 constexpr double BURN_FACTOR = 0.5 * (1. - 0.475);  // FireBurnFactor of BURN
 
 // A UV in the middle of the column with that weight (FireUv: x 1.2).
@@ -263,9 +263,9 @@ struct Fault {
 
 // Other forms of a triangle's mean weight (TriangleGlow).
 const std::string POINT_READ = "FireRead(slot, uv, 0.f, 0.f, fire_time)";
-const Fault WIDE_READ = {"rt_fire_lights.cs_6_5.hlsl", POINT_READ, "FireRead(slot, (uvs[0] + uvs[1] + uvs[2]) / 3.f, (uvs[1] - uvs[0]) * (2.f / 3.f), (uvs[2] - uvs[0]) * (2.f / 3.f), fire_time)"};
-Fault Reads(int count) { return {"rt_fire_lights.cs_6_5.hlsl", "FIRE_READS = 128u", std::format("FIRE_READS = {}u", count)}; }
-Fault ShareRead(int side) { return {"rt_fire_lights.cs_6_5.hlsl", POINT_READ, std::format("FireRead(slot, uv, (uvs[1] - uvs[0]) / {}.f, (uvs[2] - uvs[0]) / {}.f, fire_time)", side, side)}; }
+const Fault WIDE_READ = {"rt_fire_lights.hlsl", POINT_READ, "FireRead(slot, (uvs[0] + uvs[1] + uvs[2]) / 3.f, (uvs[1] - uvs[0]) * (2.f / 3.f), (uvs[2] - uvs[0]) * (2.f / 3.f), fire_time)"};
+Fault Reads(int count) { return {"rt_fire_lights.hlsl", "FIRE_READS = 128u", std::format("FIRE_READS = {}u", count)}; }
+Fault ShareRead(int side) { return {"rt_fire_lights.hlsl", POINT_READ, std::format("FireRead(slot, uv, (uvs[1] - uvs[0]) / {}.f, (uvs[2] - uvs[0]) / {}.f, fire_time)", side, side)}; }
 const std::vector<std::pair<std::string, std::vector<Fault>>> READ_FORMS = {
     {"one wide read a map", {WIDE_READ}},
     {"4 points", {Reads(4)}},
@@ -428,7 +428,7 @@ class FirePasses {
     if (!faults.empty()) {
       const std::filesystem::path copy = std::filesystem::path(paths.scratch) / "fault";
       std::filesystem::create_directories(copy);
-      for (const char* file : {"rt_fire_lights.cs_6_5.hlsl", "rt_fire_inputs.hlsli", "rt_fire_weight.hlsli", "rt_fire_pack.hlsli"}) {
+      for (const char* file : {"rt_fire_lights.hlsl", "rt_fire_inputs.hlsli", "rt_fire_weight.hlsli", "rt_fire_pack.hlsli"}) {
         std::ifstream input(folder / file);
         std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
         for (const Fault& fault : faults) {
@@ -446,7 +446,7 @@ class FirePasses {
       std::vector<std::string> flags = {"-I", paths.rtxpt + "\\Rtxpt\\Shaders", "-D", "TARGET_D3D12", "-D", std::format("FIRE_MODE={}", mode)};
       flags.insert(flags.end(), more_flags.begin(), more_flags.end());
       gpu::Pass& pass = passes_[mode];
-      pass = gpu->Compile((folder / "rt_fire_lights.cs_6_5.hlsl").string(), "main", flags);
+      pass = gpu->Compile((folder / "rt_fire_lights.hlsl").string(), "main", flags);
       buffers.Bind(gpu, &pass);
     }
   }
@@ -523,7 +523,7 @@ class Frame {
     gpu_->Finish();
   }
 
-  // The fire passes, in the order and groups rt_fire_lights.cs_6_5.hlsl gives.
+  // The fire passes, in the order and groups rt_fire_lights.hlsl gives.
   // `times`: two timestamps a pass, before and after it. `modes`: only so many of them.
   void Burn(FirePasses* passes, const Blocks& blocks, const FrameNumbers& numbers, ID3D12QueryHeap* times = nullptr, uint32_t modes = MODES) {
     const auto groups = [](uint32_t items) { return (items + 63) / 64; };
@@ -1549,7 +1549,7 @@ size_t TurnsWrong(const Tools& tools, FirePasses* passes) {
 void PartTurns(const Tools& tools) {
   const size_t wrong = TurnsWrong(tools, tools.good);
   Report(wrong == 0, std::format("(t) means kept over 24 frames in which the list moves, 346 triangles: {} not the bytes of their own turns' whole frames", wrong));
-  const std::string LIGHTS = "rt_fire_lights.cs_6_5.hlsl";
+  const std::string LIGHTS = "rt_fire_lights.hlsl";
   for (const auto& [what, fault] : std::vector<std::pair<std::string, Fault>>{{"this frame's places in the last frame's means", {LIGHTS, "past_means = past - fire_past_first + task.y", "past_means = run.first - fire_first + task.y"}},
                                                                               {"no turns after the first frame", {LIGHTS, "} else if (now % turns != 0u) {", "} else {"}},
                                                                               {"the last frame's first light left out", {LIGHTS, "past_means = past - fire_past_first + task.y", "past_means = past - fire_first + task.y"}},
@@ -1591,7 +1591,7 @@ void PartWatch(const Tools& tools) {
   std::string line;
   const bool good = WatchCell(tools, tools.good, &line);
   Report(good, "(w) one log line for the house that catches fire first, 1 % in a frame of 0.5 s: \"" + line + "\"");
-  FirePasses passes(tools.gpu, *tools.paths, *tools.buffers, {{"rt_fire_lights.cs_6_5.hlsl", "slot.burn < asfloat(watched.y)", "slot.burn > asfloat(watched.y)"}}, {FIT}, tools.good);
+  FirePasses passes(tools.gpu, *tools.paths, *tools.buffers, {{"rt_fire_lights.hlsl", "slot.burn < asfloat(watched.y)", "slot.burn > asfloat(watched.y)"}}, {FIT}, tools.good);
   line.clear();
   Report(!WatchCell(tools, &passes, &line), "planted fault caught by (w): the ruin watched instead");
 }
@@ -1905,7 +1905,7 @@ void PartFormula(const Tools& tools) {
 }
 
 void PartFaults(const Tools& tools) {
-  const std::string LIGHTS = "rt_fire_lights.cs_6_5.hlsl";
+  const std::string LIGHTS = "rt_fire_lights.hlsl";
   const std::string RADIANCE = "dot(fire_means[light - fire_first], 1.f) * radiance);";
   const auto build = [&](const std::vector<Fault>& faults, const std::set<Mode>& touched) { return FirePasses(tools.gpu, *tools.paths, *tools.buffers, faults, touched, tools.good); };
   const Table sheet = GroundTable(*tools.paths, "sheet_smooth");

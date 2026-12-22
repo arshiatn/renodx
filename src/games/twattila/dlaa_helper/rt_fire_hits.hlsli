@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// A path's two ways to a fire's triangle (rt_fire_lights.cs_6_5.hlsl), weighed against each other as RTXPT does (cited: NEE =
+// A path's two ways to a fire's triangle (rt_fire_lights.hlsl), weighed against each other as RTXPT does (cited: NEE =
 // PathTracerNEE.hlsli, HIT = PathTracerHandleHit.hlsli, LS = LightSampler.hlsli): the light sample at a hit, and the path's
 // next ray that meets it. Unit: the torches' (rt_scene.hlsli LightArriving), the light a white surface sends back.
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_FIRE_HITS_HLSLI_

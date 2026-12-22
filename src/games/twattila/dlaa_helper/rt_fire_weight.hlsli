@@ -4,7 +4,7 @@
  */
 
 // How strongly a point of a burning surface glows: the game's own fire formula, from its G-buffer shaders (066ED02C and the
-// other forms below: every one of Attila's and its TDD mod's that reads a fire map). Read by the fire passes (rt_fire_lights.cs_6_5.hlsl)
+// other forms below: every one of Attila's and its TDD mod's that reads a fire map). Read by the fire passes (rt_fire_lights.hlsl)
 // and at the hit of a path's ray. It is a weight without a colour: how bright a fire is, its point light says.
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_FIRE_WEIGHT_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_FIRE_WEIGHT_HLSLI_
