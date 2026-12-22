@@ -2033,6 +2033,14 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
           motion_census.Get()});
     native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
     bind(nullptr, {}, {});
+    if (pass_dump::Recording()) {
+      // For test\tw_game_draws (test only): the motion the upscaler gets, and what moved on its own in it.
+      const pass_dump::Pass dump(native, "aa.motion");
+      pass_dump::Resource(native, "aa.motion", dlaa_bridge::bridge.motion.texture.Get());
+      pass_dump::Resource(native, "aa.redrawn", object_motion_views.redrawn.Get());
+      pass_dump::Resource(native, "aa.drawn_motion", object_motion_views.drawn_motion.Get());
+      pass_dump::Resource(native, "aa.drawn_depth", object_motion_views.drawn_depth.Get());
+    }
     if (motion_census) {
       if (const std::vector<uint32_t> counts = ReadCensus(native, motion_census.Get(), MOTION_CENSUS); counts.size() == 8) {
         frame_trace::Mark(std::format(
