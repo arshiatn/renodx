@@ -1555,7 +1555,7 @@ float lod_bias_trilinear_row = 0.f;
 // attila64_plugin_link::MirrorRestartValues.
 float engine_code_row = 1.f;
 // Water Ray Reconstruction Guide (Experimental, 64-bit only; graphics_page.hpp's Ray Reconstruction rows): anti_aliasing.hpp
-// Settings::water_guide in the row's order (WATER_GUIDE_NVIDIA, _CONSTANT, _FADED).
+// Settings::water_guide in the row's order (WATER_GUIDE_NVIDIA, _CONSTANT, _FADED, _WATER_ONLY).
 float water_guide_row = 0.f;
 // Motion Vector Precision (graphics_page.hpp): anti_aliasing.hpp Settings::motion_format, 0: R32G32_FLOAT (the default),
 // 1: R16G16_FLOAT.
@@ -1929,24 +1929,28 @@ constexpr std::array<uint32_t, 173> UNIT_CUT_OUT_PIXEL_SHADERS = {
     0xE5A5F801, 0xE5A7FEE6, 0xE7AE71FE, 0xE91382B4, 0xEBD63231, 0xED40D015, 0xEDBF9EC6, 0xEDCD6CC3, 0xF73222D6, 0xF8EF474B,
     0xFBD501F7, 0xFF1C02CC, 0xFF9A9D05};
 
+// The water shaders write their wave's normal for Ray Reconstruction (water_effects.hpp PatchWaveNormal) in 64-bit Attila alone.
+constexpr auto RIVER_BEND = (ATTILA64 ? twattila::water_effects::Bend::RIVER : twattila::water_effects::Bend::NONE);
+constexpr auto SEA_BEND = (ATTILA64 ? twattila::water_effects::Bend::SEA : twattila::water_effects::Bend::NONE);
+
 // The campaign's rivers (1B25BD46) are no water in the view: painted into a map overlay, nothing under them to see.
 constexpr std::array<twattila::water_effects::WaterShader, 15> WATER_SHADERS = {{
-    {.hash = 0x2E9F5935, .lighting_slot = 2, .world_input = 1, .refraction_slot = 2},  // battle river
-    {.hash = 0xC9FBACCB, .lighting_slot = 2, .world_input = 3, .refraction_slot = 2},  // battle plane, Water Quality Ultra
-    {.hash = 0x2E69BF8E, .lighting_slot = 1, .world_input = 3, .refraction_slot = 2},  // placed water meshes; the plane below Ultra
-    {.hash = 0x2BD86A89, .lighting_slot = 2, .world_input = 2, .refraction_slot = 5},  // battle sea, high / ultra
-    {.hash = 0x108F6C71, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5},  // battle sea, medium
-    {.hash = 0x301DB1B5, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5},  // battle sea, low
-    {.hash = 0x05A111E1, .lighting_slot = 2, .world_input = 3, .refraction_slot = 6, .caustics = false},  // campaign sea
-    {.hash = 0x450F6992, .lighting_slot = 1, .world_input = 3, .refraction_slot = 6, .caustics = false},  // campaign sea, low
-    {.hash = 0x197D701E, .lighting_slot = 1, .world_input = 3, .refraction_slot = 6, .caustics = false},  // campaign lake
+    {.hash = 0x2E9F5935, .lighting_slot = 2, .world_input = 1, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND},  // battle river
+    {.hash = 0xC9FBACCB, .lighting_slot = 2, .world_input = 3, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND},  // battle plane, Water Quality Ultra
+    {.hash = 0x2E69BF8E, .lighting_slot = 1, .world_input = 3, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND},  // placed water meshes; the plane below Ultra
+    {.hash = 0x2BD86A89, .lighting_slot = 2, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 3, .bend = SEA_BEND},  // battle sea, high / ultra
+    {.hash = 0x108F6C71, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2, .bend = SEA_BEND},  // battle sea, medium
+    {.hash = 0x301DB1B5, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2},  // battle sea, low
+    {.hash = 0x05A111E1, .lighting_slot = 2, .world_input = 3, .refraction_slot = 6, .caustics = false, .bed_depth_slot = 4, .sea_slot = 4, .bend = SEA_BEND},  // campaign sea
+    {.hash = 0x450F6992, .lighting_slot = 1, .world_input = 3, .refraction_slot = 6, .caustics = false, .bed_depth_slot = 4, .sea_slot = 3},  // campaign sea, low
+    {.hash = 0x197D701E, .lighting_slot = 1, .world_input = 3, .refraction_slot = 6, .caustics = false, .bed_depth_slot = 4, .sea_slot = 3, .bend = SEA_BEND},  // campaign lake
     // Without shadows.
-    {.hash = 0x52228234, .lighting_slot = 1, .world_input = 1, .refraction_slot = 2},
-    {.hash = 0x5CB9A865, .lighting_slot = 1, .world_input = 1, .refraction_slot = 2},
-    {.hash = 0x6583F5D8, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5},
-    {.hash = 0x33758F15, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5},
-    {.hash = 0xE928D4B8, .lighting_slot = 1, .world_input = 3, .refraction_slot = 6, .caustics = false},
-    {.hash = 0xA140EFBA, .lighting_slot = 1, .world_input = 3, .refraction_slot = 6, .caustics = false},
+    {.hash = 0x52228234, .lighting_slot = 1, .world_input = 1, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND},
+    {.hash = 0x5CB9A865, .lighting_slot = 1, .world_input = 1, .refraction_slot = 2, .bed_depth_slot = 3, .bend = RIVER_BEND},
+    {.hash = 0x6583F5D8, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2, .bend = SEA_BEND},
+    {.hash = 0x33758F15, .lighting_slot = 1, .world_input = 2, .refraction_slot = 5, .bed_depth_slot = 3, .sea_slot = 2},
+    {.hash = 0xE928D4B8, .lighting_slot = 1, .world_input = 3, .refraction_slot = 6, .caustics = false, .bed_depth_slot = 4, .sea_slot = 3, .bend = SEA_BEND},
+    {.hash = 0xA140EFBA, .lighting_slot = 1, .world_input = 3, .refraction_slot = 6, .caustics = false, .bed_depth_slot = 4, .sea_slot = 3},
 }};
 
 // The port's other renderers (its OpenGL fallback, a D3D12 route) are left alone: this add-on's handlers are D3D11-only
@@ -2204,7 +2208,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   aa_settings.motion_format = (motion_precision_row == 0.f ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R16G16_FLOAT);
   if constexpr (ATTILA64) {
     aa_settings.water_guide = std::min(static_cast<uint32_t>(std::max(water_guide_row, 0.f)),
-                                       twattila::anti_aliasing::WATER_GUIDE_FADED);
+                                       twattila::anti_aliasing::WATER_GUIDE_WATER_ONLY);
+    // The water is Ray Reconstruction's surface, with what shows through it, with and without its own rays.
+    aa_settings.late_guides = true;
   }
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
@@ -3539,9 +3545,10 @@ void ConfigureAddon() {
         .value_type = renodx::utils::settings::SettingValueType::INTEGER,
         .default_value = 0.f,
         .label = "Water Ray Reconstruction Guide (Experimental)",
-        .tooltip = "How Ray Reconstruction treats the water's reflections (with Ray-Traced Water Reflections on).\n"
-                   "NVIDIA: brighter at grazing angles. Constant: the earlier look. Faded: NVIDIA on still water, the earlier look on moving water.",
-        .labels = {"NVIDIA", "Constant", "Faded"},
+        .tooltip = "How Ray Reconstruction treats the water, with and without ray-traced reflections.\n"
+                   "NVIDIA: stronger reflections at flat angles, the ground under clear water counted in. Constant: as strong at every angle.\n"
+                   "Faded: NVIDIA on still water, Constant on moving water. Water Only: NVIDIA without the ground under the water.",
+        .labels = {"NVIDIA", "Constant", "Faded", "Water Only"},
     });
   }
   // Graphics 1 of 2's layout (graphics_page.hpp), then Settings Mode's pages.
@@ -4549,6 +4556,10 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::nis_sharpen::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ssr_hiz::OnDestroyDevice);
+  if constexpr (ATTILA64) {
+    twattila::ssr_hiz::hit_distance_shader = __ssr_rr_hits;
+    twattila::anti_aliasing::late_guides_shader = __aa_rr_late_guides;
+  }
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::grass_fade::OnDestroyDevice);
 
   // Rows saved at an old default (a preset saves every row, hidden ones too), each cleared once. 1 (before v149): NRD when
@@ -4754,6 +4765,10 @@ bool AttachAddon() {
   for (const auto& water : WATER_SHADERS) {
     renodx::utils::command_action::Register(
         twattila::water_effects::OnWaterDraw, {.shader_hash = water.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+    if constexpr (ATTILA64) {
+      renodx::utils::command_action::Register(
+          twattila::water_effects::OnWaterBed, {.shader_hash = water.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+    }
   }
 #if defined(RENODX_TW_TRACED_GI_FORM)
   twattila::light_bounce::internal::material_id_of = twattila::material_id::View;
@@ -4836,6 +4851,9 @@ void DetachAddon() {
     twattila::torch_di_host::Uninstall();
   }
   renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterDraw);
+  if constexpr (ATTILA64) {
+    renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterBed);
+  }
   twattila::anti_aliasing::Uninstall();
   twattila::nis_sharpen::Release();
   twattila::frame_generation::Uninstall();
