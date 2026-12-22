@@ -42,7 +42,9 @@ void main()
   const float exposure = (lighting[11].x > 0.f) ? 0.00400000019f : 1.f;
   sun[uint2(BATTLE_FOG_TEXEL, 0)] = float4(g_volume_fog_colour * lighting[1].rgb * (1.5f * sun_height * exposure),
                                            g_fog_height_top - g_fog_height_bottom);
-  sun[uint2(BATTLE_FOG_TEXEL + 1u, 0)] = float4(g_fog_height_strength, 1.f / (1000.f * (1.f - saturate(g_fog_distance_strength))),
+  // (The game divides by 0 at strength 1; every strength below it is over the 1e-6. From a way of 0.1 mm on the same fog, and no
+  // infinite number, which a reader's compiler may take for impossible.)
+  sun[uint2(BATTLE_FOG_TEXEL + 1u, 0)] = float4(g_fog_height_strength, 1.f / max(1000.f * (1.f - saturate(g_fog_distance_strength)), 1e-6f),
                                                 (1.f - saturate(g_fog_distance_start)) * 8.f - 4.f, g_fog_distance_scale);
   sun[uint2(BATTLE_FOG_TEXEL + 2u, 0)] = float4(1.f / max(0.00100000005f, g_fog_clear_distance), g_fog_colour_blend, fog_strength,
                                                 BATTLE_FOG_MARK);

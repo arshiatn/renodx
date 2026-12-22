@@ -6,7 +6,9 @@
 // Attila's Fog in Reflections (R-2417 part A), on the graphics card: rt_fog_numbers.cs_5_0.hlsl writes the game's fog numbers
 // (D3D11), rt_battle_fog.hlsli puts the haze on a ray (D3D12, as the helper compiles it), against the game's own fog draw
 // (battlefog00_0xA6A0F887 as the add-on compiles it, D3D11) over 64 of the game's battle weathers, 256 points each:
-// B0 our battlefog00 is the game's bytes at Fog Strength 1, over ways of 10 m and more (shorter ones: printed where they differ).
+// B0 our battlefog00 is the game's bytes at Fog Strength 1, over ways of 1 m and more. Shorter ones are printed where they differ:
+//    fxc adds the way before the start's - 4, which rounds way / scale to steps of 2^-21; under 0.25 m that is over 1 / 1024 of an
+//    opacity below 1e-10.
 // B1 a ray that starts at the camera brings what the game's draw leaves of its light, with the fog's own light.
 // B2 over a ray from the water, the game's fog on the water completes the whole way's fog. The whole way's truth is the
 //    game's draw from a camera placed so that the straight way has the bent one's length, level length and end height.
@@ -568,7 +570,7 @@ int main(int argc, char** argv) {
       const double games = straight_games[index][channel];
       const double allowed = BAR * std::max(std::abs(ours), std::abs(games));
       const double metres = Length(Minus(from_camera[index].hit, from_camera[index].camera));
-      if (metres >= NEAREST_HIT) {
+      if (metres >= 1.0) {
         shipped["B0"].Judge(std::abs(ours - games), allowed);
       } else if (!(std::abs(ours - games) <= allowed)) {
         std::printf("INFO B0, a way of %.3f m (not judged): point %u, channel %d, ours %.9g, the game's %.9g\n", metres, index, channel, ours, games);
@@ -634,6 +636,8 @@ int main(int argc, char** argv) {
       const uint32_t texel = index % SUN_WIDTH;
       const Float4& colour = sets[index / SUN_WIDTH].fog[0];
       if (texel < 10 || texel > 12) (*bars)["B1 texels"].JudgeBits(rows[index], (texel == 13) ? Float4{colour[0], colour[1], colour[2]} : Float4{}, 4);
+      // Compilers may take an infinity for impossible: each of the four texels is finite, at distance strength 1 too.
+      if (texel >= 10 && texel <= 13) (*bars)["B1 finite"].Judge(std::ranges::all_of(rows[index], [](float value) { return std::isfinite(value); }) ? 0.0 : 1.0, 0.5);
     }
     judge_camera(helper.Run(pass, from_camera, rows, bound), bars);
     judge_water(helper.Run(pass, from_water, rows, bound), helper.Run(pass, from_water_dark, rows, bound), bars);
@@ -661,7 +665,7 @@ int main(int argc, char** argv) {
     const char* from;
     const char* to;
   };
-  constexpr std::array<Fault, 14> FAULTS = {{
+  constexpr std::array<Fault, 15> FAULTS = {{
       {"the height fog left out", "B1", false, "b.x * (low * low * (3.f - 2.f * low)) + ", ""},
       {"the clear distance along the ray", "B1", false, "min(across * c.x", "min(way * c.x"},
       {"the sky read below the horizon", "B1", false, "max(leg.y, 0.f)", "leg.y"},
@@ -676,6 +680,7 @@ int main(int argc, char** argv) {
       {"NVIDIA's 10 m as a bare number", "B2 near added", false, "BATTLE_FOG_MARK = 2.f;", "BATTLE_FOG_MARK = 2.f;\n#define BATTLE_FOG_NEAREST_HIT 10.f"},
       {"a missing cube taken as black", "B3 no cube", false, "if (side == 0u) return light_there;", ""},
       {"a number in texel 13's w", "B1 texels", true, "float4(g_volume_fog_colour, 0.f)", "float4(g_volume_fog_colour, 10.f)"},
+      {"infinity at distance strength 1", "B1 finite", true, "max(1000.f * (1.f - saturate(g_fog_distance_strength)), 1e-6f)", "(1000.f * (1.f - saturate(g_fog_distance_strength)))"},
       {"the mark in texel 9", "B3 older helper", true, "  const float sun_height", "  sun[uint2(9u, 0)] = float4(0.f, 0.f, 0.f, BATTLE_FOG_MARK);\n  const float sun_height"},
   }};
   const auto caught = [&](const char* name, const char* bar, const Bars& bars) {

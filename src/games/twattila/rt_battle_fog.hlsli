@@ -34,7 +34,7 @@ float2 BattleFogOf(float4 a, float4 b, float4 c, float way, float across, float 
 // what it takes from the camera to `origin` anyway (its own fog draw, after the reflections) [OURS: forced by the game's
 // curve; RTX Remix's e^x e^y = e^(x + y), resolve.slangh:303, written as a ratio]. Below 1 only: over a hill's top above the
 // fog the water in front keeps the fog the game gives it.
-// No nearest hit: NVIDIA leaves out a ray's first 10 m (raytrace_beauty_gi.rgen.hlsl:1195), where its haze takes at most 0.1 %
+// No nearest hit, as RTX Remix [NV: resolve.slangh:371-375]. NVIDIA's forest sample leaves out a ray's first 10 m (raytrace_beauty_gi.rgen.hlsl:1195), where its haze takes at most 0.1 %
 // (haze_guide.h:48 x 10 m x the demo's 0.2, renderer_scene.cpp:734), a skip nobody sees. The game's fog can hide everything
 // within 10 m. BATTLE_FOG_NEAREST_HIT (tests): NVIDIA's number as it stands, in the battle's units (metres; on the campaign
 // map 10 units are 250 m).
@@ -52,7 +52,7 @@ float3 ThroughBattleFog(float4 a, float4 b, float4 c, float3 light_there, float3
 #endif
   const float front = BattleFogOf(a, b, c, length(before), length(before.xz), origin.y).x;
   const float2 whole = BattleFogOf(a, b, c, length(before) + leg_length, length(before.xz) + length(leg.xz), hit.y);
-  // (1 / 1024: where the game's fog hides the water itself, nothing of the ray is seen.)
+  // [OURS] 1 / 1024, against a division by 0: where the game's fog hides the water itself, nothing of the ray is seen.
   const float left = (1.f - whole.x) / max(1.f - front, 1.f / 1024.f);
   if (left >= 1.f) return light_there;
   // The cube as the game's fog reads it: nothing below the horizon. (Without the add-on's Sky Smoothing: the copy the helper
