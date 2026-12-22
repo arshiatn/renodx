@@ -60,6 +60,7 @@ if ($Step -ne 'run') {
     @(5, 'if (!frame_history::MainViewport(native)) return false;', 'if (!Planted(5) && !frame_history::MainViewport(native)) return false;'),
     @(6, 'textures.visibility == nullptr ||', '(!Planted(6) && textures.visibility == nullptr) ||'),
     @(7, 'if (light_desc.SampleDesc.Count != 1) return false;', 'if (!Planted(7) && light_desc.SampleDesc.Count != 1) return false;'),
+    @(7, 'if (!objects.depth_view) return false;', 'if (!Planted(7) && !objects.depth_view) return false;'),
     @(8, 'if (!enabled) return false;', 'if (!Planted(8) && !enabled) return false;'),
     @(9, 'if (known == VERTEX_SHADERS.end()) return false;', 'if (!Planted(9) && known == VERTEX_SHADERS.end()) return false;'),
     @(9, '.plane = known->plane,', '.plane = known != VERTEX_SHADERS.end() && known->plane,'),
@@ -115,7 +116,9 @@ foreach ($program in $programs) {
       throw "$program`: stopped after $LimitS s (-LimitS)"
     }
     $failed += [Math]::Abs($test.ExitCode)
-    "$program`: $([Math]::Round(((Get-Date) - $started).TotalSeconds, 1)) s on the card, exit code $($test.ExitCode)" | Tee-Object -FilePath $log -Append
+    $line = "$program`: $([Math]::Round(((Get-Date) - $started).TotalSeconds, 1)) s on the card, exit code $($test.ExitCode)"
+    $line
+    Add-Content -LiteralPath $log -Value $line
   } finally {
     Exit-GpuLock -Record $record
   }

@@ -48,6 +48,13 @@ inline bool Planted(uint32_t fault) { return ((planted >> fault) & 1u) != 0u; }
 #include "../tw_device.hpp"
 #include "../tw_forward_shadows/captured_constants.h"
 
+// What an add-on names itself (utils/settings.hpp).
+extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX Late Light Test";
+// ReShade's part: the module it looks for by its first two exports, and the add-on's log lines.
+extern "C" __declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
+extern "C" __declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("  log: %s\n", message); }
+
 namespace {
 
 using Microsoft::WRL::ComPtr;
@@ -661,14 +668,15 @@ Result Over(const View& view, const Hooks& hooks = {}, bool readable = true) {
   return {wrong == 0 && wrong_depth == 0 && solid_changed == 0 && solid_pixels > 100000, std::format("{} wrong, {} wrong depths; {} solid pixels, {} changed", wrong, wrong_depth, solid_pixels, solid_changed)};
 }
 
-// C4: the game blends at the light (0.7): as C2 against one blended draw.
-Result Blending(const Hooks& hooks = {}) {
+// C4: the game blends at the light (0.7): as C2 against one blended draw; `layers` 2: a second water blended over the first.
+Result Blending(const Hooks& hooks = {}, size_t layers = 2) {
   MakeScene(FULL);
   D3D11_BLEND_DESC desc = {.IndependentBlendEnable = TRUE};
   for (auto& target : desc.RenderTarget) target.RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
   desc.RenderTarget[3] = {TRUE, D3D11_BLEND_BLEND_FACTOR, D3D11_BLEND_INV_BLEND_FACTOR, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE, D3D11_BLEND_ZERO, D3D11_BLEND_OP_ADD, D3D11_COLOR_WRITE_ENABLE_ALL};
   device->CreateBlendState(&desc, &scene.blend);
-  const std::array<WaterDraw, 2> draws = {{{RIVER, &sea}, {PLANE, &raft}}};
+  constexpr std::array<WaterDraw, 2> BOTH = {{{RIVER, &sea}, {PLANE, &raft}}};
+  const std::span<const WaterDraw> draws = std::span(BOTH).first(layers);
   const auto got = Late(draws, Between, hooks);
   auto result = Within(got, BetweenReference(draws, Between), 2);
   result.pass = result.pass && late_light::LastReport().blended;
@@ -1101,6 +1109,7 @@ void Bars(const std::filesystem::path& dumps) {
   for (const View& view : VIEWS) Report("C3", view.name, Over(view), false);
   Report("C3", "a depth that takes no view", Over(FULL, {}, false), false);
   Report("C4", "blending 0.7", Blending(), false);
+  Report("C4", "blending 0.7, one water", Blending({}, 1), false);
   for (const View& view : VIEWS) {
     for (const size_t water : {RIVER, PLANE}) {
       Report("C5", std::format("{}, {}, at the origin", view.name, waters[water].name), Surface(view, water, {0.0, 0.0}), false);
@@ -1155,10 +1164,11 @@ void Faults() {
   with("C3", "the extra draws at any depth", [&](size_t) { objects.same_depth = any_depth; }, over);
   combine("C3", "the mix without its depth test", "> 2.f / 16777216.f) discard;", "> 2.f) discard;", over);
   with("C4", "a clear in place of the copy", [&](size_t draw) {
-    constexpr float INFINITE = std::numeric_limits<float>::infinity();
-    constexpr std::array<float, 4> NOT_DRAWN = {INFINITE, INFINITE, INFINITE, INFINITE};
-    if (draw == 0) context->ClearRenderTargetView(objects.dark.rtv.Get(), NOT_DRAWN.data()); }, [](const Hooks& hooks) { return Blending(hooks); });
-  Report("C4", "the copy after the game's draw", Blending({.drawn = [&](size_t draw) { if (draw == 0) context->CopyResource(objects.dark.texture.Get(), scene.light.texture.Get()); }}), true);
+    constexpr float FARTHEST = std::numeric_limits<float>::infinity();
+    constexpr std::array<float, 4> NOT_DRAWN = {FARTHEST, FARTHEST, FARTHEST, FARTHEST};
+    if (draw == 0) context->ClearRenderTargetView(objects.dark.rtv.Get(), NOT_DRAWN.data()); }, [](const Hooks& hooks) { return Blending(hooks, 1); });
+  combine("C4", "the whole mix rounded down, two waters", "asuint(mixed + half_code)", "asuint(mixed)", [](const Hooks& hooks) { return Blending(hooks); });
+  Report("C4", "the copy after the game's draw", Blending({.drawn = [&](size_t draw) { if (draw == 0) context->CopyResource(objects.dark.texture.Get(), scene.light.texture.Get()); }}, 1), true);
   late_light::OnDestroyDevice();
   ComPtr<ID3D11PixelShader> surface_shader;
   with("C5", "one water draw without its surface draw", [&](size_t draw) {

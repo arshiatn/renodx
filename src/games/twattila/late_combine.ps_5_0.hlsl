@@ -6,10 +6,13 @@
 // The late surfaces' sunlight put on (late_light.hpp's resolve): the light buffer holds them fully lit, `dark` in full shadow, and
 // the sun enters their shaders as light = A + visibility x B, so
 //   light = dark x (1 - visibility) + lit x visibility, blended into the light buffer (ONE, SRC1_COLOR).
+// While the game blends at the light its layers were each rounded down as they were stored, lit and dark: the mix is then written
+// whole, from a copy of the light, as the nearest of the format's codes [OURS: rounded down once more, two layers were 3 codes off].
 // One visibility on the whole of the sun's light, as NVIDIA's (RTXPT PathTracerNEE.hlsli:200-206, Remix
 // integrator_direct.slangh:234-237).
 #include "./late_light.hlsli"
 
+Texture2D<float3> lit : register(t47);              // the light buffer, while the game blends at it
 Texture2D<float> bed_occlusion : register(t48);     // what the game's draw reads at t49 and t50 without the late light
 Texture2D<float4> bed_tint : register(t49);
 Texture2D<float4> surfaces : register(t50);         // xyz the triangle's normal, w 1: a late surface was drawn here
@@ -39,4 +42,11 @@ void main(float4 position : SV_Position, out float4 shadowed : SV_Target0, out f
   }
   shadowed = float4((1.f - visibility) * shadow, 0.f);
   lit_share = float4(visibility, 0.f);
+  if (blended != 0u) {
+    // 6, 6 and 5 bits of mantissa.
+    const float3 mixed = shadowed.rgb + (visibility * lit.Load(pixel));
+    const float3 half_code = asfloat(asuint(mixed) & 0x7F800000u) * float3(1.f / 128.f, 1.f / 128.f, 1.f / 64.f);
+    shadowed = float4(asfloat(asuint(mixed + half_code) & uint3(0xFFFE0000u, 0xFFFE0000u, 0xFFFC0000u)), 0.f);
+    lit_share = 0.f;
+  }
 }

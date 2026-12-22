@@ -16,7 +16,8 @@
 //    that draw alone and which can not trace. Its light is A + visibility x B, so the two draws hold all of it.
 // 3. The same draw with our geometry and pixel shader: the surface's depth and its triangle's normal, for the helper.
 // 4. At the first copy of the depth or the light, bind of other targets, or reader of the light: the helper's request (the
-//    rays from that surface), then one full-screen pass mixes lit and dark by its visibility.
+//    rays from that surface), then one full-screen pass mixes lit and dark by its visibility: the card's blend does it, or, while
+//    the game itself blends at the light, the shader on a copy (its layers were each rounded down as they were stored).
 // The host's functions (Install) carry what the add-on's other modules know; a frame that misses one condition is today's.
 
 #pragma once
@@ -112,7 +113,7 @@ namespace internal {
 
 constexpr UINT LIGHT_TARGET = 3;     // the light buffer's among the late draws' targets
 constexpr UINT OCCLUSION_SLOT = 49;  // screen_space_shadows' MASK_SLOT, with TINT_SLOT after it
-constexpr UINT COMBINE_VIEWS_SLOT = 48;
+constexpr UINT COMBINE_VIEWS_SLOT = 47;
 constexpr UINT CONSTANTS_SLOT = particle_history::CONSTANTS_SLOT;
 
 // The game's vertex shaders of the late draws and the geometry shader that fits their output.
@@ -137,6 +138,7 @@ struct Objects {
   bool refused = false;  // not all made for this device and size
   frame_history::Target dark;
   frame_history::Target all_shadow;
+  frame_history::Target light_copy;  // made when the game blends at the light
   ComPtr<ID3D11GeometryShader> river_surface;
   ComPtr<ID3D11GeometryShader> plane_surface;
   ComPtr<ID3D11PixelShader> surface;
@@ -289,6 +291,10 @@ inline bool BeforeDraw(ID3D11DeviceContext* native, uint32_t pixel_shader, uint3
   D3D11_BLEND_DESC blend_desc = {};
   if (blend) blend->GetDesc(&blend_desc);
   const bool blended = blend_desc.RenderTarget[blend_desc.IndependentBlendEnable != FALSE ? LIGHT_TARGET : 0].BlendEnable != FALSE;
+  if (blended && !objects.light_copy.srv
+      && !frame_history::MakeTarget(device.Get(), light_desc.Width, light_desc.Height, DXGI_FORMAT_R11G11B10_FLOAT, &objects.light_copy)) {
+    return false;
+  }
   if (pending.frame != frame.number) {
     pending = {.frame = frame.number, .light = light, .light_target = light_target, .depth = depth};
     report.blended = blended;
@@ -401,9 +407,11 @@ inline void Resolve(ID3D11DeviceContext* native, Trigger trigger) {
   native->ClearUnorderedAccessViewFloat(textures.tint_target, NOT_TRACED.data());
   report.answered = host.trace(native);
   if (objects.depth_copy) native->CopyResource(objects.depth_copy.Get(), late.depth.Get());
+  if (report.blended) native->CopyResource(objects.light_copy.texture.Get(), late.light.Get());
 
-  const std::array<ID3D11ShaderResourceView*, 8> views = {frame.occlusion, frame.tint, textures.surface, textures.depth,
-                                                          objects.depth_view.Get(), objects.dark.srv.Get(), textures.visibility, textures.tint};
+  const std::array<ID3D11ShaderResourceView*, 9> views = {
+      report.blended ? objects.light_copy.srv.Get() : nullptr, frame.occlusion, frame.tint, textures.surface, textures.depth,
+      objects.depth_view.Get(), objects.dark.srv.Get(), textures.visibility, textures.tint};
   static_assert(COMBINE_VIEWS_SLOT + std::tuple_size_v<decltype(views)> == particle_history::KEPT_VIEWS, "the views DrawState puts back");
   const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(frame.render_size[0]), .Height = static_cast<float>(frame.render_size[1]), .MaxDepth = 1.f};
   native->RSSetViewports(1, &viewport);
