@@ -34,13 +34,14 @@ inline View Still() {
   return {.name = "still", .at = [](uint32_t) { return Moment{.camera = FirstCamera()}; }};
 }
 // The box walks `step` metres a frame away to the left, one face leading and one trailing in the picture, while the camera goes
-// 3 cm a frame to the right and the first lamp swings by 30 % over 20 frames.
-inline View Walk(const std::string& name, double step) {
-  return {.name = name, .at = [step](uint32_t number) {
+// 3 cm a frame to the right and the first lamp swings by `swing` over 20 frames. The swing alone takes NVIDIA's unbiased form out of
+// bar A in most tiles (it trails by up to 11 %), so bar M is judged without it as well.
+inline View Walk(const std::string& name, double step, double swing = 0.3) {
+  return {.name = name, .at = [step, swing](uint32_t number) {
             const double along = step * number * std::sqrt(0.5);
             return Moment{.camera = PictureCameraAt({-2. + (0.03 * number), 3.1, -9.}, 0.15, -0.12),
                           .box = {static_cast<float>(-along), static_cast<float>(along)},
-                          .lamps = {static_cast<float>(1. + (0.3 * std::sin(2. * PI * number / 20.))), 1.f, 1.f}};
+                          .lamps = {static_cast<float>(1. + (swing * std::sin(2. * PI * number / 20.))), 1.f, 1.f}};
           }};
 }
 // The box stands 40 frames, then lies 6 m aside: ground and wall that no frame has seen.
@@ -108,6 +109,12 @@ class ReuseTest {
     if (part_ == "horse") {
       WalkPlays(Walk("horse", 0.1));
     }
+    if (part_ == "walk_steady") {
+      WalkPlays(Walk("walk_steady", 0.023, 0.));
+    }
+    if (part_ == "horse_steady") {
+      WalkPlays(Walk("horse_steady", 0.1, 0.));
+    }
     if (part_ == "boost") {
       Boost();
     }
@@ -139,6 +146,12 @@ class ReuseTest {
     }
     if (part_ == "pair_horse") {
       PairsWalk(Walk("horse", 0.1));
+    }
+    if (part_ == "pair_walk_steady") {
+      PairsWalk(Walk("walk_steady", 0.023, 0.));
+    }
+    if (part_ == "pair_horse_steady") {
+      PairsWalk(Walk("horse_steady", 0.1, 0.));
     }
   }
 
@@ -604,7 +617,7 @@ class ReuseTest {
 int main(int argc, char** argv) {
   using namespace tw_rt_pt;
   if (argc < 5) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> truth | price | still | edge | walk | horse | boost | lag | board | pairs | pair_still | pair_alone | pair_edge | pair_fresh | pair_walk | pair_horse\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> truth | price | still | edge | walk | horse | walk_steady | horse_steady | boost | lag | board | pairs | pair_still | pair_alone | pair_edge | pair_fresh | pair_walk | pair_horse | pair_walk_steady | pair_horse_steady\n");
     return 2;
   }
   CreateDirectoryA("planes", nullptr);
