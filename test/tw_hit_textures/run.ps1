@@ -26,7 +26,8 @@ if ($Step -eq 'build') {
   exit 0
 }
 Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1')
-$record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_hit_textures' -Kind $Kind -SettleS 0 -NeedVramGb $NeedVramGb -NeedRamGb $NeedRamGb
+$needs = $(if ($Kind -eq 'shared') { @{NeedVramGb = $NeedVramGb; NeedRamGb = $NeedRamGb} } else { @{} })  # a shared ticket's only
+$record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_hit_textures' -Kind $Kind -SettleS 0 @needs
 $failed = 0
 if ($Validate) { $env:RENODX_TW_TEST_VALIDATE = '1' }
 try {
