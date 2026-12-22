@@ -459,7 +459,12 @@ Place3 Skinned(const Mesh& mesh, const Vertex& vertex, const std::vector<std::ar
 }
 
 std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control*>& changes, uint32_t frames) const {
-  const auto pixels_code = Compile((scene.with_depth ? "#define SOLDIER_WITH_DEPTH\n" : "") + ReadText(folder + "soldier_pixels.cs_5_0.hlsl"), folder + "soldier_pixels.cs_5_0.hlsl", "cs_5_0", changes);
+  // Compiled once for each set of changes: it takes most of a run's time.
+  static std::map<std::pair<bool, std::vector<const Control*>>, std::vector<uint8_t>> compiled;
+  auto& pixels_code = compiled[{scene.with_depth, changes}];
+  if (pixels_code.empty()) {
+    pixels_code = Compile((scene.with_depth ? "#define SOLDIER_WITH_DEPTH\n" : "") + ReadText(folder + "soldier_pixels.cs_5_0.hlsl"), folder + "soldier_pixels.cs_5_0.hlsl", "cs_5_0", changes);
+  }
   sm::Passes passes;
   Check(sm::MakePasses(device.Get(), {.lists = lists, .past = past, .corners = corners, .pixels = pixels_code}, &passes), "passes");
   sm::Records records;
@@ -964,7 +969,7 @@ int main(int argc, char** argv) try {
 
   // "price", not judged: the pixels' pass at 4K with and without what the live check says of a triangle on its edge, in turn.
   if (price) {
-    for (const Scene* of : {&by_primitive, &battle, &near_primitive, &near_by}) {
+    for (const Scene* of : {&near_primitive, &near_by, &by_primitive, &battle}) {
       Scene scene = *of;
       scene.width = 3840;
       scene.height = 2160;
