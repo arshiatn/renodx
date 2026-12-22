@@ -45,6 +45,7 @@
 #include "soldier_id.hpp"
 #include "soldier_pool.hpp"
 #include "soldier_runs.hpp"
+#include "steady_shadows.hpp"
 #include "trampoline.hpp"
 
 // The plugin's hooks on game code: the shared block, the callback guard and the hook bodies. The game calls them with
@@ -134,6 +135,8 @@ static NearCodeWatch near_code_watch;
 // above either site catches (gates 30b5e20 and 33f9840).
 // The formation sort's hook keeps one around the game's position and bearing functions, and in its check mode around the
 // game's sort; none of them throws, and no frame above its site catches (gate 7453c0).
+// The steady shadow maps' two hooks keep one around the game's own functions, and no frame above either site catches
+// (gates 30e5130 and 30e65e0).
 using PackFn = pack_rows::PackFn;
 using ViewDrawFn = void(ATTILA64_GAME_CALL*)(void* node, void* context, void* view) noexcept;
 using ViewKindFn = uint32_t(ATTILA64_GAME_CALL*)(void* view) noexcept;
@@ -2451,6 +2454,21 @@ static ATTILA64_GAME_CALL bool FormationSortEntry(const formation_sort::EmptyCos
   [[clang::musttail]] return original(empty_costs, first, last, calculator, passes, limit);
 }
 
+// ROW_STEADY_SHADOWS: the sun shadow maps' splits, and the light's camera of one map (steady_shadows.hpp). The row reads
+// core_wanted itself and ignores hooks_wanted.
+static ATTILA64_GAME_CALL void SteadySplitsEntry(uint8_t* view) {
+  LogFirstCall(LABEL_STEADY_SPLITS);
+  steady_shadows::RunSplits(reinterpret_cast<steady_shadows::SplitsFn>(originals[LABEL_STEADY_SPLITS]), view,
+                            block.core_wanted.load(std::memory_order_relaxed));
+}
+static ATTILA64_GAME_CALL void SteadyLightCameraEntry(uint8_t* view, uint8_t* light, const float* corners,
+                                                      const float* rotation, float start, const float* forward) {
+  LogFirstCall(LABEL_STEADY_LIGHT_CAMERA);
+  steady_shadows::RunLightCamera(reinterpret_cast<steady_shadows::LightCameraFn>(originals[LABEL_STEADY_LIGHT_CAMERA]),
+                                 view, light, corners, rotation, start, forward,
+                                 block.core_wanted.load(std::memory_order_relaxed));
+}
+
 // Each hook site's hook and each mid-function site's handler, by SiteLabel; a patch site has none (patcher_test checks
 // that each label holds its own).
 static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
@@ -2489,6 +2507,8 @@ static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
   hooks[LABEL_SOLDIER_COLOUR_LOOP] = reinterpret_cast<void*>(&SoldierColourLoopEntry);
   hooks[LABEL_SOLDIER_DEPTH_LOOP] = reinterpret_cast<void*>(&SoldierDepthLoopEntry);
   hooks[LABEL_FORMATION_SORT_ENTRY] = reinterpret_cast<void*>(&FormationSortEntry);
+  hooks[LABEL_STEADY_SPLITS] = reinterpret_cast<void*>(&SteadySplitsEntry);
+  hooks[LABEL_STEADY_LIGHT_CAMERA] = reinterpret_cast<void*>(&SteadyLightCameraEntry);
   return hooks;
 }();
 // Each mid-function site's gate: its handler is called only while it is open (trampoline.hpp MidGate). The sprite

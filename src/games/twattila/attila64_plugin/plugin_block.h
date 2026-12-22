@@ -133,6 +133,9 @@ enum Row : uint32_t {
   // Step Pieces First: the battle step's last loop waits for its own pieces with them at the head of the game's task
   // queue, before the drawing's (step_pieces.hpp). One patch site, restart-only; the same battle results.
   ROW_STEP_PIECES_FIRST,
+  // Steady Shadow Maps: the sun shadow maps' texels stay where they are in the world while the camera turns and moves
+  // (steady_shadows.hpp; core_wanted CORE_STEADY_SHADOWS, live). Two entry hooks; without the bit the game's own maps.
+  ROW_STEADY_SHADOWS,
   ROW_COUNT
 };
 
@@ -233,6 +236,9 @@ inline constexpr uint32_t CORE_HAND_OVER_POINT = 1u << 6;
 // The hand-over row's second point (k = 3, P9), live: its site's stub reads it at every call. Off by default; it acts
 // only with CORE_HAND_OVER_POINT (without that bit the model update's hook leaves every frame handed over).
 inline constexpr uint32_t CORE_HAND_OVER_POINT_2 = 1u << 7;
+// Steady Shadow Maps, live: its hooks read it at every map. Off by default (without the add-on the game's own maps); the
+// add-on sets it while its row is on and the rays do not shadow the sun.
+inline constexpr uint32_t CORE_STEADY_SHADOWS = 1u << 8;
 // The parts on by default are a release step (this constant), not a layout change: the battle core, the render
 // core (PK2P S-C, 11-28), the battle step, the contact split (ATN 12-06, after the batch's G-E1) and the hand-over
 // row's first point (ATN 12-15, after the 12-14 batch).
@@ -333,6 +339,7 @@ struct TweakSlot {
 // notices: sticky fetch_or bits, no counters.
 inline constexpr uint32_t NOTICE_REST_PACK = 1u << 0;         // the game packed the rest of a big battle's animation
 inline constexpr uint32_t NOTICE_MODEL_TABLE_FULL = 1u << 1;  // models past the LOD table keep the game's distances
+inline constexpr uint32_t NOTICE_STEADY_MAP_SIZE = 1u << 2;   // Shadow Map Size Automatic wrote x 2 at this start
 
 // One live multiplier each; bit s of scales_active = scales[s] is not NEUTRAL_SCALES[s]. Slots 26-30 are reserved
 // (neutral, bit clear): a later plugin reads a new scale without a v3, and an older add-on leaves it neutral. The
@@ -473,7 +480,7 @@ inline constexpr const wchar_t* ROW_INI_KEYS[ROW_COUNT] = {L"BoneFlush", L"PassD
                                                            L"AnimPages", L"NodeClears", L"ListWarm",
                                                            L"SoundGuard", L"ParticleSum", L"UnitCopy",
                                                            L"LightId", L"SoldierId", L"SoldierRuns",
-                                                           L"FormationSort", L"StepPiecesFirst"};
+                                                           L"FormationSort", L"StepPiecesFirst", L"SteadyShadows"};
 inline constexpr int ROW_INSTALL_DEFAULT = 1;
 // The rows whose install default is 0 (a refusal, REFUSAL_OFF, without their key). ROW_LIGHT_ID: the light identity is
 // on by default only after E-ID0's ID-1 and ID-2 pass (d_r1942_1216 10.1), so a player's game keeps no hook of it
@@ -539,10 +546,23 @@ constexpr int ProfileInt(std::string_view text, int absent) {
 // The loader's frame cap for the next start, a whole number (ProfileInt): exactly 1 keeps it, anything else (0, absent)
 // turns it off. The add-on writes 0 or 1. (An engine value's key is its tweak name, its text 8 hex digits.)
 inline constexpr wchar_t INI_SOL_FRAME_CAP[] = L"SolFrameCap";
-// Shadow Map Size for the next start, a whole number (ProfileInt): 0 (or absent) keeps the game's sizes, n = 1 or 2
-// makes them x 2^n (Max and High 2048, Medium 1024). The add-on writes 0, 1 or 2. Written only on the DirectX 11 route.
+// Shadow Map Size for the next start, a whole number (ProfileInt): n = 1 or 2 makes the game's sizes x 2^n (Max and High
+// 2048, Medium 1024), 3 keeps them, 0 (or absent) is Automatic: x 2 at a start whose sun shadows will be steady maps
+// (their texels are bigger), else the game's. The add-on writes the row's number, 0 to 3. Written only on the DirectX 11
+// route.
 inline constexpr wchar_t INI_SHADOW_MAP_SIZE[] = L"ShadowMapSize";
-inline constexpr int SHADOW_MAP_SIZE_STEPS = 2;  // the largest ShadowMapSize
+inline constexpr int SHADOW_MAP_SIZE_AUTOMATIC = 0;
+inline constexpr int SHADOW_MAP_SIZE_STEPS = 2;  // the largest step
+inline constexpr int SHADOW_MAP_SIZE_GAME = 3;
+// What Automatic goes by, for the next start: whether the add-on's Steady Shadow Maps row is on and the rays do not
+// shadow the sun (exactly 1). The add-on writes 0 or 1. Without the key the add-on has not run since it knows it, so its
+// row stands at its default, on: then 1 while the add-on's file lies beside the exe and its own key says that the rays
+// did not shadow the sun last. So the first start after an update or an install has the size already, and no second one
+// is needed.
+inline constexpr wchar_t INI_STEADY_SHADOW_MAPS[] = L"SteadyShadowMaps";
+inline constexpr wchar_t ADDON_FILE[] = L"renodx-twattila.addon64";
+inline constexpr wchar_t INI_ADDON_SECTION[] = L"Attila";
+inline constexpr wchar_t INI_ADDON_RAYS_SHADOW_THE_SUN[] = L"RaysShadowTheSun";
 // Faster Game CPU Code for the next start, a whole number (ProfileInt): 0 writes none of the game code row's stubs (the
 // row is still checked, and in when its checks pass; text that is no number reads as 0), any other number, or no
 // key, writes them. The add-on writes 0 or 1.

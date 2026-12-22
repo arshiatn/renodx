@@ -881,7 +881,10 @@ float small_soldiers_as_sprites = 0.f;
 float sprite_size = 20.f;  // pixels on screen
 float ssr_denoiser = 1.f;  // ssr_hiz.hpp: the resolve's history
 float path_reflection_occlusion = 1.f;  // Path-Traced Reflection Occlusion (ssr00 / ssr01's reflection_occlusion)
-float shadow_map_size = 0.f;  // the game's sizes x 2^this (graphics_hooks.hpp shadow_map)
+// The game's sizes x 2^this (graphics_hooks.hpp shadow_map). The port: plugin_block.h INI_SHADOW_MAP_SIZE's numbers.
+float shadow_map_size = 0.f;
+constexpr float STEADY_SHADOW_MAPS_DEFAULT = 1.f;
+float steady_shadow_maps_row = STEADY_SHADOW_MAPS_DEFAULT;  // attila64_plugin\steady_shadows.hpp
 float shadow_cascades_row = 0.f;  // Two Shadow Cascades Under Rays (graphics_hooks.hpp shadow_map)
 // Whether the rays shadowed the sun (rt_scene::RaysShadowTheSun): this session's answer, until there is one the last
 // session's (ReShade.ini [Attila] RaysShadowTheSun). Where they can't run (no helper, no ray tracing), two cascades would be
@@ -889,6 +892,10 @@ float shadow_cascades_row = 0.f;  // Two Shadow Cascades Under Rays (graphics_ho
 bool rays_shadow_the_sun = false;
 bool TwoShadowCascades(const twattila::rt_scene::Settings& rt_settings) {
   return shadow_cascades_row != 0.f && rt_settings.shadows_only && rays_shadow_the_sun;
+}
+// Whether the sun shadow maps are steady ones: where the rays shadow the sun, the maps stay the game's.
+bool SteadyShadowMaps(const twattila::rt_scene::Settings& rt_settings) {
+  return steady_shadow_maps_row != 0.f && !(rt_settings.shadows_only && rays_shadow_the_sun);
 }
 float shadow_pass_row = (ATTILA64 ? 1.f : 0.f);  // Skip the Game's Shadow Map Work (shadow_pass.hpp)
 twattila::feature_settings::SssSliders sss_sliders;
@@ -1014,6 +1021,7 @@ enum class PluginRow : uint8_t {
   SOLDIER_RUNS = twattila::attila64_plugin::ROW_SOLDIER_RUNS,
   FORMATION_SORT = twattila::attila64_plugin::ROW_FORMATION_SORT,
   STEP_PIECES_FIRST = twattila::attila64_plugin::ROW_STEP_PIECES_FIRST,
+  STEADY_SHADOWS = twattila::attila64_plugin::ROW_STEADY_SHADOWS,
   TWEAKS = 0xFE,
   NONE = 0xFF,
 };
@@ -1051,6 +1059,7 @@ constexpr std::array<GameCodeRow, 46> GAME_CODE_ROWS = {{
     {.match = "GraphicsBuildingModelDetail", .plugin_row = PluginRow::GRASS},
     {.match = "lod-caller-trace", .plugin_row = PluginRow::GRASS},
     {.match = "GraphicsShadowMapSize", .plugin_row = PluginRow::SHADOW_MAP},
+    {.match = "GraphicsSteadyShadowMaps", .plugin_row = PluginRow::STEADY_SHADOWS},
     // The plugin writes the cascade sites of its shadow map row at the next start (ShadowCascades).
     {.match = "RayTracedShadowCascades", .plugin_row = PluginRow::SHADOW_MAP},
     {.match = "GraphicsBigBattleFix"},
@@ -2431,7 +2440,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
         tw::engine_tweaks::Update(L"empire.retail.dll", graphics_options, nullptr, &graphics_found, graphics_status);
       }
       twattila::attila64_plugin_link::MirrorRestartValues(loader_frame_cap_row != 0.f, static_cast<int>(shadow_map_size),
-                                                          engine_code_row != 0.f);
+                                                          SteadyShadowMaps(rt_settings), engine_code_row != 0.f);
       // src: the 32-bit shadow_map::Set call below (the row on and the rays' shadows on).
       twattila::attila64_plugin_link::MirrorShadowCascades(TwoShadowCascades(rt_settings));
       // A hand-edited ReShade.ini may hold any choice: the nearest one of the table.
@@ -2572,7 +2581,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
           (CONTACT_SPLIT_ROW_MEASURED ? std::optional<bool>(multithreaded_collisions_row != 0.f) : std::nullopt),
           // Greyed out until measured: no CORE_HAND_OVER_POINT write, so the plugin's HandOver key holds.
           (twattila::attila64_plugin_link::HAND_OVER_ROW_MEASURED ? std::optional<bool>(battle_hand_over_row != 0.f)
-                                                                   : std::nullopt));
+                                                                   : std::nullopt),
+          SteadyShadowMaps(rt_settings));
     }
     // Everything below writes the 32-bit game's code or values.
     return;
@@ -2827,6 +2837,9 @@ void ConfigureAddon() {
       {"GraphicsCampaignPlants", 1.f},
       {"GraphicsCampaignProps", 1.f},
   };
+  if constexpr (ATTILA64) {
+    graphics_defaults.emplace_back("GraphicsSteadyShadowMaps", STEADY_SHADOW_MAPS_DEFAULT);
+  }
   for (const auto& test : engine_tests) {
     // Its option's start: 1x, Game's (0), the game's value or the second choice (1).
     graphics_defaults.emplace_back(test.key, test.option.scale);
@@ -3078,8 +3091,10 @@ void ConfigureAddon() {
           // the row).
           .tooltip = std::string("Sharper sun shadows that flicker less, at Shadows Max (lower Shadows settings scale\n"
                                  "with it). More video memory. Applies after a restart.")
-                     + (ATTILA64 ? "" : " Locked by UI 4K Mod Compatibility."),
-          .labels = {"2048 (Game's)", "4096", "8192"},
+                     + (ATTILA64 ? "\nAutomatic: 4096 with Steady Shadow Maps, else the game's 2048." : " Locked by UI 4K Mod Compatibility."),
+          // The port: a saved 0, the default before Automatic, is Automatic now; a saved 4096 or 8192 stays.
+          .labels = (ATTILA64 ? std::vector<std::string>{"Automatic", "4096", "8192", "2048 (Game's)"}
+                              : std::vector<std::string>{"2048 (Game's)", "4096", "8192"}),
           .is_enabled = [] { return ATTILA64 || !shadow_size_locked; },
       },
       new renodx::utils::settings::Setting{
@@ -3686,6 +3701,18 @@ void ConfigureAddon() {
                         .section = twattila::engine_tests::AUDIO,
                         .tint = RESTART_TINT,
                         .is_visible = [] { return twattila::attila64_plugin_link::ValuesPending(); },
+                    });
+    settings.insert(std::ranges::find(settings, "GraphicsShadowMapSize", &renodx::utils::settings::Setting::key),
+                    new renodx::utils::settings::Setting{
+                        .key = "GraphicsSteadyShadowMaps",
+                        .binding = &steady_shadow_maps_row,
+                        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+                        .default_value = STEADY_SHADOW_MAPS_DEFAULT,
+                        .label = "Steady Shadow Maps",
+                        .section = "Graphics (Experimental)",
+                        .tooltip = "Shadow edges stay still while the camera moves. Distant shadows get softer;\n"
+                                   "a bigger Shadow Map Size makes up for it. In battles, without ray-traced shadows.",
+                        .labels = {"Off", "On"},
                     });
     // Shadow Map Size's restart note, right after its row and in its section (the plugin patches the sizes at the next
     // start): while the row shows.

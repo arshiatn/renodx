@@ -17,8 +17,9 @@
 // (vegetation_pool.hpp) and of its two detail pools (detail_pool.hpp; all on block_pool.hpp's kernel), sorts the
 // game's scenery draw lists with a sort of its own (list_sort.hpp), sorts a unit's men to their places
 // (formation_sort.hpp), writes its own forms over the float-to-integer blocks PerfFix 7.7.1 placed (game_code.hpp,
-// perffix_module.hpp), starts the soldier lists' sort before the scene's update (early_sort.hpp), and puts the battle
-// step's last pieces of work first in the game's task queue (step_pieces.hpp). A failed check of its own ends the game
+// perffix_module.hpp), starts the soldier lists' sort before the scene's update (early_sort.hpp), puts the battle
+// step's last pieces of work first in the game's task queue (step_pieces.hpp), and keeps the sun shadow maps' texels
+// where they are in the world while the camera moves (steady_shadows.hpp). A failed check of its own ends the game
 // with a line in the loader's log and a small dump, never with a window (failed_check.hpp). The loader loads it from its
 // plugins folder, after its own patches and before any game code runs; the add-on finds its block once ReShade loads
 // it. Built by build.ps1.
@@ -75,6 +76,7 @@
 #include "soldier_pool.hpp"
 #include "soldier_runs.hpp"
 #include "sound_guard.hpp"
+#include "steady_shadows.hpp"
 #include "step_pieces.hpp"
 #include "trampoline.hpp"
 #include "tweaks.h"
@@ -131,7 +133,7 @@ inline constexpr std::array<std::array<char, ROW_WORD_CAPACITY>, ROW_COUNT> ROW_
     {"game code"},  {"parallel effects"}, {"battle step"}, {"contact split"},  {"sprite shadows"},
     {"soldier parts"}, {"hand over"}, {"animation pages"}, {"node clears"}, {"list warm"}, {"sound guard"},
     {"particle sum"}, {"unit copy"}, {"light id"}, {"soldier id"}, {"soldier runs"},
-    {"formation sort"}, {"step pieces"}}};
+    {"formation sort"}, {"step pieces"}, {"steady shadows"}}};
 static_assert(std::ranges::none_of(ROW_WORDS, [](const auto& word) { return word.front() == 0 || word.back() != 0; }),
               "a word for every row, with its zero byte");
 // The rows with a site in this build; the rows line shows the others as "-".
@@ -670,8 +672,22 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       loader->log("renodx_attila64: step pieces first: off (StepPiecesFirst in [Attila64Plugin.Values])");
     }
   }
-  // Shadow Map Size, restart-only like the engine values: the add-on's key, written only where the add-on runs.
-  const int shadow_map_size = values_int(INI_SHADOW_MAP_SIZE, 0);
+  // The steady shadow maps row (steady_shadows.hpp) runs only on the game's code as read: here, with the row tried and its
+  // sites the game's, and again at the game's start.
+  const bool steady_shadows_read = (block.rows_tried & ~block.rows_refused & RowBit(ROW_STEADY_SHADOWS)) != 0
+                                   && steady_shadows::CheckGameCode(*api);
+  // Shadow Map Size, restart-only like the engine values: the add-on's key. The sizes are written before the add-on is
+  // loaded, so what Automatic stands for is settled here (plugin_block.h INI_STEADY_SHADOW_MAPS).
+  int shadow_map_size = values_int(INI_SHADOW_MAP_SIZE, SHADOW_MAP_SIZE_AUTOMATIC);
+  const bool shadow_size_automatic = (shadow_map_size == SHADOW_MAP_SIZE_AUTOMATIC);
+  if (shadow_size_automatic && steady_shadows_read) {
+    wchar_t addon[PATH_CAPACITY];
+    const bool first_start = beside_exe(ADDON_FILE, addon) && GetFileAttributesW(addon) != INVALID_FILE_ATTRIBUTES && has_ini
+                             && GetPrivateProfileIntW(INI_ADDON_SECTION, INI_ADDON_RAYS_SHADOW_THE_SUN, 0, ini) == 0;
+    shadow_map_size = ((values_int(INI_STEADY_SHADOW_MAPS, (first_start ? 1 : 0)) == 1) ? 1 : 0);
+  } else if (shadow_map_size == SHADOW_MAP_SIZE_GAME) {
+    shadow_map_size = 0;
+  }
   const bool shadow_size_in_range = (shadow_map_size >= 1 && shadow_map_size <= SHADOW_MAP_SIZE_STEPS);
   const bool shadow_sizes_written = (shadow_size_in_range && dx11_route);
   // Two Shadow Cascades Under Rays, the same way: the add-on's key is 1 while its row and the rays' shadows are on.
@@ -2305,6 +2321,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       float game_size = 0.f;
       std::memcpy(&game_size, SITES[LABEL_SHADOW_SIZE_MAX].window.data() + SITE_MARGIN, sizeof(game_size));
       loader->log("renodx_attila64: shadow map %u: patched", static_cast<uint32_t>(game_size) << shadow_map_size);
+      if (shadow_size_automatic) {
+        block.notices.fetch_or(NOTICE_STEADY_MAP_SIZE, std::memory_order_relaxed);
+      }
     } else if (shadow_map_size == 0) {
       loader->log("renodx_attila64: shadow map: game's size");
     } else if (shadow_size_in_range) {
@@ -2421,6 +2440,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       formation_sort::state.start_pending.store(formation_sort::CheckGameCode(*api), std::memory_order_relaxed);
     }
   }
+  steady_shadows::state.start_pending.store(
+      steady_shadows_read && (block.rows_applied & RowBit(ROW_STEADY_SHADOWS)) != 0, std::memory_order_relaxed);
   // The list warm row the same way: with its value key 0 its hook stays in and prefetches nothing.
   if ((block.rows_applied & RowBit(ROW_LIST_WARM)) != 0 && values_int(INI_LIST_WARM, LIST_WARM_DEFAULT) == 0) {
     list_warm_prefetches = false;
@@ -3181,6 +3202,13 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
       && formation_sort::CheckGameCode(*loader)) {
     formation_sort::state.on = true;
     loader->log("renodx_attila64: formation sort: on%s", (formation_sort::state.check ? ", each sort checked" : ""));
+  }
+  // The steady shadow maps row by the same rule; whether its hooks do anything is the add-on's live switch.
+  if (steady_shadows::state.start_pending.exchange(false, std::memory_order_relaxed)
+      && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_STEADY_SHADOWS)) == 0
+      && steady_shadows::CheckGameCode(*loader)) {
+    steady_shadows::state.on = true;
+    loader->log("renodx_attila64: steady shadow maps: ready");
   }
   // The early soldier sort by the same rule, at the first start only: its own two sites, the list reset's (the node
   // clears row's), and the game's code after the loader's late writes.
