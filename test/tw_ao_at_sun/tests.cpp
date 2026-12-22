@@ -6,7 +6,8 @@
 // Bars, written before the first run (each T line's own; no tolerance anywhere):
 // T1 GT-VBAO at a sun draw without an AO pass before it: the texture at the draw's AO slot holds, texel for texel and bit for
 //    bit, what the same build draws in the game's AO pass from the same depth and camera (three frames in a row, so the history
-//    is in it), plain, with Temporal Smoothing and the Denoiser, at half resolution, with Sky Light Through Openings. CONTROL:
+//    is in it), plain, with Temporal Smoothing and the Denoiser, at half resolution, with Sky Light Through Openings, under Ray
+//    Reconstruction (raw, white noise). CONTROL:
 //    that picture is no white one (at least a tenth of it below 1).
 // T2 the same with nothing bound at the slot, and with the slot of a second sun draw (t5) in the same frame.
 // T3 the rays' AO: a white 1 x 1 at the slot, and nothing there: the red of what the draw reads is the rays' AO in every pixel, at
@@ -513,6 +514,7 @@ struct Rows {
   bool denoise = false;
   float resolution = 0.f;  // 0 full, 2 half
   bool sky = false;
+  bool reconstructing = false;  // DLSS Ray Reconstruction denoises: raw, white noise
 };
 
 struct Rays {
@@ -530,6 +532,7 @@ void Present(const Rows& rows) {
   settings.ssao_resolution = rows.resolution;
   settings.ssao_sky = rows.sky ? 1.f : 0.f;
   settings.ssao_scale = ao::ResolutionScale(rows.resolution);
+  twattila::dlaa_bridge::bridge.reconstructing = rows.reconstructing;
   settings.ssao_frame = ao::Update(rows.wanted, rows.temporal, settings.ssao_scale, rows.denoise, rows.sky, rays.ambient != nullptr);
 #if AO_AT_SUN_THERE
   twattila::ao_at_sun::Update(rows.wanted);
@@ -724,6 +727,7 @@ void TestVbao(const Recorded& recorded) {
   SamePicture("T1", scene, WHOLE, {.temporal = true, .denoise = true}, (name + "Temporal Smoothing and the Denoiser").c_str(), white);
   SamePicture("T1", scene, WHOLE, {.temporal = true, .denoise = true, .resolution = 2.f}, (name + "half resolution").c_str(), white);
   SamePicture("T1", scene, WHOLE, {.temporal = true, .denoise = true, .sky = true}, (name + "Sky Light Through Openings").c_str(), white);
+  SamePicture("T1", scene, WHOLE, {.temporal = true, .denoise = true, .reconstructing = true}, (name + "under Ray Reconstruction").c_str(), white);
   SamePicture("T2", scene, WHOLE, {}, (name + "nothing bound at t4").c_str(), nullptr);
   // A second sun draw of the frame, another build at another slot: the same texture, no second pass.
   {
