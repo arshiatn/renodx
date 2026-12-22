@@ -6,10 +6,10 @@
 //    InstallReplayedScene (R.U.S.E.). Default (every current host): alpha_cutoff left as scene_draw set it (0, or a value
 //    of its own) and the bridge's 0 (the helper's 0.5), as before; listed shaders' own cut-off still taken. CONTROL: the
 //    rule before (the listed shaders' largest, 0 for a scene_draw host) gives 0 for the 0.333 host.
-// 2. Masks at a scaled UV (ClassifyCoverage): the UV times a material register right before the sample (Tales' shapes:
-//    cb1[1].xy, cb1[11].zz) MASKED with that register and its components; unscaled as before. CONTROLS: a UV scaled and
-//    moved, a UV scaled by a computed value: left out, as before.
-// 3. SceneCoverage: a scaled mask stays out of the scene (as before) unless Host::mask_uv_scales; then in, with its register.
+// 2. ClassifyCoverage follows each discard to its texture, channel and UV: scaled and moved UVs with their registers, other
+//    slots and channels, parallax (the UV before the shift), and what makes no mask: a dissolve's noise, a see-through hole, a
+//    fade between detail levels, a dither over the screen. CONTROL: a UV scaled by a computed value: left out.
+// 3. SceneCoverage: a scaled mask stays out of the scene unless Host::mask_uv_scales; then in, with its registers.
 // 4. rt_vertices on the GPU: this add-on's (Tales: RT_VERTICES_UV_SCALES) against the plain build (the include before).
 // 5. Capture's copy of the register from a dynamic constant buffer (as the game's) into the registers' buffer.
 // 6. With <dump folder> <masked_ps.tsv> (tools/toa/rt_tests: Tales' masked prepass shaders as 3Dmigoto dumped them, and the
@@ -96,14 +96,69 @@ cbuffer cb1 : register(b1) { float4 material[15]; }
 void main(float4 position : SV_Position, float2 uv : TEXCOORD0) {
   if (t0.SampleBias(s0, uv * material[11].zz, -1.f).w * material[14].x - 0.3333f < 0.f) discard;
 })";
-// CONTROLS: a UV moved (scale and offset), a UV scaled by a computed value: left out, as before.
 constexpr const char* MOVED = R"(
 Texture2D<float4> t0 : register(t0);
 SamplerState s0 : register(s0);
 cbuffer cb1 : register(b1) { float4 material[10]; }
 void main(float4 position : SV_Position, float2 uv : TEXCOORD0) {
-  if (t0.SampleBias(s0, uv * material[1].xy + material[1].zw, -1.f).w - 0.3333f < 0.f) discard;
+  if (t0.SampleBias(s0, uv * material[1].xy + material[2].zw, -1.f).w - 0.3333f < 0.f) discard;
 })";
+// The mask in another slot's red, at the second UV of one input, tiled by a number.
+constexpr const char* OTHER_CHANNEL = R"(
+Texture2D<float4> t2 : register(t2);
+SamplerState s0 : register(s0);
+void main(float4 position : SV_Position, float4 uv : TEXCOORD1) {
+  if (t2.Sample(s0, uv.zw * 3.f).x - 0.5f < 0.f) discard;
+})";
+// Parallax: 8 steps along the view through a height map, then the mask there.
+constexpr const char* PARALLAX = R"(
+Texture2D<float4> t0 : register(t0);
+Texture2D<float4> t1 : register(t1);
+SamplerState s0 : register(s0);
+void main(float4 position : SV_Position, float2 uv : TEXCOORD0, float3 view : TEXCOORD1) {
+  const float2 dx = ddx(uv), dy = ddy(uv);
+  float2 at = uv;
+  float height = 1.f;
+  [loop] for (int i = 0; i < 8; ++i) {
+    if (t1.SampleGrad(s0, at, dx, dy).x >= height) break;
+    height -= 0.125f;
+    at += view.xy * 0.01f;
+  }
+  if (t0.Sample(s0, at).w - 0.5f < 0.f) discard;
+})";
+// No masks: a dissolve (noise against a register), a see-through hole (noise and the distance, behind a switch), a fade between
+// detail levels beside a texture never tested, a dither over the screen.
+constexpr const char* DISSOLVE = R"(
+Texture2D<float4> t0 : register(t0);
+SamplerState s0 : register(s0);
+cbuffer cb1 : register(b1) { float4 material[50]; }
+void main(float4 position : SV_Position, float2 uv : TEXCOORD0) {
+  if (t0.Sample(s0, uv * 10.f).x + 0.1f - material[49].x - 0.3333f < 0.f) discard;
+})";
+constexpr const char* SEE_THROUGH = R"(
+Texture2D<float4> t0 : register(t0);
+SamplerState s0 : register(s0);
+cbuffer cb0 : register(b0) { float4 see_through[4]; }
+void main(float4 position : SV_Position, float2 uv : TEXCOORD0, float3 world : TEXCOORD1) {
+  float opacity = 1.f;
+  if (see_through[0].x == 1.f) opacity = saturate((t0.Sample(s0, uv + uv).x * 2.f - 1.f) * 0.5f + distance(world, see_through[1].xyz));
+  if (opacity - 0.99f < 0.f) discard;
+})";
+constexpr const char* DETAIL_FADE = R"(
+Texture2D<float4> t0 : register(t0);
+SamplerState s0 : register(s0);
+float4 main(float4 position : SV_Position, float2 uv : TEXCOORD0, nointerpolation float4 fade : TEXCOORD1) : SV_Target {
+  if (frac(dot(position.xy, float2(0.3f, 0.7f))) - fade.z < 0.f) discard;
+  return t0.Sample(s0, uv);
+})";
+constexpr const char* DITHER = R"(
+Texture2D<float4> t0 : register(t0);
+SamplerState s0 : register(s0);
+cbuffer cb1 : register(b1) { float4 material[10]; }
+void main(float4 position : SV_Position, float2 uv : TEXCOORD0) {
+  if (t0.Sample(s0, position.xy * material[1].xy).w - 0.5f < 0.f) discard;
+})";
+// CONTROL: a UV scaled by a computed value.
 constexpr const char* COMPUTED = R"(
 Texture2D<float4> t0 : register(t0);
 SamplerState s0 : register(s0);
@@ -164,54 +219,70 @@ int main(int argc, char** argv) {
   CHECK(core::leaf_cutoff == 0.333f);
   std::printf("part 1: listed shaders 0.01 -> bridge %.3f as before; with the host's 0.333 the larger\n", 0.01f);
 
-  // 2. Masks at a scaled UV (ClassifyCoverage): MASKED with the register right before the sample.
+  // 2. ClassifyCoverage.
+  using twattila::rt_scene::MaskTransform;
   struct Shape {
     const char* name;
     const char* source;
-    core::Coverage coverage;
-    UINT slot;
-    UINT register_index;
-    UINT components;
+    core::PixelCoverage expected;
   };
-  const std::array<Shape, 5> shapes = {{
-      {"unscaled", MASKED, core::Coverage::MASKED, twattila::rt_scene::NO_UV_SCALE, 0, 0},
-      {"x cb1[1].xy", SCALED_XY, core::Coverage::MASKED, 1, 1, 0 | (1 << 2)},
-      {"x cb1[11].zz", SCALED_ZZ, core::Coverage::MASKED, 1, 11, 2 | (2 << 2)},
-      {"CONTROL x cb1[1].xy + cb1[1].zw", MOVED, core::Coverage::LEFT_OUT, twattila::rt_scene::NO_UV_SCALE, 0, 0},
-      {"CONTROL x frac(computed)", COMPUTED, core::Coverage::LEFT_OUT, twattila::rt_scene::NO_UV_SCALE, 0, 0},
+  const auto masked_at = [](UINT slot, UINT channel, UINT uv_index, UINT uv_component, const MaskTransform& transform) {
+    return core::PixelCoverage{.coverage = core::Coverage::MASKED, .mask_slot = slot, .mask_channel = channel, .uv_semantic = "TEXCOORD",
+                               .uv_index = uv_index, .uv_component = uv_component, .transform = transform};
+  };
+  const std::array<Shape, 11> shapes = {{
+      {"unscaled", MASKED, masked_at(0, 3, 0, 0, {})},
+      {"x cb1[1].xy", SCALED_XY, masked_at(0, 3, 0, 0, {.scale_register = {.slot = 1, .index = 1, .components = {0, 1}}})},
+      {"x cb1[11].zz", SCALED_ZZ, masked_at(0, 3, 0, 0, {.scale_register = {.slot = 1, .index = 11, .components = {2, 2}}})},
+      {"x cb1[1].xy + cb1[2].zw", MOVED,
+       masked_at(0, 3, 0, 0, {.offset_factor = {1.f, 1.f}, .scale_register = {.slot = 1, .index = 1, .components = {0, 1}},
+                              .offset_register = {.slot = 1, .index = 2, .components = {2, 3}}})},
+      {"t2's red at zw x 3", OTHER_CHANNEL, masked_at(2, 0, 1, 2, {.scale = {3.f, 3.f}})},
+      {"parallax", PARALLAX, masked_at(0, 3, 0, 0, {})},
+      {"a dissolve", DISSOLVE, {}},
+      {"a see-through hole", SEE_THROUGH, {}},
+      {"a detail level's fade", DETAIL_FADE, {}},
+      {"a dither over the screen", DITHER, {}},
+      {"CONTROL x frac(computed)", COMPUTED, {.coverage = core::Coverage::LEFT_OUT}},
   }};
-  std::array<ComPtr<ID3D11PixelShader>, 5> bound;
+  std::array<ComPtr<ID3D11PixelShader>, shapes.size()> bound;
+  bool all_as_expected = true;
   for (size_t i = 0; i < shapes.size(); ++i) {
     core::PixelCoverage found;
     bound[i] = Bind(shapes[i].source, &found);
     CHECK(bound[i]);
-    std::printf("part 2: %-32s %s", shapes[i].name, found.coverage == core::Coverage::MASKED ? "masked" : (found.coverage == core::Coverage::LEFT_OUT ? "left out" : "solid"));
-    if (found.uv_scale_slot != twattila::rt_scene::NO_UV_SCALE) std::printf(" at cb%u[%u] components %u", found.uv_scale_slot, found.uv_scale_register, found.uv_scale_components);
-    std::printf("\n");
-    CHECK(found.coverage == shapes[i].coverage && found.uv_scale_slot == shapes[i].slot);
-    if (found.uv_scale_slot != twattila::rt_scene::NO_UV_SCALE) {
-      CHECK(found.uv_scale_register == shapes[i].register_index && found.uv_scale_components == shapes[i].components && found.uv_semantic == "TEXCOORD");
-    }
+    const core::PixelCoverage& expected = shapes[i].expected;
+    const bool same = found.coverage == expected.coverage
+                      && (found.coverage != core::Coverage::MASKED
+                          || (found.mask_slot == expected.mask_slot && found.mask_channel == expected.mask_channel && found.uv_semantic == expected.uv_semantic
+                              && found.uv_index == expected.uv_index && found.uv_component == expected.uv_component && found.transform == expected.transform));
+    all_as_expected = all_as_expected && same;
+    std::printf("part 2: %-26s %s %s\n", shapes[i].name,
+                found.coverage == core::Coverage::MASKED ? "masked" : (found.coverage == core::Coverage::LEFT_OUT ? "left out" : "solid"),
+                same ? "" : "NOT AS EXPECTED");
   }
+  CHECK(all_as_expected);
 
-  // 3. SceneCoverage: a scaled mask stays out (as before) unless the host scales UVs; then in, with its register.
-  context->PSSetShader(bound[1].Get(), nullptr, 0);
+  // 3. SceneCoverage: a scaled mask stays out unless the host scales UVs; then in, with its registers.
+  context->PSSetShader(bound[3].Get(), nullptr, 0);
   twattila::rt_scene::InstallReplayedScene(Host{.scene_draw = NoDraw, .leaf_cutoff = 0.333f});
   SceneShader out;
   CHECK(!twattila::rt_scene::SceneCoverage(context.Get(), &out));
   twattila::rt_scene::InstallReplayedScene(Host{.scene_draw = NoDraw, .leaf_cutoff = 0.333f, .mask_uv_scales = true});
   SceneShader in;
   CHECK(twattila::rt_scene::SceneCoverage(context.Get(), &in));
-  CHECK(in.foliage && in.uv_scale_slot == 1 && in.uv_scale_register == 1 && in.uv_scale_components == 4 && in.alpha_cutoff == 0.333f);
+  CHECK(in.foliage && in.mask_transform == shapes[3].expected.transform && in.alpha_cutoff == 0.333f);
+  context->PSSetShader(bound[4].Get(), nullptr, 0);
+  SceneShader other;
+  CHECK(twattila::rt_scene::SceneCoverage(context.Get(), &other) && other.mask_slot == 2 && other.mask_channel == 0 && other.uv_component == 2);
   context->PSSetShader(bound[0].Get(), nullptr, 0);
   SceneShader unscaled;
-  CHECK(twattila::rt_scene::SceneCoverage(context.Get(), &unscaled) && unscaled.uv_scale_slot == twattila::rt_scene::NO_UV_SCALE);
-  std::printf("part 3: scaled mask: default host left out (as before), Host::mask_uv_scales in at cb%u[%u]; unscaled unchanged\n", in.uv_scale_slot,
-              in.uv_scale_register);
+  CHECK(twattila::rt_scene::SceneCoverage(context.Get(), &unscaled) && unscaled.mask_transform == MaskTransform{} && unscaled.mask_channel == 3);
+  std::printf("part 3: scaled mask: left out by default, in with Host::mask_uv_scales; slot, channel and UV handed on\n");
 
   // 4. rt_vertices on the GPU, this add-on's (RT_VERTICES_UV_SCALES) against the plain build (the include before): 4096
-  //    clip-space vertices (identity camera), UVs 0.1 .. 1.1; scaled ranges [100, 400) x .xy, [1000, 1003) x .zz,
-  //    [4000, 4096) x .xw of their registers. Expected: the plain build's output with those UVs scaled on the CPU (the
+  //    clip-space vertices (identity camera), UVs 0.1 .. 1.1; ranges [100, 400) x a register's .xy, [1000, 1003) x 2 x .zz
+  //    + 0.5, [4000, 4096) x 3 + 2 x another register's .xw. Expected: the plain build's output with those UVs scaled on the CPU (the
   //    same float products), bit for bit. No ranges: the plain build's bits. CONTROL: the plain build with the ranges
   //    bound leaves them unscaled.
   {
@@ -223,12 +294,24 @@ int main(int argc, char** argv) {
       positions[i] = {(i % 64) / 32.f - 1.f, (i / 64) / 32.f - 1.f, 0.5f, 1.f};
       uvs[i] = {0.1f + (0.001f * static_cast<float>(i % 1000)), 1.1f - (0.0007f * static_cast<float>(i % 1300))};
     }
-    const std::array<std::array<uint32_t, 4>, 3> ranges = {{{100, 300, 0, 1}, {1000, 3, 2, 2}, {4000, 96, 0, 3}}};
-    const std::array<std::array<float, 4>, 3> registers = {{{4.f, 2.5f, 7.f, 9.f}, {1.f, 1.f, 3.25f, 1.f}, {0.5f, 6.f, 6.f, 12.f}}};
+    using UvScale = core::Runtime::UvScale;
+    const std::array<UvScale, 3> ranges = {{
+        {.first_vertex = 100, .vertices = 300, .registers = 1, .components = 0 | (1 << 2), .scale = {1.f, 1.f}},
+        {.first_vertex = 1000, .vertices = 3, .registers = 1, .components = 2 | (2 << 2), .scale = {2.f, 2.f}, .offset = {0.5f, 0.5f}},
+        {.first_vertex = 4000, .vertices = 96, .registers = 2, .components = (0 << 4) | (3 << 6), .scale = {3.f, 3.f}, .offset_factor = {2.f, 2.f}},
+    }};
+    // Each range's scale register and offset register.
+    const std::array<std::array<float, 4>, 6> registers = {{{4.f, 2.5f, 7.f, 9.f}, {}, {1.f, 1.f, 3.25f, 1.f}, {}, {}, {0.5f, 6.f, 6.f, 0.75f}}};
     std::vector<std::array<float, 2>> scaled_uvs = uvs;
     for (size_t r = 0; r < ranges.size(); ++r) {
-      for (uint32_t i = ranges[r][0]; i < ranges[r][0] + ranges[r][1]; ++i) {
-        scaled_uvs[i] = {uvs[i][0] * registers[r][ranges[r][2]], uvs[i][1] * registers[r][ranges[r][3]]};
+      const UvScale& range = ranges[r];
+      for (uint32_t i = range.first_vertex; i < range.first_vertex + range.vertices; ++i) {
+        for (uint32_t axis = 0; axis < 2; ++axis) {
+          const float scale = range.scale[axis] * ((range.registers & 1) != 0 ? registers[r * 2][(range.components >> (2 * axis)) & 3] : 1.f);
+          const float offset = range.offset[axis]
+                               + ((range.registers & 2) != 0 ? range.offset_factor[axis] * registers[(r * 2) + 1][(range.components >> (4 + (2 * axis))) & 3] : 0.f);
+          scaled_uvs[i][axis] = (uvs[i][axis] * scale) + offset;
+        }
       }
     }
     const auto buffer = [&](const void* data, UINT bytes, DXGI_FORMAT format, UINT elements) {
@@ -245,8 +328,8 @@ int main(int argc, char** argv) {
     const auto captured = buffer(positions.data(), VERTICES * 16, DXGI_FORMAT_R32G32B32A32_FLOAT, VERTICES);
     const auto captured_uv = buffer(uvs.data(), VERTICES * 8, DXGI_FORMAT_R32G32_FLOAT, VERTICES);
     const auto scaled_uv = buffer(scaled_uvs.data(), VERTICES * 8, DXGI_FORMAT_R32G32_FLOAT, VERTICES);
-    const auto range_view = buffer(ranges.data(), sizeof(ranges), DXGI_FORMAT_R32G32B32A32_UINT, 3);
-    const auto register_view = buffer(registers.data(), sizeof(registers), DXGI_FORMAT_R32G32B32A32_FLOAT, 3);
+    const auto range_view = buffer(ranges.data(), sizeof(ranges), DXGI_FORMAT_R32G32B32A32_UINT, 9);
+    const auto register_view = buffer(registers.data(), sizeof(registers), DXGI_FORMAT_R32G32B32A32_FLOAT, 6);
     const D3D11_TEXTURE2D_DESC out_desc = {WIDTH, VERTICES / WIDTH, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
                                            D3D11_BIND_UNORDERED_ACCESS, 0, 0};
     ComPtr<ID3D11Texture2D> out;
@@ -365,27 +448,25 @@ int main(int argc, char** argv) {
       if (code.empty()) continue;
       ++masks;
       const core::PixelCoverage found = core::ClassifyCoverage(code);
-      UINT slot = twattila::rt_scene::NO_UV_SCALE, index = 0, components = 0;
+      MaskTransform expected;
       if (fields[2] != "None") {
         ++scaled_table;
         unsigned table_slot = 0, table_register = 0;
         char u = 'x', v = 'y';
         std::sscanf(fields[2].c_str(), "(%u, %u, '%c%c')", &table_slot, &table_register, &u, &v);
         const auto component = [](char c) { return static_cast<UINT>(c == 'w' ? 3 : c - 'x'); };
-        slot = table_slot, index = table_register, components = component(u) | (component(v) << 2);
+        expected.scale_register = {.slot = table_slot, .index = table_register, .components = {component(u), component(v)}};
       }
       if (found.coverage != core::Coverage::MASKED) {
         ++left_out;
         std::printf("part 6: %s left out (table: %s)\n", fields[0].c_str(), fields[2].c_str());
         continue;
       }
-      const bool same = found.uv_scale_slot == slot && (slot == twattila::rt_scene::NO_UV_SCALE
-                                                        || (found.uv_scale_register == index && found.uv_scale_components == components));
-      if (!same) {
+      if (found.transform != expected) {
         ++wrong;
-        std::printf("part 6: %s at cb%u[%u] components %u, the table's %s\n", fields[0].c_str(), found.uv_scale_slot, found.uv_scale_register,
-                    found.uv_scale_components, fields[2].c_str());
-      } else if (slot != twattila::rt_scene::NO_UV_SCALE) {
+        std::printf("part 6: %s at cb%u[%u], the table's %s\n", fields[0].c_str(), found.transform.scale_register.slot,
+                    found.transform.scale_register.index, fields[2].c_str());
+      } else if (expected != MaskTransform{}) {
         ++scaled_found;
       } else {
         ++unscaled_kept;
