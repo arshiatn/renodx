@@ -53,7 +53,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float sample_distance = length(to_sample);
     const float3 direction = to_sample / sample_distance;
     arriving = GiArriving(surface, reservoir, direction, sample_distance);
-    if ((gi_roles & GI_FINAL_VISIBILITY) != 0u && any(arriving > 0.f) && !GiSampleVisible(surface, reservoir.position)) arriving = 0.f;
+    if ((gi_roles & GI_FINAL_VISIBILITY) != 0u && any(arriving > 0.f) && !GiSampleVisible(surface, direction, sample_distance)) arriving = 0.f;
 #if defined(NRD_SH)
     coming = direction;
 #endif

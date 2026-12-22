@@ -157,16 +157,18 @@ float3 GiLightAt(RAB_Surface surface, float3 light, float sample_distance) {
 // (test/tw_rt_gi part 2: 6 % of the light lost under a 3 km ceiling).
 static const float GI_VISIBILITY_END = 0.02f;
 
-// Whether the light of a sample reaches a surface: as the paths that found it, no surface before it, for the sky no surface within
-// reach and no grass beside the start.
-bool GiSampleVisible(RAB_Surface surface, float3 sample_position) {
-  const float3 to_sample = EyePlace(sample_position) - surface.position;
-  const float sample_distance = length(to_sample);
-  const float3 direction = to_sample / sample_distance;
+// Whether the light of a sample `sample_distance` away reaches a surface: as the paths that found it, no surface before it, for the
+// sky no surface within reach and no grass beside the start.
+bool GiSampleVisible(RAB_Surface surface, float3 direction, float sample_distance) {
   if (GiSampleIsSky(sample_distance)) {
     return !SURFACE_OCCLUDED(surface.position, direction, FirstRange()) && FirstSkyOpen(surface.position, direction, FirstRange());
   }
   return !SURFACE_OCCLUDED(surface.position, direction, max(0.f, sample_distance - GI_VISIBILITY_END));
+}
+bool GiSampleVisible(RAB_Surface surface, float3 sample_position) {
+  const float3 to_sample = EyePlace(sample_position) - surface.position;
+  const float sample_distance = length(to_sample);
+  return GiSampleVisible(surface, to_sample / sample_distance, sample_distance);
 }
 #if defined(GI_BIAS_RAYTRACED)
 bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 sample_position) {
