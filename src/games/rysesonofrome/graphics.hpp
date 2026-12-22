@@ -55,6 +55,7 @@
 #include "./performance.hpp"
 #include "./pixel_trace.hpp"
 #include "./ray_tracing.hpp"
+#include "./tiled_lights_488bf732_cs.h"
 #include "./tiled_lights_cs.h"
 #include "./upscaling.hpp"
 #include "../talesofarise_dlss/frame_trace.hpp"
@@ -101,6 +102,10 @@ constexpr uint32_t REFLECTION_TRACE_SHADER = 0xE0B7E115;
 // The game's tiled lighting (lights, probes, the sun; 255 lights at most): with the light limit raised the addon's copy
 // (tiled_lights_cs.h, particle_counts.hpp) is dispatched instead.
 constexpr uint32_t TILED_LIGHTING_SHADER = 0x897232B5;
+// Its permutations: another sun highlight, and without the screen-space reflections (the setting's Off): that one does
+// not read t6, so 0x897232B5's copy takes its place whenever something of ours is bound there (OnLightingDispatch).
+constexpr uint32_t TILED_LIGHTING_SUN_SHADER = 0x488BF732;
+constexpr uint32_t TILED_LIGHTING_NO_REFLECTIONS_SHADER = 0xCDB59F36;
 
 // The game's Rendering Resolution (its menu: 50-100% in steps of 10; the cvars take any size): r_Width / r_Height with
 // Native Upscaling (r_FullscreenNativeRes). The game renders into targets of that size; its native upscale stretches
@@ -289,7 +294,11 @@ struct GameDrawShaders {
   ComPtr<ID3D11Buffer> constants;
   int constants_quality = 0;  // the REFLECTION_QUALITIES item in `constants` (0: none yet)
   ComPtr<ID3D11ComputeShader> tiled_lights;
-  ComPtr<ID3D11ComputeShader> game_lighting;  // the game's cs while the addon's is swapped in for its dispatch
+  ComPtr<ID3D11ComputeShader> tiled_lights_sun;  // TILED_LIGHTING_SUN_SHADER's
+  // The game's cs, and t6 when taken out, while the addon's is swapped in for its dispatch.
+  ComPtr<ID3D11ComputeShader> game_lighting;
+  ComPtr<ID3D11ShaderResourceView> game_reflections;
+  bool reflections_unbound = false;
   bool failed = false;
 } game_draw_shaders;
 
@@ -2305,7 +2314,10 @@ void ReleaseGameDrawShaders() {
   game_draw_shaders.trace.Reset();
   game_draw_shaders.constants.Reset();
   game_draw_shaders.tiled_lights.Reset();
+  game_draw_shaders.tiled_lights_sun.Reset();
   game_draw_shaders.game_lighting.Reset();
+  game_draw_shaders.game_reflections.Reset();
+  game_draw_shaders.reflections_unbound = false;
   game_draw_shaders.device.Reset();
 }
 
@@ -2323,10 +2335,13 @@ bool PrepareGameDrawShaders(ID3D11DeviceContext* context) {
         .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
     };
     const auto& tiled_lights = rysesonofrome::tiled_lights_cs::CODE;
+    const auto& tiled_lights_sun = rysesonofrome::tiled_lights_488bf732_cs::CODE;
     shaders.failed =
         FAILED(device->CreatePixelShader(__0x52594506.data(), __0x52594506.size(), nullptr, shaders.trace.ReleaseAndGetAddressOf()))
         || FAILED(device->CreateBuffer(&desc, nullptr, shaders.constants.ReleaseAndGetAddressOf()))
-        || FAILED(device->CreateComputeShader(tiled_lights.data(), tiled_lights.size(), nullptr, shaders.tiled_lights.ReleaseAndGetAddressOf()));
+        || FAILED(device->CreateComputeShader(tiled_lights.data(), tiled_lights.size(), nullptr, shaders.tiled_lights.ReleaseAndGetAddressOf()))
+        || FAILED(device->CreateComputeShader(tiled_lights_sun.data(), tiled_lights_sun.size(), nullptr,
+                                              shaders.tiled_lights_sun.ReleaseAndGetAddressOf()));
     shaders.constants_quality = 0;
     if (shaders.failed) {
       renodx::utils::log::w("[Ryse DLSS] Could not create the addon's reflection / lighting shaders: the game's draws.");
@@ -2371,13 +2386,19 @@ constexpr auto OnReflectionDraw = []<typename Context>(Context& command) -> comm
 
 // The raised light limit (while particle_counts applies it): the game's tiled lighting dispatched with the addon's cs,
 // with the game's bindings: the cs swapped in and the dispatch replayed (the HDR addon's passes before and after it
-// still run), the game's cs put back after.
+// still run), the game's cs put back after. Without the game's screen-space reflections (its cs has no t6) also while the
+// traced reflections or the specular occlusion are bound there (ray_tracing.hpp BindLightingInputs, before this
+// callback); without them t6 is unbound for the dispatch: a sample of nothing is 0, its share of the light too, so the
+// probes' reflections stay as the game's cs has them (test/tw_ryse_tiled_lights).
 constexpr auto OnLightingDispatch = []<typename Context>(Context& command) -> command_action::CallbackResult<Context> {
   using Arguments = typename Context::ArgumentType;
   if constexpr (!std::is_same_v<Arguments, command_action::DispatchArguments>) {
     return {};
   } else {
-    if (!rysesonofrome::particle_counts::RaisedLightsActive()
+    const uint32_t shader_hash = command.matched_shader_hash;
+    const bool no_reflections = shader_hash == TILED_LIGHTING_NO_REFLECTIONS_SHADER;
+    const bool reflections_bound = no_reflections && rysesonofrome::ray_tracing::LightingReflectionsBound();
+    if (!(rysesonofrome::particle_counts::RaisedLightsActive() || reflections_bound)
         || command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) {
       return {};
     }
@@ -2387,7 +2408,15 @@ constexpr auto OnLightingDispatch = []<typename Context>(Context& command) -> co
     if (!PrepareGameDrawShaders(context.Get())) return {};
     game_draw_shaders.game_lighting.Reset();
     context->CSGetShader(game_draw_shaders.game_lighting.GetAddressOf(), nullptr, nullptr);
-    context->CSSetShader(game_draw_shaders.tiled_lights.Get(), nullptr, 0);
+    const auto& lighting = ((shader_hash == TILED_LIGHTING_SUN_SHADER) ? game_draw_shaders.tiled_lights_sun : game_draw_shaders.tiled_lights);
+    context->CSSetShader(lighting.Get(), nullptr, 0);
+    game_draw_shaders.reflections_unbound = no_reflections && !reflections_bound;
+    if (game_draw_shaders.reflections_unbound) {
+      game_draw_shaders.game_reflections.Reset();
+      context->CSGetShaderResources(6, 1, game_draw_shaders.game_reflections.GetAddressOf());
+      ID3D11ShaderResourceView* none = nullptr;
+      context->CSSetShaderResources(6, 1, &none);
+    }
     return {
         .post_callback = [](Context& dispatched, const void*) {
           const auto context = ImmediateContext(dispatched.cmd_list);
@@ -2395,6 +2424,11 @@ constexpr auto OnLightingDispatch = []<typename Context>(Context& command) -> co
           const std::unique_lock lock(game_draw_shaders.mutex);
           context->CSSetShader(game_draw_shaders.game_lighting.Get(), nullptr, 0);
           game_draw_shaders.game_lighting.Reset();
+          if (!game_draw_shaders.reflections_unbound) return;
+          ID3D11ShaderResourceView* reflections = game_draw_shaders.game_reflections.Get();
+          context->CSSetShaderResources(6, 1, &reflections);
+          game_draw_shaders.game_reflections.Reset();
+          game_draw_shaders.reflections_unbound = false;
         },
         .replay = true,
     };
@@ -4159,7 +4193,9 @@ inline void Install(std::span<const uint8_t> vertex_code, std::span<const uint8_
   }
   command_action::Register(OnUpscaleDraw, {.shader_hash = UPSCALE_SHADER, .command_types = command_action::COMMAND_TYPE_DIRECT_DRAW});
   command_action::Register(OnReflectionDraw, {.shader_hash = REFLECTION_TRACE_SHADER, .command_types = command_action::COMMAND_TYPE_DIRECT_DRAW});
-  command_action::Register(OnLightingDispatch, {.shader_hash = TILED_LIGHTING_SHADER, .command_types = command_action::COMMAND_TYPE_DISPATCH});
+  for (const uint32_t shader_hash : {TILED_LIGHTING_SHADER, TILED_LIGHTING_SUN_SHADER, TILED_LIGHTING_NO_REFLECTIONS_SHADER}) {
+    command_action::Register(OnLightingDispatch, {.shader_hash = shader_hash, .command_types = command_action::COMMAND_TYPE_DISPATCH});
+  }
   rysesonofrome::dlss::constants::Use(DLL_PROCESS_ATTACH);
   rysesonofrome::dlss::constants::SetUploadCallback(OnCameraUpload);
   attached = true;

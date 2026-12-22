@@ -401,7 +401,9 @@ inline bool Trace(ID3D11DeviceContext* context) {
 // without them the traced specular occlusion merged into the screen-space ones (rt_specular_merge: the probes' share times
 // it). Either way the lighting's own SSDO reflection occlusion (SSDOParams.y on the probes' share) is left out: ours
 // replaces it (else the probes' share is occluded twice). The game's put back after the dispatch (RestoreLightingInputs).
-inline void BindLightingInputs(ID3D11DeviceContext* context) {
+// `game_reflections`: whether this lighting shader reads the screen-space ones (0xCDB59F36 does not: whatever its t6
+// still holds is no reflection of this frame, and OnLightingDispatch in graphics.hpp puts a shader in its place that reads ours).
+inline void BindLightingInputs(ID3D11DeviceContext* context, bool game_reflections) {
   auto& state = internal::state;
   const auto traced = twattila::rt_scene::Reflections(context);
   bool paths_bring_sky = false;
@@ -433,7 +435,7 @@ inline void BindLightingInputs(ID3D11DeviceContext* context) {
     }
     {
       const talesofarise::dlss::ContextStateScope scope(context1.Get(), state.private_state.Get());
-      ID3D11ShaderResourceView* inputs[] = {game.Get(), traced[1]};
+      ID3D11ShaderResourceView* inputs[] = {game_reflections ? game.Get() : nullptr, traced[1]};
       ID3D11UnorderedAccessView* outputs[] = {state.merged_uav.Get()};
       ID3D11SamplerState* samplers[] = {state.linear_sampler.Get()};
       context->CSSetShader(state.specular_merge.Get(), nullptr, 0);
@@ -479,6 +481,12 @@ inline void BindLightingInputs(ID3D11DeviceContext* context) {
   state.game_batch_first = first;
   state.game_batch_count = count;
   state.batch_bound = true;
+}
+
+// Whether BindLightingInputs has ours at the coming dispatch's t6 (graphics.hpp OnLightingDispatch).
+inline bool LightingReflectionsBound() {
+  const std::unique_lock lock(internal::state.mutex);
+  return internal::state.reflections_bound;
 }
 
 inline void RestoreLightingInputs(ID3D11DeviceContext* context) {

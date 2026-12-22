@@ -1,0 +1,131 @@
+// Ryse: Son of Rome sun shadow mask, a permutation of sunshadow01 (4 taps, a fixed kernel). From 0xC7EEE343.ps_5_0.cso (3Dmigoto;
+// ShaderCache.pak, in no frame trace yet: test/tw_ryse_permutations against the game's bytes). Sun Shadow Softness
+// (SI.sun_shadow_softness) swaps its kernel for contact-hardening PCSS (sun_shadow_pcss.hlsli).
+#include "../shared.h"
+#include "../sun_shadow_pcss.hlsli"
+
+cbuffer PER_BATCH : register(b0)
+{
+  float4 vBasisMagnitudes : packoffset(c0);
+  float4 vWBasisY : packoffset(c1);
+  float4 vAdaption : packoffset(c2);
+  float4 vWBasisX : packoffset(c3);
+  float4 BlendInfo : packoffset(c4);
+  float4 irreg_kernel_2d[8] : packoffset(c5);
+  float4 PS_NearFarClipDist : packoffset(c13);
+  row_major float4x4 TexGen2 : packoffset(c14);
+  float4 fDepthShift : packoffset(c18);
+  float4 fShadowFadingDist : packoffset(c19);
+  float4 vCamPos : packoffset(c20);
+  float4 fOneDivFarDist : packoffset(c21);
+  float4 vWBasisZ : packoffset(c22);
+  float4 fDepthTestBias : packoffset(c23);
+  float4 vInvShadowMapSize : packoffset(c24);
+  float4 fKernelRadius : packoffset(c25);
+}
+
+SamplerState sceneDepthSampler_s : register(s0);
+SamplerState sRotSampler_s : register(s2);
+SamplerState edgeMaskS_s : register(s5);
+SamplerComparisonState SAMPLER_STATE_depthMapSampler_s : register(s1);
+Texture2D<float4> sceneDepthSampler : register(t0);
+Texture2D<float4> sRotSampler : register(t1);
+Texture2D<float4> depthMapSampler0 : register(t2);
+Texture2D<float4> edgeMaskS : register(t5);
+
+
+// 3Dmigoto declarations
+#define cmp -
+
+
+void main(
+  float4 v0 : SV_POSITION0,
+  float4 v1 : TEXCOORD0,
+  float4 v2 : TEXCOORD1,
+  float3 v3 : TEXCOORD4,
+  out float4 o0 : SV_Target0)
+{
+  float4 r0,r1,r2,r3,r4;
+  uint4 bitmask, uiDest;
+  float4 fDest;
+
+  r0.x = edgeMaskS.Sample(edgeMaskS_s, v2.xy).x;
+  r0.x = max(vAdaption.z, r0.x);
+  r0.y = vInvShadowMapSize.x * r0.x;
+  r0.xy = float2(16.5,1.10000002) * r0.xy;
+  r0.z = sceneDepthSampler.Sample(sceneDepthSampler_s, v2.xy).x;
+  r1.xy = v1.zw * r0.zz + v1.xy;
+  r0.xw = r1.xy * r0.xx;
+  r0.xw = sRotSampler.Sample(sRotSampler_s, r0.xw).xy;
+  r1.xyz = r0.wxx * r0.yyy;
+  r1.w = -r1.x;
+  r2.xyzw = irreg_kernel_2d[0].yyzz * r1.xzzw;
+  r2.xyzw = r1.zwxz * irreg_kernel_2d[0].xxww + r2.xyzw;
+  r0.xyw = vBasisMagnitudes.xyz * r0.zzz;
+  r0.xy = v0.xy * r0.xy;
+  r3.xyzw = vWBasisX.xyzw * r0.xxxx;
+  r3.xyzw = vWBasisZ.xyzw * r0.wwww + r3.xyzw;
+  r3.xyzw = vWBasisY.xyzw * r0.yyyy + r3.xyzw;
+  r3.xyzw = vCamPos.xyzw + r3.xyzw;
+  r0.xy = r3.xy / r3.ww;
+  r2.xyzw = r0.xyxy + r2.xyzw;
+  r0.w = -fDepthTestBias.x + r3.z;
+  r3.x = r3.z * fOneDivFarDist.x + -0.975000024;
+  r3.x = 40.0000381 * r3.x;
+  r0.w = max(0, r0.w);
+  r0.w = min(0.999998987, r0.w);
+  // Sun Shadow Softness: the lit share from PCSS in place of the game's rotated filter.
+  float pcss_lit = -1.f;
+  if (SI.sun_shadow_softness > 0.f) {
+    float2 screen_size;
+    sceneDepthSampler.GetDimensions(screen_size.x, screen_size.y);
+    pcss_lit = RyseSunShadowPcss(depthMapSampler0, SAMPLER_STATE_depthMapSampler_s, float3(r0.xy, r0.w), vWBasisX.xyz, vWBasisY.xyz,
+                                 vWBasisZ.xyz, vBasisMagnitudes.xyz, screen_size, v0.xy);
+  }
+  r4.x = depthMapSampler0.SampleCmpLevelZero(SAMPLER_STATE_depthMapSampler_s, r2.xy, r0.w).x;
+  r4.y = depthMapSampler0.SampleCmpLevelZero(SAMPLER_STATE_depthMapSampler_s, r2.zw, r0.w).x;
+  r2.xyzw = irreg_kernel_2d[1].yyzz * r1.xyzw;
+  r1.xyzw = r1.zwxz * irreg_kernel_2d[1].xxww + r2.xyzw;
+  r1.xyzw = r1.xyzw + r0.xyxy;
+  r4.z = depthMapSampler0.SampleCmpLevelZero(SAMPLER_STATE_depthMapSampler_s, r1.xy, r0.w).x;
+  r4.w = depthMapSampler0.SampleCmpLevelZero(SAMPLER_STATE_depthMapSampler_s, r1.zw, r0.w).x;
+  r0.w = dot(r4.xyzw, float4(0.25,0.25,0.25,0.25));
+  if (pcss_lit >= 0.f) r0.w = pcss_lit;
+  r0.w = -r0.w * r0.w + 1;
+  r1.xy = float2(-0.5,-0.5) + r0.xy;
+  r0.xy = r0.xy * float2(2,2) + float2(-1,-1);
+  r0.xy = min(float2(1,1), abs(r0.xy));
+  r0.xy = -BlendInfo.xx + r0.xy;
+  r0.xy = BlendInfo.yy * r0.xy;
+  r0.x = max(r0.x, r0.y);
+  r0.x = saturate(max(r0.x, r3.x));
+  r0.x = 1 + -r0.x;
+  r1.xy = abs(r1.xy) + abs(r1.xy);
+  r0.y = max(r1.x, r1.y);
+  r0.y = r0.y * r0.y;
+  r0.y = r0.y * r0.y;
+  r0.y = r0.y * r0.y;
+  r0.y = saturate(-fShadowFadingDist.x * r0.y + 1);
+  r0.y = r0.w * r0.y;
+  r1.xy = v0.xy;
+  r1.z = 1;
+  r1.xyz = r1.xyz * r0.zzz;
+  r2.xyzw = TexGen2._m10_m11_m12_m13 * r1.yyyy;
+  r2.xyzw = r1.xxxx * TexGen2._m00_m01_m02_m03 + r2.xyzw;
+  r1.xyzw = r1.zzzz * TexGen2._m20_m21_m22_m23 + r2.xyzw;
+  r1.xyzw = TexGen2._m30_m31_m32_m33 + r1.xyzw;
+  r0.zw = r1.xy / r1.ww;
+  r1.x = r1.z * fOneDivFarDist.x + -0.975000024;
+  r1.x = 40.0000381 * r1.x;
+  r0.zw = r0.zw * float2(2,2) + float2(-1,-1);
+  r0.zw = min(float2(1,1), abs(r0.zw));
+  r0.zw = -BlendInfo.zz + r0.zw;
+  r0.zw = BlendInfo.ww * r0.zw;
+  r0.z = max(r0.z, r0.w);
+  r0.z = saturate(max(r0.z, r1.x));
+  r0.z = r0.y * r0.z;
+  r0.w = cmp(TexGen2._m33 != 0.000000);
+  r0.y = r0.w ? r0.z : r0.y;
+  o0.xyzw = r0.yyyy * r0.xxxx;
+  return;
+}

@@ -280,9 +280,9 @@ struct RtSliders {
 bool ray_tracing_installed = false;
 // The rays' AO went into this frame's lighting (render thread; read at the present).
 std::atomic_bool rays_ambient_applied = false;
-// A near shadow mask permutation we don't replace (ShaderCache.pak: edgeMaskS at t5) drew since the start: the game's
-// edge mask (ps 0x292F2865) is drawn again for good (render thread).
-std::atomic_bool edge_mask_game_reader = false;
+// A replaced SSDO pass drew since the last lighting (render thread): the rays' AO is added only where one left the game's
+// amount out (the AO method 2). The setting with the classic SSAO instead (ps 0x4FB1027A) keeps the darker of the two.
+bool ssdo_drawn = false;
 constexpr uint32_t RAYS_TINT = 0x6BE0D8;
 
 // Path-Traced Ambient: with path tracing on the Light Bounce (its paths bring the sky), in place of the ray-traced AO too.
@@ -323,8 +323,8 @@ const PresetValues RAYS_OWN_KEYS = {
 const PresetValues& RaysReset() {
   static const PresetValues RAYS_RESET = {
       {"RayTracedShadowSoftness", twattila::graphics_page::SUN_SOFTNESS_DEFAULT},
-      {"RayTracedReplaceShadowMaps", 0.f},
-      {"RayTracedUnitsOutOfView", 0.f},
+      {"RayTracedReplaceShadowMaps", 1.f},
+      {"RayTracedUnitsOutOfView", 1.f},
       {"RayTracedSkipSunShadowMaps", 0.f},
       {"RayTracedAmbientRange", 2.f},
       {"RayTracedAOQuarter", 0.f},
@@ -361,6 +361,7 @@ const PresetValues& RaysReset() {
 void BuildRuntimeData() {
   custom_shaders = {
       CustomShaderEntry(0xB9B672AA),  // tonemap00 (HDRFinalPass)
+      CustomShaderEntry(0xC3970136),  // tonemap01 (without the color chart)
       CustomShaderEntry(0xF2D692D1),  // smaa00 (SMAA neighborhood blending)
       CustomShaderEntry(0x121C45E4),  // taa00
       CustomShaderEntry(0xD0B247FF),  // post00 (sharpening, grain)
@@ -377,11 +378,26 @@ void BuildRuntimeData() {
       CustomShaderEntry(0xD1106E8B),  // ssdo00 (SSDO; Ambient Occlusion GT-VBAO)
       CustomShaderEntry(0xC17645D2),  // ssdo01 (ssdo00 with its depth samples from t5)
       CustomShaderEntry(0xA65B60AF),  // ssdo02 (SSDO without the terrain's LSDO)
+      CustomShaderEntry(0x06EE6A8E),  // ssdo03 (ssdo02 with its depth samples from t5)
       CustomShaderEntry(0xE9264ADE),  // sunshadow00 (sun shadow mask, near cascades; Sun Shadow Softness)
       CustomShaderEntry(0xB5DC6E36),  // sunshadow01
       CustomShaderEntry(0xF2B4EF30),  // sunshadow02 (middle cascade)
       CustomShaderEntry(0xF864A048),  // sunshadow03
       CustomShaderEntry(0xF81C7168),  // sunshadow04 (far cascade)
+      // The same passes under the other shadow settings.
+      CustomShaderEntry(0x2324CF7A),  // sunshadow05
+      CustomShaderEntry(0x3017167D),  // sunshadow06
+      CustomShaderEntry(0x34BADB04),  // sunshadow07
+      CustomShaderEntry(0x361344F1),  // sunshadow08
+      CustomShaderEntry(0x3D8309D7),  // sunshadow09
+      CustomShaderEntry(0x51BA8CEA),  // sunshadow10
+      CustomShaderEntry(0x64E43791),  // sunshadow11
+      CustomShaderEntry(0x954DEA3C),  // sunshadow13
+      CustomShaderEntry(0xAB2EF5E5),  // sunshadow14
+      CustomShaderEntry(0xC3C994D9),  // sunshadow15
+      CustomShaderEntry(0xC7EEE343),  // sunshadow16
+      CustomShaderEntry(0xD52F4576),  // sunshadow17
+      CustomShaderEntry(0xD8BC3AE2),  // sunshadow18
   };
   // Not replaced; their draws skipped while the hotkeys hide them. Scaleform's text (0x96675B77) and flat shapes
   // (0x1B59F534, in OnDrawUi / OnDrawIndexedUi: the execution skull is one of them): the HUD, also the menus. The
@@ -390,13 +406,21 @@ void BuildRuntimeData() {
   const auto draw_hud = [](reshade::api::command_list*) { return !hud_hidden; };
   custom_shaders[0x96675B77] = {.crc32 = 0x96675B77, .on_replace = keep_shader, .on_draw = draw_hud};
   // The one-frame trace: its PER_BATCH (the PsychoV35 fit's constants).
-  custom_shaders[0xB9B672AA].on_draw = [](reshade::api::command_list* cmd_list) {
-    rysesonofrome::graphics::TraceTonemapConstants(cmd_list);
-    return true;
-  };
+  for (const uint32_t tonemap : {0xB9B672AAu, 0xC3970136u}) {
+    custom_shaders[tonemap].on_draw = [](reshade::api::command_list* cmd_list) {
+      rysesonofrome::graphics::TraceTonemapConstants(cmd_list);
+      return true;
+    };
+  }
+  for (const uint32_t ssdo : {0xD1106E8Bu, 0xC17645D2u, 0xA65B60AFu, 0x06EE6A8Eu}) {
+    custom_shaders[ssdo].on_draw = [](reshade::api::command_list*) {
+      ssdo_drawn = true;
+      return true;
+    };
+  }
   // The tiled lighting (kept): this frame's ray tracing, then the contact shadows (and the ray-traced sun's) into the
   // sun's shadow mask and the ray-traced ambient into its occlusion before it runs, the traced reflections bound for it.
-  const auto contact_shadows = [](reshade::api::command_list* cmd_list) {
+  const auto contact_shadows = [](reshade::api::command_list* cmd_list, bool game_reflections) {
     ID3D11ShaderResourceView* sun_visibility = nullptr;
     ID3D11ShaderResourceView* ambient_visibility = nullptr;
     ID3D11DeviceContext* context = nullptr;
@@ -418,12 +442,13 @@ void BuildRuntimeData() {
                                                                    .strength = shader_injection.contact_shadows,
                                                                    .frame = shader_injection.ssao_frame,
                                                                },
-                                                               sun_visibility, ambient_visibility, shader_injection.ao_method == 2.f,
+                                                               sun_visibility, ambient_visibility,
+                                                               std::exchange(ssdo_drawn, false) && shader_injection.ao_method == 2.f,
                                                                rt_sliders.replace_sun_maps != 0.f);
     // Skip the Game's Sun Shadow Maps: the next frame's maps only with the rays' in this one's mask.
     if (applied.sun) rysesonofrome::shadow_skip::NoteRays();
     rays_ambient_applied.store(applied.ambient, std::memory_order_relaxed);
-    if (context != nullptr) rysesonofrome::ray_tracing::BindLightingInputs(context);
+    if (context != nullptr) rysesonofrome::ray_tracing::BindLightingInputs(context, game_reflections);
     return true;
   };
   // After it: the Light Bounce added to the scene it lit. Traced by rays: at their own resolution, every texel each frame
@@ -465,29 +490,26 @@ void BuildRuntimeData() {
                                        },
                                        shader_injection.light_bounce_denoise != 0.f && !reconstructing);
   };
-  // The same before and after its two permutations in ShaderCache.pak (rym_ census; not in a frame trace yet):
-  // 0x488BF732 (another sun specular term) and 0xCDB59F36 (no screen-space reflections: t6 unread). Their resources,
-  // slots and PER_BATCH are 0x897232B5's (fxc /dumpbin declarations and the cbuffer compared: only t6 missing in the
-  // second). The raised light limit's own lighting cs stays 0x897232B5's alone (graphics.hpp OnLightingDispatch).
+  // The same before and after its two permutations in ShaderCache.pak: 0x488BF732 (another sun specular term) and
+  // 0xCDB59F36 (no screen-space reflections: t6 unread). Their resources, slots and PER_BATCH are 0x897232B5's (fxc
+  // /dumpbin declarations and the cbuffer compared: only t6 missing in the second, which graphics.hpp OnLightingDispatch
+  // replaces while ours is bound there).
   for (const uint32_t tiled_lighting : {0x897232B5u, 0x488BF732u, 0xCDB59F36u}) {
-    custom_shaders[tiled_lighting] = {.crc32 = tiled_lighting, .on_replace = keep_shader, .on_draw = contact_shadows, .on_drawn = light_bounce};
+    custom_shaders[tiled_lighting] = {
+        .crc32 = tiled_lighting,
+        .on_replace = keep_shader,
+        .on_draw = [contact_shadows, tiled_lighting](reshade::api::command_list* cmd_list) {
+          return contact_shadows(cmd_list, tiled_lighting != 0xCDB59F36u);
+        },
+        .on_drawn = light_bounce,
+    };
   }
   // ps 0x292F2865 (R0 traces: three draws a frame at a quarter of the render size, before the near cascades' masks; two
   // blurs after): the game's contact-hardening estimate, the blockers' mean distance over 16 map taps, into the edge mask
-  // that only the near mask passes read (t5 edgeMaskS) to widen their kernel. Under Sun Shadow Softness our sunshadow00 /
-  // 01 take PCSS's lit share in place of that kernel's, so the estimate goes unread: left out. Its permutations' unreplaced
-  // readers (the near masks with 8 / 4 taps or a per-pixel kernel scale) keep it for good once one draws.
-  const auto game_edge_reader = [](reshade::api::command_list*) {
-    if (!edge_mask_game_reader.exchange(true, std::memory_order_relaxed)) {
-      renodx::utils::log::i("[Ryse] A sun shadow mask pass the add-on doesn't replace reads the edge mask: ps 0x292F2865 draws always now.");
-    }
-    return true;
-  };
-  for (const uint32_t game_reader : {0x361344F1u, 0x3017167Du, 0x3D8309D7u, 0x51BA8CEAu, 0x954DEA3Cu, 0xC7EEE343u}) {
-    custom_shaders[game_reader] = {.crc32 = game_reader, .on_replace = keep_shader, .on_draw = game_edge_reader};
-  }
+  // that only the near mask passes read (t5 edgeMaskS) to widen their kernel. Under Sun Shadow Softness each of them (all
+  // eight are replaced) takes PCSS's lit share in place of that kernel's, so the estimate goes unread: left out.
   custom_shaders[0x292F2865] = {.crc32 = 0x292F2865, .on_replace = keep_shader, .on_draw = [](reshade::api::command_list*) {
-                                  return shader_injection.sun_shadow_softness == 0.f || edge_mask_game_reader.load(std::memory_order_relaxed);
+                                  return shader_injection.sun_shadow_softness == 0.f;
                                 }};
   // The screen-space reflections' trace: left out while the traced reflections take its place.
   const auto reflection_trace = [](reshade::api::command_list*) {
@@ -1250,13 +1272,13 @@ void BuildRuntimeData() {
           .is_enabled = [] { return rt_sliders.sun_shadows != 0.f; },
           .is_visible = twattila::dlaa_bridge::HelperInstalled,
       },
-      // contact_shadows.hpp's replaces_sun (test/tw_ryse_sun_replace): off until an in-game coverage run shows the
-      // rays keep the casters out of view (the rays see the G-buffer's draws only); off, the darker of the two.
+      // contact_shadows.hpp's replaces_sun (test/tw_ryse_sun_replace): on, the rays replace the maps (ATN 12-18), with
+      // Shadow Casters Out of View for what the G-buffer's draws lack; off, the darker of the two.
       new renodx::utils::settings::Setting{
           .key = "RayTracedReplaceShadowMaps",
           .binding = &rt_sliders.replace_sun_maps,
           .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-          .default_value = 0.f,
+          .default_value = 1.f,
           .label = "Rays Replace Shadow Maps",
           .section = "Ray Tracing (Experimental)",
           .tooltip = "On: the sun's shadow from the rays alone. Off: the darker of the rays' and the game's.\n"
@@ -1266,13 +1288,13 @@ void BuildRuntimeData() {
           .is_visible = twattila::dlaa_bridge::HelperInstalled,
       },
       // ray_tracing.hpp SceneDraw: the sun's casters from the game's own maps, every frame (the Total War games' key).
-      // Experimental until an in-game run measures its cost and shows the coverage; then Rays Replace Shadow Maps on.
+      // On with Rays Replace Shadow Maps: without it what is out of view would lose its shadow.
       new renodx::utils::settings::Setting{
           .key = "RayTracedUnitsOutOfView",
           .binding = &rt_sliders.casters_out_of_view,
           .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-          .default_value = 0.f,
-          .label = "Shadow Casters Out of View (Experimental)",
+          .default_value = 1.f,
+          .label = "Shadow Casters Out of View",
           .section = "Ray Tracing (Experimental)",
           .tooltip = "Rays' sun shadows: what is behind the camera or off screen keeps its shadow,\n"
                      "as far as the game's sun shadows reach. Costs GPU time.",
@@ -1740,8 +1762,12 @@ bool KeyWentDown(int key) {
 
 void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchain* swapchain, const reshade::api::rect*,
                       const reshade::api::rect*, uint32_t, const reshade::api::rect*) {
-  // GT-VBAO's noise moves every frame (the game's SSDO blur and TAA / DLSS settle it).
-  shader_injection.ssao_frame = static_cast<float>((static_cast<uint32_t>(shader_injection.ssao_frame) + 1u) % 4096u);
+  // The noise of GT-VBAO, Contact Shadows and Sun Shadow Softness moves every frame its TAA / DLSS settles, and stands
+  // still without one (AA Off, SMAA 1X).
+  if (rysesonofrome::graphics::taa_frame.load(std::memory_order_relaxed)
+      == rysesonofrome::graphics::present_frame.load(std::memory_order_relaxed)) {
+    shader_injection.ssao_frame = static_cast<float>((static_cast<uint32_t>(shader_injection.ssao_frame) + 1u) % 4096u);
+  }
   // The next frame's one AO method (ours replaces the game's; a saved GT-VBAO with a ray-traced one runs the rays alone):
   // Path-Traced Ambient, else the ray-traced AO (the game's SSDO amount left out once the rays' went into a lighting,
   // the game's SSDO back after a frame without them), else the row's.
@@ -1795,6 +1821,8 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
     };
     // Attila's rows. NRD reads the upscaler's motion and depth: with an AA mode on only (the helper's).
     rays.path_ser = rt_sliders.path_ser != 0.f;
+    // The guides hold the game's linear roughness (0x52C5E005): alpha its square, as the game's lights and NVIDIA's guides.
+    rays.reflection_squared_lobe = true;
     rays.sharc = path_tracing && rt_sliders.sharc != 0.f;
     rays.sharc_depth_3 = rays.sharc && rt_sliders.sharc_depth != 0.f;
     rays.sharc_scene_scale = twattila::rt_scene::SharcSceneScale(rt_sliders.sharc_detail);
@@ -1839,7 +1867,11 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
 #endif
   execution_skull_min_indices =
       static_cast<uint32_t>(3500.f * std::pow(static_cast<float>(back_buffer.texture.height) / 2160.f, 0.23f));
-  if (GetForegroundWindow() != static_cast<HWND>(swapchain->get_hwnd())) return;
+  if (GetForegroundWindow() != static_cast<HWND>(swapchain->get_hwnd())) {
+    // Held while the game comes back to the front (Alt + Tab): no press.
+    for (const int key : {VK_CAPITAL, VK_TAB, VK_F5, VK_F6, VK_F7}) KeyWentDown(key);
+    return;
+  }
 #ifdef RYSE_UI_DRAW_LOG
   if (KeyWentDown(VK_F9)) {
     std::array<wchar_t, MAX_PATH> path = {};
@@ -1854,12 +1886,15 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
     }
   }
 #endif
+  // Not with a modifier held: Shift + Tab is Steam's overlay, Alt + Tab leaves the game.
+  const bool modifier = std::ranges::any_of(std::array{VK_SHIFT, VK_MENU, VK_CONTROL, VK_LWIN, VK_RWIN},
+                                            [](int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; });
   const bool hud_key = KeyWentDown(VK_F6);
-  if (KeyWentDown(VK_CAPITAL) || hud_key) {
+  if ((KeyWentDown(VK_CAPITAL) && !modifier) || hud_key) {
     hud_hidden = !hud_hidden;
   }
   const bool highlights_key = KeyWentDown(VK_F7);
-  if (KeyWentDown(VK_TAB) || highlights_key) {
+  if ((KeyWentDown(VK_TAB) && !modifier) || highlights_key) {
     execution_highlights_hidden = !execution_highlights_hidden;
   }
   // F5 only: the key above Tab is the game's command key, and F8 is Print on some keyboards.
@@ -2111,15 +2146,20 @@ bool OnDrawIndexed(reshade::api::command_list* cmd_list, uint32_t, uint32_t, uin
 }
 
 void OnDestroyDevice(reshade::api::device* device) {
+  if (ray_tracing_installed) twattila::rt_scene::OnDestroyDevice(device);
+  {
+    // A second device's end leaves the game's alone.
+    const std::scoped_lock lock(mutex);
+    if (data.device != device) return;
+  }
+  // Unlocked: a view's release comes back as an event (OnDestroyResourceView).
   rysesonofrome::contact_shadows::Release();
   rysesonofrome::light_bounce::Release();
   if (ray_tracing_installed) {
-    twattila::rt_scene::OnDestroyDevice(device);
     rysesonofrome::ray_tracing::Release();
     rysesonofrome::shadow_skip::Release();
   }
   const std::scoped_lock lock(mutex);
-  if (data.device != device) return;
   DestroyView();
   data = {};
   PublishBackBuffers();
@@ -2399,6 +2439,8 @@ void ConfigureAddon() {
   // All Textures off (on since ATN 2026-11-22 and 11-17). 2: the denoiser Built-in (NRD since R-1820).
   twattila::graphics_page::ClearSavedRows(1, {"ssao_auto_thickness", "light_bounce_auto_thickness", "AntiAliasingTextureLodBiasTrilinear"});
   twattila::graphics_page::ClearSavedRows(2, {"RayTracingDenoiser"});
+  // 3: the rays' sun shadows in place of the shadow maps, with the casters out of view (both off before).
+  twattila::graphics_page::ClearSavedRows(3, {"RayTracedReplaceShadowMaps", "RayTracedUnitsOutOfView"});
 
   // Ray-Traced Shadow Softness saved at its old default 0.5 or the old RT/PT preset's 0.8, cleared once (its own
   // revision).
@@ -2430,7 +2472,7 @@ bool AttachAddon() {
     rysesonofrome::shadow_skip::Install(&custom_shaders);
     rysesonofrome::light_bounce::ray_traced_trace = twattila::rt_scene::internal::TraceLightBounce;
     // The Debug View over the tone mapper's output (its RGBA16F target at the render size; rt_core's DrawDebugView).
-    custom_shaders[0xB9B672AA].on_drawn = [](reshade::api::command_list* cmd_list) {
+    const auto debug_view = [](reshade::api::command_list* cmd_list) {
       if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return;
       auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
       renodx::utils::directx::TryNativeFromReShadeProxy(&context);
@@ -2443,6 +2485,7 @@ bool AttachAddon() {
         twattila::rt_scene::DrawDebugView(context, target.Get());
       }
     };
+    for (const uint32_t tonemap : {0xB9B672AAu, 0xC3970136u}) custom_shaders[tonemap].on_drawn = debug_view;
   }
   // The hotkeys' hidden UI draws; on the fast dispatch called only while something is hidden.
   renodx::utils::command_action::Register(OnDrawUi, {.command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
