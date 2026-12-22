@@ -111,8 +111,9 @@ static NearCodeWatch near_code_watch;
 // tail call but on the test key UnitCopyCheck's first tasks, where the game's execute runs under their frame and calls
 // only its memcpy import (read: 0x354ca10 and 0x354cfe0 call nothing else; gate 354cfe0); their copy and prefetch are
 // inline code of ours (movups, prefetcht0) and, for a record size the game's types do not have, the C library's
-// memcpy. The particle sum row's two epoch hooks leave no frame either; its sum hook keeps one around the game's sum on
-// a miss and on a checked hit, and no frame above its site catches (gate 32fba50). The light identity row's frame
+// memcpy. The particle sum row's update hook leaves no frame either; its pass hook keeps one around the game's pass while
+// a count is out on its thread (gate 3108cd0), its sum hook around the game's sum on a miss and on a checked hit, and no
+// frame above either site catches (gate 32fba50). The light identity row's frame
 // clear and plain submit hooks leave no frame; its animated and definition submit hooks keep one around the game's
 // call while the add-on wants the row, and no frame above any of the four sites catches (gates 3321940, 3321ac0,
 // 3320190 and 3321de0). The soldier identity row's submit hook keeps a frame around the game's submit while the row
