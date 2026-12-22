@@ -235,12 +235,13 @@ inline constexpr std::array<const char*, game_code::STUB_FORM_COUNT> ROWS_STUB_W
 static_assert(game_code::SPRITE_ROWS.size() == 0x51b && game_code::SPRITE_ROWS_AVX2.size() == 0x2c8
               && game_code::SPRITE_ROWS_AVX512.size() == 0x2d8);
 // The sprite rows' stub is the row's first placed stub, and its block the SSE2 stub's on whole cache lines: the AVX2
-// and AVX-512 forms moved nothing in the code near the game. Each stub with a key of its own takes one line behind it.
+// and AVX-512 forms moved nothing in the code near the game. Each stub with a key of its own takes one line behind it,
+// but the soldier walk's and the part copy's (draw_walk_test.cpp has their cases), which take five and four.
 static_assert(game_code::LAYOUT.offsets[LABEL_SPRITE_ROWS] == 0
               && game_code::LAYOUT.bytes
                      == ((game_code::SPRITE_ROWS.size() + game_code::BLOCK_ALIGNMENT - 1)
                          & ~(game_code::BLOCK_ALIGNMENT - 1))
-                            + (KEYED_STUBS * game_code::BLOCK_ALIGNMENT));
+                            + ((KEYED_STUBS - 2 + 5 + 4) * game_code::BLOCK_ALIGNMENT));
 // The upper halves of ymm0-15, which CpuState does not carry.
 using YmmUppers = std::array<std::array<uint8_t, 16>, 16>;
 // zmm16-31 whole, which neither CpuState nor YmmUppers carries: loaded from and stored to memory around a run of the
@@ -1943,6 +1944,7 @@ int wmain(int argc, wchar_t** argv) {
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_VEGETATION_POOL, L"0", ini_path.c_str());
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_DETAIL_POOL, L"0", ini_path.c_str());
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FATIGUE_MEMO, L"0", ini_path.c_str());
+    WritePrivateProfileStringW(INI_SECTION, INI_POSE_MULTIPLY, L"0", ini_path.c_str());
     // The stubs with a key of their own (the soldier lists' has-items byte, the billboard count's prefetch): only
     // checked here; their own cases set the keys.
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_HAS_ITEMS, L"0", ini_path.c_str());
@@ -7772,6 +7774,7 @@ int wmain(int argc, wchar_t** argv) {
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_VEGETATION_POOL, L"0", ini_path.c_str());
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_DETAIL_POOL, L"0", ini_path.c_str());
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FATIGUE_MEMO, L"0", ini_path.c_str());
+      WritePrivateProfileStringW(INI_SECTION, INI_POSE_MULTIPLY, L"0", ini_path.c_str());
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_HAS_ITEMS, L"0", ini_path.c_str());
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FLAG_AHEAD, L"0", ini_path.c_str());
       restore_sites();
@@ -8596,12 +8599,16 @@ int wmain(int argc, wchar_t** argv) {
   const auto jumps_back = [&](SiteLabel label) {
     const Site& site = SITES[label];
     const uintptr_t code = keyed_code(site);
+    // The part copy's stub stands for its whole held range.
+    const uintptr_t behind = (label == LABEL_PART_COPY_33F2907)
+                                 ? std::ranges::find(HELD_RANGES, LABEL_PART_COPY_33F2907, &HeldRange::label)->hi
+                                 : uintptr_t{site.address} + site.length;
     return std::ranges::all_of(game_code::STUBS[stub_form][label].exits, [&](const game_code::StubExit& stub_exit) {
       const uintptr_t rel32 = code + stub_exit.rel32_offset;
       int32_t displacement = 0;
       std::memcpy(&displacement, at(rel32), sizeof(displacement));
       return *at(rel32 - 1) == 0xe9
-             && rel32 + sizeof(displacement) + displacement == uintptr_t{site.address} + site.length;
+             && rel32 + sizeof(displacement) + displacement == behind;
     });
   };
   std::printf("  the stubs with a key of their own, all on\n");
@@ -8609,16 +8616,19 @@ int wmain(int argc, wchar_t** argv) {
     write_ini(true, true);
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_HAS_ITEMS, L"1", ini_path.c_str());
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FLAG_AHEAD, L"1", ini_path.c_str());
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SOLDIERS_AHEAD, L"1", ini_path.c_str());
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_PART_COPY, L"1", ini_path.c_str());
     const auto [plugin, result] = init_case(L"keyed_stubs", 0);
     const auto is_keyed = [&](const Site& site) {
-      return game_code::STUBS[stub_form][site.label].key != game_code::STUB_KEY_NONE;
+      const game_code::Stub& stub = game_code::STUBS[stub_form][site.label];
+      return stub.key != game_code::STUB_KEY_NONE && !stub.code.empty();
     };
     const bool sites_in = result == 0 && rows_are(plugin, GAME_CODE, 0, GAME_CODE)
                           && logged_count(groups_line(GROUP_COUNT, nullptr, REFUSAL_NONE)) == 1
                           && row_sites_are("applied", "applied", [&](const Site& site) -> const char* {
                                return is_keyed(site) ? "applied" : nullptr;
                              });
-    Expect(sites_in, "keyed stubs: with both keys on every site of theirs is written beside the row's others");
+    Expect(sites_in, "keyed stubs: with their keys on every site of theirs is written beside the row's others");
     Expect(sites_in && std::ranges::all_of(SITES, [&](const Site& site) {
              return !is_keyed(site) || (*at(site.address) == 0xe9 && jumps_back(static_cast<SiteLabel>(site.label)));
            }),

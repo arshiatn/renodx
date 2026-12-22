@@ -1,5 +1,16 @@
 # Total War: ROME II - Emperor Edition (RenoDX HDR, ATN)
 
+## Next release: notes draft
+
+- Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
+  Textures and NVIDIA Reflex on, Balanced ReSTIR Light Basic, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Shadow Softness.
+  Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
+- Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
+- Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
+  (ReSTIR GI): they need it.
+- Fixed: **Gamma Correction** on an SDR monitor shows the gamma 2.2 look in every Rendering Mode. Its dark tones came out too
+  light there.
+
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
 - New: **Ray-Traced AO Rate** has a third value, **Half Resolution (NVIDIA)** (`RayTracedAOQuarter` 2): NVIDIA's
@@ -229,7 +240,7 @@ Not done:
 
 Build: `cmake --build build32 --config Release --target renodx-twrome2.addon32`.
 
-### Faster Game CPU Code (2026-11-14; installed as "rome2 r3" with Round 3, stamped and installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game)
+### Faster Game CPU Code (2026-11-14; installed as "rome2 r3" with Round 3, installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game)
 
 New:
 - **Faster Game CPU Code (Experimental, off)**, under the ray-traced options' More Options, as Attila's and Thrones': the soldier draw's rounding, the half floats (sprite soldiers) and the animations' fmod run faster with the same results, each checked against this game's own code (every register, the x87 state; test/tw_engine_code with this game's DLL).
@@ -256,7 +267,7 @@ Test (ATN): a siege at night and a daytime battle with burning buildings, RT sha
 
 Build: `cmake --build build32 --config Release --target renodx-twrome2.addon32`.
 
-### Round 2 (2026-11-13, toward Attila's package; stamped "rome2 r2" and installed 22:59 with helper110, not run in game)
+### Round 2 (2026-11-13, toward Attila's package; "rome2 r2", installed 22:59 with helper110, not run in game)
 
 New:
 - **Water Clarity** and **Water Caustics (Experimental, off)** on the battle water (plane Ultra and High, rivers), as Attila. At 1 / 0: the game's water. RT/PT leaves Caustics off here.

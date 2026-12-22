@@ -37,10 +37,8 @@ void main(
   uint4 bitmask, uiDest;
   float4 fDest;
 
-  // --- NEW CODE: Grab slider values ---
   float customRadius = lightInfo.x;
   float customIntensity = lightInfo.y * LOCAL_LIGHT_INTENSITY;
-  // ------------------------------------
 
   r0.x = global_ViewInfo.x / v1.z;
   r0.xyz = v1.xyz * r0.xxx;
