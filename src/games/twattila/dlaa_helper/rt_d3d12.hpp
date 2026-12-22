@@ -4205,11 +4205,16 @@ class RtScene12 {
     if (!ReadWholeNumber("RENODX_TW_PLAY_NEW_SCENE", &new_scene_frame, report)) return false;
     // RENODX_TW_PLAY_JITTER=1 (tests: R-2633, recordings older than RT_SCENE_JITTER): every request names the jitter its frame was
     // drawn with, as today's add-on does. The next frame's trace request still holds it, its upscale's; the last frame keeps none.
+    // A recording that has the bit already names each frame's own and plays as recorded.
     std::map<uint32_t, std::array<float, 2>> frame_jitter;
     if (GetEnvironmentVariableW(L"RENODX_TW_PLAY_JITTER", nullptr, 0) != 0) {
       for (const PlaybackRequest& request : playback_.requests) {
         if (request.header.request != 1) continue;
         const std::unique_ptr<dlaa_bridge::Shared> block = PlaybackBlock(request, 0);
+        if ((block->rt_scene_flags & dlaa_bridge::RT_SCENE_JITTER) != 0) {
+          frame_jitter.clear();
+          break;
+        }
         frame_jitter[request.header.frame - 1] = {block->jitter_x, block->jitter_y};
       }
     }

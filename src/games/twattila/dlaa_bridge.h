@@ -569,7 +569,7 @@ struct Shared {
   uint64_t value = 0;
   uint32_t width = 0;   // the input's active size (its top-left; DLSS: the render size)
   uint32_t height = 0;
-  float jitter_x = 0.f;  // pixels, x right, y down (RT_SCENE_JITTER: in the ray tracing requests too)
+  float jitter_x = 0.f;  // pixels, x right, y down (RT_SCENE_JITTER: in the ray tracing requests too, 0 where rt_view_projection holds it)
   float jitter_y = 0.f;
   uint32_t reset = 1;    // 1: no history (first frame, a cut)
   uint32_t preset = 0;   // NVSDK_NGX_DLSS_Hint_Render_Preset
