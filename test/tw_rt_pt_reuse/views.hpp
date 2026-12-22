@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <format>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -83,6 +84,18 @@ struct Form {
   uint32_t neighbours = 1;
   uint32_t uncovered_neighbours = 0;  // 0: as shipped (setting s), as `neighbours` (setting u)
   std::vector<std::string> defines;   // the spatial pass's
+  std::optional<PtArm> arm;           // instead of the setting's
+  // Neighbours in pairs (R-2560; pairs.hpp): 0: NVIDIA's own spatial pass. `near_reach`: the pictures as wide as RTXDI's radius.
+  uint32_t partners = 0;
+  bool near_reach = false;
+  bool colour = false;                 // R-2562
+  bool temporal_shadow_test = true;    // RTXDI's test before the temporal pass combines, which pairs need
+  bool move_in_last_scene = false;     // a control: the pairs' shadow rays meet the box where it was
+  std::vector<std::string> move_defines;  // the pair's moving pass's
+  bool no_word = false;                   // its name is none of the helper's reuse words
+
+  // The moves of a path a pixel pays for.
+  uint32_t Moves() const { return (partners != 0) ? partners : 2 * neighbours; }
 };
 
 class Stage {
@@ -91,11 +104,14 @@ class Stage {
     picture_->added["light_kept"] = {.resource = kept_light_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .elements = 4};
   }
 
-  // `form` over frames 0 to `frames` - 1 with the random numbers of `start`; `seen` after each frame.
-  bool Play(const View& view, const Form& form, uint32_t start, uint32_t frames, const std::function<bool(uint32_t, Chain*)>& seen) {
+  // The passes of a form whose neighbours come in pairs, in the place of Chain::AllPasses.
+  std::function<bool(Chain*, const Form&, const std::function<bool(bool)>&)> pairs;
+
+  // `form` over frames 0 to `frames` - 1 with the random numbers of `start`; `seen` after each frame, `reused` before its final pass.
+  bool Play(const View& view, const Form& form, uint32_t start, uint32_t frames, const std::function<bool(uint32_t, Chain*)>& seen, const std::function<bool(uint32_t, Chain*)>& reused = nullptr) {
     Chain chain(picture_);
     const bool shipped = form.setting == Setting::SHIPPED;
-    chain.frame.arm = shipped ? PtArm::SHIPPED : PtArm::UNBIASED;
+    chain.frame.arm = form.arm.value_or(shipped ? PtArm::SHIPPED : PtArm::UNBIASED);
     chain.frame.minimum_throughput = shipped ? 0.05f : 0.f;
     chain.frame.lean = false;
     chain.frame.bounces = view.bounces;
@@ -109,6 +125,9 @@ class Stage {
       } else if (!shipped) {
         spatial.numDisocclusionBoostSamples = form.neighbours;
       }
+      if (form.partners != 0) {
+        constants->restirPT.temporalResampling.enableVisibilityBeforeCombine = form.temporal_shadow_test ? 1 : 0;
+      }
     };
     chain.Restart(100'000 + (start * 1000));
     Moment last;
@@ -117,7 +136,11 @@ class Stage {
       if (!Place(now, view) || !chain.Paths(now.camera)) return false;
       chain.frame.game_motion = number > 0 && now.box != last.box;
       if (chain.frame.game_motion && !TellMotion(chain, now.box, last.box)) return false;
-      if (!chain.AllPasses(form.defines) || !chain.Show() || !seen(number, &chain)) return false;
+      const auto box_as_before = [&](bool before) {
+        const std::array<float, 2>& box = (before && number > 0) ? last.box : now.box;
+        return picture_->MoveBox(box[0], box[1]);
+      };
+      if (!((form.partners != 0) ? pairs(&chain, form, box_as_before) : chain.AllPasses(form.defines)) || (reused != nullptr && !reused(number, &chain)) || !chain.Show() || !seen(number, &chain)) return false;
       last = now;
     }
     return true;
@@ -260,8 +283,8 @@ class Plays {
       }
       for (uint32_t sample = 0; sample < (apart ? samples : 1); ++sample) {
         const uint32_t frame = first + (sample * step);
-        Line(std::format("play view={}{} form={} word={} setting={} set={} start={} path={}.npy frames={} town={}{}", view.name, apart ? std::format("_{}", frame) : "", form.name, form.defines.empty() ? form.name : "none",
-                         static_cast<char>(form.setting), set, start, name, frames, 2 * form.neighbours, apart ? std::format(" only={}", frame) : ""));
+        Line(std::format("play view={}{} form={} word={} setting={} set={} start={} path={}.npy frames={} town={}{}", view.name, apart ? std::format("_{}", frame) : "", form.name, (form.no_word || !form.defines.empty()) ? "none" : form.name,
+                         static_cast<char>(form.setting), set, start, name, frames, form.Moves(), apart ? std::format(" only={}", frame) : ""));
       }
     }
     return true;
@@ -279,7 +302,7 @@ class Plays {
       const std::string name = std::format("{}_{}_{}_{}", view.name, form.name, static_cast<char>(form.setting), start);
       Stack stack("planes\\" + name + ".npy", std::format("1, {}", PictureShape(3)));
       if (!stack.AddLight(mean)) return false;
-      Line(std::format("play view={} form={} word={} setting={} set={} start={} path={}.npy frames={}", view.name, form.name, form.defines.empty() ? form.name : "none", static_cast<char>(form.setting), set, start, name, last));
+      Line(std::format("play view={} form={} word={} setting={} set={} start={} path={}.npy frames={}", view.name, form.name, (form.no_word || !form.defines.empty()) ? "none" : form.name, static_cast<char>(form.setting), set, start, name, last));
     }
     return true;
   }

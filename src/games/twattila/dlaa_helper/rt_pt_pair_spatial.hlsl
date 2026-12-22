@@ -1,0 +1,89 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// The ReSTIR PT module's neighbours in pairs, the second of two passes in the spatial pass's place (R-2560, a test arm;
+// rt_pt_pair.hlsli): each pixel's path and its partners' as one reservoir, each weighed by how well the other pixel could have
+// found it (pairwise weights inside the pick, where RTXDI's own spatial pass corrects the picked path afterwards). No ray here:
+// both moves of a pair lie in the slots. After NVIDIA Falcor's ReSTIRPathTracing (BSD-3, rt_pt_pair.hlsli's notice):
+// SpatialResampling.cs.slang:89-291, Shift.slang:106-129. The store and what goes with it are rt_pt_spatial.hlsl's.
+// PT_COLOUR (R-2562): the pixel shows the light of all the paths it weighed, not the kept one's alone (Falcor's
+// USE_DECOUPLED_SHADING, off by default there); the final pass's twin leaves that light in `bounce`.
+#include "./rt_pt_pair.hlsli"
+#include "./rt_pt_boiling.hlsli"
+#include "Rtxdi/PT/Decorrelation.hlsli"
+#include "Rtxdi/PT/DuplicationMap.hlsli"
+
+#if defined(PT_COLOUR_TEST)
+RWStructuredBuffer<float4> pt_pair_colour : register(u162);  // tests only: the light, w the kept path's own
+#endif
+
+[numthreads(RTXDI_BOILING_FILTER_GROUP_SIZE, RTXDI_BOILING_FILTER_GROUP_SIZE, 1)]
+void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadID) {
+  const uint2 size = uint2(bounce_width, bounce_height);
+  const RTXDI_ReservoirBufferParameters buffer = g_Const.restirPT.reservoirBuffer;
+  const uint input = g_Const.restirPT.bufferIndices.spatialResamplingInputBufferIndex;
+  RTXDI_PTReservoir kept = RTXDI_EmptyPTReservoir();
+  bool took_neighbour = false;
+  float3 colour = 0.f;
+  // Past the picture's edge (the reservoirs' last block) too, every thread of a group goes on to the firefly test's barrier.
+  const bool inside = all(pixel < size);
+  RAB_Surface surface = RAB_EmptySurface();
+  if (inside) surface = RAB_GetGBufferSurface(int2(pixel), false);
+  if (RAB_IsSurfaceValid(surface)) {
+    const uint at = RTXDI_ReservoirPositionToPointer(buffer, pixel, 0u);
+    const uint2 word = pt_pair_words[at];
+    const RTXDI_PTReservoir own = RTXDI_LoadPTReservoir(buffer, pixel, input);
+    const float own_target = RTXDI_Luminance(own.targetFunction);
+    const float sum = asfloat(word.y);
+    const float others = sum - own.M;
+    float own_share = own.M / sum;
+    RTXDI_RandomSamplerState random = RTXDI_InitRandomSampler(pixel, g_Const.runtime.frameIndex, RTXDI_PT_SPATIAL_RESAMPLING_RANDOM_SEED);
+    const PtPairTransform transform = PtPairTransformOf(PtPairRandom(size, g_Const.runtime.frameIndex), size);
+    [loop]
+    for (uint index = 0u; index < PT_PARTNERS; ++index) {
+      if ((word.x & (1u << index)) == 0u) continue;
+      const uint2 partner = uint2(PtPartner(transform, pixel, index));
+      RTXDI_PTReservoir other = RTXDI_LoadPTReservoir(buffer, partner, input);
+      const PtPairSlot here = pt_pair_slots[at * PT_PARTNERS + index];
+      const PtPairSlot there = pt_pair_slots[RTXDI_ReservoirPositionToPointer(buffer, partner, 0u) * PT_PARTNERS + index];
+      // The own path as the partner would have found it, and the partner's as this pixel does.
+      const float own_there = RTXDI_Luminance(there.target) * there.jacobian;
+      const float other_here = RTXDI_Luminance(here.target) * here.jacobian;
+      own_share += other.M / sum * ((own_there > 0.f) ? 1.f - own_there * others / (own_there * others + own_target * own.M) : 1.f);
+      const float other_target = RTXDI_Luminance(other.targetFunction) * others;
+      const float weight = other.weightSum * here.jacobian * (other.M / sum * other_target / (other_target + other_here * own.M));
+      other.partialJacobian = here.partial_jacobian;
+      if (RTXDI_InternalSimplePTResample(kept, other, RTXDI_GetNextRandom(random), here.target, weight, other.M)) took_neighbour = true;
+#if defined(PT_COLOUR)
+      // What the pick takes as no number is none here either (RTXDI_InternalSimplePTResample), path by path.
+      const float share = RTXDI_Luminance(here.target) * weight;
+      if (!isnan(share) && !isinf(share)) colour += here.target * weight;
+#endif
+    }
+    if (RTXDI_InternalSimplePTResample(kept, own, RTXDI_GetNextRandom(random), own.targetFunction, own.weightSum * own_share, own.M)) took_neighbour = false;
+#if defined(PT_COLOUR) && !defined(MUTANT_COLOUR_WITHOUT_OWN)
+    const float share = own_target * own.weightSum * own_share;
+    if (!isnan(share) && !isinf(share)) colour += own.targetFunction * (own.weightSum * own_share);
+#endif
+    RTXDI_FinalizePTResampling(kept, 1.f, RTXDI_Luminance(kept.targetFunction));
+  }
+#if defined(PT_COLOUR)
+  if (inside) {
+    // rt_pt_final.hlsl's own lines, with the sum in the kept path's place.
+    const float3 base_colour = PtLobeColour(surface);
+    bounce[pixel] = (RAB_IsSurfaceValid(surface) && any(base_colour > 0.f)) ? float4(PtDemodulate(colour, base_colour), positions[pixel].w) : 0.f;
+#if defined(PT_COLOUR_TEST)
+    pt_pair_colour[pixel.y * bounce_width + pixel.x] = float4(colour, kept.weightSum * RTXDI_Luminance(kept.targetFunction));
+#endif
+  }
+#endif
+  // A neighbour's path is not stagnant here: its age counts the frames this pixel has shown it.
+  if (took_neighbour && !g_Const.restirPT.temporalResampling.enableAgeBasedRejection) kept.age = 0;
+  if (RTXDI_PTNeedsDuplicationInputs(g_Const.restirPT.bufferIndices.spatialResamplingOutputBufferIndex, g_Const.restirPT)) {
+    RTXDI_PTStoreDuplicationInputs(pixel, kept);
+  }
+  RTXDI_PTDetectDecorrelationFireflies(local_index, kept, g_Const.restirPT.decorrelation, g_Const.restirPT.bufferIndices);
+  RTXDI_StorePTReservoir(kept, buffer, pixel, g_Const.restirPT.bufferIndices.spatialResamplingOutputBufferIndex);
+}

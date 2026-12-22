@@ -13,7 +13,7 @@ The file, a line each, key=value; paths from its own folder:
         path=<n x h x w x 3+ .npy | name with {frame} | play folder> [frames=40,80,..] [only=<one of them>]
         [t4k=ms town=ms spread=ms]
         rr=<R11G11B10 pictures> [size=3840x2160]    for bar D instead of path=
-  judge bar=A|B|C|D|M|COLOUR view=<one, or for C several with commas> setting= arm= [base=near1]
+  judge bar=A|B|C|D|M|COLOUR|FRESH view=<one, or for C several with commas> setting= arm= [base=near1]
 Exit: 0 PASS, 1 FAIL, 2 UNJUDGED, 3 INVALID; the worst line decides, in the order INVALID, FAIL, UNJUDGED, PASS.
 """
 import glob, hashlib, os, re, shlex, struct, sys
@@ -349,6 +349,17 @@ def win(views, moves=False):
     return (PASS if won else FAIL), lines + [f"views: {', '.join(kinds)}: {'WIN' if won else 'no win'}"]
 
 
+def fresh(truth, regions, names, base, again, arm):
+    """Freshly uncovered pixels (region 1): the light by bar A, and an E not above the base's by more than A / A."""
+    verdict, text = light_regions(truth, regions, names, base, again, arm, False)
+    products = [gram(s, truth, regions == 1)[0] for s in (arm, base, again)]
+    own = float(np.mean((((truth.halves[0] - truth.halves[1]) @ LUMA / truth.scale)[(regions == 1) & truth.lit]) ** 2) / 4)
+    of = lambda g, draw=None: error_and_bias(g, own, draw)[0]
+    draws = np.random.default_rng(3).integers(0, len(arm), (DRAWS, len(arm)))
+    ratio, floor = of(products[0]) / of(products[1]), np.percentile([abs(of(products[2], d) / of(products[1], d) - 1) for d in draws], 95)
+    return (FAIL if ratio - 1 > floor else verdict), f"{text}; E on them {ratio:.4f} of the base's, A / A {floor:.2%}"
+
+
 def colour(truth, arm, plain):
     """R-2562: the two colour axes' E against the same arm without `c`; its luminance unchanged."""
     a, b = gram(arm, truth, None, AXES), gram(plain, truth, None, AXES)
@@ -431,6 +442,8 @@ def judge(path):
             return colour(truth, tested, pick(names[0], setting, base)[0])
         first, again = pick(names[0], setting, base)[0], pick(names[0], setting, base, 1)[0]
         check_samples([first, again, tested] if arm != base else [first, again])
+        if line["bar"] == "FRESH":
+            return fresh(truth, np.asarray(load(view["regions"])), view["names"].split(","), first, again, tested)
         if line["bar"] == "M":
             return light_regions(truth, np.asarray(load(view["regions"])), view["names"].split(","), first, again, tested)
         return light(truth, tiles_of(truth.y.shape), first, again, tested)
@@ -533,6 +546,9 @@ def selftest():
     front = np.where(regions == 1, 1.06, 1.)[..., None]
     only = light_regions(t, regions, names, first, again, [(k, p * front) for k, p in play()])
     expect(only[0] == FAIL and "OVER" in only[1], "M: a body's front alone too bright is told apart")
+
+    two = np.where((x > 100) & (x < 220) & (y > 60) & (y < 200), 1, 2)
+    expect(fresh(t, two, ["fresh", "rest"], first, again, play())[0] == PASS and fresh(t, two, ["fresh", "rest"], first, again, play(1., 1.1))[0] == FAIL, "FRESH: the base with other samples, and a tenth more error there")
 
     ramp = np.clip((y - 100.) / 90, 0, 1)
     lit = np.full((*shape, 3), .3)

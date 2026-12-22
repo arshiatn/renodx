@@ -6,7 +6,9 @@
 // The path reuse arms' tests on the ReSTIR PT module's small picture, on the graphics card (R-2560, R-2562, R-2564, R-2565).
 // tests.exe <repository> <dxc folder> <RTXDI Include folder> <part>; the pictures go to planes\, their list to planes\<part>.txt
 // for reuse_judge.py. Parts: truth (rt_pt_truth.hlsl's sum against the processor's), price (what a frame costs), still, edge,
-// walk, horse (the views' truths and NVIDIA's shipped form on them), boost, lag, board (three readings of NVIDIA's shipped form).
+// walk, horse (the views' truths and NVIDIA's shipped form on them), boost, lag, board (three readings of NVIDIA's shipped form);
+// pairs (P-1 to P-3, C-1, C-3), pair_still, pair_alone, pair_edge, pair_fresh, pair_walk, pair_horse (the arms with neighbours in
+// pairs on the same views: their lists are read behind still, edge, walk and horse).
 
 #include <bit>
 #include <chrono>
@@ -15,6 +17,7 @@
 #include <vector>
 
 #include "../tw_rt_pt/check.hpp"
+#include "./pairs.hpp"
 #include "./views.hpp"
 
 namespace tw_rt_pt {
@@ -63,10 +66,11 @@ inline const Form SHIPPED = {.name = "near1", .setting = Setting::SHIPPED};
 
 class ReuseTest {
  public:
-  ReuseTest(Gpu* gpu, Picture* picture, std::string part) : gpu_(gpu), picture_(picture), part_(std::move(part)), stage_(gpu, picture) {}
+  ReuseTest(Gpu* gpu, Picture* picture, std::string part, const std::string& repository, const std::string& include) : picture_(picture), part_(std::move(part)), stage_(gpu, picture), pairs_(gpu, picture, &stage_, repository, include, "patterns") {}
 
   void Run() {
-    const bool edge = part_ == "edge" || part_ == "board";
+    const bool edge = part_ == "edge" || part_ == "board" || part_ == "pair_edge";
+    if (part_.starts_with("pair") && !pairs_.Ready()) return Check(false, "patterns\\ (make_patterns.py)");
     if (!(edge ? picture_->CreateSoftEdge(part_ == "board") : picture_->Create())) return Check(false, "the scene");
     if (part_ == "truth") SumsAlike();
     if (part_ == "price") Price();
@@ -77,6 +81,17 @@ class ReuseTest {
     if (part_ == "boost") Boost();
     if (part_ == "lag") Lag();
     if (part_ == "board") BoardTrails();
+    if (part_ == "pairs") {
+      pairs_.Partners();
+      pairs_.MovesAndPick(Walk("horse", 0.1));
+      pairs_.Colour(Walk("horse", 0.1));
+    }
+    if (part_ == "pair_still") PairsStill();
+    if (part_ == "pair_alone") PairsAlone();
+    if (part_ == "pair_edge") PairsEdge();
+    if (part_ == "pair_fresh") PairsFresh();
+    if (part_ == "pair_walk") PairsWalk(Walk("walk", 0.023));
+    if (part_ == "pair_horse") PairsWalk(Walk("horse", 0.1));
   }
 
  private:
@@ -405,10 +420,115 @@ class ReuseTest {
     Check(true, std::format("R-2565 step 0: the walking board's shadow trails by {:.2f} m (shadow's darkest column {:.3f} of the open floor's light, the truth's {:.3f}): {}", trailing, std::ranges::min(share(shown)), std::ranges::min(right), trailing < 0.25 ? "less than 0.25 m" : "NOT less than 0.25 m"));
   }
 
-  Gpu* gpu_;
+  static Form Pair(uint32_t partners, bool near_reach = false, Setting setting = Setting::UNBIASED) { return PairTest::PairForm(partners, near_reach, setting); }
+  static Form Named(Form form, const std::string& name) {
+    form.name = name;
+    form.no_word = true;
+    return form;
+  }
+  // Partners one way only, whose slots hold another path than the pick takes them for.
+  static Form OneWay() {
+    Form form = Named(Pair(1), "one_way");
+    form.defines = form.move_defines = {"MUTANT_PAIR_ONE_WAY"};
+    return form;
+  }
+
+  // P-4 with both passes, and a first look at the error against the moves a pixel.
+  void PairsStill() {
+    Plays plays(&stage_, part_);
+    bool ran = true;
+    for (const Setting setting : {Setting::UNBIASED, Setting::SHIPPED}) {
+      for (const uint32_t partners : {1u, 3u}) {
+        for (const bool near_reach : {false, true}) {
+          const Form form = Pair(partners, near_reach, setting);
+          ran = ran && plays.Frames(Still(), form, 0, StartsFrom(0, 2), 40, 40, 8);
+          if (setting == Setting::UNBIASED) plays.Line("judge bar=A view=still setting=u arm=" + form.name);
+          plays.Line(std::format("judge bar=C view=still setting={} arm={}", static_cast<char>(setting), form.name));
+        }
+      }
+    }
+    ran = ran && plays.Frames(Still(), OneWay(), 0, StartsFrom(0, 2), 40, 40, 8);
+    plays.Line("judge bar=A view=still setting=u arm=one_way");
+    Check(ran, "P-4: the plays");
+  }
+  // P-4 with the spatial pass alone: no frame hangs on another, so 64 frames in a row are 64 samples.
+  void PairsAlone() {
+    Plays plays(&stage_, part_);
+    const auto alone = [](Form form) {
+      form.arm = PtArm::SPATIAL_ONLY;
+      return Named(form, form.name + "_alone");
+    };
+    bool ran = plays.Frames(Still(), alone(NearForm(Setting::UNBIASED, 1)), 0, StartsFrom(4, 1), 0, 1, 64) && plays.Frames(Still(), alone(NearForm(Setting::UNBIASED, 1)), 1, StartsFrom(5, 1), 0, 1, 64);
+    for (const Form& form : {Pair(1), Pair(3), Pair(1, true), Pair(3, true), OneWay()}) {
+      ran = ran && plays.Frames(Still(), alone(form), 0, StartsFrom(4, 1), 0, 1, 64);
+      plays.Line(std::format("judge bar=A view=still setting=u arm={}_alone base=near1_alone", form.name));
+    }
+    Check(ran, "P-4 alone: the plays");
+  }
+  // P-5: the soft edge with the temporal pass's shadow test, without it (printed), and without the moves' shadow rays.
+  void PairsEdge() {
+    Plays plays(&stage_, part_);
+    bool ran = true;
+    std::vector<Form> forms = {Pair(1), Pair(3), Pair(1, true), Pair(3, true), Pair(1, false, Setting::SHIPPED), Pair(3, false, Setting::SHIPPED)};
+    forms.push_back(Named(Pair(1), "pair1_untested"));
+    forms.back().temporal_shadow_test = false;
+    forms.push_back(Named(Pair(1), "pair1_unshadowed"));
+    forms.back().move_defines = {"MUTANT_BRIDGE_VIS_1"};
+    for (const Form& form : forms) {
+      ran = ran && plays.Mean(Edge(false), form, 0, StartsFrom(0, 16), 40, 103);
+      plays.Line(std::format("judge bar=B view=edge setting={} arm={}", static_cast<char>(form.setting), form.name));
+    }
+    Check(ran, "P-5: the plays");
+  }
+  // P-6: freshly uncovered ground 1, 2, 4 and 8 frames after, against NVIDIA's four neighbours there.
+  void PairsFresh() {
+    Plays plays(&stage_, part_);
+    const View view = Uncovered();
+    const std::vector<Row4> truth = stage_.Truth(view, STEP_ASIDE, TRUTH_FRAMES);
+    if (!plays.SaveTruth("uncovered_truth", truth)) return Check(false, "P-6: the truth");
+    std::vector<uint8_t> fresh(PICTURE_PIXELS, 2);
+    if (!stage_.Play(view, NearForm(Setting::UNBIASED, 1), 0, 1, [&](uint32_t, Chain*) {
+          const std::vector<Row4> positions = picture_->Positions();
+          for (size_t pixel = 0; pixel < fresh.size(); ++pixel) fresh[pixel] = Stage::OnBox(positions[pixel], {0.f, 0.f}) ? 1 : 2;
+          return true;
+        })) {
+      return Check(false, "P-6: the pixels");
+    }
+    Stack labels("planes\\uncovered_fresh.npy", std::format("{}, {}", PICTURE_HEIGHT, PICTURE_WIDTH), "|u1");
+    labels.Add(fresh.data(), fresh.size());
+    constexpr std::array<uint32_t, 4> AFTER = {1, 2, 4, 8};
+    for (const uint32_t after : AFTER) {
+      const std::string name = std::format("uncovered_{}", STEP_ASIDE - 1 + after);
+      plays.Line(std::format("view name={} regions=uncovered_fresh.npy names=fresh,rest", name));
+      plays.Line(std::format("truth view={} file=uncovered_truth.npy paths={},{}", name, TRUTH_FRAMES / 2, TRUTH_FRAMES / 2));
+    }
+    Form four = NearForm(Setting::UNBIASED, 1);
+    four.uncovered_neighbours = 4;
+    bool ran = plays.Frames(view, four, 0, StartsFrom(0, 32), STEP_ASIDE, 1, 8, true) && plays.Frames(view, four, 1, StartsFrom(32, 32), STEP_ASIDE, 1, 8, true);
+    for (const uint32_t partners : {1u, 3u}) {
+      ran = ran && plays.Frames(view, Pair(partners), 0, StartsFrom(0, 32), STEP_ASIDE, 1, 8, true);
+      for (const uint32_t after : AFTER) plays.Line(std::format("judge bar=FRESH view=uncovered_{} setting=u arm=pair{}", STEP_ASIDE - 1 + after, partners));
+    }
+    Check(ran, "P-6: the plays");
+  }
+  // P-10: bar M, its control the moves' shadow rays among last frame's things.
+  void PairsWalk(const View& view) {
+    Plays plays(&stage_, part_);
+    bool ran = true;
+    std::vector<Form> forms = {Pair(1), Pair(3)};
+    forms.push_back(Named(Pair(1), "pair1_last_scene"));
+    forms.back().move_in_last_scene = true;
+    for (const Form& form : forms) {
+      ran = ran && plays.Frames(view, form, 0, StartsFrom(0, 64), 24, 12, 3, true);
+      for (const uint32_t frame : {24u, 36u, 48u}) plays.Line(std::format("judge bar=M view={}_{} setting=u arm={}", view.name, frame, form.name));
+    }
+    Check(ran, "P-10: the plays");
+  }
+
   Picture* picture_;
   std::string part_;
   Stage stage_;
+  PairTest pairs_;
 };
 
 }  // namespace tw_rt_pt
@@ -416,14 +536,14 @@ class ReuseTest {
 int main(int argc, char** argv) {
   using namespace tw_rt_pt;
   if (argc < 5) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> truth | price | still | edge | walk | horse | boost | lag | board\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> truth | price | still | edge | walk | horse | boost | lag | board | pairs | pair_still | pair_alone | pair_edge | pair_fresh | pair_walk | pair_horse\n");
     return 2;
   }
   Gpu gpu;
   if (gpu.Create(argv[2])) {
     CreateDirectoryA("planes", nullptr);
     Picture picture(&gpu, argv[1], argv[3]);
-    ReuseTest(&gpu, &picture, argv[4]).Run();
+    ReuseTest(&gpu, &picture, argv[4], argv[1], argv[3]).Run();
     gpu.PrintMessages();
   } else {
     Check(false, "the graphics card and DXC");

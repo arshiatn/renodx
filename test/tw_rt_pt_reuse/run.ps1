@@ -2,7 +2,7 @@
 # shared GPU lock where there is one, a ticket a part; reuse_judge.py then reads what the parts wrote (-Out\planes).
 # -Bin, -Rtxdi, -Agility, -Out: as test\tw_rt_pt\run.ps1's. -Hard: the most seconds the card may take for a part. -Parts: which.
 # -BuildOnly: the program only (in a build slot); -NoBuild: the tests with the program as it is.
-param([string]$Bin = '', [string]$Rtxdi = '', [string]$Agility = '', [string]$Out = '', [int]$Hard = 180, [string[]]$Parts = @('truth', 'price', 'still', 'edge', 'walk', 'horse', 'boost', 'lag', 'board'), [switch]$BuildOnly, [switch]$NoBuild)
+param([string]$Bin = '', [string]$Rtxdi = '', [string]$Agility = '', [string]$Out = '', [int]$Hard = 180, [string[]]$Parts = @('truth', 'price', 'still', 'edge', 'walk', 'horse', 'boost', 'lag', 'board', 'pairs', 'pair_still', 'pair_alone', 'pair_edge', 'pair_fresh', 'pair_walk', 'pair_horse'), [switch]$BuildOnly, [switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
@@ -25,6 +25,9 @@ if (-not $NoBuild) {
   if ($LASTEXITCODE -ne 0) { throw 'path reuse test compile failed' }
 }
 if ($BuildOnly) { return }
+# The pair passes' pictures as their buffer.
+& python -I "$PSScriptRoot\make_patterns.py" "$repairRoot\src\games\twattila\dlaa_helper\pairing" (Join-Path $Out 'patterns')
+if ($LASTEXITCODE -ne 0) { throw 'pair patterns failed' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $locked = Test-Path -LiteralPath $lockModule
 if ($locked) { Import-Module $lockModule -Force }
