@@ -539,10 +539,11 @@ int main(int argc, char** argv) {
     const LONG_PTR own = procedure_of(window);
     swapchain.window = window;
     front = nullptr;
+    present();  // the window followed, the frame after it started: two whole frames from here
     markers.clear();
     present();
     present();
-    Check(procedure_of(window) != own && IsWindowUnicode(window) == (wide ? TRUE : FALSE) && markers.size() == 10 && std::ranges::count(markers, reflex::PC_LATENCY_PING, &Marker::type) == 0,
+    Check(procedure_of(window) != own && IsWindowUnicode(window) == (wide ? TRUE : FALSE) && markers.size() == 12 && std::ranges::count(markers, reflex::PC_LATENCY_PING, &Marker::type) == 0,
           "P2 " + kind + "followed; no ping marker without a message");
     game_pings = game_others = 0;
     markers.clear();
