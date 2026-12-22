@@ -182,9 +182,12 @@ constexpr std::array<PresetSettings, 3> PRESETS = {{
 
 // The helper's upscalers ([Ryse AA] Upscaler: dlaa_bridge::UPSCALER_*) at the AA mode's render size.
 constexpr std::array<const char*, 3> UPSCALERS = {"DLSS (NVIDIA)", "FSR (AMD)", "XeSS (Intel)"};
-// Ray Reconstruction ([Ryse AA] RayReconstruction): its choices' NVSDK_NGX_RayReconstruction_Hint_Render_Preset.
-constexpr std::array<const char*, 5> RAY_RECONSTRUCTION_CHOICES = {"Off", "NVIDIA's preset", "D", "E", "F"};
-constexpr std::array<uint32_t, 5> RAY_RECONSTRUCTION_PRESETS = {0, 0, 4, 5, 6};
+// Ray Reconstruction ([Ryse AA] RayReconstructionPreset): its choices' NVSDK_NGX_RayReconstruction_Hint_Render_Preset, as
+// the Total War games' (Default lets NVIDIA choose; D and E gone: R-2360). RAY_RECONSTRUCTION_OLD: the old key's items
+// (RayReconstruction: Off, NVIDIA's, D, E, F), read until the new one is saved.
+constexpr std::array<const char*, 3> RAY_RECONSTRUCTION_CHOICES = {"Off", "Default", "F"};
+constexpr std::array<uint32_t, 3> RAY_RECONSTRUCTION_PRESETS = {0, 0, 6};
+constexpr std::array<int, 5> RAY_RECONSTRUCTION_OLD = {0, 1, 1, 1, 2};
 // Frame generation's method ([Ryse AA] FrameGenerationMethod, as the Total War games').
 constexpr std::array<const char*, 4> FRAME_METHODS = {"Auto", "DLSS", "FSR", "XeSS"};
 constexpr std::array<uint32_t, 4> FRAME_BACKENDS = {twattila::dlaa_bridge::FG_BACKEND_AUTO, twattila::dlaa_bridge::FG_BACKEND_DLSS,
@@ -3546,7 +3549,7 @@ inline void DrawAntiAliasing(bool advanced) {
       ImGui::EndCombo();
     }
     if (nvidia_model) {
-      combo("Ray Reconstruction (Experimental)", "RayReconstruction", &ray_reconstruction, RAY_RECONSTRUCTION_CHOICES,
+      combo("Ray Reconstruction (Experimental)", "RayReconstructionPreset", &ray_reconstruction, RAY_RECONSTRUCTION_CHOICES,
             "NVIDIA's denoiser for ray tracing in place of DLSS's usual model: less noise in everything ray-traced.\n"
             "Runs only while something is ray-traced. Needs nvngx_dlssd.dll next to nvngx_dlss.dll.");
     }
@@ -4214,7 +4217,9 @@ inline void Install(std::span<const uint8_t> vertex_code, std::span<const uint8_
     }
   };
   load_choice("Upscaler", &upscaler, UPSCALERS.size());
-  load_choice("RayReconstruction", &ray_reconstruction, RAY_RECONSTRUCTION_CHOICES.size());
+  load_choice("RayReconstruction", &ray_reconstruction, RAY_RECONSTRUCTION_OLD.size());
+  ray_reconstruction.store(RAY_RECONSTRUCTION_OLD[ray_reconstruction.load()]);
+  load_choice("RayReconstructionPreset", &ray_reconstruction, RAY_RECONSTRUCTION_CHOICES.size());
   load_choice("UpscalingDebugView", &upscaling_debug_view, 2);
   load_choice("FrameGenerationMethod", &frame_method, FRAME_METHODS.size());
   load_choice("FrameGenerationHudRecomposition", &hud_recomposition, 2);

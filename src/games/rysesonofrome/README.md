@@ -317,7 +317,7 @@ moves there once, and Settings Mode starts on HDR & Effects.
 (`twattila/dlaa_bridge.hpp`, `upscaling.hpp`) in place of the in-process NGX D3D11 path (`ngx_backend.hpp` gone): the
 preparation pass's colour, depth (turned to 0 near) and motion go into the bridge (`upscale_inputs`), the helper's DLSS /
 DLAA, FSR or XeSS (`[Ryse AA] Upscaler`) evaluates, its result comes back (`upscale_output`, `twattila/upscale_output.hlsli`) for the copy and
-the post pass as before. Ray Reconstruction (Experimental, `[Ryse AA] RayReconstruction`, off by default) from the ray
+the post pass as before. Ray Reconstruction (Experimental, `[Ryse AA] RayReconstructionPreset`: Off, Default or F; off by default) from the ray
 tracing's guides while a ray-traced effect is on, the colour's square root as Attila's. Frame generation is the helper's
 (`twattila/frame_generation.hpp`; DLSS, FSR or XeSS, `FrameGenerationMethod` Auto; HUD recomposition, its preset, Reflex
 through `twattila/reflex.hpp`) in place of Streamline in process, Tales' keys kept (FrameGeneration,

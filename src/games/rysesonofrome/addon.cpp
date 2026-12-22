@@ -1242,8 +1242,8 @@ void BuildRuntimeData() {
                    renodx::utils::settings::UpdateSettings(RAYS_OWN_KEYS);
                    // Without Ray Reconstruction the rays have only the built-in denoisers (Attila's preset: F).
                    if (twattila::dlaa_bridge::OnNvidia() && rysesonofrome::graphics::ray_reconstruction.load() == 0) {
-                     rysesonofrome::graphics::ray_reconstruction.store(4);
-                     reshade::set_config_value(nullptr, "Ryse AA", "RayReconstruction", 4);
+                     rysesonofrome::graphics::ray_reconstruction.store(2);
+                     reshade::set_config_value(nullptr, "Ryse AA", "RayReconstructionPreset", 2);
                    }
                  }),
       // Attila's and Tales' No RT/PT: the screen-space methods in the rays' place (ATN 2026-11-16).
