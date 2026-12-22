@@ -13,8 +13,8 @@
 // T3 the rays' AO: a white 1 x 1 at the slot, and nothing there: the red of what the draw reads is the rays' AO in every pixel, at
 //    100 % and at a 67 % render scale, where the texture is as large as the view (Attila's sun shaders read it as the whole view).
 //    CONTROL: without Host::sun_ao_whole_view the 67 % texture is the display's size (the view's uv then reads another pixel).
-// T4 the game's AO pass ran: the slot keeps what the game bound, GT-VBAO's and the rays' alike (never two AOs). CONTROL: with
-//    the pass's hook left out the slot is taken (the bar can fail).
+// T4 the game's AO pass ran, also one into a half-size target: the slot keeps what the game bound, GT-VBAO's and the rays' alike
+//    (never two AOs). CONTROL: with the pass's hook left out the slot is taken (the bar can fail).
 // T5 the in-game SSAO switched during a battle: eight frames, the pass there or not in turn, Temporal Smoothing and the Denoiser on:
 //    each bit for bit the frames with the pass always there; the texture's memory back once the pass is there again.
 // T6 left alone: a multisampled depth, another view (its own viewport; after the tone mapper), GT-VBAO not wanted, the frame before
@@ -826,6 +826,16 @@ void TestRules(const Recorded& recorded) {
   Restart();
   const Picture with_pass = Frame(scene, WHOLE, {}, true, nullptr);
   Check(with_pass.game_view && !with_pass.texels.empty() && BelowOne(with_pass.texels) >= 0.1, "T4 the game's AO pass ran (ours in its target): the sun draw keeps the game's view");
+  {
+    history::render_width = WIDTH;
+    history::render_height = HEIGHT;
+    Present({});
+    GamePass(scene, {WIDTH / 2, HEIGHT / 2});
+    const bool kept = SunRead(scene, WHOLE, SUN, SUN_AO_SLOT, scene.blurred.srv.Get()) == scene.blurred.srv;
+    history::render_width = 0;
+    history::render_height = 0;
+    Check(kept, "T4 the game's AO pass ran at half size: the sun draw keeps the game's view");
+  }
 #if AO_AT_SUN_THERE
   {
     Present({});

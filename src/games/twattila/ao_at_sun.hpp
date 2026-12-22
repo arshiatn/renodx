@@ -38,7 +38,7 @@
 // IntroSample.cpp:172-191 (after the G-buffer, before the lights)]: at the frame's first sun draw of the main view, whose
 // G-buffer is whole then, ours is drawn from that draw's depth and camera, and every sun draw reads it at its ao_slot (where
 // the game binds a white texture with its SSAO off, or whatever is there), as the listed readers do (ao_readers.hpp).
-// Where the game's pass ran in the main view this frame nothing happens here (ours is in its target already, or the game's
+// Where the game's pass ran this frame nothing happens here (ours is in its target already, or the game's
 // AO is), so two AOs never meet. With the game's MSAA (a multisampled depth) nothing either.
 // Each pass draws with its own objects (ao_pass.hpp, or the host's dispatch), so its history, filter, resolution and depth
 // levels are what they are in the game's pass; a change of the player's SSAO setting in a battle changes the place only.
@@ -83,7 +83,7 @@ struct Runtime {
   Host host;
   bool wanted = false;  // GT-VBAO this frame (Update)
   // This frame's, from its first event on (Update clears them).
-  bool game_pass_ran = false;  // in the main view
+  bool game_pass_ran = false;
   bool tried = false;
   bool drawn = false;
   ComPtr<ID3D11ShaderResourceView> game_view;  // at the first sun draw's ao_slot before ours (compared only)
@@ -92,12 +92,9 @@ struct Runtime {
 
 static Runtime runtime;
 
-// The game's own AO pass (a pixel pass: in the main view, as ours in it).
-constexpr auto OnGamePass = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
-  if constexpr (!std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DispatchArguments>) {
-    auto* native = ao_pass::internal::NativeContext(command.cmd_list);
-    if (native == nullptr || !frame_history::MainViewport(native)) return {};
-  }
+// The game's own AO pass, whatever the view: its SSAO is one setting for every view. (No test of the viewport: a chain that
+// starts with a downsample, Troy's and Pharaoh's SSAO 2, may draw a target smaller than the view.)
+constexpr auto OnGamePass = []<typename Context>(Context& /*command*/) -> renodx::utils::command_action::CallbackResult<Context> {
   const std::unique_lock lock(runtime.mutex);
   runtime.game_pass_ran = true;
   return {};
