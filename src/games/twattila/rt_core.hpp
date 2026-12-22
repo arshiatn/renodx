@@ -4652,7 +4652,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | (runtime.settings.ambient_half ? dlaa_bridge::RT_SCENE_AO_HALF : 0u)
                      | ((runtime.settings.ambient_half && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u),
       .leaf_cutoff = leaf_cutoff,
-      // At every camera cut the torch light's history, ReSTIR PT's chain and SHaRC's cache start again [NV: DLSS Programming Guide
+      // At every camera cut the torch light's history, ReSTIR PT's and SHaRC's cache start again [NV: DLSS Programming Guide
       // 310.9.16 3.13; dxvk-remix rtx_context.cpp:423, :444]; a new battle's scene empties the cache by itself.
       .di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u)
                   | (unified_ask ? (dlaa_bridge::RT_DI_UNIFIED | dlaa_bridge::RT_DI_UNIFIED_RR) : 0u)
