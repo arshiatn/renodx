@@ -1442,7 +1442,8 @@ struct Runtime {
 };
 
 static Runtime runtime;
-// Whether the Light Bounce's passes show ResolvedBounce (Install): RT_SCENE_BOUNCE_SH is asked only for them.
+// Whether the Light Bounce's passes show ResolvedBounce (rt_scene.hpp Install, Attila 64 alone): RT_SCENE_BOUNCE_SH is asked
+// only for them.
 static bool resolved_bounce_shown = false;
 // The addon's (Install), kept while installed.
 static std::span<const SceneShader> scene_shaders;
@@ -1656,7 +1657,7 @@ inline bool UnifiedAsked() {
 
 // Whether the trace request reads this frame's G-buffer guides, written before it (Host::trace_guides; anti_aliasing's
 // Settings::trace_guides makes and allows them): Half Resolution (NVIDIA)'s AO normal [NV: RTXPT 1.9.0 RTAOTrace.hlsl:66],
-// and with NRD (`nrd`) the normal its rays are spread around and its denoisers read [NV: NRD-Sample TraceOpaque.cs.hlsl:518],
+// and with NRD (`nrd`) the normal its rays are spread around and its denoisers read [NV: NRD-Sample TraceOpaque.cs.hlsl:518, sandbox 515d0d5],
 // for the AO, the sun and the path-traced Light Bounce's SH mode.
 inline bool TraceTakesGuides(const Settings& settings, bool nrd) {
   return (settings.ambient_occlusion && settings.ambient_half)
@@ -5664,7 +5665,11 @@ inline void Update(const Settings& settings) {
   dlaa_bridge::bridge.nrd_reflections = dlaa_bridge::bridge.nrd_ask_reflections && (nrd_off & dlaa_bridge::RT_NRD_OFF_REFLECTIONS) == 0;
   if (!dlaa_bridge::bridge.nrd_ask_bounce) {
     runtime.objects.resolved_bounce = {};  // its memory with the bounce or the denoiser off, or Ray Reconstruction on
-    runtime.bounce_resolved = false;
+    if (runtime.bounce_resolved) {
+      // The caller's `traced` holds an older bounce than the one that just went: no miss keeps it (TraceLightBounce).
+      runtime.bounce_size = {};
+      runtime.bounce_resolved = false;
+    }
   }
   if (!settings.smoke_shadows && !settings.stream_particles) {
     runtime.particle_stream = {};

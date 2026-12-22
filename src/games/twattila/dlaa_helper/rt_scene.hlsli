@@ -80,7 +80,7 @@ static const uint NRD_SUN = 2097152u;      // RT_NRD: rt_trace's soft shadows fo
 static const uint NRD_BOUNCE = 4194304u;   // rt_bounce: its hit distance for NRD
 static const uint NRD_AMBIENT = 8388608u;  // rt_trace: the ambient as traced for NRD, no history
 // Under NRD_SUN the grass ray's blocker distance (rt_d3d12.hpp sets these in bits the trace's flags never carry otherwise):
-// GRASS_BLOCKER_FIRST, Grass Shadow Fix (R-876 fix 1b, the default: off with dlaa_bridge.h RT_SCENE_GRASS_NEAREST_BLOCKER),
+// GRASS_BLOCKER_FIRST, Grass Shadow Fix (R-876 fix 1b: off with dlaa_bridge.h RT_SCENE_GRASS_NEAREST_BLOCKER),
 // from the first passing blade the grass ray met; TEST_GRASS_BLOCKER_CAP (RENODX_TW_TEST_GRASS_BLOCKER_CAP, a test arm),
 // from NearestBlocker over at most GRASS_BLOCKER_CANDIDATES blades (fix 1a); neither, from NearestBlocker.
 static const uint TEST_GRASS_BLOCKER_CAP = 16777216u;
