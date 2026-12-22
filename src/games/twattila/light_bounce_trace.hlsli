@@ -26,7 +26,7 @@
 // radius is wider on screen. Without it: at most a quarter of the view's height, nothing farther than the radius.
 // LIGHT_BOUNCE_PLANES (beside it; the host binds light_bounce_planes' output at t47 with light_bounce_levels_texel's levels,
 // the prepared geometry at t48) [OURS, R-1959]: the published sample is a point with a thickness behind it, so sectors stay
-// open between two samples on one surface: the test rooms' bounce came out 47% off, 4% with this. Here a sample is the piece
+// open between two samples on one surface: the test rooms' bounce came out 49% off, 4% with this. Here a sample is the piece
 // of its surface's plane across its stretch of the slice's line (NVIDIA Research's sample is such a patch, one pixel wide,
 // with nothing blocking it: Mara, McGuire, Nowrouzezahrai and Luebke 2013, NVR-2013-004 sec. 4.2). Nothing published has
 // both the patch and the bitmask. Measured: test/tw_bounce_reference.
@@ -65,8 +65,8 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
   const bool directional = BOUNCE_DIRECTIONAL;
 #if defined(LIGHT_BOUNCE_PLANES)
   // Its hemisphere is the G-buffer normal's, its own surface's plane hides what lies behind it. Where the depth buffer gave no
-  // plane (light_bounce_planes: facing the camera) the G-buffer's normal alone does both, as in the paper's own code
-  // (SSRT3's SSRTCS.compute:280).
+  // plane (light_bounce_planes: facing the camera) the G-buffer's normal alone does both (the paper's own code knows no other:
+  // SSRT3's SSRTCS.compute:276-280, where a sample below it gives no light but still covers its sectors).
   BounceGeometry center = LoadGeometry(int2(v0.xy), 0u, 0u);
   float3 center_plane = center.normal;
   center.normal = ReceiverNormal(int2(v0.xy));
@@ -98,8 +98,9 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
 
   const float2 viewport = BounceViewportSize() / LB.scale;
 #if defined(LIGHT_BOUNCE_SCREEN_REACH)
-  // The radius on screen in texels (Therrien, Levesque and Gilet 2023, Algorithm 1 line 5: no cap).
-  const float radius_texels = LB.radius * BouncePixelsPerMetre(distance) / LB.scale;
+  // The radius on screen in texels at the texel's view depth (Therrien, Levesque and Gilet 2023, Algorithm 1 line 5: no cap; SSRT3's
+  // SSRTCS.compute:239; NVIDIA's DeepGBufferRadiosity.pix:384).
+  const float radius_texels = LB.radius * BouncePixelsPerMetre(abs(center.position.z)) / LB.scale;
 #else
   // The radius on screen in texels, at most a quarter of its height (the samples' cache misses).
   const float radius_texels = min(LB.radius * BouncePixelsPerMetre(distance) / LB.scale, 0.25f * viewport.y);
@@ -121,8 +122,9 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
 #if defined(LIGHT_BOUNCE_SCREEN_REACH)
     // More steps for a wider reach, to keep the samples' density on screen: "it's typical to increase sample count for a
     // wider radius" (Therrien, Levesque and Gilet 2023, sec. 4.1, no formula). [OURS: the density kept is LB.steps' at a
-    // quarter of the view's height; with the t x t spacing below it goes with steps / sqrt(radius_texels).]
-    const uint steps = min(max((uint)ceil(LB.steps * sqrt(max(1.f, radius_texels / (0.25f * viewport.y)))), 1u), max(4u, (uint)radius_texels));
+    // quarter of the view's height; with the t x t spacing below it goes with steps / sqrt(radius_texels); at most 256, the
+    // setting's own largest: more, with every other setting at its highest too, made one draw longer than Windows allows (2 s).]
+    const uint steps = min(clamp((uint)ceil(LB.steps * sqrt(max(1.f, radius_texels / (0.25f * viewport.y)))), 1u, 256u), max(4u, (uint)radius_texels));
 #else
     const uint steps = min(max((uint)LB.steps, 1u), max(4u, (uint)radius_texels));
 #endif
@@ -205,13 +207,16 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
           // The sample's stretch of the slice's line (from halfway to one texel to the first step's end, so no step's
           // is empty), and the change of the camera ray a texel along it.
           const float2 places = float2(step, step + 1u) / (float)steps;
-          const float2 stretch = max(radius_texels * places * places, float2(0.5f, 1.5f));
+          float2 stretch = max(radius_texels * places * places, float2(0.5f, 1.5f));
           const float3 ray_step = slice_info.screen_direction.x * ray_x + slice_info.screen_direction.y * ray_y;
           // Its body: the thickness, at least as thick as the piece is wide, and as the texel it was read from (2^level of the
           // first level's): that texel's plane stands for all of it, and where it lies across a ridge the next surface starts
           // up to that far beside the piece (narrower, the gaps made a wall beside rough ground 13% too dark).
           const float body = max(sample_thickness,
                                  max(stretch.y - stretch.x, (float)(1u << level)) * length(ray_step) * abs(source.position.z));
+          // A piece whose plane faces away from the texel starts at its sample: drawn on nearer it passes a ridge and rises above what the
+          // camera sees there. [OURS, R-1959]
+          if (dot(source.normal, delta) > 0.f) stretch.x = clamp(length(offset), stretch.x, stretch.y);
           // Its two ends on its plane, held within half to twice its depth (a plane seen edge-on runs to infinity), each
           // with its back: it covers what lies between the outermost of the four.
           const float plane = dot(source.normal, source.position);
@@ -247,8 +252,8 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
             height = max(height, dot(end_front, center_plane));
             heights[end] = dot(to_end, center_plane);
           }
-          // Nothing of it above the texel's own surface: it covers nothing (0.001: the paper's own code's floor for a sample
-          // at the receiver's plane, SSRT3's SSRTCS.compute:280).
+          // Nothing of it above the texel's own surface: it covers nothing (0.001: the number is SSRT3's floor for a sample at the
+          // receiver's plane, SSRTCS.compute:280; there it drops the light alone, the sectors stay covered). [OURS]
           if (!(height > 0.001f)) continue;
           // A sample below the texel's own surface on a plane that falls away from it: a ridge lies between them. What rises above
           // that surface is the plane drawn on past the ridge, where the camera sees the texel's surface and nothing before it

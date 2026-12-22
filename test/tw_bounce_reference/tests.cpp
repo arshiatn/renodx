@@ -53,8 +53,11 @@
 // own shader (SSRT3, MIT, kept outside the repository, unchanged), today's form, the published one and S against the exact light:
 // in three rooms the exact planes', on a recorded frame rays over the depth buffer's surface (SurfaceLight).
 // `--edges` [`--frame`] [`--rays N`] [`--pictures <folder>`]: no gate; thin dark and bright lines (FindLines), form by form.
+// `--facing --frame <folder> --pictures <folder>` [`--arms <file>`]: no gate; which samples face a texel (Back-Face Rejection): every texel's
+// bounce, form by form, and `--meadow <folder> --frame <folder>` [`--blades eye width height density`] [`--rays N`]: the synthetic meadow
+// for it, with its exact light (MakeMeadow; no graphics card).
 // `--lines`: no gate; the light row by row across the ridges of the floor in strips, S with one change at a time.
-// `--fix N`: S's rules beside an edge (Element, PlaneNormal, OwnForm: bits 1, 2, 4, 8); the shipped shaders' without it.
+// `--fix N`: S's rules beside an edge (Element, PlaneNormal, OwnForm: bits 1, 2, 4, 8, 16); the shipped shaders' without it.
 // `--compile`: only the shaders, into RENODX_TW_SHADER_CACHE's folder (before a run takes the card).
 // `--shipped <folder> --frame <planes folder>`: no gate; both shipped entries on a recorded game frame (frame_planes.py's
 // files: its camera, light buffer, normals and depth): every texel of every frame finite, the sky's texels as with today's
@@ -941,8 +944,8 @@ Reference MakeReference(const Geometry& room, const Scene& scene, const Prepared
       const V3 helper = (std::abs(n.x) < 0.9) ? V3{1, 0, 0} : V3{0, 1, 0};
       const V3 t = Unit(Cross(helper, n));
       const V3 b = Cross(n, t);
-      // T:69's radius without the cap, in trace texels (BouncePixelsPerMetre(distance) / LB.scale).
-      const double radius_texels = room.radius * 0.5 * HEIGHT / B / distance / SCALE;
+      // The published radius on screen at the texel's view depth, in trace texels (Alg. 1 l. 5).
+      const double radius_texels = room.radius * 0.5 * HEIGHT / B / p.z / SCALE;
       std::array<std::array<std::array<double, SURFACES>, 2>, DOMAINS> counts = {};
       for (int ray = 0; ray < rays; ++ray) {
         const double r1 = uniform(rng);
@@ -1071,14 +1074,14 @@ constexpr std::array<int, 3> GATED_SURFACES = {1, 2, 4};
 
 // The arms (sec. 6.4) and controls as source mutants of today's trace (T = light_bounce_trace.hlsli, B = bitmask.hlsli).
 const Mutation F1 = {"light_bounce_trace.hlsli", "min(LB.radius * BouncePixelsPerMetre(distance) / LB.scale, 0.25f * viewport.y)",
-                     "LB.radius * BouncePixelsPerMetre(distance) / LB.scale"};  // T:69, no cap (Alg. 1 l. 5)
+                     "LB.radius * BouncePixelsPerMetre(abs(center.position.z)) / LB.scale"};  // T:69, no cap, at the view depth (Alg. 1 l. 5)
 const Mutation P = {"light_bounce_trace.hlsli", "if (!(delta_length > 1e-4f) || delta_length > LB.radius) continue;",
                     "if (!(delta_length > 1e-4f)) continue;"};  // T:137, no 3D cut (the paper's reach)
 // The step count that grows with the reach on screen (R-2516). The paper raises the sample count with the radius to keep the
 // sampling density (sec. 4.1, no formula). Under the t^2 spacing the density at a distance on screen is N / (2 sqrt(distance
-// x reach)), so N grows with the reach's root; [OURS] the density kept: today's count at today's cap.
+// x reach)), so N grows with the reach's root; [OURS] the density kept: today's count at today's cap; at most the setting's largest.
 const Mutation DENSITY = {"light_bounce_trace.hlsli", "max((uint)LB.steps, 1u)",
-                          "max((uint)ceil(LB.steps * sqrt(max(1.f, radius_texels / (0.25f * viewport.y)))), 1u)"};
+                          "clamp((uint)ceil(LB.steps * sqrt(max(1.f, radius_texels / (0.25f * viewport.y)))), 1u, 256u)"};
 // Directions 2 whatever the settings ask.
 const Mutation TWO_DIRECTIONS = {"light_bounce_trace.hlsli", "max((uint)LB.slices, 1u)", "2u"};
 // The slice ends once both sides are off the view (a straight line leaves it once): no sample is lost.
@@ -1252,11 +1255,13 @@ const Mutation S_RAYS = {"light_bounce_trace.hlsli", "    const float jitter = n
 // texel lies across a ridge, its plane misses the next surface by up to that width, and a shorter stretch left the gap open.
 // `beside` (with `texel`; -1: --fix's): what it does beside an edge, bits: 1 the ridge (a sample below the receiver's plane whose own
 // plane falls away from it covers nothing: what rises above the receiver's plane is its plane drawn on past the ridge between them, where
-// the camera sees the receiver's surface).
-// 13: the shipped shaders' (light_bounce_trace_planes and light_bounce_planes), 0: before the dark lines beside edges were found.
-int fix = 13;
+// the camera sees the receiver's surface), 16 a piece whose plane faces away from the receiver starts at its sample (drawn on nearer it
+// passes a ridge and rises above what the camera sees there).
+// 29: the shipped shaders' (light_bounce_trace_planes and light_bounce_planes), 0: before the dark lines beside edges were found.
+int fix = 29;
 Mutation Element(const char* reach, const char* width, bool own_place = false, bool texel = false, int beside = -1) {
   const bool ridge = texel && (((beside < 0) ? fix : beside) & 1) != 0;
+  const bool from_sample = texel && (((beside < 0) ? fix : beside) & 16) != 0;
   const std::string stretch =
       own_place ? std::string("length(offset).xx")
                 : (std::string("max(") + reach + " * places * places, float2(0.5f, 1.5f))");
@@ -1271,11 +1276,12 @@ Mutation Element(const char* reach, const char* width, bool own_place = false, b
           "            back = normalize(delta + normalize(source.position) * thickness);\n"
           "          }\n",
           "          const float2 places = float2(step, step + 1u) / (float)steps;\n"
-          "          const float2 stretch = " + stretch + ";\n"
+          "          float2 stretch = " + stretch + ";\n"
           "          const float3 ray_step = slice_info.screen_direction.x * ray_x + slice_info.screen_direction.y * ray_y;\n"
           "          const float body = max(sample_thickness, " + width
               + (texel ? " * max(stretch.y - stretch.x, (float)(1u << level))" : " * (stretch.y - stretch.x)")
               + " * length(ray_step) * abs(source.position.z));\n"
+              + std::string(from_sample ? "          if (dot(source.normal, delta) > 0.f) stretch.x = clamp(length(offset), stretch.x, stretch.y);\n" : "") +
           "          const float plane = dot(source.normal, source.position);\n"
           "          float3 front = 0.f;\n"
           "          float3 back = 0.f;\n"
@@ -1507,7 +1513,7 @@ void trace_rays(uint3 id : SV_DispatchThreadID) {
   const float3 b = cross(n, t);
   const float3 origin = p + g * (1e-4f * distance);
   const float2 scale = SIZE / (2.f * tan_half) * float2(1.f, -1.f);
-  const float reach = radius * 0.5f * SIZE.y / tan_half.y / distance;
+  const float reach = radius * 0.5f * SIZE.y / tan_half.y / p.z;
   const float2 from = float2(at) + (origin.xy / origin.z - p.xy / p.z) * scale;
   const float from_w = 1.f / origin.z;
   const uint hash = Hash(texel + seed * 0x9E3779B9u);
@@ -2507,6 +2513,274 @@ int Motion(const Passes& passes, const std::string& name, const Camera& base, co
 }
 }  // namespace
 
+// --meadow <folder> --frame <planes folder>: a meadow whose exact light is known (a recorded one's is not: rays over its depth buffer pass
+// between the blades). The recorded frame's own camera over a level ground with thin upright blades turned every way, both with the
+// shading normal the game's grass carries (straight up, whichever side is seen), written as frame_planes.py's files; the light in
+// channels: a blade 1 0 1, the ground 0 1 1. exact.bin: every 4th trace texel each way (from 2) six floats: the share of its rays whose
+// nearest hit the camera sees within 20 m on screen, on blades and on the ground; the same only from the side the camera sees; the same
+// with the hidden hits. A blade is lit the same on both sides (its shading normal is), so the first pair is the light there is. A receiver
+// on a blade: the whole hemisphere of its shading normal, its own blade left out, as the game lights it. surface.bin: a pixel's
+// surface (0 sky, 1 ground, 2 blade). No graphics card.
+struct Blade {
+  V3 foot;
+  V3 along;  // its width's unit direction, level
+  V3 up;
+  V3 facing;
+  double half_width = 0;
+  double height = 0;
+};
+
+struct Meadow {
+  static constexpr double CELL = 0.25;
+  static constexpr int CELLS = 480;  // 120 m
+  double ground = 0;
+  double tallest = 0;
+  double first_x = 0;
+  double first_z = 0;
+  std::vector<Blade> blades;
+  std::vector<std::vector<uint32_t>> cells = std::vector<std::vector<uint32_t>>(size_t{CELLS} * CELLS);
+
+  void Add(const Blade& blade) {
+    const V3 top = blade.foot + (blade.up * blade.height);
+    const double reach_x = std::abs(blade.along.x) * blade.half_width;
+    const double reach_z = std::abs(blade.along.z) * blade.half_width;
+    const auto cell = [](double at, double first) { return std::clamp(static_cast<int>(std::floor((at - first) / CELL)), 0, CELLS - 1); };
+    for (int z = cell(std::min(blade.foot.z, top.z) - reach_z, first_z); z <= cell(std::max(blade.foot.z, top.z) + reach_z, first_z); ++z) {
+      for (int x = cell(std::min(blade.foot.x, top.x) - reach_x, first_x); x <= cell(std::max(blade.foot.x, top.x) + reach_x, first_x); ++x) {
+        cells[(static_cast<size_t>(z) * CELLS) + static_cast<size_t>(x)].push_back(static_cast<uint32_t>(blades.size()));
+      }
+    }
+    blades.push_back(blade);
+    tallest = std::max(tallest, top.y - ground);
+  }
+
+  // The nearest hit: 0 none, 1 the ground, 2 a blade (*which). `own`: a blade left out (-1: none).
+  int Hit(V3 origin, V3 dir, int64_t own, double* t, uint32_t* which) const {
+    double best = (dir.y < 0) ? (ground - origin.y) / dir.y : 1e30;
+    int surface = (best < 1e30 && best > 0) ? 1 : 0;
+    if (surface == 0) best = 1e30;
+    // Only where the ray is among the blades.
+    double from = 0;
+    double to = best;
+    const double over = origin.y - ground - tallest;
+    if (over > 0) {
+      if (dir.y >= 0) return *t = best, surface;
+      from = over / -dir.y;
+    } else if (dir.y > 0) {
+      to = std::min(to, -over / dir.y);
+    }
+    const V3 start = origin + (dir * from);
+    int x = static_cast<int>(std::floor((start.x - first_x) / CELL));
+    int z = static_cast<int>(std::floor((start.z - first_z) / CELL));
+    const int step_x = (dir.x > 0) ? 1 : -1;
+    const int step_z = (dir.z > 0) ? 1 : -1;
+    const auto border = [](int cell, int step, double first) { return first + ((cell + ((step > 0) ? 1 : 0)) * CELL); };
+    double next_x = (std::abs(dir.x) > 1e-12) ? (border(x, step_x, first_x) - origin.x) / dir.x : 1e30;
+    double next_z = (std::abs(dir.z) > 1e-12) ? (border(z, step_z, first_z) - origin.z) / dir.z : 1e30;
+    double at = from;
+    while (at < std::min(to, best)) {
+      const double leave = std::min(next_x, next_z);
+      if (x >= 0 && z >= 0 && x < CELLS && z < CELLS) {
+        for (const uint32_t index : cells[(static_cast<size_t>(z) * CELLS) + static_cast<size_t>(x)]) {
+          if (index == own) continue;
+          const Blade& blade = blades[index];
+          const double closing = Dot(dir, blade.facing);
+          if (std::abs(closing) < 1e-12) continue;
+          const double hit = Dot(blade.foot - origin, blade.facing) / closing;
+          if (hit <= 1e-6 || hit >= best) continue;
+          const V3 on = origin + (dir * hit) - blade.foot;
+          const double up = Dot(on, blade.up);
+          if (up < 0 || up > blade.height || std::abs(Dot(on, blade.along)) > blade.half_width) continue;
+          best = hit, surface = 2, *which = index;
+        }
+      } else if ((x < 0 && step_x < 0) || (z < 0 && step_z < 0) || (x >= CELLS && step_x > 0) || (z >= CELLS && step_z > 0)) {
+        break;
+      }
+      at = leave;
+      if (next_x <= next_z) {
+        x += step_x, next_x += CELL / std::abs(dir.x);
+      } else {
+        z += step_z, next_z += CELL / std::abs(dir.z);
+      }
+    }
+    *t = best;
+    return surface;
+  }
+};
+
+int MakeMeadow(const std::string& folder, const std::string& recorded, double eye, double width, double height, double density, int rays) {
+  const auto camera_file = ReadFile(recorded + "\\camera.bin");
+  if (camera_file.size() != 480) return 3;
+  Camera camera;
+  std::memcpy(camera.data(), camera_file.data(), sizeof(camera));
+  const Matrix view = FromRegisters(camera, 1);
+  const Matrix inverse_view = Inverse(view);
+  const Matrix unproject = Inverse(FromRegisters(camera, 5));
+  const Matrix project = view * FromRegisters(camera, 5);
+  const V3 place = {inverse_view[3][0], inverse_view[3][1], inverse_view[3][2]};
+  const auto pixel_dir = [&](double x, double y) {
+    const std::array<double, 4> ndc = {((x + 0.5) / WIDTH * 2) - 1, 1 - ((y + 0.5) / HEIGHT * 2), 0.5, 1};
+    std::array<double, 4> seen = {};
+    for (int j = 0; j < 4; ++j) {
+      for (int i = 0; i < 4; ++i) seen[j] += ndc[i] * unproject[i][j];
+    }
+    std::array<double, 3> world = {};
+    for (int j = 0; j < 3; ++j) {
+      for (int i = 0; i < 3; ++i) world[j] += seen[i] / seen[3] * inverse_view[i][j];
+    }
+    return Unit({world[0], world[1], world[2]});
+  };
+  // A point's pixel, its depth buffer value and its view depth.
+  const auto to_screen = [&](V3 at) {
+    std::array<double, 4> clip = {};
+    for (int j = 0; j < 4; ++j) clip[j] = (at.x * project[0][j]) + (at.y * project[1][j]) + (at.z * project[2][j]) + project[3][j];
+    return std::array<double, 4>{((clip[0] / clip[3] * 0.5) + 0.5) * WIDTH - 0.5, ((clip[1] / clip[3] * -0.5) + 0.5) * HEIGHT - 0.5, clip[2] / clip[3], clip[3]};
+  };
+  const V3 ahead = pixel_dir((WIDTH / 2.0) - 0.5, (HEIGHT / 2.0) - 0.5);
+  const V3 level = Unit({ahead.x, 0, ahead.z});
+  Meadow meadow;
+  meadow.ground = place.y - eye;
+  meadow.first_x = place.x + (level.x * 40) - (Meadow::CELL * Meadow::CELLS / 2);
+  meadow.first_z = place.z + (level.z * 40) - (Meadow::CELL * Meadow::CELLS / 2);
+  std::mt19937_64 rng(977);
+  std::uniform_real_distribution<double> uniform(0, 1);
+  constexpr double EDGE = Meadow::CELL * Meadow::CELLS;
+  for (int i = 0; i < static_cast<int>(density * EDGE * EDGE); ++i) {
+    const double turn = 2 * PI * uniform(rng);
+    const double lean = 0.25 * uniform(rng);
+    Blade blade = {.foot = {meadow.first_x + (EDGE * uniform(rng)), meadow.ground, meadow.first_z + (EDGE * uniform(rng))},
+                   .along = {std::cos(turn), 0, std::sin(turn)},
+                   .half_width = 0.5 * width,
+                   .height = height * (0.6 + (0.4 * uniform(rng)))};
+    // Nothing right before the lens.
+    if (std::hypot(blade.foot.x - place.x, blade.foot.z - place.z) < 1) continue;
+    const V3 side = {-blade.along.z, 0, blade.along.x};
+    blade.up = Unit({side.x * std::sin(lean), std::cos(lean), side.z * std::sin(lean)});
+    blade.facing = Cross(blade.along, blade.up);
+    meadow.Add(blade);
+  }
+  const size_t count = size_t{WIDTH} * HEIGHT;
+  std::vector<float> depth(count, 1.f);
+  std::vector<uint32_t> light(count);
+  std::vector<std::array<float, 4>> normal(count, {0.5f, 1.f, 0.5f, 0.f});
+  std::vector<uint8_t> surface(count);
+  constexpr uint32_t ONE = 15u << 6;
+  constexpr uint32_t BLADE_LIGHT = ONE | ((15u << 5) << 22);
+  constexpr uint32_t GROUND_LIGHT = (ONE << 11) | ((15u << 5) << 22);
+  Parallel(0, 1, [&](UINT first, UINT step) {
+    for (UINT y = first; y < HEIGHT; y += step) {
+      for (UINT x = 0; x < WIDTH; ++x) {
+        double t = 0;
+        uint32_t which = 0;
+        const V3 dir = pixel_dir(x, y);
+        const int hit = meadow.Hit(place, dir, -1, &t, &which);
+        if (hit == 0 || t > 3000) continue;
+        const size_t i = (size_t{y} * WIDTH) + x;
+        surface[i] = static_cast<uint8_t>(hit);
+        depth[i] = static_cast<float>(std::round(to_screen(place + (dir * t))[2] * 16777215.0) / 16777215.0);
+        light[i] = (hit == 2) ? BLADE_LIGHT : GROUND_LIGHT;
+      }
+    }
+  });
+  constexpr UINT STRIDE = 4;
+  constexpr UINT COLUMNS = TRACE_WIDTH / STRIDE;
+  constexpr UINT ROWS = TRACE_HEIGHT / STRIDE;
+  std::vector<std::array<float, 6>> exact(size_t{COLUMNS} * ROWS);
+  const double projection_y = FromRegisters(camera, 5)[1][1];
+  Parallel(0, 1, [&](UINT first, UINT step) {
+    std::uniform_real_distribution<double> number(0, 1);
+    for (UINT k = first; k < exact.size(); k += step) {
+      const UINT x = (((k % COLUMNS) * STRIDE) + (STRIDE / 2)) * SCALE;
+      const UINT y = (((k / COLUMNS) * STRIDE) + (STRIDE / 2)) * SCALE;
+      double t = 0;
+      uint32_t which = 0;
+      const V3 dir = pixel_dir(x, y);
+      const int own = meadow.Hit(place, dir, -1, &t, &which);
+      if (own == 0) continue;
+      const V3 p = place + (dir * t) + V3{0, 1e-6, 0};
+      const int64_t own_blade = (own == 2) ? static_cast<int64_t>(which) : -1;
+      const double reach = 20 * 0.5 * HEIGHT * projection_y / to_screen(p)[3];
+      std::mt19937_64 random(k + 1);
+      std::array<double, 6> sums = {};
+      for (int ray = 0; ray < rays; ++ray) {
+        const double r1 = number(random);
+        const double r2 = number(random);
+        const V3 out = {std::sqrt(r1) * std::cos(2 * PI * r2), std::sqrt(1 - r1), std::sqrt(r1) * std::sin(2 * PI * r2)};
+        double far_t = 0;
+        uint32_t other = 0;
+        const int hit = meadow.Hit(p, out, own_blade, &far_t, &other);
+        if (hit == 0) continue;
+        const size_t kind = (hit == 2) ? 0 : 1;
+        sums[4 + kind] += 1;
+        const V3 q = p + (out * far_t);
+        const auto screen = to_screen(q);
+        if (!(screen[3] > 0) || screen[0] < 0 || screen[1] < 0 || screen[0] > WIDTH - 1 || screen[1] > HEIGHT - 1) continue;
+        if (std::hypot(screen[0] - x, screen[1] - y) > reach) continue;
+        const V3 way = q - place;
+        const double length = Length(way);
+        double seen_t = 0;
+        uint32_t seen = 0;
+        const int first_hit = meadow.Hit(place, way * (1 / length), -1, &seen_t, &seen);
+        if (first_hit != hit || seen_t < length * (1 - 1e-6)) continue;
+        sums[kind] += 1;
+        if (hit == 1 || (Dot(meadow.blades[other].facing, out) > 0) == (Dot(meadow.blades[other].facing, way) > 0)) sums[2 + kind] += 1;
+      }
+      for (size_t i = 0; i < 6; ++i) exact[k][i] = static_cast<float>(sums[i] / rays);
+    }
+  });
+  const auto write = [&](const char* name, const void* data, size_t bytes) {
+    std::ofstream(folder + "\\" + name, std::ios::binary).write(static_cast<const char*>(data), static_cast<std::streamsize>(bytes));
+  };
+  write("camera.bin", camera_file.data(), camera_file.size());
+  write("light.bin", light.data(), count * 4);
+  write("normal.bin", normal.data(), count * 16);
+  write("depth.bin", depth.data(), count * 4);
+  write("surface.bin", surface.data(), count);
+  write("exact.bin", exact.data(), exact.size() * sizeof(exact[0]));
+  std::printf("%zu blades; of the pixels %.3f blades, %.3f ground\n", meadow.blades.size(), static_cast<double>(std::count(surface.begin(), surface.end(), uint8_t{2})) / count,
+              static_cast<double>(std::count(surface.begin(), surface.end(), uint8_t{1})) / count);
+  return 0;
+}
+
+// --arms <file>: more arms, each "#arm <name>", "#base A" (its own steps and levels), "#base SSRT3" (with its weights) or "#base A plane" (A
+// with the depth buffer's own plane as a sample's normal), then edits "#file <name>", "#from", lines, "#to", lines; "#end".
+bool ArmsFrom(const std::string& path, const std::map<std::string, Arm>& bases, std::vector<Arm>* arms) {
+  std::ifstream file(path);
+  std::vector<std::array<std::string, 3>> edits;
+  std::string line, arm_name, base;
+  static std::vector<std::string> names;  // Mutation keeps a pointer
+  names.reserve(64);
+  int into = -1;
+  while (std::getline(file, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (line.starts_with("#arm ")) {
+      arm_name = line.substr(5), edits.clear(), into = -1;
+    } else if (line.starts_with("#base ")) {
+      base = line.substr(6);
+    } else if (line.starts_with("#file ")) {
+      edits.push_back({line.substr(6), "", ""}), into = -1;
+    } else if (line == "#from" || line == "#to") {
+      into = (line == "#from") ? 1 : 2;
+    } else if (line == "#end") {
+      if (!bases.contains(base)) return false;
+      Arm arm = bases.at(base);
+      arm.name = arm_name;
+      for (const auto& edit : edits) {
+        names.push_back(edit[0]);
+        arm.mutations.push_back({names.back().c_str(), edit[1], edit[2]});
+      }
+      bool found = true;
+      arm.shader = PixelShader(Compile("light_bounce_trace.ps_5_0.hlsl", "ps_5_0", arm.mutations, &found));
+      Invalid(arm.shader != nullptr && found, "source text of %s found and compiled", arm.name.c_str());
+      if (!arm.shader) return false;
+      arms->push_back(arm);
+    } else if (into > 0) {
+      edits.back()[static_cast<size_t>(into)] += line + "\n";
+    }
+  }
+  return true;
+}
+
 int main(int argc, char** argv) {
   if (argc < 2) {
     std::printf("usage: tests.exe <shader snapshot folder> [--frames N] [--blocks letters] [--scene N] [--first] [--shipped <folder> [--frame <folder>] [--dense [--steps [--time N]]]]\n");
@@ -2527,6 +2801,9 @@ int main(int argc, char** argv) {
   bool lines = false;
   bool exact = false;
   bool edges = false;
+  bool facing = false;
+  std::string meadow;                                          // --meadow
+  std::array<double, 4> blades = {1.5, 0.03, 0.5, 60};  // --blades: the eye over the ground, a blade's width and height, blades a square metre
   int exact_rays = 1024;
   std::string ssrt3_file;
   std::string ssrt3_stand_in;
@@ -2557,6 +2834,11 @@ int main(int argc, char** argv) {
     if (arg == "--exact") exact = true;
     if (arg == "--arms" && i + 1 < argc) arms_file = argv[++i];
     if (arg == "--edges") edges = true;
+    if (arg == "--facing") facing = true;
+    if (arg == "--meadow" && i + 1 < argc) meadow = argv[++i];
+    if (arg == "--blades" && i + 4 < argc) {
+      for (double& value : blades) value = std::atof(argv[++i]);
+    }
     if (arg == "--fix" && i + 1 < argc) fix = std::atoi(argv[++i]);
     if (arg == "--rays" && i + 1 < argc) exact_rays = std::atoi(argv[++i]);
     if (arg == "--ssrt3" && i + 2 < argc) ssrt3_file = argv[i + 1], ssrt3_stand_in = argv[i + 2], i += 2;
@@ -2574,6 +2856,7 @@ int main(int argc, char** argv) {
   if (!gate_run) std::printf("SMOKE (frames %u, blocks %s%s): not a gate run\n", frames, blocks.c_str(), first_only ? ", first scenes" : "");
   const auto skipped = [&](size_t scene) { return only_scene >= 0 && scene != static_cast<size_t>(only_scene); };
   if (exact) return Exact();
+  if (!meadow.empty()) return MakeMeadow(meadow, recorded, blades[0], blades[1], blades[2], blades[3], exact_rays);
   if (tw_test::Warp()) {
     std::printf("RENODX_TW_TEST_WARP is set: this test runs on the graphics card only\n");
     return 3;
@@ -3100,40 +3383,9 @@ int main(int argc, char** argv) {
       Invalid(arm.shader != nullptr && found, "source text of %s found and compiled", arm.name.c_str());
       if (!arm.shader) return 3;
     }
-    // --arms <file>: more arms, each "#arm <name>", "#base A" (its own steps and levels) or "#base SSRT3" (with its weights), then edits
-    // "#file <name>", "#from", lines, "#to", lines; "#end".
-    if (!arms_file.empty()) {
-      std::ifstream file(arms_file);
-      std::vector<std::array<std::string, 3>> edits;
-      std::string line, arm_name, base;
-      static std::vector<std::string> names;  // Mutation keeps a pointer
-      names.reserve(64);
-      int into = -1;
-      while (std::getline(file, line)) {
-        if (!line.empty() && line.back() == '\r') line.pop_back();
-        if (line.starts_with("#arm ")) {
-          arm_name = line.substr(5), edits.clear(), into = -1;
-        } else if (line.starts_with("#base ")) {
-          base = line.substr(6);
-        } else if (line.starts_with("#file ")) {
-          edits.push_back({line.substr(6), "", ""}), into = -1;
-        } else if (line == "#from" || line == "#to") {
-          into = (line == "#from") ? 1 : 2;
-        } else if (line == "#end") {
-          Arm arm = {.name = arm_name, .mutations = (base == "A") ? arms[1].mutations : as_ssrt3, .light = (base == "A") ? LightForm::LEVELS_PICKED : LightForm::MEAN};
-          for (const auto& edit : edits) {
-            names.push_back(edit[0]);
-            arm.mutations.push_back({names.back().c_str(), edit[1], edit[2]});
-          }
-          bool found = true;
-          arm.shader = PixelShader(Compile("light_bounce_trace.ps_5_0.hlsl", "ps_5_0", arm.mutations, &found));
-          Invalid(arm.shader != nullptr && found, "source text of %s found and compiled", arm.name.c_str());
-          if (!arm.shader) return 3;
-          arms.push_back(arm);
-        } else if (into > 0) {
-          edits.back()[static_cast<size_t>(into)] += line + "\n";
-        }
-      }
+    if (!arms_file.empty()
+        && !ArmsFrom(arms_file, {{"A", arms[1]}, {"SSRT3", Arm{.mutations = as_ssrt3}}}, &arms)) {
+      return 3;
     }
     Ssrt3 ssrt3;
     if (!ssrt3.Load(ssrt3_file, ssrt3_stand_in)) return 3;
@@ -3266,6 +3518,64 @@ int main(int argc, char** argv) {
       compare(prepared, room.radius, reference.texels, reference.surface, Values(reference, DISK_VIS, false, NORMAL_LUMINANCE));
     }
     std::printf("SSRT3: %d INVALID  [%.0f s]\n", invalid, elapsed());
+    return (invalid == 0) ? 0 : 1;
+  }
+
+  // --facing: which samples face a texel. Today's form, A and --arms' on a recorded frame or a meadow, each without and with Back-Face
+  // Rejection: every trace texel's mean bounce (float rgb), and on a recorded frame the rays' over its surface (from both sides, from the
+  // camera's), into --pictures' folder.
+  if (facing) {
+    if (pictures.empty() || recorded.empty()) return 3;
+    const Mutation seen = {P.file, P.from, "if (!(delta_length > 1e-4f) || asfloat(t_prepared_geometry.Load(int3(sample_texel, level)).x) == 1.f) continue;"};
+    std::vector<Arm> arms = {{.name = "today", .mutations = {}}, {.name = "A", .mutations = {F1, seen, DENSITY}, .light = LightForm::LEVELS_PICKED}};
+    for (Arm& arm : arms) {
+      bool found = true;
+      arm.shader = PixelShader(Compile("light_bounce_trace.ps_5_0.hlsl", "ps_5_0", arm.mutations, &found));
+      Invalid(arm.shader != nullptr && found, "source text of %s found and compiled", arm.name.c_str());
+      if (!arm.shader) return 3;
+    }
+    const Arm plane = {.mutations = {F1, seen, DENSITY, S_RECEIVER_VIEW, S_RECEIVER}, .inputs = Inputs::PLANE, .light = LightForm::LEVELS_PICKED};
+    if (!arms_file.empty() && !ArmsFrom(arms_file, {{"A", arms[1]}, {"A plane", plane}}, &arms)) return 3;
+    if (compile_only) {
+      std::printf("COMPILED: %d INVALID  [%.0f s]\n", invalid, elapsed());
+      return (invalid == 0) ? 0 : 1;
+    }
+    recorded_camera = ReadFile(recorded + "\\camera.bin");
+    const auto light_file = ReadFile(recorded + "\\light.bin");
+    const auto normal_file = ReadFile(recorded + "\\normal.bin");
+    const auto depth_file = ReadFile(recorded + "\\depth.bin");
+    const size_t count = size_t{WIDTH} * HEIGHT;
+    if (recorded_camera.size() != 480 || light_file.size() != count * 4 || normal_file.size() != count * 16 || depth_file.size() != count * 4) return 3;
+    const Texture light = Make(WIDTH, HEIGHT, DXGI_FORMAT_R11G11B10_FLOAT, 1, light_file.data());
+    const Texture normal = Make(WIDTH, HEIGHT, RGBA32, 1, normal_file.data());
+    const Texture depth = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, 1, depth_file.data());
+    const Prepared prepared = PrepareFrom({{40, light.srv.Get()}, {42, normal.srv.Get()}, {45, depth.srv.Get()}}, 0, passes);
+    std::vector<size_t> every(size_t{TRACE_WIDTH} * TRACE_HEIGHT);
+    std::iota(every.begin(), every.end(), size_t{0});
+    const auto write = [&](const std::string& file, const std::vector<std::array<double, 3>>& mean) {
+      std::vector<std::array<float, 3>> grid;
+      for (const auto& value : mean) grid.push_back({static_cast<float>(value[0]), static_cast<float>(value[1]), static_cast<float>(value[2])});
+      std::ofstream(pictures + "\\" + file + ".bin", std::ios::binary)
+          .write(reinterpret_cast<const char*>(grid.data()), static_cast<std::streamsize>(grid.size() * sizeof(grid[0])));
+    };
+    for (const Arm& arm : arms) {
+      for (const Config& config : {SHIPPED, SHIPPED_BACKFACE, OFF_OFF, OFF_ON}) {
+        const auto traced = Trace(prepared, passes, arm.shader.Get(), arm.inputs, Settings(20, config.thickness, 32, config.auto_thickness, config.backface), every, arm.light);
+        Invalid(traced.finite, "%s, %s: finite", arm.name.c_str(), config.name);
+        write(arm.name + (config.auto_thickness ? " shipped" : " hand") + (config.backface ? " on" : " off"), traced.mean);
+      }
+    }
+    if (!std::ifstream(recorded + "\\exact.bin").good()) {
+      Camera camera;
+      std::memcpy(camera.data(), recorded_camera.data(), sizeof(camera));
+      const auto lit = SurfaceLight(FrameView(camera, light_file, normal_file, depth_file), every, 20, exact_rays);
+      for (const int side : {0, 1}) {
+        std::vector<std::array<double, 3>> one;
+        for (const auto& value : lit) one.push_back(value[static_cast<size_t>(side)]);
+        write((side == 0) ? "exact both sides" : "exact camera side", one);
+      }
+    }
+    std::printf("FACING: %d INVALID  [%.0f s]\n", invalid, elapsed());
     return (invalid == 0) ? 0 : 1;
   }
 
