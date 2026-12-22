@@ -90,6 +90,12 @@ constexpr float LIGHT_BOUNCE_RANGE_MAX = 50.f;
 constexpr float PATH_BOUNCES_DEFAULT = 1.f;
 // Ray-Traced AO Range's default, metres: NVIDIA's (R-2000) [NV: RTXPT 1.9.0 SampleUI.h:365 AORadius]. Before: 6 m.
 constexpr float AMBIENT_RANGE_DEFAULT = 50.f;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+// SHaRC with Path Tracing [NV: RTXPT 1.9.0 SampleUI.h:359 RadianceCacheMode; dxvk-remix rtx_options.h:498 IntegrateIndirectMode::SHaRC].
+constexpr float SHARC_DEFAULT = 1.f;
+#else
+constexpr float SHARC_DEFAULT = 0.f;
+#endif
 
 // The settings as the addon's sliders hold them (in the anti-aliasing section: with DLAA / DLSS).
 struct Sliders {
@@ -119,7 +125,7 @@ struct Sliders {
   float river_mirror = 0.f;        // River Mirror in Rays (graphics_page.hpp's row): 0 the game's 15 %, 1 real water's 2 %
   float keep_seen_casters = 0.f;   // Keep Buildings and Trees Out of View (graphics_page.hpp's row)
   float path_ser = 0.f;
-  float sharc = 0.f;
+  float sharc = SHARC_DEFAULT;
   float sharc_depth = 0.f;  // Radiance Cache Depth: 0 SHaRC's 2, 1 3
   float sharc_detail = 2.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
   float reuse_lean = 1.f;
@@ -3189,7 +3195,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .key = "RayTracedSharc",
           .binding = &sliders->sharc,
           .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
-          .default_value = 0.f,
+          .default_value = SHARC_DEFAULT,
           .label = "SHaRC Radiance Cache (Experimental)",
           .section = section,
           .tooltip = SHARC_READY ? "With Path Tracing: NVIDIA's SHaRC for the light of what the screen does not show,\n"
