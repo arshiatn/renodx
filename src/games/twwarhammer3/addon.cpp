@@ -832,7 +832,9 @@ bool OnCopyTextureRegion(
     reshade::api::resource source, uint32_t source_subresource, const reshade::api::subresource_box* source_box,
     reshade::api::resource dest, uint32_t dest_subresource, const reshade::api::subresource_box* dest_box,
     reshade::api::filter_mode) {
-  if (source_subresource != 0u || dest_subresource != 0u || dest_box != nullptr) return false;
+  if (source_subresource != 0u || dest_subresource != 0u) return false;
+  // Since ReShade 6.9 a copy with a source box brings its destination box at the origin too, not only elsewhere.
+  if (dest_box != nullptr && (dest_box->left != 0 || dest_box->top != 0 || dest_box->front != 0)) return false;
   return TryCopy(cmd_list, source, dest, source_box);
 }
 
