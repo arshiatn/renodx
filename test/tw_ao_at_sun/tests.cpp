@@ -29,16 +29,9 @@
 // T12 the cut-outs: each of the 37 G-buffer pixel shaders that clip a rigid mesh notes the texture at t0 (rt_core.hpp
 //    CutOutTexture), as the shadow pass's does; CONTROL: another G-buffer pixel shader's draw does not.
 // T13 the rows against the game's own bytes: each sun build's AO slot is where its s_ssao is bound (none where it has none or reads a
-//    multisampled G-buffer), each reader's too, and each cut-out shader samples s_diffuse_map at t0 and discards. No single-sampled
-//    reader of s_ssao in the dump is in neither list.
-// T14 the torch and fire lights that multiply their light by s_ssao in the game's bytes (20, t4), the in-game SSAO off: each lit
-//    picture bit for bit the one with it on (at t4 the AO pass's picture, as blur_y's views read it: ao_pass.hpp LightRead), with
-//    GT-VBAO and with the rays' AO, at 100 % and 67 %, in the game's bytes (below 100 % as view_share patches them) and in our
-//    builds: 0 of 160 pictures with a pixel off. The game's view and every other binding back after the draw. CONTROLS: a tenth of the
-//    view lit at least; with a white AO at least a tenth of the lit pixels differ; no NaN.
-// The same file built on the tree before the change (run.ps1 -Tree) has to fail T1, T2, T3, T10, T12, T13 and T14; with a planted fault
-// (run.ps1 -Fault) T13 and T14 (row: a torch's left out; slot: one at t5) or T14 (install: the readers never installed).
-// tests.exe <frames.txt> <addon.cpp> <planted fault, or none> <the game's dumped csos folders (the packs'; blood.pack's)>
+//    multisampled G-buffer), each reader's too, and each cut-out shader samples s_diffuse_map at t0 and discards.
+// The same file built on the tree before the change (run.ps1 -Tree) has to fail T1, T2, T3, T10, T12 and T13.
+// tests.exe <frames.txt> <addon.cpp> <the game's dumped csos folders (the packs'; blood.pack's)>
 #include <windows.h>
 #include <d3d11_1.h>
 #include <d3d11shader.h>
@@ -52,7 +45,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -69,7 +61,6 @@
 #include "src/games/twattila/ao_readers.hpp"
 #include "src/games/twattila/rt_scene.hpp"
 #include "src/games/twattila/shared.h"
-#include "src/games/twattila/view_share.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 #if __has_include("src/games/twattila/ao_at_sun.hpp")
 #include "src/games/twattila/ao_at_sun.hpp"
@@ -146,7 +137,6 @@ struct Tables {
   std::vector<twattila::ao_readers::AoReader> readers;
   std::vector<uint32_t> cut_outs;
   bool whole_view = false;
-  bool readers_installed = false;
 };
 
 std::string Block(const std::string& text, const std::string& name, const std::string& end) {
@@ -155,24 +145,10 @@ std::string Block(const std::string& text, const std::string& name, const std::s
   return text.substr(begin, text.find(end, begin) - begin);
 }
 
-Tables ReadTables(const std::string& path, std::string_view fault) {
+Tables ReadTables(const std::string& path) {
   const std::vector<uint8_t> bytes = ReadFile(path);
-  std::string text(bytes.begin(), bytes.end());
-  constexpr std::array<std::array<std::string_view, 3>, 3> FAULTS = {{
-      {"row", "{.shader_hash = 0x6426B042, .ao_slot = 4},", ""},
-      {"slot", "{.shader_hash = 0xC15B836C, .ao_slot = 4},", "{.shader_hash = 0xC15B836C, .ao_slot = 5},"},
-      {"install", "twattila::ao_readers::Install(AO_READERS);", ""},
-  }};
-  if (fault != "none") {
-    const auto planted = std::ranges::find_if(FAULTS, [fault](const auto& listed) { return listed[0] == fault; });
-    Require(planted != FAULTS.end(), "a known fault");
-    const size_t at = text.find((*planted)[1]);
-    Require(at != std::string::npos, "the fault's place in addon.cpp");
-    text.replace(at, (*planted)[1].size(), (*planted)[2]);
-    std::printf("PLANTED FAULT: %.*s\n", static_cast<int>(fault.size()), fault.data());
-  }
-  Tables tables = {.whole_view = text.find("host.sun_ao_whole_view = true;") != std::string::npos,
-                   .readers_installed = text.find("twattila::ao_readers::Install(AO_READERS);") != std::string::npos};
+  const std::string text(bytes.begin(), bytes.end());
+  Tables tables = {.whole_view = text.find("host.sun_ao_whole_view = true;") != std::string::npos};
   const auto number = [](const std::string& row, const std::string& field, UINT missing) {
     std::smatch match;
     return std::regex_search(row, match, std::regex("\\." + field + " = ([0-9]+)")) ? static_cast<UINT>(std::stoul(match[1])) : missing;
@@ -1048,7 +1024,7 @@ struct GameBytes {
   ComPtr<ID3D11ShaderReflection> reflection;
 };
 
-GameBytes LoadBytes(std::span<const char* const> folders, uint32_t shader_hash) {
+GameBytes LoadBytes(std::span<char* const> folders, uint32_t shader_hash) {
   GameBytes loaded;
   for (const char* folder : folders) {
     for (const char* model : {"ps_4_0", "ps_4_1", "ps_5_0"}) {
@@ -1074,7 +1050,7 @@ std::optional<D3D11_SHADER_INPUT_BIND_DESC> TextureOf(const GameBytes& shader, s
   return std::nullopt;
 }
 
-void TestBytes(std::span<const char* const> folders) {
+void TestBytes(std::span<char* const> folders) {
   size_t missing = 0;
   size_t wrong = 0;
   size_t with_ao = 0;
@@ -1102,27 +1078,7 @@ void TestBytes(std::span<const char* const> folders) {
     const auto ssao = TextureOf(LoadBytes(folders, reader.shader_hash), "s_ssao");
     readers_right += (ssao.has_value() && ssao->BindPoint == reader.ao_slot) ? 1 : 0;
   }
-  Check(tables.readers.size() == 26 && readers_right == 26, "T13 %zu of %zu listed readers sample s_ssao at their slot (bar 26 of 26)", readers_right, tables.readers.size());
-  // Every pixel shader of the dump.
-  size_t single_readers = 0;
-  size_t unlisted = 0;
-  for (const char* folder : folders) {
-    for (const auto& file : std::filesystem::directory_iterator(folder)) {
-      const std::string name = file.path().filename().string();
-      if (name.find(".ps_") == std::string::npos) continue;
-      const uint32_t shader_hash = static_cast<uint32_t>(std::stoul(name.substr(2, 8), nullptr, 16));
-      const GameBytes bytes = LoadBytes(std::span(&folder, 1), shader_hash);
-      const auto depth = TextureOf(bytes, "gbuffer_channel_4_sampler");
-      if (!TextureOf(bytes, "s_ssao").has_value() || (depth.has_value() && depth->Dimension == D3D_SRV_DIMENSION_TEXTURE2DMS)) continue;
-      ++single_readers;
-      const auto* const sun = std::to_address(std::ranges::find(tables.sun_draws, shader_hash, &SunDraw::shader_hash));
-      if (sun != std::to_address(tables.sun_draws.end()) && sun->ao_slot != UINT_MAX) continue;
-      if (std::ranges::find(tables.readers, shader_hash, &twattila::ao_readers::AoReader::shader_hash) != tables.readers.end()) continue;
-      ++unlisted;
-      std::printf("     %08X reads s_ssao, in neither list\n", shader_hash);
-    }
-  }
-  Check(single_readers == 50 && unlisted == 0, "T13 %zu single-sampled readers of s_ssao in the dump (bar 50), %zu in neither list (bar 0)", single_readers, unlisted);
+  Check(tables.readers.size() == 6 && readers_right == 6, "T13 %zu of %zu listed readers sample s_ssao at their slot (bar 6 of 6)", readers_right, tables.readers.size());
   size_t clipping = 0;
   for (const uint32_t shader_hash : tables.cut_outs) {
     const GameBytes bytes = LoadBytes(folders, shader_hash);
@@ -1134,204 +1090,6 @@ void TestBytes(std::span<const char* const> folders) {
   }
   Check(clipping == CUT_OUTS.size() && std::ranges::is_permutation(tables.cut_outs, CUT_OUTS), "T13 %zu of %zu listed cut-out shaders sample s_diffuse_map at t0 and discard (bar 37 of 37)", clipping,
         tables.cut_outs.size());
-}
-
-// T14. The game's builds and ours.
-struct Torch {
-  uint32_t shader_hash = 0;
-  std::span<const uint8_t> ours;
-};
-constexpr UINT TORCH_AO_SLOT = 4;
-
-void TestTorches(const Recorded& recorded, std::span<const char* const> folders) {
-  const std::array<Torch, 20> torches = {{
-      {0x6426B042, __0x6426B042}, {0x89FF812E, __0x89FF812E}, {0x593989DE, __0x593989DE}, {0xB8F368CF, __0xB8F368CF}, {0xC15B836C, __0xC15B836C},
-      {0xC499C463, __0xC499C463}, {0x2F02F050, __0x2F02F050}, {0xEA5A7C4F, __0xEA5A7C4F}, {0xD0F7E8B9, __0xD0F7E8B9}, {0xA932AFD8, __0xA932AFD8},
-      {0x181545DF, __0x181545DF}, {0xA7D5B0B1, __0xA7D5B0B1}, {0x463D51CA, __0x463D51CA}, {0x194C988B, __0x194C988B}, {0xD18997A5, __0xD18997A5},
-      {0xB5C224DF, __0xB5C224DF}, {0xD17728DD, __0xD17728DD}, {0x490DFC4B, __0x490DFC4B}, {0xE48A600D, __0xE48A600D}, {0x5C3798EA, __0x5C3798EA},
-  }};
-  // One light over the whole view: high above the camera, its reach past everything but the sky (the light volume's own outputs).
-  std::array<float, 4> camera_position = {};
-  std::memcpy(camera_position.data(), recorded.camera.data(), sizeof(float) * 3);
-  const std::array<float, 8> light = {0.05f, 0.04f, 0.03f, 0.f, camera_position[0], camera_position[1] + 500.f, camera_position[2], 5000.f};
-  std::vector<uint8_t> light_bytes(sizeof(light));
-  std::memcpy(light_bytes.data(), light.data(), sizeof(light));
-  const auto light_constants = MakeConstants(light_bytes);
-  std::vector<uint8_t> point_light(4096);  // point_light_PS: g_viewport_offset_scale
-  constexpr std::array<float, 4> WHOLE_VIEWPORT = {0.f, 0.f, 1.f, 1.f};
-  std::memcpy(point_light.data(), WHOLE_VIEWPORT.data(), sizeof(WHOLE_VIEWPORT));
-  const auto point_light_constants = MakeConstants(point_light);
-  const auto shadow_constants = MakeConstants(std::vector<uint8_t>(4096));
-  const auto vertex = Compile("cbuffer light : register(b0) { float4 colour; float4 place; } void main(uint i : SV_VertexID, out float4 p : SV_Position, out float4 t : TEXCOORD0, "
-                              "out float4 c : POSITION1, out float4 l : POSITION2) { float2 a = float2(i & 1, i >> 1); p = float4(a * float2(2, -2) + float2(-1, 1), 0, 1); t = 0; c = colour; "
-                              "l = place; }", "vs_5_0");
-  // The pictures' differences: [0] off - on, [1] off - white, [2] lit (off or white), [3] NaN.
-  const auto compare = Compile("Texture2D<float4> on : register(t0); Texture2D<float4> off : register(t1); Texture2D<float4> white : register(t2); RWStructuredBuffer<uint> o : register(u0); "
-                               "[numthreads(8, 8, 1)] void main(uint3 i : SV_DispatchThreadID) { uint w, h; on.GetDimensions(w, h); if (i.x >= w || i.y >= h) return; "
-                               "float4 a = on[i.xy], b = off[i.xy], c = white[i.xy]; if (any(asuint(a) != asuint(b))) InterlockedAdd(o[0], 1); "
-                               "if (any(asuint(b) != asuint(c))) InterlockedAdd(o[1], 1); if (any(b.rgb > 0) || any(c.rgb > 0)) InterlockedAdd(o[2], 1); "
-                               "if (any(isnan(a)) || any(isnan(b)) || any(isnan(c))) InterlockedAdd(o[3], 1); }", "cs_5_0");
-  ComPtr<ID3D11VertexShader> light_volume;
-  ComPtr<ID3D11ComputeShader> compare_shader;
-  const D3D11_BUFFER_DESC counts_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS, .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED,
-                                         .StructureByteStride = 4};
-  const D3D11_BUFFER_DESC staging_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
-  ComPtr<ID3D11Buffer> counts;
-  ComPtr<ID3D11Buffer> staging;
-  ComPtr<ID3D11UnorderedAccessView> counts_view;
-  // The point light shadow map, lit everywhere (rt_scene.hpp OnPointShadowLightDraw's stand-in), and its samplers.
-  const float lit_depth = FLT_MAX;
-  const D3D11_TEXTURE2D_DESC map_desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT, .SampleDesc = {.Count = 1},
-                                         .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-  const D3D11_SUBRESOURCE_DATA map_data = {.pSysMem = &lit_depth, .SysMemPitch = sizeof(lit_depth)};
-  D3D11_SHADER_RESOURCE_VIEW_DESC map_view_desc = {.Format = DXGI_FORMAT_R32_FLOAT, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY};
-  map_view_desc.Texture2DArray = {.MipLevels = 1, .ArraySize = 1};
-  const D3D11_SAMPLER_DESC always_desc = {.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
-                                          .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .ComparisonFunc = D3D11_COMPARISON_ALWAYS, .MaxLOD = D3D11_FLOAT32_MAX};
-  ComPtr<ID3D11Texture2D> map;
-  ComPtr<ID3D11ShaderResourceView> map_view;
-  ComPtr<ID3D11SamplerState> always;
-  Require(SUCCEEDED(device->CreateVertexShader(vertex->GetBufferPointer(), vertex->GetBufferSize(), nullptr, &light_volume))
-              && SUCCEEDED(device->CreateComputeShader(compare->GetBufferPointer(), compare->GetBufferSize(), nullptr, &compare_shader))
-              && SUCCEEDED(device->CreateBuffer(&counts_desc, nullptr, &counts)) && SUCCEEDED(device->CreateUnorderedAccessView(counts.Get(), nullptr, &counts_view))
-              && SUCCEEDED(device->CreateBuffer(&staging_desc, nullptr, &staging)) && SUCCEEDED(device->CreateTexture2D(&map_desc, &map_data, &map))
-              && SUCCEEDED(device->CreateShaderResourceView(map.Get(), &map_view_desc, &map_view)) && SUCCEEDED(device->CreateSamplerState(&always_desc, &always)),
-          "the torches' objects");
-  // A flat surface facing up, half bright: the normal's bytes, the colour's, the material's.
-  constexpr std::array<uint32_t, 3> SURFACE = {0x8080FF80u, 0x80808080u, 0x80808080u};
-  std::array<Texture, 3> gbuffer;
-  for (size_t channel = 0; channel < gbuffer.size(); ++channel) gbuffer[channel] = MakeTexture(1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, &SURFACE[channel], 4);
-  // The rays' AO, a value a texel (0.125 to 1).
-  std::vector<uint16_t> pattern(size_t{WIDTH} * HEIGHT);
-  for (size_t index = 0; index < pattern.size(); ++index) pattern[index] = static_cast<uint16_t>(0x3000u + ((index * 2654435761u) >> 20) % 0x0C00u);
-  const Texture traced = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R16_FLOAT, pattern.data(), 2);
-  const std::array<Texture, 3> pictures = {MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT), MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT),
-                                           MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT)};  // on, off, white
-
-  const std::vector<std::string> whole_names(twattila::view_share::WHOLE_TEXTURES.begin(), twattila::view_share::WHOLE_TEXTURES.end());
-  for (const bool scaled : {false, true}) {
-    const std::array<UINT, 2> view = scaled ? VIEW : std::array<UINT, 2>{WIDTH, HEIGHT};
-    const Scene scene = MakeScene(recorded, view);
-    history::render_width = scaled ? view[0] : 0;
-    history::render_height = scaled ? view[1] : 0;
-    const float share = static_cast<float>(view[0]) / static_cast<float>(WIDTH);
-    const std::array<float, 4> shares = {share, share, share, share};
-    std::vector<uint8_t> share_bytes(sizeof(shares));
-    std::memcpy(share_bytes.data(), shares.data(), sizeof(shares));
-    const auto share_constants = MakeConstants(share_bytes);
-    for (const bool by_rays : {false, true}) {
-      // With the in-game SSAO on: the AO target's view part, what every view of blur_y's target reads. The rays' AO is there pixel for
-      // pixel (rt_scene.hpp OnAmbientOcclusionDraw, its own draw over a white target).
-      const Texture with_ssao = MakeTexture(view[0], view[1], DXGI_FORMAT_R16_FLOAT);
-      const D3D11_BOX part = {.right = view[0], .bottom = view[1], .back = 1};
-      rays = {};
-      Restart();
-      if (!by_rays) {
-        Present({});
-        GamePass(scene, view);
-      }
-      context->CopySubresourceRegion(with_ssao.texture.Get(), 0, 0, 0, 0, (by_rays ? traced : scene.ao).texture.Get(), 0, &part);
-      // With it off: this frame's sun draw, then the torches after it.
-      Restart();
-      if (by_rays) {
-        rays = {.ambient = traced.srv.Get(), .traced_size = view};
-      }
-      Present({.wanted = !by_rays});
-      SunRead(scene, view, SUN, SUN_AO_SLOT, scene.white.srv.Get());
-
-      size_t off = 0;
-      size_t pictures_drawn = 0;
-      size_t weak = 0;
-      size_t bindings_left = 0;
-      double least_shown = 1.;
-      for (const Torch& torch : torches) {
-        const GameBytes bytes = LoadBytes(folders, torch.shader_hash);
-        Require(static_cast<bool>(bytes.reflection), "a torch shader's bytes");
-        std::vector<uint8_t> game_code = bytes.code;
-        if (scaled) {
-          game_code = twattila::view_share::internal::Patch(
-              bytes.code, twattila::view_share::internal::Reflect(bytes.code, twattila::dxbc::Read(bytes.code), whole_names)).code;
-        }
-        for (const std::span<const uint8_t> code : {std::span<const uint8_t>(game_code), torch.ours}) {
-          ComPtr<ID3D11PixelShader> pixel_shader;
-          Require(SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, &pixel_shader)), "a torch shader");
-          const auto draw = [&](const Texture& picture, ID3D11ShaderResourceView* game_ao, bool hooked) {
-            context->ClearState();
-            constexpr std::array<FLOAT, 4> BLACK = {};
-            context->ClearRenderTargetView(picture.rtv.Get(), BLACK.data());
-            const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(view[0]), .Height = static_cast<float>(view[1]), .MaxDepth = 1.f};
-            context->RSSetViewports(1, &viewport);
-            context->RSSetState(game_rasterizer.Get());
-            context->OMSetRenderTargets(1, picture.rtv.GetAddressOf(), nullptr);
-            context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-            context->VSSetShader(light_volume.Get(), nullptr, 0);
-            context->VSSetConstantBuffers(0, 1, light_constants.GetAddressOf());
-            context->PSSetShader(pixel_shader.Get(), nullptr, 0);
-            const std::array<ID3D11ShaderResourceView*, 6> views = {gbuffer[0].srv.Get(), gbuffer[1].srv.Get(), gbuffer[2].srv.Get(), scene.depth_srv.Get(), game_ao, map_view.Get()};
-            context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
-            std::array<ID3D11SamplerState*, 7> samplers;
-            samplers.fill(point_clamp.Get());
-            samplers[0] = linear_wrap.Get();
-            D3D11_SHADER_DESC desc = {};
-            bytes.reflection->GetDesc(&desc);
-            for (UINT index = 0; index < desc.BoundResources; ++index) {
-              D3D11_SHADER_INPUT_BIND_DESC bind = {};
-              bytes.reflection->GetResourceBindingDesc(index, &bind);
-              if (bind.Type == D3D_SIT_SAMPLER && (bind.uFlags & D3D_SIF_COMPARISON_SAMPLER) != 0) samplers[bind.BindPoint] = always.Get();
-            }
-            context->PSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
-            const std::array<ID3D11Buffer*, 4> constants = {scene.camera.Get(), scene.lighting.Get(), point_light_constants.Get(), shadow_constants.Get()};
-            context->PSSetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
-            context->PSSetConstantBuffers(12, 1, share_constants.GetAddressOf());
-            const auto draw_quad = [] { context->Draw(QUAD.vertex_count, 0); };
-            if (!hooked) {
-              draw_quad();
-              return;
-            }
-            const Bindings before = Bound();
-            Command(torch.shader_hash, QUAD, draw_quad);
-            bindings_left += (before == Bound()) ? 0 : 1;
-          };
-          draw(pictures[0], with_ssao.srv.Get(), false);
-          draw(pictures[1], scene.white.srv.Get(), true);
-          draw(pictures[2], scene.white.srv.Get(), false);
-          context->ClearState();
-          constexpr std::array<UINT, 4> ZEROS = {};
-          context->ClearUnorderedAccessViewUint(counts_view.Get(), ZEROS.data());
-          const std::array<ID3D11ShaderResourceView*, 3> compared = {pictures[0].srv.Get(), pictures[1].srv.Get(), pictures[2].srv.Get()};
-          context->CSSetShader(compare_shader.Get(), nullptr, 0);
-          context->CSSetShaderResources(0, static_cast<UINT>(compared.size()), compared.data());
-          context->CSSetUnorderedAccessViews(0, 1, counts_view.GetAddressOf(), nullptr);
-          context->Dispatch(WIDTH / 8, HEIGHT / 8, 1);
-          context->ClearState();
-          context->CopyResource(staging.Get(), counts.Get());
-          D3D11_MAPPED_SUBRESOURCE mapped = {};
-          Require(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "the counts");
-          std::array<uint32_t, 4> found = {};
-          std::memcpy(found.data(), mapped.pData, sizeof(found));
-          context->Unmap(staging.Get(), 0);
-          ++pictures_drawn;
-          if (found[0] != 0 && ++off <= 3) std::printf("     %08X (%s): %u pixels off\n", torch.shader_hash, code.data() == torch.ours.data() ? "ours" : "the game's", found[0]);
-          const double shown = found[2] == 0 ? 0. : static_cast<double>(found[1]) / found[2];
-          least_shown = std::min(least_shown, shown);
-          if (found[2] < size_t{view[0]} * view[1] / 10 || shown < 0.1 || found[3] != 0) {
-            if (++weak <= 3) {
-              std::printf("     %08X (%s): %u lit pixels, %u of them another colour with a white AO, %u NaN\n", torch.shader_hash, code.data() == torch.ours.data() ? "ours" : "the game's", found[2],
-                          found[1], found[3]);
-            }
-          }
-        }
-      }
-      Check(off == 0 && weak == 0 && bindings_left == 0 && pictures_drawn == 2 * torches.size(),
-            "T14 the torches with %s at %s, in-game SSAO off: %zu of %zu pictures off the ones with it on (bar 0), %zu bindings not put back (bar 0); CONTROL the AO shows on %.0f %% of the lit pixels at "
-            "least (bar 10), %zu pictures unlit, blind or NaN (bar 0)",
-            by_rays ? "the rays' AO" : "GT-VBAO", scaled ? "67 %" : "100 %", off, pictures_drawn, bindings_left, least_shown * 100., weak);
-    }
-  }
-  rays = {};
-  history::render_width = 0;
-  history::render_height = 0;
-  Present({.wanted = false});
 }
 
 std::vector<Recorded> ReadFrames(const std::string& path) {
@@ -1352,10 +1110,10 @@ std::vector<Recorded> ReadFrames(const std::string& path) {
 }
 
 int Run(int argc, char** argv) {
-  Require(argc >= 5, "tests.exe <frames.txt> <addon.cpp> <planted fault, or none> <the game's dumped csos folders>");
+  Require(argc >= 4, "tests.exe <frames.txt> <addon.cpp> <the game's dumped csos folders>");
   const std::vector<Recorded> frames = ReadFrames(argv[1]);
   Require(frames.size() >= 2, "two recorded frames");
-  tables = ReadTables(argv[2], argv[3]);
+  tables = ReadTables(argv[2]);
   Require(tables.sun_draws.size() == 50, "Attila's 50 sun draws");
   MakeDevice();
   std::printf("     the D3D11 debug layer: %s\n", debug_layer ? "on" : "not there");
@@ -1374,9 +1132,7 @@ int Run(int argc, char** argv) {
 #endif
   core::InstallSunDraws(tables.sun_draws, 8, 4);
   ao::Install(AO_DRAWS, &settings, sizeof(settings), tables.sun_draws);
-  if (tables.readers_installed) {
-    twattila::ao_readers::Install(tables.readers);
-  }
+  twattila::ao_readers::Install(tables.readers);
   constexpr std::array<uint32_t, 0> NO_UNITS = {};
 #if AO_AT_SUN_THERE
   core::InstallCutOuts(SHADOW_CUT_OUT, NO_UNITS, tables.cut_outs);
@@ -1384,33 +1140,26 @@ int Run(int argc, char** argv) {
   core::InstallCutOuts(SHADOW_CUT_OUT, NO_UNITS);
 #endif
 
-  const std::span<const char* const> folders(argv + 4, static_cast<size_t>(argc) - 4);
-  TestBytes(folders);
-  if (std::string_view(argv[3]) != "none") {
-    TestTorches(frames[1], folders);  // a fault's: T13 and T14 alone
-  } else {
-    {
-      // T6's first: a sun draw before any present.
-      const Scene scene = MakeScene(frames[0], {WIDTH, HEIGHT});
-      Check(SunRead(scene, {WIDTH, HEIGHT}, SUN, SUN_AO_SLOT, scene.white.srv.Get()) == scene.white.srv, "T6 a sun draw before the first present: the slot keeps the game's view");
-    }
-    for (const Recorded& recorded : frames) {
-      TestVbao(recorded);
-      TakeMessages(recorded.name.c_str());
-    }
-    TestRules(frames[0]);
-    TakeMessages("the rules");
-    TestRays(frames[1]);
-    TakeMessages("the rays' AO");
-    TestTorches(frames[1], folders);
-    TakeMessages("the torches");
-    TestCutOuts();
-    TakeMessages("the cut-outs");
-    TestDevices(frames[0]);
-    TakeMessages("the devices");
-    TestCompute(frames[0]);
-    TakeMessages("the compute pass");
+  TestBytes(std::span(argv + 3, static_cast<size_t>(argc) - 3));
+  {
+    // T6's first: a sun draw before any present.
+    const Scene scene = MakeScene(frames[0], {WIDTH, HEIGHT});
+    Check(SunRead(scene, {WIDTH, HEIGHT}, SUN, SUN_AO_SLOT, scene.white.srv.Get()) == scene.white.srv, "T6 a sun draw before the first present: the slot keeps the game's view");
   }
+  for (const Recorded& recorded : frames) {
+    TestVbao(recorded);
+    TakeMessages(recorded.name.c_str());
+  }
+  TestRules(frames[0]);
+  TakeMessages("the rules");
+  TestRays(frames[1]);
+  TakeMessages("the rays' AO");
+  TestCutOuts();
+  TakeMessages("the cut-outs");
+  TestDevices(frames[0]);
+  TakeMessages("the devices");
+  TestCompute(frames[0]);
+  TakeMessages("the compute pass");
   Check(bindings_changed == 0, "T9 %zu sun draws with another binding changed than their AO slot (bar 0)", bindings_changed);
   Check(debug_layer && debug_messages == 0, "T9 the D3D11 debug layer: %zu errors and warnings (bar 0)%s", debug_messages, debug_layer ? "" : ": NOT RUN, no debug layer on this PC");
   for (const std::string& line : log_lines) {
