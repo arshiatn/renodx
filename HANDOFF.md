@@ -1611,6 +1611,7 @@
 - [x] 12-22 22:4x: R-2509: the exact picture learns grass (41fa49958): its card test passes at 4K, the player's shaders are byte for byte the same; the plays with recordings are still open. Owner: coord.
 - [x] 12-22 22:5x: R-2797: step 1 uses meshoptimizer 1.3's duplicate filter (MIT) with fully sorted corners; NVIDIA's advice = one triangle for both sides (design.md section 11) Owner: coord.
 - [x] 12-22 22:5x:  Owner: coord.
+- [x] 12-22 23:0x:  Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
