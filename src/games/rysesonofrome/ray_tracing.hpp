@@ -181,6 +181,32 @@ inline uint64_t RigidMesh(ID3D11DeviceContext* native) {
   return mesh;
 }
 
+// The draw's camera: VS PER_FRAME (b2) as last uploaded.
+inline bool CaptureCamera(ID3D11DeviceContext* native, twattila::rt_scene::Camera* camera) {
+  ComPtr<ID3D11DeviceContext1> native1;
+  if (FAILED(native->QueryInterface(IID_PPV_ARGS(native1.GetAddressOf())))) return false;
+  ComPtr<ID3D11Buffer> per_frame;
+  UINT first_constant = 0;
+  UINT constant_count = 0;
+  native1->VSGetConstantBuffers1(2, 1, per_frame.GetAddressOf(), &first_constant, &constant_count);
+  if (!per_frame || constant_count < 7) return false;
+  const uint64_t offset = uint64_t{first_constant} * 16;
+  rysesonofrome::dlss::constants::Watch(per_frame.Get(), static_cast<uint32_t>(offset + (7 * 16)));
+  std::array<std::array<float, 4>, 7> rows = {};
+  if (!rysesonofrome::dlss::constants::Read(per_frame.Get(), offset, std::as_writable_bytes(std::span(rows)))) return false;
+  std::array<float, 16> view_projection = {};
+  for (size_t row = 0; row < 4; ++row) std::copy_n(rows[row].begin(), 4, view_projection.begin() + (row * 4));
+  *camera = {
+      .view_projection = view_projection,
+      .inverse_view_projection = talesofarise::frame_generation::Inverse(view_projection),
+      .position = {rows[6][0], rows[6][1], rows[6][2]},
+  };
+  const std::unique_lock lock(state.mutex);
+  state.camera = *camera;
+  state.camera_found = true;
+  return true;
+}
+
 // An opaque G-buffer draw (three RGBA16F targets and the depth, depth written, unblended): the bridge prepared for the
 // depth's size (upscaling.hpp; the render size), its pixel shader's alpha test (rt_core's SceneCoverage: leaves against their diffuse alpha).
 // Captured every frame: skinned ones (the characters: SceneShader::dynamic), waving ones, and meshes that move. Those the
@@ -219,6 +245,7 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     shader->cascade_keep = __rt_outside_view;
     shader->cascade_keep_uv = __rys_outside_view_uv;
     shader->dynamic = true;
+    shader->every_draw = true;  // as below; once a map, a caster in two of them twice
     return twattila::rt_scene::SceneCoverage(native, shader);
   }
   if (!gbuffer) return false;
@@ -252,7 +279,18 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
       || !twattila::rt_scene::SceneCoverage(native, shader)) {
     return false;
   }
-  // The game writes every object's matrix into one buffer, again for each draw: nothing in the capture's key tells the copies of a mesh apart.
+  // rt_core takes the casters' view from this frame's captures; with nothing but known still things in the picture there is none,
+  // and every caster out of the view would be left out: from the frame's first G-buffer draw.
+  if (casters_out_of_view.load(std::memory_order_relaxed)) {
+    auto& runtime = twattila::rt_scene::internal::runtime;
+    const std::unique_lock lock(runtime.mutex);
+    if (twattila::rt_scene::Camera camera; runtime.main_view_frame != runtime.frame && CaptureCamera(native, &camera)) {
+      runtime.main_view_projection = camera.view_projection;
+      runtime.main_view_frame = runtime.frame;
+    }
+  }
+  // The game writes every object's matrix into one buffer, again for each draw: nothing in the capture's key tells the
+  // copies of a mesh apart.
   shader->every_draw = true;
   shader->dynamic = twattila::rt_scene::SkinnedVertexShader(shader->hash);
   if (shader->dynamic) return true;
@@ -264,32 +302,6 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
   if (moves || state.moved_meshes.contains(shader->mesh) || state.waving_shaders.contains(shader->hash)) {
     shader->dynamic_row = &ALWAYS;
   }
-  return true;
-}
-
-// The draw's camera: VS PER_FRAME (b2) as last uploaded.
-inline bool CaptureCamera(ID3D11DeviceContext* native, twattila::rt_scene::Camera* camera) {
-  ComPtr<ID3D11DeviceContext1> native1;
-  if (FAILED(native->QueryInterface(IID_PPV_ARGS(native1.GetAddressOf())))) return false;
-  ComPtr<ID3D11Buffer> per_frame;
-  UINT first_constant = 0;
-  UINT constant_count = 0;
-  native1->VSGetConstantBuffers1(2, 1, per_frame.GetAddressOf(), &first_constant, &constant_count);
-  if (!per_frame || constant_count < 7) return false;
-  const uint64_t offset = uint64_t{first_constant} * 16;
-  rysesonofrome::dlss::constants::Watch(per_frame.Get(), static_cast<uint32_t>(offset + (7 * 16)));
-  std::array<std::array<float, 4>, 7> rows = {};
-  if (!rysesonofrome::dlss::constants::Read(per_frame.Get(), offset, std::as_writable_bytes(std::span(rows)))) return false;
-  std::array<float, 16> view_projection = {};
-  for (size_t row = 0; row < 4; ++row) std::copy_n(rows[row].begin(), 4, view_projection.begin() + (row * 4));
-  *camera = {
-      .view_projection = view_projection,
-      .inverse_view_projection = talesofarise::frame_generation::Inverse(view_projection),
-      .position = {rows[6][0], rows[6][1], rows[6][2]},
-  };
-  const std::unique_lock lock(state.mutex);
-  state.camera = *camera;
-  state.camera_found = true;
   return true;
 }
 

@@ -552,6 +552,8 @@ Fixed: walls and ground with parallax and holes (grates, broken walls) are in th
 levels no longer get holes in their ray-traced shadows.
 New: Specular Anti-Aliasing (Experimental) (specular_anti_aliasing; default Off): calms small sparkles on armour and wet
 stone; some highlights get wider and softer.
+Fixed: soldiers, flags and carts out of view that look the same all keep their sun shadow (only one of them did), also while
+nothing in the picture moves (then none did).
 Merge note (internal, goes when done): no install and no release before capture_key_1222 is in and Ryse uses it
 (`Host::object_engine`). Until then of still things that look the same only the first one drawn is in the rays, and with Rays
 Replace Shadow Maps (on by default) the others cast no sun shadow.
