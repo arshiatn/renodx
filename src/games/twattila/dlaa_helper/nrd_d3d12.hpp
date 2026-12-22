@@ -250,7 +250,8 @@ class Nrd12 {
   }
 
   // This frame's dispatches on `list`, once a frame (they take its descriptor heap and root signature: the caller sets
-  // its own again). `view_projection`: the camera's registers (clip = dot(position, row)); `settings`: the denoiser's.
+  // its own again). `view_projection`: the camera's registers (clip = dot(position, row)); `drawn_jitter`: how far the picture
+  // was drawn beside it, over the rect, x right, y down (0: not at all, or its rows hold it); `settings`: the denoiser's.
   // `Add`ed inputs hold this frame's data, in UAV or SRV state as this object last left them (all textures start as
   // UAVs). `screen_motion`: the caller's IN_MV in place of the `Add`ed one (RG16F, RG32F or RGBA32F with xy [NV: NRDDescs.h
   // IN_MV "RG16f+"], viewed in its own format; the rect's pixels to where each pixel
@@ -260,8 +261,8 @@ class Nrd12 {
   // `restart`: this frame resets every denoiser's history (NRD-Sample's global reset, CLEAR_AND_RESTART [NV:
   // NRDSample.cpp:3951]). A new rect size continues it: NRD reprojects from rectSizePrev [NV: NRDSample.cpp:3940-3941,
   // :3951].
-  bool Run(ID3D12GraphicsCommandList* list, UINT slot, const float* view_projection, uint32_t frame, bool restart, uint32_t width, uint32_t height,
-           const void* settings, ID3D12Resource* screen_motion) {
+  bool Run(ID3D12GraphicsCommandList* list, UINT slot, const float* view_projection, const std::array<float, 2>& drawn_jitter, uint32_t frame,
+           bool restart, uint32_t width, uint32_t height, const void* settings, ID3D12Resource* screen_motion) {
     const auto row = [&](size_t index) { return std::array<float, 4>{view_projection[index * 4], view_projection[index * 4 + 1], view_projection[index * 4 + 2], view_projection[index * 4 + 3]}; };
     const auto dot3 = [](const std::array<float, 4>& a, const std::array<float, 4>& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
     // clip.w is the view's z (a rigid view, column vectors: the rows' xyz are the view's axes times the projection's
@@ -302,10 +303,11 @@ class Nrd12 {
     std::memcpy(common.worldToViewMatrix, world_to_view.data(), sizeof(common.worldToViewMatrix));
     std::memcpy(common.viewToClipMatrixPrev, (first ? view_to_clip : last_view_to_clip_).data(), sizeof(common.viewToClipMatrixPrev));
     std::memcpy(common.worldToViewMatrixPrev, (first ? world_to_view : last_world_to_view_).data(), sizeof(common.worldToViewMatrixPrev));
-    // NRD's jitter is in pixels of the rect ([-0.5, 0.5]; its SetCommonSettings refuses more): the shear is in clip units,
-    // two across the rect.
-    const std::array<float, 2> jitter = {std::clamp(-x_shear * 0.5f * static_cast<float>(width), -0.5f, 0.5f),
-                                         std::clamp(y_shear * 0.5f * static_cast<float>(height), -0.5f, 0.5f)};
+    // Where a pixel's sample lies from its middle [NV: NRDSettings.h:124 "sampleUv = pixelUv + cameraJitter"; NRDSample.cpp:
+    // 3930-3933]: against the picture's own shift, which the rows hold as a shear (clip units, two across the rect, y up) or
+    // the caller names. In pixels of the rect ([-0.5, 0.5]; NRD's SetCommonSettings refuses more).
+    const std::array<float, 2> jitter = {std::clamp(-((x_shear * 0.5f) + drawn_jitter[0]) * static_cast<float>(width), -0.5f, 0.5f),
+                                         std::clamp(((y_shear * 0.5f) - drawn_jitter[1]) * static_cast<float>(height), -0.5f, 0.5f)};
     // Motion [OFFICIAL: NRD README IN_MV "old = new + MV", non-jittered; NRDSettings.h motionVectorScale "pixelUvPrev =
     // pixelUv + mv.xy"; NRDSample.cpp:3927-3928]: the caller's pixels over the rect. Without it, zero world-space motion
     // [OFFICIAL: README "NRD can track camera motion internally"]: NRD reprojects by the matrices alone.
@@ -416,7 +418,7 @@ class Nrd12 {
     // would (its tables and constants after these, on the same list).
     if (!second_call_) {
       second_call_ = true;
-      const bool again = Run(list, slot, view_projection, frame, restart, width, height, settings, screen_motion);
+      const bool again = Run(list, slot, view_projection, drawn_jitter, frame, restart, width, height, settings, screen_motion);
       second_call_ = false;
       return again;
     }
