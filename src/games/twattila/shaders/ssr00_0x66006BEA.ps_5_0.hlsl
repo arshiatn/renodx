@@ -81,6 +81,7 @@ Texture2D<float4> t_jitter : register(t9);
 // Another game's shared.h first (Thrones of Britannia includes this file with its own).
 #ifndef SI
 #include "../shared.h"
+#define SSR_GAME_HITS  // Attila's: the game's march writes its hit too (ssr_rr_hits.cs)
 #endif
 #include "../render_scale.hlsli"
 #include "../ssr_hiz.hlsli"
@@ -114,6 +115,9 @@ void main(
   r0.zw = g_screen_size.zw * r0.xy;
   r0.xy = g_viewport_dimensions.zw * r0.xy;
   r0.xyzw = r0.xyzw / g_buffers_scale;
+#ifdef SSR_REDUCED_ON_PIXEL  // a test arm, never defined in the add-on: its samples on a pixel, not on a corner of four
+  r0.zw += 0.25f * g_screen_size.zw;
+#endif
   r1.xyzw = gbuffer_channel_1_sampler.SampleLevel(gbuffer_channel_1_sampler_s, r0.zw, r0.w).xyzw;
   r2.x = gbuffer_channel_2_sampler.SampleLevel(gbuffer_channel_2_sampler_s, r0.zw, r0.w).w;
   r2.y = gbuffer_channel_3_sampler.SampleLevel(gbuffer_channel_3_sampler_s, r0.zw, r0.w).w;
@@ -230,6 +234,9 @@ void main(
       if (SsrHierarchicalReady()) {
         o0.xyz = SsrHierarchical(v0.xy, r6.xyz, r4.xyz, r3.xyw, r1.xyz, r1.w, o2);
       } else {
+#ifdef SSR_GAME_HITS
+        const float3 game_start = r6.xyz;
+#endif
         r6.w = 1;
         r5.x = dot(r6.xyzw, projection._m00_m10_m20_m30);
         r5.y = dot(r6.xyzw, projection._m01_m11_m21_m31);
@@ -305,6 +312,9 @@ void main(
             r10.y = r10.w + -r10.y;
             r10.y = cmp(abs(r10.y) < r11.x);
             if (r10.y != 0) {
+#ifdef SSR_GAME_HITS
+              const float game_hit_depth = r10.w;
+#endif
               r10.yw = r10.xz * float2(2,2) + float2(-1,-1);
               r10.yw = g_viewport_dimensions.xy * abs(r10.yw);
               r10.yw = max(r10.yw, r7.xy);
@@ -315,6 +325,9 @@ void main(
               r10.y = max(r10.y, r1.w);
               r10.w = r8.z * r8.z;
               r10.y = max(r10.y, r10.w);
+#ifdef SSR_GAME_HITS
+              o2 = SsrGameHit(r10.xz, game_hit_depth, game_start, 1.f - r10.y);
+#endif
               r10.xzw = s_light_accumulation_buffer.SampleLevel(s_light_accumulation_buffer_s, r10.xz * SsrScreenShare(), 0).xyz;
               r11.xyz = -r10.xzw + r6.xyw;
               r10.xyz = r10.yyy * r11.xyz + r10.xzw;

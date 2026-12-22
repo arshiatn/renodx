@@ -6,6 +6,17 @@
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, Ray Reconstruction on water (2026-12-22; built only, not stamped, not installed, not run in game)
+
+- Fixed (64-bit): without ray-traced water reflections, **Ray Reconstruction** was told the ground under the water where
+  the picture shows the water. It now gets the water's surface, and how far away the things in its reflections are.
+- Changed (64-bit): the ground under clear water counts by how much of it the game's water lets through (NVIDIA's
+  blending, taken where the waves of rivers and ponds bend the view to), and battle rivers and ponds reflect as strongly as
+  the game draws them, not as weakly as the sea.
+- Changed: **Water Ray Reconstruction Guide (Experimental)** acts with and without ray-traced water reflections, and has
+  a fourth choice for tests, Water Only.
+- Fixed (64-bit): ropes, nets and sail edges no longer take the reflections' distance of what is behind them.
+
 ## Dev, Windows HDR switched in game (2026-12-21; 64-bit; built only, not stamped, not installed, not run in game)
 
 - Fixed: **Output** follows Windows HDR and the display while the game runs. HDR switched on or off, or the window moved

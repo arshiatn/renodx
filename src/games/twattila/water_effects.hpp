@@ -67,6 +67,8 @@ struct WaterShader {
   uint32_t normal_slot = 0;      // t: the normal map, a plain sample of it gives the caustics' sampler
   bool material_water = false;   // Colour per material, no scatter to raise: swapped at the draw for a patched copy (PatchWaterAbsorption)
   WaterOpacity opacity = {};     // material_water's
+  UINT bed_depth_slot = 0;  // t: the depth before the water, under a host's OnWaterBed (0: not kept)
+  UINT sea_slot = 0;        // b: OceanSharedConstants (0: a shader without them)
   bool every_refraction = false;  // the caustics after every refraction colour sample (Warhammer II's battle water reads it 4 times), not the last alone
 };
 // The game's water shaders, read per game; the addon's table.
@@ -614,6 +616,16 @@ constexpr auto OnWaterDraw = []<typename Context>(Context& command) -> renodx::u
     ID3D11ShaderResourceView* no_view = nullptr;
     post_native->PSSetShaderResources(WATER_CAUSTICS_SLOT, 1, &no_view);
   }};
+};
+
+// After OnWaterDraw at the same draws (Water Clarity's constants bound): what Ray Reconstruction's guides need of the bed.
+constexpr auto OnWaterBed = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  const auto& water = *std::ranges::find(water_shaders, command.matched_shader_hash, &WaterShader::hash);
+  auto* native = anti_aliasing::internal::ImmediateContext(command.cmd_list);
+  if (native != nullptr && water.bed_depth_slot != 0) {
+    anti_aliasing::KeepWaterBed(native, water.bed_depth_slot, water.refraction_slot, water.lighting_slot, water.sea_slot);
+  }
+  return {};
 };
 
 // The game's device is going away: the water's objects on it with it (the draws make them again).
