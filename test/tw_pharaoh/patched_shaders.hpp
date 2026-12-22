@@ -100,8 +100,9 @@ struct RandomDraw {
     return vertex_shader != nullptr;
   }
 
-  // Everything the shader reads, new from `seed`: constants 0-4 (the float2 constant `zeroed` 0), texels 0-1.
-  void Fill(uint32_t seed, const char* zeroed = nullptr) {
+  // Everything the shader reads, new from `seed`: constants 0-4 (the float2 constant `zeroed` 0), texels 0-1. `named`: every whole-number
+  // constant 0 (switches off, no loop of a random length) and each named float constant (all of it) at its value.
+  void Fill(uint32_t seed, const char* zeroed = nullptr, std::span<const std::pair<const char*, float>> named = {}) {
     const auto random = [&seed] {
       seed = (seed * 1664525u) + 1013904223u;
       return static_cast<float>(seed >> 8) / 16777216.f;
@@ -130,6 +131,15 @@ struct RandomDraw {
         D3D11_SHADER_VARIABLE_DESC variable = {};
         if (zeroed != nullptr && SUCCEEDED(reflection->GetConstantBufferByName(bind.Name)->GetVariableByName(zeroed)->GetDesc(&variable))) {
           std::memset(values.data() + (variable.StartOffset / 4), 0, variable.Size);
+        }
+        for (UINT member = 0; !named.empty() && !structured && member < buffer_desc.Variables; ++member) {
+          auto* const constant = reflection->GetConstantBufferByName(bind.Name)->GetVariableByIndex(member);
+          D3D11_SHADER_TYPE_DESC type = {};
+          constant->GetDesc(&variable);
+          constant->GetType()->GetDesc(&type);
+          const auto value = std::ranges::find_if(named, [&](const auto& pair) { return std::string_view(pair.first) == variable.Name; });
+          if (type.Type == D3D_SVT_FLOAT && value == named.end()) continue;
+          std::fill_n(values.begin() + (variable.StartOffset / 4), variable.Size / 4, (type.Type == D3D_SVT_FLOAT) ? value->second : 0.f);
         }
         if (structured) {
           MakeBuffer(values, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, buffer_desc.Size, nullptr, view);
@@ -468,5 +478,157 @@ static void TestFogShadowCopies(const std::string& game_folder, const std::strin
     std::printf("11 Fog Shadows' copy for %s: with the sun open everywhere %zu of %zu values off the game's (its shadow march off) by more than "
                 "0.1 %% (%zu floats differ in any bit)\n",
                 game_name, off, judged, any_bit);
+  }
+}
+
+// The share of `values` more than 0.1 % off `reference` (a value that isn't finite on one side alone counts).
+static double ShareOff(const std::vector<float>& reference, const std::vector<float>& values) {
+  if (reference.size() != values.size() || reference.empty()) return 1.0;
+  size_t off = 0;
+  for (size_t index = 0; index < reference.size(); ++index) {
+    const float a = reference[index];
+    const float b = values[index];
+    if (std::isfinite(a) != std::isfinite(b)) {
+      ++off;
+    } else if (std::isfinite(a) && std::abs(a - b) > 1e-3f * std::max(std::abs(a), 1e-3f)) {
+      ++off;
+    }
+  }
+  return static_cast<double>(off) / static_cast<double>(reference.size());
+}
+
+// A constant value everywhere as a 2D texture: t49's shadow (1: all of the sun's light gone), a baked map far away.
+static ComPtr<ID3D11ShaderResourceView> FlatTexture(float value) {
+  const std::vector<float> texels(RandomDraw::SIZE * RandomDraw::SIZE, value);
+  const D3D11_TEXTURE2D_DESC desc = {.Width = RandomDraw::SIZE, .Height = RandomDraw::SIZE, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT,
+                                     .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+  const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = texels.data(), .SysMemPitch = RandomDraw::SIZE * 4};
+  ComPtr<ID3D11Texture2D> texture;
+  ComPtr<ID3D11ShaderResourceView> view;
+  device->CreateTexture2D(&desc, &initial, &texture);
+  device->CreateShaderResourceView(texture.Get(), nullptr, &view);
+  return view;
+}
+
+// 15: the sun shaders the game draws with Shadows Off (Pharaoh's, and Troy's from its own dump beside `game_folder`'s), as the
+// add-ons mark them (SunDraw::shadowless).
+static void TestShadowsOff(const std::string& game_folder) {
+  using twattila::screen_space_shadows::SunRead;
+  constexpr SunRead BARE = {uint8_t{0}, 0.f};
+  constexpr SunRead ONCE = {uint8_t{1}, 0.f};
+  const std::vector<SunRead> bounce_first = {BARE, ONCE, ONCE, ONCE, ONCE};
+  const std::vector<SunRead> bounce_last = {ONCE, ONCE, BARE};
+  struct Build {
+    const char* hash;
+    bool troy;
+    const std::vector<SunRead>* reads;  // null: every read of the sun's colour shadowed
+  };
+  for (const Build& build : {Build{"40BE26E9", false, &bounce_first}, Build{"4CA2F7BA", false, &bounce_first}, Build{"A3EA9117", false, &bounce_first},
+                             Build{"46B411BB", false, &bounce_last}, Build{"4F5B587C", false, &bounce_last}, Build{"7B122E81", false, &bounce_last},
+                             Build{"0989C3CE", true, nullptr}, Build{"0EFE48EB", true, nullptr}, Build{"464036D6", true, nullptr},
+                             Build{"43A9A4D2", true, nullptr}, Build{"B9910A51", true, nullptr}, Build{"D07380B1", true, nullptr}}) {
+    const std::string folder = build.troy ? game_folder + "\\..\\..\\dump_shader_twtroy_pack\\cso" : game_folder;
+    const auto game = ReadFile(folder + "\\0x" + build.hash + ".ps_5_0.cso");
+    CHECK(!game.empty(), "Shadows Off %s: the game's cso", build.hash);
+    if (game.empty()) continue;
+    const std::span<const uint8_t> code(reinterpret_cast<const uint8_t*>(game.data()), game.size());
+    // CONTROL, the add-ons before: without the mark no patch, so no shadow of ours.
+    CHECK(twattila::screen_space_shadows::Patch(code, false, 3).empty(), "Shadows Off %s: CONTROL patched without the mark", build.hash);
+    const auto patched = twattila::screen_space_shadows::Patch(code, false, 3, false, false, true);
+    // The reads' rules: Patch takes them with `end_site` (the same patch here: no shadow map, no fog in these) until the shared change.
+    const auto ruled = (build.reads == nullptr) ? patched : twattila::screen_space_shadows::Patch(code, false, 3, false, true, true, 0, *build.reads);
+    ComPtr<ID3D11PixelShader> shader;
+    ComPtr<ID3D11PixelShader> patched_shader;
+    ComPtr<ID3D11PixelShader> ruled_shader;
+    device->CreatePixelShader(code.data(), code.size(), nullptr, &shader);
+    if (!patched.empty()) device->CreatePixelShader(patched.data(), patched.size(), nullptr, &patched_shader);
+    if (!ruled.empty()) device->CreatePixelShader(ruled.data(), ruled.size(), nullptr, &ruled_shader);
+    RandomDraw draw;
+    const bool ready = shader != nullptr && patched_shader != nullptr && ruled_shader != nullptr && draw.Open(code);
+    CHECK(ready, "Shadows Off %s: the shaders (%zu, %zu bytes)", build.hash, patched.size(), ruled.size());
+    if (!ready) continue;
+    double shadowed = 0.0;
+    double ruled_shadowed = 0.0;
+    double lit = 0.0;
+    double sun = 1.0;
+    for (uint32_t seed = 1; seed <= 4; ++seed) {
+      const std::array<std::pair<const char*, float>, 1> no_sun = {{{"sun_colour", 0.f}}};
+      const std::array<std::pair<const char*, float>, 1> a_sun = {{{"sun_colour", 1e5f}}};
+      draw.views.assign(64, nullptr);
+      draw.Fill(seed, nullptr, no_sun);
+      const auto dark = draw.Draw(shader.Get(), 13, nullptr);
+      draw.Fill(seed, nullptr, a_sun);
+      const auto game_lit = draw.Draw(shader.Get(), 13, nullptr);
+      draw.views[twattila::screen_space_shadows::internal::MASK_SLOT] = FlatTexture(1.f);
+      shadowed = std::max(shadowed, ShareOff(dark, draw.Draw(patched_shader.Get(), 13, nullptr)));
+      ruled_shadowed = std::max(ruled_shadowed, ShareOff(dark, draw.Draw(ruled_shader.Get(), 13, nullptr)));
+      draw.views[twattila::screen_space_shadows::internal::MASK_SLOT] = FlatTexture(0.f);
+      lit = std::max({lit, ShareOff(game_lit, draw.Draw(patched_shader.Get(), 13, nullptr)), ShareOff(game_lit, draw.Draw(ruled_shader.Get(), 13, nullptr))});
+      sun = std::min(sun, ShareOff(dark, game_lit));
+    }
+    CHECK(shadowed <= 1e-3 && ruled_shadowed <= 1e-3, "Shadows Off %s: in full shadow %.4f / %.4f of the values off the picture without the sun", build.hash, shadowed, ruled_shadowed);
+    CHECK(lit <= 1e-3, "Shadows Off %s: with no shadow %.4f of the values off the game's", build.hash, lit);
+    CHECK(sun > 0.02, "Shadows Off %s: CONTROL the sun changes only %.4f of the values", build.hash, sun);
+    std::printf("15 %s %s: in full shadow %.4f (with the reads' rules %.4f) of the values off the picture without the sun, unshadowed %.4f off the "
+                "game's; CONTROL the sun changes %.3f\n",
+                build.troy ? "Troy" : "Pharaoh", build.hash, shadowed, ruled_shadowed, lit, sun);
+  }
+}
+
+// 16: the sun shaders of in-game Shadows 1 (the kept baked map alone): under the rays an ALWAYS sampler at s1 (sun_replace_maps.hpp)
+// takes the baked shadow away, so the rays' is the only one. CONTROL: the game's sampler (the add-on before) shadows twice.
+static void TestBakedOnly(const std::string& game_folder) {
+  const D3D11_SAMPLER_DESC always_desc = {.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                          .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                          .ComparisonFunc = D3D11_COMPARISON_ALWAYS, .MaxLOD = D3D11_FLOAT32_MAX};
+  ComPtr<ID3D11SamplerState> always;
+  device->CreateSamplerState(&always_desc, &always);
+  for (const char* const hash : {"5FF8081D", "6C317272", "8213B16B", "C69A7EEB", "0F955270", "64FD79C8"}) {
+    const auto game = ReadFile(game_folder + "\\0x" + hash + ".ps_5_0.cso");
+    CHECK(!game.empty(), "Shadows 1 %s: the game's cso", hash);
+    if (game.empty()) continue;
+    const std::span<const uint8_t> code(reinterpret_cast<const uint8_t*>(game.data()), game.size());
+    const auto patched = twattila::screen_space_shadows::Patch(code, false, 3);
+    ComPtr<ID3D11PixelShader> shader;
+    if (!patched.empty()) device->CreatePixelShader(patched.data(), patched.size(), nullptr, &shader);
+    RandomDraw draw;
+    const bool ready = shader != nullptr && draw.Open(code);
+    CHECK(ready, "Shadows 1 %s: the patched shader (%zu bytes)", hash, patched.size());
+    if (!ready) continue;
+    // The baked map: the one texture compared.
+    UINT baked_slot = UINT_MAX;
+    D3D11_SHADER_DESC desc = {};
+    draw.reflection->GetDesc(&desc);
+    for (UINT index = 0; index < desc.BoundResources; ++index) {
+      D3D11_SHADER_INPUT_BIND_DESC bind = {};
+      draw.reflection->GetResourceBindingDesc(index, &bind);
+      if (bind.Type == D3D_SIT_TEXTURE && std::string_view(bind.Name).find("BakedShadow") != std::string_view::npos) baked_slot = bind.BindPoint;
+    }
+    CHECK(baked_slot != UINT_MAX, "Shadows 1 %s: no baked map among its textures", hash);
+    if (baked_slot == UINT_MAX) continue;
+    double off = 0.0;
+    double before = 1.0;
+    for (uint32_t seed = 1; seed <= 4; ++seed) {
+      const std::array<std::pair<const char*, float>, 1> a_sun = {{{"sun_colour", 1e5f}}};
+      draw.views.assign(64, nullptr);
+      draw.Fill(seed, nullptr, a_sun);
+      draw.views[twattila::screen_space_shadows::internal::MASK_SLOT] = FlatTexture(0.f);
+      const auto baked = draw.views[baked_slot];
+      const auto game_sampler = draw.samplers[1];
+      // Both maps flat, one in front of everything and one behind it: a shadow everywhere and none.
+      draw.views[baked_slot] = FlatTexture(FLT_MAX);
+      const auto unshadowed = draw.Draw(shader.Get(), 13, nullptr);
+      draw.views[baked_slot] = FlatTexture(-FLT_MAX);
+      const auto twice = draw.Draw(shader.Get(), 13, nullptr);
+      draw.samplers[1] = always;
+      off = std::max(off, ShareOff(unshadowed, draw.Draw(shader.Get(), 13, nullptr)));
+      draw.views[baked_slot] = baked;
+      off = std::max(off, ShareOff(unshadowed, draw.Draw(shader.Get(), 13, nullptr)));
+      draw.samplers[1] = game_sampler;
+      before = std::min(before, ShareOff(unshadowed, twice));
+    }
+    CHECK(off <= 1e-3, "Shadows 1 %s: %.4f of the values still shadowed by the baked map", hash, off);
+    CHECK(before > 0.005, "Shadows 1 %s: CONTROL the baked map changes only %.4f of the values", hash, before);
+    std::printf("16 %s: under the rays %.4f of the values off the picture without the baked shadow; CONTROL with the game's sampler %.3f\n", hash, off, before);
   }
 }

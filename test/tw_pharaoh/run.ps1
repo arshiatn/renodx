@@ -2,7 +2,7 @@
 # over Pharaoh.exe's shadow setup and Dead Unit Detail's pattern over its soldier update (read from the Steam folder, or -Exe),
 # and on the GPU (tw_test::Adapter) the captures against the game's vertex shaders (stream output: no screen-sized parts) and VFX,
 # Fire Brightness and Fog Strength on the game's pixel shaders.
-# -GameShaders: the folder of the game's dumped csos (0x16D14106, 0x81696642, 0x655AB38D, 0xE7792B60, 0x621E86DD, 0xF81881EB, 0x1ACBD907, those of parts 12-14; not in the
+# -GameShaders: the folder of the game's dumped csos (0x16D14106, 0x81696642, 0x655AB38D, 0xE7792B60, 0x621E86DD, 0xF81881EB, 0x1ACBD907, those of parts 12-16; not in the
 # repository), only read.
 # -Built: the add-on's compiled shaders (build\twpharaohdynasties.include\embed after a renodx-twpharaohdynasties.addon64
 # build). -OutDir: where the test exe is built and run (default build\tw_pharaoh_test_<arch>; ATN's antivirus-excluded test
@@ -24,7 +24,7 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 Set-Location -LiteralPath $testBuild
 $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
 $detoursArch = if ($Architecture -eq 'x86') { 'X86' } else { 'X64' }
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $repairRoot /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:pharaoh.exe /link /OPT:REF /OPT:ICF d3d11.lib dxgi.lib d3dcompiler.lib dxguid.lib "$repairRoot\external\Detours\lib.$detoursArch\detours.lib" user32.lib advapi32.lib
+& 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /I $repairRoot /I (Split-Path $Built) /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:pharaoh.exe /link /OPT:REF /OPT:ICF d3d11.lib dxgi.lib d3dcompiler.lib dxguid.lib "$repairRoot\external\Detours\lib.$detoursArch\detours.lib" user32.lib advapi32.lib
 if ($LASTEXITCODE -ne 0) { throw 'Pharaoh test compile failed' }
 if ($BuildOnly) { return }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'

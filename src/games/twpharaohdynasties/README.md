@@ -28,6 +28,9 @@
   mountains** and the **dynamic standards** on poles.
 - Fixed: **campaign palms and trees, and standards on poles** no longer smear as they sway with DLSS, FSR, XeSS and frame
   generation.
+- Fixed: **ray-traced sun shadows and contact shadows with in-game Shadows Off** did nothing (the sun lit everything), in every MSAA setting too.
+- Fixed: **sea waves** and house fires no longer smear with DLSS, FSR, XeSS and frame generation.
+- Fixed: **torn siege cloth** lets the ray-traced light through its holes.
 - Changed: **Rarer Objects in the Rays** is on by default (a saved Off is cleared once): ropes of ships, tents and buildings had
   no shadow without it, as the rays replace the game's.
 - Changed: **Exposure Meter Fix** is on by default (Extra; a saved Off is cleared once): the same view gets the same

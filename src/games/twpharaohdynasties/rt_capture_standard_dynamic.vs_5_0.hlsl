@@ -2,6 +2,8 @@
 // (rt_scene.hpp).
 // Made by tools\tw\attila_motion\make_wind_motion_vs.py.
 
+#include "../twattila/rt_capture.hlsli"
+
 cbuffer camera : register(b0)
 {
   float3 camera_position : packoffset(c0);

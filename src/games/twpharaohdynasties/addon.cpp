@@ -2063,7 +2063,7 @@ constexpr std::array<twattila::ao_pass::AmbientOcclusionDraw, 1> AO_DRAWS = {{
 // DLAA / DLSS object motion (twattila/anti_aliasing.hpp, as Attila's): the game's shaders whose things move on
 // their own and their motion versions (tools\tw\attila_motion\port_motion.py, GPU-checked by test_motion.py).
 using twattila::anti_aliasing::MotionKind;
-constexpr std::array<twattila::anti_aliasing::MotionShader, 31> MOTION_SHADERS = {{
+constexpr std::array<twattila::anti_aliasing::MotionShader, 38> MOTION_SHADERS = {{
     // The rigid_default family (walls, gates, props, arrows): 6A599241's vertex layout and position to the instruction.
     {.hash = 0x1ACBD907, .motion_shader = __motion_rigid_rigidambientmapground_6a59, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidambientmapground_6a59},
     {.hash = 0x07936F02, .motion_shader = __motion_unit_weighted_0793, .kind = MotionKind::UNIT},
@@ -2071,6 +2071,14 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 31> MOTION_SHADERS =
     {.hash = 0x2A6B49A6, .motion_shader = __motion_grass_vfx_phar_grass_flame_ti_2a6b},
     // The campaign's palms and trees (rigidstandard vs40_main_campaign_trees): their sway at last frame's time.
     {.hash = 0x1C4B8681, .motion_shader = __motion_tree_rigidstandard_campaign_trees_1c4b},
+    // Moved by the time and in no trace (12-22, the shader map): the pushed rigid objects, the four oceans (as Troy's), two flames.
+    {.hash = 0x513D52B1, .motion_shader = __motion_rigid_vertexpush_513d, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_vertexpush_513d},
+    {.hash = 0x1FEF98F9, .motion_shader = __motion_oldocean_ocean_1fef},
+    {.hash = 0x5C5A5D8A, .motion_shader = __motion_ocean_deep_ocean2_5c5a, .kind = MotionKind::HISTORY, .history_textures = 0b1},
+    {.hash = 0xE383E0D4, .motion_shader = __motion_ocean_shallow_ocean2_e383, .kind = MotionKind::HISTORY, .history_textures = 0b101},
+    {.hash = 0xD23C2625, .motion_shader = __motion_ocean_coast_ocean2_d23c, .kind = MotionKind::HISTORY, .history_textures = 0b10101},
+    {.hash = 0x2455E363, .motion_shader = __motion_grass_vfx_phar_fire_base_2455},
+    {.hash = 0x80AFAC64, .motion_shader = __motion_grass_vfx_phar_house_flame_80af},
     // The standards on poles (phar_standard_dynamic, phar_banners_ and phar_cinematic_banners_standard_dynamic; in no trace):
     // their rows, time and wind last frame, as the flags.
     {.hash = 0x281A331A, .motion_shader = __motion_rigid_phar_standard_dynamic_281a, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_phar_standard_dynamic_281a},
@@ -2165,7 +2173,7 @@ constexpr std::array<twattila::rt_scene::PixelMask, 44> BUILDING_MASKS = {{
 // that UV (rt_capture_rigid_default_cut_out, rt_capture_rigid_standard_cut_out). WARP on the game's bytes:
 // tools\tw\warp_tests\pharaoh\cut_out_v52, trees_v58. 6A599241's with no such run are its other G-buffer builds with the
 // same test at the same UV (12-22, read from every build's bytes).
-constexpr std::array<twattila::rt_scene::PixelMask, 61> CUT_OUT_MASKS = {{
+constexpr std::array<twattila::rt_scene::PixelMask, 62> CUT_OUT_MASKS = {{
     {.pixel_shader = 0x0119F5B9, .slot = 1},  // rigid_default_alpha_test
     {.pixel_shader = 0x04732520},  // rigidwithdecalmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
     {.pixel_shader = 0x0829A510},  // rigidwithdecaldirtmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
@@ -2184,6 +2192,7 @@ constexpr std::array<twattila::rt_scene::PixelMask, 61> CUT_OUT_MASKS = {{
     {.pixel_shader = 0x4B9BDD76},  // fx__rigidstandard gbuffer_alpha_test (6A599241)
     {.pixel_shader = 0x4D2B5934},  // rigidstandardblood gbuffer_alpha_test
     {.pixel_shader = 0x4D3682D3},  // rigidtileddirtmapfiremesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0x5277CF9F},  // phar_rigid_battle_cloth_wind
     {.pixel_shader = 0x55C6E321},  // rigidwithdirtbloodmesh gbuffer_alpha_test
     {.pixel_shader = 0x577E80C7},  // rigidwithdecaldirtbloodmesh gbuffer_alpha_test
     {.pixel_shader = 0x5EC82E75},  // rigidwithdirtmesh gbuffer_shroud
@@ -2278,7 +2287,9 @@ constexpr std::array<twattila::rt_scene::SceneShader, 55> SCENE_SHADERS = {{
     // code, the wind constants at other offsets). Out of view: their shadow pass 3368E9E7 below. WARP: test\tw_pharaoh.
     {.hash = 0xE7792B60, .capture_shader = __rt_capture_campaign_vegetation, .dynamic = true, .foliage = true, .pixel_masks = VEGETATION_MASKS},
     // Cloth (phar_rigid_battle_cloth_wind) and flags (rigid_default_flag): sheets moved by the time and the wind, every frame.
-    {.hash = 0x2F2A0E7E, .capture_shader = __rt_capture_cloth_wind, .dynamic = true, .thin = true},
+    // The cloth's 5277CF9F is cut out by its t0 (CUT_OUT_MASKS); its other G-buffer 97850C83 cuts by a mask's red channel: solid.
+    {.hash = 0x2F2A0E7E, .capture_shader = __rt_capture_cloth_wind, .dynamic = true, .thin = true,
+     .cut_out_shader = __rt_capture_cloth_wind_cut_out, .clip_cut_outs = true},
     {.hash = 0x8DE94E2F, .capture_shader = __rt_capture_flag, .dynamic = true, .thin = true},
     // The dynamic standards (phar_standard_dynamic 281A331A; in no trace, level B): as the flags, their cloth cut out by B34D7EDD's t2.
     // Their twins 2C00FCA9 and AF88E0A3 stay out: the game gives them no shadow draw. Card test: test\tw_pharaoh.
@@ -2528,31 +2539,39 @@ constexpr std::array<twattila::view_share::RegionRead, 50> RENDER_SCALE_READS = 
 // against the scene's depth (battle f07e0, siege 3aa60) and, in the battle, its copy (ec5e0): both stretched below 100%.
 constexpr std::array<uint32_t, 1> FULL_DEPTH_SHADERS = {0x45A3B2DF};
 
+// `shadowless`: the builds the game draws with its Shadows Off read no shadow map, so the rays' and Bend's shadow go on their sun
+// colour. Their skins once, as their shadowed twins (E238D4C7: the shadow scales the whole sum at the end), unlike Attila's (no lobe reads).
+// Each also reads the sun's colour once for the game's screen-space bounce, the light of the surface that one hits: no shadow of this
+// pixel's there, as in the twins (BOUNCE_FIRST the standard ones' first read, BOUNCE_LAST the skins' last).
+constexpr std::array<uint32_t, 3> SHADOWLESS_STANDARD = {0x40BE26E9, 0x4CA2F7BA, 0xA3EA9117};
+constexpr std::array<uint32_t, 3> SHADOWLESS_SKIN = {0x46B411BB, 0x4F5B587C, 0x7B122E81};
+constexpr std::array<twattila::screen_space_shadows::SunRead, 5> BOUNCE_FIRST = {{{uint8_t{0}, 0.f}, {uint8_t{1}, 0.f}, {uint8_t{1}, 0.f}, {uint8_t{1}, 0.f}, {uint8_t{1}, 0.f}}};
+constexpr std::array<twattila::screen_space_shadows::SunRead, 3> BOUNCE_LAST = {{{uint8_t{1}, 0.f}, {uint8_t{1}, 0.f}, {uint8_t{0}, 0.f}}};
 constexpr std::array<twattila::light_bounce::SunDraw, 25> LIGHT_BOUNCE_DRAWS = {{
     {.shader_hash = 0xF883F5B2, .standard = true, .gbuffer_slot = 8, .camera_slot = 1, .lighting_slot = 4, .sun_direction = 4, .ao_slot = 12},
     {.shader_hash = 0xFA856110, .standard = true, .gbuffer_slot = 8, .camera_slot = 1, .lighting_slot = 4, .sun_direction = 4, .ao_slot = 12},
-    {.shader_hash = 0x40BE26E9, .standard = true, .gbuffer_slot = 5, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 9},
+    {.shader_hash = 0x40BE26E9, .standard = true, .gbuffer_slot = 5, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 9, .shadowless = true},
     {.shader_hash = 0x5FF8081D, .standard = true, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 4, .sun_direction = 4, .ao_slot = 11},
     {.shader_hash = 0xFFD99CCD, .standard = true, .gbuffer_slot = 5, .camera_slot = 1, .sun_direction = 4},
     {.shader_hash = 0x1549C88A, .gbuffer_slot = 8, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 12},
     {.shader_hash = 0xE238D4C7, .gbuffer_slot = 8, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 12},
-    {.shader_hash = 0x46B411BB, .gbuffer_slot = 5, .camera_slot = 1, .sun_direction = 4, .ao_slot = 9},
+    {.shader_hash = 0x46B411BB, .gbuffer_slot = 5, .camera_slot = 1, .sun_direction = 4, .ao_slot = 9, .shadowless = true},
     {.shader_hash = 0x6C317272, .gbuffer_slot = 7, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 11},
     // The game's MSAA (*_ms; its G-buffer multisampled, the camera as the others').
     {.shader_hash = 0x24FD1318, .standard = true, .gbuffer_slot = 4, .camera_slot = 1, .lighting_slot = 4, .sun_direction = 4, .ao_slot = 12},  // slm_interior
-    {.shader_hash = 0x4CA2F7BA, .standard = true, .gbuffer_slot = 1, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 9},  // slm_interior
+    {.shader_hash = 0x4CA2F7BA, .standard = true, .gbuffer_slot = 1, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 9, .shadowless = true},  // slm_interior
     {.shader_hash = 0x6AFC2ACA, .standard = true, .gbuffer_slot = 4, .camera_slot = 1, .lighting_slot = 4, .sun_direction = 4, .ao_slot = 12},  // slm_edges
     {.shader_hash = 0x8213B16B, .standard = true, .gbuffer_slot = 3, .camera_slot = 1, .lighting_slot = 4, .sun_direction = 4, .ao_slot = 11},  // slm_interior
-    {.shader_hash = 0xA3EA9117, .standard = true, .gbuffer_slot = 1, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 9},  // slm_edges
+    {.shader_hash = 0xA3EA9117, .standard = true, .gbuffer_slot = 1, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 9, .shadowless = true},  // slm_edges
     {.shader_hash = 0xC69A7EEB, .standard = true, .gbuffer_slot = 3, .camera_slot = 1, .lighting_slot = 4, .sun_direction = 4, .ao_slot = 11},  // slm_edges
     {.shader_hash = 0xC701CDD0, .standard = true, .gbuffer_slot = 4, .camera_slot = 1, .lighting_slot = 4, .sun_direction = 4, .ao_slot = 12},  // slm_interior
     {.shader_hash = 0xE5A6A379, .standard = true, .gbuffer_slot = 4, .camera_slot = 1, .lighting_slot = 4, .sun_direction = 4, .ao_slot = 12},  // slm_edges
     {.shader_hash = 0x0F955270, .gbuffer_slot = 3, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 11},  // skinlm_edges
     {.shader_hash = 0x3323BDCC, .gbuffer_slot = 4, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 12},  // skinlm_edges
     {.shader_hash = 0x47DDD6EE, .gbuffer_slot = 4, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 12},  // skinlm_edges
-    {.shader_hash = 0x4F5B587C, .gbuffer_slot = 1, .camera_slot = 1, .sun_direction = 4, .ao_slot = 9},  // skinlm_edges
+    {.shader_hash = 0x4F5B587C, .gbuffer_slot = 1, .camera_slot = 1, .sun_direction = 4, .ao_slot = 9, .shadowless = true},  // skinlm_edges
     {.shader_hash = 0x64FD79C8, .gbuffer_slot = 3, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 11},  // skinlm_interior
-    {.shader_hash = 0x7B122E81, .gbuffer_slot = 1, .camera_slot = 1, .sun_direction = 4, .ao_slot = 9},  // skinlm_interior
+    {.shader_hash = 0x7B122E81, .gbuffer_slot = 1, .camera_slot = 1, .sun_direction = 4, .ao_slot = 9, .shadowless = true},  // skinlm_interior
     {.shader_hash = 0x955658C3, .gbuffer_slot = 4, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 12},  // skinlm_interior
     {.shader_hash = 0xF4E19A48, .gbuffer_slot = 4, .camera_slot = 1, .lighting_slot = 3, .sun_direction = 4, .ao_slot = 12},  // skinlm_interior
 }};
@@ -2654,7 +2673,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
                     "settings. The rest of this page at its default. Needs an upscaler (Anti-Aliasing above).\n"
                     "On NVIDIA also turns DLSS Ray Reconstruction on. Elsewhere Experimental, slower: its own denoisers.",
     .shadow_tooltip = "Game's Shadow Maps: the original. Bend Screen-Space Shadows: those plus fine contact shadows from\n"
-                      "what is on screen (Bend Studio's; soldiers, weapons, grass; needs in-game shadows on).\n"
+                      "what is on screen (Bend Studio's; soldiers, weapons, grass).\n"
                       "DXR: DirectX Raytracing, the sun's shadow from rays in place of the game's shadow maps and of Bend's.\n"
                       "Needs an upscaler.",
     .ao_tooltip = "Soft shadows in corners and where objects meet the ground. Keep in-game SSAO on for all of these.\n"
@@ -3390,6 +3409,8 @@ bool AttachAddon() {
   // sun_direction), in all 25 sun shaders' RDEF.
   twattila::screen_space_shadows::sun_colour_register = 3;
   twattila::screen_space_shadows::Install(LIGHT_BOUNCE_DRAWS);
+  twattila::screen_space_shadows::SetForwardSunReads(SHADOWLESS_STANDARD, BOUNCE_FIRST);
+  twattila::screen_space_shadows::SetForwardSunReads(SHADOWLESS_SKIN, BOUNCE_LAST);
   // Light Through Foliage: the G-buffer's channel 3 alpha byte, bit 128: leaves (5FC6C4AF), far tree cards (3DE66666) and
   // the far forest's blocks (6622ADC5) write 128, grass (12A15935) 160, no other drawn G-buffer shader sets it; the bit the
   // sun shader's own contact march lets half the sun through.

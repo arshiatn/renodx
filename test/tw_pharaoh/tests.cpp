@@ -41,9 +41,13 @@
 //    world position and the cut-out versions' UV against the game's own vertex shaders'. CONTROL: without its wind and sway it's elsewhere.
 // 13. rigid_default (1ACBD907) with 6A599241's motion shader and recorded rows: the game's clip and world positions. CONTROL: the
 //    rows in another order are off.
-// 14. The campaign's palms (1C4B8681), the standards (281A331A, 2C00FCA9, AF88E0A3) and the campaign's mountains (58733DB8, the
+// 14. The campaign's palms (1C4B8681), the standards (281A331A, 2C00FCA9, AF88E0A3), the siege cloth, what else the time moves (513D52B1,
+//    the oceans 1FEF98F9 5C5A5D8A E383E0D4 D23C2625, the flames 2455E363 80AFAC64) and the campaign's mountains (58733DB8, the
 //    height map whole and in slices): the motion shaders' clip and the captures' world positions. CONTROL: without their own
 //    movement (or the height map) they're elsewhere.
+// 15. In-game Shadows Off (Pharaoh's 6 sun shaders without a shadow map, Troy's 6): the rays' and Bend's shadow at t49 takes the sun's
+//    light, unshadowed the game's picture. CONTROL: without the mark no patch (the add-ons before).
+// 16. In-game Shadows 1 (the baked map alone, 6 shaders): under the rays the baked shadow is gone. CONTROL: the game's sampler.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -52,6 +56,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -70,6 +75,7 @@
 #include "../../src/games/twpharaohdynasties/more_tests.h"
 #include "../../src/games/twpharaohdynasties/shadow_map.hpp"
 #include "../../src/games/twpharaohdynasties/vfx_brightness.hpp"
+#include "../../src/games/twattila/screen_space_shadows.hpp"
 #include "../../src/games/twtroy/rt_outside_view_colour_world_uv_gs.h"
 #include "../../src/games/twwarhammer2/rt_outside_view_world_uv_gs.h"
 
@@ -1068,6 +1074,14 @@ static void TestMovedRigids(const std::string& game_folder, const std::string& b
                              Moved{"2C00FCA9", "motion_rigid_phar_banners_standard_dynamic_2c00", nullptr, nullptr, false},
                              Moved{"AF88E0A3", "motion_rigid_phar_cinematic_banners_af88", nullptr, nullptr, false},
                              Moved{"58733DB8", nullptr, "rt_capture_campaign_mountain", nullptr, false},
+                             Moved{"2F2A0E7E", "motion_rigid_cloth_wind_2f2a", "rt_capture_cloth_wind", "rt_capture_cloth_wind_cut_out", false},
+                             Moved{"513D52B1", "motion_rigid_vertexpush_513d", nullptr, nullptr, false},
+                             Moved{"1FEF98F9", "motion_oldocean_ocean_1fef", nullptr, nullptr, false},
+                             Moved{"5C5A5D8A", "motion_ocean_deep_ocean2_5c5a", nullptr, nullptr, false},
+                             Moved{"E383E0D4", "motion_ocean_shallow_ocean2_e383", nullptr, nullptr, false},
+                             Moved{"D23C2625", "motion_ocean_coast_ocean2_d23c", nullptr, nullptr, false},
+                             Moved{"2455E363", "motion_grass_vfx_phar_fire_base_2455", nullptr, nullptr, false},
+                             Moved{"80AFAC64", "motion_grass_vfx_phar_house_flame_80af", nullptr, nullptr, false},
                              Moved{"58733DB8", nullptr, "rt_capture_campaign_mountain", nullptr, true}}) {
     const auto game = ReadFile(game_folder + "\\0x" + moved.game + ".vs_5_0.cso");
     CHECK(!game.empty(), "moved %s: the game's cso", moved.game);
@@ -1093,9 +1107,9 @@ static void TestMovedRigids(const std::string& game_folder, const std::string& b
       }
       still_constants.push_back(ConstantBuffer(values.data(), sizeof(values)));
     }
-    // t0 the selection ids, t1-t3 random maps from 0 to 1 (the mountains' t2 an array of 4).
-    std::vector<ComPtr<ID3D11ShaderResourceView>> textures(1);
-    for (int map = 1; map <= 3; ++map) {
+    // t0-t5 random maps from 0 to 1 (the mountains' t0, the selection's ids, none; their t2 an array of 4).
+    std::vector<ComPtr<ID3D11ShaderResourceView>> textures(moved.motion == nullptr ? 1 : 0);
+    for (int map = moved.motion == nullptr ? 1 : 0; map <= 5; ++map) {
       const UINT slices = (moved.motion == nullptr && map == 2) ? 4 : 1;
       std::vector<float> texels(static_cast<size_t>(64 * 64 * 4) * slices);
       for (float& value : texels) value = random(0.f, 1.f);
@@ -1108,14 +1122,17 @@ static void TestMovedRigids(const std::string& game_folder, const std::string& b
       device->CreateShaderResourceView(texture.Get(), nullptr, &textures.emplace_back());
     }
     constexpr size_t VERTICES = 256;
-    constexpr size_t INPUTS = 13;
-    std::vector<float> vertices(VERTICES * INPUTS * 4);
+    UINT stride = 0;
+    InputLayout(game, &stride);
+    const size_t inputs = stride / 16;
+    std::vector<float> vertices(VERTICES * inputs * 4);
     for (float& value : vertices) value = random(-1.f, 1.f);
-    for (size_t vertex = 0; vertex < VERTICES; ++vertex) {
-      for (size_t component = 0; component < 4; ++component) vertices[(((vertex * INPUTS) + 5) * 4) + component] = random(0.f, 1.f);  // COLOR0
+    for (size_t vertex = 0; vertex < VERTICES && inputs > 5; ++vertex) {
+      for (size_t component = 0; component < 4; ++component) vertices[(((vertex * inputs) + 5) * 4) + component] = random(0.f, 1.f);  // COLOR0
     }
-    const auto worlds = StreamOut(game, "TEXCOORD", vertices, constants, 0, textures);
-    const auto still = StreamOut(game, "TEXCOORD", vertices, still_constants, 0, textures);
+    const char* const place = (moved.capture == nullptr) ? "SV_Position" : "TEXCOORD";  // the oceans and flames give no world position
+    const auto worlds = StreamOut(game, place, vertices, constants, 0, textures);
+    const auto still = StreamOut(game, place, vertices, still_constants, 0, textures);
     CHECK(worlds.size() == VERTICES * 4 && still.size() == VERTICES * 4, "moved %s: stream output sizes", moved.game);
     if (worlds.size() != VERTICES * 4 || still.size() != VERTICES * 4) continue;
     CHECK(std::ranges::all_of(worlds, [](float value) { return std::isfinite(value); }), "moved %s: values not finite", moved.game);
@@ -1184,6 +1201,8 @@ int main(int argc, char** argv) {
   TestVfxBrightness(argv[1]);
   TestFogStrength(argv[1]);
   TestFogShadowCopies(argv[1], argv[2]);
+  TestShadowsOff(argv[1]);
+  TestBakedOnly(argv[1]);
   std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
   return failures == 0 ? 0 : 1;
 }
