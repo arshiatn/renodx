@@ -1371,6 +1371,7 @@
 - [x] 12-22 04:3x: R-2379: the add-on side of path-traced torch light is built (off by default); no torch beside burning houses is lost at 32, 64 or 128 lights; two reviews running; R-2408: the fog judge is frozen: 507 of 507 self tests, all 97 planted mistakes caught Owner: coord.
 - [x] 12-22 04:4x: R-2386: textures at ray hits (step S3) built: 12 of 12 test cells pass, the fault behind two card resets tonight found and fixed; two reviews running; R-203: reflections steps 1 and 2: fix round done, water at the shore no longer too dark; last review running Owner: coord.
 - [x] 12-22 04:4x: R-2545: first part done and reviewed (tests catch every planted fault); the brief for the second part is corrected and stands alone; memory 133 MB at DLAA, 59 at Quality, 15 at Ultra Performance; R-2041: step 6a (each shader's shadow read gets its own rule) passes over all 2,039 shaders; two reviews and the last proofs running Owner: coord.
+- [x] 12-22 04:5x: R-2596: test pictures with direct light: the unexplained single pixels are explained (two pixel grids, brighter bounce under plants); fix round and moving-camera truths running; R-2609: found tonight: our rays and our exact pictures disagree on plants (sun 0.875 against 0.804, bounce 9.5 percent); a probe looks for the wrong side Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
