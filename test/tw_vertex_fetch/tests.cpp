@@ -13,7 +13,9 @@
  * - B-OUT: every output of the vertex shader (stream output, 4096 made-up vertices of random bits, without NaN and infinity, x 64 rows, then every recorded mesh
  *   x 2 soldiers): 0 words differ.
  * - B-OLD: the 16 shaders of ours the soldiers are drawn with where the numbers are not (motion_draw_unit_*, SoldierMotion=old), last frame's tables empty:
- *   the same as B-OUT.
+ *   the same as B-OUT. MISSED (12-22): the picture's outputs 0 words in all 16, the motion's of the two four-bone ones with motion_past.hlsli 978 of 232 million
+ *   words by at most 3 steps (random bits: more), the driver rounds their sums in another order. So the add-on leaves the old way's shaders the game's way: it
+ *   has to stay as it was, bit for bit.
  * - B-REAL: of the recorded battles' soldier draws all whose inputs come from slots 0 and 1 go our way (100 %), and with each draw's own buffers' sizes, offsets,
  *   strides and number of rows 0 words of the outputs differ; with the offsets rounded down to whole vertices and rows every batch differs.
  * - B-PIC: every pattern of parts x every pixel shader that fits: "whole" (the game's shader patched), "trim" (TrimOutputs, patched), "vertex" (both
@@ -208,13 +210,13 @@ struct StreamCounts {
   uint32_t different = 0;
   uint32_t filled = 0;  // the game's words that are not 0
   uint32_t steps = 0;   // the largest difference of two words as whole numbers
-  uint32_t unused = 0;
+  uint32_t picture = 0;  // different, of the outputs before the motion's
 };
 constexpr const char* STREAM_COMPARE = R"(
 Buffer<uint> game : register(t0);
 Buffer<uint> ours : register(t1);
 RWByteAddressBuffer counts : register(u0);
-cbuffer constants : register(b0) { uint row; uint words; };
+cbuffer constants : register(b0) { uint row; uint words; uint stride; uint picture; };
 [numthreads(256, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= words) return;
@@ -223,6 +225,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (a != 0 && a != 0xDEADBEEF) counts.InterlockedAdd(row * 16 + 4, 1);
   if (a == b) return;
   counts.InterlockedAdd(row * 16, 1);
+  if (id.x % stride < picture) counts.InterlockedAdd(row * 16 + 12, 1);
   counts.InterlockedMax(row * 16 + 8, (uint)abs((int)a - (int)b));
 }
 )";
@@ -807,6 +810,8 @@ int main(int argc, char** argv) {
       size_t vertex = 0;
       std::string name;
       uint64_t words = 0;
+      UINT stride = 1;
+      UINT picture = 1;  // a vertex' words before its motion
     };
     std::vector<StreamRow> stream_rows;
     constexpr size_t FIRST_REAL_ARM = 4;
@@ -817,7 +822,8 @@ int main(int argc, char** argv) {
     struct Stage {
       ComPtr<ID3D11VertexShader> shader;
       ComPtr<ID3D11GeometryShader> recorder;
-      UINT words = 0;  // a vertex
+      UINT words = 0;    // a vertex
+      UINT picture = 0;  // those before its motion
     };
     const auto make_stage = [&](const Bytes& whole, const Bytes& code) {
       Stage stage = {.shader = make_vertex(code)};
@@ -827,6 +833,7 @@ int main(int argc, char** argv) {
         const auto parts = static_cast<BYTE>(std::popcount(output.mask));
         entries.push_back({.SemanticName = output.name.c_str(), .SemanticIndex = output.index, .StartComponent = 0, .ComponentCount = parts});
         stage.words += parts;
+        stage.picture += (output.name == "MOTION" ? 0u : parts);
         if (output.mask != (((1u << parts) - 1) << std::countr_zero(output.mask))) Require(E_UNEXPECTED, "an output with a gap");
       }
       const UINT stride = stage.words * 4;
@@ -847,7 +854,7 @@ int main(int argc, char** argv) {
     const auto compare_sides = [&](const StreamRow& row) {
       if (stream_rows.size() >= counts.size()) Require(E_BOUNDS, "the outputs' rows");
       context->SOSetTargets(0, nullptr, nullptr);
-      const std::array<uint32_t, 4> values = {static_cast<uint32_t>(stream_rows.size()), static_cast<uint32_t>(row.words)};
+      const std::array<uint32_t, 4> values = {static_cast<uint32_t>(stream_rows.size()), static_cast<uint32_t>(row.words), row.stride, row.picture};
       context->UpdateSubresource(compare_constants.Get(), 0, nullptr, values.data(), 0, 0);
       const std::array<ID3D11ShaderResourceView*, 2> views = {stream_views[0].Get(), stream_views[1].Get()};
       context->CSSetShader(compare_streams.Get(), nullptr, 0);
@@ -919,7 +926,7 @@ int main(int argc, char** argv) {
       const auto compare_with = [&](size_t arm, size_t code, Source source, UINT vertex_total, const std::string& name) {
         source.ours = true;
         stream(1, code, source, vertex_total);
-        compare_sides({.arm = arm, .vertex = (old ? vertex - first_old + shaders.vertex.size() : vertex), .name = name, .words = uint64_t{vertex_total} * source.instances * stages[0].words});
+        compare_sides({.arm = arm, .vertex = (old ? vertex - first_old + shaders.vertex.size() : vertex), .name = name, .words = uint64_t{vertex_total} * source.instances * stages[0].words, .stride = stages[0].words, .picture = stages[0].picture});
       };
       Source source = {.kind = kind, .first_row = RANDOM_FIRST, .instances = RANDOM_ROWS / 2, .base_vertex = RANDOM_BASE};
       for (const UINT first : {0u, RANDOM_ROWS / 2}) {
@@ -1117,6 +1124,7 @@ int main(int argc, char** argv) {
       if (!wants(arm < FIRST_REAL_ARM ? "out" : (arm < FIRST_OLD_ARM ? "real" : "old"))) continue;
       uint64_t words = 0;
       uint64_t different = 0;
+      uint64_t picture = 0;
       uint32_t steps = 0;
       size_t draws = 0;
       size_t bad = 0;
@@ -1128,11 +1136,12 @@ int main(int argc, char** argv) {
         words += stream_rows[row].words;
         different += counts[row].different;
         steps = std::max(steps, counts[row].steps);
+        picture += counts[row].picture;
         bad += (counts[row].different != 0 ? 1 : 0);
         empty += (counts[row].filled * uint64_t{4} < stream_rows[row].words ? 1 : 0);  // a quarter of the words must say something
         by_shader[stream_rows[row].vertex] += counts[row].different;
       }
-      std::string text = std::string(ARMS[arm]) + ": " + std::to_string(draws) + " draws, " + std::to_string(words) + " words; different " + std::to_string(different) + " in " + std::to_string(bad) + " draws (at most " + std::to_string(steps) + " steps); by shader";
+      std::string text = std::string(ARMS[arm]) + ": " + std::to_string(draws) + " draws, " + std::to_string(words) + " words; different " + std::to_string(different) + " in " + std::to_string(bad) + " draws (at most " + std::to_string(steps) + " steps" + (arm < FIRST_OLD_ARM ? "" : "; " + std::to_string(picture) + " of them no motion") + "); by shader";
       for (const auto& [vertex, count] : by_shader) text += " " + (vertex < shaders.vertex.size() ? shaders.vertex[vertex].name : old_names[vertex - shaders.vertex.size()]) + ":" + std::to_string(count);
       const bool control = std::string_view(ARMS[arm]).starts_with("CONTROL");
       say((control ? bad == draws : different == 0) && draws != 0 && empty == 0, text + (empty != 0 ? "; " + std::to_string(empty) + " draws say too little" : ""));

@@ -3,10 +3,11 @@
 # -Shaders: the lists of tw_soldier_numbers (its shaders.py makes them; never in the repository), comma separated. -Scene: the recorded soldiers (scene2.bin).
 # -Draws: the places of every soldier draw of five recorded battles (recorded_draws.py makes it from their traces; never in the repository either).
 # -First: a short first run, one pixel shader a pattern, the debug layer on. -DebugLayer: every draw with it. -NoLock: the caller holds a ticket.
+# -Parts old: the shaders of SoldierMotion=old, which the add-on does not patch: MISSES its bar (tests.cpp B-OLD), told, no gate.
 # -Step build: the exe alone (through the build queue), run: what is built. -Parts bytes: no card at all.
 # After the run the system's log must hold no reset of the card since its start; each list has 2 minutes.
 param([ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Shaders = '', [string]$Scene = '', [string]$Draws = '', [string]$OutDir = '',
-      [string]$Parts = 'bytes,out,old,real,pictures,recorded,back,ring,way,faults', [switch]$First, [switch]$DebugLayer, [switch]$NoLock)
+      [string]$Parts = 'bytes,out,real,pictures,recorded,back,ring,way,faults', [switch]$First, [switch]$DebugLayer, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
