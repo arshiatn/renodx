@@ -13,14 +13,16 @@
 # -Rows <hash>,<hash>: those rows alone (a look at a row).
 # -Fault <n>: a planted fault in the copy of Patch (never in src): the run must fail. 1 the fog's element 1 for 0; 2 the
 # fog buffer's name misspelt; 3 no tint in a shader with a fog buffer; 5 the first read of the sun's colour kept for the
-# fog's (1, 2, 3 and 5 with -Draw); 4 the fog's read also kept without the end site (W0).
+# fog's (1, 2, 3 and 5 with -Draw); 4 the fog's read also kept without the end site (W0). The whole light's (with -Draw): 6
+# at the shadow's site too; 7 the comparisons kept as sites; 8 the shadow not on the sun's colour; 9 no SV_Position declared.
+# -LimitS: the drawing is stopped after so many seconds (the wait for the card not counted).
 # -Step build: the compile alone (under the build queue); -Step run: the test alone, compiled before; all (the default): both.
 param([string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [string]$Golden = '', [switch]$Draw, [switch]$All,
       [string]$SiteRows = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\g1_code\site_rows.tsv'),
       [string]$Packs = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs'),
       [string]$Out = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_forward_shadows'),
       [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Rows = '',
-      [ValidateRange(0, 5)][int]$Fault = 0)
+      [ValidateRange(0, 9)][int]$Fault = 0, [int]$LimitS = 600)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_forward_shadows'
@@ -49,7 +51,11 @@ if ($Fault -ne 0) {
     @('named("fog_VS_PS")', 'named("fog_VS_P")'),
     @('if (sun_colour && !fog_read) {', 'if (sun_colour && fog_slot == UINT32_MAX) {'),
     @('if (end_site && read(binding + 4) == 0 && named("fog_VS_PS"))', 'if (read(binding + 4) == 0 && named("fog_VS_PS"))'),
-    @('if (sun_colour && !fog_read) {', 'if (sun_colour && std::exchange(fog_slot, UINT32_MAX) == UINT32_MAX) {'))[$Fault - 1]
+    @('if (sun_colour && !fog_read) {', 'if (sun_colour && std::exchange(fog_slot, UINT32_MAX) == UINT32_MAX) {'),
+    @('saturate_at = (shadowless ? 0 : atlas_saturate_at);', 'saturate_at = atlas_saturate_at;'),
+    @('comparisons.clear();', ''),
+    @('instruction(&load, OP_MUL, {masked(colour, 0b0111), swizzled(TYPE_TEMP, colour, XYZX), swizzled(TYPE_TEMP, temp, XXXX)});', ''),
+    @('if (declare_position) {', 'if (!declare_position) {'))[$Fault - 1]
   if ($patch.Split([string[]]@($from), [StringSplitOptions]::None).Count -ne 2) { throw "-Fault ${Fault}: its line is not in Patch once" }
   $patch = $patch.Replace($from, $to)
 }
@@ -85,8 +91,15 @@ if ($Draw) {
   $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_forward_shadows draws' -Kind shared -NeedVramGb 1 -NeedRamGb 1 -SettleS 0
   try {
     $started = Get-Date
-    & (Join-Path $Out 'forward_shadows.exe') $sourceRoot $Dumps $SiteRows draw $(if ($Rows -ne '') { "rows:$Rows" } elseif ($All) { 'all' } else { 'design' }) $Packs
-    $code = $LASTEXITCODE
+    $scope = if ($Rows -ne '') { "rows:$Rows" } elseif ($All) { 'all' } else { 'design' }
+    $test = Start-Process -FilePath (Join-Path $Out 'forward_shadows.exe') -NoNewWindow -PassThru -ArgumentList @(
+      @($sourceRoot, $Dumps, $SiteRows, 'draw', $scope, $Packs) | ForEach-Object { "`"$_`"" })
+    $null = $test.Handle  # its exit code is kept only with a handle taken while it runs
+    if (-not $test.WaitForExit($LimitS * 1000)) {
+      Stop-Process -Id $test.Id -Force -Confirm:$false
+      throw "stopped after $LimitS s (-LimitS)"
+    }
+    $code = $test.ExitCode
     Write-Host "drawn in $([Math]::Round(((Get-Date) - $started).TotalSeconds, 1)) s"
   } finally {
     Exit-GpuLock -Record $record
