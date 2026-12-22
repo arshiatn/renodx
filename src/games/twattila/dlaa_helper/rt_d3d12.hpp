@@ -5971,7 +5971,7 @@ class RtScene12 {
         slow_report_ += std::format("{}[TW ray tracing] Unified mode events at frame {}:{}.", (slow_report_.empty() ? "" : "\n"), shared.rt_frame,
                                     UnifiedEventNames(unified_events_));
       }
-      pt_unasked_ = (unified_asked ? 0u : pt_unasked_ + 1);
+      pt_unasked_ = ((unified_asked && pt_bounce_asked_) ? 0u : pt_unasked_ + 1);
       unified_last_ = {.frame = shared.rt_frame, .width = shared.rt_width, .height = shared.rt_height, .asked = unified_asked,
                        .route = unified_route_, .stream = stream, .scene = scene};
     }
@@ -6257,6 +6257,9 @@ class RtScene12 {
     // ReSTIR PT asked (R-1865). Where it can not run, NVIDIA's ReSTIR GI runs at NVIDIA's settings, whatever the player's rows of
     // the hybrid's say.
     const bool pt_asked = !reflections && AsksPt(restir_flags);
+    if (!reflections) {
+      pt_bounce_asked_ = pt_asked;
+    }
     if (pt_asked) {
       requested |= dlaa_bridge::RT_PATH_REUSE | dlaa_bridge::RT_PATH_REUSE_LEAN | dlaa_bridge::RT_PATH_REUSE_NEAR | dlaa_bridge::RT_PATH_REUSE_BALANCED;
       requested &= ~dlaa_bridge::RT_PATH_REUSE_BALANCED_RAYTRACED;
@@ -19583,7 +19586,8 @@ class RtScene12 {
   uint64_t pt_refused_bytes_ = UINT64_MAX;  // the buffers there was no memory for (Close: tried again)
   bool pt_formats_ = false;                 // the GPU reads its maps' formats as UAVs
   uint32_t pt_used_ = 0;                    // the frame its memory was last asked for
-  uint32_t pt_unasked_ = 0;                 // the traces in a row that did not ask the unified mode
+  bool pt_bounce_asked_ = true;             // the last Light Bounce request asked it
+  uint32_t pt_unasked_ = 0;                 // the traces in a row that did not ask it, or whose last Light Bounce request did not
   uint32_t pt_frame_ = UINT32_MAX;          // the last frame it ran (UINT32_MAX: none, no history)
   uint32_t pt_run_ = 0;                     // the frames in a row it ran
   uint32_t pt_smoothed_set_ = 0;            // the smoothed map its next frame writes
