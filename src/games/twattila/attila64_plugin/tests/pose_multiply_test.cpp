@@ -56,6 +56,23 @@ int PatchThatKeepsTheCall(uintptr_t at, const uint8_t* expect, const uint8_t* by
   return FakePatch(at, expect, bytes, len);
 }
 
+// The immediate of the game function's last write, the flag's 1.
+constexpr uintptr_t GAME_FLAG_VALUE = pose_multiply::FUNCTION + 0x287;
+// The memory of the DLL's jump, seen with OwnNearCodeArm 0: then its blocks come from the loader. The multiply asks for it
+// between its look at the game's code and its own check, so with `check_fails` the game's function sets another flag from
+// there on, as if this CPU computed differently.
+uint8_t* jump_memory = nullptr;
+bool check_fails = false;
+
+void* CodeNearGameBeforeTheCheck(size_t bytes) noexcept {
+  void* const memory = FakeCodeNearGame(bytes);
+  if (bytes == (2 * pose_multiply::JUMP_BYTES) - 1) {
+    jump_memory = static_cast<uint8_t*>(memory);
+    if (check_fails) *reinterpret_cast<uint8_t*>(GAME_FLAG_VALUE) ^= 2;
+  }
+  return memory;
+}
+
 enum Fault : uint8_t { FAULT_FUSED, FAULT_ORDER, FAULT_ZERO_SIGN, FAULT_NAN, FAULT_COUNT_MAX, FAULT_FLAG, FAULTS };
 constexpr std::array<const char*, FAULTS> FAULT_NAMES = {
     "a fused multiply-add", "w added in another order", "-0 lost", "no way out for NaN", "the larger count",
@@ -373,6 +390,7 @@ int wmain(int argc, wchar_t** argv) {
   *std::wcsrchr(exe_dir_wide, L'\\') = L'\0';
   LoaderApi api = MakeApi(exe_dir, image.end);
   api.patch = &PatchThatKeepsTheCall;
+  api.code_near_game = &CodeNearGameBeforeTheCheck;
   const auto at = [](uintptr_t address) { return reinterpret_cast<uint8_t*>(address); };
   const std::vector<uint8_t> mapped(at(GAME_LO), at(image.end));
   const std::wstring cases_dir = std::wstring(exe_dir_wide) + L"\\pose_cases";
@@ -390,10 +408,11 @@ int wmain(int argc, wchar_t** argv) {
     const wchar_t* pose_section = INI_SECTION;
     bool call_refused = false;         // the loader refuses our call's bytes at init
     bool put_back_refused = false;     // the loader refuses the call's own bytes at the game's start
+    bool check_fails = false;          // init's own check finds a difference
     uint32_t mxcsr = _MM_MASK_MASK;    // this thread's at init
   };
   constexpr const char* IN_LINE = "pose multiply: in (call";
-  const std::array<DllCase, 15> cases = {{
+  const std::array<DllCase, 16> cases = {{
       {.folder = L"default", .init_line = IN_LINE, .start_line = "pose multiply: in, game code unchanged"},
       {.folder = L"key_1", .pose = L"1", .init_line = IN_LINE, .start_line = "pose multiply: in, game code unchanged"},
       {.folder = L"key_0", .pose = L"0", .init_line = "pose multiply: off (PoseMultiply 0)"},
@@ -404,6 +423,7 @@ int wmain(int argc, wchar_t** argv) {
       {.folder = L"function_byte", .changed = pose_multiply::FUNCTION + 0x100, .init_line = "pose multiply: game code differs"},
       {.folder = L"caller_byte", .changed = pose_multiply::CALL_SITE - 3, .init_line = "pose multiply: game code differs"},
       {.folder = L"call_byte", .changed = pose_multiply::CALL_SITE + 2, .init_line = "is not the game's, left out"},
+      {.folder = L"check_fails", .init_line = "the check on this CPU failed, left out", .check_fails = true},
       {.folder = L"call_refused", .init_line = "was not written, left out", .call_refused = true},
       {.folder = L"late_function", .changed_late = {pose_multiply::FUNCTION + 0x100}, .init_line = IN_LINE,
        .start_line = "off at game start, the call 0x3417683 put back, its jump now leads to the game's function"},
@@ -444,6 +464,8 @@ int wmain(int argc, wchar_t** argv) {
     WritePrivateProfileStringW(dll_case.pose_section, INI_POSE_MULTIPLY, dll_case.pose, ini_path.c_str());
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_GAME_CODE_AVX2, dll_case.avx2, ini_path.c_str());
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FASTER_GAME_CODE, dll_case.game_code, ini_path.c_str());
+    WritePrivateProfileStringW(INI_SECTION, INI_OWN_NEAR_CODE_ARM, (dll_case.check_fails ? L"0" : nullptr),
+                               ini_path.c_str());
     if (dll_case.changed != 0) *at(dll_case.changed) ^= 1;
     const std::wstring directory = cases_dir + L"\\" + dll_case.folder;
     CreateDirectoryW(directory.c_str(), nullptr);
@@ -459,6 +481,8 @@ int wmain(int argc, wchar_t** argv) {
     std::snprintf(what, sizeof(what), "the DLL, case %ls: init, the game code row in, its one line", dll_case.folder);
     const unsigned mxcsr_before = _mm_getcsr();
     asked_call = {};
+    jump_memory = nullptr;
+    check_fails = dll_case.check_fails;
     refused_patch = (dll_case.call_refused ? +IS_CALL_SITE : nullptr);
     _mm_setcsr(dll_case.mxcsr);
     const int init_result = plugin.init(&api);
@@ -493,6 +517,16 @@ int wmain(int argc, wchar_t** argv) {
       std::snprintf(what, sizeof(what), "the DLL, case %ls: the jump leads to %s", dll_case.folder,
                     in ? "ours" : "the game's function");
       Expect(asked_call[0] == 0xe8 && (jump_target() == pose_multiply::FUNCTION) == !in, what);
+    }
+    if (dll_case.check_fails) {
+      uint64_t target = 0;
+      if (jump_memory != nullptr) {
+        const uintptr_t jump = (reinterpret_cast<uintptr_t>(jump_memory) + (pose_multiply::JUMP_BYTES - 1))
+                               & ~(pose_multiply::JUMP_BYTES - 1);
+        std::memcpy(&target, at(jump + pose_multiply::JUMP_ADDRESS_OFFSET), sizeof(target));
+      }
+      Expect(*at(GAME_FLAG_VALUE) == 3 && asked_call[0] == 0 && target == pose_multiply::FUNCTION,
+             "the DLL, case check_fails: the call is never asked for, the jump leads to the game's function");
     }
     for (const uint32_t address : dll_case.changed_late) {
       if (address != 0) *at(address) ^= 1;
