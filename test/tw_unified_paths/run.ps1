@@ -83,7 +83,11 @@ $mutants = @(
   @{ N = 28; Gate = 8; File = 'rt_core.hpp'; What = 'the learned light in a frame without Ray Reconstruction'; Anchor = 'const bool unified_sky = UnifiedAsked();'
      Edit = 'const bool unified_sky = UnifiedAsked();' },
   @{ N = 29; Gate = 8; File = 'rt_core.hpp'; What = 'the mode''s frames counted as learned'; Anchor = 'if (unified_sky && runtime.path_frames > 1) {'
-     Edit = 'if (unified_sky && runtime.path_frames > 1 && tw_unified_mutant != 29) {' }
+     Edit = 'if (unified_sky && runtime.path_frames > 1 && tw_unified_mutant != 29) {' },
+  @{ N = 33; Gate = 9; File = 'rt_scene.hpp'; What = 'NVIDIA Reach clickable at Half Resolution'; Anchor = '&& sliders->ambient_quarter != 2.f && '
+     Edit = '&& (sliders->ambient_quarter != 2.f || tw_unified_mutant == 33) && ' },
+  @{ N = 34; Gate = 9; File = 'rt_scene.hpp'; What = 'NVIDIA Reach clickable with Faster AO'; Anchor = 'sliders->faster_ao == 0.f'
+     Edit = '(sliders->faster_ao == 0.f || tw_unified_mutant == 34)' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {

@@ -10,10 +10,12 @@ Buffer<float4> captured : register(t0);
 Buffer<float2> captured_uv : register(t1);
 RWTexture2D<float4> vertices : register(u0);
 #if defined(RT_VERTICES_UV_SCALES)
-// rt_core Host::mask_uv_scales: the frame's masks read at the UV times a material register, by first vertex (first vertex,
-// vertices, the register's components for u and v), and each one's register as its draw had it.
+// rt_core Host::mask_uv_scales: the frame's masks read at a moved UV, by first vertex (Runtime::UvScale), and each one's constants
+// as its draw had them.
 Buffer<uint4> uv_scale_ranges : register(t2);
-Buffer<float4> uv_scales : register(t3);
+Buffer<uint4> uv_scales : register(t3);
+#include "./rt_steps.hlsli"
+static const uint RANGE_TEXELS = 1u + MAX_STEPS / 2u;
 #endif
 
 cbuffer rt_vertices : register(b0)
@@ -21,12 +23,12 @@ cbuffer rt_vertices : register(b0)
   uint4 rt_vertices;  // x the vertices, y the texture's width, z 1: clip-space positions (the game's own shaders)
   float4 inverse_view_projection[4];  // their camera's (rows acting on column vectors)
 #if defined(RT_VERTICES_WORLD_AFTER) || defined(RT_VERTICES_UV_SCALES)
-  uint4 rt_vertices_world;  // x where the world-space part lies in the captured buffer; y the scaled masks (RT_VERTICES_UV_SCALES)
+  uint4 rt_vertices_world;  // x where the world-space part lies in the captured buffer; y the masks at a moved UV (RT_VERTICES_UV_SCALES)
 #endif
 }
 
-// Captured vertex `id`'s UV (a clip-space capture's foliage); with RT_VERTICES_UV_SCALES times its draw's register where it is
-// a scaled mask's.
+// Captured vertex `id`'s UV (a clip-space capture's foliage); with RT_VERTICES_UV_SCALES moved as its draw's
+// pixel shader does (MaskTransform: its steps, then its matrix).
 float2 CapturedUv(uint id)
 {
   float2 uv = captured_uv[id];
@@ -36,16 +38,22 @@ float2 CapturedUv(uint id)
   [loop]
   while (low < high) {
     const uint middle = (low + high) / 2u;
-    if (uv_scale_ranges[middle].x <= id) {
+    if (uv_scale_ranges[middle * RANGE_TEXELS].x <= id) {
       low = middle + 1u;
     } else {
       high = middle;
     }
   }
   if (low != 0u) {
-    const uint4 range = uv_scale_ranges[low - 1u];
-    const float4 scale = uv_scales[low - 1u];
-    if (id - range.x < range.y) uv *= float2(scale[range.z], scale[range.w]);
+    const uint first = (low - 1u) * RANGE_TEXELS;
+    const uint4 range = uv_scale_ranges[first];  // first vertex, vertices, the matrix (from bit 24 on: the steps)
+    if (id - range.x < range.y) {
+      float values[MAX_STEPS];
+      TakeSteps(uv_scale_ranges, first + 1u, range.z >> 24u, uv_scales, (low - 1u) * MAX_REGISTERS, values);
+      const uint3 u = (range.zzz >> uint3(0u, 8u, 16u)) & 0xFFu;
+      const uint3 v = (range.www >> uint3(0u, 8u, 16u)) & 0xFFu;
+      uv = float2(values[u.x] * uv.x + values[u.y] * uv.y + values[u.z], values[v.x] * uv.x + values[v.y] * uv.y + values[v.z]);
+    }
   }
 #endif
   return uv;

@@ -1,11 +1,12 @@
-// The application's copies between an upgraded texture and one of its own 8-bit, 10-bit or R11G11B10 ones on D3D11: out of
-// the upgraded one (a screenshot or thumbnail read on the CPU) and into it from a texture the CPU reads or writes. utils'
-// own handlers run as ReShade calls them (a false answer: the application's copy runs) on a WARP device. ReShade itself
-// stays out: it skips the Microsoft Basic Render Driver. Each read-back is held against the same picture drawn into a
-// texture of the original format and read back without utils, each copy into an upgraded texture against what a view of
-// the application's own texture shows after the same copy. Also: in-place rules leave a CPU-readable texture's format
-// alone (W20), and the application's resolve of an upgraded multisampled texture into one of its own formats leaves what
-// its own resolve would (W21). Exit code 0 when every check holds.
+// The application's copies between an upgraded texture and one of its own 8-bit, 10-bit or R11G11B10 ones on D3D11: out
+// of the upgraded one (a screenshot or thumbnail read on the CPU) and into it from a texture the CPU reads or writes.
+// utils' own handlers run as ReShade calls them (a false answer: the application's copy runs) on a WARP device, always:
+// it draws small pictures there, which since 12-22 belongs on the graphics card (open: the device below is not changed
+// yet). ReShade itself stays out: it skips the Microsoft Basic Render Driver. Each read-back is held against the same
+// picture drawn into a texture of the original format and read back without utils, each copy into an upgraded texture
+// against what a view of the application's own texture shows after the same copy. Also: in-place rules leave a
+// CPU-readable texture's format alone (W20), and the application's resolve of an upgraded multisampled texture into one
+// of its own formats leaves what its own resolve would (W21). Exit code 0 when every check holds.
 
 #include <windows.h>
 

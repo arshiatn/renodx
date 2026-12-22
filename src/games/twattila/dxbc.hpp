@@ -32,22 +32,35 @@ namespace twattila::dxbc {
 // file's next change.
 constexpr uint32_t OP_ADD = 0;
 constexpr uint32_t OP_AND = 1;
+constexpr uint32_t OP_BREAK = 2;
+constexpr uint32_t OP_BREAKC = 3;
 constexpr uint32_t OP_CALL = 4;
 constexpr uint32_t OP_CALLC = 5;
+constexpr uint32_t OP_CASE = 6;
+constexpr uint32_t OP_CONTINUE = 7;
+constexpr uint32_t OP_CONTINUEC = 8;
 constexpr uint32_t OP_DISCARD = 13;
 constexpr uint32_t OP_DIV = 14;
+constexpr uint32_t OP_DP2 = 15;
+constexpr uint32_t OP_DP3 = 16;
 constexpr uint32_t OP_DP4 = 17;
 constexpr uint32_t OP_ELSE = 18;
 constexpr uint32_t OP_ENDIF = 21;
+constexpr uint32_t OP_ENDLOOP = 22;
+constexpr uint32_t OP_ENDSWITCH = 23;
 constexpr uint32_t OP_EQ = 24;
 constexpr uint32_t OP_FRC = 26;
+constexpr uint32_t OP_FTOI = 27;
 constexpr uint32_t OP_FTOU = 28;
+constexpr uint32_t OP_GE = 29;
 constexpr uint32_t OP_IADD = 30;
 constexpr uint32_t OP_IF = 31;
 constexpr uint32_t OP_IMUL = 38;
 constexpr uint32_t OP_ITOF = 43;
 constexpr uint32_t OP_LABEL = 44;
 constexpr uint32_t OP_LD = 45;
+constexpr uint32_t OP_LD_MS = 46;
+constexpr uint32_t OP_LOOP = 48;
 constexpr uint32_t OP_LT = 49;
 constexpr uint32_t OP_MAD = 50;
 constexpr uint32_t OP_MIN = 51;
@@ -59,12 +72,15 @@ constexpr uint32_t OP_MUL = 56;
 constexpr uint32_t OP_RESINFO = 61;
 constexpr uint32_t OP_RET = 62;
 constexpr uint32_t OP_RETC = 63;
+constexpr uint32_t OP_ROUND_NE = 64;
+constexpr uint32_t OP_ROUND_NI = 65;
 constexpr uint32_t OP_SAMPLE = 69;
 constexpr uint32_t OP_SAMPLE_C = 70;
 constexpr uint32_t OP_SAMPLE_C_LZ = 71;
 constexpr uint32_t OP_SAMPLE_L = 72;
 constexpr uint32_t OP_SAMPLE_D = 73;
 constexpr uint32_t OP_SAMPLE_B = 74;
+constexpr uint32_t OP_SWITCH = 76;
 constexpr uint32_t OP_SINCOS = 77;
 constexpr uint32_t OP_UDIV = 78;
 constexpr uint32_t OP_UMUL = 81;
@@ -611,7 +627,7 @@ inline size_t FirstInstruction(const std::vector<uint32_t>& tokens, size_t* temp
   while (first_instruction < tokens.size()) {
     const uint32_t opcode = tokens[first_instruction] & 0x7FF;
     const bool declaration = (opcode >= 88 && opcode <= 106) || (opcode >= 143 && opcode <= 162) || opcode == 206
-                             || (opcode == OP_CUSTOMDATA && (tokens[first_instruction] >> 11) == 3);
+                             || opcode == OP_CUSTOMDATA;  // an immediate constant buffer; a comment or debug data (Divinity 2's)
     if (!declaration) break;
     const size_t length = Length(tokens, first_instruction);
     if (length == 0) return 0;
