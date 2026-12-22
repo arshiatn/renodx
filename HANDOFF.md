@@ -1393,6 +1393,7 @@
 - [x] 12-22 06:4x: R-2397: soldier motion: exact with the soldier's own number; without it the past is found by place, right for 96 to 99.98 percent and never wrong at normal speeds; one review running Owner: coord.
 - [x] 12-22 06:4x: R-2520: design ready: last frame's scene costs about 0.5 to 1.5 GB in normal battles and up to 3 GB with four full armies; with it the torches can use 20 frames of history without trails; a fresh check runs Owner: coord.
 - [x] 12-22 06:5x: R-2411: the add-on half of Unified Path Tracing (one more place on the Global Illumination slider) is being coded; the helper's half follows after path reuse; R-2385: ambient light steps are complete in the add-on; one review running Owner: coord.
+- [x] 12-22 07:0x: R-2041: sea shadows complete in the joint build (all six steps); R-2386: surface materials at ray hits and fires as lights are in the joint build (nothing uses them yet); R-2610: the skin fix is in the joint build; its second half for Ray Reconstruction is running Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
