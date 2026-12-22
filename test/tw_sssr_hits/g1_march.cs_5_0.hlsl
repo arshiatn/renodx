@@ -62,8 +62,37 @@ float3 FFX_SSSR_ScreenSpaceToViewSpace(float3 screen_position)
 #define SSR_HIT_THICKNESS(d, s) (0.01f * (d))
 #elif G1_FORM == 8
 #define SSR_HIT_THICKNESS(d, s) (0.5f * SI.units_per_metre)
+#elif G1_FORM == 9 || G1_FORM == 10
+float DepthShareConfidence(float3 hit, float3 origin, float3 direction, float3 direction_view, float along, float2 screen_size);
+#define SSR_HIT_CONFIDENCE DepthShareConfidence
 #endif
 #include "../../src/games/twattila/ssr_march.hlsli"
+
+#ifdef SSR_HIT_CONFIDENCE
+// T9, the rule of NVIDIA's sample (RTXPT IntroSample SSRPasses.hlsl, SSRCS; its method, not its text): how far the ray has gone
+// behind the surface where it leaves the texel it hits, as a share of the surface's own depth: full confidence at 0, falling in a
+// straight line to none at 2 %; and rays that come back toward the eye fade out over a tenth of their unit length. No length in
+// metres: the same at every scale. T9R (G1_FORM 10): the same share at our refined hit [OURS, for information]. What the
+// march rejects (off the screen, beside the start, the sky, back faces) stays AMD's: a thickness without end keeps only that.
+float DepthShareConfidence(float3 hit, float3 origin, float3 direction, float3 direction_view, float along, float2 screen_size)
+{
+  if (FFX_SSSR_ValidateHit(hit, origin.xy, direction_view, screen_size, 1e30f) <= 0.f) return 0.f;
+#if G1_FORM == 9
+  const float2 start = (origin.xy + direction.xy * along) * screen_size;
+  const float2 texel = min(floor(start), screen_size - 1.f);
+  const float2 speed = direction.xy * screen_size;
+  const float2 edges = texel + (speed > 0.f ? 1.f : 0.f);
+  const float2 leaving = (abs(speed) > 1e-12f) ? (edges - start) / speed : 1e30f;
+  const float3 ray = origin + direction * (along + max(min(leaving.x, leaving.y), 0.f));
+#else
+  const float2 texel = min(floor(hit.xy * screen_size), screen_size - 1.f);
+  const float3 ray = hit;
+#endif
+  const float surface_z = FFX_SSSR_ScreenSpaceToViewSpace(float3(ray.xy, FFX_SSSR_LoadDepth(int2(texel), 0))).z;
+  const float ray_z = FFX_SSSR_ScreenSpaceToViewSpace(ray).z;
+  return saturate(1.f - (ray_z - surface_z) / (0.02f * surface_z)) * saturate(10.f * direction_view.z);
+}
+#endif
 
 // Counters (u1), uint each, masses in 1/256: [band 4][truth class 6][quantity 7]. Band by the truth's distance from the
 // camera (0-30, 30-100, 100-300, 300+ m; a sky truth: the march hit's, else the water point's). Truth class: ground

@@ -25,7 +25,8 @@
 //   100 %. The march in a world of 1 / 32 unit a metre, SI.units_per_metre the same: 0 pixels apart from the metre world.
 //   At 0.04 (a map's, no exact float): at most 2 x the share of the reflecting pixels a world of 1.04 units a metre has,
 //   + 0.1 %, of the pixels apart and of those to see. CONTROLS that must be seen: SI.units_per_metre 1 and 0 there. T8
-//   (Deep G-Buffers' 0.5 m) beside T0, T4, T5: as good as T0 only with hole AND streak mass at most 1.05 x T0's in every view.
+//   (Deep G-Buffers' 0.5 m) and T9 (NVIDIA's sample: a fade over 2 % of the depth; g1_march.cs) beside T0, T4, T5: as good as T0
+//   only with hole AND streak mass at most 1.05 x T0's in every view. T9R: T9's fade at our refined hit, for information.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -573,14 +574,14 @@ struct Candidate {
 std::vector<Candidate> Candidates(bool smoke, bool units) {
   // T0 today; T1 AMD / McGuire & Mara's constant form at our floor; T2 / T3 / T7 depth-relative (HDRP's form; 0.5 % =
   // UE5 Lumen's reflection cvar, 1 % = HDRP's default); T6 McGuire & Mara's interval form, ours: soft, factor 2, floor
-  // 0.25 m; T8 NVIDIA Research's constant (Mara et al. 2016, Deep G-Buffers, 3.6: 0.5 m); controls T4 (AMD's 0.015 m: holes) and T5 (1e6: streaks); NR = T0 without the halvings (G2).
+  // 0.25 m; T8 NVIDIA Research's constant (Mara et al. 2016, Deep G-Buffers, 3.6: 0.5 m); T9 the rule of NVIDIA's sample (RTXPT SSRPasses.hlsl); controls T4 (AMD's 0.015 m: holes) and T5 (1e6: streaks); NR = T0 without the halvings (G2).
   // The forms themselves: g1_march.cs (G1_FORM).
   const std::vector<std::pair<const char*, const char*>> forms = {
-      {"T0", nullptr}, {"T1", "1"}, {"T2", "2"}, {"T3", "3"}, {"T6", "6"}, {"T7", "7"}, {"T8", "8"}};
+      {"T0", nullptr}, {"T1", "1"}, {"T2", "2"}, {"T3", "3"}, {"T6", "6"}, {"T7", "7"}, {"T8", "8"}, {"T9", "9"}, {"T9R", "10"}};
   std::vector<Candidate> candidates;
   for (const bool mip0 : {false, true}) {
     for (const auto& [name, form] : forms) {
-      if ((smoke || units) && (mip0 || (std::string(name) != "T0" && !(units && std::string(name) == "T8")))) continue;
+      if ((smoke || units) && (mip0 || (std::string(name) != "T0" && !(units && (std::string(name) == "T8" || std::string(name).starts_with("T9")))))) continue;
       Candidate candidate = {.name = std::string(name) + (mip0 ? " D0" : " D1")};
       if (form != nullptr) candidate.macros.push_back({"G1_FORM", form});
       if (mip0) candidate.macros.push_back({"FFX_SSSR_VALIDATE_AT_MIP0", "1"});
@@ -663,7 +664,7 @@ void G1(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesyste
   const Buffer out_b = MakeBuffer(device, WIDTH * HEIGHT, false);
   std::map<std::string, std::array<double, 2>> tw_totals;  // candidate: hole, streak over the Total War views
   bool cross_checked = false;
-  bool constant_as_good = true;  // T8 against T0, every view
+  std::map<std::string, bool> as_good;  // NVIDIA's forms against T0, every view
   for (const View& view : views) {
     const Scene scene = MakeScene(device, context, scene_shaders, view);
     const Surface truth = MakeSurface(device, view.width, view.height, DXGI_FORMAT_R32G32B32A32_FLOAT);
@@ -720,11 +721,11 @@ void G1(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesyste
         tw_totals[candidate.name][0] += hole;
         tw_totals[candidate.name][1] += streak;
       }
-      if (units && candidate.name == "T8 D1") {
+      if (units && (candidate.name.starts_with("T8") || candidate.name.starts_with("T9"))) {
         const double hole_share = hole / (Sum(t0, 4) / 256.);
         const double streak_share = streak / (Sum(t0, 6) / 256.);
-        constant_as_good = constant_as_good && hole_share <= 1.05 && streak_share <= 1.05;
-        std::printf("   T8 (NVIDIA Research's 0.5 m) / T0: hole %.3f, streak %.3f\n", hole_share, streak_share);
+        as_good.try_emplace(candidate.name, true).first->second &= hole_share <= 1.05 && streak_share <= 1.05;
+        std::printf("   %s / T0: hole %.3f, streak %.3f\n", candidate.name.c_str(), hole_share, streak_share);
       }
       if (candidate.name == "NR D1") {
         const auto moved = apart();
@@ -800,7 +801,7 @@ void G1(ID3D11Device* device, ID3D11DeviceContext* context, const std::filesyste
     std::printf("\n");
     Check(tw_totals["T4 D1"][0] > tw_totals["T0 D1"][0], "CONTROL: T4 (AMD's 0.015) more hole mass than T0");
     Check(tw_totals["T5 D1"][1] > tw_totals["T0 D1"][1], "CONTROL: T5 (1e6) more streak mass than T0");
-    if (units) std::printf("VERDICT T8 (R-2800): %s\n", constant_as_good ? "AS GOOD AS T0" : "NOT AS GOOD AS T0");
+    for (const auto& [name, good] : as_good) std::printf("VERDICT %s (R-2800): %s\n", name.c_str(), good ? "AS GOOD AS T0" : "NOT AS GOOD AS T0");
   }
 }
 

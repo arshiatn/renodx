@@ -5,7 +5,7 @@
 # ticket, not no lock). -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself). -Base <another tree's root>: also R-088's byte
 # proofs (the march and twattila/ssr_resolve.cs equal to that tree's to the bit; tests.cpp). -G1: R-690's G1 / G2 sweep
-# (tests.cpp; g1_numbers.tsv beside the exe). -Units: the campaign map's scale and NVIDIA's constant thickness (tests.cpp;
+# (tests.cpp; g1_numbers.tsv beside the exe). -Units: the campaign map's scale and NVIDIA's two hit rules (tests.cpp;
 # units_numbers.tsv). -BuildOnly: no run; -SkipBuild: the built exe.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$OutDir = '', [string]$Lock = '',
       [switch]$NoLock, [string]$Base = '', [switch]$G1, [switch]$Units, [switch]$BuildOnly, [switch]$SkipBuild)

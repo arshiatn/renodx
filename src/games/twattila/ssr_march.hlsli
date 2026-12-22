@@ -35,7 +35,7 @@ float FFX_SSSR_LoadDepth(int2 pixel, int mip)
 // keeps a constant (ffx_sssr.h "Add constant in linear space ..."); R-690's G1 sweep (test/tw_sssr_hits) measures it
 // against other forms.] The metres x the world's units a metre [NV: RTX Remix particle_system_evolve.comp.slang:96,
 // collisionThickness x sceneScale]; the 2 % is a share. NVIDIA Research's form is a constant (Deep G-Buffers 2016, 3.6:
-// 0.5 m). Test builds define their own; the default ignores `ray_step`.
+// 0.5 m); NVIDIA's sample (RTXPT IntroSample SSRPasses.hlsl, SSRCS) fades over 2 % of the depth, without a constant. Test builds define their own; the default ignores `ray_step`.
 #ifndef SSR_HIT_THICKNESS
 #define SSR_HIT_THICKNESS(hit_distance, ray_step) (0.25f * SI.units_per_metre + 0.02f * (hit_distance))
 #endif
@@ -83,12 +83,17 @@ float SsrTrace(float3 origin, float3 direction, float3 direction_world, uint max
   }
 #endif
   hit = origin + direction * after;
+#ifdef SSR_HIT_CONFIDENCE
+  // Test only (test/tw_sssr_hits, R-2800): the hit's confidence by another rule than a thickness.
+  return SSR_HIT_CONFIDENCE(hit, origin, direction, direction_world, along, screen_size);
+#else
   return FFX_SSSR_ValidateHit(
       hit, origin.xy, direction_world, screen_size,
       SSR_HIT_THICKNESS(
           length(FFX_SSSR_ScreenSpaceToViewSpace(hit) - camera),
           abs(length(FFX_SSSR_ScreenSpaceToViewSpace(hit) - camera)
               - length(FFX_SSSR_ScreenSpaceToViewSpace(origin + direction * max(along - texel, 0.f)) - camera))));
+#endif
 }
 
 #endif  // SRC_GAMES_TWATTILA_SSR_MARCH_HLSLI_
