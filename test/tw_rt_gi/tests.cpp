@@ -1385,8 +1385,8 @@ int main(int argc, char** argv) {
       {"2f the sky through grass", "rt_gi_bridge.hlsli", " && FirstSkyOpen(surface.position, direction, FirstRange())", "", 7},
       {"2f RTXPT's end of the visibility ray", "rt_gi_bridge.hlsli", "GI_VISIBILITY_END = 0.02f;", "GI_VISIBILITY_END = 1e-4f;", 2},
       // RTXPT's GIFinalShading.hlsl:100-103: the initial sample's share by the final sample's rough lobe.
-      {"2f RTXPT's final MIS", "rt_gi_final.hlsl", "* GiInitialShare(surface, initial_direction);",
-       "* pow(Luminance(GiLobe(surface, initial_direction)) / max(Luminance(GiLobe(surface, initial_direction) + GiLobe(surface, direction)), 1e-9f), 3.f);", 2},
+      {"2f RTXPT's final MIS", "rt_gi_final.hlsl", "initial_distance) * GiInitialShare(surface, initial_direction);",
+       "initial_distance) * pow(Luminance(GiLobe(surface, initial_direction)) / max(Luminance(GiLobe(surface, initial_direction) + GiLobe(surface, direction)), 1e-9f), 3.f);", 2},
   });
   // Every shader the parts and the mutants run, made ahead.
   for (const PassSource& source : sources) {
