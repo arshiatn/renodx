@@ -12,8 +12,8 @@
 // Troy's bytes (tools\tw\troy\guides). Water (flags 64 alone: all 68 water pixel shaders write it, with albedo 1 and gloss
 // 1, after the sun draw; no other G-buffer writer does): no diffuse albedo, its own Fresnel's 0.02, nearly smooth (Softer
 // Water Reflections: at least g_water_roughness), as Pharaoh's.
-// The sky (no G-buffer write: the cleared channel 1, xy 0, an encoding no normal has, |e|^2 = 2 > 1): src: RRG 3.4.3 /
-// 3.4.4: normal (0, 0, 0) and roughness 0 (it decoded to (0, -1, 0) and roughness 1 before).
+// The sky (no G-buffer write: the cleared channel 1, xy 0, an encoding no normal has, |e|^2 = 2 > 1): src: RRG 3.4.1 -
+// 3.4.4: diffuse albedo 0.5, specular albedo 0, normal (0, 0, 0), roughness 0.
 #include "../twattila/rr_specular.hlsli"
 
 Texture2D<float4> gbuffer_normal : register(t0);     // world normal (encoded in xy), gloss

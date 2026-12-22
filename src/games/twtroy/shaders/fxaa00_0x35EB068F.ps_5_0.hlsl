@@ -1,70 +1,7 @@
-// ---- Created with 3Dmigoto v1.3.16 on Sun Sep 20 01:31:59 2026
-//
-// TROY - FXAA (3.11 quality path, green-as-luma), runs after t02
-//
-// ===========================================================================
-// THIS SHADER CANNOT CLIP BRIGHTNESS - THE CLIP IS ELSEWHERE
-// ===========================================================================
-// Both of its output paths are raw texture reads:
-//
-//     o0.xyzw = t_initial_texture.SampleLevel(s_default_s, r3.xy, 0).xyzw;   // edge
-//     o0.xyzw = r1.xyzw;                                                     // no edge
-//
-// There is no arithmetic on the result at all - FXAA only decides WHERE to sample,
-// never what value to emit. The single saturate() in the file is on the subpixel
-// blend FACTOR, a ratio, not on colour. A bilinear read of HDR texels stays HDR.
-//
-// So if brightness is being clipped around this pass, it is a RESOURCE FORMAT
-// problem, not a shader one, and the fix belongs in the addon:
-//
-//   - t_initial_texture: the copy of t02's output that FXAA reads. If that
-//     intermediate is still R8G8B8A8_UNORM, everything above 1.0 is already gone
-//     before this shader runs, and nothing written here can bring it back.
-//   - FXAA's own render target, for the same reason on the way out.
-//
-// Check both in the RenoDX devkit. The addon currently upgrades
-// r8g8b8a8_unorm -> r16g16b16a16_float with aspect_ratio = BACK_BUFFER and
-// ignore_size = false, so an intermediate that is not exactly back-buffer sized
-// (a half-res or padded FXAA buffer, for instance) would be skipped and would clip.
-//
-// ===========================================================================
-// DECOMPILER BUG - Gather() gathers RED, this needs GREEN
-// ===========================================================================
-// 3Dmigoto emitted plain Gather(), which returns the RED component of the four
-// texels. That cannot be what the shader does, and the code proves it:
-//
-//     r0.z = max(r2.x, r1.y);
-//
-// r2.x comes from a gather, r1.y is the centre texel's GREEN. Taking max() of a red
-// sample and a green sample is meaningless - FXAA is building lumaMax from a
-// neighbourhood, so both operands must be the same channel. Every other luma read in
-// the file is .y as well, which is FXAA 3.11 with FXAA_GREEN_AS_LUMA. The gathers
-// are therefore GatherGreen, and 3Dmigoto dropped the channel selector.
-//
-// Left as Gather(), FXAA would detect edges from the red channel instead of green -
-// it would still run and still look plausible, just with wrong edge decisions.
-//
-// ===========================================================================
-// HDR: EDGE THRESHOLD NORMALISATION
-// ===========================================================================
-// FXAA's edge test is the one place that assumes luma lives in 0..1:
-//
-//     threshold = max(0.0833, 0.166 * lumaMax)
-//     if (lumaRange >= threshold) -> antialias
-//
-// After t02 the frame is gamma-encoded and, in HDR, carries values well above 1.0
-// (up to ~3.1 encoded at HDR_PEAK 12.3). lumaMax then scales the threshold with it:
-// at lumaMax 3.1 the bar rises from 0.166 to 0.515, so FXAA quietly stops
-// antialiasing bright edges - sky against rooftops, sunlit armour, exactly where
-// aliasing is most visible.
-//
-// Clamping only the THRESHOLD term restores the designed 0.0833..0.166 window. The
-// edge detection itself still runs on the true values. This is a no-op in SDR,
-// where lumaMax never exceeds 1.0, so it needs no HDR branch.
-//
-// Everything else in FXAA is already scale-invariant: the subpixel blend is
-// |average - centre| / lumaRange, and the gradient test is 0.25 * localGradient.
-// Both are ratios and were left alone.
+// FXAA 3.11, green as luma (3Dmigoto), after t02. It only chooses where to sample: nothing here clips brightness.
+// Fixed by hand: 3Dmigoto wrote Gather() (red) for the game's gathers of green (every other luma read is .y).
+// HDR: the edge threshold is a share of the brightest neighbour's luma, made for 0..1: with values above 1 it grew and
+// bright edges (sky against roofs) lost their antialiasing. That term alone is clamped to 1; SDR never reaches it.
 
 cbuffer camera : register(b0)
 {
