@@ -2063,12 +2063,19 @@ constexpr std::array<twattila::ao_pass::AmbientOcclusionDraw, 1> AO_DRAWS = {{
 // DLAA / DLSS object motion (twattila/anti_aliasing.hpp, as Attila's): the game's shaders whose things move on
 // their own and their motion versions (tools\tw\attila_motion\port_motion.py, GPU-checked by test_motion.py).
 using twattila::anti_aliasing::MotionKind;
-constexpr std::array<twattila::anti_aliasing::MotionShader, 27> MOTION_SHADERS = {{
+constexpr std::array<twattila::anti_aliasing::MotionShader, 31> MOTION_SHADERS = {{
     // The rigid_default family (walls, gates, props, arrows): 6A599241's vertex layout and position to the instruction.
     {.hash = 0x1ACBD907, .motion_shader = __motion_rigid_rigidambientmapground_6a59, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidambientmapground_6a59},
     {.hash = 0x07936F02, .motion_shader = __motion_unit_weighted_0793, .kind = MotionKind::UNIT},
     {.hash = 0x15389925, .motion_shader = __motion_unit_weighted_standard_4_feat_1538, .kind = MotionKind::UNIT},
     {.hash = 0x2A6B49A6, .motion_shader = __motion_grass_vfx_phar_grass_flame_ti_2a6b},
+    // The campaign's palms and trees (rigidstandard vs40_main_campaign_trees): their sway at last frame's time.
+    {.hash = 0x1C4B8681, .motion_shader = __motion_tree_rigidstandard_campaign_trees_1c4b},
+    // The standards on poles (phar_standard_dynamic, phar_banners_ and phar_cinematic_banners_standard_dynamic; in no trace):
+    // their rows, time and wind last frame, as the flags.
+    {.hash = 0x281A331A, .motion_shader = __motion_rigid_phar_standard_dynamic_281a, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_phar_standard_dynamic_281a},
+    {.hash = 0x2C00FCA9, .motion_shader = __motion_rigid_phar_banners_standard_dynamic_2c00, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_phar_banners_standard_dynamic_2c00},
+    {.hash = 0xAF88E0A3, .motion_shader = __motion_rigid_phar_cinematic_banners_af88, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_phar_cinematic_banners_af88},
     {.hash = 0x2C5A6427, .motion_shader = __motion_unit_weighted_standard_2_feat_2c5a, .kind = MotionKind::UNIT},
     // Cloth (phar_rigid_battle_cloth_wind) and flags (rigid_default_flag): their rows, time and wind last frame.
     {.hash = 0x2F2A0E7E, .motion_shader = __motion_rigid_cloth_wind_2f2a, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_cloth_wind_2f2a},
@@ -2153,12 +2160,12 @@ constexpr std::array<twattila::rt_scene::PixelMask, 44> BUILDING_MASKS = {{
     {.pixel_shader = 0xF7040CEE},  // phar_rigid_battle_1tex_sett
 }};
 
-// 1ACBD907's and 6A599241's alpha-tested materials (sorted): each discards where t_diffuse (t0; 0119F5B9 and A1FDD509 t1).w is below 0.5 at TEXCOORD1.xy
+// 1ACBD907's and 6A599241's alpha-tested materials and the feathers' (sorted): each discards where t_diffuse (t0, or its slot).w is below 0.5 at TEXCOORD1.xy
 // (the vertex's TEXCOORD0.xy, the VS's o2) without the game's MSAA, the helper's cut-out (LEAF_ALPHA_CUTOFF 0.5); captured with
 // that UV (rt_capture_rigid_default_cut_out, rt_capture_rigid_standard_cut_out). WARP on the game's bytes:
 // tools\tw\warp_tests\pharaoh\cut_out_v52, trees_v58. 6A599241's with no such run are its other G-buffer builds with the
 // same test at the same UV (12-22, read from every build's bytes).
-constexpr std::array<twattila::rt_scene::PixelMask, 55> CUT_OUT_MASKS = {{
+constexpr std::array<twattila::rt_scene::PixelMask, 61> CUT_OUT_MASKS = {{
     {.pixel_shader = 0x0119F5B9, .slot = 1},  // rigid_default_alpha_test
     {.pixel_shader = 0x04732520},  // rigidwithdecalmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
     {.pixel_shader = 0x0829A510},  // rigidwithdecaldirtmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
@@ -2199,21 +2206,27 @@ constexpr std::array<twattila::rt_scene::PixelMask, 55> CUT_OUT_MASKS = {{
     {.pixel_shader = 0xA1FDD509, .slot = 1},  // rigid_ethereal_standard
     {.pixel_shader = 0xA575D79C},  // rigidtileddirtmapmesh gbuffer_alpha_test
     {.pixel_shader = 0xA76DDB7B},  // rigidambientmapfiremesh gbuffer_shroud
+    {.pixel_shader = 0xA7B78BE5, .slot = 5},  // weighted_standard_2 / _4_feather_helmets
+    {.pixel_shader = 0xA8399D60, .slot = 8},  // weighted_standard_2_feather_helmets_blood
     {.pixel_shader = 0xAC279A1B},  // phar_rigid_default_alpha
     {.pixel_shader = 0xAD6906C9},  // rigidwithdecalbloodmesh gbuffer_shroud
     {.pixel_shader = 0xB0672873},  // rigidambientmapfiremesh gbuffer_alpha_test
+    {.pixel_shader = 0xB34D7EDD, .slot = 2},  // phar_standard_dynamic
     {.pixel_shader = 0xB50D4F41},  // phar_rigid_default_alpha_colorize
     {.pixel_shader = 0xB5A92FE7},  // rigidwithdirtburnmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
     {.pixel_shader = 0xB87E0393},  // rigid_default_alpha
+    {.pixel_shader = 0xBC7F615F, .slot = 4},  // weighted_standard_2_feather
     {.pixel_shader = 0xBD6C63DE},  // rigidstandard gbuffer_shroud (6A599241)
     {.pixel_shader = 0xBEAC97BD},  // rigidwithdirtmesh gbuffer_alpha_test
     {.pixel_shader = 0xC26B34EF},  // rigidwithdecaldirtburnmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
     {.pixel_shader = 0xCF652010},  // rigidwithdecaldirtbloodmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
+    {.pixel_shader = 0xD2B3A3F7, .slot = 7},  // weighted_standard_2_feather_blood
     {.pixel_shader = 0xE00D0893},  // rigidstandard gbuffer_unlit
     {.pixel_shader = 0xE1A35F4C},  // rigidambientmapfiremesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
     {.pixel_shader = 0xE36E9B2F},  // rigidambientmapmesh gbuffer_alpha_test_shroud_fizzle_oblique_tris
     {.pixel_shader = 0xEA3EB3AB},  // rigidwithdecaldirtburnmesh gbuffer_shroud
     {.pixel_shader = 0xECBE3D68},  // rigidtileddirtmapfiremesh gbuffer_alpha_test
+    {.pixel_shader = 0xFFBFD71A, .slot = 8},  // weighted_standard_4_feather_helmets_blood
 }};
 
 // Light Bounce (twattila/light_bounce.hpp): directionallight.hlsl's sun light draws (standard and skin lighting
@@ -2234,7 +2247,7 @@ constexpr std::array<twattila::rt_scene::PixelMask, 1> CAMPAIGN_TREE_MASKS = {{{
 // of its diffuse map's alpha (t2.w at (TEXCOORD0.w, TEXCOORD1.w)), Troy's 74B2E609's test; its MSAA G-buffer 191C5CCD stays
 // out (no rays under the game's MSAA), and so does its z-prefill B39D02A5 (the same draw again).
 constexpr std::array<twattila::rt_scene::PixelMask, 1> VEGETATION_MASKS = {{{.pixel_shader = 0xEB0089B4, .slot = 2}}};
-constexpr std::array<twattila::rt_scene::SceneShader, 39> SCENE_SHADERS = {{
+constexpr std::array<twattila::rt_scene::SceneShader, 55> SCENE_SHADERS = {{
     {.hash = 0x377DE0D5, .capture_shader = __rt_capture_terrain_geom_new, .terrain = true},
     {.hash = 0xDCC840AF, .capture_shader = __rt_capture_terrain_custom_material, .terrain = true},
     {.hash = 0xFAB7BA95, .capture_shader = __rt_capture_terrain_custom, .terrain = true},
@@ -2267,6 +2280,13 @@ constexpr std::array<twattila::rt_scene::SceneShader, 39> SCENE_SHADERS = {{
     // Cloth (phar_rigid_battle_cloth_wind) and flags (rigid_default_flag): sheets moved by the time and the wind, every frame.
     {.hash = 0x2F2A0E7E, .capture_shader = __rt_capture_cloth_wind, .dynamic = true, .thin = true},
     {.hash = 0x8DE94E2F, .capture_shader = __rt_capture_flag, .dynamic = true, .thin = true},
+    // The dynamic standards (phar_standard_dynamic 281A331A; in no trace, level B): as the flags, their cloth cut out by B34D7EDD's t2.
+    // Their twins 2C00FCA9 and AF88E0A3 stay out: the game gives them no shadow draw. Card test: test\tw_pharaoh.
+    {.hash = 0x281A331A, .capture_shader = __rt_capture_standard_dynamic, .dynamic = true, .thin = true,
+     .cut_out_shader = __rt_capture_standard_dynamic_cut_out, .clip_cut_outs = true},
+    // The campaign's mountains (phar_rigid_campaign_blendmask_3tex_terrain 58733DB8, pixel shaders BB549180 and the snow's
+    // 800F8905; 10 draws a frame at most in the traces): each stands on the height map under it, so every frame as drawn.
+    {.hash = 0x58733DB8, .capture_shader = __rt_capture_campaign_mountain, .dynamic = true},
     // Sails (sail vs40_main) and ropes (rope vs40_main): moved by the CPU, captured every frame as Attila's sails (their world
     // positions from the game's code, make_wind_motion_vs.py :world; WARP: motion_warp, warp_tests\pharaoh\par_p\run_sail_rope).
     // In no trace (level B): the sail symbols (88A29130, a decal on the sail) stay out.
@@ -2283,6 +2303,21 @@ constexpr std::array<twattila::rt_scene::SceneShader, 39> SCENE_SHADERS = {{
     // The fur-clad units (weighted4_fur_alpha vs40_main_4_bones_fur 621E86DD: the 4-bone skinning plus the fur's sway; in no
     // trace, level B), as Troy's EE95696C: solid, as the other units. WARP: test\tw_pharaoh.
     {.hash = 0x621E86DD, .capture_shader = __rt_capture_unit_4_bones_fur, .dynamic = true},
+    // The feathered helmets, horse armour and chariots (weighted_standard_2 / _4_feather_helmets, weighted_standard_2_feather, whole and
+    // dismembered; in no trace, level B): the game's skinning, their cards cut out as their G-buffers clip (CUT_OUT_MASKS). Card
+    // test: test\tw_pharaoh.
+    {.hash = 0x2C5A6427, .capture_shader = __rt_capture_unit_feather_helmets, .dynamic = true,
+     .cut_out_shader = __rt_capture_unit_feather_helmets_cut_out, .clip_cut_outs = true},
+    {.hash = 0x5CE17813, .capture_shader = __rt_capture_unit_feather_helmets_dismember, .dynamic = true,
+     .cut_out_shader = __rt_capture_unit_feather_helmets_dismember_cut_out, .clip_cut_outs = true},
+    {.hash = 0x72BD9CFD, .capture_shader = __rt_capture_unit_feather_helmets_4_bones, .dynamic = true,
+     .cut_out_shader = __rt_capture_unit_feather_helmets_4_bones_cut_out, .clip_cut_outs = true},
+    {.hash = 0x15389925, .capture_shader = __rt_capture_unit_feather_helmets_4_bones_dismember, .dynamic = true,
+     .cut_out_shader = __rt_capture_unit_feather_helmets_4_bones_dismember_cut_out, .clip_cut_outs = true},
+    {.hash = 0xDB1EC9BA, .capture_shader = __rt_capture_unit_feather, .dynamic = true,
+     .cut_out_shader = __rt_capture_unit_feather_cut_out, .clip_cut_outs = true},
+    {.hash = 0xF8FFE639, .capture_shader = __rt_capture_unit_feather_dismember, .dynamic = true,
+     .cut_out_shader = __rt_capture_unit_feather_dismember_cut_out, .clip_cut_outs = true},
     // The 8-bone models (weightedcommon vs40_main_8_bones F81881EB: 8 bone indices packed two to a uint; in no trace, level B):
     // solid, as the other units. WARP: test\tw_pharaoh.
     {.hash = 0xF81881EB, .capture_shader = __rt_capture_unit_8_bones, .dynamic = true},
@@ -2293,11 +2328,21 @@ constexpr std::array<twattila::rt_scene::SceneShader, 39> SCENE_SHADERS = {{
     // shadow pixel shaders' masks (6CA31B12 t0, 31718466 t2). No sprite soldiers: none drawn in any trace.
     {.hash = 0x67E28AF9, .terrain = true, .dynamic = true, .cascade_keep = __rt_outside_view_world},
     {.hash = 0xDC5FE525, .dynamic = true, .cascade_keep = __rt_outside_view_world},
+    // The campaign's mountains and the dynamic standards (their outputs DC5FE525's).
+    {.hash = 0x5DC7A874, .dynamic = true, .cascade_keep = __rt_outside_view_world},
+    {.hash = 0x85086BAE, .dynamic = true, .cascade_keep = __rt_outside_view_world},
     {.hash = 0xBC8DA38B, .dynamic = true, .cascade_keep = __rt_outside_view_unit},
     // weighted vs40_shadow_4_bones: the campaign's characters (its outputs BC8DA38B's).
     {.hash = 0xABD5FCB0, .dynamic = true, .cascade_keep = __rt_outside_view_unit},
     {.hash = 0x731EF7DD, .dynamic = true, .cascade_keep = __rt_outside_view_unit},
     {.hash = 0x039A9620, .dynamic = true, .cascade_keep = __rt_outside_view_unit},
+    // The feathered units' shadow draws (its outputs BC8DA38B's), solid out of view.
+    {.hash = 0x6EBC9C88, .dynamic = true, .cascade_keep = __rt_outside_view_unit},
+    {.hash = 0xA418E122, .dynamic = true, .cascade_keep = __rt_outside_view_unit},
+    {.hash = 0x89730241, .dynamic = true, .cascade_keep = __rt_outside_view_unit},
+    {.hash = 0x7C4E83E6, .dynamic = true, .cascade_keep = __rt_outside_view_unit},
+    {.hash = 0x8607E8D6, .dynamic = true, .cascade_keep = __rt_outside_view_unit},
+    {.hash = 0x3AEBF04A, .dynamic = true, .cascade_keep = __rt_outside_view_unit},
     {.hash = 0x5AFB107C, .dynamic = true, .cascade_keep = __rt_outside_view_branch},
     {.hash = 0xA709F459, .dynamic = true, .foliage = true, .cascade_keep = __rt_outside_view_leaf},
     {.hash = 0xEB2A56A1, .dynamic = true, .foliage = true, .sun_facing = true, .far_tree = true, .mask_slot = 2, .cascade_keep = __rt_outside_view_card},

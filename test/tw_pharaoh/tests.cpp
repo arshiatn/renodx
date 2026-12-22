@@ -37,6 +37,13 @@
 //    fog's own colour kept; CONTROL: values where x the strength alone (the older form) goes past that colour.
 // 11. Fog Shadows' copies (battlefog00, 04, 05) for the fog pass at each shadow setting: with the rays' sun open everywhere (t43 1)
 //    the game's picture with its shadow march off (bar: at most 0.1 % of the values more than 0.1 % off).
+// 12. The feathered helmets, horse armour and chariots (2C5A6427, 5CE17813, 72BD9CFD, 15389925, DB1EC9BA, F8FFE639): the captures'
+//    world position and the cut-out versions' UV against the game's own vertex shaders'. CONTROL: without its wind and sway it's elsewhere.
+// 13. rigid_default (1ACBD907) with 6A599241's motion shader and recorded rows: the game's clip and world positions. CONTROL: the
+//    rows in another order are off.
+// 14. The campaign's palms (1C4B8681), the standards (281A331A, 2C00FCA9, AF88E0A3) and the campaign's mountains (58733DB8, the
+//    height map whole and in slices): the motion shaders' clip and the captures' world positions. CONTROL: without their own
+//    movement (or the height map) they're elsewhere.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -893,6 +900,263 @@ static void TestEightBones(const std::string& game_folder, const std::string& bu
               error, motion_error, moved, VERTICES, dropped, control_error);
 }
 
+// The feathered helmets, horse armour and chariots: each capture (its cut-out version with the UV) against the game's own vertex
+// shader, both streamed out from the same random skinned vertices with the feathers' sway in play.
+static void TestFeathers(const std::string& game_folder, const std::string& built_folder) {
+  struct Feather {
+    const char* game;
+    const char* capture;
+    int bones_inputs;  // the vertex inputs of its bones: 1 (two bones' weight and indices in POSITION1) or 2 (four: POSITION1 the indices, POSITION2 the weights)
+  };
+  for (const Feather& feather : {Feather{"2C5A6427", "feather_helmets", 1}, Feather{"5CE17813", "feather_helmets_dismember", 1},
+                                 Feather{"72BD9CFD", "feather_helmets_4_bones", 2}, Feather{"15389925", "feather_helmets_4_bones_dismember", 2},
+                                 Feather{"DB1EC9BA", "feather", 1}, Feather{"F8FFE639", "feather_dismember", 1}}) {
+    const auto game = ReadFile(game_folder + "\\0x" + feather.game + ".vs_5_0.cso");
+    const auto capture = ReadFile(built_folder + "\\rt_capture_unit_" + feather.capture + ".cso");
+    const auto cut_out = ReadFile(built_folder + "\\rt_capture_unit_" + feather.capture + "_cut_out.cso");
+    CHECK(!game.empty() && !capture.empty() && !cut_out.empty(), "feathers %s: the csos", feather.game);
+    if (game.empty() || capture.empty() || cut_out.empty()) continue;
+    Random random;
+    const UnitBindings bindings = MakeUnitBindings(&random);
+    // The wind (b3) and the material's sway (b4), and its mask and noises (t2-t4: random values from 0 to 1).
+    std::array<float, 28> wind = {};
+    std::array<float, 24> sway = {};
+    for (float& value : wind) value = random(0.1f, 1.f);
+    for (float& value : sway) value = random(0.1f, 1.f);
+    std::vector<ComPtr<ID3D11Buffer>> constants(bindings.constants.begin(), bindings.constants.end());
+    constants.push_back(ConstantBuffer(wind.data(), sizeof(wind)));
+    constants.push_back(ConstantBuffer(sway.data(), sizeof(sway)));
+    std::vector<ComPtr<ID3D11Buffer>> still_constants(bindings.constants.begin(), bindings.constants.end());
+    const std::array<float, 28> nothing = {};
+    still_constants.push_back(ConstantBuffer(nothing.data(), sizeof(nothing)));
+    still_constants.push_back(ConstantBuffer(nothing.data(), sizeof(nothing)));
+    std::vector<ComPtr<ID3D11ShaderResourceView>> textures(bindings.textures.begin(), bindings.textures.end());
+    for (int map = 0; map < 3; ++map) {
+      std::vector<float> texels(64 * 64 * 4);
+      for (float& value : texels) value = random(0.f, 1.f);
+      const D3D11_TEXTURE2D_DESC desc = {.Width = 64, .Height = 64, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                         .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+      const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = texels.data(), .SysMemPitch = 64 * 16};
+      ComPtr<ID3D11Texture2D> texture;
+      device->CreateTexture2D(&desc, &initial, &texture);
+      device->CreateShaderResourceView(texture.Get(), nullptr, &textures.emplace_back());
+    }
+    // Each vertex its inputs x 4 floats: the bones as above, the instance's base row in TEXCOORD3.x, the rest random.
+    constexpr int VERTICES = 256;
+    const int inputs = 13 + feather.bones_inputs;
+    std::vector<float> vertices;
+    for (int vertex = 0; vertex < VERTICES; ++vertex) {
+      for (int input = 0; input < inputs; ++input) {
+        for (int component = 0; component < 4; ++component) {
+          float value = random(-1.f, 1.f);
+          if (input == 1) value = (feather.bones_inputs == 1 && component == 0) ? random(0.f, 1.f) : std::floor(random(0.f, 6.f)) / 255.f;
+          if (input == 2 && feather.bones_inputs == 2) value = random(0.f, 0.33f);
+          if (input == 2 + feather.bones_inputs) value = random(0.f, 1.f);
+          if (input == inputs - 5 && component == 0) value = std::floor(random(0.f, 40.f));
+          vertices.push_back(value);
+        }
+      }
+    }
+    const auto reference = StreamOut(game, "TEXCOORD", vertices, constants, 0, textures);
+    const auto reference_uv = StreamOut(game, "TEXCOORD", vertices, constants, 1, textures);
+    const auto still = StreamOut(game, "TEXCOORD", vertices, still_constants, 0, textures);
+    const auto worlds = StreamOut(capture, "TEXCOORD", vertices, constants, 0, textures);
+    const auto cut_outs = StreamOut(cut_out, "TEXCOORD", vertices, constants, 0, textures);
+    if (reference.size() != VERTICES * 4 || reference_uv.size() != VERTICES * 4 || still.size() != VERTICES * 4 || worlds.size() != VERTICES * 4
+        || cut_outs.size() != VERTICES * 4) {
+      CHECK(false, "feathers %s: stream output sizes", feather.game);
+      continue;
+    }
+    double error = 0.0;
+    double uv_error = 0.0;
+    int swayed = 0;
+    int not_finite = 0;
+    for (size_t point = 0; point < reference.size(); point += 4) {
+      double off = 0.0;
+      double sway_length = 0.0;
+      for (size_t component = 0; component < 3; ++component) {
+        const double truth = reference[point + component];
+        off = std::max({off, std::abs(worlds[point + component] - truth) / std::max(1.0, std::abs(truth)),
+                        std::abs(cut_outs[point + component] - truth) / std::max(1.0, std::abs(truth))});
+        sway_length += std::abs(still[point + component] - truth);
+        if (!std::isfinite(truth) || !std::isfinite(worlds[point + component]) || !std::isfinite(cut_outs[point + component])) ++not_finite;
+      }
+      error = std::max(error, off);
+      if (sway_length > 1e-3) ++swayed;
+      uint32_t packed;
+      std::memcpy(&packed, &cut_outs[point + 3], 4);
+      uv_error = std::max({uv_error, static_cast<double>(std::abs(HalfToFloat(packed & 0xFFFFu) - reference_uv[point])),
+                           static_cast<double>(std::abs(HalfToFloat(packed >> 16) - reference_uv[point + 1]))});
+    }
+    const int moved = OffOrigin(reference);
+    CHECK(not_finite == 0, "feathers %s: %d values not finite", feather.game, not_finite);
+    CHECK(moved > VERTICES / 2, "feathers %s: only %d of %d vertices skinned off the origin", feather.game, moved, VERTICES);
+    CHECK(error < 1e-5, "feathers %s: the capture %g off the game's world position", feather.game, error);
+    CHECK(uv_error < 1.0 / 1024.0, "feathers %s: the UV %g off the game's", feather.game, uv_error);
+    CHECK(swayed > VERTICES / 8, "feathers %s: CONTROL only %d of %d vertices sway", feather.game, swayed, VERTICES);
+    std::printf("12 %s: the captures' world within %.2g of the game's, the UV within %.2g (%d of %d vertices skinned off the origin, %d swayed)\n",
+                feather.game, error, uv_error, moved, VERTICES, swayed);
+  }
+}
+
+// rigid_default (1ACBD907) moved by 6A599241's motion shader and recorded by its rows: the same clip position, and the recorded
+// rows place the vertices where the game does.
+static void TestRigidDefaultMotion(const std::string& game_folder, const std::string& built_folder) {
+  const auto game = ReadFile(game_folder + "\\0x1ACBD907.vs_5_0.cso");
+  const auto motion = ReadFile(built_folder + "\\motion_rigid_rigidambientmapground_6a59.cso");
+  const auto record = ReadFile(built_folder + "\\motion_record_rigid_rigidambientmapground_6a59.cso");
+  CHECK(!game.empty() && !motion.empty() && !record.empty(), "rigid_default: the csos");
+  if (game.empty() || motion.empty() || record.empty()) return;
+  Random random;
+  const std::array<float, 20> rigid_config = {};
+  const std::array<ComPtr<ID3D11Buffer>, 3> constants = {ConstantBuffer(CAMERA.data(), sizeof(CAMERA)), ConstantBuffer(rigid_config.data(), sizeof(rigid_config)),
+                                                         ConstantBuffer(rigid_config.data(), sizeof(rigid_config))};
+  constexpr size_t VERTICES = 256;
+  constexpr size_t INPUTS = 13;
+  std::vector<float> vertices(VERTICES * INPUTS * 4);
+  for (float& value : vertices) value = random(-1.f, 1.f);
+  const auto worlds = StreamOut(game, "TEXCOORD", vertices, constants);
+  const auto positions = StreamOut(game, "SV_Position", vertices, constants);
+  const auto motion_positions = StreamOut(motion, "SV_Position", vertices, constants);
+  std::vector<float> recorded(worlds.size(), 1.f);
+  std::vector<float> wrong(worlds.size(), 1.f);  // CONTROL: the next row in each one's place
+  for (UINT row = 0; row < 3; ++row) {
+    const auto rows = StreamOut(record, "TEXCOORD", vertices, constants, row);
+    const auto next = StreamOut(record, "TEXCOORD", vertices, constants, (row + 1) % 3);
+    if (rows.size() != worlds.size() || next.size() != worlds.size()) {
+      CHECK(false, "rigid_default: stream output sizes");
+      return;
+    }
+    const auto place = [&](const std::vector<float>& values, size_t vertex) {
+      const float* const position = &vertices[vertex * INPUTS * 4];
+      return (position[0] * values[vertex * 4]) + (position[1] * values[(vertex * 4) + 1]) + (position[2] * values[(vertex * 4) + 2]) + values[(vertex * 4) + 3];
+    };
+    for (size_t vertex = 0; vertex < VERTICES; ++vertex) {
+      recorded[(vertex * 4) + row] = place(rows, vertex);
+      wrong[(vertex * 4) + row] = place(next, vertex);
+    }
+  }
+  if (worlds.size() != VERTICES * 4 || positions.size() != VERTICES * 4 || motion_positions.size() != VERTICES * 4) {
+    CHECK(false, "rigid_default: stream output sizes");
+    return;
+  }
+  const double error = Worst(worlds, recorded);
+  const double motion_error = Worst(positions, motion_positions);
+  const double control_error = Worst(worlds, wrong);
+  CHECK(OffOrigin(worlds) == static_cast<int>(VERTICES), "rigid_default: vertices at the origin");
+  CHECK(error < 1e-5, "rigid_default: the recorded rows place %g off the game's world position", error);
+  CHECK(motion_error < 1e-5, "rigid_default: the motion shader's SV_Position %g off the game's", motion_error);
+  CHECK(control_error > 1e-2, "rigid_default: CONTROL the rows in another order = the game's (%g)", control_error);
+  std::printf("13 1ACBD907: the recorded rows' world within %.2g of the game's, the motion shader's SV_Position within %.2g; CONTROL the "
+              "rows in another order %.2g\n",
+              error, motion_error, control_error);
+}
+
+// Rigid shaders with their own vertex movement: the campaign's palms (their sway), the three standards (their waves) and the
+// campaign's mountains (the height map under them): the motion shader's SV_Position and the captures' world position against the
+// game's own vertex shader's, from the same random vertices.
+static void TestMovedRigids(const std::string& game_folder, const std::string& built_folder) {
+  struct Moved {
+    const char* game;
+    const char* motion;   // null: none
+    const char* capture;  // null: none
+    const char* cut_out;  // null: none
+    bool slices;          // the height map in slices (the mountains' array)
+  };
+  for (const Moved& moved : {Moved{"1C4B8681", "motion_tree_rigidstandard_campaign_trees_1c4b", nullptr, nullptr, false},
+                             Moved{"281A331A", "motion_rigid_phar_standard_dynamic_281a", "rt_capture_standard_dynamic", "rt_capture_standard_dynamic_cut_out", false},
+                             Moved{"2C00FCA9", "motion_rigid_phar_banners_standard_dynamic_2c00", nullptr, nullptr, false},
+                             Moved{"AF88E0A3", "motion_rigid_phar_cinematic_banners_af88", nullptr, nullptr, false},
+                             Moved{"58733DB8", nullptr, "rt_capture_campaign_mountain", nullptr, false},
+                             Moved{"58733DB8", nullptr, "rt_capture_campaign_mountain", nullptr, true}}) {
+    const auto game = ReadFile(game_folder + "\\0x" + moved.game + ".vs_5_0.cso");
+    CHECK(!game.empty(), "moved %s: the game's cso", moved.game);
+    if (game.empty()) continue;
+    Random random;
+    const bool palm = moved.game == std::string_view("1C4B8681");
+    // b1-b4 random values from 0.1 to 1 but the selection (c4) off; the palms' rigid_config is their b2.
+    std::vector<ComPtr<ID3D11Buffer>> constants = {ConstantBuffer(CAMERA.data(), sizeof(CAMERA))};
+    std::vector<ComPtr<ID3D11Buffer>> still_constants = constants;  // CONTROL: the wind, the material and the height map's scale at 0
+    for (int slot = 1; slot <= 4; ++slot) {
+      std::array<float, 80> values = {};
+      const bool selection = slot == (palm ? 2 : 1);
+      if (!selection) {
+        for (float& value : values) value = random(0.1f, 1.f);
+      }
+      const bool mountain_map = moved.motion == nullptr && slot == 3;
+      if (mountain_map) values[30] = values[31] = moved.slices ? 2.f : 1.f;
+      constants.push_back(ConstantBuffer(values.data(), sizeof(values)));
+      if (!mountain_map) {
+        values = {};
+      } else {
+        values[0] = 0.f;
+      }
+      still_constants.push_back(ConstantBuffer(values.data(), sizeof(values)));
+    }
+    // t0 the selection ids, t1-t3 random maps from 0 to 1 (the mountains' t2 an array of 4).
+    std::vector<ComPtr<ID3D11ShaderResourceView>> textures(1);
+    for (int map = 1; map <= 3; ++map) {
+      const UINT slices = (moved.motion == nullptr && map == 2) ? 4 : 1;
+      std::vector<float> texels(static_cast<size_t>(64 * 64 * 4) * slices);
+      for (float& value : texels) value = random(0.f, 1.f);
+      const D3D11_TEXTURE2D_DESC desc = {.Width = 64, .Height = 64, .MipLevels = 1, .ArraySize = slices, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                         .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+      std::array<D3D11_SUBRESOURCE_DATA, 4> initial = {};
+      for (UINT slice = 0; slice < slices; ++slice) initial[slice] = {.pSysMem = &texels[static_cast<size_t>(64 * 64 * 4) * slice], .SysMemPitch = 64 * 16};
+      ComPtr<ID3D11Texture2D> texture;
+      device->CreateTexture2D(&desc, initial.data(), &texture);
+      device->CreateShaderResourceView(texture.Get(), nullptr, &textures.emplace_back());
+    }
+    constexpr size_t VERTICES = 256;
+    constexpr size_t INPUTS = 13;
+    std::vector<float> vertices(VERTICES * INPUTS * 4);
+    for (float& value : vertices) value = random(-1.f, 1.f);
+    for (size_t vertex = 0; vertex < VERTICES; ++vertex) {
+      for (size_t component = 0; component < 4; ++component) vertices[(((vertex * INPUTS) + 5) * 4) + component] = random(0.f, 1.f);  // COLOR0
+    }
+    const auto worlds = StreamOut(game, "TEXCOORD", vertices, constants, 0, textures);
+    const auto still = StreamOut(game, "TEXCOORD", vertices, still_constants, 0, textures);
+    CHECK(worlds.size() == VERTICES * 4 && still.size() == VERTICES * 4, "moved %s: stream output sizes", moved.game);
+    if (worlds.size() != VERTICES * 4 || still.size() != VERTICES * 4) continue;
+    CHECK(std::ranges::all_of(worlds, [](float value) { return std::isfinite(value); }), "moved %s: values not finite", moved.game);
+    const double control_error = Worst(worlds, still);
+    CHECK(control_error > 1e-3, "moved %s: CONTROL its own movement not in play (%g)", moved.game, control_error);
+    std::printf("14 %s%s:", moved.game, moved.slices ? " (slices)" : "");
+    if (moved.motion != nullptr) {
+      const auto motion = ReadFile(built_folder + "\\" + moved.motion + ".cso");
+      const auto positions = StreamOut(game, "SV_Position", vertices, constants, 0, textures);
+      const auto motion_positions = motion.empty() ? std::vector<float>() : StreamOut(motion, "SV_Position", vertices, constants, 0, textures);
+      const double error = (motion_positions.size() == positions.size()) ? Worst(positions, motion_positions) : INFINITY;
+      CHECK(error < 1e-5, "moved %s: the motion shader's SV_Position %g off the game's", moved.game, error);
+      std::printf(" the motion shader's SV_Position within %.2g of the game's;", error);
+    }
+    for (const char* const name : {moved.capture, moved.cut_out}) {
+      if (name == nullptr) continue;
+      const auto capture = ReadFile(built_folder + "\\" + name + ".cso");
+      const auto captured = capture.empty() ? std::vector<float>() : StreamOut(capture, "TEXCOORD", vertices, constants, 0, textures);
+      const auto uvs = StreamOut(game, "TEXCOORD", vertices, constants, 1, textures);
+      double error = (captured.size() == worlds.size()) ? 0.0 : INFINITY;
+      double uv_error = 0.0;
+      for (size_t point = 0; point < captured.size(); point += 4) {
+        for (size_t component = 0; component < 3; ++component) {
+          const double truth = worlds[point + component];
+          const double off = std::abs(captured[point + component] - truth) / std::max(1.0, std::abs(truth));
+          error = std::isfinite(off) ? std::max(error, off) : INFINITY;
+        }
+        if (name != moved.cut_out) continue;
+        uint32_t packed;
+        std::memcpy(&packed, &captured[point + 3], 4);
+        uv_error = std::max({uv_error, static_cast<double>(std::abs(HalfToFloat(packed & 0xFFFFu) - uvs[point])),
+                             static_cast<double>(std::abs(HalfToFloat(packed >> 16) - uvs[point + 1]))});
+      }
+      CHECK(error < 1e-5, "moved %s: %s %g off the game's world position", moved.game, name, error);
+      CHECK(uv_error < 1.0 / 1024.0, "moved %s: %s's UV %g off the game's", moved.game, name, uv_error);
+      std::printf(" %s within %.2g, UV %.2g;", name, error, uv_error);
+    }
+    std::printf(" CONTROL without its movement %.2g\n", control_error);
+  }
+}
+
 #include "./patched_shaders.hpp"
 
 int main(int argc, char** argv) {
@@ -914,6 +1178,9 @@ int main(int argc, char** argv) {
   TestCampaignVegetation(argv[1], argv[2]);
   TestFur(argv[1], argv[2]);
   TestEightBones(argv[1], argv[2]);
+  TestFeathers(argv[1], argv[2]);
+  TestRigidDefaultMotion(argv[1], argv[2]);
+  TestMovedRigids(argv[1], argv[2]);
   TestVfxBrightness(argv[1]);
   TestFogStrength(argv[1]);
   TestFogShadowCopies(argv[1], argv[2]);
