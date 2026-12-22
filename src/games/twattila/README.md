@@ -60,7 +60,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
 - Changed: NRD now knows the true surface directions of walls, ground and soldiers for the ambient occlusion, the sun's
   shadows and the light bounce. Until now it guessed them from the depth.
 - New: **Ray-Traced AO NVIDIA Reach**, on by default: ambient occlusion rays go as far as NVIDIA's (3 m plus a tenth of
-  the distance). Off: the Range row, which is greyed while it is on.
+  the distance). The Range row counts when it is off, at Half Resolution and with Faster AO; else it is greyed.
 - Changed: **Grass Shadow Fix (Experimental)** is off by default: soft grass shadow edges as NVIDIA makes them, slower.
   A saved value stays.
 - The add-on and its helper (renodx-tw-dlaa64.exe) belong together: replace both.

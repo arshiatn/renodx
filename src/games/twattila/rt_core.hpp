@@ -1653,7 +1653,7 @@ inline bool UnifiedAsked() {
 
 // Whether the trace request reads this frame's G-buffer guides, written before it (Host::trace_guides; anti_aliasing's
 // Settings::trace_guides makes and allows them): Half Resolution (NVIDIA)'s AO normal [NV: RTXPT 1.9.0 RTAOTrace.hlsl:66],
-// and with NRD (`nrd`) the normal its rays are spread around and its denoisers read [NV: NRD-Sample TraceOpaque.cs.hlsl:518],
+// and with NRD (`nrd`) the normal its rays are spread around and its denoisers read [NV: NRD-Sample TraceOpaque.cs.hlsl:518, sandbox 515d0d5],
 // for the AO, the sun and the path-traced Light Bounce's SH mode.
 inline bool TraceTakesGuides(const Settings& settings, bool nrd) {
   return (settings.ambient_occlusion && settings.ambient_half)
