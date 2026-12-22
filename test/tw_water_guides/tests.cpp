@@ -19,7 +19,7 @@
 // B5 the reduced-size pass (ssr00, 0.5): as B1, >= 97 %, against the rays of the 4 texels around the pixel. Its seen hits
 //    FAIL on an RTX 5090 at DLSS 50 % (45.5 %; the maintainer's to rule): the game's own pass finds fewer there.
 //    A texel's centre is on a corner of 4 pixels: which one its point samples read is the device's (ReadPixels asks it).
-//    B5b our shader alone: at every pixel the distance of the texel nearest in depth, finite where that has half the
+//    B5b our shader alone: at every pixel the distance of the texel nearest in depth (the depth it read), finite where that has half the
 //    weight, its length less the bias (0.009 m + 0.1 %).
 // B6 the guides Ray Reconstruction is given: the water's normal; its roughness and albedos blended with the bed's by
 //    NVIDIA's RTXPT (DenoisingGuidesBaker.hlsl:357-452), each within 2 / 255 at >= 99.9 % of the water; every other pixel the
@@ -38,7 +38,8 @@
 // Must-fail arms, each printed as "arm Mx ... fails" and counted a failure when it passes: M1 65504 everywhere (B1), M2 no
 // bias term (B2, B2b), M3 no half-weight rule (B4), M4 late_guides off (B6), M5 keep_rays ignored (B7), M6 the pass's scale
 // ignored (B5, B5b), M7 a colour line changed in ssr01 (B8), M8 0.02 at a river (B9), M9 the bed left out (B9), M10 no
-// Fresnel in its share (B9), M11 what was drawn since left out (B10), M12 the rays' texels left out (B13).
+// Fresnel in its share (B9), M11 what was drawn since left out (B10), M12 the rays' texels left out (B13), M13 a texel's
+// depth of pixel 2t + 1, which an RTX 5090 does not read (B13).
 // TW_WATER_GUIDES_HELD (run.ps1): the tree has the shared hunks; without them B3 and the frame's bars are SKIPPED.
 // tests.exe <repo root> <base csos' folder> <the game's shaders' .cso folder> [time <rounds> | frame]   |   tests.exe off
 // time: no bar, the GPU time of the three passes this adds, with water in view and without (run.ps1 -Time, alone on the GPU). frame: the frame's bars alone (B6, B9-B12, B14, B15, the hooks' B13).
@@ -860,6 +861,8 @@ size_t ReducedBreaks(const Pass& pass, const Hits& hits, size_t* finite) {
   const int texels_x = static_cast<int>(std::ceil(scene.width * pass.scale));
   const int texels_y = static_cast<int>(std::ceil(scene.height * pass.scale));
   const auto depth_at = [&](size_t at) { return (scene.depth_stencil[at] & 0xFFFFFFu) / 16777215.; };
+  UINT row_texels = 0;
+  const std::vector<TexelRead> reads = ReadPixels(pass, &row_texels);
   std::atomic<size_t> breaks = 0;
   std::atomic<size_t> given = 0;
   Parallel(scene.height, [&](UINT y) {
@@ -876,7 +879,8 @@ size_t ReducedBreaks(const Pass& pass, const Hits& hits, size_t* finite) {
         const int texel_y = std::clamp(first_y + (index >> 1), 0, texels_y - 1);
         texels[index] = hits.hit[size_t(texel_y) * hits.hit_width + texel_x];
         if (Half(static_cast<uint16_t>(texels[index] >> 16)) <= -1.5f) continue;
-        const size_t texel_at = static_cast<size_t>((texel_y + 0.5) / pass.scale) * W + static_cast<size_t>((texel_x + 0.5) / pass.scale);
+        const TexelRead& read = reads[size_t(texel_y) * row_texels + texel_x];
+        const size_t texel_at = static_cast<size_t>(read.y) * W + static_cast<size_t>(read.x);
         apart[index] = std::abs(1. / (1. - depth_at(texel_at)) - z);
       }
       const double nearest = *std::ranges::min_element(apart);
@@ -911,6 +915,8 @@ void HitDistanceTests(const std::string& base_folder) {
   const std::vector<uint8_t> no_rule = Mutant("ssr_rr_hits.cs_5_0.hlsl", "cs_5_0", "< 0.5f)\r\n", "<= 0.f)\r\n");
   const std::vector<uint8_t> no_keep = Mutant("ssr_rr_hits.cs_5_0.hlsl", "cs_5_0", "if (g_keep_rays == 0u) ", "");
   const std::vector<uint8_t> no_scale = Mutant("ssr_rr_hits.cs_5_0.hlsl", "cs_5_0", "if (g_buffers_scale == 1.f)", "if (g_buffers_scale > 0.f)");
+  const std::vector<uint8_t> fixed_pixel = Mutant("ssr_rr_hits.cs_5_0.hlsl", "cs_5_0", "t_depth.SampleLevel(s_depth, texel_uv / g_buffers_scale, 0.f);",
+                                                  "t_depth.Load(int3(int2((float2(texel) + 0.5f) / g_buffers_scale), 0));");
   const std::vector<uint8_t> rays_left_out = Mutant("ssr_rr_hits.cs_5_0.hlsl", "cs_5_0", "(candidate.y > -1.5f || g_keep_rays != 0u)", "(candidate.y > -1.5f)");
 #ifdef TW_WATER_GUIDES_HELD
   constexpr bool game_hits = true;
@@ -1001,14 +1007,16 @@ void HitDistanceTests(const std::string& base_folder) {
     }
 
     // B13 at both sizes: t47 bound, so the armour is the rays' and the water the march's.
-    for (const bool mutant : {false, true}) {
+    UINT row_texels = 0;
+    const std::vector<TexelRead> reads = ReadPixels(reduced, &row_texels);
+    for (const int mutant : {0, 12, 13}) {
       for (const Pass* mixed : {&pass, &reduced}) {
         const bool half_size = mixed == &reduced;
         if (mutant && !half_size) continue;
         const std::vector<uint64_t> ones(size_t{W} * H, 0x3C003C003C003C00ull);
         const auto rays = ViewOf(Texture(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE, ones.data(), 8).Get());
         context->PSSetShaderResources(47, 1, rays.GetAddressOf());
-        const Hits hits = HitDistance(*mixed, (half_size ? ssr00 : ssr01).Get(), true, mutant ? std::span<const uint8_t>(rays_left_out) : real, true, 7.f);
+        const Hits hits = HitDistance(*mixed, (half_size ? ssr00 : ssr01).Get(), true, mutant == 12 ? std::span<const uint8_t>(rays_left_out) : (mutant == 13 ? std::span<const uint8_t>(fixed_pixel) : real), true, 7.f);
         ID3D11ShaderResourceView* none = nullptr;
         context->PSSetShaderResources(47, 1, &none);
         size_t solid = 0, lost = 0, lost_nearest = 0, marched = 0;
@@ -1031,7 +1039,8 @@ void HitDistanceTests(const std::string& base_folder) {
             for (int index = 0; index < 4; ++index) {
               const int texel_x = std::clamp(static_cast<int>(std::floor((x + 0.5) * 0.5 - 0.5)) + (index & 1), 0, static_cast<int>(scene.width / 2) - 1);
               const int texel_y = std::clamp(static_cast<int>(std::floor((y + 0.5) * 0.5 - 0.5)) + (index >> 1), 0, static_cast<int>(scene.height / 2) - 1);
-              const double apart = std::abs(scene.view_depth[size_t(texel_y * 2 + 1) * W + texel_x * 2 + 1] - z);
+              const TexelRead& read = reads[size_t(texel_y) * row_texels + texel_x];
+              const double apart = std::abs(scene.view_depth[static_cast<size_t>(read.y) * W + static_cast<size_t>(read.x)] - z);
               if (apart >= nearest) continue;
               nearest = apart;
               the_rays = Half(static_cast<uint16_t>(hits.hit[size_t(texel_y) * hits.hit_width + texel_x] >> 16)) <= -1.5f;
@@ -1039,9 +1048,9 @@ void HitDistanceTests(const std::string& base_folder) {
             lost_nearest += the_rays ? 1 : 0;
           }
         }
-        Bar(lost_nearest == 0 && solid > 10000 && marched > 10000, mutant,
+        Bar(lost_nearest == 0 && solid > 10000 && marched > 10000, mutant != 0,
             std::format("{} {}, {} pass: of {} solid pixels {} lost the rays' distance, {} of them nearest to a texel of the rays'; the march's hits on water {}",
-                        mutant ? "M12 the rays' texels left out (B13)" : "B13", name, half_size ? "the half-size" : "the full-size", solid, lost, lost_nearest, marched));
+                        mutant == 12 ? "M12 the rays' texels left out (B13)" : (mutant == 13 ? "M13 a texel's depth of pixel 2t + 1 (B13)" : "B13"), name, half_size ? "the half-size" : "the full-size", solid, lost, lost_nearest, marched));
       }
     }
 

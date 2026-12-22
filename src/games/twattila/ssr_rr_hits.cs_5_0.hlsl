@@ -14,6 +14,8 @@
 //   for blends; a mean of the two is no point anything is at.
 // - [OURS]: the reduced-size pass (g_buffers_scale below 1): of the 4 nearest of its texels the one nearest in depth, not
 //   blended, for the same reason. With g_keep_rays the texels it left to the rays too: nearest to one, the pixel is theirs.
+//   A texel's depth is the one its own samples read, by the pass's own arithmetic and sampler: its centre is a corner of
+//   4 pixels, and which one a point sample takes there is the graphics card's rounding.
 // - Pixels the pass did not draw: 65504, or with g_keep_rays the ray-traced reflections' own distance, left as it is.
 cbuffer camera_VS_PS : register(b0)
 {
@@ -21,6 +23,8 @@ cbuffer camera_VS_PS : register(b0)
   float4x4 view : packoffset(c1);
   float4x4 projection : packoffset(c5);
   float4x4 inv_view_projection : packoffset(c21);
+  float4 g_screen_size : packoffset(c27);
+  float g_vpos_texel_offset : packoffset(c28);
   float4 g_viewport_dimensions : packoffset(c29);
 }
 
@@ -37,6 +41,7 @@ cbuffer ssr_rr_hits : register(b2)
   uint g_keep_rays;
 }
 
+SamplerState s_depth : register(s0);  // the pass's own (its s5)
 Texture2D<float2> t_hit : register(t0);  // the march's length, its confidence (0 a miss, -2 not drawn or the rays')
 Texture2D<float> t_depth : register(t1);
 Texture2D<float4> t_normal : register(t2);
@@ -71,7 +76,8 @@ void main(uint2 pixel : SV_DispatchThreadID)
     {
       const int2 texel = clamp(first + int2(index & 1, index >> 1), 0, last);
       const float2 candidate = t_hit.Load(int3(texel, 0));
-      const float texel_depth = t_depth.Load(int3(int2((float2(texel) + 0.5f) / g_buffers_scale), 0));
+      const float2 texel_uv = g_screen_size.zw * (g_vpos_texel_offset + (float2(texel) + 0.5f));
+      const float texel_depth = t_depth.SampleLevel(s_depth, texel_uv / g_buffers_scale, 0.f);
       const float apart = abs(Distance(texel_depth) - Distance(depth));
       if ((candidate.y > -1.5f || g_keep_rays != 0u) && apart < nearest)
       {

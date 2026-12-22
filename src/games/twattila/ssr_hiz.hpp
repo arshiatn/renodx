@@ -584,13 +584,15 @@ inline bool OnReflectionDrawn(reshade::api::command_list* cmd_list, ID3D11Unorde
   runtime.game_targets = {};
   runtime.game_depth.Reset();
   if (!runtime.hit_distance || hit_distance_target == nullptr || !depth_view || !camera) return false;
-  // The pass's own inputs, still bound: its normals (t0), its stencil (t8) and its parameters (b2).
+  // The pass's own inputs, still bound: its normals (t0), its stencil (t8), its parameters (b2) and its depth's sampler (s5).
   ComPtr<ID3D11ShaderResourceView> normals;
   native->PSGetShaderResources(0, 1, normals.GetAddressOf());
   ComPtr<ID3D11ShaderResourceView> stencil;
   native->PSGetShaderResources(8, 1, stencil.GetAddressOf());
   ComPtr<ID3D11Buffer> parameters;
   native->PSGetConstantBuffers(2, 1, parameters.GetAddressOf());
+  ComPtr<ID3D11SamplerState> depth_sampler;
+  native->PSGetSamplers(5, 1, depth_sampler.GetAddressOf());
   if (!normals || !stencil || !parameters) return false;
   auto& objects = runtime.objects;
   const internal::HitDistanceSettings settings = {.keep_rays = (keep_rays ? 1u : 0u)};
@@ -609,6 +611,7 @@ inline bool OnReflectionDrawn(reshade::api::command_list* cmd_list, ID3D11Unorde
   native->CSSetUnorderedAccessViews(0, 1, &hit_distance_target, nullptr);
   native->CSSetShaderResources(0, 4, views.data());
   native->CSSetConstantBuffers(0, 3, constants.data());
+  native->CSSetSamplers(0, 1, depth_sampler.GetAddressOf());
   native->Dispatch((target_desc.Width + 7) / 8, (target_desc.Height + 7) / 8, 1);
   return true;
 }
