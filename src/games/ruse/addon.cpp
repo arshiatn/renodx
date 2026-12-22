@@ -735,6 +735,7 @@ void OnPresentFrame(
         ruse::ray_tracing::OnDestroyDevice(proxy);
         ruse::bridge::OnDestroyDevice(proxy);
       }
+      ruse::bridge::BiasSamplers(presenting_host, false);
       ruse::bridge::state.failed = true;
       ruse::ray_tracing::state.failed = true;
       reshade::log::message(reshade::log::level::warning,
