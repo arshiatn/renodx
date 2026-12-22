@@ -46,6 +46,7 @@ constexpr uintptr_t GAME_SORT_EXECUTE = 0x354fcb0;
 constexpr uintptr_t GAME_MALLOC = 0x525f10;
 constexpr uintptr_t GAME_FREE = 0x525fd0;
 constexpr uintptr_t GAME_MEMCPY = 0x409c60;
+constexpr uintptr_t GAME_MEMMOVE = 0x409590;
 constexpr uintptr_t GAME_SETTINGS = 0x52516d0;     // a pointer: the graphics settings the pass and the node update read
 constexpr uintptr_t GAME_MODELS_SHOWN = 0x526dfca;  // a byte: SOLDIER_ADD and CLOTH_ADD return at once while it is 0
 // What the pass and the node update call beside the case: the lights, the specular parameters, the texture cache.
@@ -129,6 +130,9 @@ ATTILA64_GAME_CALL void GameFree(uint8_t* freed) noexcept {
 }
 ATTILA64_GAME_CALL void* GameMemcpy(void* to, const void* from, size_t bytes) noexcept {
   return std::memcpy(to, from, bytes);
+}
+ATTILA64_GAME_CALL void* GameMemmove(void* to, const void* from, size_t bytes) noexcept {
+  return std::memmove(to, from, bytes);
 }
 ATTILA64_GAME_CALL void LeftOut(void* /*object*/, void* /*context*/) noexcept {}
 
@@ -777,10 +781,12 @@ int wmain(int argc, wchar_t** argv) {
   SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
   AddVectoredExceptionHandler(1, [](EXCEPTION_POINTERS* error) -> LONG {
     if (error->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
-      std::printf("FAIL: access violation at %#llx, code at %#llx (exe %+lld)\n",
+      // The first word on the stack too: the caller, for a call to nowhere.
+      std::printf("FAIL: access violation at %#llx, code at %#llx (exe %+lld), stack %#llx\n",
                   static_cast<unsigned long long>(error->ExceptionRecord->ExceptionInformation[1]),
                   static_cast<unsigned long long>(error->ContextRecord->Rip),
-                  static_cast<long long>(error->ContextRecord->Rip - reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))));
+                  static_cast<long long>(error->ContextRecord->Rip - reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))),
+                  *reinterpret_cast<const unsigned long long*>(error->ContextRecord->Rsp));
       TerminateProcess(GetCurrentProcess(), EXCEPTION_ACCESS_VIOLATION);
     }
     return EXCEPTION_CONTINUE_SEARCH;
@@ -809,6 +815,7 @@ int wmain(int argc, wchar_t** argv) {
   WriteJump(GAME_MALLOC, reinterpret_cast<void*>(&GameMalloc));
   WriteJump(GAME_FREE, reinterpret_cast<void*>(&GameFree));
   WriteJump(GAME_MEMCPY, reinterpret_cast<void*>(&GameMemcpy));
+  WriteJump(GAME_MEMMOVE, reinterpret_cast<void*>(&GameMemmove));
   WriteJump(early_sort::TASK_START, reinterpret_cast<void*>(&TaskStart));
   WriteJump(node_clears::GROUP_WAIT, reinterpret_cast<void*>(&TaskWait));
   for (const uintptr_t left_out : GAME_LEFT_OUT) WriteJump(left_out, reinterpret_cast<void*>(&LeftOut));
