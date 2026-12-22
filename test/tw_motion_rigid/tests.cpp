@@ -70,8 +70,18 @@
 //   T-OLD   a host without past_compute_shader: a row without an in-draw version drawn again only while it moves (standing,
 //           moving, stopped again), as before. CONTROL: past_compute_shader set for it (the count must change: with the
 //           word nothing is drawn again, ruling V32).
+//   T-KEPT  (R-2372) the vertex stage's slots kept known through a run (object_motion.hpp kept_views): 35 draws a frame of soldiers,
+//           rigid objects, a leaf, a cloth and the ocean, between them the game's calls that change a slot (told through what Install
+//           registered, as ReShade tells them), another add-on's effects and the add-on's own binds that tell nothing: the motions,
+//           their targets, the picture and its depth byte-equal to a run that reads every slot again before each draw, no known slot
+//           wrong; in both runs none of the game's own buffers and views at our slots lost (bound, or kept to be put back, after
+//           each draw). CONTROLS (run.ps1, part kept): each thing that makes a slot unknown left out, a listener not registered, a
+//           binding of the game's not kept. Its digest is the read-again run's: equal to an older header's, whose draws read every
+//           slot.
 //   COST    (ruling V34; part "cost", only when named: run.ps1 -Cost) V27's cost: 64 full-screen layers in the draw, the
 //           game's draw timed with the motion in 32 and in 16 bits (half_motion's exe). Untimed numbers, no bar.
+//   CPU     (R-2372; part "cpu", only when named: this exe and one with the header before) DrawObjectMotion's CPU time a frame over the
+//           12-20 stress replay's moving draws, and its push_descriptors listener's an event. Numbers, no bar here.
 // tests.exe <twattila folder> <the game's shader dump (0x347F3DD9.vs_4_0.cso)> [a part's name, as main lists them; all] [the name
 // of the line this exe's header has changed]
 #include <windows.h>
@@ -97,6 +107,7 @@
 #include <tuple>
 #include <vector>
 
+#include "../tw_cpu_clock.hpp"
 #include "../tw_device.hpp"
 
 #include "src/games/twattila/object_motion.hpp"
@@ -105,6 +116,16 @@
 
 extern "C" __declspec(dllexport) const char* const NAME = "Attila rigid motion by place test";
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("log: %s\n", message); }
+
+// ReShade's events: who listens to each now, and an event raised to them.
+static std::map<reshade::addon_event, std::vector<void*>> listeners;
+extern "C" __declspec(dllexport) void ReShadeRegisterEvent(reshade::addon_event event, void* listener) { listeners[event].push_back(listener); }
+extern "C" __declspec(dllexport) void ReShadeUnregisterEvent(reshade::addon_event event, void* listener) { std::erase(listeners[event], listener); }
+
+template <reshade::addon_event EVENT, typename... Arguments>
+static void Raise(const Arguments&... arguments) {
+  for (void* listener : listeners[EVENT]) reinterpret_cast<typename reshade::addon_event_traits<EVENT>::decl>(listener)(arguments...);
+}
 
 using Microsoft::WRL::ComPtr;
 namespace om = twattila::object_motion;
@@ -2337,16 +2358,552 @@ static void TestOtherApi() {
   Check(good, "S5 a D3D12 command list is not taken for the game's context");
 }
 
+// ---------------------------------------------------------------------------------------------------------------- T-KEPT
+
+// The camera of the main view's draws (T-KEPT's host view answers for it alone: a mirror's has no motion of its own).
+static ID3D11Buffer* main_camera = nullptr;
+
+static uint64_t Digest(const std::vector<uint8_t>& bytes) {
+  uint64_t digest = 0xCBF29CE484222325ull;
+  for (size_t at = 0; at + 8 <= bytes.size(); at += 8) {
+    uint64_t word = 0;
+    std::memcpy(&word, &bytes[at], sizeof(word));
+    digest = (digest ^ word) * 0x100000001B3ull;
+  }
+  return digest;
+}
+
+static void TestKept() {
+  enum Kind : size_t { UNITS, RIGID, WIND, DRAPED, SEA, KINDS };
+  constexpr std::array<const Row*, KINDS> ROWS = {&SOLDIER, &RIGID_SM3, &LEAF, &CLOTH, &OCEAN};
+  constexpr size_t MOST = 40;  // draws a frame
+  constexpr int FRAMES = 6;
+  constexpr UINT PAGE = 256;
+  constexpr UINT VERTICES = 3;
+  std::vector<Host> hosts;
+  for (const Row* row : ROWS) hosts.push_back(MakeHost(*row, true, true));
+  using Stage = reshade::api::shader_stage;
+  using Type = reshade::api::descriptor_type;
+  // What a run of the frames wrote, and how the kept slots did.
+  struct Seen {
+    std::vector<std::vector<uint8_t>> motions;  // a frame's draws' MOTION0 / MOTION1
+    std::vector<std::array<uint64_t, 6>> targets;  // a frame's motion, its depth, the picture's three targets and depth
+    size_t draws = 0;
+    size_t in_draw = 0;
+    size_t known = 0;  // slots taken as known, over the draws
+    size_t wrong = 0;  // of them, holding something else
+    size_t lost = 0;   // of the game's buffers and views at our slots, over the draws
+    size_t written = 0;  // pixels with a motion of their own
+    size_t reused = 0;   // cameras made at the address of one still known
+  };
+  // `kept`: as the add-on draws; else every slot read again before each draw.
+  const auto run = [&](bool kept) {
+    std::vector<om::MotionShader> rows;
+    for (size_t kind = KINDS; kind-- > 0;) {
+      Start(&hosts[kind], *ROWS[kind]);
+      rows.insert(rows.begin(), hosts[kind].rows[0]);
+    }
+    om::Shaders shaders = om::internal::state.shaders;
+    shaders.shaders = rows;
+    shaders.unit_records_compute_shader = hosts[UNITS].unit_records_code;
+    shaders.capture_pixel_shader = hosts[DRAPED].capture_code;
+    // As the add-on installs it: the game's calls below reach what it registered.
+    om::Install(shaders, [](ID3D11Buffer* camera, om::View* view) { return camera == main_camera && MakeView(camera, view); });
+    frame_number = 1000;
+    camera_now = Camera(-0.05f, 1.5f, -20.f);
+    time_now = 1.f;
+    // A thing a draw: its own vertices and its instance's rows.
+    std::array<ComPtr<ID3D11Buffer>, MOST> vertices;
+    std::array<ComPtr<ID3D11Buffer>, MOST> instances;
+    size_t largest = 0;
+    for (const Host& host : hosts) largest = std::max<size_t>(largest, host.vertex_stride);
+    for (size_t index = 0; index < MOST; ++index) {
+      vertices[index] = MakeBuffer(static_cast<UINT>(largest * VERTICES), D3D11_BIND_VERTEX_BUFFER);
+      instances[index] = MakeBuffer(sizeof(Rows), D3D11_BIND_VERTEX_BUFFER);
+    }
+    // The soldiers' two pages of bones and the ocean's four textures; a stray one of the game's; its own constants at our slots.
+    struct Page {
+      ComPtr<ID3D11Texture2D> texture;
+      ComPtr<ID3D11ShaderResourceView> view;
+      ComPtr<ID3D11RenderTargetView> target;
+      ComPtr<ID3D11UnorderedAccessView> output;
+    };
+    std::array<Page, 7> pages;
+    for (Page& page : pages) {
+      const D3D11_TEXTURE2D_DESC desc = {.Width = PAGE, .Height = 4, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {1, 0},
+                                         .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS};
+      Require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, page.texture.GetAddressOf()))
+                  && SUCCEEDED(device->CreateShaderResourceView(page.texture.Get(), nullptr, page.view.GetAddressOf()))
+                  && SUCCEEDED(device->CreateRenderTargetView(page.texture.Get(), nullptr, page.target.GetAddressOf()))
+                  && SUCCEEDED(device->CreateUnorderedAccessView(page.texture.Get(), nullptr, page.output.GetAddressOf())), "a page");
+    }
+    const auto& stray = pages[6];
+    std::array<float, 256> strange = {};
+    strange.fill(3.7f);
+    const auto game_constants = MakeBuffer(sizeof(strange), D3D11_BIND_CONSTANT_BUFFER, strange.data());
+    const auto mirror_camera = MakeBuffer(36 * 16, D3D11_BIND_CONSTANT_BUFFER, strange.data());
+    const auto motion = MakeBuffer(32, D3D11_BIND_STREAM_OUTPUT);
+    const auto motions = MakeBuffer(32 * MOST, D3D11_BIND_VERTEX_BUFFER);
+    Seen seen;
+    // The game's own at the slots that ours take too (b11, b12, t9-t23), as last set by it or, natively, for it.
+    std::array<ID3D11Buffer*, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT> game_buffers = {};
+    std::array<ID3D11ShaderResourceView*, 32> game_views = {};
+    // Each of them must be bound now, or be what is put back for ours that is. Two cases are not made here, as they lose a view of the
+    // game's with every slot read again too: under a null of ours (the ocean's slots without a texture, t16-t23: no vertex shader of the
+    // games with an ocean's row reads t9 or up), and under a view of ours that D3D11 takes off because its table is bound for writing:
+    // by the game (it cannot), or by a frame's first rigid draw (BeginPasts, t14 and t15) with nothing but moving draws since one past
+    // the last frame's end.
+    const auto count_lost = [&] {
+      const auto& kept_bindings = om::internal::state.in_draw;
+      const bool ours = om::internal::bindings_kept.load();
+      for (const auto& [slot, our, game] : {std::tuple{om::internal::CAMERA_SLOT, kept_bindings.our_vs_camera.Get(), kept_bindings.vs_camera.Get()},
+                                            std::tuple{om::internal::MOTION_SLOT, kept_bindings.our_vs_constants.Get(), kept_bindings.vs_constants.Get()}}) {
+        ComPtr<ID3D11Buffer> bound;
+        context->VSGetConstantBuffers(slot, 1, bound.GetAddressOf());
+        seen.lost += ((ours && bound && bound.Get() == our ? game : bound.Get()) != game_buffers[slot] ? 1u : 0u);
+      }
+      for (UINT slot = 0; slot < om::internal::MOTION_VIEWS; ++slot) {
+        ComPtr<ID3D11ShaderResourceView> bound;
+        context->VSGetShaderResources(om::internal::DEFORMED_SRV_SLOT + slot, 1, bound.GetAddressOf());
+        const auto* game = (ours && bound && bound == kept_bindings.our_views[slot] ? kept_bindings.motion_views[slot] : bound).Get();
+        seen.lost += (game != game_views[om::internal::DEFORMED_SRV_SLOT + slot] ? 1u : 0u);
+      }
+    };
+    // The game's calls: made, then told as ReShade tells them.
+    const auto tell = [](Stage stages, Type type, UINT first, UINT count) {
+      const reshade::api::descriptor_table_update update = {.binding = first, .count = count, .type = type};
+      Raise<reshade::addon_event::push_descriptors>(&cmd_list, stages, reshade::api::pipeline_layout{}, 0u, update);
+    };
+    const auto set_buffer = [&](UINT slot, ID3D11Buffer* buffer) {
+      game_buffers[slot] = buffer;
+      context->VSSetConstantBuffers(slot, 1, &buffer);
+      tell(Stage::vertex, Type::constant_buffer, slot, 1);
+    };
+    const auto set_views = [&](UINT slot, const std::vector<ID3D11ShaderResourceView*>& views) {
+      std::ranges::copy(views, game_views.begin() + slot);
+      context->VSSetShaderResources(slot, static_cast<UINT>(views.size()), views.data());
+      tell(Stage::vertex, Type::shader_resource_view, slot, static_cast<UINT>(views.size()));
+    };
+    const auto tell_targets = [](const std::vector<ID3D11RenderTargetView*>& targets) {
+      std::vector<reshade::api::resource_view> handles;
+      for (auto* target : targets) handles.push_back({reinterpret_cast<uint64_t>(target)});
+      Raise<reshade::addon_event::bind_render_targets_and_depth_stencil>(&cmd_list, static_cast<uint32_t>(handles.size()), handles.data(), reshade::api::resource_view{});
+    };
+    // A buffer the add-on's own code sets at b12 without a call of the game's: from then on it stands for the game's.
+    const auto set_natively = [&] {
+      game_buffers[om::internal::MOTION_SLOT] = game_constants.Get();
+      context->VSSetConstantBuffers(om::internal::MOTION_SLOT, 1, game_constants.GetAddressOf());
+    };
+    const auto bind_all = [&](size_t kind, size_t index) {
+      BindGame(hosts[kind], vertices[index].Get(), instances[index].Get(), depth_less.Get());
+      tell(Stage::vertex, Type::constant_buffer, 0, 4);
+      tell_targets({color_views[0].Get(), color_views[1].Get(), color_views[2].Get()});
+    };
+    const auto count_known = [] {
+      const auto known = om::internal::KnownSlots(context.Get());
+      return static_cast<size_t>(std::popcount(known.views) + std::popcount(known.buffers));
+    };
+    size_t index = 0;
+    size_t bound = KINDS;
+    // The next thing, of `kind`: the state of its kind set where another's is bound, its vertices, the add-on's part, the game's draw.
+    const auto draw = [&](size_t kind) {
+      const Host& host = hosts[kind];
+      if (bound != kind) {
+        const std::array<ID3D11Buffer*, 4> constants = {camera_constants.Get(), (kind == WIND ? wind_constants : other_constants).Get(),
+                                                        (kind == UNITS ? animation_constants : other_constants).Get(), other_constants.Get()};
+        context->IASetInputLayout(host.layout.Get());
+        context->VSSetShader(host.game_shader.Get(), nullptr, 0);
+        context->PSSetShader(game_pixel_shader.Get(), nullptr, 0);
+        context->VSSetConstantBuffers(0, 4, constants.data());
+        tell(Stage::vertex, Type::constant_buffer, 0, 4);
+        bound = kind;
+      }
+      const std::array<ID3D11Buffer*, 2> buffers = {vertices[index].Get(), instances[index].Get()};
+      const std::array<UINT, 2> strides = {host.vertex_stride, sizeof(Rows)};
+      constexpr std::array<UINT, 2> OFFSETS = {};
+      context->IASetVertexBuffers(0, 2, buffers.data(), strides.data(), OFFSETS.data());
+      if (!kept) {
+        om::internal::kept_views.store(0);
+        om::internal::kept_buffers.store(0);
+      }
+      seen.known += count_known();
+      seen.wrong += om::internal::WrongKeptSlots(context.Get());
+      Command command = MakeCommand(host, VERTICES, 1, 0, static_cast<UINT>(index));
+      command.callback_data = &rows[kind];
+      bool draw_again = false;
+      const bool drawn = om::internal::DrawObjectMotion(command, &draw_again);
+      ++seen.draws;
+      if (drawn) {
+        ++seen.in_draw;
+        StreamPoints(host.motions_out.Get(), motion.Get(), 1, 0);
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        const D3D11_BOX box = {.left = 0, .top = 0, .front = 0, .right = 32, .bottom = 1, .back = 1};
+        context->CopySubresourceRegion(motions.Get(), 0, static_cast<UINT>(index * 32), 0, 0, motion.Get(), 0, &box);
+      } else {
+        om::internal::RestoreBindings(context.Get());  // OnMovingDraw
+      }
+      count_lost();
+      context->DrawInstanced(VERTICES, 1, 0, 0);
+      ++index;
+    };
+    // The bones a page holds: the identity, moved aside by the frame (the second page further).
+    const auto pack = [&](size_t page, double aside) {
+      om::FlushUnitRecords();
+      om::internal::OnTextureWritten(reinterpret_cast<uint64_t>(pages[page].texture.Get()));
+      std::vector<std::array<float, 4>> texels(size_t{PAGE} * 4);
+      for (size_t texel = 0; texel < texels.size(); ++texel) {
+        texels[texel][texel % 3] = 1.f;
+        texels[texel][3] = (texel % 3 == 0 ? static_cast<float>(aside) : 0.f);
+      }
+      context->UpdateSubresource(pages[page].texture.Get(), 0, nullptr, texels.data(), PAGE * 16, 0);
+    };
+    om::SetActive(true);
+    for (int frame = 0; frame < FRAMES; ++frame) {
+      BeginFrame(Camera(0.05f * static_cast<float>(frame), 1.5f, -20.f), 0.1f);
+      main_camera = camera_constants.Get();
+      constexpr std::array<float, 4> CLEAR = {};
+      for (const auto& view : color_views) context->ClearRenderTargetView(view.Get(), CLEAR.data());
+      context->UpdateSubresource(motions.Get(), 0, nullptr, std::vector<UINT>(MOST * 8).data(), 0, 0);
+      // Every thing walks 0.05 m a frame, its place along the row its own: whichever kind draws it finds its rows.
+      for (size_t thing = 0; thing < MOST; ++thing) {
+        const Rows placed = At(-9.0 + (static_cast<double>(thing % 20) * 0.95) + (0.05 * frame), 0.4 + (1.6 * static_cast<double>(thing / 20)), 0.0);
+        context->UpdateSubresource(instances[thing].Get(), 0, nullptr, placed.data(), 0, 0);
+      }
+      const auto fill = [&](size_t kind, size_t thing) {
+        const Host& host = hosts[kind];
+        std::vector<float> vertex(largest / 4 * VERTICES);
+        for (size_t at = 0; at < vertex.size(); ++at) vertex[at] = 0.3f + (0.1f * static_cast<float>(at % 4));
+        const Rows placed = At(-9.0 + (static_cast<double>(thing % 20) * 0.95) + (0.05 * frame), 0.4 + (1.6 * static_cast<double>(thing / 20)), 0.0);
+        for (size_t of = 0; of < VERTICES; ++of) {
+          const auto value = [&](const std::string& semantic) { return &vertex[((of * host.vertex_stride) + host.vertex_offsets.at(semantic)) / 4]; };
+          value("POSITION0")[0] = (of == 1 ? 0.8f : 0.f) + (kind == DRAPED ? placed[3] : 0.f);
+          value("POSITION0")[1] = (of == 2 ? 1.2f : 0.f) + (kind == DRAPED ? placed[7] : 0.f);
+          value("POSITION0")[3] = 1.f;
+          if (kind == UNITS) {
+            for (size_t at = 0; at < 3; ++at) std::copy_n(placed.begin() + static_cast<std::ptrdiff_t>(at * 4), 4, value("TEXCOORD" + std::to_string(at)));
+            std::fill_n(value("TEXCOORD3"), 4, 0.f);
+          }
+        }
+        context->UpdateSubresource(vertices[thing].Get(), 0, nullptr, vertex.data(), 0, 0);
+      };
+      // The kinds in the order the draws below ask for them.
+      constexpr std::array<size_t, 36> ORDER = {UNITS, UNITS, UNITS, UNITS, RIGID, RIGID, WIND, WIND, UNITS, UNITS, UNITS, UNITS, UNITS, UNITS, UNITS, UNITS, UNITS, UNITS,
+                                                UNITS, UNITS, UNITS, UNITS, DRAPED, DRAPED, UNITS, UNITS, SEA, SEA, UNITS, UNITS, UNITS, UNITS, UNITS, UNITS, UNITS, UNITS};
+      for (size_t thing = 0; thing < ORDER.size(); ++thing) fill(ORDER[thing], thing);
+      for (size_t slot = 0; slot < 4; ++slot) {
+        std::vector<std::array<float, 4>> texels(size_t{PAGE} * 4);
+        for (auto& texel : texels) texel.fill(static_cast<float>(4.0 * std::sin((slot % 2 == 1 ? 1.3 * frame : 0.0) + static_cast<double>(slot))));
+        context->UpdateSubresource(pages[2 + slot].texture.Get(), 0, nullptr, texels.data(), PAGE * 16, 0);
+      }
+      pack(0, 0.02 * frame);
+      pack(1, 0.05 * frame);
+      index = 0;
+      bound = UNITS;
+      bind_all(UNITS, 0);
+      set_views(0, {pages[0].view.Get()});
+      draw(UNITS);
+      draw(UNITS);
+      draw(UNITS);
+      // Another page.
+      set_views(0, {pages[1].view.Get()});
+      draw(UNITS);
+      // Other kinds in the same run.
+      draw(RIGID);
+      draw(RIGID);
+      draw(WIND);
+      draw(WIND);
+      draw(UNITS);
+      // Another view's camera, then the main one's back; then its buffer gone and another made (perhaps at its address).
+      set_buffer(0, mirror_camera.Get());
+      draw(UNITS);
+      set_buffer(0, camera_constants.Get());
+      draw(UNITS);
+      draw(UNITS);
+      const auto* gone = camera_constants.Get();
+      camera_constants.Reset();
+      camera_constants = MakeBuffer(36 * 16, D3D11_BIND_CONSTANT_BUFFER, camera_uploaded.data());
+      seen.reused += (camera_constants.Get() == gone ? 1u : 0u);
+      main_camera = camera_constants.Get();
+      set_buffer(0, camera_constants.Get());
+      draw(UNITS);
+      // Buffers and views of the game's at our slots.
+      set_buffer(om::internal::MOTION_SLOT, game_constants.Get());
+      draw(UNITS);
+      set_buffer(om::internal::CAMERA_SLOT, game_constants.Get());
+      draw(UNITS);
+      set_views(9, {stray.view.Get(), stray.view.Get(), nullptr, stray.view.Get()});
+      draw(UNITS);
+      // The page bound for writing by a compute shader, then as a target: both take it off the inputs, no call sets it back.
+      ID3D11UnorderedAccessView* output = pages[1].output.Get();
+      context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
+      tell(Stage::compute, Type::unordered_access_view, 0, 1);
+      output = nullptr;
+      context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
+      draw(UNITS);
+      set_views(0, {pages[0].view.Get()});
+      draw(UNITS);
+      // Every slot at once.
+      std::vector<ID3D11ShaderResourceView*> many(game_views.begin(), game_views.end());
+      many[om::internal::DEFORMED_SRV_SLOT + 2] = stray.view.Get();
+      set_views(0, many);
+      draw(UNITS);
+      context->OMSetRenderTargets(1, pages[0].target.GetAddressOf(), nullptr);
+      tell_targets({pages[0].target.Get()});
+      bind_all(UNITS, index);
+      draw(UNITS);
+      set_views(0, {pages[1].view.Get()});
+      draw(UNITS);
+      draw(UNITS);
+      // All state gone (ClearState, a command list run without keeping it), the game's set again.
+      context->ClearState();
+      game_buffers = {};
+      game_views = {};
+      tell(Stage::all, Type::shader_resource_view, 0, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT);
+      tell(Stage::all, Type::constant_buffer, 0, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT);
+      tell(Stage::all, Type::unordered_access_view, 0, D3D11_1_UAV_SLOT_COUNT);
+      tell_targets({});
+      bind_all(DRAPED, index);
+      bound = DRAPED;
+      // The captures between draws of soldiers.
+      draw(DRAPED);
+      draw(DRAPED);
+      set_views(0, {pages[1].view.Get()});
+      draw(UNITS);
+      draw(UNITS);
+      set_views(0, {pages[2].view.Get(), pages[3].view.Get(), pages[4].view.Get(), pages[5].view.Get()});
+      draw(SEA);
+      draw(SEA);
+      set_views(0, {pages[1].view.Get()});
+      draw(UNITS);
+      // The bones packed again into the page still bound.
+      pack(1, 0.1 + (0.05 * frame));
+      draw(UNITS);
+      {
+        // Another add-on's effects drawn here: ReShade sets the state back after them, no call of it told, the buffers without offsets.
+        std::array<ID3D11Buffer*, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT> buffers = {};
+        context->VSGetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
+        Raise<reshade::addon_event::reshade_finish_effects>(static_cast<reshade::api::effect_runtime*>(nullptr), &cmd_list, reshade::api::resource_view{},
+                                                            reshade::api::resource_view{});
+        context->VSSetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
+        for (auto* buffer : buffers) {
+          if (buffer != nullptr) buffer->Release();
+        }
+      }
+      draw(UNITS);
+      // A table of ours still bound for writing while it is set (refused), let go without a call of the game's.
+      output = om::internal::state.objects.placement_uavs[om::internal::state.objects.placement_index ^ 1].Get();
+      context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
+      tell(Stage::compute, Type::unordered_access_view, 0, 1);
+      draw(UNITS);
+      output = nullptr;
+      context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
+      draw(UNITS);
+      // A draw that is not a moving one: the game's bindings back, a buffer of the add-on's own set without a call of the game's.
+      om::internal::RestoreBindings(context.Get());
+      count_lost();
+      set_natively();
+      draw(UNITS);
+      if (kept && frame + 1 == FRAMES) {
+        // The game's device lost its place to another: nothing is known of that one's context.
+        ComPtr<ID3D11Device> other_device;
+        ComPtr<ID3D11DeviceContext> other_context;
+        Require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, other_device.GetAddressOf(), nullptr,
+                                            other_context.GetAddressOf())), "another device");
+        const auto known = om::internal::KnownSlots(other_context.Get());
+        seen.wrong += static_cast<size_t>(std::popcount(known.views) + std::popcount(known.buffers));
+      }
+      EndFrame();
+      // A moving draw after the frame's end, still bound at the present, where the add-on sets a buffer without a call of the game's.
+      draw(UNITS);
+      om::SetActive(true);
+      seen.wrong += count_known();  // none is known past it (the views' part: the next frame's targets, bound first, would hide it)
+      set_natively();
+      Require(index <= ORDER.size(), "more draws than things");
+      seen.motions.push_back(ReadBuffer(motions.Get(), 32 * MOST));
+      const auto& objects = om::internal::state.objects;
+      const std::vector<uint8_t> drawn_depth = ReadTexture(objects.drawn_depth.Get(), 4);
+      for (size_t at = 0; at < drawn_depth.size(); at += 4) {
+        uint32_t depth = 0;
+        std::memcpy(&depth, &drawn_depth[at], 4);
+        seen.written += (depth != 0 ? 1u : 0u);
+      }
+      seen.targets.push_back({Digest(ReadTexture(objects.drawn_motion.Get(), 8)), Digest(drawn_depth), Digest(ReadTexture(colors[0].Get(), 16)),
+                              Digest(ReadTexture(colors[1].Get(), 16)), Digest(ReadTexture(colors[2].Get(), 16)), Digest(ReadTexture(depth_texture.Get(), 4))});
+    }
+    om::internal::RestoreBindings(context.Get());
+    count_lost();
+    om::SetActive(false);
+    om::Uninstall();
+    for (const auto& [event, still] : listeners) {
+      constexpr std::array EVENTS = {reshade::addon_event::bind_render_targets_and_depth_stencil, reshade::addon_event::push_descriptors,
+                                     reshade::addon_event::reshade_finish_effects};
+      Require(still.empty() || std::ranges::find(EVENTS, event) == EVENTS.end(), "Uninstall leaves no listener");
+    }
+    return seen;
+  };
+  const Seen again = run(false);
+  const Seen kept = run(true);
+  size_t draws_differ = 0;
+  size_t targets_differ = 0;
+  for (size_t frame = 0; frame < kept.motions.size(); ++frame) {
+    for (size_t at = 0; at < kept.motions[frame].size(); at += 32) draws_differ += (std::memcmp(&kept.motions[frame][at], &again.motions[frame][at], 32) != 0 ? 1u : 0u);
+    for (size_t target = 0; target < kept.targets[frame].size(); ++target) targets_differ += (kept.targets[frame][target] != again.targets[frame][target] ? 1u : 0u);
+  }
+  uint64_t digest = 0;
+  for (const auto& frame : again.targets) {
+    for (const uint64_t target : frame) digest = (digest ^ target) * 0x100000001B3ull;
+  }
+  const bool good = draws_differ == 0 && targets_differ == 0 && kept.wrong == 0 && kept.lost == 0 && again.lost == 0 && kept.reused == 0 && again.known == 0;
+  const bool drawn = kept.draws == again.draws && kept.in_draw == again.in_draw && kept.written > 100000 && kept.known > kept.draws * 4;
+  Check(control_header.empty() ? good && drawn : !good,
+        control_header.empty() ? "T-KEPT the slots kept known: every draw as with each slot read again" : "CONTROL T-KEPT " + control_header + " must fail",
+        std::format("{} draws ({} in the draw) in {} frames, {} pixels with a motion of their own; {} slots taken as known, {} of them wrong; the game's own lost {} "
+                    "(every slot read again: {}); differ: {} draws' motions, {} of {} targets; every slot read again: digest 0x{:016X}",
+                    kept.draws, kept.in_draw, FRAMES, kept.written, kept.known, kept.wrong, kept.lost, again.lost, draws_differ, targets_differ,
+                    kept.targets.size() * 6, digest));
+}
+
+// CPU (R-2372 M1; part "cpu", only when named, no bar here): DrawObjectMotion's CPU time a frame over the 12-20 stress replay's
+// moving draws (its census, 1175 a frame): 848 of soldiers, 105 of rigid objects, 222 without a table, in 3 runs; the game's
+// shaders set again before 494 of them, 5 other animation pages, 529 with other constants, the soldiers' records of the first
+// ~310 draws. `rebound`: the game sets b0 again before every draw too (the engine skips a slot that holds the object already:
+// texture_lod_bias.hpp; not seen for b0). Then OnPushDescriptors' time an event over a mix of the game's.
+static void TestCpu() {
+  enum Kind : size_t { UNITS, RIGID, WIND, KINDS };
+  constexpr std::array<const Row*, KINDS> ROWS = {&SOLDIER, &RIGID_SM3, &LEAF};
+  constexpr int WARM = 10;
+  constexpr int FRAMES = 60;
+  constexpr UINT SOLDIERS = 210;  // a draw's
+  std::vector<Host> hosts;
+  for (const Row* row : ROWS) hosts.push_back(MakeHost(*row, true, true));
+  std::vector<om::MotionShader> rows;
+  auto& signatures = om::internal::pixel_shaders.draw_signatures;
+  std::remove_reference_t<decltype(signatures)> all;
+  for (size_t kind = KINDS; kind-- > 0;) {
+    Start(&hosts[kind], *ROWS[kind]);
+    rows.insert(rows.begin(), hosts[kind].rows[0]);
+    all.insert(all.begin(), signatures[0]);
+  }
+  signatures = all;
+  om::internal::state.shaders.shaders = rows;
+  om::internal::state.shaders.unit_records_compute_shader = hosts[UNITS].unit_records_code;
+  const std::vector<float> nothing(4096, 0.f);
+  const auto vertices = MakeBuffer(16384, D3D11_BIND_VERTEX_BUFFER, nothing.data());
+  const std::vector<Rows> places(SOLDIERS, At(0.0, 0.0, 10.0));
+  const auto instances = MakeBuffer(static_cast<UINT>(places.size() * sizeof(Rows)), D3D11_BIND_VERTEX_BUFFER, places.data());
+  const auto indices = MakeBuffer(4096, D3D11_BIND_INDEX_BUFFER);
+  std::array<ComPtr<ID3D11Texture2D>, 2> pages;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 2> page_views;
+  for (size_t page = 0; page < pages.size(); ++page) {
+    constexpr D3D11_TEXTURE2D_DESC DESC = {.Width = 256, .Height = 4, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {1, 0},
+                                           .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    Require(SUCCEEDED(device->CreateTexture2D(&DESC, nullptr, pages[page].GetAddressOf()))
+                && SUCCEEDED(device->CreateShaderResourceView(pages[page].Get(), nullptr, page_views[page].GetAddressOf())), "a page");
+  }
+  std::vector<size_t> order(105, RIGID);
+  order.insert(order.end(), 58, WIND);
+  order.insert(order.end(), 848, UNITS);
+  order.insert(order.end(), 164, WIND);
+  using Stage = reshade::api::shader_stage;
+  using Type = reshade::api::descriptor_type;
+  const auto tell = [](Stage stages, Type type, UINT first, UINT count) {
+    om::internal::OnPushDescriptors(&cmd_list, stages, {}, 0, {.binding = first, .count = count, .type = type});
+  };
+  const double ticks = tw_test::StartCpuClock();
+  std::string told;
+  for (const bool rebound : {false, true}) {
+    std::vector<double> times;
+    for (int frame = 0; frame < WARM + FRAMES; ++frame) {
+      BeginFrame(NearCamera(frame), FRAME);
+      uint64_t spent = 0;
+      size_t bound = KINDS;
+      size_t page = 0;
+      for (size_t index = 0; index < order.size(); ++index) {
+        const size_t kind = order[index];
+        const Host& host = hosts[kind];
+        if (index == 0 || index == 163 || index == 1011) {
+          om::internal::RestoreBindings(context.Get());  // another draw of the game's between the runs
+          BindGame(host, vertices.Get(), instances.Get(), depth_less.Get());
+          context->IASetIndexBuffer(indices.Get(), DXGI_FORMAT_R16_UINT, 0);
+          context->VSSetShaderResources(0, 1, page_views[page].GetAddressOf());
+          om::internal::OnBindRenderTargets(&cmd_list, 0, nullptr, {0});
+          tell(Stage::vertex, Type::constant_buffer, 0, 4);
+          tell(Stage::vertex, Type::shader_resource_view, 0, 1);
+        } else if (bound != kind || (index * 494 / order.size()) != ((index + 1) * 494 / order.size())) {
+          context->IASetInputLayout(host.layout.Get());
+          context->VSSetShader(host.game_shader.Get(), nullptr, 0);
+          context->PSSetShader(game_pixel_shader.Get(), nullptr, 0);
+        }
+        bound = kind;
+        if (kind == UNITS && index % 170 == 169) {
+          page ^= 1;
+          context->VSSetShaderResources(0, 1, page_views[page].GetAddressOf());
+          tell(Stage::vertex, Type::shader_resource_view, 0, 1);
+        }
+        if (rebound) {
+          context->VSSetConstantBuffers(0, 1, camera_constants.GetAddressOf());
+          tell(Stage::vertex, Type::constant_buffer, 0, 1);
+        }
+        Command command = MakeCommand(host, 3, (kind == UNITS ? SOLDIERS : 1u), 0, static_cast<UINT>(index * 529 / order.size()));
+        command.callback_data = &rows[kind];
+        bool draw_again = false;
+        const uint64_t start = __rdtsc();
+        const bool drawn = om::internal::DrawObjectMotion(command, &draw_again);
+        spent += __rdtsc() - start;
+        Require(drawn, "a moving draw");
+        context->DrawInstanced(3, 1, 0, 0);
+      }
+      EndFrame();
+      if (frame >= WARM) times.push_back(static_cast<double>(spent) / ticks);
+    }
+    const auto found = tw_test::Times(times);
+    told += std::format("{}{} draws a frame{}: DrawObjectMotion {:.4f} ms a frame median, {:.4f} least of {}", (told.empty() ? "" : "; "), order.size(),
+                        (rebound ? ", b0 set again before each" : ""), found.median, found.least, times.size());
+  }
+  // A kept run's bits up, the game's events: pixel views and buffers, vertex buffers at b1-b3, samplers.
+  om::internal::kept_views.store(0x00FFFE01u);
+  om::internal::kept_buffers.store(0x1801u);
+  constexpr std::array<std::tuple<Stage, Type, UINT, UINT>, 8> EVENTS = {{{Stage::pixel, Type::shader_resource_view, 0, 4}, {Stage::vertex, Type::constant_buffer, 1, 1},
+                                                                         {Stage::pixel, Type::constant_buffer, 2, 1}, {Stage::pixel, Type::sampler, 0, 1},
+                                                                         {Stage::pixel, Type::shader_resource_view, 5, 1}, {Stage::vertex, Type::constant_buffer, 3, 1},
+                                                                         {Stage::pixel, Type::shader_resource_view, 1, 1}, {Stage::vertex, Type::shader_resource_view, 4, 1}}};
+  std::array<reshade::api::descriptor_table_update, 8> updates = {};
+  for (size_t event = 0; event < EVENTS.size(); ++event) {
+    updates[event] = {.binding = std::get<2>(EVENTS[event]), .count = std::get<3>(EVENTS[event]), .type = std::get<1>(EVENTS[event])};
+  }
+  // Through a pointer read anew, as ReShade calls it.
+  const auto measure = [&](void (*listener)(reshade::api::command_list*, Stage, reshade::api::pipeline_layout, uint32_t, const reshade::api::descriptor_table_update&)) {
+    void (*volatile called)(reshade::api::command_list*, Stage, reshade::api::pipeline_layout, uint32_t, const reshade::api::descriptor_table_update&) = listener;
+    std::vector<double> events;
+    for (int repeat = 0; repeat < 400; ++repeat) {
+      const uint64_t start = __rdtsc();
+      for (size_t event = 0; event < 8000; ++event) called(&cmd_list, std::get<0>(EVENTS[event % 8]), {}, 0, updates[event % 8]);
+      events.push_back(static_cast<double>(__rdtsc() - start) / ticks * 1e6 / 8000);
+    }
+    return tw_test::Times(events);
+  };
+  const auto listener = measure(&om::internal::OnPushDescriptors);
+  const auto empty = measure([](reshade::api::command_list*, Stage, reshade::api::pipeline_layout, uint32_t, const reshade::api::descriptor_table_update&) {});
+  om::internal::kept_views.store(0);
+  om::internal::kept_buffers.store(0);
+  Check(true, "CPU (not a gate)",
+        std::format("{}; a push_descriptors event {:.2f} ns median, {:.2f} least (an empty listener {:.2f})", told, listener.median, listener.least, empty.median));
+}
+
 int main(int argc, char** argv) try {
   Require(argc >= 3, "tests.exe <twattila folder> <the game's shader dump> [parts]");
   shader_folder = argv[1];
   dump_folder = argv[2];
   const std::string only = (argc > 3 ? argv[3] : "all");
   control_header = (argc > 4 ? argv[4] : "");
-  const auto adapter = tw_test::Adapter();
-  Require(adapter != nullptr, "no adapter");
-  constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
-  Require(SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())), "no device");
+  if (only == "cpu") {
+    Require(SUCCEEDED(tw_test::CreateNullDevice(&device, &context)), "no null device");
+  } else {
+    const auto adapter = tw_test::Adapter();
+    Require(adapter != nullptr, "no adapter");
+    constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
+    Require(SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())), "no device");
+  }
   mock_device.native = device;
   cmd_list.owner = &mock_device;
   cmd_list.native = context;
@@ -2383,14 +2940,14 @@ int main(int argc, char** argv) try {
 
   const std::vector<std::pair<std::string, std::function<void()>>> parts = {
       {"word", TestWord},   {"kinds", TestKinds}, {"overlap", TestOverlap}, {"camera", TestCamera}, {"full", TestFull}, {"rings", [] { TestRings(control_header == "eight_rings"); }},
-      {"banner", TestBanner}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi},
+      {"banner", TestBanner}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi}, {"kept", TestKept},
       {"twice", TestTwice}, {"rig", TestRig},   {"size", TestSize}, {"standing", TestStanding}, {"far", TestFar},
-      {"slow", TestSlow},   {"cost", TestCost},
+      {"slow", TestSlow},   {"cost", TestCost}, {"cpu", TestCpu},
   };
   size_t ran = 0;
   for (const auto& [name, part] : parts) {
-    // Several: "word,old". "cost" only when named (a timing arm: ruling V34).
-    const bool wanted = (only == "all" ? name != "cost" : ("," + only + ",").find("," + name + ",") != std::string::npos);
+    // Several: "word,old". "cost" and "cpu" only when named (timing arms: ruling V34, R-2372).
+    const bool wanted = (only == "all" ? name != "cost" && name != "cpu" : ("," + only + ",").find("," + name + ",") != std::string::npos);
     if (!wanted) continue;
     part();
     ++ran;
