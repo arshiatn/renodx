@@ -315,9 +315,12 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
     Value value = join(left, right);
     value.affine = affine_product(left.affine, right.affine);
     value.level = affine_product(left.level, right.level);
-    // An opacity, a dither, a dissolve on a mask: its cut-off at their whole (NVIDIA's: a fade does not cut).
-    if (left.level.Moving() != right.level.Moving() && !value.level.known && (left.level.Moving() ? right : left).masks.none()) {
-      value.level = left.level.Moving() ? left.level : right.level;
+    // An opacity, a dither, a dissolve with its noise on a mask: its cut-off at their whole (NVIDIA's: a fade does not cut).
+    for (const auto& [mask, fade] : {std::pair{&left, &right}, std::pair{&right, &left}}) {
+      if (value.level.known || !mask->level.Moving()) continue;
+      if (fade->masks.none() || ((fade->masks & ~fade->fades).none() && (mask->masks & ~mask->fades).any())) {
+        value.level = mask->level;
+      }
     }
     if (left.masks.any() != right.masks.any()) {
       value.scaled_by |= (left.masks.any() ? right : left).inputs;
@@ -603,6 +606,9 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
             const Affine minus = {.known = true, .offset = express(Operation::NUMBER, std::bit_cast<uint32_t>(-1.f))};
             value.level = (opcode == dxbc::OP_LT) ? affine_sum(left, affine_product(right, minus)) : affine_sum(right, affine_product(left, minus));
           } else if ((opcode == dxbc::OP_MIN || opcode == dxbc::OP_MAX) && left.Moving() != right.Moving() && (left.Constant() || right.Constant())) {
+            value.level = left.Moving() ? left : right;
+          } else if (opcode == dxbc::OP_MIN && left.Moving() != right.Moving() && read(sources[left.Moving() ? 1 : 0], component).masks.none()) {
+            // An opacity as its most.
             value.level = left.Moving() ? left : right;
           } else if (opcode == dxbc::OP_DIV && right.Constant()) {
             value.level = affine_product(left, {.known = true, .offset = express(Operation::DIVIDE, ONE, right.offset)});
