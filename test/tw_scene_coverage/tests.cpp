@@ -11,7 +11,9 @@
 //    fade between detail levels, a dither over the screen. CONTROL: a UV scaled by a computed value: left out.
 // 3. SceneCoverage: a mask at a moved UV stays out of the scene unless Host::mask_uv_scales; then in, with its transform.
 // 4. rt_vertices on the GPU: this add-on's (Tales: RT_VERTICES_UV_SCALES) against the plain build (the include before).
-// 5. Capture's copy of the register from a dynamic constant buffer (as the game's) into the registers' buffer.
+// 5. rt_core's AtlasSlice with a material's constant buffer bound at an offset: each shader's own cut-off at the helper's 0.5, a slice
+//    for each; an object's opacity whole; a constant that is not bound: Host::leaf_cutoff. Planted faults it catches: AtlasKey without the
+//    limit, BoundConstant without the first constant, `channel` without HAS_LIMIT, the registers copied elsewhere.
 // 6. With <dump folder> <masked_ps.tsv> (tools/toa/rt_tests: Tales' masked prepass shaders as 3Dmigoto dumped them, and the
 //    scanner's table of their UV registers): each mask's classification against the table.
 // 7. With --cards <cards.tsv> (a line a card: its name, a game pixel shader's file, "masked" or "solid"): a card drawn with the
@@ -475,7 +477,7 @@ ComPtr<ID3D11Texture2D> Atlas(ID3D11ShaderResourceView* mask, ID3D11SamplerState
   } limits = {};
   const bool limited = limit != nullptr && !limit->steps.empty();
   if (limited) {
-    limits = {.limit = {.counts = {static_cast<uint32_t>(limit->steps.size()), limit->factor, limit->offset, 0u}, .steps = core::PackSteps(*limit)},
+    limits = {.limit = {.counts = {static_cast<uint32_t>(limit->steps.size()), limit->factor, limit->offset, std::bit_cast<uint32_t>(0.5f)}, .steps = core::PackSteps(*limit)},
               .registers = Registers(*limit)};
   }
   const auto limit_view = BufferView(&limits, sizeof(limits), DXGI_FORMAT_R32G32B32A32_UINT, sizeof(limits) / 16);
@@ -1056,43 +1058,97 @@ int main(int argc, char** argv) {
     CHECK(none_apart == 0 && scaled_apart == 0 && control_apart > moved_vertices / 2);
   }
 
-  // 5. Capture's copy of the register: 16 bytes of a dynamic constant buffer (as the game's) at (first constant + register) x 16
-  //    into the registers' buffer at a draw's place. CONTROL: the next register differs.
+  // 5. AtlasSlice itself, with a game's shaders as ClassifyCoverage reads them and their material's constant buffer bound at an offset
+  //    (PSSetConstantBuffers1): a ramp from 0 to 1 in alpha, from 1 to 0 in red, kept at the helper's 0.5 from each shader's own
+  //    cut-off on, a slice for each. An object's opacity below 1 leaves the mask whole; a constant that is not bound gives the
+  //    host's one cut-off. BoundConstant is what Capture copies a moved UV's registers by.
   {
-    std::array<float, 64> material = {};
-    for (size_t i = 0; i < material.size(); ++i) material[i] = static_cast<float>(i) + 0.5f;
+    constexpr UINT SIZE = 1024;
+    constexpr UINT ATLAS = twattila::dlaa_bridge::RT_ATLAS_SIZE;
+    constexpr UINT FIRST = 16;
+    constexpr UINT COUNT = 16;
+    std::vector<std::array<uint16_t, 4>> ramp(size_t{SIZE} * SIZE);
+    for (size_t i = 0; i < ramp.size(); ++i) {
+      const auto value = static_cast<uint16_t>(i % SIZE * 65535 / (SIZE - 1));
+      ramp[i] = {static_cast<uint16_t>(65535 - value), 0, 65535, value};
+    }
+    const D3D11_TEXTURE2D_DESC desc = {SIZE, SIZE, 1, 1, DXGI_FORMAT_R16G16B16A16_UNORM, {1, 0}, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    const D3D11_SUBRESOURCE_DATA init = {.pSysMem = ramp.data(), .SysMemPitch = SIZE * 8};
+    const D3D11_TEXTURE2D_DESC atlas_desc = {ATLAS, ATLAS, 1, 16, DXGI_FORMAT_R8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    const D3D11_TEXTURE2D_DESC read_desc = {ATLAS, ATLAS, 1, 1, DXGI_FORMAT_R8_UNORM, {1, 0}, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0};
+    auto& bridge = twattila::dlaa_bridge::bridge;
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11Texture2D> read;
+    ComPtr<ID3D11ShaderResourceView> view;
+    ComPtr<ID3D11DeviceContext1> context1;
+    CHECK(SUCCEEDED(device->CreateTexture2D(&desc, &init, &texture)) && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &view))
+          && SUCCEEDED(device->CreateTexture2D(&read_desc, nullptr, &read)) && SUCCEEDED(context.As(&context1))
+          && SUCCEEDED(device->CreateTexture2D(&atlas_desc, nullptr, &bridge.rt_atlas.texture))
+          && SUCCEEDED(device->CreateUnorderedAccessView(bridge.rt_atlas.texture.Get(), nullptr, &bridge.rt_atlas.uav)));
+    ++bridge.rt_atlas_generation;
+    twattila::rt_scene::InstallReplayedScene(Host{.scene_draw = NoDraw, .leaf_cutoff = 0.3333f, .mask_uv_scales = true});
+    CHECK(core::PrepareDevice(device.Get()));
+
+    std::array<std::array<float, 4>, 64> material;
+    material.fill({0.9f, 0.9f, 0.9f, 0.9f});
+    material[FIRST + 3] = {0.55f, 0.3f, 0.f, 0.f};
+    material[FIRST + 5] = {0.f, 0.f, 0.5f, 0.f};
     const D3D11_BUFFER_DESC material_desc = {.ByteWidth = sizeof(material), .Usage = D3D11_USAGE_DYNAMIC, .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
                                              .CPUAccessFlags = D3D11_CPU_ACCESS_WRITE};
+    const D3D11_SUBRESOURCE_DATA material_data = {.pSysMem = material.data()};
     ComPtr<ID3D11Buffer> material_buffer;
-    CHECK(SUCCEEDED(device->CreateBuffer(&material_desc, nullptr, &material_buffer)));
-    D3D11_MAPPED_SUBRESOURCE mapped = {};
-    CHECK(SUCCEEDED(context->Map(material_buffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)));
-    std::memcpy(mapped.pData, material.data(), sizeof(material));
-    context->Unmap(material_buffer.Get(), 0);
-    const D3D11_BUFFER_DESC registers_desc = {.ByteWidth = 64, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-    ComPtr<ID3D11Buffer> registers;
-    CHECK(SUCCEEDED(device->CreateBuffer(&registers_desc, nullptr, &registers)));
-    constexpr UINT REGISTER = 11;
-    const D3D11_BOX box = {.left = REGISTER * 16, .top = 0, .front = 0, .right = (REGISTER * 16) + 16, .bottom = 1, .back = 1};
-    context->CopySubresourceRegion(registers.Get(), 0, 2 * 16, 0, 0, material_buffer.Get(), 0, &box);
-    const D3D11_BUFFER_DESC read_desc = {.ByteWidth = 64, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
-    ComPtr<ID3D11Buffer> read;
-    CHECK(SUCCEEDED(device->CreateBuffer(&read_desc, nullptr, &read)));
-    context->CopyResource(read.Get(), registers.Get());
-    CHECK(SUCCEEDED(context->Map(read.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
-    std::array<float, 16> copied = {};
-    std::memcpy(copied.data(), mapped.pData, sizeof(copied));
-    context->Unmap(read.Get(), 0);
-    const bool same = std::equal(copied.begin() + 8, copied.begin() + 12, material.begin() + (REGISTER * 4));
-    const bool next = std::equal(copied.begin() + 8, copied.begin() + 12, material.begin() + ((REGISTER + 1) * 4));
-    std::printf("part 5: register %u copied from a dynamic constant buffer: (%.1f %.1f %.1f %.1f) %s; CONTROL register %u %s\n", REGISTER,
-                copied[8], copied[9], copied[10], copied[11], same ? "as written" : "OTHER", REGISTER + 1, next ? "the same (FAIL)" : "differs");
-    CHECK(same && !next);
+    CHECK(SUCCEEDED(device->CreateBuffer(&material_desc, &material_data, &material_buffer)));
+
+    struct Cut {
+      const char* name;
+      const char* clip;
+      float kept_from;
+      bool bound = true;
+    };
+    constexpr std::array<Cut, 9> CUTS = {{
+        {"alpha - c[3].y", "clip(t.Sample(s, uv).a - c[3].y);", 0.3f},
+        {"alpha - c[3].y x c[5].z", "clip(t.Sample(s, uv).a - c[3].y * c[5].z);", 0.15f},
+        {"alpha - 0.7", "clip(t.Sample(s, uv).a - 0.7);", 0.7f},
+        {"red - 0.2 (kept up to 0.8)", "clip(t.Sample(s, uv).r - 0.2);", 0.f},
+        {"alpha x an opacity of 0.55", "clip(t.Sample(s, uv).a * c[3].x - 0.5);", 0.5f},
+        {"(alpha - 0.6) x 0.55", "clip((t.Sample(s, uv).a - 0.6) * c[3].x);", 0.6f},
+        {"alpha below 1 dropped", "if (t.Sample(s, uv).a < 1) discard;", 1.f},
+        {"alpha - c[4].w, not bound", "clip(t.Sample(s, uv).a - c[4].w);", 0.3333f, false},
+        {"alpha - c[4].x + c[3].y, not bound", "clip(t.Sample(s, uv).a - c[4].x + c[3].y);", 0.3333f, false},
+    }};
+    std::array<core::PixelCoverage, CUTS.size()> found;
+    std::vector<uint32_t> slices;
+    bool all_there = true;
+    for (size_t i = 0; i < CUTS.size(); ++i) {
+      const Cut& cut = CUTS[i];
+      const std::string source = std::format("Texture2D t : register(t0); SamplerState s; cbuffer m : register(b2) {{ float4 c[8]; }}\n"
+                                             "void main(float4 p : SV_Position, float2 uv : TEXCOORD0) {{ {} }}", cut.clip);
+      CHECK(Bind(source.c_str(), &found[i]) && found[i].coverage == core::Coverage::MASKED && !found[i].limit.steps.empty());
+      ID3D11Buffer* const none = nullptr;
+      context1->PSSetConstantBuffers1(2, 1, cut.bound ? material_buffer.GetAddressOf() : &none, &FIRST, &COUNT);
+      uint32_t slice = 0;
+      CHECK(core::AtlasSlice(context.Get(), view.Get(), {.hash = 1, .mask_channel = found[i].mask_channel, .mask_limit = &found[i].limit}, &slice));
+      slices.push_back(slice);
+      context->CopySubresourceRegion(read.Get(), 0, 0, 0, 0, bridge.rt_atlas.texture.Get(), slice, nullptr);
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      CHECK(SUCCEEDED(context->Map(read.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+      // Between the ramp's ends, whose filter wraps.
+      const std::span row(static_cast<const uint8_t*>(mapped.pData) + (ATLAS / 128), ATLAS - (ATLAS / 64));
+      const auto first = std::ranges::find_if(row, [](uint8_t texel) { return texel >= 128; }) - row.begin();
+      const float from = ((static_cast<float>(first) + 0.5f) / ATLAS) + (1.f / 128);
+      context->Unmap(read.Get(), 0);
+      const bool there = std::abs(from - std::clamp(cut.kept_from, 1.f / 128, 1.f - (1.f / 128))) < 0.01f;
+      all_there = all_there && there;
+      std::printf("part 5: %-34s slice %u, kept from %.4f (%.4f)%s\n", cut.name, slice, from, cut.kept_from, there ? "" : " NOT AS EXPECTED");
+    }
+    std::ranges::sort(slices);
+    CHECK(all_there && std::ranges::adjacent_find(slices) == slices.end());
+    context->ClearState();
   }
 
   // 8. rt_atlas with a shader's own cut-off (AtlasLimit): a ramp from 0 to 1, kept at the helper's 0.5 where the shader keeps it, for
   //    every part 2 mask with one and for a few numbers (LimitAt: a table's). CONTROLS: the ramp without the cut-off is cut at 0.5; a
-  //    cut-off that would drop everything (a constant not set yet) leaves the ramp as it is.
+  //    cut-off that would drop everything (a constant not set yet) is AtlasLimit's own, 0.5 here.
   {
     constexpr UINT SIZE = 256;
     constexpr UINT ATLAS = twattila::dlaa_bridge::RT_ATLAS_SIZE;
