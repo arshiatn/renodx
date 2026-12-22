@@ -179,6 +179,11 @@ class Gpu {
     const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = target, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = slice};
     const D3D12_TEXTURE_COPY_LOCATION from = {.pResource = kept_.back().Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = footprint};
     list_->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    // The next pass is recorded in the same list (Picture::Run's sun, with the camera's eye): without this it reads, now and
+    // then, what the texture held before.
+    D3D12_RESOURCE_BARRIER filled = Transition(target, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+    filled.Transition.Subresource = slice;
+    list_->ResourceBarrier(1, &filled);
   }
 
   std::vector<uint8_t> ReadTexture(ID3D12Resource* source, uint32_t texel_size) {
