@@ -746,18 +746,15 @@ inline void EndPass(ID3D11DeviceContext* native) {
     ComPtr<ID3D11Buffer> camera;
     native->PSGetConstantBuffers(internal::CAMERA_SLOT, 1, camera.GetAddressOf());
     if (camera) {
-      frame_history::KeepCamera(objects.device.Get(), native, camera.Get(),
-                                std::addressof(objects.previous_camera));
+      frame_history::KeepCamera(objects.device.Get(), native, camera.Get(), std::addressof(objects.previous_camera));
     }
   }
   std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> restored = {};
   for (size_t index = 0; index < restored.size(); ++index) {
     restored[index] = runtime.game_targets[index].Get();
   }
-  native->OMSetRenderTargets(static_cast<UINT>(restored.size()), restored.data(),
-                                  runtime.game_depth.Get());
-  native->OMSetBlendState(runtime.game_blend.Get(), runtime.game_blend_factor.data(),
-                               runtime.game_sample_mask);
+  native->OMSetRenderTargets(static_cast<UINT>(restored.size()), restored.data(), runtime.game_depth.Get());
+  native->OMSetBlendState(runtime.game_blend.Get(), runtime.game_blend_factor.data(), runtime.game_sample_mask);
   native->PSSetShader(runtime.game_shader.Get(), nullptr, 0);
   native->PSSetConstantBuffers(internal::SETTINGS_SLOT, 1, runtime.game_settings.GetAddressOf());
   native->PSSetShaderResources(internal::INPUT_SLOT, 1, runtime.game_input_view.GetAddressOf());
@@ -768,8 +765,7 @@ inline void EndPass(ID3D11DeviceContext* native) {
   }
   native->PSSetShaderResources(internal::MOTION_SLOT, static_cast<UINT>(game_motion.size()), game_motion.data());
   native->PSSetShaderResources(depth_levels::SLOT, 1, runtime.game_levels_view.GetAddressOf());
-  native->PSSetConstantBuffers(internal::PREVIOUS_CAMERA_SLOT, 1,
-                                    runtime.game_constants.GetAddressOf());
+  native->PSSetConstantBuffers(internal::PREVIOUS_CAMERA_SLOT, 1, runtime.game_constants.GetAddressOf());
   native->PSSetConstantBuffers(internal::HISTORY_MOTION_SLOT, 1, runtime.game_history_motion.GetAddressOf());
   if (runtime.sky_drawn) {
     native->PSSetConstantBuffers(internal::SKY_SLOT, 1, runtime.game_sky.GetAddressOf());

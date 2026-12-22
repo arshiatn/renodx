@@ -11,7 +11,8 @@
 // once this frame's combine ran (at the frame's first sun draw: the readers draw after it), and the game's view is
 // bound again after its draw. With every reader of a game's SSAO on the rays' AO, its SSAO chain can be left out under
 // Ray-Traced AO (as Troy's 9d9dd3284). Otherwise (no rays' AO, Path-Traced Ambient, GT-VBAO, before the combine, another
-// texture at the slot): the game's. WARP: test/tw_ao_readers.
+// texture at the slot): the game's. GT-VBAO drawn at the sun draws (ao_at_sun.hpp: no AO pass of the game's) goes to them the
+// same way. WARP: test/tw_ao_readers.
 // Troy's and Pharaoh's SSAO 2 chain (ssao2.hlsl: downsample B320992B, generate D42C3523, blur_x 7F637259, blur_y BFD285BD
 // back into the generate's target) is left out while ours stands in for it (ao_skip::GameSsaoOut, every Total War
 // add-on's rule: the rays' AO traced this frame or the last, or Path-Traced Ambient), the generate's target cleared open
@@ -27,6 +28,7 @@
 #include <span>
 #include <utility>
 
+#include "./ao_at_sun.hpp"
 #include "./ao_skip.hpp"
 #include "./rt_scene.hpp"
 
@@ -76,12 +78,17 @@ namespace internal {
 
 inline bool installed = false;
 
-// A listed reader's draw: the rays' AO at its slot, the game's view back after it (carried as the post data, its
+// A listed reader's draw: ours at its slot, the game's view back after it (carried as the post data, its
 // reference held until then).
 constexpr auto OnAoReaderDraw = []<typename T, typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   auto* native = rt_scene::internal::NativeContext(command.cmd_list);
-  if (native == nullptr) return {};
-  auto game_ao = BindRaysAo(native, command.template GetCallbackData<T>().ao_slot);
+  // In the main view alone: with its SSAO off the game binds the same white view in every view.
+  if (native == nullptr || !frame_history::MainViewport(native)) return {};
+  const UINT slot = command.template GetCallbackData<T>().ao_slot;
+  auto game_ao = BindRaysAo(native, slot);
+  if (!game_ao) {
+    game_ao = ao_at_sun::BindAtReader(native, slot);
+  }
   if (!game_ao) return {};
   return {.post_data = game_ao.Detach(), .finalize_callback = [](Context& drawn, const void* data) {
             auto* game_view = static_cast<ID3D11ShaderResourceView*>(const_cast<void*>(data));
