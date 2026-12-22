@@ -23,7 +23,7 @@ cbuffer Probe : register(b0) {
 };
 
 StructuredBuffer<float4> probe_floor : register(t0);  // places; the normal is +y
-StructuredBuffer<float> probe_areas : register(t1);   // fire_torch_areas
+StructuredBuffer<float2> probe_shares : register(t1);  // fire_torch_shares
 // The triangles' light, the torches', the worst of a light's chance over what the sampler says of that light, the picks that
 // came through a cluster.
 RWStructuredBuffer<float4> probe_light : register(u0);
@@ -69,7 +69,7 @@ void Light(uint id : SV_DispatchThreadID) {
       continue;
     }
     // The game's light (rt_scene.hlsli LightArriving): what the torch's fire does not give.
-    const float kept = (probe_twins_kept != 0u) ? 1.f : 1.f - FireShare(probe_areas[light]);
+    const float kept = (probe_twins_kept != 0u) ? 1.f : 1.f - probe_shares[light].x;
     const FireTorch torch = FireTorchAt(light);
     const float light_distance = length(torch.place - position);
     const float falloff = saturate(1.f - light_distance / torch.reach);

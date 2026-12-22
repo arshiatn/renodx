@@ -17,7 +17,7 @@
 static const float FIRE_SHADOW_RAY = 0.9985f;
 
 // What triangle `light` gives a surface unshadowed: a point on it, its radiance x N.L / (pi x the point's chance over solid
-// angle) [NV: NEE:119-160]. For a path hit's LightAt; a torch gives (1 - FireShare(its area)) of its light there.
+// angle) [NV: NEE:119-160]. For a path hit's LightAt; a torch gives 1 - fire_torch_shares' x of its light there.
 float3 FireArriving(uint light, float3 position, float3 normal, inout RTXDI_RandomSamplerState rng, out float3 place, out float solid_chance) {
   const float2 random = float2(NeeatRandom(rng), NeeatRandom(rng));
   const PolymorphicLightSample light_sample = TriangleLight::Create(PolymorphicLightInfoFull::make(neeat_lights[light])).CalcSample(random, position);

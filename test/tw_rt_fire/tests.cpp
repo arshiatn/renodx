@@ -100,14 +100,13 @@ struct Run {
   uint32_t triangles;
   uint32_t first;
   uint32_t cluster;
-  uint32_t past;
-  uint32_t past_cluster;
   uint32_t task;
   float area;
   std::array<float, 3> scale;
 };
 struct Counts {
-  uint32_t triangles_wanted, clusters_wanted, tasks_wanted, left_out, twins, runs, triangles, clusters, burning;
+  uint32_t triangles_wanted, clusters_wanted, tasks_wanted, left_out, twins, runs, triangles, clusters, burning, watched_key;
+  float watched_burn, watched_time;
 };
 using Entry = std::array<uint32_t, 4>;
 
@@ -139,9 +138,11 @@ constexpr float BURN = 0.5f;
 constexpr double FULL_WEIGHT = 2. * (0.53 * 0.2126 + 0.07 * 0.7152) * 0.5 * (1. - 0.475);
 constexpr std::array<double, 8> COLUMN_WEIGHTS = {1., 0.25, 0., 0.5, 0.75, 0.1, 0.35, 0.9};
 constexpr uint32_t MAP_SIZE = 256;
-// All of a torch's light from this area x weight on (rt_fire_weight.hlsli FireShare).
+// All of a torch's light from this area x weight on, at BURN (rt_fire_weight.hlsli FireReach, FireAlight).
 constexpr double WHOLE_AREA = 0.2 * 0.0855;
 constexpr uint32_t PROBE_SAMPLES = 16384;
+constexpr uint32_t TURNS = 8;  // rt_fire_lights.cs_6_5.hlsl FIRE_TURNS
+constexpr double BURN_FACTOR = 0.5 * (1. - 0.475);  // FireBurnFactor of BURN
 
 // A UV in the middle of the column with that weight (FireUv: x 1.2).
 std::array<float, 2> ColumnUv(double weight) {
@@ -260,7 +261,7 @@ struct Fault {
   std::string to;
 };
 
-// Other forms of a triangle's mean weight (TriangleWeight).
+// Other forms of a triangle's mean weight (TriangleGlow).
 const std::string POINT_READ = "FireRead(slot, uv, 0.f, 0.f, fire_time)";
 const Fault WIDE_READ = {"rt_fire_lights.cs_6_5.hlsl", POINT_READ, "FireRead(slot, (uvs[0] + uvs[1] + uvs[2]) / 3.f, (uvs[1] - uvs[0]) * (2.f / 3.f), (uvs[2] - uvs[0]) * (2.f / 3.f), fire_time)"};
 Fault Reads(int count) { return {"rt_fire_lights.cs_6_5.hlsl", "FIRE_READS = 128u", std::format("FIRE_READS = {}u", count)}; }
@@ -272,6 +273,7 @@ const std::vector<std::pair<std::string, std::vector<Fault>>> READ_FORMS = {
     {"32 points", {Reads(32)}},
     {"64 points", {Reads(64)}},
     {"256 points", {Reads(256)}},
+    {"128 points, none kept", {}},
     {"16 reads, each a 16th of the triangle wide", {Reads(16), ShareRead(4)}},
     {"64 reads, each a 64th of the triangle wide", {Reads(64), ShareRead(8)}},
 };
@@ -302,14 +304,15 @@ struct Buffers {
     make("fire_slot_bits", MAX_SLOTS / 32, 4);
     make("fire_torch_bits", MAX_TORCHES / 32, 4);
     make("fire_twin_bits", MAX_TORCHES / 32, 4);
-    make("fire_torch_areas", MAX_TORCHES, 4);
+    make("fire_torch_shares", MAX_TORCHES, 8);
     make("fire_runs", MAX_TASKS, sizeof(Run));
     make("fire_tasks", MAX_TASKS, 8);
     make("fire_task_areas", MAX_TASKS, 4);
-    make("fire_weights", MAX_BLOCK, 4);
+    make("fire_means", MAX_BLOCK, 8);
+    make("fire_past_means", MAX_BLOCK, 8);
     make("fire_past", MAX_SLOTS, 16);
     make("fire_args", 6, 4);
-    make("fire_counts", 9, 4);
+    make("fire_counts", sizeof(Counts) / 4, 4);
     make("fire_burning", MAX_SLOTS, 4);
     make("fire_entries", MAX_SLOTS, 16);
     make("probe_floor", MAX_FLOOR, 16);
@@ -324,7 +327,7 @@ struct Buffers {
       views[resource.name] = {made[resource.name].Get(), resource.format, resource.width, resource.stride};
     }
     for (const auto& [ours, theirs] : std::map<std::string, std::string>{
-             {"fire_lights", "u_lightsBuffer"}, {"fire_lights_ex", "u_lightsExBuffer"}, {"fire_current_to_past", "u_historyRemapCurrentToPast"}, {"fire_past_to_current", "u_historyRemapPastToCurrent"}, {"neeat_control", "u_controlBuffer"}, {"neeat_lights", "u_lightsBuffer"}, {"neeat_lights_ex", "u_lightsExBuffer"}, {"neeat_proxy_counts", "u_perLightProxyCounters"}, {"neeat_proxies", "u_lightSamplingProxies"}, {"neeat_tiles", "u_localSamplingBuffer"}, {"neeat_boost", "u_lightWeightsBoost"}, {"neeat_vote_weight", "u_feedbackTotalWeight"}, {"neeat_vote_light", "u_feedbackCandidates"}, {"probe_areas", "fire_torch_areas"}, {"probe_entries", "fire_entries"}}) {
+             {"fire_lights", "u_lightsBuffer"}, {"fire_lights_ex", "u_lightsExBuffer"}, {"fire_current_to_past", "u_historyRemapCurrentToPast"}, {"fire_past_to_current", "u_historyRemapPastToCurrent"}, {"neeat_control", "u_controlBuffer"}, {"neeat_lights", "u_lightsBuffer"}, {"neeat_lights_ex", "u_lightsExBuffer"}, {"neeat_proxy_counts", "u_perLightProxyCounters"}, {"neeat_proxies", "u_lightSamplingProxies"}, {"neeat_tiles", "u_localSamplingBuffer"}, {"neeat_boost", "u_lightWeightsBoost"}, {"neeat_vote_weight", "u_feedbackTotalWeight"}, {"neeat_vote_light", "u_feedbackCandidates"}, {"probe_shares", "fire_torch_shares"}, {"probe_entries", "fire_entries"}}) {
       views[ours] = views.at(theirs);
     }
 
@@ -487,6 +490,7 @@ struct FrameNumbers {
   uint32_t frame = 1;
   bool past_valid = false;
   float time = 0.f;
+  uint32_t watched = NO_KEY;
 };
 
 // A frame of the light list: the fire passes, and NVIDIA's own.
@@ -526,6 +530,9 @@ class Frame {
     const auto stamp = [&](UINT index) {
       if (times != nullptr) gpu_->list->EndQuery(times, D3D12_QUERY_TYPE_TIMESTAMP, index);
     };
+    // The helper swaps the two buffers.
+    gpu_->list->CopyResource(buffers_->Get("fire_past_means"), buffers_->Get("fire_means"));
+    gpu_->Execute();
     for (uint32_t mode = 0; mode < modes; ++mode) {
       gpu::Pass* pass = passes->Get(mode);
       stamp(2 * mode);
@@ -540,6 +547,9 @@ class Frame {
       set("fire_cluster_block", blocks.clusters);
       set("fire_task_block", blocks.tasks);
       set("fire_past_valid", numbers.past_valid ? 1u : 0u);
+      set("fire_past_first", past_first_);
+      set("fire_past_time", past_time_);
+      set("fire_watched", numbers.watched);
       const bool by_runs = mode == SUM || mode == SCALE || mode == PATCH;
       if (by_runs || mode == AREA || mode == WRITE) {
         gpu_->Dispatch(pass, 0, 0, 0);
@@ -548,7 +558,7 @@ class Frame {
         continue;
       }
       uint32_t count = 1;
-      if (mode == CLEAR) count = groups(std::max({slots, torches, 8u}));
+      if (mode == CLEAR) count = groups(std::max({slots, torches, static_cast<uint32_t>(sizeof(Counts) / 4)}));
       if (mode == LIST) count = groups(slots);
       if (mode == MATCH || mode == TWIN) count = groups(torches);
       if (mode == FILL) count = groups(blocks.triangles + blocks.clusters);
@@ -557,6 +567,8 @@ class Frame {
       if (mode == FIT) gpu_->Execute();  // fire_args: back in COMMON, then read as arguments
     }
     gpu_->Execute();
+    past_first_ = torches;
+    past_time_ = numbers.time;
   }
 
   // The whole list: what NVIDIA's host does in a frame without votes, with the fire passes after the torches' upload and
@@ -601,6 +613,8 @@ class Frame {
  private:
   gpu::Device* gpu_;
   Buffers* buffers_;
+  uint32_t past_first_ = 0;
+  float past_time_ = 0.f;
   std::map<std::string, gpu::Pass> nvidia_;
   gpu::ComPtr<ID3D12CommandSignature> signature_;
   std::vector<nvidia::PolymorphicLightInfo> records_;
@@ -930,7 +944,7 @@ void PartGround(const Tools& tools) {
       tools.frame->Build(tools.good, {}, cell != 2);
       judged[cell] = Judge(table.floor, tools.probes[0]->Light(table.floor, false));
       if (cell == 0) {
-        for (const float weight : tools.gpu->Read<float>(tools.buffers->Get("fire_weights"), 2)) worst_weight = std::max(worst_weight, std::abs(weight / (0.5 * FULL_WEIGHT) - 1.));
+        for (const float weight : tools.gpu->Read<float>(tools.buffers->Get("fire_means"), 4)) worst_weight = std::max(worst_weight, std::abs(weight * BURN_FACTOR / (0.5 * FULL_WEIGHT) - 1.));
       }
     }
     Report(judged[0].Passes() && judged[1].Passes() && judged[2].Passes(),
@@ -1372,6 +1386,7 @@ void PartSmall(const Tools& tools) {
   double worst_sum = 0.;
   double worst_step = 0.;
   double last_share = 0.;
+  double most = 0.;
   const Table sheet = GroundTable(*tools.paths, "sheet_smooth");
   for (int step = 0; step <= 200; ++step) {
     Scene burning;
@@ -1382,12 +1397,13 @@ void PartSmall(const Tools& tools) {
     tools.frame->Burn(tools.good, {}, {});
     const Result result = Read(tools.gpu, *tools.buffers, *tools.frame, {});
     const double fire = (result.counts.runs != 0) ? RunFlux(result, result.runs[0])[0] / Flux(burning.torches[0]) : 0.;
-    const double torch = 1. - std::min(double{tools.gpu->Read<float>(tools.buffers->Get("fire_torch_areas"), 1)[0]} / WHOLE_AREA, 1.);
+    const double torch = 1. - tools.gpu->Read<std::array<float, 2>>(tools.buffers->Get("fire_torch_shares"), 1)[0][0];
     worst_sum = std::max(worst_sum, std::abs(fire + torch - 1.));
     worst_step = std::max(worst_step, std::abs(fire - last_share));
     last_share = fire;
+    most = std::max(most, fire);
   }
-  good = good && worst_sum <= 0.01 && worst_step <= 0.15 && last_share > 0.;
+  good = good && worst_sum <= 0.01 && worst_step <= 0.15 && most >= 0.99 && last_share == 0.;
   // Values no fire has.
   Scene scene;
   const float nan = std::nanf("");
@@ -1403,7 +1419,181 @@ void PartSmall(const Tools& tools) {
   const Result odd = Read(tools.gpu, *tools.buffers, *tools.frame, {});
   size_t lit = 0;
   for (uint32_t light = 5; light < 5 + 4096; ++light) lit += (StoredColour(odd.lights[light]) != Vector{}) ? 1 : 0;
-  Report(good && odd.counts.twins == 0 && lit == 0, "(j) small fires, in parts of the area that takes all of the light:" + detail + std::format(" a wall burning down in 200 steps: fire and torch sum up to F within {:.2f} %, the largest step {:.1f} % of it, bar 15 %; a burn or transform or torch that is no number: {} twins, {} lit triangles", 100. * worst_sum, 100. * worst_step, odd.counts.twins, lit));
+  Report(good && odd.counts.twins == 0 && lit == 0, "(j) small fires, in parts of the area that takes all of the light:" + detail + std::format(" a wall burning down in 200 steps: fire and torch sum up to F within {:.2f} %, the largest step {:.1f} % of it, bar 15 %, the fire's most {:.1f} %, {:.1f} % when burnt out; a burn or transform or torch that is no number: {} twins, {} lit triangles", 100. * worst_sum, 100. * worst_step, 100. * most, 100. * last_share, odd.counts.twins, lit));
+}
+
+// The part of its torch's light a burning house gives: `area` m2 in all, 5 m high, its colour a checkerboard.
+double HouseShare(const Tools& tools, FirePasses* passes, double area, double burn) {
+  const double half = 0.5 * (std::sqrt(25. + 0.5 * area) - 5.);
+  std::vector<Triangle> walls = Solid({-half, 0., -half}, {half, 5., half}, 1.);
+  for (Triangle& triangle : walls) triangle.uvs = {{{0.f, 0.f}, {1.f, 0.f}, {0.f, 1.f}}};
+  Scene scene;
+  scene.torches.push_back(TorchAt({0.3, 2., 0.2}, false));
+  Place(&scene, walls, {}, 3);
+  scene.slots[0].burn = static_cast<float>(burn);
+  tools.frame->Load(scene);
+  tools.frame->Burn(passes, {}, {});
+  return tools.gpu->Read<std::array<float, 2>>(tools.buffers->Get("fire_torch_shares"), 1)[0][0];
+}
+
+// (o): whose the torch in a house is. A burnt-out house's walls are still over the size that takes all of its light (the review's
+// 35 m2 and more), yet the torch keeps it; no house takes it within one frame.
+struct HouseCells {
+  double burnt_out = 0.;  // the most a ruin gives
+  double burning = 1.;    // the least in full burn
+  double step = 0.;       // the most in one frame, for a house that burns down in 60 s at 60 frames a second
+};
+HouseCells Houses(const Tools& tools, FirePasses* passes) {
+  HouseCells cells;
+  for (const double area : {35., 59., 410., 600.}) {
+    cells.burnt_out = std::max(cells.burnt_out, HouseShare(tools, passes, area, 1.));
+    cells.burning = std::min(cells.burning, HouseShare(tools, passes, area, 0.5));
+  }
+  for (const int frame : {0, 1, 2, 3, 10, 100, 1000, 1799, 3000, 3598, 3599}) {
+    cells.step = std::max(cells.step, std::abs(HouseShare(tools, passes, 600., (frame + 1) / 3600.) - HouseShare(tools, passes, 600., frame / 3600.)));
+  }
+  return cells;
+}
+
+void PartHouses(const Tools& tools) {
+  const HouseCells cells = Houses(tools, tools.good);
+  Report(cells.burnt_out <= 0.01 && cells.burning >= 0.99 && cells.step <= 0.15, std::format("(o) houses of 35 to 600 m2: burnt out they give {:.2f} % of their torch's light, bar 1 %, in full burn at least {:.1f} %, bar 99 %; the largest step in a frame {:.2f} %, bar 15 %", 100. * cells.burnt_out, 100. * cells.burning, 100. * cells.step));
+  FirePasses passes(tools.gpu, *tools.paths, *tools.buffers, {{"rt_fire_weight.hlsli", "return saturate(4.f * burn * (1.f - burn));", "return 1.f;"}}, {TWIN, SCALE}, tools.good);
+  const HouseCells by_size = Houses(tools, &passes);
+  Report(by_size.burnt_out > 0.01 && by_size.step > 0.15, std::format("planted fault caught by (o): the share by size alone: burnt out {:.1f} %, a step of {:.1f} % in a frame", 100. * by_size.burnt_out, 100. * by_size.step));
+}
+
+// (t): the halves of a triangle's mean are what whole frames give, each at its turn's time, through a frame in which every place
+// in the list moves. The triangles that are wrong.
+size_t TurnsWrong(const Tools& tools, FirePasses* passes) {
+  std::mt19937 random(8);
+  const auto number = [&](double low, double high) { return std::uniform_real_distribution<double>(low, high)(random); };
+  constexpr uint32_t MESHES = 3;
+  const std::array<uint32_t, MESHES> sizes = {300, 5, 41};
+  std::array<std::vector<Triangle>, MESHES> meshes;
+  // FIRE_AREA's `allowed`, the frames from turn to turn before they are cut to 1 to TURNS; never near a whole number here.
+  constexpr double FRAME_TIME = 1. / 30.;
+  std::array<std::vector<double>, MESHES> allowed;
+  for (uint32_t mesh = 0; mesh < MESHES; ++mesh) {
+    for (uint32_t index = 0; index < sizes[mesh]; ++index) {
+      const double x = 20. * mesh + number(-2., 2.);
+      Triangle triangle = Plain({Vector{x, number(0., 3.), number(-2., 2.)}, Vector{x + 1., number(0., 3.), number(-2., 2.)}, Vector{x, number(0., 3.), number(-2., 2.)}}, 1.);
+      const double size = std::pow(10., number(-2.5, 0.));
+      double turns = 0.;
+      do {
+        for (auto& uv : triangle.uvs) uv = {static_cast<float>(size * number(0., 1.)), static_cast<float>(size * number(0., 1.))};
+        const std::array<double, 2> edge1 = {1.2 * (double{triangle.uvs[1][0]} - triangle.uvs[0][0]), 1.5 * (double{triangle.uvs[1][1]} - triangle.uvs[0][1])};
+        const std::array<double, 2> edge2 = {1.2 * (double{triangle.uvs[2][0]} - triangle.uvs[0][0]), 1.5 * (double{triangle.uvs[2][1]} - triangle.uvs[0][1])};
+        turns = 0.5 * std::abs(edge1[0] * edge2[1] - edge1[1] * edge2[0]) / (std::max({edge1[0], edge2[0], 0.}) - std::min({edge1[0], edge2[0], 0.})) / (6. * 0.05 * FRAME_TIME);
+      } while (std::abs(turns - std::round(turns)) < 0.01);
+      allowed[mesh].push_back(turns);
+      meshes[mesh].push_back(triangle);
+    }
+  }
+  // Set 2: noise, so that no two times and no two triangles agree. The meshes keep their keys while their order turns round.
+  const auto scene_of = [&](uint32_t frame) {
+    Scene scene;
+    for (uint32_t at = 0; at < MESHES; ++at) {
+      const uint32_t mesh = (frame < 8) ? at : MESHES - 1 - at;
+      Place(&scene, meshes[mesh], {}, 2, mesh);
+      scene.slots.back().burn = 0.3f + 0.01f * static_cast<float>(frame);
+      scene.torches.push_back(TorchAt({20. * mesh, 1.5, 0.}, false));
+    }
+    if (frame >= 8) scene.torches.push_back(TorchAt({500., 1., 0.}, false));
+    return scene;
+  };
+  using Halves = std::array<float, 2>;
+  const auto means = [&](FirePasses* by, const FrameNumbers& numbers) {
+    tools.frame->Burn(by, {}, numbers);
+    const std::vector<Halves> glows = tools.gpu->Read<Halves>(tools.buffers->Get("fire_means"), 4096);
+    const uint32_t runs = tools.gpu->Read<Counts>(tools.buffers->Get("fire_counts"), 1)[0].runs;
+    std::array<std::vector<Halves>, MESHES> by_mesh;
+    for (const Run& run : tools.gpu->Read<Run>(tools.buffers->Get("fire_runs"), runs)) {
+      const uint32_t mesh = static_cast<uint32_t>(std::ranges::find(sizes, run.triangles) - sizes.begin());
+      by_mesh[mesh].assign(glows.begin() + (run.first - tools.frame->torches), glows.begin() + (run.first - tools.frame->torches) + run.triangles);
+    }
+    return by_mesh;
+  };
+  constexpr uint32_t FIRST = 3 * TURNS + 5;
+  size_t wrong = 0;
+  std::array<std::vector<Halves>, MESHES> wanted;
+  for (uint32_t step = 0; step < 3 * TURNS; ++step) {
+    const uint32_t frame = FIRST + step;
+    const float time = static_cast<float>(step * FRAME_TIME);
+    tools.frame->Load(scene_of(step));
+    const auto got = means(passes, {.frame = frame, .past_valid = step != 0, .time = time});
+    // Two whole frames, one for each half; the kept means and the last frame's runs come back after it.
+    const std::vector<Halves> kept = tools.gpu->Read<Halves>(tools.buffers->Get("fire_means"), 4096);
+    const std::vector<std::array<uint32_t, 4>> past = tools.gpu->Read<std::array<uint32_t, 4>>(tools.buffers->Get("fire_past"), MESHES);
+    const std::array<std::array<std::vector<Halves>, MESHES>, 2> whole = {means(tools.good, {.frame = 1000, .time = time}), means(tools.good, {.frame = 2001, .time = time})};
+    tools.gpu->Write(tools.buffers->Get("fire_means"), kept.data(), kept.size() * sizeof(kept[0]));
+    tools.gpu->Write(tools.buffers->Get("fire_past"), past.data(), past.size() * sizeof(past[0]));
+    tools.gpu->Execute();
+    if (step == 0) wanted = whole[frame % 2];
+    for (uint32_t mesh = 0; mesh < MESHES; ++mesh) {
+      for (uint32_t index = 0; index < sizes[mesh]; ++index) {
+        const uint32_t turns = static_cast<uint32_t>(std::clamp(allowed[mesh][index], 1., double{TURNS}));
+        const uint32_t half = (index + frame) / turns % 2;
+        if (allowed[mesh][index] < 1.) {
+          wanted[mesh][index] = whole[frame % 2][mesh][index];
+        } else if (step != 0 && (index + frame) % turns == 0) {
+          wanted[mesh][index][half] = whole[half][mesh][index][half];
+        }
+        if (got[mesh].size() != sizes[mesh] || got[mesh][index] != wanted[mesh][index]) ++wrong;
+      }
+    }
+  }
+  return wrong;
+}
+
+void PartTurns(const Tools& tools) {
+  const size_t wrong = TurnsWrong(tools, tools.good);
+  Report(wrong == 0, std::format("(t) means kept over 24 frames in which the list moves, 346 triangles: {} not the bytes of their own turns' whole frames", wrong));
+  const std::string LIGHTS = "rt_fire_lights.cs_6_5.hlsl";
+  for (const auto& [what, fault] : std::vector<std::pair<std::string, Fault>>{{"this frame's places in the last frame's means", {LIGHTS, "past_means = past - fire_past_first + task.y", "past_means = run.first - fire_first + task.y"}},
+                                                                              {"no turns after the first frame", {LIGHTS, "} else if (now % turns != 0u) {", "} else {"}},
+                                                                              {"the last frame's first light left out", {LIGHTS, "past_means = past - fire_past_first + task.y", "past_means = past - fire_first + task.y"}},
+                                                                              {"always the same half", {LIGHTS, "now / turns % 2u", "0u"}},
+                                                                              {"small triangles kept as long as large ones", {LIGHTS, "(uint)clamp(allowed, 1.f, (float)FIRE_TURNS)", "FIRE_TURNS"}}}) {
+    FirePasses passes(tools.gpu, *tools.paths, *tools.buffers, {fault}, {AREA}, tools.good);
+    const size_t caught = TurnsWrong(tools, &passes);
+    Report(caught > 0, std::format("planted fault caught by (t): {}: {} wrong", what, caught));
+  }
+}
+
+// (w): the house whose burn is watched for the log line: the one that burns least, then the same one to the end.
+bool WatchCell(const Tools& tools, FirePasses* passes, std::string* line) {
+  FireBurnSpeed speed;
+  int lines = 0;
+  bool same = true;
+  for (uint32_t frame = 0; frame < 40; ++frame) {
+    // Keys 0 to 4; the third catches fire first, the first two are ruins, the last one catches later and stays behind it.
+    Scene scene = RowScene({0, 1, 2, 3, 4});
+    const float burn = 0.01f * static_cast<float>(frame);
+    const std::array<float, 5> burns = {1.f, 1.f, burn, 0.f, std::max(burn - 0.05f, 0.f)};
+    for (uint32_t slot = 0; slot < 5; ++slot) {
+      scene.slots[slot].burn = burns[slot];
+      scene.slots[slot].key = slot;
+    }
+    tools.frame->Load(scene);
+    tools.frame->Burn(passes, {}, {.time = 0.5f * static_cast<float>(frame), .watched = speed.Watched()});
+    const Counts counts = tools.gpu->Read<Counts>(tools.buffers->Get("fire_counts"), 1)[0];
+    if (frame >= 1 && lines == 0) same = same && counts.watched_key == 2;
+    if (const std::optional<std::string> told = speed.Take(counts.watched_key, counts.watched_burn, counts.watched_time)) {
+      ++lines;
+      *line = *told;
+    }
+  }
+  return same && lines == 1 && line->find("burns 2.00 % a second") != std::string::npos;
+}
+
+void PartWatch(const Tools& tools) {
+  std::string line;
+  const bool good = WatchCell(tools, tools.good, &line);
+  Report(good, "(w) one log line for the house that catches fire first, 1 % in a frame of 0.5 s: \"" + line + "\"");
+  FirePasses passes(tools.gpu, *tools.paths, *tools.buffers, {{"rt_fire_lights.cs_6_5.hlsl", "slot.burn < asfloat(watched.y)", "slot.burn > asfloat(watched.y)"}}, {FIT}, tools.good);
+  line.clear();
+  Report(!WatchCell(tools, &passes, &line), "planted fault caught by (w): the ruin watched instead");
 }
 
 // The sheet as a wall whose colour is a checkerboard, 32 squares over 1.5 m; what its rays alone bring against its list alone.
@@ -1495,7 +1685,7 @@ void PartNoTorches(const Tools& tools) {
   Report(before == 4 && after == 0, std::format("(n) without torches: {} lit placements before, {} after FIRE_CLEAR alone", before, after));
 }
 
-// The list against the rays on the game's own walls: 120 triangles of each map, of three sizes in its UV.
+// The list against the rays on the game's own walls: 120 triangles of each map, of four sizes in its UV.
 void PartMaterials(const Tools& tools) {
   using Texel = Buffers::Texel;
   const auto load = [&](const std::string& name, bool srgb) {
@@ -1531,10 +1721,10 @@ void PartMaterials(const Tools& tools) {
   };
   tools.gpu->Finish();
   tools.buffers->maps["fire_maps[3]"] = load("fire.rgba", false);
-  constexpr std::array<double, 3> SIZES = {0.03, 0.12, 0.5};
+  constexpr std::array<double, 4> SIZES = {0.004, 0.03, 0.12, 0.5};
   constexpr uint32_t TRIANGLES = 120;
-  std::vector<std::array<std::vector<double>, 3>> ratios(forms.size() + 1);
-  std::vector<std::array<double, 3>> spread(forms.size() + 1);
+  std::vector<std::array<std::vector<double>, SIZES.size()>> ratios(forms.size() + 1);
+  std::vector<std::array<double, SIZES.size()>> spread(forms.size() + 1);
   std::mt19937 random(1);
   const auto number = [&](double low, double high) { return std::uniform_real_distribution<double>(low, high)(random); };
   size_t materials = 0;
@@ -1557,7 +1747,7 @@ void PartMaterials(const Tools& tools) {
         triangles.push_back(triangle);
       }
       Scene scene;
-      Place(&scene, triangles, {}, 3);
+      Place(&scene, triangles, {}, 3, 0);
       const Vector& corner = triangles[0].corners[0];
       scene.torches.push_back(TorchAt(corner, false));
       // Whatever its box is.
@@ -1566,8 +1756,12 @@ void PartMaterials(const Tools& tools) {
       tools.frame->Load(scene);
       const std::vector<std::array<float, 4>> truth = tools.rays->Glow(TRIANGLES, 16384);
       for (size_t form = 0; form <= forms.size(); ++form) {
-        tools.frame->Burn((form == 0) ? tools.good : &forms[form - 1].second, {}, {});
-        const std::vector<float> weights = tools.gpu->Read<float>(tools.buffers->Get("fire_weights"), TRIANGLES);
+        // As built: the last of 40 frames at 30 a second, most means from earlier ones.
+        for (uint32_t frame = (form == 0) ? 0 : 39; frame < 40; ++frame) {
+          tools.frame->Burn((form == 0) ? tools.good : &forms[form - 1].second, {}, {.frame = 100 + frame, .past_valid = form == 0 && frame != 0, .time = (static_cast<float>(frame) - 39.f) / 30.f});
+        }
+        std::vector<double> weights;
+        for (const auto& [one, other] : tools.gpu->Read<std::array<float, 2>>(tools.buffers->Get("fire_means"), TRIANGLES)) weights.push_back(0.5 * (double{one} + double{other}) * BURN_FACTOR);
         double list = 0.;
         double rays = 0.;
         double square = 0.;
@@ -1597,7 +1791,7 @@ void PartMaterials(const Tools& tools) {
     }
     const std::string line = std::format("the list over the rays on {} of the game's wall maps, {}:", materials, (form == 0) ? "as built" : forms[form - 1].first) + detail;
     if (form == 0) {
-      Report(worst <= 0.1, "(m) " + line + " bar 10 %");
+      Report(worst <= 0.03, "(m) " + line + " bar 3 %");
     } else {
       std::printf("INFO %s\n", line.c_str());
     }
@@ -1712,7 +1906,7 @@ void PartFormula(const Tools& tools) {
 
 void PartFaults(const Tools& tools) {
   const std::string LIGHTS = "rt_fire_lights.cs_6_5.hlsl";
-  const std::string RADIANCE = "fire_weights[light - fire_first] * run.scale);";
+  const std::string RADIANCE = "dot(fire_means[light - fire_first], 1.f) * radiance);";
   const auto build = [&](const std::vector<Fault>& faults, const std::set<Mode>& touched) { return FirePasses(tools.gpu, *tools.paths, *tools.buffers, faults, touched, tools.good); };
   const Table sheet = GroundTable(*tools.paths, "sheet_smooth");
   const Table weights = GroundTable(*tools.paths, "box_weights_smooth");
@@ -1721,11 +1915,11 @@ void PartFaults(const Tools& tools) {
     Report(!judged.Passes(), std::format("planted fault caught by (a): {}: off by {:.1f} %, dark places {:.1f} %", what, 100. * judged.worst, 100. * judged.dark));
   };
   for (const char* factor : {"2.f", "0.5f", "1.1f"}) {
-    FirePasses passes = build({{LIGHTS, RADIANCE, std::format("fire_weights[light - fire_first] * run.scale * {});", factor)}}, {WRITE});
+    FirePasses passes = build({{LIGHTS, RADIANCE, std::format("dot(fire_means[light - fire_first], 1.f) * radiance * {});", factor)}}, {WRITE});
     by_ground(std::format("radiance x {}", factor), sheet, &passes, 0);
   }
   {
-    FirePasses passes = build({{LIGHTS, RADIANCE, "fire_weights[light - fire_first] * run.scale * 1.05f);"}}, {WRITE});
+    FirePasses passes = build({{LIGHTS, RADIANCE, "dot(fire_means[light - fire_first], 1.f) * radiance * 1.05f);"}}, {WRITE});
     const double worst = SumOff(tools, SharedScene(), &passes, SHARED_SLOTS, SHARED_TORCHES);
     Report(worst > 0.01, std::format("planted fault caught by (b): radiance x 1.05: off by {:.2f} %", 100. * worst));
   }
@@ -1767,7 +1961,7 @@ void PartFaults(const Tools& tools) {
     Report(wrong, "planted fault caught by (b3): " + what + ": wrong at " + where);
   }
   {
-    FirePasses passes = build({{LIGHTS, "const uint past = (run.past != NO_LIGHT) ? run.past + index : NO_LIGHT;", "const uint past = (run.past != NO_LIGHT) ? run.first + index : NO_LIGHT;"}}, {WRITE});
+    FirePasses passes = build({{LIGHTS, "const uint past = (past_run.first != NO_LIGHT) ? past_run.first + index : NO_LIGHT;", "const uint past = (past_run.first != NO_LIGHT) ? run.first + index : NO_LIGHT;"}}, {WRITE});
     const size_t wrong = HistoryWrong(tools, &passes);
     Report(wrong > 0, std::format("planted fault caught by (h): this frame's places in the map to the last: {} wrong", wrong));
   }
@@ -1789,7 +1983,8 @@ void PartUnified(const Tools& tools) {
          std::format("the unified's records are NEE-AT's bytes, without clusters: {} runs, {} clusters wanted", unified.counts.runs, unified.counts.clusters_wanted));
 }
 
-// The passes' time on the card; no bar.
+// The passes' time on the card, by the wall triangles' size in their maps: a frame that takes every mean anew against one that keeps
+// them, in turns; no bar. After a pause the card's texture reads alone are up to six times slower; so a few frames go first.
 void ReportTime(const Tools& tools) {
   const D3D12_QUERY_HEAP_DESC heap_desc = {.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP, .Count = 2 * MODES};
   gpu::ComPtr<ID3D12QueryHeap> heap;
@@ -1801,7 +1996,7 @@ void ReportTime(const Tools& tools) {
   game::Check(tools.gpu->device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue)), "queue");
   uint64_t frequency = 0;
   game::Check(queue->GetTimestampFrequency(&frequency), "timestamp frequency");
-  for (const uint32_t triangles : {4096u, 65536u}) {
+  for (const auto& [triangles, size] : std::vector<std::pair<uint32_t, double>>{{4096u, 0.5}, {65536u, 0.5}, {65536u, 0.12}, {65536u, 0.03}}) {
     std::mt19937 random(3);
     const auto number = [&](double low, double high) { return std::uniform_real_distribution<double>(low, high)(random); };
     Scene scene;
@@ -1811,7 +2006,12 @@ void ReportTime(const Tools& tools) {
       const bool burns = index % (20000 / burning) == 0 && scene.corners.size() < size_t{triangles} * 3;
       Slot* slot = nullptr;
       if (burns) {
-        slot = Place(&scene, Split(Solid({place[0] - 3., 0., place[2] - 3.}, {place[0] + 3., 5., place[2] + 3.}, 1.), 2));
+        std::vector<Triangle> walls = Split(Solid({place[0] - 3., 0., place[2] - 3.}, {place[0] + 3., 5., place[2] + 3.}, 1.), 2);
+        for (Triangle& triangle : walls) {
+          const std::array<double, 2> middle = {number(0., 1.), number(0., 1.)};
+          for (auto& uv : triangle.uvs) uv = {static_cast<float>(middle[0] + number(-0.75, 0.75) * size), static_cast<float>(middle[1] + number(-0.75, 0.75) * size)};
+        }
+        slot = Place(&scene, walls, {}, 2 + index % 2, index);
         scene.torches.push_back(TorchAt({place[0], 2., place[2]}, false));
       } else {
         scene.slots.push_back({.rows = {{{1.f, 0.f, 0.f, 0.f}, {0.f, 1.f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}}}, .triangles = 100, .form = FORM_MESH, .key = NO_KEY});
@@ -1820,28 +2020,31 @@ void ReportTime(const Tools& tools) {
     while (scene.torches.size() < MAX_TORCHES) scene.torches.push_back(TorchAt({number(-500., 500.), number(10., 20.), number(-500., 500.)}, false));
     tools.frame->Load(scene);
     const Blocks blocks = {.triangles = triangles * 2, .clusters = triangles / 16, .tasks = 2048};
-    std::vector<double> times;
-    std::array<std::vector<double>, MODES> pass_times;
-    for (int repeat = 0; repeat < 9; ++repeat) {
-      tools.frame->Burn(tools.good, blocks, {}, heap.Get());
+    std::array<std::array<std::vector<double>, MODES + 1>, 2> times;  // all anew, kept; the last: all passes
+    for (uint32_t frame = 0; frame < 40; ++frame) {
+      const bool kept = frame % 2 != 0;
+      tools.frame->Burn(tools.good, blocks, {.frame = 50 + frame, .past_valid = kept, .time = static_cast<float>(frame) / 60.f}, heap.Get());
       tools.gpu->list->ResolveQueryData(heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 2 * MODES, ticks.Get(), 0);
       tools.gpu->Execute();
       const std::vector<uint64_t> values = tools.gpu->Read<uint64_t>(ticks.Get(), 2 * MODES);
+      if (frame < 8) continue;
       double all = 0.;
       for (uint32_t mode = 0; mode < MODES; ++mode) {
-        pass_times[mode].push_back(1e3 * static_cast<double>(values[2 * mode + 1] - values[2 * mode]) / static_cast<double>(frequency));
-        all += pass_times[mode].back();
+        times[kept][mode].push_back(1e3 * static_cast<double>(values[2 * mode + 1] - values[2 * mode]) / static_cast<double>(frequency));
+        all += times[kept][mode].back();
       }
-      times.push_back(all);
-    }
-    std::ranges::sort(times);
-    std::string by_pass;
-    for (std::vector<double>& pass : pass_times) {
-      std::ranges::sort(pass);
-      by_pass += std::format(" {:.3f}", pass[4]);
+      times[kept][MODES].push_back(all);
     }
     const Counts counts = tools.gpu->Read<Counts>(tools.buffers->Get("fire_counts"), 1)[0];
-    std::printf("INFO all fire passes: %.3f ms (median of 9, %.3f to %.3f): %u triangles in %u of 20,000 placements, 32,768 torches, %u twins, other jobs beside it; by pass%s\n", times[4], times.front(), times.back(), counts.triangles, counts.runs, counts.twins, by_pass.c_str());
+    std::printf("INFO %u triangles of UV size %.2f in %u of 20,000 placements, 32,768 torches, %u twins, 60 frames a second; ms, best and median of 16, other jobs beside it:\n", counts.triangles, size, counts.runs, counts.twins);
+    for (const bool kept : {false, true}) {
+      std::string by_pass;
+      for (std::vector<double>& pass : times[kept]) {
+        std::ranges::sort(pass);
+        by_pass += std::format(" {:.3f}/{:.3f}", pass.front(), pass[pass.size() / 2]);
+      }
+      std::printf("INFO   %s:%s\n", kept ? "means kept         " : "every mean anew    ", by_pass.c_str());
+    }
   }
 }
 
@@ -1885,6 +2088,9 @@ int main(int argc, char** argv) {
   PartCorner(tools);
   PartSides(tools);
   PartSmall(tools);
+  PartHouses(tools);
+  PartTurns(tools);
+  PartWatch(tools);
   PartRepeat(tools);
   PartUnified(tools);
   if (!debug) {

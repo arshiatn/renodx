@@ -56,6 +56,15 @@ FireCorner FireCornerAt(FireSlot slot, uint triangle_index, uint corner) {
   return fire_corners[slot.first_corner + triangle_index * 3u + corner];
 }
 
+// The texels of a placement's colour map (xy) and fire map (zw), finest level.
+float4 FireTexels(FireSlot slot) {
+  uint2 colour;
+  uint2 fire;
+  fire_colour_maps[NonUniformResourceIndex(slot.maps)].GetDimensions(colour.x, colour.y);
+  fire_maps[NonUniformResourceIndex(slot.maps)].GetDimensions(fire.x, fire.y);
+  return float4(colour, fire);
+}
+
 // The formula's inputs at `uv`, or their means over a footprint (`across`, `along`: SampleGrad's), one read a map and the
 // fire map's two. The light list and the rays both read points (0, 0): the glow of the maps' means is not the mean glow.
 FireInputs FireRead(FireSlot slot, float2 uv, float2 across, float2 along, float time) {
@@ -67,7 +76,8 @@ FireInputs FireRead(FireSlot slot, float2 uv, float2 across, float2 along, float
   FireInputs inputs;
   inputs.colour = colour.rgb;
   inputs.alpha = colour.a;
-  inputs.burnt = fire_burnt_maps[maps].SampleGrad(fire_sampler, uv, across, along).rgb;
+  inputs.burnt = 0.f;
+  if (slot.form == FIRE_BRANCH || slot.form == FIRE_LEAF) inputs.burnt = fire_burnt_maps[maps].SampleGrad(fire_sampler, uv, across, along).rgb;
   inputs.still = fire_maps[maps].SampleGrad(fire_sampler, fire_uv, fire_across, fire_along).zw;
   inputs.scroll = fire_maps[maps].SampleGrad(fire_sampler, fire_uv + float2(0.f, FIRE_SCROLL * time), fire_across, fire_along).x;
   inputs.burn = slot.burn;
