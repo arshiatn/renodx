@@ -9,9 +9,12 @@
 // G-3 (b)'s own tests, on the card: the identity test's bounds and its rule for a Jacobian of 0 (rt_pt_identity.hlsli) at the
 //   cases R-1947 wrote for its judge (B1, Z1-Z11, S1-S6), and the triangle's error scale against its formula in doubles.
 // The passes over a small picture on the card: initial and final here (CheckPicture), temporal in temporal.hpp (T-0 to T-13), spatial,
-//   duplication maps and neighbour choice in spatial.hpp (S-1 to S-11).
-// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still]: all,
-// or that part (settings: G-2, the only one without the card).
+//   duplication maps and neighbour choice in spatial.hpp (S-1 to S-11), leaves with holes and a box that comes nearer in scenes.hpp.
+// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [settings | module | temporal | spatial | light |
+// uncovered | still | holes | nearing]: all, or that part (settings: G-2, the only one without the card). A program built with
+// PICTURE_ODD has settings and one part more, `odd`: every rule a pixel at the size 251 x 141.
+// Whether the bridge's paths carry a whole scene's light is not tested here: the harness compares them with the helper's own
+// paths (its cells `torch` and `open`).
 #include <Rtxdi/RtxdiUtils.h>
 
 #include <algorithm>
@@ -32,6 +35,7 @@
 #include "./check.hpp"
 #include "./gpu.hpp"
 #include "./picture.hpp"
+#include "./scenes.hpp"
 #include "./spatial.hpp"
 #include "./temporal.hpp"
 
@@ -670,15 +674,17 @@ void CheckPicture(Gpu* gpu, const std::string& repository, const std::string& in
   picture.torch_light_in_paths = false;
 
   // G-10: a reconnection's shadow ray ends 2 mm before its vertex, so it meets the plate 5 cm before the far wall.
+  constexpr size_t PLATE_RAYS = size_t{PICTURE_WIDTH / 2} * PICTURE_HEIGHT;  // at the odd columns
+  constexpr size_t BARE_RAYS = PICTURE_PIXELS - PLATE_RAYS;
   for (const bool mutant : {false, true}) {
     if (!run("", (mutant ? std::vector<std::string>{"PICTURE_PLATE", "MUTANT_FAR_END_RELATIVE"} : std::vector<std::string>{"PICTURE_PLATE"}))) return Check(false, "G-10: the far wall");
     size_t past_plate = 0;
     size_t bare = 0;
     for (const Row4& ray : picture.Rows(PICTURE_PIXELS)) (ray[1] != 0.f ? past_plate : bare) += static_cast<size_t>(ray[0]);
     if (mutant) {
-      Check(past_plate == PICTURE_PIXELS / 2, std::format("G-10 control: ending at 0.9985 of the way, {} of {} rays miss the plate", past_plate, PICTURE_PIXELS / 2));
+      Check(past_plate == PLATE_RAYS, std::format("G-10 control: ending at 0.9985 of the way, {} of {} rays miss the plate", past_plate, PLATE_RAYS));
     } else {
-      Check(past_plate == 0 && bare == PICTURE_PIXELS / 2, std::format("G-10: {} of {} rays pass the plate 5 cm before a wall at 200 m, {} reach the bare wall", past_plate, PICTURE_PIXELS / 2, bare));
+      Check(past_plate == 0 && bare == BARE_RAYS, std::format("G-10: {} of {} rays pass the plate 5 cm before a wall at 200 m, {} reach the bare wall", past_plate, PLATE_RAYS, bare));
     }
   }
 
@@ -926,7 +932,7 @@ void CheckFarCorners(Gpu* gpu, const std::string& repository, const std::string&
 
 int main(int argc, char** argv) {
   if (argc < 4) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | odd]\n");
     return 2;
   }
   const std::string part = (argc > 4) ? argv[4] : "";
@@ -936,6 +942,13 @@ int main(int argc, char** argv) {
   if (part != "settings") {
     Gpu gpu;
     if (gpu.Create(argv[2])) {
+#if defined(PICTURE_ODD)
+      if (part.empty() || part == "odd") {
+        CheckPicture(&gpu, argv[1], argv[3]);
+        CheckTemporal(&gpu, argv[1], argv[3]);
+        CheckSpatial(&gpu, argv[1], argv[3], "spatial");
+      }
+#else
       if (part.empty() || part == "module") {
         CheckFunctions(&gpu, argv[1], argv[3]);
         CheckIdentity(&gpu, argv[1], argv[3]);
@@ -946,6 +959,19 @@ int main(int argc, char** argv) {
       for (const std::string spatial : {"spatial", "light", "uncovered", "still"}) {
         if (part.empty() || part == spatial) CheckSpatial(&gpu, argv[1], argv[3], spatial);
       }
+      for (const std::string scene : {"holes", "nearing"}) {
+        if (part.empty() || part == scene) {
+          Picture picture(&gpu, argv[1], argv[3]);
+          SceneTest test(&gpu, &picture);
+          if (scene == "holes") {
+            test.RunHoles();
+          } else {
+            test.RunNearing();
+          }
+        }
+      }
+#endif
+      gpu.PrintMessages();
     } else {
       Check(false, "the graphics card and DXC");
     }
