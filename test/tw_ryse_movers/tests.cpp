@@ -61,7 +61,6 @@ struct TestScene {
   std::vector<Triangle> moving;
   uint64_t frame = 0;
   uint32_t still_captures = 0;  // with triangles, ever
-  uint32_t moving_captures = 0;
 };
 static TestScene test_scene;
 
@@ -98,7 +97,6 @@ inline bool TraceSceneForTest(ID3D11DeviceContext* context, const TraceRequest& 
       if (!std::isnan(triangle[0][0])) triangles.push_back(triangle);
     }
     if ((capture.flags & RT_DYNAMIC) != 0) {
-      ++test_scene.moving_captures;
       test_scene.moving.insert(test_scene.moving.end(), triangles.begin(), triangles.end());
     } else {
       if (!triangles.empty()) ++test_scene.still_captures;
@@ -499,13 +497,12 @@ int main(int argc, char** argv) {
   rays::Update(settings);
   moved_meshes = {};
   frames("a minute later", 5, 0, [] {});
-  const uint32_t moving_before = test_scene.moving_captures;
   const uint32_t still_again = test_scene.still_captures - captured_once;
   frame();
-  std::printf("captured as still ones again: %u (crates, carts, door); captures a frame after: %u (two flags, two soldiers)\n", still_again,
-              test_scene.moving_captures - moving_before);
+  std::printf("captured as still ones again: %u (crates, carts, door); triangles captured a frame after: %zu (two flags, two soldiers)\n", still_again,
+              test_scene.moving.size());
   CHECK(still_again == (one_buffer ? 3u : 5u));
-  CHECK(test_scene.moving_captures - moving_before == 4);
+  CHECK(test_scene.moving.size() == size_t{4 * TRIANGLES});
   CHECK(traced_all);
 
   // Told: a second object with a mesh of which one was captured alone.
