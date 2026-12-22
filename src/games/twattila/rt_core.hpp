@@ -5200,6 +5200,12 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // A set's first frame, before Ray Reconstruction answers, shares none either (nor makes ReSTIR GI's memory for it alone).
   const bool shares = always_shares || dlaa_bridge::bridge.nrd_ask_bounce
                       || SharesSamples(runtime.settings, ReconstructionExpected(runtime.settings), runtime.unified_ask_frame == runtime.frame);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // With nothing shared the paths keep their sky, as NVIDIA's [NV: RTXPT 1.9.0 PathTracer.hlsli:256-266].
+  const bool own_sky_rays = runtime.settings.path_sky_apart && shares;
+#else
+  const bool own_sky_rays = runtime.settings.path_sky_apart;
+#endif
   const dlaa_bridge::BounceRequest request = {
       .frame = static_cast<uint32_t>(runtime.frame),
       .width = runtime.traced_size[0],
@@ -5218,7 +5224,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                                                      // through the helper's own spatial merge reads up to 3 % dark beside taller faces (gq 58's T1
                                                      // before). ReSTIR GI in RTXDI's passes, the ReSTIR rows' defaults, drops the bit: its reservoirs
                                                      // hold the sky, as RTXPT's (dlaa_helper/rt_gi_bridge.hlsli). Nothing shared: no merge to keep it from.
-                                                     | ((runtime.path_ambient_on && (runtime.settings.path_sky_apart || (shares && runtime.settings.reuse_balanced != 2)))
+                                                     | ((runtime.path_ambient_on && (own_sky_rays || (shares && runtime.settings.reuse_balanced != 2)))
                                                             ? dlaa_bridge::RT_PATH_SKY_APART : 0u)
                                                      // With the mode chosen also in its frames without Ray Reconstruction (new shared textures, an upscale
                                                      // that does not come): the picture does not change over to the learned light for them.

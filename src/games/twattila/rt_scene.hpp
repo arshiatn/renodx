@@ -2579,6 +2579,11 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
     const Settings asked = SettingsOf(*sliders, *aa, 1.f);
     return internal::SharesSamples(asked, asked.ray_reconstruction && !dlaa_bridge::bridge.rr_refused, asked.unified);
   };
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  const auto own_sky_rays_read = samples_shared;  // rt_core.hpp own_sky_rays
+#else
+  const auto own_sky_rays_read = [] { return true; };
+#endif
   // Turned on: the Light Bounce (Lighting) on with them when it was off (they trace its light: without it they did
   // nothing, ATN 2026-10-28).
   const auto light_bounce_on = [light_bounce_strength] {
@@ -3154,7 +3159,9 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
                      "less noise, and more rays help. Off: through ReSTIR GI.\n"
                      "Only while Lean or Near ReSTIR Reuse is off or Bounce History Check is kajiya.",
           .labels = {"Off", "On"},
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && sliders->path_ambient != 0.f; },
+          .is_enabled = [sliders, aa, own_sky_rays_read] {
+            return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f && sliders->path_ambient != 0.f && own_sky_rays_read();
+          },
           .is_visible = [sliders] {
             return internal::ambient_cube != 0 && sliders->reuse_balanced == 2.f
                    && (sliders->reuse_lean == 0.f || sliders->reuse_near == 0.f || sliders->bounce_history == 2.f);
