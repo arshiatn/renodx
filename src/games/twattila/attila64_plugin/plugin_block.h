@@ -717,8 +717,9 @@ inline constexpr wchar_t INI_SOUND_GUARD[] = L"SoundGuard";
 inline constexpr wchar_t INI_CACHED_PARTICLE_COUNT[] = L"CachedParticleCount";
 inline constexpr int CACHED_PARTICLE_COUNT_DEFAULT = 0;
 // Effects on All Cores' two calls for the next start (effect_calls.hpp), whole numbers (ProfileInt), each 0 = the game's
-// own call as without this build. The add: any other number, or no key, adds new particles without the loader's lock. The
-// type: 1, or no key, lets Automatic decide per effect type, on all cores from EFFECT_TYPE_LIMIT_DEFAULT effects on; 2 to
+// own call as without this build. The add: any other number, or no key, adds new particles without the loader's lock, and
+// each thread draws their random numbers from its own (effect_random.hpp; INI_PARTICLE_NUMBERS). The type: 1, or no key,
+// lets Automatic decide per effect type, on all cores from EFFECT_TYPE_LIMIT_DEFAULT effects on; 2 to
 // EFFECT_TYPE_LIMIT_MAX is another such number (a test: the add-on writes 0 or 1), any other counts as 1. With 0 the rule
 // per node runs (hooks.hpp AUTO_ON). 128 is an estimate from what one hand-out costs the main thread, no number measured
 // in the game.
