@@ -711,7 +711,8 @@ int main(int argc, char** argv) {
       for (size_t at = disassembly.find(TRACE); at != std::string::npos; at = disassembly.find(TRACE, at + 1)) {
         // Its second operand is the scene's handle, made in a line of its own: "%h = call ... createHandle(i32 57, i8 0, i32
         // <range>, i32 <register>, ...".
-        const size_t handle = disassembly.find('%', disassembly.find(", ", at + TRACE.size()));
+        constexpr std::string_view HANDLE = ", %dx.types.Handle ";
+        const size_t handle = disassembly.find(HANDLE, at) + HANDLE.size();
         const std::string made = "\n  " + disassembly.substr(handle, disassembly.find(',', handle) - handle) + " = call %dx.types.Handle @dx.op.createHandle(i32 57, i8 0, i32 ";
         const size_t line = disassembly.find(made);
         const size_t range_end = (line == std::string::npos ? line : disassembly.find(", i32 ", line + made.size()));
@@ -1220,7 +1221,7 @@ int main(int argc, char** argv) {
         {shipped[0], 0, "RTXDI_StoreDIReservoir(RTXDI_EmptyDIReservoir(), DiReservoirParameters(), id.xy, DI_INITIAL_ARRAY);", ""},
         {shipped[1], 0, "  RTXDI_StoreDIReservoir(", "  if (RAB_IsSurfaceValid(surface)) RTXDI_StoreDIReservoir("},
         {shipped[2], 1, "  RTXDI_StoreDIReservoir(", "  if (RAB_IsSurfaceValid(surface)) RTXDI_StoreDIReservoir("},
-        {{.file = L"rt_di_spatiotemporal.hlsl", .defines = {L"PATH_DI", L"DI_FUSED"}}, 1, "  RTXDI_StoreDIReservoir(",
+        {{.file = L"rt_di_spatiotemporal.hlsl", .defines = {L"PATH_DI", L"DI_CONSERVATIVE", L"DI_FUSED"}}, 1, "  RTXDI_StoreDIReservoir(",
          "  if (RAB_IsSurfaceValid(surface)) RTXDI_StoreDIReservoir("},
     }};
     // The left half's reservoirs that are not empty, and the right half's that are.
