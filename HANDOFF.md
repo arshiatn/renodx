@@ -1377,6 +1377,7 @@
 - [x] 12-22 05:1x: R-1865: NVIDIA's ReSTIR PT module is complete with its spatial step; one test shows light lost with NVIDIA's own neighbour rule, two reviews find out whose fault that is Owner: coord.
 - [x] 12-22 05:2x: R-2610: found by tonight's review: bounce and ambient light on skin and foliage come out too dark, because the colour is squared there although the game does not; fix running; R-2385: ambient light steps passed the last review, in line to merge; R-2379: the torch light switch passed both reviews, merging with the upright trees and the HDR switch Owner: coord.
 - [x] 12-22 05:3x: R-2386: the module for real textures at ray hits passed its bars but both reviews want fixes (memory freed too early after a driver reset, details that stay coarse for a whole battle); fix round running Owner: coord.
+- [x] 12-22 05:3x: R-2377: bounce light keeps its history beside ray-traced reflections and beside moving soldiers; the last small review is running; R-2595: the helper sometimes never answers its first request; the cause is being hunted; R-2529: Soldier Runs passed its review; two small improvements, then the timing; R-2386: materials at ray hits joined with the upright trees, review running Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
