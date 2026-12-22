@@ -4,8 +4,8 @@
  */
 
 // Bakes the paths' environment map (rt_env.hlsli, R-2383) from the game's ambient cube: the sun texture's texels 3-8
-// (rt_sun.cs_5_0.hlsl: +x, -x, +y, -y, +z, -z). The method is RTXPT 1.9.0's, written new here (its files' licence does not
-// allow a copy). The passes, in order, a UAV barrier after each dispatch:
+// (rt_sun.cs_5_0.hlsl: +x, -x, +y, -y, +z, -z). The method is RTXPT 1.9.0's, written new here (the licence of RTXPT's own
+// files does not allow a copy; bc6u_compress.hlsl is MIT). The passes, in order, a UAV barrier after each dispatch:
 //   FitMain            1 group                                      the map as a formula, and whether anything changed
 //   BaseMain           MIP 1's side / 8, squared, x 6               MIP 0 at each texel's centre, and MIP 1
 //   MipMain            each further MIP: its side / 8, up, squared, x 6
@@ -159,7 +159,7 @@ float4 TexelAngles(uint2 texel, uint side) {
 }
 
 // Both MIPs' texels are stored as they are, within 0 and fp16's largest in MIP 0 [NV: RTXPT
-// Rtxpt\Lighting\Distant\EnvMapBaker.hlsl:162-166, :230-247, :293]: a typed store may round toward zero (D3D11.3 3.2.2), so the
+// Rtxpt\Lighting\Distant\EnvMapBaker.hlsl:162-166, :230-247, :293]: a typed store must round toward zero (D3D11.3 3.2.2), so the
 // eighth MIP lies up to 0.21 % below the first (12 cubes, RTX 5090), a fraction of BC6U's own step.
 [numthreads(8, 8, 1)]
 void BaseMain(uint3 id : SV_DispatchThreadID) {

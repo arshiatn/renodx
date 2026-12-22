@@ -25,8 +25,9 @@
 //   0.01 % of the mean.
 // E-3: the density's integral 1 within 0.1 %; the draws in 6 x 8 x 8 direction bins against it, the cubes' chi-squares
 //   summed per seed (each cube its own numbers), p > 0.01 for 3 seeds.
-// E-4: each RGBA16F MIP's energy (exact solid angles) within 0.1 % of MIP 0's; second: MIP n's within n x 2^-10, for RTXPT's
-//   plain store, which rounds each MIP toward zero by up to a step of the half. E-4b: each BC6U MIP's within 1.47 % of that.
+// E-4: each RGBA16F MIP's energy (exact solid angles) within 0.1 % of MIP 0's; second: its share of MIP 0's within 0.1 % of the
+//   test's own chain's, which has RTXPT's plain store in it: toward zero on each MIP, as D3D11.3 3.2.2 says it must.
+//   E-4b: each BC6U MIP's within 1.47 % of that.
 // E-4c: a bright texel in a face's corner, one and two MIPs on: the test's own weighted mean within 0.2 %.
 // E-5: a cube of one colour: every texel of every MIP that colour's nearest half before the packing, the format's reading of
 //   it after; second, before: MIP n's at most n steps under the colour rounded toward zero (after: E-5b's second). Its
@@ -35,7 +36,8 @@
 //   + the error D3D11.3 allows exp2(log2(v + 1)) - 1, by which RTXPT's encoder draws a block's ends in and which nothing holds
 //   in the block's range where it has one colour.
 // E-5c: made blocks, 16 even steps of grey in shuffled places: 17 + the range x (1 / 30 + 1 / 128); second: the same for light
-//   from 1 up. The encoder draws the ends in by 1/32 of log2(light + 1): below 1 that is up to a whole step of a wide ramp.
+//   from 1 up, and every ramp with 1 / 15 of its range more. The encoder draws the ends in by 1/32 of log2(light + 1): below 1
+//   that moves a texel's place on a wide ramp by up to one of its 15.
 // E-6: an unchanged cube skips the bake (the predicate), one fp32 step in one colour of one side runs it; each of the 18 colours
 //   a step up alone, and the 4x's flag, are changes.
 // E-7: a black sky: every draw's density and light 0, its direction finite.
@@ -177,7 +179,7 @@ struct Result {
   std::array<double, 3> chi_squared = {};
   std::array<int, 3> freedom = {};
   double energy = 0.0;  // E-4
-  double energy_second = 0.0;
+  double chain_off = 0.0;  // its second bar
   double packed_energy = 0.0;  // E-4b
   uint64_t off_colour = 0;     // E-5: the RGBA16F cube's channels, the BC6U one's, the importance's texels
   uint64_t off_colour_second = 0;
@@ -189,6 +191,7 @@ struct Result {
   double corner_off = 0.0;  // E-4c
   double ramp_off = 0.0;    // E-5c
   double ramp_off_second = 0.0;
+  double ramp_off_drawn = 0.0;  // every ramp, the drawing in counted
   bool skipped_same = false;  // E-6
   bool skipped_stepped = false;
   bool skipped_other = false;
@@ -896,6 +899,49 @@ int main(int argc, char** argv) {
       result->importance_off = std::max(result->importance_off, std::abs(importances[texel] - own) / (0.001 * std::abs(own) + 0.0001 * mean_importance));
     }
 
+    // E-4's own chain, its energy: the map's formula at MIP 0's texels, each MIP in fp32 in the shader's order, MIP 1 from the
+    // texels before their store, the others from the stored ones.
+    const auto toward_zero = [](float light) {
+      uint16_t bits = DirectX::PackedVector::XMConvertFloatToHalf(light);
+      if (DirectX::PackedVector::XMConvertHalfToFloat(bits) > light) --bits;
+      return DirectX::PackedVector::XMConvertHalfToFloat(bits);
+    };
+    std::array<std::array<double, 3>, CUBE_MIPS> chain = {};
+    for (uint32_t face = 0; face < 6; ++face) {
+      std::vector<Colour> finer;
+      for (uint32_t mip = 0; mip < CUBE_MIPS; ++mip) {
+        const uint32_t side = CUBE >> mip;
+        std::vector<Colour> level(size_t{side} * side);
+        for (size_t texel = 0; texel < level.size(); ++texel) {
+          const size_t x = texel % side;
+          const size_t y = texel / side;
+          Colour& light = level[texel];
+          if (mip == 0) {
+            const double u = (x + 0.5) * 2.0 / side - 1.0;
+            const double v = (y + 0.5) * 2.0 / side - 1.0;
+            const Vector along = std::array<Vector, 6>{{{1.0, -v, -u}, {-1.0, -v, u}, {u, 1.0, v}, {u, -1.0, -v}, {u, -v, 1.0}, {-u, -v, -1.0}}}[face];
+            const double length = std::sqrt(Dot(along, along));
+            for (int channel = 0; channel < 3; ++channel) {
+              double sum = made.base[channel];
+              for (int axis = 0; axis < 3; ++axis) sum += (made.linear[axis][channel] + made.quadratic[axis][channel] * along[axis] / length) * along[axis] / length;
+              light[channel] = static_cast<float>(std::clamp(sum, 0.0, 65504.0));
+            }
+          } else {
+            const size_t corner = y * 2 * (side * 2) + x * 2;
+            float whole = 0.f;
+            for (const size_t child : {corner, corner + 1, corner + side * 2, corner + side * 2 + 1}) {
+              const float angle = static_cast<float>(angles[mip - 1][child]);
+              whole += angle;
+              for (int channel = 0; channel < 3; ++channel) light[channel] += finer[child][channel] * angle;
+            }
+            for (float& part : light) part = toward_zero(part / whole);
+          }
+          for (int channel = 0; channel < 3; ++channel) chain[mip][channel] += angles[mip][texel] * toward_zero(light[channel]);
+        }
+        finer = std::move(level);
+      }
+    }
+
     // E-4, E-4b, E-5, E-5b.
     std::array<double, 3> full = {};
     const Bits nearest = HalfBits(cube.sides[0]);
@@ -925,9 +971,8 @@ int main(int argc, char** argv) {
       }
       if (mip == 0) full = energy;
       for (int channel = 0; channel < 3; ++channel) {
-        const double apart = std::abs(energy[channel] / full[channel] - 1.0);
-        result->energy = std::max(result->energy, apart);
-        if (mip != 0) result->energy_second = std::max(result->energy_second, apart / std::ldexp(mip, -10));
+        result->energy = std::max(result->energy, std::abs(energy[channel] / full[channel] - 1.0));
+        result->chain_off = std::max(result->chain_off, std::abs(energy[channel] / full[channel] - chain[mip][channel] / chain[0][channel]));
         result->packed_energy = std::max(result->packed_energy, std::abs(packed_energy[channel] / energy[channel] - 1.0));
       }
     }
@@ -970,6 +1015,7 @@ int main(int argc, char** argv) {
       result->ramp_off_second = std::max(result->ramp_off_second, packed_off(before, after, CUBE >> 2, [](double least, double largest) {
                                            return (least < ONE) ? 1e30 : Ramp(least, largest);
                                          }));
+      result->ramp_off_drawn = std::max(result->ramp_off_drawn, packed_off(before, after, CUBE >> 2, [](double least, double largest) { return Ramp(least, largest) + (largest - least) / 15.0; }));
     }
     transition(cube_map.Get(), READ, WRITE);
 
@@ -1069,9 +1115,9 @@ int main(int argc, char** argv) {
     std::printf("%-24s E-1 Game's Look off OpenSky %.4f %% (the map alone: max %.2f %% mean %.2f %%); E-1b off the closed form %.4f %%; E-1d %.3f of its bar; window share %.4f, lowest light / mean %.4f (without it %.4f)\n",
                 cube.name, 100.0 * std::min(result.look, 1e4), 100.0 * std::min(result.alone, 1e4), 100.0 * result.alone_mean, 100.0 * result.closed, result.direction_off, result.share, result.lowest,
                 result.unwindowed);
-    std::printf("%-24s E-2 means apart %.4f %%, variance x%.5f; E-2b %.3f of its bar; E-3 integral %.6f, chi2 %.0f %.0f %.0f of %d; E-4 %.4f %% (second %.3f), E-4b %.4f %%; E-5 %llu (second %llu) / %llu, importance %llu; E-5b %.3f of its bar (second %.3f)\n",
+    std::printf("%-24s E-2 means apart %.4f %%, variance x%.5f; E-2b %.3f of its bar; E-3 integral %.6f, chi2 %.0f %.0f %.0f of %d; E-4 %.4f %% (off the own chain %.4f %%), E-4b %.4f %%; E-5 %llu (second %llu) / %llu, importance %llu; E-5b %.3f of its bar (second %.3f)\n",
                 "", 100.0 * result.mean_apart, result.variance_ratio, result.importance_off, result.density, result.chi_squared[0], result.chi_squared[1], result.chi_squared[2], result.freedom[0],
-                100.0 * result.energy, result.energy_second, 100.0 * result.packed_energy, static_cast<unsigned long long>(result.off_colour), static_cast<unsigned long long>(result.off_colour_second),
+                100.0 * result.energy, 100.0 * result.chain_off, 100.0 * result.packed_energy, static_cast<unsigned long long>(result.off_colour), static_cast<unsigned long long>(result.off_colour_second),
                 static_cast<unsigned long long>(result.packed_off_colour), static_cast<unsigned long long>(result.off_importance), result.packed_off, result.packed_off_second);
     const std::string name = cube.name;
     bar(result.look <= 0.01, name + " E-1 Game's Look");
@@ -1083,7 +1129,7 @@ int main(int argc, char** argv) {
     bar(result.importance_off <= 1.0, name + " E-2b");
     bar(std::abs(result.density - 1.0) <= 0.001, name + " E-3 integral");
     first_bar(result.energy <= 0.001, name + " E-4", PLAIN_STORE);
-    bar(result.energy_second <= 1.0, name + " E-4, second");
+    bar(result.chain_off <= 0.001, name + " E-4, second");
     bar(result.packed_energy <= 0.0147, name + " E-4b");
     first_bar(result.off_colour == 0, name + " E-5 before the packing", PLAIN_STORE);
     bar(result.off_colour_second == 0, name + " E-5 before the packing, second");
@@ -1104,15 +1150,16 @@ int main(int argc, char** argv) {
   {
     Result result;
     CHECK(judge_made(shipped, &result));
-    std::printf("E-1e %llu of 72 reads wrong; E-4c the corner texel %.4f %% off; E-5c %.3f of its bar (second, light from 1 up: %.3f); E-6 the same cube again: %s, one step off: %s, another: %s, changes missed: %u of 19; "
+    std::printf("E-1e %llu of 72 reads wrong; E-4c the corner texel %.4f %% off; E-5c %.3f of its bar (second, light from 1 up: %.3f, every ramp: %.3f); E-6 the same cube again: %s, one step off: %s, another: %s, changes missed: %u of 19; "
                 "E-7 %llu draws of a black sky wrong\n",
-                static_cast<unsigned long long>(result.wrong_mip), 100.0 * result.corner_off, result.ramp_off, result.ramp_off_second, result.skipped_same ? "skipped" : "baked", result.skipped_stepped ? "skipped" : "baked",
+                static_cast<unsigned long long>(result.wrong_mip), 100.0 * result.corner_off, result.ramp_off, result.ramp_off_second, result.ramp_off_drawn, result.skipped_same ? "skipped" : "baked", result.skipped_stepped ? "skipped" : "baked",
                 result.skipped_other ? "skipped" : "baked", result.missed_changes, static_cast<unsigned long long>(result.wrong_black));
     bar(result.wrong_mip == 0, "E-1e");
     bar(result.corner_off <= 0.002, "E-4c");
     first_bar(result.ramp_off <= 1.0, "E-5c",
               "RTXPT's encoder draws the ends in by 1/32 of log2(light + 1), below 1 up to a whole step of a wide ramp, and its fit starts from there");
-    bar(result.ramp_off_second <= 1.0, "E-5c, second");
+    bar(result.ramp_off_second <= 1.0, "E-5c, second, light from 1 up");
+    bar(result.ramp_off_drawn <= 1.0, "E-5c, second, every ramp");
     bar(result.skipped_same && !result.skipped_stepped && !result.skipped_other && result.missed_changes == 0, "E-6");
     bar(result.wrong_black == 0, "E-7");
   }
@@ -1127,7 +1174,7 @@ int main(int argc, char** argv) {
     size_t cube;
     bool (*caught)(const Result& result);
   };
-  const std::array<Mutant, 25> mutants = {{
+  const std::array<Mutant, 28> mutants = {{
       {.name = "M1 degree 2 not divided by 1/4", .file = BAKE, .text = "4.f * up_bend * 0.5f", .instead = "up_bend * 0.5f", .cube = 7,
        .caught = [](const Result& result) { return result.closed > 0.01; }},
       {.name = "M2 the column drawn evenly", .file = ENVIRONMENT, .text = "(sum > 0.f) ? left_sum / sum : 0.5f", .instead = "0.5f", .cube = 3,
@@ -1137,7 +1184,7 @@ int main(int argc, char** argv) {
        .caught = [](const Result& result) { return std::abs(result.density - 1.0) > 0.001; }},
       {.name = "M4 a MIP from one of its four", .file = BAKE, .text = "sum += cube_finer[uint3(id.xy * 2u + uint2(child & 1u, child >> 1), id.z)].rgb * angles[child];",
        .instead = "sum += cube_finer[uint3(id.xy * 2u, id.z)].rgb * angles[child];", .cube = 3,
-       .caught = [](const Result& result) { return result.energy_second > 1.0; }},
+       .caught = [](const Result& result) { return result.chain_off > 0.001; }},
       {.name = "M5 a black sky's 0 / 0", .file = ENVIRONMENT, .text = "(mean > 0.f) ? env_importance.Load(uint3(texel, 0u)) / (mean * 12.5663706f) : 0.f",
        .instead = "env_importance.Load(uint3(texel, 0u)) / (mean * 12.5663706f)", .cube = MADE,
        .caught = [](const Result& result) { return result.wrong_black != 0; }},
@@ -1182,6 +1229,13 @@ int main(int argc, char** argv) {
        .caught = [](const Result& result) { return result.ramp_off_second > 1.0; }},
       {.name = "M25 the trigger without the 4x flag", .file = BAKE, .text = "asuint(cube[side]) != asuint(fit_out[0].cube[side])", .instead = "asuint(cube[side].rgb) != asuint(fit_out[0].cube[side].rgb)", .cube = MADE,
        .caught = [](const Result& result) { return result.missed_changes != 0; }},
+      {.name = "M26 each MIP 0.06 % darker", .file = BAKE, .text = "id.z)].rgb * angles[child];\n  }\n  cube_coarser[id] = float4(sum", .instead = "id.z)].rgb * angles[child];\n  }\n  cube_coarser[id] = float4(0.9994f * sum", .cube = 7,
+       .caught = [](const Result& result) { return result.chain_off > 0.001; }},
+      {.name = "M27 each MIP 0.06 % brighter", .file = BAKE, .text = "id.z)].rgb * angles[child];\n  }\n  cube_coarser[id] = float4(sum", .instead = "id.z)].rgb * angles[child];\n  }\n  cube_coarser[id] = float4(1.0006f * sum", .cube = 7,
+       .caught = [](const Result& result) { return result.chain_off > 0.001; }},
+      {.name = "M28 dark blocks written backwards", .file = ENCODER, .text = "EncodeP1(block, blockMSLE, texels);",
+       .instead = "if (texels[0].x < 1.0f) { [unroll] for (uint dark = 0; dark < 8; ++dark) { const float3 held = texels[dark]; texels[dark] = texels[15 - dark]; texels[15 - dark] = held; } }\n\t\tEncodeP1(block, blockMSLE, texels);",
+       .cube = MADE, .caught = [](const Result& result) { return result.ramp_off_drawn > 1.0; }},
   }};
   for (const Mutant& mutant : mutants) {
     std::array<std::string, SOURCES> mutated = texts;
@@ -1203,12 +1257,12 @@ int main(int argc, char** argv) {
     const bool caught = mutant.caught(result);
     std::printf("%-36s %s ", mutant.name, caught ? "caught" : "NOT CAUGHT");
     if (mutant.cube == MADE) {
-      std::printf("on the made maps (E-1e %llu, E-4c %.3f %%, E-5c second %.2f, one step off: %s, changes missed %u, black wrong %llu)\n", static_cast<unsigned long long>(result.wrong_mip), 100.0 * result.corner_off,
-                  result.ramp_off_second, result.skipped_stepped ? "skipped" : "baked", result.missed_changes, static_cast<unsigned long long>(result.wrong_black));
+      std::printf("on the made maps (E-1e %llu, E-4c %.3f %%, E-5c second %.2f, every ramp %.2f, one step off: %s, changes missed %u, black wrong %llu)\n", static_cast<unsigned long long>(result.wrong_mip), 100.0 * result.corner_off,
+                  result.ramp_off_second, result.ramp_off_drawn, result.skipped_stepped ? "skipped" : "baked", result.missed_changes, static_cast<unsigned long long>(result.wrong_black));
     } else {
-      std::printf("on %s (E-1 %.3f %%, E-1b %.3f %%, E-1d %.2f, means %.3f %%, variance x%.3f, E-2b %.1f, integral %.4f, E-4 second %.2f, E-4b %.3f %%, E-5b second %.2f, share %.4f)\n",
+      std::printf("on %s (E-1 %.3f %%, E-1b %.3f %%, E-1d %.2f, means %.3f %%, variance x%.3f, E-2b %.1f, integral %.4f, E-4 off the own chain %.3f %%, E-4b %.3f %%, E-5b second %.2f, share %.4f)\n",
                   CUBES[mutant.cube].name, 100.0 * std::min(result.look, 1e4), 100.0 * result.closed, result.direction_off, 100.0 * result.mean_apart, result.variance_ratio, result.importance_off, result.density,
-                  result.energy_second, 100.0 * result.packed_energy, result.packed_off_second, result.share);
+                  100.0 * result.chain_off, 100.0 * result.packed_energy, result.packed_off_second, result.share);
     }
     bar(caught, mutant.name);
   }

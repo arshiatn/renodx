@@ -2,7 +2,7 @@
 # bc6u_compress.hlsl on the GPU, their bars and mutants. amd64.
 # -BuildOnly: compile, no run; -NoBuild: run the -Out folder's exe. Two calls, so that no build slot waits for the GPU.
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin). -Out: the test program's folder (testbin\tw_rt_env).
-# The run is the graphics card's: about a minute for all of it. -Lock: a shared ticket of tools/tw's GPU lock while
+# The run is the graphics card's: about one minute alone, two beside other jobs. -Lock: a shared ticket of tools/tw's GPU lock while
 # the exe runs (another lock file; '' = the default gpu_job.lock ticket). -NoLock: the caller already holds the GPU lock.
 # -Warp (or RENODX_TW_TEST_WARP=1): on the processor, no lock; many times slower, never for a verdict.
 param([string]$Bin = '', [string]$Out = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [switch]$BuildOnly, [switch]$NoBuild)
