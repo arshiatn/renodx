@@ -8,12 +8,12 @@
 // - src: DLSS-RR guide 310.9.16 3.4.9: the world distance from the primary surface to the hit, 65504 for sky. The march
 //   starts at the surface moved toward the camera by the game's depth bias (g_depth_bias_intensity x its raw depth), so
 //   that shift is taken out of its length: |L d - b z|, d the mirror direction (the game's roughness jitter, at most 5 %,
-//   left out: it moves this by under b x 5 %).
-// - ours: a pixel that blends the hit with the environment cube (the march's confidence, the game's depth fade): the
+//   left out: it moves this by up to b x 5 % x sqrt 3).
+// - [OURS]: a pixel that blends the hit with the environment cube (the march's confidence, the game's depth fade): the
 //   hit's length where the hit has at least half the weight, else 65504. The guide has one distance a pixel and no rule
 //   for blends; a mean of the two is no point anything is at.
-// - ours: the reduced-size pass (g_buffers_scale below 1): of the 4 nearest of its texels the one nearest in depth, not
-//   blended, for the same reason.
+// - [OURS]: the reduced-size pass (g_buffers_scale below 1): of the 4 nearest of its texels the one nearest in depth, not
+//   blended, for the same reason. With g_keep_rays the texels it left to the rays too: nearest to one, the pixel is theirs.
 // - Pixels the pass did not draw: 65504, or with g_keep_rays the ray-traced reflections' own distance, left as it is.
 cbuffer camera_VS_PS : register(b0)
 {
@@ -73,7 +73,7 @@ void main(uint2 pixel : SV_DispatchThreadID)
       const float2 candidate = t_hit.Load(int3(texel, 0));
       const float texel_depth = t_depth.Load(int3(int2((float2(texel) + 0.5f) / g_buffers_scale), 0));
       const float apart = abs(Distance(texel_depth) - Distance(depth));
-      if (candidate.y > -1.5f && apart < nearest)
+      if ((candidate.y > -1.5f || g_keep_rays != 0u) && apart < nearest)
       {
         nearest = apart;
         hit = candidate;

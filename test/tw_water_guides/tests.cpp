@@ -1,37 +1,51 @@
-// R-2405 / R-2420: what Ray Reconstruction gets for Attila's water without its ray-traced reflections. Two parts, on WARP
-// (run.ps1 -Warp) or the GPU at 3840 x 2160:
+// R-2405 / R-2420: what Ray Reconstruction gets for Attila's water. Two parts, on the graphics card at 3840 x 2160:
 // - The hit distance (ssr_hiz.hpp OnReflectionDraw / OnReflectionDrawn, ssr_rr_hits.cs): the shipped reflection shaders
 //   (ssr01, ssr00: this build's) drawn between the add-on's hooks over a planted scene (a sea with waves, five boxes, a
 //   sky; the camera, the parameters and the formats of a recorded battle frame), against a double-precision ray from each
 //   water pixel along the shader's own direction.
-// - The guides (anti_aliasing.hpp Settings::late_guides): the add-on's own frame (Update, the sun light draw over the sea
-//   bed's G-buffer, the water written into it, the reflection pass, Apply with a fake helper) at one place.
-// Bars (written before the first run, 12-21):
+// - The guides (anti_aliasing.hpp Settings::late_guides, aa_rr_late_guides.cs): the add-on's own frame (Update, the sun
+//   light draw over the bed's G-buffer, the water: planted, or the game's own water shaders drawn, the reflection pass,
+//   Apply with a fake helper) at one place.
+// Bars, each written before the run it judges (B1-B8 12-21, B9-B15 and B2's truth 12-22):
 // B1 100 % and DLSS 50 %, the hierarchical march: of the water's finite distances whose ray meets a box, >= 99 % within 2 %
 //    + 0.05 m of it; where the ray meets nothing 65504 for >= 99.9 %; of the hits that are on screen, seen there and well
 //    inside the march's fades, >= 50 % finite.
-// B2 the start's depth bias is taken out: the mean signed error of the hits under 3 m within 0.02 m.
+// B2 the start's depth bias is taken out: the mean signed error of the hits under 3 m within 0.02 m. Truth: the ray from the
+//    game's own start, 0.1 m x depth nearer the camera; the distance from the surface to where that ray hits.
 //    B2b the same term alone: every finite distance within 0.009 m + 0.1 % of |start + length x direction - surface| in
-//    double, from the march's own length (B2 also holds the march's error: printed apart, 12-21 run 1).
+//    double, from the march's own length.
 // B3 the game's march: >= 99 % of its finite distances within its own acceptance (1 m) + 2 %; misses as B1; B4 too.
 // B4 the half-weight rule at every drawn pixel (the weight from the hit target and the depth, in double).
-// B5 the reduced-size pass (ssr00, 0.5): as B1, >= 97 %, against the rays of the 4 texels around the pixel.
+// B5 the reduced-size pass (ssr00, 0.5): as B1, >= 97 %, against the rays of the 4 texels around the pixel. Its seen hits
+//    FAIL on an RTX 5090 at DLSS 50 % (45.5 %; the maintainer's to rule): the game's own pass finds fewer there.
 //    A texel's centre is on a corner of 4 pixels: which one its point samples read is the device's (ReadPixels asks it).
 //    B5b our shader alone: at every pixel the distance of the texel nearest in depth, finite where that has half the
 //    weight, its length less the bias (0.009 m + 0.1 %).
-// B6 the guides Ray Reconstruction is given: at every water pixel the water's normal, roughness and albedos, at every other
-//    pixel the sun light draw's bytes; the same without a reflection pass (Screen Space Reflections off); not written again
-//    after RewriteGuides; Ray Reconstruction off: untouched. The request says a hit distance was written.
+// B6 the guides Ray Reconstruction is given: the water's normal; its roughness and albedos blended with the bed's by
+//    NVIDIA's RTXPT (DenoisingGuidesBaker.hlsl:357-452), each within 2 / 255 at >= 99.9 % of the water; every other pixel the
+//    sun light draw's bytes; the same without a reflection pass and after RewriteGuides (whose own values, which the rays
+//    read, are the water's alone). Ray Reconstruction off: untouched. The request says a hit distance was written.
 // B7 the rays' distances stay where the march drew nothing (`keep_rays`), else 65504.
-// B8 as before without Ray Reconstruction: no hit target; ssr00 / ssr01 colour outputs bit for bit the base build's in both
-//    marches; "off" mode's digests (the denoiser over 4 frames) the base tree's (run.ps1 compares).
+// B8 as before without Ray Reconstruction: no hit target, no copy of the bed; ssr00 / ssr01 colour outputs bit for bit the
+//    base build's in both marches; "off" mode's digests (the denoiser over 4 frames) the base tree's (run.ps1 compares).
+// B9 B6 with the game's own water shaders: the bed's share is what their light changes by with the bed's colour; the share
+//    spans < 0.1 to > 0.6; the draws' constants are overwritten after them. addon.cpp's table against their bindings.
+// B10 what is drawn after the reflection pass: a matte surface of its own and no hit distance, at every pixel.
+// B11 B6 at DLSS 50 %. B12 Faded with a moving camera: B6 with the fade's formula.
+// B13 rays on armour and the march on water in one pass (through rt_scene's hooks; full and half size): no armour pixel
+//    whose nearest texel is the rays' loses their distance. B14 the game's compute stage is put back.
+// B15 the write into the shared target waits for the helper's reads, and only a pass that marched does.
 // Must-fail arms, each printed as "arm Mx ... fails" and counted a failure when it passes: M1 65504 everywhere (B1), M2 no
-// bias term (B2, B2b), M3 no half-weight rule (B4), M4 late_guides off, today's guides (B6), M5 keep_rays ignored (B7), M6 the
-// pass's scale ignored (B5, B5b), M7 a colour line changed in ssr01 (B8).
-// tests.exe <repo root> <base csos' folder>   |   tests.exe off
+// bias term (B2, B2b), M3 no half-weight rule (B4), M4 late_guides off (B6), M5 keep_rays ignored (B7), M6 the pass's scale
+// ignored (B5, B5b), M7 a colour line changed in ssr01 (B8), M8 0.02 at a river (B9), M9 the bed left out (B9), M10 no
+// Fresnel in its share (B9), M11 what was drawn since left out (B10), M12 the rays' texels left out (B13).
+// TW_WATER_GUIDES_HELD (run.ps1): the tree has the shared hunks; without them B3 and the frame's bars are SKIPPED.
+// tests.exe <repo root> <base csos' folder> <the game's shaders' .cso folder> [time <rounds> | frame]   |   tests.exe off
+// time: no bar, the GPU time of the three passes this adds, with water in view and without (run.ps1 -Time, alone on the GPU). frame: the frame's bars alone (B6, B9-B12, B14, B15, the hooks' B13).
 #include <windows.h>
 
 #include <d3d11_4.h>
+#include <d3d11shader.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 
@@ -48,7 +62,9 @@
 #include <format>
 #include <functional>
 #include <iterator>
+#include <map>
 #include <optional>
+#include <regex>
 #include <span>
 #include <string>
 #include <thread>
@@ -59,6 +75,9 @@
 #include "../tw_ssr_shared.hpp"
 #include "src/games/twattila/rt_scene.hpp"
 #include "src/games/twattila/shared.h"
+#ifdef TW_WATER_GUIDES_HELD
+#include "src/games/twattila/water_effects.hpp"
+#endif
 #include "test/tw_particle_history/mock_reshade.hpp"
 
 extern "C" __declspec(dllexport) const char* const NAME = "Water guides test";
@@ -151,10 +170,10 @@ const Vec RIGHT = {1., 0., 0.};
 const Vec FORWARD = {0., -std::sin(PITCH), std::cos(PITCH)};
 const Vec UP = {0., std::cos(PITCH), std::sin(PITCH)};
 
-Matrix View() {
+Matrix View(const Vec& eye = EYE) {
   Matrix view = {};
   for (int row = 0; row < 3; ++row) view[row] = {RIGHT[row], UP[row], FORWARD[row], 0.};
-  view[3] = {-Dot(EYE, RIGHT), -Dot(EYE, UP), -Dot(EYE, FORWARD), 1.};
+  view[3] = {-Dot(eye, RIGHT), -Dot(eye, UP), -Dot(eye, FORWARD), 1.};
   return view;
 }
 constexpr Matrix PROJECTION = {{{SCALE_X, 0., 0., 0.}, {0., SCALE_Y, 0., 0.}, {0., 0., 1., 1.}, {0., 0., -1., 0.}}};
@@ -237,7 +256,7 @@ Vec PixelRay(double x, double y, UINT width, UINT height) {
   return Add(Add(FORWARD, RIGHT, view_x), UP, view_y);  // view z 1
 }
 
-Scene MakeScene(UINT width, UINT height) {
+Scene MakeScene(UINT width, UINT height, uint32_t water_reflectance = 5u) {
   Scene scene = {.width = width, .height = height};
   scene.kind.resize(size_t{W} * H, SKY);
   scene.view_depth.resize(size_t{W} * H, 0.);
@@ -261,14 +280,16 @@ Scene MakeScene(UINT width, UINT height) {
         scene.kind[at] = WATER;
         scene.view_depth[at] = sea;
         scene.normal[at] = Pack(wave[0] * 0.5 + 0.5, wave[1] * 0.5 + 0.5, wave[2] * 0.5 + 0.5, 31. / 255.);
-        scene.colour[at] = Pack(0., 0., 0., 5. / 255.);
+        scene.colour[at] = Pack(0., 0., 0., water_reflectance / 255.);
         scene.material[at] = Pack(1., 1., 1., 4. / 255.);
         scene.depth_stencil[at] = depth(sea);
         const Vec bed = Normal({0.35 * std::sin(point[0]), 1., 0.25 * std::cos(point[2])});
         scene.bed_normal[at] = Pack(bed[0] * 0.5 + 0.5, bed[1] * 0.5 + 0.5, bed[2] * 0.5 + 0.5, 3. / 255.);
-        scene.bed_colour[at] = Pack(0.7, 0.62, 0.45, 0.);
+        scene.bed_colour[at] = Pack(0.95, 0.9, 0.8, 20. / 255.);
         scene.bed_material[at] = Pack(1., 1., 1., 1. / 255.);
-        scene.bed_depth_stencil[at] = depth(sea * 1.4);
+        // The water is 0.02 m to 6 m deep.
+        const double shallow = 0.5 + 0.5 * std::sin(point[0] * 0.11 + 1.) * std::cos(point[2] * 0.07);
+        scene.bed_depth_stencil[at] = depth(sea * (1. + (0.02 + 6. * shallow * shallow) / EYE[1]));
       } else if (solid) {
         Vec normal = {};
         normal[axis] = (ray[axis] > 0.) ? -1. : 1.;
@@ -526,17 +547,6 @@ void OffDigests() {
 
 #ifndef TW_WATER_GUIDES_BASE
 
-// Attila's shared hunks (rt_scene, anti_aliasing, ssr00 / ssr01) are in this tree.
-template <typename T>
-constexpr bool HAS_LATE_GUIDES = requires(T settings) { settings.late_guides; };
-
-template <typename T>
-void SetLateGuides(T* settings, bool on) {
-  if constexpr (HAS_LATE_GUIDES<T>) {
-    settings->late_guides = on;
-  }
-}
-
 std::string repo_root;
 
 std::vector<uint8_t> ReadFile(const std::filesystem::path& path) {
@@ -549,7 +559,8 @@ std::vector<uint8_t> ReadFile(const std::filesystem::path& path) {
 }
 
 // A shader of twattila's from its source, `old_text` (there once) replaced: a must-fail arm.
-std::vector<uint8_t> Mutant(const char* name, const char* target, const std::string& old_text, const std::string& new_text) {
+std::vector<uint8_t> Mutant(const char* name, const char* target, const std::string& old_text, const std::string& new_text,
+                            const std::string& defines = {}) {
   const std::filesystem::path path = std::filesystem::path(repo_root) / "src/games/twattila" / name;
   const std::vector<uint8_t> bytes = ReadFile(path);
   std::string text(bytes.begin(), bytes.end());
@@ -559,6 +570,7 @@ std::vector<uint8_t> Mutant(const char* name, const char* target, const std::str
     std::exit(1);
   }
   text.replace(at, old_text.size(), new_text);
+  text.insert(0, defines);
   tw_ssr_test::RelativeInclude includes(path.parent_path());
   ComPtr<ID3DBlob> code;
   ComPtr<ID3DBlob> errors;
@@ -652,8 +664,7 @@ struct Judged {
   size_t water = 0, down = 0, finite = 0, finite_true = 0, right = 0, misses = 0, misses_far = 0, seen = 0, seen_finite = 0, near_hits = 0;
   size_t term_wrong = 0;     // B2b
   double term_worst = 0.;    // metres over its tolerance
-  double near_error = 0.;    // B2: the distance's
-  double march_error = 0.;   // the march's own part of it
+  double near_error = 0.;    // B2: against the ray from the march's own start
   std::vector<float> errors;  // |distance - truth| / truth of finite_true
 };
 
@@ -747,7 +758,18 @@ Judged Judge(const Pass& pass, const Hits& hits, double slack) {
           const double over = std::abs(distance - expected) - 0.009 - expected * 0.001;
           row.term_wrong += over > 0. ? 1 : 0;
           row.term_worst = std::max(row.term_worst, over);
-          if (met && truth < 3.) row.march_error += expected - truth;
+          // B2: the game's ray starts that 0.1 m nearer the camera, so its hit is another point than the surface's own ray's.
+          double from_start = 0.;
+          int start_axis = 0;
+          const Vec start = Add(point, FORWARD, -0.1 * depth);
+          if (Trace(start, direction, &from_start, &start_axis)) {
+            const Vec hit = Add(Add(start, direction, from_start), point, -1.);
+            const double start_truth = std::sqrt(Dot(hit, hit));
+            if (start_truth < 3.) {
+              ++row.near_hits;
+              row.near_error += distance - start_truth;
+            }
+          }
         }
       }
       if (!met) {
@@ -760,10 +782,6 @@ Judged Judge(const Pass& pass, const Hits& hits, double slack) {
         const double error = distance - truth;
         row.right += std::abs(error) <= truth * 0.02 + slack ? 1 : 0;
         row.errors.push_back(static_cast<float>(std::abs(error) / truth));
-        if (truth < 3.) {
-          ++row.near_hits;
-          row.near_error += error;
-        }
       }
       // Seen on screen, well inside the fades (10 % from the borders; the depth fade's half at 142 m): its own ray's.
       if (reduced && !Trace(point, direction, &truth, &axis)) continue;
@@ -787,7 +805,6 @@ Judged Judge(const Pass& pass, const Hits& hits, double slack) {
     }
     all.term_worst = std::max(all.term_worst, row.term_worst);
     all.near_error += row.near_error;
-    all.march_error += row.march_error;
     all.errors.insert(all.errors.end(), row.errors.begin(), row.errors.end());
   }
   return all;
@@ -894,7 +911,12 @@ void HitDistanceTests(const std::string& base_folder) {
   const std::vector<uint8_t> no_rule = Mutant("ssr_rr_hits.cs_5_0.hlsl", "cs_5_0", "< 0.5f)\r\n", "<= 0.f)\r\n");
   const std::vector<uint8_t> no_keep = Mutant("ssr_rr_hits.cs_5_0.hlsl", "cs_5_0", "if (g_keep_rays == 0u) ", "");
   const std::vector<uint8_t> no_scale = Mutant("ssr_rr_hits.cs_5_0.hlsl", "cs_5_0", "if (g_buffers_scale == 1.f)", "if (g_buffers_scale > 0.f)");
-  const bool game_hits = HAS_LATE_GUIDES<aa::Settings>;
+  const std::vector<uint8_t> rays_left_out = Mutant("ssr_rr_hits.cs_5_0.hlsl", "cs_5_0", "(candidate.y > -1.5f || g_keep_rays != 0u)", "(candidate.y > -1.5f)");
+#ifdef TW_WATER_GUIDES_HELD
+  constexpr bool game_hits = true;
+#else
+  constexpr bool game_hits = false;
+#endif
 
   for (const UINT divide : {1u, 2u}) {
     const Scene scene = MakeScene(W / divide, H / divide);
@@ -905,8 +927,9 @@ void HitDistanceTests(const std::string& base_folder) {
       const Judged judged = Judge(pass, hits, 0.05);
       JudgeBars("B1", name, judged, 99., 50., false);
       const double near_hits = static_cast<double>(std::max<size_t>(judged.near_hits, 1));
-      std::printf("  B2 %s: mean error of %zu hits under 3 m %+.4f m (written bar 0.02), the march's own %+.4f m\n", name.c_str(), judged.near_hits,
-                  judged.near_error / near_hits, judged.march_error / near_hits);
+      Bar(judged.near_hits > 1000 && std::abs(judged.near_error / near_hits) <= 0.02, false,
+          std::format("B2 {}: mean error of {} hits under 3 m {:+.4f} m (bar 0.02), from the march's own start", name, judged.near_hits,
+                      judged.near_error / near_hits));
       Bar(judged.near_hits > 1000 && judged.term_wrong == 0, false,
           std::format("B2b {}: {} of {} distances off the march's own length less the bias (worst {:.4f} m over)", name, judged.term_wrong, judged.finite,
                       judged.term_worst));
@@ -924,8 +947,9 @@ void HitDistanceTests(const std::string& base_folder) {
     {
       const Judged judged = Judge(pass, HitDistance(pass, ssr01.Get(), true, no_bias, false, 7.f), 0.05);
       Bar(judged.near_hits > 1000 && judged.term_wrong == 0, true,
-          std::format("M2 no bias term (B2b) {}: {} of {} off, mean error under 3 m {:+.4f} m", name, judged.term_wrong, judged.finite,
-                      judged.near_error / static_cast<double>(std::max<size_t>(judged.near_hits, 1))));
+          std::format("M2 no bias term (B2b) {}: {} of {} off", name, judged.term_wrong, judged.finite));
+      const double mean = judged.near_error / static_cast<double>(std::max<size_t>(judged.near_hits, 1));
+      Bar(judged.near_hits > 1000 && std::abs(mean) <= 0.02, true, std::format("M2 no bias term (B2) {}: mean error {:+.4f} m", name, mean));
       size_t finite = 0;
       size_t faded = 0;
       const size_t breaks = RuleBreaks(pass, HitDistance(pass, ssr01.Get(), true, no_rule, false, 7.f), &finite, &faded);
@@ -965,11 +989,60 @@ void HitDistanceTests(const std::string& base_folder) {
     const Pass reduced = MakePass(scene, 0.5f);
     for (const bool mutant : {false, true}) {
       const Hits hits = HitDistance(reduced, ssr00.Get(), true, mutant ? std::span<const uint8_t>(no_scale) : real, false, 7.f);
-      JudgeBars(mutant ? "M6" : "B5", name + (mutant ? ", the scale ignored (B5)" : ", the pass at half size"), Judge(reduced, hits, 0.05), 97., 0., mutant);
+      JudgeBars(mutant ? "M6" : "B5", name + (mutant ? ", the scale ignored (B5)" : ", the pass at half size"), Judge(reduced, hits, 0.05), 97., 50., mutant);
+      if (!mutant) {
+        std::printf("  (B5's seen hits: written before any data. The game's own half-size pass finds fewer on an RTX 5090, 45.5 %% at DLSS 50 %%, WARP\n"
+                    "   83.6 %%: which of 4 pixels a texel reads is the device's rounding. B5b: the distances given are exactly what that pass found.)\n");
+      }
       size_t finite = 0;
       const size_t breaks = ReducedBreaks(reduced, hits, &finite);
       Bar(breaks == 0 && finite > 10000, mutant,
           std::format("{} {}: {} pixels off the pass's own texel nearest in depth (finite {})", mutant ? "M6 the scale ignored (B5b)" : "B5b", name, breaks, finite));
+    }
+
+    // B13 at both sizes: t47 bound, so the armour is the rays' and the water the march's.
+    for (const bool mutant : {false, true}) {
+      for (const Pass* mixed : {&pass, &reduced}) {
+        const bool half_size = mixed == &reduced;
+        if (mutant && !half_size) continue;
+        const std::vector<uint64_t> ones(size_t{W} * H, 0x3C003C003C003C00ull);
+        const auto rays = ViewOf(Texture(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE, ones.data(), 8).Get());
+        context->PSSetShaderResources(47, 1, rays.GetAddressOf());
+        const Hits hits = HitDistance(*mixed, (half_size ? ssr00 : ssr01).Get(), true, mutant ? std::span<const uint8_t>(rays_left_out) : real, true, 7.f);
+        ID3D11ShaderResourceView* none = nullptr;
+        context->PSSetShaderResources(47, 1, &none);
+        size_t solid = 0, lost = 0, lost_nearest = 0, marched = 0;
+        for (UINT y = 0; y < scene.height; ++y) {
+          for (UINT x = 0; x < scene.width; ++x) {
+            const size_t at = size_t{y} * W + x;
+            const float distance = Half(hits.distance[at]);
+            if (scene.kind[at] == WATER) marched += distance != SKY_DISTANCE && distance != 7.f ? 1 : 0;
+            if (scene.kind[at] != SOLID) continue;
+            ++solid;
+            if (distance == 7.f) continue;
+            ++lost;
+            if (!half_size) {
+              ++lost_nearest;
+              continue;
+            }
+            const double z = scene.view_depth[at];
+            double nearest = 1e30;
+            bool the_rays = false;
+            for (int index = 0; index < 4; ++index) {
+              const int texel_x = std::clamp(static_cast<int>(std::floor((x + 0.5) * 0.5 - 0.5)) + (index & 1), 0, static_cast<int>(scene.width / 2) - 1);
+              const int texel_y = std::clamp(static_cast<int>(std::floor((y + 0.5) * 0.5 - 0.5)) + (index >> 1), 0, static_cast<int>(scene.height / 2) - 1);
+              const double apart = std::abs(scene.view_depth[size_t(texel_y * 2 + 1) * W + texel_x * 2 + 1] - z);
+              if (apart >= nearest) continue;
+              nearest = apart;
+              the_rays = Half(static_cast<uint16_t>(hits.hit[size_t(texel_y) * hits.hit_width + texel_x] >> 16)) <= -1.5f;
+            }
+            lost_nearest += the_rays ? 1 : 0;
+          }
+        }
+        Bar(lost_nearest == 0 && solid > 10000 && marched > 10000, mutant,
+            std::format("{} {}, {} pass: of {} solid pixels {} lost the rays' distance, {} of them nearest to a texel of the rays'; the march's hits on water {}",
+                        mutant ? "M12 the rays' texels left out (B13)" : "B13", name, half_size ? "the half-size" : "the full-size", solid, lost, lost_nearest, marched));
+      }
     }
 
     // B8: the colour outputs, no hit target.
@@ -1005,241 +1078,896 @@ void HitDistanceTests(const std::string& base_folder) {
   }
 }
 
+#ifdef TW_WATER_GUIDES_HELD
 // The add-on's frame -----------------------------------------------------------------------------------------------------
 
-template <typename AaSettings>
-void GuidesTests() {
-  if constexpr (!HAS_LATE_GUIDES<AaSettings>) {
-    std::printf("SKIPPED B6: this tree has no Settings::late_guides (the held hunks)\n");
-  } else {
-    const Scene scene = MakeScene(W, H);
-    Pass pass = MakePass(scene, 1.f);
-    const auto ssr01 = PixelShader(__0x47D75349.data(), __0x47D75349.size());
-    ssr::hit_distance_shader = __ssr_rr_hits;
+namespace water = twattila::water_effects;
+constexpr uint32_t RIVER = 0x2E9F5935;
+constexpr uint32_t PLANE = 0xC9FBACCB;
+constexpr uint32_t SEA = 0x2BD86A89;
+constexpr uint32_t CAMPAIGN_SEA = 0x05A111E1;
+constexpr double WATER_ROUGHNESS = 0.0300061;
 
-    // The frame's G-buffer: the bed's copied in before the sun light draw, the water's after it.
-    constexpr UINT COLOUR = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
-    std::array<ComPtr<ID3D11Texture2D>, 4> gbuffer;
-    for (size_t index = 0; index < 3; ++index) gbuffer[index] = Texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, COLOUR);
-    gbuffer[3] = Texture(W, H, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE);
-    const std::array<ComPtr<ID3D11Texture2D>, 4> water = pass.gbuffer;
-    const std::array<ComPtr<ID3D11Texture2D>, 4> bed = {
-        Texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, scene.bed_normal.data()),
-        Texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, scene.bed_colour.data()),
-        Texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, scene.bed_material.data()),
-        Texture(W, H, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_SHADER_RESOURCE, scene.bed_depth_stencil.data())};
-    const auto fill = [&](const std::array<ComPtr<ID3D11Texture2D>, 4>& from) {
-      for (size_t index = 0; index < 4; ++index) context->CopyResource(gbuffer[index].Get(), from[index].Get());
-    };
-    for (size_t index = 0; index < 3; ++index) pass.views[index] = ViewOf(gbuffer[index].Get());
-    pass.views[3] = ViewOf(gbuffer[3].Get(), DXGI_FORMAT_R24_UNORM_X8_TYPELESS);
-    pass.views[8] = ViewOf(gbuffer[3].Get(), DXGI_FORMAT_X24_TYPELESS_G8_UINT);
-    const D3D11_DEPTH_STENCIL_VIEW_DESC dsv_desc = {.Format = DXGI_FORMAT_D24_UNORM_S8_UINT, .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D,
-                                                    .Flags = D3D11_DSV_READ_ONLY_DEPTH | D3D11_DSV_READ_ONLY_STENCIL};
-    ComPtr<ID3D11DepthStencilView> dsv;
-    Must(device->CreateDepthStencilView(gbuffer[3].Get(), &dsv_desc, dsv.GetAddressOf()), "the depth-stencil view");
+// NVIDIA's EnvBRDFApprox2 (DLSS-RR Integration Guide 310.9.16, Appendix) in double.
+double SpecularAlbedo(double f0, double f0_green, double linear_roughness, double n_dot_v) {
+  const double a = linear_roughness * linear_roughness;
+  const double c = std::abs(n_dot_v);
+  const double c2 = c * c;
+  const double c3 = c2 * c;
+  const double a3 = a * a * a;
+  const double bias = ((0.99044 - 1.28514 * c) + (1.29678 - 0.755907 * c) * a)
+                      / ((1. + 2.92338 * c + 59.4188 * c3) + (20.3225 - 27.0302 * c + 222.592 * c3) * a + (121.563 + 626.13 * c + 316.627 * c3) * a3);
+  const double scale = ((0.0365463 + 3.32707 * c) + (9.0632 - 9.04756 * c) * a)
+                       / ((1. + 3.59685 * c2 - 1.36772 * c3) + (9.04401 - 16.3174 * c2 + 9.22949 * c3) * a + (5.56589 + 19.7886 * c2 - 20.2123 * c3) * a3);
+  return std::clamp(f0 * std::max(scale, 0.) + std::max(bias * std::clamp(f0_green * 50., 0., 1.), 0.), 0., 1.);
+}
 
-    mock::Swapchain swapchain;
-    swapchain.owner = &mock_device;
-    aa::internal::Camera main_camera = {.valid = true};
-    for (size_t index = 0; index < 4; ++index) {
-      main_camera.view_projection[index * 5] = 1.f;
-      main_camera.inverse_view_projection[index * 5] = 1.f;
-      main_camera.projection[index * 5] = 1.f;
-      main_camera.inverse_projection[index * 5] = 1.f;
+// The water draws' constants: g_deep_water_colour (c8), g_sea_bed_light_scatter and g_refraction_light_scatter (c10),
+// g_ssr_enabled (no cube in the light); no sun, no ambient.
+constexpr std::array<double, 4> SCATTER = {0.55, 0.75, 0.8, 0.9};
+constexpr double SEA_SCALE = 0.12;
+std::array<float, 48> WaterLighting() {
+  std::array<float, 48> lighting = {};
+  lighting[2] = -1.f;
+  lighting[32] = 0.02f;
+  lighting[33] = 0.05f;
+  lighting[34] = 0.06f;
+  for (int k = 0; k < 4; ++k) lighting[40 + k] = static_cast<float>(SCATTER[k]);
+  lighting[45] = std::bit_cast<float>(1u);
+  return lighting;
+}
+
+// The bed's share by the forms read from the game's shaders, in double: `reflectance` the G-buffer's, view depths of the
+// water and the bed at a pixel, n.v.
+double FormShare(double reflectance, const Vec& ray, double water_z, double bed_z, double n_dot_v) {
+  const Vec way = Add({}, ray, bed_z - water_z);
+  const double c = std::max(1. - 2. * n_dot_v * n_dot_v, 1e-4);
+  double share = 0.;
+  for (int k = 0; k < 3; ++k) {
+    if (reflectance > 0.1) {
+      const double height = std::max(-way[1], 0.);
+      share += std::pow(SCATTER[k], height) * std::min(std::pow(SCATTER[3], std::max(bed_z - water_z, 0.)), 1.)
+               * (1. - (0.15 + 0.25 * std::pow(c, 5.)) * std::min(4. * height, 1.)) / 3.;
+    } else {
+      share += std::exp(-2. * std::sqrt(Dot(way, way)) * SEA_SCALE * (1. - SCATTER[k] * SCATTER[3])) * (1. - (0.02 + 0.453839 * std::pow(c, 10.))) / 3.;
     }
-    main_camera.position = {0.f, 0.f, -5.f};
+  }
+  return share;
+}
 
-    AaSettings settings = {.method = aa::Method::DLAA, .ray_reconstruction = true};
-    settings.motion_format = DXGI_FORMAT_R16G16_FLOAT;
-    settings.water_guide = aa::WATER_GUIDE_NVIDIA;
-    settings.late_guides = true;
-
-    // The bridge as Prepare leaves it for these settings, its textures plain ones; a fake helper that answers each request.
-    auto& bridge = bridge_ns::bridge;
-    static bridge_ns::Shared shared = {};
-    shared.ready = 1;
-    bridge.shared = &shared;
-    bridge.started = true;
-    Must(device.As(&bridge.device), "ID3D11Device5");
-    bridge.width = W;
-    bridge.height = H;
-    bridge.guides = true;
-    bridge.fg_format = twattila::frame_generation::Format();
-    bridge.upscaler = aa::UpscalerOf(settings.method);
-    bridge.fg_backend = settings.frame_backend;
-    bridge.hit_distance_fill = true;
-    const auto formats = aa::internal::MotionFormatsFor(settings);
-    bridge.options = {.motion_format = formats.upscaler, .depth_format = formats.depth, .exposure_texture = false};
-    bridge.color = Storage(DXGI_FORMAT_R16G16B16A16_FLOAT);
-    bridge.depth = Storage(formats.depth);
-    bridge.motion = Storage(formats.upscaler);
-    bridge.output = Storage(DXGI_FORMAT_R16G16B16A16_FLOAT);
-    bridge.diffuse_albedo = Storage(DXGI_FORMAT_R8G8B8A8_UNORM);
-    bridge.specular_albedo = Storage(DXGI_FORMAT_R8G8B8A8_UNORM);
-    bridge.normals = Storage(DXGI_FORMAT_R16G16B16A16_FLOAT);
-    bridge.roughness = Storage(DXGI_FORMAT_R8_UNORM);
-    bridge.rr_hit_distance = Storage(DXGI_FORMAT_R16_FLOAT);
-    bridge.request = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    bridge.done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    bridge.process = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    Must(bridge.device->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(bridge.fence.GetAddressOf())), "the fence");
-    std::atomic<bool> stop = false;
-    std::atomic<uint32_t> evaluations = 0;
-    std::atomic<uint32_t> hit_distances = 0;
-    std::thread helper([&] {
-      while (!stop.load()) {
-        if (WaitForSingleObject(bridge.request, 50) != WAIT_OBJECT_0) continue;
-        ++evaluations;
-        hit_distances += shared.rr_hit_distance_written;
-        shared.evaluated = 1;
-        shared.done_value = shared.value;
-        SetEvent(bridge.done);
+// The add-on's own table of the game's water draws (addon.cpp WATER_SHADERS), against the bindings the shaders themselves
+// name (their reflection data): `game_shaders`, the pack's .cso folder.
+std::vector<water::WaterShader> WaterTable(const std::filesystem::path& game_shaders) {
+  const std::vector<uint8_t> bytes = ReadFile(std::filesystem::path(repo_root) / "src/games/twattila/addon.cpp");
+  const std::string text(bytes.begin(), bytes.end());
+  const std::regex row(R"(\{\.hash = 0x([0-9A-F]{8}), \.lighting_slot = (\d+), \.world_input = \d+, \.refraction_slot = \d+(?:, \.caustics = false)?, \.bed_depth_slot = (\d+)(?:, \.sea_slot = (\d+))?\})");
+  std::vector<water::WaterShader> table;
+  size_t wrong = 0;
+  for (std::sregex_iterator found(text.begin(), text.end(), row), end; found != end; ++found) {
+    const auto number = [&](int group) { return (*found)[group].matched ? static_cast<UINT>(std::stoul((*found)[group].str())) : 0u; };
+    const water::WaterShader shader = {.hash = static_cast<uint32_t>(std::stoul((*found)[1].str(), nullptr, 16)), .lighting_slot = number(2),
+                                       .bed_depth_slot = number(3), .sea_slot = number(4)};
+    table.push_back(shader);
+    std::vector<uint8_t> code;
+    for (const auto& file : std::filesystem::directory_iterator(game_shaders)) {
+      if (file.path().extension() == ".cso" && file.path().filename().string().starts_with(std::format("0x{:08X}.", shader.hash))) code = ReadFile(file.path());
+    }
+    ComPtr<ID3D11ShaderReflection> reflection;
+    if (code.empty() || FAILED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(reflection.GetAddressOf())))) {
+      ++wrong;
+      std::printf("  %08X: %s\n", shader.hash, code.empty() ? "no such file" : "no reflection data");
+      continue;
+    }
+    const auto slot = [&](const char* name, D3D_SHADER_INPUT_TYPE type) {
+      D3D11_SHADER_DESC desc = {};
+      reflection->GetDesc(&desc);
+      for (UINT index = 0; index < desc.BoundResources; ++index) {
+        D3D11_SHADER_INPUT_BIND_DESC bound = {};
+        reflection->GetResourceBindingDesc(index, &bound);
+        if (bound.Type == type && std::string(bound.Name) == name) return bound.BindPoint;
       }
-    });
-
-    auto& runtime = aa::internal::runtime;
-    static const twattila::light_bounce::SunDraw SUN = {.gbuffer_slot = 0, .camera_slot = 0};
-    const auto frame_target = Texture(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT, COLOUR);
-    const auto pass_settings = Settings(true);
-    struct Guides {
-      std::vector<uint32_t> diffuse, specular;
-      std::vector<uint64_t> normals;
-      std::vector<uint8_t> roughness;
-      bool operator==(const Guides&) const = default;
+      return 0u;
     };
-    const auto read_guides = [&] {
-      return Guides{.diffuse = Read<uint32_t>(bridge.diffuse_albedo.texture.Get()), .specular = Read<uint32_t>(bridge.specular_albedo.texture.Get()),
-                    .normals = Read<uint64_t>(bridge.normals.texture.Get()), .roughness = Read<uint8_t>(bridge.roughness.texture.Get())};
+    const std::array<UINT, 3> named = {slot("lighting_VS_PS", D3D_SIT_CBUFFER), slot("gbuffer_channel_4_sampler", D3D_SIT_TEXTURE), slot("OceanSharedConstants", D3D_SIT_CBUFFER)};
+    if (named != std::array<UINT, 3>{shader.lighting_slot, shader.bed_depth_slot, shader.sea_slot}) {
+      ++wrong;
+      std::printf("  %08X names b%u, t%u, b%u, the table b%u, t%u, b%u\n", shader.hash, named[0], named[1], named[2], shader.lighting_slot, shader.bed_depth_slot, shader.sea_slot);
+    }
+  }
+  Bar(table.size() == 15 && wrong == 0, false, std::format("B9 the table of the game's water draws: {} rows, {} off the shaders' own bindings", table.size(), wrong));
+  return table;
+}
+
+// One of the game's water pixel shaders with a vertex shader that hands it a flat sea at height 0.
+struct GameWater {
+  uint32_t hash = 0;
+  ComPtr<ID3D11PixelShader> pixel;
+  ComPtr<ID3D11VertexShader> vertex;
+};
+
+GameWater LoadWater(const std::filesystem::path& game_shaders, uint32_t hash) {
+  GameWater loaded = {.hash = hash};
+  const std::vector<uint8_t> code = ReadFile(game_shaders / std::format("0x{:08X}.ps_5_0.cso", hash));
+  loaded.pixel = PixelShader(code.data(), code.size());
+  // Each shader's input signature, in its order: the registers must match.
+  const char* outputs = nullptr;
+  const char* writes = nullptr;
+  switch (hash) {
+    case RIVER:
+      outputs = "float4 a : TEXCOORD0; float3 b : TEXCOORD2; float4 c : TEXCOORD4; float4 d : TEXCOORD5; float4 e : TEXCOORD6; float4 f : TEXCOORD1; float2 g : TEXCOORD7;";
+      writes = "o.a = float4(world, o.p.w); o.d = uv.xyxy;";
+      break;
+    case PLANE:
+      outputs = "float4 a : TEXCOORD0; float4 b : TEXCOORD1; float4 c : TEXCOORD3; float4 d : TEXCOORD4;";
+      writes = "o.a = uv.xyxy; o.b = uv.xyyx; o.c = float4(world, o.p.w);";
+      break;
+    case SEA:
+      outputs = "float3 a : COLOR0; float4 b : TEXCOORD1; float4 c : TEXCOORD2; float4 d : TEXCOORD3; float3 e : TEXCOORD4; float4 f : TEXCOORD5; float4 g : TEXCOORD6;";
+      writes = "o.b = float4(world, 1); o.c = o.p; o.d = o.p; o.f = uv.xyyx; o.g = o.p.wwww;";
+      break;
+    default:
+      outputs = "float4 a : TEXCOORD0; float4 b : TEXCOORD1; float4 c : TEXCOORD3; float4 d : TEXCOORD4;";
+      writes = "o.c = float4(world, 1); o.d = o.p;";
+      break;
+  }
+  const std::string source = std::format(R"(
+cbuffer camera : register(b0) {{ float4 m[4] : packoffset(c9); }}
+struct Output {{ float4 p : SV_Position; {} }};
+Output main(uint id : SV_VertexID) {{
+  Output o = (Output)0;
+  const float3 world = float3((id == 1 || id == 2 || id == 4) ? 6000 : -6000, 0, (id == 2 || id == 4 || id == 5) ? 6000 : -50);
+  const float2 uv = world.xz * 0.05;
+  o.p = float4(dot(m[0], float4(world, 1)), dot(m[1], float4(world, 1)), dot(m[2], float4(world, 1)), dot(m[3], float4(world, 1)));
+  {}
+  return o;
+}})", outputs, writes);
+  ComPtr<ID3DBlob> blob;
+  ComPtr<ID3DBlob> errors;
+  const HRESULT compiled = D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, blob.GetAddressOf(), errors.GetAddressOf());
+  if (FAILED(compiled) && errors) std::printf("%s\n", static_cast<const char*>(errors->GetBufferPointer()));
+  Must(compiled, "the water's vertex shader");
+  Must(device->CreateVertexShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, loaded.vertex.GetAddressOf()), "the water's vertex shader");
+  return loaded;
+}
+
+// Every compute slot the add-on's passes use, with something of the "game's" in it (B14).
+struct ComputeStage {
+  ComPtr<ID3D11ComputeShader> shader;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 10> views;
+  std::array<ComPtr<ID3D11UnorderedAccessView>, 8> storage;
+  std::array<ComPtr<ID3D11Buffer>, 3> constants;
+
+  ComputeStage() {
+    Must(device->CreateComputeShader(__ssr_rr_hits.data(), __ssr_rr_hits.size(), nullptr, shader.GetAddressOf()), "a compute shader");
+    const uint32_t texel = 0;
+    for (auto& view : views) view = ViewOf(Texture(1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, &texel).Get());
+    for (auto& view : storage) {
+      Must(device->CreateUnorderedAccessView(Texture(1, 1, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_UNORDERED_ACCESS).Get(), nullptr, view.GetAddressOf()), "a storage view");
+    }
+    const std::array<float, 4> zeros = {};
+    for (auto& buffer : constants) buffer = Constants(zeros.data(), sizeof(zeros));
+  }
+  void Bind() const {
+    context->CSSetShader(shader.Get(), nullptr, 0);
+    for (UINT slot = 0; slot < views.size(); ++slot) context->CSSetShaderResources(slot, 1, views[slot].GetAddressOf());
+    for (UINT slot = 0; slot < storage.size(); ++slot) context->CSSetUnorderedAccessViews(slot, 1, storage[slot].GetAddressOf(), nullptr);
+    for (UINT slot = 0; slot < constants.size(); ++slot) context->CSSetConstantBuffers(slot, 1, constants[slot].GetAddressOf());
+  }
+  // The slots that hold something else now; the stage left empty.
+  size_t Changed() const {
+    size_t changed = 0;
+    ComPtr<ID3D11ComputeShader> bound;
+    context->CSGetShader(bound.GetAddressOf(), nullptr, nullptr);
+    changed += bound == shader ? 0 : 1;
+    for (UINT slot = 0; slot < views.size(); ++slot) {
+      ComPtr<ID3D11ShaderResourceView> view;
+      context->CSGetShaderResources(slot, 1, view.GetAddressOf());
+      changed += view == views[slot] ? 0 : 1;
+    }
+    for (UINT slot = 0; slot < storage.size(); ++slot) {
+      ComPtr<ID3D11UnorderedAccessView> view;
+      context->CSGetUnorderedAccessViews(slot, 1, view.GetAddressOf());
+      changed += view == storage[slot] ? 0 : 1;
+    }
+    for (UINT slot = 0; slot < constants.size(); ++slot) {
+      ComPtr<ID3D11Buffer> buffer;
+      context->CSGetConstantBuffers(slot, 1, buffer.GetAddressOf());
+      changed += buffer == constants[slot] ? 0 : 1;
+    }
+    context->ClearState();
+    return changed;
+  }
+};
+
+struct Guides {
+  std::vector<uint32_t> diffuse, specular;
+  std::vector<uint64_t> normals;
+  std::vector<uint8_t> roughness;
+  bool operator==(const Guides&) const = default;
+};
+
+// One scene's textures for frames: the bed's G-buffer and the water's, copied into the game's own.
+struct FrameScene {
+  const Scene* scene = nullptr;
+  Pass pass;
+  std::array<ComPtr<ID3D11Texture2D>, 4> water, bed;
+};
+
+FrameScene MakeFrameScene(const Scene& scene) {
+  FrameScene made = {.scene = &scene, .pass = MakePass(scene, 1.f)};
+  made.water = made.pass.gbuffer;
+  made.bed = {Texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, scene.bed_normal.data()),
+              Texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, scene.bed_colour.data()),
+              Texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, scene.bed_material.data()),
+              Texture(W, H, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_SHADER_RESOURCE, scene.bed_depth_stencil.data())};
+  return made;
+}
+
+void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
+  ssr::hit_distance_shader = __ssr_rr_hits;
+  aa::late_guides_shader = __aa_rr_late_guides;
+  const std::vector<water::WaterShader> table = WaterTable(game_shaders);
+  water::water_shaders = table;
+  // Rivers' reflectance (38 / 255) in the planted water: the river form of the bed's share.
+  const Scene scene = MakeScene(W, H, 38);
+  const Scene half_scene = MakeScene(W / 2, H / 2, 38);
+  FrameScene full = MakeFrameScene(scene);
+  FrameScene half = MakeFrameScene(half_scene);
+  const auto ssr01 = PixelShader(__0x47D75349.data(), __0x47D75349.size());
+
+  // The game's G-buffer: the bed's copied in before the sun light draw, the water after it; its copy of the depth, made
+  // before the water and again after it.
+  constexpr UINT COLOUR = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+  std::array<ComPtr<ID3D11Texture2D>, 4> gbuffer;
+  for (size_t index = 0; index < 3; ++index) gbuffer[index] = Texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, COLOUR);
+  gbuffer[3] = Texture(W, H, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE);
+  const auto depth_copy = Texture(W, H, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_SHADER_RESOURCE);
+  const auto depth_copy_view = ViewOf(depth_copy.Get(), DXGI_FORMAT_R24_UNORM_X8_TYPELESS);
+  const auto depth_view = ViewOf(gbuffer[3].Get(), DXGI_FORMAT_R24_UNORM_X8_TYPELESS);
+  const auto fill = [&](const std::array<ComPtr<ID3D11Texture2D>, 4>& from) {
+    for (size_t index = 0; index < 4; ++index) context->CopyResource(gbuffer[index].Get(), from[index].Get());
+  };
+  for (Pass* pass : {&full.pass, &half.pass}) {
+    for (size_t index = 0; index < 3; ++index) pass->views[index] = ViewOf(gbuffer[index].Get());
+    pass->views[3] = depth_copy_view;
+    pass->views[8] = ViewOf(gbuffer[3].Get(), DXGI_FORMAT_X24_TYPELESS_G8_UINT);
+  }
+  D3D11_DEPTH_STENCIL_VIEW_DESC dsv_desc = {.Format = DXGI_FORMAT_D24_UNORM_S8_UINT, .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D};
+  ComPtr<ID3D11DepthStencilView> dsv;
+  Must(device->CreateDepthStencilView(gbuffer[3].Get(), &dsv_desc, dsv.GetAddressOf()), "the depth-stencil view");
+  dsv_desc.Flags = D3D11_DSV_READ_ONLY_DEPTH | D3D11_DSV_READ_ONLY_STENCIL;
+  ComPtr<ID3D11DepthStencilView> read_only_dsv;
+  Must(device->CreateDepthStencilView(gbuffer[3].Get(), &dsv_desc, read_only_dsv.GetAddressOf()), "the depth-stencil view");
+  const D3D11_DEPTH_STENCIL_DESC depth_desc = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL, .DepthFunc = D3D11_COMPARISON_LESS};
+  ComPtr<ID3D11DepthStencilState> depth_state;
+  Must(device->CreateDepthStencilState(&depth_desc, depth_state.GetAddressOf()), "the depth state");
+  const D3D11_RASTERIZER_DESC raster_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
+  ComPtr<ID3D11RasterizerState> raster_state;
+  Must(device->CreateRasterizerState(&raster_desc, raster_state.GetAddressOf()), "the raster state");
+
+  // The game's water draws' other inputs.
+  const auto lighting_values = WaterLighting();
+  const auto lighting = Constants(lighting_values.data(), sizeof(lighting_values));
+  std::array<float, 20> sea_values = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.05f, 0.11f, 1.f, 1.f, static_cast<float>(SEA_SCALE)};
+  const auto sea_constants = Constants(sea_values.data(), sizeof(sea_values));
+  std::array<float, 16> fog_values = {};
+  fog_values[7] = 1.f;
+  const auto fog = Constants(fog_values.data(), sizeof(fog_values));
+  const std::array<float, 180> no_values = {};
+  const auto zeros = Constants(no_values.data(), sizeof(no_values));
+  const std::array<float, 8> world_values = {0.05f, 0.11f, 0.f, 0.f, 100.f, 100.f, 0.f, 0.f};  // g_sea_uv_scale, g_swell_uv_scale; g_wp_world_size
+  const auto world_constants = Constants(world_values.data(), sizeof(world_values));
+  std::vector<uint32_t> waves(64 * 64);
+  for (uint32_t index = 0; index < waves.size(); ++index) {
+    const double x = (index % 64) * 6.28318530718 / 64.;
+    const double y = (index / 64) * 6.28318530718 / 64.;
+    const double a = 0.5 + 0.03 * std::sin(x) * std::cos(2. * y);
+    const double b = 0.5 + 0.03 * std::cos(x + y);
+    waves[index] = Pack(a, b, a, b);
+  }
+  const auto wave_view = ViewOf(Texture(64, 64, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, waves.data()).Get());
+  const uint32_t opaque_black = 0xFF000000u;
+  const uint32_t white = 0xFFFFFFFFu;
+  const auto black_view = ViewOf(Texture(1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, &opaque_black).Get());
+  const auto white_view = ViewOf(Texture(1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, &white).Get());
+  const D3D11_SAMPLER_DESC wrap_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP, .AddressV = D3D11_TEXTURE_ADDRESS_WRAP,
+                                        .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxAnisotropy = 1, .ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX};
+  ComPtr<ID3D11SamplerState> wrap;
+  Must(device->CreateSamplerState(&wrap_desc, wrap.GetAddressOf()), "a sampler");
+  const auto light = Texture(W, H, DXGI_FORMAT_R32G32B32A32_FLOAT, COLOUR);
+  std::array<ComPtr<ID3D11RenderTargetView>, 4> water_targets;
+  for (size_t index = 0; index < 4; ++index) {
+    Must(device->CreateRenderTargetView((index < 3 ? gbuffer[index] : light).Get(), nullptr, water_targets[index].GetAddressOf()), "a target");
+  }
+  // Binds one of the game's water draws over a bed of one colour (the refraction's texture), then `draw`s.
+  const auto draw_water = [&](const GameWater& shader, ID3D11ShaderResourceView* bed_colour, const std::function<void()>& before) {
+    std::array<ID3D11RenderTargetView*, 4> targets = {};
+    for (size_t index = 0; index < 4; ++index) targets[index] = water_targets[index].Get();
+    context->OMSetRenderTargets(4, targets.data(), dsv.Get());
+    context->OMSetDepthStencilState(depth_state.Get(), 0);
+    context->RSSetState(raster_state.Get());
+    const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(W), .Height = static_cast<float>(H), .MaxDepth = 1.f};
+    context->RSSetViewports(1, &viewport);
+    context->IASetInputLayout(nullptr);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->VSSetShader(shader.vertex.Get(), nullptr, 0);
+    context->VSSetConstantBuffers(0, 1, full.pass.camera.GetAddressOf());
+    context->PSSetShader(shader.pixel.Get(), nullptr, 0);
+    std::array<ID3D11SamplerState*, 11> states = {};
+    states.fill(wrap.Get());
+    std::array<ID3D11ShaderResourceView*, 11> views = {};
+    std::array<ID3D11Buffer*, 7> buffers = {full.pass.camera.Get(), zeros.Get(), lighting.Get()};
+    views[0] = wave_view.Get();
+    size_t depth_sampler = 2;
+    if (shader.hash == RIVER || shader.hash == PLANE) {
+      views[2] = bed_colour;
+      views[3] = depth_copy_view.Get();
+      buffers[3] = fog.Get();
+      buffers[4] = zeros.Get();
+      if (shader.hash == RIVER) depth_sampler = 3;
+    } else if (shader.hash == SEA) {
+      views[1] = wave_view.Get();
+      views[2] = wave_view.Get();
+      views[3] = depth_copy_view.Get();
+      views[5] = bed_colour;
+      buffers[3] = sea_constants.Get();
+    } else {
+      views[1] = wave_view.Get();
+      views[2] = wave_view.Get();
+      views[3] = wave_view.Get();
+      views[4] = depth_copy_view.Get();
+      views[6] = bed_colour;
+      views[8] = black_view.Get();
+      buffers[3] = zeros.Get();
+      buffers[4] = sea_constants.Get();
+      buffers[5] = world_constants.Get();
+      buffers[6] = world_constants.Get();
+    }
+    states[depth_sampler] = samplers[2].Get();
+    context->PSSetSamplers(0, 11, states.data());
+    context->PSSetShaderResources(0, 11, views.data());
+    context->PSSetConstantBuffers(0, 7, buffers.data());
+    if (before) before();
+    context->Draw(6, 0);
+    context->ClearState();
+  };
+  const auto on_water_bed = [&](uint32_t hash) {
+    renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments> command = {
+        .cmd_list = &commands, .arguments = {.vertex_count = 6, .instance_count = 1}, .matched_shader_hash = hash};
+    water::OnWaterBed(command);
+  };
+
+  mock::Swapchain swapchain;
+  swapchain.owner = &mock_device;
+  const auto camera_at = [](const Vec& eye) {
+    aa::internal::Camera camera = {.projection_z = {1.f, -1.f}, .valid = true};
+    const auto put = [](std::array<float, 16>* registers, const Matrix& matrix) {
+      for (int column = 0; column < 4; ++column) {
+        for (int row = 0; row < 4; ++row) (*registers)[column * 4 + row] = static_cast<float>(matrix[row][column]);
+      }
     };
-    Guides sun_guides;
-    // One frame; `reflection_pass`: Screen Space Reflections on; `middle`: after it, before the upscaler.
-    const auto frame = [&](const AaSettings& frame_settings, bool reflection_pass, const std::function<void()>& middle) {
-      aa::Update(&swapchain, frame_settings);
-      ssr::Update(true, false, 0);
-      {
-        const std::unique_lock lock(runtime.mutex);
-        runtime.uploads.clear();
-        runtime.uploads.push_back({.buffer = pass.camera.Get(), .camera = main_camera});
-      }
-      fill(bed);
-      context->OMSetRenderTargets(0, nullptr, dsv.Get());
-      std::array<ID3D11ShaderResourceView*, 4> views = {pass.views[0].Get(), pass.views[1].Get(), pass.views[2].Get(), pass.views[3].Get()};
-      context->PSSetShaderResources(0, 4, views.data());
-      context->PSSetConstantBuffers(0, 1, pass.camera.GetAddressOf());
-      renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments> command = {
-          .cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = &SUN};
-      aa::internal::OnSunDraw.template operator()<twattila::light_bounce::SunDraw>(command);
-      views = {};
-      context->PSSetShaderResources(0, 4, views.data());
-      context->OMSetRenderTargets(0, nullptr, nullptr);
-      sun_guides = read_guides();
-      fill(water);
-      if (reflection_pass) {
-        DrawPass(pass, ssr01.Get(), pass_settings.Get(), [] { twattila::rt_scene::OnReflectionDraw(&commands); },
-                 [&] {
-                   twattila::rt_scene::OnReflectionDrawn(&commands);
-                   if (middle) middle();
-                 });
-      }
+    const Matrix view_projection = Multiply(View(eye), PROJECTION);
+    put(&camera.view_projection, view_projection);
+    put(&camera.inverse_view_projection, Inverse(view_projection));
+    put(&camera.projection, PROJECTION);
+    put(&camera.inverse_projection, Inverse(PROJECTION));
+    for (int k = 0; k < 3; ++k) camera.position[k] = static_cast<float>(eye[k]);
+    return camera;
+  };
+
+  aa::Settings settings = {.method = aa::Method::DLAA, .ray_reconstruction = true};
+  settings.motion_format = DXGI_FORMAT_R16G16_FLOAT;
+  settings.water_guide = aa::WATER_GUIDE_NVIDIA;
+  settings.late_guides = true;
+
+  // The bridge as Prepare leaves it for these settings, its textures plain ones; a fake helper that answers each request.
+  auto& bridge = bridge_ns::bridge;
+  static bridge_ns::Shared shared = {};
+  shared.ready = 1;
+  bridge.shared = &shared;
+  bridge.started = true;
+  Must(device.As(&bridge.device), "ID3D11Device5");
+  bridge.width = W;
+  bridge.height = H;
+  bridge.guides = true;
+  bridge.fg_format = twattila::frame_generation::Format();
+  bridge.upscaler = aa::UpscalerOf(settings.method);
+  bridge.fg_backend = settings.frame_backend;
+  bridge.hit_distance_fill = true;
+  const auto formats = aa::internal::MotionFormatsFor(settings);
+  bridge.options = {.motion_format = formats.upscaler, .depth_format = formats.depth, .exposure_texture = false};
+  bridge.color = Storage(DXGI_FORMAT_R16G16B16A16_FLOAT);
+  bridge.depth = Storage(formats.depth);
+  bridge.motion = Storage(formats.upscaler);
+  bridge.output = Storage(DXGI_FORMAT_R16G16B16A16_FLOAT);
+  bridge.diffuse_albedo = Storage(DXGI_FORMAT_R8G8B8A8_UNORM);
+  bridge.specular_albedo = Storage(DXGI_FORMAT_R8G8B8A8_UNORM);
+  bridge.normals = Storage(DXGI_FORMAT_R16G16B16A16_FLOAT);
+  bridge.roughness = Storage(DXGI_FORMAT_R8_UNORM);
+  bridge.rr_hit_distance = Storage(DXGI_FORMAT_R16_FLOAT);
+  bridge.request = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  bridge.done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  bridge.process = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  Must(bridge.device->CreateFence(0, D3D11_FENCE_FLAG_NONE, IID_PPV_ARGS(bridge.fence.GetAddressOf())), "the fence");
+  std::atomic<bool> stop = false;
+  std::atomic<uint32_t> evaluations = 0;
+  std::atomic<uint32_t> hit_distances = 0;
+  std::thread helper([&] {
+    while (!stop.load()) {
+      if (WaitForSingleObject(bridge.request, 50) != WAIT_OBJECT_0) continue;
+      ++evaluations;
+      hit_distances += shared.rr_hit_distance_written;
+      shared.evaluated = 1;
+      shared.done_value = shared.value;
+      SetEvent(bridge.done);
+    }
+  });
+
+  auto& runtime = aa::internal::runtime;
+  static const twattila::light_bounce::SunDraw SUN = {.gbuffer_slot = 0, .camera_slot = 0};
+  const auto frame_target = Texture(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT, COLOUR);
+  const auto pass_settings = Settings(true);
+  const ComputeStage compute;
+  size_t compute_changed = 0;
+  const auto read_guides = [&] {
+    return Guides{.diffuse = Read<uint32_t>(bridge.diffuse_albedo.texture.Get()), .specular = Read<uint32_t>(bridge.specular_albedo.texture.Get()),
+                  .normals = Read<uint64_t>(bridge.normals.texture.Get()), .roughness = Read<uint8_t>(bridge.roughness.texture.Get())};
+  };
+  Guides sun_guides;
+  struct Options {
+    aa::Settings settings;
+    bool reflection_pass = true;           // Screen Space Reflections on
+    std::function<void()> water;           // the water's draws (default: the hook, then the planted water)
+    std::function<void()> before_pass;     // right before the reflection pass's hooks
+    std::function<void()> middle;          // between the hooks after the reflection draw and the rest of the frame
+    std::function<void()> after;           // drawn since
+    bool scaled = false;                   // DLSS 50 %
+    Vec eye = EYE;
+  };
+  const auto frame = [&](const Options& options) {
+    FrameScene& drawn = options.scaled ? half : full;
+    aa::Update(&swapchain, options.settings);
+    ssr::Update(true, false, 0);
+    {
       const std::unique_lock lock(runtime.mutex);
-      if (!aa::internal::PrepareSize(device.Get(), W, H, frame_settings.method)) {
+      runtime.uploads.clear();
+      runtime.uploads.push_back({.buffer = drawn.pass.camera.Get(), .camera = camera_at(options.eye)});
+      if (options.scaled) {
+        runtime.render_width = W / 2;
+        runtime.render_height = H / 2;
+      }
+    }
+    fill(drawn.bed);
+    context->CopyResource(depth_copy.Get(), gbuffer[3].Get());
+    context->OMSetRenderTargets(0, nullptr, read_only_dsv.Get());
+    std::array<ID3D11ShaderResourceView*, 4> views = {drawn.pass.views[0].Get(), drawn.pass.views[1].Get(), drawn.pass.views[2].Get(), depth_view.Get()};
+    context->PSSetShaderResources(0, 4, views.data());
+    context->PSSetConstantBuffers(0, 1, drawn.pass.camera.GetAddressOf());
+    renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawArguments> command = {
+        .cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}, .callback_data = &SUN};
+    aa::internal::OnSunDraw.template operator()<twattila::light_bounce::SunDraw>(command);
+    context->ClearState();
+    sun_guides = read_guides();
+    if (options.water) {
+      options.water();
+    } else {
+      const std::array<ID3D11Buffer*, 3> buffers = {nullptr, nullptr, lighting.Get()};
+      context->PSSetShaderResources(3, 1, depth_copy_view.GetAddressOf());
+      context->PSSetConstantBuffers(0, 3, buffers.data());
+      on_water_bed(RIVER);
+      context->ClearState();
+      fill(drawn.water);
+    }
+    // The next draw's constants, and the game's copy of the depth right after its last water draw.
+    context->UpdateSubresource(lighting.Get(), 0, nullptr, no_values.data(), 0, 0);
+    context->UpdateSubresource(sea_constants.Get(), 0, nullptr, no_values.data(), 0, 0);
+    context->CopyResource(depth_copy.Get(), gbuffer[3].Get());
+    if (options.reflection_pass) {
+      DrawPass(drawn.pass, ssr01.Get(), pass_settings.Get(),
+               [&] {
+                 if (options.before_pass) options.before_pass();
+                 twattila::rt_scene::OnReflectionDraw(&commands);
+                 compute.Bind();
+               },
+               [&] {
+                 twattila::rt_scene::OnReflectionDrawn(&commands);
+                 if (options.middle) options.middle();
+               });
+      compute_changed += compute.Changed();
+    }
+    if (options.after) options.after();
+    context->UpdateSubresource(lighting.Get(), 0, nullptr, lighting_values.data(), 0, 0);
+    context->UpdateSubresource(sea_constants.Get(), 0, nullptr, sea_values.data(), 0, 0);
+    compute.Bind();
+    {
+      const std::unique_lock lock(runtime.mutex);
+      if (!aa::internal::PrepareSize(device.Get(), W, H, options.settings.method)) {
         std::printf("FAIL setup: the frame's textures\n");
         std::exit(1);
       }
-      aa::internal::Apply(context.Get(), frame_target.Get(), false, twattila::upscaler_feed::ColorStage::TONE_MAPPED);
-    };
-    // What the guides are: water pixels not the water's; other pixels not the sun light draw's bytes.
-    const auto wrong_pixels = [&](const Guides& guides) {
-      std::array<size_t, 5> wrong = {};
-      for (size_t at = 0; at < scene.kind.size(); ++at) {
-        if (scene.kind[at] != WATER) {
-          wrong[4] += (guides.diffuse[at] == sun_guides.diffuse[at] && guides.specular[at] == sun_guides.specular[at]
-                       && guides.normals[at] == sun_guides.normals[at] && guides.roughness[at] == sun_guides.roughness[at])
-                          ? 0
-                          : 1;
+      aa::internal::Apply(context.Get(), frame_target.Get(), options.scaled, twattila::upscaler_feed::ColorStage::TONE_MAPPED);
+    }
+    compute_changed += compute.Changed();
+  };
+
+  // What the guides are against NVIDIA's blend in double: the bed's share `shares` (a value a pixel, the game's own; null:
+  // the forms'), the water's values from the G-buffer as it was drawn, the bed's the sun light draw's guides. Every other
+  // pixel: the sun light draw's bytes, but in `since` (drawn after the reflection pass).
+  struct Expected {
+    const Scene* scene = nullptr;
+    const std::vector<float>* shares = nullptr;
+    bool bed = true;
+    const std::vector<uint32_t>* motion = nullptr;  // Faded: RG16F
+    std::array<UINT, 4> since = {};                 // left, top, right, bottom
+  };
+  struct Judgement {
+    std::array<size_t, 7> wrong = {};  // the water's normals, roughness, diffuse, specular; other pixels; drawn since; form against game
+    size_t water = 0;
+    double least = 1., most = 0., slowest = 1e30, fastest = 0.;
+  };
+  const auto judge = [&](const Guides& guides, const Expected& expected) {
+    const auto normals = Read<uint32_t>(gbuffer[0].Get());
+    const auto colours = Read<uint32_t>(gbuffer[1].Get());
+    const auto materials = Read<uint32_t>(gbuffer[2].Get());
+    const auto depths = Read<uint32_t>(depth_copy.Get());
+    const auto hits = Read<uint16_t>(bridge.rr_hit_distance.texture.Get());
+    std::vector<Judgement> rows(H);
+    Parallel(H, [&](UINT y) {
+      Judgement& row = rows[y];
+      for (UINT x = 0; x < W; ++x) {
+        const size_t at = size_t{y} * W + x;
+        const Vec given_normal = {Half(static_cast<uint16_t>(guides.normals[at])), Half(static_cast<uint16_t>(guides.normals[at] >> 16)),
+                                  Half(static_cast<uint16_t>(guides.normals[at] >> 32))};
+        const bool inside = x < expected.scene->width && y < expected.scene->height;
+        const Vec ray = PixelRay(x + 0.5, y + 0.5, expected.scene->width, expected.scene->height);
+        const Vec to_eye = Normal(Add({}, ray, -1.));
+        if (x >= expected.since[0] && x < expected.since[2] && y >= expected.since[1] && y < expected.since[3]) {
+          row.wrong[5] += ((guides.diffuse[at] & 0xFFu) >= 127u && (guides.diffuse[at] & 0xFFu) <= 128u && (guides.specular[at] & 0xFFFFFFu) == 0u
+                           && guides.roughness[at] == 255u && Dot(given_normal, to_eye) >= 0.999 && hits[at] == 0x7BFFu)
+                              ? 0
+                              : 1;
           continue;
         }
-        const uint32_t packed = scene.normal[at];
-        const Vec normal = Normal({(packed & 255u) / 255. * 2. - 1., ((packed >> 8) & 255u) / 255. * 2. - 1., ((packed >> 16) & 255u) / 255. * 2. - 1.});
-        const Vec given = {Half(static_cast<uint16_t>(guides.normals[at])), Half(static_cast<uint16_t>(guides.normals[at] >> 16)),
-                           Half(static_cast<uint16_t>(guides.normals[at] >> 32))};
-        wrong[0] += Dot(normal, given) >= 0.999 ? 0 : 1;
-        wrong[1] += guides.roughness[at] == 8 ? 0 : 1;  // 0.03
-        wrong[2] += (guides.diffuse[at] & 0xFFFFFFu) == 0u ? 0 : 1;
-        // The bed's reflectance is 0: any of water's (F0 0.02) is not.
-        wrong[3] += (guides.specular[at] & 0xFFu) >= 5u ? 0 : 1;
+        if (!inside || ((materials[at] >> 24) & 4u) == 0u) {
+          row.wrong[4] += (guides.diffuse[at] == sun_guides.diffuse[at] && guides.specular[at] == sun_guides.specular[at]
+                           && guides.normals[at] == sun_guides.normals[at] && guides.roughness[at] == sun_guides.roughness[at])
+                              ? 0
+                              : 1;
+          continue;
+        }
+        ++row.water;
+        const auto channel = [](uint32_t texel, int k) { return ((texel >> (8 * k)) & 255u) / 255.; };
+        const Vec normal = Normal({channel(normals[at], 0) * 2. - 1., channel(normals[at], 1) * 2. - 1., channel(normals[at], 2) * 2. - 1.});
+        const double n_dot_v = Dot(normal, to_eye);
+        const double reflectance = channel(colours[at], 3);
+        const uint32_t bed_depth = expected.scene->bed_depth_stencil[at] & 0xFFFFFFu;
+        const auto z_of = [](uint32_t depth) { return 1. / (1. - (depth & 0xFFFFFFu) / 16777215.); };
+        const double form = FormShare(reflectance, ray, z_of(depths[at]), z_of(bed_depth), n_dot_v);
+        const double share = expected.shares != nullptr ? (*expected.shares)[at] : form;
+        row.wrong[6] += std::abs(share - form) <= 0.01 ? 0 : 1;
+        row.least = std::min(row.least, share);
+        row.most = std::max(row.most, share);
+        const double weight = expected.bed && bed_depth != 0xFFFFFFu ? (std::clamp(share, 0., 1.) * 0.2 + 0.01) / 0.27 : 0.;
+        double constant = 0.;
+        if (expected.motion != nullptr) {
+          const uint32_t texel = (*expected.motion)[at];
+          const double moved = std::hypot(Half(static_cast<uint16_t>(texel)), Half(static_cast<uint16_t>(texel >> 16)));
+          row.slowest = std::min(row.slowest, moved);
+          row.fastest = std::max(row.fastest, moved);
+          constant = std::min(moved, 1.);
+        }
+        bool diffuse = true;
+        bool specular = true;
+        for (int k = 0; k < 3; ++k) {
+          const double f0 = SpecularAlbedo(reflectance * channel(materials[at], k), reflectance * channel(materials[at], 1), WATER_ROUGHNESS, n_dot_v);
+          const double water_specular = f0 + (5. / 255. - f0) * constant;
+          diffuse = diffuse && std::abs(channel(guides.diffuse[at], k) - weight * channel(sun_guides.diffuse[at], k)) <= 2. / 255.;
+          specular = specular && std::abs(channel(guides.specular[at], k) - (water_specular + (channel(sun_guides.specular[at], k) - water_specular) * weight)) <= 2. / 255.;
+        }
+        row.wrong[0] += Dot(normal, given_normal) >= 0.999 ? 0 : 1;
+        row.wrong[1] += std::abs(guides.roughness[at] / 255. - (WATER_ROUGHNESS + (sun_guides.roughness[at] / 255. - WATER_ROUGHNESS) * weight)) <= 2. / 255. ? 0 : 1;
+        row.wrong[2] += diffuse ? 0 : 1;
+        row.wrong[3] += specular ? 0 : 1;
       }
-      return wrong;
+    });
+    Judgement all;
+    for (const Judgement& row : rows) {
+      for (size_t index = 0; index < all.wrong.size(); ++index) all.wrong[index] += row.wrong[index];
+      all.water += row.water;
+      all.least = std::min(all.least, row.least);
+      all.most = std::max(all.most, row.most);
+      all.slowest = std::min(all.slowest, row.slowest);
+      all.fastest = std::max(all.fastest, row.fastest);
+    }
+    return all;
+  };
+  // >= 99.9 % of the water in each guide, the share's span, no other pixel.
+  const auto report = [&](const std::string& name, const Judgement& j, bool extra, const std::string& extra_text, bool must_fail) {
+    const size_t allowed = j.water / 1000;
+    const bool passed = j.water > 100000 && j.least < 0.1 && j.most > 0.6 && std::ranges::all_of(std::span(j.wrong).first(4), [&](size_t wrong) { return wrong <= allowed; })
+                        && j.wrong[4] == 0 && j.wrong[5] == 0 && extra;
+    Bar(passed, must_fail,
+        std::format("{}: water {} (allowed off {}), off: normals {}, roughness {}, diffuse {}, specular {}; other pixels {}, drawn since {}; the bed's share {:.3f} to "
+                    "{:.3f}, form off the truth by > 0.01 at {}; {}",
+                    name, j.water, allowed, j.wrong[0], j.wrong[1], j.wrong[2], j.wrong[3], j.wrong[4], j.wrong[5], j.least, j.most, j.wrong[6], extra_text));
+  };
+  const auto finite_hits = [&] {
+    const auto texels = Read<uint16_t>(bridge.rr_hit_distance.texture.Get());
+    return static_cast<size_t>(std::ranges::count_if(texels, [](uint16_t texel) { return texel != 0x7BFF; }));
+  };
+  aa::Update(&swapchain, settings);
+  if (!aa::internal::PrepareDevice(device.Get())) {
+    std::printf("FAIL setup: anti_aliasing's objects\n");
+    std::exit(1);
+  }
+  const auto late_shader = runtime.objects.rr_late_guides;
+  const auto late_mutant = [&](const std::string& old_text, const std::string& new_text) {
+    const auto code = Mutant("aa_rr_guides.cs_5_0.hlsl", "cs_5_0", old_text, new_text, "#define TW_RR_LATE\n");
+    Must(device->CreateComputeShader(code.data(), code.size(), nullptr, runtime.objects.rr_late_guides.ReleaseAndGetAddressOf()), "a mutant");
+  };
+  if (rounds > 0) {
+    const auto query = [](D3D11_QUERY kind) {
+      const D3D11_QUERY_DESC desc = {.Query = kind};
+      ComPtr<ID3D11Query> made;
+      Must(device->CreateQuery(&desc, made.GetAddressOf()), "a query");
+      return made;
     };
-    const auto report = [&](const char* name, const std::array<size_t, 5>& wrong, bool extra, const std::string& extra_text, bool must_fail) {
-      Bar(wrong == std::array<size_t, 5>{} && extra, must_fail,
-          std::format("{}: pixels wrong: water normals {}, roughness {}, diffuse {}, specular {}, other pixels {}; {}", name, wrong[0], wrong[1], wrong[2],
-                      wrong[3], wrong[4], extra_text));
+    const auto disjoint = query(D3D11_QUERY_TIMESTAMP_DISJOINT);
+    const std::array<ComPtr<ID3D11Query>, 2> stamps = {query(D3D11_QUERY_TIMESTAMP), query(D3D11_QUERY_TIMESTAMP)};
+    constexpr int REPEATS = 8;
+    // Milliseconds of one `work` (0: a disjoint clock).
+    const auto gpu_ms = [&](const std::function<void()>& work) {
+      context->Begin(disjoint.Get());
+      context->End(stamps[0].Get());
+      for (int repeat = 0; repeat < REPEATS; ++repeat) work();
+      context->End(stamps[1].Get());
+      context->End(disjoint.Get());
+      D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock = {};
+      while (context->GetData(disjoint.Get(), &clock, sizeof(clock), 0) == S_FALSE) Sleep(0);
+      std::array<UINT64, 2> ticks = {};
+      for (size_t index = 0; index < 2; ++index) context->GetData(stamps[index].Get(), &ticks[index], sizeof(UINT64), 0);
+      return clock.Disjoint ? 0. : 1000. * static_cast<double>(ticks[1] - ticks[0]) / static_cast<double>(clock.Frequency) / REPEATS;
     };
-    const auto finite_hits = [&] {
-      const auto texels = Read<uint16_t>(bridge.rr_hit_distance.texture.Get());
-      return static_cast<size_t>(std::ranges::count_if(texels, [](uint16_t texel) { return texel != 0x7BFF; }));
-    };
-    aa::Update(&swapchain, settings);
-    if (!aa::internal::PrepareDevice(device.Get())) {
-      std::printf("FAIL setup: anti_aliasing's objects\n");
-      std::exit(1);
+    std::map<std::string, std::vector<double>> times;
+    for (int round = 0; round < rounds; ++round) {
+      for (const bool wet : {true, false}) {
+        frame({.settings = settings, .water = (wet ? std::function<void()>() : [&] { fill(full.bed); })});
+        const std::string view = wet ? "water in view" : "no water";
+        times[view + ", the late guides (Apply)"].push_back(gpu_ms([&] {
+          aa::internal::WriteGuides(context.Get(), {full.pass.views[0].Get(), full.pass.views[1].Get(), full.pass.views[2].Get()}, nullptr, nullptr, depth_view.Get());
+        }));
+        if (wet) {
+          const std::array<ID3D11Buffer*, 3> buffers = {nullptr, nullptr, lighting.Get()};
+          context->PSSetShaderResources(3, 1, depth_copy_view.GetAddressOf());
+          context->PSSetConstantBuffers(0, 3, buffers.data());
+          times[view + ", the bed's copies (the first water draw)"].push_back(gpu_ms([&] {
+            runtime.objects.water_bed.frame = UINT64_MAX;
+            on_water_bed(RIVER);
+          }));
+          context->ClearState();
+        }
+        for (const bool asked : {round % 2 == 0, round % 2 != 0}) {
+          times[view + (asked ? ", the reflection pass with its hits" : ", the reflection pass without")].push_back(gpu_ms([&] {
+            DrawPass(full.pass, ssr01.Get(), pass_settings.Get(), [&] { ssr::OnReflectionDraw(&commands, ssr::internal::DEPTH_SLOT, true, asked); },
+                     [&] { ssr::OnReflectionDrawn(&commands, asked ? bridge.rr_hit_distance.uav.Get() : nullptr, false); });
+          }));
+        }
+      }
     }
-
-    frame(settings, true, {});  // Ray Reconstruction starts: the next frame's pass gives its hits
-    report("B6 its first frame", wrong_pixels(read_guides()), evaluations == 1 && hit_distances == 1 && bridge.reconstructing && finite_hits() == 0,
-           std::format("a hit distance given {}, finite {}", hit_distances.load(), finite_hits()), false);
-    frame(settings, true, {});
-    report("B6 Screen Space Reflections on", wrong_pixels(read_guides()), hit_distances == 2 && finite_hits() > 100000,
-           std::format("hit distances finite at {} pixels", finite_hits()), false);
-    frame(settings, false, {});
-    report("B6 Screen Space Reflections off (no pass)", wrong_pixels(read_guides()), hit_distances == 3 && finite_hits() == 0,
-           std::format("hit distances finite at {} pixels (bar 0)", finite_hits()), false);
-    {
-      auto faded = settings;
-      faded.water_guide = aa::WATER_GUIDE_FADED;
-      frame(faded, true, {});
-      report("B6 Faded water guide", wrong_pixels(read_guides()), true, "", false);
-    }
-    {
-      // The rays' own write (RewriteGuides): the guides stay as it left them, whatever the G-buffer holds after.
-      Guides rewritten;
-      frame(settings, true, [&] {
-        aa::RewriteGuides(context.Get());
-        rewritten = read_guides();
-        fill(bed);
-      });
-      Bar(read_guides() == rewritten && !(rewritten == sun_guides), false, "B6 after RewriteGuides nothing is written again");
-    }
-    {
-      auto off = settings;
-      off.late_guides = false;
-      frame(off, true, {});
-      report("M4 late_guides off, today's (B6)", wrong_pixels(read_guides()), true, "", true);
-      Bar(read_guides() == sun_guides, false, "B8 late_guides off: the sun light draw's bytes, as before");
-    }
-    {
-      auto dlss = settings;
-      dlss.ray_reconstruction = false;
-      const auto before = read_guides();
-      bridge.guides = false;
-      bridge.hit_distance_fill = false;
-      const uint32_t given = hit_distances;
-      const uint32_t asked = evaluations;
-      frame(dlss, true, {});
-      Bar(read_guides() == before && hit_distances == given && evaluations == asked + 1, false,
-          "B8 without Ray Reconstruction: no guide written, no hit distance given");
-      const size_t finite = finite_hits();
-      frame(dlss, true, {});
-      Bar(!ssr::internal::runtime.objects.hit_rtv || ssr::internal::runtime.hit_distance_frame != ssr::internal::runtime.frame, false,
-          std::format("B8 without Ray Reconstruction the pass gives no hits (texture as it was: {})", finite == finite_hits()));
+    for (auto& [name, values] : times) {
+      std::ranges::sort(values);
+      std::printf("TIME %s: median %.4f ms (10 %% %.4f, 90 %% %.4f, %zu rounds)\n", name.c_str(), values[values.size() / 2], values[values.size() / 10],
+                  values[values.size() * 9 / 10], values.size());
     }
     stop.store(true);
     helper.join();
     bridge.shared = nullptr;
+    return;
   }
+  const Expected planted = {.scene = &scene};
+
+  frame({.settings = settings});  // Ray Reconstruction starts: the next frame's pass gives its hits
+  report("B6 its first frame", judge(read_guides(), planted), evaluations == 1 && hit_distances == 1 && bridge.reconstructing && finite_hits() == 0,
+         std::format("a hit distance given {}, finite {}", hit_distances.load(), finite_hits()), false);
+  frame({.settings = settings});
+  report("B6 Screen Space Reflections on", judge(read_guides(), planted), hit_distances == 2 && finite_hits() > 100000,
+         std::format("hit distances finite at {} pixels", finite_hits()), false);
+  frame({.settings = settings, .reflection_pass = false});
+  report("B6 Screen Space Reflections off (no pass)", judge(read_guides(), planted), hit_distances == 3 && finite_hits() == 0,
+         std::format("hit distances finite at {} pixels (bar 0)", finite_hits()), false);
+  {
+    // The rays' own write (RewriteGuides) at the reflection pass: the water alone, which they read; the blend after it.
+    size_t blended = 0;
+    frame({.settings = settings, .middle = [&] {
+             aa::RewriteGuides(context.Get());
+             const Guides own = read_guides();
+             for (size_t at = 0; at < scene.kind.size(); ++at) {
+               blended += scene.kind[at] != WATER || ((own.diffuse[at] & 0xFFFFFFu) == 0u && own.roughness[at] == 8u) ? 0 : 1;
+             }
+           }});
+    report("B6 after RewriteGuides", judge(read_guides(), planted), blended == 0, std::format("water pixels blended before the rays {}", blended), false);
+  }
+
+  // B9: the game's own water shaders.
+  for (const auto& [hash, name] : std::array<std::pair<uint32_t, const char*>, 4>{
+           {{RIVER, "the river's"}, {PLANE, "the battle plane's"}, {SEA, "the battle sea's"}, {CAMPAIGN_SEA, "the campaign sea's"}}}) {
+    const GameWater shader = LoadWater(game_shaders, hash);
+    std::vector<float> shares(size_t{W} * H, 0.f);
+    size_t broken = 0;
+    {
+      std::array<std::vector<std::array<float, 4>>, 2> lights;
+      for (const bool lit : {false, true}) {
+        fill(full.bed);
+        context->CopyResource(depth_copy.Get(), gbuffer[3].Get());
+        constexpr std::array<float, 4> ZERO = {};
+        context->ClearRenderTargetView(water_targets[3].Get(), ZERO.data());
+        draw_water(shader, (lit ? white_view : black_view).Get(), {});
+        lights[lit ? 1 : 0] = Read<std::array<float, 4>>(light.Get());
+      }
+      for (size_t at = 0; at < shares.size(); ++at) {
+        for (int k = 0; k < 3; ++k) shares[at] += (lights[1][at][k] - lights[0][at][k]) / 3.f;
+        broken += std::isfinite(shares[at]) ? 0 : 1;
+      }
+    }
+    const Expected by_game = {.scene = &scene, .shares = &shares};
+    const Options drawn = {.settings = settings, .water = [&] { draw_water(shader, white_view.Get(), [&] { on_water_bed(hash); }); }};
+    frame(drawn);
+    report(std::format("B9 {} own shader {:08X}", name, hash), judge(read_guides(), by_game), broken == 0, std::format("not finite {}", broken), false);
+    if (hash == RIVER) {
+      late_mutant("RrSpecularAlbedo(colour.a * material.rgb, water_roughness, n_dot_v)", "RrSpecularAlbedo((float3)WATER_F0, water_roughness, n_dot_v)");
+      frame(drawn);
+      report("M8 a reflection strength of 0.02 at the river (B9)", judge(read_guides(), by_game), true, "", true);
+      late_mutant("(1.f - fresnel * min(4.f * height, 1.f))", "1.f");
+      frame(drawn);
+      report("M10 no Fresnel in the bed's share (B9)", judge(read_guides(), by_game), true, "", true);
+      runtime.objects.rr_late_guides = late_shader;
+      Options water_only = drawn;
+      water_only.settings.water_guide = aa::WATER_GUIDE_WATER_ONLY;
+      frame(water_only);
+      const Guides given = read_guides();
+      report("M9 Water Only, no bed (B9)", judge(given, by_game), true, "", true);
+      report("B9 Water Only gives the water alone", judge(given, {.scene = &scene, .shares = &shares, .bed = false}), true, "black diffuse albedo", false);
+    }
+  }
+
+  // B10: a rectangle drawn after the reflection pass, 5 m from the camera, over water, armour and sky.
+  {
+    constexpr std::array<UINT, 4> SINCE = {1300, 500, 2900, 1700};
+    std::array<size_t, 3> under = {};
+    for (UINT y = SINCE[1]; y < SINCE[3]; ++y) {
+      for (UINT x = SINCE[0]; x < SINCE[2]; ++x) ++under[scene.kind[size_t{y} * W + x]];
+    }
+    const Options since = {.settings = settings, .after = [&] {
+      context->OMSetRenderTargets(0, nullptr, dsv.Get());
+      const D3D11_DEPTH_STENCIL_DESC always_desc = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL, .DepthFunc = D3D11_COMPARISON_ALWAYS};
+      ComPtr<ID3D11DepthStencilState> always;
+      Must(device->CreateDepthStencilState(&always_desc, always.GetAddressOf()), "a depth state");
+      context->OMSetDepthStencilState(always.Get(), 0);
+      const D3D11_VIEWPORT viewport = {.TopLeftX = SINCE[0], .TopLeftY = SINCE[1], .Width = SINCE[2] - SINCE[0], .Height = SINCE[3] - SINCE[1], .MinDepth = 0.8f, .MaxDepth = 0.8f};
+      context->RSSetViewports(1, &viewport);
+      context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      context->VSSetShader(triangle.Get(), nullptr, 0);
+      context->Draw(3, 0);
+      context->ClearState();
+    }};
+    const Expected expected = {.scene = &scene, .since = SINCE};
+    frame(since);
+    report("B10 drawn after the reflection pass", judge(read_guides(), expected), under[SKY] > 1000 && under[WATER] > 1000 && under[SOLID] > 1000 && finite_hits() > 10000,
+           std::format("over sky {}, water {}, armour {}", under[SKY], under[WATER], under[SOLID]), false);
+    late_mutant("depth != pass_depth[id.xy]", "false");
+    frame(since);
+    report("M11 what was drawn since left out (B10)", judge(read_guides(), expected), true, "", true);
+    runtime.objects.rr_late_guides = late_shader;
+  }
+
+  // B11: below 100 %.
+  frame({.settings = settings, .scaled = true});
+  report("B11 DLSS 50 %", judge(read_guides(), {.scene = &half_scene}), finite_hits() > 10000, std::format("hit distances finite at {} pixels", finite_hits()), false);
+
+  // B12: the camera moved 5 cm to the side since the last frame.
+  {
+    auto faded = settings;
+    faded.water_guide = aa::WATER_GUIDE_FADED;
+    frame({.settings = faded, .eye = Add(EYE, RIGHT, 0.05)});
+    frame({.settings = faded});
+    const auto motion = Read<uint32_t>(bridge.motion.texture.Get());
+    const Judgement judged = judge(read_guides(), {.scene = &scene, .motion = &motion});
+    report("B12 Faded with a moving camera", judged, judged.slowest < 0.1 && judged.fastest > 1.,
+           std::format("the water's motion {:.3f} to {:.3f} pixels", judged.slowest, judged.fastest), false);
+  }
+
+  // B13: the rays' reflections in the reflection pass, the water left to the march; B15: the write into the shared target.
+  {
+    auto& rays = twattila::rt_scene::internal::runtime;
+    const auto plant = [&](bool water_traced) {
+      const std::unique_lock lock(rays.mutex);
+      rays.settings.reflections = true;
+      rays.settings.water_reflections = water_traced;
+      rays.traced_frame = rays.frame;
+      rays.reflected_frame = rays.frame;
+      rays.reflected = true;
+      rays.water_traced = water_traced;
+      twattila::rt_scene::internal::active.store(true);
+      constexpr std::array<float, 4> LIGHT = {1.f, 1.f, 1.f, 1.f};
+      constexpr std::array<float, 4> SEVEN = {7.f, 7.f, 7.f, 7.f};
+      context->ClearUnorderedAccessViewFloat(bridge.rt_reflection.uav.Get(), LIGHT.data());
+      context->ClearUnorderedAccessViewFloat(bridge.rr_hit_distance.uav.Get(), SEVEN.data());
+      bridge.hit_distance_written = true;
+      bridge.hit_distance_filled = false;
+      // The helper still reads the shared textures: a value its fence has reached, so the wait passes.
+      bridge.deferred = std::max<uint64_t>(bridge.fence->GetCompletedValue(), 1);
+      if (bridge.fence->GetCompletedValue() == 0) {
+        ComPtr<ID3D11DeviceContext4> context4;
+        Must(context.As(&context4), "ID3D11DeviceContext4");
+        Must(context4->Signal(bridge.fence.Get(), 1), "a signal");
+      }
+    };
+    bridge.rt_reflection = Storage(DXGI_FORMAT_R16G16B16A16_FLOAT);
+    uint64_t deferred_after = 1;
+    frame({.settings = settings, .before_pass = [&] { plant(false); }, .middle = [&] { deferred_after = bridge.deferred; }});
+    const auto mixed = Read<uint16_t>(bridge.rr_hit_distance.texture.Get());
+    size_t solid = 0, lost = 0, marched = 0, stale = 0;
+    for (size_t at = 0; at < mixed.size(); ++at) {
+      const float distance = Half(mixed[at]);
+      if (scene.kind[at] == SOLID) {
+        ++solid;
+        lost += distance == 7.f ? 0 : 1;
+      } else if (scene.kind[at] == WATER) {
+        marched += distance != 7.f && distance != SKY_DISTANCE ? 1 : 0;
+        stale += distance == 7.f ? 1 : 0;
+      }
+    }
+    Bar(solid > 100000 && lost == 0 && marched > 100000 && stale < 100, false,
+        std::format("B13 rays on armour, the march on water, one frame: of {} solid pixels {} lost the rays' distance; the march's hits on water {}, the rays' left there {}", solid,
+                    lost, marched, stale));
+    Bar(deferred_after == 0, false, "B15 the march's hits wait for the helper's reads of the shared target");
+    uint64_t deferred_kept = 0;
+    size_t kept_wrong = 1;
+    frame({.settings = settings, .before_pass = [&] { plant(true); }, .middle = [&] {
+             deferred_kept = bridge.deferred;
+             const auto kept = Read<uint16_t>(bridge.rr_hit_distance.texture.Get());
+             kept_wrong = static_cast<size_t>(std::ranges::count_if(kept, [](uint16_t texel) { return Half(texel) != 7.f; }));
+           }});
+    Bar(deferred_kept != 0 && kept_wrong == 0, false, std::format("B15 with the water traced too nothing is written ({} pixels) and nothing waits", kept_wrong));
+    const std::unique_lock lock(rays.mutex);
+    rays.settings.reflections = false;
+    rays.settings.water_reflections = false;
+    rays.reflected = false;
+    rays.water_traced = false;
+    twattila::rt_scene::internal::active.store(false);
+    bridge.deferred = 0;
+  }
+  Bar(compute_changed == 0, false, std::format("B14 the game's compute stage after the hooks and the upscaler: {} slots changed over all frames", compute_changed));
+
+  {
+    auto off = settings;
+    off.late_guides = false;
+    frame({.settings = off});
+    report("M4 late_guides off (B6)", judge(read_guides(), planted), true, "", true);
+    Bar(read_guides() == sun_guides, false, "B8 late_guides off: the sun light draw's bytes, as before");
+    Bar(!runtime.objects.water_bed.textures[0].texture, false, "B8 late_guides off: no copy of the bed kept");
+  }
+  {
+    auto dlss = settings;
+    dlss.ray_reconstruction = false;
+    const auto before = read_guides();
+    bridge.guides = false;
+    bridge.hit_distance_fill = false;
+    const uint32_t given = hit_distances;
+    const uint32_t asked = evaluations;
+    frame({.settings = dlss});
+    Bar(read_guides() == before && hit_distances == given && evaluations == asked + 1 && !runtime.objects.water_bed.textures[0].texture, false,
+        "B8 without Ray Reconstruction: no guide written, no hit distance given, no copy of the bed kept");
+    const size_t finite = finite_hits();
+    frame({.settings = dlss});
+    Bar(!ssr::internal::runtime.objects.hit_rtv || ssr::internal::runtime.hit_distance_frame != ssr::internal::runtime.frame, false,
+        std::format("B8 without Ray Reconstruction the pass gives no hits (texture as it was: {})", finite == finite_hits()));
+  }
+  stop.store(true);
+  helper.join();
+  bridge.shared = nullptr;
 }
+#endif  // TW_WATER_GUIDES_HELD
 
 #endif  // TW_WATER_GUIDES_BASE
 
@@ -1264,13 +1992,23 @@ int main(int argc, char** argv) {
     return 0;
   }
 #ifndef TW_WATER_GUIDES_BASE
-  if (argc < 3) {
-    std::printf("FAIL setup: tests.exe <repo root> <base csos' folder>\n");
+  if (argc < 4) {
+    std::printf("FAIL setup: tests.exe <repo root> <base csos' folder> <the game's .cso folder>\n");
     return 1;
   }
   repo_root = argv[1];
-  HitDistanceTests(argv[2]);
-  GuidesTests<aa::Settings>();
+#ifdef TW_WATER_GUIDES_HELD
+  if (argc > 5 && std::string(argv[4]) == "time") {
+    GuidesTests(argv[3], std::max(std::atoi(argv[5]), 1));
+    return failures;
+  }
+#endif
+  if (argc < 5) HitDistanceTests(argv[2]);
+#ifdef TW_WATER_GUIDES_HELD
+  GuidesTests(argv[3]);
+#else
+  std::printf("SKIPPED B6, B9-B12, B14, B15: this tree has no Settings::late_guides (the held hunks)\n");
+#endif
   std::printf("WATER GUIDES: %s (%d), peak private %.2f GB\n", failures == 0 ? "ALL PASSED" : "FAILED", failures, tw_test::PrivateGb(true));
 #endif
   return failures;

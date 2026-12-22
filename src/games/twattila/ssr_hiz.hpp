@@ -547,6 +547,12 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list, UINT depth_sl
   return true;
 }
 
+// Between the two: whether this draw's hits are Ray Reconstruction's too (OnReflectionDrawn writes them).
+inline bool HitsAsked() {
+  const std::unique_lock lock(internal::runtime.mutex);
+  return internal::runtime.drawing && internal::runtime.bound && internal::runtime.hit_distance;
+}
+
 // After it: the game's view back in the pyramid's place (which is written again next frame); with the hit target, the
 // game's targets back, the resolve, and Ray Reconstruction's hit distance into `hit_distance_target` (R16F, the display's
 // size, its top-left render size; `keep_rays`: it holds the ray-traced reflections' distances of this frame, kept where

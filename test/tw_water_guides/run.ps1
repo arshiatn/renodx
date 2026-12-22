@@ -1,12 +1,13 @@
-# What Ray Reconstruction gets for Attila's water without its ray-traced reflections (R-2405, R-2420; tests.cpp: its bars
-# B1-B8 and must-fail arms M1-M7). Builds tests.cpp twice: against this tree, and against -Base (the src folders of
-# 215aaff25: git archive of src\games\twattila, src\utils, src\shaders, src\mods) for "off" mode alone, whose digests
-# (the denoiser over 4 frames, both marches, no Ray Reconstruction) must be equal.
-# Needs a twattila build's include folder (-Include, by default build\twattila.include). Programs and the base's two
+# What Ray Reconstruction gets for Attila's water (R-2405, R-2420; tests.cpp: its bars B1-B15 and must-fail arms M1-M12).
+# Builds tests.cpp twice: against this tree, and against -Base (the src folders of 215aaff25: git archive of
+# src\games\twattila, src\utils, src\shaders, src\mods) for "off" mode alone, whose digests (the denoiser over 4 frames,
+# both marches, no Ray Reconstruction) must be equal.
+# Needs a twattila build's include folder (-Include, by default build\twattila.include) and the game's own shaders
+# (-GameShaders, the pack's .cso dump: B9 draws four of them; never in the repository). Programs and the base's two
 # shaders in -OutDir (by default the maintainer's excluded folder tools\tw\testbin\tw_water_guides). 3840 x 2160; on the
-# GPU under a shared ticket of tools\tw's GPU lock; -Warp (or RENODX_TW_TEST_WARP=1): WARP, no ticket; -NoLock: the
-# caller holds it. Builds go through tools\tw's build queue. Peak memory: the program's last line.
-param([string]$Base = '', [string]$Include = '', [string]$OutDir = '', [switch]$Warp, [switch]$NoLock, [switch]$NoBuild)
+# card under a shared ticket of tools\tw's GPU lock (about 2 min; never WARP); -NoLock: the caller holds it.
+# -Time <rounds>: no bars, the added passes' GPU time, alone (an exclusive ticket). Builds go through tools\tw's build queue. Peak memory: the program's last line.
+param([string]$Base = '', [string]$Include = '', [string]$OutDir = '', [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', [int]$Time = 0, [switch]$NoLock, [switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
@@ -35,7 +36,8 @@ function Build-Test([string]$Root, [string]$Exe, [string[]]$Define) {
 $newExe = Join-Path $OutDir 'water_guides.exe'
 $baseExe = Join-Path $OutDir 'water_guides_base.exe'
 if (-not $NoBuild) {
-  Build-Test $repairRoot $newExe @()
+  $held = @(Select-String -LiteralPath (Join-Path $repairRoot 'src\games\twattila\anti_aliasing.hpp') -Pattern 'inline void KeepWaterBed\(').Count
+  Build-Test $repairRoot $newExe $(if ($held) { @('/DTW_WATER_GUIDES_HELD=1') } else { @() })
   Build-Test $Base $baseExe @('/DTW_WATER_GUIDES_BASE=1')
   foreach ($shader in 'ssr00_0x66006BEA', 'ssr01_0x47D75349') {
     $cso = Join-Path $OutDir "base_cso\$($shader.Substring(6)).cso"
@@ -46,16 +48,20 @@ if (-not $NoBuild) {
 }
 
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
 $failed = @()
-if ($Warp -or $env:RENODX_TW_TEST_WARP -eq '1') {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif (-not $NoLock) {
+if ($env:RENODX_TW_TEST_WARP -eq '1') { throw 'not on WARP: this test runs on the graphics card' }
+if (-not $NoLock) {
   Import-Module (Join-Path $tools 'lab\GpuLock.psm1') -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_water_guides (GPU)' -Kind shared -SettleS 0
+  $record = $(if ($Time) { Enter-GpuLock -Script $PSCommandPath -Note 'tw_water_guides (GPU time)' }
+              else { Enter-GpuLock -Script $PSCommandPath -Note 'tw_water_guides (GPU)' -Kind shared -SettleS 0 -NeedVramGb 4 -NeedRamGb 6 })
 }
 try {
-  & $newExe $repairRoot (Join-Path $OutDir 'base_cso') | Tee-Object -FilePath (Join-Path $OutDir 'last_run.txt')
+  if ($Time) {
+    & $newExe $repairRoot (Join-Path $OutDir 'base_cso') $GameShaders 'time' $Time | Tee-Object -FilePath (Join-Path $OutDir 'last_time.txt')
+    if ($LASTEXITCODE -ne 0) { throw "tests.exe: exit $LASTEXITCODE" }
+    return
+  }
+  & $newExe $repairRoot (Join-Path $OutDir 'base_cso') $GameShaders | Tee-Object -FilePath (Join-Path $OutDir 'last_run.txt')
   if ($LASTEXITCODE -ne 0) { $failed += "tests.exe: exit $LASTEXITCODE" }
   $new = @(& $newExe 'off' | Where-Object { $_ -match '^OFF ' })
   $old = @(& $baseExe 'off' | Where-Object { $_ -match '^OFF ' })
@@ -65,7 +71,6 @@ try {
   if ($same -ne 8 -or $new.Count -ne 8 -or $old.Count -ne 8 -or $distinct -lt 4) { $failed += 'B8 off mode differs from the base' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }
 if ($failed.Count) {
   $failed | ForEach-Object { "FAIL $_" }
