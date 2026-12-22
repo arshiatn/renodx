@@ -31,10 +31,14 @@ if ($control_defines) {
   Write-Warning "CONTROL BUILD (tests only, never a player's): $env:RENODX_TW_CONTROL_DEFINES"
   Set-Content -Path "$out\CONTROL_BUILD.txt" -Value "CONTROL BUILD (tests only): $env:RENODX_TW_CONTROL_DEFINES"
 }
-# A shader that fails to compile fails the build (no helper with an older shader header).
+# A shader that fails to compile fails the build (no helper with an older shader header). Each -Fh header's array name (-Vn)
+# is kept by its file name for kernels.cpp below. RENODX_SHADER_CACHE set (lab builds only, never a release): the folder of
+# a caching dxc.exe that gives the compiler's own bytes.
+$kernels = [ordered]@{}
 function Dxc {
-  & "$root\bin\dxc.exe" @args @control_defines
+  & $(if ($env:RENODX_SHADER_CACHE) { "$env:RENODX_SHADER_CACHE\dxc.exe" } else { "$root\bin\dxc.exe" }) @args @control_defines
   if ($LASTEXITCODE -ne 0) { throw "dxc failed (exit $LASTEXITCODE): $($args -join ' ')" }
+  $kernels[[IO.Path]::GetFileName($args[[Array]::IndexOf($args, '-Fh') + 1])] = $args[[Array]::IndexOf($args, '-Vn') + 1]
 }
 # NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/RTXDI-Library: commit
 # b67f61cd0bfa6792acbf5429bb29a68ee5cdd808) for ReSTIR GI's boiling filter and PT DI when it sits unmodified in
@@ -595,13 +599,59 @@ $null = $blue.AppendLine('}  // namespace twattila::dlaa_helper::blue_noise')
 # and a hash of the output as the PE timestamp (lld-link, clang-cl's linker here). The sources go to clang-cl relative
 # to the tree (from the tree's folder, objects and exe into $out): clang-cl names each anonymous namespace by a hash of
 # the main file's path as given, which -ffile-prefix-map does not change.
+$cxx = @('/nologo', '-std:c++20', '/O2', '/MT', '/EHsc', '/DWIN32', '/D_WINDOWS', '-DNOMINMAX',
+  '/Brepro', "/clang:-ffile-prefix-map=$root=.", "/clang:-ffile-prefix-map=$out=out",
+  '-D_ITERATOR_DEBUG_LEVEL=0', "-imsvc$root\include", "-imsvc$root\external\reshade", "-imsvc$root\external\DLSS\include",
+  "-imsvc$root\external\Streamline\include") + $nvapi_include + $omm_include + $aftermath_include + $fsr_include + $xess_include + $nrd_include + $nrd_defines + $recorder_include + $control_defines
 Push-Location $root
-& "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo -std:c++20 /O2 /MT /EHsc /DWIN32 /D_WINDOWS -DNOMINMAX `
-  /Brepro "/clang:-ffile-prefix-map=$root=." "/clang:-ffile-prefix-map=$out=out" `
-  -D_ITERATOR_DEBUG_LEVEL=0 "-imsvc$root\include" "-imsvc$root\external\reshade" "-imsvc$root\external\DLSS\include" `
-  "-imsvc$root\external\Streamline\include" @nvapi_include @omm_include @aftermath_include @fsr_include @xess_include @nrd_include @nrd_defines @recorder_include @control_defines "/I$out" `
-  "$("$PSScriptRoot".Substring("$root".Length + 1))\main.cpp" @regir_cpp "/Fo$out/" "/Fe$out\renodx-tw-dlaa64.exe" /link /SUBSYSTEM:WINDOWS /Brepro `
-  $ngx_lib @nvapi_library @nrd_library d3d11.lib d3d12.lib dxgi.lib shell32.lib version.lib user32.lib advapi32.lib wintrust.lib crypt32.lib dbghelp.lib `
-  delayimp.lib /DELAYLOAD:dxgi.dll /DELAYLOAD:d3d11.dll /DELAYLOAD:d3d12.dll
-Pop-Location
-if ($LASTEXITCODE -ne 0) { throw "renodx-tw-dlaa64.exe failed to build (clang-cl exit $LASTEXITCODE)" }
+try {
+  # RTXDI's C++ first: a lab build's caching compilers (build_cache) write the shaders' headers at the first clang-cl call.
+  & "C:\Program Files\LLVM\bin\clang-cl.exe" @cxx /c @regir_cpp "/Fo$out/"
+  if ($LASTEXITCODE -ne 0) { throw "RTXDI's C++ failed to build (clang-cl exit $LASTEXITCODE)" }
+  # The shaders' bytes compile in an object of their own (R-2592), kernels.cpp, made here from the headers above: main.cpp
+  # finds in kernels\, before $out, headers of the same names that only declare each array with its size (its sizeof), so a
+  # C++ change reads none of the bytes' 180 MB of text. A new shader needs only its Dxc line and its #include. /Gw: the
+  # linker drops an array that nothing reads.
+  New-Item -ItemType Directory -Force "$out\kernels" | Out-Null
+  Remove-Item "$out\kernels\*"  # rt_d3d12.hpp asks __has_include
+  Add-Type -TypeDefinition @'
+using System;
+using System.IO;
+using System.Threading.Tasks;
+public static class ShaderHeaders {
+  static int Digit(byte c) { return c <= '9' ? c - '0' : (c | 32) - 'a' + 10; }
+  // Each header's array (dxc -Fh: 0x and two digits a byte, the file's last braces) into kernels\<header>.bin; their sizes.
+  public static int[] Extract(string folder, string[] headers) {
+    var sizes = new int[headers.Length];
+    Parallel.For(0, headers.Length, new ParallelOptions { MaxDegreeOfParallelism = 4 }, i => {
+      byte[] text = File.ReadAllBytes(folder + "\\" + headers[i]);
+      int at = Array.LastIndexOf(text, (byte)'{');
+      var bytes = new byte[(text.Length - at) / 5];
+      for (; text[at] != '}'; ++at) {
+        if (text[at] == 'x') bytes[sizes[i]++] = (byte)(Digit(text[at + 1]) * 16 + Digit(text[at + 2]));
+      }
+      // A shader container names its own size in bytes at 24.
+      if (BitConverter.ToInt32(bytes, 24) != sizes[i]) throw new InvalidDataException(headers[i] + " holds no whole shader container");
+      Array.Resize(ref bytes, sizes[i]);
+      File.WriteAllBytes(folder + "\\kernels\\" + headers[i] + ".bin", bytes);
+    });
+    return sizes;
+  }
+}
+'@
+  $headers = @($kernels.Keys)
+  $sizes = [ShaderHeaders]::Extract($out, $headers)
+  $source = for ($i = 0; $i -lt $headers.Count; ++$i) {
+    [IO.File]::WriteAllText("$out\kernels\$($headers[$i])", "extern const unsigned char $($kernels[$headers[$i]])[$($sizes[$i])];`n")
+    "#include `"kernels/$($headers[$i])`"`nconst unsigned char $($kernels[$headers[$i]])[] = {`n#embed `"kernels/$($headers[$i]).bin`"`n};`n"
+  }
+  [IO.File]::WriteAllText("$out\kernels.cpp", -join $source)
+  & "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo /c /O2 /MT /Gw /Brepro -Wno-c23-extensions "/clang:-ffile-prefix-map=$out=out" "$out\kernels.cpp" "/Fo$out/"
+  if ($LASTEXITCODE -ne 0) { throw "kernels.cpp failed to build (clang-cl exit $LASTEXITCODE)" }
+  & "C:\Program Files\LLVM\bin\clang-cl.exe" @cxx @($regir_cpp -notlike '*.cpp') "/I$out\kernels" "/I$out" "$("$PSScriptRoot".Substring("$root".Length + 1))\main.cpp" `
+    @($regir_cpp -like '*.cpp' | ForEach-Object { "$out\$([IO.Path]::GetFileNameWithoutExtension($_)).obj" }) "$out\kernels.obj" `
+    "/Fo$out/" "/Fe$out\renodx-tw-dlaa64.exe" /link /SUBSYSTEM:WINDOWS /Brepro `
+    $ngx_lib @nvapi_library @nrd_library d3d11.lib d3d12.lib dxgi.lib shell32.lib version.lib user32.lib advapi32.lib wintrust.lib crypt32.lib dbghelp.lib `
+    delayimp.lib /DELAYLOAD:dxgi.dll /DELAYLOAD:d3d11.dll /DELAYLOAD:d3d12.dll
+  if ($LASTEXITCODE -ne 0) { throw "renodx-tw-dlaa64.exe failed to build (clang-cl exit $LASTEXITCODE)" }
+} finally { Pop-Location }
