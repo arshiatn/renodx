@@ -27,8 +27,8 @@
 //    meets one);
 //  - [OURS] 22b the local lights' picks are ReGIR's or the sum's (PickTorchLight, PickLocalLight), not power-sampled; they
 //    are taken at every surface wherever the trace has their list, whatever Torch Light in Path-Traced GI says;
-//  - [OURS] 45 the primary's face normal is the plane through its neighbours' positions, or not known (PtFaceNormal), until
-//    R-2381's own from the G-buffer pass;
+//  - [OURS] 45 the primary has no face rule until step P-1 brings its F0 (RAB_GetGBufferSurface); then where F0 is not 0, by
+//    the plane through its neighbours' positions (PtFaceNormal), until R-2381's own normal from the G-buffer pass;
 //  - [OURS] 43 a local light's shadow ray ends LIGHT_CLEARANCE short of it (rt_lights.hlsli: the game's lamps stand inside
 //    their own meshes), until R-2379;
 //  - [OURS] 40 the sky's light is scaled at the surface its ray left (SkyCalibration), and a shift that moves that surface
@@ -98,7 +98,7 @@ struct RAB_Surface {
   float3 origin;          // where its rays (its sun and torch rays too) leave on the side the path came from
   float3 behind;          // where they leave on the other side (through a leaf, cloth or sail; toward a sun behind it)
   float3 normal;          // facing that side
-  float3 face_normal;     // its triangle's own, facing that side; 0: not known
+  float3 face_normal;     // a path surface's triangle's own, facing that side; 0: no face rule (every primary surface's)
   float3 view_direction;  // toward the camera or the vertex before
   float3 albedo;          // the G-buffer's base colour at the primary surface, HitAlbedo's at a path's
   float roughness;        // the primary surface's (the G-buffer's guide)
@@ -340,6 +340,7 @@ int RAB_TranslateLightIndex(uint index, bool current_to_previous) {
 }
 
 // The pixel's face: the plane through its neighbours' positions, facing `eye`, where all four lie on it; else 0, not known.
+// Tests only until the primary surface has its reflection strength (RAB_GetGBufferSurface).
 // [OURS] 45, until R-2381's rt_geo_normal: NVIDIA's G-buffer holds the triangle's own normal
 // (spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_Surface.hlsli:130), the game's
 // none, only the normal map's.
@@ -395,7 +396,13 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
   }
   if (position.w <= 0.f) return RAB_EmptySurface();
   surface.position = position.xyz;
-  surface.face_normal = PtFaceNormal(pixel, position, eye, neighbours);
+#if defined(CONTROL_FIRST_FACE_RULE)
+  surface.face_normal = PtFaceNormal(pixel, position, eye, neighbours);  // tests only: NVIDIA's rule at the primary surface too
+#endif
+  // [OURS] 45: no face rule at the primary surface until its reflection strength is known here (step P-1: then where it is
+  // not 0). NVIDIA's own (RAB_Surface.hlsli:316) asks every surface, with the triangle's normal in its G-buffer. The game
+  // gives grass an upright normal on standing cards: that light is meant for the normal, not for the card, and the rule took
+  // 23 to 30 % of it on a day field (design_recheck_5, M6). A path's surfaces keep the rule.
   surface.view_direction = normalize(eye - position.xyz);
   surface.origin = position.xyz + (planar ? surface.normal : surface.view_direction) * SurfaceOffset(position.w);
   surface.behind = position.xyz - surface.normal * SurfaceOffset(position.w);

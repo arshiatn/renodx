@@ -7729,7 +7729,21 @@ class RtScene12 {
 #endif
         // The radiance cache once a frame: filled (from the prepared light, else last frame's colour; with the guides each
         // cell's owner), resolved (the owners' base colours).
-        if (cache_frame_ != frame) {
+#if defined(RENODX_RECORDER)
+        // RENODX_TW_TEST_CELLS_STILL=<n> (tests only): from a play's nth held frame on the cache stays as it is. A cell's base
+        // colour is one pixel's, taken from another quarter of the pixels in each of four frames (rt_cache_fill.cs_6_5.hlsl), so
+        // a held picture's bounce light turns with them, and a path kept over frames brings the colour it once met.
+        static const uint32_t still_from = [] {
+          std::array<wchar_t, 16> value = {};
+          return (GetEnvironmentVariableW(L"RENODX_TW_TEST_CELLS_STILL", value.data(), static_cast<DWORD>(value.size())) != 0)
+                     ? static_cast<uint32_t>(std::max(_wtoi(value.data()), 0))
+                     : 0u;
+        }();
+        const bool cells_still = still_from != 0 && cache_filled_ && playback_.held_frames >= still_from;
+#else
+        constexpr bool cells_still = false;
+#endif
+        if (cache_frame_ != frame && !cells_still) {
           const bool from_light = (flags & PATH_LIGHT) != 0;
           const uint32_t fill_width = (from_light ? constants.bounce_width : width) / 2 + 1;
           const uint32_t fill_height = (from_light ? constants.bounce_height : height) / 2 + 1;
