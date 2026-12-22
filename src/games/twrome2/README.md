@@ -22,8 +22,7 @@ Fixed:
 - VFX Brightness reaches 15 more kinds of fire, smoke, blood and arrows (shader model 3.0 / 4.1 and lower qualities); the
   Lens Flare slider reaches the ghosts of the game's HDR flare.
 - **Blood Splash brightness** moves every blood effect: stabs, slashes, punches, wounds and big hits stayed darker than arrow blood.
-- **Ray-Traced AO works with the in-game SSAO off** (every graphics preset but the top one); it did nothing there. GT-VBAO still needs
-  the in-game SSAO on.
+- **Ray-Traced AO and GT-VBAO work with the in-game SSAO off** (every graphics preset but the top one); they did nothing there.
 - With the game's own shadows off, fences, nets and tents have their holes in ray-traced shadows, AO, bounce light and reflections
   (they were solid boards).
 - The army flags on the campaign map and the banner poles in battle cast their shadow again with ray-traced shadows.

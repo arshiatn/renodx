@@ -31,6 +31,7 @@
 #include "../twattila/draw_dispatch.hpp"
 #include "../twattila/graphics_hooks.hpp"
 #include "../twwarhammer2/rt_outside_view_world_kept_gs.h"
+#include "../twattila/ao_at_sun.hpp"
 #include "../twattila/ao_pass.hpp"
 #include "../twattila/light_bounce.hpp"
 // Fewer Driver Waits (the constant buffer ring): compiled here, its row Attila's only.
@@ -1571,6 +1572,12 @@ constexpr std::array<twattila::ao_pass::AmbientOcclusionDraw, 1> AO_DRAWS = {{
     {.shader_hash = 0x1ED22F9C, .bitmask = __ao_bitmask01, .upsample = __ao_upsample01, .resolve = __ao_resolve01,
      .denoise = __ao_denoise01, .blurs = {0x41894C1F, 0x7DDD84A3}},  // ssao01, its blurs (the shared round's census)
 }};
+// The same shaders at the sun draws in the frames without that pass (twattila/ao_at_sun.hpp: the in-game SSAO off,
+// every graphics preset's but the top one).
+constexpr std::array<uint32_t, 1> GAME_AO_PASSES = {0x1ED22F9C};
+constexpr twattila::ao_pass::AmbientOcclusionDraw AO_AT_SUN_DRAW = {
+    .bitmask = __ao_at_sun_bitmask, .upsample = __ao_at_sun_upsample, .resolve = __ao_at_sun_resolve,
+    .denoise = __ao_at_sun_denoise, .frame_offset = offsetof(ShaderInjectData, ssao_frame)};
 
 // Its camera constants at their places in Attila's camera_VS_PS (frame_history::AttilaCamera) for the
 // screen-space shadows and the AO filter (destination, source, bytes).
@@ -1637,8 +1644,9 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 39> MOTION_SHADERS =
 // ui/3dui/models/default/army_banner_flag_*) are the only ones of Rome II's 14337 with rigid material 29, and the traces'
 // rigidtextureblendwind draws (95A90798, its low-quality twin B08CD963) have exactly their index counts (3456 / 3672 /
 // 4212): tools/tw/rome2/par_r2_rmv2_census.txt. rigidtextureblend (54FB9355 / EBB7BFED, material 30) also draws ships'
-// damage parts: solid. In the main view the traces draw the banners only as 3D UI after the tone mapper (no capture); the game's
-// shadow pass draws the campaign's flags and the battle banners' poles, and the rays take them there (SCENE_SHADERS' cascade_keep).
+// damage parts: solid. In the main view the traces draw the banners only as 3D UI after the tone mapper (no capture);
+// the game's shadow pass draws the campaign's flags and the battle banners' poles, and the rays take them there
+// (SCENE_SHADERS' cascade_keep).
 float rays_banner_light_row = 0.f;
 // Rarer Objects in the Rays (Experimental): the scene's families drawn in no trace (level B: SCENE_SHADERS' held_row).
 float rays_untraced_casters_row = 1.f;
@@ -1720,13 +1728,14 @@ constexpr std::array<twattila::rt_scene::SceneShader, 46> SCENE_SHADERS = {{
     {.hash = 0x3E086AFB, .capture_shader = __rt_capture_rigid_lq, .rows_shader = __motion_record_rigid_lq,
      .cut_out_shader = __rt_capture_rigid_cut_out_lq, .alpha_cutoff = 0.35f},
     {.hash = 0x54FB9355, .capture_shader = __rt_capture_rigid_blend_sm3_a, .rows_shader = __motion_record_rigid_blend_sm3_a},
-    // The banners the game shadows but draws after the tone mapper (ATN's traces: the campaign's army flags, 14 draws in 8; the poles in
-    // battle, 52 in 5): from its shadow pass alone, every triangle kept, as Warhammer II's 7DF335FF. One vertex shader for the main
-    // and the shadow pass (vs30_main = vs30_shadow), TEXCOORD0 the world. every_draw: their instances' rows come from a dynamic buffer
-    // outside a draw's key. The poles' shader also draws ships' damage parts in the main view: the row above.
-    // test/tw_rome2_banners.
+    // The banners the game shadows but draws after the tone mapper (ATN's traces: the campaign's army flags, 14 draws
+    // in 8; the poles in battle, 52 in 5): from its shadow pass alone, every triangle kept, as Warhammer II's 7DF335FF.
+    // One vertex shader for the main and the shadow pass (vs30_main = vs30_shadow), TEXCOORD0 the world. every_draw:
+    // their instances' rows come from a dynamic buffer outside a draw's key. The poles' shader also draws ships' damage
+    // parts in the main view: the row above. Test: test/tw_rome2_banners.
     {.hash = 0x54FB9355, .dynamic = true, .cascade_keep = __rt_outside_view_world_kept, .every_draw = true},
-    {.hash = 0x95A90798, .dynamic = true, .thin_row = &rays_banner_light_row, .cascade_keep = __rt_outside_view_world_kept, .every_draw = true},
+    {.hash = 0x95A90798, .dynamic = true, .thin_row = &rays_banner_light_row,
+     .cascade_keep = __rt_outside_view_world_kept, .every_draw = true},
     {.hash = 0xEBB7BFED, .capture_shader = __rt_capture_rigid_blend_sm3_b, .rows_shader = __motion_record_rigid_blend_sm3_b},
     {.hash = 0xB08CD963, .capture_shader = __rt_capture_rigid_blend_wind_sm3_b, .rows_shader = __motion_record_rigid_blend_wind_sm3_b, .thin_row = &rays_banner_light_row},
     {.hash = 0xD4D9A7CE, .capture_shader = __rt_capture_grass_d4d9, .dynamic = true, .foliage = true, .grass = true},
@@ -1999,8 +2008,8 @@ constexpr std::array<twattila::sun_replace_maps::AtlasSunShader, 40> ATLAS_SUN_S
 // skins' translucency lobe twice).
 // diffuse_rule 1: the skin model's 24 (skinlm), which light the G-buffer's colour as it is, no square (light_bounce.hlsli).
 // ao_slot: the game's ambient occlusion (s_ssao) in the single-sample builds. With the in-game SSAO off (every preset but the top
-// one) its pass is not drawn, and the rays' AO goes in here (rt_scene OnSunDraw). None: 2D77EEF9 and 820C7A2D, which read no
-// AO, and the game's MSAA builds (no rays there).
+// one) its pass is not drawn, and GT-VBAO (ao_at_sun.hpp) or the rays' AO (rt_scene OnSunDraw) goes in here. None:
+// 2D77EEF9 and 820C7A2D, which read no AO, and the game's MSAA builds (no rays there).
 using twattila::light_bounce::AMBIENT_SECOND_CUBE;
 constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {{
     {.shader_hash = 0x0AF04E16, .standard = true, .sun_direction = 0, .ao_slot = 4},
@@ -2110,7 +2119,7 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
     rays_aa.method = 0.f;
   }
   auto rt_settings = twattila::rt_scene::SettingsOf(rt_sliders, rays_aa, shader_injection.light_bounce_strength);
-  // The banners from the shadow pass (SCENE_SHADERS' cascade_keep): the rays' sun shadow replaces the maps they were in.
+  // The banners from the shadow pass (SCENE_SHADERS' cascade_keep): the rays' sun shadow replaces their maps.
   rt_settings.casters_out_of_view = rt_settings.sun_shadows;
   // Ray-traced sun shadows replace Bend's too (one shadow method, as Attila's): the sun draws' mask from the rays alone.
   auto sss_settings = twattila::feature_settings::SssSettings(sss_sliders);
@@ -2143,6 +2152,7 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   shader_injection.ssao_frame =
       twattila::ao_pass::Update(shader_injection.ssao_mode >= 1.f && shader_injection.rt_ambient_alone == 0.f,
                                 shader_injection.ssao_temporal != 0.f, shader_injection.ssao_scale, shader_injection.ssao_denoise != 0.f);
+  twattila::ao_at_sun::Update(shader_injection.ssao_mode >= 1.f && shader_injection.rt_ambient_alone == 0.f);
   // After the at-start tests' thread (one writer at a time).
   if (!at_start_done.load()) return;
   twattila::engine_code::Update(engine_code_row != 0.f, twattila::engine_code::Game::ROME2, false, false, false, false, false, false, model_detail.scale);
@@ -2195,7 +2205,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .ao_tooltip = "Soft shadows in corners and where objects meet the ground.\n"
                   "Game's SSAO: everything counts as solid, so soldiers and trees get dark halos.\n"
                   "GT-VBAO (Ground Truth AO with a visibility bitmask): objects have a thickness, so light gets behind\n"
-                  "thin ones. Both need in-game SSAO on.\n"
+                  "thin ones. With in-game MSAA it needs in-game SSAO on.\n"
                   "RTAO: from rays through the scene, in place of the game's. Needs an upscaler.\n"
                   "ReSTIR GI: Global Illumination's paths bring the sky's light in place of the game's ambient;\n"
                   "turns it on below. Needs an upscaler.",
@@ -2786,6 +2796,7 @@ bool AttachAddon() {
   twattila::test_hooks::Install(&settings, true);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::light_bounce::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ao_pass::OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(twattila::ao_at_sun::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::screen_space_shadows::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::anti_aliasing::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ssr_hiz::OnDestroyDevice);
@@ -2846,6 +2857,8 @@ bool AttachAddon() {
 
   renodx::mods::swapchain::Use(DLL_PROCESS_ATTACH, &shader_injection);
 
+  // Before every other hook of the sun draws, and before the replacements (ao_at_sun.hpp Install).
+  twattila::ao_at_sun::Install({.game_passes = GAME_AO_PASSES, .pass = &AO_AT_SUN_DRAW}, LIGHT_BOUNCE_DRAWS);
   renodx::mods::shader::Use(DLL_PROCESS_ATTACH, custom_shaders, &shader_injection);
   twattila::draw_dispatch::Use(DLL_PROCESS_ATTACH);
   // Before the Light Bounce's (its callback draws the sun draw again).
@@ -2893,9 +2906,9 @@ bool AttachAddon() {
                                       sizeof(shader_injection), __fg_hdr10);
   // The ambient occlusion pass before ray tracing's (its result multiplied after), as Attila.
   twattila::ao_pass::Install(AO_DRAWS, &shader_injection, sizeof(shader_injection));
-  // The sun's per-frame atlas (8192 square R32; 2048 x 1024 at the in-game Shadows 1 and 2) is the map Ray-Traced Shadows Only
-  // skips the casters of and the banners come from, never the kept baked map (4096 square R16, also bound at the sun draws: its
-  // downsample draws only now and then, A2 trace_09).
+  // The sun's per-frame atlas (8192 square R32; 2048 x 1024 at the in-game Shadows 1 and 2) is the map Ray-Traced
+  // Shadows Only skips the casters of and the banners come from, never the kept baked map (4096 square R16, also bound
+  // at the sun draws: its downsample draws only now and then, A2 trace_09).
   twattila::rt_scene::Host rt_host = twattila::rt_scene::TW_HOST;
   rt_host.cascade_target = [](const D3D11_TEXTURE2D_DESC& desc) {
     return desc.ArraySize == 1 && desc.Width >= 1024 && desc.Format == DXGI_FORMAT_R32_TYPELESS;
@@ -2909,8 +2922,8 @@ bool AttachAddon() {
   rt_host.scene_release = true;
   // The sun shaders read their AO as the whole view, also below 100% (view_share::WHOLE_TEXTURES' s_ssao): ours has the render's size.
   rt_host.sun_ao_whole_view = true;
-  // The shadow pass's banners (cascade_keep): world positions from the game's own constants; that pass comes before the G-buffer (all
-  // 13 traces with a banner in it).
+  // The shadow pass's banners (cascade_keep): world positions from the game's own constants; that pass comes before the
+  // G-buffer (all 13 traces with a banner in it).
   rt_host.cascade_world = true;
   rt_host.cascade_last_view = true;
   twattila::rt_scene::Install(SCENE_SHADERS, AO_DRAWS, rt_host);
@@ -2966,6 +2979,7 @@ void DetachAddon() {
   twattila::pass_timing::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::light_bounce::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ao_pass::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ao_at_sun::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::screen_space_shadows::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::anti_aliasing::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ssr_hiz::OnDestroyDevice);
@@ -2991,6 +3005,7 @@ void DetachAddon() {
   twattila::shadow_pass::Uninstall();
   twattila::sun_replace_maps::Uninstall();
   twattila::light_bounce::Uninstall();
+  twattila::ao_at_sun::Uninstall();
   twattila::ao_pass::Uninstall();
   twattila::rt_scene::Uninstall();
   twattila::screen_space_shadows::SetExtraOcclusion(nullptr);

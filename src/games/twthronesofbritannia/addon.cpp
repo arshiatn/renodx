@@ -31,6 +31,7 @@
 #include "../twattila/draw_dispatch.hpp"
 #include "../twattila/graphics_hooks.hpp"
 #include "../twattila/anti_aliasing.hpp"
+#include "../twattila/ao_at_sun.hpp"
 #include "../twattila/ao_pass.hpp"
 #include "../twattila/ao_readers.hpp"
 #include "../twattila/engine_code.hpp"
@@ -242,7 +243,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = [] {
   texts.ao_tooltip = "Soft shadows in corners and where objects meet the ground.\n"
                      "Game's SSAO: everything counts as solid, so soldiers and trees get dark halos.\n"
                      "GT-VBAO (Ground Truth AO with a visibility bitmask): objects have a thickness, so light gets behind\n"
-                     "thin ones. Both need in-game SSAO on.\n"
+                     "thin ones. With in-game MSAA it needs in-game SSAO on.\n"
                      "RTAO: from rays through the scene, in place of both. Needs an upscaler.\n"
                      "ReSTIR GI: Global Illumination's paths bring the sky's light in place of the game's ambient;\n"
                      "turns it on below. Needs an upscaler.";
@@ -1354,6 +1355,12 @@ constexpr std::array<twattila::ao_pass::AmbientOcclusionDraw, 1> AO_DRAWS = {{
     {.shader_hash = 0xBD389EF1, .bitmask = __ao_bitmask, .upsample = __ao_upsample, .resolve = __ao_resolve,
      .denoise = __ao_denoise, .blurs = {0xB4026AF2, 0x6203C824}},  // ssao00, its blur_x and blur_y
 }};
+// The same shaders at the sun draws in the frames without that pass (twattila/ao_at_sun.hpp: the in-game SSAO off,
+// every graphics preset's but the top one).
+constexpr std::array<uint32_t, 1> GAME_AO_PASSES = {0xBD389EF1};
+constexpr twattila::ao_pass::AmbientOcclusionDraw AO_AT_SUN_DRAW = {
+    .bitmask = __ao_at_sun_bitmask, .upsample = __ao_at_sun_upsample, .resolve = __ao_at_sun_resolve,
+    .denoise = __ao_at_sun_denoise, .frame_offset = offsetof(ShaderInjectData, ssao_frame)};
 
 // The AO's readers after the sun draws (twattila/ao_readers.hpp): the environment pass's builds (ssr00 - ssr05), s_ssao at t7, as Attila's.
 constexpr std::array<twattila::ao_readers::AoReader, 6> AO_READERS = {{
@@ -1677,8 +1684,8 @@ constexpr std::array<uint32_t, 4> FULL_DEPTH_SHADERS = {0x2823783C, 0xF1CA8DC6, 
 // their sun colour as their shadowed twins take theirs (SunDraw::shadowless; the skins' translucency lobe twice).
 // diffuse_rule 1: the skin model's 24 (skinlm), which light the G-buffer's colour as it is, no square (light_bounce.hlsli).
 // ao_slot: the game's ambient occlusion (s_ssao) in the single-sample builds. With the in-game SSAO off (every preset but the top
-// one) its pass is not drawn, and the rays' AO goes in here (rt_scene OnSunDraw). None: 9ECED7F8 and DCD5E5BA, which read no
-// AO, and the game's MSAA builds (no rays there).
+// one) its pass is not drawn, and GT-VBAO (ao_at_sun.hpp) or the rays' AO (rt_scene OnSunDraw) goes in here. None:
+// 9ECED7F8 and DCD5E5BA, which read no AO, and the game's MSAA builds (no rays there).
 using twattila::light_bounce::AMBIENT_SECOND_CUBE;
 constexpr std::array<twattila::light_bounce::SunDraw, 50> LIGHT_BOUNCE_DRAWS = {{
     {.shader_hash = 0x1B10DDD8, .standard = true, .ao_slot = 4},
@@ -1824,6 +1831,7 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   shader_injection.ssao_frame =
       twattila::ao_pass::Update(shader_injection.ssao_mode >= 1.f && shader_injection.rt_ambient_alone == 0.f,
                                 shader_injection.ssao_temporal != 0.f, shader_injection.ssao_scale, shader_injection.ssao_denoise != 0.f);
+  twattila::ao_at_sun::Update(shader_injection.ssao_mode >= 1.f && shader_injection.rt_ambient_alone == 0.f);
   // After the at-start tests' thread (one writer at a time).
   if (!at_start_done.load()) return;
   twattila::engine_code::Update(engine_code_row != 0.f, twattila::engine_code::Game::THRONES, render_lists_row != 0.f, false, false, false, false, false,
@@ -2434,6 +2442,7 @@ bool AttachAddon() {
   twattila::test_hooks::Install(&settings, false);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::light_bounce::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ao_pass::OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(twattila::ao_at_sun::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::screen_space_shadows::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::smoke_map::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::anti_aliasing::OnDestroyDevice);
@@ -2489,6 +2498,8 @@ bool AttachAddon() {
 
   renodx::mods::swapchain::Use(DLL_PROCESS_ATTACH, &shader_injection);
 
+  // Before every other hook of the sun draws, and before the replacements (ao_at_sun.hpp Install).
+  twattila::ao_at_sun::Install({.game_passes = GAME_AO_PASSES, .pass = &AO_AT_SUN_DRAW}, LIGHT_BOUNCE_DRAWS);
   renodx::mods::shader::Use(DLL_PROCESS_ATTACH, custom_shaders, &shader_injection);
   twattila::draw_dispatch::Use(DLL_PROCESS_ATTACH);
   // The tests' clock first: the Light Bounce's callback draws the sun draws itself (none after it runs).
@@ -2617,6 +2628,7 @@ void DetachAddon() {
   renodx::utils::command_action::Unregister(OnSunDrawClock);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::light_bounce::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ao_pass::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ao_at_sun::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::screen_space_shadows::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::smoke_map::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::anti_aliasing::OnDestroyDevice);
@@ -2638,6 +2650,7 @@ void DetachAddon() {
   twattila::shadow_pass::Uninstall();
   twattila::light_bounce::Uninstall();
   twattila::ao_readers::Uninstall();
+  twattila::ao_at_sun::Uninstall();
   twattila::ao_pass::Uninstall();
   twattila::rt_scene::Uninstall();
   twattila::screen_space_shadows::SetExtraOcclusion(nullptr);

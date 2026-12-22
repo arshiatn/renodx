@@ -369,14 +369,22 @@ float4 GameAmbientOcclusion(float4 v0)
 // The addon's own shader (ao_bitmask.ps_5_0.hlsl, twattila/ao_pass.hpp draws it in this pass's place when the Visibility
 // Bitmask is on).
 // As Attila's: Radius in metres, Strength GT-VBAO's own (twattila/bitmask_ssao.hlsli).
+#if defined(AO_AT_SUN)
+// At the sun draw (twattila/ao_at_sun.hpp), the game's SSAO off: nothing sets b1 then. Its two numbers the bitmask
+// reads are the camera's own, as Attila's.
+#define g_AOResolution       g_screen_size.xy
+#define g_VerticalFieldOfView g_vertical_fov
+#endif
 #include "../../twattila/bitmask_ssao.hlsli"
 
 // Its later passes (twattila/ao_pass.hpp): AO_RESOLVE Temporal Smoothing (ao_resolve*.ps_5_0.hlsl), AO_DENOISE the
 // Denoiser (ao_denoise*.ps_5_0.hlsl), AO_UPSAMPLE into the game's target (ao_upsample*.ps_5_0.hlsl).
 void main(
   float4 v0 : SV_Position0,
+#if !defined(AO_AT_SUN)  // drawn with the addon's vertex shader, which writes the position alone
   float2 v1 : TEXCOORD0,
   float2 w1 : TEXCOORD1,
+#endif
   out float4 o0 : SV_Target0)
 {
 #if defined(AO_RESOLVE)

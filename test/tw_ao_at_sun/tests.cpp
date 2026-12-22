@@ -30,7 +30,12 @@
 //    CutOutTexture), as the shadow pass's does; CONTROL: another G-buffer pixel shader's draw does not.
 // T13 the rows against the game's own bytes: each sun build's AO slot is where its s_ssao is bound (none where it has none or reads a
 //    multisampled G-buffer), each reader's too, and each cut-out shader samples s_diffuse_map at t0 and discards.
+// T14 the builds at the sun draw read neither the game's SSAO constants (b1: nothing sets them with it off) nor its quad's texture
+//    coordinates.
 // The same file built on the tree before the change (run.ps1 -Tree) has to fail T1, T2, T3, T10, T12 and T13.
+// Rome II and Thrones of Britannia (run.ps1 -Game): their own builds, sun rows and install lines, T1 to T11 and T14 (Rome II has no
+// reader beside the sun draws: no T10; neither has a sky build). Their rows against the game's bytes and their cut-outs:
+// tw_sun_draw_ao, tw_rome2_thrones_masks_blood. With their add-on before it (-Revision a57123d98) T1, T2, T7 and T8 have to fail.
 // tests.exe <frames.txt> <addon.cpp> <the game's dumped csos folders (the packs'; blood.pack's)>
 #include <windows.h>
 #include <d3d11_1.h>
@@ -60,7 +65,14 @@
 #include "src/games/twattila/ao_pass.hpp"
 #include "src/games/twattila/ao_readers.hpp"
 #include "src/games/twattila/rt_scene.hpp"
+#if defined(AO_GAME_ROME2)
+#include "src/games/twrome2/shared.h"
+#elif defined(AO_GAME_THRONES)
+#include "src/games/twthronesofbritannia/shared.h"
+#else
 #include "src/games/twattila/shared.h"
+#define AO_GAME_ATTILA
+#endif
 #include "test/tw_particle_history/mock_reshade.hpp"
 #if __has_include("src/games/twattila/ao_at_sun.hpp")
 #include "src/games/twattila/ao_at_sun.hpp"
@@ -95,9 +107,22 @@ namespace {
 constexpr UINT WIDTH = 3840;
 constexpr UINT HEIGHT = 2160;
 constexpr std::array<UINT, 2> VIEW = {2560, 1440};  // a 67 % render scale
+#if defined(AO_GAME_ROME2)
+constexpr uint32_t GAME_AO = 0x1ED22F9C;   // ssao01
+constexpr uint32_t SUN = 0x0AF04E16;       // s_ssao at t4
+constexpr uint32_t SKIN_SUN = 0x4C4B1D0F;  // s_ssao at t6
+constexpr UINT SKIN_AO_SLOT = 6;
+#elif defined(AO_GAME_THRONES)
+constexpr uint32_t GAME_AO = 0xBD389EF1;   // ssao00
+constexpr uint32_t SUN = 0x1B10DDD8;       // s_ssao at t4
+constexpr uint32_t SKIN_SUN = 0x2A84FFA0;  // s_ssao at t5
+constexpr UINT SKIN_AO_SLOT = 5;
+#else
 constexpr uint32_t GAME_AO = 0xBD389EF1;            // ssao00
 constexpr uint32_t SUN = 0xC64DB947;                // directionallight slm, s_ssao at t4 (the trace of 2026-12-16)
 constexpr uint32_t SKIN_SUN = 0x39BCCAB9;           // skinlm, s_ssao at t5
+constexpr UINT SKIN_AO_SLOT = 5;
+#endif
 constexpr uint32_t READER = 0x47D75349;             // the environment pass, s_ssao at t7
 constexpr uint32_t SHADOW_CUT_OUT = 0xF79BFB14;     // rigidcommon ps30_shadow_alpha_test
 constexpr uint32_t COMPUTE_AO = 0x5EED0003;
@@ -137,6 +162,7 @@ struct Tables {
   std::vector<twattila::ao_readers::AoReader> readers;
   std::vector<uint32_t> cut_outs;
   bool whole_view = false;
+  bool at_sun = false;  // the AO at the sun draws installed before the replacements, and told of every frame
 };
 
 std::string Block(const std::string& text, const std::string& name, const std::string& end) {
@@ -148,7 +174,10 @@ std::string Block(const std::string& text, const std::string& name, const std::s
 Tables ReadTables(const std::string& path) {
   const std::vector<uint8_t> bytes = ReadFile(path);
   const std::string text(bytes.begin(), bytes.end());
-  Tables tables = {.whole_view = text.find("host.sun_ao_whole_view = true;") != std::string::npos};
+  Tables tables = {.whole_view = text.find("host.sun_ao_whole_view = true;") != std::string::npos,
+                   .at_sun = text.find("ao_at_sun::Install({.game_passes = GAME_AO_PASSES, .pass = &AO_AT_SUN_DRAW}, LIGHT_BOUNCE_DRAWS);")
+                                 < text.find("  renodx::mods::shader::Use(DLL_PROCESS_ATTACH")
+                             && text.find("ao_at_sun::Update(shader_injection.ssao_mode >= 1.f && shader_injection.rt_ambient_alone == 0.f);") != std::string::npos};
   const auto number = [](const std::string& row, const std::string& field, UINT missing) {
     std::smatch match;
     return std::regex_search(row, match, std::regex("\\." + field + " = ([0-9]+)")) ? static_cast<UINT>(std::stoul(match[1])) : missing;
@@ -186,7 +215,6 @@ const SunDraw& Row(uint32_t shader_hash) {
 
 // The slot the game's bytes read their AO at, whatever the row says (T13 holds both to the bytes).
 constexpr UINT SUN_AO_SLOT = 4;
-constexpr UINT SKIN_AO_SLOT = 5;
 constexpr UINT READER_AO_SLOT = 7;
 
 ComPtr<ID3D11Device> device;
@@ -530,7 +558,9 @@ void Present(const Rows& rows) {
   settings.ssao_temporal = rows.temporal ? 1.f : 0.f;
   settings.ssao_denoise = rows.denoise ? 1.f : 0.f;
   settings.ssao_resolution = rows.resolution;
+#if defined(AO_GAME_ATTILA)
   settings.ssao_sky = rows.sky ? 1.f : 0.f;
+#endif
   settings.ssao_scale = ao::ResolutionScale(rows.resolution);
   twattila::dlaa_bridge::bridge.reconstructing = rows.reconstructing;
   settings.ssao_frame = ao::Update(rows.wanted, rows.temporal, settings.ssao_scale, rows.denoise, rows.sky, rays.ambient != nullptr);
@@ -588,7 +618,7 @@ void BindSun(const Scene& scene, std::array<UINT, 2> view, UINT slot, ID3D11Shad
   samplers.fill(linear_wrap.Get());
   context->PSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
   std::array<ID3D11Buffer*, 7> constants;
-  constants.fill(scene.ao_constants.Get());
+  constants.fill(scene.lighting.Get());  // b1 too: the game's SSAO constants are not there with it off
   constants[row.camera_slot] = scene.camera.Get();
   constants[row.lighting_slot] = scene.lighting.Get();
   context->PSSetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
@@ -726,7 +756,9 @@ void TestVbao(const Recorded& recorded) {
   SamePicture("T1", scene, WHOLE, {}, (name + "plain, a white 1 x 1 at t4").c_str(), white);
   SamePicture("T1", scene, WHOLE, {.temporal = true, .denoise = true}, (name + "Temporal Smoothing and the Denoiser").c_str(), white);
   SamePicture("T1", scene, WHOLE, {.temporal = true, .denoise = true, .resolution = 2.f}, (name + "half resolution").c_str(), white);
+#if defined(AO_GAME_ATTILA)
   SamePicture("T1", scene, WHOLE, {.temporal = true, .denoise = true, .sky = true}, (name + "Sky Light Through Openings").c_str(), white);
+#endif
   SamePicture("T1", scene, WHOLE, {.temporal = true, .denoise = true, .reconstructing = true}, (name + "under Ray Reconstruction").c_str(), white);
   SamePicture("T2", scene, WHOLE, {}, (name + "nothing bound at t4").c_str(), nullptr);
   // A second sun draw of the frame, another build at another slot: the same texture, no second pass.
@@ -735,7 +767,7 @@ void TestVbao(const Recorded& recorded) {
     Present({});
     const auto first = SunRead(scene, WHOLE, SUN, SUN_AO_SLOT, white);
     const auto second = SunRead(scene, WHOLE, SKIN_SUN, SKIN_AO_SLOT, white);
-    Check(first && first.Get() != white && first == second, "T2 %sa second sun draw (39BCCAB9, t5) of the frame reads the first's texture", name.c_str());
+    Check(first && first.Get() != white && first == second, "T2 %sa second sun draw (%08X, t%u) of the frame reads the first's texture", name.c_str(), SKIN_SUN, SKIN_AO_SLOT);
   }
   const Scene scaled = MakeScene(recorded, VIEW);
   history::render_width = VIEW[0];
@@ -795,13 +827,15 @@ void TestRays(const Recorded& recorded) {
 #endif
     }
     // T10 with the rays' AO.
-    Present({.wanted = false});
-    const auto sun_read = SunRead(scene, view, SUN, SUN_AO_SLOT, scene.white.srv.Get());
-    BindSun(scene, view, READER_AO_SLOT, scene.white.srv.Get(), Row(SUN));
-    ComPtr<ID3D11ShaderResourceView> during;
-    Command(READER, QUAD, [&] { during = AtSlot(READER_AO_SLOT); });
-    Check(during == sun_read && during != scene.white.srv && AtSlot(READER_AO_SLOT) == scene.white.srv, "T10 the environment pass (47D75349, t7) at %s reads the rays' AO, the game's view back after it",
-          scaled ? "67 %" : "100 %");
+    if (!tables.readers.empty()) {
+      Present({.wanted = false});
+      const auto sun_read = SunRead(scene, view, SUN, SUN_AO_SLOT, scene.white.srv.Get());
+      BindSun(scene, view, READER_AO_SLOT, scene.white.srv.Get(), Row(SUN));
+      ComPtr<ID3D11ShaderResourceView> during;
+      Command(READER, QUAD, [&] { during = AtSlot(READER_AO_SLOT); });
+      Check(during == sun_read && during != scene.white.srv && AtSlot(READER_AO_SLOT) == scene.white.srv, "T10 the environment pass (47D75349, t7) at %s reads the rays' AO, the game's view back after it",
+            scaled ? "67 %" : "100 %");
+    }
     // T4: the rays' AO in the game's pass's target already (ambient_frame).
     if (!scaled) {
       Present({.wanted = false});
@@ -898,7 +932,7 @@ void TestRules(const Recorded& recorded) {
   });
   untouched("GT-VBAO not wanted", [] {}, {.wanted = false});
   // T10 with GT-VBAO.
-  {
+  if (!tables.readers.empty()) {
     Restart();
     Present({});
     const auto sun_read = SunRead(scene, WHOLE, SUN, SUN_AO_SLOT, white);
@@ -1092,6 +1126,29 @@ void TestBytes(std::span<char* const> folders) {
         tables.cut_outs.size());
 }
 
+// T14.
+void TestInputs() {
+#if AO_AT_SUN_THERE
+  for (const auto& [name, code] : {std::pair{"bitmask", std::span(__ao_at_sun_bitmask)}, std::pair{"upsample", std::span(__ao_at_sun_upsample)},
+                                   std::pair{"resolve", std::span(__ao_at_sun_resolve)}, std::pair{"denoise", std::span(__ao_at_sun_denoise)}}) {
+    ComPtr<ID3D11ShaderReflection> reflection;
+    Require(SUCCEEDED(D3DReflect(code.data(), code.size(), IID_ID3D11ShaderReflection, reinterpret_cast<void**>(reflection.GetAddressOf()))), "a build's reflection");
+    D3D11_SHADER_DESC desc = {};
+    reflection->GetDesc(&desc);
+    bool game_constants = false;
+    for (UINT index = 0; index < desc.BoundResources; ++index) {
+      D3D11_SHADER_INPUT_BIND_DESC bind = {};
+      reflection->GetResourceBindingDesc(index, &bind);
+      game_constants = game_constants || (bind.Type == D3D_SIT_CBUFFER && bind.BindPoint == 1);
+    }
+    D3D11_SIGNATURE_PARAMETER_DESC input = {};
+    reflection->GetInputParameterDesc(0, &input);
+    Check(!game_constants && desc.InputParameters == 1 && input.SystemValueType == D3D_NAME_POSITION, "T14 the %s build at the sun draw: b1 read: %d (bar 0), %u inputs (bar 1, the position)", name,
+          game_constants ? 1 : 0, desc.InputParameters);
+  }
+#endif
+}
+
 std::vector<Recorded> ReadFrames(const std::string& path) {
   std::vector<Recorded> frames;
   std::ifstream list(path);
@@ -1114,25 +1171,45 @@ int Run(int argc, char** argv) {
   const std::vector<Recorded> frames = ReadFrames(argv[1]);
   Require(frames.size() >= 2, "two recorded frames");
   tables = ReadTables(argv[2]);
-  Require(tables.sun_draws.size() == 50, "Attila's 50 sun draws");
+  Require(tables.sun_draws.size() == 50, "the add-on's 50 sun draws");
   MakeDevice();
   std::printf("     the D3D11 debug layer: %s\n", debug_layer ? "on" : "not there");
 
   // As the add-on's DllMain: the AO at the sun draws first, then the rays', the AO pass, the readers and the cut-outs.
   static constexpr std::array<uint32_t, 1> GAME_PASSES = {GAME_AO};
+#if defined(AO_GAME_ROME2)
+  static constexpr std::array<ao::AmbientOcclusionDraw, 1> AO_DRAWS = {{
+      {.shader_hash = GAME_AO, .bitmask = __ao_bitmask01, .upsample = __ao_upsample01, .resolve = __ao_resolve01, .denoise = __ao_denoise01},
+  }};
+#elif defined(AO_GAME_THRONES)
+  static constexpr std::array<ao::AmbientOcclusionDraw, 1> AO_DRAWS = {{
+      {.shader_hash = GAME_AO, .bitmask = __ao_bitmask, .upsample = __ao_upsample, .resolve = __ao_resolve, .denoise = __ao_denoise},
+  }};
+#else
   static constexpr std::array<ao::AmbientOcclusionDraw, 1> AO_DRAWS = {{
       {.shader_hash = GAME_AO, .bitmask = __ao_bitmask, .sky = __ao_bitmask_sky, .upsample = __ao_upsample, .resolve = __ao_resolve, .denoise = __ao_denoise,
        .frame_offset = offsetof(ShaderInjectData, ssao_frame)},
   }};
+#endif
 #if AO_AT_SUN_THERE
-  static constexpr ao::AmbientOcclusionDraw AT_SUN = {.bitmask = __ao_at_sun_bitmask, .sky = __ao_at_sun_bitmask_sky, .upsample = __ao_at_sun_upsample,
+  static constexpr ao::AmbientOcclusionDraw AT_SUN = {.bitmask = __ao_at_sun_bitmask,
+#if defined(AO_GAME_ATTILA)
+                                                      .sky = __ao_at_sun_bitmask_sky,
+#endif
+                                                      .upsample = __ao_at_sun_upsample,
                                                       .resolve = __ao_at_sun_resolve, .denoise = __ao_at_sun_denoise, .frame_offset = offsetof(ShaderInjectData, ssao_frame)};
-  twattila::ao_at_sun::Install({.game_passes = GAME_PASSES, .pass = &AT_SUN}, tables.sun_draws);
+  if (tables.at_sun) twattila::ao_at_sun::Install({.game_passes = GAME_PASSES, .pass = &AT_SUN}, tables.sun_draws);
+  std::printf("     the add-on installs the AO at the sun draws: %s\n", tables.at_sun ? "yes" : "NO");
   core::internal::host.sun_ao_whole_view = tables.whole_view;
 #endif
   core::InstallSunDraws(tables.sun_draws, 8, 4);
+#if defined(AO_GAME_ATTILA)
   ao::Install(AO_DRAWS, &settings, sizeof(settings), tables.sun_draws);
+#else
+  ao::Install(AO_DRAWS, &settings, sizeof(settings));
+#endif
   twattila::ao_readers::Install(tables.readers);
+#if defined(AO_GAME_ATTILA)
   constexpr std::array<uint32_t, 0> NO_UNITS = {};
 #if AO_AT_SUN_THERE
   core::InstallCutOuts(SHADOW_CUT_OUT, NO_UNITS, tables.cut_outs);
@@ -1141,6 +1218,8 @@ int Run(int argc, char** argv) {
 #endif
 
   TestBytes(std::span(argv + 3, static_cast<size_t>(argc) - 3));
+#endif
+  TestInputs();
   {
     // T6's first: a sun draw before any present.
     const Scene scene = MakeScene(frames[0], {WIDTH, HEIGHT});
@@ -1154,7 +1233,9 @@ int Run(int argc, char** argv) {
   TakeMessages("the rules");
   TestRays(frames[1]);
   TakeMessages("the rays' AO");
+#if defined(AO_GAME_ATTILA)
   TestCutOuts();
+#endif
   TakeMessages("the cut-outs");
   TestDevices(frames[0]);
   TakeMessages("the devices");

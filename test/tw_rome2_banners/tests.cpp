@@ -238,7 +238,7 @@ int main(int argc, char** argv) {
     constexpr std::array<std::array<const char*, 3>, 7> FAULTS = {{
         {"pole", "    {.hash = 0x54FB9355, .dynamic = true, .cascade_keep", "    {.hash = 0x00000001, .dynamic = true, .cascade_keep"},
         {"flag", "    {.hash = 0x95A90798, .dynamic = true, .thin_row", "    {.hash = 0x00000001, .dynamic = true, .thin_row"},
-        {"every_draw", ", .every_draw = true}", "}"},
+        {"every_draw", ".every_draw = true}", "}"},
         {"last_view", "rt_host.cascade_last_view = true;", ""},
         {"world", "rt_host.cascade_world = true;", ""},
         {"casters", "rt_settings.casters_out_of_view = rt_settings.sun_shadows;", ""},
