@@ -56,6 +56,7 @@
 // TW_WATER_GUIDES_HELD (run.ps1): the tree has the shared hunks; without them B3 and the frame's bars are SKIPPED.
 // tests.exe <repo root> <base csos' folder> <the game's shaders' .cso folder> [time <rounds> | frame]   |   tests.exe off
 // time: no bar, the GPU time of the three passes this adds, with water in view and without (run.ps1 -Time, alone on the GPU). frame: the frame's bars alone (B6, B9-B12, B14, B15, the hooks' B13).
+#define RENODX_TW_TRACED_GI_FORM  // as the 64-bit add-on
 #include <windows.h>
 
 #include <d3d11_4.h>
@@ -1338,6 +1339,7 @@ FrameScene MakeFrameScene(const Scene& scene) {
 void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
   ssr::hit_distance_shader = __ssr_rr_hits;
   aa::late_guides_shader = __aa_rr_late_guides;
+  aa::surface_guides_shader = __aa_rr_surface_guides;
   const std::vector<water::WaterShader> table = WaterTable(game_shaders);
   water::water_shaders = table;
   // Rivers' reflectance (38 / 255) in the planted water: the river form of the bed's share.
@@ -2023,7 +2025,12 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
     for (const water::WaterShader& row : table) {
       const std::vector<uint8_t> code = GameCode(game_shaders, row.hash);
       const auto caustics = row.caustics ? water::PatchWaterCaustics(code, row) : std::vector<uint8_t>();
-      for (const std::vector<uint8_t>* from : {&code, &caustics}) {
+      namespace share = twattila::view_share;
+      const std::vector<std::string> whole(share::WHOLE_TEXTURES.begin(), share::WHOLE_TEXTURES.end());
+      const std::vector<uint8_t> at_scale = share::internal::Patch(code, share::internal::Reflect(code, twattila::dxbc::Read(code), whole, {}), 0, false).code;
+      const auto at_scale_caustics = row.caustics ? water::PatchWaterCaustics(at_scale, row) : std::vector<uint8_t>();
+      Bar(!at_scale.empty() && (!row.caustics || !at_scale_caustics.empty()), false, std::format("K3 {:08X}: the render scale's patch made, {} bytes, with the caustics {}", row.hash, at_scale.size(), at_scale_caustics.size()));
+      for (const std::vector<uint8_t>* from : {&code, &caustics, &at_scale, &at_scale_caustics}) {
         if (from->empty()) continue;
         if (row.bend == water::Bend::NONE) {
           Bar(water::PatchWaveNormal(*from, water::Bend::SEA).empty() && water::PatchWaveNormal(*from, water::Bend::RIVER).empty(), false,
@@ -2083,6 +2090,114 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
     frame(since);
     report("M11 what was drawn since left out (B10)", judge(read_guides(), expected), true, "", true);
     runtime.objects.rr_late_guides = late_shader;
+  }
+
+  // K1: bare skin whose third channel has the water flag's bit (stencil 3), dry and under water. K2: ropes with their own surface.
+  {
+    Scene skin_scene = scene;
+    std::vector<uint8_t> dry(size_t{W} * H, 0);
+    size_t dry_count = 0, wet_count = 0;
+    constexpr uint32_t SKIN = 0x5A6E90C8u;     // colour (200, 144, 110), the Phong scale 90
+    constexpr uint32_t SKIN_MATERIAL = 0x15408020u;  // alpha 21: bits 1, 4, 16
+    for (UINT y = 0; y < H; ++y) {
+      for (UINT x = 0; x < W; ++x) {
+        const size_t at = size_t{y} * W + x;
+        if (((x / 240) + (y / 240)) % 2 != 0) continue;
+        if (scene.kind[at] == SOLID) {
+          skin_scene.colour[at] = skin_scene.bed_colour[at] = SKIN;
+          skin_scene.material[at] = skin_scene.bed_material[at] = SKIN_MATERIAL;
+          skin_scene.depth_stencil[at] = (skin_scene.depth_stencil[at] & 0xFFFFFFu) | 0x03000000u;
+          skin_scene.bed_depth_stencil[at] = (skin_scene.bed_depth_stencil[at] & 0xFFFFFFu) | 0x03000000u;
+          dry[at] = 1;
+          ++dry_count;
+        } else if (scene.kind[at] == WATER && (scene.bed_depth_stencil[at] & 0xFFFFFFu) != 0xFFFFFFu) {
+          skin_scene.bed_colour[at] = SKIN;
+          skin_scene.bed_material[at] = SKIN_MATERIAL;
+          skin_scene.bed_depth_stencil[at] = (skin_scene.bed_depth_stencil[at] & 0xFFFFFFu) | 0x03000000u;
+          ++wet_count;
+        }
+      }
+    }
+    FrameScene skinny = MakeFrameScene(skin_scene);
+    for (size_t index = 0; index < 3; ++index) skinny.pass.views[index] = ViewOf(gbuffer[index].Get());
+    skinny.pass.views[3] = depth_copy_view;
+    skinny.pass.views[8] = ViewOf(gbuffer[3].Get(), DXGI_FORMAT_X24_TYPELESS_G8_UINT);
+    std::swap(full, skinny);
+    const auto skin_row = [&](const std::string& what, bool must_fail) {
+      frame({.settings = settings});
+      const Guides given = read_guides();
+      size_t off_sun = 0, off_colour = 0, wet_black = 0, wet_seen = 0;
+      for (size_t at = 0; at < dry.size(); ++at) {
+        if (dry[at] != 0) {
+          off_sun += (given.diffuse[at] == sun_guides.diffuse[at] && given.specular[at] == sun_guides.specular[at] && given.normals[at] == sun_guides.normals[at]
+                      && given.roughness[at] == sun_guides.roughness[at]) ? 0 : 1;
+          off_colour += (given.diffuse[at] & 0xFFFFFFu) == (SKIN & 0xFFFFFFu) ? 0 : 1;
+        } else if (skin_scene.kind[at] == WATER && (skin_scene.bed_depth_stencil[at] >> 24) == 3u) {
+          ++wet_seen;
+          wet_black += (sun_guides.diffuse[at] & 0xFFFFFFu) == (SKIN & 0xFFFFFFu) ? 0 : 1;
+        }
+      }
+      report(what, judge(given, {.scene = &skin_scene, .left_out = &dry}), dry_count > 100000 && wet_count > 100000 && off_sun == 0 && off_colour == 0 && wet_black == 0,
+             std::format("dry skin {}: off the sun light draw's {}, its colour not skin's {}; skin under water {} ({}): not skin before the water {}", dry_count, off_sun, off_colour,
+                         wet_count, wet_seen, wet_black), must_fail);
+    };
+    skin_row("K1 bare skin, dry and under the water", false);
+    late_mutant("depth != pass_depth[id.xy]", "(depth != pass_depth[id.xy])");
+    skin_row("K1 arm: the late pass without the models' stencil", true);
+    runtime.objects.rr_late_guides = late_shader;
+    std::swap(full, skinny);
+
+    constexpr std::array<UINT, 4> ROPE = {1300, 500, 2900, 1700};
+    namespace se = twattila::surface_export;
+    std::vector<std::array<uint16_t, 4>> rope_normal(size_t{W} * H, {0x3C00, 0, 0, 0x3800});  // (1, 0, 0), gloss 0.5
+    std::vector<uint32_t> rope_albedo(size_t{W} * H, 0x33404080u);                            // reflectance 0.2
+    std::vector<uint32_t> rope_specular(size_t{W} * H, 0xFFFFFFFFu);
+    std::vector<float> rope_depth(size_t{W} * H, se::NOT_DRAWN);
+    for (UINT y = ROPE[1]; y < ROPE[3]; ++y) {
+      for (UINT x = ROPE[0]; x < ROPE[2]; ++x) rope_depth[size_t{y} * W + x] = ((x / 8 + y / 8) % 2 != 0) ? 0.8f : se::NOT_DRAWN;  // half of what is drawn since has no surface of its own
+    }
+    auto& surface = twattila::object_motion::internal::state.objects.surface;
+    surface.srvs = {ViewOf(Texture(W, H, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_SHADER_RESOURCE, rope_normal.data(), 8).Get()),
+                    ViewOf(Texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, rope_albedo.data()).Get()),
+                    ViewOf(Texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, rope_specular.data()).Get()),
+                    ViewOf(Texture(W, H, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, rope_depth.data()).Get())};
+    const auto rope_row = [&](bool own_surface) {
+      frame({.settings = settings, .after = [&] {
+        surface.frame = own_surface ? runtime.frame : UINT64_MAX;
+        context->OMSetRenderTargets(0, nullptr, dsv.Get());
+        const D3D11_DEPTH_STENCIL_DESC always_desc = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL, .DepthFunc = D3D11_COMPARISON_ALWAYS};
+        ComPtr<ID3D11DepthStencilState> always;
+        Must(device->CreateDepthStencilState(&always_desc, always.GetAddressOf()), "a depth state");
+        context->OMSetDepthStencilState(always.Get(), 0);
+        const D3D11_VIEWPORT viewport = {.TopLeftX = ROPE[0], .TopLeftY = ROPE[1], .Width = ROPE[2] - ROPE[0], .Height = ROPE[3] - ROPE[1], .MinDepth = 0.8f, .MaxDepth = 0.8f};
+        context->RSSetViewports(1, &viewport);
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context->VSSetShader(triangle.Get(), nullptr, 0);
+        context->Draw(3, 0);
+        context->ClearState();
+      }});
+      const Guides given = read_guides();
+      const auto hits = Read<uint16_t>(bridge.rr_hit_distance.texture.Get());
+      std::array<size_t, 6> count = {};  // rope: own, grey, else; no surface: grey, else; a hit distance left
+      for (UINT y = ROPE[1]; y < ROPE[3]; ++y) {
+        for (UINT x = ROPE[0]; x < ROPE[2]; ++x) {
+          const size_t at = size_t{y} * W + x;
+          const bool rope = rope_depth[at] >= 0.f;
+          const bool grey = (given.diffuse[at] & 0xFFu) >= 127u && (given.diffuse[at] & 0xFFu) <= 128u && given.roughness[at] == 255u;
+          const uint32_t red = given.diffuse[at] & 0xFFu;
+          const bool own = red >= 101u && red <= 103u && (given.normals[at] & 0xFFFFFFFFull) == 0x3C00ull && given.roughness[at] < 255u && (given.specular[at] & 0xFFu) > 20u;
+          ++count[rope ? (own ? 0 : grey ? 1 : 2) : (grey ? 3 : 4)];
+          count[5] += hits[at] == 0x7BFF ? 0 : 1;
+        }
+      }
+      return count;
+    };
+    const auto own = rope_row(true);
+    Bar(own[0] > 900000 && own[1] == 0 && own[2] == 0 && own[3] > 900000 && own[4] == 0 && own[5] == 0, false,
+        std::format("K2 ropes after the late guides: own surface {}, grey {}, else {}; drawn since without one: grey {}, else {}; a hit distance left {}", own[0], own[1], own[2], own[3], own[4], own[5]));
+    const auto none = rope_row(false);
+    Bar(none[0] == 0 && none[1] > 900000, false, std::format("K2 the same ropes without a surface: own {}, grey {}", none[0], none[1]));
+    surface = {};
   }
 
   // B11: below 100 %.
