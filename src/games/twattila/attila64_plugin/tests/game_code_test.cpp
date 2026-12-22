@@ -7748,11 +7748,15 @@ int wmain(int argc, wchar_t** argv) {
     static_assert(LOD_HOOK < SITES.size() && SPRITE_MID < SITES.size());
     const Site& lod_site = SITES[LOD_HOOK];
     const Site& sprite_site = SITES[SPRITE_MID];
-    // The sound guard row's written fields too: a case before this one may have pointed them at its relay.
+    // The sound guard row's written fields and the effect calls' two too: a case before this one may have pointed them at
+    // its relay and its jumps.
     const auto restore_sites = [&] {
       for (const Site& site : SITES) {
         if (site.kind != SITE_HOOK && site.kind != SITE_MID && site.row != ROW_SOUND_GUARD) continue;
         std::memcpy(at(site.address), site.window.data() + SITE_MARGIN, site.length);
+      }
+      for (const effect_calls::Call& call : {effect_calls::ADD_CALL, effect_calls::TYPE_CALL}) {
+        std::memcpy(at(call.site.address), call.site.window.data() + SITE_MARGIN, call.site.length);
       }
     };
     // `value_key`: a key of [Attila64Plugin.Values] set to `value_text` for this init (nullptr: none).
@@ -7914,7 +7918,8 @@ int wmain(int argc, wchar_t** argv) {
                  && holds_game_bytes(ROWS_SITE)
                  && near_code_used - used_before == EVERY_ROW_BYTES + BEHIND_STUBS_BYTES,
              "near code: no code memory for the stubs behind every row takes the sprite group out, with one request "
-             "(the maths slots, the sound guard's relay and the soldier loops' block still get their own)");
+             "(the maths slots, the sound guard's relay, the soldier loops' block and the effect calls' jumps still get "
+             "their own)");
       Expect(tick_once() && !Logged("near code before the game code row"),
              "near code: without the stubs the battle tick compares nothing");
     }
