@@ -971,6 +971,9 @@ class FrameGeneration12 {
     };
     if (same_buffers) {
       if (chain_sdr_ != sdr) {
+        // Off first, as before a size change: Present is asynchronous with DLSS-G on [NV: ProgrammingGuideDLSS_G.md 13.0],
+        // so frames of the old output can still wait to be shown.
+        StopGenerating();
         set_color_space();
       }
       return true;
