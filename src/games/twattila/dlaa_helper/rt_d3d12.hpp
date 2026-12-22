@@ -14511,13 +14511,14 @@ class RtScene12 {
       // so 10,000 would keep nothing; at half the room the kept ones alone don't make it grow (from three quarters on)].
       const bool too_many = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_OWN_MOTION) != 0 && placed_written_ > placed_capacity_ / 2;
       const uint32_t kept_frames = (version >= 24 && shared.rt_kept_frames != 0) ? shared.rt_kept_frames : RECENT_FRAMES;
+      const bool camera_cut = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_CAMERA_CUT) != 0;
       for (const auto& [mode, threads] :
            {std::pair{0u, std::max(place_end, placed_capacity_ / 2)}, std::pair{1u, items}, std::pair{2u, items},
             std::pair{3u, items}, std::pair{4u, (warp_ ? place_end : 0u)}}) {
         // Clearing also takes the dedupe table and its owners, four entries a thread.
         if (threads == 0) continue;
         const std::array<uint32_t, 8> place_dispatch = {mode | (with_kept ? 16u : 0u), job_count, placed_drawn, instance_count, scene_frame, place_end,
-                                                        too_many ? std::min(kept_frames, RECENT_FRAMES) : kept_frames,
+                                                        camera_cut ? 0u : (too_many ? std::min(kept_frames, RECENT_FRAMES) : kept_frames),
                                                         STATIC_RECORDS};
         list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(place_dispatch.size()), place_dispatch.data(), 0);
         // Rows of 65535 groups (D3D12's most along x; rt_place's index).

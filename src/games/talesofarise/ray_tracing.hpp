@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <mutex>
 #include <span>
+#include <unordered_set>
 
 #include <include/reshade.hpp>
 
@@ -28,6 +29,7 @@
 #include "../talesofarise_dlss/upscaling.hpp"
 #include "../twattila/light_bounce.hpp"
 #include "../twattila/rt_core.hpp"
+#include "../twattila/unreal_meshes.hpp"
 
 // Ray Tracing in the Helper (Experimental; off: rt_shadows.hpp's rays on the add-on's own D3D12 device): Tales of
 // Arise's scene through the Total War helper (twattila/rt_core.hpp; renodx-tw-dlaa64.exe, its own D3D12 device), in
@@ -91,6 +93,7 @@ struct State {
   uint64_t frame = 0;
   uint64_t guides_frame = UINT64_MAX;
   uint64_t lit_frame = UINT64_MAX;  // the first lighting draw's (Reflections)
+  std::unordered_set<uint32_t> unplaced_logged;  // instanced vertex shaders captured as drawn
   Kept ambient;
   Kept reflection;
   Kept specular;
@@ -121,16 +124,37 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     const std::unique_lock lock(state.mutex);
     if (depth_resource.Get() != state.scene_depth) return false;
   }
+  // An instanced mesh goes in once with a row an instance; one that other constants shape too stays captured as drawn, each group of
+  // it by its start. False: that start isn't known this frame (asked again in the next).
+  const auto by_instances = [&] {
+    const auto* layout = twattila::unreal_meshes::Find(shader->hash);
+    if (shader->dynamic || layout == nullptr || layout->offset_row == 0) return true;
+    if (layout->Placed()) {
+      shader->layout = layout;
+      return true;
+    }
+    {
+      const std::unique_lock lock(state.mutex);
+      if (state.unplaced_logged.insert(shader->hash).second) {
+        renodx::utils::log::i(std::format("[Unreal] Left as before: vs {:08X}, {}; b0 c{}'s start in its key.", shader->hash,
+                                          layout->instanced ? "other constants shape it too" : "its instances' buffers not recognised", layout->offset_row));
+      }
+    }
+    uint32_t start = 0;
+    if (!rt_shadows::GroupStart(native, *layout, &start)) return false;
+    shader->key_family = shader->hash ^ (start * 0x9E3779B1u);
+    return true;
+  };
   const auto depth_shader = std::ranges::find(rt_shadows::DEPTH_SHADERS, shader->hash, &rt_shadows::DepthShader::hash);
   if (depth_shader != rt_shadows::DEPTH_SHADERS.end()) {
     shader->dynamic = depth_shader->dynamic;
-    return true;
+    return by_instances();
   }
   ComPtr<ID3D11PixelShader> pixel_shader;
   native->PSGetShader(pixel_shader.GetAddressOf(), nullptr, nullptr);
   if (!pixel_shader || !twattila::rt_scene::SceneCoverage(native, shader)) return false;
   shader->dynamic = std::ranges::find(rt_shadows::SKINNED_MASKED_SHADERS, shader->hash) != rt_shadows::SKINNED_MASKED_SHADERS.end();
-  return true;
+  return by_instances();
 }
 
 // The direction toward the sun (unit length) from the shadow map's ScreenToShadow rows and the View's ScreenToWorld
@@ -221,6 +245,13 @@ inline ComPtr<ID3D11ShaderResourceView> ThisFrame(const Kept& kept, uint64_t fra
 
 }  // namespace internal
 
+// Its instanced meshes (trees, grass, rocks; unreal_meshes.hpp) each once, a row an instance.
+inline const twattila::rt_scene::Unreal UNREAL = {
+    .time_row = rt_shadows::VIEW_TIME,
+    .rest_shader = __rt_unreal_rest,
+    .rows_shader = __rt_unreal_rows,
+};
+
 inline const twattila::rt_scene::Host HOST = {
     .render_size = [] {
       const std::unique_lock lock(internal::state.mutex);
@@ -237,6 +268,9 @@ inline const twattila::rt_scene::Host HOST = {
     .leaf_cutoff = 0.3333f,
     .mask_uv_scales = true,
     .characters_dynamic = true,
+    // What was seen stays until it is seen gone (dlss_graphics.hpp Graphics::hidden_culling: the game then draws all that is in view).
+    .keep_placed = true,
+    .unreal = &UNREAL,
 };
 
 // Every present: the settings and a new frame.

@@ -804,6 +804,16 @@ struct Graphics {
   bool available = false;
   std::string status = "Searching the game's settings...";
   std::array<GraphicsEntry, GRAPHICS_SETTINGS.size()> entries;
+  // Off while the helper's rays run: what hides behind a wall is drawn, so an instance in view that is not drawn
+  // is gone. NVIDIA's own condition: RTX Remix keeps what the view's edge culls and nothing else (AntiCullingSystem.md).
+  struct HiddenCulling {
+    const wchar_t* name;
+    talesofarise::engine_cvars::Cvar cvar = {};
+    float game_value = 0.f;
+    bool controlling = false;
+  };
+  std::array<HiddenCulling, 3> hidden_culling = {{{L"r.AllowOcclusionQueries"}, {L"r.HZBOcclusion"}, {L"r.AllowPrecomputedVisibility"}}};
+  bool hidden_culling_logged = false;
 } graphics;
 
 struct Frame {
@@ -2427,6 +2437,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       auto helper_rays = all_rays;
       helper_rays.ambient_occlusion = all_rays.ambient_occlusion || (all_rays.path_tracing && rt_sliders.path_ambient != 0.f);
       helper_rays.path_ambient = false;
+      helper_rays.keep_seen_casters = true;
       talesofarise::dlss::ray_tracing::Update(helper_rays);
     }
     const auto rays = helper_rays_installed ? twattila::rt_scene::Settings{} : all_rays;
@@ -2732,6 +2743,11 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     const bool arise_sdk = graphics.available && graphics.console.Find(L"sdk.MonsterDistanceMultiplier", &arise_sdk_details).values[0] != nullptr;
     renodx::utils::log::i("[Tales graphics] Arise-SDK ", (arise_sdk ? "installed" : "not found"),
                           (debug_dev_arise ? "; DebugDevArise: the addon's own code for its settings" : ""), ".");
+    for (auto& culling : graphics.hidden_culling) {
+      std::string culling_details;
+      culling.cvar = graphics.console.Find(culling.name, &culling_details);
+      renodx::utils::log::i("[Tales graphics] ", std::filesystem::path(culling.name).string(), ": ", culling_details, ".");
+    }
     sun_distance_limited = !arise_sdk && !debug_dev_arise;
     if (sun_distance_limited) {
       talesofarise::code_patch::ApplyCodePatch(&talesofarise::engine_hooks::sun_distance_limit, false);
@@ -2825,6 +2841,31 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       wrote = true;
     }
     entry.written = desired;
+  }
+  const auto traced = helper_rays_installed ? talesofarise::dlss::ray_tracing::CurrentSettings() : twattila::rt_scene::Settings{};
+  const bool keep_hidden_drawn = traced.sun_shadows || traced.ambient_occlusion || traced.reflections || traced.light_bounce;
+  for (auto& culling : graphics.hidden_culling) {
+    if (culling.cvar.values[0] == nullptr) continue;
+    const float current = culling.cvar.Get();
+    if (keep_hidden_drawn) {
+      if (!culling.controlling || current != 0.f) culling.game_value = current;
+      culling.controlling = true;
+      if (current != 0.f) {
+        culling.cvar.Set(0.f);
+        wrote = true;
+      }
+    } else if (culling.controlling) {
+      culling.cvar.Set(culling.game_value);
+      culling.controlling = false;
+      wrote = true;
+    }
+  }
+  if (keep_hidden_drawn && graphics.available && !graphics.hidden_culling_logged) {
+    graphics.hidden_culling_logged = true;
+    for (const auto& culling : graphics.hidden_culling) {
+      renodx::utils::log::i("[Tales graphics] Helper's rays on: ", std::filesystem::path(culling.name).string(), " = ",
+                            (culling.cvar.values[0] != nullptr ? std::format("{:g} (the game's {:g})", culling.cvar.Get(), culling.game_value) : std::string("not found")), ".");
+    }
   }
   if (wrote) graphics.console.Refresh();
   // Texture LOD bias from the next View upload on: the row's choice while an upscaler runs, at 100% too (src: DLSS
@@ -3850,6 +3891,10 @@ inline void Uninstall() {
     for (auto& entry : graphics.entries) {
       if (entry.controlling) entry.cvar.Set(entry.game_value);
       entry.controlling = false;
+    }
+    for (auto& culling : graphics.hidden_culling) {
+      if (culling.controlling) culling.cvar.Set(culling.game_value);
+      culling.controlling = false;
     }
     graphics.console.Refresh();
     talesofarise::engine_hooks::Uninstall();
