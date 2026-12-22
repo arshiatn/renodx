@@ -1548,6 +1548,7 @@
 - [x] 12-22 19:5x: R-2760: Design review: go with 8 fixes. First a one-minute forecast on the card whether torches at night gain anything; if not, RTXDI's form of the same signal is tried. Waits for the torch list. Owner: coord.
 - [x] 12-22 19:5x: R-2609: Second reader: the result is right, NVIDIA's start on the drawn triangle wins by more than the table said (0.0099 against ours 0.0292, today 0.1049). The build notes named the wrong text; the right one is in the review. Default once its cost is timed; later the draws name the triangle themselves (R-2725). Owner: coord.
 - [x] 12-22 19:5x: R-2689: Design reader a: go with 5 fixes: the colour draw names the cut-out and its cut-off as in RTX Remix (else leaves are 43 to 51 % too large), three cut-offs, houses are no leaves, two versions of one shader need their own number, masks are read again. Owner: coord.
+- [x] 12-22 19:5x: R-2756: Design reader a: the formula is RTX Remix's, go with 3 fixes. The design told the picture the wrong way round: town torches are the small kinds, so with real light a street gets a quarter to a half of today's light from 2 to 8 m, and only the last metre or two is brighter. Walls inside a torch's radius stay lit, fog ends each light where it falls to 0.01. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
