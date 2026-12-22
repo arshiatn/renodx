@@ -126,6 +126,7 @@ void KnownAnswers() {
   Case("1,000 frames out of view: gone", {{{near_one}, AHEAD, 12}, {{}, BEHIND, 1000}}, {});
   Case("a camera cut forgets the kept ones", {{{near_one}, AHEAD, 12}, {{}, BEHIND, 2}, {{}, std::nullopt}, {{}, BEHIND}}, {});
   Case("a cut at the very readback that lacks it", {{{near_one}, AHEAD, 12}, {{}, std::nullopt}, {{}, BEHIND}}, {});
+  Case("a torch 1.5 m from where one stood before the cut is another one, not that one moved", {{{{{3, 0, 20, 4}, 1}}, AHEAD, 12}, {{{{4.5f, 0, 20, 4}, 2}}, std::nullopt}, {{}, BEHIND}}, {2});
   // At 20 m the right side lies at 17.8 m; the plane leans by 0.747 against the x axis.
   Case("the sphere still reaches into the view, its middle does not: put out, it goes", {{{{{19, 0, 20, 4}, 1}}, AHEAD, 12}, {{}, AHEAD}}, {});
 

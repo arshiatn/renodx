@@ -92,6 +92,7 @@ void Maker(const std::string& log) {
   };
   const std::vector<Light> lights = town(9576);
   LightTable table;
+  Report(twattila::light_table::MADE_AGAIN_REACH + RT_LIGHT_REACH_FLICKER < RT_LIGHT_MATCH_REACH, "a kept table's reach and a fire's flicker together stay inside the shaders' rule");
   Report(table.Update(lights), "a first list makes the table");
   size_t wrong = 0;
   size_t found = 0;

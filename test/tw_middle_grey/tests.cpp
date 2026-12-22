@@ -88,6 +88,7 @@ int main() {
   Case("a format without points: 0", four(Texture(DXGI_FORMAT_R8G8B8A8_UNORM, half.data())), {0.f, 0.f, 0.f, 0.f});
   Case("no light: white below black, equal, not a number, endless", {Points(2.f, 1.f), Points(1.f, 1.f), Points(0.f, NAN), Points(0.f, INFINITY), Points(0.f, 1.f), Points(0.f, 1.f), Points(0.f, 1.f), Points(0.f, 1.f)},
        {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.18f});
+  Case("a known grey, then no light: 0", {Points(0.f, 1.f), Points(0.f, 1.f), Points(0.f, 1.f), Points(2.f, 1.f), Points(0.f, 1.f), Points(0.f, 1.f), Points(0.f, 1.f)}, {0.f, 0.f, 0.f, 0.18f, 0.18f, 0.18f, 0.f});
   Case("points known, then none, then again", {Points(0.f, 1.f), Points(0.f, 1.f), Points(0.f, 1.f), Points(0.f, 1.f), nullptr, Points(0.f, 2.f), Points(0.f, 2.f), Points(0.f, 2.f), Points(0.f, 2.f)},
        {0.f, 0.f, 0.f, 0.18f, 0.f, 0.f, 0.f, 0.f, 0.36f});
   Case("the texture's tone mapper, then the constant one", {Points(0.f, 1.f), Points(0.f, 1.f), Points(0.f, 1.f), Constants(0.f, 2.f), Constants(0.f, 2.f), Constants(0.f, 2.f), Constants(0.f, 2.f)},

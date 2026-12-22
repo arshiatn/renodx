@@ -32,7 +32,6 @@ static_assert(MAX_LIGHTS * 8 <= RT_LIGHT_TABLE_FIRST_MASK + 1);
 // RT_LIGHT_REACH_FLICKER) they stay inside the shaders' rule: 0.25 m and 30 %.]
 inline constexpr float MADE_AGAIN_DISTANCE = 0.05f;
 inline constexpr float MADE_AGAIN_REACH = 0.05f;
-static_assert(MADE_AGAIN_REACH + RT_LIGHT_REACH_FLICKER < RT_LIGHT_MATCH_REACH);
 
 class LightTable {
  public:
