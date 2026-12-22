@@ -870,10 +870,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .key = "ScaleFixGiShadowBlur",
           .binding = b.scale_fix_gi_shadow,
           .value_type = SettingValueType::BOOLEAN,
-          .default_value = 0.f,
-          .label = "GI and Shadow Blur at Scale (Experimental)",
+          .default_value = 1.f,
+          .label = "GI and Shadow Blur at Scale",
           .section = section,
-          .tooltip = "Below 100%, with Effects at Output on: the game's GI grid and shadow blur read the right depth.",
+          .tooltip = "Below 100% render scale: the game's GI and shadow blur use the right depth.",
           .is_visible = more(&more_aa, upscaling),
       });
     }
@@ -1635,7 +1635,6 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       page.Take({.match = "RayTracedReflectionLight", .section = section, .shown = rays, .only_some_games = true});
       page.Take({.match = "RayTracedReflectionFog", .section = section, .shown = rays, .only_some_games = true});
       page.Take({.match = "RayTracedReflectionLobe", .section = section, .shown = rays, .only_some_games = true});
-      page.Take({.match = "RayTracedReflectionFaster", .section = section, .shown = rays, .only_some_games = true});
       page.Take({.match = "RayTracedSpecularOcclusion", .section = section, .shown = always, .label = b.texts->specular_occlusion_label});
       page.Take({.match = "RayTracedSkipGameReflections", .section = section, .shown = rays, .only_some_games = true});
       page.Take({.match = "RayTracedSharpReflections", .section = section, .shown = rays, .only_some_games = true});
