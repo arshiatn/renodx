@@ -79,7 +79,7 @@ constexpr uint8_t GRASS_INVERSE_UP = 8;    // the second row of their inverse, 3
 
 // The families that share a vertex shader's outputs.
 enum class Layout : uint8_t {
-  NONE,  // water, sky, terrain (its bake), projected decals, particles, sails with an emblem, the editor's
+  NONE,  // water, sky, terrain (its bake), projected decals, particles, the editor's
   RIGID,
   BLEND,
   BRANCH,
@@ -184,7 +184,9 @@ constexpr auto CLOTH_INPUTS = std::to_array<Input>({
     {.semantic = "TEXCOORD", .index = 1, .count = 3, .source = Source::POSITION},
 });
 
-// Its one length needs LENGTHS_WORD alone, not the word after it.
+// Its one length needs LENGTHS_WORD alone, not the word after it. A sail with an emblem too (sailsymbol: the same cloth, its
+// cut-out and colours from the same inputs): the hit shows the cloth, without what draws the emblem over it, the symbol map's
+// UV (TEXCOORD3.zw) and colour (COLOR1), 5 words more than there is room for.
 constexpr auto SAIL_INPUTS = std::to_array<Input>({
     {.semantic = "TEXCOORD", .index = 3, .count = 2, .word = 0},
     {.semantic = "TEXCOORD", .index = 4, .first = 2, .count = 1, .word = 3},
@@ -269,9 +271,7 @@ constexpr Layout LayoutOf(Family family) {
     case Family::RIGIDPROJECTEDDECAL:
     case Family::PARTICLE_VFX_SIMULATION:
     case Family::PARTICLE_VFX_SPAWN:
-    case Family::EDITORDYNAMICGEOMETRY:
-    // A sail with an emblem: a draw and vertex shaders (0xE9C34FAB, 0xB2CCA764) of its own, which the rays do not capture.
-    case Family::SAILSYMBOL:              return Layout::NONE;
+    case Family::EDITORDYNAMICGEOMETRY:   return Layout::NONE;
     case Family::RIGIDTEXTUREBLEND:
     case Family::RIGIDTEXTUREBLENDWIND:   return Layout::BLEND;
     case Family::RIGIDBRANCH_V3:
@@ -294,7 +294,8 @@ constexpr Layout LayoutOf(Family family) {
     case Family::WEIGHTEDWITHDIRTBURN:    return Layout::UNIT;
     case Family::RIGIDGRASS:              return Layout::GRASS;
     case Family::CLOTH:                   return Layout::CLOTH;
-    case Family::SAIL:                    return Layout::SAIL;
+    case Family::SAIL:
+    case Family::SAILSYMBOL:              return Layout::SAIL;
     case Family::ROPE:                    return Layout::ROPE;
     case Family::IMPOSTER:                return Layout::IMPOSTER;
     case Family::RIGIDTREEBILLBOARD:      return Layout::BILLBOARD;
