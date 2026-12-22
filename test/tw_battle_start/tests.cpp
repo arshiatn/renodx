@@ -63,7 +63,8 @@ int main(int argc, char** argv) {
   for (const auto menu = Clock::now(); ahead_ms != 0 && ms_since(menu) < ahead_ms; Sleep(16)) {
     const auto present = Clock::now();
     bridge_api::WarmAhead(game.device.Get(),
-                          (reconstruct ? bridge_api::WARM_RECONSTRUCTION : bridge_api::WARM_DLSS) | (rays ? bridge_api::WARM_RAY_TRACING : 0u), WIDTH, HEIGHT);
+                          (reconstruct ? bridge_api::WARM_RECONSTRUCTION : bridge_api::WARM_DLSS) | (rays ? bridge_api::WARM_RAY_TRACING : 0u),
+                          bridge_api::UPSCALER_DLSS, WIDTH, HEIGHT);
     longest_ahead = std::max(longest_ahead, ms_since(present));
   }
   std::printf("the menus: %lu ms, the longest WarmAhead %.1f ms on the game's thread\n", ahead_ms, longest_ahead);
