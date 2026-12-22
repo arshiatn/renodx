@@ -229,7 +229,8 @@ inline void DrawPass(ID3D11DeviceContext* context, ID3D11PixelShader* pixel_shad
 // drawn before the settings of its frame come (at its present). The state's lock held.
 inline ID3D11PixelShader* ScrgbPass() {
   const bool sdr = state.objects.sdr_linear_pixel_shader && state.sdr_linear_output != nullptr && *state.sdr_linear_output != 0.f;
-  return (sdr ? state.objects.sdr_linear_pixel_shader : state.objects.hdr10_pixel_shader).Get();
+  const auto& pass = (sdr ? state.objects.sdr_linear_pixel_shader : state.objects.hdr10_pixel_shader);
+  return pass.Get();
 }
 
 // After ReShade's overlay: the HUD-less image into the swap chain's format, the frame copied, the helper presents.
