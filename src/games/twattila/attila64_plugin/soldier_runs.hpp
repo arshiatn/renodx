@@ -64,13 +64,13 @@ enum Loop : uint8_t { LOOP_COLOUR,
                       LOOP_DEPTH,
                       LOOP_COUNT };
 // Each loop's first instructions per part, where PerfFix puts a prefetch: the game's bytes, or, while his module is
-// loaded, a jump to code that prefetches, runs these same bytes and jumps back right behind them.
+// loaded, a jump to code that prefetches and runs these same bytes, in either order, and jumps back right behind them.
 inline constexpr std::array<CodePlace, LOOP_COUNT> LOOP_TOPS = {{
     {.address = 0x354bb70, .length = 8, .bytes = {0x48, 0x8b, 0x84, 0x24, 0xc8, 0x00, 0x00, 0x00}},
     {.address = 0x354b700, .length = 9, .bytes = {0x48, 0x8b, 0x44, 0x24, 0x70, 0x48, 0x8b, 0x40, 0x08}},
 }};
 inline constexpr uint8_t JUMP_OPCODE = 0xe9;
-// How far behind a loop top's jump the game's bytes may stand (his pieces are 64 bytes apart).
+// How much code besides the game's bytes a loop top's jump may lead to (his pieces are 64 bytes apart).
 inline constexpr size_t PREFETCH_CODE_BYTES = 64;
 // Where the game sends a part with shader set 1 or 2 as a draw of its own: per loop the jump and the store that puts
 // the set back to 0. The loader's "same shader set" patch overwrites both with nops, and such parts then stay in one
@@ -141,8 +141,9 @@ inline constexpr uintptr_t CONSTANT_CACHE_ON = 0x4c03258;
 inline constexpr uint32_t RUN_MARK_LIMIT = 1u << 17;  // parts of one chunk; the game's ring holds 69,904
 inline constexpr uint32_t RUN_HEAD_LIMIT = 16384;
 // Without the test key the first chunks of each start of at least START_CHECK_PARTS parts are checked (Begin), about 20
-// frames of a big battle, and as many of the smaller ones, so that a map without a big chunk is checked too. [OURS: a
-// wrong follower test raises no fault in play, so nothing else would show it.]
+// frames of a big battle, and as many of the smaller ones, so that a map without a big chunk is checked too. A chunk
+// that draws nothing is none of them. [OURS: a wrong follower test raises no fault in play, so nothing else would show
+// it.]
 inline constexpr uint32_t START_CHECKS = 64;
 inline constexpr uint32_t START_CHECK_PARTS = 2048;
 // So many chunks of at least START_CHECK_PARTS parts left to the game's loops in a row write one line with the reason:
@@ -215,8 +216,9 @@ template <typename T>
 
 // Whether the game's code in memory is the code the row was written for, and whether parts of one shader set stay in
 // one draw (`sets_merge`: only when both loops say so; a head too many is harmless). The first difference is logged. A
-// jump at a loop's top is followed: a prefetch, then the game's bytes, then the way back behind them, all within
-// PREFETCH_CODE_BYTES; anything else there may do more than the game's loop, which our copy would leave out.
+// jump at a loop's top is followed to the first jump back behind the top. In front of it must stand a prefetch and then
+// the game's bytes, or the game's bytes at the very start and then a prefetch, with at most PREFETCH_CODE_BYTES beside
+// them; anything else there may do more than the game's loop, which our copy would leave out.
 [[nodiscard]] static bool CheckGameCode(bool perffix_loaded, bool* sets_merge, const LoaderApi& loader) noexcept {
   constexpr const char* DIFFERS = "renodx_attila64: soldier runs: game code differs (%#x+%#x)";
   if (!battle_step::CheckCodeRanges(CODE_RANGES, {}, DIFFERS, loader)) return false;
@@ -241,13 +243,19 @@ template <typename T>
     const bool readable = VirtualQuery(code, &memory, sizeof(memory)) != 0 && memory.State == MEM_COMMIT
                           && (memory.Protect & RUNS) != 0
                           && reinterpret_cast<uintptr_t>(memory.BaseAddress) + memory.RegionSize >= target + code_bytes;
+    const auto prefetches = [](const uint8_t* first, const uint8_t* last) {
+      constexpr std::array<uint8_t, 2> PREFETCH_OPCODE = {0x0f, 0x18};
+      return std::search(first, last, PREFETCH_OPCODE.begin(), PREFETCH_OPCODE.end()) != last;
+    };
+    const auto is_top = [&top](const uint8_t* place) { return std::memcmp(place, top.bytes.data(), top.length) == 0; };
     bool prefetch_alone = false;
-    bool prefetches = false;
-    for (size_t place = 0; readable && !prefetch_alone && place < PREFETCH_CODE_BYTES; ++place) {
-      const uint8_t* const back = code + place + top.length;
-      prefetch_alone = prefetches && std::memcmp(code + place, top.bytes.data(), top.length) == 0 && *back == JUMP_OPCODE
-                       && jump_target(back) == uintptr_t{top.address} + top.length;
-      prefetches = prefetches || (code[place] == 0x0f && code[place + 1] == 0x18);  // the prefetch instructions' opcode
+    for (size_t place = top.length; readable && place < top.length + PREFETCH_CODE_BYTES; ++place) {
+      const uint8_t* const back = code + place;
+      if (*back != JUMP_OPCODE || jump_target(back) != uintptr_t{top.address} + top.length) continue;
+      const uint8_t* const last_bytes = back - top.length;
+      prefetch_alone = (is_top(last_bytes) && prefetches(code, last_bytes))
+                       || (is_top(code) && prefetches(code + top.length, back));
+      break;
     }
     if (!prefetch_alone) {
       loader.log("renodx_attila64: soldier runs: the jump at %#x goes to code that is not a prefetch (%#llx)", top.address,
@@ -498,8 +506,8 @@ static void MarkRuns(const void* list, const uint8_t* const* parts, uint32_t fir
 
 // The loop hooks' second half, behind the copy: heads left over must be of meshes no draw came for, and a ring offset
 // that moved is a draw that must have been counted. A fault ends the row for the session: a checked chunk was still drawn
-// with the game's own list, the one a fault in play was found in was not. A check that ends without one draw counted has
-// proven nothing and is a fault too.
+// with the game's own list, the one a fault in play was found in was not. A checked chunk that drew nothing (no shader
+// ready yet) has proven nothing: it is not counted and the check goes on.
 static void End(const LoaderApi& loader) noexcept {
   const bool drew = Read<uint32_t>(state.tracker, TRACKER_START) != state.start_before;
   state.tracker = nullptr;
@@ -511,18 +519,16 @@ static void End(const LoaderApi& loader) noexcept {
     }
   }
   if (Check* const check = state.check; check != nullptr) {
+    if (state.last_mesh == nullptr && !drew) return;
     ++check->chunks;
     check->parts += positions[state.head_count];
     check->heads += state.head_count;
     --check->left;
-    const uint32_t differ = (state.fault ? 1 : 0);
-    const bool none_counted = check->draws == 0 && (state.fault || check->left == 0);
-    state.fault = state.fault || none_counted;
     // A check over a whole battle (the test key) says how far it is now and then.
     if (state.fault || check->left == 0 || (check->chunks >= START_CHECKS && std::has_single_bit(check->chunks))) {
       loader.log("renodx_attila64: soldier runs: check: %u %schunks, %llu parts, %llu heads, %llu draws, %u differ%s%s",
                  check->chunks, ((check == &state.checks[CHECK_SMALL]) ? "small " : ""), check->parts, check->heads,
-                 check->draws, differ, (none_counted ? ", FAIL: no draw was counted" : ""),
+                 check->draws, (state.fault ? 1u : 0u), ((check->draws == 0) ? ", FAIL: no draw was counted" : ""),
                  (state.fault ? ", the game's loops run" : ""));
     }
   } else {

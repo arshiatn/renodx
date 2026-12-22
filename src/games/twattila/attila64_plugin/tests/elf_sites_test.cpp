@@ -993,6 +993,45 @@ int wmain(int argc, wchar_t** argv) {
       write_code(29, 0x18, behind);
       page[29 + top.length - 1] ^= 1;  // the game's bytes changed
       found = found && refused_jump();
+      // The other order: the top's own bytes at the start, prefetcht0 [rdi] at `prefetch`, the jump back at `back_at`.
+      const auto write_bytes_first = [&](size_t prefetch, uint8_t opcode, size_t back_at, uintptr_t back) {
+        std::memset(page, 0x90, 0x200);
+        std::memcpy(page, top.bytes.data(), top.length);
+        page[prefetch] = 0x0f;
+        page[prefetch + 1] = opcode;
+        page[prefetch + 2] = 0x0f;
+        jump_to(page + back_at, back);
+      };
+      bool other_order = true;
+      write_bytes_first(top.length, 0x18, top.length + 3u, behind);
+      other_order = other_order && refused(false) && holds(true);
+      write_bytes_first(top.length + 25u, 0x18, top.length + 28u, behind);
+      other_order = other_order && holds(true);
+      write_bytes_first(top.length + 25u, 0x18, top.length + 63u, behind);
+      other_order = other_order && holds(true);
+      write_bytes_first(top.length + 25u, 0x18, top.length + 64u, behind);  // too much code behind
+      other_order = other_order && refused_jump();
+      write_bytes_first(top.length + 25u, 0x1f, top.length + 28u, behind);  // no prefetch
+      other_order = other_order && refused_jump();
+      write_bytes_first(top.length + 25u, 0x18, top.length + 28u, behind + 1);  // back to another place
+      other_order = other_order && refused_jump();
+      write_bytes_first(top.length + 25u, 0x18, top.length + 28u, uintptr_t{top.address});  // runs the bytes twice
+      other_order = other_order && refused_jump();
+      write_bytes_first(top.length + 25u, 0x18, top.length + 28u, behind);
+      page[top.length + 28u] = 0xe8;  // no jump back
+      other_order = other_order && refused_jump();
+      write_bytes_first(top.length + 25u, 0x18, top.length + 28u, behind);
+      page[top.length - 1] ^= 1;  // the game's bytes changed
+      other_order = other_order && refused_jump();
+      write_bytes_first(top.length + 25u, 0x18, top.length + 28u, behind);
+      std::memmove(page + 1, page, 0x100);  // something in front of the bytes
+      page[0] = 0x90;
+      jump_to(page + top.length + 29u, behind);
+      other_order = other_order && refused_jump();
+      write_bytes_first(top.length + 25u, 0x18, top.length + 28u, behind);
+      jump_to(page + top.length, behind);  // the prefetch behind the jump back never runs
+      other_order = other_order && refused_jump();
+      Expect(other_order, "soldier runs: the top's own bytes first and a prefetch behind them are taken too, by the same rules");
       // Memory that does not run, and none at all.
       write_code(29, 0x18, behind);
       DWORD before = 0;
@@ -2029,7 +2068,7 @@ int wmain(int argc, wchar_t** argv) {
         return std::ranges::count_if(
             log_lines, [](const std::string& line) { return line.starts_with("renodx_attila64: soldier runs: "); });
       }();
-      // Where the copies are, from the line itself: both loops' first instructions, and six functions of ours named.
+      // Where the copies are, from the line itself: both loops' first instructions, and eight functions of ours named.
       bool copies = runs.changed != 0;
       if (!copies) {
         const std::shared_lock lock(log_mutex);
@@ -2037,7 +2076,7 @@ int wmain(int argc, wchar_t** argv) {
           if (!line.starts_with(runs.line)) continue;
           const std::string rest = line.substr(line.find("copies ") + 7);
           const auto* block = reinterpret_cast<const uint8_t*>(std::strtoull(rest.c_str(), nullptr, 16));
-          copies = std::ranges::count(line, '+') == 1 + (6 * 2) && line.find("+0xd8d, code renodx_attila64 +0x") != std::string::npos
+          copies = std::ranges::count(line, '+') == 1 + (8 * 2) && line.find("+0xd8d, code renodx_attila64 +0x") != std::string::npos
                    && std::memcmp(block, SITES[LABEL_SOLDIER_COLOUR_LOOP].window.data() + SITE_MARGIN, 16) == 0
                    && std::memcmp(block + 0x9c0, SITES[LABEL_SOLDIER_DEPTH_LOOP].window.data() + SITE_MARGIN, 16) == 0
                    && block[0x173] == (runs.merged ? 0x90 : 0x75);

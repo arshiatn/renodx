@@ -2854,7 +2854,8 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
   // The soldier runs row by the same rule: neither its two sites nor the list warm row's, whose hook makes the marks,
   // changed after we patched them, and the code of both loops, the submit function and their driver after everybody's
   // late writes; then the loops' copies. The on line says where our functions are in the DLL and where the copies are (in
-  // no module), for a profile's samples: the two hooks, their two halves, the count function and its part.
+  // no module), for a profile's samples: the two hooks, their two halves, the count function and its part, and the write
+  // task's hook and its marks.
   if (soldier_runs::state.start_pending.exchange(false, std::memory_order_relaxed)) {
     if ((block.rows_applied & RowBit(ROW_LIST_WARM)) == 0) {
       loader->log("renodx_attila64: soldier runs: off (list warm row out)");
@@ -2864,10 +2865,11 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
     } else if (soldier_runs::CheckGameCode(GetModuleHandleW(L"perffix64.dll") != nullptr,
                                            &soldier_runs::state.sets_merge, *loader)
                && soldier_runs::PlaceCopies(reinterpret_cast<void*>(&CountedSubmit), *loader)) {
-      const std::array<void*, 6> functions = {
+      const std::array<void*, 8> functions = {
           REPLACEMENTS[LABEL_SOLDIER_COLOUR_LOOP], REPLACEMENTS[LABEL_SOLDIER_DEPTH_LOOP],
           reinterpret_cast<void*>(&soldier_runs::Begin), reinterpret_cast<void*>(&soldier_runs::End),
-          reinterpret_cast<void*>(&CountedSubmit), reinterpret_cast<void*>(&soldier_runs::ExpandRuns)};
+          reinterpret_cast<void*>(&CountedSubmit), reinterpret_cast<void*>(&soldier_runs::ExpandRuns),
+          REPLACEMENTS[LABEL_LIST_WARM_ENTRY], reinterpret_cast<void*>(&soldier_runs::MarkRuns)};
       std::array<char, 256> code = {};
       size_t code_length = 0;
       for (void* const function : functions) {

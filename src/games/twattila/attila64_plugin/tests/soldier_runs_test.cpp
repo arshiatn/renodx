@@ -489,7 +489,6 @@ void CallLoop(bool colour, void* tracker, void* list, uint32_t begin, uint32_t e
     (through_hooks ? &SoldierDepthLoopEntry : reinterpret_cast<SoldierDepthFn>(DEPTH))(node, tracker, list, begin, end);
   }
 }
-uint32_t CheckedChunks() { return state.checks[0].chunks + state.checks[1].chunks; }
 struct ArmResult {
   std::vector<uint64_t> calls;
   decltype(Scene::tracker) tracker;
@@ -526,9 +525,9 @@ ArmResult RunArm(Workers* workers, const Start& start, bool colour, std::span<co
                           // a mesh passed over at the end of the chunk before, and first in this one
                           && (Get<uint64_t>(scene.tracker.data(), 0xb8) != 0
                               || Get<uint64_t>(scene.tracker.data(), 0xb0) != Get<uint64_t>(list[chunk.begin], 0x0));
-    const uint64_t played_before = state.played + CheckedChunks();
+    state.head_count = 0;  // Begin finds one head at least in a chunk it takes, to play or to check
     CallLoop(colour, scene.tracker.data(), part_list.data(), chunk.begin, chunk.end);
-    const bool was_played = state.played + CheckedChunks() != played_before;
+    const bool was_played = state.head_count != 0;
     ++played->chunks;
     played->expected += expected ? 1 : 0;
     played->wrong_count += (was_played != expected || (was_played && state.head_count != heads)) ? 1 : 0;
@@ -989,6 +988,7 @@ void TestReal(Workers* workers, uint32_t chunk_goal) {
       Totals big;
       PrepareScene(&random);
       scene.has_technique.fill(true);
+      LimitMeshes(&random, 0);
       std::vector<Chunk> chunks;
       uint32_t parts = 0;
       for (const uint32_t size : {LARGEST_CHUNK, LARGEST_CHUNK, 33917u}) {
@@ -1024,6 +1024,9 @@ void TestReal(Workers* workers, uint32_t chunk_goal) {
   // Inside itself: at a page change of the outer loop a second loop over the same parts, with a tracker of its own.
   {
     MakeParts(&random, 400, 5, 100);
+    scene.has_technique.fill(true);
+    const auto page = Get<uint32_t>(part_pointers[LIST_PADDING + 199], 0x6c);
+    Put(const_cast<uint8_t*>(part_pointers[LIST_PADDING + 200]), 0x6c, page ^ 1);  // one page change at least
     const std::array<uint32_t, 2> borders = {0, 400};
     const Start start = MakeStart(&random);
     alignas(16) static decltype(Scene::tracker) inner_tracker;
@@ -1323,8 +1326,8 @@ void TestCheck(Workers* workers) {
            "T-CHECK: a start checks its first 64 chunks of 2,048 parts and its first 64 smaller ones, says so and plays the rest");
   }
   // The draws do not come to the count function (somebody else's code in a copy's way): a checked chunk is drawn right and
-  // ends the row, a played one is drawn wrong once and ends it. A chunk that draws nothing at all is no fault, a check of
-  // which no chunk drew anything proves nothing and is one.
+  // ends the row, a played one is drawn wrong once and ends it. A chunk that draws nothing at all is no fault and counts
+  // towards no check, however many there are; the first one behind them whose draws are not counted is found.
   {
     MakeParts(&random, 300, 5, 100);
     scene.has_technique.fill(true);
@@ -1346,23 +1349,53 @@ void TestCheck(Workers* workers) {
     ClearLines();
     SetChecks(3, 0, 0);
     Totals totals;
-    for (const bool draws : {false, true, false}) {
+    for (const bool draws : {false, true, false, true, true}) {
       scene.has_technique.fill(draws);
       RunSet(workers, &random, true, chunk, false, false, nullptr, &totals);
     }
-    Expect(state.live.load() && totals.differ == 0 && LinesWith("check: 3 chunks, ") == 1 && LinesWith("FAIL") == 0,
-           "T-CHECK: a chunk without a draw is no fault in a check that saw draws");
-    ClearLines();
-    SetChecks(3, 0, 0);
-    scene.has_technique.fill(false);
-    // Some start states pass over the chunk's first mesh: those chunks are the game's and not checked.
-    for (uint32_t index = 0; index < 30 && state.live.load(); ++index) {
-      RunSet(workers, &random, true, chunk, false, false, nullptr, &totals);
+    Expect(state.live.load() && totals.differ == 0 && state.checks[0].left == 0 && LinesWith("check: 3 chunks, 900 parts, ") == 1
+               && LinesWith("FAIL") == 0 && LinesWith("soldier runs: ") == 1,
+           "T-CHECK: a chunk without a draw is no fault between chunks that draw and is not counted");
+    // A battle's start as the DLL has it, no shader ready in its first chunks. Some start states pass over the chunk's
+    // first mesh: those chunks are the game's and not checked, so more than 64 run here.
+    const soldier_runs::State fresh;
+    MakeParts(&random, 2048, 1, 100);
+    const std::vector<Chunk> big_chunk = {{.begin = 0, .end = 2048, .capacity = 2048, .borders = {0, 2048}}};
+    for (const bool counted : {true, false}) {
+      Copy();
+      ClearLines();
+      state.checks = fresh.checks;
+      state.check_parts = fresh.check_parts;
+      const uint64_t played_before = state.played;
+      scene.has_technique.fill(false);
+      Totals empty;
+      for (uint32_t index = 0; index < 300; ++index) {
+        RunSet(workers, &random, true, big_chunk, false, false, nullptr, &empty);
+      }
+      Expect(empty.played.expected > 64 && empty.played.wrong_count == 0 && empty.differ == 0 && state.live.load() && state.checks[0].chunks == 0
+                 && state.checks[0].left == 64 && state.played == played_before && LinesWith("soldier runs: ") == 0,
+             "T-CHECK: more than 64 chunks without a draw: the check stays open, the row stays on, no line");
+      scene.has_technique.fill(true);
+      Totals drawn;
+      if (counted) {
+        for (uint32_t index = 0; index < 70; ++index) {
+          RunSet(workers, &random, true, big_chunk, false, false, nullptr, &drawn);
+        }
+        Expect(drawn.differ == 0 && state.live.load() && state.played > played_before && state.checks[0].left == 0
+                   && LinesWith("check: 64 chunks, 131072 parts, ") == 1 && LinesWith(", 0 differ") == 1
+                   && LinesWith("soldier runs: ") == 1,
+               "T-CHECK: the 64 chunks behind them that draw are checked, then the row plays");
+      } else {
+        Copy(reinterpret_cast<void*>(&RecordSubmit));
+        RunSet(workers, &random, true, big_chunk, false, false, nullptr, &drawn);
+        Expect(drawn.differ == 0 && !state.live.load() && state.checks[0].chunks == 1
+                   && LinesWith(" 0 draws, 1 differ, FAIL: no draw was counted, the game's loops run") == 1
+                   && LinesWith("soldier runs: ") == 1,
+               "T-CHECK: behind them the first chunk whose draws are not counted ends the row, drawn right");
+        Copy();
+        state.live.store(true);
+      }
     }
-    Expect(!state.live.load() && totals.differ == 0 && state.checks[0].chunks == 3
-               && LinesWith(" 0 draws, 0 differ, FAIL: no draw was counted, the game's loops run") == 1 && LinesWith("soldier runs: ") == 1,
-           "T-CHECK: a check that ends with 0 draws counted has failed: the row is off");
-    state.live.store(true);
   }
   // The calls with no parts (a mesh whose first part has a shader set) are no draws: not counted.
   {
