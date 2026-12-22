@@ -1532,6 +1532,7 @@
 - [x] 12-22 19:0x: R-2614: The second run (other random numbers) keeps the pick: with Ray Reconstruction no reuse has 9 to 11 percent less moving noise by day and night. The built form is byte for byte the measured one. Unified does not follow: there RTXDI's Full Sample reuses with its own settings for Ray Reconstruction; that row still has to be run. Owner: coord.
 - [x] 12-22 19:0x: R-2381: Before step N is coded: the MUST of torch_history_review_c (the triangle's own normal) goes into its brief. Owner: coord.
 - [x] 12-22 19:1x: R-1959: Done: ssgi_b_1222 798c9da70 merges in step 16 (town flicker 2.1 to 1.8 percent and 2.9 to 2.3). Back-Face Rejection (ssgi_faces_1222 8a6bb573f, on by default there) halves the error against the exact light in the four scenes. NVIDIA's stored direction is nearer in the two towns, the depth's own plane in the others and in grass; a reader checks which one should ship, then ATN hears it. Owner: coord.
+- [x] 12-22 19:1x: R-2692: Round 4 done (fix_rome2_thrones_1222 72a40c3e3): flags and banner poles are in the rays now (2,394 of 2,394 triangles bit for bit), our AO also works with the in-game SSAO off. Both games build. One reader, then the merge right after low_presets_1222; no game start yet.; R-2731: Not needed: the 24 shaders are old copies in data.pack that never load (0 draws in 71 traces). Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
