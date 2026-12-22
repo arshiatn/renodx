@@ -23,8 +23,8 @@
 RWTexture2D<float4> pair_diffuse : register(u120);   // the matte light, metres to the light's picked point (0: no light)
 RWTexture2D<float4> pair_specular : register(u121);  // the shine over its colour, the same metres
 #else
-// The pixel's DI light into the addon's textures, the one place they are written (unified PT's demodulated pair swaps
-// this function): slm, skinlm: the game's two light models, the other 0; no ambient occlusion on either (R-2412).
+// The pixel's DI light into the addon's textures, the one place they are written (DI_PAIR leaves this
+// function out): slm, skinlm: the game's two light models, the other 0; no ambient occlusion on either (R-2412).
 // ours: the one writer of the addon's two DI textures, the pixel's light by its model.
 void DiStore(uint2 pixel, uint model, float3 light) {
   const float3 kept = DiKept(light);
