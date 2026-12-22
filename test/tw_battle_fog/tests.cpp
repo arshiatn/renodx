@@ -14,7 +14,8 @@
 // B3 no cube, no numbers, an older helper, Warhammer III's numbers: bit for bit as without this.
 // rt_battle_fog.hlsli also builds for every shader model that reads it (4.0, 4.1, 5.0 pixel; 5.0 and 6.5 compute).
 // Every planted fault must be caught by the bar it names.
-// tests <repository> <folder of dxcompiler.dll and dxil.dll> <weathers.tsv> <the game's 0xA6A0F887.ps_4_0.cso> <output folder>
+// tests <repository> <folder of dxcompiler.dll and dxil.dll> <weathers.tsv> <the game's 0xA6A0F887.ps_4_0.cso> <output folder,
+// with run.ps1's battlefog00.cso>
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
 
@@ -156,30 +157,29 @@ std::vector<Float4> CubeFaces() {
 // The game's fog draw and rt_fog_numbers, on D3D11.
 class Game {
  public:
-  Game(const std::string& repository, const std::string& game_bytes) : folder_(repository + "\\src\\games\\twattila\\") {
+  Game(const std::string& repository, const std::string& our_bytes, const std::string& game_bytes) : folder_(repository + "\\src\\games\\twattila\\") {
     const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
     if (adapter == nullptr) gpu::Fail("no adapter");
     constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_1;
     Must(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, &device_, nullptr, &context_), "the D3D11 device");
     const std::string triangle = "float4 main(uint id : SV_VertexID) : SV_Position { return float4((id == 2) ? 3 : -1, (id == 1) ? 3 : -1, 0, 1); }";
-    const ComPtr<ID3DBlob> vertex = Compile(triangle, "triangle", "vs_4_0", 0);
+    const ComPtr<ID3DBlob> vertex = Compile(triangle, "triangle", "vs_4_0");
     Must(device_->CreateVertexShader(vertex->GetBufferPointer(), vertex->GetBufferSize(), nullptr, &triangle_), "the triangle");
-    const std::string fog_path = folder_ + "shaders\\battlefog00_0xA6A0F887.ps_4_0.hlsl";
-    const ComPtr<ID3DBlob> ours = Compile(ReadText(fog_path), fog_path, "ps_4_0", D3DCOMPILE_ENABLE_BACKWARDS_COMPATIBILITY);
-    Must(device_->CreatePixelShader(ours->GetBufferPointer(), ours->GetBufferSize(), nullptr, &ours_), "battlefog00");
+    const std::string ours = ReadText(our_bytes);
+    Must(device_->CreatePixelShader(ours.data(), ours.size(), nullptr, &ours_), "battlefog00");
     const std::string game = ReadText(game_bytes);
     Must(device_->CreatePixelShader(game.data(), game.size(), nullptr, &games_), "the game's fog shader");
     const std::string user = "#include \"./rt_battle_fog.hlsli\"\n"
                              "cbuffer numbers : register(b0) { float4 a, b, c, way; }\n"
                              "#define CURVE BattleFogOf(a, b, c, way.x, way.y, way.z).xyxy\n";
     for (const char* target : {"ps_4_0", "ps_4_1", "ps_5_0"}) {
-      Compile(user + "float4 main() : SV_Target { return CURVE; }", folder_ + "user.hlsl", target, 0);
+      Compile(user + "float4 main() : SV_Target { return CURVE; }", folder_ + "user.hlsl", target);
     }
-    Compile(user + "RWTexture2D<float4> result : register(u0);\n[numthreads(1, 1, 1)] void main() { result[uint2(0, 0)] = CURVE; }", folder_ + "user.hlsl", "cs_5_0", 0);
+    Compile(user + "RWTexture2D<float4> result : register(u0);\n[numthreads(1, 1, 1)] void main() { result[uint2(0, 0)] = CURVE; }", folder_ + "user.hlsl", "cs_5_0");
     std::printf("PASS rt_battle_fog.hlsli builds for ps_4_0, ps_4_1, ps_5_0 and cs_5_0 (cs_6_5: the passes below)\n");
     // The add-on's constants: all 0 but Fog Strength.
     ComPtr<ID3D11ShaderReflection> reflection;
-    Must(D3DReflect(ours->GetBufferPointer(), ours->GetBufferSize(), IID_PPV_ARGS(&reflection)), "battlefog00's constants");
+    Must(D3DReflect(ours.data(), ours.size(), IID_PPV_ARGS(&reflection)), "battlefog00's constants");
     D3D11_SHADER_BUFFER_DESC buffer = {};
     Must(reflection->GetConstantBufferByName("shader_injection")->GetDesc(&buffer), "shader_injection");
     D3D11_SHADER_TYPE_DESC type = {};
@@ -264,7 +264,7 @@ class Game {
 
   // Each set's sun texture after rt_fog_numbers (`source`: its text, with or without a planted fault).
   std::vector<Float4> FogNumbers(const std::string& source, const std::vector<Set>& sets) {
-    const ComPtr<ID3DBlob> code = Compile(source, folder_ + "rt_fog_numbers.cs_5_0.hlsl", "cs_5_0", 0);
+    const ComPtr<ID3DBlob> code = Compile(source, folder_ + "rt_fog_numbers.cs_5_0.hlsl", "cs_5_0");
     ComPtr<ID3D11ComputeShader> shader;
     Must(device_->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader), "rt_fog_numbers");
     std::vector<Float4> rows;
@@ -287,12 +287,12 @@ class Game {
   }
 
  private:
-  static ComPtr<ID3DBlob> Compile(const std::string& source, const std::string& path, const char* target, UINT flags) {
+  static ComPtr<ID3DBlob> Compile(const std::string& source, const std::string& path, const char* target) {
     const std::string major = {target[3], '\0'};
     const std::array<D3D_SHADER_MACRO, 3> defines = {{{"__SHADER_TARGET_MAJOR", major.c_str()}, {"__SHADER_TARGET_MINOR", "0"}, {}}};
     ComPtr<ID3DBlob> code;
     ComPtr<ID3DBlob> errors;
-    if (FAILED(D3DCompile(source.data(), source.size(), path.c_str(), defines.data(), D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3 | flags, 0, &code, &errors))) {
+    if (FAILED(D3DCompile(source.data(), source.size(), path.c_str(), defines.data(), D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors))) {
       gpu::Fail(path + ": " + ((errors != nullptr) ? static_cast<const char*>(errors->GetBufferPointer()) : ""));
     }
     return code;
@@ -525,7 +525,7 @@ int main(int argc, char** argv) {
   for (Place& place : from_water_dark) place.light_scale = 0.f;
 
   const std::vector<Float4> faces = CubeFaces();
-  Game game(repository, argv[4]);
+  Game game(repository, output + "\\battlefog00.cso", argv[4]);
   const ComPtr<ID3D11ShaderResourceView> cube = game.Cube(faces);
   const ComPtr<ID3D11ShaderResourceView> black = game.Cube(std::vector<Float4>(faces.size(), Float4{0.f, 0.f, 0.f, 1.f}));
   const ComPtr<ID3D11ShaderResourceView> white = game.Cube(std::vector<Float4>(faces.size(), Float4{1.f, 1.f, 1.f, 1.f}));
