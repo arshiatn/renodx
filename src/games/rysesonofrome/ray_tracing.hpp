@@ -230,12 +230,8 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
       const std::shared_lock lock(state.mutex);
       camera_known = state.camera_frame == state.frame;
     }
-    if (sun_map) {
-      if (covered) {
-        torch_shadows::CountCorners();
-      }
-      return covered;
-    }
+    // Before this frame's main view rt_core takes no caster: none is marked as taken there.
+    if (sun_map) return covered && (!camera_known || torch_shadows::TakeSunCaster(native, skinned));
     return torch_shadows::TakeCaster(native, map.Get(), shader->hash, skinned, covered && camera_known);
   }
   if (!gbuffer) return false;

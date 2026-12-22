@@ -486,6 +486,15 @@ inline void CountCorners() {
   internal::state.corners += uint64_t{internal::current_draw->corners} * internal::current_draw->instances;
 }
 
+// A sun map's caster the ray scene takes: whether it is this frame's first copy (a cascade before it, or a lamp's square, may
+// hold the same mesh: one is enough). With the row off every copy goes in, as before it.
+inline bool TakeSunCaster(ID3D11DeviceContext* native, bool skinned) {
+  if (!Active() || !internal::current_draw) return true;
+  if (!internal::TakeOnce(native, *internal::current_draw, skinned)) return false;
+  CountCorners();
+  return true;
+}
+
 // A draw into the atlas `map`: whether it goes into the ray scene. `can_capture`: the scene can take it (its mask is one the
 // rays read, this frame's main view is known). One that can't, and one past the room, leaves its square to the game's map.
 inline bool TakeCaster(ID3D11DeviceContext* native, ID3D11Resource* map, uint32_t vertex_shader, bool skinned, bool can_capture) {
