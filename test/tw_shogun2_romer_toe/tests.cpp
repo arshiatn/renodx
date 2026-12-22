@@ -391,14 +391,30 @@ static Float3 ToBt2020(const Float3& c) {
 
 static float Highest(const Float3& c) { return std::max({c[0], c[1], c[2]}); }
 
-// The tone mapper's working space before its last gamma: ApplyGameGamma undone, then BT.709 to AP1 through the game's white
-// balance (6500 K to 6000 K).
-static Float3 ToRollOffSpace(const Float3& c) {
+// HDR (Extended)'s last steps on a colour `open` (BT.709, Paper White 1) that its Peak left alone, as the display's BT.2020
+// channels: back to AP1 (ApplyGameGamma undone, the game's 6500 K to 6000 K white balance), each channel over Paper White rolled
+// off to the Peak (Neutwo), then out again with ApplyGameGamma and LimitToPeak.
+static Float3 RolledOff(const Float3& open, float limit) {
   Float3 linear;
-  for (size_t i = 0; i < 3; ++i) linear[i] = (c[i] < 1.f) ? std::pow(std::max(c[i], 0.f), 1.f / 1.1f) : 1.f + ((c[i] - 1.f) / 1.1f);
-  return {0.62268276f * linear[0] + 0.35433284f * linear[1] + 0.04692333f * linear[2],
-          0.06996274f * linear[0] + 0.90784416f * linear[1] + 0.01392962f * linear[2],
-          0.01922536f * linear[0] + 0.10362526f * linear[1] + 0.80671783f * linear[2]};
+  for (size_t c = 0; c < 3; ++c) linear[c] = (open[c] < 1.f) ? std::pow(std::max(open[c], 0.f), 1.f / 1.1f) : 1.f + ((open[c] - 1.f) / 1.1f);
+  Float3 ap1 = {0.62268276f * linear[0] + 0.35433284f * linear[1] + 0.04692333f * linear[2],
+                0.06996274f * linear[0] + 0.90784416f * linear[1] + 0.01392962f * linear[2],
+                0.01922536f * linear[0] + 0.10362526f * linear[1] + 0.80671783f * linear[2]};
+  const float shoulder = (limit - 1.f) / 1.1f;
+  for (float& channel : ap1) {
+    const float over_white = std::max(channel - 1.f, 0.f);
+    channel = std::min(channel, 1.f) + (shoulder * over_white / std::hypot(over_white, shoulder));
+  }
+  Float3 out = {1.68124571f * ap1[0] - 0.64630409f * ap1[1] - 0.08663113f * ap1[2],
+                -0.12920458f * ap1[0] + 1.15335473f * ap1[1] - 0.01239973f * ap1[2],
+                -0.02347003f * ap1[0] - 0.13274933f * ap1[1] + 1.24324814f * ap1[2]};
+  for (float& channel : out) channel = (channel < 1.f) ? std::pow(std::max(channel, 0.f), 1.1f) : 1.f + (1.1f * (channel - 1.f));
+  Float3 shown = ToBt2020(out);
+  const float y = std::min(0.2627002120f * shown[0] + 0.6779980715f * shown[1] + 0.0593017165f * shown[2], limit);
+  if (const float highest = Highest(shown); highest > limit) {
+    for (float& channel : shown) channel = y + ((channel - y) * std::clamp((limit - y) / (highest - y), 0.f, 1.f));
+  }
+  return shown;
 }
 
 static void TestShogun2Output(ID3D11PixelShader* tonemap00, ID3D11PixelShader* older) {
@@ -421,19 +437,15 @@ static void TestShogun2Output(ID3D11PixelShader* tonemap00, ID3D11PixelShader* o
     for (size_t i = 0; i < ramp.size(); ++i) {
       over += (Highest(ToBt2020(ramp[i])) > limit * 1.001f) ? 1 : 0;  // the display's channels, LimitToPeak's
       if (i >= WIDTH) falls += (Luminance(ramp[i]) < Luminance(ramp[i - WIDTH]) * 0.9999f) ? 1 : 0;
-      // Grey: each AP1 channel over Paper White rolled off to the Peak (Neutwo), where LimitToPeak leaves the colour alone.
-      if (i % WIDTH == 0 && Highest(ToBt2020(ramp[i])) < limit * 0.999f) {
-        const Float3 from = ToRollOffSpace(open[i]);
-        const Float3 to = ToRollOffSpace(ramp[i]);
-        const float shoulder = (limit - 1.f) / 1.1f;
-        for (size_t c = 0; c < 3; ++c) {
-          if (from[c] <= 1.f) continue;
-          const float over_white = from[c] - 1.f;
-          const float off = std::abs((to[c] / (1.f + (shoulder * over_white / std::hypot(over_white, shoulder)))) - 1.f);
-          ++rolled;
-          rolled_wrong += (off > 0.005f) ? 1 : 0;
-          rolled_off = std::max(rolled_off, off);
-        }
+      // Grey over Paper White: the roll-off's own sum.
+      if (i % WIDTH == 0 && Highest(open[i]) > 1.01f) {
+        const Float3 expected = RolledOff(open[i], limit);
+        const Float3 shown = ToBt2020(ramp[i]);
+        float off = 0.f;
+        for (size_t c = 0; c < 3; ++c) off = std::max(off, std::abs((shown[c] / expected[c]) - 1.f));
+        ++rolled;
+        rolled_wrong += (off > 0.005f) ? 1 : 0;
+        rolled_off = std::max(rolled_off, off);
       }
       // Grey: every channel below Paper White.
       if (i % WIDTH != 0 || Highest(open[i]) >= 0.99f) continue;
@@ -442,12 +454,12 @@ static void TestShogun2Output(ID3D11PixelShader* tonemap00, ID3D11PixelShader* o
     }
     CHECK(below > 40 && moved == 0, "HDR (Extended), Peak %.0f: %zu of %zu greys below Paper White moved by the Peak", peak, moved, below);
     CHECK(falls == 0 && over == 0, "HDR (Extended), Peak %.0f: %zu fall with more light, %zu over the Peak", peak, falls, over);
-    CHECK(rolled > 20 && rolled_wrong == 0, "HDR (Extended), Peak %.0f: %zu of %zu grey channels over Paper White off the roll-off, up to %.2f %%", peak,
+    CHECK(rolled > 20 && rolled_wrong == 0, "HDR (Extended), Peak %.0f: %zu of %zu greys over Paper White off the roll-off, up to %.2f %%", peak,
           rolled_wrong, rolled, rolled_off * 100.f);
     const float top = Luminance(ramp[(HEIGHT - 1) * WIDTH]);
     CHECK(top > 0.9f * limit, "HDR (Extended), Peak %.0f: the brightest grey only %.0f nits", peak, top * NITS);
     std::printf("Shogun 2 HDR (Extended), Peak %.0f: %zu greys below Paper White the same at any Peak, the brightest %.0f nits, "
-                "%zu channels above it within %.3f %% of the roll-off\n", peak, below, top * NITS, rolled, rolled_off * 100.f);
+                "%zu above it within %.3f %% of the roll-off\n", peak, below, top * NITS, rolled, rolled_off * 100.f);
     if (older == nullptr) continue;
     const auto old_ramp = RunShogun2(older, battle, extended(peak));
     std::array<Range, 3> change;  // the grey's, where the older one shows up to 0.5, 0.5 - 1 and over 1 x Paper White
