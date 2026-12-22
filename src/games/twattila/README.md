@@ -15,6 +15,11 @@
 - **Peak**'s Reset value follows the display too. Your Peak stays as it is.
 - ReShade compiles your effects again at each such change (it does so for every change of the colour space).
 
+## Dev, CPU page (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- New: **Fewer Draw List Writes** and **Faster Billboard Count**, both on: a little less CPU time in battles, same
+  results. Measured in test programs only so far. Each needs Faster Game CPU Code and a restart.
+
 ## Dev, torches (2026-12-22; built only, not stamped, not installed, not run in game)
 
 - Fixed: in night battles with very many torches the ray-traced torch shadows left some torches out before choosing the

@@ -1944,8 +1944,8 @@ int wmain(int argc, wchar_t** argv) {
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FATIGUE_MEMO, L"0", ini_path.c_str());
     // The stubs with a key of their own (the soldier lists' has-items byte, the billboard count's prefetch): only
     // checked here; their own cases set the keys.
-    WritePrivateProfileStringW(INI_SECTION, INI_HAS_ITEMS, L"0", ini_path.c_str());
-    WritePrivateProfileStringW(INI_SECTION, INI_FLAG_AHEAD, L"0", ini_path.c_str());
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_HAS_ITEMS, L"0", ini_path.c_str());
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FLAG_AHEAD, L"0", ini_path.c_str());
     // The list sort's windows too (on without a key): only checked here; the sort's own cases set the key (sort_ini).
     WritePrivateProfileStringW(INI_VALUES_SECTION, INI_OBJECT_LIST_SORT, L"0", ini_path.c_str());
   };
@@ -8601,8 +8601,8 @@ int wmain(int argc, wchar_t** argv) {
   std::printf("  the stubs with a key of their own, all on\n");
   {
     write_ini(true, true);
-    WritePrivateProfileStringW(INI_SECTION, INI_HAS_ITEMS, L"1", ini_path.c_str());
-    WritePrivateProfileStringW(INI_SECTION, INI_FLAG_AHEAD, L"1", ini_path.c_str());
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_HAS_ITEMS, L"1", ini_path.c_str());
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FLAG_AHEAD, L"1", ini_path.c_str());
     const auto [plugin, result] = init_case(L"keyed_stubs", 0);
     const auto is_keyed = [&](const Site& site) {
       return game_code::STUBS[stub_form][site.label].key != game_code::STUB_KEY_NONE;
@@ -8647,7 +8647,7 @@ int wmain(int argc, wchar_t** argv) {
            }),
            "has items: no site of any row lies in the first bytes of the lists' append and merge");
     write_ini(true, true);
-    WritePrivateProfileStringW(INI_SECTION, INI_HAS_ITEMS, L"1", ini_path.c_str());
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_HAS_ITEMS, L"1", ini_path.c_str());
     const auto [plugin, result] = init_case(L"has_items", 0);
     const bool sites_in = std::ranges::all_of(game_code::HAS_ITEMS_LABELS, [&](SiteLabel label) {
       return logged_line(site_line(SITES[label], "applied")) && *at(SITES[label].address) == 0xe9;
@@ -8749,7 +8749,7 @@ int wmain(int argc, wchar_t** argv) {
   std::printf("  the billboard count's prefetch stub\n");
   {
     write_ini(true, true);
-    WritePrivateProfileStringW(INI_SECTION, INI_FLAG_AHEAD, L"1", ini_path.c_str());
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_FLAG_AHEAD, L"1", ini_path.c_str());
     const auto [plugin, result] = init_case(L"flag_ahead", 0);
     const Site& site = SITES[LABEL_FLAG_AHEAD_32A9B90];
     constexpr uint32_t COUNT_LOAD = 0x32a9b6a;  // mov eax, dword ptr [rbx + 0xb4], in front of the loop

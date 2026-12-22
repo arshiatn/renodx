@@ -441,14 +441,6 @@ inline constexpr wchar_t INI_STLF_PAIR_ARM[] = L"StlfPairArm";
 // A test key: 0 keeps the sprite rows' AVX-512 stub out with GameCodeAvx512 on (the next form down is placed: the
 // bench's pair for that stub alone, on one DLL); any other value, or no key, changes nothing.
 inline constexpr wchar_t INI_SPRITE_ROWS_AVX512_ARM[] = L"SpriteRowsAvx512Arm";
-// Behind the game code row: 1 writes the soldier lists' has-items stubs (game_code.hpp HAS_ITEMS_LABELS), 0 leaves the
-// game's bytes at their four sites, checked, their groups in.
-inline constexpr wchar_t INI_HAS_ITEMS[] = L"HasItemsOnce";
-inline constexpr int HAS_ITEMS_DEFAULT = 0;
-// Behind the game code row: 1 writes the billboard count's prefetch stub (game_code.hpp FLAG_AHEAD), 0 leaves the game's
-// bytes at its site, checked, its group in.
-inline constexpr wchar_t INI_FLAG_AHEAD[] = L"BillboardFlagAhead";
-inline constexpr int FLAG_AHEAD_DEFAULT = 0;
 inline constexpr wchar_t INI_TWEAKS[] = L"Tweaks";  // check and publish the engine values at all
 // Absent: no change (Off); 0 Off, 1 Automatic, 2 On: sets CORE_EFFECTS / CORE_EFFECTS_AUTO at init (an A/B without the
 // add-on).
@@ -571,6 +563,16 @@ inline constexpr wchar_t PERFFIX_CENSUS_FILE[] = L"renodx_attila64_perffix_censu
 // code row is offered.
 inline constexpr wchar_t INI_SQRT_IN_PLACE[] = L"SqrtInPlace";
 inline constexpr int SQRT_IN_PLACE_DEFAULT = 1;
+// Fewer Draw List Writes for the next start, a whole number (ProfileInt): the soldier draw lists' has-items stubs
+// (game_code.hpp HAS_ITEMS_LABELS). 0 leaves the game's bytes at their four sites, checked, their groups in (text that
+// is no number reads as 0); any other number, or no key, writes them when the game code row is in and Faster Game CPU
+// Code is on. The add-on writes 0 or 1 while the game code row is offered.
+inline constexpr wchar_t INI_HAS_ITEMS[] = L"HasItemsOnce";
+inline constexpr int HAS_ITEMS_DEFAULT = 1;
+// Faster Billboard Count for the next start, a whole number (ProfileInt), as HasItemsOnce: the billboard count's
+// prefetch stub (game_code.hpp FLAG_AHEAD) at its one site.
+inline constexpr wchar_t INI_FLAG_AHEAD[] = L"BillboardFlagAhead";
+inline constexpr int FLAG_AHEAD_DEFAULT = 1;
 // Faster Line Of Sight for the next start, a whole number (ProfileInt): the line-of-sight lanes (los_lanes.hpp), a
 // piece of its own behind the game code row. 0, or no key, leaves its site unwritten; any other number writes it
 // when the game code row is in, Faster Game CPU Code is on and AVX2 Game Code is usable. Off until its timing bars
