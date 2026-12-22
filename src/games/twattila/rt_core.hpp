@@ -644,6 +644,10 @@ struct Host {
   // relative_inverse, no division by w (Rome Remastered: near 1 m, far 25 km; the inverse's w row cancels to metres of noise
   // at a kilometre in floats). False: the inverse view-projection.
   bool clip_relative = false;
+  // The pixels' places are made as offsets from the camera, in rows taken from `view_projection` and `jitter_clip`
+  // (frame_history::InverseFromEye), its place added last. For a host whose rows are, to the bit, those the depth was drawn
+  // with, and whose depth is 0 near. False: through inverse_view_projection.
+  bool places_from_eye = false;
   // Whether the host calls FlushUnitCaptures before the game writes the bones its unit draws read again (Attila's PackAnimations
   // hook): Batched Unit Capture makes their corners later than the draw. Null: never batched.
   bool (*flushes_unit_captures)() = nullptr;
@@ -1133,6 +1137,7 @@ struct PositionConstants {
   std::array<float, 4> camera;
   std::array<uint32_t, 4> size;
 };
+constexpr uint32_t POSITIONS_FROM_EYE = 2;  // size's w: the rows give the offset from the camera, for 1 - depth
 
 // How long after its first ask Path-Traced (ReSTIR PT) counts as getting ready (the helper makes its pipelines on a thread
 // of its own; cold, 42 to 75 s measured), not as fallen back to ReSTIR GI. Ours: the page's line and one log line read it.
@@ -4735,6 +4740,17 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         .camera = {camera.position[0], camera.position[1], camera.position[2], 1.f},
         .size = {render_size[0], render_size[1], ((frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 && host.campaign_sea_level) ? 1u : 0u), 0},
     };
+    if (auto inverse = (host.places_from_eye ? frame_history::InverseFromEye(camera.view_projection, camera.jitter_clip, camera.position)
+                                             : std::nullopt)) {
+      // For the depth turned round, 1 - z, which float32 holds exactly [NV: the reversed depth of Donut's and RTXPT's views]:
+      // clip z near 1 cancels the w row (1 / w = z x M + M'), and M's own rounding moves the whole frame by up to a depth step.
+      for (size_t row = 0; row < inverse->size(); row += 4) {
+        (*inverse)[row + 3] += (*inverse)[row + 2];
+        (*inverse)[row + 2] = -(*inverse)[row + 2];
+      }
+      runtime.positions.inverse_view_projection = frame_history::Stored(*inverse);
+      runtime.positions.size[3] = POSITIONS_FROM_EYE;
+    }
     if (depth != nullptr) {
       Dispatch(native, objects.positions_shader.Get(), {depth, nullptr},
                {dlaa_bridge::bridge.rt_positions.uav.Get(), dlaa_bridge::bridge.rt_sun.uav.Get()}, &runtime.positions,

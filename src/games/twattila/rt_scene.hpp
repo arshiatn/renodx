@@ -380,6 +380,7 @@ inline const Host TW_HOST = {
     .main_view = frame_history::MainViewport,
     .rewrite_guides = anti_aliasing::RewriteGuides,
     .trace_guides = anti_aliasing::TraceGuides,
+    .places_from_eye = true,
 };
 
 namespace internal {
