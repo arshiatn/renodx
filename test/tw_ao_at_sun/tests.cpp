@@ -17,14 +17,16 @@
 //    (never two AOs). CONTROL: with the pass's hook left out the slot is taken (the bar can fail).
 // T5 the in-game SSAO switched during a battle: eight frames, the pass there or not in turn, Temporal Smoothing and the Denoiser on:
 //    each bit for bit the frames with the pass always there; the texture's memory back once the pass is there again.
-// T6 left alone: a multisampled depth, another view (its own viewport; after the tone mapper), GT-VBAO not wanted, the frame before
-//    the first Update.
+// T6 left alone: a multisampled depth, another view (its own viewport; its own smaller G-buffer, drawn before or after the main one;
+//    after the tone mapper, the add-on's own hook of it with Anti-Aliasing off too), GT-VBAO not wanted, the frame before the first
+//    Update.
 // T7 a 67 % render scale: as T1, the texture as large as the view.
 // T8 another display size, the device lost, another device: the texture made again there, T1's picture.
 // T9 every binding of the sun draw but its AO slot as before the hooks (all of the pixel stage's, the targets, the states, the
 //    vertex stage's, the compute stage's), and not one message of the D3D11 debug layer.
 // T10 the AO's readers after the sun draws (the environment pass's builds, t7): ours during the draw, the game's view after it
-//    with its reference count, GT-VBAO's and the rays'; another view's draw and another texture at the slot: untouched.
+//    with its reference count, GT-VBAO's and the rays', also where the game has another view of the same texture there; another
+//    view's draw and another texture at the slot: untouched.
 // T11 a game with a compute AO pass (Host::dispatch; Warhammer's, Troy's): its output at the slot, the compute stage as before.
 // T12 the cut-outs: each of the 93 G-buffer pixel shaders that clip a rigid mesh (54 of the game's, 39 of The Dawnless Days') notes the
 //    texture at t0 (rt_core.hpp CutOutTexture), as the shadow pass's does; CONTROL: another G-buffer pixel shader's draw does not.
@@ -333,6 +335,7 @@ void MakeDevice() {
 
 // `view`: the camera's viewport dimensions (c29); `width` x `height`: its screen's (c27), the depth's corner of that size.
 Scene MakeScene(const Recorded& recorded, std::array<UINT, 2> view, UINT width = WIDTH, UINT height = HEIGHT) {
+  twattila::anti_aliasing::internal::display_size.store((uint64_t{width} << 32) | height);
   Scene scene = {.width = width, .height = height};
   std::vector<uint8_t> camera = recorded.camera;
   const auto put_size = [&camera](size_t constant, UINT x, UINT y) {
@@ -819,6 +822,15 @@ void TestRays(const Recorded& recorded) {
     Command(READER, QUAD, [&] { during = AtSlot(READER_AO_SLOT); });
     Check(during == sun_read && during != scene.white.srv && AtSlot(READER_AO_SLOT) == scene.white.srv, "T10 the environment pass (47D75349, t7) at %s reads the rays' AO, the game's view back after it",
           scaled ? "67 %" : "100 %");
+    ComPtr<ID3D11ShaderResourceView> second_view;
+    Require(SUCCEEDED(device->CreateShaderResourceView(scene.white.texture.Get(), nullptr, &second_view)), "a second view of the white texture");
+    const auto rays_reader = [&](ID3D11ShaderResourceView* at_slot) {
+      BindSun(scene, view, READER_AO_SLOT, at_slot, Row(SUN));
+      Command(READER, QUAD, [&] { during = AtSlot(READER_AO_SLOT); });
+      return during;
+    };
+    Check(rays_reader(second_view.Get()) == sun_read && AtSlot(READER_AO_SLOT) == second_view && rays_reader(scene.blurred.srv.Get()) == scene.blurred.srv,
+          "T10 the rays' AO at %s: another view of the same texture at the slot reads it, another texture stays", scaled ? "67 %" : "100 %");
     // T4: the rays' AO in the game's pass's target already (ambient_frame).
     if (!scaled) {
       Present({.wanted = false});
@@ -949,6 +961,36 @@ void TestRules(const Recorded& recorded) {
   });
   untouched("after the tone mapper", [&] { history::tonemapped = true; });
   history::tonemapped = false;
+  {
+    auto& anti_aliasing = twattila::anti_aliasing::internal::runtime;
+    anti_aliasing.display_width = WIDTH;
+    anti_aliasing.display_height = HEIGHT;
+    anti_aliasing.settings.method = twattila::anti_aliasing::Method::OFF;
+    const Texture picture = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    untouched("after the tone mapper's own hook, Anti-Aliasing off", [&] {
+      context->OMSetRenderTargets(1, picture.rtv.GetAddressOf(), nullptr);
+      twattila::anti_aliasing::OnTonemapDrawn(&cmd_list);
+      BindSun(scene, WHOLE, SUN_AO_SLOT, white, Row(SUN));
+    });
+    history::tonemapped = false;
+  }
+  {
+    constexpr std::array<UINT, 2> SMALL = {640, 360};
+    const Scene portrait = MakeScene(recorded, SMALL, SMALL[0], SMALL[1]);
+    twattila::anti_aliasing::internal::display_size.store((uint64_t{WIDTH} << 32) | HEIGHT);
+    for (const bool before : {true, false}) {
+      Restart();
+      Present({});
+      ComPtr<ID3D11ShaderResourceView> small;
+      if (before) small = SunRead(portrait, SMALL, SUN, SUN_AO_SLOT, white);
+      const auto main_view = SunRead(scene, WHOLE, SUN, SUN_AO_SLOT, white);
+      if (!before) small = SunRead(portrait, SMALL, SUN, SUN_AO_SLOT, white);
+      std::array<UINT, 2> size = {};
+      if (main_view.Get() != white) Read<uint16_t>(main_view.Get(), &size);
+      Check(small.Get() == white && size == WHOLE, "T6 a small view with its own G-buffer %s the main one: it keeps the game's view: %d, the main one reads ours, %u x %u (bar 3840 x 2160)",
+            before ? "before" : "after", small.Get() == white ? 1 : 0, size[0], size[1]);
+    }
+  }
   untouched("no depth bound", [&] {
     ID3D11ShaderResourceView* const none = nullptr;
     context->PSSetShaderResources(3, 1, &none);
@@ -977,6 +1019,9 @@ void TestRules(const Recorded& recorded) {
     Check(during == sun_read && during.Get() != white && back && references == after, "T10 the environment pass reads GT-VBAO, the game's view back after it, %lu references as before (%lu)", after,
           references);
     Check(reader(white, true).Get() == white && reader(scene.blurred.srv.Get(), false) == scene.blurred.srv, "T10 another view's draw, another texture at the slot: untouched");
+    ComPtr<ID3D11ShaderResourceView> second_view;
+    Require(SUCCEEDED(device->CreateShaderResourceView(scene.white.texture.Get(), nullptr, &second_view)), "a second view of the white texture");
+    Check(reader(second_view.Get(), false) == sun_read && AtSlot(READER_AO_SLOT) == second_view, "T10 another view of the same texture at the slot: GT-VBAO, that view back after it");
   }
 }
 

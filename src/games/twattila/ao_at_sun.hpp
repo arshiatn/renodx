@@ -26,6 +26,7 @@
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
 #include "../../utils/log.hpp"
+#include "./anti_aliasing.hpp"
 #include "./ao_pass.hpp"
 #include "./frame_history.hpp"
 #include "./light_bounce.hpp"
@@ -141,6 +142,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
   D3D11_TEXTURE2D_DESC depth_desc = {};
   depth_texture->GetDesc(&depth_desc);
   if (depth_desc.SampleDesc.Count != 1) return {};
+  // The main view's G-buffer is as large as the display: a small view with textures of its own (a portrait) fills them as the
+  // main one does, and with Anti-Aliasing off MainViewport takes every view before the tone mapper.
+  if (anti_aliasing::DisplaySize() != std::array<uint32_t, 2>{depth_desc.Width, depth_desc.Height}) return {};
   // The main view fills its part from the textures' corner (MainViewport takes every viewport at 100%: another view's is smaller).
   std::array<D3D11_VIEWPORT, D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE> game_viewports = {};
   UINT game_viewport_count = static_cast<UINT>(game_viewports.size());
@@ -333,15 +337,26 @@ inline void Update(bool wanted) {
   runtime.game_view.Reset();
 }
 
-// A reader of the game's AO beside the sun draws, after them (ao_readers.hpp): ours at `slot` in place of the view they had there
-// (bind it again after the draw), else null (nothing changed).
+// Whether two views (null: false) are of one texture: the game may have a view of its AO for each shader.
+inline bool SameTexture(ID3D11ShaderResourceView* first, ID3D11ShaderResourceView* second) {
+  if (first == nullptr || second == nullptr) return false;
+  if (first == second) return true;
+  ComPtr<ID3D11Resource> first_texture;
+  ComPtr<ID3D11Resource> second_texture;
+  first->GetResource(first_texture.GetAddressOf());
+  second->GetResource(second_texture.GetAddressOf());
+  return first_texture == second_texture;
+}
+
+// A reader of the game's AO beside the sun draws, after them (ao_readers.hpp): ours at `slot` in place of the game's view there
+// when it is of the texture the sun draws had (bind it again after the draw), else null (nothing changed).
 inline ComPtr<ID3D11ShaderResourceView> BindAtReader(ID3D11DeviceContext* native, UINT slot) {
   auto& runtime = internal::runtime;
   const std::shared_lock lock(runtime.mutex);
   if (!runtime.drawn) return {};
   ComPtr<ID3D11ShaderResourceView> game_ao;
   native->PSGetShaderResources(slot, 1, game_ao.GetAddressOf());
-  if (!game_ao || game_ao != runtime.game_view) return {};
+  if (!SameTexture(game_ao.Get(), runtime.game_view.Get())) return {};
   native->PSSetShaderResources(slot, 1, runtime.objects.view.GetAddressOf());
   return game_ao;
 }
