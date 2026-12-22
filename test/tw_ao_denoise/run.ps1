@@ -43,7 +43,7 @@ if (-not $Only) {
   if ($LASTEXITCODE -ne 0) { throw 'a wrong arm does not build' }
 }
 $built = $env:RENODX_TW_TEST_STEP -eq 'build'
-$record = if (-not $built) { Enter-CardTicket 'tw_ao_denoise and its mutants' 2 3 -NoLock:$NoLock }
+$record = if (-not $built) { Enter-CardTicket 'tw_ao_denoise and its mutants' 3 7 -NoLock:$NoLock }
 try {
   Invoke-OnCard $exe $exeArguments -NoLock
   if ($LASTEXITCODE -ne 0) { throw "AO denoise test failed ($LASTEXITCODE)" }
