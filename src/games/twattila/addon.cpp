@@ -4713,8 +4713,8 @@ bool AttachAddon() {
                                    RENDER_SCALE_READS, RENDER_SCALE_VERTEX_SHADERS, FULL_DEPTH_SHADERS,
                                    twattila::view_share::WHOLE_TEXTURES, {.on_demand = true,
                                                                           .at_100 = true,
-                                                                          // The interface's and the lens flares' (R-2402: the HUD layer's blend table).
-                                                                          .blend_hashes = {0xB7E3D83F, 0xE4BE74BC, 0x298E6479, 0x626F9614, 0x160BE6A2, 0x61FE8C3B, 0x28EAE974, 0x37FA1283}});
+                                                                          // The HUD layer's blend table (R-2402): the campaign map's interface has shaders no battle trace shows.
+                                                                          .all_blends = true});
   twattila::frame_generation::Install(__swap_chain_proxy_vertex_shader_dx11, __swap_chain_proxy_pixel_shader_dx11, &shader_injection,
                                       sizeof(shader_injection), __fg_hdr10, twattila::frame_generation::internal::INJECTION_SLOT, __fg_sdr,
                                       &shader_injection.sdr_linear_output);

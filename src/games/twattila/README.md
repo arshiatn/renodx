@@ -45,6 +45,11 @@
 - Changed: **Cached Particle Count (Experimental)**, off as before: effect particles are now counted on another CPU
   thread, so it no longer needs the game's Distortion option to help. Needs a restart.
 
+## Dev, latency markers (2026-12-22; built only, not stamped, not installed, not run in game)
+
+- Changed: PC latency tools such as FrameView now get their markers on AMD and Intel cards too, and on NVIDIA cards
+  Reflex's flash square also works without frame generation.
+
 ## Dev, sharpness (2026-12-22; 32-bit; built only, not stamped, not installed, not run in game)
 
 - Fixed: **DLSS Sharpness** did nothing with the scRGB output in 32-bit Attila. Now it sharpens there too.
