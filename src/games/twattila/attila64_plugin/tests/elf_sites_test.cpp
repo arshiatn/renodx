@@ -133,6 +133,7 @@ int wmain(int argc, wchar_t** argv) {
                                std::span<const battle_step::CodeRange>(particle_ahead::CODE_RANGES),
                                effect_calls::ADD_CALL.ranges, effect_calls::TYPE_CALL.ranges,
                                std::span<const battle_step::CodeRange>(formation_sort::CODE_RANGES),
+                               std::span<const battle_step::CodeRange>(steady_shadows::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(early_sort::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(UNIT_COPY_CODE_RANGES),
                                std::span<const battle_step::CodeRange>(soldier_runs::CODE_RANGES)}) {
@@ -183,6 +184,26 @@ int wmain(int argc, wchar_t** argv) {
     Expect(word_at(0x37ce980 + (formation_sort::MAN_BEARING_SLOT * 8)) == 0x7e4bb0 && word_at(0x75a3ed + 2) == 0xb0
                && word_at(0x790d43 + 5) == formation_sort::DIRECTIONS && word_at(0x790d56 + 5) == formation_sort::DIRECTIONS + 4,
            "formation sort, F4: the bearing's slot and the direction table");
+  }
+  // The steady shadow maps row's facts (steady_shadows.hpp), read from the game's file.
+  {
+    for (const auto& [label, caller] : {std::pair{LABEL_STEADY_SPLITS, 0x30e573au}, std::pair{LABEL_STEADY_LIGHT_CAMERA, 0x30e5c32u}}) {
+      uint32_t callers = 0;
+      for (uint32_t address = 0x40a400; address + 5 <= 0x37832b0; ++address) {
+        callers += (((*at(address) == 0xe8 || *at(address) == 0xe9) && address + 5 + word_at(address + 1) == SITES[label].address) ? 1 : 0);
+      }
+      Expect(callers == 1 && *at(caller) == 0xe8 && caller + 5 + word_at(caller + 1) == SITES[label].address,
+             "steady shadows, S1: one call in the whole code reaches each hook, both in the view's per-frame function");
+    }
+    constexpr std::array<std::array<float, 4>, 3> WIDTHS = {{{60.f, 180.f, 0.f, 0.f}, {30.f, 90.f, 210.f, 0.f}, {30.f, 90.f, 210.f, 450.f}}};
+    bool widths = true;
+    for (size_t level = 0; level < WIDTHS.size(); ++level) {
+      for (size_t map = 0; map < level + 2; ++map) {
+        widths = widths && word_at(steady_shadows::SPLIT_WIDTHS + (16 * level) + (4 * map)) == std::bit_cast<uint32_t>(WIDTHS[level][map]);
+      }
+    }
+    Expect(widths, "steady shadows, S2: the battle's widths, 240, 330 and 780 m in all");
+    Expect(word_at(0x3be2900 + (steady_shadows::PROJECTION_SLOT * 8)) == 0x30115b0, "steady shadows, S3: a camera's projection");
   }
   // The step pieces row's facts (step_pieces.hpp), read from the game's file.
   {

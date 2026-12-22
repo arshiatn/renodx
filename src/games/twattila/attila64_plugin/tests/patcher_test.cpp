@@ -727,7 +727,9 @@ int wmain(int argc, wchar_t** argv) {
                && REPLACEMENTS[LABEL_LIGHT_DEFINITION_ENTRY] == reinterpret_cast<void*>(&LightDefinitionEntry)
                && REPLACEMENTS[LABEL_SOLDIER_SUBMIT_ENTRY] == reinterpret_cast<void*>(&SoldierSubmitEntry)
                && REPLACEMENTS[LABEL_SKINNED_ADD_ENTRY] == reinterpret_cast<void*>(&SkinnedAddEntry)
-               && REPLACEMENTS[LABEL_FORMATION_SORT_ENTRY] == reinterpret_cast<void*>(&FormationSortEntry),
+               && REPLACEMENTS[LABEL_FORMATION_SORT_ENTRY] == reinterpret_cast<void*>(&FormationSortEntry)
+               && REPLACEMENTS[LABEL_STEADY_SPLITS] == reinterpret_cast<void*>(&SteadySplitsEntry)
+               && REPLACEMENTS[LABEL_STEADY_LIGHT_CAMERA] == reinterpret_cast<void*>(&SteadyLightCameraEntry),
            "labels: each holds its own hook");
     Expect(LABEL_STEP_ENTRY == 2 && SITES[LABEL_STEP_ENTRY].row == ROW_CPU_PLACEMENT
                && SITES[ROW_BONE_FLUSH].label == LABEL_PACK_ENTRY && SITES[ROW_PASS_DRAW].label == LABEL_VIEW_DRAW_ENTRY
@@ -3803,11 +3805,14 @@ int wmain(int argc, wchar_t** argv) {
                && Logged("renodx_attila64: shadow map 8192: patched"),
            "shadow: ShadowMapSize=2 makes them four times the game's");
   }
-  {
-    const auto [plugin, result] = shadow_case(L"shadow_0", L"0", true);
+  // 0 is Automatic: the fake game has none of the code the steady shadow maps need, so it is the game's size too, as 3 is
+  // (steady_shadows_test has Automatic's other answers, on the game's own code).
+  for (const auto& [folder, key_text] : {std::pair{L"shadow_0", L"0"}, std::pair{L"shadow_3", L"3"}}) {
+    const auto [plugin, result] = shadow_case(folder, key_text, true);
     Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && shadow_sizes(2048.f, 1024.f)
-               && Logged("renodx_attila64: shadow map: game's size") && !Logged("game's size ("),
-           "shadow: ShadowMapSize=0 writes nothing, the row is in");
+               && Logged("renodx_attila64: shadow map: game's size") && !Logged("game's size (")
+               && (plugin.block->notices.load() & NOTICE_STEADY_MAP_SIZE) == 0,
+           "shadow: ShadowMapSize=0 and 3 write nothing, the row is in");
   }
   {
     const auto [plugin, result] = shadow_case(L"shadow_not_dx11", L"1", false);
@@ -3815,11 +3820,11 @@ int wmain(int argc, wchar_t** argv) {
                && Logged("renodx_attila64: shadow map: game's size (ShadowMapSize=1 not written: not DX11)"),
            "shadow: nothing is written off the DirectX 11 route");
   }
-  for (const auto& [folder, key_text] : {std::pair{L"shadow_3", L"3"}, std::pair{L"shadow_minus_1", L"-1"}}) {
+  for (const auto& [folder, key_text] : {std::pair{L"shadow_4", L"4"}, std::pair{L"shadow_minus_1", L"-1"}}) {
     const auto [plugin, result] = shadow_case(folder, key_text, true);
     Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && shadow_sizes(2048.f, 1024.f)
                && Logged("renodx_attila64: shadow map: game's size (ShadowMapSize=") && Logged(" out of range)"),
-           "shadow: a key outside 0..2 writes nothing");
+           "shadow: a key outside 0..3 writes nothing");
   }
   // Animation pages: the AnimationPages key of [Attila64Plugin.Values] on the DirectX 11 route. A count in
   // ANIMATION_PAGES_MIN..ANIMATION_PAGES_MAX is stored at the data site, at init only; anything else stores nothing.

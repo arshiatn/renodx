@@ -13,7 +13,8 @@
 # (-TestOut's control folder);
 # elf_sites_test, game_code_test, pose_multiply_test, perffix_blocks_test, fatigue_memo_test and the game-file parts of
 # battle_step_test, node_clears_test, soldier_pool_test, soldier_runs_test, particle_ahead_test and step_pieces_test
-# (no DLL), effect_calls_test, formation_sort_test, early_sort_test, pack_rows_test, path_count_test and draw_walk_test
+# (no DLL), effect_calls_test, formation_sort_test, steady_shadows_test (with its form's part always), early_sort_test,
+# pack_rows_test, path_count_test and draw_walk_test
 # with -Elf <the game's Linux executable>; without it, with a path that cannot be opened, or with the game's address range
 # taken, those are SKIPPED and say so in the last line, one failure more when -Elf was given); the exit code is the number
 # of failures. -Bench has
@@ -183,7 +184,7 @@ Set-Location $TestOut
 foreach ($name in @('patcher_test', 'tweaks_test', 'elf_sites_test', 'battle_core_test', 'model_lods_test',
                         'trampoline_test', 'game_code_test', 'los_lanes_test', 'pose_multiply_test', 'effect_guard_test', 'hand_over_test',
                         'list_warm_test', 'unit_copy_test', 'soldier_runs_test', 'sound_guard_test', 'light_id_test', 'soldier_id_test',
-                        'particle_ahead_test', 'effect_calls_test', 'formation_sort_test', 'early_sort_test', 'pack_rows_test', 'path_count_test',
+                        'particle_ahead_test', 'effect_calls_test', 'formation_sort_test', 'steady_shadows_test', 'early_sort_test', 'pack_rows_test', 'path_count_test',
                         'draw_walk_test', 'step_pieces_test', 'battle_step_test',
                         'node_clears_test',
                         'fatigue_memo_test', 'soldier_pool_test', 'perffix_blocks_test', 'failed_check_test')) {
@@ -347,6 +348,18 @@ if ($Elf) {
     }
   }
 } else { $elf_results += 'formation_sort_test SKIPPED' }
+# The steady sun shadow maps: the form alone, then with the game's own per-frame function of its shadow view, then the DLL
+# once per case of the keys, files and code its start can find (the test's DLL_CASES).
+$steady_skipped = $false
+foreach ($variant in @('', 'first-start', 'first-start-rays', 'no-addon', 'zero-steady', 'zero-not-steady', 'size-1', 'size-2',
+                       'size-game', 'size-past', 'not-dx11', 'row-off', 'code', 'site', 'code-late')) {
+  if ($variant -and -not $Elf) { continue }
+  $steady_arguments = @(if ($Elf) { $Elf })
+  if ($variant) { $steady_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
+  & "$TestOut\steady_shadows_test.exe" @steady_arguments
+  if ($LASTEXITCODE -eq 77) { $steady_skipped = $true } else { $failures += $LASTEXITCODE }
+}
+$elf_results += if ($steady_skipped) { 'steady_shadows_test game file SKIPPED' } else { 'steady_shadows_test ran' }
 # The early soldier sort on the game's own pass, node update, join, reset, free and sort, on made-up soldiers: the
 # hooks alone, then the DLL once per case of its key, its code checks and its hooks; the same 77.
 $early_skipped = $false
