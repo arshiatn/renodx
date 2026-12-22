@@ -8863,11 +8863,11 @@ class RtScene12 {
   static constexpr std::array<uint32_t, 4> CLUSTER_TIERS = {MAX_CLUSTERS, MAX_CLUSTERS / 4 * 3, MAX_CLUSTERS / 4, MAX_CLUSTERS / 8};
   static constexpr uint32_t CLUSTER_ROOM = 32768;  // Mega Geometry's room for a frame's clusters at first (~300 MB)
   static constexpr uint32_t CLUSTER_STEP = 8192;   // its runs grow in steps of this
-  // RENODX_TW_TEST_CLUSTER_ROOM=<clusters>[~<more>][:<request>] (GPU harness): each run's compact draws find room for that many
-  // clusters alone, every second request for <more> more, from request <request> on the real room.
+  // RENODX_TW_TEST_CLUSTER_ROOM=<clusters>[~<more>][:<request>[=<later>]] (GPU harness): each run's compact draws find room for that
+  // many clusters alone, every second request for <more> more, from request <request> on for <later> (none: the real room).
   static uint32_t TestClusterRoom(uint64_t request) {
-    static const std::array<uint32_t, 3> planted = [] {
-      std::array<uint32_t, 3> numbers = {UINT32_MAX, 0u, UINT32_MAX};
+    static const std::array<uint32_t, 4> planted = [] {
+      std::array<uint32_t, 4> numbers = {UINT32_MAX, 0u, UINT32_MAX, UINT32_MAX};
       std::array<wchar_t, 48> value = {};
       if (GetEnvironmentVariableW(L"RENODX_TW_TEST_CLUSTER_ROOM", value.data(), static_cast<DWORD>(value.size())) != 0) {
         numbers[0] = static_cast<uint32_t>(_wtoi(value.data()));
@@ -8877,10 +8877,13 @@ class RtScene12 {
         if (const wchar_t* until = std::wcschr(value.data(), L':')) {
           numbers[2] = static_cast<uint32_t>(_wtoi(until + 1));
         }
+        if (const wchar_t* later = std::wcschr(value.data(), L'=')) {
+          numbers[3] = static_cast<uint32_t>(_wtoi(later + 1));
+        }
       }
       return numbers;
     }();
-    if (request >= planted[2]) return UINT32_MAX;
+    if (request >= planted[2]) return planted[3];
     return planted[0] + (((request & 1) != 0) ? planted[1] : 0u);
   }
 
@@ -12583,11 +12586,12 @@ class RtScene12 {
     // The clusters' room short, a swaying draw stands still (its still copy shown, swaying_rows without it): nothing leaves the
     // rays, and the draws without a still copy (soldiers, the ground) have the room first (owed_clusters: theirs still to come).
     // NVIDIA's forest demo answers a full room the same way, with a coarser form held inside a band (IMPLEMENTATION_NOTES.md:651-656
-    // and :964-973, 60 to 90 %). [OURS] the still form, as the game picks the level of detail; and the band: a mesh that stood still
-    // (still_sets_) sways again once all that was asked fits 3/4 of the room, where the room's own growth ends.
+    // and :964-973). [OURS] the still form, as the game picks the level of detail; and the band's width: a mesh that stood still last
+    // request sways again as soon as it fits with a sixteenth of the room to spare (theirs, 60 to 90 %, would keep plants still
+    // beside free room), so one at the edge does not change form frame by frame.
     std::unordered_set<uint32_t> swaying_rows;
+    const std::unordered_set<uint64_t> stood_still = std::exchange(still_sets_, {});
     uint32_t standing_still = 0;
-    bool plants_crowded = false;
     uint64_t owed_clusters = 0;
     for (uint32_t index = 0; index < compact_count; ++index) {
       const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
@@ -12727,22 +12731,23 @@ class RtScene12 {
         if (const uint32_t templated_room = templated_room_kept();
             room_grows_now && run_needs > (templated_run ? templated_room : built_limit_)
             && templated_room + built_limit_ < cluster_limit_) {
+          // For what is only owed yet one step (grown): a room refused as a whole would leave none of the steps under it.
+          const uint32_t room = templated_run ? templated_room : built_limit_;
+          const uint64_t wanted = std::max(run_clusters + clusters, std::min<uint64_t>(run_needs, room));
           if (templated_run) {
-            grow_now(std::min(grown(templated_room, run_needs), cluster_limit_ - built_limit_),
+            grow_now(std::min(grown(room, wanted), cluster_limit_ - built_limit_),
                      built_limit_);
           } else {
             grow_now(templated_room,
-                     std::min(grown(built_limit_, run_needs), cluster_limit_ - templated_room));
+                     std::min(grown(room, wanted), cluster_limit_ - templated_room));
           }
         }
 #endif
         const uint64_t run_room = std::min(templated_run ? cluster_room_ - built_limit_ : built_limit_, planted_room);
-        const bool cluster_room = run_needs <= run_room && !(still_copy && still_sets_.contains(draw.set));
+        const bool cluster_room = run_needs + ((still_copy && stood_still.contains(draw.set)) ? run_room / 16 : 0) <= run_room;
         uint64_t& run_wanted = templated_run ? templated_wanted_ : built_wanted_;
         run_wanted += clusters;
-        const bool crowded = (run_wanted + owed) * 4 > run_room * 3;
-        clusters_crowded_ = clusters_crowded_ || crowded;
-        plants_crowded = plants_crowded || (still_copy && crowded);
+        clusters_crowded_ = clusters_crowded_ || (run_wanted + owed) * 4 > run_room * 3;
         if (block_end > TRANSFER_VERTICES || !cluster_room || dynamic_triangles_used + triangles > DYNAMIC_TRIANGLES || (masked && dynamic_uvs_used + (triangles * 3) > dynamic_uvs_)
             || cluster_vertices + (uint64_t{set.vertices} * draw.instances) > TRANSFER_VERTICES) {
           if (still_copy) {
@@ -12788,9 +12793,6 @@ class RtScene12 {
       }
       if (templated_run) templated_clusters = compact_clusters;
       if (!templated_run && grass_run) grass_end = compact_clusters;
-    }
-    if (!plants_crowded) {
-      still_sets_.clear();
     }
     if (planted_room != UINT32_MAX) {
       slow_report_ += std::format("{}[TW ray tracing] Test: request {}, room for {} clusters a run: {} asked, {} in; {} of {} swaying draws in.",
@@ -18962,7 +18964,7 @@ class RtScene12 {
   uint64_t instantiated_bytes_ = 0;
   Ranges free_templates_;
   std::unordered_map<uint64_t, ClusterSet> sets_;
-  std::unordered_set<uint64_t> still_sets_;  // the swaying meshes that stand still until the clusters' room is roomy again (Record)
+  std::unordered_set<uint64_t> still_sets_;  // the swaying meshes that stood still last request for want of room (Record)
   Ranges free_set_units_;
   std::vector<PendingSetFree> pending_set_frees_;
   uint32_t set_drops_ = 0;
