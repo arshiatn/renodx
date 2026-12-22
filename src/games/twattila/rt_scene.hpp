@@ -366,6 +366,9 @@ inline const Host TW_HOST = {
 namespace internal {
 // A reflection pass OnReflectionDraw hooks ran (Attila's shaders: Ray-Traced Water Reflections shown).
 static bool water_pass = false;
+// The rays' reflections are bound in the reflection pass between OnReflectionDraw and OnReflectionDrawn.
+static bool pass_reflected = false;
+static ComPtr<ID3D11UnorderedAccessView> hit_distance_target;  // that draw's (OnReflectionDraw)
 // The game has sprite soldiers in its scene shaders (Sprite Soldier Shadows shown).
 static bool sprite_shadows_installed = false;
 static bool far_tree_shadows_installed = false;
@@ -375,12 +378,15 @@ static bool far_tree_shadows_installed = false;
 // ray-traced reflections (the water's from its own surface: the depth-stencil the draw reads its stencil from at t8;
 // their hits' light: the light buffer it reads at t6),
 // and the screen-space march's pyramid and resolve (ssr_hiz.hpp) for what keeps the march (everything without them;
-// with them water, with Ray-Traced Water Reflections off). True: draw.
+// with them water, with Ray-Traced Water Reflections off), its hits asked for where Ray Reconstruction runs. True: draw.
 inline bool OnReflectionDraw(reshade::api::command_list* cmd_list) {
   internal::water_pass = true;
   ComPtr<ID3D11ShaderResourceView> depth_stencil;
   ComPtr<ID3D11ShaderResourceView> light_buffer;
   if (auto* native = internal::NativeContext(cmd_list); native != nullptr) {
+    ComPtr<ID3D11ShaderResourceView> depth;
+    native->PSGetShaderResources(ssr_hiz::internal::DEPTH_SLOT, 1, depth.GetAddressOf());
+    anti_aliasing::KeepReflectionDepth(depth.Get());
     native->PSGetShaderResources(6, 1, light_buffer.GetAddressOf());
     native->PSGetShaderResources(8, 1, depth_stencil.GetAddressOf());
   }
@@ -390,12 +396,29 @@ inline bool OnReflectionDraw(reshade::api::command_list* cmd_list) {
     const std::unique_lock lock(internal::runtime.mutex);
     water_traced = internal::runtime.water_traced;
   }
-  return ssr_hiz::OnReflectionDraw(cmd_list, ssr_hiz::internal::DEPTH_SLOT, !(reflected && water_traced));
+  internal::pass_reflected = reflected;
+  // OnReflectionDrawn's target, where the march's hits become Ray Reconstruction's distances (they need its shader).
+  const auto& bridge = dlaa_bridge::bridge;
+  internal::hit_distance_target = ((bridge.reconstructing && !ssr_hiz::hit_distance_shader.empty()) ? bridge.rr_hit_distance.uav : nullptr);
+  return ssr_hiz::OnReflectionDraw(cmd_list, ssr_hiz::internal::DEPTH_SLOT, !(reflected && water_traced),
+                                   internal::hit_distance_target != nullptr);
 }
 
-// After its draws: the views unbound, the screen-space march's resolve when it ran.
+// After its draws: the views unbound, the screen-space march's resolve when it ran, and its hits as Ray Reconstruction's
+// specular hit distance (the rays' own kept where they reflect).
 inline void OnReflectionDrawn(reshade::api::command_list* cmd_list) {
-  ssr_hiz::OnReflectionDrawn(cmd_list);
+  auto& bridge = dlaa_bridge::bridge;
+  const ComPtr<ID3D11UnorderedAccessView> hit_distance = std::move(internal::hit_distance_target);
+  // The target is shared with the helper: only a pass that marched writes it.
+  if (hit_distance && ssr_hiz::HitsAsked()) {
+    if (auto* native = internal::NativeContext(cmd_list); native != nullptr) {
+      dlaa_bridge::BeforeSharedWrites(native);
+    }
+  }
+  if (ssr_hiz::OnReflectionDrawn(cmd_list, hit_distance.Get(), internal::pass_reflected && bridge.hit_distance_written)) {
+    bridge.hit_distance_written = true;
+    bridge.hit_distance_filled = false;
+  }
   BindReflections(cmd_list, false, false);
 }
 

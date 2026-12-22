@@ -334,7 +334,8 @@ struct Bridge {
   Texture rt_fog_lights;  // v18: the local lights' light in the fog (as rt_fog)
   Texture rt_tint;        // v19: Coloured Shadows' filter (as rt_visibility)
   // The reflections' (v8, made when they are on): the reflected light and the specular occlusion out; Ray
-  // Reconstruction's specular hit distance (v17), written by this frame's reflections (`hit_distance_written`).
+  // Reconstruction's specular hit distance (v17), written by this frame's reflections, ray-traced or the screen-space
+  // march's (rt_scene OnReflectionDrawn) (`hit_distance_written`).
   Texture rt_reflection;
   Texture rt_specular;
   Texture rt_environment;  // v37: the game's environment cube, RT_ENVIRONMENT_SIZE square slices (PrepareOptions::environment)

@@ -81,6 +81,7 @@ Texture2D<float4> t_jitter : register(t9);
 // Another game's shared.h first (Thrones of Britannia includes this file with its own).
 #ifndef SI
 #include "../shared.h"
+#define SSR_GAME_HITS  // Attila's: the game's march writes its hit too (ssr_rr_hits.cs)
 #endif
 #include "../render_scale.hlsli"
 #include "../ssr_hiz.hlsli"
@@ -230,6 +231,9 @@ void main(
       if (SsrHierarchicalReady()) {
         o0.xyz = SsrHierarchical(v0.xy, r6.xyz, r4.xyz, r3.xyw, r1.xyz, r2.x, o2);
       } else {
+#ifdef SSR_GAME_HITS
+        const float3 game_start = r6.xyz;
+#endif
         r6.w = 1;
         r5.x = dot(r6.xyzw, projection._m00_m10_m20_m30);
         r5.y = dot(r6.xyzw, projection._m01_m11_m21_m31);
@@ -306,6 +310,9 @@ void main(
             r10.z = r11.x + -r10.z;
             r10.z = cmp(abs(r10.z) < r11.y);
             if (r10.z != 0) {
+#ifdef SSR_GAME_HITS
+              const float game_hit_depth = r11.x;
+#endif
               r11.xy = r10.yw * float2(2,2) + float2(-1,-1);
               r11.xy = g_viewport_dimensions.xy * abs(r11.xy);
               r11.xy = max(r11.xy, r7.xy);
@@ -316,6 +323,9 @@ void main(
               r10.z = max(r10.z, r2.x);
               r11.x = r5.w * r5.w;
               r10.z = max(r11.x, r10.z);
+#ifdef SSR_GAME_HITS
+              o2 = SsrGameHit(r10.yw, game_hit_depth, game_start, 1.f - r10.z);
+#endif
               r11.xyz = s_light_accumulation_buffer.SampleLevel(s_light_accumulation_buffer_s, r10.yw * SsrScreenShare(), 0).xyz;
               r12.xyz = -r11.xyz + r8.xyz;
               r10.yzw = r10.zzz * r12.xyz + r11.xyz;

@@ -81,4 +81,12 @@ float3 SsrHierarchical(float2 pixel, float3 start_view, float3 direction_view, f
   return lerp(reflected, environment, max(1.f - confidence, environment_floor));
 }
 
+// `hit_info` as SsrHierarchical's for the game's own march (Attila's ssr00 / ssr01): the length from `start_view` to the
+// surface it found, at view uv `hit_uv` and view depth `hit_depth`, and the reflection's share.
+float2 SsrGameHit(float2 hit_uv, float hit_depth, float3 start_view, float reflection_share)
+{
+  const float3 screen_position = float3(hit_uv, projection._m22 + projection._m32 / hit_depth);
+  return float2(length(FFX_SSSR_ScreenSpaceToViewSpace(screen_position) - start_view), reflection_share);
+}
+
 #endif  // SRC_GAMES_TWATTILA_SSR_HIZ_HLSLI_

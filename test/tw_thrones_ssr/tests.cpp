@@ -13,6 +13,10 @@
 // those shader models):
 // A. 100%: the replacement (nothing at b12) and the game's shader: o0 and o1.y bit for bit, o1.x (the blur's step, x
 //    effects_share in ssr00 / ssr01) within 1e-6.
+//    A' (12-22) Attila's half-size pass (ssr00, ssr02, ssr04 at g_buffers_scale 0.5) gives a texel one whole pixel of its 2 x 2
+//    (reflection_pixel.hlsli), the game's the corner of the four: bit for bit the game's own shader at g_buffers_scale 1 with the
+//    half-size pass's samples, at that pixel (o1.x within 1e-6). CONTROL: the game's half-size pass differs. Its parts B to I at
+//    half size are the older builds' pictures, so only at full size; part R has the rays there.
 // B. 50%: the replacement on display-size (2x) textures holding the view in their top-left part (the rest the view's last
 //    row / column, as a clamp sampler holds it at 100%), its viewport half its target, the camera's screen size the display's,
 //    its viewport the view's, b12 (0.5, 0.5, 0.5, 0.5): its targets in the viewport bit for bit A's.
@@ -52,6 +56,7 @@
 //    through the reflection pass and its two blurs, full size (ssr01, blur X, Y) and half size (ssr00, X, Y half), on a dull
 //    scene: roughness 0.9, AO 0.5, tiles that are traced, cut (t47 0, 0, 0, 1) and without the mark, a quarter of them water.
 //    Bars (the brief's row R and H1's, written before any data):
+//    (12-22: "the game's" at half size is A''s, its full-size picture at the texel's pixel; CONTROL its half-size pass.)
 //    R1 a pixel with the mark: o0 = t47 and o1.y the game's with a white AO, bit for bit; without it o0 the game's
 //       environment (its march with 0 samples) and o1.y the game's under the AO, bit for bit; o1.x the game's within 1e-6.
 //       The water with its own rays off (b10.x 0): the game's bytes, its march included.
@@ -303,6 +308,28 @@ static Targets Draw(ID3D11PixelShader* shader, UINT width, UINT height, UINT vie
   return out;
 }
 
+// The render pixel (x, y) a texel of the reflection pass stands for: the game's reads at its centre over g_buffers_scale, Attila's
+// half-size pass on one whole pixel of the 2 x 2 (twattila reflection_pixel.hlsli).
+static std::array<size_t, 2> RenderPixel(size_t x, size_t y, UINT step) {
+  if (step == 1u) return {x, y};
+  return {2 * x + (y & 1), 2 * y + (x & 1)};
+}
+
+// What Attila's half-size pass must give: the game's own full-size picture at the pixel each texel stands for.
+static Targets AtHalfSize(const Targets& full, UINT view_width, UINT view_height) {
+  Targets half = {.o0 = std::vector<float>(full.o0.size() / 4), .o1 = std::vector<float>(full.o1.size() / 4)};
+  for (UINT y = 0; y < view_height / 2; ++y) {
+    for (UINT x = 0; x < view_width / 2; ++x) {
+      const auto [from_x, from_y] = RenderPixel(x, y, 2u);
+      const size_t from = (from_y * view_width + from_x) * 4;
+      const size_t to = (static_cast<size_t>(y) * (view_width / 2) + x) * 4;
+      std::copy_n(&full.o0[from], 4, &half.o0[to]);
+      std::copy_n(&full.o1[from], 4, &half.o1[to]);
+    }
+  }
+  return half;
+}
+
 // Pixels whose written components (o0 xyz, o1 xy) differ in their bits; o1.x by more than `blur_step` when given.
 static UINT Differ(const Targets& a, const Targets& b, float blur_step = 0.f) {
   UINT count = 0;
@@ -409,6 +436,7 @@ int main(int argc, char** argv) {
   const std::string built_folder = argv[2];
   const int ssr_quality = std::atoi(argv[3]);
   const int effects_share = std::atoi(argv[4]);
+  const bool whole_pixel = effects_share == 84;  // Attila's settings (run.ps1): its half-size pass is not the game's
   const int sharp_reflections = std::atoi(argv[5]);
   const int reflection_occlusion = std::atoi(argv[6]);
   const std::string older_folder = (argc > 7 && std::string(argv[7]) != "-") ? argv[7] : "";
@@ -662,16 +690,26 @@ int main(int argc, char** argv) {
         return Draw(shader, WIDTH, HEIGHT, WIDTH / size.view, HEIGHT / size.view, textures, {camera, blur_buffer.Get(), nullptr}, nullptr,
                     settings.Get(), nullptr, (rays != nullptr) ? whole_reflection.Get() : nullptr, rays);
       };
-      // The render pixel behind a pixel (its centre / g_buffers_scale), and whether the rays' light stands there.
+      // The render pixel behind a pixel.
       const auto behind = [&](size_t pixel, UINT step) {
         const size_t row = pixel / (WIDTH / step / size.view);
         const size_t column = pixel % (WIDTH / step / size.view);
-        return ((row * step + step / 2) * WIDTH + column * step + step / 2) * 4;
+        const auto [x, y] = RenderPixel(column, row, step);
+        return (y * WIDTH + x) * 4;
       };
 
-      const Targets games = pass(game.Get(), half_ssao.Get(), 24.f, 0, nullptr);
-      const Targets games_still = pass(game.Get(), half_ssao.Get(), 0.f, 0, nullptr);
-      const Targets games_white = pass(game.Get(), white_ssao.Get(), 0.f, 0, nullptr);
+      // The game's picture; at half size its full-size one with the half-size pass's samples (the game takes g_buffers_scale of
+      // them) at the pixels the texels stand for.
+      const auto games_pass = [&](ID3D11ShaderResourceView* ao, float samples, int flags) {
+        if (size.step == 1u) return pass(game.Get(), ao, samples, flags, nullptr);
+        const auto parameters = parameters_for(1.f, samples * scale, flags);
+        return AtHalfSize(Draw(game.Get(), WIDTH, HEIGHT, WIDTH / size.view, HEIGHT / size.view, dull_bindings(ao),
+                               {camera, lighting_buffer.Get(), parameters.Get()}, (size.view == 1u) ? nullptr : render_scale.Get(), settings.Get()),
+                          WIDTH / size.view, HEIGHT / size.view);
+      };
+      const Targets games = games_pass(half_ssao.Get(), 24.f, 0);
+      const Targets games_still = games_pass(half_ssao.Get(), 0.f, 0);
+      const Targets games_white = games_pass(white_ssao.Get(), 0.f, 0);
       UINT marched = 0;
       for (size_t at = 0; at < games.o0.size(); at += 4) marched += same(&games.o0[at], &games_still.o0[at], 12) ? 0u : 1u;
       CHECK(marched > 0 || size.view != 1u, "%s: the game's march shows nowhere, R1's rows for it say nothing", size.name);
@@ -850,7 +888,7 @@ int main(int argc, char** argv) {
       // R3.
       const auto rays = rays_flags(1u, 1u);
       for (const int flags : {4, 8, 16}) {
-        const Targets stock = pass(game.Get(), half_ssao.Get(), 24.f, flags, nullptr);
+        const Targets stock = games_pass(half_ssao.Get(), 24.f, flags);
         const UINT errors = Differ(pass(ours_pass.Get(), half_ssao.Get(), 24.f, flags, rays.Get()), stock, BLUR_STEP);
         std::printf("R %s, g_flags %d: R3 %u pixels off the game's\n", size.name, flags, errors);
         CHECK(errors == 0, "%s: g_flags %d does not give the game's bytes", size.name, flags);
@@ -866,6 +904,11 @@ int main(int argc, char** argv) {
         const Targets unbound = pass(ours_pass.Get(), half_ssao.Get(), 24.f, 0, nullptr);
         const UINT today_errors = Differ(unbound, pass(today.Get(), half_ssao.Get(), 24.f, 0, nullptr));
         const UINT game_errors = Differ(unbound, games, BLUR_STEP);
+        if (size.step == 2u) {
+          const UINT corner = Differ(unbound, pass(game.Get(), half_ssao.Get(), 24.f, 0, nullptr), BLUR_STEP);
+          std::printf("R %s CONTROL, the game's own half-size pass, on the corner of 4 pixels: %u off\n", size.name, corner);
+          CHECK(corner > 0, "%s: the corner of 4 pixels is not caught", size.name);
+        }
         const Targets first = first_blur(ours_x.Get(), games, nullptr);
         const UINT first_errors = Differ(first, first_blur(game_x.Get(), games, nullptr));
         const auto light = on_texture(first.o0);
@@ -972,6 +1015,21 @@ int main(int argc, char** argv) {
       continue;
     }
     for (const float buffers_scale : {1.f, 0.5f}) {
+      if (whole_pixel && buffers_scale != 1.f && std::string_view(pair.name).ends_with(" standard")) {
+        const auto full_parameters = parameters_for(1.f, 12.f);
+        const auto half_parameters = parameters_for(0.5f);
+        const std::array<ID3D11Buffer*, 3> full = {camera_100.Get(), lighting_buffer.Get(), full_parameters.Get()};
+        const std::array<ID3D11Buffer*, 3> half_size = {camera_100.Get(), lighting_buffer.Get(), half_parameters.Get()};
+        const Targets right = AtHalfSize(Draw(game.Get(), WIDTH, HEIGHT, WIDTH, HEIGHT, bindings(at_100), full, nullptr, settings.Get()), WIDTH, HEIGHT);
+        const Targets ours = Draw(replacement.Get(), WIDTH / 2, HEIGHT / 2, WIDTH / 2, HEIGHT / 2, bindings(at_100), half_size, nullptr, settings.Get());
+        const Targets corner = Draw(game.Get(), WIDTH / 2, HEIGHT / 2, WIDTH / 2, HEIGHT / 2, bindings(at_100), half_size, nullptr, settings.Get());
+        const UINT off = Differ(right, ours, BLUR_STEP);
+        const UINT caught = Differ(corner, ours, BLUR_STEP);
+        std::printf("%s, half size, a texel a whole pixel: A' %u off the game's full-size picture there; CONTROL its own half-size pass: %u\n", pair.name, off, caught);
+        CHECK(off == 0, "%s: half size is not the game's full-size picture at its pixels", pair.name);
+        CHECK(caught > 0, "%s: the corner of 4 pixels is not caught", pair.name);
+        continue;
+      }
       const auto parameters = parameters_for(buffers_scale);
       const std::array<ID3D11Buffer*, 3> buffers_100 = {camera_100.Get(), lighting_buffer.Get(), parameters.Get()};
       const std::array<ID3D11Buffer*, 3> buffers_50 = {camera_50.Get(), lighting_buffer.Get(), parameters.Get()};

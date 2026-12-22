@@ -22,8 +22,9 @@
 //   defaults: diffuse albedo 0.5, specular albedo 0.
 // - Water (the material flag 4, written again at the reflection pass, after it is drawn: rt_core.hpp Reflections): no
 //   diffuse albedo, water's specular albedo, nearly smooth (its own gloss there is no roughness; Softer Water
-//   Reflections: at least g_water_roughness). Its specular albedo by g_water_guide (anti_aliasing.hpp Settings::water_guide;
-//   F0 0.02, src: the game's ocean PS 0x2BD79C89, its specular terms 0.02 + a lobe; water's (1.33 - 1)^2 / (1.33 + 1)^2):
+//   Reflections: at least g_water_roughness). Its specular albedo by g_water_guide (anti_aliasing.hpp Settings::water_guide),
+//   F0 as every other surface's, reflectance x specular colour (src: the game's water PS: 0.15 in the five river and plane
+//   ones, as 0x2E9F5935, 0.02 in the ten sea and lake ones, as 0x2BD86A89) under TW_RR_LATE; else 0.02):
 //   0 NVIDIA's: F0 pre-integrated at water's roughness and this view as every other surface's (RRG 3.4.2 and its Appendix
 //   "Specular Albedo Calculation": EnvBRDFApprox2). It takes the float roughness, as every other surface's does; the
 //   roughness guide stores it in 8 bits. d_water_1210 4.11 item 4's check: equal bytes at the roughness settings, but one
@@ -35,6 +36,23 @@
 //   made at the reflection pass from its depth (the water in it) and the object motion drawn so far (anti_aliasing.hpp
 //   RewriteGuides; render pixels, no jitter). A non-finite motion takes the Constant end (the harness's rule; that
 //   motion stores none).
+//   3 Water Only: as 0 (TW_RR_LATE alone differs).
+// - TW_RR_LATE (aa_rr_late_guides.cs, right before Ray Reconstruction runs; the guides hold the sun light draws' then, or
+//   on water RewriteGuides'): the water's pixels, and those drawn since the reflection pass, alone.
+//   Water: both albedos and the roughness blended with the bed's by what shows through [NV: DLSS-RR Integration Guide
+//   310.9.16 3.4.1: "blend albedos, normal, and roughness guides towards transparent surface values"; the blend is NVIDIA's
+//   RTXPT, DenoisingGuidesBaker.hlsl:357-452: a layer's weight its throughput's average x 0.2 + 0.01, + 0.05 for the layer
+//   whose depth and motion Ray Reconstruction gets, normalised]. Normal, depth and hit distance stay the water's (3.4.1,
+//   3.4.3: no blend where Ray Reconstruction makes the specular motion). The bed's throughput: BedShare. The bed's guides are
+//   taken where the waves bend the view to [NV: 3.5: "Apply refraction to albedo, specular albedo, normal, roughness"], as
+//   each of the game's shaders does it, by the wave's own normal, which they write for it (water_effects.hpp
+//   PatchWaveNormal): the G-buffer's is another where a flat view's mirrored ray would go down into the water, which they
+//   fold up first. Water without it (0, 0, 0, a shader not patched): rivers by the G-buffer's normal, seas the pixel itself.
+//   Drawn since the reflection pass (the final depth is not that pass's: Attila's ropes, nets and sail edges, 0xDF98CBDF,
+//   which write no G-buffer; not seen with Screen Space Reflections off, which has no such pass: they keep the guides of
+//   what is behind them): no hit distance of what is behind them (65504), and a surface of their own: the albedos
+//   3.4.1 / 3.4.2 give a pixel without one (0.5, 0) and [OURS until their shader gives its own values, R-2534: a normal that
+//   faces the camera and roughness 1: a matte surface, the same all over a rope, so no noise].
 #include "./rr_specular.hlsli"
 
 // The material flag that marks water (gbuffer_material's alpha x 255); 0u: none (an includer whose water never enters the
@@ -47,12 +65,37 @@ static const float WATER_F0 = 0.02f;
 static const float WATER_CONSTANT = 5.f / 255.f;
 static const uint WATER_GUIDE_CONSTANT = 1u;  // anti_aliasing.hpp WATER_GUIDE_*
 static const uint WATER_GUIDE_FADED = 2u;
+#ifdef TW_RR_LATE
+static const uint LATE_BED = 1u;         // anti_aliasing.hpp LATE_*
+static const uint LATE_SEA = 2u;
+static const uint LATE_PASS_DEPTH = 4u;
+static const float RIVER_REFLECTANCE = 0.125f;  // over it a river's or plane's (0.15), else a sea's or lake's (0.02)
+#endif
 static const float CENSUS_EDGES[6] = {0.1f, 0.25f, 0.5f, 1.f, 2.f, 4.f};
 
 Texture2D<float4> gbuffer_normal : register(t0);    // world normal x 0.5 + 0.5, gloss
 Texture2D<float4> gbuffer_colour : register(t1);    // albedo (gamma 2), specular reflectance
 Texture2D<float4> gbuffer_material : register(t2);  // rgb: the specular colour (slm); alpha: the material's flags (x 255)
 Texture2D<float2> water_motion : register(t3);  // Faded's (anti_aliasing.hpp RewriteGuides; unbound otherwise)
+#ifdef TW_RR_LATE
+Texture2D<float> drawn_depth : register(t4);         // the frame's, everything drawn
+Texture2D<float> pass_depth : register(t5);          // the reflection pass's: the G-buffer's surfaces
+Texture2D<float> bed_depth : register(t6);           // before the water (anti_aliasing.hpp KeepWaterBed)
+Texture2D<float4> bed_diffuse_albedo : register(t7);  // the sun light draws' guides
+Texture2D<float4> bed_specular_albedo : register(t8);
+Texture2D<float> bed_roughness : register(t9);
+Texture2D<float4> water_refraction : register(t10);  // the water draws' picture of the bed; alpha: how far they bend it
+SamplerState linear_clamp : register(s0);
+RWTexture2D<float> specular_hit_distance : register(u5);  // unbound: none written this frame
+// The water draws' own, as bound there (Water Clarity's in it).
+cbuffer lighting_VS_PS : register(b1) {
+  float3 g_sea_bed_light_scatter : packoffset(c10);
+  float g_refraction_light_scatter : packoffset(c10.w);
+};
+cbuffer OceanSharedConstants : register(b2) {
+  float g_transparency_exponential_scale : packoffset(c3);
+};
+#endif
 RWTexture2D<unorm float4> diffuse_albedo : register(u0);
 RWTexture2D<unorm float4> specular_albedo : register(u1);
 RWTexture2D<float4> normals : register(u2);
@@ -71,7 +114,42 @@ cbuffer guides_camera : register(b0) {
   uint g_water_guide;              // GuidesCamera::water_guide
   float g_water_fade_motion;       // GuidesCamera::water_fade_motion: one display pixel in render pixels
   uint g_water_census;             // GuidesCamera::water_census (1: u4 bound)
+#ifdef TW_RR_LATE
+  uint g_late_layers;              // GuidesCamera::late_layers
+#endif
 };
+
+#ifdef TW_RR_LATE
+// The share of the bed's light the game's water lets through at a pixel (its light output is linear in the bed's colour), by
+// the reflectance it wrote: the river and plane shaders' (0.15: absorption by the height of water, scatter by the way through
+// it, less their Fresnel x `fold`) or the sea and lake shaders' (0.02: absorption there and back); 0 for another's. `bend`: how
+// far from the pixel the bed they show stands, in texture coordinates, a unit of the wave's normal (rivers: and of the
+// refraction's alpha).
+// [OURS: not in it: fog and the campaign's shroud, in no other surface's guides either; and foam, a white surface on the
+// water that 3.4.1 would blend toward: its amount never leaves the game's shaders.]
+float3 BedShare(float2 pixel_uv, float depth, float under, float reflectance, float n_dot_v, float fold, out float bend) {
+  bend = 0.f;
+  const float2 screen = pixel_uv * float2(2.f, -2.f) + float2(-1.f, 1.f);
+  const float4 water = mul(float4(screen, depth, 1.f), g_inverse_view_projection);
+  const float4 bed = mul(float4(screen, under, 1.f), g_inverse_view_projection);
+  // The mirrored view against the view: the G-buffer's normal is the half vector between them.
+  const float mirrored = max(1.f - 2.f * n_dot_v * n_dot_v, 0.f);
+  const float3 scatter = max(g_sea_bed_light_scatter, 1e-6f);
+  const float height = max(water.y / water.w - bed.y / bed.w, 0.f);
+  if (reflectance > RIVER_REFLECTANCE && reflectance < 0.175f) {
+    const float through = max(1.f / bed.w - 1.f / water.w, 0.f);
+    const float fresnel = 0.15f + 0.25f * pow(max(mirrored, 1e-4f), 5.f);
+    const float shore = min(4.f * height, 1.f);
+    bend = shore / 120.f;
+    return pow(scatter, height) * (min(pow(max(g_refraction_light_scatter, 1e-6f), through), 1.f) * (1.f - fresnel * fold * shore));
+  }
+  if (reflectance > 0.05f || (g_late_layers & LATE_SEA) == 0u) return 0.f;
+  bend = 0.02f * min(height, 3.f);
+  const float way = length(bed.xyz / bed.w - water.xyz / water.w) * g_transparency_exponential_scale;
+  return exp(-2.f * way * (1.f - g_sea_bed_light_scatter * g_refraction_light_scatter))
+         * (1.f - (0.02f + 0.453839f * pow(max(mirrored, 1e-4f), 10.f)));
+}
+#endif
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -90,19 +168,39 @@ void main(uint3 id : SV_DispatchThreadID)
   const bool skin = false;
 #endif
   const bool water = !sky && !skin && (uint(material.a * 255.f + 0.5f) & TW_RR_WATER_FLAG) != 0u;
+#ifdef TW_RR_LATE
+  const float depth = drawn_depth[id.xy];
+  const bool drawn_since = (g_late_layers & LATE_PASS_DEPTH) != 0u && depth != pass_depth[id.xy];
+  if (!water && !drawn_since) return;
+#else
   const float3 diffuse = skin ? colour.rgb : (water ? (float3)0.f : albedo * (1.f - colour.a));
   diffuse_albedo[id.xy] = float4(sky ? (float3)0.5f : diffuse, 1.f);
+#endif
   const float3 world = normal.xyz * 2.f - 1.f;
   const float3 world_normal = (sky || dot(world, world) == 0.f) ? (float3)0.f : normalize(world);
   const float gbuffer_roughness = saturate(1.f - normal.a);
   const float linear_roughness = (gbuffer_roughness < MIRROR_ROUGHNESS) ? 0.f : sqrt(ReflectAlphaOf(gbuffer_roughness, g_reflection_squared_lobe != 0u));
   const float2 uv = (float2(id.xy) + 0.5f) * g_inverse_render_size;
   const float4 on_ray = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), 0.5f, 1.f), g_inverse_view_projection);
+#ifdef TW_RR_LATE
+  if (drawn_since) {
+    diffuse_albedo[id.xy] = float4(0.5f, 0.5f, 0.5f, 1.f);
+    specular_albedo[id.xy] = float4(0.f, 0.f, 0.f, 1.f);
+    normals[id.xy] = float4(normalize(g_camera_position - on_ray.xyz / on_ray.w), 0.f);
+    roughness[id.xy] = 1.f;
+    specular_hit_distance[id.xy] = 65504.f;  // dlaa_bridge.h RR_SKY_HIT_DISTANCE
+    return;
+  }
+#endif
   const float n_dot_v = dot(world_normal, normalize(g_camera_position - on_ray.xyz / on_ray.w));
   const float water_roughness = max(0.0300061f, g_water_roughness);
   float3 water_specular = (float3)WATER_CONSTANT;
   if (water && g_water_guide != WATER_GUIDE_CONSTANT) {
+#ifdef TW_RR_LATE
+    water_specular = RrSpecularAlbedo(colour.a * material.rgb, water_roughness, n_dot_v);
+#else
     water_specular = RrSpecularAlbedo((float3)WATER_F0, water_roughness, n_dot_v);
+#endif
   }
   if (water && g_water_guide == WATER_GUIDE_FADED) {
     const float moved = length(water_motion[id.xy]);
@@ -121,8 +219,49 @@ void main(uint3 id : SV_DispatchThreadID)
       water_motion_census.InterlockedAdd(bin * 4u, 1u);
     }
   }
+#ifdef TW_RR_LATE
+  // The bed's weight (0: none kept, or the sky under the water: RTXPT leaves a layer without a surface out).
+  float bed_weight = 0.f;
+  float2 bed_place = (float2(id.xy) + 0.5f) / size;  // the game's shaders' texture coordinates, inside the render size
+  const float under = bed_depth[id.xy];
+  if ((g_late_layers & LATE_BED) != 0u && under < 1.f) {
+    // The wave's own normal, 12 bits each of x and z (PatchWaveNormal).
+    const uint3 written = uint3(colour.rgb * 255.f + 0.5f);
+    const bool wave_written = any(written != 0u);
+    const float3 to_camera = normalize(g_camera_position - on_ray.xyz / on_ray.w);
+    float2 wave = world_normal.xz;
+    float fold = 1.f;
+    if (wave_written) {
+      wave = (float2(written.xy * 16u + uint2(written.z >> 4, written.z & 15u)) - 2048.f) / 2047.f;
+      const float up = sqrt(saturate(1.f - dot(wave, wave)));
+      // How far down the mirrored ray would go: the rivers' and planes' Fresnel fades with it.
+      fold = saturate(1.f + 2.f * dot(to_camera, float3(wave.x, up, wave.y)) * up - to_camera.y);
+    }
+    float bend;
+    bed_weight = (saturate(dot(BedShare(uv, depth, under, colour.a, n_dot_v, fold, bend), 1.f / 3.f)) * 0.2f + 0.01f) / 0.27f;
+    float2 shift = wave * bend;
+    if (colour.a > RIVER_REFLECTANCE) {
+      // Its picture fills its texture at every render size (view_share.hpp draws it whole), so the view's own coordinates.
+      shift *= water_refraction.SampleLevel(linear_clamp, uv, 0.f).a;
+    } else if (wave_written) {
+      // The seas' and lakes' shaders go back to the pixel itself where the bed there is nearer than the water.
+      const float there = bed_depth[uint2(clamp((bed_place + shift) * size, 0.f, 1.f / g_inverse_render_size - 1.f))];
+      const float4 bed = mul(float4((uv + shift) * float2(2.f, -2.f) + float2(-1.f, 1.f), there, 1.f), g_inverse_view_projection);
+      const float4 surface = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), depth, 1.f), g_inverse_view_projection);
+      if (length(bed.xyz / bed.w - g_camera_position) < length(surface.xyz / surface.w - g_camera_position)) shift = 0.f;
+    } else {
+      shift = 0.f;
+    }
+    bed_place = clamp(bed_place + shift, 0.5f / size, (1.f / g_inverse_render_size - 0.5f) / size);
+  }
+  diffuse_albedo[id.xy] = float4(bed_weight * bed_diffuse_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, 1.f);
+  specular_albedo[id.xy] = float4(lerp(water_specular, bed_specular_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, bed_weight), 1.f);
+  normals[id.xy] = float4(world_normal, 0.f);
+  roughness[id.xy] = lerp(water_roughness, bed_roughness.SampleLevel(linear_clamp, bed_place, 0.f), bed_weight);
+#else
   const float3 f0 = colour.a * (skin ? (float3)1.f : material.rgb);
   specular_albedo[id.xy] = float4(sky ? (float3)0.f : (water ? water_specular : RrSpecularAlbedo(f0, linear_roughness, n_dot_v)), 1.f);
   normals[id.xy] = float4(world_normal, 0.f);
   roughness[id.xy] = sky ? 0.f : (water ? water_roughness : linear_roughness);
+#endif
 }

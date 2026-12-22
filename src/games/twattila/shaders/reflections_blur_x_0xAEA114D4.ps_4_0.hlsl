@@ -48,6 +48,7 @@ Texture2D<float4> s_blur_parameters_buffer : register(t2);
 #include "../rt_reflection_blur.hlsli"
 
 #ifdef RENODX_ATTILA_REFLECT
+#include "../reflection_pixel.hlsli"
 Texture2D<float4> t_rt_material : register(t48);  // the reflection pass's t2: the G-buffer's third target, material flags in w
 #endif
 
@@ -60,7 +61,7 @@ void main(
   float4 r0,r1,r2,r3,r4,r5,r6;
 
 #ifdef RENODX_ATTILA_REFLECT
-  const float2 rt_pixel = v0.xy / g_buffers_scale;
+  const float2 rt_pixel = ReflectionPixel(uint2(v0.xy), g_buffers_scale, g_viewport_dimensions.xy);  // the reflection pass's own
   const uint rt_blur = RtBlur(rt_pixel, t_rt_material.Load(int3(rt_pixel, 0)).w, g_flags);
   [branch]
   if (rt_blur == RT_BLUR_NONE) {
