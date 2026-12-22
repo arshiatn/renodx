@@ -1987,7 +1987,7 @@ static ATTILA64_GAME_CALL void EffectTypeEntry(uint8_t* type, void* time, void* 
   if (GetCurrentThreadId() == effect_walk_thread.load(std::memory_order_relaxed)) {
     const uint32_t effects = *reinterpret_cast<const uint32_t*>(type + EFFECT_TYPE_COUNT);
     if (EffectWalk* walk = &effect_walk; walk->by_type) {
-      const uint8_t target = ((effects >= walk->type_limit && !effect_calls::RunsAlone(type)) ? 1 : 0);
+      const uint8_t target = ((effects >= walk->type_limit && !effect_calls::RunsAlone(type, effects)) ? 1 : 0);
       if (target != walk->stored) {
         *reinterpret_cast<uint8_t*>(EFFECT_FLAG) = target;
         walk->stored = target;

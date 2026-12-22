@@ -26,6 +26,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 
 #include "../hooks.hpp"
 #include "../patcher.hpp"
@@ -95,12 +96,13 @@ struct FakeNode {
     std::memcpy(node.data() + EFFECT_EMPTY_KEY, &EMPTY_KEY, sizeof(Key));
     std::memcpy(node.data() + EFFECT_DELETED_KEY, &DELETED_KEY, sizeof(Key));
     SetInstances(7);
-    // Each type's first effect, all the test key EffectsTimes looks at: one without an emitter.
+    // What the test key EffectsTimes looks at: every effect is one without an emitter.
     static constexpr std::array<uint8_t, effect_calls::EFFECT_EMITTERS + sizeof(void*)> EFFECT = {};
-    static constexpr const uint8_t* EFFECTS = EFFECT.data();
-    static constexpr const uint8_t* const* LIST = &EFFECTS;
+    static const std::vector<std::array<const uint8_t*, 2>> effects(30000, {EFFECT.data(), nullptr});
+    static_assert(sizeof(effects[0]) == effect_calls::TYPE_EFFECT_BYTES);
+    const auto* list = effects.data();
     for (std::array<uint8_t, effect_calls::TYPE_EFFECTS + sizeof(void*)>& type : types) {
-      std::memcpy(type.data() + effect_calls::TYPE_EFFECTS, &LIST, sizeof(LIST));
+      std::memcpy(type.data() + effect_calls::TYPE_EFFECTS, &list, sizeof(list));
     }
   }
   void SetCapacity(uint32_t capacity) { std::memcpy(node.data() + EFFECT_TABLE_CAPACITY, &capacity, sizeof(capacity)); }

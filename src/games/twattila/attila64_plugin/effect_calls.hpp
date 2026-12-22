@@ -8,6 +8,7 @@
 #include <windows.h>
 #include <xmmintrin.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -35,8 +36,8 @@
 //   nothing takes a row out before that.
 // - The type (hooks.hpp EffectTypeEntry): the walk updates one effect type after the other, each on all cores or one
 //   effect after the other by the game's own flag. In Automatic the main thread sets that flag per type: a type with few
-//   effects costs more to hand out than to update, and one whose effects update one at a time anyway (RunsAlone) has
-//   nothing to hand out. A wrong choice costs time only: on all cores every effect still passes the loader's guards.
+//   effects costs more to hand out than to update, and one whose effects mostly update one at a time anyway (RunsAlone)
+//   has little to hand out. A wrong choice costs time only: on all cores every effect still passes the loader's guards.
 namespace twattila::attila64_plugin::effect_calls {
 
 // The game's add: node, particle; false when the buffer is full. It jumps through the node's pipeline's table.
@@ -54,7 +55,8 @@ inline constexpr size_t PARTICLE_ROW = 0x38;  // where a particle holds its row
 
 // An effect type's effects: this many (sites.h EFFECT_TYPE_COUNT) pairs of an effect and its reference count.
 inline constexpr size_t TYPE_EFFECTS = 0x30;
-// An effect, and an emitter of it, as RunsAlone reads them.
+inline constexpr size_t TYPE_EFFECT_BYTES = 16;
+// An effect, and an emitter of it, as UpdatesAlone reads them.
 inline constexpr std::array<size_t, 2> EFFECT_TRACKING = {0x10, 0x18};  // pointers, in use while another effect follows it
 inline constexpr size_t EFFECT_EMITTER_COUNT = 0x7c;                    // a uint32_t
 inline constexpr size_t EFFECT_EMITTERS = 0x80;                         // pointers to emitters
@@ -64,17 +66,17 @@ inline constexpr size_t CONTROL_DESCRIPTION = 0xa8;
 // Per description three uint32_t: its event links, and the lengths of its two sounds' names.
 inline constexpr std::array<size_t, 3> DESCRIPTION_LINKS = {0x40c, 0x380, 0x398};
 
-// The game code each call stands on. The add: the count's one reader, the append and the buffer's "is there room" behind
-// the pipeline's table, and the one function that adds, up to its call. The type: the per-type update around its read of
+// The game code each call stands on. The add: what reads the rows and empties the buffer, the append and the buffer's
+// "is there room" behind the pipeline's table, and the one function that adds, up to its call. The type: the per-type update around its read of
 // the flag (which the row's own offer checks, main.cpp), the emitters' loop of an effect's update and the description's
 // place in an emitter.
 inline constexpr std::array<battle_step::CodeRange, 8> ADD_RANGES = {{
-    // The reader, the walk's last call: its entry, the copy of the counted rows, the draw's test of the count, the
-    // count's set back to 0, and the walk's call of it.
+    // The walk's last call reads and empties: its entry, the copy of the counted rows, the draw's test of the count,
+    // where the count goes back to 0, and the walk's call of it.
     {.address = 0x34e10e0, .length = 0x1b, .hash = 0xc8681847040646e7},
-    {.address = 0x34e1286, .length = 0x70, .hash = 0x7864f5952caf7216},
+    {.address = 0x34e1286, .length = 0x9c, .hash = 0x0ef9d30ae637f96b},
     {.address = 0x34e16b0, .length = 0x2b, .hash = 0x17e8de5c9f985a35},
-    {.address = 0x34e1869, .length = 0x15, .hash = 0x5b523fdee3dbf160},
+    {.address = 0x34e1866, .length = 0x18, .hash = 0xe5d520b4ead47750},
     {.address = 0x32fc477, .length = 0x1b, .hash = 0xf1d635ce92ae2681},
     {.address = 0x34e1e40, .length = 0x4a, .hash = 0x464b830826ab147f},
     {.address = 0x34e1af0, .length = 0xe, .hash = 0x2eb8ac375c0deef5},
@@ -162,11 +164,10 @@ static ATTILA64_GAME_CALL bool AddParticle(uint8_t* node, const uint8_t* particl
 }
 static_assert(std::atomic_ref<uint32_t>::is_always_lock_free);
 
-// Whether the effects of `type` (at least one) update one at a time even on all cores: judged by its first effect, by
-// what the loader's guard says of its own rule (its public source): anything but plain camera-facing emitters, or a
-// followed effect, an event that starts another effect, a sound. A hint for the time it takes, never what makes an update safe.
-[[nodiscard]] static bool RunsAlone(uint8_t* type) noexcept {
-  auto* effect = battle_step::At<uint8_t*>(battle_step::At<uint8_t*>(type, TYPE_EFFECTS), 0);
+// Whether an effect updates one at a time with the others even on all cores, by what the loader's guard says of its own
+// rule (its public source): anything but plain camera-facing emitters, or a followed effect, an event that starts another
+// effect, a sound. The guard also asks for a missing emitter; here none can be, the game's own update reads every one.
+[[nodiscard]] static bool UpdatesAlone(uint8_t* effect) noexcept {
   for (const size_t tracking : EFFECT_TRACKING) {
     if (battle_step::At<const void*>(effect, tracking) != nullptr) return true;
   }
@@ -181,6 +182,19 @@ static_assert(std::atomic_ref<uint32_t>::is_always_lock_free);
     }
   }
   return false;
+}
+// Whether most of the `effects` of `type` update one at a time: asked of up to ALONE_SAMPLES of them, evenly over the
+// list. Emitters, events and sounds are the type's, but what follows what is each effect's own. A hint for the time it
+// takes, never what makes an update safe.
+inline constexpr uint32_t ALONE_SAMPLES = 8;
+[[nodiscard]] static bool RunsAlone(uint8_t* type, uint32_t effects) noexcept {
+  auto* list = battle_step::At<uint8_t*>(type, TYPE_EFFECTS);
+  const uint32_t samples = std::min(effects, ALONE_SAMPLES);
+  uint32_t alone = 0;
+  for (uint32_t sample = 0; sample < samples; ++sample) {
+    alone += (UpdatesAlone(battle_step::At<uint8_t*>(list, (size_t{sample} * effects / samples) * TYPE_EFFECT_BYTES)) ? 1 : 0);
+  }
+  return alone * 2 > samples;
 }
 
 }  // namespace twattila::attila64_plugin::effect_calls

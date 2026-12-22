@@ -40,7 +40,8 @@ struct NodeTimes {
   uint32_t walks = 0;
   size_t counted = 0;
   std::array<size_t, 2> timed = {};  // per side: 0 one thread, 1 all cores (a type's update of the walk ran on all cores)
-  // Sums over the span's walks, for averages. An alone type's effects update one at a time (effect_calls.hpp RunsAlone).
+  // Sums over the span's walks, for averages. Most of an alone type's effects update one at a time
+  // (effect_calls.hpp RunsAlone).
   struct {
     uint64_t of_two = 0;   // types with 2 or more effects
     uint64_t of_many = 0;  // types with EFFECT_TYPE_LIMIT_DEFAULT or more
@@ -127,7 +128,7 @@ static void TimeWalk(uint8_t* node, const char* mode, bool by_type, const Loader
       particles += effects;
       times->types.of_two += ((effects >= 2) ? 1 : 0);
       times->types.of_many += ((effects >= uint32_t{EFFECT_TYPE_LIMIT_DEFAULT}) ? 1 : 0);
-      if (effects != 0 && effect_calls::RunsAlone(type)) {
+      if (effect_calls::RunsAlone(type, effects)) {
         times->types.alone_effects += effects;
       }
       return true;

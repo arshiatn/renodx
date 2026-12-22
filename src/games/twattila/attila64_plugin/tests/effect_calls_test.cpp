@@ -368,6 +368,8 @@ enum AloneBy : uint8_t {
 struct TypeShape {
   uint32_t effects = 0;
   AloneBy alone = ALONE_NOT;
+  // Of a type that is not alone: these of its effects are followed ones, [first, end).
+  std::pair<uint32_t, uint32_t> followed = {0, 0};
   bool operator==(const TypeShape&) const = default;
 };
 
@@ -442,7 +444,8 @@ ATTILA64_GAME_CALL int GuardedPiece(Piece* piece) noexcept {
       const std::unique_lock lock(effect_gate);
       game_piece(&one);
     } else {
-      const std::shared_lock lock(effect_gate);
+      // As the loader's: held for the look at the effect, not for its update.
+      { const std::shared_lock lock(effect_gate); }
       game_piece(&one);
     }
   }
@@ -540,7 +543,11 @@ struct World {
       At<uint8_t*>(effect, 0x60) = settings;
       At<uint8_t>(effect, 8) = 1;
       At<uint8_t>(effect, 0x89) = 1;  // it goes once every emitter of it is done
-      At<bool>(effect, EFFECT_ALONE) = (shape.alone != ALONE_NOT);
+      const bool followed = (effect_index >= shape.followed.first && effect_index < shape.followed.second);
+      At<bool>(effect, EFFECT_ALONE) = (shape.alone != ALONE_NOT || followed);
+      if (followed) {
+        At<uint8_t*>(effect, 0x10 + ((effect_index % 2) * 8)) = effect;
+      }
       if (shape.alone == ALONE_FOLLOWED || shape.alone == ALONE_FOLLOWER) {
         At<uint8_t*>(effect, ((shape.alone == ALONE_FOLLOWED) ? 0x10 : 0x18)) = effect;
       }
@@ -595,11 +602,21 @@ bool Walk(const World& world) {
   run_started = 0;
   return uploads == 1 && wrong_arguments == 0;
 }
+// Whether most of eight effects, evenly over the type's list, are alone.
+bool MostlyAlone(uint8_t* type) {
+  const uint32_t effects = At<uint32_t>(type, EFFECT_TYPE_COUNT);
+  const uint32_t asked = std::min(effects, 8u);
+  uint32_t alone = 0;
+  for (uint32_t number = 0; number < asked; ++number) {
+    alone += (At<bool>(At<uint8_t*>(At<uint8_t*>(type, effect_calls::TYPE_EFFECTS), size_t{number * effects / asked} * 16), EFFECT_ALONE) ? 1 : 0);
+  }
+  return alone * 2 > asked;
+}
 // The types that go to all cores: `limit` 0 = all of them, as with the game's flag set.
 std::vector<uint8_t*> ToAllCores(const World& world, uint32_t limit) {
   std::vector<uint8_t*> types;
   for (size_t index = 0; index < world.types.size(); ++index) {
-    if (limit == 0 || (At<uint32_t>(world.types[index], EFFECT_TYPE_COUNT) >= limit && world.shapes[index].alone == ALONE_NOT)) {
+    if (limit == 0 || (At<uint32_t>(world.types[index], EFFECT_TYPE_COUNT) >= limit && !MostlyAlone(world.types[index]))) {
       types.push_back(world.types[index]);
     }
   }
@@ -634,12 +651,28 @@ void TestChoice() {
     const World world(shapes, 1);
     Start(AUTOMATIC_BITS, limit);
     const std::vector<uint8_t*> expected = ToAllCores(world, limit);
-    Expect(Walk(world) && forked == expected, "types: each by its size and its first effect, in the walk's order");
+    Expect(Walk(world) && forked == expected, "types: each by its size and what most of its effects are, in the walk's order");
     Expect(Flag() == effect_walk.stored && Logged("parallel effects: first effect type on all cores (") == !expected.empty()
                && log_lines.size() == (expected.empty() ? 0 : 1),
            "types: the flag is the last store, one line");
     const std::vector<uint8_t*> later = ToAllCores(world, limit);  // the walk took effects that ended out
     Expect(Walk(world) && forked == later && log_lines.size() == (expected.empty() ? 0 : 1), "types: each walk decides again");
+  }
+  // Some effects of a type followed: one of them does not keep the others off the cores, more than half do. The first
+  // walk's answers by hand.
+  struct Mixed {
+    uint32_t effects;
+    std::pair<uint32_t, uint32_t> followed;
+    bool on_all_cores;
+  };
+  constexpr std::array<Mixed, 14> MIXED = {{{400, {0, 1}, true}, {400, {399, 400}, true}, {400, {0, 200}, true}, {400, {200, 400}, true},
+                                            {400, {0, 201}, false}, {400, {1, 400}, false}, {400, {0, 400}, false}, {128, {0, 64}, true},
+                                            {128, {0, 65}, false}, {129, {0, 65}, false}, {1500, {0, 750}, true}, {1500, {0, 751}, false},
+                                            {2, {0, 1}, true}, {2, {0, 2}, false}}};
+  for (const Mixed& mixed : MIXED) {
+    const World world(std::array<TypeShape, 1>{{{.effects = mixed.effects, .followed = mixed.followed}}}, 4);
+    Start(AUTOMATIC_BITS, 2);
+    Expect(Walk(world) && forked.empty() != mixed.on_all_cores, "types: what most effects are decides, not one of them");
   }
   // A node without a type.
   Start(AUTOMATIC_BITS, 128);
@@ -783,6 +816,9 @@ std::vector<TypeShape> RandomShapes(std::mt19937* random) {
   for (TypeShape& shape : shapes) {
     shape.effects = SIZES[(*random)() % SIZES.size()];
     shape.alone = (((*random)() % 4 == 0) ? static_cast<AloneBy>((*random)() % ALONE_COUNT) : ALONE_NOT);
+    if (shape.alone == ALONE_NOT && (*random)() % 3 == 0) {
+      shape.followed = {(*random)() % 1500, (*random)() % 1500};
+    }
     if ((effects += shape.effects) > 8000) {
       shape.effects = 5;  // at most 4 particles an emitter, 2 emitters an effect: below the room
     }
