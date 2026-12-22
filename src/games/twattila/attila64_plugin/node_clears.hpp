@@ -230,7 +230,7 @@ struct State {
   alignas(64) std::atomic<uint64_t> claim = 0;
   // The chunks finished of the split in `claim`; the main thread returns from a split only at its chunk count.
   alignas(64) std::atomic<uint32_t> done = 0;
-  // The generation last published, for parking only: a pool thread sleeps on it.
+  // One up at every split and every job of the second user, for parking only: a pool thread sleeps on it.
   alignas(64) std::atomic<uint32_t> phase = 0;
   // Set by a claimer that found a mesh with a dirty list; read after the join.
   std::atomic<bool> any_deferred = false;
@@ -244,6 +244,12 @@ struct State {
   uint32_t generation = 0;
   uint32_t total = 0;      // the meshes of the split in `claim`
   uint64_t seen_stamp = 0;  // one per duplicate check
+  // The pool's threads, never closed: its second user lends them its priority (pack_rows.hpp).
+  std::array<HANDLE, POOL_THREADS_CAP> threads = {};
+  // The pool's second user: what a pool thread, by its index, does after the chunks at every wake. Set before the pool
+  // is made. Both users publish their work on the game's main thread, one after the other, and wake the pool through
+  // `phase`.
+  void (*help)(uint32_t thread_index) noexcept = nullptr;
   // The tests' seam, nullptr in the DLL: called with 0 by a pool thread right after its load of the claim word, and
   // with 1 by the main thread right before it publishes a split.
   void (*pause)(uint32_t point) = nullptr;
@@ -297,13 +303,16 @@ static void RunChunks(bool pool_thread) noexcept {
   }
 }
 
-// A pool thread: chunks while there are any, then asleep until the next split is published. A wake that was missed
-// costs speed only: a sleeping thread holds no chunk, and the main thread claims every chunk itself.
-static DWORD WINAPI PoolThread(void* /*unused*/) noexcept {
+// A pool thread: chunks while there are any, then the second user's work, then asleep until the next is published. A
+// wake that was missed costs speed only: a sleeping thread holds no chunk, and the main thread claims every chunk itself.
+static DWORD WINAPI PoolThread(void* thread_index) noexcept {
   for (;;) {
     uint32_t phase = state.phase.load(std::memory_order_acquire);
     RunChunks(true);
-    // Returns at once when a split was published since the load above.
+    if (state.help != nullptr) {
+      state.help(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(thread_index)));
+    }
+    // Returns at once when work was published since the load above.
     WaitOnAddress(&state.phase, &phase, sizeof(phase), INFINITE);
   }
 }
@@ -330,15 +339,15 @@ static void StartPool(const LoaderApi& loader) noexcept {
     return;
   }
   for (uint32_t made = 0; made < threads; ++made) {
-    HANDLE thread =
-        CreateThread(nullptr, POOL_STACK_RESERVE, &PoolThread, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
+    HANDLE thread = CreateThread(nullptr, POOL_STACK_RESERVE, &PoolThread, reinterpret_cast<void*>(uintptr_t{made}),
+                                 STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
     if (thread == nullptr) {
       // The threads made so far stay parked: without `pool_threads` nothing is ever published.
       loader.log("renodx_attila64: node clears: no pool (error %lu), the game's own clears run", GetLastError());
       return;
     }
     SetThreadDescription(thread, L"renodx_attila64 node clears");
-    CloseHandle(thread);
+    state.threads[made] = thread;
   }
   state.pool_threads = threads;
   loader.log("renodx_attila64: node clears: pool of %u threads", threads);

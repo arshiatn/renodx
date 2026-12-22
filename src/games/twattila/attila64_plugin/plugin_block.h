@@ -649,6 +649,13 @@ inline constexpr int FATIGUE_MEMO_DEFAULT = 1;
 // The add-on writes 0 or 1.
 inline constexpr wchar_t INI_PARALLEL_NODE_CLEARS[] = L"ParallelNodeClears";
 inline constexpr int PARALLEL_NODE_CLEARS_DEFAULT = 1;
+// Soldier Pack on Several Cores for the next start, a whole number (ProfileInt): 0, or no key, keeps the game's own loop
+// behind the bone flush row's hook; 2 is the check mode (each call runs ours, then the game's own, and compares; a
+// test's, never a player's); any other number runs ours (pack_rows.hpp). Off until its check run has passed. The add-on
+// writes 0 or 1.
+inline constexpr wchar_t INI_PACK_ROWS[] = L"PackRows";
+inline constexpr int PACK_ROWS_DEFAULT = 0;
+inline constexpr int PACK_ROWS_CHECK = 2;
 // List Warm for the next start, a whole number (ProfileInt): 0 prefetches nothing in the list warm row's hook (the row
 // is still checked, and in when its checks pass), any other number, or no key, prefetches while Soldier Runs is off (its
 // marks load the same data). The add-on writes 0 or 1.

@@ -59,6 +59,7 @@
 #include "loader_api.h"
 #include "los_lanes.hpp"
 #include "node_clears.hpp"
+#include "pack_rows.hpp"
 #include "patcher.hpp"
 #include "perffix_module.hpp"
 #include "plugin_block.h"
@@ -365,6 +366,13 @@ struct RestartKey {
 std::array<RestartKey, TWEAKS.size()> restart_keys = {};
 std::array<TweakSlot, TWEAKS.size()> tweak_slots = {};
 bool dx11_route = false;
+
+// Whether the soldier pack's game code is the code that was read (pack_rows.hpp), beside what the game code row wrote in it.
+[[nodiscard]] bool PackCodeRead(const LoaderApi& api) {
+  const AppliedSite& push = applied_sites[LABEL_STLF_34F37F6];
+  return pack_rows::CheckGameCode(GetModuleHandleW(L"perffix64.dll") != nullptr,
+                                  (push.applied ? push.bytes.data() : nullptr), api);
+}
 
 }  // namespace
 
@@ -2169,6 +2177,19 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       loader->log("renodx_attila64: node clears: ParallelNodeClears 0, the game's own clears run");
     }
   }
+  // The soldier pack (pack_rows.hpp) behind the bone flush row's hook, on the same pool and by the same rule: the game's
+  // code here, and again at the game's start. With its value key 0 nothing is read and no line is written.
+  if (const int pack_key = values_int(INI_PACK_ROWS, PACK_ROWS_DEFAULT);
+      pack_key != 0 && (block.rows_applied & RowBit(ROW_BONE_FLUSH)) != 0) {
+    pack_rows::state.check = (pack_key == PACK_ROWS_CHECK);
+    // Test keys (pack_rows.hpp).
+    pack_rows::state.wait_arm = static_cast<pack_rows::WaitArm>(
+        std::clamp<int>(ini_int(pack_rows::INI_WAIT_ARM, pack_rows::WAIT_ARM_DEFAULT), pack_rows::WAIT_ONLY,
+                        pack_rows::WAIT_RAISED));
+    pack_rows::state.keep = ini_int(pack_rows::INI_KEEP, 0) == 1;
+    pack_rows::state.times_on = ini_int(pack_rows::INI_TIMES, 0) == 1;
+    pack_rows::state.start_pending.store(PackCodeRead(*api), std::memory_order_relaxed);
+  }
   // The list warm row the same way: with its value key 0 its hook stays in and prefetches nothing.
   if ((block.rows_applied & RowBit(ROW_LIST_WARM)) != 0 && values_int(INI_LIST_WARM, LIST_WARM_DEFAULT) == 0) {
     list_warm_prefetches = false;
@@ -2838,14 +2859,25 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
   // The node clears row by the same rule, at the first start only (it takes init's result): its code after the
   // loader's late writes, then its pool. With both, this thread is the game's main thread, from which on the row's
   // hook runs the transcription; without a pool the hook stays the game's function, as the transcription could never
-  // split. A second start changes nothing. The exchange comes first on purpose: every start takes the flag.
-  if (node_clears::state.start_pending.exchange(false, std::memory_order_relaxed)
-      && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_NODE_CLEARS)) == 0
-      && node_clears::CheckGameCode(*loader)) {
-    node_clears::StartPool(*loader);
-    if (node_clears::state.pool_threads != 0) {
-      node_clears::state.main_tid.store(GetCurrentThreadId(), std::memory_order_release);
+  // split. A second start changes nothing. The exchange comes first on purpose: every start takes the flag. The soldier
+  // pack is the pool's second user, each behind its own code check: either makes the pool.
+  const bool clears_start = node_clears::state.start_pending.exchange(false, std::memory_order_relaxed)
+                            && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_NODE_CLEARS)) == 0
+                            && node_clears::CheckGameCode(*loader);
+  const bool pack_start = pack_rows::state.start_pending.exchange(false, std::memory_order_relaxed)
+                          && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_BONE_FLUSH)) == 0
+                          && PackCodeRead(*loader);
+  if (clears_start || pack_start) {
+    if (pack_start) {
+      node_clears::state.help = &pack_rows::Help;
     }
+    node_clears::StartPool(*loader);
+  }
+  if (clears_start && node_clears::state.pool_threads != 0) {
+    node_clears::state.main_tid.store(GetCurrentThreadId(), std::memory_order_release);
+  }
+  if (pack_start) {
+    pack_rows::Start(reinterpret_cast<PackFn>(originals[LABEL_PACK_ENTRY]), *loader);
   }
   // The particle sum row's thread by the same rule.
   if (particle_ahead::state.start_pending.exchange(false, std::memory_order_relaxed)

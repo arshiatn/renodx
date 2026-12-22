@@ -34,6 +34,7 @@
 #include "loader_api.h"
 #include "model_lods.hpp"
 #include "node_clears.hpp"
+#include "pack_rows.hpp"
 #include "particle_ahead.hpp"
 #include "plugin_block.h"
 #include "sites.h"
@@ -89,8 +90,9 @@ struct NearCodeWatch {
 static NearCodeWatch near_code_watch;
 
 // The game functions' prototypes, typed noexcept: a C++ exception in game code is unwound by the game's own unwinder,
-// which cannot pass a frame of ours. The pack, step, model LOD, grass, campaign tree, tick and list warm hooks leave no
-// frame of ours while their originals run (a tail call); the pass hook does on measured calls only, the step hook only
+// which cannot pass a frame of ours. The step, model LOD, grass, campaign tree, tick and list warm hooks leave no
+// frame of ours while their originals run (a tail call); the pack hook does on the calls the soldier pack takes
+// (pack_rows.hpp Run: the upload runs under it), the pass hook on measured calls only, the step hook only
 // while the hand-over row measures (the HandOverMeasure test key), and the model update hook only while the hand-over
 // row's switch is on, and no frame above any of them catches (the generator's catch gate on each site; the model
 // update's: gate ce75f0); the unit LOD hook does while a scale of its own is active, and nothing its original calls
@@ -120,8 +122,7 @@ static NearCodeWatch near_code_watch;
 // works, and no frame above its site or above its one caller, the parallel loop's body, catches (gates a56ad0 and
 // a5a9b0); its instance hook leaves none (gate 34185f0). The soldier runs row's two loop hooks keep one around their copy of
 // the game's loop while the row plays a chunk, and no frame above either site catches (gates 354ba30 and 354b670).
-using PackFn = bool(ATTILA64_GAME_CALL*)(void* self, void* context, bool flag, void* list, uint32_t first,
-                                         uint32_t* cursor, uint32_t count, uint32_t* written) noexcept;
+using PackFn = pack_rows::PackFn;
 using ViewDrawFn = void(ATTILA64_GAME_CALL*)(void* node, void* context, void* view) noexcept;
 using ViewKindFn = uint32_t(ATTILA64_GAME_CALL*)(void* view) noexcept;
 // A game task's execute: the task in, a task out (null).
@@ -549,7 +550,8 @@ static void LogFirstCall(SiteLabel label) noexcept {
 // The hooks call only noexcept functions, so nothing can leave them by an exception; they are not marked noexcept
 // themselves because clang cannot compile a guaranteed tail call out of a noexcept body (its terminate scope).
 
-// ROW_BONE_FLUSH: the add-on's before_pack, then the game's pack with its own frame (a tail call). A rest pack leaves
+// ROW_BONE_FLUSH: the add-on's before_pack, then the game's pack with its own frame (a tail call), or the soldier pack's
+// (pack_rows.hpp) while that row runs, by a tail call too: it reads the game's return address. A rest pack leaves
 // its sticky notice first (the 32-bit Big Battle Fix tells the two packs apart the same way, by the return address:
 // graphics_hooks.hpp OnPackAnimations).
 static ATTILA64_GAME_CALL bool PackEntry(void* self, void* context, bool flag, void* list, uint32_t first,
@@ -564,6 +566,9 @@ static ATTILA64_GAME_CALL bool PackEntry(void* self, void* context, bool flag, v
     if (scope.callbacks != nullptr) {
       scope.callbacks->before_pack();
     }
+  }
+  if (pack_rows::state.main_tid.load(std::memory_order_acquire) != 0) {
+    [[clang::musttail]] return pack_rows::Run(self, context, flag, list, first, cursor, count, written);
   }
   [[clang::musttail]] return reinterpret_cast<PackFn>(originals[LABEL_PACK_ENTRY])(self, context, flag, list, first,
                                                                                    cursor, count, written);
@@ -1700,7 +1705,7 @@ static ATTILA64_GAME_CALL void NodeClearsEntry(void* node) {
       state->claim.store((uint64_t{state->generation} << node_clears::CLAIM_GENERATION_SHIFT)
                              | (uint64_t{chunks} << node_clears::CLAIM_COUNT_SHIFT),
                          std::memory_order_release);
-      state->phase.store(state->generation, std::memory_order_release);
+      state->phase.fetch_add(1, std::memory_order_release);
       WakeByAddressAll(&state->phase);
       node_clears::RunChunks(false);
       // The join: every chunk is claimed by now; the wait is for chunks in flight on the pool's threads.
