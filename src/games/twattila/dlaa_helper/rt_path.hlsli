@@ -1380,16 +1380,14 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
   return light_leaving;
 }
 
-#if defined(SHARC)
-// A path hit's base colour: the screen's where it shows that face, else HitAlbedo's. SHaRC's update and its readers take the
-// same one.
+// A path hit's base colour: the screen's where it shows that face, else HitAlbedo's. SHaRC's update, its readers and the
+// reference take the same one.
 // [OURS until R-2386: NVIDIA reads the hit's own texture; the ray scene's records hold vertices and flags, no texture.]
 float3 HitColour(float3 hit, float3 hit_normal) {
   uint2 pixel;
   if ((path_flags & PATH_GUIDES) != 0u && SeenNow(hit, hit_normal, pixel)) return guide_albedo[pixel].rgb;
   return HitAlbedo(hit, hit_normal);
 }
-#endif
 
 // The light leaving a surface a ray met (false: nobody knows it): the screen's now where it shows that face, else (without
 // this frame's light) last frame's, else the radiance cache's at the face `hit_normal` turns to (SHaRC's instead in

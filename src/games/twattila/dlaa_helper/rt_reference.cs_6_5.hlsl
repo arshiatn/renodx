@@ -272,6 +272,10 @@ void main(uint3 id : SV_DispatchThreadID) {
       met = RefPrimary(pixel, position, surface, normal, primary_point, inside_start, overflow) ? 1u : 0u;
       surface = primary_point.position;
       origin = LeavingOrigin(surface, primary_point.face_normal, primary_point.error_scale);
+#if defined(REF_SHADED_NORMAL)
+      // R-2609: the light the drawn pixel asks for: around its own (G-buffer) normal, from the exact start.
+      normal = PixelNormal(pixel, position);
+#endif
       // R-781's lab stems (rt_reference.hlsli, the path starts' comment): a coverage gap's start as 14537d493's, and
       // the census of where each start sits against the camera's view.
 #if defined(CONTROL_REF_GAP_OFFSET)
