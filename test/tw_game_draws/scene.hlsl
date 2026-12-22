@@ -44,6 +44,9 @@ float4 Clip(float4 rows[30], float3 local, float4 place)
   local.z += 0.02f * place.w;
 #elif KIND == 4
   local.y *= 1.5f;
+#elif KIND == 5
+  local = float3(local.x * 0.12f, (local.y + 0.5f) * 0.4f, local.z);  // a tuft
+  local.x += 0.05f * local.y * sin(place.w);
 #endif
   const float4 at = float4(local + place.xyz, 1.f);
   return float4(dot(rows[9], at), dot(rows[10], at), dot(rows[11], at), dot(rows[12], at));

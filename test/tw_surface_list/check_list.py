@@ -11,7 +11,8 @@ rules (d_v16_eye_1220.md 5.3), the TDD mod's own shaders from its census (the ma
 Bars (written before the first run; none moves after it):
   L1  the list = the rules' answer, hash by hash.
   L2  every pixel shader the map calls gbuffer, gbuffer [MSAA] or depth_pass is in the list or among KNOWN_OUTSIDE below, each
-      with its reason; no KNOWN_OUTSIDE entry is in the list, or missing from the map.
+      with its reason; so is every one of the TDD mod's own (no pass in its census) with three colour targets or more, a depth of
+      its own or an entry named *gbuffer* / *prefill*, but the projected decals; no KNOWN_OUTSIDE entry is in the list, or missing from the map.
   L3  every listed shader the map holds has a pass that can own a surface (OWNER_PASSES).
   L4  every draw of the recorded frames that writes the scene's depth, or draws where it is EQUAL, has its pixel shader in the list or among NOT_LISTED_OWNERS (only with --owners).
 Controls: each listed shader taken out once, each KNOWN_OUTSIDE shader put in once, each G-buffer row taken out of the map once:
@@ -35,6 +36,9 @@ KNOWN_OUTSIDE = {
     "3C8F0186": GROUND, "DB48F972": GROUND, "7A90748A": GROUND, "C4631712": GROUND,
     "1EDAF091": SHADOW, "5188CAD1": SHADOW, "B451DAAF": SHADOW, "EFA94E5D": SHADOW, "F17A819F": SHADOW,
     "17F0F5DC": MATERIAL, "315E9639": MATERIAL, "FC1FFD63": MATERIAL, "1235D351": MATERIAL,
+    # The TDD mod's own: 17F0F5DC's and 1235D351's with its code, its two blends; its ground from the depth map with three targets; a billboard's shadow.
+    "41741DC5": MATERIAL, "0C3433AB": MATERIAL, "932C7489": MATERIAL, "9AE10D4F": MATERIAL,
+    "78D5A2EC": GROUND, "A008DDD0": SHADOW,
     "4617BD0E": CLEARS, "6A321C7E": CLEARS,
     "2282B6A1": "texturedebug: the tools' view of a depth texture",
 }
@@ -103,7 +107,7 @@ def main():
             in_map.add(row["hash"])
             if rule(sum(o[0].upper() == "SV_TARGET" for o in row["outputs"]), [f"{n[0]}:{n[1]}" for n in row["names"]]):
                 wanted.add(row["hash"])
-    tdd = {}
+    tdd, own_depth = {}, set()
     with arguments.tdd.open(encoding="utf-8") as file:
         for line in file:
             row = json.loads(line)
@@ -111,8 +115,13 @@ def main():
                 targets, names = tdd.setdefault(row["hash"], (set(), set()))
                 targets |= {o["index"] for o in row["outputs"] if o["name"].upper() == "SV_TARGET"}
                 names |= {f"{Path(n.get('source') or '').stem}:{n.get('entry')}" for n in row["names"]}
+                if any(o["name"].upper() == "SV_DEPTH" for o in row["outputs"]):
+                    own_depth.add(row["hash"])
     tdd_wanted = {h for h, (targets, names) in tdd.items() if rule(len(targets), names)}
     wanted |= tdd_wanted
+    for h, (targets, names) in tdd.items():
+        if h in own_depth or any("gbuffer" in name or "prefill" in name for name in names) or (len(targets) >= 3 and not any(name.startswith("rigidprojecteddecal:") for name in names)):
+            passes.setdefault(h, "gbuffer")
     owners = {}
     if arguments.owners:
         for line in arguments.owners.read_text(encoding="utf-8").splitlines():
@@ -125,6 +134,8 @@ def main():
     print(f"list {len(listed)}; the rules on the map {len(wanted - tdd_wanted)} (of its {len(in_map)} pixel shaders), "
           f"on the TDD mod's own (its census, not in the map) {len(tdd_wanted)} of {len(tdd)}; owners in the frames {len(owners)}")
     found = problems(listed, wanted, passes, owners) + [f"L2 {h} has a reason here, but no pack holds it" for h in missing_reasons]
+    if arguments.owners and not owners:
+        found.append(f"L4 {arguments.owners} holds no draw that owns a surface: nothing was looked at")
     for text in found[:40]:
         print("  FAIL", text)
 

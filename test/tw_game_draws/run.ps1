@@ -1,12 +1,20 @@
 # The add-on's motion against the true move of every vertex in the game's own recorded frames (tests.cpp: what, the bars).
 # -Step build: compiled alone, through the build queue; run: what is built, under a shared ticket of the GPU lock (-NoLock:
 # the caller holds it). Without -Frames: the self test on a small "game" of its own; with: two "draws" frame folders in a row
-# judged, -Arguments passed on (--motion, --allow, --truth, --speed).
-# -Recorder: the tree whose pass_dump.hpp and test\tw_d3d11_replay wrote the frames (by default this one).
-# -NeedGb: video memory and RAM a run needs (the self test 3.8 committed; a battle's frames at 3840 x 2160: measure the first).
+# judged, "<frame N>,<frame N + 1>" (powershell -File hands a list over as one text, so it is taken apart here), with -Motion,
+# -Allow "<hash>,<hash>", -Truth, -Speed as the program's.
+# -Recorder: the tree that wrote the frames: its pass_dump.hpp, test\tw_d3d11_replay and motion.hlsli (by default this one).
+# -NeedGb: video memory and RAM a run needs: the self test 4; a battle's frames 14 (66 million triangles: 3 x 3.2 GB of places and
+# the pictures; the program stops at RENODX_TW_TEST_MAX_PRIVATE_GB, 16).
+# Exit: the program's own (0 every bar holds, 1 a bar fails or no verdict, 2 nothing run: arguments, files, memory).
 param([string]$Include = '', [string]$OutDir = '', [string]$Recorder = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string[]]$Frames = @(),
-      [string[]]$Arguments = @(), [double]$NeedGb = 4, [switch]$NoLock)
+      [string]$Motion = '', [string]$Allow = '', [string]$Truth = '', [string]$Speed = '', [double]$NeedGb = 0, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
+$Frames = @($Frames | ForEach-Object { $_ -split ',' })
+if ($Frames.Count -ne 0 -and $Frames.Count -ne 2) { "-Frames takes two folders, not $($Frames.Count)"; exit 2 }
+foreach ($folder in $Frames) { if (-not (Test-Path -LiteralPath $folder)) { "no folder $folder"; exit 2 } }
+if ($Frames.Count -eq 0 -and "$Motion$Allow$Truth$Speed" -ne '') { '-Motion, -Allow, -Truth and -Speed go with -Frames'; exit 2 }
+if ($NeedGb -eq 0) { $NeedGb = $(if ($Frames.Count -eq 2) { 14 } else { 4 }) }
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
@@ -30,7 +38,8 @@ if ($Step -ne 'run') {
   if ($LASTEXITCODE -ne 0) { throw 'tw_game_draws did not build' }
 }
 if ($Step -eq 'build') { return }
-$twattila = Join-Path $repairRoot 'src\games\twattila'
+if (-not (Test-Path -LiteralPath $exe)) { "$exe is not built: -Step build with the same -OutDir"; exit 2 }
+$twattila = Join-Path $Recorder 'src\games\twattila'
 $record = $null
 if (-not $NoLock) {
   Import-Module (Join-Path $tools 'lab\GpuLock.psm1') -Force
@@ -38,13 +47,14 @@ if (-not $NoLock) {
 }
 try {
   if ($Frames.Count -eq 2) {
-    & $exe --judge $Frames[0] $Frames[1] $PSScriptRoot $twattila @Arguments
-  } elseif ($Frames.Count -eq 0) {
-    & $exe --self-test $PSScriptRoot $twattila (Join-Path $OutDir 'self_test')
+    $options = @(foreach ($pair in @(@('--motion', $Motion), @('--allow', $Allow), @('--truth', $Truth), @('--speed', $Speed))) { if ($pair[1] -ne '') { $pair } })
+    & $exe --judge $Frames[0] $Frames[1] $PSScriptRoot $twattila @options
   } else {
-    throw '-Frames takes two folders'
+    & $exe --self-test $PSScriptRoot $twattila (Join-Path $OutDir 'self_test')
   }
-  if ($LASTEXITCODE -ne 0) { throw "tw_game_draws failed (exit $LASTEXITCODE)" }
+  $code = $LASTEXITCODE
 } finally {
   if ($record) { Exit-GpuLock -Record $record }
 }
+if ($code -ne 0) { "tw_game_draws failed (exit $code)" }
+exit $code

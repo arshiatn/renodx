@@ -12,23 +12,36 @@
 //   game_draws.exe --self-test <source folder> <twattila folder> <work folder>
 //   game_draws.exe --judge <frame N> <frame N + 1> <source folder> <twattila folder> [--motion <file>] [--allow <hash,...>]
 //                  [--truth <file>] [--speed <m/s>]
+// Exit 0: every bar holds; 1: a bar fails, or the frames can't be judged; 2: the arguments, the files' form, the device or the memory.
 // The motion under test: what the second frame's "ao.draw" event holds (object_motion.hpp's targets, read by motion.hlsli's
 // ObjectMotionAt; the camera's where they have none), or --motion: a finished one, two floats a pixel in render pixels, x
 // right, y down, to where the pixel was (new motion code run anywhere). --truth: the truth written out, four floats a pixel
 // (the motion, w then less w now, 2 sure / 1 not / 0 nothing). --allow: vertex shaders known to have no motion yet: G3 names
 // them and goes on.
-// The bars, written before any run. A pixel is right within max(0.1 px, the float32 floor of the game's own places:
-// 8 x 2^-24 x (the eye's largest coordinate + w) metres there). Per vertex shader:
+// The bars, written before any run of the game's frames. A pixel is right within the largest of 0.1 px, the float32 floor of
+// the game's own places (8 x 2^-24 x (the eye's largest coordinate + w) metres there) and one step of the motion in 16-bit
+// floats (NVIDIA takes RG16_FLOAT as well as RG32_FLOAT: DLSS guide 3.6.1; 0.125 px from 128 px on). Per vertex shader:
 //   G1  where the add-on says it knows the motion (1,000 pixels or more): >= 99.9 % right.
-//   G2  surfaces that stand (their motion is the camera's; 1,000 or more): >= 99.9 % right.
+//   G2  surfaces that stand (their motion is the camera's within that; 1,000 or more): >= 99.9 % right. Without --motion the
+//       pixels nothing is written at get this test's own camera motion: only --motion judges the add-on's (WriteMotion), and
+//       there the sky too, as far away as can be. A camera that hardly moved (printed) can't show a wrong last camera.
 //   G3  surfaces that move on their own (500 or more): >= 95 % right; else the shader is named.
-//   G4  the truth covers >= 90 % of the pixels with a depth, and no draw has more triangles than the game counted; else
-//       the frame can't be judged. A pixel has no truth where its instance is not sure (none or several of its equals
-//       within --speed, 12 m/s by default, and their shapes don't tell), where two surfaces with other motions lie in one
-//       place, or where no recorded draw has its depth.
+//   G4  every surface is judged or named, else there is no verdict: the truth covers >= 90 % of the pixels with a depth and of
+//       each vertex shader's own (one with over 10 % and 500 of them or more not judged is named, --allow lets it go), at most 1 % of
+//       the pixels are no draw's, every draw of the scene's depth could be run (else its shader is named, --allow the same),
+//       no draw has more triangles than the game counted, and 500 pixels or more move.
+//   What the shaders below those numbers have is added up and judged as one (G4: 0.1 % of the pixels).
+// A pixel has no truth where its instance is not sure, where two surfaces with other motions lie in one place, or where no
+// recorded draw has its depth. An instance is sure when one of its equals alone was within --speed (12 m/s by default) x the
+// time + 0.02 m; or when its draw kept its order: 8 instances or more, as many in both frames, each one's own number within
+// that way and, for this one, no equal nearer (grass, stakes); or when the shapes tell (a man's pose). It is not when most of
+// its mesh found nobody: faster than --speed (a volley). Over 0.5 m between the frames (12 m/s: 0.04 s) nobody can say who
+// was who, and the add-on's own search errs alike (motion.hlsli PLACEMENT_REACH, "soldiers stand further apart"): such a pair
+// is refused. Campaign map: --speed 0.6 (its world is a twentieth: motion.hlsli PlacementScale).
 // The self test: a small "game" recorded by the dump's own code (men who walk and bend, in another order each frame; standing
-// and sliding things; a strip; holes; equal posts closer than a step), its own motion pass knowing who was who: PASS wanted, the truth
-// within 0.02 px of it. CONTROLS, each must fail its bar: the camera's motion alone (G3), the motion turned round (G1), the
+// and sliding things; a strip; holes; equal tufts of grass in one order; equal posts closer than a step in another each frame), its own motion pass knowing who was who: PASS wanted, the truth
+// within 0.02 px of it; its viewport is a part of its targets, as at a DLSS render scale. CONTROLS, each must fail its bar: the posts not
+// allowed (G4, them alone), the grass in another order (G4), the reviewers' (plants.hpp), the camera's motion alone (G3), the motion turned round (G1), the
 // neighbour's earlier place (G1), one shader's motion left out (G3, that one named), another earlier camera (G1), a finished
 // motion from a camera that stood still (G2), the same frame given twice (G1), a draw's instances from the draw before it
 // (G4), a frame whose draws are half lost (G4).
@@ -40,6 +53,9 @@
 #include <bit>
 #include <cfloat>
 #include <set>
+#include <span>
+
+#include "test/no_dialogs.hpp"
 
 namespace judge {
 
@@ -50,6 +66,10 @@ constexpr double PIXEL_BAR = 0.1;
 constexpr double FLOOR_STEPS = 8.0 / 16777216.0;
 constexpr size_t SAMPLES = 8;  // places an instance is found by
 constexpr UINT CHUNK_BYTES = 256u << 20;
+constexpr double MOST_REACH = 0.5;  // metres a thing may move between the frames (motion.hlsli PLACEMENT_REACH)
+constexpr size_t LEAST_ORDERED = 8;  // instances whose order says something
+static size_t batch_places = size_t{1} << 25;  // a typed view holds 2^27; a battle's frame has 200 million (66 million triangles)
+constexpr size_t MOST_NEAR = 32;                  // equals within reach: more are not told apart, and looking at all of them takes hours
 
 static fs::path source_folder;
 static fs::path twattila_folder;
@@ -109,6 +129,7 @@ struct Shot {
   size_t counts_apart = 0;  // with more triangles than the game counted
   size_t drawn_again = 0;   // with fewer: the add-on drew them again
   std::map<std::string, size_t> why;
+  std::set<uint32_t> not_run;  // the left out draws' vertex shaders (0: not in the dump)
   UINT width = 0;
   UINT height = 0;
   std::vector<float> depth;
@@ -216,9 +237,23 @@ static bool Take(Frame* frame, Shot* shot) {
     own.holds = index;
     return own.resource.Get();
   };
+  std::map<int, uint32_t> hashes;  // by the shader's copy
+  // The game's own name where the recorder has it (the code bound may be the add-on's).
+  const auto hash_of = [&](const json& event) -> uint32_t {
+    if (const auto named = static_cast<uint32_t>(std::stoul(event["values"].value("vs", std::string("0")), nullptr, 16)); named != 0) return named;
+    const int shader = event["host"]["vs"]["shader"];
+    if (shader < 0) return 0;
+    if (!hashes.contains(shader)) {
+      const auto& code = frame->copies[static_cast<size_t>(shader)].subresources[0].data;
+      hashes[shader] = renodx::utils::hash::ComputeCRC32(code.data(), code.size());
+    }
+    return hashes[shader];
+  };
+  const json* this_event = nullptr;
   const auto leave_out = [&](const std::string& why) {
     ++shot->left_out;
-    ++shot->why[why];
+    ++shot->why[std::format("{}, vertex shader {:08X}", why, hash_of(*this_event))];
+    shot->not_run.insert(hash_of(*this_event));
   };
   // Places leave the card in chunks.
   ComPtr<ID3D11Buffer> chunk;
@@ -237,11 +272,22 @@ static bool Take(Frame* frame, Shot* shot) {
     shot->clip.insert(shot->clip.end(), places, places + (chunk_used / sizeof(Float4)));
     context->Unmap(staging.Get(), 0);
     chunk_used = 0;
+    if (const double now = tw_test::PrivateGb(false); now > tw_test::MaxPrivateGb()) {
+      std::printf("stopped: %.1f GB of private memory (at most %.0f: RENODX_TW_TEST_MAX_PRIVATE_GB)\n", now, tw_test::MaxPrivateGb());
+      std::exit(2);
+    }
   };
+  size_t most_places = 0;
+  for (const auto& event : frame->manifest["events"]) {
+    const int index = event["index"];
+    if (index >= end) break;
+    if (event["name"] != "draw" || event["host"]["om"]["dsv"].is_null() || frame->copies[event["host"]["om"]["dsv"][0].get<size_t>()].id != depth_id) continue;
+    if (const auto found = statistics.find(index); found != statistics.end() && found->second.size() == 11 && found->second[5] != UINT64_MAX) most_places += found->second[5] * 3;
+  }
+  shot->clip.reserve(most_places);
   constexpr D3D11_QUERY_DESC WRITTEN = {.Query = D3D11_QUERY_SO_STATISTICS};
   ComPtr<ID3D11Query> query;
   device->CreateQuery(&WRITTEN, query.GetAddressOf());
-  std::map<int, uint32_t> hashes;  // by the shader's copy
   std::map<int, ComPtr<ID3D11GeometryShader>> outputs;
   std::map<std::array<float, 20>, std::pair<size_t, Camera>> cameras;
   size_t taken = 0;
@@ -252,6 +298,7 @@ static bool Take(Frame* frame, Shot* shot) {
     if (index >= end) break;
     const json& game = event["host"];
     if (event["name"] != "draw" || game["om"]["dsv"].is_null() || frame->copies[game["om"]["dsv"][0].get<size_t>()].id != depth_id || !WritesDepth(game)) continue;
+    this_event = &event;
     const auto found = statistics.find(index);
     if (found == statistics.end() || found->second.size() != 11 || found->second[5] == UINT64_MAX) {
       leave_out("no recorded counts");
@@ -330,7 +377,8 @@ static bool Take(Frame* frame, Shot* shot) {
     ID3D11Buffer* const no_buffer = nullptr;
     context->SOSetTargets(1, &no_buffer, &chunk_used);
     D3D11_QUERY_DATA_SO_STATISTICS written = {};
-    while (context->GetData(query.Get(), &written, sizeof(written), 0) == S_FALSE) std::this_thread::yield();
+    WaitIdle("a draw's places");  // stops the run by itself: 30 s, or a lost device
+    if (const HRESULT result = context->GetData(query.Get(), &written, sizeof(written), 0); result != S_OK) GpuStop("the places' counts", result);
     if (counts.empty()) {
       leave_out("an indirect draw");
       continue;
@@ -343,17 +391,16 @@ static bool Take(Frame* frame, Shot* shot) {
     }
     shot->drawn_again += (written.PrimitivesStorageNeeded < triangles) ? 1 : 0;
     triangles = written.PrimitivesStorageNeeded;
-    if (triangles == 0) continue;
+    if (triangles == 0) {
+      leave_out("no triangle came out of its shaders");
+      continue;
+    }
     const size_t vertices = static_cast<size_t>(triangles * 3);
     if (instances == 0 || vertices % instances != 0) {
       leave_out("its instances have other counts each");
       continue;
     }
-    if (!hashes.contains(stages[2])) {
-      const auto& code = frame->copies[static_cast<size_t>(stages[2])].subresources[0].data;
-      hashes[stages[2]] = renodx::utils::hash::ComputeCRC32(code.data(), code.size());
-    }
-    Draw made = {.event = index, .shader = hashes[stages[2]], .first = shot->clip.size() + (chunk_used / sizeof(Float4)), .vertices = vertices / instances,
+    Draw made = {.event = index, .shader = hash_of(event), .first = shot->clip.size() + (chunk_used / sizeof(Float4)), .vertices = vertices / instances,
                  .instances = instances, .raster = game["rs"]["state"]};
     made.key = std::format("{:08X} {} {}", made.shader, static_cast<int>(topology), counts);
     if (!game["ia"]["ib"].is_null()) {
@@ -409,19 +456,38 @@ static bool Take(Frame* frame, Shot* shot) {
     return false;
   }
   Copy depth = frame->copies[depth_copy];
-  if (depth.multisampled || !FillCopy(*frame, &depth)) return false;
+  if (depth.multisampled || !FillCopy(*frame, &depth)) {
+    std::printf("%s: the scene's depth is %s\n", frame->folder.string().c_str(), (depth.multisampled ? "multisampled (not in the dump): MSAA off" : "not readable"));
+    return false;
+  }
   const auto& level = depth.subresources[0];
-  shot->width = level.width;
-  shot->height = level.height;
-  shot->depth.resize(size_t{level.width} * level.height);
+  // The game's targets keep the display's size at a DLSS render scale: the picture is the viewport most draws have.
+  std::map<std::array<float, 6>, size_t> viewports;
+  for (const Draw& draw : shot->draws) ++viewports[draw.viewport];
+  const std::array<float, 6> picture = std::ranges::max_element(viewports, {}, [](const auto& entry) { return entry.second; })->first;
+  shot->width = static_cast<UINT>(picture[2]);
+  shot->height = static_cast<UINT>(picture[3]);
+  if (picture[0] != 0.f || picture[1] != 0.f || shot->width == 0 || shot->height == 0 || shot->width > level.width || shot->height > level.height) {
+    std::printf("%s: most draws' viewport (%.1f x %.1f at %.1f, %.1f) is not a part of the depth's %u x %u from its corner\n", frame->folder.string().c_str(), picture[2], picture[3],
+                picture[0], picture[1], level.width, level.height);
+    return false;
+  }
+  std::erase_if(shot->draws, [&](const Draw& draw) {
+    if (draw.viewport == picture) return false;
+    ++shot->left_out;
+    ++shot->why[std::format("another viewport, vertex shader {:08X}", draw.shader)];
+    shot->not_run.insert(draw.shader);
+    return true;
+  });
+  shot->depth.resize(size_t{shot->width} * shot->height);
   const int format = depth.desc["Format"];
   const bool bits24 = format >= DXGI_FORMAT_R24G8_TYPELESS && format <= DXGI_FORMAT_X24_TYPELESS_G8_UINT;
   const size_t step = (format >= DXGI_FORMAT_R32G8X24_TYPELESS && format <= DXGI_FORMAT_X32_TYPELESS_G8X24_UINT) ? 8 : 4;
-  for (UINT y = 0; y < level.height; ++y) {
-    for (UINT x = 0; x < level.width; ++x) {
+  for (UINT y = 0; y < shot->height; ++y) {
+    for (UINT x = 0; x < shot->width; ++x) {
       uint32_t word = 0;
       std::memcpy(&word, level.data.data() + (size_t{y} * level.row_bytes) + (x * step), 4);
-      shot->depth[(size_t{y} * level.width) + x] = bits24 ? static_cast<float>(double(word & 0xFFFFFFu) / 16777215.0) : std::bit_cast<float>(word);
+      shot->depth[(size_t{y} * shot->width) + x] = bits24 ? static_cast<float>(double(word & 0xFFFFFFu) / 16777215.0) : std::bit_cast<float>(word);
     }
   }
   return true;
@@ -434,25 +500,28 @@ struct Instance {
   Double3 middle = {};
 };
 
+// A thing's way between the frames at most; none where their times don't say or nobody could be told apart.
+static std::optional<double> Reach(const Shot& a, const Shot& b) {
+  const double step = double(b.camera.c[26 * 4]) - double(a.camera.c[26 * 4]);
+  const double reach = (most_speed * step) + 0.02;
+  if (step >= 0.0 && reach <= MOST_REACH) return reach;
+  std::printf("the time between the frames is %.4f s: a thing at %.1f m/s moves %.2f m, over %.1f m nobody can say who was who: no verdict\n", step, most_speed, reach, MOST_REACH);
+  return std::nullopt;
+}
+
 struct Pairs {
   std::vector<Float4> before;    // the second frame's vertices a frame earlier
   std::vector<uint32_t> words;   // its instances: 2 sure, 1 not
   std::vector<uint32_t> shaders;
   std::vector<size_t> draw_rows;  // each draw's first instance
   size_t sure = 0;
+  size_t ordered = 0;  // of them by their draw's own order
   size_t alone = 0;    // none of its equals within reach
   size_t several = 0;  // more than one, and their shapes don't tell
 };
 
 // The second frame's instances found in the first one by their places alone.
-static Pairs Pair(const Shot& a, const Shot& b) {
-  double step = double(b.camera.c[26 * 4]) - double(a.camera.c[26 * 4]);
-  if (!(step >= 0.0 && step <= 0.5)) {
-    std::printf("the time between the frames is %.4f s: 1/30 s taken\n", step);
-    step = 1.0 / 30.0;
-  }
-  const double reach = (most_speed * step) + 0.02;
-  std::printf("time between the frames %.4f s: an instance is looked for within %.3f m\n", step, reach);
+static Pairs Pair(const Shot& a, const Shot& b, double reach) {
   using Key = std::pair<std::string, size_t>;
   const auto list = [](const Shot& shot, std::map<Key, std::vector<Instance>>* instances) {
     for (size_t draw = 0; draw < shot.draws.size(); ++draw) {
@@ -503,24 +572,68 @@ static Pairs Pair(const Shot& a, const Shot& b) {
     const auto found = first.find(key);
     std::map<Cell, std::vector<size_t>> cells;
     if (found != first.end()) {
-      for (size_t index = 0; index < found->second.size(); ++index) cells[cell_of(found->second[index].middle)].push_back(index);
+      for (size_t index = 0; index < found->second.size(); ++index) {
+        const Double3& middle = found->second[index].middle;
+        if (std::ranges::all_of(middle, [](double value) { return std::isfinite(value); })) cells[cell_of(middle)].push_back(index);
+      }
     }
     std::vector<std::pair<size_t, size_t>> chosen;  // of the first frame, of the second
+    const size_t alone_before = pairs.alone;
+    // Each draw's earlier self where every one of its instances is within reach of the same number's (SIZE_MAX: none).
+    std::map<size_t, size_t> earlier_draws;  // by its draw: the first instance's place in the first frame's list
+    std::map<size_t, size_t> own_first;      //   and in this one
+    for (size_t index = 0; index < wanted.size(); ++index) {
+      const size_t draw = wanted[index].draw;
+      const size_t count = b.draws[draw].instances;
+      if (!own_first.try_emplace(draw, index).second) continue;
+      earlier_draws[draw] = SIZE_MAX;
+      if (count < LEAST_ORDERED || found == first.end()) continue;
+      const auto& all = found->second;
+      for (size_t other = 0; other < all.size() && earlier_draws[draw] == SIZE_MAX; other += a.draws[all[other].draw].instances) {
+        if (a.draws[all[other].draw].instances != count) continue;
+        size_t number = 0;
+        while (number < count && apart(wanted[index + number], all[other + number], false) <= reach) ++number;
+        if (number == count) earlier_draws[draw] = other;
+      }
+    }
     for (size_t index = 0; index < wanted.size(); ++index) {
       const Instance& instance = wanted[index];
+      if (!std::ranges::all_of(instance.middle, [](double value) { return std::isfinite(value); })) {
+        ++pairs.alone;  // a place that is no number is nobody's
+        continue;
+      }
       std::vector<size_t> near_ones;
       const Cell cell = cell_of(instance.middle);
+      if (const size_t earlier = earlier_draws[instance.draw]; earlier != SIZE_MAX) {
+        const size_t same_number = earlier + (index - own_first[instance.draw]);
+        const double way = apart(instance, found->second[same_number], false);
+        bool nearest = true;
+        for (int64_t neighbour = 0; neighbour < 27 && nearest; ++neighbour) {
+          const auto there = cells.find({cell[0] + (neighbour % 3) - 1, cell[1] + (neighbour / 3 % 3) - 1, cell[2] + (neighbour / 9) - 1});
+          nearest = there == cells.end() || std::ranges::none_of(there->second, [&](size_t one) { return apart(instance, found->second[one], false) < way; });
+        }
+        if (nearest) {
+          chosen.emplace_back(same_number, index);
+          ++pairs.ordered;
+          continue;
+        }
+      }
       for (int64_t neighbour = 0; neighbour < 27; ++neighbour) {
         const auto there = cells.find({cell[0] + (neighbour % 3) - 1, cell[1] + (neighbour / 3 % 3) - 1, cell[2] + (neighbour / 9) - 1});
         if (there == cells.end()) continue;
         for (const size_t one : there->second) {
-          if (apart(instance, found->second[one], false) > reach) continue;
+          if (near_ones.size() > MOST_NEAR) break;
+          if (!(apart(instance, found->second[one], false) <= reach)) continue;
           // The same thing drawn twice is one.
           if (std::ranges::none_of(near_ones, [&](size_t other) { return apart(found->second[one], found->second[other], false) < 1e-4; })) near_ones.push_back(one);
         }
       }
       if (near_ones.empty()) {
         ++pairs.alone;
+        continue;
+      }
+      if (near_ones.size() > MOST_NEAR) {
+        ++pairs.several;
         continue;
       }
       if (near_ones.size() > 1) {
@@ -532,6 +645,11 @@ static Pairs Pair(const Shot& a, const Shot& b) {
         }
       }
       chosen.emplace_back(near_ones[0], index);
+    }
+    // Most of a mesh found nobody: it moves further than the reach (a volley), and who found one found a neighbour.
+    if (2 * (pairs.alone - alone_before) > wanted.size()) {
+      pairs.alone += chosen.size();
+      continue;
     }
     // One earlier thing for two things now: neither is sure (but for a thing drawn twice).
     std::map<size_t, std::vector<size_t>> takers;
@@ -552,7 +670,7 @@ static Pairs Pair(const Shot& a, const Shot& b) {
 }
 
 template <typename T>
-static ComPtr<ID3D11ShaderResourceView> BufferView(const std::vector<T>& values, DXGI_FORMAT format) {
+static ComPtr<ID3D11ShaderResourceView> BufferView(std::span<const T> values, DXGI_FORMAT format) {
   const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(values.size() * sizeof(T)), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
   const D3D11_SUBRESOURCE_DATA initial = {values.data(), 0, 0};
   const D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = format, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER,
@@ -644,23 +762,35 @@ static Truth DrawTruth(const Shot& a, const Shot& b, const Pairs& pairs) {
   ComPtr<ID3D11Buffer> constants;
   constexpr D3D11_BUFFER_DESC CONSTANTS = {.ByteWidth = sizeof(Constants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   device->CreateBuffer(&CONSTANTS, nullptr, constants.GetAddressOf());
-  const auto now_view = BufferView(b.clip, DXGI_FORMAT_R32G32B32A32_FLOAT);
-  const auto before_view = BufferView(pairs.before, DXGI_FORMAT_R32G32B32A32_FLOAT);
-  const auto words_view = BufferView(pairs.words, DXGI_FORMAT_R32_UINT);
+  const auto words_view = BufferView<uint32_t>(pairs.words, DXGI_FORMAT_R32_UINT);
   const auto scene = SceneView(b);
-  const std::array<ID3D11ShaderResourceView*, 4> views = {now_view.Get(), before_view.Get(), words_view.Get(), scene.Get()};
   context->OMSetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), nullptr);
   context->OMSetBlendState(blend.Get(), nullptr, UINT_MAX);
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context->VSSetShader(vertex.Get(), nullptr, 0);
   context->PSSetShader(pixel.Get(), nullptr, 0);
-  context->VSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
-  context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
   context->VSSetConstantBuffers(0, 1, constants.GetAddressOf());
   context->PSSetConstantBuffers(0, 1, constants.GetAddressOf());
   std::map<std::string, ComPtr<ID3D11RasterizerState>> states;
+  size_t batch_first = 0;
+  size_t batch_end = 0;
   for (size_t index = 0; index < b.draws.size(); ++index) {
     const Draw& draw = b.draws[index];
+    if (draw.first >= batch_end) {
+      // This draw's places and the next ones', as many as a batch holds (a larger draw: alone).
+      batch_first = draw.first;
+      for (size_t next = index; next < b.draws.size(); ++next) {
+        const size_t end = b.draws[next].first + (b.draws[next].vertices * b.draws[next].instances);
+        if (next != index && end - batch_first > batch_places) break;
+        batch_end = end;
+      }
+      context->Flush();
+      const auto now_view = BufferView<Float4>(std::span(b.clip).subspan(batch_first, batch_end - batch_first), DXGI_FORMAT_R32G32B32A32_FLOAT);
+      const auto before_view = BufferView<Float4>(std::span(pairs.before).subspan(batch_first, batch_end - batch_first), DXGI_FORMAT_R32G32B32A32_FLOAT);
+      const std::array<ID3D11ShaderResourceView*, 4> views = {now_view.Get(), before_view.Get(), words_view.Get(), scene.Get()};
+      context->VSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+      context->PSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+    }
     ComPtr<ID3D11RasterizerState>& state = states[draw.raster.dump()];
     if (!state && !draw.raster.is_null()) {
       D3D11_RASTERIZER_DESC desc = {};
@@ -673,7 +803,7 @@ static Truth DrawTruth(const Shot& a, const Shot& b, const Pairs& pairs) {
     const auto& v = draw.viewport;
     const D3D11_VIEWPORT viewport = {.TopLeftX = v[0], .TopLeftY = v[1], .Width = v[2], .Height = v[3], .MinDepth = v[4], .MaxDepth = v[5]};
     context->RSSetViewports(1, &viewport);
-    const Constants values = {.draw = {static_cast<uint32_t>(draw.first), static_cast<uint32_t>(draw.vertices), static_cast<uint32_t>(pairs.draw_rows[index]), 0},
+    const Constants values = {.draw = {static_cast<uint32_t>(draw.first - batch_first), static_cast<uint32_t>(draw.vertices), static_cast<uint32_t>(pairs.draw_rows[index]), 0},
                               .viewport = {v[0], v[1], v[2], v[3]},
                               .jitter = {static_cast<float>(b.camera.Jitter(0)), static_cast<float>(b.camera.Jitter(1)), static_cast<float>(a.camera.Jitter(0)),
                                          static_cast<float>(a.camera.Jitter(1))}};
@@ -736,7 +866,7 @@ struct Counts {
   size_t moving = 0;
   size_t moving_right = 0;
   size_t moving_unnamed = 0;  // moving, and the add-on has nothing there
-  size_t not_sure = 0;
+  size_t not_judged = 0;
   double worst = 0.0;  // of the known ones
 };
 
@@ -745,11 +875,33 @@ struct Verdict {
   size_t surface = 0;
   size_t judged = 0;
   size_t two_motions = 0;
+  size_t sky = 0;  // of a finished motion
+  size_t sky_right = 0;
+  double camera_motion = 0.0;  // its largest, pixels
   size_t no_owner = 0;
   double worst_floor = 0.0;
   double largest_known_error = 0.0;
   std::set<std::string> failed;  // bars, and "G3 <shader>"
 };
+
+// One step of a motion stored in 16-bit floats.
+static double HalfStep(double x, double y) {
+  const auto step = [](double value) { return std::exp2(std::floor(std::log2(std::max(std::abs(value), 1e-6))) - 10.0); };
+  return std::hypot(step(x), step(y));
+}
+
+// The motion of what is as far away as can be at a pixel: the camera's turn alone.
+static std::array<double, 2> SkyMotion(const Shot& a, const Shot& b, UINT x, UINT y) {
+  const double ndc_x = ((double(x) + 0.5) / b.width * 2.0) - 1.0;
+  const double ndc_y = 1.0 - ((double(y) + 0.5) / b.height * 2.0);
+  Double3 way = {};
+  const Double3 near_one = b.camera.FromClip(ndc_x, ndc_y, 1.0);
+  const Double3 far_one = b.camera.FromClip(ndc_x * 2.0, ndc_y * 2.0, 2.0);
+  for (size_t axis = 0; axis < 3; ++axis) way[axis] = far_one[axis] - near_one[axis];
+  const auto before = [&](size_t row) { return (a.camera.Row(row, 0) * way[0]) + (a.camera.Row(row, 1) * way[1]) + (a.camera.Row(row, 2) * way[2]); };
+  return {(((before(0) / before(3)) - a.camera.Jitter(0)) - (ndc_x - b.camera.Jitter(0))) * 0.5 * b.width,
+          (((before(1) / before(3)) - a.camera.Jitter(1)) - (ndc_y - b.camera.Jitter(1))) * -0.5 * b.height};
+}
 
 static Verdict Judge(const Shot& a, const Shot& b, const Pairs& pairs, const Truth& truth, const Given& given, const std::set<uint32_t>& allowed, bool print) {
   Verdict verdict;
@@ -766,7 +918,14 @@ static Verdict Judge(const Shot& a, const Shot& b, const Pairs& pairs, const Tru
   for (UINT y = 0; y < b.height; ++y) {
     for (UINT x = 0; x < b.width; ++x) {
       const size_t at = (size_t{y} * b.width) + x;
-      if (b.depth[at] >= 1.f) continue;
+      if (b.depth[at] >= 1.f) {
+        if (given.finished) {
+          const auto sky = SkyMotion(a, b, x, y);
+          ++verdict.sky;
+          verdict.sky_right += (std::hypot(double(given.motion[at].x) - sky[0], double(given.motion[at].y) - sky[1]) <= std::max(PIXEL_BAR, HalfStep(sky[0], sky[1]))) ? 1 : 0;
+        }
+        continue;
+      }
       ++verdict.surface;
       if (truth.instance[at] == 0) {
         ++verdict.no_owner;
@@ -774,14 +933,15 @@ static Verdict Judge(const Shot& a, const Shot& b, const Pairs& pairs, const Tru
       }
       Counts& counts = verdict.shaders[pairs.shaders[truth.instance[at] - 1]];
       if (truth.word[at] != 2.f) {
-        ++counts.not_sure;
+        ++counts.not_judged;
         continue;
       }
       const double w = truth.place[at].x;
-      const double bar = std::max(PIXEL_BAR, FLOOR_STEPS * (reach + w) * pixels_a_metre / w);
       const Float4& motions = truth.motion[at];
+      const double bar = std::max({PIXEL_BAR, FLOOR_STEPS * (reach + w) * pixels_a_metre / w, HalfStep(motions.x, motions.y)});
       if (-double(motions.z) - double(motions.x) > bar || -double(motions.w) - double(motions.y) > bar) {
         ++verdict.two_motions;
+        ++counts.not_judged;
         continue;
       }
       ++verdict.judged;
@@ -794,6 +954,7 @@ static Verdict Judge(const Shot& a, const Shot& b, const Pairs& pairs, const Tru
       for (size_t row = 0; row < 4; ++row) clip[row] = (a.camera.Row(row, 0) * place[0]) + (a.camera.Row(row, 1) * place[1]) + (a.camera.Row(row, 2) * place[2]) + earlier_eye[row];
       const double camera_x = (((clip[0] / clip[3]) - before_jitter_x) - (ndc_x - jitter_x)) * 0.5 * b.width;
       const double camera_y = (((clip[1] / clip[3]) - before_jitter_y) - (ndc_y - jitter_y)) * -0.5 * b.height;
+      verdict.camera_motion = std::max(verdict.camera_motion, std::hypot(camera_x, camera_y));
       const Float4& own = given.motion[at];
       const bool known = own.z == 2.f;
       const bool final_one = known || given.finished;
@@ -804,7 +965,7 @@ static Verdict Judge(const Shot& a, const Shot& b, const Pairs& pairs, const Tru
         counts.known_right += right ? 1 : 0;
         counts.worst = std::max(counts.worst, error);
       }
-      if (std::hypot(camera_x - motions.x, camera_y - motions.y) > (2.0 * bar) + 0.1) {
+      if (std::hypot(camera_x - motions.x, camera_y - motions.y) > bar) {
         ++counts.moving;
         counts.moving_right += right ? 1 : 0;
         counts.moving_unnamed += (own.z == 0.f) ? 1 : 0;
@@ -815,32 +976,72 @@ static Verdict Judge(const Shot& a, const Shot& b, const Pairs& pairs, const Tru
     }
   }
   const auto below = [](size_t right, size_t all, size_t least, double share) { return all >= least && double(right) < share * double(all); };
+  const auto fail = [&](const std::string& bar, const std::string& who) {
+    verdict.failed.insert(bar);
+    verdict.failed.insert(std::format("{} {}", bar, who));
+  };
+  const auto hidden = [](const Counts& counts) { return counts.not_judged >= 500 && 10 * counts.not_judged > counts.not_judged + counts.standing + counts.moving; };
+  size_t moving = 0;
+  Counts rest;  // of the shaders with too few pixels for a bar of their own
   for (const auto& [shader, counts] : verdict.shaders) {
+    const bool let_go = allowed.contains(shader);
     const bool g1 = below(counts.known_right, counts.known, 1000, 0.999);
     const bool g2 = below(counts.standing_right, counts.standing, 1000, 0.999);
     const bool g3 = below(counts.moving_right, counts.moving, 500, 0.95);
+    const bool g4 = hidden(counts);
+    moving += counts.moving;
     verdict.largest_known_error = std::max(verdict.largest_known_error, counts.worst);
     if (g1) verdict.failed.insert("G1");
     if (g2) verdict.failed.insert("G2");
-    if (g3 && !allowed.contains(shader)) {
-      verdict.failed.insert("G3");
-      verdict.failed.insert(std::format("G3 {:08X}", shader));
+    if (g3 && !let_go) fail("G3", std::format("{:08X}", shader));
+    if (g4 && !let_go) fail("G4", std::format("{:08X}", shader));
+    if (counts.known < 1000) {
+      rest.known += counts.known;
+      rest.known_right += counts.known_right;
     }
+    if (counts.standing < 1000) {
+      rest.standing += counts.standing;
+      rest.standing_right += counts.standing_right;
+    }
+    if (counts.moving < 500 && !let_go) {
+      rest.moving += counts.moving;
+      rest.moving_right += counts.moving_right;
+    }
+    if (counts.not_judged < 500 && 10 * counts.not_judged > counts.not_judged + counts.standing + counts.moving && !let_go) rest.not_judged += counts.not_judged;
     if (print) {
-      std::printf("  %08X known %zu (%zu right, worst %.3f px), standing %zu (%zu), moving %zu (%zu, nothing written at %zu), no sure pair %zu%s%s%s\n", shader, counts.known,
-                  counts.known_right, counts.worst, counts.standing, counts.standing_right, counts.moving, counts.moving_right, counts.moving_unnamed, counts.not_sure,
-                  (g1 ? "  G1" : ""), (g2 ? "  G2" : ""), (g3 ? (allowed.contains(shader) ? "  MISSING (allowed)" : "  G3 MISSING") : ""));
+      std::printf("  %08X known %zu (%zu right, worst %.3f px), standing %zu (%zu), moving %zu (%zu, nothing written at %zu), not judged %zu%s%s%s%s\n", shader, counts.known,
+                  counts.known_right, counts.worst, counts.standing, counts.standing_right, counts.moving, counts.moving_right, counts.moving_unnamed, counts.not_judged,
+                  (g1 ? "  G1" : ""), (g2 ? "  G2" : ""), (g3 ? (let_go ? "  MISSING (allowed)" : "  G3 MISSING") : ""), (g4 ? (let_go ? "  NOT JUDGED (allowed)" : "  G4 NOT JUDGED") : ""));
     }
   }
-  if (verdict.surface == 0 || double(verdict.judged) < 0.9 * double(verdict.surface) || a.counts_apart != 0 || b.counts_apart != 0) verdict.failed.insert("G4");
+  if (print) {
+    std::printf("  the small ones together: known %zu (%zu right), standing %zu (%zu), moving %zu (%zu), not judged %zu\n", rest.known, rest.known_right, rest.standing, rest.standing_right,
+                rest.moving, rest.moving_right, rest.not_judged);
+  }
+  if (below(rest.known_right, rest.known, 1000, 0.999)) verdict.failed.insert("G1");
+  if (below(rest.standing_right, rest.standing, 1000, 0.999)) verdict.failed.insert("G2");
+  if (below(verdict.sky_right, verdict.sky, 1000, 0.999)) fail("G2", "the sky");
+  if (below(rest.moving_right, rest.moving, 500, 0.95)) fail("G3", "the small ones");
+  if (rest.not_judged > std::max<size_t>(500, verdict.surface / 1000)) fail("G4", "the small ones");
+  for (const auto* shot : {&a, &b}) {
+    for (const uint32_t shader : shot->not_run) {
+      if (!allowed.contains(shader)) fail("G4", std::format("{:08X} not run", shader));
+    }
+  }
+  if (a.counts_apart != 0 || b.counts_apart != 0) fail("G4", "more triangles than the game counted");
+  if (10 * verdict.judged < 9 * verdict.surface) fail("G4", "under 90 % judged");
+  if (100 * verdict.no_owner > verdict.surface) fail("G4", "over 1 % no draw's");
+  if (moving < 500) fail("G4", "nothing moves");
   return verdict;
 }
 
 static void PrintVerdict(const std::string& what, const Verdict& verdict) {
   std::string failed;
   for (const auto& bar : verdict.failed) failed += std::format("{}{}", (failed.empty() ? "" : ", "), bar);
-  std::printf("%s: %zu pixels with a depth, %zu judged, %zu two motions in one place, %zu no draw's; largest bar %.3f px; %s\n", what.c_str(), verdict.surface, verdict.judged,
-              verdict.two_motions, verdict.no_owner, verdict.worst_floor, (failed.empty() ? "PASS" : ("fails " + failed).c_str()));
+  std::printf("%s: %zu pixels with a depth, %zu judged, %zu two motions in one place, %zu no draw's, %s; largest bar %.3f px; the camera's own motion at most %.1f px; %s\n", what.c_str(),
+              verdict.surface, verdict.judged, verdict.two_motions, verdict.no_owner,
+              (verdict.sky == 0 ? std::string("the sky not looked at (--motion does)") : std::format("the sky {} of {} right", verdict.sky_right, verdict.sky)).c_str(), verdict.worst_floor,
+              verdict.camera_motion, (failed.empty() ? "PASS" : ("fails " + failed).c_str()));
 }
 
 static void PrintShot(const char* name, const Shot& shot) {
@@ -860,21 +1061,39 @@ struct Judged {
 
 static bool Load(const fs::path& path, Frame* frame) {
   if (!LoadFrame(path, frame, true)) return false;
-  if (frame->manifest.value("draws", false)) return true;
-  std::printf("%s: not a \"draws\" frame\n", path.string().c_str());
-  return false;
+  const json& manifest = frame->manifest;
+  if (!manifest.value("draws", false)) {
+    std::printf("%s: not a \"draws\" frame\n", path.string().c_str());
+    return false;
+  }
+  // Every member Take and Recorded read (pass_dump.hpp HostState, AddEvent, Work): a recorder that writes another form is refused by name.
+  static const std::array<json::json_pointer, 20> READ = {
+      "/index"_json_pointer, "/copies"_json_pointer, "/before"_json_pointer, "/values"_json_pointer, "/host/draw"_json_pointer, "/host/om/dsv"_json_pointer,
+      "/host/om/rtv"_json_pointer, "/host/om/uav"_json_pointer, "/host/om/depth_stencil"_json_pointer, "/host/vs/shader"_json_pointer, "/host/vs/srv"_json_pointer,
+      "/host/vs/cb"_json_pointer, "/host/hs/shader"_json_pointer, "/host/ds/shader"_json_pointer, "/host/gs/shader"_json_pointer, "/host/rs/viewports"_json_pointer,
+      "/host/rs/state"_json_pointer, "/host/ia/layout"_json_pointer, "/host/ia/vb"_json_pointer, "/host/ia/ib"_json_pointer};
+  if (manifest.value("version", 0) != 1 || !manifest.contains("present") || !manifest.contains("stats") || manifest["stats"].empty() || manifest["events"].empty()) {
+    std::printf("%s: version %d, not the form this test reads (1, with stats and events)\n", path.string().c_str(), manifest.value("version", 0));
+    return false;
+  }
+  for (const auto& event : manifest["events"]) {
+    const auto missing = std::ranges::find_if(READ, [&](const auto& member) { return !event.contains(member); });
+    if (missing == READ.end()) continue;
+    std::printf("%s: an event without %s: another recorder's form\n", path.string().c_str(), missing->to_string().c_str());
+    return false;
+  }
+  return true;
 }
 
 static bool Prepare(Frame* first, Frame* second, Judged* judged) {
   if (!Take(first, &judged->a) || !Take(second, &judged->b)) return false;
   PrintShot("the frame before", judged->a);
   PrintShot("the frame", judged->b);
-  if (judged->b.clip.size() >= (size_t{1} << D3D11_REQ_BUFFER_RESOURCE_TEXEL_COUNT_2_TO_EXP)) {
-    std::printf("more places than a buffer's view holds\n");
-    return false;
-  }
-  judged->pairs = Pair(judged->a, judged->b);
-  std::printf("instances: %zu sure, %zu with none of their equals near, %zu with several\n", judged->pairs.sure, judged->pairs.alone, judged->pairs.several);
+  const auto reach = Reach(judged->a, judged->b);
+  if (!reach) return false;
+  judged->pairs = Pair(judged->a, judged->b, *reach);
+  std::vector<Float4>().swap(judged->a.clip);  // its places stand in pairs.before now
+  std::printf("an instance is looked for within %.3f m: %zu sure (%zu by their draw's order), %zu with none of their equals near, %zu with several\n", *reach, judged->pairs.sure, judged->pairs.ordered, judged->pairs.alone, judged->pairs.several);
   judged->truth = DrawTruth(judged->a, judged->b, judged->pairs);
   return true;
 }
@@ -887,7 +1106,9 @@ enum class Fault : uint8_t { NONE, NOTHING, TURNED, NEIGHBOUR, ONE_LEFT_OUT, OTH
 struct Scene {
   static constexpr UINT WIDTH = 1920;
   static constexpr UINT HEIGHT = 1080;
-  static constexpr size_t KINDS = 5;  // standing, men, a strip, leaves with holes, posts
+  static constexpr UINT TARGET_WIDTH = 2560;  // the targets keep the display's size at a DLSS render scale
+  static constexpr UINT TARGET_HEIGHT = 1440;
+  static constexpr size_t KINDS = 6;  // standing, men, a strip, leaves with holes, posts, grass
   struct Kind {
     ComPtr<ID3D11VertexShader> vertex;
     ComPtr<ID3D11PixelShader> pixel;
@@ -923,10 +1144,10 @@ struct Things {
   std::vector<Float4> before_places;  // the same things' a frame earlier
 };
 
-constexpr UINT MOST_PLACES = 256;
+constexpr UINT MOST_PLACES = 512;
 
 static std::vector<Things> ThingsAt(int frame) {
-  std::vector<Things> all(6);
+  std::vector<Things> all(7);
   const auto where = [](size_t index, double time) -> Float4 { return {static_cast<float>(292.0 + (1.5 * double(index % 10)) + (1.2 * time)), 0.f, static_cast<float>(207.0 + (1.6 * double(index / 10))), static_cast<float>(double(index) + (5.0 * time))}; };
   const double now = double(frame) / 30.0;
   const double before = double(frame - 1) / 30.0;
@@ -951,9 +1172,20 @@ static std::vector<Things> ThingsAt(int frame) {
     all[4].places.push_back({x, 4.f + static_cast<float>(2.0 * now), 206.5f, static_cast<float>(3.0 * now)});
     all[4].before_places.push_back({x, 4.f + static_cast<float>(2.0 * before), 206.5f, static_cast<float>(3.0 * before)});
   }
-  for (int index = 0; index < 10; ++index) {
+  order.resize(10);
+  for (size_t index = 0; index < order.size(); ++index) order[index] = index;
+  std::shuffle(order.begin(), order.end(), std::mt19937(static_cast<uint32_t>(frame)));
+  for (const size_t index : order) {
     all[5].places.push_back({296.f + (0.3f * float(index)) + static_cast<float>(3.0 * now), 0.f, 204.5f, 0.f});
     all[5].before_places.push_back({296.f + (0.3f * float(index)) + static_cast<float>(3.0 * before), 0.f, 204.5f, 0.f});
+  }
+  // 300 equal tufts 0.24 m apart, in one order, that sway.
+  all[6] = {.kind = 5, .first_index = 36, .index_count = 6, .moves = true};
+  for (int index = 0; index < 300; ++index) {
+    const float x = 302.f + (0.24f * float(index % 20));
+    const float z = 203.f + (0.24f * float(index / 20));
+    all[6].places.push_back({x, 0.f, z, static_cast<float>((0.4 * double(index)) + (3.0 * now))});
+    all[6].before_places.push_back({x, 0.f, z, static_cast<float>((0.4 * double(index)) + (3.0 * before))});
   }
   for (auto& things : all) {
     if (!things.moves) things.before_places = things.places;
@@ -1004,7 +1236,7 @@ static std::array<float, 120> CameraAt(int frame) {
 
 static Scene MakeScene() {
   Scene s;
-  constexpr std::array<const char*, Scene::KINDS> NUMBERS = {"0", "1", "2", "3", "4"};
+  constexpr std::array<const char*, Scene::KINDS> NUMBERS = {"0", "1", "2", "3", "4", "5"};
   constexpr std::array<D3D11_INPUT_ELEMENT_DESC, 3> ELEMENTS = {{
       {.SemanticName = "POSITION", .Format = DXGI_FORMAT_R32G32B32_FLOAT, .InputSlotClass = D3D11_INPUT_PER_VERTEX_DATA},
       {.SemanticName = "PLACE", .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .InputSlot = 1, .InputSlotClass = D3D11_INPUT_PER_INSTANCE_DATA, .InstanceDataStepRate = 1},
@@ -1060,10 +1292,10 @@ static Scene MakeScene() {
   buffer(nullptr, 480, D3D11_BIND_CONSTANT_BUFFER, &s.camera);
   buffer(nullptr, 480, D3D11_BIND_CONSTANT_BUFFER, &s.before_camera);
   for (size_t index = 0; index < s.pictures.size(); ++index) {
-    s.pictures[index] = Picture(Scene::WIDTH, Scene::HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    s.pictures[index] = Picture(Scene::TARGET_WIDTH, Scene::TARGET_HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
     device->CreateRenderTargetView(s.pictures[index].Get(), nullptr, s.targets[index].GetAddressOf());
   }
-  s.depth = Picture(Scene::WIDTH, Scene::HEIGHT, DXGI_FORMAT_D24_UNORM_S8_UINT, D3D11_BIND_DEPTH_STENCIL);
+  s.depth = Picture(Scene::TARGET_WIDTH, Scene::TARGET_HEIGHT, DXGI_FORMAT_D24_UNORM_S8_UINT, D3D11_BIND_DEPTH_STENCIL);
   device->CreateDepthStencilView(s.depth.Get(), nullptr, s.depth_view.GetAddressOf());
   constexpr D3D11_DEPTH_STENCIL_DESC KEPT = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_LESS_EQUAL};
   device->CreateDepthStencilState(&KEPT, s.depth_kept.GetAddressOf());
@@ -1101,8 +1333,8 @@ static void SetPlaces(ID3D11Buffer* buffer, std::vector<Float4> places) {
 
 // The "add-on's" motion pass over the depth its game left.
 static MotionTargets DrawMotion(const Scene& s, int frame, Fault fault) {
-  MotionTargets made = {Picture(Scene::WIDTH, Scene::HEIGHT, DXGI_FORMAT_R32G32_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE),
-                        Picture(Scene::WIDTH, Scene::HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE)};
+  MotionTargets made = {Picture(Scene::TARGET_WIDTH, Scene::TARGET_HEIGHT, DXGI_FORMAT_R32G32_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE),
+                        Picture(Scene::TARGET_WIDTH, Scene::TARGET_HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE)};
   std::array<ComPtr<ID3D11RenderTargetView>, 2> views;
   constexpr std::array<float, 4> NOTHING = {};
   context->ClearState();
@@ -1177,6 +1409,8 @@ static void DrawFrame(const Scene& s, int frame) {
   }
 }
 
+#include "./plants.hpp"
+
 static bool SelfTest(const fs::path& folder) {
   namespace dumped = dump::internal;
   std::error_code ignored;
@@ -1205,31 +1439,61 @@ static bool SelfTest(const fs::path& folder) {
   Judged judged;
   if (!Load(folders[0], &frames[0]) || !Load(folders[1], &frames[1]) || !Prepare(&frames[0], &frames[1], &judged)) return false;
   const auto& [a, b, pairs, truth] = judged;
-  const std::set<uint32_t> none;
+  const std::set<uint32_t> posts = {scene.kinds[4].hash};
 
   // The recorded motion is right: PASS, and the truth is the scene's own motion.
   const auto recorded_motion = Recorded(frames[1], b);
   CHECK(recorded_motion.has_value());
   if (!recorded_motion) return false;
-  const Verdict good = Judge(a, b, pairs, truth, *recorded_motion, none, true);
+  const Verdict good = Judge(a, b, pairs, truth, *recorded_motion, posts, true);
   PrintVerdict("the recorded motion", good);
   CHECK(good.failed.empty());
+  CHECK(Judge(a, b, pairs, truth, *recorded_motion, {}, false).failed == (std::set<std::string>{"G4", std::format("G4 {:08X}", scene.kinds[4].hash)}));
   CHECK(good.largest_known_error <= 0.02);
   size_t moving = 0;
-  for (const size_t kind : {1, 2, 3}) {
+  for (const size_t kind : {1, 2, 3, 5}) {
     const auto found = good.shaders.find(scene.kinds[kind].hash);
-    CHECK(found != good.shaders.end() && found->second.moving >= 500 && found->second.not_sure == 0);
+    CHECK(found != good.shaders.end() && found->second.moving >= 500 && found->second.not_judged <= 10);
     moving += (found == good.shaders.end()) ? 0 : found->second.moving;
   }
-  // The posts 0.3 m apart are nobody's for sure; the rest is.
-  CHECK(pairs.several == 10 && pairs.alone == 0 && pairs.sure == 113);
+  // The posts 0.3 m apart are nobody's for sure; the rest is, the grass and the boxes by their order.
+  CHECK(pairs.several == 10 && pairs.alone == 0 && pairs.sure == 413 && pairs.ordered == 340);
+  // In batches as a battle's: the same truth.
+  {
+    const size_t whole = std::exchange(batch_places, 1500);
+    const Truth parts = DrawTruth(a, b, pairs);
+    batch_places = whole;
+    CHECK(std::memcmp(parts.motion.data(), truth.motion.data(), truth.motion.size() * sizeof(Float4)) == 0 && parts.instance == truth.instance && parts.word == truth.word);
+  }
   CHECK(a.left_out == 0 && b.left_out == 0 && moving > 20000);
+
+  CHECK(Crowds());
+  CHECK(MotionPlants(judged, *recorded_motion, scene));
+  {
+    // The grass in another order, as after a culling: nobody's for sure, and named.
+    Shot mixed;
+    CHECK(Take(&frames[0], &mixed));
+    const auto grass = std::ranges::find(mixed.draws, scene.kinds[5].hash, &Draw::shader);
+    CHECK(grass != mixed.draws.end());
+    if (grass == mixed.draws.end()) return false;
+    std::vector<size_t> order(grass->instances);
+    for (size_t index = 0; index < order.size(); ++index) order[index] = index;
+    std::shuffle(order.begin(), order.end(), std::mt19937(5));
+    const std::vector<Float4> own(mixed.clip.begin() + static_cast<ptrdiff_t>(grass->first), mixed.clip.begin() + static_cast<ptrdiff_t>(grass->first + (grass->vertices * grass->instances)));
+    for (size_t index = 0; index < order.size(); ++index) {
+      std::copy_n(own.begin() + static_cast<ptrdiff_t>(order[index] * grass->vertices), grass->vertices, mixed.clip.begin() + static_cast<ptrdiff_t>(grass->first + (index * grass->vertices)));
+    }
+    const Pairs other = Pair(mixed, b, *Reach(mixed, b));
+    const Verdict verdict = Judge(mixed, b, other, DrawTruth(mixed, b, other), *recorded_motion, posts, false);
+    PrintVerdict("CONTROL the grass in another order", verdict);
+    CHECK(verdict.failed.contains(std::format("G4 {:08X}", scene.kinds[5].hash)) && !verdict.failed.contains("G1"));
+  }
 
   // CONTROLS, on the depth of the frame judged (the scene went on after it). First the motion pass without a fault: as recorded.
   DrawFrame(scene, last);
   {
     const MotionTargets targets = DrawMotion(scene, last, Fault::NONE);
-    const Verdict verdict = Judge(a, b, pairs, truth, Resolve(b, {nullptr, targets[0].Get(), targets[1].Get()}), none, false);
+    const Verdict verdict = Judge(a, b, pairs, truth, Resolve(b, {nullptr, targets[0].Get(), targets[1].Get()}), posts, false);
     PrintVerdict("the motion drawn again without a fault", verdict);
     CHECK(verdict.failed.empty() && verdict.largest_known_error == good.largest_known_error);
   }
@@ -1247,20 +1511,25 @@ static bool SelfTest(const fs::path& folder) {
   };
   for (const auto& control : controls) {
     const MotionTargets targets = DrawMotion(scene, last, control.fault);
-    const Verdict verdict = Judge(a, b, pairs, truth, Resolve(b, {nullptr, targets[0].Get(), targets[1].Get()}), none, false);
+    const Verdict verdict = Judge(a, b, pairs, truth, Resolve(b, {nullptr, targets[0].Get(), targets[1].Get()}), posts, false);
     PrintVerdict(std::string("CONTROL ") + control.what, verdict);
     CHECK(verdict.failed.contains(control.bar));
     if (control.fault == Fault::ONE_LEFT_OUT) {
       CHECK(verdict.failed.size() == 2);  // that one alone
-      CHECK(Judge(a, b, pairs, truth, Resolve(b, {nullptr, targets[0].Get(), targets[1].Get()}), {scene.kinds[2].hash}, false).failed.empty());
+      CHECK(Judge(a, b, pairs, truth, Resolve(b, {nullptr, targets[0].Get(), targets[1].Get()}), {scene.kinds[2].hash, scene.kinds[4].hash}, false).failed.empty());
     }
   }
   // A finished motion: the truth itself passes, no motion at all does not.
   Given finished = {.motion = truth.motion, .finished = true};
-  for (auto& texel : finished.motion) texel.z = 0.f;
-  CHECK(Judge(a, b, pairs, truth, finished, none, false).failed.empty());
+  for (size_t at = 0; at < finished.motion.size(); ++at) {
+    finished.motion[at].z = 0.f;
+    if (b.depth[at] < 1.f) continue;
+    const auto sky = SkyMotion(a, b, static_cast<UINT>(at % b.width), static_cast<UINT>(at / b.width));
+    finished.motion[at] = {static_cast<float>(sky[0]), static_cast<float>(sky[1]), 0.f, 0.f};
+  }
+  CHECK(Judge(a, b, pairs, truth, finished, posts, false).failed.empty());
   std::ranges::fill(finished.motion, Float4{});
-  const Verdict still = Judge(a, b, pairs, truth, finished, none, false);
+  const Verdict still = Judge(a, b, pairs, truth, finished, posts, false);
   PrintVerdict("CONTROL a finished motion of a camera that stood still", still);
   CHECK(still.failed.contains("G2"));
   // Judged again after a change to a frame's record.
@@ -1269,7 +1538,7 @@ static bool SelfTest(const fs::path& folder) {
     std::set<std::string> failed = {"not judged"};
     if (Prepare(first, second, &other)) {
       if (const auto given = Recorded(*second, other.b)) {
-        const Verdict verdict = Judge(other.a, other.b, other.pairs, other.truth, *given, none, false);
+        const Verdict verdict = Judge(other.a, other.b, other.pairs, other.truth, *given, posts, false);
         PrintVerdict(std::string("CONTROL ") + what, verdict);
         failed = verdict.failed;
       }
@@ -1309,7 +1578,7 @@ static bool SelfTest(const fs::path& folder) {
 
 }  // namespace judge
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
   const std::vector<std::string> arguments(argv + 1, argv + argc);
   const auto option = [&](const char* name) -> std::string {
     const auto found = std::ranges::find(arguments, name);
@@ -1318,6 +1587,12 @@ int main(int argc, char** argv) {
   const bool self_test = arguments.size() >= 4 && arguments[0] == "--self-test";
   if (!self_test && (arguments.size() < 5 || arguments[0] != "--judge")) {
     std::printf("game_draws.exe --self-test <source> <twattila> <work> | --judge <frame N> <frame N + 1> <source> <twattila> [...]\n");
+    return 2;
+  }
+  for (size_t index = 5; !self_test && index < arguments.size(); index += 2) {
+    constexpr std::array<std::string_view, 4> OPTIONS = {"--motion", "--allow", "--truth", "--speed"};
+    if (std::ranges::find(OPTIONS, arguments[index]) != OPTIONS.end() && index + 1 < arguments.size()) continue;
+    std::printf("%s: not an option, or without its value\n", arguments[index].c_str());
     return 2;
   }
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
@@ -1337,7 +1612,12 @@ int main(int argc, char** argv) {
   std::set<uint32_t> allowed;
   for (std::string list = option("--allow"); !list.empty();) {
     const size_t comma = list.find(',');
-    allowed.insert(static_cast<uint32_t>(std::stoul(list.substr(0, comma), nullptr, 16)));
+    const std::string name = list.substr(0, comma);
+    if (name.size() != 8 || name.find_first_not_of("0123456789ABCDEFabcdef") != std::string::npos) {
+      std::printf("--allow %s: not a shader's name (eight hexadecimal digits)\n", name.c_str());
+      return 2;
+    }
+    allowed.insert(static_cast<uint32_t>(std::stoul(name, nullptr, 16)));
     list = (comma == std::string::npos) ? std::string() : list.substr(comma + 1);
   }
   Frame first;
@@ -1371,6 +1651,11 @@ int main(int argc, char** argv) {
   } else {
     given = judge::Recorded(second, b);
   }
+  for (const uint32_t shader : allowed) {
+    if (std::ranges::find(judged.pairs.shaders, shader) != judged.pairs.shaders.end() || b.not_run.contains(shader) || judged.a.not_run.contains(shader)) continue;
+    std::printf("--allow %08X: no draw of this frame\n", shader);
+    return 2;
+  }
   if (!given) {
     std::printf("the frame holds no motion (no \"ao.draw\" event with it): give one with --motion\n");
     return 1;
@@ -1379,4 +1664,7 @@ int main(int argc, char** argv) {
   judge::PrintVerdict("TW GAME DRAWS", verdict);
   std::printf("%.1f GB at most\n", tw_test::PrivateGb(true));
   return verdict.failed.empty() ? 0 : 1;
+} catch (const std::exception& error) {
+  std::printf("TW GAME DRAWS: no verdict, %s\n", error.what());
+  return 2;
 }

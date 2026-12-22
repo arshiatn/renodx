@@ -6,7 +6,10 @@
 //   code). "text": the design's text (design_text.hlsl) with the constants of its section 5.1: it must pass (the bars are
 //   met by a right build). "tree": the tree's rt_positions_eye.cs_5_0.hlsl with UploadedRowsFromEye of anti_aliasing.hpp and
 //   GlobalPlace, EyePlace, LastPixel cut out of dlaa_helper\rt_camera.hlsli, once they exist; a tree without them says so,
-//   and fails with -Require.
+//   and fails with -Require (step P's gate has to ask it so: a tree with a part of the step says PASS else).
+//   Fed by this test and so not judged in the tree: who fills rt_eye, history_step, rt_jitter's words (JitterWords here) and
+//   rt_positions' inverse (EyeConstants here); E5 and E7 are this test's own arithmetic. The block the add-on really sends is
+//   tw_nrd_jitter's, tw_fg_camera's and step P's own frames' (E6p).
 // Bars (bars_r2 / r3 / r4 and v16_1220, written before any data; 99.9 % of the pixels, the largest of the three axes):
 //   E1   at 300 m and 1 km at most 1.25 x the same error at the origin.
 //   E1f  nowhere worse than the form that takes the depth from the near plane (1.02 x: two draws of the same numbers).
@@ -14,16 +17,20 @@
 //        at least 100 x worse; rows half a pixel off miss.
 //   SKY  a depth of 1 gives 0 0 0 0; the sun texture's texel 1 is 0 0 0 1 (the camera in the places' own frame).
 //   SEA  the campaign's sea: a pixel below it lies on it (E1j's limits), others untouched. CONTROL: the line left out.
-//   E5   a place kept one frame and moved by the step: within 1.1 x its own error before the step. CONTROL: no step.
+//   E5   a place kept one frame and moved by the step: within 1.1 x E1's error of the same place (here its limit, E1j's), and at
+//        most one float32 step of the band's far end worse than before the step. CONTROL: no step.
 //   E7   the camera's move read from last frame's rows seen from this frame's eye (frame_history::RowsFromEye, stored in
 //        float32): within 1e-6 m. CONTROL: read from the rows as uploaded.
 //   E8   a placed instance's row less the eye is the doubles' difference rounded once, all of 300,000. CONTROL: a row kept from
-//        the eye and moved by the step each frame differs within 100 frames, at the world's origin (away from it the eye's and
-//        the row's float32 steps are coarser than their difference's: such sums are exact, and are only printed).
+//        the eye and moved by the step each frame differs within 100 frames: at the world's origin, and at 300 m and 1 km for
+//        places 30 to 300 m away. (Changed after run 1, which asked it everywhere of x alone and found none at 300 m and 1 km:
+//        near the eye both float32 steps are coarser there than their difference's, the sums are exact, the fault does no
+//        harm; printed. The bar itself never moved.)
 //   J1r  the last pixel, by the motion, the jitter and what JitterCamera's float32 sum adds, is the texel of last frame's
 //        picture that holds the point: >= 99.9 %. CONTROLS: without that rest a miss at 1 km, near; without the jitter <= 80 %.
 //   G0   without an eye (w 0) GlobalPlace and EyePlace give the place's own bits, -0 too. CONTROL: a plain sum.
-//   J2 / J2e are test\tw_nrd_jitter's, E10 test\tw_fg_camera's, E2 / E3 / E4 / R1 step M's, V1 / V2 / N1 steps V's and N's.
+//   J2 is test\tw_nrd_settings's, J2e nobody's yet (step P), E10 test\tw_fg_camera's, E2 / E3 / E4 / R1 step M's, V1 / V2 / N1
+//   steps V's and N's.
 // tests.exe <this folder> <twattila folder> [require]
 #include <windows.h>
 
@@ -655,14 +662,16 @@ void TestFunctions(const std::string& name, ID3D11ComputeShader* shader) {
         // E8's control: the last pair's instances kept from the eye and moved by each frame's step.
         if (pair == PAIRS - 1) {
           for (size_t at = 0; at < 1000; ++at) {
-            float relative = static_cast<float>(double{fed[at].translation[0]} - double{eye[0]});
-            float last_x = eye[0];
-            for (int frame = 1; frame <= 100; ++frame) {
-              const float next_x = static_cast<float>(PoseAt(metres, PAIRS + frame).eye[0]);
-              relative += static_cast<float>(double{last_x} - double{next_x});
-              last_x = next_x;
+            for (size_t axis = 0; axis < 3; ++axis) {
+              float relative = static_cast<float>(double{fed[at].translation[axis]} - double{eye[axis]});
+              float last_at = eye[axis];
+              for (int frame = 1; frame <= 100; ++frame) {
+                const float next_at = static_cast<float>(PoseAt(metres, PAIRS + frame).eye[axis]);
+                relative += static_cast<float>(double{last_at} - double{next_at});
+                last_at = next_at;
+              }
+              stepped_apart += (relative != static_cast<float>(double{fed[at].translation[axis]} - double{last_at}) ? 1 : 0);
             }
-            stepped_apart += (relative != static_cast<float>(double{fed[at].translation[0]} - double{last_x}) ? 1 : 0);
           }
         }
         // E7: where last frame's rows put the camera: the point all of rows 0, 1 and 3 take to 0.
@@ -694,13 +703,15 @@ void TestFunctions(const std::string& name, ID3D11ComputeShader* shader) {
       Bar(after_step <= 1.1 * E1J[band] && after_step <= before_step + (BANDS[band][1] * 0x1p-23), std::format("E5  {}: {:.3g} m, before the step {:.3g} m", where, after_step, before_step));
       Bar(Quantile(&no_step, 0.5) > E1J[1], "CONTROL E5 without the step, " + where);
       Bar(rounded_once == rows, std::format("E8  {}: {} of {} rows and global places rounded once", where, rounded_once, rows));
-      const std::string stepped = std::format("kept from the eye and stepped, {}: {} of 1000 differ after 100 frames", where, stepped_apart);
-      if (metres == 0.0) {
+      const std::string stepped = std::format("kept from the eye and stepped, {}: {} of 3000 differ after 100 frames", where, stepped_apart);
+      if (metres == 0.0 || band == 1) {
         Bar(stepped_apart != 0, "CONTROL E8 " + stepped);
       } else {
         std::printf("       %s\n", stepped.c_str());
+      }
+      if (metres != 0.0) {
         Bar(move_error <= 1e-6, std::format("E7  {}: {:.3g} m (bar 1e-6)", where, move_error));
-        std::printf("       the game's own float32 rows put the camera %.3g m off its place, %s\n", move_uploaded, where.c_str());
+        Bar(move_uploaded > 1e-6, std::format("CONTROL E7 read from the rows as uploaded, {}: {:.3g} m off the eye", where, move_uploaded));
       }
     }
   }
