@@ -44,7 +44,7 @@ void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
       int2 temporal_pixel;
       RAB_LightSample picked = RAB_EmptyLightSample();
       reservoir = RTXDI_DITemporalResampling(id.xy, surface, reservoir, rng, DiRuntimeParameters(), reservoirs, DiMotion(id.xy, surface),
-                                             DI_HISTORY_ARRAY, DiTemporalParameters(), temporal_pixel, picked);
+                                             DI_HISTORY_ARRAY, DiTemporalParameters(id.xy, surface), temporal_pixel, picked);
     }
   }
   // In every temporal-pass frame, history or not (FullSample filters each frame its temporal pass runs; its spatial-only

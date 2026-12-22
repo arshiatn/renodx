@@ -30,7 +30,7 @@
 // 8. A light at a pixel's ray origin (d = 0 for DiVisible, review pdr_ S1), its tile listing that light alone: the pixel
 //    picks it and its slm light is > 0 (DiVisible reads a light within LIGHT_RAY_FLOOR visible, as rt_lights keeps its
 //    bit). CONTROL: 6c81d89c5's rt_di_surface.hlsli (read it shadowed) gives 0 there and fails.
-// Parts 9-22 (R-2379), each with mutants: builds of the shaders with one text changed, which must fail the part's check.
+// Parts 9-23 (R-2379; 23: C0 of the torches' history), each with mutants: builds of the shaders with one text changed, which must fail the part's check.
 // 9. Stratified picks (I2): eight listed lights, one of them lit: each candidate has its own light, so W is 1 at every
 //    pixel. Mutant: independent picks.
 // 10. Always eight candidates (I3): five listed lights, one lit: its W is 5 / 8 or 10 / 8 (the second in 0.6 of the
@@ -74,6 +74,9 @@
 //    pick outside the cells reads slot 0 of the buffer, one light for every surface there. The empty segment's text stands
 //    in RegirLightTiles alone, so RTXDI's other light picks can not take it either. Mutant: the ReSTIR PT bridge's call as
 //    before R-2379's fix round (both checks catch it).
+// 23. The history's tests: RTX Remix's, by the angle between the view and the floor's own plane, the light surface's normal
+//    tilted off it: nine pixels from three camera places. Mutants: no cosine; the light surface's normal; no floor under
+//    the cosine.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [<another repository: its noise>]
 #include <windows.h>
 #include <d3d12.h>
@@ -1244,7 +1247,9 @@ int main(int argc, char** argv) {
     const size_t size = inputs.size() / 2 * sizeof(Float4);
     const ComPtr<ID3D12Resource> input = default_buffer(inputs.data(), inputs.size() * sizeof(Float4));
     const ComPtr<ID3D12Resource> output = default_buffer(nullptr, size);
-    bind_pass(&pass, {{"probe_in", {input.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size()), sizeof(Float4)}},
+    bind_pass(&pass, {{"positions", {positions_texture.Get()}},
+                      {"sun", {sun_texture.Get()}},
+                      {"probe_in", {input.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size()), sizeof(Float4)}},
                       {"probe_out", {output.Get(), DXGI_FORMAT_UNKNOWN, static_cast<UINT>(inputs.size() / 2), sizeof(Float4)}},
                       {"di_last_lights", {last_lights.Get(), DXGI_FORMAT_UNKNOWN, sizeof(Lights) / 4}}});
     set_constants(&pass, 1, 0, flags);
@@ -1956,7 +1961,7 @@ int main(int argc, char** argv) {
     failures += part22 ? 0 : 1;
   }
 
-  // 17, the last: it changes the scene and the lights. 129600 surfaces within 90 m of the cells' centre, at any height to 3 m
+  // 17, after the parts above: it changes the scene and the lights. 129600 surfaces within 90 m of the cells' centre, at any height to 3 m
   // and facing anywhere, among 60 walls.
   {
     constexpr uint32_t SURFACES = 129600;
@@ -2131,6 +2136,61 @@ int main(int argc, char** argv) {
                   lights_left_out, left_out.mean, left_out.error);
     }
     failures += part17 ? 0 : 1;
+    scene_tlas = floor_scene.tlas.Get();
+  }
+
+  // 23. The camera 6 m over the floor's middle, then 6 cm and 6 mm high, 1 m off its left edge.
+  {
+    const std::array<std::array<float, 3>, 3> cameras = {{{1.6f, 6.f, 0.9f}, {-1.f, 0.06f, 0.9f}, {-1.f, 0.006f, 0.9f}}};
+    constexpr float TILT = std::numbers::pi_v<float> / 6.f;
+    std::vector<Float4> pixels;
+    for (const uint32_t y : {0u, HEIGHT / 2, HEIGHT - 1}) {
+      for (const uint32_t x : {0u, WIDTH / 2, WIDTH - 1}) {
+        pixels.push_back({static_cast<float>(x), static_cast<float>(y), 0.f, 0.f});
+        pixels.push_back({std::sin(TILT), std::cos(TILT), 0.f, 0.f});
+      }
+    }
+    struct Tests {
+      uint32_t wrong = 0;       // of the 27: the depth's test
+      uint32_t wrong_rest = 0;  // the normal's test or the length
+    };
+    std::array<std::array<double, 2>, 3> cosines = {};  // each camera's least and greatest
+    const auto history_tests = [&](const Shader& shader, Tests* found) {
+      for (size_t at = 0; at < cameras.size(); ++at) {
+        const auto& [eye_x, eye_y, eye_z] = cameras[at];
+        sun[1] = {eye_x, eye_y, eye_z, 1.f};
+        fill(sun_texture.Get(), sun.data(), 16);
+        std::vector<Float4> results;
+        if (!execute() || !probe(shader, pixels, RECONSTRUCTED, &results)) return false;
+        cosines[at] = {1.0, 0.0};
+        for (size_t pixel = 0; pixel < results.size(); ++pixel) {
+          const double across = ((pixels[pixel * 2][0] + 0.5) * SPACING) - eye_x;
+          const double along = ((pixels[pixel * 2][1] + 0.5) * SPACING) - eye_z;
+          const double cosine = eye_y / std::hypot(across, double{eye_y}, along);
+          const double expected = 0.01 / std::max(cosine, 0.01);
+          cosines[at] = {std::min(cosines[at][0], cosine), std::max(cosines[at][1], cosine)};
+          found->wrong += (std::abs((results[pixel][0] / expected) - 1.0) <= 1e-3) ? 0 : 1;
+          found->wrong_rest += (results[pixel][1] == 0.8f && results[pixel][2] == static_cast<float>(HISTORY_FRAMES)) ? 0 : 1;
+        }
+      }
+      return true;
+    };
+    const Shader shader = probe_shader({L"PROBE_HISTORY_TESTS"});
+    constexpr const char* DEPTH_TEST = "0.01f / max(abs(dot(view, geometry_normal)), 0.01f)";
+    Tests tests;
+    Tests no_cosine;
+    Tests light_normal;
+    Tests no_floor;
+    CHECK(history_tests(shader, &tests));
+    CHECK(history_tests(with_mutant(shader, BRIDGE, DEPTH_TEST, "0.01f"), &no_cosine));
+    CHECK(history_tests(with_mutant(shader, BRIDGE, "SurfaceNormal(int2(pixel), float4(surface.position, surface.depth))", "surface.normal"), &light_normal));
+    CHECK(history_tests(with_mutant(shader, BRIDGE, DEPTH_TEST, "0.01f / abs(dot(view, geometry_normal))"), &no_floor));
+    const bool part23 = tests.wrong == 0 && tests.wrong_rest == 0 && no_cosine.wrong > 0 && light_normal.wrong > 0 && no_floor.wrong > 0;
+    std::printf("%s 23 the history's tests: %u of 27 depth thresholds off 0.01 over the view's cosine (%.3f to %.3f, %.4f to %.4f, %.5f to %.5f by camera), "
+                "%u normal thresholds or lengths not 0.8 and %g; mutants: no cosine %u, the light surface's normal %u, no floor under the cosine %u (each must be > 0)\n",
+                part23 ? "PASS" : "FAIL", tests.wrong, cosines[0][0], cosines[0][1], cosines[1][0], cosines[1][1], cosines[2][0], cosines[2][1], tests.wrong_rest,
+                HISTORY_FRAMES, no_cosine.wrong, light_normal.wrong, no_floor.wrong);
+    failures += part23 ? 0 : 1;
   }
   std::printf(failures == 0 ? "ALL PASSED\n" : "FAILED\n");
   return failures == 0 ? 0 : 1;

@@ -200,7 +200,7 @@ void main(uint3 id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
     if ((di_flags & (DI_HISTORY | DI_NO_TEMPORAL)) == DI_HISTORY) {
       RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_SPATIOTEMPORAL));
       reservoir = DiSpatioTemporalResampling(id.xy, surface, reservoir, rng, DiRuntimeParameters(), reservoirs, DiMotion(id.xy, surface),
-                                             DiTemporalParameters(), DiSpatialParameters());
+                                             DiTemporalParameters(id.xy, surface), DiSpatialParameters());
     }
   }
   // As rt_di_temporal's (its [OURS] wave test).
