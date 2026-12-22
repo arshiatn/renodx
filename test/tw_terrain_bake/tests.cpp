@@ -7,7 +7,7 @@
 //   (i)  base colour (as stored: its root) mean |d| <= 0.02, 95th <= 0.06; normal median <= 5 degrees; gloss mean <= 0.05; for the
 //        ground and for the rocks. Faces over 75 degrees are left out and counted.
 //   (ii) after a turn of 30 degrees and a move of 30 m: (i) in view; places that no draw covered: the far form at their own
-//        place, each channel within 2 / 255.
+//        place, each channel within 2 / 255; and that form against the game's join (95th colour, mean gloss and reflectance 2 / 255).
 //   height: 99 of 100 ground pixels' level height within 0.05 m of the ground's.
 //   state: everything bound after the redraw is what was bound before it; the game's picture is the same bytes with the bake.
 // Every planted fault must fail the bar it names.
@@ -427,6 +427,11 @@ static void MakeScene() {
   screen = MakeMesh({"POSITION0", "TEXCOORD0"}, {}, corners, {0, 1, 2, 2, 1, 3}, {});
 }
 
+// Where the far maps take over from the layers, metres from the camera.
+static void SetFarRange(float from, float to) {
+  SetConstants("ps_height_map_cb", {{40.f, 5.f, 0.f, 0.5f}, {12.f, 3.f, 0.4f, 0.f}, {0.4f, 0.6f, 0.f, 0.f}, {}, {1.f, 0.8f, 0.7f, 0.f}, {80.f, from, to, 0.f}, {}, {0.5f, 0.f, 10.f, 0.f}});
+}
+
 static void MakeMaterials() {
   const auto wave = [](float u, float v, float turns, float phase) {
     return std::sin(((u * turns) + phase) * 2.f * PI) * std::sin(((v * turns) + (phase * 0.7f)) * 2.f * PI);
@@ -500,7 +505,7 @@ static void MakeMaterials() {
   });
 
   SetConstants("vs_height_map_cb", {{1.f, 1.f, 0.f, 0.f}, {}, {128.f, 128.f, 1.f / 128.f, 1.f / 128.f}, {MAP_SIZE, MAP_SIZE, 90.f, 90.f}, {0.5f, 2.f, 3.f, 1.f}, {MAP_SIZE, MAP_SIZE, 0.f, 0.f}});
-  SetConstants("ps_height_map_cb", {{40.f, 5.f, 0.f, 0.5f}, {12.f, 3.f, 0.4f, 0.f}, {0.4f, 0.6f, 0.f, 0.f}, {}, {1.f, 0.8f, 0.7f, 0.f}, {80.f, 45.f, 85.f, 0.f}, {}, {0.5f, 0.f, 10.f, 0.f}});
+  SetFarRange(45.f, 85.f);
   std::vector<Float4> array_constants(404);
   array_constants[0][0] = 64.f;
   constexpr std::array<float, 5> METRES = {6.f, 9.f, 7.f, 11.f, 8.f};
@@ -1507,6 +1512,28 @@ int main(int count, char** arguments) {
   const auto old_levels = bake.levels;
   bake_and_draw(view_b, {}, 0.f, false);
   Bar("(ii) turned 30 degrees, moved 30 m", second("(ii)", HitConstants(bake, 0x4EF8E3EA)));
+  {
+    // The far form against the game's own: its join with the far maps taking over before the camera, the hits with empty levels and the
+    // true range. All of the material; the tiles alone (rocks and custom tiles keep their own).
+    SetWeather(0.f, false, false);
+    SetFarRange(-2.f, -1.f);
+    DrawGame(view_b, {});
+    SetFarRange(45.f, 85.f);
+    constexpr std::array<float, 4> ZERO = {};
+    for (const auto& level : bake.targets) {
+      for (const auto& target : level) context->ClearRenderTargetView(target.Get(), ZERO.data());
+    }
+    ProbeConstants constants = HitConstants(bake, 0x4EF8E3EA);
+    const auto is_far_form = [&](const char* cell) {
+      const Share tiles_share = Hits(bake, constants).ground;
+      Say(cell, "tiles", tiles_share);
+      return tiles_share.Passes() && tiles_share.colour_95 <= 2. / 255. && tiles_share.gloss_mean <= 2. / 255. && tiles_share.reflectance_mean <= 2. / 255.;
+    };
+    Bar("(ii) empty levels give the game's own far form", is_far_form("empty levels"));
+    constants.flags = FLAG_EMPTY_THROUGH_SUMS;
+    Control("empty levels through the join's formula", !is_far_form("  through the sums"));
+    bake_and_draw(view_b, {}, 0.f, false);
+  }
   {
     ProbeConstants constants = HitConstants(bake, 0x4EF8E3EA);
     constants.flags = FLAG_EMPTY_THROUGH_SUMS;

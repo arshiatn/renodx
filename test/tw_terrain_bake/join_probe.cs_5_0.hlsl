@@ -153,6 +153,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     }
     sums = AddTerrainTargets(sums, rock, probe_rock_blends);
   }
+  if ((probe_flags & FLAG_EMPTY_THROUGH_SUMS) != 0u) {
+    sums.colour.w = max(sums.colour.w, 1e-9f);
+  }
   TerrainMaterial material = JoinTerrain(inputs, probe_join, sums, hit);
 
   float4 game_normal = gbuffer[0][id.xy];
