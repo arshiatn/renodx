@@ -1894,11 +1894,16 @@ int main(int argc, char** argv) {
       }
       return exact;
     };
-    Shader without = shipped[0];
+    // Without StartPlace, whose own query asks for the blade a pixel shows, not for a light (rt_start_place.hlsli).
+    Shader initial = shipped[0];
+    initial.defines.push_back(L"CONTROL_GROUND_START_DRAWN");
+    Pass lights_initial;
+    CHECK(make_pass(initial, &lights_initial));
+    Shader without = initial;
     std::erase(without.defines, L"DI_CONSERVATIVE");
     Pass exact_initial;
     CHECK(make_pass(without, &exact_initial));
-    const std::array<uint32_t, 5> exact = {exact_queries(passes[0].disassembly), exact_queries(passes[1].disassembly), exact_queries(passes[2].disassembly),
+    const std::array<uint32_t, 5> exact = {exact_queries(lights_initial.disassembly), exact_queries(passes[1].disassembly), exact_queries(passes[2].disassembly),
                                            exact_queries(passes[3].disassembly), exact_queries(exact_initial.disassembly)};
     const bool part21 = exact[0] == 0 && exact[1] == 0 && exact[2] == 0 && exact[3] > 0 && exact[4] > 0;
     std::printf("%s 21 the conservative rays: queries that see leaves: initial %u, temporal %u, spatial %u (0 each), shading %u (> 0); mutant (the initial pass without "

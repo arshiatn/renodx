@@ -174,8 +174,7 @@ float3 StartPast(float3 origin, float4 position) {
 // On the traced ground (StartPlace, w < 0) the start is on its surface already: no offset.
 float3 PixelRayStart(float4 position, float3 offset_direction) {
   if (position.w < 0.f) return StartPast(position.xyz, position);
-  const float quarter_pixel = 0.25f * abs(ClipOf(position.xyz, view_projection).w) * 2.f / (float(height) * length(view_projection[1].xyz));
-  return StartPast(position.xyz + offset_direction * (quarter_pixel + 2.f * DepthPlaceError(position.w)), position);
+  return StartPast(position.xyz + offset_direction * (QuarterPixel(position.xyz) + 2.f * DepthPlaceError(position.w)), position);
 }
 
 #endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_CAMERA_HLSLI_
