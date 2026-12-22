@@ -5228,10 +5228,10 @@ static void TestFogDofOnGameBits(const std::string& root, const std::string& wh2
 }
 
 // A light shader's bytes over a view of 4 x 4 pixels in the corner of `size` x `size` targets, cb12's shares `share` (0:
-// unbound), its constants by name from the game's bytes (`game`) and its inputs by their semantics (`inputs`), nothing at t42 / b9.
+// unbound), its view's uv moved by `nudge`, its constants by name from the game's bytes (`game`) and its inputs by their semantics (`inputs`), nothing at t42 / b9.
 using LightInputs = std::vector<std::pair<std::string, Float4>>;
 static std::vector<Float4> DrawLightView(std::span<const uint8_t> code, std::span<const uint8_t> game, const LightInputs& inputs, uint32_t seed, UINT size,
-                                         float share) {
+                                         float share, float nudge = 0.f) {
   constexpr UINT VIEW = 4;
   ComPtr<ID3D11PixelShader> shader;
   ComPtr<ID3D11ShaderReflection> reflection;
@@ -5280,7 +5280,7 @@ static std::vector<Float4> DrawLightView(std::span<const uint8_t> code, std::spa
       {"camera_position", 0, {0.f, 0.f, -3.f}},
       {"inv_view_projection", 0, {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f}},
       {"g_screen_size", 0, {pixels, pixels, 1.f / pixels, 1.f / pixels}},
-      {"g_viewport_offset_scale", 0, {0.f, 0.f, 1.f, 1.f}},
+      {"g_viewport_offset_scale", 0, {nudge, nudge, 1.f, 1.f}},
       {"g_gamma_output", 0, {1.f}},
       {"g_inv_gamma_output", 0, {1.f}},
       {"g_hdr_on", 0, {1.f}},
@@ -5386,6 +5386,9 @@ static void TestLightRenderShare(const std::string& root, const std::string& dum
       const bool drawn = expected.size() == 16 && full.size() == 16 && half.size() == 16 && third.size() == 16 && unbound.size() == 16;
       CHECK(drawn, "render share %s: the draws", name);
       if (!drawn) return;
+      // The game's own bytes with the uv one rounding step to either side: what a rounding of the uv alone does to its picture.
+      const auto nudged_up = DrawLightView(game, game, inputs, run, 4, 0.f, 0x1p-23f);
+      const auto nudged_down = DrawLightView(game, game, inputs, run, 4, 0.f, -0x1p-23f);
       for (size_t pixel = 0; pixel < 16; ++pixel) {
         for (size_t channel = 0; channel < 3; ++channel) {
           ++values;
@@ -5395,7 +5398,11 @@ static void TestLightRenderShare(const std::string& root, const std::string& dum
           game_misses += right ? 0 : 1;
           if (want != 0.f) largest = std::max(largest, std::fabs((full[pixel][channel] / want) - 1.f));
           half_differ += (std::memcmp(&half[pixel][channel], &full[pixel][channel], 4) == 0) ? 0 : 1;
-          third_misses += Near(third[pixel][channel], full[pixel][channel], 1e-3f) ? 0 : 1;
+          if (!Near(third[pixel][channel], full[pixel][channel], 1e-3f)) {
+            ++third_misses;
+            std::printf("  render share %s light %u pixel %zu channel %zu: 67%% %.9g, 100%% %.9g; the game's own with its uv a rounding step up %.9g, down %.9g\n", name, run,
+                        pixel, channel, third[pixel][channel], full[pixel][channel], nudged_up[pixel][channel], nudged_down[pixel][channel]);
+          }
           control += Near(unbound[pixel][channel], full[pixel][channel], 1e-2f) ? 0 : 1;
         }
       }
@@ -5430,6 +5437,9 @@ static void TestGroundCaptures(const std::string& root, const std::string& dump,
   std::array<float, 64 * 4> filled = {};
   filled.fill(0.3f);
   const auto other = Constants(filled.data(), sizeof(filled));
+  filled[24] = 0.f;  // g_custom_tile_size: 128 of it would put the vertices ~38 m off, outside the camera's 20 m without a push
+  filled[25] = 0.f;
+  const auto height_constants = Constants(filled.data(), sizeof(filled));
   const auto camera_at = [](float distance) {
     std::array<float, 64 * 4> camera = {};
     camera[0] = distance;
@@ -5439,8 +5449,8 @@ static void TestGroundCaptures(const std::string& root, const std::string& dump,
   };
   const auto over = camera_at(0.f);
   const auto away = camera_at(707.f);
-  const std::array<ID3D11Buffer*, 3> near_constants = {over.Get(), other.Get(), other.Get()};
-  const std::array<ID3D11Buffer*, 3> far_constants = {away.Get(), other.Get(), other.Get()};
+  const std::array<ID3D11Buffer*, 3> near_constants = {over.Get(), height_constants.Get(), other.Get()};
+  const std::array<ID3D11Buffer*, 3> far_constants = {away.Get(), height_constants.Get(), other.Get()};
   std::vector<Float4> heights;
   for (int texel = 0; texel < 16; ++texel) heights.push_back({unit(-1.f, 1.f), 0.f, 0.f, 0.f});
   const auto height_map = View(4, 4, heights);
@@ -5476,9 +5486,11 @@ static void TestGroundCaptures(const std::string& root, const std::string& dump,
     int below = 0;
     int control = 0;
     float largest = 0.f;
+    float farthest = 0.f;  // from the near camera
     for (size_t vertex = 0; vertex < 64; ++vertex) {
       const float* near_place = &game_near[vertex * 4];
       const float* far_place = &game_far[vertex * 4];
+      farthest = std::max(farthest, std::hypot(near_place[0], near_place[2]));
       const std::array<float, 3> want = {near_place[0], std::min(near_place[1], far_place[1]), near_place[2]};
       for (const auto* capture : {&ours_near[vertex * 4], &ours_far[vertex * 4]}) {
         for (size_t axis = 0; axis < 3; ++axis) {
@@ -5490,6 +5502,7 @@ static void TestGroundCaptures(const std::string& root, const std::string& dump,
       (near_place[1] > 0.f ? above : below) += 1;
       control += (near_place[1] > 0.f && std::fabs(far_place[1] - ours_far[(vertex * 4) + 1] - 0.09f) < 1e-4f) ? 1 : 0;
     }
+    CHECK(farthest < 20.f, "ground %08X: a vertex %g m from the near camera: the game pushes it there too", ground.hash, farthest);
     CHECK(misses == 0 && above >= 8 && below >= 8 && control == above, "ground %08X: %d misses (largest %.3g), %d above / %d below height 0, CONTROL %d", ground.hash, misses,
           largest, above, below, control);
     std::printf("ground: %s against %08X: %d misses of 384 (largest %.3g), %d vertices above height 0, %d below; CONTROL the game's far ground 9 cm over it in %d\n",
