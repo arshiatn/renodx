@@ -5666,13 +5666,13 @@ static void TestShadowlessSuns(const std::string& games, const std::string& dump
     ComPtr<ID3D11PixelShader> shader;
     created += SUCCEEDED(device->CreatePixelShader(ours.data(), ours.size(), nullptr, shader.GetAddressOf())) ? 1 : 0;
     if (Multisampled(code)) continue;
-    // The game's bytes with the sun's colour `sun` (Warhammer II's reflected environment off or on), and ours with it at 1 under t49.
+    // The game's bytes with the sun's colour `sun` and the reflected environment off or on, and ours with it at 1 under t49.
     // Warhammer II's builds multiply the sun by 7.6e-5: 20000 of its units. Their reflected environment follows the sun's level where
-    // its own coverage (weight x alpha) passes the cloud's light: weight 2.
+    // its own coverage (weight x alpha) passes the cloud's light: weight 2 (`environment` 0: no environment).
     const float light = (game_name == "twwarhammer2") ? 20000.f : 1.f;
     const auto constants = [light](float sun, float environment) {
-      return std::vector<NamedConstant>{{"sun_colour", 0, {sun * light, sun * light, sun * light}}, {"g_apply_environment_specular", 0, {environment}},
-                                        {"g_hdr_on", 0, {0.f}}, {"g_use_spherical_harmonics", 0, {0.f}}, {"g_environment_weights", 0, {2.f}},
+      return std::vector<NamedConstant>{{"sun_colour", 0, {sun * light, sun * light, sun * light}}, {"g_apply_environment_specular", 0, {1.f}},
+                                        {"g_hdr_on", 0, {0.f}}, {"g_use_spherical_harmonics", 0, {0.f}}, {"g_environment_weights", 0, {2.f * environment}},
                                         {"g_gamma_output", 0, {1.f}}, {"g_inv_gamma_output", 0, {1.f}}, {"camera_position", 0, {3.f, 1.f, 0.f}},
                                         {"inv_view_projection", 0, {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f}},
                                         {"g_screen_size", 0, {4.f, 4.f, 0.25f, 0.25f}}, {"g_viewport_dimensions", 0, {4.f, 4.f, 0.25f, 0.25f}},
@@ -5723,7 +5723,7 @@ static void TestShadowlessSuns(const std::string& games, const std::string& dump
       scene.occlusion = -1.f;
       scene.constants = constants(1.f, 1.f);
       const auto environment = DrawForward(code, code, scene);
-      controls += (game_name == "twwarhammer" || apart(environment, lit) > 1e-3f) ? 1 : 0;
+      controls += (apart(environment, lit) > 1e-3f) ? 1 : 0;
       scene.occlusion = 1.f;
       const auto shaded = DrawForward(ours, code, scene);
       float level = 0.f;
