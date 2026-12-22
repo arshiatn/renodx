@@ -40,6 +40,8 @@
 //    nothing anew there has the game's view: 160 of 160 (20 shaders, 8 set-ups). CONTROL: each of the 8 sun draws read ours.
 // T15 the builds at the sun draw read neither the game's SSAO constants (b1: nothing sets them with it off) nor its quad's texture
 //    coordinates.
+// T16 with Anti-Aliasing off (its default) in a host that asks for no camera (Rome II, Thrones of Britannia) the hook still knows the
+//    display's size after a present, and GT-VBAO is drawn. It has to fail at 72a40c3e3.
 // Rome II and Thrones of Britannia (run.ps1 -Game): their own builds, sun rows and install lines, T1 to T11, T14 and T15 (Rome II has no
 // reader beside the sun draws: no T10; neither has a sky build). Their rows against the game's bytes and their cut-outs:
 // tw_sun_draw_ao, tw_rome2_thrones_masks_blood. With their add-on before it (-Revision a57123d98) T1, T2, T7 and T8 have to fail.
@@ -1304,6 +1306,25 @@ void TestInputs() {
 #endif
 }
 
+// T16.
+void TestAntiAliasingOff(const Recorded& recorded) {
+#if AO_AT_SUN_THERE
+  constexpr std::array<UINT, 2> WHOLE = {WIDTH, HEIGHT};
+  Restart();
+  const Scene scene = MakeScene(recorded, WHOLE);
+  twattila::anti_aliasing::internal::display_size.store(0);  // MakeScene's own: the add-on's present has to give it
+  game_device.back_buffer = {};
+  game_device.back_buffer.texture.width = WIDTH;
+  game_device.back_buffer.texture.height = HEIGHT;
+  mock::Swapchain swapchain;
+  swapchain.owner = &game_device;
+  twattila::anti_aliasing::Update(&swapchain, {});
+  Present({});
+  const auto read = SunRead(scene, WHOLE, SUN, SUN_AO_SLOT, scene.white.srv.Get());
+  Check(read && read != scene.white.srv, "T16 Anti-Aliasing off, no camera asked for: the sun draw reads GT-VBAO");
+#endif
+}
+
 std::vector<Recorded> ReadFrames(const std::string& path) {
   std::vector<Recorded> frames;
   std::ifstream list(path);
@@ -1397,6 +1418,7 @@ int Run(int argc, char** argv) {
   TestDevices(frames[0]);
   TakeMessages("the devices");
   TestCompute(frames[0]);
+  TestAntiAliasingOff(frames[0]);
   TakeMessages("the compute pass");
   Check(bindings_changed == 0, "T9 %zu sun draws with another binding changed than their AO slot (bar 0)", bindings_changed);
   Check(debug_layer && debug_messages == 0, "T9 the D3D11 debug layer: %zu errors and warnings (bar 0)%s", debug_messages, debug_layer ? "" : ": NOT RUN, no debug layer on this PC");

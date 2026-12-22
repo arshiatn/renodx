@@ -1730,9 +1730,13 @@ constexpr std::array<twattila::rt_scene::SceneShader, 47> SCENE_SHADERS = {{
     {.hash = 0x54FB9355, .capture_shader = __rt_capture_rigid_blend_sm3_a, .rows_shader = __motion_record_rigid_blend_sm3_a},
     // The banners the game shadows but draws after the tone mapper (ATN's traces: the campaign's army flags, 14 draws
     // in 8; the poles in battle, 52 in 5): from its shadow pass alone, every triangle kept, as Warhammer II's 7DF335FF.
-    // One vertex shader for the main and the shadow pass (vs30_main = vs30_shadow), TEXCOORD0 the world. every_draw:
-    // their instances' rows come from a dynamic buffer outside a draw's key. The poles' shader also draws ships' damage
-    // parts in the main view: the row above. Test: test/tw_rome2_banners.
+    // One vertex shader for the main and the shadow pass (vs30_main = vs30_shadow; no low quality build of the shadow
+    // pass), TEXCOORD0 the world. [OURS] every_draw: their instances' rows come from a dynamic buffer outside a draw's
+    // key, and a banner dropped as "the same draw" would be missing in the acceleration structure. A banner in several
+    // cascades is there as often, at the same place: no ray counts it twice (rt_sun.hlsli SunRay). [OURS] whole cloth:
+    // the flags' shadow pixel shader 3ACDFE9B cuts the torn lower edge by up to eight masks, each with a rectangle of
+    // its own (3 to 12 % of the cloth); a row holds one mask. The poles' shader also draws ships' damage parts in the
+    // main view: the row above. Test: test/tw_rome2_banners.
     {.hash = 0x54FB9355, .dynamic = true, .cascade_keep = __rt_outside_view_world_kept, .every_draw = true},
     {.hash = 0x95A90798, .dynamic = true, .thin_row = &rays_banner_light_row,
      .cascade_keep = __rt_outside_view_world_kept, .every_draw = true},
