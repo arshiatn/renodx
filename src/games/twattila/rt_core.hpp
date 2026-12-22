@@ -395,6 +395,15 @@ struct SceneShader {
   // lies from the first (x: turned and scaled, the difference's size over the first's scale; y: moved, metres). Log Details reads them:
   // a placed mesh is one instance's shape, right at another's place only where both sets differ alike.
   bool second_rows = false;
+  // A placed plant whose vertices blend two sets of instance rows, one along the ground (`rows_shader`'s) and one upright (Attila's trees):
+  // its still copy stands by the one set most of its vertices follow, as NVIDIA's forest demo stands its trees upright and tilts only the
+  // ground cover (forest_generator.cpp:1017-1048). [OURS] one set for a whole mesh: the game's blend a vertex has no single matrix, and a
+  // mesh's instances share one BLAS (D3D12_RAYTRACING_INSTANCE_DESC::Transform). Its swaying copies near the camera keep the blend.
+  // The upright rows; the still copy's captures along the ground [0] and upright [1], each by that one set and without wind (the rest pose:
+  // rows x rest pose is the plant at every place); and what the mesh is, a point an index (rt_plant_facts_*, Runtime::Plant).
+  std::span<const uint8_t> upright_rows_shader;
+  std::array<std::span<const uint8_t>, 2> rest_shaders;
+  std::span<const uint8_t> plant_facts_shader;
   // Captured every frame as drawn (as `dynamic`) while this row is on, placed otherwise.
   const float* dynamic_row = nullptr;
   // A mesh the game's shadow pass alpha-tests (its diffuse map noted: internal::CutOutTexture: palm and pine cards, fences) is
@@ -664,6 +673,8 @@ constexpr uint64_t PLACE_TURNS = 4;
 constexpr size_t MAX_LOCAL_LIGHTS = 32768;
 // Compact draws (bridge v16): the cluster sets made a frame at most (a battle's first frames bring hundreds of meshes).
 constexpr uint32_t MAX_SET_BUILDS = 16;
+// The plants' facts read back a frame at most (Runtime::Plant).
+constexpr uint32_t MAX_PLANT_READS = 16;
 // The frames a set waits for its first instance's corners (its triangles' order) before it is made in the index order
 // (a grass patch's clusters each over the whole patch: a 4K harness field with ATN's settings traced 30 ms, sorted 7.6).
 constexpr uint64_t CORNER_FRAMES = 30;
@@ -719,6 +730,16 @@ struct DeviceObjects {
   std::vector<ComPtr<ID3D11GeometryShader>> rows_outputs;
   std::vector<ComPtr<ID3D11VertexShader>> faded_rows_shaders;  // as the scene shaders (SceneShader::faded_rows_shader)
   std::vector<ComPtr<ID3D11GeometryShader>> faded_rows_outputs;
+  struct StreamedShader {
+    ComPtr<ID3D11VertexShader> shader;
+    ComPtr<ID3D11GeometryShader> output;
+  };
+  struct PlantShaders {
+    std::array<StreamedShader, 2> rest;
+    StreamedShader upright_rows;
+    StreamedShader facts;
+  };
+  std::vector<PlantShaders> plant_shaders;  // as the scene shaders (SceneShader::upright_rows_shader)
   std::vector<ComPtr<ID3D11GeometryShader>> capture_outputs;
   std::vector<ComPtr<ID3D11GeometryShader>> capture_geometry_outputs;  // as the scene shaders (SceneShader::capture_geometry_shader)
   std::unordered_map<uint32_t, ComPtr<ID3D11GeometryShader>> game_outputs;  // the game's own, by their hash
@@ -1066,6 +1087,21 @@ struct Runtime {
   std::unordered_map<uint64_t, ClusterMesh> cluster_meshes;
   // The cluster meshes' keys by the game's index buffer they hold (its pointer): OnIndexWrite's lookup.
   std::unordered_map<uint64_t, std::vector<uint64_t>> index_buffer_sets;
+  // A plant's mesh (SceneShader::plant_facts_shader), by its geometry: its facts streamed out at its first draw and read back two frames on
+  // or later, never waited for. Until then upright, as most trees are; one that turns out to follow the ground is a new mesh then (the set is
+  // in its key), its upright copy let go as one no longer drawn.
+  struct Plant {
+    ComPtr<ID3D11Buffer> staging;  // the facts' copy until read
+    uint64_t copied_frame = 0;
+    uint64_t used_frame = 0;
+    bool read = false;     // or not to be had: it stays upright
+    bool upright = true;   // the set most of its corners follow
+    float sway = 0.f;      // its largest sway weight (0: no wind moves it)
+    std::array<float, 3> low = {};  // its box before any rows (y up)
+    std::array<float, 3> high = {};
+  };
+  std::unordered_map<uint64_t, Plant> plants;
+  uint32_t plant_reads = 0;
   // This frame's compact draws (consecutive ones of a mesh joined), the sets its trace sends and their bytes, its
   // dynamic triangles and clusters (captures' and compact draws': the helper's RT_DYNAMIC_*), the sets made.
   std::vector<dlaa_bridge::RtCompactDraw> compact;
@@ -1717,6 +1753,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
     auto& faded_rows_shader = objects.faded_rows_shaders.emplace_back();
     auto& faded_rows_output = objects.faded_rows_outputs.emplace_back();
     auto& geometry_output = objects.capture_geometry_outputs.emplace_back();
+    auto& plant_shaders = objects.plant_shaders.emplace_back();
     const auto vertex = [&](std::span<const uint8_t> code, ComPtr<ID3D11VertexShader>* made_shader, std::string_view name) {
       return created(device->CreateVertexShader(code.data(), code.size(), nullptr, made_shader->GetAddressOf()), name);
     };
@@ -1733,6 +1770,16 @@ inline bool PrepareDevice(ID3D11Device* device) {
         && (shader.faded_rows_shader.empty()
             || (vertex(shader.faded_rows_shader, &faded_rows_shader, "the faded rows' vertex shader")
                 && streamed(shader.faded_rows_shader, ROWS_OUTPUT, ROWS_STRIDE, &faded_rows_output, "the faded rows' stream output")))
+        && (shader.upright_rows_shader.empty()
+            || (vertex(shader.upright_rows_shader, &plant_shaders.upright_rows.shader, "the upright rows' vertex shader")
+                && streamed(shader.upright_rows_shader, ROWS_OUTPUT, ROWS_STRIDE, &plant_shaders.upright_rows.output, "the upright rows' stream output")
+                && vertex(shader.rest_shaders[0], &plant_shaders.rest[0].shader, "the rest pose's vertex shader along the ground")
+                && streamed(shader.rest_shaders[0], corner, STRIDE, &plant_shaders.rest[0].output, "the rest pose's stream output along the ground")
+                && vertex(shader.rest_shaders[1], &plant_shaders.rest[1].shader, "the upright rest pose's vertex shader")
+                && streamed(shader.rest_shaders[1], corner, STRIDE, &plant_shaders.rest[1].output, "the upright rest pose's stream output")))
+        && (shader.plant_facts_shader.empty()
+            || (vertex(shader.plant_facts_shader, &plant_shaders.facts.shader, "the plant facts' vertex shader")
+                && streamed(shader.plant_facts_shader, corner, STRIDE, &plant_shaders.facts.output, "the plant facts' stream output")))
         && (shader.cut_out_shader.empty()
             || (vertex(shader.cut_out_shader, &cut_out_shader, "the cut-out vertex shader")
                 && streamed(shader.cut_out_shader, corner, STRIDE, &cut_out_output, "the cut-out stream output")))
@@ -2497,6 +2544,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // the D3D11 calls between are Gets and Releases, no draw (a draw fires D3D11's deferred destroy_pipeline). A final Release
   // here (the held depth view replaced after the game let it go) fires destroy_resource(_view) under runtime.mutex: no
   // destroy handler may take runtime.mutex.
+  Runtime::Plant* plant = nullptr;  // under the lock
   const std::unique_lock lock(runtime.mutex);
   runtime.scene_frame = runtime.frame;
   // Not a lock's scope (the lock above holds on): the scene state's names stay in it.
@@ -2504,6 +2552,39 @@ void Capture(Context& command, const SceneShader& shader) {
     if (!Enabled() || !dlaa_bridge::bridge.ray_tracing) return;
     if (cut_out_texture_asked) {
       cut_out = CutOutTexture(read_mask_resource());
+    }
+    if (placed && !shader.upright_rows_shader.empty()) {
+      plant = &runtime.plants[key];
+      plant->used_frame = runtime.frame;
+      if (plant->staging && runtime.frame >= plant->copied_frame + 2 && runtime.plant_reads < MAX_PLANT_READS) {
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        if (const HRESULT result = native->Map(plant->staging.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
+            result != DXGI_ERROR_WAS_STILL_DRAWING) {
+          if (SUCCEEDED(result)) {
+            // rt_plant_facts_*: a corner's place in the mesh, and in w the upright set's weight and its sway weight in 4095 steps
+            // (4096 x the first + the second).
+            const std::span<const std::array<float, 4>> corners(static_cast<const std::array<float, 4>*>(mapped.pData), vertex_count);
+            double upright_weight = 0.0;
+            plant->low = {corners[0][0], corners[0][1], corners[0][2]};
+            plant->high = plant->low;
+            for (const auto& corner : corners) {
+              const auto weights = static_cast<uint32_t>(corner[3]);
+              upright_weight += static_cast<double>(weights / 4096) / 4095.0;
+              plant->sway = std::max(plant->sway, static_cast<float>(weights % 4096) / 4095.f);
+              for (size_t axis = 0; axis < plant->low.size(); ++axis) {
+                plant->low[axis] = std::min(plant->low[axis], corner[axis]);
+                plant->high[axis] = std::max(plant->high[axis], corner[axis]);
+              }
+            }
+            native->Unmap(plant->staging.Get(), 0);
+            plant->upright = upright_weight > 0.5 * vertex_count;
+          }
+          plant->staging.Reset();
+          plant->read = true;
+          ++runtime.plant_reads;
+        }
+      }
+      mix(plant->upright ? 1u : 0u);
     }
     // The mask as kept (a static mesh's only as its cut-out): the key's last value.
     ID3D11ShaderResourceView* const kept_mask = ((cut_out_texture_asked && !cut_out) ? nullptr : mask.Get());
@@ -2963,6 +3044,10 @@ void Capture(Context& command, const SceneShader& shader) {
     if (!made->second) return;
     stream_output = made->second.Get();
     if (own_capture) capture_vertex_shader = objects.game_capture_shaders[streamed_shader].Get();
+  } else if (!place && plant != nullptr) {
+    const auto& rest = objects.plant_shaders[index].rest[plant->upright ? 1 : 0];
+    capture_vertex_shader = rest.shader.Get();
+    stream_output = rest.output.Get();
   } else if (!place || sway) {
     capture_vertex_shader = (cut_out ? objects.cut_out_shaders : objects.capture_shaders)[index].Get();
     stream_output = (cut_out ? objects.cut_out_outputs : objects.capture_outputs)[index].Get();
@@ -3240,14 +3325,41 @@ void Capture(Context& command, const SceneShader& shader) {
     const UINT rows_offset = rows_vertex * 16;
     // A new mesh's first rows go whole: its BLAS's build rows are its first instance's, in the view or not.
     if (cascade_draw && !place) native->VSSetConstantBuffers(host.cascade_view_slot, 1, objects.cascade_no_view.GetAddressOf());
-    native->VSSetShader((faded ? objects.faded_rows_shaders : objects.rows_shaders)[index].Get(), nullptr, 0);
-    native->GSSetShader((faded ? objects.faded_rows_outputs : objects.rows_outputs)[index].Get(), nullptr, 0);
+    if (plant != nullptr && plant->upright) {
+      native->VSSetShader(objects.plant_shaders[index].upright_rows.shader.Get(), nullptr, 0);
+      native->GSSetShader(objects.plant_shaders[index].upright_rows.output.Get(), nullptr, 0);
+    } else {
+      native->VSSetShader((faded ? objects.faded_rows_shaders : objects.rows_shaders)[index].Get(), nullptr, 0);
+      native->GSSetShader((faded ? objects.faded_rows_outputs : objects.rows_outputs)[index].Get(), nullptr, 0);
+    }
     native->SOSetTargets(1, &rows_target, &rows_offset);
     native->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
     if constexpr (INDEXED) {
       native->DrawIndexedInstanced(1, instances, arguments.first_index, arguments.vertex_offset, arguments.first_instance);
     } else {
       native->DrawInstanced(1, instances, arguments.first_vertex, arguments.first_instance);
+    }
+    // A plant's facts, once a mesh: streamed out past this draw's own texels (the next draw writes over them) and copied for the CPU.
+    if (const UINT facts_vertex = rows_vertex + row_texels;
+        plant != nullptr && !shader.plant_facts_shader.empty() && !plant->read && !plant->staging && facts_vertex + vertex_count <= end_vertex) {
+      const D3D11_BUFFER_DESC facts_desc = {.ByteWidth = vertex_count * 16, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+      if (SUCCEEDED(device->CreateBuffer(&facts_desc, nullptr, plant->staging.GetAddressOf()))) {
+        const UINT facts_offset = facts_vertex * 16;
+        native->VSSetShader(objects.plant_shaders[index].facts.shader.Get(), nullptr, 0);
+        native->GSSetShader(objects.plant_shaders[index].facts.output.Get(), nullptr, 0);
+        native->SOSetTargets(1, &rows_target, &facts_offset);
+        if constexpr (INDEXED) {
+          native->DrawIndexedInstanced(vertex_count, 1, arguments.first_index, arguments.vertex_offset, arguments.first_instance);
+        } else {
+          native->DrawInstanced(vertex_count, 1, arguments.first_vertex, arguments.first_instance);
+        }
+        native->SOSetTargets(0, nullptr, nullptr);
+        const D3D11_BOX range = {.left = facts_offset, .top = 0, .front = 0, .right = facts_offset + facts_desc.ByteWidth, .bottom = 1, .back = 1};
+        native->CopySubresourceRegion(plant->staging.Get(), 0, 0, 0, 0, rows_target, 0, &range);
+        plant->copied_frame = runtime.frame;
+      } else {
+        plant->read = true;
+      }
     }
     native->IASetPrimitiveTopology(topology);
   }
@@ -4694,6 +4806,7 @@ inline void ForgetScene() {
   runtime.new_set_bytes = 0;
   runtime.compact.clear();
   runtime.cluster_meshes.clear();
+  runtime.plants.clear();
   runtime.index_buffer_sets.clear();
   index_buffers_held.store(false, std::memory_order_relaxed);
   ++runtime.cut_out_scene;
@@ -5397,6 +5510,7 @@ inline void Update(const Settings& settings) {
     runtime.new_static_time = now;
     // Meshes not drawn for RELEASE_FRAMES give their sets (and the game's index buffers) back.
     std::erase_if(runtime.cluster_meshes, [&](const auto& entry) { return entry.second.used_frame + internal::RELEASE_FRAMES < runtime.frame; });
+    std::erase_if(runtime.plants, [&](const auto& entry) { return entry.second.used_frame + internal::RELEASE_FRAMES < runtime.frame; });
     runtime.index_buffer_sets.clear();
     for (const auto& [set_key, mesh] : runtime.cluster_meshes) {
       if (mesh.indices) runtime.index_buffer_sets[reinterpret_cast<uint64_t>(mesh.indices.Get())].push_back(set_key);
@@ -5428,6 +5542,7 @@ inline void Update(const Settings& settings) {
   runtime.tree_vertices = 0;
   runtime.tree_corners = 0;
   runtime.set_builds = 0;
+  runtime.plant_reads = 0;
   runtime.drawn.clear();
   runtime.placements.clear();
   runtime.compact.clear();
