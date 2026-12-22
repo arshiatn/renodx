@@ -413,7 +413,8 @@ constexpr uint32_t RT_PATH_TORCH_LIGHT = 1u << 27;
 // its history keeps a sample's stored light when it is checked again.
 constexpr uint32_t RT_PATH_REUSE_BALANCED = 1u << 28;
 // With RT_PATH_REUSE_BALANCED, Balanced ReSTIR Light Raytraced (older helpers ignore it: Basic): a neighbour could have made
-// the merge's sample only where it sees the sample's surface (RTXDI's ray-traced bias correction, one shadow ray a neighbour).
+// the merge's sample only where it sees the sample's surface (RTXDI's ray-traced bias correction, one shadow ray a neighbour;
+// at the ReSTIR rows' defaults RTXDI's own passes, and the history's merge too).
 constexpr uint32_t RT_PATH_REUSE_BALANCED_RAYTRACED = 1u << 29;
 // Retired (R-1815): Sky Light at Path End's bit. No add-on sends it since the row went (a path now ends with one more
 // ray, RTXPT's way); older add-ons may, and the helper's test-rows builds still read it. The value stays taken.
@@ -479,10 +480,26 @@ constexpr uint32_t RT_SCENE_AO_HALF = 128;
 // With RT_SCENE_AO_HALF: this frame's G-buffer guides were written before this trace request (the trace point's, or the
 // sun light draws' where the trace runs there). Not `rt_guides`: on trace requests that keeps the last bounce or
 // reflections request's value, which Coloured Shadows read as "last frame's albedo guide" (R-1994 H1 read MUST-1).
+// Under RT_NRD without RT_RECONSTRUCTED too: NRD's normal and the AO rays' hemisphere are then the G-buffer's (R-2378),
+// to be sent only to a helper that turns a card's normal to the seen side (rt_nrd_normal.hlsli).
 constexpr uint32_t RT_SCENE_AO_GUIDES = 256;
+// NRD's AO reaches as far as NVIDIA's: its hit distance parameters, 3 m + 0.1 of the view depth [NV: NRD-Sample
+// NRDSample.cpp:3758-3759], for the rays and for REBLUR (R-2378). Without it (the older add-ons, and the player's own
+// Ray-Traced AO Range) both take `rt_ambient_range`.
+constexpr uint32_t RT_SCENE_AO_NRD_RANGE = 512;
+// With RT_NRD's Light Bounce: REBLUR's SH mode, its light resolved at every render pixel's own normal, so the shared bounce
+// holds a value each render pixel whatever rt_bounce_scale is (rt_nrd_finish_sh.hlsl), and the add-on draws it one to one.
+// Only for the paths' requests with the G-buffer's guides, only while RT_NRD_OFF_BOUNCE_SH is off, and only to a helper that
+// knows the bit (an older one leaves the texels and says nothing). Never without the bit: the add-on's request says which of
+// the two it will read. A request the helper could not answer so holds rt_bounce_scale's texels: told from the resolved form
+// by the shared bounce's own first pixel, whose w is below 0 (minus the camera distance) in that form alone.
+constexpr uint32_t RT_SCENE_BOUNCE_SH = 1024;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;
+// SH mode can not take a Light Bounce like the last one, asked or not: no guides, or no light direction that belongs to its
+// light (ReSTIR GI in another form than RTXDI's, the test rows, the unified mode), or it failed (version 40).
+constexpr uint32_t RT_NRD_OFF_BOUNCE_SH = 8;
 // The upscaler (v22): NVIDIA's DLSS and Ray Reconstruction, AMD's FSR or Intel's XeSS (dlaa_helper/upscale_d3d12.hpp).
 constexpr uint32_t UPSCALER_DLSS = 0;
 constexpr uint32_t UPSCALER_FSR = 1;
