@@ -14417,7 +14417,7 @@ class RtScene12 {
                                           | (ambient_parity_ != 0 ? PATH_AMBIENT_PARITY : 0u) | (tint ? PATH_TINT : 0u)
                                           | (tint_guides ? PATH_TINT_GUIDES : 0u) | (history_kept ? PATH_AMBIENT_KEPT : 0u)
                                           // NRD's normal is the one the AO's rays took: rt_trace's own builds (Faster AO) take the depth's.
-                                          | ((nrd_guides && (ao_hit_distance || !nrd_ambient)) ? PATH_GUIDES : 0u)
+                                          | ((nrd_guides && (ao_hit_distance || (shared.rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) == 0)) ? PATH_GUIDES : 0u)
                                           | (ao_nrd_parameters ? PATH_AO_NRD_PARAMETERS : 0u)
                                           | (ao_hit_distance ? PATH_AO_SIGNAL : (nrd_ambient ? PATH_AO_OPEN_SHARE : 0u)),
                                  .previous_positions_slice = history_kept ? trace_positions_slice_ : 0u,

@@ -693,23 +693,34 @@ int main(int argc, char** argv) {
         mean = Scale(mean, 1.f / std::sqrt(std::max(Dot(mean, mean), 1e-9f)));
         return std::clamp((brdf(normal) + 1e-6f) / (brdf(mean) + 1e-6f), 0.5f, 2.f);
       };
-      const ComPtr<ID3D12Resource> sh0_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, const_cast<std::array<float, 4>*>(sh_front.signal.data()), 16);
       const ComPtr<ID3D12Resource> resolved_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
       CHECK(execute());
       for (const uint32_t scale : {1u, 2u, 4u}) {
         resolve = {WIDTH / scale, HEIGHT / scale, WIDTH, HEIGHT, scale};
         // The denoised texels' depth, as the front left it: their centre pixel's.
-        const auto texel_depth = [&](int u, int v) {
-          const size_t at = (((size_t{static_cast<uint32_t>(v)} * scale) + (scale / 2)) * WIDTH) + (static_cast<uint32_t>(u) * scale) + (scale / 2);
-          return (positions[at][3] > 0.f) ? view_z[at] : 1.0e7f;
-        };
+        const auto centre = [&](int u, int v) { return (((size_t{static_cast<uint32_t>(v)} * scale) + (scale / 2)) * WIDTH) + (static_cast<uint32_t>(u) * scale) + (scale / 2); };
+        const auto texel_depth = [&](int u, int v) { return (positions[centre(u, v)][3] > 0.f) ? view_z[centre(u, v)] : 1.0e7f; };
         std::vector<float> texels_z(WIDTH * HEIGHT);
+        std::vector<std::array<float, 4>> texels_sh0(WIDTH * HEIGHT);
+        std::vector<std::array<float, 4>> texels_sh1(WIDTH * HEIGHT);
         for (uint32_t v = 0; v < HEIGHT / scale; ++v) {
-          for (uint32_t u = 0; u < WIDTH / scale; ++u) texels_z[(size_t{v} * WIDTH) + u] = texel_depth(static_cast<int>(u), static_cast<int>(v));
+          for (uint32_t u = 0; u < WIDTH / scale; ++u) {
+            const size_t texel = (size_t{v} * WIDTH) + u;
+            const size_t at = centre(static_cast<int>(u), static_cast<int>(v));
+            texels_z[texel] = texel_depth(static_cast<int>(u), static_cast<int>(v));
+            // A light of its own a texel: a neighbour's in its place shows.
+            const float own = 1.f + (static_cast<float>((u * 7 + v * 13) % 11) * 0.2f);
+            for (size_t part = 0; part < 4; ++part) {
+              texels_sh0[texel][part] = own * sh_front.signal[at][part];
+              texels_sh1[texel][part] = own * sh1[at][part];
+            }
+          }
         }
         const ComPtr<ID3D12Resource> texels_z_texture = filled(DXGI_FORMAT_R32_FLOAT, texels_z.data(), 4);
+        const ComPtr<ID3D12Resource> sh0_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, texels_sh0.data(), 16);
+        const ComPtr<ID3D12Resource> texels_sh1_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, texels_sh1.data(), 16);
         CHECK(execute());
-        const Result done = run({}, {{"sh0", sh0_texture.Get()}, {"sh1", sh1_texture.Get()}, {"positions", positions_texture.Get()}, {"guide_normals", lane_normal_texture.Get()},
+        const Result done = run({}, {{"sh0", sh0_texture.Get()}, {"sh1", texels_sh1_texture.Get()}, {"positions", positions_texture.Get()}, {"guide_normals", lane_normal_texture.Get()},
                                      {"texel_view_z", texels_z_texture.Get()}, {"written", resolved_texture.Get()}},
                                 Signal::OCCLUSION, true, 0u, L"rt_nrd_finish_sh.hlsl");
         std::vector<std::array<float, 4>> light(WIDTH * HEIGHT);
@@ -743,7 +754,7 @@ int main(int argc, char** argv) {
                 const size_t texel = (size_t{static_cast<uint32_t>(v)} * WIDTH) + static_cast<uint32_t>(u);
                 apart = apart || off >= 0.01f;
                 for (size_t part = 0; part < 7; ++part) {
-                  const float value = (part < 4) ? sh_front.signal[texel][part] : sh1[texel][part - 4];
+                  const float value = (part < 4) ? texels_sh0[texel][part] : texels_sh1[texel][part - 4];
                   sum[part] += share * value;
                   if (off < nearest_off) nearest[part] = value;
                 }
