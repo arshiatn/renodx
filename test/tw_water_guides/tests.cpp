@@ -17,7 +17,7 @@
 // B3 the game's march: >= 99 % of its finite distances within its own acceptance (1 m) + 2 %; misses as B1; B4 too.
 // B4 the half-weight rule at every drawn pixel (the weight from the hit target and the depth, in double).
 // B5 the reduced-size pass (ssr00, 0.5): as B1, >= 97 %, against the rays of the 4 texels around the pixel. Its seen hits
-//    FAIL on an RTX 5090 at DLSS 50 % (45.5 %; the maintainer's to rule): the game's own pass finds fewer there.
+//    FAIL on an RTX 5090 at DLSS 50 % (about 45 %; the maintainer's to rule): the game's own pass finds fewer there.
 //    A texel's centre is on a corner of 4 pixels: which one its point samples read is the device's (ReadPixels asks it).
 //    B5b our shader alone: at every pixel the distance of the texel nearest in depth (the depth it read), finite where that has half the
 //    weight, its length less the bias (0.009 m + 0.1 %).
@@ -997,7 +997,7 @@ void HitDistanceTests(const std::string& base_folder) {
       const Hits hits = HitDistance(reduced, ssr00.Get(), true, mutant ? std::span<const uint8_t>(no_scale) : real, false, 7.f);
       JudgeBars(mutant ? "M6" : "B5", name + (mutant ? ", the scale ignored (B5)" : ", the pass at half size"), Judge(reduced, hits, 0.05), 97., 50., mutant);
       if (!mutant) {
-        std::printf("  (B5's seen hits: written before any data. The game's own half-size pass finds fewer on an RTX 5090, 45.5 %% at DLSS 50 %%, WARP\n"
+        std::printf("  (B5's seen hits: written before any data. The game's own half-size pass finds fewer on an RTX 5090, about 45 %% at DLSS 50 %%, WARP\n"
                     "   83.6 %%: which of 4 pixels a texel reads is the device's rounding. B5b: the distances given are exactly what that pass found.)\n");
       }
       size_t finite = 0;
