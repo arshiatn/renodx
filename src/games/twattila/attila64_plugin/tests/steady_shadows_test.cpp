@@ -814,6 +814,14 @@ int wmain(int argc, wchar_t** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
   WerSetFlags(WER_FAULT_REPORTING_NO_UI);
+  // A crash in the game's code names its place.
+  AddVectoredExceptionHandler(1, [](EXCEPTION_POINTERS* fault) -> LONG {
+    if (fault->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
+      std::printf("  access violation: code at %#llx, address %#llx, return address %#llx\n", fault->ContextRecord->Rip,
+                  fault->ExceptionRecord->ExceptionInformation[1], *reinterpret_cast<const uint64_t*>(fault->ContextRecord->Rsp));
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+  });
   TestRecorded();
   TestWholeTexels();
   TestOddSuns();
