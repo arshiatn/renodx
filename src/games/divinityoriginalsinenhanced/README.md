@@ -67,9 +67,12 @@ Needs renodx-tw-dlaa64.exe and its DLLs next to the add-on (the full download); 
   the map) starts the upscaler's history again: no smear of the old view.
 - Ray tracing (Experimental, restart after turning the first effect on; `ray_tracing.hpp`): a host of the Total War
   helper's rt_core. Every G-buffer draw goes into the scene every frame, where it stands now (alpha-tested materials
-  with their cut-out). Walls that open around a hidden hero stay whole for the rays: their shadow and shade stay, the hero
-  inside stands in them. Heroes' clothes, hair and skin are solid for the rays for now, without their small
-  holes. The frame is traced at DownsampleDepth (0xEB741AE5: the G-buffer done, before SSAO and the shadow casters; else at the shadow filter or the sun pass). Ray-Traced Shadows replace the sun's shadow filter
+  with their cut-out). Walls that open around a hidden hero stay whole for the rays for now: the hero behind them stands in
+  their shade (the game's shadow map has the same hole and lights the hero there). Heroes' clothes, hair and skin are
+  solid for the rays for now, without their small holes. Only what the picture shows is in the scene: things beyond its
+  edge cast no ray-traced shadow yet (the game's shadow map has them). The frame is traced at DownsampleDepth
+  (0xEB741AE5: the G-buffer done, before SSAO and the shadow casters; else at the shadow filter or the sun pass).
+  Ray-Traced Shadows replace the sun's shadow filter
   (CascadedPCSS / Unfiltered / VSM are left out; `d1_rt_shadow` writes the mask the sun pass and the forward materials
   read); Skip the Game's Shadow Maps (Experimental, off) leaves out every draw into the sun's shadow atlas while the
   frame was traced before them (R1 T1: 705 draws, 0.331 ms of GPU; the atlas's only reader in R1's traces is the filter
@@ -77,7 +80,9 @@ Needs renodx-tw-dlaa64.exe and its DLLs next to the add-on (the full download); 
   through SSAO's half-size texture (`d1_rt_ambient`). With in-game Shadows or SSAO off both still work
   (`game_switches.hpp`): the sun pass gets the rays' own textures and a copy of its constants with the switches on for its
   draw; the surfaces drawn after it (water, glass, effects) then stay without them. In-game Shadows off is read from
-  graphicSettings.lsx, so a level whose sun casts no shadow keeps its look. Skip the Game's SSAO (Experimental,
+  graphicSettings.lsx (the game writes it at Apply): with in-game Shadows on, a level whose sun casts no shadow keeps
+  its look; with it off the rays give those levels one too (caves, mines, the tutorial, character creation). In-game
+  SSAO the same, for a level without AO of its own. Skip the Game's SSAO (Experimental,
   off; after the page's last section until the page has a place for it) leaves DeferredSSAO and its two blurs out while
   the frame was traced before them (R1 T1: 0.086 ms of GPU; their result has no reader before the sun pass, which draws
   the rays' AO over all of it). Ray Reconstruction gets the G-buffer guides (`d1_rt_guides`, NVIDIA's form: the specular

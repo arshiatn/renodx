@@ -6,7 +6,7 @@
 // 2. SSAO off alone, its strengths 0.5 and 0.7: the AO is, by those strengths; the shadow filter's mask (the rays', drawn in
 //    its place) stays bound.
 // 3. Shadows off alone, the same strengths: the sun is, both strengths stay the game's.
-// 4. A level without sun shadows (no filter, the settings file with Shadows on): the game's light, unshadowed.
+// 4. A level without sun shadows and AO of its own (no filter and no blur, the settings file with both on): the game's light.
 // 5. Shadows off with Ray-Traced Shadows off, and SSAO off with Ray-Traced AO off: the game's light.
 // 6. Every case: the game's b0, t5 and t6 are bound again after the draw.
 // 7. The settings file: a changed one is read again; PointLightShadowsEnabled is another switch; no file is not off.
@@ -141,8 +141,8 @@ float Largest(const std::vector<Float4>& a, const std::vector<Float4>& b) {
   return largest;
 }
 
-// The game's settings file with the two switches (its own form, the nodes the test needs).
-void WriteSettings(const std::filesystem::path& path, int point_light_shadows, int shadows) {
+// The game's settings file with its switches (its own form, the nodes the test needs).
+void WriteSettings(const std::filesystem::path& path, int point_light_shadows, int shadows, int ssao) {
   std::ofstream file(path, std::ios::binary);
   const auto node = [&file](const char* key, int value) {
     file << "                <node id=\"ConfigEntry\">\r\n                    <attribute id=\"MapKey\" value=\"" << key
@@ -150,6 +150,7 @@ void WriteSettings(const std::filesystem::path& path, int point_light_shadows, i
          << "                    <attribute id=\"Value\" value=\"" << value << "\" type=\"4\" />\r\n                </node>\r\n";
   };
   node("PointLightShadowsEnabled", point_light_shadows);
+  node("SSAOEnabled", ssao);
   node("ShadowQuality", 0);
   node("ShadowsEnabled", shadows);
   node("TextureDetail", 0);
@@ -275,7 +276,7 @@ int main(int argc, char** argv) {
 
   const auto folder = std::filesystem::path(argv[0]).parent_path();
   switches::state.file = folder / "graphicSettings_test.lsx";
-  WriteSettings(switches::state.file, 1, 0);
+  WriteSettings(switches::state.file, 1, 0, 0);
   LookAgain();
 
   // 1.
@@ -316,10 +317,28 @@ int main(int argc, char** argv) {
     const auto half_target = Target(half.Get());
     context->OMSetRenderTargets(1, half_target.GetAddressOf(), nullptr);
     REQUIRE(!rays::internal::OnSsaoBlur(command).bypass);
+    constexpr Float4 OPEN = {1.f, 1.f, 1.f, 1.f};
+    context->ClearRenderTargetView(half_target.Get(), OPEN.data());
     const auto light = draw({1.f, 0.5f, 0.7f, 0.f}, half_view.Get(), nullptr, true);
     const float gap = Largest(light, draw({1.f, 0.5f, 0.7f, 1.f}, bridge.rt_ambient.srv.Get(), whole_mask.Get(), false));
     const float control = Largest(light, draw({1.f, 1.f, 1.f, 1.f}, bridge.rt_ambient.srv.Get(), whole_mask.Get(), false));
-    std::printf("3. Shadows off alone, SSAO's strengths 0.5 and 0.7: %.3g; CONTROL strengths of 1 %.3g\n", gap, control);
+    // The forward materials read the AO from SSAO's half-size texture: the rays' stands there too, at most 1 where it was all open.
+    D3D11_TEXTURE2D_DESC read_desc = {};
+    half->GetDesc(&read_desc);
+    read_desc.Usage = D3D11_USAGE_STAGING;
+    read_desc.BindFlags = 0;
+    read_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> half_read;
+    REQUIRE(SUCCEEDED(device->CreateTexture2D(&read_desc, nullptr, &half_read)));
+    context->CopyResource(half_read.Get(), half.Get());
+    D3D11_MAPPED_SUBRESOURCE half_mapped = {};
+    REQUIRE(SUCCEEDED(context->Map(half_read.Get(), 0, D3D11_MAP_READ, 0, &half_mapped)));
+    double half_mean = 0.0;
+    for (UINT x = 0; x < WIDTH / 2; ++x) half_mean += static_cast<const uint16_t*>(half_mapped.pData)[x] / 65535.0 / (WIDTH / 2);
+    context->Unmap(half_read.Get(), 0);
+    std::printf("3. Shadows off alone, SSAO's strengths 0.5 and 0.7: %.3g; CONTROL strengths of 1 %.3g; the half-size AO's mean %.3f (open 1)\n", gap, control,
+                half_mean);
+    CHECK(half_mean < 0.9);
     CHECK(gap <= LIGHT_BAR);
     CHECK(control > 0.05f);
   }
@@ -329,12 +348,12 @@ int main(int argc, char** argv) {
     const auto unshadowed = draw({0.f, 1.f, 1.f, 0.f}, nullptr, nullptr, false);
     next_frame(false, false);
     const float rows_off = Largest(draw({0.f, 1.f, 1.f, 0.f}, nullptr, nullptr, true), unshadowed);
-    WriteSettings(switches::state.file, 0, 1);
+    WriteSettings(switches::state.file, 0, 1, 1);
     LookAgain();
-    next_frame(true, false);
-    const float no_sun_shadow = Largest(draw({0.f, 1.f, 1.f, 0.f}, nullptr, nullptr, true), unshadowed);
-    std::printf("4. a level without sun shadows: %.3g off the game's light; 5. the rays' rows off: %.3g\n", no_sun_shadow, rows_off);
-    CHECK(no_sun_shadow <= LIGHT_BAR);
+    next_frame(true, true);
+    const float no_shade_of_its_own = Largest(draw({0.f, 1.f, 1.f, 0.f}, nullptr, nullptr, true), unshadowed);
+    std::printf("4. a level without sun shadows and AO of its own: %.3g off the game's light; 5. the rays' rows off: %.3g\n", no_shade_of_its_own, rows_off);
+    CHECK(no_shade_of_its_own <= LIGHT_BAR);
     CHECK(rows_off <= LIGHT_BAR);
   }
 
@@ -344,10 +363,13 @@ int main(int argc, char** argv) {
 
   // 7.
   {
+    // SSAO's switch the other way round than Shadows', each read by its own name.
     const auto off = [](int point_light_shadows, int shadows) {
-      WriteSettings(switches::state.file, point_light_shadows, shadows);
+      WriteSettings(switches::state.file, point_light_shadows, shadows, 1 - shadows);
       LookAgain();
-      return switches::ShadowsOff(L"");
+      const bool shadows_off = switches::ShadowsOff(L"");
+      CHECK(switches::OcclusionOff(L"") == !shadows_off);
+      return shadows_off;
     };
     const bool read = off(1, 0) && !off(0, 1) && off(0, 0) && !off(1, 1);
     const auto path = switches::state.file;

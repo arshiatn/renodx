@@ -99,11 +99,12 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .rays_tooltip = "Ray-traced sun shadows, ambient occlusion and global illumination at my settings. The rest of this page at\n"
                     "its default. Needs an upscaler (Anti-Aliasing above); on NVIDIA also turns DLSS Ray Reconstruction on.\n"
                     "Restart the game after turning ray tracing on.",
-    .shadow_tooltip = "Game's Shadow Maps: the original. DXR: ray-traced sun shadows in place of the game's. Needs an\n"
-                      "upscaler. Restart the game after turning it on.",
+    .shadow_tooltip = "Game's Shadow Maps: the original. DXR: ray-traced sun shadows in place of the game's. Best with in-game Shadows\n"
+                      "on: caves and water look right only then. Needs an upscaler. Restart the game after turning it on.",
     .ao_tooltip = "Soft shadows in corners and where objects meet the ground.\n"
                   "Game's SSAO: the original. RTAO: from rays through the scene, in place of the game's.\n"
                   "Path-Traced: the sky's light itself from Global Illumination's paths, its shade included.\n"
+                  "Best with in-game SSAO on: water and effects use it too.\n"
                   "Needs an upscaler. Restart the game after turning it on.",
     .gi_tooltip_end = "\nRestart the game after turning it on.",
 };
@@ -1050,7 +1051,7 @@ void ConfigureAddon() {
                                              .default_value = 0.f,
                                              .label = "DLSS Square Root (Experimental)",
                                              .section = twattila::graphics_page::AA_SECTION,
-                                             .tooltip = "Presets L and M: steadier blacks, a little less fine detail. Off: NVIDIA's way.",
+                                             .tooltip = "Presets L and M without Ray Reconstruction: steadier blacks, a little less fine detail. Off: NVIDIA's way.",
                                              .labels = {"Off", "On"},
                                              .is_visible = [] { return aa_sliders.method == 5.f; },
                                          });

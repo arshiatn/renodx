@@ -85,13 +85,15 @@ constexpr uint32_t SSAO_BLUR_SHADER = 0xB887004F;
 constexpr uint32_t FOG_SHADER = 0xEDA7F8A1;
 // Pixel shaders (sorted) that are whole for the rays though they throw pixels away. Of the 494 with the G-buffer's five
 // targets all nine whose only test is the hole the game opens around a hero whom a wall hides from the camera
-// (SeeThroughEnabled: a noise at t0, at the UV times 2): walls, houses, props (R1 T1: 143 of 256 G-buffer draws). [OURS: the
-// hole follows the camera and the hero, no surface has it; a ray sees the wall.] And six of the characters' and animals',
-// cut by their SM map's blue, where the helper's masks take a map's alpha (here another map's strength): whole until the
+// (SeeThroughEnabled: a noise at t0, at the UV times 2): walls, houses, props (R1 T1: 143 of 256 G-buffer draws). [OURS, until the
+// helper's sun rays know the hole: a ray sees the whole wall. The game's own sun shadow has the same hole (its caster
+// 0x58807078 cuts by the same test) and lights the hero there; here the hero stands in the wall's shade.] And six of the
+// characters' and animals' and five of the buildings', cut by their SM map's blue, where the helper's masks take a map's alpha (here another map's strength): whole until the
 // masks can take a channel.
-constexpr std::array<uint32_t, 15> WHOLE_PIXEL_SHADERS = {0x12E7A857, 0x170D2429, 0x32738CC8, 0x34D43429, 0x37F8C0BC,
-                                                          0x4F777ADD, 0x4FEBC7AB, 0x50408725, 0x6A453AB2, 0x835EBFA0,
-                                                          0x85FA87E8, 0xCA10D80A, 0xE510A642, 0xEAA24392, 0xFE61CDE9};
+constexpr std::array<uint32_t, 20> WHOLE_PIXEL_SHADERS = {0x12E7A857, 0x170D2429, 0x32738CC8, 0x34D43429, 0x37F8C0BC,
+                                                          0x4F777ADD, 0x4FEBC7AB, 0x50408725, 0x51F7E5A7, 0x530476DF,
+                                                          0x5CB9B86C, 0x6A453AB2, 0x7BDAC190, 0x835EBFA0, 0x85FA87E8,
+                                                          0xA02053B0, 0xCA10D80A, 0xE510A642, 0xEAA24392, 0xFE61CDE9};
 static_assert(std::ranges::is_sorted(WHOLE_PIXEL_SHADERS));
 // Trees and bushes with that noise at t0 and their own cut-out at t1 (the colour map's alpha at TEXCOORD0, below 0.5
 // thrown away: the helper's cut-off).
@@ -262,7 +264,9 @@ inline void OnDestroyPipeline(reshade::api::device*, reshade::api::pipeline pipe
 // A G-buffer draw of the main view: five targets, gBuffer1 (R32F linear depth) at rt1 at the display's size (another view's,
 // as the inventory's portrait in Divinity: Original Sin 2, is no part of the scene), the depth written, rt0 unblended; whole, a
 // tree or its pixel shader's alpha test (rt_core's SceneCoverage). Captured every frame, each draw its own: the object's matrix is in VS
-// b0, outside rt_core's key, so by the key a second barrel was the first and an opened door stayed shut.
+// b0, outside rt_core's key, so by the key a second barrel was the first and an opened door stayed shut. [OURS, until the
+// port: NVIDIA's form is one BLAS a mesh and a transform an instance, which needs the matrix out of b0 (rt_core's
+// object_engine).]
 inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShader* shader) {
   std::array<ID3D11RenderTargetView*, 6> targets = {};
   ComPtr<ID3D11DepthStencilView> depth_view;
@@ -706,7 +710,8 @@ constexpr auto OnSunLight = []<typename Context>(Context& command) -> renodx::ut
   auto* ambient = visibilities[1];
   // The pass samples t5 over the whole screen: the rays' AO itself only where its texture is the render's size.
   const bool ambient_fits = bridge.width == size[0] && bridge.height == size[1];
-  const bool ambient_alone = ambient_occlusion && ambient != nullptr && ambient_fits && ssao_frame != frame;
+  const bool ambient_alone = ambient_occlusion && ambient != nullptr && ambient_fits && ssao_frame != frame
+                             && game_switches::OcclusionOff(SETTINGS_FOLDER);
   bool sun_alone = sun_shadows && visibilities[0] != nullptr && filter_frame != frame && game_switches::ShadowsOff(SETTINGS_FOLDER);
   if (sun_alone && state.sun_mask_size != size) {
     ComPtr<ID3D11Device> device;

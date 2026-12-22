@@ -74,6 +74,8 @@ constexpr Matrix VIEW = {{{0.47485608, -0.0, 0.88006353, -434.66394},
                           {0.0, 0.0, 0.0, 1.0}}};
 constexpr Matrix PROJECTION = {{{1.357995, 0.0, 0.0, 0.0}, {0.0, 2.4142134, 0.0, 0.0}, {0.0, 0.0, 1.0005003, -0.10005005}, {0.0, 0.0, 1.0, 0.0}}};
 constexpr std::array<std::array<float, 3>, 5> CORNERS = {{{0.f, 0.f, 0.f}, {1.f, 0.f, 0.f}, {0.f, 1.5f, 0.f}, {0.f, 0.f, 2.f}, {1.f, 1.f, 1.f}}};
+// The corners' UVs (TEXCOORD0), what a cut-out is read by.
+constexpr std::array<std::array<float, 2>, 5> UVS = {{{0.1f, 0.2f}, {0.3f, 0.4f}, {0.5f, 0.6f}, {0.7f, 0.8f}, {0.9f, 0.15f}}};
 constexpr std::array<uint16_t, INDICES> INDEX_LIST = {0, 1, 2, 1, 3, 2, 2, 3, 4};
 
 Matrix Multiply(const Matrix& a, const Matrix& b) {
@@ -181,6 +183,7 @@ struct Captured {
   uint32_t slice = 0;
   uint32_t unit_vertices = 0;
   double gap = 0.0;  // the largest, as a share of the corner's largest component
+  double uv_gap = 0.0;  // a cut-out's largest gap to its corners' TEXCOORD0
 };
 
 // The draw of `mesh` at `matrix` as the add-on meets it (CaptureAnyDraw's two steps, its vertex shader's hash known here).
@@ -227,6 +230,18 @@ Captured Draw(const Mesh& mesh, ID3D11PixelShader* pixel_shader, const Matrix& m
       largest = std::max(largest, std::abs(expected));
     }
     captured.gap = std::max(captured.gap, gap / largest);
+  }
+  if ((captured.flags & twattila::dlaa_bridge::RT_FOLIAGE) == 0u) return captured;
+  const D3D11_BOX uv_range = {.left = first * 8, .top = 0, .front = 0, .right = (first + INDICES) * 8, .bottom = 1, .back = 1};
+  context->CopySubresourceRegion(read.Get(), 0, 0, 0, 0, runtime.objects.captured_uv.Get(), 0, &uv_range);
+  REQUIRE(SUCCEEDED(context->Map(read.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+  std::array<std::array<float, 2>, INDICES> uvs = {};
+  std::memcpy(uvs.data(), mapped.pData, sizeof(uvs));
+  context->Unmap(read.Get(), 0);
+  for (size_t corner = 0; corner < uvs.size(); ++corner) {
+    for (size_t axis = 0; axis < 2; ++axis) {
+      captured.uv_gap = std::max(captured.uv_gap, static_cast<double>(std::abs(uvs[corner][axis] - UVS[INDEX_LIST[corner]][axis])));
+    }
   }
   return captured;
 }
@@ -313,6 +328,7 @@ int main(int argc, char** argv) {
     for (size_t i = 0; i < CORNERS.size(); ++i) {
       if (bones != 0) vertices[(i * stride) + 4] = 255;  // BLENDWEIGHT x: the first bone alone
       std::memcpy(vertices.data() + (i * stride) + position, CORNERS[i].data(), 12);
+      std::memcpy(vertices.data() + (i * stride) + position + 12, UVS[i].data(), 8);
     }
     mesh.vertices = Buffer(vertices.data(), static_cast<UINT>(vertices.size()), D3D11_BIND_VERTEX_BUFFER);
     mesh.constants = Buffer(nullptr, static_cast<UINT>(((bones * 12) + 16) * 4), D3D11_BIND_CONSTANT_BUFFER);
@@ -380,6 +396,7 @@ int main(int argc, char** argv) {
   const Matrix there = Placed(352.5, 2.0, 315.0, 1.7);
 
   // 1.
+  REQUIRE(rays::WHOLE_PIXEL_SHADERS.size() == 20);
   {
     size_t whole = 0;
     for (const uint32_t hash : rays::WHOLE_PIXEL_SHADERS) {
@@ -399,8 +416,11 @@ int main(int argc, char** argv) {
       const Captured captured = Draw(barrel, shader.Get(), here);
       const int alpha = (captured.vertices != 0) ? slice_alpha(captured.slice) : -1;
       const bool good = captured.vertices == INDICES && (captured.flags & twattila::dlaa_bridge::RT_FOLIAGE) != 0u && alpha == T1_ALPHA
-                        && captured.gap <= POSITION_BAR;
-      if (!good) std::printf("tree %08X: %u corners, flags %X, mask %d, gap %.2e\n", hash, captured.vertices, captured.flags, alpha, captured.gap);
+                        && captured.gap <= POSITION_BAR && captured.uv_gap <= POSITION_BAR;
+      if (!good) {
+        std::printf("tree %08X: %u corners, flags %X, mask %d, gap %.2e, UV %.2e\n", hash, captured.vertices, captured.flags, alpha, captured.gap,
+                    captured.uv_gap);
+      }
       trees += good ? 1 : 0;
     }
     NextFrame();
@@ -411,10 +431,14 @@ int main(int argc, char** argv) {
     const auto blood = pixel_shader_of(BLOOD);
     const Captured surface = Draw(barrel, blood.Get(), here);
     const auto wall = pixel_shader_of(WALL);
-    const auto known = [&] { return rays::internal::whole_pixel_shaders.contains(reinterpret_cast<uint64_t>(wall.Get())); };
-    const bool noted = known();
-    rays::internal::OnDestroyPipeline(&game_device, {reinterpret_cast<uint64_t>(wall.Get())});
-    const bool let_go = !known();
+    const auto tree = pixel_shader_of(rays::TREE_PIXEL_SHADERS[0]);
+    const auto known = [&] {
+      return (rays::internal::whole_pixel_shaders.contains(reinterpret_cast<uint64_t>(wall.Get())) ? 1 : 0)
+             + (rays::internal::tree_pixel_shaders.contains(reinterpret_cast<uint64_t>(tree.Get())) ? 1 : 0);
+    };
+    const bool noted = known() == 2;
+    for (auto* shader : {wall.Get(), tree.Get()}) rays::internal::OnDestroyPipeline(&game_device, {reinterpret_cast<uint64_t>(shader)});
+    const bool let_go = known() == 0;
     std::printf("1. whole for the rays: %zu of %zu; trees by t1's alpha: %zu of %zu; CONTROLS a cut-out at t0: %u corners, mask %d (t0's %d), blood: "
                 "%u corners, a wall's shader noted %d and let go %d\n",
                 whole, rays::WHOLE_PIXEL_SHADERS.size(), trees, rays::TREE_PIXEL_SHADERS.size(), cut.vertices, cut_alpha, T0_ALPHA,
