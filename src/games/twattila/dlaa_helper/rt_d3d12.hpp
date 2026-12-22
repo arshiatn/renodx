@@ -12547,14 +12547,15 @@ class RtScene12 {
     // leave it 0, none): grass past it leaves both passes' scene, its swaying copies by the same cut.
     const float grass_range = (version >= 31) ? std::clamp(shared.rt_grass_range, 0.f, 1.0e4f) : 0.f;
     // Units Ray Tracing Range (in v7's padding: older addons leave it 0, none): RT_UNIT draws' instances past it leave the
-    // compact pass's scene, in whole metres in the sway flags' high bits (the compact pass's constants are full). The
-    // harness's RENODX_TW_UNITS_RANGE: that range for every request.
+    // compact pass's scene, a half float in the sway flags' high bits (the compact pass's constants are full; whole metres
+    // are exact up to 2,048, and a campaign map's 6 m of 0.24 units stay a range). The harness's RENODX_TW_UNITS_RANGE: that
+    // range for every request.
     static const float harness_units_range = [] {
       std::array<wchar_t, 32> value = {};
       return (GetEnvironmentVariableW(L"RENODX_TW_UNITS_RANGE", value.data(), static_cast<DWORD>(value.size())) != 0) ? std::wcstof(value.data(), nullptr) : 0.f;
     }();
-    const uint32_t units_range =
-        static_cast<uint32_t>(std::clamp((harness_units_range > 0.f) ? harness_units_range : ((version >= 31) ? shared.rt_units_range : 0.f), 0.f, 65535.f));
+    const uint32_t units_range = DirectX::PackedVector::XMConvertFloatToHalf(
+        std::clamp((harness_units_range > 0.f) ? harness_units_range : ((version >= 31) ? shared.rt_units_range : 0.f), 0.f, 65504.f));
     // RT_OWN_CUTOFF's alpha cut-off (in v8's padding: older addons leave it 0, the 0.5 of every other alpha-tested draw); the
     // harness's RENODX_TW_OWN_CUTOFF: every alpha-tested draw RT_OWN_CUTOFF at that.
     static const float harness_cutoff = [] {

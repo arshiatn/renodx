@@ -43,7 +43,7 @@ cbuffer Templates : register(b2) {
   uint template_bytes;      // a template's place
   uint templated_clusters;  // the first clusters, instantiated
   uint built_arguments;     // where the triangles' arguments start (bytes)
-  uint sway_flags;          // rt_sway.hlsli; its high 16 bits Units Ray Tracing Range (whole metres; 0: any)
+  uint sway_flags;          // rt_sway.hlsli; its high 16 bits Units Ray Tracing Range (a half float; 0: any)
   float sway_range;
   float grass_range;        // Grass Ray Tracing Range (rt_sway.hlsli InViewRange; 0: any)
   float4 sway_view[3];  // the view-projection's rows 0, 1 and 3
@@ -92,7 +92,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
                || ((kind.z & DRAW_GRASS) != 0u && !InViewRange(origin, sway_view[2], grass_range));
   } else if ((sway_flags & SWAY_CUT) != 0u && (sway_flags >> 16) != 0u && (kind.z & DRAW_UNIT) != 0u) {
     const float3 origin = asfloat(vertices_written.Load3((draw.y + instance * block.x) * 16u));
-    left_out = !InViewRange(origin, sway_view[2], float(sway_flags >> 16));
+    left_out = !InViewRange(origin, sway_view[2], f16tof32(sway_flags >> 16));
   }
   const uint4 desc = sets.Load4(draw.z + (local - instance * draw.w) * 16u);
   const uint first_vertex = draw.y + instance * block.x + desc.x;
