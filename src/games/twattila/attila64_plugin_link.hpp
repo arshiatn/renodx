@@ -87,8 +87,11 @@ enum class RestartSwitch : uint8_t {
   PARALLEL_NODE_CLEARS,
   SOLDIER_PACK,
   LIST_WARM,
+  EARLY_SOLDIER_SORT,
   SOUND_GUARD,
   GAME_CODE_AVX2,
+  SOLDIERS_AHEAD,
+  PART_COPY,
   LOS_LANES,
   FATIGUE_MEMO,
   SOLDIER_POOL,
@@ -97,6 +100,8 @@ enum class RestartSwitch : uint8_t {
   CONTACT_PREFETCH,
   CACHED_PARTICLE_COUNT,
   UNIT_COPY,
+  FORMATION_SORT,
+  STEP_PIECES_FIRST,
   GAME_CODE_AVX512,
   PERFFIX_BLOCKS,
   DETAIL_POOL,
@@ -176,8 +181,11 @@ inline constexpr auto SPRITE_SHADOW_BUILD_KEY = Narrow(plugin::INI_SPRITE_SHADOW
 inline constexpr auto PARALLEL_NODE_CLEARS_KEY = Narrow(plugin::INI_PARALLEL_NODE_CLEARS);
 inline constexpr auto PACK_ROWS_KEY = Narrow(plugin::INI_PACK_ROWS);
 inline constexpr auto LIST_WARM_KEY = Narrow(plugin::INI_LIST_WARM);
+inline constexpr auto EARLY_SOLDIER_SORT_KEY = Narrow(plugin::INI_EARLY_SOLDIER_SORT);
 inline constexpr auto SOUND_GUARD_KEY = Narrow(plugin::INI_SOUND_GUARD);
 inline constexpr auto GAME_CODE_AVX2_KEY = Narrow(plugin::INI_GAME_CODE_AVX2);
+inline constexpr auto SOLDIERS_AHEAD_KEY = Narrow(plugin::INI_SOLDIERS_AHEAD);
+inline constexpr auto PART_COPY_KEY = Narrow(plugin::INI_PART_COPY);
 inline constexpr auto LOS_LANES_KEY = Narrow(plugin::INI_LOS_LANES);
 inline constexpr auto FATIGUE_MEMO_KEY = Narrow(plugin::INI_FATIGUE_MEMO);
 inline constexpr auto SOLDIER_POOL_KEY = Narrow(plugin::INI_SOLDIER_POOL);
@@ -186,6 +194,8 @@ inline constexpr auto VEGETATION_POOL_KEY = Narrow(plugin::INI_VEGETATION_POOL);
 inline constexpr auto CONTACT_PREFETCH_KEY = Narrow(plugin::INI_CONTACT_PREFETCH);
 inline constexpr auto CACHED_PARTICLE_COUNT_KEY = Narrow(plugin::INI_CACHED_PARTICLE_COUNT);
 inline constexpr auto UNIT_COPY_KEY = Narrow(plugin::INI_UNIT_COPY);
+inline constexpr auto FORMATION_SORT_KEY = Narrow(plugin::INI_FORMATION_SORT);
+inline constexpr auto STEP_PIECES_FIRST_KEY = Narrow(plugin::INI_STEP_PIECES_FIRST);
 inline constexpr auto GAME_CODE_AVX512_KEY = Narrow(plugin::INI_GAME_CODE_AVX512);
 inline constexpr auto PERFFIX_BLOCKS_KEY = Narrow(plugin::INI_PERFFIX_BLOCKS);
 inline constexpr auto DETAIL_POOL_KEY = Narrow(plugin::INI_DETAIL_POOL);
@@ -259,12 +269,19 @@ inline constexpr SwitchKey SWITCH_KEYS[] = {
      .name = PACK_ROWS_KEY.data(), .row = plugin::ROW_BONE_FLUSH, .absent = plugin::PACK_ROWS_DEFAULT},
     {.restart_switch = RestartSwitch::LIST_WARM,
      .name = LIST_WARM_KEY.data(), .row = plugin::ROW_LIST_WARM, .absent = plugin::LIST_WARM_DEFAULT},
+    // The early soldier sort needs the node clears row in. 2 is its check mode: on, for one start.
+    {.restart_switch = RestartSwitch::EARLY_SOLDIER_SORT,
+     .name = EARLY_SOLDIER_SORT_KEY.data(), .row = plugin::ROW_NODE_CLEARS, .absent = plugin::EARLY_SOLDIER_SORT_DEFAULT},
     // The sound guard: no key is on, as the plugin reads it (lane P1's c8: 0 skips the relay, the row stays offered).
     {.restart_switch = RestartSwitch::SOUND_GUARD,
      .name = SOUND_GUARD_KEY.data(), .row = plugin::ROW_SOUND_GUARD, .absent = 1},
     // The game code row's own pieces: their keys are read only while that row is offered.
     {.restart_switch = RestartSwitch::GAME_CODE_AVX2,
      .name = GAME_CODE_AVX2_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::GAME_CODE_AVX2_DEFAULT},
+    {.restart_switch = RestartSwitch::SOLDIERS_AHEAD,
+     .name = SOLDIERS_AHEAD_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::SOLDIERS_AHEAD_DEFAULT},
+    {.restart_switch = RestartSwitch::PART_COPY,
+     .name = PART_COPY_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::PART_COPY_DEFAULT},
     {.restart_switch = RestartSwitch::LOS_LANES,
      .name = LOS_LANES_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::LOS_LANES_DEFAULT},
     {.restart_switch = RestartSwitch::FATIGUE_MEMO,
@@ -284,6 +301,14 @@ inline constexpr SwitchKey SWITCH_KEYS[] = {
      .absent = plugin::CACHED_PARTICLE_COUNT_DEFAULT},
     {.restart_switch = RestartSwitch::UNIT_COPY,
      .name = UNIT_COPY_KEY.data(), .row = plugin::ROW_UNIT_COPY, .absent = plugin::UNIT_COPY_DEFAULT},
+    {.restart_switch = RestartSwitch::FORMATION_SORT,
+     .name = FORMATION_SORT_KEY.data(),
+     .row = plugin::ROW_FORMATION_SORT,
+     .absent = plugin::FORMATION_SORT_DEFAULT},
+    {.restart_switch = RestartSwitch::STEP_PIECES_FIRST,
+     .name = STEP_PIECES_FIRST_KEY.data(),
+     .row = plugin::ROW_STEP_PIECES_FIRST,
+     .absent = plugin::STEP_PIECES_FIRST_DEFAULT},
     {.restart_switch = RestartSwitch::GAME_CODE_AVX512,
      .name = GAME_CODE_AVX512_KEY.data(), .row = plugin::ROW_GAME_CODE, .absent = plugin::GAME_CODE_AVX512_DEFAULT},
     {.restart_switch = RestartSwitch::PERFFIX_BLOCKS,

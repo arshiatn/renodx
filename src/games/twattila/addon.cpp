@@ -1012,6 +1012,8 @@ enum class PluginRow : uint8_t {
   PARTICLE_SUM = twattila::attila64_plugin::ROW_PARTICLE_SUM,
   UNIT_COPY = twattila::attila64_plugin::ROW_UNIT_COPY,
   SOLDIER_RUNS = twattila::attila64_plugin::ROW_SOLDIER_RUNS,
+  FORMATION_SORT = twattila::attila64_plugin::ROW_FORMATION_SORT,
+  STEP_PIECES_FIRST = twattila::attila64_plugin::ROW_STEP_PIECES_FIRST,
   TWEAKS = 0xFE,
   NONE = 0xFF,
 };
@@ -1643,6 +1645,10 @@ float soldier_pack_row = SOLDIER_PACK_DEFAULT;
 // Sound Guard (the port only, on: a fix): the sound guard row's relay at the next start, through the engine plugin
 // (attila64_plugin_link::MirrorSwitch). On as the plugin's key.
 float sound_guard_row = 1.f;
+// Early Soldier Sort (the port only): the plugin's EarlySoldierSort at the next start (MirrorSwitch). Its default is the
+// plugin's key's.
+constexpr float EARLY_SOLDIER_SORT_ROW_DEFAULT = (twattila::attila64_plugin::EARLY_SOLDIER_SORT_DEFAULT != 0 ? 1.f : 0.f);
+float early_soldier_sort_row = EARLY_SOLDIER_SORT_ROW_DEFAULT;
 // Collision Prefetch (the port only): the contact split row's prefetches at the next start, through the engine plugin
 // (attila64_plugin_link::MirrorSwitch). Its default is the plugin's key's (on, R-1548).
 constexpr float COLLISION_PREFETCH_DEFAULT = (twattila::attila64_plugin::CONTACT_PREFETCH_DEFAULT != 0 ? 1.f : 0.f);
@@ -1653,6 +1659,10 @@ float contact_prefetch_row = COLLISION_PREFETCH_DEFAULT;
 // (attila64_plugin_link::MirrorSwitch). Their defaults are the plugin's keys' (today all on but Faster Line Of Sight,
 // off until its bars pass).
 constexpr float AVX2_GAME_CODE_DEFAULT = (twattila::attila64_plugin::GAME_CODE_AVX2_DEFAULT != 0 ? 1.f : 0.f);
+constexpr float SOLDIERS_AHEAD_DEFAULT = (twattila::attila64_plugin::SOLDIERS_AHEAD_DEFAULT != 0 ? 1.f : 0.f);
+float soldiers_ahead_row = SOLDIERS_AHEAD_DEFAULT;
+constexpr float PART_COPY_DEFAULT = (twattila::attila64_plugin::PART_COPY_DEFAULT != 0 ? 1.f : 0.f);
+float part_copy_row = PART_COPY_DEFAULT;
 constexpr float FASTER_LINE_OF_SIGHT_DEFAULT = (twattila::attila64_plugin::LOS_LANES_DEFAULT != 0 ? 1.f : 0.f);
 constexpr float FASTER_FATIGUE_LOOKUPS_DEFAULT = (twattila::attila64_plugin::FATIGUE_MEMO_DEFAULT != 0 ? 1.f : 0.f);
 constexpr float FASTER_SOLDIER_POOL_DEFAULT = (twattila::attila64_plugin::SOLDIER_POOL_DEFAULT != 0 ? 1.f : 0.f);
@@ -1684,6 +1694,12 @@ float flag_ahead_row = FASTER_BILLBOARD_COUNT_DEFAULT;
 // Faster Unit Data Copy (the port only): the unit copy row at the next start, through the engine plugin
 // (attila64_plugin_link::MirrorSwitch). Off as the plugin's key, until its in-game bar passes.
 float unit_copy_row = 0.f;
+// Faster Formation Sorting (the port only): the formation sort row at the next start, through the engine plugin
+// (attila64_plugin_link::MirrorSwitch). On as the plugin's key: the same places, bit for bit.
+float formation_sort_row = 1.f;
+// Battle Step First (the port only): the step pieces row at the next start, through the engine plugin
+// (attila64_plugin_link::MirrorSwitch). Off as the plugin's key, until its in-game bars pass.
+float step_pieces_row = 0.f;
 // The restart notes' text: UI 4K Mod Compatibility's, and the port's audio and Loader Frame Cap notes.
 constexpr const char* RESTART_NOW = "Restart the game now to apply this!";
 // Parallel Effect Update (Experimental, off): effect_update.hpp, the game's effect update on the worker pool. Parallel Effect Spawns
@@ -2420,6 +2436,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                                    list_warm_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SOLDIER_RUNS,
                                                    soldier_runs_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::EARLY_SOLDIER_SORT,
+                                                   early_soldier_sort_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SOUND_GUARD,
                                                    sound_guard_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::CONTACT_PREFETCH,
@@ -2428,6 +2446,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
           twattila::attila64_plugin_link::RestartSwitch::CACHED_PARTICLE_COUNT, particle_count_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::GAME_CODE_AVX2,
                                                    game_code_avx2_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SOLDIERS_AHEAD,
+                                                   soldiers_ahead_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::PART_COPY,
+                                                   part_copy_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::LOS_LANES,
                                                    los_lanes_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::GAME_CODE_AVX512,
@@ -2454,6 +2476,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                                    flag_ahead_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::UNIT_COPY,
                                                    unit_copy_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::FORMATION_SORT,
+                                                   formation_sort_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::STEP_PIECES_FIRST,
+                                                   step_pieces_row != 0.f);
       // The scale rows' hooks, folded as the 32-bit hooks fold them (graphics_hooks.hpp OnUnitDistances, its battle
       // budget 1 until Big Battle Fix; engine_code.hpp's 1 / Model Detail squared); the other scales neutral.
       std::array<float, plugin::SCALE_COUNT> scales = plugin::NEUTRAL_SCALES;
@@ -4083,6 +4109,31 @@ void ConfigureAddon() {
         .isa_row = avx2_row,
     });
     add_switch_row({
+        .key = "SoldiersAhead",
+        .binding = &soldiers_ahead_row,
+        .default_value = SOLDIERS_AHEAD_DEFAULT,
+        .label = "Load Soldiers Ahead (restart)",
+        .tooltip = "Loads the next soldiers into the CPU's cache before the game draws them. Needs Faster Game CPU Code.\n"
+                   "+ Less waiting for memory in big battles, same picture. - Not measured in the game yet.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SOLDIERS_AHEAD,
+        .is_enabled = game_code_on,
+    });
+    add_switch_row({
+        .key = "PartCopyWide",
+        .binding = &part_copy_row,
+        .default_value = PART_COPY_DEFAULT,
+        .label = "Faster Soldier Part Copy (restart)",
+        .tooltip = "Copies each soldier part's draw data in fewer, wider steps. Needs Faster Game CPU Code and AVX2 Game Code.\n"
+                   "+ Fewer memory writes for every soldier part, same picture. - Not measured in the game yet.",
+        .plugin_row = PluginRow::GAME_CODE,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::PART_COPY,
+        .is_enabled = [avx2_usable = avx2_row.enabled, game_code_on] {
+          return avx2_usable && game_code_on() && game_code_avx2_row != 0.f;
+        },
+        .isa_row = avx2_row,
+    });
+    add_switch_row({
         .key = "LineOfSightLanes",
         .binding = &los_lanes_row,
         .default_value = FASTER_LINE_OF_SIGHT_DEFAULT,
@@ -4283,6 +4334,16 @@ void ConfigureAddon() {
         .plugin_row = PluginRow::SOLDIER_RUNS,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SOLDIER_RUNS,
     });
+    add_switch_row({
+        .key = "EarlySoldierSort",
+        .binding = &early_soldier_sort_row,
+        .default_value = EARLY_SOLDIER_SORT_ROW_DEFAULT,
+        .label = "Early Soldier Sort (restart)",
+        .tooltip = "Starts sorting soldiers earlier in the frame, on another CPU thread.\n"
+                   "+ Less main-thread waiting in big battles, same picture. - Not measured in the game yet.",
+        .plugin_row = PluginRow::NODE_CLEARS,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::EARLY_SOLDIER_SORT,
+    });
     // Greyed while Multithreaded Collisions is off: the prefetches run inside the split's tick.
     add_switch_row({
         .key = "ContactPrefetch",
@@ -4315,6 +4376,26 @@ void ConfigureAddon() {
                    "+ Built to cut CPU time in big battles. - No gain in our tests; slightly slower in one.",
         .plugin_row = PluginRow::UNIT_COPY,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::UNIT_COPY,
+    });
+    add_switch_row({
+        .key = "FormationSort",
+        .binding = &formation_sort_row,
+        .default_value = 1.f,
+        .label = "Faster Formation Sorting (restart)",
+        .tooltip = "Finds each soldier's place in the formation faster. Same places.\n"
+                   "+ Less work for the battle in big armies. - Not measured in the game yet.",
+        .plugin_row = PluginRow::FORMATION_SORT,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::FORMATION_SORT,
+    });
+    add_switch_row({
+        .key = "StepPiecesFirst",
+        .binding = &step_pieces_row,
+        .default_value = 0.f,
+        .label = "Battle Step First (restart)",
+        .tooltip = "Finishes the battle step's own work before more soldiers are drawn. Same battle results.\n"
+                   "+ About 1 % faster battles when the battle is slower than real time. - Not measured in the game yet.",
+        .plugin_row = PluginRow::STEP_PIECES_FIRST,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::STEP_PIECES_FIRST,
     });
     add_switch_row({
         .key = "SoundGuard",
