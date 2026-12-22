@@ -23,7 +23,7 @@
 # changed file in either tree is a unit.
 # The exe in tools\tw\testbin\tw_motion_guard (the maintainer's excluded folder) or -OutDir, run under tw_run_on_card.ps1's
 # shared ticket (-NoLock: the caller holds it). The dxbc byte gate reads every .cso of
-# the Total War dumps (bin\cmd_Decompiler-1.3.16\dump_shader_*_pack). 2.6 GB of RAM at its peak, all
+# the Total War dumps (bin\cmd_Decompiler-1.3.16\dump_shader_*_pack). 2.1 GB of RAM at its peak, all
 # processes (12-22): the run stops below 3.5 GB free RAM. The past hosts' row (ruling V31) and its control print
 # before the build.
 # -DryRun: build, list byte gate H's shaders, print the plan, exit 0.
@@ -269,7 +269,9 @@ $gatePassed = -not $failedCompiles.Count -and $intended.Count -and -not $uninten
 Remove-Item -LiteralPath $gateRoot -Recurse -Force
 
 $folders = @($repairRoot, $baseRoot, $taaBaseRoot) | ForEach-Object { Join-Path $_ 'src\games\twattila' }
-Invoke-OnCard (Join-Path $testBuild 'motion_guard.exe') ($folders + $dumps) -Minutes 5 -VramGb 2 -RamGb 3 -NoLock:$NoLock
+$env:RENODX_TW_TEST_MAX_PRIVATE_GB = '6'  # past it the exe stops (it took 33 GB before 12-22)
+'tw_motion_guard: expected 1.6 min on the card, stopped after 240 s'
+Invoke-OnCard (Join-Path $testBuild 'motion_guard.exe') ($folders + $dumps) -Minutes 4 -VramGb 3 -RamGb 3 -NoLock:$NoLock
 $exeExit = $LASTEXITCODE
 if ($exeExit -ne 0 -or -not $gatePassed -or -not $pastPassed) {
   throw "motion guard test failed (exe exit $exeExit, byte gate H $(if ($gatePassed) { 'PASS' } else { 'FAIL' }), past hosts $(if ($pastPassed) { 'PASS' } else { 'FAIL' }))"

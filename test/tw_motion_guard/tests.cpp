@@ -134,6 +134,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -145,6 +146,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -228,9 +230,23 @@ static std::string CompareMotionPatch(std::span<const uint8_t> base, std::span<c
   return (expected == new_program.tokens) ? std::string() : std::string("program tokens");
 }
 
+// What was let go really given back: the runtime destroys objects at a flush, and the card's driver keeps the memory of
+// shaders and first data too (12-22: 24413 pixel shaders of the byte gate, no flush among them, were 33 GB; 2.1 with this).
+// The test stops past tw_test::MaxPrivateGb.
+static void GiveBack() {
+  context->Flush();
+  ComPtr<IDXGIDevice3> dxgi_device;
+  if (SUCCEEDED(device.As(&dxgi_device))) dxgi_device->Trim();
+  if (const double now = tw_test::PrivateGb(false); now > tw_test::MaxPrivateGb()) {
+    std::printf("FAIL stopped: %.2f GB of private memory (at most %.0f)\n", now, tw_test::MaxPrivateGb());
+    std::exit(2);
+  }
+}
+
 static void ByteGate(const std::vector<std::filesystem::path>& folders) {
   std::printf("Byte gate (G1-G4)\n");
   size_t files = 0, pairs = 0, disassembled = 0, other_patched = 0;
+  std::unordered_set<std::string> created;  // the containers' own checksums: the packs hold the same shader many times
   int gate_failures = 0;
   const auto fail = [&](const std::filesystem::path& path, const std::string& reason) {
     if (gate_failures < 20) std::printf("  FAIL %s: %s\n", path.filename().string().c_str(), reason.c_str());
@@ -273,11 +289,14 @@ static void ByteGate(const std::vector<std::filesystem::path>& folders) {
                                         "and o6.xy, r" + t + ".xyxx, r" + t + ".zzzz"}) {
           if (listing.find(line) == std::string::npos) fail(entry.path(), "G3 no line '" + line + "'");
         }
+        ++disassembled;
+        if (!created.emplace(reinterpret_cast<const char*>(patched.data()) + 4, 16).second) continue;
         ComPtr<ID3D11PixelShader> shader;
         if (FAILED(device->CreatePixelShader(patched.data(), patched.size(), nullptr, shader.GetAddressOf()))) {
           fail(entry.path(), "G3 CreatePixelShader refused it");
         }
-        ++disassembled;
+        shader.Reset();
+        if (created.size() % 64 == 0) GiveBack();
       }
       const std::vector<uint8_t> velocity_base = twattila::dxbc_base::AddVelocityTarget(code);
       const std::vector<uint8_t> velocity = twattila::dxbc::AddVelocityTarget(code);
@@ -288,8 +307,8 @@ static void ByteGate(const std::vector<std::filesystem::path>& folders) {
       other_patched += (velocity.empty() ? 0 : 1) + (previous.empty() ? 0 : 1);
     }
   }
-  std::printf("  %zu .cso, %zu patched (shader, register) pairs, %zu disassembled and created, %zu WH3 patches compared\n", files,
-              pairs, disassembled, other_patched);
+  std::printf("  %zu .cso, %zu patched (shader, register) pairs, %zu disassembled, %zu different ones created, %zu WH3 patches compared\n", files,
+              pairs, disassembled, created.size(), other_patched);
   Check(gate_failures == 0 && files > 0 && pairs > 0 && other_patched > 0,
         "byte gate: " + std::to_string(gate_failures) + " failures (G1-G4; none = only the guard's tokens differ)");
 }
@@ -506,12 +525,7 @@ static std::vector<T> ReadBack(ID3D11Texture2D* texture, size_t texel_bytes) {
   desc.Usage = D3D11_USAGE_STAGING;
   desc.BindFlags = 0;
   desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-  // The textures of the rows before are gone, but the card's driver keeps their memory (33 GB at the end of a run).
-  ComPtr<IDXGIDevice3> dxgi_device;
-  if (SUCCEEDED(device.As(&dxgi_device))) {
-    context->Flush();
-    dxgi_device->Trim();
-  }
+  GiveBack();
   ComPtr<ID3D11Texture2D> staging;
   device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf());
   context->CopyResource(staging.Get(), texture);
@@ -1854,16 +1868,29 @@ int main(int argc, char** argv) {
   const ComPtr<ID3D11ShaderResourceView> scene_depth_view = ShaderView(scene_depth.Get());
   std::vector<std::filesystem::path> folders;
   for (int index = 4; index < argc; ++index) folders.emplace_back(argv[index]);
-  ByteGate(folders);
-  ValueRows("ps_4_0", "vs_4_0", tree);
-  ValueRows("ps_4_1", "vs_4_1", tree);
-  ValueRows("ps_5_0", "vs_5_0", tree);
-  CameraRows(tree, base, mutant, scene_depth_view.Get());
-  RedrawRows(tree_source, base_source, mutant_source, tree, scene_depth_view.Get());
-  TaaRows(taa_tree, taa_base, taa_m1, taa_m2);
-  TaaSmoke(taa_tree, taa_base, taa_base_untested, sharpen_tree, sharpen_base);
-  WordRows(taa_tree, taa_base, taa_base_untested, taa_before, tree, prepare_before, scene_depth_view.Get());
+  // RENODX_TW_TEST_PARTS=<digits>: those parts alone (0 the byte gate), a small run.
+  char parts[16] = {};
+  const bool chosen = GetEnvironmentVariableA("RENODX_TW_TEST_PARTS", parts, sizeof(parts)) != 0;
+  const auto part = [&](char digit, const auto& run) {
+    if (chosen && std::string_view(parts).find(digit) == std::string_view::npos) return;
+    const auto from = std::chrono::steady_clock::now();
+    run();
+    std::printf("part %c: %.1f s, private memory now %.2f GB, peak %.2f GB\n", digit,
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - from).count(), tw_test::PrivateGb(false), tw_test::PrivateGb(true));
+  };
+  part('0', [&] { ByteGate(folders); });
+  part('1', [&] {
+    ValueRows("ps_4_0", "vs_4_0", tree);
+    ValueRows("ps_4_1", "vs_4_1", tree);
+    ValueRows("ps_5_0", "vs_5_0", tree);
+  });
+  part('2', [&] { CameraRows(tree, base, mutant, scene_depth_view.Get()); });
+  part('3', [&] { RedrawRows(tree_source, base_source, mutant_source, tree, scene_depth_view.Get()); });
+  part('4', [&] { TaaRows(taa_tree, taa_base, taa_m1, taa_m2); });
+  part('5', [&] { TaaSmoke(taa_tree, taa_base, taa_base_untested, sharpen_tree, sharpen_base); });
+  part('6', [&] { WordRows(taa_tree, taa_base, taa_base_untested, taa_before, tree, prepare_before, scene_depth_view.Get()); });
   std::printf("peak private %.2f GB\n", tw_test::PrivateGb(true));
+  if (chosen) std::printf("parts %s alone: ", parts);
   std::printf("%s: %d failures\n",
               failures == 0 ? "MOTION GUARD PASS (R-1965 in-draw, R-1969 camera + redraw, R-1973 TAA: this tree every bar, every CONTROL fails)"
                             : "MOTION GUARD FAIL",
