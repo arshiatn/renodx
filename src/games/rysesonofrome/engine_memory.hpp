@@ -19,6 +19,8 @@
 #include <string_view>
 #include <vector>
 
+#include "../../utils/log.hpp"
+
 // The game's memory: CryEngine int console variables and small code patches. The exe's code is decrypted at
 // start (Steam DRM), so search only after the game runs.
 namespace rysesonofrome::engine_memory {
@@ -205,7 +207,8 @@ inline uint8_t* FindPattern(std::string_view pattern, std::string* details) {
 }
 
 // Writes the replacement (true) or the original bytes (false), after checking the other set is in place. Within
-// one aligned 8-byte block it is a single atomic store: other threads see the old or the new instructions.
+// one aligned 8-byte block it is a single atomic store: other threads see the old or the new instructions; across two it
+// is not, which the log says. False: nothing written (the patch is then given up: no address).
 inline bool ApplyCodePatch(CodePatch* patch, bool apply) {
   if (patch->address == nullptr) return false;
   if (patch->applied == apply) return true;
@@ -228,8 +231,19 @@ inline bool ApplyCodePatch(CodePatch* patch, bool apply) {
     std::memcpy(&current, reinterpret_cast<const void*>(block), sizeof(current));
     uint64_t desired = current;
     std::memcpy(reinterpret_cast<uint8_t*>(&desired) + (first - block), bytes.data(), bytes.size());
-    InterlockedCompareExchange64(reinterpret_cast<volatile LONG64*>(block), static_cast<LONG64>(desired), static_cast<LONG64>(current));
+    const auto seen = InterlockedCompareExchange64(reinterpret_cast<volatile LONG64*>(block), static_cast<LONG64>(desired),
+                                                   static_cast<LONG64>(current));
+    if (seen != static_cast<LONG64>(current)) {
+      VirtualProtect(protect_begin, protect_size, protection, &protection);
+      patch->details += "; changed by something else, left alone";
+      patch->address = nullptr;
+      return false;
+    }
   } else {
+    if (apply) {
+      renodx::utils::log::w("[Ryse] A code patch of ", bytes.size(), " bytes at ", static_cast<const void*>(patch->address),
+                            " crosses an 8-byte block: not written in one step.");
+    }
     std::memcpy(patch->address, bytes.data(), bytes.size());
   }
   VirtualProtect(protect_begin, protect_size, protection, &protection);

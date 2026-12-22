@@ -250,9 +250,9 @@ struct ParticlePool {
   uint32_t target_growths = 0;  // the option's
 };
 static ParticlePool particle_pool;
-// Light lists left to count (KeepCounting: while the overlay shows the counts); 0: the hooks only pass through.
+// Light lists left to count (CountFrame: the overlay's button); 0: the hooks only pass through.
 static std::atomic<uint32_t> counting_frames = 0;
-constexpr uint32_t COUNTING_FRAMES = 120;
+constexpr uint32_t COUNTING_FRAMES = 2;  // the rest of this frame, then a whole one
 // Since the last light list (particle and render threads).
 static std::atomic<uint32_t> unspawned_particles = 0;
 static std::atomic<uint32_t> undrawn_parts = 0;
@@ -503,7 +503,7 @@ inline void OnParticleBuffers(void* renderer) {
   if (game_vertices < MOST_PARTICLE_VERTICES) {
     *particle_vertices = MOST_PARTICLE_VERTICES;
   }
-  renodx::utils::log::i("[Ryse DLSS] Particle vertex buffers made: ", game_vertices, " -> ", *particle_vertices, " vertices");
+  renodx::utils::log::i("[Ryse] Particle vertex buffers made: ", game_vertices, " -> ", *particle_vertices, " vertices");
   original_particle_buffers(renderer);
 }
 
@@ -534,7 +534,7 @@ inline void Install() {
       details += std::format("; hook failed: {}", error.what());
     }
   }
-  renodx::utils::log::i("[Ryse DLSS] Particle vertices: ", details);
+  renodx::utils::log::i("[Ryse] Particle vertices: ", details);
   std::string found_at;
   std::string light_found_at;
   std::string light_list_at;
@@ -646,7 +646,7 @@ inline void Install() {
       state.details += std::format("; hook failed: {}", error.what());
     }
   }
-  renodx::utils::log::i("[Ryse DLSS] Particle counts: ", state.details);
+  renodx::utils::log::i("[Ryse] Particle counts: ", state.details);
 }
 
 // Present thread, once the game draws its world. The pool is made with the particle system, before any level: its block
@@ -675,7 +675,7 @@ inline void FindParticlePool() {
     pool_details += std::format(" ({} blocks of {} bytes{})", blocks, block_size, (expected ? "" : ": not as expected, not grown"));
   }
   state.details += ", " + pool_details;
-  renodx::utils::log::i("[Ryse DLSS] Particle pool: ", pool_details);
+  renodx::utils::log::i("[Ryse] Particle pool: ", pool_details);
 }
 
 // Present thread: the particle pool's size in times the game's (1-16), grown once the pool is known (FindParticlePool);
@@ -706,12 +706,12 @@ inline bool RaisedLightsActive() {
   return internal::raise_active.load(std::memory_order_relaxed);
 }
 
-// Overlay: the hooks count for the next COUNTING_FRAMES frames.
-inline void KeepCounting() {
+// Overlay: the hooks count the next whole frame.
+inline void CountFrame() {
   internal::counting_frames.store(internal::COUNTING_FRAMES, std::memory_order_relaxed);
 }
 
-// The last frame's lights, particle vertices and particles missed, and the particle pool, for the overlay.
+// The counted frame's lights, particle vertices and particles missed, and the particle pool, for the overlay.
 inline std::string LastFrameText() {
   uint32_t growths;
   {

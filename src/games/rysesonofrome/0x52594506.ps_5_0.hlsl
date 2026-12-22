@@ -21,7 +21,7 @@ cbuffer PER_FRAME : register(b2) {
   float4 g_PS_ProjRatio : packoffset(c223);
 }
 
-// Must match ReflectionConstants in addon.cpp.
+// Must match ReflectionConstants in graphics.hpp.
 cbuffer ReflectionConstants : register(b12) {
   float StepScale;    // steps x the game's
   float LengthScale;  // ray length x the game's

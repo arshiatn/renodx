@@ -44,7 +44,8 @@ float4 RyseBitmaskOcclusion(float2 uv, uint2 pixel, float3 normal, Texture2D<flo
   const float3 position = RyseAoPosition(uv, depth, view_space_params);
   const float3 view = normalize(-position);
   if (dot(normal, view) < 0.f) normal = -normal;
-  // A constant thickness behind each depth sample, growing with distance.
+  // The thickness behind each depth sample, growing with distance [REF: Therrien et al. 2023, sec. 3: "the option to
+  // increase t linearly over the distance"; OURS: its slope, 0.02 a metre, as the Total War games' bitmask_ssao.hlsli].
   const float thickness = SI.ssao_thickness * (1.f + 0.02f * depth);
   const float3 noises = BitmaskNoise(pixel, (uint)SI.ssao_frame);
   // Directions (slices): 2^Directions; samples per side of a slice: 8 x 2^Quality, at most one per texel of the radius.
@@ -68,7 +69,8 @@ float4 RyseBitmaskOcclusion(float2 uv, uint2 pixel, float3 normal, Texture2D<flo
     [loop]
     for (uint step = 0; step < steps && occluded != 0xFFFFFFFFu; ++step) {
       float distance = (step + frac(noises.y + 0.618034f * (step + slice * steps))) / steps;
-      // Denser near the pixel; at least one texel away (the centre itself is no occluder).
+      // Denser near the pixel [REF: SSRT3's sample distribution exponent, 2]; at least one texel away (the centre itself is
+      // no occluder).
       distance = max(distance * distance, 1.f / radius_pixels);
       [unroll]
       for (int side = -1; side <= 1; side += 2) {

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Ray-traced specular occlusion without the traced reflections (ray_tracing.hpp BindReflections): merged into the
+// Ray-traced specular occlusion without the traced reflections (ray_tracing.hpp BindLightingInputs): merged into the
 // game's screen-space reflections for its tiled lighting (cs 0x897232B5, its t6: specular = lerp(probes, t6.rgb,
 // t6.a), r7 = r8.w * (r8.xyz - r18) + r18 in its bytes). The probes' share times the occlusion, lerp(probes x
 // occlusion, rgb, a), written as lerp(probes, rgb', a'): a' = a + (1 - occlusion) x (1 - a), rgb' = rgb x a / a'. Open

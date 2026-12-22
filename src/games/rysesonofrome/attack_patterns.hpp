@@ -95,7 +95,7 @@ inline bool OnLoad(void* manager, const char* file_name) {
       } else {
         state.status = std::format("could not write {}", path.string());
       }
-      renodx::utils::log::i("[Ryse DLSS] Attack patterns: ", file_name, " (", text.size(), " bytes)");
+      renodx::utils::log::i("[Ryse] Attack patterns: ", file_name, " (", text.size(), " bytes)");
     }
   }
   return original_loader(manager, file_name);
@@ -130,7 +130,7 @@ inline void SaveAtStart(const std::filesystem::path& folder) {
       state.status = std::format("hook failed: {}", error.what());
     }
   }
-  renodx::utils::log::i("[Ryse DLSS] Attack patterns (loader ", found_at, "): ", state.status);
+  renodx::utils::log::i("[Ryse] Attack patterns (loader ", found_at, "): ", state.status);
 }
 
 // The files saved at this start (0: none yet).

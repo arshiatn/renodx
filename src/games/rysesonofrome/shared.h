@@ -7,7 +7,7 @@ struct ShaderInjectData {
   float graphics_white_nits;
   float swap_chain_encoding;  // 0 HDR10, 1 scRGB, 2 SDR (gamma 2.2; Peak, Paper White and UI unused)
 
-  float hdr;  // 0 SDR, 1 HDR (Extended), 2 HDR (PsychoV31)
+  float hdr;  // 0 SDR, 1 HDR (Extended), 2 HDR (PsychoV31), 3 PsychoV35
   float bloom;
   float vignette;
   float sun_shafts;
@@ -179,10 +179,11 @@ float4 RyseSampleSRGB(Texture2D<float4> tex, float2 uv, float encoded_scale) {
 }
 
 // The game's screen blend (base + blend x (1 - base), encoded) for HDR bases. Stock: (1 - base) saturated, flat at
-// white and a crease where the base passes 1 (rings around HDR bloom). Here: 1 - base up to 0.5, then a C1
-// exponential tail (0.5 e^(-2 (base - 0.5))) that never reaches 0: smooth past white.
+// white and a crease where the base passes 1 (rings around HDR bloom). Here: the game's 1 - base up to 0.9, then a C1
+// exponential tail (0.1 e^(-10 (base - 0.9))) that never reaches 0: smooth past white. [OURS: no official form; the
+// knee near white so shafts and lens flares inside the SDR range stay the game's (at 0.5 they were brighter there).]
 float3 RyseScreen(float3 base, float3 blend) {
-  float3 room = (base < 0.5f) ? saturate(1.f - base) : 0.5f * exp2(-2.885390f * (base - 0.5f));
+  float3 room = (base < 0.9f) ? saturate(1.f - base) : 0.1f * exp2(-14.42695f * (base - 0.9f));
   return base + room * saturate(blend);
 }
 

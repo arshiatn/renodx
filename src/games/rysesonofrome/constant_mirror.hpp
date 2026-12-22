@@ -28,7 +28,7 @@
 // bytes it reads. It replaces the GPU readback wait. Map events do not say which
 // context wrote, so the adapter trusts it only after it matched exact readbacks
 // and keeps checking it without waiting.
-// One copy a process: the DLSS add-on and the HDR add-on's ray tracing both read it
+// One copy a process: the upscaler (graphics.hpp) and the ray tracing both read it
 // (cross_addon: one module elected to take the events, the copies in shared memory).
 namespace rysesonofrome::dlss::constants {
 

@@ -155,7 +155,8 @@ constexpr std::array<ModeSettings, 8> AA_MODES = {{
     {.label = "Balanced (58%)", .name = "DLSS Balanced", .scale = .58f},
     {.label = "Performance (50%)", .name = "DLSS Performance", .scale = .5f},
     {.label = "Ultra Performance (33%)", .name = "DLSS Ultra Performance", .scale = 1.f / 3.f},
-    // Not an NVIDIA SDK mode: the common 77%.
+    // [OURS: not modes of NVIDIA's optimal-settings query (Programming Guide 3.2.1): a step between DLAA and Quality and a
+    // free one (ATN 12-18: they stay). DLSS takes any input size.]
     {.label = "Ultra Quality (77%)", .name = "DLSS Ultra Quality", .scale = .77f},
     {.label = "Custom (14-100%)", .name = "DLSS Custom", .scale = .5f},
 }};
@@ -170,11 +171,11 @@ struct PresetSettings {
   const char* label;
 };
 
-constexpr std::array<PresetSettings, 4> PRESETS = {{
-    {.value = NVSDK_NGX_DLSS_Hint_Render_Preset_E, .label = "E (CNN, Fastest, Worst looking, not recommended)"},
-    {.value = NVSDK_NGX_DLSS_Hint_Render_Preset_K, .label = "K (Transformer 1, Slower but better than E)"},
-    {.value = NVSDK_NGX_DLSS_Hint_Render_Preset_M, .label = "M (Transformer 2, recommended, default)"},
-    {.value = NVSDK_NGX_DLSS_Hint_Render_Preset_L, .label = "L (Transformer 2, Slower but better than M)"},
+// A saved E gives the default: NVIDIA deprecated it (Programming Guide 3.12).
+constexpr std::array<PresetSettings, 3> PRESETS = {{
+    {.value = NVSDK_NGX_DLSS_Hint_Render_Preset_K, .label = "K (Transformer 1, faster)"},
+    {.value = NVSDK_NGX_DLSS_Hint_Render_Preset_M, .label = "M (Transformer 2, faster than L)"},
+    {.value = NVSDK_NGX_DLSS_Hint_Render_Preset_L, .label = "L (Transformer 2, best, default)"},
 }};
 
 // The helper's upscalers ([Ryse AA] Upscaler: dlaa_bridge::UPSCALER_*) at the AA mode's render size.
@@ -238,7 +239,8 @@ constexpr size_t STUB_OFFSET = 64;  // the stub's offset value (two floats), aft
 // Where the game adds the offset to a camera's projection, if r_PostAA is on, the scene allows post processing,
 // the recursion level is 1 or lower, it is no render-to-texture / shadow pass, stereo is off, r_PostAAMode > 0 and
 // bit 27 of the renderer's per-frame flags (+0x4524) is clear: set while the game is paused. With the addon's own
-// jitter that last check's "and cl, al" (at 84) becomes two nops: the per-camera checks stay.
+// jitter while paused (jitter_while_paused) that last check's "and cl, al" (at 84) becomes two nops: the per-camera checks
+// stay.
 constexpr std::string_view JITTER_APPLY =
     "83 3D ?? ?? ?? ?? 00 74 21 F6 87 88 52 00 00 20 74 18 48 63 87 A0 37 00 00 48 8D 0D ?? ?? ?? ?? 83 3C 81 01 "
     "7F 04 B2 01 EB 02 32 D2 48 63 87 A0 37 00 00 48 8D 0C 40 8B 87 24 45 00 00 48 C1 E1 08 F7 84 39 A8 37 00 00 "
@@ -359,7 +361,7 @@ struct State {
 } state;
 
 std::atomic<AAMode> requested_mode = AAMode::OFF;
-std::atomic<uint32_t> preset = NVSDK_NGX_DLSS_Hint_Render_Preset_M;  // L looks the same in Ryse and costs more
+std::atomic<uint32_t> preset = NVSDK_NGX_DLSS_Hint_Render_Preset_L;  // every game's default (ATN 12-18)
 std::atomic<int> upscaler = twattila::dlaa_bridge::UPSCALER_DLSS;     // UPSCALERS' item
 std::atomic<int> ray_reconstruction = 0;                              // RAY_RECONSTRUCTION_CHOICES' item
 std::atomic_bool reflection_distance_hint = true;                     // upscaling.hpp BridgeUse's
@@ -389,6 +391,9 @@ std::atomic<int> frame_preset = 0;        // the driver's, A, B, C
 std::atomic<int> frame_debug_view = 0;    // off, the HUD-less image, the UI layer
 // The addon's own jitter (JITTER_SETUP, JITTER_APPLY), or the game's (stops in slow motion and pauses).
 std::atomic_bool own_jitter = true;
+// The own jitter also while the game is paused. Off, the game's choice there: none, so armour's glints smaller than a pixel
+// stand still in a paused picture (ATN 12-01).
+std::atomic_bool jitter_while_paused = false;
 // Percent; below 14 the game renders at its minimum anyway (512x300; 544x306 at 4K in the display's ratio).
 constexpr float MIN_CUSTOM_SCALE = 14.f;
 std::atomic<float> custom_scale = 50.f;
@@ -1851,8 +1856,8 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
       if (current_camera) {
         jitter_ndc_x = current_camera->jitter_ndc[0];
         jitter_ndc_y = current_camera->jitter_ndc[1];
-        // At most 2 pixels.
-        jitter_found = std::abs(jitter_ndc_x) * width <= 4.f && std::abs(jitter_ndc_y) * height <= 4.f;
+        // Half a pixel at most (DLSS Programming Guide 3.7.3), 2% over for the matrix's float noise.
+        jitter_found = std::abs(jitter_ndc_x) * width <= 1.02f && std::abs(jitter_ndc_y) * height <= 1.02f;
       }
       if (!jitter_found) {
         jitter_ndc_x = 0.f;
@@ -2114,9 +2119,10 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
     if (skipped) ++diagnostics.skipped_frames;
     const bool reset = restart || skipped;
     // Ray Reconstruction with this frame's guides (the ray tracing's, while a ray-traced effect is on) and the camera.
-    // Its denoiser takes the colour's square root (upscale_output squares it back), as DLSS presets L and M (always
-    // auto-exposed: given linear colour they flatten dark tones, as in the Total War games, twattila anti_aliasing.hpp);
-    // DLSS's other presets, FSR and XeSS the light as it is.
+    // Its denoiser takes the colour's square root (upscale_output squares it back), as DLSS presets L and M; DLSS's other
+    // presets, FSR and XeSS the light as it is. [OURS: NVIDIA's form is linear colour (Programming Guide 3.1.2). L and M
+    // always expose by themselves and Ray Reconstruction takes no exposure (3.9): given linear colour they flatten dark
+    // tones, measured in the Total War games (twattila anti_aliasing.hpp; ATN 12-18: stays).]
     const auto use = upscaling::CurrentUse();
     const bool reconstruct = nvidia_model && use.ray_reconstruction != 0 && current_camera && bridge.guides
                              && rysesonofrome::ray_tracing::HOST.guides_written();
@@ -2155,7 +2161,9 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
       context->ClearState();
       evaluated = twattila::dlaa_bridge::Evaluate(context.Get(), width, height, jitter_x, jitter_y, reset, chosen_preset,
                                                   reconstruct ? &reconstruction : nullptr,
-                                                  nvidia_model ? nullptr : &reconstruction.view_to_clip);
+                                                  nvidia_model ? nullptr : &reconstruction.view_to_clip,
+                                                  // The picture is display-referred: exposure 1 for the presets that take one.
+                                                  {.exposure = square_root ? 0.f : 1.f});
       if (evaluated) {
         const std::array<ID3D11ShaderResourceView*, 3> results = {bridge.output.srv.Get(), bridge.motion.srv.Get(), bridge.color.srv.Get()};
         ID3D11UnorderedAccessView* output = runtime.output.uav.Get();
@@ -2701,11 +2709,13 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
 void OnInitDevice(reshade::api::device* device) {
   if (device->get_api() != reshade::api::device_api::d3d11) return;
   rysesonofrome::particle_counts::Install();
+#ifdef RYSE_ATTACK_PATTERNS
   if (save_attack_patterns.load()) {
     std::wstring exe(32768, L'\0');
     exe.resize(GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size())));
     rysesonofrome::attack_patterns::SaveAtStart(std::filesystem::path(exe).parent_path() / L"ryse_attack_patterns");
   }
+#endif
 }
 
 void OnDestroyDevice(reshade::api::device* device) {
@@ -3142,11 +3152,14 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     renodx::utils::log::i("[Ryse DLSS] Jitter setup: ", control.jitter_setup.details, "; pause flag check: ",
                           control.pause_flag_check.details);
   }
-  if (control.jitter_setup.address != nullptr && control.jitter_setup.applied != own) {
+  const bool through_pause = own && jitter_while_paused.load();
+  if (control.jitter_setup.address != nullptr
+      && (control.jitter_setup.applied != own
+          || (control.pause_flag_check.address != nullptr && control.pause_flag_check.applied != through_pause))) {
     const bool applied = rysesonofrome::engine_memory::ApplyCodePatch(&control.jitter_setup, own)
                          && (control.pause_flag_check.address == nullptr
-                             || rysesonofrome::engine_memory::ApplyCodePatch(&control.pause_flag_check, own));
-    renodx::utils::log::i("[Ryse DLSS] Jitter: ", (own ? "the addon's own" : "the game's"),
+                             || rysesonofrome::engine_memory::ApplyCodePatch(&control.pause_flag_check, through_pause));
+    renodx::utils::log::i("[Ryse DLSS] Jitter: ", (own ? (through_pause ? "the addon's own, also paused" : "the addon's own") : "the game's"),
                           (applied ? "" : std::string(" (failed: ") + control.jitter_setup.details + "; "
                                               + control.pause_flag_check.details + ")"));
   }
@@ -3333,8 +3346,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     // Vegetation detail at the display width while rendering below it (VEGETATION_SCREEN_RES).
     auto& pin = screen_res_pin;
     const bool below = rendering.controlling && rendering.target[0] > 0 && rendering.target[0] < static_cast<int>(display_width);
-    // Texture LOD bias below the display width: log2(render / display width), minus 1 (Sharper) or 2 (Sharpest; XeSS 0 or 1), in the
-    // main view. The render size: the addon's Rendering Resolution, or with AA mode Off the game's own while it upscales
+    // Texture LOD bias: log2(render / display width), minus 1 (Sharper) or 2 (Sharpest; XeSS 0 or 1), in the main view: with
+    // the upscaler at every render size (the default -1 at 100%, DLSS Programming Guide 3.5 and FSR's own for native
+    // anti-aliasing). The render size: the addon's Rendering Resolution, or with AA mode Off the game's own while it upscales
     // natively (Native Upscaling on, fullscreen or borderless: windowed it renders at the window's size).
     std::array<int, 2> render_size = {};
     if (below) {
@@ -3342,12 +3356,15 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     } else if (off_bias && rendering.width != nullptr && rendering.problem.empty() && GetCvar(rendering.native_res) != 0
                && (GetCvar(rendering.fullscreen) != 0 || GetCvar(rendering.fullscreen_window) != 0)) {
       render_size = {GetCvar(rendering.width), GetCvar(rendering.height)};
+    } else if (mode != AAMode::OFF) {
+      render_size = {static_cast<int>(display_width), static_cast<int>(display_height)};
     }
     // XeSS: src: XeSS SR developer guide 3.0.2 (doc/xess_sr_developer_guide_english.md:90-94, :495-502), its bias is
     // log2(render / display) with no -1, so the default (Sharper) gives Intel's and Sharpest one step past it.
     const bool xess = mode != AAMode::OFF && ChosenUpscaler() == static_cast<int>(twattila::dlaa_bridge::UPSCALER_XESS);
     float bias = 0.f;
-    if (texture_lod_bias_choice != 0 && render_size[0] > 0 && render_size[1] > 0 && render_size[0] < static_cast<int>(display_width)) {
+    if (texture_lod_bias_choice != 0 && render_size[0] > 0 && render_size[1] > 0
+        && (mode != AAMode::OFF || render_size[0] < static_cast<int>(display_width))) {
       bias = std::log2(static_cast<float>(render_size[0]) / static_cast<float>(display_width))
              - static_cast<float>(xess ? std::max(texture_lod_bias_choice - 2, 0) : (texture_lod_bias_choice - 1));
     }
@@ -3438,7 +3455,6 @@ inline void DrawAntiAliasing(bool advanced) {
     aa_page_frame.store(state.frame + 1);
     if (advanced) overlay_frame.store(state.frame + 1);
   }
-  if (advanced) rysesonofrome::particle_counts::KeepCounting();
   const bool helper = twattila::dlaa_bridge::HelperInstalled();
   auto mode = requested_mode.load();
   // A choice of `items` saved as `key` ([Ryse AA]).
@@ -3664,20 +3680,24 @@ inline void DrawAntiAliasing(bool advanced) {
   }
   const auto& control = jitter_control;
   const bool active = requested_mode.load() != AAMode::OFF && completed != 0;
-  if (active && (!diagnostics.jitter_found.load() || (phases != 0 && phases < 8))) {
+  // 8 x (display / render)^2 positions (NVIDIA, DLSS Programming Guide 3.7.1); none while paused is the choice's.
+  const float ratio = (render_width != 0 ? static_cast<float>(output_width) / static_cast<float>(render_width) : 1.f);
+  const auto wanted_phases = static_cast<uint32_t>(std::ceil(JITTER_PHASES * ratio * ratio - 0.01f));
+  const bool still = phases == 1 && control.jitter_setup.applied && !jitter_while_paused.load();
+  if (active && !still && (!diagnostics.jitter_found.load() || (phases != 0 && phases < wanted_phases))) {
     if (control.searched && control.value == nullptr) {
       ImGui::TextWrapped("The game's camera jitter is %s, and the addon could not find r_PostAAMode in the game (details in "
-                         "ReShade.log). The upscaler needs 8 or more positions.", jitter.c_str());
+                         "ReShade.log). The upscaler needs %u or more positions.", jitter.c_str(), wanted_phases);
     } else if (!own_jitter.load()) {
-      ImGui::TextWrapped("The game's camera jitter is %s: the game stops it in slow motion, hit stops and pauses. Choose "
-                         "Jitter: the addon's own (Advanced).", jitter.c_str());
+      ImGui::TextWrapped("The game's camera jitter is %s: too few for this AA mode (%u), and the game stops it in slow motion "
+                         "and pauses. Choose Jitter: the addon's own (Advanced).", jitter.c_str(), wanted_phases);
     } else if (control.setup_searched && !control.jitter_setup.applied) {
       ImGui::TextWrapped("The game's camera jitter is %s, and the addon could not take it over: %s.", jitter.c_str(),
                          control.jitter_setup.details.c_str());
     } else if (diagnostics.jittered_uploads.load() == 0) {
       ImGui::TextWrapped("The game is not jittering its camera right now (jitter %s). The upscaler then only smooths edges.", jitter.c_str());
     } else {
-      ImGui::TextWrapped("The game's camera jitter is %s. The upscaler needs 8 or more positions.", jitter.c_str());
+      ImGui::TextWrapped("The game's camera jitter is %s. The upscaler needs %u or more positions.", jitter.c_str(), wanted_phases);
     }
   }
   if (!advanced) return;
@@ -3691,7 +3711,7 @@ inline void DrawAntiAliasing(bool advanced) {
     combo("Frame generation debug view", "FrameGenerationDebugView", &frame_debug_view, FRAME_VIEWS,
           "What frame generation gets, shown while this menu is closed: the picture without the HUD, or the HUD in magenta.");
   }
-  ImGui::TextWrapped("Presets: E is the last CNN model, K the first transformer, M and L the second; L is the heaviest and in Ryse looks like M (the default).");
+  ImGui::TextWrapped("Presets: K is the first transformer, M and L the second; L (the default) is the best and the heaviest.");
   ImGui::TextWrapped("The AA modes replace the game's TAA pass (and its SMAA) with the RenoDX helper's upscaler (renodx-tw-dlaa64.exe). "
                      "Below 100%% they set the game's Rendering Resolution for the mode (any size; needs Native Upscaling on and fullscreen; each change "
                      "resizes the game's textures) and the result goes through the game's post effects (sharpening, film grain, lens "
@@ -3736,7 +3756,8 @@ inline void DrawAntiAliasing(bool advanced) {
                        control.pause_flag_check.details.c_str(), (control.pause_flag_check.applied ? ", skipped" : ""));
   }
   ImGui::Separator();
-  ImGui::TextWrapped("Particles last frame: %s", rysesonofrome::particle_counts::LastFrameText().c_str());
+  if (ImGui::Button("Count the lights and particles (debug, one frame)")) rysesonofrome::particle_counts::CountFrame();
+  ImGui::TextWrapped("Counted frame: %s", rysesonofrome::particle_counts::LastFrameText().c_str());
   ImGui::TextWrapped("Lights: the game lights 255 at most (Light limit). Particle vertices: the most of the frame's buffer used, "
                      "65535 with the addon (the game: 30720); parts that did not fit are not drawn (they blink). "
                      "Particles not spawned: Particle memory full. Counted only while Advanced is open.");
@@ -3867,6 +3888,7 @@ inline void DrawAntiAliasing(bool advanced) {
     ImGui::SetTooltip("Every particle effect part seen since the game began: the kind its particle option sees (fire,\n"
                       "sparks, smoke, blood, other), its effect, texture and material.");
   }
+#ifdef RYSE_ATTACK_PATTERNS  // a development build's (the game's own encrypted script files)
   if (ImGui::Button("Save the enemy attack patterns at the next game start (debug, ryse_attack_patterns next to the exe)")) {
     save_attack_patterns.store(true);
     reshade::set_config_value(nullptr, "Ryse AA", "SaveAttackPatterns", true);
@@ -3880,6 +3902,7 @@ inline void DrawAntiAliasing(bool advanced) {
   } else if (save_attack_patterns.load()) {
     ImGui::TextWrapped("Attack patterns: restart the game; they are saved when it starts.");
   }
+#endif
   ImGui::TextWrapped("Particle counts: %s%s%s", rysesonofrome::particle_counts::Details().c_str(),
                      (saved_particle_names.empty() ? "" : "; saved "), saved_particle_names.c_str());
   if (ImGui::Button("Save the game's settings (debug, ryse_cvars.txt next to the exe)")) {
@@ -3958,10 +3981,13 @@ inline void DrawAntiAliasing(bool advanced) {
   }
   if (!saved_cvars.empty()) ImGui::TextWrapped("%s", saved_cvars.c_str());
   ImGui::Separator();
-  if (int source = (own_jitter.load() ? 0 : 1);
-      ImGui::Combo("Jitter", &source, "The addon's own (always on)\0The game's (stops in slow motion and pauses)\0")) {
-    own_jitter.store(source == 0);
-    reshade::set_config_value(nullptr, "Ryse AA", "OwnJitter", source == 0);
+  if (int source = (own_jitter.load() ? (jitter_while_paused.load() ? 1 : 0) : 2);
+      ImGui::Combo("Jitter", &source,
+                   "The addon's own (still while paused)\0The addon's own (always on)\0The game's (stops in slow motion and pauses)\0")) {
+    own_jitter.store(source != 2);
+    jitter_while_paused.store(source == 1);
+    reshade::set_config_value(nullptr, "Ryse AA", "OwnJitter", source != 2);
+    reshade::set_config_value(nullptr, "Ryse AA", "JitterWhilePaused", source == 1);
     // Measures the new jitter from the start; the upscaler's history restarts.
     Reset();
   }
@@ -4113,6 +4139,7 @@ inline void Install(std::span<const uint8_t> vertex_code, std::span<const uint8_
     preset.store(saved_preset);
   }
   if (bool value = true; reshade::get_config_value(nullptr, "Ryse AA", "OwnJitter", value)) own_jitter.store(value);
+  if (bool value = false; reshade::get_config_value(nullptr, "Ryse AA", "JitterWhilePaused", value)) jitter_while_paused.store(value);
   if (bool value = false; reshade::get_config_value(nullptr, "Ryse AA", "SaveAttackPatterns", value)) {
     save_attack_patterns.store(value);
   }

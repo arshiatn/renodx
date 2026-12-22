@@ -11,6 +11,8 @@
 // written only), which it reads as 1 - w x SSDOParams.z: added where ssdo00 left the game's SSDO amount out (the rays'
 // amount in its place, the terrain's large-scale one kept), else max-blended (the darker of the two).
 // Its constants are the tiled lighting's own (b0) and the addon's (b1).
+// [OURS: the march (16 steps, its bias, fade and noise). The official one is Bend Studio's screen-space shadows (the Total
+// War games' bend_sss_gpu.hlsli), to take its place.]
 cbuffer PerBatch : register(b0) {
   float4 frustum_top_left;     // the far plane's corners from the camera (world)
   float4 frustum_bottom_left;
