@@ -1571,6 +1571,7 @@
 - [x] 12-22 21:0x: R-2756: ATN 12-22 21:0x: go ahead. A slider for the torches' brightness comes with it, RTX Remix's own factor, 100 % by default. The design's second revision with both reviews' texts is being written. Owner: coord.
 - [x] 12-22 21:0x: R-2773: Counted again 21:07: 101 cold wake-ups an hour before the rules, 13 after, 0 with the agents started since 20:42. The one-hour cache would make it 2 to 18 % dearer now; my pick: not now. Owner: coord.
 - [x] 12-22 21:0x: R-1865: The pan is solved: with last frame's true camera place, as in the 2026 paper, 0.18 % is left (error 0.09), NVIDIA's shipped form loses 0.44 %; the paper's form is the default now (e63e84c4d). Ready to merge with the module off.; R-2790: Done: the shared harness moves the eye with the camera in pans. Older pan results are listed; their arms stay comparable with each other, their absolute numbers don't. Owner: coord.
+- [x] 12-22 21:1x: R-2617: Step 17a joined (633ac8e48): battle start, Warhammer I to III, Pharaoh, Troy, Tales, Expeditions, exact camera, faster helper plays, low presets, light bounce back faces, picture before particles, motion tools. All builds and tests pass, day and night replays are equal to the byte. One reader, then the base moves. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
