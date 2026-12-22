@@ -16,7 +16,8 @@
 # fog's (1, 2, 3 and 5 with -Draw); 4 the fog's read also kept without the end site (W0). The whole light's (with -Draw): 6
 # at the shadow's site too; 7 the comparisons kept as sites; 8 the shadow not on the sun's colour; 9 no SV_Position declared.
 # The rule of each read's (with -Draw): 10 the fog's read not counted; 11 the floor and 1 - floor exchanged; 12 no square; 13
-# the factors made before rT's mad; 14 the bare reads shadowed; 15 the right factors on the wrong reads.
+# the factors made before rT's mad; 14 the bare reads shadowed; 15 the right factors on the wrong reads; 16 the brightness
+# read through the sails' filter; 17 that filter lost under a rule.
 # -FoldTable: R-2041's judged table of each read's strength in the game's shadowed builds (C4).
 # -LimitS: the drawing is stopped after so many seconds (the wait for the card not counted).
 # -Step build: the compile alone (under the build queue); -Step run: the test alone, compiled before; all (the default): both.
@@ -26,7 +27,7 @@ param([string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [string]$Golde
       [string]$FoldTable = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\night_1221\forward_census_b\fold_table.tsv'),
       [string]$Out = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_forward_shadows'),
       [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Rows = '',
-      [ValidateRange(0, 15)][int]$Fault = 0, [int]$LimitS = 600)
+      [ValidateRange(0, 17)][int]$Fault = 0, [int]$LimitS = 600)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_forward_shadows'
@@ -65,8 +66,10 @@ if ($Fault -ne 0) {
     @('if (power == 2) {', 'if (power == 3) {'),
     @('tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(code_at), load.begin(), load.end());',
       'if (!factors.empty()) std::rotate(load.begin() + 50, load.begin() + 59, load.end()); tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(code_at), load.begin(), load.end());'),
-    @('if (read.first != 0 && std::ranges::find(factors, read) == factors.end()) {', 'if (std::ranges::find(factors, read) == factors.end()) {'),
-    @('reads[sun_reads - 1]', 'reads[sun_reads % reads.size()]'))[$Fault - 1]
+    @('size_t sun_reads = 0;', 'size_t sun_reads = 0; std::vector<std::pair<uint8_t, float>> shadowed(reads.begin(), reads.end()); for (auto& read : shadowed) { if (read.first == 0) read = {uint8_t{1}, 0.f}; } reads = shadowed;'),
+    @('std::ranges::find(factors, reads[sun_reads - 1])', 'std::ranges::find(factors, reads[sun_reads % reads.size()])'),
+    @('if (sun_colour && !fog_read && !no_light) {', 'if (sun_colour && !fog_read) {'),
+    @('MINUS_ONE, MINUS_ONE, MINUS_ONE, MINUS_ONE,', '(reads.empty() ? MINUS_ONE : 0u), (reads.empty() ? MINUS_ONE : 0u), (reads.empty() ? MINUS_ONE : 0u), (reads.empty() ? MINUS_ONE : 0u),'))[$Fault - 1]
   if ($patch.Split([string[]]@($from), [StringSplitOptions]::None).Count -ne 2) { throw "-Fault ${Fault}: its line is not in Patch once" }
   $patch = $patch.Replace($from, $to)
 }

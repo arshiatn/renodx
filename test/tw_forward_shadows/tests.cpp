@@ -58,21 +58,23 @@
 //   W1w (t49 and t50 unbound, the readers on the three atlases: 0 values differ from the game; must fail: v 0), W10 (lit
 //   atlas, v 0 / 0.25 / 0.5 / 0.75 / 1: W8's reference with v in the tint's place <= 1e-6; must fail, > 1e-3: the shadow at
 //   the site in its place on the 400 skins (v 0.5) and the 18 waters with a map (v 0), no patch at all on the 758 rows
-//   without a map (v 0); a row that does not fire is named, and one outside SILENT_SKINS fails), W10P (W3P's
+//   without a map (v 0); a row that does not fire is named, and one outside SILENT_AT_SITE fails), W10P (W3P's
 //   picture against W10's references, its must-fails) and W8w (the 240 readers with a fog read: W8's bar and must-fail). Reported, no bar: on the other 852 readers, how many the
 //   site form and the whole light tell apart by more than 1e-4 at v 0 or 0.5.
 // - A rule for each read of the sun's colour (R-2041 step 6: Patch's `reads`, forward_shadows.hpp's READ_RULES):
 //   C4 (tokens, CPU; fold_table.tsv, each read's strength (f + (1 - f) v)^k in the game's own shadowed builds, judged from
 //   two blind tables: the 764 rows without a map): the game's rules equal the table read for read, and so does what each
-//   read gets in the patch (its load worked out at v 0.25); in NVIDIA's form every read is (1, 0) but the 11 brightness
-//   reads (dp3 of the sun's colour with 0.2126 ..), the 5 readers' too. Must fail: each of the 97 rows under another of the
+//   read gets in the patch (its load worked out at v 0.25 and the sails' filter t50 0.25: every light x 1 - t50); in NVIDIA's
+//   form every read is (1, 0). In both the 11 brightness reads (dp3 of the sun's colour with 0.2126 .., no light) stay the
+//   game's own operand, the 5 readers' too. Must fail: each of the 97 rows under another of the
 //   patterns, the sea's last read taken for its fourth, and the right factors on the wrong reads (the rule one read on).
 //   Count: a rule one read longer or shorter, or given without the whole light: empty.
 //   W1w, W10, W10P on the 11 overlay seas in NVIDIA's form (must fail: the overlay's read shadowed too, v 0), W6a (the 97 in
 //   the game's form, v 0 / 0.25 / 0.5 / 0.75 / 1, against the unpatched bytes with each read's own factor <= 1e-6; must fail,
 //   > 1e-3: the 9 bare reads shadowed, v 0; the 80 skins' squared reads once, v 0.5), W6c (its v 0 on the 13 never shadowed:
 //   must fail without the patch, and without the floors) and W10 apart (the game's form in NVIDIA's place: 480 skins v 0.5,
-//   40 waters v 0). A row that does not fire is named and, outside SILENT_SKINS, fails.
+//   40 waters v 0). A row that does not fire is named and, outside SILENT_SQUARED (the square and W10 apart) and SILENT_AT_SITE
+//   (W10 apart), fails.
 // - By loaded set (rev 2.3.1 section 8): each set's rows, bar failures and the rows each must-fail fires on; with `all`
 //   each must-fail is held to its count (VANILLA 1019 / 204 / 815 / 16 / 38 + 1, the TDD set the same, the union
 //   1275 / 256 / 1019 / 16 / 38 + 1), the rows it misses named.
@@ -459,7 +461,7 @@ std::vector<uint8_t> SunTermsTinted(std::span<const uint8_t> code, float tint, u
 }
 
 // What the patch does to one read of the sun's colour: left as it is in the game's code (`constant`), or a factor on it at the
-// visibility the load was worked out for (NaN: neither); `brightness`: dp3 of it with a luminance's weights.
+// visibility and filter the load was worked out for (NaN: neither); `brightness`: dp3 of it with a luminance's weights.
 struct ReadSite {
   bool constant = false;
   bool brightness = false;
@@ -467,7 +469,7 @@ struct ReadSite {
 };
 
 // Each read of lighting_VS_PS c1 of `code` in code order beside its operand in `patched_code` (the whole light's patch: its
-// load, then the game's instructions one for one), whose load is worked out with t49 = 1 - v, no filter at t50 and the sun's
+// load, then the game's instructions one for one), whose load is worked out with t49 = 1 - v, t50 = W8_TINT and the sun's
 // colour 1. Empty: not that form.
 std::vector<ReadSite> ReadSites(std::span<const uint8_t> code, std::span<const uint8_t> patched_code, float v) {
   constexpr uint32_t OP_DP3 = 16, OP_FTOU = 28, OP_LD = 45, OP_MAD = 50, OP_MOV = 54, OP_MUL = 56;
@@ -512,7 +514,14 @@ std::vector<ReadSite> ReadSites(std::span<const uint8_t> code, std::span<const u
       switch (opcode) {
         case OP_FTOU: break;
         case OP_MOV:  result[component] = source(1, component); break;
-        case OP_LD:   result[component] = (operands.at(2).type == TYPE_RESOURCE && operands[2].index[0] == ambient_patch::MASK_SLOT) ? 1.f - v : 0.f; break;
+        case OP_LD:
+          if (operands.at(2).type != TYPE_RESOURCE) return {};
+          if (operands[2].index[0] == ambient_patch::MASK_SLOT) {
+            result[component] = 1.f - v;
+          } else if (operands[2].index[0] == ambient_patch::TINT_SLOT) {
+            result[component] = W8_TINT;
+          }
+          break;
         case OP_MAD:  result[component] = (source(1, component) * source(2, component)) + source(3, component); break;
         case OP_MUL:  result[component] = source(1, component) * source(2, component); break;
         default:      return {};
@@ -575,16 +584,19 @@ int ReadRules(const std::filesystem::path& fold_table, const std::map<uint32_t, 
     if (!rule.empty() && rule.size() != reads.size()) return false;
     for (size_t index = 0; index < reads.size(); ++index) {
       const SunRead read = rule.empty() ? ONCE : rule[index];
-      if (reads[index].has_value() ? (*reads[index] != read) : (!rule.empty() && read.first != 0)) return false;
+      // Power 0 in the table is one strength; whether the read is light, `given` tells from the shader.
+      if (reads[index].has_value() ? (reads[index]->first != read.first || (read.first != 0 && reads[index]->second != read.second)) : (!rule.empty() && read.first != 0)) return false;
     }
     return true;
   };
-  // Whether the patch under `rule` gives every read what `wanted` says.
+  // Whether the patch under `rule` gives every read what `wanted` says, through the sails' filter; the fog's and a brightness
+  // read the game's own operand.
   const auto given = [&](const std::vector<uint8_t>& code, std::span<const SunRead> rule, const std::vector<std::optional<SunRead>>& wanted) {
     const auto sites = ReadSites(code, ambient_patch::Patch(code, true, 1, true, true, true, 0, rule), V);
     if (sites.empty() || sites.size() != wanted.size()) return false;
     for (size_t index = 0; index < sites.size(); ++index) {
-      if (wanted[index].has_value() ? !(std::fabs(sites[index].factor - Factor(*wanted[index], V)) <= 1e-6f) : !sites[index].constant) return false;
+      const bool light = wanted[index].has_value() && !sites[index].brightness;
+      if (light ? !(std::fabs(sites[index].factor - ((1.f - W8_TINT) * Factor(*wanted[index], V))) <= 1e-6f) : !sites[index].constant) return false;
     }
     return true;
   };
@@ -1320,8 +1332,11 @@ int WholeLight(const std::map<uint32_t, std::filesystem::path>& files, const std
   constexpr std::array<const char*, ROW_CLASSES> CLASS_NAMES = {"skins, the shadow at the site, v 0.5", "waters with a map, the shadow at the site, v 0",
                                                                 "rows without a map, no patch, v 0", "seas with an order overlay, its read shadowed too, v 0", "other readers"};
   constexpr std::array<uint32_t, ROW_CLASSES> CLASS_ROWS = {400, 18, 758, 11, 852};
-  // The skins whose must-fails stay under SEEN on every frame: named in the report; any other row that does not fire fails.
-  constexpr std::array<uint32_t, 6> SILENT_SKINS = {0x0C228EF6, 0x153FEE18, 0x1D448952, 0x4FBA1780, 0x653428C4, 0x8618B70D};
+  // The skins on which one must-fail stays under SEEN on every frame: named in the report. Any other row, and any other
+  // must-fail on these, that does not fire fails. SILENT_AT_SITE: the shadow at the site; SILENT_SQUARED: the squared reads
+  // once; both: the two forms apart.
+  constexpr std::array<uint32_t, 4> SILENT_AT_SITE = {0x0C228EF6, 0x153FEE18, 0x1D448952, 0x653428C4};
+  constexpr std::array<uint32_t, 2> SILENT_SQUARED = {0x4FBA1780, 0x8618B70D};
   // The must-fails of the game's strengths, each on its rows.
   enum Strength : uint8_t { BARE_SHADOWED, NOT_SQUARED, NO_PATCH, NO_FLOOR, APART_SKINS, APART_WATERS, STRENGTHS };
   constexpr std::array<const char*, STRENGTHS> STRENGTH_NAMES = {
@@ -1331,7 +1346,7 @@ int WholeLight(const std::map<uint32_t, std::filesystem::path>& files, const std
   std::array<uint32_t, STRENGTHS> strength_rows = {};
   std::array<uint32_t, STRENGTHS> strength_fires = {};
   std::array<std::string, STRENGTHS> strength_misses;
-  std::string unexpected;  // must-fails that did not fire on a row outside SILENT_SKINS
+  std::string unexpected;  // must-fails that did not fire on a row not named for them
   uint32_t game_rows = 0;
   std::array<uint32_t, ROW_CLASSES> class_rows = {};
   std::array<uint32_t, ROW_CLASSES> class_fires = {};
@@ -1521,13 +1536,14 @@ int WholeLight(const std::map<uint32_t, std::filesystem::path>& files, const std
       strength_fires[index] += (strength[index] > SEEN) ? 1 : 0;
       if (strength[index] > SEEN) continue;
       strength_misses[index] += std::format(" {:08X} ({:.2g})", row.hash, strength[index]);
-      if (std::ranges::find(SILENT_SKINS, row.hash) == SILENT_SKINS.end()) unexpected += std::format(" {:08X}", row.hash);
+      const bool named = (index == NOT_SQUARED || index == APART_SKINS) && std::ranges::count(SILENT_SQUARED, row.hash) != 0;
+      if (!named && !(index == APART_SKINS && std::ranges::count(SILENT_AT_SITE, row.hash) != 0)) unexpected += std::format(" {:08X}", row.hash);
     }
     ++class_rows[row_class];
     class_fires[row_class] += w10 ? 1 : 0;
     if (!w10) {
       class_misses[row_class] += std::format(" {:08X}", row.hash);
-      if (std::ranges::find(SILENT_SKINS, row.hash) == SILENT_SKINS.end()) unexpected += std::format(" {:08X}", row.hash);
+      if (row_class != SKIN || std::ranges::count(SILENT_AT_SITE, row.hash) == 0) unexpected += std::format(" {:08X}", row.hash);
     }
     if (has_targets) {
       ++picture_rows;
