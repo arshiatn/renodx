@@ -122,7 +122,7 @@ struct LevelCell {
 LevelCell MakeCell(uint index) {
   LevelCell cell;
   const float slope = float3(0.f, 60.f, 84.f)[index % 3u] * 0.0174532925f;
-  const float distance_to_hit = 0.5f * exp2(0.9f * float(index / 3u));
+  const float distance_to_hit = 0.5f * exp2(1.3f * float(index / 3u));  // to 10 km: past the last mip
   cell.width = distance_to_hit * 0.0006f;
   cell.face = normalize(float3(0.3f, 0.9f, -0.2f));
   const float3 side = normalize(cross(cell.face, float3(0.f, 0.f, 1.f)));

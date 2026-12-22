@@ -535,14 +535,14 @@ MaterialDecoded MaterialDecodeBillboard(MATERIAL_INPUTS inputs, uint form, Mater
   const float view = 0.25f * hit.uv.z;
   float2 at = hit.uv.xy + float2(view, 0.f);
   if (pattern < hit.uv.w) at.x = hit.uv.x + (tdd ? frac(view + 0.255f) : view + 0.25f);
-  const float burn = tdd ? ((pattern < hit.instance[0].z) ? 1.f : 0.f) : hit.instance[0].z;
+  const float burn = tdd ? ((pattern < hit.instance[0].w) ? 1.f : 0.f) : hit.instance[0].w;
   const float4 colour = lerp(inputs.Sample(MATERIAL_MAP_DIFFUSE, float3(at, 0.f)), inputs.Sample(MATERIAL_MAP_BURNT, float3(at, 0.f)), burn);
   const float3 bent = 2.f * inputs.Sample(MATERIAL_MAP_TREE_NORMALS, float3(at, 0.f)).xyz - 1.f;
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
   decoded.specular = 1.f;
-  decoded.alpha = min(pattern - hit.instance[0].y, colour.a - 0.5f) + 0.5f;
-  decoded.colour = colour.rgb / colour.a * MaterialTint(draw.tints, hit.instance[0].x);
+  decoded.alpha = min(pattern - hit.instance[0].z, colour.a - 0.5f) + 0.5f;
+  decoded.colour = colour.rgb / colour.a * MaterialTint(draw.tints, hit.instance[0].y);
   const float3 world = float3(bent.z * hit.colour.z - bent.x * hit.colour.x, -bent.y, bent.z * hit.colour.w - bent.x * hit.colour.y);
   decoded.normal = normalize(world);
   if (frame.snow > 0.f) {
@@ -594,8 +594,7 @@ MaterialDecoded MaterialDecodeBlend(MATERIAL_INPUTS inputs, uint form, MaterialF
   const float3 world = normalize(hit.across) * tangent.x + normalize(hit.along) * tangent.y + normalize(hit.normal) * tangent.z;
   const float3 sun = -inputs.BlendConstant(16u).xyz;
   const float shine = 0.05f * pow(abs(dot(world, normalize(sun + normalize(frame.camera - hit.place)))), 5.f);
-  const float grey = hit.instance[0].w;
-  const float3 stored = saturate(shine + MaterialCampaign(colour, hit.instance[0].z, grey) * (0.2f + saturate(dot(world, sun))));
+  const float3 stored = saturate(shine + MaterialCampaign(colour, hit.instance[0].x, hit.instance[0].y) * (0.2f + saturate(dot(world, sun))));
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
   decoded.alpha = opacity;

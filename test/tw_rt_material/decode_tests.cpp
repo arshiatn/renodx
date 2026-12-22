@@ -423,6 +423,7 @@ struct Variable {
   UINT offset = 0;  // bytes
   UINT size = 0;
   bool number = false;  // a float's
+  bool used = false;    // (a buffer lists what the shader leaves alone too)
 };
 
 struct InputElement {
@@ -430,6 +431,7 @@ struct InputElement {
   UINT index = 0;
   UINT place = 0;  // its register
   UINT mask = 0;
+  UINT read = 0;  // the components of it that the shader reads
 };
 
 struct Shader {
@@ -517,7 +519,7 @@ class Bench {
     for (UINT i = 0; i < desc.InputParameters; ++i) {
       D3D11_SIGNATURE_PARAMETER_DESC input = {};
       reflection->GetInputParameterDesc(i, &input);
-      if (input.SystemValueType == D3D_NAME_UNDEFINED) shader->inputs.push_back({input.SemanticName, input.SemanticIndex, input.Register, input.Mask});
+      if (input.SystemValueType == D3D_NAME_UNDEFINED) shader->inputs.push_back({input.SemanticName, input.SemanticIndex, input.Register, input.Mask, input.ReadWriteMask});
     }
     for (UINT i = 0; i < desc.ConstantBuffers; ++i) {
       ID3D11ShaderReflectionConstantBuffer* buffer = reflection->GetConstantBufferByIndex(i);
@@ -529,7 +531,7 @@ class Bench {
         D3D11_SHADER_TYPE_DESC type = {};
         buffer->GetVariableByIndex(v)->GetDesc(&variable);
         buffer->GetVariableByIndex(v)->GetType()->GetDesc(&type);
-        shader->variables[variable.Name] = {binding.BindPoint, variable.StartOffset, variable.Size, type.Type == D3D_SVT_FLOAT};
+        shader->variables[variable.Name] = {binding.BindPoint, variable.StartOffset, variable.Size, type.Type == D3D_SVT_FLOAT, (variable.uFlags & D3D_SVF_USED) != 0};
       }
       ComPtr<ID3D11Buffer> bound;
       context_->PSGetConstantBuffers(binding.BindPoint, 1, bound.GetAddressOf());
@@ -546,10 +548,11 @@ class Bench {
       shader->constants[binding.BindPoint].assign(data, data + (bound_desc.ByteWidth / 4));
       context_->Unmap(staging.Get(), 0);
     }
-    if (shader->variables.contains("g_num_of_samples")) {
+    if (const auto samples = shader->variables.find("g_num_of_samples"); samples != shader->variables.end() && samples->second.used) {
       const uint32_t kind = form & MATERIAL_KIND;
-      // Four samples: the first is covered from uint(4 x (alpha + 0.1)) = 1 on; leaves, grass and far trees uint(5 x 1.11111 x alpha).
-      shader->covers = (kind == MATERIAL_KIND_LEAF || kind == MATERIAL_KIND_GRASS || kind == MATERIAL_KIND_BILLBOARD ? 0.18f : 0.15f);
+      // Four samples, uint(4 x (alpha + 0.1)) of them: the masks of 1 to 4 are 4, 3, 7, 15, so the first (this target's one) is
+      // covered from 2 on. Leaves, grass and far trees: uint(5 x 1.11111 x alpha), the first from 1 on.
+      shader->covers = (kind == MATERIAL_KIND_LEAF || kind == MATERIAL_KIND_GRASS || kind == MATERIAL_KIND_BILLBOARD ? 0.18f : 0.4f);
     }
     for (size_t map = 0; map < MAPS; ++map) {
       constexpr std::array<material::Role, MAPS - MATERIAL_MAP_MIDDLE_COLOUR> LAST = {material::Role::TERRAIN_MIDDLE_COLOUR, material::Role::TERRAIN_MIDDLE_NORMAL,
@@ -685,9 +688,11 @@ class Bench {
         const auto input = std::ranges::find_if(inputs, [&](const material::Input& candidate) {
           return candidate.semantic == element.semantic && candidate.index == element.index && component >= candidate.first && component < candidate.first + candidate.count;
         });
-        // (truth.hpp's shaders give an input of a register with others all its components.)
         if (input == inputs.end()) {
-          if (error->find(element.semantic) == std::string::npos) *error += std::format(" {}{}[{}]", element.semantic, element.index, component);
+          // (An emblem's own place and colour have no words, a hit shows the sail without it: its texture is empty here.)
+          const bool known = (element.read >> component & 1) == 0 || (shader.form & MATERIAL_SYMBOL) != 0;
+          if (!known) *error += std::format(" {}{}[{}]", element.semantic, element.index, component);
+          for (size_t corner = 0; corner < 3; ++corner) (*values)[(corner * 32) + element.place][component] = 0.5f;
           continue;
         }
         const size_t i = component - input->first;
@@ -1139,7 +1144,7 @@ int main(int argc, char** argv) {
   std::array<size_t, static_cast<size_t>(Fault::COUNT)> tried = {};
   std::array<std::vector<uint32_t>, static_cast<size_t>(Fault::COUNT)> missed;
   std::map<uint32_t, Differences> kinds;
-  size_t printed = 0;
+  std::map<uint32_t, size_t> printed;  // by form
   for (const auto& [hash, form] : material::WRITER_FORMS) {
     if ((form & MATERIAL_KIND) == MATERIAL_KIND_FLOOR) {
       ++floor;
@@ -1226,8 +1231,7 @@ int main(int argc, char** argv) {
     loose_writers += (left_out > LEFT_OUT ? 1 : 0);
     metal_writers += (all.worst_metal > 1e-6f ? 1 : 0);
     empty_writers += (all.texels < truth::TEXELS ? 1 : 0);
-    if ((all.wrong != 0 || all.cut_wrong != 0 || left_out > LEFT_OUT || all.texels < truth::TEXELS) && printed < 80) {
-      ++printed;
+    if ((all.wrong != 0 || all.cut_wrong != 0 || left_out > LEFT_OUT || all.texels < truth::TEXELS) && printed[form]++ < 2) {
       std::printf("  0x%08X form %06X: %zu texels, %.2f %% left out;%s\n", hash, form, all.texels, left_out * 100, line.c_str());
     }
   }
