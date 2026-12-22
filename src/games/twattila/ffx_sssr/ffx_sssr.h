@@ -184,6 +184,12 @@ float FFX_SSSR_ValidateHit(float3 hit, float2 uv, float3 world_space_ray_directi
 
     // RenoDX [OURS: no fade near the screen's borders (FidelityFX's 5%): water's reflections stopped short of its sides].
 
+    // RenoDX: a distance that is no number is no hit. Whether the smoothstep below gives it none or full confidence is the compiler's
+    // choice (it changed when the thickness was no longer a constant plus a share).
+    if (!(distance < depth_buffer_thickness)) {
+        return 0;
+    }
+
     // We accept all hits that are within a reasonable minimum distance below the surface.
     // Add constant in linear space to avoid growing of the reflections toward the reflected objects.
     float confidence = 1 - smoothstep(0, depth_buffer_thickness, distance);

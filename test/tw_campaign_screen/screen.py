@@ -34,6 +34,7 @@ LINES = (
     ("the sliders' scale is 1 where no row holds it", BOUNCE, "  float units_per_metre = 1.f;", 1),
     ("the sliders take the scale from the rows", ROWS, "  if constexpr (requires { data.units_per_metre; }) {\n    sliders.units_per_metre = data.units_per_metre;\n  }\n  return sliders;", 1),
     ("Ryse's bounce has metres", "src/games/rysesonofrome/addon.cpp", ".units_per_metre = 1.f,", 1),
+    ("a distance that is no number is no hit", "src/games/twattila/ffx_sssr/ffx_sssr.h", "    if (!(distance < depth_buffer_thickness)) {\n        return 0;\n    }\n", 1),
     ("tw_bounce_reference fills it", "test/tw_bounce_reference/tests.cpp", "      .level0_width = static_cast<float>(TRACE_WIDTH),\n      .units_per_metre = 1.f,", 1),
     ("tw_bounce_sh fills it", "test/tw_bounce_sh/tests.cpp", ".units_per_metre = 1.f,", 1),
     ("tw_bounce_kept fills it", "test/tw_bounce_kept/tests_ryse.cpp", ".units_per_metre = 1.f}", 1),
@@ -167,8 +168,8 @@ def plants(root):
       ("the bounce trace's thickness in metres", BOUNCE_TRACE, "(LB.units_per_metre + 0.02f * distance)", "(1.f + 0.02f * distance)"),
       ("the bounce trace's thickness as thin as its constant", BOUNCE_TRACE, "LB.thickness * (LB.units_per_metre + 0.02f * distance)",
        "LB.thickness * LB.units_per_metre * (1.f + 0.02f * distance)"),
-      ("the reflections' quarter metre", MARCH, "0.25f * SI.units_per_metre + 0.02f", "0.25f + 0.02f"),
-      ("the reflections' share at the scale too", MARCH, "(0.25f * SI.units_per_metre + 0.02f * (hit_distance))", "(SI.units_per_metre * (0.25f + 0.02f * (hit_distance)))"),
+      ("the reflections' quarter metre", MARCH, "+ 0.25f * SI.units_per_metre", "+ 0.25f"),
+      ("the reflections' share at the scale too", MARCH, "(0.02f * (hit_distance) + 0.25f * SI.units_per_metre)", "(SI.units_per_metre * (0.02f * (hit_distance) + 0.25f))"),
   ]
   found += [(f"not so: {what}", path, text, "") for what, path, text, _ in LINES]
   for game in GAMES:
