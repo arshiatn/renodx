@@ -508,8 +508,9 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
         note_failure(std::format("a constant buffer of {} bytes (0x{:08X})", bytes, static_cast<uint32_t>(result)));
       }
     };
-    make_buffer(settings_bytes, &objects.settings);
-    make_buffer(sizeof(internal::HistoryConstants), &objects.history_motion);
+    // std::addressof: ComPtr's own & would release the kept buffer first.
+    make_buffer(settings_bytes, std::addressof(objects.settings));
+    make_buffer(sizeof(internal::HistoryConstants), std::addressof(objects.history_motion));
     // The shaders read these from the settings: without their shaders or targets the game's AO.
     if (!bitmask || !objects.settings || !objects.history_motion || (own_targets && !upsample) || (history_step && !resolve)
         || (own_targets && filtered && !denoise)) {

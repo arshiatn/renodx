@@ -2707,7 +2707,7 @@ static void TestKept() {
         // The game's device lost its place to another: nothing is known of that one's context.
         ComPtr<ID3D11Device> other_device;
         ComPtr<ID3D11DeviceContext> other_context;
-        Require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, other_device.GetAddressOf(), nullptr,
+        Require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, other_device.GetAddressOf(), nullptr,
                                             other_context.GetAddressOf())), "another device");
         const auto known = om::internal::KnownSlots(other_context.Get());
         seen.wrong += static_cast<size_t>(std::popcount(known.views) + std::popcount(known.buffers));
