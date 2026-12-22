@@ -210,6 +210,12 @@ void CheckScaledLevels(Runner* runner) {
   Check(least > BAR, std::format("L4 control, one level for all maps: {:.2f} to {:.2f} levels off", least, columns[8].largest));
 }
 
+void CheckCutOut(Runner* runner) {
+  const auto columns = Columns(runner->Run("CutOut", 2, 1, 2), 2);
+  Check(columns[0].largest <= 1e-5, std::format("L5 a mesh and a leaf hit where their colour maps are empty at the hit's level: {:.1e} off the finest level's colour", columns[0].largest));
+  Check(columns[1].largest > 1e-5, std::format("L5 control, the hit's level alone: {:.2f} off", columns[1].largest));
+}
+
 void CheckGuards(Runner* runner) {
   const auto numbers = runner->Run("Guards", 13, 1, 1);
   constexpr float BAR = 0.25f + 1e-5f;
@@ -281,6 +287,7 @@ int main(int argc, char** argv) {
   CheckConversion(&runner);
   CheckLevels(&runner);
   CheckScaledLevels(&runner);
+  CheckCutOut(&runner);
   CheckGuards(&runner);
   CheckShine(&runner);
   CheckNormals(&runner);

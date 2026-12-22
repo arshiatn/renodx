@@ -18,8 +18,8 @@
 // this with it), before it includes this file, and the struct's methods after it. They read its own bindings:
 //   float4 Sample(uint map, float3 place, float unit_level);  MATERIAL_MAP_* through MaterialSampler, wrapped or clamped as the
 //                                           game's own sampler does; place.z: an array's slice, for MaterialTexture; unit_level:
-//                                           MaterialUnitLevel of the UV this map is read at, for MaterialLimitLevel. Where there
-//                                           is nothing to read: MaterialMissing
+//                                           MaterialUnitLevel of the UV this map is read at, for MaterialLimitLevel
+//                                           (MATERIAL_FINEST: its finest). Where there is nothing to read: MaterialMissing
 //   float4 BlendScale(uint index);          a register of the texture-blend families' constants: texture_scale,
 //   float4 BlendConstant(uint index);       texture_blend_PS
 
@@ -91,9 +91,12 @@ static const float3 MATERIAL_LUMINANCE = float3(0.2126f, 0.7152f, 0.0722f);
 static const float MATERIAL_CODE = 1.f / 255.f;
 
 // A colour is divided by its alpha as the game does, but a hit reads both at the cone's level, where holes and leaf are mixed: near
-// 0 the quotient is white or no number. [OURS: the game divides at the level it cuts at, so never by less than its cut-off; NVIDIA
+// 0 the quotient is white or no number. The guard behind MaterialColour: a ray without an alpha test, or a texture whose finest
+// level is not on the card. [OURS: the game divides at the level it cuts at, so never by less than its cut-off; NVIDIA
 // has no such division.]
 static const float MATERIAL_LEAST_ALPHA = 4.f / 255.f;
+
+static const float MATERIAL_FINEST = -100.f;  // no texture is this large
 
 float MaterialLog2(float x) { return log2(clamp(x, 1.175494351e-38f, 3.402823466e+38f)); }
 
@@ -214,6 +217,20 @@ MaterialPoint MaterialUnpack(uint form, MaterialWords words, float3 weights, flo
 
 // ---- The layers
 
+float MaterialCutOff(uint form);
+
+// A colour map of a form. The ray was stopped by the finest level, where the hit is solid; the hit's own level can be see-through
+// there: most of the game's cut-outs have one bit of alpha and are black in their holes. Under the cut-off the game shows no texel
+// and divides by no alpha, so there the finest level is read. [OURS, the maintainer's yes: RTXPT tests the finest level too and
+// reads the colour at the cone's (DonutBridgeCommon.hlsli:121), but its colours are not black where they are cut.] Not for sails
+// and the units without a clip: this map does not cut them.
+float4 MaterialColour(MATERIAL_INPUTS inputs, uint form, uint map, float2 uv, float level) {
+  const uint kind = form & MATERIAL_KIND;
+  const float4 texel = inputs.Sample(map, float3(uv, 0.f), level);
+  if (texel.a >= MaterialCutOff(form) || kind == MATERIAL_KIND_SAIL || (kind == MATERIAL_KIND_UNIT && (form & MATERIAL_NO_CLIP) != 0u)) return texel;
+  return inputs.Sample(map, float3(uv, 0.f), MATERIAL_FINEST);
+}
+
 // The game's fire over a colour and its alpha, in FireWeight's words. `fire_form`: which of its UVs.
 float4 MaterialBurn(MATERIAL_INPUTS inputs, uint fire_form, float4 colour, float2 uv, float level, float burn, float time, inout FireInputs fire) {
   const float2 fire_uv = FireUv(fire_form, uv);
@@ -292,7 +309,7 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
 
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
-  const float4 diffuse = inputs.Sample(MATERIAL_MAP_DIFFUSE, float3(uv, 0.f), hit.level);
+  const float4 diffuse = MaterialColour(inputs, form, MATERIAL_MAP_DIFFUSE, uv, hit.level);
   float3 colour = diffuse.rgb;
   float alpha = diffuse.a;
   const bool unlit = (form & MATERIAL_UNLIT) != 0u;
@@ -459,8 +476,8 @@ MaterialDecoded MaterialDecodeTree(MATERIAL_INPUTS inputs, uint form, MaterialDr
   const bool leaf = (form & MATERIAL_KIND) == MATERIAL_KIND_LEAF;
   const float2 uv = hit.uv.xy;
   const float burn = hit.instance[0].z;
-  const float4 diffuse = inputs.Sample(MATERIAL_MAP_DIFFUSE, float3(uv, 0.f), hit.level);
-  const float4 burnt = inputs.Sample(MATERIAL_MAP_BURNT, float3(uv, 0.f), hit.level);
+  const float4 diffuse = MaterialColour(inputs, form, MATERIAL_MAP_DIFFUSE, uv, hit.level);
+  const float4 burnt = MaterialColour(inputs, form, MATERIAL_MAP_BURNT, uv, hit.level);
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
   decoded.fire_form = leaf ? FIRE_LEAF : FIRE_BRANCH;
@@ -524,8 +541,8 @@ MaterialDecoded MaterialDecodeTree(MATERIAL_INPUTS inputs, uint form, MaterialDr
 MaterialDecoded MaterialDecodeGrass(MATERIAL_INPUTS inputs, uint form, MaterialDraw draw, MaterialFrame frame, MaterialPoint hit) {
   const float2 uv = hit.uv.xy;
   const float burn = saturate(hit.instance[0].x);
-  const float4 diffuse = inputs.Sample(MATERIAL_MAP_DIFFUSE, float3(uv, 0.f), hit.level);
-  const float4 burnt = inputs.Sample(MATERIAL_MAP_BURNT, float3(uv, 0.f), hit.level);
+  const float4 diffuse = MaterialColour(inputs, form, MATERIAL_MAP_DIFFUSE, uv, hit.level);
+  const float4 burnt = MaterialColour(inputs, form, MATERIAL_MAP_BURNT, uv, hit.level);
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
   decoded.specular = 1.f;
@@ -572,7 +589,7 @@ MaterialDecoded MaterialDecodeBillboard(MATERIAL_INPUTS inputs, uint form, Mater
   float2 at = hit.uv.xy + float2(view, 0.f);
   if (pattern < hit.uv.w) at.x = hit.uv.x + (tdd ? frac(view + 0.255f) : view + 0.25f);
   const float burn = tdd ? ((pattern < hit.instance[0].w) ? 1.f : 0.f) : hit.instance[0].w;
-  const float4 colour = lerp(inputs.Sample(MATERIAL_MAP_DIFFUSE, float3(at, 0.f), hit.level), inputs.Sample(MATERIAL_MAP_BURNT, float3(at, 0.f), hit.level), burn);
+  const float4 colour = lerp(MaterialColour(inputs, form, MATERIAL_MAP_DIFFUSE, at, hit.level), MaterialColour(inputs, form, MATERIAL_MAP_BURNT, at, hit.level), burn);
   const float3 bent = 2.f * inputs.Sample(MATERIAL_MAP_TREE_NORMALS, float3(at, 0.f), hit.level).xyz - 1.f;
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
@@ -656,7 +673,7 @@ MaterialDecoded MaterialDecodeBlend(MATERIAL_INPUTS inputs, uint form, MaterialF
 MaterialDecoded MaterialDecodeSimple(MATERIAL_INPUTS inputs, uint form, MaterialDraw draw, MaterialFrame frame, MaterialPoint hit) {
   const uint kind = form & MATERIAL_KIND;
   const float2 uv = hit.uv.xy;
-  const float4 diffuse = inputs.Sample(MATERIAL_MAP_DIFFUSE, float3(uv, 0.f), hit.level);
+  const float4 diffuse = MaterialColour(inputs, form, MATERIAL_MAP_DIFFUSE, uv, hit.level);
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
   decoded.alpha = diffuse.a;

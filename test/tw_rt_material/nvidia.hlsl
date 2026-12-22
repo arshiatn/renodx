@@ -17,15 +17,21 @@
 
 #include "../../src/games/twattila/rt_material_forms.h"
 
-// No maps but the colour maps, one texel all over.
+// No maps but the colour maps, one texel all over, and another at the finest level.
 static float4 test_texel = 0.f;
+static float4 test_finest = 0.f;
 struct TestInputs {
-  float4 Sample(uint map, float3 place, float unit_level) { return (map == MATERIAL_MAP_DIFFUSE || map == MATERIAL_MAP_BURNT) ? test_texel : 0.f; }
+  float4 Sample(uint map, float3 place, float unit_level);
   float4 BlendScale(uint index) { return 0.f; }
   float4 BlendConstant(uint index) { return 0.f; }
 };
 #define MATERIAL_INPUTS TestInputs
 #include "../../src/games/twattila/dlaa_helper/rt_material.hlsli"
+
+float4 TestInputs::Sample(uint map, float3 place, float unit_level) {
+  if (map != MATERIAL_MAP_DIFFUSE && map != MATERIAL_MAP_BURNT) return 0.f;
+  return unit_level == MATERIAL_FINEST ? test_finest : test_texel;
+}
 
 cbuffer Test : register(b0) {
   uint test_seed;
@@ -230,8 +236,30 @@ void Guards(uint3 id : SV_DispatchThreadID) {
   if (id.x == 0u) hit.instance[0].w = 1000.5f;  // its fade
   TestInputs inputs;
   test_texel = MATERIAL_CODE;
+  test_finest = MATERIAL_CODE;
   const float3 colour = MaterialDecode(inputs, form, draw, (MaterialFrame)0, hit).colour;
   test_results[id.x] = any(isnan(colour)) ? 1e9f : max(colour.r, max(colour.g, colour.b));
+}
+
+// A mesh whose shader divides by its alpha and a leaf, solid where the finest level says it, hit at a level that is empty and black
+// there. 2 numbers a hit: how far off the finest level's colour; the CONTROL's, the texel of the hit's level.
+[numthreads(2, 1, 1)]
+void CutOut(uint3 id : SV_DispatchThreadID) {
+  test_finest = float4(0.2f, 0.4f, 0.6f, 1.f);
+  MaterialDraw draw = (MaterialDraw)0;
+  for (uint i = 0u; i < 3u; ++i) draw.tints[i] = 1.f;
+  MaterialPoint hit = (MaterialPoint)0;
+  hit.uv.z = 1.f;
+  hit.normal = float3(0.f, 1.f, 0.f);
+  hit.across = float3(1.f, 0.f, 0.f);
+  hit.along = float3(0.f, 0.f, 1.f);
+  hit.level = 3.f;
+  if (id.x == 0u) hit.instance[0].w = 1000.5f;  // its fade
+  TestInputs inputs;
+  const uint form = MATERIAL_CUTS | (id.x == 0u ? (MATERIAL_KIND_RIGID | MATERIAL_DIVIDES) : MATERIAL_KIND_LEAF);
+  const float3 colour = MaterialDecode(inputs, form, draw, (MaterialFrame)0, hit).colour;
+  test_results[id.x * 2u] = any(isnan(colour)) ? 1e9f : Largest(colour, test_finest.rgb);
+  test_results[id.x * 2u + 1u] = Largest(test_texel.rgb, test_finest.rgb);
 }
 
 float3 Hemisphere(inout uint state) {

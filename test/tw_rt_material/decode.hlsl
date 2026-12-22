@@ -75,7 +75,7 @@ static uint read_maps[3u * READS];
 static float3 read_places[3u * READS];
 
 float4 TestInputs::Sample(uint map, float3 place, float unit_level) {
-  if (mutant == MUTANT_LEVELS && reads < READS) {
+  if (mutant == MUTANT_LEVELS && reads < READS && unit_level != MATERIAL_FINEST) {
     read_maps[decode_pass * READS + reads] = map;
     read_places[decode_pass * READS + reads] = float3(place.xy, unit_level);
     ++reads;
