@@ -13,20 +13,20 @@
 //               that writes the changed rows;
 //   ue_joined   the same, one draw for all objects of a mesh;
 //   ue_static   ue_423 with a stream that isn't dynamic (what the claim about it says).
-// The helper is a stand-in with its rules (dlaa_helper/rt_d3d12.hpp): a still mesh stays until it is not drawn for 300 frames, one
-// captured again under its key is replaced; dynamic ones are the frame's alone. Judged each frame, the triangles in the rays' scene
-// against those drawn (corners within 5 mm):
-//   A  every drawn triangle is in the scene (4.23: but in the first LATE_FRAMES of a movement);
+// The helper is a stand-in with its rules (tw_rays_stand_in.hpp). Judged each frame, the triangles in the rays' scene against those drawn
+// (corners within 5 mm):
+//   A  every drawn triangle is in the scene;
 //   B  nothing else is, but objects not drawn now where they were drawn last (a removed one's are told);
-//   C  what stands is captured once: none in a frame where only the camera, the draws' order or the drawn set changes;
-//   F  fence pieces swapping in and out of view: none that stands loses its still mesh; with Remix's distance from rest some do;
+//   C  a mesh is captured once: none in a frame where only the camera, the draws' order, the drawn set or an object's place changes, or
+//      another object of a known mesh comes into view;
+//   F  fence pieces swapping in and out of view: none that stands is lost; with Remix's distance from rest some are;
 //   G  a new scene's still triangles a frame within the budget and one mesh, all in soon after;
 //   H  told: the CPU's cost a constant buffer write and a still draw.
 // Built with PLACES_BASE against a tree without Host::object_engine (run.ps1 -Base) the faults themselves are judged: a copy that comes
 // into view after its mesh was captured alone is missing whole, in every style but the two whose number stream is dynamic (each
 // of their draws is captured in every frame); what moved is left at its old place.
-// Faults to plant (run.ps1 -Tree; each must FAIL): a place not compared (A), the other constants not compared (A), no still mesh leaves
-// the scene (B), a new copy never takes a gone one's place (B).
+// Faults to plant (run.ps1 -Tree; each must FAIL): a place not compared (A), the other constants not compared (A), a mesh's build rows
+// not written (A), a new copy never takes a gone one's place (B), a mesh's end not told (B), an older read-back's rows over newer (A).
 // tests.exe [marked]: marked: the draws of a thing that moves are marked dynamic, as a host with a rule of its own does.
 #include <windows.h>
 #include <d3d11.h>
@@ -48,82 +48,7 @@
 
 #include "../tw_device.hpp"
 
-#include "src/games/twattila/dlaa_bridge.hpp"
-
-// The helper's stand-in, in place of the two calls that would start and ask the real one.
-namespace twattila::dlaa_bridge {
-struct TestScene {
-  using Corner = std::array<float, 3>;
-  using Triangle = std::array<Corner, 3>;
-  struct Still {
-    uint64_t drawn = 0;
-    std::vector<Triangle> triangles;
-  };
-  std::map<uint64_t, Still> still;
-  std::vector<Triangle> moving;
-  uint64_t frame = 0;
-  uint32_t still_captures = 0;  // this frame's, with triangles
-  uint32_t still_triangles = 0;
-  uint32_t moving_triangles = 0;
-  bool read = true;  // the vertices, not the counts alone
-};
-static TestScene test_scene;
-
-template <typename... Rest>
-bool PrepareForTest(ID3D11Device*, UINT, UINT, Rest...) {
-  return true;
-}
-
-inline bool TraceSceneForTest(ID3D11DeviceContext* context, const TraceRequest& request) {
-  ++test_scene.frame;
-  test_scene.moving.clear();
-  test_scene.still_captures = 0;
-  test_scene.still_triangles = 0;
-  test_scene.moving_triangles = 0;
-  D3D11_TEXTURE2D_DESC desc = {};
-  bridge.rt_vertices.texture->GetDesc(&desc);
-  desc.Usage = D3D11_USAGE_STAGING;
-  desc.BindFlags = 0;
-  desc.MiscFlags = 0;
-  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-  Microsoft::WRL::ComPtr<ID3D11Device> device;
-  static Microsoft::WRL::ComPtr<ID3D11Texture2D> staging;
-  context->GetDevice(device.GetAddressOf());
-  if (!staging && FAILED(device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()))) return false;
-  D3D11_MAPPED_SUBRESOURCE mapped = {};
-  if (test_scene.read) {
-    context->CopyResource(staging.Get(), bridge.rt_vertices.texture.Get());
-    if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
-  }
-  for (const RtCapture& capture : request.captures) {
-    std::vector<TestScene::Triangle> triangles;
-    for (uint32_t first = 0; test_scene.read && first + 2 < capture.vertex_count; first += 3) {
-      TestScene::Triangle triangle;
-      for (uint32_t corner = 0; corner < 3; ++corner) {
-        const uint32_t vertex = capture.first_vertex + first + corner;
-        std::memcpy(triangle[corner].data(), static_cast<const uint8_t*>(mapped.pData) + (size_t{vertex / RT_TRANSFER_WIDTH} * mapped.RowPitch)
-                                                 + (size_t{vertex % RT_TRANSFER_WIDTH} * 16), 12);
-      }
-      if (!std::isnan(triangle[0][0])) triangles.push_back(triangle);
-    }
-    if ((capture.flags & RT_DYNAMIC) != 0) {
-      test_scene.moving_triangles += capture.vertex_count / 3;
-      test_scene.moving.insert(test_scene.moving.end(), triangles.begin(), triangles.end());
-    } else {
-      if (!triangles.empty() || !test_scene.read) {
-        ++test_scene.still_captures;
-        test_scene.still_triangles += capture.vertex_count / 3;
-      }
-      test_scene.still[capture.key] = {.drawn = test_scene.frame, .triangles = std::move(triangles)};
-    }
-  }
-  if (test_scene.read) context->Unmap(staging.Get(), 0);
-  for (const uint64_t key : request.drawn) {
-    if (const auto mesh = test_scene.still.find(key); mesh != test_scene.still.end()) mesh->second.drawn = test_scene.frame;
-  }
-  return true;
-}
-}  // namespace twattila::dlaa_bridge
+#include "../tw_rays_stand_in.hpp"
 
 #define Prepare PrepareForTest
 #define TraceScene TraceSceneForTest
@@ -163,10 +88,9 @@ constexpr std::array<const char*, STYLES> NAMES = {"cry_own", "cry_one", "cry_po
 constexpr UINT TARGET_SIZE = 64;
 constexpr UINT TRIANGLES = 6;
 constexpr UINT CORNERS = TRIANGLES * 3;
-constexpr UINT MESHES = 7;
+constexpr UINT MESHES = 8;
 constexpr UINT OBJECT_ROWS = 35;
 constexpr UINT MAX_OBJECTS = 4096;
-constexpr uint32_t LATE_FRAMES = 4;  // Unreal 4.23: the place comes back from the card
 
 constexpr const char* SHADERS = R"(
 cbuffer PER_INSTANCE : register(b1) { float4 ObjWorldMatrix[3]; float4 BendInfo; }
@@ -176,11 +100,14 @@ float4 cry(float3 position : POSITION) : SV_Position {
   const float4 world = float4(dot(ObjWorldMatrix[0], local), dot(ObjWorldMatrix[1], local), dot(ObjWorldMatrix[2], local), 1.f);
   return float4(dot(g_VS_ViewProjMatr[0], world), dot(g_VS_ViewProjMatr[1], world), dot(g_VS_ViewProjMatr[2], world), dot(g_VS_ViewProjMatr[3], world));
 }
+struct Moving { float4 clip : SV_Position; float4 motion : TEXCOORD0; };
+Moving cry_moving(float3 position : POSITION) { const Moving moving = {cry(position), g_VS_ViewProjMatr[0]}; return moving; }
 float4 cry_near(float3 position : POSITION) : SV_Position {
   const float4 local = float4(position, 1.f);
   const float4 world = float4(dot(ObjWorldMatrix[0], local), dot(ObjWorldMatrix[1], local), dot(ObjWorldMatrix[2], local), 1.f);
   return float4(dot(g_VS_ViewProjZeroMatr[0], world), dot(g_VS_ViewProjZeroMatr[1], world), dot(g_VS_ViewProjZeroMatr[2], world), dot(g_VS_ViewProjZeroMatr[3], world));
 }
+Moving cry_near_moving(float3 position : POSITION) { const Moving moving = {cry_near(position), g_VS_ViewProjZeroMatr[0]}; return moving; }
 cbuffer View : register(b0) { float4 view[137]; }
 cbuffer Primitive : register(b1) { float4 primitive[35]; }
 cbuffer Loose : register(b2) { float4 loose[8]; }
@@ -322,10 +249,13 @@ class Game {
       core::internal::ForgetScene();
     }
     test_scene = {.read = true};
-    vertex_code_ = Compile((scene_buffer_ ? "ue_scene" : (unreal_ ? "ue" : (style == CRY_OWN ? "cry" : "cry_near"))), "vs_5_0");
-    device_.native->CreateVertexShader(vertex_code_->GetBufferPointer(), vertex_code_->GetBufferSize(), nullptr, vertex_shader_.ReleaseAndGetAddressOf());
-    hash_ = renodx::utils::hash::ComputeCRC32(static_cast<const uint8_t*>(vertex_code_->GetBufferPointer()), vertex_code_->GetBufferSize());
-    Created(vertex_code_.Get(), reshade::api::pipeline_subobject_type::vertex_shader, vertex_shader_.Get());
+    const std::string entry = (scene_buffer_ ? "ue_scene" : (unreal_ ? "ue" : (style == CRY_OWN ? "cry" : "cry_near")));
+    for (size_t moving = 0; moving < vertex_shaders_.size(); ++moving) {
+      vertex_code_ = Compile((entry + ((moving != 0 && !unreal_) ? "_moving" : "")).c_str(), "vs_5_0");
+      device_.native->CreateVertexShader(vertex_code_->GetBufferPointer(), vertex_code_->GetBufferSize(), nullptr, vertex_shaders_[moving].ReleaseAndGetAddressOf());
+      hashes_[moving] = renodx::utils::hash::ComputeCRC32(static_cast<const uint8_t*>(vertex_code_->GetBufferPointer()), vertex_code_->GetBufferSize());
+      Created(vertex_code_.Get(), reshade::api::pipeline_subobject_type::vertex_shader, vertex_shaders_[moving].Get());
+    }
     const auto pixel_code = Compile("pixel", "ps_5_0");
     device_.native->CreatePixelShader(pixel_code->GetBufferPointer(), pixel_code->GetBufferSize(), nullptr, pixel_shader_.ReleaseAndGetAddressOf());
     const auto compute_code = Compile("scatter", "cs_5_0");
@@ -394,6 +324,10 @@ class Game {
     }
   }
 
+  void Bend(size_t index, float by) {
+    objects[index].bend += by;
+  }
+
   void Move(size_t index, const Vector& by, float turn) {
     Object& object = objects[index];
     for (size_t axis = 0; axis < 3; ++axis) object.place[axis] += by[axis];
@@ -427,7 +361,7 @@ class Game {
     for (const size_t index : order) {
       if (objects[index].exists && objects[index].drawn) draws.push_back(index);
     }
-    if (style_ == UE_JOINED) std::ranges::stable_sort(draws, {}, [&](size_t index) { return objects[index].mesh; });
+    if (style_ == UE_JOINED) std::ranges::stable_sort(draws, {}, [&](size_t index) { return std::pair{objects[index].mesh, objects[index].bend}; });
     if (scene_buffer_) {
       std::vector<uint32_t> numbers;
       for (const size_t index : draws) numbers.push_back(objects[index].number);
@@ -437,7 +371,6 @@ class Game {
     context_->IASetInputLayout(layout_.Get());
     context_->IASetIndexBuffer(index_buffer_.Get(), DXGI_FORMAT_R16_UINT, 0);
     context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    context_->VSSetShader(vertex_shader_.Get(), nullptr, 0);
     context_->PSSetShader(pixel_shader_.Get(), nullptr, 0);
     context_->OMSetRenderTargets(1, target_.GetAddressOf(), depth_.Get());
     std::vector<TestScene::Triangle> wanted;
@@ -447,12 +380,15 @@ class Game {
     capture_ticks = 0;
     for (size_t at = 0; at < draws.size();) {
       size_t joined = 1;
-      while (style_ == UE_JOINED && at + joined < draws.size() && objects[draws[at + joined]].mesh == objects[draws[at]].mesh) ++joined;
+      const auto same = [&](const Object& other) { return other.mesh == objects[draws[at]].mesh && other.bend == objects[draws[at]].bend; };
+      while (style_ == UE_JOINED && at + joined < draws.size() && same(objects[draws[at + joined]])) ++joined;
       Object& object = objects[draws[at]];
       Bind(&object, at);
       action::CommandContext<action::DrawIndexedArguments> command = {
           .cmd_list = &cmd_list_, .arguments = {.index_count = CORNERS, .instance_count = static_cast<uint32_t>(joined)}};
-      core::SceneShader shader = {.hash = hash_};
+      const size_t moving = (object.moves ? 1 : 0);
+      context_->VSSetShader(vertex_shaders_[moving].Get(), nullptr, 0);
+      core::SceneShader shader = {.hash = hashes_[moving]};
       shader.dynamic = marked_ && object.moves;
       QueryPerformanceCounter(&began);
       core::internal::Capture(command, shader);
@@ -708,9 +644,6 @@ class Game {
       if (style_ != CRY_OWN || !object->written) Write(own, rows.data(), sizeof(rows));
       object->written = true;
     }
-    if (unreal_ && object->bend != loose_bend_) {
-      loose_bend_ = object->bend;
-    }
     if (unreal_) {
       std::array<std::array<float, 4>, 8> loose = {};
       loose[5][2] = object->bend * 100.f;
@@ -725,10 +658,7 @@ class Game {
   }
 
   void Judge(const std::vector<TestScene::Triangle>& wanted, const std::vector<size_t>& owners, Counts* counts) {
-    std::vector<TestScene::Triangle> scene = test_scene.moving;
-    for (const auto& [key, mesh] : test_scene.still) {
-      if (mesh.drawn + 300 >= test_scene.frame) scene.insert(scene.end(), mesh.triangles.begin(), mesh.triangles.end());
-    }
+    std::vector<TestScene::Triangle> scene = twattila::dlaa_bridge::SceneTriangles();
     const auto take = [&](const TestScene::Triangle& triangle) {
       const auto found = std::ranges::find_if(scene, [&](const TestScene::Triangle& other) {
         for (size_t corner = 0; corner < 3; ++corner) {
@@ -767,11 +697,10 @@ class Game {
   bool scene_buffer_ = false;
   bool watched_ = true;
   uint64_t frame_ = 0;
-  uint32_t hash_ = 0;
+  std::array<uint32_t, 2> hashes_ = {};
   size_t turn_ = 0;
-  float loose_bend_ = 0.f;
   ComPtr<ID3DBlob> vertex_code_;
-  ComPtr<ID3D11VertexShader> vertex_shader_;
+  std::array<ComPtr<ID3D11VertexShader>, 2> vertex_shaders_;  // of a moving object: CryEngine's gives its motion, too
   ComPtr<ID3D11PixelShader> pixel_shader_;
   ComPtr<ID3D11ComputeShader> scatter_;
   ComPtr<ID3D11InputLayout> layout_;
@@ -800,7 +729,6 @@ void Play(Game* game, Style style, bool marked) {
   game->Begin(style, marked);
   game->eye = {0.f, -30.f, 6.f};
   game->yaw = 0.f;
-  const bool late = style >= UE_423;
   std::printf("--- %s%s\n", NAMES[style], marked ? ", movers marked dynamic" : "");
   game->Add({.name = "a column", .mesh = 0, .place = {-6.f, 0.f, 0.f}});
   game->Add({.name = "a small column of its mesh", .mesh = 0, .place = {-9.f, 3.f, 0.f}, .scale = 0.5f});
@@ -813,76 +741,86 @@ void Play(Game* game, Style style, bool marked) {
   size_t fence = 0;
   for (int piece = 0; piece < 10; ++piece) fence = game->Add({.name = "a fence", .mesh = 5, .place = {-10.f + (2.f * static_cast<float>(piece)), 12.f, 0.f}});
   std::array<size_t, 2> pipes = {};
+  size_t flag = 0;
   if (style >= UE_421) {
+    flag = game->Add({.name = "a flag", .mesh = 7, .place = {9.f, 14.f, 0.f}});
     pipes[0] = game->Add({.name = "a pipe", .mesh = 6, .place = {-6.f, 14.f, 0.f}});
     pipes[1] = game->Add({.name = "a pipe of its place, bent otherwise", .mesh = 6, .place = {-6.f, 14.f, 0.f}, .bend = 1.5f, .drawn = false});
   }
   std::mt19937 random(5);
   uint32_t last_missing = 0;  // in the frame after them
-  // `count` frames: their worst counts. `starts`: a movement starts in them; `stands`: nothing new is drawn.
-  const auto frames = [&](const char* what, uint32_t count, bool starts, bool stands, const auto& each) {
+  // `count` frames: their worst counts. `captures`: the still meshes to be captured in them (-1: not judged), nothing captured as moving.
+  const auto frames = [&](const char* what, uint32_t count, int captures, const auto& each) {
     Counts worst;
     uint32_t still = 0;
     uint32_t moving = 0;
     uint32_t bad_frames = 0;
     std::string names;
     for (uint32_t index = 0; index < count; ++index) {
-      each();
+      each(index);
       const Counts counts = game->Frame();
-      const bool judged = !(late && starts && index < LATE_FRAMES);
       if (counts.missing > worst.missing) names = game->missing_names;
-      if (judged) {
-        CHECK_FIX(counts.missing == 0);  // A
-        CHECK_FIX(counts.extra == 0);    // B
-      }
+      CHECK_FIX(counts.missing == 0);  // A
+      CHECK_FIX(counts.extra == 0);    // B
       bad_frames += (counts.missing != 0 || counts.extra != 0) ? 1 : 0;
       worst.missing = std::max(worst.missing, counts.missing);
       worst.extra = std::max(worst.extra, counts.extra);
       still += counts.still;
       moving += counts.moving;
     }
-    if (stands) CHECK_FIX(still == 0 && moving == 0);  // C
+    if (captures >= 0) CHECK_FIX(still == static_cast<uint32_t>(captures) && moving == 0);  // C
     last_missing = game->Frame().missing;
     CHECK_FIX(last_missing == 0);
     std::printf("%-60s %2u frames: missing %3u, extra %3u at most, %2u frames wrong; %3u still captures, %4.1f triangles moving a frame%s%s\n", what, count,
                 worst.missing, worst.extra, bad_frames, still, double(moving) / count, names.empty() ? "" : "; missing: ", names.c_str());
     return still;
   };
-  frames("the first frames", 14, false, false, [] {});
-  frames("the scene stands", 5, false, true, [] {});
+  // Unreal 4.23's first rows come back from the card: a cart that moved since then.
+  const uint32_t meshes = (style >= UE_421 ? 8 : 6);
+  const uint32_t first = frames("the first frames, the cart moves in the second", 14, -1, [&](uint32_t index) {
+    if (index == 1) game->Move(cart, {0.3f, 0.f, 0.f}, 0.f);
+  });
+  CHECK_FIX(first == meshes);
+  frames("the scene stands", 5, 0, [](uint32_t) {});
   game->objects[second_wall].drawn = true;
   // The first wall was captured alone (Ryse's lane found it: tw_ryse_movers' line TOLD).
-  frames("a second wall comes into view, the first was captured alone", 12, false, false, [] {});
+  frames("a second wall comes into view, the first was captured alone", 12, 0, [](uint32_t) {});
   const bool every_frame = style == UE_423 || style == UE_JOINED;  // today: their stream is dynamic
   CHECK_BASE((last_missing != 0 && game->missing_names.find("a second wall") != std::string::npos) != every_frame);
   if (style >= UE_421) {
     game->objects[pipes[1]].drawn = true;
-    frames("a second pipe, by its constants alone", 12, false, false, [] {});
+    frames("a second pipe, by its constants alone", 12, 1, [](uint32_t) {});
   }
-  frames("the camera moves", 20, false, true, [&] {
+  frames("the camera moves", 20, 0, [&](uint32_t) {
     game->eye[0] += 0.31f;
     game->eye[1] += 0.17f;
     game->yaw += 0.01f;
   });
-  frames("the draws' order and the drawn set change", 20, false, true, [&] {
+  frames("the draws' order and the drawn set change", 20, 0, [&](uint32_t) {
     std::ranges::shuffle(game->order, random);
     for (size_t piece = fence - 9; piece <= fence; ++piece) game->objects[piece].drawn = random() % 2 == 0;
   });
   for (size_t piece = fence - 9; piece <= fence; ++piece) game->objects[piece].drawn = true;
-  frames("all drawn again", 3, false, true, [] {});
+  frames("all drawn again", 3, 0, [](uint32_t) {});
   float speed = 0.f;
-  frames("a crate, a cart and a door move", 14, true, false, [&] {
+  frames("a crate, a cart and a door move", 14, 0, [&](uint32_t) {
     speed = std::min(speed + 0.15f, 0.6f);
     game->Move(crate, {-speed * 0.3f, 0.f, 0.f}, 0.f);
     game->Move(cart, {speed, 0.1f, 0.f}, 0.02f);
     game->Move(door, {}, 0.05f);
   });
-  const uint32_t stopped = frames("they stop", 14, false, false, [&] { game->eye[0] -= 0.2f; });
-  CHECK_FIX(stopped == 3);
+  frames("they stop", 14, 0, [&](uint32_t) { game->eye[0] -= 0.2f; });
   CHECK_BASE((last_missing != 0 && game->missing_names.find("a cart") != std::string::npos) != every_frame);
-  frames("they stand", 5, false, true, [] {});
+  if (style >= UE_421) {
+    // Each bend another mesh: SHAPE_CHANGES of them captured as still ones, then each frame's alone, the last one once it hangs still.
+    const uint32_t bent = frames("a flag waves by its constants", 20, -1, [&](uint32_t) { game->Bend(flag, 0.03f); });
+    CHECK_FIX(bent <= 5);
+    const uint32_t hung = frames("it hangs still", 70, -1, [](uint32_t) {});
+    CHECK_FIX(hung == 1);
+    frames("the scene stands", 5, 0, [](uint32_t) {});
+  }
   speed = 0.f;
-  frames("the cart rolls back to its first place", 18, true, false, [&] {
+  frames("the cart rolls back to its first place", 18, 0, [&](uint32_t) {
     const Object& moving = game->objects[cart];
     const Vector left = {3.f - moving.place[0], 5.f - moving.place[1], 0.f};
     const float distance = std::sqrt((left[0] * left[0]) + (left[1] * left[1]));
@@ -890,18 +828,19 @@ void Play(Game* game, Style style, bool marked) {
     const float share = (distance <= speed ? 1.f : speed / distance);
     game->Move(cart, {left[0] * share, left[1] * share, 0.f}, -moving.turn * share);
   });
-  frames("and stops there", 14, false, false, [] {});
+  frames("and stops there", 14, 0, [](uint32_t) {});
   game->Remove(crate);
   const size_t crate_last = game->objects[crate].last.size();
   const Counts gone = game->Frame();
   std::printf("a crate is removed: %zu triangles of it still cast (told: up to 300 frames, as in every game); others missing %u, extra %u\n", crate_last, gone.missing, gone.extra);
+  CHECK_FIX(gone.missing == 0 && gone.extra == 0);
   game->Add({.name = "a wall built where nothing stood", .mesh = 1, .place = {-9.f, 6.f, 0.f}});
-  frames("a wall is built, in the crate's buffer", 14, true, false, [&] { game->eye[0] += 0.1f; });
-  frames("the scene stands", 5, false, true, [] {});
+  frames("a wall is built, in the crate's buffer", 14, 0, [&](uint32_t) { game->eye[0] += 0.1f; });
+  frames("the scene stands", 5, 0, [](uint32_t) {});
 }
 
 #ifndef PLACES_BASE
-// F: `pieces` of a fence 2 m apart, each frame a random few out of view; how many that never moved lost their still mesh to another
+// F: `pieces` of a fence 2 m apart, each frame a random few out of view; how many that never moved were taken for another
 // piece that came into view. `rest`: they stood long enough for START_DISTANCE; else Remix's distance holds.
 uint32_t Fence(bool rest) {
   constexpr uint32_t PIECES = 40;
@@ -910,9 +849,7 @@ uint32_t Fence(bool rest) {
   places::Copies copies;
   std::vector<bool> seen(PIECES, true);
   uint32_t lost = 0;
-  uint64_t made = 0;
   for (uint64_t frame = 1000; frame < 1000 + FRAMES; ++frame) {
-    std::vector<uint64_t> added;
     for (uint32_t piece = 0; piece < PIECES; ++piece) {
       if (random() % 10 == 0) seen[piece] = !seen[piece];
       if (!seen[piece]) continue;
@@ -921,16 +858,11 @@ uint32_t Fence(bool rest) {
         copy->drawn_frame = frame;
         continue;
       }
-      added.push_back(++made);
-      copies.list.push_back({.place = place, .key = made, .first_frame = (rest ? 0 : frame), .drawn_frame = frame});
+      copies.list.push_back({.place = place, .first_frame = frame, .drawn_frame = frame});
     }
-    for (const uint64_t key : added) {
-      const auto copy = std::ranges::find(copies.list, key, &places::Copy::key);
-      const auto* gone = places::FindMoved(&copies, copy->place, frame, frame - 1, false);
-      if (gone == nullptr) continue;
-      ++lost;
-      copies.list.erase(copies.list.begin() + (gone - copies.list.data()));
-    }
+    lost += places::EndFrame(&copies, frame, frame - 1);
+    // As after RESTED_FRAMES, or never at rest.
+    for (places::Copy& copy : copies.list) copy.first_frame = (rest ? 0 : frame);
   }
   return lost;
 }
@@ -960,7 +892,7 @@ int main(int argc, char** argv) {
       game.Frame(false);
       ticks += game.capture_ticks;
     }
-    std::printf("H %-9s a still draw: %.0f ns (600 objects, %u still captures, %u moving triangles in the last frame)\n", NAMES[style],
+    std::printf("H %-9s a still draw: %.0f ns (600 objects of 5 meshes, %u still captures, %u moving triangles in the last frame)\n", NAMES[style],
                 double(ticks) * 1e9 / double(frequency.QuadPart) / (40.0 * 600.0), test_scene.still_captures, test_scene.moving_triangles);
   }
 #ifndef PLACES_BASE
@@ -971,10 +903,10 @@ int main(int argc, char** argv) {
   // F.
   const uint32_t lost_ours = Fence(true);
   const uint32_t lost_remix = Fence(false);
-  std::printf("F fence pieces that lost their still mesh in 400 frames: %u; with Remix's distance from rest: %u\n", lost_ours, lost_remix);
+  std::printf("F fence pieces that stand and were lost in 400 frames: %u; with Remix's distance from rest: %u\n", lost_ours, lost_remix);
   CHECK(lost_ours == 0);
   CHECK(lost_remix > 0);
-  // G: 1500 objects at once under a budget of 30 meshes a frame (its own numbers told).
+  // G: 1500 meshes at once (Unreal's, each bent otherwise) under a budget of 30 a frame (its own numbers told).
   {
     places::Budget budget;
     budget.Begin(1, 1.0 / 60.0, true);
@@ -983,9 +915,10 @@ int main(int argc, char** argv) {
     CHECK(budget.room == 500000);
     budget.Begin(32, 10.0, false);
     CHECK(budget.room == 1500000);
-    game.Begin(CRY_ONE, false);
+    game.Begin(UE_421, false);
     for (int index = 0; index < 1500; ++index) {
-      game.Add({.name = "an object", .mesh = static_cast<UINT>(index % 5), .place = {static_cast<float>(index % 40) * 2.f, static_cast<float>(index / 40) * 2.f, 0.f}});
+      game.Add({.name = "an object", .mesh = static_cast<UINT>(index % 5), .place = {static_cast<float>(index % 40) * 2.f, static_cast<float>(index / 40) * 2.f, 0.f},
+                .bend = 0.001f * static_cast<float>(index)});
     }
     test_scene.read = false;
     uint32_t most = 0;
@@ -995,13 +928,13 @@ int main(int argc, char** argv) {
     for (; frames < 200 && captured < 1500; ++frames) {
       {
         const std::unique_lock lock(core::internal::runtime.mutex);
-        core::internal::runtime.still_budget.room = ROOM;
+        core::internal::runtime.mesh_budget.room = ROOM;
       }
       const Counts counts = game.Frame(false);
       most = std::max(most, test_scene.still_triangles);
       captured += counts.still;
     }
-    std::printf("G 1500 objects, room for %u triangles a frame: %u at most in one, all in after %u frames\n", ROOM, most, frames);
+    std::printf("G 1500 meshes, room for %u triangles a frame: %u at most in one, all in after %u frames\n", ROOM, most, frames);
     CHECK(most <= ROOM + TRIANGLES);
     CHECK(captured == 1500);
     CHECK(frames <= (1500 * TRIANGLES / ROOM) + 2);

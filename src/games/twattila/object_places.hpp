@@ -54,22 +54,24 @@ struct Engine {
   // The vertex shaders' other constant buffers shape the mesh too (Unreal: a spline's bends, a cluster's first instance): an object
   // is one with their content, too. CryEngine's are rewritten with things that don't.
   bool other_constants = false;
+  // An object has another vertex shader while it moves (CryEngine: one that gives its motion, too): no part of its mesh.
+  bool moving_shaders = false;
   // Unreal 4.23: the objects' rows in the structured buffer t0, `OBJECT_ROWS` an object, its number in a stream of the draw; the
   // compute shader that writes the changed rows there (t0 the rows, t1 their numbers, b0[1].w their count, u0 that buffer).
   uint32_t scatter_shader = 0;
 };
-constexpr Engine CRYENGINE = {.matrix = "ObjWorldMatrix", .camera_relative = "g_VS_ViewProjZeroMatr"};
+constexpr Engine CRYENGINE = {.matrix = "ObjWorldMatrix", .camera_relative = "g_VS_ViewProjZeroMatr", .moving_shaders = true};
 constexpr Engine UNREAL_4_21 = {.metres = 0.01f, .other_constants = true};
 constexpr Engine UNREAL_4_23 = {.metres = 0.01f, .other_constants = true, .scatter_shader = 0x0F4690B3u};
 
 struct Place {
   std::array<float, 3> position = {};  // metres
-  std::array<float, 9> axes = {};
-  uint64_t shape = 0;  // Engine::other_constants' content
+  std::array<float, 9> axes = {};      // the matrix's rows, without the place
+  uint64_t shape = 0;                  // Engine::other_constants' content
 };
 
-// The same place: within a millimetre and what a float holds that far out (a place from the camera is a sum of two), each axis
-// within a ten-thousandth of its length (a millimetre at ten metres).
+// The same place: within a millimetre and what a float holds that far out (a place from the camera is a sum of two), the matrix
+// within a ten-thousandth of its scale (a millimetre at ten metres).
 inline bool SamePlace(const Place& first, const Place& second) {
   constexpr float MILLIMETRE = 0.001f;
   constexpr float AXIS = 0.0001f;
@@ -96,18 +98,33 @@ inline float DistanceSquared(const Place& first, const Place& second) {
   return sum;
 }
 
-// One object of a mesh.
+// An object's rows as the helper's rt_place reads them: rows 0-2 in four texels.
+constexpr uint32_t ROW_TEXELS = 4;
+using Rows = std::array<float, ROW_TEXELS * 4>;
+inline Rows PlaceRows(const Place& place) {
+  Rows rows = {};
+  for (size_t row = 0; row < place.position.size(); ++row) {
+    std::copy_n(place.axes.begin() + (row * 3), 3, rows.begin() + (row * 4));
+    rows[(row * 4) + 3] = place.position[row];
+  }
+  return rows;
+}
+
+// One object.
 struct Copy {
   Place place;
-  uint64_t key = 0;          // its still mesh's in the rays' scene
-  uint64_t first_frame = 0;  // drawn first
-  uint64_t drawn_frame = 0;  // drawn last
-  uint64_t moved_frame = 0;  // seen at another place last (0: never)
+  uint64_t mesh = 0;           // its mesh's key in the rays' scene
+  uint64_t first_frame = 0;    // drawn first
+  uint64_t drawn_frame = 0;    // drawn last
+  uint64_t moved_frame = 0;    // came to another place last (0: never)
+  uint64_t changed_frame = 0;  // came in another shape last
+  uint32_t changes = 0;        // in a row
 };
-// The objects drawn with one mesh. A frame draws them in about the last one's order: the next one is looked for from `next`.
+// The objects of one mesh in all its shapes. A frame draws them in about the last one's order: the next one is looked for from `next`.
 struct Copies {
   std::vector<Copy> list;
   size_t next = 0;
+  std::vector<uint64_t> placed;  // the meshes the last frame placed, sorted
 };
 
 // How far an object goes in a frame at most, metres (Remix's uniqueObjectDistance: 300 units). [OURS] from rest less, once it stood
@@ -116,9 +133,17 @@ struct Copies {
 constexpr float MOVE_DISTANCE = 3.f;
 constexpr float START_DISTANCE = 0.5f;
 constexpr uint64_t RESTED_FRAMES = 60;
-// [OURS] an object that moved is captured every frame as skinned ones are, and for this long after it stopped: our captures are world
-// positions, so it has no matrix to change (Remix moves the instance alone); a pause of a few frames then costs no still mesh.
-constexpr uint64_t SETTLE_FRAMES = 8;
+// [OURS] an object not drawn stays that long (the helper's RECENT_FRAMES, every other mesh's): these engines leave out what stands behind
+// a wall, and its shadow can lie where the player looks. Remix's keep 1 frame in view (rtx_options.h:631) and turn such culling off.
+constexpr uint64_t KEPT_FRAMES = 300;
+// [OURS] an object whose shape changes in SHAPE_CHANGES frames in a row (wind by a constant) is captured every frame as a skinned one,
+// until its shape held for SHAPE_FRAMES: it is a new mesh each time, Remix's input has no such thing.
+constexpr uint32_t SHAPE_CHANGES = 4;
+constexpr uint64_t SHAPE_FRAMES = 64;
+
+inline bool ChangesShape(const Copy& copy, uint64_t frame) {
+  return copy.changes >= SHAPE_CHANGES && copy.changed_frame + SHAPE_FRAMES > frame;
+}
 
 inline Copy* FindPlace(Copies* copies, const Place& place) {
   const size_t count = copies->list.size();
@@ -134,16 +159,13 @@ inline Copy* FindPlace(Copies* copies, const Place& place) {
   return nullptr;
 }
 
-// The object that now stands at `place`: the nearest one not drawn yet in `frame` but in `last_frame` (the last traced one). `moving`:
-// among those already seen moving, else among the ones that stood.
-inline Copy* FindMoved(Copies* copies, const Place& place, uint64_t frame, uint64_t last_frame, bool moving) {
+// The object that stands at `place` now: the nearest one not drawn in `frame` but in `last_frame` (EndFrame's last) within its reach.
+inline Copy* FindMoved(Copies* copies, const Place& place, uint64_t frame, uint64_t last_frame) {
   Copy* nearest = nullptr;
   float nearest_distance = 0.f;
   for (Copy& copy : copies->list) {
-    const bool moves = copy.moved_frame != 0 && copy.moved_frame + SETTLE_FRAMES > frame;
-    if (moves != moving || copy.drawn_frame == frame || copy.drawn_frame < last_frame) continue;
-    const bool rested = !moves && std::max(copy.first_frame, copy.moved_frame) + RESTED_FRAMES <= frame;
-    const float reach = (rested ? START_DISTANCE : MOVE_DISTANCE);
+    if (copy.drawn_frame == frame || copy.drawn_frame < last_frame) continue;
+    const float reach = (std::max(copy.first_frame, copy.moved_frame) + RESTED_FRAMES > frame ? MOVE_DISTANCE : START_DISTANCE);
     const float distance = DistanceSquared(copy.place, place);
     if (distance > reach * reach || (nearest != nullptr && distance >= nearest_distance)) continue;
     nearest = &copy;
@@ -152,7 +174,43 @@ inline Copy* FindMoved(Copies* copies, const Place& place, uint64_t frame, uint6
   return nearest;
 }
 
-// The triangles of new still meshes a frame may take: Remix's BLAS build budget (rtx_blas_build_budget.h:51-72: 30 million a second,
+// The one at `place` whose shape changes, in whatever shape; null: none.
+inline Copy* FindChanging(Copies* copies, Place place, uint64_t frame) {
+  const auto found = std::ranges::find_if(copies->list, [&](const Copy& copy) {
+    if (!ChangesShape(copy, frame) || copy.drawn_frame == frame) return false;
+    place.shape = copy.place.shape;
+    return SamePlace(copy.place, place);
+  });
+  return (found != copies->list.end() ? &*found : nullptr);
+}
+
+// A frame's draws are all known: the objects drawn for the first time in `frame` that are ones that went (FindMoved) take their history,
+// the old ones end; so do those not drawn for KEPT_FRAMES. How many moved.
+inline uint32_t EndFrame(Copies* copies, uint64_t frame, uint64_t last_frame) {
+  uint32_t moved = 0;
+  for (size_t index = 0; index < copies->list.size(); ++index) {
+    if (copies->list[index].first_frame != frame) continue;
+    const Copy* gone = FindMoved(copies, copies->list[index].place, frame, last_frame);
+    if (gone == nullptr) continue;
+    Copy& copy = copies->list[index];
+    copy.first_frame = gone->first_frame;
+    copy.moved_frame = frame;
+    if (gone->place.shape != copy.place.shape) {
+      copy.changes = (gone->changed_frame + 2 > frame ? gone->changes : 0) + 1;
+      copy.changed_frame = frame;
+    }
+    ++moved;
+    const auto at = static_cast<size_t>(gone - copies->list.data());
+    copies->list.erase(copies->list.begin() + static_cast<ptrdiff_t>(at));
+    if (at < index) {
+      --index;
+    }
+  }
+  std::erase_if(copies->list, [&](const Copy& copy) { return copy.drawn_frame + KEPT_FRAMES < frame; });
+  return moved;
+}
+
+// The triangles of new meshes a frame may take: Remix's BLAS build budget (rtx_blas_build_budget.h:51-72: 30 million a second,
 // by the frame's time within 1/240 to 1/20 s, four times as many for 30 frames after a cut), so a new scene comes in over a few frames
 // and no frame waits for all of it. The mesh that reaches it still goes in, however large.
 struct Budget {
@@ -196,10 +254,8 @@ struct Source {
 // What a draw's object is told apart by; `read` false: it isn't known, and the draw is taken as before.
 struct Object {
   bool read = false;
+  bool unsure = false;  // not read, its rows are on their way back (Unreal 4.23): the draw is this frame's alone
   bool apart = false;  // its instances are objects of their own: each a draw of its own
-  // Its place comes back from the graphics card (Unreal 4.23), so it is where the object stood up to a few frames ago, or where the
-  // last one with its number did: a new object is captured every frame at first (as one that moves), a still one once its place stays.
-  bool late = false;
   Place place;
   uint32_t number_slot = UINT32_MAX;  // the vertex slot of the objects' numbers: no part of the mesh
   uint32_t vertex_slots = UINT32_MAX;  // the slots the input layout reads
@@ -216,6 +272,9 @@ constexpr uint32_t PLACE_BYTES = PLACE_ROWS * 16;
 constexpr uint32_t MAX_OBJECT_BYTES = 1024;
 constexpr uint32_t LOOSE_BYTES = 512;
 constexpr uint32_t MAX_NUMBER_BYTES = 64 * 1024;
+// The scatter's inputs are kept from the start on, twice what the last one used (half as much again a frame later when it used
+// less): after a new scene the game's buffers stay megabytes large, a frame's changes are a few objects.
+constexpr size_t SCATTER_BYTES = 16 * 1024;
 // Objects of a whole read-back taken over in a frame.
 constexpr uint32_t OBJECTS_A_FRAME = 4096;
 constexpr uint32_t SCATTER_THREADS = 64;
@@ -229,10 +288,12 @@ struct Content {
 };
 struct ObjectRow {
   std::array<float, 16> rows = {};
+  uint64_t scatter = 0;  // which one wrote it
   bool valid = false;
 };
 struct Table {
   std::vector<ObjectRow> objects;
+  uint32_t coming = 0;  // scatters being read back: what they wrote isn't known yet
   bool whole_asked = false;
 };
 struct Layout {
@@ -248,14 +309,17 @@ static std::unordered_map<uint64_t, Content> contents;
 static std::unordered_map<uint64_t, Table> tables;  // by the objects' buffer
 static std::unordered_map<uint64_t, Layout> layouts;
 static std::unordered_map<uint32_t, Source> sources;
+static uint64_t scatters = 0;  // so far
 static std::atomic_uint64_t copied_bytes = 0;
+static std::atomic_uint32_t read_back = 0;
 
-// The copies of the scatter's inputs (or a whole buffer) on their way back, in the order they were made: a later one's rows win.
+// The copies of a scatter's inputs, or of a whole buffer, on their way back, in the order they were made.
 struct Readback {
   ComPtr<ID3D11Buffer> staging;
   uint64_t target = 0;
-  uint32_t groups = 0;  // 0: the whole buffer
-  uint32_t objects = 0;
+  uint64_t scatter = 0;  // the last one it holds
+  bool whole = false;
+  uint32_t objects = 0;  // the whole buffer's, else the scatter's rows
   uint32_t taken = 0;
 };
 static std::mutex readback_mutex;  // before `mutex`
@@ -469,7 +533,7 @@ inline Source Analyse(std::span<const uint8_t> code) {
   return source;
 }
 
-// The scatter's dispatch, or the whole of a buffer whose rows were written before: their copy on its way to the CPU. False: not made.
+// A scatter's inputs, or the whole of a buffer whose rows were written before: their copy on its way to the CPU. False: not made.
 inline bool AskReadback(ID3D11DeviceContext* native, Readback readback, UINT bytes, const auto& copy) {
   {
     const std::unique_lock lock(readback_mutex);
@@ -493,6 +557,7 @@ inline bool AskReadback(ID3D11DeviceContext* native, Readback readback, UINT byt
   copy(readback.staging.Get());
   const std::unique_lock lock(readback_mutex);
   readbacks.push_back(std::move(readback));
+  read_back.fetch_add(1, std::memory_order_relaxed);
   return true;
 }
 
@@ -504,21 +569,36 @@ inline uint64_t ResourceOf(ID3D11View* view) {
   return reinterpret_cast<uint64_t>(resource.Get());
 }
 
-inline void TakeObject(Table* table, uint32_t object, uint32_t row, const float* values) {
+// A row `scatter` wrote, unless a later one's is here.
+inline void TakeRow(Table* table, uint32_t object, uint32_t row, const float* values, uint64_t scatter) {
   if (object >= table->objects.size()) {
     table->objects.resize(std::bit_ceil(object + 1u));
   }
-  std::copy_n(values, 4, table->objects[object].rows.begin() + (size_t{row} * 4));
-  table->objects[object].valid = table->objects[object].valid || row == PLACE_ROWS - 1;
+  ObjectRow& taken = table->objects[object];
+  if (taken.scatter > scatter) return;
+  std::copy_n(values, 4, taken.rows.begin() + (size_t{row} * 4));
+  taken.scatter = scatter;
+  taken.valid = taken.valid || row == PLACE_ROWS - 1;
+}
+
+inline void TakeScatter(Table* table, const float* values, const uint32_t* numbers, uint32_t count, uint64_t scatter) {
+  constexpr uint32_t LAST_ROW = 1u << 26;
+  for (uint32_t row = 0; row < count; ++row) {
+    if (numbers[row] % OBJECT_ROWS < PLACE_ROWS && numbers[row] < LAST_ROW) {
+      TakeRow(table, numbers[row] / OBJECT_ROWS, numbers[row] % OBJECT_ROWS, values + (size_t{row} * 4), scatter);
+    }
+  }
 }
 
 }  // namespace internal
 
-// The engine's scatter of changed object rows is dispatched (`groups` of its threads): what it writes, read back. Not `wanted` (no
-// rays) or without room: the buffer's rows are not known any more, and read whole when a draw asks for one.
+// The engine's scatter of changed object rows is dispatched (`groups` of its threads): what it writes, from the copies of what the game
+// put into its inputs, else read back. Not `wanted` (no rays) or without room: the buffer's rows are not known any more, and read
+// whole when a draw asks for one.
 inline void Scattered(ID3D11DeviceContext* native, uint32_t groups, bool wanted) {
   using namespace internal;
   constexpr UINT CONSTANTS_BYTES = 32;
+  constexpr size_t COUNT_AT = 28;
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> inputs;
   ComPtr<ID3D11UnorderedAccessView> output;
   ComPtr<ID3D11Buffer> constants;
@@ -545,19 +625,52 @@ inline void Scattered(ID3D11DeviceContext* native, uint32_t groups, bool wanted)
     if (FAILED(resource.As(&buffers[input]))) return;
     buffers[input]->GetDesc(&descs[input]);
   }
-  const UINT rows = std::min({groups * SCATTER_THREADS, descs[0].ByteWidth / 16, descs[1].ByteWidth / 4});
-  const bool asked = AskReadback(native, {.target = target, .groups = groups, .objects = rows}, CONSTANTS_BYTES + (rows * 20), [&](ID3D11Buffer* staging) {
+  constexpr std::array<size_t, 2> ROW_BYTES = {16, 4};
+  const UINT room = std::min({groups * SCATTER_THREADS, descs[0].ByteWidth / 16, descs[1].ByteWidth / 4});
+  uint64_t scatter = 0;
+  {
+    const std::unique_lock lock(mutex);
+    scatter = ++scatters;
+    uint32_t count = room;
+    const auto counted = contents.find(reinterpret_cast<uint64_t>(constants.Get()));
+    bool kept = counted != contents.end() && counted->second.valid && counted->second.bytes.size() >= CONSTANTS_BYTES;
+    if (kept) {
+      std::memcpy(&count, counted->second.bytes.data() + COUNT_AT, sizeof(count));
+      count = std::min(count, room);
+    }
+    std::array<const std::byte*, 2> bytes = {};
+    for (size_t input = 0; input < buffers.size(); ++input) {
+      Content& content = contents[reinterpret_cast<uint64_t>(buffers[input].Get())];
+      const size_t used = count * ROW_BYTES[input];
+      kept = kept && content.valid && content.bytes.size() >= used;
+      bytes[input] = content.bytes.data();
+    }
+    if (kept) {
+      TakeScatter(&tables[target], reinterpret_cast<const float*>(bytes[0]), reinterpret_cast<const uint32_t*>(bytes[1]), count, scatter);
+    }
+    for (size_t input = 0; input < buffers.size(); ++input) {
+      Content& content = contents[reinterpret_cast<uint64_t>(buffers[input].Get())];
+      const size_t before = content.bytes.size();
+      content.bytes.resize(std::min<size_t>(descs[input].ByteWidth, std::max({SCATTER_BYTES, count * ROW_BYTES[input] * 2, before / 2})));
+      content.valid = content.valid && content.bytes.size() <= before;
+    }
+    if (kept) return;
+  }
+  const bool asked = AskReadback(native, {.target = target, .scatter = scatter, .objects = room}, CONSTANTS_BYTES + (room * 20), [&](ID3D11Buffer* staging) {
     const auto range = [](UINT bytes) { return D3D11_BOX{.left = 0, .top = 0, .front = 0, .right = bytes, .bottom = 1, .back = 1}; };
     const D3D11_BOX count = range(CONSTANTS_BYTES);
-    const D3D11_BOX numbers = range(rows * 4);
-    const D3D11_BOX values = range(rows * 16);
+    const D3D11_BOX numbers = range(room * 4);
+    const D3D11_BOX values = range(room * 16);
     native->CopySubresourceRegion(staging, 0, 0, 0, 0, constants.Get(), 0, &count);
     native->CopySubresourceRegion(staging, 0, CONSTANTS_BYTES, 0, 0, buffers[0].Get(), 0, &values);
-    native->CopySubresourceRegion(staging, 0, CONSTANTS_BYTES + (rows * 16), 0, 0, buffers[1].Get(), 0, &numbers);
+    native->CopySubresourceRegion(staging, 0, CONSTANTS_BYTES + (room * 16), 0, 0, buffers[1].Get(), 0, &numbers);
   });
   if (!asked) {
     forget();
+    return;
   }
+  const std::unique_lock lock(mutex);
+  ++tables[target].coming;
 }
 
 // The rows that are back from the graphics card, without a wait. Once a frame, on the immediate context's thread.
@@ -569,32 +682,34 @@ inline void TakeReadbacks(ID3D11DeviceContext* native) {
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     const HRESULT result = native->Map(readback.staging.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
     if (result == DXGI_ERROR_WAS_STILL_DRAWING) return;
-    bool whole = true;
-    if (SUCCEEDED(result)) {
-      const auto* bytes = static_cast<const std::byte*>(mapped.pData);
-      const auto* values = reinterpret_cast<const float*>(bytes + (readback.groups != 0 ? 32 : 0));
+    bool done = true;
+    {
       const std::unique_lock lock(mutex);
-      Table& table = tables[readback.target];
-      if (readback.groups != 0) {
-        const auto* numbers = reinterpret_cast<const uint32_t*>(values + (size_t{readback.objects} * 4));
-        const uint32_t count = std::min(reinterpret_cast<const uint32_t*>(bytes)[7], readback.objects);
-        for (uint32_t row = 0; row < count; ++row) {
-          if (numbers[row] % OBJECT_ROWS < PLACE_ROWS && numbers[row] < (1u << 26)) {
-            TakeObject(&table, numbers[row] / OBJECT_ROWS, numbers[row] % OBJECT_ROWS, values + (size_t{row} * 4));
-          }
-        }
-      } else {
+      // A buffer that went, or whose rows were given up since: nothing of it.
+      const auto table = tables.find(readback.target);
+      if (table != tables.end() && FAILED(result)) {
+        tables.erase(table);
+      } else if (table != tables.end() && !readback.whole) {
+        const auto* bytes = static_cast<const std::byte*>(mapped.pData);
+        const auto* values = reinterpret_cast<const float*>(bytes + 32);
+        TakeScatter(&table->second, values, reinterpret_cast<const uint32_t*>(values + (size_t{readback.objects} * 4)),
+                    std::min(reinterpret_cast<const uint32_t*>(bytes)[7], readback.objects), readback.scatter);
+        table->second.coming -= std::min(table->second.coming, 1u);
+      } else if (table != tables.end()) {
+        const auto* values = static_cast<const float*>(mapped.pData);
         const uint32_t end = std::min(readback.taken + OBJECTS_A_FRAME, readback.objects);
         for (; readback.taken < end; ++readback.taken) {
           for (uint32_t row = 0; row < PLACE_ROWS; ++row) {
-            TakeObject(&table, readback.taken, row, values + (((size_t{readback.taken} * OBJECT_ROWS) + row) * 4));
+            TakeRow(&table->second, readback.taken, row, values + (((size_t{readback.taken} * OBJECT_ROWS) + row) * 4), readback.scatter);
           }
         }
-        whole = end == readback.objects;
+        done = end == readback.objects;
       }
     }
-    native->Unmap(readback.staging.Get(), 0);
-    if (!whole) return;
+    if (SUCCEEDED(result)) {
+      native->Unmap(readback.staging.Get(), 0);
+    }
+    if (!done) return;
     if (spare_staging.size() < MAX_READBACKS) {
       spare_staging.push_back(std::move(readback.staging));
     }
@@ -656,6 +771,7 @@ inline Object ReadObject(ID3D11DeviceContext* native, ID3D11DeviceContext1* nati
   UINT offset = 0;
   std::array<float, 16> rows = {};
   bool whole_wanted = false;
+  uint64_t scatter = 0;
   {
     std::unique_lock lock(mutex);
     if (const auto layout = layouts.find(reinterpret_cast<uint64_t>(bound_layout.Get())); layout != layouts.end()) {
@@ -680,6 +796,7 @@ inline Object ReadObject(ID3D11DeviceContext* native, ID3D11DeviceContext1* nati
       if (first && desc.Usage != D3D11_USAGE_IMMUTABLE && desc.ByteWidth <= MAX_NUMBER_BYTES) {
         content->second.bytes.resize(desc.ByteWidth);  // kept from its next write on
       }
+      object.unsure = !content->second.valid && !content->second.bytes.empty();
       if (!content->second.valid) return object;
       const auto number = [&](UINT instance) {
         const size_t at = offset + (size_t{stride} * (first_instance + instance));
@@ -690,13 +807,15 @@ inline Object ReadObject(ID3D11DeviceContext* native, ID3D11DeviceContext1* nati
       const uint32_t object_number = number(0);
       for (UINT instance = 1; instance < instances && !object.apart; ++instance) object.apart = number(instance) != object_number;
       if (object.apart) return object;
-      const auto table = tables.find(objects_buffer);
-      if (table == tables.end() || object_number >= table->second.objects.size() || !table->second.objects[object_number].valid) {
-        whole_wanted = !std::exchange(tables[objects_buffer].whole_asked, true);
+      Table& table = tables[objects_buffer];
+      if (object_number < table.objects.size() && table.objects[object_number].valid) {
+        rows = table.objects[object_number].rows;
+        object.unsure = table.coming != 0;
       } else {
-        rows = table->second.objects[object_number].rows;
+        object.unsure = true;
+        whole_wanted = !std::exchange(table.whole_asked, true);
+        scatter = scatters;
       }
-      object.read = table != tables.end() && object_number < table->second.objects.size() && table->second.objects[object_number].valid;
     }
     uint64_t mixed = 14695981039346656037ull;
     for (const Source::Other& other : source.others) {
@@ -719,14 +838,13 @@ inline Object ReadObject(ID3D11DeviceContext* native, ID3D11DeviceContext1* nati
     if (ComPtr<ID3D11Buffer> buffer; SUCCEEDED(resource.As(&buffer))) {
       D3D11_BUFFER_DESC desc = {};
       buffer->GetDesc(&desc);
-      AskReadback(native, {.target = objects_buffer, .objects = desc.ByteWidth / 16 / OBJECT_ROWS}, desc.ByteWidth, [&](ID3D11Buffer* staging) {
+      AskReadback(native, {.target = objects_buffer, .scatter = scatter, .whole = true, .objects = desc.ByteWidth / 16 / OBJECT_ROWS}, desc.ByteWidth, [&](ID3D11Buffer* staging) {
         const D3D11_BOX all = {.left = 0, .top = 0, .front = 0, .right = desc.ByteWidth, .bottom = 1, .back = 1};
         native->CopySubresourceRegion(staging, 0, 0, 0, 0, buffer.Get(), 0, &all);
       });
     }
   }
-  if (source.kind == Source::Kind::OBJECT_BUFFER && !object.read) return object;
-  object.late = source.kind == Source::Kind::OBJECT_BUFFER;
+  if (object.unsure) return object;
   if (engine->matrix != nullptr) {
     for (size_t row = 0; row < 3; ++row) {
       std::copy_n(rows.begin() + (row * 4), 3, object.place.axes.begin() + (row * 3));
@@ -738,8 +856,9 @@ inline Object ReadObject(ID3D11DeviceContext* native, ID3D11DeviceContext1* nati
       for (size_t axis = 0; axis < camera.size(); ++axis) object.place.position[axis] += camera[axis];
     }
   } else {
+    // Its rows are what each axis becomes: the matrix's columns.
     for (size_t row = 0; row < 3; ++row) {
-      std::copy_n(rows.begin() + (row * 4), 3, object.place.axes.begin() + (row * 3));
+      for (size_t axis = 0; axis < 3; ++axis) object.place.axes[(row * 3) + axis] = rows[(axis * 4) + row];
       object.place.position[row] = rows[12 + row] * engine->metres;
     }
   }
