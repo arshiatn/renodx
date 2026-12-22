@@ -1283,6 +1283,14 @@ int main(int argc, char** argv) {
         {"all of them compared", "bool operator==(const SharcFill&) const = default;", "bool operator==(const SharcFill& other) const { return scene_scale == other.scene_scale; }"},
         {"a camera cut empties it", "      if ((di_flags & dlaa_bridge::RT_DI_RESET) != 0) {\n        ClearSharc();\n", "      if ((di_flags & dlaa_bridge::RT_DI_RESET) != 0) {\n"},
         {"a new buffer starts empty", "sharc_buffers_[index].Get() != kept) {\n            ClearSharc();\n", "sharc_buffers_[index].Get() != kept) {\n"},
+        {"the resolve waits for the update", "            list->ResourceBarrier(1, &uav_barrier);\n            list->SetPipelineState(sharc_resolve_pipeline_.Get());\n",
+         "            list->SetPipelineState(sharc_resolve_pipeline_.Get());\n"},
+        {"the readers wait for the resolve", "            list->Dispatch(SHARC_ENTRIES / SHARC_RESOLVE_THREADS, 1, 1);\n            list->ResourceBarrier(1, &uav_barrier);\n",
+         "            list->Dispatch(SHARC_ENTRIES / SHARC_RESOLVE_THREADS, 1, 1);\n"},
+        {"every request for the cache is noted", "        if (sharc) {\n          sharc_asked_frame_ = frame;\n        }\n", ""},
+        {"the memory goes back after the last request, not after a clear", "        if (sharc_buffers_[0] && frame - sharc_asked_frame_ > 1u) {\n",
+         "        if (!sharc && sharc_buffers_[0] && frame - sharc_frame_ > 1u) {\n"},
+        {"a later request reads at the size its first one filled with", "        if (sharc_frame_ == frame) {\n          constants.sharc_scene_scale = sharc_fill_.scene_scale;\n", "        if (sharc_frame_ == frame) {\n"},
         {"a new scene gives the buffers back", "    if (version >= 24 && shared.rt_kept_frames == 1) {\n      for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {\n", "    if (version >= 24 && shared.rt_kept_frames == 1) {\n"},
     };
     const auto broken = [&](const std::string& text) {

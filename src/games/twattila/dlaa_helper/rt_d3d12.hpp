@@ -3391,6 +3391,7 @@ class RtScene12 {
       }
     }
     std::apply([&](const auto&... field) { (std::memcpy(&(this->*field.second), fields[field.first].data(), sizeof(this->*field.second)), ...); }, RecordedFields());
+    sharc_asked_frame_ = sharc_frame_;
     // A dropped SHaRC table: its recorded frame would skip the cold table's update at that frame.
     if (sharc_dropped) {
       sharc_frame_ = UINT32_MAX;
@@ -7719,7 +7720,11 @@ class RtScene12 {
           ready->readback.Reset();
         }
 #endif
-        if (!sharc && sharc_buffers_[0] && frame - sharc_frame_ > 1u) {
+        if (sharc) {
+          sharc_asked_frame_ = frame;
+        }
+        // The memory goes back two frames after the last request for the cache. Not by sharc_frame_: a clear moves that one.
+        if (sharc_buffers_[0] && frame - sharc_asked_frame_ > 1u) {
           for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {
             if (buffer) releases_.push_back({.value = own_value_ + 1, .resource = std::move(buffer)});
           }
@@ -19273,7 +19278,8 @@ class RtScene12 {
   // Not the census's SHARC_SENTINEL: a census that reads this read the buffers, not its own unwritten read-back.
   static constexpr UINT SHARC_DIRTY = 0x5A5A5A5Au;
 #endif
-  uint32_t sharc_frame_ = UINT32_MAX;
+  uint32_t sharc_frame_ = UINT32_MAX;  // the last update's
+  uint32_t sharc_asked_frame_ = 0;     // the last request's that asked for the cache
   std::string sharc_failed_;  // why there is none
   // rt_sharc.hlsli SHARC_CAPACITY (2^22; the CONTROL_SHARC_ENTRIES_21 control 2^21) and rt_sharc_resolve.hlsl's group:
   // sharc_buffers_ are 160 MiB at 2^22 (keys 32, sums 64, resolved 64), 80 MiB more than at 2^21. SHaRC's own resolve
