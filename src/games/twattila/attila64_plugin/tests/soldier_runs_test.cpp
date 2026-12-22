@@ -580,15 +580,15 @@ void SetMerged(bool merged) {
   state.sets_merge = merged;
   Copy();
 }
-// Another party's prefetch at both loops' tops, here with real loads: the list's entry 4 parts ahead and the first byte
-// of that part, then the prefetch, the game's bytes and the way back. The code stands in place of the driver, which no
-// test calls.
-void SetReadsAhead(bool reads_ahead) {
+// Another party's prefetch at both loops' tops: the list's entry 4 parts ahead and, with `loads`, the first byte of that
+// part as a real load, then the prefetch, the game's bytes and the way back. The code stands in place of the driver,
+// which no test calls.
+void SetReadsAhead(bool reads_ahead, bool loads = true) {
   struct Top {
     size_t place;  // of soldier_runs::LOOP_TOPS
     std::vector<uint8_t> code;
   };
-  const std::array<Top, 2> tops = {{
+  std::array<Top, 2> tops = {{
       // mov rdi, [rsp+0xc8]; mov rdi, [rdi+8]; mov rdi, [rdi+rbx*8+0x20]; cmp byte [rdi], 0; prefetcht0 [rdi]
       {0, {0x48, 0x8b, 0xbc, 0x24, 0xc8, 0x00, 0x00, 0x00, 0x48, 0x8b, 0x7f, 0x08, 0x48, 0x8b, 0x7c, 0xdf, 0x20, 0x80, 0x3f, 0x00,
            0x0f, 0x18, 0x0f}},
@@ -600,7 +600,8 @@ void SetReadsAhead(bool reads_ahead) {
     *reinterpret_cast<uint8_t*>(from) = 0xe9;
     Put(reinterpret_cast<void*>(from), 1, static_cast<int32_t>(to - (from + 5)));
   };
-  for (const Top& top : tops) {
+  for (Top& top : tops) {
+    if (!loads) top.code.erase(top.code.end() - 6, top.code.end() - 3);  // the cmp
     const soldier_runs::CodePlace& place = soldier_runs::LOOP_TOPS[top.place];
     std::memcpy(reinterpret_cast<void*>(uintptr_t{place.address}), place.bytes.data(), place.length);
     if (reads_ahead) {
@@ -1570,15 +1571,39 @@ void TestCheck(Workers* workers) {
 // bytes behind the write task, with the row and without it. The draw list is a traced frame's (a tab separated file:
 // shader pair, mesh, triangles, parts of each draw, in order). Every part is written by the other threads before each
 // frame, so the drawing thread finds it as it does in the game. The functions around the loop are empty.
+// The parts and the ring fit into a 96 MB cache, where the game has a whole frame between the two. The colder blocks
+// (information, no bar) come closer: other memory read and written by all threads between the parts' writing and the
+// write task, a write-combined ring, and a prefetch 4 parts ahead at the top of the game's loop, as with PerfFix. The
+// amount of other memory comes from the write phase alone, never from the loop's time: at 13 threads the game's drawing
+// thread spends 0.75 to 0.94 ms in the soldiers' tasks (12-20 rides), 0.12 to 0.15 ms of it in List Warm's sweep. With
+// 64 MB the bench reads 0.84 and 0.14 ms. 0 and 32 MB are under the range, 128 and 256 MB over it, 96 and 192 MB inside
+// it with a longer sweep (0.17 ms).
 constexpr size_t BENCH_PART_STRIDE = 0x10c;  // the game's blocks
 constexpr size_t BENCH_RECORD_BYTES = 120;
 constexpr uint32_t BENCH_FRAMES = 400;
 constexpr uint32_t BENCH_WARM_UP = 50;
+constexpr uint32_t COLDER_FRAMES = 100;
+constexpr uint32_t COLDER_WARM_UP = 20;
+constexpr size_t COLDER_OTHER_MB = 64;
+struct BenchBlock {
+  bool every_part_a_head;
+  bool colder;
+  uint32_t threads;
+};
+constexpr std::array<BenchBlock, 7> BENCH_BLOCKS = {{{false, false, 13},
+                                                     {false, false, 8},
+                                                     {false, false, 4},
+                                                     {true, false, 13},
+                                                     {false, true, 13},
+                                                     {false, true, 8},
+                                                     {true, true, 13}}};
 struct BenchScene {
   std::vector<Mesh> meshes;
   std::vector<uint8_t> parts;
   std::vector<const uint8_t*> pointers;
   std::vector<uint8_t> ring;
+  uint8_t* ring_memory = nullptr;  // the ring's, or the colder blocks' write-combined memory
+  std::vector<uint8_t> other;      // the colder blocks' other memory, else empty
   uint32_t part_count = 0;
   DWORD drawing_thread = 0;
   std::atomic<uint64_t> drawing_cpus = 0;  // the logical CPUs the drawing thread was seen on, and the other threads
@@ -1603,7 +1628,7 @@ ATTILA64_GAME_CALL void* BenchWrite(void* task) {
   const auto end = Get<uint32_t>(task, 0x34);
   const auto base = Get<uint32_t>(Get<const void*>(task, 0x40), 0x10);
   for (uint32_t index = first; index < end; ++index) {
-    std::memcpy(bench.ring.data() + (size_t{index - base} * BENCH_RECORD_BYTES), bench.pointers[LIST_PADDING + index] + 0x88,
+    std::memcpy(bench.ring_memory + (size_t{index - base} * BENCH_RECORD_BYTES), bench.pointers[LIST_PADDING + index] + 0x88,
                 BENCH_RECORD_BYTES);
   }
   return nullptr;
@@ -1645,6 +1670,16 @@ FrameTimes BenchFrame(Workers* workers, Arm arm, uint32_t threads, double tick_m
     }
   };
   workers->Run(threads, touch, threads);
+  if (!bench.other.empty()) {
+    const std::function<void(uint32_t)> others = [&](uint32_t piece) {
+      const size_t lines = bench.other.size() / 64;
+      for (size_t line = lines * piece / threads; line < lines * (piece + 1) / threads; ++line) {
+        auto* word = reinterpret_cast<volatile uint32_t*>(bench.other.data() + (line * 64));
+        *word = *word + 1;
+      }
+    };
+    workers->Run(threads, others, threads);
+  }
   scene.tracker = {};
   Put(scene.tracker.data(), 0x0, 0xffffffffu);
   Put(scene.tracker.data(), 0x18, 0xffffffffu);
@@ -1747,6 +1782,8 @@ int Bench(Workers* workers, const wchar_t* draws_path, uint32_t starts) {
   bench.parts.resize((size_t{bench.part_count} * BENCH_PART_STRIDE) + 64);
   bench.pointers.assign(size_t{bench.part_count} + (2 * LIST_PADDING), nullptr);
   bench.ring.resize(size_t{LARGEST_CHUNK} * BENCH_RECORD_BYTES);
+  bench.ring_memory = bench.ring.data();
+  std::vector<uint32_t> pages(bench.part_count);
   std::vector<uint32_t> firsts;
   uint32_t first = 0;
   for (const auto& entry : draws) {
@@ -1763,7 +1800,8 @@ int Bench(Workers* workers, const wchar_t* draws_path, uint32_t starts) {
       Put(part, 0x38, &scene.texture_arrays[1]);
       Put(part, 0x60, scene.colours[0].data());
       Put(part, 0x68, 1u);
-      Put(part, 0x6c, static_cast<uint32_t>(index % scene.pages.size()));  // two draws in a row never share their page
+      // Two draws in a row never share their page.
+      pages[firsts[index] + soldier] = static_cast<uint32_t>(index % scene.pages.size());
       bench.pointers[LIST_PADDING + firsts[index] + soldier] = part;
     }
   }
@@ -1831,71 +1869,84 @@ int Bench(Workers* workers, const wchar_t* draws_path, uint32_t starts) {
   const double tick_ms = 1000.0 / static_cast<double>(frequency.QuadPart);
   std::printf("  bench: %zu draws, %u parts, render core %#llx, level 3 cache %lu MB, %u starts of %u frames\n", draws.size(),
               bench.part_count, render_core, largest.bytes >> 20, starts, BENCH_FRAMES);
-  for (const bool worst : {false, true}) {
-    if (worst) {
+  for (const auto& [worst, colder, threads] : BENCH_BLOCKS) {
+    for (uint32_t index = 0; index < bench.part_count; ++index) {
       // Every part a head: neighbours in the list never share their page.
-      for (uint32_t index = 0; index < bench.part_count; ++index) {
-        Put(const_cast<uint8_t*>(bench.pointers[LIST_PADDING + index]), 0x6c, index % 2);
-      }
+      Put(const_cast<uint8_t*>(bench.pointers[LIST_PADDING + index]), 0x6c, worst ? index % 2 : pages[index]);
     }
-    for (const uint32_t threads : (worst ? std::vector<uint32_t>{13} : std::vector<uint32_t>{13, 8, 4})) {
-      std::array<std::vector<double>, ARM_COUNT> loops;
-      std::array<std::vector<double>, ARM_COUNT> writes;
-      std::array<std::vector<double>, ARM_COUNT> worker_sums;
-      const uint64_t played_before = state.played;
-      uint64_t drawing_cpus = 0;
-      uint64_t worker_cpus = 0;
-      double second_cpu_percent = 0;
-      for (uint32_t start = 0; start < starts; ++start) {
-        std::array<uint32_t, ARM_COUNT> order = {0, 1, 2, 3, 4};
-        for (uint32_t place = ARM_COUNT - 1; place > 0; --place) {
-          std::swap(order[place], order[random.Below(place + 1)]);
-        }
-        for (const uint32_t arm : order) {
-          const bool hooked = arm == ARM_RUNS || arm == ARM_RUNS_SWEEP;
-          std::memcpy(loop_entry, (hooked ? hooked_entry : game_entry).data(), game_entry.size());
-          FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
-          std::vector<double> loop;
-          std::vector<double> write;
-          std::vector<double> sum;
-          const std::array<int64_t, 2> times_before = render_core_times();
-          for (uint32_t frame = 0; frame < BENCH_FRAMES; ++frame) {
-            const FrameTimes times = BenchFrame(workers, static_cast<Arm>(arm), threads, tick_ms);
-            if (frame < BENCH_WARM_UP) {
-              bench.drawing_cpus.store(0);
-              bench.worker_cpus.store(0);
-              continue;
-            }
-            loop.push_back(times.loop);
-            write.push_back(times.write);
-            sum.push_back(times.workers);
-          }
-          const std::array<int64_t, 2> times_after = render_core_times();
-          second_cpu_percent = std::max(second_cpu_percent, (100.0 * static_cast<double>(times_after[0] - times_before[0])
-                                                             / static_cast<double>(times_after[1] - times_before[1])) - 100.0);
-          loops[arm].push_back(Median(loop));
-          writes[arm].push_back(Median(write));
-          worker_sums[arm].push_back(Median(sum));
-          drawing_cpus |= bench.drawing_cpus.load();
-          worker_cpus |= bench.worker_cpus.load();
-        }
-      }
-      std::printf("  %s, %u threads (%llu chunks played)\n", (worst ? "every part a head" : "the traced list"), threads,
-                  state.played - played_before);
-      std::printf("    arm                          main loop ms (min..max of the starts)  ns a part  write phase ms  threads ms\n");
-      for (uint32_t arm = 0; arm < ARM_COUNT; ++arm) {
-        const auto [low, high] = std::ranges::minmax(loops[arm]);
-        const double loop = Median(loops[arm]);
-        std::printf("    %-28s %6.3f (%.3f..%.3f)                  %6.2f     %6.3f          %6.3f\n", ARM_WORDS[arm], loop, low, high,
-                    loop * 1e6 / bench.part_count, Median(writes[arm]), Median(worker_sums[arm]));
-      }
-      // CPU sets are a strong wish, no order: a run in which Windows moved a thread across says so and is none.
-      std::printf("    placed: the drawing thread on %#llx, the workers on %#llx; its core's second CPU in use at most %.0f %% of a start\n",
-                  drawing_cpus, worker_cpus, second_cpu_percent);
-      if ((drawing_cpus & ~render_core) != 0 || (worker_cpus & render_core) != 0) {
-        std::printf("FAIL: the drawing thread's core was not its own\n");
+    if (colder && bench.other.empty()) {
+      auto* const combined = static_cast<uint8_t*>(
+          VirtualAlloc(nullptr, bench.ring.size(), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE | PAGE_WRITECOMBINE));
+      if (combined == nullptr) {
+        std::printf("FAIL: no write-combined memory (error %lu)\n", GetLastError());
         return 1;
       }
+      bench.ring_memory = combined;
+      bench.other.resize(COLDER_OTHER_MB << 20);
+      SetReadsAhead(true, false);
+      std::printf("  colder from here: %zu MB of other memory between, write-combined ring, prefetch at the loop's top\n",
+                  COLDER_OTHER_MB);
+    }
+    const uint32_t frames = colder ? COLDER_FRAMES : BENCH_FRAMES;
+    const uint32_t warm_up = colder ? COLDER_WARM_UP : BENCH_WARM_UP;
+    std::array<std::vector<double>, ARM_COUNT> loops;
+    std::array<std::vector<double>, ARM_COUNT> writes;
+    std::array<std::vector<double>, ARM_COUNT> worker_sums;
+    const uint64_t played_before = state.played;
+    uint64_t drawing_cpus = 0;
+    uint64_t worker_cpus = 0;
+    double second_cpu_percent = 0;
+    for (uint32_t start = 0; start < starts; ++start) {
+      std::array<uint32_t, ARM_COUNT> order = {0, 1, 2, 3, 4};
+      for (uint32_t place = ARM_COUNT - 1; place > 0; --place) {
+        std::swap(order[place], order[random.Below(place + 1)]);
+      }
+      for (const uint32_t arm : order) {
+        const bool hooked = arm == ARM_RUNS || arm == ARM_RUNS_SWEEP;
+        std::memcpy(loop_entry, (hooked ? hooked_entry : game_entry).data(), game_entry.size());
+        FlushInstructionCache(GetCurrentProcess(), nullptr, 0);
+        std::vector<double> loop;
+        std::vector<double> write;
+        std::vector<double> sum;
+        const std::array<int64_t, 2> times_before = render_core_times();
+        for (uint32_t frame = 0; frame < frames; ++frame) {
+          const FrameTimes times = BenchFrame(workers, static_cast<Arm>(arm), threads, tick_ms);
+          if (frame < warm_up) {
+            bench.drawing_cpus.store(0);
+            bench.worker_cpus.store(0);
+            continue;
+          }
+          loop.push_back(times.loop);
+          write.push_back(times.write);
+          sum.push_back(times.workers);
+        }
+        const std::array<int64_t, 2> times_after = render_core_times();
+        second_cpu_percent = std::max(second_cpu_percent, (100.0 * static_cast<double>(times_after[0] - times_before[0])
+                                                           / static_cast<double>(times_after[1] - times_before[1]))
+                                                              - 100.0);
+        loops[arm].push_back(Median(loop));
+        writes[arm].push_back(Median(write));
+        worker_sums[arm].push_back(Median(sum));
+        drawing_cpus |= bench.drawing_cpus.load();
+        worker_cpus |= bench.worker_cpus.load();
+      }
+    }
+    std::printf("  %s%s, %u threads (%llu chunks played)\n", (worst ? "every part a head" : "the traced list"),
+                (colder ? ", colder" : ""), threads,
+                state.played - played_before);
+    std::printf("    arm                          main loop ms (min..max of the starts)  ns a part  write phase ms  threads ms\n");
+    for (uint32_t arm = 0; arm < ARM_COUNT; ++arm) {
+      const auto [low, high] = std::ranges::minmax(loops[arm]);
+      const double loop = Median(loops[arm]);
+      std::printf("    %-28s %6.3f (%.3f..%.3f)                  %6.2f     %6.3f          %6.3f\n", ARM_WORDS[arm], loop, low, high,
+                  loop * 1e6 / bench.part_count, Median(writes[arm]), Median(worker_sums[arm]));
+    }
+    // CPU sets are a strong wish, no order: a run in which Windows moved a thread across says so and is none.
+    std::printf("    placed: the drawing thread on %#llx, the workers on %#llx; its core's second CPU in use at most %.1f %% of a start\n",
+                drawing_cpus, worker_cpus, second_cpu_percent);
+    if ((drawing_cpus & ~render_core) != 0 || (worker_cpus & render_core) != 0) {
+      std::printf("FAIL: the drawing thread's core was not its own\n");
+      return 1;
     }
   }
   return 0;

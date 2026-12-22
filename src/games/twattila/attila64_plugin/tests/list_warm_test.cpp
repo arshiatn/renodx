@@ -292,6 +292,41 @@ int wmain() {
     set_marked(reinterpret_cast<uintptr_t*>(item_page) - 3, 3, 3, 7, 3);
     Expect(run() && recorded_count == 0 && marked(3, 0xf, 4), "L8: with the value key 0 the marks are made, nothing is prefetched");
     list_warm_prefetches = true;
+    // With the unit copy live too the range is copied by the hook (body +0x0 the target, its record size at +0x74 and
+    // its ring at +0x78) and the game's execute does not run; the marks, or with the row off the sweep, stay.
+    {
+      constexpr uint32_t RECORD_BYTES = 120;
+      std::array<uint8_t, 4 * RECORD_BYTES> ring = {};
+      std::array<uint8_t, 0x80> target = {};
+      const void* const target_pointer = target.data();
+      const void* const ring_pointer = ring.data();
+      std::memcpy(target.data() + 0x74, &RECORD_BYTES, sizeof(RECORD_BYTES));
+      std::memcpy(target.data() + 0x78, &ring_pointer, sizeof(ring_pointer));
+      const auto copied = [&] {
+        ring = {};
+        recorded_count = 0;
+        write_calls = {};
+        std::memcpy(body.data() + 0x0, &target_pointer, sizeof(target_pointer));
+        bool as_game = ListWarmEntry(task.data()) == nullptr && write_calls.calls == 0 && wrong_original_calls == 0
+                       && arena == arena_before;
+        for (size_t record = 0; record < 4; ++record) {
+          as_game = as_game
+                    && std::memcmp(ring.data() + (record * RECORD_BYTES),
+                                   reinterpret_cast<const void*>(instances[record] + 0x88), RECORD_BYTES)
+                           == 0;
+        }
+        return as_game;
+      };
+      unit_copy.live.store(true);
+      set_marked(reinterpret_cast<uintptr_t*>(item_page) - 3, 3, 3, 7, 3);
+      Expect(copied() && recorded_count == 0 && marked(3, 0xf, 4),
+             "L8: with the unit copy live the range is marked and copied, nothing is prefetched");
+      soldier_runs::state.live.store(false);
+      Expect(copied() && lines_are(std::span(instances).first(4)) && soldier_runs::marks.covered.load() == 0,
+             "L8: with the unit copy live and the row off every line is prefetched and the range copied, nothing is marked");
+      soldier_runs::state.live.store(true);
+      unit_copy.live.store(false);
+    }
     set_task(5, 5, no_access, nullptr);
     Expect(run() && soldier_runs::marks.covered.load() == 0, "L8: an empty range reads no body and marks nothing");
     soldier_runs::state.live.store(false);
