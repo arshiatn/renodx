@@ -7,7 +7,8 @@
 // G-buffer from camera rays (picture.hlsl), then the module's own passes as the host will bind them. Behind the camera a wall
 // 200 m away, a plate 5 cm before its left half. Its second scene (CreateFarCorners): two planes 3 m apart, their corners 3 km
 // away, level or tilted (level, a point's height takes no rounding from its triangle's size). The box is an instance of its
-// own, so that it can move between two frames.
+// own, so that it can move between two frames. HangSheet: a sheet of cloth (or sail) or of leaves, 1.2 m high along the
+// view between the two halves of the ground, through which a share of the paths passes.
 
 #pragma once
 
@@ -19,8 +20,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <fstream>
-#include <iterator>
 #include <map>
 #include <string>
 #include <utility>
@@ -58,6 +57,10 @@ struct PathConstants {
   uint32_t reuse_tests = 0;
   std::array<uint32_t, 3> padding = {};
 };
+// rt_scene.hlsli RECORD_MASKED (here leaves without holes: the picture's triangles are opaque) and RECORD_THIN.
+inline constexpr uint32_t LEAVES = 1;
+inline constexpr uint32_t CLOTH = 2;
+
 struct LightConstants {
   std::array<Row4, 128> lights = {};
   uint32_t light_count = 0;
@@ -120,6 +123,8 @@ class Picture {
   using Vector = std::array<float, 3>;
 
  public:
+  static constexpr float SHEET_HEIGHT = 1.2f;  // at x 0, z -4 to 8
+
   // The player's frame: Path-Traced Ambient with the game's sun light, whose rule in the helper's older light bounce leaves
   // the lamps out of the paths unless Torch Light in Path-Traced GI (the row, off by default) is on.
   bool game_sun_given = false;
@@ -129,15 +134,7 @@ class Picture {
   bool lamps_mapped = true;
 
   Picture(Gpu* gpu, std::string repository, std::string include)
-      : gpu_(gpu), helper_(repository + "\\src\\games\\twattila\\dlaa_helper\\"), units_(repository + "\\test\\tw_rt_pt\\picture.hlsl"), include_(std::move(include)) {
-    // The bridge names the ReGIR cells' power tiles, which a tree without R-2379's phase 2 does not have: there none, as its
-    // other ReGIR calls.
-    std::ifstream cells(helper_ + "rt_rtxdi_bridge.hlsli");
-    const std::string text{std::istreambuf_iterator<char>(cells), std::istreambuf_iterator<char>()};
-    if (text.find("RegirLightTiles()") == std::string::npos) {
-      shared_defines_.push_back("RegirLightTiles()=((RTXDI_RISBufferSegmentParameters)0)");
-    }
-  }
+      : gpu_(gpu), helper_(repository + "\\src\\games\\twattila\\dlaa_helper\\"), units_(repository + "\\test\\tw_rt_pt\\picture.hlsl"), include_(std::move(include)) {}
 
   bool Create() {
     Quad({-60.f, 0.f, -60.f}, {0.f, 0.f, 120.f}, {120.f, 0.f, 0.f});
@@ -148,6 +145,8 @@ class Picture {
     for (const float side : {0.f, 3.f}) Quad({2.f + side, 0.f, 2.f}, {0.f, 2.5f, 0.f}, {0.f, 0.f, 3.f});
     for (const float side : {0.f, 3.f}) Quad({2.f, 0.f, 2.f + side}, {0.f, 2.5f, 0.f}, {3.f, 0.f, 0.f});
     Quad({2.f, 2.5f, 2.f}, {0.f, 0.f, 3.f}, {3.f, 0.f, 0.f});
+    sheet_triangle_ = static_cast<uint32_t>(packed_normals_.size());
+    Quad({0.f, 0.f, -4.f}, {0.f, SHEET_HEIGHT, 0.f}, {0.f, 0.f, 12.f});
     return Fill();
   }
 
@@ -213,7 +212,7 @@ class Picture {
         {"picture_positions", texture(positions_)},
         {"previous_positions", texture(previous_positions_)},
         {"sun", texture(sun_)},
-        {"records", {.resource = records_.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = 2}},
+        {"records", {.resource = records_.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT, .elements = 3}},
         {"normal_pool", {.resource = normals_.Get(), .elements = static_cast<UINT>(packed_normals_.size())}},
         {"position_pool", {.resource = vertices_.Get(), .elements = static_cast<UINT>(corners_.size())}},
         {"guide_normals", texture(guide_normals_)},
@@ -254,6 +253,13 @@ class Picture {
   // The box this far along x from where it was built.
   bool MoveBox(float along_x) {
     box_offset_ = along_x;
+    return BuildTopLevel();
+  }
+
+  // The sheet hung up as LEAVES or CLOTH, or taken down (0).
+  bool HangSheet(uint32_t record_flags) {
+    sheet_flags_ = record_flags;
+    SetRecords();
     return BuildTopLevel();
   }
 
@@ -334,9 +340,9 @@ class Picture {
   bool Fill() {
     vertices_ = gpu_->Upload(corners_.data(), corners_.size() * 4);
     normals_ = gpu_->Upload(packed_normals_.data(), packed_normals_.size() * 4);
-    if (box_triangle_ == 0) box_triangle_ = static_cast<uint32_t>(packed_normals_.size());
-    const std::array<std::array<uint32_t, 4>, 2> records = {{{}, {0, box_triangle_, 0, 0}}};
-    records_ = gpu_->Upload(records.data(), sizeof(records));
+    const auto triangles = static_cast<uint32_t>(packed_normals_.size());
+    if (box_triangle_ == 0) box_triangle_ = sheet_triangle_ = triangles;
+    SetRecords();
     // light_kept: the light in shade, the sun's (known), and the mean base colour.
     const std::array<Row4, 4> kept = {{{0.10f, 0.12f, 0.16f, 1.f}, {3.f, 2.8f, 2.4f, 1.f}, {}, {0.40f, 0.36f, 0.30f, 1.f}}};
     kept_light_ = gpu_->Writable(sizeof(kept));
@@ -363,8 +369,13 @@ class Picture {
     selection_ = gpu_->Writable(uint64_t{slice_} * 16);
     motion_ = gpu_->Texture(PICTURE_WIDTH, PICTURE_HEIGHT, DXGI_FORMAT_R32G32_FLOAT);
     if (!gpu_->Execute()) return false;
-    const auto triangles = static_cast<uint32_t>(packed_normals_.size());
-    return BuildMesh(0, box_triangle_, &bottom_[0]) && (box_triangle_ == triangles || BuildMesh(box_triangle_, triangles - box_triangle_, &bottom_[1])) && BuildTopLevel();
+    return BuildMesh(0, box_triangle_, &bottom_[0]) && BuildMesh(box_triangle_, sheet_triangle_ - box_triangle_, &bottom_[1])
+           && BuildMesh(sheet_triangle_, triangles - sheet_triangle_, &bottom_[2]) && BuildTopLevel();
+  }
+
+  void SetRecords() {
+    const std::array<std::array<uint32_t, 4>, 3> records = {{{}, {0, box_triangle_, 0, 0}, {0, sheet_triangle_, sheet_flags_ << 16, 0}}};
+    records_ = gpu_->Upload(records.data(), sizeof(records));
   }
 
   bool Build(const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS& inputs, ComPtr<ID3D12Resource>* target) {
@@ -378,6 +389,7 @@ class Picture {
   }
 
   bool BuildMesh(uint32_t first_triangle, uint32_t triangles, ComPtr<ID3D12Resource>* target) {
+    if (triangles == 0) return true;
     const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
         .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
         .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
@@ -390,11 +402,11 @@ class Picture {
   // The scene's meshes, each with its record's number as its instance's (`records`).
   bool BuildTopLevel() {
     std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances;
-    for (const ComPtr<ID3D12Resource>& mesh : bottom_) {
-      if (mesh == nullptr) continue;
-      D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceID = static_cast<UINT>(instances.size()), .InstanceMask = 1, .AccelerationStructure = mesh->GetGPUVirtualAddress()};
+    for (size_t mesh = 0; mesh < bottom_.size(); ++mesh) {
+      if (bottom_[mesh] == nullptr || (mesh == 2 && sheet_flags_ == 0)) continue;
+      D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceID = static_cast<UINT>(mesh), .InstanceMask = 1, .AccelerationStructure = bottom_[mesh]->GetGPUVirtualAddress()};
       for (size_t axis = 0; axis < 3; ++axis) instance.Transform[axis][axis] = 1.f;
-      if (!instances.empty()) {
+      if (mesh == 1) {
         instance.Transform[0][3] = box_offset_;
       }
       instances.push_back(instance);
@@ -412,9 +424,11 @@ class Picture {
   std::vector<uint32_t> packed_normals_;
   std::map<std::string, Kernel> kernels_;  // a pass's by its file and defines
   uint32_t slice_ = 0;
-  uint32_t box_triangle_ = 0;  // the box's first
+  uint32_t box_triangle_ = 0;    // the box's first
+  uint32_t sheet_triangle_ = 0;  // the sheet's
+  uint32_t sheet_flags_ = 0;     // its record's; 0: not there
   float box_offset_ = 0.f;
-  std::array<ComPtr<ID3D12Resource>, 2> bottom_;
+  std::array<ComPtr<ID3D12Resource>, 3> bottom_;
   ComPtr<ID3D12Resource> vertices_, normals_, records_, kept_light_, sun_, top_, reservoirs_, rows_, sample_ids_, duplication_map_, motion_;
   ComPtr<ID3D12Resource> positions_, previous_positions_, guide_normals_, guide_albedo_, guide_roughness_, bounce_, own_sky_;
   std::array<ComPtr<ID3D12Resource>, 3> previous_;

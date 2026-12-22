@@ -8,8 +8,10 @@
 // build\downloads) over our bridge, written from RTXDI FullSample's pass. This software contains source code provided by
 // NVIDIA Corporation.
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/PT/ComputeSmoothedDuplicationMap.hlsl:32-57 (the
-// temporal pass's motion; none at the sky, as its motion texture's clear). [OURS] 36: without a last frame (PT_HISTORY) the
-// map starts from this one.
+// temporal pass's motion; none at the sky, as its motion texture's clear). Without a last frame (PT_HISTORY) no pixel has a place on
+// it, so the library's own branch for the first frame starts the map from this frame's
+// (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/DuplicationMap.hlsli:100-104). [OURS] 36: PT_HISTORY asks for it;
+// FullSample's pass asks only whether the place lies on the picture (:51-53).
 #include "./rt_rtxdi_pt_bridge.hlsli"
 #include "Rtxdi/PT/DuplicationMap.hlsli"
 

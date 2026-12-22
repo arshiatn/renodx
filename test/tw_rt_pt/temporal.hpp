@@ -189,7 +189,13 @@ inline std::array<double, 3> PixelOf(const PictureCamera& camera, const std::arr
 
 // Six moving frames' light against one frame's paths seen by the last camera, tile by tile over seeds. The box stands before the
 // lit wall, 6 m to the left, and the ground up to 2 m round it, whose two sides do not see the same, is one more region beside
-// the tiles.
+// the tiles. With a sheet that region is the ground up to 2 m beside the sheet. A good arm's light may be off by 1 % over the
+// whole picture (one reference serves all arms of a scene: their common part of up to 0.4 % is its own noise, one reading).
+struct LightScene {
+  float box = -6.f;
+  bool even_hits = true;  // Chain::even_hits
+  uint32_t sheet = 0;     // Picture::HangSheet
+};
 struct LightCase {
   std::string name;
   PtArm arm = PtArm::UNBIASED;
@@ -202,11 +208,10 @@ struct LightCase {
   bool open = false;      // its FAIL is printed, not counted, until the maintainer's word
   uint32_t seeds = 48;
 };
-inline void CompareLight(Picture* picture, const std::vector<LightCase>& cases) {
+inline void CompareLight(Picture* picture, const std::vector<LightCase>& cases, const LightScene& scene = {}) {
   constexpr uint32_t SEEDS = 96;  // of the one frame's paths
-  constexpr float BOX = -6.f;
   constexpr size_t COLUMNS = 6;
-  constexpr size_t TILES = (COLUMNS * 4) + 1;  // the last: round the box
+  constexpr size_t TILES = (COLUMNS * 4) + 1;  // the last: round the box, or beside the sheet
   constexpr uint32_t FRAMES = 6;
   using Tiles = std::array<double, TILES>;
   const auto tile_of = [](size_t pixel) { return (pixel / PICTURE_WIDTH * 4 / PICTURE_HEIGHT * COLUMNS) + (pixel % PICTURE_WIDTH * COLUMNS / PICTURE_WIDTH); };
@@ -223,7 +228,7 @@ inline void CompareLight(Picture* picture, const std::vector<LightCase>& cases) 
     chain.change = at.change;
     chain.frame.minimum_throughput = 0.f;
     chain.frame.game_motion = at.beside;
-    chain.even_hits = true;
+    chain.even_hits = scene.even_hits;
     chain.Restart(first_index);
     for (uint32_t number = history ? 0 : FRAMES - 1; number < FRAMES; ++number) {
       if (!(at.lean ? chain.Frame(camera_at(number), at.defines) : chain.WholeFrame(camera_at(number), at.defines))) return false;
@@ -231,7 +236,8 @@ inline void CompareLight(Picture* picture, const std::vector<LightCase>& cases) 
     tiles->fill(0.);
     if (round_the_box.empty()) {
       for (const Row4& at : picture->Positions()) {
-        round_the_box.push_back(at[3] > 0.f && at[1] < 0.01f && at[0] > BOX && at[0] < BOX + 7.f && at[2] > 0.f && at[2] < 7.f ? 1 : 0);
+        const float left = (scene.sheet != 0) ? -2.f : scene.box;
+        round_the_box.push_back(at[3] > 0.f && at[1] < 0.01f && at[0] > left && at[0] < left + ((scene.sheet != 0) ? 4.f : 7.f) && at[2] > 0.f && at[2] < 7.f ? 1 : 0);
       }
     }
     const std::vector<Row4> shown = picture->Bounce();
@@ -256,7 +262,7 @@ inline void CompareLight(Picture* picture, const std::vector<LightCase>& cases) 
     double Of(size_t tile) const { return sum[tile] / seeds; }
     double ErrorSquared(size_t tile) const { return std::max((squares[tile] / seeds) - (Of(tile) * Of(tile)), 0.) / (seeds - 1); }
   };
-  if (!picture->MoveBox(BOX)) return Check(false, "the light: the box");
+  if (!picture->MoveBox(scene.box) || !picture->HangSheet(scene.sheet)) return Check(false, "the light: the scene");
   Mean paths;
   for (uint32_t seed = 0; seed < SEEDS; ++seed) {
     Tiles tiles;
@@ -297,16 +303,16 @@ inline void CompareLight(Picture* picture, const std::vector<LightCase>& cases) 
       brightest = std::max(brightest, off);
       over += (std::abs(off) > 5.) ? 1 : 0;
     }
-    const std::string text = std::format("{}: {} of {} judged tiles over 5.00 standard errors (worst {:.2f}, brightest {:.2f}; one is up to {:.2f} % of a tile's light), all together {:.4f} of the paths' light, round the box {:.4f} ({:+.2f} errors)", at.name, over, judged, worst, brightest, 100. * error_share, all / all_paths, reused.Of(TILES - 1) / paths.Of(TILES - 1),
+    const std::string text = std::format("{}: {} of {} judged tiles over 5.00 standard errors (worst {:.2f}, brightest {:.2f}; one is up to {:.2f} % of a tile's light), all together {:.4f} of the paths' light, {} {:.4f} ({:+.2f} errors)", at.name, over, judged, worst, brightest, 100. * error_share, all / all_paths, (scene.sheet != 0) ? "beside the sheet" : "round the box", reused.Of(TILES - 1) / paths.Of(TILES - 1),
                                          (reused.Of(TILES - 1) - paths.Of(TILES - 1)) / std::sqrt(paths.ErrorSquared(TILES - 1) + reused.ErrorSquared(TILES - 1)));
-    const bool passed = at.good ? (over == 0 && judged >= 12) : (at.brighter ? brightest > 5. : over >= 1);
+    const bool passed = at.good ? (over == 0 && judged >= 12 && std::abs((all / all_paths) - 1.) <= 0.01) : (at.brighter ? brightest > 5. : over >= 1);
     if (at.open && !passed) {
       std::printf("FAIL (open, not counted) %s\n", text.c_str());
     } else {
       Check(passed, text);
     }
   }
-  if (!picture->MoveBox(0.f)) Check(false, "the light: the box back");
+  if (!picture->MoveBox(0.f) || !picture->HangSheet(0)) Check(false, "the light: the scene back");
 }
 
 // Paths for the firefly rule, planted over `own`: every surface's pixel has light (a drop needs more than 41 lit paths in a
@@ -365,7 +371,7 @@ class TemporalTest {
     if (!picture_->Create()) return Check(false, "T: the picture's scene");
     LeavesItsFace();
     AddsUp();
-    IsCarried();
+    for (const uint32_t sheet : {0u, CLOTH, LEAVES}) IsCarried(sheet);
     FindsItsPixel();
     IsUnbiased();
     WithoutHistory();
@@ -441,6 +447,10 @@ class TemporalTest {
                             {.name = "T-4 control: beside, no shadow rays", .beside = true, .defines = {"MUTANT_BRIDGE_VIS_1"}, .brighter = true},
                             {.name = "T-4 control: beside, a kept path's shadow unchecked", .arm = PtArm::NO_SHADOW_CHECK, .beside = true, .brighter = true},
                             {.name = "T-4 control: beside, weighed on a white surface", .beside = true, .defines = {"MUTANT_TARGET_WHITE"}, .seeds = 24}});
+    // The first scene, whose edge pixels keep their own colours: a hit past the screen's edge has its edge pixel's (HitAlbedo),
+    // which changes with the camera, so a kept path holds the light its hit had when it was drawn. Open until the hits read
+    // their own materials, as NVIDIA's do (R-2386).
+    CompareLight(picture_, {{.name = "T-4 the first scene, hits past the screen's edge with its pixels' colours", .good = true, .open = true}}, {.box = 0.f, .even_hits = false});
   }
 
   void AddsUp() {
@@ -475,8 +485,12 @@ class TemporalTest {
     }
   }
 
-  // Frame 2 without a new path: the light it keeps of frame 1's.
-  void IsCarried() {
+  // Frame 2 without a new path: the light it keeps of frame 1's, with and without a sheet a share of the paths passes: the same
+  // draw of the pass-through again, the start behind the sheet toward a vertex there. Beside a sheet with Bounces 2: a path is
+  // drawn again up to the surface before its joined vertex, so only one joined past its second hit draws a bounce at a sheet.
+  void IsCarried(uint32_t sheet) {
+    if (!picture_->HangSheet(sheet)) return Check(false, "T-2: the sheet");
+    const std::string test = (sheet == 0) ? "T-2" : ((sheet == CLOTH) ? "T-2 beside a cloth" : "T-2 beside leaves");
     struct Class {
       const char* name;
       size_t lit = 0;
@@ -486,10 +500,14 @@ class TemporalTest {
       size_t sky = 0;  // of `lit`, those joined to the sky
       size_t sky_off = 0;
     };
+    size_t deep = 0;  // paths joined past their second hit
+    size_t deep_off = 0;
     const auto carry = [&](const std::vector<std::string>& defines, std::array<Class, 3>* classes) {
+      deep = deep_off = 0;
       *classes = {{{"joined at the first hit"}, {"drawn again"}, {"at a light"}}};
       for (uint32_t pair = 0; pair < 12; ++pair) {
         Chain chain(picture_);
+        chain.frame.bounces = (sheet == 0) ? 1 : 2;
         chain.Restart(100 * pair);
         if (!chain.Frame(first_) || !chain.Paths(first_) || !picture_->SetReservoirs(chain.Slot(), std::vector<Stored>(PICTURE_PIXELS)) || !chain.Reuse(defines)) return false;
         const std::vector<Stored> before = picture_->Reservoirs(chain.LastSlot());
@@ -503,6 +521,10 @@ class TemporalTest {
           ++at.lit;
           const bool off = std::abs(kept - light) > 0.01 * light;
           at.off += off ? 1 : 0;
+          if (before[pixel].ReconnectionLength() > 3) {
+            ++deep;
+            deep_off += off ? 1 : 0;
+          }
           if (std::abs(std::bit_cast<float>(before[pixel].words[1])) + std::abs(std::bit_cast<float>(before[pixel].words[0])) + std::abs(std::bit_cast<float>(before[pixel].words[2])) > 5000.f) {
             ++at.sky;
             at.sky_off += off ? 1 : 0;
@@ -514,10 +536,18 @@ class TemporalTest {
       return true;
     };
     std::array<Class, 3> classes;
-    if (!carry({}, &classes)) return Check(false, "T-2: the passes");
+    if (!carry({}, &classes)) return Check(false, test + ": the passes");
     for (const Class& at : classes) {
       Check(at.lit >= 300 && at.off * 200 <= at.lit && std::abs((at.kept / at.light) - 1.) <= 0.005,
-            std::format("T-2: a path {}: {} of {} keep other light ({:.3f} %), all together {:.6f} of it", at.name, at.off, at.lit, Share(at.off, at.lit), at.kept / at.light));
+            std::format("{}: a path {}: {} of {} keep other light ({:.3f} %), all together {:.6f} of it", test, at.name, at.off, at.lit, Share(at.off, at.lit), at.kept / at.light));
+    }
+    if (sheet != 0) {
+      if (!carry({"MUTANT_LEAF_COIN"}, &classes)) return Check(false, test + ": the passes");
+      Check(deep >= 300 && deep_off * 100 >= deep, std::format("{} control: the pass-through drawn otherwise, {:.1f} % of the {} paths joined past their second hit keep other light", test, Share(deep_off, deep), deep));
+      if (!carry({"MUTANT_LEAF_START"}, &classes)) return Check(false, test + ": the passes");
+      Check(classes[1].off * 100 >= classes[1].lit, std::format("{} control: no start behind the sheet, {:.1f} % of the paths drawn again keep other light", test, Share(classes[1].off, classes[1].lit)));
+      if (!picture_->HangSheet(0)) Check(false, "T-2: the sheet down");
+      return;
     }
     if (!carry({"MUTANT_REPLAY_SEED"}, &classes)) return Check(false, "T-2: the passes");
     // A path that ends in the sky brings the same light from any hit on the same plane with the same base colour.

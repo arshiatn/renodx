@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// The bounds of the ReSTIR PT module's identity test (tests only: rt_pt_bridge_lab.cs_6_5.hlsl PT_LAB_IDENTITY; its own
+// The bounds of the ReSTIR PT module's identity test (tests only: rt_pt_bridge_lab.hlsl PT_LAB_IDENTITY; its own
 // tests: test\tw_rt_pt, UNIT_IDENTITY): how far a path shifted onto its own surface may lie from the target and the
 // Jacobian it was stored with (R-1947's bounds, designs\fable_r1947_1217.md version 2.1, sections 3, 3.1 and 4, their error
 // scales as NVIDIA's start and hit point have them now). Every number here comes from the path's own geometry, never from

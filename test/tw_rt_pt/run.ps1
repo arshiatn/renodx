@@ -1,11 +1,11 @@
 # The unified mode's ReSTIR PT module's settings and shared functions (tests.cpp: the gates): the settings on the CPU, the
-# rest on the graphics card, under the maintainer's shared GPU lock where there is one. Two programs: the tests (about 4 min
-# at the first run, whose kernels are kept in -Out) and CONTROL_PT_PARAMS_NONRR's.
+# rest on the graphics card, under the maintainer's shared GPU lock where there is one, a ticket a part. Two programs: the tests
+# (at most about 3 min a part at the first run, whose kernels are kept in -Out) and CONTROL_PT_PARAMS_NONRR's.
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
 # -Rtxdi: RTXDI-Library's root (build\downloads' extracted b67f61cd). -Out: the programs' folder. -Hard: the most seconds the
-# card's part may take. -BuildOnly: the programs only (in a build slot); -NoBuild: the tests with the programs as they are (so no build
+# card may take for a part. -Parts: the card's parts to run. -BuildOnly: the programs only (in a build slot); -NoBuild: the tests with the programs as they are (so no build
 # slot waits for the card).
-param([string]$Bin = '', [string]$Rtxdi = '', [string]$Out = '', [int]$Hard = 300, [switch]$BuildOnly, [switch]$NoBuild)
+param([string]$Bin = '', [string]$Rtxdi = '', [string]$Out = '', [int]$Hard = 300, [string[]]$Parts = @('module', 'temporal', 'spatial', 'light', 'still'), [switch]$BuildOnly, [switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
@@ -32,13 +32,13 @@ foreach ($program in 'rt_pt', 'rt_pt_control') {
 }
 '=== rt_pt on the graphics card'
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
-$record = $null
-if (Test-Path -LiteralPath $lockModule) {
-  Import-Module $lockModule -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_rt_pt (GPU), about 4 min, limit $Hard s" -Kind shared -SettleS 0 -NeedVramGb 2 -NeedRamGb 2
-}
-try {
-  foreach ($part in 'module', 'temporal', 'spatial') {
+$locked = Test-Path -LiteralPath $lockModule
+if ($locked) { Import-Module $lockModule -Force }
+foreach ($part in $Parts) {
+  $record = $null
+  if ($locked) { $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_rt_pt $part (GPU), at most 3 min, limit $Hard s" -Kind shared -SettleS 0 -NeedVramGb 2 -NeedRamGb 2 }
+  try {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
     $process = Start-Process -FilePath (Join-Path $Out 'rt_pt.exe') -ArgumentList "`"$repairRoot`"", "`"$Bin`"", "`"$Rtxdi\Include`"", $part -NoNewWindow -PassThru `
       -RedirectStandardOutput (Join-Path $Out "rt_pt_$part.txt") -RedirectStandardError (Join-Path $Out "rt_pt_$part.err")
     $null = $process.Handle  # its exit code stays readable
@@ -46,11 +46,12 @@ try {
       $process.Kill()
       throw "ReSTIR PT module test ($part): over $Hard s, stopped"
     }
-    Get-Content -LiteralPath (Join-Path $Out "rt_pt_$part.txt")
-    if ($process.ExitCode -ne 0) { throw "ReSTIR PT module test failed ($part)" }
+  } finally {
+    if ($record) { Exit-GpuLock -Record $record }
   }
-} finally {
-  if ($record) { Exit-GpuLock -Record $record }
+  Get-Content -LiteralPath (Join-Path $Out "rt_pt_$part.txt")
+  "($part`: $([int]$clock.Elapsed.TotalSeconds) s)"
+  if ($process.ExitCode -ne 0) { throw "ReSTIR PT module test failed ($part)" }
 }
-$open = @(Select-String -LiteralPath (Join-Path $Out 'rt_pt_module.txt'), (Join-Path $Out 'rt_pt_spatial.txt') -Pattern '^FAIL \(open').Count
+$open = @(Select-String -LiteralPath ($Parts | ForEach-Object { Join-Path $Out "rt_pt_$_.txt" }) -Pattern '^FAIL \(open').Count
 "RT PT: every counted gate PASS$(if ($open) { "; $open open FAIL above, not counted, waits for a ruling" })"

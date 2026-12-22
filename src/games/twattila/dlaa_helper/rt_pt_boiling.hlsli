@@ -7,7 +7,7 @@
 // temporal pass's filter and the spatial pass's firefly test both call RTXDI_BoilingFilterInternal. Include it before the
 // library's PT headers, which then find the function below under that name. (NVIDIA RTX SDKs License; build\downloads: the
 // library's headers are not part of this file. This software contains source code provided by NVIDIA Corporation.)
-// [OURS] below 32 lanes: NVIDIA's function sizes its two arrays for waves of 32 lanes or more and writes slot thread / lanes
+// [OURS] 46 below 32 lanes: NVIDIA's function sizes its two arrays for waves of 32 lanes or more and writes slot thread / lanes
 // (spec:rtxdi-lib@b67f61c:Include/Rtxdi/Utils/BoilingFilter.hlsli:18-21, :42), past their end on narrower ones (Intel at 8
 // or 16, WARP at 4), and compute shader 6.5 has no way to ask for a wave size. There each thread keeps its weight in a slot
 // of its own and sums the group's: the same mean of the weights that are not 0, the same threshold (:35, :72).

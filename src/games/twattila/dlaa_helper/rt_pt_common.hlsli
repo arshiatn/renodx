@@ -48,7 +48,7 @@ RWByteAddressBuffer pt_selection : register(u112);
 #include "Rtxdi/Utils/Math.hlsli"
 
 // The path tracer's three values of the constants, each a macro so that the lab's kernels, which no pass of the module
-// feeds (rt_pt_bridge_lab.cs_6_5.hlsl), give theirs.
+// feeds (rt_pt_bridge_lab.hlsl), give theirs.
 #if !defined(PT_REACH)
 #define PT_REACH g_Const.reach
 #define PT_MINIMUM_THROUGHPUT g_Const.minimum_throughput
