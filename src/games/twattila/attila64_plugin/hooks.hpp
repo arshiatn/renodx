@@ -93,7 +93,7 @@ static NearCodeWatch near_code_watch;
 // The game functions' prototypes, typed noexcept: a C++ exception in game code is unwound by the game's own unwinder,
 // which cannot pass a frame of ours. The step, model LOD, grass, campaign tree, tick and list warm hooks leave no
 // frame of ours while their originals run (a tail call); the pack hook does on the calls the soldier pack takes
-// (pack_rows.hpp Run: the upload runs under it), the pass hook on measured calls only, the step hook only
+// (pack_rows.hpp Run: the upload runs under it; gate 3416d50), the pass hook on measured calls only, the step hook only
 // while the hand-over row measures (the HandOverMeasure test key), and the model update hook only while the hand-over
 // row's switch is on, and no frame above any of them catches (the generator's catch gate on each site; the model
 // update's: gate ce75f0); the unit LOD hook does while a scale of its own is active, and nothing its original calls

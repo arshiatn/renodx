@@ -230,8 +230,10 @@ struct World {
   uint64_t nested_at = ~uint64_t{0};
   uint32_t change_seed = 0;
   uint32_t mxcsr = 0x1f80;
+  bool first_part_changes = false;  // each frame the first part's animation is another one
 };
 constexpr size_t ANIMATION_STRIDE = 0x48;
+constexpr size_t ANIMATION_BONES_AT = 4;
 
 struct Shape {
   uint32_t parts = 0;
@@ -327,6 +329,7 @@ struct Result {
 enum Who { WHO_GAME, WHO_OURS };
 
 std::atomic<uint64_t> run_started = 0;  // GetTickCount64 while a run of ours is on, else 0
+std::atomic<bool> hung = false;
 const World* running = nullptr;
 bool take_memory_away = false;
 
@@ -371,6 +374,9 @@ Result Run(const World& world, Who who) {
       At<uint8_t*>(part, 0x70) = world.animations + (ANIMATION_STRIDE * (change() % world.animation_count));
       At<uint64_t>(part, 0x80) = change();
     }
+    if (world.first_part_changes) {
+      At<uint8_t*>(world.parts, 0x70) = world.animations + (ANIMATION_STRIDE * (change() % world.animation_count));
+    }
   }
   _mm_setcsr(0x1f80);
   if (who == WHO_OURS) {
@@ -399,7 +405,7 @@ struct Slow {
   bool sleeps = false;
 };
 Slow slow;
-std::array<std::atomic<uint64_t>, 4> pool_pieces;
+std::array<std::atomic<uint64_t>, 5> pool_pieces;
 std::atomic<int> raised_priority = 0;
 void (*at_piece)(pack_rows::PausePoint point, uint32_t block) = nullptr;
 int64_t ticks_a_second = 0;
@@ -442,6 +448,14 @@ void Set(const Setup& setup) {
 bool PrioritiesNormal() {
   return std::ranges::all_of(std::span(node_clears::state.threads).first(node_clears::state.pool_threads),
                              [](HANDLE thread) { return GetThreadPriority(thread) == THREAD_PRIORITY_NORMAL; });
+}
+uint64_t RanMs(HANDLE thread) {
+  FILETIME created = {};
+  FILETIME ended = {};
+  ULARGE_INTEGER kernel = {};
+  ULARGE_INTEGER user = {};
+  GetThreadTimes(thread, &created, &ended, reinterpret_cast<FILETIME*>(&kernel), reinterpret_cast<FILETIME*>(&user));
+  return (kernel.QuadPart + user.QuadPart) / 10000;
 }
 void ResetCheck() {
   pack_rows::check.calls = 0;
@@ -523,8 +537,8 @@ void TestRandom(uint32_t rounds, uint32_t seed) {
          .wait_arm = ((random() % 2 == 0) ? pack_rows::WAIT_LEND : pack_rows::WAIT_ONLY)});
     ResetCheck();
     if (random() % 2 == 0) {
-      slow = {.point = static_cast<int>(random() % 4), .microseconds = 5u << (random() % 6)};
-      slow.block = ((slow.point == pack_rows::PAUSE_ENTER) ? random() % 3
+      slow = {.point = static_cast<int>(random() % 5), .microseconds = 5u << (random() % 6)};
+      slow.block = ((slow.point >= pack_rows::PAUSE_ENTER) ? random() % 3
                                                            : random() % std::max(1u, (world.list_count / 512) + 1));
     }
     // A pool that never wakes for the row.
@@ -622,6 +636,7 @@ struct Call {
   bool flag = false;
   bool other_thread = false;
 };
+bool row_on = false;  // behind the last call
 Result RunCall(const World& world, const Call& call, Who who) {
   running = &world;
   std::memcpy(arena, world.seed.data(), world.bytes);
@@ -634,8 +649,10 @@ Result RunCall(const World& world, const Call& call, Who who) {
   bool answer = false;
   const auto pack = [&] {
     run_started.store(GetTickCount64());
+    _mm_setcsr(world.mxcsr);
     answer = reinterpret_cast<PackFn>(GAME_PACK)(world.node + NODE_CACHE, nullptr, call.flag, world.node + NODE_LIST,
                                                  call.texture, &cursor, call.end, &written);
+    _mm_setcsr(0x1f80);
     run_started.store(0);
   };
   if (call.other_thread) {
@@ -643,6 +660,7 @@ Result RunCall(const World& world, const Call& call, Who who) {
   } else {
     pack();
   }
+  row_on = pack_rows::state.main_tid.load() != 0;
   pack_rows::state.main_tid.store(0);
   return {.bytes = std::vector<uint8_t>(arena, arena + heap_at), .heap = heap_events, .answers = {cursor, answer, written}};
 }
@@ -856,7 +874,7 @@ void TestCheckMode() {
     return same;
   };
   Set({.check = true});
-  Expect(checked() && pack_rows::check.calls == 1 && log_lines.empty(), "check mode: silent when nothing differs");
+  Expect(checked() && pack_rows::check.calls == 1 && log_lines.empty() && row_on, "check mode: silent when nothing differs");
   constexpr std::array<const char*, 4> FIELDS = {"a record differs at 0", "a record differs at", "an animation differs at 0",
                                                  "a part differs at 519"};
   spoiled = &world;
@@ -865,11 +883,12 @@ void TestCheckMode() {
     at_piece = &Spoil;
     const bool same = checked();
     if (spoil == 2) {
-      Expect(same && log_lines.size() == 2, "check mode: a record too many is seen");
+      Expect(same && log_lines.size() == 2 && !row_on, "check mode: a record too many is seen");
     } else {
       Expect(same && log_lines.size() == 2 && LineWith(FIELDS[spoil - 1]) && LineWith("the row is off")
                  && LineWith("check: 1 calls and"),
              "check mode: a wrong record, animation or pair of swapped parts is seen, and the game's bytes stay");
+      Expect(!row_on, "check mode: a difference ends the row");
     }
   }
   // The last record missing: only the bytes behind ours show it.
@@ -892,9 +911,17 @@ void TestCheckMode() {
     At<uint32_t>(world.node, NODE_CACHE + 0x10) = 100;
   });
   const Call once = {.first = 0, .end = std::min(world.list_count, world.part_count)};
+  bool same = true;
+  std::vector<std::vector<uint8_t>> modes;
+  for (uint32_t mode = 0; mode < 4; ++mode) {
+    // Places of this size are no whole floats: the thread's rounding mode shows in them.
+    world.mxcsr = 0x1f80 | (mode << 13);
+    modes.push_back(RunCall(world, once, WHO_GAME).bytes);
+    Set({});
+    same = same && modes.back() == RunCall(world, once, WHO_OURS).bytes;
+  }
+  Expect(same && modes[0] != modes[1] && modes[1] != modes[2], "a place of all ones, in every rounding mode: the game's bytes");
   const Result twice = RunCall(world, once, WHO_GAME);
-  Set({});
-  Expect(twice.heap.size() != 0 && twice == RunCall(world, once, WHO_OURS), "a place of all ones: the game's bytes");
   Set({.check = true});
   ResetCheck();
   Expect(Same(twice, RunCall(world, once, WHO_OURS), true) && log_lines.empty() && pack_rows::check.calls == 1,
@@ -965,6 +992,266 @@ void TestLeaves() {
     same = same && game == ours && helpers_left == ours.uploads && ours.uploads != 0;
   }
   Expect(same, "leaves: the helpers leave the job during the upload, in both forms");
+}
+
+// A list of more than the ring holds, no views, and a first texture whose rows end in one of the first blocks: the frame's
+// loop calls the pack twice, the second time from the middle of that block on.
+World TwoCalls(std::mt19937* random, bool uploads, uint32_t rows, uint32_t* stop) {
+  const Shape shape = {.parts = 24000, .animations = 1500, .textures = 2};
+  World world = MakeWorld(shape, random);
+  while (world.list_count < 45000) world = MakeWorld(shape, random);
+  world.views.clear();
+  world.frames = 1;
+  world.uploads = uploads;
+  world.nested_at = world.fail_at = ~uint64_t{0};
+  Edit(&world, [&] {
+    At<uint32_t>(At<uint8_t**>(world.node, NODE_CACHE + 8)[0], 8) = rows;
+    // With uploads on the loop starts one texture further than this word says.
+    At<uint32_t>(world.node, NODE_CACHE + 0x34) = (uploads ? 1 : 0);
+  });
+  *stop = static_cast<uint32_t>(RunCall(world, {.first = 0, .end = world.list_count}, WHO_GAME).answers[0]);
+  return world;
+}
+
+// The same with the first stop in block 66: an animation wider than a row comes there for the first time, and the texture's
+// rows end with the one in use.
+World LateStop(std::mt19937* random, uint32_t* stop) {
+  World world = TwoCalls(random, true, 512, stop);
+  constexpr uint32_t STOP = (66 * pack_rows::BLOCK_PARTS) + 100;
+  Edit(&world, [&] {
+    std::ranges::replace(std::span(ListOf(world), world.list_count), world.parts, world.parts + PART_BYTES);
+    for (uint32_t index = 0; index < world.part_count; ++index) {
+      uint8_t*& animation = At<uint8_t*>(world.parts + (PART_BYTES * index), 0x70);
+      animation += ((animation == world.animations) ? ANIMATION_STRIDE : 0);
+    }
+    At<uint32_t>(world.animations, ANIMATION_BONES_AT) = 400;
+    At<uint8_t*>(world.parts, 0x70) = world.animations;
+    ListOf(world)[STOP] = world.parts;
+  });
+  const Result front = RunCall(world, {.first = 0, .end = STOP}, WHO_GAME);
+  uint32_t rows = 0;
+  for (uint32_t index = 1; index < world.animation_count; ++index) {
+    const uint8_t* animation = &front.bytes[static_cast<size_t>(world.animations - arena) + (ANIMATION_STRIDE * index)];
+    if (const auto place = *reinterpret_cast<const uint32_t*>(animation + 0x20); place != NONE) {
+      rows = std::max(rows, (place / 768) + 1);
+    }
+  }
+  Edit(&world, [&] { At<uint32_t>(At<uint8_t**>(world.node, NODE_CACHE + 8)[0], 8) = rows; });
+  *stop = static_cast<uint32_t>(RunCall(world, {.first = 0, .end = world.list_count}, WHO_GAME).answers[0]);
+  Expect(*stop == STOP, "keep: the late stop is where it was put");
+  return world;
+}
+
+// The rest form (PackRowsKeep): the block two calls share, and what the next call may keep.
+void TestKeep() {
+  std::mt19937 random(31);
+  uint32_t scenes = 0;
+  bool same = true;
+  static uint32_t stop;
+  // R2: main is a whole ring further while the second half of the shared block is still being written back.
+  for (uint32_t round = 0; round < 20; ++round) {
+    const World world = TwoCalls(&random, false, 100 + (random() % 60), &stop);
+    if (stop % pack_rows::BLOCK_PARTS == 0 || stop > 12 * pack_rows::BLOCK_PARTS) continue;
+    ++scenes;
+    const Result game = Run(world, WHO_GAME);
+    Set({.keep = true});
+    slow = {.point = pack_rows::PAUSE_WRITE, .block = stop / pack_rows::BLOCK_PARTS, .microseconds = 3000, .sleeps = true};
+    same = same && game == Run(world, WHO_OURS);
+  }
+  Expect(same && scenes >= 10, "keep: a block shared by two calls stays in the ring until its last part is written back");
+  // R7 and R6: call 1 ends with one gather half done and the three blocks behind it gathered. In call 2 main comes past
+  // them alone (R7), or a helper has written the first of them back before anybody claims the next one (R6). Behind
+  // block 64, where a slot has to be free.
+  same = true;
+  static std::atomic<bool> second;
+  static std::atomic<bool> let_in;
+  static bool with_helper;
+  for (uint32_t round = 0; round < 10; ++round) {
+    const World world = LateStop(&random, &stop);
+    const Result game = Run(world, WHO_GAME);
+    Set({.keep = true});
+    second.store(false);
+    let_in.store(false);
+    with_helper = round % 2 == 0;
+    upload.inside = [] { second.store(true); };
+    at_piece = [](pack_rows::PausePoint point, uint32_t block) {
+      const uint32_t half = (stop / pack_rows::BLOCK_PARTS) + 2;
+      const bool on_pool = GetCurrentThreadId() != main_thread;
+      const auto wait_for = [](auto&& done) {
+        for (const uint64_t end = GetTickCount64() + 200; !done() && GetTickCount64() < end;) _mm_pause();
+      };
+      const auto is_at = [](const auto& flags, uint32_t of_block) {
+        return flags[of_block % pack_rows::RING_SLOTS].block.load() == of_block + 1;
+      };
+      if (!second.load()) {
+        if (point == pack_rows::PAUSE_GATHER && on_pool && (block == half || block > half + 3)) {
+          wait_for([] { return pack_rows::job.closing.load(); });
+        } else if (point == pack_rows::PAUSE_PLACE && block == half - 2) {
+          wait_for([&] {
+            return is_at(pack_rows::ring.gathered, half + 1) && is_at(pack_rows::ring.gathered, half + 2)
+                   && is_at(pack_rows::ring.gathered, half + 3);
+          });
+        }
+      } else if (point == pack_rows::PAUSE_ENTER) {
+        while (!pack_rows::job.stopped.load() && !let_in.load()) _mm_pause();
+      } else if (with_helper && point == pack_rows::PAUSE_PLACE && block == half + 3) {
+        let_in.store(true);
+        wait_for([&] { return is_at(pack_rows::ring.written, half + 1); });
+      }
+    };
+    same = same && game == Run(world, WHO_OURS);
+  }
+  Expect(same, "keep: a block that is gathered already is passed over, by main alone and behind a write-back");
+  // R5: the cursor moved between the two calls by more than a block, forward and back.
+  same = true;
+  for (const int32_t step : {1700, 5000, -300}) {
+    for (uint32_t round = 0; round < 4; ++round) {
+      const World world = TwoCalls(&random, true, 200, &stop);
+      static int32_t cursor_step;
+      static bool moved;
+      cursor_step = step;
+      const auto move_cursor = [] {
+        if (std::exchange(moved, true)) return;
+        At<uint32_t>(running->node, NODE_CURSOR) += static_cast<uint32_t>(cursor_step);
+      };
+      Set({.keep = true});
+      upload.inside = move_cursor;
+      moved = false;
+      const Result game = Run(world, WHO_GAME);
+      moved = false;
+      same = same && game == Run(world, WHO_OURS);
+    }
+  }
+  Expect(same, "keep: a cursor that was moved between two calls empties the ring");
+  // R5: a frame that placed nothing (its first animation is wider than a row, and there is one row) leaves the cursor at
+  // the next frame's start; the soldiers have changed since.
+  same = true;
+  for (uint32_t round = 0; round < 20; ++round) {
+    World world = MakeWorld({.parts = 3000, .animations = 400, .textures = 1, .rows = 1}, &random);
+    world.views.clear();
+    world.uploads = false;
+    world.frames = 6;
+    world.nested_at = ~uint64_t{0};
+    // Every second animation is too wide, so a frame's first part changes between the two kinds.
+    Edit(&world, [&] {
+      for (uint32_t index = 0; index < world.animation_count; index += 2) {
+        At<uint32_t>(world.animations, (ANIMATION_STRIDE * index) + ANIMATION_BONES_AT) = 400;
+      }
+      std::fill_n(ListOf(world), 3, world.parts);
+      At<uint8_t*>(world.parts, 0x70) = world.animations;
+    });
+    world.first_part_changes = true;
+    const Result game = Run(world, WHO_GAME);
+    Set({.keep = true});
+    same = same && game == Run(world, WHO_OURS);
+  }
+  Expect(same, "keep: a new frame's call gathers again, also when the last frame placed nothing");
+}
+
+// R11: a pack inside the upload over the parts of the open job, while a helper is still inside a write-back.
+void TestNested() {
+  std::mt19937 random(37);
+  bool same = true;
+  uint32_t nested = 0;
+  for (uint32_t round = 0; round < 20; ++round) {
+    World world = MakeWorld({.parts = 6000, .animations = 600, .textures = 2}, &random);
+    if (world.list_count < 5000) continue;
+    ++nested;
+    world.views.clear();
+    world.frames = 1;
+    world.uploads = true;
+    world.fail_at = ~uint64_t{0};
+    world.nested_at = 0;
+    world.nested_first = 0;
+    world.nested_texture = 0;  // the frame's own call is in texture 1
+    const Result game = Run(world, WHO_GAME);
+    Set({.keep = round % 2 == 0});
+    slow = {.point = pack_rows::PAUSE_WRITE, .block = static_cast<uint32_t>(round % 4), .microseconds = 5000, .sleeps = true};
+    same = same && game == Run(world, WHO_OURS);
+  }
+  Expect(same && nested >= 5, "nested: a call inside the upload waits for the helpers before it writes the same parts");
+}
+
+// Enter and leave: a helper that read `open` just before main shut the job. It has shown its flag by then, so main waits for it: the
+// first steps of the next call (block numbers from 0 again, `stopped` still set) never meet a helper of this one.
+void TestLateHelper() {
+  std::mt19937 random(41);
+  World world = MakeWorld({.parts = 3000, .animations = 300, .textures = 1}, &random);
+  while (world.list_count < 3000) world = MakeWorld({.parts = 3000, .animations = 300, .textures = 1}, &random);
+  const Call all = {.first = 0, .end = world.list_count};
+  const Result game = RunCall(world, all, WHO_GAME);
+  static std::atomic<bool> entered;
+  static std::atomic<bool> main_out;
+  bool same = true;
+  for (uint32_t round = 0; round < 20; ++round) {
+    Set({});
+    entered.store(false);
+    main_out.store(false);
+    at_piece = [](pack_rows::PausePoint point, uint32_t /*index*/) {
+      if (point == pack_rows::PAUSE_ENTER && !entered.exchange(true)) {
+        for (const uint64_t end = GetTickCount64() + 40; !main_out.load() && GetTickCount64() < end;) _mm_pause();
+      } else if (point == pack_rows::PAUSE_PLACE) {
+        for (const uint64_t end = GetTickCount64() + 200; !entered.load() && GetTickCount64() < end;) _mm_pause();
+      }
+    };
+    same = same && game == RunCall(world, all, WHO_OURS) && entered.load();
+    pack_rows::job.next_write.store(0);
+    DWORD old = 0;
+    VirtualProtect(arena, heap_at, PAGE_NOACCESS, &old);
+    main_out.store(true);
+    Sleep(5);
+    VirtualProtect(arena, heap_at, PAGE_READWRITE, &old);
+  }
+  Expect(same, "late helper: main waits for a helper that has read the open job");
+}
+
+// A helper woken for a call with three helpers that comes to the next one, which has one: it stays out, since main does
+// not wait for it.
+void TestFewerHelpers() {
+  std::mt19937 random(43);
+  World world = MakeWorld({.parts = 3000, .animations = 300, .textures = 1}, &random);
+  while (world.list_count < 3000) world = MakeWorld({.parts = 3000, .animations = 300, .textures = 1}, &random);
+  const Call all = {.first = 0, .end = world.list_count};
+  const Result game = RunCall(world, all, WHO_GAME);
+  static std::atomic<int> step;  // 1: helper 2 is held, 2: let in, 3: it left or took a piece, 4: main is out
+  static std::atomic<DWORD> held;
+  const auto wait_for = [](int wanted, uint64_t milliseconds) {
+    for (const uint64_t end = GetTickCount64() + milliseconds; step.load() < wanted && GetTickCount64() < end;) _mm_pause();
+  };
+  static auto wait = wait_for;
+  bool same = true;
+  for (uint32_t round = 0; round < 20; ++round) {
+    Set({});
+    step.store(0);
+    held.store(0);
+    at_piece = [](pack_rows::PausePoint point, uint32_t block) {
+      if (point == pack_rows::PAUSE_WAKE && block == 2 && step.load() == 0) {
+        held.store(GetCurrentThreadId());
+        step.store(1);
+        wait(2, 1000);
+      } else if (point == pack_rows::PAUSE_PLACE && block == 0) {
+        wait(1, 200);
+      }
+    };
+    same = same && game == RunCall(world, all, WHO_OURS) && step.load() == 1;
+    pack_rows::state.helper_count = 1;
+    at_piece = [](pack_rows::PausePoint point, uint32_t block) {
+      if (point == pack_rows::PAUSE_PLACE && block == 1) {
+        step.store(2);
+        wait(3, 20);
+      } else if (GetCurrentThreadId() == held.load() && (point == pack_rows::PAUSE_GATHER || point == pack_rows::PAUSE_WRITE)) {
+        step.store(3);
+        wait(4, 100);
+      }
+    };
+    same = same && game == RunCall(world, all, WHO_OURS);
+    DWORD old = 0;
+    VirtualProtect(arena, heap_at, PAGE_NOACCESS, &old);
+    step.store(4);
+    Sleep(2);
+    VirtualProtect(arena, heap_at, PAGE_READWRITE, &old);
+  }
+  Expect(same, "fewer helpers: one that main does not count stays out, however late it comes");
 }
 
 // The code the row rests on: each range, the push's record copy and the loop's top.
@@ -1054,21 +1341,24 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view var
   const Plugin plugin = LoadPlugin(dll_path);
   if (plugin.init == nullptr) return failures + 1;
   log_lines.clear();
-  Expect(plugin.init(&api) == 0 && (plugin.block->rows_applied & RowBit(ROW_BONE_FLUSH)) != 0 && !LineWith("pack rows"),
-         "DLL: init puts the hook in without a line of the row");
+  Expect(plugin.init(&api) == 0 && (plugin.block->rows_applied & RowBit(ROW_BONE_FLUSH)) != 0
+             && LineWith("pack rows: PackRows 0 in [Attila64Plugin.Values], the game's own loop runs") == off
+             && LineWith("pack rows") == off,
+         "DLL: init puts the hook in; the row says something only when it is off");
+  log_lines.clear();
   DeleteFileW(ini_path.c_str());
-  const auto* push = reinterpret_cast<const uint8_t*>(uintptr_t{SITES[LABEL_STLF_34F37F6].address});
-  Expect((*push == 0xe8) == (variant != L"plain"), "DLL: the game code row's call is in the push, but with its key 0");
-  if (variant == L"foreign") *reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(push) + 2) ^= 1;
+  const Site& push = SITES[LABEL_STLF_34F37F6];
+  auto* const push_bytes = reinterpret_cast<uint8_t*>(uintptr_t{push.address});
+  Expect((std::memcmp(push_bytes, push.window.data() + SITE_MARGIN, push.length) == 0) == (variant == L"plain"),
+         "DLL: the game code row's call is in the push, but with its key 0");
   Expect(RunCall(world, all, WHO_GAME) == game, "DLL: before the game's start the call is the game's");
+  if (variant == L"foreign") push_bytes[2] ^= 1;
   plugin.game_started(&api);
+  if (variant == L"foreign") push_bytes[2] ^= 1;
   const bool on = !off && variant != L"foreign";
   Expect(LineWith("pack rows: on, ") == on && LineWith("pack rows: game code differs (0x34f37f6+0x7)") == (variant == L"foreign")
-             && LineWith("node clears: pool of ") && (!off || !LineWith("pack rows")),
-         "DLL: the start's line, and a pool without the node clears row");
-  if (variant == L"foreign") {
-    *reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(push) + 2) ^= 1;
-  }
+             && LineWith("node clears: pool of ") == (variant != L"foreign") && (!off || !LineWith("pack rows")),
+         "DLL: the start's line, and a pool for the pack alone; none when neither row wants it");
   bool same = true;
   for (uint32_t turn = 0; turn < pack_rows::TIMES_CALLS; ++turn) {
     same = same && Same(game, RunCall(world, all, WHO_GAME), variant == L"check");
@@ -1082,7 +1372,7 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view var
     if (line.find("pack rows") != std::string::npos) std::printf("  %s\n", line.c_str());
   }
   std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
-  return failures;
+  return (hung.load() ? 124 : failures);
 }
 
 }  // namespace
@@ -1094,6 +1384,8 @@ int wmain(int argc, wchar_t** argv) {
 
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+  // The class the game runs in: below it, main gets no core for seconds beside a full PC, and that looks like a hang.
+  SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
   // Memory touched that must not be: a line that says where, then the process ends with the error.
   AddVectoredExceptionHandler(1, [](EXCEPTION_POINTERS* error) -> LONG {
     if (error->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
@@ -1127,13 +1419,31 @@ int wmain(int argc, wchar_t** argv) {
   device_table.fill(nullptr);
   device_table[0x50 / 8] = reinterpret_cast<void*>(&Map);
   device_table[0x58 / 8] = reinterpret_cast<void*>(&Unmap);
-  // A hang of a run is a failure.
-  std::thread([] {
+  // A hang of a run is a failure. What it says then tells a lock-up (the same numbers later, the threads busy) from a
+  // thread without a core (it ran for 0 ms).
+  HANDLE main_handle = nullptr;
+  DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &main_handle, 0, FALSE, DUPLICATE_SAME_ACCESS);
+  std::thread([main_handle] {
     for (;;) {
       Sleep(100);
       const uint64_t started = run_started.load();
       if (started == 0 || GetTickCount64() - started <= HANG_MS) continue;
+      hung.store(true);
       std::printf("FAIL: a run did not end in %llu ms\n", HANG_MS);
+      for (uint32_t look = 0; look < 4; ++look) {
+        const auto& job = pack_rows::job;
+        std::printf("  %llu ms%s: %u blocks from part %u, main at %u, gather %u, write %u, placed %u, stop %u, stopped %d, closing %d, "
+                    "open %d; ran ms main %llu",
+                    GetTickCount64() - started, ((run_started.load() == started) ? "" : " (it has ended)"), job.blocks, job.base,
+                    job.main_block.load(), job.next_gather.load(), job.next_write.load(), job.placed.load(), job.stop,
+                    job.stopped.load(), job.closing.load(), job.open.load(), RanMs(main_handle));
+        for (uint32_t index = 0; index < node_clears::state.pool_threads; ++index) {
+          std::printf(", helper %llu%s", RanMs(node_clears::state.threads[index]),
+                      (pack_rows::helpers[index].inside.load() ? " (inside)" : ""));
+        }
+        std::printf("\n");
+        Sleep(1500);
+      }
       ExitProcess(124);
     }
   }).detach();
@@ -1194,10 +1504,15 @@ int wmain(int argc, wchar_t** argv) {
   TestCheckMode();
   TestUnreached();
   TestLeaves();
+  TestKeep();
+  TestNested();
+  TestLateHelper();
+  TestFewerHelpers();
   TestLend();
   TestRing(40);
   TestRandom(rounds, 1222);
   std::printf("%s: %d checks, %d failure(s)%s\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures,
               (with_game ? "" : ", without the game's file"));
+  if (hung.load()) return 124;
   return ((with_game || failures != 0) ? failures : EXIT_SKIPPED);
 }

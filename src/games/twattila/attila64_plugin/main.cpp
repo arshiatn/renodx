@@ -2218,9 +2218,11 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
   }
   // The soldier pack (pack_rows.hpp) behind the bone flush row's hook, on the same pool and by the same rule: the game's
-  // code here, and again at the game's start. With its value key 0 nothing is read and no line is written.
+  // code here, and again at the game's start. With its value key 0 nothing is read.
   if (const int pack_key = values_int(INI_PACK_ROWS, PACK_ROWS_DEFAULT);
-      pack_key != 0 && (block.rows_applied & RowBit(ROW_BONE_FLUSH)) != 0) {
+      (block.rows_applied & RowBit(ROW_BONE_FLUSH)) != 0 && pack_key == 0) {
+    loader->log("renodx_attila64: pack rows: PackRows 0 in [Attila64Plugin.Values], the game's own loop runs");
+  } else if ((block.rows_applied & RowBit(ROW_BONE_FLUSH)) != 0) {
     pack_rows::state.check = (pack_key == PACK_ROWS_CHECK);
     // Test keys (pack_rows.hpp).
     pack_rows::state.wait_arm = static_cast<pack_rows::WaitArm>(
