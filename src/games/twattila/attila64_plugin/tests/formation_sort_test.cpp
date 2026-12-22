@@ -91,6 +91,7 @@ struct Shape {
   float spacing = 1.2f;
   float centre = 0.f;   // where the unit stands, both axes
   bool grid = false;    // whole numbers only: many equal sums
+  bool one_facing = false;  // every man looks the same way, as a marching unit: on a grid many equal costs
   float scale = 0.f;    // the men's offset scale (+0x9dc)
 };
 
@@ -129,7 +130,7 @@ void MakeUnit(const Shape& shape, std::mt19937* random) {
     At<float>(man, 0x78) = shape.centre + man_x;
     At<float>(man, 0x7c) = one(*random);
     At<float>(man, 0x80) = shape.centre + man_z;
-    At<uint16_t>(man, 0x98) = static_cast<uint16_t>(facing + ((*random)() % 4096));
+    At<uint16_t>(man, 0x98) = static_cast<uint16_t>(facing + (shape.one_facing ? 0 : ((*random)() % 4096)));
     At<uint8_t*>(man, 0x2e8) = nullptr;
     At<uint8_t*>(man, 0x2f0) = world.units;
     At<uint16_t>(man, 0x9d8) = static_cast<uint16_t>((*random)());
@@ -218,7 +219,10 @@ void Compare(const std::vector<Pair>& list, const Options& options, Tally* tally
     side->pairs.assign(count + (2 * EDGE), {.man = reinterpret_cast<uint8_t*>(uintptr_t{PATTERN}), .place = nullptr, .cost = 1.f, .unused = PATTERN});
     std::ranges::copy(list, side->First());
   }
-  world.Protect(PAGE_READONLY);
+  // The men and places are read-only while a sort runs: a write would end the test. For the small units one in eight is
+  // enough, the switch takes longer than their sort.
+  const bool guarded = count > 16 || tally->rounds % 8 == 0;
+  if (guarded) world.Protect(PAGE_READONLY);
   const uint32_t own_mxcsr = _mm_getcsr();
   uint8_t calculator = 0;
   _mm_setcsr(options.mxcsr);
@@ -230,7 +234,7 @@ void Compare(const std::vector<Pair>& list, const Options& options, Tally* tally
   ours.result = taken || game_sort(&options.empty_costs, ours.First(), ours.First() + count, &calculator, options.passes, options.limit);
   ours.mxcsr = _mm_getcsr();
   _mm_setcsr(own_mxcsr);
-  world.Protect(PAGE_READWRITE);
+  if (guarded) world.Protect(PAGE_READWRITE);
   constexpr uint32_t FLAGS = 0x3f;
   const bool same = std::memcmp(game.pairs.data(), ours.pairs.data(), game.pairs.size() * sizeof(Pair)) == 0
                     && game.result == ours.result && ((game.mxcsr ^ ours.mxcsr) & ~FLAGS) == 0
@@ -264,6 +268,7 @@ Shape RandomShape(std::mt19937* random, size_t men) {
           .spacing = pick(0.6, 1, 1.2, 2, 3),
           .centre = pick(0, 0, 100, -700, 5000, 1e5, 3e6),
           .grid = (*random)() % 4 == 0,
+          .one_facing = (*random)() % 3 == 0,
           .scale = pick(0, 0, 0.5, 1, -1)};
 }
 
@@ -337,6 +342,38 @@ void TestOddNumbers(uint32_t rounds) {
     Compare(List(men), options, &tally);
   }
   Report("odd numbers", tally, rounds / 100);
+}
+
+// The refusal's edge: two men who, swapped, stand 2 m in front of their places and look straight at them, so the new sum
+// is the squared distances alone, exactly 8. The second man starts a hair off, and the old sum goes over 8 in single
+// float steps: 8 itself is refused, the next float is a swap.
+void TestEdge() {
+  std::mt19937 random(8);
+  Tally tally;
+  uint32_t at_eight = 0;
+  uint32_t one_step = 0;
+  for (uint32_t rounding = 0; rounding < 4; ++rounding) {
+    for (uint32_t step = 1; step <= 4096; ++step) {
+      MakeUnit({.men = 2}, &random);
+      const float hair = static_cast<float>(step) * 0x1p-22f;
+      const std::array<float, 2> man_z = {0.f, hair};
+      const std::array<float, 2> place_z = {2.f + hair, 2.f};
+      for (size_t index = 0; index < 2; ++index) {
+        At<float>(world.Man(index), 0x78) = 0.f;
+        At<float>(world.Man(index), 0x80) = man_z[index];
+        At<uint16_t>(world.Man(index), 0x98) = 0;
+        At<float>(world.Place(index), 0) = 0.f;
+        At<float>(world.Place(index), 8) = place_z[index];
+      }
+      const float old_sum = (place_z[0] * place_z[0]) + ((2.f - hair) * (2.f - hair));
+      at_eight += ((rounding == 0 && old_sum == 8.f) ? 1 : 0);
+      one_step += ((rounding == 0 && old_sum == 0x1.000002p3f) ? 1 : 0);
+      Compare(List(2), {.mxcsr = 0x1f80 | (rounding << 13)}, &tally);
+    }
+  }
+  Expect(at_eight > 100 && one_step > 100, "the edge: old sums of 8 and one float step over it");
+  Expect(tally.moved > 0 && tally.moved < 2 * tally.rounds, "the edge: some swap and some do not");
+  Report("the refusal's edge", tally, tally.rounds);
 }
 
 // Every case that is the game's own function's, one by one: none may be taken, and a taken one between them shows
@@ -643,6 +680,7 @@ int wmain(int argc, wchar_t** argv) {
   TestUnits("units of 201 to 400 men", rounds / 5000, 201, 400, false);
   TestUnits("big units, every float mode", rounds / 5000, 81, 400, true);
   TestOddNumbers(rounds / 10);
+  TestEdge();
   std::printf("%s: %d checks, %d failure(s)\n", ((failures == 0) ? "PASS" : "FAIL"), checks, failures);
   return failures;
 }

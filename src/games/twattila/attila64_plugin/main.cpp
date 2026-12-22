@@ -16,11 +16,10 @@
 // blocks of the game's soldier pool (soldier_pool.hpp), of its scenery pool (rigid_pool.hpp), of its vegetation pool
 // (vegetation_pool.hpp) and of its two detail pools (detail_pool.hpp; all on block_pool.hpp's kernel), sorts the
 // game's scenery draw lists with a sort of its own (list_sort.hpp), sorts a unit's men to their places
-// (formation_sort.hpp), and writes its own forms over the float-to-integer
-// blocks PerfFix 7.7.1 placed (game_code.hpp, perffix_module.hpp). A failed check of its own ends the game with a line
-// in the loader's log and a small dump, never with a window (failed_check.hpp). The loader loads it from its plugins
-// folder, after its own patches and before any game code runs; the add-on finds its block once ReShade loads it. Built
-// by build.ps1.
+// (formation_sort.hpp), and writes its own forms over the float-to-integer blocks PerfFix 7.7.1 placed (game_code.hpp,
+// perffix_module.hpp). A failed check of its own ends the game with a line in the loader's log and a small dump, never
+// with a window (failed_check.hpp). The loader loads it from its plugins folder, after its own patches and before any
+// game code runs; the add-on finds its block once ReShade loads it. Built by build.ps1.
 
 #include <windows.h>
 

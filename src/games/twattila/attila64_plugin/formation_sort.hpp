@@ -214,8 +214,10 @@ static Columns columns;
     bool swapped = false;
     for (size_t base = 0; base < left && !swapped; base += LANES) {
       // The other man at the worst one's place, and the worst one's man at the other place.
-      const __m128 there_x = _mm_sub_ps(_mm_add_ps(_mm_load_ps(&c->offset_x[base]), worst_place_x), _mm_load_ps(&c->man_x[base]));
-      const __m128 there_z = _mm_sub_ps(_mm_add_ps(_mm_load_ps(&c->offset_z[base]), worst_place_z), _mm_load_ps(&c->man_z[base]));
+      const __m128 there_x = _mm_sub_ps(_mm_add_ps(_mm_load_ps(&c->offset_x[base]), worst_place_x),
+                                        _mm_load_ps(&c->man_x[base]));
+      const __m128 there_z = _mm_sub_ps(_mm_add_ps(_mm_load_ps(&c->offset_z[base]), worst_place_z),
+                                        _mm_load_ps(&c->man_z[base]));
       const __m128 here_x = _mm_sub_ps(_mm_add_ps(worst_offset_x, _mm_load_ps(&c->place_x[base])), worst_man_x);
       const __m128 here_z = _mm_sub_ps(_mm_add_ps(worst_offset_z, _mm_load_ps(&c->place_z[base])), worst_man_z);
       const __m128 least = _mm_add_ps(_mm_add_ps(_mm_mul_ps(there_x, there_x), _mm_mul_ps(there_z, there_z)),
