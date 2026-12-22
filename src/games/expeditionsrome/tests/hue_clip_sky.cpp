@@ -33,16 +33,19 @@ namespace {
 constexpr float PEAK = 1000.f;
 constexpr float DEGREES = 57.2957795f;
 
-// Groups: the sky, the red = green line, fire (linear BT.709; each x 2, 4, 8).
+// Groups: the sky, the red = green line, fire (linear BT.709; each at 2, 4 and 8 times mid grey).
 constexpr std::array<int, 9> GROUPS = {0, 0, 0, 0, 1, 1, 1, 2, 2};
-constexpr std::array<Float3, 9> PATCHES = {{{0.25f, 0.45f, 1.f}, {0.35f, 0.55f, 1.f}, {0.55f, 0.7f, 1.f}, {0.2f, 0.35f, 0.8f},
+constexpr std::array<Float3, 9> PATCHES = {{{0.25f, 0.45f, 1.f}, {0.35f, 0.55f, 1.f}, {0.55f, 0.7f, 1.f}, {0.26f, 0.3f, 1.f},
                                             {0.3f, 0.3f, 1.f}, {0.32f, 0.3f, 1.f}, {0.34f, 0.3f, 1.f},
                                             {1.f, 0.3f, 0.03f}, {1.f, 0.5f, 0.1f}}};
 
 std::vector<Float3> HueScene() {
   std::vector<Float3> scene;
   for (const auto& patch : PATCHES) {
-    for (const float scale : {2.f, 4.f, 8.f}) scene.push_back({patch[0] * scale, patch[1] * scale, patch[2] * scale});
+    for (const float stops : {2.f, 4.f, 8.f}) {
+      const float scale = 0.18f * stops / Luminance(patch);
+      scene.push_back({patch[0] * scale, patch[1] * scale, patch[2] * scale});
+    }
   }
   return scene;
 }
