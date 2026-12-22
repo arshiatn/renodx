@@ -1235,18 +1235,18 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view var
          "DLL: init puts the hook in; the row says something only when it is off");
   log_lines.clear();
   DeleteFileW(ini_path.c_str());
-  const auto* push = reinterpret_cast<const uint8_t*>(uintptr_t{SITES[LABEL_STLF_34F37F6].address});
-  Expect((*push == 0xe8) == (variant != L"plain"), "DLL: the game code row's call is in the push, but with its key 0");
-  if (variant == L"foreign") *reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(push) + 2) ^= 1;
+  const Site& push = SITES[LABEL_STLF_34F37F6];
+  auto* const push_bytes = reinterpret_cast<uint8_t*>(uintptr_t{push.address});
+  Expect((std::memcmp(push_bytes, push.window.data() + SITE_MARGIN, push.length) == 0) == (variant == L"plain"),
+         "DLL: the game code row's call is in the push, but with its key 0");
   Expect(RunCall(world, all, WHO_GAME) == game, "DLL: before the game's start the call is the game's");
+  if (variant == L"foreign") push_bytes[2] ^= 1;
   plugin.game_started(&api);
+  if (variant == L"foreign") push_bytes[2] ^= 1;
   const bool on = !off && variant != L"foreign";
   Expect(LineWith("pack rows: on, ") == on && LineWith("pack rows: game code differs (0x34f37f6+0x7)") == (variant == L"foreign")
              && LineWith("node clears: pool of ") && (!off || !LineWith("pack rows")),
          "DLL: the start's line, and a pool without the node clears row");
-  if (variant == L"foreign") {
-    *reinterpret_cast<uint8_t*>(reinterpret_cast<uintptr_t>(push) + 2) ^= 1;
-  }
   bool same = true;
   for (uint32_t turn = 0; turn < pack_rows::TIMES_CALLS; ++turn) {
     same = same && Same(game, RunCall(world, all, WHO_GAME), variant == L"check");
