@@ -26,6 +26,7 @@ Fixed:
   the in-game SSAO on.
 - With the game's own shadows off, fences, nets and tents have their holes in ray-traced shadows, AO, bounce light and reflections
   (they were solid boards).
+- The army flags on the campaign map and the banner poles in battle cast their shadow again with ray-traced shadows.
 - Below 100 % render scale the bloom sits on its light and the vignette on the middle of the screen.
 - Rendering Mode SDR: the Vignette slider works on the tone mapper's vignette; bright light is no longer cut early in
   the main output pass (one rarer pass, 32F67EF7, still cuts it).

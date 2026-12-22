@@ -30,6 +30,7 @@
 #include "../../utils/settings.hpp"
 #include "../twattila/draw_dispatch.hpp"
 #include "../twattila/graphics_hooks.hpp"
+#include "../twwarhammer2/rt_outside_view_world_kept_gs.h"
 #include "../twattila/ao_pass.hpp"
 #include "../twattila/light_bounce.hpp"
 // Fewer Driver Waits (the constant buffer ring): compiled here, its row Attila's only.
@@ -1636,7 +1637,8 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 39> MOTION_SHADERS =
 // ui/3dui/models/default/army_banner_flag_*) are the only ones of Rome II's 14337 with rigid material 29, and the traces'
 // rigidtextureblendwind draws (95A90798, its low-quality twin B08CD963) have exactly their index counts (3456 / 3672 /
 // 4212): tools/tw/rome2/par_r2_rmv2_census.txt. rigidtextureblend (54FB9355 / EBB7BFED, material 30) also draws ships'
-// damage parts: solid. The traces draw the banners only as 3D UI after the tone mapper (no capture): level B.
+// damage parts: solid. In the main view the traces draw the banners only as 3D UI after the tone mapper (no capture); the game's
+// shadow pass draws the campaign's flags and the battle banners' poles, and the rays take them there (SCENE_SHADERS' cascade_keep).
 float rays_banner_light_row = 0.f;
 // Rarer Objects in the Rays (Experimental): the scene's families drawn in no trace (level B: SCENE_SHADERS' held_row).
 float rays_untraced_casters_row = 1.f;
@@ -1718,8 +1720,14 @@ constexpr std::array<twattila::rt_scene::SceneShader, 46> SCENE_SHADERS = {{
     {.hash = 0x3E086AFB, .capture_shader = __rt_capture_rigid_lq, .rows_shader = __motion_record_rigid_lq,
      .cut_out_shader = __rt_capture_rigid_cut_out_lq, .alpha_cutoff = 0.35f},
     {.hash = 0x54FB9355, .capture_shader = __rt_capture_rigid_blend_sm3_a, .rows_shader = __motion_record_rigid_blend_sm3_a},
+    // The banners the game shadows but draws after the tone mapper (ATN's traces: the campaign's army flags, 14 draws in 8; the poles in
+    // battle, 52 in 5): from its shadow pass alone, every triangle kept, as Warhammer II's 7DF335FF. One vertex shader for the main
+    // and the shadow pass (vs30_main = vs30_shadow), TEXCOORD0 the world. every_draw: their instances' rows come from a dynamic buffer
+    // outside a draw's key. The poles' shader also draws ships' damage parts in the main view: the row above.
+    // test/tw_rome2_banners.
+    {.hash = 0x54FB9355, .dynamic = true, .cascade_keep = __rt_outside_view_world_kept, .every_draw = true},
+    {.hash = 0x95A90798, .dynamic = true, .thin_row = &rays_banner_light_row, .cascade_keep = __rt_outside_view_world_kept, .every_draw = true},
     {.hash = 0xEBB7BFED, .capture_shader = __rt_capture_rigid_blend_sm3_b, .rows_shader = __motion_record_rigid_blend_sm3_b},
-    {.hash = 0x95A90798, .capture_shader = __rt_capture_rigid_blend_wind_sm3_a, .rows_shader = __motion_record_rigid_blend_wind_sm3_a, .thin_row = &rays_banner_light_row},
     {.hash = 0xB08CD963, .capture_shader = __rt_capture_rigid_blend_wind_sm3_b, .rows_shader = __motion_record_rigid_blend_wind_sm3_b, .thin_row = &rays_banner_light_row},
     {.hash = 0xD4D9A7CE, .capture_shader = __rt_capture_grass_d4d9, .dynamic = true, .foliage = true, .grass = true},
     {.hash = 0x239E12B0, .capture_shader = __rt_capture_grass_239e, .dynamic = true, .foliage = true, .grass = true},
@@ -2102,6 +2110,8 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
     rays_aa.method = 0.f;
   }
   auto rt_settings = twattila::rt_scene::SettingsOf(rt_sliders, rays_aa, shader_injection.light_bounce_strength);
+  // The banners from the shadow pass (SCENE_SHADERS' cascade_keep): the rays' sun shadow replaces the maps they were in.
+  rt_settings.casters_out_of_view = rt_settings.sun_shadows;
   // Ray-traced sun shadows replace Bend's too (one shadow method, as Attila's): the sun draws' mask from the rays alone.
   auto sss_settings = twattila::feature_settings::SssSettings(sss_sliders);
   sss_settings.enabled = sss_settings.enabled && !rt_settings.sun_shadows;
@@ -2883,8 +2893,9 @@ bool AttachAddon() {
                                       sizeof(shader_injection), __fg_hdr10);
   // The ambient occlusion pass before ray tracing's (its result multiplied after), as Attila.
   twattila::ao_pass::Install(AO_DRAWS, &shader_injection, sizeof(shader_injection));
-  // The sun's per-frame atlas (8192 square R32; 2048 x 1024 at the in-game Shadows 1 and 2) is the map Ray-Traced Shadows Only skips the casters of, never the kept baked
-  // map (4096 square R16, also bound at the sun draws: its downsample draws only now and then, A2 trace_09).
+  // The sun's per-frame atlas (8192 square R32; 2048 x 1024 at the in-game Shadows 1 and 2) is the map Ray-Traced Shadows Only
+  // skips the casters of and the banners come from, never the kept baked map (4096 square R16, also bound at the sun draws: its
+  // downsample draws only now and then, A2 trace_09).
   twattila::rt_scene::Host rt_host = twattila::rt_scene::TW_HOST;
   rt_host.cascade_target = [](const D3D11_TEXTURE2D_DESC& desc) {
     return desc.ArraySize == 1 && desc.Width >= 1024 && desc.Format == DXGI_FORMAT_R32_TYPELESS;
@@ -2898,6 +2909,10 @@ bool AttachAddon() {
   rt_host.scene_release = true;
   // The sun shaders read their AO as the whole view, also below 100% (view_share::WHOLE_TEXTURES' s_ssao): ours has the render's size.
   rt_host.sun_ao_whole_view = true;
+  // The shadow pass's banners (cascade_keep): world positions from the game's own constants; that pass comes before the G-buffer (all
+  // 13 traces with a banner in it).
+  rt_host.cascade_world = true;
+  rt_host.cascade_last_view = true;
   twattila::rt_scene::Install(SCENE_SHADERS, AO_DRAWS, rt_host);
   // The cut-outs: the units' clipping pixel shaders, the rigid objects' masks from the shadow pass's alpha test (rigidcommon
   // ps30_shadow_alpha_test 17CAF4B6: in 65 of ATN's 71 traces, 7607 draws; its t0 the diffuse the rigid draws bind at t0).
