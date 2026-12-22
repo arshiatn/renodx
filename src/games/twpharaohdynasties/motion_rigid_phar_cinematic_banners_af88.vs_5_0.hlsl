@@ -223,8 +223,8 @@ void GameMain(
   r1.w = r0.y * r1.w + sp_Speed_1_Min;
   r1.z = -r1.w * motion_time + r1.y;
   r1.xyz = t_Noise_1_Texture.SampleLevel(s_Noise_1_Texture_s, r1.xz, 0).xyz;
-  r2.xy = sp_Amp_1_Max + -sp_Amp_1_Min;
-  r2.xy = r0.yy * r2.xy + sp_Amp_1_Min;
+  r2.xy = float2(sp_Amp_1_Max, sp_Amp_2_Max) + -float2(sp_Amp_1_Min, sp_Amp_2_Min);
+  r2.xy = r0.yy * r2.xy + float2(sp_Amp_1_Min, sp_Amp_2_Min);
   r1.x = r2.x * r1.x;
   r1.w = sp_Amp_3_Max + -sp_Amp_3_Min;
   r0.y = r0.y * r1.w + sp_Amp_3_Min;

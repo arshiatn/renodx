@@ -41,7 +41,7 @@
 //    world position and the cut-out versions' UV against the game's own vertex shaders'. CONTROL: without its wind and sway it's elsewhere.
 // 13. rigid_default (1ACBD907) with 6A599241's motion shader and recorded rows: the game's clip and world positions. CONTROL: the
 //    rows in another order are off.
-// 14. The campaign's palms (1C4B8681), the standards (281A331A, 2C00FCA9, AF88E0A3), the siege cloth, what else the time moves (513D52B1,
+// 14. The campaign's palms and sky cylinder (1C4B8681 3EF23291, Troy's 54D2CFBD EF212374), the standards (281A331A, 2C00FCA9, AF88E0A3), the siege cloth, what else the time moves (513D52B1,
 //    the oceans 1FEF98F9 5C5A5D8A E383E0D4 D23C2625, the flames 2455E363 80AFAC64) and the campaign's mountains (58733DB8, the
 //    height map whole and in slices): the motion shaders' clip and the captures' world positions. CONTROL: without their own
 //    movement (or the height map) they're elsewhere.
@@ -929,6 +929,8 @@ static void TestFeathers(const std::string& game_folder, const std::string& buil
     std::array<float, 24> sway = {};
     for (float& value : wind) value = random(0.1f, 1.f);
     for (float& value : sway) value = random(0.1f, 1.f);
+    // The two shaders that read their mask by texel: its size (below 1 every vertex read one texel, and none swayed).
+    if (!std::string_view(feather.capture).starts_with("feather_helmets")) sway[2] = 64.f;
     std::vector<ComPtr<ID3D11Buffer>> constants(bindings.constants.begin(), bindings.constants.end());
     constants.push_back(ConstantBuffer(wind.data(), sizeof(wind)));
     constants.push_back(ConstantBuffer(sway.data(), sizeof(sway)));
@@ -1061,13 +1063,15 @@ static void TestRigidDefaultMotion(const std::string& game_folder, const std::st
 // Rigid shaders with their own vertex movement: the campaign's palms (their sway), the three standards (their waves) and the
 // campaign's mountains (the height map under them): the motion shader's SV_Position and the captures' world position against the
 // game's own vertex shader's, from the same random vertices.
-static void TestMovedRigids(const std::string& game_folder, const std::string& built_folder) {
+// Troy's two trees with the palms' integer noise: from its own dump beside `game_folder`'s, when its built csos are given.
+static void TestMovedRigids(const std::string& game_folder, const std::string& built_folder, const std::string& troy_built_folder) {
   struct Moved {
     const char* game;
     const char* motion;   // null: none
     const char* capture;  // null: none
     const char* cut_out;  // null: none
     bool slices;          // the height map in slices (the mountains' array)
+    bool troy = false;
   };
   for (const Moved& moved : {Moved{"1C4B8681", "motion_tree_rigidstandard_campaign_trees_1c4b", nullptr, nullptr, false},
                              Moved{"281A331A", "motion_rigid_phar_standard_dynamic_281a", "rt_capture_standard_dynamic", "rt_capture_standard_dynamic_cut_out", false},
@@ -1082,12 +1086,20 @@ static void TestMovedRigids(const std::string& game_folder, const std::string& b
                              Moved{"D23C2625", "motion_ocean_coast_ocean2_d23c", nullptr, nullptr, false},
                              Moved{"2455E363", "motion_grass_vfx_phar_fire_base_2455", nullptr, nullptr, false},
                              Moved{"80AFAC64", "motion_grass_vfx_phar_house_flame_80af", nullptr, nullptr, false},
-                             Moved{"58733DB8", nullptr, "rt_capture_campaign_mountain", nullptr, true}}) {
-    const auto game = ReadFile(game_folder + "\\0x" + moved.game + ".vs_5_0.cso");
+                             Moved{"58733DB8", nullptr, "rt_capture_campaign_mountain", nullptr, true},
+                             Moved{"3EF23291", "motion_tree_troy_prefab_sky_cylinder_3ef2", nullptr, nullptr, false},
+                             Moved{"54D2CFBD", "motion_tree_rigidstandard_campaign_trees_54d2", nullptr, nullptr, false, true},
+                             Moved{"EF212374", "motion_tree_troy_prefab_sky_cylinder_ef21", nullptr, nullptr, false, true}}) {
+    if (moved.troy && troy_built_folder.empty()) {
+      std::printf("14 Troy's %s: NOT RUN (no folder of Troy's built csos given)\n", moved.game);
+      continue;
+    }
+    const std::string& built = moved.troy ? troy_built_folder : built_folder;
+    const auto game = ReadFile((moved.troy ? game_folder + "\\..\\..\\dump_shader_twtroy_pack\\cso" : game_folder) + "\\0x" + moved.game + ".vs_5_0.cso");
     CHECK(!game.empty(), "moved %s: the game's cso", moved.game);
     if (game.empty()) continue;
     Random random;
-    const bool palm = moved.game == std::string_view("1C4B8681");
+    const bool palm = moved.game == std::string_view("1C4B8681") || moved.game == std::string_view("54D2CFBD");
     // b1-b4 random values from 0.1 to 1 but the selection (c4) off; the palms' rigid_config is their b2.
     std::vector<ComPtr<ID3D11Buffer>> constants = {ConstantBuffer(CAMERA.data(), sizeof(CAMERA))};
     std::vector<ComPtr<ID3D11Buffer>> still_constants = constants;  // CONTROL: the wind, the material and the height map's scale at 0
@@ -1140,7 +1152,7 @@ static void TestMovedRigids(const std::string& game_folder, const std::string& b
     CHECK(control_error > 1e-3, "moved %s: CONTROL its own movement not in play (%g)", moved.game, control_error);
     std::printf("14 %s%s:", moved.game, moved.slices ? " (slices)" : "");
     if (moved.motion != nullptr) {
-      const auto motion = ReadFile(built_folder + "\\" + moved.motion + ".cso");
+      const auto motion = ReadFile(built + "\\" + moved.motion + ".cso");
       const auto positions = StreamOut(game, "SV_Position", vertices, constants, 0, textures);
       const auto motion_positions = motion.empty() ? std::vector<float>() : StreamOut(motion, "SV_Position", vertices, constants, 0, textures);
       const double error = (motion_positions.size() == positions.size()) ? Worst(positions, motion_positions) : INFINITY;
@@ -1178,7 +1190,7 @@ static void TestMovedRigids(const std::string& game_folder, const std::string& b
 
 int main(int argc, char** argv) {
   if (argc < 3) {
-    std::printf("usage: pharaoh.exe <the game's csos> <the add-on's built csos> [Pharaoh.exe]\n");
+    std::printf("usage: pharaoh.exe <the game's csos> <the add-on's built csos> [Pharaoh.exe] [Troy's built csos]\n");
     return 2;
   }
   const std::string exe = (argc > 3) ? argv[3] : R"(C:\Program Files (x86)\Steam\steamapps\common\Total War PHARAOH DYNASTIES\Pharaoh.exe)";
@@ -1197,7 +1209,7 @@ int main(int argc, char** argv) {
   TestEightBones(argv[1], argv[2]);
   TestFeathers(argv[1], argv[2]);
   TestRigidDefaultMotion(argv[1], argv[2]);
-  TestMovedRigids(argv[1], argv[2]);
+  TestMovedRigids(argv[1], argv[2], (argc > 4) ? argv[4] : "");
   TestVfxBrightness(argv[1]);
   TestFogStrength(argv[1]);
   TestFogShadowCopies(argv[1], argv[2]);

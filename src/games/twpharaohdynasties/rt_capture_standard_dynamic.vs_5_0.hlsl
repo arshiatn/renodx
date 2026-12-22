@@ -201,12 +201,12 @@ void GameMain(
   }
   o13.x = g_pixel_selection_active ? r0.x : -1;
   r0.x = sp_Freq_1 * v1.x;
-  r1.xyz = sp_Speed_1 * motion_time;
+  r1.xyz = float3(sp_Speed_1, sp_Speed_2, sp_Speed_3) * motion_time;
   r0.z = v1.y * sp_Freq_1 + -r1.x;
   r0.x = t_Noise_1_Texture.SampleLevel(s_Noise_1_Texture_s, r0.xz, 0).x;
   r0.x = sp_Amp_1 * r0.x;
-  r2.zw = sp_Freq_2 * v1.xx;
-  r2.xy = v1.yy * sp_Freq_2 + -r1.yz;
+  r2.zw = float2(sp_Freq_2, sp_Freq_3) * v1.xx;
+  r2.xy = v1.yy * float2(sp_Freq_2, sp_Freq_3) + -r1.yz;
   r0.y = t_Noise_2_Texture.SampleLevel(s_Noise_2_Texture_s, r2.zx, 0).x;
   r0.y = sp_Amp_2 * r0.y;
   r0.zw = sp_Wind_2_Direction_Offset.xy * r0.yy;
