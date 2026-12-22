@@ -48,7 +48,8 @@
 ## Dev, low graphics settings (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
 
 - Fixed: **Ambient Occlusion**'s GT-VBAO and Ray-Traced (RTAO) did nothing with in-game SSAO off, as every in-game graphics
-  preset but the highest sets it. Both work with it on or off now. With in-game MSAA, GT-VBAO still needs in-game SSAO on.
+  preset but the highest sets it. Both work with it on or off now, on torch and fire light too, where the game's own SSAO is.
+  With in-game MSAA, GT-VBAO still needs in-game SSAO on.
 - Fixed: with in-game shadows off, fences, nets and tents cast solid ray-traced shadows. Light goes through their holes now.
 
 ## Dev, sharpness (2026-12-22; 32-bit; built only, not stamped, not installed, not run in game)

@@ -6,8 +6,8 @@
 #pragma once
 
 // The game's SSAO target's readers beside the sun draws (LIGHT_BOUNCE_DRAWS' ao_slot), a list per game: Pharaoh's
-// building pools. Under Ray-Traced AO the sun draws read rt_scene's combined texture in place of the game's (the rays'
-// AO where traced, the game's other channels); a listed reader whose slot holds that same game texture reads it too,
+// building pools, Attila's environment pass and torch lights. Under Ray-Traced AO the sun draws read rt_scene's combined texture
+// in place of the game's (the rays' AO where traced, the game's other channels); a listed reader whose slot holds that same game texture reads it too,
 // once this frame's combine ran (at the frame's first sun draw: the readers draw after it), and the game's view is
 // bound again after its draw. With every reader of a game's SSAO on the rays' AO, its SSAO chain can be left out under
 // Ray-Traced AO (as Troy's 9d9dd3284). Otherwise (no rays' AO, Path-Traced Ambient, GT-VBAO, before the combine, another

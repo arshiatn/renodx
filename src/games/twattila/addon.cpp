@@ -1234,11 +1234,21 @@ constexpr std::array<uint32_t, 1> GAME_AO_PASSES = {0xBD389EF1};
 constexpr twattila::ao_pass::AmbientOcclusionDraw AO_AT_SUN_DRAW = {
     .bitmask = __ao_at_sun_bitmask, .sky = __ao_at_sun_bitmask_sky, .upsample = __ao_at_sun_upsample, .resolve = __ao_at_sun_resolve,
     .denoise = __ao_at_sun_denoise, .frame_offset = offsetof(ShaderInjectData, ssao_frame)};
-// The AO's readers after the sun draws (twattila/ao_readers.hpp): the environment pass's builds (ssr*), s_ssao at t7. Under the
-// game's MSAA (its *_ms builds) neither is drawn.
-constexpr std::array<twattila::ao_readers::AoReader, 6> AO_READERS = {{
+// The AO's readers after the sun draws (twattila/ao_readers.hpp): the environment pass's builds (ssr*), s_ssao at t7, and the
+// standard torch and fire lights (pointlight*slm of rt_scene.hpp POINT_LIGHT_SHADERS and POINT_SHADOW_LIGHT_SHADERS), s_ssao at t4:
+// their bytes multiply the whole light by it. [OURS: NVIDIA's direct light takes no ambient occlusion, RTXDI fdbd9b3
+// CompositingPass.hlsl:100; the game's look is kept as with its SSAO on, and Path-Traced Torch Light takes none either way
+// (rt_local_lights.hlsli RtLocalLightOcclusion).] Under the game's MSAA (its *_ms builds) none is drawn.
+constexpr std::array<twattila::ao_readers::AoReader, 26> AO_READERS = {{
     {.shader_hash = 0x485F33D7, .ao_slot = 7}, {.shader_hash = 0x66006BEA, .ao_slot = 7}, {.shader_hash = 0x8E734BAA, .ao_slot = 7},
     {.shader_hash = 0x0AC579F6, .ao_slot = 7}, {.shader_hash = 0x47D75349, .ao_slot = 7}, {.shader_hash = 0xC8BD2B2F, .ao_slot = 7},
+    {.shader_hash = 0x6426B042, .ao_slot = 4}, {.shader_hash = 0x89FF812E, .ao_slot = 4}, {.shader_hash = 0x593989DE, .ao_slot = 4},
+    {.shader_hash = 0xB8F368CF, .ao_slot = 4}, {.shader_hash = 0xC15B836C, .ao_slot = 4}, {.shader_hash = 0xC499C463, .ao_slot = 4},
+    {.shader_hash = 0x2F02F050, .ao_slot = 4}, {.shader_hash = 0xEA5A7C4F, .ao_slot = 4}, {.shader_hash = 0xD0F7E8B9, .ao_slot = 4},
+    {.shader_hash = 0xA932AFD8, .ao_slot = 4}, {.shader_hash = 0x181545DF, .ao_slot = 4}, {.shader_hash = 0xA7D5B0B1, .ao_slot = 4},
+    {.shader_hash = 0x463D51CA, .ao_slot = 4}, {.shader_hash = 0x194C988B, .ao_slot = 4}, {.shader_hash = 0xD18997A5, .ao_slot = 4},
+    {.shader_hash = 0xB5C224DF, .ao_slot = 4}, {.shader_hash = 0xD17728DD, .ao_slot = 4}, {.shader_hash = 0x490DFC4B, .ao_slot = 4},
+    {.shader_hash = 0xE48A600D, .ao_slot = 4}, {.shader_hash = 0x5C3798EA, .ao_slot = 4},
 }};
 // The Graphics page's texts, the ambient occlusion's its own: no method but the game's needs the in-game SSAO (Thrones of
 // Britannia shows ATTILA_TEXTS, and has no AO at its sun draws).
