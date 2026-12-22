@@ -2024,7 +2024,7 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
   // Rigid objects: which meshes move (object_motion.hpp); the frame's motion targets for DLAA's and TAA's motion (none
   // written: the camera's alone).
   object_motion::Resolve(native, runtime.frame);
-  const auto object_motion_views = object_motion::Target(runtime.frame);
+  const auto object_motion_views = object_motion::Target(native, runtime.frame);
 
   if (method == Method::SMAA || t2x) {
     bind(objects.smaa_edges.Get(), {objects.color_srv.Get()}, {objects.smaa_edges_uav.Get()});
@@ -2250,7 +2250,7 @@ inline bool WriteMotion(ID3D11DeviceContext* native, ID3D11Texture2D* depth, ID3
   native->CSGetConstantBuffers(0, static_cast<UINT>(game_constants.size()), game_constants.data());
   constexpr std::array<UINT, 4> KEEP_COUNTS = {UINT_MAX, UINT_MAX, UINT_MAX, UINT_MAX};
   constexpr std::array<ID3D11ShaderResourceView*, 5> NO_VIEWS = {};
-  const auto object_motion_views = object_motion::Target(runtime.frame);
+  const auto object_motion_views = object_motion::Target(native, runtime.frame);
   const std::array<ID3D11ShaderResourceView*, 5> views = {nullptr, depth_view, object_motion_views.redrawn.Get(),
                                                           object_motion_views.drawn_motion.Get(),
                                                           object_motion_views.drawn_depth.Get()};
@@ -2465,7 +2465,7 @@ inline void EvaluateScene(ID3D11DeviceContext* native, ID3D11Texture2D* scene, I
 inline void DrawDebugView(ID3D11DeviceContext* native, ID3D11Texture2D* target) {
   auto& objects = runtime.objects;
   const auto& bridge = dlaa_bridge::bridge;
-  const auto motion = object_motion::Target(runtime.frame);
+  const auto motion = object_motion::Target(native, runtime.frame);
   UploadSettings(native, {
                              .metrics = Metrics(objects.width, objects.height),
                              .dlaa_debug = {static_cast<float>(runtime.settings.debug_view), static_cast<float>(runtime.render_width),
@@ -2789,8 +2789,9 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
     const std::unique_lock lock(object_motion::internal::state.mutex);
     if (object_motion::internal::state.objects.device) {
       object_motion::internal::state.objects = {};
-      object_motion::internal::drawn_target_views[0].store(0, std::memory_order_relaxed);
-      object_motion::internal::drawn_target_views[1].store(0, std::memory_order_relaxed);
+      for (auto& view : object_motion::internal::drawn_target_views) {
+        view.store(0, std::memory_order_relaxed);
+      }
     }
   }
   frame_generation::Update({

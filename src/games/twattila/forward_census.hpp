@@ -608,8 +608,7 @@ inline void OnAnyDraw(reshade::api::command_list* cmd_list, const char* kind, ui
   // The in-draw motion's own targets, left bound by the last moving draw: the game leaves these slots free.
   const auto motion_slot = [&](size_t slot) {
     return slot >= dxbc::MOTION_TARGET && colours[slot] != nullptr
-           && reinterpret_cast<uint64_t>(colours[slot])
-                  == object_motion::internal::drawn_target_views[slot - dxbc::MOTION_TARGET].load(std::memory_order_relaxed);
+           && object_motion::internal::DrawnTargetView(reinterpret_cast<uint64_t>(colours[slot]), slot - dxbc::MOTION_TARGET);
   };
   for (size_t slot = 0; slot < colours.size(); ++slot) {
     if (motion_slot(slot) || (colours[slot] == nullptr && uavs[slot] == nullptr)) {

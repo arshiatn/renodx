@@ -43,12 +43,21 @@ struct Bindings {
   UINT count = 0;
 };
 
+// The passes that make the soldiers' motion of the numbers (soldier_passes.hpp); `pixels` empty: the numbers stay in the targets.
+struct PassShaders {
+  std::span<const uint8_t> lists;    // soldier_lists.cs
+  std::span<const uint8_t> past;     // soldier_past.cs
+  std::span<const uint8_t> corners;  // soldier_corners.cs
+  std::span<const uint8_t> pixels;   // soldier_pixels.cs
+};
+
 // A host's soldiers whose triangles a geometry shader numbers where it can (fast_geometry_shader.hpp's Ask and Find; none: the
 // vertex shader numbers all): the pattern of a version's shaders, asked once from its bytes on any thread, and that pattern's
 // geometry shader, asked at every draw (null: the vertex number).
 struct GeometryNumbers {
   uint32_t (*ask)(std::span<const uint8_t> vertex_shader) = nullptr;
   ID3D11GeometryShader* (*find)(uint32_t pattern) = nullptr;
+  PassShaders passes;
 };
 
 // A draw's records start at a multiple of BLOCK (soldier_past.hlsli SOLDIER_BLOCK); a record's bytes (motion_unit_point.vs) and
@@ -294,7 +303,7 @@ struct Draw {
   NumberForm number = NumberForm::VERTEX;
   UINT page = NO_SLOT;
   UINT page_width = 0;
-  D3D11_CULL_MODE cull = D3D11_CULL_BACK;
+  D3D11_CULL_MODE cull = D3D11_CULL_BACK;  // as if clockwise were the front
   uint32_t mesh = 0;
   uint32_t material = 0;
 };
