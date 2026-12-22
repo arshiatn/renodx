@@ -3694,12 +3694,18 @@ void ConfigureAddon() {
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = twattila::credits::Methods({.gtvbao = true, .gtvbgi = true, .auto_thickness = true, .bend = true, .smaa = true,
-                                               .cmaa2 = true, .sssr = true, .detours = true, .core_math = ATTILA64}),
+                                               .cmaa2 = true, .sssr = true, .detours = true, .core_math = ATTILA64,
+                                               .loader_sort = ATTILA64, .nis = true, .joint_bilateral = true}),
           .section = "About",
       },
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
           .label = twattila::credits::HELPER,
+          .section = "About",
+      },
+      new renodx::utils::settings::Setting{
+          .value_type = renodx::utils::settings::SettingValueType::TEXT,
+          .label = twattila::credits::PAPERS,
           .section = "About",
       },
       new renodx::utils::settings::Setting{
