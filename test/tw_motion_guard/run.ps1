@@ -22,8 +22,9 @@
 # moved elsewhere (lane S03's hdr_to_screen.hlsli, 12-20) is followed where the base has it, and a shader that reaches a
 # changed file in either tree is a unit.
 # The exe in tools\tw\testbin\tw_motion_guard (the maintainer's excluded folder). The dxbc byte gate reads every .cso of
-# the Total War dumps (bin\cmd_Decompiler-1.3.16\dump_shader_*_pack). WARP at 3840 x 2160 needs ~2 GB: the run stops
-# below 7 GB free RAM (the GPU-job floor). The past hosts' row (ruling V31) and its control print before the build.
+# the Total War dumps (bin\cmd_Decompiler-1.3.16\dump_shader_*_pack). WARP at 3840 x 2160: 2.6 GB at its peak, all
+# processes (12-22): the run stops below 3.5 GB free RAM. The past hosts' row (ruling V31) and its control print
+# before the build.
 # -DryRun: build, list byte gate H's shaders, print the plan, exit 0.
 param([switch]$DryRun)
 $ErrorActionPreference = 'Stop'
@@ -164,7 +165,7 @@ if ($DryRun) {
   return
 }
 $free = [int](Get-Counter '\Memory\Available MBytes').CounterSamples[0].CookedValue
-if ($free -lt 7168) { throw "only $free MB free RAM (7168 needed)" }
+if ($free -lt 3584) { throw "only $free MB free RAM (3584 needed)" }
 "free RAM $free MB"
 
 # Byte gate H's base side: every file its shaders reach there, from $GateBase where the scope changed it, else this tree's.

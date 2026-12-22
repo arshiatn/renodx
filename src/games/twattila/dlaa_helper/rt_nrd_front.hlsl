@@ -4,7 +4,10 @@
  */
 
 // NVIDIA's NRD's inputs (nrd_d3d12.hpp), after what each denoises was traced, on the trace's bindings. The view depth and
-// the normal (from the depth as the rays' start, or the G-buffer's where a request has it) always. NRD_FRONT_SUN (SIGMA;
+// the normal always: the one the rays were spread around [NV: NRD-Sample TraceOpaque.cs.hlsl:518, sandbox 515d0d5], the
+// G-buffer's where the request's guides hold it (GuidesHeld), else from the depth as the rays' start. The sun's and the
+// ambient's is turned to the side the camera sees (rt_nrd_normal.hlsli), as their rays'; the Light Bounce's and the
+// reflections' is the G-buffer's as it is, since the paths' rays spread around that one (rt_path.hlsli). NRD_FRONT_SUN (SIGMA;
 // rt_trace.cs_6_5.hlsl: each pixel's ray toward a point of the sun's disk, its lit share and blocker's distance): the
 // penumbra's world radius and the share that came through what blocked it (leaves, cloth, smoke; one ray under NRD) as its
 // translucency. NRD_FRONT_AMBIENT (REBLUR's occlusion): the rays' mean normalized hit distance as rt_trace made it
@@ -22,6 +25,18 @@ static const float SKY_VIEW_Z = 1.0e7f;  // metres: past NRD's range (nrd_d3d12.
 // view_projection (b3: the trace's, or the reflections' request's: the camera NRD's Run takes apart); path_flags
 // (REFLECT: ReflectAlpha). The Light Bounce's request has its own (b2).
 #include "./rt_camera.hlsli"
+#endif
+#include "./rt_nrd_normal.hlsli"
+
+Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none)
+#if defined(NRD_FRONT_SUN) || defined(NRD_FRONT_AMBIENT)
+static const uint PATH_GUIDES = 64u;  // rt_path.hlsli's bit, in the trace's path_flags: the rays took the guides' normals
+bool GuidesHeld() { return (path_flags & PATH_GUIDES) != 0u; }
+#if defined(NRD_FRONT_AMBIENT)
+static const uint PATH_AO_SIGNAL = 256u;  // rt_trace.cs_6_5.hlsl's: it wrote the ambient's signal itself (R16)
+#endif
+#elif defined(NRD_FRONT_REFLECT) || defined(NRD_FRONT_REFLECT_OCCLUSION)
+bool GuidesHeld() { return true; }  // a reflections request always has them
 #endif
 
 #if defined(NRD_FRONT_SUN)
@@ -42,8 +57,9 @@ cbuffer Bounce : register(b2) {
   uint bounce_width;
   uint bounce_height;
   uint bounce_scale;
-  uint bounce_padding;
+  uint bounce_guides;  // 1: the G-buffer guides hold this frame's (0: none, or an older host)
 };
+bool GuidesHeld() { return bounce_guides != 0u; }
 #if defined(NRD_BOUNCE_MOTION)
 // R-1814 (swd_1211 B3): the Light Bounce REBLUR's IN_MV, surface motion with the objects' ("old = new + MV", 2D
 // screen-space, non-jittered) [NV: NRD README.md:437-442], at its grid: the render pixels' motion (rt_d3d12.hpp
@@ -54,13 +70,11 @@ Texture2D<float2> render_motion : register(t16);
 RWTexture2D<float2> bounce_motion : register(u89);
 #endif
 #elif defined(NRD_FRONT_REFLECT)
-Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none)
 Texture2D<float> guide_roughness : register(t14);
 RWTexture2D<float> view_z : register(u48);
 RWTexture2D<unorm float4> normal_roughness : register(u49);
 RWTexture2D<float4> signal : register(u50);  // in: light x the share that met, metres (-1: left out); out: packed
 #elif defined(NRD_FRONT_REFLECT_OCCLUSION)
-Texture2D<float4> guide_normals : register(t12);
 Texture2D<float> guide_roughness : register(t14);
 RWTexture2D<float4> reflection : register(u20);
 RWTexture2D<float> specular_open : register(u96);
@@ -136,21 +150,24 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float depth = dot(float4(position.xyz, 1.f), view_projection[3]);
 #endif
   view_z[id.xy] = depth;
-#if defined(NRD_FRONT_REFLECT) || defined(NRD_FRONT_REFLECT_OCCLUSION)
-  const float3 guide = guide_normals[pixel].xyz;
+  const float3 guide = GuidesHeld() ? guide_normals[pixel].xyz : 0.f;
+#if defined(NRD_FRONT_SUN) || defined(NRD_FRONT_AMBIENT)
+  const float3 normal = NrdNormal(guide, SurfaceNormal(pixel, position));
+#else
   const float3 normal = (dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position);
-  // The traced lobe's linear roughness, sqrt(alpha) (0: a mirror's delta), not the G-buffer's: REBLUR took the default
-  // lobe's reflections for 2-3 times rougher, blurred sharp ones and kept them longer.
-  const float gbuffer_roughness = GuideRoughness(saturate(guide_roughness[pixel]));
-  const float roughness = (gbuffer_roughness < MIRROR_ROUGHNESS) ? 0.f : sqrt(ReflectAlpha(gbuffer_roughness));
+#endif
+#if defined(NRD_FRONT_REFLECT) || defined(NRD_FRONT_REFLECT_OCCLUSION)
+  // The traced lobe's linear roughness, sqrt(alpha), not the G-buffer's: REBLUR took the default lobe's reflections for 2-3
+  // times rougher, blurred sharp ones and kept them longer. The lobe's own below MIRROR_ROUGHNESS too, where its ray is the
+  // mirror's [NV: NRD-Sample TraceOpaque.cs.hlsl:518 hands the material's roughness, no delta of its own].
+  const float roughness = sqrt(ReflectAlpha(GuideRoughness(saturate(guide_roughness[pixel]))));
 #if defined(NRD_FRONT_REFLECT)
-  const float reflect_hit = REBLUR_FrontEnd_GetNormHitDist(traced.a, depth, REBLUR_HIT_DISTANCE_PARAMETERS, roughness);
+  const float reflect_hit = REBLUR_FrontEnd_GetNormHitDist(traced.a, depth, ReblurHitDistanceParameters(), roughness);
   signal[id.xy] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(traced.rgb, reflect_hit, true);
 #else
   signal[id.xy] = specular_open[id.xy];
 #endif
 #else
-  const float3 normal = SurfaceNormal(pixel, position);
   const float roughness = 1.f;
 #endif
   const float4 packed_normal_roughness = NRD_FrontEnd_PackNormalAndRoughness(normal, roughness, 0.f);
@@ -158,7 +175,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #if defined(NRD_FRONT_SUN) && defined(NRD_FRONT_AMBIENT)
   ambient_view_z[id.xy] = depth;
   ambient_normal_roughness[id.xy] = packed_normal_roughness;
-  ambient_signal[id.xy] = ambient[id.xy];
+  if ((path_flags & PATH_AO_SIGNAL) == 0u) ambient_signal[id.xy] = ambient[id.xy];
 #endif
 #if defined(NRD_FRONT_SUN)
   const float2 ray = sun_rays[id.xy];
@@ -169,12 +186,12 @@ void main(uint3 id : SV_DispatchThreadID) {
   // The sky's part rides in it, as NRD-Sample's misses [OFFICIAL: NRD-Sample RaytracingShared.hlsli:337-339,
   // TraceOpaque.cs.hlsl:265, :354-355, :845].
   const float bounce_hit =
-      REBLUR_FrontEnd_GetNormHitDist(hit_distance[id.xy], depth, REBLUR_HIT_DISTANCE_PARAMETERS, 1.f);
+      REBLUR_FrontEnd_GetNormHitDist(hit_distance[id.xy], depth, ReblurHitDistanceParameters(), 1.f);
   signal[id.xy] = REBLUR_FrontEnd_PackRadianceAndNormHitDist(bounce[id.xy].rgb, bounce_hit, true);
 #elif defined(NRD_FRONT_AMBIENT)
   // With NRD Hit Distance AO (rt_trace_ao_hit, the default where the add-on sets the bit) NRD's own, each ray's normalized
   // hit distance averaged (min(hit, range) / range; a miss 1) [NV: NRD.hlsli:55-58 "normalized hit distance is AO",
   // README.md:333-373]; without it rt_trace's open share, ATN 11-22's [OURS] (Faster AO, older add-ons: rt_trace.cs_6_5.hlsl).
-  signal[id.xy] = ambient[id.xy];
+  if ((path_flags & PATH_AO_SIGNAL) == 0u) signal[id.xy] = ambient[id.xy];
 #endif
 }

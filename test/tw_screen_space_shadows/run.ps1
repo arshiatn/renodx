@@ -148,6 +148,13 @@ foreach ($build in $builds) {
     if ($LASTEXITCODE -ne 0) { throw "fxc failed: $($build.Prefix)$name" }
   }
 }
+# Case 14's smoothed occlusion under Softer Away from the Caster in the PCSS form (an add-on that embeds sss_soft_pcss):
+# its reach is the pass's own taps, from its reach probe (test\tw_sss_pcss\sss_soft_reach.cs_5_0.hlsl, the add-on's flags).
+if (Test-Path -LiteralPath (Join-Path $archBuild 'twattila.include\embed\sss_soft_pcss.h')) {
+  & $fxc /nologo -T cs_5_0 -E reach /O3 /Qstrip_reflect /D __SHADER_TARGET_MAJOR=5 /D __SHADER_TARGET_MINOR=0 /DNDEBUG /Gec /I (Join-Path $repairRoot 'src\games\twattila') `
+    -Fo (Join-Path $e2Shaders 'sss_soft_reach.cso') (Join-Path $repairRoot 'test\tw_sss_pcss\sss_soft_reach.cs_5_0.hlsl') | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'fxc failed: sss_soft_reach' }
+}
 $sameBytes = { param($prefix, $name) (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $e2Shaders "old_$name.cso")).Hash -eq (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $e2Shaders "$prefix$name.cso")).Hash }
 foreach ($name in @('sss_bend_extended_auto', 'sss_bend_extended_auto_find')) {
   if (-not (& $sameBytes 'unround_' $name)) { throw "Auto Thickness's bytes changed since 50ba8be34: $name" }
