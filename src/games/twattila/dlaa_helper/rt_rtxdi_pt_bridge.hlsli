@@ -65,11 +65,10 @@
 #undef RAB_LightSample
 #undef RAB_EmptyLightSample
 #undef RAB_LoadLightInfo
-#include "./rt_light_tiles.hlsli"  // LIGHT_PREVIOUS_WORDS / _BYTE, NO_LIGHT (RAB_TranslateLightIndex)
 #include "./rt_pt_common.hlsli"
 
 // b4's point lights (RT_ALL_LIGHTS): indices 0-127; the sun's index just past them.
-static const uint PT_POINT_LIGHTS = 128u;
+static const uint PT_POINT_LIGHTS = LISTED_ROOM;  // the whole list's torches (rt_scene.hlsli lights_all); rt_light_list.hpp SUN_LIGHT
 static const uint PT_SUN_LIGHT = PT_POINT_LIGHTS;
 // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/PolymorphicLight.hlsli:21 (DISTANT_LIGHT_DISTANCE 1e7): where a
 // sky or sun sample's vertex stands.
@@ -207,7 +206,7 @@ float RAB_LightSampleSolidAnglePdf(RAB_LightSample light_sample) { return 1.f; }
 RAB_LightInfo RAB_LoadLightInfo(uint index, bool previous) {
 #if defined(MUTANT_LIGHT_PREVIOUS)
   // tests only: a loader that reads the last frame's list, a list whose lights stand one place on.
-  if (previous && index < PT_POINT_LIGHTS) index = (index + 1u) % max(light_count, 1u);
+  if (previous && index < PT_POINT_LIGHTS) index = (index + 1u) % max(listed_lights, 1u);
 #endif
   return (RAB_LightInfo)index;
 }
@@ -224,12 +223,11 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surf
     light_sample.radiance = SunLit(surface.origin, surface.behind, surface.normal, 1.f, surface.transmittance, 1.f);
     return light_sample;
   }
-  // guard inert: a light_count past b4's 128 lights (rt_rtxdi_bridge.hlsli RAB_SamplePolymorphicLight's).
-  if (light.index >= min(light_count, PT_POINT_LIGHTS)) return light_sample;
+  if (light.index >= listed_lights) return light_sample;
   float3 direction;
   float light_distance;
-  light_sample.radiance = LightArriving(light.index, surface.origin, surface.normal, direction, light_distance);
-  light_sample.position = lights[light.index].xyz;
+  light_sample.radiance = ListedLightArriving(light.index, surface.origin, surface.normal, direction, light_distance);
+  light_sample.position = ListedLightOf(light.index, false).place.xyz;
   light_sample.light = light.index;
   return light_sample;
 }
@@ -318,25 +316,11 @@ float RAB_GetMISWeightForNEE(uint light, RAB_LightSample light_sample, float3 li
 // No denoiser guides from the shift ([OURS] 28: no primary surface replacement).
 void RAB_LastBounceDenoiserCallback(float3 light_position, RAB_Surface surface, inout RAB_PathTracerUserData user_data) {}
 
-// This trace's light index as the last trace's (b4's light_previous) or back; -1: none. The sun is the sun.
+// This trace's light index as the last trace's or back (light_maps); -1: none. The sun is the sun.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:139 RAB_TranslateLightIndex.
-// dev: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:139: back (previous to current) by a search of this trace's
-// list, not PT DI's group map (rt_di_surface.hlsli DiCurrentBuild: a barrier the module's passes do not have); called
-// once per temporal shift onto a point light (HybridShift.hlsli:243); the first match, as PT DI's InterlockedMin.
 int RAB_TranslateLightIndex(uint index, bool current_to_previous) {
   if (index == PT_SUN_LIGHT) return (int)PT_SUN_LIGHT;
-  if (index >= PT_POINT_LIGHTS) return -1;
-  if (current_to_previous) {
-    LIGHT_PREVIOUS_WORDS(index, words, lane)
-    const uint previous = LIGHT_PREVIOUS_BYTE(index, words, lane);
-    return (previous != NO_LIGHT) ? (int)previous : -1;
-  }
-  [loop]
-  for (uint light = 0u; light < min(light_count, PT_POINT_LIGHTS); ++light) {
-    LIGHT_PREVIOUS_WORDS(light, words, lane)
-    if (LIGHT_PREVIOUS_BYTE(light, words, lane) == index) return (int)light;
-  }
-  return -1;
+  return (int)OtherListed(index, current_to_previous);  // NO_LISTED_LIGHT is -1
 }
 
 // The pixel's face: the plane through its neighbours' positions, facing `eye`, where all four lie on it; else 0, not known.
@@ -620,7 +604,8 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
       // answers for the surface once it is seen, and no path here takes the screen's light.
       // TORCH_REGIR's pick (its ReGIR cell built on the coherent sampler, as FullSample's NEE: :355 passes
       // initialCoherentRandomSamplerState as RTXDI_SampleLightsForSurface's tile sampler), else LOCAL_LIGHT_PICKS picks among
-      // the first 32, each 1 / LOCAL_LIGHT_PICKS of its light; a light's odds the inverse of its factor.
+      // the first 32, each 1 / LOCAL_LIGHT_PICKS of its light; a light's odds the inverse of its factor. (b4's first 32 are the
+      // list's own only while it is filled from b4: with Torch and Fire Lights "All" the host builds the cells for this module.)
 #if defined(MUTANT_LAMPS_BY_ROW)
       if (UnseenLocalLights()) {  // tests only: none with Path-Traced Ambient on and Torch Light in Path-Traced GI off
 #else

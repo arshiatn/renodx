@@ -73,6 +73,9 @@ static const uint LIGHTS_SHORT_RANGE = 4096u;
 static const uint LIGHTS_RECONSTRUCTED = 8192u;
 // A reflections request's (every build): the roughness guide holds the traced lobe's linear roughness (dlaa_bridge.h
 // RT_REFLECTION_LOBE_GUIDE; GuideRoughness below).
+// A trace's with Torch and Fire Lights "All": the first surfaces' torches are RTXDI's picks from the whole list's cells
+// (rt_di_initial.hlsli), no tile's list bounds them.
+static const uint LIGHTS_ALL = 32768u;
 static const uint LIGHTS_LOBE_GUIDE = 16384u;
 #if defined(TORCHES_IN_BOUNCE)
 // lights_in_bounce in the TORCHES_IN_BOUNCE builds: its mode (bits 0-1: 1

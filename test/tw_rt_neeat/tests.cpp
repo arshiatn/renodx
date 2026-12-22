@@ -1071,13 +1071,13 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   sun[1] = {6.4f, 8.f, 4.8f, 1.f};
   sun[2] = {1.f, 1.f, 1.f, 0.004f};
   std::vector<Torch> torches;
-  std::array<std::array<float, 4>, 128> lights = {};
-  std::array<std::array<float, 4>, 128> colours = {};
+  // The helper's list (rt_scene.hlsli ListedLight): place and reach, then colour and falloff (0 smooth).
+  std::array<std::array<float, 4>, 80> listed_torches = {};
   for (uint32_t light = 0; light < 40; ++light) {
     const auto number = [&random](float low, float high) { return std::uniform_real_distribution<float>(low, high)(random); };
     torches.push_back({.light = {.place = {number(-2.f, 15.f), number(1.5f, 4.f), number(-2.f, 12.f)}, .reach = number(4.f, 12.f)}, .colour = {number(100.f, 400.f), number(50.f, 200.f), number(10.f, 80.f)}});
-    lights[light] = {torches[light].light.place[0], torches[light].light.place[1], torches[light].light.place[2], torches[light].light.reach};
-    colours[light] = {torches[light].colour[0], torches[light].colour[1], torches[light].colour[2], 1.f};
+    listed_torches[light * 2] = {torches[light].light.place[0], torches[light].light.place[1], torches[light].light.place[2], torches[light].light.reach};
+    listed_torches[(light * 2) + 1] = {torches[light].colour[0], torches[light].colour[1], torches[light].colour[2], 0.f};
   }
   std::vector<std::array<uint32_t, 4>> members(TILES, {0u, 0u, 0u, 0u});
   for (auto& tile : members) {
@@ -1100,6 +1100,10 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   views.merge(lists.BridgeViews());
   const gpu::ComPtr<ID3D12Resource> points = gpu->Buffer(64 * 64 * 16);
   views["light_points"] = {points.Get(), DXGI_FORMAT_UNKNOWN, 64 * 64, 16};
+  const gpu::ComPtr<ID3D12Resource> list_buffer = gpu->Buffer(sizeof(listed_torches));
+  gpu->Write(list_buffer.Get(), listed_torches.data(), sizeof(listed_torches));
+  gpu->Execute();
+  views["lights_all"] = {list_buffer.Get(), DXGI_FORMAT_UNKNOWN, 40, 32};
   const auto flags_of = [&](NeeatPickCounts picks) {
     std::vector<std::string> flags = PickFlags(paths, picks);
     flags.insert(flags.end(), {"-D", "PATH_DI", "-D", "PATH_REGIR"});
@@ -1110,9 +1114,7 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
     gpu->Bind(&pass, views, scene);
     gpu::Device::Set(&pass, "Settings", "width", W);
     gpu::Device::Set(&pass, "Settings", "height", H);
-    gpu::Device::Set(&pass, "Lights", "lights", lights);
-    gpu::Device::Set(&pass, "Lights", "light_colours", colours);
-    gpu::Device::Set(&pass, "Lights", "light_count", 40u);
+    gpu::Device::Set(&pass, "Lights", "listed_lights", 40u);
     return pass;
   };
   gpu::Pass truth = set_up(gpu->Compile(truth_file, "Truth", flags_of({5, 1})));
@@ -1225,8 +1227,8 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   Report(!misplaced, "5 fault no_room_for_sharcs_numbers: " + wrong_places);
   const std::string grey_bridge = Faulty(paths, "rt_neeat.hlsli", "grey", {{"  if (neeat_firefly == 0.f) return light;", "  if (neeat_firefly == 0.f) return NeeatNvidiaLuminance(light);"}});
   const std::vector<std::tuple<std::string, Changes, float>> faults = {
-      {"every_ray_to_the_centre", {{"lights[pick.light].xyz, light_size, random", "lights[pick.light].xyz, 0.f, random"}}, 1.f},
-      {"torches_the_tile_does_not_list", {{"if (light >= 128u || SetBit(surface.members, light) == 0u) return 0.f;", "if (light >= 128u) return 0.f;"}}, 0.25f},
+      {"every_ray_to_the_centre", {{"ListedLightOf(pick.light, false).place.xyz, light_size, random", "ListedLightOf(pick.light, false).place.xyz, 0.f, random"}}, 1.f},
+      {"torches_the_tile_does_not_list", {{"(light >= 128u || SetBit(surface.members, light) == 0u)", "light >= 128u"}}, 0.25f},
       {"grey_light", {{"\"./rt_neeat.hlsli\"", "\"" + grey_bridge + "\""}}, 0.25f},
   };
   for (const auto& [name, changes, size] : faults) {
@@ -1234,8 +1236,8 @@ void PartFirstSurface(gpu::Device* gpu, const Paths& paths) {
   }
 
   // A torch of 25 cm 3 m away: each point on its sphere, on this side, the mean direction (1 + cos of its edge) / 2 along the axis.
-  lights[0] = {1.f + 2.f, 1.f, 2.f + 2.f, 5.f};
-  gpu::Device::Set(&point_pass, "Lights", "lights", lights);
+  listed_torches[0] = {1.f + 2.f, 1.f, 2.f + 2.f, 5.f};
+  gpu->Write(list_buffer.Get(), listed_torches.data(), sizeof(listed_torches));
   const auto aim = [&](float radius) {
     gpu::Device::Set(&point_pass, "Settings", "light_size", radius);
     gpu->Dispatch(&point_pass, 8, 8, 1);

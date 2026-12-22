@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// tests.cpp's parts 12-17, 19, 23 and 24: the helper's own functions on the test's inputs, a case a build (PROBE_*), each result
+// tests.cpp's parts 12-17, 19, 23, 24 and 26: the helper's own functions on the test's inputs, a case a build (PROBE_*), each result
 // where tests.cpp reads it.
 #if defined(PROBE_LAST_SCENE)
 #define LAST_SCENE_PASS
@@ -24,7 +24,8 @@ RWStructuredBuffer<float4> probe_out : register(u1, space9);
 
 #if defined(PROBE_TORCH)
 // TorchLight (rt_path.hlsli) at a point, frame after frame (from 1), summed by block of BLOCK_FRAMES frames: a block's
-// (sum, sum of squares, the exact light: every light's LightArriving where its ray gets through, frame 1 alone).
+// (sum, sum of squares, the exact light: every light's LightArriving where its ray gets through, frame 1 alone). PROBE_LIST: the
+// lights of the whole list (else b4's: a repository without one).
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   uint points;
@@ -39,14 +40,54 @@ void main(uint3 id : SV_DispatchThreadID) {
   float exact = 0.f;
   if (frame == 1u) {
     [loop]
+#if defined(PROBE_LIST)
+    for (uint index = 0u; index < listed_lights; ++index) {
+#else
     for (uint index = 0u; index < light_count; ++index) {
+#endif
       float3 direction;
       float light_distance;
+#if defined(PROBE_LIST)
+      const float arriving = Luminance(ListedLightArriving(index, surface, normal, direction, light_distance));
+#else
       const float arriving = Luminance(LightArriving(index, surface, normal, direction, light_distance));
+#endif
       if (arriving > 0.f && !NEE_OCCLUDED(surface, direction, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE)) exact += arriving;
     }
   }
   probe_out[((frame - 1u) / BLOCK_FRAMES) * points + id.x] += float4(light, light * light, exact, 0.f);
+}
+#elif defined(PROBE_FIRST_SURFACES)
+// Every STEP-th pixel's light as rt_di_shade makes it from the spatial pass's reservoir, summed by block of BLOCK_FRAMES frames
+// from FIRST_FRAME: (sum, sum of squares, the exact light: every torch's DiLight where its ray gets through, FIRST_FRAME
+// alone, the reservoirs' M).
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+  const uint2 measured = uint2(width, height) / STEP;
+  if (any(id.xy >= measured)) return;
+  SceneRayFlags();
+  const uint2 pixel = id.xy * STEP + STEP / 2u;
+  const RAB_Surface surface = RAB_GetGBufferSurface(int2(pixel), false);
+  const RTXDI_DIReservoir reservoir = RTXDI_LoadDIReservoir(DiReservoirParameters(), pixel, DI_SHADE_ARRAY);
+  float light = 0.f;
+  if (RTXDI_IsValidDIReservoir(reservoir)) {
+    const RAB_LightInfo picked = RAB_LoadLightInfo(RTXDI_GetDIReservoirLightIndex(reservoir), false);
+    const RAB_LightSample light_sample = RAB_SamplePolymorphicLight(picked, surface, RTXDI_GetDIReservoirSampleUV(reservoir));
+    const float weight = RTXDI_GetDIReservoirInvPdf(reservoir);
+    if (light_sample.light != RTXDI_InvalidLightIndex && weight > 0.f && RAB_GetConservativeVisibility(surface, light_sample)) {
+      light = Luminance(DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, false))) * weight;
+    }
+  }
+  float exact = 0.f;
+  if (frame == FIRST_FRAME) {
+    [loop]
+    for (uint torch = 0u; torch < listed_lights; ++torch) {
+      const DiLocalLight lit = DiLightOf(torch, false);
+      const float arriving = Luminance(DiLight(surface.texel, surface.position, lit));
+      if (arriving > 0.f && DiVisible(surface.origin, lit.place.xyz)) exact += arriving;
+    }
+  }
+  probe_out[((frame - FIRST_FRAME) / BLOCK_FRAMES) * measured.x * measured.y + id.y * measured.x + id.x] += float4(light, light * light, exact, reservoir.M);
 }
 #else
 [numthreads(64, 1, 1)]

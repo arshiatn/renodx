@@ -18,10 +18,11 @@
 
 struct NeeatFirstSurface {
   RAB_Surface surface;
-  // A torch the pixel's tile does not list keeps the game's own unshadowed light, so it is not to be picked. [OURS until step
-  // W: a pick of such a torch, or of one past number 128, is thrown away; right on average, noisier with thousands of them.]
+  // Without LIGHTS_ALL a torch the pixel's tile does not list keeps the game's own unshadowed light, so it is not to be
+  // picked. [OURS: a pick of such a torch is thrown away; right on average.]
   float3 LightAt(uint light) {
-    if (light >= 128u || SetBit(surface.members, light) == 0u) return 0.f;
+    if (light >= listed_lights) return 0.f;
+    if ((lights_in_bounce & LIGHTS_ALL) == 0u && (light >= 128u || SetBit(surface.members, light) == 0u)) return 0.f;
     return DiLight(surface.texel, surface.position, DiLightOf(light, false));
   }
 };
@@ -49,7 +50,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       // aim at the centre without it (rt_rtxdi_bridge.hlsli RAB_SamplePolymorphicLight).
       const float2 random = float2(NeeatRandom(rng), NeeatRandom(rng));
       float point_chance;
-      if (!DiVisible(origin, LightPoint(origin, lights[pick.light].xyz, light_size, random, point_chance))) continue;
+      if (!DiVisible(origin, LightPoint(origin, ListedLightOf(pick.light, false).place.xyz, light_size, random, point_chance))) continue;
       light += NeeatLight(light_sampler, pick, point_chance, path, rng);
     }
   }
