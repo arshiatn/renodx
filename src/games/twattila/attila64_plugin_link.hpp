@@ -111,6 +111,8 @@ enum class RestartSwitch : uint8_t {
   HAS_ITEMS,
   FLAG_AHEAD,
   SOLDIER_RUNS,
+  PARTICLE_ADD,
+  EFFECT_TYPES,
   COUNT
 };
 
@@ -204,6 +206,8 @@ inline constexpr auto DETAIL_POOL_KEY = Narrow(plugin::INI_DETAIL_POOL);
 inline constexpr auto OBJECT_LIST_SORT_KEY = Narrow(plugin::INI_OBJECT_LIST_SORT);
 inline constexpr auto SQRT_IN_PLACE_KEY = Narrow(plugin::INI_SQRT_IN_PLACE);
 inline constexpr auto SOLDIER_RUNS_KEY = Narrow(plugin::INI_SOLDIER_RUNS);
+inline constexpr auto PARTICLE_ADD_KEY = Narrow(plugin::INI_PARTICLE_ADD);
+inline constexpr auto EFFECT_TYPES_KEY = Narrow(plugin::INI_EFFECT_TYPE_LIMIT);
 inline constexpr auto HAS_ITEMS_KEY = Narrow(plugin::INI_HAS_ITEMS);
 inline constexpr auto FLAG_AHEAD_KEY = Narrow(plugin::INI_FLAG_AHEAD);
 
@@ -341,6 +345,15 @@ inline constexpr SwitchKey SWITCH_KEYS[] = {
      .name = SOLDIER_RUNS_KEY.data(),
      .row = plugin::ROW_SOLDIER_RUNS,
      .absent = plugin::SOLDIER_RUNS_DEFAULT},
+    {.restart_switch = RestartSwitch::PARTICLE_ADD,
+     .name = PARTICLE_ADD_KEY.data(),
+     .row = plugin::ROW_PARALLEL_EFFECTS,
+     .absent = plugin::PARTICLE_ADD_DEFAULT},
+    // 1 is the plugin's own number of effects, a larger one a test's: on, for one start.
+    {.restart_switch = RestartSwitch::EFFECT_TYPES,
+     .name = EFFECT_TYPES_KEY.data(),
+     .row = plugin::ROW_PARALLEL_EFFECTS,
+     .absent = plugin::EFFECT_TYPES_DEFAULT},
 };
 static_assert(std::size(SWITCH_KEYS) == static_cast<size_t>(RestartSwitch::COUNT) && [] {
   for (size_t index = 0; index < std::size(SWITCH_KEYS); ++index) {
@@ -1122,7 +1135,7 @@ inline void MirrorAnimationPages(int pages) {
 
 // Every present with Result() READY on a v2 block, beside MirrorRestartValues: a restart-only on / off row (Skip Sprite
 // Shadow Builds, Parallel Node Clears, Soldier Pack on Several Cores, List Warm, Soldier Runs, Sound Guard, Collision
-// Prefetch, Cached Particle Count, Faster Unit Data Copy, and the game code row's AVX2 Game Code, Faster Line Of Sight, AVX-512 Game Code, Faster Engine Fix
+// Prefetch, Faster New Particles, Effects by Kind, Cached Particle Count, Faster Unit Data Copy, and the game code row's AVX2 Game Code, Faster Line Of Sight, AVX-512 Game Code, Faster Engine Fix
 // Conversions, Faster Fatigue Lookups, Faster Soldier Pool, Faster Scenery Pool, Faster Vegetation Pool, Faster
 // Detail Pool, Faster Scenery List Sort, Faster Square Roots, Fewer Draw List Writes and Faster Billboard Count) for the
 // next start into its ReShade.ini [Attila64Plugin.Values] key, which the plugin reads at its init. Only while the plugin
