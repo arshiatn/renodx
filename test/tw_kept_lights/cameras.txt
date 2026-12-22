@@ -1,4 +1,4 @@
-# window, frame, x, y, z, yaw, pitch, log(tan(half the vertical angle)); 16:9, no roll (README.md)
+# window, frame, x, y, z, yaw, pitch, log(tan(half the vertical angle)); 16:9, no roll; the log has no camera: for each frame the one that explains which torches the game drew (fitted, 12-22)
 2 64095 615.769633 277.43738 527.488906 -1.6708279 -0.427358036 -0.628493129
 2 64096 615.769633 277.43738 527.488906 -1.6708279 -0.427358036 -0.628493129
 2 64097 615.769633 277.43738 527.488906 -1.6708279 -0.427358036 -0.628493129

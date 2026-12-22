@@ -37,7 +37,8 @@ if ($code -ne 0) { throw 'kept lights test failed' }
 $faults = @(
   @('none_kept', 'if (stands && outside(light)) kept_.push_back', 'if (stands && outside(light) && light[3] < 0.f) kept_.push_back'),
   @('kept_in_view_stays', ' || !outside(kept_[index].light.light)) continue;', ') continue;'),
-  @('middle_not_sphere', 'EDGE_SLACK * depth - light[3]', 'EDGE_SLACK * depth'),
+  @('middle_not_sphere', 'EDGE_SLACK * away - light[3]', 'EDGE_SLACK * away'),
+  @('slack_by_depth', 'std::max({clip(0), clip(4), clip(12)})', 'clip(12)'),
   @('no_slack', 'EDGE_SLACK = 0.002f', 'EDGE_SLACK = 0.f'),
   @('slack_too_wide', 'EDGE_SLACK = 0.002f', 'EDGE_SLACK = 0.02f'),
   @('kept_for_ever', 'kept_[index].seen + KEPT_FRAMES <= frame', 'frame == 0'),

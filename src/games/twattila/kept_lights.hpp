@@ -38,9 +38,11 @@ namespace twattila::kept_lights {
 inline constexpr uint64_t KEPT_FRAMES = 1000;
 // A torch that moved within so many of the frames it was last seen in is not kept. [OURS]
 inline constexpr uint32_t MOVED_FRAMES = 10;
-// How far inside the view's edge a torch still counts as outside, a share of its depth: the game tests its own camera, ours
-// can be off by the frame's jitter (half a pixel of a 1,280 wide picture: 0.0007). [OURS; for such differences Remix has a
-// scale on the frustum's angle, rtx_options.h:678.] Without it a torch at the very edge would be taken for burnt out.
+// How far inside the view's edge a torch still counts as outside, a share of its depth or, where that is more, of how far
+// aside it stands: the game tests its own camera, ours can be off by the frame's jitter (half a pixel of a 1,280 wide picture:
+// 0.0008), which turns the edge about the eye. By the depth alone a torch beside the camera got next to none. [OURS; for such
+// differences Remix has a scale on the frustum's angle, rtx_options.h:678.] Without it a torch at the very edge would be taken
+// for burnt out.
 inline constexpr float EDGE_SLACK = 0.002f;
 
 // `Light`: its `light` is xyz the place, w the reach (rt_core.hpp LocalLight).
@@ -60,9 +62,12 @@ class KeptLights {
     }
     const std::array<std::array<float, 4>, 6> planes = Planes(camera);
     const auto outside = [&](const std::array<float, 4>& light) {
-      const float depth = std::abs(camera[12] * light[0] + camera[13] * light[1] + camera[14] * light[2] + camera[15]);
+      const auto clip = [&](size_t row) {
+        return std::abs(camera[row] * light[0] + camera[row + 1] * light[1] + camera[row + 2] * light[2] + camera[row + 3]);
+      };
+      const float away = std::max({clip(0), clip(4), clip(12)});
       return std::ranges::any_of(planes, [&](const std::array<float, 4>& plane) {
-        return plane[0] * light[0] + plane[1] * light[1] + plane[2] * light[2] + plane[3] < EDGE_SLACK * depth - light[3];
+        return plane[0] * light[0] + plane[1] * light[1] + plane[2] * light[2] + plane[3] < EDGE_SLACK * away - light[3];
       });
     };
 

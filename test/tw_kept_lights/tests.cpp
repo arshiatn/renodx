@@ -214,6 +214,7 @@ void Town() {
   size_t twice = 0;
   size_t late = 0;
   double drawn_least = 1.e9;
+  std::string first_missing;
   std::vector<uint8_t> burns(town.size(), 1);
   for (int frame = 0; frame < 720; ++frame) {
     const double yaw = frame * 3.14159265358979 / 180.;
@@ -232,15 +233,24 @@ void Town() {
     std::vector<uint8_t> times(town.size(), 0);
     for (const Torch& torch : kept.Update(drawn, known, frame)) ++times[torch.name];
     for (const Torch& torch : town) {
-      if (met[torch.name] != 0 && burns[torch.name] != 0 && times[torch.name] == 0) ++missing;
+      if (met[torch.name] != 0 && burns[torch.name] != 0 && times[torch.name] == 0) {
+        ++missing;
+        const auto clip = [&](size_t row) {
+          return known[row * 4] * torch.light[0] + known[row * 4 + 1] * torch.light[1] + known[row * 4 + 2] * torch.light[2] + known[row * 4 + 3];
+        };
+        if (first_missing.empty()) {
+          first_missing = std::format("; the first: torch {} at {} {} {}, reach {}, frame {}, clip {} {} {} {}", torch.name, torch.light[0], torch.light[1], torch.light[2],
+                                      torch.light[3], frame, clip(0), clip(1), clip(2), clip(3));
+        }
+      }
       if (times[torch.name] > 1) ++twice;
       // Put out: gone as soon as its middle is in the view.
       if (burns[torch.name] == 0 && times[torch.name] != 0 && Drawn(camera, {torch.light[0], torch.light[1], torch.light[2], 0.f})) ++late;
     }
   }
   Report(missing == 0 && twice == 0 && late == 0 && drawn_least > 100.,
-         std::format("a town of {} torches, two full turns with a jittered camera, a seventh put out: missing {}, twice {}, still burning in view {} (least drawn {})", town.size(), missing,
-                     twice, late, drawn_least));
+         std::format("a town of {} torches, two full turns with a jittered camera, a seventh put out: missing {}, twice {}, still burning in view {} (least drawn {}){}", town.size(), missing,
+                     twice, late, drawn_least, first_missing));
 }
 
 // The battle's windows: what the game drew in each frame, and the camera of that frame.
