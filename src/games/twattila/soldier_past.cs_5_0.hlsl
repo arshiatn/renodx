@@ -244,6 +244,15 @@ uint NearestRecord(uint step, uint id, uint4 rows[3], uint4 block, out float fro
         // In the first walk; the second asks after the rows.
         if (walk == 0u && !same && soldier_taken_by[record] != SOLDIER_NOBODY) continue;
         if (!any_mesh && any(soldier_past_blocks[record / SOLDIER_BLOCK].xy != block.xy)) continue;
+        const uint4 state = soldier_past_states[record * SOLDIER_STATE_TEXELS];
+        const float3 way = SoldierVelocity(state) * soldier_time_step;
+        const float squared = dot(way, way);
+        if (any_mesh) {
+          // Too far beside the way to matter: the most of a crowd's, told from the point alone.
+          const float3 off = place - asfloat(at.xyz);
+          const float along = dot(off, way);
+          if (dot(off, off) * squared - along * along >= clear * clear * own * own * squared && squared > 0.f) continue;
+        }
         uint4 past_rows[3];
         ReadPastRows(record, past_rows);
         const float3 past_place = SoldierPlace(past_rows);
@@ -262,14 +271,11 @@ uint NearestRecord(uint step, uint id, uint4 rows[3], uint4 block, out float fro
           if (SameBits(past_rows, rows)) Offer(record, past_place, PastBones(record), 0.f, tie, ahead_fit);
           continue;
         }
-        const uint4 state = soldier_past_states[record * SOLDIER_STATE_TEXELS];
-        const float3 way = SoldierVelocity(state) * soldier_time_step;
         const float3 come = place - past_place;
         const float from_ahead = length(come - way);
         // One that was only seen, standing: he may start from there, no more is known of him.
         if (from_ahead >= own && !SoldierPlaced(state)) continue;
         const uint bones = PastBones(record);
-        const float squared = dot(way, way);
         const float done = (squared > 0.f) ? saturate(dot(come, way) / squared) : 0.f;
         Offer(record, past_place, bones, from_ahead, tie, ahead_fit);
         Offer(record, past_place, bones, length(come - way * done), tie, way_fit);
@@ -508,7 +514,7 @@ void Ask(uint step, uint id, uint4 rows[3], uint4 block)
 // formation several lead, frame after frame, until those with one answer have taken theirs (motion_past.cs PHASE_FIT takes
 // the one that came the least way: right for objects apart, wrong for a third of such a formation). Where most of his block
 // have no guess that leads to them, the men came further than their guesses reach, and one that does lead somewhere is chance.
-void Guess(uint id, uint4 rows[3], uint4 block)
+void Guess(uint id, uint4 rows[3], uint4 block, bool kind_seen)
 {
   const float scale = PlacementScale(soldier_campaign);
   const float cell_size = MOTION_WIDE * scale;
@@ -522,7 +528,7 @@ void Guess(uint id, uint4 rows[3], uint4 block)
     nearest[guess] = wide;
   }
   SoldierFit lead = NoFit();
-  if (soldier_time_step > 0.f && MotionPlaceUsable(place, cell_size)) {
+  if (kind_seen && soldier_time_step > 0.f && MotionPlaceUsable(place, cell_size)) {
     const uint kind = SoldierKind(block);
     const int3 low = int3(floor(place / cell_size)) - 1;
     [loop]
@@ -667,6 +673,8 @@ void Find(uint id, uint4 block)
   }
 
   if (!open) return;
+  const bool kind_seen = soldier_number_cells[SoldierKindCell(block)] != 0u;
+  if (soldier_phase < PAST_PLACED && !kind_seen) return;
   if (soldier_phase == PAST_SAME) {
     float from;
     const uint record = NearestRecord(PAST_SAME, id, rows, block, from);
@@ -686,7 +694,7 @@ void Find(uint id, uint4 block)
       Count(COUNT_PENDING);
     }
   } else if (soldier_phase == PAST_GUESS) {
-    Guess(id, rows, block);
+    Guess(id, rows, block, kind_seen);
   } else if (soldier_phase == PAST_GUESSED) {
     Settled(id, rows, block, COUNT_GUESSED);
   } else {

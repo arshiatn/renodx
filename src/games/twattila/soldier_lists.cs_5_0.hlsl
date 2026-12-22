@@ -17,7 +17,7 @@ RWBuffer<uint> soldier_number_cells : register(u2);
 RWBuffer<uint4> soldier_numbers : register(u3);  // one a record: (who, mesh key, SoldierBones, next + 1)
 RWBuffer<uint> soldier_arguments : register(u4);
 
-static const uint LISTS_NUMBER = 0u;     // the records that have a number
+static const uint LISTS_NUMBER = 0u;     // the records that have a number, and every kind
 static const uint LISTS_PLACE = 1u;      // every record, by its mesh
 static const uint LISTS_FREE = 2u;       // the records nobody took, whatever their mesh, along their way
 static const uint LISTS_ARGUMENTS = 3u;  // one thread: the later dispatches' sizes (0 when nobody needs them)
@@ -59,6 +59,7 @@ void main(uint3 id : SV_DispatchThreadID, uint in_block : SV_GroupIndex, uint3 g
 
   [branch]
   if (soldier_phase == LISTS_NUMBER) {
+    if (in_block == 0u) soldier_number_cells[SoldierKindCell(block)] = 1u;
     const uint who = state.w & SOLDIER_WHO;
     if (who != 0u) {
       uint next;

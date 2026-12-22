@@ -17,10 +17,12 @@
 // - only a clear answer counts (SoldierFit): a record that is not clearly nearer than the next one gives no past, and the
 //   soldier moves with the camera for that frame. The nearest one alone was wrong for 25 to 31 % of the soldiers first seen
 //   at 0.6 m a frame, and for up to 25 % where a unit braked as its meshes changed (tw_soldier_past).
-// Where a frame's way is longer than the men stand apart, one who brakes stands where his neighbour's velocity leads. So a
+// [OURS: Remix has no doubt, and its rule takes a neighbour's record there for up to 87 % of a unit (tw_soldier_past)]
+// Where a frame's way is longer than the men stand apart (game speed 3 below 60 fps), one who brakes stands where his neighbour's velocity leads. So a
 // record is seen along its whole way, and an answer in doubt (SOLDIER_DOUBT) counts only with most of the draw's block: a
 // place that lies on another record's way too, if they are where a velocity puts them (a unit that brakes is not); one on
-// the way or near an end, if they have an answer (a unit that turns at once has none).
+// the way or near an end, if they have an answer (a unit that turns at once has none). Fast men in ranks 0.8 m apart are
+// mostly not known then (5 %), wrong at most 0.3 %; by his number a soldier always is.
 // A soldier first seen has no velocity yet: his record holds guesses, the velocities from the nearest records nobody took,
 // as a rigid object's does (motion_past.hlsli MOTION_GUESSES), and he is known once one of them leads to one place alone.
 #ifndef SRC_GAMES_TWATTILA_SOLDIER_PAST_HLSLI_
@@ -36,6 +38,9 @@ static const uint SOLDIER_BLOCK = 64u;
 static const float SOLDIER_CELL = 2.f * PLACEMENT_REACH;
 // The lists by number: a cell a soldier (plugin_block.h SOLDIER_COUNT_MAX), all his parts and meshes in one list.
 static const uint SOLDIER_NUMBER_CELLS = 131072u;
+// Behind them in the same buffer: which kinds last frame had (SoldierKindCell; two may share a cell). For a kind it did not have the searches
+// among the same mesh are left out: a frame in which every mesh is new pays for the search under any.
+static const uint SOLDIER_KIND_CELLS = 65536u;
 static const uint SOLDIER_INDEX_MASK = (1u << SOLDIER_INDEX_BITS) - 1u;
 
 // The guesses' numbers for soldiers (metres x PlacementScale; the others are motion_past.hlsli's) [OURS, on three recorded
@@ -175,6 +180,11 @@ uint SoldierSpans(float way, float span, uint most)
 uint SoldierKind(uint4 block)
 {
   return block.x ^ (block.y * 2246822519u);
+}
+
+uint SoldierKindCell(uint4 block)
+{
+  return SOLDIER_NUMBER_CELLS + MotionCell((int3)0, SoldierKind(block), SOLDIER_KIND_CELLS - 1u);
 }
 
 // A record's bone row as one word: its page slot and first texel (a page has 768 x 512; motion_unit_*.vs round the base
