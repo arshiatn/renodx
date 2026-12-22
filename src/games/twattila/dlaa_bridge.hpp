@@ -2043,15 +2043,18 @@ inline bool AskRenderSizes(ID3D11DeviceContext* context, uint32_t features) {
   });
 }
 
-// NGX's render sizes of `feature` for the set's output size, by RenderSizesMode (empty: not known yet, AskRenderSizes; a
+// NGX's render sizes of `feature` for the set's output size, by RenderSizesMode (none: not known yet, AskRenderSizes; a
 // mode's width 0: NGX gives none for it).
-inline std::span<const RenderSizes> NgxRenderSizes(RenderSizesFeature feature) {
+inline std::optional<std::array<RenderSizes, RENDER_SIZES_MODES>> NgxRenderSizes(RenderSizesFeature feature) {
   const Shared* shared = bridge.shared;
   if (shared == nullptr || bridge.width == 0 || (shared->render_sizes_known & (1u << feature)) == 0
       || shared->render_sizes_output_width != bridge.width || shared->render_sizes_output_height != bridge.height) {
-    return {};
+    return std::nullopt;
   }
-  return shared->render_sizes[feature];
+  std::array<RenderSizes, RENDER_SIZES_MODES> sizes = {};
+  std::ranges::copy(shared->render_sizes[feature], sizes.begin());
+  sizes[RENDER_SIZES_ULTRA_QUALITY] = shared->render_sizes_ultra_quality[feature];
+  return sizes;
 }
 
 // DLSS could not start on this GPU (no nvngx_dlss.dll, NGX or the driver): the settings run FSR in its place.

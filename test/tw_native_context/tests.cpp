@@ -1,5 +1,5 @@
 // The ray tracing's context lookup (twattila/rt_core.hpp rt_scene::internal::NativeContext: every captured draw and the rt_scene
-// draw callbacks) against v157's (copied below), on WARP with ReShade's command list mocked.
+// draw callbacks) against v157's (copied below), on the graphics card with ReShade's command list mocked.
 // 1. Same answer: the immediate context; a deferred context (null); another API (null); a command list whose context
 //    changes (the new one at once); a null context; back to the first.
 // 2. Cost a call, old and new (printed), with the d3d11 runtime's per-call prices our draw callbacks pay (QueryInterface
@@ -14,9 +14,9 @@
 // 4. The instanced light draws' lights (Attila's POINT_LIGHTS: colour POSITION1, position and reach POSITION2, one
 //    buffer; read three frames on): the frame's lights in v160's order, each position once, to the bit (v160's float sort and
 //    unique copied below): ties of one position with other colours, -0 and +0, zero and -0 reach, a coordinate's few
-//    values; random frames of 16384 (two draws, repeats, the 8192 cap reached); a still camera (the places of the frame
+//    values; random frames of a full ring (32768: two draws, repeats; all distinct: the list's limit reached); a still camera (the places of the frame
 //    before: other colours, zeros as -0, then one light moved); a NaN coordinate. Twin draws (Attila's two light draws of
-//    the same instances, the second cut at the ring's 16384): the second left out (one copy sorted), a bit apart (both),
+//    the same instances; also one cut at the ring's end): the second left out (one copy sorted), a bit apart (both),
 //    an earlier copy's twin, a prefix, a longer copy (not a twin), NaN (every record), equal keys inside a copy (the same
 //    bytes: still left out; other colours, by the sort or by the frame before's order: every record, then for the retry
 //    frames). Cost (printed): v160's sort of a 16384-light frame, the reading draw now (new places, the frame before's
@@ -39,12 +39,12 @@
 //    captured, or marked drawn (MarkDrawn), before each of 100 presents: kept; CONTROL no draw: let go at the 30th.
 // 6. Trace's light pick (rt_core.hpp, ALPK: each light scored once, the scores with their places partial_sorted, lights_last
 //    put in that order when the helper does not take the trace) against the old pick (29eeab5c's, copied below: partial_sort of the lights, both sides of every
-//    comparison scored): 1600 frames of 0..16384 lights (whole-metre places and few reaches and colours for equal scores,
+//    comparison scored): 1600 frames of 0..32768 lights (whole-metre places and few reaches and colours for equal scores,
 //    earlier lights again with their colour turned, zeros, -0, NaN, a signalling NaN, inf, huge, tiny, negative), Light
 //    Count 0..256, Torch and Fire Shadow Range, the Light Bounce's shadows-only cut and 32 cap; each frame traced twice
 //    (the helper never takes it: the second from lights_last as the first left it): the lights, colours, kinds, b9's
 //    constants and lights_last to the bit. CONTROLS (frames apart): nth_element, the picks by place with lights_last in
-//    its own order, ties flipped (>=). Cost (printed): the old pick against now's at 300-8192 lights, 32-128 picked.
+//    its own order, ties flipped (>=). Cost (printed): the old pick against now's at 300-9576 lights, 32-128 picked.
 // 7. rt_scene::AmbientReplaced (lock-free: what its writers published) against AmbientReplacedNow (under the lock) after
 //    each of 30000 writes of what it reads: Update with random rows (the rays' AO and Path-Traced Ambient among them) or
 //    the same rows (a new frame), a trace taken (Trace's own taken branch: a stand-in helper thread answers its request
@@ -169,15 +169,13 @@ int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   ComPtr<ID3D11Device> device;
   ComPtr<ID3D11DeviceContext> immediate;
-  // WARP by choice (R-607 class D, wgc_ 12-01): no GPU result is judged here, so no GPU lock to wait for.
-  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr,
+  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr,
                                     &immediate)));
   ComPtr<ID3D11DeviceContext> deferred;
   CHECK(SUCCEEDED(device->CreateDeferredContext(0, &deferred)));
   ComPtr<ID3D11Device> second_device;
   ComPtr<ID3D11DeviceContext> second_immediate;
-  // WARP by choice (R-607 class D, wgc_ 12-01): no GPU result is judged here, so no GPU lock to wait for.
-  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &second_device,
+  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &second_device,
                                     nullptr, &second_immediate)));
   mock::Device game_device;
   mock::CommandList cmd_list;
@@ -392,12 +390,13 @@ int main() {
     const auto repeated = std::ranges::unique(*lights, {}, &core::LocalLight::light);
     lights->erase(repeated.begin(), repeated.end());
   };
-  // The records the ring holds (POINT_LIGHT_BYTES: the draws' first 16384), in draw order.
+  constexpr size_t RING_RECORDS = core::internal::POINT_LIGHT_BYTES / sizeof(Instance);
+  // The records the ring holds (the draws' first RING_RECORDS), in draw order.
   const auto read_lights = [](const Draws& draws) {
     std::vector<core::LocalLight> lights;
     for (const auto& draw : draws) {
       for (const Instance& instance : draw) {
-        if (lights.size() == core::internal::POINT_LIGHT_BYTES / sizeof(Instance)) break;
+        if (lights.size() == RING_RECORDS) break;
         core::LocalLight light = {.light = instance.light, .colour = instance.colour};
         for (size_t channel = 0; channel < 3; ++channel) light.colour[channel] *= core::internal::host.local_light_scale;
         lights.push_back(light);
@@ -480,8 +479,8 @@ int main() {
       frames.push_back({std::vector(ties.begin(), ties.begin() + 100), std::vector(ties.begin() + 100, ties.end())});
     }
   }
-  // Random frames of 16384 in two draws: positions on a coarse grid (x and y tie often), a third repeats of earlier lights
-  // (its colour or another), reach 0 for some; then all distinct (the cap: 8192 of 16384).
+  // Random frames of a full ring in two draws: positions on a coarse grid (x and y tie often), a third repeats of earlier
+  // lights (its colour or another), reach 0 for some; then all distinct, each with a reach (MAX_LOCAL_LIGHTS reached).
   const auto lights_of = [&](size_t count, bool distinct) {
     std::vector<Instance> lights;
     std::uniform_int_distribution<int> grid(-40, 40);
@@ -497,12 +496,12 @@ int main() {
       const float x = distinct ? any(generator) : 0.5f * static_cast<float>(grid(generator));
       const float y = distinct ? any(generator) : static_cast<float>(grid(generator) % 4);
       lights.push_back({.colour = {static_cast<float>(generator() % 256), static_cast<float>(generator() % 256), 0.25f, 0.f},
-                        .light = {x, y, any(generator), static_cast<float>(reach(generator))}});
+                        .light = {x, y, any(generator), static_cast<float>(distinct ? std::max(reach(generator), 1) : reach(generator))}});
     }
     return lights;
   };
-  const auto random_frame = [&](bool distinct) {
-    const std::vector<Instance> lights = lights_of(16384, distinct);
+  const auto random_frame = [&](bool distinct, size_t count = RING_RECORDS) {
+    const std::vector<Instance> lights = lights_of(count, distinct);
     return Draws{std::vector(lights.begin(), lights.begin() + 10000), std::vector(lights.begin() + 10000, lights.end())};
   };
   for (int repeat = 0; repeat < 6; ++repeat) frames.push_back(random_frame(false));
@@ -537,7 +536,7 @@ int main() {
     nan_frame[0][77].light[1] = std::numeric_limits<float>::quiet_NaN();
     frames.push_back(nan_frame);
   }
-  // Twin draws (Attila's: every light drawn twice, a stencil variant each; night1's 9,593 twice, cut at the ring's 16,384):
+  // Twin draws (Attila's: every light drawn twice, a stencil variant each; night1's 9,593 twice):
   // a frame's records the sort took (the last sorted frame's keys: a twin copy left out, or every record) and its
   // light_order (1 the last sorted frame's order), in order; 0: not checked. `retry_cleared`: the retry frames ended after it.
   struct TwinCheck {
@@ -551,14 +550,16 @@ int main() {
     twin_checks.push_back({.sorted = sorted, .light_order = light_order, .retry_cleared = retry_cleared});
   };
   {
+    const std::vector<Instance> cut_twin = lights_of(20000, true);
+    add_twins({cut_twin, cut_twin}, 20000, 2);  // the second cut at the ring's end: its records the first's first, left out
     const std::vector<Instance> twin = lights_of(9593, true);
-    add_twins({twin, twin}, 9593, 2);  // the second cut at 6,791: its records the first's first, left out
+    add_twins({twin, twin}, 9593, 2);
     std::vector<Instance> recoloured = twin;
     for (Instance& instance : recoloured) instance.colour[1] += 2.f;
     add_twins({recoloured, recoloured}, 9593, 1);  // a still camera: the twins' places as before
     std::vector<Instance> one_bit = twin;
     one_bit[100].colour[2] = std::nextafter(one_bit[100].colour[2], 1000.f);
-    add_twins({twin, one_bit}, 16384, 2);  // one bit differs: both read, both sorted (the same keys as the twins')
+    add_twins({twin, one_bit}, 19186, 2);  // one bit differs: both read, both sorted (the same keys as the twins')
     add_twins({twin, twin}, 9593, 2);
     // A twin of a copy before the last; a shorter twin (a prefix); a longer copy (no twin: more records than the first's).
     const std::vector<Instance> first = lights_of(4000, true);
@@ -576,16 +577,16 @@ int main() {
     // (the last sorted frame's order taken: its ties checked again) read every record, and so do the next
     // TWIN_RETRY_FRAMES frames: ties with other colours, again (the full read's places as before), a twin frame.
     const std::vector<Instance> ties = lights_of(9593, false);
-    add_twins({ties, ties}, 16384, 2, true);
+    add_twins({ties, ties}, 19186, 2, true);
     std::vector<Instance> listed_twice = lights_of(9593, true);
     for (size_t light = 0; light < 100; ++light) listed_twice[200 + light] = listed_twice[light];
     add_twins({listed_twice, listed_twice}, 9593, 2);
     std::vector<Instance> colours_apart = listed_twice;
     colours_apart[200].colour[0] += 1.f;
-    add_twins({colours_apart, colours_apart}, 16384, 2);
-    add_twins({ties, ties}, 16384, 2);
-    add_twins({ties, ties}, 16384, 1);
-    add_twins({twin, twin}, 16384, 2);
+    add_twins({colours_apart, colours_apart}, 19186, 2);
+    add_twins({ties, ties}, 19186, 2);
+    add_twins({ties, ties}, 19186, 1);
+    add_twins({twin, twin}, 19186, 2);
   }
   frames.push_back({});
   twin_checks.resize(frames.size());
@@ -613,8 +614,8 @@ int main() {
       ++twins_checked;
     }
   }
-  CHECK(big_checked >= 3 && twins_checked == 14);
-  std::printf("4 instanced lights: %zu frames (ties, -0 / +0, zero reach, 16384 a frame, the 8192 cap, a still camera, NaN; twin draws: "
+  CHECK(big_checked >= 3 && twins_checked == 15);
+  std::printf("4 instanced lights: %zu frames (ties, -0 / +0, zero reach, a full ring, the list's limit, a still camera, NaN; twin draws: "
               "one sorted, a bit apart, an earlier copy's twin, a prefix, a longer copy, NaN, a light listed twice, its colours apart, "
               "other colours at one place, the retry frames): v160's order and lights, to the bit\n", frames.size());
   core::internal::point_light_readback.full_reads = 0;  // the twin frames below tried at once
@@ -624,7 +625,7 @@ int main() {
   std::vector<double> moved_ms;
   std::vector<double> still_ms;
   std::vector<double> copying_ms;
-  const std::array<Draws, 2> timed = {random_frame(false), random_frame(false)};
+  const std::array<Draws, 2> timed = {random_frame(false, 16384), random_frame(false, 16384)};
   for (int run = 0; run < 18; ++run) {
     const Draws& frame_draws = timed[(run < 9) ? (run % 2) : 0];
     auto lights = read_lights(frame_draws);
@@ -646,7 +647,7 @@ int main() {
   std::printf("4 a 16384-light frame: v160's sort + unique %.3f ms; the reading draw now (read, sort, add) %.3f ms, its places as the "
               "frame before %.3f ms; a draw reading nothing %.3f ms (medians)\n",
               median(old_ms), median(moved_ms), median(still_ms), median(copying_ms));
-  // Cost: a twin frame (9,593 drawn twice, cut at 16,384), two of them in turn (new places each read).
+  // Cost: a twin frame (9,593 drawn twice), two of them in turn (new places each read).
   std::vector<double> twin_old_ms;
   std::vector<double> twin_ms;
   const std::vector<Instance> twin_a = lights_of(9593, true);
@@ -665,7 +666,7 @@ int main() {
     twin_ms.push_back(instanced_frame(Draws{}, &drawn));
     CHECK(same_bits(drawn, expected_drawn(frame_draws)));
   }
-  std::printf("4 a twin frame (9593 drawn twice, cut at 16384): v160's sort + unique %.3f ms; the reading draw now (read, sort, add) %.3f ms "
+  std::printf("4 a twin frame (9593 drawn twice): v160's sort + unique %.3f ms; the reading draw now (read, sort, add) %.3f ms "
               "(medians)\n",
               median(twin_old_ms), median(twin_ms));
 
@@ -1321,7 +1322,7 @@ int main() {
       const float size_roll = unit(random);
       size_t light_count = 0;
       if (index < 40) {
-        light_count = std::array<size_t, 8>{0, 1, 2, 3, 128, 129, 4096, 16384}[index % 8];
+        light_count = std::array<size_t, 8>{0, 1, 2, 3, 128, 129, 4096, 32768}[index % 8];
       } else if (size_roll < 0.4f) {
         light_count = std::uniform_int_distribution<size_t>(0, 40)(random);
       } else if (size_roll < 0.75f) {
@@ -1329,7 +1330,7 @@ int main() {
       } else if (size_roll < 0.97f) {
         light_count = std::uniform_int_distribution<size_t>(0, 3000)(random);
       } else {
-        light_count = std::uniform_int_distribution<size_t>(3000, 16384)(random);
+        light_count = std::uniform_int_distribution<size_t>(3000, 32768)(random);
       }
       const bool coarse = unit(random) < 0.5f;
       const auto place = [&] {
@@ -1403,7 +1404,7 @@ int main() {
     const size_t nth_differs = differing(nth_sort);
     const size_t order_kept_differs = differing(order_kept_sort);
     const size_t ties_flipped_differs = differing(ties_flipped_sort);
-    std::printf("6 the light pick: %zu frames of 0..16384 lights (count 0..256, ranges, shadows-only lights left out), each traced twice "
+    std::printf("6 the light pick: %zu frames of 0..32768 lights (count 0..256, ranges, shadows-only lights left out), each traced twice "
                 "in the frame, %zu picks (%zu tied neighbours among them, %zu lights with a zero, NaN or inf): lights, colours, kinds, b9 "
                 "and lights_last the old pick's, to the bit; CONTROLS frames apart: nth_element %zu, lights_last in its own order %zu, "
                 "ties flipped %zu\n",
@@ -1418,7 +1419,7 @@ int main() {
       return values[values.size() / 2];
     };
     const core::Camera timed_camera = camera_at({120.f, 10.f, -340.f});
-    for (const size_t light_count : {300u, 1000u, 3000u, 8192u}) {
+    for (const size_t light_count : {300u, 1000u, 3000u, 8192u, 9576u}) {
       const std::vector<core::LocalLight> lights = make_lights(light_count, timed_camera, false, false);
       for (const uint32_t picks : {32u, 64u, 128u}) {
         core::Settings settings;
@@ -1436,6 +1437,7 @@ int main() {
           const auto timed_trace = [&](const std::vector<core::LocalLight>& last) {
             {
               const std::unique_lock lock(runtime.mutex);
+              ++runtime.frame;  // a frame each: a second trace in one the helper refused stops before the pick
               runtime.settings = settings;
               runtime.lights_last = last;
             }
@@ -1444,6 +1446,7 @@ int main() {
             return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
           };
           new_ms.push_back(timed_trace(lights));
+          CHECK(runtime.light_ranks.size() == lights.size());  // the pick ran (one light's ranks before it)
           // The not-taken trace's part (all of them here): lights_last put in the pick's order, as Trace does it.
           {
             const std::unique_lock lock(runtime.mutex);
