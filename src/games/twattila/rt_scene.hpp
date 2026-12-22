@@ -113,7 +113,7 @@ struct Sliders {
   float fast_leaves = 0.f;
   float grass_shadow_range = 0.f;  // metres (0: everywhere)
   float grass_range = 0.f;         // metres (0: everywhere; placed, compact and drawn grass)
-  float grass_shadow_fix = 1.f;    // Grass Shadow Fix: its row in graphics_page.hpp
+  float grass_shadow_fix = 0.f;    // Grass Shadow Fix: its row in graphics_page.hpp
   float units_range = 0.f;         // metres (0: everywhere; compact unit draws)
   float batched_units = 1.f;       // Batched Unit Capture (games whose scene shaders have batch versions)
   float path_ser = 0.f;
@@ -142,6 +142,7 @@ struct Sliders {
   float game_point_shadows = 0.f;  // Rays Replace Point Light Shadows (games that InstallPointShadowLights)
   float ambient_occlusion = 0.f;  // off, on (Attila: in place of the game's and GT-VBAO)
   float ambient_range = AMBIENT_RANGE_DEFAULT;  // metres
+  float ambient_nrd_range = 1.f;                // Ray-Traced AO NVIDIA Reach: NRD's AO as far as NVIDIA's, not ambient_range
   float ambient_rays = 2.f;
   float ambient_quarter = 0.f;     // Rate: 0 Every pixel, 1 Quarter (a quarter of the rays), 2 Half Resolution (NVIDIA)
   float fog_shadows = 0.f;  // the fog's (games whose fog InstallFogShadows hooks)
@@ -224,6 +225,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .sun_shadows = sliders.sun_shadows != 0.f && dlaa,
       .ambient_occlusion = sliders.ambient_occlusion != 0.f && dlaa && !path_ambient,
       .ambient_range = sliders.ambient_range,
+      .ambient_nrd_range = sliders.ambient_nrd_range != 0.f,
       .ambient_rays = static_cast<uint32_t>(sliders.ambient_rays) * rays_of(sliders.rays_ambient),
       // Effects at Output Resolution: every pixel each frame from one step of 2 down (as many rays on screen as at 100%;
       // with Rays a Pixel the rays make up for it).
@@ -327,8 +329,9 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   // no surface (Settings::cheap_fog_alone).
   aa->ray_reconstruction = aa->ray_reconstruction && aa->ray_tracing && !internal::CheapFogAlone(settings);
   aa->ray_traced_guides = settings.path_tracing || settings.reflections || settings.specular_occlusion;
-  // Half Resolution (NVIDIA)'s G-buffer normal: the guides at the trace point, at every method (d_r1994 4.2 step 0).
-  aa->trace_guides = settings.ambient_occlusion && settings.ambient_half;
+  // The guides at the trace point, at every method (d_r1994 4.2 step 0). By the Denoiser row alone: whether Ray
+  // Reconstruction denoises instead is known only at the trace (NrdAsked), and it has the guides made anyway.
+  aa->trace_guides = internal::TraceTakesGuides(settings, settings.nrd);
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
   aa->torch_di = settings.torch_di && settings.local_lights && aa->ray_reconstruction;
   // The Light Bounce through rays: at their own resolution, no Checkerboard; per pixel on the clamped request above.
@@ -2266,7 +2269,8 @@ inline void Install(std::span<const SceneShader> shaders, std::span<const ao_pas
   // Far trees face the sun too, under their own row (Capture).
   internal::sprite_shadows_installed = std::ranges::any_of(shaders, [](const SceneShader& shader) { return shader.sun_facing && !shader.far_tree; });
   internal::far_tree_shadows_installed = std::ranges::any_of(shaders, &SceneShader::far_tree);
-  light_bounce::SetRayTracedTrace(&TraceLightBounce);
+  light_bounce::SetRayTracedTrace(&TraceLightBounce, &ResolvedBounce);
+  internal::resolved_bounce_shown = true;
   for (const auto& draw : ambient_draws) {
     renodx::utils::command_action::Register(
         OnAmbientOcclusionDraw, {.shader_hash = draw.shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW},
@@ -2797,17 +2801,34 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .is_enabled = dlaa_on,
       },
       new renodx::utils::settings::Setting{
+          .key = "RayTracedAONvidiaReach",
+          .binding = &sliders->ambient_nrd_range,
+          .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+          .default_value = 1.f,
+          .label = "Ray-Traced AO NVIDIA Reach",
+          .section = section,
+          .tooltip = "With NRD, rays look as far as NVIDIA's do: 3 m plus a tenth of the distance. Off: the Range below.\n"
+                     "Needs Ray Tracing Denoiser NRD (Ray Reconstruction off).",
+          .labels = {"Off", "On"},
+          .is_enabled = [sliders, aa] {
+            return feature_settings::Upscaling(*aa) && sliders->ambient_occlusion != 0.f && sliders->denoiser != 0.f && !feature_settings::AaSettings(*aa).ray_reconstruction;
+          },
+      },
+      new renodx::utils::settings::Setting{
           .key = "RayTracedAORange",
           .binding = &sliders->ambient_range,
           .default_value = ambient_range_default,
           .label = "Ray-Traced AO Range",
           .section = section,
-          .tooltip = "How far its rays look for something in the way.",
+          .tooltip = "How far its rays look for something in the way. With NRD only while NVIDIA Reach is off.",
           .min = 0.5f,
           // NVIDIA's slider's top, the helper's clamp (older helpers: 100 m) [NV: RTXPT 1.9.0 IntroSample/IntroSampleUI.cpp:405].
           .max = 200.f,
           .format = "%.1f m",
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->ambient_occlusion != 0.f; },
+          .is_enabled = [sliders, aa] {
+            const bool nvidia_reach = sliders->ambient_nrd_range != 0.f && sliders->denoiser != 0.f && !feature_settings::AaSettings(*aa).ray_reconstruction;
+            return feature_settings::Upscaling(*aa) && sliders->ambient_occlusion != 0.f && !nvidia_reach;
+          },
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedAORays",

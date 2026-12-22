@@ -19,9 +19,10 @@ namespace twattila::dlaa_bridge {
 // not share R32G32_FLOAT. An older helper would view it as RG16F (NRD, ray tracing) or refuse it (DLSS), so it refuses
 // this block instead ("another bridge version"). A v38 helper takes older blocks' RG16F as before.
 // v39 (R-2382): NGX's Ultra Quality sizes, at the block's end (render_sizes_ultra_quality).
+// v40 (no bytes, as v38): RT_SCENE_BOUNCE_SH asked. An older helper would leave the bounce at its texels and say nothing.
 // VERSION: <N> at the merge (R-2411): with NVIDIA's ReSTIR PT in the helper (RT_UNIFIED_PATHS) the number goes up by one, no new
 // bytes (SharedBytes(<N>) = SharedBytes(<N> - 1)); a helper before it is refused, it would run the older unified GI.
-constexpr uint32_t VERSION = 39;
+constexpr uint32_t VERSION = 40;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;

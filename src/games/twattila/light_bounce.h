@@ -27,7 +27,8 @@ struct LightBounceConstants {
   float level0_width;
   float diffuse_rule;  // SunDraw::diffuse_rule: which rule the draw's G-buffer follows (only games with more than one read it)
   // Where in its scale x scale block the bounce's texel was taken, in pixels from the block's top-left (the apply weighs it
-  // there): 0 the screen-space trace's (its geometry's top-left pixel), scale / 2 the rays' (rt_path.hlsli TexelSurface).
+  // there): 0 the screen-space trace's (its geometry's top-left pixel), scale / 2 the rays' (rt_path.hlsli TexelSurface);
+  // below 0 the rays were asked for a value each pixel (NRD's SH mode, rt_core.hpp ResolvedBounce), minus the same place.
   float texel_centre;
   // Directional Light Bounce (Experimental, bitmask_sh.hlsli; 0: off, every pass as without it): the prepare's normal
   // the mean of its block's, the trace's light with its direction beside it, the resolve and the denoiser keep it, the

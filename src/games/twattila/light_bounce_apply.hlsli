@@ -47,7 +47,7 @@ struct BounceShSum {
 // Whether bounce texel `neighbour`'s surface (at its sample pixel, LB.texel_centre into its block of `scale` pixels) lies
 // on the plane through `position` facing `normal`: within about 20 degrees of it.
 bool BounceTexelOnPlane(int2 neighbour, int scale, float3 position, float3 normal) {
-  const float3 to_texel = BounceViewPosition(neighbour * scale + (int)LB.texel_centre) - position;
+  const float3 to_texel = BounceViewPosition(neighbour * scale + (int)abs(LB.texel_centre)) - position;
   return abs(dot(to_texel, normal)) <= 0.35f * length(to_texel);
 }
 
@@ -66,8 +66,9 @@ float4 BounceWindowSum(int2 first, int2 last, float2 at, float distance, bool on
       const float2 offset = float2(neighbour) - at;
       const float4 bounce = t_bounce.Load(int3(neighbour, 0));
       const float near = exp2(-0.25f * dot(offset, offset));
-      const float similar = saturate(1.f - abs(bounce.a - distance) / (0.030001808f * distance));
-      const float weight = (bounce.a > 0.f) ? (near * similar) : 0.f;
+      const float surface = (scale == 1) ? abs(bounce.a) : bounce.a;  // below 0: a value resolved at the pixel (main)
+      const float similar = saturate(1.f - abs(surface - distance) / (0.030001808f * distance));
+      const float weight = (surface > 0.f) ? (near * similar) : 0.f;
       if (!on_plane || BounceTexelOnPlane(neighbour, scale, position, normal)) {
         sum += float4(bounce.rgb, 1.f) * weight;
         [branch]
@@ -108,6 +109,7 @@ void main(float4 v0 : SV_Position0,
   const float3 position = BounceViewPosition(texel);
   const float distance = length(position);
   const float3 normal = BounceViewNormal(texel);
+  const float share = t_bounce_share.Load(int3(5, 0, 0)).w;
 #if defined(LIGHT_BOUNCE_DIRECT)
   // The bounce texel is this pixel (scale 1) and a denoiser works on it (light_bounce.hpp): its light alone, as RTXPT's
   // combine takes its denoised or DLSS-RR's irradiance [NV: RTXPT DeferredLightingCombine.hlsl:50, no filter]. Directional
@@ -134,11 +136,23 @@ void main(float4 v0 : SV_Position0,
   }
 #else
   const int scale = (int)LB.scale;
+  // Resolved at every pixel's own normal by the ray tracing (NRD's SH mode, rt_nrd_finish_sh.hlsl: w minus the distance, at
+  // every pixel): the pixel's own value, not smoothed again. An MSAA sample of another surface: its neighbours of that depth.
+  // Where the ray tracing was asked so and could not, its bounce lies at its texels here, w from 0 on: the window below.
+  [branch]
+  if (LB.texel_centre < 0.f && t_bounce.Load(int3(0, 0, 0)).w < 0.f) {
+    BounceShSum unused;
+    float4 resolved = BounceWindowSum(texel, texel, float2(texel), distance, false, 1, position, normal, normal, unused);
+    [branch]
+    if (!(resolved.a > 0.f)) resolved = BounceWindowSum(texel - 1, texel + 1, float2(texel), distance, false, 1, position, normal, normal, unused);
+    o0 = float4((resolved.a > 0.f) ? BounceDiffuseAlbedo(texel) * (resolved.rgb / resolved.a) * LB.strength * ((share > 0.f) ? share : 1.f) : 0.f, 0.f);
+    return;
+  }
   // The texels whose pixel (where the trace took it: the block's top-left, the rays' its centre) lies within 1.5 texels
   // each way of this one: 3 a side, 4 where it falls halfway. The 3 x 3 around this pixel's texel, each at its top-left,
   // moved the rays' bounce 0.6 px toward the top-left at Half (0.8 at Quarter), the screen-space trace's 0.4 (1.2) the
   // other way (reference_suite_review I3, tools\tw\reference\census\i3_shift.py).
-  const float2 at = (float2(texel) - LB.texel_centre) / scale;
+  const float2 at = (float2(texel) - abs(LB.texel_centre)) / scale;
   const int2 first = int2(ceil(at - 1.5f));
   const int2 last = int2(floor(at + 1.5f));
   // Only the texels whose surface (at their sample pixel) lies on this pixel's plane, as rt_lights takes its ratio texels:
@@ -175,6 +189,5 @@ void main(float4 v0 : SV_Position0,
     // Against their own Y0 (the same weights: Y(n) / Y0, the design's gain), on the window's light.
     bounce *= clamp(lerp(smooth, sharp, LB.transport) / max(y0, 0.01f * sh.brightest + 1e-6f), 0.f, 4.f);
   }
-  const float share = t_bounce_share.Load(int3(5, 0, 0)).w;
   o0 = float4(BounceDiffuseAlbedo(texel) * bounce * LB.strength * ((share > 0.f) ? share : 1.f), 0.f);
 }

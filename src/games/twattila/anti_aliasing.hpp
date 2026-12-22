@@ -171,8 +171,8 @@ struct Settings {
   bool ray_tracing = false;               // DLAA / DLSS: the bridge's ray tracing textures (rt_scene.hpp)
   // DLAA / DLSS: the G-buffer guides for ray tracing's paths (path tracing, reflections) and the reflections' textures.
   bool ray_traced_guides = false;
-  // The guides at the ray tracing's trace point too, before its request (TraceGuides: rt_scene's Ray-Traced AO at Half
-  // Resolution (NVIDIA) takes their normal), at every method.
+  // The guides at the ray tracing's trace point too, before its request (TraceGuides; rt_core.hpp TraceTakesGuides says for
+  // what), at every method.
   bool trace_guides = false;
   bool ray_traced_reflections = false;
   float water_roughness = 0.f;  // the guides' least roughness on water (rt_scene's Softer Water Reflections; 0: their own)
@@ -3112,8 +3112,8 @@ inline void TraceGuides(ID3D11DeviceContext* native, ID3D11ShaderResourceView* d
                          && depth_texture == internal::depth_copy.load(std::memory_order_relaxed);
   if (!same_view && !from_copy) {
     if (!std::exchange(runtime.logged_trace_guides, true)) {
-      renodx::utils::log::i("[Total War] Ray tracing: the trace's depth is not the kept G-buffer's: Half Resolution (NVIDIA) "
-                            "takes the depth's normal until a sun light draw keeps it again.");
+      renodx::utils::log::i("[Total War] Ray tracing: the trace's depth is not the kept G-buffer's: Half Resolution (NVIDIA) and "
+                            "NRD take the depth's normal until a sun light draw keeps it again.");
     }
     return;
   }
@@ -3150,7 +3150,7 @@ inline void TraceGuides(ID3D11DeviceContext* native, ID3D11ShaderResourceView* d
 inline void ArmGuidesCheck() {
   const std::unique_lock lock(internal::runtime.mutex);
   if (!internal::runtime.settings.trace_guides) {
-    renodx::utils::log::i("[Total War] G-1: needs Ray-Traced AO at Half Resolution (NVIDIA).");
+    renodx::utils::log::i("[Total War] G-1: needs Ray-Traced AO at Half Resolution (NVIDIA), or the NRD denoiser.");
     return;
   }
   internal::runtime.guides_check_armed = true;

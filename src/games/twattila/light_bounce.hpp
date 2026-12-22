@@ -371,6 +371,7 @@ struct DeviceObjects {
   ShTargets denoised_sh;
   bool sh_traced = false;  // the last trace was the screen-space one with it on (the rays' have none)
   bool traced_rays = false;  // `traced` holds the rays' bounce (the screen-space trace writes over it)
+  ComPtr<ID3D11ShaderResourceView> resolved_bounce;  // the last trace's, resolved at the render pixels (none: the passes')
   uint64_t traced_frame = UINT64_MAX;
   float texel_centre = 0.f;  // the last trace's LightBounceConstants::texel_centre (its history's)
   // A frame that shows the last frame's bounce (rt_core TraceLightBounce's `held`), and that bounce's texel_centre and
@@ -425,6 +426,10 @@ static Runtime runtime;
 using RayTracedTrace = bool (*)(ID3D11DeviceContext* context, ID3D11Texture2D* prepared_light, UINT width, UINT height, UINT scale,
                                 ID3D11Texture2D* traced, bool traced_kept, bool* held);
 static std::atomic<RayTracedTrace> ray_traced_trace = nullptr;
+// After it: its bounce resolved at every render pixel (rt_core.hpp ResolvedBounce), drawn without the resolve and the
+// denoiser; null: its `traced`.
+using ResolvedBounce = ComPtr<ID3D11ShaderResourceView> (*)();
+static std::atomic<ResolvedBounce> resolved_bounce = nullptr;
 #if defined(RENODX_TW_TRACED_GI_FORM)
 // FORM_*: InstallRunEnds reads RENODX_TW_COMPOSITE (test only, until the composite's tests and cost decide its default).
 static std::atomic<int> composite_form = FORM_PER_DRAW;
@@ -651,7 +656,7 @@ inline ShownBounce Shown() {
   const ShTargets& sh = (smoothed ? objects.denoised_sh : objects.history_sh[index]);
   const auto& bridge = dlaa_bridge::bridge;
   return {
-      .bounce = (smoothed ? objects.denoised : objects.history[index]).srv.Get(),
+      .bounce = objects.resolved_bounce ? objects.resolved_bounce.Get() : (smoothed ? objects.denoised : objects.history[index]).srv.Get(),
       .geometry = ((held ? objects.held_sh : objects.sh_traced) ? objects.prepared_geometry.srv.Get() : nullptr),
       .sh = {sh.direction.srv.Get(), sh.zonal.srv.Get()},
       .direct = objects.bounce_scale == 1 && objects.light_desc.SampleDesc.Count == 1 && objects.traced_frame == runtime.frame && !held
@@ -1440,6 +1445,16 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
                                       static_cast<UINT>(trace_viewport.Height), scale, objects.traced.texture.Get(),
                                       objects.traced_rays, &held);
       objects.traced_rays = rays;
+      const internal::ResolvedBounce resolved_bounce = internal::resolved_bounce.load(std::memory_order_relaxed);
+      const bool was_resolved = objects.resolved_bounce != nullptr;
+      objects.resolved_bounce = (rays && resolved_bounce != nullptr) ? resolved_bounce() : nullptr;
+      if (was_resolved && !objects.resolved_bounce) {
+        // The passes below stood still while the ray tracing resolved its bounce: their history is of that time.
+        constexpr float NOTHING[4] = {0.f, 0.f, 0.f, 0.f};
+        for (const frame_history::Target* target : {&objects.history[0], &objects.history[1], &objects.history_frames[0], &objects.history_frames[1]}) {
+          native->ClearRenderTargetView(target->rtv.Get(), NOTHING);
+        }
+      }
       if (rays && held) {
         objects.held_frame = runtime.frame;
         objects.held_texel_centre = objects.texel_centre;
@@ -1450,6 +1465,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       // top-left the screen-space trace's sit at: weighed there, their light, torches' too, came out that far toward the
       // top-left; at a crack, light from its lit side onto the dark one).
       objects.texel_centre = rays ? static_cast<float>(scale / 2) : 0.f;
+      if (objects.resolved_bounce) {
+        objects.texel_centre = -objects.texel_centre;
+      }
       runtime.settings.texel_centre = objects.texel_centre;
       // Directional Light Bounce: the screen-space trace's (the rays' have none: the bounce as without it).
       objects.sh_traced = objects.directional && !rays;
@@ -1477,64 +1495,67 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         native->RSSetViewports(1, &trace_viewport);
       }
 
-      // The screen-space trace (the last history at t41 for Checkerboard), the resolve into the other history and its frame counts
-      // (this frame's trace at t40, the last history at t41, its counts at t48), with the Denoiser its output smoothed
-      // (at t40) into the denoised target. Each target set before its input, so no texture is bound as both. Directional
-      // Light Bounce's targets beside each (their SV_Target after the pass' own; none while it is off: those slots
-      // unbound) and views at t56-t59.
-      // Each pass a Time Each Pass line (`name`: its shader's).
-      const auto pass = [&](const char* name, std::initializer_list<const frame_history::Target*> targets, ID3D11PixelShader* shader) {
-        const pass_timing::OwnPass mark(native, name, pass_timing::Stage::PIXEL);
-        std::array<ID3D11RenderTargetView*, 4> rtvs = {};
-        UINT count = 0;
-        for (const frame_history::Target* target : targets) {
-          rtvs[count++] = target->rtv.Get();
+      // The rays' bounce resolved at the render pixels already: none of the passes below, the history as it stood.
+      if (!objects.resolved_bounce) {
+        // The screen-space trace (the last history at t41 for Checkerboard), the resolve into the other history and its frame counts
+        // (this frame's trace at t40, the last history at t41, its counts at t48), with the Denoiser its output smoothed
+        // (at t40) into the denoised target. Each target set before its input, so no texture is bound as both. Directional
+        // Light Bounce's targets beside each (their SV_Target after the pass' own; none while it is off: those slots
+        // unbound) and views at t56-t59.
+        // Each pass a Time Each Pass line (`name`: its shader's).
+        const auto pass = [&](const char* name, std::initializer_list<const frame_history::Target*> targets, ID3D11PixelShader* shader) {
+          const pass_timing::OwnPass mark(native, name, pass_timing::Stage::PIXEL);
+          std::array<ID3D11RenderTargetView*, 4> rtvs = {};
+          UINT count = 0;
+          for (const frame_history::Target* target : targets) {
+            rtvs[count++] = target->rtv.Get();
+          }
+          native->OMSetRenderTargets(count, rtvs.data(), nullptr);
+          native->PSSetShaderResources(internal::VIEWS_SLOT, internal::VIEW_COUNT, inputs.data());
+          if (objects.directional) {
+            native->PSSetShaderResources(internal::SH_VIEWS_SLOT, internal::SH_VIEW_COUNT, sh_inputs.data());
+          }
+          native->PSSetShader(shader, nullptr, 0);
+          native->Draw(3, 0);
+        };
+        const size_t previous_index = objects.history_index;
+        objects.history_index ^= 1;
+        const internal::ShTargets& previous_sh = objects.history_sh[previous_index];
+        const internal::ShTargets& resolved_sh = objects.history_sh[objects.history_index];
+        inputs[internal::LIGHT_VIEW] = nullptr;
+        inputs[internal::HISTORY_VIEW] = objects.history[previous_index].srv.Get();
+        inputs[internal::PREPARED_VIEW] = objects.prepared_light.srv.Get();
+        inputs[internal::PREPARED_VIEW + 1] = objects.prepared_geometry.srv.Get();
+        sh_inputs = {nullptr, nullptr, previous_sh.direction.srv.Get(), previous_sh.zonal.srv.Get()};
+        if (!rays) {
+          pass(sh ? "light_bounce_trace_sh" : "light_bounce_trace", {&objects.traced, &objects.traced_sh.direction, &objects.traced_sh.zonal},
+               objects.trace.Get());
         }
-        native->OMSetRenderTargets(count, rtvs.data(), nullptr);
-        native->PSSetShaderResources(internal::VIEWS_SLOT, internal::VIEW_COUNT, inputs.data());
-        if (objects.directional) {
-          native->PSSetShaderResources(internal::SH_VIEWS_SLOT, internal::SH_VIEW_COUNT, sh_inputs.data());
+        // Under Ray Reconstruction the resolve keeps no history (Update) and passes the trace on: it stays, as a held frame
+        // shows the history before it, which the rays' next trace into `traced` would write over. The denoiser is off
+        // under RR (Update).
+        inputs[internal::LIGHT_VIEW] = objects.traced.srv.Get();
+        inputs[internal::FRAMES_VIEW] = objects.history_frames[previous_index].srv.Get();
+        sh_inputs[0] = objects.traced_sh.direction.srv.Get();
+        sh_inputs[1] = objects.traced_sh.zonal.srv.Get();
+        pass(sh ? "light_bounce_resolve_sh" : "light_bounce_resolve",
+             {&objects.history[objects.history_index], &objects.history_frames[objects.history_index], &resolved_sh.direction, &resolved_sh.zonal},
+             objects.resolve.Get());
+        inputs[internal::FRAMES_VIEW] = nullptr;
+        // Shown: the history before this resolve, under its constants (the denoiser smooths that one again).
+        if (shows_held) {
+          runtime.settings.texel_centre = objects.held_texel_centre;
+          runtime.settings.directional = (objects.held_sh ? 1.f : 0.f);
+          upload("bounce.constants_held");
         }
-        native->PSSetShader(shader, nullptr, 0);
-        native->Draw(3, 0);
-      };
-      const size_t previous_index = objects.history_index;
-      objects.history_index ^= 1;
-      const internal::ShTargets& previous_sh = objects.history_sh[previous_index];
-      const internal::ShTargets& resolved_sh = objects.history_sh[objects.history_index];
-      inputs[internal::LIGHT_VIEW] = nullptr;
-      inputs[internal::HISTORY_VIEW] = objects.history[previous_index].srv.Get();
-      inputs[internal::PREPARED_VIEW] = objects.prepared_light.srv.Get();
-      inputs[internal::PREPARED_VIEW + 1] = objects.prepared_geometry.srv.Get();
-      sh_inputs = {nullptr, nullptr, previous_sh.direction.srv.Get(), previous_sh.zonal.srv.Get()};
-      if (!rays) {
-        pass(sh ? "light_bounce_trace_sh" : "light_bounce_trace", {&objects.traced, &objects.traced_sh.direction, &objects.traced_sh.zonal},
-             objects.trace.Get());
-      }
-      // Under Ray Reconstruction the resolve keeps no history (Update) and passes the trace on: it stays, as a held frame
-      // shows the history before it, which the rays' next trace into `traced` would write over. The denoiser is off
-      // under RR (Update).
-      inputs[internal::LIGHT_VIEW] = objects.traced.srv.Get();
-      inputs[internal::FRAMES_VIEW] = objects.history_frames[previous_index].srv.Get();
-      sh_inputs[0] = objects.traced_sh.direction.srv.Get();
-      sh_inputs[1] = objects.traced_sh.zonal.srv.Get();
-      pass(sh ? "light_bounce_resolve_sh" : "light_bounce_resolve",
-           {&objects.history[objects.history_index], &objects.history_frames[objects.history_index], &resolved_sh.direction, &resolved_sh.zonal},
-           objects.resolve.Get());
-      inputs[internal::FRAMES_VIEW] = nullptr;
-      // Shown: the history before this resolve, under its constants (the denoiser smooths that one again).
-      if (shows_held) {
-        runtime.settings.texel_centre = objects.held_texel_centre;
-        runtime.settings.directional = (objects.held_sh ? 1.f : 0.f);
-        upload("bounce.constants_held");
-      }
-      if (runtime.denoise) {
-        inputs[internal::LIGHT_VIEW] = objects.history[shows_held ? previous_index : objects.history_index].srv.Get();
-        inputs[internal::HISTORY_VIEW] = nullptr;
-        const internal::ShTargets& smoothed_sh = (shows_held ? previous_sh : resolved_sh);
-        sh_inputs = {smoothed_sh.direction.srv.Get(), smoothed_sh.zonal.srv.Get(), nullptr, nullptr};
-        pass(sh ? "light_bounce_denoise_sh" : "light_bounce_denoise", {&objects.denoised, &objects.denoised_sh.direction, &objects.denoised_sh.zonal},
-             objects.denoise.Get());
+        if (runtime.denoise) {
+          inputs[internal::LIGHT_VIEW] = objects.history[shows_held ? previous_index : objects.history_index].srv.Get();
+          inputs[internal::HISTORY_VIEW] = nullptr;
+          const internal::ShTargets& smoothed_sh = (shows_held ? previous_sh : resolved_sh);
+          sh_inputs = {smoothed_sh.direction.srv.Get(), smoothed_sh.zonal.srv.Get(), nullptr, nullptr};
+          pass(sh ? "light_bounce_denoise_sh" : "light_bounce_denoise", {&objects.denoised, &objects.denoised_sh.direction, &objects.denoised_sh.zonal},
+               objects.denoise.Get());
+        }
       }
 
       // This frame's camera for the next trace.
@@ -1593,7 +1614,8 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     const bool smoothed = runtime.denoise
                           && !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);
     const size_t shown_index = (shows_held ? (objects.history_index ^ 1) : objects.history_index);
-    inputs[internal::HISTORY_VIEW] = (smoothed ? objects.denoised.srv.Get() : objects.history[shown_index].srv.Get());
+    inputs[internal::HISTORY_VIEW] = objects.resolved_bounce ? objects.resolved_bounce.Get()
+                                                             : (smoothed ? objects.denoised.srv.Get() : objects.history[shown_index].srv.Get());
     inputs[internal::PREPARED_VIEW] = nullptr;
     // Directional Light Bounce: the texels' trace normals (light_bounce_apply.hlsli).
     const bool shown_sh = (shows_held ? objects.held_sh : objects.sh_traced);
@@ -1754,6 +1776,9 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
   // Ray Reconstruction or NRD denoises it: one denoiser a signal (src: RRG 3.5, "turn off other denoisers"; NRD the same
   // rule). NRD's: the bounce's resolve over frames stays, its texels are coarser.
   internal::runtime.denoise = (sliders.denoise != 0.f) && !dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_bounce;
+  if (sliders.strength <= 0.f) {
+    internal::runtime.objects.resolved_bounce.Reset();  // no draw lets go of it
+  }
   // The readout (step_readout): the frame before's tile sums (done on the GPU by now) added in double over its texels
   // into the ring; STEP_AFTER frames after a held one, its window logged (9 digits: finer than STEP_RELATIVE).
   if (auto& objects = internal::runtime.objects; internal::step_readout && !internal::runtime.step_done && objects.device) {
@@ -1874,7 +1899,8 @@ inline void Install(std::span<const SunDraw> draws) {
 }
 
 // Ray tracing's trace in place of the screen-space one (rt_scene.hpp; null: none).
-inline void SetRayTracedTrace(internal::RayTracedTrace trace) {
+inline void SetRayTracedTrace(internal::RayTracedTrace trace, internal::ResolvedBounce resolved = nullptr) {
+  internal::resolved_bounce.store(resolved);
   internal::ray_traced_trace.store(trace);
 }
 
