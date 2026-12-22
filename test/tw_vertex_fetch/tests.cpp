@@ -55,6 +55,7 @@
 
 #include "src/games/twattila/nvapi.hpp"
 #include "src/games/twattila/vertex_fetch.hpp"
+#include "test/part_names.hpp"
 #include "test/tw_device.hpp"
 #include "test/tw_soldier_numbers/shaders.hpp"
 
@@ -295,6 +296,7 @@ uint32_t Bgra(float x, float y, float z, float w) {
 int main(int argc, char** argv) {
   if (argc < 5) return 3;
   const std::string folder = argv[2];
+  renodx_test::PartNames(argv[4], {"bytes", "out", "real", "pictures", "recorded", "back", "ring", "way", "faults"});
   const std::string wanted = "," + std::string(argv[4]) + ",";
   const auto wants = [&wanted](const std::string& part) { return wanted.find("," + part + ",") != std::string::npos; };
   size_t most_pairs = SIZE_MAX;

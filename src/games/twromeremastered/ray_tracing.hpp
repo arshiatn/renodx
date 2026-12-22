@@ -34,12 +34,12 @@
 // those prepass draws (the units, the grass, the far trees' camera-facing cards and the terrain's coplanar overlays left
 // out: the game's cascades keep shadowing them) streamed out through the game's own vertex shaders every frame (Feral's
 // object matrix at VS b7 is one buffer written again for each draw: a kept capture's key would stand for every object of
-// its mesh). At ASSAO's apply (ps 6A73BA10, before the cascades; the shadow mask's resolve if it has none) the sun from
+// its mesh). At ASSAO's apply (AO_APPLY_PIXEL_SHADERS, before the cascades; the shadow mask's resolve if it has none) the sun from
 // the frame constants (PS b8 c2: rt_frame_sun) and the trace from the scene's depth and the main camera (dlaa.hpp keeps
 // both); after the apply the traced ambient visibility takes the place of ASSAO's (Multiply), after the resolve
 // (CSMResolvePS) the traced sun visibility multiplies the mask's red (rt_multiply): the cascades stay, they alone cast what
 // is left out of the scene. The
-// resolve's compute form (CSMResolveCS, not seen in a trace) is left as it is. Its scene shaders' code is kept from the
+// resolve's compute form (CSMResolveCS: only a tick box in Feral's developer menu turns it on) is left as it is. Its scene shaders' code is kept from the
 // game's start: Install only when a row is on at launch.
 namespace twromeremastered::ray_tracing {
 
@@ -53,6 +53,8 @@ static float battle_scene = 0.f;
 // draws stay out until the game starts again (ATN's 2026-11-14 battle reset twice in 8 s, the second 0.2 s after the
 // scene came back; the reset hunt reproduced neither offline).
 static bool battle_scene_held = false;
+// ASSAO's last pass (PSApply's target): the game picks it by its SSAO quality, from the second step on, at the lowest, below.
+constexpr std::array<uint32_t, 3> AO_APPLY_PIXEL_SHADERS = {0x6A73BA10, 0x8C4C139B, 0x9408D362};
 
 namespace internal {
 
@@ -92,6 +94,7 @@ struct Objects {
   ComPtr<ID3D11ComputeShader> sun;
   ComPtr<ID3D11VertexShader> full_screen;
   ComPtr<ID3D11PixelShader> multiply;
+  ComPtr<ID3D11PixelShader> multiply_half;  // into a target of half the render's size
   ComPtr<ID3D11BlendState> multiply_red;   // the target's red x the source
   ComPtr<ID3D11BlendState> unshadow_red;   // the target's red x (1 - the source): an occlusion (contact_shadows.hpp)
   ComPtr<ID3D11RasterizerState> no_cull;
@@ -207,6 +210,7 @@ inline bool MakeObjects(ID3D11Device* device) {
                    || FAILED(device->CreateComputeShader(__rt_frame_sun.data(), __rt_frame_sun.size(), nullptr, objects.sun.GetAddressOf()))
                    || FAILED(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr, objects.full_screen.GetAddressOf()))
                    || FAILED(device->CreatePixelShader(__rt_multiply.data(), __rt_multiply.size(), nullptr, objects.multiply.GetAddressOf()))
+                   || FAILED(device->CreatePixelShader(__rt_multiply_half.data(), __rt_multiply_half.size(), nullptr, objects.multiply_half.GetAddressOf()))
                    || FAILED(device->CreateBlendState(&blend_desc, objects.multiply_red.GetAddressOf()))
                    || FAILED(device->CreateBlendState(&unshadow_desc, objects.unshadow_red.GetAddressOf()))
                    || FAILED(device->CreateRasterizerState(&raster_desc, objects.no_cull.GetAddressOf()));
@@ -265,8 +269,9 @@ inline bool WritePositions(ID3D11DeviceContext1* native, ID3D11ShaderResourceVie
 static std::atomic_bool ambient_replaced = false;
 
 // The multiply draw (Multiply, contact_shadows.hpp; test/tw_romer_rays): `target`'s red times `visibility` (`occlusion`:
-// times 1 - it), in the addon's own context state (the game's put back after).
-inline void DrawMultiply(ID3D11DeviceContext1* native, ID3D11RenderTargetView* target, ID3D11ShaderResourceView* visibility, bool occlusion) {
+// times 1 - it), in the addon's own context state (the game's put back after). `half`: the target is half the render's size
+// (dlaa::HalfSize).
+inline void DrawMultiply(ID3D11DeviceContext1* native, ID3D11RenderTargetView* target, ID3D11ShaderResourceView* visibility, bool occlusion, bool half) {
   ComPtr<ID3D11Resource> target_resource;
   target->GetResource(target_resource.GetAddressOf());
   ComPtr<ID3D11Texture2D> target_texture;
@@ -278,10 +283,11 @@ inline void DrawMultiply(ID3D11DeviceContext1* native, ID3D11RenderTargetView* t
   if (objects.failed || !objects.multiply) return;
   const talesofarise::dlss::ContextStateScope scope(native, objects.private_state.Get());
   const auto& blend = (occlusion ? objects.unshadow_red : objects.multiply_red);
+  const auto& multiply = (half ? objects.multiply_half : objects.multiply);
   const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(target_desc.Width), .Height = static_cast<float>(target_desc.Height), .MaxDepth = 1.f};
   native->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   native->VSSetShader(objects.full_screen.Get(), nullptr, 0);
-  native->PSSetShader(objects.multiply.Get(), nullptr, 0);
+  native->PSSetShader(multiply.Get(), nullptr, 0);
   native->PSSetShaderResources(0, 1, &visibility);
   native->RSSetState(objects.no_cull.Get());
   native->RSSetViewports(1, &viewport);
@@ -374,8 +380,8 @@ inline bool AmbientReplaced() {
 
 // After ASSAO's apply (`ambient`) or the shadow mask's resolve: this frame's traced visibility multiplies the target's red
 // (true: it did). ASSAO's target is cleared to open first: the rays' AO in place of the game's, never on top of it (ATN
-// 2026-11-16; its 372 readers in the dump read its red only). A target of another size than the render (the visibility is
-// read at the pixel) is left as the game drew it, said once.
+// 2026-11-16; its 372 readers in the dump read its red only). A target of neither the render's size nor half of it (the shadow
+// mask's at Shadow Resolution Low and Medium) is left as the game drew it, said once.
 inline bool Multiply(reshade::api::command_list* cmd_list, bool ambient) {
   if (ambient) {
     internal::ambient_replaced.store(false, std::memory_order_relaxed);
@@ -394,7 +400,9 @@ inline bool Multiply(reshade::api::command_list* cmd_list, bool ambient) {
   if (FAILED(target_resource.As(&target_texture))) return false;
   D3D11_TEXTURE2D_DESC target_desc = {};
   target_texture->GetDesc(&target_desc);
-  if (const auto [width, height] = dlaa::SceneSize(); target_desc.Width != width || target_desc.Height != height) {
+  const auto [width, height] = dlaa::SceneSize();
+  const bool half = dlaa::HalfSize(target_desc, width, height);
+  if (!half && (target_desc.Width != width || target_desc.Height != height)) {
     static std::atomic_bool said = false;
     if (!said.exchange(true, std::memory_order_relaxed)) {
       renodx::utils::log::w(std::format("[Rome Remastered] Ray tracing: the game's {} is {}x{}, the render {}x{}: the game's stays.",
@@ -407,7 +415,7 @@ inline bool Multiply(reshade::api::command_list* cmd_list, bool ambient) {
     constexpr std::array<float, 4> OPEN = {1.f, 1.f, 1.f, 1.f};
     native->ClearRenderTargetView(target.Get(), OPEN.data());
   }
-  internal::DrawMultiply(native1.Get(), target.Get(), visibility, false);
+  internal::DrawMultiply(native1.Get(), target.Get(), visibility, false, half);
   return true;
 }
 

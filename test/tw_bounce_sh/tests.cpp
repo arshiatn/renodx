@@ -50,6 +50,7 @@
 #include <utility>
 #include <vector>
 
+#include "../part_names.hpp"
 #include "../tw_device.hpp"
 #include "../../src/games/twattila/light_bounce.h"
 
@@ -2151,6 +2152,7 @@ int main(int argc, char** argv) {
   before_root = (std::string(argv[2]) == "-") ? "" : argv[2];
   const std::string items = (argc > 3) ? argv[3] : "1234567";
   const bool timing = (items == "t");
+  if (!timing) renodx_test::PartNames(items, {"1", "2", "3", "4", "5", "6", "7"});
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                &device, nullptr, &context))) {
     return 3;

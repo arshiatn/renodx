@@ -34,6 +34,10 @@
 //    CONTROL without: dropped.
 // 9. Unprojection 1-5 km out: positions in doubles and captures as offsets from the eye within 1 cm; CONTROL the float
 //    forms (rt_positions, rt_vertices without RT_VERTICES_RELATIVE) off by more than 10 cm.
+// 10. Multiply into the game's targets below its highest settings: a shadow mask of half the render's size (odd sizes too)
+//    takes the visibility at (2x + 1, 2y + 1) to the bit, Bend's march the same (in 6.); CONTROL: a third's size stays. The
+//    game's last ASSAO pass of each quality (its DXBC from the dump, next to argv[1]) is one the add-on hooks, the rays' AO
+//    in its place to the bit.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -485,8 +489,8 @@ int main(int argc, char** argv) {
     context->OMSetBlendState(game_blend.Get(), nullptr, 0xFFFFFFFF);
     context->PSSetShaderResources(0, 1, game_view.GetAddressOf());
     context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
-    rays::internal::DrawMultiply(context1.Get(), mask_rtv.Get(), visibility_srv.Get(), false);
-    rays::internal::DrawMultiply(context1.Get(), ao_rtv.Get(), visibility_srv.Get(), false);
+    rays::internal::DrawMultiply(context1.Get(), mask_rtv.Get(), visibility_srv.Get(), false, false);
+    rays::internal::DrawMultiply(context1.Get(), ao_rtv.Get(), visibility_srv.Get(), false, false);
     ComPtr<ID3D11RenderTargetView> after_rtv;
     ComPtr<ID3D11DepthStencilView> after_dsv;
     context->OMGetRenderTargets(1, after_rtv.GetAddressOf(), after_dsv.GetAddressOf());
@@ -519,7 +523,7 @@ int main(int argc, char** argv) {
     // The rays' AO in place of ASSAO's: its target cleared to open, then the multiply.
     constexpr std::array<float, 4> OPEN = {1.f, 1.f, 1.f, 1.f};
     context->ClearRenderTargetView(ao_rtv.Get(), OPEN.data());
-    rays::internal::DrawMultiply(context1.Get(), ao_rtv.Get(), visibility_srv.Get(), false);
+    rays::internal::DrawMultiply(context1.Get(), ao_rtv.Get(), visibility_srv.Get(), false, false);
     context->ClearState();
     const auto ao_alone = ReadBack<uint8_t>(ao.Get());
     int alone = 0;
@@ -664,8 +668,8 @@ Output main(uint id : SV_VertexID) {
     const auto ao = MakeTexture(4, 4, DXGI_FORMAT_R8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, ao_bytes.data(), 4);
     const std::vector<uint8_t> half_open(16, 128);
     const auto half_visibility = MakeTexture(4, 4, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE, half_open.data(), 4);
-    rays::internal::DrawMultiply(context1.Get(), Rtv(mask.Get()).Get(), Srv(half_visibility.Get()).Get(), false);
-    rays::internal::DrawMultiply(context1.Get(), Rtv(ao.Get()).Get(), Srv(half_visibility.Get()).Get(), false);
+    rays::internal::DrawMultiply(context1.Get(), Rtv(mask.Get()).Get(), Srv(half_visibility.Get()).Get(), false, false);
+    rays::internal::DrawMultiply(context1.Get(), Rtv(ao.Get()).Get(), Srv(half_visibility.Get()).Get(), false, false);
     context->ClearState();
     const auto multiplied = shade(Srv(mask.Get()).Get(), Srv(ao.Get()).Get());
     const auto products = shade(uniform(static_cast<uint8_t>(std::lround(230. * 128. / 255.)), 77, true).Get(),
@@ -812,6 +816,31 @@ Output main(uint id : SV_VertexID) {
     // passes deep behind the pillar's front face it stays lit, so the default covers part of the shadow, a thicker row more.
     twromeremastered::contact_shadows::rows = {.enabled = 1.f};
     const auto hard = shadowed(toward_sun);
+    // Into a mask of half the size (Shadow Resolution Low and Medium): each texel the full mask's at (2x + 1, 2y + 1).
+    {
+      std::array<float, 16> constants = frame_constants;
+      for (int axis = 0; axis < 3; ++axis) constants[8 + axis] = static_cast<float>(toward_sun[axis]);
+      const auto frame = ConstantBuffer(constants.data(), 64);
+      constexpr UINT HALF_X = SIZE_X / 2;
+      constexpr UINT HALF_Y = SIZE_Y / 2;
+      const std::vector<std::array<uint8_t, 2>> mask_bytes(static_cast<size_t>(HALF_X) * HALF_Y, {255, 77});
+      const auto mask = MakeTexture(HALF_X, HALF_Y, DXGI_FORMAT_R8G8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, mask_bytes.data(), HALF_X * 2);
+      twromeremastered::contact_shadows::internal::Draw(context1.Get(), depth_srv.Get(), battle, frame.Get(), Rtv(mask.Get()).Get(), {SIZE_X, SIZE_Y});
+      context->ClearState();
+      const auto half = ReadBack<std::array<uint8_t, 2>>(mask.Get());
+      size_t same = 0;
+      size_t dark = 0;
+      for (UINT y = 0; y < HALF_Y; ++y) {
+        for (UINT x = 0; x < HALF_X; ++x) {
+          const auto& texel = half[(static_cast<size_t>(y) * HALF_X) + x];
+          same += (texel == hard[(((static_cast<size_t>(y) * 2) + 1) * SIZE_X) + (static_cast<size_t>(x) * 2) + 1]) ? 1 : 0;
+          dark += (texel[0] < 128) ? 1 : 0;
+        }
+      }
+      std::printf("contact shadows in a half-size mask: %zu of %zu texels the full mask's, %zu dark\n", same, half.size(), dark);
+      CHECK(same == half.size());
+      CHECK(dark > 0);
+    }
     const auto [shadow_pixels, shadow_dark, sun_dark, green_kept] = shares(hard);
     const auto [control_pixels, control_dark, control_sun_dark, control_green] = shares(shadowed(normalized(sun_from(right[0], right[2]))));
     twromeremastered::contact_shadows::rows.thickness = 0.05f;
@@ -883,6 +912,86 @@ Output main(uint id : SV_VertexID) {
         CHECK(control > at_full + 0.1);
       }
       twromeremastered::contact_shadows::rows = {};
+    }
+
+    // Bend's edge test below 100% (Edge Threshold): a deck 2 m below the eye (3 x 1 x 40 m, 52 to 104 rows under the
+    // horizon) on a floor 3 m below it changes its depth by 1.0 to 1.9% a row at 100%, twice that drawn at a half: under the
+    // threshold (2%) at 100% and, by the render's share, at a half. With Ignore Edge Pixels an edge casts nothing: the
+    // deck's shadow stays as dark at a half as at 100% (within 0.1); CONTROL: the threshold not by the share: at least 0.2
+    // less. The sun low at the camera's left (the shadow reaches past what the deck hides of it), the march thick enough to see
+    // the whole deck; the floor past 60 m, whose rays meet the deck's top (nearer, its front: no edges there).
+    {
+      const double level = std::hypot(forward[0], forward[2]);
+      const auto toward_low_sun = normalized({-right[0], 0.15, -right[2]});
+      // A ray in the deck's frame: right, up from the floor, ahead.
+      const auto turned = [&](const std::array<double, 3>& v) {
+        return std::array<double, 3>{(v[0] * right[0]) + (v[2] * right[2]), v[1], ((v[0] * forward[0]) + (v[2] * forward[2])) / level};
+      };
+      const auto deck_hit = [](const std::array<double, 3>& origin, const std::array<double, 3>& direction) {
+        constexpr std::array<double, 3> DECK_MIN = {2., 0., 40.};
+        constexpr std::array<double, 3> DECK_MAX = {5., 1., 80.};
+        double enter = 0.;
+        double leave = 1e30;
+        for (int axis = 0; axis < 3; ++axis) {
+          const double inverse_direction = 1. / (direction[axis] != 0. ? direction[axis] : 1e-12);
+          const double first = (DECK_MIN[axis] - origin[axis]) * inverse_direction;
+          const double second = (DECK_MAX[axis] - origin[axis]) * inverse_direction;
+          enter = std::max(enter, std::min(first, second));
+          leave = std::min(leave, std::max(first, second));
+        }
+        return (enter <= leave && leave > 0.) ? enter : -1.;
+      };
+      std::array<float, 16> constants = frame_constants;
+      for (int axis = 0; axis < 3; ++axis) constants[8 + axis] = static_cast<float>(toward_low_sun[axis]);
+      const auto low_frame = ConstantBuffer(constants.data(), 64);
+      const auto low_sun = turned(toward_low_sun);
+      // The share of the deck's shadow on the floor that the march darkens, the scene drawn at 1 / `scale`.
+      const auto deck_dark = [&](UINT scale, float threshold) {
+        const UINT width = SIZE_X / scale;
+        const UINT height = SIZE_Y / scale;
+        std::vector<float> deck_depth(static_cast<size_t>(width) * height, 1.f);
+        std::vector<uint8_t> shadow(deck_depth.size(), 0);
+        for (UINT y = 0; y < height; ++y) {
+          for (UINT x = 0; x < width; ++x) {
+            const size_t at = (static_cast<size_t>(y) * width) + x;
+            auto far_point = Transform({(((x + 0.5) / width) * 2.) - 1., 1. - (((y + 0.5) / height) * 2.), 0.5, 1.}, inverse);
+            for (int k = 0; k < 3; ++k) far_point[k] = (far_point[k] / far_point[3]) - eye[k];
+            const std::array<double, 3> ray = {far_point[0], far_point[1], far_point[2]};
+            const auto direction = turned(ray);
+            const double deck = deck_hit({0., 3., 0.}, direction);
+            const double floor = (direction[1] < 0. ? -3. / direction[1] : -1.);
+            const double along = (deck > 0. && (floor < 0. || deck < floor) ? deck : floor);
+            if (along <= 0. || along * direction[2] > 400.) continue;
+            const auto drawn = Transform({eye[0] + (along * ray[0]), eye[1] + (along * ray[1]), eye[2] + (along * ray[2]), 1.}, view_projection);
+            deck_depth[at] = static_cast<float>(drawn[2] / drawn[3]);
+            shadow[at] = (along == floor && along * direction[2] > 60. && deck_hit({along * direction[0], 0., along * direction[2]}, low_sun) > 0.) ? 1 : 0;
+          }
+        }
+        const auto deck_texture = MakeTexture(width, height, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE, deck_depth.data(), width * 4);
+        const std::vector<std::array<uint8_t, 2>> mask_bytes(deck_depth.size(), {255, 77});
+        const auto mask = MakeTexture(width, height, DXGI_FORMAT_R8G8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, mask_bytes.data(), width * 2);
+        twromeremastered::contact_shadows::rows = {.enabled = 1.f, .thickness = 0.4f, .edge_threshold = threshold, .ignore_edges = 1.f};
+        twromeremastered::contact_shadows::internal::Draw(context1.Get(), Srv(deck_texture.Get()).Get(), battle, low_frame.Get(), Rtv(mask.Get()).Get(), {SIZE_X, SIZE_Y});
+        context->ClearState();
+        twromeremastered::contact_shadows::rows = {};
+        const auto red = ReadBack<std::array<uint8_t, 2>>(mask.Get());
+        size_t count = 0;
+        size_t dark = 0;
+        for (size_t at = 0; at < red.size(); ++at) {
+          count += shadow[at];
+          dark += (shadow[at] != 0 && red[at][0] < 128) ? 1 : 0;
+        }
+        CHECK(count > 500);
+        return static_cast<double>(dark) / static_cast<double>(std::max<size_t>(count, 1));
+      };
+      const double at_full = deck_dark(1, 0.02f);
+      const double at_half = deck_dark(2, 0.02f);
+      const double control = deck_dark(2, 0.01f);  // x 2 by the share: what 0.02 was without it
+      std::printf("contact shadows' edge test: %.3f of the deck's shadow dark at 100%%, %.3f drawn at a half; CONTROL the threshold not by the share %.3f\n",
+                  at_full, at_half, control);
+      CHECK(at_full > 0.3);
+      CHECK(std::abs(at_half - at_full) < 0.1);
+      CHECK(control < at_full - 0.2);
     }
 
     // Softer Away from the Caster at the row's most (2 degrees): the penumbra (R16F) of the shadow's pixels against the CPU's
@@ -989,7 +1098,7 @@ Output main(uint id : SV_VertexID) {
     const auto render_depth_srv = Srv(render_depth.Get(), DXGI_FORMAT_R32_FLOAT);
     dlaa::rays = true;
     context->PSSetShaderResources(1, 1, render_depth_srv.GetAddressOf());
-    dlaa::KeepDepth(&command_list, false);
+    dlaa::KeepDepth(&command_list, false, 1);
     context->ClearState();
     const std::array<UINT, 2> scene_size = dlaa::SceneSize();
     CHECK(scene_size[0] == RENDER_WIDTH && scene_size[1] == RENDER_HEIGHT);
@@ -1092,7 +1201,7 @@ Output main(uint id : SV_VertexID) {
     const std::vector<std::array<uint8_t, 2>> corner_bytes(RENDER_WIDTH * RENDER_HEIGHT, {200, 77});
     const auto corner_mask = MakeTexture(RENDER_WIDTH, RENDER_HEIGHT, DXGI_FORMAT_R8G8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, corner_bytes.data(),
                                          RENDER_WIDTH * 2);
-    rays::internal::DrawMultiply(context1.Get(), Rtv(corner_mask.Get()).Get(), Srv(traced_texture.Get()).Get(), false);
+    rays::internal::DrawMultiply(context1.Get(), Rtv(corner_mask.Get()).Get(), Srv(traced_texture.Get()).Get(), false, false);
     context->ClearState();
     const auto multiplied = ReadBack<std::array<uint8_t, 2>>(corner_mask.Get());
     const bool corner_read = std::ranges::all_of(multiplied, [](const std::array<uint8_t, 2>& texel) {
@@ -1255,6 +1364,123 @@ Output main(uint id : SV_VertexID) {
   std::printf("state check (RENODX_TW_STATE_CHECK %s): %zu differences logged\n", (std::getenv("RENODX_TW_STATE_CHECK") != nullptr ? "set" : "unset"),
               static_cast<size_t>(mismatches));
   CHECK(mismatches == 0);
+  // 10. Multiply into the game's targets below its highest settings.
+  {
+    auto& bridge = twattila::dlaa_bridge::bridge;
+    auto& runtime = twattila::rt_scene::internal::runtime;
+    dlaa::rays = true;
+    rays::sliders.sun_shadows = 1.f;
+    rays::sliders.ambient_occlusion = 1.f;
+    // The rays' answer this frame, for a render of `width` x `height`: its depth kept, the visibility `bytes`.
+    std::vector<uint8_t> bytes;
+    const auto traced = [&](UINT width, UINT height) {
+      bytes.resize(static_cast<size_t>(width) * height);
+      for (UINT y = 0; y < height; ++y) {
+        for (UINT x = 0; x < width; ++x) bytes[(static_cast<size_t>(y) * width) + x] = static_cast<uint8_t>(((x * 37) + (y * 101)) % 256);
+      }
+      bridge.rt_visibility.srv = Srv(MakeTexture(width, height, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE, bytes.data(), width).Get());
+      bridge.rt_ambient.srv = bridge.rt_visibility.srv;
+      {
+        const std::unique_lock lock(runtime.mutex);
+        runtime.traced_frame = runtime.frame;
+      }
+      const auto depth_view = Srv(MakeTexture(width, height, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE).Get());
+      context->PSSetShaderResources(1, 1, depth_view.GetAddressOf());
+      dlaa::KeepDepth(&command_list, false, 1);
+      context->ClearState();
+    };
+    const auto multiplied_mask = [&](UINT mask_width, UINT mask_height) {
+      const std::vector<std::array<uint8_t, 2>> open(static_cast<size_t>(mask_width) * mask_height, {255, 77});
+      const auto mask = MakeTexture(mask_width, mask_height, DXGI_FORMAT_R8G8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, open.data(), mask_width * 2);
+      context->OMSetRenderTargets(1, Rtv(mask.Get()).GetAddressOf(), nullptr);
+      const bool drawn = rays::Multiply(&command_list, false);
+      context->ClearState();
+      return std::pair{drawn, ReadBack<std::array<uint8_t, 2>>(mask.Get())};
+    };
+    for (const auto& [width, height] : {std::array<UINT, 2>{WIDTH, HEIGHT}, std::array<UINT, 2>{2572, 1446}, std::array<UINT, 2>{2571, 1447}}) {
+      traced(width, height);
+      const UINT mask_width = width >> 1u;
+      const UINT mask_height = height >> 1u;
+      const auto [drawn, half] = multiplied_mask(mask_width, mask_height);
+      size_t same = 0;
+      for (UINT y = 0; y < mask_height; ++y) {
+        for (UINT x = 0; x < mask_width; ++x) {
+          const std::array<uint8_t, 2> expected = {bytes[(((static_cast<size_t>(y) * 2) + 1) * width) + (static_cast<size_t>(x) * 2) + 1], 77};
+          same += (half[(static_cast<size_t>(y) * mask_width) + x] == expected) ? 1 : 0;
+        }
+      }
+      const auto [third_drawn, third] = multiplied_mask(width / 3, height / 3);
+      const bool third_kept = std::ranges::all_of(third, [](const std::array<uint8_t, 2>& texel) { return texel == std::array<uint8_t, 2>{255, 77}; });
+      std::printf("rays' sun in a half-size mask %ux%u of %ux%u: drawn %d, %zu of %zu texels the visibility's; CONTROL a third: drawn %d, kept %d\n",
+                  mask_width, mask_height, width, height, drawn ? 1 : 0, same, half.size(), third_drawn ? 1 : 0, third_kept ? 1 : 0);
+      CHECK(drawn && same == half.size());
+      CHECK(!third_drawn && third_kept);
+    }
+
+    // ASSAO's last pass at each quality, the game's bytes drawn over slices of 100 / 255.
+    traced(WIDTH, HEIGHT);
+    constexpr char FULL_SCREEN_SOURCE[] = R"(
+struct Output { float4 position : SV_POSITION; float2 uv : TEXCOORD0; };
+Output main(uint id : SV_VertexID)
+{
+  Output output;
+  output.uv = float2((id >> 1) * 2.f, 1.f - ((id & 1) * 2.f));
+  output.position = float4(((id >> 1) * 4.f) - 1.f, ((id & 1) * 4.f) - 1.f, 0.f, 1.f);
+  return output;
+})";
+    ComPtr<ID3DBlob> code;
+    REQUIRE(SUCCEEDED(D3DCompile(FULL_SCREEN_SOURCE, sizeof(FULL_SCREEN_SOURCE) - 1, nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, code.GetAddressOf(), nullptr)));
+    ComPtr<ID3D11VertexShader> full_screen;
+    REQUIRE(SUCCEEDED(device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, full_screen.GetAddressOf())));
+    const D3D11_RASTERIZER_DESC no_cull_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
+    ComPtr<ID3D11RasterizerState> no_cull;
+    REQUIRE(SUCCEEDED(device->CreateRasterizerState(&no_cull_desc, no_cull.GetAddressOf())));
+    const D3D11_SAMPLER_DESC clamp_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
+                                           .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
+    ComPtr<ID3D11SamplerState> clamp;
+    REQUIRE(SUCCEEDED(device->CreateSamplerState(&clamp_desc, clamp.GetAddressOf())));
+    const std::vector<std::array<uint8_t, 2>> slice(static_cast<size_t>(WIDTH / 2) * (HEIGHT / 2), {100, 0});
+    const auto slices = Srv(MakeTexture(WIDTH / 2, HEIGHT / 2, DXGI_FORMAT_R8G8_UNORM, D3D11_BIND_SHADER_RESOURCE, slice.data(), WIDTH, 4).Get());
+    const std::array<float, 36> assao_constants = {};
+    const auto assao_buffer = ConstantBuffer(assao_constants.data(), sizeof(assao_constants));
+    constexpr D3D11_VIEWPORT VIEWPORT = {.Width = WIDTH, .Height = HEIGHT, .MaxDepth = 1.f};
+    for (const uint32_t hash : {0x6A73BA10u, 0x8C4C139Bu, 0x9408D362u}) {
+      char name[32] = {};
+      std::snprintf(name, sizeof(name), "0x%08X.ps_5_0.cso", hash);
+      std::ifstream file(std::filesystem::path(argv[1]).parent_path() / name, std::ios::binary);
+      const std::vector<char> bytecode((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+      ComPtr<ID3D11PixelShader> apply;
+      REQUIRE(!bytecode.empty() && SUCCEEDED(device->CreatePixelShader(bytecode.data(), bytecode.size(), nullptr, apply.GetAddressOf())));
+      const auto ao = MakeTexture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+      const auto ao_rtv = Rtv(ao.Get());
+      context->OMSetRenderTargets(1, ao_rtv.GetAddressOf(), nullptr);
+      context->RSSetViewports(1, &VIEWPORT);
+      context->RSSetState(no_cull.Get());
+      context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      context->VSSetShader(full_screen.Get(), nullptr, 0);
+      context->PSSetShader(apply.Get(), nullptr, 0);
+      context->PSSetShaderResources(4, 1, slices.GetAddressOf());
+      context->PSSetSamplers(1, 1, clamp.GetAddressOf());
+      context->PSSetConstantBuffers(0, 1, assao_buffer.GetAddressOf());
+      context->Draw(3, 0);
+      const auto game = ReadBack<uint8_t>(ao.Get());
+      const bool hooked = std::ranges::find(rays::AO_APPLY_PIXEL_SHADERS, hash) != rays::AO_APPLY_PIXEL_SHADERS.end();
+      if (hooked) {
+        rays::Multiply(&command_list, true);
+      }
+      context->ClearState();
+      const bool replaced = ReadBack<uint8_t>(ao.Get()) == bytes;
+      std::printf("ASSAO's last pass %08X: the game's %d / 255, hooked %d, the rays' AO in its place %d\n", hash, game[(static_cast<size_t>(HEIGHT / 2) * WIDTH) + (WIDTH / 2)],
+                  hooked ? 1 : 0, replaced ? 1 : 0);
+      CHECK(std::ranges::all_of(game, [](uint8_t value) { return value >= 99 && value <= 101; }));
+      CHECK(hooked && replaced);
+    }
+    rays::sliders = {};
+    dlaa::rays = false;
+    bridge.rt_visibility = {};
+    bridge.rt_ambient = {};
+  }
+
   std::printf("%s (%d failures)\n", (failures == 0 ? "PASS" : "FAIL"), failures);
   return (failures == 0 ? 0 : 1);
 }

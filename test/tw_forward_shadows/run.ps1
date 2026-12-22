@@ -112,7 +112,7 @@ if ($Step -ne 'run') {
     $regions = @([regex]::Matches((& $between $addon 'constexpr auto RENDER_SCALE_READS' '}});' 0), '\{\.shader_hash = (0x[0-9A-F]{8}), \.slots = (0b[01]+)') |
                  ForEach-Object { "{$($_.Groups[1].Value)u, $($_.Groups[2].Value)ull}" })
     $waterConstants = ($water -split "`n" | Where-Object { $_ -match '^constexpr (UINT|float) WATER_' }) -join "`n"
-    $waterTable = (& $between $addon 'constexpr std::array<twattila::water_effects::WaterShader, ' "`n}};" 4) -replace 'twattila::water_effects::', ''
+    $waterTable = (& $between $addon 'constexpr std::array<twattila::water_effects::WaterShader, ' "`n}};" 4) -replace 'twattila::water_effects::', '' -replace '\b(RIVER|SEA)_BEND', 'Bend::$1'
     $sharePatch = & $between $share 'constexpr uint32_t SLOT = 12;' "// A shader's region read slots" 0
     $waterTypes = & $between $water 'struct WaterOpacity {' "// The game's water shaders, read per game" 0
     $waterPatch = & $between $water 'inline std::vector<uint8_t> PatchWaterCaustics(' "`n}`n" 3

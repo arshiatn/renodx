@@ -54,9 +54,9 @@ float3 Camera() {
 
 // A running average's value as its f16 texture keeps it: the nearest half, stored exactly. A typed f16 store rounds toward
 // zero on the 5090 (as f32tof16, D3D11.3 3.2.2), so each frame's lerp toward a steady value stopped short below it (a
-// dark bias). Attila's F32ToF16Nearest (twattila/dlaa_helper/rt_scene.hlsli:355-363) per component, its own copy (this
-// port's rt_scene has none): the nearer of the truncated half and the next one away from zero, from 65504 on as
-// f32tof16 gives it. CONTROL_F16_STORE_RAW: the plain store.
+// dark bias). Per component as Attila's helper before 12-22, its own copy (this port's rt_scene has none): the nearer of
+// the truncated half and the next one away from zero, from 65504 on as f32tof16 gives it. CONTROL_F16_STORE_RAW: the plain
+// store.
 float4 StoredHalf(float4 value) {
 #if defined(CONTROL_F16_STORE_RAW)
   return value;

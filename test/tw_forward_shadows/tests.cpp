@@ -2247,6 +2247,11 @@ int main(int argc, char** argv) {
     std::set<uint32_t> only;
     if (!rest.empty() && slash == std::string::npos) {
       for (const auto part : std::views::split(rest, ',')) only.insert(std::stoul(std::string(part.begin(), part.end()), nullptr, 16));
+      for (const uint32_t hash : only) {
+        if (std::ranges::binary_search(twattila::forward_census::FORWARD_ROWS, hash, {}, &twattila::forward_census::ForwardRow::hash)) continue;
+        std::printf("NOTHING RAN: %08X is no row of the census\n", hash);
+        return 2;
+      }
     }
     if (name == "twins" || name == "chain") {
       uint32_t unread = 0;

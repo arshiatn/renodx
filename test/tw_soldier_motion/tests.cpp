@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "src/games/twattila/soldier_motion.hpp"
+#include "test/part_names.hpp"
 #include "test/tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
@@ -523,10 +524,14 @@ static bool TestRecords() {
 int main(int argc, char** argv) try {
   const std::string part = (argc > 1 ? argv[1] : "all");
   const bool control = argc > 2;
+  const auto tests = {std::pair{"records", &TestRecords}, std::pair{"pages", &TestPages}, std::pair{"hold", &TestHold}, std::pair{"mesh", &TestMesh}, std::pair{"pairs", &TestPairs}};
+  std::vector<std::string> names;
+  for (const auto& [name, test] : tests) names.emplace_back(name);
+  if (part != "all") names = renodx_test::PartNames(part, names);
   device = MakeDevice(&context);
   bool good = true;
-  for (const auto& [name, test] : {std::pair{"records", &TestRecords}, std::pair{"pages", &TestPages}, std::pair{"hold", &TestHold}, std::pair{"mesh", &TestMesh}, std::pair{"pairs", &TestPairs}}) {
-    if (part != "all" && part != name) continue;
+  for (const auto& [name, test] : tests) {
+    if (std::ranges::find(names, name) == names.end()) continue;
     good = test() && good;
     context->ClearState();
   }
