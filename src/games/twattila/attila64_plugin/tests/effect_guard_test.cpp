@@ -364,7 +364,7 @@ int wmain(int argc, wchar_t** argv) {
              && log_lines.size() == 3,
          "walk: on again from 20000");
   // The floor: with these numbers it lies below both thresholds, so 255 and 256 are both serial.
-  static_assert(AUTO_FLOOR == 256 && AUTO_FLOOR < AutoOff(AUTO_ON) && AutoOff(AUTO_ON) < AUTO_ON);
+  static_assert(AUTO_FLOOR == 256 && AUTO_FLOOR < AUTO_OFF && AUTO_OFF < AUTO_ON);
   Expect(walk_with(0, 256) && walk_record.flag == 0 && walk_with(0, 255) && walk_record.flag == 0 && log_lines.size() == 4,
          "walk: 256 and 255 instances are serial");
 
@@ -535,7 +535,7 @@ int wmain(int argc, wchar_t** argv) {
   // changes nothing.
   start(OTHER_BITS | AUTOMATIC_BITS, 0);
   ApplyEffectsLimitKey(-1);
-  Expect(effect_walk.auto_on == AUTO_ON && log_lines.empty(), "limit: no key, the build's number and no line");
+  Expect(effect_walk.auto_on == AUTO_ON && effect_walk.auto_off == AUTO_OFF && log_lines.empty(), "limit: no key, the build's number and no line");
   for (const int wrong : {0, 255, 1000001, -5}) {
     log_lines.clear();
     ApplyEffectsLimitKey(wrong);
@@ -546,6 +546,8 @@ int wmain(int argc, wchar_t** argv) {
     ApplyEffectsLimitKey(edge);
     Expect(effect_walk.auto_on == static_cast<uint32_t>(edge), "limit: the range's ends count");
   }
+  ApplyEffectsLimitKey(static_cast<int>(AUTO_ON));
+  Expect(effect_walk.auto_off == AUTO_OFF, "limit: the build's own number as a key gives its own pair");
   log_lines.clear();
   ApplyEffectsLimitKey(3000);
   Expect(log_lines.size() == 1
