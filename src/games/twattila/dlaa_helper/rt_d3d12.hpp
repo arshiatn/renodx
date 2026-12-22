@@ -12538,6 +12538,7 @@ class RtScene12 {
     bool units_built = false;
     bool units_refitted = false;
     bool units_clustered = false;  // Mega Geometry's cluster BLAS built for them
+    bool sway_clustered = false;   // and none of the runs that hold the swaying copies refused (else their still copies stand too)
     const DynamicBlas* drawn_grass_version = nullptr;  // the drawn grass's BLAS version built or refitted (none: null)
     bool drawn_grass_refitted = false;
     uint32_t drawn_grass_record = 0;  // its first capture's record
@@ -12710,7 +12711,10 @@ class RtScene12 {
     const auto grow_now = [&](uint32_t templated, uint32_t built) {
       ClusterRoom made;
       if (!SizeClusterRoom(templated + built, built, &made)) {
+        // Asked again under the next lower limit; none left (with templates off the limit can stay above the room kept): no second try.
+        const uint32_t limit_asked = cluster_limit_;
         clusters_tier_below();
+        room_grows_now = cluster_limit_ < limit_asked;
         return;
       }
       if (const uint64_t tiles = room_tiles(made); !room_opening && tiles + POOL_HEAP_TILES > FreePoolTiles()) {
@@ -12824,21 +12828,37 @@ class RtScene12 {
     };
     // The clusters' room short, a swaying draw stands still (its still copy shown, swaying_rows without it): nothing leaves the
     // rays, and the draws without a still copy (soldiers, the ground) have the room first (owed_clusters: theirs still to come).
-    // NVIDIA's forest demo answers a full room the same way, with a coarser form held inside a band (IMPLEMENTATION_NOTES.md:651-656
-    // and :964-973, back "within a few dozen frames"). [OURS] the still form, as the game picks the level of detail; and the band: a
-    // mesh that stood still sways again once it had room with a sixteenth to spare STILL_REQUESTS times in a row, so one at the edge
-    // does not change form frame by frame (theirs, 60 to 90 % full, would keep plants still beside free room).
+    // NVIDIA's form: the coarsest level is always there, only the finer ones share the room (vk_lod_clusters docs/streaming.md:41-48);
+    // RTX Mega Geometry goes coarser at 85 % of its clusters, to 75 %, and back below 60 % by 3 % a build (RTXMG update_tess_rate.hlsl
+    // :21-26). [OURS] the coarser form is the still copy, as the game picks the level of detail; and the band: a mesh that stood still
+    // sways again once it had room with a sixteenth to spare STILL_REQUESTS times in a row (the sixteenth alone let a mesh change form
+    // every request while the room swung by 4 to 15 %; their 60 % would keep plants still beside free room).
     constexpr uint32_t STILL_REQUESTS = 32;
     std::unordered_set<uint32_t> swaying_rows;
     const std::unordered_map<uint64_t, uint32_t> stood_still = std::exchange(still_sets_, {});
     uint32_t standing_still = 0;
+    // A mesh of several swaying draws goes in as a whole or stands still as a whole: its first draw asks for all of them (one draw in
+    // alone would count as standing still again the request after, and sway one request in STILL_REQUESTS + 1).
+    struct SwayingMesh {
+      uint64_t clusters = 0;  // all its draws'
+      uint32_t roomy_requests = 0;
+      bool asked = false;
+      bool in = false;
+    };
+    std::unordered_map<uint64_t, SwayingMesh> swaying_meshes;
+    uint64_t promised_clusters = 0;  // the later draws' of the meshes let in
     uint64_t owed_clusters = 0;
     for (uint32_t index = 0; index < compact_count; ++index) {
       const dlaa_bridge::RtCompactDraw& draw = shared.rt_compact[index];
       const auto found = sets_.find(draw.set);
       constexpr uint32_t MASKED_GRASS = dlaa_bridge::RT_FOLIAGE | dlaa_bridge::RT_GRASS;
-      if (found == sets_.end() || (atlas_ && (draw.flags & MASKED_GRASS) == MASKED_GRASS) || has_still_copy(draw, found->second)) continue;
-      owed_clusters += uint64_t{found->second.clusters} * draw.instances;
+      if (found == sets_.end()) continue;
+      const uint64_t clusters = uint64_t{found->second.clusters} * draw.instances;
+      if (has_still_copy(draw, found->second)) {
+        swaying_meshes[draw.set].clusters += clusters;
+      } else if (!atlas_ || (draw.flags & MASKED_GRASS) != MASKED_GRASS) {
+        owed_clusters += clusters;
+      }
     }
     const uint32_t planted_room = TestClusterRoom(own_value_ + 1);
     uint32_t templated_clusters = 0;  // the first two runs'
@@ -12962,8 +12982,14 @@ class RtScene12 {
         if (!still_copy && !grass_run) {
           owed_clusters -= clusters;
         }
+        SwayingMesh* const mesh = (still_copy ? std::addressof(swaying_meshes[draw.set]) : nullptr);
+        const bool mesh_first = mesh != nullptr && !mesh->asked;
+        if (mesh != nullptr && mesh->in) {
+          promised_clusters -= clusters;
+        }
         // The templated grass comes after its run's other draws: nothing is owed there.
-        const uint64_t owed = (still_copy && !(templated_run && grass_run)) ? owed_clusters : 0;
+        const uint64_t owed = (still_copy ? promised_clusters + ((templated_run && grass_run) ? 0 : owed_clusters) : 0)
+                              + (mesh_first ? mesh->clusters - clusters : 0);
         const uint64_t run_clusters = templated_run ? compact_clusters : compact_clusters - templated_clusters;
         const uint64_t run_needs = run_clusters + clusters + owed;
 #if defined(RENODX_NVAPI_CLUSTERS)
@@ -12985,10 +13011,18 @@ class RtScene12 {
 #endif
         const uint64_t run_room = std::min(templated_run ? cluster_room_ - built_limit_ : built_limit_, planted_room);
         bool cluster_room = run_needs <= run_room;
-        uint32_t roomy_requests = 0;
-        if (const auto stood = stood_still.find(draw.set); still_copy && stood != stood_still.end()) {
-          roomy_requests = (run_needs + (run_room / 16) <= run_room) ? stood->second + 1 : 0;
-          cluster_room = roomy_requests >= STILL_REQUESTS;
+        if (mesh_first) {
+          if (const auto stood = stood_still.find(draw.set); stood != stood_still.end()) {
+            mesh->roomy_requests = (run_needs + (run_room / 16) <= run_room) ? stood->second + 1 : 0;
+            cluster_room = mesh->roomy_requests >= STILL_REQUESTS;
+          }
+          mesh->asked = true;
+          mesh->in = cluster_room;
+          if (cluster_room) {
+            promised_clusters += mesh->clusters - clusters;
+          }
+        } else if (mesh != nullptr) {
+          cluster_room = cluster_room && mesh->in;
         }
         uint64_t& run_wanted = templated_run ? templated_wanted_ : built_wanted_;
         run_wanted += clusters;
@@ -12996,9 +13030,7 @@ class RtScene12 {
         if (block_end > TRANSFER_VERTICES || !cluster_room || dynamic_triangles_used + triangles > DYNAMIC_TRIANGLES || (masked && dynamic_uvs_used + (triangles * 3) > dynamic_uvs_)
             || cluster_vertices + (uint64_t{set.vertices} * draw.instances) > TRANSFER_VERTICES) {
           if (still_copy) {
-            // A mesh of several draws comes back as a whole.
-            uint32_t& requests = still_sets_.try_emplace(draw.set, roomy_requests).first->second;
-            requests = std::min(requests, roomy_requests);
+            still_sets_[draw.set] = mesh->roomy_requests;
             ++standing_still;
           }
           continue;
@@ -13041,9 +13073,9 @@ class RtScene12 {
       if (templated_run) templated_clusters = compact_clusters;
       if (!templated_run && grass_run) grass_end = compact_clusters;
     }
-    if (planted_room != UINT32_MAX) {
+    if (TestClusterRoom(0) != UINT32_MAX) {
       slow_report_ += std::format("{}[TW ray tracing] Test: request {}, room for {} clusters a run: {} asked, {} in; {} of {} swaying draws in.",
-                                  (slow_report_.empty() ? "" : "\n"), own_value_ + 1, planted_room, templated_wanted_ + built_wanted_, compact_clusters,
+                                  (slow_report_.empty() ? "" : "\n"), own_value_ + 1, std::min(planted_room, cluster_room_), templated_wanted_ + built_wanted_, compact_clusters,
                                   swaying_rows.size(), swaying_rows.size() + standing_still);
     }
 #if defined(RENODX_NVAPI_CLUSTERS)
@@ -14172,6 +14204,8 @@ class RtScene12 {
           cluster_built[blas] = cluster_built[blas] && blas_runs[blas].second != blas_runs[blas].first;
         }
         units_clustered = cluster_built[0] || cluster_built[1] || cluster_built[2];
+        sway_clustered = std::ranges::all_of(std::array<size_t, 3>{0, 1, 2},
+                                             [&](size_t blas) { return cluster_built[blas] || blas_runs[blas].second == blas_runs[blas].first; });
         smoke_clustered = cluster_built[3];
         Stamp(list, slot_index * STAMPS + 5);
         slot_clustered_[slot_index] = true;
@@ -14546,7 +14580,7 @@ class RtScene12 {
         }
         const std::array<uint32_t, 8> job = {placed_drawn, draw.instances, draw.first_vertex,
                                              (mesh.foliage ? PLACE_FOLIAGE : 0u)
-                                                 | ((units_clustered && swaying_rows.contains(draw.first_vertex)) ? PLACE_HIDDEN : 0u)
+                                                 | ((sway_clustered && swaying_rows.contains(draw.first_vertex)) ? PLACE_HIDDEN : 0u)
                                                  | (mesh.grass ? PLACE_GRASS : 0u) | (mesh.solid_cut_out ? PLACE_CUT_OUT : 0u),
                                              mesh.record, 0u, 0u, 0u};
         std::memcpy(slot->jobs_data + PLACE_TABLE_BYTES + uint64_t{job_count} * 32, job.data(), sizeof(job));
