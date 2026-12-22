@@ -66,6 +66,18 @@ static std::atomic<bool (*)()> main_view = nullptr;
 // slots.mutex).
 static thread_local bool addon_sampler = false;
 
+// What BiasedClone answers for a slot's sampler, kept until something can change it (clone_generation) [OURS: the same clones,
+// less CPU; NVIDIA gives the bias alone (DLSS PG 310.9.16 3.5)].
+struct KeptClone {
+  uint64_t game = 0;
+  uint64_t clone = 0;  // 0: the game's own stays bound
+  float bias = 0.f;
+  uint32_t generation = 0;
+};
+// Another one with each change of an answer: a sampler of the game's made (also at a destroyed one's address), or destroyed with
+// its clone; a clone replaced by another bias's, or not made (asked for again at the next bind); SetWrappingTrilinear.
+static std::atomic<uint32_t> clone_generation = 1;
+
 // The immediate context's pixel shader sampler slots: what the game bound, what is bound now (its or a clone).
 struct Slots {
   std::shared_mutex mutex;
@@ -73,12 +85,16 @@ struct Slots {
   bool tracking = false;
   std::array<uint64_t, SLOTS> bound = {};
   std::atomic<bool> biased = false;  // the last binding's state: bias and main view (read without the lock first)
+  std::array<KeptClone, SLOTS> clones = {};
+  reshade::api::command_list* commands = nullptr;  // the immediate context's, once tracked
 };
 // Never destroyed: a game that exits with its device alive would otherwise release D3D11 samplers from this
 // module's static destructors, under the loader lock. CleanupDevice empties it on every other path.
 static auto& device_slots = *new renodx::utils::data::ParallelFlatHashMap<reshade::api::device*, std::shared_ptr<Slots>, std::shared_mutex>();
 // Devices whose Slots are tracking: 0 is the events' and the present's early return (no lookup, no lock).
 static std::atomic<uint32_t> tracking_devices = 0;
+// The Slots that started tracking last (none: null): its events need no lookup. In device_slots until CleanupDevice.
+static std::atomic<Slots*> tracked_slots = nullptr;
 
 inline std::shared_ptr<Slots> SlotsFor(reshade::api::device* device, bool create = true) {
   std::shared_ptr<Slots> result;
@@ -105,6 +121,15 @@ inline std::shared_ptr<Slots> SlotsFor(reshade::api::device* device, bool create
 inline bool Immediate(reshade::api::command_list* cmd_list) {
   return cmd_list->get_device()->get_api() == reshade::api::device_api::d3d11
          && reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE;
+}
+
+// The Slots of `cmd_list`'s device where it is its immediate context and has some, else null (`held`: keeps looked-up ones).
+inline Slots* ImmediateSlots(reshade::api::command_list* cmd_list, std::shared_ptr<Slots>* held) {
+  auto* tracked = tracked_slots.load(std::memory_order_acquire);
+  if (tracked != nullptr && tracked->commands == cmd_list) return tracked;
+  if (!Immediate(cmd_list)) return nullptr;
+  *held = SlotsFor(cmd_list->get_device(), false);
+  return held->get();
 }
 
 // The clone of one of the game's anisotropic samplers at a bias (created on first use), or 0 for other samplers.
@@ -134,11 +159,15 @@ inline uint64_t BiasedClone(reshade::api::device* device, uint64_t game_sampler,
       biased_sampler.clone_bias = bias;
     });
     if (previous.handle != 0u) {
+      clone_generation.fetch_add(1u, std::memory_order_release);
       device->destroy_sampler(previous);
     }
     if (!created) {
       device->destroy_sampler(clone);
     }
+  }
+  if (!created) {
+    clone_generation.fetch_add(1u, std::memory_order_release);
   }
   addon_sampler = was_addon_sampler;
   return (created ? clone.handle : 0u);
@@ -154,8 +183,14 @@ inline void BindSlots(reshade::api::command_list* cmd_list, uint32_t first, uint
   for (uint32_t slot = first; slot < first + count; ++slot) {
     uint64_t sampler = reinterpret_cast<uintptr_t>(slots.game[slot].Get());
     if (biased && sampler != 0u) {
-      if (const uint64_t clone = BiasedClone(cmd_list->get_device(), sampler, current_bias); clone != 0u) {
-        sampler = clone;
+      auto& kept = slots.clones[slot];
+      // Read before the answer: one that changes meanwhile is asked for again.
+      const uint32_t generation = clone_generation.load(std::memory_order_acquire);
+      if (kept.game != sampler || kept.bias != current_bias || kept.generation != generation) {
+        kept = {.game = sampler, .clone = BiasedClone(cmd_list->get_device(), sampler, current_bias), .bias = current_bias, .generation = generation};
+      }
+      if (kept.clone != 0u) {
+        sampler = kept.clone;
       }
     }
     binding[slot - first] = reinterpret_cast<ID3D11SamplerState*>(sampler);
@@ -202,7 +237,9 @@ inline size_t SamplerCount() {
 }
 
 inline void SetWrappingTrilinear(bool biased) {
-  internal::wrapping_trilinear.store(biased, std::memory_order_relaxed);
+  if (internal::wrapping_trilinear.exchange(biased, std::memory_order_relaxed) != biased) {
+    internal::clone_generation.fetch_add(1u, std::memory_order_release);
+  }
 }
 
 // Log Details' line: the game's samplers the bias can take, the others, and those with a copy at the bias now.
@@ -240,6 +277,8 @@ inline void SetTracking(reshade::api::command_queue* queue, bool tracking) {
       state->game[slot].Attach(current[slot]);
       state->bound[slot] = reinterpret_cast<uintptr_t>(current[slot]);
     }
+    if (state->commands != cmd_list) state->commands = cmd_list;  // ImmediateSlots reads it without the lock
+    internal::tracked_slots.store(state.get(), std::memory_order_release);
     internal::tracking_devices.fetch_add(1u, std::memory_order_relaxed);
   } else {
     if (state->biased.load(std::memory_order_relaxed)) {
@@ -264,6 +303,7 @@ inline void OnInitSampler(reshade::api::device* device, const reshade::api::samp
   // D3D11 can return an existing identity for an identical descriptor. Keep its owned clone.
   internal::samplers.lazy_emplace_l(sampler.handle, [](auto&) {}, [&](const auto& construct) {
     construct(sampler.handle, internal::BiasedSampler{.owner = device, .desc = desc, .trilinear = trilinear});
+    internal::clone_generation.fetch_add(1u, std::memory_order_release);
   });
 }
 
@@ -273,6 +313,7 @@ inline void OnDestroySampler(reshade::api::device* device, reshade::api::sampler
     const auto& [sampler_handle, biased_sampler] = entry;
     if (biased_sampler.owner != device) return false;
     clone = biased_sampler.clone;
+    internal::clone_generation.fetch_add(1u, std::memory_order_release);
     return true;
   });
   if (clone.handle != 0u) {
@@ -291,10 +332,10 @@ namespace internal {
 // function make every push_descriptors event pay their frame before the first test (0.22 ms/f W3P, lr14 I5).
 __declspec(noinline) inline void TrackSamplers(reshade::api::command_list* cmd_list,
                                                const reshade::api::descriptor_table_update& update) {
-  if (!Immediate(cmd_list)) return;
+  std::shared_ptr<Slots> held;
+  auto* state = ImmediateSlots(cmd_list, &held);
+  if (state == nullptr) return;
   const auto* game_samplers = static_cast<const reshade::api::sampler*>(update.descriptors);
-  auto state = internal::SlotsFor(cmd_list->get_device(), false);
-  if (!state) return;
   std::array<Microsoft::WRL::ComPtr<ID3D11SamplerState>, internal::SLOTS> retired;
   const std::unique_lock lock(state->mutex);
   if (!state->tracking) return;
@@ -308,7 +349,7 @@ __declspec(noinline) inline void TrackSamplers(reshade::api::command_list* cmd_l
     game_sampler = bound_sampler;
   }
   if (const bool biased = internal::Biased(); biased) {
-    internal::BindSlots(cmd_list, update.binding, update.count, biased, state.get());
+    internal::BindSlots(cmd_list, update.binding, update.count, biased, state);
   }
 }
 
@@ -331,14 +372,15 @@ inline void OnPushDescriptors(reshade::api::command_list* cmd_list, reshade::api
 
 // After the viewport scaling's: the main view started or ended, every slot bound again (clones or the game's).
 inline void OnBindViewports(reshade::api::command_list* cmd_list, uint32_t, uint32_t, const reshade::api::viewport*) {
-  if (internal::tracking_devices.load(std::memory_order_relaxed) == 0u || !internal::Immediate(cmd_list)) return;
-  auto state = internal::SlotsFor(cmd_list->get_device(), false);
-  if (!state) return;
+  if (internal::tracking_devices.load(std::memory_order_relaxed) == 0u) return;
+  std::shared_ptr<internal::Slots> held;
+  auto* state = internal::ImmediateSlots(cmd_list, &held);
+  if (state == nullptr) return;
   const bool biased = internal::Biased();
   if (biased == state->biased.load(std::memory_order_relaxed)) return;
   const std::unique_lock lock(state->mutex);
   if (!state->tracking || biased == state->biased.load(std::memory_order_relaxed)) return;
-  internal::BindSlots(cmd_list, 0, internal::SLOTS, biased, state.get());
+  internal::BindSlots(cmd_list, 0, internal::SLOTS, biased, state);
 }
 
 // Called with render callbacks quiescent. Release owned COM references outside map/slot locks.
@@ -349,6 +391,9 @@ inline void CleanupDevice(reshade::api::device* device, bool restore) {
     state = slots;
     return true;
   });
+  if (state && internal::tracked_slots.load(std::memory_order_relaxed) == state.get()) {
+    internal::tracked_slots.store(nullptr, std::memory_order_relaxed);
+  }
   if (state && state->tracking) {
     internal::tracking_devices.fetch_sub(1u, std::memory_order_relaxed);
   }

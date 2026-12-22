@@ -136,8 +136,9 @@ struct Draw {
 
 // Install's.
 struct Options {
-  // The camera's g_screen_size and g_viewport_dimensions registers (Attila's camera_VS_PS).
+  // The camera's g_screen_size, g_vpos_texel_offset and g_viewport_dimensions registers (Attila's camera_VS_PS).
   uint32_t camera_screen_register = 27;
+  uint32_t camera_offset_register = 28;
   uint32_t camera_viewport_register = 29;
   std::vector<uint32_t> value_hashes;  // a draw of these shaders, once each in a trace, its constants too:
   uint32_t value_slots = 4;            // VS and PS b0 to b(value_slots - 1),
@@ -254,9 +255,13 @@ inline std::string DescribeCamera(ID3D11DeviceContext* context, ID3D11Buffer* bu
   if (desc.ByteWidth > 4096) return "";
   const UINT screen = state.options.camera_screen_register * 4;
   const UINT viewport = state.options.camera_viewport_register * 4;
-  const auto c = ReadBuffer<float>(context, buffer, 0, std::max(screen, viewport) + 4);
+  const UINT offset = state.options.camera_offset_register * 4;
+  const auto c = ReadBuffer<float>(context, buffer, 0, std::max({screen, viewport, offset}) + 4);
   if (c.empty()) return "";
-  return std::format(" | camera screen {}x{} viewport {}x{}", c[screen], c[screen + 1], c[viewport], c[viewport + 1]);
+  // ours (S8-0): the texel offset after the earlier fields, so their tokens keep their places for the trace's parsers.
+  // ours (S8-0b): then c0, the camera's position (camera_VS_PS; y up), for the census' camera height.
+  return std::format(" | camera screen {}x{} viewport {}x{} offset {} pos {} {} {}", c[screen], c[screen + 1], c[viewport],
+                     c[viewport + 1], c[offset], c[0], c[1], c[2]);
 }
 
 template <typename GetViews>
@@ -381,6 +386,17 @@ inline std::string DescribeDrawState(reshade::api::command_list* cmd_list, ID3D1
     D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {};
     shader_views[slot]->GetDesc(&view_desc);
     views += std::format(" t{} v{}", slot, static_cast<int>(view_desc.Format));
+    // ours (S8-0): the mips a texture view reads (a SampleLevel fetch equals a Load only on one mip).
+    switch (view_desc.ViewDimension) {
+      case D3D11_SRV_DIMENSION_TEXTURE2D:
+        views += std::format(" mips {}", view_desc.Texture2D.MipLevels);
+        break;
+      case D3D11_SRV_DIMENSION_TEXTURE2DARRAY:
+        views += std::format(" mips {}", view_desc.Texture2DArray.MipLevels);
+        break;
+      default:
+        break;
+    }
     shader_views[slot]->Release();
   }
   if (!views.empty()) {
@@ -491,6 +507,20 @@ inline void TraceDraw(reshade::api::command_list* cmd_list, std::string_view kin
   // After the line's state, in this order: the instances apart, then lines of their own: the constants, the blend, the inputs.
   std::string details;
   if (state.options.instances_apart && draw.instances > 1) details += std::format(" | instanced {} x {}", draw.count, draw.instances);
+  // ours (S8-0b): the output merger's UAVs (all D3D11.1 slots, as pass_dump.hpp reads them), at the line's end and only
+  // when one is bound, so the lines without them keep their tokens for the trace's parsers.
+  // Deliberate deviation from d_s8_1205 8 (8 slots at FL 11_0): 64 at every level, as pass_dump.hpp:669; the debug layer may warn on 11_0.
+  std::array<ID3D11UnorderedAccessView*, D3D11_1_UAV_SLOT_COUNT> output_uavs = {};
+  context->OMGetRenderTargetsAndUnorderedAccessViews(0, nullptr, nullptr, 0, static_cast<UINT>(output_uavs.size()), output_uavs.data());
+  std::string output_uav_text;
+  for (uint32_t slot = 0; slot < output_uavs.size(); ++slot) {
+    if (output_uavs[slot] == nullptr) continue;
+    output_uav_text += std::format(" u{} {}", slot, DescribeView(output_uavs[slot]));
+    output_uavs[slot]->Release();
+  }
+  if (!output_uav_text.empty()) {
+    details += " | om_uav" + output_uav_text;
+  }
   if (values) details += DescribeConstants(context);
   if (blend) {
     ComPtr<ID3D11BlendState> blend_state;
@@ -615,6 +645,32 @@ inline bool OnDrawOrDispatchIndirect(reshade::api::command_list* cmd_list, resha
   return false;
 }
 
+// ours (S8-0b): the depth-stencil, UAV and texture writes the census needs ('-': that plane not cleared).
+inline bool OnClearDepthStencilView(reshade::api::command_list*, reshade::api::resource_view view, const float* depth,
+                                    const uint8_t* stencil, uint32_t, const reshade::api::rect*) {
+  if (!state.tracing.load(std::memory_order_relaxed)) return false;
+  Append(std::format("clear ds {} depth {} stencil {}", DescribeView(reinterpret_cast<ID3D11DepthStencilView*>(view.handle)),
+                     (depth != nullptr ? std::format("{}", *depth) : std::string("-")),
+                     (stencil != nullptr ? std::format("{}", static_cast<int>(*stencil)) : std::string("-"))));
+  return false;
+}
+
+template <typename Value>
+bool OnClearUnorderedAccessView(reshade::api::command_list*, reshade::api::resource_view view, const Value values[4], uint32_t,
+                                const reshade::api::rect*) {
+  if (!state.tracing.load(std::memory_order_relaxed)) return false;
+  Append(std::format("clear uav {} ({}, {}, {}, {})", DescribeView(reinterpret_cast<ID3D11UnorderedAccessView*>(view.handle)),
+                     values[0], values[1], values[2], values[3]));
+  return false;
+}
+
+inline bool OnUpdateTextureRegion(reshade::api::device*, const reshade::api::subresource_data&, reshade::api::resource dest,
+                                  uint32_t dest_subresource, const reshade::api::subresource_box*) {
+  if (!state.tracing.load(std::memory_order_relaxed)) return false;
+  Append(std::format("update {} sub {}", DescribeResource(reinterpret_cast<ID3D11Resource*>(dest.handle)), dest_subresource));
+  return false;
+}
+
 inline bool OnClearRenderTargetView(reshade::api::command_list*, reshade::api::resource_view view, const float color[4],
                                     uint32_t, const reshade::api::rect*) {
   if (!state.tracing.load(std::memory_order_relaxed)) return false;
@@ -623,12 +679,12 @@ inline bool OnClearRenderTargetView(reshade::api::command_list*, reshade::api::r
   return false;
 }
 
-// After a copy's own line: utils drew it (an upgraded texture into an 8- or 10-bit one, or such a one the CPU reads into an
-// upgraded texture), a full-size copy and a draw beside the game's copy. A game that does it every frame shows it in every
-// trace.
+// After a copy's or a resolve's own line: utils drew it (an upgraded texture into an 8- or 10-bit one, or such a one the
+// CPU reads into an upgraded texture), a full-size copy and a draw (a resolve below feature level 10_1: a draw a sample,
+// no copy) beside the game's own. A game that does it every frame shows it in every trace.
 inline void AppendDrawnMark(reshade::api::command_list* cmd_list, reshade::api::resource source, reshade::api::resource dest) {
   if (renodx::utils::resource::upgrade::IsDrawnToEightBit(cmd_list->get_device(), source, dest)) {
-    Append("MARK the copy above drawn by utils (converted copy)");
+    Append("MARK the copy or resolve above drawn by utils (converted copy)");
   }
 }
 
@@ -650,12 +706,13 @@ inline bool OnCopyTextureRegion(reshade::api::command_list* cmd_list, reshade::a
   return false;
 }
 
-inline bool OnResolveTextureRegion(reshade::api::command_list*, reshade::api::resource source, uint32_t,
+inline bool OnResolveTextureRegion(reshade::api::command_list* cmd_list, reshade::api::resource source, uint32_t,
                                    const reshade::api::subresource_box*, reshade::api::resource dest, uint32_t, uint32_t,
                                    uint32_t, uint32_t, reshade::api::format) {
   if (!state.tracing.load(std::memory_order_relaxed)) return false;
   Append(std::format("resolve {} -> {}", DescribeResource(reinterpret_cast<ID3D11Resource*>(source.handle)),
                      DescribeResource(reinterpret_cast<ID3D11Resource*>(dest.handle))));
+  AppendDrawnMark(cmd_list, source, dest);
   return false;
 }
 
@@ -666,6 +723,10 @@ inline void UseEvents(bool use) {
     reshade::register_event<reshade::addon_event::dispatch>(OnDispatch);
     reshade::register_event<reshade::addon_event::draw_or_dispatch_indirect>(OnDrawOrDispatchIndirect);
     reshade::register_event<reshade::addon_event::clear_render_target_view>(OnClearRenderTargetView);
+    reshade::register_event<reshade::addon_event::clear_depth_stencil_view>(OnClearDepthStencilView);
+    reshade::register_event<reshade::addon_event::clear_unordered_access_view_uint>(OnClearUnorderedAccessView<uint32_t>);
+    reshade::register_event<reshade::addon_event::clear_unordered_access_view_float>(OnClearUnorderedAccessView<float>);
+    reshade::register_event<reshade::addon_event::update_texture_region>(OnUpdateTextureRegion);
     reshade::register_event<reshade::addon_event::copy_resource>(OnCopyResource);
     reshade::register_event<reshade::addon_event::copy_texture_region>(OnCopyTextureRegion);
     reshade::register_event<reshade::addon_event::resolve_texture_region>(OnResolveTextureRegion);
@@ -675,6 +736,10 @@ inline void UseEvents(bool use) {
     reshade::unregister_event<reshade::addon_event::dispatch>(OnDispatch);
     reshade::unregister_event<reshade::addon_event::draw_or_dispatch_indirect>(OnDrawOrDispatchIndirect);
     reshade::unregister_event<reshade::addon_event::clear_render_target_view>(OnClearRenderTargetView);
+    reshade::unregister_event<reshade::addon_event::clear_depth_stencil_view>(OnClearDepthStencilView);
+    reshade::unregister_event<reshade::addon_event::clear_unordered_access_view_uint>(OnClearUnorderedAccessView<uint32_t>);
+    reshade::unregister_event<reshade::addon_event::clear_unordered_access_view_float>(OnClearUnorderedAccessView<float>);
+    reshade::unregister_event<reshade::addon_event::update_texture_region>(OnUpdateTextureRegion);
     reshade::unregister_event<reshade::addon_event::copy_resource>(OnCopyResource);
     reshade::unregister_event<reshade::addon_event::copy_texture_region>(OnCopyTextureRegion);
     reshade::unregister_event<reshade::addon_event::resolve_texture_region>(OnResolveTextureRegion);

@@ -21,14 +21,15 @@
 // (rr_d3d12.hpp), and NGX's render sizes it is made from (the addon gets the same ones: Shared::render_sizes).
 namespace twattila::dlaa_helper {
 
-// NGX's modes in the bridge's order (RENDER_SIZES_*). No Ultra Quality: NVIDIA's table has no such render scale (DLSS
-// Programming Guide 3.2.1 p. 10, DLSS-RR Integration Guide 3.2 p. 13).
+// NGX's modes in the bridge's order (RENDER_SIZES_*): all six are asked for [NV: DLSS Programming Guide 3.2.1 p. 11, "All
+// should be checked but sometimes not all are enabled"; DLSS-RR Integration Guide 3.2 p. 13]. Ultra Quality is in no table
+// of theirs, only in the enumeration (nvsdk_ngx_defs.h:258): a runtime without it answers 0.
 constexpr std::array<NVSDK_NGX_PerfQuality_Value, dlaa_bridge::RENDER_SIZES_MODES> NGX_MODES = {
     NVSDK_NGX_PerfQuality_Value_DLAA,    NVSDK_NGX_PerfQuality_Value_MaxQuality,       NVSDK_NGX_PerfQuality_Value_Balanced,
-    NVSDK_NGX_PerfQuality_Value_MaxPerf, NVSDK_NGX_PerfQuality_Value_UltraPerformance,
+    NVSDK_NGX_PerfQuality_Value_MaxPerf, NVSDK_NGX_PerfQuality_Value_UltraPerformance, NVSDK_NGX_PerfQuality_Value_UltraQuality,
 };
 constexpr std::array<const char*, dlaa_bridge::RENDER_SIZES_MODES> NGX_MODE_NAMES = {"DLAA", "Quality", "Balanced", "Performance",
-                                                                                     "Ultra Performance"};
+                                                                                     "Ultra Performance", "Ultra Quality"};
 
 using NgxRenderSizes = std::array<dlaa_bridge::RenderSizes, dlaa_bridge::RENDER_SIZES_MODES>;
 
@@ -62,8 +63,8 @@ struct NgxModeChoice {
 // src: DLSS Programming Guide 3.2.1 (p. 10), 3.2.2 (p. 12): a mode's optimal size comes from the query, the mode and
 // that size go to the create call as given; 3.2.2.1 (p. 12-13): an input inside the mode's range may differ from it.
 // DLSS-RR Integration Guide 3.2 (p. 13): Ray Reconstruction's query of its own, the same modes.
-// ours: a size that is no mode's optimal one (Ultra Quality 77 %, the Custom scales: the player's pick stays) takes the
-// closest mode; NVIDIA names none for it.
+// ours: a size that is no mode's optimal one (Ultra Quality's 77 % where NGX has no size for it, the Custom scales: the
+// player's pick stays) takes the closest mode; NVIDIA names none for it.
 inline NgxModeChoice ChooseNgxMode(const NgxRenderSizes& sizes, uint32_t width, uint32_t height, uint32_t output_width, uint32_t output_height) {
   NgxModeChoice choice;
   const bool upscaling = width != output_width || height != output_height;

@@ -136,6 +136,7 @@ struct Settings {
   float history_weight = 0.9f;   // TAA: the history's share each frame
   float sharpening = 0.25f;      // TAA, SMAA T2x
   float fsr_sharpness = 0.f;     // FSR's RCAS, 0-1 (0: off)
+  float dlss_sharpness = 0.f;    // DLSS's, by the host's sharpener (InstallSharpener), 0-1 (0: off)
   uint32_t dlaa_preset = 0;      // DLAA: NVSDK_NGX_DLSS_Hint_Render_Preset (0: NVIDIA's)
   float render_scale = 1.f;      // DLAA below 1: DLSS (the 3D image drawn at this fraction of the display's size)
   bool effects_at_output = true;  // DLSS: the effects' resolutions follow the render scale (frame_history::effect_share)
@@ -149,8 +150,12 @@ struct Settings {
   // 3.1: in post-processing before tone mapping, as close to its start as possible; DLSS-RR Integration Guide 3.1]. Needs
   // InstallSceneReaders; without it (and off) after the tone mapper, on its output.
   bool before_tone_map = false;
+  // After the tone mapper, the square root of its colour for DLSS L, M and Ray Reconstruction (upscaler_feed.hpp
+  // SquareRootFeed); off: its light as it is for DLSS and Ray Reconstruction in every mode, for a host whose tone mapper
+  // writes linear in every mode (Attila's t00: its DLSS Input row). The hosts without the row keep the root.
+  bool tone_mapped_root = true;
   // Before the tone mapper, DLSS's mode (dlaa_bridge::RenderSizesMode): the scene drawn at NGX's own size for it. None
-  // (Ultra Quality, Custom; FSR, XeSS): at `render_scale`.
+  // (Custom; FSR, XeSS), or no size of NGX's: at `render_scale`.
   std::optional<dlaa_bridge::RenderSizesMode> dlss_mode = std::nullopt;
   bool ray_tracing = false;               // DLAA / DLSS: the bridge's ray tracing textures (rt_scene.hpp)
   // DLAA / DLSS: the G-buffer guides for ray tracing's paths (path tracing, reflections) and the reflections' textures.
@@ -191,7 +196,8 @@ struct Settings {
   // AaFrameGamma22: the frame's own curve with Gamma Correction on); 2, their 2.0.
   float frame_gamma = 2.f;
   // The tone mapper writes linear (Attila's and Thrones' t00 in the HDR modes, rrbi_ G0): SMAA, CMAA2 and DLSS take it as
-  // it is (Apply; aaf_ 11-26), FSR and XeSS too (aaf3_ 11-27); Ray Reconstruction stays at `frame_gamma`.
+  // it is (Apply; aaf_ 11-26), FSR and XeSS too (aaf3_ 11-27); Ray Reconstruction stays at `frame_gamma` with
+  // `tone_mapped_root`.
   bool linear_frame = false;
   // A host wants MainFocalPixels under every method (Small Soldiers as Sprites): the camera uploads are watched and the
   // display's size read under Off, SMAA and CMAA2 too. ours: TAA's camera path (JitterCamera, OnSunDraw's main-view
@@ -430,6 +436,7 @@ struct Runtime {
   uint64_t scene_end_frame = UINT64_MAX;
   uint64_t view_3d_frame = UINT64_MAX;     // the tone mapper drew, any method or none (FrameTrace's 3D view)
   uint64_t applied_frame = UINT64_MAX;     // the last frame TAA / SMAA T2x ran
+  uint64_t sharpened_frame = UINT64_MAX;   // the last frame the host's sharpener ran
   uint64_t upscaled_frame = UINT64_MAX;    // the last frame DLSS answered
   uint64_t depth_upscaled_frame = UINT64_MAX;  // DLSS below 100%: the last frame UpscaleDepth ran
   uint64_t copy_upscaled_frame = UINT64_MAX;   // the same for the scene's depth's copy (Install's full_depth_copy)
@@ -490,6 +497,10 @@ static std::atomic<uintptr_t> depth_copy = 0;
 // Settings::before_tone_map for this frame (OnSceneRead), and whether the tone mapper's points are noted for it.
 static std::atomic_bool before_tone_map = false;
 static std::atomic_bool exposure_wanted = false;
+// The display's width << 32 | height at the last present (0: no method that reads it), for the settings of the next one.
+static std::atomic<uint64_t> display_size = 0;
+// The host's sharpener (InstallSharpener).
+static std::atomic<void (*)(ID3D11DeviceContext*, ID3D11Texture2D*, float)> sharpener = nullptr;
 static SceneReaders scene_readers;
 // DLSS: this frame's 3D span (present to Runtime::scene_end_frame) draws at the render size: viewports and scissors at the
 // display's size (or a power-of-two fraction of it) at 0, 0 scaled, and the main camera's viewport dimensions. The
@@ -1685,7 +1696,8 @@ inline bool WantsExposure(const Settings& settings) {
   const bool reconstruct = settings.ray_reconstruction && !dlaa_bridge::bridge.rr_refused;
   return !scene_readers.exposure_shader.empty()
          && (settings.method == Method::XESS
-             || (settings.method == Method::DLAA && settings.dlaa_preset == upscaler_feed::PRESET_K && !reconstruct));
+             || (settings.method == Method::DLAA && !reconstruct
+                 && upscaler_feed::NamedPreset(settings.dlaa_preset, settings.render_scale) == upscaler_feed::PRESET_K));
 }
 
 // The motion textures' formats for the frame's settings.
@@ -1817,12 +1829,13 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
   const UINT input_width = (scaled ? runtime.render_width : objects.width);
   const UINT input_height = (scaled ? runtime.render_height : objects.height);
   // The colour's encoding for the upscaler (upscaler_feed.hpp says when and why). Attila / Thrones after the tone mapper:
-  // in HDR t00's light or its root (Settings::linear_frame); Ray Reconstruction there and SDR: t00 itself, ~t00^1.1 with
-  // Gamma Correction on (rrbi_ G0).
+  // t00's light (Settings::tone_mapped_root off), or in HDR its light or its root (Settings::linear_frame), for Ray
+  // Reconstruction there and in SDR t00 itself, ~t00^1.1 with Gamma Correction on (rrbi_ G0).
   const bool reconstruct = runtime.settings.ray_reconstruction && objects.guides_frame == runtime.frame;
   const UpscalerInput input = {
       .stage = stage,
-      .square_root = upscaler_feed::SquareRootFeed(stage, runtime.settings.dlaa_preset, reconstruct, method == Method::DLAA),
+      .square_root = upscaler_feed::SquareRootFeed(stage, upscaler_feed::NamedPreset(runtime.settings.dlaa_preset, runtime.settings.render_scale),
+                                                   reconstruct, method == Method::DLAA, runtime.settings.tone_mapped_root),
       .exposure = scene_linear && dlaa_bridge::bridge.options.exposure_texture && FramePoints().Known(),
       .preset = runtime.settings.dlaa_preset,
       .motion_format = dlaa_bridge::bridge.options.motion_format,
@@ -1847,14 +1860,19 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
       // [REF: cmaa2/CMAA2.hlsl:151-156, CMAA2_EXTRA_SHARPNESS 1 / 0]
       .cmaa2_local_contrast = (sharp ? 0.15f : 0.1f),
       .cmaa2_simple_shape_blur = (sharp ? 0.07f : 0.1f),
-      // aa.hlsli AaFrameLinear at 1. Settings::linear_frame (ours, ATN's word 11-26, aaf_'s 4K table): presets K / L / M
-      // get the light (K) or its root (L / M; darkest tenth PQ code 11 -> 7, truth 5.6), SMAA's edges the root. Ray
+      // aa.hlsli AaFrameLinear at 1. DLSS and Ray Reconstruction without the root: t00's light in every mode [NV: DLSS
+      // Programming Guide 310.9.16 3.1.2, linear]. Settings::linear_frame (ours, ATN's word 11-26, aaf_'s 4K table), with the
+      // root: presets K / L / M get the light (K) or its root (L / M; darkest tenth PQ code 11 -> 7, truth 5.6), SMAA's
+      // edges the root. Ray
       // Reconstruction keeps ~t00^1.1 (on the root: 2x the noise, fireflies 25 % darker). FSR gets the light, as its HDR
       // flag expects (FidelityFX SDK 2.4.0 super-resolution-upscaler.md:312: "linear color space"; aaf3_ 11-27, 4K:
       // darkest tenth PQ 12.5 -> 9.5, 15-20 % too bright -> within 3 %; t00^2.2 in RGBA16F loses t00 below ~4.5e-4).
       // XeSS too (xess_sr_developer_guide_english.md:299-300: "any linear color format"; ATN 11-27: darkest tenth PQ
       // 9.4 -> 6.3, the darkest band kept; its cost, fine contrast darker: u1 1.04 -> 0.78).
-      .frame_gamma = ((runtime.settings.linear_frame && (method != Method::DLAA || !reconstruct)) ? 1.f : runtime.settings.frame_gamma),
+      .frame_gamma = ((method == Method::DLAA && !runtime.settings.tone_mapped_root)
+                              || (runtime.settings.linear_frame && (method != Method::DLAA || !reconstruct))
+                          ? 1.f
+                          : runtime.settings.frame_gamma),
       .smaa_subsample_indices = subsample_indices,
       // Before the tone mapper its Debug Views are drawn after it (DrawDebugView); 3 (no camera motion) is the input's.
       .dlaa_debug = {((scene_linear && runtime.settings.debug_view != 3u) ? 0.f : static_cast<float>(runtime.settings.debug_view)),
@@ -2287,11 +2305,11 @@ inline void EvaluateScene(ID3D11DeviceContext* native, ID3D11Texture2D* scene, I
   }
   if (seen && runtime.scene_waits) {
     if (PrepareBridge(device.Get()) && HelperAnswers() && runtime.settings.dlss_mode && method == Method::DLAA
-        && runtime.size_asks < NGX_SIZE_ASKS && dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings)).empty()) {
+        && runtime.size_asks < NGX_SIZE_ASKS && !dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings))) {
       // Both features' at once: Ray Reconstruction's are known before it is first turned on.
       dlaa_bridge::AskRenderSizes(native, (1u << dlaa_bridge::RENDER_SIZES_DLSS) | (1u << dlaa_bridge::RENDER_SIZES_RR));
       // Not while the helper still opens (no answer: seconds to minutes after a driver update; the sizes come with it).
-      if (!dlaa_bridge::Opening() && dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings)).empty()
+      if (!dlaa_bridge::Opening() && !dlaa_bridge::NgxRenderSizes(NgxSizesFeature(runtime.settings))
           && ++runtime.size_asks == NGX_SIZE_ASKS) {
         renodx::utils::log::w("[Total War] Anti-aliasing: NGX gave no render sizes: the picked share of the display is drawn.");
       }
@@ -2588,11 +2606,34 @@ inline void OnTonemapDrawn(reshade::api::command_list* cmd_list) {
     frame_trace::Mark(scaled ? "tone mapper drawn: DLSS (render scale) after it" : "tone mapper drawn: DLAA after it");
     internal::Apply(native, target.Get(), scaled, upscaler_feed::ColorStage::TONE_MAPPED);
   }
-  if (later) frame_generation::KeepOutput(native, target.Get());
+  if (later) {
+    // DLSS's result sharpened once a frame, on the picture as the display shows it (Attila's hdr_to_screen: the display's
+    // encoding, in HDR PsychoV), before the UI and the HUD-less image [NV: NIS_Scaler.h, Pipeline Placement and Color Space
+    // and Ranges: after tone mapping, an SDR picture after its OETF].
+    if (auto* const sharpen = internal::sharpener.load(std::memory_order_relaxed);
+        sharpen != nullptr && runtime.sharpened_frame != runtime.frame && runtime.upscaled_frame == runtime.frame
+        && runtime.settings.method == Method::DLAA && runtime.settings.dlss_sharpness > 0.f && runtime.settings.debug_view == 0u) {
+      runtime.sharpened_frame = runtime.frame;
+      sharpen(native, target.Get(), runtime.settings.dlss_sharpness);
+    }
+    frame_generation::KeepOutput(native, target.Get());
+  }
   if (scaled) {
     internal::RestoreGameViewportsAndScissors(native);
   }
   frame_trace::Mark("anti-aliasing done");
+}
+
+// The host's sharpening of DLSS's result (Settings::dlss_sharpness, above 0 when it is called): the output of the pass after
+// the tone mapper, in place.
+inline void InstallSharpener(void (*sharpen)(ID3D11DeviceContext* native, ID3D11Texture2D* frame, float sharpness)) {
+  internal::sharpener.store(sharpen, std::memory_order_relaxed);
+}
+
+// The display's size at the last present (0 x 0: no method that reads it).
+inline std::array<uint32_t, 2> DisplaySize() {
+  const uint64_t size = internal::display_size.load(std::memory_order_relaxed);
+  return {static_cast<uint32_t>(size >> 32), static_cast<uint32_t>(size)};
 }
 
 // Every present: the settings, the display's size, a new frame and its jitter (TAA: Halton (2, 3) over 8 frames, centred;
@@ -2648,6 +2689,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   }
   runtime.display_width = display.texture.width;
   runtime.display_height = display.texture.height;
+  internal::display_size.store((uint64_t{display.texture.width} << 32) | display.texture.height, std::memory_order_relaxed);
   frame_trace::OnPresent(runtime.render_width != 0 && runtime.render_width < runtime.display_width,
                          runtime.view_3d_frame == runtime.frame);
   ++runtime.frame;
@@ -2681,13 +2723,14 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   bool sizes_known = true;
   if (below_display && before_tone_map && settings.method == Method::DLAA && settings.dlss_mode) {
     const auto sizes = dlaa_bridge::NgxRenderSizes(internal::NgxSizesFeature(settings));
-    sizes_known = !sizes.empty() || runtime.size_asks >= internal::NGX_SIZE_ASKS;
-    if (!sizes.empty() && sizes[*settings.dlss_mode].width != 0) {
-      wanted = {sizes[*settings.dlss_mode].width, sizes[*settings.dlss_mode].height};
+    sizes_known = sizes || runtime.size_asks >= internal::NGX_SIZE_ASKS;
+    if (sizes && (*sizes)[*settings.dlss_mode].width != 0) {
+      wanted = {(*sizes)[*settings.dlss_mode].width, (*sizes)[*settings.dlss_mode].height};
     } else if (const std::array<uint32_t, 3> asked = {static_cast<uint32_t>(*settings.dlss_mode), display_size[0], display_size[1]};
-               !sizes.empty() && std::exchange(runtime.no_size_logged, asked) != asked) {
-      // [NV: DLSS Programming Guide 310.9.16 3.2.1: a mode without a size is not offered.] [OURS: the row cannot grey one
-      // entry, so it is said here and the mode's own share is drawn, never another mode's size.]
+               sizes && settings.dlss_mode != dlaa_bridge::RENDER_SIZES_ULTRA_QUALITY && std::exchange(runtime.no_size_logged, asked) != asked) {
+      // [NV: DLSS Programming Guide 310.9.16 3.2.1: a mode without a size is not offered (graphics_page.hpp's row).] [OURS:
+      // one saved before stays the player's: said here, and the mode's own share is drawn, never another mode's size. Ultra
+      // Quality's is its row's 77 %, ATN 12-20.]
       renodx::utils::log::w(std::format("[Total War] Anti-aliasing: NVIDIA has no size for this DLSS mode at {} x {}: {} x {} is drawn.",
                                         display_size[0], display_size[1], wanted[0], wanted[1]));
     }
@@ -2933,6 +2976,7 @@ inline void Uninstall() {
   frame_trace::Uninstall();
   internal::scaling.store(false);
   internal::before_tone_map.store(false, std::memory_order_relaxed);
+  internal::sharpener.store(nullptr, std::memory_order_relaxed);
   const std::unique_lock lock(internal::runtime.mutex);
   internal::scene_readers = {};
   internal::runtime.scene_depth.Reset();

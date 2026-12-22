@@ -1,0 +1,101 @@
+# NRD's AO rays (tests.cpp): dlaa_helper/rt_trace.cs_6_5.hlsl's NRD_AO_HIT_DISTANCE build as it is must pass; then each of
+# $mutants, a changed copy of a shader file, must fail in the patch it names. amd64.
+# -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
+# The runs hold a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock ticket, not
+# no lock). -NoLock: the caller already holds the GPU lock. Never on WARP.
+# -NoMutants: the shaders as they are only.
+param([string]$Bin = '', [string]$Lock = '', [switch]$NoLock, [switch]$NoMutants)
+$ErrorActionPreference = 'Stop'
+$repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
+$vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+& (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+# Test programs only in the maintainer's excluded folder.
+$testBuild = Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_ao"
+New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
+Set-Location -LiteralPath $testBuild
+& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "$PSScriptRoot\tests.cpp" /Fe:nrd_ao.exe /link d3d12.lib dxgi.lib dxguid.lib
+if ($LASTEXITCODE -ne 0) { throw 'NRD AO test compile failed' }
+
+# The patch that must fail (<run>/<patch>), the file, what it says, what the mutant says.
+$mutants = @(
+  @('nvidia/hit_at_100_metres', 'rt_trace.cs_6_5.hlsl', '.w) * REBLUR_HIT_DISTANCE_PARAMETERS.y', '.w) * 0.f'),  # B left out
+  @('campaign/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', 'const float ray_range = ambient_range', 'const float ray_range = REBLUR_HIT_DISTANCE_PARAMETERS.x'),  # 3 world units
+  @('own_range/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', '(path_flags & PATH_AO_NRD_PARAMETERS) != 0u) ?', 'true) ?'),  # the row's range not its own
+  @('nvidia/solid_at_90', 'rt_trace.cs_6_5.hlsl', 'if (below && !card) continue;', ''),  # the drop left out
+  @('nvidia/blade_up_normal', 'rt_trace.cs_6_5.hlsl', 'if (below && !card) continue;', 'if (below) continue;'),  # cards as solids
+  @('nvidia/blade_up_normal', 'rt_trace.cs_6_5.hlsl', 'ray_start = below ? position.xyz', 'ray_start = false ? position.xyz'),  # from the near side: into the card itself
+  @('nvidia/leaf_from_behind', 'rt_trace.cs_6_5.hlsl', 'GRASS | GRASS_STILL | LEAVES, ray', 'GRASS | GRASS_STILL, ray', 'rt_nrd_normal.hlsli', '? -normal : normal', '? normal : normal'),  # leaves as solids, not turned
+  @('nvidia/sail_from_behind', 'rt_nrd_normal.hlsli', '? -normal : normal', '? normal : normal'),  # the turn left out
+  @('nvidia/blade_leaning_over_ground', 'rt_nrd_normal.hlsli', 'GUIDE_BEHIND = -0.5f', 'GUIDE_BEHIND = 0.f'),  # an up normal turned into the ground
+  @('no_guides/sail_from_behind', 'rt_trace.cs_6_5.hlsl', '((path_flags & PATH_GUIDES) != 0u) ? guide_normals[id.xy].xyz : 0.f', '-guide_normals[id.xy].xyz.zxy'),  # guides read where none are
+  @('nvidia/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', '? reached : (float)escaped', '? (float)escaped : (float)escaped'),  # the open share's
+  @('nvidia/sail_from_behind', 'rt_trace.cs_6_5.hlsl', '!= 0u) ambient_signal[id.xy] = ambient_visibility;', '!= 0u) ambient_signal[id.xy] = 1.f - ambient_visibility;'),
+  @('nvidia/sail_from_behind', 'rt_trace.cs_6_5.hlsl', '    if ((path_flags & PATH_AO_SIGNAL) != 0u) ambient_signal[id.xy] = ambient_visibility;', ''),  # not written
+  @('nvidia/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', '!= 0u) ambient_signal[id.xy] = ambient_visibility;', '!= 0u) ambient_signal[id.xy] = round(ambient_visibility * 255.f) / 255.f;'),  # 8 bits
+  @('quarter/sail_from_behind', 'rt_trace.cs_6_5.hlsl', '    if ((path_flags & PATH_AO_SIGNAL) != 0u) ambient_signal[pixel] = ambient_visibility;', ''),
+  @('quarter/sail_from_behind', 'rt_trace.cs_6_5.hlsl', 'ambient_signal[pixel] = ambient_visibility;', 'ambient_signal[id.xy] = ambient_visibility;'),  # its own pixel alone
+  @('nvidia/hit_at_10_metres', 'rt_nrd_blue_noise.hlsli', 'const uint3 texel = uint3((cell + 1u) & 127u, frame & 7u);', 'const uint3 texel = uint3((cell + 1u) & 127u, frame & 3u);'),  # SIGMA's cycle
+  @('nvidia/hit_at_10_metres', 'rt_nrd_blue_noise.hlsli', 'const uint3 texel = uint3((cell + 1u) & 127u, frame & 7u);', 'const uint3 texel = uint3(cell & 127u, frame & 7u);'),  # not moved by the bounce
+  @('nvidia/hit_at_10_metres', 'rt_nrd_blue_noise.hlsli', ', path)', ', 0u)'),  # every path the same numbers
+  @('nvidia/hit_at_10_metres', 'rt_nrd_blue_noise.hlsli', 'NrdWeyl2D(rsqrt(float2(11.f, 13.f)), 1u)', '0.f'),
+  @('nvidia/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', '2u * ray + 1u, float2', '2u * ray, float2'),  # the specular paths'
+  @('nvidia/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', 'pair = float2(1.f - blue.y, blue.x);', 'pair = blue;'),  # the two numbers' roles
+  @('nvidia/solid_at_60', 'rt_trace.cs_6_5.hlsl', 'pair = float2(1.f - blue.y, blue.x);', 'pair = float2(1.f - blue.y, 1.f - blue.x);'),  # the azimuth
+  @('nvidia/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', '      if (blue_noise) {', '      if (false) {'),  # the gradient noise
+  @('quarter/hit_at_10_metres', 'rt_trace.cs_6_5.hlsl', 'NrdOcclusionNoise(quarter ? (id.xy >> 1u) : id.xy', 'NrdOcclusionNoise(id.xy'),  # the render pixel's
+  @('no_mask/hit_at_10_metres', 'rt_nrd_blue_noise.hlsli', '  if (mask_width == 0u) return otherwise;', ''),
+  @('no_signal/sail_from_behind', 'rt_trace.cs_6_5.hlsl', '    if ((path_flags & PATH_AO_SIGNAL) != 0u) ambient_signal[id.xy] = ambient_visibility;', '    ambient_signal[id.xy] = ambient_visibility;')
+)
+
+$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
+$record = $null
+if ($NoLock) {
+  'The GPU run under the caller''s lock (-NoLock).'
+} elseif (Test-Path -LiteralPath $lockModule) {
+  Import-Module $lockModule -Force
+  # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_nrd_ao (GPU)' -Kind shared -SettleS 0 -NeedVramGb 3 -NeedRamGb 1 -Lock $Lock
+} else {
+  "No $lockModule`: the GPU run without the lock."
+}
+try {
+  & (Join-Path $testBuild 'nrd_ao.exe') $repairRoot $Bin
+  if ($LASTEXITCODE -ne 0) { throw 'NRD AO test failed' }
+  if (-not $NoMutants) {
+    # The shaders' tree, each mutant's files changed in it and put back.
+    $source = Join-Path $repairRoot 'src\games\twattila'
+    $tree = Join-Path $testBuild 'mutant'
+    $copy = Join-Path $tree 'src\games\twattila'
+    foreach ($file in Get-ChildItem -LiteralPath $source -Recurse -File -Include '*.hlsl', '*.hlsli', '*.h') {
+      $target = Join-Path $copy $file.FullName.Substring($source.Length + 1)
+      New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
+      Copy-Item -LiteralPath $file.FullName -Destination $target -Force
+    }
+    $missed = 0
+    foreach ($mutant in $mutants) {
+      $patch = $mutant[0]
+      for ($at = 1; $at -lt $mutant.Count; $at += 3) {
+        $text = [IO.File]::ReadAllText((Join-Path $source "dlaa_helper\$($mutant[$at])"))
+        if ($text.Split([string[]]@($mutant[$at + 1]), [StringSplitOptions]::None).Count -ne 2) { throw "$patch`: $($mutant[$at]) must say once: $($mutant[$at + 1])" }
+        [IO.File]::WriteAllText((Join-Path $copy "dlaa_helper\$($mutant[$at])"), $text.Replace($mutant[$at + 1], $mutant[$at + 2]))
+      }
+      $out = @(& (Join-Path $testBuild 'nrd_ao.exe') $tree $Bin $patch.Split('/')[0])
+      $caught = $LASTEXITCODE -eq 1 -and @($out | Where-Object { $_.StartsWith("FAIL ${patch}:") }).Count -eq 1
+      if (-not $caught) {
+        ++$missed
+        "MUTANT NOT CAUGHT by $patch`: $($mutant[2]) -> $($mutant[3])"
+        $out
+      }
+      for ($at = 1; $at -lt $mutant.Count; $at += 3) {
+        Copy-Item -LiteralPath (Join-Path $source "dlaa_helper\$($mutant[$at])") -Destination (Join-Path $copy "dlaa_helper\$($mutant[$at])") -Force
+      }
+    }
+    "$($mutants.Count) mutants, $missed not caught by their patch"
+    if ($missed -ne 0) { throw 'NRD AO: a mutant passed' }
+  }
+} finally {
+  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+}
+# The last mutant ended the exe with 1.
+$global:LASTEXITCODE = 0
