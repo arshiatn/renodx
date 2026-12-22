@@ -172,6 +172,11 @@ struct Sliders {
   float scene_test = 0.f;  // with the Debug View on
 };
 
+// SHaRC's row (RayTracedSharc) greyed and off, a saved On too: the voxels hold a point's later light alone, as RTX Remix's, and
+// the paths still read them as all of it, so every place out of sight lost its sun and torch light. True with the reader
+// (R-2380 step 3).
+inline constexpr bool SHARC_READY = false;
+
 namespace internal {
 // The sun draws' lighting buffer's ambient cube, its first float (InstallSunDraws; 0: none): the paths' sky.
 static UINT ambient_cube = 0;
@@ -262,7 +267,7 @@ inline Settings SettingsOf(const Sliders& sliders, const feature_settings::AaSli
       .smoke_fast_build = sliders.smoke_fast_build != 0.f,
       .tlas_fast_build = sliders.tlas_fast_build != 0.f,
       .path_ser = sliders.path_ser != 0.f,
-      .sharc = sliders.sharc != 0.f,
+      .sharc = SHARC_READY && sliders.sharc != 0.f,
       .sharc_depth_3 = sliders.sharc_depth != 0.f,
       .sharc_scene_scale = SharcSceneScale(sliders.sharc_detail),
       .reuse_lean = sliders.reuse_lean != 0.f,
@@ -2967,10 +2972,11 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 0.f,
           .label = "SHaRC Radiance Cache (Experimental)",
           .section = section,
-          .tooltip = "With Path Tracing: NVIDIA's SHaRC for the light of what the screen does not show\n"
-                     "(more bounces off-screen, paths end sooner).",
+          .tooltip = SHARC_READY ? "With Path Tracing: NVIDIA's SHaRC for the light of what the screen does not show\n"
+                                   "(more bounces off-screen, paths end sooner)."
+                                 : "Being rebuilt, off for now.",
           .labels = {"Off", "On"},
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
+          .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
       },
       // SHaRC's sceneScale: RTXPT's 35 by default [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:46], a runtime value as RTXPT's
       // (SharcIntegration.cpp:133, :262); 40 and 50 (the SDK guide's start, SHARC AGENTS.md:312) kept as options (ATN 12-12).

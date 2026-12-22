@@ -8765,6 +8765,12 @@ class RtScene12 {
       recording_jobs_.back().wait();
     }
 #endif
+    // The pools' tile mappings (MapPools) are the queue's work too, and none follows the last request's signal but this one: a
+    // recording refused before its first request released the pools while their mappings still ran (the debug layer's #921, its
+    // break 0x87D).
+    if (own_fence_ && SUCCEEDED(queue_->Signal(own_fence_.Get(), own_value_ + 1))) {
+      ++own_value_;
+    }
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, FENCE_TIMEOUT, "ray tracing");
     if (event_ != nullptr) CloseHandle(event_);
     for (auto& baking : micromap_baking_) {
@@ -19608,6 +19614,12 @@ class RtScene12 {
     std::array<uint32_t, 2> di_trace_size = {};
     uint32_t di_decided_frame = UINT32_MAX;
 #endif
+    // SHaRC's cache: what its buffers (SaveResources) were filled with, its last update's camera, what still wants clearing,
+    // and the recording's word on its content before the first request.
+    SharcFill sharc_fill;
+    std::optional<std::array<float, 3>> sharc_camera;
+    uint32_t sharc_uncleared = 0;
+    std::optional<std::optional<recording::SharcContent>> sharc_recorded;
     uint32_t unified_primary_frame = UINT32_MAX;
     uint32_t unified_gi_frame = UINT32_MAX;
     uint32_t unified_gi_reasons = 0;
@@ -19631,6 +19643,10 @@ class RtScene12 {
     objects.di_trace_size = di_trace_size_;
     objects.di_decided_frame = di_decided_frame_;
 #endif
+    objects.sharc_fill = sharc_fill_;
+    objects.sharc_camera = sharc_camera_;
+    objects.sharc_uncleared = sharc_uncleared_;
+    objects.sharc_recorded = sharc_recorded_;
     objects.unified_primary_frame = unified_primary_frame_;
     objects.unified_gi_frame = unified_gi_frame_;
     objects.unified_gi_reasons = unified_gi_reasons_;
@@ -19681,6 +19697,10 @@ class RtScene12 {
     di_trace_size_ = objects.di_trace_size;
     di_decided_frame_ = shifted(objects.di_decided_frame);
 #endif
+    sharc_fill_ = objects.sharc_fill;
+    sharc_camera_ = objects.sharc_camera;
+    sharc_uncleared_ = objects.sharc_uncleared;
+    sharc_recorded_ = objects.sharc_recorded;
     unified_primary_frame_ = shifted(objects.unified_primary_frame);
     unified_gi_frame_ = shifted(objects.unified_gi_frame);
     unified_gi_reasons_ = objects.unified_gi_reasons;

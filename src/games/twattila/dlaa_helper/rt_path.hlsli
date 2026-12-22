@@ -1215,9 +1215,11 @@ float3 TorchLight(float3 surface, float3 normal, uint4 seed) {
 
 // The local lights' light on a path's hit (UnseenLight). In SHaRC's builds its ray aims at a point of the torch's sphere,
 // whatever the denoiser: else the cache would change with it [NV: RTXPT
-// Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.hlsli:107, always]; the light stays its shader's, the centre's. The
-// update takes one torch a hit [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:56 NEEFullSamples]. A surface the screen shows keeps
-// TorchLight's centre: the older reuse forms' Validate asks for that same light again. Else TorchLight, those builds' bytes.
+// Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.hlsli:107, always]. [OURS: the light stays its shader's, the
+// centre's, where RTXPT weighs the point aimed at: the game's torches are points with a falloff of their own, the sphere is ours
+// and softens their shadow alone.] The update takes one torch a hit [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:56 NEEFullSamples].
+// A surface the screen shows keeps TorchLight's centre: the older reuse forms' Validate asks for that same light again. Else
+// TorchLight, those builds' bytes.
 #if defined(SHARC)
 #include "./rt_light_point.hlsli"
 float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
@@ -2239,7 +2241,7 @@ bool ShiftCut(float jacobian, bool cut) {
 // destination (Shift.slang :344, :373-375). ours: we reconnect at the first hit always and never tested the sample at
 // its own receiver, so both ends are tested here; the source end's footprint takes this frame's camera (Falcor takes
 // last frame's for a temporal source, HybridShiftTraceRays.slang :70; ours keeps no previous camera position).
-// src: [P26 ง4 Eq. 4a, 5]; Falcor
+// src: [P26 ยง4 Eq. 4a, 5]; Falcor
 // Source\Modules\ReSTIRPathTracing\ReSTIRPT.slang :224-233 (computePrimaryRayFootprint = |x0 - x1|^2 / |cos / 4 pi| as
 // shipped; getDiffusePseudoPdf = 1 / (2 pi)) and :450 (min(footprint, inverse G / pseudo pdf) >= the primary footprint
 // x threshold), Shift.slang :333-347 (the same test in the shift); threshold 0.02 / 100 (ReSTIRPT.slang :142,
@@ -2870,7 +2872,7 @@ void PathTraceTexel(uint2 id) {
   // last position, which a camera-only model holds still, seen by both cameras). The guess then passes the same normal
   // and depth tests as the first (a unit that moved fails them: today's reject). src: Zeng et al. 2021, "Temporally
   // Reliable Motion Vectors for Real-time Ray Tracing", via Falcor ComputeReuseMotionVector.cs.slang :69-95 (off by
-  // default there: ReSTIRPathTracing.h :96); [P26 ง6.4]. deviation (CD12): camera only (no motion texture: the game's
+  // default there: ReSTIRPathTracing.h :96); [P26 ยง6.4]. deviation (CD12): camera only (no motion texture: the game's
   // motion exists only at the upscale request, F5); Falcor's off-screen branch (:77-80, the motion vector reversed) not
   // carried (an off-screen first guess keeps today's reject). The occluder is nearer by 10 %: Falcor's own rule
   // (ResamplingCommon.slang :237-243), also HistoryDepthMatches' margin (fbu3 N3).
@@ -3610,7 +3612,7 @@ bool RAB_GetNeighborSelectionSurface(int2 texel, out float3 normal, out float3 p
 // in the REUSE_COMPATIBLE builds the one Matched ReSTIR Neighbours picked (ReuseTexel's compatible_picks).
 // The unified mode's paired arm (U3 item 4, G3; REUSE_UNIFIED_PAIRED: RENODX_TW_UNIFIED_PAIRED, the host's only while its
 // patterns are made): Falcor's paired neighbours instead, so texel b is the i-th neighbour of a exactly when a is b's
-// (texels and their deltas moved together by one transform a frame; [P26 ง3.2]). src: Falcor
+// (texels and their deltas moved together by one transform a frame; [P26 ยง3.2]). src: Falcor
 // Source\Modules\ReSTIRPathTracing\PairedNeighborTransform.slang :37-91 (the transform: offset (15 + 14 bits of one number
 // a frame) mod the image, then mod the tile, flip x, flip y, transpose; the delta transposed, then flipped) and :97-99
 // (dx = (v & 0xFF) - 128, dy = (v >> 8) - 128), the shipped PairedReusePattern tiles (BSD-3; credits.hpp): default and
@@ -3622,7 +3624,7 @@ bool RAB_GetNeighborSelectionSurface(int2 texel, out float3 normal, out float3 p
 // partner past the image's edge is dropped (the caller's bounds test), as Falcor's (SpatialResampling.cs.slang :143,
 // :149-150; its applyDeltaPeriodic, :116-120, has no caller).
 // The tiles are wider than their labels (measured on the PNGs, fbu3 N1: per-axis sigma 7.45 / 3.65, labels x sqrt(2)),
-// so against [P26 ง3.2]'s per-frame transform (:287-293) and its matched sigma 6.4 / 3.2 (:694-698) they are ~16 % wide;
+// so against [P26 ยง3.2]'s per-frame transform (:287-293) and its matched sigma 6.4 / 3.2 (:694-698) they are ~16 % wide;
 // still Falcor's nearest shipped sets (A6.2, CD13), and "+paired" changes the kernel's reach too, so Q-U3 reads the
 // pattern, not P26's halved shifts. ours: no precomputed shifts (Falcor's paired pass reads the neighbour's shift as its
 // inverse, :155-176): our inverse shift traces nothing (ReuseTarget, ReuseJacobian), so each texel computes both
@@ -3668,7 +3670,7 @@ int2 ReuseNeighbourTexel(uint2 id, uint neighbour) {
 
 // Colour weights (the unified mode's lab arms, U3 item 7; UNIFIED_CW_V the arm, UNIFIED_CW_0 its control, each a build of
 // its own with -D UNIFIED_PT): the bounce shaded with every candidate's resampling weight, not the chosen sample's alone;
-// the reservoir still picks and keeps its one sample. src: [P26 ง6.3] (Lin et al. 2026, testbin\scratch\rpg2_\
+// the reservoir still picks and keeps its one sample. src: [P26 ยง6.3] (Lin et al. 2026, testbin\scratch\rpg2_\
 // p26_layout.txt :617-635); Falcor SpatialResampling.cs.slang USE_DECOUPLED_SHADING :136-137, :233. A candidate's share:
 // its weight (the merge's: target x W x M x Jacobian) / M_total x its integrand over its target (light cos / pi over
 // Luminance(light) cos), with its own visibility ray (CW-V): P26's F(y_i) carries the reconnection's visibility and our

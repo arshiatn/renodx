@@ -82,6 +82,8 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
 #if defined(SHARC_ROOM)
         const float3 sky = SharcInput(RoomSky());
 #else
+        // [OURS until R-2383 phase 2: the sky a path meets times the shades learned from the screen (light_kept). Remix reads the
+        // scene's own sky light; the helper is not given the game's before that phase.]
         const float3 sky = SharcInput(SkyLight(direction, shade) * SkyCalibration(leaving_normal));
 #endif
         arriving += throughput * sky;
@@ -121,6 +123,8 @@ float3 CacheUpdatePath(uint2 pixel, uint3 seed, float4 registers[4], float3 came
     }
     if (vertex == SHARC_BOUNCES && (sharc_flags & SHARC_LAST_RAY) == 0u) break;
     throughput *= colour;
+    // [OURS until R-2386: a leaf or cloth passes a fixed share of the paths to its far side (SurfaceTransmittance), as the paths
+    // that read the cache do. Remix asks the hit's material, which the ray scene's records do not hold.]
     const bool through = transmittance > 0.f && Random(uint4(seed, DIM_SHARC_THROUGH + vertex * 2u)) < transmittance;
     leaving_normal = through ? -normal : normal;
     origin = LeavingOrigin(position, leaving_normal, surface_point.error_scale);
