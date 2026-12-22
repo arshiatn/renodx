@@ -442,19 +442,21 @@ inline constexpr std::array<const char*, 3> EFFECTS_MODE_WORDS = {"Off", "Automa
 }
 // The Automatic rule, the 32-bit add-on's (src/games/twattila/effect_update.hpp, its UnitRule and Automatic L1 note):
 // each walk sums the node's effect instances with the game's own slot test; the node runs parallel from AUTO_ON
-// instances on and serial again below AUTO_OFF, never below AUTO_FLOOR; a table with more slots than TABLE_SLOT_LIMIT
-// is not summed. The four numbers are that file's, measured on the 32-bit game's own parallel walk: no 64-bit number
-// exists yet. Deviations from it, ours: the state is per node (that file has one walk state: its walk has one node),
+// instances on (the test key EffectsLimit sets another number at init) and serial again below AutoOff of it, never below
+// AUTO_FLOOR; a table with more slots than TABLE_SLOT_LIMIT is not summed. The four numbers are that file's,
+// measured on the 32-bit game's own parallel walk: no 64-bit number exists yet. Deviations from it, ours: the state is per node (that file has one walk state: its walk has one node),
 // in EFFECT_NODE_LIMIT entries (one walk per node and frame and one place that builds effect nodes, so a battle has
 // few); a node beyond them leaves the flag as it is. An entry no walk used for EFFECT_NODE_STALE_WALKS walks is taken
 // again (ours: a node dies with its battle, and without it the fifth node of a session would end Automatic for good).
 // The walks counted are Automatic's own, so a stretch in Off or On ages no entry. A dead node's pointer is only
 // compared, never read; a new node at a dead one's address finds its entry and starts with its state (the threshold
-// it meets first is then AUTO_OFF, once).
+// it meets first is then the lower one, once).
 inline constexpr uint32_t TABLE_SLOT_LIMIT = 4096;
 inline constexpr uint32_t AUTO_FLOOR = 256;
 inline constexpr uint32_t AUTO_ON = 20000;
-inline constexpr uint32_t AUTO_OFF = 16000;
+inline constexpr uint32_t AUTO_LIMIT_MAX = 1000000;
+[[nodiscard]] constexpr uint32_t AutoOff(uint32_t auto_on) { return auto_on * 4 / 5; }
+static_assert(AutoOff(AUTO_ON) == 16000);  // that file's number
 inline constexpr size_t EFFECT_NODE_LIMIT = 4;
 inline constexpr uint64_t EFFECT_NODE_STALE_WALKS = 1024;
 struct EffectNode {
@@ -469,6 +471,7 @@ struct EffectWalk {
   bool change_logged = false;      // the first state change's line carries the table's capacity and the sum's time
   bool node_limit_logged = false;
   bool slot_limit_logged = false;
+  uint32_t auto_on = AUTO_ON;  // written at init, before effects_offered
   uint64_t walks = 0;  // in Automatic
   std::array<EffectNode, EFFECT_NODE_LIMIT> nodes = {};
 };
@@ -1799,6 +1802,19 @@ static void ApplyEffectsModeKey(Block* shared, int key) noexcept {
               ((key >= 0 && key <= 2) ? "" : " until the add-on's Effects on All Cores sets it"));
 }
 
+// The test key EffectsLimit at init: absent (-1) no change and no line.
+static void ApplyEffectsLimitKey(int key) noexcept {
+  if (key == -1) return;
+  if (key < static_cast<int>(AUTO_FLOOR) || key > static_cast<int>(AUTO_LIMIT_MAX)) {
+    loader->log("renodx_attila64: parallel effects: EffectsLimit=%d is not %u to %u (no change)", key, AUTO_FLOOR,
+                AUTO_LIMIT_MAX);
+    return;
+  }
+  effect_walk.auto_on = static_cast<uint32_t>(key);
+  loader->log("renodx_attila64: parallel effects: Automatic on from %u, off below %u (test key EffectsLimit)",
+              effect_walk.auto_on, AutoOff(effect_walk.auto_on));
+}
+
 // ROW_PARALLEL_EFFECTS: the walk over a scene node's effect types, once per node and frame on the game's main thread
 // (twice for a node the sky's environment bake draws again: the same sum, so no second store). Sets the game's
 // parallel flag for this walk (EffectWalk's note), then the game's walk with its own frame.
@@ -1872,7 +1888,8 @@ static ATTILA64_GAME_CALL void EffectWalkEntry(uint8_t* node, float first_float,
             instances += *reinterpret_cast<const uint32_t*>(type + EFFECT_TYPE_COUNT);
           }
         }
-        const bool parallel = (instances >= AUTO_FLOOR && instances >= (state->parallel ? AUTO_OFF : AUTO_ON));
+        const bool parallel = (instances >= AUTO_FLOOR
+                               && instances >= (state->parallel ? AutoOff(walk->auto_on) : walk->auto_on));
         if (parallel != state->parallel) {
           state->parallel = parallel;
           char first_change[64] = "";
@@ -1887,7 +1904,8 @@ static ATTILA64_GAME_CALL void EffectWalkEntry(uint8_t* node, float first_float,
           }
           loader->log((parallel ? "renodx_attila64: parallel effects: node %td on (%u instances, from %u)%s"
                                 : "renodx_attila64: parallel effects: node %td off (%u, below %u)%s"),
-                      state - walk->nodes.begin(), instances, (parallel ? AUTO_ON : AUTO_OFF), first_change);
+                      state - walk->nodes.begin(), instances,
+                      (parallel ? walk->auto_on : AutoOff(walk->auto_on)), first_change);
         }
         target = (parallel ? 1 : 0);
       } else if (capacity > TABLE_SLOT_LIMIT && !walk->slot_limit_logged) {
