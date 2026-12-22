@@ -7,11 +7,11 @@
 // (NVIDIA RTX SDKs License; build.ps1 fetches them into build\downloads\sharc at build time: not part of this file; the
 // helper's notices, credits.hpp, carry NVIDIA's sentence). A world hash grid of the light leaving surfaces (voxels
 // sharc_scene_scale's size, below), filled by sparse paths (rt_sharc_update.hlsl), merged with the frames before it
-// (rt_sharc_resolve.hlsl) and read where a Light Bounce path meets a surface the screen does not know
-// (rt_path.hlsli PathRadiance) in place of the helper's own cache (the reflections keep it: their SHaRC variant hung the
+// (rt_sharc_resolve.hlsl) and read where a Light Bounce path meets a surface
+// (rt_sharc_path.hlsli) in place of the helper's own cache (the reflections keep it: their SHaRC variant hung the
 // GPU at 4K). Its buffers sit at u6-u8 (root descriptors). A voxel holds RTX Remix's light: only what came by later bounces,
 // each hit's own light made fresh at a read [NV: dxvk-remix sharc_integrator_utilities.slangh:231-232, :300-311]
-// (SHARC_WHOLE_LIGHT: all of it). The reader does not add that light yet: with the cache on the picture is too dark until it does.
+// (SHARC_WHOLE_LIGHT: all of it).
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_HLSLI_
 
@@ -47,12 +47,14 @@ uint SharcCountedIndex(uint index) {
 #error SHARC_PROPAGATION_DEPTH is at most 3
 #endif
 
+static const float SHARC_RAY_LENGTH = 1e6f;  // metres: the update's rays and the readers' later ones end nowhere
+
 RWStructuredBuffer<SharcAccumulationData> sharc_accumulated : register(u7);
 RWStructuredBuffer<SharcPackedData> sharc_resolved : register(u8);
 
 // A voxel's size: 2^L / sharc_scene_scale m, L = clamp(floor(log2 d), 1, 511) at d m from the camera (base 2, level
 // bias 0) [NV: SHARC include\HashGridCommon.h:144-159], so between d / 2s and d / s from 2 m on (2 / s below: level 1):
-// at 10 m 0.23 m (s 35), 0.20 m (s 40), 0.16 m (s 50). A runtime constant as RTXPT's [NV: RTXPT
+// at 10 m 0.23 m (s 35), 0.20 m (s 40), 0.16 m (s 50, the default: RTX Remix's and the guide's). A runtime constant as RTXPT's [NV: RTXPT
 // Rtxpt\Sharc\SharcIntegration.cpp:133, :262; SHaRC's tunables are "configurable", SHARC AGENTS.md:305-317]:
 // rt_camera.hlsli sharc_scene_scale, Radiance Cache Detail 35 (RTXPT's, dlaa_bridge.h RT_SHARC_SCENE_SCALE) / 40 / 50.
 // SHaRC asks debug validation before a hard-coded scale (AGENTS.md:317): V35 passes before 35 ships to players.

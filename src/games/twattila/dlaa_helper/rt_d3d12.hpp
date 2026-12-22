@@ -7120,7 +7120,7 @@ class RtScene12 {
 #else
         constexpr bool probe_twin = false;
 #endif
-        // SHaRC Radiance Cache (bridge v18, with Path Tracing): its buffers at u6-u8, its update (a bounce texel of each
+        // SHaRC Radiance Cache (bridge v18, with Path Tracing): its buffers at u6-u8, its update (a render pixel of each
         // sharc_downscale x sharc_downscale) and resolve, then the paths read it (their SHaRC variant). Not the reflections: their
         // SHaRC variant hung the GPU at 4K in the harness (the 5090).
         bool sharc = sharc_path_pipeline_ && path_traced && version >= 18 && (requested & dlaa_bridge::RT_PATH_SHARC) != 0;
@@ -7717,10 +7717,10 @@ class RtScene12 {
           }
           sharc_fill_ = fill;
           // What it runs with, said once a change (a job's proof of its arm).
-          slow_report_ += std::format("{}[TW ray tracing] sharc: scale {}, frames {} / {}, a path a {} x {} block, depth {}, too bright {}, forms {}, {}",
+          slow_report_ += std::format("{}[TW ray tracing] sharc: scale {}, frames {} / {}, a path a {} x {} block, depth {}, too bright {}, forms {}, a voxel holds {}, read by a cone of {} voxels (0: the ray's footprint)",
                                       slow_report_.empty() ? "" : "\n", fill.scene_scale, fill.frames, fill.stale_frames, fill.downscale, fill.downscale,
                                       fill.depth_3 ? 3 : 2, fill.too_bright, fill.flags,
-                                      ((fill.flags & SHARC_WHOLE_LIGHT) != 0) ? "all light" : "later light alone (the picture too dark: its reader is not there yet)");
+                                      ((fill.flags & SHARC_WHOLE_LIGHT) != 0) ? "all light" : "later light", constants.sharc_cone_voxels);
         }
 #if defined(RENODX_RECORDER)
         sharc_recorded_.reset();

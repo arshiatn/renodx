@@ -19,7 +19,6 @@
 #endif
 
 static const uint SHARC_BOUNCES = 4u;        // hits after the start, the last one stored too [NV: RXi:954, :967]
-static const float SHARC_RAY_LENGTH = 1e6f;  // metres: endless, whatever the player's Light Bounce range
 
 // The render pixel whose path updates the cache from block `cell` this frame: Remix's lattice, one jitter a frame for every
 // block, the host's [NV: RXg:33-38]; SHARC_RANDOM_PIXEL: a random one of each block.

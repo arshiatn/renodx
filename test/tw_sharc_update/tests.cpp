@@ -11,17 +11,21 @@
 //    carries are closed forms too (FirstFrame, BrightFrame). Judged with the resolved means kept as 32-bit floats (sharc_wide, a
 //    copy of NVIDIA's headers): in NVIDIA's 16-bit ones a frame's change under half a
 //    step is lost, which costs 3 % where every sample is alike (A, with 100 frames kept: 0.968 for good) and nothing where they
-//    scatter (B: 0.9996). The shipped headers' readings stand beside them, not judged.
+//    scatter (B: 0.9996). So the closed room's cells (A, L, C)
+//    are judged on that copy and the others on the shipped headers too; part 2 judges the closed room on the shipped headers against
+//    Remix's order on the same ones. Every reading is printed.
 // 2. The same as RTX Remix's order: remix_order.hlsl, a second loop with its own rays and numbers, voxel by voxel: the ball
 //    with a bright spot and a hole, a closed ball whose light comes from 1/256 of it, a box with a torch and a slab (there
 //    the shipped shader with its own torch pick, no formula).
 // 3. The key of a surface point met by two rays: the update's and the reader's.
 // 4. The start pixels over 128 frames (rt_sharc_host.hpp).
-// 0. (alone) Two frames of both loops and the resolve in the box, under D3D12's debug layer with GPU-based validation: the first
+// 5. The reader (rt_sharc_path.hlsli): known light in the ball with a voxel's answer drawn by a coin, the update's own voxels read
+//    by the shipped gates, both gates ray by ray.
+// 0. (alone) Two frames of both loops, the resolve and the reader in the box, under D3D12's debug layer with GPU-based validation: the first
 //    run of a changed shader. No message.
 // Each of `faults` must fail the cell named.
 // tests.exe <repository> <folder of dxcompiler.dll> <RTXDI Include> <SHaRC include> <scratch folder> [part 3's triangles, nine
-// floats each; -: made up over a battlefield's size] [parts, all: 1234]
+// floats each; -: made up over a battlefield's size] [parts, all: 12345]
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -60,6 +64,7 @@ constexpr float LENS_X = 1.f;  // the picture's half width at 1 m
 constexpr float LENS_Y = 0.5625f;
 constexpr float RADIUS = 5.f;
 constexpr uint32_t PATH_LOCAL_LIGHTS = 8192;  // rt_path.hlsli's
+constexpr uint32_t PATH_AMBIENT = 262144;
 
 int failures = 0;
 bool Report(bool passed, const std::string& what) {
@@ -285,16 +290,15 @@ class Cache {
     update_ = update;
     resolve_ = resolve;
     const std::array<float, 16> view = {1.f / LENS_X, 0.f, 0.f, 0.f, 0.f, 1.f / LENS_Y, 0.f, 0.f, 0.f, 0.f, 0.f, 0.1f, 0.f, 0.f, 1.f, 0.f};
+    tables_ = {{"sharc_keys", {.resource = buffers_[0].Get(), .elements = ENTRIES, .stride = 8}},
+               {"sharc_accumulated", {.resource = buffers_[1].Get(), .elements = ENTRIES, .stride = 16}},
+               {"sharc_resolved", {.resource = buffers_[2].Get(), .elements = ENTRIES, .stride = strides_[2]}},
+               {"position_pool", {.resource = scene_->positions.Get(), .elements = scene_->words}},
+               {"records", {.resource = records_.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT}},
+               {"light_kept", {.resource = kept_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .elements = 5}},
+               {"sun", {.resource = sun_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT}}};
     for (gpu::Pass* pass : {update, resolve}) {
-      gpu_->Bind(pass,
-                 {{"sharc_keys", {.resource = buffers_[0].Get(), .elements = ENTRIES, .stride = 8}},
-                  {"sharc_accumulated", {.resource = buffers_[1].Get(), .elements = ENTRIES, .stride = 16}},
-                  {"sharc_resolved", {.resource = buffers_[2].Get(), .elements = ENTRIES, .stride = strides_[2]}},
-                  {"position_pool", {.resource = scene_->positions.Get(), .elements = scene_->words}},
-                  {"records", {.resource = records_.Get(), .format = DXGI_FORMAT_R32G32B32A32_UINT}},
-                  {"light_kept", {.resource = kept_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .elements = 5}},
-                  {"sun", {.resource = sun_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT}}},
-                 scene_->tlas->GetGPUVirtualAddress());
+      gpu_->Bind(pass, tables_, scene_->tlas->GetGPUVirtualAddress());
       gpu_->Set(pass, "Settings", "width", WIDTH);
       gpu_->Set(pass, "Settings", "height", HEIGHT);
       gpu_->Set(pass, "Settings", "light_size", TORCH_SIZE);
@@ -318,6 +322,11 @@ class Cache {
       gpu_->Set(pass, "Own", "own_torch_size", TORCH_SIZE);
     }
     Light(room);
+  }
+  // A pass with tables of its own beside the cache's.
+  void BindMore(gpu::Pass* pass, gpu::Views more) {
+    more.insert(tables_.begin(), tables_.end());
+    gpu_->Bind(pass, more, scene_->tlas->GetGPUVirtualAddress());
   }
   void Light(const Room& room) {
     gpu_->Set(update_, "Room", "room_axis", SPOT_AXIS);
@@ -382,6 +391,7 @@ class Cache {
   ComPtr<ID3D12Resource> sun_;
   ComPtr<ID3D12Resource> kept_;
   ComPtr<ID3D12Resource> records_;
+  gpu::Views tables_;
   gpu::Pass* update_ = nullptr;
   gpu::Pass* resolve_ = nullptr;
 };
@@ -440,7 +450,7 @@ int main(int argc, char** argv) {
   const std::string sharc = argv[4];
   const std::string scratch = argv[5];
   const std::string triangles_file = (argc > 6) ? argv[6] : "-";
-  const std::string parts = (argc > 7) ? argv[7] : "1234";
+  const std::string parts = (argc > 7) ? argv[7] : "12345";
   const std::string helper = repository + "\\src\\games\\twattila\\dlaa_helper";
   const std::string own = repository + "\\test\\tw_sharc_update";
   const bool validated = parts == "0";
@@ -501,6 +511,16 @@ int main(int argc, char** argv) {
       for (uint32_t step = 0; step < 2; ++step) cache.Frame(step);
       std::printf("the box after 2 frames: %zu voxels, light %.3f\n", cache.Read().size(), Mean(cache.Read()));
     }
+    gpu::Pass reader = gpu.Compile(own + "\\reader.hlsl", "main", {"-T", "cs_6_6", "-I", helper, "-I", rtxdi, "-I", sharc, "-D", "SHARC", "-D", "SHARC_QUERY=1"});
+    const ComPtr<ID3D12Resource> read = gpu.Buffer(256 * 256 * 16);
+    cache.Start(&reader, &resolve, {}, REMIX);
+    cache.BindMore(&reader, {{"reader_sums", {.resource = read.Get(), .elements = 256 * 256, .stride = 16}}, {"reader_rays", {.resource = read.Get(), .elements = 256 * 256, .stride = 16}}});
+    gpu.Set(&reader, "Paths", "bounce_width", 256u);
+    gpu.Set(&reader, "Paths", "bounce_height", 256u);
+    gpu.Set(&reader, "Paths", "path_bounces", 2u);
+    gpu.Set(&reader, "Reader", "reader_colour", 0.5f);
+    gpu.Dispatch(&reader, 32, 32, 1);
+    gpu.Finish();
     ComPtr<ID3D12InfoQueue> queue;
     if (FAILED(gpu.device.As(&queue))) gpu::Fail("no message queue");
     const UINT64 count = queue->GetNumStoredMessages();
@@ -700,15 +720,24 @@ int main(int argc, char** argv) {
     open_used = &open_cache;
     resolve_used = &resolve;
     gpu::Pass shipped_3 = update_of({}, RTXPT.depth, true);
+    // The closed room's cells are part 2's to judge here (A) or the 32-bit copy's.
+    const auto shipped_line = [](char cell, const Reading& reading, const std::string& program) {
+      const std::string text = "NVIDIA's own headers, " + program + Text(cell, reading);
+      if (cell == 'A' || cell == 'L' || cell == 'C') {
+        std::printf("not judged: %s\n", text.c_str());
+      } else {
+        Report(Within(cell, reading), text);
+      }
+    };
     for (const char cell : std::string("AFBLKC")) {
       Numbers numbers = REMIX;
       if (cell == 'C') {
         numbers.flags = SHARC_WHOLE_LIGHT;
         numbers.too_bright = 0.f;
       }
-      std::printf("not judged, NVIDIA's 16-bit means: RTX Remix's numbers, %s\n", Text(cell, read_cell(cell, &shipped, numbers)).c_str());
+      shipped_line(cell, read_cell(cell, &shipped, numbers), "RTX Remix's numbers, ");
     }
-    for (const char cell : std::string("AFBL")) std::printf("not judged, NVIDIA's 16-bit means: RTXPT's numbers, %s\n", Text(cell, read_cell(cell, &shipped_3, RTXPT)).c_str());
+    for (const char cell : std::string("AFBL")) shipped_line(cell, read_cell(cell, &shipped_3, RTXPT), "RTXPT's numbers, ");
     std::printf("[%.1f s]\n", seconds());
   }
 
@@ -732,6 +761,7 @@ int main(int argc, char** argv) {
         {"the ball with a spot of 1/64 and a hole", &open_cache, &shipped, room_b, {300}, 1000.0, 0.005, 8},
         {"the box with a torch and a slab", &box_cache, &own_light, {.base = 0.f}, {300}, 1000.0, 0.005, 8},
         {"the box, its torch a point", &box_cache, &own_light, {.base = 0.f}, {300}, 1000.0, 0.005, 8, true},
+        {"the closed ball, every wall alike", &closed_cache, &shipped, room_a, {900}, 1000.0, 0.005, 8},
         {"the closed ball lit from 1/256, 0.1 elsewhere", &closed_cache, &shipped, {.spot_cosine = SpotCosine(closed, 1.0 / 256), .bright = 256.f, .base = 0.1f}, {100, 300, 900}, 10000.0, 0.05, 24},
     };
     struct Sum {
@@ -855,6 +885,211 @@ int main(int argc, char** argv) {
         Report(equal >= 0.999 && pairs[0] > 5000, text);
       }
     }
+  }
+
+  if (parts.find('5') != std::string::npos) {
+    // The shipped reader, `changes` made in its text (each once).
+    std::ifstream path_file(helper + "\\rt_sharc_path.hlsli", std::ios::binary);
+    std::string reader_text((std::istreambuf_iterator<char>(path_file)), std::istreambuf_iterator<char>());
+    std::erase(reader_text, '\r');
+    using Changes = std::vector<std::pair<std::string, std::string>>;
+    const auto reader_of = [&](const Changes& changes, bool wide) {
+      std::string text = reader_text;
+      for (const auto& [from, to] : changes) {
+        const size_t at = text.find(from);
+        if (at == std::string::npos || text.find(from, at + 1) != std::string::npos) gpu::Fail("not once in rt_sharc_path.hlsli: " + from);
+        text.replace(at, from.size(), to);
+      }
+      const std::string folder = std::format("{}\\reader_{}", scratch, variants++);
+      CreateDirectoryA(folder.c_str(), nullptr);
+      std::ofstream(folder + "\\rt_sharc_path.hlsli", std::ios::binary) << text;
+      CopyFileA((helper + "\\rt_path.hlsli").c_str(), (folder + "\\rt_path.hlsli").c_str(), FALSE);
+      CopyFileA((own + "\\reader.hlsl").c_str(), (folder + "\\reader.hlsl").c_str(), FALSE);
+      return gpu.Compile(folder + "\\reader.hlsl", "main", {"-T", "cs_6_6", "-I", helper, "-I", rtxdi, "-I", wide ? sharc_wide : sharc, "-I", own, "-D", "SHARC", "-D", "SHARC_QUERY=1"});
+    };
+    const Scene far_scene = BuildScene(&gpu, [&] {
+      std::vector<Triangle> triangles = closed.triangles;
+      for (Triangle& triangle : triangles) {
+        for (Vector& corner : triangle) corner = {corner[0] * 12.f, corner[1] * 12.f, corner[2] * 12.f};
+      }
+      return triangles;
+    }());
+    Cache far_cache(&gpu, &far_scene, false);
+    constexpr uint32_t READ_WIDTH = 1920;
+    constexpr uint32_t READ_HEIGHT = 1080;
+    constexpr uint32_t PIXELS = READ_WIDTH * READ_HEIGHT;
+    const ComPtr<ID3D12Resource> sums = gpu.Buffer(uint64_t{PIXELS} * 16);
+    const ComPtr<ID3D12Resource> rays = gpu.Buffer(uint64_t{PIXELS} * 16);
+    const ComPtr<ID3D12Resource> nothing = gpu.Buffer(uint64_t{PIXELS} * 16);
+    struct Read {
+      uint32_t bounces = 0;
+      float first_colour = 1.f;
+      float sky = 2.f;
+      bool ambient = true;  // the first ray's sky is the path's
+      Numbers numbers = REMIX;
+      float cone = 0.f;
+      bool lobes = false;
+      int frames = 32;
+      Room room = {};
+    };
+    // The mean light the reader brings to the wall over `read.frames`, `cache`'s voxels as they are.
+    const auto read_light = [&](Cache* cache, gpu::Pass* reader, const Read& read) {
+      cache->Start(reader, reader, read.room, read.numbers);
+      const std::array<std::array<float, 4>, 5> kept = {{{read.sky, read.sky, read.sky, 1.f}, {0.f, 0.f, 0.f, 1.f}, {}, {0.5f, 0.5f, 0.5f, 1.f}, {}}};
+      const ComPtr<ID3D12Resource> kept_light = gpu.Buffer(sizeof(kept));
+      gpu.Write(kept_light.Get(), kept.data(), sizeof(kept));
+      cache->BindMore(reader, {{"light_kept", {.resource = kept_light.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .elements = 5}},
+                               {"reader_sums", {.resource = sums.Get(), .elements = PIXELS, .stride = 16}},
+                               {"reader_rays", {.resource = rays.Get(), .elements = PIXELS, .stride = 16}}});
+      gpu.Set(reader, "Paths", "bounce_width", READ_WIDTH);
+      gpu.Set(reader, "Paths", "bounce_height", READ_HEIGHT);
+      gpu.Set(reader, "Paths", "path_bounces", read.bounces);
+      gpu.Set(reader, "Paths", "path_flags", read.ambient ? PATH_AMBIENT : 0u);
+      gpu.Set(reader, "Paths", "bounce_range", 50.f);
+      gpu.Set(reader, "Paths", "sharc_cone_voxels", read.cone);
+      gpu.Set(reader, "Reader", "reader_colour", read.first_colour);
+      gpu.Set(reader, "Reader", "reader_lobes", read.lobes ? 1u : 0u);
+      gpu.list->CopyBufferRegion(sums.Get(), 0, nothing.Get(), 0, uint64_t{PIXELS} * 16);
+      gpu.Execute();
+      for (int step = 0; step < read.frames; ++step) {
+        gpu.Set(reader, "Settings", "frame", frame++);
+        gpu.Dispatch(reader, READ_WIDTH / 8, READ_HEIGHT / 8, 1);
+        gpu.Execute();
+      }
+      double light = 0.0;
+      double paths = 0.0;
+      for (const std::array<float, 4>& pixel : gpu.Read<std::array<float, 4>>(sums.Get(), PIXELS)) {
+        light += pixel[0];
+        paths += pixel[3];
+      }
+      return light / std::max(paths, 1.0);
+    };
+    // Light 1 at every hit, a voxel's later light 1 at a share g of them, walls of 0.5, the ball's hole with a sky of 2.
+    constexpr double G = 0.6;
+    const auto known_light = [&](uint32_t bounces, bool ambient) {
+      double light = 0.0;
+      double alive = 1.0;
+      for (uint32_t vertex = 0; vertex <= bounces + 1; ++vertex) {
+        const double met = (vertex <= bounces) ? 1.0 + G : 2.0 * G;
+        light += alive * (((vertex == 0 && !ambient) ? 0.0 : s * 2.0) + ((1.0 - s) * met));
+        alive *= (1.0 - s) * (1.0 - G) * 0.5;
+      }
+      return light;
+    };
+    const std::string own_call = "UnseenLight(LeavingOrigin(position, normal, surface_point.error_scale), LeavingOrigin(position, -normal, surface_point.error_scale), normal, colour,\n                              transmittance, uint4(seed, frame, DIM_PATH_LIGHTS + path * 32u + vertex * 2u))";
+    const std::string cache_call = "CacheRead(position, normal, ray_length, cone, SharcDemodulation(colour), light_there)";
+    const std::string lookup = "  return SharcGetCachedRadiance(Sharc(), MakeSharcHit(position, normal, 0.f, demodulation), light_there, false);\n";
+    const std::string take = "    if (known) radiance += throughput * light_there;\n";
+    const std::string sky_call = "if (EscapedSky(throughput, vertex, origin, direction, range, sky_calibration, leaving_normal, KeptShade(), sky)) radiance += sky;";
+    const std::string whole = "    if (known && (sharc_flags & SHARC_WHOLE_LIGHT) != 0u) break;\n";
+    const std::string later_rays = "ray.TMax = (vertex == 0u) ? range : SHARC_RAY_LENGTH;";
+    const Changes coin = {{own_call, "1.f"}, {cache_call, std::format("(light_there = 1.f, Random(uint4(seed, frame, 4050u + vertex)) < {}f)", G)}};
+    const auto also = [](Changes changes, const Changes& more) {
+      changes.insert(changes.end(), more.begin(), more.end());
+      return changes;
+    };
+    gpu::Pass coin_reader = reader_of(coin, false);
+    const auto judge = [&](Cache* cache, gpu::Pass* reader, const Read& read, double known, double bar, const std::string& fault, const std::string& what) {
+      const double value = read_light(cache, reader, read);
+      // `known` 0: nothing may arrive.
+      const double off = (known == 0.0) ? value : (value / known) - 1.0;
+      const std::string text = std::format("{}: {:.4f}, known {:.4f} ({:+.2f} %)", what, value, known, 100 * off);
+      Report((std::abs(off) <= bar) == fault.empty(), fault.empty() ? "the reader, " + text : "fault \"" + fault + "\" caught: " + text);
+    };
+    for (uint32_t bounces = 0; bounces < 3; ++bounces) {
+      for (const float first_colour : {1.f, 0.35f, 0.1f}) {
+        judge(&open_cache, &coin_reader, {.bounces = bounces, .first_colour = first_colour}, known_light(bounces, true), 0.005, "", std::format("{} bounces, first colour {}", bounces, first_colour));
+      }
+    }
+    judge(&open_cache, &coin_reader, {.ambient = false}, known_light(0, false), 0.005, "", "the first ray's sky the game's");
+    const auto coin_fault = [&](const std::string& name, const Changes& changes, const Read& read) {
+      gpu::Pass reader = reader_of(also(coin, changes), false);
+      judge(&open_cache, &reader, read, known_light(read.bounces, read.ambient), 0.005, name, std::format("{} bounces, first colour {}", read.bounces, read.first_colour));
+    };
+    coin_fault("the extra hit not lit", {{"if (vertex > PATH_BOUNCES && !known) break;", "if (vertex > PATH_BOUNCES) break;"}}, {});
+    for (uint32_t bounces = 0; bounces < 3; ++bounces) coin_fault("a cached hit not lit fresh", {{whole, "    if (known) break;\n"}}, {.bounces = bounces});
+    const std::string boost = "(roulette_ended ? 1.f : roulette_boost)";
+    coin_fault("the boost on the cached light", {{take, "    if (known) radiance += throughput * " + boost + " * light_there;\n"}}, {.first_colour = 0.1f});
+    coin_fault("the boost on the sky", {{"radiance += sky;", "radiance += sky * " + boost + ";"}}, {.first_colour = 0.1f});
+    coin_fault("the first ray's sky counted beside the game's", {{sky_call, "radiance += throughput * KeptShade();"}}, {.ambient = false});
+    {
+      const Changes dark = {{own_call, "0.f"}, {cache_call, "false"}};
+      gpu::Pass far_reader = reader_of(dark, false);
+      judge(&far_cache, &far_reader, {.bounces = 1, .frames = 4}, 0.0, 0.0, "", "a closed ball of 60 m, no light in it, a sky of 2 around it");
+      gpu::Pass short_rays = reader_of(also(dark, {{later_rays, "ray.TMax = (vertex == 0u) ? range : bounce_range;"}}), false);
+      judge(&far_cache, &short_rays, {.bounces = 1, .frames = 4}, 0.0, 0.0, "the later rays end at 50 m", "that ball");
+    }
+
+    // The update's own cache read by the shipped gate and lookup: own light 1, walls of 0.5: 1 + the voxels' later light arrives.
+    gpu::Pass wide_resolve = gpu.Compile(helper + "\\rt_sharc_resolve.hlsl", "main", {"-T", "cs_6_6", "-I", rtxdi, "-I", sharc_wide, "-D", "SHARC"});
+    gpu::Pass wide_update = update_of({}, REMIX.depth, true, true);
+    Cache wide_closed(&gpu, &closed_scene, false, true);
+    wide_closed.Start(&wide_update, &wide_resolve, room_a, REMIX);
+    settle(&wide_closed, REMIX.settle);
+    const double later = Mean(wide_closed.Read());
+    const Changes lit = {{own_call, "1.f"}};
+    gpu::Pass real_reader = reader_of(lit, true);
+    for (const float cone : {3.5f, 0.f}) {
+      judge(&wide_closed, &real_reader, {.bounces = 2, .sky = 0.f, .cone = cone, .frames = 8}, 1.0 + later, 0.005, "", std::format("the update's own voxels ({:.4f}), gate {}", later, (cone > 0.f) ? "RTXPT's" : "Remix's"));
+    }
+    const auto real_fault = [&](const std::string& name, const std::string& changed) {
+      gpu::Pass reader = reader_of(also(lit, {{lookup, changed}}), true);
+      judge(&wide_closed, &reader, {.bounces = 2, .sky = 0.f, .cone = 3.5f, .frames = 8}, 1.0 + later, 0.005, name, "those voxels");
+    };
+    real_fault("a glow of 1 in the reader's hit", "  return SharcGetCachedRadiance(Sharc(), MakeSharcHit(position, normal, 1.f, demodulation), light_there, false);\n");
+    real_fault("the reader's normal the other way", "  return SharcGetCachedRadiance(Sharc(), MakeSharcHit(position, -normal, 0.f, demodulation), light_there, false);\n");
+    // Two colours in every voxel, their factor out of it and put back: 1 / (1 - 0.45) arrives.
+    Numbers demodulated = REMIX;
+    demodulated.flags |= SHARC_DEMODULATED;
+    demodulated.too_bright = 0.f;
+    const Room two = {.colour = 0.8f, .colour_2 = 0.1f};
+    wide_closed.Start(&wide_update, &wide_resolve, two, demodulated);
+    settle(&wide_closed, REMIX.settle);
+    const Changes coloured = also(lit, {{"struct PathCone {", "#include \"room.hlsli\"\nstruct PathCone {"}, {"HitColour(position, normal)", "RoomColour(position)"}});
+    for (const bool without : {false, true}) {
+      gpu::Pass reader = reader_of(without ? also(coloured, {{"SharcDemodulation(colour), light_there)", "1.f, light_there)"}}) : coloured, true);
+      judge(&wide_closed, &reader, {.bounces = 2, .sky = 0.f, .numbers = demodulated, .cone = 3.5f, .frames = 8, .room = two}, 1.0 / 0.55, 0.02, without ? "the reader's colour factor left out" : "", "two colours in each voxel");
+    }
+
+    // Both gates, ray by ray: light 1 is an answer at the first hit. The expected answers in double.
+    const auto expected = [](double length, double density, double roughness, double depth, bool by_cone, double voxel) {
+      const double pixel = std::atan(2.0 * LENS_Y / HEIGHT);
+      const double angle = std::min(pixel + (0.6 * std::acos(std::max(-1.0, 1.0 - (1.0 / (2.0 * std::numbers::pi * density))))), 2.0 * std::numbers::pi);
+      const double alpha = std::pow(std::min(roughness, 0.99), 2);
+      const double reach = by_cone ? ((depth * pixel) + (angle * length)) / 3.5 : length * std::sqrt(0.5 * alpha * alpha / (1.0 - (alpha * alpha)));
+      return std::min(length / std::numbers::sqrt3, reach) / voxel;  // over 1: it may read
+    };
+    const Changes answers = {{own_call, "0.f"}, {lookup, "  light_there = 1.f;\n  return true;\n"}};
+    const std::string before = "  return ScatteredCone(cone, density, roughness);\n";
+    for (const bool late : {false, true}) {
+      gpu::Pass reader = reader_of(late ? also(answers, {{before, "  return cone;\n"}}) : answers, false);
+      for (const bool by_cone : {true, false}) {
+        for (const bool lobes : {false, true}) {
+          read_light(&closed_cache, &reader, {.sky = 0.f, .cone = by_cone ? 3.5f : 0.f, .lobes = lobes, .frames = 1});
+          size_t checked = 0;
+          size_t passed = 0;
+          size_t wrong = 0;
+          for (const std::array<float, 4>& ray : gpu.Read<std::array<float, 4>>(rays.Get(), PIXELS)) {
+            if (ray[1] <= 0.f || ray[1] > 100.f) continue;
+            const double margin = expected(ray[1], ray[2], ray[3], RADIUS, by_cone, 4.0 / SCALE);
+            if (std::abs(margin - 1.0) < 0.002) continue;
+            ++checked;
+            passed += (margin > 1.0) ? 1 : 0;
+            wrong += ((ray[0] == 1.f) != (margin > 1.0)) ? 1 : 0;
+          }
+          const std::string text = std::format("{} gate, {} starts: {} of {} rays answered other than expected, {:.1f} % may read", by_cone ? "RTXPT's" : "Remix's", lobes ? "lobes'" : "matte", wrong, checked,
+                                               100.0 * static_cast<double>(passed) / static_cast<double>(std::max<size_t>(checked, 1)));
+          Report((wrong == 0 && checked > 1000 && passed > 0 && passed < checked) != late, late ? "fault \"the scatter's angle not there before the ray\" caught: " + text : text);
+        }
+      }
+    }
+    // The share of matte rays the cone gate lets through, by the ray's length in voxels.
+    for (const auto& [length, share] : {std::pair{1.8, 0.0}, {3.0, 0.13}, {4.0, 0.32}, {5.0, 0.68}, {6.0, 1.0}}) {
+      int passed = 0;
+      for (int draw = 0; draw < 10000; ++draw) passed += (expected(length, std::sqrt((draw + 0.5) / 10000) / std::numbers::pi, 1.0, 0.0, true, 1.0) > 1.0) ? 1 : 0;
+      Report(std::abs((passed / 10000.0) - share) <= 0.015, std::format("matte rays of {} voxels: {:.1f} % read, known {:.0f} %", length, passed / 100.0, 100 * share));
+    }
+    std::printf("[%.1f s]\n", seconds());
   }
 
   if (parts.find('4') != std::string::npos) {
