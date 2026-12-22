@@ -64,6 +64,9 @@
 //    the ground. Unmarked (1): each start where the pixel is. In both arms MUTANT_GROUND_START_RAISED (up, not down),
 //    MUTANT_GROUND_START_ALL (the slab taken as ground) and MUTANT_GROUND_START_HALF_GAP (the board's foot taken as ground) must
 //    fail.
+// 13. rt_d3d12.hpp's text alone: each of the three lists whose passes start at a pixel (the trace's, the paths', the DI's) binds
+//    the traced corners those starts read (ROOT_POSITIONS) beside the scene; a root descriptor left unset is any address, and the
+//    trace's reset the card (12-22). CONTROL: the text without the trace's binding must fail.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -2287,6 +2290,29 @@ int main(int argc, char** argv) {
                   camera_way != 0 ? "NVIDIA's" : "straight below", control != nullptr ? L", CONTROL " : L"", control != nullptr ? control : L"", wrong, PLACES * SIDE * 2);
       if (!holds) ++failures;
     }
+  }
+
+  // 13. The corners' root descriptor beside the scene's, in the text.
+  {
+    std::ifstream file(repository + "\\src\\games\\twattila\\dlaa_helper\\rt_d3d12.hpp");
+    const std::string source((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    const std::string corners = "SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());";
+    const auto bound = [&](const std::string& text) {
+      size_t lists = 0;
+      for (const char* scene : {"(ROOT_SCENE, scene_address);", "(ROOT_SCENE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());",
+                                "(ROOT_SCENE, decided.scene);"}) {
+        const size_t at = text.find(scene);
+        if (at != std::string::npos && text.find(scene, at + 1) == std::string::npos && text.find(corners, at) < at + 500) ++lists;
+      }
+      return lists;
+    };
+    std::string without = source;
+    const size_t trace = without.find("(ROOT_SCENE, scene_address);");
+    const size_t binding = without.find(corners, trace);
+    if (trace != std::string::npos && binding != std::string::npos) without.erase(binding, corners.size());
+    const bool holds = bound(source) == 3 && bound(without) == 2;
+    std::printf("%s 13 the traced corners bound beside the scene: %zu of 3 lists; CONTROL without the trace's: %zu\n", holds ? "PASS" : "FAIL", bound(source), bound(without));
+    if (!holds) ++failures;
   }
 
   std::printf("%s\n", (failures == 0) ? "ALL PASSED" : "SOME FAILED");
