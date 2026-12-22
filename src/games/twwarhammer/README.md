@@ -475,6 +475,8 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twwarhammer.add
 - PsychoV31's Gamut Compression works between 0 and 1; Video Dithering does nothing at Output SDR.
 - A new player starts in HDR (PsychoV35), as Reset; Highlight Hue Shift starts at 1.
 - One tone mapper read the bloom blocky in HDR (t09).
+- Proven offline: test/tw_dead_units (the hook run on the game's own code), test/tw_warhammer_shaders on the graphics card (parts
+  7, 9, 19, 20, 33, 36, 37).
 - Check in game: below 100% unit markers behind a hill; Dead Unit Detail at 0.10x after a fight (ReShade.log: "dead units
   patched").
 

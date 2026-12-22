@@ -447,6 +447,8 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twwarhammer2.ad
 - PsychoV31's Gamut Compression works between 0 and 1; Video Dithering does nothing at Output SDR.
 - The Depth of Field slider also works on the four tone mappers with the game's own blur in them.
 - Under GT-VBAO the game's unused depth pass is left out (0xF1CE6943 runs the game's own bytes otherwise).
+- Proven offline: test/tw_dead_units (the hook run on the game's own code), test/tw_warhammer_shaders on the graphics card (parts
+  33, 36, 37).
 - Check in game: below 100% unit markers behind a hill; Dead Unit Detail at 0.10x after a fight (ReShade.log: "dead units
   patched").
 
@@ -705,7 +707,7 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twwarhammer2.ad
 - Ambient occlusion black after loading / afterimage (ATN's AO and pixel traces): at ATN's settings the blur
   (0xC7B1F6F7) never runs and the lighting reads the collect's output, which the addon skipped. The Visibility Bitmask
   is the collect's now (twwarhammer3/line_sweep_bitmask.hlsli, 32 x 32 groups, inv_projection at c17 of the sweep's
-  camera still bound at b0) from this frame's depth: the depth downsample (0xF1CE6943, replaced with the game's code)
+  camera still bound at b0) from this frame's depth: the depth downsample (0xF1CE6943, the game's own bytes)
   has its input kept (line_sweep_ao KeepComputeDepth / KeepComputeCamera, bound at t2 / b0); the game's collect until
   then. The blur is the game's again (its replacement removed).
 - Watch graphics values (10 s) button: hardware data breakpoints on 4 engine values in every game thread
