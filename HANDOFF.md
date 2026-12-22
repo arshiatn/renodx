@@ -1383,6 +1383,7 @@
 - [x] 12-22 05:5x: R-2380: NVIDIA's light cache: step 1 with its host half built and tested, step 2 started; R-2378: denoiser joined with torches and bounce light in one helper build; its fix round is still running; R-2041: last proofs of the sea shadows pass on the card, one review running; R-2386: fires as lights: module reviewed, wiring text and cost being fixed Owner: coord.
 - [x] 12-22 05:5x: R-2609: both sides are wrong: bounce light and reflection rays pass through leaves since late October (trees and the ground under them too bright, crowns missing in reflections), and the stored sun pictures are too dark on leaves; three fixes started; R-2401: two stored sun pictures are being made again, corrected on plants Owner: coord.
 - [x] 12-22 06:0x: R-2377: bounce light in NVIDIA's form passed its last review; it merges together with torches and denoiser; R-2381: motion with depth also replaces our own test for moving bodies in the bounce light with RTX Remix's rule; tests 14 and 15 of the bounce light are its gate Owner: coord.
+- [x] 12-22 06:1x: R-2041: step 6 (each shader's shadow read has its own rule) passed its last review; it goes into the joint build now; R-2409: the two battle waters move to the whole sun together with step A4; where the water has no shadow of its own yet it stays lit Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
