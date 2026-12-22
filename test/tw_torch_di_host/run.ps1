@@ -1,0 +1,133 @@
+# Path-Traced Torch Light's host half (tests.cpp): the light draws' callbacks, the asks and what is bound, frame by frame, amd64.
+# Needs a twattila build's include folder (the add-on's embedded shaders): -Include, by default build\twattila.include.
+# -External: a checkout's external folder (a worktree's submodules can be empty). -BuildOnly: compile, do not run.
+# The headers it tests are copied with each mutant's line edited in place (found exactly once, else the run stops): the line as
+# it ships unless tw_host_mutant names that mutant, so one program holds them all.
+# The run is on the GPU, under a shared ticket of tools\tw's GPU lock (-NoLock: the caller already holds it), never on the
+# software device.
+param([string]$Include = '', [string]$External = '', [switch]$NoLock, [switch]$BuildOnly)
+$ErrorActionPreference = 'Stop'
+$repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
+if ($External -eq '') { $External = Join-Path $repairRoot 'external' }
+$twattila = Join-Path $repairRoot 'src\games\twattila'
+# Test programs only in the maintainer's excluded folder.
+$testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_torch_di_host'
+$copies = Join-Path $testBuild 'copies\src\games\twattila'
+New-Item -ItemType Directory -Force -Path $copies | Out-Null
+
+# N: the mutant's number; Gate: the index in tests.cpp's GATES that has to fail; $n in Edit: the line as it ships unless mutant n runs.
+$mutants = @(
+  @{ N = 1; Gate = 13; File = 'anti_aliasing.hpp'; What = 'a copy over the game''s depth copy not seen'
+     Anchor = '} else if (dest.handle == depth_copy.load(std::memory_order_relaxed)) {'
+     Edit = '} else if (dest.handle == depth_copy.load(std::memory_order_relaxed) && tw_host_mutant != 1) {' },
+  @{ N = 2; Gate = 0; File = 'anti_aliasing.hpp'; What = 'any texture taken for the depth copy'
+     Anchor = 'if (copy == nullptr || reinterpret_cast<uintptr_t>(copy) != internal::depth_copy.load(std::memory_order_relaxed)) return nullptr;'
+     Edit = 'if (copy == nullptr || (reinterpret_cast<uintptr_t>(copy) != internal::depth_copy.load(std::memory_order_relaxed) && tw_host_mutant != 2)) return nullptr;' },
+  @{ N = 3; Gate = 6; File = 'rt_core.hpp'; What = 'b9 without the DI bit'; Anchor = '| (di_ask ? 2u : 0u))};'
+     Edit = '| ((di_ask && tw_host_mutant != 3) ? 2u : 0u))};' },
+  @{ N = 4; Gate = 6; File = 'rt_core.hpp'; What = 'b9 without the ratio bit'; Anchor = 'std::bit_cast<float>((light_ratio ? 1u : 0u)'
+     Edit = 'std::bit_cast<float>(((light_ratio && tw_host_mutant != 4) ? 1u : 0u)' },
+  @{ N = 5; Gate = 2; File = 'rt_core.hpp'; What = 'the trace request without the flag'; Anchor = '.di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u),'
+     Edit = '.di_flags = ((di_ask && tw_host_mutant != 5) ? dlaa_bridge::RT_DI_LIGHTS : 0u),' },
+  @{ N = 6; Gate = 5; File = 'rt_core.hpp'; What = 'a refused trace counted as asked'; Anchor = 'runtime.di_frame = ((traced && di_ask) ?'
+     Edit = 'runtime.di_frame = (((traced || tw_host_mutant == 6) && di_ask) ?' },
+  @{ N = 7; Gate = 3; File = 'rt_core.hpp'; What = 'the later light draws of a refused frame bound'
+     Anchor = '|| internal::runtime.lights_back_frame == internal::runtime.frame) {'
+     Edit = '|| (internal::runtime.lights_back_frame == internal::runtime.frame && tw_host_mutant != 7)) {' },
+  @{ N = 8; Gate = 4; File = 'rt_core.hpp'; What = 'the refused draw''s mask left bound'
+     Anchor = "runtime.lights_back_frame = runtime.frame;`n    UnbindLocalLights(native);"
+     Edit = "runtime.lights_back_frame = runtime.frame;`n    if (tw_host_mutant != 8) UnbindLocalLights(native);" },
+  @{ N = 9; Gate = 4; File = 'rt_core.hpp'; What = 'the refused frame not noted'; Anchor = '    runtime.lights_back_frame = runtime.frame;'
+     Edit = '    if (tw_host_mutant != 9) runtime.lights_back_frame = runtime.frame;' },
+  @{ N = 10; Gate = 9; File = 'rt_core.hpp'; What = 'a feature ended after the ask: the lights not given back'; Anchor = 'bool lights_back = asked;'
+     Edit = 'bool lights_back = asked && tw_host_mutant != 10;' },
+  @{ N = 11; Gate = 9; File = 'rt_core.hpp'; What = 'a feature ended after the ask: the draw left alone'; Anchor = 'if (!on && !asked) return false;'
+     Edit = 'if (!on && (!asked || tw_host_mutant == 11)) return false;' },
+  @{ N = 12; Gate = 12; File = 'rt_core.hpp'; What = 'a deferred context taken'
+     Anchor = "auto* native = internal::NativeContext(cmd_list);`n  if (native == nullptr) return on;"
+     Edit = "auto* native = (tw_host_mutant == 12) ? reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native()) : internal::NativeContext(cmd_list);`n  if (native == nullptr) return on;" },
+  @{ N = 13; Gate = 2; File = 'rt_core.hpp'; What = 'the trace''s depth not handed on'; Anchor = 'asked, runtime.trace_depth.Get(),'
+     Edit = 'asked, (tw_host_mutant == 13 ? nullptr : runtime.trace_depth.Get()),' },
+  @{ N = 14; Gate = 2; File = 'torch_di_host.hpp'; What = 'the copy named its own source'; Anchor = '.stencil_copy_of = anti_aliasing::DepthCopySource(trace_depth)'
+     Edit = '.stencil_copy_of = (tw_host_mutant == 14 ? trace_depth : anti_aliasing::DepthCopySource(trace_depth))' },
+  @{ N = 15; Gate = 10; File = 'torch_di_host.hpp'; What = 'off: the light draws'' state kept'; Anchor = 'if (internal::state.objects.device != nullptr) {'
+     Edit = 'if (internal::state.objects.device != nullptr && tw_host_mutant != 15) {' },
+  @{ N = 16; Gate = 11; File = 'torch_di_host.hpp'; What = 'another device''s end taken for ours'; Anchor = 'if (internal::state.objects.device == native) {'
+     Edit = 'if (internal::state.objects.device == native || tw_host_mutant == 16) {' },
+  @{ N = 17; Gate = 11; File = 'torch_di_host.hpp'; What = 'another API''s device end taken for ours'
+     Anchor = 'if (device->get_api() != reshade::api::device_api::d3d11) return;'
+     Edit = 'if (device->get_api() != reshade::api::device_api::d3d11 && tw_host_mutant != 17) return;' },
+  @{ N = 18; Gate = 2; File = 'torch_di_host.hpp'; What = 'a request without an ask'; Anchor = '.asked = asked,'; Edit = '.asked = asked || tw_host_mutant == 18,' },
+  @{ N = 19; Gate = 7; File = 'torch_di_host.hpp'; What = 'any view taken for the main one'; Anchor = '.main_view = frame_history::MainViewport(native),'
+     Edit = '.main_view = frame_history::MainViewport(native) || tw_host_mutant == 19,' },
+  @{ N = 20; Gate = 8; File = 'torch_di_host.hpp'; What = 'an ask after a low-detail draw'; Anchor = "(logged once).`");`n      }`n      return false;"
+     Edit = "(logged once).`");`n      }`n      return tw_host_mutant == 20;" },
+  @{ N = 21; Gate = 2; File = 'torch_di_host.hpp'; What = 'the request''s width the height'; Anchor = '.width = render_size[0], .height'
+     Edit = '.width = render_size[tw_host_mutant == 21 ? 1 : 0], .height' },
+  @{ N = 22; Gate = 2; File = 'torch_di_host.hpp'; What = 'the light request without its flag'; Anchor = '.di_flags = di_flags}'
+     Edit = '.di_flags = (tw_host_mutant == 22 ? 0u : di_flags)}' },
+  @{ N = 23; Gate = 2; File = 'torch_di_host.hpp'; What = 'the light request of another frame'; Anchor = '{.frame = static_cast<uint32_t>(frame),'
+     Edit = '{.frame = static_cast<uint32_t>(frame) + (tw_host_mutant == 23 ? 1u : 0u),' },
+  @{ N = 24; Gate = 2; File = 'torch_di_host.hpp'; What = 'the draw''s shader not named'; Anchor = '.shader_hash = command.matched_shader_hash,'
+     Edit = '.shader_hash = (tw_host_mutant == 24 ? 0u : command.matched_shader_hash),' },
+  @{ N = 25; Gate = 10; File = 'rt_core.hpp'; What = 'an ask with the row off'; Anchor = 'di_ask = count != 0 && runtime.settings.torch_di &&'
+     Edit = 'di_ask = count != 0 && (runtime.settings.torch_di || tw_host_mutant == 25) &&' },
+  @{ N = 26; Gate = 10; File = 'rt_core.hpp'; What = 'an ask without Ray Reconstruction'
+     Anchor = "dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.options.torch_di`n             && host.torch_di_ask"
+     Edit = "(dlaa_bridge::bridge.reconstructing || tw_host_mutant == 26) && (dlaa_bridge::bridge.options.torch_di || tw_host_mutant == 27)`n             && host.torch_di_ask" },
+  @{ N = 27; Gate = 10; What = 'an ask without the set' },
+  @{ N = 28; Gate = 9; File = 'rt_core.hpp'; What = 'the light draw''s own test of Ray Reconstruction'
+     Anchor = "&& runtime.settings.torch_di && dlaa_bridge::bridge.reconstructing`n                  && dlaa_bridge::bridge.options.torch_di;"
+     Edit = "&& runtime.settings.torch_di && (dlaa_bridge::bridge.reconstructing || tw_host_mutant == 28)`n                  && dlaa_bridge::bridge.options.torch_di;" },
+  @{ N = 29; Gate = 3; File = 'rt_core.hpp'; What = 'the refusal ignored'; Anchor = "  if (lights_back) {`n"; Edit = "  if (lights_back && tw_host_mutant != 29) {`n" },
+  @{ N = 30; Gate = 15; File = 'rt_core.hpp'; What = 'the list cut anywhere'; Anchor = "    if (!di_ask) {`n      const auto best"
+     Edit = "    if (!di_ask || tw_host_mutant == 30) {`n      const auto best" },
+  @{ N = 31; Gate = 15; File = 'rt_core.hpp'; What = 'lights at one place told by reach with both rows on'; Anchor = 'count, light_ratio,'
+     Edit = 'count, light_ratio && tw_host_mutant != 31,' },
+  @{ N = 32; Gate = 15; File = 'rt_core.hpp'; What = 'an ask without a list'; Anchor = 'di_ask = !picked.empty();'; Edit = 'di_ask = !picked.empty() || tw_host_mutant == 32;' },
+  @{ N = 33; Gate = 16; File = 'rt_scene.hpp'; What = 'both torch lights at once'
+     Anchor = '!TorchDiOn(sliders, feature_settings::AaSettings(aa).ray_reconstruction),'
+     Edit = '(tw_host_mutant == 33 || !TorchDiOn(sliders, feature_settings::AaSettings(aa).ray_reconstruction)),' }
+)
+$utf8 = New-Object System.Text.UTF8Encoding $false
+foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {
+  $text = [IO.File]::ReadAllText($file.FullName).Replace("`r`n", "`n")
+  foreach ($mutant in $mutants) {
+    if ($mutant.File -ne $file.Name) { continue }
+    $count = ([regex]::Matches($text, [regex]::Escape($mutant.Anchor))).Count
+    if ($count -ne 1) { throw "mutant $($mutant.N): its line in $($file.Name) found $count times (want 1): $($mutant.Anchor)" }
+    $text = $text.Replace($mutant.Anchor, $mutant.Edit)
+  }
+  # The copies' includes: the headers beside them, everything else from the repository.
+  $text = $text.Replace('#include "../../../external/', '#include "external/').Replace('#include "../../', '#include "src/').Replace('#include "../', '#include "src/games/')
+  $text = [regex]::Replace($text, '#include "\./([^"/]+/)', '#include "src/games/twattila/$1')
+  $copy = Join-Path $copies $file.Name
+  if (-not (Test-Path -LiteralPath $copy) -or [IO.File]::ReadAllText($copy) -cne $text) { [IO.File]::WriteAllText($copy, $text, $utf8) }
+}
+$list = ($mutants | ForEach-Object { "X($($_.N), $($_.Gate), `"$($_.What)`")" }) -join ' '
+[IO.File]::WriteAllText((Join-Path $testBuild 'mutants.hpp'), "#pragma once`ninline int tw_host_mutant = 0;`n#define HOST_MUTANTS(X) $list`n", $utf8)
+
+$vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+& (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+Set-Location -LiteralPath $testBuild
+& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations /FImutants.hpp /I $testBuild /I "$testBuild\copies" /I $repairRoot /I $Include /I "$External\reshade" /I "$External\frozen\include" /I "$External\Detours\include" /I "$External\gtl\include" "$PSScriptRoot\tests.cpp" /Fe:torch_di_host.exe /link /OPT:REF /OPT:ICF "$External\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
+if ($LASTEXITCODE -ne 0) { throw 'Torch DI host test compile failed' }
+if ($BuildOnly) { return }
+$record = $null
+$env:RENODX_TW_TEST_WARP = $null
+if (-not $NoLock) {
+  Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_torch_di_host (GPU)' -Kind 'shared' -SettleS 0 -NeedVramGb 3 -NeedRamGb 3
+}
+try {
+  $env:RENODX_TW_DI_LIVE_STENCIL = $null
+  & (Join-Path $testBuild 'torch_di_host.exe')
+  if ($LASTEXITCODE -ne 0) { throw 'Torch DI host test failed' }
+  $env:RENODX_TW_DI_LIVE_STENCIL = '1'
+  & (Join-Path $testBuild 'torch_di_host.exe')
+  if ($LASTEXITCODE -ne 0) { throw 'Torch DI host test failed (the live stencil)' }
+} finally {
+  if ($record) { Exit-GpuLock -Record $record }
+  $env:RENODX_TW_DI_LIVE_STENCIL = $null
+}
