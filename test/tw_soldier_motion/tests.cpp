@@ -259,7 +259,8 @@ static bool TestHold() {
   Settle();
   const int left = alive;
   // One the passes can not read: copied as it is at the draw.
-  const auto dynamic = make(D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_DYNAMIC, vertices);
+  // Readable itself (HookMeshBuffers' `raw_vertices`): it is written on before the passes read it.
+  const auto dynamic = make(D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DYNAMIC, vertices);
   ComPtr<ID3D11Buffer> copy;
   Require(SUCCEEDED(sm::TakeMeshBuffer(device.Get(), context.Get(), 1, dynamic.Get(), &copies, &copy, &copied)), "the copy");
   D3D11_MAPPED_SUBRESOURCE mapped = {};
@@ -313,9 +314,26 @@ static bool TestMesh() {
   sm::HookMeshBuffers(device.Get());
   const bool again = flags(device.Get(), D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_DEFAULT) == (D3D11_BIND_VERTEX_BUFFER | READABLE);
   sm::UnhookMeshBuffers();
-  const bool good = meshes && rest && others && errors && back && again && *slot == before;
-  std::printf("%s: B-MESH the game's meshes readable %s, its other buffers as asked %s, a later device's too %s, a refused one refused %s; unhooked %s, hooked again %s\n", (good ? "PASS" : "FAIL"),
-              (meshes ? "yes" : "NO"), (rest ? "yes" : "NO"), (others ? "yes" : "NO"), (errors ? "yes" : "NO"), (back ? "yes" : "NO"), (again ? "yes" : "NO"));
+  // With the vertex buffers as raw bytes too (Fast Soldier Vertices): the dynamic ones among them, no index buffer, nothing of another size.
+  sm::HookMeshBuffers(device.Get(), true);
+  const auto made_as = [&](UINT bind, D3D11_USAGE usage, UINT bytes) {
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = usage, .BindFlags = bind, .CPUAccessFlags = (usage == D3D11_USAGE_DYNAMIC ? static_cast<UINT>(D3D11_CPU_ACCESS_WRITE) : 0u)};
+    ComPtr<ID3D11Buffer> buffer;
+    Require(SUCCEEDED(device->CreateBuffer(&desc, nullptr, &buffer)), "a buffer");
+    D3D11_BUFFER_DESC made = {};
+    buffer->GetDesc(&made);
+    return std::pair(made.BindFlags, made.MiscFlags);
+  };
+  constexpr UINT RAW = D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+  const bool raw = made_as(D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_DEFAULT, 4096) == std::pair<UINT, UINT>(D3D11_BIND_VERTEX_BUFFER | READABLE, RAW)
+                   && made_as(D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_DYNAMIC, 4096) == std::pair<UINT, UINT>(D3D11_BIND_VERTEX_BUFFER | READABLE, RAW)
+                   && made_as(D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_DEFAULT, 4098) == std::pair<UINT, UINT>(D3D11_BIND_VERTEX_BUFFER | READABLE, 0)
+                   && made_as(D3D11_BIND_INDEX_BUFFER, D3D11_USAGE_DEFAULT, 4096) == std::pair<UINT, UINT>(D3D11_BIND_INDEX_BUFFER | READABLE, 0)
+                   && made_as(D3D11_BIND_INDEX_BUFFER, D3D11_USAGE_DYNAMIC, 4096) == std::pair<UINT, UINT>(D3D11_BIND_INDEX_BUFFER, 0);
+  sm::UnhookMeshBuffers();
+  const bool good = raw && meshes && rest && others && errors && back && again && *slot == before;
+  std::printf("%s: B-MESH the game's meshes readable %s, its other buffers as asked %s, a later device's too %s, a refused one refused %s; unhooked %s, hooked again %s; as raw bytes too %s\n", (good ? "PASS" : "FAIL"),
+              (meshes ? "yes" : "NO"), (rest ? "yes" : "NO"), (others ? "yes" : "NO"), (errors ? "yes" : "NO"), (back ? "yes" : "NO"), (again ? "yes" : "NO"), (raw ? "yes" : "NO"));
   return good;
 }
 

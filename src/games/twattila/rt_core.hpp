@@ -586,6 +586,9 @@ struct Host {
   // A metre in the campaign map's world units, for the rays' ranges and the lights' radius (frame_history::campaign_frames;
   // 1: as in a battle).
   float campaign_metre = 1.f;
+  // The game's input layout back where a feature's draw left its own bound (object_motion.hpp RestoreInputLayout): before a capture,
+  // whose vertex shaders read the game's. Null: none does.
+  void (*game_input_layout)(ID3D11DeviceContext* native) = nullptr;
   // Pixel shaders (sorted) that discard by their instance's fade, and the row (0: off) that leaves such instances out of the
   // rays (SceneShader::faded_rows_shader). Null: no such rule.
   const float* faded_row = nullptr;
@@ -2355,6 +2358,9 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   auto* native = NativeContext(command.cmd_list);
   if (native == nullptr) return;
+  if (runtime.host.game_input_layout != nullptr) {
+    runtime.host.game_input_layout(native);
+  }
   const CpuTime timed(runtime.timed ? &runtime.costs.capture_ticks : nullptr);
   // Draws after this frame's trace (past its pass: forward and transparent ones) stay out (Trace and Update run on this
   // thread too).

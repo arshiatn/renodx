@@ -1573,6 +1573,8 @@ float water_guide_row = 0.f;
 // Motion Vector Precision (graphics_page.hpp): anti_aliasing.hpp Settings::motion_format, 0: R32G32_FLOAT (the default),
 // 1: R16G16_FLOAT.
 float motion_precision_row = 0.f;
+// Fast Soldier Vertices (64-bit only; object_motion.hpp SetFetchVertices): NVIDIA's form (Donut's useInputAssembler = false).
+float fetch_soldier_vertices_row = 1.f;
 
 // DLSS Sharpness on hdr_to_screen's output (anti_aliasing.hpp InstallSharpener).
 void SharpenFrame(ID3D11DeviceContext* native, ID3D11Texture2D* frame, float sharpness) {
@@ -2246,6 +2248,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   if (aa_settings.method != twattila::anti_aliasing::Method::DLAA || aa_settings.dlss_sharpness == 0.f) twattila::nis_sharpen::Release();
   aa_settings.motion_format = (motion_precision_row == 0.f ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R16G16_FLOAT);
   if constexpr (ATTILA64) {
+    twattila::object_motion::SetFetchVertices(fetch_soldier_vertices_row != 0.f);
     aa_settings.water_guide = std::min(static_cast<uint32_t>(std::max(water_guide_row, 0.f)),
                                        twattila::anti_aliasing::WATER_GUIDE_WATER_ONLY);
     // The water is Ray Reconstruction's surface, with what shows through it, with and without its own rays.
@@ -3616,6 +3619,7 @@ void ConfigureAddon() {
                                              .rays_untraced_casters = &rays_untraced_casters_row, .untraced_casters_on = ATTILA64,
                                              .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
                                              .engine_code = &engine_code_row, .rr_inputs = rr_inputs,
+                                             .fetch_soldier_vertices = (ATTILA64 ? &fetch_soldier_vertices_row : nullptr),
                                              .motion_precision = &motion_precision_row,
                                              .lights_in_bounce = &rt_sliders.lights_in_bounce,
                                              .light_ratio = &rt_sliders.light_ratio, .torch_di = ATTILA64,
@@ -4869,6 +4873,9 @@ bool AttachAddon() {
 #endif
   // aa_rr_guides' roughness: the traced lobe's linear roughness (R-2033).
   host.lobe_roughness_guide = true;
+  if constexpr (ATTILA64) {
+    host.game_input_layout = twattila::object_motion::RestoreInputLayout;
+  }
   // Giza's pyramid in the packs: the campaign map's model (settlements\wonders\pyramide_wonder) 6.22 units tall and 7.91
   // wide, the battle's (buildings\pyramid, true to the real one) 147 m and 221 m: 0.042 and 0.036 units a metre (the
   // models' own sizes; their placed scale not yet read from a campaign frame). motion.hlsli's PlacementScale takes about
