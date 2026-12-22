@@ -991,6 +991,7 @@ constexpr bool PLUGIN_READY_FORCED = false;
 enum class PluginRow : uint8_t {
   PASS_DRAW = twattila::attila64_plugin::ROW_PASS_DRAW,
   CPU_PLACEMENT = twattila::attila64_plugin::ROW_CPU_PLACEMENT,
+  BONE_FLUSH = twattila::attila64_plugin::ROW_BONE_FLUSH,
   UNIT_LOD = twattila::attila64_plugin::ROW_UNIT_LOD,
   MODEL_DETAIL = twattila::attila64_plugin::ROW_MODEL_DETAIL,
   SHADOW_MAP = twattila::attila64_plugin::ROW_SHADOW_MAP,
@@ -1635,6 +1636,10 @@ float list_warm_row = 1.f;
 // (attila64_plugin_link::MirrorSwitch). Its default is the plugin's key's (on: the same draws, less main-thread time).
 constexpr float SOLDIER_RUNS_ROW_DEFAULT = (twattila::attila64_plugin::SOLDIER_RUNS_DEFAULT != 0 ? 1.f : 0.f);
 float soldier_runs_row = SOLDIER_RUNS_ROW_DEFAULT;
+// Soldier Pack on Several Cores (the port only): the plugin's PackRows at the next start (MirrorSwitch). Its default is
+// the plugin's key's.
+constexpr float SOLDIER_PACK_DEFAULT = (twattila::attila64_plugin::PACK_ROWS_DEFAULT != 0 ? 1.f : 0.f);
+float soldier_pack_row = SOLDIER_PACK_DEFAULT;
 // Sound Guard (the port only, on: a fix): the sound guard row's relay at the next start, through the engine plugin
 // (attila64_plugin_link::MirrorSwitch). On as the plugin's key.
 float sound_guard_row = 1.f;
@@ -2409,6 +2414,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                                                    sprite_shadow_build_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::PARALLEL_NODE_CLEARS,
                                                    parallel_node_clears_row != 0.f);
+      twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SOLDIER_PACK,
+                                                   soldier_pack_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::LIST_WARM,
                                                    list_warm_row != 0.f);
       twattila::attila64_plugin_link::MirrorSwitch(twattila::attila64_plugin_link::RestartSwitch::SOLDIER_RUNS,
@@ -4243,6 +4250,16 @@ void ConfigureAddon() {
                    "+ Less main-thread time (0.67 -> 0.53 ms a frame). - More CPU threads busy; no faster battles or fps.",
         .plugin_row = PluginRow::NODE_CLEARS,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::PARALLEL_NODE_CLEARS,
+    });
+    add_switch_row({
+        .key = "PackRows",
+        .binding = &soldier_pack_row,
+        .default_value = SOLDIER_PACK_DEFAULT,
+        .label = "Soldier Pack on Several Cores (restart)",
+        .tooltip = "Prepares soldier animations on several CPU cores.\n"
+                   "+ Less main-thread time in big battles, same picture. - Not measured in the game yet.",
+        .plugin_row = PluginRow::BONE_FLUSH,
+        .restart_switch = twattila::attila64_plugin_link::RestartSwitch::SOLDIER_PACK,
     });
     add_switch_row({
         .key = "ListWarm",
