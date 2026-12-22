@@ -37,8 +37,8 @@ cbuffer Paths : register(b3) {
 // PathConstants).
   uint sharc_frames;           // frames a voxel's mean holds
   uint sharc_stale_frames;     // a voxel without samples for so many frames goes
-  uint sharc_downscale;        // one update path a block of downscale x downscale texels
-  uint sharc_flags;            // 0: none yet
+  uint sharc_downscale;        // one update path a block of downscale x downscale render pixels
+  uint sharc_flags;            // SHARC_* (rt_sharc_bits.h)
   float sharc_too_bright;      // a sample's limit in means of the voxel it is handed to (0: none)
   float sharc_cone_voxels;     // the read gate's ray cone in voxels (0: none)
   float sharc_radiance_scale;  // the update's fixed point: counts for 1 of light

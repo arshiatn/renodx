@@ -9,7 +9,9 @@
 // sharc_scene_scale's size, below), filled by sparse paths (rt_sharc_update.hlsl), merged with the frames before it
 // (rt_sharc_resolve.hlsl) and read where a Light Bounce path meets a surface the screen does not know
 // (rt_path.hlsli PathRadiance) in place of the helper's own cache (the reflections keep it: their SHaRC variant hung the
-// GPU at 4K). Its buffers sit at u6-u8 (root descriptors).
+// GPU at 4K). Its buffers sit at u6-u8 (root descriptors). A voxel holds RTX Remix's light: only what came by later bounces,
+// each hit's own light made fresh at a read [NV: dxvk-remix sharc_integrator_utilities.slangh:231-232, :300-311]
+// (SHARC_WHOLE_LIGHT: all of it). The reader does not add that light yet: with the cache on the picture is too dark until it does.
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_HLSLI_
 
@@ -39,6 +41,7 @@ uint SharcCountedIndex(uint index) {
 #define SHARC_SEPARATE_EMISSIVE 1
 #define SHARC_MATERIAL_DEMODULATION 1
 #include "SharcCommon.h"
+#include "./rt_sharc_bits.h"
 // Depth 4 with the cache reading itself hung the GPU (the 5090, R-1631).
 #if SHARC_UPDATE && SHARC_PROPAGATION_DEPTH > 3
 #error SHARC_PROPAGATION_DEPTH is at most 3
@@ -55,14 +58,6 @@ RWStructuredBuffer<SharcPackedData> sharc_resolved : register(u8);
 // SHaRC asks debug validation before a hard-coded scale (AGENTS.md:317): V35 passes before 35 ships to players.
 #if defined(CONTROL_SHARC_SCALE_40) || defined(CONTROL_SHARC_SCALE_50) || defined(LAB_SHARC_SCALE_35)
 #error The SHaRC scale arms are gone: the scale is a runtime constant (Radiance Cache Detail, RENODX_TW_SHARC_SCENE_SCALE)
-#endif
-// A sample's largest luminance: the update's sums are uint32 at sharc_radiance_scale (4.29e6 a channel a voxel a frame),
-// so a voxel holds over 4,000 such samples a frame before one wraps.
-#if defined(CONTROL_SHARC_SAMPLE_MAX_4096)
-// R-967's control (lab only): torch-lit surfaces under a 4x cap; a voxel then wraps past ~1,000 such samples a frame.
-static const float SHARC_SAMPLE_MAX = 4096.f;
-#else
-static const float SHARC_SAMPLE_MAX = 1024.f;
 #endif
 
 SharcParameters Sharc() {
@@ -93,12 +88,18 @@ SharcHitData MakeSharcHit(float3 position, float3 face_normal, float3 emissive, 
   return hit;
 }
 
+// The factor taken out of a voxel's light at a surface of base colour `colour` and put back at a read: each channel's
+// colour, at least 0.05, and the mean of a dim coat over it, F0 at least 0.02 [NV: RTXPT PathTracerSHaRC.hlsli:227-233]. The
+// hits have no F0 before R-2386: 0. 1 without SHARC_DEMODULATED.
+float3 SharcDemodulation(float3 colour) {
+  if ((sharc_flags & SHARC_DEMODULATED) == 0u) return 1.f;
+  return max(colour, 0.05f) + 0.02f / 21.f;
+}
+
 // Light handed to the update: NaN and negative channels as 0 (max takes the number; a NaN's uint conversion is undefined),
-// infinite ones at FP16's most, its luminance at most SHARC_SAMPLE_MAX (1.8.3 has no anti-firefly filter; 1.6.5's acted
-// only on sample weights above 2, ours are at most 1).
+// infinite ones at FP16's most. A channel's sum a voxel a frame wraps at 2^32 / sharc_radiance_scale.
 float3 SharcInput(float3 light) {
-  const float3 finite = min(max(light, 0.f), 65504.f);
-  return finite * min(SHARC_SAMPLE_MAX / max(Luminance(finite), 1e-30f), 1.f);
+  return min(max(light, 0.f), 65504.f);
 }
 
 // A voxel's size at `position`: a ray shorter than its diagonal reads no cache (that light may be its own surface's;

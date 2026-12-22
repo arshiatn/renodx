@@ -230,12 +230,17 @@ if (-not (Test-Path "$sharc\include\SharcCommon.h")) {
     "SHaRC 1.8.3 could not be fetched ($_)"
   }
 }
-Remove-Item "$out\rt_path_sharc.h", "$out\rt_path_sharc_gi.h", "$out\rt_path_sharc_gi_rows.h", "$out\rt_path_sharc_one.h", "$out\rt_path_sharc_rows.h", "$out\rt_path_sharc_one_rows.h", "$out\rt_sharc_update.h", "$out\rt_sharc_update_d3r2.h", "$out\rt_sharc_resolve.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_path_sharc*.h", "$out\rt_sharc_*.h" -ErrorAction SilentlyContinue
 if (Test-Path "$sharc\include\SharcCommon.h") {
   $sharc_version = (Select-String -Path "$sharc\include\SharcCommon.h" -Pattern '#define SHARC_VERSION_(MAJOR|MINOR|BUILD)\s+(\d+)' |
                     ForEach-Object { $_.Matches[0].Groups[2].Value }) -join '.'
   if ($sharc_version -ne '1.8.3') { throw "SHaRC in $sharc is $sharc_version, not 1.8.3" }
-  $sharc_flags = @('-nologo', '-T', 'cs_6_9', '-E', 'main', '-O3', '-D', 'OPACITY_MICROMAPS', '-D', 'SHARC', '-enable-16bit-types', '-I', "$sharc\include")
+  # Shader model 6.6 at least (SHaRC's 64-bit atomics); each shader twice, with micromaps (_omm, 6.9) and without.
+  $sharc_flags = @('-nologo', '-E', 'main', '-O3', '-D', 'SHARC', '-enable-16bit-types', '-I', "$sharc\include")
+  function DxcSharc($file, $name, $variable) {
+    Dxc -T cs_6_6 @sharc_flags @args -Fh "$out\$name.h" -Vn $variable "$PSScriptRoot\$file.hlsl"
+    Dxc -T cs_6_9 -D OPACITY_MICROMAPS @sharc_flags @args -Fh "$out\${name}_omm.h" -Vn "${variable}_OMM" "$PSScriptRoot\$file.hlsl"
+  }
   # Radiance Cache Depth 3 (rt_d3d12.hpp RT_RESTIR_SHARC_DEPTH_3, made on the first request that asks): the update at
   # propagation depth 3 with cache resampling from depth 2, RTXPT 1.9.0's pair [NV: RTXPT Rtxpt\Shaders\Bindings\SharcBindings.hlsli
   # :23-26]; SHaRC's default depth 2 stays rt_sharc_update's [NV: SHARC include\SharcCommon.h:94-99].
@@ -250,7 +255,7 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
                               @('rt_sharc_resolve', '', 'rt_sharc_resolve', 'RT_SHARC_RESOLVE'))) {
     $defines = $sharc_shader[1].Split(' ', [System.StringSplitOptions]::RemoveEmptyEntries) | ForEach-Object { '-D', $_ }
     $sharc_regir = if ($sharc_shader[0] -eq 'rt_sharc_update') { @() } else { $regir }  # the updates without T2 (their twins below)
-    Dxc @sharc_flags @defines @sharc_regir -Fh "$out\$($sharc_shader[2]).h" -Vn $sharc_shader[3] "$PSScriptRoot\$($sharc_shader[0]).hlsl"
+    DxcSharc $sharc_shader[0] $sharc_shader[2] $sharc_shader[3] @defines @sharc_regir
   }
 } else {
   $sdk_missing += "SHaRC 1.8.3 4e21b585 ($sharc)"
@@ -259,7 +264,7 @@ if (Test-Path "$sharc\include\SharcCommon.h") {
 # Torch Light in Path-Traced GI's ReGIR build (rt_light_pdf, its LIGHT_POWER_TILES build, rt_regir_presample), rt_lights'
 # twins with its T1 (TORCH_IRRADIANCE) and rt_sharc_update's with its T2 (PATH_REGIR: in rt_sharc_update it took local
 # memory from every SHaRC update).
-Remove-Item "$out\rt_reuse_boil.h", "$out\rt_gi_*.h", "$out\rt_light_pdf.h", "$out\rt_light_power_tiles.h", "$out\rt_regir_presample.h", "$out\rt_lights_torch*.h", "$out\rt_lights_bounce_torch*.h", "$out\rt_sharc_update_regir.h", "$out\rt_sharc_update_d3r2_regir.h" -ErrorAction SilentlyContinue
+Remove-Item "$out\rt_reuse_boil.h", "$out\rt_gi_*.h", "$out\rt_light_pdf.h", "$out\rt_light_power_tiles.h", "$out\rt_regir_presample.h", "$out\rt_lights_torch*.h", "$out\rt_lights_bounce_torch*.h" -ErrorAction SilentlyContinue
 if ($rtxdi_found) {
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D REUSE_BOIL -Fh "$out\rt_reuse_boil.h" -Vn RT_REUSE_BOIL "$PSScriptRoot\rt_path.cs_6_5.hlsl"
   # ReSTIR GI in RTXDI's own form (rt_gi_bridge.hlsli): its temporal and spatial passes trace nothing (no micromap twin) but for
@@ -280,9 +285,9 @@ if ($rtxdi_found) {
   Dxc -nologo -T cs_6_5 -E main -O3 @regir -D TORCH_IRRADIANCE -D TORCHES_IN_BOUNCE -Fh "$out\rt_lights_bounce_torch.h" -Vn RT_LIGHTS_BOUNCE_TORCH "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
   Dxc -nologo -T cs_6_9 -E main -O3 @regir -D TORCH_IRRADIANCE -D TORCHES_IN_BOUNCE -D OPACITY_MICROMAPS -Fh "$out\rt_lights_bounce_torch_omm.h" -Vn RT_LIGHTS_BOUNCE_TORCH_OMM "$PSScriptRoot\rt_lights.cs_6_5.hlsl"
   if ($sharc_flags) {
-    Dxc @sharc_flags -D SHARC_UPDATE=1 -D SHARC_PROPAGATION_DEPTH=2 @regir -Fh "$out\rt_sharc_update_regir.h" -Vn RT_SHARC_UPDATE_REGIR "$PSScriptRoot\rt_sharc_update.hlsl"
+    DxcSharc rt_sharc_update rt_sharc_update_regir RT_SHARC_UPDATE_REGIR -D SHARC_UPDATE=1 -D SHARC_PROPAGATION_DEPTH=2 @regir
     $depth_3_defines = $sharc_depth_3.Split(' ') | ForEach-Object { '-D', $_ }
-    Dxc @sharc_flags -D SHARC_UPDATE=1 @depth_3_defines @regir -Fh "$out\rt_sharc_update_d3r2_regir.h" -Vn RT_SHARC_UPDATE_D3R2_REGIR "$PSScriptRoot\rt_sharc_update.hlsl"
+    DxcSharc rt_sharc_update rt_sharc_update_d3r2_regir RT_SHARC_UPDATE_D3R2_REGIR -D SHARC_UPDATE=1 @depth_3_defines @regir
   }
 }
 # Matched ReSTIR Neighbours' reuse (REUSE_COMPATIBLE, PT DI step 5's G5: RTXDI's compatibility score; its PT header's
@@ -489,7 +494,7 @@ if (Test-Path "$nrd\_Bin\NRD.lib") {
     Dxc -nologo -T cs_6_9 -E main -O3 @regir -D NRD_HIT_CLAMP @own -D OPACITY_MICROMAPS -Fh "$out\rt_path$($rays[0])_nrd_omm.h" -Vn "RT_PATH$($rays[0].ToUpper())_NRD_OMM" "$PSScriptRoot\rt_path.cs_6_5.hlsl"
     Dxc -nologo -T lib_6_9 -O3 @regir -D NRD_HIT_CLAMP @own -D OPACITY_MICROMAPS -D PATH_REORDER -Fh "$out\rt_path_ser$($rays[0])_nrd.h" -Vn "RT_PATH_SER$($rays[0].ToUpper())_NRD" "$PSScriptRoot\rt_path_ser.lib_6_9.hlsl"
     if (Test-Path "$sharc\include\SharcCommon.h") {
-      Dxc @sharc_flags -D SHARC_QUERY=1 -D NRD_HIT_CLAMP @own @regir -Fh "$out\rt_path_sharc$($rays[0])_nrd.h" -Vn "RT_PATH_SHARC$($rays[0].ToUpper())_NRD" "$PSScriptRoot\rt_path.cs_6_5.hlsl"
+      DxcSharc rt_path.cs_6_5 "rt_path_sharc$($rays[0])_nrd" "RT_PATH_SHARC$($rays[0].ToUpper())_NRD" -D SHARC_QUERY=1 -D NRD_HIT_CLAMP @own @regir
     }
   }
   # R-876 (rt_d3d12.hpp): the front for SIGMA and the AO REBLUR at once, and their finishes with the sky from the front's
