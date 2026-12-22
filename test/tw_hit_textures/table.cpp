@@ -10,7 +10,7 @@
 //   rows    after 40 lists without events the last 20 make, ask for and let go of nothing and change no size; every texture ends
 //           at the size it is asked for, or the budget has no room for that; where the budget never binds, as in the same row
 //           with room for everything; in every list a texture that waits though its chunk came has its bytes awaited or was
-//           written in that list, no raise takes the budget's room of one that waits, at most 16 changes, one empty chunk of a
+//           written in that list, no raise takes the budget's room of one that waits, at most 16 changes that Change begins, one empty chunk of a
 //           kind; nothing destroyed early, no place given twice, no wrong barrier or copy; memory short: at most one chunk of
 //           each kind an event goes unused.
 //   probes  no memory for a probe of kind 0 or 1 in any of 6 lists: none that is answered is awaited, the probing ends.
