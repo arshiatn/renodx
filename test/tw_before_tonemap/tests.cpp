@@ -994,7 +994,8 @@ float4 ps(float4 position : SV_Position) : SV_Target {
         }
         const size_t same = differing(before, full);
         const size_t particles = differing(colour, full_colour);
-        CHECK("W6", same == 0 && particles != 0);
+        // This camera makes every pixel an edge: there the particles are drawn again at full size, the colour is Full's.
+        CHECK("W6", same == 0 && (particles != 0) == (edges == 0.f));
         std::printf("  W6: Particle Resolution %.0f, edges %.0f: %zu pixels of the picture before differ from Full's, %zu of the colour\n", resolution, edges, same, particles);
       }
       layer::half_resolution_row = 0.f;
