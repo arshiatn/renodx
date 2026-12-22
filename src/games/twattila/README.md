@@ -44,6 +44,9 @@
   picture. Not measured in the game yet. Needs a restart.
 - Changed: **Cached Particle Count (Experimental)**, off as before: effect particles are now counted on another CPU
   thread, so it no longer needs the game's Distortion option to help. Needs a restart.
+- New, on: **Faster Formation Sorting** (same places) and **Faster Soldier Bones** (same picture; needs AVX2 Game Code).
+- New, off until measured in the game, all with the same picture and battle results: **Early Soldier Sort**, **Load
+  Soldiers Ahead**, **Faster Soldier Part Copy** and **Battle Step First**. Each needs a restart.
 
 ## Dev, sharpness (2026-12-22; 32-bit; built only, not stamped, not installed, not run in game)
 
