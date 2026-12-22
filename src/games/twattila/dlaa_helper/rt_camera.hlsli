@@ -224,17 +224,21 @@ static const float SUN_START_NORMAL_REACH = 60.f;
 //   depth's rounding).
 // - KickstartRT's, (normal - view) x (c + l d + q d^2) (KickstartRT_inl.h:283-285): 0.169: its step toward the camera leaves
 //   blades and leaves behind it and the sun comes through them.
+// - vk_lod_clusters' for a rasterised first hit, no depth at all: the raster names the triangle (a visibility buffer), the start is
+//   the camera's ray x that triangle, TMin 1 mm x (1 + distance) (5da505b render_hybridpath_hit.glsl:32-112,
+//   render_pathtrace_raygen.glsl:313-314). The game's raster names none; TEST_SUN_START_TRACED asks a ray for it.
 // [OURS: both of NRD-Sample's quarters at once, and the 60 m: at every distance the normal's step passed leaves again
 // (stress_1220 0.207, without it 0.141, today 0.229).] Without the normal's step 11 % of day1_low's solids at 20 to 60 m shaded
 // themselves, with it 0.7 % (today 0.2 %). The switch shows no line: the class means move by at most 0.009 there.
 // Known: past 60 m a solid whose drawn place lies more than 0.05 pixel under its triangle shades itself, 6 % at 130 to 250 m
 // (today 2 %), 1.0 % at 250 to 500 m (0.3 %); worst, a flat wall in grazing sun, 41 % (0.7 %).
 // Test arms: TEST_SUN_START_NORMAL_FAR (the normal's step at every distance), TEST_SUN_START_RTXPT, TEST_SUN_START_RTXDI,
-// TEST_SUN_START_KICKSTART; TEST_SUN_START_TRACED: the surface itself, as NVIDIA's own tracers start [NV: NRD-Sample
-// TraceOpaque.cs.hlsl:473, :491, :665; RTXPT GBufferHelpers.hlsli:191-194; Falcor MinimalPathTracer.rt.slang:277]. The raster
-// has found the first hit already, so the camera's ray is asked only across the drawn place, two steps of SurfaceOffset to
-// each side; none met there (a thing that moved, ground drawn lifted): the start above. [OURS: that short reach.] From the
-// eight views' recorded values, ground drawn lifted left out: solids wrongly dark 24 000 -> 600 pixels, that flat wall 41 -> 0 %.
+// TEST_SUN_START_KICKSTART; TEST_SUN_START_TRACED: the start of NVIDIA's own tracers, the traced surface, left along its face
+// [NV: RTXPT GBufferHelpers.hlsli:191-194; Falcor MinimalPathTracer.rt.slang:277; NRD-Sample TraceOpaque.cs.hlsl:473, :666].
+// [OURS: how it is found. NVIDIA traces the camera's ray whole or reads the raster's triangle (above); here that ray is asked across
+// the drawn place alone, two steps of SurfaceOffset to each side, blades too.] None met there (1 to 57 % of the lit pixels): the
+// start above. Worked out from the eight views' recorded values, not played: mean distance 0.057 (the start above 0.068), that
+// flat wall 41 -> 0 %. Ground drawn lifted goes wrong with it past 60 m: R-2613's start has to come first.
 float3 PixelSunStart(float4 position, float3 normal, float3 toward) {
   const float3 side = (dot(normal, toward) >= 0.f) ? normal : -normal;
 #if defined(TEST_SUN_START_RTXDI)
