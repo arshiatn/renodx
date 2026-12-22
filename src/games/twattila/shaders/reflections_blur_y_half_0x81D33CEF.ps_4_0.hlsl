@@ -1,7 +1,8 @@
 // reflections_blur.hlsl ps40_main_blur_y_half_res (sm_4_0): the second blur of the half-size reflections, 9 taps along u over the
 // first's result (t4), at full size, x the Fresnel worked out here, the pass's occlusion (t5.y) and the specular colour (t2),
 // added to the light. From the 3Dmigoto decompile; the first four reads' mip (uv.y) is the game's own.
-// RenoDX: where the rays' own light stands (rt_reflection_blur.hlsli) it is taken instead of the taps, x the same factor.
+// RenoDX: where the rays' own light stands (rt_reflection_blur.hlsli) it is taken instead of the taps, x the same factor with
+// no occlusion: t5 is read between half-size texels, so a neighbour's (the sky's 0) would darken the outlines.
 
 cbuffer camera_VS_PS : register(b0)
 {
@@ -67,7 +68,7 @@ void main(
   r2.w = gbuffer_channel_2_sampler.SampleLevel(gbuffer_channel_2_sampler_s, r0.zw, r0.w).w;
   r3.xyzw = gbuffer_channel_3_sampler.SampleLevel(gbuffer_channel_3_sampler_s, r0.zw, r0.w).xyzw;
 #ifdef RENODX_ATTILA_REFLECT
-  const bool rt_skipped = RtBlurSkipped(v0.xy, r3.w, g_flags);
+  const uint rt_blur = RtBlur(v0.xy, r3.w, g_flags);
 #endif
   r4.z = gbuffer_channel_4_sampler.SampleLevel(gbuffer_channel_4_sampler_s, r0.zw, r0.w).x;
   r1.xyz = r1.xyz * float3(2,2,2) + float3(-1,-1,-1);
@@ -87,7 +88,10 @@ void main(
   r6.xyz = float3(0,0,0);
   r5.z = 0;
 #ifdef RENODX_ATTILA_REFLECT
-  const int taps = rt_skipped ? 0 : 9;
+  if (rt_blur == RT_BLUR_LIT) r5.z = 1e-20f;  // no lit texel under any tap: 0
+#endif
+#ifdef RENODX_ATTILA_REFLECT
+  const int taps = (rt_blur == RT_BLUR_NONE) ? 0 : 9;
 #else
   static const int taps = 9;
 #endif
@@ -101,6 +105,11 @@ void main(
     r6.w = rsqrt(r6.w);
     r8.xyz = r8.xyz * r6.www;
     r9.xyz = s_reflection_buffer.SampleLevel(s_reflection_buffer_s, r7.xz, 0).xyz;
+#ifdef RENODX_ATTILA_REFLECT
+    float rt_lit = 1.f;
+    [branch]
+    if (rt_blur == RT_BLUR_LIT) RtLitTap(s_reflection_buffer, r7.xz, r9.xyz, rt_lit);
+#endif
     r7.x = dot(r8.xyz, r1.xyz);
     r7.x = -g_min_normal_dot + r7.x;
     r7.x = saturate(r7.x * r3.w);
@@ -108,13 +117,19 @@ void main(
     r7.x = r7.x * r7.x;
     r7.x = r7.z * r7.x;
     r6.w = (tap == 4) ? 1 : r7.x;
+#ifdef RENODX_ATTILA_REFLECT
+    r6.w *= rt_lit;
+#endif
     r7.x = weights[tap] * r6.w;
     r6.xyz = r9.xyz * r7.xxx + r6.xyz;
     r5.z = weights[tap] * r6.w + r5.z;
   }
   r3.xzw = r6.xyz / r5.zzz;
 #ifdef RENODX_ATTILA_REFLECT
-  if (rt_skipped) r3.xzw = t_rt_reflection.Load(int3(v0.xy, 0)).rgb;
+  if (rt_blur == RT_BLUR_NONE) {
+    r3.xzw = t_rt_reflection.Load(int3(v0.xy, 0)).rgb;
+    r3.y = 1.f;
+  }
 #endif
   r0.xy = g_viewport_dimensions.zw * r0.xy;
   r4.xy = r0.xy * float2(2,-2) + float2(-1,1);

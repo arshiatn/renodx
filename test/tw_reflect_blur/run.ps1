@@ -6,17 +6,21 @@
 #  B1 no whole reflections bound (b10.y 0, or nothing bound at all): the game's bytes at every pixel.
 #  B2 b10.y 1: a pixel the rays traced = t47 x the factor the game's own shader gives there on a flat reflection of 1, within
 #     1/1024 relative (the first pass, X: t47 itself); a cut pixel (t47 0, 0, 0, 1) exactly 0; every other pixel (no mark;
-#     water while its own reflections are off) the game's bytes.
+#     water while its own reflections are off) the game's bytes. At half size that factor is taken with no occlusion (the
+#     pass's o1.y 1 everywhere): no neighbour's stands on the rays' light.
 #  B3 g_flags 4, 8 or 16: the game's bytes under the same flags; 2: as B2.
 #  B4 the cube's copy: R11G11B10F's every texel exactly (NaN 0), BC1 within the format's own decode tolerance (D3D11.3
 #     19.5.2), the texels past a smaller cube's side untouched.
-#  CONTROLS, each must fail: one tap weight x 1.01 (each shader); the half-size Y without its Fresnel; each Y's traced light
-#  without the factor; b10.y, g_flags, the mark and the water flag ignored (each shader); the copy with one face for all, and
-#  without its side test.
+#  B5 b10.y 1, water while its own reflections are off, a reflection of 1 with holes of 0, 0, 0 in the other surfaces (the cut
+#     pixels and the sky): 1 (Y: x the game's factor) at every pixel of that water within 1/1024, however many holes its taps
+#     meet; every other pixel without the mark the game's bytes. Too few pixels where the game's own taps meet one = a fail.
+#  CONTROLS, each must fail: one tap weight x 1.01 (each shader); the half-size Y without its Fresnel, and with the occlusion
+#  on the rays' light; each Y's traced light without the factor; b10.y, g_flags, the mark, the water flag and the holes ignored
+#  (each shader); the copy with one face for all, and without its side test.
 #
 # -OutDir: where the csos and the exe are built and run (tools\tw\testbin...); else build\. -Fxc / -ClangCl: the compilers (the
 # build cache's). -GameShaders: the game's dumped csos, only read. -CompileOnly: build, run nothing; -RunOnly: run what stands in
-# -OutDir (so no build slot is held while the run waits for the GPU). The run holds a shared
+# -OutDir (so no build slot is held while the run waits for the GPU), refused if a source changed since. The run holds a shared
 # ticket of the GPU lock. Never on WARP: the bar is the card's bytes.
 param([string]$OutDir = '', [string]$Fxc = 'D:\Dev\renodx\bin\fxc.exe', [string]$ClangCl = 'C:\Program Files\LLVM\bin\clang-cl.exe',
       [string]$GameShaders = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
@@ -26,8 +30,15 @@ $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $twattila = Join-Path $repairRoot 'src\games\twattila'
 $testBuild = if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build\tw_reflect_blur_test' }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
+. (Join-Path $PSScriptRoot '..\source_stamp.ps1')
+$stamp = Join-Path $testBuild 'sources.txt'
+$sources = @($PSCommandPath, (Join-Path $PSScriptRoot 'tests.cpp'), (Join-Path $twattila 'rt_environment_copy.cs_5_0.hlsl')) +
+    (Get-ChildItem -LiteralPath (Join-Path $twattila 'shaders') -Filter 'reflections_blur_*.hlsl').FullName
 
-if (-not $RunOnly) {
+if ($RunOnly) {
+  Assert-SourceStamp $stamp $sources
+} else {
+Remove-Item -LiteralPath $stamp -ErrorAction SilentlyContinue
 function Build-Shader([string]$Name, [string]$Target, [string]$Text) {
   $source = Join-Path $testBuild "$Name.hlsl"
   [System.IO.File]::WriteAllText($source, $Text)
@@ -52,14 +63,16 @@ $inPass = @{
   unwhole = @('rt_reflection_flags.y == 0u || ', '')
   flags = @(' || RtWholeBarred(pass_flags)', '')
   water = @(' && !RtWaterReflections()', ' && false')
-  mark = @('return RtTracedHere(render_pixel, 0.f);', 'return true;')
+  mark = @('RtTracedHere(render_pixel, 0.f) ? RT_BLUR_NONE : RT_BLUR_GAME', 'RT_BLUR_NONE')
+  empty = @('return RT_BLUR_LIT;', 'return RT_BLUR_GAME;')
 }
 $blurs = [ordered]@{
   x = @{ file = 'reflections_blur_x_0xAEA114D4'; own = @{} }
   y = @{ file = 'reflections_blur_y_0xEAF8F13B'; own = @{ factor = @('.rgb * (r3.yyy * r2.xyz)', '.rgb') } }
   y_half = @{ file = 'reflections_blur_y_half_0x81D33CEF'
               own = @{ fresnel = @('r0.x = r3.y * r0.x;', 'r0.x = r3.y;')
-                       factor = @('o0.xyz = r3.xzw * r0.xyz;', 'o0.xyz = rt_skipped ? r3.xzw : (r3.xzw * r0.xyz);') } }
+                       occlusion = @("    r3.y = 1.f;`n", '')
+                       factor = @('o0.xyz = r3.xzw * r0.xyz;', 'o0.xyz = (rt_blur == RT_BLUR_NONE) ? r3.xzw : (r3.xzw * r0.xyz);') } }
 }
 foreach ($blur in $blurs.Keys) {
   $text = & $read (Join-Path $twattila "shaders\$($blurs[$blur].file).ps_4_0.hlsl")
@@ -86,6 +99,7 @@ Set-Location -LiteralPath $testBuild
 & $ClangCl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /W3 (Join-Path $PSScriptRoot 'tests.cpp') `
     /Fe:reflect_blur.exe /link d3d11.lib d3dcompiler.lib
 if ($LASTEXITCODE -ne 0) { throw 'tw_reflect_blur compile failed' }
+Save-SourceStamp $stamp $sources
 }
 if ($CompileOnly) {
   "Built $testBuild\reflect_blur.exe and its csos (-CompileOnly: not run)."

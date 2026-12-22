@@ -62,7 +62,7 @@ void main(
   r1.xyz = gbuffer_channel_1_sampler.SampleLevel(gbuffer_channel_1_sampler_s, r0.xy, r0.y).xyz;
   r2.xyzw = gbuffer_channel_3_sampler.SampleLevel(gbuffer_channel_3_sampler_s, r0.xy, r0.y).xyzw;
 #ifdef RENODX_ATTILA_REFLECT
-  const bool rt_skipped = RtBlurSkipped(v0.xy, r2.w, g_flags);
+  const uint rt_blur = RtBlur(v0.xy, r2.w, g_flags);
 #endif
   r1.xyz = r1.xyz * float3(2,2,2) + float3(-1,-1,-1);
   r0.z = dot(r1.xyz, r1.xyz);
@@ -74,7 +74,7 @@ void main(
   r3.xy = s_blur_parameters_buffer.SampleLevel(s_blur_parameters_buffer_s, r0.xy, 0).xy;
 #ifdef RENODX_ATTILA_REFLECT
   [branch]
-  if (rt_skipped) {
+  if (rt_blur == RT_BLUR_NONE) {
     o0.xyz = t_rt_reflection.Load(int3(v0.xy, 0)).rgb * (r3.yyy * r2.xyz);
     return;
   }
@@ -87,6 +87,9 @@ void main(
   r1.w = 1 / r1.w;
   r4.xyz = float3(0,0,0);
   r2.w = 0;
+#ifdef RENODX_ATTILA_REFLECT
+  if (rt_blur == RT_BLUR_LIT) r2.w = 1e-20f;  // no lit texel under any tap: 0
+#endif
   [loop]
   for (int tap = 0; tap < 9; ++tap) {
     r5.zw = r0.zw * (float)(tap - 4) + r0.xy;
@@ -97,6 +100,11 @@ void main(
     r4.w = rsqrt(r4.w);
     r6.xyz = r6.xyz * r4.www;
     r7.xyz = s_reflection_buffer.SampleLevel(s_reflection_buffer_s, r5.xz, 0).xyz;
+#ifdef RENODX_ATTILA_REFLECT
+    float rt_lit = 1.f;
+    [branch]
+    if (rt_blur == RT_BLUR_LIT) RtLitTap(s_reflection_buffer, r5.xz, r7.xyz, rt_lit);
+#endif
     r5.x = dot(r6.xyz, r1.xyz);
     r5.x = -g_min_normal_dot + r5.x;
     r5.x = saturate(r5.x * r1.w);
@@ -104,6 +112,9 @@ void main(
     r5.x = r5.x * r5.x;
     r5.x = r5.z * r5.x;
     r4.w = (tap == 4) ? 1 : r5.x;
+#ifdef RENODX_ATTILA_REFLECT
+    r4.w *= rt_lit;
+#endif
     r5.x = weights[tap] * r4.w;
     r4.xyz = r7.xyz * r5.xxx + r4.xyz;
     r2.w = weights[tap] * r4.w + r2.w;

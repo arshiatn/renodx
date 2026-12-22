@@ -5,8 +5,10 @@
  * R-2538 H1: Attila's three reflection blur shaders against the game's bytecode, and the sky cube's copy, on the GPU. The
  * bars and the controls are run.ps1's header (written before any data).
  * The scene: a G-buffer of 16 x 16 tiles with random reflectance, colour, gloss and material flags, a random normal a pixel
- * around its tile's, random depths under a perspective camera, random light in the reflection buffer and in t47; of the
- * tiles, a quarter are cut (t47 0, 0, 0, 1), a quarter have no mark, the rest are traced; a quarter are water.
+ * around its 2 x 2 tiles', random depths under a perspective camera, random light in the reflection buffer and in t47; of the
+ * tiles, a quarter are cut (t47 0, 0, 0, 1), a quarter have no mark, the rest are traced; a quarter are water. The pass's
+ * occlusion is as it writes it at half size: 1 where the mark or water is, anything elsewhere. B5's reflection is 1 with holes
+ * (0) in half of the other tiles.
  * Arguments: the game's csos' folder, ours. Exit 0 only when every bar holds and every control fails.
  */
 
@@ -140,12 +142,16 @@ struct Pass {
   UINT water = 0;      // b10.x: the water's own reflections are traced
   UINT whole = 0;      // b10.y
   bool flat = false;   // a reflection of 1 everywhere: the output is the game's factor
+  bool shore = false;  // a reflection of 1 with holes beside the water (B5)
+  bool open = false;   // the pass's occlusion 1 everywhere
 };
 
 struct Scene {
   std::array<ComPtr<ID3D11ShaderResourceView>, 4> gbuffer;
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> reflection;  // full, half size
+  std::array<ComPtr<ID3D11ShaderResourceView>, 2> shore;
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> steps;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 2> open_steps;
   ComPtr<ID3D11ShaderResourceView> flat;
   ComPtr<ID3D11ShaderResourceView> traced;
   std::vector<Ground> ground;
@@ -174,9 +180,9 @@ struct Scene {
         const size_t pixel = size_t(y) * WIDTH + x;
         const UINT tile_x = x / TILE;
         const UINT tile_y = y / TILE;
-        // The tile's direction and a bend of up to 0.1 a pixel: the taps' weights cover 0 to 1.
+        // The direction of 2 x 2 tiles and a bend of up to 0.1 a pixel: the taps' weights cover 0 to 1, also over a tile's edge.
         const auto axis = [&](uint32_t channel) {
-          return (Unit(tile_x, tile_y, channel) * 2.f - 1.f) + (Unit(x, y, channel) - 0.5f) * 0.2f;
+          return (Unit(tile_x / 2, tile_y / 2, channel) * 2.f - 1.f) + (Unit(x, y, channel) - 0.5f) * 0.2f;
         };
         const float nx = axis(10);
         const float ny = axis(11);
@@ -205,17 +211,28 @@ struct Scene {
       const UINT width = WIDTH >> half;
       const UINT height = HEIGHT >> half;
       std::vector<Half4> light(size_t(width) * height);
+      std::vector<Half4> holes(light.size(), ToHalf(1.f, 1.f, 1.f, 1.f));
       std::vector<std::array<uint8_t, 2>> step(light.size());
+      std::vector<std::array<uint8_t, 2>> open_step(light.size());
       for (UINT y = 0; y < height; ++y) {
         for (UINT x = 0; x < width; ++x) {
           const size_t pixel = size_t(y) * width + x;
           light[pixel] = ToHalf(std::exp2(Unit(x, y, 30) * 12.f - 6.f), std::exp2(Unit(x, y, 31) * 12.f - 6.f),
                                 std::exp2(Unit(x, y, 32) * 12.f - 6.f), 1.f);
           step[pixel] = {uint8_t(Hash(x / TILE, y / TILE, 33) & 0xFFu), uint8_t(Hash(x / TILE, y / TILE, 34) & 0xFFu)};
+          open_step[pixel] = {step[pixel][0], 255};
+          // The render pixel under this one's centre.
+          const UINT render_x = (x << half) + half;
+          const UINT render_y = (y << half) + half;
+          const Ground& under = ground[size_t(render_y) * WIDTH + render_x];
+          if (half == 1 && (under.water || XMConvertHalfToFloat(under.traced[3]) > 0.5f)) step[pixel][1] = 255;
+          if (!under.water && Hash(render_x / TILE, render_y / TILE, 41) % 2 == 0) holes[pixel] = ToHalf(0.f, 0.f, 0.f, 1.f);
         }
       }
       reflection[half] = MakeInput(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, light);
+      shore[half] = MakeInput(width, height, DXGI_FORMAT_R16G16B16A16_FLOAT, holes);
       steps[half] = MakeInput(width, height, DXGI_FORMAT_R8G8_UNORM, step);
+      open_steps[half] = MakeInput(width, height, DXGI_FORMAT_R8G8_UNORM, open_step);
     }
     flat = MakeInput(1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, std::vector<Half4>{ToHalf(1.f, 1.f, 1.f, 1.f)});
 
@@ -282,8 +299,10 @@ struct Scene {
       views = {gbuffer[0].Get(), gbuffer[2].Get()};
     }
     std::vector<ID3D11SamplerState*> samplers(views.size(), point.Get());
-    views.push_back(pass.flat ? flat.Get() : reflection[cell.half ? 1 : 0].Get());
-    views.push_back(steps[cell.half ? 1 : 0].Get());
+    const size_t size = cell.half ? 1 : 0;
+    const auto& picture_in = pass.shore ? shore[size] : reflection[size];
+    views.push_back(pass.flat ? flat.Get() : picture_in.Get());
+    views.push_back((pass.open ? open_steps : steps)[size].Get());
     samplers.insert(samplers.end(), 2, linear.Get());
     context->PSSetShaderResources(0, UINT(views.size()), views.data());
     context->PSSetSamplers(0, UINT(samplers.size()), samplers.data());
@@ -324,7 +343,8 @@ struct Verdict {
   size_t light = 0;    // B2: traced values more than 1/1024 off, and cut values not 0
   size_t others = 0;   // B2: values of the other pixels that are not the game's bytes
   size_t flags = 0;    // B3
-  [[nodiscard]] size_t Total() const { return unbound + light + others + flags; }
+  size_t holes = 0;    // B5
+  [[nodiscard]] size_t Total() const { return unbound + light + others + flags + holes; }
 };
 
 bool SameBytes(const Float4& left, const Float4& right) {
@@ -333,7 +353,7 @@ bool SameBytes(const Float4& left, const Float4& right) {
 
 // Every bar on one of our shaders over the top left `width` x `height`; `largest`: B2's largest relative gap.
 Verdict Judge(const Scene& scene, const Cell& cell, ID3D11PixelShader* game, ID3D11PixelShader* ours, UINT width, UINT height,
-              double* largest, std::array<size_t, 3>* counts) {
+              double* largest, std::array<size_t, 4>* counts) {
   Verdict verdict;
   const Pass plain;
   const Picture reference = scene.Draw(game, cell, plain, width, height);
@@ -348,7 +368,8 @@ Verdict Judge(const Scene& scene, const Cell& cell, ID3D11PixelShader* game, ID3
   verdict.unbound += unlike(reference, scene.Draw(ours, cell, {.bound = false}, width, height));
   verdict.unbound += unlike(reference, scene.Draw(ours, cell, {.water = 1}, width, height));
 
-  const Picture factor = cell.first_pass ? Picture{} : scene.Draw(game, cell, {.flat = true}, width, height);
+  // Full size: the second pass reads a pixel's own o1.y, which holds the factor.
+  const Picture factor = cell.first_pass ? Picture{} : scene.Draw(game, cell, {.flat = true, .open = cell.half}, width, height);
   const UINT step = (cell.first_pass && cell.half) ? 2 : 1;  // the first pass runs at the reflections' size
   for (const Pass& pass : {Pass{.whole = 1}, Pass{.water = 1, .whole = 1}, Pass{.flags = 2, .water = 1, .whole = 1}}) {
     const Picture picture = scene.Draw(ours, cell, pass, width, height);
@@ -372,6 +393,27 @@ Verdict Judge(const Scene& scene, const Cell& cell, ID3D11PixelShader* game, ID3
           if (expected != 0.0) *largest = (std::max)(*largest, gap / std::abs(expected));
           if (!(gap <= std::abs(expected) * TOLERANCE)) ++verdict.light;
         }
+      }
+    }
+  }
+  const Picture shore = scene.Draw(ours, cell, {.whole = 1, .shore = true}, width, height);
+  const Picture games_shore = scene.Draw(game, cell, {.shore = true}, width, height);
+  const Picture full = scene.Draw(game, cell, {.flat = true}, width, height);
+  for (UINT y = 0; y < height; ++y) {
+    for (UINT x = 0; x < width; ++x) {
+      const size_t pixel = size_t(y) * width + x;
+      const Ground& ground = scene.ground[size_t(y * step + step / 2) * WIDTH + (x * step + step / 2)];
+      if (ground.water) {
+        bool off = false;
+        bool met = false;
+        for (size_t channel = 0; channel < 3; ++channel) {
+          off = off || !(std::abs(double(shore[pixel][channel]) - full[pixel][channel]) <= full[pixel][channel] * TOLERANCE);
+          met = met || games_shore[pixel][channel] < 0.99f * full[pixel][channel];
+        }
+        verdict.holes += off ? 1 : 0;
+        (*counts)[3] += met ? 1 : 0;
+      } else if (XMConvertHalfToFloat(ground.traced[3]) <= 0.5f) {
+        verdict.holes += SameBytes(shore[pixel], games_shore[pixel]) ? 0 : 1;
       }
     }
   }
@@ -489,7 +531,7 @@ int main(int argc, char** argv) {
     const std::string our_folder = std::string(argv[2]) + "\\";
     Scene scene;
     scene.Make();
-    const std::vector<std::string> shared = {"weight", "unwhole", "flags", "water", "mark"};
+    const std::vector<std::string> shared = {"weight", "unwhole", "flags", "water", "mark", "empty"};
     std::vector<Cell> cells = {
         {.name = "X, full size", .game = "0xAEA114D4", .ours = "x", .first_pass = true, .half = false, .faults = shared},
         {.name = "X, half size", .game = "0xAEA114D4", .ours = "x", .first_pass = true, .half = true},
@@ -497,25 +539,25 @@ int main(int argc, char** argv) {
         {.name = "Y, half size", .game = "0x81D33CEF", .ours = "y_half", .first_pass = false, .half = true, .faults = shared},
     };
     cells[2].faults.push_back("factor");
-    cells[3].faults.insert(cells[3].faults.end(), {"factor", "fresnel"});
+    cells[3].faults.insert(cells[3].faults.end(), {"factor", "fresnel", "occlusion"});
     for (const Cell& cell : cells) {
       const ComPtr<ID3D11PixelShader> game = LoadPixelShader(game_folder + cell.game + ".ps_4_0.cso");
       const bool small_target = cell.first_pass && cell.half;
       double largest = 0.0;
-      std::array<size_t, 3> counts = {};
+      std::array<size_t, 4> counts = {};
       const Verdict verdict = Judge(scene, cell, game.Get(), LoadPixelShader(our_folder + cell.ours + ".cso").Get(),
                                     small_target ? WIDTH / 2 : WIDTH, small_target ? HEIGHT / 2 : HEIGHT, &largest, &counts);
       const bool enough = *std::ranges::min_element(counts) >= 100000;
-      std::printf("%s %s: B1 %zu pixels off; B2 %zu values off (largest gap %.6f; bar 0.000977), other pixels %zu off; B3 %zu off "
-                  "(traced %zu, cut %zu, others %zu)\n",
+      std::printf("%s %s: B1 %zu pixels off; B2 %zu values off (largest gap %.6f; bar 0.000977), other pixels %zu off; B3 %zu off; "
+                  "B5 %zu off (traced %zu, cut %zu, others %zu, water whose taps meet a hole %zu)\n",
                   (verdict.Total() == 0 && enough) ? "PASS" : "FAIL", cell.name.c_str(), verdict.unbound, verdict.light, largest,
-                  verdict.others, verdict.flags, counts[0], counts[1], counts[2]);
+                  verdict.others, verdict.flags, verdict.holes, counts[0], counts[1], counts[2], counts[3]);
       failures += (verdict.Total() == 0 && enough) ? 0 : 1;
       for (const std::string& fault : cell.faults) {
         const Verdict planted = Judge(scene, cell, game.Get(), LoadPixelShader(our_folder + cell.ours + "." + fault + ".cso").Get(),
                                       960, 540, &largest, &counts);
-        std::printf("  %s control %s: B1 %zu, B2 %zu + %zu, B3 %zu\n", (planted.Total() != 0) ? "FAILS as it must," : "NOT CAUGHT:",
-                    fault.c_str(), planted.unbound, planted.light, planted.others, planted.flags);
+        std::printf("  %s control %s: B1 %zu, B2 %zu + %zu, B3 %zu, B5 %zu\n", (planted.Total() != 0) ? "FAILS as it must," : "NOT CAUGHT:",
+                    fault.c_str(), planted.unbound, planted.light, planted.others, planted.flags, planted.holes);
         failures += (planted.Total() != 0) ? 0 : 1;
       }
     }
