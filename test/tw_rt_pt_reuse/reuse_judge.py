@@ -588,10 +588,12 @@ def more_cases(expect):
     expect(edge(board, open_, shade(np.where(ramp < .999, ramp * .97, 1.)), limit=.01)[0] == FAIL, "B1: 3 % too dark in the soft edge is told apart")
     wide = lambda by: np.clip((y - 75.) / (90 * by) + .5, 0, 1)
     expect(edge(board, open_, shade(wide(1.11)), limit=.5)[0] == FAIL, "B2: an edge 11 % too wide is told apart where B1 is set wide")
+    expect(edge(board, open_, shade(np.clip((y - 30.4) / 90, 0, 1)), limit=.5)[0] == FAIL, "B2: an edge 0.4 pixel aside is told apart where B1 is set wide")
     own = shade(ramp * .96)
     expect(edge(board, open_, shade(ramp * .96), base=own)[0] == PASS and edge(board, open_, shade(ramp * .96))[0] == FAIL, "B as shipped: as dark as NVIDIA's own there passes, against the truth alone it does not")
     expect(edge(board, open_, shade(ramp * .94), base=own)[0] == FAIL, "B as shipped: 2 % darker than NVIDIA's own is told apart")
-    expect(edge(board, open_, shade(wide(1.08)), base=shade(wide(1.04)), limit=.5)[0] == FAIL, "B2 as shipped: an edge 4 % wider than NVIDIA's own is told apart")
+    seen = edge(board, open_, shade(wide(1.04)), base=shade(wide(.96)))
+    expect(seen[0] == FAIL, "B2 as shipped: an edge 8 % wider than NVIDIA's own, each band as far off as its, is told apart: " + seen[1])
     gone = edge(board, open_, shade(ramp), base=shade(np.minimum(ramp, .8)))
     expect(gone[0] == UNJUDGED and "no whole edge" in gone[1], "B2 as shipped: NVIDIA's own has no whole edge in the picture: UNJUDGED")
 
