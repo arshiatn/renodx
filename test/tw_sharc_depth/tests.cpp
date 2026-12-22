@@ -55,7 +55,8 @@ constexpr std::string_view START_UPDATE = "{RT_SHARC_UPDATE, RT_SHARC_UPDATE_OMM
 constexpr std::string_view BUILD_UPDATE = "@('rt_sharc_update', 'SHARC_UPDATE=1 SHARC_PROPAGATION_DEPTH=2', 'rt_sharc_update', 'RT_SHARC_UPDATE'),";
 constexpr std::string_view BUILD_UPDATE_REGIR = "DxcSharc rt_sharc_update rt_sharc_update_regir RT_SHARC_UPDATE_REGIR -D SHARC_UPDATE=1 -D SHARC_PROPAGATION_DEPTH=2 @regir";
 
-// rt_d3d12.hpp's rules: the depth-3 builds made once each, both after the asked-and-untried block's start; the start's
+// rt_d3d12.hpp's rules: the depth-3 builds taken once each, both after the asked-and-untried block's start (Initialize only makes
+// them ahead, on its compiler threads: add_query_ahead's pairs, tw_pipeline_list); the start's
 // SHaRC list holds today's update; the bit decides the pick; depth 3 with torch light dispatches the depth-3 twin, made
 // only where today's twin exists (else the plain depth-3 update, today's fallback), its first dispatch said once.
 bool HelperRules(const std::string& host) {
@@ -64,7 +65,7 @@ bool HelperRules(const std::string& host) {
   const size_t make_depth_regir = host.find(MAKE_DEPTH_REGIR);
   return Count(host, ASKED_BLOCK) == 1 && Count(host, MAKE_DEPTH) == 1 && Count(host, MAKE_DEPTH_REGIR) == 1
          && Count(host, MAKE_DEPTH_PLAIN) == 1 && Count(host, MAKE_DEPTH_REGIR_PLAIN) == 1
-         && Count(host, "(RT_SHARC_UPDATE_D3R2") == 8
+         && Count(host, "(RT_SHARC_UPDATE_D3R2") == 10 && Count(host, "add_query_ahead(RT_SHARC_UPDATE_D3R2") == 2
          && asked_block != std::string::npos && make_depth > asked_block && make_depth_regir > asked_block
          && Count(host, START_UPDATE) == 1 && host.find(START_UPDATE) < asked_block && Count(host, ASKED) == 1 && Count(host, DEPTH_ON) == 1
          && Count(host, PLAIN_PICK) == 1 && Count(host, REGIR_PICK) == 1 && Count(host, TWIN_PICK) == 1
@@ -95,7 +96,7 @@ int main(int argc, char** argv) {
   const std::string build = ReadFile(repository + "/src/games/twattila/dlaa_helper/build.ps1");
   const bool helper_ok = HelperRules(host);
   const bool build_ok = BuildRules(build);
-  std::printf("%s rt_d3d12.hpp: start makes today's update; depth 3 made only when asked; picked only with the bit\n", helper_ok ? "PASS" : "FAIL");
+  std::printf("%s rt_d3d12.hpp: start makes today's update; depth 3 taken only when asked; picked only with the bit\n", helper_ok ? "PASS" : "FAIL");
   std::printf("%s build.ps1: rt_sharc_update and its ReGIR twin still SHARC_PROPAGATION_DEPTH=2\n", build_ok ? "PASS" : "FAIL");
 
   const bool control_bit = !HelperRules(Replaced(host, ASKED, "const bool sharc_depth_asked = sharc;"));
