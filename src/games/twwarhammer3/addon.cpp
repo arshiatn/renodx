@@ -72,6 +72,7 @@
 #include "../twwarhammer2/ao_trace.hpp"
 #include "../twwarhammer2/line_sweep_ao.hpp"
 #include "./shared.h"
+#include "../twattila/frame_gamma.hlsli"
 
 constexpr char BUILD_DATE[] = __DATE__;
 constexpr char BUILD_TIME[] = __TIME__;
