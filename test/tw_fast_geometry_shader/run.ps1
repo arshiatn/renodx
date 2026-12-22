@@ -4,7 +4,8 @@
 # run (Fault("name")): its part has to fail.
 # The run holds a shared ticket of tools/tw's GPU lock (expected: about 60 s; stopped at 60 s an exe); -NoLock: the caller holds it. No software drawing: there is no -Warp.
 # -Step build: the exes alone (through the build queue), run: what is built. -Parts: only these ("first": one shader with the debug layer, always first).
-param([switch]$NoLock, [string]$Parts = 'all', [ValidateSet('all', 'build', 'run')][string]$Step = 'all')
+# The build needs a renodx-twattila.addon64 build's include folder (part host: the embedded shaders): build\twattila.include, or -Include.
+param([switch]$NoLock, [string]$Parts = 'all', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Include = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_fast_geometry_shader'
@@ -39,6 +40,8 @@ $Faults = @(
       @('  if (state.phase == internal::Phase::STOPPED) return std::format(', '  if (state.phase == internal::Phase::STOPPED && !Fault("form_claimed")) return std::format('),
       @('  if (state.checked == 0) return', '  if (state.checked == 0 && !Fault("form_claimed")) return')) },
   @{ Name = 'once_a_start'; Parts = , 'device'; Places = @(, @("  state = {};`n  internal::last_draw_frame.store(0);", "  if (!Fault(`"once_a_start`")) state = {};`n  internal::last_draw_frame.store(0);")) },
+  @{ Name = 'unload_left_out'; Parts = , 'host'; File = 'soldier_host.hpp'; Places = @(, @("  fast_geometry_shader::Uninstall();`n", "  if (!Fault(`"unload_left_out`")) fast_geometry_shader::Uninstall();`n")) },
+  @{ Name = 'loss_not_told'; Parts = , 'host'; File = 'soldier_host.hpp'; Places = @(, @('    device_loss::note_removed.store(fast_geometry_shader::NoteDeviceLoss', '    if (!Fault("loss_not_told")) device_loss::note_removed.store(fast_geometry_shader::NoteDeviceLoss')) },
   @{ Name = 'any_vendor'; Parts = , 'vendor'; Places = @(, @('  if (!dlaa_bridge::OnNvidia() || device == nullptr', '  if ((!dlaa_bridge::OnNvidia() && !Fault("any_vendor")) || device == nullptr')) },
   @{ Name = 'bindings_left'; Parts = , 'bindings'; Places = @(
       @('      context->GSSetShader(nullptr, nullptr, 0);', '      if (!Fault("bindings_left")) context->GSSetShader(nullptr, nullptr, 0);'),
@@ -49,20 +52,24 @@ if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
   Set-Location -LiteralPath $testBuild
-  $header = [IO.File]::ReadAllText((Join-Path $twattila 'fast_geometry_shader.hpp')).Replace("`r`n", "`n")
-  foreach ($fault in $Faults) {
-    foreach ($place in $fault.Places) {
-      if (([regex]::Matches($header, [regex]::Escape($place[0]))).Count -ne 1) { throw "fast_geometry_shader.hpp has no single '$($place[0])' ($($fault.Name))" }
-      $header = $header.Replace($place[0], $place[1])
-    }
-  }
+  if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
+  if (-not (Test-Path -LiteralPath (Join-Path $Include 'embed\shaders.h'))) { throw "missing $Include\embed\shaders.h" }
   $changed = Join-Path $testBuild 'faults\src\games\twattila'
   New-Item -ItemType Directory -Force -Path $changed | Out-Null
-  # Its own folder is not the tree's: the headers beside it by their paths there.
-  $header = $header.Replace('#include "../../utils/', '#include "src/utils/').Replace('#include "./', '#include "src/games/twattila/')
-  [IO.File]::WriteAllText((Join-Path $changed 'fast_geometry_shader.hpp'), $header)
+  foreach ($file in 'fast_geometry_shader.hpp', 'soldier_host.hpp') {
+    $header = [IO.File]::ReadAllText((Join-Path $twattila $file)).Replace("`r`n", "`n")
+    foreach ($fault in $Faults | Where-Object { $(if ($_.File) { $_.File } else { 'fast_geometry_shader.hpp' }) -eq $file }) {
+      foreach ($place in $fault.Places) {
+        if (([regex]::Matches($header, [regex]::Escape($place[0]))).Count -ne 1) { throw "$file has no single '$($place[0])' ($($fault.Name))" }
+        $header = $header.Replace($place[0], $place[1])
+      }
+    }
+    # Its own folder is not the tree's: the headers beside it by their paths there.
+    $header = $header.Replace('#include "../../utils/', '#include "src/utils/').Replace('#include "./', '#include "src/games/twattila/')
+    [IO.File]::WriteAllText((Join-Path $changed $file), $header)
+  }
   $flags = @('--target=x86_64-pc-windows-msvc', '/nologo', '/std:c++20', '/EHsc', '/O1', '/MT', '/DNOMINMAX', '/DWIN32=1', '-Wno-deprecated-declarations')
-  $includes = @('/I', $repairRoot, '/I', $twattila, '/I', "$repairRoot\external\reshade", '/I', "$repairRoot\external\frozen\include", '/I', "$repairRoot\external\Detours\include", '/I', "$repairRoot\external\gtl\include")
+  $includes = @('/I', $repairRoot, '/I', $twattila, '/I', $Include, '/I', "$repairRoot\external\reshade", '/I', "$repairRoot\external\frozen\include", '/I', "$repairRoot\external\Detours\include", '/I', "$repairRoot\external\gtl\include")
   $libraries = @('/link', '/OPT:REF', '/OPT:ICF', 'user32.lib', 'advapi32.lib', 'shell32.lib', 'ole32.lib', 'd3d11.lib', 'd3d12.lib', 'dxgi.lib', 'dxguid.lib', 'd3dcompiler.lib', 'dbghelp.lib')
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' @flags @includes "$PSScriptRoot\tests.cpp" /Fe:fast_geometry_shader.exe @libraries
   if ($LASTEXITCODE -ne 0) { throw 'fast geometry shader test compile failed' }
