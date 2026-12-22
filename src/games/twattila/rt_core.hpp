@@ -393,9 +393,13 @@ struct SceneShader {
   // a placed mesh is one instance's shape, right at another's place only where both sets differ alike.
   bool second_rows = false;
   // A placed plant whose vertices blend two sets of instance rows, one along the ground (`rows_shader`'s) and one upright (Attila's trees):
-  // its still copy stands by the one set most of its vertices follow, as NVIDIA's forest demo stands its trees upright and tilts only the
+  // its still copy stands by the one set that fits it best, as NVIDIA's forest demo stands its trees upright and tilts only the
   // ground cover (forest_generator.cpp:1017-1048). [OURS] one set for a whole mesh: the game's blend a vertex has no single matrix, and a
-  // mesh's instances share one BLAS (D3D12_RAYTRACING_INSTANCE_DESC::Transform). Its swaying copies near the camera keep the blend.
+  // mesh's instances share one BLAS (D3D12_RAYTRACING_INSTANCE_DESC::Transform). So a trunk's downhill foot can stand a few centimetres over
+  // steep ground. Its swaying copies near the camera keep the blend.
+  // [OURS] the pick (Runtime::Plant::upright): the demo knows a tree from ground cover by its asset list, a draw of the game's does not say
+  // which it is. So the set that holds more than half of what a lean moves: each corner by its triangle's area and its squared distance from
+  // the root (by corners alone a tall trunk's many small ones at the foot outweighed its top, metres off).
   // The upright rows; the still copy's captures along the ground [0] and upright [1], each by that one set and without wind (the rest pose:
   // rows x rest pose is the plant at every place); and what the mesh is, a point an index (rt_plant_facts_*, Runtime::Plant).
   std::span<const uint8_t> upright_rows_shader;
@@ -1074,14 +1078,16 @@ struct Runtime {
     ComPtr<ID3D11Buffer> staging;  // the facts' copy until read
     uint64_t copied_frame = 0;
     uint64_t used_frame = 0;
-    bool read = false;     // or not to be had: it stays upright
-    bool upright = true;   // the set most of its corners follow
-    float sway = 0.f;      // its largest sway weight (0: no wind moves it)
+    bool read = false;    // or not to be had: it stays upright
+    bool upright = true;  // the set it stands by (SceneShader::upright_rows_shader)
+    // Read by the test alone so far (test/tw_plant_rays), kept for the swaying trunks to come:
+    float sway = 0.f;               // its largest sway weight (0: no wind moves it)
     std::array<float, 3> low = {};  // its box before any rows (y up)
     std::array<float, 3> high = {};
   };
   std::unordered_map<uint64_t, Plant> plants;
   uint32_t plant_reads = 0;
+  bool plant_facts_lost_logged = false;
   // This frame's compact draws (consecutive ones of a mesh joined), the sets its trace sends and their bytes, its
   // dynamic triangles and clusters (captures' and compact draws': the helper's RT_DYNAMIC_*), the sets made.
   std::vector<dlaa_bridge::RtCompactDraw> compact;
@@ -2526,6 +2532,11 @@ void Capture(Context& command, const SceneShader& shader) {
   // destroy handler may take runtime.mutex.
   Runtime::Plant* plant = nullptr;  // under the lock
   const std::unique_lock lock(runtime.mutex);
+  const auto log_facts_lost = [&](const char* what, HRESULT result) {
+    if (std::exchange(runtime.plant_facts_lost_logged, true)) return;
+    renodx::utils::log::w(std::format("[Total War] Ray tracing: {} a plant's facts failed (vs {:08X}, 0x{:08X}): it stays upright on slopes (said once).",
+                                      what, shader.hash, static_cast<uint32_t>(result)));
+  };
   runtime.scene_frame = runtime.frame;
   // Not a lock's scope (the lock above holds on): the scene state's names stay in it.
   {
@@ -2544,20 +2555,37 @@ void Capture(Context& command, const SceneShader& shader) {
             // rt_plant_facts_*: a corner's place in the mesh, and in w the upright set's weight and its sway weight in 4095 steps
             // (4096 x the first + the second).
             const std::span<const std::array<float, 4>> corners(static_cast<const std::array<float, 4>*>(mapped.pData), vertex_count);
-            double upright_weight = 0.0;
+            double upright_pull = 0.0;
+            double all_pull = 0.0;
             plant->low = {corners[0][0], corners[0][1], corners[0][2]};
             plant->high = plant->low;
-            for (const auto& corner : corners) {
-              const auto weights = static_cast<uint32_t>(corner[3]);
-              upright_weight += static_cast<double>(weights / 4096) / 4095.0;
-              plant->sway = std::max(plant->sway, static_cast<float>(weights % 4096) / 4095.f);
-              for (size_t axis = 0; axis < plant->low.size(); ++axis) {
-                plant->low[axis] = std::min(plant->low[axis], corner[axis]);
-                plant->high[axis] = std::max(plant->high[axis], corner[axis]);
+            for (size_t first = 0; first + 2 < corners.size(); first += 3) {
+              std::array<double, 3> along = {};
+              std::array<double, 3> across = {};
+              for (size_t axis = 0; axis < along.size(); ++axis) {
+                along[axis] = static_cast<double>(corners[first + 1][axis]) - corners[first][axis];
+                across[axis] = static_cast<double>(corners[first + 2][axis]) - corners[first][axis];
+              }
+              const std::array<double, 3> normal = {(along[1] * across[2]) - (along[2] * across[1]), (along[2] * across[0]) - (along[0] * across[2]),
+                                                    (along[0] * across[1]) - (along[1] * across[0])};
+              const double area = std::sqrt((normal[0] * normal[0]) + (normal[1] * normal[1]) + (normal[2] * normal[2]));  // twice it
+              for (const auto& corner : corners.subspan(first, 3)) {
+                const auto weights = static_cast<uint32_t>(corner[3]);
+                double squared_distance = 0.0;
+                for (size_t axis = 0; axis < plant->low.size(); ++axis) {
+                  squared_distance += static_cast<double>(corner[axis]) * corner[axis];
+                  plant->low[axis] = std::min(plant->low[axis], corner[axis]);
+                  plant->high[axis] = std::max(plant->high[axis], corner[axis]);
+                }
+                upright_pull += area * squared_distance * (static_cast<double>(weights / 4096) / 4095.0);
+                all_pull += area * squared_distance;
+                plant->sway = std::max(plant->sway, static_cast<float>(weights % 4096) / 4095.f);
               }
             }
             native->Unmap(plant->staging.Get(), 0);
-            plant->upright = upright_weight > 0.5 * vertex_count;
+            plant->upright = upright_pull >= 0.5 * all_pull;
+          } else {
+            log_facts_lost("reading", result);
           }
           plant->staging.Reset();
           plant->read = true;
@@ -3323,7 +3351,7 @@ void Capture(Context& command, const SceneShader& shader) {
     if (const UINT facts_vertex = rows_vertex + row_texels;
         plant != nullptr && !shader.plant_facts_shader.empty() && !plant->read && !plant->staging && facts_vertex + vertex_count <= end_vertex) {
       const D3D11_BUFFER_DESC facts_desc = {.ByteWidth = vertex_count * 16, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
-      if (SUCCEEDED(device->CreateBuffer(&facts_desc, nullptr, plant->staging.GetAddressOf()))) {
+      if (const HRESULT result = device->CreateBuffer(&facts_desc, nullptr, plant->staging.GetAddressOf()); SUCCEEDED(result)) {
         const UINT facts_offset = facts_vertex * 16;
         native->VSSetShader(objects.plant_shaders[index].facts.shader.Get(), nullptr, 0);
         native->GSSetShader(objects.plant_shaders[index].facts.output.Get(), nullptr, 0);
@@ -3338,6 +3366,7 @@ void Capture(Context& command, const SceneShader& shader) {
         native->CopySubresourceRegion(plant->staging.Get(), 0, 0, 0, 0, rows_target, 0, &range);
         plant->copied_frame = runtime.frame;
       } else {
+        log_facts_lost("the buffer for", result);
         plant->read = true;
       }
     }
@@ -5460,7 +5489,10 @@ inline void Update(const Settings& settings) {
     runtime.new_static_time = now;
     // Meshes not drawn for RELEASE_FRAMES give their sets (and the game's index buffers) back.
     std::erase_if(runtime.cluster_meshes, [&](const auto& entry) { return entry.second.used_frame + internal::RELEASE_FRAMES < runtime.frame; });
-    std::erase_if(runtime.plants, [&](const auto& entry) { return entry.second.used_frame + internal::RELEASE_FRAMES < runtime.frame; });
+    std::erase_if(runtime.plants, [&](const auto& entry) {
+      const auto& [key, plant] = entry;
+      return plant.used_frame + internal::RELEASE_FRAMES < runtime.frame;
+    });
     runtime.index_buffer_sets.clear();
     for (const auto& [set_key, mesh] : runtime.cluster_meshes) {
       if (mesh.indices) runtime.index_buffer_sets[reinterpret_cast<uint64_t>(mesh.indices.Get())].push_back(set_key);

@@ -4,7 +4,8 @@
  */
 
 // Attila's trees in the rays against the picture's (R-2601): the add-on's own Capture (twattila/rt_core.hpp) on the GPU over 40
-// tree meshes of the game's packs (meshes.py: 20 trunks, 20 leaves and bushes), eight instances each: the ground leaning 0, 5,
+// tree meshes of the game's packs (meshes.py: 20 trunks, 20 leaves and bushes, spread evenly; and three trunks by name, the tall ones
+// whose corners sit at the foot), eight instances each: the ground leaning 0, 5,
 // 10 and 20 degrees, each twice (another turn, size, place and lean direction), a strong wind blowing.
 // The game blends two sets of instance rows a vertex (TEXCOORD0-2 along the ground, TEXCOORD3-5 upright) and adds the wind; the
 // rays hold one still shape a mesh, placed by one set of rows (dlaa_helper/rt_place.cs_6_5.hlsl: rows now x the inverse of the
@@ -12,18 +13,23 @@
 // every instance, without wind, over its w as the game's projection takes it (a trunk's two weights are halves and need not add up to 1).
 // Judged: the distance of each corner of each still copy from it, 12 frames after a mesh's first draw.
 // Bars (design rev 2 of R-2601, written before any data):
-//   U1 ground at 10 degrees: a mesh's middle corner at most 0.05 m off (leaves 0.15 m) in 95 % of the meshes of a kind;
+//   U1 ground at 10 degrees: a mesh's middle corner at most 0.05 m off (leaves 0.15 m) in 95 % of the meshes of a kind (a share, so of the
+//      even spread alone; the named trunks are told);
 //   U2 ground at 0 degrees: every corner at most 1 mm off;
 //   U3 the first frames, before the facts: U2 as well;
-//   F1 the facts read back (RT plant facts) are the mesh file's: the upright set's mean weight picks the same set, the largest
-//      sway weight, the box within 1 mm;
+//   U4 ground at 10 degrees: every mesh's mean distance by triangle area at most 0.25 m (R-2601's review: the middle corner of a tall trunk
+//      sits at its foot, so U1 passed one whose top was 9 m off; set by calculation before its first run: over all pack meshes only the
+//      seven that no set fits better pass it);
+//   F1 the facts read back (RT plant facts) are the mesh file's: the same set by each corner's triangle area and squared distance from the
+//      root, the largest sway weight, the box within 1 mm;
 //   V1 the still leaves' w (the UV) is the game's capture version's, bit for bit;
 //   S1 the game's shaders, stream output target and topology are back after each Capture.
 // Planted faults, each must fail its bar:
 //   P1 the ground's rows for all, the shape in the wind of its moment (what the add-on did): U1 from 5 degrees on, and U2;
 //   P2 the leaves' weight not turned round: leaves fail U1 or U2;
 //   P3 the shape in the wind of its moment, the right rows: U2;
-//   P4 no facts (upright for all): U1 (of this pick of meshes the trunks fail it; written as "leaves" before the first run).
+//   P4 no facts (upright for all): trunks fail U1 and leaves fail U4 (written as "leaves fail U1"; at 10 degrees just 95 % of these leaves
+//      pass U1 upright, so U4 is the bar that sees the same fault, ground cover standing upright).
 // Told, no bar: the facts' bytes a mesh and the CPU time of a Capture that reads them against one that does not.
 // PLANT_BASE (run.ps1 -Base): a tree before R-2601: its own table's fields alone, judged by the same bars (must fail).
 // tests.exe <meshes.py's file>
@@ -162,7 +168,7 @@ int main(int argc, char** argv) {
   if (argc < 2) return 2;
   std::ifstream file(argv[1], std::ios::binary);
   const std::vector<char> bytes((std::istreambuf_iterator<char>(file)), {});
-  if (bytes.size() < 8 || std::memcmp(bytes.data(), "PLNT", 4) != 0) return 2;
+  if (bytes.size() < 12 || std::memcmp(bytes.data(), "PLNT", 4) != 0) return 2;
   mock::Device device;
   ComPtr<ID3D11DeviceContext> context;
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.native.GetAddressOf(), nullptr,
@@ -181,8 +187,11 @@ int main(int argc, char** argv) {
   };
   std::vector<Mesh> meshes;
   uint32_t mesh_count = 0;
+  uint32_t named_count = 0;
   std::memcpy(&mesh_count, bytes.data() + 4, 4);
-  for (size_t at = 8; meshes.size() < mesh_count;) {
+  std::memcpy(&named_count, bytes.data() + 8, 4);
+  const size_t spread_count = mesh_count - named_count;
+  for (size_t at = 12; meshes.size() < mesh_count;) {
     std::array<uint32_t, 3> head = {};
     std::memcpy(head.data(), bytes.data() + at, sizeof(head));
     Mesh& mesh = meshes.emplace_back(Mesh{.material = head[0], .vertices = head[1]});
@@ -473,10 +482,28 @@ int main(int argc, char** argv) {
     context->Flush();
   };
 
-  // The bars over an arm's frame: by kind (0 trunks, 1 leaves) and lean, U1; by kind, U2.
+  // Each mesh's triangles' areas (its first instance's; one factor to another's), for U4.
+  std::vector<std::vector<double>> areas;
+  for (size_t index = 0; index < meshes.size(); ++index) {
+    auto& triangles = areas.emplace_back();
+    for (size_t first = 0; first + 2 < meshes[index].indices.size(); first += 3) {
+      const auto& a = references[index][first];
+      const auto& b = references[index][first + 1];
+      const auto& c = references[index][first + 2];
+      const Vector along = {double{b[0]} - a[0], double{b[1]} - a[1], double{b[2]} - a[2]};
+      const Vector across = {double{c[0]} - a[0], double{c[1]} - a[1], double{c[2]} - a[2]};
+      triangles.push_back(0.5 * std::hypot((along[1] * across[2]) - (along[2] * across[1]), (along[2] * across[0]) - (along[0] * across[2]),
+                                           (along[0] * across[1]) - (along[1] * across[0])));
+    }
+  }
+
+  constexpr size_t LEAN_5 = 1;
+  constexpr size_t LEAN_10 = 2;
+  // The bars over an arm's frame: by kind (0 trunks, 1 leaves) and lean, U1; by kind, U2 and U4.
   struct Verdict {
     std::array<std::array<bool, LEANS.size()>, 2> middle = {};
     std::array<bool, 2> level = {};
+    std::array<bool, 2> area = {};
   };
   const auto judge = [&](const char* name, const std::vector<Distances>& distances) {
     Verdict verdict;
@@ -485,23 +512,41 @@ int main(int argc, char** argv) {
       for (size_t lean = 0; lean < LEANS.size(); ++lean) {
         std::vector<double> middles;
         double worst = 0.0;
+        double worst_mean = 0.0;
         for (size_t index = 0; index < meshes.size(); ++index) {
           if ((meshes[index].material == 75 ? 1u : 0u) != kind) continue;
-          middles.push_back(Quantile(distances[index][lean], 0.5));
-          worst = std::max(worst, std::ranges::max(distances[index][lean]));
+          const auto& corners = distances[index][lean];
+          const double middle = Quantile(corners, 0.5);
+          const double mesh_worst = std::ranges::max(corners);
+          double weighted = 0.0;
+          double all = 0.0;
+          for (size_t corner = 0; corner < corners.size(); ++corner) {
+            const double triangle = areas[index][(corner % meshes[index].indices.size()) / 3];
+            weighted += triangle * corners[corner];
+            all += triangle;
+          }
+          const double mean = weighted / all;
+          worst = std::max(worst, mesh_worst);
+          worst_mean = std::max(worst_mean, mean);
+          if (index < spread_count) {
+            middles.push_back(middle);
+          } else if (lean == LEAN_10) {
+            std::printf("  %-34s named trunk %zu ground 10 deg: middle corner %.4f m, mean by area %.4f m, worst corner %.4f m\n", name, index - spread_count, middle,
+                        mean, mesh_worst);
+          }
         }
         const auto within = std::ranges::count_if(middles, [&](double value) { return value <= bar; });
         verdict.middle[kind][lean] = static_cast<double>(within) >= 0.95 * static_cast<double>(middles.size());
         if (lean == 0) verdict.level[kind] = worst <= 0.001;
-        std::printf("  %-34s %-6s ground %2d deg: middle corner, meshes' middle %.4f m, 95 %% %.4f m, worst mesh %.4f m; worst corner %.4f m; %d of %d within %.2f m\n",
-                    name, kind == 0 ? "trunks" : "leaves", LEANS[lean], Quantile(middles, 0.5), Quantile(middles, 0.94), std::ranges::max(middles), worst,
-                    static_cast<int>(within), static_cast<int>(middles.size()), bar);
+        if (lean == LEAN_10) verdict.area[kind] = worst_mean <= 0.25;
+        std::printf("  %-34s %-6s ground %2d deg: middle corner, meshes' middle %.4f m, 95 %% %.4f m, worst mesh %.4f m; %d of %d within %.2f m; all: worst mean by area "
+                    "%.4f m, worst corner %.4f m\n",
+                    name, kind == 0 ? "trunks" : "leaves", LEANS[lean], Quantile(middles, 0.5), Quantile(middles, 0.94), std::ranges::max(middles),
+                    static_cast<int>(within), static_cast<int>(middles.size()), bar, worst_mean, worst);
       }
     }
     return verdict;
   };
-  constexpr size_t LEAN_5 = 1;
-  constexpr size_t LEAN_10 = 2;
   const bool warm = [&] {
     draw_frame(0, nullptr);  // the objects made
     return true;
@@ -536,6 +581,7 @@ int main(int argc, char** argv) {
     return verdict.middle[0][LEAN_10] && verdict.middle[1][LEAN_10] && verdict.level[0] && verdict.level[1];
   };
   CHECK(passes(verdicts[0]));  // U1, U2
+  CHECK(verdicts[0].area[0] && verdicts[0].area[1]);  // U4
 #ifndef PLANT_BASE
   // P1 to P4.
   for (size_t kind = 0; kind < 2; ++kind) {
@@ -544,7 +590,7 @@ int main(int argc, char** argv) {
     CHECK(!verdicts[3].level[kind]);
   }
   CHECK(!verdicts[2].middle[1][LEAN_10] || !verdicts[2].level[1]);
-  CHECK(!verdicts[4].middle[0][LEAN_10] || !verdicts[4].middle[1][LEAN_10]);
+  CHECK(!verdicts[4].middle[0][LEAN_10] && !verdicts[4].area[1]);
 
   // F1: each mesh's facts by its file's vertices.
   {
@@ -552,7 +598,10 @@ int main(int argc, char** argv) {
     uint32_t matched = 0;
     uint32_t upright = 0;
     for (const Mesh& mesh : meshes) {
-      double weight = 0.0;
+      double upright_pull = 0.0;
+      double all_pull = 0.0;
+      std::vector<Vector> places;
+      std::vector<double> weights;
       float sway = 0.f;
       std::array<float, 3> low = {1e9f, 1e9f, 1e9f};
       std::array<float, 3> high = {-1e9f, -1e9f, -1e9f};
@@ -564,15 +613,28 @@ int main(int argc, char** argv) {
         const float turned = ((y > 0.f && y < 1.f) ? 1.f - y : std::clamp(y, 0.f, 1.f));
         const float second = (mesh.material == 75 ? turned : y);
         const float first = (mesh.material == 75 ? 1.f - turned : x);
-        weight += second;
+        weights.push_back(second);
+        Vector& corner_place = places.emplace_back();
         sway = std::max(sway, HalfValue(halves[29]));
         for (int axis = 0; axis < 3; ++axis) {
           const float place = ((HalfValue(halves[axis]) * first) + (HalfValue(halves[4 + axis]) * second)) / (first + second);
+          corner_place[axis] = place;
           low[axis] = std::min(low[axis], place);
           high[axis] = std::max(high[axis], place);
         }
       }
-      const bool stands = weight / static_cast<double>(mesh.indices.size()) > 0.5;
+      for (size_t corner = 0; corner < places.size(); ++corner) {
+        const size_t first = corner / 3 * 3;
+        const double a = Distance(places[first], places[first + 1]);
+        const double b = Distance(places[first + 1], places[first + 2]);
+        const double c = Distance(places[first + 2], places[first]);
+        const double half = (a + b + c) / 2.0;
+        const double root_distance = Distance(places[corner], {});
+        const double pull = std::sqrt(std::max(half * (half - a) * (half - b) * (half - c), 0.0)) * root_distance * root_distance;  // Heron
+        upright_pull += pull * weights[corner];
+        all_pull += pull;
+      }
+      const bool stands = upright_pull >= 0.5 * all_pull;
       upright += stands ? 1u : 0u;
       const bool found = std::ranges::any_of(runtime.plants, [&](const auto& entry) {
         const auto& plant = entry.second;
