@@ -13,6 +13,16 @@
 //    Control (must fail): today's mode 1 (UC2 Extended + UpgradeToneMap + PsychoV30 on its result).
 //    Output SDR (2b): both modes within BT.709 0 - 1, grey still on the game's mid gray.
 //    Peak under Paper White (2c, 400 / 500): every HDR mode as at Peak = Paper White.
+//    Pragmap at two Paper Whites with the same Peak over Paper White (2c): its JzAzBz takes the scene's absolute light, so
+//    the pictures differ. Control (must fail): the add-on's tone map before (a6762afab^), fixed at 203 nits: the same picture.
+//    Output SDR against the game (2d): Extended within 1/255 of the game's bytes wherever they lie within 0 - 1 and the
+//    scene within 11.2 (Hable's white), at Hue Clip 0.7; every HDR mode's grey rises with each step up to there and stays
+//    within 1. Control (must fail): the add-on's tone map before (a6762afab^), whose Extended clipped from about 1.5 on.
+//    Output scRGB / HDR10 (2e): the swap chain's shader on the add-on's picture, 16-bit float in between and after. SDR
+//    (Native) in scRGB: 80 nits a unit, Paper White the game's white, each byte within one of the game's 8-bit target
+//    (Paper White / UI 203 / 203, 203 / 100, 100 / 300). Extended and PsychoV35: scRGB and HDR10 the same light within
+//    0.5 % of the pixel's brightest channel, none past Peak. Controls (must fail): the bytes read back with sRGB's curve;
+//    HDR10's light taken as BT.709.
 // 3. Extended: equal to the game's Hable below its pivot (within 1e-3); fire (1, 0.4, 0.1) turns yellow / white above 1
 //    (G / R rises toward 1 as SDR's clip does), the per-channel shoulder.
 // 4. The grade alone (grade.hlsl, GradeAfterCurve) with Smooth Grade Shoulder (Experimental) on: the stock's grade
@@ -22,16 +32,20 @@
 // 5. Report: luminance falls along the ramps against the game's own, OkLab distance to the game's SDR picture below its
 //    clip, and fire / sky hue at Hue Clip 0 - 1 for both modes (the defaults come from it).
 // 6. Smooth Grade Shoulder off = the add-on's tone map before the shoulder (a6762afab^, built by run.ps1) bit for bit
-//    in SDR (Native), Extended and PsychoV35 (every atmosphere, grade, fade, Hue Clip 0 / 0.7, Output HDR10 / SDR);
+//    in SDR (Native), Extended and PsychoV35 (every atmosphere, grade, fade, Hue Clip 0 / 0.7, Output HDR10 / SDR;
+//    Extended at Output SDR left out: 2d);
 //    control (must fail): the row on differs.
 // 7. V35 FIT: PsychoV35's Contrast, Shadows, Saturation, Highlight Contrast and Shadow Contrast minimax-fitted to the
 //    game's SDR below white with R1's traced save constants; shared.h DIVINITY_V35_* within 5 % and within 0.5 % of the
 //    fit's best, PsychoV35's highlights within 15 % at 1000 / 203 (the guard) and 20 % at 2500 / 275; controls: Musa's
-//    own sliders must fail the 5 %, HDR (Extended) must be the game's grey. The menu's constants: a report.
-// tests.exe <game cso> <add-on cso> <grade cso> <grade control cso> <grade off cso> <add-on before the shoulder cso>.
+//    own sliders must fail the 5 %, HDR (Extended) must be the game's grey. The menu's constants: a report. The search takes
+//    minutes: RENODX_TW_SKIP_FIT=1 leaves part 7 out (a change that does not touch PsychoV35 in HDR).
+// tests.exe <game cso> <add-on cso> <grade cso> <grade control cso> <grade off cso> <add-on before the shoulder cso>
+// <the swap chain's pixel shader cso>.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
+#include <DirectXPackedVector.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -517,7 +531,8 @@ static void Report(const char* name, const std::vector<Float3>& sdr, const std::
 }
 
 int main(int argc, char** argv) {
-  REQUIRE(argc >= 7);
+  REQUIRE(argc >= 8);
+  const bool skip_fit = std::getenv("RENODX_TW_SKIP_FIT") != nullptr;
   REQUIRE(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0,
                                       D3D11_SDK_VERSION, &device, nullptr, &context)));
   // A full-screen triangle with the stock's interface (SV_Position, TexCoord0).
@@ -618,6 +633,181 @@ int main(int argc, char** argv) {
     }
     std::printf("2c. Mode %.0f, Peak 400 / Paper White 500 against 500 / 500: largest difference %.3g\n", mode, worst);
     CHECK(worst <= 1e-6f);
+  }
+
+  // 2c. Pragmap's Paper White: 100 and 200 nits, Peak five times each (every other term of the curve is the same).
+  {
+    const auto before = LoadPixelShader(argv[6]);
+    const Globals globals = MakeGlobals(ATMOSPHERES[0], 1.f, false);
+    const auto apart = [&](ID3D11PixelShader* shader) {
+      std::array<std::vector<Float4>, 2> pictures;
+      for (size_t i = 0; i < pictures.size(); ++i) {
+        const float white = (i == 0) ? 100.f : 200.f;
+        auto injection = Injection(2.f, 5.f * white, 0.f);
+        injection.diffuse_white_nits = injection.graphics_white_nits = white;
+        pictures[i] = Draw(shader, globals, injection);
+      }
+      float worst = 0.f;
+      for (size_t i = 0; i < pictures[0].size(); ++i) {
+        for (int c = 0; c < 3; ++c) worst = std::max(worst, std::abs(pictures[0][i][c] - pictures[1][i][c]));
+      }
+      return worst;
+    };
+    const float ours = apart(addon.Get());
+    const float fixed = apart(before.Get());
+    std::printf("2c. Pragmap at Paper White 100 against 200, Peak x5: largest difference %.3g (over 1e-3); control, fixed at 203 nits: %.3g\n",
+                ours, fixed);
+    CHECK(ours > 1e-3f);
+    CHECK(fixed == 0.f);
+  }
+
+  // 2d. Output SDR against the game's own picture.
+  {
+    const auto before = LoadPixelShader(argv[6]);
+    const std::vector<Float4> base = SceneColours();
+    constexpr float SDR_WHITE = 11.2f;
+    float worst = 0.f;
+    float worst_before = 0.f;
+    size_t compared = 0;
+    for (const Atmosphere& atmosphere : ATMOSPHERES) {
+      for (const float saturation : {1.f, 1.97f, 0.34f}) {
+        for (const bool black_cove : {false, true}) {
+          const Globals globals = MakeGlobals(atmosphere, saturation, black_cove);
+          const auto injection = Injection(3.f, 1000.f, 0.7f, 2.f);
+          const auto game = Draw(stock.Get(), globals, injection);
+          const auto ours = Draw(addon.Get(), globals, injection);
+          const auto old = Draw(before.Get(), globals, injection);
+          for (size_t i = 0; i < game.size(); ++i) {
+            if (std::max({base[i][0], base[i][1], base[i][2]}) > SDR_WHITE) continue;
+            if (std::min({game[i][0], game[i][1], game[i][2]}) < 0.f || std::max({game[i][0], game[i][1], game[i][2]}) > 1.f) continue;
+            ++compared;
+            for (int c = 0; c < 3; ++c) {
+              worst = std::max(worst, std::abs(ours[i][c] - game[i][c]));
+              worst_before = std::max(worst_before, std::abs(old[i][c] - game[i][c]));
+            }
+          }
+        }
+      }
+    }
+    std::printf("2d. Output SDR, Extended against the game's bytes: largest difference %.4g over %zu texels (bar %.4g); control, the tone map before: %.3g\n",
+                worst, compared, 1.f / 255.f, worst_before);
+    CHECK(compared > 10000 && worst <= 1.f / 255.f);
+    CHECK(worst_before > 1.f / 255.f);
+    for (const float mode : {1.f, 2.f, 3.f, 4.f}) {
+      size_t not_rising = 0;
+      float brightest = 0.f;
+      for (const Atmosphere& atmosphere : ATMOSPHERES) {
+        const auto texels = Draw(addon.Get(), MakeGlobals(atmosphere, 1.f, false), Injection(mode, 1000.f, 0.7f, 2.f));
+        for (UINT row = 1; row < HEIGHT && SceneGrey(row) <= SDR_WHITE; ++row) {
+          for (int c = 0; c < 3; ++c) {
+            const float now = texels[row * WIDTH + GREY][c];
+            not_rising += (now > texels[(row - 1) * WIDTH + GREY][c]) ? 0 : 1;
+            brightest = std::max(brightest, now);
+          }
+        }
+      }
+      std::printf("2d. Output SDR, mode %.0f: grey steps not rising up to %.1f: %zu, brightest %.4f\n", mode, SDR_WHITE, not_rising, brightest);
+      CHECK(not_rising == 0 && brightest <= 1.002f);
+    }
+  }
+
+  // 2e. The swap chain's shader: scRGB against the game's 8-bit target, scRGB and HDR10 against each other.
+  {
+    const auto proxy = LoadPixelShader(argv[7]);
+    const auto half = [](const std::vector<Float4>& colors) {
+      std::vector<DirectX::PackedVector::XMHALF4> halves;
+      for (const Float4& color : colors) halves.emplace_back(color.data());
+      return halves;
+    };
+    // The add-on's picture on the upgraded 16-bit float back buffer, then the output: nits, in the output's primaries.
+    const auto present = [&](const std::vector<Float4>& picture, divinity::ShaderInjectData injection, float output) {
+      injection.swap_chain_encoding = output;
+      const auto pixels = tw_test::Tiled(half(picture), WIDTH, HEIGHT);
+      const D3D11_TEXTURE2D_DESC desc = {SCREEN_WIDTH, SCREEN_HEIGHT, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, {1, 0},
+                                         D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+      const D3D11_SUBRESOURCE_DATA init = {pixels.data(), SCREEN_WIDTH * sizeof(pixels[0]), 0};
+      ComPtr<ID3D11Texture2D> texture;
+      REQUIRE(SUCCEEDED(device->CreateTexture2D(&desc, &init, &texture)));
+      ComPtr<ID3D11ShaderResourceView> view;
+      REQUIRE(SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &view)));
+      std::vector<Float3> nits;
+      for (const Float4& texel : Draw(proxy.Get(), {}, injection, view.Get())) {
+        Float3 light = {};
+        for (int c = 0; c < 3; ++c) {
+          if (output == 1.f) {
+            light[c] = DirectX::PackedVector::XMConvertHalfToFloat(DirectX::PackedVector::XMConvertFloatToHalf(texel[c])) * 80.f;
+          } else {
+            const double root = std::pow(std::max(static_cast<double>(texel[c]), 0.0), 32.0 / 2523.0);  // ST 2084
+            light[c] = static_cast<float>(10000.0 * std::pow(std::max(root - 0.8359375, 0.0) / (18.8515625 - 18.6875 * root), 8192.0 / 1305.0));
+          }
+        }
+        nits.push_back(light);
+      }
+      return nits;
+    };
+    const auto byte = [](float value) { return std::lround(std::clamp(value, 0.f, 1.f) * 255.f); };
+    const auto srgb = [](float value) {
+      return (value <= 0.0031308f) ? 12.92f * value : 1.055f * std::pow(value, 1.f / 2.4f) - 0.055f;
+    };
+    constexpr std::array<std::array<float, 2>, 3> WHITES = {{{203.f, 203.f}, {203.f, 100.f}, {100.f, 300.f}}};
+    long worst = 0;
+    long control = 0;
+    size_t channels = 0;
+    size_t equal = 0;
+    for (const auto& [paper_white, ui_white] : WHITES) {
+      auto injection = Injection(0.f, 1000.f, 0.f, 1.f);
+      injection.diffuse_white_nits = paper_white;
+      injection.graphics_white_nits = ui_white;
+      for (const Atmosphere& atmosphere : ATMOSPHERES) {
+        for (const float saturation : {1.f, 1.97f}) {
+          for (const bool black_cove : {false, true}) {
+            const Globals globals = MakeGlobals(atmosphere, saturation, black_cove);
+            const auto game = Draw(stock.Get(), globals, injection);
+            const auto shown = present(Draw(addon.Get(), globals, injection), injection, 1.f);
+            for (size_t i = 0; i < game.size(); ++i) {
+              for (int c = 0; c < 3; ++c) {
+                const float light = std::max(shown[i][c] / paper_white, 0.f);
+                const long apart = std::abs(byte(std::pow(light, 1.f / 2.2f)) - byte(game[i][c]));
+                worst = std::max(worst, apart);
+                control = std::max(control, std::abs(byte(srgb(light)) - byte(game[i][c])));
+                equal += (apart == 0) ? 1 : 0;
+                ++channels;
+              }
+            }
+          }
+        }
+      }
+    }
+    std::printf("2e. Output scRGB, SDR (Native) against the game's 8-bit target: largest difference %ld / 255 (bar 1), %.2f %% of %zu "
+                "channels equal; control, read with sRGB's curve: %ld\n",
+                worst, 100.0 * static_cast<double>(equal) / static_cast<double>(channels), channels, control);
+    CHECK(worst <= 1);
+    CHECK(control > 1);
+    for (const float mode : {3.f, 4.f}) {
+      float apart = 0.f;
+      float brightest = 0.f;
+      float unconverted = 0.f;
+      for (const Atmosphere& atmosphere : ATMOSPHERES) {
+        const auto injection = Injection(mode, 1000.f, 0.7f);
+        const auto picture = Draw(addon.Get(), MakeGlobals(atmosphere, 1.97f, false), injection);
+        const auto scrgb = present(picture, injection, 1.f);
+        const auto hdr10 = present(picture, injection, 0.f);
+        for (size_t i = 0; i < scrgb.size(); ++i) {
+          const Float3 light = BT2020(scrgb[i]);
+          const float scale = std::max({hdr10[i][0], hdr10[i][1], hdr10[i][2], 0.01f});
+          for (int c = 0; c < 3; ++c) {
+            apart = std::max(apart, std::abs(light[c] - hdr10[i][c]) / scale);
+            unconverted = std::max(unconverted, std::abs(scrgb[i][c] - hdr10[i][c]) / scale);
+            brightest = std::max({brightest, light[c], hdr10[i][c]});
+          }
+        }
+      }
+      std::printf("2e. mode %.0f, scRGB against HDR10: largest difference %.3g of the brightest channel (bar 0.005), brightest %.1f nits (Peak "
+                  "1000); control, HDR10 taken as BT.709: %.3g\n",
+                  mode, apart, brightest, unconverted);
+      CHECK(apart <= 0.005f && brightest <= 1001.f && brightest > 500.f);
+      CHECK(unconverted > 0.005f);
+    }
   }
 
   // 3. Extended's fire: G / R rises toward 1 above the clip.
@@ -834,6 +1024,7 @@ int main(int argc, char** argv) {
             for (size_t mode = 0; mode < MODES.size(); ++mode) {
               for (const float hue_clip : {0.f, 0.7f}) {
                 for (const float output : {0.f, 2.f}) {
+                  if (MODES[mode] == 3.f && output == 2.f) continue;
                   auto injection = Injection(MODES[mode], 1000.f, hue_clip, output);
                   const auto old = Draw(before.Get(), globals, injection);
                   const auto ours = Draw(addon.Get(), globals, injection);
@@ -873,7 +1064,9 @@ int main(int argc, char** argv) {
   //    in the save (ThePrisonGardenOfStoneKing Sunny: A 0.22, B 0.18, D 0.2, saturation 1.1, Source / Target white, the
   //    matrix's alpha row 0 0 0 1); the menu's (Menuscreen_Cyseal) a report. The scene: grey and 21 hues x saturation
   //    0.4 / 0.8 / 0.95 at one luminance a row, a quarter stop a row from 2^-16 (96 rows).
-  {
+  if (skip_fit) {
+    std::printf("7. V35 fit: left out (RENODX_TW_SKIP_FIT)\n");
+  } else {
     constexpr UINT FIT_HEIGHT = 96;
     std::vector<Float3> columns = {{1.f, 1.f, 1.f}};
     for (int h = 0; h < 21; ++h) {

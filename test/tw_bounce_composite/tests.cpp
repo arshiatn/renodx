@@ -41,10 +41,12 @@
 //     names models, each row's is right. And per draw, by the composite and in the prepare each pixel takes its own model's (bars
 //     1, 3 and 11).
 // 11. (12-22, R-2610) Multi-Bounce's light in the prepare: at every pixel its own model's colour x the last bounce, within 3.2 % (its
-//     10-bit channel's largest step).
+//     10-bit channel's largest step); the stencil read from the game's own texture, its target at the draw, no copy made of it.
 // 12. (12-22, amb_fix_review S1) proxy.cpp: the twin taken back under the real ReShade.
-// 13. (12-22, R-2610) Ray Reconstruction's diffuse albedo guide (aa_rr_guides_models): each pixel's own model's colour, to its 8 bits;
-//     without material_id most skin pixels miss.
+// 13. (12-22, R-2610) Ray Reconstruction's guides (aa_rr_guides_models) over random channel 3 bytes, on skin its mask: a skin pixel
+//     has its colour as the diffuse albedo, the specular albedo of a grey F0 (channel 2's alpha) and its own roughness, whatever
+//     channel 3 holds; another pixel its own model's colour, or with the flag 4 water's (none); each to its 8 bits. Without the
+//     stencil most skin pixels miss.
 // Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there).
 // tests.exe <repository root> <the game's shader dump>; exit 0 = every bar holds.
 
@@ -1513,9 +1515,7 @@ void Prepared() {
   objects.traced_frame = module::runtime.frame - 1;
   Texture light = Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS);
   SetForm(&light, module::FORM_PER_DRAW);
-  module::material_id_of.store(twattila::material_id::View, std::memory_order_relaxed);
-  twattila::material_id::Update();
-  Need(twattila::material_id::Write(context.Get(), device.Get(), scene.depth_view.Get(), {scene.view_width, scene.view_height}), "material_id");
+  twattila::material_id::state = {};
   SetFrame(scene, light);
   Sun sun = ALL;
   sun.standard = true;
@@ -1550,6 +1550,7 @@ void Prepared() {
   Bar(11, pixels[1] > 1000 && right[0] == pixels[0] && right[1] == pixels[1],
       Text("the prepare takes each pixel's own model: %zu of %zu standard, %zu of %zu skin pixels hold colour x the last bounce (the other model's fits %zu, %zu)",
            right[0], pixels[0], right[1], pixels[1], other[0], other[1]));
+  Bar(11, twattila::material_id::state.stencil && !twattila::material_id::state.uav, "the prepare reads the game's stencil, no copy of it");
   module::runtime.settings.bounces = 0.f;
 }
 
@@ -1782,53 +1783,68 @@ void Models(const std::string& root, const std::string& dump) {
   clean();
 }
 
-// ---- 13. Ray Reconstruction's diffuse albedo guide ----
+// ---- 13. Ray Reconstruction's guides ----
 void Guides() {
-  const char* const source = "#include \"aa_rr_guides_models.cs_5_0.hlsl\"";
-  if (GetFileAttributesW((attila_folder + L"aa_rr_guides_models.cs_5_0.hlsl").c_str()) == INVALID_FILE_ATTRIBUTES) {
-    std::printf("OPEN bar 13: no aa_rr_guides_models.cs_5_0.hlsl yet\n");
-    return;
-  }
   const Scene scene = MakeScene({.width = 1024, .height = 768});
-  const auto code = Compile(source, "main", "cs_5_0");
   ComPtr<ID3D11ComputeShader> shader;
-  Need(SUCCEEDED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader)), "the guides' shader");
+  Need(SUCCEEDED(device->CreateComputeShader(__aa_rr_guides_models.data(), __aa_rr_guides_models.size(), nullptr, &shader)), "the guides' shader");
+  std::vector<uint32_t> bytes(size_t{scene.width} * scene.height, 0x00FFFFFFu);
+  const Texture white = Make(scene.width, scene.height, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS, bytes.data(), 4);  // F0 = channel 2's alpha, no flags
+  for (uint32_t& texel : bytes) texel = static_cast<uint32_t>(random());
+  const Texture masks = Make(scene.width, scene.height, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS, bytes.data(), 4);
   const std::array guides = {Make(scene.width, scene.height, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS), Make(scene.width, scene.height, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS),
                              Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS), Make(scene.width, scene.height, DXGI_FORMAT_R8_UNORM, ALL_BINDS)};
   std::array<float, 32> camera = {};
   for (size_t index = 0; index < 4; ++index) camera[index * 5] = 1.f;
   const auto constants = Constants(camera.data(), sizeof(camera));
   const auto colours = Read<std::array<uint8_t, 4>>(scene.gbuffer[1].texture.Get());
-  twattila::material_id::Update();
-  Need(twattila::material_id::Write(context.Get(), device.Get(), scene.depth_view.Get(), {scene.view_width, scene.view_height}), "material_id");
-  for (const bool plane : {true, false}) {
+  const auto dispatch = [&](const Texture& channel_3, ID3D11ShaderResourceView* stencil) {
     context->ClearState();
-    const std::array<ID3D11ShaderResourceView*, 5> inputs = {scene.gbuffer[0].srv.Get(), scene.gbuffer[1].srv.Get(), scene.gbuffer[2].srv.Get(), nullptr,
-                                                             plane ? twattila::material_id::View() : nullptr};
+    const std::array<ID3D11ShaderResourceView*, 3> inputs = {scene.gbuffer[0].srv.Get(), scene.gbuffer[1].srv.Get(), channel_3.srv.Get()};
     const std::array<ID3D11UnorderedAccessView*, 4> outputs = {guides[0].uav.Get(), guides[1].uav.Get(), guides[2].uav.Get(), guides[3].uav.Get()};
     context->CSSetShader(shader.Get(), nullptr, 0);
     context->CSSetConstantBuffers(0, 1, constants.GetAddressOf());
-    context->CSSetShaderResources(0, 5, inputs.data());
+    context->CSSetShaderResources(0, 3, inputs.data());
+    context->CSSetShaderResources(11, 1, &stencil);
     context->CSSetUnorderedAccessViews(0, 4, outputs.data(), nullptr);
     context->Dispatch((scene.width + 7) / 8, (scene.height + 7) / 8, 1);
+  };
+  dispatch(white, nullptr);
+  const auto grey = Read<std::array<uint8_t, 4>>(guides[1].texture.Get());
+  const auto plain_roughness = Read<uint8_t>(guides[3].texture.Get());
+  for (const bool bound : {true, false}) {
+    dispatch(masks, bound ? twattila::material_id::Stencil(device.Get(), scene.depth_view.Get()) : nullptr);
     const auto got = Read<std::array<uint8_t, 4>>(guides[0].texture.Get());
+    const auto specular = Read<std::array<uint8_t, 4>>(guides[1].texture.Get());
+    const auto roughness = Read<uint8_t>(guides[3].texture.Get());
+    // Standard, skin; the skin whose mask has the water flag's bit.
     std::array<size_t, 2> right = {};
     std::array<size_t, 2> pixels = {};
+    std::array<size_t, 2> flagged = {};
     for (size_t index = 0; index < got.size(); ++index) {
       const size_t skin = (scene.stencil[index] & 3) == 3 ? 1 : 0;
+      const bool flag = ((bytes[index] >> 24) & 4u) != 0;
       double furthest = 0;
       for (size_t channel = 0; channel < 3; ++channel) {
         const double colour = colours[index][channel] / 255.0;
-        const double wanted = (skin != 0 ? colour : colour * colour * (1.0 - colours[index][3] / 255.0));
+        const double standard = flag ? 0.0 : colour * colour * (1.0 - colours[index][3] / 255.0);
+        const double wanted = (skin != 0 ? colour : standard);
         furthest = std::max(furthest, std::abs(got[index][channel] - wanted * 255.0));
       }
+      const bool own = (skin != 0 ? specular[index] == grey[index] && roughness[index] == plain_roughness[index] : (roughness[index] == 8) == flag);
+      const size_t fits = (furthest <= 0.6 && own) ? 1 : 0;
       ++pixels[skin];
-      right[skin] += furthest <= 0.6 ? 1 : 0;
+      right[skin] += fits;
+      if (skin != 0 && flag) {
+        ++flagged[0];
+        flagged[1] += fits;
+      }
     }
-    if (plane) {
-      Bar(13, right == pixels, Text("the diffuse albedo guide: %zu of %zu standard and %zu of %zu skin pixels hold the game's diffuse colour", right[0], pixels[0], right[1], pixels[1]));
+    if (bound) {
+      Bar(13, right == pixels && flagged[0] > 1000, Text("the guides: %zu of %zu standard and %zu of %zu skin pixels hold the game's surface; of %zu skin pixels with the water flag's bit in their mask %zu",
+                                                         right[0], pixels[0], right[1], pixels[1], flagged[0], flagged[1]));
     } else {
-      Bar(13, right[0] == pixels[0] && right[1] * 2 < pixels[1], Text("control: without material_id %zu of %zu skin pixels do", right[1], pixels[1]));
+      Bar(13, right[0] == pixels[0] && right[1] * 2 < pixels[1], Text("control: without the stencil %zu of %zu skin pixels do", right[1], pixels[1]));
     }
   }
   context->ClearState();

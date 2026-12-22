@@ -49,10 +49,15 @@ $faults = @(
   @('M23', 8, $bounce, '!(internal::runtime.twin.refused && internal::runtime.twin.original == light)', '!internal::runtime.twin.refused'),
   @('M24', 8, $bounce, '    if (SUCCEEDED(device->CreateTexture2D(&desc, nullptr, through', '    if (false && SUCCEEDED(device->CreateTexture2D(&desc, nullptr, through'),
   # The skin model's colour squared as the standard one's (the form before 12-22, R-2610); its rule left out of the composite; the
-  # prepare without each pixel's model.
+  # prepare without each pixel's model, or reading the stencil while the game has it as its target; the guides with skin whose mask
+  # has the water flag's bit as water, or with the skin's mask as its specular colour.
   @('M25', 1, 'light_bounce.hlsli', 'return colour.rgb;', 'return colour.rgb * colour.rgb * (1.f - colour.a);', 'light_bounce_composite_direct'),
   @('M26', 4, 'light_bounce_composite.cs_5_0.hlsl', "    run_diffuse_rule = run_entries[index].diffuse_rule;`n", '', 'light_bounce_composite'),
-  @('M27', 11, $bounce, 'inputs[internal::FRAMES_VIEW] = (material_of != nullptr) ? material_of() : nullptr;', ''),
+  @('M27', 11, $bounce, 'inputs[internal::FRAMES_VIEW] = material_id::Stencil(device.Get(), gbuffer.back());', ''),
+  @('M30', 11, $bounce, "native->OMSetRenderTargets(0, nullptr, nullptr);  // the game's depth-stencil texture among them", ''),
+  @('M31', 13, 'aa_rr_guides.cs_5_0.hlsl', "  const bool water = !sky && !skin && (uint(material.a * 255.f + 0.5f) & TW_RR_WATER_FLAG) != 0u;`n  const float3 diffuse = skin ? colour.rgb :",
+    "  const bool water = !sky && (uint(material.a * 255.f + 0.5f) & TW_RR_WATER_FLAG) != 0u;`n  const float3 diffuse = (skin && !water) ? colour.rgb :", 'aa_rr_guides_models'),
+  @('M32', 13, 'aa_rr_guides.cs_5_0.hlsl', '(skin ? (float3)1.f : material.rgb)', 'material.rgb', 'aa_rr_guides_models'),
   # The twin's device from its texture again: ReShade's proxy.
   @('M28', 12, $bounce, 'ID3D11Device* const device = twin.device.Get();', "ComPtr<ID3D11Device> of;`n  twin.texture->GetDevice(of.GetAddressOf());`n  ID3D11Device* const device = of.Get();"),
   @('M29', 12, $bounce, 'if (const ComPtr<ID3D11Device>& twin_device = internal::runtime.twin.device; !twin_device || twin_device.Get() == native) {',
@@ -80,11 +85,11 @@ if ($Step -ne 'run') {
       if (($text.Length - $text.Replace($from, '').Length) -ne $from.Length) { throw "$name`: its place in $file changed" }
       $changed = Join-Path $OutDir "$name.hpp"
       if ($shader) {
-        # A shader file changed: the build of the composite its bar is about, from a copy of the Light Bounce's shader files,
-        # into a copy of that build's embedded header.
+        # A shader file changed: the build its bar is about, from a copy of the Light Bounce's and the guides' shader files, into a
+        # copy of that build's embedded header.
         $folder = Join-Path $OutDir $name
         New-Item -ItemType Directory -Force -Path $folder | Out-Null
-        Copy-Item -Force -Path (Join-Path $repairRoot 'src\games\twattila\light_bounce*.hlsl*') -Destination $folder
+        Copy-Item -Force -Path (Join-Path $repairRoot 'src\games\twattila\light_bounce*.hlsl*'), (Join-Path $repairRoot 'src\games\twattila\aa_rr_guides*.hlsl') -Destination $folder
         [IO.File]::WriteAllText((Join-Path $folder $file), $text.Replace($from, $to))
         & $fxc /nologo /O3 /T cs_5_0 /E main /I (Split-Path -Parent $source) /Fo (Join-Path $OutDir "$name.cso") (Join-Path $folder "$shader.cs_5_0.hlsl") | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "$name`: fxc failed" }

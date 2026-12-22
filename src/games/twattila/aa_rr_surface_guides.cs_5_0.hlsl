@@ -7,6 +7,7 @@
 // ropes and nets), right before Ray Reconstruction runs: at the pixels where that draw's depth is the final one, its own
 // surface in place of the ground's behind it; the others keep theirs. The same terms as aa_rr_guides.cs_5_0.hlsl's opaque
 // surfaces: that shader's lighting reads its reflectance, gloss and colours as the G-buffer's lights do.
+#include "./motion.hlsli"
 #include "./rr_specular.hlsli"
 
 Texture2D<float4> t_normal : register(t0);    // world normal, gloss (surface_export.hpp NORMAL)
@@ -26,9 +27,6 @@ cbuffer guides_camera : register(b0) {  // anti_aliasing.hpp GuidesCamera
   uint g_reflection_squared_lobe;
 };
 
-// The draw's depth against its value in the 24-bit depth buffer: two of its steps.
-static const float SAME_DEPTH = 2.f / 16777215.f;
-
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
 {
@@ -36,7 +34,7 @@ void main(uint3 id : SV_DispatchThreadID)
   t_drawn_depth.GetDimensions(size.x, size.y);
   if (any(id.xy >= size)) return;
   const float drawn_depth = t_drawn_depth[id.xy];
-  if (drawn_depth < 0.f || abs(drawn_depth - t_depth[id.xy]) > SAME_DEPTH) return;
+  if (drawn_depth < 0.f || !MotionDepthMatches(drawn_depth, t_depth[id.xy])) return;
   const float4 normal = t_normal[id.xy];
   const float4 albedo = t_albedo[id.xy];
   const float3 world_normal = normalize(normal.xyz);

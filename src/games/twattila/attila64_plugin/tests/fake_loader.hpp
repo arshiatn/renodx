@@ -57,17 +57,17 @@ static bool (*refused_patch)(uintptr_t at) = nullptr;
 // The calls FakePatch answers "written" to and writes nothing, by the same bits.
 static uint32_t lying_patch_calls = 0;
 // The same for FakeHook: a refused call finds no memory near the game.
-static uint32_t failing_hook_calls = 0;
+static uint64_t failing_hook_calls = 0;
 // The calls FakeHook answers with its 32 filled bytes and leaves the site as it was, by the same bits.
-static uint32_t lying_hook_calls = 0;
+static uint64_t lying_hook_calls = 0;
 // The same for FakeCodeNearGame's calls for more than no bytes.
-static uint32_t failing_code_calls = 0;
+static uint64_t failing_code_calls = 0;
 // Set by a case that picks the refused requests by their size instead (an init whose earlier rows ask too): nullptr
 // = none.
 static bool (*refused_code)(size_t n) = nullptr;
 // The calls of FakeCodeNearGame's for more than no bytes, by the same bits, that first pass over code_skip_bytes:
 // memory the loader took for itself in between.
-static uint32_t skipping_code_calls = 0;
+static uint64_t skipping_code_calls = 0;
 static size_t code_skip_bytes = 0;
 // Every address FakePatch or FakeHook was asked for, refused or not; cleared with the log at a test's init.
 static std::vector<uintptr_t> loader_sites;
@@ -106,7 +106,7 @@ inline constexpr size_t LOADER_NEAR_CODE_BYTES = 0x2000;
 // loader's pages, since one test process stands for many game runs (near_code_used: all bytes handed out so far, for a
 // test of one run's use; game_code_test, the largest user, prints its total and fails past three quarters). A request
 // past them gets nullptr, as from a full page, and one line naming the cause (near_code_overruns counts them).
-inline constexpr size_t FAKE_NEAR_CODE_BYTES = 80 * LOADER_NEAR_CODE_BYTES;
+inline constexpr size_t FAKE_NEAR_CODE_BYTES = 240 * LOADER_NEAR_CODE_BYTES;
 static size_t near_code_used = 0;
 static size_t near_code_overruns = 0;
 static void* FakeCodeNearGame(size_t n) noexcept {
@@ -489,6 +489,38 @@ static Plugin LoadPlugin(const wchar_t* dll_path) {
   return plugin;
 }
 
+// Every place of a loaded copy's sections that holds `bytes` (a table or a constant of its own), and a write there.
+static std::vector<uint8_t*> FindInCopy(const Plugin& plugin, const void* bytes, size_t size) {
+  std::vector<uint8_t*> found;
+  HMODULE module = nullptr;
+  GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                     reinterpret_cast<LPCWSTR>(plugin.init), &module);
+  auto* base = reinterpret_cast<uint8_t*>(module);
+  const auto* headers =
+      reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+  const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(headers);
+  for (WORD index = 0; index < headers->FileHeader.NumberOfSections; ++index, ++section) {
+    if (section->Misc.VirtualSize < size) continue;
+    uint8_t* begin = base + section->VirtualAddress;
+    uint8_t* end = begin + section->Misc.VirtualSize;
+    for (uint8_t* at = begin; at + size <= end; ++at) {
+      at = static_cast<uint8_t*>(std::memchr(at, *static_cast<const uint8_t*>(bytes), end - size - at + 1));
+      if (at == nullptr) break;
+      if (std::memcmp(at, bytes, size) == 0) {
+        found.push_back(at);
+      }
+    }
+  }
+  return found;
+}
+static void WriteCopy(uint8_t* at, const void* bytes, size_t size) {
+  DWORD protection = 0;
+  VirtualProtect(at, size, PAGE_EXECUTE_READWRITE, &protection);
+  std::memcpy(at, bytes, size);
+  VirtualProtect(at, size, protection, &protection);
+  FlushInstructionCache(GetCurrentProcess(), at, size);
+}
+
 // One kernel32 import of a loaded copy of the plugin pointed at `stand_in`: the copy's import address table holds
 // kernel32's function, as the loader resolved it. False when the copy does not import it.
 static bool SwapImport(const Plugin& plugin, const char* name, void* stand_in) {
@@ -541,6 +573,10 @@ static Plugin LoadUnpinnedPlugin(const wchar_t* dll_path) {
   return plugin;
 }
 
+// The init of each copy whose thread could not be parked at its case's end (a full processor): that thread still runs the
+// copy's code, so the copy stays loaded.
+static std::vector<uintptr_t> kept_copies;
+
 // A case's copy of the plugin DLL (LoadUnpinnedPlugin) and its init's result (-1: not loaded), freed when the case's
 // scope ends. It has one owner: a helper that returns what its case saw moves the copy out with it, so that the copy
 // stays loaded while the caller still calls it. A copy whose battle core is active stays loaded: its watchdog timer,
@@ -550,12 +586,17 @@ struct CaseCopy {
   Plugin plugin;
   int result;
 
-  CaseCopy(const Plugin& loaded, int init_result) : plugin(loaded), result(init_result) {}
+  CaseCopy(const Plugin& loaded, int init_result) : plugin(loaded), result(init_result) {
+    if (Logged("the failed-check ender is not parked")) {
+      kept_copies.push_back(reinterpret_cast<uintptr_t>(plugin.init));
+    }
+  }
   CaseCopy(CaseCopy&& other) noexcept : plugin(std::exchange(other.plugin, Plugin{})), result(other.result) {}
 
   ~CaseCopy() {
     if (plugin.init == nullptr
-        || ((plugin.block->core_status.load() >> CORE_STATE_SHIFT) & CORE_FIELD_MASK) == CORE_ACTIVE) {
+        || ((plugin.block->core_status.load() >> CORE_STATE_SHIFT) & CORE_FIELD_MASK) == CORE_ACTIVE
+        || std::ranges::find(kept_copies, reinterpret_cast<uintptr_t>(plugin.init)) != kept_copies.end()) {
       return;
     }
     constexpr DWORD BY_ADDRESS = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
@@ -814,7 +855,9 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
   const bool decal_dirt_in = Logged("renodx_attila64: decal-dirt pool: site 0x3547020: applied");
   const bool billboard_in = Logged("renodx_attila64: billboard pool: site 0x3541130: applied");
   const size_t start_lines = 2 + (Logged("renodx_attila64: game started: sqrt sites ") ? 1 : 0)
-                             + (Logged("renodx_attila64: sound guard: in, game code unchanged") ? 1 : 0) + (pool_in ? 2 : 0) + (scenery_in ? 2 : 0)
+                             + (Logged("renodx_attila64: sound guard: in, game code unchanged") ? 1 : 0)
+                             + (Logged("renodx_attila64: pose multiply: in, game code unchanged") ? 1 : 0)
+                             + (pool_in ? 2 : 0) + (scenery_in ? 2 : 0)
                              + (vegetation_in ? 2 : 0) + (decal_dirt_in ? 2 : 0) + (billboard_in ? 2 : 0);
   Expect(pool_in == Logged("renodx_attila64: soldier pool: game code differs (0x52700d0+0x8)")
              && pool_in == Logged("renodx_attila64: soldier pool: not used after game start")
@@ -838,8 +881,8 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
          "game start finds the game code beside the sound guard unchanged, where its relay is in");
   Expect(shared->render_core_status.load() == (uint32_t{CORE_WAITING} << CORE_STATE_SHIFT) && Logged(render_thread)
              && !Logged("render core:") && sites_and_fetch_lines_last && line_count() == lines_before + start_lines,
-         "game start captures the render thread once: a second start logs only the sound guard's line, the soldier "
-         "pool's, the scenery pool's, the vegetation pool's and the two detail pools' two lines each, its sites line, the square root sites' line and the hand-over row's task fetch line (the "
+         "game start captures the render thread once: a second start logs only the sound guard's line, the pose "
+         "multiply's line, the soldier pool's, the scenery pool's, the vegetation pool's and the two detail pools' two lines each, its sites line, the square root sites' line and the hand-over row's task fetch line (the "
          "engine values too)");
   return plugin;
 }

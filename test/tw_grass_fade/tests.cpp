@@ -1,4 +1,4 @@
-// twattila/grass_fade.hpp on WARP (R-2339 S3, N5, N6), its draw callback with mock ReShade objects:
+// twattila/grass_fade.hpp on the graphics card (R-2339 S3, N5, N6), its draw callback with mock ReShade objects:
 // 1. The game's 100 m (1): a grass draw asks for no second pass over the draw (no post callback), makes no buffer, binds
 //    nothing, and doesn't wait for the module's lock (held by another thread).
 // 2. Another distance: cb8 holds the fade's and the pre-pass's numbers for the draw, and nothing after it.
@@ -27,6 +27,7 @@
 
 #include "src/games/twattila/grass_fade.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
+#include "test/tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 namespace fade = twattila::grass_fade;
@@ -68,7 +69,7 @@ struct Game {
   mock::CommandList list;
   bool Make() {
     constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
-    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, device.native.GetAddressOf(), nullptr, list.native.GetAddressOf()))) return false;
+    if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, device.native.GetAddressOf(), nullptr, list.native.GetAddressOf()))) return false;
     list.owner = &device;
     CountBuffers(device.native.Get());
     return true;

@@ -49,6 +49,7 @@
 #include "../../utils/settings.hpp"
 #include "../../utils/state.hpp"
 #include "./bound_slots.hpp"
+#include "./camera_cut.hpp"
 #include "./device_end.hpp"
 #include "./dlaa_bridge.hpp"
 #include "./dxbc.hpp"
@@ -101,6 +102,7 @@ struct Settings {
   bool sun_shadows = false;
   bool ambient_occlusion = false;
   float ambient_range = 2.f;  // metres
+  bool ambient_nrd_range = false;  // NRD's AO reaches as NVIDIA's (dlaa_bridge.h RT_SCENE_AO_NRD_RANGE), not `ambient_range`
   uint32_t ambient_rays = 2;
   bool ambient_quarter = false;  // a quarter of the rays (one pixel of each 2 x 2 traced a frame, in turn)
   // Half Resolution (NVIDIA) (R-1994): RTXPT's RT AO form (dlaa_bridge.h RT_SCENE_AO_HALF), from the G-buffer normal
@@ -174,9 +176,10 @@ struct Settings {
   bool fast_leaves = false;
   float grass_shadow_range = 0.f;
   float grass_range = 0.f;
-  // Grass Shadow Fix (Experimental, on; off: bridge RT_SCENE_GRASS_NEAREST_BLOCKER): under NRD the grass's soft shadow edge
-  // from the first blade the sun's ray meets, not the nearest one (a second search through the grass).
-  bool grass_shadow_fix = true;
+  // Grass Shadow Fix (Experimental, off: bridge RT_SCENE_GRASS_NEAREST_BLOCKER, the nearest blade, NVIDIA's one nearest hit a
+  // ray [NV: NRD-Sample TraceOpaque.cs.hlsl:677-692]): on, NRD's soft shadow edge in grass from the first blade the sun's
+  // ray meets.
+  bool grass_shadow_fix = false;
   // Units Ray Tracing Range (Experimental; older helpers ignore it): units farther than these metres are out of the scene
   // (0: all in).
   float units_range = 0.f;
@@ -189,6 +192,9 @@ struct Settings {
   bool smoke_fast_build = false;
   // TLAS Build: Fast Build (bridge RT_SCENE_TLAS_FAST_BUILD): the scene's TLAS built PREFER_FAST_BUILD, not PREFER_FAST_TRACE.
   bool tlas_fast_build = false;
+  // River Mirror in Rays (Experimental; bridge RT_SCENE_RIVER_REAL_WATER): battle rivers and lakes at a ray's hit mirror as
+  // real water, not as the game's material.
+  bool river_real_water = false;
   // Path Tracing SER (Experimental): the paths' and reflections' rays with DXR 1.2's shader execution reordering.
   bool path_ser = false;
   // SHaRC Radiance Cache (Experimental, with Path Tracing): NVIDIA's SHaRC for what the screen does not know.
@@ -203,11 +209,12 @@ struct Settings {
   bool reuse_lean = false;
   // Near ReSTIR Reuse (Experimental, with Path Tracing; bridge RT_PATH_REUSE_NEAR): three neighbours within half the reach.
   bool reuse_near = false;
-  // Balanced ReSTIR Light (Experimental, with Path Tracing; bridge RT_PATH_REUSE_BALANCED): 0 Off; 1 Basic, RTXDI's Basic bias
+  // Balanced ReSTIR Light (with Path Tracing; bridge RT_PATH_REUSE_BALANCED): 0 Off; 1 Basic, RTXDI's Basic bias
   // correction in ReSTIR GI's spatial merge, a sample's stored light kept when its history is checked again; 2 Raytraced, its
   // ray-traced bias correction instead (RT_PATH_REUSE_BALANCED_RAYTRACED too; both of them RTXDI's own passes at the other
   // ReSTIR rows' defaults, dlaa_helper/rt_gi_bridge.hlsli: the notes below are the helper's own reuse's). Basic by default (R-1817; Basic is RTXDI
-  // GI's default biasCorrectionMode, RTXDI-Library ReSTIRGI.cpp:38): what an add-on without the row traces with.
+  // GI's default biasCorrectionMode, RTXDI-Library ReSTIRGI.cpp:38): what an add-on without the row traces with. The RT/PT
+  // preset takes Raytraced (rays_preset.hpp; ATN 12-22).
   // Not RTXDI's Basic alone yet, in the helper:
   // [OURS: Basic's second walk zeroes a neighbour whose Jacobian is outside 0.1-10 (rt_path.hlsli jacobian_cut, older code
   // shared with the spatial merge); RTXDI's GI Basic has no Jacobian term there (GI/SpatialResampling.hlsli:122-177). No
@@ -247,6 +254,12 @@ struct Settings {
   // Path-Traced Torch Light (bridge RT_DI_LIGHTS, with Ray Reconstruction and the lights traced; Host::torch_di_ask's
   // hosts): the torches' and fires' direct light from RTXDI's sampled rays where many overlap. Experimental, off.
   bool torch_di = false;
+  // Path-Traced (ReSTIR PT) (R-2411; bridge RT_DI_UNIFIED, RT_RESTIR_UNIFIED, with Path Tracing and Ray Reconstruction): the
+  // unified mode, NVIDIA's ReSTIR PT for the light, the torches and the sky. `unified_quality`, `unified_range`: the bridge's
+  // values (RT_RESTIR_UNIFIED_QUALITY_SHIFT, _RANGE_SHIFT).
+  bool unified = false;
+  uint32_t unified_quality = 0;
+  uint32_t unified_range = 0;
   // Fog shadows (bridge v11): the games' fog loses the sun's light where the camera's ray runs through shadow
   // (BindFogShadows for their fog pass).
   bool fog_shadows = false;
@@ -497,15 +510,21 @@ struct SceneShader {
   std::span<const uint8_t> batch_compute;
 };
 
-// The main view's camera as ray tracing needs it (rows acting on column vectors): its view-projection without the
-// upscaler's jitter (NRD's matrices: "non jittered!", NRDSettings.h:96), its inverse with it, as the depth was drawn, and
-// its position. rt_positions unprojects the depth at D3D11's texel centres, so a host gives the inverse of the matrix the
-// depth was drawn with: the draws' jitter in it, and a game with other pixel centres moved onto D3D11's (D3D9's lie half a
-// pixel left of and above them: R.U.S.E.'s rays started under the ground without it).
+// The main view's camera as ray tracing needs it (rows acting on column vectors): its view-projection, either without the
+// upscaler's jitter, which `jitter_clip` then names (the TW games' shared anti-aliasing), or with it and `jitter_clip` 0
+// (every other host; R.U.S.E.: minus D3D9's half pixel, which its matrix holds too), in the positions' unit throughout (clip w
+// the view depth, row 3 of length 1: NRD refuses any other, nrd_d3d12.hpp RigidView); the helper takes the jitter out of NRD's
+// matrices either way ("non jittered!", NRDSettings.h:96); its inverse with the jitter, as the depth was drawn, and its
+// position. rt_positions unprojects the depth at D3D11's texel centres, so a host gives the inverse of the matrix the depth
+// was drawn with: the draws' jitter in it, and a game with other pixel centres moved onto D3D11's (D3D9's lie half a pixel
+// left of and above them: R.U.S.E.'s rays started under the ground without it).
 struct Camera {
   std::array<float, 16> view_projection = {};
   std::array<float, 16> inverse_view_projection = {};
   std::array<float, 3> position = {};
+  // The jitter the depth was drawn with that `view_projection` does not hold, clip x / y per w (0: none, or it holds it;
+  // the two together are the jitter).
+  std::array<float, 2> jitter_clip = {};
   // Host::clip_relative's: rows 0-2 a clip position's world offset from the camera (made in doubles, no division), row 3
   // the camera's position (w 1).
   std::array<float, 16> relative_inverse = {};
@@ -817,6 +836,7 @@ struct DeviceObjects {
   // The sun's occlusion for the patched sun shaders (the display's size).
   ComPtr<ID3D11Texture2D> occlusion;
   ComPtr<ID3D11ShaderResourceView> occlusion_srv;
+  frame_history::Target resolved_bounce;  // NRD's SH mode's Light Bounce: a value each render pixel (ResolvedBounce)
   ComPtr<ID3D11UnorderedAccessView> occlusion_uav;
   // Tracing at the sun draws: their AO with the traced ambient visibility in its place (the display's size, RGBA16F).
   ComPtr<ID3D11ComputeShader> combine_shader;
@@ -1081,6 +1101,10 @@ struct PositionConstants {
   std::array<uint32_t, 4> size;
 };
 
+// How long after its first ask Path-Traced (ReSTIR PT) counts as getting ready (the helper makes its pipelines on a thread
+// of its own; cold, 42 to 75 s measured), not as fallen back to ReSTIR GI. Ours: the page's line and one log line read it.
+constexpr uint64_t UNIFIED_READY_MS = 120000;
+
 struct Runtime {
   std::shared_mutex mutex;
   Costs costs;  // the render thread's (as `frame`)
@@ -1088,6 +1112,13 @@ struct Runtime {
   // UINT64_MAX: none. The DI requests' rt_di_ok RT_DI_OK_LIGHTS as last logged (each change logged once).
   uint64_t di_frame = UINT64_MAX;
   bool di_ok = false;
+  // The frame whose trace request carried RT_DI_UNIFIED (its Light Bounce request asks ReSTIR PT too); UINT64_MAX: none.
+  // Whether ReSTIR PT ran at the last answer read (each change logged once), and the tick until which it counts as getting
+  // ready (0: not asked; UNIFIED_READY_MS). Whether the log has that it does not run after all.
+  uint64_t unified_ask_frame = UINT64_MAX;
+  bool unified_runs = false;
+  uint64_t unified_ready_tick = 0;
+  bool unified_late_logged = false;
   // The frame whose DI light does not come after its ask: its light draws keep the game's own light, no mask bound.
   uint64_t lights_back_frame = UINT64_MAX;
   // This frame's trace's depth (Trace's view's resource; the row on, null else): at the ambient occlusion pass the
@@ -1353,6 +1384,8 @@ struct Runtime {
   uint64_t bounced_frame = UINT64_MAX;    // the frame the Light Bounce was traced (a texel each `bounce_scale` pixels)
   UINT bounce_scale = 1;
   std::array<UINT, 2> bounce_size = {};   // its texels (a keep needs the same with the same scale: TraceLightBounce)
+  bool bounce_sh_asked = false;           // this frame's request asked RT_SCENE_BOUNCE_SH
+  bool bounce_resolved = false;           // the last rays' bounce is in objects.resolved_bounce, not in the caller's `traced`
   // The Light Bounce's calls (its caller's resolves) since the last that gave it the paths' sky (traced with
   // RT_PATH_AMBIENT, or kept); none (UINT64_MAX) while the caller's history holds no sky (made again: TraceLightBounce
   // `held`). Calls, not presents: the history only moves at a resolve.
@@ -1388,6 +1421,7 @@ struct Runtime {
   ComPtr<ID3D11ShaderResourceView> game_ao;  // the AO it was made from (compared only; to the present: Update)
   std::array<UINT, 2> traced_size = {};   // the render size traced
   std::array<float, 16> traced_view_projection = {};  // its camera's (the ray-traced Light Bounce's)
+  std::array<float, 2> traced_jitter = {};            // its camera's, pixels, x right, y down
   std::array<float, 3> traced_position = {};          // its camera's place
   bool camera_moving = false;                         // it moved at the last trace: every placed mesh is placed every frame
   int logged_bounce = 0;  // the ray-traced Light Bounce's last state, as logged: 0 screen-space, 1 kept, 2 traced
@@ -1415,6 +1449,9 @@ struct Runtime {
 };
 
 static Runtime runtime;
+// Whether the Light Bounce's passes show ResolvedBounce (rt_scene.hpp Install, Attila 64 alone): RT_SCENE_BOUNCE_SH is asked
+// only for them.
+static bool resolved_bounce_shown = false;
 // The addon's (Install), kept while installed.
 static std::span<const SceneShader> scene_shaders;
 static std::span<const uint32_t> cut_out_pixel_shaders;  // sorted
@@ -1462,6 +1499,9 @@ static bool cascade_captures = false;  // some capture the cascades' draws, with
 static float leaf_cutoff = 0.f;
 // Either effect on (else every callback returns at once).
 static std::atomic_bool active = false;
+// The trace request tells the helper this frame's camera cut (RT_DI_RESET: Path-Traced Torch Light or ReSTIR PT on): the
+// trace's own draws note the main camera before it (rt_scene.hpp NoteTraceCamera).
+static std::atomic_bool cut_before_trace = false;
 // The light draws' view of the frame, one value set by Update: (runtime.frame << 1) | whether the rays trace the local
 // lights (settings.local_lights; `active` with it). 0 before the first Update.
 static std::atomic_uint64_t light_frame = 0;
@@ -1614,6 +1654,21 @@ inline bool NrdAsked(const Settings& settings) {
   const bool reconstructs = (dlaa_bridge::bridge.reconstruction_answered ? dlaa_bridge::bridge.reconstructing
                                                                          : (settings.ray_reconstruction && !CheapFogAlone(settings)));
   return settings.nrd && !reconstructs;
+}
+
+// The frame asks the unified mode (ReSTIR PT): Ray Reconstruction denoises it and no NRD. [NV: RTXDI FullSample
+// SceneRenderer.cpp:890-898: without RR its REBLUR; ours not yet, R-2412.] Under the lock.
+inline bool UnifiedAsked() {
+  return runtime.settings.unified && runtime.settings.path_tracing && dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_ask_bounce;
+}
+
+// Whether the trace request reads this frame's G-buffer guides, written before it (Host::trace_guides; anti_aliasing's
+// Settings::trace_guides makes and allows them): Half Resolution (NVIDIA)'s AO normal [NV: RTXPT 1.9.0 RTAOTrace.hlsl:66],
+// and with NRD (`nrd`) the normal its rays are spread around and its denoisers read [NV: NRD-Sample TraceOpaque.cs.hlsl:518, sandbox 515d0d5],
+// for the AO, the sun and the path-traced Light Bounce's SH mode.
+inline bool TraceTakesGuides(const Settings& settings, bool nrd) {
+  return (settings.ambient_occlusion && settings.ambient_half)
+         || (nrd && (settings.ambient_occlusion || settings.sun_shadows || (settings.light_bounce && settings.path_tracing)));
 }
 
 // A mesh in the scene drawn this frame (its key), for the helper. Past RT_DRAWN the helper is not told: it takes those
@@ -4553,14 +4608,23 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     seen.traced_frame = runtime.frame;
     seen.traced_instances = seen.instances;
   }
-  // Half Resolution (NVIDIA)'s normal is the G-buffer's [NV: RTXPT 1.9.0 RTAOTrace.hlsl:66]: this frame's guides before
-  // the request, at every anti-aliasing method (d_r1994 4.2 step 0).
-  if (runtime.settings.ambient_occlusion && runtime.settings.ambient_half && host.trace_guides != nullptr && depth != nullptr) {
+  // This frame's guides before the request, at every anti-aliasing method (d_r1994 4.2 step 0).
+  const bool nrd = NrdAsked(runtime.settings);
+  if (TraceTakesGuides(runtime.settings, nrd) && host.trace_guides != nullptr && depth != nullptr) {
     host.trace_guides(native, depth);
   }
   if (runtime.settings.torch_di && depth != nullptr) {
     depth->GetResource(runtime.trace_depth.ReleaseAndGetAddressOf());
   }
+  const bool unified_ask = UnifiedAsked();
+  // NRD's Light Bounce below the render size in SH mode, resolved at each pixel's own normal ("must-have" there [NV: NRD
+  // README.md:657], at Full its NORMAL mode as the sample's default): the paths' alone, with the G-buffer's normals, while the
+  // helper says it could (its answer to the last requests: with rows it could not, the texels' grid and its passes).
+  runtime.bounce_sh_asked = resolved_bounce_shown && dlaa_bridge::bridge.nrd_bounce && runtime.settings.path_tracing && runtime.bounce_scale > 1
+                            && host.guides_written != nullptr && host.guides_written() && dlaa_bridge::bridge.shared != nullptr
+                            && (dlaa_bridge::bridge.shared->rt_nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE_SH) == 0;
+  const std::array<float, 2> jitter = {camera.jitter_clip[0] * 0.5f * static_cast<float>(render_size[0]),
+                                       camera.jitter_clip[1] * -0.5f * static_cast<float>(render_size[1])};
   const dlaa_bridge::TraceRequest request = {
       .flags = (runtime.settings.sun_shadows ? dlaa_bridge::RT_SUN_SHADOWS : 0u)
                | (runtime.settings.ambient_occlusion ? dlaa_bridge::RT_AMBIENT_OCCLUSION : 0u)
@@ -4579,7 +4643,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                | (runtime.settings.light_steady ? dlaa_bridge::RT_LIGHT_STEADY : 0u)
                | ((lights && lights_in_bounce) ? dlaa_bridge::RT_LIGHTS_IN_BOUNCE : 0u) | ((lights && light_ratio) ? dlaa_bridge::RT_LIGHT_RATIO : 0u)
                | (dlaa_bridge::bridge.reconstructing ? dlaa_bridge::RT_RECONSTRUCTED : 0u)
-               | (NrdAsked(runtime.settings) ? dlaa_bridge::RT_NRD : 0u)
+               | (nrd ? dlaa_bridge::RT_NRD : 0u)
                | (runtime.settings.start_past ? dlaa_bridge::RT_START_PAST : 0u)
                | (runtime.settings.sheets_unselfed ? dlaa_bridge::RT_SHEETS_UNSELFED : 0u)
                | (runtime.settings.one_at_a_place ? dlaa_bridge::RT_ONE_AT_A_PLACE : 0u)
@@ -4608,6 +4672,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .light_colours = runtime.light_colours,
       .light_kinds = runtime.light_kinds,
       .view_projection = camera.view_projection,
+      .jitter = jitter,
       .placements = runtime.placements,
       .compact = runtime.compact,
       .new_sets = new_sets,
@@ -4624,14 +4689,40 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | (runtime.settings.grass_shadow_fix ? 0u : dlaa_bridge::RT_SCENE_GRASS_NEAREST_BLOCKER)
                      | (runtime.settings.faster_ao ? 0u : dlaa_bridge::RT_SCENE_AO_HIT_DISTANCE)
                      | (runtime.settings.ambient_half ? dlaa_bridge::RT_SCENE_AO_HALF : 0u)
-                     | ((runtime.settings.ambient_half && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u),
+                     | (((runtime.settings.ambient_half || (nrd && host.trace_guides != nullptr)) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u)
+                     | (runtime.settings.ambient_nrd_range ? dlaa_bridge::RT_SCENE_AO_NRD_RANGE : 0u)
+                     | (runtime.bounce_sh_asked ? dlaa_bridge::RT_SCENE_BOUNCE_SH : 0u)
+                     | (runtime.settings.river_real_water ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER : 0u),
       .leaf_cutoff = leaf_cutoff,
-      .di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u),
+      .di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u)
+                  | (unified_ask ? (dlaa_bridge::RT_DI_UNIFIED | dlaa_bridge::RT_DI_UNIFIED_RR) : 0u)
+                  | (((di_ask || unified_ask) && camera_cut::frame_cut.load(std::memory_order_relaxed)) ? dlaa_bridge::RT_DI_RESET : 0u),
   };
   part_done(3);
+  // The last Light Bounce request's answer, before this frame's requests.
+  const bool unified_runs = unified_ask
+                            && (std::atomic_ref(dlaa_bridge::bridge.shared->rt_di_ok).load(std::memory_order_acquire)
+                                & dlaa_bridge::RT_DI_OK_UNIFIED_PATHS) != 0u;
+  if (unified_runs != std::exchange(runtime.unified_runs, unified_runs)) {
+    renodx::utils::log::i("[Total War] Unified Path Tracing (ReSTIR PT): ", (unified_runs ? "running." : "not running."));
+    runtime.unified_late_logged = !unified_runs;
+  }
+  if (!unified_ask) {
+    runtime.unified_ready_tick = 0;
+    runtime.unified_late_logged = false;
+  } else if (unified_runs) {
+    runtime.unified_ready_tick = GetTickCount64();
+  } else if (runtime.unified_ready_tick == 0) {
+    runtime.unified_ready_tick = GetTickCount64() + UNIFIED_READY_MS;
+  } else if (!runtime.unified_late_logged && GetTickCount64() >= runtime.unified_ready_tick) {
+    renodx::utils::log::w(std::format("[Total War] Unified Path Tracing (ReSTIR PT): not running {} s after it was chosen, ReSTIR GI runs in its place.",
+                                      UNIFIED_READY_MS / 1000));
+    runtime.unified_late_logged = true;
+  }
   const bool traced = dlaa_bridge::TraceScene(native, request);
   const bool di_asked_before = runtime.di_frame + 1 == runtime.frame;
   runtime.di_frame = ((traced && di_ask) ? runtime.frame : UINT64_MAX);
+  runtime.unified_ask_frame = ((traced && unified_ask) ? runtime.frame : UINT64_MAX);
   // This request's answer came with the last DI request's: whether that one ran the passes (logged at each change). Only where
   // this frame and the last both asked: a trace without torches in view clears the bit.
   if (di_ask && di_asked_before) {
@@ -4690,6 +4781,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     PublishAmbientReplaced();
     runtime.traced_size = render_size;
     runtime.traced_view_projection = camera.view_projection;
+    runtime.traced_jitter = jitter;
     runtime.camera_moving = camera.position != runtime.traced_position;
     runtime.traced_position = camera.position;
   }
@@ -4740,8 +4832,13 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   const std::unique_lock lock(runtime.mutex);
   const std::array<UINT, 3> layout = {width, height, scale};
   const bool history_stands = (held != nullptr && *held);
+  auto& bridge = dlaa_bridge::bridge;
+  // This frame's request asked for the bounce at every render pixel: objects.resolved_bounce takes it whole, and holds the
+  // frame before when this one is held. A request the helper could not answer so left its texels there: the apply tells by
+  // the picture itself (light_bounce_apply.hlsli).
+  const bool resolved = runtime.bounce_sh_asked;
   const bool can_hold = history_stands && runtime.bounce_call_frame + 1 == runtime.frame
-                        && runtime.bounce_call_layout == layout;
+                        && runtime.bounce_call_layout == layout && runtime.bounce_resolved == resolved;
   if (held != nullptr) {
     *held = false;
     // Its history made again: no paths' sky in it.
@@ -4771,7 +4868,6 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
     runtime.plain_resolves = 0;  // its bounce brought the paths' sky: a keep needs `replacing`
     return true;
   };
-  auto& bridge = dlaa_bridge::bridge;
   if (!runtime.settings.light_bounce || runtime.traced_frame != runtime.frame || !bridge.ray_tracing || !bridge.rt_light.texture
       || width > bridge.width || height > bridge.height) {
     return keep_last();
@@ -4779,13 +4875,24 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   const D3D11_BOX region = {.left = 0, .top = 0, .front = 0, .right = width, .bottom = height, .back = 1};
   native->CopySubresourceRegion(bridge.rt_light.texture.Get(), 0, 0, 0, 0, prepared_light, 0, &region);
   runtime.path_frames = PathFrames(runtime.path_frames, runtime.settings.path_tracing, runtime.bounced_frame, runtime.frame);
-  runtime.path_ambient_on = runtime.settings.path_ambient && runtime.path_frames >= PATH_AMBIENT_FRAMES;
+  // The unified mode has nothing to learn first: with RT_PATH_KEPT_CUBE its sky is the game's ambient light of this frame's
+  // first sun draw (rt_path.hlsli KeptShade, SkyLight), as NVIDIA's reads its sky map from the first frame on. It starts
+  // where the frame before can be shown once more (`hold` below: the draws before this bounce have the game's ambient in).
+  const bool shows_last = can_hold && (resolves_since_sky == UINT64_MAX || resolves_since_sky >= HELD_AFTER_SKY_FRAMES);
+  const bool unified_sky = UnifiedAsked();
+  // The helper learns nothing under its sky, so its frames are no part of the paths' PATH_AMBIENT_FRAMES; what they
+  // learned before it stands.
+  if (unified_sky && runtime.path_frames > 1) {
+    --runtime.path_frames;
+  }
+  const bool unified_starts = unified_sky
+                              && ((runtime.path_ambient_on && runtime.path_frames != 0) || (runtime.sun_frame == runtime.frame && shows_last));
+  runtime.path_ambient_on = runtime.settings.path_ambient && (runtime.path_frames >= PATH_AMBIENT_FRAMES || unified_starts);
   // The paths' sky starts while this frame's readers kept the game's ambient (the warm-up's last frame, the row turned
   // on, the paths back after misses): a caller whose history was resolved last frame, laid out as now, shows it again,
   // and the sky goes on screen at the next present with the readers. Not while that history still holds the last sky
   // (HELD_AFTER_SKY_FRAMES resolves): this bounce goes on screen now, as the readers after it.
-  const bool hold = can_hold && !replacing && runtime.path_ambient_on
-                    && (resolves_since_sky == UINT64_MAX || resolves_since_sky >= HELD_AFTER_SKY_FRAMES);
+  const bool hold = shows_last && !replacing && runtime.path_ambient_on;
   const dlaa_bridge::BounceRequest request = {
       .frame = static_cast<uint32_t>(runtime.frame),
       .width = runtime.traced_size[0],
@@ -4796,6 +4903,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       .rays = runtime.settings.light_bounce_rays,
       .range = runtime.settings.light_bounce_range * RangeScale(),
       .view_projection = runtime.traced_view_projection,
+      .jitter = runtime.traced_jitter,
       .path_flags = runtime.settings.path_tracing ? (dlaa_bridge::RT_PATH_TRACING | dlaa_bridge::RT_PATH_REUSE
                                                      | ((dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_ask_bounce) ? dlaa_bridge::RT_PATH_RECONSTRUCTED : 0u)
                                                      | (runtime.path_ambient_on ? dlaa_bridge::RT_PATH_AMBIENT : 0u)
@@ -4805,7 +4913,9 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                                                      // hold the sky, as RTXPT's (dlaa_helper/rt_gi_bridge.hlsli).
                                                      | ((runtime.path_ambient_on && (runtime.settings.path_sky_apart || runtime.settings.reuse_balanced != 2))
                                                             ? dlaa_bridge::RT_PATH_SKY_APART : 0u)
-                                                     | ((runtime.path_ambient_on && runtime.settings.path_kept_cube) ? dlaa_bridge::RT_PATH_KEPT_CUBE : 0u)
+                                                     // With the mode chosen also in its frames without Ray Reconstruction (new shared textures, an upscale
+                                                     // that does not come): the picture does not change over to the learned light for them.
+                                                     | ((runtime.path_ambient_on && (runtime.settings.path_kept_cube || runtime.settings.unified)) ? dlaa_bridge::RT_PATH_KEPT_CUBE : 0u)
                                                      | ((runtime.path_ambient_on && (sun_colour != 0 || sun_light_written.load(std::memory_order_relaxed)))
                                                             ? dlaa_bridge::RT_PATH_SUN_LIGHT : 0u)
                                                      | (runtime.settings.path_ser ? dlaa_bridge::RT_PATH_SER : 0u)
@@ -4829,7 +4939,11 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       .restir_flags = runtime.settings.path_tracing
                           ? (((runtime.settings.bounce_history == 1) ? dlaa_bridge::RT_RESTIR_HISTORY_RTXDI : 0u)
                              | ((runtime.settings.bounce_history == 2) ? dlaa_bridge::RT_RESTIR_HISTORY_KAJIYA : 0u)
-                             | ((runtime.settings.sharc && runtime.settings.sharc_depth_3) ? dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3 : 0u))
+                             | ((runtime.settings.sharc && runtime.settings.sharc_depth_3) ? dlaa_bridge::RT_RESTIR_SHARC_DEPTH_3 : 0u)
+                             | ((runtime.unified_ask_frame == runtime.frame)
+                                    ? (dlaa_bridge::RT_RESTIR_UNIFIED | (runtime.settings.unified_quality << dlaa_bridge::RT_RESTIR_UNIFIED_QUALITY_SHIFT)
+                                       | (runtime.settings.unified_range << dlaa_bridge::RT_RESTIR_UNIFIED_RANGE_SHIFT))
+                                    : 0u))
                           : 0u,
   };
   const bool bounced = dlaa_bridge::TraceBounce(native, request);
@@ -4842,7 +4956,22 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                           " (", width, " x ", height, ", ", request.rays, " rays).");
   }
   if (!bounced) return kept;
-  native->CopySubresourceRegion(traced, 0, 0, 0, 0, bridge.rt_bounce.texture.Get(), 0, &region);
+  if (!resolved) {
+    runtime.objects.resolved_bounce = {};
+    native->CopySubresourceRegion(traced, 0, 0, 0, 0, bridge.rt_bounce.texture.Get(), 0, &region);
+  } else if (!hold) {
+    frame_history::Target& target = runtime.objects.resolved_bounce;
+    D3D11_TEXTURE2D_DESC made = {};
+    if (target.texture) target.texture->GetDesc(&made);
+    if ((made.Width != bridge.width || made.Height != bridge.height)
+        && !frame_history::MakeTarget(runtime.objects.device.Get(), bridge.width, bridge.height, DXGI_FORMAT_R16G16B16A16_FLOAT, &target)) {
+      target = {};
+      return false;
+    }
+    const D3D11_BOX pixels = {.left = 0, .top = 0, .front = 0, .right = runtime.traced_size[0], .bottom = runtime.traced_size[1], .back = 1};
+    native->CopySubresourceRegion(target.texture.Get(), 0, 0, 0, 0, bridge.rt_bounce.texture.Get(), 0, &pixels);
+  }
+  runtime.bounce_resolved = resolved;
   runtime.bounced_frame = runtime.frame;
   runtime.applied_bounce_frame = runtime.frame;
   if (runtime.path_ambient_on) {
@@ -4855,7 +4984,7 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   runtime.bounce_scale = scale;
   runtime.bounce_size = {width, height};
   if (held != nullptr) {
-    *held = hold;
+    *held = hold && !resolved;
   }
   // Each held frame (rare: the warm-up's end, the row turned on, the paths back), for the picture line's readout
   // (light_bounce RENODX_TW_BOUNCE_STEP): its history's calls since the sky, the dwell its window is judged on.
@@ -4866,6 +4995,13 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                           ".");
   }
   return true;
+}
+
+// After a TraceLightBounce that returned true: the rays' bounce resolved at every render pixel (NRD's SH mode; rgb, w the
+// camera distance), to be drawn one to one in place of the caller's `traced`; null: `traced` holds it.
+inline ComPtr<ID3D11ShaderResourceView> ResolvedBounce() {
+  const std::unique_lock lock(runtime.mutex);
+  return runtime.bounce_resolved ? runtime.objects.resolved_bounce.srv : nullptr;
 }
 
 // A pixel shader's coverage: whether it discards, and where it samples t0: at an input (MASKED), at an input times a constant
@@ -5295,6 +5431,7 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
         .range = runtime.settings.light_bounce_range * internal::RangeScale(),
         .reflection_range = 10.f * internal::RangeScale(),
         .view_projection = runtime.traced_view_projection,
+        .jitter = runtime.traced_jitter,
         .guides = internal::host.guides_written(),
     };
     const bool reflected = dlaa_bridge::TraceReflections(native, request);
@@ -5368,6 +5505,7 @@ constexpr auto OnSceneDraw = []<typename T, typename Context>(Context& command) 
 };
 
 // The Light Bounce's trace (path traced when on) for a host's own bounce passes: see internal::TraceLightBounce.
+using internal::ResolvedBounce;
 using internal::TraceLightBounce;
 
 // The game's units in a metre: Host::campaign_metre on the campaign map, else 1.
@@ -5513,6 +5651,17 @@ inline void DrawDebugView(ID3D11DeviceContext* native, ID3D11Texture2D* target) 
   native->CopyResource(target, objects.debug_texture.Get());
 }
 
+// What Path-Traced (ReSTIR PT) does now, for its line on the page: not asked in the last frame (a menu, no Ray
+// Reconstruction), its pipelines on their way, running, or ReSTIR GI in its place.
+enum class UnifiedState : uint8_t { NOT_ASKED, GETTING_READY, RUNS, FALLS_BACK };
+inline UnifiedState UnifiedStateNow() {
+  const auto& runtime = internal::runtime;
+  const std::shared_lock lock(internal::runtime.mutex);
+  if (runtime.unified_ask_frame == UINT64_MAX || runtime.unified_ask_frame + 1 < runtime.frame) return UnifiedState::NOT_ASKED;
+  if (runtime.unified_runs) return UnifiedState::RUNS;
+  return (GetTickCount64() < runtime.unified_ready_tick) ? UnifiedState::GETTING_READY : UnifiedState::FALLS_BACK;
+}
+
 // Every present: the settings and a new frame; scene keys unseen for RELEASE_FRAMES forgotten (the helper released them).
 inline void Update(const Settings& settings) {
   auto& runtime = internal::runtime;
@@ -5527,6 +5676,14 @@ inline void Update(const Settings& settings) {
   dlaa_bridge::bridge.nrd_ambient = nrd && settings.ambient_occlusion && (nrd_off & dlaa_bridge::RT_NRD_OFF_AMBIENT) == 0;
   dlaa_bridge::bridge.nrd_bounce = dlaa_bridge::bridge.nrd_ask_bounce && (nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE) == 0;
   dlaa_bridge::bridge.nrd_reflections = dlaa_bridge::bridge.nrd_ask_reflections && (nrd_off & dlaa_bridge::RT_NRD_OFF_REFLECTIONS) == 0;
+  if (!dlaa_bridge::bridge.nrd_ask_bounce) {
+    runtime.objects.resolved_bounce = {};  // its memory with the bounce or the denoiser off, or Ray Reconstruction on
+    if (runtime.bounce_resolved) {
+      // The caller's `traced` holds an older bounce than the one that just went: no miss keeps it (TraceLightBounce).
+      runtime.bounce_size = {};
+      runtime.bounce_resolved = false;
+    }
+  }
   if (!settings.smoke_shadows && !settings.stream_particles) {
     runtime.particle_stream = {};
     runtime.particles = 0;
@@ -5535,6 +5692,7 @@ inline void Update(const Settings& settings) {
   internal::index_maps_logging.store(settings.debug_log && (runtime.index_writes_logged & (1u << (2 * internal::INDEX_MAP))) == 0,
                                      std::memory_order_relaxed);
   internal::active.store(internal::Enabled(), std::memory_order_relaxed);
+  internal::cut_before_trace.store(settings.torch_di || settings.unified, std::memory_order_relaxed);
   const uint64_t tick = GetTickCount64();
   if (runtime.traced_frame == runtime.frame) runtime.traced_tick = tick;
   // The traced frame's census (this present comes before the frame trace's, which saves it), then cleared.

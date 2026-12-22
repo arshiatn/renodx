@@ -25,6 +25,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
@@ -43,6 +44,7 @@
 #include "./frame_trace.hpp"
 #include "./nvapi.hpp"
 #include "./reflex.hpp"
+#include "./soldier_motion.hpp"
 #include "./surface_export.hpp"
 
 // Object motion (DLSS's motion vectors of what moves on its own): swaying grass, leaves and branches, units, moving
@@ -169,6 +171,8 @@ constexpr UINT MOTION_SLOT = 12;
 // buffer held them: its projection and view-projection with last frame's jitter (anti_aliasing.hpp JitterCamera writes it
 // into the buffer).
 constexpr UINT CAMERA_SLOT = 11;
+// Where a soldier's draw reads its first record (soldier_motion::Bindings): no soldier shader of the game's reads it.
+constexpr UINT RECORD_SLOT = dxbc::RECORD_BUFFER;
 // The motion constants' rings (DeviceObjects::motion_rings): slots of 16 constants (D3D11.1's unit of offsets and
 // counts), room for MOTION_RING_FRAMES frames of them [OURS: as many as DXGI lets wait for the GPU by default
 // (IDXGIDevice1::SetMaximumFrameLatency)], at most MOTION_RINGS rings [OURS: 5,000 moving draws a frame
@@ -358,6 +362,12 @@ struct GamePixelShader {
 struct InDraw {
   ComPtr<ID3D11VertexShader> vertex_shader;
   ComPtr<ID3D11VertexShader> our_vertex_shader;
+  ComPtr<ID3D11GeometryShader> geometry_shader;  // a soldier's draw alone (soldier_motion::Bindings), ours null after any other
+  ComPtr<ID3D11GeometryShader> our_geometry_shader;
+  ComPtr<ID3D11Buffer> vs_record;  // at RECORD_SLOT, a soldier's draw alone too
+  ComPtr<ID3D11Buffer> our_vs_record;
+  UINT our_vs_record_first = 0;  // as our_vs_first
+  UINT our_vs_record_count = 0;
   ComPtr<ID3D11PixelShader> pixel_shader;
   ComPtr<ID3D11PixelShader> our_pixel_shader;
   ComPtr<ID3D11BlendState> blend;
@@ -374,7 +384,7 @@ struct InDraw {
   std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets;
   ComPtr<ID3D11DepthStencilView> depth_stencil;
   D3D11_TEXTURE2D_DESC depth_desc = {};  // its texture's (checked at the targets' first draw)
-  bool surface = false;                  // the surface's targets bound with them
+  std::array<ID3D11RenderTargetView*, surface_export::TARGETS> surface_slots = {};  // bound at slots 1-4 (compared only)
 };
 
 // The last in-draw draw's look-up of its pixel shader (in PixelShaders, under its lock at its `generation`): the game's
@@ -480,7 +490,8 @@ struct DeviceObjects {
   ComPtr<ID3D11ShaderResourceView> motion_srv;
   std::array<ComPtr<ID3D11DepthStencilState>, 9> motion_depth_states;  // by D3D11_COMPARISON_FUNC
   std::vector<std::pair<D3D11_RASTERIZER_DESC, ComPtr<ID3D11RasterizerState>>> motion_rasterizer_states;
-  uint64_t motion_frame = UINT64_MAX;  // the frame the target was cleared and written in
+  uint64_t motion_frame = UINT64_MAX;  // the frame the targets were last written in
+  bool motion_cleared = false;         // since their last draw (ClearMotionTargets)
   MotionConstants motion_uploaded = {};
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> placement_key_srvs;
   std::array<ComPtr<ID3D11UnorderedAccessView>, 2> placement_key_uavs;
@@ -567,16 +578,30 @@ struct DeviceObjects {
   ComPtr<ID3D11ShaderResourceView> drawn_depth_srv;
   std::vector<std::pair<ComPtr<ID3D11BlendState>, ComPtr<ID3D11BlendState>>> drawn_blend_states;
   // The surfaces of the frame's solid draws of surface_export.hpp's shaders (surface_targets): made at the first such draw
-  // at the main depth's size, NOT_DRAWN in the depth at each frame's first.
+  // at the main depth's size, NOT_DRAWN in the depth between the frames (SetSurfaceTargets). Never cleared right before a
+  // draw: the card then left whole 16 x 16 tiles of it at the clear's value in 75 to 86 of 352 draws, cleared earlier in
+  // none (R-2397; legal D3D11, its cause not known), so the frame they are made in keeps none.
   struct Surface {
     std::array<ComPtr<ID3D11Texture2D>, surface_export::TARGETS> textures;
     std::array<ComPtr<ID3D11RenderTargetView>, surface_export::TARGETS> rtvs;
     std::array<ComPtr<ID3D11ShaderResourceView>, surface_export::TARGETS> srvs;
     std::array<UINT, 2> size = {};  // the size they were last made or refused at
+    bool cleared = false;           // since the last draw into them
     uint64_t frame = UINT64_MAX;
   } surface;
   InDrawLookup in_draw_lookup;
 };
+
+// The motion's targets as where nothing moved.
+inline void ClearMotion(ID3D11DeviceContext* native, DeviceObjects* objects) {
+  constexpr std::array<float, 4> NONE = {};
+  for (ID3D11RenderTargetView* view : {objects->motion_rtv.Get(), objects->drawn_motion_rtv.Get(), objects->drawn_depth_rtv.Get()}) {
+    if (view != nullptr) {
+      native->ClearRenderTargetView(view, NONE.data());
+    }
+  }
+  objects->motion_cleared = true;
+}
 
 // A constant buffer bound at MOTION_SLOT is ours: the one buffer or a ring.
 inline bool MotionConstantsOurs(const DeviceObjects& objects, const ComPtr<ID3D11Buffer>& bound) {
@@ -646,6 +671,7 @@ struct State {
   uint64_t frame = 0;           // the last view's
   DeviceObjects objects;
   InDraw in_draw;  // the in-draw draw in progress
+  soldier_motion::Bindings soldier;  // the next soldier's draw takes them
   UavOverlap uav_overlap;
   MotionCensus census;
 };
@@ -680,7 +706,7 @@ static std::atomic_bool by_past = false;
 static std::atomic_uint64_t camera_noted_frame = UINT64_MAX;
 static std::atomic_bool targets_kept = false;
 static std::atomic_bool bindings_kept = false;
-// The vertex stage's slots (a bit each: t0, t9-t23; b0, b11, b12) known, while `bindings_kept`, to hold what the last in-draw motion draw saw
+// The vertex stage's slots (a bit each: t0, t9-t23; b0, b10-b12) known, while `bindings_kept`, to hold what the last in-draw motion draw saw
 // or left there (InDraw's; t0: DeviceObjects::last_animation_map), so that the next one neither gets nor releases them [OURS:
 // the same bindings, less CPU; NVIDIA has no form of an add-on's own draw hook]. All are read again in the first moving draw of
 // a run (RestoreBindings, before any other draw and at the frame's end, clears `bindings_kept`), of another context, of a
@@ -824,21 +850,49 @@ inline uint32_t WrongKeptSlots(ID3D11DeviceContext* native) {
       views[slot]->Release();
     }
   }
-  for (const auto& [slot, known] : {std::pair{0u, kept.camera.Get()}, std::pair{CAMERA_SLOT, kept.our_vs_camera.Get()},
-                                    std::pair{MOTION_SLOT, kept.our_vs_constants.Get()}}) {
+  for (const auto& [slot, known, known_first, known_count] :
+       {std::tuple{0u, kept.camera.Get(), 0u, 0u}, std::tuple{CAMERA_SLOT, kept.our_vs_camera.Get(), 0u, 0u},
+        std::tuple{RECORD_SLOT, kept.our_vs_record.Get(), kept.our_vs_record_first, kept.our_vs_record_count},
+        std::tuple{MOTION_SLOT, kept.our_vs_constants.Get(), kept.our_vs_first, kept.our_vs_count}}) {
     if ((known_buffers & (1u << slot)) == 0) continue;
     ComPtr<ID3D11Buffer> bound;
     UINT first = 0;
     UINT count = 0;
-    if (slot == MOTION_SLOT && kept.our_vs_count != 0) {
+    if (known_count != 0) {
       state.objects.context1->VSGetConstantBuffers1(slot, 1, bound.GetAddressOf(), &first, &count);
-      wrong += (first != kept.our_vs_first || count != kept.our_vs_count ? 1u : 0u);
+      wrong += (first != known_first || count != known_count ? 1u : 0u);
     } else {
       native->VSGetConstantBuffers(slot, 1, bound.GetAddressOf());
     }
     wrong += (bound.Get() != known ? 1u : 0u);
   }
   return wrong;
+}
+
+// The game's geometry shader and constants at RECORD_SLOT back where a soldier's draw left ours bound: before any other draw, a
+// moving one too (a wrong geometry shader is not refused by D3D11). The caller holds the lock.
+inline void RestoreSoldierBindings(ID3D11DeviceContext* native) {
+  auto& kept = state.in_draw;
+  if (kept.our_geometry_shader) {
+    ComPtr<ID3D11GeometryShader> bound;
+    native->GSGetShader(bound.GetAddressOf(), nullptr, nullptr);
+    if (bound == kept.our_geometry_shader) {
+      native->GSSetShader(kept.geometry_shader.Get(), nullptr, 0);
+    }
+    kept.geometry_shader.Reset();
+    kept.our_geometry_shader.Reset();
+  }
+  if (kept.our_vs_record) {
+    ComPtr<ID3D11Buffer> bound;
+    native->VSGetConstantBuffers(RECORD_SLOT, 1, bound.GetAddressOf());
+    if (bound == kept.our_vs_record) {
+      ID3D11Buffer* game_record = kept.vs_record.Get();
+      native->VSSetConstantBuffers(RECORD_SLOT, 1, &game_record);
+    }
+    kept.vs_record.Reset();
+    kept.our_vs_record.Reset();
+    kept_buffers.fetch_and(~(1u << RECORD_SLOT), std::memory_order_relaxed);
+  }
 }
 
 // The game's bindings back where in-draw motion draws left theirs bound (before any other draw, a redraw and the frame's
@@ -860,6 +914,7 @@ inline void RestoreBindings(ID3D11DeviceContext* native) {
   if (vertex_shader && vertex_shader == kept.our_vertex_shader) {
     native->VSSetShader(kept.vertex_shader.Get(), nullptr, 0);
   }
+  RestoreSoldierBindings(native);
   ComPtr<ID3D11PixelShader> pixel_shader;
   native->PSGetShader(pixel_shader.GetAddressOf(), nullptr, nullptr);
   if (pixel_shader && pixel_shader == kept.our_pixel_shader) {
@@ -1524,6 +1579,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     objects.motion_size = {texture_desc.Width, texture_desc.Height};
     objects.drawn_motion_format = drawn_format;
     objects.motion_frame = UINT64_MAX;
+    objects.motion_cleared = false;
     drawn_target_views[0].store(reinterpret_cast<uint64_t>(objects.drawn_motion_rtv.Get()), std::memory_order_relaxed);
     drawn_target_views[1].store(reinterpret_cast<uint64_t>(objects.drawn_depth_rtv.Get()), std::memory_order_relaxed);
   }
@@ -1532,14 +1588,11 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     return not_in_draw();
   }
   if (objects.motion_frame != frame) {
-    constexpr std::array<float, 4> NONE = {};
-    if (objects.motion_rtv) {
-      native->ClearRenderTargetView(objects.motion_rtv.Get(), NONE.data());
+    // Cleared at the present (ClearMotionTargets); here only the targets made since, and a host's that does not call it.
+    if (!objects.motion_cleared) {
+      ClearMotion(native, &objects);
     }
-    if (objects.drawn_motion_rtv) {
-      native->ClearRenderTargetView(objects.drawn_motion_rtv.Get(), NONE.data());
-      native->ClearRenderTargetView(objects.drawn_depth_rtv.Get(), NONE.data());
-    }
+    objects.motion_cleared = false;
     objects.motion_frame = frame;
   }
   // The placement tables (made at the first such draw; rigid objects: and their records and flags; deformed meshes: and
@@ -2001,6 +2054,49 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     }
     game_motion_views[slot] = GameBinding(bound_views[slot], kept.our_views[slot], kept.motion_views[slot]);
   }
+  // A soldier's draw: its geometry shader (else the game's) and its first record; any other draw: the game's of both. Set before
+  // the records and captures: they put back what is bound here.
+  const bool soldier_bound = drawn && shader.kind == MotionKind::UNIT && state.soldier.record != nullptr;
+  if (soldier_bound) {
+    const auto& soldier = state.soldier;
+    ComPtr<ID3D11GeometryShader> bound_geometry_shader;
+    native->GSGetShader(bound_geometry_shader.GetAddressOf(), nullptr, nullptr);
+    const ComPtr<ID3D11GeometryShader> game_geometry_shader =
+        GameBinding(bound_geometry_shader.Get(), kept.our_geometry_shader, kept.geometry_shader);
+    ID3D11GeometryShader* const geometry_shader = (soldier.geometry_shader ? soldier.geometry_shader : game_geometry_shader).Get();
+    if (bound_geometry_shader.Get() != geometry_shader) {
+      native->GSSetShader(geometry_shader, nullptr, 0);
+    }
+    ComPtr<ID3D11Buffer> bound_record = kept.our_vs_record;
+    UINT bound_first = kept.our_vs_record_first;
+    UINT bound_count = kept.our_vs_record_count;
+    if ((known_buffers & (1u << RECORD_SLOT)) == 0) {
+      if (soldier.count != 0) {
+        objects.context1->VSGetConstantBuffers1(RECORD_SLOT, 1, bound_record.ReleaseAndGetAddressOf(), &bound_first, &bound_count);
+      } else {
+        native->VSGetConstantBuffers(RECORD_SLOT, 1, bound_record.ReleaseAndGetAddressOf());
+        bound_first = 0;
+        bound_count = 0;
+      }
+    }
+    const ComPtr<ID3D11Buffer> game_record = GameBinding(bound_record.Get(), kept.our_vs_record, kept.vs_record);
+    if (bound_record != soldier.record || bound_first != soldier.first || bound_count != soldier.count) {
+      if (soldier.count != 0) {
+        objects.context1->VSSetConstantBuffers1(RECORD_SLOT, 1, soldier.record.GetAddressOf(), &soldier.first, &soldier.count);
+      } else {
+        native->VSSetConstantBuffers(RECORD_SLOT, 1, soldier.record.GetAddressOf());
+      }
+    }
+    auto& keep = state.in_draw;
+    keep.geometry_shader = (soldier.geometry_shader ? game_geometry_shader : nullptr);
+    keep.our_geometry_shader = soldier.geometry_shader;
+    keep.vs_record = game_record;
+    keep.our_vs_record = soldier.record;
+    keep.our_vs_record_first = soldier.first;
+    keep.our_vs_record_count = soldier.count;
+  } else {
+    RestoreSoldierBindings(native);
+  }
   // Records or captures change the shaders (bound again after them).
   bool shaders_changed = false;
   ComPtr<ID3D11ShaderResourceView> game_animation_view;
@@ -2214,11 +2310,10 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> drawn_targets = game_targets;
     drawn_targets[dxbc::MOTION_TARGET] = objects.drawn_motion_rtv.Get();
     drawn_targets[dxbc::MOTION_DEPTH_TARGET] = objects.drawn_depth_rtv.Get();
+    const auto surface_slots = std::span(drawn_targets).subspan(surface_export::FIRST_TARGET, size_t{surface_export::TARGETS});
     if (surface) {
       // Solid: no blending and the depth written, so the last fragment there is the surface; else, or without room, the
-      // shader's targets 1-4 stay unbound.
-      const auto surface_slots =
-          std::span(drawn_targets).subspan(surface_export::FIRST_TARGET, size_t{surface_export::TARGETS});
+      // shader's targets 1-4 are unbound (the game's own there would get the surface).
       D3D11_BLEND_DESC blend = {};
       blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
       if (game_blend) {
@@ -2244,14 +2339,13 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
         }
         surface_target_view.store(reinterpret_cast<uint64_t>(own.rtvs[0].Get()), std::memory_order_relaxed);
       }
-      surface = surface && own.rtvs[surface_export::DEPTH];
+      surface = surface && (own.cleared || own.frame == frame);
       if (surface) {
         std::ranges::transform(own.rtvs, surface_slots.begin(), [](const auto& rtv) { return rtv.Get(); });
-        if (own.frame != frame) {
-          constexpr std::array<float, 4> NOT_DRAWN = {surface_export::NOT_DRAWN};
-          native->ClearRenderTargetView(own.rtvs[surface_export::DEPTH].Get(), NOT_DRAWN.data());
-          own.frame = frame;
-        }
+        own.cleared = false;
+        own.frame = frame;
+      } else {
+        std::ranges::fill(surface_slots, nullptr);
       }
     }
     auto drawn_blend = std::ranges::find(objects.drawn_blend_states, game_blend,
@@ -2285,7 +2379,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       drawn_blend = objects.drawn_blend_states.insert(objects.drawn_blend_states.end(), {ComPtr<ID3D11BlendState>(game_blend), std::move(blend_state)});
     }
     // Still bound when kept (but after the captures, which unbind them).
-    if (!kept_targets || captures || surface != state.in_draw.surface) {
+    if (!kept_targets || captures || !std::ranges::equal(surface_slots, state.in_draw.surface_slots)) {
       native->OMSetRenderTargets(static_cast<UINT>(drawn_targets.size()), drawn_targets.data(), depth_stencil);
     }
     if (bound_blend != drawn_blend->second) {
@@ -2326,13 +2420,14 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     }
     keep.depth_stencil = depth_stencil;
     keep.depth_desc = texture_desc;
-    keep.surface = surface;
+    std::ranges::copy(surface_slots, keep.surface_slots.begin());
     targets_kept.store(true, std::memory_order_relaxed);
     bindings_kept.store(true, std::memory_order_relaxed);
     // Known from here on (kept_views): the buffers as set or seen, the views as seen (set now: the next draw's Get sees them).
     kept_views.store((set_views ? (known_views & ~view_slots) : (known_views | view_slots)) | (animation_map != nullptr ? 1u : 0u),
                      std::memory_order_relaxed);
-    kept_buffers.store(1u | (has_word ? (1u << CAMERA_SLOT) : 0u) | (1u << MOTION_SLOT), std::memory_order_relaxed);
+    kept_buffers.store(1u | (has_word ? (1u << CAMERA_SLOT) : 0u) | (soldier_bound ? (1u << RECORD_SLOT) : 0u) | (1u << MOTION_SLOT),
+                       std::memory_order_relaxed);
   } else if (redraw) {
     census.equal_redraws += (traced && depth_desc.DepthFunc == D3D11_COMPARISON_EQUAL ? 1u : 0u);
     ID3D11RenderTargetView* motion_target = objects.motion_rtv.Get();
@@ -2664,17 +2759,40 @@ inline void SetActive(bool active) {
   objects.last_depth_texture_desc = {};
 }
 
-// The in-draw draws of surface_export.hpp's shaders write their surface too from now on (true), or as the others (their
+// Every present, on the immediate context's thread: the in-draw draws of surface_export.hpp's shaders write their surface too
+// from now on (true; what the last frame drew is cleared here, long before the next one's first), or as the others (their
 // targets' memory back).
 inline void SetSurfaceTargets(bool wanted) {
-  if (internal::surface_targets.exchange(wanted, std::memory_order_relaxed) == wanted) return;
-  {
+  const bool changed = internal::surface_targets.exchange(wanted, std::memory_order_relaxed) != wanted;
+  if (changed) {
     const std::unique_lock pixel_lock(internal::pixel_shaders.mutex);
     internal::pixel_shaders.generation.fetch_add(1, std::memory_order_release);  // the last look-up is of the other version
   }
-  if (wanted) return;
+  if (!wanted && !changed) return;
   const std::unique_lock lock(internal::state.mutex);
-  internal::state.objects.surface = {};
+  auto& own = internal::state.objects.surface;
+  if (!wanted) {
+    own = {};
+  } else if (const auto& depth = own.rtvs[surface_export::DEPTH]; depth && !own.cleared) {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> native;
+    depth->GetDevice(device.GetAddressOf());
+    device->GetImmediateContext(native.GetAddressOf());
+    constexpr std::array<float, 4> NOT_DRAWN = {surface_export::NOT_DRAWN};
+    native->ClearRenderTargetView(depth.Get(), NOT_DRAWN.data());
+    own.cleared = true;
+  }
+}
+
+// Every present, on the immediate context's thread, after the frame's last reader: what its moving draws wrote is cleared
+// here, long before the next frame's first one (DeviceObjects::Surface: a clear right before a draw loses tiles of it).
+inline void ClearMotionTargets() {
+  const std::unique_lock lock(internal::state.mutex);
+  auto& objects = internal::state.objects;
+  if (objects.motion_cleared || objects.motion_size[0] == 0) return;
+  ComPtr<ID3D11DeviceContext> native;
+  objects.device->GetImmediateContext(native.GetAddressOf());
+  internal::ClearMotion(native.Get(), &objects);
 }
 
 // The frame's end, after its last motion draw: the rigid objects' flags of a few frames back read (which meshes move),

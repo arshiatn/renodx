@@ -1,5 +1,16 @@
 # Total War: WARHAMMER II (RenoDX HDR, ATN)
 
+## Next release: notes draft
+
+- Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
+  Textures and NVIDIA Reflex on, Balanced ReSTIR Light Basic, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Shadow Softness.
+  Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
+- Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
+- Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
+  (ReSTIR GI): they need it.
+- Fixed: **Gamma Correction** on an SDR monitor shows the gamma 2.2 look in every Rendering Mode. Its dark tones came out too
+  light there.
+
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
 - New: **Ray-Traced AO Rate** has a third value, **Half Resolution (NVIDIA)** (`RayTracedAOQuarter` 2): NVIDIA's
@@ -238,13 +249,13 @@ Not done:
   own SSR rows, Modded Auto Exposure (this game computes exposure on the CPU), Particle Resolution (the game already draws
   its lit particles at half size).
 
-### v50 (2026-11-14: RT/PT as Attila's; stamped and installed 10:45 with renodx-tw-dlaa64.exe helper112, not run in game)
+### v50 (2026-11-14: RT/PT as Attila's; installed 10:45 with renodx-tw-dlaa64.exe helper112, not run in game)
 
 - **RT/PT now matches Attila's preset** (ATN 2026-11-14; page dump against Attila's): Far Tree and Smoke Shadows and Water
   Caustics on, Light Through Foliage 0.5 (rests under the rays); of this game's own rows Shadow Casters Out of View on (as
   Warhammer III's), Rays Replace and Skip the Shadow Maps and Hills Out of View off. Defaults, labels and No RT/PT as before.
 
-### Round v49 (2026-11-14, ATN's session traces of 03:38-03:48; stamped and installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game)
+### Round v49 (2026-11-14, ATN's session traces of 03:38-03:48; installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game)
 
 - **Fixed below 100%: the screen-space reflections came out twice their size.** The SSR's copy (environment_specular_light
   ps40_copy 7F23C472) sampled its resolve's whole output while the resolve wrote only the render share; it now reads that

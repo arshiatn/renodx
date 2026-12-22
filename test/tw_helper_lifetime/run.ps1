@@ -15,7 +15,12 @@ param(
   [string]$ControlHelper = '',
   # R-2322 Y19: a folder with a helper built with CONTROL_WHOLE_ON_R8: `--real old` there must FAIL (RT_REFLECTION_WHOLE
   # kept on an R8_UNORM specular occlusion, no refusal line), after this one's pass.
-  [string]$ControlWholeHelper = ''
+  [string]$ControlWholeHelper = '',
+  # The runs hold a shared ticket of tools/tw's GPU lock. -NoLock: the caller already holds it. -BuildOnly / -RunOnly: one
+  # half (a build slot is not held while the run waits for its ticket).
+  [switch]$NoLock,
+  [switch]$BuildOnly,
+  [switch]$RunOnly
 )
 $ErrorActionPreference = 'Stop'
 # renodx-tw-dlaa64.exe is 64-bit: --real is measured from a 64-bit test.
@@ -25,59 +30,69 @@ if ($RealHelper -ne '') {
 }
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_helper_lifetime'
-$vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
-& (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
-$testBuild = Join-Path $repairRoot "build\astra_helper_test_$Architecture"
+# Test programs only in the maintainer's excluded folder.
+$testBuild = Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_helper_lifetime_$Architecture"
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
-$triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
-# /LARGEADDRESSAWARE as the 32-bit games' own exes: WARP keeps the set's 512 MB vertex texture in this process, and in 2 GB
-# of addresses its sets failed at random places.
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 /I $repairRoot /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:helper_lifetime.exe /link /OPT:REF /OPT:ICF /LARGEADDRESSAWARE user32.lib d3d11.lib d3d12.lib dxgi.lib
-if ($LASTEXITCODE -ne 0) { throw 'Helper lifetime regression compile failed' }
-if ($RealHelper -ne '') {
-  $realRoot = (Resolve-Path -LiteralPath $RealHelper).Path
-  if (-not (Test-Path -LiteralPath (Join-Path $realRoot 'renodx-tw-dlaa64.exe'))) { throw "No renodx-tw-dlaa64.exe in $realRoot" }
-  Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $realRoot -Force
-  Set-Location -LiteralPath $realRoot
-  $counts = @($Cold, $Warm) + @($Remakes | Where-Object { $_ -gt 0 })
-  if (-not $DelayedWarm) {
-    & (Join-Path $realRoot 'helper_lifetime.exe') --real @counts
-    if ($LASTEXITCODE -ne 0) { throw 'Real helper regression failed' }
-  }
-  & (Join-Path $realRoot 'helper_lifetime.exe') --real $Cold $Warm delayed
-  if ($LASTEXITCODE -ne 0) { throw 'Real helper delayed-warm regression failed' }
-  # R-2322 Y1: older addons' blocks (v20, v30, v36), a Light Bounce and a reflections request each; Y19: this addon's
-  # without the environment, RT_REFLECTION_WHOLE refused on its R8_UNORM occlusion.
-  & (Join-Path $realRoot 'helper_lifetime.exe') --real old
-  if ($LASTEXITCODE -ne 0) { throw 'Real helper older-addon regression failed' }
-  # A control counts only when its own check fails (R-2322 Y30): the test stops at its first FAIL, so a control that fails
-  # earlier on something else proved nothing (NOT PROVEN, thrown).
-  $controls = @(@{ Folder = $ControlHelper; Define = 'CONTROL_ENVIRONMENT_UNGATED'; Line = "FAIL: an older addon's block: the cube's v37 fields not read" },
-                @{ Folder = $ControlWholeHelper; Define = 'CONTROL_WHOLE_ON_R8'; Line = 'FAIL: RT_REFLECTION_WHOLE refused on R8_UNORM' })
-  foreach ($control in $controls) {
-    if ($control.Folder -eq '') { continue }
-    $controlRoot = (Resolve-Path -LiteralPath $control.Folder).Path
-    Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $controlRoot -Force
-    Set-Location -LiteralPath $controlRoot
-    # Its FAIL line is on stderr: read both streams as text (Continue: a native stderr line is not a terminating error).
-    $ErrorActionPreference = 'Continue'
-    $output = @(& (Join-Path $controlRoot 'helper_lifetime.exe') --real old 2>&1 | ForEach-Object { "$_" })
-    $code = $LASTEXITCODE
-    $ErrorActionPreference = 'Stop'
-    $output
-    if ($code -eq 0) { throw "CONTROL: the $($control.Define) helper passed the older-addon regression" }
-    if (-not @($output | Where-Object { $_.StartsWith($control.Line) }).Count) {
-      throw "CONTROL $($control.Define): NOT PROVEN, the regression failed before its own check ('$($control.Line)' missing)"
-    }
-    "CONTROL $($control.Define): the older-addon regression failed on its own check, as it must"
-  }
-  return
+if (-not $RunOnly) {
+  $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+  & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch $Architecture -HostArch amd64 -SkipAutomaticLocation
+  $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
+  # /LARGEADDRESSAWARE as the 32-bit games' own exes: the set's 512 MB vertex texture beside the test's own in 2 GB of addresses failed at random.
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 /I $repairRoot /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:helper_lifetime.exe /link /OPT:REF /OPT:ICF /LARGEADDRESSAWARE user32.lib d3d11.lib d3d12.lib dxgi.lib
+  if ($LASTEXITCODE -ne 0) { throw 'Helper lifetime regression compile failed' }
 }
-$helperPath = Join-Path $testBuild 'renodx-tw-dlaa64.exe'
-if (Test-Path -LiteralPath $helperPath) { Remove-Item -LiteralPath $helperPath }
-& (Join-Path $testBuild 'helper_lifetime.exe') --missing
-if ($LASTEXITCODE -ne 0) { throw 'Missing-helper regression failed' }
-Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $helperPath
-& (Join-Path $testBuild 'helper_lifetime.exe')
-if ($LASTEXITCODE -ne 0) { throw 'Helper lifetime regression failed' }
+if ($BuildOnly) { return }
+. (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
+# One run of the test at a time, ended after $Minutes (more than twice a quiet PC's: a step that never comes ends the test by
+# itself, after END_LIMIT).
+function Invoke-LifetimeTest([string]$Folder, [string[]]$Arguments, [double]$Minutes) {
+  Invoke-OnCard (Join-Path $Folder 'helper_lifetime.exe') $Arguments -Minutes $Minutes -NoLock
+}
+# The real helper: 4K sets, Ray Reconstruction and an empty scene (5.5 GB of video memory, 4.5 GB private measured); the fake one: 16 to 80 pixel sets, no shader.
+$need = if ($RealHelper -ne '') { @(8, 7) } else { @(2, 1) }
+$record = Enter-CardTicket 'tw_helper_lifetime' $need[0] $need[1] -NoLock:$NoLock
+try {
+  if ($RealHelper -ne '') {
+    $realRoot = (Resolve-Path -LiteralPath $RealHelper).Path
+    if (-not (Test-Path -LiteralPath (Join-Path $realRoot 'renodx-tw-dlaa64.exe'))) { throw "No renodx-tw-dlaa64.exe in $realRoot" }
+    Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $realRoot -Force
+    $counts = @('--real', $Cold, $Warm) + @($Remakes | Where-Object { $_ -gt 0 })
+    if (-not $DelayedWarm) {
+      Invoke-LifetimeTest $realRoot $counts (10 + 2 * ($Cold + $Warm))
+      if ($LASTEXITCODE -ne 0) { throw 'Real helper regression failed' }
+    }
+    Invoke-LifetimeTest $realRoot @('--real', $Cold, $Warm, 'delayed') 10
+    if ($LASTEXITCODE -ne 0) { throw 'Real helper delayed-warm regression failed' }
+    # R-2322 Y1: older addons' blocks (v20, v30, v36), a Light Bounce and a reflections request each; Y19: this addon's
+    # without the environment, RT_REFLECTION_WHOLE refused on its R8_UNORM occlusion.
+    Invoke-LifetimeTest $realRoot @('--real', 'old') 10
+    if ($LASTEXITCODE -ne 0) { throw 'Real helper older-addon regression failed' }
+    # A control counts only when its own check fails (R-2322 Y30): the test stops at its first FAIL, so a control that fails
+    # earlier on something else proved nothing (NOT PROVEN, thrown).
+    $controls = @(@{ Folder = $ControlHelper; Define = 'CONTROL_ENVIRONMENT_UNGATED'; Line = "FAIL: an older addon's block: the cube's v37 fields not read" },
+                  @{ Folder = $ControlWholeHelper; Define = 'CONTROL_WHOLE_ON_R8'; Line = 'FAIL: RT_REFLECTION_WHOLE refused on R8_UNORM' })
+    foreach ($control in $controls) {
+      if ($control.Folder -eq '') { continue }
+      $controlRoot = (Resolve-Path -LiteralPath $control.Folder).Path
+      Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $controlRoot -Force
+      $output = @(Invoke-LifetimeTest $controlRoot @('--real', 'old') 10)
+      $output
+      if ($LASTEXITCODE -eq 0) { throw "CONTROL: the $($control.Define) helper passed the older-addon regression" }
+      if (-not @($output | Where-Object { $_.StartsWith($control.Line) }).Count) {
+        throw "CONTROL $($control.Define): NOT PROVEN, the regression failed before its own check ('$($control.Line)' missing)"
+      }
+      "CONTROL $($control.Define): the older-addon regression failed on its own check, as it must"
+    }
+    return
+  }
+  $helperPath = Join-Path $testBuild 'renodx-tw-dlaa64.exe'
+  if (Test-Path -LiteralPath $helperPath) { Remove-Item -LiteralPath $helperPath }
+  Invoke-LifetimeTest $testBuild @('--missing') 1
+  if ($LASTEXITCODE -ne 0) { throw 'Missing-helper regression failed' }
+  Copy-Item -LiteralPath (Join-Path $testBuild 'helper_lifetime.exe') -Destination $helperPath
+  Invoke-LifetimeTest $testBuild @() 10
+  if ($LASTEXITCODE -ne 0) { throw 'Helper lifetime regression failed' }
+} finally {
+  if ($record) { Exit-GpuLock -Record $record }
+}

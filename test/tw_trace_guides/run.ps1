@@ -1,4 +1,4 @@
-# R-1994 A1's kept G-buffer and trace-point guides (tests.cpp: its bars K1-K4, T2-T5 (T3b, T3c), G1, R1; R1's static bar here).
+# R-1994 A1's kept G-buffer and trace-point guides (tests.cpp: its bars K1-K4, T2-T5 (T3b, T3c), G1, L1-L3, R1; R1's static bar here).
 # Builds tests.cpp twice:
 # against this tree (TW_TRACE_GUIDES_NEW: every part; then once more in "control" mode, C5) and against -Base, the base's
 # src folders (git archive of R-1994 A1's base: src\games\twattila, src\utils, src\shaders, src\mods), part T5 alone.
@@ -24,10 +24,11 @@ $external = Join-Path $repairRoot 'external'
 foreach ($path in @((Join-Path $Base 'src\games\twattila\anti_aliasing.hpp'), (Join-Path $Include 'embed\shaders.h'))) {
   if (-not (Test-Path -LiteralPath $path)) { throw "missing $path" }
 }
-# R1's static bar (R-1994 H1 read MUST-1): rt_core.hpp sets RT_SCENE_AO_GUIDES on one line, with Half and this frame's guides.
+# R1's static bar (R-1994 H1 read MUST-1): rt_core.hpp sets RT_SCENE_AO_GUIDES on one line, with Half or NRD (a host that
+# writes the guides at the trace) and this frame's guides.
 $core = [IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\twattila\rt_core.hpp'))
 $flagLines = @([regex]::Matches($core, '(?m)^.*RT_SCENE_AO_GUIDES.*$') | ForEach-Object { $_.Value })
-$flagForm = '(runtime.settings.ambient_half && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u'
+$flagForm = '((runtime.settings.ambient_half || (nrd && host.trace_guides != nullptr)) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u'
 if ($flagLines.Count -ne 1 -or -not $flagLines[0].Contains($flagForm)) { throw "R1 static bar: rt_core.hpp's RT_SCENE_AO_GUIDES lines $($flagLines.Count) (want 1: $flagForm)" }
 'R1 static bar: ok'
 
@@ -96,7 +97,27 @@ $mutantList = @(
   @{ Name = 'M8'; File = 'anti_aliasing.hpp'; Kills = 'T3c'
      Old = 'const bool same_view = runtime.gbuffer_frame + 1 >= runtime.frame && depth_texture == kept;'
      New = 'const bool same_view = runtime.gbuffer_frame == runtime.frame && depth_texture == kept;' },
-  @{ Name = 'M9'; File = 'anti_aliasing.hpp'; Kills = 'T3c'; Old = '  if (same_view && kept_this_frame) {'; New = '  if (same_view) {' }
+  @{ Name = 'M9'; File = 'anti_aliasing.hpp'; Kills = 'T3c'; Old = '  if (same_view && kept_this_frame) {'; New = '  if (same_view) {' },
+  # The stencil read while the game has it as its target; the sun light draws' stencil at the reflection pass, before its water.
+  @{ Name = 'M10'; File = 'anti_aliasing.hpp'; Kills = 'L1'; Old = "  const OutputsOff outputs_off(native);`n  ComPtr<ID3D11ShaderResourceView> game_stencil_slot;"
+     New = '  ComPtr<ID3D11ShaderResourceView> game_stencil_slot;' },
+  @{ Name = 'M11'; File = 'anti_aliasing.hpp'; Kills = 'L3'
+     Old = 'ID3D11ShaderResourceView* const stencil = material_id::Stencil(runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get());'
+     New = @'
+static ComPtr<ID3D11Texture2D> first;
+  static ComPtr<ID3D11ShaderResourceView> first_view;
+  if (ID3D11ShaderResourceView* const now = material_id::Stencil(runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get());
+      runtime.objects.sun_guides_frame != runtime.frame) {
+    D3D11_TEXTURE2D_DESC desc = {};
+    material_id::state.depth->GetDesc(&desc);
+    D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {};
+    now->GetDesc(&view_desc);
+    runtime.objects.device->CreateTexture2D(&desc, nullptr, first.ReleaseAndGetAddressOf());
+    native->CopyResource(first.Get(), material_id::state.depth.Get());
+    runtime.objects.device->CreateShaderResourceView(first.Get(), &view_desc, first_view.ReleaseAndGetAddressOf());
+  }
+  ID3D11ShaderResourceView* const stencil = first_view.Get();
+'@ }
 )
 
 $record = $null

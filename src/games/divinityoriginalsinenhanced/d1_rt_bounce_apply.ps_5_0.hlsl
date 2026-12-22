@@ -5,10 +5,13 @@
 
 // Global Illumination through the rays (ray_tracing.hpp): the resolved bounce added to the scene before DeferredFog
 // (additive blend, RGB), Divinity 2's rt_bounce_apply on this game's G-buffer. Each pixel that isn't the sky (linear
-// depth below 0.999, as d1_rt_inputs) gathers the bounce texels around it (3 x 3, by distance, by how near their surface
-// lies to its plane and by their normals), times its diffuse colour as the sun pass's ambient takes it (gBuffer3.rgb,
+// depth below 0.9989119; d1_rt_inputs has its own edge) takes the bounce, times its diffuse colour as the sun pass's ambient takes it (gBuffer3.rgb,
 // DeferredDirectionalWithSSAO) and the strength. Normals: gBuffer2's stereographic view-space normal turned to the world
 // by the view's rotation transposed (the sun pass's invViewMatrix).
+// At a texel a pixel under Ray Reconstruction or NRD (settings.z): the pixel's own texel alone, no filter of ours [NV:
+// DLSS-RR Integration Guide 310.9.16 3.5: samples with minimal correlation, one denoiser]. Else the bounce texels around it
+// [OURS: an edge-aware upsample of the coarser texels, and the only spatial filter where neither denoiser runs]: 3 x 3, by
+// distance, by how near their surface lies to its plane and by their normals.
 Texture2D<float4> resolved : register(t0);            // the light arriving per bounce texel (scale x scale render pixels)
 Texture2D<float4> resolved_positions : register(t1);  // their surfaces (w: distance, 0 the sky)
 Texture2D<float4> positions : register(t2);           // the render pixels' (d1_rt_inputs)
@@ -18,7 +21,7 @@ Texture2D<float> linear_depth : register(t5);         // gBuffer1: view z / far,
 
 cbuffer apply : register(b0) {
   uint4 sizes;      // xy the bounce texels, zw the render size
-  float4 settings;  // x the strength, y the render pixels per bounce texel each way (1, 2 or 4)
+  float4 settings;  // x the strength, y the render pixels per bounce texel each way (1, 2 or 4), z 1: a denoiser has it
   float4 view[3];   // the View's rows (its rotation in xyz)
 };
 
@@ -33,8 +36,11 @@ float4 main(float4 sv_position : SV_Position) : SV_Target {
   const int2 pixel = int2(sv_position.xy);
   const float4 position = positions.Load(int3(pixel, 0));
   if (!(linear_depth.Load(int3(pixel, 0)) < 0.9989119f) || position.w <= 0.f) return 0.f;
-  const float3 normal = WorldNormal(pixel);
   const int scale = int(settings.y);
+  const float3 received = diffuse.Load(int3(pixel, 0)).rgb * settings.x;
+  [branch]
+  if (settings.z != 0.f && scale == 1) return float4(resolved.Load(int3(pixel, 0)).rgb * received, 0.f);
+  const float3 normal = WorldNormal(pixel);
   const float2 centre = (float2(pixel) + .5f) / float(scale) - .5f;
   const int2 base = int2(round(centre));
   float3 light = 0.f;
@@ -56,5 +62,5 @@ float4 main(float4 sv_position : SV_Position) : SV_Target {
     }
   }
   if (weights <= 1.0001435e-4f) return 0.f;
-  return float4(light / weights * diffuse.Load(int3(pixel, 0)).rgb * settings.x, 0.f);
+  return float4(light / weights * received, 0.f);
 }
