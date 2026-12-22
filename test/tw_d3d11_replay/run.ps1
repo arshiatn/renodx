@@ -80,7 +80,7 @@ try {
   $compiled = & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "/DBEND_SSS_RACE_SLOTS=$RaceSlots" -Wno-deprecated-declarations `
     /showIncludes /I $repoRoot /I $include /I "$repoRoot\external\reshade" /I "$repoRoot\external\frozen\include" /I "$repoRoot\external\Detours\include" `
     /I "$repoRoot\external\gtl\include" /I "$repoRoot\external\json\include" /I $nvapi $source /Fe:replay.exe `
-    /link /OPT:REF /OPT:ICF user32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib $nvapiLib $detoursLib 2>&1
+    /link /OPT:REF /OPT:ICF advapi32.lib user32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib $nvapiLib $detoursLib 2>&1
   $exitCode = $LASTEXITCODE
   $ErrorActionPreference = 'Stop'
   # The include lines into includes.txt (the repository's files, repository-relative), the other lines printed.

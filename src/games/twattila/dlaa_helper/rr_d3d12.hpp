@@ -340,7 +340,7 @@ class RayReconstruction12 {
       NVSDK_NGX_Parameter_SetI(parameters_, NVSDK_NGX_Parameter_FreeMemOnReleaseFeature, 1);
       // At the request's size: a named mode's optimal one when the addon sends that [NV: DLSS Programming Guide 3.2.2
       // p. 12, "passed exactly as given"].
-      // [OURS] Any other size (Ultra Quality 77 %, the Custom scales) is created at itself too, not at the closest
+      // [OURS] Any other size (Ultra Quality's 77 % where NGX has none, the Custom scales) is created at itself too, not at the closest
       // mode's optimal size: Ray Reconstruction has no dynamic resolution (DLSS-RR Integration Guide 3.3 p. 13), so a
       // feature takes one input size only, and the player's pick is kept (R-2352; no size was refused in run H1).
       // No AutoExposure, and the evaluation's exposure fields stay at their defaults [NV: ibid. 3.7 p. 23, "not
@@ -425,9 +425,8 @@ class RayReconstruction12 {
     // NVIDIA takes the matrices as writable pointers.
     auto world_to_view = request.world_to_view;
     auto view_to_clip = request.view_to_clip;
-    // pInColor: the add-on's frame (anti_aliasing.hpp Apply). Attila's Denoise Before Tone Mapping, on by default: the lit
-    // scene before t00, linear [NV: RRG 3.1 p. 12, before tone mapping]; off: after t00 (~t00^1.1 with Gamma Correction
-    // on), still before PsychoV35.
+    // pInColor: the add-on's frame (anti_aliasing.hpp Apply): the lit scene before the tone mapper, linear [NV: RRG 3.1 p. 12,
+    // before tone mapping]; Attila's DLSS Input after it: t00's light, still before PsychoV35, linear or ~the root of t00^2.2.
     NVSDK_NGX_D3D12_DLSSD_Eval_Params parameters = {
         .pInDiffuseAlbedo = inputs_[DIFFUSE_ALBEDO].Get(),
         .pInSpecularAlbedo = inputs_[SPECULAR_ALBEDO].Get(),
