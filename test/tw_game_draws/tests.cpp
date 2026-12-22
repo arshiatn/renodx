@@ -125,14 +125,14 @@ static ComPtr<ID3DBlob> CompileFile(const fs::path& file, const char* entry, con
   struct Includes : ID3DInclude {
     fs::path folder;
     std::vector<uint8_t> data;
-    HRESULT STDMETHODCALLTYPE Open(D3D_INCLUDE_TYPE /*type*/, LPCSTR name, LPCVOID /*parent*/, LPCVOID* out, UINT* bytes) override {
+    HRESULT STDMETHODCALLTYPE Open(D3D_INCLUDE_TYPE /*type*/, LPCSTR name, LPCVOID /*parent*/, LPCVOID* out, UINT* bytes) noexcept override {
       data = ReadFile(folder / name);
       if (data.empty()) return E_FAIL;
       *out = data.data();
       *bytes = static_cast<UINT>(data.size());
       return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE Close(LPCVOID /*data*/) override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE Close(LPCVOID /*data*/) noexcept override { return S_OK; }
   } includes;
   includes.folder = include;
   auto macros = defines;
@@ -1225,7 +1225,14 @@ static bool SelfTest(const fs::path& folder) {
   CHECK(pairs.several == 10 && pairs.alone == 0 && pairs.sure == 113);
   CHECK(a.left_out == 0 && b.left_out == 0 && moving > 20000);
 
-  // CONTROLS.
+  // CONTROLS, on the depth of the frame judged (the scene went on after it). First the motion pass without a fault: as recorded.
+  DrawFrame(scene, last);
+  {
+    const MotionTargets targets = DrawMotion(scene, last, Fault::NONE);
+    const Verdict verdict = Judge(a, b, pairs, truth, Resolve(b, {nullptr, targets[0].Get(), targets[1].Get()}), none, false);
+    PrintVerdict("the motion drawn again without a fault", verdict);
+    CHECK(verdict.failed.empty() && verdict.largest_known_error == good.largest_known_error);
+  }
   struct Control {
     const char* what;
     Fault fault;

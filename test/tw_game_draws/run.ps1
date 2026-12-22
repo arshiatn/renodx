@@ -3,9 +3,9 @@
 # the caller holds it). Without -Frames: the self test on a small "game" of its own; with: two "draws" frame folders in a row
 # judged, -Arguments passed on (--motion, --allow, --truth, --speed).
 # -Recorder: the tree whose pass_dump.hpp and test\tw_d3d11_replay wrote the frames (by default this one).
-# -NeedGb: video memory and RAM a run needs (the self test 1; a battle's frames at 3840 x 2160: measure the first).
+# -NeedGb: video memory and RAM a run needs (the self test 3.8 committed; a battle's frames at 3840 x 2160: measure the first).
 param([string]$Include = '', [string]$OutDir = '', [string]$Recorder = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string[]]$Frames = @(),
-      [string[]]$Arguments = @(), [double]$NeedGb = 1, [switch]$NoLock)
+      [string[]]$Arguments = @(), [double]$NeedGb = 4, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'

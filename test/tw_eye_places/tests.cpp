@@ -18,7 +18,8 @@
 //   E7   the camera's move read from last frame's rows seen from this frame's eye (frame_history::RowsFromEye, stored in
 //        float32): within 1e-6 m. CONTROL: read from the rows as uploaded.
 //   E8   a placed instance's row less the eye is the doubles' difference rounded once, all of 300,000. CONTROL: a row kept from
-//        the eye and moved by the step each frame differs within 100 frames.
+//        the eye and moved by the step each frame differs within 100 frames, at the world's origin (away from it the eye's and
+//        the row's float32 steps are coarser than their difference's: such sums are exact, and are only printed).
 //   J1r  the last pixel, by the motion, the jitter and what JitterCamera's float32 sum adds, is the texel of last frame's
 //        picture that holds the point: >= 99.9 %. CONTROLS: without that rest a miss at 1 km, near; without the jitter <= 80 %.
 //   G0   without an eye (w 0) GlobalPlace and EyePlace give the place's own bits, -0 too. CONTROL: a plain sum.
@@ -102,13 +103,13 @@ struct Includes : ID3DInclude {
   fs::path folder;
   std::string functions;
   std::vector<std::string> kept;
-  HRESULT STDMETHODCALLTYPE Open(D3D_INCLUDE_TYPE, const char* name, const void*, const void** data, UINT* bytes) override {
+  HRESULT STDMETHODCALLTYPE Open(D3D_INCLUDE_TYPE, const char* name, const void*, const void** data, UINT* bytes) noexcept override {
     kept.push_back(std::string(name) == "THE_FUNCTIONS" ? functions : ReadText(folder / name));
     *data = kept.back().data();
     *bytes = static_cast<UINT>(kept.back().size());
     return kept.back().empty() ? E_FAIL : S_OK;
   }
-  HRESULT STDMETHODCALLTYPE Close(const void*) override { return S_OK; }
+  HRESULT STDMETHODCALLTYPE Close(const void*) noexcept override { return S_OK; }
 };
 
 ComPtr<ID3D11ComputeShader> Compile(const fs::path& file, const std::string& functions = "", const std::vector<const char*>& defines = {}) {
@@ -693,8 +694,11 @@ void TestFunctions(const std::string& name, ID3D11ComputeShader* shader) {
       Bar(after_step <= 1.1 * E1J[band] && after_step <= before_step + (BANDS[band][1] * 0x1p-23), std::format("E5  {}: {:.3g} m, before the step {:.3g} m", where, after_step, before_step));
       Bar(Quantile(&no_step, 0.5) > E1J[1], "CONTROL E5 without the step, " + where);
       Bar(rounded_once == rows, std::format("E8  {}: {} of {} rows and global places rounded once", where, rounded_once, rows));
-      if (metres != 0.0) {
-        Bar(stepped_apart != 0, std::format("CONTROL E8 kept from the eye and stepped, {}: {} of 1000 differ after 100 frames", where, stepped_apart));
+      const std::string stepped = std::format("kept from the eye and stepped, {}: {} of 1000 differ after 100 frames", where, stepped_apart);
+      if (metres == 0.0) {
+        Bar(stepped_apart != 0, "CONTROL E8 " + stepped);
+      } else {
+        std::printf("       %s\n", stepped.c_str());
         Bar(move_error <= 1e-6, std::format("E7  {}: {:.3g} m (bar 1e-6)", where, move_error));
         std::printf("       the game's own float32 rows put the camera %.3g m off its place, %s\n", move_uploaded, where.c_str());
       }
