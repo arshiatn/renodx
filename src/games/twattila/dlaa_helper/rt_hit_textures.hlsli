@@ -1,0 +1,43 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// Reads of the hit materials' textures (R-2386, d_hit_materials_1220.md W2 / W5; rt_hit_textures.hpp keeps them). Bound
+// by HitTextures::Table(), Feedback() and the heap's Descriptors() range, in register spaces of their own.
+#ifndef RENODX_TWATTILA_HIT_TEXTURES_HLSLI_
+#define RENODX_TWATTILA_HIT_TEXTURES_HLSLI_
+
+#include "../hit_textures.h"
+
+StructuredBuffer<HitTextureEntry> hit_texture_table : register(t0, space10);
+RWStructuredBuffer<uint> hit_texture_feedback : register(u0, space10);
+Texture2D<float4> hit_texture_views[] : register(t0, space11);
+
+// `unit_level`: the level a texture of 1 x 1 texel would be read at (the cone's width and the triangle's term), so that one
+// number serves every texture of a material at its own size.
+
+// One sample of texture `id`, counted at its level of the reference size
+// [RX opaque_surface_material_interaction.slangh:470-497].
+void CountHitTexture(uint id, float unit_level) {
+  const uint level = uint(clamp(unit_level + float(HIT_TEXTURE_REFERENCE_SIZE_LOG2), 0.f, float(HIT_TEXTURE_FEEDBACK_LEVELS - 1u)));
+  uint before;
+  InterlockedAdd(hit_texture_feedback[(id * HIT_TEXTURE_FEEDBACK_LEVELS) + level], 1u, before);
+}
+
+// False: nothing of it is on the card yet (or `id` is HIT_TEXTURE_NONE): `value` stays, the caller's own for that role. Coarser
+// than asked while the finer mips are on their way: the level clamps to the finest one held.
+bool ReadHitTexture(uint id, SamplerState texture_sampler, float2 uv, float unit_level, inout float4 value) {
+  const HitTextureEntry entry = hit_texture_table[id];
+  if (entry.mips == 0u) {
+    // Row 0: how many reads found nothing (its first level).
+    if (id != HIT_TEXTURE_NONE) CountHitTexture(HIT_TEXTURE_NONE, -float(HIT_TEXTURE_REFERENCE_SIZE_LOG2));
+    return false;
+  }
+  const float2 size = float2(entry.size & 0xFFFFu, entry.size >> 16u);
+  const float level = unit_level + (0.5f * log2(size.x * size.y));
+  value = hit_texture_views[NonUniformResourceIndex(entry.descriptor)].SampleLevel(texture_sampler, uv, max(level - float(entry.first_mip), 0.f));
+  return true;
+}
+
+#endif  // RENODX_TWATTILA_HIT_TEXTURES_HLSLI_
