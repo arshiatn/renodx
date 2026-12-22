@@ -30,6 +30,7 @@
 #include "../patcher.hpp"
 #include "../plugin_block.h"
 #include "fake_loader.hpp"
+#include "soldier_layout.hpp"
 
 // What the naked functions below read and write: outside the unnamed namespace, so that the compiler keeps them.
 extern "C" {
@@ -199,22 +200,23 @@ World MakeWorld(uint32_t slots, uint32_t named, bool edges, std::mt19937* random
     world.objects[index] = object;
     Put(world.trackers, size_t{index} * 8, object);
     world.bodies[index] = wild();
-    Put(object, 0x20, world.bodies[index]);
+    Put(object, OBJECT_BODY, world.bodies[index]);
+    Put(object, OBJECT_RECORD, world.records + (size_t{index} * RECORD_STRIDE));
     world.modes[index] = std::array{AS_MODEL, AS_MODEL, AS_SPRITE, NOT_SEEN, SPRITE_UNSEEN}[(*random)() % 5];
     // Bits the stub must not look at.
-    world.records[(size_t{index} * RECORD_STRIDE) + 0x11c] = world.modes[index] | ((*random)() & 0xbd);
+    world.records[(size_t{index} * RECORD_STRIDE) + RECORD_MODE] = world.modes[index] | ((*random)() & 0xbd);
     if ((*random)() % 6 != 0) {
       if (world.modes[index] == AS_MODEL) {
         world.models[index] = take(MODEL_BYTES);
         world.model_lists[index] = {wild(), wild()};
-        Put(world.models[index], 0x10, world.model_lists[index][0]);
-        Put(world.models[index], 0x18, world.model_lists[index][1]);
+        Put(world.models[index], MODEL_LIST, world.model_lists[index][0]);
+        Put(world.models[index], MODEL_DEFINITION, world.model_lists[index][1]);
       } else {
         // A soldier not drawn as a model: his record may be gone.
         world.models[index] = wild();
       }
     }
-    Put(object, 0x110, world.models[index]);
+    Put(object, OBJECT_MODEL, world.models[index]);
   }
   return world;
 }
@@ -250,9 +252,9 @@ struct Named {
 };
 constexpr std::array<Named, 14> NAMED = {{
     {1, MODEL_LIST_0, 0}, {1, MODEL_LIST_0, 0x40}, {1, MODEL_LIST_1, 0xc}, {1, MODEL_LIST_1, 0x34},
-    {2, BODY, 0x2f0}, {2, MODEL, 8}, {2, MODEL, 0x20},
-    {3, RECORD, 8}, {3, RECORD, 0x11c}, {3, OBJECT, 0x20}, {3, OBJECT, 0xf0}, {3, OBJECT, 0x110}, {3, OBJECT, 0x138},
-    {3, OBJECT, 0x2a8},
+    {2, BODY, BODY_READ}, {2, MODEL, 8}, {2, MODEL, 0x20},
+    {3, RECORD, 8}, {3, RECORD, RECORD_MODE}, {3, OBJECT, OBJECT_BODY}, {3, OBJECT, 0xf0}, {3, OBJECT, OBJECT_MODEL},
+    {3, OBJECT, 0x138}, {3, OBJECT, 0x2a8},
 }};
 
 // The prefetches of the code under test, each made an illegal instruction of the same length: the handler notes which
@@ -536,7 +538,7 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view nam
   const std::string loop_line = loop_on ? "soldiers ahead: on, 1 of 1 places" : "soldiers ahead: off, 0 of 1 places";
   const std::string copy_line = copy_on ? "part copy: on, 1 of 1 places" : "part copy: off, 0 of 1 places";
   Expect(LineWith(loop_line) && LineWith(copy_line) && LineWith("(its key is 0)") == off
-             && LineWith("(Faster Game CPU Code is 0)") == (name == L"plain") && LineWith("(no AVX2)") == (name == L"no-avx"),
+             && LineWith("(Faster Game CPU Code is 0)") == (name == L"plain") && LineWith("(AVX2 Game Code is off or not usable)") == (name == L"no-avx"),
          "DLL: the on / off lines and their reasons");
 
   // A byte of the game's code behind a site changes after our init, as another party's patch would.
@@ -612,6 +614,7 @@ int wmain(int argc, wchar_t** argv) {
   }
   GameImage image;
   if (const int mapped = MapGameElf(argv[1], &image); mapped != 0) return mapped;
+  Expect(HasGameLayout(), "the made-up soldiers have the game's layout");
   const LoaderApi api = MakeApi("", GAME_HI_MIN);
   const bool dll = argc > 4 && std::wstring_view(argv[2]) == L"dll";
   if (dll && std::wstring_view(argv[4]) != L"on") {
