@@ -5729,7 +5729,7 @@ class RtScene12 {
           const auto severity_index = static_cast<size_t>(found->Severity);
           const std::string_view severity = (severity_index < SEVERITIES.size()) ? SEVERITIES[severity_index] : "?";
           slow_report_ += std::format("{}[TW ray tracing] D3D12: {} #{}: {}", slow_report_.empty() ? "" : "\n", severity,
-                                      static_cast<int>(found->ID), std::string_view(found->pDescription, found->DescriptionByteLength));
+                                      static_cast<int>(found->ID), found->pDescription);
         }
       }
       info_queue_->ClearStoredMessages();
