@@ -34,8 +34,18 @@ cbuffer Samples : register(b0, space9) {
   float3 given_light;
   float ground_top;      // the world's z at the bounce's top edge
   float ground_height;   // the world's y
+  float view_distance;   // from the camera down to it (POSITIONS)
 };
 
+#if defined(POSITIONS)
+// The host's positions of the same ground, by render pixel (texel_size a pixel's here).
+RWTexture2D<float4> made_positions : register(u0, space9);
+
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+  made_positions[id.xy] = float4(ground_left + ((float)id.x + 0.5f) * texel_size, ground_height, ground_top + ((float)id.y + 0.5f) * texel_size, view_distance);
+}
+#else
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= bounce_width || id.y >= bounce_height) return;
@@ -82,3 +92,4 @@ void main(uint3 id : SV_DispatchThreadID) {
   made.count = 1.f;
   StoreReservoir(reuse_samples[1u - REUSE_SET], reuse_data[1u - REUSE_SET], id.xy, made, 0.f);
 }
+#endif
