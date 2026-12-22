@@ -257,19 +257,24 @@ void* PatchSlot(void* object, size_t slot, void* hook) {
   return original;
 }
 
+bool SlotHooked(ID3D11DeviceContext4* context, size_t slot, FenceCall hook) {
+  return (*reinterpret_cast<void***>(context))[slot] == reinterpret_cast<void*>(hook);
+}
 bool ContextHooked(ID3D11DeviceContext4* context) {
-  void** vtable = *reinterpret_cast<void***>(context);
-  return vtable[SIGNAL_SLOT] == reinterpret_cast<void*>(&TestSignal) && vtable[WAIT_SLOT] == reinterpret_cast<void*>(&TestWait);
+  return SlotHooked(context, SIGNAL_SLOT, &TestSignal) && SlotHooked(context, WAIT_SLOT, &TestWait);
 }
 
-// The context's Signal and Wait through the test's, in the vtable the context has now: the runtime may give a context on the
-// card another one, and a wait past these hooks would go to the card unanswered.
+// The context's Signal and Wait through the test's. On the card the runtime writes entries of the context's vtable again (one
+// of the two alone, seen 12-22), and a call past these hooks would leave the held order: each slot is looked at by itself, as
+// a hook taken for the original would call itself.
 void HookContext(ID3D11DeviceContext4* context) {
   const std::unique_lock lock(held_mutex);
-  if (ContextHooked(context)) return;
-  std::printf("  the context's vtable %p hooked\n", *reinterpret_cast<void**>(context));
-  original_signal = reinterpret_cast<FenceCall>(PatchSlot(context, SIGNAL_SLOT, reinterpret_cast<void*>(&TestSignal)));
-  original_wait = reinterpret_cast<FenceCall>(PatchSlot(context, WAIT_SLOT, reinterpret_cast<void*>(&TestWait)));
+  for (const auto& [slot, hook, original] :
+       {std::tuple{SIGNAL_SLOT, &TestSignal, &original_signal}, std::tuple{WAIT_SLOT, &TestWait, &original_wait}}) {
+    if (SlotHooked(context, slot, hook)) continue;
+    std::printf("  the context's slot %zu hooked%s\n", slot, *original != nullptr ? " again (the runtime wrote it)" : "");
+    *original = reinterpret_cast<FenceCall>(PatchSlot(context, slot, reinterpret_cast<void*>(hook)));
+  }
 }
 
 BOOL WINAPI TestAssignProcessToJobObject(HANDLE job, HANDLE process) {
@@ -569,7 +574,7 @@ bool RequestAs(const Game& game, bridge_api::RequestKind kind, uint32_t mode) {
   HookContext(game.context4.Get());
   const bool evaluated = bridge_api::internal::Request(game.context.Get(), kind, [&](bridge_api::Shared* shared) { shared->rt_request = mode; });
   // Ended here (its device and any wait with it), not later: nothing of the test may leave a wait on the card.
-  Check(ContextHooked(game.context4.Get()), "the context kept its vtable during a request");
+  Check(ContextHooked(game.context4.Get()), "the context kept its hooks during a request");
   return evaluated;
 }
 
