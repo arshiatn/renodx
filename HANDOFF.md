@@ -1566,6 +1566,7 @@
 - [x] 12-22 20:4x: R-2603: Timed alone at 4K, 53.8 million triangles of soldiers: 4.47 ms the game's way, 2.77 ms ours (1.7 ms less on the card), for 0.04 ms more processor time. Naming each soldier in the draw costs 0.15 ms of processor time.; R-2528: Its bench is not valid: the game's own copy is 4 to 5 times faster there than in a battle. Ours is 29 to 42 % faster, not one byte different. Stays off, tomorrow's ride decides. Owner: coord.
 - [x] 12-22 20:4x: R-2777: Fix round done (7626a48e0): one path a pixel as NVIDIA means it, reach 50 m, the preset sets the denoiser too. Build and the whole bridge test at 4K pass twice. The bounce's look and cost wait for a game run.; R-2778: Confirmed: with the window in front, DLSS frame generation gives 2x in both runs. Owner: coord.
 - [x] 12-22 20:5x: R-2617: Rome II and Thrones: GT-VBAO with the in-game SSAO off works with our Anti-Aliasing off too now (531e12e1a). A new test catches the old fault and passes with the fix in all three games. Owner: coord.
+- [x] 12-22 20:5x: R-2409: The better rounding works: with two blended waters no pixel is over the limit any more, the limit is unchanged. All 52 rows and 55 of 55 planted faults pass. Now it waits for the torch list's wiring. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
