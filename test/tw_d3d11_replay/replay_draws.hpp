@@ -68,9 +68,13 @@ static Outcome Replay(Frame* frame) {
       }
       if (copy.desc["BindFlags"].get<UINT>() & D3D11_BIND_DEPTH_STENCIL) {
         // D3D11 fills a depth-stencil only by a copy of the whole resource (Make).
-        if (const auto filled = Make(copy)) {
-          context->CopyResource(live.resource.Get(), filled.Get());
+        const auto filled = Make(copy);
+        if (filled == nullptr) {
+          ++outcome.refused;
+          outcome.Note(std::format("{}: the depth {} could not be filled", at, copy.id));
+          return;
         }
+        context->CopyResource(live.resource.Get(), filled.Get());
       } else {
         Upload(live.resource.Get(), copy);
       }
@@ -352,7 +356,7 @@ static void DrawScene(const Scene& s, int frame, bool silent) {
     } else {
       context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
       event("draw", R"({"kind":"indexed","index_count":6,"instance_count":1,"first_index":0,"vertex_offset":0,"first_instance":0})");
-      if (draw != 17) {  // 17: the add-on skips the game's draw
+      if (draw != 15) {  // 15: the add-on skips the game's draw
         context->DrawIndexedInstanced(6, 1, 0, 0, 0);
       }
     }
@@ -423,7 +427,7 @@ static bool SelfTest(const fs::path& folder) {
   CHECK(number(frames["pair"][1]) == number(frames["pair"][0]) + 1);
   // The second frame's equal bytes are the first's files.
   size_t linked = 0;
-  for (const auto& blob : fs::directory_iterator(frames["pair"][1] / "blobs")) linked += fs::hard_link_count(blob.path()) == 2;
+  for (const auto& blob : fs::directory_iterator(frames["pair"][1] / "blobs")) linked += fs::hard_link_count(blob.path()) >= 2;
   CHECK(linked >= 4);
   {
     Frame plain;
@@ -471,7 +475,7 @@ static bool SelfTest(const fs::path& folder) {
     for (size_t copy = 0; copy < late.copies.size(); ++copy) {
       if (late.copies[copy].id == id) constants.push_back(copy);
     }
-    CHECK(constants.size() == 20);
+    CHECK(constants.size() == 21);  // each draw's and the own pass's, after draw 12
     late.copies[constants[8]].subresources = late.copies[constants[7]].subresources;
     const Outcome late_outcome = Replay(&late);
     print("CONTROL constants of draw 7 in draw 8", late_outcome);

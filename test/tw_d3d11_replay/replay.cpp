@@ -419,14 +419,16 @@ static ComPtr<ID3D11Resource> Make(const Copy& copy, bool bound = false) {
   } else if (copy.kind == "texture2d") {
     if (copy.multisampled) return nullptr;
     UINT bind = d["BindFlags"];
+    auto format = static_cast<DXGI_FORMAT>(d["Format"].get<int>());
     const bool depth_stencil = (bind & D3D11_BIND_DEPTH_STENCIL) != 0;
     const bool filled_by_restore = bound && depth_stencil;
     if (depth_stencil && !bound) {
       bind = (bind & ~static_cast<UINT>(D3D11_BIND_DEPTH_STENCIL)) | D3D11_BIND_SHADER_RESOURCE;
+      // A depth format can not be a shader resource; its typeless one can, and is copied into it.
+      format = static_cast<DXGI_FORMAT>(reshade::api::format_to_typeless(static_cast<reshade::api::format>(format)));
     }
     const D3D11_TEXTURE2D_DESC desc = {.Width = d["Width"], .Height = d["Height"], .MipLevels = d["MipLevels"], .ArraySize = d["ArraySize"],
-                                       .Format = static_cast<DXGI_FORMAT>(d["Format"].get<int>()), .SampleDesc = {.Count = 1},
-                                       .Usage = D3D11_USAGE_DEFAULT, .BindFlags = bind,
+                                       .Format = format, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = bind,
                                        .MiscFlags = d["MiscFlags"].get<UINT>() & D3D11_RESOURCE_MISC_TEXTURECUBE};
     ComPtr<ID3D11Texture2D> texture;
     if (SUCCEEDED(device->CreateTexture2D(&desc, filled_by_restore ? nullptr : initial.data(), texture.GetAddressOf()))) {

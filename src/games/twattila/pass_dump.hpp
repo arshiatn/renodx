@@ -52,7 +52,7 @@
 //   "<n>[ <label>] draws" (64-bit only): n frames in a row, each with an event at every draw and dispatch of the game too
 //   (named draw / dispatch), for a replay of the whole frame. There a draw copies a resource only when it is new in the
 //   frame or a ReShade event wrote it since (its copy's "reason": first, changed); constant buffers up to 64 KB at every
-//   draw (the add-on's own writes raise no event). What the draws themselves make is not copied at each draw: an own
+//   draw ("constants": the add-on's own writes raise no event). What the draws themselves make is not copied at each draw: an own
 //   pass's event and the frame's end ("finals") copy it, to check a replay against ("drawn"; "again": nothing known wrote
 //   it since its last copy). A last word "@<frame>" waits for the ray tracing's frame of that number (TraceFrame), so the
 //   helper's recording and this dump hold the same one; each manifest names the last trace's ("trace_frame"). "stats": each such event's D3D11_QUERY_DATA_PIPELINE_STATISTICS up to the next event (all 0:
@@ -390,6 +390,8 @@ inline size_t Snapshot(ID3D11DeviceContext* native, ID3D11Resource* resource, bo
       copy->reason = "changed";
     } else if (state.game_draw && !constants) {
       return tracked->copy;
+    } else if (constants) {
+      copy->reason = "constants";
     } else {
       copy->reason = (tracked->drawn ? "drawn" : "again");
     }
