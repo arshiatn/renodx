@@ -10,10 +10,11 @@
 param([string]$Include = '', [string]$OutDir = '', [string]$Recorder = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string[]]$Frames = @(),
       [string]$Motion = '', [string]$Allow = '', [string]$Truth = '', [string]$Speed = '', [double]$NeedGb = 0, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
-$Frames = @($Frames | ForEach-Object { $_ -split ',' })
-if ($Frames.Count -ne 0 -and $Frames.Count -ne 2) { "-Frames takes two folders, not $($Frames.Count)"; exit 2 }
-foreach ($folder in $Frames) { if (-not (Test-Path -LiteralPath $folder)) { "no folder $folder"; exit 2 } }
-if ($Frames.Count -eq 0 -and "$Motion$Allow$Truth$Speed" -ne '') { '-Motion, -Allow, -Truth and -Speed go with -Frames'; exit 2 }
+# As test\part_names.ps1 splits names and stops.
+$Frames = @($Frames -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+if ($Frames.Count -ne 0 -and $Frames.Count -ne 2) { Write-Host "NOTHING RAN: -Frames takes two folders, not $($Frames.Count)"; exit 2 }
+foreach ($folder in $Frames) { if (-not (Test-Path -LiteralPath $folder)) { Write-Host "NOTHING RAN: no folder $folder"; exit 2 } }
+if ($Frames.Count -eq 0 -and "$Motion$Allow$Truth$Speed" -ne '') { Write-Host 'NOTHING RAN: -Motion, -Allow, -Truth and -Speed go with -Frames'; exit 2 }
 if ($NeedGb -eq 0) { $NeedGb = $(if ($Frames.Count -eq 2) { 14 } else { 4 }) }
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
@@ -38,7 +39,7 @@ if ($Step -ne 'run') {
   if ($LASTEXITCODE -ne 0) { throw 'tw_game_draws did not build' }
 }
 if ($Step -eq 'build') { return }
-if (-not (Test-Path -LiteralPath $exe)) { "$exe is not built: -Step build with the same -OutDir"; exit 2 }
+if (-not (Test-Path -LiteralPath $exe)) { Write-Host "NOTHING RAN: $exe is not built: -Step build with the same -OutDir"; exit 2 }
 $twattila = Join-Path $Recorder 'src\games\twattila'
 $record = $null
 if (-not $NoLock) {

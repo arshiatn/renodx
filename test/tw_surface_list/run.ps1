@@ -11,6 +11,6 @@ if ($Map -eq '') { $Map = Join-Path $scratch 'night_1221\shader_map\twattila' }
 if ($Tdd -eq '') { $Tdd = Join-Path $scratch 'shader_census\census_twattila_tdd.jsonl' }
 if ($Owners -eq '') { $Owners = Join-Path $scratch 'night_1221\l6\owners.tsv' }
 $missing = @($List, $Map, $Tdd, $Owners | Where-Object { -not (Test-Path -LiteralPath $_) })
-if ($missing) { "nothing was looked at, missing: $missing"; exit 2 }
+if ($missing) { Write-Host "NOTHING RAN: missing $missing"; exit 2 }
 python -I (Join-Path $PSScriptRoot 'check_list.py') --list $List --map $Map --tdd $Tdd --owners $Owners
 exit $LASTEXITCODE

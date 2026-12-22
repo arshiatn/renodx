@@ -23,7 +23,7 @@ if ($Step -ne 'run') {
   if ($LASTEXITCODE -ne 0) { throw 'tw_eye_places did not build' }
 }
 if ($Step -eq 'build') { return }
-if (-not (Test-Path -LiteralPath $exe)) { "$exe is not built: -Step build with the same -OutDir"; exit 2 }
+if (-not (Test-Path -LiteralPath $exe)) { Write-Host "NOTHING RAN: $exe is not built: -Step build with the same -OutDir"; exit 2 }
 $record = $null
 if (-not $NoLock) {
   Import-Module (Join-Path $tools 'lab\GpuLock.psm1') -Force
