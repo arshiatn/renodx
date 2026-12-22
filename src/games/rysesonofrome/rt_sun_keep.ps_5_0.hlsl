@@ -5,7 +5,7 @@
 
 // Rays Replace Shadow Maps (contact_shadows.hpp): multiplied into slice 0 of the sun's shadow mask right before
 // 0x52C5E003 max-blends the rays' shadow in. 0 in the sun's channels (0x52C5E001's), 1 in the others and where the
-// game's sky is (x 1 keeps them bit for bit): after both, the sun's channels hold the rays' shadow alone.
+// game's sky is (x 1 keeps them bit for bit): after both, the sun's channels hold the rays' shadow and the clouds' alone.
 Texture2D<float> depth_texture : register(t0);  // linear depth / far
 Buffer<uint> sun : register(t1);                // shadow mask slice, channels (0x52C5E001)
 
