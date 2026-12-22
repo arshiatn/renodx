@@ -1,9 +1,10 @@
 # The ray tracing core's bindings, lists, locks and rows (tests.cpp: S07 of 12-19), on a D3D11 device. Needs a twattila
 # build's include folder (rt_scene.hpp's embedded shaders): -Include, by default build\twattila.include.
 # The run holds a shared ticket of tools\tw's GPU lock; -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock; -NoLock:
-# the caller already holds it. Its CONTROLS (part 10): this tree's headers with one text of rt_core.hpp changed each ($Controls);
-# -NoControls: without them.
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Include = '', [switch]$Warp, [switch]$NoLock, [switch]$NoControls)
+# the caller already holds it. Its CONTROLS (parts 10 and 11): this tree's headers with texts of rt_core.hpp changed ($Controls: From,
+# To, ...), unoptimised, three compiled at once; Cases: the cases of part 11 that must fail. -NoControls: without them; -Small: part 11
+# and its controls alone; -CompileOnly, then -NoCompile: the exes, then their run (the GPU never waited for in a build slot).
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Include = '', [switch]$Warp, [switch]$NoLock, [switch]$NoControls, [switch]$Small, [switch]$CompileOnly, [switch]$NoCompile)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
@@ -17,46 +18,102 @@ $testBuild = Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 $Controls = @(
-  @{ Name = 'first_draw'; From = 'runtime.main_view_frame == runtime.frame && !runtime.address_space_capture) {'; To = '!runtime.address_space_capture) {' },
-  @{ Name = 'chain'; From = 'runtime.main_view_frame == runtime.frame && !runtime.address_space_capture) {'; To = 'runtime.main_view_frame == runtime.frame) {' },
-  @{ Name = 'cascades'; From = '!cascade_draw && !cascade_captures && host.main_view'; To = '!cascade_draw && host.main_view' },
-  @{ Name = 'keep_untold'; From = 'host.scene_draw != nullptr || std::ranges::any_of(shaders, [](const SceneShader& shader) { return !shader.cascade_keep.empty(); });'; To = 'host.scene_draw != nullptr;' },
-  @{ Name = 'scene_draw_untold'; From = 'host.scene_draw != nullptr || std::ranges::any_of(shaders, [](const SceneShader& shader) { return !shader.cascade_keep.empty(); });'; To = 'std::ranges::any_of(shaders, [](const SceneShader& shader) { return !shader.cascade_keep.empty(); });' }
+  @{ Name = 'first_draw'; Texts = @('runtime.main_view_frame == runtime.frame && !runtime.address_space_capture) {', '!runtime.address_space_capture) {') },
+  @{ Name = 'chain'; Texts = @('runtime.main_view_frame == runtime.frame && !runtime.address_space_capture) {', 'runtime.main_view_frame == runtime.frame) {') },
+  @{ Name = 'cascades'; Texts = @('!cascade_draw && !cascade_captures && host.main_view', '!cascade_draw && host.main_view') },
+  @{ Name = 'keep_untold'; Texts = @('host.scene_draw != nullptr || std::ranges::any_of(shaders, [](const SceneShader& shader) { return !shader.cascade_keep.empty(); });', 'host.scene_draw != nullptr;') },
+  @{ Name = 'scene_draw_untold'; Texts = @('host.scene_draw != nullptr || std::ranges::any_of(shaders, [](const SceneShader& shader) { return !shader.cascade_keep.empty(); });', 'std::ranges::any_of(shaders, [](const SceneShader& shader) { return !shader.cascade_keep.empty(); });') },
+  # Part 11. A build may hold several faults where each reaches cases of its own.
+  # d, a: today's order (R-2512), no set for a draw left out; k: a draw's numbers counted twice.
+  @{ Name = 'set_after_share_twice'; Cases = 'adk'; Texts = @(
+    'if (set_state != SET_NOT_YET || clip_captures || geometry_capture', 'if (dynamic || clip_captures || geometry_capture',
+    'runtime.scene.Count(scene_kind, answer, set_state, sum);', 'sum.Add(sum); runtime.scene.Count(scene_kind, answer, set_state, sum);') },
+  # b: the captured vertices moved on by the corners; k: the reason of the last full share.
+  @{ Name = 'advances_last_share'; Cases = 'bk'; Texts = @(
+    'copy_corners(&mesh, runtime.captured_vertices);', 'copy_corners(&mesh, runtime.captured_vertices); runtime.captured_vertices += arguments.index_count;',
+    'full_share = static_cast<size_t>(std::ranges::find(full, true) - full.begin());', 'for (size_t share = 0; share < full.size(); ++share) { if (full[share]) full_share = share; }') },
+  # c: the corners copied after the next draw; k: the triangles before the instance count.
+  @{ Name = 'copy_late_one_instance'; Cases = 'ck'; Texts = @(
+    'static bool clip_captures = false;', 'static std::function<void()> late_copy; static bool clip_captures = false;',
+    'copy_corners(&mesh, runtime.captured_vertices);', 'late_copy = [native, late = &mesh, first = runtime.captured_vertices, count = arguments.index_count] { const D3D11_BUFFER_DESC desc = {.ByteWidth = count * 16, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ}; runtime.objects.device->CreateBuffer(&desc, nullptr, late->corners.ReleaseAndGetAddressOf()); const D3D11_BOX range = {first * 16, 0, 0, (first + count) * 16, 1, 1}; native->CopySubresourceRegion(late->corners.Get(), 0, 0, 0, 0, runtime.objects.captured.Get(), 0, &range); };',
+    '  next_vertex += texels + row_texels;', '  if (late_copy) std::exchange(late_copy, nullptr)(); next_vertex += texels + row_texels;',
+    'sum.triangles = (placed ? block_triangles : triangles);', 'sum.triangles = (placed ? block_triangles : triangles / draw_instances);') },
+  # e: no limit of new meshes a frame; f: a set without its corners after 30 frames; j: sprite soldiers in the units' share; m: the
+  # frames counted from the set's making.
+  @{ Name = 'no_limits'; Cases = 'efjm'; Texts = @(
+    'if (runtime.left_out_sets >= MAX_SET_BUILDS) return;', '',
+    '(corners_only || runtime.frame < mesh.copied_frame + CORNER_FRAMES)', 'runtime.frame < mesh.copied_frame + CORNER_FRAMES',
+    '!shader.tessellated && !shader.sun_facing;', '!shader.tessellated;',
+    'mesh.making = std::async(', 'mesh.first_frame = runtime.frame; mesh.making = std::async(') },
+  # i: a draw counted by moving the captured vertices on; k: a mesh that never gets a set taken for one without a set yet; l: a swaying
+  # copy past its share taken for one that is in.
+  @{ Name = 'counts_move'; Cases = 'ikl'; Texts = @(
+    'runtime.scene.Count(scene_kind, answer, set_state, sum);', 'runtime.scene.Count(scene_kind, answer, set_state, sum); runtime.captured_vertices += 3;',
+    '} else if (compactable && !(mesh != runtime.cluster_meshes.end() && mesh->second.failed && mesh->second.rewritten_frame == 0)) {', '} else if (compactable) {',
+    'sway_answer = MISSING_TREE_SHARE;', 'sway_answer = SCENE_IN;') }
 )
+if ($Small) { $Controls = @($Controls | Where-Object { $_.Cases }) }
 if ($NoControls) { $Controls = @() }
 $twattila = Join-Path $repairRoot 'src\games\twattila'
 $header = [IO.File]::ReadAllText((Join-Path $twattila 'rt_core.hpp')).Replace("`r`n", "`n")
 # The tree's exe, then each control's: its own copy of the folder's headers first (rt_scene.hpp includes rt_core.hpp beside it).
-foreach ($control in @(@{ Name = '' }) + $Controls) {
+$compiles = @()
+$toCompile = @(@{ Name = '' }) + $Controls
+if ($NoCompile) { $toCompile = @() }
+foreach ($control in $toCompile) {
   $includes = @('/I', $repairRoot, '/I', $twattila, '/I', $Include, '/I', "$external\reshade", '/I', "$external\frozen\include", '/I', "$external\Detours\include", '/I', "$external\gtl\include")
   $exe = 'rt_state.exe'
+  $optimise = '/O2'
   if ($control.Name) {
-    if (([regex]::Matches($header, [regex]::Escape($control.From))).Count -ne 1) { throw "rt_core.hpp has no single '$($control.From)'" }
+    $wrong = $header
+    for ($text = 0; $text -lt $control.Texts.Count; $text += 2) {
+      if (([regex]::Matches($header, [regex]::Escape($control.Texts[$text]))).Count -ne 1) { throw "rt_core.hpp has no single '$($control.Texts[$text])'" }
+      $wrong = $wrong.Replace($control.Texts[$text], $control.Texts[$text + 1])
+    }
     $arm = Join-Path $testBuild $control.Name
     $changed = Join-Path $arm 'src\games\twattila'
     New-Item -ItemType Directory -Force -Path $changed | Out-Null
     Copy-Item -Path (Join-Path $twattila '*.hpp') -Destination $changed -Force
-    [IO.File]::WriteAllText((Join-Path $changed 'rt_core.hpp'), $header.Replace($control.From, $control.To))
+    [IO.File]::WriteAllText((Join-Path $changed 'rt_core.hpp'), $wrong)
     $includes = @('/I', $arm) + $includes
     $exe = "rt_state_$($control.Name).exe"
+    $optimise = '/Od'
   }
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations @includes "$PSScriptRoot\tests.cpp" "/Fe:$exe" /link /OPT:REF /OPT:ICF "$external\Detours\$detours\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
-  if ($LASTEXITCODE -ne 0) { throw "Ray tracing state test compile failed ($exe)" }
+  while (@($compiles | Where-Object { -not $_.Process.HasExited }).Count -ge 3) { Start-Sleep -Milliseconds 200 }
+  $arguments = @("--target=$triple", '/nologo', '/std:c++20', '/EHsc', $optimise, '/MT', '/bigobj', '/DNOMINMAX', '/DWIN32=1', '-Wno-deprecated-declarations') + $includes +
+      @("$PSScriptRoot\tests.cpp", "/Fo:$exe.obj", "/Fe:$exe", '/link', '/OPT:REF', '/OPT:ICF', "$external\Detours\$detours\detours.lib", 'user32.lib', 'advapi32.lib', 'd3d11.lib', 'd3d12.lib', 'dxgi.lib', 'd3dcompiler.lib', 'dxguid.lib')
+  $process = Start-Process -FilePath 'C:\Program Files\LLVM\bin\clang-cl.exe' -ArgumentList @($arguments | ForEach-Object { "`"$_`"" }) -WorkingDirectory $testBuild -NoNewWindow -PassThru `
+      -RedirectStandardOutput "$exe.out.txt" -RedirectStandardError "$exe.err.txt"
+  $null = $process.Handle  # kept, so ExitCode can be read after its end
+  $compiles += @{ Exe = $exe; Process = $process }
 }
+foreach ($compile in $compiles) {
+  $compile.Process.WaitForExit()
+  if ($compile.Process.ExitCode -ne 0) {
+    Get-Content -LiteralPath "$($compile.Exe).out.txt", "$($compile.Exe).err.txt" | Select-String -Pattern 'error' | Select-Object -First 20
+    throw "Ray tracing state test compile failed ($($compile.Exe))"
+  }
+}
+if ($CompileOnly) { return }
 $record = $null
 $callerWarp = $env:RENODX_TW_TEST_WARP
 if ($Warp -or $env:RENODX_TW_TEST_WARP -eq '1') {
   $env:RENODX_TW_TEST_WARP = '1'
 } elseif (-not $NoLock) {
   Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_rt_state (GPU)' -Kind 'shared' -SettleS 0
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_rt_state (GPU)' -Kind 'shared' -NeedVramGb 3 -NeedRamGb 1 -SettleS 0
 }
 try {
-  & (Join-Path $testBuild 'rt_state.exe')
+  if ($Small) { & (Join-Path $testBuild 'rt_state.exe') small } else { & (Join-Path $testBuild 'rt_state.exe') }
   if ($LASTEXITCODE -ne 0) { throw 'Ray tracing state test failed' }
   foreach ($control in $Controls) {
-    "CONTROL $($control.Name) (its part 10 must differ):"
-    & (Join-Path $testBuild "rt_state_$($control.Name).exe") left_out control
+    if ($control.Cases) {
+      "CONTROL $($control.Name) (its cases $($control.Cases) must fail):"
+      & (Join-Path $testBuild "rt_state_$($control.Name).exe") small $control.Cases
+    } else {
+      "CONTROL $($control.Name) (its part 10 must differ):"
+      & (Join-Path $testBuild "rt_state_$($control.Name).exe") left_out control
+    }
     if ($LASTEXITCODE -ne 0) { throw "Ray tracing state control failed ($($control.Name))" }
   }
 } finally {
