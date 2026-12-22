@@ -105,6 +105,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -116,7 +117,11 @@
 #include "../tw_particle_history/mock_reshade.hpp"
 
 extern "C" __declspec(dllexport) const char* const NAME = "Attila rigid motion by place test";
-extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("log: %s\n", message); }
+static size_t growth_lines = 0;  // the soldiers' records' (T-NUMBERS)
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) {
+  std::printf("log: %s\n", message);
+  growth_lines += (std::string_view(message).find("soldiers' records have room") != std::string_view::npos ? 1u : 0u);
+}
 
 // ReShade's events: who listens to each now, and an event raised to them.
 static std::map<reshade::addon_event, std::vector<void*>> listeners;
@@ -3492,6 +3497,7 @@ static void TestSoldierNumbers() {
                                  {.name = "by the vertex number, 16-bit motion asked for", .soldiers = by_vertex, .half = true},
                                  {.name = "the shader's bytes only from the 4th frame on, a device that goes after the 5th", .soldiers = by_vertex, .bytes_from = 3, .device_goes_after = 4}};
   for (const Run& arm : arms) {
+    growth_lines = 0;
     const Seen seen = run(arm);
     const size_t frames = static_cast<size_t>(FRAMES - arm.bytes_from);
     // The other pixels' motion and depth: today's (after the device went: its first frame's, nothing known).
@@ -3510,16 +3516,17 @@ static void TestSoldierNumbers() {
     const bool numbers = seen.pixels != 0 && seen.wrong_record == 0 && seen.wrong_triangle == 0 && seen.wrong_mark == 0 && seen.instances_seen == seen.instances && seen.largest_record > 100000.f;
     const bool draws = seen.numbered == frames * 9 && seen.early == 0 && seen.with_geometry == (by_geometry ? seen.numbered : 0) && seen.trimmed != 0 && seen.wrong_bindings == 0
                        && seen.left == 0 && seen.kept_wrong == 0;
-    const bool entries = seen.wrong_entries == 0 && seen.wrong_pages == 0 && seen.page_slots == 3 && seen.copied == 0 && seen.grown == 1;
+    const bool entries = seen.wrong_entries == 0 && seen.wrong_pages == 0 && seen.page_slots == 3 && seen.copied == 0 && seen.grown == 1
+                         && growth_lines == (arm.device_goes_after < 0 ? 1u : 2u);  // a new device begins again
     const bool price = seen.calls.maps == 0 && seen.calls.binds <= today.calls.binds && seen.calls.draws <= today.calls.draws;
     const bool rest = others != 0 && (!compared || others_apart == 0) && seen.format == DXGI_FORMAT_R32G32_FLOAT && seen.objects_left == 0;
     Check(picture && numbers && draws && entries && price && rest, std::string(TITLE) + arm.name,
           std::format("picture {}; {} pixels: {} of a wrong record, {} of a wrong triangle, {} of a wrong mark; {} of {} soldiers seen, records up to {}; {} draws with numbers ({} trimmed, {} by geometry, "
-                      "{} too early), {} wrong bindings, {} left bound, {} kept slots wrong; {} wrong entries, {} wrong pages in {} slots, {} meshes copied, grown {} times; other pixels {}, {} apart from "
+                      "{} too early), {} wrong bindings, {} left bound, {} kept slots wrong; {} wrong entries, {} wrong pages in {} slots, {} meshes copied, grown {} times ({} lines); other pixels {}, {} apart from "
                       "today's; a draw's calls: maps {}, binds {}, draws {}, asks {} (today {}, {}, {}, {}); {} objects left",
                       (picture ? "the game's" : "NOT the game's"), seen.pixels, seen.wrong_record, seen.wrong_triangle, seen.wrong_mark, seen.instances_seen, seen.instances, seen.largest_record,
                       seen.numbered, seen.trimmed, seen.with_geometry, seen.early, seen.wrong_bindings, seen.left, seen.kept_wrong, seen.wrong_entries, seen.wrong_pages, seen.page_slots, seen.copied,
-                      seen.grown, others, others_apart, seen.calls.maps, seen.calls.binds, seen.calls.draws, seen.calls.asks, today.calls.maps, today.calls.binds, today.calls.draws, today.calls.asks,
+                      seen.grown, growth_lines, others, others_apart, seen.calls.maps, seen.calls.binds, seen.calls.draws, seen.calls.asks, today.calls.maps, today.calls.binds, today.calls.draws, today.calls.asks,
                       seen.objects_left));
     if (!control_header.empty() && failures != failures_before) break;
   }

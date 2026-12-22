@@ -2136,6 +2136,11 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   // A soldier's draw with its numbers: room for its records, its shaders and its entry for the passes.
   ID3D11VertexShader* drawn_vertex_shader = objects.draw_shaders[index].Get();
   if (numbered) {
+    // A geometry shader of the game's (none seen behind a soldier) would not hand the numbers on.
+    if (game_geometry_shader) {
+      release_targets();
+      return not_in_draw();
+    }
     if (soldiers.frame != frame) {
       soldiers.frame = frame;
       soldiers.draws.clear();
@@ -2146,14 +2151,10 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     const UINT records_grown = soldiers.records.grown;
     HRESULT result = soldier_motion::TakeRecords(device, native, frame, arguments.instance_count, &soldiers.records, &first_record);
     if (SUCCEEDED(result)) {
-      result = soldier_motion::BindFirstRecord(device, native, !objects.motion_rings.empty(), first_record, soldiers.records, &soldiers.one_record, &state.soldier);
+      result = soldier_motion::BindFirstRecord(device, native, !objects.motion_rings.empty(), first_record, soldiers.records, std::addressof(soldiers.one_record), &state.soldier);
     }
-    // A geometry shader of the game's (none seen behind a soldier) would not hand the numbers on.
-    if (FAILED(result) || game_geometry_shader) {
-      if (FAILED(result)) {
-        SayFallback(Fallback::SOLDIER_RECORDS, "no room for a soldiers' draw's records, no motion of its own", result);
-      }
-      state.soldier = {};
+    if (FAILED(result)) {
+      SayFallback(Fallback::SOLDIER_RECORDS, "no room for a soldiers' draw's records, no motion of its own", result);
       release_targets();
       return not_in_draw();
     }
