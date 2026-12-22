@@ -42,8 +42,8 @@
 // +0xe18 and a global flag), so with DLSS the camera never jitters and DLSS gets 0 (traces debug2: TAA jitters,
 // DLSS not). JITTER_CONDITION's first test is patched into a jump to the jitter while the game's DLSS runs.
 // Render scale (v4): the feature is recreated with the render size as input (the old one released by the game's own
-// release; its quality immediate set to match), evaluated with that render subrect, and the jitter is the addon's
-// Halton (2, 3) in render pixels with 8 / scale^2 phases (at least 16); render_scale.hpp makes the 3D image that size.
+// release; its quality immediate set to match), evaluated with that render subrect; render_scale.hpp makes the 3D image
+// that size. The jitter is NVIDIA's Halton (2, 3) in render pixels at every scale (twattila/frame_history.hpp).
 // The game passes FSR's reactive mask (its G-buffer's SV_Target4: grass writes its vertex alpha there, the leaves
 // nothing) to DLSS as pInIsParticleMask (pass +0x1ad16e9, render targets +0xe8; FSR's reactive at +0x1ad1a73).
 namespace twshogun2::game_dlss {
@@ -86,7 +86,8 @@ constexpr size_t QUALITY_IMMEDIATE = 0x1aa;
 constexpr std::array<uint8_t, 3> QUALITY_OPCODE = {0x41, 0xB8, 0x05};
 // CreateFeature +0x143 / +0x15b: mov eax, 1 / mov ecx, 0x41, its DLSS.Feature.Create.Flags (IsHDR, | AutoExposure).
 // The game never sets MVLowRes: below the display size DLSS then read the motion vectors as display-sized (from the
-// wrong place, wrong length: flicker on grass below 100%, ATN debug5); added while the render scale is below 1.
+// wrong place, wrong length: flicker on grass below 100%, ATN debug5). Added at every scale: without it they count as
+// display-sized and dilated, which the game's are not at 100% either [NV: DLSS Programming Guide 310.9.16 3.6.2].
 constexpr std::array<size_t, 2> FLAGS_IMMEDIATES = {0x143, 0x15b};
 constexpr std::array<std::array<uint8_t, 2>, 2> FLAGS_OPCODES = {{{0xB8, 0x01}, {0xB9, 0x41}}};
 // CreateFeature +0xc5: call NVSDK_NGX_Parameter_SetUI(parameters, name, value) (+0x207fcc0), its first preset hint
@@ -170,10 +171,9 @@ inline bool OnCreateFeature(void* holder, void* device, const uint32_t* input, c
       const uint8_t quality = QualityValue(scale);
       WriteCode(state.quality_value, &quality, 1);
     }
-    const uint8_t mv_low_res = (scale < 0.999f ? NVSDK_NGX_DLSS_Feature_Flags_MVLowRes : 0);
     for (size_t index = 0; index < FLAGS_IMMEDIATES.size(); ++index) {
       if (state.flags_values[index] == nullptr) continue;
-      const uint8_t flags = FLAGS_OPCODES[index][1] | mv_low_res;
+      const uint8_t flags = FLAGS_OPCODES[index][1] | NVSDK_NGX_DLSS_Feature_Flags_MVLowRes;
       WriteCode(state.flags_values[index], &flags, 1);
     }
   }
@@ -191,39 +191,33 @@ inline void OnSetUI(NVSDK_NGX_Parameter* parameters, const char* name, unsigned 
   original_set_ui(parameters, name, value);
 }
 
-// Halton (2, 3) - 0.5 for index >= 1.
-inline float Halton(uint32_t index, uint32_t base) {
-  float fraction = 1.f;
-  float result = 0.f;
-  for (; index > 0; index /= base) {
-    fraction /= static_cast<float>(base);
-    result += fraction * static_cast<float>(index % base);
-  }
-  return result - 0.5f;
-}
-
-// The game's jitter at full size; below it the addon's: Halton in render pixels, 8 / scale^2 phases (at least 16, 32
-// under Ray Reconstruction).
+// While the game's DLSS runs the addon's jitter at every scale, NVIDIA's pattern: Halton (2, 3) in render pixels, its length
+// by frame_history::JitterPhases (the game's own 16-point table with any other anti-aliasing).
 inline void OnJitter(uint8_t* camera, int32_t frame, int32_t width, int32_t height) {
-  const float scale = active_scale.load(std::memory_order_relaxed);
-  if (scale >= 0.999f || !dlss_running.load(std::memory_order_relaxed) || width <= 0 || height <= 0) {
+  if (!dlss_running.load(std::memory_order_relaxed) || width <= 0 || height <= 0) {
     original_jitter(camera, frame, width, height);
     return;
   }
-  // src: NVIDIA's DLSS-RR integration guide 3.6 (at least 32 phases under Ray Reconstruction), as
-  // twattila/anti_aliasing.hpp:183 RR_PHASES.
-  const uint32_t least = (twshogun2::upscaling::Reconstructing() ? 32u : 16u);
-  const auto phases = std::max(least, static_cast<uint32_t>(std::ceil(8.f / (scale * scale))));
-  const auto render = twattila::frame_history::AspectSize(static_cast<uint32_t>(width), static_cast<uint32_t>(height), scale);
-  const auto render_width = static_cast<float>(render[0]);
-  const auto render_height = static_cast<float>(render[1]);
+  const std::array<uint32_t, 2> display = {static_cast<uint32_t>(width), static_cast<uint32_t>(height)};
+  const auto render = twattila::frame_history::AspectSize(display[0], display[1], active_scale.load(std::memory_order_relaxed));
+  const uint32_t phases = twattila::frame_history::JitterPhases(display, render, twshogun2::upscaling::Reconstructing());
+  const auto offset_of = [&](int32_t of_frame) {
+    const uint32_t phase = static_cast<uint32_t>(of_frame) % phases + 1;
+    return std::array<float, 2>{2.f * (twattila::frame_history::Halton(phase, 2) - 0.5f) / static_cast<float>(render[0]),
+                                2.f * (twattila::frame_history::Halton(phase, 3) - 0.5f) / static_cast<float>(render[1])};
+  };
+  // Frame setup's thread only. The last frame's offset as it was written: a new pattern length or size changes it.
+  static int32_t written_frame = frame - 2;
+  static std::array<float, 2> current = {};
+  static std::array<float, 2> previous = {};
+  if (frame != written_frame) {
+    previous = (frame == written_frame + 1) ? current : offset_of(frame - 1);
+    written_frame = frame;
+  }
+  current = offset_of(frame);
   auto* jitter = reinterpret_cast<float*>(camera + CAMERA_JITTER);
-  const uint32_t current = static_cast<uint32_t>(frame) % phases + 1;
-  const uint32_t previous = static_cast<uint32_t>(frame - 1) % phases + 1;
-  jitter[0] = 2.f * Halton(current, 2) / render_width;
-  jitter[1] = 2.f * Halton(current, 3) / render_height;
-  jitter[2] = 2.f * Halton(previous, 2) / render_width;
-  jitter[3] = 2.f * Halton(previous, 3) / render_height;
+  std::ranges::copy(current, jitter);
+  std::ranges::copy(previous, jitter + 2);
 }
 
 inline NVSDK_NGX_Result OnEvaluate(ID3D11DeviceContext* context, NVSDK_NGX_Handle* handle,

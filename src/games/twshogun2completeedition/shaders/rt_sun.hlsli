@@ -1,6 +1,6 @@
 // Ray tracing (ray_tracing.hpp; twattila/rt_core.hpp through the Total War helper): the traced sun's and ambient
-// visibility at t40 / t41 (render pixels; bound at the sun light draws while traced this frame, else nothing): the
-// darker of each and the game's shadow mask / ambient occlusion.
+// visibility at t40 / t41 (render pixels; bound at the sun light draws while traced, else nothing) in place of the game's
+// shadow mask / ambient occlusion.
 #ifndef SRC_GAMES_TWSHOGUN2COMPLETEEDITION_SHADERS_RT_SUN_HLSLI_
 #define SRC_GAMES_TWSHOGUN2COMPLETEEDITION_SHADERS_RT_SUN_HLSLI_
 
@@ -20,8 +20,8 @@ float RtInPlace(Texture2D<float> traced, float2 pixel, float game) {
   return (width != 0u) ? traced.Load(int3(pixel, 0)) : game;
 }
 
-// Rays Replace Shadow Maps (Experimental; ray_tracing.hpp sun_replaces_maps): this frame's traced sun visibility at t51 in
-// place of the game's mask (its cascades and screen-space shadows); t51 unbound: the darker of t40 and the game's.
+// Rays Replace Shadow Maps (on by default; ray_tracing.hpp sun_replaces_maps): this frame's traced sun visibility at t51 in
+// place of the game's mask (its cascades and screen-space shadows); the row off, t51 unbound: the darker of t40 and the game's.
 Texture2D<float> t_rt_sun_alone : register(t51);
 
 float RtSunVisibility(float2 pixel, float game) {

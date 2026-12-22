@@ -101,7 +101,7 @@ struct ShaderInjectData {
   float light_bounce_auto_thickness;  // Light Bounce: 1 each occluder as thick as it is wide
   float light_bounce_denoise;  // Light Bounce: 1 the Denoiser
   float sun_shadow_softness;  // sss.hlsli: contact-hardening sun shadows (pcss.hlsli), the sun's size in degrees; 0 the game's
-  float shadow_noise_frame;   // sss.hlsli: their samples' turn this frame (0-63)
+  float shadow_noise_frame;   // sss.hlsli: their samples' noise under Ray Reconstruction, 1-64 by the frame; 0: a still pattern
 
   // PsychoV35 (Rendering Mode 3): Musa's (twattila/psycho35.hlsli), its own sliders as V31's, appended.
   float hue_clip;                  // Hue Clip Emulation, 0 - 1

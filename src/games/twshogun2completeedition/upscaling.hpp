@@ -22,6 +22,7 @@
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/frame_generation.hpp"
+#include "../twattila/upscaler_feed.hpp"
 
 // The helper's upscaler (Experimental, the Upscaler row): the game's DLSS evaluation (UpscaleRequest, from game_dlss.hpp's
 // hook of it) through this addon's bridge to renodx-tw-dlaa64.exe (twattila/dlaa_bridge.hpp: one a
@@ -101,6 +102,7 @@ struct State {
   BridgeUse use;
   uint64_t frame = 0;
   uint64_t evaluated_frame = UINT64_MAX;
+  uint64_t viewed_frame = UINT64_MAX;  // the last one that read the game's textures through the views below
   ComPtr<ID3D11Device> device;
   ComPtr<ID3DDeviceContextState> private_state;
   ComPtr<ID3D11ComputeShader> inputs;
@@ -160,6 +162,13 @@ inline void SetUse(BridgeUse use) {
   }
   const std::unique_lock lock(internal::state.mutex);
   internal::state.use = use;
+  // No evaluation in the last frame: the game's textures are let go.
+  if (internal::state.viewed_frame != internal::state.frame) {
+    internal::state.color = {};
+    internal::state.depth = {};
+    internal::state.motion = {};
+    internal::state.target = {};
+  }
   ++internal::state.frame;
 }
 
@@ -242,6 +251,7 @@ inline bool Evaluate(const UpscaleRequest& request, bool guides_written) {
   }
   if (state.failed) return false;
   // The game's textures' views, again when they change.
+  state.viewed_frame = state.frame;
   const auto shader_view = [&](ID3D11Resource* resource, internal::GameView<ID3D11ShaderResourceView>* cached) {
     if (cached->resource.Get() == resource) return cached->view.Get();
     cached->resource = resource;
@@ -298,8 +308,11 @@ inline bool Evaluate(const UpscaleRequest& request, bool guides_written) {
   }
   if (use.upscaler != 0 && !nvidia_model && !state.camera) return false;
   const bool reconstruct = internal::AsksRayReconstruction(use) && guides_written && bridge.guides && state.camera;
-  // NVSDK_NGX_DLSS_Hint_Render_Preset L, M and Ray Reconstruction take the colour's square root; K, FSR and XeSS the light as it is.
-  const bool square_root = nvidia_model && (reconstruct || request.preset == 12u || request.preset == 13u);
+  // Before the tone mapper every upscaler takes the light as it is (Attila's rule, NVIDIA's HDR input).
+  const float render_scale = static_cast<float>(request.render_width) / static_cast<float>(output_desc.Width);
+  const bool square_root = twattila::upscaler_feed::SquareRootFeed(twattila::upscaler_feed::ColorStage::SCENE_LINEAR,
+                                                                   twattila::upscaler_feed::NamedPreset(request.preset, render_scale),
+                                                                   reconstruct, nvidia_model, true);
   bridge.color_square_root = square_root;
   const internal::ShaderSettings settings = {
       .square_root = square_root ? 1.f : 0.f,
@@ -325,7 +338,7 @@ inline bool Evaluate(const UpscaleRequest& request, bool guides_written) {
                                                                .view_to_clip = state.view_to_clip};
     evaluated = use.upscaler != 0
                 && twattila::dlaa_bridge::Evaluate(native, request.render_width, request.render_height, request.jitter_x, request.jitter_y,
-                                                   request.reset, request.preset, reconstruct ? &reconstruction : nullptr,
+                                                   request.reset || state.evaluated_frame + 1 != state.frame, request.preset, reconstruct ? &reconstruction : nullptr,
                                                    nvidia_model ? nullptr : &state.view_to_clip);
     if (evaluated) {
       // The Debug View's motion and the dimmed scene: the upscaler's inputs.

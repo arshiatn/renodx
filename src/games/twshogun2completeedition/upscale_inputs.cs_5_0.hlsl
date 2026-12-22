@@ -6,8 +6,8 @@
 // The helper upscaler's inputs from the game's DLSS evaluation (upscaling.hpp), its top-left render size: the colour
 // (linear before the tone mapper; nothing below 0: FSR's and XeSS's histories keep what they can't blend), the depth
 // (D24's, 0 near) and the motion (the game's pixels x its NGX motion scale: to where each pixel was last frame).
-// NVIDIA's L, M and Ray Reconstruction flatten what lies some 6 decades under the frame's brightest: they get the
-// colour's square root (upscale_output squares it).
+// The colour's square root (upscale_output squares it) only where upscaler_feed.hpp SquareRootFeed asks for it: not before
+// the tone mapper.
 Texture2D<float4> t_color : register(t0);
 Texture2D<float> t_depth : register(t1);
 Texture2D<float2> t_motion : register(t2);

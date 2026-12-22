@@ -63,6 +63,7 @@
 // RENODX_TW_PROFILE's action: rt_core's Record Ray Tracing Profile (this add-on can't include twattila/rt_scene.hpp).
 #define RENODX_TEST_HOOKS_PROFILE twattila::rt_scene::StartProfile
 #include "../twattila/test_hooks.hpp"
+#include "../twattila/upscaler_feed.hpp"
 #include "./shadow_resolution.hpp"
 #include "./terrain_detail.hpp"
 #include "./tweak_objects.hpp"
@@ -209,7 +210,7 @@ struct AaSliders {
   float method = 0.f;  // HelperUpscaler: 0 the game's DLSS, 5 + twattila::dlaa_bridge::UPSCALER_* (Attila's anti-aliasing values)
   float dlss_mode = 0.f;  // RenderScale: RENDER_SCALES, then Custom
   float render_scale = CUSTOM_RENDER_SCALE_DEFAULT;  // RenderScaleCustom: Custom, in percent
-  float preset = NVSDK_NGX_DLSS_Hint_Render_Preset_K;  // Preset: the NGX value, PRESETS'
+  float preset = twattila::upscaler_feed::PRESET_L;  // Preset: the NGX value, PRESETS'
   float ray_reconstruction = 0.f;  // AntiAliasingRayReconstruction: off, NVIDIA's preset, D, E, F
   float reflection_distance_hint = 1.f;  // AntiAliasingReflectionDistanceHint (upscaling.hpp BridgeUse)
   float frame_generation = 0.f;    // HelperFrameGeneration: off, 2x-6x, Dynamic
@@ -219,7 +220,7 @@ struct AaSliders {
   float hud_recomposition = 1.f;
   float frame_preset = 0.f;      // the driver's, A, B, C
   float frame_debug_view = 0.f;  // off, the HUD-less image, the UI layer
-  float texture_lod_bias = 2.f;  // below 100%: off, matched, sharper (NVIDIA's), sharpest
+  float texture_lod_bias = 2.f;  // off, matched, sharper (NVIDIA's), sharpest
   float lod_bias_trilinear = 1.f;  // twattila/texture_lod_bias.hpp SetWrappingTrilinear
   float debug_view = 0.f;        // UpscalingDebugView: 1 the motion the helper's upscaler gets
   float jitter = 1.f;            // the camera jitter the game leaves off with its DLSS
@@ -235,10 +236,10 @@ struct PresetChoice {
   const char* label;
 };
 constexpr std::array<PresetChoice, 4> PRESETS = {{
-    {.value = NVSDK_NGX_DLSS_Hint_Render_Preset_E, .label = "E (CNN, Fastest, Worst looking, not recommended)"},
-    {.value = NVSDK_NGX_DLSS_Hint_Render_Preset_K, .label = "K (Transformer 1, default, steadiest at DLAA)"},
-    {.value = NVSDK_NGX_DLSS_Hint_Render_Preset_M, .label = "M (Transformer 2)"},
-    {.value = NVSDK_NGX_DLSS_Hint_Render_Preset_L, .label = "L (Transformer 2, Slower but better than M)"},
+    {.value = twattila::upscaler_feed::PRESET_L, .label = "L (Transformer 2, default, sharpest, slowest)"},
+    {.value = twattila::upscaler_feed::PRESET_M, .label = "M (Transformer 2)"},
+    {.value = twattila::upscaler_feed::PRESET_K, .label = "K (Transformer 1, steadiest at DLAA)"},
+    {.value = twattila::upscaler_feed::PRESET_DEFAULT, .label = "NVIDIA's (K, M or L by render scale)"},
 }};
 
 bool HelperUpscaling() {
@@ -308,11 +309,11 @@ struct RaySliders {
   float sun_softness = twattila::graphics_page::SUN_SOFTNESS_DEFAULT;
   float leaf_light = 0.f;
   float coloured_shadows = 0.f;
-  float sprite_shadows = 0.f;
-  float far_tree_shadows = 0.f;
-  float units_out_of_view = 0.f;
-  float untraced_casters = 0.f;
-  float replace_maps = 0.f;
+  float sprite_shadows = 1.f;
+  float far_tree_shadows = 1.f;
+  float units_out_of_view = 1.f;
+  float untraced_casters = 1.f;
+  float replace_maps = 1.f;
   float sheets_unselfed = 1.f;
   float smoke_shadows = 0.f;
   float smoke_quality = 1.f;  // Low to Maximum
@@ -546,7 +547,8 @@ bool OnDrawCapture(reshade::api::command_list* cmd_list) {
   if (desc.Width == 0 || desc.Width != back_buffer_width.load() || desc.Height != back_buffer_height.load()) return true;
   const float x = viewport.Width / static_cast<float>(desc.Width);
   const float y = viewport.Height / static_cast<float>(desc.Height);
-  if (x < 0.049993165f || y < 0.05f) return true;
+  constexpr float LEAST_SCALE = 0.05f;  // a smaller viewport is no render scale
+  if (x < LEAST_SCALE || y < LEAST_SCALE) return true;
   Set(std::min(x, 1.f), std::min(y, 1.f));
   return true;
 }
@@ -667,11 +669,11 @@ const Values RAYS_RESET = {
     {"RayTracedShadowSoftness", twattila::graphics_page::SUN_SOFTNESS_DEFAULT},
     {"RayTracedLeafLight", 0.f},
     {"RayTracedColouredShadows", 0.f},
-    {"RayTracedSpriteShadows", 0.f},
-    {"RayTracedFarTreeShadows", 0.f},
-    {"RayTracedUnitsOutOfView", 0.f},
-    {"RayTracedUntracedCasters", 0.f},
-    {"RayTracedReplaceShadowMaps", 0.f},
+    {"RayTracedSpriteShadows", 1.f},
+    {"RayTracedFarTreeShadows", 1.f},
+    {"RayTracedUnitsOutOfView", 1.f},
+    {"RayTracedUntracedCasters", 1.f},
+    {"RayTracedReplaceShadowMaps", 1.f},
     {"RayTracedSheetsUnselfed", 1.f},
     {"RayTracedGrassShadowRange", 0.f},
     {"RayTracedFasterAo", 0.f},
@@ -1647,19 +1649,19 @@ void BuildRuntimeData() {
           },
           .is_visible = [] { return aa_sliders.dlss_mode == 6.f; },
       },
-      // The NGX value: PRESETS' (any other: K).
+      // The NGX value: PRESETS' (any other, as NVIDIA's deprecated E: L).
       new Setting{
           .key = "Preset",
           .binding = &aa_sliders.preset,
           .value_type = SettingValueType::INTEGER,
-          .default_value = static_cast<float>(NVSDK_NGX_DLSS_Hint_Render_Preset_K),
+          .default_value = static_cast<float>(twattila::upscaler_feed::PRESET_L),
           .label = "DLSS preset",
           .section = aa_section,
           .min = 0.f,
           .max = 255.f,
           .parse = [](float value) {
             const bool listed = std::ranges::find(PRESETS, static_cast<uint32_t>(value), &PresetChoice::value) != PRESETS.end();
-            return listed ? value : static_cast<float>(NVSDK_NGX_DLSS_Hint_Render_Preset_K);
+            return listed ? value : static_cast<float>(twattila::upscaler_feed::PRESET_L);
           },
           .is_visible = hidden,
       },
@@ -1671,7 +1673,7 @@ void BuildRuntimeData() {
           .on_draw = [] {
             const auto selected = std::ranges::find(PRESETS, static_cast<uint32_t>(aa_sliders.preset), &PresetChoice::value);
             bool changed = false;
-            if (ImGui::BeginCombo("DLSS preset", (selected != PRESETS.end() ? selected->label : PRESETS[1].label))) {
+            if (ImGui::BeginCombo("DLSS preset", (selected != PRESETS.end() ? selected->label : PRESETS[0].label))) {
               for (const auto& option : PRESETS) {
                 if (!ImGui::Selectable(option.label, static_cast<float>(option.value) == aa_sliders.preset)) continue;
                 renodx::utils::settings::UpdateSettings({{"Preset", static_cast<float>(option.value)}});
@@ -1749,14 +1751,13 @@ void BuildRuntimeData() {
           },
       },
       choice("TextureLodBias", &aa_sliders.texture_lod_bias, 2.f, "Texture LOD bias", aa_section,
-             "Texture sharpness below 100%. Matched: as at your resolution; Sharper / Sharpest: more.",
+             "How sharp textures are while DLSS runs, at 100% too. Matched: as at your resolution; Sharper / Sharpest: more.",
              {"Off (the game's own)", "Matched (as sharp as at your resolution)", "Sharper (one step sharper; NVIDIA's recommendation)",
               "Sharpest (two steps sharper; can shimmer)"}),
       // Attila's key (twattila/texture_lod_bias.hpp SetWrappingTrilinear: the samplers filtered without anisotropy too).
       toggle("AntiAliasingTextureLodBiasTrilinear", &aa_sliders.lod_bias_trilinear, 1.f, "Texture LOD bias on all textures",
              aa_section, "Texture LOD bias also on the textures the game filters without anisotropy (terrain, buildings).\n"
-             "Off: those stay blurrier while the upscaler renders below 100%.", {},
-             [] { return aa_sliders.dlss_mode != 0.f && aa_sliders.texture_lod_bias != 0.f; }),
+             "Off: those stay blurrier while DLSS runs.", {}, [] { return aa_sliders.texture_lod_bias != 0.f; }),
       new Setting{
           .value_type = SettingValueType::CUSTOM,
           .section = aa_section,
@@ -2222,8 +2223,8 @@ void BuildRuntimeData() {
       ray_button("Reset", "Every ray-traced effect off, this section's sliders at their defaults (restart the game).",
                  preset(RAYS_OFF, RAYS_RESET)),
       ray_toggle("RayTracedSunShadows", &rt_sliders.sun_shadows, "Ray-traced sun shadows",
-                 "Sun shadows from rays, with the game's: also where its shadow maps miss things or end.\n"
-                 "Faster: the game's Screen Space Shadows off, the rays then alone (grass casts no contact shadows)."),
+                 "The sun's shadows from rays instead of the game's shadow maps: also where those miss things or end.\n"
+                 "Faster: the game's Screen Space Shadows off."),
       ray_amount("RayTracedShadowSoftness", &rt_sliders.sun_softness, twattila::graphics_page::SUN_SOFTNESS_DEFAULT,
                  "Ray-traced shadow softness", 0.f, 3.f, "%.2f",
                  "The sun's radius in degrees (half its width): shadows softer away from what casts them. 0: sharp; 0.27: the real sun.",
@@ -2233,19 +2234,19 @@ void BuildRuntimeData() {
       ray_choice("RayTracedColouredShadows", &rt_sliders.coloured_shadows, 0.f, "Coloured shadows (Experimental)", off_on,
                  "Sunlight through sails, banners and cloth takes their colour where you can see them.",
                  [] { return rt_sliders.sun_shadows != 0.f && rt_sliders.leaf_light != 0.f; }),
-      ray_choice("RayTracedSpriteShadows", &rt_sliders.sprite_shadows, 0.f, "Sprite soldier shadows (Experimental)", off_on,
+      ray_choice("RayTracedSpriteShadows", &rt_sliders.sprite_shadows, 1.f, "Sprite soldier shadows (Experimental)", off_on,
                  "The flat far soldiers' ray-traced shadows keep their shape as the camera turns.", sun),
-      ray_choice("RayTracedFarTreeShadows", &rt_sliders.far_tree_shadows, 0.f, "Far tree shadows (Experimental)", off_on,
+      ray_choice("RayTracedFarTreeShadows", &rt_sliders.far_tree_shadows, 1.f, "Far tree shadows (Experimental)", off_on,
                  "The flat far trees cast ray-traced shadows too.", sun),
-      ray_choice("RayTracedUnitsOutOfView", &rt_sliders.units_out_of_view, 0.f, "Shadow casters out of view (Experimental)", off_on,
+      ray_choice("RayTracedUnitsOutOfView", &rt_sliders.units_out_of_view, 1.f, "Shadow casters out of view (Experimental)", off_on,
                  "Buildings, rocks, trees, soldiers, horses, sails and banners behind the camera cast ray-traced shadows into view too; "
                  "far soldiers and far trees with their shadow rows on (restart the game).",
                  sun),
-      ray_choice("RayTracedUntracedCasters", &rt_sliders.untraced_casters, 0.f, "Rarer objects in the rays (Experimental)", off_on,
+      ray_choice("RayTracedUntracedCasters", &rt_sliders.untraced_casters, 1.f, "Rarer objects in the rays (Experimental)", off_on,
                  "Objects and near ground the game tessellates (its Tessellation on) also cast ray-traced shadows.", sun),
-      ray_choice("RayTracedReplaceShadowMaps", &rt_sliders.replace_maps, 0.f, "Rays replace shadow maps (Experimental)", off_on,
-                 "The sun's shadows from the rays alone, without the game's shadow maps and screen-space shadows.\n"
-                 "Far soldiers and far trees need their shadow rows on; grass casts no contact shadows.",
+      ray_choice("RayTracedReplaceShadowMaps", &rt_sliders.replace_maps, 1.f, "Rays replace shadow maps", off_on,
+                 "The sun's shadows from the rays alone. Off: the game's shadow maps and screen-space shadows on top of them.\n"
+                 "Far soldiers and far trees need their shadow rows on.",
                  sun),
       ray_choice("RayTracedSheetsUnselfed", &rt_sliders.sheets_unselfed, 1.f, "Smooth banner shadows", off_on,
                  "Banners, sails and other cloth don't shade themselves: no blocky triangles on them. Shadows of other things stay.", sun),
@@ -2575,8 +2576,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   }
   reflection_passes = false;
   twshogun2::vfx_effects::OnPresent();
+  // Sun shadow softness: its noise moves under Ray Reconstruction alone (sss.hlsli).
   static uint32_t shadow_frame = 0;
-  shader_injection.shadow_noise_frame = static_cast<float>(++shadow_frame % 64);
+  shader_injection.shadow_noise_frame = (twshogun2::upscaling::Reconstructing() ? static_cast<float>((++shadow_frame % 64) + 1) : 0.f);
 }
 
 void OnInitDevice(reshade::api::device* device) {
@@ -2659,15 +2661,15 @@ void OnDlssPresent(reshade::api::command_queue* queue, reshade::api::swapchain*,
   } else {
     twshogun2::particle_resolution::Apply(1.f);
   }
-  twshogun2::render_scale::BeginFrame(scaling, display, render, helper_evaluates.load(std::memory_order_relaxed) && dlss_running);
-  // Until the DLSS evaluation (its callback clears it): log2(render / display width), minus 1 (sharper) or 2. The helper's
-  // XeSS one step less, as twattila/anti_aliasing.hpp OnPresent (src: XeSS SDK 3.0.2 xess_sr_developer_guide_english.md:90-94).
+  // Until the DLSS evaluation (its callback clears it): log2(render / display width) minus the choice's steps, at 100% too
+  // [NV: DLSS Programming Guide 310.9.16 3.5], as twattila/anti_aliasing.hpp.
   float bias = 0.f;
-  if (const int choice = std::clamp(static_cast<int>(aa_sliders.texture_lod_bias), 0, 3); scaling && choice != 0 && display[0] != 0) {
+  if (const int choice = std::clamp(static_cast<int>(aa_sliders.texture_lod_bias), 0, 3); dlss_running && choice != 0 && display[0] != 0) {
     const bool xess = aa_sliders.method == static_cast<float>(5 + twattila::dlaa_bridge::UPSCALER_XESS);
-    bias = std::log2(static_cast<float>(render[0]) / static_cast<float>(display[0]))
-           - static_cast<float>(xess ? std::max(choice - 2, 0) : (choice - 1));
+    bias = std::log2(static_cast<float>(render[0]) / static_cast<float>(display[0])) - twattila::texture_lod_bias::SharperSteps(choice, xess);
   }
+  twshogun2::render_scale::BeginFrame(scaling, display, render, helper_evaluates.load(std::memory_order_relaxed) && dlss_running,
+                                      bias != 0.f);
   twattila::texture_lod_bias::SetTracking(queue, bias != 0.f);
   twattila::texture_lod_bias::SetBias(bias);
 }
@@ -2853,11 +2855,14 @@ void ConfigureAddon() {
   }
   // Rows saved at an old default cleared once (SettingsRevision 2): Auto Thickness on by default (ATN 2026-11-22) and
   // Texture LOD bias on all textures (on since 2026-11-16, decision 11). 3: the denoiser Built-in (NRD since R-1820).
-  // 4: NVIDIA Reflex On (R-2016). Kept after the [Shogun 2 DLSS] copy above: these raise SettingsRevision past 1, which
+  // 4: NVIDIA Reflex On (R-2016). 5: DLSS preset L (ATN 12-18), the rays in place of the shadow maps and the casters they
+  // then need (ATN 12-18). Kept after the [Shogun 2 DLSS] copy above: these raise SettingsRevision past 1, which
   // would skip that copy, and they clear what it brings in at an old default.
   twattila::graphics_page::ClearSavedRows(2, {"AmbientOcclusionAutoThickness", "LightBounceAutoThickness", "AntiAliasingTextureLodBiasTrilinear"});
   twattila::graphics_page::ClearSavedRows(3, {"RayTracingDenoiser"});
   twattila::graphics_page::ClearSavedRows(4, {"Reflex"});
+  twattila::graphics_page::ClearSavedRows(5, {"Preset", "RayTracedReplaceShadowMaps", "RayTracedSpriteShadows", "RayTracedFarTreeShadows",
+                                              "RayTracedUnitsOutOfView", "RayTracedUntracedCasters"});
 
   // Ray-Traced Shadow Softness saved at its old default 0.5 or the old RT/PT preset's 0.8, cleared once (its own revision,
   // also after that copy).

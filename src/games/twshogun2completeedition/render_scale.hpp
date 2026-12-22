@@ -51,6 +51,7 @@ constexpr size_t CAMERA_FLOATS = 44 * 4;
 struct State {
   std::mutex mutex;
   std::atomic_bool scaling = false;  // in the 3D span of a frame with a render scale
+  std::atomic_bool watching = false;   // in that span with the main view asked for (MainView), at any render scale
   std::atomic_bool main_view = false;  // and its last viewport the main view's (the display size, scaled)
   uint32_t display[2] = {};
   uint32_t render[2] = {};
@@ -102,8 +103,8 @@ inline bool ScaledParticleSize(float width, float height, const uint32_t display
 }  // namespace internal
 
 // Present: the next frame's 3D span scales (scale below 1 and the game's DLSS running) or not; `capture`: its main
-// view's camera kept (MainCamera).
-inline void BeginFrame(bool scaling, std::array<uint32_t, 2> display, std::array<uint32_t, 2> render, bool capture) {
+// view's camera kept (MainCamera); `watch`: MainView answers without scaling too.
+inline void BeginFrame(bool scaling, std::array<uint32_t, 2> display, std::array<uint32_t, 2> render, bool capture, bool watch) {
   auto& state = internal::state;
   const std::lock_guard lock(state.mutex);
   state.display[0] = display[0];
@@ -120,6 +121,7 @@ inline void BeginFrame(bool scaling, std::array<uint32_t, 2> display, std::array
   state.cameras = 0;
   state.particle_scale = 1.f;
   state.scaling.store(scaling && display[0] != 0 && render[0] != 0);
+  state.watching.store((scaling || watch) && display[0] != 0 && render[0] != 0);
   state.main_view.store(false);
   state.capturing.store(capture && display[0] != 0);
   state.camera_found = false;
@@ -128,6 +130,7 @@ inline void BeginFrame(bool scaling, std::array<uint32_t, 2> display, std::array
 // The game's DLSS evaluation: the 3D span ends.
 inline void EndScaling() {
   internal::state.scaling.store(false);
+  internal::state.watching.store(false);
   internal::state.main_view.store(false);
   internal::state.capturing.store(false);
 }
@@ -157,12 +160,13 @@ inline bool MainView() {
 inline void OnBindViewports(reshade::api::command_list* cmd_list, uint32_t first, uint32_t count,
                             const reshade::api::viewport* viewports) {
   auto& state = internal::state;
-  if (!state.scaling.load(std::memory_order_relaxed) || count == 0 || count > 16) return;
+  if (!state.watching.load(std::memory_order_relaxed) || count == 0 || count > 16) return;
   std::array<reshade::api::viewport, 16> scaled = {};
   bool changed = false;
   {
     const std::lock_guard lock(state.mutex);
-    for (uint32_t index = 0; index < count; ++index) {
+    const uint32_t scaled_count = (state.scaling.load(std::memory_order_relaxed) ? count : 0u);
+    for (uint32_t index = 0; index < scaled_count; ++index) {
       scaled[index] = viewports[index];
       auto& viewport = scaled[index];
       float width = 0.f;

@@ -2,8 +2,9 @@
 // adapted over time), written from the game's source.
 // Render scale: it reads the 3D image (the DLSS input), drawn into the top-left render scale part of this
 // full-size texture (SI.render_scale_x / y, captured from the 3D passes' viewports), but placed its points and crosses
-// over the whole texture: they are placed in the rendered part (at full size the same as the game's).
-// Modded Auto Exposure (Experimental, Attila's rows): the game meters the mean luma along its crosses, so the sun, fires and
+// over the whole texture: they are placed in the rendered part (at full size the same as the game's, but that a cross
+// reaching past the left or top edge stops there: the game counts the texels outside as black).
+// Modded Auto Exposure (Experimental, Attila's rows) [OURS: the game's cross metering has no official form]: the game meters the mean luma along its crosses, so the sun, fires and
 // sparks on a cross darken the whole picture. With it on each sample counts at most the luma the last frame's exposure was
 // set for (2^target / brightness^2, the inverse of its target) x 2^stops; the picture itself is untouched. Off: the game's.
 #include "../shared.h"

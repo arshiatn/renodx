@@ -256,7 +256,10 @@ float DynamicShadowFiltered_3x3( float3 tc, float4 shadow_buffer_size, Texture2D
 // Shadow map stability (v31): normal_offset (the surface normal x texels; 0: the game's) moves the receiver
 // off its surface by that many of this split's texels.
 // Sun shadow softness (v63): contact-hardening shadows (pcss.hlsli) in place of the game's 3x3 filter, the
-// sun SI.sun_shadow_softness degrees across, its disks turned by `shadow_rotation` (ShadowCascades' pixel and frame).
+// sun SI.sun_shadow_softness degrees across, its disks turned by `shadow_rotation` (ShadowCascades: a still pattern, as
+// DLSS and TAA smear one that moves; under Ray Reconstruction white noise [NV: DLSS-RR Integration Guide 3.5]).
+// PCSS_MAX_TEXELS [OURS]: pcss.hlsli's 24 filter samples lie at most about 5 texels apart in a disk that wide; a wider one
+// shows them one by one. The paper searches by the light's size without a limit, its samples unnamed.
 static const float PCSS_MAX_TEXELS = 24.f;
 static float shadow_rotation = 0.f;
 
@@ -329,9 +332,10 @@ float ShadowCascades(float2 pixel_xy)
   gbuffer_colour_texture.GetDimensions(size.x, size.y);
   const int2 pixel = clamp(int2(floor(size * (pixel_xy + 0.5f) * screen_size.zw)), 0, int2(size) - 1);
   const float3 world_position = WorldPositionAt(pixel);
-  shadow_rotation = PcssRotation(float2(pixel), SI.shadow_noise_frame);
+  shadow_rotation = (SI.shadow_noise_frame > 0.f) ? PcssReconstructedRotation(uint2(pixel), uint(SI.shadow_noise_frame))
+                                                  : PcssRotation(float2(pixel), 0.f);
 
-  // Shadow map stability (v31): surfaces the sun grazes shadowed themselves in patches that change with the
+  // Shadow map stability (v31) [OURS: the two distances; the method is normal-offset shadows]: surfaces the sun grazes shadowed themselves in patches that change with the
   // camera (the filter reaches across the slope; shadow acne). The receiver moves off the surface along its normal
   // (from the neighbours' positions: on each axis the nearer one, not across depth edges; toward the camera) by half
   // or all the 3x3 filter's radius (about 1.5 texels), scaled by the sine between the normal and the sun.
@@ -493,7 +497,7 @@ void main(int3 group_id : SV_GroupID, int thread_id : SV_GroupThreadID)
   dp.ThinDepth = t_sss_thin;
   dp.FindThin = dp.ThinCasters && tint_size.x != 0u;
 #endif
-  // Shadow stability (v27): the game's contrast 4 turns a depth difference into shadow within a quarter of
+  // Shadow stability (v27) [OURS: a player's choice, off by default]: the game's contrast 4 turns a depth difference into shadow within a quarter of
   // Bend's window, so shadows switch fully on / off between frames; halved (Bend's other recommended value, 2) they
   // fade in. Then Bend's IgnoreEdgePixels: depth edges (thin geometry, grazing surfaces) cast no shadow.
   if (SI.sss_stability >= 1.f) dp.ShadowContrast = max(contrast * 0.5f, 1.f);

@@ -1,4 +1,5 @@
 // pointlight.hlsl ps30_main_lowdef: deferred point lights, 8-bit light accumulation. pointlight00.
+// The game's saturate stands for its 8-bit target, which the add-on makes FP16: HDR keeps the light above white, as pointlight00.
 // Render scale: the CPU's g_viewport_offset_scale stays the full screen while the 3D passes draw into
 // the top-left render scale part: the viewport comes from the camera instead (g_viewport_dimensions, patched to the
 // render size by the add-on; the game's own "respect the viewport" formula). At full size the same as the game's.
@@ -255,7 +256,7 @@ void main(
   o0.xyz = r2.xyz * r4.xyz + r0.xyz;
   o0.xyz *= RtLocalLightVisibility(rt_pixel, g_light_position);
   if (HDR >= 1.f) o0.xyz *= SI.vfx_firelight;  // VFX Brightness: Firelight
-  o0.xyz = saturate(o0.xyz);
+  if (HDR < 1.f) o0.xyz = saturate(o0.xyz);
   o0.w = 1;
   return;
 }

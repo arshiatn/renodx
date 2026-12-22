@@ -121,11 +121,16 @@ inline ID3D11ShaderResourceView* ReadThrough(ID3D11Device* device, ID3D11Resourc
 
 }  // namespace internal
 
-// Present: the next frame, its moving draws drawn again while the game's DLSS runs.
+// Present: the next frame, its moving draws drawn again while the game's DLSS runs; the game's textures let go when not.
 inline void OnPresent(bool dlss_running) {
   {
     const std::unique_lock lock(internal::state.mutex);
     ++internal::state.frame;
+    if (!dlss_running) {
+      internal::state.depth.Reset();
+      internal::state.objects.game_velocity = {};
+      internal::state.objects.game_depth = {};
+    }
   }
   twattila::object_motion::SetActive(dlss_running && internal::enabled.load(std::memory_order_relaxed));
 }

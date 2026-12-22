@@ -9,8 +9,10 @@
 // g_decal_ocean_projection_plane, from its last draw): each render pixel's view ray against it where the scene lies under it
 // (g_sea). The water planes' meshes were drawn again depth-only (t1, g_meshes): where they are nearer than the scene. There:
 // the water's depth (u0, the plane's through the camera's view_projection), the guides of water (u1-u4: no diffuse albedo,
-// specular albedo 0.02, normal up, roughness 0.03 or Softer Water Reflections' more) and the water mask (u5: 1, for the
-// resolve and the water's pixel shaders); elsewhere the scene's depth, the guides as written, mask 0.
+// specular albedo F0 0.02 pre-integrated at this view and roughness (RrSpecularAlbedo), normal up, roughness 0.03 [OURS: below
+// rr_specular.hlsli's MIRROR_ROUGHNESS, so calm water is traced as the mirror it is] or Softer Water Reflections' more) and the
+// water mask (u5: 1, for the resolve and the water's pixel shaders); elsewhere the scene's depth, the guides as written, mask 0.
+#include "../twattila/rr_specular.hlsli"
 
 cbuffer camera_VS_PS : register(b0)
 {
@@ -72,9 +74,13 @@ void main(uint3 id : SV_DispatchThreadID)
   if (water)
   {
     diffuse_albedo[id.xy] = float4(0.f, 0.f, 0.f, 1.f);
-    specular_albedo[id.xy] = float4(0.02f, 0.02f, 0.02f, 1.f);
+    const float2 uv = (float2(id.xy) + 0.5f) / float2(g_render_size);
+    const float4 on_water = mul(float4(uv * float2(2.f, -2.f) + float2(-1.f, 1.f), surface, 1.f), inv_view_projection);
+    const float3 to_camera = normalize(camera_position - on_water.xyz / on_water.w);
+    const float water_roughness = max(0.03f, g_water_roughness);
+    specular_albedo[id.xy] = float4(RrSpecularAlbedo((float3)0.02f, water_roughness, dot(normal, to_camera)), 1.f);
     normals[id.xy] = float4(normal, 0.f);
-    roughness[id.xy] = max(0.03f, g_water_roughness);
+    roughness[id.xy] = water_roughness;
   }
   surface_depth[id.xy] = surface;
   water_mask[id.xy] = water ? 1.f : 0.f;
