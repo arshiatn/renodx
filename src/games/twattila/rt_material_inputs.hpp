@@ -54,8 +54,17 @@ enum class Turn : uint8_t {
 
 // Encoding::VECTOR's lengths, 21 bits each from the lowest bit up: a float's bits without its sign and lowest 10 (rounded).
 constexpr uint8_t LENGTHS_WORD = 2;
+  // As BY_ROWS, then the blades' shrink out again: the placed copies' rows carry it (rt_rows_grass), the game's normal does
+  // not. With v the vector the rows turned: v + (VERTEX word GRASS_BUILT_SHRINK / INSTANCE word GRASS_SHRINK - 1) x
+  // dot(INSTANCE words GRASS_INVERSE_UP on, v) x INSTANCE words GRASS_UP on, then normalized.
+  GRASS,
 
 struct Input {
+constexpr uint8_t GRASS_BUILT_SHRINK = 2;  // VERTEX: of the copy the mesh was captured from
+constexpr uint8_t GRASS_SHRINK = 1;        // INSTANCE, as the two below
+constexpr uint8_t GRASS_UP = 4;            // the second column of the game's rows, 3 words
+constexpr uint8_t GRASS_INVERSE_UP = 8;    // the second row of their inverse, 3 words
+
   std::string_view semantic;
   uint8_t index = 0;
   uint8_t first = 0;  // component
@@ -164,7 +173,7 @@ constexpr auto UNIT_INPUTS = std::to_array<Input>({
 constexpr auto GRASS_INPUTS = std::to_array<Input>({
     {.semantic = "TEXCOORD", .index = 1, .count = 2, .word = 0},
     {.semantic = "COLOR", .index = 0, .first = 3, .count = 1, .word = 4},
-    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::DIRECTION},
+    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::DIRECTION, .turn = Turn::GRASS},
     {.semantic = "TEXCOORD", .index = 6, .first = 3, .count = 1, .source = Source::INSTANCE, .word = 0},
     {.semantic = "TEXCOORD", .index = 0, .count = 3, .source = Source::POSITION},
 });
