@@ -752,9 +752,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   // runs on the worker, which may record it after the frame's upscale.
   std::optional<twattila::dlaa_helper::AoDenoising> ao_denoising;
   bool ao_denoiser_reset = false;
+  // What ReSTIR PT runs with (rt_d3d12.hpp StartPt; 0: off): its start, its end and a change reset it too.
+  uint32_t restir_pt = 0;
+  bool restir_pt_reset = false;
   const auto upscale_reset = [&] {
     const bool denoiser_changed = std::exchange(ao_denoiser_reset, false);
-    return denoiser_changed || shared->reset != 0;
+    const bool restir_pt_changed = std::exchange(restir_pt_reset, false);
+    return denoiser_changed || restir_pt_changed || shared->reset != 0;
   };
   // Ray tracing (v4 addons with it on): its D3D12 device and the addon's objects opened there. After a GPU reset removed
   // it, a new one with the Experimental options that build the scene in their own way paused until the game restarts; a
@@ -2220,6 +2224,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         ao_denoiser_reset = ao_denoising.has_value() && *ao_denoising != asked;
         ao_denoising = asked;
       }
+#if defined(RENODX_UNIFIED_PT_MODULE)
+      if (kind(*shared) == 1 && version >= 32) {
+        const uint32_t asked = scene->StartPt(*shared);
+        if (asked != std::exchange(restir_pt, asked)) {
+          restir_pt_reset = true;
+        }
+      }
+#endif
       // Under Ray Reconstruction the add-on asks no NRD before a set's first answer (rt_core NrdAsked, add-ons from
       // ba63ef4ad on; Ryse 1e9996587); an older add-on's first RR frame makes NRD SIGMA once (released after
       // NRD_RELEASE_FRAMES).
