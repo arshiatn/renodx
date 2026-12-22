@@ -1,5 +1,5 @@
 // The ray-traced passes' world radiance cache (rt_shadows.hpp): the light leaving surfaces where the camera saw them,
-// kept by world cell (25 cm near the camera, doubling every 10 m further) in a hash table, so rays hitting what is off
+// kept by world cell (25 cm up to 10 m from the camera, twice that at each doubling of the distance) in a hash table, so rays hitting what is off
 // screen now still find the light there (the bounce light, the reflections, path tracing). Every frame the screen's
 // pixels add last frame's scene colour to their cells (0x7A1E0D15), which then move a fifth of the way toward that
 // frame's mean (0x7A1E0D16); path-traced hits the screen never saw add the light they computed. Cells unseen for 30 s

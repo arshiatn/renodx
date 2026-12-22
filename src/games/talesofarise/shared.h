@@ -7,7 +7,7 @@ struct ShaderInjectData {
   float graphics_white_nits;
   float swap_chain_encoding;  // 0 HDR10, 1 scRGB, 2 SDR (gamma 2.2; Peak, Paper White and UI unused)
 
-  float hdr;  // 0 SDR, 1 HDR (Extended: UE Filmic Extended), 2 HDR (PsychoV31)
+  float hdr;  // 0 SDR, 1 HDR (Extended: UE Filmic Extended), 2 HDR (PsychoV31), 3 HDR (PsychoV35)
   float bloom;
   float vignette;
   float sharpening;
@@ -24,7 +24,7 @@ struct ShaderInjectData {
   float saturation;
   float highlight_saturation;
   float roll_off;      // 0 latest, 1 default, 2 soonest
-  float game_shadows;  // 0 PsychoV31's, 1 the game's toe below mid gray
+  float game_shadows;  // 0 PsychoV31's, 1 the game's toe below mid gray (no row sets it: always 0)
   float highlight_contrast;      // above mid gray, 1 PsychoV31's own
   float shadow_contrast;         // below mid gray, 1 PsychoV31's own
   float flare;                   // 0 none, deeper blacks above it

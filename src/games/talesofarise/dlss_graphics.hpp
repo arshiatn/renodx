@@ -538,7 +538,7 @@ bool debug_dev_arise = false;  // config DebugDevArise, never written by the add
 // limit stays (engine_hooks.hpp's patch undone, choices above it gone) and "Far sun shadows" is greyed out.
 constexpr float SUN_DISTANCE_GAME_LIMIT = 2.f;
 bool sun_distance_limited = false;  // set at the console search
-constexpr std::array<GraphicsSetting, 68> GRAPHICS_SETTINGS = {{
+constexpr std::array<GraphicsSetting, 67> GRAPHICS_SETTINGS = {{
     // Arise-SDK's ideas, in one group, first (ATN: right under the note about Arise-SDK). They need it (greyed out
     // without it); the rows set its live sdk.* settings (engine_hooks.hpp: arise_sdk_cvar).
     // Settings without a console variable: the addon's own values, read by its hooks in the game's code. Maximum: ATN's
@@ -618,13 +618,6 @@ constexpr std::array<GraphicsSetting, 68> GRAPHICS_SETTINGS = {{
      "instead of half: sharper."},
     {"Shadow quality", L"r.Shadow.CSM.MaxCascades", "Sun shadow cascades", Better::HIGHER, {4.f, 5.f, 6.f, 10.f, KEEP},
      "Layers of the sun's shadow: more of them keep shadows sharp at every distance."},
-    // Test (in no preset): the sun is one shadow map whatever the row above says (DLSS v66): the light's own cascade
-    // count (engine_hooks.hpp) raised; the cascades share the 8192 atlas (two to four fit at 4096).
-    {"Shadow quality", L"Tales.SunShadowLayers", "Sun shadow layers (test)", Better::HIGHER,
-     {KEEP, KEEP, KEEP, KEEP, 2.f},
-     "Test: splits the sun's single shadow map into layers, sharp near you and coarser far away.\n"
-     "Needs Sun shadow resolution 4096 (2-4 layers fit). May change nothing or break sun shadows.",
-     {3.f, 4.f, KEEP}},
     // Sun shadows shimmer when the sun moves (every ~10 s) at distances above 1; finer texels fix it (ATN: 6144 / 8192).
     // The game's sun is one shadow map (every frame trace: one 8184 x 8184 viewport in the 8192 atlas, whatever the
     // cascade count), drawn once and projected by cs 0x24D721C3. 8192 is the most: v65-v67 doubled the atlas size Unreal
@@ -2075,7 +2068,9 @@ constexpr auto OnLightingDraw = []<DrawCommand Command>(Command& command) -> ren
       context1->PSGetConstantBuffers1(1, 1, inputs.view.buffer.GetAddressOf(), &inputs.view.first, &inputs.view.count);
       ue_effects.bounce_view = talesofarise::ue_light_bounce::Apply(context, inputs, ue_effects.bounce, ue_effects.denoise, nullptr);
       ue_effects.bounce_frame = frame;
-      if (ue_effects.bounce_view != nullptr) ue_effects.bounce_result_frame = frame;
+      if (ue_effects.bounce_view != nullptr) {
+        ue_effects.bounce_result_frame = frame;
+      }
     }
     if (ue_effects.bounce_frame == frame) {
       bounce = ue_effects.bounce_view;
@@ -2194,6 +2189,7 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
   if (swapchain->get_device()->get_api() != reshade::api::device_api::d3d11) return;
   const auto desc = swapchain->get_device()->get_resource_desc(swapchain->get_back_buffer(0));
   Reset();
+  talesofarise::hdr_only::ReadDisplayScaling(static_cast<HWND>(swapchain->get_hwnd()));
   uint32_t widest_display = 0;
   EnumDisplayMonitors(
       nullptr, nullptr, [](HMONITOR monitor, HDC, LPRECT, LPARAM data) -> BOOL {
@@ -2929,7 +2925,7 @@ inline void Migrate() {
   float paths = 0.f;
   const bool bounce_saved = read("RayTracedBounceLight", &bounce);
   if (read("PathTracing", &paths) || bounce_saved) values.emplace_back("RayTracedLightBounce", (paths != 0.f ? 2.f : (bounce != 0.f ? 1.f : 0.f)));
-  // The in-process frame generation's (talesofarise_dlss/frame_generation.hpp, Reflex always on with it) into the helper's
+  // The former in-process frame generation's (Reflex always on with it) into the helper's
   // rows: its multiplier 2-6 (0 Dynamic, 1 Reflex alone) as the page's 2x-6x (1-5, Dynamic 6), its boost as Reflex's.
   if (float generation = 0.f; read("FrameGeneration", &generation)) {
     float multiplier = 2.f;

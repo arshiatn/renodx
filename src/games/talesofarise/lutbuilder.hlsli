@@ -412,7 +412,7 @@ float3 ApplyPsychoV31(float3 untonemapped_ap1, float peak)
     if (cb0[35].w == 0.f) return ToneCurve(untonemapped_ap1 * SI.exposure);
     const ue_extended::FilmCurve curve = GameFilmCurve();
     return ue_extended::DisplayMap(ue_extended::ToneMap(untonemapped_ap1 * SI.exposure, curve),
-                                   ue_extended::ToneMap(0.18f.xxx, curve), peak);
+                                   ue_extended::ToneMap(0.18f.xxx * SI.exposure, curve), peak);
   }
 
   // Highlight Hue Shift: V31 keeps hues until its shoulder compresses.
@@ -597,14 +597,14 @@ float4 GenerateHDRLut(float3 untonemapped_ap1)
     int target_gamut;
     [branch]
     if (HDR >= 3.f) {
-    // PsychoV35 (twattila/psycho35.hlsli) on the game curve's mid gray; Hue Clip Emulation toward the hue the game's
-    // curve gives each channel, clipped (it replaces V31's highlight shifts).
-    float3 untonemapped_bt709 = renodx::color::bt709::from::AP1(untonemapped_ap1);
-    [branch]
-    if (SI.hue_clip > 0.f) {
-      untonemapped_bt709 = renodx::tonemap::psychov::HueTransfer(untonemapped_bt709, saturate(ToneCurve(untonemapped_ap1)),
-                                                                 SI.hue_clip);
-    }
+      // PsychoV35 (twattila/psycho35.hlsli) on the game curve's mid gray; Hue Clip Emulation toward the hue the game's
+      // curve gives each channel, clipped (it replaces V31's highlight shifts).
+      float3 untonemapped_bt709 = renodx::color::bt709::from::AP1(untonemapped_ap1);
+      [branch]
+      if (SI.hue_clip > 0.f) {
+        untonemapped_bt709 = renodx::tonemap::psychov::HueTransfer(untonemapped_bt709, saturate(ToneCurve(untonemapped_ap1)),
+                                                                   SI.hue_clip);
+      }
       tonemapped = ApplyPsychoV35(untonemapped_bt709, peak, TOA_SDR_OUTPUT, GameMidGray());
       gamut_compression = SI.v35_gamut_compression;
       target_gamut = (TOA_SDR_OUTPUT ? renodx::tonemap::psychov::CUSTOM_PSYCHO31_TARGET_GAMUT_BT709

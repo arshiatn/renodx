@@ -175,7 +175,7 @@ v34: **AO Halo Fix** (Extra, Advanced, `ao_halo_fix`, default On). ATN's Halo te
 (x 1 nearly everywhere, y marks foliage) and the light t4 showed none. Bandai's AO (ao00-11: 6 compute, 6 pixel shader
 permutations, E243580F traced) sums 9 samples of its R16F depth pyramid at NDC offsets (radius 100 -> 2 / 150 -> 10
 with depth) as max(0, dot(v, n)) / (|v|^2 + 0.01) with no range check, so a sample on a character in front of a bush
-counts as nearly open. The fix (shared.h AoHaloKeep): a sample more than 0.1 x depth + 20 cm in front of the pixel is
+counts as nearly open. The fix (shared.h AoHaloTerm): a sample more than 0.1 x depth + 20 cm in front of the pixel is
 left out and the sum scaled by 9 / kept. The temporary Halo test is removed.
 v35: AO Halo Fix, part 2 (ATN on v34: the halo much smaller, bright spots behind grass gone too, a thin ring left around
 the whole character): Bandai's AO blurs (aoblur00-07: horizontal 0x8D9AC9A4, vertical + temporal 0x8C5387E3 /

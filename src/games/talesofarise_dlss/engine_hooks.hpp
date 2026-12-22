@@ -7,6 +7,7 @@
 
 #include <windows.h>
 
+#include <d3d11.h>
 #include <detours.h>
 
 #include <algorithm>
@@ -19,6 +20,7 @@
 #include <format>
 #include <mutex>
 #include <optional>
+#include <ranges>
 #include <shared_mutex>
 #include <stdexcept>
 #include <string>
@@ -56,9 +58,8 @@ enum : uint8_t {
   SMOOTH_CUTSCENES,
   SMOOTH_SUN,
   DAY_SPEED,
-  SUN_SHADOW_LAYERS,
 };
-static std::array<Option, 10> options = {{
+static std::array<Option, 9> options = {{
     {.name = L"Tales.NPCDistance", .game = 3100.f, .value = 3100.f},  // the game's NPC despawn distance
     {.name = L"Tales.MonsterDistance", .game = 1.f, .value = 1.f, .arise_sdk_cvar = L"sdk.MonsterDistanceMultiplier"},
     {.name = L"Tales.CharacterDetailDistance", .game = 1.f, .value = 1.f, .arise_sdk_cvar = L"sdk.CharaLODMultiplier"},
@@ -69,7 +70,6 @@ static std::array<Option, 10> options = {{
     {.name = L"Tales.SmoothCutscenes", .game = 0.f, .value = 0.f, .arise_sdk_cvar = L"sdk.CutsceneAllowSubframes"},
     {.name = L"Tales.SmoothSun", .game = 0.f, .value = 0.f},
     {.name = L"Tales.DaySpeed", .game = 1.f, .value = 1.f},  // the time of day's speed, times the game's (0: stopped)
-    {.name = L"Tales.SunShadowLayers", .game = 0.f, .value = 0.f},  // the sun's shadow cascades; 0: the light's own
 }};
 // The game's output size (width << 32 | height; 0 without a swap chain), for the skit panels.
 static std::atomic<uint64_t> screen_size = 0;
@@ -185,8 +185,9 @@ static void OnRenderTargetCreated(uint8_t* render_target) {
     const double scale = std::clamp(percent, 1.f, 400.f) / 100.0;
     const double screen_area = static_cast<double>(screen >> 32) * static_cast<double>(screen & 0xFFFFFFFF) * scale * scale;
     if (const double area = static_cast<double>(size[0]) * size[1]; screen_area > area) {
-      // Multiples of 4: Unreal quantizes a view's size, an odd one would be upscaled.
-      const double enlarge = std::sqrt(screen_area / area);
+      // Multiples of 4: Unreal quantizes a view's size, an odd one would be upscaled. At most D3D11's texture side.
+      const double enlarge = std::min(std::sqrt(screen_area / area),
+                                      static_cast<double>(D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) / std::max(size[0], size[1]));
       size[0] = (static_cast<int32_t>(std::ceil(size[0] * enlarge)) + 3) & ~3;
       size[1] = (static_cast<int32_t>(std::ceil(size[1] * enlarge)) + 3) & ~3;
     }
@@ -352,15 +353,6 @@ static CascadeInitializer cascade_initializer = nullptr;
 constexpr size_t INITIALIZER_WORLD_TO_LIGHT = 0x10;
 constexpr size_t INITIALIZER_SCALES = 0x50;
 constexpr size_t VIEW_ORIGIN = 0x60C;  // FSceneView
-// Sun shadow layers (test): GetNumShadowMappedCascades (exe+0x23C61F0) takes the light's DynamicShadowCascades (proxy
-// +0x194, the component's +0x3A4) with built lighting (the cvar r.Shadow.UnbuiltNumWholeSceneDynamicShadowCascades
-// without: changed nothing, DLSS v79). Raised here for the next frame; the light's own comes back at 0.
-constexpr size_t LIGHT_PROXY_CASCADES = 0x194;
-struct LightCascades {
-  uint8_t* proxy = nullptr;  // null: unused
-  int32_t cascades = 0;      // the light's own
-};
-static std::array<LightCascades, 4> light_cascades;  // under smooth_sun.mutex
 struct CascadeAnchor {
   std::array<double, 3> position = {};
   uint64_t used = 0;  // 0: unused
@@ -481,21 +473,6 @@ static void OnSetTransform(uint8_t* proxy, const float* light_to_world, const fl
 
 static bool OnCascadeInitializer(uint8_t* proxy, const uint8_t* view, int32_t cascade, bool precomputed_lighting, uint8_t* initializer) {
   if (!cascade_initializer(proxy, view, cascade, precomputed_lighting, initializer)) return false;
-  {
-    const std::unique_lock lock(smooth_sun.mutex);
-    auto* cascades = reinterpret_cast<int32_t*>(proxy + LIGHT_PROXY_CASCADES);
-    auto own = std::ranges::find(light_cascades, proxy, &LightCascades::proxy);
-    if (const auto layers = static_cast<int32_t>(Value(SUN_SHADOW_LAYERS)); layers > 0) {
-      if (own == light_cascades.end()) {
-        own = std::ranges::find(light_cascades, static_cast<uint8_t*>(nullptr), &LightCascades::proxy);
-        if (own != light_cascades.end()) *own = {.proxy = proxy, .cascades = *cascades};
-      }
-      if (own != light_cascades.end()) *cascades = std::max(own->cascades, layers);
-    } else if (own != light_cascades.end()) {
-      *cascades = own->cascades;
-      *own = {};
-    }
-  }
   if (Value(SMOOTH_SUN) == options[SMOOTH_SUN].game || cascade < 0 || static_cast<size_t>(cascade) >= cascade_anchors.size()) return true;
   const auto* pre_shadow_translation = reinterpret_cast<const float*>(initializer);
   auto* world_to_light = reinterpret_cast<float*>(initializer + INITIALIZER_WORLD_TO_LIGHT);
@@ -543,9 +520,6 @@ static void* OnDirectionalProxyDestroyed(uint8_t* proxy, uint32_t flags) {
     const std::unique_lock lock(smooth_sun.mutex);
     for (auto& light : smooth_sun.lights) {
       if (light.proxy == proxy) light = {};
-    }
-    for (auto& own : light_cascades) {
-      if (own.proxy == proxy) own = {};
     }
   }
   return directional_proxy_destructor(proxy, flags);
@@ -721,8 +695,10 @@ constexpr std::array<FadeDefaults, 3> NPC_FADE_DEFAULTS = {{
 constexpr std::string_view RENDER_TARGET_SIZE = "48 8B 10 44 89 B8 C0 00 00 00 44 89 B0 C4 00 00 00 FF ?? 48 02 00 00 B2 01";
 constexpr size_t RENDER_TARGET_UPDATE = 17;  // the call, 6 bytes
 // The scene capture constructor clears ShowFlags.TemporalAA and MotionBlur (and dword ptr [rbx + 0x2B8], ~0x2008);
-// with the skit resolution it sets them (or dword ptr [rbx + 0x2B8], 0x2008: the same length, so a constructor
-// running mid-write still runs one of the two). Followed by unpcklps (two other constructors clear them too).
+// with the skit resolution it sets them (or dword ptr [rbx + 0x2B8], 0x2008: the same length). Followed by unpcklps, which
+// reads no flags (two other constructors clear them too). The game may run it while it changes, and its 10 bytes are more
+// than one store writes: first its one opcode byte to cmp, which leaves the memory alone whatever its number, then the
+// number, then the opcode byte to or; back in the opposite order.
 constexpr std::string_view SCENE_CAPTURE_SHOW_FLAGS = "81 A3 B8 02 00 00 F7 DF FF FF 0F 14 CA";
 static std::vector<renodx::utils::detour::Function> hooks;
 static code_patch::CodePatch lod_distances_call;
@@ -730,7 +706,7 @@ static code_patch::CodePatch sun_distance_limit;
 static std::array<code_patch::CodePatch, NPC_FADE_DEFAULTS.size() * 2> npc_fade_defaults;  // in, out
 static float npc_fade_scale = 1.f;  // the NPC scale the fade defaults hold
 static code_patch::CodePatch render_target_update;
-static code_patch::CodePatch scene_capture_show_flags;
+static std::array<code_patch::CodePatch, 3> scene_capture_show_flags;  // to cmp, the number, to or
 static std::array<code_patch::CodePatch, SEQUENCE_VTABLES.size()> sequence_post_load_slots;
 // FDirectionalLightSceneProxy's constructor: lea rax, [vtable]; xor edx, edx; mov [rdi], rax; movzx eax, byte ptr
 // [rbx + 0x380] (the component's bUsedAsAtmosphereSunLight); and al, 1; mov [rdi + 0x178], al.
@@ -954,12 +930,12 @@ inline void Install() {
     fail(SKIT_RESOLUTION, "no memory near the code");
   }
   scene_capture_show_flags = {};
-  if (uint8_t* site = code_patch::FindPattern(SCENE_CAPTURE_SHOW_FLAGS, &scene_capture_show_flags.details); site != nullptr) {
-    scene_capture_show_flags.address = site;
-    scene_capture_show_flags.original.assign(site, site + 10);
-    scene_capture_show_flags.replacement = {0x81, 0x8B, 0xB8, 0x02, 0x00, 0x00, 0x08, 0x20, 0x00, 0x00};
+  if (uint8_t* site = code_patch::FindPattern(SCENE_CAPTURE_SHOW_FLAGS, &scene_capture_show_flags[0].details); site != nullptr) {
+    scene_capture_show_flags[0] = {.address = site + 1, .original = {0xA3}, .replacement = {0xBB}};
+    scene_capture_show_flags[1] = {.address = site + 6, .original = {0xF7, 0xDF, 0xFF, 0xFF}, .replacement = {0x08, 0x20, 0x00, 0x00}};
+    scene_capture_show_flags[2] = {.address = site + 1, .original = {0xBB}, .replacement = {0x8B}};
   } else if (options[SKIT_RESOLUTION].available) {
-    options[SKIT_RESOLUTION].details += std::format(", scene capture anti-aliasing not found ({})", scene_capture_show_flags.details);
+    options[SKIT_RESOLUTION].details += std::format(", scene capture anti-aliasing not found ({})", scene_capture_show_flags[0].details);
   }
 
   // Cutscenes: both sequence classes' PostLoad slots, or neither.
@@ -1036,7 +1012,6 @@ inline void Install() {
     for (auto& slot : sun_vtable_slots) code_patch::ApplyCodePatch(&slot, false);
     // Leave the light and the sky to the game (the hooks pass everything through at the game's value).
     options[SMOOTH_SUN].value = options[SMOOTH_SUN].game;
-    fail(SUN_SHADOW_LAYERS, "needs Smooth sun movement's hooks");
   }
 
   sun_distance_limit = {};
@@ -1048,12 +1023,26 @@ inline void Install() {
   }
 }
 
+// The scene capture constructor's instruction in its three steps (SCENE_CAPTURE_SHOW_FLAGS), each only after the one before.
+inline void ApplySceneCaptureShowFlags(bool apply) {
+  auto& steps = scene_capture_show_flags;
+  if (apply) {
+    for (auto& step : steps) {
+      if (!code_patch::ApplyCodePatch(&step, true)) return;
+    }
+  } else {
+    for (auto& step : std::views::reverse(steps)) {
+      if (step.applied && !code_patch::ApplyCodePatch(&step, false)) return;
+    }
+  }
+}
+
 // The code that follows a setting: the skit panels' anti-aliasing and the NPC fade defaults (only immediates change: a
 // thread reading one mid-write gets an odd distance, never other instructions).
 inline void Update() {
   if (const bool skits = options[SKIT_RESOLUTION].available && Value(SKIT_RESOLUTION) != options[SKIT_RESOLUTION].game;
-      scene_capture_show_flags.address != nullptr && scene_capture_show_flags.applied != skits) {
-    code_patch::ApplyCodePatch(&scene_capture_show_flags, skits);
+      scene_capture_show_flags[0].address != nullptr && scene_capture_show_flags[2].applied != skits) {
+    ApplySceneCaptureShowFlags(skits);
   }
   const float scale = std::max(NpcScale(), 1.f);
   if (!options[NPC_DISTANCE].available || scale == npc_fade_scale) return;
@@ -1073,7 +1062,7 @@ inline void Update() {
 inline void Uninstall() {
   for (auto& slot : sun_vtable_slots) code_patch::ApplyCodePatch(&slot, false);
   for (auto& slot : sequence_post_load_slots) code_patch::ApplyCodePatch(&slot, false);
-  code_patch::ApplyCodePatch(&scene_capture_show_flags, false);
+  ApplySceneCaptureShowFlags(false);
   code_patch::ApplyCodePatch(&render_target_update, false);
   for (auto& patch : npc_fade_defaults) code_patch::ApplyCodePatch(&patch, false);
   code_patch::ApplyCodePatch(&lod_distances_call, false);

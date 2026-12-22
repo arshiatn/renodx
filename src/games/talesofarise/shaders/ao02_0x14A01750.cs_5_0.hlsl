@@ -1,5 +1,5 @@
 // Tales of Arise ambient occlusion (Bandai, compute permutation 02). From 0x14A01750.cs_5_0.cso
-// (3Dmigoto, 2026-10-09 dumps). AoHaloKeep (shared.h): the AO halo fix.
+// (3Dmigoto, 2026-10-09 dumps). AoHaloTerm (shared.h): the AO halo fix.
 #include "../shared.h"
 
 Texture2D<float4> t2 : register(t2);

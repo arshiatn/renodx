@@ -22,21 +22,25 @@
 
 #include "../../mods/shader.hpp"
 #include "../../mods/swapchain.hpp"
+#include "../../utils/directx.hpp"
 #include "../../utils/platform.hpp"
 #include "../../utils/resource.hpp"
 #include "../../utils/resource_upgrade.hpp"
 #include "../../utils/settings.hpp"
 #include "../../utils/swapchain.hpp"
 #include "../talesofarise_dlss/post_filters.hpp"
+#include "../talesofarise_dlss/ue_light_bounce.hpp"
 #include "../twattila/psycho35_settings.hpp"
 #include "../twattila/credits.hpp"
 #include "../twattila/device_loss.hpp"
+#include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/draw_dispatch.hpp"
 #include "../twattila/feature_settings.hpp"
 #include "../twattila/frame_generation.hpp"
 #include "../twattila/graphics_page.hpp"
 #include "../twattila/reflex.hpp"
 #include "../twattila/output_encoding.hpp"
+#include "../twattila/pass_timing.hpp"
 #include "./dlss_graphics.hpp"
 #include "./hdr_only.hpp"
 #include "./test_hooks.hpp"
@@ -132,7 +136,7 @@ void ApplySdrPreset() {
 // The Recommended button; Output Auto takes it once when Windows HDR comes on after a first start without HDR.
 void ApplyRecommendedPreset() {
   ApplyResetPreset();
-  renodx::utils::settings::UpdateSettings({{"tonemapper", 3.f}, {"video_highlights", 0.25f}, {"motion_blur", 0.f}, {"film_grain", 0.f}});
+  renodx::utils::settings::UpdateSettings({{"tonemapper", 3.f}, {"video_highlights", 0.2f}, {"motion_blur", 0.f}, {"film_grain", 0.f}});
 }
 
 // Set once the tone mapper (or a pass after it) has drawn this frame; the next present starts a new frame.
@@ -419,13 +423,11 @@ void BuildRuntimeData() {
           .label = "Recommended (Vanilla shadows)",
           .section = "Presets",
           .group = "preset-line-1",
-          .tooltip = "Recommended look with similar vanilla shadows: HDR (PsychoV35), Video AutoHDR 0.25, Motion Blur and Film Grain 0.\n"
+          .tooltip = "Recommended look with similar vanilla shadows: HDR (PsychoV35), Video AutoHDR 0.2, Motion Blur and Film Grain 0.\n"
                      "Peak, Paper White, UI brightness, Settings Mode and output are kept.",
           .on_change = []() {
-            ApplyResetPreset();
-            renodx::utils::settings::UpdateSettings(
-                {{"tonemapper", 3.f}, {"video_highlights", 0.25f}, {"motion_blur", 0.f}, {"film_grain", 0.f}, {"shadows", 0.5f},
-                 {"flare", 0.39f}, {"v35_shadows", 0.5f}});
+            ApplyRecommendedPreset();
+            renodx::utils::settings::UpdateSettings({{"v35_shadows", 0.5f}});
           },
       },
       new renodx::utils::settings::Setting{
@@ -433,7 +435,7 @@ void BuildRuntimeData() {
           .label = "Recommended",
           .section = "Presets",
           .group = "preset-line-1",
-          .tooltip = "Recommended look: HDR (PsychoV35), Video AutoHDR 0.25, Motion Blur and Film Grain 0.\n"
+          .tooltip = "Recommended look: HDR (PsychoV35), Video AutoHDR 0.2, Motion Blur and Film Grain 0.\n"
                      "Peak, Paper White, UI brightness, Settings Mode and output are kept.",
           .on_change = []() { ApplyRecommendedPreset(); },
       },
@@ -779,7 +781,8 @@ void ConfigureAddon() {
   BuildRuntimeData();
   // Without the helper (the HDR-only snapshot), after Settings Mode.
   settings.insert(settings.begin() + 1, talesofarise::hdr_only::FullDownloadNote());
-  settings.insert(settings.begin() + 2, new renodx::utils::settings::Setting{
+  settings.insert(settings.begin() + 2, talesofarise::hdr_only::DisplayScalingNote("Tales of Arise.exe"));
+  settings.insert(settings.begin() + 3, new renodx::utils::settings::Setting{
                                             .value_type = renodx::utils::settings::SettingValueType::TEXT,
                                             .label = "The game has no HDR option of its own: this add-on's Output makes it HDR.",
                                             .section = "General",
@@ -826,6 +829,9 @@ void ConfigureAddon() {
     });
   }
 
+  // Unreal pads its buffers to 4 (or 8) pixels, so their shape is not exactly the output's (1366 x 768: 1368 x 768); as
+  // rysesonofrome/addon.cpp's.
+  constexpr float PADDED_ASPECT_RATIO_TOLERANCE = 0.030002723f;
   // Post-tonemap frame (UE4: B8G8R8A8 typeless, maybe R10G10B10A2 / R8G8B8A8). Clones are only
   // used once a shader above writes to them (hot swap), so the G-buffer and others stay stock.
   for (auto format : {
@@ -842,6 +848,7 @@ void ConfigureAddon() {
         .use_resource_view_cloning = true,
         .use_resource_view_hot_swap = true,
         .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
+        .aspect_ratio_tolerance = PADDED_ASPECT_RATIO_TOLERANCE,
         .usage_include = reshade::api::resource_usage::render_target,
     });
   }
@@ -856,6 +863,7 @@ void ConfigureAddon() {
       .new_format = reshade::api::format::r16g16b16a16_float,
       .use_resource_view_cloning = true,
       .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
+      .aspect_ratio_tolerance = PADDED_ASPECT_RATIO_TOLERANCE,
       .usage_include = reshade::api::resource_usage::render_target | reshade::api::resource_usage::copy_dest,
   });
 

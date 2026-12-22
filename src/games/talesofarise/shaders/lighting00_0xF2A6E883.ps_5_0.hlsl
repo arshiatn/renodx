@@ -994,7 +994,8 @@ void main(
     r6.xyz = r0.zzz * r6.yzw;
     r5.xzw = r6.xyz * r5.xzw;
     // Sun Haze: the haze's tint to the slider's power (stays positive above 1), its in-scattered light x the slider.
-    r3.xyz = r3.xyz * pow(max(r8.xyw, 0.f), SI.sun_haze) + r5.xzw * SI.sun_haze;
+    // Above 0 before the power: 0^0 is NaN here (log2(0) x 0).
+    r3.xyz = r3.xyz * (SI.sun_haze == 1.f ? r8.xyw : pow(max(r8.xyw, 1e-6f), SI.sun_haze)) + r5.xzw * SI.sun_haze;
   } else {
     r8.xyw = float3(1,1,1);
   }

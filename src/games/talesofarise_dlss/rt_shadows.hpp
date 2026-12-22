@@ -206,7 +206,7 @@ static std::atomic<float> sun_softness = twattila::graphics_page::SUN_SOFTNESS_D
 // Characters cast ray-traced sun shadows on the world (not on themselves: the game's shadow maps shade them).
 static std::atomic_bool character_shadows = true;
 // Ray-traced ambient occlusion (Experimental): rays around each pixel's normal, as far as the range (UE centimetres);
-// the HDR addon's lighting pass multiplies it into its own (t41).
+// the HDR part's lighting pass takes it in place of the game's (t41, rt_ambient.hlsli).
 static std::atomic_bool ambient_occlusion = false;
 static std::atomic<float> ambient_range = 200.f;
 static std::atomic<uint32_t> ambient_rays = 2;
@@ -2154,6 +2154,8 @@ inline bool Trace(ID3D11DeviceContext* context) {
       masked_built += capture.masked ? 1 : 0;
     }
     if (!ensure_scratch(scratch_needed)) {
+      // This frame's builds never run: the list closed, everything released before the next try (Retry).
+      list->Close();
       return internal::Fail("the BLAS scratch allocation failed.");
     }
     size_t compact_slot = 0;
@@ -2666,7 +2668,7 @@ inline void OnPresent(ID3D11DeviceContext* context) {
   state.captured_bytes = 0;
   state.dynamic_vertices = 0;
   state.occurrences.clear();
-  // All effects off for 10 s: their memory freed.
+  // All effects off for 600 frames: their memory freed.
   if (Active()) {
     state.active_frame = state.frame;
   } else if (gpu.device12 && state.frame > state.active_frame + 600) {
@@ -2716,8 +2718,9 @@ inline bool ReflectingRecently() {
 inline void Retry() {
   const std::unique_lock lock(internal::state.mutex);
   if (internal::state.failed) {
-    // A removed device stays removed: released (its fences read all ones, no wait), the next trace makes a new one.
-    if (internal::state.gpu.device12 && FAILED(internal::state.gpu.device12->GetDeviceRemovedReason())) {
+    // Everything released, whatever the frame that failed left half made; the next trace makes it new. (A removed device's
+    // fences read all ones: no wait.)
+    if (internal::state.gpu.device12) {
       internal::ReleaseGpu();
     }
     internal::state.failed = false;
