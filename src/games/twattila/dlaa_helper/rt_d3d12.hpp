@@ -48,6 +48,7 @@
 
 #include "../dlaa_bridge.h"
 #include "./gpu_completion.hpp"
+#include "./rt_camera.hpp"
 #include "./rt_lobe_weight.h"  // reflect_lobe_weight (t20)
 #include "./rt_reuse_bits.h"  // PathConstants::reuse_tests' bits (tests; rt_path.hlsli)
 #if defined(NRD_SAMPLER_ARMS)
@@ -419,7 +420,6 @@
 #include <optional>
 #include <tuple>
 
-#include "./rt_camera.hpp"
 #include "./rt_recording.h"
 #include "./rt_uses.h"
 #include "rt_burn.h"     // dxc -Fh (build.ps1, recorder builds)
