@@ -280,6 +280,10 @@ struct Bridge {
   bool nrd_ask_bounce = false;
   bool nrd_ask_reflections = false;
   bool nrd_ambient = false;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // The rays' AO at Half Resolution (NVIDIA), and the helper has not said it fell back (rt_nrd_off): cleaned by its own filters.
+  bool ambient_half = false;
+#endif
   bool nrd_bounce = false;
   bool nrd_reflections = false;
   uint32_t upscaler = UPSCALER_DLSS;
@@ -444,6 +448,10 @@ static Bridge bridge;
 // never has it). [NV: DLSS-RR Integration Guide 3.5, p22: RR "allows turning off other denoising passes"; NRD's README:
 // its input is the raw signal.]
 inline bool AmbientDenoisedElsewhere() {
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // [NV: RTXPT 1.9.0 IntroSample/AORenderer.cpp:280-303: trace, spatial and temporal filter, nothing after them.]
+  if (bridge.ambient_half) return true;
+#endif
   return bridge.reconstructing || bridge.nrd_ambient;
 }
 
@@ -1196,6 +1204,9 @@ inline void Shutdown() {
   bridge.nrd_ask_bounce = false;
   bridge.nrd_ask_reflections = false;
   bridge.nrd_ambient = false;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  bridge.ambient_half = false;
+#endif
   bridge.nrd_bounce = false;
   bridge.nrd_reflections = false;
   bridge.status = "DLAA: not started";
@@ -1471,7 +1482,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   static constexpr std::array<float, 16 * 4> SUN_ZEROS = {};
   const D3D11_SUBRESOURCE_DATA sun_zeros = {.pSysMem = SUN_ZEROS.data(), .SysMemPitch = sizeof(SUN_ZEROS)};
   assert(motion_share == DXGI_FORMAT_R16G16_FLOAT || motion_share == DXGI_FORMAT_R32G32_FLOAT
-         || motion_share == DXGI_FORMAT_R32G32B32A32_FLOAT);
+         || motion_share == DXGI_FORMAT_R32G32B32A32_FLOAT || motion_share == DXGI_FORMAT_R16G16B16A16_FLOAT);  // the last: tw_motion_precision's
   assert(options.depth_format == DXGI_FORMAT_R32_FLOAT || options.depth_format == DXGI_FORMAT_R16_FLOAT);
   // The motion first: a 32-bit share that cannot be made (short of memory, or a GPU that lists the format as shareable but
   // refuses it) falls back to R16G16_FLOAT on this device, said once, so the set is still made (R-2396).
