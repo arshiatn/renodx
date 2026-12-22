@@ -47,9 +47,10 @@
 // next to the exe (the frame traces' on-demand marker), the key "pass_dump" writes its value ("<frames>[ <label>]") into
 // renodx_pass_dump_now next to the exe (pass_dump.hpp's trigger: a temp file renamed), the key "record" (its value the
 // same words) starts the helper's recording, the pass dump, the light records' log and the frame trace at one ray tracing
-// frame, RECORD_LEAD ahead, by their markers with its number (each only where its own switch is set), the key "memory" logs the address space (free, the largest free
-// block: one walk) and, when the add-on defines RENODX_TEST_HOOKS_MEMORY (a function returning text) before including
-// this, its own reservations (Attila: the constant buffer ring's).
+// frame, RECORD_LEAD ahead, by their markers with its number (each only where its own switch is set; the light records'
+// log takes no number: with RENODX_TW_LIGHT_ID_LOG at 200 frames or more it holds that frame), the key "memory" logs the
+// address space (free, the largest free block: one walk) and, when the add-on defines RENODX_TEST_HOOKS_MEMORY (a
+// function returning text) before including this, its own reservations (Attila: the constant buffer ring's).
 // RENODX_TW_SET_FILE=<path>: the same entries from a file, one "<seconds>:<key>=<value>;" per line in time order, without
 // RENODX_TW_SET's 8 KB limit (with both set, neither is used). While a helper is asked to record (RENODX_TW_RECORD), the
 // file renodx_set_now next to the exe (renamed there when complete) is read, removed and its entries go first: a runner
