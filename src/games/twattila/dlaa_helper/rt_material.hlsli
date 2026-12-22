@@ -69,9 +69,10 @@ struct MaterialDecoded {
   float gloss;
   float3 specular;  // skin: its three mask channels
   float reflectance;
-  float fade;       // the share of the instance the game keeps by its dissolve pattern (1: whole)
-  bool dissolves;   // `fade` cuts by the pattern, not by the alpha
-  FireInputs fire;  // what the surface's glow is made from (FireWeight)
+  float fade;       // the instance's opacity; it is in the alpha already, but where the draw
+  bool dissolves;   // dissolves: there the game cuts by its screen pattern, fade - pattern x (1 - fade), and the alpha is 1
+  uint fire_form;   // FireWeight's (FIRE_NONE: no glow) and
+  FireInputs fire;  // what it reads
 };
 
 static const float3 MATERIAL_LUMINANCE = float3(0.2126f, 0.7152f, 0.0722f);
@@ -190,9 +191,9 @@ MaterialPoint MaterialUnpack(uint form, MaterialWords words, float3 weights, flo
 
 // ---- The layers
 
-// The game's fire over a colour and its alpha, in FireWeight's words.
-float4 MaterialBurn(MATERIAL_INPUTS inputs, uint form, float4 colour, float2 uv, float burn, float time, inout FireInputs fire) {
-  const float2 fire_uv = FireUv(form, uv);
+// The game's fire over a colour and its alpha, in FireWeight's words. `fire_form`: which of its UVs.
+float4 MaterialBurn(MATERIAL_INPUTS inputs, uint fire_form, float4 colour, float2 uv, float burn, float time, inout FireInputs fire) {
+  const float2 fire_uv = FireUv(fire_form, uv);
   fire.still = inputs.Sample(MATERIAL_MAP_FIRE, float3(fire_uv, 0.f)).zw;
   fire.scroll = inputs.Sample(MATERIAL_MAP_FIRE, float3(fire_uv + float2(0.f, FIRE_SCROLL * time), 0.f)).x;
   fire.burn = burn;
@@ -226,14 +227,16 @@ float3 MaterialSnowNormal(MATERIAL_INPUTS inputs, float3 place, float scale) {
 
 // How much of the point is under snow. `tangent_y`, `upright`: TDD's (the normal map's y; the mesh's own normal, 0 to 1).
 float MaterialSnowCover(MATERIAL_INPUTS inputs, uint form, MaterialFrame frame, float3 place, float3 normal, float tangent_y, float upright) {
-  if ((form & MATERIAL_TDD_WEATHER) != 0u) {
+  const bool tdd = (form & MATERIAL_TDD_WEATHER) != 0u;
+  if (tdd && (form & MATERIAL_KIND) != MATERIAL_KIND_GRASS) {
     const float snow = MaterialTddSnow(frame.snow);
     const float lit = 0.53f + 0.1f * tangent_y;
     return saturate(30.f * (0.5f * MaterialSnowDepth(snow * snow) + 3.f * snow * min(lit, 1.f - lit) * (2.f - snow) * upright - 1.f));
   }
   const float3 bent = normalize(normal + 0.1f * MaterialSnowNormal(inputs, place, 0.0005f).xzy);
   const float facing = saturate(-dot(normalize(float3(frame.wind.x, -1.f, frame.wind.y)), bent));
-  return MaterialSmooth(saturate(200.f * (facing - (1.f - 0.7f * MaterialSnowDepth(frame.snow * frame.snow)))));
+  const float cover = saturate(200.f * (facing - (1.f - 0.7f * MaterialSnowDepth(frame.snow * frame.snow))));
+  return tdd ? cover : MaterialSmooth(cover);  // TDD's grass: the game's own cover with a straight edge
 }
 
 float3 MaterialSnowDetail(MATERIAL_INPUTS inputs, MaterialFrame frame, float3 place) {
@@ -268,18 +271,19 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
   const float4 diffuse = inputs.Sample(MATERIAL_MAP_DIFFUSE, float3(uv, 0.f));
   float3 colour = diffuse.rgb;
   float alpha = diffuse.a;
+  const bool unlit = (form & MATERIAL_UNLIT) != 0u;
   if (!unit) {
     decoded.dissolves = draw.dissolves;
-    decoded.fade = draw.unlit && !draw.dissolves ? 1.f : floor(hit.instance[0].w) * 0.001f;
+    if (draw.dissolves || !(draw.unlit || unlit)) decoded.fade = floor(hit.instance[0].w) * 0.001f;
     alpha = draw.dissolves ? 1.f : alpha * decoded.fade;
-    if (untextured) {
+    if (untextured && !unlit) {
       colour = hit.colour.rgb;
       alpha = hit.colour.a;
       decoded.dissolves = false;
     }
   }
   decoded.alpha = alpha;
-  if ((form & MATERIAL_UNLIT) != 0u) {
+  if (unlit) {
     decoded.colour = diffuse.rgb * diffuse.rgb;
     decoded.normal = normalize(hit.normal);
     return decoded;
@@ -311,7 +315,7 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
     const float2 place = (uv - draw.decal_rect.xy) / (draw.decal_rect.zw - draw.decal_rect.xy);
     if (all(place >= 0.f) && all(place <= 1.f)) {
       const bool sliced = (form & MATERIAL_DECAL_ARRAY) != 0u;
-      const float3 at = float3(place, sliced ? hit.instance[0].z : 0.f);
+      const float3 at = float3(place, !sliced ? 0.f : unit ? hit.instance[0].z : hit.instance[1].x);
       const float4 decal = inputs.Sample(sliced ? MATERIAL_MAP_DECAL_DIFFUSES : MATERIAL_MAP_DECAL_DIFFUSE, at)
                            * inputs.Sample(MATERIAL_MAP_DECAL_MASK, float3(uv, 0.f)).w;
       colour = decal.rgb + colour * (1.f - decal.a);
@@ -319,10 +323,6 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
       reflectance *= 1.f - 0.5f * decal.a;
       tangent = lerp(tangent, MaterialMapNormal(inputs.Sample(sliced ? MATERIAL_MAP_DECAL_NORMALS : MATERIAL_MAP_DECAL_NORMAL, at)), decal.a);
     }
-  }
-  if ((form & MATERIAL_WIND) != 0u) {
-    // Cut before the wind's normals: the dirt of the next layer is unit by itself there.
-    tangent = normalize(tangent);
   }
   const float2 tiled = uv * draw.tile_interval;
   if ((form & MATERIAL_DIRT) != 0u) {
@@ -345,6 +345,7 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
     burn = hit.instance[2].z;
     const float left = diffuse.a - (1.7f * burn - 0.7f);
     if (damaged.a < damage || left < 0.f) decoded.alpha = 0.f;
+    decoded.fire_form = FIRE_CLOTH;
     decoded.fire.alpha = diffuse.a;
     decoded.fire.colour = colour;
     colour = MaterialBurn(inputs, FIRE_CLOTH, float4(colour, 1.f), uv, 1.f - MaterialSmooth(saturate(left / 0.7f)), frame.time, decoded.fire).rgb;
@@ -363,6 +364,7 @@ MaterialDecoded MaterialDecodeObject(MATERIAL_INPUTS inputs, uint form, Material
     // A cut limb's side.
     if (unit && hit.uv.z < hit.instance[2].x) decoded.alpha = 0.f;
   } else if ((form & MATERIAL_FIRE) != 0u) {
+    decoded.fire_form = FIRE_MESH;
     decoded.fire.alpha = diffuse.a;
     decoded.fire.colour = colour;
     colour = MaterialBurn(inputs, FIRE_MESH, float4(colour, 1.f), uv, burn, frame.time, decoded.fire).rgb;
@@ -427,6 +429,7 @@ MaterialDecoded MaterialDecodeTree(MATERIAL_INPUTS inputs, uint form, MaterialDr
   const float4 burnt = inputs.Sample(MATERIAL_MAP_BURNT, float3(uv, 0.f));
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
+  decoded.fire_form = leaf ? FIRE_LEAF : FIRE_BRANCH;
   decoded.fire.colour = diffuse.rgb;
   decoded.fire.alpha = diffuse.a;
   decoded.fire.burnt = burnt.rgb;
@@ -438,7 +441,7 @@ MaterialDecoded MaterialDecodeTree(MATERIAL_INPUTS inputs, uint form, MaterialDr
     decoded.alpha = min(opacity * pattern - (0.05f + burn * burn), opacity - fade * saturate(pattern + fade) - 0.5f) + 0.5f;
     if (diffuse.a > 0.f) colour.rgb /= diffuse.a;
   }
-  colour = MaterialBurn(inputs, leaf ? FIRE_LEAF : FIRE_BRANCH, colour, uv, burn, frame.time, decoded.fire);
+  colour = MaterialBurn(inputs, decoded.fire_form, colour, uv, burn, frame.time, decoded.fire);
   if (!leaf) decoded.alpha = colour.a;
 
   const float4 gloss_map = inputs.Sample(MATERIAL_MAP_GLOSS, float3(uv, 0.f));
@@ -450,24 +453,24 @@ MaterialDecoded MaterialDecodeTree(MATERIAL_INPUTS inputs, uint form, MaterialDr
   const float3 across = normalize(hit.across);
   const float3 along = normalize(hit.along);
   float3 world = normalize(across * tangent.x + along * tangent.y + normal * tangent.z);
+  // How far out of the crown the leaf hangs. The game darkens its snow with it too, TDD does not.
+  const float open = leaf ? 1.f - pow(max(1.f - lerp(1.f, hit.uv.z, 0.7f), 0.f), 1.5f) : 1.f;
+  const bool tdd = (form & MATERIAL_TDD_WEATHER) != 0u;
   if (leaf) {
     world = normalize(lerp(world, float3(0.f, 1.f, 0.f), 0.65f));
     colour.rgb *= MaterialTint(draw.tints, hit.instance[0].x);
-    // How deep in the crown the leaf hangs.
-    const float open = 1.f - pow(max(1.f - lerp(1.f, hit.uv.z, 0.7f), 0.f), 1.5f);
     if (frame.rain) {
       decoded.gloss = 0.32f * pow(open, 1.9f);
       decoded.reflectance = 0.6f * lerp(colour.g, 0.8f, 0.3f);
       decoded.specular = 0.068f * pow(open, 1.9f);
     }
-    colour.rgb *= open;
   } else if (frame.rain) {
-    const bool constants = (form & MATERIAL_TDD_WEATHER) != 0u;
-    const float wet_gloss = constants ? frame.rain_gloss : 1.f;
+    const float wet_gloss = tdd ? frame.rain_gloss : 1.f;
     decoded.gloss = lerp(decoded.gloss, 0.25f, wet_gloss);
     decoded.reflectance = lerp(decoded.reflectance, 0.125f, wet_gloss);
-    decoded.specular = lerp(decoded.specular, 0.25f, constants ? frame.rain_specular : 1.f);
+    decoded.specular = lerp(decoded.specular, 0.25f, tdd ? frame.rain_specular : 1.f);
   }
+  if (tdd) colour.rgb *= open;
   if (frame.snow > 0.f) {
     const float cover = MaterialSnowCover(inputs, form, frame, hit.place, world, tangent.y, leaf ? 1.f : saturate(4.f * normal.y));
     const float3 detail = MaterialSnowDetail(inputs, frame, hit.place);
@@ -477,6 +480,7 @@ MaterialDecoded MaterialDecodeTree(MATERIAL_INPUTS inputs, uint form, MaterialDr
     decoded.specular = lerp(decoded.specular, 1.f, cover);
     world = normalize(lerp(world, across * detail.x + along * detail.y + normal * detail.z, min((leaf ? 0.7f : 1.f) * cover, 1.f - world.y)));
   }
+  if (!tdd) colour.rgb *= open;
   decoded.colour = colour.rgb;
   decoded.normal = world;
   return decoded;
@@ -591,7 +595,7 @@ MaterialDecoded MaterialDecodeBlend(MATERIAL_INPUTS inputs, uint form, MaterialF
   const float3 sun = -inputs.BlendConstant(16u).xyz;
   const float shine = 0.05f * pow(abs(dot(world, normalize(sun + normalize(frame.camera - hit.place)))), 5.f);
   const float grey = hit.instance[0].w;
-  const float3 stored = saturate(lerp(shine, shine, grey) + MaterialCampaign(colour, hit.instance[0].z, grey) * (0.2f + saturate(dot(world, sun))));
+  const float3 stored = saturate(shine + MaterialCampaign(colour, hit.instance[0].z, grey) * (0.2f + saturate(dot(world, sun))));
   MaterialDecoded decoded = (MaterialDecoded)0;
   decoded.fade = 1.f;
   decoded.alpha = opacity;
@@ -624,6 +628,7 @@ MaterialDecoded MaterialDecodeSimple(MATERIAL_INPUTS inputs, uint form, Material
     const float3 round = sqrt(max(1.f - side * side, 0.f)) * hit.normal + side * hit.across;
     const float4 bent = 2.f * inputs.Sample(MATERIAL_MAP_NORMAL, float3(uv, 0.f)) - 1.f;
     decoded.normal = normalize(hit.along * bent.x - cross(hit.along, round) * bent.w + round * bent.z);
+    decoded.fire_form = FIRE_ROPE;
     decoded.fire.alpha = diffuse.a;
     decoded.fire.colour = diffuse.rgb;
     decoded.colour = MaterialBurn(inputs, FIRE_ROPE, float4(diffuse.rgb, 1.f), uv, hit.instance[0].x, frame.time, decoded.fire).rgb;
@@ -684,10 +689,11 @@ MaterialDecoded MaterialDecode(MATERIAL_INPUTS inputs, uint form, MaterialDraw d
   return decoded;
 }
 
-// The alpha the game's writer tests against. The _ms writers cover floor(samples x (alpha + 0.1)) samples of a pixel, half of
-// them from 0.4 on [OURS: a ray meets one point, so it takes the half].
+// The alpha a hit is cut under, one a material [NV: Donut's alphaCutoff]: the one the game's writer tests against. The writers
+// of its MSAA rows cover samples by the same alpha: theirs is that of the same material without MSAA. Nothing is under it for a
+// writer that cuts nothing.
 float MaterialCutOff(uint form) {
-  if ((form & MATERIAL_SAMPLES) != 0u) return 0.4f;
+  if ((form & MATERIAL_CUTS) == 0u) return -3.402823466e+38f;
   switch (form & MATERIAL_KIND) {
     case MATERIAL_KIND_UNIT:
     case MATERIAL_KIND_CLOTH:

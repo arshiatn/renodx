@@ -41,7 +41,7 @@
 #define MATERIAL_WIND         0x40000u  // two scrolling normal maps
 #define MATERIAL_SYMBOL       0x80000u  // a sail's emblem
 #define MATERIAL_UNLIT        0x100000u  // the colour map alone, as it is stored
-#define MATERIAL_SAMPLES      0x200000u  // the writer turns its alpha into a pixel's covered samples
+#define MATERIAL_CUTS         0x200000u  // the writer cuts by its alpha; without it nothing of the surface is cut
 
 // The textures of a form, in rt_material.hpp's Role order (its first 34 roles) and the two after them.
 #define MATERIAL_MAP_DIFFUSE         0u
