@@ -231,7 +231,7 @@ static void GameFrame(const View& view, const Options& options = {}) {
   DrawGame(view, options);
 }
 
-static std::optional<terrain::FrameOutput> HandOver() { return terrain::EndFrame(captured_rocks); }
+static std::optional<terrain::FrameOutput> HandOver(bool last_was_read = true) { return terrain::EndFrame(captured_rocks, last_was_read); }
 
 static bool IsBaked(const std::optional<terrain::FrameOutput>& output) {
   return output && output->size != 0 && output->sums[0] && output->levels.front().half_width == terrain::FIRST_HALF_WIDTH;
@@ -532,7 +532,7 @@ int main(int count, char** arguments) {
   for (auto& key : moved) key.first_instance = 7;
   moved.push_back(moved.front());
   moved.back().first = 3;
-  output = terrain::EndFrame(moved);
+  output = terrain::EndFrame(moved, true);
   bar("rocks with other instances pair by their mesh; an unknown one says so",
       output && output->rock_blends == std::vector<uint32_t>{ALL_ADD, ALL_ADD, terrain::BLENDS_UNKNOWN} && LogLines("paired by the mesh") == 1
           && LogLines("without a material draw") == 1);
@@ -698,6 +698,33 @@ int main(int count, char** arguments) {
   std::printf("  off: %d listed draws, %d callbacks\n", asked, answered);
   cell("with the setting off no listed draw has one", asked > 0 && answered == 0);
   terrain::Use(size, false);
+
+  // The textures' handles: with the first frame, then again only where the helper holds none.
+  {
+    const auto hand_over = [&](bool has_join, bool last_was_read) {
+      GameFrame(view_a);
+      if (!has_join) {
+        const std::unique_lock lock(runtime.mutex);
+        runtime.join_frame = 0;  // as a frame with terrain draws and no join
+      }
+      output = HandOver(last_was_read);
+      Present();
+      return IsBaked(output) && output->send_sums;
+    };
+    const bool first = baked_again() && output->send_sums;
+    const uint32_t first_generation = output->generation;
+    const bool second = hand_over(true, true);
+    const bool without_join = hand_over(false, true) || output.has_value();
+    const bool after_none = hand_over(true, true);
+    const bool same = output && output->generation == first_generation;
+    const bool settled = hand_over(true, true);
+    const bool unread = hand_over(true, false);
+    std::printf("  handles sent: first %d, second %d, after a frame without a join %d (the same textures: %d), then %d, after an unread request %d\n", first, second,
+                after_none, same, settled, unread);
+    bar("the handles go with the first frame, not with the next", first && !second && !without_join && !settled && same);
+    cell("they go again after a frame without an output", after_none);
+    cell("and after a request that was not answered", unread);
+  }
 
   // 8. A join without sums: nothing to bake, and the levels' memory goes.
   Require(baked_again() && baked_again(), "a baked frame");

@@ -848,6 +848,7 @@ struct Runtime {
   uint64_t frame = 1;
   uint64_t begun_frame = 0;        // that the levels were set in last
   uint64_t handed_over_frame = 0;
+  uint32_t held_generation = 0;    // of the textures the last hand-over left the helper with; 0: none
   uint64_t freed_frame = 0;
   std::array<float, 16> view_projection = {};  // the camera that the levels' constants were copied from
   uint32_t join = NO_JOIN;                     // the last join drawn, and its frame
@@ -1114,11 +1115,14 @@ constexpr auto OnDraw = []<typename Context>(Context&) -> renodx::utils::command
   return {.post_callback = &AfterDraw<Context>, .post_data = &internal::runtime};
 };
 
-// What a frame's hits read. The textures are only for the helper to open where `generation` is a new one: kept, they would hold
-// the levels' memory.
+// What a frame's hits read. The textures are only for the helper to open where `send_sums` says so: kept, they would hold the
+// levels' memory.
 struct FrameOutput {
   std::array<ComPtr<ID3D11Texture2D>, SUMS> sums;  // arrays of 1 to LEVELS slices, one a level
   uint32_t generation = 0;
+  // The helper holds none of `sums`: their handles go with this frame. Not `generation` alone: it closes its own after a frame
+  // without a size or without an output, and the next one can have the same textures again.
+  bool send_sums = false;
   uint32_t size = 0;
   std::array<Level, LEVELS> levels;  // half width 0: not there; the first: nothing baked, every hit takes the join's form for a place without layers
   uint32_t join = NO_JOIN;
@@ -1128,8 +1132,9 @@ struct FrameOutput {
 };
 
 // The frame goes to the helper, after its join: nothing more is baked in it. `captured_rocks`: ray tracing's, by their depth draws.
-// None: the game drew no terrain join, so there is no terrain material for the hits.
-inline std::optional<FrameOutput> EndFrame(std::span<const RockKey> captured_rocks) {
+// None: the game drew no terrain join, so there is no terrain material for the hits. `last_was_read`: the helper took the last
+// frame's (its request was answered); else it may hold none of it.
+inline std::optional<FrameOutput> EndFrame(std::span<const RockKey> captured_rocks, bool last_was_read) {
   using internal::Fault;
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
@@ -1137,11 +1142,14 @@ inline std::optional<FrameOutput> EndFrame(std::span<const RockKey> captured_roc
   const std::vector<Rock> rocks = std::exchange(runtime.rocks, {});
   const uint32_t global_blends = std::exchange(runtime.global_blends, NO_LAYER);
   JoinInputs inputs = std::exchange(runtime.join_inputs, {});
+  const uint32_t held_generation = std::exchange(runtime.held_generation, 0);
   if (runtime.size == 0 || runtime.join_frame != runtime.frame) return {};
   FrameOutput output = {.join = runtime.join, .inputs = std::move(inputs), .global_blends = global_blends};
   if (runtime.bake.size != 0 && runtime.begun_frame == runtime.frame) {
     output.sums = runtime.bake.sums;
     output.generation = runtime.generation;
+    output.send_sums = !last_was_read || held_generation != runtime.generation;
+    runtime.held_generation = runtime.generation;
     output.size = runtime.bake.size;
     output.levels = runtime.bake.levels;
   }

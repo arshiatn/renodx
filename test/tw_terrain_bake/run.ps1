@@ -60,7 +60,7 @@ if ($Step -ne 'run') {
   if ($LASTEXITCODE -ne 0) { throw 'The terrain bake test did not compile' }
   # The glue's faults: the hashes asked for under the lock, a shader's making waiting for that lock, the game's biased samplers left on,
   # the levels kept past their device, the new size made in the frame that let the old one go, callbacks with the setting off, the redraws
-  # under the game's predicate. (The program itself keeps a view of the old levels.)
+  # under the game's predicate, the handles sent only for new textures. (The program itself keeps a view of the old levels.)
   Copy-Planted (Join-Path $game 'rt_terrain_bake.hpp') (Join-Path $planted 'rt_terrain_bake.hpp') @(
     @("    const auto hash_of = [&]", "    const std::unique_lock planted_lock(internal::runtime.mutex);`n    const auto hash_of = [&]"),
     @("    const std::unique_lock lock(runtime.mutex);`n    if (runtime.size == 0) return;", '    if (runtime.size == 0) return;'),
@@ -69,7 +69,8 @@ if ($Step -ne 'run') {
     @('if (runtime.device == native) {', 'if (false) {'),
     @('if (runtime.freed_frame == runtime.frame) return;', ''),
     @('if (!internal::is_on.load(std::memory_order_relaxed)) return {};', ''),
-    @('const PredicateOff draws_always(context);', ''))
+    @('const PredicateOff draws_always(context);', ''),
+    @('output.send_sums = !last_was_read || held_generation != runtime.generation;', 'static uint32_t sent = 0; output.send_sums = std::exchange(sent, runtime.generation) != runtime.generation;'))
   $external = Join-Path $repairRoot 'external'
   $options += '/bigobj', '-Wno-deprecated-declarations', '/I', $repairRoot, '/I', $Include, '/I', $game, '/I', "$external\reshade"
   foreach ($library in 'frozen', 'Detours', 'gtl') { $options += '/I', "$external\$library\include" }

@@ -11,6 +11,8 @@
 // built into this add-on; the other TW add-ons share those headers without them.
 #define TWATTILA_DRAW_RECORDING 1
 #if defined(_WIN64)
+// The material at ray hits (R-2386): Attila 64 alone. The terrain's part so far, off until rt_terrain::Use turns it on.
+#define TWATTILA_HIT_MATERIALS
 // The traced global illumination's official form (R-2385): Attila 64 alone; the other Total War add-ons and 32-bit Attila share the
 // headers without it.
 #define RENODX_TW_TRACED_GI_FORM
@@ -82,6 +84,9 @@
 #include "./native_hook_lifetime.hpp"
 #include "./particle_layer.hpp"
 #include "./pass_timing.hpp"
+#ifdef TWATTILA_HIT_MATERIALS
+#include "./rt_terrain_bake.hpp"
+#endif
 #include "./rt_scene.hpp"
 #include "./screen_space_shadows.hpp"
 #include "./shadow_pass.hpp"
@@ -4731,6 +4736,13 @@ bool AttachAddon() {
     renodx::utils::command_action::Register(
         OnGrassDumpDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
+#ifdef TWATTILA_HIT_MATERIALS
+  twattila::rt_terrain::Install(__rt_terrain_heights);
+  for (const auto& shader : twattila::rt_terrain::SHADERS) {
+    renodx::utils::command_action::Register(
+        twattila::rt_terrain::OnDraw, {.shader_hash = shader.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+#endif
   // The point lights' ray-traced shadows (their light shaders replaced: shaders/pointlight00-07), and with the game's point
   // light shadows (pointlight08-39, after them: their hook reads what InstallPointLights' bound).
   twattila::rt_scene::InstallPointLights(twattila::rt_scene::POINT_LIGHT_SHADERS);
@@ -4852,6 +4864,10 @@ void DetachAddon() {
   twattila::graphics_hooks::Uninstall();
   twattila::shadow_pass::Uninstall();
   twattila::graphics_hooks::shadow_map::Uninstall();
+#ifdef TWATTILA_HIT_MATERIALS
+  renodx::utils::command_action::Unregister(twattila::rt_terrain::OnDraw);
+  twattila::rt_terrain::Uninstall();
+#endif
   renodx::utils::command_action::Unregister(OnCampaignDraw);
   renodx::utils::command_action::Unregister(OnGrassDumpDraw);
   if constexpr (ATTILA64) {
