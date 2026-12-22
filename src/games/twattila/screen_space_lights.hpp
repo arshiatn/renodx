@@ -33,7 +33,8 @@
 // sun draw's copy, screen_space_shadows.hpp: the light draws come after it). In Attila from the forms' Length (internal's
 // LIGHT_FORMS_LENGTH, light_forms_timed_length and light_forms_culled_length) the pick is sss_lights_reach (each light's
 // cull radius R_j too) and the march R-817's sss_bend_lights* forms; below it, and in games without those forms,
-// sss_lights and sss_bend_extended's light mode. Positions one frame late, matched within
+// sss_lights (Attila's sss_lights_whole: of every light, not of the first 4096) and sss_bend_extended's light mode.
+// Positions one frame late, matched within
 // the hook's 0.25 m. D3D11.
 namespace twattila::screen_space_lights {
 
@@ -170,12 +171,12 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
              && SUCCEEDED(device->CreateShaderResourceView(lights.instances[index].Get(), &instances_view, lights.instances_srv[index].GetAddressOf()));
     }
 #if __has_include(<embed/sss_bend_lights.h>)
-    // R-817's light forms (LightObjects::forms' order), sss_lights for below the forms' Length and the list cleared
+    // R-817's light forms (LightObjects::forms' order), sss_lights_whole for below the forms' Length and the list cleared
     // once: its header's z holds the session's largest reach (sss_lights_reach), from 0.
     const auto compute = [&](const auto& code, ComPtr<ID3D11ComputeShader>* shader) {
       return SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader->ReleaseAndGetAddressOf()));
     };
-    made = made && compute(__sss_lights, &lights.noreach_shader)
+    made = made && compute(__sss_lights_whole, &lights.noreach_shader)
            && compute(__sss_bend_lights, &lights.forms[0])
            && compute(__sss_bend_lights_auto, &lights.forms[1])
            && compute(__sss_bend_lights_steps, &lights.forms[2])
@@ -268,7 +269,7 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
       const bool light_cull_scale = !steps;
       settings.light_cull = ((internal::light_cull_test && light_cull_scale && !lights.msaa && lights.complete[last]) ? 1u : 0u);
       settings.light_reach_floor = (internal::light_reach_floor ? 1u : 0u);
-      // Below the forms' Length sss_lights (it zeroes the list header's z: the session's largest reach restarts there).
+      // Below the forms' Length sss_lights_whole (it zeroes the list header's z: the session's largest reach restarts there).
       // Balanced: anti_aliasing sizes the render by frame_history::AspectSize (whole aspect units), so its width is
       // 0.58 of the display's within that rounding (4K: 2224 of 2227.2) or a plain round's half pixel (the timed rows'
       // 2227); Quality (67%) and a Custom 57% (4K: 2192) lie outside.
