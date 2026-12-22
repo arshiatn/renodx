@@ -78,10 +78,14 @@
 // - By loaded set (rev 2.3.1 section 8): each set's rows, bar failures and the rows each must-fail fires on; with `all`
 //   each must-fail is held to its count (VANILLA 1019 / 204 / 815 / 16 / 38 + 1, the TDD set the same, the union
 //   1275 / 256 / 1019 / 16 / 38 + 1), the rows it misses named.
+// - Two proofs over every row (R-2041 step 6b; twins_and_chain.hpp has their bars; the scopes `twins` and `chain`): a build with
+//   the game's shadows off comes out as its shadowed sibling once the rays shadow both, and the add-on's patches one on
+//   top of the other.
 // tests.exe <source root> <dumps folder> <golden tsv> golden|check
 // tests.exe <source root> <dumps folder> <site_rows.tsv> draw <all | design | rows:<hash>,<hash>> <census packs folder> <fold_table.tsv>
 //   (design: the M rows, the comparison rows, W8's 38 + 1 and one row a class, set and build on every bar, every other row
 //   with a fog read on W1 and W8; all: every reader on every bar; rows: those rows alone, on every bar)
+//   or in the scope's place twins[:<hash>,<hash>] | chain[:<hash>,<hash> | :<part>/<parts>]
 #include <windows.h>
 
 #include <d3d11.h>
@@ -684,7 +688,7 @@ int ReadRules(const std::filesystem::path& fold_table, const std::map<uint32_t, 
 
 // The tint at every read of the sun's colour, the fog's too (W8's must-fail): Patch on a copy of the bytes whose RDEF calls
 // fog_VS_PS by another name.
-std::vector<uint8_t> EveryReadPatch(std::vector<uint8_t> code, bool shadowless) {
+std::vector<uint8_t> EveryReadPatch(std::vector<uint8_t> code, bool shadowless, std::span<const SunRead> reads = {}) {
   constexpr std::string_view NAME("fog_VS_PS\0", 10);
   for (const uint32_t offset : twattila::dxbc::Read(code).offsets) {
     if (std::memcmp(code.data() + offset, "RDEF", 4) != 0) continue;
@@ -695,7 +699,7 @@ std::vector<uint8_t> EveryReadPatch(std::vector<uint8_t> code, bool shadowless) 
       at[8] = 'X';
     }
   }
-  return ambient_patch::Patch(code, true, 1, true, true, shadowless);
+  return ambient_patch::Patch(code, true, 1, true, true, shadowless, 0, reads);
 }
 
 struct Buffer {
@@ -748,9 +752,19 @@ struct Frame {
   bool replicate_atlas = false;
   // GLINT: every texture but the atlas 0.5.
   bool flat_textures = false;
+  // Set before MakeFrame. The values drawn from names alone (a constant's from its buffer's and its own, a texture's from
+  // its own, an input's from its semantic), so two builds of one shader get the same scene: the other frames' come from the
+  // instruction count and the order of the bindings.
+  bool by_name = false;
+  // Set before MakeFrame. Not 0: the vertex shader writes the in-draw motion's MOTION0 and MOTION1 at this register and the next.
+  UINT motion_register = 0;
   // Its bindings' textures and each atlas (by Atlas), made at its first draw: every draw of the frame reads the same ones.
   mutable std::map<size_t, ComPtr<ID3D11ShaderResourceView>> textures;
 };
+
+uint32_t NameHash(std::string_view name) {
+  return static_cast<uint32_t>(Fnv({reinterpret_cast<const uint8_t*>(name.data()), name.size()}));
+}
 
 bool MakeFrame(std::span<const uint8_t> code, FrameKind kind, Frame* frame) {
   ComPtr<ID3D11ShaderReflection> reflection;
@@ -762,11 +776,15 @@ bool MakeFrame(std::span<const uint8_t> code, FrameKind kind, Frame* frame) {
   const bool glint = kind == FrameKind::GLINT || kind == FrameKind::CAPTURED_GLINT;
   std::string vs = "struct Out {\n  float4 position : SV_Position;\n";
   std::string body;
+  UINT registers = 1;  // the outputs' so far, one each
   for (UINT index = 0; index < shader_desc.InputParameters; ++index) {
     D3D11_SIGNATURE_PARAMETER_DESC parameter = {};
     reflection->GetInputParameterDesc(index, &parameter);
     if (parameter.SystemValueType != D3D_NAME_UNDEFINED) continue;
     const std::string field = "v" + std::to_string(index);
+    ++registers;
+    // The key of the input's values: a semantic's first eight indices never share one (Unit takes six bits).
+    const UINT key = frame->by_name ? ((NameHash(parameter.SemanticName) % 7) * 8) + (parameter.SemanticIndex % 8) : index;
     const bool integer = parameter.ComponentType == D3D_REGISTER_COMPONENT_UINT32 || parameter.ComponentType == D3D_REGISTER_COMPONENT_SINT32;
     const std::string type = (parameter.ComponentType == D3D_REGISTER_COMPONENT_UINT32)   ? "uint4"
                              : (parameter.ComponentType == D3D_REGISTER_COMPONENT_SINT32) ? "int4"
@@ -774,17 +792,23 @@ bool MakeFrame(std::span<const uint8_t> code, FrameKind kind, Frame* frame) {
     vs += std::format("  {}{} {} : {}{};\n", integer ? "nointerpolation " : "", type, field, parameter.SemanticName, parameter.SemanticIndex);
     if (varied && integer) {
       body += std::format("  o.{} = {}(float4(Unit(pixel, {}, 0), Unit(pixel, {}, 1), Unit(pixel, {}, 2), Unit(pixel, {}, 3)) * 4);\n", field, type,
-                          index, index, index, index);
+                          key, key, key, key);
     } else if (varied) {
       body += std::format(
           "  o.{0} = float4(Unit(pixel, {1}, 0) * 2 - 1, Unit(pixel, {1}, 1) * 2 - 1, Unit(pixel, {1}, 2) * 2 - 1, 0.5 + Unit(pixel, {1}, 3))"
           " + ((offset.x - 0.5f) * Slope(pixel, {1}, 0)) + ((offset.y - 0.5f) * Slope(pixel, {1}, 1));\n",
-          field, index);
+          field, key);
     } else {
       // z runs along y (x along x): a test of x against z (the units' cut-outs) keeps about half the view.
-      body += std::format("  o.{} = float4(ndc.x * {} + {}, ndc.y * {} - {}, 0.5 + 0.45 * ndc.y, {});\n", field, 0.8f - (0.03f * index),
-                          0.01f * index, 0.7f + (0.02f * index), 0.01f * index, 1.f + (0.05f * index));
+      body += std::format("  o.{} = float4(ndc.x * {} + {}, ndc.y * {} - {}, 0.5 + 0.45 * ndc.y, {});\n", field, 0.8f - (0.03f * key),
+                          0.01f * key, 0.7f + (0.02f * key), 0.01f * key, 1.f + (0.05f * key));
     }
+  }
+  if (frame->motion_register != 0) {
+    if (registers > frame->motion_register) return false;
+    for (; registers < frame->motion_register; ++registers) vs += std::format("  float4 filler{0} : FILLER{0};\n", registers);
+    vs += "  float4 motion0 : MOTION0;\n  float4 motion1 : MOTION1;\n";
+    body += "  o.motion0 = o.position;\n  o.motion1 = o.position + float4(0.25, 0.125, 0, 0);\n";
   }
   if (varied) {
     // Six vertices a pixel (its quad: corners 0 1 2, 1 3 2). Each input is its hashed value at the pixel's centre and
@@ -823,7 +847,8 @@ bool MakeFrame(std::span<const uint8_t> code, FrameKind kind, Frame* frame) {
     reflection->GetOutputParameterDesc(index, &parameter);
     if (parameter.SystemValueType == D3D_NAME_TARGET) frame->targets = std::max(frame->targets, parameter.Register + 1);
   }
-  std::mt19937 rng((kind == FrameKind::SMOOTH ? 64 : (kind == FrameKind::RESEED ? 646464 : 6464)) + shader_desc.InstructionCount);
+  const uint32_t seed = (kind == FrameKind::SMOOTH) ? 64 : (kind == FrameKind::RESEED ? 646464 : 6464);
+  std::mt19937 rng(seed + shader_desc.InstructionCount);
   frame->binds.resize(shader_desc.BoundResources);
   for (UINT index = 0; index < shader_desc.BoundResources; ++index) {
     reflection->GetResourceBindingDesc(index, &frame->binds[index]);
@@ -842,6 +867,9 @@ bool MakeFrame(std::span<const uint8_t> code, FrameKind kind, Frame* frame) {
       variable->GetType()->GetDesc(&type_desc);
       buffer.offsets[variable_desc.Name] = variable_desc.StartOffset;
       const bool integer = type_desc.Type == D3D_SVT_INT || type_desc.Type == D3D_SVT_UINT || type_desc.Type == D3D_SVT_BOOL;
+      if (frame->by_name) {
+        rng.seed(seed + NameHash(std::format("{}/{}", bind.Name, variable_desc.Name)));
+      }
       for (UINT offset = 0; offset + 4 <= variable_desc.Size; offset += 4) {
         // Integers 1 (counts, flags: no endless loop), floats random.
         const float value = std::uniform_real_distribution<float>(0.1f, 0.9f)(rng);
@@ -1052,7 +1080,7 @@ Values Run(const Frame& frame, ID3D11PixelShader* shader, Atlas atlas, float occ
       made = views[bind.BindPoint] = Texture(ATLAS, ATLAS, layers, false, frame.replicate_atlas ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_R32_FLOAT, texels);
       continue;
     }
-    std::mt19937 rng(640 + static_cast<uint32_t>(index));
+    std::mt19937 rng(640 + (frame.by_name ? NameHash(frame.names[index]) : static_cast<uint32_t>(index)));
     const auto random = [&](size_t count) {
       std::vector<float> values(count);
       for (float& value : values) value = frame.flat_textures ? 0.5f : std::uniform_real_distribution<float>(0.f, 1.f)(rng);
@@ -1597,12 +1625,12 @@ int WholeLight(const std::map<uint32_t, std::filesystem::path>& files, const std
   return failures;
 }
 
-int Draws(const std::filesystem::path& site_rows, const std::filesystem::path& dumps, const std::filesystem::path& packs, bool all,
-          const std::set<uint32_t>& only, const std::filesystem::path& fold_table) {
+// The device, its context and the samplers; false: none.
+bool CreateDevice() {
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device,
                                nullptr, &context))) {
     std::printf("no device: FAIL\n");
-    return 1;
+    return false;
   }
   D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
                                      .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP, .MaxLOD = D3D11_FLOAT32_MAX};
@@ -1610,6 +1638,21 @@ int Draws(const std::filesystem::path& site_rows, const std::filesystem::path& d
   sampler_desc.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
   sampler_desc.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
   device->CreateSamplerState(&sampler_desc, &comparison);
+  return true;
+}
+
+// The census rows' bytes by hash: the site rows', then the dumps' and the packs'.
+std::map<uint32_t, std::filesystem::path> CensusFiles(const std::vector<Reader>& readers, const std::filesystem::path& dumps,
+                                                      const std::filesystem::path& packs) {
+  std::map<uint32_t, std::filesystem::path> files;
+  for (const auto& reader : readers) files[reader.hash] = reader.bytes;
+  for (const auto& folder : {dumps / "dump_shader_twattila_pack", packs / "twattila", packs / "twattila_tdd"}) AddShaderFiles(folder / "cso", &files);
+  return files;
+}
+
+int Draws(const std::filesystem::path& site_rows, const std::filesystem::path& dumps, const std::filesystem::path& packs, bool all,
+          const std::set<uint32_t>& only, const std::filesystem::path& fold_table) {
+  if (!CreateDevice()) return 1;
   uint32_t unread = 0;
   const auto readers = Readers(site_rows, &unread);
   int failures = 0;
@@ -1625,9 +1668,7 @@ int Draws(const std::filesystem::path& site_rows, const std::filesystem::path& d
     if (std::ranges::none_of(readers, [&row](const Reader& reader) { return reader.hash == row.hash; })) unproven += std::format(" {:08X}", row.hash);
   }
   // C3: the sun-lit rows' bytes, and each one's reads of the sun's colour left by the patch against the reference's fog reads.
-  std::map<uint32_t, std::filesystem::path> files;
-  for (const auto& reader : readers) files[reader.hash] = reader.bytes;
-  for (const auto& folder : {dumps / "dump_shader_twattila_pack", packs / "twattila", packs / "twattila_tdd"}) AddShaderFiles(folder / "cso", &files);
+  const auto files = CensusFiles(readers, dumps, packs);
   using twattila::forward_census::ForwardKind;
   std::set<uint32_t> fog_rows;
   // C3, then C3w: the whole light on every row, the readers' too.
@@ -1641,7 +1682,7 @@ int Draws(const std::filesystem::path& site_rows, const std::filesystem::path& d
       if (row.kind == ForwardKind::NOT_SUN_LIT) continue;
       ++token_rows;
       const bool shadowless = whole_light || row.kind != ForwardKind::READER;
-      const auto code = files.contains(row.hash) ? ReadBytes(files[row.hash]) : std::vector<uint8_t>();
+      const auto code = files.contains(row.hash) ? ReadBytes(files.at(row.hash)) : std::vector<uint8_t>();
       const auto original = twattila::dxbc::Read(code);
       const auto patched = twattila::dxbc::Read(ambient_patch::Patch(code, true, 1, true, true, shadowless));
       uint32_t fog_reads = 0, temps = 0;
@@ -1981,7 +2022,7 @@ int Draws(const std::filesystem::path& site_rows, const std::filesystem::path& d
     fog_results.push_back({.hash = row.hash, .sets = {row.set == twattila::forward_census::ForwardSet::VANILLA, row.loads_with_tdd, true}});
     if (!only.empty() && !only.contains(row.hash)) continue;
     Result& result = fog_results.back().result;
-    const auto code = ReadBytes(files[row.hash]);
+    const auto code = ReadBytes(files.at(row.hash));
     const auto game = Shader(code);
     const auto ours = Shader(ambient_patch::Patch(code, true, 1, true, true, true));
     const TintShaders tint_shaders = MakeTintShaders(code, true, row.family == twattila::forward_census::ForwardFamily::OIT_FOLIAGE);
@@ -2186,6 +2227,11 @@ int Draws(const std::filesystem::path& site_rows, const std::filesystem::path& d
 
 }  // namespace
 
+#ifdef PATCH_END_SITE
+// Uses the functions above: one translation unit.
+#include "twins_and_chain.hpp"
+#endif
+
 int main(int argc, char** argv) {
   if (argc < 5) return 2;
   const std::filesystem::path repo = argv[1], dumps = argv[2], golden_path = argv[3];
@@ -2195,9 +2241,20 @@ int main(int argc, char** argv) {
     // "all", "design" or "rows:<hash>,<hash>" (those rows alone: a look at a row, its per-set counts short).
     if (argc < 8) return 2;
     const std::string scope = argv[5];
+    const std::string name = scope.substr(0, scope.find(':'));
+    const std::string rest = (name.size() < scope.size()) ? scope.substr(name.size() + 1) : "";
+    const size_t slash = rest.find('/');
     std::set<uint32_t> only;
-    if (scope.starts_with("rows:")) {
-      for (const auto part : std::views::split(std::string_view(scope).substr(5), ',')) only.insert(std::stoul(std::string(part.begin(), part.end()), nullptr, 16));
+    if (!rest.empty() && slash == std::string::npos) {
+      for (const auto part : std::views::split(rest, ',')) only.insert(std::stoul(std::string(part.begin(), part.end()), nullptr, 16));
+    }
+    if (name == "twins" || name == "chain") {
+      uint32_t unread = 0;
+      const auto files = CensusFiles(Readers(golden_path, &unread), dumps, argv[6]);
+      if (!CreateDevice()) return 1;
+      if (name == "twins") return Twins(files, argv[7], only);
+      const auto part = (slash == std::string::npos) ? std::pair(1u, 1u) : std::pair(static_cast<uint32_t>(std::stoul(rest)), static_cast<uint32_t>(std::stoul(rest.substr(slash + 1))));
+      return Chain(files, only, part.first, part.second);
     }
     return Draws(golden_path, dumps, argv[6], scope == "all", only, argv[7]);
   }

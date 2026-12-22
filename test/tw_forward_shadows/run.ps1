@@ -18,7 +18,9 @@
 # The rule of each read's (with -Draw): 10 the fog's read not counted; 11 the floor and 1 - floor exchanged; 12 no square; 13
 # the factors made before rT's mad; 14 the bare reads shadowed; 15 the right factors on the wrong reads; 16 the brightness
 # read through the sails' filter; 17 that filter lost under a rule.
-# -FoldTable: R-2041's judged table of each read's strength in the game's shadowed builds (C4).
+# -FoldTable: R-2041's judged table of each read's strength in the game's shadowed builds (C4), and each row's sibling.
+# -Proof twins | chain (with -Draw, in the other bars' place; twins_and_chain.hpp): the builds with the game's shadows off
+# against their shadowed siblings; the add-on's patches one on top of the other, its drawing in two tickets.
 # -LimitS: the drawing is stopped after so many seconds (the wait for the card not counted).
 # -Step build: the compile alone (under the build queue); -Step run: the test alone, compiled before; all (the default): both.
 param([string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [string]$Golden = '', [switch]$Draw, [switch]$All,
@@ -27,6 +29,7 @@ param([string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [string]$Golde
       [string]$FoldTable = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\night_1221\forward_census_b\fold_table.tsv'),
       [string]$Out = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_forward_shadows'),
       [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Rows = '',
+      [ValidateSet('', 'twins', 'chain')][string]$Proof = '',
       [ValidateRange(0, 17)][int]$Fault = 0, [int]$LimitS = 600)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -91,7 +94,32 @@ if ($Step -ne 'run') {
             "namespace ambient_patch {`nusing namespace twattila;`n$slots`n$patch`n}  // namespace ambient_patch`n"
   if ($endSite) {
     $sunRead = ($shadows -split "`r?`n" | Where-Object { $_ -match '^using SunRead = ' }) -join "`n"
-    $header += "namespace twattila::screen_space_shadows {`n$sunRead`n}`nnamespace twattila::forward_shadows {`n$rules`n}`n"
+    $battleWater = ([IO.File]::ReadAllLines($forward) | Where-Object { $_ -match '^constexpr std::array<uint32_t, \d+> BATTLE_WATER = \{.*\};' }) -join "`n"
+    $header += "namespace twattila::screen_space_shadows {`n$sunRead`n}`nnamespace twattila::forward_shadows {`n$battleWater`n$rules`n}`n"
+    # The chain's other patches and the add-on's tables for them: view_share.hpp's (as test/tw_overlay_reads takes it) with
+    # RENDER_SCALE_READS' slots, water_effects.hpp's caustics with WATER_SHADERS.
+    $between = {
+      param([string]$text, [string]$from, [string]$to, [int]$tail)
+      $cutStart = $text.IndexOf($from)
+      $cutEnd = $text.IndexOf($to, [Math]::Max($cutStart, 0))
+      if ($cutStart -lt 0 -or $cutEnd -lt 0) { throw "the tree changed ('$from'): update run.ps1" }
+      $text.Substring($cutStart, $cutEnd + $tail - $cutStart)
+    }
+    $share = [IO.File]::ReadAllText((Join-Path $twattila 'view_share.hpp')) -replace "`r`n", "`n"
+    $water = [IO.File]::ReadAllText((Join-Path $twattila 'water_effects.hpp')) -replace "`r`n", "`n"
+    $addon = [IO.File]::ReadAllText((Join-Path $twattila 'addon.cpp')) -replace "`r`n", "`n"
+    $wholeNames = ($share -split "`n" | Where-Object { $_ -match '^constexpr std::array<const char\*, \d+> WHOLE_TEXTURES' }) -join "`n"
+    $regions = @([regex]::Matches((& $between $addon 'constexpr auto RENDER_SCALE_READS' '}});' 0), '\{\.shader_hash = (0x[0-9A-F]{8}), \.slots = (0b[01]+)') |
+                 ForEach-Object { "{$($_.Groups[1].Value)u, $($_.Groups[2].Value)ull}" })
+    $waterConstants = ($water -split "`n" | Where-Object { $_ -match '^constexpr (UINT|float) WATER_' }) -join "`n"
+    $waterTable = (& $between $addon 'constexpr std::array<twattila::water_effects::WaterShader, ' "`n}};" 4) -replace 'twattila::water_effects::', ''
+    $sharePatch = & $between $share 'constexpr uint32_t SLOT = 12;' "// A shader's region read slots" 0
+    $waterTypes = & $between $water 'struct WaterOpacity {' "// The game's water shaders, read per game" 0
+    $waterPatch = & $between $water 'inline std::vector<uint8_t> PatchWaterCaustics(' "`n}`n" 3
+    if ($battleWater -eq '' -or $wholeNames -eq '' -or $regions.Count -ne 50) { throw 'BATTLE_WATER, WHOLE_TEXTURES or RENDER_SCALE_READS changed: update run.ps1' }
+    $header += "namespace view_share_patch {`nusing namespace twattila;`n$sharePatch`n$wholeNames`n" +
+               "constexpr std::array<std::pair<uint32_t, uint64_t>, $($regions.Count)> REGION_SLOTS = {{$($regions -join ', ')}};`n}  // namespace view_share_patch`n" +
+               "namespace water_patch {`nusing namespace twattila;`n$waterConstants`n$waterTypes`n$waterPatch`n$waterTable`n}  // namespace water_patch`n"
   }
   [IO.File]::WriteAllText((Join-Path $Out 'ambient_patch.h'), $header)
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
@@ -114,21 +142,26 @@ if (-not (Test-Path -LiteralPath (Join-Path $Out 'forward_shadows.exe'))) { thro
 if ($Draw) {
   if (-not $endSite) { throw '-Draw: this tree has no S2' }
   Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_forward_shadows draws' -Kind shared -NeedVramGb 1 -NeedRamGb 1 -SettleS 0
-  try {
-    $started = Get-Date
-    $scope = if ($Rows -ne '') { "rows:$Rows" } elseif ($All) { 'all' } else { 'design' }
-    $test = Start-Process -FilePath (Join-Path $Out 'forward_shadows.exe') -NoNewWindow -PassThru -ArgumentList @(
-      @($sourceRoot, $Dumps, $SiteRows, 'draw', $scope, $Packs, $FoldTable) | ForEach-Object { "`"$_`"" })
-    $null = $test.Handle  # its exit code is kept only with a handle taken while it runs
-    if (-not $test.WaitForExit($LimitS * 1000)) {
-      Stop-Process -Id $test.Id -Force -Confirm:$false
-      throw "stopped after $LimitS s (-LimitS)"
+  $scopes = if ($Proof -ne '') {
+    if ($Rows -ne '') { "${Proof}:$Rows" } elseif ($Proof -eq 'chain') { 'chain:1/2', 'chain:2/2' } else { $Proof }
+  } elseif ($Rows -ne '') { "rows:$Rows" } elseif ($All) { 'all' } else { 'design' }
+  $code = 0
+  foreach ($scope in $scopes) {
+    $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_forward_shadows draws ($($scope.Split(':')[0]))" -Kind shared -NeedVramGb 1 -NeedRamGb 1 -SettleS 0
+    try {
+      $started = Get-Date
+      $test = Start-Process -FilePath (Join-Path $Out 'forward_shadows.exe') -NoNewWindow -PassThru -ArgumentList @(
+        @($sourceRoot, $Dumps, $SiteRows, 'draw', $scope, $Packs, $FoldTable) | ForEach-Object { "`"$_`"" })
+      $null = $test.Handle  # its exit code is kept only with a handle taken while it runs
+      if (-not $test.WaitForExit($LimitS * 1000)) {
+        Stop-Process -Id $test.Id -Force -Confirm:$false
+        throw "stopped after $LimitS s (-LimitS)"
+      }
+      $code = [Math]::Max($code, [Math]::Abs($test.ExitCode))
+      Write-Host "$scope drawn in $([Math]::Round(((Get-Date) - $started).TotalSeconds, 1)) s"
+    } finally {
+      Exit-GpuLock -Record $record
     }
-    $code = $test.ExitCode
-    Write-Host "drawn in $([Math]::Round(((Get-Date) - $started).TotalSeconds, 1)) s"
-  } finally {
-    Exit-GpuLock -Record $record
   }
   $global:LASTEXITCODE = $code
 } else {
