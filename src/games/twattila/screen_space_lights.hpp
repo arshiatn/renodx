@@ -42,9 +42,12 @@ using Microsoft::WRL::ComPtr;
 // The Torch and Fire Shadows row is shown where rt_scene.hpp's InstallPointLights hooks the game's light draws.
 static bool installed = false;
 
+// A frame's light instances: the copy for the GPU here and the one rt_scene.hpp reads back for the rays. Room for 32,768 of
+// 32 bytes: night1's 9,593 drawn twice.
+constexpr UINT POINT_LIGHT_BYTES = 1024 * 1024;
+
 namespace internal {
 
-constexpr UINT INSTANCE_BYTES = 512 * 1024;  // a frame's light instances (rt_scene.hpp's readback's)
 constexpr UINT MAX_DRAWS = 256;              // sss_lights' records
 constexpr UINT MAX_LIGHTS = 32;              // the mask's bits (sss_lights)
 constexpr UINT MAX_ENTRIES = 1 + (2 * MAX_LIGHTS * 8);  // the dispatch list: its header, two entries each of 8 a light
@@ -135,7 +138,7 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
     const D3D11_SHADER_RESOURCE_VIEW_DESC instances_view = {
         .Format = DXGI_FORMAT_R32_TYPELESS,
         .ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX,
-        .BufferEx = {.FirstElement = 0, .NumElements = internal::INSTANCE_BYTES / 4, .Flags = D3D11_BUFFEREX_SRV_FLAG_RAW},
+        .BufferEx = {.FirstElement = 0, .NumElements = POINT_LIGHT_BYTES / 4, .Flags = D3D11_BUFFEREX_SRV_FLAG_RAW},
     };
     constexpr std::array<UINT, 4> LIGHT_MODE = {0, 1, 0, 0};  // sss_bend's b3: no sun dispatch, light mode
     const D3D11_BUFFER_DESC mode_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
@@ -163,7 +166,7 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
                 && buffer(sizeof(screen_space_shadows::internal::ExtendedSettings), D3D11_BIND_CONSTANT_BUFFER, 0, 0, &lights.settings)
                 && SUCCEEDED(device->CreateBuffer(&mode_desc, &mode_data, lights.mode.GetAddressOf()));
     for (size_t index = 0; made && index < lights.instances.size(); ++index) {
-      made = buffer(internal::INSTANCE_BYTES, D3D11_BIND_SHADER_RESOURCE, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, 0, &lights.instances[index])
+      made = buffer(POINT_LIGHT_BYTES, D3D11_BIND_SHADER_RESOURCE, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS, 0, &lights.instances[index])
              && SUCCEEDED(device->CreateShaderResourceView(lights.instances[index].Get(), &instances_view, lights.instances_srv[index].GetAddressOf()));
     }
 #if __has_include(<embed/sss_bend_lights.h>)
@@ -339,9 +342,9 @@ inline bool OnLightDraw(ID3D11DeviceContext* native, const Instances& instances)
 
   auto& records = lights.records[lights.current];
   UINT& bytes = lights.bytes[lights.current];
-  const UINT count = (instances.stride == 0) ? 0 : std::min(instances.count, (internal::INSTANCE_BYTES - bytes) / instances.stride);
+  const UINT count = (instances.stride == 0) ? 0 : std::min(instances.count, (POINT_LIGHT_BYTES - bytes) / instances.stride);
   const bool copied = instances.buffer != nullptr && count != 0 && records.size() < internal::MAX_DRAWS;
-  // R-817 L1: a light draw not wholly in the copy (unreadable, past MAX_DRAWS or INSTANCE_BYTES) turns the cull off in
+  // R-817 L1: a light draw not wholly in the copy (unreadable, past MAX_DRAWS or POINT_LIGHT_BYTES) turns the cull off in
   // the frame that reads it.
   if (instances.count != 0 && (!copied || count < instances.count)) {
     lights.complete[lights.current] = false;
