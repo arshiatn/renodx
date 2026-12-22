@@ -58,6 +58,7 @@
 #include <optional>
 #include <random>
 #include <regex>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -1725,12 +1726,19 @@ static void TestCutOuts(const std::string& pack, const std::string& repo) {
               && SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, &pixel_shader)),
           "cut-outs: %s: no code", hash);
     if (!pixel_shader) continue;
-    // A vertex shader with this pixel shader's inputs, register for register: with their own types, or each a float (a zero's bits are
-    // every type's): the game's passes need one or the other.
+    // A vertex shader with this pixel shader's inputs, register for register: with their own types, the same with every input flat that
+    // shares its register with an integer, or each a float (a zero's bits are every type's): one of them is each game pass's.
     D3D11_SHADER_DESC shader_desc = {};
     reflection->GetDesc(&shader_desc);
     ComPtr<ID3D11VertexShader> vertex_shader;
-    for (const bool own_types : {true, false}) {
+    enum class Layout { OWN_TYPES, OWN_TYPES_FLAT, FLOATS };
+    for (const Layout layout : {Layout::OWN_TYPES, Layout::OWN_TYPES_FLAT, Layout::FLOATS}) {
+      std::set<UINT> integers;  // registers
+      for (UINT index = 0; layout == Layout::OWN_TYPES_FLAT && index < shader_desc.InputParameters; ++index) {
+        D3D11_SIGNATURE_PARAMETER_DESC input = {};
+        reflection->GetInputParameterDesc(index, &input);
+        if (input.ComponentType != D3D_REGISTER_COMPONENT_FLOAT32) integers.insert(input.Register);
+      }
       std::string members;
       std::string writes;
       std::vector<D3D11_SIGNATURE_PARAMETER_DESC> inputs;
@@ -1741,10 +1749,10 @@ static void TestCutOuts(const std::string& pack, const std::string& repo) {
         inputs.push_back(input);
         const int components = std::popcount(static_cast<uint32_t>(input.Mask));
         const char* type = "float";
-        if (own_types && input.ComponentType != D3D_REGISTER_COMPONENT_FLOAT32) {
+        if (layout != Layout::FLOATS && input.ComponentType != D3D_REGISTER_COMPONENT_FLOAT32) {
           type = (input.ComponentType == D3D_REGISTER_COMPONENT_UINT32) ? "uint" : "int";
         }
-        members += std::format("{}{} m{} : {}{};", type, components, index, input.SemanticName, input.SemanticIndex);
+        members += std::format("{}{}{} m{} : {}{};", integers.contains(input.Register) ? "nointerpolation " : "", type, components, index, input.SemanticName, input.SemanticIndex);
         if (input.SystemValueType == D3D_NAME_POSITION) {
           writes += std::format("o.m{} = float4(uv * float2(2, -2) + float2(-1, 1), 0.5, 1);", index);
         } else if (std::string_view(input.SemanticName) == "TEXCOORD" && input.SemanticIndex == row.uv && components >= 2) {
