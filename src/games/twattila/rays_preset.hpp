@@ -53,7 +53,11 @@ inline const Values RAYS_PRESET = {
     {"light_bounce_strength", 1.f},
     {"RayTracedLightBounceRays", 1.f},
     {"RayTracedLightBounceResolution", 0.f},
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    {"RayTracedLightBounceRange", 1000.f},  // [NV: RTXPT RTGI.hlsl:108 TMax]: past a ray's end the open sky is seen
+#else
     {"RayTracedLightBounceRange", 50.f},
+#endif
     {"PathTracingBounces", 1.f},
     {"RayTracedReflections", 1.f},
     {"RayTracedReflectionSamples", 1.f},
