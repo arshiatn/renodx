@@ -4405,7 +4405,7 @@ void ConfigureAddon() {
         .default_value = FORMATION_SORT_ROW_DEFAULT,
         .label = "Faster Formation Sorting (restart)",
         .tooltip = "Finds each soldier's place in the formation faster. Same places.\n"
-                   "+ Big battles keep up their speed better. - No more fps; not measured in the game yet.",
+                   "+ Big battles keep up their speed better. - No fps gain; not measured in the game yet.",
         .plugin_row = PluginRow::FORMATION_SORT,
         .restart_switch = twattila::attila64_plugin_link::RestartSwitch::FORMATION_SORT,
     });
