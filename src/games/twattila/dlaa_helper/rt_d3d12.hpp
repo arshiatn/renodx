@@ -490,8 +490,10 @@
 #include "rt_nrd_finish_BOUNCE_SH_NO_REJITTER.h"  // dxc -Fh (build.ps1)
 #include "rt_nrd_finish_BOUNCE_SH_WINDOW.h"       // dxc -Fh (build.ps1)
 #endif
-#include "rt_burn.h"     // dxc -Fh (build.ps1, recorder builds)
-#include "rt_moments.h"  // dxc -Fh (build.ps1, recorder builds)
+#include "rt_burn.h"          // dxc -Fh (build.ps1, recorder builds)
+#include "rt_compact_drop.h"  // dxc -Fh (build.ps1, recorder builds)
+#include "rt_drop.h"          // dxc -Fh (build.ps1, recorder builds)
+#include "rt_moments.h"       // dxc -Fh (build.ps1, recorder builds)
 #define RENODX_RECORDER 1
 #endif
 
@@ -2159,6 +2161,60 @@ class RtScene12 {
 #endif
     const Clock::time_point pipelines_made = Clock::now();
 #if defined(RENODX_RECORDER)
+    if (const DWORD length = GetEnvironmentVariableA("RENODX_TW_REF_DROP", nullptr, 0); length != 0) {
+      drop_.asked.resize(length);
+      drop_.asked.resize(GetEnvironmentVariableA("RENODX_TW_REF_DROP", drop_.asked.data(), length));
+      bool known = !drop_.asked.empty();
+      for (const auto part : std::views::split(std::string_view(drop_.asked), '+')) {
+        const std::string term(part.begin(), part.end());
+        const size_t colon = std::min(term.find(':'), term.size());
+        const std::string_view kind = std::string_view(term).substr(0, colon);
+        const char* values = term.c_str() + std::min(colon + 1, term.size());
+        std::array<float, 6> numbers = {};
+        size_t count = 0;
+        const char* rest = values;
+        if (kind == "mask") {
+          char* end = nullptr;
+          drop_.masks |= std::strtoul(values, &end, 16);
+          rest = end;
+          count = (end != values && drop_.masks <= 0xFF) ? 1 : 0;
+        } else {
+          while (count < numbers.size()) {
+            char* end = nullptr;
+            numbers[count] = std::strtof(rest, &end);
+            if (end == rest || !std::isfinite(numbers[count])) break;
+            ++count;
+            rest = end;
+            if (*rest != ',') break;
+            ++rest;
+          }
+        }
+        known = known && *rest == '\0';
+        if (kind == "box" && count == 6) {
+          drop_.box = {numbers[0], numbers[1], numbers[2], 0.f, numbers[3], numbers[4], numbers[5], 0.f};
+          drop_.modes |= SceneDrop::BOX;
+        } else if (kind == "outside" && count == 1 && numbers[0] >= 0.f) {
+          drop_.outside = numbers[0];
+          drop_.modes |= SceneDrop::OUTSIDE;
+        } else if (kind == "far" && count == 1 && numbers[0] >= 0.f) {
+          drop_.metres = numbers[0];
+          drop_.modes |= SceneDrop::FAR_OFF;
+        } else if (kind != "mask" || count != 1) {
+          known = false;
+        }
+      }
+      // Its room for the most instances at once: made here, so no request of a timed run makes any.
+      drop_.on = known && MakePso(RT_DROP, sizeof(RT_DROP), &drop_.pipeline) && MakePso(RT_COMPACT_DROP, sizeof(RT_COMPACT_DROP), &drop_.compact_pipeline);
+      if (drop_.on) {
+        drop_.state = Buffer(SceneDrop::STATE_BYTES, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+        drop_.instances = Buffer(uint64_t{MAX_INSTANCES} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC), D3D12_HEAP_TYPE_DEFAULT,
+                                 D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+        drop_.readback = Buffer(SLOTS * SceneDrop::COUNT_BYTES, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+        drop_.on = drop_.state && drop_.instances && drop_.readback
+                   && SUCCEEDED(drop_.readback->Map(0, nullptr, reinterpret_cast<void**>(&drop_.readback_data)));
+      }
+      if (!drop_.on) drop_.refused = "not a list of mask:<hex>, box:<6 numbers>, outside:<c>, far:<metres> joined by +, or no room for it";
+    }
     PlayStamp("pipelines");
 #endif
     std::string gpu_baker = "no micromaps";
@@ -10231,6 +10287,16 @@ class RtScene12 {
       if (slot.placed_value > newest && slot.placed_value <= completed) {
         newest = slot.placed_value;
         placed_written_ = slot.left_out_data[LEFT_OUT_BYTES / 4];
+#if defined(RENODX_RECORDER)
+        if (drop_.on) {
+          const std::string before = drop_.Counts();
+          std::memcpy(drop_.counts.data(), drop_.readback_data + ((&slot - slots_.data()) * drop_.counts.size()), sizeof(drop_.counts));
+          if (const std::string now = drop_.Counts(); now != before && drop_.lines < SceneDrop::LINES) {
+            ++drop_.lines;
+            slow_report_ += std::format("{}[TW ray tracing] RENODX_TW_REF_DROP '{}': {}.", (slow_report_.empty() ? "" : "\n"), drop_.asked, now);
+          }
+        }
+#endif
 #if defined(TRACE_WAIT_OFF)
         placed_taken_trace_ = slot.placed_trace;
 #endif
@@ -11295,6 +11361,10 @@ class RtScene12 {
         grass_hits = std::format("  \"grass_hits\": {{{}}},\n  \"first_hits\": {},\n  \"first_hits_off_pixel\": {},\n", grass_hits,
                                  counted(REF_STATE_FIRST_HITS) / std::max<uint64_t>(slices, 1), counted(REF_STATE_FIRST_HITS + 2) / std::max<uint64_t>(slices, 1));
       }
+      std::string dropped = "  \"drop\": \"\",\n";
+#if defined(RENODX_RECORDER)
+      if (!drop_.asked.empty()) dropped = std::format("  \"drop\": \"{}\",\n  \"dropped\": {},\n", drop_.asked, drop_.Counts());
+#endif
       std::string settings;
       for (const uint32_t word : run.frozen_settings) settings += std::format("{}{}", settings.empty() ? "" : ", ", word);
       PathConstants paths = {};
@@ -11305,7 +11375,7 @@ class RtScene12 {
           "{{\n  \"suite\": \"ref1\",\n  \"effect\": \"{}\",\n  \"variant\": \"{}\",\n  \"scale\": {},\n"
           "  \"sharc_scene_scale\": {},\n"
           "  \"direct\": {},\n  \"light_disk\": {},\n  \"light_set\": \"{}\",\n  \"candidate\": \"{}\",\n  \"cap_census\": {},\n  \"census_built\": \"{}\",\n"
-          "  \"mask\": \"{}\",\n  \"grass_albedo\": \"guessed\",\n{}"
+          "  \"mask\": \"{}\",\n  \"grass_albedo\": \"guessed\",\n{}{}"
           "  \"break\": \"{}\",\n  \"inside\": \"{}\",\n  \"furnace\": [{}, {}],\n"
           "  \"samples\": {{\"slice\": {}, \"total\": {}, \"groups\": {}, \"per_group\": {}}},\n"
           "  \"settle\": {},\n  \"frames\": {},\n  \"batch\": {},\n"
@@ -11319,7 +11389,7 @@ class RtScene12 {
           run.frozen_sharc_scene_scale, run.direct, run.light_disk, (run.effect != ReferenceEffect::REFLECT) ? REF_LIGHT_SET
                                                                              : (!run.light ? "none" : (((paths.flags & PATH_REFLECT_ENVIRONMENT) != 0) ? REF_LIGHT_SET_ENVIRONMENT : REF_LIGHT_SET)),
           REF_CANDIDATES[(run.effect == ReferenceEffect::PATHS) ? run.candidate : (run.light ? REF_SOURCE_REFLECTION : REF_SOURCE_SPECULAR_OCCLUSION)],
-          REF_AUX_CENSUS == "cap", REF_AUX_CENSUS, REF_MASKS[std::max(run.mask_mode, 1u)], grass_hits, REF_BREAKS[run.code_break],
+          REF_AUX_CENSUS == "cap", REF_AUX_CENSUS, REF_MASKS[std::max(run.mask_mode, 1u)], grass_hits, dropped, REF_BREAKS[run.code_break],
           (REF_INSIDE_MODES[run.inside_mode] == "dark") ? "dark" : "count", run.furnace[0], run.furnace[1],
           run.slice_samples, run.total_samples, run.groups, run.total_samples / run.groups, run.settle, run.frames,
           REF_BATCH, run.seed, run.grid[0], run.grid[1], run.freeze_frame, settings, paths.flags,
@@ -11344,6 +11414,14 @@ class RtScene12 {
     if (call.kind == ReferenceKind::TRACE) {
       run.trace_settings = *call.settings;
       if (run.phase != ReferencePhase::WINDOW && run.phase != ReferencePhase::SLICES) return;
+#if defined(RENODX_RECORDER)
+      // A drop list not applied would read as one that changes nothing.
+      if (!drop_.asked.empty() && !drop_.applied) {
+        run.phase = ReferencePhase::OFF;
+        slow_report_ += "\n[TW reference] RENODX_TW_REF_DROP not applied to its scene: off";
+        return;
+      }
+#endif
       // The scene digest (B2): the TLAS's instance descs and the records (REF_DIGEST, on the GPU), the meshes on the CPU
       // (order-free sums: unordered_map's order is no scene's).
       uint32_t sum = 0;
@@ -12796,10 +12874,15 @@ class RtScene12 {
     const auto cutoff_of = [own_cutoff, own_cutoff_flags](uint32_t flags) {
       return (((flags | own_cutoff_flags) & dlaa_bridge::RT_OWN_CUTOFF) != 0) ? own_cutoff : LEAF_ALPHA_CUTOFF;
     };
+#if defined(RENODX_RECORDER)
+    const bool drops_far = drop_.FarOff();  // the drop tool's distance: rt_compact marks, rt_sway leaves out
+#else
+    constexpr bool drops_far = false;
+#endif
     uint32_t sway_flags = 0;
     std::unordered_set<uint32_t> sway_rows;
     if (sway_pipeline_ && version >= 18
-        && (shared.rt_sway_range > 0.f || (shared.rt_flags & dlaa_bridge::RT_SWAY_IN_VIEW) != 0 || grass_range > 0.f || units_range != 0)
+        && (shared.rt_sway_range > 0.f || (shared.rt_flags & dlaa_bridge::RT_SWAY_IN_VIEW) != 0 || grass_range > 0.f || units_range != 0 || drops_far)
         && GrowBuffer(std::addressof(sway_arguments_), cluster_room_bytes_[3])
         && GrowBuffer(std::addressof(sway_lists_), cluster_room_bytes_[2])
         && GrowBuffer(std::addressof(sway_counts_), SWAY_COUNTS_BYTES)) {
@@ -13127,6 +13210,12 @@ class RtScene12 {
         auto& placement = placements[index];
         const uint32_t triangles = capture.vertex_count / 3;
         if (triangles == 0 || capture.first_vertex + capture.vertex_count > TRANSFER_VERTICES) continue;
+#if defined(RENODX_RECORDER)
+        if (drops_far && drop_.metres == 0.f && (capture.flags & dlaa_bridge::RT_SUN_ONLY) != 0) {
+          ++drop_.cards;
+          continue;
+        }
+#endif
         placement.masked = (capture.flags & dlaa_bridge::RT_FOLIAGE) != 0 && version >= 6 && atlas_;
         // The frame's units in this slot's turn of the records and pools (grass alpha-tested: its UVs at its triangles'
         // place in the slot's UVs, ATN 2026-10-28: blocky grass shadows).
@@ -13251,6 +13340,14 @@ class RtScene12 {
         list->ResourceBarrier(1, &to_arguments);
         Mark(list, L"compact");
         list->SetPipelineState(compact_pipeline_.Get());
+#if defined(RENODX_RECORDER)
+        if (drops_far) {
+          const std::array<float, 3> camera = CameraAt(shared.rt_view_projection);
+          const std::array<float, 4> drop_dispatch = {camera[0], camera[1], camera[2], drop_.metres};
+          list->SetPipelineState(drop_.compact_pipeline.Get());
+          list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(drop_dispatch.size()), drop_dispatch.data(), 0);
+        }
+#endif
         list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(compact_dispatch.size()), compact_dispatch.data(), 0);
         const uint64_t templates_address = templates_->GetGPUVirtualAddress();
         const std::array<uint32_t, 8> templates_dispatch = {
@@ -14575,6 +14672,32 @@ class RtScene12 {
       placed_recorded_ = true;
       const auto to_build = Transition(written, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
       list->ResourceBarrier(1, &to_build);
+#if defined(RENODX_RECORDER)
+      if (drop_.on) {
+        Mark(list, L"drop");
+        list->SetPipelineState(drop_.pipeline.Get());
+        list->SetComputeRootShaderResourceView(ROOT_SCENE, written->GetGPUVirtualAddress());
+        list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, drop_.instances->GetGPUVirtualAddress());
+        list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, drop_.state->GetGPUVirtualAddress());
+        const std::array<float, 3> camera = CameraAt(shared.rt_view_projection);
+        list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(drop_.box.size()), drop_.box.data(), 0);
+        list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(camera.size()), camera.data(), 16);
+        // rt_drop's DROP_CLEAR, DROP_TREES, DROP_WRITE.
+        for (const auto& [mode, threads] : {std::pair{0u, SceneDrop::STATE_BYTES / 16}, std::pair{1u, drops_far ? place_end : 0u}, std::pair{2u, place_end}}) {
+          if (threads == 0) continue;
+          const std::array<uint32_t, 6> drop_dispatch = {mode | drop_.modes, place_end, instance_count, drop_.masks, std::bit_cast<uint32_t>(drop_.metres),
+                                                         std::bit_cast<uint32_t>(drop_.outside)};
+          list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(drop_dispatch.size()), drop_dispatch.data(), 0);
+          list->Dispatch((threads + 63) / 64, 1, 1);
+          list->ResourceBarrier(1, &uav_barrier);
+        }
+        const std::array<D3D12_RESOURCE_BARRIER, 2> dropped = {
+            Transition(drop_.instances.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE),
+            Transition(drop_.state.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE)};
+        list->ResourceBarrier(static_cast<UINT>(dropped.size()), dropped.data());
+        list->CopyBufferRegion(drop_.readback.Get(), slot_index * SceneDrop::COUNT_BYTES, drop_.state.Get(), 0, SceneDrop::COUNT_BYTES);
+      }
+#endif
       list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
       // Unused root descriptors still point at a buffer.
       list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot->table->GetGPUVirtualAddress());
@@ -14584,7 +14707,20 @@ class RtScene12 {
       instance_descs = written->GetGPUVirtualAddress();
       tlas_instances = place_end;
       placed_last_ = 1 - placed_last_;
+#if defined(RENODX_RECORDER)
+      if (drop_.on) instance_descs = drop_.instances->GetGPUVirtualAddress();
+      drop_.applied = drop_.on;
+    } else {
+      drop_.applied = false;
+#endif
     }
+#if defined(RENODX_RECORDER)
+    if (!drop_.asked.empty() && !drop_.applied && !drop_.said) {
+      drop_.said = true;
+      slow_report_ += std::format("{}[TW ray tracing] RENODX_TW_REF_DROP '{}' refused: {}. Nothing is left out.", (slow_report_.empty() ? "" : "\n"), drop_.asked,
+                                  drop_.on ? "the scene is in areas (the partitioned TLAS), or no mesh is placed" : drop_.refused);
+    }
+#endif
     if (vertex_end != 0) {
       const auto vertices_written = Transition(vertex_buffer_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
       list->ResourceBarrier(1, &vertices_written);
@@ -17515,6 +17651,51 @@ class RtScene12 {
   static constexpr uint64_t READBACK_RAM_FREE = uint64_t{7} << 30;
   // The last trace's scene for its digest (Record): its CPU's descs, all its TLAS's, whether rt_place wrote them, the
   // smoke's desc, its slot.
+  // The drop tool (RENODX_TW_REF_DROP; rt_drop.cs_6_5.hlsl; R-2509, R-893 (c)): chosen instances left out of the scene for every
+  // pass, the reference's and the player's alike. A list joined by +:
+  // - mask:<hex>: the instances with one of these mask bits (rt_scene.hlsli), the CPU's own too (0x10: the swaying grass, one instance);
+  // - box:<x0>,<y0>,<z0>,<x1>,<y1>,<z1> and outside:<c>: the placed meshes whose place is in that box, or outside |ndc| <= c;
+  // - far:<metres>: the placed leaves and grass that far from the camera (their place's distance, never the depth along the view), each
+  //   tree's solids at its leaves' place, their swaying copies (rt_compact's SCENE_DROP; a cluster BLAS keeps its first cluster,
+  //   rt_sway); 0: the sun-only cards (far trees, sprite soldiers) too.
+  struct SceneDrop {
+    static constexpr uint32_t BOX = 16;  // rt_drop's DROP_*
+    static constexpr uint32_t OUTSIDE = 32;
+    static constexpr uint32_t FAR_OFF = 64;
+    static constexpr uint32_t STATE_BYTES = 64 + ((1u << 20) * 4);  // the counts, then the table
+    static constexpr uint32_t COUNT_BYTES = 64;
+    static constexpr uint32_t LINES = 16;
+    // Its counts: the instances before, after, then the left-out ones by their mask's bit (a swaying copy goes with its still one,
+    // counted there: grass_still or hidden).
+    static constexpr std::array<std::string_view, 9> KINDS = {"solids", "smoke", "leaves", "grass", "grass_swaying", "grass_still", "cut_outs", "other", "hidden"};
+    std::string asked;
+    std::string_view refused;  // why it is not on
+    bool on = false;
+    bool applied = false;  // this request
+    bool said = false;     // its refusal
+    uint32_t lines = 0;    // in the log so far: its counts where they changed
+    uint32_t modes = 0;
+    uint32_t masks = 0;
+    std::array<float, 8> box = {};  // two float4: low, high
+    float outside = 0.f;
+    float metres = 0.f;
+    uint32_t cards = 0;  // the sun-only captures left out so far
+    std::array<uint32_t, COUNT_BYTES / 4> counts = {};  // the newest finished request's
+    ComPtr<ID3D12PipelineState> pipeline;
+    ComPtr<ID3D12PipelineState> compact_pipeline;
+    ComPtr<ID3D12Resource> state;
+    ComPtr<ID3D12Resource> instances;  // the TLAS's list
+    ComPtr<ID3D12Resource> readback;   // a slot each
+    uint32_t* readback_data = nullptr;
+
+    [[nodiscard]] bool FarOff() const { return on && (modes & FAR_OFF) != 0; }
+    // meta.json's fields and the log's.
+    [[nodiscard]] std::string Counts() const {
+      std::string kinds;
+      for (size_t kind = 0; kind < KINDS.size(); ++kind) kinds += std::format(", \"{}\": {}", KINDS[kind], counts[kind + 2]);
+      return std::format("{{\"instances\": {}, \"built\": {}{}, \"sun_only_cards\": {}}}", counts[0], counts[1], kinds, cards);
+    }
+  };
   struct RecordedScene {
     uint32_t cpu_instances = 0;
     uint32_t tlas_instances = 0;
@@ -20222,6 +20403,7 @@ class RtScene12 {
   std::deque<std::shared_future<void>> recording_jobs_;  // its writer's jobs not yet waited for, oldest first (each waits for the one before)
   uint32_t recorded_vertex_end_ = 0;    // the last trace's vertices (Record)
   RecordedScene recorded_scene_;
+  SceneDrop drop_;
   Playback playback_;  // the player's loaded recording (LoadPlayback)
   std::vector<std::unique_ptr<ReadAheadFile>> read_ahead_;  // ReadAhead's files until LoadPlayback takes them
   // The resident's (rt_serve.h): its timestamps (ServeTiming), the list they are in and its first, the burn (SetBurn), the
