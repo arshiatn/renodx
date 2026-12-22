@@ -1294,6 +1294,7 @@
 - [x] 12-22 01:1x: R-2409: revision 3: NVIDIA's order works here and is the default: after the last water draw a second request goes to the helper from the water's real surface; the water is drawn once lit and once in full shadow, the traced shadow mixes the two. No shader patch, nothing one frame late, 183 MB with Ray Reconstruction at 4K (computed). First step: only the shadow in the sun's glitter on rivers and flat water; the sea comes with step A5. One fresh check runs; the ray mask bit 0x80 is free again Owner: coord.
 - [x] 12-22 01:1x: R-2380: two blind checks agree: RTX Remix's whole shipped set becomes the default (it can be built today; RTXPT's needs the hit materials first), and without Ray Reconstruction the cache is asked before the screen, as RTXPT and RTX Remix do. Price to know: when a light goes out, the bounced light needs up to 694 frames to follow (74 with RTXPT's 10 frames, a mix nobody ships). Revision 3 is being written Owner: coord.
 - [x] 12-22 01:1x: R-2383: the shaders are final (RTXPT's own files and store, proven by calculation); two bars of the test get stricter, then it merges Owner: coord.
+- [x] 12-22 01:1x: R-2378: review of the fix round: MERGE for the first half (no MUST), being merged into the joint build; the second half is being coded (the rule for rays through leaves becomes NVIDIA's: one leaf draw in four goes through) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
