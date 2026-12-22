@@ -3,16 +3,36 @@
 ## Next release: notes draft
 
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
+- Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
+  Textures and NVIDIA Reflex on, Balanced ReSTIR Light Basic, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Light
+  Bounce Range 1000 m (was 50 m), Water Caustics 0.5 (was 1), Ray-Traced Shadow Softness.
+  Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
+- Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
+- Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
+  (ReSTIR GI): they need it. The Light row also stays grey while Path-Traced Torch Light is on (64-bit).
+- Changed: Reset and a first start give the traced Light Bounce Rays 1, Range 1000 m, Resolution Full and Path Tracing
+  Bounces 1.
+- Fixed: **Gamma Correction** on an SDR monitor shows the gamma 2.2 look in every Rendering Mode. Its dark tones came out too
+  light there.
+- Needs Windows 10 (version 1607) or newer; DLSS Frame Generation needs Windows 10 version 2004 or newer.
+- 64-bit: untick **Waving flags** in the start window for full ray tracing. With it on, flags, props and (with
+  1212 AD) buildings are missing in the rays, and flags and props smear with DLSS, FSR, XeSS and TAA. The add-on warns of the
+  smearing at the top of General.
+- 64-bit: **FrameBridge** (another author's upscaling and frame generation, Steam Workshop) and this mod's DLSS, FSR, XeSS and
+  Frame Generation do the same job and clash. With our helper installed the add-on switches FrameBridge off from the next
+  start.
+- Bug reports: turn **Log Details** on (Ray Tracing, More Options), close the game, start it again, play until it happens, then
+  send `ReShade.log` and `renodx-tw-dlaa64.log`. Switched on while the game runs, part of the log is missing.
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
-## Dev, bounce light's check (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+## Dev, bounce light's check (2026-12-22; 64-bit; built only, not installed, not run in game)
 
 - Changed: the **RT/PT** button sets **Balanced ReSTIR Light** to Ray Traced, as RTX Remix does at its High and Ultra
   quality: bounce light right beside objects is no longer a little dark. In one heavy 4K test battle it took 1.01 ms
   where Basic took 0.75 ms. Your saved choice stays: press RT/PT again, or pick it under Global Illumination's More Options.
 
-## Dev, Ray Reconstruction on water (2026-12-22; built only, not stamped, not installed, not run in game)
+## Dev, Ray Reconstruction on water (2026-12-22; built only, not installed, not run in game)
 
 - Fixed (64-bit): without ray-traced water reflections, **Ray Reconstruction** was told the ground under the water where
   the picture shows the water. It now gets the water's surface, and how far away the things in its reflections are.
@@ -25,7 +45,7 @@
 - Fixed (64-bit): with **Reflection Denoiser** and without Ray Reconstruction, reflections on water and armour swam and
   went soft while the camera moved.
 
-## Dev, Windows HDR switched in game (2026-12-21; 64-bit; built only, not stamped, not installed, not run in game)
+## Dev, Windows HDR switched in game (2026-12-21; 64-bit; built only, not installed, not run in game)
 
 - Fixed: **Output** follows Windows HDR and the display while the game runs. HDR switched on or off, or the window moved
   to another display, took effect only after a restart; with HDR switched off the colours were wrong until then.
@@ -34,7 +54,7 @@
 - **Peak**'s Reset value follows the display too. Your Peak stays as it is.
 - ReShade compiles your effects again at each such change (it does so for every change of the colour space).
 
-## Dev, CPU page (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+## Dev, CPU page (2026-12-22; 64-bit; built only, not installed, not run in game)
 
 - New: **Fewer Draw List Writes** and **Faster Billboard Count**, both on: a little less CPU time in battles, same
   results. Measured in test programs only so far. Each needs Faster Game CPU Code and a restart.
@@ -48,16 +68,16 @@
 - New, off until measured in the game, all with the same picture and battle results: **Early Soldier Sort**, **Load
   Soldiers Ahead**, **Faster Soldier Part Copy** and **Battle Step First**. Each needs a restart.
 
-## Dev, latency markers (2026-12-22; built only, not stamped, not installed, not run in game)
+## Dev, latency markers (2026-12-22; built only, not installed, not run in game)
 
 - Changed: PC latency tools such as FrameView now get their markers on AMD and Intel cards too, and on NVIDIA cards
   Reflex's flash square also works without frame generation.
 
-## Dev, sharpness (2026-12-22; 32-bit; built only, not stamped, not installed, not run in game)
+## Dev, sharpness (2026-12-22; 32-bit; built only, not installed, not run in game)
 
 - Fixed: **DLSS Sharpness** did nothing with the scRGB output in 32-bit Attila. Now it sharpens there too.
 
-## Dev, ambient light (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+## Dev, ambient light (2026-12-22; 64-bit; built only, not installed, not run in game)
 
 - Changed: **Ray-Traced Light Bounce Range** is 1000 m, NVIDIA's value, and goes up to it (50 m before). A preset saved at
   the old 50 m takes the new one once.
@@ -66,12 +86,12 @@
 - Changed: with Global Illumination off, our ambient occlusion darkens bright surfaces less than dark ones, as light that
   bounces in a corner does.
 
-## Dev, Ray Reconstruction on ropes and nets (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+## Dev, Ray Reconstruction on ropes and nets (2026-12-22; 64-bit; built only, not installed, not run in game)
 
 - Fixed: **Ray Reconstruction** was told the ground behind ropes and nets, with their own depth. It now gets their own
   surface.
 
-## Dev, Ray Tracing Denoiser NRD (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+## Dev, Ray Tracing Denoiser NRD (2026-12-22; 64-bit; built only, not installed, not run in game)
 
 All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
 
@@ -85,12 +105,12 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   A saved value stays.
 - The add-on and its helper (renodx-tw-dlaa64.exe) belong together: replace both.
 
-## Dev, skin (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+## Dev, skin (2026-12-22; 64-bit; built only, not installed, not run in game)
 
 - Fixed: **Ray Reconstruction** and the ray-traced and path-traced light bounce took part of the soldiers' skin for water.
   Skin is now skin for both.
 
-## Dev, torches (2026-12-22; built only, not stamped, not installed, not run in game)
+## Dev, torches (2026-12-22; built only, not installed, not run in game)
 
 - Fixed: in night battles with very many torches the ray-traced torch shadows left some torches out before choosing the
   ones that matter most. Now every torch counts.
@@ -107,7 +127,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
 - Fixed: where two torch lights stand at one place, each now has its own ray-traced shadow. Before, both took the same
   one, so a few spots only the wider light reaches had no shadow.
 
-## Dev, object motion (2026-12-20; built only, not stamped, not installed, not run in game)
+## Dev, object motion (2026-12-20; built only, not installed, not run in game)
 
 - Fixed: **sails, ropes, flags and cloaks** now give DLSS, DLAA, FSR, XeSS and TAA their own movement. Until now only
   the camera's was known there, so they could smear.
@@ -121,14 +141,14 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
 - Fixed: **Two Shadow Cascades Under Rays** acts only where the rays really shadow the sun (it took effect without the
   helper or ray tracing too, and far shadows were missing then).
 
-## Dev, SDR bloom and Gamut Compression (2026-12-20; built only, not stamped, not installed, not run in game)
+## Dev, SDR bloom and Gamut Compression (2026-12-20; built only, not installed, not run in game)
 
 - Changed: in **Rendering Mode SDR** the bloom's glow is made and drawn with the game's own filters again (blocky and
   flickering around small bright lights, as in the game); the HDR modes keep the smoother ones.
 - Fixed: PsychoV31's **Gamut Compression** works between 0 and 1. Until now any value above 0 brought strong colours
   back the whole way. 0 and 1 (the default) look as before.
 
-## Dev, upscalers before tone mapping (2026-12-19; built only, not stamped, not installed, not run in game)
+## Dev, upscalers before tone mapping (2026-12-19; built only, not installed, not run in game)
 
 - Changed (64-bit): **DLSS, FSR and XeSS now run before bloom, exposure and tone mapping**, the place NVIDIA's guide
   asks for (until now only Ray Reconstruction did). The game's bloom and automatic exposure then read the finished
@@ -150,7 +170,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
 - Fixed: where DLSS cannot start (no nvngx_dlss.dll, an unsupported GPU or driver) FSR runs in its place. The log says
   why Ray Reconstruction does not run.
 
-## Dev, after a GPU reset (2026-12-19; built only, not stamped, not installed, not run in game)
+## Dev, after a GPU reset (2026-12-19; built only, not installed, not run in game)
 
 - Changed: **the mod never closes the game after a GPU reset.** When no picture comes back for 90 s, ReShade's log says
   once that the game may have to be closed by hand. (Until now the mod closed it then.)
@@ -160,7 +180,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
 - Grass Trace also logs which threads draw the grass and place the units; a log line says when a model has more than 8
   LODs (its farther ones keep the game's distances).
 
-## Dev, Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not stamped, not installed, not run in game)
+## Dev, Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not installed, not run in game)
 
 - New: **Ray-Traced AO Rate** has a third value, **Half Resolution (NVIDIA)** (`RayTracedAOQuarter` 2): NVIDIA's
   ray-traced AO (RTXPT), one ray for every 2 x 2 pixels from the scene's own surface directions, cleaned over
@@ -173,28 +193,28 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   less stay on the row) and goes up to NVIDIA's 200 m (was 10 m; older helpers stop at 100 m). Path-Traced AO looks
   as far for what blocks its sky (at most the Light Bounce's range).
 
-## Dev, campaign map ray ranges (2026-12-17; built only, not stamped, not installed, not run in game)
+## Dev, campaign map ray ranges (2026-12-17; built only, not installed, not run in game)
 
 - Fixed: on the campaign map the rays' AO and sky reach, the Light Bounce's range, the reflections' occlusion and the
   torches' shadow softness used battle metres in a world about 25 times smaller (so 6 m reached across whole cities).
   They now take the campaign's scale (0.04 units a metre, from the game's own pyramid models: campaign vs battle). FSR
   gets the campaign's unit too. Battles unchanged.
 
-## Dev, Radiance Cache Depth (2026-12-15; built only, not stamped, not installed, not run in game)
+## Dev, Radiance Cache Depth (2026-12-15; built only, not installed, not run in game)
 
 - New: **Radiance Cache Depth (Experimental)** (`RayTracedSharcDepth`; 2 / 3; default 2), with SHaRC Radiance Cache:
   3 passes SHaRC's learned light back one path step further (NVIDIA RTXPT's setting). In tests the same in early
   frames and mixed once settled; about 0.06 ms heavier at 4K on an RTX 5090. Needs the new helper; older helpers stay
   at 2.
 
-## Dev, Light Bounce under Ray Reconstruction (2026-12-13; built only, not stamped, not installed, not run in game)
+## Dev, Light Bounce under Ray Reconstruction (2026-12-13; built only, not installed, not run in game)
 
 - Changed: **Ray-Traced Light Bounce Resolution Half / Quarter under DLSS Ray Reconstruction** trace Full, as NVIDIA's
   Ray Reconstruction guide asks (a sample in every pixel): no Half / Quarter blocks expected (ATN's look check pending), Full's cost. Without Ray Reconstruction nothing
   changes. Half / Quarter stay for a look compare: ReShade.ini `[Total War] LightBounceResolutionUnderRR=1` (read once
   at the start).
 
-## Dev, sun shadows and light reuse (2026-12-12; built only, not stamped, not installed, not run in game)
+## Dev, sun shadows and light reuse (2026-12-12; built only, not installed, not run in game)
 
 - Changed: **sun shadows without Ray Reconstruction** (NRD SIGMA) take NVIDIA Falcor's spatio-temporal blue-noise
   masks (an option NRD's README names), on NRD-Sample's 4 frames: less flicker in still shots (-13 %), more fixed grain
@@ -207,7 +227,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
 - Credits: the blue-noise masks are NVIDIA Falcor's (Copyright (c) 2020 NVIDIA Corporation, BSD 3-Clause License; its
   text ships as `FALCOR_PAIRING_LICENSE.md`).
 
-## Dev, Bounce History Check and Faster AO (2026-12-11; built only, not stamped, not installed, not run in game)
+## Dev, Bounce History Check and Faster AO (2026-12-11; built only, not installed, not run in game)
 
 - New: **Bounce History Check (Experimental)** (`RayTracedBounceHistory`; Default / RTXDI / kajiya; default Default):
   how bounce light checks what it kept from past frames. RTXDI skips the check (faster); kajiya refreshes it (only
@@ -217,14 +237,14 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
 - New: **Faster AO (Experimental)** (`RayTracedFasterAo`; Off / On; default Off): the old, cheaper AO input: up to 4 ms
   faster in forests, slightly darker on sides and under objects. Shown only while NRD's AO runs (not with Path-Traced AO).
 
-## Dev, Balanced ReSTIR Light Basic by default (2026-12-11; built only, not stamped, not installed, not run in game)
+## Dev, Balanced ReSTIR Light Basic by default (2026-12-11; built only, not installed, not run in game)
 
 - Changed: Balanced ReSTIR Light (Experimental) is now Basic by default and in the RT/PT preset: Path Tracing's
   ReSTIR GI uses RTXDI's Basic bias correction. About 0.2 ms heavier. A row saved at Off is cleared once; a saved Raytraced stays.
 - Changed: add-ons without the Balanced ReSTIR Light row (Ryse, Shogun 2, R.U.S.E.) path trace with Basic too.
 - Unchanged: Ray Tracing Denoiser was already NRD by default in every add-on with this page; R.U.S.E. keeps Built-in.
 
-## Dev, Water Ray Reconstruction Guide (2026-12-11; built only, not stamped, not installed, not run in game)
+## Dev, Water Ray Reconstruction Guide (2026-12-11; built only, not installed, not run in game)
 
 - Changed (64-bit): with Ray-Traced Water Reflections on, Ray Reconstruction reads the water with NVIDIA's guide by
   default (brighter at grazing angles, as every other surface): the DLSS-RR integration guide's specular albedo
@@ -235,36 +255,36 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
 - Dev: with Faded, a traced frame (FrameTrace) writes the water's motion census, the water pixels by display pixels a
   frame.
 
-## Dev, Ray Reconstruction before tone mapping (2026-12-11; built only, not stamped, not installed, not run in game)
+## Dev, Ray Reconstruction before tone mapping (2026-12-11; built only, not installed, not run in game)
 
 - Changed: Denoise Before Tone Mapping (Experimental) is now on by default (64-bit): Ray Reconstruction cleans the
   scene's light before tone mapping, NVIDIA's order.
 
-## Dev, faster torch shadows (2026-12-08; built only, not stamped, not installed, not run in game)
+## Dev, faster torch shadows (2026-12-08; built only, not installed, not run in game)
 
 - Faster: Torch and Fire Shadows at Length 240 (the default) at 100% render scale and at DLSS Balanced, up to 1.6 ms at
   4K (RTX 5090), and at every Length at 100% render scale. The shadows look the same. Other render scales unchanged.
 
-## Dev, camera jumps (2026-12-04; built only, not stamped, not installed, not run in game)
+## Dev, camera jumps (2026-12-04; built only, not installed, not run in game)
 
 - Fixed: after a camera jump (a minimap click, a unit card, a settlement picked from a list), TAA, DLAA /
   DLSS, FSR, XeSS, Ray Reconstruction and frame generation start their history again, as their guides ask, instead of
   blending the old view into the first frames. Normal camera moves and pans are unchanged.
 
-## Dev, Sky Light Through Openings (2026-12-04; built only, not stamped, not installed, not run in game)
+## Dev, Sky Light Through Openings (2026-12-04; built only, not installed, not run in game)
 
 - New (64-bit): **Sky Light Through Openings (Experimental, off)**, under GT-VBAO after Auto Thickness: openings toward
   the bright sky let in more ambient light than openings toward the ground (GT-VBAO's open sectors weighted by the
   game's own ambient light in their direction; everything open: the game's ambient as before). Off: as before.
 
-## Dev, torch shadows under Ray Reconstruction (2026-11-28; built only, not stamped, not installed, not run in game)
+## Dev, torch shadows under Ray Reconstruction (2026-11-28; built only, not installed, not run in game)
 
 - Fixed: **torch and fire shadows under DLSS Ray Reconstruction with more than 1 ray a pixel** (Rays a Pixel) use
   white noise, as NVIDIA's Ray Reconstruction guide asks, instead of a screen-space pattern. At 1 ray a pixel and
   without Ray Reconstruction nothing changes.
 - New: **Torch Shadow Sampling**, with the torch rows: NVIDIA (default) or Gradient (the older pattern).
 
-## Dev, helper GPU crash dumps (2026-12-08; built only, not stamped, not installed, not run in game)
+## Dev, helper GPU crash dumps (2026-12-08; built only, not installed, not run in game)
 
 - New, for crash reports only (off by default, no setting): with the environment variable `RENODX_TW_AFTERMATH=1` the
   helper turns on NVIDIA Nsight Aftermath and writes `renodx-tw-dlaa64.nv-gpudmp` next to its log after a GPU crash.
@@ -273,7 +293,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   for NVIDIA Software Development Kits with its Nsight Aftermath supplement; that licence ships next to the DLL as
   `NSIGHT_AFTERMATH_LICENSE.txt`. The DLL is NVIDIA's, not covered by this mod's licence; no endorsement by NVIDIA.
 
-## Dev, 64-bit defaults from the 11-28 tests (2026-11-28; built only, not stamped, not installed, not run in game)
+## Dev, 64-bit defaults from the 11-28 tests (2026-11-28; built only, not installed, not run in game)
 
 - New (64-bit): Keep Render Core Free is on by default.
 - New (64-bit): Effects on All Cores (Experimental) is Automatic by default.
@@ -281,11 +301,11 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
 - New (64-bit): the update resets a saved Keep Render Core Free and Effects on All Cores once, so every preset gets
   the new defaults; set them again if you had chosen otherwise.
 
-## Dev, Denoise Before Tone Mapping on the game's scene (2026-11-28; built only, not stamped, not installed, not run in game)
+## Dev, Denoise Before Tone Mapping on the game's scene (2026-11-28; built only, not installed, not run in game)
 
 - Fixed: Denoise Before Tone Mapping (Experimental) did nothing in game; it now works at every render scale.
 
-## Dev, Fewer Constant Uploads on the 64-bit port (2026-11-27; built only, not stamped, not installed, not run in game)
+## Dev, Fewer Constant Uploads on the 64-bit port (2026-11-27; built only, not installed, not run in game)
 
 - New (64-bit): **Fewer Constant Uploads (Experimental, restart)** is on by default on the port (a saved Off is cleared
   once); ReShade.log once `[Total War] Fewer Constant Uploads: on.`. Fewer Driver Waits is hidden and off on the port.
@@ -294,7 +314,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   the row with 4 uploads a frame 172.6 / 165.8 against ReShade's own push 215.4 (F / R 0.801); with an upload at every
   one of the 540 draws 392.5 (F(540) / R 1.822). Not measured on AMD or Intel GPUs.
 
-## Dev, anti-aliasing on the linear picture in HDR (2026-11-26, 11-27; built only, not stamped, not installed, not run in game)
+## Dev, anti-aliasing on the linear picture in HDR (2026-11-26, 11-27; built only, not installed, not run in game)
 
 - Fixed: in the HDR modes, DLAA / DLSS, SMAA, CMAA2, FSR and XeSS take the tone mapper's picture as it is (linear), as
   their HDR inputs expect, not raised to 2.0 / 2.2 first: the darkest shadows keep their detail (no longer flushed to
@@ -304,7 +324,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   on the same frame: darks kept (not black, not grey), no tint (no purple), bright edges as bright as with DLSS K.
   SMAA and CMAA2: same darks as AA off. Ray Reconstruction: as the build before.
 
-## Dev, Denoise Before Tone Mapping below 100% (2026-11-27; built only, not stamped, not installed, not run in game)
+## Dev, Denoise Before Tone Mapping below 100% (2026-11-27; built only, not installed, not run in game)
 
 - New: Denoise Before Tone Mapping (Experimental) at every render scale: below 100% Ray Reconstruction upscales the lit
   scene before the tone mapper, which then draws at the display's size (the game's own viewport and scissor, cb12's
@@ -314,7 +334,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   mapper draw: Ray Reconstruction on the scene before it" and the tone mapper's draw at the display's viewport. By eye:
   the picture fills the screen (no corner, no zoom), bloom halos on their sources, the SSS Debug View still stretched.
 
-## Dev, Denoise Before Tone Mapping (2026-11-26; built only, not stamped, not installed, not run in game)
+## Dev, Denoise Before Tone Mapping (2026-11-26; built only, not installed, not run in game)
 
 - New: **Denoise Before Tone Mapping (Experimental, off)**, 64-bit only, in the anti-aliasing's More Options while Ray
   Reconstruction is on: Ray Reconstruction runs on the lit scene before the tone mapper (t00 / t09 / t10's scene, fed
@@ -328,7 +348,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   the scene before it"; the picture's darks, fire and an exposure change from shade to sun against the row off on the
   same paused frame; Frame Generation's HUD-less image (its Debug View 1) as bright as the picture.
 
-## Dev, The Dawnless Days support (2026-11-25; built only, not stamped, not installed, not run in game)
+## Dev, The Dawnless Days support (2026-11-25; built only, not installed, not run in game)
 
 - New: the add-on has twin rows for the shaders of The Dawnless Days (TDD 1.1.x, its shader pack v1.1.0), which
   rebuilds 37 of the game shaders the add-on hooks. `TDD_TWINS` in `addon.cpp` lists 36 of them with TDD's hash;
@@ -348,7 +368,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
 - A TDD release with other shader bytes needs `TDD_TWINS`, the 0xF80C6EEE MOTION_SHADERS row and the ocean's WARP
   check again (tools/tw/round_notes/mod_shaders/tdd_shaders.md).
 
-## Dev, 64-bit Attila engine plugin link (2026-11-25; built only, not stamped, not installed, not run in game)
+## Dev, 64-bit Attila engine plugin link (2026-11-25; built only, not installed, not run in game)
 
 - New: the 64-bit add-on finds the engine plugin's block (`renodx_attila64.dll` in `attila64\plugins\`,
   `attila64_plugin_link.hpp` Lookup) at the game's device, else at the first present, and logs once `[Total War] 64-bit
@@ -383,7 +403,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   unchanged`; ReShade.log `engine plugin ready, rows offered 0x3`; with the row on under ray-traced shadows, `pass kind
   N draws only into the sun's map` lines.
 
-## Dev, 64-bit Attila bring-up (2026-11-25; built only, not stamped, not installed, not run in game)
+## Dev, 64-bit Attila bring-up (2026-11-25; built only, not installed, not run in game)
 
 - New: the 64-bit add-on (`renodx-twattila.addon64`) runs under the 64-bit port of Attila (`attila64.exe`), HDR only.
   `ATTILA64` (a 64-bit build) keeps every port line inside `if constexpr`: the 32-bit add-on is unchanged (page dump
@@ -409,7 +429,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
 - Build: `cmake --build build --config Release --target renodx-twattila.addon64` (the port), `cmake --build build32
   --config Release --target renodx-twattila.addon32` (the 32-bit game).
 
-## Dev, Fewer Constant Uploads Off after a restart (2026-11-20; built only, not stamped, not installed, not run in game)
+## Dev, Fewer Constant Uploads Off after a restart (2026-11-20; built only, not installed, not run in game)
 
 - Fixed: **Fewer Constant Uploads** turned Off after On cost +47 ms a frame until the battle ended (batch 2b): ReShade's
   432 B push buffer, idle while the row was on, came back no longer renamed by NVIDIA's driver (one ~33 ms GPU wait a
@@ -419,7 +439,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
 - Debug: the map trace's room for native calls 6,144 -> 8,192 a frame (W3: ~6,330 map + unmap records a frame; 8 frames
   still fit the 65,536 cap).
 
-## Dev, Fewer Driver Waits (2026-11-20; built only, not stamped, not installed, not run in game)
+## Dev, Fewer Driver Waits (2026-11-20; built only, not installed, not run in game)
 
 - New row (Graphics (Experimental), **off** by default): **Fewer Driver Waits** (`buffer_pool.hpp`). The game's dynamic
   constant buffers go to the GPU through one ring of 256 KB pieces mapped NO_OVERWRITE and bound with D3D11.1 offsets,
@@ -454,7 +474,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   for <n> buffers." (the address space walk shared with the device's end line, device_end.hpp). For the vertex buffer
   ring's budget (32-bit games).
 
-## Dev, map trace v3 (2026-11-19; built only, not stamped, not installed, not run in game)
+## Dev, map trace v3 (2026-11-19; built only, not installed, not run in game)
 
 - New (debug, no row): the map trace (env `RENODX_TW_MAP_TRACE=<seconds after the first present>[,<frames>[,hash]]`,
   e.g. `95,12`) hooks the game's immediate context below ReShade for its frames only, through the context hooks
@@ -489,7 +509,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   (RENODX_TW_MAP_TRACE=95,12)" and "Context hooks: 17 d3d11.dll bodies hooked", both files' `native_hook=on` / `hook=on`,
   `first_drop_seq=-`, no WARNING line in the summary; then once with `,hash` for the content ids (its `hash_ms`).
 
-## Dev, Faster Game CPU Code: ready check and particle reloads (2026-11-18; built only, not stamped, not installed, not run in game)
+## Dev, Faster Game CPU Code: ready check and particle reloads (2026-11-18; built only, not installed, not run in game)
 
 - Faster: **Faster Game CPU Code** (on by default), Attila and Thrones of Britannia (Rome II has neither site), no new row:
   - **Ready check** (the stub at page +0x280): it ended with `pop ecx`, a 4-byte reload of a slot whose top byte a
@@ -508,7 +528,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
 - Debug: the soldier rounding site's stand-down names the Attila CPU Performance Fix's x87 fix when its bytes are there
   (Attila only, log wording).
 
-## Dev, Model Detail Distance at any time (2026-11-18; built only, not stamped, not installed, not run in game)
+## Dev, Model Detail Distance at any time (2026-11-18; built only, not installed, not run in game)
 
 - Faster: at **Model Detail Distance 1x** (the default) the game runs its own LOD code: the add-on's hook cost 0.3-0.9 ms
   summed over the worker threads in a WPR from its call count alone.
@@ -521,7 +541,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   log line; move the slider up in a battle: "object detail hooked" at once and trees and objects keep their detail farther
   away as before; back at 1x: the log line again.
 
-## Dev, Specular Occlusion with other rays (2026-11-18; built only, not stamped, not installed, not run in game)
+## Dev, Specular Occlusion with other rays (2026-11-18; built only, not installed, not run in game)
 
 - Changed: **Ray-Traced Specular Occlusion** works only with another ray-traced effect on (Ray-Traced Shadows, AO,
   Light Bounce or Path Tracing, Reflections, Fog Shadows); alone it is off and greyed out, the game's look as with the
@@ -531,7 +551,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   with each other row: the build before's settings; CONTROL the build before alone: all of it on).
 - Test (ATN): Specular Occlusion alone: greyed, no rays in the log, DLSS's usual model; with Ray-Traced Shadows on: as before.
 
-## Dev, Keep Render Core Free (2026-11-18; built only, not stamped, not installed, not run in game)
+## Dev, Keep Render Core Free (2026-11-18; built only, not installed, not run in game)
 
 - New: **Keep Render Core Free (Experimental, off)**, under Graphics (Experimental): the game's other threads are kept off
   the CPU core its render thread runs on (the core it used most over 64 presents in a row, core 0 only when no other
@@ -567,7 +587,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   18) quick through the probes with every result the game's, and the dump armed for 3 presents (once, at the third) and the early dump at 2^31. Source
   `test/tw_engine_code/stubs/probes.s`.
 
-## Dev, Faster Sweep Prefetch (2026-11-18; offline only, not stamped, not installed, not run in game)
+## Dev, Faster Sweep Prefetch (2026-11-18; offline only, not installed, not run in game)
 
 - New: **Faster Sweep Prefetch (Experimental, off)**, under Graphics (Experimental), the row after Faster Particle Prefetch, a row of its own: the
   render thread's per-frame sweep over the pending lists (Attila +0x1893290, Thrones of Britannia +0x19085f0; Rome II has none) asks the
@@ -585,7 +605,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   Code), 24.9 with the stub and this row (-27 % on top of the stub); lists of 5 to 8 children 187.6 / 52.7 / 35.6 (-32 %). Not measured in game.
   Test (ATN): stress with the row on against off; ReShade.log "Faster Sweep Prefetch: on"; keep it off if there is no gain.
 
-## Dev, Faster Game CPU Code: render list item pushes (2026-11-18; offline only, not stamped, not installed, not run in game)
+## Dev, Faster Game CPU Code: render list item pushes (2026-11-18; offline only, not installed, not run in game)
 
 - Faster: **Faster Game CPU Code** (on by default) has two more routines on Attila and Thrones of Britannia: the loops of the two
   render list builders that push each item's address into a vector (the game keeps the vector's size in memory and reloads
@@ -609,7 +629,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   render thread in a big battle (the loops were 0.5-0.7 ms in the recordings; the doubling copy and its page faults stay the
   game's).
 
-## Dev, Faster Effect Prefetch, Faster Emitter Prefetch and Faster Particle Prefetch (2026-11-17, 11-18; offline only, not stamped, not installed, not run in game)
+## Dev, Faster Effect Prefetch, Faster Emitter Prefetch and Faster Particle Prefetch (2026-11-17, 11-18; offline only, not installed, not run in game)
 
 - New: **Faster Particle Prefetch (Experimental, off)**, the row after Faster Emitter Prefetch, a row of its own: the game's particle
   writer finds the 24-byte table entry it writes each particle's vertices through about a thousand instructions before it first reads
@@ -631,7 +651,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   that the effect's list holds right then (checked against the list's size at that moment); every result the game's. Test
   (ATN): the same, ReShade.log "Faster Emitter Prefetch: on"; keep it off if there is no gain.
 
-## Dev, Faster Game CPU Code: sprite row builder (2026-11-17; offline only, not stamped, not installed, not run in game)
+## Dev, Faster Game CPU Code: sprite row builder (2026-11-17; offline only, not installed, not run in game)
 
 - Faster: **Faster Game CPU Code** (on by default) has one more routine on Attila and Thrones of Britannia: the sprite soldiers'
   row builder converts 20 floats to half floats with 20 calls; now four at a time with the game's own rounding, the
@@ -644,7 +664,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   single-call stub (73.5 for the game's code; the harness's own entry and copy cost is inside all three). Estimated:
   -0.4..-0.6 ms of the render thread in a big battle.
 
-## Dev, Faster Job Wake-Ups (2026-11-17; built only, not stamped, not installed, not run in game)
+## Dev, Faster Job Wake-Ups (2026-11-17; built only, not installed, not run in game)
 
 - New: **Faster Job Wake-Ups (Experimental, off)**, under Graphics (Experimental): when the game hands its helper threads
   new work, one sleeping helper wakes the others instead of the main thread waking all ~15 one by one (65 us a call,
@@ -659,7 +679,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   or the game quits. Bench: stress, night1, Constantinople, one WPR each (`SetEvent` under the main thread should drop by
   most of 2.5 ms).
 
-## Dev, tw1_ and shared rounds (2026-11-17; built only, not stamped, not installed, not run in game)
+## Dev, tw1_ and shared rounds (2026-11-17; built only, not installed, not run in game)
 
 - New: **Path-Traced Reflection Occlusion** (on, slider 0..1): with Path-Traced Ambient, reflections darken where
   something blocks the sky, so there's no bright sky in dark corners. 0: off. Part I: 1 = the reflection x the rays'
@@ -675,7 +695,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   (ATN: the LOD bias for everything on in every game; on by default already). The bias's level (Matched / Sharper /
   Sharpest) stays yours; the row set off by hand stays off until a preset is pressed.
 
-## Dev, tw1_ and shared rounds (2026-11-16; built only, not stamped, not installed, not run in game)
+## Dev, tw1_ and shared rounds (2026-11-16; built only, not installed, not run in game)
 
 - New: **Sharp Ray-Traced Reflections** (Experimental, off): the game's blur stays on top of the rays' reflection,
   without its roughness step. `tw_thrones_ssr` part H: off = 0 apart; on, the blur taps reach ±0.9 texels instead of
@@ -692,7 +712,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   WH1 and Pharaoh. Scripted runs (RENODX_TW_SET) press one button as `<group>/<label>` (`page-presets/Reset`); a plain
   label still presses every button with it and now logs how many.
 
-## Dev, fix round (2026-11-16; built only, not stamped, not installed, not run in game)
+## Dev, fix round (2026-11-16; built only, not installed, not run in game)
 
 - Fixed: with **Ray-Traced Specular Occlusion** on, the reflections took the game's AO on top of the rays' occlusion
   (shiny armour and metal darkened twice in creases); now the rays' occlusion alone. Off, and with the game's MSAA:
@@ -703,7 +723,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
 - Test (ATN): Specular Occlusion on, a sunny battle with armoured units: armour creases a little brighter than in v164,
   no glowing edges; off: as before.
 
-## v164 (2026-11-16 05:0x; stamped and installed with renodx-tw-dlaa64.exe helper115, not run in game)
+## v164 (2026-11-16 05:0x; installed with renodx-tw-dlaa64.exe helper115, not run in game)
 
 - New: **Gamma Correction in every Rendering Mode** (the same row, on by default): the HDR modes show the game's gamma
   2.0 picture as a gamma 2.2 display does, as Rendering Mode SDR already did; lens flares are drawn in the frame's
@@ -718,7 +738,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
   gone; the game's LOD and grass values are no longer scaled again with the new device; a refused swap chain falls back
   to the game's own.
 
-## v163 (2026-11-15 13:5x; stamped and installed with renodx-tw-dlaa64.exe helper114, not run in game)
+## v163 (2026-11-15 13:5x; installed with renodx-tw-dlaa64.exe helper114, not run in game)
 
 - Tests only: `renodx_test_hooks.txt` next to the exe gives scripted runs their test settings when the game restarts
   itself through Steam; it is deleted at the first frame. Players: nothing changes.
@@ -786,14 +806,14 @@ not at ATN's settings now get the same. All level B (WARP against the game's dum
   - Point lights' MSAA builds: the game's MSAA leaves no rays and no render scale. Won't get.
   - Parity table: `tools/tw/attila_gaps/parity_1114.md`.
 
-## v162 (2026-11-15, end-of-batch bench defaults; not stamped yet)
+## v162 (2026-11-15, end-of-batch bench defaults)
 
 - **Batched Unit Capture** and **Faster Render Lists** are on by default and no longer Experimental. End-of-batch
   Constantinople bench at 4K: Batched Unit Capture -1.0 to -2.1 ms a frame (+1.1 to +1.3 fps), the same picture
   (bit-exact on the hardware harness); Faster Render Lists -0.10 to -0.73 ms, the same results. A saved Off stays Off
   (Reset or a preset turns Batched Unit Capture on; Faster Render Lists stays outside the presets).
 
-## v161 (2026-11-15 08:00; stamped and installed with renodx-tw-dlaa64.exe helper114, not run in game)
+## v161 (2026-11-15 08:00; installed with renodx-tw-dlaa64.exe helper114, not run in game)
 
 - New: **Rays Replace Point Light Shadows (Experimental, off)**: with the game's point light shadows on (Shader Model
   4.1 / 5), torches and fires take their shadows from the rays where the game draws its own (32 builds; no trace drew
@@ -802,7 +822,7 @@ not at ATN's settings now get the same. All level B (WARP against the game's dum
   while its protection is off.
 - Output Auto takes Recommended (no VFX boost) once when Windows HDR comes on after a first start without HDR.
 
-## Dev, whole-frame check's code items (2026-11-14 afternoon; built only, not stamped, not installed, not run in game)
+## Dev, whole-frame check's code items (2026-11-14 afternoon; built only, not installed, not run in game)
 
 - New: **Two Shadow Cascades Under Rays (Experimental, off)**, under Shadows' More Options with ray-traced shadows. The
   game prepares its sun shadow maps in 2 cascades, as at Shadows Medium, instead of Max's 4 or High's 3 (Medium's own
@@ -830,7 +850,7 @@ not at ATN's settings now get the same. All level B (WARP against the game's dum
   ~1 ms a frame for the three ray requests), the rest the game's waiting passes and the add-on's inputs; none of the
   cuts (merging requests) keeps the picture.
 
-## v160 (2026-11-14 night: torch light from the Light Bounce, Lean ReSTIR Reuse; stamped and installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game)
+## v160 (2026-11-14 night: torch light from the Light Bounce, Lean ReSTIR Reuse; installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game)
 
 - Shared code moved / extended for the other TW games tonight (rt_core, rt_scene, graphics_page, engine_code, water,
   sun maps): page dump against v159: the three rows below only; the other changes are opt-in parameters.
@@ -853,7 +873,7 @@ not at ATN's settings now get the same. All level B (WARP against the game's dum
   helper112 gives helper110's picture byte for byte. Its shaders for these rows (`TORCHES_IN_BOUNCE`, `REUSE_LEAN`) are
   separate builds; the reservoirs, paths, SER, SHaRC and Reflection Reuse are untouched.
 
-## v159 (2026-11-13, night merges: GPU options, engine CPU code, grass / unit hooks; stamped and installed 22:59 with renodx-tw-dlaa64.exe helper110, not run in game)
+## v159 (2026-11-13, night merges: GPU options, engine CPU code, grass / unit hooks; installed 22:59 with renodx-tw-dlaa64.exe helper110, not run in game)
 
 - New: **Grass Ray Tracing Range (Experimental, off)** under More Options: grass farther than this leaves the ray tracing
   (swaying or still) and pixels past it trace without grass. Harness at 4K in a large field: ~0.45 ms a frame at 30 m,
@@ -892,7 +912,7 @@ not at ATN's settings now get the same. All level B (WARP against the game's dum
   dynamic resolution); Light Bounce Resolution Half / Quarter and RTAO Rate cover what can go lower.
 - Needs helper110 for the first two lines; with helper109 the rest stays.
 
-## v158 (2026-11-13, CPU round; stamped and installed 21:04 with renodx-tw-dlaa64.exe helper109, not run in game)
+## v158 (2026-11-13, CPU round; installed 21:04 with renodx-tw-dlaa64.exe helper109, not run in game)
 
 - Faster: **the helper keeps the plant sway's GPU buffers** (the RT/PT preset, or Swaying Shadows Range above 0 m or
   Off-Screen Sway off): helper107-108 made and freed three of them (16 MiB) every frame, in ATN's GPU recording ~1.3 ms
@@ -908,7 +928,7 @@ not at ATN's settings now get the same. All level B (WARP against the game's dum
   frame's first pack, every pass's items)" (v157 called it the shadow pass's).
 - Needs helper109 for the first line; with helper108 the rest stays.
 
-## v157 (2026-11-13; stamped and installed 19:55 with renodx-tw-dlaa64.exe helper108, not run in game)
+## v157 (2026-11-13; installed 19:55 with renodx-tw-dlaa64.exe helper108, not run in game)
 
 - Fixed: **Steady Torch Shadows (Experimental) without black dots**: with Ray Reconstruction its soft shadows sent each
   pixel's ray to the same point of the light every frame, a fixed pattern of lit and dark pixels nothing averages (Pharaoh's
@@ -919,7 +939,7 @@ not at ATN's settings now get the same. All level B (WARP against the game's dum
   DLL: nothing changes here while it stays.
 - Needs helper108; with helper107 both stay as in v156.
 
-## v156 (2026-11-13; stamped and installed 15:05 with renodx-tw-dlaa64.exe helper107, not run in game)
+## v156 (2026-11-13; installed 15:05 with renodx-tw-dlaa64.exe helper107, not run in game)
 
 - Fixed: **Path-Traced GI no longer changes with the camera** (Path Tracing with Path-Traced Ambient). A path that meets a
   surface the screen shows used to take the light the camera sees there, which holds the game's sun glint and sky shine
@@ -952,7 +972,7 @@ not at ATN's settings now get the same. All level B (WARP against the game's dum
   skipped; every other distance the game's; CONTROL Unit Detail 2x); `test/tw_indirect_counts`; page dump (`a r155final` against
   `a r155pre`): the two water rows' defaults and labels only.
 
-## v154 (2026-11-13; stamped and installed 12:05 with renodx-tw-dlaa64.exe helper106, not run in game)
+## v154 (2026-11-13; installed 12:05 with renodx-tw-dlaa64.exe helper106, not run in game)
 
 - New: **Steady Torch Shadows** (Experimental, off; shown with the torch rows): every light a pixel reaches is traced every
   frame with the same soft-shadow disk points, so torch shadows stop changing frame to frame under DLSS. Needs helper106.
@@ -961,19 +981,19 @@ not at ATN's settings now get the same. All level B (WARP against the game's dum
   GT-VBAO's rectangle at Ultra Performance; Thrones, Rome II, Troy and Warhammer I / II had the same gap.
 - Shared, no change here: still foliage (Pharaoh's campaign palms) leaves the sway rows out.
 
-## v153 (2026-11-13, after v152's install; stamped and installed 03:17, not run in game; renodx-tw-dlaa64.exe helper105 as in v152)
+## v153 (2026-11-13, after v152's install; installed 03:17, not run in game; renodx-tw-dlaa64.exe helper105 as in v152)
 
 - Shared with Pharaoh, no change here: the reflections' light copy for R16G16B16A16F light (Attila's is R11G11B10F), the frame
   trace's blend / vertex-input / instance options (off here), the smoke capture's quad form (Attila keeps its point form).
   Page dumps against v152: the build date only.
 
-## v152 (2026-11-12, after v151's install; stamped and installed, not run in game; renodx-tw-dlaa64.exe helper105 as in v151)
+## v152 (2026-11-12, after v151's install; installed, not run in game; renodx-tw-dlaa64.exe helper105 as in v151)
 
 - Fixed: the Graphics 2 of 2 test tooltips no longer have words in capitals ("GRASS", "SHADOWS", ...).
 - Shared with the other TW add-ons, no change here: the frame trace's options (Pharaoh's on-demand and 100% traces), the page's
   Bindings for games whose rays multiply the shadow maps, the Torch and Fire Light in Fog row shown only where something reads it.
 
-## v151 (2026-11-12, ATN's third list; stamped and installed, not run in game; renodx-tw-dlaa64.exe helper105)
+## v151 (2026-11-12, ATN's third list; installed, not run in game; renodx-tw-dlaa64.exe helper105)
 
 - **Torch and fire shadows: up to 128 lights** (bridge v31, helper104; Experimental rows, defaults as before): **Torch and Fire Shadow Lights** 32 / 64 / 128 (the nearest and brightest first) and **Torch and Fire Shadow Range** (metres from the camera, 0 any). Each 8 x 8 block of the screen traces the 32 lights that reach it most (the helper's `rt_lights` lists them below the light mask's pixels), so a burning city's far fires keep their shadows without each pixel tracing more. The light shaders match the drawn light within its block's list (`rt_local_lights.hlsli`). Harness: default and 125 lights PASS (trace 0.15 -> 0.19 ms, 29 -> 125 lights).
 - **Screen-space torch shadows:** a 32 option and their own range row (WARP test PASS: the pick within the range is the CPU's).
@@ -994,12 +1014,12 @@ not at ATN's settings now get the same. All level B (WARP against the game's dum
 - New: **Softer Water Reflections (Experimental, off)**, after Steadier Water Reflections (helper105, `RT_REFLECTIONS_WATER_POSITIONS`): the water's roughness guide at least 0.06 (Attila's guides give 0.03, Warhammer III's 0.01; Ray Reconstruction gets the same), past the reflections' mirror limit (0.05): water takes Samples' rays, a 3 x 3 filter and about 4.5 frames of history. That history's test reads last frame's water surface (copied at the reflections request), not the riverbed the frame's first request kept: two copies at the render size a frame (about 0.3 ms at 4K, not measured; 130 MB at 4K while on). Harness (still water): mean change a frame 0.0084 -> 0.0013, pixels a frame changing by more than 0.05: 1307 -> 0; a light change shows 92% of itself the next frame before, 20 / 35 / 56 / 77% after 1 / 2 / 4 / 8 frames with the row (the roughness without the copy: 89%, its history failed).
 - Fixed (2026-11-12, after the installed v151 copy; built only): **Graphics 2 of 2 tooltips without words in capitals** (GRASS, DISTANCES, SHADOWS, EFFECTS, CAMPAIGN, AUDIO, there since the section names became constants): `twattila/engine_tests.hpp`, shared by every Total War add-on. Keys and values unchanged.
 
-## v150 (2026-11-12, PsychoV35 in every game; built only, not stamped, not run in game; renodx-tw-dlaa64.exe helper103 as in v149)
+## v150 (2026-11-12, PsychoV35 in every game; built only, not run in game; renodx-tw-dlaa64.exe helper103 as in v149)
 
 - **Red line under Anti-Aliasing** (ATN: two players had no upscaler): "In-game Anti-Aliasing must be Off for DLSS, FSR, XeSS and Frame Generation." The game's MSAA leaves the depth multisampled, so the upscalers (and TAA / SMAA T2x) never start (`anti_aliasing.hpp`); one Texts field in `graphics_page.hpp`, every game with that page shows its own.
 - PsychoV35's pieces shared by every game: `ApplyPsychoV35` takes a game's own mid gray and contrast scale (defaults as before), Musa's file has SM3 forms (RUSE) behind `__SHADER_TARGET_MAJOR`; SM4+ the same code. No change in the picture here.
 
-## v149 (2026-11-12, ATN's list; stamped and installed, not run in game; renodx-tw-dlaa64.exe helper103 as in v148)
+## v149 (2026-11-12, ATN's list; installed, not run in game; renodx-tw-dlaa64.exe helper103 as in v148)
 
 - **PsychoV35 in every Recommended preset and Reset** (ATN; the SDR preset stays SDR). It is now **Musa's custom PsychoV35** (`twattila/psycho_test35.hlsli`, his file, only its include path changed) with **its own sliders** (`v35_*`, apart from V31's) in V31's order: Exposure, Highlights, Shadows, Contrast, Highlight Contrast, Shadow Contrast, Flare, Saturation / Purity, Dechroma, Highlight Roll-off, Gamut Compression, then "Fire too pink, too orange or too pale?", Highlight Saturation and **Hue Clip Emulation** (was Hue Clip; default 40). Anchored at mid gray (0.18) as V31; Highlight Roll-off 1 = Musa's compression 1.5. Rendering Mode label "HDR (PsychoV35)".
 - **Smoke Shadow Quality: Extreme and Maximum** above Ultra: 64 layers a sun ray, and room for 2x / 4x Ultra's smoke quads and streamed particles. ATN's siege log at Ultra: the particle stream was full every 10 s window (262,144 a frame on average), so which smoke got a shadow changed from frame to frame (flicker).
@@ -1046,7 +1066,7 @@ One fix and seven new rows, all Experimental and off: with them off the picture 
   - RTX 5090, 4K at 100%: Banners +0.08 ms, Coloured +0.60, Softer +0.53, Auto +0.73, torches 0.35 / 0.65 / 1.2 ms for 4 / 8 / 16 lights 40 m away (at most 1.4 ms close). Each row's memory is let go the first present it is off.
   - WARP `test/tw_screen_space_shadows` (x86 + amd64): every row off is today's march to the bit (and at 50% / 58% render scale), the game's targets and states back after each banner draw.
 
-Tests: every `test/tw_*` x86 / amd64 PASS (round v42 E); seven harness modes on the stamped helper103 pass. 14 add-ons built from 5255264b (x86 twattila, twrome2, twthronesofbritannia; x64 11).
+Tests: every `test/tw_*` x86 / amd64 PASS (round v42 E); seven harness modes on helper103 pass. 14 add-ons built from 5255264b (x86 twattila, twrome2, twthronesofbritannia; x64 11).
 
 ## v145 = players' v2.5.6 (2026-11-11, round v42 A; built, not run in game; renodx-tw-dlaa64.exe helper103, bridge v30: ship them together; RenoDX_Attila_v2.5.6_HDR_only.zip: the add-on alone)
 
@@ -1059,7 +1079,7 @@ v144 with Warhammer III v41's shared changes and helper. No row and no default c
 - **The Light Bounce's light copy** (`light_bounce.hpp`): only the texels its prepare reads (below 100% render scale the view's part; at 100% the whole texture, as before). WARP: the prepared light and geometry bit for bit the whole copy's in 12 cases.
 - Warhammer III's other v41 changes do nothing here: Sky as Bright as the Game's (no environment slot in Attila's sun draws), Texture LOD Bias on All Textures and Shadow Maps Under Rays (Warhammer III's rows; the trilinear samplers are tracked but never biased here), fog alone without Ray Reconstruction (its flag false), Terrain Without Waiting's wait (no tessellated terrain).
 
-Tests: `fg_bridge_test` on the stamped helper103 (RTX 5090, 1920 x 1080): DLSS 2x "2 frames presented", 6x "6 frames" (PresentMon 5.9 helper presents a frame), FSR asked for 6x "2.0 frames" (2.0), XeSS asked for 6x "2 frames" (2.0), 0: the window hidden. Harness on the stamped helper103: seven modes of Warhammer III v41's 178 again (default, smoke_quality_high, micromaps, banner_thin, bounces_1, far_cards_20, far_cards_48), all pass. tw_helper_lifetime and tw_fg_initialization x86 / amd64: PASS. Built: twattila, twrome2, twthronesofbritannia (x86).
+Tests: `fg_bridge_test` on helper103 (RTX 5090, 1920 x 1080): DLSS 2x "2 frames presented", 6x "6 frames" (PresentMon 5.9 helper presents a frame), FSR asked for 6x "2.0 frames" (2.0), XeSS asked for 6x "2 frames" (2.0), 0: the window hidden. Harness on helper103: seven modes of Warhammer III v41's 178 again (default, smoke_quality_high, micromaps, banner_thin, bounces_1, far_cards_20, far_cards_48), all pass. tw_helper_lifetime and tw_fg_initialization x86 / amd64: PASS. Built: twattila, twrome2, twthronesofbritannia (x86).
 
 ## v144 = players' v2.5.5 (2026-11-11, from ATN's test of v143; built, not run in game; renodx-tw-dlaa64.exe helper102, bridge v30: ship them together; RenoDX_Attila_v2.5.5_HDR_only.zip: the add-on alone; v2.5.3 and v2.5.4 were never released: v2.5.5 follows v2.5.2 and carries v142's and v143's changes)
 
@@ -1154,7 +1174,7 @@ The startup audio-setting worker is now cancelled and waited for through its act
 
 Build: `cmake --build --preset clang-x86-release --target renodx-twattila.addon32` (32-bit game).
 
-Download: https://github.com/arshiatn/renodx/releases (Nexus blocks the zip; Steam Workshop takes only the game's .pack
+Download: https://github.com/arshiatn/renodx/releases?q=twattila&expanded=true (Nexus blocks the zip; Steam Workshop takes only the game's .pack
 mods, not ReShade add-ons or the helper). Ray and path tracing: an upscaler (DLSS, FSR or XeSS) and NVIDIA RTX; fastest on
 RTX 40 and 50 with a current driver (DXR 1.2: their hardware speeds up Opacity Micromaps and Shader Execution Reordering).
 Experimental on AMD RX 6000 and newer and Intel Arc (DXR 1.1, the built-in denoisers, slower; never run on their drivers yet).
@@ -1444,7 +1464,7 @@ Only builds and the GPU harness (103 modes) after the last changes; parts of it 
 - **Double work removed**: no depth pyramid when ray-traced reflections take every pixel; the Light Bounce's depth levels only for
   its screen-space trace. RT reflections, GT-VBAO, RT / PT AO and RT Shadows were already replacing the game's passes.
 - **Log Details** (Ray Tracing > More Options, off): the statistics written every 10 s, their clocks and GPU queries, and a slow
-  frame every 10 s under RT Shadows are off unless asked for. Turn it on for bug reports.
+  frame every 10 s under RT Shadows are off unless asked for. For a bug report turn it on, then start the game again.
 - Water Caustics is not ray traced: an animated pattern on the river bed.
 
 ## v116 (2026-10-30; renodx-tw-dlaa64.exe helper59: ship them together)
