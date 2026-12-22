@@ -406,7 +406,16 @@ class HitTextures {
   void TestWorkerIdle() {
     if (!worker_.joinable()) return;
     std::unique_lock lock(worker_mutex_);
-    while (!buffers_there_ || !orders_.empty() || !let_go_.empty() || page_order_ || test_worker_busy_) test_worker_rests_.wait_for(lock, std::chrono::milliseconds(5));
+    // Awake at first (most of its work is short), then asleep, so that a full PC lets the worker run.
+    for (uint32_t tries = 0; !buffers_there_ || !orders_.empty() || !let_go_.empty() || page_order_ || test_worker_busy_; ++tries) {
+      if (tries < 2000) {
+        lock.unlock();
+        std::this_thread::yield();
+        lock.lock();
+      } else {
+        test_worker_rests_.wait_for(lock, std::chrono::milliseconds(5));
+      }
+    }
   }
   std::optional<double> test_seconds_;      // the policy's clock
   bool test_targets_ = false;               // each id's first mip from test_first_mip_ in place of the policy's

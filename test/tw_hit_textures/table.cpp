@@ -15,7 +15,8 @@
 //           each kind an event goes unused.
 //   probes  no memory for a probe of kind 0 or 1 in any of 6 lists: none that is answered is awaited, the probing ends.
 //   ahead   every use of the card in steps of 256 KiB: at most 4 chunks made in 160 lists, none made or let go of in the last 40.
-// table.exe [threads] [every so many of the rows] [from this row on] | table.exe row <number>: one row, list by list.
+// table.exe [threads] [every so many of the rows] [from this row on; after 0 without the probes and the chunks ahead] [only rows with
+// this event] | table.exe row <number>: one row, list by list.
 #include "../no_dialogs.hpp"
 
 #include <array>
@@ -478,7 +479,8 @@ constexpr std::array<const char*, EVENTS> EVENT_NAMES = {
     "nothing", "let go of", "let go of and drawn again", "its old size again", "another size", "an opacity source now", "written", "written in two lists", "written in six lists", "budget down", "budget up", "budget tight",
     "memory free", "memory short", "a list did not run", "a list lost", "others change", "others go", "a second large one", "a second small one", "a second one takes the budget", "no heap", "no heap three times",
     "half a heap", "new pages", "twenty others change all the time"};
-// How many changes each is that may leave a chunk without its texture (the crowd has room in the chunks there are).
+// How many changes each is that may leave a chunk without its texture (the crowd has room in the chunks there are; where the budget
+// binds it is one more, see Judge: its cuts hold both sizes for a while, and an opacity source takes the finest that fits then).
 constexpr std::array<uint32_t, EVENTS> WEIGHTS = {0, 1, 2, 1, 1, 1, 1, 1, 6, 1, 1, 1, 2, 1, 2, 1, 12, 1, 1, 1, 1, 1, 1, 1, 1, 0};
 constexpr uint32_t FIRST_LISTS = 4;
 constexpr uint32_t GAPS = 4;
@@ -753,7 +755,7 @@ std::string Judge(uint32_t number, uint32_t process, bool trace, uint32_t* chunk
     return ends;
   }
   // The update is an event of its own: whole in one list by the time its chunk comes, it goes over the texture and needs none.
-  const uint32_t events = WEIGHTS[row.first] + WEIGHTS[row.second] + (row.role == UPDATE ? 1 : 0);
+  const uint32_t events = WEIGHTS[row.first] + WEIGHTS[row.second] + (row.role == UPDATE ? 1 : 0) + ((row.Has(CROWD) && row.BudgetBinds()) ? 1 : 0);
   if (row.memory_short && played.unused > 2 * events) return "chunks let go of without a texture: " + std::to_string(played.unused);
   return "";
 }
@@ -816,6 +818,8 @@ int main(int count, char** arguments) {
   const uint32_t threads = (count > 1) ? static_cast<uint32_t>(std::strtoul(arguments[1], nullptr, 10)) : 4;
   const uint32_t every = (count > 2) ? static_cast<uint32_t>(std::strtoul(arguments[2], nullptr, 10)) : 1;
   const uint32_t from = (count > 3) ? static_cast<uint32_t>(std::strtoul(arguments[3], nullptr, 10)) : 0;
+  const uint32_t event = (count > 4) ? static_cast<uint32_t>(std::strtoul(arguments[4], nullptr, 10)) : EVENTS;
+  const uint32_t others = (from == 0 && event == EVENTS) ? PROBE_ROWS + AHEAD_ROWS : 0;
   const ULONGLONG started = GetTickCount64();
   std::mutex mutex;
   std::map<std::string, std::pair<uint32_t, std::string>> failures;  // the bar -> how often, the first
@@ -825,39 +829,45 @@ int main(int count, char** arguments) {
   std::vector<std::jthread> workers;
   for (uint32_t thread = 0; thread < threads; ++thread) {
     workers.emplace_back([&, thread] {
-      for (uint32_t number = next++; number < PROBE_ROWS + AHEAD_ROWS + ((ROWS - from) / every); number = next++) {
+      for (uint32_t number = next++; number < others + ((ROWS - from + every - 1) / every); number = next++) {
         std::string broken;
         std::string name;
         uint32_t chunks = 0;
-        try {
-          if (number < PROBE_ROWS) {
-            name = "probes " + std::to_string(number);
-            broken = Probes(number, process + thread);
-          } else if (number < PROBE_ROWS + AHEAD_ROWS) {
-            name = "ahead " + std::to_string(number - PROBE_ROWS);
-            broken = Ahead(number - PROBE_ROWS, process + thread);
-          } else {
-            const uint32_t row = from + ((number - PROBE_ROWS - AHEAD_ROWS) * every);
-            name = "row " + std::to_string(row) + ": " + Row(row).Name();
-            broken = Judge(row, process + thread, false, &chunks);
+        for (uint32_t tries = 0; tries < 20; ++tries) {
+          try {
+            if (number < std::min(others, PROBE_ROWS)) {
+              name = "probes " + std::to_string(number);
+              broken = Probes(number, process + thread);
+            } else if (number < others) {
+              name = "ahead " + std::to_string(number - PROBE_ROWS);
+              broken = Ahead(number - PROBE_ROWS, process + thread);
+            } else {
+              const uint32_t row = from + ((number - others) * every);
+              if (event != EVENTS && !Row(row).Has(static_cast<Event>(event))) break;
+              name = "row " + std::to_string(row) + ": " + Row(row).Name();
+              broken = Judge(row, process + thread, false, &chunks);
+            }
+            break;
+          } catch (const std::exception& error) {  // the PC's, such as no memory for a thread: again in a while
+            broken = std::string("not judged, ") + error.what();
+            std::this_thread::sleep_for(std::chrono::seconds(1));
           }
-        } catch (const std::exception& error) {  // the PC's, such as no memory for a thread: the row is not judged
-          broken = std::string("not judged, ") + error.what();
         }
+        if (name.empty()) continue;
         const std::scoped_lock lock(mutex);
         ++played;
         most_chunks = std::max(most_chunks, chunks);
         if (broken.empty()) continue;
         auto& [times, first] = failures[name.substr(0, name.find(' ')) + "s: " + broken.substr(0, broken.find_first_of("0123456789"))];
-        if (times++ == 0) {
-          first = name + " -> " + broken;
+        if (times++ < 6) {
+          first += "\n    " + name + " -> " + broken;
         }
       }
     });
   }
   workers.clear();
-  for (const auto& [bar, found] : failures) std::printf("  BAR FAILED in %u %s; first: %s\n", found.first, bar.c_str(), found.second.c_str());
-  std::printf("table: %u rows (%u of them the probes', %u the chunks' ahead), at most %u chunks made in one, %.1f s\ntable: %s\n", played, PROBE_ROWS, AHEAD_ROWS, most_chunks,
+  for (const auto& [bar, found] : failures) std::printf("  BAR FAILED in %u %s; the first: %s\n", found.first, bar.c_str(), found.second.c_str());
+  std::printf("table: %u rows (%u of them the probes' and the chunks' ahead), at most %u chunks made in one, %.1f s\ntable: %s\n", played, others, most_chunks,
               static_cast<double>(GetTickCount64() - started) / 1000., failures.empty() ? "PASS" : "FAIL");
   return failures.empty() ? 0 : 1;
 }
