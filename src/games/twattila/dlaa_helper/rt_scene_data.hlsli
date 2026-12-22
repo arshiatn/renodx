@@ -92,13 +92,13 @@ bool WriteTriangle(uint thread, uint3 vertex, bool part, uint source, uint norma
   return garbage;
 }
 
-// After the group's barrier: a left-out triangle's vertices empty (their w kept), once every triangle of the group sharing
-// them has read them.
-void StoreEmpty(uint3 vertex) {
-  const uint empty = 0x7FC00000u;
+// After the group's barrier: a left-out triangle's vertices at `at` (their w kept), once every triangle of the group sharing them
+// has read them. INACTIVE: out of the structure (NaN).
+static const uint3 INACTIVE = 0x7FC00000u;
+void StoreEmpty(uint3 vertex, uint3 at) {
   [unroll]
   for (uint corner = 0u; corner < 3u; ++corner) {
-    vertices_written.Store3(vertex[corner] * 16u, uint3(empty, empty, empty));
+    vertices_written.Store3(vertex[corner] * 16u, at);
   }
 }
 

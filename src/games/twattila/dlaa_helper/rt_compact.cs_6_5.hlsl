@@ -136,7 +136,7 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_GroupThreadID) {
   }
   AllMemoryBarrierWithGroupSync();  // the staged words and the vertices (StoreEmpty)
   if (left_out_triangle) {
-    StoreEmpty(vertex);
+    StoreEmpty(vertex, INACTIVE);
   }
   // Without the first triangle's none has any: the cluster its first thread marked left out.
   if (staged_slots[0] != NO_SLOT) {
