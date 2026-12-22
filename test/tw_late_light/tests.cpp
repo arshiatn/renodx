@@ -797,6 +797,60 @@ Result Blending(const Hooks& hooks = {}, size_t layers = 2) {
   return result;
 }
 
+// C4's two waters against the same blended draws into 32-bit floats: how far the light's format (each stored layer cut) puts the
+// game's own draw and the module's mix from them, in codes, and each pixel where those two lie more than 2 codes apart.
+// Told only: C4 judges.
+std::string BlendingAgainstFloats() {
+  constexpr std::array<WaterDraw, 2> BOTH = {{{RIVER, &sea}, {PLANE, &raft}}};
+  static const Texture occlusion = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE), tint = Make(WIDTH, HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE);
+  const auto got = Late(BOTH, Between);
+  const auto dark = Read<uint32_t>(late_light::internal::objects.dark.texture.Get());
+  const auto lit = Read<uint32_t>(late_light::internal::objects.light_copy.texture.Get());
+  const auto want = BetweenReference(BOTH, Between);
+  Fill(occlusion, tint, Between, true);
+  const Texture wide = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET);
+  Clear();
+  context->ClearRenderTargetView(wide.rtv.Get(), GROUND.data());
+  for (const auto& [index, mesh] : BOTH) {
+    BindGame(waters[index]);
+    BindMesh(*mesh);
+    const std::array<ID3D11RenderTargetView*, 4> targets = {nullptr, nullptr, nullptr, wide.rtv.Get()};
+    context->OMSetRenderTargets(4, targets.data(), scene.depth.dsv.Get());
+    context->PSSetShader(waters[index].whole_light.Get(), nullptr, 0);
+    BindShadow(occlusion.srv.Get(), tint.srv.Get());
+    context->DrawIndexedInstanced(static_cast<UINT>(mesh->indices.size()), 1, 0, 0, 0);
+  }
+  const auto exact = Read<std::array<float, 4>>(wide.texture.Get());
+  // A value's place among the codes, with its fraction; and a code's value.
+  const auto place = [](double value, int bits) {
+    const int exponent = std::ilogb(value);
+    return ((exponent + 15) + (std::ldexp(value, -exponent) - 1.0)) * (1 << bits);
+  };
+  const auto value = [](uint32_t code, int bits) { return std::ldexp(1.0 + (static_cast<double>(code & ((1u << bits) - 1u)) / (1 << bits)), static_cast<int>(code >> bits) - 15); };
+  double most_got = 0.0, most_want = 0.0;
+  size_t not_nearest = 0;
+  std::string far_pixels;
+  for (size_t at = 0; at < PIXELS; ++at) {
+    if (Codes(got[at], want[at]) == 0 && got[at] == lit[at]) continue;
+    const auto shares = Between(static_cast<UINT>(at % WIDTH), static_cast<UINT>(at / WIDTH));
+    for (int channel = 0; channel < 3; ++channel) {
+      const int bits = channel == 2 ? 5 : 6;
+      const auto code = [&](const std::vector<uint32_t>& picture) { return channel == 2 ? picture[at] >> 22 : (picture[at] >> (11 * channel)) & 0x7FFu; };
+      const double visibility = (shares[0] / 255.0) * (1.0 - (shares[static_cast<size_t>(channel) + 1] / 255.0));
+      const double truth = place(exact[at][static_cast<size_t>(channel)], bits);
+      const double mix = place((value(code(dark), bits) * (1.0 - visibility)) + (value(code(lit), bits) * visibility), bits);
+      most_got = std::max(most_got, std::abs(code(got) - truth));
+      most_want = std::max(most_want, std::abs(code(want) - truth));
+      not_nearest += std::abs(code(got) - mix) > 0.501 ? 1 : 0;
+      if (std::abs(static_cast<int>(code(got)) - static_cast<int>(code(want))) > 2) {
+        far_pixels += std::format("\n    pixel {} channel {}: 32-bit {:.2f}, the game's draw {}, the module {}; stored ends {} and {}, visibility {:.3f}, their exact mix {:.2f}", at, channel, truth,
+                                  code(want), code(got), code(dark), code(lit), visibility, mix);
+      }
+    }
+  }
+  return std::format("  from 32-bit floats at most: the game's own draw {:.2f} codes, the module {:.2f}; not the nearest code to the stored ends' mix: {}{}", most_want, most_got, not_nearest, far_pixels);
+}
+
 // C5: the surface drawn exactly where the dark draw wrote; its normal the triangle's within 0.1 degree on 99.9 %; water 2 m to
 // 2000 m away, at the origin and 1500 m from it. `near_wrong`: the share over 0.1 degree nearer than 15 m, in percent.
 Result Surface(const View& view, size_t water, std::array<double, 2> origin, const Hooks& hooks = {}, bool split = false) {
@@ -1402,6 +1456,7 @@ void Bars(std::span<const std::filesystem::path> dumps) {
   Report("C3", "a depth that takes no view", Over(FULL, {}, false), false);
   Report("C3", "a solid sheet 8 depth steps before the water", Thin(), false);
   Report("C4", "blending 0.7", Blending(), false);
+  std::printf("%s\n", BlendingAgainstFloats().c_str());
   Report("C4", "blending 0.7, one water", Blending({}, 1), false);
   for (const View& view : VIEWS) {
     for (const size_t water : {RIVER, PLANE}) {
