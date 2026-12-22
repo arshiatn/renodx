@@ -999,3 +999,5 @@ shaders' bytecode (when an addon keeps it). Found the sun shadow mask's cascade 
   generation: they smeared, because the game writes none past `r_MotionBlurMaxViewDist` (32 m). Raised while an AA mode is
   on, the game's value back with Off. The game's motion blur keeps its 32 m (blended hair and glass on moving objects past it
   may blur a little more). Cost: about 0.05 - 0.2 ms in crowds (an estimate, not measured).
+- The motion of soldiers and objects is kept in 16 bits (the game: 8): a crowd that stands still no longer shimmers while the
+  camera turns.

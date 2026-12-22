@@ -2293,6 +2293,16 @@ void ConfigureAddon() {
   // targets (half, quarter, ...: 2960x1665 -> 740x416, off by 1.78 / height): an exact match
   // left the sun shafts' quarter target 8-bit (clipped at white) at DLSS sizes like 77%.
   // Edit. added view cloning to avoid some textures/stuff getting destroyed.
+  // The objects' motion apart (R8G8 in the game, a signed square root: over 1 pixel off at 20 pixels a frame in 4K) in 16 bits, so
+  // that what stands still keeps the turning camera's motion [NV: DLSS Programming Guide 3.6.1: 16-bit or 32-bit vectors].
+  renodx::mods::swapchain::resource_upgrade_infos.push_back({
+      .old_format = reshade::api::format::r8g8_unorm,
+      .new_format = reshade::api::format::r16g16_unorm,
+      .use_resource_view_cloning = true,
+      .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
+      .aspect_ratio_tolerance = 0.030002723f,
+      .usage_include = reshade::api::resource_usage::render_target,
+  });
   for (auto format : {
            reshade::api::format::r8g8b8a8_typeless,
            reshade::api::format::r8g8b8a8_unorm,
