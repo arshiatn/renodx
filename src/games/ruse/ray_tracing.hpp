@@ -73,9 +73,6 @@ namespace ruse::ray_tracing {
 // drops a vertex past 200 km as garbage, its ray offsets and reaches are metres). Its camera and ranges take world units
 // times this: R.U.S.E.'s centimetres near 2e6 left every captured triangle out (run_rn3_rt_093315: no shadow traced).
 constexpr double HELPER_METRES = 0.01;
-// The rays' ambient range by default, metres: NVIDIA's [NV: RTXPT 1.9.0 SampleUI.h:365 AORadius] (rt_scene.hpp's
-// AMBIENT_RANGE_DEFAULT; 2 m before).
-constexpr float AMBIENT_RANGE_DEFAULT = 50.f;
 // GT-VBAO's radius and its samples' thickness, world units [OURS: the scene's scale, which the paper leaves to the scene
 // (Therrien et al. 2023): 20 m and 5 m, the hollows and slopes of terrain, ten times the rays'].
 constexpr float VBAO_RADIUS = 2000.f;
@@ -86,8 +83,7 @@ constexpr float BOUNCE_STRENGTH = 1.f;
 // centimetre; the T-run checks).
 constexpr float REFLECTION_REACH = 100000.f;
 constexpr float REFLECTION_THICKNESS = 500.f;
-// The rays' Light Bounce: a texel each BOUNCE_SCALE x BOUNCE_SCALE pixels, their reach past the first surface in metres
-// (the paths a texel: rt_core's default).
+// The rays' Light Bounce: a texel each BOUNCE_SCALE x BOUNCE_SCALE pixels, their reach past the first surface in metres.
 constexpr UINT BOUNCE_SCALE = 2;
 constexpr float BOUNCE_RANGE = 10.f;
 // After a frame without rays (the helper didn't trace, or no trace point) the next try this many frames on: the replay
@@ -112,8 +108,8 @@ struct State {
   uint32_t traced_bounce = 0;  // the Ground Light Bounce row's rays (restart; with the ground's): 1 rays, 2 path tracing
   bool traced_reflections = false;  // the Water Reflections row's rays (restart; with the ground's)
   float units_range = 0.f;  // the Units Ray Tracing Range row (live), metres; 0: every unit
-  float ambient_range = AMBIENT_RANGE_DEFAULT;  // the Ray-Traced AO Range row (live), metres
-  float vbao_exact = 0.f;  // the Exact Depth Samples row (live): 1 each GT-VBAO / GT-VBGI sample's depth at its own place
+  float ambient_range = twattila::rt_scene::AMBIENT_RANGE_DEFAULT;  // the Ray-Traced AO Range row (live), metres
+  float vbao_exact = 0.f;  // the Exact Depth Samples row (live): 1 each GT-VBAO sample's depth at its own place (GT-VBGI's always)
   // The Ground Debug View row (live): 0 off, 1 the ground mask's red, 2 our sun visibility, 3 the ground's occlusion.
   float debug_view = 0.f;
   // The Rays Replace Shadow Maps row (live): the rays in place of the game's shadow-map term; off, the darker of the two
@@ -521,7 +517,7 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
       }
     }
     if (made && (state.vbao || state.bounce)) {
-      const D3D11_BUFFER_DESC desc = {.ByteWidth = 32 * sizeof(float), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      const D3D11_BUFFER_DESC desc = {.ByteWidth = 36 * sizeof(float), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
       made = SUCCEEDED(proxy->CreateBuffer(&desc, nullptr, state.vbao_settings.ReleaseAndGetAddressOf()))
              && (!state.vbao || SUCCEEDED(proxy->CreateComputeShader(__ground_vbao.data(), __ground_vbao.size(), nullptr, state.vbao_shader.ReleaseAndGetAddressOf())));
     }
@@ -547,7 +543,7 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
              && SUCCEEDED(proxy->CreateShaderResourceView(state.guide_normal.proxy.Get(), nullptr, state.guide_views[1].ReleaseAndGetAddressOf()))
              && SUCCEEDED(proxy->CreateShaderResourceView(state.guide_water.proxy.Get(), nullptr, state.guide_views[2].ReleaseAndGetAddressOf()))
              && compute(__rt_guides, &state.guides_shader) && constants(44 * sizeof(float), &state.guide_settings)
-             && constants(12 * sizeof(float), &state.texel_settings);
+             && constants(16 * sizeof(float), &state.texel_settings);
     }
     if (made && state.traced_bounce != 0) {
       D3D11_TEXTURE2D_DESC desc = {
@@ -641,8 +637,9 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
   }
 
   // The camera: the camera pass's inverse view-projection (rows acting on column vectors) and its inverse. The helper's
-  // in metres (HELPER_METRES): the view-projection takes them (its x, y, z columns / the scale), the inverse gives them
-  // (its x, y, z rows x the scale), and so do Host::clip_relative's rows: a clip position's offset from the eye (the
+  // in metres (HELPER_METRES): the view-projection takes them and gives its w, the view depth, in them (its w column x the
+  // scale: NRD takes only a camera whose clip w is the view depth, nrd_d3d12.hpp RigidView), the inverse gives them (its
+  // x, y, z rows x the scale), and so do Host::clip_relative's rows: a clip position's offset from the eye (the
   // inverse's row less its w row x the eye), the eye below them. The water march's offset rows are the same in world units.
   // The helper's two matrices are the depth's as drawn (its positions from the depth's texel centres, its projections
   // onto the screen): clip x and y moved by `shift` x w, the scene draws' jitter (OnDraw) and D3D9's pixel centres, half
@@ -657,7 +654,7 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
       const size_t index = (row * 4) + column;
       const double moved = view_projection[index] + (row < 2 ? shift[row] * view_projection[12 + column] : 0.0);
       const double unmoved = inverse[index] - (column == 3 ? (shift[0] * inverse[row * 4]) + (shift[1] * inverse[(row * 4) + 1]) : 0.0);
-      camera.view_projection[index] = static_cast<float>(moved / (column < 3 ? HELPER_METRES : 1.0));
+      camera.view_projection[index] = static_cast<float>(moved * (column < 3 ? 1.0 : HELPER_METRES));
       camera.inverse_view_projection[index] = static_cast<float>(unmoved * (row < 3 ? HELPER_METRES : 1.0));
     }
   }
@@ -875,12 +872,14 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
   // (no frames to settle it). The bounce's light: this frame's clip to last frame's (c0-c3 x c4-c7, in doubles). Not
   // GT-VBAO under the paths' ambient.
   if (bouncing || (state.vbao && !rays_occlusion && !PathsReplaceAmbient())) {
-    std::array<float, 32> settings = {
+    std::array<float, 36> settings = {
         p00, p11, depth_scale, depth_offset, size[0], size[1], size[2], size[3], VBAO_RADIUS, VBAO_THICKNESS, static_cast<float>(bridge.enabled ? (bridge.frame % 64u) : 0u), BOUNCE_STRENGTH,
     };
     std::ranges::copy(to_previous, settings.begin() + 12);
     settings[28] = (rays_occlusion ? 2.f : (state.vbao ? 1.f : 0.f));
-    settings[29] = state.vbao_exact;
+    // The bounce always: at the nearest pixel's depth flat ground takes its own light for a neighbour's and glows.
+    settings[29] = (bouncing ? 1.f : state.vbao_exact);
+    std::ranges::copy(state.ambient_colour, settings.begin() + 32);
     context->UpdateSubresource(state.vbao_settings.Get(), 0, nullptr, settings.data(), 0, 0);
     context->CSSetConstantBuffers(0, 1, state.vbao_settings.GetAddressOf());
     if (bouncing) {
@@ -903,10 +902,11 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
     if (!rays_occlusion) {
       bounce_occlusion = ((state.occlusion_frame == bridge.frame) ? state.occlusion_view.Get() : nullptr);
     }
-    std::array<float, 12> texel_settings = {BOUNCE_STRENGTH};
+    std::array<float, 16> texel_settings = {BOUNCE_STRENGTH};
     const std::array<UINT, 8> counts = {bounce_width, bounce_height, BOUNCE_SCALE, bridge.width, (replaced ? 1u : 0u),
                                         (bounce_occlusion != nullptr ? 1u : 0u), bridge.height, 0u};
     std::memcpy(texel_settings.data() + 4, counts.data(), sizeof(counts));
+    std::ranges::copy(state.ambient_colour, texel_settings.begin() + 12);
     context->UpdateSubresource(state.texel_settings.Get(), 0, nullptr, texel_settings.data(), 0, 0);
     context->CSSetConstantBuffers(0, 1, state.texel_settings.GetAddressOf());
     const std::array<ID3D11ShaderResourceView*, 2> bounce_inputs = {helper.rt_positions.srv.Get(), bounce_occlusion};
@@ -1239,8 +1239,9 @@ inline void OnSceneDraw(reshade::api::command_list* cmd_list) {
       }
     }
   }
-  // Path-Traced Ambient's sky: the game's ambient from the first terrain shader drawn (the next frame's trace takes it).
-  if (state.traced_bounce == 2 && state.ambient_frame != bridge.frame) {
+  // The game's ambient from the first terrain shader drawn (the next frame's trace point takes it): what the bounced light
+  // is added to (bounce_texel.hlsli), and Path-Traced Ambient's sky.
+  if (state.bounce && state.ambient_frame != bridge.frame) {
     const uint32_t pixel_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::pixel_shader);
     const auto found = std::ranges::lower_bound(AMBIENT_COLOUR_SHADERS, pixel_shader, {}, &SunRegister::hash);
     if (found != AMBIENT_COLOUR_SHADERS.end() && found->hash == pixel_shader) {
@@ -1268,6 +1269,8 @@ inline void OnPresent() {
       .ambient_range = state.ambient_range,
       .light_bounce = state.traced_bounce != 0,
       .light_bounce_range = BOUNCE_RANGE,
+      // [NV: RTXPT 1.9.0 Rtxpt\SampleUI.h:164, SampleCommon\CommandLine.h:48: 1 path a pixel]
+      .light_bounce_rays = static_cast<uint32_t>(twattila::rt_scene::LIGHT_BOUNCE_RAYS_DEFAULT),
       .path_tracing = state.traced_bounce == 2,
       .path_ambient = state.traced_bounce == 2,
       .reflections = state.traced_reflections,

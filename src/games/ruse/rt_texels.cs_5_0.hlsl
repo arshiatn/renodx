@@ -7,9 +7,12 @@
 // own gamma 2.2 units:
 // - the Light Bounce (the helper's bounce texels: the light arriving, its distance from the camera) into the s14 texel
 //   of the terrain and object shaders: x what their ambient keeps (the occlusion; 0 with Path-Traced Ambient, whose
-//   paths bring the sky in its place), yzw the light; each pixel takes the texel near it at its own distance;
+//   paths bring the sky in its place), yzw the light over it (bounce_texel.hlsli); each pixel takes the texel near it at
+//   its own distance;
 // - with REFLECTION_TEXELS the helper's reflections (the light, the share of rays that met a surface) into the water
 //   shaders' s13 texel (its share blends it over their cube map).
+#include "./bounce_texel.hlsli"
+
 #ifdef REFLECTION_TEXELS
 Texture2D<float4> t_reflection : register(t0);
 #else
@@ -23,6 +26,7 @@ cbuffer texel_settings : register(b0) {
   float4 strength;  // x: the light's
   uint4 texels;   // bounce width, height, scale; render width
   uint4 flags;    // x 1: the ambient replaced; y 1: an occlusion in t2; z render height
+  float4 ambient;  // rgb: the game's ambient light, gamma 2.2
 };
 
 [numthreads(8, 8, 1)]
@@ -58,6 +62,6 @@ void main(uint3 id : SV_DispatchThreadID) {
       }
     }
   }
-  u_texel[id.xy] = float4((flags.x != 0u) ? 0.f : occlusion, pow(max(light, 0.f), 1.f / 2.2f) * strength.x);
+  u_texel[id.xy] = BounceTexel((flags.x != 0u) ? 0.f : occlusion, light * strength.x, ambient.rgb);
 #endif
 }

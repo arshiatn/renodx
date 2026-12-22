@@ -1031,11 +1031,11 @@ void BuildRuntimeData() {
           .is_visible = IsHdrOutput,
       },
       new renodx::utils::settings::Setting{
-          // ATN 2026-11-15: PsychoV35 (the Recommended mode) is the default for new players; Reset stays Extended.
+          // ATN 2026-12-18 (R-2351): a new player starts with Extended, as Reset gives; PsychoV35 by the Recommended button.
           .key = "rendering_mode",
           .binding = &shader_injection.hdr,
           .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 3.f,
+          .default_value = 4.f,
           .label = "Rendering Mode",
           .section = "General",
           .tooltip = "Needs the in-game HDR setting on.\n"
@@ -1816,7 +1816,7 @@ void ConfigureAddon() {
     settings.push_back(new renodx::utils::settings::Setting{
         .key = "RayTracedAORange",
         .binding = &ruse::ray_tracing::state.ambient_range,
-        .default_value = ruse::ray_tracing::AMBIENT_RANGE_DEFAULT,
+        .default_value = twattila::rt_scene::AMBIENT_RANGE_DEFAULT,
         .label = "Ray-Traced AO Range (Experimental)",
         .section = AO_SECTION,
         .tooltip = "How far its rays look for something in the way.",
@@ -1887,9 +1887,12 @@ void ConfigureAddon() {
       .default_value = 0.f,
       .label = "Exact Depth Samples (Experimental)",
       .section = AO_SECTION,
-      .tooltip = "Each ground sample takes the depth at its own spot between pixels (also the screen-space light bounce):\n"
-                 "open ground seen at a low angle no longer shades itself. Off: the nearest pixel's depth.",
-      .is_enabled = [] { return ruse::ray_tracing::state.vbao || ruse::ray_tracing::state.bounce; },
+      .tooltip = "Each ground sample takes the depth at its own spot between pixels:\n"
+                 "open ground seen at a low angle no longer shades itself. Off: the nearest pixel's depth.\n"
+                 "Always on with the Screen-Space Ground Light Bounce.",
+      .is_enabled = [] {
+        return ruse::ray_tracing::state.vbao && (!ruse::ray_tracing::state.bounce || ruse::ray_tracing::state.traced_bounce != 0);
+      },
   });
   {
     auto* setting = new renodx::utils::settings::Setting{
