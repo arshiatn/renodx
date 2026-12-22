@@ -1481,9 +1481,6 @@ static bool cascade_captures = false;  // some capture the cascades' draws, with
 static float leaf_cutoff = 0.f;
 // Either effect on (else every callback returns at once).
 static std::atomic_bool active = false;
-// The trace request tells the helper this frame's camera cut (RT_DI_RESET: Path-Traced Torch Light or ReSTIR PT on): the
-// trace's own draws note the main camera before it (rt_scene.hpp NoteTraceCamera).
-static std::atomic_bool cut_before_trace = false;
 // The light draws' view of the frame, one value set by Update: (runtime.frame << 1) | whether the rays trace the local
 // lights (settings.local_lights; `active` with it). 0 before the first Update.
 static std::atomic_uint64_t light_frame = 0;
@@ -4655,10 +4652,11 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | (runtime.settings.ambient_half ? dlaa_bridge::RT_SCENE_AO_HALF : 0u)
                      | ((runtime.settings.ambient_half && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u),
       .leaf_cutoff = leaf_cutoff,
-      // SHaRC's cache starts empty after a cut too [NV: dxvk-remix rtx_context.cpp:423, :444]; a new battle's scene empties it by itself.
+      // At every camera cut the torch light's history, ReSTIR PT's chain and SHaRC's cache start again [NV: DLSS Programming Guide
+      // 310.9.16 3.13; dxvk-remix rtx_context.cpp:423, :444]; a new battle's scene empties the cache by itself.
       .di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u)
                   | (unified_ask ? (dlaa_bridge::RT_DI_UNIFIED | dlaa_bridge::RT_DI_UNIFIED_RR) : 0u)
-                  | (((di_ask || unified_ask || runtime.settings.sharc) && camera_cut::frame_cut.load(std::memory_order_relaxed)) ? dlaa_bridge::RT_DI_RESET : 0u),
+                  | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),
   };
   part_done(3);
   // The last Light Bounce request's answer, before this frame's requests.
@@ -4682,6 +4680,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     runtime.unified_late_logged = true;
   }
   const bool traced = dlaa_bridge::TraceScene(native, request);
+  if (traced) {
+    camera_cut::untold_cut.store(false, std::memory_order_relaxed);
+  }
   const bool di_asked_before = runtime.di_frame + 1 == runtime.frame;
   runtime.di_frame = ((traced && di_ask) ? runtime.frame : UINT64_MAX);
   runtime.unified_ask_frame = ((traced && unified_ask) ? runtime.frame : UINT64_MAX);
@@ -5355,6 +5356,10 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
                  | ((runtime.settings.water_soft && runtime.water_traced) ? dlaa_bridge::RT_REFLECTIONS_WATER_POSITIONS : 0u)
                  | (runtime.settings.reflection_squared_lobe ? dlaa_bridge::RT_REFLECTIONS_SQUARED_LOBE : 0u)
                  | (light_copied ? dlaa_bridge::RT_REFLECTIONS_LIGHT : 0u)
+                 // SHaRC's cache, which this frame's paths filled, and the torches they filled it with.
+                 | ((runtime.settings.sharc && runtime.settings.path_tracing)
+                        ? (dlaa_bridge::RT_PATH_SHARC | (runtime.settings.path_torch_light ? dlaa_bridge::RT_PATH_TORCH_LIGHT : 0u))
+                        : 0u)
                  // Only over the scene's light before its fog (this pass's buffer, or the Light Bounce's prepared light): last
                  // frame's picture has its fog in it.
                  | ((runtime.settings.reflection_fog && (light_copied || runtime.bounced_frame == runtime.frame)) ? dlaa_bridge::RT_REFLECTIONS_FOG : 0u),
@@ -5616,7 +5621,6 @@ inline void Update(const Settings& settings) {
   internal::index_maps_logging.store(settings.debug_log && (runtime.index_writes_logged & (1u << (2 * internal::INDEX_MAP))) == 0,
                                      std::memory_order_relaxed);
   internal::active.store(internal::Enabled(), std::memory_order_relaxed);
-  internal::cut_before_trace.store(settings.torch_di || settings.unified, std::memory_order_relaxed);
   const uint64_t tick = GetTickCount64();
   if (runtime.traced_frame == runtime.frame) runtime.traced_tick = tick;
   // The traced frame's census (this present comes before the frame trace's, which saves it), then cleared.

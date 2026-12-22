@@ -483,17 +483,6 @@ inline void InstallSunDebugAmbient(std::span<const light_bounce::SunDraw> sun_dr
   }
 }
 
-namespace internal {
-// The frame's camera cut told before its trace request (RT_DI_RESET), from the main camera a trace's draw reads at `slot`.
-// Before the runtime's lock: the anti-aliasing has its own.
-inline void NoteTraceCamera(ID3D11DeviceContext* native, UINT slot) {
-  if (!cut_before_trace.load(std::memory_order_relaxed)) return;
-  ComPtr<ID3D11Buffer> camera;
-  native->PSGetConstantBuffers(slot, 1, camera.GetAddressOf());
-  anti_aliasing::NoteMainCamera(camera.Get());
-}
-}  // namespace internal
-
 // The game's ambient occlusion pass (pre callback): this frame's trace; after it (post), the traced ambient visibility over
 // its result: the rays' AO replaces the game's and GT-VBAO, the frame the rays start included (the pass writes white for
 // them from the next present on: rt_ambient_alone).
@@ -507,7 +496,6 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
     if (!internal::active.load(std::memory_order_relaxed)) return {};
     auto* native = internal::NativeContext(command.cmd_list);
     if (native == nullptr) return {};
-    internal::NoteTraceCamera(native, ao_pass::internal::CAMERA_SLOT);
     auto& runtime = internal::runtime;
     const std::unique_lock lock(runtime.mutex);
     // The Debug View's Screen-Space AO: this pass's target (the game's or GT-VBAO's ambient occlusion), copied after it
@@ -528,6 +516,10 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
     ComPtr<ID3D11Buffer> camera;
     native->PSGetShaderResources(ao_pass::internal::DEPTH_SLOT, 1, depth.GetAddressOf());
     native->PSGetConstantBuffers(ao_pass::internal::CAMERA_SLOT, 1, camera.GetAddressOf());
+    // The trace tells the helper this frame's camera cut: seen here where no pass before it looked.
+    if (frame_history::MainViewport(native)) {
+      anti_aliasing::NoteMainCamera(camera.Get());
+    }
     internal::Trace(native, depth.Get(), camera.Get());
     if (!keep_ambient && internal::TracedAmbient() == nullptr) return {};
     return {.post_callback = [](Context& post, const void*) {
@@ -677,7 +669,6 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
   const auto& draw = command.template GetCallbackData<light_bounce::SunDraw>();
   auto* native = internal::NativeContext(command.cmd_list);
   if (native == nullptr || !frame_history::MainViewport(native)) return {};
-  internal::NoteTraceCamera(native, draw.camera_slot);
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
   if (runtime.settings.shadows_only && runtime.sun_frame != runtime.frame) {
@@ -710,6 +701,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
     ComPtr<ID3D11Buffer> camera;
     native->PSGetShaderResources(draw.gbuffer_slot + 3, 1, depth.GetAddressOf());
     native->PSGetConstantBuffers(draw.camera_slot, 1, camera.GetAddressOf());
+    anti_aliasing::NoteMainCamera(camera.Get());
     internal::Trace(native, depth.Get(), camera.Get());
   }
   if (runtime.ambient_frame != runtime.frame) {
@@ -3002,8 +2994,8 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 0.f,
           .label = "SHaRC Radiance Cache (Experimental)",
           .section = section,
-          .tooltip = SHARC_READY ? "With Path Tracing: NVIDIA's SHaRC for the light of what the screen does not show\n"
-                                   "(more bounces off-screen, paths end sooner)."
+          .tooltip = SHARC_READY ? "With Path Tracing: NVIDIA's SHaRC for the light of what the screen does not show,\n"
+                                   "in the reflections too (more bounces off-screen, paths end sooner)."
                                  : "Being rebuilt, off for now.",
           .labels = {"Off", "On"},
           .is_enabled = [sliders, aa] { return SHARC_READY && feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },

@@ -435,9 +435,8 @@ static const float REUSE_RADIUS = 12.f;       // bounce texels
 #endif
 
 // The helper's own radiance cache [OURS: NVIDIA's form is SHaRC (NV: SHARC docs\Integration.md:1-3), which the SHaRC Radiance
-// Cache row runs for the Light Bounce (rt_sharc.hlsli). That row stays Experimental until SHaRC 1.8.3 passes the depth test
-// again (R-1950), and the reflections' variant of it hung the GPU at 4K, so this cache stays the default until then], and
-// the learned lighting below (LIGHT_FIT_*) [OURS: it stands in for a hit surface's own material and light, which the addon
+// Cache row runs for the Light Bounce and the reflections (rt_sharc_path.hlsli). That row is Experimental and off until its
+// pictures are judged in the game (R-2380), so this cache stays the default until then], and the learned lighting below (LIGHT_FIT_*) [OURS: it stands in for a hit surface's own material and light, which the addon
 // does not pass for surfaces nobody saw].
 static const uint CACHE_ENTRIES = 1u << 20;
 #if !defined(CACHE_PROBES)
@@ -1120,8 +1119,9 @@ float3 SunLit(float3 surface, float3 behind, float3 normal, float3 albedo, float
 }
 
 // Torch Light in Path-Traced GI (a paths request's LIGHTS_IN_PATHS): not in the reflections' builds, which never ask for
-// it (its light loops in their code cost them 0.02 ms at 4K with the row off).
-#if defined(REFLECT) || defined(REFLECT_RESERVOIR)
+// it (its light loops in their code cost them 0.02 ms at 4K with the row off), but for their SHaRC twins: a voxel holds the
+// torches' later light, so the hit's own is made fresh beside it [NV: dxvk-remix integrator_indirect.slangh:938-951].
+#if (defined(REFLECT) || defined(REFLECT_RESERVOIR)) && !defined(SHARC)
 #define TORCH_LIGHT_IN_PATHS false
 #else
 #define TORCH_LIGHT_IN_PATHS ((lights_in_bounce & LIGHTS_IN_PATHS) != 0u)
@@ -1380,16 +1380,14 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
   return light_leaving;
 }
 
-#if defined(SHARC)
-// A path hit's base colour: the screen's where it shows that face, else HitAlbedo's. SHaRC's update and its readers take the
-// same one.
+// A path hit's base colour: the screen's where it shows that face, else HitAlbedo's. SHaRC's update, its readers and the
+// reference take the same one.
 // [OURS until R-2386: NVIDIA reads the hit's own texture; the ray scene's records hold vertices and flags, no texture.]
 float3 HitColour(float3 hit, float3 hit_normal) {
   uint2 pixel;
   if ((path_flags & PATH_GUIDES) != 0u && SeenNow(hit, hit_normal, pixel)) return guide_albedo[pixel].rgb;
   return HitAlbedo(hit, hit_normal);
 }
-#endif
 
 // The light leaving a surface a ray met (false: nobody knows it): the screen's now where it shows that face, else (without
 // this frame's light) last frame's, else the radiance cache's at the face `hit_normal` turns to (SHaRC's instead in
@@ -2730,6 +2728,8 @@ void PathTraceTexel(uint2 id) {
     float first_distance;
     float3 first_normal;
 #if defined(SHARC)
+    // Roughness 1, a diffuse lobe's width [NV: SHARC AGENTS.md:541 "roughness or lobe width"]: RTX Remix's later diffuse bounces
+    // have it too, its first ray takes the surface's own (sharc_integrator_utilities.slangh:373, integrator_indirect.slangh:1509).
     path_start = ScreenCone(position.w, dot(normal, direction) / 3.14159265f, 1.f);
 #endif
 #if defined(GI_RTXDI)

@@ -351,7 +351,7 @@ constexpr uint32_t PATH_KEEP_LIGHT_FRAMES = 2;
 // Path Tracing SER (v18, with the paths or the reflections): DXR 1.2's shader execution reordering for their rays.
 constexpr uint32_t RT_PATH_SER = 128;
 // SHaRC Radiance Cache (v18, with the paths): NVIDIA's SHaRC in place of the helper's own world radiance cache for what
-// the screen does not know (the reflections keep the helper's).
+// the screen does not know. A reflections request's too (older helpers ignore it there): they read what the paths filled.
 constexpr uint32_t RT_PATH_SHARC = 256;
 // Reflection Reuse from ReSTIR GI (v19, a reflections request's, with the paths' ReSTIR GI this frame): the reflections'
 // rougher lobes resample the Light Bounce's reservoir at their texel with their own rays' light.
@@ -406,7 +406,8 @@ constexpr uint32_t RT_PATH_RATIO_FOLLOW = 1u << 25;
 // Near ReSTIR Reuse (as RT_PATH_REUSE_LEAN's, older helpers ignore it; before it): three neighbours within half the reach.
 constexpr uint32_t RT_PATH_REUSE_NEAR = 1u << 26;
 // Torch Light in Path-Traced GI (Experimental; a path-traced Light Bounce request's with the trace's local lights, older
-// helpers ignore it): the local lights on the screen's surfaces a path meets too, not only on those nobody saw.
+// helpers ignore it): the local lights on the screen's surfaces a path meets too, not only on those nobody saw. A reflections
+// request's only with RT_PATH_SHARC.
 constexpr uint32_t RT_PATH_TORCH_LIGHT = 1u << 27;
 // Balanced ReSTIR Light (Experimental; a path-traced Light Bounce request's with RT_PATH_REUSE, older helpers ignore it):
 // ReSTIR GI's spatial merge weighs the neighbours that could have made its sample (RTXDI's Basic bias correction), and

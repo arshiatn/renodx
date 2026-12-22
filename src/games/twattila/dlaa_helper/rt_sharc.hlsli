@@ -7,10 +7,10 @@
 // (NVIDIA RTX SDKs License; build.ps1 fetches them into build\downloads\sharc at build time: not part of this file; the
 // helper's notices, credits.hpp, carry NVIDIA's sentence). A world hash grid of the light leaving surfaces (voxels
 // sharc_scene_scale's size, below), filled by sparse paths (rt_sharc_update.hlsl), merged with the frames before it
-// (rt_sharc_resolve.hlsl) and read where a path of the Light Bounce or a
-// reflection's meets a surface (rt_sharc_path.hlsli) in place of the helper's own cache. Its buffers sit at u6-u8 (root descriptors). A voxel holds RTX Remix's light: only what came by later bounces,
-// each hit's own light made fresh at a read [NV: dxvk-remix sharc_integrator_utilities.slangh:231-232, :300-311]
-// (SHARC_WHOLE_LIGHT: all of it).
+// (rt_sharc_resolve.hlsl) and read where a path of the Light Bounce or a reflection's meets a surface (rt_sharc_path.hlsli) in
+// place of the helper's own cache. Its buffers sit at u6-u8 (root descriptors). A voxel holds RTX Remix's light: only what came
+// by later bounces, each hit's own light made fresh at a read [NV: dxvk-remix sharc_integrator_utilities.slangh:231-232,
+// :300-311] (SHARC_WHOLE_LIGHT: all of it).
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SHARC_HLSLI_
 
@@ -33,6 +33,11 @@ uint SharcCountedIndex(uint index) {
   return min(index, SHARC_CAPACITY - 1u);
 }
 #define BUFFER_AT_OFFSET(name, offset) name[SharcCountedIndex(offset)]
+#endif
+#if defined(CONTROL_SHARC_COUNTS)
+// Tests only: the keys before the last one count, out of the resolve's reach: samples handed to a voxel with light, those held
+// back by sharc_too_bright, the largest sum one channel of a voxel had in one frame, the samples of that frame's fullest voxel.
+static const uint SHARC_COUNTS = SHARC_CAPACITY - 5u;
 #endif
 #define HASH_GRID_ENABLE_64_BIT_ATOMICS 1
 // A hit's glow and its colour's share of the voxel go in apart, as in RTXPT [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:37-38]

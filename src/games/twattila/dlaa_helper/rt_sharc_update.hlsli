@@ -41,6 +41,10 @@ float3 SharcLimited(SharcState state, float3 light) {
   if (voxel.accumulatedSampleNum <= SHARC_SAMPLE_NUM_THRESHOLD || mean <= 1e-6f) return light;
   const float handed = SharcLuma(light * state.sampleWeights[0]);
   const float most = mean * sharc_too_bright;
+#if defined(CONTROL_SHARC_COUNTS)
+  InterlockedAdd(sharc_keys[SHARC_COUNTS], uint64_t(1));
+  if (handed > most) InterlockedAdd(sharc_keys[SHARC_COUNTS + 1u], uint64_t(1));
+#endif
   return (handed > most) ? light * (most / handed) : light;
 #else
   return light;
