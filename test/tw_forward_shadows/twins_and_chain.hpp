@@ -11,8 +11,9 @@
 //   An OIT twin by its node words: equal, and a must-fail counts when one differs. Counted by loaded set.
 // - The chain (scope `chain`): the 2039 sun-lit rows through the add-on's patches in its order (addon.cpp): 1. view_share's
 //   (with the add-on's region reads), 2. ours in the form forward_shadows::Install gives the row with every row bound (the
-//   battle's plane and river at the shadow's end, and once more on the whole light), 3. the caustics, 4. the in-draw motion's
-//   targets, made from what the others left, where the shader takes them.
+//   battle's plane and river at the shadow's end, and once more on the whole light), 3. the caustics, 4. Grass Height
+//   Distance's fade (grass_fade.hpp, its ten sun-lit rows), 5. the in-draw motion's targets, made from what the others left,
+//   where the shader takes them.
 //   On the processor, every row: none empty, the 10 waters take the caustics with our patch and without, a shader takes the
 //   motion's targets with our patch exactly when it does without, and on the whole light each read of the sun's colour gets the
 //   factor it gets when our patch is alone.
@@ -225,12 +226,14 @@ int Chain(const std::map<uint32_t, std::filesystem::path>& files, const std::set
   using twattila::forward_census::ForwardKind;
   constexpr uint32_t MOTION_REGISTER = 10;
   constexpr uint32_t CAUSTIC_ROWS = 10;
+  constexpr uint32_t GRASS_ROWS = 10;  // sun-lit ones of the fade's 13 shaders
   constexpr float V = 0.25f;  // tells every strength of a rule from the others
   // The chain as the add-on makes it, `with_ours` or without our patch.
   struct Patched {
     std::vector<uint8_t> share;   // after view_share: the game's bytes where it has nothing to do
     std::vector<uint8_t> shadow;  // after ours
     std::vector<uint8_t> water;   // after the caustics
+    std::vector<uint8_t> grass;   // after the grass fade
     std::vector<uint8_t> last;
     bool motion = false;
   };
@@ -247,12 +250,13 @@ int Chain(const std::map<uint32_t, std::filesystem::path>& files, const std::set
     patched.shadow = with_ours ? ours_of(patched.share, hash, whole_light) : patched.share;
     const auto water = std::ranges::find(water_patch::WATER_SHADERS, hash, &water_patch::WaterShader::hash);
     patched.water = (water != water_patch::WATER_SHADERS.end() && water->caustics) ? water_patch::PatchWaterCaustics(patched.shadow, *water) : patched.shadow;
-    patched.last = twattila::dxbc::AddMotionTargets(patched.water, MOTION_REGISTER);
+    patched.grass = std::ranges::find(grass_patch::HASHES, hash) != grass_patch::HASHES.end() ? grass_patch::Patch(patched.water, false) : patched.water;
+    patched.last = twattila::dxbc::AddMotionTargets(patched.grass, MOTION_REGISTER);
     patched.motion = !patched.last.empty();
-    if (!patched.motion) patched.last = patched.water;
+    if (!patched.motion) patched.last = patched.grass;
     return patched;
   };
-  uint32_t rows = 0, chains = 0, share_rows = 0, region_rows = 0, caustic_rows = 0, motion_rows = 0, whole_rows = 0;
+  uint32_t rows = 0, chains = 0, share_rows = 0, region_rows = 0, caustic_rows = 0, grass_rows = 0, motion_rows = 0, whole_rows = 0;
   uint32_t drawn = 0, reader_rows = 0, moved = 0, drawn_motion = 0, game_motion_still = 0;
   double largest = 0.0;
   int failures = 0;
@@ -271,14 +275,16 @@ int Chain(const std::map<uint32_t, std::filesystem::path>& files, const std::set
       const auto ours = chain_of(code, row.hash, whole_light, true);
       const auto without = chain_of(code, row.hash, whole_light, false);
       const auto alone = ours_of(code, row.hash, whole_light);
-      if (code.empty() || ours.shadow.empty() || ours.water.empty() || without.water.empty() || alone.empty()) {
-        std::printf("  %08X chain: a patch is empty (ours %zu bytes, the caustics %zu with ours, %zu without): FAIL\n", row.hash, ours.shadow.size(), ours.water.size(), without.water.size());
+      if (code.empty() || ours.shadow.empty() || ours.water.empty() || without.water.empty() || ours.grass.empty() || without.grass.empty() || alone.empty()) {
+        std::printf("  %08X chain: a patch is empty (ours %zu bytes, the caustics %zu with ours, %zu without, the grass fade %zu and %zu): FAIL\n", row.hash, ours.shadow.size(), ours.water.size(), without.water.size(),
+                    ours.grass.size(), without.grass.size());
         ++failures;
         continue;
       }
       share_rows += (without.share != code) ? 1 : 0;
       region_rows += (std::ranges::find(view_share_patch::REGION_SLOTS, row.hash, &std::pair<uint32_t, uint64_t>::first) != view_share_patch::REGION_SLOTS.end()) ? 1 : 0;
       caustic_rows += (ours.water != ours.shadow && without.water != without.share) ? 1 : 0;
+      grass_rows += (ours.grass != ours.water && without.grass != without.water) ? 1 : 0;
       motion_rows += ours.motion ? 1 : 0;
       if (ours.motion != without.motion) text += std::format("motion targets {} our patch only; ", ours.motion ? "with" : "without");
       if (whole_light) {
@@ -337,9 +343,9 @@ int Chain(const std::map<uint32_t, std::filesystem::path>& files, const std::set
       }
     }
   }
-  const bool count_differs = only.empty() && (rows != SUN_LIT_ROWS || caustic_rows != CAUSTIC_ROWS + 2);
-  std::printf("Chain: %u rows (want %u) in %u chains (the battle's plane and river in both forms): %u patched by view_share, %u with region reads, %u on the whole light, %u with the caustics (want %u), %u take the motion's targets%s\n",
-              rows, SUN_LIT_ROWS, chains, share_rows, region_rows, whole_rows, caustic_rows, CAUSTIC_ROWS + 2, motion_rows, count_differs ? ": FAIL" : "");
+  const bool count_differs = only.empty() && (rows != SUN_LIT_ROWS || caustic_rows != CAUSTIC_ROWS + 2 || grass_rows != GRASS_ROWS);
+  std::printf("Chain: %u rows (want %u) in %u chains (the battle's plane and river in both forms): %u patched by view_share, %u with region reads, %u on the whole light, %u with the caustics (want %u), %u with the grass fade (want %u), %u take the motion's targets%s\n",
+              rows, SUN_LIT_ROWS, chains, share_rows, region_rows, whole_rows, caustic_rows, CAUSTIC_ROWS + 2, grass_rows, GRASS_ROWS, motion_rows, count_differs ? ": FAIL" : "");
   failures += count_differs ? 1 : 0;
   std::printf("Drawn (part %u of %u): %u chains, %u of readers; v 0 moves %u; at v 0.5 at most %.3g from our patch alone; the motion version made from the game's bytes stands still on %u of %u\n",
               part, parts, drawn, reader_rows, moved, largest, game_motion_still, drawn_motion);

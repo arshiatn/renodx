@@ -57,9 +57,9 @@ if ($Fault -ne 0) {
   $from, $to = @(
     @('operand.index[0] == fog_slot && operand.index[1] == 0)', 'operand.index[0] == fog_slot && operand.index[1] == 1)'),
     @('named("fog_VS_PS")', 'named("fog_VS_P")'),
-    @('if (sun_colour && !fog_read) {', 'if (sun_colour && fog_slot == UINT32_MAX) {'),
+    @('if (sun_colour && !fog_read && !no_light) {', 'if (sun_colour && fog_slot == UINT32_MAX && !no_light) {'),
     @('if (end_site && read(binding + 4) == 0 && named("fog_VS_PS"))', 'if (read(binding + 4) == 0 && named("fog_VS_PS"))'),
-    @('if (sun_colour && !fog_read) {', 'if (sun_colour && std::exchange(fog_slot, UINT32_MAX) == UINT32_MAX) {'),
+    @('if (sun_colour && !fog_read && !no_light) {', 'if (sun_colour && std::exchange(fog_slot, UINT32_MAX) == UINT32_MAX && !no_light) {'),
     @('saturate_at = (shadowless ? 0 : atlas_saturate_at);', 'saturate_at = atlas_saturate_at;'),
     @('comparisons.clear();', ''),
     @('instruction(&load, OP_MUL, {masked(colour, 0b0111), swizzled(TYPE_TEMP, colour, XYZX), swizzled(TYPE_TEMP, temp, XXXX)});', ''),
@@ -120,6 +120,10 @@ if ($Step -ne 'run') {
     $header += "namespace view_share_patch {`nusing namespace twattila;`n$sharePatch`n$wholeNames`n" +
                "constexpr std::array<std::pair<uint32_t, uint64_t>, $($regions.Count)> REGION_SLOTS = {{$($regions -join ', ')}};`n}  // namespace view_share_patch`n" +
                "namespace water_patch {`nusing namespace twattila;`n$waterConstants`n$waterTypes`n$waterPatch`n$waterTable`n}  // namespace water_patch`n"
+    $grass = [IO.File]::ReadAllText((Join-Path $twattila 'grass_fade.hpp')) -replace "`r`n", "`n"
+    $grassHashes = & $between $grass 'constexpr std::array<uint32_t, 13> HASHES' "`n};" 3
+    $grassPatch = & $between $grass 'inline std::vector<uint8_t> Patch(' "`n}`n" 3
+    $header += "#include <bit>`nnamespace grass_patch {`nusing namespace twattila;`nconstexpr UINT SLOT = 8;`n$grassHashes`n$grassPatch`n}  // namespace grass_patch`n"
   }
   [IO.File]::WriteAllText((Join-Path $Out 'ambient_patch.h'), $header)
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
