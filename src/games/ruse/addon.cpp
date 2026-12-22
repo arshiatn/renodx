@@ -1813,6 +1813,19 @@ void ConfigureAddon() {
     };
     renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, setting);
     settings.push_back(setting);
+    settings.push_back(new renodx::utils::settings::Setting{
+        .key = "RayTracedAORange",
+        .binding = &ruse::ray_tracing::state.ambient_range,
+        .default_value = ruse::ray_tracing::AMBIENT_RANGE_DEFAULT,
+        .label = "Ray-Traced AO Range (Experimental)",
+        .section = AO_SECTION,
+        .tooltip = "How far its rays look for something in the way.",
+        .min = 0.5f,
+        // NVIDIA's slider's top, the helper's clamp [NV: RTXPT 1.9.0 IntroSample/IntroSampleUI.cpp:405].
+        .max = 200.f,
+        .format = "%.1f m",
+        .is_enabled = [] { return ruse::ray_tracing::state.ambient; },
+    });
     // The terrain shaders with the rays' occlusion in their ambient (each proved the game's with it at 1).
     ruse::ray_tracing::state.ambient = ruse::ray_tracing::state.ground && setting->GetValue() != 0.f;
     if (ruse::ray_tracing::state.ambient) {

@@ -73,8 +73,9 @@ namespace ruse::ray_tracing {
 // drops a vertex past 200 km as garbage, its ray offsets and reaches are metres). Its camera and ranges take world units
 // times this: R.U.S.E.'s centimetres near 2e6 left every captured triangle out (run_rn3_rt_093315: no shadow traced).
 constexpr double HELPER_METRES = 0.01;
-// The rays' ambient range, metres.
-constexpr float AMBIENT_RANGE = 2.f;
+// The rays' ambient range by default, metres: NVIDIA's [NV: RTXPT 1.9.0 SampleUI.h:365 AORadius] (rt_scene.hpp's
+// AMBIENT_RANGE_DEFAULT; 2 m before).
+constexpr float AMBIENT_RANGE_DEFAULT = 50.f;
 // GT-VBAO's radius and its samples' thickness, world units [OURS: the scene's scale, which the paper leaves to the scene
 // (Therrien et al. 2023): 20 m and 5 m, the hollows and slopes of terrain, ten times the rays'].
 constexpr float VBAO_RADIUS = 2000.f;
@@ -111,6 +112,7 @@ struct State {
   uint32_t traced_bounce = 0;  // the Ground Light Bounce row's rays (restart; with the ground's): 1 rays, 2 path tracing
   bool traced_reflections = false;  // the Water Reflections row's rays (restart; with the ground's)
   float units_range = 0.f;  // the Units Ray Tracing Range row (live), metres; 0: every unit
+  float ambient_range = AMBIENT_RANGE_DEFAULT;  // the Ray-Traced AO Range row (live), metres
   float vbao_exact = 0.f;  // the Exact Depth Samples row (live): 1 each GT-VBAO / GT-VBGI sample's depth at its own place
   // The Ground Debug View row (live): 0 off, 1 the ground mask's red, 2 our sun visibility, 3 the ground's occlusion.
   float debug_view = 0.f;
@@ -1263,7 +1265,7 @@ inline void OnPresent() {
   twattila::rt_scene::Update({
       .sun_shadows = state.ground,
       .ambient_occlusion = state.ambient && !PathsReplaceAmbient(),
-      .ambient_range = AMBIENT_RANGE,
+      .ambient_range = state.ambient_range,
       .light_bounce = state.traced_bounce != 0,
       .light_bounce_range = BOUNCE_RANGE,
       .path_tracing = state.traced_bounce == 2,
