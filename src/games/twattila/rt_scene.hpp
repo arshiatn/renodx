@@ -93,8 +93,14 @@ constexpr float AMBIENT_RANGE_DEFAULT = 50.f;
 #if defined(RENODX_TW_TRACED_GI_FORM)
 // SHaRC with Path Tracing [NV: RTXPT 1.9.0 SampleUI.h:359 RadianceCacheMode; dxvk-remix rtx_options.h:498 IntegrateIndirectMode::SHaRC].
 constexpr float SHARC_DEFAULT = 1.f;
+// Ray-Traced AO as NVIDIA's: one ray [NV: RTXPT 1.9.0 IntroSample/RTAOTrace.hlsl:88] for every 2 x 2 pixels [NV: AORenderer.cpp:189-190].
+constexpr float AMBIENT_RAYS_DEFAULT = 1.f;
+constexpr float AMBIENT_RATE_DEFAULT = 2.f;
 #else
+// The other add-ons keep theirs: several send no G-buffer normal at the trace, and their own ambient filter runs over NVIDIA's.
 constexpr float SHARC_DEFAULT = 0.f;
+constexpr float AMBIENT_RAYS_DEFAULT = 2.f;
+constexpr float AMBIENT_RATE_DEFAULT = 0.f;
 #endif
 
 // The settings as the addon's sliders hold them (in the anti-aliasing section: with DLAA / DLSS).
@@ -151,8 +157,8 @@ struct Sliders {
   float ambient_occlusion = 0.f;  // off, on (Attila: in place of the game's and GT-VBAO)
   float ambient_range = AMBIENT_RANGE_DEFAULT;  // metres
   float ambient_nrd_range = 1.f;                // Ray-Traced AO NVIDIA Reach: NRD's AO as far as NVIDIA's, not ambient_range
-  float ambient_rays = 2.f;
-  float ambient_quarter = 0.f;     // Rate: 0 Every pixel, 1 Quarter (a quarter of the rays), 2 Half Resolution (NVIDIA)
+  float ambient_rays = AMBIENT_RAYS_DEFAULT;
+  float ambient_quarter = AMBIENT_RATE_DEFAULT;  // Rate: 0 Every pixel, 1 Quarter (a quarter of the rays), 2 Half Resolution (NVIDIA)
 #if defined(RENODX_TW_TRACED_GI_FORM)
   float ambient_form = 1.f;        // What the rays' AO darkens: 0 as the game's own, 1 NVIDIA's (the sky's and bounced light alone)
 #endif
@@ -3003,7 +3009,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .key = "RayTracedAORays",
           .binding = &sliders->ambient_rays,
           .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 2.f,
+          .default_value = AMBIENT_RAYS_DEFAULT,
           .label = "Ray-Traced AO Rays",
           .section = section,
           .tooltip = "More rays: less noise. Heavier.",
@@ -3016,7 +3022,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .key = "RayTracedAOQuarter",
           .binding = &sliders->ambient_quarter,
           .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 0.f,
+          .default_value = AMBIENT_RATE_DEFAULT,
           .label = "Ray-Traced AO Rate",
           .section = section,
           .tooltip = "Quarter: one pixel of each 2 x 2 traced a frame, in turn (a quarter of the rays; the upscaler\n"
