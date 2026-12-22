@@ -113,6 +113,7 @@ int main(int argc, char** argv) {
   constexpr float SAME = 1e-4f;
   constexpr uint32_t SEEDS = 256;
   constexpr size_t FEWEST = truth::TEXELS / 16;
+  constexpr uint32_t ROLE_SEEDS = 64;  // blood covers all but a few per cent of the random draws
   size_t reseeded = 0;
   size_t drawn_count = 0;
   size_t failed = 0;
@@ -216,7 +217,7 @@ int main(int argc, char** argv) {
       }
       roles[role][0] += (names[role].empty() ? 0 : 1);
     }
-    for (uint32_t tried = seed; tried < seed + 16 && std::ranges::any_of(names, [](std::string_view name) { return !name.empty(); }); ++tried) {
+    for (uint32_t tried = seed; tried < seed + ROLE_SEEDS && std::ranges::any_of(names, [](std::string_view name) { return !name.empty(); }); ++tried) {
       truth::Planted dry = {.seed = tried, .rain = false, .snow = 0.f};
       const auto plain = painter.Draw(hash, code, dry);
       for (size_t role = 0; role < ROLES.size(); ++role) {
@@ -226,7 +227,7 @@ int main(int argc, char** argv) {
         const std::array<float, 4> moved = {change.albedo, change.normal, change.gloss, change.specular};
         const bool crossed = role >= 2 && moved[5 - role] > SAME;
         const bool shown = moved[role == 1 && lights_itself ? 0 : role] > SAME;
-        if (crossed || (!shown && tried + 1 == seed + 16)) {
+        if (crossed || (!shown && tried + 1 == seed + ROLE_SEEDS)) {
           ++roles[role][1];
           std::printf("  0x%08X family %d: another %.*s changes albedo %.4f normal %.4f gloss %.4f specular %.4f\n", hash, static_cast<int>(family),
                       static_cast<int>(names[role].size()), names[role].data(), change.albedo, change.normal, change.gloss, change.specular);
