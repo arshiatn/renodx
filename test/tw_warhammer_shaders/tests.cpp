@@ -5723,7 +5723,11 @@ static void TestShadowlessSuns(const std::string& games, const std::string& dump
       scene.occlusion = -1.f;
       scene.constants = constants(1.f, 1.f);
       const auto environment = DrawForward(code, code, scene);
-      controls += (apart(environment, lit) > 1e-3f) ? 1 : 0;
+      ComPtr<ID3D11ShaderReflection> reflection;
+      D3D11_SHADER_INPUT_BIND_DESC cube = {};
+      const bool reflects = SUCCEEDED(D3DReflect(code.data(), code.size(), IID_ID3D11ShaderReflection, reinterpret_cast<void**>(reflection.GetAddressOf())))
+                            && SUCCEEDED(reflection->GetResourceBindingDescByName("t_environment_array", &cube));  // the low quality's has none
+      controls += (apart(environment, lit) > 1e-3f) == reflects ? 1 : 0;
       scene.occlusion = 1.f;
       const auto shaded = DrawForward(ours, code, scene);
       float level = 0.f;
