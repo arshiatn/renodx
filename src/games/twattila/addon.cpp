@@ -1404,6 +1404,27 @@ constexpr auto SCENE_POINTS_SHADERS = WithTwins<0>(std::array<uint32_t, 1>{0x000
 constexpr auto SCENE_LATE_DRAWS = WithTwins<0>(std::array<uint32_t, 12>{
     0x0124E91B, 0x02EAFEAD, 0x03B081BA, 0x18E61789, 0x274B8CD1, 0x5775146F, 0x6A1F6AEE, 0x9BA9C52B, 0x9BC45B7A, 0xAFA39BBE,
     0xB3283044, 0xD5428B97});
+// Drawn into the lit scene after the fog and no see-through layer over a solid surface, so in Ray Reconstruction's picture
+// before particles too (anti_aliasing.hpp InstallColorBefore): the sky's clouds and sun, and the overlay with the ropes, nets and sail
+// edges [OURS: their own draw DF98CBDF writes the scene's depth (298 of 298 recorded), so for Ray Reconstruction they are the
+// first surface, and the picture has to be of the surface its depth is of; dxvk-remix's see-through layers leave the depth
+// alone]. One build each in every pack. Left out: the battle's border 12040768, the fire arcs F4604756, the deployment
+// border 2EF41A96 and the particles.
+// RENODX_TW_TEST_COLOR_BEFORE (tests only): A none of them, B the border and the arcs too, O without the overlay.
+std::vector<uint32_t> ColorBeforeDraws() {
+  std::array<char, 4> value = {};
+  GetEnvironmentVariableA("RENODX_TW_TEST_COLOR_BEFORE", value.data(), static_cast<DWORD>(value.size()));
+  std::vector<uint32_t> draws = {0x8B932BEC, 0x9955D7AE, 0x897B04AF};
+  switch (value[0]) {
+    case 'A': draws.clear(); break;
+    case 'B': draws.insert(draws.end(), {0x12040768, 0xF4604756}); break;
+    case 'O': draws.pop_back(); break;
+    default:  return draws;
+  }
+  renodx::utils::log::i(std::format("[Total War] Test: RENODX_TW_TEST_COLOR_BEFORE={}: {} shaders drawn again into the picture before particles.",
+                                    value[0], draws.size()));
+  return draws;
+}
 // The game's vertex shaders the addon replaces with ones that read the render share below 100% (cb12).
 constexpr std::array<uint32_t, 1> RENDER_SCALE_VERTEX_SHADERS = {
     0x7C04E880,  // lens flare: the sun's occlusion counted at the render size (lensflare04)
@@ -1567,6 +1588,8 @@ float engine_code_row = 1.f;
 // Water Ray Reconstruction Guide (Experimental, 64-bit only; graphics_page.hpp's Ray Reconstruction rows): anti_aliasing.hpp
 // Settings::water_guide in the row's order (WATER_GUIDE_NVIDIA, _CONSTANT, _FADED, _WATER_ONLY).
 float water_guide_row = 0.f;
+// Picture Before Particles (Experimental, 64-bit only; the same rows): anti_aliasing.hpp Settings::color_before_transparency.
+float color_before_row = 1.f;
 // Motion Vector Precision (graphics_page.hpp): anti_aliasing.hpp Settings::motion_format, 0: R32G32_FLOAT (the default),
 // 1: R16G16_FLOAT.
 float motion_precision_row = 0.f;
@@ -2227,6 +2250,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   if constexpr (ATTILA64) {
     aa_settings.water_guide = std::min(static_cast<uint32_t>(std::max(water_guide_row, 0.f)),
                                        twattila::anti_aliasing::WATER_GUIDE_WATER_ONLY);
+    aa_settings.color_before_transparency = color_before_row != 0.f;
     // The water is Ray Reconstruction's surface, with what shows through it, with and without its own rays.
     aa_settings.late_guides = true;
   }
@@ -3572,6 +3596,16 @@ void ConfigureAddon() {
                    "Faded: NVIDIA on still water, Constant on moving water. Water Only: NVIDIA without the ground under the water.",
         .labels = {"NVIDIA", "Constant", "Faded", "Water Only"},
     });
+    rr_inputs.push_back(new renodx::utils::settings::Setting{
+        .key = "RayReconstructionBeforeParticles",
+        .binding = &color_before_row,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 1.f,
+        .label = "Picture Before Particles (Experimental)",
+        .tooltip = "Less ghosting behind smoke and fire with Ray Reconstruction.\nNeeds DLSS Input: Before Tone Mapping.",
+        .labels = {"Off", "On"},
+        .is_enabled = [] { return aa_sliders.dlss_input == 0.f; },
+    });
   }
   // Graphics 1 of 2's layout (graphics_page.hpp), then Settings Mode's pages.
   twattila::graphics_page::Apply(&settings, {.aa = &aa_sliders, .sss = &sss_sliders, .rt = &rt_sliders, .ssao_mode = &shader_injection.ssao_mode,
@@ -4797,6 +4831,11 @@ bool AttachAddon() {
   }
   // The battle fog's ray-traced shadows (its shader replaced: shaders/battlefog00).
   twattila::rt_scene::InstallFogShadows(twattila::rt_scene::FOG_SHADERS);
+  if constexpr (ATTILA64) {
+    // Its own registration, after the fog shadows' on the same draw, before the particles' layer. The fog of the game's MSAA
+    // (A538288B) makes no copy: no upscaler there.
+    twattila::anti_aliasing::InstallColorBefore(twattila::rt_scene::FOG_SHADERS, ColorBeforeDraws());
+  }
   // Smoke's ray-traced shadows (the lit particles streamed out).
   twattila::rt_scene::InstallSmokeShadows(twattila::rt_scene::PARTICLE_VERTEX_SHADERS, twattila::rt_scene::LIT_PARTICLE_PIXEL_SHADERS);
   // Ray-Traced Shadows Only: the sun's shadow map's casters skipped (the map the sun draws read); the forward passes that
