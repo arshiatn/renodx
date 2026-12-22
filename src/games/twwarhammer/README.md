@@ -470,13 +470,25 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twwarhammer.add
   Shadows light the right places.
 - New: **Dead Unit Detail Distance** (where dead soldiers turn into flat sprites; twwarhammer2/dead_units.hpp) and two presets,
   **With my 4x / 8x unit sizes** and **With vanilla unit sizes** (Attila's values).
-- Ray Reconstruction's guides as NVIDIA's guide asks: the sky's, water's and the roughness.
+- Ray Reconstruction's guides as NVIDIA's guide asks: the sky's and water's.
+- Cut-outs in the rays are always on, for soldiers and props (the "Cut-outs on More Models" / "off" lines below are history): fur,
+  feathers, capes, hair and nets cast with their holes (101 pixel shaders, each checked against the game's: test part 38).
+- **Rarer Objects in the Rays** is on by default: in ATN's 36 recorded frames it adds no mesh, their shaders were in none.
+- **Far trees and far soldiers** keep their sun shadows when the rays replace the shadow maps (both rows on by default).
+- **Exposure Meter Fix** is on by default (a fault of the game's: its brightness meter changed at random between frames).
+- With the game's **Shadows Off**, ray-traced sun shadows and Bend's contact shadows work (part 39).
+- **Skip the Shadow Maps** keeps the sun's shadow on every water (battle, campaign, lakes).
+- Smoke Shadows cover the lit particles of every Shadows setting.
+- One metre on the campaign map is one metre for the rays' lengths (its models are a tenth of the battle's size).
+- Motion vectors for weapons, shields, props, placed ropes and the units' floating banners.
+- The game's colour table is read where SDR reads it in HDR too (it was read darker below white; Warhammer II's way).
+- Ray Reconstruction's roughness is 1 - gloss, as Warhammer II's (it was the traced lobe's).
 - Three More Tests rows that changed the same engine values as Graphics sliders are gone (the values drifted every frame).
 - PsychoV31's Gamut Compression works between 0 and 1; Video Dithering does nothing at Output SDR.
 - A new player starts in HDR (PsychoV35), as Reset; Highlight Hue Shift starts at 1.
 - One tone mapper read the bloom blocky in HDR (t09).
 - Proven offline: test/tw_dead_units (the hook run on the game's own code), test/tw_warhammer_shaders on the graphics card (parts
-  7, 9, 19, 20, 33, 36, 37).
+  4, 7, 8, 9, 13, 19, 20, 33, 36 - 39).
 - Check in game: below 100% unit markers behind a hill; Dead Unit Detail at 0.10x after a fight (ReShade.log: "dead units
   patched").
 

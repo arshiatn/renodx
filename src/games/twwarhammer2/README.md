@@ -443,12 +443,25 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twwarhammer2.ad
 - New: **Dead Unit Detail Distance** (where dead soldiers turn into flat sprites; twwarhammer2/dead_units.hpp) and two presets,
   **With my 4x / 8x unit sizes** and **With vanilla unit sizes** (Attila's values).
 - Ray Reconstruction's guides as NVIDIA's guide asks: the sky's and water's.
+- Cut-outs in the rays are always on, for soldiers and props (the "Cut-outs on More Models" / "off" lines below are history): fur,
+  feathers, capes, hair and nets cast with their holes (125 pixel shaders, each checked against the game's: test part 38).
+- **Rarer Units and Props in the Rays** is on by default: in ATN's 43 recorded frames it adds no mesh, their shaders were in none.
+- **Far trees and far soldiers** keep their sun shadows when the rays replace the shadow maps (both rows on by default).
+- **Exposure Meter Fix** is on by default (a fault of the game's: its brightness meter changed at random between frames).
+- With the game's **Shadows Off**, ray-traced sun shadows and Bend's contact shadows work (part 39).
+- **Skip the Shadow Maps** keeps the sun's shadow on every water (seas, lakes, rivers).
+- Smoke Shadows cover the lit particles of every Shadows setting.
+- One metre on the campaign map is one metre for the rays' lengths (its models are a tenth of the battle's size).
+- **Torch and Fire Shadows** reach the campaign's torches (0x9DD90B27).
+- Motion vectors for weapons, shields, props, placed ropes, the units' floating banners and the campaign's vortex.
+- **PsychoV35 follows the game's own curve below mid grey** at every map's burn, and is never darker than the game's or its own above
+  it (Warhammer III's way; test/tw_psychov35 part 3b). The per-map table and its copy at b4 (2026-11-22, below) are gone.
 - Three More Tests rows that changed the same engine values as Graphics sliders are gone (the values drifted every frame).
 - PsychoV31's Gamut Compression works between 0 and 1; Video Dithering does nothing at Output SDR.
 - The Depth of Field slider also works on the four tone mappers with the game's own blur in them.
 - Under GT-VBAO the game's unused depth pass is left out (0xF1CE6943 runs the game's own bytes otherwise).
 - Proven offline: test/tw_dead_units (the hook run on the game's own code), test/tw_warhammer_shaders on the graphics card (parts
-  33, 36, 37).
+  8, 13, 33, 36 - 39), test/tw_psychov35 (3b).
 - Check in game: below 100% unit markers behind a hill; Dead Unit Detail at 0.10x after a fight (ReShade.log: "dead units
   patched").
 
