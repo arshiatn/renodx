@@ -2218,6 +2218,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (version >= 8) shared->rt_path_flags &= ~PAUSED_PATH_FLAGS;
         if (version >= 18) shared->rt_sway_range = 0.f;
         if (version >= 31) shared->rt_grass_range = 0.f;
+        if (version >= 32) {
+          shared->rt_di_flags &= ~twattila::dlaa_bridge::RT_DI_UNIFIED;
+          shared->rt_restir_flags &= ~twattila::dlaa_bridge::RT_RESTIR_UNIFIED;
+        }
       }
       if (kind(*shared) == 0) {
         const twattila::dlaa_helper::AoDenoising asked = twattila::dlaa_helper::AoDenoisingOf(*shared);

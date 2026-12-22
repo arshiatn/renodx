@@ -37,6 +37,7 @@
 #else
 #define PT_REACH bounce_range  // ProbeTexel's
 #endif
+#define PT_EYE Camera()
 #define PT_MINIMUM_THROUGHPUT ((float)((probe_mode >> 27) & 15u) * 0.01f)
 #define PT_ROULETTE_CONTINUE (((probe_mode >> 31) != 0u) ? 0.8f : 1.f)
 // Tests only: every ray of a texel the same one (G-15's control: more rays must then bring no less noise).
