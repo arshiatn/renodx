@@ -1689,9 +1689,10 @@ static float2 PathDirectionPair(uint2 seed, uint path, uint vertex) {
 }
 #endif
 
-#if defined(GI_RTXDI)
+#if defined(PATH_ROULETTE)
 // RTXPT's realtime Russian roulette after a path vertex's scatter (R-1950's; the Light Bounce's paths in RTXDI's ReSTIR GI
-// form alone: the other builds and the reflections' paths keep none). True: the path ends at its next ray; else `boost` =
+// form and those without reuse, PathTraceTexel's `roulette_runs`; the fused reuse, the unified mode and the reflections'
+// paths have none). True: the path ends at its next ray; else `boost` =
 // 1 / (1 - p) for the kept path. The chance p = saturate(saturate(0.85 - sqrt(luminance(throughput)))^2 + max(0, vertex / L -
 // 0.4)) [NV: RTXPT 1.9.0 Rtxpt/Shaders/PathTracer/PathTracer.hlsli:184-209, Utils/Utils.hlsli:51-53]; `vertex` RTXPT's number
 // (PathState.hlsli:124: 0 the camera, 1 the surface the screen shows, this loop's vertex v is v + 2). L, RTXPT's limit of all
@@ -1705,6 +1706,17 @@ bool RouletteEnds(float3 throughput, uint vertex, uint2 seed, uint path, out flo
   boost = 1.f / (1.f - chance);
   return Random(uint4(seed, frame, DIM_PATH_ROULETTE + path * 32u + vertex)) < chance;
 }
+
+// The throughput a path leaves the screen's surface with, in the chance alone (the composite multiplies the light by that
+// colour). ReSTIR GI: 1, its BRDF waits for the final shading [NV: PathTracerHandleHit.hlsli:47-66]. Without reuse the
+// surface's colour, its scatter's BRDF x cosine / density (:70), and the roulette runs after that surface too (:490).
+#if defined(GI_RTXDI)
+static const bool roulette_runs = true;
+static const float3 roulette_colour = 1.f;
+#else
+static bool roulette_runs;
+static float3 roulette_colour;
+#endif
 #endif
 
 // The light arriving along a ray (`first_distance`: how far its first surface is, 1e30: none; `first_normal` its normal;
@@ -1728,14 +1740,17 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
   float3 unseen_throughput = 1.f;
   float3 radiance_before = 0.f;
 #endif
-#if defined(GI_RTXDI)
-  // The roulette runs after each vertex before the deepest lit one (which stops by the cap). Not after the screen's surface:
-  // a path that feeds ReSTIR GI leaves it with a throughput of 1, its BRDF applied in the final shading, and a chance of 0
+#if defined(PATH_ROULETTE)
+  // The roulette runs after each vertex before the deepest lit one (which stops by the cap), the screen's surface (RTXPT's
+  // vertex 1) without reuse alone: a path that feeds ReSTIR GI leaves it with a throughput of 1 and a chance of 0
   // [NV: RTXPT PathTracerHandleHit.hlsli:47-66]. An ended path still traces its next ray and takes that ray's answers (the
   // sky, the screen's, the own cache's or SHaRC's light); a kept path's boost comes after them, before that vertex's sun and
   // lights [NV: PathTracerHandleHit.hlsli:361-376, :409-418, :487-493].
   float roulette_boost = 1.f;
   bool roulette_ended = false;
+#if !defined(GI_RTXDI)
+  if (roulette_runs) roulette_ended = RouletteEnds(roulette_colour, 1u, seed, path, roulette_boost);
+#endif
 #endif
   [loop]
   for (uint vertex = 0u; vertex <= PATH_VERTICES; ++vertex) {
@@ -1850,7 +1865,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // routes at every hit), else nothing (no NEE, no emission, no next ray).
     if (vertex > PATH_BOUNCES) break;
 #endif
-#if defined(GI_RTXDI)
+#if defined(PATH_ROULETTE)
     // The boost is in the unseen record's throughput too, so the own cache's deposit below stays this surface's light: an
     // ended path records nothing here.
     if (roulette_ended) break;
@@ -1989,8 +2004,8 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     direction = CosineDirection(leaving_normal, Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                 Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
 #endif
-#if defined(GI_RTXDI)
-    if (vertex < PATH_BOUNCES) roulette_ended = RouletteEnds(throughput, vertex + 2u, seed, path, roulette_boost);
+#if defined(PATH_ROULETTE)
+    if (roulette_runs && vertex < PATH_BOUNCES) roulette_ended = RouletteEnds(roulette_colour * throughput, vertex + 2u, seed, path, roulette_boost);
 #endif
 #if defined(START_CENSUS_ON)
     PathCensusStart(leaving_normal, direction);
@@ -2547,6 +2562,13 @@ void PathTraceTexel(uint2 id) {
 #endif
   const float3 sky_calibration = SkyCalibration(normal);
   const float first_range = FirstRange();
+#if defined(PATH_ROULETTE) && !defined(GI_RTXDI)
+  // [OURS: none for Path-Traced Ambient's rays of one bounce (R-2385's GI Rays): that route is judged as it is.]
+  roulette_runs = !reuse && ((path_flags & PATH_AMBIENT) == 0u || path_bounces != 0u);
+  roulette_colour = ((path_flags & PATH_GUIDES) != 0u)
+                        ? guide_albedo[min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].rgb
+                        : UNSEEN_ALBEDO;
+#endif
   // Path-Traced Ambient: the sky's samples too (ATN's debug29-30: without them its ambient was the ground's bounce alone,
   // darker and warmer over the reservoirs' 1-2 s).
   // Own Sky Rays: a reservoir shows one sample, whatever the rays, and a neighbour sees a sky sample (a point at the AO
