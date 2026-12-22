@@ -103,9 +103,10 @@ void main(float4 at : SV_Position, out float4 slices[MAX_SLICES] : SV_Target) {
 
   uint traced = 0u;  // bit slice x 4 + channel: a traced lamp's
   uint lit = 0u;
-  float shares[MAX_SLICES * 4u];  // the distance over the reach of the lamp a traced channel holds
-  [unroll]
-  for (uint cleared = 0u; cleared < MAX_SLICES * 4u; ++cleared) shares[cleared] = 1.f;
+  // The list's place of the lamp a traced channel holds, a word for each of its five bits (an array of 32 numbers took 0.5 ms
+  // at 3840 x 2160 on an RTX 5090, whatever it held).
+  uint4 holders = 0u;
+  uint holders_high = 0u;
   [loop]
   for (uint slot = 0u; slot < 32u; ++slot) {
     if (slot != 0u && (slot & 3u) == 0u) {
@@ -113,13 +114,17 @@ void main(float4 at : SV_Position, out float4 slices[MAX_SLICES] : SV_Target) {
     }
     const uint light = (word >> ((slot & 3u) * 8u)) & 0xFFu;
     if (light >= count) break;
+    // No ray went here where the helper's own lamp (the last frame's: a carried torch has moved, a fire's reach pulses) is out
+    // of reach or behind the surface: its bit says lit there.
+    const float4 traced_lamp = rt_light_positions[light];
+    const float3 to_traced = traced_lamp.xyz - position.xyz;
+    const float traced_distance = length(to_traced);
+    if (traced_distance + start_offset >= traced_lamp.w) continue;
+    if (planar && dot(normal, to_traced) <= start_offset + (TURNED_AWAY_MARGIN * traced_distance)) continue;
     [loop]
     for (uint index = first_records[light >> 2u][light & 3u]; index != NO_RECORD; index = lamps[index].next) {
       const float4 place_reach = lamps[index].place_reach;
-      const float3 to_lamp = place_reach.xyz - position.xyz;
-      const float lamp_distance = length(to_lamp);
-      if (lamp_distance + start_offset >= place_reach.w) continue;
-      if (planar && dot(normal, to_lamp) <= start_offset + (TURNED_AWAY_MARGIN * lamp_distance)) continue;
+      if (distance(place_reach.xyz, position.xyz) >= place_reach.w) continue;
       // The game's own cuts (0x897232B5): the clip volume, then the projector's cone or the point light's face.
       const float4 clip_x = lamps[index].clip_rows[0];
       if (clip_x.x != 0.f) {
@@ -143,12 +148,17 @@ void main(float4 at : SV_Position, out float4 slices[MAX_SLICES] : SV_Target) {
       }
       const uint face_word = lamps[index].faces[face];
       if ((face_word & FACE_TRACED) == 0u) continue;
-      // Two lamps on one channel here: the nearer one's.
-      const uint channel = face_word & 31u;
-      const uint channel_bit = 1u << channel;
-      const float share = lamp_distance / place_reach.w;
-      if ((traced & channel_bit) != 0u && share >= shares[channel]) continue;
-      shares[channel] = share;
+      // Two lamps on one channel here: the nearer one's, by its distance over its reach.
+      const uint channel_bit = 1u << (face_word & 31u);
+      if ((traced & channel_bit) != 0u) {
+        const uint4 held_bits = ((holders & channel_bit) != 0u) ? uint4(1u, 2u, 4u, 8u) : 0u;
+        const uint held = held_bits.x + held_bits.y + held_bits.z + held_bits.w + (((holders_high & channel_bit) != 0u) ? 16u : 0u);
+        const uint held_word = t_rt_light_mask.Load(int3((tile.x * 4) + int((held >> 2) & 3u), tile_row + (tile.y * 2) + int(held >> 4), 0));
+        const float4 held_lamp = rt_light_positions[(held_word >> ((held & 3u) * 8u)) & 0xFFu];
+        if (traced_distance * held_lamp.w >= distance(held_lamp.xyz, position.xyz) * traced_lamp.w) continue;
+      }
+      holders = (holders & ~channel_bit) | (((slot & uint4(1u, 2u, 4u, 8u)) != 0u) ? channel_bit : 0u);
+      holders_high = (holders_high & ~channel_bit) | (((slot & 16u) != 0u) ? channel_bit : 0u);
       traced |= channel_bit;
       lit = (lit & ~channel_bit) | ((((reached_bits >> slot) & 1u) != 0u) ? channel_bit : 0u);
     }

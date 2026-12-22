@@ -24,6 +24,7 @@
 #include <format>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <sstream>
 #include <string>
@@ -1359,7 +1360,8 @@ void BuildRuntimeData() {
       },
       ray_choice("RayTracedTorchShadows", &rt_sliders.torch_shadows, "Torch and Lamp Shadows (Experimental)", {"Off", "8", "16", "32", "64", "128"},
                  "Torches, fires and lamps that cast a shadow in the game cast a ray-traced one,\n"
-                 "this many of the nearest and brightest. More: heavier. Needs Ray Reconstruction.",
+                 "this many of the nearest and brightest. More: heavier. Needs Ray Reconstruction, Ray-Traced Sun Shadows,\n"
+                 "Rays Replace Shadow Maps and Shadow Casters Out of View.",
                  [] { return TorchShadowsBlocked() == nullptr; }),
       new renodx::utils::settings::Setting{
           .key = "RayTracedAmbientOcclusion",
@@ -1590,7 +1592,7 @@ void BuildRuntimeData() {
           .default_value = 0.f,
           .label = "Characters Ray Tracing Range (Experimental)",
           .section = "Ray Tracing (Experimental)",
-          .tooltip = "Characters farther than this are left out of the ray tracing (their shadows there are a few pixels):\n"
+          .tooltip = "Characters farther than this are left out of the ray tracing, also of the torches' shadows:\n"
                      "faster in big battles. 0 m: all characters.",
           .min = 0.f,
           .max = 500.f,
@@ -1889,13 +1891,16 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
     // Torch and Lamp Shadows: only while Ray Reconstruction really runs (the raw bits have no other denoiser yet).
     uint32_t torch_lamps = 0;
     if (rt_sliders.torch_shadows != 0.f) {
-      static const char* logged_reason = nullptr;
+      static std::optional<const char*> logged_reason;
       const char* reason = TorchShadowsBlocked();
+      if (reason == nullptr && !twattila::dlaa_bridge::bridge.reconstructing) {
+        reason = "Ray Reconstruction is not running";
+      }
       if (reason != logged_reason) {
         logged_reason = reason;
         renodx::utils::log::i("[Ryse] Torch and Lamp Shadows: ", (reason != nullptr ? "not running, " : "on"), (reason != nullptr ? reason : ""), ".");
       }
-      if (reason == nullptr && twattila::dlaa_bridge::bridge.reconstructing) {
+      if (reason == nullptr) {
         torch_lamps = 4u << static_cast<uint32_t>(std::clamp(rt_sliders.torch_shadows, 1.f, 5.f));
         rays.local_lights = true;
         rays.light_count = torch_lamps;

@@ -3,11 +3,12 @@
 // lamps by the helper's rule and gives random bits, and 1 ("lit") wherever that rule sends no ray.
 // Bars, set before the first run:
 // T1 the list: every lamp with a shadow once, its faces, slices, channels and squares as made, 0 wrong.
-// T2 the mask: a traced lamp's slice and channel = 1 - bit exactly, every other value the same bits; 0 wrong. The expected
+// T2 the mask: a traced lamp's slice and channel = 1 - bit exactly, every other value the same bits; 0 wrong; lamps that moved
+//    since they were traced: nothing lit without a ray; maps drawn in turns: the same lamps answered every frame. The expected
 //    places come from the rules written again here in doubles; a pixel within 1 mm of a rule's edge is no question of either
 //    (at most 1 % of all).
 // T3 the point light's face: 1,000,000 directions, 0 wrong (two components alike within 1e-6 aside).
-// T4 the game's own lighting (0x897232B5 and our two copies): the picture with our mask is the picture with a mask made by
+// T4 the game's own lighting (0x897232B5, 0x488BF732, 0xCDB59F36 and our two copies): the picture with our mask is the picture with a mask made by
 //    hand where the game's shader itself shows that it reads that channel: within 1e-4 of the brightest value.
 // T5 planted faults: each makes its test fail.
 // T6 row off: nothing past the row's check (every call with no context at all). T9 nothing traced, all lamps new: the same bits.
@@ -560,20 +561,22 @@ std::vector<Float4> NoteFrames(const std::vector<MadeLamp>& lamps, const LightLi
   };
   torch::SetLamps(0);
   torch::SetLamps(row);
-  torch::internal::state.atlases = {reinterpret_cast<uintptr_t>(atlas.texture.texture.Get())};
   std::vector<Float4> sent = note();
-  torch::SetLamps(row);
-  CHECK(torch::IsAtlas(reinterpret_cast<uintptr_t>(atlas.texture.texture.Get())));
-  for (const MadeLamp& lamp : lamps) {
-    for (uint32_t face = 0; face < 6; ++face) {
-      const bool point_light = lamp.type == torch::internal::POINT_LIGHT_FACE;
-      if (point_light ? ((lamp.faces >> face) & 1u) == 0 : face != 0) continue;
-      if (undrawn.contains(lamp.squares[face])) continue;
-      SetSquare(SquareRect(lamp.squares[face], atlas.size));
-      CHECK(!torch::TakeCaster(context.Get(), atlas.texture.texture.Get(), torch::internal::CLEARING_VERTEX_SHADER, false, true));
+  for (int frame = 0; frame < 2; ++frame) {  // a face is the rays' once its map was drawn whole two frames in a row
+    torch::internal::state.atlases = {reinterpret_cast<uintptr_t>(atlas.texture.texture.Get())};
+    torch::SetLamps(row);
+    CHECK(torch::IsAtlas(reinterpret_cast<uintptr_t>(atlas.texture.texture.Get())));
+    for (const MadeLamp& lamp : lamps) {
+      for (uint32_t face = 0; face < 6; ++face) {
+        const bool point_light = lamp.type == torch::internal::POINT_LIGHT_FACE;
+        if (point_light ? ((lamp.faces >> face) & 1u) == 0 : face != 0) continue;
+        if (undrawn.contains(lamp.squares[face])) continue;
+        SetSquare(SquareRect(lamp.squares[face], atlas.size));
+        CHECK(!torch::TakeCaster(context.Get(), atlas.texture.texture.Get(), torch::internal::CLEARING_VERTEX_SHADER, false, true));
+      }
     }
+    note();
   }
-  note();
   return sent;
 }
 
@@ -899,6 +902,16 @@ void TestList(const Scene& scene) {
   CHECK((choose() == std::set<int>{0, 5, 6, 7, 8, 9, 10, 11}));
   // The size sent: the median bulb, in whole centimetres, at most 0.25 m.
   CHECK(torch::LampSize() == 0.2f);
+  for (auto& lamp : torch::internal::state.lamps) lamp.bulb_size = 0.053f;
+  float size = 0.2f;
+  bool steps = true;
+  for (int frame = 0; frame < 15; ++frame) {
+    const float next = torch::LampSize();
+    steps = steps && next <= size && size - next < 0.0101f;
+    size = next;
+  }
+  std::printf("  the lamps' size from 0.20 m to 0.05 m, a step a frame: %s, %.3f m\n", steps ? "1 cm at most" : "TOO LARGE", size);
+  CHECK(steps && std::abs(size - 0.05f) < 1e-5f);
 }
 
 // ---- T2, T9 and the faults a mask shows
@@ -937,6 +950,15 @@ void TestSameBits(const Scene& scene, const Atlas& atlas) {
   torch::Traced moved = helper.traced;         // all lamps new: none near the helper's last list
   for (auto& lamp : moved.lamps) lamp[0] += 0.3f + (1000.f * float(&lamp - moved.lamps.data()));
   CHECK(!ApplyTo(mask, scene, moved) && same());
+  torch::Traced other_reach = helper.traced;  // other lamps in the same places: none of the helper's reaches is theirs
+  for (auto& lamp : other_reach.lamps) lamp[3] *= 1.6f;
+  CHECK(!ApplyTo(mask, scene, other_reach) && same());
+  const auto set_whole = [](bool whole) {
+    for (auto& square : torch::internal::state.squares) square.whole = whole;
+  };
+  set_whole(false);  // a caster missing from the rays in each square
+  CHECK(!ApplyTo(mask, scene, helper.traced) && same());
+  set_whole(true);
   torch::Traced other_size = helper.traced;  // the mask is not the traced size's
   other_size.render_size[0] -= 1;
   CHECK(!ApplyTo(mask, scene, other_size) && same());
@@ -954,6 +976,86 @@ void TestSameBits(const Scene& scene, const Atlas& atlas) {
 }
 
 // ---- T3
+// The lamps moved since the helper traced them (its list is the last frame's), every ray it sent blocked, the game's mask half
+// dark: nothing may turn lit, no ray says so. How many values do.
+size_t LitWithoutARay(const Scene& scene, const Atlas& atlas, const Float3& step, float reach) {
+  seed = 311;
+  std::vector<MadeLamp> lamps = RoomLamps(scene, 3);
+  const auto sent = NoteFrames(lamps, ListOf(lamps, scene), scene, 32, atlas);
+  const PlayedHelper helper = PlayHelper(scene, sent, [](UINT, UINT, uint32_t) { return false; });
+  for (MadeLamp& lamp : lamps) {
+    for (size_t axis = 0; axis < 3; ++axis) lamp.place[axis] += step[axis];
+    lamp.reach *= reach;
+  }
+  NoteFrames(lamps, ListOf(lamps, scene), scene, 32, atlas);
+  Mask mask;
+  mask.game.assign(size_t{scene.width} * scene.height * 3 * 4, Half(0.5f));
+  mask.texture = MakeTexture(scene.width, scene.height, 3, DXGI_FORMAT_R16G16B16A16_FLOAT, 8, mask.game.data(), D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, true);
+  CHECK(ApplyTo(mask, scene, helper.traced));
+  const auto got = ReadMask(mask);
+  CHECK(std::ranges::count(got, HALF_ONE) > 10000);  // CONTROL: the rays' shadows are there
+  return size_t(std::ranges::count(got, uint16_t{0}));
+}
+
+size_t TestMoved(const Scene& scene, const Atlas& atlas, bool print = true) {
+  size_t lit = 0;
+  const std::vector<std::pair<Float3, float>> changes = {{{0.0, 0.0, 0.0}, 1.f}, {{0.1, 0.1, 0.1}, 1.f}, {{-0.1, 0.05, -0.2}, 1.f}, {{0.0, 0.0, 0.0}, 1.25f}, {{0.05, 0.0, 0.0}, 0.8f}};
+  for (const auto& [step, reach] : changes) {
+    const size_t values = LitWithoutARay(scene, atlas, step, reach);
+    if (print) std::printf("  lamps moved by %.2f m, their reach x %.2f: %zu values lit without a ray\n", Length(step), reach, values);
+    lit += values;
+  }
+  return lit;
+}
+
+// Frame after frame, one lamp's map drawn every second frame, the other's every frame; then the atlas packed anew. Returns
+// each frame's answered lamps (bit 0 the steady one, bit 1 the other).
+std::string TestTurns(const Scene& scene, const Atlas& atlas, const std::function<void()>& planted = {}) {
+  std::vector<MadeLamp> lamps(2);
+  for (uint32_t index = 0; index < 2; ++index) {
+    lamps[index].place = {scene.camera[0] - 1.0 + (2.0 * index), scene.camera[1] + 6.0, 1.5};
+    for (uint32_t face = 0; face < 6; ++face) {
+      lamps[index].mask_places[face] = 1 + index;
+      lamps[index].squares[face] = (index * 6) + face;
+    }
+  }
+  const std::array<float, 3> camera = {float(scene.camera[0]), float(scene.camera[1]), float(scene.camera[2])};
+  const auto sent = NoteFrames(lamps, ListOf(lamps, scene), scene, 8, atlas);
+  const PlayedHelper helper = PlayHelper(scene, sent, [](UINT, UINT, uint32_t) { return false; });
+  Mask mask;
+  mask.game.assign(size_t{scene.width} * scene.height * 3 * 4, 0);
+  std::string answered;
+  for (int frame = 0; frame < 12; ++frame) {
+    if (frame == 8) {
+      for (MadeLamp& lamp : lamps) {
+        for (uint32_t& square : lamp.squares) square += 3;
+      }
+    }
+    torch::internal::state.atlases = {reinterpret_cast<uintptr_t>(atlas.texture.texture.Get())};
+    torch::SetLamps(8);
+    if (planted) planted();
+    for (uint32_t index = 0; index < 2; ++index) {
+      if (index == 1 && frame % 2 == 0) continue;
+      for (const uint32_t square : lamps[index].squares) {
+        SetSquare(SquareRect(square));
+        torch::TakeCaster(context.Get(), atlas.texture.texture.Get(), torch::internal::CLEARING_VERTEX_SHADER, false, true);
+      }
+    }
+    const LightList padded = ListOf(lamps, scene).Padded(255);
+    torch::NoteLights(padded.cull.data(), LightList::torch_cull_stride, reinterpret_cast<const uint8_t*>(padded.shade.data()), 255, camera);
+    mask.texture = MakeTexture(scene.width, scene.height, 3, DXGI_FORMAT_R16G16B16A16_FLOAT, 8, mask.game.data(), D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, true);
+    ApplyTo(mask, scene, helper.traced);
+    const auto got = ReadMask(mask);
+    uint32_t lamps_answered = 0;
+    for (size_t index = 1; index < 4 * size_t{scene.width} * scene.height; index += 4) {
+      if (got[index] != 0) lamps_answered |= 1u;
+      if (got[index + 1] != 0) lamps_answered |= 2u;
+    }
+    answered += char('0' + lamps_answered);
+  }
+  return answered;
+}
+
 void TestFaces() {
   std::printf("T3 the point light's face\n");
   // The camera at the lamp, six views of 100 degrees along a turned cube's sides, so every direction; every second pixel is
@@ -1301,6 +1403,7 @@ void TestSquares(const Scene& scene) {
       torch::internal::state.atlases = {reinterpret_cast<uintptr_t>(atlas.texture.texture.Get())};
       note();
       torch::SetLamps(32);
+      torch::internal::state.row_takes_all = false;  // as past the row: only the chosen lamps' squares
       const UINT all = std::min((size / square_size) * (size / square_size), 64u);
       for (uint32_t drawn = 0; drawn < all; ++drawn) {
         SetSquare(SquareRect(drawn, size, square_size));
@@ -1395,7 +1498,12 @@ void TestTaking(const Scene& scene, const Atlas& atlas) {
   CHECK(sun_and_squares(600, true) == 1 && sun_and_squares(900, false) == 1);
   CHECK(state.corners == 7 * 300);
   torch::internal::current_draw->first = 0;
+  state.row_takes_all = false;  // past the row: only the chosen lamps' squares
   CHECK(!take(40) && whole(40));  // no lamp's square
+  state.row_takes_all = true;
+  torch::internal::current_draw->first = 1200;
+  CHECK(take(41));
+  torch::internal::current_draw->first = 0;
   mirror.data->buffers.erase(per_instance.Get());
   CHECK(take(4) && take(4) && take(5));  // a matrix nobody copied: every time
   CHECK(whole(0) && whole(4));
@@ -1782,6 +1890,13 @@ int main(int argc, char** argv) {
       CHECK(TestMask(large, slices, atlas) == 0);
     }
   });
+  Part("T2 moved", [&] {
+    CHECK(TestMoved(odd, atlas) == 0);
+    std::printf("T2 maps drawn in turns, the atlas packed anew\n");
+    const std::string answered = TestTurns(odd, atlas);
+    std::printf("  answered by the rays, frame by frame (1: the lamp drawn every frame, 2: the one every second frame): %s\n", answered.c_str());
+    CHECK(answered == "111111111111");
+  });
   Part("T9 / T6", [&] { TestSameBits(odd, atlas); });
   Part("T3", [&] { TestFaces(); });
   std::printf("T4 the game's own lighting\n");
@@ -1792,6 +1907,7 @@ int main(int argc, char** argv) {
   Part("T4", [&] {
     CHECK(TestLighting(odd, game, "0x897232B5", atlas) <= 1e-4);
     CHECK(TestLighting(odd, game_sun, "0x488BF732", atlas) <= 1e-4);
+    CHECK(TestLighting(odd, ReadFile(std::filesystem::path(argv[4]) / "0xCDB59F36.cs_5_0.cso"), "0xCDB59F36", atlas) <= 1e-4);
     CHECK(TestLighting(odd, {plain.begin(), plain.end()}, "our 0x897232B5", atlas) <= 1e-4);
     CHECK(TestLighting(odd, {sun.begin(), sun.end()}, "our 0x488BF732", atlas) <= 1e-4);
   });
@@ -1808,7 +1924,9 @@ int main(int argc, char** argv) {
     const auto mask_wrong = [&] { return TestMask(odd, 3, atlas, {}, false); };
     const size_t no_face = WithShader(repository, "const uint face_word = lamps[index].faces[face];", "const uint face_word = lamps[index].faces[0];", mask_wrong);
     const size_t world_metres = WithShader(repository, "float4(from_camera, 1.f)", "game_place", mask_wrong);
-    const std::string away = "if (planar && dot(normal, to_lamp) <= start_offset + (TURNED_AWAY_MARGIN * lamp_distance)) continue;";
+    const std::string away = "if (planar && dot(normal, to_traced) <= start_offset + (TURNED_AWAY_MARGIN * traced_distance)) continue;";
+    const size_t old_lamp = WithShader(repository, "const float4 traced_lamp = rt_light_positions[light];", "const float4 traced_lamp = lamps[min(first_records[light >> 2u][light & 3u], 127u)].place_reach;",
+                                       [&] { return TestMoved(odd, atlas, false); });
     const size_t no_away = WithShader(repository, away, "", mask_wrong);
     const size_t undrawn = WithShader(repository, "if ((face_word & FACE_TRACED) == 0u) continue;", "", mask_wrong);
     const size_t middle = WithShader(repository, "((at.x - 0.5f) * across) + ((at.y - 0.5f) * down)", "(at.x * across) + (at.y * down)", mask_wrong);
@@ -1816,8 +1934,42 @@ int main(int argc, char** argv) {
     const double metres_light = WithShader(repository, "float4(from_camera, 1.f)", "game_place", [&] { return TestLighting(odd, game, "", atlas, false); });
     const double face_light = WithShader(repository, "const uint face_word = lamps[index].faces[face];", "const uint face_word = lamps[index].faces[0];",
                                          [&] { return TestLighting(odd, game, "", atlas, false); });
+    const std::vector<std::array<std::string, 3>> changes = {
+        {"the start offset left out of the reach test", "traced_distance + start_offset >= traced_lamp.w", "traced_distance >= traced_lamp.w"},
+        {"behind the projector counted as in its cone", "!(projected_w >= 0.f) || ", ""},
+        {"the farther of two lamps wins", ">= distance(held_lamp.xyz, position.xyz) * traced_lamp.w", "< distance(held_lamp.xyz, position.xyz) * traced_lamp.w"},
+        {"the first of two lamps wins", "traced_distance * held_lamp.w >= distance(held_lamp.xyz, position.xyz) * traced_lamp.w", "true"},
+        {"the fifth bit of the lamp a channel holds lost", "((holders_high & channel_bit) != 0u) ? 16u : 0u", "0u"},
+        {"the list's second row read as its first", " + int(slot >> 4), 0", ", 0"},
+        {"the bit by the lamp's number, not its place in the list", "(reached_bits >> slot)", "(reached_bits >> (light & 31u))"},
+        {"planar at 0.19", "PLANAR_SHARE = 0.202f", "PLANAR_SHARE = 0.19f"},
+        {"the depth along the corner's ray", "length(frustum_top_left.xyz + (at.x * across) + (at.y * down))", "length(frustum_top_left.xyz + ((at.x - 0.5f) * across) + ((at.y - 0.5f) * down))"},
+        {"only the first record of a place", "index = lamps[index].next", "index = NO_RECORD"},
+        {"no margin and no offset for turned-away surfaces", "<= start_offset + (TURNED_AWAY_MARGIN * traced_distance)", "<= 0.f"},
+        {"the clip volume's far side open", "any(abs((clipped * 2.f) - 1.f) > 1.f)", "any(clipped < 0.f)"},
+    };
+    std::vector<size_t> wrong;
+    for (const auto& [name, from, to] : changes) {
+      wrong.push_back(WithShader(repository, from, to, [&] { return TestMask(odd, 3, atlas, {}, false) + TestMask(odd, 5, atlas, {}, false); }));
+    }
+    const std::string squares_by_place = TestTurns(odd, atlas, [] { torch::internal::state.row_takes_all = false; });
+    const std::string one_frame = TestTurns(odd, atlas, [] {  // as if each face had been whole the frame before
+      auto& state = torch::internal::state;
+      for (const auto& lamp : state.lamps) {
+        for (uint32_t face = 0; face < 6; ++face) state.last_whole.push_back({lamp.place_reach, lamp.type, face});
+      }
+    });
     quiet = false;
+    for (size_t index = 0; index < changes.size(); ++index) {
+      std::printf("  %7zu wrong, ", wrong[index]);
+      caught(changes[index][0].c_str(), wrong[index] > 0);
+    }
+    std::printf("  %s, ", squares_by_place.c_str());
+    caught("a square the atlas moved left to the map", squares_by_place != "111111111111");
+    std::printf("  %s, ", one_frame.c_str());
+    caught("a face whole for one frame alone", one_frame != "111111111111");
     caught("a wrong channel", wrong_channel > 0);
+    caught("the ray's rule asked of this frame's lamp", old_lamp > 0);
     caught("the lamp's cuts at the pixel's middle", middle > 0);
     caught("the slice after", wrong_slice > 0);
     caught("no face rule", no_face > 0 && face_light > 1e-4);

@@ -106,11 +106,14 @@ constexpr uint32_t NO_PLACE = 0xFFFFFFFFu;
 constexpr std::array<uint32_t, 8> MASK_PASSES = {0x10C1DA12, 0x1FC92926, 0x2E636F6E, 0x43E7548F, 0x5E520660, 0x810AB502, 0x820430E1, 0xA68CD7A7};
 constexpr uint32_t CLEARING_VERTEX_SHADER = 0x79D5C79D;  // a square's first draw: a rectangle at the far depth
 
-// [OURS: rt_core ends at 29 Mi corners a frame and does not say what it left out; the lamps' casters stop before it, so the
-// sun's and the G-buffer's always fit.]
-constexpr uint64_t MOST_CORNERS = 24'000'000;
+// [OURS: rt_core ends at 22.8 million corners a frame for characters and casters (three quarters of its 29 Mi); the lamps'
+// casters stop before it, so the sun's still fit.]
+constexpr uint64_t MOST_CORNERS = 20'000'000;
 // [OURS: the helper takes one size for all lamps; the cap until a recording shows real ones.]
 constexpr float LARGEST_LAMP = 0.25f;
+// [OURS, the helper's: its rays end 0.5 m before a lamp (rt_scene.hlsli LIGHT_CLEARANCE), NVIDIA's 2 mm (RTXDI
+// RAB_VisibilityTest.hlsli:25). What stands nearer to the flame, a fire basket's bars or the arm that holds a torch, has a
+// shadow in the game's map and none here, until each lamp has a gap of its own (the helper round, brief 3).]
 // [OURS: a chosen lamp stays until another is this much stronger, or the list's last ones swap between ray and map while
 // the camera moves.]
 constexpr float STAYS = 1.2f;
@@ -164,19 +167,40 @@ struct Square {
   }
 };
 
+// A lamp's face whose map was drawn with every caster in the ray scene.
+struct WholeFace {
+  std::array<float, 4> place_reach;
+  uint32_t type;
+  uint32_t face;
+};
+
 struct State {
   std::shared_mutex mutex;
   std::vector<Lamp> lamps;                          // this frame's chosen ones
   bool lamps_noted = false;                         // NoteLights ran this frame
   std::vector<std::array<float, 2>> last_middles;   // the last frame's lamps' squares
   std::vector<std::array<float, 4>> last_chosen;    // and their places and reaches
+  std::vector<WholeFace> last_whole;                // the last frame's faces the rays held whole
+  bool row_takes_all = false;                       // the last list's shadowed lamps all fit the row
+  float lamp_size = 0.f;                            // LampSize's last
   size_t shadowed_lamps = 0;                        // the last list's, chosen or not
+  size_t most_lamps = 0;                            // logged again above it
   bool past_row_logged = false;
   std::vector<uint64_t> atlases;                    // what the mask passes read this frame
   std::vector<uint64_t> last_atlases;
   std::vector<Square> squares;
   std::unordered_set<uint64_t> taken;               // this frame's casters, by TakeOnce's key
   uint64_t corners = 0;                             // let into the ray scene this frame
+  // The caster let in last, until the next draw shows whether rt_core had room for it (Settle).
+  struct Asked {
+    uint64_t key = 0;  // TakeOnce's (0: none)
+    uint64_t corners = 0;
+    uint64_t atlas = 0;  // its square (0: a sun map's)
+    std::array<float, 4> rect = {};
+    uint32_t scene_corners = 0;  // rt_core's count before it
+  };
+  std::optional<Asked> asked;
+  uint32_t scene_corners = 0;  // rt_core's count at this draw
 };
 static State state;
 // The row's lamps while everything it needs runs, else 0 (SetLamps): all of this returns at once at 0.
@@ -275,10 +299,21 @@ inline bool SameLamp(const std::array<float, 4>& place_reach, const std::array<f
          && std::abs(place_reach[3] - other[3]) <= RT_LIGHT_MATCH_REACH * std::max(place_reach[3], other[3]);
 }
 
+// Whether the map of the face whose square's middle is `middle` was drawn this frame, with every caster in the ray scene.
+inline bool DrawnWhole(const std::vector<Square>& squares, const std::array<float, 2>& middle) {
+  bool drawn = false;
+  for (const Square& square : squares) {
+    if (!square.Holds(middle)) continue;
+    if (!square.wanted || !square.whole) return false;
+    drawn = true;
+  }
+  return drawn;
+}
+
 // True the first time this frame's `draw` comes: the same mesh with the same matrix (and bones), whatever map it goes into.
 // All copies are cut by the same main view, so one is enough. A matrix nobody copied (constant_mirror.hpp) is never the
 // same: that caster is taken every time.
-inline bool TakeOnce(ID3D11DeviceContext* native, const DrawRange& draw, bool skinned) {
+inline bool TakeOnce(ID3D11DeviceContext* native, const DrawRange& draw, bool skinned, uint64_t* hash) {
   struct Key {
     std::array<uint64_t, 8> vertex_buffers;
     std::array<UINT, 8> vertex_offsets;
@@ -298,7 +333,9 @@ inline bool TakeOnce(ID3D11DeviceContext* native, const DrawRange& draw, bool sk
   native->IAGetVertexBuffers(0, static_cast<UINT>(vertex_buffers.size()), vertex_buffers.data(), strides.data(), key.vertex_offsets.data());
   for (size_t slot = 0; slot < vertex_buffers.size(); ++slot) {
     key.vertex_buffers[slot] = reinterpret_cast<uintptr_t>(vertex_buffers[slot]);
-    if (vertex_buffers[slot] != nullptr) vertex_buffers[slot]->Release();
+    if (vertex_buffers[slot] != nullptr) {
+      vertex_buffers[slot]->Release();
+    }
   }
   ComPtr<ID3D11Buffer> index_buffer;
   DXGI_FORMAT index_format = DXGI_FORMAT_UNKNOWN;
@@ -321,9 +358,9 @@ inline bool TakeOnce(ID3D11DeviceContext* native, const DrawRange& draw, bool sk
     dlss::constants::Watch(per_instance.Get(), static_cast<uint32_t>(offset + sizeof(key.world)));
     if (!dlss::constants::Read(per_instance.Get(), offset, std::as_writable_bytes(std::span(key.world)))) return true;
   }
-  const uint64_t hash = std::hash<std::string_view>{}({reinterpret_cast<const char*>(&key), sizeof(key)});
+  *hash = std::hash<std::string_view>{}({reinterpret_cast<const char*>(&key), sizeof(key)});
   const std::unique_lock lock(state.mutex);
-  return state.taken.insert(hash).second;
+  return state.taken.insert(*hash).second;
 }
 
 // Every draw, before rt_core's capture (registered first): what it draws, for TakeCaster and TakeSunCaster.
@@ -353,11 +390,18 @@ inline void SetLamps(uint32_t lamps) {
   const std::unique_lock lock(state.mutex);
   state.last_middles.clear();
   state.last_chosen.clear();
+  state.last_whole.clear();
+  state.row_takes_all = lamps != 0 && state.lamps_noted && state.shadowed_lamps <= std::min(lamps, internal::MAX_TRACED);
   if (lamps != 0 && state.lamps_noted) {
     for (const internal::Lamp& lamp : state.lamps) {
       state.last_chosen.push_back(lamp.place_reach);
-      for (const internal::Face& face : lamp.faces) {
-        if (face.mask_place != internal::NO_PLACE) state.last_middles.push_back(face.middle);
+      for (uint32_t index = 0; index < internal::FACES; ++index) {
+        const internal::Face& face = lamp.faces[index];
+        if (face.mask_place == internal::NO_PLACE) continue;
+        state.last_middles.push_back(face.middle);
+        if (internal::DrawnWhole(state.squares, face.middle)) {
+          state.last_whole.push_back({lamp.place_reach, lamp.type, index});
+        }
       }
     }
   }
@@ -367,18 +411,23 @@ inline void SetLamps(uint32_t lamps) {
   state.squares.clear();
   state.taken.clear();
   state.corners = 0;
+  state.asked.reset();
   internal::wanted_lamps.store(std::min(lamps, internal::MAX_TRACED), std::memory_order_relaxed);
 }
 
-// The chosen lamps' median bulb size in whole centimetres, at most 0.25 m, for the helper's one size (0 without lamps).
+// The chosen lamps' median bulb size in whole centimetres, at most 0.25 m, for the helper's one size (0 without lamps); every
+// present. It moves by 1 cm at most [OURS: one lamp that comes or goes moves the median, and with it every lamp's shadow edge].
 inline float LampSize() {
-  const std::shared_lock lock(internal::state.mutex);
+  const std::unique_lock lock(internal::state.mutex);
+  float& size = internal::state.lamp_size;
   std::vector<float> sizes;
   for (const internal::Lamp& lamp : internal::state.lamps) sizes.push_back(lamp.bulb_size);
-  if (sizes.empty()) return 0.f;
+  if (sizes.empty()) return size = 0.f;
   const auto median = sizes.begin() + static_cast<ptrdiff_t>(sizes.size() / 2);
   std::ranges::nth_element(sizes, median);
-  return std::clamp(std::round(*median * 100.f) / 100.f, 0.f, internal::LARGEST_LAMP);
+  const float wanted = std::clamp(std::round(*median * 100.f) / 100.f, 0.f, internal::LARGEST_LAMP);
+  size = (size == 0.f) ? wanted : size + std::clamp(wanted - size, -0.01f, 0.01f);
+  return size;
 }
 
 // The game's render thread, its light list just built: `cull` (`cull_stride` bytes an entry, the first of them 0 at the end)
@@ -424,7 +473,8 @@ inline std::vector<SentLamp> NoteLights(const uint8_t* cull, size_t cull_stride,
 
   const std::unique_lock lock(state.mutex);
   const size_t found = lamps.size();
-  if (std::max(found, state.shadowed_lamps) - std::min(found, state.shadowed_lamps) > std::max(found, state.shadowed_lamps) / 4) {
+  if (found > state.most_lamps) {
+    state.most_lamps = found + (found / 4);
     // Two lamps of one channel within reach of each other: at a pixel both light, the nearer one's shadow counts.
     size_t shared_channels = 0;
     for (size_t first = 0; first < lamps.size(); ++first) {
@@ -440,8 +490,8 @@ inline std::vector<SentLamp> NoteLights(const uint8_t* cull, size_t cull_stride,
                                : 0;
       }
     }
-    renodx::utils::log::i(std::format("[Ryse] Torch and Lamp Shadows: {} lamps with a shadow in the game, {} before; {} pairs in reach of each other share a mask channel.",
-                                      found, state.shadowed_lamps, shared_channels));
+    renodx::utils::log::i(std::format("[Ryse] Torch and Lamp Shadows: {} lamps with a shadow in the game; {} pairs in reach of each other share a mask channel.",
+                                      found, shared_channels));
   }
   state.shadowed_lamps = found;
   if (found > wanted) {
@@ -486,12 +536,33 @@ inline void CountCorners() {
   internal::state.corners += uint64_t{internal::current_draw->corners} * internal::current_draw->instances;
 }
 
+// Before each draw: whether the caster let in last is in the ray scene (`scene_corners`: rt_core's count of this frame's moving
+// corners). One rt_core left out (its lists or its room full) is not taken, and its square keeps the game's map.
+inline void Settle(uint32_t scene_corners) {
+  auto& state = internal::state;
+  const std::unique_lock lock(state.mutex);
+  state.scene_corners = scene_corners;
+  const auto asked = std::exchange(state.asked, std::nullopt);
+  if (!asked || asked->corners == 0 || scene_corners != asked->scene_corners) return;
+  state.taken.erase(asked->key);
+  state.corners -= asked->corners;
+  for (internal::Square& square : state.squares) {
+    if (square.atlas == asked->atlas && square.rect == asked->rect) {
+      square.whole = false;
+    }
+  }
+}
+
 // A sun map's caster the ray scene takes: whether it is this frame's first copy (a cascade before it, or a lamp's square, may
 // hold the same mesh: one is enough). With the row off every copy goes in, as before it.
 inline bool TakeSunCaster(ID3D11DeviceContext* native, bool skinned) {
   if (!Active() || !internal::current_draw) return true;
-  if (!internal::TakeOnce(native, *internal::current_draw, skinned)) return false;
+  uint64_t key = 0;
+  if (!internal::TakeOnce(native, *internal::current_draw, skinned, &key)) return false;
   CountCorners();
+  auto& state = internal::state;
+  const std::unique_lock lock(state.mutex);
+  state.asked = {.key = key, .corners = uint64_t{internal::current_draw->corners} * internal::current_draw->instances, .scene_corners = state.scene_corners};
   return true;
 }
 
@@ -519,7 +590,8 @@ inline bool TakeCaster(ID3D11DeviceContext* native, ID3D11Resource* map, uint32_
     if (square == state.squares.end()) {
       state.squares.push_back({.atlas = atlas, .atlas_size = {static_cast<float>(desc.Width), static_cast<float>(desc.Height)}, .rect = rect});
       square = state.squares.end() - 1;
-      square->wanted = std::ranges::any_of(state.last_middles, [&square](const std::array<float, 2>& middle) { return square->Holds(middle); });
+      // While the row takes every lamp each square is one's, also in the frame the game packs the atlas anew.
+      square->wanted = state.row_takes_all || std::ranges::any_of(state.last_middles, [&square](const std::array<float, 2>& middle) { return square->Holds(middle); });
     }
     if (!square->wanted || vertex_shader == internal::CLEARING_VERTEX_SHADER) return false;
   }
@@ -540,9 +612,11 @@ inline bool TakeCaster(ID3D11DeviceContext* native, ID3D11Resource* map, uint32_
       return false;
     }
   }
-  if (!internal::TakeOnce(native, *draw, skinned)) return false;
+  uint64_t key = 0;
+  if (!internal::TakeOnce(native, *draw, skinned, &key)) return false;
   const std::unique_lock lock(state.mutex);
   state.corners += corners;
+  state.asked = {.key = key, .corners = corners, .atlas = atlas, .rect = rect, .scene_corners = state.scene_corners};
   return true;
 }
 
@@ -586,18 +660,16 @@ inline bool Apply(ID3D11DeviceContext* context, const Traced& traced) {
           .next = constants.first_records[nearest],
       };
       bool any_face = false;
-      for (size_t index = 0; index < lamp.faces.size(); ++index) {
+      for (uint32_t index = 0; index < internal::FACES; ++index) {
         const internal::Face& face = lamp.faces[index];
-        if (face.mask_place == internal::NO_PLACE) continue;
-        // Its map drawn this frame, with every caster in the ray scene: the rays hold all the map holds.
-        bool drawn = false;
-        bool whole = true;
-        for (const internal::Square& square : state.squares) {
-          if (!square.Holds(face.middle)) continue;
-          drawn = true;
-          whole = whole && square.wanted && square.whole;
+        // Its map drawn whole: the rays hold all the map holds. Two frames in a row [OURS: a map the game draws only every few
+        // frames, or one at the end of the room, would go back and forth between the rays and the map].
+        if (face.mask_place == internal::NO_PLACE || !internal::DrawnWhole(state.squares, face.middle)) continue;
+        if (std::ranges::none_of(state.last_whole, [&lamp, index](const internal::WholeFace& before) {
+              return before.type == lamp.type && before.face == index && internal::SameLamp(lamp.place_reach, before.place_reach);
+            })) {
+          continue;
         }
-        if (!drawn || !whole) continue;
         record.faces[index] = internal::FACE_TRACED | face.mask_place;
         slices_used |= 1u << (face.mask_place / 4);
         any_face = true;
@@ -696,6 +768,9 @@ inline void Release() {
   state.lamps_noted = false;
   state.last_middles.clear();
   state.last_chosen.clear();
+  state.last_whole.clear();
+  state.row_takes_all = false;
+  state.lamp_size = 0.f;
   state.atlases.clear();
   state.last_atlases.clear();
   state.squares.clear();
@@ -715,13 +790,17 @@ inline void Install(renodx::mods::shader::CustomShaders* shaders) {
               auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
               renodx::utils::directx::TryNativeFromReShadeProxy(&context);
               ComPtr<ID3D11ShaderResourceView> view;
-              if (context != nullptr) context->PSGetShaderResources(1, 1, view.GetAddressOf());
+              if (context != nullptr) {
+                context->PSGetShaderResources(1, 1, view.GetAddressOf());
+              }
               if (!view) return true;
               ComPtr<ID3D11Resource> atlas;
               view->GetResource(atlas.GetAddressOf());
               const uint64_t handle = reinterpret_cast<uintptr_t>(atlas.Get());
               const std::unique_lock lock(internal::state.mutex);
-              if (std::ranges::find(internal::state.atlases, handle) == internal::state.atlases.end()) internal::state.atlases.push_back(handle);
+              if (std::ranges::find(internal::state.atlases, handle) == internal::state.atlases.end()) {
+                internal::state.atlases.push_back(handle);
+              }
               return true;
             },
     };

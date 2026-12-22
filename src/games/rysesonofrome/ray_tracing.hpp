@@ -183,6 +183,33 @@ inline uint64_t RigidMesh(ID3D11DeviceContext* native) {
   return mesh;
 }
 
+// The draw's camera: VS PER_FRAME (b2) as last uploaded.
+inline bool CaptureCamera(ID3D11DeviceContext* native, twattila::rt_scene::Camera* camera) {
+  ComPtr<ID3D11DeviceContext1> native1;
+  if (FAILED(native->QueryInterface(IID_PPV_ARGS(native1.GetAddressOf())))) return false;
+  ComPtr<ID3D11Buffer> per_frame;
+  UINT first_constant = 0;
+  UINT constant_count = 0;
+  native1->VSGetConstantBuffers1(2, 1, per_frame.GetAddressOf(), &first_constant, &constant_count);
+  if (!per_frame || constant_count < 7) return false;
+  const uint64_t offset = uint64_t{first_constant} * 16;
+  rysesonofrome::dlss::constants::Watch(per_frame.Get(), static_cast<uint32_t>(offset + (7 * 16)));
+  std::array<std::array<float, 4>, 7> rows = {};
+  if (!rysesonofrome::dlss::constants::Read(per_frame.Get(), offset, std::as_writable_bytes(std::span(rows)))) return false;
+  std::array<float, 16> view_projection = {};
+  for (size_t row = 0; row < 4; ++row) std::copy_n(rows[row].begin(), 4, view_projection.begin() + (row * 4));
+  *camera = {
+      .view_projection = view_projection,
+      .inverse_view_projection = talesofarise::frame_generation::Inverse(view_projection),
+      .position = {rows[6][0], rows[6][1], rows[6][2]},
+  };
+  const std::unique_lock lock(state.mutex);
+  state.camera = *camera;
+  state.camera_found = true;
+  state.camera_frame = state.frame;
+  return true;
+}
+
 // An opaque G-buffer draw (three RGBA16F targets and the depth, depth written, unblended): the bridge prepared for the
 // depth's size (upscaling.hpp; the render size), its pixel shader's alpha test (rt_core's SceneCoverage: leaves against their diffuse alpha).
 // Captured every frame: skinned ones (the characters: SceneShader::dynamic), waving ones, and meshes that move. Those the
@@ -196,6 +223,14 @@ inline uint64_t RigidMesh(ID3D11DeviceContext* native) {
 // 0x78B445B5), rt_outside_view_uv for the alpha-tested ones (ps 0x9112241F: the diffuse map's alpha at TEXCOORD0). With Torch
 // and Lamp Shadows the casters of the chosen lamps' squares in the lamps' atlas too, the same way (torch_shadows::TakeCaster).
 inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShader* shader) {
+  if (torch_shadows::Active()) {
+    uint32_t scene_corners = 0;
+    {
+      const std::shared_lock lock(twattila::rt_scene::internal::runtime.mutex);
+      scene_corners = twattila::rt_scene::internal::runtime.dynamic_vertices;
+    }
+    torch_shadows::Settle(scene_corners);
+  }
   static constexpr float ALWAYS = 1.f;  // SceneShader::dynamic_row's: every frame, but no character (Characters Ray Tracing Range)
   std::array<ID3D11RenderTargetView*, 4> targets = {};
   ComPtr<ID3D11DepthStencilView> depth_view;
@@ -223,6 +258,9 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     shader->cascade_keep = __rt_outside_view;
     shader->cascade_keep_uv = __rys_outside_view_uv;
     shader->dynamic = true;
+    // The game writes every object's matrix into one buffer, again for each draw: nothing in rt_core's key tells the copies of
+    // a mesh apart, and it would keep the first alone. TakeOnce below tells them apart.
+    shader->every_draw = torch_shadows::Active();
     const bool covered = twattila::rt_scene::SceneCoverage(native, shader);
     const bool skinned = twattila::rt_scene::SkinnedVertexShader(shader->hash);
     bool camera_known = false;
@@ -265,6 +303,19 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
       || !twattila::rt_scene::SceneCoverage(native, shader)) {
     return false;
   }
+  // rt_core learns this frame's view from a capture alone: with nothing but known still things in view it has none, and every
+  // caster out of the view would be left out.
+  bool camera_known = false;
+  {
+    const std::shared_lock lock(state.mutex);
+    camera_known = state.camera_frame == state.frame;
+  }
+  if (twattila::rt_scene::Camera camera; !camera_known && casters_out_of_view.load(std::memory_order_relaxed) && CaptureCamera(native, &camera)) {
+    auto& runtime = twattila::rt_scene::internal::runtime;
+    const std::unique_lock lock(runtime.mutex);
+    runtime.main_view_projection = camera.view_projection;
+    runtime.main_view_frame = runtime.frame;
+  }
   shader->dynamic = twattila::rt_scene::SkinnedVertexShader(shader->hash);
   if (shader->dynamic) {
     torch_shadows::CountCorners();
@@ -279,33 +330,6 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
     shader->dynamic_row = &ALWAYS;
     torch_shadows::CountCorners();
   }
-  return true;
-}
-
-// The draw's camera: VS PER_FRAME (b2) as last uploaded.
-inline bool CaptureCamera(ID3D11DeviceContext* native, twattila::rt_scene::Camera* camera) {
-  ComPtr<ID3D11DeviceContext1> native1;
-  if (FAILED(native->QueryInterface(IID_PPV_ARGS(native1.GetAddressOf())))) return false;
-  ComPtr<ID3D11Buffer> per_frame;
-  UINT first_constant = 0;
-  UINT constant_count = 0;
-  native1->VSGetConstantBuffers1(2, 1, per_frame.GetAddressOf(), &first_constant, &constant_count);
-  if (!per_frame || constant_count < 7) return false;
-  const uint64_t offset = uint64_t{first_constant} * 16;
-  rysesonofrome::dlss::constants::Watch(per_frame.Get(), static_cast<uint32_t>(offset + (7 * 16)));
-  std::array<std::array<float, 4>, 7> rows = {};
-  if (!rysesonofrome::dlss::constants::Read(per_frame.Get(), offset, std::as_writable_bytes(std::span(rows)))) return false;
-  std::array<float, 16> view_projection = {};
-  for (size_t row = 0; row < 4; ++row) std::copy_n(rows[row].begin(), 4, view_projection.begin() + (row * 4));
-  *camera = {
-      .view_projection = view_projection,
-      .inverse_view_projection = talesofarise::frame_generation::Inverse(view_projection),
-      .position = {rows[6][0], rows[6][1], rows[6][2]},
-  };
-  const std::unique_lock lock(state.mutex);
-  state.camera = *camera;
-  state.camera_found = true;
-  state.camera_frame = state.frame;
   return true;
 }
 

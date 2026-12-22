@@ -565,7 +565,10 @@ shadow mask. Needs Ray-Traced Sun Shadows, Rays Replace Shadow Maps, Shadow Cast
 rays have no other denoiser yet). Lamps without a shadow in the game stay as they are.
 The game's own shadow stays where the rays can't answer: a lamp the helper did not trace, a map the game did not draw this
 frame, a caster the rays can't take, a surface turned away from the lamp (light through leaves, cloth and ears).
+Not yet: someone inside the picture but hidden behind a wall or pillar casts no shadow from a traced lamp (the game does not
+draw them where the rays look). The row stays off by default until that is closed.
 With the row on a mesh in several of the sun's maps and the lamps' goes into the rays once a frame.
 Test: `test/tw_ryse_torch_shadows` (the header and its pass with the game's own lighting and caster shaders).
-To check in game: a torch in someone's hand, a person behind the camera between a fire and a wall, people behind a pillar,
+The rays end 0.5 m before the flame: what is nearer to it (a fire basket's bars, the arm that holds the torch) casts no shadow.
+To check in game: a torch in someone's hand, a fire basket, a person behind the camera between a fire and a wall, people behind a pillar,
 the sun's shadows of the same people with the row on and off.
