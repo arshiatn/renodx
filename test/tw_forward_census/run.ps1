@@ -1,5 +1,5 @@
-# The Forward Census button's log (tests.cpp): a planted frame, ReShade's command list and queue mocked. WARP (no GPU
-# lock). Needs build\twattila.include (a renodx-twattila.addon64 build: rt_scene.hpp's embedded shaders). -Out: the build
+# The Forward Census button's log (tests.cpp): a planted frame, ReShade's command list and queue mocked, on the card
+# (a shared ticket of the GPU queue). Needs build\twattila.include (a renodx-twattila.addon64 build: rt_scene.hpp's embedded shaders). -Out: the build
 # folder (test programs only in the maintainer's excluded folders).
 param([string]$Out = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_forward_census'))
 $ErrorActionPreference = 'Stop'
@@ -20,5 +20,12 @@ if ($compiled -ne 0) {
   Select-String -LiteralPath (Join-Path $Out 'compile.log') -Pattern 'error' | Select-Object -First 20 | ForEach-Object { $_.Line }
   throw 'forward census test compile failed (compile.log)'
 }
-& (Join-Path $Out 'forward_census.exe')
-if ($LASTEXITCODE -ne 0) { throw 'forward census test failed' }
+Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
+$record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_forward_census' -Kind shared -NeedVramGb 1 -NeedRamGb 1 -SettleS 0
+try {
+  & (Join-Path $Out 'forward_census.exe')
+  $code = $LASTEXITCODE
+} finally {
+  Exit-GpuLock -Record $record
+}
+if ($code -ne 0) { throw 'forward census test failed' }

@@ -1,4 +1,4 @@
-// The Forward Census's log (forward_census.hpp, I0a: d_gall_forward_rt_1218.md section 8): the header's own code on WARP,
+// The Forward Census's log (forward_census.hpp, I0a: d_gall_forward_rt_1218.md section 8): the header's own code on the card,
 // ReShade's command list and queue mocked, the shaders planted by hash.
 // 0. The hash list: sorted, no hash twice, none of FORWARD_ROWS, 563; must fail: a swap, a double, a FORWARD_ROWS hash.
 // 1. A planted draw list (a G-buffer and a sun map draw, readers, a twin, the other forward passes, both fog passes, an OIT
@@ -150,8 +150,8 @@ bool MakeTarget(ID3D11Device* device, UINT size, DXGI_FORMAT format, DXGI_FORMAT
 bool Setup(Fixture* fixture) {
   auto& f = *fixture;
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_1;
-  // WARP: the test reads a log of bindings and counted samples of flat triangles back.
-  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &f.device, nullptr,
+  // The card: the test reads a log of bindings and counted samples of flat triangles back.
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &level, 1, D3D11_SDK_VERSION, &f.device, nullptr,
                                     &f.context)));
   f.game_device.native = f.device;
   f.cmd_list.owner = &f.game_device;

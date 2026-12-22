@@ -7,13 +7,13 @@
 // row to it with S2's parameter off (0 rows differ), then with the arguments the add-ons pass (Attila's forward list with
 // S2's end site): exactly C9FBACCB, 2E9F5935 and 05A111E1 change (the shipped water rows move to the shadow's end), no
 // other row. Must fail: Thrones' C9FBACCB with Attila's parameter on differs from its golden row.
-// `warp` (S2 on Attila's readers, design rev 2.3.1's two loaded sets: VANILLA, and the TDD set as the game loads it with
+// `draw` (S2 on Attila's readers, design rev 2.3.1's two loaded sets: VANILLA, and the TDD set as the game loads it with
 // TDD; site_rows.tsv, gen_forward_census.py's join of the design lane's site lists with the census: each reader's bytes,
 // site and whether it loads with TDD):
 // - Site (CPU, every reader of forward_census_rows.h): S2's site is site_flow.py's (the same instruction and component),
 //   the taint proof's site (atlas-derived, cut clean there); a census reader with no site row fails (no site proof), as
 //   does a site row that is no census reader of its set or loaded set.
-// - On WARP, the game's bytes on three frames (each bar holds on each; each control and must-fail fires on one at least):
+// - On the card, the game's bytes on three frames (each bar holds on each; each control and must-fail fires on one at least):
 //   SMOOTH (one triangle over the view, its inputs linear along it), VARIED (a quad a pixel, each input hashed per pixel
 //   with a slope: the shaders' discard tests, the sun's side of the normal and the water's depth gate met apart, some
 //   pixels all at once; its constants from another seed, a partial fog) and VARIED LDR (the same, g_hdr_on = 0); on a row
@@ -46,7 +46,7 @@
 //   each must-fail is held to its count (VANILLA 1019 / 204 / 815 / 16 / 38 + 1, the TDD set the same, the union
 //   1275 / 256 / 1019 / 16 / 38 + 1), the rows it misses named.
 // tests.exe <source root> <dumps folder> <golden tsv> golden|check
-// tests.exe <source root> <dumps folder> <site_rows.tsv> warp [all | rows:<hash>,<hash>]   (default: the M rows, the
+// tests.exe <source root> <dumps folder> <site_rows.tsv> draw [all | rows:<hash>,<hash>]   (default: the M rows, the
 //   comparison rows, W8's rows and one row a class, set and build; all: every site row; rows: those rows alone)
 #include <windows.h>
 
@@ -181,7 +181,7 @@ constexpr std::array<MustFailCounts, LOADED_SETS> DESIGN_COUNTS = {{
     {.readers = 1275, .comparisons = 256, .others = 1019, .m = 16, .w8 = 38, .w8_extra = 1},
 }};
 
-// W8's must-fail rows (rev 2.3.1 section 8, SH-3): the 38 comparison readers with a fog read whose WARP controls all
+// W8's must-fail rows (rev 2.3.1 section 8, SH-3): the 38 comparison readers with a fog read whose drawn controls all
 // fired before W8 (23 dump + 15 blood: the gather 5 ps30 skin LDR readers, one fog read each, all in both sets), and the
 // extra, the shipped battle river.
 constexpr std::array<uint32_t, 38> W8_ROWS = {
@@ -204,7 +204,7 @@ struct Reader {
   bool m = false;
   uint32_t ordinal = 0;
   uint32_t component = 0;
-  std::string kind;  // family, set and builds: one WARP row each by default
+  std::string kind;  // family, set and builds: one drawn row each by default
   bool loads_with_tdd = false;
 };
 
@@ -387,7 +387,7 @@ struct Buffer {
   }
 };
 
-// The three frames a WARP row runs on. SMOOTH (round 1's): one triangle over the view, each input linear along it (z
+// The three frames a drawn row runs on. SMOOTH (round 1's): one triangle over the view, each input linear along it (z
 // along y: a test of x against z, the units' cut-outs, keeps about half the view). VARIED [OURS]: a quad a pixel, each
 // input's components hashed per pixel (x, y, z in -1..1, w in 0.5..1.5, integers 0..3) with a hashed slope, the
 // constants from another seed and a partial fog: on the smooth frame a unit's discard tests and the sun's side of its
@@ -426,6 +426,8 @@ struct Frame {
   bool replicate_atlas = false;
   // GLINT: every texture but the atlas 0.5.
   bool flat_textures = false;
+  // Its bindings' textures and each atlas (by Atlas), made at its first draw: every draw of the frame reads the same ones.
+  mutable std::map<size_t, ComPtr<ID3D11ShaderResourceView>> textures;
 };
 
 bool MakeFrame(std::span<const uint8_t> code, FrameKind kind, Frame* frame) {
@@ -482,12 +484,18 @@ bool MakeFrame(std::span<const uint8_t> code, FrameKind kind, Frame* frame) {
           "  const float2 ndc = corner * float2(2, -2) + float2(-1, 1);\n  o.position = float4(ndc, 0.5, 1);\n" + body + "  return o;\n}\n";
     frame->vertices = 3;
   }
-  ComPtr<ID3DBlob> vs_blob, errors;
-  if (FAILED(D3DCompile(vs.data(), vs.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &vs_blob, &errors))) {
-    std::printf("  vertex shader not compiled: %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
-    return false;
+  // Compiled once a source: the rows share a few input signatures, and compiling was most of the test's time.
+  static std::map<std::string, ComPtr<ID3D11VertexShader>> compiled;
+  auto& vertex_shader = compiled[vs];
+  if (!vertex_shader) {
+    ComPtr<ID3DBlob> vs_blob, errors;
+    if (FAILED(D3DCompile(vs.data(), vs.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &vs_blob, &errors))) {
+      std::printf("  vertex shader not compiled: %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
+      return false;
+    }
+    device->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), nullptr, &vertex_shader);
   }
-  device->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), nullptr, &frame->vertex_shader);
+  frame->vertex_shader = vertex_shader;
   for (UINT index = 0; index < shader_desc.OutputParameters; ++index) {
     D3D11_SIGNATURE_PARAMETER_DESC parameter = {};
     reflection->GetOutputParameterDesc(index, &parameter);
@@ -691,7 +699,13 @@ Values Run(const Frame& frame, ID3D11PixelShader* shader, Atlas atlas, float occ
     }
     if (bind.Type != D3D_SIT_TEXTURE || bind.BindPoint >= views.size()) continue;
     const bool array = bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY;
-    if (std::ranges::find(ATLAS_NAMES, frame.names[index]) != ATLAS_NAMES.end()) {
+    const bool is_atlas = std::ranges::find(ATLAS_NAMES, frame.names[index]) != ATLAS_NAMES.end();
+    auto& made = frame.textures[(index * 4) + (is_atlas ? 1 + static_cast<size_t>(atlas) : 0)];
+    if (made) {
+      views[bind.BindPoint] = made;
+      continue;
+    }
+    if (is_atlas) {
       const UINT layers = array ? 4 : 1;
       const size_t channels = frame.replicate_atlas ? 4 : 1;
       std::vector<float> texels(size_t{ATLAS} * ATLAS * layers * channels);
@@ -700,7 +714,7 @@ Values Run(const Frame& frame, ID3D11PixelShader* shader, Atlas atlas, float occ
         const bool lit = (atlas == Atlas::LIT) || (atlas == Atlas::HALF && ((texel % ATLAS) + (texel / ATLAS)) % 2 == 0);
         texels[at] = lit ? 1e30f : -1e30f;
       }
-      views[bind.BindPoint] = Texture(ATLAS, ATLAS, layers, false, frame.replicate_atlas ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_R32_FLOAT, texels);
+      made = views[bind.BindPoint] = Texture(ATLAS, ATLAS, layers, false, frame.replicate_atlas ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_R32_FLOAT, texels);
       continue;
     }
     std::mt19937 rng(640 + static_cast<uint32_t>(index));
@@ -712,10 +726,10 @@ Values Run(const Frame& frame, ID3D11PixelShader* shader, Atlas atlas, float occ
     switch (bind.Dimension) {
       case D3D_SRV_DIMENSION_TEXTURE2D:
       case D3D_SRV_DIMENSION_TEXTURE2DARRAY:
-        views[bind.BindPoint] = Texture(W, H, array ? 4 : 1, false, DXGI_FORMAT_R32G32B32A32_FLOAT, random(size_t{W} * H * 4 * (array ? 4 : 1)));
+        made = views[bind.BindPoint] = Texture(W, H, array ? 4 : 1, false, DXGI_FORMAT_R32G32B32A32_FLOAT, random(size_t{W} * H * 4 * (array ? 4 : 1)));
         break;
       case D3D_SRV_DIMENSION_TEXTURECUBE:
-        views[bind.BindPoint] = Texture(8, 8, 6, true, DXGI_FORMAT_R32G32B32A32_FLOAT, random(size_t{8} * 8 * 4 * 6));
+        made = views[bind.BindPoint] = Texture(8, 8, 6, true, DXGI_FORMAT_R32G32B32A32_FLOAT, random(size_t{8} * 8 * 4 * 6));
         break;
       case D3D_SRV_DIMENSION_TEXTURE3D: {
         const D3D11_TEXTURE3D_DESC desc = {.Width = 8, .Height = 8, .Depth = 8, .MipLevels = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
@@ -724,7 +738,8 @@ Values Run(const Frame& frame, ID3D11PixelShader* shader, Atlas atlas, float occ
         const D3D11_SUBRESOURCE_DATA init = {.pSysMem = texels.data(), .SysMemPitch = 8 * 16, .SysMemSlicePitch = 8 * 8 * 16};
         ComPtr<ID3D11Texture3D> texture;
         device->CreateTexture3D(&desc, &init, &texture);
-        device->CreateShaderResourceView(texture.Get(), nullptr, &views[bind.BindPoint]);
+        device->CreateShaderResourceView(texture.Get(), nullptr, &made);
+        views[bind.BindPoint] = made;
         break;
       }
       default:
@@ -919,10 +934,10 @@ ComPtr<ID3D11PixelShader> Shader(std::span<const uint8_t> code) {
   return shader;
 }
 
-int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32_t>& only) {
-  if (FAILED(D3D11CreateDevice(tw_test::Adapter(true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device,
+int Draws(const std::filesystem::path& site_rows, bool all, const std::set<uint32_t>& only) {
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device,
                                nullptr, &context))) {
-    std::printf("no WARP device: FAIL\n");
+    std::printf("no device: FAIL\n");
     return 1;
   }
   D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
@@ -938,14 +953,14 @@ int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32
     std::printf("site_rows.tsv: %u lines are no row (its fields changed?): FAIL\n", unread);
     ++failures;
   }
-  uint32_t sites = 0, warp_rows = 0, glint_rows = 0, census_readers = 0;
+  uint32_t sites = 0, drawn_rows = 0, glint_rows = 0, census_readers = 0;
   std::string unproven;  // the census's readers with no site row (no site proof)
   for (const auto& row : twattila::forward_census::FORWARD_ROWS) {
     if (row.kind != twattila::forward_census::ForwardKind::READER) continue;
     ++census_readers;
     if (std::ranges::none_of(readers, [&row](const Reader& reader) { return reader.hash == row.hash; })) unproven += std::format(" {:08X}", row.hash);
   }
-  // Each row's results: run on WARP; a bar failed; each control and must-fail fired on one frame at least.
+  // Each row's results: drawn; a bar failed; each control and must-fail fired on one frame at least.
   struct Result {
     bool site = false;
     bool compared = false;
@@ -1000,7 +1015,7 @@ int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32
       ++failures;
       continue;
     }
-    // WARP: the M rows, the comparison rows, W8's rows, one row a class, set and build; or all.
+    // Drawn: the M rows, the comparison rows, W8's rows, one row a class, set and build; or all.
     const std::string& kind = reader.kind;
     const bool w8_row = std::ranges::find(W8_ROWS, reader.hash) != W8_ROWS.end() || reader.hash == W8_EXTRA;
     if (only.empty() ? !(all || reader.m || reader.comparisons || w8_row || classes.insert(kind).second) : !only.contains(reader.hash)) continue;
@@ -1172,7 +1187,7 @@ int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32
     }
     captured = false;
     if (!result.compared) continue;
-    ++warp_rows;
+    ++drawn_rows;
     // The controls and must-fails on no frame: named (each a failure).
     const auto missed = [&](bool fired, const std::string& note) {
       if (fired) return;
@@ -1262,7 +1277,7 @@ int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32
       }
     }
     const MustFailCounts& design = DESIGN_COUNTS[set];
-    std::printf("%s: %u readers (%u at their site), %u compared on WARP, %u with a bar failure; W2 control %u, W3 control %u\n", SET_NAMES[set],
+    std::printf("%s: %u readers (%u at their site), %u drawn, %u with a bar failure; W2 control %u, W3 control %u\n", SET_NAMES[set],
                 rows.readers, set_sites, compared, bar_failed, w2, w3);
     const std::array<std::tuple<const char*, uint32_t, uint32_t, uint32_t>, 6> lines = {{
         {"W1 must-fail (t49 at visibility 0)", fired.readers, rows.readers, design.readers},
@@ -1317,12 +1332,12 @@ int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32
     failures += hdr_misses[line] != 0 ? 1 : 0;
   }
   const auto fired = [&results](auto member) { return std::ranges::count_if(results, [member](const Result& result) { return result.compared && result.*member; }); };
-  std::printf("On the synthetic frames, of %u rows: W3's reach (0.0001) fires on %td, W3P's pixel order on %td, W8T's tint moves %td\n", warp_rows,
+  std::printf("On the synthetic frames, of %u rows: W3's reach (0.0001) fires on %td, W3P's pixel order on %td, W8T's tint moves %td\n", drawn_rows,
               fired(&Result::w3_reach), fired(&Result::w3_picture), fired(&Result::w8_tint));
   std::printf("Site: %u of %u census readers at site_flow.py's site (%zu site rows)\n", sites, census_readers, readers.size());
-  std::printf("WARP: %u rows on %zu frames each, the glint and reseed frames on %u of them\n", warp_rows, FRAME_KINDS.size(), glint_rows);
+  std::printf("Drawn: %u rows on %zu frames each, the glint and reseed frames on %u of them\n", drawn_rows, FRAME_KINDS.size(), glint_rows);
   std::printf("W8's bar (S3's fog skip equal to the reference): not run (no S3 in this tree)\n");
-  std::printf("S2 WARP: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
+  std::printf("S2 draws: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
   return failures == 0 ? 0 : 1;
 }
 #endif
@@ -1334,14 +1349,14 @@ int main(int argc, char** argv) {
   const std::filesystem::path repo = argv[1], dumps = argv[2], golden_path = argv[3];
   const std::string mode = argv[4];
 #ifdef PATCH_END_SITE
-  if (mode == "warp") {
-    // "all", "design" or "rows:<hash>,<hash>" (those rows alone on WARP: a look at a row, its per-set counts short).
+  if (mode == "draw") {
+    // "all", "design" or "rows:<hash>,<hash>" (those rows alone: a look at a row, its per-set counts short).
     const std::string scope = argc > 5 ? argv[5] : "design";
     std::set<uint32_t> only;
     if (scope.starts_with("rows:")) {
       for (const auto part : std::views::split(std::string_view(scope).substr(5), ',')) only.insert(std::stoul(std::string(part.begin(), part.end()), nullptr, 16));
     }
-    return Warp(golden_path, scope == "all", only);
+    return Draws(golden_path, scope == "all", only);
   }
 #endif
   const std::string attila_rt = ReadText(repo / "src/games/twattila/rt_scene.hpp");
