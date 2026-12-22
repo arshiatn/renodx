@@ -29,8 +29,8 @@ $record = $null
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 if (-not $NoLock) {
   Import-Module $lockModule -Force
-  # 4096: 3.25 GiB of levels and 0.5 of the 32-bit depth's arm; 2048: a quarter.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_terrain_bake $Size $Mode (GPU)" -Kind shared -SettleS 0 -NeedVramGb $(if ($Size -eq 4096) { 5 } else { 2 }) -NeedRamGb 1
+  # Measured with the first frame: 2048 0.92 GiB, 4096 3.62 GiB: the small-job lane.
+  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_terrain_bake $Size $Mode (GPU)" -Kind shared -SettleS 0 -NeedVramGb $(if ($Size -eq 4096) { 4 } else { 1.5 }) -NeedRamGb 1
 }
 try {
   & (Join-Path $OutDir 'terrain_bake.exe') $repairRoot $GameShaders $ModShaders $Size (Join-Path $OutDir 'join_probe.cso') (Join-Path $OutDir 'join_probe_points.cso') $Mode |

@@ -213,8 +213,8 @@ struct Bake {
 // every level, so the depths of all levels live at once. One depth for all would hold every draw back to the join, with copies of the
 // constants and instances the game overwrites between them. Remix has no depth at all; here 60A41D54 takes its height from the depth
 // buffer and the custom tiles test against it.
-// [OURS] 16 bits: over 2000 m one step is 3 cm, and only the height comes from it (from straight above x and z are the
-// pixel's own); half the memory of 32 bits.
+// 32 bits, as the game's own depth: with 16 (3 cm a step over 2000 m) a custom tile just under the ground shows through it; in the
+// test 1 ground pixel in 360 then had another colour, by up to 0.13.
 inline bool CreateTargets(ID3D11Device* device, uint32_t size, bool shared, Bake* bake) {
   Bake made = {.size = size};
   const D3D11_TEXTURE2D_DESC sums_desc = {
@@ -245,12 +245,12 @@ inline bool CreateTargets(ID3D11Device* device, uint32_t size, bool shared, Bake
   // Textures of their own: the game's shaders read a depth as a Texture2D, never as an array's slice.
   D3D11_TEXTURE2D_DESC depth_desc = sums_desc;
   depth_desc.ArraySize = 1;
-  depth_desc.Format = DXGI_FORMAT_R16_TYPELESS;
+  depth_desc.Format = DXGI_FORMAT_R32_TYPELESS;
   depth_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_DEPTH_STENCIL;
   depth_desc.MiscFlags = 0;
-  const D3D11_DEPTH_STENCIL_VIEW_DESC target_desc = {.Format = DXGI_FORMAT_D16_UNORM, .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D};
+  const D3D11_DEPTH_STENCIL_VIEW_DESC target_desc = {.Format = DXGI_FORMAT_D32_FLOAT, .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D};
   const D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {
-      .Format = DXGI_FORMAT_R16_UNORM,
+      .Format = DXGI_FORMAT_R32_FLOAT,
       .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
       .Texture2D = {.MipLevels = 1},
   };

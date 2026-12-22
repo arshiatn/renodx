@@ -12,7 +12,7 @@
 //   state: everything bound after the redraw is what was bound before it; the game's picture is the same bytes with the bake.
 // Every planted fault must fail the bar it names.
 //
-// tests.exe <repository> <vanilla .cso folder> <TDD .cso folder> <level size> <join_probe.cso> <join_probe_points.cso> [quick]
+// tests.exe <repository> <vanilla .cso folder> <TDD .cso folder> <level size> <join_probe.cso> <join_probe_points.cso> <all | bars | debug>
 
 #include <d3d11.h>
 #include <d3d11shader.h>
@@ -35,6 +35,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -376,7 +377,8 @@ static void MakeScene() {
                        .high = {at_x + TILE, 11.f, at_z + TILE}});
     }
   }
-  // Layer boxes of 40 m every 30 m: each place under one, two or four.
+  // Layer boxes of 40 m every 30 m: each place under one, two or four. Their top stays under the camera.
+  constexpr float BOX_TOP = 11.5f;
   std::vector<Float4> cube;
   for (uint32_t corner = 0; corner < 8; ++corner) {
     cube.push_back({static_cast<float>(corner & 1), static_cast<float>((corner >> 1) & 1), static_cast<float>(corner >> 2), 1.f});
@@ -389,11 +391,11 @@ static void MakeScene() {
       const auto turn = static_cast<float>(x + z);
       const std::vector<Float4> instance = {{std::fmod(turn, 4.f), std::fmod(turn + 1.f, 4.f), std::fmod(turn + 2.f, 4.f), std::fmod(turn + 3.f, 4.f)},
                                             {low_x, -2.f, low_z, 0.f},
-                                            {low_x + 40.f, 14.f, low_z + 40.f, 0.f},
+                                            {low_x + 40.f, BOX_TOP, low_z + 40.f, 0.f},
                                             {static_cast<float>((x + (2 * z)) % 4), 0.f, 0.f, 0.f}};
       boxes.push_back({.mesh = MakeMesh({"POSITION0"}, {"TEXCOORD0", "TEXCOORD1", "TEXCOORD2", "TEXCOORD3"}, cube, cube_indices, instance),
                        .low = {low_x, -2.f, low_z},
-                       .high = {low_x + 40.f, 14.f, low_z + 40.f}});
+                       .high = {low_x + 40.f, BOX_TOP, low_z + 40.f}});
     }
   }
   // The custom tile: 14 m, one side 0.4 m over the ground, the other 0.2 m under it. Its shader turns z round.
@@ -415,8 +417,14 @@ static void MakeScene() {
                  .high = {-4.f, 11.f, -26.f}};
   rocks.push_back(MakeRock(6.f, -34.f, 3.f, 1.5f, 5.f));   // sides of 73 degrees
   rocks.push_back(MakeRock(14.f, -30.f, 4.f, 1.f, 1.6f));  // 28 degrees
-  screen = MakeMesh({"POSITION0", "TEXCOORD0"}, {}, {{-1.f, 1.f, 0.f, 1.f}, {0.f, 0.f, 0.f, 0.f}, {3.f, 1.f, 0.f, 1.f}, {2.f, 0.f, 0.f, 0.f}, {-1.f, -3.f, 0.f, 1.f}, {0.f, 2.f, 0.f, 0.f}},
-                    {0, 1, 2}, {});
+  // Two triangles to the picture's corners, not one over them: the join's vertex shader normalizes its ray at each corner, which
+  // goes across the picture unbent only between corners equally far from the eye.
+  std::vector<Float4> corners;
+  for (const auto& [x, y] : {std::pair{-1.f, 1.f}, std::pair{1.f, 1.f}, std::pair{-1.f, -1.f}, std::pair{1.f, -1.f}}) {
+    corners.push_back({x, y, 0.f, 1.f});
+    corners.push_back({(x * 0.5f) + 0.5f, 0.5f - (y * 0.5f), 0.f, 0.f});
+  }
+  screen = MakeMesh({"POSITION0", "TEXCOORD0"}, {}, corners, {0, 1, 2, 2, 1, 3}, {});
 }
 
 static void MakeMaterials() {
@@ -666,6 +674,76 @@ static ComPtr<ID3D11BlendState> MakeBlend(D3D11_BLEND source, D3D11_BLEND destin
   ComPtr<ID3D11BlendState> state;
   CHECK_HR(device->CreateBlendState(&desc, state.GetAddressOf()));
   return state;
+}
+
+static std::vector<uint8_t> ReadTexture(ID3D11Texture2D* texture) {
+  D3D11_TEXTURE2D_DESC desc = {};
+  texture->GetDesc(&desc);
+  const UINT texel = (desc.Format == DXGI_FORMAT_R32G32B32A32_FLOAT ? 16 : (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ? 8 : 4));
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  desc.MiscFlags = 0;
+  ComPtr<ID3D11Texture2D> staging;
+  CHECK_HR(device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()));
+  context->CopyResource(staging.Get(), texture);
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  CHECK_HR(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+  std::vector<uint8_t> bytes(size_t{desc.Width} * desc.Height * texel);
+  for (UINT row = 0; row < desc.Height; ++row) {
+    std::memcpy(bytes.data() + (size_t{row} * desc.Width * texel), static_cast<const uint8_t*>(mapped.pData) + (size_t{row} * mapped.RowPitch), size_t{desc.Width} * texel);
+  }
+  context->Unmap(staging.Get(), 0);
+  return bytes;
+}
+
+// Three pixels' values, to read a failure by.
+static void Print(const char* name, ID3D11Texture2D* texture) {
+  D3D11_TEXTURE2D_DESC desc = {};
+  texture->GetDesc(&desc);
+  const auto bytes = ReadTexture(texture);
+  const size_t texel = bytes.size() / (size_t{desc.Width} * desc.Height);
+  std::printf("  %-14s", name);
+  for (const auto& [x, y] : {std::pair{0.3, 0.55}, std::pair{0.6, 0.7}, std::pair{0.45, 0.9}}) {
+    const uint8_t* at = bytes.data() + (((static_cast<size_t>(y * desc.Height) * desc.Width) + static_cast<size_t>(x * desc.Width)) * texel);
+    std::printf(" |");
+    for (size_t channel = 0; channel < 4 && channel < texel; ++channel) {
+      if (texel == 16) {
+        std::printf(" %.3f", reinterpret_cast<const float*>(at)[channel]);
+      } else if (texel == 8) {
+        const uint16_t half = reinterpret_cast<const uint16_t*>(at)[channel];
+        const float value = ((half >> 10) & 31) == 0 ? 0.f : std::ldexp(1.f + (static_cast<float>(half & 1023) / 1024.f), ((half >> 10) & 31) - 15);
+        std::printf(" %.3f", ((half >> 10) & 31) == 31 ? NAN : ((half & 0x8000) != 0 ? -value : value));
+      } else {
+        std::printf(" %d", at[channel]);
+      }
+    }
+  }
+  std::printf("\n");
+}
+
+// A picture beside the exe: a G-buffer target as it is, or a float target's red times `scale` as grey.
+static void Save(const char* name, ID3D11Texture2D* texture, float scale) {
+  const auto bytes = ReadTexture(texture);
+  std::vector<uint8_t> file(54 + (size_t{WIDTH} * HEIGHT * 3));
+  const auto word = [&](size_t at, uint32_t value) { std::memcpy(file.data() + at, &value, 4); };
+  file[0] = 'B';
+  file[1] = 'M';
+  word(2, static_cast<uint32_t>(file.size()));
+  word(10, 54);
+  word(14, 40);
+  word(18, WIDTH);
+  word(22, static_cast<uint32_t>(-static_cast<int32_t>(HEIGHT)));
+  word(26, 1 | (24 << 16));
+  const size_t texel = bytes.size() / (size_t{WIDTH} * HEIGHT);
+  for (size_t index = 0; index < size_t{WIDTH} * HEIGHT; ++index) {
+    for (size_t channel = 0; channel < 3; ++channel) {
+      file[54 + (index * 3) + channel] =
+          (texel == 4 ? bytes[(index * 4) + channel]
+                      : static_cast<uint8_t>(std::clamp(reinterpret_cast<const float*>(bytes.data() + (index * texel))[0] * scale, 0.f, 1.f) * 255.f));
+    }
+  }
+  std::ofstream(name, std::ios::binary).write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
 }
 
 static void MakeStates() {
@@ -973,8 +1051,10 @@ static void DrawGame(const View& view, const Options& options) {
   if (options.join == 0xC4631712) {
     context->VSSetShader(global_vertex_shader.Get(), nullptr, 0);
     context->IASetInputLayout(nullptr);
+    context->Draw(3, 0);
+  } else {
+    context->DrawIndexedInstanced(screen.index_count, 1, 0, 0, 0);
   }
-  context->Draw(3, 0);
 
   // The test's own: each pixel's class and geometric normal.
   context->ClearState();
@@ -996,27 +1076,6 @@ static void DrawGame(const View& view, const Options& options) {
   if (draws_custom) classify(0xD8DA0B13, custom_tile, 2.f);
   for (const auto& rock : rocks) classify(0x758C250B, rock, 3.f);
   context->ClearState();
-}
-
-static std::vector<uint8_t> ReadTexture(ID3D11Texture2D* texture) {
-  D3D11_TEXTURE2D_DESC desc = {};
-  texture->GetDesc(&desc);
-  const UINT texel = (desc.Format == DXGI_FORMAT_R32G32B32A32_FLOAT ? 16 : (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ? 8 : 4));
-  desc.Usage = D3D11_USAGE_STAGING;
-  desc.BindFlags = 0;
-  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-  desc.MiscFlags = 0;
-  ComPtr<ID3D11Texture2D> staging;
-  CHECK_HR(device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()));
-  context->CopyResource(staging.Get(), texture);
-  D3D11_MAPPED_SUBRESOURCE mapped = {};
-  CHECK_HR(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped));
-  std::vector<uint8_t> bytes(size_t{desc.Width} * desc.Height * texel);
-  for (UINT row = 0; row < desc.Height; ++row) {
-    std::memcpy(bytes.data() + (size_t{row} * desc.Width * texel), static_cast<const uint8_t*>(mapped.pData) + (size_t{row} * mapped.RowPitch), size_t{desc.Width} * texel);
-  }
-  context->Unmap(staging.Get(), 0);
-  return bytes;
 }
 
 // ---- the hits ----
@@ -1147,13 +1206,14 @@ struct Empty {
   size_t with_weight = 0;
 };
 
-// Places on the ground that no drawn box covers.
+// Places on the ground that no drawn box covers, a texel of the coarse levels away from its edge: behind the camera and past the
+// outermost boxes.
 static Empty EmptyPlaces(const terrain::Bake& bake, const ProbeConstants& constants, const View& view) {
   std::vector<Float4> places;
-  for (float z = -59.f; z < 60.f; z += 1.3f) {
-    for (float x = -59.f; x < 60.f; x += 1.3f) {
+  for (float z = -99.f; z < 100.f; z += 1.3f) {
+    for (float x = -99.f; x < 100.f; x += 1.3f) {
       const bool covered = std::ranges::any_of(boxes, [&](const Object& box) {
-        return IsInView(view, box) && x >= box.low[0] && x <= box.high[0] && z >= box.low[2] && z <= box.high[2];
+        return IsInView(view, box) && x > box.low[0] - 1.f && x < box.high[0] + 1.f && z > box.low[2] - 1.f && z < box.high[2] + 1.f;
       });
       const bool custom = x > custom_tile.low[0] - 1.f && x < custom_tile.high[0] + 1.f && z > custom_tile.low[2] - 1.f && z < custom_tile.high[2] + 1.f;
       if (!covered && !custom) places.push_back({x, GroundHeight(x, z), z, 1.f});
@@ -1210,6 +1270,13 @@ static void Control(const char* cell, bool bar_failed) {
 
 int main(int count, char** arguments) {
   Require(count >= 7, "arguments");
+  std::setvbuf(stdout, nullptr, _IONBF, 0);
+  // The run's hard limit, twice what it is expected to take.
+  std::thread([] {
+    Sleep(240000);
+    std::printf("ERROR: over four minutes\n");
+    TerminateProcess(GetCurrentProcess(), 3);
+  }).detach();
   repository = arguments[1];
   vanilla_folder = arguments[2];
   tdd_folder = arguments[3];
@@ -1219,7 +1286,13 @@ int main(int count, char** arguments) {
   const bool debug = mode == "debug";
   CHECK_HR(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, debug ? D3D11_CREATE_DEVICE_DEBUG : 0, &LEVEL, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
                              context.GetAddressOf()));
-  if (debug) CHECK_HR(device.As(&messages));
+  if (debug) {
+    CHECK_HR(device.As(&messages));
+    // The depth draws have no colour target in a level; the join's fifth output is an integer.
+    std::array<D3D11_MESSAGE_ID, 2> expected = {D3D11_MESSAGE_ID_DEVICE_DRAW_RENDERTARGETVIEW_NOT_SET, D3D11_MESSAGE_ID_DEVICE_DRAW_PS_OUTPUT_TYPE_MISMATCH};
+    D3D11_INFO_QUEUE_FILTER filter = {.DenyList = {.NumIDs = static_cast<UINT>(expected.size()), .pIDList = expected.data()}};
+    CHECK_HR(messages->AddStorageFilterEntries(&filter));
+  }
   ComPtr<IDXGIDevice> dxgi_device;
   ComPtr<IDXGIAdapter> adapter;
   ComPtr<IDXGIAdapter3> adapter3;
@@ -1275,12 +1348,21 @@ int main(int count, char** arguments) {
     Bar("every tile's and custom tile's vertex shader is baked; every listed shader loads", all);
   }
 
+  {
+    // Shared with the helper's device: one NT handle for each sum.
+    terrain::Bake shared;
+    bool made = terrain::CreateTargets(device.Get(), 64, true, &shared);
+    for (const auto& sum : shared.sums) {
+      ComPtr<IDXGIResource1> resource;
+      HANDLE handle = nullptr;
+      made = made && SUCCEEDED(sum.As(&resource)) && SUCCEEDED(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ, nullptr, &handle));
+      if (handle != nullptr) CloseHandle(handle);
+    }
+    Bar("the sums can be shared", made);
+  }
   const uint64_t before = used();
   terrain::Bake bake;
   Require(terrain::CreateTargets(device.Get(), size, false, &bake), "the levels' memory");
-  const uint64_t levels_bytes = used() - before;
-  std::printf("The levels: %.0f MiB of video memory (sums %.0f, depth %.0f)\n", static_cast<double>(levels_bytes) / 1048576., 8. * 24. * size * size / 1048576.,
-              8. * 2. * size * size / 1048576.);
 
   // A frame of the game's with the shroud on and the bake, then the picture without shroud that the hits must equal.
   const auto bake_and_draw = [&](const View& view, Options options, float snow, bool rain) {
@@ -1307,6 +1389,8 @@ int main(int count, char** arguments) {
   // The first frame reads the map's width back; the last level is widened from it.
   bake_and_draw(view_a, {}, 0.f, false);
   context->Flush();
+  std::printf("The levels: sums %.0f MiB, depth %.0f MiB; measured with the first frame %.0f MiB\n", 8. * 24. * size * size / 1048576., 8. * 4. * size * size / 1048576.,
+              static_cast<double>(used() - before) / 1048576.);
   for (int tries = 0; tries < 200 && !bake.map; ++tries) {
     Sleep(5);
     terrain::BeginFrame(context.Get(), view_a.eye, view_a.view_projection, &bake);
@@ -1325,6 +1409,15 @@ int main(int count, char** arguments) {
     Bar("height of the levels", result.height_99 <= 0.05);
     Bar("what is bound after the redraw is what was before", state_changes == 0);
     Bar("the rocks' two draws pair up; another draw does not", rock_keys_matched);
+  }
+  if (debug) {
+    for (size_t index = 0; index < 3; ++index) {
+      Print("game sum", frame.sums[index].texture.Get());
+      Print("game G-buffer", frame.gbuffer[index].texture.Get());
+    }
+    for (size_t index = 0; index < 2; ++index) Print("hits", probe_outputs[index].texture.Get());
+    Save("game_colour.bmp", frame.gbuffer[1].texture.Get(), 1.f);
+    Save("colour_error.bmp", probe_outputs[0].texture.Get(), 5.f);
   }
   messages_left();
   if (debug) return (failures == 0 ? 0 : 1);
@@ -1486,7 +1579,9 @@ int main(int count, char** arguments) {
     terrain::BeginFrame(context.Get(), view_a.eye, view_a.view_projection, &bake);
     for (auto& level : bake.levels) level.sign = -level.sign;
     const Result result = faulty("sign turned round", {.no_begin = true});
-    Control("the sign turned round: height and colour", result.height_99 > 0.05 && !result.all_ground.ColourPasses());
+    // Only the tiles are culled (front) and vanish. The boxes are closed, so their other side covers the same ground, and the game
+    // draws the custom tiles without culling: the colours cannot fail.
+    Control("the sign turned round: height", result.height_99 > 0.05);
   }
   {
     // A game whose view is mirrored: its culled sides swap, the sign follows.
@@ -1495,34 +1590,6 @@ int main(int count, char** arguments) {
     const Result result = Hits(bake, HitConstants(bake, 0x4EF8E3EA));
     Say("mirrored view", "ground", result.all_ground);
     Bar("a mirrored view", bake.levels[0].sign < 0.f && result.all_ground.Passes() && result.rock.Passes() && result.height_99 <= 0.05);
-  }
-
-  if (mode != "bars") {
-    // The depth's 16 bits against 32, the same frame.
-    bake_and_draw(view_a, {}, 0.f, false);
-    const Result half = Hits(bake, HitConstants(bake, 0x4EF8E3EA));
-    std::array<std::vector<uint8_t>, 2> kept = {ReadTexture(probe_outputs[0].texture.Get()), {}};
-    auto depth_targets = bake.depth_targets;
-    auto depth_views = bake.depth_views;
-    for (uint32_t level = 0; level < terrain::LEVELS; ++level) bake.depth_targets[level] = MakeDepth(size, size, &bake.depth_views[level]);
-    bake_and_draw(view_a, {}, 0.f, false);
-    const Result whole = Hits(bake, HitConstants(bake, 0x4EF8E3EA));
-    kept[1] = ReadTexture(probe_outputs[0].texture.Get());
-    const auto* a = reinterpret_cast<const Float4*>(kept[0].data());
-    const auto* b = reinterpret_cast<const Float4*>(kept[1].data());
-    size_t changed = 0;
-    float worst = 0.f;
-    for (size_t index = 0; index < size_t{WIDTH} * HEIGHT; ++index) {
-      const float difference = std::abs(a[index][0] - b[index][0]);
-      worst = std::max(worst, difference);
-      changed += (difference > 1.f / 255.f ? 1 : 0);
-    }
-    Say("depth in 16 bits", "ground", half.all_ground);
-    Say("depth in 32 bits", "ground", whole.all_ground);
-    std::printf("  heights 99th %.4f / %.4f m; pixels whose colour error differs by over 1 / 255: %zu, the worst %.4f\n", half.height_99, whole.height_99, changed, worst);
-    Bar("16 bits of depth pass as 32 do", half.all_ground.Passes() == whole.all_ground.Passes() && changed * 1000 <= whole.all_ground.count);
-    bake.depth_targets = depth_targets;
-    bake.depth_views = depth_views;
   }
   std::printf("%s: %d\n", failures == 0 ? "ALL PASSED" : "FAILED", failures);
   return (failures == 0 ? 0 : 1);
