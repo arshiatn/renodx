@@ -32,7 +32,7 @@ try {
   $log = Join-Path $Out 'last_run.txt'
   $test = Start-Process -FilePath (Join-Path $Out 'rt_neeat.exe') -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput $log
   $null = $test.Handle
-  $stopped = -not $test.WaitForExit(190000)  # its measured run: 95 s
+  $stopped = -not $test.WaitForExit(190000)  # its measured run: 102 s
   if ($stopped) { $test.Kill() }
   Get-Content -LiteralPath $log
   if ($stopped) { throw 'NEE-AT test stopped after 3 minutes' }

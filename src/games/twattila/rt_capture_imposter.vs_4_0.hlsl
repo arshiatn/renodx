@@ -19,7 +19,11 @@ void main(
   float4 v5 : TEXCOORD2,
   float2 v6 : TEXCOORD3,
   out float4 position : SV_Position0,
-  out float4 world_uv : TEXCOORD0)
+  out float4 world_uv : TEXCOORD0
+#if defined(RT_CAPTURE_VALUES)
+  , out RtValues rt_values
+#endif
+)
 {
   const float3 toward_sun = t_rt_sun.Load(int3(0, 0, 0)).xyz;
   const float across = length(toward_sun.xz);
@@ -54,5 +58,9 @@ void main(
   const float2 uv = stands ? r0.xz : flat_uv;
 
   world_uv = RtWorldUv(world, uv);
+#if defined(RT_CAPTURE_VALUES)
+  rt_values.low = uint4(asuint(uv), asuint(v4.xy));
+  rt_values.high = uint4(asuint(v4.zw), asuint(v5.xy));
+#endif
   position = 0.f;
 }

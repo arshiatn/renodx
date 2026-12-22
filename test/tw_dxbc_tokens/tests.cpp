@@ -6,12 +6,20 @@
 // 4. Malformed containers (an offset or any chunk's size too large, too many chunks or signature elements, a program cut
 //    inside an instruction, custom data whose length is missing or too long): refused, nothing read past the end (the bytes
 //    lie against a page that faults).
-// 5. The soldiers' number patches (R-2397: TrimOutputs, AddDrawNumbers, AddDrawNumbersToPixel, FastGeometryShader) on small shaders of
+// 5. ReadReflection gives what fxc's own D3DReflect gives for shaders of Shader Model 4.0, 4.1 and 5.0: each binding's name,
+//    kind, dimension, slot and count, each constant buffer's name and size, each constant's name, buffer, offset, size and
+//    whether it is used. Control: one constant's offset changed in the bytes must differ.
+// 6. ReadReflection on containers cut at every length (also with their size put right, so the chunks have to catch it) and
+//    with every word of the resource definitions replaced by each of eight wild values: never a read past the end, never a
+//    throw; a shader without the chunk gives none.
+// 7. The soldiers' number patches (R-2397: TrimOutputs, AddDrawNumbers, AddDrawNumbersToPixel, FastGeometryShader) on small shaders of
 //    fxc's: what Microsoft's disassembler reads in them, and every shader they must refuse.
-// 6. IsFastGeometryShader: the generator's one-vertex form taken; three or two vertices, a changed, missing or doubled part, a shared
+// 8. IsFastGeometryShader: the generator's one-vertex form taken; three or two vertices, a changed, missing or doubled part, a shared
 //    register 13: refused. Bytes only, nothing is drawn (such a shader behind NVIDIA's function stops the card).
-// 7. Those functions on malformed shaders: every 4 bytes of a good one replaced in turn, against the same page.
+// 9. Those functions on malformed shaders: every 4 bytes of a good one replaced in turn, against the same page.
 #include <windows.h>
+#include <d3d11.h>
+#include <d3d11shader.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 
@@ -155,6 +163,20 @@ static Outcome PatchNumbers(const std::span<uint8_t>* code) {
     return Outcome::THREW;
   }
 }
+// ReadReflection's: every name it gives is read too (they point into the code).
+static Outcome ReadDefinitions(const std::span<uint8_t>* code) {
+  try {
+    const auto reflection = dxbc::ReadReflection(*code);
+    if (!reflection) return Outcome::REFUSED;
+    size_t letters = 0;
+    for (const auto& binding : reflection->bindings) letters += std::string(binding.name).size();
+    for (const auto& buffer : reflection->buffers) letters += std::string(buffer.name).size();
+    for (const auto& variable : reflection->variables) letters += std::string(variable.name).size();
+    return (letters != 0 ? Outcome::TAKEN : Outcome::REFUSED);
+  } catch (const std::exception&) {
+    return Outcome::THREW;
+  }
+}
 static Outcome RunGuarded(std::span<const uint8_t> source, Outcome (*run)(const std::span<uint8_t>*)) {
   const GuardedBytes guarded(source);
   const std::span<uint8_t>* code = &guarded.bytes;
@@ -182,7 +204,7 @@ static std::vector<uint8_t> Compile(std::string_view source, const char* target)
   Microsoft::WRL::ComPtr<ID3DBlob> blob;
   Microsoft::WRL::ComPtr<ID3DBlob> errors;
   if (FAILED(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", target, 0, 0, blob.GetAddressOf(), errors.GetAddressOf()))) {
-    std::printf("%s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "no compiler message");
+    std::printf("%s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "no message");
     return {};
   }
   const auto* bytes = static_cast<const uint8_t*>(blob->GetBufferPointer());
@@ -194,7 +216,7 @@ static std::string Disassemble(const std::vector<uint8_t>& code) {
   return static_cast<const char*>(blob->GetBufferPointer());
 }
 
-// 5 to 7. Returns the failures.
+// 7 to 9. Returns the failures.
 static int CheckNumbers() {
   int failures = 0;
   const auto row = [&failures](int part, const char* name, bool good) {
@@ -230,7 +252,7 @@ float4 main(float4 position : SV_Position, float s : SINE, float4 b : B) : SV_Ta
   const std::string game = Disassemble(vertex);
   const auto has = [](const std::string& text, std::string_view line) { return text.find(line) != std::string::npos; };
   const auto parts = dxbc::ReadParts(pixel);
-  row(5, "the fixtures: sincos and udiv with two outputs each", has(game, "sincos o1.x, o1.y, r0.x\nmov o1.zw") && has(game, "udiv o3.x, o3.y, v1.x, v1.y\nret") && parts.has_value());
+  row(7, "the fixtures: sincos and udiv with two outputs each", has(game, "sincos o1.x, o1.y, r0.x\nmov o1.zw") && has(game, "udiv o3.x, o3.y, v1.x, v1.y\nret") && parts.has_value());
   if (failures != 0) return failures;
   const std::vector<uint8_t> trimmed_code = dxbc::TrimOutputs(vertex, *parts);
   const std::string trimmed = Disassemble(trimmed_code);
@@ -248,67 +270,67 @@ float4 main(float4 position : SV_Position, float s : SINE, float4 b : B) : SV_Ta
     masks = masks && written == (output.mask & read);
     unread = unread || written == 0;
   }
-  row(5, "TrimOutputs: the signature writes what is read, the rest never", masks && unread);
-  row(5, "TrimOutputs: the unread cosine and quotient into temporaries, the sine kept",
+  row(7, "TrimOutputs: the signature writes what is read, the rest never", masks && unread);
+  row(7, "TrimOutputs: the unread cosine and quotient into temporaries, the sine kept",
       has(trimmed, "sincos o1.x, r2.y, r0.x") && has(trimmed, "udiv r3.x, r3.y, v1.x, v1.y") && has(trimmed, "dcl_temps 4"));
   dxbc::PartMasks everything;
   everything.fill(0xF);
-  row(5, "TrimOutputs: every part read = the shader byte for byte", dxbc::TrimOutputs(vertex, everything) == vertex);
+  row(7, "TrimOutputs: every part read = the shader byte for byte", dxbc::TrimOutputs(vertex, everything) == vertex);
 
   const std::vector<uint8_t> record_code = dxbc::AddDrawNumbers(trimmed_code, false);
   const std::string record = Disassemble(record_code);
-  row(5, "AddDrawNumbers: o12.x = b10[0].x + the instance", has(record, "dcl_constantbuffer CB10[1]") && has(record, "iadd o12.x, cb10[0].xxxx, v2.x") && !has(record, "o13"));
+  row(7, "AddDrawNumbers: o12.x = b10[0].x + the instance", has(record, "dcl_constantbuffer CB10[1]") && has(record, "iadd o12.x, cb10[0].xxxx, v2.x") && !has(record, "o13"));
   const std::string both = Disassemble(dxbc::AddDrawNumbers(vertex, true));
-  row(5, "AddDrawNumbers: o13.x = SV_VertexID in the next input register", has(both, "dcl_input_sgv v3.x, vertex_id") && has(both, "mov o13.x, v3.x") && has(both, "vs_4_0"));
+  row(7, "AddDrawNumbers: o13.x = SV_VertexID in the next input register", has(both, "dcl_input_sgv v3.x, vertex_id") && has(both, "mov o13.x, v3.x") && has(both, "vs_4_0"));
   std::string wide_inputs;
   for (int input = 0; input < 14; ++input) wide_inputs += "float4 i" + std::to_string(input) + " : I" + std::to_string(input) + ", ";
   const std::string wide = Disassemble(dxbc::AddDrawNumbers(Compile("float4 main(" + wide_inputs + "float4 last : LAST, uint n : SV_InstanceID) : SV_Position { return last + i0 + i13 + n; }", "vs_4_0"), true));
-  row(5, "AddDrawNumbers: 16 inputs taken, the 17th needs vs_4_1", has(wide, "vs_4_1") && has(wide, "dcl_input_sgv v16.x, vertex_id"));
+  row(7, "AddDrawNumbers: 16 inputs taken, the 17th needs vs_4_1", has(wide, "vs_4_1") && has(wide, "dcl_input_sgv v16.x, vertex_id"));
 
   const std::string by_register = Disassemble(dxbc::AddDrawNumbersToPixel(pixel, dxbc::NumberSource::REGISTER));
-  row(5, "AddDrawNumbersToPixel: o6.xy from v12.x and v13.x, o7.x = 2 + depth, before the clip",
+  row(7, "AddDrawNumbersToPixel: o6.xy from v12.x and v13.x, o7.x = 2 + depth, before the clip",
       has(by_register, "dcl_input_ps constant v13.x") && has(by_register, "utof o6.x, v12.x\n") && has(by_register, "utof o6.y, v13.x\n")
           && has(by_register, "add o7.x, v0.z, l(2.000000)") && by_register.find("add o7.x") < by_register.find("discard"));
   const std::string by_primitive = Disassemble(dxbc::AddDrawNumbersToPixel(pixel, dxbc::NumberSource::PRIMITIVE_ID));
-  row(5, "AddDrawNumbersToPixel: v13.x = SV_PrimitiveID", has(by_primitive, "dcl_input_ps_sgv constant v13.x, primitive_id"));
+  row(7, "AddDrawNumbersToPixel: v13.x = SV_PrimitiveID", has(by_primitive, "dcl_input_ps_sgv constant v13.x, primitive_id"));
 
   // Refused.
   const auto vertex_refused = [&](const char* name, const std::string& source) {
     const std::vector<uint8_t> code = Compile(source, "vs_4_0");
-    row(5, name, !code.empty() && dxbc::AddDrawNumbers(code, true).empty());
+    row(7, name, !code.empty() && dxbc::AddDrawNumbers(code, true).empty());
   };
   vertex_refused("refused: a vertex shader with b10 of its own", "cbuffer own : register(b10) { float4 value; }; float4 main(uint n : SV_InstanceID) : SV_Position { return value * n; }");
   vertex_refused("refused: no SV_InstanceID", "float4 main(float4 p : POSITION) : SV_Position { return p; }");
   vertex_refused("refused: an SV_VertexID of its own", "float4 main(uint n : SV_InstanceID, uint v : SV_VertexID) : SV_Position { return n + v; }");
   vertex_refused("refused: an output at register 12", "struct O { float4 p : SV_Position; float4 a[12] : A; }; O main(float4 p : POSITION, uint n : SV_InstanceID) { O o; o.p = p; for (int i = 0; i < 12; ++i) o.a[i] = p * n; return o; }");
   vertex_refused("refused: two rets", "float4 main(float4 p : POSITION, uint n : SV_InstanceID) : SV_Position { [branch] if (n > 3) return p; return p * n; }");
-  row(5, "refused: a pixel shader as a vertex shader, a vertex shader as a pixel shader",
+  row(7, "refused: a pixel shader as a vertex shader, a vertex shader as a pixel shader",
       dxbc::AddDrawNumbers(pixel, false).empty() && dxbc::TrimOutputs(pixel, everything).empty() && dxbc::FastGeometryShader(pixel, dxbc::FastGeometryForm::ONE_VERTEX).empty()
           && dxbc::AddDrawNumbersToPixel(vertex, dxbc::NumberSource::REGISTER).empty() && !dxbc::ReadParts(vertex));
   const auto pixel_refused = [&](const char* name, const std::string& source) {
     const std::vector<uint8_t> code = Compile(source, "ps_4_0");
-    row(5, name, !code.empty() && dxbc::AddDrawNumbersToPixel(code, dxbc::NumberSource::REGISTER).empty() && dxbc::AddDrawNumbersToPixel(code, dxbc::NumberSource::PRIMITIVE_ID).empty());
+    row(7, name, !code.empty() && dxbc::AddDrawNumbersToPixel(code, dxbc::NumberSource::REGISTER).empty() && dxbc::AddDrawNumbersToPixel(code, dxbc::NumberSource::PRIMITIVE_ID).empty());
   };
   pixel_refused("refused: target 6 taken", "void main(float4 p : SV_Position, out float4 a : SV_Target0, out float4 b : SV_Target6) { a = p; b = p; }");
   pixel_refused("refused: a depth of its own", "void main(float4 p : SV_Position, out float4 a : SV_Target0, out float d : SV_Depth) { a = p; d = p.x; }");
   pixel_refused("refused: no SV_Position", "float4 main(float4 a : A) : SV_Target { return a; }");
   pixel_refused("refused: register 12 taken", "float4 main(float4 p : SV_Position, float4 a[12] : A) : SV_Target { return a[11] + p; }");
   const std::vector<uint8_t> own_number = Compile("float4 main(float4 p : SV_Position, uint n : SV_PrimitiveID) : SV_Target { return p * n; }", "ps_4_0");
-  row(5, "refused: an SV_PrimitiveID of its own, for PRIMITIVE_ID alone",
+  row(7, "refused: an SV_PrimitiveID of its own, for PRIMITIVE_ID alone",
       dxbc::AddDrawNumbersToPixel(own_number, dxbc::NumberSource::PRIMITIVE_ID).empty() && !dxbc::AddDrawNumbersToPixel(own_number, dxbc::NumberSource::REGISTER).empty());
   const std::vector<uint8_t> clipped = Compile("struct O { float4 p : SV_Position; float a : A; float d : SV_ClipDistance0; }; O main(float4 p : POSITION, uint n : SV_InstanceID) { O o; o.p = p; o.a = n; o.d = dot(p, p) * p.y; return o; }", "vs_4_0");
   const std::string clipped_text = Disassemble(dxbc::TrimOutputs(clipped, {}));
-  row(5, "TrimOutputs: a clip distance nobody reads stays", has(clipped_text, "clip_distance") && has(clipped_text, "mul o2.x, "));
-  row(5, "refused: a fast geometry shader behind a clip distance", dxbc::FastGeometryShader(clipped, dxbc::FastGeometryForm::ONE_VERTEX).empty());
-  row(5, "refused: a fast geometry shader behind a vertex shader with register 13 in use", dxbc::FastGeometryShader(dxbc::AddDrawNumbers(vertex, true), dxbc::FastGeometryForm::ONE_VERTEX).empty());
+  row(7, "TrimOutputs: a clip distance nobody reads stays", has(clipped_text, "clip_distance") && has(clipped_text, "mul o2.x, "));
+  row(7, "refused: a fast geometry shader behind a clip distance", dxbc::FastGeometryShader(clipped, dxbc::FastGeometryForm::ONE_VERTEX).empty());
+  row(7, "refused: a fast geometry shader behind a vertex shader with register 13 in use", dxbc::FastGeometryShader(dxbc::AddDrawNumbers(vertex, true), dxbc::FastGeometryForm::ONE_VERTEX).empty());
 
-  // 6. The good form, then each broken in one place.
+  // 8. The good form, then each broken in one place.
   const std::vector<uint8_t> fast = dxbc::FastGeometryShader(record_code, dxbc::FastGeometryForm::ONE_VERTEX);
   const std::vector<uint8_t> three = dxbc::FastGeometryShader(record_code, dxbc::FastGeometryForm::THREE_VERTICES);
   const std::string fast_text = Disassemble(fast);
-  row(6, "the one-vertex form, read by the disassembler", has(fast_text, "dcl_maxout 1\n") && has(fast_text, "mov o12.x, v[0][12].x\n") && has(fast_text, "mov o0.xyzw, v[0][0].xyzw\n") && has(fast_text, "mov o2.xz, v[0][2].xxzx\n") && has(fast_text, "mov o13.x, vPrim") && has(fast_text, "emit_stream m0"));
-  row(6, "the one-vertex form taken", dxbc::IsFastGeometryShader(fast));
-  row(6, "refused: three vertices kept", !three.empty() && !dxbc::IsFastGeometryShader(three));
+  row(8, "the one-vertex form, read by the disassembler", has(fast_text, "dcl_maxout 1\n") && has(fast_text, "mov o12.x, v[0][12].x\n") && has(fast_text, "mov o0.xyzw, v[0][0].xyzw\n") && has(fast_text, "mov o2.xz, v[0][2].xxzx\n") && has(fast_text, "mov o13.x, vPrim") && has(fast_text, "emit_stream m0"));
+  row(8, "the one-vertex form taken", dxbc::IsFastGeometryShader(fast));
+  row(8, "refused: three vertices kept", !three.empty() && !dxbc::IsFastGeometryShader(three));
   const dxbc::Program program = dxbc::Read(fast);
   constexpr uint32_t VERTEX_PART = 0x00201E46u;
   const auto changed = [&](const auto& change) {
@@ -318,34 +340,34 @@ float4 main(float4 position : SV_Position, float s : SINE, float4 b : B) : SV_Ta
     const std::vector<uint8_t> code = dxbc::Write(fast, copy);
     return !Disassemble(code).empty() && !dxbc::IsFastGeometryShader(code);
   };
-  row(6, "the same bytes written again taken (the control of the next rows)", dxbc::IsFastGeometryShader(dxbc::Write(fast, program)));
+  row(8, "the same bytes written again taken (the control of the next rows)", dxbc::IsFastGeometryShader(dxbc::Write(fast, program)));
   const auto find = [](std::vector<uint32_t>* tokens, uint32_t token) { return std::ranges::find(*tokens, token); };
   constexpr uint32_t COUNT = dxbc::OP_DCL_MAX_OUTPUT_VERTEX_COUNT | (2u << 24);
   constexpr uint32_t COPY = dxbc::OP_MOV | (6u << 24);
   constexpr uint32_t EMIT = dxbc::OP_EMIT_STREAM | (3u << 24);
-  row(6, "refused: two vertices declared", changed([&](std::vector<uint32_t>* tokens) { *(find(tokens, COUNT) + 1) = 2; }));
-  row(6, "refused: two vertices kept", changed([&](std::vector<uint32_t>* tokens) {
+  row(8, "refused: two vertices declared", changed([&](std::vector<uint32_t>* tokens) { *(find(tokens, COUNT) + 1) = 2; }));
+  row(8, "refused: two vertices kept", changed([&](std::vector<uint32_t>* tokens) {
         *(find(tokens, COUNT) + 1) = 2;
         std::vector<uint32_t> second(find(tokens, COPY), tokens->end() - 1);
         for (uint32_t& token : second) token = (&token > second.data() && *(&token - 1) == VERTEX_PART ? 1u : token);
         tokens->insert(tokens->end() - 1, second.begin(), second.end());
       }));
-  row(6, "refused: two emits", changed([&](std::vector<uint32_t>* tokens) { tokens->insert(tokens->end() - 1, {EMIT, 0x00110000u, 0u}); }));
-  row(6, "refused: a part from vertex 1", changed([&](std::vector<uint32_t>* tokens) { *(find(tokens, VERTEX_PART) + 1) = 1; }));
-  row(6, "refused: a part's components swapped", changed([&](std::vector<uint32_t>* tokens) { *find(tokens, VERTEX_PART) = 0x00201B46u; }));
-  row(6, "refused: a part negated", changed([&](std::vector<uint32_t>* tokens) {
+  row(8, "refused: two emits", changed([&](std::vector<uint32_t>* tokens) { tokens->insert(tokens->end() - 1, {EMIT, 0x00110000u, 0u}); }));
+  row(8, "refused: a part from vertex 1", changed([&](std::vector<uint32_t>* tokens) { *(find(tokens, VERTEX_PART) + 1) = 1; }));
+  row(8, "refused: a part's components swapped", changed([&](std::vector<uint32_t>* tokens) { *find(tokens, VERTEX_PART) = 0x00201B46u; }));
+  row(8, "refused: a part negated", changed([&](std::vector<uint32_t>* tokens) {
         const auto part = find(tokens, VERTEX_PART);
         *part |= 0x80000000u;
         *(part - 3) += 1u << 24;
         tokens->insert(part + 1, 0x41u);
       }));
-  row(6, "refused: a part saturated", changed([&](std::vector<uint32_t>* tokens) { *find(tokens, COPY) |= 1u << 13; }));
-  row(6, "refused: a part from another register", changed([&](std::vector<uint32_t>* tokens) { *(find(tokens, VERTEX_PART) + 2) = 12; }));
-  row(6, "refused: a part left out", changed([&](std::vector<uint32_t>* tokens) { const auto copy = find(tokens, COPY); tokens->erase(copy, copy + 6); }));
-  row(6, "refused: a part copied twice", changed([&](std::vector<uint32_t>* tokens) { const std::vector<uint32_t> copy(find(tokens, COPY), find(tokens, COPY) + 6); tokens->insert(find(tokens, COPY), copy.begin(), copy.end()); }));
-  row(6, "refused: another instruction between", changed([&](std::vector<uint32_t>* tokens) { tokens->insert(find(tokens, COPY), dxbc::OP_RET | (1u << 24)); }));
-  row(6, "refused: a line list out", changed([&](std::vector<uint32_t>* tokens) { *find(tokens, dxbc::OP_DCL_GS_OUTPUT_PRIMITIVE_TOPOLOGY | (1u << 24) | (5u << 11)) = dxbc::OP_DCL_GS_OUTPUT_PRIMITIVE_TOPOLOGY | (1u << 24) | (3u << 11); }));
-  row(6, "refused: the number at register 12, shared", changed([&](std::vector<uint32_t>* tokens) {
+  row(8, "refused: a part saturated", changed([&](std::vector<uint32_t>* tokens) { *find(tokens, COPY) |= 1u << 13; }));
+  row(8, "refused: a part from another register", changed([&](std::vector<uint32_t>* tokens) { *(find(tokens, VERTEX_PART) + 2) = 12; }));
+  row(8, "refused: a part left out", changed([&](std::vector<uint32_t>* tokens) { const auto copy = find(tokens, COPY); tokens->erase(copy, copy + 6); }));
+  row(8, "refused: a part copied twice", changed([&](std::vector<uint32_t>* tokens) { const std::vector<uint32_t> copy(find(tokens, COPY), find(tokens, COPY) + 6); tokens->insert(find(tokens, COPY), copy.begin(), copy.end()); }));
+  row(8, "refused: another instruction between", changed([&](std::vector<uint32_t>* tokens) { tokens->insert(find(tokens, COPY), dxbc::OP_RET | (1u << 24)); }));
+  row(8, "refused: a line list out", changed([&](std::vector<uint32_t>* tokens) { *find(tokens, dxbc::OP_DCL_GS_OUTPUT_PRIMITIVE_TOPOLOGY | (1u << 24) | (5u << 11)) = dxbc::OP_DCL_GS_OUTPUT_PRIMITIVE_TOPOLOGY | (1u << 24) | (3u << 11); }));
+  row(8, "refused: the number at register 12, shared", changed([&](std::vector<uint32_t>* tokens) {
         // Both the declaration's and the write's o13.x become o12.y.
         for (size_t at = 0; at + 1 < tokens->size(); ++at) {
           if ((*tokens)[at] == 0x00102012u && (*tokens)[at + 1] == 13) {
@@ -354,7 +376,7 @@ float4 main(float4 position : SV_Position, float s : SINE, float4 b : B) : SV_Ta
           }
         }
       }));
-  row(6, "refused: a part beside the number at register 13", changed([&](std::vector<uint32_t>* tokens) {
+  row(8, "refused: a part beside the number at register 13", changed([&](std::vector<uint32_t>* tokens) {
         for (size_t at = 0; at + 1 < tokens->size(); ++at) {
           if ((*tokens)[at] == 0x00102012u && (*tokens)[at + 1] == 12) {
             (*tokens)[at] = 0x00102022u;
@@ -371,20 +393,20 @@ float4 main(float4 position : SV_Position, float s : SINE, float4 b : B) : SV_Ta
     Put(&code, outputs_at + 8 + (28 * size_t{element}) + field, value);
     return code != fast && !dxbc::IsFastGeometryShader(code);
   };
-  row(6, "refused: a signature that gives a part another index", renamed(1, 8, 9));
-  row(6, "refused: a signature that gives a part another register", renamed(1, 20, 11));
-  row(6, "refused: a signature that gives the number register 12", renamed(output_count - 1, 20, 12));
-  row(6, "refused: a signature that calls a written part unwritten", renamed(1, 24, 0x0000FFFFu & Get(fast, outputs_at + 8 + 28 + 24) | 0xFF00u));
-  row(6, "a part never written is named in the output signature all the same", output_count == elements(record_code, "OSGN").size() + 1);
+  row(8, "refused: a signature that gives a part another index", renamed(1, 8, 9));
+  row(8, "refused: a signature that gives a part another register", renamed(1, 20, 11));
+  row(8, "refused: a signature that gives the number register 12", renamed(output_count - 1, 20, 12));
+  row(8, "refused: a signature that calls a written part unwritten", renamed(1, 24, 0x0000FFFFu & Get(fast, outputs_at + 8 + 28 + 24) | 0xFF00u));
+  row(8, "a part never written is named in the output signature all the same", output_count == elements(record_code, "OSGN").size() + 1);
 
-  // 7. Every 4 bytes of each kind of shader replaced by values that end, wrap or run on.
+  // 9. Every 4 bytes of each kind of shader replaced by values that end, wrap or run on.
   size_t runs = 0;
   size_t taken = 0;
   size_t past = 0;
   size_t threw = 0;
   constexpr std::array<uint32_t, 9> VALUES = {0u, 1u, 0x7Fu, 0xFFFFFFFFu, 0x7FFFFFFFu, 0x80000000u, 0x7F000036u, 0x01000036u, 0x00000035u};
   for (const std::vector<uint8_t>* good : {&vertex, &pixel, &record_code, &fast}) {
-    row(7, "the shader itself taken (the control)", RunGuarded(*good, PatchNumbers) == Outcome::TAKEN);
+    row(9, "the shader itself taken (the control)", RunGuarded(*good, PatchNumbers) == Outcome::TAKEN);
     for (size_t at = 0; at + 4 <= good->size(); at += 4) {
       for (const uint32_t value : VALUES) {
         std::vector<uint8_t> code = *good;
@@ -397,9 +419,48 @@ float4 main(float4 position : SV_Position, float s : SINE, float4 b : B) : SV_Ta
       }
     }
   }
-  std::printf("7. %zu malformed shaders: %zu still patched, %zu read past the end, %zu threw\n", runs, taken, past, threw);
-  row(7, "no read past the end, nothing thrown", past == 0 && threw == 0 && runs > 8000);
+  std::printf("9. %zu malformed shaders: %zu still patched, %zu read past the end, %zu threw\n", runs, taken, past, threw);
+  row(9, "no read past the end, nothing thrown", past == 0 && threw == 0 && runs > 8000);
   return failures;
+}
+
+// The rows in which `code`'s ReadReflection and `truth_code`'s D3DReflect differ; -1: either gives none.
+static int CompareReflection(const std::vector<uint8_t>& code, const std::vector<uint8_t>& truth_code, size_t* rows) {
+  Microsoft::WRL::ComPtr<ID3D11ShaderReflection> truth;
+  const auto reflection = dxbc::ReadReflection(code);
+  if (!reflection || FAILED(D3DReflect(truth_code.data(), truth_code.size(), IID_PPV_ARGS(truth.GetAddressOf())))) return -1;
+  D3D11_SHADER_DESC desc = {};
+  truth->GetDesc(&desc);
+  if (reflection->bindings.size() != desc.BoundResources || reflection->buffers.size() != desc.ConstantBuffers) return -1;
+  int different = 0;
+  for (UINT index = 0; index < desc.BoundResources; ++index) {
+    D3D11_SHADER_INPUT_BIND_DESC binding = {};
+    truth->GetResourceBindingDesc(index, &binding);
+    const auto& read = reflection->bindings[index];
+    const bool same = read.name == binding.Name && read.kind == static_cast<uint32_t>(binding.Type) && read.slot == binding.BindPoint
+                      && read.count == binding.BindCount && read.dimension == static_cast<uint32_t>(binding.Dimension);
+    different += (same ? 0 : 1);
+    ++*rows;
+  }
+  size_t next = 0;
+  for (UINT index = 0; index < desc.ConstantBuffers; ++index) {
+    auto* buffer = truth->GetConstantBufferByIndex(index);
+    D3D11_SHADER_BUFFER_DESC buffer_desc = {};
+    buffer->GetDesc(&buffer_desc);
+    different += (reflection->buffers[index].name == buffer_desc.Name && reflection->buffers[index].size == buffer_desc.Size ? 0 : 1);
+    ++*rows;
+    for (UINT variable = 0; variable < buffer_desc.Variables; ++variable, ++next) {
+      if (next >= reflection->variables.size()) return -1;
+      D3D11_SHADER_VARIABLE_DESC variable_desc = {};
+      buffer->GetVariableByIndex(variable)->GetDesc(&variable_desc);
+      const auto& read = reflection->variables[next];
+      const bool same = read.name == variable_desc.Name && read.buffer == index && read.offset == variable_desc.StartOffset
+                        && read.size == variable_desc.Size && read.used == ((variable_desc.uFlags & D3D_SVF_USED) != 0);
+      different += (same ? 0 : 1);
+      ++*rows;
+    }
+  }
+  return (next == reflection->variables.size() ? different : -1);
 }
 
 int main() {
@@ -493,6 +554,89 @@ float4 main(float4 position : SV_Position, uint index : INDEX) : SV_Target {
   CHECK(dxbc::Length(custom_data_alone, 2) == 0);
   CHECK(dxbc::Length(custom_data_too_long, 2) == 0);
   CHECK(dxbc::Length(mov_cut, 2) == 0);
+
+  // 5.
+  constexpr std::string_view PIXEL = R"(
+Texture2D s_diffuse_map : register(t0);
+Texture2D<float> s_shadow_map : register(t4);
+Texture2DArray t_layers : register(t9);
+TextureCube s_cube : register(t2);
+Buffer<float4> t_rows : register(t7);
+SamplerState s_diffuse_sampler : register(s0);
+SamplerComparisonState s_shadow_sampler : register(s3);
+cbuffer config_PS : register(b1) { float unused_first; float g_snow; float2 g_uv; float4 colours[3]; int4 unused_last; };
+cbuffer other_VS_PS : register(b6) { float4x4 view; float3 camera; float time_in_sec; };
+float4 main(float4 position : SV_Position, float3 uv : TEXCOORD0) : SV_Target {
+  return s_diffuse_map.Sample(s_diffuse_sampler, uv.xy * g_uv) * g_snow * colours[1] + t_layers.Sample(s_diffuse_sampler, uv)
+         + s_cube.Sample(s_diffuse_sampler, uv) + t_rows.Load(3) * time_in_sec
+         + s_shadow_map.SampleCmpLevelZero(s_shadow_sampler, uv.xy, camera.y);
+}
+)";
+  constexpr std::string_view COMPUTE = R"(
+StructuredBuffer<float4> t_in : register(t1);
+RWByteAddressBuffer u_out : register(u2);
+RWTexture2D<uint4> u_texture : register(u0);
+cbuffer run : register(b0) { uint first; uint count; };
+[numthreads(8, 1, 1)] void main(uint3 id : SV_DispatchThreadID) { u_out.Store4(id.x * 16, asuint(t_in[id.x + first])); u_texture[id.xy] = first; }
+)";
+  size_t rows = 0;
+  const std::vector<std::vector<uint8_t>> reflected = {Compile(PIXEL, "ps_4_0"), Compile(PIXEL, "ps_4_1"), Compile(PIXEL, "ps_5_0"),
+                                                       Compile(COMPUTE, "cs_5_0"), shader};
+  for (const auto& code : reflected) {
+    CHECK(!code.empty());
+    CHECK(CompareReflection(code, code, &rows) == 0);
+  }
+  const auto pixel = dxbc::ReadReflection(reflected[0]);
+  CHECK(pixel);
+  const auto* layers = pixel->FindBinding("t_layers", dxbc::Reflection::KIND_TEXTURE);
+  CHECK(layers != nullptr && layers->slot == 9 && pixel->FindBinding("t_layers", dxbc::Reflection::KIND_CONSTANT_BUFFER) == nullptr);
+  // The control: the first constant's offset, 16 too many, in the bytes alone.
+  const auto offsets = dxbc::ReadChunks(reflected[0]);
+  const auto definitions = std::ranges::find_if(offsets, [&](uint32_t offset) { return std::memcmp(reflected[0].data() + offset, "RDEF", 4) == 0; });
+  CHECK(definitions != offsets.end());
+  const size_t data_at = size_t{*definitions} + 8;
+  const size_t first_variable = data_at + Get(reflected[0], data_at + Get(reflected[0], data_at + 4) + 8);
+  std::vector<uint8_t> moved = reflected[0];
+  Put(&moved, first_variable + 4, Get(moved, first_variable + 4) + 16);
+  size_t control_rows = 0;
+  CHECK(CompareReflection(moved, reflected[0], &control_rows) == 1);
+  std::printf("5. %zu shaders, %zu rows as D3DReflect's, 0 different; the control, a constant's offset moved: 1 different\n", reflected.size(), rows);
+
+  // 6.
+  size_t cuts = 0;
+  size_t wild_words = 0;
+  for (const auto& code : reflected) {
+    CHECK(RunGuarded(code, ReadDefinitions) == Outcome::TAKEN);
+    for (size_t size = 0; size < code.size(); ++size) {
+      std::vector<uint8_t> cut(code.begin(), code.begin() + static_cast<std::ptrdiff_t>(size));
+      CHECK(RunGuarded(cut, ReadDefinitions) == Outcome::REFUSED);
+      if (size >= 32) {
+        Put(&cut, 24, static_cast<uint32_t>(size));
+        CHECK(RunGuarded(cut, ReadDefinitions) == Outcome::REFUSED);
+      }
+      ++cuts;
+    }
+    for (const uint32_t offset : dxbc::ReadChunks(code)) {
+      if (std::memcmp(code.data() + offset, "RDEF", 4) != 0) continue;
+      const uint32_t size = Get(code, size_t{offset} + 4);
+      for (size_t word = 4; word + 4 <= 8 + size_t{size}; word += 4) {
+        for (const uint32_t wild : std::array<uint32_t, 8>{0xFFFFFFFFu, 0x7FFFFFFFu, 0x80000000u, size, size - 1, size - 4, 0x0AAAAAABu, 0x08000001u}) {
+          std::vector<uint8_t> broken_code = code;
+          Put(&broken_code, offset + word, wild);
+          const Outcome outcome = RunGuarded(broken_code, ReadDefinitions);
+          CHECK(outcome == Outcome::REFUSED || outcome == Outcome::TAKEN);
+          ++wild_words;
+        }
+      }
+    }
+  }
+  Microsoft::WRL::ComPtr<ID3DBlob> stripped;
+  CHECK(SUCCEEDED(D3DStripShader(reflected[0].data(), reflected[0].size(), D3DCOMPILER_STRIP_REFLECTION_DATA, stripped.GetAddressOf())));
+  const std::span<const uint8_t> stripped_code(static_cast<const uint8_t*>(stripped->GetBufferPointer()), stripped->GetBufferSize());
+  CHECK(!dxbc::ReadReflection(stripped_code) && !dxbc::Read(stripped_code).tokens.empty());
+  std::printf("6. %zu cuts, none gives definitions; %zu wild words; no read past the end; a stripped shader gives none\n", cuts, wild_words);
+
+  // 7 to 9.
   failures += CheckNumbers();
   CHECK(failures == 0);
   std::printf("PASS\n");
