@@ -3399,7 +3399,9 @@ static void TestSoldierNumbers() {
       const auto& soldiers = objects.soldiers;
       seen.grown = std::max(seen.grown, soldiers.records.grown);
       seen.copied = std::max(seen.copied, soldiers.meshes_copied);
-      if (!drawn_soldiers.empty()) {
+      if (drawn_soldiers.size() != soldiers.draws.size()) {  // another frame's among them
+        ++seen.wrong_entries;
+      } else if (!drawn_soldiers.empty()) {
         const auto& side = soldiers.records.sides[soldiers.records.index];
         const auto record_bytes = ReadBuffer(side.buffer.Get(), side.count * 64);
         std::map<UINT, float> slots;  // by slot: its last texel
