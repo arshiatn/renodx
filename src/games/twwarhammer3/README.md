@@ -29,8 +29,11 @@
   shadow (76A707E5, F9F8CE80) take them as their shadowed twins do, and its sun mask (F09472EC) leaves the game's own contact
   shadows out, which doubled ours (`test/tw_warhammer3_shaders` parts 4 and 8; no recording has this setting). Units out of view cast
   none then: the rays take them from the game's own shadow draws.
-- Fixed: 15 more materials with holes (common units and dissolving characters among them) cast their holes in ray-traced shadows, not
-  a solid shape (part 9).
+- Fixed: 15 more materials with holes (common units and dissolving characters among them) cast them in ray-traced shadows, not a solid
+  shape (part 9).
+- Changed: **Cut-outs on Units Out of View** and **Cut-outs on More Models** are on by default and no longer Experimental: rays see
+  every material of the cut-out list with its holes, units behind the camera too, as NVIDIA's ray tracing does. Off: those rows' materials
+  are solid shapes. Saved values go back to the standard once. Their cost is not measured.
 - Fixed: at lower in-game Shadows, where the game may draw 2 or 3 shadow maps instead of 4, casters outside the view still count.
 
 ## Next release: notes draft

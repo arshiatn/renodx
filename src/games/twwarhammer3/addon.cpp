@@ -3736,6 +3736,7 @@ void ConfigureAddon() {
                                              .rays_banner_light = &rays_banner_light_row,
                                              .rays_branch_cut_outs = &rays_branch_cut_outs_row,
                                              .rays_unseen_cut_outs = &twwarhammer3::unseen_cut_outs_row,
+                                             .unseen_cut_outs_tested = true,
                                              .rays_untraced_casters = &rays_untraced_casters_row,
                                              .rays_start_past = &rt_sliders.start_past,
                                              .rays_faded_parts = &rays_faded_parts_row,
@@ -3862,8 +3863,9 @@ bool AttachAddon() {
   // Rows saved at an old default, cleared once. Before v32 both hidden: fog's light nobody has seen at night, and dark
   // patches on rivers under rays. Before v45: NRD when Ray Reconstruction is off, the banners' light and colour on. Before
   // revision 34: Fog Shadows, Specular Occlusion and Water Caustics on at the RT/PT preset's default; Sky Debanding at Medium from
-  // Recommended (Output Auto applies it at Windows HDR on), now off in every preset. Before revision 35: four rows off that are on now.
-  constexpr int SETTINGS_REVISION = 35;
+  // Recommended (Output Auto applies it at Windows HDR on), now off in every preset. Before revision 35: four rows off that are on now. Before
+  // revision 36: the two cut-out rows, on since ATN 12-22 (NVIDIA always cuts alpha-tested materials in the rays).
+  constexpr int SETTINGS_REVISION = 36;
   if (int revision = 0; !reshade::get_config_value(nullptr, "renodx", "SettingsRevision", revision) || revision < SETTINGS_REVISION) {
     for (const char* preset : {"renodx-preset1", "renodx-preset2", "renodx-preset3"}) {
       if (revision < 32) {
@@ -3881,7 +3883,12 @@ bool AttachAddon() {
           reshade::set_config_value(nullptr, preset, key, static_cast<const char*>(nullptr));
         }
       }
-      for (const char* key : {"RayReconstructionDofGuide", "RayTracedReflectionLobe", "RayTracedReflectionFog", "ScaleFixGiShadowBlur"}) {
+      if (revision < 35) {
+        for (const char* key : {"RayReconstructionDofGuide", "RayTracedReflectionLobe", "RayTracedReflectionFog", "ScaleFixGiShadowBlur"}) {
+          reshade::set_config_value(nullptr, preset, key, static_cast<const char*>(nullptr));
+        }
+      }
+      for (const char* key : {"RayTracedCascadeUnitCutOuts", "RayTracedUnseenCutOuts"}) {
         reshade::set_config_value(nullptr, preset, key, static_cast<const char*>(nullptr));
       }
     }

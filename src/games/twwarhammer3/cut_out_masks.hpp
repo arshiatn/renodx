@@ -18,11 +18,11 @@ namespace twwarhammer3 {
 
 // The row for the masks no frame trace has shown drawn (batch 6 P2: 66 of the dump's pixel shaders with a base colour map's alpha at 0.5
 // beside the dither fade, the sample and the test at the top level, the alpha untouched between; tools' wh3_batch6/p2/alpha_strict.py).
-inline float unseen_cut_outs_row = 0.f;
+inline float unseen_cut_outs_row = 1.f;
 
 // The row for units drawn into the shadow maps alone: fx_weighted's shadow pixel shader 9CE15A36, and those of the dissolving characters
 // (B2358145, 3AE47CFD, AEB649C7), test t0's alpha at 0.5 at TEXCOORD1, by their bytes; drawn with BADA4FE3 and 46E626D5 in the traces.
-inline float cascade_unit_cut_outs_row = 0.f;
+inline float cascade_unit_cut_outs_row = 1.f;
 
 inline constexpr std::array<twattila::rt_scene::PixelMask, 633> CUT_OUT_MASKS = {{
     {.pixel_shader = 0x0041E79C, .slot = 0, .uv_semantic_index = 1},
