@@ -15,6 +15,7 @@
 #include <cmath>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <format>
 #include <string>
@@ -69,6 +70,7 @@
 #include "./line_sweep_ao.hpp"
 #include "./modded_auto_exposure.hpp"
 #include "./particle_smoothing.hpp"
+#include "./dead_units.hpp"
 #include "./shadow_cascades.hpp"
 #include "./sun_ambient.hpp"
 #include "./trace_reads.hpp"
@@ -172,6 +174,8 @@ void ApplyResetPreset() {
       {"sky_smooth", 0.f},
       {"sky_smooth_strength", 1.f},
       {"sky_deband", 0.f},
+      {"video_dithering", 1.f},
+      {"VfxParticleSmoothing", 0.f},
       {"dof", 1.f},
       {"vignette", 1.f},
       {"distortion", 1.f},
@@ -615,7 +619,7 @@ float rays_untraced_casters_row = 0.f;
             auto rtvs = renodx::utils::swapchain::GetRenderTargets(cmd_list);                         \
             bool changed = false;                                                                     \
             for (auto rtv : rtvs) {                                                                   \
-              changed = renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtv);   \
+              changed |= renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtv);  \
             }                                                                                         \
             if (changed) {                                                                            \
               renodx::mods::swapchain::FlushDescriptors(cmd_list);                                    \
@@ -682,11 +686,13 @@ void BuildRuntimeData() {
   // AO trace: then the lighting reads the collect's output): the addon's own shader (ao_bitmask_collect), from the depth
   // downsample's input (this frame's depth) and the sweep's camera (b0, still bound at the collect); the game's
   // collect stays its own code (Game's costs what it did); the game's blur, when it runs, blurs it as the game's.
+  custom_shaders[0xF1CE6943].code = {};  // the game's own bytes run
   custom_shaders[0xF1CE6943].on_draw = [](auto* cmd_list) {
     tw::ao_trace::OnPass(cmd_list, 0xF1CE6943, true);
     if (twattila::ao_skip::GameSsaoOut()) return false;
     if (bitmask_ao) tw::line_sweep_ao::KeepComputeDepth(cmd_list, 0);
-    return true;
+    // Only the game's sweep reads its output.
+    return !(bitmask_ao && bitmask_collect_last_frame);
   };
   custom_shaders[0x19CF3C83].on_draw = [](auto* cmd_list) {
     tw::ao_trace::OnPass(cmd_list, 0x19CF3C83, true);
@@ -1359,18 +1365,6 @@ void BuildRuntimeData() {
         .format = "%.2f",
     },
     new renodx::utils::settings::Setting{
-        .key = "sky_smooth_strength",
-        .binding = &shader_injection.sky_smooth_strength,
-        .default_value = 1.f,
-        .label = "Fog & Sky Smoothing Strength",
-        .section = "Extra",
-        .tooltip = "How wide Fog & Sky Smoothing below reaches. 1 = default.",
-        .min = 0.f,
-        .max = 2.f,
-        .format = "%.2f",
-        .is_enabled = [] { return shader_injection.sky_smooth != 0.f; },
-    },
-    new renodx::utils::settings::Setting{
         .key = "sky_smooth",
         .binding = &shader_injection.sky_smooth,
         .value_type = renodx::utils::settings::SettingValueType::INTEGER,
@@ -1380,6 +1374,18 @@ void BuildRuntimeData() {
         .tooltip = "Removes the vertical lines and blocks the game's low-resolution sky leaves in thick fog.\n"
                    "Higher: smoother, a little heavier.",
         .labels = {"Off", "Low", "Medium", "High"},
+    },
+    new renodx::utils::settings::Setting{
+        .key = "sky_smooth_strength",
+        .binding = &shader_injection.sky_smooth_strength,
+        .default_value = 1.f,
+        .label = "Fog & Sky Smoothing Strength",
+        .section = "Extra",
+        .tooltip = "How wide Fog & Sky Smoothing above reaches. 1 = default.",
+        .min = 0.f,
+        .max = 2.f,
+        .format = "%.2f",
+        .is_enabled = [] { return shader_injection.sky_smooth != 0.f; },
     },
     new renodx::utils::settings::Setting{
         .key = "dof",
@@ -1822,6 +1828,7 @@ void BuildRuntimeData() {
 
 // Graphics (Experimental): engine values x the sliders (their tweaks are filled in ConfigureAddon).
 tw::engine_tweaks::Option unit_detail[5];  // very small, small, medium, large, very large units
+tw::engine_tweaks::Option dead_units;  // twwarhammer2/dead_units.hpp
 tw::engine_tweaks::Option unit_animation;
 tw::engine_tweaks::Option unit_variety;
 tw::engine_tweaks::Option footstep_effects;
@@ -1891,7 +1898,15 @@ void OnInitDevice(reshade::api::device*) {
   twwarhammer2::shadow_cascades::Set(&shadow_cascades,
                                      shadow_cascades_row != 0.f && sun_shadows && rays_skip_cascades_row != 0.f,
                                      shadow_map.scale);
-  tw::engine_tweaks::Update(nullptr, graphics_options, nullptr, &graphics_found, graphics_status);
+  // The at-start tests are their thread's until it is done (one writer at a time): the others alone, found again by OnPresent.
+  auto options = graphics_options;
+  bool found = graphics_found;
+  if (!at_start_done.load()) {
+    std::erase_if(options, [](const tw::engine_tweaks::Option* option) {
+      return std::ranges::any_of(engine_tests, [option](const auto& test) { return test.at_start && &test.option == option; });
+    });
+  }
+  tw::engine_tweaks::Update(nullptr, options, nullptr, &found, graphics_status);
 }
 
 // DLAA / DLSS object motion (twattila/anti_aliasing.hpp, as Attila's): the game's shaders whose things move on
@@ -2063,6 +2078,11 @@ constexpr std::array<twattila::rt_scene::SceneShader, 49> SCENE_SHADERS = {{
 // The SSR's copy (environment_specular_light ps40_copy) samples the resolve's output (7E1CDD0A, its content at the render
 // share) at the quad's whole uv: ATN's 2026-11-14 traces 07-14 and 22-30 (vp 1920x1080 / 1280x720 reading t0 3840x2160).
 // The portraits' tone mapper 1C42B26B (sprite.hlsl, vp 214x214) reads a display-size chain: left.
+// The 3D sprites (unit markers, routing flags): they test against the scene's depth after the upscaler, stretched for them
+// below 100% (Attila's FULL_DEPTH_SHADERS): sprite.hlsl vertex_3d, vertex_3d_gamma, routing_flag_vertex_3d_gamma,
+// sprite_depth_out_gamma_correct.
+constexpr std::array<uint32_t, 4> FULL_DEPTH_SHADERS = {0x22475965, 0x45A3B2DF, 0xE7EF7E30, 0xF53A6FF1};
+
 // The overlays' readers, as Attila's (twattila/addon.cpp RENDER_SCALE_READS): the overlays are drawn by the main camera into
 // display-sized targets, so below 100% into their render share; the ocean reads them at the uv its vertex shader projects,
 // the sun (slm) and the campaign's planes through g_overlay_view_projection: no camera chain view_share finds. Their share
@@ -2219,6 +2239,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   if (!at_start_done.load()) return;
   twwarhammer2::shadow_cascades::Set(&shadow_cascades, shadow_cascades_row != 0.f && rt_settings.shadows_only, shadow_map.scale);
   tw::engine_tweaks::Update(nullptr, graphics_options, nullptr, &graphics_found, graphics_status);
+  twwarhammer2::dead_units::Update(twwarhammer2::dead_units::WARHAMMER_2, dead_units.scale, graphics_status);
 }
 
 extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX";
@@ -2438,6 +2459,7 @@ void ConfigureAddon() {
       {"GraphicsUnitDetailMedium", 1.f},
       {"GraphicsUnitDetailLarge", 1.f},
       {"GraphicsUnitDetailVeryLarge", 1.f},
+      {"GraphicsDeadUnits", 1.f},
       {"GraphicsUnitAnimation", 1.f},
       {"GraphicsUnitVariety", 1.f},
       {"GraphicsFootstepEffects", 1.f},
@@ -2460,6 +2482,7 @@ void ConfigureAddon() {
       {"GraphicsUnitDetailMedium", 8.f},
       {"GraphicsUnitDetailLarge", 8.f},
       {"GraphicsUnitDetailVeryLarge", 8.f},
+      {"GraphicsDeadUnits", 1.f},
       {"GraphicsUnitAnimation", 4.f},
       {"GraphicsUnitVariety", 4.f},
       {"GraphicsFootstepEffects", 4.f},
@@ -2487,6 +2510,27 @@ void ConfigureAddon() {
        }) {
     std::ranges::find(graphics_atn, key, &std::pair<std::string, float>::first)->second = value;
   }
+  // Attila's two (ATN's settings with the Unit Sizes mod's 4x / 8x units, and with the game's), as this game has the rows:
+  // Unit Animation also holds the faces and hands.
+  const auto with_units = [&graphics_defaults](float unit_detail_scale, float dead_scale, float animation, float models) {
+    auto values = graphics_defaults;
+    for (const auto& [key, value] : std::vector<std::pair<std::string, float>>{
+             {"GraphicsUnitDetailVerySmall", unit_detail_scale},
+             {"GraphicsUnitDetailSmall", unit_detail_scale},
+             {"GraphicsUnitDetailMedium", unit_detail_scale},
+             {"GraphicsUnitDetailLarge", unit_detail_scale},
+             {"GraphicsUnitDetailVeryLarge", unit_detail_scale},
+             {"GraphicsDeadUnits", dead_scale},
+             {"GraphicsUnitAnimation", animation},
+             {"GraphicsUnitVariety", 3.f},
+             {"GraphicsFootstepEffects", 3.f},
+             {"GraphicsModelDetail", models},
+             {"GraphicsShadowMapSize", 1.f},
+         }) {
+      std::ranges::find(values, key, &std::pair<std::string, float>::first)->second = value;
+    }
+    return values;
+  };
   settings.insert(settings.end(), {
       new renodx::utils::settings::Setting{
           .value_type = renodx::utils::settings::SettingValueType::TEXT,
@@ -2518,6 +2562,24 @@ void ConfigureAddon() {
           .tooltip = "Unit Detail 2x, Unit Animation, Variety and Footstep Effects 3x, Model Detail 1.50x, Terrain\nDetail 4x, Shadow Map Size 12288. The rest at its default.",
           .on_change = [graphics_atn]() { renodx::utils::settings::UpdateSettings(graphics_atn); },
       },
+      new renodx::utils::settings::Setting{
+          .value_type = renodx::utils::settings::SettingValueType::BUTTON,
+          .label = "With my 4x / 8x unit sizes",
+          .section = "Graphics (Experimental)",
+          .group = "graphics-presets",
+          .tooltip = "Unit Detail 0.69x, Dead Unit Detail 0.50x, Unit Animation 1.50x, Unit Variety and Footstep Effects\n"
+                     "3x, Model Detail 3x, Shadow Map Size 12288. The rest at its default.",
+          .on_change = [values = with_units(0.69f, 0.5f, 1.5f, 3.f)]() { renodx::utils::settings::UpdateSettings(values); },
+      },
+      new renodx::utils::settings::Setting{
+          .value_type = renodx::utils::settings::SettingValueType::BUTTON,
+          .label = "With vanilla unit sizes",
+          .section = "Graphics (Experimental)",
+          .group = "graphics-presets",
+          .tooltip = "Unit Detail 1.20x, Dead Unit Detail 0.85x, Unit Animation, Unit Variety and Footstep Effects 3x,\n"
+                     "Model Detail 4x, Shadow Map Size 12288. The rest at its default.",
+          .on_change = [values = with_units(1.2f, 0.85f, 3.f, 4.f)]() { renodx::utils::settings::UpdateSettings(values); },
+      },
       tw::engine_tweaks::Slider(&unit_detail[0], "GraphicsUnitDetailVerySmall", "Unit Detail (Very Small Units)",
                                 "How far very small units stay 3D before turning into flat sprites.\n"
                                 "Higher: heavier for the CPU and GPU.",
@@ -2538,6 +2600,10 @@ void ConfigureAddon() {
                                 "How far very large units stay 3D before turning into flat sprites.\n"
                                 "Higher: heavier for the CPU and GPU.",
                                 8.f, 0.1f),
+      tw::engine_tweaks::Slider(&dead_units, "GraphicsDeadUnits", "Dead Unit Detail Distance",
+                                "Where dead soldiers turn into flat sprites, x the living ones' distance.\n"
+                                "Lower: cheaper battles with many dead.",
+                                1.f, 0.01f),
       tw::engine_tweaks::Slider(&unit_animation, "GraphicsUnitAnimation", "Unit Animation Distance",
                                 "How far soldiers move on their own, with faces and hands (beyond it they copy their\n"
                                 "neighbours' moves). Higher: heavier for the CPU.",
@@ -2904,6 +2970,7 @@ bool AttachAddon() {
   // Ray tracing's at the sun draws first: its trace for the screen-space shadows and the AO filter after it.
   // The point lights' diffuse scale: D96A8DC3's literal 0x389FB405 (7.615242e-05; Warhammer III's, Pharaoh's).
   twattila::rt_scene::Host rt_host = twattila::rt_scene::TW_HOST;
+  rt_host.lobe_roughness_guide = true;  // aa_rr_guides, as Attila's
   rt_host.local_light_scale = 7.615242e-05f;
   // The shadow pass's casters (cascade_keep) as Pharaoh's: its constants kept, world positions; its atlas the sun's one R32 map.
   rt_host.cascade_world = true;
@@ -2968,7 +3035,7 @@ bool AttachAddon() {
                                                         .unit_pixel_shader = __motion_unit,
                                                         .capture_pixel_shader = __motion_capture,
                                                         .rigid_compute_shader = __motion_rigid},
-                                   RENDER_SCALE_READS, {}, {}, {},
+                                   RENDER_SCALE_READS, {}, FULL_DEPTH_SHADERS, {},
                                    {
                                        .value_hashes = {0x1AB80044, 0x2DCA8E30, 0xA03688A3, 0xC960A275, 0xE091B8C4, 0xF2484739, 0x1494188B,
                                                         0x1579598F, 0x3115B6D3, 0x37237EC7, 0xDF7EA1A3, 0x2333E142, 0xD2A0FF23, 0x5E0BC81E,
@@ -3038,6 +3105,7 @@ void DetachAddon() {
   twattila::ao_filter::Uninstall();
   talesofarise::pixel_trace::Stop();
   tw::engine_tweaks::Uninstall(graphics_options);
+  twwarhammer2::dead_units::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(frame_copy::OnDestroyDevice);
   renodx::utils::command_action::Unregister(PointLightRays::OnDraw);
   renodx::utils::command_action::Unregister(SpotLightRays::OnDraw);

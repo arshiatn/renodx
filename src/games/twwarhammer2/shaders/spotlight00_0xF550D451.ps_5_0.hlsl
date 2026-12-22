@@ -3,6 +3,7 @@
 // x the light's traced visibility, its light shaft (TEXCOORD6.z) as the game's (Torch and Fire Shadows: twattila/rt_scene.hpp
 // InstallPointLights with SPOT_LIGHTS, twattila/rt_local_lights.hlsli). Runs only with the rays' mask bound (addon.cpp
 // SpotLightRays); otherwise the game's own bytes do.
+#include "../../twattila/render_scale.hlsli"
 #include "../../twattila/rt_local_lights.hlsli"
 
 cbuffer camera : register(b0)
@@ -124,7 +125,8 @@ void main(
   r0.z = (uint)r0.z;
   r0.xy = r0.xy * g_screen_size.zw + -g_viewport_offset_scale.xy;
   r0.xy = r0.xy / g_viewport_offset_scale.zw;
-  r1.xy = r0.xy * float2(2,-2) + float2(-1,1);
+  // Below 100% the view fills its share of the target (Attila's; view_share.hpp patches the game's own).
+  r1.xy = (r0.xy / DrawRenderShare()) * float2(2,-2) + float2(-1,1);
   r1.w = 1;
   r6.x = dot(r1.xyzw, inv_view_projection._m00_m10_m20_m30);
   r6.y = dot(r1.xyzw, inv_view_projection._m01_m11_m21_m31);

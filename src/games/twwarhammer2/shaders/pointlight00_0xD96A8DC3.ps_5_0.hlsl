@@ -2,6 +2,7 @@
 // reach): the game's, x the light's traced visibility (Torch and Fire Shadows: twattila/rt_scene.hpp InstallPointLights,
 // twattila/rt_local_lights.hlsli). Runs only with the rays' mask bound (addon.cpp PointLightRays); otherwise the game's
 // own bytes do.
+#include "../../twattila/render_scale.hlsli"
 #include "../../twattila/rt_local_lights.hlsli"
 
 cbuffer camera : register(b0)
@@ -66,7 +67,8 @@ void main(
   r0.zw = g_screen_size.zw * r0.xy;
   r0.xy = r0.xy * g_screen_size.zw + -g_viewport_offset_scale.xy;
   r0.xy = r0.xy / g_viewport_offset_scale.zw;
-  r1.xy = r0.xy * float2(2,-2) + float2(-1,1);
+  // Below 100% the view fills its share of the target (Attila's; view_share.hpp patches the game's own).
+  r1.xy = (r0.xy / DrawRenderShare()) * float2(2,-2) + float2(-1,1);
   gbuffer_channel_1_texture.GetDimensions(0, uiDest.x, uiDest.y, uiDest.z);
   r0.xy = uiDest.xy;
   r2.xy = (uint2)r0.xy;

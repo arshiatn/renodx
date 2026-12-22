@@ -46,7 +46,7 @@ float3 ApplyPsychoV31(float3 color)
   }
   [branch]
   if (SI.v31_gamut_compression > 0.f) {
-    result = renodx::tonemap::psychov::FitToTargetGamut(result, target_gamut);
+    result = lerp(result, renodx::tonemap::psychov::FitToTargetGamut(result, target_gamut), SI.v31_gamut_compression);
   }
   return result;
 }

@@ -55,6 +55,7 @@
 #include "../twwarhammer2/line_sweep_ao.hpp"
 #include "../twwarhammer2/modded_auto_exposure.hpp"
 #include "../twwarhammer2/particle_smoothing.hpp"
+#include "../twwarhammer2/dead_units.hpp"
 #include "../twwarhammer2/shadow_cascades.hpp"
 #include "../twwarhammer2/sun_ambient.hpp"
 #include "../twattila/psycho35_settings.hpp"
@@ -231,7 +232,7 @@ void ApplySdrPreset() {
             auto rtvs = renodx::utils::swapchain::GetRenderTargets(cmd_list);                         \
             bool changed = false;                                                                     \
             for (auto rtv : rtvs) {                                                                   \
-              changed = renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtv);   \
+              changed |= renodx::mods::swapchain::ActivateCloneHotSwap(cmd_list->get_device(), rtv);  \
             }                                                                                         \
             if (changed) {                                                                            \
               renodx::mods::swapchain::FlushDescriptors(cmd_list);                                    \
@@ -649,13 +650,13 @@ void BuildRuntimeData() {
         .key = "tonemapper",
         .binding = &shader_injection.hdr,
         .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-        .default_value = 1.f,
+        .default_value = 3.f,
         .label = "Rendering Mode",
         .section = "General",
         .tooltip = "SDR: the game's SDR tone mapper.\n"
-                   "HDR (PsychoV30): the HDR pipeline with PsychoV30 (default).\n"
+                   "HDR (PsychoV30): the HDR pipeline with PsychoV30.\n"
                    "HDR (PsychoV31): the HDR pipeline with PsychoV31, more grading sliders.\n"
-                   "HDR (PsychoV35): the HDR pipeline with Musa's PsychoV35 and Hue Clip Emulation (the Recommended presets).",
+                   "HDR (PsychoV35): the HDR pipeline with Musa's PsychoV35 and Hue Clip Emulation (default).",
         .labels = {"SDR", "HDR (PsychoV30)", "HDR (PsychoV31)", "HDR (PsychoV35)"},
     },
     new renodx::utils::settings::Setting{
@@ -907,7 +908,7 @@ void BuildRuntimeData() {
         .key = "hue_shift",
         .binding = &shader_injection.hue_shift,
         .value_type = renodx::utils::settings::SettingValueType::FLOAT,
-        .default_value = 2.0f,
+        .default_value = 1.0f,
         .label = "Highlight Hue Shift",
         .section = "Psycho V30",
         .tooltip = "Hue shift of bright highlights, like SDR: fire and explosions turn orange/yellow instead of pink/red.\n0 = none, 1 = PsychoV30 default (like my old addons), 2 = full.",
@@ -1507,6 +1508,7 @@ void BuildRuntimeData() {
 
 // Graphics (Experimental): engine values x the sliders (their tweaks are filled in ConfigureAddon).
 tw::engine_tweaks::Option unit_detail[5];  // very small, small, medium, large, very large units
+tw::engine_tweaks::Option dead_units;  // twwarhammer2/dead_units.hpp
 tw::engine_tweaks::Option unit_animation;
 tw::engine_tweaks::Option unit_variety;
 tw::engine_tweaks::Option footstep_effects;
@@ -1582,7 +1584,15 @@ void OnInitDevice(reshade::api::device*) {
   twwarhammer2::shadow_cascades::Set(&shadow_cascades,
                                      shadow_cascades_row != 0.f && sun_shadows && rays_skip_cascades_row != 0.f,
                                      1.f);
-  tw::engine_tweaks::Update(nullptr, graphics_options, nullptr, &graphics_found, graphics_status);
+  // The at-start tests are their thread's until it is done (one writer at a time): the others alone, found again by OnPresent.
+  auto options = graphics_options;
+  bool found = graphics_found;
+  if (!at_start_done.load()) {
+    std::erase_if(options, [](const tw::engine_tweaks::Option* option) {
+      return std::ranges::any_of(engine_tests, [option](const auto& test) { return test.at_start && &test.option == option; });
+    });
+  }
+  tw::engine_tweaks::Update(nullptr, options, nullptr, &found, graphics_status);
 }
 
 // DLAA / DLSS object motion (twattila/anti_aliasing.hpp, as Attila's): the game's shaders whose things move on
@@ -1724,6 +1734,11 @@ constexpr std::array<twattila::rt_scene::SceneShader, 51> SCENE_SHADERS = {{
 }};
 
 // The game's passes that read render-size textures at the display's size (texture slots), below 100%.
+// The 3D sprites (unit markers, routing flags): they test against the scene's depth after the upscaler, stretched for them
+// below 100% (Attila's FULL_DEPTH_SHADERS): sprite.hlsl vertex_3d, vertex_3d_gamma, routing_flag_vertex_3d_gamma,
+// sprite_depth_out_gamma_correct.
+constexpr std::array<uint32_t, 4> FULL_DEPTH_SHADERS = {0xFA658C01, 0x6FF808D1, 0xB68904FA, 0x814F1360};
+
 // The overlays' readers, as Attila's (twattila/addon.cpp RENDER_SCALE_READS): the overlays are drawn by the main camera into
 // display-sized targets, so below 100% into their render share; the ocean reads them at the uv its vertex shader projects,
 // the sun (slm) and the campaign's planes through g_overlay_view_projection: no camera chain view_share finds. Their share
@@ -1867,6 +1882,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   if (!at_start_done.load()) return;
   twwarhammer2::shadow_cascades::Set(&shadow_cascades, shadow_cascades_row != 0.f && rt_settings.shadows_only, 1.f);
   tw::engine_tweaks::Update(nullptr, graphics_options, nullptr, &graphics_found, graphics_status);
+  twwarhammer2::dead_units::Update(twwarhammer2::dead_units::WARHAMMER, dead_units.scale, graphics_status);
 }
 
 extern "C" __declspec(dllexport) constexpr const char* NAME = "RenoDX";
@@ -2067,6 +2083,7 @@ void ConfigureAddon() {
       {"GraphicsUnitDetailMedium", 1.f},
       {"GraphicsUnitDetailLarge", 1.f},
       {"GraphicsUnitDetailVeryLarge", 1.f},
+      {"GraphicsDeadUnits", 1.f},
       {"GraphicsUnitAnimation", 1.f},
       {"GraphicsUnitVariety", 1.f},
       {"GraphicsFootstepEffects", 1.f},
@@ -2092,6 +2109,7 @@ void ConfigureAddon() {
       {"GraphicsUnitDetailMedium", 8.f},
       {"GraphicsUnitDetailLarge", 8.f},
       {"GraphicsUnitDetailVeryLarge", 8.f},
+      {"GraphicsDeadUnits", 1.f},
       {"GraphicsUnitAnimation", 4.f},
       {"GraphicsUnitVariety", 4.f},
       {"GraphicsFootstepEffects", 4.f},
@@ -2104,6 +2122,27 @@ void ConfigureAddon() {
       {"GraphicsShadowDistance", 4.f},
       {"GraphicsSmallShadows", 8.f},
       {"GraphicsUnitShadows", 4.f},
+  };
+  // Attila's two (ATN's settings with the Unit Sizes mod's 4x / 8x units, and with the game's), as this game has the rows:
+  // Unit Animation also holds the faces and hands.
+  const auto with_units = [&graphics_defaults](float unit_detail_scale, float dead_scale, float animation) {
+    auto values = graphics_defaults;
+    for (const auto& [key, value] : std::vector<std::pair<std::string, float>>{
+             {"GraphicsUnitDetailVerySmall", unit_detail_scale},
+             {"GraphicsUnitDetailSmall", unit_detail_scale},
+             {"GraphicsUnitDetailMedium", unit_detail_scale},
+             {"GraphicsUnitDetailLarge", unit_detail_scale},
+             {"GraphicsUnitDetailVeryLarge", unit_detail_scale},
+             {"GraphicsDeadUnits", dead_scale},
+             {"GraphicsUnitAnimation", animation},
+             {"GraphicsUnitVariety", 3.f},
+             {"GraphicsFootstepEffects", 3.f},
+             {"GraphicsCampaignDetail", 4.f},
+             {"GraphicsShadowMapSize", 1.f},
+         }) {
+      std::ranges::find(values, key, &std::pair<std::string, float>::first)->second = value;
+    }
+    return values;
   };
   settings.insert(settings.end(), {
       tw::engine_tweaks::Note(),
@@ -2122,6 +2161,24 @@ void ConfigureAddon() {
           .group = "graphics-presets",
           .tooltip = "Every graphics setting at its maximum. Heavy.",
           .on_change = [graphics_max]() { renodx::utils::settings::UpdateSettings(graphics_max); },
+      },
+      new renodx::utils::settings::Setting{
+          .value_type = renodx::utils::settings::SettingValueType::BUTTON,
+          .label = "With my 4x / 8x unit sizes",
+          .section = "Graphics (Experimental)",
+          .group = "graphics-presets",
+          .tooltip = "Unit Detail 0.69x, Dead Unit Detail 0.50x, Unit Animation 1.50x, Unit Variety and Footstep Effects\n"
+                     "3x, Campaign Tree Detail 4x, Shadow Map Size 8192. The rest at its default.",
+          .on_change = [values = with_units(0.69f, 0.5f, 1.5f)]() { renodx::utils::settings::UpdateSettings(values); },
+      },
+      new renodx::utils::settings::Setting{
+          .value_type = renodx::utils::settings::SettingValueType::BUTTON,
+          .label = "With vanilla unit sizes",
+          .section = "Graphics (Experimental)",
+          .group = "graphics-presets",
+          .tooltip = "Unit Detail 1.20x, Dead Unit Detail 0.85x, Unit Animation, Unit Variety and Footstep Effects 3x,\n"
+                     "Campaign Tree Detail 4x, Shadow Map Size 8192. The rest at its default.",
+          .on_change = [values = with_units(1.2f, 0.85f, 3.f)]() { renodx::utils::settings::UpdateSettings(values); },
       },
       tw::engine_tweaks::Slider(&unit_detail[0], "GraphicsUnitDetailVerySmall", "Unit Detail (Very Small Units)",
                                 "How far very small units stay 3D before turning into flat sprites.\n"
@@ -2143,6 +2200,10 @@ void ConfigureAddon() {
                                 "How far very large units stay 3D before turning into flat sprites.\n"
                                 "Higher: heavier for the CPU and GPU.",
                                 8.f, 0.1f),
+      tw::engine_tweaks::Slider(&dead_units, "GraphicsDeadUnits", "Dead Unit Detail Distance",
+                                "Where dead soldiers turn into flat sprites, x the living ones' distance.\n"
+                                "Lower: cheaper battles with many dead.",
+                                1.f, 0.01f),
       tw::engine_tweaks::Slider(&unit_animation, "GraphicsUnitAnimation", "Unit Animation Distance",
                                 "How far soldiers move on their own, with faces and hands (beyond it they copy their\n"
                                 "neighbours' moves). Higher: heavier for the CPU.",
@@ -2507,6 +2568,7 @@ bool AttachAddon() {
   // The shadow pass's casters (cascade_keep) as Warhammer II's: their constants kept, world positions; the atlas the sun's
   // one 8192 R32 map (the sun draws' t1 in ATN's traces).
   twattila::rt_scene::Host rt_host = twattila::rt_scene::TW_HOST;
+  rt_host.lobe_roughness_guide = true;  // aa_rr_guides, as Attila's
   rt_host.cascade_world = true;
   rt_host.cascade_target = [](const D3D11_TEXTURE2D_DESC& desc) {
     return desc.ArraySize == 1 && desc.Width == desc.Height && desc.Format == DXGI_FORMAT_R32_TYPELESS;
@@ -2570,7 +2632,7 @@ bool AttachAddon() {
                                                         .unit_pixel_shader = __motion_unit,
                                                         .capture_pixel_shader = __motion_capture,
                                                         .rigid_compute_shader = __motion_rigid},
-                                   RENDER_SCALE_READS, {}, {}, {},
+                                   RENDER_SCALE_READS, {}, FULL_DEPTH_SHADERS, {},
                                    {
                                        .value_hashes = {0x230F2241, 0x27AF3D62, 0x2B3F8DC8, 0xC601C862, 0xCF0C5118, 0x9547FB5E, 0x1CE77E85,
                                                         0x4324BBE8, 0xA14D4C74, 0xA359A234, 0xB8F4B964, 0xD275C403, 0x9C8E40E6, 0x7759B956,
@@ -2646,6 +2708,8 @@ void DetachAddon() {
   twwarhammer2::atlas_far_plane::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(tw::modded_auto_exposure::OnDestroyDevice);
   tw::modded_auto_exposure::OnDestroyDevice(nullptr);
+  PointLightRays::OnDestroyDevice(nullptr);
+  LinearPointLightRays::OnDestroyDevice(nullptr);
   reshade::unregister_event<reshade::addon_event::destroy_device>(PointLightRays::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(LinearPointLightRays::OnDestroyDevice);
   twattila::engine_tests::StopAtStart(&at_start_stop);
@@ -2660,6 +2724,7 @@ void DetachAddon() {
   twattila::ao_filter::Uninstall();
   talesofarise::pixel_trace::Stop();
   tw::engine_tweaks::Uninstall(graphics_options);
+  twwarhammer2::dead_units::Uninstall();
 
   twattila::draw_dispatch::Use(DLL_PROCESS_DETACH);
   renodx::mods::shader::Use(DLL_PROCESS_DETACH, custom_shaders, &shader_injection);

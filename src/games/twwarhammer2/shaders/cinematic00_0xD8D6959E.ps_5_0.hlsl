@@ -103,7 +103,7 @@ void main(
   // Paper White, AutoHDR (Video Dithering: 1 code value of noise on the 2.2 encoded video first), then the frame's gamma
   // (the swapchain proxy's decode, twattila/frame_gamma.hlsli); the game's pow(1 / g_gamma_output) dropped.
   float3 video = r4.xyz;
-  if (HDR >= 1.f && SI.video_autohdr > 0.f && SI.video_dithering != 0.f) {
+  if (HDR >= 1.f && SI.video_autohdr > 0.f && SI.video_dithering != 0.f && SI.swap_chain_encoding != 2.f) {
     video = renodx::color::gamma::DecodeSafe(renodx::color::gamma::EncodeSafe(video)
                                              + (frac(52.9829189f * frac(dot(floor(v0.xy), float2(0.06711056f, 0.00583715f)))) - 0.5f) / 255.f);
   }
