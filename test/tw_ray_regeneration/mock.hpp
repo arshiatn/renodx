@@ -37,6 +37,9 @@ struct MockPlan {
   int32_t picture = 0;           // MockPicture
   int32_t picture_context = 0;   // of this context alone (0: every)
   int32_t still = 0;             // nothing in the picture moves: a motion is a fault
+  // In the helper itself, which tells it no resource states: they are D3D12's debug layer's to check. What it counted and every
+  // fault go into mock_end.txt in the current folder as the process ends.
+  int32_t host = 0;
 };
 
 // A dispatch's words, for the test to compare with what it drew.

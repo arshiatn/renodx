@@ -4609,6 +4609,10 @@ class RtScene12 {
     }
     const std::string loaded_report = *report;
     const auto [first_frame, last_frame] = PlaybackFrames();
+    // RENODX_TW_PLAY_SPECULAR_ALBEDO=<0 to 255> (tests): the specular albedo guide, one grey, in a take without it (PlantSpecularAlbedo).
+    std::optional<uint32_t> specular_albedo;
+    if (!ReadWholeNumber("RENODX_TW_PLAY_SPECULAR_ALBEDO", &specular_albedo, report)) return false;
+    if (specular_albedo.has_value() && !PlantSpecularAlbedo(*specular_albedo, report)) return false;
     // RENODX_TW_PLAY_TRACE_FLAGS / RENODX_TW_PLAY_PATH_FLAGS / RENODX_TW_PLAY_DI_FLAGS / RENODX_TW_PLAY_RESTIR_FLAGS /
     // RENODX_TW_PLAY_REFLECTION_FLAGS / RENODX_TW_PLAY_SCENE_FLAGS=<set>[,<clear>] (tests; 0x for hex): every request's
     // rt_flags / rt_path_flags / rt_di_flags / rt_restir_flags / rt_reflection_flags / rt_scene_flags with `clear`'s bits off, then `set`'s on, as the addon's settings
@@ -12443,6 +12447,9 @@ class RtScene12 {
     // The player's row alone: a request that asks AMD for nothing says nothing about it.
     ask.row_moved = place == RrgPlaceKind::TRACE && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_RAY_REGENERATION) == 0;
     ask.asked = ask.asked && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_RAY_REGENERATION) != 0;
+#if defined(CONTROL_RRG_ROW_MOVED)
+    ask.row_moved = !ask.asked;  // tests: what must not be, a place that asks for nothing forgives a refusal
+#endif
     RrgHost& host = rrg_hosts_[static_cast<size_t>(place)];
     if (!host.context) {
       if (ask.row_moved) {
@@ -18982,6 +18989,40 @@ class RtScene12 {
       }
     }
     return block;
+  }
+
+  // Tests: `grey` as every pixel's specular albedo in a take recorded without that guide, which AMD FSR Ray Regeneration needs. A take
+  // that holds its own is refused. False: `report` says why.
+  bool PlantSpecularAlbedo(uint32_t grey, std::string* report) {
+    const D3D12_RESOURCE_DESC size = positions_->GetDesc();
+    const UINT pitch = (static_cast<UINT>(size.Width) * 4 + D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1) & ~(D3D12_TEXTURE_DATA_PITCH_ALIGNMENT - 1);
+    const ComPtr<ID3D12Resource> upload = Buffer(uint64_t{pitch} * size.Height, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+    void* bytes = nullptr;
+    ID3D12GraphicsCommandList4* list = RecorderList();
+    if (grey > 255 || guide_specular_albedo_ || list == nullptr || !upload || FAILED(upload->Map(0, nullptr, &bytes))
+        || !Texture(DXGI_FORMAT_R8G8B8A8_UNORM, &guide_specular_albedo_, D3D12_RESOURCE_STATE_COMMON)) {
+      *report = std::format("RENODX_TW_PLAY_SPECULAR_ALBEDO: {} is above 255, or the take has the guide, or no memory", grey);
+      return false;
+    }
+    std::memset(bytes, static_cast<int>(grey), size_t{pitch} * size.Height);
+    upload->Unmap(0, nullptr);
+    const D3D12_TEXTURE_COPY_LOCATION to = {.pResource = guide_specular_albedo_.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
+    const D3D12_TEXTURE_COPY_LOCATION from = {
+        .pResource = upload.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+        .PlacedFootprint = {.Offset = 0,
+                            .Footprint = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .Width = static_cast<UINT>(size.Width), .Height = size.Height, .Depth = 1, .RowPitch = pitch}}};
+    list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+    // As PlantEnvironment's.
+    const auto copied = Transition(guide_specular_albedo_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COMMON);
+    list->ResourceBarrier(1, &copied);
+    if (!RunRecorderList(list)) {
+      *report = "RENODX_TW_PLAY_SPECULAR_ALBEDO: its copy failed";
+      return false;
+    }
+    const D3D12_SHADER_RESOURCE_VIEW_DESC view = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                  .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
+    device_->CreateShaderResourceView(guide_specular_albedo_.Get(), &view, Descriptor(GUIDE_SPECULAR_ALBEDO));
+    return true;
   }
 
   // Tests: `file` (six N x N faces of RGBA16F texels, nothing else) in place of the add-on's environment for a take recorded

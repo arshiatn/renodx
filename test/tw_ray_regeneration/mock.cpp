@@ -260,7 +260,7 @@ bool PlanesHold(const std::vector<Plane>& planes, const std::array<uint32_t, 2>&
                                                       : D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     if (plane.resource.state != declared) wrong(plane, " is declared in another state");
     const auto found = tracked.find(resource);
-    if (found == tracked.end() || found->second != real) wrong(plane, " is in another state");
+    if (state.plan.host == 0 && (found == tracked.end() || found->second != real)) wrong(plane, " is in another state");
     if (broken.contains(resource)) wrong(plane, " is used after an error");
   }
   return holds;
@@ -659,12 +659,22 @@ ffxReturnCode_t ffxDispatch(ffxContext* context, const ffxDispatchDescHeader* de
 #endif
 
 BOOL WINAPI DllMain(HINSTANCE /*module*/, DWORD reason, void* /*reserved*/) {
+  if (reason == DLL_PROCESS_DETACH && state.plan.host != 0) {
+    if (FILE* file = nullptr; fopen_s(&file, "mock_end.txt", "w") == 0) {
+      std::fprintf(file, "creates %u made %u destroyed %u dispatches %u stop %d\n", state.creates, state.made, state.destroyed, state.dispatches, state.stop ? 1 : 0);
+      for (const MockFault& fault : state.faults) {
+        if (fault.count != 0) std::fprintf(file, "fault x%u: %s\n", fault.count, fault.text.data());
+      }
+      std::fclose(file);
+    }
+  }
   if (reason != DLL_PROCESS_ATTACH) return TRUE;
   std::array<char, 1024> text = {};
   GetEnvironmentVariableA("RENODX_RRG_MOCK", text.data(), static_cast<DWORD>(text.size()));
   MockPlan& plan = state.plan;
   const std::pair<const char*, int32_t*> words[] = {{"versions", &plan.versions}, {"create_at", &plan.create_at}, {"create_code", &plan.create_code}, {"create_ms", &plan.create_ms},
-                                                    {"end_in", &plan.end_in}, {"end_at", &plan.end_at}};
+                                                    {"end_in", &plan.end_in}, {"end_at", &plan.end_at}, {"host", &plan.host}, {"picture", &plan.picture}, {"picture_context", &plan.picture_context},
+                                                    {"dispatch_context", &plan.dispatch_context}, {"dispatch_at", &plan.dispatch_at}, {"dispatch_code", &plan.dispatch_code}};
   char* rest = nullptr;
   for (char* word = strtok_s(text.data(), " ", &rest); word != nullptr; word = strtok_s(nullptr, " ", &rest)) {
     char* value = std::strchr(word, '=');
