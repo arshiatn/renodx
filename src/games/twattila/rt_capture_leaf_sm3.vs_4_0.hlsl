@@ -214,7 +214,10 @@ void main(
   const float4 world = o0;
 #ifdef RT_PLANT_FACTS
   // Both weights in 4095 steps, in one whole number a float holds exactly.
-  motion_world = float4(world.xyz, dot(floor(saturate(float2(upright_weight, v7.w)) * 4095.f + 0.5f), float2(4096.f, 1.f)));
+  motion_world = float4(world.xyz / world.w, dot(floor(saturate(float2(upright_weight, v7.w)) * 4095.f + 0.5f), float2(4096.f, 1.f)));
+#elif defined(RT_REST_GROUND) || defined(RT_REST_UPRIGHT)
+  // Over its w, as the game's projection takes it: the two weights are halves and need not add up to 1.
+  motion_world = RtWorldUv(world.xyz / world.w, o2.xy);
 #else
   motion_world = RtWorldUv(world.xyz, o2.xy);
 #endif
