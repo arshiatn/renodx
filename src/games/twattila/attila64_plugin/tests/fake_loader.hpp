@@ -56,17 +56,17 @@ static bool (*refused_patch)(uintptr_t at) = nullptr;
 // The calls FakePatch answers "written" to and writes nothing, by the same bits.
 static uint32_t lying_patch_calls = 0;
 // The same for FakeHook: a refused call finds no memory near the game.
-static uint32_t failing_hook_calls = 0;
+static uint64_t failing_hook_calls = 0;
 // The calls FakeHook answers with its 32 filled bytes and leaves the site as it was, by the same bits.
-static uint32_t lying_hook_calls = 0;
+static uint64_t lying_hook_calls = 0;
 // The same for FakeCodeNearGame's calls for more than no bytes.
-static uint32_t failing_code_calls = 0;
+static uint64_t failing_code_calls = 0;
 // Set by a case that picks the refused requests by their size instead (an init whose earlier rows ask too): nullptr
 // = none.
 static bool (*refused_code)(size_t n) = nullptr;
 // The calls of FakeCodeNearGame's for more than no bytes, by the same bits, that first pass over code_skip_bytes:
 // memory the loader took for itself in between.
-static uint32_t skipping_code_calls = 0;
+static uint64_t skipping_code_calls = 0;
 static size_t code_skip_bytes = 0;
 // Every address FakePatch or FakeHook was asked for, refused or not; cleared with the log at a test's init.
 static std::vector<uintptr_t> loader_sites;

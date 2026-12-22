@@ -37,6 +37,7 @@
 #include "sites.h"
 #include "soldier_id.hpp"
 #include "soldier_pool.hpp"
+#include "soldier_runs.hpp"
 #include "trampoline.hpp"
 
 // The plugin's hooks on game code: the shared block, the callback guard and the hook bodies. The game calls them with
@@ -114,7 +115,9 @@ static NearCodeWatch near_code_watch;
 // call while the add-on wants the row, and no frame above any of the four sites catches (gates 3321940, 3321ac0,
 // 3320190 and 3321de0). The soldier identity row's submit hook keeps a frame around the game's submit while the row
 // works, and no frame above its site or above its one caller, the parallel loop's body, catches (gates a56ad0 and
-// a5a9b0); its instance hook leaves none (gate 34185f0).
+// a5a9b0); its instance hook leaves none (gate 34185f0). The soldier runs row's submit hook leaves no frame; its two loop
+// hooks keep one around the game's loop while the row plays a chunk, and no frame above either site catches (gates
+// 354ba30 and 354b670).
 using PackFn = bool(ATTILA64_GAME_CALL*)(void* self, void* context, bool flag, void* list, uint32_t first,
                                          uint32_t* cursor, uint32_t count, uint32_t* written) noexcept;
 using ViewDrawFn = void(ATTILA64_GAME_CALL*)(void* node, void* context, void* view) noexcept;
@@ -169,6 +172,16 @@ using SoldierSubmitFn = void(ATTILA64_GAME_CALL*)(const uint8_t* display, const 
 using SkinnedAddFn = void(ATTILA64_GAME_CALL*)(const void* mesh, const void* handle, void* bones, void* bone_rows,
                                                const float* rows, const void* clip, const void* params,
                                                uintptr_t flag) noexcept;
+// The two loops over a chunk of soldier parts, colour and depth: the scene node, its tracker, the part list, the view
+// (colour alone) and the range. And the submit function they and others draw through: `start` is the ring offset it
+// raises by what it drew.
+using SoldierColourFn = void(ATTILA64_GAME_CALL*)(void* node, void* tracker, void* list, void* view, uint32_t begin,
+                                                  uint32_t end) noexcept;
+using SoldierDepthFn = void(ATTILA64_GAME_CALL*)(void* node, void* tracker, void* list, uint32_t begin,
+                                                 uint32_t end) noexcept;
+using MeshSubmitFn = void(ATTILA64_GAME_CALL*)(void* mesh, void* context, void* view, void* technique, uint8_t* dirty,
+                                               uint32_t count, void* buffer, uint32_t* start, uint32_t flags,
+                                               void* state, uint32_t skip_draw) noexcept;
 // The tick function returns the tick's result, a dword.
 using TickFn = uint32_t(ATTILA64_GAME_CALL*)(uint8_t* battle, void* tick_record) noexcept;
 using ModelUpdateFn = hand_over::ModelUpdateFn;
@@ -854,6 +867,26 @@ static ATTILA64_GAME_CALL void* ListWarmEntry(void* task) {
     }
   }
   [[clang::musttail]] return reinterpret_cast<TaskExecuteFn>(originals[LABEL_LIST_WARM_ENTRY])(task);
+}
+
+// ROW_SOLDIER_RUNS: the drawing thread's loops over a chunk of soldier parts, and the submit function they draw through
+// (every mesh's, also from other threads).
+static ATTILA64_GAME_CALL void SoldierColourLoopEntry(void* node, void* tracker, void* list, void* view, uint32_t begin,
+                                                      uint32_t end) {
+  LogFirstCall(LABEL_SOLDIER_COLOUR_LOOP);
+  const auto original = reinterpret_cast<SoldierColourFn>(originals[LABEL_SOLDIER_COLOUR_LOOP]);
+  [[clang::musttail]] return original(node, tracker, list, view, begin, end);
+}
+static ATTILA64_GAME_CALL void SoldierDepthLoopEntry(void* node, void* tracker, void* list, uint32_t begin, uint32_t end) {
+  LogFirstCall(LABEL_SOLDIER_DEPTH_LOOP);
+  const auto original = reinterpret_cast<SoldierDepthFn>(originals[LABEL_SOLDIER_DEPTH_LOOP]);
+  [[clang::musttail]] return original(node, tracker, list, begin, end);
+}
+static ATTILA64_GAME_CALL void MeshSubmitEntry(void* mesh, void* context, void* view, void* technique, uint8_t* dirty,
+                                               uint32_t count, void* buffer, uint32_t* start, uint32_t flags, void* state,
+                                               uint32_t skip_draw) {
+  const auto original = reinterpret_cast<MeshSubmitFn>(originals[LABEL_MESH_SUBMIT]);
+  [[clang::musttail]] return original(mesh, context, view, technique, dirty, count, buffer, start, flags, state, skip_draw);
 }
 
 // ROW_UNIT_COPY: the rigid instances' write task (all rigid types share it). While the unit copy is live its range is
@@ -2252,6 +2285,9 @@ static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
   hooks[LABEL_SKINNED_ADD_ENTRY] = reinterpret_cast<void*>(&SkinnedAddEntry);
   hooks[LABEL_RIGID_PART_ADD_1] = reinterpret_cast<void*>(&RigidPartHandler<LABEL_RIGID_PART_ADD_1>);
   hooks[LABEL_RIGID_PART_ADD_2] = reinterpret_cast<void*>(&RigidPartHandler<LABEL_RIGID_PART_ADD_2>);
+  hooks[LABEL_SOLDIER_COLOUR_LOOP] = reinterpret_cast<void*>(&SoldierColourLoopEntry);
+  hooks[LABEL_SOLDIER_DEPTH_LOOP] = reinterpret_cast<void*>(&SoldierDepthLoopEntry);
+  hooks[LABEL_MESH_SUBMIT] = reinterpret_cast<void*>(&MeshSubmitEntry);
   return hooks;
 }();
 // Each mid-function site's gate: its handler is called only while it is open (trampoline.hpp MidGate). The sprite

@@ -7829,9 +7829,9 @@ int wmain(int argc, wchar_t** argv) {
       // The same start on a page with nothing left for the row's stubs (the request after every hook's and stub's).
       // With no lead there is no smaller request, so the sprite group is out; a second request of the same size would
       // find this stand-in's next answer, a yes, and put the group in. The row's other groups stay in.
-      static_assert(EVERY_ROW_REQUESTS < 32);
+      static_assert(EVERY_ROW_REQUESTS < 64);
       const size_t used_before = near_code_used;
-      failing_code_calls = uint32_t{1} << EVERY_ROW_REQUESTS;
+      failing_code_calls = uint64_t{1} << EVERY_ROW_REQUESTS;
       const auto [plugin, result] = rows_case(L"near_code_full_page", EVERY_ROW);
       Expect(result == 0 && failing_code_calls == 0 && rows_are(plugin, EVERY_ROW, 0, EVERY_ROW)
                  && logged_line(site_line(HALF_SITE, "skipped (NO_MEMORY)"))
@@ -7885,7 +7885,7 @@ int wmain(int argc, wchar_t** argv) {
       // run in front of the stubs in the loader's page. Said at init, and the tick reads nothing.
       const uintptr_t memory = next_code();
       const size_t used_before = near_code_used;
-      skipping_code_calls = uint32_t{1} << EVERY_ROW_REQUESTS;
+      skipping_code_calls = uint64_t{1} << EVERY_ROW_REQUESTS;
       code_skip_bytes = LOADER_NEAR_CODE_BYTES;
       const auto [plugin, result] = rows_case(L"near_code_far", EVERY_ROW);
       code_skip_bytes = 0;
@@ -7928,7 +7928,7 @@ int wmain(int argc, wchar_t** argv) {
       } else {
         closed = VirtualProtect(page, PAGE_BYTES, unreadable.protect, &before) != FALSE;
       }
-      skipping_code_calls = uint32_t{1} << EVERY_ROW_REQUESTS;
+      skipping_code_calls = uint64_t{1} << EVERY_ROW_REQUESTS;
       code_skip_bytes = PAGE_BYTES;
       const auto [plugin, result] = rows_case(unreadable.folder, EVERY_ROW);
       code_skip_bytes = 0;

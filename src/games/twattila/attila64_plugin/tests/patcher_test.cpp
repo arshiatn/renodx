@@ -2542,7 +2542,7 @@ int wmain(int argc, wchar_t** argv) {
       WritePrivateProfileStringW(INI_SECTION, INI_HAND_OVER_MEASURE, L"1", ini_path.c_str());
       write_game();
       // TICK_ENTRY's hook call: the number of this start's hook calls before it.
-      failing_hook_calls = 1u << static_cast<uint32_t>(std::ranges::count_if(
+      failing_hook_calls = uint64_t{1} << static_cast<uint32_t>(std::ranges::count_if(
           SITES.begin(), SITES.begin() + LABEL_TICK_ENTRY, [](const Site& site) {
             return site.kind == SITE_HOOK && (ALL_ROWS & RowBit(static_cast<Row>(site.row))) != 0;
           }));
@@ -2566,7 +2566,7 @@ int wmain(int argc, wchar_t** argv) {
       set_ini_key_off(nullptr);
       write_game();
       // The code memory asked for before the point's: the stub of each hook and of the sprite site before it.
-      failing_code_calls = 1u << static_cast<uint32_t>(std::ranges::count_if(
+      failing_code_calls = uint64_t{1} << static_cast<uint32_t>(std::ranges::count_if(
           SITES.begin(), SITES.begin() + LABEL_HANDOVER_POINT_1, [](const Site& site) {
             return (site.kind == SITE_HOOK || site.kind == SITE_MID)
                    && (ALL_ROWS & RowBit(static_cast<Row>(site.row))) != 0;
@@ -2591,7 +2591,7 @@ int wmain(int argc, wchar_t** argv) {
     {
       set_ini_key_off(nullptr);
       write_game();
-      failing_code_calls = 1u << static_cast<uint32_t>(std::ranges::count_if(
+      failing_code_calls = uint64_t{1} << static_cast<uint32_t>(std::ranges::count_if(
           SITES.begin(), SITES.begin() + LABEL_HANDOVER_POINT_2, [](const Site& site) {
             return (site.kind == SITE_HOOK || site.kind == SITE_MID)
                    && (ALL_ROWS & RowBit(static_cast<Row>(site.row))) != 0;
@@ -2759,6 +2759,13 @@ int wmain(int argc, wchar_t** argv) {
                       == (row != ROW_UNIT_COPY),
            "dll: the unit copy row's key 0 is its site's skipped (OFF) line and its word off in the rows line; with "
            "the row in and no value key, its one line says the game's copies run");
+    Expect(Logged("renodx_attila64: site SOLDIER_COLOUR_LOOP 0x354ba30: skipped (OFF)") == (row == ROW_SOLDIER_RUNS)
+               && Logged("renodx_attila64: site SOLDIER_DEPTH_LOOP 0x354b670: applied") == (row != ROW_SOLDIER_RUNS)
+               && Logged("renodx_attila64: site MESH_SUBMIT 0x311c230: applied") == (row != ROW_SOLDIER_RUNS)
+               && Logged(", soldier runs off") == (row == ROW_SOLDIER_RUNS)
+               && Logged(", soldier runs on") == (row != ROW_SOLDIER_RUNS) && !Logged("renodx_attila64: soldier runs: "),
+           "dll: the soldier runs row's key 0 is its sites' skipped (OFF) lines and its word off in the rows line; init "
+           "itself says nothing about the row");
     Expect(Logged("renodx_attila64: site PAIRS_ENTRY 0x79a690: skipped (OFF)") == (row == ROW_BATTLE_STEP)
                && Logged(", battle step off") == (row == ROW_BATTLE_STEP)
                && Logged(", battle step on") == (row != ROW_BATTLE_STEP),
@@ -3044,7 +3051,7 @@ int wmain(int argc, wchar_t** argv) {
       set_ini_key_off(nullptr);
       WritePrivateProfileStringW(INI_VALUES_SECTION, INI_CACHED_PARTICLE_COUNT, L"1", ini_path.c_str());
       write_game();
-      failing_hook_calls = 1u << hooks_before;
+      failing_hook_calls = uint64_t{1} << hooks_before;
       const auto [plugin, result] = init_copy(L"particle_sum_no_hook", MODULE_NAME, api);
       Expect(hooks_before < 32 && failing_hook_calls == 0 && result == 0
                  && plugin.block->rows_applied == (ALL_ROWS & ~RowBit(ROW_PARTICLE_SUM))
@@ -3303,6 +3310,115 @@ int wmain(int argc, wchar_t** argv) {
     set_ini_key_off(nullptr);
   }
 
+  // The soldier runs row (soldier_runs.hpp) and another party's hook at one of its three sites. This fake game holds
+  // none of the code the row checks, so it never goes live here (elf_sites_test has that part). Behind each site's five
+  // bytes, from after init on (the site check reads there), stands a fake of the game's function that keeps its
+  // arguments; the colour loop is called at its site.
+  {
+    struct LoopCall {
+      std::array<uintptr_t, 6> arguments = {};
+      uint32_t calls = 0;
+    };
+    static LoopCall loop_call;
+    struct FakeLoop {
+      static ATTILA64_GAME_CALL void Run(uintptr_t first, uintptr_t second, uintptr_t third, uintptr_t fourth, uintptr_t fifth,
+                                         uintptr_t sixth) {
+        loop_call = {.arguments = {first, second, third, fourth, fifth, sixth}, .calls = loop_call.calls + 1};
+      }
+    };
+    const std::array<const Site*, 3> sites = {&SITES[LABEL_SOLDIER_COLOUR_LOOP], &SITES[LABEL_SOLDIER_DEPTH_LOOP],
+                                              &SITES[LABEL_MESH_SUBMIT]};
+    // pop r14 / r15 / rbp (each site's three pushes); mov rax, FakeLoop::Run; jmp rax.
+    const auto write_loops = [&] {
+      for (const Site* site : sites) {
+        constexpr std::array<uint8_t, 5> POPS = {0x41, 0x5e, 0x41, 0x5f, 0x5d};
+        std::memcpy(at(site->address + site->length), POPS.data(), POPS.size());
+        WriteJump(site->address + site->length + POPS.size(), reinterpret_cast<void*>(&FakeLoop::Run));
+      }
+    };
+    // The colour loop called at its site as its driver does: the game's function got the call once, as it was made.
+    const auto passes_on = [&] {
+      loop_call = {};
+      reinterpret_cast<SoldierColourFn>(uintptr_t{sites[0]->address})(
+          reinterpret_cast<void*>(uintptr_t{0x11}), reinterpret_cast<void*>(uintptr_t{0x12}),
+          reinterpret_cast<void*>(uintptr_t{0x13}), reinterpret_cast<void*>(uintptr_t{0x14}), 0x15, 0x16);
+      return loop_call.calls == 1 && loop_call.arguments[0] == 0x11 && loop_call.arguments[1] == 0x12
+             && loop_call.arguments[2] == 0x13 && loop_call.arguments[3] == 0x14
+             && static_cast<uint32_t>(loop_call.arguments[4]) == 0x15 && static_cast<uint32_t>(loop_call.arguments[5]) == 0x16;
+    };
+    const auto lines_with = [](std::string_view text) {
+      const std::shared_lock lock(log_mutex);
+      return std::ranges::count_if(log_lines, [text](const std::string& line) { return line.find(text) != std::string::npos; });
+    };
+    constexpr uint32_t RUNS = RowBit(ROW_SOLDIER_RUNS);
+    // S1 the other hook first: at our init the site holds its jump. The row is out whole, and no site is written.
+    for (const Site* taken : sites) {
+      write_game();
+      *at(taken->address) = 0xe9;
+      const std::array<uint8_t, 5> theirs = {*at(taken->address), *at(taken->address + 1), *at(taken->address + 2),
+                                             *at(taken->address + 3), *at(taken->address + 4)};
+      const auto [plugin, result] =
+          init_copy((L"soldier_runs_taken_" + std::to_wstring(taken->label)).c_str(), MODULE_NAME, api);
+      plugin.game_started(&api);
+      Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS & ~RUNS) && plugin.block->rows_refused == (OFF_ROWS | RUNS)
+                 && std::memcmp(at(taken->address), theirs.data(), theirs.size()) == 0
+                 && std::ranges::all_of(sites, [&](const Site* site) { return site == taken || site_untouched(*site); })
+                 && lines_with(std::string("site ") + LABEL_WORDS[taken->label]) == 1 && lines_with("skipped (DIFFERS)") == 1
+                 && Logged(", soldier runs off") && lines_with("renodx_attila64: soldier runs: ") == 0,
+             "soldier runs S1: another party's hook at one of the three sites before our init: the row out, none of the "
+             "three written, no line of the row's own");
+    }
+    // S2 the other hook later: written over ours between init and the game's start. The start finds it, the row stays
+    // off with its line, and our hook under it passes the call on (the jump is put back so the site can be called).
+    for (const Site* taken : sites) {
+      write_game();
+      const auto [plugin, result] =
+          init_copy((L"soldier_runs_late_" + std::to_wstring(taken->label)).c_str(), MODULE_NAME, api);
+      write_loops();
+      const bool all_written = std::ranges::all_of(sites, [&](const Site* site) { return *at(site->address) == 0xe9; });
+      *at(taken->address + 1) ^= 0x40;
+      plugin.game_started(&api);
+      *at(taken->address + 1) ^= 0x40;
+      char changed_line[96];
+      std::snprintf(changed_line, sizeof(changed_line), "renodx_attila64: site %s changed after we patched it",
+                    LABEL_WORDS[taken->label]);
+      Expect(result == 0 && all_written && (plugin.block->rows_applied & RUNS) != 0 && plugin.block->rows_changed.load() == RUNS
+                 && lines_with(changed_line) == 1
+                 && lines_with("renodx_attila64: soldier runs: off (site changed after we patched it)") == 1
+                 && lines_with("renodx_attila64: soldier runs: ") == 1 && passes_on(),
+             "soldier runs S2: another party's jump over one of our three hooks after init is found at the game's start: "
+             "the row stays off with its line, and the game's loop gets the call as it was made");
+    }
+    // S3 the game's start on code that is not the one read: the row's line, and the call passed on. S4 its value key 0:
+    // that line alone. S5 without the list warm row, whose hook makes the marks.
+    struct RunsCase {
+      const wchar_t* folder;
+      const wchar_t* value;
+      const wchar_t* off_key;
+      const char* line;
+    };
+    for (const RunsCase& runs :
+         {RunsCase{L"soldier_runs_code", nullptr, nullptr, "renodx_attila64: soldier runs: game code differs (0x354ba35+0x13b)"},
+          RunsCase{L"soldier_runs_value_0", L"0", nullptr,
+                   "renodx_attila64: soldier runs: SoldierRuns 0 in [Attila64Plugin.Values], the game's loops run"},
+          RunsCase{L"soldier_runs_alone", nullptr, ROW_INI_KEYS[ROW_LIST_WARM],
+                   "renodx_attila64: soldier runs: off (list warm row out)"}}) {
+      set_ini_key_off(runs.off_key);
+      if (runs.value != nullptr) {
+        WritePrivateProfileStringW(INI_VALUES_SECTION, INI_SOLDIER_RUNS, runs.value, ini_path.c_str());
+      }
+      write_game();
+      const auto [plugin, result] = init_copy(runs.folder, MODULE_NAME, api);
+      write_loops();
+      plugin.game_started(&api);
+      plugin.game_started(&api);
+      Expect(result == 0 && (plugin.block->rows_applied & RUNS) != 0 && plugin.block->rows_changed.load() == 0
+                 && lines_with(runs.line) == 1 && lines_with("renodx_attila64: soldier runs: ") == 1 && passes_on(),
+             runs.line);
+    }
+    set_ini_key_off(nullptr);
+  }
+
   // The soldier parts row's second check site has its window 18 bytes after another party's place at 0x33f2c96 (the
   // foreign table's 9 bytes and their return). A longer write there: 18 changed bytes still end in front of the
   // window; a 19th is the window's first byte, and the row stays out (the neighbour word: the site's own bytes are the
@@ -3334,7 +3450,7 @@ int wmain(int argc, wchar_t** argv) {
   // The loader refuses the model detail row's hook (no memory for it): that row is out, and the soldier parts row,
   // whose two check sites are the game's, is refused with it; a refused row's check sites are not re-checked.
   write_game();
-  failing_hook_calls = 1u << static_cast<uint32_t>(std::ranges::count_if(
+  failing_hook_calls = uint64_t{1} << static_cast<uint32_t>(std::ranges::count_if(
       SITES.begin(), SITES.begin() + LABEL_MODEL_LOD_ENTRY, [](const Site& site) { return site.kind == SITE_HOOK; }));
   {
     constexpr uint32_t REFUSED = RowBit(ROW_MODEL_DETAIL) | RowBit(ROW_SOLDIER_PARTS);
@@ -3489,7 +3605,7 @@ int wmain(int argc, wchar_t** argv) {
   // The grass row's second hook finds no memory: its first one is in and stays in (a hook cannot come out), the row is
   // refused, and the hook that stayed does nothing whatever the scales say. The other rows go in.
   write_game();
-  failing_hook_calls = 1u << static_cast<uint32_t>(std::ranges::count_if(
+  failing_hook_calls = uint64_t{1} << static_cast<uint32_t>(std::ranges::count_if(
       SITES.begin(), SITES.begin() + LABEL_GRASS_DRAW_ENTRY, [](const Site& site) { return site.kind == SITE_HOOK; }));
   {
     const auto [plugin, result] = init_copy(L"grass_second_hook", MODULE_NAME, api);

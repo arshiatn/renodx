@@ -66,6 +66,7 @@
 #include "sites.h"
 #include "soldier_id.hpp"
 #include "soldier_pool.hpp"
+#include "soldier_runs.hpp"
 #include "sound_guard.hpp"
 #include "trampoline.hpp"
 #include "tweaks.h"
@@ -121,7 +122,7 @@ inline constexpr std::array<std::array<char, ROW_WORD_CAPACITY>, ROW_COUNT> ROW_
     {"shadow map"}, {"grass"},            {"grass cells"}, {"campaign trees"}, {"sprites"},
     {"game code"},  {"parallel effects"}, {"battle step"}, {"contact split"},  {"sprite shadows"},
     {"soldier parts"}, {"hand over"}, {"animation pages"}, {"node clears"}, {"list warm"}, {"sound guard"},
-    {"particle sum"}, {"unit copy"}, {"light id"}, {"soldier id"}}};
+    {"particle sum"}, {"unit copy"}, {"light id"}, {"soldier id"}, {"soldier runs"}}};
 static_assert(std::ranges::none_of(ROW_WORDS, [](const auto& word) { return word.front() == 0 || word.back() != 0; }),
               "a word for every row, with its zero byte");
 // The rows with a site in this build; the rows line shows the others as "-".
@@ -150,9 +151,10 @@ static_assert([] {
   return true;
 }(), "the model detail row's sites come before the soldier parts row's");
 // And the soldier identity row when the pass draw row is not in by then.
-static_assert(std::ranges::is_partitioned(SITES, [](const Site& site) { return site.row != ROW_SOLDIER_ID; })
+static_assert(std::ranges::find(SITES, uint8_t{ROW_SOLDIER_ID}, &Site::row)
+                      > std::ranges::find(SITES, uint8_t{ROW_PASS_DRAW}, &Site::row)
                   && std::ranges::count(SITES, uint8_t{ROW_PASS_DRAW}, &Site::row) == 1,
-              "the soldier identity row's sites are the last in the table, behind the pass draw row's one site");
+              "the soldier identity row's sites come behind the pass draw row's one site");
 // The two blocks of code this file writes into code near the game (patcher.hpp WriteNearCode); the maths kernels'
 // pointer slots go there too.
 static_assert(game_code::LAYOUT.bytes <= PAGE_BYTES && game_code::SHADOW_GUARDS.size() <= PAGE_BYTES,
@@ -2203,6 +2205,15 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       }
     }
   }
+  // The soldier runs row the same way: with its value key 0 its hooks stay in and pass every call on. Its code is checked
+  // at the game's first start alone: both other parties that write into the two loops do so after this init.
+  if ((block.rows_applied & RowBit(ROW_SOLDIER_RUNS)) != 0) {
+    if (values_int(INI_SOLDIER_RUNS, SOLDIER_RUNS_DEFAULT) == 0) {
+      loader->log("renodx_attila64: soldier runs: SoldierRuns 0 in [Attila64Plugin.Values], the game's loops run");
+    } else {
+      soldier_runs::state.start_pending.store(true, std::memory_order_relaxed);
+    }
+  }
   // A test key: the core count the contact split's helper cap uses in place of the CPU's. With the row's site in,
   // whatever its code check said; nothing else reads the key. And the row's value key, as the list warm row's: 0 keeps
   // the split and prefetches nothing; else the parts test key picks the parts that prefetch.
@@ -2817,6 +2828,33 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
                       ? "renodx_attila64: unit copy: on (soldiers and objects)"
                       : "renodx_attila64: unit copy: on (objects only: list warm row out)");
       unit_copy.live.store(true, std::memory_order_release);
+    }
+  }
+  // The soldier runs row by the same rule: neither its three sites nor the list warm row's, whose hook makes the marks,
+  // changed after we patched them, and the code of both loops, the submit function and their driver after everybody's
+  // late writes. The on line says where our functions are in the DLL, for a profile's samples.
+  if (soldier_runs::state.start_pending.exchange(false, std::memory_order_relaxed)) {
+    if ((block.rows_applied & RowBit(ROW_LIST_WARM)) == 0) {
+      loader->log("renodx_attila64: soldier runs: off (list warm row out)");
+    } else if ((block.rows_changed.load(std::memory_order_relaxed) & (RowBit(ROW_SOLDIER_RUNS) | RowBit(ROW_LIST_WARM)))
+               != 0) {
+      loader->log("renodx_attila64: soldier runs: off (site changed after we patched it)");
+    } else if (soldier_runs::CheckGameCode(GetModuleHandleW(L"perffix64.dll") != nullptr,
+                                           &soldier_runs::state.sets_merge, *loader)) {
+      std::array<std::array<uint32_t, 2>, 3> code = {};  // offset, length (0 for a function without a frame)
+      for (size_t index = 0; index < code.size(); ++index) {
+        void* const function = REPLACEMENTS[LABEL_SOLDIER_COLOUR_LOOP + index];
+        void* image = nullptr;
+        RtlPcToFileHeader(function, &image);
+        DWORD64 image_base = 0;
+        const RUNTIME_FUNCTION* entry = RtlLookupFunctionEntry(reinterpret_cast<uintptr_t>(function), &image_base, nullptr);
+        code[index] = {static_cast<uint32_t>(static_cast<const uint8_t*>(function) - static_cast<const uint8_t*>(image)),
+                       (entry != nullptr) ? entry->EndAddress - entry->BeginAddress : 0};
+      }
+      loader->log("renodx_attila64: soldier runs: on (sets merge %s), code renodx_attila64+%#x+%#x, +%#x+%#x, +%#x+%#x",
+                  (soldier_runs::state.sets_merge ? "yes" : "no"), code[0][0], code[0][1], code[1][0], code[1][1], code[2][0],
+                  code[2][1]);
+      soldier_runs::state.live.store(true, std::memory_order_release);
     }
   }
   // The engine values, once: the game's static constructors have built them, and its sound start (the reader of the
