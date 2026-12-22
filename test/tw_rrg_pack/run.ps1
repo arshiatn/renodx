@@ -9,6 +9,7 @@ param([string]$Groups = 'all', [string[]]$Recordings = @(), [string]$Bin = '', [
 $ErrorActionPreference = 'Stop'
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools'
 $repository = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$Recordings = @($Recordings | ForEach-Object { $_ -split ',' } | Where-Object { $_ })  # powershell -File hands a list over as one string
 if ($Bin -eq '') { $Bin = Join-Path $repository 'bin' }
 if (-not (Test-Path -LiteralPath (Join-Path $Bin 'dxcompiler.dll'))) { $Bin = 'D:\Dev\renodx\bin' }
 if ($Amd -eq '') { $Amd = Join-Path $tools 'amdsdk\FidelityFX-SDK-v2.4.0' }
