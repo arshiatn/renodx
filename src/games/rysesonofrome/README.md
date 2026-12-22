@@ -557,3 +557,14 @@ scene), `test/tw_ryse_sun_replace` (the clouds' shadow beside the rays'), `test/
 To check in game: metal and wet stone with Ray-Traced Reflections (sharper than before), the sun's shadows of things
 behind the camera, a cutscene and an execution with DLSS (no ghost of the last shot), the clouds' shadow passing over the ground
 (ReShade.log: "the clouds' shadow kept", with the game's blend), a door or cart in motion, flags in the sun.
+
+Torch and Lamp Shadows (2026-12-22; built and tested on the graphics card, not run in game):
+New: Torch and Lamp Shadows (Experimental) (RayTracedTorchShadows; Off / 8 / 16 / 32 / 64 / 128; default Off): torches,
+fires and lamps that cast a shadow in the game cast a ray-traced one, one ray per lamp and pixel, put into the game's own
+shadow mask. Needs Ray-Traced Sun Shadows, Rays Replace Shadow Maps, Shadow Casters Out of View and Ray Reconstruction (the
+rays have no other denoiser yet). Lamps without a shadow in the game stay as they are.
+The game's own shadow stays where the rays can't answer: a lamp the helper did not trace, a map the game did not draw this
+frame, a caster the rays can't take, a surface turned away from the lamp (light through leaves, cloth and ears).
+Test: `test/tw_ryse_torch_shadows` (the header and its pass with the game's own lighting and caster shaders).
+To check in game: a torch in someone's hand, a person behind the camera between a fire and a wall, people behind a pillar,
+the sun's shadows of the same people with the row on and off.

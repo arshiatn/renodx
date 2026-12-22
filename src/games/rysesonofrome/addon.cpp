@@ -54,6 +54,7 @@
 #include "./ray_tracing.hpp"
 #include "./shadow_skip.hpp"
 #include "./specular_aa.hpp"
+#include "./torch_shadows.hpp"
 #include "../twattila/psycho35_settings.hpp"
 #include "../twattila/credits.hpp"
 #include "../twattila/device_loss.hpp"
@@ -241,6 +242,7 @@ struct RtSliders {
   float replace_sun_maps = 0.f;  // the rays' sun shadow alone in the mask's sun channels (contact_shadows.hpp)
   float casters_out_of_view = 0.f;  // rt_core's cascade capture from the sun's maps (ray_tracing.hpp SceneDraw)
   float skip_sun_maps = 0.f;  // shadow_skip.hpp's Choice
+  float torch_shadows = 0.f;  // torch_shadows.hpp: 0 off, 1-5: 8, 16, 32, 64, 128 lamps
   float ambient_occlusion = 0.f;
   float ambient_range = 2.f;  // metres
   float ambient_quarter = 0.f;
@@ -306,6 +308,16 @@ bool RaysBesideSpecularOcclusion() {
          || (shader_injection.light_bounce > 0.f && (rt_sliders.light_bounce != 0.f || rt_sliders.path_tracing != 0.f));
 }
 
+// What keeps Torch and Lamp Shadows off (null: nothing): its row's own needs, and Ray Reconstruction chosen.
+const char* TorchShadowsBlocked() {
+  if (rt_sliders.sun_shadows == 0.f) return "Ray-Traced Sun Shadows is off";
+  if (rt_sliders.replace_sun_maps == 0.f) return "Rays Replace Shadow Maps is off";
+  if (rt_sliders.casters_out_of_view == 0.f) return "Shadow Casters Out of View is off";
+  if (!rysesonofrome::particle_counts::LightListHooked()) return "the game's light list was not found";
+  if (rysesonofrome::upscaling::CurrentUse().ray_reconstruction == 0) return "Ray Reconstruction is off";
+  return nullptr;
+}
+
 // The Ray Tracing presets: RT/PT writes RaysReset(), then the one list every game's RT/PT writes
 // (twattila/rays_preset.hpp; the keys this section lacks are skipped), then RAYS_OWN_KEYS; No RT/PT RAYS_OFF and the
 // screen-space methods; Reset RAYS_OFF and RaysReset().
@@ -313,6 +325,7 @@ using PresetValues = twattila::graphics_page::Values;
 const PresetValues RAYS_OFF = {
     {"RayTracedSunShadows", 0.f}, {"RayTracedAmbientOcclusion", 0.f}, {"RayTracedReflections", 0.f},
     {"RayTracedSpecularOcclusion", 0.f}, {"RayTracedLightBounce", 0.f}, {"PathTracing", 0.f}, {"RayTracedPathAmbient", 0.f},
+    {"RayTracedTorchShadows", 0.f},
 };
 // The list's methods in this section's keys: the Light Bounce on and traced (one row here, Attila's 2 the paths), path
 // tracing its own row, the Light Bounce's strength `light_bounce`; Path-Traced Ambient off (Experimental, until it is tested
@@ -328,6 +341,7 @@ const PresetValues& RaysReset() {
       {"RayTracedReplaceShadowMaps", 1.f},
       {"RayTracedUnitsOutOfView", 1.f},
       {"RayTracedSkipSunShadowMaps", 0.f},
+      {"RayTracedTorchShadows", 0.f},
       {"RayTracedAmbientRange", 2.f},
       {"RayTracedAOQuarter", 0.f},
       {"RayTracedReflectionSamples", 1.f},
@@ -452,7 +466,10 @@ void BuildRuntimeData() {
     // Skip the Game's Sun Shadow Maps: the next frame's maps only with the rays' in this one's mask.
     if (applied.sun) rysesonofrome::shadow_skip::NoteRays();
     rays_ambient_applied.store(applied.ambient, std::memory_order_relaxed);
-    if (context != nullptr) rysesonofrome::ray_tracing::BindLightingInputs(context, game_reflections);
+    if (context != nullptr) {
+      rysesonofrome::torch_shadows::Apply(context, rysesonofrome::ray_tracing::TracedLamps());
+      rysesonofrome::ray_tracing::BindLightingInputs(context, game_reflections);
+    }
     // Last: ray tracing's guides above took the game's own gloss.
     if (specular_anti_aliasing != 0.f && cmd_list->get_device()->get_api() == reshade::api::device_api::d3d11) {
       auto* lighting_context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
@@ -1304,6 +1321,7 @@ void BuildRuntimeData() {
           .label = "Rays Replace Shadow Maps",
           .section = "Ray Tracing (Experimental)",
           .tooltip = "On: the sun's shadow from the rays alone. Off: the darker of the rays' and the game's.\n"
+                     "Torch and Lamp Shadows needs it on.\n"
                      "On, what is out of view casts no sun shadow, unless Shadow Casters Out of View is on.",
           .labels = {"Off", "On"},
           .is_enabled = [] { return rt_sliders.sun_shadows != 0.f; },
@@ -1339,6 +1357,10 @@ void BuildRuntimeData() {
           .is_enabled = [] { return rt_sliders.sun_shadows != 0.f; },
           .is_visible = twattila::dlaa_bridge::HelperInstalled,
       },
+      ray_choice("RayTracedTorchShadows", &rt_sliders.torch_shadows, "Torch and Lamp Shadows (Experimental)", {"Off", "8", "16", "32", "64", "128"},
+                 "Torches, fires and lamps that cast a shadow in the game cast a ray-traced one,\n"
+                 "this many of the nearest and brightest. More: heavier. Needs Ray Reconstruction.",
+                 [] { return TorchShadowsBlocked() == nullptr; }),
       new renodx::utils::settings::Setting{
           .key = "RayTracedAmbientOcclusion",
           .binding = &rt_sliders.ambient_occlusion,
@@ -1864,6 +1886,23 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
     rays.debug_log = rt_sliders.debug_log != 0.f;
     rays.units_range = rt_sliders.units_range;
     rays.casters_out_of_view = rays.sun_shadows && rt_sliders.casters_out_of_view != 0.f;
+    // Torch and Lamp Shadows: only while Ray Reconstruction really runs (the raw bits have no other denoiser yet).
+    uint32_t torch_lamps = 0;
+    if (rt_sliders.torch_shadows != 0.f) {
+      static const char* logged_reason = nullptr;
+      const char* reason = TorchShadowsBlocked();
+      if (reason != logged_reason) {
+        logged_reason = reason;
+        renodx::utils::log::i("[Ryse] Torch and Lamp Shadows: ", (reason != nullptr ? "not running, " : "on"), (reason != nullptr ? reason : ""), ".");
+      }
+      if (reason == nullptr && twattila::dlaa_bridge::bridge.reconstructing) {
+        torch_lamps = 4u << static_cast<uint32_t>(std::clamp(rt_sliders.torch_shadows, 1.f, 5.f));
+        rays.local_lights = true;
+        rays.light_count = torch_lamps;
+        rays.light_size = rysesonofrome::torch_shadows::LampSize();
+      }
+    }
+    rysesonofrome::torch_shadows::SetLamps(torch_lamps);
     // Rays a Pixel: Match Output, those of the output pixels a render pixel stands for (at most 8).
     const auto render = rysesonofrome::ray_tracing::HOST.render_size();
     const float scale = (render[0] != 0 && back_buffer.texture.width != 0)
@@ -2183,6 +2222,7 @@ void OnDestroyDevice(reshade::api::device* device) {
   if (ray_tracing_installed) {
     rysesonofrome::ray_tracing::Release();
     rysesonofrome::shadow_skip::Release();
+    rysesonofrome::torch_shadows::Release();
   }
   const std::scoped_lock lock(mutex);
   DestroyView();
@@ -2516,6 +2556,8 @@ bool AttachAddon() {
   // helper nothing could be traced: the scene capture stays out (the game's own lighting, as with the rows off).
   ray_tracing_installed = AnyRays() && !HelperAbsent();
   if (ray_tracing_installed) {
+    rysesonofrome::torch_shadows::Install(&custom_shaders);  // its draw callback before the scene capture's
+    rysesonofrome::particle_counts::SetLightsCallback(rysesonofrome::ray_tracing::OnLights);
     rysesonofrome::ray_tracing::Install();
     rysesonofrome::shadow_skip::Install(&custom_shaders);
     rysesonofrome::light_bounce::ray_traced_trace = twattila::rt_scene::internal::TraceLightBounce;
@@ -2598,6 +2640,8 @@ void DetachAddon() {
     rysesonofrome::light_bounce::ray_traced_trace = nullptr;
     rysesonofrome::shadow_skip::Uninstall();
     rysesonofrome::ray_tracing::Uninstall();
+    rysesonofrome::particle_counts::SetLightsCallback(nullptr);
+    rysesonofrome::torch_shadows::Uninstall();
   }
   twattila::draw_dispatch::Use(DLL_PROCESS_DETACH);
   renodx::mods::shader::Use(DLL_PROCESS_DETACH, custom_shaders, &shader_injection);
