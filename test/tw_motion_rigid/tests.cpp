@@ -3169,6 +3169,7 @@ static void TestSoldierNumbers() {
     // T-PASSES: who reads the motion before the frame's end: the upscaler alone (Resolve, then Target), one in its middle too (the
     // ambient occlusion), or Resolve before the last soldiers.
     enum class Readers : uint8_t { END, MIDDLE, LATE } readers = Readers::END;
+    float step = 0.1f;  // the game's seconds a frame
   };
   struct Seen {
     std::vector<std::vector<uint8_t>> pictures;  // the last frame's colours, depth, motion, its depth
@@ -3314,7 +3315,7 @@ static void TestSoldierNumbers() {
       om::ClearMotionTargets();
       om::SetActive(arm.motion);
       const float camera_x = 0.05f * static_cast<float>(frame);
-      BeginFrame(Camera(camera_x, 1.5f, static_cast<float>(EYE_Z)), 0.1f);
+      BeginFrame(Camera(camera_x, 1.5f, static_cast<float>(EYE_Z)), arm.step);
       for (const auto& view : color_views) context->ClearRenderTargetView(view.Get(), std::array<float, 4>{}.data());
       const bool last_frame = frame == FRAMES - 1;
       struct Drawn {
@@ -3623,21 +3624,26 @@ static void TestSoldierNumbers() {
   // T-PASSES (R-2397, brief 4): the same frames with the passes behind the draws. What the last reader gets: every soldier known in the
   // last frame, his motion within 1e-3 pixels of today's; every other pixel's two values today's byte for byte (32 bits asked for);
   // no mark left; the pictures the game's; the compute stage's every slot as it was; the pixels gone over once for a reader at the end,
-  // twice with one in the middle and soldiers after him.
-  if (failures == failures_before) {
+  // twice with one in the middle and soldiers after him. At 60 frames a second: they stand 1 m apart in straight ranks, and at 0.1 s a
+  // frame, where a man may come 4.5 m, nobody could tell them apart by place (soldier_past.hlsli SOLDIER_FASTEST).
+  if (control_header.empty() || control_header.starts_with("passes")) {
     std::array<std::vector<uint8_t>, 4> codes;
     for (size_t at = 0; at < codes.size(); ++at) codes[at] = CompileFile(std::array{"soldier_lists.cs_5_0", "soldier_past.cs_5_0", "soldier_corners.cs_5_0", "soldier_pixels.cs_5_0"}[at]);
     const twattila::soldier_motion::PassShaders passes = {.lists = codes[0], .past = codes[1], .corners = codes[2], .pixels = codes[3]};
     auto passes_by_geometry = with_geometry;
     passes_by_geometry.passes = passes;
     const twattila::soldier_motion::GeometryNumbers passes_by_vertex = {.passes = passes};
-    for (const Run& arm : {Run{.name = "the upscaler alone reads", .soldiers = passes_by_vertex}, Run{.name = "the upscaler alone reads, behind a geometry shader", .soldiers = passes_by_geometry},
+    constexpr float STEP = 1.f / 60.f;
+    const Seen game = run({.name = "the game's own draws", .motion = false, .step = STEP});
+    const Seen today = run({.name = "today's", .step = STEP});
+    for (Run arm : {Run{.name = "the upscaler alone reads", .soldiers = passes_by_vertex}, Run{.name = "the upscaler alone reads, behind a geometry shader", .soldiers = passes_by_geometry},
                            Run{.name = "a reader in the middle", .soldiers = passes_by_vertex, .readers = Run::Readers::MIDDLE},
                            Run{.name = "soldiers after Resolve, no reader until the last frame", .soldiers = passes_by_vertex, .readers = Run::Readers::LATE},
                            Run{.name = "a reader in the middle, 16-bit motion asked for", .soldiers = passes_by_geometry, .half = true, .readers = Run::Readers::MIDDLE},
                            Run{.name = "a device that goes after the 3rd frame", .soldiers = passes_by_vertex, .device_goes_after = 2}}) {
+      arm.step = STEP;
       const Seen seen = run(arm);
-      const Seen numbered = run({.name = "which pixels are soldiers'", .soldiers = by_vertex});
+      const Seen numbered = run({.name = "which pixels are soldiers'", .soldiers = by_vertex, .step = STEP});
       size_t pixels = 0;
       size_t not_known = 0;
       size_t apart = 0;
@@ -3732,11 +3738,26 @@ static void TestCpu() {
   };
   const double ticks = tw_test::StartCpuClock();
   std::string told;
-  for (const bool rebound : {false, true}) {
+  // Today's, then the soldiers' draws with their numbers (Shaders::soldiers, R-2397 T-PRICE: the thread's time of one of them), drawn indexed.
+  {
+    const std::unique_lock lock(om::internal::pixel_shaders.mutex);
+    om::internal::pixel_shaders.soldier_codes.try_emplace(SOLDIER.hash, hosts[UNITS].game_code);
+    om::internal::pixel_shaders.soldier_layouts.insert_or_assign(reinterpret_cast<uint64_t>(hosts[UNITS].layout.Get()), twattila::soldier_motion::VertexLayout{.position = 0, .bones = 8, .weights = 12});
+  }
+  for (const auto& [numbers, rebound] : {std::pair{false, false}, {false, true}, {true, false}, {true, true}, {false, false}, {true, false}}) {
+    om::internal::RestoreBindings(context.Get());
+    om::internal::state.objects = {};
+    om::internal::state.in_draw = {};
+    om::internal::state.shaders.soldiers.reset();
+    if (numbers) om::internal::state.shaders.soldiers.emplace();
     std::vector<double> times;
+    std::vector<double> soldiers_times;
+    const auto units = static_cast<double>(std::ranges::count(order, size_t{UNITS}));
     for (int frame = 0; frame < WARM + FRAMES; ++frame) {
+      om::ClearMotionTargets();
       BeginFrame(NearCamera(frame), FRAME);
       uint64_t spent = 0;
+      uint64_t spent_soldiers = 0;
       size_t bound = KINDS;
       size_t page = 0;
       for (size_t index = 0; index < order.size(); ++index) {
@@ -3768,18 +3789,27 @@ static void TestCpu() {
         Command command = MakeCommand(host, 3, (kind == UNITS ? SOLDIERS : 1u), 0, static_cast<UINT>(index * 529 / order.size()));
         command.callback_data = &rows[kind];
         bool draw_again = false;
+        const renodx::utils::command_action::CommandContext<renodx::utils::command_action::DrawIndexedArguments> indexed = {
+            .cmd_list = &cmd_list, .arguments = {.index_count = 3, .instance_count = SOLDIERS, .first_index = command.arguments.first_vertex}, .callback_data = &rows[kind]};
         const uint64_t start = __rdtsc();
-        const bool drawn = om::internal::DrawObjectMotion(command, &draw_again);
-        spent += __rdtsc() - start;
+        const bool drawn = (numbers && kind == UNITS ? om::internal::DrawObjectMotion(indexed, &draw_again) : om::internal::DrawObjectMotion(command, &draw_again));
+        const uint64_t took = __rdtsc() - start;
+        spent += took;
+        spent_soldiers += (kind == UNITS ? took : 0u);
         Require(drawn, "a moving draw");
         context->DrawInstanced(3, 1, 0, 0);
       }
       EndFrame();
-      if (frame >= WARM) times.push_back(static_cast<double>(spent) / ticks);
+      if (frame >= WARM) {
+        times.push_back(static_cast<double>(spent) / ticks);
+        soldiers_times.push_back(static_cast<double>(spent_soldiers) / ticks * 1000.0 / units);
+      }
+      Require(!numbers || om::internal::state.objects.soldiers.draws.size() == static_cast<size_t>(units), "every soldier's draw has its numbers");
     }
     const auto found = tw_test::Times(times);
-    told += std::format("{}{} draws a frame{}: DrawObjectMotion {:.4f} ms a frame median, {:.4f} least of {}", (told.empty() ? "" : "; "), order.size(),
-                        (rebound ? ", b0 set again before each" : ""), found.median, found.least, times.size());
+    const auto a_soldiers_draw = tw_test::Times(soldiers_times);
+    told += std::format("{}{} draws a frame{}{}: DrawObjectMotion {:.4f} ms a frame median, {:.4f} least of {}, a soldiers' draw {:.3f} us median, {:.3f} least", (told.empty() ? "" : "; "), order.size(),
+                        (numbers ? ", the soldiers' with numbers" : ", today's"), (rebound ? ", b0 set again before each" : ""), found.median, found.least, times.size(), a_soldiers_draw.median, a_soldiers_draw.least);
   }
   // A kept run's bits up, the game's events: pixel views and buffers, vertex buffers at b1-b3, samplers.
   om::internal::kept_views.store(0x00FFFE01u);

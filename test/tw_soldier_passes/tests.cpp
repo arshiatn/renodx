@@ -64,7 +64,7 @@ struct Control {
 constexpr std::array CONTROLS = {
     Control{"pose_now", "if (past.y != 0u && past.y != SOLDIER_OPEN) {", "if (false) {"},
     Control{"next_record", "asfloat(soldier_then[(past.x - 1u) * 4u + row])", "asfloat(soldier_then[past.x * 4u + row])"},
-    Control{"place_of_depth", "      place = found;\n", ""},
+    Control{"place_of_depth", "      place = Weighted(hit.corners.now, hit.weights) + Origin(now);\n", ""},
     Control{"no_jitter", " - motion_game_jitter.xy;", ";"},
     Control{"no_base", "(uint)((int)index + (int)draw[1].x)", "index"},
     Control{"every_dispatch", "if ((draw[1].w >> DRAW_DISPATCH_SHIFT) == soldier_dispatch)", "if (true)"},
@@ -73,7 +73,7 @@ constexpr std::array CONTROLS = {
 };
 // Changes that the live check has to refuse: not faults of ours but what a changed mesh would do.
 constexpr Control RECORD_MOVED = {"record + 1", "asfloat(soldier_now[id.x * 4u + row])", "asfloat(soldier_now[(id.x + 1u) * 4u + row])"};
-constexpr Control TRIANGLE_MOVED = {"triangle + 1", "rows, id.y, centre)", "rows, (id.y + 1u) % draw[0].w, centre)"};
+constexpr Control TRIANGLE_MOVED = {"triangle + 1", "at, id.y)", "at, (id.y + 1u) % draw[0].w)"};
 
 std::string ReadText(const std::string& path) {
   std::ifstream file(path, std::ios::binary);
@@ -321,6 +321,7 @@ struct Seen {
   size_t marks_left = 0;
   size_t depths_apart = 0;
   size_t handed_apart = 0;    // the other pixels' two values
+  size_t told = 0;            // pixels told one by one
 };
 
 struct Target {
@@ -659,8 +660,10 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
         continue;
       }
       ++now.pixels;
-      if (depth[pixel] < 0.f) continue;
-      ++now.known;
+      // Every one is known from the third frame on: what is not was refused, told below.
+      const bool known = depth[pixel] >= 0.f;
+      if (!known && frame < 4) continue;
+      now.known += (known ? 1 : 0);
       const uint32_t record = drawn_by[pixel][0] - 1;
       auto& corners_at = triangles.try_emplace({record, drawn_by[pixel][1]}).first->second;
       if (corners_at[0][0] == Place3{}) {
@@ -697,6 +700,31 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
       const std::array<double, 2> true_motion = {screen(view.previous, places[1], 0) - screen(view.current, places[0], 0),
                                                  screen(view.previous, places[1], 1) - screen(view.current, places[0], 1)};
       const double truth_off = std::hypot(motion[pixel][0] - true_motion[0], motion[pixel][1] - true_motion[1]);
+      if ((!known || truth_off > 1e-2) && changes.empty() && now.told++ < 6) {
+        // How much of its way to the eye the triangle's plane goes over one pixel, and its place by the plane against the depth drawn.
+        const auto weight = [&](double dx, double dy) {
+          std::array<double, 3> at = {};
+          std::array<std::array<double, 2>, 3> moved = off;
+          for (size_t corner = 0; corner < 3; ++corner) {
+            const double w = Dot(view.current[3], corners_at[0][corner]);
+            moved[corner][0] -= dx * 2. / scene.width * w;
+            moved[corner][1] += dy * 2. / scene.height * w;
+          }
+          const auto product = [&](size_t a, size_t b) { return (moved[a][0] * moved[b][1]) - (moved[a][1] * moved[b][0]); };
+          at = {product(1, 2), product(2, 0), product(0, 1)};
+          const double all = at[0] + at[1] + at[2];
+          double far_off = 0.;
+          for (size_t corner = 0; corner < 3; ++corner) far_off += at[corner] / all * Dot(view.current[3], corners_at[0][corner]);
+          return far_off;
+        };
+        const double drawn_depth = std::fabs(double{depth[pixel]});
+        const double a = view.current[2][2] / view.current[3][2];
+        const double drawn_far = (view.current[2][3] - (a * view.current[3][3])) / (drawn_depth - a);
+        std::printf("       frame %u pixel %zu,%zu %s: weights %.4f %.4f %.4f; view depth %.4f, drawn %.4f, a pixel beside it %.4f %.4f; motion %.4f %.4f, true %.4f %.4f, the draw's own %.4f %.4f\n", frame,
+                    pixel % scene.width, pixel / scene.width, known ? "off" : "REFUSED", weights[0] / sum, weights[1] / sum, weights[2] / sum, weight(0., 0.), drawn_far, weight(1., 0.), weight(0., 1.),
+                    motion[pixel][0], motion[pixel][1], true_motion[0], true_motion[1], drawn_motion[pixel][0], drawn_motion[pixel][1]);
+      }
+      if (!known) continue;
       now.truth_apart += (truth_off > 1e-2 ? 1 : 0);
       now.worst = std::max(now.worst, truth_off);
       now.passes_apart += (truth_off > 1e-3 ? 1 : 0);

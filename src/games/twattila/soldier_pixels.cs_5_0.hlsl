@@ -153,55 +153,77 @@ float Cross(float2 a, float2 b)
   return a.x * b.y - a.y * b.x;
 }
 
-// How far (pixels) the pixel's centre lies outside the triangle as the raster sees it, its corners snapped to 1/256 pixel
-// (D3D11.3 functional specification 3.4.1); 0 inside. A corner behind the eye: by the weights alone.
-float Outside(Corners corners, float3 weights, float side, float2 centre)
-{
-  if (min(corners.w[0], min(corners.w[1], corners.w[2])) <= 0.f) return (min(weights.x, min(weights.y, weights.z)) >= 0.f) ? 0.f : 1e6f;
-  float2 at[3];
-  [unroll]
-  for (uint corner = 0u; corner < 3u; ++corner) {
-    at[corner] = (round((centre + corners.off[corner] / corners.w[corner] * motion_times.zw * float2(0.5f, -0.5f)) * 256.f) / 256.f - centre)
-                 * float2(1.f, -1.f);
-  }
-  float outside = 0.f;
-  [unroll]
-  for (uint edge = 0u; edge < 3u; ++edge) {
-    const float2 a = at[edge];
-    const float2 b = at[(edge + 1u) % 3u];
-    outside = max(outside, side * Cross(a, b) / max(length(b - a), 1e-9f));
-  }
-  return outside;
-}
+// The pixel: its centre, what the raster's rows give there, and the depth drawn.
+struct Pixel {
+  float2 centre;
+  PixelRows rows;
+  float3 ray;        // what both rows give 0 for
+  float view_depth;  // of the depth drawn
+};
 
-// A triangle at the pixel: its corners' weights, whether its side is drawn, and how far it is from it.
+// A triangle at the pixel: its corners' weights, whether its side is drawn, how far it is from the pixel (pixels), how far its
+// surface lies from the depth drawn (metres), and how far the raster's snapped corners may put it there.
 struct Hit {
   Corners corners;
   float3 weights;
   float outside;
+  float off;
+  float slope;
   bool drawn;
 };
-
-Hit HitTriangle(uint4 draw[4], Pose now, Pose then, PixelRows rows, uint triangle_index, float2 centre)
-{
-  Hit hit;
-  hit.corners = ReadCorners(draw, now, then, rows, triangle_index);
-  const float2 a = hit.corners.off[0];
-  const float2 b = hit.corners.off[1];
-  const float2 c = hit.corners.off[2];
-  hit.weights = float3(Cross(b, c), Cross(c, a), Cross(a, b));
-  const float turned = hit.weights.x + hit.weights.y + hit.weights.z;
-  // Clockwise on the screen, y down, is counter-clockwise's opposite in clip space: a negative sum is a front face.
-  hit.drawn = (draw[1].w & ((turned < 0.f) ? DRAW_FRONT : DRAW_BACK)) != 0u && turned != 0.f;
-  hit.weights /= turned;
-  hit.outside = hit.drawn ? Outside(hit.corners, hit.weights, (turned < 0.f) ? 1.f : -1.f, centre) : 1e6f;
-  return hit;
-}
 
 float3 Weighted(float3 corners[3], float3 weights)
 {
   precise const float3 sum = weights.x * corners[0] + weights.y * corners[1] + weights.z * corners[2];
   return sum;
+}
+
+Hit HitTriangle(uint4 draw[4], Pose now, Pose then, Pixel at, uint triangle_index)
+{
+  Hit hit;
+  hit.corners = ReadCorners(draw, now, then, at.rows, triangle_index);
+  const float2 a = hit.corners.off[0];
+  const float2 b = hit.corners.off[1];
+  const float2 c = hit.corners.off[2];
+  hit.weights = float3(Cross(b, c), Cross(c, a), Cross(a, b));
+  float turned = hit.weights.x + hit.weights.y + hit.weights.z;
+  hit.weights /= turned;
+  // As the raster sees it, its corners snapped to 1/256 pixel (D3D11.3 functional specification 3.4.1): that also says which side
+  // of a triangle seen on its edge is drawn. A corner behind the eye: by the weights alone.
+  hit.outside = (min(hit.weights.x, min(hit.weights.y, hit.weights.z)) >= 0.f) ? 0.f : 1e6f;
+  [branch]
+  if (min(hit.corners.w[0], min(hit.corners.w[1], hit.corners.w[2])) > 0.f) {
+    float2 snapped[3];
+    [unroll]
+    for (uint corner = 0u; corner < 3u; ++corner) {
+      const float2 place = at.centre + hit.corners.off[corner] / hit.corners.w[corner] * motion_times.zw * float2(0.5f, -0.5f);
+      snapped[corner] = (round(place * 256.f) / 256.f - at.centre) * float2(1.f, -1.f);
+    }
+    turned = Cross(snapped[1] - snapped[0], snapped[2] - snapped[0]);
+    hit.outside = 0.f;
+    [unroll]
+    for (uint edge = 0u; edge < 3u; ++edge) {
+      const float2 from = snapped[edge];
+      const float2 to = snapped[(edge + 1u) % 3u];
+      hit.outside = max(hit.outside, ((turned < 0.f) ? 1.f : -1.f) * Cross(from, to) / max(length(to - from), 1e-9f));
+    }
+  }
+  // Clip space has y up, so a clockwise triangle, a front face, has a negative sum.
+  hit.drawn = (draw[1].w & ((turned < 0.f) ? DRAW_FRONT : DRAW_BACK)) != 0u && turned != 0.f;
+  // A pixel just outside takes the plane's value there, as the raster's own interpolation; only a triangle seen on its edge is
+  // held to its corners.
+  if (min(hit.weights.x, min(hit.weights.y, hit.weights.z)) < -1.f || !(dot(hit.weights, 1.f) > 0.5f)) {
+    hit.weights = max(hit.weights, 0.f) + 1e-9f;
+    hit.weights /= dot(hit.weights, 1.f);
+  }
+  hit.off = abs(dot(motion_current[3], float4(Weighted(hit.corners.now, hit.weights) + Origin(now), 1.f)) - at.view_depth);
+  // The ray's change over SOLDIER_INSIDE against the plane; from its edge the plane goes any way.
+  const float3 normal = cross(hit.corners.now[1] - hit.corners.now[0], hit.corners.now[2] - hit.corners.now[0]);
+  const float3 ray_x = cross(motion_current[3].xyz, at.rows.y.xyz) * (2.f / motion_times.z);
+  const float3 ray_y = cross(at.rows.x.xyz, motion_current[3].xyz) * (2.f / motion_times.w);
+  const float share = SOLDIER_INSIDE * (abs(dot(normal, ray_x)) + abs(dot(normal, ray_y))) / max(abs(dot(normal, at.ray)), 1e-30f);
+  hit.slope = (share < 1.f) ? share / (1.f - share) * at.view_depth : 1e6f;
+  return hit;
 }
 
 // The motion between a place now and one last frame, both from this frame's eye (motion_past.hlsli MotionClip: the same sums,
@@ -224,14 +246,15 @@ uint2 ResolvePixel(uint2 pixel, uint2 id, float depth, uint4 draw[4])
   // The place drawn there, by its depth alone: along the pixel's ray (what both of the raster's rows give 0 for), as far as the
   // depth says (clip z = a w + b for every perspective).
   const float2 ndc = (pixel + 0.5f) / motion_times.zw * float2(2.f, -2.f) + float2(-1.f, 1.f) - motion_game_jitter.xy;
-  PixelRows rows;
-  rows.x = motion_current[0] - ndc.x * motion_current[3];
-  rows.y = motion_current[1] - ndc.y * motion_current[3];
+  Pixel at;
+  at.centre = pixel + 0.5f;
+  at.rows.x = motion_current[0] - ndc.x * motion_current[3];
+  at.rows.y = motion_current[1] - ndc.y * motion_current[3];
   const float along = dot(motion_current[2].xyz, motion_current[3].xyz) / dot(motion_current[3].xyz, motion_current[3].xyz);
   const float across = motion_current[2].w - along * motion_current[3].w;
-  const float view_depth = across / (depth - along);
-  const float3 ray = cross(rows.x.xyz, rows.y.xyz);
-  float3 place = ray * ((view_depth - motion_current[3].w) / dot(motion_current[3].xyz, ray));
+  at.view_depth = across / (depth - along);
+  at.ray = cross(at.rows.x.xyz, at.rows.y.xyz);
+  float3 place = at.ray * ((at.view_depth - motion_current[3].w) / dot(motion_current[3].xyz, at.ray));
   float3 before = place;
   bool known = false;
   bool checked = false;
@@ -266,14 +289,14 @@ uint2 ResolvePixel(uint2 pixel, uint2 id, float depth, uint4 draw[4])
       then.page_width = bones_block.w >> 8;
     }
 
-    const float2 centre = pixel + 0.5f;
     Hit hit = (Hit)0;
     hit.outside = 1e6f;
     [branch]
     if ((draw[1].w & DRAW_BY_VERTEX) == 0u) {
-      if (id.y < draw[0].w) hit = HitTriangle(draw, now, then, rows, id.y, centre);
+      if (id.y < draw[0].w) hit = HitTriangle(draw, now, then, at, id.y);
     } else {
-      // Of the triangles that begin with the vertex the one that covers the pixel; of several the one at its depth.
+      // Of the triangles that begin with the vertex the one that covers the pixel; of several the one at its depth, and of two that
+      // share the edge there the one that is less on its own edge: its place is the better known.
       float least = 1e30f;
       uint entry = soldier_corner_cells[draw[3].y + (id.y & draw[3].w)];
       [loop]
@@ -281,10 +304,8 @@ uint2 ResolvePixel(uint2 pixel, uint2 id, float depth, uint4 draw[4])
         const uint2 corner = soldier_corner_entries[entry - 1u];
         [branch]
         if (corner.x == id.y) {
-          const Hit candidate = HitTriangle(draw, now, then, rows, entry - 1u - draw[3].z, centre);
-          const float4 at = float4(Weighted(candidate.corners.now, candidate.weights) + Origin(now), 1.f);
-          const float score = (candidate.outside <= SOLDIER_INSIDE) ? min(abs(dot(at, motion_current[2]) / dot(at, motion_current[3]) - depth), 1.f)
-                                                                   : 1.f + candidate.outside;
+          const Hit candidate = HitTriangle(draw, now, then, at, entry - 1u - draw[3].z);
+          const float score = (candidate.outside <= SOLDIER_INSIDE) ? min(candidate.off + candidate.slope, 1.f) : 1.f + candidate.outside;
           if (candidate.drawn && score < least) {
             least = score;
             hit = candidate;
@@ -293,24 +314,11 @@ uint2 ResolvePixel(uint2 pixel, uint2 id, float depth, uint4 draw[4])
         entry = corner.y;
       }
     }
-    // A pixel just outside takes the plane's value there, as the raster's own interpolation; only a triangle seen on its edge is
-    // held to its corners.
-    if (min(hit.weights.x, min(hit.weights.y, hit.weights.z)) < -1.f || !(dot(hit.weights, 1.f) > 0.5f)) {
-      hit.weights = max(hit.weights, 0.f) + 1e-9f;
-      hit.weights /= dot(hit.weights, 1.f);
-    }
-    const float3 found = Weighted(hit.corners.now, hit.weights) + Origin(now);
-    const float off = abs(dot(motion_current[3], float4(found, 1.f)) - view_depth);
-    // The surface's view depth changes this much (relative) over SOLDIER_INSIDE: the ray's own change against the plane.
-    const float3 normal = cross(hit.corners.now[1] - hit.corners.now[0], hit.corners.now[2] - hit.corners.now[0]);
-    const float3 ray_x = cross(motion_current[3].xyz, rows.y.xyz) * (2.f / motion_times.z);
-    const float3 ray_y = cross(rows.x.xyz, motion_current[3].xyz) * (2.f / motion_times.w);
-    const float slope = SOLDIER_INSIDE * (abs(dot(normal, ray_x)) + abs(dot(normal, ray_y))) / max(abs(dot(normal, ray)), 1e-30f);
     checked = true;
     known = hit.drawn && hit.outside <= SOLDIER_OUTSIDE
-            && off <= SOLDIER_OFF_DEPTH + (SOLDIER_OFF_STEPS * SOLDIER_MARK_STEP * view_depth / abs(across) + slope) * view_depth;
+            && hit.off <= SOLDIER_OFF_DEPTH + hit.slope + SOLDIER_OFF_STEPS * SOLDIER_MARK_STEP * at.view_depth * at.view_depth / abs(across);
     if (known) {
-      place = found;
+      place = Weighted(hit.corners.now, hit.weights) + Origin(now);
       before = Weighted(hit.corners.then, hit.weights) + Origin(then);
     }
   }
