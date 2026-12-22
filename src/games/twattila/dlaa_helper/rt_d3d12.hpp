@@ -6248,7 +6248,9 @@ class RtScene12 {
       list->SetComputeRootShaderResourceView(ROOT_SCENE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());
       // The path hits' vertices (R-1974: PathRadiance, the SHaRC update, the reference's paths).
       list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
-      // Unused root descriptors still point at a buffer.
+      // Unused root descriptors still point at a buffer, the smoke's (the reference's paths name it, no request of these asks
+      // it) at the scene, as the trace's without smoke.
+      list->SetComputeRootShaderResourceView(ROOT_SMOKE, (ptlas_ != nullptr ? ptlas_ : tlas_.Get())->GetGPUVirtualAddress());
       list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot.table->GetGPUVirtualAddress());
       for (const Root root : {ROOT_MICROMAP_DATA, ROOT_MICROMAP_INDICES, ROOT_MICROMAP_DESCS}) {
         list->SetComputeRootUnorderedAccessView(root, tlas_scratch_->GetGPUVirtualAddress());
@@ -15486,6 +15488,11 @@ class RtScene12 {
     if (ambient_by_nrd && (rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0) {
       NoteNrd(dlaa_bridge::RT_NRD_OFF_AMBIENT, nrd_ambient_ran || ao_half);
     }
+    // NRD's passes leave their heap and root signature on the list (nrd_d3d12.hpp): this scene's again for the reference's
+    // digest and the first-hit probe below, which bind the rest they read.
+    list->SetDescriptorHeaps(1, heaps);
+    list->SetComputeRootSignature(root_signature_.Get());
+    list->SetComputeRootDescriptorTable(ROOT_TABLE, descriptors_->GetGPUDescriptorHandleForHeapStart());
 #if defined(RENODX_REFERENCE)
     ReferenceRequest(list, {.kind = ReferenceKind::TRACE, .frame = frame, .settings = &settings, .capture_table = slot->table->GetGPUVirtualAddress(),
                             .instance_descs = instance_descs, .instances = tlas_instances});

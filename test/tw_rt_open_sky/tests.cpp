@@ -55,18 +55,27 @@
 //    light 1, the rest's open share 0. CONTROLs, built here: MUTANT_REFLECT_NO_MEAN_WEIGHT (not over the lobe's mean
 //    weight) fails the cube of 1 and the roof, MUTANT_REFLECT_MIRROR_ENVIRONMENT (the cube along the mirror direction) the
 //    two-tone one, MUTANT_REFLECT_NO_LEFT_OUT_MARK (no -1) the mark.
-// 12. Ground drawn off the traced one (R-2613, Attila's lift; rt_start_place.hlsli; fixed values in either mode): a wall 6 cm
-//    high beside nine places, a low sun behind it. From the traced ground the wall blocks the sun's ray, from 9 cm over it none
-//    does. With the camera's texel marked (2) the start is on the ground: where the camera's ray meets it (NVIDIA's: 20 cm on
-//    at 100 m, past the first place's wall, before the ninth's) or, by CONTROL_GROUND_START_BELOW, straight below (the other way
-//    round); on both dark near, below height 0, halfway through the lift's rise and 19.5 m away on a triangle whose far corners
-//    are lifted; lit on a slab that stands where the ground would be drawn and at the foot of an upright board, 6 cm over
-//    the ground. Unmarked (1): each start where the pixel is. In both arms MUTANT_GROUND_START_RAISED (up, not down),
-//    MUTANT_GROUND_START_ALL (the slab taken as ground) and MUTANT_GROUND_START_HALF_GAP (the board's foot taken as ground) must
-//    fail.
+// 12. Ground drawn off the traced one (R-2613, Attila's lift; rt_start_place.hlsli; fixed values in either mode): walls 6 cm
+//    high beside fifteen places, a low sun behind them. From the traced ground a wall blocks the sun's ray, from 9 cm over it
+//    none does. With the camera's texel marked (2) the start is on the ground: where the camera's ray meets it (NVIDIA's: 20 cm
+//    on at 100 m, past the first place's wall, before the ninth's) or, by CONTROL_GROUND_START_BELOW, straight below (the other
+//    way round); on both dark near, below height 0, halfway through the lift's rise and 19.5 m away on a triangle whose far
+//    corners are lifted; lit on a slab that stands where the ground would be drawn and at the foot of an upright board, 6 cm over
+//    the ground. Then: ground under a cut-out sheet in the gap, which neither ray to the ground may stop at (dark); a low wall
+//    of its own on the camera's way, whose face is no start (lit: straight below); ground that ends before the camera's ray meets
+//    it, other ground a metre lower (dark: straight below, not down there); a blade of grass in the gap under the place (dark);
+//    ground sloped both ways, whose start must leave its own triangle (lit); ground drawn 1.8 mm too high, inside what the
+//    vertex shader's rounding allows and past the depth's own (dark). Unmarked (1): each start where the pixel is.
+//    Asked of the sun with one ray a pixel and with two (each from its own spot), of a torch a place, 3 m toward the sun (not
+//    where the ground is drawn where it is traced: the torches' own offset leaves over those walls), and of
+//    the ambient's rays where the start is on the traced ground: their open share within 0.03 of the same quads' on the CPU (its
+//    standard error 0.006 there). In both arms MUTANT_GROUND_START_RAISED (up, not down), MUTANT_GROUND_START_ALL (the slab
+//    taken as ground) and MUTANT_GROUND_START_HALF_GAP (the board's foot taken as ground) must fail the sun's.
 // 13. rt_d3d12.hpp's text alone: each of the three lists whose passes start at a pixel (the trace's, the paths', the DI's) binds
 //    the traced corners those starts read (ROOT_POSITIONS) beside the scene; a root descriptor left unset is any address, and the
 //    trace's reset the card (12-22). CONTROL: the text without the trace's binding must fail.
+// 14. The mark and every start on marked ground, in the text (part 12 has a mark of its own and asks rt_trace and rt_lights
+//    alone). CONTROL: each file without its text must fail.
 // Each check: |measured - expected| within 4 standard errors (texel-frames independent) + the storage's rounding; part 9:
 // the white forms' within 5, the shared forms' within 0.02 of their own values.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [exact | now]
@@ -294,50 +303,72 @@ int main(int argc, char** argv) {
     return texels;
   };
 
-  // A scene of opaque triangles (solids' instance mask 1, as rt_d3d12.hpp's): its BLAS and TLAS.
+  // Triangles of one kind: an instance with a BLAS and a record (its place in the scene) of its own.
+  struct Shape {
+    std::vector<std::array<float, 3>> triangles;
+    D3D12_RAYTRACING_GEOMETRY_FLAGS flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
+    UINT mask = 0x01;  // the solids', as rt_d3d12.hpp's
+  };
+  // Its BLASes and TLAS; `vertices`: every shape's, in order.
   struct Scene {
     ComPtr<ID3D12Resource> vertices;
-    ComPtr<ID3D12Resource> blas;
+    std::vector<ComPtr<ID3D12Resource>> blases;
     ComPtr<ID3D12Resource> instances;
     ComPtr<ID3D12Resource> tlas;
     ComPtr<ID3D12Resource> scratch;
   };
-  const auto build_scene = [&](const std::vector<std::array<float, 3>>& triangle_vertices) {
+  const auto build_shapes = [&](const std::vector<Shape>& shapes) {
     Scene scene;
-    scene.vertices = upload(triangle_vertices.data(), triangle_vertices.size() * 12);
-    const D3D12_RAYTRACING_GEOMETRY_DESC geometry = {
-        .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
-        .Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
-        .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT,
-                      .VertexCount = static_cast<UINT>(triangle_vertices.size()),
-                      .VertexBuffer = {.StartAddress = scene.vertices->GetGPUVirtualAddress(), .StrideInBytes = 12}}};
-    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS bottom = {.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
-                                                                   .NumDescs = 1,
-                                                                   .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
-                                                                   .pGeometryDescs = &geometry};
-    D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO bottom_sizes = {};
-    device->GetRaytracingAccelerationStructurePrebuildInfo(&bottom, &bottom_sizes);
-    scene.blas = buffer(bottom_sizes.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
-                        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-    D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceID = 0, .InstanceMask = 0x01, .AccelerationStructure = scene.blas->GetGPUVirtualAddress()};
-    instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1.f;
-    scene.instances = upload(&instance, sizeof(instance));
+    std::vector<std::array<float, 3>> vertices;
+    for (const Shape& shape : shapes) vertices.insert(vertices.end(), shape.triangles.begin(), shape.triangles.end());
+    scene.vertices = upload(vertices.data(), vertices.size() * 12);
+    std::vector<D3D12_RAYTRACING_GEOMETRY_DESC> geometries;
+    std::vector<D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS> bottoms;
+    std::vector<D3D12_RAYTRACING_INSTANCE_DESC> instances;
+    geometries.reserve(shapes.size());  // the inputs point into it
+    uint64_t scratch_size = 0;
+    uint64_t first = 0;
+    for (const Shape& shape : shapes) {
+      geometries.push_back({.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+                            .Flags = shape.flags,
+                            .Triangles = {.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT,
+                                          .VertexCount = static_cast<UINT>(shape.triangles.size()),
+                                          .VertexBuffer = {.StartAddress = scene.vertices->GetGPUVirtualAddress() + first * 12, .StrideInBytes = 12}}});
+      first += shape.triangles.size();
+      bottoms.push_back({.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
+                         .NumDescs = 1,
+                         .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
+                         .pGeometryDescs = &geometries.back()});
+      D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO sizes = {};
+      device->GetRaytracingAccelerationStructurePrebuildInfo(&bottoms.back(), &sizes);
+      scratch_size = std::max(scratch_size, sizes.ScratchDataSizeInBytes);
+      scene.blases.push_back(buffer(sizes.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
+                                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS));
+      D3D12_RAYTRACING_INSTANCE_DESC instance = {.InstanceID = static_cast<UINT>(instances.size()),
+                                                 .InstanceMask = shape.mask,
+                                                 .AccelerationStructure = scene.blases.back()->GetGPUVirtualAddress()};
+      instance.Transform[0][0] = instance.Transform[1][1] = instance.Transform[2][2] = 1.f;
+      instances.push_back(instance);
+    }
+    scene.instances = upload(instances.data(), instances.size() * sizeof(instances[0]));
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS top = {.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
-                                                                .NumDescs = 1,
+                                                                .NumDescs = static_cast<UINT>(instances.size()),
                                                                 .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
                                                                 .InstanceDescs = scene.instances->GetGPUVirtualAddress()};
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO top_sizes = {};
     device->GetRaytracingAccelerationStructurePrebuildInfo(&top, &top_sizes);
     scene.tlas = buffer(top_sizes.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE,
                         D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-    scene.scratch = buffer(std::max(bottom_sizes.ScratchDataSizeInBytes, top_sizes.ScratchDataSizeInBytes), D3D12_HEAP_TYPE_DEFAULT,
-                           D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-    const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC bottom_build = {.DestAccelerationStructureData = scene.blas->GetGPUVirtualAddress(),
-                                                                             .Inputs = bottom,
-                                                                             .ScratchAccelerationStructureData = scene.scratch->GetGPUVirtualAddress()};
-    list->BuildRaytracingAccelerationStructure(&bottom_build, 0, nullptr);
-    const D3D12_RESOURCE_BARRIER built = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV, .UAV = {.pResource = scene.blas.Get()}};
-    list->ResourceBarrier(1, &built);
+    scene.scratch = buffer(std::max(scratch_size, top_sizes.ScratchDataSizeInBytes), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                           D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    const D3D12_RESOURCE_BARRIER built = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};  // the BLASes and the scratch they share
+    for (size_t shape = 0; shape < shapes.size(); ++shape) {
+      const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC bottom_build = {.DestAccelerationStructureData = scene.blases[shape]->GetGPUVirtualAddress(),
+                                                                               .Inputs = bottoms[shape],
+                                                                               .ScratchAccelerationStructureData = scene.scratch->GetGPUVirtualAddress()};
+      list->BuildRaytracingAccelerationStructure(&bottom_build, 0, nullptr);
+      list->ResourceBarrier(1, &built);
+    }
     const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC top_build = {.DestAccelerationStructureData = scene.tlas->GetGPUVirtualAddress(),
                                                                           .Inputs = top,
                                                                           .ScratchAccelerationStructureData = scene.scratch->GetGPUVirtualAddress()};
@@ -345,6 +376,7 @@ int main(int argc, char** argv) {
     execute();
     return scene;
   };
+  const auto build_scene = [&](const std::vector<std::array<float, 3>>& triangles) { return build_shapes({{.triangles = triangles}}); };
   // Two triangles of the quad around `centre` spanned by +-`u` and +-`v`.
   const auto quad = [](std::vector<std::array<float, 3>>* triangle_vertices, const Vec3& centre, const Vec3& u, const Vec3& v) {
     const auto corner = [&](double a, double b) {
@@ -2200,49 +2232,118 @@ int main(int argc, char** argv) {
 
   // 12. Rays of ground drawn off the traced one start on the traced one.
   {
-    constexpr uint32_t PLACES = 9;  // a column each
+    constexpr uint32_t PLACES = 15;
+    constexpr uint32_t BLOCK = 8;  // columns a place, the first and the last sky
+    constexpr uint32_t ACROSS_ALL = PLACES * BLOCK;
     constexpr uint32_t SIDE = 16;
+    constexpr double CAMERA = 50.0;  // its height
     constexpr uint32_t SUN_SHADOWS = 1u;
-    constexpr uint32_t PART_SUN = 1u << 30;
+    constexpr uint32_t AMBIENT_OCCLUSION = 2u;
+    constexpr uint32_t LIGHT_STEADY = 268435456u;
+    constexpr uint32_t RAYS = 64;
+    const Vec3 toward_sun = {0.8944272, 0.4472136, 0.0};
+    struct Quad {
+      size_t shape;  // 0 the ground and what stands on it, 1 solids of their own, 2 cut-outs, 3 grass
+      Vec3 centre;   // from the place's x
+      Vec3 u;
+      Vec3 v;
+    };
     struct Place {
       double x;       // from the camera
       double traced;  // the captured ground's height
       double drawn;   // the corners' lifts between them, on the ground
       double half;    // the ground's half width
-      double wall;    // from the pixel
-      bool slab;      // stands where the ground would be drawn
-      bool board;     // upright, the pixel on its foot
-      std::array<uint8_t, 3> lit;  // unmarked; marked: straight below, NVIDIA's
+      std::array<double, 2> walls;  // from the pixel (0: none)
+      std::array<uint8_t, 3> lit;   // unmarked; marked: straight below, NVIDIA's
+      bool ground = true;           // the pixel shows ground that is drawn off the traced one
+      double slope = 0.0;           // of the ground along x, half as much again along z
+      std::vector<Quad> more = {};
     };
-    constexpr std::array<Place, PLACES> places = {{{100.0, 5.0, 5.09, 1.0, 0.05, false, false, {1, 0, 1}},
-                                                   {110.0, -5.09, -5.09, 1.0, 0.05, false, false, {0, 0, 0}},
-                                                   {10.0, 5.0, 5.0, 1.0, 0.05, false, false, {0, 0, 0}},
-                                                   {14.0, -5.09, -5.0, 1.0, 0.05, false, false, {1, 0, 0}},
-                                                   {25.0, 5.0, 5.04518, 1.0, 0.05, false, false, {1, 0, 0}},
-                                                   {-19.5, 5.0, 5.03833, 9.0, 0.05, false, false, {1, 0, 0}},
-                                                   {120.0, 5.0, 5.09, 1.0, 0.05, true, false, {1, 1, 1}},
-                                                   {130.0, 5.0, 5.06, 1.0, 0.05, false, true, {1, 1, 1}},
-                                                   {105.0, 5.0, 5.09, 1.0, 0.26, false, false, {1, 1, 0}}}};
-    std::vector<std::array<float, 3>> ground;
-    std::vector<std::array<float, 4>> ground_positions(size_t{SIDE} * SIDE);
+    const std::vector<Place> places = {
+        {100.0, 5.0, 5.09, 1.0, {0.05}, {1, 0, 1}},
+        {110.0, -5.09, -5.09, 1.0, {0.05}, {0, 0, 0}, false},
+        {10.0, 5.0, 5.0, 1.0, {0.05}, {0, 0, 0}, false},
+        {14.0, -5.09, -5.0, 1.0, {0.05}, {1, 0, 0}},
+        {25.0, 5.0, 5.04518, 1.0, {0.05}, {1, 0, 0}},
+        {-19.5, 5.0, 5.03833, 9.0, {0.05}, {1, 0, 0}},
+        {120.0, 5.0, 5.09, 1.0, {0.05}, {1, 1, 1}, false, 0.0, {{0, {0.0, 5.09, 0.0}, {0.02, 0.0, 0.0}, {0.0, 0.0, 1.0}}}},
+        {130.0, 5.0, 5.06, 1.0, {0.05}, {1, 1, 1}, false, 0.0, {{0, {0.0, 5.05, 0.0}, {0.0, 0.05, 0.0}, {0.0, 0.0, 1.0}}}},
+        {105.0, 5.0, 5.09, 1.0, {0.26}, {1, 1, 0}},
+        {140.0, 5.0, 5.09, 1.0, {}, {1, 0, 0}, true, 0.0, {{2, {0.0, 5.07, 0.0}, {0.5, 0.0, 0.0}, {0.0, 0.0, 1.0}}}},
+        {150.0, 5.0, 5.09, 1.0, {}, {1, 1, 1}, true, 0.0, {{1, {0.15, 5.025, 0.0}, {0.0, 0.025, 0.0}, {0.0, 0.0, 1.0}}}},
+        {160.0, 5.0, 5.09, 0.1, {0.05}, {1, 0, 0}, true, 0.0, {{0, {3.9, 4.0, 0.0}, {1.0, 0.0, 0.0}, {0.0, 0.0, 1.0}}}},
+        {170.0, 5.0, 5.09, 1.0, {0.05, 0.40}, {1, 0, 0}, true, 0.0, {{3, {0.0, 5.05, 0.0}, {0.02, 0.0, 0.0}, {0.0, 0.0, 1.0}}}},
+        {180.0, 5.0, 5.09, 1.0, {}, {1, 1, 1}, true, 0.2},
+        {115.0, 5.0, 5.0918, 1.0, {0.05, 0.30}, {1, 0, 0}},
+    };
+    CHECK(places.size() == PLACES);
+    std::vector<Shape> shapes(4);
+    shapes[2].flags = D3D12_RAYTRACING_GEOMETRY_FLAG_NONE;
+    shapes[3].mask = 0x10;
+    std::vector<std::vector<Quad>> quads(PLACES);
+    std::vector<std::array<float, 4>> ground_positions(size_t{SIDE} * ACROSS_ALL, {0.f, 0.f, 0.f, 0.f});
+    std::array<std::array<float, 4>, 128> torches = {};
+    std::array<std::array<float, 4>, 128> torch_colours = {};
     for (uint32_t place = 0; place < PLACES; ++place) {
-      const auto& [x, traced, drawn, half, wall, slab, board, lit] = places[place];
-      quad(&ground, {x, traced, 0.0}, {half, 0.0, 0.0}, {0.0, 0.0, 1.0});
-      quad(&ground, {x + wall, traced + 0.03, 0.0}, {0.0, 0.03, 0.0}, {0.0, 0.0, 1.0});
-      if (slab) quad(&ground, {x, drawn, 0.0}, {0.02, 0.0, 0.0}, {0.0, 0.0, 1.0});
-      if (board) quad(&ground, {x, traced + 0.05, 0.0}, {0.0, 0.05, 0.0}, {0.0, 0.0, 1.0});
-      for (uint32_t y = 0; y < SIDE; ++y) {
-        ground_positions[size_t{y} * SIDE + place] = {static_cast<float>(x), static_cast<float>(drawn), 0.01f * y,
-                                                     static_cast<float>(std::hypot(x, drawn - 50.0))};
+      const auto& [x, traced, drawn, half, walls, lit, ground, slope, more] = places[place];
+      quads[place].push_back({0, {0.0, traced, 0.0}, {half, slope * half, 0.0}, {0.0, 1.5 * slope, 1.0}});
+      for (const double wall : walls) {
+        if (wall != 0.0) quads[place].push_back({0, {wall, traced + 0.03, 0.0}, {0.0, 0.03, 0.0}, {0.0, 0.0, 1.0}});
       }
+      quads[place].insert(quads[place].end(), more.begin(), more.end());
+      for (const Quad& one : quads[place]) quad(&shapes[one.shape].triangles, {x + one.centre.x, one.centre.y, one.centre.z}, one.u, one.v);
+      for (uint32_t y = 0; y < SIDE; ++y) {
+        for (uint32_t column = 1; column + 1 < BLOCK; ++column) {
+          const double off = 0.0005 * (column - (BLOCK - 1) * 0.5);
+          const double height = drawn + slope * (off + 1.5 * 0.01 * y);
+          ground_positions[size_t{y} * ACROSS_ALL + place * BLOCK + column] = {static_cast<float>(x + off), static_cast<float>(height), 0.01f * y,
+                                                                               static_cast<float>(std::hypot(x + off, height - CAMERA, 0.01 * y))};
+        }
+      }
+      torches[place] = {static_cast<float>(x + 3.0 * toward_sun.x), static_cast<float>(drawn + 3.0 * toward_sun.y), 0.075f, 3.4f};
+      torch_colours[place] = {1.f, 1.f, 1.f, 0.f};
     }
-    const Scene ground_scene = build_scene(ground);
-    const std::array<uint32_t, 4> ground_record = {};
-    ComPtr<ID3D12Resource> ground_records = upload(ground_record.data(), sizeof(ground_record));
-    ComPtr<ID3D12Resource> ground_corners = upload(ground.data(), ground.size() * sizeof(ground[0]));
-    ComPtr<ID3D12Resource> ground_texture = texture(SIDE, SIDE, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    // The share of the ambient's rays (cosine-weighted, 1 m, over the ground's normal) no quad of the place blocks, from `start`
+    // (the place's x its 0); grass's swaying blades are not the ambient's.
+    const auto open_share = [&](const Place& place, const std::vector<Quad>& blockers, const Vec3& start) {
+      constexpr uint32_t STEPS = 200;
+      const Vec3 up = Normalize({-place.slope, 1.0, -1.5 * place.slope});
+      const Vec3 right = Normalize(Cross(up, {0.0, 0.0, 1.0}));
+      const Vec3 along = Cross(right, up);
+      size_t open = 0;
+      for (uint32_t step = 0; step < STEPS * STEPS; ++step) {
+        const double radius = std::sqrt((step / STEPS + 0.5) / STEPS);
+        const double turn = 2.0 * PI * (step % STEPS + 0.5) / STEPS;
+        const double a = radius * std::cos(turn);
+        const double b = radius * std::sin(turn);
+        const double c = std::sqrt(1.0 - radius * radius);
+        const Vec3 way = {a * right.x + b * along.x + c * up.x, a * right.y + b * along.y + c * up.y, a * right.z + b * along.z + c * up.z};
+        const bool blocked = std::any_of(blockers.begin() + 1, blockers.end(), [&](const Quad& one) {
+          if (one.shape == 3) return false;
+          const Vec3 normal = Cross(one.u, one.v);
+          const Vec3 to = {one.centre.x - start.x, one.centre.y - start.y, one.centre.z - start.z};
+          const double distance = Dot(to, normal) / Dot(way, normal);
+          if (!(distance > 0.0 && distance < 1.0)) return false;
+          const Vec3 met = {way.x * distance - to.x, way.y * distance - to.y, way.z * distance - to.z};
+          return std::abs(Dot(met, one.u)) <= Dot(one.u, one.u) && std::abs(Dot(met, one.v)) <= Dot(one.v, one.v);
+        });
+        open += blocked ? 0 : 1;
+      }
+      return static_cast<double>(open) / (STEPS * STEPS);
+    };
+    const Scene ground_scene = build_shapes(shapes);
+    std::vector<std::array<uint32_t, 4>> ground_records;
+    uint32_t first_triangle = 0;
+    for (const Shape& shape : shapes) {
+      ground_records.push_back({0u, first_triangle, (shape.flags == D3D12_RAYTRACING_GEOMETRY_FLAG_NONE) ? 1u << 16 : 0u, 0u});  // RECORD_MASKED, solid at any alpha
+      first_triangle += static_cast<uint32_t>(shape.triangles.size() / 3);
+    }
+    ComPtr<ID3D12Resource> ground_records_buffer = upload(ground_records.data(), ground_records.size() * sizeof(ground_records[0]));
+    ComPtr<ID3D12Resource> ground_texture = texture(ACROSS_ALL, SIDE, DXGI_FORMAT_R32G32B32A32_FLOAT);
     ComPtr<ID3D12Resource> low_sun_texture = texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    ComPtr<ID3D12Resource> lit_texture = texture(SIDE, SIDE, DXGI_FORMAT_R8_UNORM);
+    ComPtr<ID3D12Resource> lit_texture = texture(ACROSS_ALL, SIDE, DXGI_FORMAT_R8_UNORM);
+    ComPtr<ID3D12Resource> open_texture = texture(ACROSS_ALL, SIDE, DXGI_FORMAT_R8_UNORM);
+    ComPtr<ID3D12Resource> torch_texture = texture(ACROSS_ALL, SIDE, DXGI_FORMAT_R32_UINT);
     fill(ground_texture.Get(), ground_positions.data(), 16);
     CHECK(execute());
     const std::array<const wchar_t*, 4> controls = {nullptr, L"MUTANT_GROUND_START_RAISED", L"MUTANT_GROUND_START_ALL", L"MUTANT_GROUND_START_HALF_GAP"};
@@ -2253,41 +2354,88 @@ int main(int argc, char** argv) {
       if (control != nullptr) defines.push_back(control);
       if (camera_way == 0) defines.push_back(L"CONTROL_GROUND_START_BELOW");
       Pass trace;
+      Pass lights;
       CHECK(make_pass(L"rt_trace.cs_6_5.hlsl", defines, &trace));
+      if (control == nullptr) CHECK(make_pass(L"rt_lights.cs_6_5.hlsl", defines, &lights));
       std::map<std::string, ID3D12Resource*> bound = {{"scene", ground_scene.tlas.Get()},
                                                       {"positions", ground_texture.Get()},
                                                       {"sun", low_sun_texture.Get()},
-                                                      {"records", ground_records.Get()},
-                                                      {"visibility", lit_texture.Get()}};
-      if (control != controls[2]) bound["position_pool"] = ground_corners.Get();  // that one asks no ray, so reads no corner
+                                                      {"records", ground_records_buffer.Get()}};
+      if (control != controls[2]) bound["position_pool"] = ground_scene.vertices.Get();  // that one asks no ray, so reads no corner
+      std::map<std::string, ID3D12Resource*> torch_bound = bound;
+      bound["visibility"] = lit_texture.Get();
+      bound["ambient"] = open_texture.Get();
+      torch_bound["light_mask"] = torch_texture.Get();
       bind_pass(&trace, bound);
-      set_uint(&trace, "Settings", "frame", 1);
-      set_uint(&trace, "Settings", "flags", SUN_SHADOWS | PART_SUN);
-      set_uint(&trace, "Settings", "width", PLACES);
-      set_uint(&trace, "Settings", "height", SIDE);
-      set_uint(&trace, "Settings", "shadow_rays", 1);
+      if (control == nullptr) bind_pass(&lights, torch_bound);
       // A quarter pixel of 1 mm, the near plane at 1 m (rt_camera.hlsli PixelRayStart).
       constexpr float ACROSS = 0.25f * 2.f / (SIDE * 0.001f);
       constexpr std::array<std::array<float, 4>, 4> VIEW = {{{ACROSS, 0.f, 0.f, 0.f}, {0.f, 0.f, ACROSS, 0.f}, {0.f, 0.f, 0.f, 1.f}, {0.f, 1.e-6f, 0.f, 1.f}}};
-      set_constant(&trace, "Paths", "view_projection", VIEW.data(), sizeof(VIEW));
-      size_t wrong = 0;
+      for (Pass* pass : {&trace, &lights}) {
+        if (!pass->pipeline) continue;
+        set_uint(pass, "Settings", "frame", 1);
+        set_uint(pass, "Settings", "flags", (pass == &trace) ? SUN_SHADOWS | AMBIENT_OCCLUSION : LIGHT_STEADY);
+        set_uint(pass, "Settings", "width", ACROSS_ALL);
+        set_uint(pass, "Settings", "height", SIDE);
+        set_uint(pass, "Settings", "shadow_rays", 1);
+        set_constant(pass, "Paths", "view_projection", VIEW.data(), sizeof(VIEW));
+      }
+      set_uint(&trace, "Settings", "ambient_rays", RAYS);
+      set_float(&trace, "Settings", "ambient_range", 1.f);
+      if (control == nullptr) {
+        set_constant(&lights, "Lights", "lights", torches.data(), sizeof(torches));
+        set_constant(&lights, "Lights", "light_colours", torch_colours.data(), sizeof(torch_colours));
+        set_uint(&lights, "Lights", "light_count", PLACES);
+      }
+      const auto texel_of = [&](uint32_t place, uint32_t column, uint32_t y) { return size_t{y} * ACROSS_ALL + place * BLOCK + column; };
+      std::array<size_t, 4> wrong = {};  // the sun's with one ray, with two, the torches', the ambient's places
       for (uint32_t marked = 0; marked < 2; ++marked) {
         std::vector<std::array<float, 4>> low_sun(16, {0.f, 0.f, 0.f, 0.f});
-        low_sun[0] = {0.8944272f, 0.4472136f, 0.f, 1.f};
-        low_sun[1] = {0.f, 50.f, 0.f, 1.f + marked};
+        low_sun[0] = {static_cast<float>(toward_sun.x), static_cast<float>(toward_sun.y), 0.f, 1.f};
+        low_sun[1] = {0.f, static_cast<float>(CAMERA), 0.f, 1.f + marked};
         fill(low_sun_texture.Get(), low_sun.data(), 16);
         CHECK(execute());
-        CHECK(dispatch(&trace, SIDE, SIDE));
-        const std::vector<uint8_t> lit = read(lit_texture.Get(), 1);
-        for (uint32_t place = 0; place < PLACES; ++place) {
-          const uint8_t want = places[place].lit[marked * (1 + camera_way)] * 255;
-          for (uint32_t y = 0; y < SIDE; ++y) wrong += (lit[size_t{y} * SIDE + place] != want) ? 1 : 0;
-          if (control == nullptr) std::printf("  12 place %u, marked %u: %u (want %u)\n", place, marked, lit[place], want);
+        for (uint32_t asked = 0; asked < ((control == nullptr) ? 3u : 1u); ++asked) {
+          if (asked < 2) set_uint(&trace, "Settings", "shadow_rays", asked + 1);
+          CHECK(dispatch((asked < 2) ? &trace : &lights, ACROSS_ALL, SIDE));
+          const std::vector<uint8_t> texels = read((asked < 2) ? lit_texture.Get() : torch_texture.Get(), (asked < 2) ? 1 : 4);
+          const std::vector<uint8_t> open = read(open_texture.Get(), 1);
+          for (uint32_t place = 0; place < PLACES; ++place) {
+            // Drawn where it is traced, a torch's ray starts SurfaceOffset over it (5 cm at 46 m), so over those walls.
+            if (asked == 2 && places[place].traced == places[place].drawn) continue;
+            const bool want = places[place].lit[marked * (1 + camera_way)] != 0;
+            size_t off = 0;
+            double share = 0.0;
+            for (uint32_t y = 0; y < SIDE; ++y) {
+              for (uint32_t column = 1; column + 1 < BLOCK; ++column) {
+                const size_t at = texel_of(place, column, y);
+                uint32_t word = 0;
+                if (asked == 2) std::memcpy(&word, texels.data() + at * 4, 4);
+                off += ((asked < 2) ? texels[at] == (want ? 255 : 0) : ((word >> place) & 1u) == (want ? 1u : 0u)) ? 0 : 1;
+                share += open[at] / 255.0 / (SIDE * (BLOCK - 2));
+              }
+            }
+            wrong[asked] += off;
+            if (control == nullptr && off != 0) {
+              std::printf("  12 %s, place %u, marked %u: %zu of %u texels not %s\n", (asked == 0) ? "the sun" : ((asked == 1) ? "the sun, two rays" : "a torch"), place,
+                          marked, off, SIDE * (BLOCK - 2), want ? "lit" : "dark");
+            }
+            if (control != nullptr || asked != 0 || marked == 0 || !places[place].ground) continue;
+            // NVIDIA's start: on along the camera's ray to the ground's plane, but where that ground ends or a wall stands before it.
+            const Place& shown = places[place];
+            const double fall = (CAMERA - shown.drawn) / shown.x;
+            const double shift = (camera_way != 0 && place != 10 && place != 11) ? (shown.drawn - shown.traced) / (fall + shown.slope) : 0.0;
+            const double exact = open_share(shown, quads[place], {shift, shown.traced + shown.slope * shift + 1e-6, 0.0});
+            const bool near_enough = std::abs(share - exact) <= 0.03;
+            wrong[3] += near_enough ? 0 : 1;
+            std::printf("  12 the ambient, place %u: open %.4f (the quads' %.4f)%s\n", place, share, exact, near_enough ? "" : " WRONG");
+          }
         }
       }
-      const bool holds = (wrong == 0) == (control == nullptr);
-      std::printf("%s 12 rays of ground drawn off the traced one, %s%ls%ls: %zu of %u texels wrong\n", holds ? "PASS" : "FAIL",
-                  camera_way != 0 ? "NVIDIA's" : "straight below", control != nullptr ? L", CONTROL " : L"", control != nullptr ? control : L"", wrong, PLACES * SIDE * 2);
+      const bool holds = (control == nullptr) ? wrong == std::array<size_t, 4>{} : wrong[0] != 0;
+      std::printf("%s 12 rays of ground drawn off the traced one, %s%ls%ls: %zu of %u texels wrong with the sun's one ray, %zu with two, %zu with a torch; %zu places' ambient\n",
+                  holds ? "PASS" : "FAIL", camera_way != 0 ? "NVIDIA's" : "straight below", control != nullptr ? L", CONTROL " : L"",
+                  control != nullptr ? control : L"", wrong[0], PLACES * SIDE * (BLOCK - 2) * 2, wrong[1], wrong[2], wrong[3]);
       if (!holds) ++failures;
     }
   }
@@ -2312,6 +2460,53 @@ int main(int argc, char** argv) {
     if (trace != std::string::npos && binding != std::string::npos) without.erase(binding, corners.size());
     const bool holds = bound(source) == 3 && bound(without) == 2;
     std::printf("%s 13 the traced corners bound beside the scene: %zu of 3 lists; CONTROL without the trace's: %zu\n", holds ? "PASS" : "FAIL", bound(source), bound(without));
+    if (!holds) ++failures;
+  }
+
+  // 14. The mark and the starts, in the text.
+  {
+    struct Pin {
+      const char* file;
+      const char* text;
+      size_t times;
+    };
+    constexpr std::array<Pin, 19> pins = {{{"addon.cpp", "host.ground_lifted = true;", 1},
+                                           {"rt_core.hpp", "(host.ground_lifted ? 1u : 0u)}", 1},
+                                           {"rt_positions.cs_5_0.hlsl", "sun[uint2(1, 0)] = float4(camera.xyz, 1.f + (float)size.w);", 1},
+                                           {"dlaa_helper\\rt_start_place.hlsli", "onward.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE & ~LEAVES, ray);", 1},
+                                           {"dlaa_helper\\rt_start_place.hlsli", "SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) onward;", 1},
+                                           {"dlaa_helper\\rt_start_place.hlsli", "ray.TMax = 2.f * dot(position.xyz - corners[0], normal) / max(dot(to_camera, normal), 1.e-4f);", 1},
+                                           {"dlaa_helper\\rt_trace.cs_6_5.hlsl", "StartPast(RayOrigin(start_place, depth_normal,", 1},
+                                           {"dlaa_helper\\rt_ao_half.hlsl", "StartPast(RayOrigin(start_place, normal,", 1},
+                                           {"dlaa_helper\\rt_bounce.cs_6_5.hlsl", "RayOrigin(StartPlace(position), normal,", 1},
+                                           {"dlaa_helper\\rt_lights_pixel.hlsli", "StartPast(RayOrigin(start_place, normal, planar), start_place);", 1},
+                                           {"dlaa_helper\\rt_di_initial.hlsl", "f16tof32(f32tof16(start + normal * rounding - position.xyz))", 1},
+                                           {"dlaa_helper\\rt_di_initial.hlsl", "StartPast(RayOrigin(start_place, normal,", 1},
+                                           {"dlaa_helper\\rt_lights_pixel.hlsli", "f16tof32(f32tof16(light_origin + normal * rounding - position.xyz))", 1},
+                                           {"dlaa_helper\\rt_neeat_first.hlsl", "StartPast(RayOrigin(start_place, normal,", 1},
+                                           {"dlaa_helper\\rt_sun_pixel.hlsli", "PixelSunStart(StartPlace(float4(position.xyz + spot, position.w)), depth_normal, toward)", 1},
+                                           {"dlaa_helper\\rt_path.hlsli", "RayOrigin(StartPlace(position), normal,", 2},
+                                           {"dlaa_helper\\rt_path.hlsli", "RayOrigin(start_place, normal, PlanarOf(position, normal, neighbours)), start_place);", 1},
+                                           {"dlaa_helper\\rt_cache_fill.cs_6_5.hlsl", "StartPlace(position);", 1},
+                                           {"dlaa_helper\\rt_rtxdi_pt_bridge.hlsli", "surface.position = start_place.xyz;", 1}}};
+    size_t held = 0;
+    size_t caught = 0;
+    for (const auto& [file, text, times] : pins) {
+      std::ifstream stream(repository + "\\src\\games\\twattila\\" + file);
+      std::string source((std::istreambuf_iterator<char>(stream)), std::istreambuf_iterator<char>());
+      const auto count = [&]() {
+        size_t found = 0;
+        for (size_t at = source.find(text); at != std::string::npos; at = source.find(text, at + 1)) ++found;
+        return found;
+      };
+      const bool holds = count() == times;
+      held += holds ? 1 : 0;
+      if (!holds) std::printf("  14 %s: %zu of %zu \"%s\"\n", file, count(), times, text);
+      if (const size_t at = source.find(text); at != std::string::npos) source.erase(at, 1);
+      caught += (count() != times) ? 1 : 0;
+    }
+    const bool holds = held == pins.size() && caught == pins.size();
+    std::printf("%s 14 the mark and the starts in the text: %zu of %zu; CONTROL each without its own: %zu caught\n", holds ? "PASS" : "FAIL", held, pins.size(), caught);
     if (!holds) ++failures;
   }
 

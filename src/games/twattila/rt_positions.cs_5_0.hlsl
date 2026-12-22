@@ -17,7 +17,7 @@ cbuffer rt_positions : register(b0)
   float4 inverse_view_projection[4];  // camera_VS_PS's registers: rows acting on column vectors
   float4 camera;                      // xyz the camera's position
   uint4 size;                         // xy the render size, z the campaign map (its sea's level: y = 0), w 1: the ground is
-                                      // drawn off the captured one (dlaa_helper/rt_scene.hlsli StartPlace)
+                                      // drawn off the captured one (dlaa_helper/rt_start_place.hlsli)
 }
 
 [numthreads(8, 8, 1)]

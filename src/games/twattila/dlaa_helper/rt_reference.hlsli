@@ -509,8 +509,10 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
 bool RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 normal, out SurfacePoint surface_point, out bool inside, inout uint overflow) {
   const float3 camera = Camera();
   const float3 to_surface = position.xyz - camera;
-  const float distance_to = length(to_surface);
-  const float3 direction = to_surface / max(distance_to, 1e-6f);
+  const float3 direction = to_surface / max(length(to_surface), 1e-6f);
+  // Drawn ground: round the traced ground the camera's ray meets (StartPlace), metres behind the drawn one at a flat view.
+  const float4 start_place = StartPlace(position);
+  const float distance_to = (start_place.w < 0.f) ? distance(start_place.xyz, camera) : length(to_surface);
   float hit_distance;
   uint record_index;
   float3 hit_normal;

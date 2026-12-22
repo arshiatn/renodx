@@ -47,11 +47,12 @@ static const bool GROUND_START_BELOW = false;
 // pixel's height is the drawn ground's there: the traced triangle's under the pixel and its corners' lifts between them (the
 // game lifts vertices, metres apart). What is met first at the pixel's own place, or shows another height (a blade, a
 // wall's foot, a rock), keeps its place.
-// [NV: the start is the camera ray's hit, the first surface met, NRD-Sample TraceOpaque.cs.hlsl:473 (0 to INF), :491, :665;
-// RTXPT GBufferHelpers.hlsli:191-194 (ComputeRayOrigin). Here the ray goes on from the drawn place, which the raster shows it
-// reaches. OURS: which pixel is ground, for NVIDIA draws what it traces and needs no such question; how far off its height a
-// pixel can lie: the depth's and the vertex shader's rounding along the camera's way, half the gap at most, nearer the drawn
-// ground than the traced one.]
+// [NV: where the first hit is rasterised, the camera's ray meets the triangle the raster drew, by its id, and nothing else is asked:
+// vk_lod_clusters render_hybridpath_hit.glsl:87-127; left as a path leaves a hit, RTXPT GBufferHelpers.hlsli:191-194
+// (ComputeRayOrigin). Here the game's raster names no triangle, and the drawn ground lies off the traced one, so the ray goes on
+// from the drawn place to the traced ground. OURS: which pixel is ground, for NVIDIA draws what it traces; how far off its height
+// a pixel can lie: the place's own error along the camera's way, half the gap at most, nearer the drawn ground than the traced
+// one; straight below where the way on ends at a wall's foot or past a crest.]
 float4 StartPlaceFrom(float4 position, float3 camera) {
 #if !defined(CONTROL_GROUND_START_DRAWN)
 #if !defined(LAB_GROUND_DRAWN_LIFTED)  // tests only: a recording's camera texel is older than the mark
@@ -61,10 +62,12 @@ float4 StartPlaceFrom(float4 position, float3 camera) {
   return float4(position.x, position.y - GROUND_LIFT * saturate((distance(position.xz, camera.xz) - GROUND_LIFT_FROM) * GROUND_LIFT_RISE), position.zw);
 #else
   const float3 to_camera = normalize(camera - position.xyz);
-  // With what the game's own vertex shader rounds: clip z and w are float32 sums of terms up to |the place| + |the camera|, some
-  // 1000 m, near all of which cancels. Two standard deviations of those roundings: 2^-23 of that size, each metre of clip z
-  // `distance / near plane` metres along the camera's way. [OURS] Measured on plain ground beyond 60 m (Attila day1, night1,
-  // stress_1220): off by -6 to 12 depth steps; four steps alone took 95 / 80 / 33 % of it as ground, with this 100 / 100 / 97 %.
+  // With what float32 loses of a clip z and w that hold the map's coordinates (each metre of clip z is `distance / near plane` metres
+  // along the camera's way). [OURS] Half of it is the game's vertex shader: about eight roundings, each 0.41 x 2^-24 of its size
+  // (standard deviation), together at most 2^-24 x |the camera|, two of them 2^-24 x (2 |camera| + distance). The other half is our
+  // own inverse of the view-projection, made in float32 (anti_aliasing.hpp JitterCamera): the places it gives are off by 5 to
+  // 10 mm at 200 m, all of a frame the same way. With exact places the first half alone takes 99.7 / 99.7 / 98.9 % of the plain
+  // ground beyond 60 m (day1, night1, stress_1220), with today's 99.9 / 99.7 / 86 %, both halves 100 / 100 / 97 %.
   const float depth_error = DepthPlaceError(position.w) + (2.f * length(camera) + position.w) * (1.f / 8388608.f) * position.w / NearPlane();
   const float3 way = -2.f * depth_error * to_camera - float3(0.f, 1.5f * GROUND_LIFT, 0.f);  // as far down as the half gap below accepts
   RayDesc ray;
@@ -102,22 +105,26 @@ float4 StartPlaceFrom(float4 position, float3 camera) {
   const float off = min(depth_error * abs(dot(to_camera, normal)) / normal.y, 0.5f * gap);
 #endif
   if (abs(position.y - gap - height_below) >= off) return position;  // no gap: drawn where it is traced
-  float3 start;
-  if (GROUND_START_BELOW) {
-    start = LeavingOrigin(float3(position.x, height_below, position.z), normal, 4.f * max(abs(position.x), max(abs(position.y), abs(position.z))));
-  } else {
+  // Straight below the drawn place, on the triangle met there.
+  float3 start = LeavingOrigin(float3(position.x, height_below, position.z), normal, 4.f * max(abs(position.x), max(abs(position.y), abs(position.z))));
+  if (!GROUND_START_BELOW) {
+    // The pixel shows ground, so the camera's ray goes on to the traced ground: solid shapes alone (a blade between the two is
+    // not what the pixel shows), no further than twice the way to the plane of the triangle below (past a crest it would land on
+    // another hill). A wall's foot, a rock or nothing there: straight below.
     ray.Origin = position.xyz;
     ray.Direction = -to_camera;
-    ray.TMax = 1.e4f;
-    SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) onward;
-    onward.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE | GRASS, ray);
-    while (onward.Proceed()) {
-      if (CANDIDATE_PASSES(onward)) onward.CommitNonOpaqueTriangleHit();
+    ray.TMax = 2.f * dot(position.xyz - corners[0], normal) / max(dot(to_camera, normal), 1.e-4f);
+    SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) onward;
+    onward.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE & ~LEAVES, ray);
+    onward.Proceed();
+    if (onward.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+      const uint onward_record = onward.CommittedInstanceID() + onward.CommittedGeometryIndex();
+      const SurfacePoint met = HitSurfacePoint(onward_record, onward.CommittedPrimitiveIndex(), onward.CommittedTriangleBarycentrics(),
+                                               onward.CommittedObjectToWorld3x4(), ray.Direction);
+      if (onward_record == query.CommittedInstanceID() + query.CommittedGeometryIndex() || met.face_normal.y > 0.7f) {
+        start = LeavingOrigin(met.position, met.face_normal, met.error_scale);
+      }
     }
-    if (onward.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return position;
-    const SurfacePoint met = HitSurfacePoint(onward.CommittedInstanceID() + onward.CommittedGeometryIndex(), onward.CommittedPrimitiveIndex(),
-                                             onward.CommittedTriangleBarycentrics(), onward.CommittedObjectToWorld3x4(), ray.Direction);
-    start = LeavingOrigin(met.position, met.face_normal, met.error_scale);
   }
 #if defined(MUTANT_GROUND_START_RAISED)
   start = 2.f * position.xyz - start;

@@ -37,7 +37,10 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float4 position = float4(surface.position, surface.depth);
   const float3 normal = SurfaceNormal(int2(id.xy), position);
   const float4 start_place = StartPlace(position);
-  const float3 offset = f16tof32(f32tof16(StartPast(RayOrigin(start_place, normal, Planar(int2(id.xy), position, normal)), start_place) - position.xyz));
+  const float3 start = StartPast(RayOrigin(start_place, normal, Planar(int2(id.xy), position, normal)), start_place);
+  // On drawn ground the offset is metres (StartPlace) and its rounding past LeavingOrigin's step: that far off along the normal first.
+  const float rounding = (start_place.w < 0.f) ? length(start - position.xyz) * (1.f / 1024.f) : 0.f;
+  const float3 offset = f16tof32(f32tof16(start + normal * rounding - position.xyz));
   di_origin[DiParity()][id.xy] = float4(offset, 0.f);
   surface.origin = position.xyz + offset;
   RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_INITIAL));

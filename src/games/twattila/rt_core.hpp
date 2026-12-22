@@ -581,7 +581,7 @@ struct Host {
   // 1: as in a battle).
   float campaign_metre = 1.f;
   // The game lifts the ground it draws away from the camera and its captures leave that out (Attila's rt_capture_terrain_*):
-  // rt_positions tells the helper, whose rays start on the captured ground (dlaa_helper/rt_scene.hlsli StartPlace).
+  // rt_positions tells the helper, whose rays start on the captured ground (dlaa_helper/rt_start_place.hlsli).
   bool ground_lifted = false;
   // Pixel shaders (sorted) that discard by their instance's fade, and the row (0: off) that leaves such instances out of the
   // rays (SceneShader::faded_rows_shader). Null: no such rule.
