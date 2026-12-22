@@ -1,5 +1,5 @@
-// pointlightsmoothfalloff slm (D96A8DC3, VS D2A0FF23: a light an instance, POSITION1 its colour, POSITION2 its place and
-// reach): the game's, x the light's traced visibility (Torch and Fire Shadows: twattila/rt_scene.hpp InstallPointLights,
+// pointlightsmoothfalloff (D96A8DC3) and, with POINT_LIGHT_LINEAR, pointlightlinearfalloff (9DD90B27: the falloff not squared,
+// their only difference) slm, VS D2A0FF23 (a light an instance, POSITION1 its colour, POSITION2 its place and reach): the game's, x the light's traced visibility (Torch and Fire Shadows: twattila/rt_scene.hpp InstallPointLights,
 // twattila/rt_local_lights.hlsli). Runs only with the rays' mask bound (addon.cpp PointLightRays); otherwise the game's
 // own bytes do.
 #include "../../twattila/render_scale.hlsli"
@@ -93,7 +93,9 @@ void main(
   r0.z = sqrt(r0.z);
   r0.z = saturate(r0.z / v3.w);
   r0.z = 1 + -r0.z;
+#ifndef POINT_LIGHT_LINEAR
   r0.z = r0.z * r0.z;
+#endif
   r3.xyz = r2.xyz * r1.www;
   r4.xyz = gbuffer_channel_1_texture.Load(r0.xyw).xyz;
   r4.xy = r4.xy * float2(3.14159274,6.28318548) + float2(-1.57079637,-3.14159274);

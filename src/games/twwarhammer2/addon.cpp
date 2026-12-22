@@ -397,10 +397,11 @@ struct RaysShader {
   }
 };
 
-// Torch and Fire Shadows (twattila/rt_scene.hpp InstallPointLights, rt_local_lights.hlsli): the point lights' shader x each
-// light's traced visibility (shaders/pointlight00), the rays' mask at t42. Every trace of the data run drew its point lights
-// with this one shader (VS D2A0FF23).
+// Torch and Fire Shadows (twattila/rt_scene.hpp InstallPointLights, rt_local_lights.hlsli): the point lights' shaders x each
+// light's traced visibility (shaders/pointlight00, 01), the rays' mask at t42. Of the dump's point lights the traces draw these
+// two (VS D2A0FF23): the smooth falloff, and the linear one in every campaign trace (60 lights a draw).
 using PointLightRays = RaysShader<0xD96A8DC3, 42>;
+using LinearPointLightRays = RaysShader<0x9DD90B27, 42>;
 // The spot lights the same (shaders/spotlight00-01: spotlight F550D451, gobospotlight 0764179D, VS 5E0BC81E), their surface
 // light only (the light shaft stays the game's). Their instances (ATN's 2026-11-14 siege traces, FrameTraceReads: 26 lights
 // 22-1000 m, stride 76): POSITION1 the place with POSITION2.x the range after it, POSITION4 the colour (its w the cone's
@@ -790,6 +791,7 @@ void BuildRuntimeData() {
   };
   // The point and spot lights' and the fog's shaders: ours only while the rays are bound (RaysShader above).
   PointLightRays::Take(&custom_shaders);
+  LinearPointLightRays::Take(&custom_shaders);
   SpotLightRays::Take(&custom_shaders);
   GoboSpotLightRays::Take(&custom_shaders);
   FogRays::Take(&custom_shaders);
@@ -2981,13 +2983,17 @@ bool AttachAddon() {
   rt_host.rewrite_guides = twattila::anti_aliasing::RewriteSunGuides;
   twattila::rt_scene::Install(SCENE_SHADERS, {}, rt_host);
   twattila::rt_scene::InstallCutOutMasks(CUT_OUT_MASKS);
-  // Torch and Fire Shadows: the point lights (one instanced draw a frame, VS D2A0FF23 with PS D96A8DC3; its instances
+  // Torch and Fire Shadows: the point lights (one instanced draw each, VS D2A0FF23 with PS D96A8DC3 or 9DD90B27; its instances
   // POSITION1 the colour, POSITION2 the place and reach: FrameTraceReads in the data run's B, 131 lights at 25 m), then
   // ours over the game's shader while their rays are bound (PointLightRays). Fog Shadows the same way (FogRays).
-  twattila::rt_scene::InstallPointLights(std::array<uint32_t, 1>{PointLightRays::SHADER});
+  twattila::rt_scene::InstallPointLights(std::array<uint32_t, 2>{PointLightRays::SHADER, LinearPointLightRays::SHADER});
+  twattila::rt_scene::InstallLinearFalloff(std::array<uint32_t, 1>{LinearPointLightRays::SHADER});
   renodx::utils::command_action::Register(
       PointLightRays::OnDraw, {.shader_hash = PointLightRays::SHADER, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  renodx::utils::command_action::Register(
+      LinearPointLightRays::OnDraw, {.shader_hash = LinearPointLightRays::SHADER, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   reshade::register_event<reshade::addon_event::destroy_device>(PointLightRays::OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(LinearPointLightRays::OnDestroyDevice);
   twattila::rt_scene::InstallPointLights(std::array<uint32_t, 2>{SpotLightRays::SHADER, GoboSpotLightRays::SHADER},
                                          twattila::rt_scene::internal::NO_LIGHT_CONSTANTS, &SPOT_LIGHTS);
   renodx::utils::command_action::Register(
@@ -3108,6 +3114,7 @@ void DetachAddon() {
   twwarhammer2::dead_units::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(frame_copy::OnDestroyDevice);
   renodx::utils::command_action::Unregister(PointLightRays::OnDraw);
+  renodx::utils::command_action::Unregister(LinearPointLightRays::OnDraw);
   renodx::utils::command_action::Unregister(SpotLightRays::OnDraw);
   renodx::utils::command_action::Unregister(GoboSpotLightRays::OnDraw);
   renodx::utils::command_action::Unregister(FogRays::OnDraw);
@@ -3118,6 +3125,8 @@ void DetachAddon() {
   twwarhammer2::sun_ambient::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(PointLightRays::OnDestroyDevice);
   PointLightRays::OnDestroyDevice(nullptr);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(LinearPointLightRays::OnDestroyDevice);
+  LinearPointLightRays::OnDestroyDevice(nullptr);
   reshade::unregister_event<reshade::addon_event::destroy_device>(SpotLightRays::OnDestroyDevice);
   SpotLightRays::OnDestroyDevice(nullptr);
   reshade::unregister_event<reshade::addon_event::destroy_device>(GoboSpotLightRays::OnDestroyDevice);
