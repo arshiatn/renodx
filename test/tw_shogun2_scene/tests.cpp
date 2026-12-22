@@ -1,0 +1,501 @@
+// Shogun 2's add-on headers (ray_tracing.hpp, object_velocity.hpp) on the GPU with the game's own shaders (their csos).
+// 1. Motion (TestMotion): the shaders of moving things that write no velocity of their own, ships' 0x3E7B4490, banner plates'
+//    0xE093C89F, burning ones' 0xE872F033, are in MOTION_SHADERS, and their motion shader, through the game's input layout, puts every
+//    corner (random, w too) where the game's does (SV_Position, bit for bit: the merge compares depths), its two clip positions the
+//    corner's world through both cameras (1e-5 of the terms' sum). CONTROL: 0x41913E64's motion shader on 0xE872F033's corners (their
+//    w) is apart.
+// 2. The rays' scene (TestScene): Install's own init_pipeline handlers classify the shaders, then SceneDraw takes each draw as listed:
+//    soldiers and horses every frame, ropes whole and every frame, models in the shroud whole, leaves / grass / campaign trees with
+//    their own cut-off, the others with the helper's; both far tree card sets facing the sun; the campaign's flags in a shadow map
+//    through their out-of-view capture, in the main view's own depth-only draws not at all.
+// 3. The traced sun for every reader of the game's shadow mask (TestSunMask): OnSunDraw and its finalize callback with made traced
+//    values, 3840 x 2160 with 2560 x 1440 rendered: the mask then holds what the sun light draw itself takes (shaders/rt_sun.hlsli
+//    RtSunVisibility: the traced sun, or with Rays Replace Shadow Maps off the darker of the two) at every render pixel, nothing
+//    outside; once a frame; untouched without a trace this frame, with Sun Shadows off and for a mask the game can't write either.
+// The D3D11 debug layer (where installed) stays silent.
+// tests.exe <the game's csos>
+#include <windows.h>
+
+#include <d3d11_1.h>
+#include <d3d11sdklayers.h>
+#include <d3d11shader.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+#include <random>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "test/tw_device.hpp"
+#include "test/tw_particle_history/mock_reshade.hpp"
+
+#include "src/games/twshogun2completeedition/object_velocity.hpp"
+#include "src/games/twshogun2completeedition/ray_tracing.hpp"
+
+using Microsoft::WRL::ComPtr;
+using api_event = reshade::addon_event;
+namespace action = renodx::utils::command_action;
+namespace core = twattila::rt_scene::internal;
+namespace rays = twshogun2::ray_tracing;
+using twattila::dlaa_bridge::bridge;
+using twattila::rt_scene::SceneShader;
+
+// ---- ReShade: the exports the add-on's headers call and the event lists they register in.
+static std::array<std::vector<void*>, 512> event_lists;
+extern "C" __declspec(dllexport) const char* const NAME = "Shogun 2 scene test";
+extern "C" {
+__declspec(dllexport) bool ReShadeRegisterAddon(void*, uint32_t) { return true; }
+__declspec(dllexport) void ReShadeUnregisterAddon(void*) {}
+__declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("  log: %s\n", message); }
+__declspec(dllexport) bool ReShadeGetConfigValue(void*, void*, const char*, const char*, char*, size_t*) { return false; }
+__declspec(dllexport) void ReShadeSetConfigValue(void*, void*, const char*, const char*, const char*) {}
+__declspec(dllexport) void ReShadeRegisterEvent(api_event event, void* callback) { event_lists[static_cast<size_t>(event)].push_back(callback); }
+__declspec(dllexport) void ReShadeRegisterEventForAddon(void*, api_event event, void* callback) { ReShadeRegisterEvent(event, callback); }
+__declspec(dllexport) void ReShadeUnregisterEvent(api_event event, void* callback) { std::erase(event_lists[static_cast<size_t>(event)], callback); }
+__declspec(dllexport) void ReShadeUnregisterEventForAddon(void*, api_event event, void* callback) { ReShadeUnregisterEvent(event, callback); }
+}
+
+namespace {
+
+constexpr UINT WIDTH = 3840;
+constexpr UINT HEIGHT = 2160;
+constexpr std::array<UINT, 2> RENDER = {2560, 1440};
+
+int failures = 0;
+std::string folder;
+ComPtr<ID3D11Device> device;
+ComPtr<ID3D11DeviceContext> context;
+mock::Device mock_device;
+mock::CommandList mock_list;
+
+void Check(bool passed, const char* format, ...) {
+  std::printf("%s ", passed ? "PASS" : "FAIL");
+  va_list arguments;
+  va_start(arguments, format);
+  std::vprintf(format, arguments);
+  va_end(arguments);
+  std::printf("\n");
+  failures += passed ? 0 : 1;
+}
+
+std::vector<uint8_t> GameCode(const char* name, const char* stage) {
+  std::ifstream file(folder + "/0x" + name + "." + stage + "_5_0.cso", std::ios::binary);
+  std::vector<uint8_t> code((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  if (code.empty()) {
+    std::printf("FAIL setup: no 0x%s.%s_5_0.cso\n", name, stage);
+    std::exit(2);
+  }
+  return code;
+}
+
+ComPtr<ID3D11Buffer> Buffer(const void* data, UINT bytes, UINT bind) {
+  const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = bind};
+  const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = data};
+  ComPtr<ID3D11Buffer> buffer;
+  device->CreateBuffer(&desc, (data != nullptr) ? &initial : nullptr, buffer.GetAddressOf());
+  return buffer;
+}
+
+ComPtr<ID3D11Texture2D> Texture(UINT width, UINT height, DXGI_FORMAT format, UINT bind, const void* data = nullptr, UINT pitch = 0) {
+  const D3D11_TEXTURE2D_DESC desc = {
+      .Width = width, .Height = height, .MipLevels = 1, .ArraySize = 1, .Format = format, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = bind};
+  const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = data, .SysMemPitch = pitch};
+  ComPtr<ID3D11Texture2D> texture;
+  device->CreateTexture2D(&desc, (data != nullptr) ? &initial : nullptr, texture.GetAddressOf());
+  return texture;
+}
+
+ComPtr<ID3D11ShaderResourceView> View(ID3D11Resource* resource) {
+  ComPtr<ID3D11ShaderResourceView> view;
+  device->CreateShaderResourceView(resource, nullptr, view.GetAddressOf());
+  return view;
+}
+
+// ---- 1. Motion.
+
+using Corner = std::array<std::array<float, 4>, 16>;  // an input register each
+using Values = std::vector<std::array<float, 4>>;
+
+// `count` outputs of `semantic` of the vertex shader `code` for each of `corners` (one behind the other), streamed out; the input
+// layout made from the game's vertex shader `layout_code`.
+Values StreamOut(std::span<const uint8_t> code, std::span<const uint8_t> layout_code, const char* semantic, UINT count, const std::vector<Corner>& corners,
+                 ID3D11Buffer* camera, ID3D11Buffer* motion) {
+  ComPtr<ID3D11ShaderReflection> reflection;
+  D3DReflect(layout_code.data(), layout_code.size(), IID_PPV_ARGS(reflection.GetAddressOf()));
+  D3D11_SHADER_DESC shader_desc = {};
+  reflection->GetDesc(&shader_desc);
+  std::vector<D3D11_INPUT_ELEMENT_DESC> elements;
+  for (UINT index = 0; index < shader_desc.InputParameters; ++index) {
+    D3D11_SIGNATURE_PARAMETER_DESC input = {};
+    reflection->GetInputParameterDesc(index, &input);
+    elements.push_back({input.SemanticName, input.SemanticIndex, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, input.Register * 16, D3D11_INPUT_PER_VERTEX_DATA, 0});
+  }
+  std::vector<D3D11_SO_DECLARATION_ENTRY> entries;
+  for (UINT index = 0; index < count; ++index) entries.push_back({.SemanticName = semantic, .SemanticIndex = index, .ComponentCount = 4});
+  const UINT stride = count * 16;
+  const auto corner_count = static_cast<UINT>(corners.size());
+  ComPtr<ID3D11InputLayout> layout;
+  ComPtr<ID3D11VertexShader> vertex_shader;
+  ComPtr<ID3D11GeometryShader> stream;
+  Values result(corners.size() * count);
+  if (FAILED(device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), layout_code.data(), layout_code.size(), layout.GetAddressOf()))
+      || FAILED(device->CreateVertexShader(code.data(), code.size(), nullptr, vertex_shader.GetAddressOf()))
+      || FAILED(device->CreateGeometryShaderWithStreamOutput(code.data(), code.size(), entries.data(), count, &stride, 1, D3D11_SO_NO_RASTERIZED_STREAM,
+                                                             nullptr, stream.GetAddressOf()))) {
+    Check(false, "motion: a shader's stream output (%s)", semantic);
+    return result;
+  }
+  const auto vertices = Buffer(corners.data(), corner_count * static_cast<UINT>(sizeof(Corner)), D3D11_BIND_VERTEX_BUFFER);
+  const auto out = Buffer(nullptr, corner_count * stride, D3D11_BIND_STREAM_OUTPUT);
+  const UINT vertex_stride = sizeof(Corner);
+  const UINT offset = 0;
+  context->IASetInputLayout(layout.Get());
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
+  context->IASetVertexBuffers(0, 1, vertices.GetAddressOf(), &vertex_stride, &offset);
+  context->VSSetShader(vertex_shader.Get(), nullptr, 0);
+  const std::array<ID3D11Buffer*, 5> constants = {camera, camera, camera, camera, camera};  // the wind's and scales' too: any values
+  context->VSSetConstantBuffers(0, static_cast<UINT>(constants.size()), constants.data());
+  context->VSSetConstantBuffers(12, 1, &motion);
+  context->GSSetShader(stream.Get(), nullptr, 0);
+  context->SOSetTargets(1, out.GetAddressOf(), &offset);
+  context->Draw(corner_count, 0);
+  context->ClearState();
+  const D3D11_BUFFER_DESC staging_desc = {.ByteWidth = corner_count * stride, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+  ComPtr<ID3D11Buffer> staging;
+  device->CreateBuffer(&staging_desc, nullptr, staging.GetAddressOf());
+  context->CopyResource(staging.Get(), out.Get());
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+  std::memcpy(result.data(), mapped.pData, staging_desc.ByteWidth);
+  context->Unmap(staging.Get(), 0);
+  return result;
+}
+
+size_t Apart(const Values& values, const Values& others) {
+  size_t apart = 0;
+  for (size_t index = 0; index < values.size(); ++index) apart += (std::memcmp(&values[index], &others[index], 16) != 0) ? 1 : 0;
+  return apart;
+}
+
+void TestMotion() {
+  std::mt19937 random(7);
+  std::uniform_real_distribution<float> spread(-1.f, 1.f);
+  std::array<float, 256 * 4> camera = {};
+  for (auto& value : camera) value = spread(random);
+  twattila::object_motion::MotionConstants motion;
+  for (auto& value : motion.current) value = spread(random);
+  for (auto& value : motion.previous) value = spread(random);
+  const auto camera_buffer = Buffer(camera.data(), sizeof(camera), D3D11_BIND_CONSTANT_BUFFER);
+  const auto motion_buffer = Buffer(&motion, sizeof(motion), D3D11_BIND_CONSTANT_BUFFER);
+  std::vector<Corner> corners(3000);
+  for (auto& corner : corners) {
+    for (auto& input : corner) input = {spread(random), spread(random), spread(random), spread(random)};
+    for (int row = 0; row < 3; ++row) corner[6 + row][3] *= 200.f;  // the object's place
+  }
+  const auto& table = twshogun2::object_velocity::internal::MOTION_SHADERS;
+  const auto common = std::ranges::find(table, 0x41913E64u, &twattila::object_motion::MotionShader::hash);
+  for (const char* name : {"41913E64", "3E7B4490", "E093C89F", "E872F033"}) {
+    const auto entry = std::ranges::find(table, static_cast<uint32_t>(std::stoul(name, nullptr, 16)), &twattila::object_motion::MotionShader::hash);
+    if (entry == table.end()) {
+      Check(false, "motion: 0x%s has no motion shader", name);
+      continue;
+    }
+    const bool burning = std::strcmp(name, "E872F033") == 0;
+    const auto game = GameCode(name, "vs");
+    const auto game_place = StreamOut(game, game, "SV_Position", 1, corners, camera_buffer.Get(), nullptr);
+    const auto place = StreamOut(entry->motion_shader, game, "SV_Position", 1, corners, camera_buffer.Get(), motion_buffer.Get());
+    const auto clips = StreamOut(entry->motion_shader, game, "TEXCOORD", 2, corners, camera_buffer.Get(), motion_buffer.Get());
+    size_t clips_apart = 0;
+    float reach = 0.f;
+    for (size_t index = 0; index < corners.size(); ++index) {
+      const auto& corner = corners[index];
+      const std::array<float, 4> local = {corner[0][0], corner[0][1], corner[0][2], burning ? corner[0][3] : 1.f};
+      std::array<float, 4> world = {0.f, 0.f, 0.f, local[3]};
+      std::array<float, 4> world_size = {0.f, 0.f, 0.f, std::fabs(local[3])};
+      for (int row = 0; row < 3; ++row) {
+        for (int column = 0; column < 4; ++column) {
+          world[row] += corner[6 + row][column] * local[column];
+          world_size[row] += std::fabs(corner[6 + row][column] * local[column]);
+        }
+      }
+      for (const auto& [rows, clip] : {std::pair(&motion.current, &clips[index * 2]), std::pair(&motion.previous, &clips[(index * 2) + 1])}) {
+        for (int row = 0; row < 4; ++row) {
+          float expected = 0.f;
+          float size = 0.f;
+          for (int column = 0; column < 4; ++column) {
+            expected += (*rows)[(row * 4) + column] * world[column];
+            size += std::fabs((*rows)[(row * 4) + column]) * world_size[column];
+          }
+          clips_apart += (std::fabs((*clip)[row] - expected) <= 1e-5f * size) ? 0 : 1;
+        }
+      }
+      reach = std::max(reach, std::fabs(game_place[index][0]));
+    }
+    const size_t apart = Apart(place, game_place);
+    Check(apart == 0 && clips_apart == 0 && reach > 1.f, "motion: 0x%s: %zu of %zu corners not where the game's are, %zu clip values wrong", name, apart,
+          corners.size(), clips_apart);
+    if (!burning) continue;
+    const size_t control = Apart(StreamOut(common->motion_shader, game, "SV_Position", 1, corners, camera_buffer.Get(), motion_buffer.Get()), game_place);
+    Check(control > corners.size() / 2, "CONTROL motion: 0x41913E64's motion shader on burning corners: %zu not where the game's are", control);
+  }
+}
+
+// ---- 2. The rays' scene.
+
+void InitPipeline(const std::vector<uint8_t>& code, reshade::api::pipeline_subobject_type type, void* shader) {
+  reshade::api::shader_desc desc = {.code = code.data(), .code_size = code.size()};
+  const reshade::api::pipeline_subobject subobject = {type, 1, &desc};
+  const std::vector<void*> handlers = event_lists[static_cast<size_t>(api_event::init_pipeline)];
+  for (void* handler : handlers) {
+    reinterpret_cast<reshade::addon_event_traits<api_event::init_pipeline>::decl>(handler)(
+        &mock_device, reshade::api::pipeline_layout{0}, 1u, &subobject, reshade::api::pipeline{reinterpret_cast<uint64_t>(shader)});
+  }
+}
+
+struct SceneCase {
+  const char* name;
+  const char* vertex_shader;
+  const char* pixel_shader;
+  bool taken = true;
+  bool foliage = false;
+  bool dynamic = false;
+  bool own_cutoff = false;
+  bool card = false;        // its capture version, facing the sun
+  int targets = 3;          // G-buffer targets bound (0: a depth alone)
+  UINT depth_size = WIDTH;  // its depth's width
+  bool out_of_view = false;
+};
+
+constexpr auto SCENE_CASES = std::to_array<SceneCase>({
+    {.name = "soldiers", .vertex_shader = "F4247819", .pixel_shader = "82ADE3FD", .foliage = true, .dynamic = true},
+    {.name = "soldiers with blood", .vertex_shader = "50B8726E", .pixel_shader = "2DC21B04", .foliage = true, .dynamic = true},
+    {.name = "soldiers without the animation map", .vertex_shader = "EBF55FDB", .pixel_shader = "E4F92A92", .foliage = true, .dynamic = true},
+    {.name = "the same with blood", .vertex_shader = "AD51E3F1", .pixel_shader = "740DD2DF", .foliage = true, .dynamic = true},
+    {.name = "ropes", .vertex_shader = "AAEF741B", .pixel_shader = "B1EA6CC7", .dynamic = true},
+    {.name = "models in the shroud", .vertex_shader = "41913E64", .pixel_shader = "DA00B8BA"},
+    {.name = "models with symbols", .vertex_shader = "FDDE447A", .pixel_shader = "71813898"},
+    {.name = "ships", .vertex_shader = "3E7B4490", .pixel_shader = "6312754C"},
+    {.name = "leaves", .vertex_shader = "F04F45BE", .pixel_shader = "09117812", .foliage = true, .own_cutoff = true},
+    {.name = "grass", .vertex_shader = "B7A0270E", .pixel_shader = "8A716BD4", .foliage = true, .own_cutoff = true},
+    {.name = "campaign trees", .vertex_shader = "BBB96766", .pixel_shader = "7E28C38F", .foliage = true, .own_cutoff = true},
+    {.name = "cloth", .vertex_shader = "BDFF60D4", .pixel_shader = "0FBCC65A", .foliage = true},
+    {.name = "sprite soldiers", .vertex_shader = "03FB2979", .pixel_shader = "F2EA92DF", .foliage = true, .dynamic = true, .card = true},
+    {.name = "models with a cut-out", .vertex_shader = "41913E64", .pixel_shader = "AECABA3F", .foliage = true},
+    {.name = "far trees", .vertex_shader = "FAAE535B", .pixel_shader = "7D0C2424", .foliage = true, .dynamic = true, .card = true},
+    {.name = "far trees, the other cards", .vertex_shader = "4B0E8CE6", .pixel_shader = "7D0C2424", .foliage = true, .dynamic = true, .card = true},
+    {.name = "campaign flags", .vertex_shader = "40E181C2", .pixel_shader = "4503BAA2", .foliage = true},
+    {.name = "campaign flags in a shadow map", .vertex_shader = "40E181C2", .pixel_shader = "4503BAA2", .foliage = true, .dynamic = true, .targets = 0,
+     .depth_size = 4096, .out_of_view = true},
+    {.name = "campaign flags in the view's depth alone", .vertex_shader = "40E181C2", .pixel_shader = "4503BAA2", .taken = false, .targets = 0},
+    {.name = "ropes in a shadow map", .vertex_shader = "AAEF741B", .pixel_shader = "B1EA6CC7", .taken = false, .targets = 0, .depth_size = 4096},
+    {.name = "a G-buffer of another size", .vertex_shader = "41913E64", .pixel_shader = "DA00B8BA", .taken = false, .depth_size = 4096},
+    {.name = "one target alone", .vertex_shader = "41913E64", .pixel_shader = "DA00B8BA", .taken = false, .targets = 1},
+});
+
+void TestScene() {
+  constexpr float OWN_CUTOFF = 50.f / 255.f;  // the leaves' pixel shader's
+  Check(std::fabs(core::leaf_cutoff - OWN_CUTOFF) < 1e-6f, "scene: the bridge's leaf cut-off %.4f (the leaves' own %.4f)", core::leaf_cutoff, OWN_CUTOFF);
+  // The bridge as it stands with the ray tracing on, without its helper: PrepareBridge finds it made.
+  bridge.started = true;
+  device.As(&bridge.device);
+  bridge.width = WIDTH;
+  bridge.height = HEIGHT;
+  bridge.ray_tracing = true;
+  twshogun2::upscaling::SetUse({.ray_tracing = true});
+  if (!twshogun2::upscaling::PrepareBridge(device.Get(), WIDTH, HEIGHT)) {
+    Check(false, "scene: the made bridge is not taken");
+    return;
+  }
+  rays::internal::state.depth_size = {WIDTH, HEIGHT};
+  rays::internal::state.settings.sprite_shadows = true;
+  for (const auto& scene_case : SCENE_CASES) {
+    const auto vertex_code = GameCode(scene_case.vertex_shader, "vs");
+    const auto pixel_code = GameCode(scene_case.pixel_shader, "ps");
+    ComPtr<ID3D11VertexShader> vertex_shader;
+    ComPtr<ID3D11PixelShader> pixel_shader;
+    device->CreateVertexShader(vertex_code.data(), vertex_code.size(), nullptr, vertex_shader.GetAddressOf());
+    device->CreatePixelShader(pixel_code.data(), pixel_code.size(), nullptr, pixel_shader.GetAddressOf());
+    InitPipeline(vertex_code, reshade::api::pipeline_subobject_type::vertex_shader, vertex_shader.Get());
+    InitPipeline(pixel_code, reshade::api::pipeline_subobject_type::pixel_shader, pixel_shader.Get());
+    const UINT depth_height = (scene_case.depth_size == WIDTH) ? HEIGHT : scene_case.depth_size;
+    ComPtr<ID3D11DepthStencilView> depth_view;
+    device->CreateDepthStencilView(Texture(scene_case.depth_size, depth_height, DXGI_FORMAT_D32_FLOAT, D3D11_BIND_DEPTH_STENCIL).Get(), nullptr,
+                                   depth_view.GetAddressOf());
+    std::array<ComPtr<ID3D11RenderTargetView>, 3> targets;
+    std::array<ID3D11RenderTargetView*, 3> bound = {};
+    for (int target = 0; target < scene_case.targets; ++target) {
+      device->CreateRenderTargetView(Texture(scene_case.depth_size, depth_height, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET).Get(), nullptr,
+                                     targets[target].GetAddressOf());
+      bound[target] = targets[target].Get();
+    }
+    context->VSSetShader(vertex_shader.Get(), nullptr, 0);
+    context->PSSetShader(pixel_shader.Get(), nullptr, 0);
+    context->OMSetRenderTargets(static_cast<UINT>(scene_case.targets), bound.data(), depth_view.Get());
+    SceneShader shader = {.hash = static_cast<uint32_t>(std::stoul(scene_case.vertex_shader, nullptr, 16))};
+    const bool taken = rays::HOST.scene_draw(context.Get(), &shader);
+    context->ClearState();
+    if (!scene_case.taken) {
+      Check(!taken, "scene: %s: %s", scene_case.name, taken ? "taken" : "left out");
+      continue;
+    }
+    Check(taken && shader.foliage == scene_case.foliage && shader.dynamic == scene_case.dynamic
+              && std::fabs(shader.alpha_cutoff - (scene_case.own_cutoff ? OWN_CUTOFF : 0.f)) < 1e-6f && shader.sun_facing == scene_case.card
+              && shader.capture_shader.empty() == !(scene_case.card || scene_case.out_of_view)
+              && shader.cascade_keep.empty() == !scene_case.out_of_view && shader.cascade_world == scene_case.out_of_view,
+          "scene: %s: %s, %s, %s, cut-off %.4f, %s, %s", scene_case.name, taken ? "in" : "LEFT OUT", shader.foliage ? "masked" : "whole",
+          shader.dynamic ? "every frame" : "once", shader.alpha_cutoff, shader.sun_facing ? "facing the sun" : "as drawn",
+          shader.cascade_keep.empty() ? "in view" : "out of view");
+  }
+}
+
+// ---- 3. The traced sun in the game's shadow mask.
+
+std::vector<uint8_t> Read(ID3D11Texture2D* texture) {
+  D3D11_TEXTURE2D_DESC desc = {};
+  texture->GetDesc(&desc);
+  desc.Usage = D3D11_USAGE_STAGING;
+  desc.BindFlags = 0;
+  desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  ComPtr<ID3D11Texture2D> staging;
+  device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf());
+  context->CopyResource(staging.Get(), texture);
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+  std::vector<uint8_t> texels(size_t{desc.Width} * desc.Height);
+  for (UINT row = 0; row < desc.Height; ++row) {
+    std::memcpy(texels.data() + (size_t{row} * desc.Width), static_cast<const uint8_t*>(mapped.pData) + (size_t{row} * mapped.RowPitch), desc.Width);
+  }
+  context->Unmap(staging.Get(), 0);
+  return texels;
+}
+
+struct MaskCase {
+  const char* name;
+  bool alone = true;        // Rays Replace Shadow Maps
+  bool sun_shadows = true;  // Ray-Traced Sun Shadows
+  bool traced = true;       // this frame's trace made
+  bool same_frame = false;  // a second sun draw of the last case's frame
+  UINT bind = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+  bool written = true;
+};
+
+constexpr auto MASK_CASES = std::to_array<MaskCase>({
+    {.name = "Rays Replace Shadow Maps on"},
+    {.name = "a second sun light draw of that frame", .same_frame = true, .written = false},
+    {.name = "Rays Replace Shadow Maps off", .alone = false},
+    {.name = "no trace this frame", .traced = false, .written = false},
+    {.name = "Sun Shadows off", .sun_shadows = false, .written = false},
+    {.name = "a mask without a writable view", .bind = D3D11_BIND_SHADER_RESOURCE, .written = false},
+    {.name = "on again"},
+});
+
+void TestSunMask() {
+  std::mt19937 random(11);
+  std::vector<uint8_t> game(size_t{WIDTH} * HEIGHT);
+  std::vector<uint8_t> traced(game.size());
+  for (auto& value : game) value = static_cast<uint8_t>(random());
+  for (auto& value : traced) value = static_cast<uint8_t>(random());
+  const std::array<float, 44 * 4> camera = {};
+  const auto camera_buffer = Buffer(camera.data(), sizeof(camera), D3D11_BIND_CONSTANT_BUFFER);
+  const auto depth_view = View(Texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, D3D11_BIND_SHADER_RESOURCE).Get());
+  bridge.rt_visibility.srv = View(Texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, D3D11_BIND_SHADER_RESOURCE, traced.data(), WIDTH).Get());
+  auto& state = rays::internal::state;
+  state.render_size = RENDER;
+  for (const size_t draw_index : {size_t{0}, size_t{2}}) {
+    const auto& draw = rays::SUN_DRAWS[draw_index];
+    for (const auto& mask_case : MASK_CASES) {
+      const auto mask = Texture(WIDTH, HEIGHT, DXGI_FORMAT_R8_UNORM, mask_case.bind, game.data(), WIDTH);
+      const auto mask_view = View(mask.Get());
+      if (!mask_case.same_frame) {
+        ++state.frame;
+        ++core::runtime.frame;
+      }
+      core::runtime.traced_frame = mask_case.traced ? core::runtime.frame : UINT64_MAX;
+      core::runtime.settings.sun_shadows = mask_case.sun_shadows;
+      state.settings.sun_shadows = mask_case.sun_shadows;
+      rays::sun_replaces_maps = mask_case.alone;
+      context->ClearState();
+      context->PSSetShaderResources(draw.gbuffer_slot + 3, 1, depth_view.GetAddressOf());
+      context->PSSetShaderResources(draw.gbuffer_slot + 4, 1, mask_view.GetAddressOf());
+      context->PSSetConstantBuffers(draw.camera_slot, 1, camera_buffer.GetAddressOf());
+      action::CommandContext<action::DrawArguments> command = {.cmd_list = &mock_list, .arguments = {.vertex_count = 4, .instance_count = 1}};
+      command.callback_data = &draw;
+      if (const auto result = rays::internal::OnSunDraw(command); result.finalize_callback != nullptr) result.finalize_callback(command, nullptr);
+      ComPtr<ID3D11ShaderResourceView> still_bound;
+      context->PSGetShaderResources(draw.gbuffer_slot + 4, 1, still_bound.GetAddressOf());
+      const auto after = Read(mask.Get());
+      size_t apart = 0;
+      size_t outside = 0;
+      for (UINT y = 0; y < HEIGHT; ++y) {
+        for (UINT x = 0; x < WIDTH; ++x) {
+          const size_t pixel = (size_t{y} * WIDTH) + x;
+          const bool rendered = x < RENDER[0] && y < RENDER[1];
+          uint8_t expected = game[pixel];
+          if (rendered && mask_case.written) expected = mask_case.alone ? traced[pixel] : std::min(game[pixel], traced[pixel]);
+          (rendered ? apart : outside) += (after[pixel] != expected) ? 1 : 0;
+        }
+      }
+      Check(apart == 0 && outside == 0 && still_bound == mask_view, "sun mask, sun light draw 0x%08X, %s: %zu of %u render pixels wrong, %zu outside%s",
+            draw.shader_hash, mask_case.name, apart, RENDER[0] * RENDER[1], outside, (still_bound == mask_view) ? "" : ", the game's mask no longer bound");
+    }
+  }
+  context->ClearState();
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc < 2) {
+    std::printf("tests <the game's csos>\n");
+    return 2;
+  }
+  folder = argv[1];
+  HRESULT made = D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, D3D11_CREATE_DEVICE_DEBUG, nullptr, 0, D3D11_SDK_VERSION,
+                                   device.GetAddressOf(), nullptr, context.GetAddressOf());
+  if (FAILED(made)) {
+    std::printf("no debug layer (0x%08lX)\n", made);
+    made = D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr,
+                             context.GetAddressOf());
+  }
+  if (FAILED(made)) return 2;
+  mock_device.native = device;
+  mock_list.owner = &mock_device;
+  mock_list.native = context;
+  rays::Install(true, false);
+  TestMotion();
+  TestScene();
+  TestSunMask();
+  if (ComPtr<ID3D11InfoQueue> messages; SUCCEEDED(device.As(&messages))) {
+    size_t bad = 0;
+    for (UINT64 index = 0; index < messages->GetNumStoredMessages(); ++index) {
+      SIZE_T size = 0;
+      messages->GetMessage(index, nullptr, &size);
+      std::vector<char> storage(size);
+      auto* message = reinterpret_cast<D3D11_MESSAGE*>(storage.data());
+      messages->GetMessage(index, message, &size);
+      if (message->Severity > D3D11_MESSAGE_SEVERITY_WARNING) continue;
+      if (++bad <= 5) std::printf("  debug layer: %s\n", message->pDescription);
+    }
+    Check(bad == 0, "the debug layer: %zu errors and warnings", bad);
+  }
+  if (failures == 0) {
+    std::printf("PASS\n");
+  } else {
+    std::printf("FAILED: %d\n", failures);
+  }
+  // The add-on's globals hold the device: no teardown of theirs without ReShade's unload.
+  std::fflush(stdout);
+  TerminateProcess(GetCurrentProcess(), (failures == 0) ? 0 : 1);
+}

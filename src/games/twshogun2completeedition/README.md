@@ -13,6 +13,13 @@ What a player notices:
 - **Ray-traced sun shadows** now stand in for the game's shadow maps (**Rays replace shadow maps** on by default), and the
   soldiers, trees and objects they need cast them by default. Off: the darker of both, as before.
 - **Ray-traced water reflections** work on the sea (they never started there).
+- With ray-traced sun shadows, roads, blood and other marks on the ground take the traced shadow too (they kept the game's shadow
+  map, also where it had none).
+- In the rays: ropes keep their shadow and follow the ship, soldiers and horses count as moving, objects half in the shroud are whole,
+  leaves and grass cast as full as they look, the campaign map's flags cast from out of view, the second set of far trees faces the sun.
+- **AMD and Intel**: render scale, the RenoDX helper's upscalers and frame generation work with the in-game Anti-Aliasing on FSR as
+  on DLSS (the game offers DLSS on NVIDIA only). A red line in Anti-Aliasing and Upscaling says so while neither runs. Not tried in game yet.
+- DLSS, FSR and XeSS: ships' hulls, banner plates and burning wrecks no longer smear when they move (they told no motion).
 - One missed ray-traced frame no longer flashes: the last frame's ambient occlusion is kept instead of none.
 - **DLSS preset** L by default, as in the other games; NVIDIA's own choice by render scale is in the list, the outdated E is gone.
   A saved K or E is cleared once; the ray rows above too. A saved L or M stays.
@@ -279,7 +286,8 @@ without gamma or Brightness: mid gray about 26 nits. Paper White about 300 match
 ## Verification
 
 Build `renodx-twshogun2completeedition.addon64` (x64). Offline, on the graphics card: `test/tw_shogun2_shaders` (the replaced
-shaders against the game's own, the ray tracing's and DLSS's inputs), `test/tw_shogun2_romer_toe` (the tone mapper),
+shaders against the game's own, the ray tracing's and DLSS's inputs), `test/tw_shogun2_scene` (what the rays' scene takes, the motion
+of ships and wrecks, the traced sun in the game's shadow mask), `test/tw_shogun2_fsr` (the game's FSR taking the way of its DLSS), `test/tw_shogun2_romer_toe` (the tone mapper),
 `test/tw_shogun2_tweaks` (the engine values). In game: ReShade.log names the replaced shaders; Rendering Mode SDR matches the
 game without the mod; then menus, see-through panels, a land battle, a sea battle and the campaign map. Each round's own list
 stands in its section.
@@ -907,7 +915,7 @@ glow meshes, point lights, distortion via Heat Haze) except rigidburning / rigid
 
 - **Upscaler** (the DLSS addon's row, Experimental): the game's DLSS evaluation through renodx-tw-dlaa64.exe
   (upscaling.hpp): newer DLSS, **Ray Reconstruction** with the ray tracing, FSR or XeSS. The game's colour, depth and
-  motion into the helper (upscale_inputs: L, M and RR get the colour's square root), its result into the game's DLSS
+  motion into the helper (upscale_inputs; the light as it is, a square root only with DLSS Square Root), its result into the game's DLSS
   output (upscale_output). Any frame the helper can't, the game's DLSS runs.
 - **Frame generation** and **Reflex** (twattila/frame_generation.hpp, reflex.hpp; the helper presents, its HUD-less
   image after tonemap00 / 01), with either upscaler. Tales' in-process frame generation is gone from the DLSS addon.

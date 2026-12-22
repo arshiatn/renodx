@@ -263,6 +263,7 @@ std::atomic_bool helper_evaluates = false;
 std::atomic<float> dlss_jitter_x = 0.f;
 std::atomic<float> dlss_jitter_y = 0.f;
 uint64_t last_evaluations = 0;              // present thread
+std::atomic_uint32_t frames_without_upscaler = 0;  // presents since the game's DLSS or FSR last ran
 std::array<uint32_t, 2> evaluated_size = {};  // render thread
 
 // Graphics 2 of 2: the game's distances and its shadow map, as the game's x these (their choices' scales).
@@ -1586,9 +1587,13 @@ void BuildRuntimeData() {
   settings.insert(settings.end(), {
       twattila::graphics_page::Note(twattila::graphics_page::FULL_DOWNLOAD_NOTE, aa_section, twattila::graphics_page::WARNING_TINT,
                                     [] { return !twattila::dlaa_bridge::HelperInstalled(); }),
+      // While neither runs (a second without: loading screens and menus say it too).
+      twattila::graphics_page::Note("In-game Anti-Aliasing must be DLSS or FSR for the render scale, DLSS, FSR, XeSS and Frame Generation.",
+                                    aa_section, twattila::graphics_page::WARNING_TINT,
+                                    [] { return frames_without_upscaler.load(std::memory_order_relaxed) >= 60; }),
       choice("RenderScale", &aa_sliders.dlss_mode, 0.f, "Render scale (experimental)", aa_section,
-             "Renders the 3D image smaller and lets DLSS upscale it; the UI stays sharp.\n"
-             "Needs the game's Anti-aliasing on DLSS.",
+             "Renders the 3D image smaller and lets DLSS or FSR upscale it; the UI stays sharp.\n"
+             "Needs the game's Anti-aliasing on DLSS or FSR.",
              {"100% (DLAA, the game's)", "77% (Ultra Quality)", "66.7% (Quality)", "58% (Balanced)", "50% (Performance)",
               "33.3% (Ultra Performance)", "Custom"}),
       // Its value changes only when the slider is let go: every new scale creates the game's DLSS again.
@@ -1692,9 +1697,9 @@ void BuildRuntimeData() {
           .default_value = 0.f,
           .label = "Upscaler (Experimental)",
           .section = aa_section,
-          .tooltip = "The game's DLSS, or the RenoDX helper's (renodx-tw-dlaa64.exe next to the add-on): newer DLSS with\n"
-                     "Ray Reconstruction for the ray tracing, AMD FSR or Intel XeSS. The game's Anti-aliasing on DLSS.",
-          .labels = {"Game's DLSS", "DLSS (RenoDX helper)", "FSR (RenoDX helper)", "XeSS (RenoDX helper)"},
+          .tooltip = "The game's own, or the RenoDX helper's (renodx-tw-dlaa64.exe next to the add-on): newer DLSS with\n"
+                     "Ray Reconstruction for the ray tracing, AMD FSR or Intel XeSS. The game's Anti-aliasing on DLSS or FSR.",
+          .labels = {"Game's DLSS or FSR", "DLSS (RenoDX helper)", "FSR (RenoDX helper)", "XeSS (RenoDX helper)"},
           // Attila's anti-aliasing values: 5 + twattila::dlaa_bridge::UPSCALER_*.
           .parse = [](float value) { return (value >= 1.f) ? value + 4.f : 0.f; },
           .is_visible = helper,
@@ -2629,10 +2634,11 @@ void OnDlssPresent(reshade::api::command_queue* queue, reshade::api::swapchain*,
     twshogun2::tweak_objects::Find(tw::engine_tweaks::ModuleSections(module), engine_options);
   }
   tw::engine_tweaks::Update(twshogun2::engine::ModuleName(), engine_options, nullptr, &engine_values_found, &engine_values_status);
-  // The game's DLSS ran since the last present: jitter for the next frames (off with any other anti-aliasing).
+  // The game's DLSS or FSR ran since the last present: jitter for the next frames (off with any other anti-aliasing).
   const uint64_t evaluations = twshogun2::game_dlss::Evaluations();
   const bool dlss_running = (evaluations != last_evaluations);
   last_evaluations = evaluations;
+  frames_without_upscaler = dlss_running ? 0u : frames_without_upscaler + 1u;
   twshogun2::game_dlss::SetRunning(dlss_running);
   twshogun2::object_velocity::OnPresent(dlss_running);
   if (!dlss_running) {

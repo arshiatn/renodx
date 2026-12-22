@@ -9,14 +9,14 @@
 //    off must differ.
 // 3. upscale_output and its Upscaling Debug View (TestOutput).
 // 4. sss_foliage_depth, Light Through Foliage's depth (TestFoliage).
-// 5-6. rt_capture_tree_billboard and rt_capture_imposter against the game's csos (TestBillboard, TestImposter; their folder third).
+// 5-6. rt_capture_tree_billboard, _3k and rt_capture_imposter against the game's csos (TestBillboard, TestImposter; their folder third).
 // 7. rt_water_plane (TestWaterPlane). 8-9. ocean00-03 and waterplane00-01 against the game's csos (TestWaters).
 // 10. rt_capture / rt_rows_cascade_rigid and _variant against the game's 0xAC25DAB8 / 0x7B067623 / 0x124C85A5 / 0xB0E006EE
 //     (TestPlacedShadow).
 // 11. rt_capture_cascade_cloth / imposter / tree / far_tree / unit through Pharaoh's outside-view geometry shaders against the
 //     game's 0x8A00A1D4 / 0xE3DA20D4 / 0x5851CA62 / 0x6F20485E / 0x30C453EE / 0xA22FA941, sail / rope against 0xA42F9EDE /
-//     0xF7EDF855 / 0x4E3EE717, wind / weighted / grass / far_tree_3k against 0xEDCD8445 / 0x1E0425DE / 0xF6CBD06E / 0x63E273F4
-//     (TestCascadeLeaves).
+//     0xF7EDF855 / 0x4E3EE717, wind / weighted / grass / far_tree_3k / banner against 0xEDCD8445 / 0x1E0425DE / 0xF6CBD06E /
+//     0x63E273F4 / 0x40E181C2 (TestCascadeLeaves).
 // 12. rt_capture_cascade_tree_leaves' fade against the game's leaf shadow pass 0x5851CA62 + 0xA97EF2E0 (TestLeafFade).
 // 13. Coloured Shadows, the rays' AO and (Rays Replace Shadow Maps) sun visibility in place of the game's in
 //     shaders/sunlight00-03 (TestSunTint).
@@ -32,7 +32,8 @@
 // 21. ssrresolve00 against the game's 0xF87ECE85: unbound the game's, the rays' AO in place of the game's, one occlusion on
 //     the environment under Ray-Traced Specular Occlusion, the radiance (t9) unread under the rays' reflections (TestResolve;
 //     the csos' folder third).
-// 22. rt_ambient_into_game (Ray-Traced AO into the game's SSAO target for its other readers) (TestAmbientIntoGame).
+// 22. rt_ambient_into_game (Ray-Traced AO into the game's SSAO target, the traced sun into its shadow mask, for their other readers)
+//     (TestAmbientIntoGame).
 // 23. rt_guides (TestGuides).
 #include <windows.h>
 #include <d3d11.h>
@@ -741,8 +742,11 @@ static ComPtr<ID3D11ShaderResourceView> SunView(const std::array<float, 4>& towa
   return view;
 }
 
-static void TestBillboard(const std::string& games, const std::string& folder) {
-  const auto [game_code, capture] = Shaders(games, folder, "FAAE535B", L"rt_capture_tree_billboard");
+// `faces` 0: the atlas of four views (0xFAAE535B); else that many in a row (0x4B0E8CE6, tree_billboard_constants at b1: c1.w).
+static void TestBillboard(const std::string& games, const std::string& folder, const char* name, const wchar_t* capture_name, float faces) {
+  const auto [game_code, capture] = Shaders(games, folder, name, capture_name);
+  const std::array<float, 8> billboard = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, faces};
+  const auto billboard_buffer = Constants(billboard.data(), sizeof(billboard));
   size_t checked = 0, bad_view = 0, bad_card = 0, far_side_differs = 0;
   bool faded_nan = false;
   for (int sun_way = 0; sun_way < 8; ++sun_way) {
@@ -772,7 +776,7 @@ static void TestBillboard(const std::string& games, const std::string& folder) {
         camera[1] = 50.f;
         camera[2] = place[2] + (toward_sun[2] * away);
         const auto camera_buffer = Constants(camera.data(), sizeof(camera));
-        const std::array<ID3D11Buffer*, 1> constants = {camera_buffer.Get()};
+        const std::array<ID3D11Buffer*, 2> constants = {camera_buffer.Get(), billboard_buffer.Get()};
         const auto game = StreamOut(game_code.data(), game_code.size(), "TEXCOORD", 1, 4, BILLBOARD_LAYOUT, vertices, constants, sun_view.Get());
         const auto game_card = StreamOut(game_code.data(), game_code.size(), "SV_POSITION", 0, 4, BILLBOARD_LAYOUT, vertices, constants, sun_view.Get());
         const auto ours = StreamOut(capture->GetBufferPointer(), capture->GetBufferSize(), "SV_POSITION", 0, 4, BILLBOARD_LAYOUT, vertices,
@@ -780,8 +784,9 @@ static void TestBillboard(const std::string& games, const std::string& folder) {
         const auto our_uv = StreamOut(capture->GetBufferPointer(), capture->GetBufferSize(), "TEXCOORD", 1, 2, BILLBOARD_LAYOUT, vertices,
                                       constants, sun_view.Get());
         for (int corner = 0; corner < 4; ++corner) {
-          const float game_view = game[corner][2] + ((game[corner][3] > 0.5f) ? 1.f : 0.f);
-          const float our_view = std::round((0.8f - our_uv[corner][0]) / 0.25f);
+          const float next_view = game[corner][2] + ((game[corner][3] > 0.5f) ? 1.f : 0.f);
+          const float game_view = (faces != 0.f) ? std::fmod(next_view, faces) : next_view;
+          const float our_view = std::round((faces != 0.f) ? (our_uv[corner][0] * faces) - 0.8f : (0.8f - our_uv[corner][0]) / 0.25f);
           if (away < 0.f) {
             far_side_differs += (game_view != our_view) ? 1 : 0;
             continue;
@@ -797,10 +802,10 @@ static void TestBillboard(const std::string& games, const std::string& folder) {
       }
     }
   }
-  CHECK(bad_view == 0 && bad_card == 0 && checked == 256, "views %zu, cards %zu of %zu", bad_view, bad_card, checked);
-  CHECK(faded_nan, "a faded card not a NaN");
-  CHECK(far_side_differs > 0, "CONTROL: the far side's views all matched");
-  std::printf("rt_capture_tree_billboard: %zu corners the game's view toward the sun, %zu of 256 differ from the far side\n", checked,
+  CHECK(bad_view == 0 && bad_card == 0 && checked == 256, "%s: views %zu, cards %zu of %zu", name, bad_view, bad_card, checked);
+  CHECK(faded_nan, "%s: a faded card not a NaN", name);
+  CHECK(far_side_differs > 0, "CONTROL: %s: the far side's views all matched", name);
+  std::printf("%ls (0x%s): %zu corners the game's view toward the sun, %zu of 256 differ from the far side\n", capture_name, name, checked,
               far_side_differs);
 }
 
@@ -1814,7 +1819,7 @@ template <typename Vertex>
 static void TestCascadeLeaf(const std::string& games, const std::string& folder, const char* name, const wchar_t* capture_name,
                             std::span<const D3D11_INPUT_ELEMENT_DESC> layout, const std::vector<Vertex>& vertices,
                             std::span<ID3D11Buffer* const> constants, CascadeCorners corners = CascadeCorners::leaf,
-                            ID3D11ShaderResourceView* vertex_view = nullptr, float face_count = 0.f) {
+                            ID3D11ShaderResourceView* vertex_view = nullptr, float face_count = 0.f, UINT game_uv_index = 1) {
   const bool atlas = corners == CascadeCorners::far_card;
   const bool faces = corners == CascadeCorners::card_faces;
   const bool with_uv = corners != CascadeCorners::world;
@@ -1824,7 +1829,7 @@ static void TestCascadeLeaf(const std::string& games, const std::string& folder,
   };
   const auto game_world = run(game_code.data(), game_code.size(), "SV_POSITION", 0, 4);
   // A far card's TEXCOORD1: the UV, the atlas view and the blend toward the next.
-  auto game_uv = with_uv ? run(game_code.data(), game_code.size(), "TEXCOORD", 1, (atlas || faces) ? 4 : 2)
+  auto game_uv = with_uv ? run(game_code.data(), game_code.size(), "TEXCOORD", game_uv_index, (atlas || faces) ? 4 : 2)
                          : std::vector<std::array<float, 4>>(vertices.size());
   if (faces) {
     // CONTROL: the cards look at every view, each with its next under and over half.
@@ -2069,6 +2074,28 @@ static void TestCascadeLeaves(const std::string& games, const std::string& folde
     }
   }
   TestCascadeLeaf(games, folder, "EDCD8445", L"rt_capture_cascade_wind", RIGID_SHADOW_LAYOUT, swaying, tree_constants, CascadeCorners::world);
+  // The campaign's flags: placed and swayed the same way, their pixel shader's first UV at TEXCOORD2 through random texture scales and a
+  // wind_offset (texture_scale_VS at b2, c8.x), the sway's reach TEXCOORD2 (v13.x); the rest random.
+  static const D3D11_INPUT_ELEMENT_DESC BANNER_LAYOUT[] = {
+      {"POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+      {"TEXCOORD", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 16, D3D11_INPUT_PER_VERTEX_DATA, 0},
+      {"NORMAL", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 32, D3D11_INPUT_PER_VERTEX_DATA, 0},
+      {"NORMAL", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 48, D3D11_INPUT_PER_VERTEX_DATA, 0},
+      {"NORMAL", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 64, D3D11_INPUT_PER_VERTEX_DATA, 0},
+      {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 80, D3D11_INPUT_PER_VERTEX_DATA, 0},
+      {"POSITION", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 96, D3D11_INPUT_PER_VERTEX_DATA, 0},
+      {"POSITION", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 112, D3D11_INPUT_PER_VERTEX_DATA, 0},
+      {"POSITION", 3, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 128, D3D11_INPUT_PER_VERTEX_DATA, 0},
+      {"POSITION", 4, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 144, D3D11_INPUT_PER_VERTEX_DATA, 0},
+      {"POSITION", 5, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 144, D3D11_INPUT_PER_VERTEX_DATA, 0},
+      {"POSITION", 6, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 144, D3D11_INPUT_PER_VERTEX_DATA, 0},
+      {"TEXCOORD", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 144, D3D11_INPUT_PER_VERTEX_DATA, 0},
+      {"TEXCOORD", 2, DXGI_FORMAT_R32_FLOAT, 0, 144, D3D11_INPUT_PER_VERTEX_DATA, 0}};
+  std::array<float, 9 * 4> texture_scales = {};
+  for (auto& value : texture_scales) value = spread(random);
+  const auto texture_scales_buffer = Constants(texture_scales.data(), sizeof(texture_scales));
+  const std::array<ID3D11Buffer*, 3> banner_constants = {camera_buffer.Get(), wind_buffer.Get(), texture_scales_buffer.Get()};
+  TestCascadeLeaf(games, folder, "40E181C2", L"rt_capture_cascade_banner", BANNER_LAYOUT, swaying, banner_constants, CascadeCorners::leaf, nullptr, 0.f, 2);
   // Grass: the pass's camera at (10, 20, -30) with a random inv_view (c18-21), inv_lod_distance 0.01 (grass_PS at b2); clumps
   // turned about y, up to 375 m away (the wind's reach 300 m).
   std::array<float, 44 * 4> grass_camera = camera;
@@ -3778,6 +3805,8 @@ static void TestResolve(const std::string& games, const std::string& folder) {
 //     both ways, part 8 x 8 groups at its edges) in the game's 3840 x 2160 R8 target: each render pixel the traced
 //     visibility (t41's value, within one 8-bit code), every other texel the cleared 1. CONTROL: the traced values one
 //     pixel to the side are off in more than 50 of every 132 pairs (the 13 x 11 render's bar of 50 of its 132, as a share).
+//     With a copy of the target's random values at t1 (the traced sun, Rays Replace Shadow Maps off): the darker of the two,
+//     within one code; both sides the darker at some pixel; the other texels untouched.
 static void TestAmbientIntoGame(const std::string& games) {
   const auto shader = Compile(games + "/twshogun2completeedition/rt_ambient_into_game.cs_5_0.hlsl");
   constexpr UINT RENDER_WIDTH = 2557;
@@ -3816,6 +3845,37 @@ static void TestAmbientIntoGame(const std::string& games) {
       }
     }
   }
+  std::vector<uint8_t> game(cleared.size());
+  for (auto& value : game) value = static_cast<uint8_t>(random());
+  const auto game_view = Srv(Texture(TARGET_WIDTH, TARGET_HEIGHT, DXGI_FORMAT_R8_UNORM, game.data(), TARGET_WIDTH, D3D11_BIND_SHADER_RESOURCE).Get());
+  const auto darker_target = Texture(TARGET_WIDTH, TARGET_HEIGHT, DXGI_FORMAT_R8_UNORM, game.data(), TARGET_WIDTH,
+                                     D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS);
+  const auto darker_target_view = Uav(darker_target.Get());
+  const std::array<ID3D11ShaderResourceView*, 2> both = {ambient_view.Get(), game_view.Get()};
+  context->CSSetShader(shader.Get(), nullptr, 0);
+  context->CSSetShaderResources(0, static_cast<UINT>(both.size()), both.data());
+  context->CSSetUnorderedAccessViews(0, 1, darker_target_view.GetAddressOf(), nullptr);
+  context->Dispatch((RENDER_WIDTH + 7) / 8, (RENDER_HEIGHT + 7) / 8, 1);
+  context->ClearState();
+  const auto darker = Read(darker_target.Get(), 1);
+  size_t darker_apart = 0;
+  size_t game_darker = 0;
+  size_t traced_darker = 0;
+  for (UINT y = 0; y < TARGET_HEIGHT; ++y) {
+    for (UINT x = 0; x < TARGET_WIDTH; ++x) {
+      const int old = game[(y * TARGET_WIDTH) + x];
+      int expected = old;
+      if (x < RENDER_WIDTH && y < RENDER_HEIGHT) {
+        const int code = static_cast<int>(std::lround(traced[(y * RENDER_WIDTH) + x] * 255.f));
+        expected = std::min(old, code);
+        game_darker += (old < code) ? 1 : 0;
+        traced_darker += (code < old) ? 1 : 0;
+      }
+      darker_apart += (std::abs(darker[(y * TARGET_WIDTH) + x] - expected) > ((expected == old) ? 0 : 1)) ? 1 : 0;
+    }
+  }
+  CHECK(darker_apart == 0 && game_darker > 0 && traced_darker > 0, "the darker of the game's and the traced: %zu apart (%zu the game's, %zu the traced)",
+        darker_apart, game_darker, traced_darker);
   constexpr size_t PAIRS = static_cast<size_t>(RENDER_WIDTH - 1) * RENDER_HEIGHT;
   CHECK(render_apart == 0 && outside_apart == 0 && shifted_apart * 132 > 50 * PAIRS, "ambient into the game's target: %zu render pixels apart, %zu outside not 1, CONTROL shifted %zu",
         render_apart, outside_apart, shifted_apart);
@@ -3850,7 +3910,8 @@ int main(int argc, char** argv) {
   TestWaterPlane(games);
   TestGuides(games);
   if (argc > 3) {
-    TestBillboard(games, argv[3]);
+    TestBillboard(games, argv[3], "FAAE535B", L"rt_capture_tree_billboard", 0.f);
+    TestBillboard(games, argv[3], "4B0E8CE6", L"rt_capture_tree_billboard_3k", 8.f);
     TestImposter(games, argv[3]);
     TestWaters(games, argv[3]);
     TestPlacedShadow<RigidShadowVertex>(games, argv[3], "AC25DAB8", L"rt_capture_cascade_rigid", L"rt_rows_cascade_rigid",

@@ -32,8 +32,8 @@
 // rigidvertexwind: their instance rows, carried to the next frame by its placement table), sails, sail symbols and ropes
 // (vertices the CPU moves: last frame's captured), the ocean and the water plane (the camera's motion at their own
 // depth); its constants are copied from the draw's camera on the GPU (it has last frame's view-projection and time, and
-// both jitters). Before DLSS runs (game_dlss's evaluation), velocity_merge.cs puts that motion, in the game's
-// convention, where it is the final surface into a copy of the game's motion vectors, which DLSS then gets.
+// both jitters). Before the game's DLSS or FSR runs (game_dlss's evaluation), velocity_merge.cs puts that motion, in the game's
+// convention, where it is the final surface into a copy of the game's motion vectors, which the upscaler then gets.
 namespace twshogun2::object_velocity {
 
 using Microsoft::WRL::ComPtr;
