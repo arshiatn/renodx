@@ -31,7 +31,7 @@
 // T13 the rows against the game's own bytes: each sun build's AO slot is where its s_ssao is bound (none where it has none or reads a
 //    multisampled G-buffer), each reader's too, and each cut-out shader samples s_diffuse_map at t0 and discards.
 // The same file built on the tree before the change (run.ps1 -Tree) has to fail T1, T2, T3, T10, T12 and T13.
-// tests.exe <frames.txt> <addon.cpp> <the game's dumped csos folder>
+// tests.exe <frames.txt> <addon.cpp> <the game's dumped csos folders (the packs'; blood.pack's)>
 #include <windows.h>
 #include <d3d11_1.h>
 #include <d3d11shader.h>
@@ -1024,13 +1024,15 @@ struct GameBytes {
   ComPtr<ID3D11ShaderReflection> reflection;
 };
 
-GameBytes LoadBytes(const std::string& folder, uint32_t shader_hash) {
+GameBytes LoadBytes(std::span<char* const> folders, uint32_t shader_hash) {
   GameBytes loaded;
-  for (const char* model : {"ps_4_0", "ps_4_1", "ps_5_0"}) {
-    char name[40];
-    std::snprintf(name, sizeof(name), "\\0x%08X.%s.cso", shader_hash, model);
-    loaded.code = ReadFile(folder + name);
-    if (!loaded.code.empty()) break;
+  for (const char* folder : folders) {
+    for (const char* model : {"ps_4_0", "ps_4_1", "ps_5_0"}) {
+      if (!loaded.code.empty()) break;
+      char name[40];
+      std::snprintf(name, sizeof(name), "\\0x%08X.%s.cso", shader_hash, model);
+      loaded.code = ReadFile(std::string(folder) + name);
+    }
   }
   if (!loaded.code.empty()) D3DReflect(loaded.code.data(), loaded.code.size(), IID_ID3D11ShaderReflection, reinterpret_cast<void**>(loaded.reflection.GetAddressOf()));
   return loaded;
@@ -1048,12 +1050,12 @@ std::optional<D3D11_SHADER_INPUT_BIND_DESC> TextureOf(const GameBytes& shader, s
   return std::nullopt;
 }
 
-void TestBytes(const std::string& folder) {
+void TestBytes(std::span<char* const> folders) {
   size_t missing = 0;
   size_t wrong = 0;
   size_t with_ao = 0;
   for (const SunDraw& row : tables.sun_draws) {
-    const GameBytes bytes = LoadBytes(folder, row.shader_hash);
+    const GameBytes bytes = LoadBytes(folders, row.shader_hash);
     if (!bytes.reflection) {
       ++missing;
       std::printf("     no bytes of %08X in the dump\n", row.shader_hash);
@@ -1073,13 +1075,14 @@ void TestBytes(const std::string& folder) {
         tables.sun_draws.size(), wrong, with_ao);
   size_t readers_right = 0;
   for (const auto& reader : tables.readers) {
-    const auto ssao = TextureOf(LoadBytes(folder, reader.shader_hash), "s_ssao");
+    const auto ssao = TextureOf(LoadBytes(folders, reader.shader_hash), "s_ssao");
     readers_right += (ssao.has_value() && ssao->BindPoint == reader.ao_slot) ? 1 : 0;
   }
   Check(tables.readers.size() == 6 && readers_right == 6, "T13 %zu of %zu listed readers sample s_ssao at their slot (bar 6 of 6)", readers_right, tables.readers.size());
   size_t clipping = 0;
   for (const uint32_t shader_hash : tables.cut_outs) {
-    const GameBytes bytes = LoadBytes(folder, shader_hash);
+    const GameBytes bytes = LoadBytes(folders, shader_hash);
+    if (!bytes.reflection) std::printf("     no bytes of %08X in the dump\n", shader_hash);
     const auto diffuse = TextureOf(bytes, "s_diffuse_map");
     ComPtr<ID3DBlob> text;
     if (!diffuse.has_value() || diffuse->BindPoint != 0 || FAILED(D3DDisassemble(bytes.code.data(), bytes.code.size(), 0, nullptr, &text))) continue;
@@ -1107,7 +1110,7 @@ std::vector<Recorded> ReadFrames(const std::string& path) {
 }
 
 int Run(int argc, char** argv) {
-  Require(argc >= 4, "tests.exe <frames.txt> <addon.cpp> <the game's dumped csos folder>");
+  Require(argc >= 4, "tests.exe <frames.txt> <addon.cpp> <the game's dumped csos folders>");
   const std::vector<Recorded> frames = ReadFrames(argv[1]);
   Require(frames.size() >= 2, "two recorded frames");
   tables = ReadTables(argv[2]);
@@ -1137,7 +1140,7 @@ int Run(int argc, char** argv) {
   core::InstallCutOuts(SHADOW_CUT_OUT, NO_UNITS);
 #endif
 
-  TestBytes(argv[3]);
+  TestBytes(std::span(argv + 3, static_cast<size_t>(argc) - 3));
   {
     // T6's first: a sun draw before any present.
     const Scene scene = MakeScene(frames[0], {WIDTH, HEIGHT});

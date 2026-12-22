@@ -1,10 +1,11 @@
 # Our ambient occlusion where the game draws none, and the cut-outs without a shadow pass (tests.cpp: what each line holds and its
-# bar), with Attila's own addon.cpp rows, on the graphics card (a guess before the first run: 2 GB of its memory, 3 GB of RAM, a minute).
+# bar), with Attila's own addon.cpp rows, on the graphics card (about a minute).
 # Needs an embedded shaders' folder of a renodx-twattila.addon64 build (-Include; build\twattila.include), two recorded frames
-# (frames.py, from -Recordings) and the dumped game shaders. -Tree: another tree's src (the one before the change: it has to fail).
+# (frames.py, from -Recordings) and the dumped game shaders (-Dumps: the shader packs', blood.pack's). -Tree: another tree's src (the one before the change: it has to fail).
 # -Step build | run | all. The run holds a shared ticket of tools/tw's GPU lock (-NoLock: the caller holds it).
 param([string]$Tree = '', [string]$Include = '', [string]$Out = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [switch]$NoLock,
-  [string]$Recordings = 'D:\Dev\d11_dumps', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso')
+  [string]$Recordings = 'D:\Dev\d11_dumps',
+  [string[]]$Dumps = @('D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso', (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\thrones\attila_blood_cso')))
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $external = Join-Path $repo 'external'
@@ -35,7 +36,7 @@ if (-not $NoLock) {
   $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_ao_at_sun (GPU)' -Kind 'shared' -SettleS 0 -NeedVramGb 4 -NeedRamGb 5
 }
 try {
-  & $exe (Join-Path $Out 'frames\frames.txt') (Join-Path $Tree 'src\games\twattila\addon.cpp') $Dumps
+  & $exe (Join-Path $Out 'frames\frames.txt') (Join-Path $Tree 'src\games\twattila\addon.cpp') @Dumps
   if ($LASTEXITCODE -ne 0) { throw 'tw_ao_at_sun: failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record }
