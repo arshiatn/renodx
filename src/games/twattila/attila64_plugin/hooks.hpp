@@ -612,6 +612,9 @@ static ATTILA64_GAME_CALL void ViewDrawEntry(void* node, void* context, void* vi
       != soldier_id::state.handed.load(std::memory_order_relaxed)) {
     HandOverSoldiers(view);
   }
+  if (pack_rows::views.on && *(static_cast<const uint8_t*>(node) + NODE_ENABLED_OFFSET) != 0) {
+    pack_rows::NoteView(view, reinterpret_cast<ViewKindFn>((*static_cast<void* const* const*>(view))[VIEW_KIND_SLOT])(view));
+  }
   if ((block.hooks_wanted.load(std::memory_order_relaxed) & RowBit(ROW_PASS_DRAW)) == 0
       || *(static_cast<const uint8_t*>(node) + NODE_ENABLED_OFFSET) == 0) {
     [[clang::musttail]] return original(node, context, view);

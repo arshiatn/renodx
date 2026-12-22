@@ -2188,6 +2188,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                         pack_rows::WAIT_RAISED));
     pack_rows::state.keep = ini_int(pack_rows::INI_KEEP, 0) == 1;
     pack_rows::state.times_on = ini_int(pack_rows::INI_TIMES, 0) == 1;
+    pack_rows::views.on = pack_rows::state.check && ini_int(pack_rows::INI_VIEWS, 0) == 1;
     pack_rows::state.start_pending.store(PackCodeRead(*api), std::memory_order_relaxed);
   }
   // The list warm row the same way: with its value key 0 its hook stays in and prefetches nothing.

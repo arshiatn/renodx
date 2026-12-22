@@ -71,7 +71,7 @@ ATTILA64_GAME_CALL void* GameMalloc(uint64_t size, uint32_t /*heap*/) noexcept {
   heap_at += 16 + ((size + 15) & ~uint64_t{15});
   if (heap_at > ARENA_BYTES) std::abort();
   std::memset(taken, 0xcd, size);
-  At<uint64_t>(taken - 16, 0) = size;
+  At<std::array<uint64_t, 2>>(taken - 16, 0) = {size, 0};
   heap_events.push_back(size);
   return taken;
 }
@@ -594,6 +594,7 @@ void TestUnreached() {
     if (world.list_count < 5000) continue;
     world.views.clear();
     world.frames = 1;
+    world.uploads = false;  // no call inside one, which would start anywhere
     uint8_t* const ghost = world.parts;  // no list entry in front of the stop names it
     Edit(&world, [&] {
       std::ranges::replace(std::span(ListOf(world), world.list_count), ghost, world.parts + PART_BYTES);
@@ -644,6 +645,65 @@ Result RunCall(const World& world, const Call& call, Who who) {
   }
   pack_rows::state.main_tid.store(0);
   return {.bytes = std::vector<uint8_t>(arena, arena + heap_at), .heap = heap_events, .answers = {cursor, answer, written}};
+}
+
+// The views' line (PackRowsViews): what the scene node's ranges, the drawn views and the pack calls say.
+ATTILA64_GAME_CALL uint32_t FakeViewIndex(void* /*view*/) noexcept { return 5; }
+ATTILA64_GAME_CALL uint32_t FakeViewFirstIndex(void* /*view*/) noexcept { return 4; }
+void TestViewsLine() {
+  std::mt19937 random(29);
+  World world = MakeWorld({.parts = 3000, .animations = 100, .textures = 1}, &random);
+  while (world.list_count < 4000) world = MakeWorld({.parts = 3000, .animations = 100, .textures = 1}, &random);
+  world.views.clear();
+  world.uploads = false;
+  world.frames = 1;
+  const uint32_t count = world.list_count;
+  Edit(&world, [&] {
+    // Type 0: the first 1,000 parts, never drawn; type 2: the next 2,000; type 8: the rest.
+    for (const auto& [type, first, end] : {std::array{0u, 0u, 1000u}, std::array{2u, 1000u, 3000u}, std::array{8u, 3000u, count}}) {
+      At<uint32_t>(world.node, 0x150 + (4 * type)) = first;
+      At<uint32_t>(world.node, 0x1ac + (4 * type)) = end;
+    }
+  });
+  std::array<void*, 32> view_table = {};
+  view_table[0xb0 / 8] = reinterpret_cast<void*>(&FakeViewIndex);
+  view_table[0xb8 / 8] = reinterpret_cast<void*>(&FakeViewFirstIndex);
+  void* view = view_table.data();
+  Set({.check = true});
+  ResetCheck();
+  pack_rows::views = {.on = true};
+  Run(world, WHO_OURS);
+  Expect(log_lines.empty() && pack_rows::views.frames == 1, "views: no line before its time");
+  pack_rows::state.main_tid.store(main_thread);
+  pack_rows::NoteView(&view, 0);     // 5 + 1 - 4: type 2
+  pack_rows::NoteView(&view, 0);
+  pack_rows::NoteView(&view, 0x48);  // no type of its own: 8
+  pack_rows::NoteView(&view, 0x400);
+  pack_rows::NoteView(&view, 0x5f);  // 19, which has no rows
+  std::thread([&] { pack_rows::NoteView(&view, 0x48); }).join();
+  pack_rows::state.main_tid.store(0);
+  pack_rows::views.since -= pack_rows::VIEWS_MS;
+  Run(world, WHO_OURS);
+  char expected[200];
+  std::snprintf(expected, sizeof(expected), " | 0: 0, 0-1000, 2, 2000 | 2: 2, 1000-3000, 2, 4000 | 8: 2, 3000-%u, 2, %u | 19: 1, 0-0, 0, 0",
+                count, 2 * (count - 3000));
+  Expect(log_lines.size() == 1 && LineWith("ms, 2 frames (type: drawn, rows now, pack calls, parts) | 0:") && LineWith(expected),
+         "views: one line with each type's drawn views, rows and pack calls");
+  pack_rows::views = {};
+  // The table of pass kinds against the game's own code: its two jump tables, each target's `mov r14d, type`.
+  const auto type_at = [](uintptr_t code) -> uint32_t {
+    if (code == 0x33f6abd) return 0;  // r14d as it was: 0
+    return ((*reinterpret_cast<const uint16_t*>(code) == 0xbe41) ? *reinterpret_cast<const uint32_t*>(code + 2) : NONE);
+  };
+  bool same = pack_rows::VIEW_TYPE_OF_KIND[0x0d] == type_at(0x33f6a5c) && pack_rows::VIEW_TYPE_OF_KIND[0x10] == type_at(0x33f6a98)
+              && pack_rows::VIEW_TYPE_OF_KIND[0x3d] == type_at(0x33f6df2) && pack_rows::VIEW_TYPE_OTHER == type_at(0x33f6ab7);
+  for (uint32_t kind = 0x1a; kind < 0x22; ++kind) {
+    same = same && pack_rows::VIEW_TYPE_OF_KIND[kind] == type_at(reinterpret_cast<const uintptr_t*>(0x3c52870)[kind - 0x1a]);
+  }
+  for (uint32_t kind = 0x44; kind < 0x63; ++kind) {
+    same = same && pack_rows::VIEW_TYPE_OF_KIND[kind] == type_at(reinterpret_cast<const uintptr_t*>(0x3c52778)[kind - 0x44]);
+  }
+  Expect(same, "views: each pass kind's type is the game code's");
 }
 
 // The calls the row leaves to the game, each for its own reason and with the game's bytes.
@@ -754,7 +814,8 @@ void TestBadPart() {
 uint32_t spoil = 0;
 const World* spoiled = nullptr;
 void Spoil(pack_rows::PausePoint point, uint32_t block) {
-  if (block != 1 || point != ((spoil == 4) ? pack_rows::PAUSE_WRITE : pack_rows::PAUSE_PLACE)) return;
+  // Before block 3 the record list has room left.
+  if (block != ((spoil == 2) ? 3u : 1u) || point != ((spoil == 4) ? pack_rows::PAUSE_WRITE : pack_rows::PAUSE_PLACE)) return;
   uint8_t* cache = spoiled->node + NODE_CACHE;
   uint8_t* record = At<uint8_t*>(cache, 0x28);
   switch (spoil) {
@@ -789,7 +850,10 @@ void TestCheckMode() {
   const Result game = RunCall(world, all, WHO_GAME);
   const auto checked = [&] {
     ResetCheck();
-    return Same(game, RunCall(world, all, WHO_OURS), true);
+    const Result ours = RunCall(world, all, WHO_OURS);
+    const bool same = Same(game, ours, true);
+    if (!same) Report(game, ours);
+    return same;
   };
   Set({.check = true});
   Expect(checked() && pack_rows::check.calls == 1 && log_lines.empty(), "check mode: silent when nothing differs");
@@ -1030,6 +1094,19 @@ int wmain(int argc, wchar_t** argv) {
 
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
+  // Memory touched that must not be: a line that says where, then the process ends with the error.
+  AddVectoredExceptionHandler(1, [](EXCEPTION_POINTERS* error) -> LONG {
+    if (error->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION) {
+      const auto at = static_cast<uintptr_t>(error->ExceptionRecord->ExceptionInformation[1]);
+      std::printf("FAIL: access violation at %#llx (arena %+lld, dead page %+lld) by %s, code at exe %+lld\n",
+                  static_cast<unsigned long long>(at), static_cast<long long>(at - reinterpret_cast<uintptr_t>(arena)),
+                  static_cast<long long>(at - reinterpret_cast<uintptr_t>(dead_page)),
+                  ((GetCurrentThreadId() == main_thread) ? "main" : "another thread"),
+                  static_cast<long long>(error->ContextRecord->Rip - reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))));
+      TerminateProcess(GetCurrentProcess(), EXCEPTION_ACCESS_VIOLATION);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+  });
   if (!ReserveGame(PAGE_EXECUTE_READWRITE)) {
     std::printf("SKIPPED: the game's address range is taken (error %lu)\n", GetLastError());
     return EXIT_SKIPPED;
@@ -1111,6 +1188,7 @@ int wmain(int argc, wchar_t** argv) {
   if (node_clears::state.pool_threads == 0) return failures + 1;
   pack_rows::state.main_tid.store(0);
   pack_rows::state.pause = &Pause;
+  if (with_game) TestViewsLine();
   TestStaysOut();
   TestBadPart();
   TestCheckMode();
