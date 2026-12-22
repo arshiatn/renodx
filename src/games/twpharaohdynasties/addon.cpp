@@ -2082,22 +2082,32 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 26> MOTION_SHADERS =
 // draws and 15.9 M indices in the six traces as 5BB18374's), the sea (water_troy 833E7963) and effects (vfx_spline_border 0051B762,
 // ash 1B1F50CA). Only its G-buffer pixel shaders below are in the scene: the 26 the battle, siege and campaign traces drew
 // (v58: the campaign's settlements and cliffs, D24616D0, 0.33 M triangles a frame, and 4 from the 2026-10-27 trace; tools\tw\pharaoh\v58\
-// coverage.tsv). Cut out: CUT_OUT_MASKS; the others solid (no discard; a dither, t_dither.x; or a blend mask's test that can't
+// coverage.tsv), and the 15 other materials of the game's models that have a solid G-buffer (12-22, from the models in the
+// packs; in no trace). Left out: the night windows' glow (rigid_building_emissive 2296AAB0: discarded whole by day), skies,
+// ghosts and water. Cut out: CUT_OUT_MASKS; the others solid (no discard; a dither, t_dither.x; or a blend mask's test that can't
 // fire: the three walls and terrain blends discard where 1 - mask.w x (1 - fade) or fade x mask.y is below 0, never for a
 // texture's 0-1 values).
-constexpr std::array<twattila::rt_scene::PixelMask, 26> BUILDING_MASKS = {{
+constexpr std::array<twattila::rt_scene::PixelMask, 41> BUILDING_MASKS = {{
+    {.pixel_shader = 0x0119F5B9},  // rigid_default_alpha_test (t_diffuse.w, t1)
     {.pixel_shader = 0x0842DFD4},  // phar_rigid_battle_blendmask_3tex_walls_sett (t_mask_texture.w, can't fire)
+    {.pixel_shader = 0x14C2986C},  // phar_rigid_battle_blendmask_4tex
     {.pixel_shader = 0x1ABDA979},  // phar_rigid_battle_blendmask_4tex_walls_uv2
     {.pixel_shader = 0x23D56657},  // clutter_default
     {.pixel_shader = 0x246D4945},  // rigid_default_alpha_colorise (t_diffuse.w)
     {.pixel_shader = 0x2B2C6C82},  // rigid_default_colorize (t0 dither)
+    {.pixel_shader = 0x2C625B86},  // phar_rigid_battle_blendmask_4tex_walls_sett
     {.pixel_shader = 0x3907635C},  // phar_rigid_battle_blendmask_3tex_statue
+    {.pixel_shader = 0x4E4C1961},  // rigid_emissive (t6 dither)
     {.pixel_shader = 0x509F97FB},  // phar_rigid_battle_blendmask_3tex_terrain
     {.pixel_shader = 0x538067F6},  // phar_rigid_battle_blendmask_3tex_walls (t_mask_texture.w, can't fire)
+    {.pixel_shader = 0x59F0B843},  // phar_only_terrainblend
     {.pixel_shader = 0x5BB18374},  // phar_rigid_battle_blendmask_2tex_terrain (t_mask_texture.y, can't fire)
+    {.pixel_shader = 0x5D8BE3B3},  // phar_rigid_battle_blendmask_1tex_color
     {.pixel_shader = 0x5F579E7F},  // rigid_default (t0 dither)
     {.pixel_shader = 0x730C5322},  // phar_rigid_battle_1tex (terrain blend)
     {.pixel_shader = 0x7758E0D6},  // rigid_building_default
+    {.pixel_shader = 0x7B738C3C},  // rigid_building_terrain_blend (the vertex's COLOR.w, can't fire)
+    {.pixel_shader = 0x80CDFC62},  // phar_rigid_battle_2blendmask_4tex_walls
     {.pixel_shader = 0x81DC17E9},  // phar_rigid_battle_blendmask_3tex_floor_sett
     {.pixel_shader = 0x85E52BED},  // phar_rigid_battle_blendmask_2tex
     {.pixel_shader = 0x8EFA45A0},  // phar_rigid_battle_blendmask_3tex_uv2_noise_sand
@@ -2106,19 +2116,27 @@ constexpr std::array<twattila::rt_scene::PixelMask, 26> BUILDING_MASKS = {{
     {.pixel_shader = 0xA6C653E1},  // phar_rigid_building_default_colorise
     {.pixel_shader = 0xAC279A1B},  // phar_rigid_default_alpha (t_diffuse.w)
     {.pixel_shader = 0xB50D4F41},  // phar_rigid_default_alpha_colorize (t_diffuse.w)
+    {.pixel_shader = 0xB70A6D8E},  // phar_rigid_battle_blendmask_2by2_walls_sett
     {.pixel_shader = 0xB87E0393},  // rigid_default_alpha (t_diffuse.w)
+    {.pixel_shader = 0xBD9607C9},  // phar_rigid_battle_blendmask_3tex_terrain_uv2 (t_mask_texture.y, can't fire)
     {.pixel_shader = 0xC4349867},  // phar_rigid_battle_blendmask_2tex_walls
     {.pixel_shader = 0xC835A077},  // phar_rigid_building_default
     {.pixel_shader = 0xD24616D0},  // phar_rigid_campaign_blendmask_2tex_terrain (the campaign's settlements, cliffs)
+    {.pixel_shader = 0xD3F10060},  // basic
+    {.pixel_shader = 0xDA463103},  // phar_rigid_battle_1tex_ambient
     {.pixel_shader = 0xE25FD05C},  // phar_rigid_battle_blendmask_3tex_sand
+    {.pixel_shader = 0xE613DD2C},  // phar_rigid_battle_2blendmask_4tex_walls_sett
     {.pixel_shader = 0xEA4AF236},  // phar_rigid_battle_blendmask_4tex_walls
+    {.pixel_shader = 0xF69D906C},  // phar_rigid_battle_blendmask_2tex_uv2
+    {.pixel_shader = 0xF7040CEE},  // phar_rigid_battle_1tex_sett
 }};
 
-// 1ACBD907's and 6A599241's alpha-tested materials (sorted): each discards where t_diffuse (t0).w is below 0.5 at TEXCOORD1.xy
+// 1ACBD907's and 6A599241's alpha-tested materials (sorted): each discards where t_diffuse (t0; 0119F5B9 t1).w is below 0.5 at TEXCOORD1.xy
 // (the vertex's TEXCOORD0.xy, the VS's o2) without the game's MSAA, the helper's cut-out (LEAF_ALPHA_CUTOFF 0.5); captured with
 // that UV (rt_capture_rigid_default_cut_out, rt_capture_rigid_standard_cut_out). WARP on the game's bytes:
 // tools\tw\warp_tests\pharaoh\cut_out_v52, trees_v58.
-constexpr std::array<twattila::rt_scene::PixelMask, 8> CUT_OUT_MASKS = {{
+constexpr std::array<twattila::rt_scene::PixelMask, 9> CUT_OUT_MASKS = {{
+    {.pixel_shader = 0x0119F5B9, .slot = 1},  // rigid_default_alpha_test
     {.pixel_shader = 0x246D4945},  // rigid_default_alpha_colorise
     {.pixel_shader = 0x4B9BDD76},  // fx__rigidstandard gbuffer_alpha_test (6A599241)
     {.pixel_shader = 0x7550C192},  // rigidambientmapmesh gbuffer_alpha_test (6A599241)

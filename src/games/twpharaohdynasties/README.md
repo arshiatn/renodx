@@ -15,6 +15,8 @@
 - Fixed: **god rays and glow in HDR** fade over a bright sky as in SDR; they vanished there.
 - Fixed: **the game's colour grading in HDR** reads its colour table where SDR does.
 - Fixed: **Smoke Shadows** at every shadow, effects and MSAA setting.
+- Fixed: **walls and buildings missing from the rays**: 15 more materials (about 390 models: city walls, terraces,
+  ground around buildings) block the ray-traced light and shadows.
 - Changed: **Exposure Meter Fix** is on by default (Extra; a saved Off is cleared once): the same view gets the same
   exposure every time on NVIDIA cards.
 - Changed: **Filmgrain** starts at 1, the game's own grain (a saved value is cleared once).
@@ -27,6 +29,11 @@
 - Changed: **Sharpening** starts at 0, and Reset sets 0: the game itself has none. 1 is light, as before. A saved value stays.
 - Changed: **the RT/PT preset** turns on what Attila's does, Smoke Shadows and Sprite Soldier Shadows with it.
 - More failures are said in ReShade's log (a shader or buffer that could not be made; the game's own draw is used then).
+
+To check in game: Exposure Meter Fix off and on in the same view (day battle, night, campaign: the picture's overall
+brightness changes); god rays and glow against a bright sky in HDR (Extended) and PsychoV35 (log: "the tone mapper's
+constants kept"); HDR (Extended) against Rendering Mode SDR below white; Smoke Shadows with Shadows off and with MSAA; a
+large city with ray-traced shadows: every wall casts one.
 
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
