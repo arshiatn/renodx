@@ -4,10 +4,10 @@
 # -Limits: new (the tree's), or a copy of the tree's headers with the old numbers, which must fail: list (MAX_LOCAL_LIGHTS
 # 8,192), ring (POINT_LIGHT_BYTES 512 KB), old (both; for -Time), screen (the
 # screen-space copy alone 512 KB: the two sizes apart), room (a draw's count not limited by the room left in
-# the ring: copies past its end; always alone on the card).
+# the ring: copies past its end; always alone on the card), camera (the light log's camera from the frame that reads).
 # -Time: a frame's cost in place of the check. -Logs: renodx_light_records_*.bin, night1's window 1 first.
 # -Out: the build folder (test programs only in the maintainer's excluded folder).
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [ValidateSet('new', 'list', 'ring', 'old', 'screen', 'room')][string]$Limits = 'new', [switch]$Time,
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [ValidateSet('new', 'list', 'ring', 'old', 'screen', 'room', 'camera')][string]$Limits = 'new', [switch]$Time,
       [string[]]$Logs = @(), [string]$Include = '', [string]$Out = '',
       [ValidateSet('shared', 'exclusive')][string]$Kind = 'shared')
 $ErrorActionPreference = 'Stop'
@@ -34,7 +34,8 @@ if ($Limits -ne 'new') {
     @{ File = 'rt_core.hpp'; New = 'MAX_LOCAL_LIGHTS = 32768;'; Old = 'MAX_LOCAL_LIGHTS = 8192;'; In = 'list', 'old' },
     @{ File = 'screen_space_lights.hpp'; New = 'POINT_LIGHT_BYTES = 1024 * 1024;'; Old = 'POINT_LIGHT_BYTES = 512 * 1024;'; In = 'ring', 'old', 'screen' },
     @{ File = 'rt_scene.hpp'; New = 'using screen_space_lights::POINT_LIGHT_BYTES;'; Old = 'constexpr UINT POINT_LIGHT_BYTES = 1024 * 1024;'; In = @('screen') },
-    @{ File = 'rt_scene.hpp'; New = 'std::min(instance_count, (internal::POINT_LIGHT_BYTES - used) / stride)'; Old = 'std::min(instance_count, internal::POINT_LIGHT_BYTES / stride)'; In = @('room') }
+    @{ File = 'rt_scene.hpp'; New = 'std::min(instance_count, (internal::POINT_LIGHT_BYTES - used) / stride)'; Old = 'std::min(instance_count, internal::POINT_LIGHT_BYTES / stride)'; In = @('room') },
+    @{ File = 'rt_scene.hpp'; New = '.view_projection = light_id_fill.view_projection,'; Old = '.view_projection = internal::runtime.traced_view_projection,'; In = @('camera') }
   )
   foreach ($edit in $edits | Where-Object { $Limits -in $_.In }) {
     $file = Join-Path $copy $edit.File
@@ -77,7 +78,7 @@ $code = $run.ExitCode
 if ($Time -or $Limits -eq 'new') {
   if ($code -ne 0) { throw 'Light records test failed' }
 } else {
-  $expected = @{ list = 'FAIL logs: .* window 1, .*: 1384 missing there'; ring = 'FAIL two battles'; old = 'FAIL limits|FAIL logs'; screen = 'FAIL screen: .*524288 bytes beside a ring of 1048576'; room = 'FAIL (device|full)' }[$Limits]
+  $expected = @{ list = 'FAIL logs: .* window 1, .*: 1384 missing there'; ring = 'FAIL two battles'; old = 'FAIL limits|FAIL logs'; screen = 'FAIL screen: .*524288 bytes beside a ring of 1048576'; room = 'FAIL (device|full)'; camera = 'FAIL log view: .* 0 hold their own' }[$Limits]
   if ($code -ne 1 -or -not ($printed -match $expected)) { throw "The old limit ($Limits) was not caught" }
   "CAUGHT: $Limits"
 }
