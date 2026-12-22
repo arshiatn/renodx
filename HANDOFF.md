@@ -1541,6 +1541,7 @@
 - [x] 12-22 19:4x: R-2617: join_1220 = 9677bf1e6: Ryse, NRD, hit materials, Divinity 1 + 2, Shogun 2, Light Bounce, Keep Buildings and Trees are in the base. The reader of the one risky spot found nothing. Owner: coord.
 - [x] 12-22 19:4x: R-2647: Last look passed: no fault. Merges with one added safety line (a warm-up that never ends also stops when the rays are off) and two more test cases. Owner: coord.
 - [x] 12-22 19:4x: R-2617: Warhammer III: leaves, feathers and hair keep their holes in the rays by default (82 of 82 cut-outs right). One README sentence is corrected with the merge. Owner: coord.
+- [x] 12-22 19:4x: R-203: Review: NVIDIA's input bit for bit (RR guide 3.4.11, RTX Remix). 3 of 4 one-pixel sparks vanish without it and stay with it. The pixels beside sparks are 0.03 % darker, not 6 to 8 %. Its time is measured in the quiet window, then it merges. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
