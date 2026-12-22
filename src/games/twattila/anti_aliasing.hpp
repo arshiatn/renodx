@@ -696,8 +696,8 @@ inline bool JitterCamera(ID3D11Buffer* buffer, std::byte* data) {
   }
   camera.jitter_clip = {jitter_x, jitter_y};
   // The inverses again, in doubles: float32 cofactors of rows that hold the map's coordinates put every place a pixel shows 5 to
-  // 40 mm off at 200 m, the whole frame the same way. Stored as the game reads them, half of that is left (places from the
-  // camera have none: InverseFromEye).
+  // 40 mm off at 200 m, the whole frame the same way. Stored as the game reads them, the most of it is about halved, a single
+  // frame can be worse (places from the camera have none of it: InverseFromEye).
   const auto invert = [&](size_t from, size_t to) {
     std::array<double, 16> rows;
     std::copy_n(&c[from * 4], rows.size(), rows.begin());

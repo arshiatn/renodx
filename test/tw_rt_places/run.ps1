@@ -34,7 +34,10 @@ $mutants = @(
      Anchor = 'runtime.positions.size[3] = POSITIONS_FROM_EYE;'; Edit = 'runtime.positions.size[3] = (tw_places_mutant == 7 ? 0u : POSITIONS_FROM_EYE);' },
   @{ N = 8; Gates = '1S'; Jittered = 'false'; File = 'frame_history.hpp'; What = 'the matrix turned over (registers for rows)'
      Anchor = '  std::ranges::transform(matrix, elements.begin(), [](double element) { return static_cast<float>(element); });'
-     Edit = '  for (size_t index = 0; index < elements.size(); ++index) elements[index] = static_cast<float>(matrix[tw_places_mutant == 8 ? ((index % 4) * 4) + (index / 4) : index]);' }
+     Edit = '  for (size_t index = 0; index < elements.size(); ++index) elements[index] = static_cast<float>(matrix[tw_places_mutant == 8 ? ((index % 4) * 4) + (index / 4) : index]);' },
+  # The test's right places are made without RowsFromEye, so a fault in it has to show.
+  @{ N = 9; Gates = '1S'; Jittered = 'false'; File = 'frame_history.hpp'; What = 'the rows taken from the camera''s place without its z'
+     Anchor = '      from_eye[row + 3] += from_eye[row + axis] * eye[axis];'; Edit = '      from_eye[row + 3] += (tw_places_mutant == 9 && axis == 2) ? 0. : from_eye[row + axis] * eye[axis];' }
 )
 $float32 = @'
 // Mutant 2: the cofactors as they were before 12-22.

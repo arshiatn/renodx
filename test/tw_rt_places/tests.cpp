@@ -7,7 +7,7 @@
 // (the game's camera upload through JitterCamera, TW_HOST's camera, rt_core's Trace, the shader on the card), for five of
 // Attila's battle cameras (cameras.hpp), each without a jitter and with two.
 // The right place: the same depth value through the inverse, in doubles, of the rows JitterCamera uploaded (the ones the frame is
-// drawn with). Every 7th pixel of both ways; distances from 2 m to 8 km.
+// drawn with), the camera's place taken off after it. Every 7th pixel of both ways; distances from 2 m to 8 km.
 // P1 across the view: 99.9 % of the places from 20 m on within 0.01 pixels (nearer, a float32 place at the map's coordinates holds
 //    no more: S).
 // P2 along the view: 99.9 % within one step of the 24-bit depth and four roundings of the place.
@@ -175,7 +175,7 @@ std::optional<Verdict> Judge(Scene* scene, const DumpedCamera& dumped, const std
   aa::JitterCamera(scene->camera.Get(), reinterpret_cast<std::byte*>(registers.data()));
   const std::span<const float, 3> eye(registers.begin(), 3);
   const Matrix drawn = Doubles(&registers[aa::VIEW_PROJECTION * 4]);
-  const Matrix way_back = InverseOf(history::RowsFromEye(std::to_array(*reinterpret_cast<const float (*)[16]>(&registers[aa::VIEW_PROJECTION * 4])), eye));
+  const Matrix way_back = InverseOf(drawn);
 
   // C.
   if (jitter[0] == 0.f && jitter[1] == 0.f) {
@@ -250,11 +250,11 @@ std::optional<Verdict> Judge(Scene* scene, const DumpedCamera& dumped, const std
         continue;
       }
       const std::array<double, 4> clip = {((x + 0.5) / WIDTH * 2.) - 1., 1. - ((y + 0.5) / HEIGHT * 2.), value / DEPTH_STEPS, 1.};
-      std::array<double, 4> offset = {};
+      std::array<double, 4> place = {};
       for (size_t row = 0; row < 4; ++row) {
-        for (size_t column = 0; column < 4; ++column) offset[row] += way_back[(row * 4) + column] * clip[column];
+        for (size_t column = 0; column < 4; ++column) place[row] += way_back[(row * 4) + column] * clip[column];
       }
-      const std::array<double, 3> right = {offset[0] / offset[3], offset[1] / offset[3], offset[2] / offset[3]};
+      const std::array<double, 3> right = {(place[0] / place[3]) - double{eye[0]}, (place[1] / place[3]) - double{eye[1]}, (place[2] / place[3]) - double{eye[2]}};
       const double distance = Length(right);
       std::array<double, 3> error;
       double along = 0.;

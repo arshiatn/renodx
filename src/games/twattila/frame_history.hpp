@@ -218,6 +218,8 @@ inline std::optional<std::array<double, 16>> Inverse(std::span<const double, 16>
 // A clip position's way back to the world as an offset from `eye`: the inverse of the rows the frame was drawn with
 // (JitteredRows), taken from there [NV: Streamline sl_matrix_helpers.h:154-170, :206-213, clip to view to the camera-centred
 // world; RTXDI FullSample GBufferHelpers.hlsli:101-113, clip to view, then the view's rotation and the camera's place last].
+// [OURS: one inverse, in doubles, of the game's product instead of NVIDIA's two parts: the product draws the depth and was
+// rounded on its own. Measured at five cameras: the two parts' way is 0.4 to 5 mm off along the view, this one 0.03.]
 inline std::optional<std::array<double, 16>> InverseFromEye(const std::array<float, 16>& rows, std::span<const float, 2> jitter_clip,
                                                             std::span<const float, 3> eye) {
   return Inverse(RowsFromEye(JitteredRows(rows, jitter_clip), eye));
