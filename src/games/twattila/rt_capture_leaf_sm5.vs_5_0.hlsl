@@ -226,7 +226,7 @@ void main(
   motion_world = RtWorldUv(world.xyz, o2.xy);
 #endif
 #if defined(RT_CAPTURE_VALUES)
-  rt_values = RtFrameValues(o2.xy, asuint(o4.w), o3.xyz, o4.xyz, o5.xyz);
+  rt_values = RtMeshFrameValues(v5, v7.w, v2, v3, v4);
 #endif
   motion_position = 0.f;
 }

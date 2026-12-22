@@ -43,11 +43,16 @@ enum class Encoding : uint8_t {
   // A vector as the mesh stores it, its three 8-bit codes of -1 to 1 from the lowest byte up: exact. Where the game turns it
   // by skewed rows, a rounded direction's error would grow with them.
   CODES,
+  HALF,  // a 16-bit float as the mesh has it, two a word: exact
+  // A vector and its fourth number as the mesh stores them, four 16-bit floats in two words: exact (Turn::OWN_ROWS).
+  HALF_VECTOR,
 };
 
 // The vertex formats (DXGI_FORMAT: R8G8B8A8_UNORM, B8G8R8A8_UNORM, B8G8R8X8_UNORM) whose codes UNORM8 and CODES keep exactly.
 // Any other format of such an input (S4 has the draw's input layout): the hit takes the floor material, with one log line.
 constexpr std::array<uint32_t, 3> CODE_FORMATS = {28, 87, 88};
+// The same for HALF and HALF_VECTOR (R16G16B16A16_FLOAT, R16G16_FLOAT): the trees' meshes.
+constexpr std::array<uint32_t, 2> HALF_FORMATS = {10, 34};
 
 // How an instance's rows turn a kept direction or vector.
 enum class Turn : uint8_t {
@@ -58,8 +63,14 @@ enum class Turn : uint8_t {
   // not. With v the vector the rows turned: v + (VERTEX word GRASS_BUILT_SHRINK / INSTANCE word GRASS_SHRINK - 1) x
   // dot(INSTANCE words GRASS_INVERSE_UP on, v) x INSTANCE words GRASS_UP on, then normalized.
   GRASS,
+  // Kept as the mesh has it, turned at the hit by the instance's own rows (INSTANCE words OWN_ROWS on, three times four: each
+  // word is the dot product of a row and the vector with its fourth number), as RTXPT turns a mesh's normal by its instance's
+  // transform (DonutGeometryHelpers.hlsli:216). The trees': a tree stands upright and the game turns its normal by the rows
+  // along the ground, so the rows that place its shape (SceneShader::upright_rows_shader) are not its normal's.
+  OWN_ROWS,
 };
 
+constexpr uint8_t OWN_ROWS = 4;  // INSTANCE, 12 words
 constexpr uint8_t GRASS_BUILT_SHRINK = 2;  // VERTEX: of the copy the mesh was captured from
 constexpr uint8_t GRASS_SHRINK = 1;        // INSTANCE, as the two below
 constexpr uint8_t GRASS_UP = 4;            // the second column of the game's rows, 3 words
@@ -76,9 +87,9 @@ struct Input {
   Source source = Source::VERTEX;
   uint8_t word = 0;  // VERTEX: of VERTEX_WORDS; INSTANCE: of INSTANCE_WORDS
   Encoding encoding = Encoding::FLOAT;
-  uint8_t byte = 0;             // UNORM8
+  uint8_t byte = 0;             // UNORM8, HALF (0 or 2)
   uint8_t length = 0;           // VECTOR: 0 to 2
-  Turn turn = Turn::BY_ROWS;    // DIRECTION, VECTOR, CODES
+  Turn turn = Turn::BY_ROWS;    // DIRECTION, VECTOR, CODES, HALF_VECTOR
 };
 
 // The families that share a vertex shader's outputs.
@@ -134,21 +145,21 @@ constexpr auto BLEND_INPUTS = std::to_array<Input>({
 });
 
 constexpr auto BRANCH_INPUTS = std::to_array<Input>({
-    {.semantic = "TEXCOORD", .index = 1, .count = 2, .word = 0},
-    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::VECTOR, .length = 0},
-    {.semantic = "TEXCOORD", .index = 3, .count = 3, .word = 6, .encoding = Encoding::VECTOR, .length = 1},
-    {.semantic = "TEXCOORD", .index = 4, .count = 3, .word = 7, .encoding = Encoding::VECTOR, .length = 2},
+    {.semantic = "TEXCOORD", .index = 1, .count = 2, .word = 0, .encoding = Encoding::HALF},
+    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 1, .encoding = Encoding::HALF_VECTOR, .turn = Turn::OWN_ROWS},
+    {.semantic = "TEXCOORD", .index = 3, .count = 3, .word = 3, .encoding = Encoding::HALF_VECTOR, .turn = Turn::OWN_ROWS},
+    {.semantic = "TEXCOORD", .index = 4, .count = 3, .word = 5, .encoding = Encoding::HALF_VECTOR, .turn = Turn::OWN_ROWS},
     {.semantic = "TEXCOORD", .index = 5, .first = 2, .count = 1, .source = Source::INSTANCE, .word = 2},
     {.semantic = "TEXCOORD", .index = 0, .count = 3, .source = Source::POSITION},
     {.semantic = "POSITION", .index = 1, .count = 1, .source = Source::OBJECT_ID},
 });
 
 constexpr auto LEAF_INPUTS = std::to_array<Input>({
-    {.semantic = "TEXCOORD", .index = 1, .count = 2, .word = 0},
-    {.semantic = "TEXCOORD", .index = 3, .first = 3, .count = 1, .word = 4},
-    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::VECTOR, .length = 0},
-    {.semantic = "TEXCOORD", .index = 3, .count = 3, .word = 6, .encoding = Encoding::VECTOR, .length = 1},
-    {.semantic = "TEXCOORD", .index = 4, .count = 3, .word = 7, .encoding = Encoding::VECTOR, .length = 2},
+    {.semantic = "TEXCOORD", .index = 1, .count = 2, .word = 0, .encoding = Encoding::HALF},
+    {.semantic = "TEXCOORD", .index = 3, .first = 3, .count = 1, .word = 7, .encoding = Encoding::HALF},
+    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 1, .encoding = Encoding::HALF_VECTOR, .turn = Turn::OWN_ROWS},
+    {.semantic = "TEXCOORD", .index = 3, .count = 3, .word = 3, .encoding = Encoding::HALF_VECTOR, .turn = Turn::OWN_ROWS},
+    {.semantic = "TEXCOORD", .index = 4, .count = 3, .word = 5, .encoding = Encoding::HALF_VECTOR, .turn = Turn::OWN_ROWS},
     {.semantic = "TEXCOORD", .index = 1, .first = 2, .count = 1, .source = Source::INSTANCE, .word = 0},
     {.semantic = "TEXCOORD", .index = 2, .first = 3, .count = 1, .source = Source::INSTANCE, .word = 1},
     {.semantic = "TEXCOORD", .index = 5, .first = 3, .count = 1, .source = Source::INSTANCE, .word = 2},

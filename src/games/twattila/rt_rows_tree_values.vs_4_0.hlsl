@@ -1,5 +1,6 @@
 // Attila tree rows with what a hit's material needs of each instance (rt_capture_values.hlsli): motion_record_tree's rows and
-// record of the game's branches and leaves (one input signature), one point an instance through stream output.
+// record of the game's branches and leaves (one input signature), or with RT_ROWS_UPRIGHT rt_rows_tree_upright's, one point an
+// instance through stream output.
 #include "./motion.hlsli"
 #include "./rt_capture_values.hlsli"
 
@@ -25,10 +26,20 @@ void main(
   out uint4 motion_record : TEXCOORD3,
   out RtInstanceValues rt_values)
 {
+#if defined(RT_ROWS_UPRIGHT)
+  motion_row0 = v11;
+  motion_row1 = v12;
+  motion_row2 = v13;
+  motion_record = 0u;
+#else
   motion_row0 = v8;
   motion_row1 = v9;
   motion_row2 = v10;
   motion_record = uint4(motion_unit.x, motion_unit.w, 0u, 0u);
-  rt_values = (RtInstanceValues)0;
-  rt_values.words0.xyz = asuint(float3(v14.x, 1.f - v14.y, v14.z));
+#endif
+  rt_values.words0 = asuint(float4(v14.x, 1.f - v14.y, v14.z, 0.f));
+  // The rows along the ground, whichever ones its shape stands by: the game turns a tree's normal by them alone.
+  rt_values.words4 = asuint(v8);
+  rt_values.words8 = asuint(v9);
+  rt_values.words12 = asuint(v10);
 }

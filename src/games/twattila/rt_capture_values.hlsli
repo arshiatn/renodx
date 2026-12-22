@@ -78,4 +78,23 @@ RtValues RtFrameValues(float2 uv, uint word, float3 x, float3 y, float3 z)
   return values;
 }
 
+// Two 16-bit floats the input assembler made 32-bit ones of, their own bits again (f32tof16 needs shader model 5).
+uint RtHalfBits(float2 v)
+{
+  const uint2 bits = asuint(v);
+  // Under 2^-14 a 16-bit float counts in steps of 2^-24.
+  const uint2 codes = (abs(v) < 6.103515625e-5f ? uint2(abs(v) * 16777216.f) : ((bits & 0x7FFFFFFF) >> 13) - 0x1C000) | ((bits >> 16) & 0x8000);
+  return codes.x | (codes.y << 16);
+}
+
+// A tree's UV, a number of its own and its three vectors with their fourth numbers, all exactly as its mesh of 16-bit floats has
+// them: the instance's own rows turn them at the hit (rt_rows_tree_values).
+RtValues RtMeshFrameValues(float2 uv, float number, float4 x, float4 y, float4 z)
+{
+  RtValues values;
+  values.low = uint4(RtHalfBits(uv), RtHalfBits(x.xy), RtHalfBits(x.zw), RtHalfBits(y.xy));
+  values.high = uint4(RtHalfBits(y.zw), RtHalfBits(z.xy), RtHalfBits(z.zw), RtHalfBits(float2(number, 0.f)));
+  return values;
+}
+
 #endif  // SRC_GAMES_TWATTILA_RT_CAPTURE_VALUES_HLSLI_

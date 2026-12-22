@@ -220,7 +220,7 @@ void main(
   motion_world = world;
 #endif
 #if defined(RT_CAPTURE_VALUES)
-  rt_values = RtFrameValues(o3.xy, 0, o4.xyz, o5.xyz, o6.xyz);
+  rt_values = RtMeshFrameValues(v5, 0.f, v2, v3, v4);
 #endif
   motion_position = 0.f;
 }
