@@ -118,14 +118,16 @@ inline std::shared_ptr<Slots> SlotsFor(reshade::api::device* device, bool create
   return result;
 }
 
+inline bool Immediate(reshade::api::command_list* cmd_list) {
+  return cmd_list->get_device()->get_api() == reshade::api::device_api::d3d11
+         && reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE;
+}
+
 // The Slots of `cmd_list`'s device where it is its immediate context and has some, else null (`held`: keeps looked-up ones).
 inline Slots* ImmediateSlots(reshade::api::command_list* cmd_list, std::shared_ptr<Slots>* held) {
   auto* tracked = tracked_slots.load(std::memory_order_acquire);
   if (tracked != nullptr && tracked->commands == cmd_list) return tracked;
-  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11
-      || reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE) {
-    return nullptr;
-  }
+  if (!Immediate(cmd_list)) return nullptr;
   *held = SlotsFor(cmd_list->get_device(), false);
   return held->get();
 }

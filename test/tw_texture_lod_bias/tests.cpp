@@ -227,7 +227,7 @@ int main(int argc, char** argv) {
     mock::Device other_device;
     mock::CommandList other_commands;
     other_commands.owner = &other_device;
-    Check(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &other_device.native, nullptr, &other_commands.native)),
+    Check(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &other_device.native, nullptr, &other_commands.native)),
           "another device");
     mock::Queue other_queue;
     other_queue.commands = &other_commands;
