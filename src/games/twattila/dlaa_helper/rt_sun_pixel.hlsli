@@ -197,6 +197,7 @@
 #endif
       }
       const float3 spot = (rays > 1u && planar) ? PixelSpot(int2(id.xy), SpotOf(ray, turn)) : 0.f;
+      float skipped = 0.f;
 #if defined(CONTROL_SUN_START_TWO_STEPS)
       // Off along the normal and toward the sun; where not planar toward the camera. Grass apart, over the ray's first
       // stretch only (rays skimming whole fields toward a low sun cost the sun 22-27 ms zoomed into grass, ATN's
@@ -215,9 +216,9 @@
 #else
       const bool asks = true;
 #if !defined(TEST_SUN_START_OURS)
-      const float3 start = PixelSunStart(float4(position.xyz + spot, position.w), depth_normal, toward);  // each spot its own surface
+      const float3 start = PixelSunStart(float4(position.xyz + spot, position.w), depth_normal, toward, skipped);  // each spot its own surface
 #else
-      const float3 start = PixelSunStart(position, depth_normal, toward) + spot;
+      const float3 start = PixelSunStart(position, depth_normal, toward, skipped) + spot;
 #endif
       float2 result = SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET);
 #endif
@@ -225,7 +226,7 @@
         RayDesc grass_ray;
         grass_ray.Origin = start;
         grass_ray.Direction = toward;
-        grass_ray.TMin = min(GRASS_SELF_SURFACE_OFFSETS * offset, GRASS_SELF_REACH);
+        grass_ray.TMin = min(GRASS_SELF_SURFACE_OFFSETS * offset, GRASS_SELF_REACH) - skipped;
         grass_ray.TMax = min(GRASS_SHADOW_HEIGHT / max(toward.y, 1.0001413e-3f), GRASS_SHADOW_REACH);
 #if defined(NRD_AO_HIT_DISTANCE)
         // SIGMA's blocker is the nearest hit, one ray for the shadow and its distance [NV: NRD README.md:526: accept-first

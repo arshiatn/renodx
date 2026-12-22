@@ -224,7 +224,9 @@ static const float SUN_START_NORMAL_REACH = 60.f;
 //   in the one before it.
 // Ground drawn over the traced ground (the game's 9 cm lift) needs the ground traced where it is drawn (R-2613): the camera's ray
 // meets it metres behind else.
-float3 PixelSunStart(float4 position, float3 normal, float3 toward) {
+// `skipped`: how far along `toward` the start already lies from the place (RTXDI's TMin): the grass ray's own window begins at the place.
+float3 PixelSunStart(float4 position, float3 normal, float3 toward, out float skipped) {
+  skipped = 0.f;
   const float3 side = (dot(normal, toward) >= 0.f) ? normal : -normal;
 #if defined(TEST_SUN_START_RTXDI)
   return position.xyz + toward * 0.001f;
@@ -259,7 +261,8 @@ float3 PixelSunStart(float4 position, float3 normal, float3 toward) {
                                              first.CommittedTriangleBarycentrics(), first.CommittedObjectToWorld3x4(), way);
     return LeavingOrigin(met.position, (dot(met.face_normal, toward) >= 0.f) ? met.face_normal : -met.face_normal, met.error_scale);
   }
-  return position.xyz + toward * 0.01f;  // none met [NV: RTXDI's shading ray, FullSample RAB_VisibilityTest.hlsli:84, :22-26]
+  skipped = 0.01f;
+  return position.xyz + toward * skipped;  // none met [NV: RTXDI's shading ray, FullSample RAB_VisibilityTest.hlsli:84, :22-26]
 #endif
 }
 

@@ -110,7 +110,8 @@ bool SunSeenConservative(float3 origin, float3 direction) {
 float SunSeen(SunPixel pixel, float3 direction, out float3 colour, out float smoke) {
   colour = 1.f;
   smoke = 1.f;
-  const float3 start = PixelSunStart(pixel.position, pixel.normal, direction);
+  float skipped;
+  const float3 start = PixelSunStart(pixel.position, pixel.normal, direction, skipped);
   sun_tint = 1.f;
   float seen = SunRay(start, direction, NO_GRASS_SMOKE, ((flags & SHEETS_UNSELFED) != 0u) ? pixel.sheet : NO_SHEET).x;
   colour = sun_tint;
@@ -118,7 +119,7 @@ float SunSeen(SunPixel pixel, float3 direction, out float3 colour, out float smo
     RayDesc ray;
     ray.Origin = start;
     ray.Direction = direction;
-    ray.TMin = min(GRASS_SELF_SURFACE_OFFSETS * SurfaceOffset(pixel.position.w), GRASS_SELF_REACH);
+    ray.TMin = min(GRASS_SELF_SURFACE_OFFSETS * SurfaceOffset(pixel.position.w), GRASS_SELF_REACH) - skipped;
     ray.TMax = min(GRASS_SHADOW_HEIGHT / max(direction.y, 1.0001413e-3f), GRASS_SHADOW_REACH);
     SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) grass;
     grass.TraceRayInline(scene, scene_ray_flags, GRASS, ray);
