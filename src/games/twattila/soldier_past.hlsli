@@ -17,6 +17,10 @@
 // - only a clear answer counts (SoldierFit): a record that is not clearly nearer than the next one gives no past, and the
 //   soldier moves with the camera for that frame. The nearest one alone was wrong for 25 to 31 % of the soldiers first seen
 //   at 0.6 m a frame, and for up to 25 % where a unit braked as its meshes changed (tw_soldier_past).
+// Where a frame's way is longer than the men stand apart, one who brakes stands where his neighbour's velocity leads. So a
+// record is seen along its whole way, and an answer in doubt (SOLDIER_DOUBT) counts only with most of the draw's block: a
+// place that lies on another record's way too, if they are where a velocity puts them (a unit that brakes is not); one on
+// the way or near an end, if they have an answer (a unit that turns at once has none).
 // A soldier first seen has no velocity yet: his record holds guesses, the velocities from the nearest records nobody took,
 // as a rigid object's does (motion_past.hlsli MOTION_GUESSES), and he is known once one of them leads to one place alone.
 #ifndef SRC_GAMES_TWATTILA_SOLDIER_PAST_HLSLI_
@@ -40,6 +44,16 @@ static const float SOLDIER_ANY_OWN = 0.04f;
 static const float SOLDIER_CLEAR = 2.f;
 static const float SOLDIER_CLEAR_NEAR = 3.f;
 static const float SOLDIER_CLEAR_ANY = 4.f;
+// A way's points in the lists stand this far apart, at most SOLDIER_SPANS of it: what is within 0.25 m of the way has one of
+// them within the reach. A longer way is not seen whole: its record is taken where the velocity leads and most go on, or not at all.
+static const float SOLDIER_SPAN = 0.85f;
+static const uint SOLDIER_SPANS = 3u;
+// The same for the records looked for under another mesh: a point in the middle of each span, SOLDIER_ENTRIES at most, which shows what is
+// within 0.16 m of its span (SOLDIER_CLEAR_ANY x SOLDIER_ANY_OWN). The shorter reach and its cells are for the price: every soldier of a
+// frame may need it, and all meshes are in one list.
+static const float SOLDIER_ANY_SPAN = 0.6375f;
+static const float SOLDIER_ANY_REACH = 0.4f;
+static const float SOLDIER_ANY_CELL = 2.f * SOLDIER_ANY_REACH;
 // No soldier comes faster (metres a second of the game's time), so in a battle a guess never does: at high frame rates the next man of a dense
 // formation is no candidate. A horse's charge at the game's speed 3, should its clock not follow that button.
 static const float SOLDIER_FASTEST = 45.f;
@@ -85,10 +99,10 @@ static const uint SOLDIER_WHO = 0x3FFFFFFFu;
 // Who took a record: an instance, or nobody.
 static const uint SOLDIER_NOBODY = 0xFFFFFFFFu;
 
-// An entry by place: (place, next + 1 | SOLDIER_STANDS | SOLDIER_SEEN). Entry 2 x record: where it stood; + 1: where its
-// velocity puts it now. One that stands has the first alone, which counts as both; so has one only seen (no velocity and
-// no frame in which it stood), which nothing but the same rows may find.
-static const uint SOLDIER_STANDS = 0x80000000u;
+// An entry by place: (place, next + 1 | SOLDIER_SEEN). Entry SOLDIER_ENTRIES x record: where it stood; + 1: where its
+// velocity puts it now; the others: between them. One that stands has the first alone; so has one only seen (no velocity
+// and no frame in which it stood), which nothing but the same rows may find.
+static const uint SOLDIER_ENTRIES = SOLDIER_SPANS + 1u;
 static const uint SOLDIER_SEEN = 0x40000000u;
 static const uint SOLDIER_NEXT = 0x3FFFFFFFu;
 
@@ -149,6 +163,12 @@ uint2 SoldierPackGuess(float4 guess)
 float4 SoldierUnpackGuess(uint2 words)
 {
   return float4(f16tof32(words.x), f16tof32(words.x >> 16), f16tof32(words.y), (float)(words.y >> 16));
+}
+
+// How many spans a way of this length has.
+uint SoldierSpans(float way, float span, uint most)
+{
+  return (uint)clamp(ceil(way / span), 1.f, (float)most);
 }
 
 // The kind an instance is looked for among: its mesh key and material (Remix :266-272); a hash of both in MotionCell.

@@ -19,7 +19,7 @@ RWBuffer<uint> soldier_arguments : register(u4);
 
 static const uint LISTS_NUMBER = 0u;     // the records that have a number
 static const uint LISTS_PLACE = 1u;      // every record, by its mesh
-static const uint LISTS_FREE = 2u;       // the records nobody took, whatever their mesh, where their velocity puts them
+static const uint LISTS_FREE = 2u;       // the records nobody took, whatever their mesh, along their way
 static const uint LISTS_ARGUMENTS = 3u;  // one thread: the later dispatches' sizes (0 when nobody needs them)
 static const uint LISTS_WIDE = 4u;       // the records nobody took, by their mesh, where they stood, in cells of MOTION_WIDE
 
@@ -70,21 +70,29 @@ void main(uint3 id : SV_DispatchThreadID, uint in_block : SV_GroupIndex, uint3 g
 
   const float3 place = asfloat(uint3(soldier_past_records[id.x * 4u].w, soldier_past_records[id.x * 4u + 1u].w,
                                      soldier_past_records[id.x * 4u + 2u].w));
-  const float3 ahead = place + SoldierVelocity(state) * soldier_time_step;
+  const float3 way = SoldierVelocity(state) * soldier_time_step;
+  const float3 ahead = place + way;
+  const float scale = PlacementScale(soldier_campaign);
   const bool seen = (state.w & (SOLDIER_PLACED | SOLDIER_STOOD)) == 0u;
   if (soldier_phase == LISTS_FREE) {
     if (soldier_taken_by[id.x] == SOLDIER_NOBODY && !seen) {
-      ListPlace(2u * id.x + 1u, ahead, SOLDIER_CELL, 0u, 0u);
+      const uint spans = SoldierSpans(length(way), SOLDIER_ANY_SPAN * scale, SOLDIER_ENTRIES);
+      for (uint span = 0u; span < spans; ++span) {
+        ListPlace(SOLDIER_ENTRIES * id.x + span, place + way * (((float)span + 0.5f) / (float)spans), SOLDIER_ANY_CELL, 0u, 0u);
+      }
     }
   } else if (soldier_phase == LISTS_WIDE) {
     if (soldier_taken_by[id.x] == SOLDIER_NOBODY) {
-      ListPlace(2u * id.x, place, MOTION_WIDE, SoldierKind(block), 0u);
+      ListPlace(SOLDIER_ENTRIES * id.x, place, MOTION_WIDE, SoldierKind(block), 0u);
     }
   } else {
-    const bool stands = all(asuint(ahead) == asuint(place));
-    ListPlace(2u * id.x, place, SOLDIER_CELL, SoldierKind(block), (stands ? SOLDIER_STANDS : 0u) | (seen ? SOLDIER_SEEN : 0u));
-    if (!stands) {
-      ListPlace(2u * id.x + 1u, ahead, SOLDIER_CELL, SoldierKind(block), 0u);
+    ListPlace(SOLDIER_ENTRIES * id.x, place, SOLDIER_CELL, SoldierKind(block), seen ? SOLDIER_SEEN : 0u);
+    if (any(asuint(ahead) != asuint(place))) {
+      ListPlace(SOLDIER_ENTRIES * id.x + 1u, ahead, SOLDIER_CELL, SoldierKind(block), 0u);
+      const uint spans = SoldierSpans(length(way), SOLDIER_SPAN * scale, SOLDIER_SPANS);
+      for (uint between = 1u; between < spans; ++between) {
+        ListPlace(SOLDIER_ENTRIES * id.x + 1u + between, place + way * ((float)between / (float)spans), SOLDIER_CELL, SoldierKind(block), 0u);
+      }
     }
   }
 }
