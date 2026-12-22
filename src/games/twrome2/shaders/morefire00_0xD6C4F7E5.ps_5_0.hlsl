@@ -179,7 +179,7 @@ void main(
   } else {
     o0.xyzw = r1.xyzw;
   }
-  o0.rgb *= VfxFireBrightness * 0.2f;
+  o0.rgb *= VfxFireBrightness;
   o0.w = saturate(o0.w);
   return;
 }

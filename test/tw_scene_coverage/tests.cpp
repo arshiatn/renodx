@@ -14,7 +14,11 @@
 // 5. Capture's copy of the register from a dynamic constant buffer (as the game's) into the registers' buffer.
 // 6. With <dump folder> <masked_ps.tsv> (tools/toa/rt_tests: Tales' masked prepass shaders as 3Dmigoto dumped them, and the
 //    scanner's table of their UV registers): each mask's classification against the table.
-// tests.exe <repository> [<dump folder> <masked_ps.tsv>]
+// 7. Host::trace_masks (Ryse; ClassifyCoverage's `follow`): a parallax cut-out masked at the UV before its shift, a fade no
+//    texture reaches solid, a cut by another texture left out; without it each as before. CONTROLS: a scroll (constants
+//    alone) and two UVs added stay left out; a fade beside a cut-out stays a mask.
+// 8. With <Ryse's shader folder> last (0x<hash>.ps_5_0.cso): its parallax cut-outs and fades that ran in traces.
+// tests.exe <repository> [<dump folder> <masked_ps.tsv>] [<Ryse's shader folder>]
 #include <d3dcompiler.h>
 
 #include <algorithm>
@@ -54,7 +58,7 @@ ComPtr<ID3D11Device> device;
 ComPtr<ID3D11DeviceContext> context;
 
 // `source` compiled as the build compiles (O3), bound as the context's pixel shader and classified as OnInitPipeline does.
-ComPtr<ID3D11PixelShader> Bind(const char* source, core::PixelCoverage* coverage) {
+ComPtr<ID3D11PixelShader> Bind(const char* source, core::PixelCoverage* coverage, bool follow = false) {
   ComPtr<ID3DBlob> code;
   ComPtr<ID3DBlob> errors;
   if (FAILED(D3DCompile(source, std::strlen(source), "test", nullptr, nullptr, "main", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors))) {
@@ -63,7 +67,7 @@ ComPtr<ID3D11PixelShader> Bind(const char* source, core::PixelCoverage* coverage
   }
   ComPtr<ID3D11PixelShader> shader;
   if (FAILED(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader))) return {};
-  *coverage = core::ClassifyCoverage({static_cast<const uint8_t*>(code->GetBufferPointer()), code->GetBufferSize()});
+  *coverage = core::ClassifyCoverage({static_cast<const uint8_t*>(code->GetBufferPointer()), code->GetBufferSize()}, follow);
   const std::unique_lock lock(core::pixel_coverage_mutex);
   core::pixel_coverage[reinterpret_cast<uint64_t>(shader.Get())] = *coverage;
   context->PSSetShader(shader.Get(), nullptr, 0);
@@ -112,6 +116,92 @@ void main(float4 position : SV_Position, float2 uv : TEXCOORD0) {
   if (t0.SampleBias(s0, uv * frac(material[1].xy * position.xy), -1.f).w - 0.3333f < 0.f) discard;
 })";
 
+// Part 7's: a height field marched along the view (CryEngine's parallax walls), t0's alpha there; its scroll and sum controls.
+constexpr const char* PARALLAX = R"(
+Texture2D<float4> t0 : register(t0);
+Texture2D<float> heights : register(t2);
+SamplerState s0 : register(s0);
+cbuffer cb3 : register(b3) { float4 material[6]; }
+void main(float4 position : SV_Position, float3 uv : TEXCOORD0, float3 view : TEXCOORD1) {
+  float2 step = normalize(view).xy * material[5].x / 16.f;
+  float2 at = uv.xy;
+  float level = 1.f;
+  float height = heights.Sample(s0, at);
+  [loop] for (int i = 0; i < 15 && height < level; ++i) {
+    level -= 1.f / 16.f;
+    at += step;
+    height = heights.SampleLevel(s0, at, 0.f);
+  }
+  if (t0.Sample(s0, at).w - uv.z < 0.f) discard;
+})";
+constexpr const char* SCROLL = R"(
+Texture2D<float4> t0 : register(t0);
+SamplerState s0 : register(s0);
+cbuffer cb1 : register(b1) { float4 material[10]; }
+void main(float4 position : SV_Position, float2 uv : TEXCOORD0) {
+  if (t0.Sample(s0, uv + material[1].zw).w - 0.3333f < 0.f) discard;
+})";
+constexpr const char* TWO_UVS = R"(
+Texture2D<float4> t0 : register(t0);
+SamplerState s0 : register(s0);
+void main(float4 position : SV_Position, float2 uv : TEXCOORD0, float2 other : TEXCOORD1) {
+  if (t0.Sample(s0, uv + other).w - 0.3333f < 0.f) discard;
+})";
+// A detail level's fade by the pixel's place (Ryse's), t0 the colour only; the same beside a cut-out.
+constexpr const char* FADE = R"(
+Texture2D<float4> t0 : register(t0);
+SamplerState s0 : register(s0);
+float4 main(float4 position : SV_Position, float2 uv : TEXCOORD0, float fade : TEXCOORD1) : SV_Target0 {
+  float4 colour = t0.Sample(s0, uv);
+  int2 pixel = int2(position.xy) % 2;
+  if ((abs(dot(float2(pixel), float2(0.76f, -0.5f))) - fade) < 0.f) discard;
+  return colour;
+})";
+// The same fade by a noise texture over the screen (Ryse's 86B290DE).
+constexpr const char* NOISE_FADE = R"(
+Texture2D<float4> t0 : register(t0);
+Texture2D<float> noise : register(t3);
+SamplerState s0 : register(s0);
+cbuffer cb1 : register(b1) { float4 material[10]; }
+float4 main(float4 position : SV_Position, float2 uv : TEXCOORD0, float fade : TEXCOORD1) : SV_Target0 {
+  if (noise.Sample(s0, position.xy / material[1].xy) < fade) discard;
+  return t0.Sample(s0, uv);
+})";
+constexpr const char* FADE_AND_CUT = R"(
+Texture2D<float4> t0 : register(t0);
+SamplerState s0 : register(s0);
+float4 main(float4 position : SV_Position, float2 uv : TEXCOORD0, float fade : TEXCOORD1) : SV_Target0 {
+  float4 colour = t0.Sample(s0, uv);
+  int2 pixel = int2(position.xy) % 2;
+  if ((abs(dot(float2(pixel), float2(0.76f, -0.5f))) - fade) < 0.f) discard;
+  if (colour.w < 0.5f) discard;
+  return colour;
+})";
+constexpr const char* OTHER_TEXTURE = R"(
+Texture2D<float4> t0 : register(t0);
+Texture2D<float4> t1 : register(t1);
+SamplerState s0 : register(s0);
+float4 main(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0 {
+  if (t1.Sample(s0, uv).x < 0.5f) discard;
+  return t0.Sample(s0, uv);
+})";
+// The cut in a branch, on t0's alpha read before it.
+constexpr const char* BRANCH = R"(
+Texture2D<float4> t0 : register(t0);
+SamplerState s0 : register(s0);
+cbuffer cb1 : register(b1) { float4 material[10]; }
+float4 main(float4 position : SV_Position, float2 uv : TEXCOORD0, float fade : TEXCOORD1) : SV_Target0 {
+  float4 colour = t0.Sample(s0, uv);
+  [branch] if (colour.w * material[1].x < 0.5f) {
+    if (fade < material[2].x) discard;
+  }
+  return colour;
+})";
+
+const char* Name(core::Coverage coverage) {
+  return coverage == core::Coverage::MASKED ? "masked" : (coverage == core::Coverage::LEFT_OUT ? "left out" : "solid");
+}
+
 std::vector<uint8_t> ReadFile(const std::string& path) {
   std::ifstream file(path, std::ios::binary);
   return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
@@ -120,8 +210,8 @@ std::vector<uint8_t> ReadFile(const std::string& path) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 2 && argc != 4) {
-    std::printf("usage: tests.exe <repository> [<dump folder> <masked_ps.tsv>]\n");
+  if (argc < 2 || argc > 5) {
+    std::printf("usage: tests.exe <repository> [<dump folder> <masked_ps.tsv>] [<Ryse's shader folder>]\n");
     return 2;
   }
   const std::string repository = argv[1];
@@ -352,7 +442,7 @@ int main(int argc, char** argv) {
   }
 
   // 6. Tales' dumped masks against the scanner's table (its scale: (slot, register, 'uv components') or None).
-  if (argc == 4) {
+  if (argc >= 4) {
     std::ifstream table(argv[3]);
     std::string line;
     int masks = 0, scaled_table = 0, scaled_found = 0, unscaled_kept = 0, left_out = 0, wrong = 0;
@@ -395,6 +485,49 @@ int main(int argc, char** argv) {
                 "%d left out, %d at another register\n",
                 masks, scaled_found, scaled_table, unscaled_kept, left_out, wrong);
     CHECK(masks > 0 && scaled_found > 0 && wrong == 0);
+  }
+
+  // 7. Host::trace_masks.
+  struct Followed {
+    const char* name;
+    const char* source;
+    core::Coverage before;
+    core::Coverage followed;
+  };
+  const std::array<Followed, 10> followed_shapes = {{
+      {"parallax cut-out", PARALLAX, core::Coverage::LEFT_OUT, core::Coverage::MASKED},
+      {"fade", FADE, core::Coverage::MASKED, core::Coverage::SOLID},
+      {"fade by a noise texture", NOISE_FADE, core::Coverage::MASKED, core::Coverage::SOLID},
+      {"fade and cut-out", FADE_AND_CUT, core::Coverage::MASKED, core::Coverage::MASKED},
+      {"cut in a branch", BRANCH, core::Coverage::MASKED, core::Coverage::MASKED},
+      {"cut by another texture", OTHER_TEXTURE, core::Coverage::MASKED, core::Coverage::LEFT_OUT},
+      {"plain cut-out", MASKED, core::Coverage::MASKED, core::Coverage::MASKED},
+      {"x cb1[1].xy", SCALED_XY, core::Coverage::MASKED, core::Coverage::MASKED},
+      {"CONTROL scroll", SCROLL, core::Coverage::LEFT_OUT, core::Coverage::LEFT_OUT},
+      {"CONTROL two UVs", TWO_UVS, core::Coverage::LEFT_OUT, core::Coverage::LEFT_OUT},
+  }};
+  for (const Followed& shape : followed_shapes) {
+    core::PixelCoverage before;
+    core::PixelCoverage followed;
+    CHECK(Bind(shape.source, &before) && Bind(shape.source, &followed, true));
+    std::printf("part 7: %-24s %s, followed %s\n", shape.name, Name(before.coverage), Name(followed.coverage));
+    CHECK(before.coverage == shape.before && followed.coverage == shape.followed);
+    if (followed.coverage == core::Coverage::MASKED) CHECK(followed.uv_semantic == "TEXCOORD" && followed.uv_index == 0);
+  }
+
+  // 8. Ryse's own.
+  if (argc == 3 || argc == 5) {
+    constexpr std::array<const char*, 5> PARALLAX_WALLS = {"6D51728D", "7DFD3719", "A2848165", "0481DC7A", "D566DB9F"};
+    constexpr std::array<const char*, 3> FADES = {"2D6E868C", "95D38AE6", "B9F5F0F6"};
+    const auto classify = [&](const char* hash, core::Coverage before, core::Coverage followed) {
+      const auto code = ReadFile(std::string(argv[argc - 1]) + "\\0x" + hash + ".ps_5_0.cso");
+      const core::Coverage found_before = core::ClassifyCoverage(code).coverage;
+      const core::PixelCoverage found = core::ClassifyCoverage(code, true);
+      std::printf("part 8: %s %s, followed %s %s%u\n", hash, Name(found_before), Name(found.coverage), found.uv_semantic.c_str(), found.uv_index);
+      return !code.empty() && found_before == before && found.coverage == followed;
+    };
+    for (const char* hash : PARALLAX_WALLS) CHECK(classify(hash, core::Coverage::LEFT_OUT, core::Coverage::MASKED));
+    for (const char* hash : FADES) CHECK(classify(hash, core::Coverage::LEFT_OUT, core::Coverage::SOLID));
   }
   std::printf("PASS\n");
   return 0;

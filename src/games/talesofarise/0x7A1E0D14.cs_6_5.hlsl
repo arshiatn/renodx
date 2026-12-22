@@ -1,6 +1,8 @@
 // Ray-traced bounce light, after the trace (0x7A1E0D13): the accumulation filtered across the surface (a 7x7 tent
 // at every other pixel, weighted by how near each neighbour lies to this pixel's plane and how alike their normals are),
 // times the strength, for the HDR addon's lighting pass (t42); the unfiltered accumulation kept for the next frame.
+// [OURS] This filter. Official: NRD REBLUR / RELAX, or Ray Reconstruction.
+// ATN keeps the in-process rays as an off alternative (12-18); the helper's official form is meant to be the default.
 #include "./rt_surface.hlsli"
 
 RWTexture2D<float4> accumulated : register(u2);

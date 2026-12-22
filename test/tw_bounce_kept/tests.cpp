@@ -4,7 +4,7 @@
 // the last trace counts as the paths' (applied_bounce_frame); where the paths' sky starts while this frame's readers kept
 // the game's ambient, a caller whose history was resolved last frame at this layout and holds no paths' sky for
 // HELD_AFTER_SKY_FRAMES shows that history again (`held`), the sky with the readers at the next present. On the GPU at
-// 4K (render 3840 x 2160, a Half bounce 1920 x 1080 RGBA16F; -Warp in run.ps1: WARP).
+// 4K (render 3840 x 2160, a Half bounce 1920 x 1080 RGBA16F).
 // Part 1: the real rt_scene::Update, TraceLightBounce, PathsReplaceAmbientNow, RaysBounceLately, ao_skip::GameSsaoOut
 // and rt_scene::AmbientReplaced (RENODX_TW_STATE_CHECK=1) over a fake helper on this process's own thread: TRACE clears
 // rt_bounce to the frame's number and answers evaluated 1, REFUSE clears it to the poison 4096 (exact in fp16) and
@@ -27,6 +27,12 @@
 // count and both steps): H1 held, R1 the answer, R2 the request, R3 the picture (the 0.95 resolve on the CPU over the rows, against
 // today's: the old live expression after the call, never held), R4 the steps, R5 the sky requests, B1-B10 re-based.
 // Part 1b: the plan through the 6-argument call throughout (R6: the direct callers as today).
+// Part 1c (B11): no bounce kept from `traced` as the denoiser goes off where the last one was resolved at every pixel (M41).
+// Part 1d (R-2433): Torch and Fire Light from Path Tracing without Path-Traced Ambient, frames 1-60: while the rays'
+// bounce came the frame before, the trace makes the torches dark for the game's light draws (Trace's lights_in_bounce 1,
+// set here as it sets it). 10 REFUSE; 20-22 REFUSE; 30 no rays; 40-49 their shadow alone (3), 45 REFUSE. T1: a frame with
+// dark torches shows a rays' bounce, at most two frames old. T2: the misses with lit torches take the screen-space bounce:
+// 22, 30 and 45, no others. T3: the first miss counted, the second not. T4: no paths' sky counted from a bounce without it.
 // Part 2 (P2): the twattila caller (light_bounce.hpp OnSunDraw, a mock command list, a 4K G-buffer, a stub trace) hands
 // `traced_kept` and `held` (in) as KEPT_ARGS / HELD_INPUTS, and shows the held history: the light bit-exact as the frame
 // before's look at the held calls 13, 16 and 20 (scale 4, Denoiser, Directional; 12's and 19's screen-space histories,
@@ -366,7 +372,7 @@ int main() {
   Mark("part 1 done");
 
   // Part 1b: rt_scene's runtime back to its start, the plan again through the direct callers' call.
-  {
+  const auto start_again = [] {
     const std::unique_lock lock(core::runtime.mutex);
     core::runtime.frame = 0;
     core::runtime.path_frames = 0;
@@ -380,9 +386,112 @@ int main() {
     core::runtime.plain_resolves = UINT64_MAX;
     core::runtime.bounce_call_frame = UINT64_MAX;
     core::runtime.bounce_call_layout = {};
-  }
+  };
+  start_again();
   uint64_t direct_b9 = 0;
   const std::vector<Row> direct_rows = run_plan(true, &direct_b9);
+
+  // Part 1c (B11): the denoiser off (Update) and no rays that very frame. The rays' last bounce was in `traced`: kept; it was
+  // resolved at every pixel (NRD's SH mode), so `traced` is older than it: not kept.
+  std::array<bool, 2> kept_after_denoiser = {};
+  for (const size_t resolved : {size_t{0}, size_t{1}}) {
+    {
+      const std::unique_lock lock(core::runtime.mutex);
+      core::runtime.bounce_resolved = (resolved != 0);
+    }
+    twattila::rt_scene::Settings settings = {};
+    settings.light_bounce = true;
+    settings.path_tracing = true;
+    settings.path_ambient = true;
+    twattila::rt_scene::Update(settings);
+    bool held = true;
+    kept_after_denoiser[resolved] = core::TraceLightBounce(context.Get(), prepared.Get(), 1280, 720, 2, traced.Get(), true, &held);
+  }
+  std::printf("Part 1c: a miss as the denoiser goes off: kept %d from `traced`, %d after a resolved bounce\n",
+              kept_after_denoiser[0], kept_after_denoiser[1]);
+  CHECK("B11", kept_after_denoiser[0]);
+  CHECK("B11", !kept_after_denoiser[1]);
+
+  // Part 1d.
+  start_again();
+  {
+    const std::set<uint64_t> torches_refused = {10, 20, 21, 22, 45};
+    std::set<uint64_t> dark_unlit;
+    std::set<uint64_t> screen_space;
+    uint64_t dark_frames = 0;
+    uint64_t sky_counted = 0;
+    std::array<uint64_t, 3> applied_after = {};  // frames 10, 20, 21
+    bool traced_rays = false;
+    clear_traced(-1.f);
+    for (uint64_t frame = 1; frame <= 60; ++frame) {
+      twattila::rt_scene::Settings settings = {};
+      settings.light_bounce = true;
+      settings.path_tracing = true;
+      settings.lights_in_bounce = true;
+      settings.light_ratio = frame >= 40 && frame <= 49;
+      twattila::rt_scene::Update(settings);
+      bool dark = false;
+      {
+        const std::unique_lock lock(core::runtime.mutex);
+        CHECK("plan", core::runtime.frame == frame);
+        if (frame != 30) {
+          core::runtime.traced_frame = frame;
+          core::runtime.lights_in_bounce = (core::RaysBounceLately() ? (settings.light_ratio ? 3u : 1u) : 0u);
+          dark = core::runtime.lights_in_bounce == 1;
+        }
+      }
+      next_answer.store(torches_refused.contains(frame) ? Answer::REFUSE : Answer::TRACE);
+      bool held = true;
+      traced_rays = core::TraceLightBounce(context.Get(), prepared.Get(), 1920, 1080, 2, traced.Get(), traced_rays, &held);
+      if (!traced_rays) {
+        clear_traced(-1.f);
+        screen_space.insert(frame);
+      }
+      const float shown = read_texel();
+      dark_frames += dark ? 1 : 0;
+      if (dark && !(shown <= static_cast<float>(frame) && shown + 2.f >= static_cast<float>(frame))) {
+        dark_unlit.insert(frame);
+      }
+      const std::unique_lock lock(core::runtime.mutex);
+      sky_counted += (core::runtime.plain_resolves != UINT64_MAX) ? 1 : 0;
+      if (frame == 10) applied_after[0] = core::runtime.applied_bounce_frame;
+      if (frame == 20) applied_after[1] = core::runtime.applied_bounce_frame;
+      if (frame == 21) applied_after[2] = core::runtime.applied_bounce_frame;
+    }
+    std::printf("Part 1d: %llu frames with dark torches; the rays' bounce counted at 10, 20, 21: %llu %llu %llu; %llu frames with a sky counted\n",
+                dark_frames, applied_after[0], applied_after[1], applied_after[2], sky_counted);
+    Print("T1 dark torches without their light", dark_unlit);
+    CHECK("T1", dark_unlit.empty() && dark_frames >= 40);
+    Print("T2 the screen-space bounce shown", screen_space);
+    CHECK("T2", screen_space == (std::set<uint64_t>{22, 30, 45}));
+    CHECK("T3", applied_after == (std::array<uint64_t, 3>{10, 20, 20}));
+    CHECK("T4", sky_counted == 0);
+  }
+  // Part 1e: the torches of a kept bounce in a frame without a trace. K1: with Path-Traced Ambient replacing the game's ambient,
+  // BindLocalLights binds the kept bounce's lights (their count, no tiles' row) and a mask that is 0. K2: not replacing, or no
+  // torch in the last bounce: nothing bound (the game's light).
+  {
+    const auto bound_dark = [&](bool replacing, bool torches) {
+      {
+        const std::unique_lock lock(core::runtime.mutex);
+        core::PrepareDevice(device.Get());
+        core::runtime.traced_frame = core::runtime.frame - 1;
+        core::runtime.bounced_frame = core::runtime.frame - 1;
+        core::runtime.objects.kept_lights_frame = UINT64_MAX;
+        core::runtime.paths_replace = replacing;
+        core::runtime.bounced_lights.clear();
+        if (torches) core::runtime.bounced_lights = {{1.f, 2.f, 3.f, 40.f}, {5.f, 6.f, 7.f, 80.f}};
+      }
+      context->ClearState();
+      if (!twattila::rt_scene::BindLocalLights(context.Get())) return false;
+      ComPtr<ID3D11ShaderResourceView> mask;
+      context->PSGetShaderResources(42, 1, &mask);
+      return mask && mask == core::runtime.objects.no_lit_bits;
+    };
+    CHECK("K1", bound_dark(true, true));
+    CHECK("K2", !bound_dark(false, true) && !bound_dark(true, false));
+    context->ClearState();
+  }
   helper_stop.store(true);
   helper.join();
   settle("part 1b");
@@ -903,6 +1012,92 @@ int main() {
       CHECK("P4", std::abs(step.mean[channel] - own[channel]) <= 4.0 * bounce::internal::STEP_RELATIVE * own[channel]);
     }
   }
+
+  // Part 5 (P5): the Denoiser beside NRD: Update's setting (the row on), then two sun draws whose rays give a bounce or none.
+  // Only a bounce of the rays that NRD cleans goes without our smoothing; the screen-space trace in their place keeps it.
+  static bool part5_rays = false;
+  static bool part5_held = false;
+  bounce::SetRayTracedTrace([](ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* traced_target, bool, bool* held) {
+    *held = part5_rays && part5_held;
+    ComPtr<ID3D11Device> stub_device;
+    ComPtr<ID3D11RenderTargetView> view;
+    native->GetDevice(stub_device.GetAddressOf());
+    if (part5_rays && SUCCEEDED(stub_device->CreateRenderTargetView(traced_target, nullptr, view.GetAddressOf()))) {
+      constexpr std::array<float, 4> COLOUR = {1.f, 1.f, 1.f, STUB_DISTANCE};
+      native->ClearRenderTargetView(view.Get(), COLOUR.data());
+    }
+    return part5_rays;
+  });
+  for (const bool nrd : {false, true}) {
+    for (const bool rays : {false, true}) {
+      part5_rays = rays;
+      auto& light_bounce = bounce::internal::runtime;
+      auto& bridge = twattila::dlaa_bridge::bridge;
+      bridge.nrd_bounce = nrd;
+      bounce::Update(nullptr, bounce::Sliders{.strength = 0.f, .denoise = 1.f});
+      const ComPtr<ID3D11Texture2D> light = Texture(device.Get(), RENDER_WIDTH, RENDER_HEIGHT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+      const ComPtr<ID3D11RenderTargetView> light_rtv = make_rtv(light.Get());
+      light_bounce.settings.strength = 1.f;
+      light_bounce.settings.scale = 2.f;
+      light_bounce.display_width = RENDER_WIDTH;
+      light_bounce.display_height = RENDER_HEIGHT;
+      light_bounce.directional = false;
+      const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(RENDER_WIDTH), .Height = static_cast<float>(RENDER_HEIGHT), .MaxDepth = 1.f};
+      context->RSSetViewports(1, &viewport);
+      constexpr std::array<float, 4> UNTOUCHED = {9.f, 9.f, 9.f, 9.f};
+      uint64_t untouched = 0;
+      for (int draw = 0; draw < 2; ++draw) {
+        ++light_bounce.frame;
+        context->OMSetRenderTargets(1, light_rtv.GetAddressOf(), nullptr);
+        sun_draw(&SUN);
+        context->OMSetRenderTargets(0, nullptr, nullptr);
+        CHECK("setup", light_bounce.objects.denoised.rtv != nullptr);
+        if (draw == 0 && light_bounce.objects.denoised.rtv) {
+          context->ClearRenderTargetView(light_bounce.objects.denoised.rtv.Get(), UNTOUCHED.data());
+          untouched = light_hash(light_bounce.objects.denoised.texture.Get());
+        }
+      }
+      const bool smoothed = light_hash(light_bounce.objects.denoised.texture.Get()) != untouched;
+      std::printf("Part 5: NRD %d, the rays' bounce %d: smoothed %d\n", nrd ? 1 : 0, rays ? 1 : 0, smoothed ? 1 : 0);
+      CHECK("P5", smoothed == !(nrd && rays));
+      // P5L: what the light shows. The smoothed target given two contents, a second sun draw of the same frame after each: apart
+      // exactly where the smoothed bounce is shown.
+      const auto shows_smoothed = [&] {
+        std::array<uint64_t, 2> looks = {};
+        for (size_t look = 0; look < looks.size(); ++look) {
+          const float value = (look == 0) ? 3.f : 9.f;
+          const std::array<float, 4> content = {value, value, value, STUB_DISTANCE};
+          constexpr std::array<float, 4> GAME_LIGHT = {0.25f, 0.25f, 0.25f, 1.f};
+          context->OMSetRenderTargets(0, nullptr, nullptr);
+          context->ClearRenderTargetView(light_bounce.objects.denoised.rtv.Get(), content.data());
+          context->ClearRenderTargetView(light_rtv.Get(), GAME_LIGHT.data());
+          context->OMSetRenderTargets(1, light_rtv.GetAddressOf(), nullptr);
+          sun_draw(&OTHER_SUN);
+          context->OMSetRenderTargets(0, nullptr, nullptr);
+          looks[look] = light_hash(light.Get());
+        }
+        return looks[0] != looks[1];
+      };
+      const bool shown = shows_smoothed();
+      std::printf("  the light shows the smoothed bounce: %d\n", shown ? 1 : 0);
+      CHECK("P5L", shown == !(nrd && rays));
+      // P5H: a held frame of the rays after this cell's last draw shows that draw's bounce: smoothed as that one was.
+      part5_rays = true;
+      part5_held = true;
+      context->ClearRenderTargetView(light_bounce.objects.denoised.rtv.Get(), UNTOUCHED.data());
+      ++light_bounce.frame;
+      context->OMSetRenderTargets(1, light_rtv.GetAddressOf(), nullptr);
+      sun_draw(&SUN);
+      context->OMSetRenderTargets(0, nullptr, nullptr);
+      const bool held_smoothed = light_hash(light_bounce.objects.denoised.texture.Get()) != untouched;
+      part5_held = false;
+      std::printf("  a held frame after it: smoothed %d, held_frame %d\n", held_smoothed ? 1 : 0, light_bounce.objects.held_frame == light_bounce.frame ? 1 : 0);
+      CHECK("P5H", light_bounce.objects.held_frame == light_bounce.frame && held_smoothed == !(nrd && rays));
+    }
+  }
+  twattila::dlaa_bridge::bridge.nrd_bounce = false;
+  bounce::SetRayTracedTrace(nullptr);
+  settle("part 5");
 
   if (failures != 0) {
     std::printf("BOUNCE KEPT FAIL (%d)\n", failures);

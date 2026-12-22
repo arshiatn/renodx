@@ -1,11 +1,11 @@
 // The D3D11 pass speed round's replay (d3d11_pass_speed.md 3.3): a pass dump's frame (pass_dump.hpp's folder: manifest.json,
 // blobs\, done.txt) replayed through the modules' own internal entry points, each event from its own dumped inputs, on
-// the hardware GPU (--warp: WARP).
-//   replay.exe --self-test <folder> [--warp] [--race-map <csos>]   dumps its own frames (3840 x 2160) through
+// the hardware GPU.
+//   replay.exe --self-test <folder> [--race-map <csos>]   dumps its own frames (3840 x 2160) through
 //              pass_dump into <folder>\self\, replays them, then its controls (each must fail); its runs of this exe
 //              again (each event alone in a new process, --time, unknown names) and its doctored copies stay there
 //   replay.exe --exact <frame> [--race-map <csos>] [--out <dir>] [--against <dir>] [--skip <event>[,<event>]]
-//              [--only <event>[,<event>]] [--warp]   (--only: these events alone, the others "not asked"; a name that
+//              [--only <event>[,<event>]]   (--only: these events alone, the others "not asked"; a name that
 //              is no event's exits 2, one the frame lacks is printed)
 //     --race-map <csos>: run.ps1's race-map csos, its race_map_s<N> or race_map_s<N>_all folder (N: this build's
 //     BEND_SSS_RACE_SLOTS; _all: compiled with BEND_SSS_ALL_WRITES, every thread writes its pixel, run.ps1's choice; any
@@ -13,7 +13,7 @@
 //     Each replayed event ends with one "verdict" line: PASS, or FAIL and the rules it broke (the dump's afters, the
 //     callback's checks, --against, the second replay, the race-map build).
 //   replay.exe --time <n> <frame> --out <block.json> [--settings <matrix.json>] [--only <event>[,<event>]] [--resident]
-//              [--settle] [--warp]
+//              [--settle]
 //     (--settings: its first case, so no constant-byte check, as --settings' own runs; an event whose constant bytes
 //     differ from the dump's is void: no row, never the time of a pass that returned early; a draw-hosted event's row
 //     from before its callback to after it, with a row for each own pass and "<event>/host" (d3d11_draw_replay.md 6.1,
@@ -22,7 +22,7 @@
 //     the GPU idle before each sample; every sample with its clocks also in <block.json>.raw.tsv)
 //   --synthetic-ao: the self test's own runs of this exe (--exact, --time) on its frames: the pre-check's one exemption
 //   (N5), its synthetic AO shader's CRC in place of ssao00's; a real dump's AO event is then refused
-//   replay.exe --settings <matrix.json> <frame> --out <dir> [--warp]
+//   replay.exe --settings <matrix.json> <frame> --out <dir>
 //   --case <file.json | {json}> (--exact, --time): one --settings item (d3d11_draw_replay.md 3.5): "sss" / "lights" sss
 //     Settings names, "ao" ShaderInjectData names (ssao_directions, _quality, _radius, _exact_depth, _auto_thickness,
 //     _resolution, _temporal, _denoise), "bounce" LightBounceConstants names plus denoise / apply_per_pixel; the branch
@@ -36,7 +36,7 @@
 //     the open OwnPass (3.6, S6)
 //   --crumbs (--exact, never --time): each draw-hosted replay's passes one at a time, a "crumb" line as each finishes
 //     (Crumb); --debug-layer (never --time): the D3D11 debug layer on, its errors and warnings printed ("debug" lines)
-//   replay.exe --arms <n> <frame> --out <file.json> --composite <cso> [--direct <cso>] [--settle] [--warp]
+//   replay.exe --arms <n> <frame> --out <file.json> --composite <cso> [--direct <cso>] [--settle]
 //     (replay_arms.hpp, R-2385: the Light Bounce's composite against its per-draw apply on the frame's sun draws, each
 //     arm's light compared and, n > 0, timed; the game's AO draw with the rays' beside theirs alone)
 //   replay.exe --profile [<exe name> ...]                            the driver profile's filtering keys (NVAPI DRS, read only)
@@ -141,7 +141,6 @@ namespace action = renodx::utils::command_action;
 
 static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
-static bool warp_device = false;  // --warp (the self test's runs of this exe take it too)
 // --resident: the compute events' befores set again from GPU-resident initial copies (6.1, 6.4; the draw-hosted events'
 // always are); --settle: the GPU idle (Flush, then an event query waited on) before each sample's first stamp.
 static bool resident_compute = false;
@@ -2234,6 +2233,9 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
   if (sun_draw.standard && traced_before != runtime.frame) {
     out.expected_passes = {"light_bounce_light_copy", "light_bounce_prepare" + sh, "light_bounce_levels", "light_bounce_trace" + sh,
                            "light_bounce_resolve" + sh};
+    if (bounce::internal::PLANES_BUILT && settings.backface != 0.f) {
+      out.expected_passes.insert(out.expected_passes.begin() + 2, "light_bounce_planes");
+    }
     if (runtime.denoise) {
       out.expected_passes.push_back("light_bounce_denoise" + sh);
     }
@@ -3540,6 +3542,7 @@ static void RunSynthetic(const Synthetic& s, int frame) {
   injection.ssao_mode = 1.f;
   injection.ssao_strength = 1.f;
   injection.ssao_radius = 1.f;
+  injection.units_per_metre = 1.f;
   injection.ssao_thickness = 0.5f;
   injection.ssao_directions = 1.f;
   injection.ssao_denoise = 1.f;
@@ -3649,9 +3652,6 @@ static bool SelfTest(const fs::path& folder) {
   const auto run = [](std::vector<std::string> arguments, const fs::path& log) {
     const bool debug_layer = info_queue && arguments[0] != "--time";
     arguments.emplace_back("--synthetic-ao");
-    if (warp_device) {
-      arguments.emplace_back("--warp");
-    }
     if (debug_layer) {
       arguments.emplace_back("--debug-layer");
     }
@@ -4065,7 +4065,7 @@ static bool SelfTest(const fs::path& folder) {
 
   // The shader log's control (5.3, S6): each of its 12 hooked calls seen with every bound shader's CRC known (this test
   // issues each draw and dispatch kind itself, each right after a Flush and again after a draw: both body versions,
-  // each call logged exactly once), the same objects installed again write nothing, and a second device (WARP) adds no
+  // each call logged exactly once), the same objects installed again write nothing, and a second device adds no
   // detour (the same d3d11.dll bodies), its calls not recursing. Every call valid under the debug layer and of no work
   // (no vertices, no indirect counts: the log needs the calls, not their output): the vertex shader reads no input
   // layout, DrawAuto reads a stream-output buffer never written (0 bytes filled), bound for it alone (d2rc3_1208: the
@@ -4147,7 +4147,7 @@ static bool SelfTest(const fs::path& folder) {
     constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
     // Under --debug-layer the second device has it too: the debug layer's bodies are other functions than d3d11's
     // (the control's "no new detour" holds for the same kind of device), and its messages count as the first's.
-    CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter(true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, (info_queue ? D3D11_CREATE_DEVICE_DEBUG : 0), &LEVEL, 1,
+    CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, (info_queue ? D3D11_CREATE_DEVICE_DEBUG : 0), &LEVEL, 1,
                                       D3D11_SDK_VERSION, second.GetAddressOf(), nullptr, second_context.GetAddressOf())));
     if (second) {
       const ComPtr<ID3D11InfoQueue> first_queue = info_queue;
@@ -4270,8 +4270,8 @@ static bool SelfTest(const fs::path& folder) {
   }
   debug_messages("its last checks");
   if (info_queue) {
-    // g1_d2_job.ps1 reads this line: a hardware self test needs a WARP run of the same exe with 0 here.
-    std::printf("self test: debug layer (%s): %zu ERROR / CORRUPTION (this process and its runs)\n", warp_device ? "WARP" : "hardware", debug_errors);
+    // g1_d2_job.ps1 reads this line.
+    std::printf("self test: debug layer (hardware): %zu ERROR / CORRUPTION (this process and its runs)\n", debug_errors);
     CHECK(debug_errors == 0);
   }
   CHECK(all);
@@ -4288,7 +4288,6 @@ int main(int argc, char** argv) {
     const auto found = std::ranges::find(arguments, name);
     return (found == arguments.end() || found + 1 == arguments.end()) ? std::string() : *(found + 1);
   };
-  const bool warp = std::ranges::find(arguments, "--warp") != arguments.end();
   if (std::ranges::find(arguments, "--profile") != arguments.end()) {
     std::vector<std::wstring> exes = {L"attila64.exe", L"Attila.exe"};
     for (auto name = std::ranges::find(arguments, "--profile") + 1; name != arguments.end() && !name->starts_with("--"); ++name) {
@@ -4314,7 +4313,6 @@ int main(int argc, char** argv) {
       list = ((comma == std::string::npos) ? std::string() : list.substr(comma + 1));
     }
   }
-  warp_device = warp;
   resident_compute = std::ranges::find(arguments, "--resident") != arguments.end();
   if (const auto chain = option("--chain"); !chain.empty()) {
     if (chain != "2") {
@@ -4344,7 +4342,7 @@ int main(int argc, char** argv) {
     }
   }
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(tw_test::Adapter(warp).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, (debug_layer ? D3D11_CREATE_DEVICE_DEBUG : 0), &LEVEL, 1,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, (debug_layer ? D3D11_CREATE_DEVICE_DEBUG : 0), &LEVEL, 1,
                                D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
     std::printf("no D3D11 device%s\n", (debug_layer ? " (--debug-layer: the Graphics Tools' SDK layers installed?)" : ""));
     return 2;
@@ -4421,7 +4419,7 @@ int main(int argc, char** argv) {
     return all ? 0 : 1;
   }
   std::printf("usage: replay.exe --self-test <folder: its own dumps go there> | --exact <frame> | --time <n> <frame> --out <file>"
-              " | --settings <matrix> <frame> --out <dir> | --profile; each but --profile with [--warp] [--race-map <race_map_s%u>]"
+              " | --settings <matrix> <frame> --out <dir> | --profile; each but --profile with [--race-map <race_map_s%u>]"
               " (the header has every option)\n", RACE_SLOTS);
   return 2;
 }

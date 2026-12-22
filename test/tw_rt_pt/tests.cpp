@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
+#include "../part_names.hpp"
 #include "./check.hpp"
 #include "./gpu.hpp"
 #include "./picture.hpp"
@@ -969,33 +970,41 @@ int main(int argc, char** argv) {
     std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal | spatial | light | uncovered | still | holes | nearing | odd]\n");
     return 2;
   }
-  const std::string part = (argc > 4) ? argv[4] : "";
-  if (part.empty() || part == "settings") CheckSettings();
+#if defined(CONTROL_PT_PARAMS_NONRR)
+  const std::vector<std::string> known = {"settings"};
+#elif defined(PICTURE_ODD)
+  const std::vector<std::string> known = {"settings", "odd"};
+#else
+  const std::vector<std::string> known = {"settings", "module", "temporal", "spatial", "light", "uncovered", "still", "holes", "nearing"};
+#endif
+  const auto parts = (argc > 4) ? renodx_test::PartNames(argv[4], known) : known;
+  const auto wanted = [&parts](const std::string& part) { return std::ranges::find(parts, part) != parts.end(); };
+  if (wanted("settings")) CheckSettings();
 #if !defined(CONTROL_PT_PARAMS_NONRR)
-  if (part.empty() || part == "settings") CheckArms();
-  if (part.empty() || part == "settings") CheckPresets();
-  if (part != "settings") {
+  if (wanted("settings")) CheckArms();
+  if (wanted("settings")) CheckPresets();
+  if (std::ranges::any_of(parts, [](const std::string& part) { return part != "settings"; })) {
     Gpu gpu;
     if (gpu.Create(argv[2])) {
 #if defined(PICTURE_ODD)
-      if (part.empty() || part == "odd") {
+      if (wanted("odd")) {
         CheckPicture(&gpu, argv[1], argv[3]);
         CheckTemporal(&gpu, argv[1], argv[3]);
         CheckSpatial(&gpu, argv[1], argv[3], "spatial");
       }
 #else
-      if (part.empty() || part == "module") {
+      if (wanted("module")) {
         CheckFunctions(&gpu, argv[1], argv[3]);
         CheckIdentity(&gpu, argv[1], argv[3]);
         CheckPicture(&gpu, argv[1], argv[3]);
         CheckFarCorners(&gpu, argv[1], argv[3]);
       }
-      if (part.empty() || part == "temporal") CheckTemporal(&gpu, argv[1], argv[3]);
+      if (wanted("temporal")) CheckTemporal(&gpu, argv[1], argv[3]);
       for (const std::string spatial : {"spatial", "light", "uncovered", "still"}) {
-        if (part.empty() || part == spatial) CheckSpatial(&gpu, argv[1], argv[3], spatial);
+        if (wanted(spatial)) CheckSpatial(&gpu, argv[1], argv[3], spatial);
       }
       for (const std::string scene : {"holes", "nearing"}) {
-        if (part.empty() || part == scene) {
+        if (wanted(scene)) {
           Picture picture(&gpu, argv[1], argv[3]);
           SceneTest test(&gpu, &picture);
           if (scene == "holes") {

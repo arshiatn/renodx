@@ -11,7 +11,7 @@
 // hashes), its own sampling (concentric disk and Malley, Duff et al.'s basis, Heitz 2018's visible normals, Burley
 // 2020's Owen-scrambled Sobol for a sample's first draw), its own starts (Waechter and Binder 2019) and uncapped
 // visibility loops; shared with the helper only the scene (both TLASes, records, pools, the alpha atlas) and the model
-// terms of the design's table 1.1 (the ambient cube, OpenSky, LightArriving, HitAlbedo, ReflectAlpha). rt_d3d12.hpp
+// terms of the design's table 1.1 (the ambient cube, OpenSky, LightArriving, HitColour, ReflectAlpha). rt_d3d12.hpp
 // binds the frozen copies at the live registers for its slices (a second descriptor table), so every function here and
 // every shared model term reads the frozen frame and nothing the helper rewrites.
 // World units: metres, y up.
@@ -501,9 +501,9 @@ bool RefNearest(float3 origin, float3 direction, float range, uint instances, ou
   return true;
 }
 
-// A texel's primary surface as the reference sees it: the camera's ray toward its frozen position, to half a metre past it,
-// against the solids (the G-buffer's surface): its exact point and geometric normal facing the camera (false: nothing
-// there within the half metre either side, a coverage gap: the position and its depth normal then); `inside`: RefNearest's.
+// A texel's primary surface as the reference sees it: the camera's ray toward its frozen position,
+// to half a metre (or 8 depth steps) past it, against the solids (the G-buffer's surface): its exact point
+// and geometric normal facing the camera (false: nothing there within the half metre, or 8 depth steps, either side, a coverage gap: the position and its depth normal then); `inside`: RefNearest's.
 // `surface_point`: RefNearest's (R-1974); in a gap the position with max |p| and the depth normal (RTXPT's overload for a
 // point without a triangle, PathTracerHelpers.hlsli:34-38).
 bool RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 normal, out SurfacePoint surface_point, out bool inside, inout uint overflow) {
@@ -514,8 +514,12 @@ bool RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 nor
   float hit_distance;
   uint record_index;
   float3 hit_normal;
-  const bool met = RefNearest(camera + direction * max(distance_to - 0.5f, 0.f), direction, (distance_to > 0.5f) ? 1.f : distance_to + 0.5f, NO_GRASS_SMOKE,
-                              hit_distance, record_index, hit_normal, surface_point, inside, overflow);
+  // The camera's ray meets the drawn surface first, so a longer look before and behind the stored place finds the same one. That place lies
+  // some steps of the 24-bit depth off (t^2 / 2^24 at Attila's near plane of 1 m; night1's far water 2.7 behind its plane, 99 % within 5.2).
+  const float window = max(0.5f, distance_to * distance_to * (8.f / 16777216.f));
+  const float before = min(distance_to, window);
+  const bool met = RefNearest(camera + direction * (distance_to - before), direction, before + window, NO_GRASS_SMOKE, hit_distance, record_index,
+                              hit_normal, surface_point, inside, overflow);
   surface = position.xyz;
   normal = SurfaceNormal(int2(pixel), position);
   if (!met) {
@@ -524,7 +528,7 @@ bool RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 nor
     surface_point.face_normal = normal;
     return false;
   }
-  surface = camera + direction * (max(distance_to - 0.5f, 0.f) + hit_distance);
+  surface = camera + direction * (distance_to - before + hit_distance);
   normal = hit_normal;
   return true;
 }
@@ -656,7 +660,7 @@ float RefTransmittance(uint record_index) {
 }
 
 // The light leaving a surface at `hit` (normal `normal` facing the ray that met it, `record_index`'s flags) by its own
-// emission, as the game's model gives it (`full`): its base colour (HitAlbedo, frozen) x the sun's light (from behind it
+// emission, as the game's model gives it (`full`): its base colour (HitColour, frozen) x the sun's light (from behind it
 // through a leaf or a sheet at their transmittance: the design's 1.3) and every local light's; the furnace's a x E. Its
 // rays start at RTXPT's start on the light's face side (`hit`'s face normal and error scale, R-1974).
 float3 RefEmitted(SurfacePoint hit, float3 normal, uint record_index, float3 albedo, bool furnace, float2 u, inout uint overflow) {
@@ -712,7 +716,7 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
     }
     const float3 hit = surface_point.position;
     if (contact && vertex == 0u) throughput *= ContactShade(hit_distance);
-    const float3 albedo = furnace ? ref_parameters[0].xxx : HitAlbedo(hit, normal);
+    const float3 albedo = furnace ? ref_parameters[0].xxx : HitColour(hit, normal);
     const float2 sun_point = float2(RefRandom(texel, sample_index, dimension), RefRandom(texel, sample_index, dimension + 1u));
     radiance += throughput * RefEmitted(surface_point, normal, record_index, albedo, furnace, sun_point, overflow);
     throughput *= albedo;

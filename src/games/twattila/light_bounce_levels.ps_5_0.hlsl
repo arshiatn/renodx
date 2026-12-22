@@ -7,6 +7,10 @@
 // at half the size of the level above (t46-t47, that level only): its light the mean of its 2 x 2, its geometry one of
 // them (a rotated grid, alternating per row and column, so thin things stay in every level). The trace's samples far
 // from the texel read them (BitmaskSampleLevel), so they stay in the texture cache. Game-neutral.
+// LIGHT_BOUNCE_TEXEL_LIGHT (light_bounce_levels_texel): the light of the very texel whose geometry it takes, as NVIDIA
+// Research's minify pass (Mara, McGuire, Nowrouzezahrai and Luebke 2016, "Deep G-Buffers for Stable Global Illumination
+// Approximation", DeepGBufferRadiosity_minify.pix): a mean across an edge gave a wall's light to its neighbour's place,
+// from where it lit the wall itself.
 #include "./light_bounce.h"
 
 Texture2D<float4> t_light_above : register(t46);
@@ -20,9 +24,13 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out uint2 o1 : S
   const uint above = (LB.level0_width > 0.f) ? (uint)round(log2(LB.level0_width / size.x)) : 0u;
   const uint2 last = BounceRegionLast(above, size);
   const uint2 corner = texel * 2u;
+#if defined(LIGHT_BOUNCE_TEXEL_LIGHT)
+  o0 = t_light_above.Load(int3(min(corner + uint2(texel.y & 1u, texel.x & 1u), last), 0));
+#else
   o0 = 0.25f * (t_light_above.Load(int3(min(corner, last), 0))
                 + t_light_above.Load(int3(min(corner + uint2(1u, 0u), last), 0))
                 + t_light_above.Load(int3(min(corner + uint2(0u, 1u), last), 0))
                 + t_light_above.Load(int3(min(corner + 1u, last), 0)));
+#endif
   o1 = t_geometry_above.Load(int3(min(corner + uint2(texel.y & 1u, texel.x & 1u), last), 0));
 }

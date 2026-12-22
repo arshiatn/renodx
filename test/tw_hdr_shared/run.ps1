@@ -2,10 +2,10 @@
 # bloom_filter.hlsli, psycho35_settings.hpp) on the GPU (tests.cpp), compiled with the build's flags. amd64.
 # -Step build: the shaders and the exe alone (the build queue's part: build_lock.py run -- ... -Step build); -Step run: the
 # exe -Step build made, run alone; default both. The run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock
-# file; '' = the default gpu_job.lock ticket, not no lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock.
+# file; '' = the default gpu_job.lock ticket, not no lock).
 # -NoLock: the caller already holds the GPU lock. -OutDir: where the test is built and run (default: the maintainer's
 # excluded test folder).
-param([ValidateSet('both', 'build', 'run')][string]$Step = 'both', [string]$OutDir = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock)
+param([ValidateSet('both', 'build', 'run')][string]$Step = 'both', [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_hdr_shared'
@@ -51,11 +51,7 @@ if ($Step -ne 'run') {
 
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -69,5 +65,4 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'Shared HDR test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

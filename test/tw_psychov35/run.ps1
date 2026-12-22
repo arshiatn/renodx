@@ -6,15 +6,15 @@
 # before PsychoV35, only Output SDR in Attila's V30 and WH3's V30 / V31 differ (2026-11-16: 30604 pixels, all there).
 # Part 9's control is -Before's PsychoV35 (before its edge-input fix, 2026-11-17): keep -Before older than that fix.
 # -AllShaders also compiles every shader of both add-ons on both sides and lists the ones whose bytes changed; -ReportOnly
-# runs part 4 alone. R.U.S.E.'s post (parts 3, 4, 6) is compiled from this tree alone, as ps_5_0 /Gec; its 25 D3D9
+# runs parts 4, 8, 8b and 1c alone. R.U.S.E.'s post (parts 3, 4, 6) is compiled from this tree alone, as ps_5_0 /Gec; its 25 D3D9
 # replacements are compiled as ps_3_0 with their instruction slots listed. WH1's and WH2's t00 (parts 3, 4, 8, into part
 # 7's t01) too.
 # -OutDir: where the test exe is built and run (ATN's antivirus-excluded test folder, tools\tw\testbin); else build\.
 # Run as x86 and amd64. The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default
-# gpu_job.lock ticket, not no lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU, hours at 4K), no lock. -NoLock: the
+# gpu_job.lock ticket, not no lock). -NoLock: the
 # caller already holds the GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$AllShaders, [switch]$ReportOnly, [string]$Before = '4b5099035',
-      [string]$OutDir = '', [string]$GammaBefore = '242d6101', [string]$CMakeCache = '', [string]$Lock = '', [switch]$Warp,
+      [string]$OutDir = '', [string]$GammaBefore = '242d6101', [string]$CMakeCache = '', [string]$Lock = '',
       [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -42,7 +42,7 @@ if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
 
 # The build's flags (CMakeLists.txt): fxc with the target's major / minor, NDEBUG, /Gec, /O3; /Qstrip_reflect only for the
 # byte list (tests.cpp binds by the reflection's names; the code is the same).
-function Compile-Shader([string]$Source, [string]$Output, [bool]$Strip) {
+function Compile-Shader([string]$Source, [string]$Output, [bool]$Strip, [string]$Include = '') {
   $target = [IO.Path]::GetFileNameWithoutExtension($Source) -replace '^.*\.', ''
   $match = [regex]::Match($target, '^(\w+)_(\d)_(\d|x)$')
   $minor = if ($match.Groups[3].Value -eq 'x') { '0' } else { $match.Groups[3].Value }
@@ -58,6 +58,7 @@ function Compile-Shader([string]$Source, [string]$Output, [bool]$Strip) {
                    '/DNDEBUG', '/Gec', '/nologo', '/O3', '/E', 'main', '/Fo', $Output)
   }
   if ($Strip) { $arguments += '/Qstrip_reflect' }
+  if ($Include) { $arguments += @('/I', $Include) }
   # The compilers' warnings go to stderr, which Windows PowerShell would turn into errors here.
   $ErrorActionPreference = 'Continue'
   & $compiler @arguments 2>$null | Out-Null
@@ -113,11 +114,56 @@ foreach ($name in $gammaShaders.Keys) {
   Compile-Shader (Join-Path $gammaTree "src\games\$($gammaShaders[$name])") (Join-Path $beforeShaders "$name.cso") $false
   Compile-Shader (Join-Path $repairRoot "src\games\$($gammaShaders[$name])") (Join-Path $afterShaders "$name.cso") $false
 }
+# Warhammer III's t00 three times more from this tree, one line changed each (tests.cpp: 8b's planted fault, 1c's picture without
+# the fit, 7a's PsychoV35 without the game's own curve).
+# The copy stands in the test's folder: its includes are found from the shader's own (/I).
+$wh3Shaders = Join-Path $repairRoot 'src\games\twwarhammer3\shaders'
+$wh3Text = [IO.File]::ReadAllText((Join-Path $wh3Shaders 't00_0xE2EE82F8.ps_5_0.hlsl'))
+$variants = @(
+  @{ Name = 'w_t00_dimmed'; Old = 'max(handoff_y, stock_y)'; New = 'stock_y' }
+  @{ Name = 'w_t00_power'; Old = 'handoff_y = (stock_x < x_mid) ? stock_y : max(handoff_y, stock_y);'; New = '' }
+  @{ Name = 'w_t00_without_fit'; Old = 'FitToTargetGamut(result, target_gamut), SI.v31_gamut_compression)'; New = 'FitToTargetGamut(result, target_gamut), 0.f)' }
+)
+foreach ($variant in $variants) {
+  if ($wh3Text.Split([string[]]@($variant.Old), [StringSplitOptions]::None).Count -ne 2) { throw "$($variant.Name): its line is not in t00 once" }
+  $variantSource = Join-Path $testBuild "$($variant.Name).ps_5_0.hlsl"
+  [IO.File]::WriteAllText($variantSource, $wh3Text.Replace($variant.Old, $variant.New))
+  Compile-Shader $variantSource (Join-Path $afterShaders "$($variant.Name).cso") $false $wh3Shaders
+}
 # Warhammer's and Warhammer II's t00, this tree alone: with part 7's t01 (g_wh1, g_wh2) their real chain in parts 3, 4, 8.
 $warhammerToneMappers = [ordered]@{ 'w1_t00' = 'twwarhammer\shaders\t00_0xD275C403.ps_4_0.hlsl'; 'w2_t00' = 'twwarhammer2\shaders\t00_0x2333E142.ps_5_0.hlsl' }
 foreach ($name in $warhammerToneMappers.Keys) {
   Compile-Shader (Join-Path $repairRoot "src\games\$($warhammerToneMappers[$name])") (Join-Path $afterShaders "$name.cso") $false
 }
+# Part 3b's control: Warhammer II's t00 without the game's own curve (a copy in the test's folder, its includes found by /I).
+$wh2Shaders = Join-Path $repairRoot 'src\games\twwarhammer2\shaders'
+$wh2Text = [IO.File]::ReadAllText((Join-Path $wh2Shaders 't00_0x2333E142.ps_5_0.hlsl'))
+$wh2Line = 'handoff_y = (stock_x < x_mid) ? stock_y : max(handoff_y, stock_y);'
+if ($wh2Text.Split([string[]]@($wh2Line), [StringSplitOptions]::None).Count -ne 2) { throw 'w2_t00_power: its line is not in t00 once' }
+$wh2Power = Join-Path $testBuild 'w2_t00_power.ps_5_0.hlsl'
+[IO.File]::WriteAllText($wh2Power, $wh2Text.Replace($wh2Line, ''))
+Compile-Shader $wh2Power (Join-Path $afterShaders 'w2_t00_power.cso') $false $wh2Shaders
+# ... and the game's own curve alone under PsychoV35.
+[IO.File]::WriteAllText($wh2Power, $wh2Text.Replace($wh2Line, 'handoff_y = stock_y;'))
+Compile-Shader $wh2Power (Join-Path $afterShaders 'w2_t00_stock.cso') $false $wh2Shaders
+# Warhammer's t01 reading its colour table as before (7a, 7c's control): its folder and its includes copied, those lines put back.
+$tableTree = Join-Path $testBuild 'wh1_table'
+if (Test-Path -LiteralPath $tableTree) { Remove-Item -LiteralPath $tableTree -Recurse -Force -Confirm:$false }
+foreach ($folder in @('src\games\twwarhammer', 'src\games\twattila', 'src\shaders')) {
+  New-Item -ItemType Directory -Force -Path (Split-Path (Join-Path $tableTree $folder)) | Out-Null
+  Copy-Item -LiteralPath (Join-Path $repairRoot $folder) -Destination (Join-Path $tableTree $folder) -Recurse
+}
+$tableFile = Join-Path $tableTree 'src\games\twwarhammer\hdr_to_screen.hlsli'
+$tableText = [IO.File]::ReadAllText($tableFile)
+foreach ($line in @(
+    @('const float grade_scale = (grade_peak > 1.f) ? rcp(grade_peak) : 1.f;', 'const float grade_scale = renodx::tonemap::neutwo::ComputeMaxChannelScale(hdr_color, 1.f, TW_TONE_MAP_PEAK);'),
+    @('pow(saturate(g_brightness * hdr_color * grade_scale), g_inv_gamma_output.xxx)', 'renodx::color::gamma::EncodeSafe(hdr_color * grade_scale)'),
+    @('DecodeSafe(graded_gamma, g_gamma_output)', 'DecodeSafe(graded_gamma)'))) {
+  if ($tableText.Split([string[]]@($line[0]), [StringSplitOptions]::None).Count -ne 2) { throw "g_wh1_table: not in hdr_to_screen.hlsli once: $($line[0])" }
+  $tableText = $tableText.Replace($line[0], $line[1])
+}
+[IO.File]::WriteAllText($tableFile, $tableText)
+Compile-Shader (Join-Path $tableTree "src\games\$($gammaShaders['g_wh1'])") (Join-Path $afterShaders 'g_wh1_table.cso') $false
 
 if ($AllShaders) {
   # Every other shader of both add-ons: the same bytes on both sides (the tone mappers' list above aside).
@@ -182,15 +228,12 @@ $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 -Wno-macro-redefined `
     /I $repairRoot "$testRoot\tests.cpp" /Fe:psychov35.exe /link /OPT:REF /OPT:ICF d3d11.lib d3dcompiler.lib
 if ($LASTEXITCODE -ne 0) { throw 'PsychoV35 test compile failed' }
+if ($env:RENODX_TW_TEST_STEP -eq 'build') { return 'psychov35.exe built, not run (RENODX_TW_TEST_STEP=build)' }
 $arguments = @($beforeShaders, $afterShaders)
 if ($ReportOnly) { $arguments += '--report' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -204,5 +247,4 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'PsychoV35 test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

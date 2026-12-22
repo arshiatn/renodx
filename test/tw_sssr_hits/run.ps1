@@ -2,12 +2,12 @@
 # twice (today's, and AMD's valid_hit as the control). -OutDir: where the test exe is built and run (ATN's
 # antivirus-excluded test folder, tools\tw\testbin); else build\.
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
-# ticket, not no lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the
+# ticket, not no lock). -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself). -Base <another tree's root>: also R-088's byte
 # proofs (the march and twattila/ssr_resolve.cs equal to that tree's to the bit; tests.cpp). -G1: R-690's G1 / G2 sweep
 # (tests.cpp; g1_numbers.tsv beside the exe).
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$OutDir = '', [string]$Lock = '',
-      [switch]$Warp, [switch]$NoLock, [string]$Base = '', [switch]$G1)
+      [switch]$NoLock, [string]$Base = '', [switch]$G1)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_sssr_hits'
@@ -21,11 +21,7 @@ $triple = if ($Architecture -eq 'x86') { 'i686-pc-windows-msvc' } else { 'x86_64
 if ($LASTEXITCODE -ne 0) { throw 'SSSR hits test compile failed' }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU run under the caller''s lock (-NoLock).'
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
@@ -40,5 +36,4 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'SSSR hits test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

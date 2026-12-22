@@ -1,7 +1,7 @@
 # twattila/rt_core.hpp's kept Light Bounce (tests.cpp: R-052, d_r052_1207 and its fix round r052c_1207) and its held one
 # (R-907, d_r907_1209 section 10; tests_ryse.cpp: Ryse's caller): the static bars (B7, R-907's pins, the helper's
 # PATH_KEEP_LIGHT pinned to dlaa_bridge.h's PATH_KEEP_LIGHT_FRAMES), then the tests on the GPU at 4K under a SHARED ticket
-# of tools\tw's GPU lock (-Warp: WARP, no ticket): bounce_kept.exe once without RENODX_TW_BOUNCE_STEP (parts 1-2 on the
+# of tools\tw's GPU lock: bounce_kept.exe once without RENODX_TW_BOUNCE_STEP (parts 1-2 on the
 # player's path, P4 skipped) and once with it (P4, the readout), the rest with it. -Mutants: each mutant
 # applied to a copy of src in the test folder (the worktree is never written), its static bars and its exe's run; each
 # must fail with a FAIL line naming one of its Kills bars (the tests' CHECKs and the static bars name theirs), else NOT
@@ -14,7 +14,7 @@
 # by default build\rysesonofrome.include. Test programs only in the maintainer's excluded folder.
 # -DebugLayer: the D3D11 debug layer (its corruptions, errors and warnings fail the run). Every run fails on a display
 # driver event in the System log (nvlddmkm, Display 4101) while its test program ran, which the program cannot see.
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Include = '', [string]$RyseInclude = '', [switch]$Warp,
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Include = '', [string]$RyseInclude = '',
       [switch]$Mutants, [string[]]$Only = @(), [switch]$DebugLayer, [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -49,8 +49,10 @@ function Test-StaticBars([string]$Root) {
     $reset = & $count $lines '^\s*objects\.traced_rays = false;'
     $argument = & $count $lines 'objects\.traced_rays, &held\);'
     $assignment = & $count $lines '^\s*objects\.traced_rays = rays;'
-    if (@($field, $reset, $argument, $assignment | Where-Object { $_ -ne 1 }).Count -ne 0 -or (& $count $lines 'traced_rays') -ne 4) {
-      $failed += "B7 $file traced_rays: field $field, reset $reset, argument $argument, assignment $assignment (want 1 each, 4 lines)"
+    # Attila's others: Shown()'s one-texel read of NRD's bounce, DenoiserSmooths, the held bounce's (held_rays).
+    $known = $(if ($file -like 'twattila*') { 7 } else { 4 })
+    if (@($field, $reset, $argument, $assignment | Where-Object { $_ -ne 1 }).Count -ne 0 -or (& $count $lines 'traced_rays') -ne $known) {
+      $failed += "B7 $file traced_rays: field $field, reset $reset, argument $argument, assignment $assignment (want 1 each, $known lines)"
     }
   }
   # The readout's tile (r907fx2): light_bounce.hpp STEP_TILE = the shader's STEP_THREADS x STEP_TEXELS.
@@ -83,8 +85,8 @@ function Test-StaticBars([string]$Root) {
   $match = [regex]::Match($bridge, 'constexpr uint32_t PATH_KEEP_LIGHT_FRAMES = (\d+);')
   $helper = & $code (Join-Path $games 'twattila\dlaa_helper\rt_d3d12.hpp')
   $keeps = @($helper | ForEach-Object { [regex]::Matches($_, 'path_ambient_frame_ \+ (\d+) >= frame') } | ForEach-Object { $_.Groups[1].Value })
-  if (-not $match.Success -or $keeps.Count -ne 2 -or @($keeps | Where-Object { $_ -ne $match.Groups[1].Value }).Count -ne 0) {
-    $failed += "helper pin: PATH_KEEP_LIGHT_FRAMES $($match.Groups[1].Value), the helper's keeps: $($keeps -join ', ') (want 2, each that value)"
+  if (-not $match.Success -or $keeps.Count -ne 3 -or @($keeps | Where-Object { $_ -ne $match.Groups[1].Value }).Count -ne 0) {
+    $failed += "helper pin: PATH_KEEP_LIGHT_FRAMES $($match.Groups[1].Value), the helper's keeps: $($keeps -join ', ') (want 3: the own sky's history, the light kept, its age; each that value)"
   }
   return $failed
 }
@@ -120,8 +122,8 @@ $mutantList = @(
   @{ Name = 'M2'; File = 'twattila\rt_core.hpp'; Kills = 'B1 B2 B3 B4'
      Old = "    if (runtime.frame - runtime.bounced_frame <= PATHS_KEPT_FRAMES) {`n      runtime.applied_bounce_frame = runtime.frame;`n    }"
      New = "    if (runtime.frame - runtime.bounced_frame <= PATHS_KEPT_FRAMES) {`n    }" },
-  @{ Name = 'M3'; File = 'twattila\rt_core.hpp'; Kills = 'B2'; Old = '!traced_kept || !replacing ||'; New = '!traced_kept ||' },
-  @{ Name = 'M4'; File = 'twattila\rt_core.hpp'; Kills = 'B2'; Old = '!traced_kept || !replacing ||'; New = '!replacing ||' },
+  @{ Name = 'M3'; File = 'twattila\rt_core.hpp'; Kills = 'B2'; Old = '!traced_kept || (!replacing && !torches_dark) ||'; New = '!traced_kept ||' },
+  @{ Name = 'M4'; File = 'twattila\rt_core.hpp'; Kills = 'B2'; Old = '!traced_kept || (!replacing && !torches_dark) ||'; New = '(!replacing && !torches_dark) ||' },
   @{ Name = 'M5'; File = 'twattila\rt_core.hpp'; Kills = 'B2 B4'
      Old = 'if (runtime.frame - runtime.bounced_frame <= PATHS_KEPT_FRAMES) {'; New = 'if (true) {' },
   @{ Name = 'M6'; File = 'twattila\rt_core.hpp'; Kills = 'B1 B2 B4'
@@ -150,9 +152,19 @@ $mutantList = @(
   @{ Name = 'M19'; File = 'twattila\rt_core.hpp'; Kills = 'H1 R1'
      Old = 'const bool can_hold = history_stands && runtime.bounce_call_frame + 1 == runtime.frame'; New = 'const bool can_hold = history_stands' },
   @{ Name = 'M20'; File = 'twattila\rt_core.hpp'; Kills = 'H1 R1'
-     Old = "`n                        && runtime.bounce_call_layout == layout;"; New = ';' },
+     Old = "`n                        && runtime.bounce_call_layout == layout && "; New = "`n                        && " },
   @{ Name = 'M21'; File = 'twattila\rt_core.hpp'; Kills = 'H1'
      Old = 'runtime.plain_resolves = 0;  // its bounce brought'; New = '// its bounce brought' },
+  # R-2433 (part 1d): the torches' frame not kept; kept with no trace of this frame; with the shadows alone in the bounce; its
+  # sky counted though the bounce had none.
+  @{ Name = 'M42'; File = 'twattila\rt_core.hpp'; Kills = 'T1'
+     Old = '(!replacing && !torches_dark)'; New = '!replacing' },
+  @{ Name = 'M43'; File = 'twattila\rt_core.hpp'; Kills = 'T2'
+     Old = 'torches_dark = runtime.traced_frame == runtime.frame && runtime.lights_in_bounce == 1;'; New = 'torches_dark = runtime.lights_in_bounce == 1;' },
+  @{ Name = 'M44'; File = 'twattila\rt_core.hpp'; Kills = 'T2'
+     Old = 'runtime.lights_in_bounce == 1;'; New = 'runtime.lights_in_bounce != 0;' },
+  @{ Name = 'M45'; File = 'twattila\rt_core.hpp'; Kills = 'T4'
+     Old = "    if (replacing) {`n      runtime.plain_resolves = 0;  // its bounce brought the paths' sky`n    }"; New = '    runtime.plain_resolves = 0;' },
   @{ Name = 'M22'; File = 'twattila\rt_core.hpp'; Kills = 'H1 R3'
      Old = "  if (runtime.path_ambient_on) {`n    runtime.plain_resolves = 0;`n  }`n"; New = '' },
   @{ Name = 'M23'; File = 'twattila\rt_core.hpp'; Kills = 'R1 R3'
@@ -168,8 +180,8 @@ $mutantList = @(
      Old = 'const size_t shown_index = (shows_held ? (objects.history_index ^ 1) : objects.history_index);'; New = 'const size_t shown_index = objects.history_index;' },
   @{ Name = 'M28'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'; Old = "        runtime.settings.texel_centre = objects.held_texel_centre;`n"; New = '' },
   @{ Name = 'M29'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'
-     Old = "const bool smoothed = runtime.denoise`n                          && !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);"
-     New = 'const bool smoothed = runtime.denoise;' },
+     Old = "const bool smoothed = internal::DenoiserSmooths()`n                          && !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);"
+     New = 'const bool smoothed = internal::DenoiserSmooths();' },
   @{ Name = 'M30'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'
      Old = 'const bool shown_sh = (shows_held ? objects.held_sh : objects.sh_traced);'; New = 'const bool shown_sh = objects.sh_traced;' },
   @{ Name = 'M31'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'; Old = 'bool held = (objects.traced_frame != UINT64_MAX);'; New = 'bool held = true;' },
@@ -185,7 +197,7 @@ $mutantList = @(
      Old = '(runtime.path_ambient_on ? dlaa_bridge::RT_PATH_AMBIENT : 0u)'; New = '(runtime.paths_replace ? dlaa_bridge::RT_PATH_AMBIENT : 0u)' },
   # r907fx2: the `smoothed` fix reverted to its 8c7fc18b1 form (F+1 alone): P2's frame-18 draw (F+2) shows `denoised`.
   @{ Name = 'M37'; File = 'twattila\light_bounce.hpp'; Kills = 'P2'
-     Old = '&& !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);'
+     Old = "`n                          && !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);"
      New = '&& !(objects.held_frame + 1 == runtime.frame && objects.traced_frame != runtime.frame);' },
   @{ Name = 'M38'; File = 'twattila\light_bounce.hpp'; Kills = 'R-907'; Old = 'constexpr UINT STEP_TILE = 64;'; New = 'constexpr UINT STEP_TILE = 32;' },
   # fq1798 S2: the held frame with the Denoiser and Directional both on (P2's call 22) smooths the shown SH, not its resolve's.
@@ -194,6 +206,8 @@ $mutantList = @(
   # rv907fx2o NIT 3: an 8 x 8 split keeps STEP_TILE 64 (the tile bar passes) but rounds 64 + 6 times, not STEP_RELATIVE's 24.
   @{ Name = 'M40'; File = 'twattila\light_bounce_step.cs_5_0.hlsl'; Kills = 'R-907'
      Old = '#define STEP_THREADS 16'; New = '#define STEP_THREADS 8'; Old2 = '#define STEP_TEXELS 4'; New2 = '#define STEP_TEXELS 8' },
+  # 12-22: the bounce resolved at every pixel (NRD's SH mode) gone with the denoiser: `traced` is older than the last bounce.
+  @{ Name = 'M41'; File = 'twattila\rt_core.hpp'; Kills = 'B11'; Old = "      runtime.bounce_size = {};`n"; New = '' },
   # The controls (only by -Only; each must fail the run): C1 does not build (BUILD FAILED), C2 dies on H1 alone (NOT KILLED).
   @{ Name = 'C1'; File = 'twattila\light_bounce.hpp'; Kills = 'P4'; Control = $true
      Old = 'constexpr uint32_t STEP_WINDOWS = 4;'; New = 'constexpr uint32_t STEP_WINDOWS = ;' },
@@ -246,12 +260,8 @@ if ($Mutants) {
   }
 }
 
-if (-not $Warp) {
-  Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_bounce_kept tests ($Architecture)" -Kind shared -NeedVramGb 3 -NeedRamGb 3
-} else {
-  $env:RENODX_TW_TEST_WARP = '1'
-}
+Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
+$record = Enter-GpuLock -Script $PSCommandPath -Note "tw_bounce_kept tests ($Architecture)" -Kind shared -NeedVramGb 3 -NeedRamGb 3
 if ($DebugLayer) { $env:RENODX_TW_TEST_DEBUG = '1' }
 $failed = $false
 try {
@@ -294,7 +304,7 @@ try {
   }
 } finally {
   Remove-Item Env:\RENODX_TW_TEST_DEBUG, Env:\RENODX_TW_BOUNCE_STEP -ErrorAction SilentlyContinue
-  if ($Warp) { Remove-Item Env:\RENODX_TW_TEST_WARP -ErrorAction SilentlyContinue } else { Exit-GpuLock -Record $record }
+  Exit-GpuLock -Record $record
 }
 if ($failed) { throw 'Bounce kept tests failed' }
 $tests = @($runs | Where-Object { $_.Name -eq 'test' }).Count

@@ -1,4 +1,4 @@
-// Warhammer III's lighting constants with the game's Global Illumination flag off (twwarhammer3/game_gi.hpp) on WARP:
+// Warhammer III's lighting constants with the game's Global Illumination flag off (twwarhammer3/game_gi.hpp) on the graphics card:
 // which buffers it touches, and that it never writes through a pointer whose map has ended. Real buffers, maps, deferred
 // contexts and updates; where a test needs to see a write that must not happen, the "mapped" memory is a page of its
 // own that is freed after the unmap, so a late write faults.
@@ -14,6 +14,7 @@
 #include <thread>
 #include <vector>
 #include "src/games/twwarhammer3/game_gi.hpp"
+#include "test/tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 namespace gi = twwarhammer3::game_gi;
@@ -139,8 +140,7 @@ int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
   AddVectoredExceptionHandler(1, OnFault);
-  // WARP by choice (R-607 class D, wgc_ 12-01): no GPU result is judged here, so no GPU lock to wait for.
-  CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &immediate)));
+  CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &immediate)));
 
   const auto lighting = MakeBuffer(480, D3D11_BIND_CONSTANT_BUFFER, D3D11_USAGE_DYNAMIC);
   Announce(lighting.Get());

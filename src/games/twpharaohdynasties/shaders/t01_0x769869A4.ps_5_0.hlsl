@@ -225,8 +225,9 @@ Texture2D<float4> rain_texture : register(t9);
 // 3Dmigoto declarations
 #define cmp -
 #include "../hdr_to_screen.hlsli"
+#include "../display_mask.hlsli"
 
-// Stock: one bilinear tap of the bloom; bloom_filter.hlsli: a cubic B-spline over 4 x 4 texels.
+// Rendering Mode SDR: the game's one bilinear tap of the bloom; HDR: bloom_filter.hlsli's cubic B-spline over 4 x 4 texels.
 #define BLOOM_SAMPLE_ONLY
 #include "../../twattila/bloom_filter.hlsli"
 #include "../../twattila/render_scale.hlsli"
@@ -244,7 +245,7 @@ void main(
   int hdr_mode = (HDR < 0.5f) ? 0 : ((HDR < 1.5f) ? 1 : 2);
   const bool is_hdr = (hdr_mode != 0);
 
-  // Native strength kept; the user multiplier only applies in HDR.
+  // Native strength kept; x the slider.
   const float god_rays_multiplier   = SI.godrays;
   const float glow_multiplier       = SI.bloom;
   const float film_grain_multiplier = is_hdr ? SI.filmgrain : 1.f;
@@ -295,10 +296,8 @@ void main(
   if (r0.z == 0) {
     r1.xyzw = frame_texture.SampleLevel(frame_sampler_s, r0.xy, 0).xyzw;
 
-    // Stock god-ray / glow mask, correct in every mode: t00 hands over mid-grey at 0.18
-    // either way, so the mask sees the same numbers it always did.
-    r0.z = dot(r1.xyz, float3(0.330000013,0.560000002,0.109999999));
-    r0.z = saturate(1 + -r0.z);
+    // The god rays' and the glow's mask, of the game's display value in every mode.
+    r0.z = PharaohDisplayMask(r1.xyz);
 
     // ### CORRECTED ### asm 44: lt r2.xyz, l(0,0,0,0), cb5[7].yzwy
     // cb5[7] = (overscan, god_rays_strength, glow_strength.x, glow_strength.y), so this
@@ -358,7 +357,7 @@ void main(
     // Glow, gated on either glow_strength component.
     r2.x = (int)r2.z | (int)r2.y;
     if (r2.x != 0) {
-      r2.xyz = SampleBloomSmooth(glow_texture1, r0.xy).xyz;
+      r2.xyz = SampleBloom(glow_texture1, glow_sampler_s, r0.xy).xyz;
       r0.z = r0.z * r0.z;
       r2.xyz = r2.xyz * r0.zzz * glow_multiplier;
       r0.z = cmp(0 != glow_depth_masking);

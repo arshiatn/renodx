@@ -6,8 +6,8 @@
 // Ambient Occlusion: Visibility Bitmask in place of Shogun 2's AO collect (twwarhammer2/line_sweep_ao.hpp dispatches it,
 // 8 x 8 groups, with the collect's depth at t0 and output at u0, the sweep's camera at b0 and the addon's settings at
 // b13; the sweep is skipped): Warhammer II's bitmask_ao.hlsli over the viewport (the render scale draws the
-// 3D image into the top-left part of the full-size depth), then a 5 x 5 depth-aware average (the new path has no blur
-// pass after it). Half resolution (SI.ssao_resolution): over half the viewport (each pixel the top-left one of a 2 x 2)
+// 3D image into the top-left part of the full-size depth), then a 5 x 5 depth-aware average [OURS: the new path has no blur pass
+// after it; Intel's XeGTAO filters with an edge-aware pass of its own there]. Half resolution (SI.ssao_resolution): over half the viewport (each pixel the top-left one of a 2 x 2)
 // into t_rw_ssao_half, then the AO_UPSAMPLE build (ao_upsample.cs_5_0.hlsl) over the output.
 #include "./shared.h"
 
@@ -71,7 +71,7 @@ void main(uint3 coords : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 th
     [branch]
     if (all(ao_pixel >= 0) && all(float2(ao_pixel) < ao_view)) {
       depth = gbuffer_depth_texture.Load(int3(pixel, 0));
-      visibility = BitmaskVisibility((pixel + 0.5f) * texel, uint2(ao_pixel), texel, texel, SI.ssao_radius);
+      visibility = BitmaskVisibility((pixel + 0.5f) * texel, uint2(ao_pixel), texel, texel, SI.ssao_radius * SI.units_per_metre);
     }
     tile_ao[cell] = visibility;
     tile_depth[cell] = depth;

@@ -387,7 +387,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
 #endif
   } else {
     position = positions[at];
-    eye = Camera();
+    eye = PT_EYE;
     neighbours = LoadNeighbours(pixel);
     surface.normal = PixelNormalOf(at, position, GuideNormal(at), neighbours);
     planar = PlanarOf(position, surface.normal, neighbours);

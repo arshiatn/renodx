@@ -5,7 +5,10 @@
 
 // tests.cpp part 5: the shipped reader (rt_sharc_path.hlsli PathRadiance) from a point of the ball's wall, evenly drawn, along a
 // cosine ray: its light, and the first ray's length with the scatter it was given, for the gates.
+// With REFLECT the reflections' build of it: no roulette, a reflection's ray.
+#if !defined(REFLECT)
 #define PATH_ROULETTE
+#endif
 #include "./rt_path.hlsli"
 
 cbuffer Reader : register(b1, space7) {
@@ -37,11 +40,16 @@ void main(uint3 id : SV_DispatchThreadID) {
     roughness = Random(uint4(id.xy, frame, 4006u));
   }
   path_start = ScreenCone(query.CommittedRayT(), density, roughness);
+#if defined(PATH_ROULETTE)
+  const bool bounce = true;
   roulette_runs = true;
   roulette_colour = reader_colour;
+#else
+  const bool bounce = false;
+#endif
   float first_distance;
   float3 first_normal;
-  const float3 light_there = PathRadiance(LeavingOrigin(wall.position, wall.face_normal, wall.error_scale), direction, 1e4f, 1.f, id.xy, 0u, true, first_distance, first_normal);
+  const float3 light_there = PathRadiance(LeavingOrigin(wall.position, wall.face_normal, wall.error_scale), direction, 1e4f, 1.f, id.xy, 0u, bounce, first_distance, first_normal);
   reader_sums[index] += float4(light_there, 1.f);
   reader_rays[index] = float4(light_there.x, first_distance, density, roughness);
 }

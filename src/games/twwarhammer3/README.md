@@ -1,5 +1,61 @@
 # Total War: WARHAMMER III (RenoDX HDR, ATN)
 
+### Fix round (2026-12-22; built only, not run in game)
+
+- Changed: **at 100 % render scale DLSS's presets L and M and Ray Reconstruction get the scene's light as it is**, NVIDIA's form
+  before a tone mapper, as in Attila; below 100 % (after the tone mapper) its square root stays. New row **DLSS Square Root
+  (Experimental, off)**: L and M at 100 % get the root again, steadier blacks, a little less fine detail.
+- New: **Dead Unit Detail Distance** (after Unit Detail Distance): how far dead soldiers keep their full model; 1 is the
+  game's. Only units with a flat far model change. `test/tw_warhammer3_dead_units` runs it on the shipped game code.
+- Fixed: **PsychoV35's shadows** are the game's own at every map's tone mapping burn: below mid grey its curve is used as it is
+  (greys of 1 - 15 nits were up to 1.5 x the game's at burn 0.02 - 0.2, down to 0.6 x at 0.83). Bright parts are as bright as
+  before or brighter (`test/tw_psychov35` part 8b).
+- Fixed: **below 100 % render scale with Gamma Correction off** the upscalers' passes decode and encode the picture at
+  gamma 2.0, as it is (they used 2.2).
+- Fixed: a camera cut (minimap click, cutscene) resets the upscaler's history: no smear of the old picture. The add-on's own
+  ambient occlusion, bounced light and particle smoothing start again there too, also under the game's TAA.
+- Fixed: the textures' LOD bias at 100 % (DLAA) is NVIDIA's.
+- Changed: **Ray Reconstruction gets the depth of field's guide** by default (less smear where it blurs).
+- Changed: ray-traced reflections use the game's highlight shape by default; the Faster Reflections row is gone.
+- Fixed: the depth of field's tilt shift and focus cross are the game's at 4K (they were half); the Depth of Field slider
+  leaves the blur behind panels alone.
+- Fixed: GI and Shadow Blur at Scale is on by default.
+- Fixed: Gamut Compression between 0 and 1 scales (it was a switch); videos in SDR; Ambient Occlusion = Game's costs what the
+  game's does; the fog after a failed shader creation; the render scale after a crash.
+- Removed: the other DLSS mod's own depth of field shaders.
+- Fixed: Far Tree Shadows (off by default) no longer flicker and swing with the view: the rays meet the flat trees turned to the
+  sun, not to the camera, and leaning over under a high sun as the game's do.
+- Fixed: with the in-game **Shadows Off** ray-traced sun shadows and Bend's contact shadows work: its two sun shaders without a
+  shadow (76A707E5, F9F8CE80) take them as their shadowed twins do, and its sun mask (F09472EC) leaves the game's own contact
+  shadows out, which doubled ours (`test/tw_warhammer3_shaders` parts 4 and 8; no recording has this setting). Units out of view cast
+  none then: the rays take them from the game's own shadow draws.
+- Fixed: 15 more materials with holes (common units and dissolving characters among them) cast them in ray-traced shadows, not a solid
+  shape (part 9).
+- Changed: **Cut-outs on Units Out of View** and **Cut-outs on More Models** are on by default and no longer Experimental: units behind
+  the camera, and 76 more materials (dissolving characters, silk, faction colours, ghosts), meet the rays with the holes the game cuts
+  in them. Off: solid shapes. Still solid: tree trunks and branches (**Tree Trunk Cut-outs**, Experimental, off), unit banners, every
+  such model with **Opacity Micromaps (Leaves)** off, and in the largest battles some units behind the camera on cards with 20 GB or less.
+  Saved values go back to the standard once. Their cost is not measured.
+- Fixed: at lower in-game Shadows, where the game may draw 2 or 3 shadow maps instead of 4, casters outside the view still count.
+
+## Next release: notes draft
+
+- Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,
+  units) follow the map's scale: one map unit counts as 20 m.
+- Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
+  Textures and NVIDIA Reflex on, Balanced ReSTIR Light Basic, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Shadow Softness.
+  Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
+- Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
+- Changed: saved values of the denoiser (now NVIDIA's NRD), Light Through Banners, Coloured Shadows, Water Caustics and Sky
+  Debanding go back to the standard once.
+- Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
+  (ReSTIR GI): they need it.
+- Fixed: Fog Shadows and Specular Occlusion that an older version had saved as on, are cleared once.
+- Fixed: **Gamma Correction** on an SDR monitor shows the gamma 2.2 look in every Rendering Mode. Its dark tones came out too
+  light there.
+- Changed: on the campaign map **Ambient Occlusion** (GT-VBAO) takes its Radius and Thickness at the map's scale: shade at the
+  foot of trees, towns and cliffs instead of a wide haze over whole valleys. Battles look as before. (Not run in game.)
+
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
 - New: **Ray-Traced AO Rate** has a third value, **Half Resolution (NVIDIA)** (`RayTracedAOQuarter` 2): NVIDIA's
@@ -234,13 +290,13 @@ Test in game (ATN):
     render share). 82AB9635 (fx_sprite, the bloom at the view's uv) is in no trace: needs one that draws it below 100%.
   - Snow / rain / storm VFX rows: need a trace of a snow or storm battle.
 
-## v59 (2026-11-14 night; stamped and installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game)
+## v59 (2026-11-14 night; installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game)
 
 - New: **Lean ReSTIR Reuse (Experimental, off)** under Global Illumination's More Options with Path Tracing (helper112):
   ReSTIR GI's reuse 2.72 -> 1.02 ms in Nsight at 4K, the same picture in the quality scorer.
 - Shared code moved / extended for the other TW games: page dump against v58: that row only.
 
-## v58 (2026-11-13, night merges; stamped and installed 22:59 with renodx-tw-dlaa64.exe helper110, not run in game)
+## v58 (2026-11-13, night merges; installed 22:59 with renodx-tw-dlaa64.exe helper110, not run in game)
 
 - Faster (Attila v159's helper110): **Swaying Shadows Range / Off-Screen Sway**: the sway's counting pass runs on 64 GPU
   threads instead of one (harness 4K, 150 k clusters: 0.4-0.5 ms less a frame, same picture).
@@ -248,7 +304,7 @@ Test in game (ATN):
   no instance rows for it. Page dump against v57: that hidden row only.
 - Needs helper110 for the first line; with helper109 nothing changes.
 
-## v57 (2026-11-13, CPU round; stamped and installed 21:04 with renodx-tw-dlaa64.exe helper109, not run in game)
+## v57 (2026-11-13, CPU round; installed 21:04 with renodx-tw-dlaa64.exe helper109, not run in game)
 
 - Faster (Attila v158's): **the helper keeps the plant sway's GPU buffers** (the RT/PT preset, or Swaying Shadows Range
   above 0 m or Off-Screen Sway off): helper107-108 made and freed three of them (16 MiB) every frame, in ATN's GPU
@@ -259,14 +315,14 @@ Test in game (ATN):
   captured draw (~0.03 ms a frame in an 8x battle).
 - Nothing changes on screen. Needs helper109 for the first line; with helper108 the rest stays.
 
-## v56 (2026-11-13; stamped and installed 19:55 with renodx-tw-dlaa64.exe helper108, not run in game)
+## v56 (2026-11-13; installed 19:55 with renodx-tw-dlaa64.exe helper108, not run in game)
 
 - Fixed (Attila v157's helper108): **Steady Torch Shadows (Experimental)** sharp and steady, no fixed black dots under Ray
   Reconstruction; **Ray Reconstruction selected but not started** (no nvngx_dlssd.dll): the rays run as without it, not raw,
   and ReShade.log says "Ray Reconstruction didn't start". Warhammer III's folder has the DLL: nothing changes while it stays.
 - Needs helper108; with helper107 both stay as in v55.
 
-## v55 (2026-11-13; stamped and installed 17:15, renodx-tw-dlaa64.exe helper107 unchanged, not run in game)
+## v55 (2026-11-13; installed 17:15, renodx-tw-dlaa64.exe helper107 unchanged, not run in game)
 
 - New: **Path-Traced Ambient takes the game's sun light** (Attila's helper107 fix, now Warhammer III's): rt_sun writes the
   sun colour (lighting_VS_PS c1) to its texel 2, scaled as all 7 sun light shaders light the diffuse colour (x 0x389FB405,
@@ -280,7 +336,7 @@ Test in game (ATN):
   keeps its brightness as the view turns (v54 brightened with the view); the log's "Sun shader" line has a sun colour.
 - Not done: run in game.
 
-## v54 (2026-11-13; stamped and installed 15:05 with renodx-tw-dlaa64.exe helper107, not run in game)
+## v54 (2026-11-13; installed 15:05 with renodx-tw-dlaa64.exe helper107, not run in game)
 
 - Shared, no change here: Attila's Path-Traced GI of no view (helper107) needs the game's sun colour from its sun light
   shaders; Warhammer III's aren't read for it yet, so its paths stay as in v53 (helper107 gives them the same picture).
@@ -300,34 +356,34 @@ Test in game (ATN):
 - Page dump (`w r155final` against `w r155pre`): the two water rows' defaults and labels, and the new row (default 0, shown where
   Terrain Without Waiting is); buttons unchanged.
 
-## v52 (2026-11-13; stamped and installed 12:05 with renodx-tw-dlaa64.exe helper106, not run in game)
+## v52 (2026-11-13; installed 12:05 with renodx-tw-dlaa64.exe helper106, not run in game)
 
 - New: **Steady Torch Shadows** (Experimental, off; shown with the torch rows): every light a pixel reaches is traced every
   frame with the same soft-shadow disk points (helper106).
 - Shared, no change here: Pharaoh's water opacity form beside Warhammer III's (its 6 water shaders byte-identical).
 
-## v51 (2026-11-13, the reflections' light copy shared with Pharaoh, Pharaoh's smoke quad form beside the capture (not used here); stamped and installed 03:17, not run in game; renodx-tw-dlaa64.exe helper105 as in v50)
+## v51 (2026-11-13, the reflections' light copy shared with Pharaoh, Pharaoh's smoke quad form beside the capture (not used here); installed 03:17, not run in game; renodx-tw-dlaa64.exe helper105 as in v50)
 
 - Moved: **Reflections Lit as This Frame**'s copy (`rt_light_copy`, 3AC630DF's R16G16B16A16F input into the bridge's R11G11B10F) is now the shared `twattila/rt_core.hpp` one (`Host::light_copy`, Pharaoh v56's water reflections use it too). The same picture: WARP against v50's path 0 texels apart in 4 cases (`tools\tw\warp_tests\light_copy_v56`; CONTROL 207 apart). Its log line is now `Ray-traced reflections: the hits read the pass's light (R16G16B16A16F, copied)` (was `First run: the frame's light for the reflections' hits`). Page dump `w v63` against v62: the date only.
 
 Build: `cmake --build build --config Release --target renodx-twwarhammer3.addon64`. Manual check: as v50's; ReShade.log shows the new line once with Reflections Lit as This Frame on.
 
-## v50 (2026-11-13, RT/PT no longer leaves GT-VBAO under Path-Traced AO; stamped and installed 00:43, not run in game; renodx-tw-dlaa64.exe helper105 as in v49)
+## v50 (2026-11-13, RT/PT no longer leaves GT-VBAO under Path-Traced AO; installed 00:43, not run in game; renodx-tw-dlaa64.exe helper105 as in v49)
 
 - Fixed: **RT/PT** now turns GT-VBAO off. Here the paths' AO multiplies the game's SSAO (`graphics_page::Bindings::rays_replace_ao` false), so with GT-VBAO, the page's default, still on it ran hidden under the paths and its shading added to theirs. The AO method's Path-Traced choice already turned it off (`ChooseAo`); the preset now writes the same (`ssao_mode` 0), in the shared `graphics_page.hpp`. Attila's RT/PT is unchanged (its rays replace the game's AO). Page dump `w v62` vs v61: only RT/PT's writes gain `ssao_mode 1 -> 0`, besides the build date.
 
 Build: `cmake --build build --config Release --target renodx-twwarhammer3.addon64` (shared change: the tw-port-checklist x64 list and build32 Attila, Rome II, Thrones built too). Manual check: press RT/PT; the AO method reads Path-Traced and GT-VBAO's rows stay hidden, and corners under the paths look as they did in v49 with GT-VBAO turned off by hand.
 
-## v49 (2026-11-12, Shadow Map Size under Screen-Space Shadows and rays; stamped and installed 22:32, not run in game; renodx-tw-dlaa64.exe helper105 as in v48)
+## v49 (2026-11-12, Shadow Map Size under Screen-Space Shadows and rays; installed 22:32, not run in game; renodx-tw-dlaa64.exe helper105 as in v48)
 
 - **Shadow Map Size** shows under Bend Screen-Space (as before) and now under Ray-Traced (DXR) too while **Rays Replace Shadow Maps** is off: then the rays multiply the game's shadow maps, so their size still matters. With that row on (the default) the rays alone shadow sunlit surfaces and the row stays hidden (`graphics_page::Bindings::rays_replace_maps`, read live; Attila and Pharaoh unchanged).
 
-## v48 (2026-11-12, after v47's install; stamped and installed, not run in game; renodx-tw-dlaa64.exe helper105 as in v47)
+## v48 (2026-11-12, after v47's install; installed, not run in game; renodx-tw-dlaa64.exe helper105 as in v47)
 
 - Fixed: **Sprite Soldier Shadows** is no longer shown: Warhammer III has no sprite soldiers (its sun-facing cards are far trees).
 - The `renodx_trace_now` frame trace moved into the shared trace code (same behaviour).
 
-## v47 (2026-11-12, ATN's third list; stamped and installed, not run in game; renodx-tw-dlaa64.exe helper105)
+## v47 (2026-11-12, ATN's third list; installed, not run in game; renodx-tw-dlaa64.exe helper105)
 
 - **Torch and fire shadows: up to 128 lights** (bridge v31, helper104; Experimental rows, defaults as before): **Torch and Fire Shadow Lights** 32 / 64 / 128 (the nearest and brightest first) and **Torch and Fire Shadow Range** (metres from the camera, 0 any). Each 8 x 8 block of the screen traces the 32 lights that reach it most (the helper's `rt_lights` lists them below the light mask's pixels), so a burning city's far fires keep their shadows without each pixel tracing more. The light shaders match the drawn light within its block's list (`rt_local_lights.hlsli`). Harness: default and 125 lights PASS (trace 0.15 -> 0.19 ms, 29 -> 125 lights).
 - **Screen-space torch shadows:** a 32 option and their own range row (WARP test PASS: the pick within the range is the CPU's).
@@ -348,12 +404,12 @@ Build: `cmake --build build --config Release --target renodx-twwarhammer3.addon6
 - Fixed (2026-11-12, after the installed v47 copy; built only): **Sprite Soldier Shadows is hidden.** Its row gated only flat soldiers turned to the sun, and every sun-facing draw here is a far tree (CC8297ED, 01830D95: Far Tree Shadows' row), so it did nothing. Shared `twattila/rt_scene.hpp`: the row shows only where a sun-facing entry isn't a far tree (Attila's sprite soldiers 1B9E7692). The RT/PT preset's value for it stays and does nothing (page dump: the row's states and the date only).
 - Shared `twattila/engine_tests.hpp` (2026-11-12, after the installed v47 copy; built only): Attila's test tooltips lost their words in capitals (GRASS, SHADOWS and the other section names, there since those became constants). This page is unchanged: its tests carry their own tooltips (page dump: the build date only).
 
-## v46 (2026-11-12, PsychoV35 in every game; built only, not stamped, not run in game; renodx-tw-dlaa64.exe helper103 as in v45)
+## v46 (2026-11-12, PsychoV35 in every game; built only, not run in game; renodx-tw-dlaa64.exe helper103 as in v45)
 
 - **Red line under Anti-Aliasing** (ATN: two players had no upscaler): "In-game Anti-Aliasing must be TAA or TAA High for DLSS, FSR, XeSS and Frame Generation (restart after changing it)." The upscalers take over the game's TAA pass; `gfx_aa` below 2 (Off, FXAA) has none, and preferences.script.txt is read once at start (`taa_dlss.hpp`). The tooltip and status line name the same two (TAA, TAA High).
 - PsychoV35's pieces shared by every game: `ApplyPsychoV35` takes a game's own mid gray and contrast scale (defaults as before), Musa's file has SM3 forms (RUSE) behind `__SHADER_TARGET_MAJOR`; SM4+ the same code. No change in the picture here.
 
-## v45 (2026-11-12, ATN's list; stamped and installed, not run in game; renodx-tw-dlaa64.exe helper103 as in v44)
+## v45 (2026-11-12, ATN's list; installed, not run in game; renodx-tw-dlaa64.exe helper103 as in v44)
 
 - **PsychoV35 in every Recommended preset** (ATN; the SDR preset stays SDR). It is now **Musa's custom PsychoV35** (`twattila/psycho_test35.hlsli`, his file, only its include path changed) with **its own sliders** (`v35_*`, apart from V31's) in V31's order: Exposure, Highlights, Shadows, Contrast, Highlight Contrast, Shadow Contrast, Flare, Saturation / Purity, Dechroma, Highlight Roll-off, Gamut Compression, then "Fire too pink, too orange or too pale?", Highlight Saturation and **Hue Clip Emulation** (was Hue Clip; default 100). Anchored at mid gray (0.18) as V31; Highlight Roll-off 1 = Musa's compression 1.5. Rendering Mode label "HDR (PsychoV35)".
 - **Smoke Shadow Quality: Extreme and Maximum** above Ultra: 64 layers a sun ray, and room for 2x / 4x Ultra's smoke quads and streamed particles. ATN's siege log at Ultra: the particle stream was full every 10 s window (262,144 a frame on average), so which smoke got a shadow changed from frame to frame (flicker).
@@ -397,7 +453,7 @@ Every new row is Experimental and off: with them off the picture is v41's (WARP 
   - RTX 5090, 4K at 100% (WARP-checked shaders timed on hardware): Banners +0.08 ms, Coloured +0.60, Softer +0.53, Auto +0.73, torches 0.35 / 0.65 / 1.2 ms for 4 / 8 / 16 lights 40 m away (at most 1.4 ms close).
 - **Weapon jitter after the camera comes back (Attila's fix, shared):** no code of Warhammer III's changed: it has no unit motion of ours (its skinned units' motion is the game's; ours only MOVING_VS weapons and TIME_VS / GAP_PS, all in the game's draw). If weapons jitter here, Object Motion Vectors off / on tells the game's from ours (run request B4).
 
-Tests: WARP `test/tw_particle_history`, `test/tw_screen_space_shadows` (rows off to the bit against the plain march; 50% / 58% render scale counts), every `test/tw_*` x86 / amd64 PASS (round v42 E). Helper103 unchanged: seven harness modes on the stamped helper pass.
+Tests: WARP `test/tw_particle_history`, `test/tw_screen_space_shadows` (rows off to the bit against the plain march; 50% / 58% render scale counts), every `test/tw_*` x86 / amd64 PASS (round v42 E). Helper103 unchanged: seven harness modes on the helper pass.
 
 ## v41 (2026-11-11, fixes; renodx-tw-dlaa64.exe helper103, bridge v30: ship them together; not run in game; no players' zip)
 
@@ -461,7 +517,7 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twwarhammer3.ad
 ### Terrain's count, DLSS preset, particles under Ray Reconstruction below 100%, motion logs (WH3 batch 6 P5, 2026-11-10; not run in game; helper98 unchanged)
 
 - **Terrain Without Waiting (`RayTracedTerrainCountLater`, Shadows' More Options, Experimental, off):** the rays' terrain is the tessellated draw streamed out, and how many triangles it wrote is known only to the GPU: each frame the game's thread waited for that count (8 to 16 ms a frame in a battle's first 30 s, 0.2 ms later; batch 5). On: the count is read whenever the GPU has it (a frame or more late, no wait, no Flush), the frame's triangles are streamed onto empty vertices (a NaN x: the helper skips them) as many as the newest count and an eighth, and the capture takes that size. Too few after a camera cut: the last triangles are missing from the rays for one or two frames. The Flush before the terrain's stream output stays. `twattila/rt_core.hpp` Settings::terrain_count_later (only this game has tessellated scene shaders). Offline: `tools/tw/warp_tests/terrain_count_later` (0 earlier-frame vertices; CPU at the trace 15.2 ms with the wait behind 15 ms of GPU work, 0.001 ms without, RTX 5090), harness modes `terrain_tail*` (200 K and 1 M empty triangles in a terrain capture: all checks pass; they cost the helper's scene pass 0.7 and 1.1 ms). Batch 3's try of the same idea gained no fps in two steady views (the wait burns a core while the GPU is behind) and p99 rose 0.8 ms: the run decides (P5-1).
-- **DLSS Preset: Auto (new; the default is L again since v39): L at 100%, K below.** L came out 10% darker at 50% (M 2.4%, K 0.7%; batch 3). Not the square root: through real DLSS 310.9 in the harness (`HARNESS_UPSCALER_TONES`, 1280 x 720 out, a two-stop texture with texels of two output pixels) L gives 0.911 with the light as it is and 0.930 with its square root at 50%, M 0.922 and 0.904, K 0.998 (K 0.990 to 0.998 at 100, 67, 50 and 33%; flat pictures 1.00 in every preset). With the light as it is L also loses dark detail under a bright band (match 0.59 against 0.86): the square root stays. A saved K, M or L stays what it was; the choice is this game's alone (`addon.cpp`).
+- **DLSS Preset: Auto (new; the default is L again since v39): L at 100%, K below.** L came out 10% darker at 50% (M 2.4%, K 0.7%; batch 3). Not the square root: through real DLSS 310.9 in the harness (`HARNESS_UPSCALER_TONES`, 1280 x 720 out, a two-stop texture with texels of two output pixels) L gives 0.911 with the light as it is and 0.930 with its square root at 50%, M 0.922 and 0.904, K 0.998 (K 0.990 to 0.998 at 100, 67, 50 and 33%; flat pictures 1.00 in every preset). With the light as it is L also loses dark detail under a bright band (match 0.59 against 0.86, at 50%, in a synthetic picture): below 100% the square root stays. At 100% L gets the light as it is since 2026-12-22, NVIDIA's form before a tone mapper; **DLSS Square Root (Experimental)**, off, puts the root back there: the way to compare the two. A saved K, M or L stays what it was; the choice is this game's alone (`addon.cpp`).
 - **Particles Skip the Denoiser and Picture Before Particles now work below 100%** (both Experimental, off). There the upscaler's colour is the tone mapper's picture, so no copy taken at the particles' composite is in its space. The composite (43606BB8) is drawn once more without blending into a texture of the addon's (light, transmittance), the colour before it is copied, and after the tone mapper `rr_extra_scaled.cs_5_0.hlsl` takes the picture without particles as the picture times before / after of the scene's light at the pixel; the layer is what makes NVIDIA's blend give the picture again. The particles stay in the game's picture (bloom and depth of field take them, unlike at 100%). WARP `tools/tw/warp_tests/rr_scaled_wh3`: no particles: the colour equals dlss_scaled_prepare's to the bit; layer + (1 - a) x colour is the picture to 2e-6; the layer is never below 0. Depth of Field Guide stays at 100%.
 - **Particle Trails:** last frame's taps outside the rendered part count as no particles (below 100% the part lies in the texture's top-left). At 100% nothing changes (WARP smear_wh3: the same flags).
 - **Object motion, found by a census of all 93 traces:** the skinned texture-blend units (vs C0ED2883 with ps 1405BFB4, 28 draws a frame in the replays) move by bones and get the camera's motion only: no previous position in the vertex shader, no velocity target in the pixel shader. Capture flags (vs 444F1190) have no last rows either. Nothing in their bytes gives a last position, so no fix yet; with Log Details on, 6 frames of 4 draws each are read back and logged (`Object motion: ... instance data`): the flags' 120-byte rows and the units' 184-byte records, for the run to say whether instances keep their order and whether the record's +48 / +64 / +80 are last frame's rows. Sails and ropes are drawn in no trace.

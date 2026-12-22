@@ -1633,7 +1633,7 @@ int main(int argc, char** argv) {
   // X02: every texel's sample 1.5 m straight up (normal -y), the light 1 in odd columns, 0 in even ones; bounce_range
   // 1.5005 m, so every neighbour's sample lies past this receiver's FirstRange. Fixed: the even texels 0. CONTROL
   // (CONTROL_TARGET_PAST_RANGE): lit by their neighbours'.
-  // X11: rt_path.hlsli StoredHalf of k + 0.75 ULP through a typed R16_FLOAT store reads back as the nearest half (k + 1);
+  // X11: rt_scene.hlsli StoredHalf of k + 0.75 ULP through a typed R16_FLOAT store reads back as the nearest half (k + 1);
   // CONTROL f32tof16 (toward zero, as the 5090's typed store: pdi5_'s f16store) reads back k. The device's own typed store
   // of the float: reported only.
   // X12: rt_sun.hlsli SunRay at its 1e4 m limit, from a cloth sheet (one record, RECORD_THIN) under a roof of the same
@@ -1899,6 +1899,11 @@ int main(int argc, char** argv) {
       set_uint(&trace, "Settings", "height", SHEET_HEIGHT);
       set_float(&trace, "Settings", "sun_cone", 1.0e-3f);  // > 0 and no RR: sun_rays (lit, blocker distance), straight up
       set_uint(&trace, "Settings", "shadow_rays", 1);
+      // The camera at the sun texture's place (10 m up, straight down), a pixel STEP wide, the near plane at 1 m: the sun ray's
+      // start takes its pixel's size and the depth's step from it (rt_camera.hlsli PixelSunStart).
+      constexpr float FOCAL = 2.f * 10.f / (SHEET_HEIGHT * STEP);
+      constexpr std::array<std::array<float, 4>, 4> DOWN = {{{FOCAL * SHEET_HEIGHT / SHEET_WIDTH, 0.f, 0.f, 0.f}, {0.f, 0.f, FOCAL, 0.f}, {0.f, -1.f, 0.f, 9.f}, {0.f, -1.f, 0.f, 10.f}}};
+      set_constant(&trace, "Paths", "view_projection", DOWN.data(), sizeof(DOWN));
       CHECK(dispatch(&trace, SHEET_WIDTH, SHEET_HEIGHT));
       const std::vector<uint8_t> sheet_rays = read(sun_rays_texture.Get(), 8);
       set_uint(&trace, "Settings", "flags", SUN_SHADOWS | LEAF_LIGHT | PART_SUN);

@@ -98,6 +98,10 @@ struct MaskedShader {
   uint8_t alpha_slot = NO_REGISTER;
   uint8_t alpha_register = 0;
   uint8_t alpha_component = 0;
+  // Seven shaders multiply by a second factor of the same buffer. In another register than the first (two of them, which
+  // have no UV scale), the alpha is clamped to 1 between the two.
+  uint8_t alpha_register_2 = NO_REGISTER;
+  uint8_t alpha_component_2 = 0;
 };
 constexpr std::array<MaskedShader, 89> MASKED_SHADERS = {{
     {.hash = 0x0008DC5F, .uv_index = 0, .uv_slot = 1, .uv_register = 1, .uv_components = 4, .alpha_slot = 1, .alpha_register = 9, .alpha_component = 1},
@@ -130,7 +134,7 @@ constexpr std::array<MaskedShader, 89> MASKED_SHADERS = {{
     {.hash = 0x58C47F7E, .opacity = Opacity::DITHER},
     {.hash = 0x5BF1BB94, .uv_index = 0, .uv_slot = 2, .uv_register = 3, .uv_components = 4, .alpha_slot = 2, .alpha_register = 13, .alpha_component = 0},
     {.hash = 0x5C39A783, .uv_index = 0, .alpha_slot = 1, .alpha_register = 12, .alpha_component = 3},
-    {.hash = 0x5EFDBB5F, .uv_index = 0, .alpha_slot = 2, .alpha_register = 12, .alpha_component = 3},
+    {.hash = 0x5EFDBB5F, .uv_index = 0, .alpha_slot = 2, .alpha_register = 12, .alpha_component = 3, .alpha_register_2 = 13, .alpha_component_2 = 0},
     {.hash = 0x619DA6AF, .uv_index = 0, .uv_slot = 1, .uv_register = 1, .uv_components = 4, .alpha_slot = 1, .alpha_register = 9, .alpha_component = 2},
     {.hash = 0x63075590, .uv_index = 0},
     {.hash = 0x645FAB59, .uv_index = 0, .uv_slot = 1, .uv_register = 1, .uv_components = 4, .alpha_slot = 1, .alpha_register = 9, .alpha_component = 1},
@@ -141,7 +145,7 @@ constexpr std::array<MaskedShader, 89> MASKED_SHADERS = {{
     {.hash = 0x6E4D6998, .opacity = Opacity::DITHER},
     {.hash = 0x6FA62573, .uv_index = 0, .uv_slot = 2, .uv_register = 1, .uv_components = 4, .alpha_slot = 2, .alpha_register = 8, .alpha_component = 0},
     {.hash = 0x7363B362, .uv_index = 0, .uv_slot = 1, .uv_register = 1, .uv_components = 4, .alpha_slot = 1, .alpha_register = 9, .alpha_component = 1},
-    {.hash = 0x757450FD, .uv_index = 0, .uv_slot = 2, .uv_register = 1, .uv_components = 4, .alpha_slot = 2, .alpha_register = 9, .alpha_component = 2},
+    {.hash = 0x757450FD, .uv_index = 0, .uv_slot = 2, .uv_register = 1, .uv_components = 4, .alpha_slot = 2, .alpha_register = 9, .alpha_component = 2, .alpha_register_2 = 9, .alpha_component_2 = 3},
     {.hash = 0x76D2308E, .opacity = Opacity::DITHER},
     {.hash = 0x7A310992, .opacity = Opacity::DITHER},
     {.hash = 0x83783196, .opacity = Opacity::DITHER},
@@ -159,11 +163,11 @@ constexpr std::array<MaskedShader, 89> MASKED_SHADERS = {{
     {.hash = 0xA506B05A, .uv_index = 0, .uv_slot = 2, .uv_register = 11, .uv_components = 10, .alpha_slot = 2, .alpha_register = 14, .alpha_component = 0},
     {.hash = 0xA5762F5F, .uv_index = 0, .uv_slot = 2, .uv_register = 1, .uv_components = 4, .alpha_slot = 2, .alpha_register = 8, .alpha_component = 0},
     {.hash = 0xB05C06FB, .uv_index = 0, .uv_slot = 1, .uv_register = 1, .uv_components = 4, .alpha_slot = 1, .alpha_register = 8, .alpha_component = 0},
-    {.hash = 0xB0B93022, .uv_index = 0, .uv_slot = 2, .uv_register = 1, .uv_components = 4, .alpha_slot = 2, .alpha_register = 9, .alpha_component = 2},
+    {.hash = 0xB0B93022, .uv_index = 0, .uv_slot = 2, .uv_register = 1, .uv_components = 4, .alpha_slot = 2, .alpha_register = 9, .alpha_component = 2, .alpha_register_2 = 9, .alpha_component_2 = 3},
     {.hash = 0xB0BEAD2B, .opacity = Opacity::DITHER},
     {.hash = 0xB20B6C42, .uv_index = 0, .uv_slot = 2, .uv_register = 1, .uv_components = 4, .alpha_slot = 2, .alpha_register = 9, .alpha_component = 2},
     {.hash = 0xB359D992, .opacity = Opacity::DITHER},
-    {.hash = 0xB4D98995, .uv_index = 0, .uv_slot = 2, .uv_register = 1, .uv_components = 4, .alpha_slot = 2, .alpha_register = 9, .alpha_component = 2},
+    {.hash = 0xB4D98995, .uv_index = 0, .uv_slot = 2, .uv_register = 1, .uv_components = 4, .alpha_slot = 2, .alpha_register = 9, .alpha_component = 2, .alpha_register_2 = 9, .alpha_component_2 = 3},
     {.hash = 0xB69E1817, .opacity = Opacity::DITHER},
     {.hash = 0xB6B48B98, .uv_index = 0, .uv_slot = 2, .uv_register = 3, .uv_components = 4, .alpha_slot = 2, .alpha_register = 16, .alpha_component = 3},
     {.hash = 0xB6DF58CC, .uv_index = 0, .uv_slot = 2, .uv_register = 1, .uv_components = 4, .alpha_slot = 2, .alpha_register = 14, .alpha_component = 1},
@@ -172,17 +176,17 @@ constexpr std::array<MaskedShader, 89> MASKED_SHADERS = {{
     {.hash = 0xCCCBE0DF, .uv_index = 0, .alpha_slot = 2, .alpha_register = 14, .alpha_component = 0},
     {.hash = 0xCE450C5F, .opacity = Opacity::DITHER},
     {.hash = 0xCEB16558, .uv_index = 0, .uv_slot = 1, .uv_register = 1, .uv_components = 4, .alpha_slot = 1, .alpha_register = 9, .alpha_component = 1},
-    {.hash = 0xCFC69E83, .uv_index = 0, .uv_slot = 1, .uv_register = 1, .uv_components = 4, .alpha_slot = 1, .alpha_register = 9, .alpha_component = 2},
+    {.hash = 0xCFC69E83, .uv_index = 0, .uv_slot = 1, .uv_register = 1, .uv_components = 4, .alpha_slot = 1, .alpha_register = 9, .alpha_component = 2, .alpha_register_2 = 9, .alpha_component_2 = 3},
     {.hash = 0xD47EC68C, .uv_index = 0, .uv_slot = 1, .uv_register = 1, .uv_components = 4, .alpha_slot = 1, .alpha_register = 9, .alpha_component = 2},
     {.hash = 0xD6BA3544, .opacity = Opacity::DITHER},
     {.hash = 0xD802F711, .uv_index = 0, .uv_slot = 2, .uv_register = 3, .uv_components = 4, .alpha_slot = 2, .alpha_register = 13, .alpha_component = 0},
     {.hash = 0xD9ECC055, .opacity = Opacity::DITHER},
-    {.hash = 0xDD01507D, .uv_index = 0, .alpha_slot = 1, .alpha_register = 12, .alpha_component = 3},
+    {.hash = 0xDD01507D, .uv_index = 0, .alpha_slot = 1, .alpha_register = 12, .alpha_component = 3, .alpha_register_2 = 13, .alpha_component_2 = 0},
     {.hash = 0xDFBEDB20, .opacity = Opacity::DITHER},
     {.hash = 0xE20AC0C5, .opacity = Opacity::DITHER},
     {.hash = 0xE27035A0, .uv_index = 0, .alpha_slot = 2, .alpha_register = 12, .alpha_component = 3},
     {.hash = 0xE52450E7, .uv_index = 0, .uv_slot = 2, .uv_register = 12, .uv_components = 10, .alpha_slot = 2, .alpha_register = 15, .alpha_component = 1},
-    {.hash = 0xE5F8BD78, .uv_index = 0, .uv_slot = 3, .uv_register = 1, .uv_components = 4, .alpha_slot = 3, .alpha_register = 9, .alpha_component = 2},
+    {.hash = 0xE5F8BD78, .uv_index = 0, .uv_slot = 3, .uv_register = 1, .uv_components = 4, .alpha_slot = 3, .alpha_register = 9, .alpha_component = 2, .alpha_register_2 = 9, .alpha_component_2 = 3},
     {.hash = 0xE9EB4595, .opacity = Opacity::DITHER},
     {.hash = 0xF6CE23A1, .opacity = Opacity::DITHER},
     {.hash = 0xF9ACC492, .uv_index = 0, .uv_slot = 2, .uv_register = 8, .uv_components = 10, .alpha_slot = 2, .alpha_register = 11, .alpha_component = 1},
@@ -199,14 +203,14 @@ constexpr UINT VISIBILITY_SLOT = 40;
 // the game's sky light (SkyLightColor, the 7 rows of SkyIrradianceEnvironmentMap: rt_surface.hlsli SkyLight).
 constexpr UINT SUN_TEXELS = 16;
 
-// Ray-traced sun shadows (Experimental): the HDR addon's sun shadow mask keeps the darker of its shadow map and these
-// (t40). Soft: the sun's disk angular radius (degrees; 0 hard): penumbras from each ray's blocker distance.
+// Ray-traced sun shadows (Experimental): the HDR part's sun shadow mask keeps the darker of its shadow map and these
+// (t40; the helper's replace the map). Soft: the sun's disk angular radius (degrees; 0 hard): penumbras from each ray's blocker distance.
 static std::atomic_bool enabled = false;
 static std::atomic<float> sun_softness = twattila::graphics_page::SUN_SOFTNESS_DEFAULT;
 // Characters cast ray-traced sun shadows on the world (not on themselves: the game's shadow maps shade them).
 static std::atomic_bool character_shadows = true;
 // Ray-traced ambient occlusion (Experimental): rays around each pixel's normal, as far as the range (UE centimetres);
-// the HDR addon's lighting pass multiplies it into its own (t41).
+// the HDR part's lighting pass takes it in place of the game's (t41, rt_ambient.hlsli).
 static std::atomic_bool ambient_occlusion = false;
 static std::atomic<float> ambient_range = 200.f;
 static std::atomic<uint32_t> ambient_rays = 2;
@@ -314,6 +318,8 @@ constexpr float REFLECTION_RANGE = 1000.f;
 constexpr uint32_t CAPTURE_MASKED = 1;
 constexpr uint32_t CAPTURE_UV_SCALE = 2;
 constexpr uint32_t CAPTURE_ALPHA_SCALE = 64;
+constexpr uint32_t CAPTURE_ALPHA_SCALE_2 = 512;       // the second factor: from the first one's row
+constexpr uint32_t CAPTURE_ALPHA_SCALE_UV_ROW = 4096;  // from the UV scale's row
 // The D3D12 passes' descriptor table: SRVs t1-t15, UAVs u0-u11, u16-u20, u22-u25 (u12, u13, u21 and t16 are root
 // descriptors: the opacity micromaps' per-frame buffers and the capture table).
 enum Descriptor : UINT {
@@ -1523,6 +1529,12 @@ void Capture(ID3D11DeviceContext* context, uint32_t vertex_hash, uint32_t pixel_
     }
     if (material_buffers[1] && copy_row(material_buffers[1].Get(), masked_shader->alpha_register, index * 2 + 1)) {
       flags |= internal::CAPTURE_ALPHA_SCALE | (uint32_t{masked_shader->alpha_component} << 7);
+      if (masked_shader->alpha_register_2 == masked_shader->alpha_register) {
+        flags |= internal::CAPTURE_ALPHA_SCALE_2 | (uint32_t{masked_shader->alpha_component_2} << 10);
+      } else if (masked_shader->alpha_register_2 != NO_REGISTER
+                 && copy_row(material_buffers[1].Get(), masked_shader->alpha_register_2, index * 2)) {
+        flags |= internal::CAPTURE_ALPHA_SCALE_2 | internal::CAPTURE_ALPHA_SCALE_UV_ROW | (uint32_t{masked_shader->alpha_component_2} << 10);
+      }
     }
   }
   ID3D11GeometryShader* capture_shader =
@@ -2154,6 +2166,8 @@ inline bool Trace(ID3D11DeviceContext* context) {
       masked_built += capture.masked ? 1 : 0;
     }
     if (!ensure_scratch(scratch_needed)) {
+      // This frame's builds never run: the list closed, everything released before the next try (Retry).
+      list->Close();
       return internal::Fail("the BLAS scratch allocation failed.");
     }
     size_t compact_slot = 0;
@@ -2666,7 +2680,7 @@ inline void OnPresent(ID3D11DeviceContext* context) {
   state.captured_bytes = 0;
   state.dynamic_vertices = 0;
   state.occurrences.clear();
-  // All effects off for 10 s: their memory freed.
+  // All effects off for 600 frames: their memory freed.
   if (Active()) {
     state.active_frame = state.frame;
   } else if (gpu.device12 && state.frame > state.active_frame + 600) {
@@ -2716,8 +2730,9 @@ inline bool ReflectingRecently() {
 inline void Retry() {
   const std::unique_lock lock(internal::state.mutex);
   if (internal::state.failed) {
-    // A removed device stays removed: released (its fences read all ones, no wait), the next trace makes a new one.
-    if (internal::state.gpu.device12 && FAILED(internal::state.gpu.device12->GetDeviceRemovedReason())) {
+    // Everything released, whatever the frame that failed left half made; the next trace makes it new. (A removed device's
+    // fences read all ones: no wait.)
+    if (internal::state.gpu.device12) {
       internal::ReleaseGpu();
     }
     internal::state.failed = false;

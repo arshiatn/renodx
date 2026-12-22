@@ -69,7 +69,6 @@ if ($Step -ne 'run') {
   if ($Step -eq 'build') { exit 0 }
 }
 Set-Location -LiteralPath $testBuild
-$callerWarp = $env:RENODX_TW_TEST_WARP
 $record = $null
 if (-not ($NoLock -or $BytesOnly)) {
   Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
@@ -79,7 +78,6 @@ $callerDraws = $env:AMBIENT_SITES_DRAWS
 $callerPart = $env:AMBIENT_SITES_PART
 $callerG2Base = $env:AMBIENT_SITES_G2_BASE
 try {
-  $env:RENODX_TW_TEST_WARP = '0'
   if ($BytesOnly) { $env:AMBIENT_SITES_DRAWS = '0' }
   if ($G2Base) { $env:AMBIENT_SITES_G2_BASE = '1' }
   if ($Part) { $env:AMBIENT_SITES_PART = $Part }
@@ -87,7 +85,6 @@ try {
   if ($LASTEXITCODE -ne 0) { throw 'ambient sites test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
   $env:AMBIENT_SITES_DRAWS = $callerDraws
   $env:AMBIENT_SITES_PART = $callerPart
   $env:AMBIENT_SITES_G2_BASE = $callerG2Base

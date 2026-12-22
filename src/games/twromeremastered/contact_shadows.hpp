@@ -14,17 +14,19 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <shared_mutex>
 
 #include <embed/shaders.h>
 #include <include/reshade.hpp>
 
 #include "../../utils/directx.hpp"
+#include "../../utils/log.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../twattila/feature_settings.hpp"
 #include "./dlaa.hpp"
 #include "./ray_tracing.hpp"
 
-// Screen-space shadows (Graphics (Experimental), off; tools\tw\romeremastered\plan_1114.md item 7): Bend Studio's
+// Screen-space shadows (the graphics page, off; tools\tw\romeremastered\plan_1114.md item 7): Bend Studio's
 // screen-space shadows (Apache 2.0, Copyright 2023 Sony Interactive Entertainment; twattila's sss_setup and sss_bend as
 // they are) on the sun. After the shadow mask's resolve (CSMResolvePS, its bindings still set): the march over the
 // scene's depth (dlaa.hpp keeps it, CSMResolve's t1) toward the sun (the frame constants PS b8, c2) with the main camera,
@@ -34,7 +36,10 @@
 // direction; c2 points toward the sun, so the view-projection goes in negated (the setup's -direction x it is then the
 // sun's screen position). Softer Away from the Caster as Attila's: the extended march (sss_bend_extended_find) finds each
 // shadowed pixel's caster (the depth's view positions by the jittered projection's inverse at c17) and writes its penumbra,
-// sss_soft widens the shadow by it. The Debug View (sss_debug) over the tone mapper's output (addon.cpp's tone mapper
+// sss_soft widens the shadow by it. Below 100% Resolution Scale the march takes Attila's steps form (sss_bend_steps: one
+// sample a screen pixel [OURS, Attila's O-SS5: Bend counts depth texels, so Length would reach further on screen the lower
+// the render scale]). That form reads the render in the corner of a depth of the screen's size (sss_depth's copy: this
+// game's depth is only as large as its render). The Debug View (sss_debug) over the tone mapper's output (addon.cpp's tone mapper
 // hook, with the rays'). In the addon's own context state; the game's is put back after.
 namespace twromeremastered::contact_shadows {
 
@@ -93,6 +98,13 @@ struct Objects {
   // sss_bend and sss_bend_extended_find (bend_extended) without the block skip (not timed in this game; Attila's
   // BendShader takes it only where measured faster).
   ComPtr<ID3D11ComputeShader> bend;
+  // Below 100% Resolution Scale: sss_bend_steps, sss_bend_extended_find_steps, and the depth's copy they read.
+  ComPtr<ID3D11ComputeShader> bend_steps;
+  ComPtr<ID3D11ComputeShader> bend_extended_steps;
+  ComPtr<ID3D11ComputeShader> copy_depth;
+  std::array<UINT, 2> screen = {};
+  ComPtr<ID3D11UnorderedAccessView> screen_depth_uav;
+  ComPtr<ID3D11ShaderResourceView> screen_depth_srv;
   ComPtr<ID3D11ComputeShader> blur;  // Softness (sss_blur)
   // Softer Away from the Caster: the march finding each pixel's caster (sss_bend_extended_find), the widening (sss_soft).
   ComPtr<ID3D11ComputeShader> bend_extended;
@@ -129,7 +141,7 @@ struct Objects {
 };
 
 struct State {
-  std::mutex mutex;
+  std::shared_mutex mutex;
   Objects objects;  // on the game's device
 };
 static State state;
@@ -140,8 +152,6 @@ inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
   auto& objects = state.objects;
   if (objects.device.Get() != device) {
     objects = {.device = device};
-    ComPtr<ID3D11Device1> device1;
-    const D3D_FEATURE_LEVEL feature_level = device->GetFeatureLevel();
     const D3D11_BUFFER_DESC settings_desc = {.ByteWidth = sizeof(ShaderSettings), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
     const D3D11_BUFFER_DESC camera_desc = {.ByteWidth = sizeof(CameraConstants), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
     const D3D11_BUFFER_DESC extended_desc = {.ByteWidth = sizeof(twattila::screen_space_shadows::internal::ExtendedSettings),
@@ -174,14 +184,16 @@ inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
         .BorderColor = {1.f, 1.f, 1.f, 1.f},
         .MaxLOD = D3D11_FLOAT32_MAX,
     };
-    objects.failed = FAILED(device->QueryInterface(IID_PPV_ARGS(device1.GetAddressOf())))
-                     || FAILED(device1->CreateDeviceContextState(0, &feature_level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr,
-                                                                 objects.private_state.GetAddressOf()))
+    objects.failed = !talesofarise::dlss::MakeContextState(device, &objects.private_state)
                      || FAILED(device->CreateComputeShader(__sss_setup.data(), __sss_setup.size(), nullptr, objects.setup.GetAddressOf()))
                      || FAILED(device->CreateComputeShader(__sss_bend_noskip.data(), __sss_bend_noskip.size(), nullptr, objects.bend.GetAddressOf()))
                      || FAILED(device->CreateComputeShader(__sss_blur.data(), __sss_blur.size(), nullptr, objects.blur.GetAddressOf()))
                      || FAILED(device->CreateComputeShader(__sss_bend_extended_find_noskip.data(), __sss_bend_extended_find_noskip.size(), nullptr,
                                                            objects.bend_extended.GetAddressOf()))
+                     || FAILED(device->CreateComputeShader(__sss_bend_steps.data(), __sss_bend_steps.size(), nullptr, objects.bend_steps.GetAddressOf()))
+                     || FAILED(device->CreateComputeShader(__sss_bend_extended_find_steps.data(), __sss_bend_extended_find_steps.size(), nullptr,
+                                                           objects.bend_extended_steps.GetAddressOf()))
+                     || FAILED(device->CreateComputeShader(__sss_depth.data(), __sss_depth.size(), nullptr, objects.copy_depth.GetAddressOf()))
                      || FAILED(device->CreateComputeShader(__sss_soft.data(), __sss_soft.size(), nullptr, objects.soft.GetAddressOf()))
                      || FAILED(device->CreateComputeShader(__sss_debug.data(), __sss_debug.size(), nullptr, objects.debug.GetAddressOf()))
                      || FAILED(device->CreateBuffer(&settings_desc, nullptr, objects.settings.GetAddressOf()))
@@ -199,6 +211,9 @@ inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
       const D3D11_SUBRESOURCE_DATA data = {.pSysMem = value.data()};
       objects.failed = FAILED(device->CreateBuffer(&desc, &data, objects.dispatch_indexes[index].GetAddressOf()));
     }
+    if (objects.failed) {
+      renodx::utils::log::w("[Rome Remastered] Bend Screen-Space Shadows: off, their shaders or buffers couldn't be made.");
+    }
   }
   if (objects.failed) return false;
   if (objects.width == width && objects.height == height) return true;
@@ -213,6 +228,11 @@ inline bool Prepare(ID3D11Device* device, UINT width, UINT height) {
   objects.debug_uav.Reset();
   if (!twattila::screen_space_shadows::internal::MakeTexture(device, width, height, DXGI_FORMAT_R8_UNORM, &objects.occlusion_uav, &objects.occlusion_srv)
       || !twattila::screen_space_shadows::internal::MakeTexture(device, width, height, DXGI_FORMAT_R8_UNORM, &objects.soft_uav, &objects.soft_srv)) {
+    static bool said = false;  // the state's lock held
+    if (!said) {
+      said = true;
+      renodx::utils::log::w("[Rome Remastered] Bend Screen-Space Shadows: off, their textures couldn't be made.");
+    }
     return false;
   }
   objects.width = width;
@@ -229,10 +249,11 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   if (state.objects.device.Get() == native) state.objects = {};
 }
 
-// The march and the multiply (Apply; test/tw_romer_rays): the scene's `depth` (standard depth, the mask's size) with
-// `camera` toward the sun of `frame_constants` (c2), into the mask's red (`mask`).
+// The march and the multiply (Apply; test/tw_romer_rays): the scene's `depth` (standard depth, the mask's size or twice it) with
+// `camera` toward the sun of `frame_constants` (c2), into the mask's red (`mask`). `screen`: what the scene is shown at
+// (larger than the depth below 100% Resolution Scale).
 inline void Draw(ID3D11DeviceContext1* native, ID3D11ShaderResourceView* depth, const dlaa::internal::Camera& camera,
-                 ID3D11Buffer* frame_constants, ID3D11RenderTargetView* mask) {
+                 ID3D11Buffer* frame_constants, ID3D11RenderTargetView* mask, const std::array<UINT, 2>& screen) {
   ComPtr<ID3D11Resource> depth_resource;
   depth->GetResource(depth_resource.GetAddressOf());
   ComPtr<ID3D11Resource> mask_resource;
@@ -244,7 +265,8 @@ inline void Draw(ID3D11DeviceContext1* native, ID3D11ShaderResourceView* depth, 
   D3D11_TEXTURE2D_DESC mask_desc = {};
   depth_texture->GetDesc(&depth_desc);
   mask_texture->GetDesc(&mask_desc);
-  if (depth_desc.Width != mask_desc.Width || depth_desc.Height != mask_desc.Height || depth_desc.SampleDesc.Count != 1) return;
+  const bool half = dlaa::HalfSize(mask_desc, depth_desc.Width, depth_desc.Height);
+  if ((!half && (depth_desc.Width != mask_desc.Width || depth_desc.Height != mask_desc.Height)) || depth_desc.SampleDesc.Count != 1) return;
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   if (!ray_tracing::internal::MakeObjects(device.Get())) return;
@@ -255,20 +277,35 @@ inline void Draw(ID3D11DeviceContext1* native, ID3D11ShaderResourceView* depth, 
   // (Auto Thickness has no row; banners and torches are not installed here).
   const twattila::screen_space_shadows::Settings rows_settings = twattila::feature_settings::SssSettings(rows);
   namespace attila_sss = twattila::screen_space_shadows::internal;
-  const bool soft = rows_settings.sun_disk > 0.f
-                    && (objects.penumbra_uav
-                        || attila_sss::MakeTexture(device.Get(), depth_desc.Width, depth_desc.Height, DXGI_FORMAT_R16_FLOAT,
-                                                   &objects.penumbra_uav, &objects.penumbra_srv));
+  if (rows_settings.sun_disk > 0.f && !objects.penumbra_srv) {
+    objects.penumbra_uav.Reset();
+    attila_sss::MakeTexture(device.Get(), depth_desc.Width, depth_desc.Height, DXGI_FORMAT_R16_FLOAT, &objects.penumbra_uav, &objects.penumbra_srv);
+  }
+  const bool soft = rows_settings.sun_disk > 0.f && objects.penumbra_srv;
   const bool softened = soft || rows_settings.softness > 0.f;
+  bool steps = screen[0] > depth_desc.Width && screen[1] > depth_desc.Height;
+  if (steps && (objects.screen != screen || !objects.screen_depth_uav)) {
+    objects.screen_depth_uav.Reset();
+    objects.screen_depth_srv.Reset();
+    objects.screen = screen;
+    if (attila_sss::MakeTexture(device.Get(), screen[0], screen[1], DXGI_FORMAT_R32_FLOAT, &objects.screen_depth_uav, &objects.screen_depth_srv)) {
+      // Past the render's corner: the far plane.
+      constexpr std::array<FLOAT, 4> FAR_DEPTH = {1.f, 1.f, 1.f, 1.f};
+      native->ClearUnorderedAccessViewFloat(objects.screen_depth_uav.Get(), FAR_DEPTH.data());
+    }
+  }
+  steps = steps && objects.screen_depth_uav;
+  const std::array<UINT, 2> full = (steps ? screen : std::array<UINT, 2>{depth_desc.Width, depth_desc.Height});
   const ShaderSettings settings = {
-      .width = static_cast<float>(depth_desc.Width),
-      .height = static_cast<float>(depth_desc.Height),
-      .inverse_width = 1.f / static_cast<float>(depth_desc.Width),
-      .inverse_height = 1.f / static_cast<float>(depth_desc.Height),
+      .width = static_cast<float>(full[0]),
+      .height = static_cast<float>(full[1]),
+      .inverse_width = 1.f / static_cast<float>(full[0]),
+      .inverse_height = 1.f / static_cast<float>(full[1]),
       .thickness = rows_settings.thickness,
       .samples = rows_settings.samples,
       .contrast = rows_settings.contrast,
-      .edge_threshold = rows_settings.edge_threshold,
+      // Below 100% divided by the render's share, as Attila's (edge_threshold_by_share).
+      .edge_threshold = rows_settings.edge_threshold * (static_cast<float>(full[0]) / static_cast<float>(depth_desc.Width)),
       .hard_samples = rows_settings.hard_samples,
       // Within the samples left after the hard ones (Bend reads past them otherwise), as Attila's.
       .fade_samples = std::min(rows_settings.fade_samples, rows_settings.samples - rows_settings.hard_samples),
@@ -320,10 +357,20 @@ inline void Draw(ID3D11DeviceContext1* native, ID3D11ShaderResourceView* depth, 
     constexpr std::array<FLOAT, 4> ZEROS = {};
     native->ClearUnorderedAccessViewFloat(objects.occlusion_uav.Get(), ZEROS.data());
     if (soft) native->ClearUnorderedAccessViewFloat(objects.penumbra_uav.Get(), ZEROS.data());
+    if (steps) {
+      const std::array<ID3D11UnorderedAccessView*, 2> copy_outputs = {objects.screen_depth_uav.Get(), nullptr};
+      native->CSSetShader(objects.copy_depth.Get(), nullptr, 0);
+      native->CSSetUnorderedAccessViews(0, 2, copy_outputs.data(), nullptr);
+      native->CSSetShaderResources(0, 1, &depth);
+      native->Dispatch((depth_desc.Width + 7) / 8, (depth_desc.Height + 7) / 8, 1);
+    }
     // Softer Away from the Caster: the extended march, each pixel's penumbra too (u1; b0's inverse projection, b4).
     const std::array<ID3D11UnorderedAccessView*, 2> bend_outputs = {objects.occlusion_uav.Get(), soft ? objects.penumbra_uav.Get() : nullptr};
-    const std::array<ID3D11ShaderResourceView*, 2> bend_inputs = {depth, objects.parameters_srv.Get()};
-    native->CSSetShader((soft ? objects.bend_extended : objects.bend).Get(), nullptr, 0);
+    const std::array<ID3D11ShaderResourceView*, 2> bend_inputs = {(steps ? objects.screen_depth_srv.Get() : depth), objects.parameters_srv.Get()};
+    const auto& plain = (steps ? objects.bend_steps : objects.bend);
+    const auto& extended = (steps ? objects.bend_extended_steps : objects.bend_extended);
+    const auto& march = (soft ? extended : plain);
+    native->CSSetShader(march.Get(), nullptr, 0);
     native->CSSetUnorderedAccessViews(0, 2, bend_outputs.data(), nullptr);
     native->CSSetShaderResources(0, 2, bend_inputs.data());
     native->CSSetSamplers(0, 1, objects.border.GetAddressOf());
@@ -338,20 +385,15 @@ inline void Draw(ID3D11DeviceContext1* native, ID3D11ShaderResourceView* depth, 
       const std::array<ID3D11UnorderedAccessView*, 2> blur_outputs = {objects.soft_uav.Get(), nullptr};
       const std::array<ID3D11ShaderResourceView*, 4> blur_inputs = {depth, objects.occlusion_srv.Get(), soft ? objects.penumbra_srv.Get() : nullptr,
                                                                     objects.parameters_srv.Get()};
-      native->CSSetShader((soft ? objects.soft : objects.blur).Get(), nullptr, 0);
+      const auto& smooth = (soft ? objects.soft : objects.blur);
+      native->CSSetShader(smooth.Get(), nullptr, 0);
       native->CSSetUnorderedAccessViews(0, 2, blur_outputs.data(), nullptr);
       native->CSSetShaderResources(0, 4, blur_inputs.data());
       native->Dispatch((depth_desc.Width + 7) / 8, (depth_desc.Height + 7) / 8, 1);
     }
-    // Nothing of the game's or of the occlusion kept bound in the addon's state.
-    constexpr std::array<ID3D11UnorderedAccessView*, 2> NO_OUTPUTS = {};
-    constexpr std::array<ID3D11ShaderResourceView*, 4> NO_INPUTS = {};
-    constexpr std::array<ID3D11Buffer*, 5> NO_CONSTANTS = {};
-    native->CSSetUnorderedAccessViews(0, 2, NO_OUTPUTS.data(), nullptr);
-    native->CSSetShaderResources(0, 4, NO_INPUTS.data());
-    native->CSSetConstantBuffers(0, 5, NO_CONSTANTS.data());
   }
-  ray_tracing::internal::DrawMultiply(native, mask, (softened ? objects.soft_srv : objects.occlusion_srv).Get(), true);
+  const auto& occlusion = (softened ? objects.soft_srv : objects.occlusion_srv);
+  ray_tracing::internal::DrawMultiply(native, mask, occlusion.Get(), true, half);
   objects.drawn_frame = camera.frame;
   objects.softened = softened;
 }
@@ -386,19 +428,13 @@ inline bool DrawDebug(ID3D11DeviceContext1* native, ID3D11Texture2D* target, uin
   }
   {
     const talesofarise::dlss::ContextStateScope scope(native, objects.private_state.Get());
-    const std::array<ID3D11ShaderResourceView*, 2> views = {(objects.softened ? objects.soft_srv : objects.occlusion_srv).Get(),
-                                                            objects.parameters_srv.Get()};
+    const auto& occlusion = (objects.softened ? objects.soft_srv : objects.occlusion_srv);
+    const std::array<ID3D11ShaderResourceView*, 2> views = {occlusion.Get(), objects.parameters_srv.Get()};
     native->CSSetShader(objects.debug.Get(), nullptr, 0);
     native->CSSetUnorderedAccessViews(0, 1, objects.debug_uav.GetAddressOf(), nullptr);
     native->CSSetShaderResources(0, 2, views.data());
     native->CSSetConstantBuffers(2, 1, objects.settings.GetAddressOf());
     native->Dispatch((objects.width + 7) / 8, (objects.height + 7) / 8, 1);
-    constexpr std::array<ID3D11ShaderResourceView*, 2> NO_INPUTS = {};
-    ID3D11UnorderedAccessView* const no_output = nullptr;
-    ID3D11Buffer* const no_constants = nullptr;
-    native->CSSetUnorderedAccessViews(0, 1, &no_output, nullptr);
-    native->CSSetShaderResources(0, 2, NO_INPUTS.data());
-    native->CSSetConstantBuffers(2, 1, &no_constants);
   }
   native->CopyResource(target, objects.debug_texture.Get());
   objects.debug_frame = frame;
@@ -423,7 +459,7 @@ inline void Apply(reshade::api::command_list* cmd_list) {
   if (!depth || !frame_constants || !mask || !dlaa::MainCamera(&camera) || FAILED(native->QueryInterface(IID_PPV_ARGS(native1.GetAddressOf())))) {
     return;
   }
-  internal::Draw(native1.Get(), depth.Get(), camera, frame_constants.Get(), mask.Get());
+  internal::Draw(native1.Get(), depth.Get(), camera, frame_constants.Get(), mask.Get(), dlaa::ScreenSize());
 }
 
 // After the tone mapper (addon.cpp's tone mapper hook, with the rays' Debug View): Bend's Debug View over its output.

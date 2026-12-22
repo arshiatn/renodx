@@ -101,7 +101,7 @@ struct ShaderInjectData {
   float light_bounce_auto_thickness;  // Light Bounce: 1 each occluder as thick as it is wide
   float light_bounce_denoise;  // Light Bounce: 1 the Denoiser
   float sun_shadow_softness;  // sss.hlsli: contact-hardening sun shadows (pcss.hlsli), the sun's size in degrees; 0 the game's
-  float shadow_noise_frame;   // sss.hlsli: their samples' turn this frame (0-63)
+  float shadow_noise_frame;   // sss.hlsli: their samples' noise under Ray Reconstruction, 1-64 by the frame; 0: a still pattern
 
   // PsychoV35 (Rendering Mode 3): Musa's (twattila/psycho35.hlsli), its own sliders as V31's, appended.
   float hue_clip;                  // Hue Clip Emulation, 0 - 1
@@ -143,6 +143,8 @@ struct ShaderInjectData {
   // Attila's SSS Light Through Banners: the sun's share through the banners' shadows, 0 off (the extended pass with their depth).
   float sss_banner_light;
   float ssao_exact_depth;  // GT-VBAO: 1 Exact Depth Samples (twattila/bitmask.hlsli BitmaskPlaneDepth, Experimental)
+
+  float units_per_metre;  // GT-VBAO: the world's units a metre (the campaign map's scale, rt_core.hpp RangeScale; 1 in a battle)
 };
 
 // The penumbra's most for Softer Away from the Caster, render pixels at 2160 rendered lines (Attila's SOFT_RADIUS_2160).

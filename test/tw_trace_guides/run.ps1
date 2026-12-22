@@ -9,12 +9,13 @@
 # not build is BUILD FAILED; either fails the run. -Only M1,M2,...: those alone.
 # Needs a twattila build's include folder (-Include, by default build\twattila.include). The programs in -OutDir (by
 # default the maintainer's excluded folder tools\tw\testbin\tw_trace_guides). On the GPU under a shared ticket of
-# tools\tw's GPU lock at 3840 x 2160; -Warp (or RENODX_TW_TEST_WARP=1): WARP, no ticket; -NoLock: the caller holds it.
+# tools\tw's GPU lock at 3840 x 2160; -NoLock: the caller holds it.
 # Each build goes through tools\tw's build queue (lab\build_lock.py: one build on the PC at a time; at once inside a
 # queue hold); runs wait for 7 GB free RAM (polled each 60 s, 30 min at most).
-param([string]$Base = '', [string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock,
+param([string]$Base = '', [string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$NoLock,
       [switch]$Mutants, [string[]]$Only = @())
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Base -eq '') { $Base = Join-Path $tools 'testbin\scratch\coord_1218\r1994_a1\base_src' }
@@ -24,10 +25,11 @@ $external = Join-Path $repairRoot 'external'
 foreach ($path in @((Join-Path $Base 'src\games\twattila\anti_aliasing.hpp'), (Join-Path $Include 'embed\shaders.h'))) {
   if (-not (Test-Path -LiteralPath $path)) { throw "missing $path" }
 }
-# R1's static bar (R-1994 H1 read MUST-1): rt_core.hpp sets RT_SCENE_AO_GUIDES on one line, with Half and this frame's guides.
+# R1's static bar (R-1994 H1 read MUST-1): rt_core.hpp sets RT_SCENE_AO_GUIDES on one line, with Half or NRD (a host that
+# writes the guides at the trace) and this frame's guides.
 $core = [IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\twattila\rt_core.hpp'))
 $flagLines = @([regex]::Matches($core, '(?m)^.*RT_SCENE_AO_GUIDES.*$') | ForEach-Object { $_.Value })
-$flagForm = '(runtime.settings.ambient_half && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u'
+$flagForm = '((runtime.settings.ambient_half || (nrd && host.trace_guides != nullptr)) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u'
 if ($flagLines.Count -ne 1 -or -not $flagLines[0].Contains($flagForm)) { throw "R1 static bar: rt_core.hpp's RT_SCENE_AO_GUIDES lines $($flagLines.Count) (want 1: $flagForm)" }
 'R1 static bar: ok'
 
@@ -118,14 +120,11 @@ static ComPtr<ID3D11Texture2D> first;
   ID3D11ShaderResourceView* const stencil = first_view.Get();
 '@ }
 )
+if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$Warp = $Warp -or $env:RENODX_TW_TEST_WARP -eq '1'
 $lockModule = Join-Path $tools 'lab\GpuLock.psm1'
-if ($Warp) {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif ($NoLock) {
+if ($NoLock) {
   'The GPU runs under the caller''s lock (-NoLock).'
 } else {
   Import-Module $lockModule -Force
@@ -154,7 +153,7 @@ try {
   if ($Mutants) {
     $mirror = Join-Path $OutDir 'mutant_src'
     foreach ($mutant in $mutantList) {
-      if ($Only.Count -and ($Only -split ',') -notcontains $mutant.Name) { continue }
+      if ($Only -and $Only -notcontains $mutant.Name) { continue }
       foreach ($folder in 'games\twattila', 'utils', 'shaders', 'mods') {
         & robocopy (Join-Path $repairRoot "src\$folder") (Join-Path $mirror "src\$folder") /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
         if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }
@@ -176,7 +175,6 @@ try {
   }
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }
 if ($failed.Count) {
   $failed | ForEach-Object { "FAIL $_" }

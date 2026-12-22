@@ -1,7 +1,6 @@
 # R-2538 H1 (tests.cpp): Attila's three reflection blur shaders (twattila\shaders\reflections_blur_*) against the game's own
 # bytecode on the GPU at 3840 x 2160, full and half size, and the sky cube's copy (rt_environment_copy). Each is compiled from
 # this tree with the build's flags (CMakeLists.txt's fxc branch).
-#
 # Bars (the brief's H1, written before any data; never loosened), target R32G32B32A32_FLOAT:
 #  B1 no whole reflections bound (b10.y 0, or nothing bound at all): the game's bytes at every pixel.
 #  B2 b10.y 1: a pixel the rays traced = t47 x the factor the game's own shader gives there on a flat reflection of 1, within
@@ -14,10 +13,10 @@
 #  B5 b10.y 1, water while its own reflections are off, a reflection of 1 with holes of 0, 0, 0 in the other surfaces (the cut
 #     pixels and the sky): 1 (Y: x the game's factor) at every pixel of that water within 1/1024, however many holes its taps
 #     meet; every other pixel without the mark the game's bytes. Too few pixels where the game's own taps meet one = a fail.
-#  CONTROLS, each must fail: one tap weight x 1.01 (each shader); the half-size Y without its Fresnel, and with the occlusion
+#  A half-size texel stands for the render pixel its reflection was made for (reflection_pixel.hlsli, 12-22).
+#  CONTROLS, each must fail: one tap weight x 1.01 (each shader); the half-size X's mark and light read at pixel 2t + 1; the half-size Y without its Fresnel, and with the occlusion
 #  on the rays' light; each Y's traced light without the factor; b10.y, g_flags, the mark, the water flag and the holes ignored
 #  (each shader); the copy with one face for all, and without its side test.
-#
 # -OutDir: where the csos and the exe are built and run (tools\tw\testbin...); else build\. -Fxc / -ClangCl: the compilers (the
 # build cache's). -GameShaders: the game's dumped csos, only read. -CompileOnly: build, run nothing; -RunOnly: run what stands in
 # -OutDir (so no build slot is held while the run waits for the GPU), refused if a source changed since. The run holds a shared
@@ -32,7 +31,7 @@ $testBuild = if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build\tw_ref
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 . (Join-Path $PSScriptRoot '..\source_stamp.ps1')
 $stamp = Join-Path $testBuild 'sources.txt'
-$sources = @($PSCommandPath, (Join-Path $PSScriptRoot 'tests.cpp'), (Join-Path $twattila 'rt_environment_copy.cs_5_0.hlsl')) +
+$sources = @($PSCommandPath, (Join-Path $PSScriptRoot 'tests.cpp'), (Join-Path $twattila 'rt_environment_copy.cs_5_0.hlsl'), (Join-Path $twattila 'reflection_pixel.hlsli')) +
     (Get-ChildItem -LiteralPath (Join-Path $twattila 'shaders') -Filter 'reflections_blur_*.hlsl').FullName
 
 if ($RunOnly) {
@@ -67,7 +66,7 @@ $inPass = @{
   empty = @('return RT_BLUR_LIT;', 'return RT_BLUR_GAME;')
 }
 $blurs = [ordered]@{
-  x = @{ file = 'reflections_blur_x_0xAEA114D4'; own = @{} }
+  x = @{ file = 'reflections_blur_x_0xAEA114D4'; own = @{ corner = @('ReflectionPixel(uint2(v0.xy), g_buffers_scale, g_viewport_dimensions.xy)', 'v0.xy / g_buffers_scale') } }
   y = @{ file = 'reflections_blur_y_0xEAF8F13B'; own = @{ factor = @('.rgb * (r3.yyy * r2.xyz)', '.rgb') } }
   y_half = @{ file = 'reflections_blur_y_half_0x81D33CEF'
               own = @{ fresnel = @('r0.x = r3.y * r0.x;', 'r0.x = r3.y;')
@@ -110,13 +109,10 @@ if (-not $NoLock) {
   Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
   $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_reflect_blur (GPU)' -Kind shared -SettleS 0 -Lock $Lock -NeedVramGb 3 -NeedRamGb 2
 }
-$callerWarp = $env:RENODX_TW_TEST_WARP
-$env:RENODX_TW_TEST_WARP = $null
 try {
   & (Join-Path $testBuild 'reflect_blur.exe') $GameShaders $testBuild | Tee-Object -FilePath (Join-Path $testBuild 'last_run.txt')
   $code = $LASTEXITCODE
 } finally {
   if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }
 exit $code

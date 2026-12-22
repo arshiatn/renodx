@@ -228,6 +228,10 @@ RTXDI_RISBufferSegmentParameters RegirLightTiles() {
   return tiles;
 }
 
+#if defined(LAST_SCENE_PASS) && defined(SMOKE_READ)
+#error "the last trace's scene and the smoke share one root address: no pass reads both"
+#endif
+
 #if defined(PATH_DI)
 // Every bias correction for both passes (RTXDI defaults it only in SpatialResampling.hlsli: without it the temporal
 // pass compiles its 1/M normalization alone, dark where the last trace's reservoir could not produce this pixel's
@@ -240,7 +244,7 @@ RWStructuredBuffer<RTXDI_PackedDIReservoir> di_reservoirs : register(u80);
 #define RTXDI_LIGHT_RESERVOIR_BUFFER di_reservoirs
 RWBuffer<float2> di_offsets : register(u81);
 #define RTXDI_DI_NEIGHBOR_OFFSETS_BUFFER di_offsets
-RWTexture2D<float4> di_light[2] : register(u82);  // the light SSAO dims (slm), the light it does not (skinlm)
+RWTexture2D<float4> di_light[2] : register(u82);  // slm, skinlm: the game's two light models; no ambient occlusion on either
 // Each DI pixel's ray origin from its position (rt_di_initial), this trace's at DiParity(), the last's at the other.
 RWTexture2D<float4> di_origin[2] : register(u84);
 
@@ -331,18 +335,22 @@ int RAB_TranslateLightIndex(uint index, bool current_to_previous) {
   return (translated < 128u) ? (int)translated : -1;
 }
 
-// The temporal pass's bias ray: from the history's surface (its own stored ray origin) toward the sample, in this trace's
-// scene [NV: RTX Remix without the last frame's scene, shaders\rtx\algorithm\rtxdi\RtxdiApplicationBridge.slangh:1026-1046
-// RAB_GetSurfaceForTemporalBiasCorrection]. Open: Remix takes the current surface where the object moved, else the ray may
-// start inside it (its light comes out too bright); no ray-tracing shader here knows an object's motion yet (R-2381). With
-// the last trace's scene kept it would be RTXDI's first choice (R-2520). The ray and the history's length are one pair:
-// DiTemporalParameters.
+// The temporal pass's bias ray: from the history's surface (its own stored ray origin) toward the sample.
+// - DI_LAST_SCENE: in the last trace's scene, for every surface, moving or not: RTXDI's first choice [NV: RTXDI FullSample
+//   RtxdiApplicationBridge\RAB_VisibilityTest.hlsli:71-77; RTX Remix with its kept scene,
+//   shaders\rtx\algorithm\rtxdi\RtxdiApplicationBridge.slangh:1026-1050].
+// - Else in this trace's scene [NV: RTX Remix without the kept scene, the same function]. Open: Remix takes the current
+//   surface where the object moved, else the ray may start inside it (its light comes out too bright); no ray-tracing shader
+//   here knows an object's motion yet (R-2381).
+// The ray and the history's length are one pair: DiTemporalParameters.
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:174 RAB_GetTemporalConservativeVisibility.
 bool RAB_GetTemporalConservativeVisibility(RAB_Surface current, RAB_Surface previous, RAB_LightSample light_sample) {
 #if defined(CONTROL_DI_BIAS_RAY_CURRENT)
   // Tests only: from the current surface [NV: RTXPT Rtxpt\RTXDI\RtxdiApplicationBridge.hlsli:703-712, "transient bias"]: a
   // history pixel's own shadow is not asked for, 1-2 % of the light lost where a light is shadowed (R-2379).
   return DiVisible(current.origin, light_sample.position);
+#elif defined(LAST_SCENE_PASS)
+  return DiVisible(previous.origin, light_sample.position, (di_flags & DI_LAST_SCENE) != 0u);
 #else
   return DiVisible(previous.origin, light_sample.position);
 #endif
@@ -376,6 +384,9 @@ uint DiBiasCorrection() {
                         : RTXDI_BIAS_CORRECTION_OFF;
 }
 
+// The history's length in frames, for the temporal reuse and the spatial reuse's target.
+// src: spec:dxvk-remix@a437ee8:src/dxvk/rtx_render/rtx_rtxdi_rayquery.h:95 maxHistoryLength 4 (no preset changes it).
+static const uint DI_HISTORY_FRAMES = 4u;
 // The temporal reuse's settings (the split temporal pass's and the fused pass's): nine tries around the reprojected pixel
 // and a fallback, the permutation. The history's length goes with the bias ray (RAB_GetTemporalConservativeVisibility);
 // NVIDIA's pairs:
@@ -383,26 +394,43 @@ uint DiBiasCorrection() {
 //   under Ray Reconstruction with a bounce other than ReSTIR GI (rtx_options.h:652-654); else 4 frames in the last frame's
 //   scene. The helper's path-traced bounce is ReSTIR GI, so the last frame's scene (R-2520) is the open step.
 // - RTXDI FullSample's, not built (R-2520): 20 frames, the ray in the last frame's scene (LightingPasses.h:81
-//   enablePrevTLAS; the library's default, ReSTIRDI.cpp:56), so no trail behind a moving shadow.
+//   enablePrevTLAS; the library's default, ReSTIRDI.cpp:56), so no trail behind a moving shadow. Its direct pass sets that
+//   scene but does not run the ray: its DI\TemporalResampling.hlsl never defines RTXDI_ALLOWED_BIAS_CORRECTION (RTXDI
+//   MinimalSample's does, TemporalResampling.hlsl:16).
 // - RTXPT's: 20 frames (RtxdiApplicationSettings.cpp:34), this pixel's surface in this trace's scene ("transient bias",
 //   RtxdiApplicationBridge.hlsli:701-712).
 // Ground a moving shadow left 0 / 8 / 24 frames ago is 31 / 7 / 1 % too dark with this one, 45 / 31 / 16 % with 20 frames
 // and the same ray (R-2379 D-6). Where every torch was blocked, the temporal pass alone has 1 - (4 / 5)^(n + 1) of the light
 // back after n frames (tw_rt_di 4, 19).
-// src: spec:dxvk-remix@a437ee8:src/dxvk/rtx_render/rtx_rtxdi_rayquery.h:95 maxHistoryLength 4 (no preset changes it).
-// src: spec:rtxdi-lib@b67f61c:Source/ReSTIRDI.cpp:53 GetDefaultReSTIRDITemporalResamplingParams (0.1, 0.5, permutation on,
+// The history's two tests are Remix's too (tw_rt_di 23): the depth within 1 % over the cosine between the view and the
+// surface's own plane, 100 % at most, and the shading normals within 0.8. [OURS: the plane from the depth where it has one,
+// not from `surface.normal` (the game's shading normal): the G-buffer holds no triangle normal, Remix's; the depth along the view
+// (RAB_GetSurfaceLinearDepth, the motion's unit), Remix's the hit distance: both grow alike along a tilted plane]
+// src: spec:dxvk-remix@a437ee8:src/dxvk/shaders/rtx/pass/rtxdi/rtxdi_temporal_reuse.comp.slang:90 (the cosine), :109-110.
+// src: spec:rtxdi-lib@b67f61c:Source/ReSTIRDI.cpp:53 GetDefaultReSTIRDITemporalResamplingParams (permutation on,
 // at every pixel as RTXPT's Rtxpt\RTXDI\TemporalResampling.hlsl:46-51, whose test for thin, detailed surfaces is commented
 // out; Remix's Ray Reconstruction preset too, rtx_options.cpp:285), the bias correction ray traced (DiBiasCorrection).
-// Remix's others differ: 0.01 over the view's cosine and 0.8 (rtxdi_temporal_reuse.comp.slang:109-110); a reservoir the
-// final ray finds blocked is thrown out (integrator_direct.slangh:536-544); the last frame's best light is a candidate more
-// (rtx_rtxdi_rayquery.h:55); spatial radius 30, two neighbours after a disocclusion too (rtx_options.cpp:289); no boiling
-// filter (:307).
-RTXDI_DITemporalResamplingParameters DiTemporalParameters() {
+// Not taken from Remix: the history of a surface that the last camera saw flatter dropped by chance
+// (enableDiscardEnlargedPixels, RtxdiApplicationBridge.slangh:995-1023: it needs the last trace's camera; open); its
+// search of eight looks within 5 pixels, each permuted (RTXDI's nine within 4, the first permuted, stand in NVIDIA's
+// unmodified function); a reservoir the final ray finds blocked thrown out (integrator_direct.slangh:536-544); the last
+// frame's best light a candidate more (rtx_rtxdi_rayquery.h:55); spatial radius 30, two neighbours after a disocclusion too
+// (rtx_options.cpp:289); no boiling filter (:307).
+RTXDI_DITemporalResamplingParameters DiTemporalParameters(uint2 pixel, RAB_Surface surface) {
   RTXDI_DITemporalResamplingParameters parameters = (RTXDI_DITemporalResamplingParameters)0;
-  parameters.maxHistoryLength = 4u;
+  parameters.maxHistoryLength = DI_HISTORY_FRAMES;
   parameters.biasCorrectionMode = DiBiasCorrection();
-  parameters.depthThreshold = 0.1f;
-  parameters.normalThreshold = 0.5f;
+  const float3 view = normalize(surface.position - sun[uint2(1, 0)].xyz);
+  // [OURS: at a spear, a blade or a helmet's edge both neighbours on an axis belong to other things and the depth has no
+  // plane: its "normal" stands across the view and the test lets everything pass (4 % of a battle's surfaces); there the
+  // light surface's normal, the nearest to Remix's triangle normal]
+  const int2 at = int2(pixel);
+  const Neighbours neighbours = LoadNeighbours(at);
+  const float4 gaps = abs(float4(neighbours.left.w, neighbours.right.w, neighbours.above.w, neighbours.below.w) - surface.depth);
+  const bool plane = max(min(gaps.x, gaps.y), min(gaps.z, gaps.w)) <= 0.02f * surface.depth;
+  const float3 geometry_normal = plane ? SurfaceNormalOf(at, float4(surface.position, surface.depth), neighbours) : surface.normal;
+  parameters.depthThreshold = 0.01f / max(abs(dot(view, geometry_normal)), 0.01f);
+  parameters.normalThreshold = 0.8f;
   parameters.enablePermutationSampling = 1u;
   parameters.uniformRandomNumber = di_uniform_random;
   parameters.enableFallbackSampling = 1u;
@@ -444,7 +472,7 @@ RTXDI_DISpatialResamplingParameters DiSpatialParameters() {
 #elif defined(CONTROL_DI_TARGET_HISTORY_20)
   parameters.targetHistoryLength = 20u;
 #else
-  parameters.targetHistoryLength = DiTemporalParameters().maxHistoryLength;
+  parameters.targetHistoryLength = DI_HISTORY_FRAMES;
 #endif
 #if defined(CONTROL_DI_DISCOUNT_NAIVE)
   parameters.discountNaiveSamples = 1u;

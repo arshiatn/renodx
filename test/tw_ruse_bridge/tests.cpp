@@ -24,9 +24,10 @@
 //    anti-aliasing off): the ground quad and a plateau 1,000 units over its middle into the INTZ depth; the occlusion the
 //    terrain shaders read (the shared R32F, read back on D3D9) near 1 on open ground (mean over 0.95: seen at the trace
 //    camera's 13.6 degree pitch about one sector of 32 at the horizon goes, 0.969 at 256 x 144, 0.978 at 4K; 0.9975
-//    facing the camera), darker on the ground beside the plateau on screen, and the same shader over the same depth and
-//    constants on WARP (the whole 4K frame: 0.25 s) within one sector's share (1 / 128) at 99% of the pixels; released as
-//    at a D3D9 Reset and made again: the same occlusion. Then Bend's screen-space ground shadows (no helper) with a low
+//    facing the camera), darker on the ground beside the plateau on screen; within one sector's share (1 / 128) at 99% of
+//    the pixels of the formula in double precision (vbao_reference.hpp: a grid of 576 and as many beside the plateau), and
+//    over the whole frame of a second, unoptimized and strict build of the shader's source; that source with a fault
+//    planted (no thickness, one side of each slice, three slices) misses the formula; released as at a D3D9 Reset and made again: the same occlusion. Then Bend's screen-space ground shadows (no helper) with a low
 //    sun: open ground lit; the plateau's shadow 80 % shadowed, little beside it (at 256 x 144 the floating sheet was no
 //    caster for its march, 2-3 of 1,294 pixels; at 4K its steps find it: 256,365 of 291,530, RTX 5090 2026-12-01).
 // 6b. The screen-space rows over O1's start depth (and H3's O1 reprojection on the GPU): the pre-pass's depth holds the
@@ -77,11 +78,12 @@
 //    frame, over the screen), 300 frames at about 60 a second (the D3D9Ex device presenting under it as the game's
 //    does, its back buffer frame-sized): the final post's FP16 target into the shared HUD-less texture at the next draw
 //    (KeepHudless), the frame ready at the present, KeepFrame's HUD-less pass through the proxy's swap chain shader
-//    (HDR10: its PQ code of the post's grey within 2), the inputs Evaluate kept (near 5,000 and far 5e7 from the trace
+//    (HDR10: its PQ code of the post's grey within 2), the inputs Evaluate kept (near 50 m and far 5e5 m from the trace
 //    camera, its forward axis), and the requests the proxy's present makes (frame_generation's OnReshadePresent,
-//    without ReShade's runtime) all answered once the first is, frame generation not failed. The frames DLSS-G shows a
-//    rendered one are printed, not checked: over the old 256 x 144 window it showed 2 in 7 of 11 runs and 1 ("no
-//    generated frames presented yet", no failure) in 4.
+//    without ReShade's runtime) all answered once the first is, frame generation not failed. DLSS-G generates only while the
+//    foreground window belongs to its process or that process's parent [NV: Streamline 2.14.16 source/core/sl.extra/extra.cpp
+//    :93-122 hasFocus], and Windows may refuse a test started in the background the front: 2 a rendered frame is checked
+//    where this window was in front for the last 60 presents, else printed as not judged.
 // 12. The rays end to end (ray_tracing.hpp ShadeGround with Ray-Traced Ground Shadows and the helper's ray tracing): the
 //    ground and a plateau floating 1,000 units over its middle (test 6's) drawn by the census ground VS at the trace
 //    camera's world (coordinates near 2e6 world units) and recorded as the replay records scene draws, the next frame's
@@ -94,7 +96,11 @@
 //    read alpha 1 everywhere), 1 everywhere with Rays Replace Shadow Maps. In world units the helper's scene data left
 //    every triangle out (past 2e5 m): 0 shadowed. The pre-pass drawn with the bridge's jitter (OnDraw's), the helper's
 //    start positions within 5 cm of the CPU's ground points at D3D9's pixel centres in the first traced frame (with the
-//    game's unjittered camera at D3D11's texel centres: up to 0.69 m under the ground, every pixel shadowed).
+//    game's unjittered camera at D3D11's texel centres: up to 0.69 m under the ground, every pixel shadowed). Each traced
+//    frame's request as NRD's Run reads it (nrd_d3d12.hpp): clip w the view depth in metres (its row's length 1 within 0.5%), the
+//    jitter the pre-pass was drawn with within 0.001 pixels (off by D3D9's half pixel without the request's own words); a point
+//    50 m before the camera at view depth 50 (Units Ray Tracing Range compares it: rt_sway.hlsli InViewRange); NRD SIGMA in the
+//    helper's status (12b's: the row's default).
 // 12b. The CPU's steps a frame at the game's scene draw count (run_rn3_rt_093315's capture line: 1,806 scene draws,
 //    1,654 kept, 152 captured): 1,654 still tiles and 152 moving 40 units a frame (512 triangles each) over the ground,
 //    recorded as the replay records them and traced each frame with object shadows, rt_core's profile on (ray_tracing.hpp's
@@ -112,13 +118,16 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -134,8 +143,10 @@
 #include "src/games/ruse/bridge.hpp"
 #include "src/games/ruse/ray_tracing.hpp"
 #include "src/games/ruse/shared.h"
+#include "src/utils/vtable.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 #include "test/tw_ruse_bridge/trace_camera.h"
+#include "test/tw_ruse_bridge/vbao_reference.hpp"
 
 static std::vector<std::string> logged;
 extern "C" __declspec(dllexport) const char* const NAME = "R.U.S.E. bridge test";
@@ -508,11 +519,25 @@ Output main() {
   return output;
 })";
 
+// SetSamplerState as the add-on hooks it (addon.cpp SetNativeSamplerState).
+using SetSamplerStateFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, DWORD, D3DSAMPLERSTATETYPE, DWORD);
+static SetSamplerStateFn original_set_sampler_state = nullptr;
+static HRESULT STDMETHODCALLTYPE SetNativeSamplerState(IDirect3DDevice9* native, DWORD sampler, D3DSAMPLERSTATETYPE type, DWORD value) {
+  if (type == D3DSAMP_MIPMAPLODBIAS) {
+    value = ruse::bridge::SamplerBias(sampler, value);
+  }
+  return original_set_sampler_state(native, sampler, type, value);
+}
+
 int main(int argc, char** argv) {
   // Unbuffered: a crash keeps every line printed before it (run.ps1 pipes the output: fully buffered otherwise).
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   const std::string census = (argc > 1) ? argv[1] : R"(C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso)";
   const std::string upscaler = (argc > 2) ? argv[2] : "dlss";
+  // Tests 1 to 5 (the set-up H2 needs) and 7 alone: a short run on a shared GPU ticket (run.ps1 -AntiAliasing).
+  const bool anti_aliasing_alone = argc > 3 && std::string(argv[3]) == "aa";
+  // The DLSS Preset of 7: K, M or N (NVIDIA's); else the row's default, L.
+  const char preset = (argc > 4) ? argv[4][0] : 'L';
   Devices devices = MakeDevices();
   auto* host = devices.host.Get();
 
@@ -737,7 +762,7 @@ int main(int argc, char** argv) {
   state.render_target_is_frame_sized = true;
   state.depth_stencil = reinterpret_cast<uint64_t>(depth_surface.Get());
   register_depth();
-  state.vertex_camera = VIEW_PROJECTION;
+  std::ranges::copy(VIEW_PROJECTION, state.vertex_constants.begin());
   // The offset 256 x 144's (5 / 16 and -1 / 5 of a pixel there) in parts of the frame: the census VS's float clip math at
   // the trace camera's 2e6 world units moves clip.xy by a share of the frame (~0.05 px at 3840: 14% of a 0.3125 px offset).
   state.jitter = {0.3125f * SCENE_SCALE, -0.2f * SCENE_SCALE};
@@ -747,15 +772,15 @@ int main(int argc, char** argv) {
   // game's c0-c3.
   state.viewport_is_frame_sized = false;
   CHECK(!bridge::IsSceneDraw());
-  bridge::OnDraw(&command_list);
+  bridge::OnDraw(&command_list, 0);
   std::array<float, 16> atlas_rows = {};
   host->GetVertexShaderConstantF(0, atlas_rows.data(), 4);
-  CHECK(atlas_rows == VIEW_PROJECTION && !state.jitter_written);
+  CHECK(atlas_rows == VIEW_PROJECTION && state.jittered_group < 0);
   // The jitter the frame's scene draws took (the rays' camera, O1's kept depth): none until a scene draw takes it.
   CHECK(bridge::DrawnJitter() == (std::array<float, 2>{}));
   state.viewport_is_frame_sized = true;
   CHECK(bridge::IsSceneDraw());
-  bridge::OnDraw(&command_list);
+  bridge::OnDraw(&command_list, 0);
   CHECK(bridge::DrawnJitter() == state.jitter);
   std::array<float, 16> written = {};
   host->GetVertexShaderConstantF(0, written.data(), 4);
@@ -767,7 +792,7 @@ int main(int argc, char** argv) {
     expected_rows[4 + column] += offset_y * VIEW_PROJECTION[12 + column];
   }
   CHECK(written == expected_rows);
-  CHECK(state.jitter_written);
+  CHECK(state.jittered_group == 0);
   const ComPtr<IDirect3DTexture9> offsets = MakeTarget(host, D3DFMT_A32B32G32R32F);
   REQUIRE(offsets != nullptr);
   const ComPtr<IDirect3DSurface9> offsets_surface = Level(offsets.Get());
@@ -789,33 +814,39 @@ int main(int argc, char** argv) {
   CHECK(covered > 1000 * SCENE_AREA);
   CHECK(worst_jitter < 0.01);
   state.render_target_is_frame_sized = false;
-  bridge::OnDraw(&command_list);
+  bridge::OnDraw(&command_list, 0);
   host->GetVertexShaderConstantF(0, written.data(), 4);
   CHECK(std::memcmp(written.data(), VIEW_PROJECTION.data(), sizeof(written)) == 0);
-  CHECK(!state.jitter_written);
+  CHECK(state.jittered_group < 0);
   // The scene's depth goes at the present (none left for the next frame's Evaluate), an INTZ depth with its view.
   state.render_target_is_frame_sized = true;
-  bridge::OnDraw(&command_list);
+  bridge::OnDraw(&command_list, 0);
   CHECK(state.scene_depth == state.depth_stencil);
+  state.frames_without_bloom = 0;
   bridge::OnPresent(host);
   CHECK(state.scene_depth == 0);
+  // A scene frame that never reached the bloom (the in-game HDR setting off); a frame without a scene (a menu) says nothing.
+  CHECK(state.frames_without_bloom == 1);
+  bridge::OnPresent(host);
+  CHECK(state.frames_without_bloom == 1);
   bridge::OnDestroyDepthView(&host_device, {state.depth_stencil});
   CHECK(!bridge::IsSceneDraw());
   register_depth();
   // No scene draws from the bloom (Evaluate, here returning at once) to the present, none with the final post's depth
   // (another INTZ depth: the back buffer's), the scene's own depth never the post's.
   CHECK(bridge::IsSceneDraw());
+  bridge::OnDraw(&command_list, 0);
   state.camera_valid = false;
   bridge::Evaluate(&command_list, __bridge_quad, __bridge_prepare, __bridge_writeback);
   CHECK(!bridge::IsSceneDraw());
   bridge::OnPresent(host);
-  CHECK(bridge::IsSceneDraw());
+  CHECK(bridge::IsSceneDraw() && state.frames_without_bloom == 0);
   const uint64_t scene_depth_handle = state.depth_stencil;
   constexpr uint64_t POST_DEPTH = 0x7E57D00Du;
   bridge::OnInitDepthView(&host_device, {}, reshade::api::resource_usage::depth_stencil,
                           reshade::api::resource_view_desc(reshade::api::resource_view_type::texture_2d, reshade::api::format::intz, 0, 1, 0, 1),
                           {POST_DEPTH});
-  bridge::OnDraw(&command_list);
+  bridge::OnDraw(&command_list, 0);
   state.depth_stencil = POST_DEPTH;
   bridge::OnFinalPost(&command_list);
   CHECK(!bridge::IsSceneDraw());
@@ -825,20 +856,225 @@ int main(int argc, char** argv) {
   bridge::OnDestroyDepthView(&host_device, {POST_DEPTH});
   CHECK(state.post_depth == 0);
   state.render_target_is_frame_sized = false;
-  bridge::OnDraw(&command_list);
+  bridge::OnDraw(&command_list, 0);
   // After a reset (no result yet, or the helper lost) the next frame's jitter is 0 and the scene draws keep the game's c0-c3.
   state.reset = true;
   bridge::OnPresent(host);
   CHECK(state.jitter[0] == 0.f && state.jitter[1] == 0.f);
   state.render_target_is_frame_sized = true;
   host->SetVertexShaderConstantF(0, VIEW_PROJECTION.data(), 4);
-  bridge::OnDraw(&command_list);
+  bridge::OnDraw(&command_list, 0);
   host->GetVertexShaderConstantF(0, written.data(), 4);
-  CHECK(std::memcmp(written.data(), VIEW_PROJECTION.data(), sizeof(written)) == 0 && !state.jitter_written);
+  CHECK(std::memcmp(written.data(), VIEW_PROJECTION.data(), sizeof(written)) == 0 && state.jittered_group < 0);
   state.render_target_is_frame_sized = false;
 
-  // 6. GT-VBAO without the helper.
+  // 5c. A skinned draw (0x1992D6A0: its bones in c0-c191, the camera in c192-c195): each pixel of a plane in perspective,
+  // through a bone that turns and moves it, is the plane's point the jitter moved there; the bones and every other
+  // constant stay the game's during the draw, and all of them after it.
   {
+    const std::vector<uint8_t> skinned_code = ReadFile(census + R"(\0x1992D6A0.vs_3_0.cso)");
+    REQUIRE(!skinned_code.empty());
+    ComPtr<IDirect3DVertexShader9> skinned_vs;
+    REQUIRE(SUCCEEDED(host->CreateVertexShader(reinterpret_cast<const DWORD*>(skinned_code.data()), skinned_vs.GetAddressOf())));
+    const ComPtr<ID3DBlob> surface_code = Compile("float4 main(float2 surface : TEXCOORD0) : COLOR0 { return float4(surface, 1, 1); }", "ps_3_0");
+    ComPtr<IDirect3DPixelShader9> surface_ps;
+    REQUIRE(SUCCEEDED(host->CreatePixelShader(static_cast<const DWORD*>(surface_code->GetBufferPointer()), surface_ps.GetAddressOf())));
+    struct SkinnedVertex {
+      std::array<float, 3> position;
+      std::array<uint8_t, 4> bones;
+      std::array<float, 2> surface;
+    };
+    constexpr std::array<D3DVERTEXELEMENT9, 4> SKINNED_LAYOUT = {
+        {{0, 0, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0},
+         {0, 12, D3DDECLTYPE_UBYTE4, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_BLENDINDICES, 0},
+         {0, 16, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0},
+         D3DDECL_END()}};
+    ComPtr<IDirect3DVertexDeclaration9> skinned_layout;
+    REQUIRE(SUCCEEDED(host->CreateVertexDeclaration(SKINNED_LAYOUT.data(), skinned_layout.GetAddressOf())));
+    constexpr uint8_t BONE = 5;
+    const auto plane = [](double u, double v) { return std::array<double, 3>{(u * 20) - 10, (v * 12) - 6, 8 + (12 * v)}; };
+    std::array<SkinnedVertex, 4> vertices = {};
+    for (int corner = 0; corner < 4; ++corner) {
+      const float u = static_cast<float>(corner & 1);
+      const float v = static_cast<float>(corner >> 1);
+      const auto point = plane(u, v);
+      vertices[corner] = {.position = {static_cast<float>(point[0]), static_cast<float>(point[1]), static_cast<float>(point[2])},
+                          .bones = {BONE, BONE, BONE, BONE}, .surface = {u, v}};
+    }
+    std::array<float, 1024> constants = {};
+    for (size_t index = 0; index < constants.size(); ++index) constants[index] = 0.25f + (0.001f * static_cast<float>(index));
+    const std::array<float, 12> bone = {0.8f, -0.6f, 0.f, 1.5f, 0.6f, 0.8f, 0.f, -0.5f, 0.f, 0.f, 1.f, 2.f};  // a turn about z, a move
+    const std::array<float, 16> camera_rows = {1.2f, 0.f, 0.f, 0.f, 0.f, 1.9f, 0.f, 0.f, 0.f, 0.f, 1.f, -1.f, 0.f, 0.f, 1.f, 0.f};
+    std::ranges::copy(bone, constants.begin() + (BONE * 12));
+    std::ranges::copy(camera_rows, constants.begin() + (192 * 4));
+    const auto skinned = std::ranges::lower_bound(ruse::replay::SHADERS, 0x1992D6A0u, {}, &ruse::replay::ReplayShader::hash);
+    REQUIRE(skinned != ruse::replay::SHADERS.end() && skinned->hash == 0x1992D6A0u);
+    CHECK(skinned->clip == 192);
+    const auto device_constants = [&] {
+      std::array<float, 1024> held = {};
+      host->GetVertexShaderConstantF(0, held.data(), 256);
+      return held;
+    };
+    host->SetVertexShaderConstantF(0, constants.data(), 256);
+    bridge::OnPushConstants(2, 0, static_cast<uint32_t>(constants.size()), constants.data());
+    state.reset = false;
+    state.jitter = {0.3125f * SCENE_SCALE, -0.2f * SCENE_SCALE};
+    host->SetRenderTarget(0, offsets_surface.Get());
+    host->SetDepthStencilSurface(nullptr);
+    host->SetRenderState(D3DRS_ZENABLE, FALSE);
+    host->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
+    host->SetVertexShader(skinned_vs.Get());
+    host->SetPixelShader(surface_ps.Get());
+    host->SetVertexDeclaration(skinned_layout.Get());
+    std::array<double, 2> worst = {};
+    for (const bool jittered : {false, true}) {
+      state.render_target_is_frame_sized = jittered;
+      bridge::OnDraw(&command_list, skinned->clip);
+      std::array<float, 1024> held = device_constants();
+      CHECK(state.jittered_group == (jittered ? 192 : -1));
+      CHECK(!jittered || held != constants);
+      std::ranges::copy(camera_rows, held.begin() + (192 * 4));
+      CHECK(held == constants);
+      host->Clear(0, nullptr, D3DCLEAR_TARGET, 0, 1.f, 0);
+      host->BeginScene();
+      host->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, vertices.data(), sizeof(SkinnedVertex));
+      host->EndScene();
+      const std::vector<uint8_t> pixels = ReadHost(host, offsets_surface.Get(), 16);
+      size_t drawn_pixels = 0;
+      for (UINT y = 0; y < HEIGHT; ++y) {
+        for (UINT x = 0; x < WIDTH; ++x) {
+          const size_t index = ((static_cast<size_t>(y) * WIDTH) + x) * 4;
+          if (Float(pixels, index + 3) != 1.f) continue;
+          ++drawn_pixels;
+          const auto point = plane(Float(pixels, index), Float(pixels, index + 1));
+          std::array<double, 3> world = {};
+          for (int row = 0; row < 3; ++row) {
+            world[row] = (bone[row * 4] * point[0]) + (bone[(row * 4) + 1] * point[1]) + (bone[(row * 4) + 2] * point[2]) + bone[(row * 4) + 3];
+          }
+          // D3D9's pixel centres are at whole pixels.
+          const double off_x = ((2.0 * x / WIDTH) - 1) - (camera_rows[0] * world[0] / world[2]) - (jittered ? offset_x : 0.f);
+          const double off_y = (1 - (2.0 * y / HEIGHT)) - (camera_rows[5] * world[1] / world[2]) - (jittered ? offset_y : 0.f);
+          worst[jittered ? 1 : 0] = std::max({worst[jittered ? 1 : 0], std::abs(off_x / offset_x), std::abs(off_y / offset_y)});
+        }
+      }
+      CHECK(drawn_pixels > 1000 * SCENE_AREA);
+    }
+    std::printf("skinned jitter: off by %.2e of the offset (without the jitter %.2e)\n", worst[1], worst[0]);
+    CHECK(worst[1] < 0.01 && worst[0] < 0.01);
+    // A rigid draw after it: the units' camera the game's again, its own jittered; then all the game's.
+    bridge::OnDraw(&command_list, 0);
+    std::array<float, 1024> held = device_constants();
+    CHECK(state.jittered_group == 0 && std::equal(held.begin() + 16, held.end(), constants.begin() + 16) && held != constants);
+    // No camera to move (-1): nothing jittered, the frame's other draws keep theirs.
+    bridge::OnDraw(&command_list, -1);
+    CHECK(device_constants() == constants && state.jittered_group < 0);
+    state.render_target_is_frame_sized = false;
+    bridge::OnDraw(&command_list, 0);
+    CHECK(device_constants() == constants);
+    state.reset = true;
+    state.jitter = {};
+  }
+
+  // 5b. The textures' bias with the jitter: the game's own (0, or -0.5 by material, set between the draws too) - 1 on s0 to
+  // s12 with DLSS and FSR, the game's again after the scene's draws; none with XeSS, on s13 to s15 or without the hook.
+  {
+    const auto bias_of = [&](DWORD sampler) {
+      DWORD value = 0;
+      host->GetSamplerState(sampler, D3DSAMP_MIPMAPLODBIAS, &value);
+      return std::bit_cast<float>(value);
+    };
+    const auto game_sets = [&](DWORD sampler, float bias) {
+      host->SetSamplerState(sampler, D3DSAMP_MIPMAPLODBIAS, std::bit_cast<DWORD>(bias));
+    };
+    const auto draw = [&](bool jittered) {
+      state.reset = false;
+      state.render_target_is_frame_sized = jittered;
+      bridge::OnDraw(&command_list, 0);
+    };
+    const uint32_t row_upscaler = state.upscaler;
+    game_sets(3, -0.5f);
+    draw(true);
+    CHECK(bias_of(0) == 0.f && bias_of(3) == -0.5f && !state.samplers_biased);  // no hook
+    draw(false);
+    renodx::utils::vtable::Slot<SetSamplerStateFn> slot = {
+        .object = host, .index = 69u, .original = &original_set_sampler_state, .replacement = &SetNativeSamplerState};
+    renodx::utils::vtable::Install(&slot);
+    state.sampler_hook = true;
+    state.upscaler = twattila::dlaa_bridge::UPSCALER_XESS;
+    draw(true);
+    CHECK(bias_of(0) == 0.f && bias_of(3) == -0.5f);
+    draw(false);
+    for (const uint32_t biased : {twattila::dlaa_bridge::UPSCALER_DLSS, twattila::dlaa_bridge::UPSCALER_FSR}) {
+      state.upscaler = biased;
+      draw(true);
+      CHECK(bias_of(0) == -1.f && bias_of(3) == -1.5f && bias_of(12) == -1.f && bias_of(13) == 0.f && bias_of(15) == 0.f);
+      game_sets(3, 0.f);
+      game_sets(4, -0.5f);
+      game_sets(13, -0.5f);
+      CHECK(bias_of(3) == -1.f && bias_of(4) == -1.5f && bias_of(13) == -0.5f);
+      draw(true);
+      CHECK(bias_of(0) == -1.f && bias_of(3) == -1.f && bias_of(4) == -1.5f);
+      draw(false);
+      CHECK(bias_of(0) == 0.f && bias_of(3) == 0.f && bias_of(4) == -0.5f && bias_of(12) == 0.f && bias_of(13) == -0.5f);
+      game_sets(4, 0.f);
+      CHECK(bias_of(4) == 0.f);
+      game_sets(3, -0.5f);
+      game_sets(13, 0.f);
+    }
+    std::printf("texture bias: s0 %.1f, s3 %.1f after the scene's draws\n", bias_of(0), bias_of(3));
+    game_sets(3, 0.f);
+    renodx::utils::vtable::Uninstall(&slot);
+    state.sampler_hook = false;
+    state.upscaler = row_upscaler;
+    state.reset = true;
+  }
+
+  // 5c. With the game's own anti-aliasing on (no scene draw), the patched shaders' textures hold the game's shading from the
+  // first draw: s14 white (the occlusion; (1, 0, 0, 0) with the bounce), s13 and s15 red 1 and alpha 0; again after a Reset.
+  {
+    namespace rays = ruse::ray_tracing;
+    const uint32_t samples_before = state.game_samples;
+    state.game_samples = 4;
+    state.render_target_is_frame_sized = true;
+    CHECK(!bridge::IsSceneDraw());
+    rays::state.objects = true;
+    rays::state.vbao = true;
+    rays::state.reflections = true;
+    const auto texel_of = [&](DWORD sampler) {
+      ComPtr<IDirect3DBaseTexture9> bound;
+      ComPtr<IDirect3DTexture9> texture;
+      ComPtr<IDirect3DSurface9> copy;
+      D3DLOCKED_RECT locked = {};
+      if (FAILED(host->GetTexture(sampler, bound.GetAddressOf())) || bound == nullptr || FAILED(bound.As(&texture))
+          || FAILED(host->CreateOffscreenPlainSurface(1, 1, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, copy.GetAddressOf(), nullptr))
+          || FAILED(host->GetRenderTargetData(Level(texture.Get()).Get(), copy.Get())) || FAILED(copy->LockRect(&locked, nullptr, D3DLOCK_READONLY))) {
+        return 0xDEADBEEFu;
+      }
+      const uint32_t texel = *static_cast<const uint32_t*>(locked.pBits);
+      copy->UnlockRect();
+      return texel;
+    };
+    for (const bool bounce : {false, true}) {
+      rays::state.bounce = bounce;
+      for (const DWORD sampler : {13u, 14u, 15u}) host->SetTexture(sampler, nullptr);
+      rays::ReleaseHost();
+      CHECK(rays::state.unlit == nullptr && rays::state.kept_depth == nullptr);
+      rays::BindUntraced(host);
+      std::printf("game's anti-aliasing on, bounce %d: s13 %08X s14 %08X s15 %08X\n", bounce ? 1 : 0, texel_of(13), texel_of(14), texel_of(15));
+      CHECK(texel_of(13) == 0x00FF0000u && texel_of(14) == (bounce ? 0x00FF0000u : 0xFFFFFFFFu) && texel_of(15) == 0xFF000000u);
+    }
+    for (const DWORD sampler : {13u, 14u, 15u}) host->SetTexture(sampler, nullptr);
+    rays::ReleaseHost();
+    rays::state.objects = false;
+    rays::state.vbao = false;
+    rays::state.reflections = false;
+    rays::state.bounce = false;
+    state.game_samples = samples_before;
+    state.render_target_is_frame_sized = false;
+  }
+
+  // 6. GT-VBAO without the helper.
+  if (!anti_aliasing_alone) {
     state = bridge::State{};
     state.width = WIDTH;
     state.height = HEIGHT;
@@ -948,52 +1184,122 @@ int main(int argc, char** argv) {
     CHECK(open > 1000 * SCENE_AREA && open_mean > 0.95);
     CHECK(beside > 100 * SCENE_AREA && beside_mean < open_mean - 0.03);
 
-    // The same shader on WARP over the depth and constants this GPU had.
-    ComPtr<ID3D11Device> warp;
-    ComPtr<ID3D11DeviceContext> warp_context;
-    REQUIRE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, warp.GetAddressOf(), nullptr,
-                                        warp_context.GetAddressOf())));
+    // What that occlusion has to be, over the depth and constants the pass had: at single pixels the formula in double
+    // precision (vbao_reference.hpp), over the whole frame a second build of the shader's source (no optimization, IEEE
+    // strict: no operation joined, moved or left out). The planted faults in that source must miss the formula.
     const std::vector<uint8_t> start_depth = ReadProxy(devices, state.depth.proxy.Get(), 4);
-    D3D11_BUFFER_DESC settings_desc = {};
-    rays.vbao_settings->GetDesc(&settings_desc);
-    settings_desc.Usage = D3D11_USAGE_STAGING;
-    settings_desc.BindFlags = 0;
-    settings_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    ComPtr<ID3D11Buffer> settings_copy;
-    REQUIRE(SUCCEEDED(devices.proxy->CreateBuffer(&settings_desc, nullptr, settings_copy.GetAddressOf())));
-    devices.context->CopyResource(settings_copy.Get(), rays.vbao_settings.Get());
-    D3D11_MAPPED_SUBRESOURCE mapped = {};
-    REQUIRE(SUCCEEDED(devices.context->Map(settings_copy.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
-    std::vector<uint8_t> settings(settings_desc.ByteWidth);
-    std::memcpy(settings.data(), mapped.pData, settings.size());
-    devices.context->Unmap(settings_copy.Get(), 0);
-    const D3D11_TEXTURE2D_DESC depth_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT,
-                                             .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-    const D3D11_SUBRESOURCE_DATA depth_data = {.pSysMem = start_depth.data(), .SysMemPitch = WIDTH * 4};
-    D3D11_TEXTURE2D_DESC output_desc = depth_desc;
-    output_desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-    const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = settings_desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-    const D3D11_SUBRESOURCE_DATA constants_data = {.pSysMem = settings.data()};
-    ComPtr<ID3D11Texture2D> warp_depth;
-    ComPtr<ID3D11ShaderResourceView> warp_depth_view;
-    ComPtr<ID3D11Texture2D> warp_output;
-    ComPtr<ID3D11UnorderedAccessView> warp_output_view;
-    ComPtr<ID3D11Buffer> warp_constants;
-    ComPtr<ID3D11ComputeShader> warp_shader;
-    REQUIRE(SUCCEEDED(warp->CreateTexture2D(&depth_desc, &depth_data, warp_depth.GetAddressOf()))
-            && SUCCEEDED(warp->CreateShaderResourceView(warp_depth.Get(), nullptr, warp_depth_view.GetAddressOf()))
-            && SUCCEEDED(warp->CreateTexture2D(&output_desc, nullptr, warp_output.GetAddressOf()))
-            && SUCCEEDED(warp->CreateUnorderedAccessView(warp_output.Get(), nullptr, warp_output_view.GetAddressOf()))
-            && SUCCEEDED(warp->CreateBuffer(&constants_desc, &constants_data, warp_constants.GetAddressOf()))
-            && SUCCEEDED(warp->CreateComputeShader(__ground_vbao.data(), __ground_vbao.size(), nullptr, warp_shader.GetAddressOf())));
-    warp_context->CSSetShader(warp_shader.Get(), nullptr, 0);
-    warp_context->CSSetShaderResources(0, 1, warp_depth_view.GetAddressOf());
-    warp_context->CSSetUnorderedAccessViews(0, 1, warp_output_view.GetAddressOf(), nullptr);
-    warp_context->CSSetConstantBuffers(0, 1, warp_constants.GetAddressOf());
-    const ULONGLONG warp_started = GetTickCount64();
-    warp_context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
-    const std::vector<uint8_t> reference = ReadProxy({.proxy = warp, .context = warp_context}, warp_output.Get(), 4);
-    std::printf("GT-VBAO on WARP: %llu ms\n", GetTickCount64() - warp_started);
+    vbao_reference::Frame formula_input = {.depth = reinterpret_cast<const float*>(start_depth.data()), .width = WIDTH, .height = HEIGHT};
+    // The constants the pass just run had, for the formula.
+    const auto read_settings = [&] {
+      D3D11_BUFFER_DESC settings_desc = {};
+      rays.vbao_settings->GetDesc(&settings_desc);
+      settings_desc.Usage = D3D11_USAGE_STAGING;
+      settings_desc.BindFlags = 0;
+      settings_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      ComPtr<ID3D11Buffer> settings_copy;
+      REQUIRE(settings_desc.ByteWidth >= sizeof(formula_input.settings)
+              && SUCCEEDED(devices.proxy->CreateBuffer(&settings_desc, nullptr, settings_copy.GetAddressOf())));
+      devices.context->CopyResource(settings_copy.Get(), rays.vbao_settings.Get());
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      REQUIRE(SUCCEEDED(devices.context->Map(settings_copy.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+      std::memcpy(formula_input.settings.data(), mapped.pData, sizeof(formula_input.settings));
+      devices.context->Unmap(settings_copy.Get(), 0);
+    };
+    read_settings();
+    // A grid over the frame; as many pixels again spread over those beside the plateau (the darkest, at its edges); and
+    // over those at an outline, where a pixel's two neighbours on an axis lie on two surfaces (the normal takes the
+    // nearer's).
+    struct SampleSet {
+      const char* name;
+      std::vector<size_t> pixels;
+    };
+    std::array<SampleSet, 3> sample_sets = {{{.name = "over the frame"}, {.name = "beside the plateau"}, {.name = "at an outline"}}};
+    constexpr size_t GRID = 120;
+    for (size_t y = GRID / 2 + 1; y < HEIGHT; y += GRID) {
+      for (size_t x = GRID / 2 + 7; x < WIDTH; x += GRID) sample_sets[0].pixels.push_back((y * WIDTH) + x);
+    }
+    size_t beside_seen = 0;
+    std::vector<size_t> outline;
+    for (size_t y = 1; y + 1 < HEIGHT; ++y) {
+      for (size_t x = 1; x + 1 < WIDTH; ++x) {
+        const size_t index = (y * WIDTH) + x;
+        if (on_plateau[index] == 0 && within_beside[index] != 0 && beside_seen++ % std::max<size_t>(beside / sample_sets[0].pixels.size(), 1) == 0) {
+          sample_sets[1].pixels.push_back(index);
+        }
+        const auto on_two_surfaces = [&](size_t step) {
+          const auto [near_side, far_side] = std::minmax({std::abs(Float(start_depth, index + step) - Float(start_depth, index)),
+                                                         std::abs(Float(start_depth, index) - Float(start_depth, index - step))});
+          return far_side > (10.f * near_side) + 5e-7f;  // past the depth's own steps (2^-24)
+        };
+        if (Float(start_depth, index) < 1.f && (on_two_surfaces(1) || on_two_surfaces(WIDTH))) outline.push_back(index);
+      }
+    }
+    for (size_t index = 0; index < outline.size(); index += std::max<size_t>(outline.size() / 1000, 1)) sample_sets[2].pixels.push_back(outline[index]);
+    constexpr double SECTOR = (1.0 / 128) + 1e-4;
+    // Whether a picture is within one sector's share of the formula at 99% of each set's pixels.
+    const auto is_formula = [&](const std::vector<uint8_t>& picture, const char* label) {
+      bool holds = true;
+      for (const auto& [name, pixels] : sample_sets) {
+        double largest = 0;
+        size_t near_enough = 0;
+        for (const size_t index : pixels) {
+          const double difference =
+              std::abs(Float(picture, index) - vbao_reference::Occlusion(formula_input, static_cast<int>(index % WIDTH), static_cast<int>(index / WIDTH)));
+          largest = std::max(largest, difference);
+          if (difference <= SECTOR) ++near_enough;
+        }
+        std::printf("GT-VBAO, %s, against the formula in doubles, %s: largest difference %.4f, %zu of %zu within 1 / 128\n", label, name, largest,
+                    near_enough, pixels.size());
+        holds = holds && pixels.size() > 500 && near_enough * 100 >= pixels.size() * 99;
+      }
+      return holds;
+    };
+    CHECK(is_formula(occlusion, "the add-on's pass"));
+
+    const std::string shader_path = (std::filesystem::path(__FILE__).parent_path() / "../../src/games/ruse/ground_vbao.cs_5_0.hlsl").lexically_normal().string();
+    const std::vector<uint8_t> shader_file = ReadFile(shader_path);
+    REQUIRE(!shader_file.empty());
+    const D3D11_TEXTURE2D_DESC output_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT,
+                                              .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+    ComPtr<ID3D11Texture2D> second_output;
+    ComPtr<ID3D11UnorderedAccessView> second_output_view;
+    ComPtr<ID3D11ShaderResourceView> start_depth_view;
+    REQUIRE(SUCCEEDED(devices.proxy->CreateTexture2D(&output_desc, nullptr, second_output.GetAddressOf()))
+            && SUCCEEDED(devices.proxy->CreateUnorderedAccessView(second_output.Get(), nullptr, second_output_view.GetAddressOf()))
+            && SUCCEEDED(devices.proxy->CreateShaderResourceView(state.depth.proxy.Get(), nullptr, start_depth_view.GetAddressOf())));
+    // The occlusion from the shader's source, with `from` in it replaced by `to`.
+    const auto second_build = [&](std::string_view from, std::string_view to) {
+      std::string source(shader_file.begin(), shader_file.end());
+      if (!from.empty()) {
+        const size_t at = source.find(from);
+        REQUIRE(at != std::string::npos && source.find(from, at + 1) == std::string::npos);
+        source.replace(at, from.size(), to);
+      }
+      ComPtr<ID3DBlob> code;
+      ComPtr<ID3DBlob> errors;
+      const HRESULT compiled = D3DCompile(source.data(), source.size(), shader_path.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0",
+                                          D3DCOMPILE_SKIP_OPTIMIZATION | D3DCOMPILE_IEEE_STRICTNESS, 0, code.GetAddressOf(), errors.GetAddressOf());
+      if (FAILED(compiled)) std::printf("%s\n", (errors != nullptr) ? static_cast<const char*>(errors->GetBufferPointer()) : "no message");
+      REQUIRE(SUCCEEDED(compiled));
+      ComPtr<ID3D11ComputeShader> shader;
+      REQUIRE(SUCCEEDED(devices.proxy->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, shader.GetAddressOf())));
+      auto* context = devices.context.Get();
+      const std::array<float, 4> unwritten = {-1.f, -1.f, -1.f, -1.f};
+      context->ClearUnorderedAccessViewFloat(second_output_view.Get(), unwritten.data());
+      context->CSSetShader(shader.Get(), nullptr, 0);
+      context->CSSetShaderResources(0, 1, start_depth_view.GetAddressOf());
+      context->CSSetUnorderedAccessViews(0, 1, second_output_view.GetAddressOf(), nullptr);
+      context->CSSetConstantBuffers(0, 1, rays.vbao_settings.GetAddressOf());
+      context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
+      ID3D11ShaderResourceView* no_view = nullptr;
+      ID3D11UnorderedAccessView* no_output = nullptr;
+      ID3D11Buffer* no_constants = nullptr;
+      context->CSSetShaderResources(0, 1, &no_view);
+      context->CSSetUnorderedAccessViews(0, 1, &no_output, nullptr);
+      context->CSSetConstantBuffers(0, 1, &no_constants);
+      return ReadProxy(devices, second_output.Get(), 4);
+    };
+    const std::vector<uint8_t> reference = second_build({}, {});
     double difference_sum = 0;
     double difference_most = 0;
     size_t within = 0;
@@ -1001,12 +1307,29 @@ int main(int argc, char** argv) {
       const double difference = std::abs(Float(occlusion, index) - Float(reference, index));
       difference_sum += difference;
       difference_most = std::max(difference_most, difference);
-      if (difference <= (1.0 / 128) + 1e-4) ++within;
+      if (difference <= SECTOR) ++within;
     }
     const size_t pixels = static_cast<size_t>(WIDTH) * HEIGHT;
-    std::printf("GT-VBAO against WARP: mean difference %.2e, largest %.4f, %zu of %zu within 1 / 128\n", difference_sum / pixels, difference_most, within,
-                pixels);
+    std::printf("GT-VBAO against its strict build: mean difference %.2e, largest %.4f, %zu of %zu within 1 / 128\n", difference_sum / pixels, difference_most,
+                within, pixels);
     CHECK(within * 100 >= pixels * 99);
+    CHECK(is_formula(reference, "the strict build"));
+    CHECK(!is_formula(second_build("normalize(sample_position) * range.y", "normalize(sample_position) * 0.f"), "CONTROL no thickness"));
+    CHECK(!is_formula(second_build("side <= 1; side += 2", "side <= 0; side += 2"), "CONTROL one side of each slice"));
+    CHECK(!is_formula(second_build("SLICES = 4u", "SLICES = 3u"), "CONTROL three slices"));
+    CHECK(!is_formula(second_build("abs(right.z - position.z) < abs(position.z - left.z)", "abs(right.z - position.z) > abs(position.z - left.z)"),
+                      "CONTROL the farther neighbour's normal"));
+
+    // The Exact Depth Samples row: the same formula with its samples' depths between the pixels.
+    rays.vbao_exact = 1.f;
+    host->BeginScene();
+    REQUIRE(ruse::ray_tracing::ShadeGround(&command_list));
+    host->EndScene();
+    read_settings();
+    CHECK(formula_input.settings[29] == 1.f);
+    CHECK(is_formula(ReadHost(host, rays.occlusion.host_surface.Get(), 4), "Exact Depth Samples"));
+    CHECK(!is_formula(second_build("options.y != 0.f", "options.y > 1.f"), "CONTROL Exact Depth Samples left out"));
+    rays.vbao_exact = 0.f;
 
     // The game's swap chain ending (a D3D9 Reset: addon.cpp's destroy_swapchain): the bridge's and the rays' objects go,
     // and after the next frame's camera pass and mask copy ShadeGround makes them again (the same size here: the same
@@ -1766,13 +2089,23 @@ int main(int argc, char** argv) {
     // Rays Replace Shadow Maps' skip (SkipsShadowMapDraw), its conditions, the target set as learned (learning asks the
     // bound pixel shader's hash: the mock list has none): its draws skipped while last frame's rays were shown, this
     // frame's recording whole and the eye under Rays Off Above; none into another target, a frame-sized one, with the row
-    // off or without the object shadows (the object shaders read the map then).
+    // off or without the object shadows (the object shaders read the map then). The forests' two sprite shaders stay in the
+    // map under all of them.
     {
+      struct GameList : mock::CommandList {
+        renodx::utils::state::internal::CommandListState<reshade::api::device_api::d3d9> bound;
+        void get_private_data(const uint8_t guid[16], uint64_t* data) const override {
+          *data = std::memcmp(guid, &__uuidof(renodx::utils::state::internal::CommandListStateHandle), sizeof(GUID)) == 0 ? reinterpret_cast<uint64_t>(&bound.handle) : 0u;
+        }
+      } game_list;
+      renodx::utils::pipeline::PipelineInfo vertex_shader;
+      vertex_shader.shader_details.push_back({.stage = reshade::api::pipeline_stage::vertex_shader, .shader_hash = 0x134D3279u});
+      game_list.bound.snapshot.bound_pipeline_infos[renodx::utils::pipeline::GetShaderStageIndex(reshade::api::pipeline_stage::vertex_shader)] = &vertex_shader;
       rays.replace_maps = 1.f;
       rays.objects = true;
       state.render_target = reinterpret_cast<uint64_t>(scratch_surface.Get());
       state.render_target_is_frame_sized = false;
-      const auto skips = [&] { return ruse::ray_tracing::SkipsShadowMapDraw(&command_list); };
+      const auto skips = [&] { return ruse::ray_tracing::SkipsShadowMapDraw(&game_list); };
       rays.shadow_map_target = state.render_target;
       rays.visibility_frame = state.frame - 1;
       replay.previous_whole = true;
@@ -1791,8 +2124,14 @@ int main(int argc, char** argv) {
       kept_when(&state.render_target_is_frame_sized, true);
       kept_when(&rays.replace_maps, 0.f);
       kept_when(&rays.objects, false);
-      std::printf("Rays Replace Shadow Maps: a draw into the map skipped %d, kept under each of 7 conditions %zu\n", skipped_draw ? 1 : 0, kept_draws);
-      CHECK(skipped_draw && kept_draws == 7);
+      size_t kept_sprites = 0;
+      for (const uint32_t sprite : {0x40B1E645u, 0x61E4A91Du}) {
+        vertex_shader.shader_details[0].shader_hash = sprite;
+        kept_sprites += skips() ? 0u : 1u;
+      }
+      std::printf("Rays Replace Shadow Maps: a draw into the map skipped %d, kept under each of 7 conditions %zu, the forests' sprites kept %zu of 2\n",
+                  skipped_draw ? 1 : 0, kept_draws, kept_sprites);
+      CHECK(skipped_draw && kept_draws == 7 && kept_sprites == 2);
       rays.replace_maps = 0.f;
       rays.objects = false;
       rays.shadow_map_target = 0;
@@ -1808,7 +2147,7 @@ int main(int argc, char** argv) {
   }
 
   // 9. Guides.
-  {
+  if (!anti_aliasing_alone) {
     auto& rays = ruse::ray_tracing::state;
     REQUIRE(bridge::MakeShared(devices.proxy.Get(), host, D3DFMT_A8R8G8B8, &rays.guide_albedo));
     REQUIRE(bridge::MakeShared(devices.proxy.Get(), host, D3DFMT_A16B16G16R16F, &rays.guide_normal));
@@ -1879,7 +2218,7 @@ int main(int argc, char** argv) {
 
   // 13. Time Each Pass (bridge.hpp): a requested frame's stamps at its present, the camera pass, the bloom, the final
   // post and its present (no trace point, no anti-aliasing: not reached), the answer a few presents on.
-  {
+  if (!anti_aliasing_alone) {
     state = bridge::State{};
     state.pass_timing.requested = true;
     bridge::OnPresent(host);
@@ -1923,6 +2262,13 @@ int main(int argc, char** argv) {
     state.enabled = true;
     state.upscaler = (upscaler == "fsr") ? twattila::dlaa_bridge::UPSCALER_FSR
                                          : ((upscaler == "xess") ? twattila::dlaa_bridge::UPSCALER_XESS : twattila::dlaa_bridge::UPSCALER_DLSS);
+    switch (preset) {
+      case 'K': state.dlss_preset = twattila::upscaler_feed::PRESET_K; break;
+      case 'M': state.dlss_preset = twattila::upscaler_feed::PRESET_M; break;
+      case 'N': state.dlss_preset = twattila::upscaler_feed::PRESET_DEFAULT; break;
+      default:  break;
+    }
+    std::printf("H2 %s: preset %u\n", upscaler.c_str(), state.dlss_preset);
     const ComPtr<IDirect3DTexture9> scene = MakeTarget(host, D3DFMT_A2R10G10B10);
     REQUIRE(scene != nullptr);
     const ComPtr<IDirect3DSurface9> scene_surface = Level(scene.Get());
@@ -1943,9 +2289,9 @@ int main(int argc, char** argv) {
       host->SetRenderState(D3DRS_ZENABLE, TRUE);
       host->SetRenderState(D3DRS_ZWRITEENABLE, TRUE);
       host->SetVertexShaderConstantF(0, VIEW_PROJECTION.data(), 4);
-      state.vertex_camera = VIEW_PROJECTION;
+      std::ranges::copy(VIEW_PROJECTION, state.vertex_constants.begin());
       state.render_target_is_frame_sized = jittered;
-      bridge::OnDraw(&command_list);
+      bridge::OnDraw(&command_list, 0);
       const std::array<float, 4> foreground = {FOREGROUND, FOREGROUND, FOREGROUND, 1.f};
       host->SetPixelShaderConstantF(0, foreground.data(), 1);
       DrawGround(host, ground_draw, flat_ps.Get(), ground, nullptr, VIEW_PROJECTION);
@@ -1978,6 +2324,59 @@ int main(int argc, char** argv) {
                 GetTickCount64() - started, evaluated, missed, state.ready ? 1 : 0, state.failed ? 1 : 0, twattila::dlaa_bridge::bridge.status.c_str());
     CHECK(evaluated == 24 && missed == 0);
     const std::vector<uint8_t> result = ReadHost(host, scene_surface.Get(), 4);
+    // 7b. The history starts again (the request's reset) on the first frame of a camera cut (the eye 40 m on, or turned by 60
+    // degrees) and after a frame without an evaluation, and on no other; the zoom of FSR and XeSS is this frame's.
+    {
+      auto& helper = twattila::dlaa_bridge::bridge;
+      Matrix last = view_projection;
+      const auto frame_resets = [&](const Matrix& current) {
+        std::ranges::copy(ToFloat(last), state.camera.begin());
+        std::ranges::copy(ToFloat(Inverse(current)), state.camera.begin() + 16);
+        last = current;
+        bridge::OnPresent(host);
+        draw_frame(true);
+        host->BeginScene();
+        bridge::Evaluate(&command_list, __bridge_quad, __bridge_prepare, __bridge_writeback);
+        host->EndScene();
+        return helper.shared->reset != 0;
+      };
+      // The camera moved along x, turned about the vertical through its eye, or zoomed (rows 0 and 1).
+      const auto moved = [&](double x) { return Multiply(view_projection, {1, 0, 0, -x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}); };
+      const auto turned = [&](double degrees) {
+        const double c = std::cos(degrees * 3.14159265358979 / 180);
+        const double s = std::sin(degrees * 3.14159265358979 / 180);
+        std::array<double, 3> eye = {};
+        std::array<double, 16> ignored = {};
+        std::ranges::copy(inverse_float, state.camera.begin() + 16);
+        REQUIRE(bridge::CurrentCamera(&ignored, &eye));
+        const Matrix about = {c, -s, 0, eye[0] - (c * eye[0]) + (s * eye[1]), s, c, 0, eye[1] - (s * eye[0]) - (c * eye[1]), 0, 0, 1, 0, 0, 0, 0, 1};
+        return Multiply(view_projection, about);
+      };
+      const auto zoomed = [&](double factor) {
+        Matrix result = view_projection;
+        for (int column = 0; column < 8; ++column) result[column] *= factor;
+        return result;
+      };
+      const bool still = frame_resets(view_projection);
+      const bool step = frame_resets(moved(100));  // 1 m
+      const bool jump = frame_resets(moved(4100));  // 40 m on
+      const bool after_jump = frame_resets(moved(4100));
+      const bool turn = frame_resets(turned(60));
+      const bool after_turn = frame_resets(turned(60));
+      const bool zoom = frame_resets(zoomed(1.5));
+      const float zoom_sent = helper.shared->view_to_clip[5];
+      bridge::OnPresent(host);  // a frame without an evaluation
+      const bool gap = frame_resets(zoomed(1.5));
+      const bool after_gap = frame_resets(zoomed(1.5));
+      const double p11 = std::sqrt((view_projection[4] * view_projection[4]) + (view_projection[5] * view_projection[5])
+                                   + (view_projection[6] * view_projection[6]));
+      std::printf("H2 %s: resets still %d step %d jump %d then %d turn %d then %d zoom %d gap %d then %d; the zoom sent %.4f of %.4f\n",
+                  upscaler.c_str(), still, step, jump, after_jump, turn, after_turn, zoom, gap, after_gap, zoom_sent, 1.5 * p11);
+      CHECK(!still && !step && jump && !after_jump && turn && !after_turn && !zoom && gap && !after_gap);
+      CHECK(std::abs(zoom_sent - (1.5 * p11)) < 1e-4);
+      std::ranges::copy(VIEW_PROJECTION, state.camera.begin());
+      std::ranges::copy(inverse_float, state.camera.begin() + 16);
+    }
     const auto red = [](const std::vector<uint8_t>& pixels, int x, int y) {
       uint32_t pixel = 0;
       std::memcpy(&pixel, pixels.data() + ((static_cast<size_t>(y) * WIDTH + x) * 4), 4);
@@ -2005,9 +2404,10 @@ int main(int argc, char** argv) {
           }
         }
         const int got = red(result, x, y);
+        const int drawn = red(aliased, x, y);
         if (lowest == highest) {
-          const bool kept = std::abs(got - red(aliased, x, y)) <= 3;
-          const size_t tone = (red(aliased, x, y) > (background + foreground) / 2) ? 1 : 0;
+          const bool kept = std::abs(got - drawn) <= 3;
+          const size_t tone = (drawn > (background + foreground) / 2) ? 1 : 0;
           ++flat;
           ++tone_flat[tone];
           tone_sum[tone] += got;
@@ -2015,7 +2415,7 @@ int main(int argc, char** argv) {
             ++flat_kept;
             ++tone_kept[tone];
           }
-        } else if (std::abs(red(aliased, x + 1, y) - red(aliased, x, y)) > 100 || std::abs(red(aliased, x, y + 1) - red(aliased, x, y)) > 100) {
+        } else if (std::abs(red(aliased, x + 1, y) - drawn) > 100 || std::abs(red(aliased, x, y + 1) - drawn) > 100) {
           ++edge;
           if (got > background + 8 && got < foreground - 8) ++edge_between;
         }
@@ -2033,7 +2433,7 @@ int main(int argc, char** argv) {
 
     // 8. Frame generation through R.U.S.E.'s hand-over (frame_generation.hpp's Install and present event need ReShade:
     // their state set here, the present's request made as OnReshadePresent makes it).
-    if (upscaler == "dlss") {
+    if (upscaler == "dlss" && !anti_aliasing_alone) {
       namespace generation = twattila::frame_generation;
       auto& generation_state = generation::internal::state;
       auto& helper = twattila::dlaa_bridge::bridge;
@@ -2047,8 +2447,8 @@ int main(int argc, char** argv) {
       generation::Update({.multiplier = 2});
       RECT frame_rect = {0, 0, static_cast<LONG>(WIDTH), static_cast<LONG>(HEIGHT)};
       AdjustWindowRect(&frame_rect, WS_OVERLAPPEDWINDOW, FALSE);
-      // Topmost while it runs: covered by another window, DLSS-G presents no generated frames. The frame-sized client area
-      // over the screen's origin (its frame off the screen's edges).
+      // Topmost while it runs, and asked to the front: DLSS-G generates only for the window in front (header, 8). The
+      // frame-sized client area over the screen's origin (its frame off the screen's edges).
       SetWindowPos(devices.window, HWND_TOPMOST, frame_rect.left, frame_rect.top, frame_rect.right - frame_rect.left, frame_rect.bottom - frame_rect.top,
                    SWP_NOACTIVATE);
       ShowWindow(devices.window, SW_SHOW);
@@ -2068,6 +2468,7 @@ int main(int argc, char** argv) {
       int requests = 0;
       int presented = 0;
       int refused = 0;  // after the first presented
+      int front_frames = 0;  // presents in a row with this process's window in front
       for (int frame = 0; frame < 300; ++frame) {
         MSG message;
         while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
@@ -2117,9 +2518,12 @@ int main(int argc, char** argv) {
         } else if (presented > 0) {
           ++refused;
         }
+        DWORD front_process = 0;
+        GetWindowThreadProcessId(GetForegroundWindow(), &front_process);
+        front_frames = (front_process == GetCurrentProcessId()) ? (front_frames + 1) : 0;
         if (frame % 60 == 59) {
-          std::printf("FG frame %d: %u shown a rendered frame; %s\n", frame + 1, twattila::dlaa_bridge::FrameGenerationPresented() & 0xFFu,
-                      twattila::dlaa_bridge::FrameGenerationStatus().c_str());
+          std::printf("FG frame %d: %u shown a rendered frame%s; %s\n", frame + 1, twattila::dlaa_bridge::FrameGenerationPresented() & 0xFFu,
+                      (front_frames > 0) ? "" : " (this window not in front: DLSS-G off)", twattila::dlaa_bridge::FrameGenerationStatus().c_str());
         }
         Sleep(16);
       }
@@ -2160,8 +2564,14 @@ int main(int argc, char** argv) {
       CHECK(ready_frames >= 298);
       CHECK(requests >= 298 && presented >= 280 && refused == 0);
       CHECK(!twattila::dlaa_bridge::FrameGenerationFailed());
+      if (front_frames >= 60) {
+        CHECK((twattila::dlaa_bridge::FrameGenerationPresented() & 0xFFu) == 2u);
+      } else {
+        std::printf("FG: 2 a rendered frame not judged: this window wasn't in front\n");
+      }
       CHECK(worst_code <= 2.0);
-      CHECK(std::abs(inputs.near_plane - 5000.0) < 5.0 && std::abs(inputs.far_plane / 5e7 - 1.0) < 0.05);
+      // In metres, as the rays' camera (bridge.hpp HELPER_METRES).
+      CHECK(std::abs(inputs.near_plane - 50.0) < 0.05 && std::abs(inputs.far_plane / 5e5 - 1.0) < 0.05);
       CHECK(forward_error < 1e-3);
       generation::Update({});
       SetWindowPos(devices.window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -2321,6 +2731,10 @@ int main(int argc, char** argv) {
       // mask's copy (the game's shadow-map term: 0.5 everywhere), the trace point at the main pass's clear, the bloom's
       // anti-aliasing (the bridge ready, the rays' inputs then); true when the rays traced it.
       std::vector<Ground> tiles;
+      double depth_scale_error = 0;    // the traces' requests: | |clip w's row| - 1 |, their jitter against the drawn one
+      double jitter_error = 0;         // (pixels), and the same without the request's words
+      double jitter_error_without = 1;
+      double ahead_error = 0;  // the view depth of a point 50 m ahead, metres
       std::array<float, 16> drawn = VIEW_PROJECTION;  // the pre-pass's camera as drawn (OnDraw's jitter)
       const auto play_frame = [&] {
         bridge::OnPresent(host);
@@ -2364,6 +2778,25 @@ int main(int argc, char** argv) {
                                                reshade::api::filter_mode::min_mag_mip_linear);
         // The trace point: the main pass's clear of the pre-pass's depth.
         ruse::ray_tracing::OnClearDepthStencilView(&command_list, {prepass_depth}, &far_depth, nullptr, 0, nullptr);
+        if (const auto* request = twattila::dlaa_bridge::bridge.shared; request != nullptr && rays.visibility_frame == state.frame) {
+          const float* camera = request->rt_view_projection;
+          const auto along_view = [&](int row) {
+            return (static_cast<double>(camera[row * 4]) * camera[12]) + (static_cast<double>(camera[(row * 4) + 1]) * camera[13])
+                   + (static_cast<double>(camera[(row * 4) + 2]) * camera[14]);
+          };
+          const std::array<double, 2> held = {along_view(0) * 0.5 * WIDTH, along_view(1) * -0.5 * HEIGHT};
+          const std::array<float, 2> jitter = bridge::DrawnJitter();
+          CHECK((request->rt_scene_flags & twattila::dlaa_bridge::RT_SCENE_JITTER) != 0);
+          depth_scale_error = std::max(depth_scale_error, std::abs(std::sqrt(along_view(3)) - 1));
+          double ahead = camera[15];
+          std::array<double, 16> view_projection = {};
+          std::array<double, 3> eye = {};
+          CHECK(bridge::CurrentCamera(&view_projection, &eye));
+          for (int axis = 0; axis < 3; ++axis) ahead += camera[12 + axis] * ((eye[axis] + (5000.0 * view_projection[12 + axis])) * 0.01);
+          ahead_error = std::max(ahead_error, std::abs(ahead - 50));
+          jitter_error = std::max({jitter_error, std::abs(held[0] + request->jitter_x - jitter[0]), std::abs(held[1] + request->jitter_y - jitter[1])});
+          jitter_error_without = std::min({jitter_error_without, std::abs(held[0] - jitter[0]), std::abs(held[1] - jitter[1])});
+        }
         host->SetDepthStencilSurface(nullptr);
         host->BeginScene();
         {
@@ -2402,14 +2835,16 @@ int main(int argc, char** argv) {
             }
           }
           count.lit_red /= static_cast<double>(std::max<size_t>(lit, 1));
-          // The objects' s15: x the visibility, alpha 1 where they take it (the rays' umbra; everywhere when replacing).
+          // The objects' s15: the game's factor x alpha + x (the rays' umbra alone; when replacing the rays x the factor).
           const std::vector<uint8_t> objects = ReadHost(host, rays.object_visibility.host_surface.Get(), 8);
           for (size_t index = 0; index < expected.size(); ++index) {
-            const float sun = Half(objects, index * 4);
-            const float taken = Half(objects, (index * 4) + 3);
-            const bool want = count.replaced || sun < ruse::ray_tracing::OBJECT_BLOCKED;
-            if (taken != (want ? 1.f : 0.f)) ++count.object_alpha_wrong;
-            if (expected[index] == 0 && taken == 1.f) ++count.object_shadowed;
+            const float added = Half(objects, index * 4);
+            const float kept = Half(objects, (index * 4) + 3);
+            const bool right = count.replaced ? (added == 0.f && kept >= 0.f && kept <= 1.f)
+                                              : ((added == 0.f && kept == 1.f) || (kept == 0.f && added < ruse::ray_tracing::OBJECT_BLOCKED));
+            if (!right) ++count.object_alpha_wrong;
+            // The factor of an object the game's maps leave lit.
+            if (expected[index] == 0 && kept + added < ruse::ray_tracing::OBJECT_BLOCKED) ++count.object_shadowed;
           }
           if (traced.empty()) {
             // The rays' start positions (the helper's, metres) against the CPU's ground hits at D3D9's pixel centres in the
@@ -2460,10 +2895,14 @@ int main(int argc, char** argv) {
                     count.object_shadowed);
       }
       CHECK(traced.size() == 24 && expected_shadowed > 100 * SCENE_AREA && expected_lit > 1000 * SCENE_AREA);
+      std::printf("  the requests as NRD reads them: clip w's row off a unit by %.5f at most, the jitter by %.5f pixels at most (without the "
+                  "request's words by %.3f at least), a point 50 m ahead by %.4f m\n",
+                  depth_scale_error, jitter_error, jitter_error_without, ahead_error);
+      CHECK(depth_scale_error < 0.005 && jitter_error < 0.001 && jitter_error_without > 0.4 && ahead_error < 0.1);
       for (const Count& count : traced) {
         CHECK(count.shadowed_right * 10 >= expected_shadowed * 9 && count.lit_right * 100 >= expected_lit * 99);
-        // Lit: the game's 0.5 kept, or the rays' 1 in its place.
-        CHECK(std::abs(count.lit_red - (count.replaced ? 255.0 : 128.0)) < 2.0);
+        // Lit: the game's 0.5 (replacing: the maps' forests, times the rays' 1).
+        CHECK(std::abs(count.lit_red - 128.0) < 2.0);
         CHECK(count.object_alpha_wrong == 0 && count.object_shadowed * 10 >= expected_shadowed * 9);
       }
 
@@ -2511,6 +2950,7 @@ int main(int argc, char** argv) {
                   step_ms(steps.trace), step_ms(steps.proxy_wait), step_ms(steps.evaluate),
                   step_ms(twattila::dlaa_bridge::bridge.answer_ticks - answer_ticks));
       CHECK(bench_traced == BENCH_FRAMES && steps.frames >= BENCH_FRAMES - 1);
+      CHECK(twattila::rt_scene::Status().find("NRD SIGMA") != std::string::npos);
       tiles.clear();
       rays = ruse::ray_tracing::State{};
       replay.enabled = false;
@@ -2521,6 +2961,110 @@ int main(int argc, char** argv) {
       replay.constants.clear();
       state.ray_tracing = false;
       twattila::rt_scene::Update({});
+
+      // 12c. What the rays' scene takes of the game's draws: only solid ones, each with its camera rows (c192 after a skinned
+      // draw's bones, c4, c0) moved into this frame's camera and every other constant the game's; a rigid draw keeps its
+      // place when only constants its position doesn't read change (0x134D3279: the sun's matrix in c0-c3).
+      {
+        const Matrix last_camera = {1.2, 0, 0, 3, 0, 1.9, 0, -2, 0, 0, 1.0001, -1, 0, 0, 1, 40};
+        const double turn = 0.035;
+        const Matrix this_camera = Multiply(last_camera, {std::cos(turn), 0, std::sin(turn), 1.5, 0, 1, 0, -0.75, -std::sin(turn), 0, std::cos(turn), 2, 0, 0, 0, 1});
+        const std::array<float, 16> last_inverse = ToFloat(Inverse(last_camera));
+        const Matrix model = {0.8, -0.6, 0, 12, 0.6, 0.8, 0, -7, 0, 0, 1, 5, 0, 0, 0, 1};
+        const std::array<float, 16> drawn_rows = ToFloat(Multiply(last_camera, model));
+        const Matrix wanted_rows = Multiply(this_camera, model);
+        constexpr uint64_t SKINNED_DECLARATION = 0xDEC2;
+        constexpr uint64_t SKINNED_VERTICES = 0xB0F5;
+        const std::array<reshade::api::input_element, 2> skinned_elements = {{
+            {.semantic = "POSITION", .semantic_index = 0, .format = reshade::api::format::r32g32b32_float},
+            {.semantic = "BLENDINDICES", .semantic_index = 0, .format = reshade::api::format::r8g8b8a8_uint, .offset = 12},
+        }};
+        const reshade::api::pipeline_subobject skinned_input = {.type = reshade::api::pipeline_subobject_type::input_layout, .count = 2,
+                                                                .data = const_cast<reshade::api::input_element*>(skinned_elements.data())};
+        ruse::replay::OnInitPipeline(&game_device, {}, 1, &skinned_input, {SKINNED_DECLARATION});
+        mirror(SKINNED_VERTICES, std::vector<uint8_t>(4 * 16));
+        rays = ruse::ray_tracing::State{};
+        replay.enabled = true;
+        replay.rays = true;
+        replay.streams = {SKINNED_VERTICES};
+        replay.offsets = {};
+        replay.strides = {16};
+        replay.index_buffer = INDICES;
+        replay.index_offset = 0;
+        replay.index_size = 2;
+        const auto shader_of = [](uint32_t hash) {
+          const auto found = std::ranges::lower_bound(ruse::replay::SHADERS, hash, {}, &ruse::replay::ReplayShader::hash);
+          return (found != ruse::replay::SHADERS.end() && found->hash == hash) ? &*found : nullptr;
+        };
+        using reshade::api::dynamic_state;
+        const auto set_states = [&](std::array<uint32_t, 5> values) {
+          constexpr std::array<dynamic_state, 5> STATES = {dynamic_state::primitive_topology, dynamic_state::blend_enable, dynamic_state::depth_enable,
+                                                           dynamic_state::depth_write_mask, dynamic_state::render_target_write_mask};
+          ruse::replay::OnBindPipelineStates(&command_list, STATES.size(), STATES.data(), values.data());
+        };
+        constexpr uint32_t TRIANGLES = static_cast<uint32_t>(reshade::api::primitive_topology::triangle_list);
+        constexpr std::array<uint32_t, 5> SOLID = {TRIANGLES, 0, 1, 1, 0xF};
+        for (const auto [hash, camera] : {std::pair{0x1992D6A0u, 192}, std::pair{0x134D3279u, 4}, std::pair{0x0C9E1A84u, 0}}) {
+          const ruse::replay::ReplayShader* shader = shader_of(hash);
+          REQUIRE(shader != nullptr);
+          replay.declaration = (camera == 192) ? SKINNED_DECLARATION : DECLARATION;
+          std::array<float, 1024> constants = {};
+          for (size_t index = 0; index < constants.size(); ++index) constants[index] = 0.25f + (0.001f * static_cast<float>(index));
+          std::ranges::copy(drawn_rows, constants.begin() + (camera * 4));
+          for (int frame = 0; frame < 2; ++frame) {
+            if (camera == 4) constants[1] += 0.125f;  // the sun's matrix changes from frame to frame
+            bridge::OnPushConstants(2, 0, static_cast<uint32_t>(constants.size()), constants.data());
+            // Blended, not depth-tested, not depth-written, no colour: none of them recorded; then the solid one.
+            for (const std::array<uint32_t, 5>& states : {std::array<uint32_t, 5>{TRIANGLES, 1, 1, 1, 0xF}, {TRIANGLES, 0, 0, 1, 0xF}, {TRIANGLES, 0, 1, 0, 0xF},
+                                                          {TRIANGLES, 0, 1, 1, 0}}) {
+              set_states(states);
+              ruse::replay::Record(shader, 6, 0, 0);
+              CHECK(replay.draws.empty());
+            }
+            set_states(SOLID);
+            ruse::replay::Record(shader, 6, 0, 0);
+            CHECK(replay.draws.size() == 1 && replay.counts.see_through == 4);
+            ruse::replay::Replay(last_inverse);
+          }
+          CHECK(replay.previous.size() == 1 && replay.previous[0].placed == (camera != 192));
+          std::array<double, 16> now = {};
+          std::ranges::copy(this_camera, now.begin());
+          ruse::replay::CaptureScene(&proxy_list, now);
+          D3D11_BUFFER_DESC desc = {};
+          replay.game_constants->GetDesc(&desc);
+          desc.Usage = D3D11_USAGE_STAGING;
+          desc.BindFlags = 0;
+          desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+          ComPtr<ID3D11Buffer> staging;
+          REQUIRE(SUCCEEDED(devices.proxy->CreateBuffer(&desc, nullptr, staging.GetAddressOf())));
+          devices.context->CopyResource(staging.Get(), replay.game_constants.Get());
+          D3D11_MAPPED_SUBRESOURCE mapped = {};
+          REQUIRE(SUCCEEDED(devices.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+          std::array<float, 1024> captured = {};
+          std::memcpy(captured.data(), mapped.pData, sizeof(captured));
+          devices.context->Unmap(staging.Get(), 0);
+          double worst_row = 0;
+          size_t changed = 0;
+          for (int row = 0; row < 4; ++row) {
+            double length = 0;
+            for (int column = 0; column < 4; ++column) length = std::max(length, std::abs(wanted_rows[(row * 4) + column]));
+            for (int column = 0; column < 4; ++column) {
+              worst_row = std::max(worst_row, std::abs(captured[((camera + row) * 4) + column] - wanted_rows[(row * 4) + column]) / length);
+            }
+          }
+          for (size_t index = 0; index < shader->registers * 4u; ++index) {
+            if (index / 4 >= static_cast<size_t>(camera) && index / 4 < static_cast<size_t>(camera) + 4) continue;
+            if (captured[index] != constants[index]) ++changed;
+          }
+          std::printf("Rays' scene, 0x%08X (camera at c%d): its rows in this frame's camera off by %.1e, %zu other constants changed\n", hash, camera,
+                      worst_row, changed);
+          CHECK(worst_row < 1e-5 && changed == 0);
+        }
+        rays = ruse::ray_tracing::State{};
+        replay.enabled = false;
+        replay.rays = false;
+        replay.previous.clear();
+      }
     }
     state = bridge::State{};
     twattila::dlaa_bridge::Shutdown();

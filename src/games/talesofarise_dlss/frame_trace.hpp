@@ -115,7 +115,8 @@ inline ID3D11DeviceContext* NativeContext(reshade::api::command_list* cmd_list) 
 
 inline void Append(std::string line) {
   const std::lock_guard lock(state.mutex);
-  if (state.lines++ >= MAX_LINES) return;
+  if (state.lines >= MAX_LINES) return;
+  ++state.lines;
   state.text += line;
   state.text += '\n';
 }

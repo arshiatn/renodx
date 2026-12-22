@@ -1,7 +1,8 @@
 """Parity check: for every Total War game, what of Attila's package it still lacks (the Nothing dropped rule's gate).
 
 Per game, four sources against one ledger:
-  page rows   the game's page dump against Attila's (rows by key, as the maintainer's page_dump/games_compare.py reads them):
+  page rows   the game's page dump against Attila 64's (--reference; the 32-bit Attila's page is frozen since v2.5.7 and lacks
+              every row added since; rows by key, as the maintainer's page_dump/games_compare.py reads them):
               keys only in Attila (each needs a ledger line) and keys only in the game (rows that should go back to Attila:
               the Two ways rule; listed, not open)
   casters     caster_census.py --whole-dump over the game's decompiler dump: every NOT HELD vertex shader needs a ledger line
@@ -24,12 +25,18 @@ usage:
   python -I parity_check.py --tools <maintainer's tools/tw folder> --tree <repo checkout> [--games a th r2 t w w1 w2 p rr s2 | d1 d2 ru ry ta exr]
                             [--dump-tag <tag>] [--tag <tag>] [--bin <folder holding cmd_Decompiler-1.3.16>]
                             [--scale <letter>=<scale census .tsv> ...] [--fxc <fxc.exe>] [--out <report.txt>]
+                            [--reference a64 | a64r | a] [--more <letter>=<cso folder> ...]
 
   --dump-tag  take the existing page dumps <tools>/page_dump/page_<letter>_<tag>.txt instead of building them
   --tag       build them with <tools>/page_dump/dump_any.py <letter> <tag> <tree> (default tag: parity; Ryse with --helper, a dump
               taken by --dump-tag must be one too); one compile at a time
+  --reference Attila's page to hold the others to: a64 (default), a64r (the engine plugin ready), a (32-bit, final)
+  --more      caster_census.py's --more for one game: a pack its dump skipped (r2, rr)
   --bin       default <tree>/bin (a worktree links it into the main checkout)
   --scale     print the BUG rows of a cached scale census table (scale_census.py --tsv); replays are not built here
+
+A page dump that is cut (fewer rows than its header says, no buttons section, no line end, or no first-start section where the
+reference has one) is refused: the game's page line stays open.
 
 Limits: static. A key in both pages counts as had, whatever the row does (games_compare's defaults and preset values are not
 compared here); a row of another name doing Attila's job needs its HAVE line. The census's own limits hold (its family and
@@ -101,6 +108,27 @@ def read_rows(path):
     return rows
 
 
+def why_cut(path, reference=None):
+    """'' for a whole page dump, else what it lacks (Shogun 2's crashed in its buttons section and was read as whole)."""
+    text = open(path, encoding='utf-8', errors='replace').read()
+    want = got = 0
+    sections = []
+    for line in text.split('\n'):
+        header = re.match(r'== (\w+)(?: (\d+))?', line)
+        if header:
+            sections.append(header.group(1))
+            want += int(header.group(2) or 0) if header.group(1) == 'rows' else 0
+        elif sections and sections[-1] == 'rows' and '\tkey=' in line:
+            got += 1
+    if want != got:
+        return f'{got} of {want} rows'
+    if not text.endswith('\n') or 'buttons' not in sections:
+        return 'ends early'
+    if reference and 'first' not in sections and re.search(r'^== first ', open(reference, encoding='utf-8', errors='replace').read(), re.M):
+        return 'no first-start section'
+    return ''
+
+
 def read_ledger(path):
     lines = []
     for number, line in enumerate(open(path, encoding='utf-8') if os.path.exists(path) else [], 1):
@@ -132,12 +160,16 @@ def census(args, letter, tools):
     cmd = [sys.executable, '-I', os.path.join(HERE, 'caster_census.py'), '--whole-dump', '--dump', dump, '--cache',
            os.path.join(tools, 'parity', 'asm', letter), '--addon', os.path.join(args.tree, 'src', 'games', folder, 'addon.cpp'),
            '--out', out]
+    for entry in args.more:
+        game, _, more = entry.partition('=')
+        if game == letter:
+            cmd += ['--more', more]
     if args.fxc:
         cmd += ['--fxc', args.fxc]
     while os.path.exists(os.path.join(tools, 'quiet_run.lock')):  # a game run measuring CPU frame times: no long job meanwhile
         print('quiet_run.lock: waiting', file=sys.stderr, flush=True)
         time.sleep(120)
-    result =subprocess.run(cmd, capture_output=True, text=True, errors='replace')
+    result = subprocess.run(cmd, capture_output=True, text=True, errors='replace')
     if result.returncode != 0 or not os.path.exists(out):
         return None, 'caster_census.py failed: ' + (result.stderr.strip().splitlines() or ['?'])[-1]
     verdicts = {}
@@ -157,6 +189,9 @@ def page_dump(args, letter, tools):
             return None, 'dump_any.py failed: ' + ' / '.join((result.stdout + result.stderr).strip().splitlines()[-3:])
     if not os.path.exists(path):
         return None, f'no page dump {path}'
+    reference = os.path.join(tools, 'page_dump', f'page_{args.reference}_{args.dump_tag or args.tag}.txt')
+    if cut := why_cut(path, reference if letter != args.reference else None):
+        return None, f'{path} is cut: {cut}'
     return read_rows(path), path
 
 
@@ -241,6 +276,8 @@ def check_game(args, letter, tools, attila_rows, out):
         verdicts = {}
     else:
         head.append('casters: ' + summary)
+        with open(os.path.join(tools, 'parity', f'census_{letter}.txt'), encoding='utf-8') as table:
+            opened += [f'(casters)\t{line.strip()}' for line in table if line.startswith('INPUT GAP')] if verdicts else []
     for vs, row in sorted(verdicts.items()):
         if row['verdict'] != 'NOT HELD':
             continue
@@ -304,13 +341,15 @@ def main():
     parser.add_argument('--bin')
     parser.add_argument('--scale', action='append', default=[])
     parser.add_argument('--fxc')
+    parser.add_argument('--reference', choices=('a64', 'a64r', 'a'), default='a64')
+    parser.add_argument('--more', action='append', default=[])
     parser.add_argument('--out')
     args = parser.parse_args()
     args.tree = os.path.abspath(args.tree)
     args.bin = args.bin or os.path.join(args.tree, 'bin')
     tools = os.path.abspath(args.tools)
     os.makedirs(os.path.join(tools, 'parity'), exist_ok=True)
-    attila_rows, where = page_dump(args, 'a', tools)
+    attila_rows, where = page_dump(args, args.reference, tools)
     if attila_rows is None:
         sys.exit(f"Attila's page dump: {where}")
     out = [f'Parity check: tree {args.tree}, Attila page {os.path.basename(where)} ({len(attila_rows)} keys)', '']

@@ -42,6 +42,7 @@ struct LumaLastSum {
   ID3D11Device* device = nullptr;  // its buffer's (compared only)
   Microsoft::WRL::ComPtr<ID3D11Buffer> sum;
   Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
+  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> game_view;  // the game's t1 while ours is bound (BindLastSum)
   bool logged = false;
 };
 static LumaLastSum luma_last_sum;
@@ -140,14 +141,20 @@ inline void OnClear(reshade::api::command_list* cmd_list) {
   }
 }
 
-// Around our compute_luma_stats (row on): last frame's sum bound at its t1 (nothing there in ATN's traces), unbound after.
+// Around our compute_luma_stats (row on): last frame's sum bound at its t1 (nothing there in ATN's traces), the game's own
+// put back after.
 inline void BindLastSum(reshade::api::command_list* cmd_list, bool bind) {
   auto* native = twattila::rt_scene::internal::NativeContext(cmd_list);
   if (native == nullptr) return;
   auto& state = internal::luma_last_sum;
-  const std::shared_lock lock(state.mutex);
-  ID3D11ShaderResourceView* view = bind ? state.view.Get() : nullptr;
-  native->CSSetShaderResources(1, 1, &view);  // t1: t_luma_last_sum
+  const std::unique_lock lock(state.mutex);
+  if (bind) {
+    native->CSGetShaderResources(1, 1, state.game_view.ReleaseAndGetAddressOf());
+    native->CSSetShaderResources(1, 1, state.view.GetAddressOf());  // t1: t_luma_last_sum
+  } else {
+    native->CSSetShaderResources(1, 1, state.game_view.GetAddressOf());
+    state.game_view.Reset();
+  }
 }
 
 // Their buffer's and shaders' device (nullptr: the addon's end, DetachAddon).
@@ -159,6 +166,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
     const std::unique_lock lock(state.mutex);
     if (device == nullptr || state.device == native_device) {
       state.view.Reset();
+      state.game_view.Reset();
       state.sum.Reset();
       state.device = nullptr;
     }

@@ -7,8 +7,8 @@
 // 3. Troy's Graphics 2 of 2 rows as ConfigureAddon builds them (Attila's tests in ATTILA_TESTS, then MoreTests()): every
 //    engine value found, none read at the game's start (no at-start thread).
 // 4. Shadow Map Size (src/games/twtroy/shadow_map.hpp): its pattern names the shadow table at RVA 0x2e81920, the top row
-//    (quality 4) 4 cascades, 6144, 3072 and the row below 4096; Set writes the size and half of it there (the row below
-//    unchanged), Uninstall the game's bytes back. CONTROL: Pharaoh's pattern (twpharaohdynasties/shadow_map.hpp) finds nothing.
+//    (quality 4) 4 cascades, 6144, 3072 and the row below 4096; Set writes the size and half of it to both (nothing else),
+//    Uninstall the game's bytes back. CONTROL: Pharaoh's pattern (twpharaohdynasties/shadow_map.hpp) finds nothing.
 //    Two Shadow Cascades Under Rays: the split distances table (RVA 0x2e81970, both readers' pattern) and the lowest row (2,
 //    1024, 1024); on, the top row 2 cascades with the tile the size, its battle and campaign split rows quality 1's, nothing
 //    else; off and Uninstall the game's bytes; CONTROL the lowest row 3 cascades: the size alone.
@@ -197,22 +197,27 @@ int main(int argc, char** argv) {
   shadow::rows = rows;
   shadow::splits = splits;
   std::memcpy(shadow::original.data(), top, shadow::original.size());
+  std::memcpy(shadow::original_high.data(), top - 16, shadow::original_high.size());
   std::memcpy(shadow::original_splits.data(), splits + (4 * 16), 16);
   std::memcpy(shadow::original_splits.data() + 16, splits + (9 * 16), 16);
-  // Off: the size alone, as before the row.
+  const auto in_sizes = [](size_t index) { return index >= 3 * 16 && index < 5 * 16 && index % 16 < 12; };
+  // Off: the size alone, at the two highest qualities.
   twtroy::shadow_map::Set(16384, false);
   CHECK(read_ints(top, 3) == (std::vector<uint32_t>{4, 16384, 8192}));
-  CHECK(read_ints(top - 16, 3) == (std::vector<uint32_t>{4, 4096, 2048}));
+  CHECK(read_ints(top - 16, 4) == (std::vector<uint32_t>{4, 16384, 8192, 0x3F800000}));
+  for (const size_t index : changed(rows, game_rows)) CHECK(in_sizes(index));
   CHECK(changed(splits, game_splits).empty());
-  // On: the top row 2 cascades with the tile the size; its split rows quality 1's; nothing else.
+  // On: the top row 2 cascades with the tile the size; its split rows quality 1's; the row below keeps its 4 cascades.
   twtroy::shadow_map::Set(16384, true);
   CHECK(read_ints(top, 3) == (std::vector<uint32_t>{2, 16384, 16384}));
+  CHECK(read_ints(top - 16, 3) == (std::vector<uint32_t>{4, 16384, 8192}));
   CHECK((read_floats(splits + (4 * 16)) == std::array<float, 4>{30.f, 120.f, 160.f, 160.f}));
   CHECK((read_floats(splits + (9 * 16)) == std::array<float, 4>{6.f, 11.f, 11.f, 11.f}));
-  for (const size_t index : changed(rows, game_rows)) CHECK(index >= 4 * 16 && index < 4 * 16 + 12);
+  for (const size_t index : changed(rows, game_rows)) CHECK(in_sizes(index));
   for (const size_t index : changed(splits, game_splits)) CHECK((index >= 4 * 16 && index < 5 * 16) || (index >= 9 * 16 && index < 10 * 16));
   twtroy::shadow_map::Set(0, true);
   CHECK(read_ints(top, 3) == (std::vector<uint32_t>{2, 6144, 6144}));
+  CHECK(read_ints(top - 16, 3) == (std::vector<uint32_t>{4, 4096, 2048}));
   // Off again, and Uninstall: the game's bytes.
   twtroy::shadow_map::Set(0, false);
   CHECK(changed(rows, game_rows).empty() && changed(splits, game_splits).empty());
@@ -231,7 +236,7 @@ int main(int argc, char** argv) {
   std::memcpy(rows + 16, lowest_count.data(), 4);
   CHECK(changed(rows, game_rows).empty());
   std::printf("4. Shadow Map Size: the sizes table at RVA 0x%zx (top row 4, 6144, 3072; the lowest 2, 1024, 1024); off: 16384 written "
-              "as 16384 / 8192, the row below and the split distances unchanged. Two cascades: the top row 2, 16384, 16384 (the game's "
+              "as 16384 / 8192 there and in the row below, the split distances unchanged. Two cascades: the top row 2, 16384, 16384 (the game's "
               "size: 2, 6144, 6144), its split rows (RVA 0x%zx, both readers) quality 1's (battle 30 / 120 m, campaign 6 / 11), nothing "
               "else; back: the game's bytes; CONTROL the lowest row 3 cascades: the size alone\n",
               static_cast<size_t>(rows - base), static_cast<size_t>(splits - base));

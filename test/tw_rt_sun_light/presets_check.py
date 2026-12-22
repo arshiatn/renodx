@@ -5,14 +5,19 @@
 # library's defaults, then the assignments of the preset's case in their order, then FullSample's rounding (or, for RTXPT's
 # IntroSample, its settings struct on top). RTXPT is read with the library it is built with, not with FullSample's newer one.
 # A field of the library's parameters that DiPreset does not hold and that is not listed below as no value of a set fails too.
-# Must fail: one field of Unbiased taken from Medium, for every field they differ in; each field of DiPreset in turn unknown.
+# TORCHES_ONLY: Unbiased but for its five fields, each from where it says. The history forms: FullSample's and RTX Remix's text.
+# rt_di_settings.hpp's bits: the shaders' own (rt_di_surface.hlsli).
+# Must fail: one field of Unbiased taken from Medium, for every field they differ in; each field of DiPreset in turn unknown;
+# each field of a form from the form beside it.
 # python -I presets_check.py <FullSample folder> <RTXDI-Library folder> <RTXPT folder> <RTXPT's RTXDI-Library folder, a git clone>
+#   <dxvk-remix folder>
 import re
 import subprocess
 import sys
 from pathlib import Path
 
-HEADER = Path(__file__).resolve().parents[2] / "src/games/twattila/dlaa_helper/rt_di_presets.hpp"
+HELPER = Path(__file__).resolve().parents[2] / "src/games/twattila/dlaa_helper"
+HEADER = HELPER / "rt_di_presets.hpp"
 PARTS = {"initial": "RTXDI_DIInitialSamplingParameters", "temporal": "RTXDI_DITemporalResamplingParameters",
          "boiling": "RTXDI_BoilingFilterParameters", "spatial": "RTXDI_DISpatialResamplingParameters", "shading": "RTXDI_ShadingParameters"}
 NO_VALUE_OF_A_SET = {"temporal.uniformRandomNumber", "shading.enableDenoiserInputPacking"}
@@ -20,6 +25,7 @@ NO_VALUE_OF_A_SET = {"temporal.uniformRandomNumber", "shading.enableDenoiserInpu
 OLDER_LIBRARY = {"temporal.enableFallbackSampling": 0.0, "spatial.neighborOffsetSamplingMode": 0.0}
 LIBRARY_ENUMS = {"Uniform": 0, "Power_RIS": 1, "ReGIR_RIS": 2, "Off": 0, "Basic": 1, "Pairwise": 2, "Raytraced": 3,
                  "LowDiscrepancy": 0, "StratifiedLowDiscrepancy": 1, "ReSTIRDI_LocalLightSamplingMode_UNIFORM": 0}
+BOOST_BELOW_FORM = -1.0  # DiPreset's mark, no count
 OURS = {"torch_tries": "initial.numLocalLightSamples", "torch_pick": "initial.localLightSamplingMode",
         "light_triangle_tries": "triangles", "sun_tries": "initial.numInfiniteLightSamples", "sky_tries": "initial.numEnvironmentSamples",
         "surface_ray_tries": "initial.numBrdfSamples", "surface_ray_cutoff": "initial.brdfCutoff",
@@ -144,10 +150,39 @@ def intro_sample(rtxpt, library):
     return finish(values)
 
 
+def torches_only(unbiased, medium, rtxpt):
+    # RTXPT gives the spatial pass the temporal pass's length as its target.
+    assert "sparams.targetHistoryLength = g_RtxdiBridgeConst.restirDI.temporalResamplingParams.maxHistoryLength;" in (rtxpt / "Rtxpt/RTXDI/SpatialResampling.hlsl").read_text()
+    return {**unbiased, "sun_tries": 0.0, "sky_tries": 0.0, "surface_ray_tries": 0.0, "boost_below_history": BOOST_BELOW_FORM, "flicker_filter": medium["flicker_filter"]}
+
+
+def history_forms(unbiased, remix):
+    options = (remix / "src/dxvk/rtx_render/rtx_rtxdi_rayquery.h").read_text()
+    reuse = (remix / "src/dxvk/shaders/rtx/pass/rtxdi/rtxdi_temporal_reuse.comp.slang").read_text()
+    depth, floor = re.search(r"tparams\.depthThreshold = ([\d.]+) / max\(viewDirectionDotGeometryNormal, ([\d.]+)\);", reuse).groups()
+    assert float(floor) == 0.01  # rt_rtxdi_bridge.hlsli has it, the form only the threshold
+    # Its last scene is kept while Ray Reconstruction is off or its bounce light is ReSTIR GI's.
+    assert re.search(r"enablePreviousTLAS\(\) \{\s*return !isRayReconstructionEnabled\(\) \|\| useReSTIRGI\(\);", (remix / "src/dxvk/rtx_render/rtx_options.h").read_text())
+    kept = {"frames": float(re.search(r"uint32_t, maxHistoryLength, (\d+),", options).group(1)),
+            "normal_threshold": float(re.search(r"tparams\.normalThreshold = ([\d.]+);", reuse).group(1)), "depth_threshold": float(depth), "depth_over_cosine": 1.0,
+            "scene": 1.0, "drop_turned": number(re.search(r"bool, enableDiscardEnlargedPixels, (\w+),", options).group(1))}
+    return {"HISTORY_F20": {"frames": unbiased["history_frames"], "normal_threshold": unbiased["history_normal_threshold"],
+                            "depth_threshold": unbiased["history_depth_threshold"], "depth_over_cosine": 0.0, "scene": 1.0, "drop_turned": 0.0},
+            "HISTORY_F4": kept, "HISTORY_R": {**kept, "scene": 0.0}}
+
+
+def our_forms():
+    text = HEADER.read_text()
+    scenes = {"HistoryScene::THIS_FRAME": 0.0, "HistoryScene::LAST_FRAME": 1.0}
+    return {name: {field: number(value, scenes) for field, value in re.findall(r"\.(\w+) = ([\w:.]+),", body)}
+            for name, body in re.findall(r"constexpr DiHistoryForm (\w+) = \{(.*?)\n\};", text, re.S)}
+
+
 def ours():
     text = HEADER.read_text()
     enums = {f"{kind}::{name}": float(value) for kind, body in re.findall(r"enum class (\w+) : uint32_t \{(.*?)\};", text, re.S)
              for name, value in re.findall(r"(\w+) = (\d+)", body)}
+    enums["BOOST_BELOW_FORM"] = BOOST_BELOW_FORM
     fields = [line.split(";")[0].split()[-1] for line in re.search(r"struct DiPreset \{(.*?)\n\};", text, re.S).group(1).splitlines()
               if re.match(r"\s*[\w:]+ \w+;", line)]
     assert fields == list(OURS), "a field of DiPreset without its source"
@@ -159,21 +194,39 @@ def ours():
 
 
 def differences(mine, theirs):
-    return [f"{field}: ours {mine[field]:g}, NVIDIA's {theirs[field]:g}" for field in OURS if mine[field] != theirs[field]]
+    return [f"{field}: ours {mine[field]:g}, NVIDIA's {theirs[field]:g}" for field in theirs if mine[field] != theirs[field]]
 
 
-sample, library, rtxpt, rtxpt_library = (Path(argument) for argument in sys.argv[1:5])
+sample, library, rtxpt, rtxpt_library, remix = (Path(argument) for argument in sys.argv[1:6])
 pinned = subprocess.run(["git", "-C", str(rtxpt), "ls-tree", "HEAD", "External/Rtxdi"], capture_output=True, text=True, check=True).stdout.split()[2]
 found = subprocess.run(["git", "-C", str(rtxpt_library), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
 assert pinned == found, f"RTXPT is built with RTXDI-Library {pinned}, not {found}"
 nvidia = {"FULLSAMPLE_UNBIASED": full_sample(sample, library, "Unbiased"), "FULLSAMPLE_MEDIUM": full_sample(sample, library, "Medium"),
           "FULLSAMPLE_ULTRA": full_sample(sample, library, "Ultra"), "INTRO_STEP_8": intro_sample(rtxpt, rtxpt_library)}
+nvidia["TORCHES_ONLY"] = torches_only(nvidia["FULLSAMPLE_UNBIASED"], nvidia["FULLSAMPLE_MEDIUM"], rtxpt)
 mine = ours()
 failures = [] if mine.keys() == nvidia.keys() else ["the sets differ"]
 for name, theirs in nvidia.items():
     found = differences(mine[name], theirs)
     print(f"{'FAIL' if found else 'ok'} A-0 {name}: {len(OURS)} fields {'; '.join(found)}")
     failures += found
+forms, their_forms = our_forms(), history_forms(nvidia["FULLSAMPLE_UNBIASED"], remix)
+failures += [] if forms.keys() == their_forms.keys() else ["the forms differ"]
+for name, theirs in their_forms.items():
+    found = differences(forms[name], theirs) + [f"{field}: unknown" for field in forms[name].keys() - theirs.keys()]
+    print(f"{'FAIL' if found else 'ok'} A-0 {name}: {len(theirs)} fields {'; '.join(found)}")
+    failures += found
+swaps = [(name, beside, field) for name, beside in (("HISTORY_F4", "HISTORY_F20"), ("HISTORY_F20", "HISTORY_F4"), ("HISTORY_R", "HISTORY_F4"), ("HISTORY_F4", "HISTORY_R"))
+         for field in their_forms[name] if forms[name][field] != forms[beside][field]]
+unseen = [swap for swap in swaps if len(differences({**forms[swap[0]], swap[2]: forms[swap[1]][swap[2]]}, their_forms[swap[0]])) != 1]
+print(f"{'FAIL' if unseen or not swaps else 'ok'} planted: one field of a form from the form beside it, caught {len(swaps) - len(unseen)} of {len(swaps)}")
+failures += unseen if swaps else ["no form fault"]
+values = [{name: int(value) for name, value in re.findall(pattern, (HELPER / file).read_text())}
+          for file, pattern in (("rt_di_settings.hpp", r"constexpr uint32_t (DI_\w+) = (\d+);"), ("rt_di_surface.hlsli", r"static const uint (DI_\w+) = (\d+)u;"))]
+shared = values[0].keys() & values[1].keys()
+other = [name for name in shared if values[0][name] != values[1][name]] + ([] if {"DI_BIAS_SHIFT", "DI_NO_SPATIAL", "DI_NO_BOIL", "DI_LAST_SCENE"} <= shared else ["a bit is missing"])
+print(f"{'FAIL' if other else 'ok'} A-0 the bits of rt_di_settings.hpp in the shaders: {', '.join(sorted(shared))} {'; '.join(other)}; not in them yet: {', '.join(sorted(values[0].keys() - shared))}")
+failures += other
 for folder in (library, rtxpt_library):
     left_out = unknown(library_fields(folder), OURS.values())
     print(f"{'FAIL' if left_out else 'ok'} A-0 {folder.name}: every field of its parameters is known {'; '.join(left_out)}")

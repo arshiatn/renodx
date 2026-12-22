@@ -1,11 +1,11 @@
-// The application's copies between an upgraded texture and one of its own 8-bit, 10-bit or R11G11B10 ones on D3D11: out of
-// the upgraded one (a screenshot or thumbnail read on the CPU) and into it from a texture the CPU reads or writes. utils'
-// own handlers run as ReShade calls them (a false answer: the application's copy runs) on a WARP device. ReShade itself
-// stays out: it skips the Microsoft Basic Render Driver. Each read-back is held against the same picture drawn into a
+// The application's copies between an upgraded texture and one of its own 8-bit, 10-bit or R11G11B10 ones on D3D11: out
+// of the upgraded one (a screenshot or thumbnail read on the CPU) and into it from a texture the CPU reads or writes.
+// utils' own handlers run as ReShade calls them (a false answer: the application's copy runs) on the graphics card
+// (tw_device.hpp), without ReShade. Each read-back is held against the same picture drawn on the same device into a
 // texture of the original format and read back without utils, each copy into an upgraded texture against what a view of
-// the application's own texture shows after the same copy. Also: in-place rules leave a CPU-readable texture's format
-// alone (W20), and the application's resolve of an upgraded multisampled texture into one of its own formats leaves what
-// its own resolve would (W21). Exit code 0 when every check holds.
+// the application's own texture shows after the same copy: no check needs a second device. Also: in-place rules leave a
+// CPU-readable texture's format alone (W20), and the application's resolve of an upgraded multisampled texture into one
+// of its own formats leaves what its own resolve would (W21). Exit code 0 when every check holds.
 
 #include <windows.h>
 
@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "src/utils/resource_upgrade.hpp"
+#include "test/tw_device.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
 static std::vector<std::string> warnings;
@@ -235,7 +236,7 @@ struct Test {
 
   Test(D3D_FEATURE_LEVEL feature_level, bool debug_layer) {
     const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | (debug_layer ? D3D11_CREATE_DEVICE_DEBUG : 0u);
-    Require(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, &feature_level, 1u, D3D11_SDK_VERSION, &device.native, nullptr, &commands.native), "device");
+    Require(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, flags, &feature_level, 1u, D3D11_SDK_VERSION, &device.native, nullptr, &commands.native), "device");
     commands.owner = &device;
     if (debug_layer) {
       Require(device.native.As(&info_queue), "debug layer queue");
@@ -1731,6 +1732,31 @@ int main(int argc, char** argv) {
     resource::upgrade::Use(DLL_PROCESS_ATTACH);
     int failures = 0;
     UINT64 debug_messages = 0u;
+    // The shaders that resolve below feature level 10_1, one a sample count: each is byte for byte the one source of
+    // eight_bit_copy_shaders.h at its count. So 16 samples, which a card may not have (W21 skips them there), run the
+    // program the counts drawn below prove. CONTROL: the last sample read as the one before it.
+    for (const auto& [samples, stored] : resource::upgrade::eight_bit_copy_shaders::SAMPLE_MASK_PIXEL_SHADERS) {
+      const auto is_stored = [&](uint32_t last_sample) {
+        std::string source = "Texture2DMS<float4, " + std::to_string(samples) + "> t0 : register(t0);\n"
+                             "cbuffer b0 : register(b0) { uint sample_index; };\n"
+                             "float4 main(float4 position : SV_POSITION) : SV_TARGET {\n  switch (sample_index) {\n";
+        for (uint32_t index = 1u; index < samples; ++index) {
+          const uint32_t read = (index + 1u == samples ? last_sample : index);
+          source += "    case " + std::to_string(index) + ": return t0.Load(int2(position.xy), " + std::to_string(read) + ");\n";
+        }
+        source += "    default: return t0.Load(int2(position.xy), 0);\n  }\n}\n";
+        ComPtr<ID3DBlob> code;
+        Require(D3DCompile(source.data(), source.size(), nullptr, nullptr, nullptr, "main", "ps_4_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0u, &code, nullptr),
+                "sample shader");
+        ComPtr<ID3DBlob> stripped;
+        Require(D3DStripShader(code->GetBufferPointer(), code->GetBufferSize(), D3DCOMPILER_STRIP_REFLECTION_DATA | D3DCOMPILER_STRIP_DEBUG_INFO, &stripped),
+                "strip");
+        return stripped->GetBufferSize() == stored.size() && std::memcmp(stripped->GetBufferPointer(), stored.data(), stored.size()) == 0;
+      };
+      const bool holds = is_stored(samples - 1u) && !is_stored(samples - 2u);
+      std::printf("%s W21 the stored shader of %u samples is its source's bytes, the CONTROL's are not\n", holds ? "PASS" : "FAIL", samples);
+      failures += holds ? 0 : 1;
+    }
     for (const auto feature_level : {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0}) {
       std::printf("feature level 0x%x\n", static_cast<unsigned>(feature_level));
       Test test(feature_level, debug_layer);

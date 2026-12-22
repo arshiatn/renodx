@@ -152,6 +152,7 @@
 
 #include "src/games/twattila/dxbc.hpp"
 #include "dxbc_base.hpp"
+#include "../part_names.hpp"
 #include "../tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
@@ -1871,6 +1872,7 @@ int main(int argc, char** argv) {
   // RENODX_TW_TEST_PARTS=<digits>: those parts alone (0 the byte gate), a small run.
   char parts[16] = {};
   const bool chosen = GetEnvironmentVariableA("RENODX_TW_TEST_PARTS", parts, sizeof(parts)) != 0;
+  if (chosen) renodx_test::PartNames(parts, {"0", "1", "2", "3", "4", "5", "6"});
   const auto part = [&](char digit, const auto& run) {
     if (chosen && std::string_view(parts).find(digit) == std::string_view::npos) return;
     const auto from = std::chrono::steady_clock::now();

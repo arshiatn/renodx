@@ -389,7 +389,8 @@ static const uint REUSE_MAX_AGE = 30u;
 // (F-T1, PathTraceTexel), CONTROL_TEMPORAL_REBUILT_START (F-T1K, PathTraceTexel; these three, CONTROL_TEMPORAL_U58,
 // move this frame's origins from u86-u87 to u58 in every stem that writes or reads them: a whole control helper only,
 // never a single-stem lab swap, which would split the writer from its readers), CONTROL_F16_STORE_RAW (X11,
-// StoredHalf; rt_trace.cs_6_5.hlsl's too), CONTROL_NRD_CHOSEN_HIT (X23), CONTROL_N_DOT_V_CLAMP (X48, ViewFacingNormal),
+// StoredHalf; rt_trace.cs_6_5.hlsl's too and U6f's light volume's), CONTROL_NRD_CHOSEN_HIT (X23), CONTROL_N_DOT_V_CLAMP
+// (X48, ViewFacingNormal),
 // CONTROL_SURFACE_CUT_OUTS_CULLED (X10, rt_scene.hlsli TraceSurface and FirstSkyOpen),
 // CONTROL_VISIBILITY_ALPHA_TESTED (X09, rt_scene.hlsli SURFACE_OCCLUDED's callers here), CONTROL_SURFACE_LEAVES_CULLED
 // (rt_scene.hlsli LEAF_MICROMAPS: TRACE_SURFACE / SURFACE_OCCLUDED cull the leaves without their micromaps too),
@@ -435,9 +436,8 @@ static const float REUSE_RADIUS = 12.f;       // bounce texels
 #endif
 
 // The helper's own radiance cache [OURS: NVIDIA's form is SHaRC (NV: SHARC docs\Integration.md:1-3), which the SHaRC Radiance
-// Cache row runs for the Light Bounce (rt_sharc.hlsli). That row stays Experimental until SHaRC 1.8.3 passes the depth test
-// again (R-1950), and the reflections' variant of it hung the GPU at 4K, so this cache stays the default until then], and
-// the learned lighting below (LIGHT_FIT_*) [OURS: it stands in for a hit surface's own material and light, which the addon
+// Cache row runs for the Light Bounce and the reflections (rt_sharc_path.hlsli). That row is Experimental and off until its
+// pictures are judged in the game (R-2380), so this cache stays the default until then], and the learned lighting below (LIGHT_FIT_*) [OURS: it stands in for a hit surface's own material and light, which the addon
 // does not pass for surfaces nobody saw].
 static const uint CACHE_ENTRIES = 1u << 20;
 #if !defined(CACHE_PROBES)
@@ -1120,8 +1120,9 @@ float3 SunLit(float3 surface, float3 behind, float3 normal, float3 albedo, float
 }
 
 // Torch Light in Path-Traced GI (a paths request's LIGHTS_IN_PATHS): not in the reflections' builds, which never ask for
-// it (its light loops in their code cost them 0.02 ms at 4K with the row off).
-#if defined(REFLECT) || defined(REFLECT_RESERVOIR)
+// it (its light loops in their code cost them 0.02 ms at 4K with the row off), but for their SHaRC twins: a voxel holds the
+// torches' later light, so the hit's own is made fresh beside it [NV: dxvk-remix integrator_indirect.slangh:938-951].
+#if (defined(REFLECT) || defined(REFLECT_RESERVOIR)) && !defined(SHARC)
 #define TORCH_LIGHT_IN_PATHS false
 #else
 #define TORCH_LIGHT_IN_PATHS ((lights_in_bounce & LIGHTS_IN_PATHS) != 0u)
@@ -1380,16 +1381,14 @@ float3 SeenDiffuseLight(uint2 pixel, float3 world, float3 normal, float3 albedo,
   return light_leaving;
 }
 
-#if defined(SHARC)
-// A path hit's base colour: the screen's where it shows that face, else HitAlbedo's. SHaRC's update and its readers take the
-// same one.
+// A path hit's base colour: the screen's where it shows that face, else HitAlbedo's. SHaRC's update, its readers and the
+// reference take the same one.
 // [OURS until R-2386: NVIDIA reads the hit's own texture; the ray scene's records hold vertices and flags, no texture.]
 float3 HitColour(float3 hit, float3 hit_normal) {
   uint2 pixel;
   if ((path_flags & PATH_GUIDES) != 0u && SeenNow(hit, hit_normal, pixel)) return guide_albedo[pixel].rgb;
   return HitAlbedo(hit, hit_normal);
 }
-#endif
 
 // The light leaving a surface a ray met (false: nobody knows it): the screen's now where it shows that face, else (without
 // this frame's light) last frame's, else the radiance cache's at the face `hit_normal` turns to (SHaRC's instead in
@@ -2313,7 +2312,7 @@ float3 UnpackNormal16(uint packed) {
 }
 // G4's sqrt(W) half, to nearest (its square keeps W up to 4.29e9).
 uint PackWeight(float weight) {
-  return F32ToF16Nearest(sqrt(min(weight, 4.29e9f)));
+  return f32tof16(NearestHalf(float4(sqrt(min(weight, 4.29e9f)), 0.f, 0.f, 0.f)).x);
 }
 // G4's light: RGB9E5 (DXGI_FORMAT_R9G9B9E5_SHAREDEXP's layout, its rounding), 0 to 65408.
 uint PackRgb9e5(float3 light) {
@@ -2394,23 +2393,10 @@ void StoreReservoir(RWTexture2D<ReservoirPoint> samples, RWTexture2D<ReservoirDa
   data[texel] = uint2(PackRgb9e5(reservoir.light), PackNormal16(reservoir.hit_normal) | (PackNormal16(receiver_normal) << 16));
 #else
   samples[texel] = float4(reservoir.hit, reservoir.weight);
-  data[texel] = uint4(F32ToF16Nearest(reservoir.light.r) | (F32ToF16Nearest(reservoir.light.g) << 16),
-                      F32ToF16Nearest(reservoir.light.b) | (min((uint)reservoir.count, 65535u) << 16),
+  const uint3 light = f32tof16(NearestHalf(float4(reservoir.light, 0.f)).rgb);
+  data[texel] = uint4(light.r | (light.g << 16), light.b | (min((uint)reservoir.count, 65535u) << 16),
                       (dot(reservoir.hit_normal, reservoir.hit_normal) > 0.f) ? max(OctahedralEncode(reservoir.hit_normal), 1u) : 0u,
                       (dot(receiver_normal, receiver_normal) > 0.f) ? max(OctahedralEncode(receiver_normal), 1u) : 0u);
-#endif
-}
-
-// A running average's value as an f16 texture (R16F / RGBA16F) keeps it: the nearest half (X11), stored exactly. A
-// typed store of the float rounds toward zero on the 5090 (pdi5_ 11-26, testbin\scratch\pdi5_\f16store: typed R16_FLOAT
-// and R16G16B16A16_FLOAT, as f32tof16, D3D11.3 3.2.2), so each frame's lerp toward a steady value stopped short below
-// it: a dark bias of ~0.5-1 f16 ULP / blend share (fidelity rt_core.md B3). src: rt_scene.hlsli F32ToF16Nearest.
-// CONTROL_F16_STORE_RAW: today's plain store.
-float4 StoredHalf(float4 value) {
-#if defined(CONTROL_F16_STORE_RAW)
-  return value;
-#else
-  return f16tof32(uint4(F32ToF16Nearest(value.x), F32ToF16Nearest(value.y), F32ToF16Nearest(value.z), F32ToF16Nearest(value.w)));
 #endif
 }
 
@@ -2730,6 +2716,8 @@ void PathTraceTexel(uint2 id) {
     float first_distance;
     float3 first_normal;
 #if defined(SHARC)
+    // Roughness 1, a diffuse lobe's width [NV: SHARC AGENTS.md:541 "roughness or lobe width"]: RTX Remix's later diffuse bounces
+    // have it too, its first ray takes the surface's own (sharc_integrator_utilities.slangh:373, integrator_indirect.slangh:1509).
     path_start = ScreenCone(position.w, dot(normal, direction) / 3.14159265f, 1.f);
 #endif
 #if defined(GI_RTXDI)
@@ -3141,8 +3129,9 @@ void PathTraceTexel(uint2 id) {
   // Include\Rtxdi\GI\TemporalResampling.hlsli :181-209 (RAB_GetTemporalConservativeVisibility at :195 under
   // RTXDI_BIAS_CORRECTION_RAY_TRACED). deviation: the history's receiver is F-T1K's kept rays' start (surface_origins'
   // other set, the temporal shift's own start, as its comment says) in place of RTXDI's temporal surface. [OURS: the ray
-  // in this frame's scene (RTXDI's RAB_GetTemporalConservativeVisibility and PT's temporal inverse trace last frame's:
-  // we keep no previous TLAS (B6p waits DIa: not built); a mover's last-frame blocker is missed, this frame's taken.]
+  // in this frame's scene (RTXDI's RAB_GetTemporalConservativeVisibility asks last frame's; its path reuse asks this
+  // frame's, PT\HybridShift.hlsli:275, PT\TemporalResampling.hlsli:244): no previous TLAS is bound here (B6p waits DIa: not
+  // built); a mover's last-frame blocker is missed, this frame's taken.]
   // RTXDI GI's defaults arm (item 10) takes the same form with its Basic mode: no ray. R-1812 (UNIFIED_BIAS_BASIC, the
   // mode's default since 12-11): Basic for every history found, B6 adds the ray (RTXDI's own default for GI temporal,
   // Source\ReSTIRGI.cpp :38; the Basic form TemporalResampling.hlsli :182-210 and its comment at RtxdiParameters.h

@@ -19,5 +19,6 @@ $games = @()
 foreach ($game in @(@('attila', $Attila), @('thrones', $Thrones), @('rome2', $Rome2))) {
   if (Test-Path -LiteralPath $game[1]) { $games += $game } else { Write-Output "$($game[0]): not installed ($($game[1])), left out" }
 }
+if ($games.Count -eq 0) { throw 'NOTHING RAN: none of the games is installed' }
 & (Join-Path $testBuild 'graphics_hooks_patterns.exe') @games
 if ($LASTEXITCODE -ne 0) { throw 'Graphics hooks patterns test failed' }

@@ -2,8 +2,8 @@
  * Copyright (C) 2026 ArshiaTN
  * SPDX-License-Identifier: MIT
  *
- * The tests' adapter: the high-performance GPU, WARP only when a test needs it (warp = true, its reason at the call) or
- * when RENODX_TW_TEST_WARP=1 (run.ps1 -Warp; Warp()). Never a silent WARP fallback: no GPU = no adapter = the test fails.
+ * The tests' adapter: the high-performance GPU, never Microsoft's software one (WARP): what is the graphics card's runs
+ * there (ATN 12-22). No GPU = no adapter = the test fails.
  * PrivateGb / MaxPrivateGb: the 4K tests' commit line and stop.
  * MatchVariant: a draw judged against the compiled variant of its reference it matches (R-650).
  * Unbuffered stdout for every includer (R-670).
@@ -33,13 +33,6 @@ namespace tw_test {
 // keeps it under /OPT:REF (checked with the tests' flags on link.exe and lld-link, ktt1_ 12-02).
 inline const int UNBUFFERED_STDOUT = std::setvbuf(stdout, nullptr, _IONBF, 0);
 
-// RENODX_TW_TEST_WARP=1 (run.ps1 -Warp): the run is on WARP. The one read of it (R-776): Adapter's choice and the
-// tests' byte gates (WARP = the gate, the GPU = a smoke bar; ATN's one rule 12-04) follow the same value.
-inline bool Warp() {
-  char value[2] = {};
-  return GetEnvironmentVariableA("RENODX_TW_TEST_WARP", value, sizeof(value)) == 1 && value[0] == '1';
-}
-
 // The process's private bytes (its commit) in GB, now or its peak.
 inline double PrivateGb(bool peak) {
   PROCESS_MEMORY_COUNTERS_EX counters = {.cb = sizeof(counters)};
@@ -56,37 +49,21 @@ inline double MaxPrivateGb() {
 
 // Null when there is none (a line on stderr): D3D11CreateDevice with it and D3D_DRIVER_TYPE_UNKNOWN then fails;
 // D3D12 callers check it, since D3D12CreateDevice(nullptr) would take the default adapter.
-// On WARP, RENODX_TW_WARP_DLL=<full path> loads that d3d10warp.dll first (R-578 F3, test only: the NuGet
-// Microsoft.Direct3D.WARP; its README: LoadLibrary by full path before the first device). Unset = the system WARP.
-inline Microsoft::WRL::ComPtr<IDXGIAdapter1> Adapter(bool warp = false) {
-  warp = warp || Warp();
-  if (const wchar_t* warp_dll = _wgetenv(L"RENODX_TW_WARP_DLL"); warp && warp_dll != nullptr && *warp_dll != L'\0') {
-    if (LoadLibraryW(warp_dll) == nullptr) {
-      std::fprintf(stderr, "tw_test::Adapter: RENODX_TW_WARP_DLL=%ls did not load (error %lu)\n", warp_dll, GetLastError());
-      return nullptr;
-    }
-    std::printf("tw_test::Adapter: WARP loaded from %ls (RENODX_TW_WARP_DLL)\n", warp_dll);
-  }
+inline Microsoft::WRL::ComPtr<IDXGIAdapter1> Adapter() {
   Microsoft::WRL::ComPtr<IDXGIFactory6> factory;
   if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(factory.GetAddressOf())))) {
     std::fprintf(stderr, "tw_test::Adapter: no DXGI 1.6 factory\n");
     return nullptr;
   }
   Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
-  if (warp) {
-    if (FAILED(factory->EnumWarpAdapter(IID_PPV_ARGS(adapter.GetAddressOf())))) {
-      std::fprintf(stderr, "tw_test::Adapter: no WARP adapter\n");
-      return nullptr;
-    }
-  } else if (FAILED(factory->EnumAdapterByGpuPreference(
-                 0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(adapter.GetAddressOf())))) {
+  if (FAILED(factory->EnumAdapterByGpuPreference(0, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, IID_PPV_ARGS(adapter.GetAddressOf())))) {
     std::fprintf(stderr, "tw_test::Adapter: no GPU adapter\n");
     return nullptr;
   }
   DXGI_ADAPTER_DESC1 desc = {};
   adapter->GetDesc1(&desc);
   // With no hardware GPU the first high-performance adapter is the Basic Render Driver (WARP): not a GPU run.
-  if (!warp && (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) {
+  if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) {
     std::fprintf(stderr, "tw_test::Adapter: no GPU adapter (only %ls)\n", desc.Description);
     return nullptr;
   }

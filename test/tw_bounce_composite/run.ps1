@@ -1,15 +1,15 @@
 # The Light Bounce's apply at the render resolution and its composite (tests.cpp: G4 and G6 of R-2385), light_bounce.hpp itself on
 # a D3D11 device. Needs a twattila build's include folder (the embedded shaders): -Include, by default build\twattila.include.
-# The run holds a shared ticket of tools\tw's GPU lock (-NoLock: the caller already holds it); -Warp (or RENODX_TW_TEST_WARP=1):
-# on the processor, only on the coordinator's word (ATN 12-22). -Step build / run: one half (the build queue's part, the GPU lock's part).
+# The run holds a shared ticket of tools\tw's GPU lock (-NoLock: the caller already holds it). -Step build / run: one half (the build queue's part, the GPU lock's part).
 # -Mutants: the planted faults instead, each a build of its own with one place of the module changed (clang's file overlay; no
 # file of this tree is written); each must fail its bar. -Only M3,M5: those alone. -OutDir: where the programs are built and run.
 # -Dump: the game's shader files (0x<hash>.<target>.cso). -ReShade: a ReShade64.dll for bar 12 (proxy.cpp), copied beside it as
 # d3d11.dll; without one bar 12 is left out, with a line.
-param([string]$Include = '', [switch]$Warp, [switch]$NoLock, [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [switch]$Mutants,
+param([string]$Include = '', [switch]$NoLock, [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [switch]$Mutants,
       [string[]]$Only = @(), [string]$OutDir = '', [string]$Dump = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
       [string]$ReShade = '')
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 $external = Join-Path $repairRoot 'external'
@@ -38,7 +38,7 @@ $faults = @(
   @('M13', 7, $bounce, '} else if (share) {', '} else if (false) {'),
   @('M14', 9, 'rays_preset.hpp', '1000.f}', '50.f}'),
   # Directional's gain taken at the trace's normal, not the pixel's.
-  @('M15', 1, 'light_bounce_apply.hlsli', 'pinned.zonal, facing);', 'pinned.zonal, normalize(sh.trace_normal));', 'light_bounce_composite_sh_direct'),
+  @('M15', 1, 'light_bounce_apply.hlsli', 'pinned.zonal, normal);', 'pinned.zonal, normalize(sh.trace_normal));', 'light_bounce_composite_sh_direct'),
   @('M16', 8, $bounce, 'if (internal::runtime.twin.texture && internal::alpha_reader', 'if (false && internal::alpha_reader'),
   @('M17', 8, $bounce, 'resource::upgrade::DeactivateCloneHotSwap(owner, {reinterpret_cast<uint64_t>(own.Get())});', ''),
   @('M18', 8, $bounce, "  internal::TakeTwinBack(false);`n  internal::DropRun();`n", ''),
@@ -58,17 +58,24 @@ $faults = @(
   @('M31', 13, 'aa_rr_guides.cs_5_0.hlsl', "  const bool water = !sky && !skin && (uint(material.a * 255.f + 0.5f) & TW_RR_WATER_FLAG) != 0u;`n  const float3 diffuse = skin ? colour.rgb :",
     "  const bool water = !sky && (uint(material.a * 255.f + 0.5f) & TW_RR_WATER_FLAG) != 0u;`n  const float3 diffuse = (skin && !water) ? colour.rgb :", 'aa_rr_guides_models'),
   @('M32', 13, 'aa_rr_guides.cs_5_0.hlsl', '(skin ? (float3)1.f : material.rgb)', 'material.rgb', 'aa_rr_guides_models'),
+  # Back-Face Rejection's directions: the trace's own normal from the planes, the planes without levels of their own, the test arm's
+  # switch ignored, the planes drawn with it off.
+  @('M33', 14, $bounce, 'inputs[internal::RECEIVER_VIEW] = objects.prepared_geometry.srv.Get();', 'inputs[internal::RECEIVER_VIEW] = sampled_geometry.srv.Get();'),
+  @('M34', 14, $bounce, 'sampled_geometry.level_rtvs[level].Get()};', 'objects.prepared_geometry.level_rtvs[level].Get()};'),
+  @('M35', 14, $bounce, ' && !runtime.stored_faces;', ';'),
+  @('M36', 14, $bounce, 'const bool planes = PLANES_BUILT && runtime.settings.backface != 0.f;', 'const bool planes = PLANES_BUILT;'),
   # The twin's device from its texture again: ReShade's proxy.
   @('M28', 12, $bounce, 'ID3D11Device* const device = twin.device.Get();', "ComPtr<ID3D11Device> of;`n  twin.texture->GetDevice(of.GetAddressOf());`n  ID3D11Device* const device = of.Get();"),
   @('M29', 12, $bounce, 'if (const ComPtr<ID3D11Device>& twin_device = internal::runtime.twin.device; !twin_device || twin_device.Get() == native) {',
     'if (ComPtr<ID3D11Device> twin_device; !internal::runtime.twin.texture || (internal::runtime.twin.texture->GetDevice(twin_device.GetAddressOf()), twin_device.Get() == native)) {'))
-$Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+if ($Only) { $Only = Get-PartNames $Only ($faults | ForEach-Object { $_[0] }) }
 # Bar 12 is proxy.cpp's.
 $programOf = { param($name, $bar) if ($bar -eq 12) { "twin_proxy$name" } else { "bounce_composite$name" } }
 $programs = @(if ($Mutants) { $faults | Where-Object { $Only.Count -eq 0 -or $Only -contains $_[0] } } else { @('', 0, '', '', '', ''), @('', 12, '', '', '', '') })
 if ($ReShade -eq '') {
   'OPEN bar 12: no -ReShade, the twin under the real ReShade is not run'
   $programs = @($programs | Where-Object { $_[1] -ne 12 })
+  if ($programs.Count -eq 0) { throw 'NOTHING RAN: every fault asked for needs -ReShade' }
 }
 
 if ($Step -ne 'run') {
@@ -112,10 +119,7 @@ if ($Step -ne 'run') {
 }
 
 $record = $null
-$callerWarp = $env:RENODX_TW_TEST_WARP
-if ($Warp -or $env:RENODX_TW_TEST_WARP -eq '1') {
-  $env:RENODX_TW_TEST_WARP = '1'
-} elseif (-not $NoLock) {
+if (-not $NoLock) {
   Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
   $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_bounce_composite (GPU)' -Kind 'shared' -SettleS 0 -NeedVramGb 1 -NeedRamGb 1
 }
@@ -151,5 +155,4 @@ try {
   if ($missed -ne 0) { throw "$missed planted fault(s) not caught" }
 } finally {
   if ($record) { Exit-GpuLock -Record $record }
-  $env:RENODX_TW_TEST_WARP = $callerWarp
 }

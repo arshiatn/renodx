@@ -13,7 +13,10 @@
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_SURFACE_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_DI_SURFACE_HLSLI_
 
-#include "../tw_point_light.hlsli"
+#if defined(DI_PAIR)
+#define TW_POINT_LIGHT_PARTS
+#endif
+#include "./rt_di_store.hlsli"
 
 RWTexture2D<uint> light_mask : register(u22);
 RWTexture2D<uint> light_history[2] : register(u32);
@@ -44,6 +47,9 @@ static const uint DI_NO_SPATIAL = 16u;
 // The DI textures' formats (rt_d3d12.hpp; rt_di_shade.hlsl DiStore): the slm texture R11G11B10_FLOAT, the skinlm one
 // at the next bit; each else R16G16B16A16_FLOAT (dlaa_bridge.h's two).
 static const uint DI_LIGHT_R11G11B10 = 32u;
+// The last trace's scene is bound whole at `scene_previous`: the temporal bias ray asks it (rt_d3d12.hpp; R-2520: not set
+// before the host keeps that scene; t15 is bound in every list that runs these passes, set or not).
+static const uint DI_LAST_SCENE = 512u;
 // Test switch (RENODX_TW_DI_TEST=128): no boiling filter (rt_di_temporal / rt_di_spatiotemporal; today's reservoirs).
 static const uint DI_NO_BOIL = 128u;
 // RTXDI's boiling filter strength, its default [NV: RTXDI-Library Source\ReSTIRDI.cpp:67-73, on at 0.2]: a reservoir
@@ -98,14 +104,20 @@ DiLocalLight DiLightOf(uint index, bool last) {
 }
 
 // The game's light of local light `light` at a light surface (its point-light shader with visibility 1, at the light's
-// centre; SSAO left out: the addon's composite multiplies it into the slm light, rt_di_shade). The DI passes' one
+// centre; slm, skinlm: the game's two light models; no ambient occlusion on either, R-2412). The DI passes' one
 // evaluation of it: the target (rt_rtxdi_bridge.hlsli) and the shading both call this. Highdef only: the addon leaves
 // the lowdef shaders' lights to the game (none drawn in any timing capture), so no lowdef light reaches DI. Deviation
 // from the game's shader (it takes the colour as sent, unclamped): the colour at 0 and up, as the paths' LightArriving
 // takes it (rt_scene.hlsli), so no light is negative (fa9_ U3: the one source of negative DI light found; B2).
 // src: commit:01010d235 TwPointLight, the game's 40 point-light shaders (bit-exact on WARP, test/tw_point_light).
-float3 DiLight(uint4 texel, float3 position, DiLocalLight light) {
-  // The game's point-light surface at the pixel from its light surface texel.
+// DI_PAIR (rt_di_shade): in TwPointLight's two parts as well.
+float3 DiLight(uint4 texel, float3 position, DiLocalLight light
+#if defined(DI_PAIR)
+               , out float3 matte, out float3 shine
+#endif
+               ) {
+  // The game's point-light surface at the pixel from its light surface texel (rt_di_store.hlsli DiLightSurface's lines: a
+  // call to it here gives other bytes).
   TwPointLightSurface surface;
   surface.channel_1 = float4(texel.x & 0xFFu, (texel.x >> 8u) & 0xFFu, (texel.x >> 16u) & 0xFFu, texel.x >> 24u) / 255.f;
   surface.channel_2 = float4(texel.y & 0xFFu, (texel.y >> 8u) & 0xFFu, (texel.y >> 16u) & 0xFFu, texel.y >> 24u) / 255.f;
@@ -114,13 +126,34 @@ float3 DiLight(uint4 texel, float3 position, DiLocalLight light) {
   surface.model = texel.w & 0xFFu;
   // dev: commit:5c04b1019: the colour at 0 and up, the game's shader takes it unclamped; no DI light is negative (B2).
   return TwPointLight(surface, light.place, max(light.colour, 0.f), light.linear_falloff, sun[uint2(1, 0)].xyz,
-                      sun[uint2(SUN_LIGHT_TEXEL, 0)].w, 1.f, false);
+                      sun[uint2(SUN_LIGHT_TEXEL, 0)].w, 1.f, false
+#if defined(DI_PAIR)
+                      , matte, shine
+#endif
+                      );
 }
+#if defined(DI_PAIR)
+// The whole light alone: the pick's target (rt_rtxdi_bridge.hlsli).
+float3 DiLight(uint4 texel, float3 position, DiLocalLight light) {
+  float3 matte, shine;
+  return DiLight(texel, position, light, matte, shine);
+}
+#endif
 
-// Whether a ray from `origin` reaches `light_point`, stopping LIGHT_CLEARANCE short of it (rt_lights' rays).
+#if defined(LAST_SCENE_PASS) && !defined(DI_CONSERVATIVE)
+#error "LAST_SCENE_PASS needs DI_CONSERVATIVE: a leaf's alpha test would read a record through a hit in the last trace's scene"
+#endif
+
+// Whether a ray from `origin` reaches `light_point`, stopping LIGHT_CLEARANCE short of it (rt_lights' rays); `last`: in the
+// last trace's scene, the same ray (LAST_SCENE_PASS alone) [NV: RTX Remix's two branches,
+// shaders\rtx\algorithm\visibility.slangh:390-405].
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:166 RAB_GetConservativeVisibility's ray, traced as rt_lights'
 // LightRayReaches.
+#if defined(LAST_SCENE_PASS)
+bool DiVisible(float3 origin, float3 light_point, bool last = false) {
+#else
 bool DiVisible(float3 origin, float3 light_point) {
+#endif
   const float3 to_light = light_point - origin;
   const float light_distance = length(to_light);
   // src: commit:6c81d89c5 rt_lights.cs_6_5.hlsl:85, its reach test: a light point within LIGHT_RAY_FLOOR of the ray
@@ -142,7 +175,15 @@ bool DiVisible(float3 origin, float3 light_point) {
   ray.TMin = 0.f;  // ours: the origin is already off the surface (rt_di_initial's stored origin, B1)
   ray.TMax = light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance);
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
+#if defined(LAST_SCENE_PASS)
+  if (last) {
+    query.TraceRayInline(scene_previous, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
+  } else {
+    query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
+  }
+#else
   query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
+#endif
   query.Proceed();
   return query.CommittedStatus() != COMMITTED_TRIANGLE_HIT;
 #else

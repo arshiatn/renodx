@@ -1184,6 +1184,14 @@ int main(int argc, char** argv) {
               lists_seen ? "ok" : "FAIL");
   std::set<std::pair<std::string, uint32_t>> shadowless_listed;
   for (const auto& listed : SHADOWLESS_TWINS) shadowless_listed.insert({listed.game, listed.hash});
+  // Judged by test/tw_warhammer3_shaders part 8 (SunDraw::shadowless_clouds, shadowless_reads: not in this test's Patch calls).
+  for (const uint32_t hash : {0x76A707E5u, 0xF9F8CE80u}) shadowless_listed.insert({"twwarhammer3", hash});
+  // Judged by test/tw_warhammer_shaders part 39 (Warhammer II's with their shadowless_reads).
+  for (const uint32_t hash : {0x2B3F8DC8u, 0x9547FB5Eu, 0x1CE77E85u, 0xC65915B6u, 0xDA9B8767u, 0x0C2B2229u, 0x8647AA2Au}) shadowless_listed.insert({"twwarhammer", hash});
+  for (const uint32_t hash : {0xE091B8C4u, 0xF2484739u, 0x1579598Fu, 0xB699C6F8u, 0xEDADD458u, 0x290BE032u, 0xDEEF87D5u}) shadowless_listed.insert({"twwarhammer2", hash});
+  // Judged by test/tw_pharaoh part 15.
+  for (const uint32_t hash : {0x40BE26E9u, 0x46B411BBu, 0x4CA2F7BAu, 0xA3EA9117u, 0x4F5B587Cu, 0x7B122E81u}) shadowless_listed.insert({"twpharaohdynasties", hash});
+  for (const uint32_t hash : {0x0989C3CEu, 0x43A9A4D2u, 0x0EFE48EBu, 0x464036D6u, 0xB9910A51u, 0xD07380B1u}) shadowless_listed.insert({"twtroy", hash});
   const bool shadowless_ok = shadowless_seen == shadowless_listed;
   failures += shadowless_ok ? 0 : 1;
   std::printf("G2: %zu rows with shadowless whose Patch is now not empty (-Base's empty), of %zu listed: %s\n", shadowless_seen.size(),
@@ -1929,6 +1937,10 @@ int main(int argc, char** argv) {
       std::printf("past RENODX_TW_TEST_MAX_PRIVATE_GB: SETUP FAIL\n");
       return 1;
     }
+  }
+  if (cases == 0 && setup == 0) {
+    std::printf("NOTHING RAN: no row %s to draw\n", (only != nullptr ? only : "at all"));
+    return 2;
   }
   std::printf("draws: %d cases; failing cases W1 %d, W2 %d, W3 %d, W4 %d, C1 %d, C3 %d, SHOULD 1 %d; setup failures %d\n", cases, failing[0],
               failing[1], failing[2], failing[3], failing[4], failing[5], failing[6], setup);

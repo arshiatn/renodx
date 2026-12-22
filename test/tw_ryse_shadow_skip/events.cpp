@@ -2,7 +2,7 @@
 // add-on runs them with the ray tracing on: the R2 cost run (tools/nontw/ryse/r0/run_r2cost_050544) found the same 5
 // shadow-map passes and 862 draws at every Skip value. The frame here is Ryse's from the R0 trace (s1_atn: four 8192 sun
 // maps with 51 / 150 / 618 / 18 caster draws, the mask passes sunshadow00-04 reading them at t2, the kept far map read but
-// not drawn), its maps real D3D11 textures on WARP (the mask passes read their t2, the bind event's view resolves to them).
+// not drawn), its maps real D3D11 textures on the graphics card (the mask passes read their t2, the bind event's view resolves to them).
 // rt_core's scene capture is on while the scene is traced: its command-wide OnAnyDraw (twattila/rt_core.hpp:4390) returns
 // a post callback for every draw, so command_action replays each draw on the command list (a draw the GPU runs) and skips
 // the original. A stand-in with the same result does that here; every draw the GPU would run is counted: the originals
@@ -24,6 +24,7 @@
 #include <vector>
 
 #include "src/games/rysesonofrome/shadow_skip.hpp"
+#include "test/tw_device.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 
 namespace action = renodx::utils::command_action;
@@ -213,10 +214,9 @@ int main() {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   ComPtr<ID3D11Device> native_device;
   ComPtr<ID3D11DeviceContext> context;
-  // WARP by choice (R-607 class D, wgc_ 12-01): no GPU result is judged here, so no GPU lock to wait for.
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, native_device.GetAddressOf(), nullptr,
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, native_device.GetAddressOf(), nullptr,
                                context.GetAddressOf()))) {
-    std::printf("FAIL: no WARP device\n");
+    std::printf("FAIL: no device\n");
     return 1;
   }
   std::array<Map, 5> maps;

@@ -3,15 +3,15 @@
 `src/games/twattila/vmf_diffuse.hlsli` (`VmfRoughness`, `VmfLobe`, `VmfLobeFast`) checked against its CPU twin
 (`tests.cpp`, a float port of S0's `vmf_s0.cpp`), and the twin checked against S0's walk, model and beta check points.
 Both include the one `src/games/twattila/vmf_diffuse.h` (the constants and S0's beta / fast-form tables). The header
-runs in `vmf_probe.hlsl` on the GPU twice (`-Warp`: on WARP): fxc `cs_5_0 /O3` on D3D11 and dxc `cs_6_5 -O3` on
+runs in `vmf_probe.hlsl` on the GPU twice: fxc `cs_5_0 /O3` on D3D11 and dxc `cs_6_5 -O3` on
 D3D12; dxc `cs_6_9` is compiled and checked statically. Design: `designs/vmf_diffuse.md` sections 2-4 and 9, `designs/vmf_s0/s0_report.md`
 sections 7-8.
 
 - `s0_points.h`: S0's reference points, independent of `vmf_diffuse.h`: 2040 T0 points (walk and model; r 0.005 /
   0.05 / 0.15 / 0.26 / 0.40, c 0.1 / 0.5 / 0.8, u >= 0.2) and 80 beta check points (10 r x 8 base off the nodes),
   written by `python -I make_points.py <designs/vmf_s0/t0_points.csv> <designs/vmf_s0/beta_check.csv> s0_points.h`.
-- Run (a shared GPU ticket; `-Warp`: none): `powershell -File test\tw_vmf_diffuse\run.ps1 [-Bin <folder of
-  dxcompiler.dll and dxil.dll>] [-Warp]`. Builds with clang-cl into `tools\tw\testbin\tw_vmf_diffuse`, logs to
+- Run (a shared GPU ticket): `powershell -File test\tw_vmf_diffuse\run.ps1 [-Bin <folder of
+  dxcompiler.dll and dxil.dll>]`. Builds with clang-cl into `tools\tw\testbin\tw_vmf_diffuse`, logs to
   `last_run.txt` there, and exits 0 only when every gate passes and every control fails.
 
 ## Why the bars catch slips

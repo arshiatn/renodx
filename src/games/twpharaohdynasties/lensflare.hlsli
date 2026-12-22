@@ -13,6 +13,11 @@ float4 ApplyPharaohLensOverlay(float4 stock_color, float scale)
     // twattila/frame_gamma.hlsli). The ratio is the one t01 applies to the scene.
     overlay.xyz = EncodeFrame(DecodeFrame(overlay.xyz) * (scale * (SI.diffuse_white_nits / SI.graphics_white_nits)));
   }
+  else if (scale != 1.f)
+  {
+    // Rendering Mode SDR: the game's colour, scaled in linear (at 1 to the bit).
+    overlay.xyz = EncodeFrame(DecodeFrame(overlay.xyz) * scale);
+  }
 
   return overlay;
 }

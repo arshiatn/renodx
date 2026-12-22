@@ -1,5 +1,77 @@
 # Total War: PHARAOH DYNASTIES (RenoDX HDR, ATN)
 
+### Parked fixes (2026-12-22; built only, not run in game)
+
+- Fixed: **VFX Brightness and Fire Brightness** work on every build of the lit particles and of the point and spot lights
+  (10 and 52: MSAA, no shadows, every effects and shadow quality), not only on the ones the usual settings draw. The rest
+  of each shader is the game's own (`vfx_brightness.hpp`; at 1 nothing is changed).
+- Fixed: **Fog Strength** above 1 keeps the fog's own colour: thick fog no longer grows brighter than the fog itself.
+- Fixed: **Fog Shadows (Experimental)** works with every shadow build of the battle's fog (before: the highest shadow quality's
+  alone), wherever the rays run. The low-spec fog keeps the game's own; the log says so once.
+- Changed: **HDR (Extended)'s curve** (Troy's, the same tone mapper). Up to about two thirds of SDR white (Highlight Expansion
+  on) or up to where the game clips (off) it is now the game's SDR picture exactly; brighter parts go on into HDR. Bright
+  parts just above that are up to 20 % (on) or 31 % (off) darker than in the last version, which had them too bright; the
+  brightest are as before.
+- Fixed: **god rays and glow in HDR** fade over a bright sky as in SDR; they vanished there.
+- Fixed: **the game's colour grading in HDR** reads its colour table where SDR does.
+- Fixed: **Smoke Shadows** at every shadow, effects and MSAA setting.
+- Fixed: **walls and buildings missing from the rays**: 18 more materials (about 570 models: city walls, terraces,
+  ground around buildings, houses with lit windows) block the ray-traced light and shadows.
+- Fixed: **parts of the campaign's ground missing from the rays** (meshes of the map's own, 026CBC61): it blocks the
+  ray-traced light and shadows now; its parts outside the picture with **Hills Out of View** (Experimental, off) on.
+- Fixed: **cut-out props in the rays**: fences, nets and leaves on rigid props let the light through their holes at every
+  dirt, blood, fire and fog-of-war variant (they were solid there).
+- Fixed: **falling walls and gates, moving props and arrows** no longer smear with DLSS, FSR, XeSS and frame generation, and
+  their ray-traced shadow moves with them.
+- Fixed: **campaign rivers and sea under Ray Reconstruction** are cleaned with the water's own surface, not the ground's under it.
+- Fixed: **campaign characters just outside the view** keep their shadow (Shadow Casters Out of View).
+- Fixed: **lower in-game Shadows with ray-traced shadows**: one sun shadow instead of the game's baked one on top.
+- New: **feathered helmets, horse armour and chariots** cast ray-traced shadows, their feathers cut out; so do the **campaign's
+  mountains** and the **dynamic standards** on poles.
+- Fixed: **campaign palms and trees, and standards on poles** no longer smear as they sway with DLSS, FSR, XeSS and frame
+  generation.
+- Fixed: **ray-traced sun shadows and contact shadows with in-game Shadows Off** did nothing (the sun lit everything), in every MSAA setting too.
+- Fixed: **sea waves** and house fires no longer smear with DLSS, FSR, XeSS and frame generation.
+- Fixed: **torn siege cloth** lets the ray-traced light through its holes.
+- Changed: **Rarer Objects in the Rays** is on by default (a saved Off is cleared once): ropes of ships, tents and buildings had
+  no shadow without it, as the rays replace the game's.
+- Changed: **Exposure Meter Fix** is on by default (Extra; a saved Off is cleared once): the same view gets the same
+  exposure every time on NVIDIA cards.
+- Changed: **Filmgrain** starts at 1, the game's own grain (a saved value is cleared once).
+- Fixed: **the in-game FXAA keeps HDR** (it clipped the picture at SDR white).
+- Fixed: **the detail sliders** no longer drift: a few of the game's values were scaled by two sliders at once.
+- Fixed: **Ray Reconstruction's surface guides** in the form NVIDIA's guide asks for (the sky's too).
+- Fixed: the unit indicators' brightness (scaled as light, as Troy's), the menu's backdrop, and lens flare in Rendering Mode
+  SDR. Rendering Mode SDR shows the game's own bloom.
+- Fixed: **Gamut Compression** (V31) blends between 0 and 1 instead of switching on.
+- Changed: **Sharpening** starts at 0, and Reset sets 0: the game itself has none. 1 is light, as before. A saved value stays.
+- Changed: **the RT/PT preset** turns on what Attila's does, Smoke Shadows and Sprite Soldier Shadows with it.
+- More failures are said in ReShade's log (a shader or buffer that could not be made; the game's own draw is used then).
+
+To check in game: Exposure Meter Fix off and on in the same view (day battle, night, campaign: the picture's overall
+brightness changes); god rays and glow against a bright sky in HDR (Extended) and PsychoV35 (log: "the tone mapper's
+constants kept"); HDR (Extended) against Rendering Mode SDR below white; Smoke Shadows with Shadows off and with MSAA; a
+large city with ray-traced shadows: every wall casts one; feather-helmeted units and feathered horses close: their shadow shows
+the feathers' gaps; the campaign's mountains at a low sun: a shadow on the land beside them; standards and campaign palms
+with DLSS: no smear.
+
+## Next release: notes draft
+
+- Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,
+  units) follow the map's scale: one map unit counts as 10 m.
+- Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
+  Textures and NVIDIA Reflex on, Balanced ReSTIR Light Basic, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Shadow Softness.
+  Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
+- Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
+- Changed: Sky Debanding saved as on is off once, and Shadow Casters Out of View is on once.
+- Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
+  (ReSTIR GI): they need it.
+- Fixed: Fog Shadows and Specular Occlusion that an older version had saved as on, without any ray-traced effect, are cleared once.
+- Fixed: **Gamma Correction** on an SDR monitor shows the gamma 2.2 look in every Rendering Mode. Its dark tones came out too
+  light there.
+- Changed: on the campaign map **Ambient Occlusion** (GT-VBAO) takes its Radius and Thickness at the map's scale: shade at the
+  foot of trees, towns and cliffs instead of a wide haze over whole valleys. Battles look as before. (Not run in game.)
+
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
 - New: **Ray-Traced AO Rate** has a third value, **Half Resolution (NVIDIA)** (`RayTracedAOQuarter` 2): NVIDIA's
@@ -122,11 +194,9 @@
   In game: a battle with Shadows DXR, the row on and off: on, Softness shows in full and no shadow map steps under the
   rays' shadows; near the screen's edges a building or tree behind the camera loses its shadow unless Shadow Casters
   Out of View is on.
-- **Filmgrain (default 0 in HDR): does the game's grain draw?** It is a branch in every hdr_to_screen tone mapper on
-  `grain_tex_offset_enabled.z` (b5 c9.z), which no trace recorded; its texture (1024 x 1024 BC1) sits at the grain slot in
-  all 24 traced tone-mapper draws (`tools/tw/pharaoh/open_items/grain_slots.py`). The frame trace now writes those draws'
-  constants (value_hashes: t01-t08, photo01-04). Next data run: one trace in a battle and the campaign; c9.z above 0 means
-  the game draws grain, then Filmgrain's default goes to 1 (the game's look); 0 everywhere means the row can be hidden.
+- **Filmgrain is the game's own by default (1)**: it multiplies the grain the game draws inside its own branch
+  (`grain_tex_offset_enabled.z`), so nothing shows where the game draws none. A saved value is cleared once
+  (SettingsRevision 6).
 - **Sky Debanding off in every preset** (hdr-review-rules: off in every preset; its own tooltip says Higher softens the
   sky's details): default, Reset and the three Recommended presets wrote Medium (2), Attila's and Troy's write Off. A saved
   2 is cleared once (SettingsRevision 4). In game: the sky as the game draws it at Off; Low to High still smooth its bands.
@@ -166,7 +236,7 @@ Send `ReShade.log`, `renodx-tw-dlaa64.log` and `ReShade.ini` after each.
    (battle): flicker, brightness against the game's, sun glints.
 3. Specular Occlusion on and off on the water.
 4. Smoke Shadows on and off in the burning siege: smoke shadows the ground; fire glow and dust don't.
-5. RT/PT turns Water Reflections and Specular Occlusion on: keep that or leave them off? Smoke Shadows stays off.
+5. RT/PT turns Water Reflections and Specular Occlusion on: keep that or leave them off? Smoke Shadows is on with it since 2026-12-22.
 6. Coloured Shadows (Bend) under cloth: tinted, not bent.
 7. GT-VBAO at DLSS Ultra Performance, campaign and battle: AO over the whole view, no rectangle in the top left; blurred as
    at 100%.
@@ -289,17 +359,14 @@ Evening test lines (the maintainer; send `ReShade.log`, `renodx-tw-dlaa64.log`, 
    no flicker. Decides on or off.
 9. A burning siege, Particle Resolution Full / Half / Quarter, Full-Resolution Particle Edges on / off, Smooth Half-Size
    Particles on / off: smoke and fire as at Full, no halos along walls and units, frame time lower. Decides the defaults.
-10. A battle with fur-cloaked and feather-helmeted units close, RT/PT: the fur cloaks cast; one Frame Trace there (for the
-    feathers' pixel shaders and the banners 2C00FCA9).
+10. A battle with fur-cloaked and feather-helmeted units close, RT/PT: the fur cloaks and the feathers cast.
 
 Not done (what, why, smallest step):
 
-- Census casters that need a trace (parity ledger, tools/tw/parity/pharaoh.tsv): the feathered units (6 main VS + 6 shadow
-  VS: cut-out cards, their pixel shaders unpaired; a battle with feather-helmeted units close), banners 2C00FCA9 / cinematic
-  AF88E0A3 (a battle with standard bearers; a cinematic: lit or unlit), phar_standard_dynamic 281A331A / 85086BAE (a
-  settlement or siege), terrain blend 8C511965 / 515FA244 (a battle with blended rocks: repeats of held draws?), the
-  campaign's prefab sky ring 3EF23291, its global terrain 026CBC61 and blend-mask pieces 58733DB8 / 5DC7A874 (campaign
-  traces with vertex reads).
+- Census casters that need a trace (parity ledger, tools/tw/parity/pharaoh.tsv): terrain blend 8C511965 / 515FA244 (a battle with blended rocks: repeats of held draws?), the
+  campaign's prefab sky ring 3EF23291, its global terrain 026CBC61 (campaign traces with vertex
+  reads). Done 12-22 from the shaders' bytes: the feathered units, the standards 281A331A / 85086BAE and the campaign's mountains
+  58733DB8 / 5DC7A874; the banners 2C00FCA9 / AF88E0A3 stay out, the game gives them no shadow.
 - The 8-bone models (weightedcommon F81881EB, never drawn in a trace): done in parity round 3 (above).
 
 ### Parity round (2026-11-14; built only, not run in game)
@@ -356,17 +423,16 @@ Not done (what, why, smallest step):
 - Grass Height Distance: Pharaoh's grass distance row (GraphicsGrassDistance) probably covers it (E710D4E7's g_fade_distances,
   B); smallest step: E710D4E7's cb1 in a battle trace.
 - Casters (census): CE5AA8D1 and 3368E9E7 done above. 026CBC61 (campaign terrain geometry_41_global) needs a campaign trace with
-  its reads (it is drawn in the frames that draw the held tiles 377DE0D5 / DCC840AF: doubles?); 58733DB8 / 5DC7A874 (campaign
-  blend-mask terrain) drape on the terrain, little to cast; 76225B91 (banners, unlit, no shadow draw) and FE92BA2D (tree
-  billboard main_block) stay out on purpose. Level B, in no trace: feather and fur units (15389925, 2C5A6427, 5CE17813,
-  72BD9CFD, 621E86DD + 4 shadow VS: a battle with feathered or fur-clad units close), ropes / sails / sail symbols (DD5D5694,
-  ED0BC391, 88A29130, 655AB38D + 4 depth VS: a battle or campaign with ships), banners 2C00FCA9 / cinematic AF88E0A3 (a battle
-  with standard bearers; a cinematic), campaign vegetation's main pass E7792B60 (a campaign trace with plants in view),
-  terrain blend 8C511965 / 515FA244, phar_standard_dynamic 281A331A / 85086BAE, fire meshes F5AFBFFD (a settlement / siege).
+  its reads (it is drawn in the frames that draw the held tiles 377DE0D5 / DCC840AF: doubles?); 58733DB8 / 5DC7A874 (the
+  campaign's mountains) done 12-22; 76225B91 (banners, unlit, no shadow draw) and FE92BA2D (tree
+  billboard main_block) stay out on purpose. Level B, in no trace: fur units (621E86DD: a
+  battle with fur-clad units close; the feathered ones done 12-22), ropes / sails / sail symbols (DD5D5694,
+  ED0BC391, 88A29130, 655AB38D + 4 depth VS: a battle or campaign with ships), campaign vegetation's main pass E7792B60 (a campaign trace with plants in view),
+  terrain blend 8C511965 / 515FA244, fire meshes F5AFBFFD (a settlement / siege).
 - Light Through All Banners: nothing to act on (cloth and flags are always thin; the unit banners are unlit, out on purpose).
 - Rays preset as Attila's: the maintainer's decision.
 
-### Round v67 (2026-11-14; stamped and installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game)
+### Round v67 (2026-11-14; installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game)
 
 - Moved to shared code, unchanged (statement for statement): contact march off, Rays Replace Shadow Maps, water reflections,
   Log Details light count; Lean ReSTIR Reuse (Experimental, off) as in Attila v160.
@@ -384,13 +450,13 @@ Not done (what, why, smallest step):
   - Every control fails.
 - Page dump against v66: the one new row; no other row or page state changes.
 
-### Round v66 (2026-11-13, night merges; stamped and installed 22:59 with helper110, not run in game)
+### Round v66 (2026-11-13, night merges; installed 22:59 with helper110, not run in game)
 
 - Nothing changes in Pharaoh: helper110's faster sway counting and Attila's Grass Ray Tracing Range don't run here (the
   sway and grass range rows stay hidden). Page dump against v65: the hidden Grass Ray Tracing Range row only.
 - Ships with helper110 (the helper of Attila v159 and WH3 v58); with helper109 it is the same.
 
-### Round v65 (2026-11-13, CPU round; stamped and installed 21:04 with helper109, not run in game)
+### Round v65 (2026-11-13, CPU round; installed 21:04 with helper109, not run in game)
 
 - **Faster** (Attila v158's): **the helper keeps the plant sway's GPU buffers** (the RT/PT preset, or Swaying Shadows
   Range above 0 m or Off-Screen Sway off): helper107-108 made and freed three of them (16 MiB) every frame, in ATN's GPU
@@ -401,7 +467,7 @@ Not done (what, why, smallest step):
   (~0.03 ms a frame in an 8x battle).
 - Nothing changes on screen. Needs helper109 for the first line; with helper108 the rest stays.
 
-### Round v64 (2026-11-13, torch shadows and Debug Views; stamped and installed 19:55 with helper108 and nvngx_dlssd.dll 310.9.16 (Attila's copy; the folder had none), not run in game)
+### Round v64 (2026-11-13, torch shadows and Debug Views; installed 19:55 with helper108 and nvngx_dlssd.dll 310.9.16 (Attila's copy; the folder had none), not run in game)
 
 - **Fixed: torch shadows that crawled like noise with DLSS Ray Reconstruction selected.** Pharaoh's folder has no
   nvngx_dlssd.dll, so Ray Reconstruction never started (every helper log with the rays: "Ray Reconstruction unavailable")
@@ -430,7 +496,7 @@ Not done (what, why, smallest step):
   campaign (Pharaoh has no campaign scale for them); Troy, Rome II, Thrones and WH1-2 still don't draw the Debug View; run
   in game.
 
-### Round v63 (2026-11-13, stamped and installed 18:38, helper107 unchanged, not run in game)
+### Round v63 (2026-11-13, installed 18:38, helper107 unchanged, not run in game)
 
 - **Fixed: rough water's reflections below 100% as soft as at 100%.** The game picks the reflections' blur level by the
   water's roughness in the reflection texture's texels, and below 100% that texture holds only the render's share of the
@@ -444,7 +510,7 @@ Not done (what, why, smallest step):
   apart in every value (largest 1.9 / 3.1).
 - **Not done: run in game.** Built and checked on WARP only.
 
-### Round v62 (2026-11-13, open items; stamped and installed 17:15, helper107 unchanged, not run in game)
+### Round v62 (2026-11-13, open items; installed 17:15, helper107 unchanged, not run in game)
 
 - **Fixed: the water's reflections below 100%** (7b). The game's SSR apply (DE4F92CD) reads every texture at its quad's uv,
   which B61's trace shows is 0..1 over the viewport at any scale, while the code takes it for the whole target's: below 100%
@@ -463,7 +529,7 @@ Not done (what, why, smallest step):
   much at 50% as at 100% (a look choice for ATN); the game's own contact shadows below 100% (7c, as in v61); smoke beside
   the view needs a trace with smoke just off the screen's edge.
 
-### Round v61 (2026-11-13, open items; stamped and installed 16:27 with helper107 (unchanged), not run in game by ATN)
+### Round v61 (2026-11-13, open items; installed 16:27 with helper107 (unchanged), not run in game by ATN)
 
 - **New: Path-Traced ambient gets the sun's light where no view reaches** (Attila's helper107 fix, now Pharaoh's): rt_sun
   writes the game's sun colour (lighting_VS_PS c3) to its texel 2, scaled as Pharaoh's sun shaders light the diffuse
@@ -494,14 +560,14 @@ Not done (what, why, smallest step):
 - **Not done:** 9DB92B1E (a smoke PS with baked shadows only) in the dump, not in Smoke Shadows; the shroud decals' c13 and
   026CBC61's overlap with 377DE0D5 wait for a campaign trace with FrameTraceReads.
 
-### Round v60 (2026-11-13, stamped and installed 15:05 with helper107, not run in game)
+### Round v60 (2026-11-13, installed 15:05 with helper107, not run in game)
 
 - Shared, no change here: Attila's Path-Traced GI of no view (helper107) needs the game's sun colour; Pharaoh's sun
   shaders (F883F5B2: wrap lighting, cloud shadows) light it another way and aren't read for it yet, so its paths stay as in
   v59. Its rt_sun writes the same texels as v59's (WARP: texel 2 stays zero).
 - Log: the "Ray tracing with" line names the Light Bounce's rays and bounces.
 
-### Round v59 (2026-11-13, water rows on; stamped and installed 13:35 with helper106, not run in game)
+### Round v59 (2026-11-13, water rows on; installed 13:35 with helper106, not run in game)
 
 - **Changed: Softer Water Reflections and Steadier Water Reflections on by default and in RT/PT**, no longer Experimental
   (ATN's Attila test: they fix the unstable water). A saved Off stays Off. With Softer on, Samples and Reuse now show and act
@@ -511,7 +577,7 @@ Not done (what, why, smallest step):
 - Page dump (`build_dump.py r59final` against `r59pre`): the two water rows' defaults and labels; the preset census lists two fewer
   writes that change nothing (Samples, Reuse now shown).
 
-### Round v58 (2026-11-13, campaign fixes; stamped and installed 12:05 with helper106 (Steady Torch Shadows needs it), not run in game)
+### Round v58 (2026-11-13, campaign fixes; installed 12:05 with helper106 (Steady Torch Shadows needs it), not run in game)
 
 - **Fixed: GT-VBAO a rectangle in the top left at Ultra Performance** (ATN, campaign). Every addon shader is built with `/Qstrip_reflect`, so the shared `twattila/view_share.hpp` Reflect never saw `render_scale` at b12 in our replaced shaders (ssao01 D42C3523 with ao_bitmask in its place, the tone mappers, fire02 E318CE77, the DOF pair): they got no cb12 of their own and read whatever b12 another draw left. The AO pass is the frame's first such reader: b12 null, share 1, the whole view's AO squeezed into the render corner. Reflect now takes a code without RDEF that declares cb12 as `render_scale` (0 of the 3168 game shaders, 70 of 179 built). Shared: every TW addon with view_share (Attila, Thrones, Rome II, Troy, WH1, WH2) had the same bug at its render-share replacements; WH3 doesn't install view_share. The game's AO blurs 7F637259 / BFD285BD are replaced (`shaders/ssao_blur.hlsli`): the region read scaled their taps too (a third of a texel apart at 33%). `twwarhammer2/bitmask_ao.hlsli` holds the depth levels' reads on the picture's last texel (the same texels wherever the depth is whole: Troy, WH2, WH3, Shogun 2).
 - **Fixed: the campaign's clouds sliding toward the top left at low scales.** `t_shroud_clouds` (drawn at the render share) was read after DLSS at the display uv: the glow bright pass 57E5140E (t0 a region read with `RegionRead::size_slot` 1: t1's size says whether the share applies; in battles t0 is a 1024 x 1024 stand-in) and the six replaced tone mappers t01-t04, dof00, dof01 (`twattila/render_scale.hlsli` `RenderShareUv`).
@@ -526,12 +592,12 @@ Not done (what, why, smallest step):
 
 - **Not done: run in game.** Built and checked on WARP and the harness only.
 - **Not done: the scale census's 11 BUG (B) rows**: the campaign's shroud decals 61C823A0 / 8852FBD3 / AABB5EBA / 5078A6E0 (NDC from their own inv_rt_size: a campaign trace below 100% with c13's value), the SSR apply DE4F92CD's quad uv (vb0 at 50%), phar_building_water_01 03B9CEFE / 9D28319F / 40154AD7 / AC04E623 (t_ssao at the view's uv; in no trace: a trace that draws them, then `RENDER_SCALE_READS` t12 / t9 / t11), 3F1B86E1 / E8524BB1 (read by hand: the NDC reaches only the depth column, right). Unclear: the 24 sun shaders' main position site (a mixed chain; patched since v53, unchanged now; their sun draw at 33% against 100% in a trace settles it), the SSR variants 6ECC6281, 11C3B7AE, 5DB9A046, F93FA73F (in no trace), god rays 7019D8BF, the gizmo BBD2C559 / FD367E1C. Left as they are: 99164788's 5x5 taps spaced by its buffer's size (a third apart at 33%), DB53BDDC's edge fade from the texture uv.
-- **Not done: casters still out of the rays**: 026CBC61 (the campaign's global terrain, 40 draws, 2.5 M indices: whether 377DE0D5's tiles already cover it needs one campaign trace with both), 58733DB8 (the campaign's blend-mask drapes, on the terrain), CE5AA8D1 (campaign tree billboards, no shadow draw), 74776F85 (terrain blend), D12E68D5 (roads), 1F0734D0 (projected decals); FE92BA2D (far forest blocks) and 76225B91 (banners) out on purpose. Atlas only: 0B28E4BC (the campaign terrain's shadow VS, with world outputs: a candidate to keep hills out of view in the campaign), 5DC7A874 (the drapes' shadow VS), 35D229C0 / BDC503B1 (depth only). Replace per caster is impossible at the sun PS (one comparison sampler for the atlas).
+- **Not done: casters still out of the rays**: 026CBC61 (the campaign's global terrain, 40 draws, 2.5 M indices: whether 377DE0D5's tiles already cover it needs one campaign trace with both), 58733DB8 (the campaign's mountains: done 12-22), CE5AA8D1 (campaign tree billboards, no shadow draw), 74776F85 (terrain blend), D12E68D5 (roads), 1F0734D0 (projected decals); FE92BA2D (far forest blocks) and 76225B91 (banners) out on purpose. Atlas only: 0B28E4BC (the campaign terrain's shadow VS, with world outputs: a candidate to keep hills out of view in the campaign), 5DC7A874 (the mountains' shadow VS: done 12-22), 35D229C0 / BDC503B1 (depth only). Replace per caster is impossible at the sun PS (one comparison sampler for the atlas).
 - **Not done: whether the game moves its torches.** Steady fixes the helper's part; a trace of two frames' light draws in a night siege shows whether the light positions move too.
 
 Build: `cmake --build build --config Release --target renodx-twpharaohdynasties.addon64` (45 s; the shared `view_share.hpp`, `render_scale.hlsli`, `water_effects.hpp`, `rt_core.hpp`, `rt_scene.hpp`, `graphics_page.hpp` and helper changes: the tw-port-checklist x64 list and build32 Attila, Rome II, Thrones built too; `test/tw_*` pass on x86 and amd64). Helper: `src\games\twattila\dlaa_helper\build.ps1 build\tw_dlaa_helper106`. Manual check: the campaign at DLSS Ultra Performance with GT-VBAO and Rays Replace Shadow Maps: AO over the whole view, clouds in place, palms casting.
 
-### Round v57 (2026-11-13, smoke shadows; stamped and installed 03:17 with helper105; one agent siege run W2 with the row on: the capture line, 67 to 105 smoke particles a frame, no crash; the shadows' look not seen)
+### Round v57 (2026-11-13, smoke shadows; installed 03:17 with helper105; one agent siege run W2 with the row on: the capture line, 67 to 105 smoke particles a frame, no crash; the shadows' look not seen)
 
 - **New: Smoke Shadows (Experimental, off)** in Shadows with Ray-Traced (DXR), and Smoke Shadow Quality under its More Options: the smoke of burning buildings and of the siege dims the rays' sunlight on what lies below it, as Attila's Smoke Shadows. Pharaoh draws its lit particles as instances of a quad (vfx vs50_main_instancing 109B79CE with vfxextremeultra 3F1B86E1, ps_main_high_quality; siege trace `W1_015828` line 3156: indexed, 6 indices x 91 instances, vb0 the corners, blend ONE / INV_SRC_ALPHA), not as Attila's one vertex a particle, so the shared `twattila/rt_core.hpp` `CaptureParticles` has a second form (`rt_scene::InstallSmokeShadows`' quad shader): at that draw our geometry shader `rt_particle_quads` streams out one record an instance, in the layout rt_smoke already reads (centre, colour and opacity, size); rt_smoke and the helper's smoke rays are unchanged. What the bytes say (B, `fxc /dumpbin` in `tools\tw\pharaoh\v55\asm`):
   - The five pixel shaders 109B79CE draws with (3F1B86E1; 2A315C27 into the distortion buffer; ACE25F9D and CFB48C60, meshes; 5AD46115, the particles' lights) all read the same frame-wide sorted list (t2: 91 in every draw of the trace). The vertex shader keeps an emitter only where its m_draw_flags meets the draw's g_draw_flags (cb_vfx: 0x40200001 at 3F1B86E1) and puts the rest at (-10, -10, -10, 0) with no colour. Only 3F1B86E1's quads cast.
@@ -552,7 +618,7 @@ Build: `cmake --build build --config Release --target renodx-twpharaohdynasties.
 
 Build: `cmake --build build --config Release --target renodx-twpharaohdynasties.addon64` (44 s for the add-on's one source; the shared `rt_core.hpp`, `rt_scene.hpp` and `graphics_page.hpp` changes: the tw-port-checklist x64 list and build32 Attila, Rome II, Thrones built too). After a change to `rt_particle_quads.gs_5_0.hlsl` run its fxc line (the file's head), then strip the header's trailing spaces. Manual check: a siege with burning buildings, Ray-Traced (DXR) shadows and Smoke Shadows (Experimental) on: the ground under the smoke darker, moving with the smoke; Off: as v56.
 
-### Round v56 (2026-11-13, ray-traced water reflections; stamped and installed 01:57, one agent siege run W1: the hooks, tracing and skip lines logged, reflections 1.61 ms GPU, no crash; the water's look not seen)
+### Round v56 (2026-11-13, ray-traced water reflections; installed 01:57, one agent siege run W1: the hooks, tracing and skip lines logged, reflections 1.61 ms GPU, no crash; the water's look not seen)
 
 - **New: Ray-Traced Water Reflections (Experimental, off)**, in Reflections and Water: the method Ray-Traced (DXR, Experimental) with Water Reflections (Experimental) on, an upscaler, and the game's Screen Space Reflections on (the game's chain is the only place the water's reflection is drawn: `tools\tw\pharaoh\reflections_plan.md`). At the game's march, backward_ssr 9A55B7F2 (a compute dispatch), the shared `twattila/rt_core.hpp` `rt_scene::Reflections` traces from the water's own depth (t1, R24G8) with this pass's light (t3, R16G16B16A16F, before the fog) as the hits' light: `rt_light_copy`, Warhammer III's copy now in `twattila` (the bridge's R11G11B10F, written within the traced size, negatives 0), runs for that format through `rt_host.light_copy`. `rt_host.rewrite_guides` is `RewriteSunGuides`: TW_HOST's `RewriteGuides` reads the pixel shader slots, stale at a dispatch. Where the rays left from the water, the game's march, its downsample 0B78827B and its 20 mips (10 x 55298A11, 10 x F49D4738) are left out (their target's only other reader in the A2 (33 to 100%), B and S1 traces is the apply), and the apply DE4F92CD draws our copy (`shaders/ssrapply00_0xDE4F92CD.ps_5_0.hlsl`; the game's shader bound again after the draw): the rays' light (t47.rgb, without the game's x 5 squared decode, never below 0) times the water's own weight as the reflection's colour, the share of rays that met a surface (t47.a) as its confidence; the cube, the sun's lobe and the fog stay the game's. Under the game's MSAA the game's reflections stay (t2 / t4 multisampled; one log line). Our copy is 3Dmigoto's decompile with its two traps fixed (the cube pair's lerp is g_skydome_lerp at cb0[0].y, not the bool at cb0[0].x; the fog's bottom and top heights written as one); `cb_audit.py`: it reads every constant the game's does, plus cb10[0].x (the water flag). Samples and Reuse show and act only with Softer Water Reflections (calm water is a mirror: one ray, no reuse).
 - **New: Ray-Traced Specular Occlusion (Experimental, off)**, shown with Water Reflections: the cube the water reflects dimmed where the rays found its lobe blocked (t46, `RtOccludedEnvironment`); the sun's lobe stays.
@@ -565,7 +631,7 @@ Build: `cmake --build build --config Release --target renodx-twpharaohdynasties.
 
 Build: `cmake --build build --config Release --target renodx-twpharaohdynasties.addon64` (the shared `rt_core.hpp`, `frame_trace.hpp` and `rt_light_copy` changes: the tw-port-checklist x64 list and build32 Attila, Rome II, Thrones built too; the Pharaoh sun suite, `test/tw_screen_space_shadows` and the shared lifetime suites pass). Manual check: a battle by a river with DLSS, in-game Screen Space Reflections on, Reflections Ray-Traced (DXR) and Water Reflections on: the river reflects the banks, trees and units, also what is off screen, without the game's streaks at the screen's edges; its colour and brightness near the game's (Water Reflections off). Specular Occlusion on: the sky's reflection darker under bridges and banks. In-game SSR off: the water reflects only the cube, as the game's. The game's MSAA on: the game's reflections.
 
-### Round v55 (2026-11-13, screen-space shadow extras, smoke; stamped and installed with helper105 for the maintainer's test, not run in game)
+### Round v55 (2026-11-13, screen-space shadow extras, smoke; installed with helper105 for the maintainer's test, not run in game)
 
 - **New: Light Through Banners and Coloured Shadows (Experimental, off) for Bend's screen-space shadows**, under Bend Screen-Space's More Options. The siege's cloth (`phar_rigid_battle_cloth_wind` VS 2F2A0E7E, PS 5277CF9F and 97850C83) and flags (`rigid_default_flag` VS 8DE94E2F, PS 369C9E2E), in the rays' scene since v49, are drawn again after their G-buffer draws into the banners' depth (shared `twattila/screen_space_shadows.hpp` `InstallThin`, as Attila and Warhammer III; both VS write SV_Position at o0, `fxc /dumpbin`; off under the game's MSAA). Their shadows let the sun through, coloured by the cloth with Coloured Shadows. The G-buffer's colour is an sRGB texture (R8G8B8A8_UNORM_SRGB, format 29 at the sun draw's t9 in every trace), so it is read linear (power 1, as Warhammer III). The banners (76225B91) stay out, as in the rays: the game draws them unlit (material 10) and gives them no shadow. Level A for the draws (siege trace: 3 cloth and 2 flag draws), none in the battle traces. `test/tw_screen_space_shadows` case 3 in Pharaoh's form (the sun's direction at float 4 of lighting_VS_PS, an sRGB colour): occlusion 0.323 and filter 0.000 / 0.875 / 0.875, as Attila's form gives (checked within 0.01); CONTROL: a decoy direction at Attila's float 1, read there, occlusion 0.000.
 - **New: Light Through Foliage (Experimental, off)** for Bend, under its More Options, from the G-buffer's own foliage bit (Warhammer III's route; shared `twattila/graphics_page.hpp` `Bindings::foliage_light_tested`, false here: the row Experimental, 0 by default; Attila and Warhammer III unchanged). Channel 3's alpha byte (the sun draw's t10) has bit 128 only on foliage: the material census of the data run's six traces (`tools\tw\pharaoh\v55\material_census.py`) lists the 50 vertex and pixel shader pairs that write it, and the bytes their PS write (`fxc /dumpbin`): leaves 5FC6C4AF, far tree cards 3DE66666 and the far forest's blocks 6622ADC5 128, grass 12A15935 160; branches 0, rigid objects and buildings 1, units and props 33 or 1, skin 8, banners 10, terrain 21, water and rivers 64; 11 blend with that byte write-masked. The sun shader's own contact march lets half the sun through an occluder with bit 128 (F883F5B2: `and r20.z, r20.z, l(128)`, then the occluder's transmission halfway to 1). Level A. C: the roads (8A4D87B7, siege only) and terrain_to_gbuffer (768B1C08) write that byte through a blend whose factors no trace logs; the game's own lighting reads the same bit there. `test/tw_screen_space_shadows` case 1: Pharaoh's bytes (bit 128 on the bush, the seven others in turns elsewhere) against the depth copies 0 pixels apart (x86 214 shadowed alike, amd64 215); CONTROL: the water's bit 64 as the mark, 213 and 212 apart.
@@ -587,7 +653,7 @@ Build: `cmake --build build --config Release --target renodx-twpharaohdynasties.
 
 Build: `cmake --build build --config Release --target renodx-twpharaohdynasties.addon64` (the shared `screen_space_shadows.hpp` and `graphics_page.hpp` changes: the tw-port-checklist x64 list and build32 Attila, Rome II, Thrones built too; `test/tw_screen_space_shadows` x86 and amd64 PASS). Manual check: a siege with Bend Screen-Space, Light Through Banners 0.35 and Coloured Shadows on (Log Details on): the shadows of tents' cloth and flags are lighter and take their colour; with the rays' Coloured Shadows the ground under cloth keeps the sun's direction (no brighter or darker patches than without the cloth). Light Through Foliage 0.5: Bend's shadows of leaves and grass half as dark, walls' and soldiers' as before. With the game's MSAA both banner rows do nothing (one log line).
 
-### Round v54 (2026-11-12, fog shadows, rays replacing the shadow maps, presets; stamped and installed 23:50 for the maintainer's test, not run in game)
+### Round v54 (2026-11-12, fog shadows, rays replacing the shadow maps, presets; installed 23:50 for the maintainer's test, not run in game)
 
 - **New: Fog Shadows (Experimental, off)** in Ray Tracing Extra Options with an upscaler (with any Shadows method, as Warhammer III's), and Torch and Fire Light in Fog (Experimental, off) under Shadows' More Options with Torch and Fire Shadows. The fog's in-scattering (battlefog inscattering_transmittance 598C59F3, shadows_hardware_gather_5_0: the only fog light shader in the data run's battle, siege and SSAO-off traces, drawn at a quarter of the render) marches the sun's shadow maps 16 steps per pixel. With the row on, the shared fog hook (`twattila/rt_scene.hpp` `InstallFogShadows`) binds the rays' fog (t43 visibility, t44 torch light), and in that draw our copy (`shaders/battlefog00_0x598C59F3.ps_5_0.hlsl`) replaces the game's march: its gate is false (the game's own path with `g_fog_shadow_strength.y` 0, the shadow ranges and the sun disc kept), the sun's light in the fog is multiplied by the rays' visibility at the render pixel the game reads its depth at, and the torches' light is added. The game's shader is bound again after the draw, and with nothing bound the game's own bytes draw. Fog Shadows alone use no Ray Reconstruction (Warhammer III's `cheap_fog_alone`). RT/PT turns the row on. The other permutations (fetch4, gather 4.1, pcf, baked shadows only) were drawn in no trace and stay the game's. Our copy is 3Dmigoto's decompile with its traps fixed (two two-component constants written as one, three float-and-mask selects truncated to ints, the march kept a `[loop]`: 28 KB built against the game's 37 KB). WARP on the game's bytes with a real camera, 24 runs (`tools\tw\warp_tests\pharaoh\fog_v54`, the built cso): nothing bound 0 of 786,432 values apart from the game (raw 3Dmigoto 567,295); rays 1 against the game with its march off 0 of 393,216 apart, rays 0 against the march off and no sun 0 apart, rays 0.5 halfway 0 apart (largest 1.5e-5); a visibility ramp read at the depth's render pixel at 100% and 50% 0 of 294,912 and 73,728 apart; torch light L against the sun's colour raised by L 0 of 294,912 apart; transmittance (o1, o0.w) unchanged, 0 of 1,671,168. Controls: the game as drawn (march on) 193,123 apart, the ramp at the fog texel's own pixel 296,348. `cb_audit.py`: the fog reads every constant the game's does, plus the torches' glow.
 - **New: Rays Replace Shadow Maps (Experimental, off) and Skip the Shadow Maps (Experimental, off)**, Warhammer III's rows, under Shadows' More Options with Ray-Traced (DXR) shadows. Warhammer III replaces a mask pass; Pharaoh's sun shaders read the maps themselves, so the switch is in their draws. 12 of the 25 sun shaders read the per-frame atlas (`g_tShadowBuffer_SM50` t3 through s2, their only use of s2: RDEF and disassembly; the other 13 read the baked map alone or no map, and use s2 for another texture). In those draws, with the rays' shadow bound, s2 is a comparison sampler that passes every comparison, so each patched comparison (each x the rays' visibility) gives the rays' shadow alone; the game's sampler is bound again after the draw. The kept baked map (t1 through s1: what the game baked for the map, read from 192 m with the traces' constants, the far forest blocks the rays don't hold among it) stays the game's, and so do the atlas's other readers (water, rivers, particles, the fog without Fog Shadows). Skip the Shadow Maps (only with Replace on) skips the atlas's draws through Attila's Ray-Traced Shadows Only; shared `twattila/rt_scene.hpp`: the map it learns is the host's `cascade_target` where one is named, so never Pharaoh's kept baked map (Attila unchanged). Level B for Skip: the atlas is drawn with a depth test (LESS_EQUAL) and writes every frame, so the game clears it every frame (the frame trace records no depth clears). Shadow Map Size now hides under the rays while Replace is on (`rays_multiply_maps` off); shared `twattila/graphics_page.hpp`: `rays_replace_maps_tested` (false: the row Experimental, off) and its tooltip as a page text (Warhammer III unchanged). Shadow Casters Out of View's tooltip is now the sun shadows' one, as Warhammer III's. WARP on the game's bytes of the 12 shaders, 14 scenes each (synthetic, and the battle's, siege's and SSAO-off traces' constants; `tools\tw\pharaoh\sun_test`, P): the rays' shadow 0 or 1 per pixel against the game's bytes with the atlas lit or every comparison 0, 0 of 2,752,512 values apart; a fractional shadow against today's with nothing drawn into the atlas 0 apart; Replace off after on (the rebind) 0 apart from today's; `ATLAS_SUN_SHADERS` = the RDEF's 12. Controls: today's with the game's atlas 1,486,680 apart (871,016 with the traces' constants), no rebind 1,486,680; the baked map lit too 819,478 (0 with the traces' constants: their test pixels lie within 192 m).
@@ -597,7 +663,7 @@ Build: `cmake --build build --config Release --target renodx-twpharaohdynasties.
 
 Build: `cmake --build build --config Release --target renodx-twpharaohdynasties.addon64` (the shared `graphics_page.hpp`, `rt_scene.hpp` and `rt_core.hpp` changes: the tw-port-checklist x64 list and build32 Attila, Rome II, Thrones built too). Manual check: a foggy battle with DLSS and Fog Shadows on (Log Details on): ReShade.log has "First run: Fog Shadows: the fog's in-scattering 598C59F3 drawn with the rays.", the fog loses its glow in the shadows of walls, trees and hills, and with the row off the fog is v53's. A night siege with Torch and Fire Shadows and Torch and Fire Light in Fog: the fog glows around torches. Ray-Traced (DXR) shadows with Rays Replace Shadow Maps: ReShade.log has "First run: Rays Replace Shadow Maps", Softness shows in full, water and rivers keep their shadows, Shadow Map Size hides; with Skip the Shadow Maps too: faster with many units, water loses the sun's shadow, nothing stale; both off: v53's shadows. RT/PT: the AO method reads Path-Traced and GT-VBAO's rows stay hidden.
 
-### Round v53 (2026-11-12, render scale, Ray Reconstruction guides, frame generation slot; stamped and installed 22:23 for the maintainer's test, not run in game)
+### Round v53 (2026-11-12, render scale, Ray Reconstruction guides, frame generation slot; installed 22:23 for the maintainer's test, not run in game)
 
 - **Fixed: torches, fires and the game's AO below 100%** (DLSS, FSR or XeSS at a render scale). `scale_audit.py` and `scale_scan.py` on the data run's battle at 100 / 67 / 50 / 33% and the siege at 50%, every hit read: the game's own shaders are patched by `view_share.hpp` or take the camera's viewport the addon rewrites, but three passes of ours or the game's read the whole texture. The point light `fire02` (E318CE77, replaced since v50) rebuilt each pixel's world position from the whole target, so below 100% torches lit the wrong ground; it now takes the draw's share, as the game's particle lights 5AD46115 already did. The AO generate (`ssao01` D42C3523, and the addon's Visibility Bitmask and upsample built from it) read the depth at the viewport's uv over the whole texture; it now reads the share's corner, with the share's pixel size. The game's two AO blurs (7F637259, BFD285BD) read their input the same way and are now `RENDER_SCALE_READS`. The rest hold: the particle shader 3F1B86E1 (replaced) uses its NDC only through the inverse projection's depth column, which doesn't depend on x and y; the SSR compute and the terrain depth copy use the game's viewport mapping; the god rays' bright pass 30B7AD3C (unchanged) reads the depth's corner through the viewport the addon rewrites. The light and AO shaders' constants are in the frame trace now, to show the game keeps their 100% values. WARP (`tools\tw\warp_tests\pharaoh\scale_v53`): the picture in the top-left of a target twice its size against 100%, 0 values apart for `fire02` (98,304 values, 12,040 pixels lit), the game's AO (125 of 3,072 pixels occluded; v52's replacement 0 apart from the game's own bytes), the bitmask AO (1,955 occluded) and both blurs (10,980 values, 3 texels from the edges; within them 13 and 4 of 1,308, largest 0.054: they read past the picture where the game's sampler clamps at the target); 100%: 0 apart from v52. Controls: v52's at 2x 23,240, 3,382, 5,171, 4,216 and 4,237 apart. God rays at 50%: 260 of 2,880 apart (their 4 taps a render pixel apart), the whole depth read 1,956.
 - **Ray Reconstruction's guides are Pharaoh's own materials** (they were the bare specular colour). Read from the sun shader F883F5B2's bytes: the specular albedo is the weight the sun puts on its sky reflection (the specular colour with its Fresnel at this view, toward 1 on rough surfaces less, and its visibility), the diffuse albedo the game's ambient (albedo x (1 - specular colour)), the roughness 1 - gloss (that reflection's), emissive pixels neither. Water writes its G-buffer after the sun draws (water_troy 833E7963, flags 64, albedo 1, gloss 1), so the guides are written again after it, at the sky dome 9CF980D0 (once a frame, after the water, in every trace), from the sun draw's channels: on water no diffuse, the water's own Fresnel 0.02 and a roughness of at least 0.01 (Softer Water Reflections' floor, as Warhammer III; its row stays hidden here: it needs ray-traced reflections, which Pharaoh doesn't have). Shared `twattila/anti_aliasing.hpp` keeps the sun draw's channels for the frame (`RewriteSunGuides`; Attila and the others unchanged). Troy keeps v52's guides (its own copy, byte for byte the same build). WARP against the game's bytes of F883F5B2 with all six traces' cameras and lighting (`tools\tw\warp_tests\pharaoh\guides_v53`): the specular albedo against the sun's reflection of an environment of 1, 0 of 81,522 values apart beyond 2e-4 (largest 1.1e-4, the view ray rebuilt from depth 0.5); the diffuse albedo against its ambient of a cube of 1, 0 of 41,292 beyond 2e-5; emissive pixels 0 apart (the sun 4 x the albedo whatever the sky); normals and roughness 0 apart from v52; water 0 apart from 0 / 0.02 / 0.01 (0.06 at that floor). Controls: v52's bare specular colour 68,847 apart, the albedo alone 41,280, v52 on water 86,010.
@@ -607,7 +673,7 @@ Build: `cmake --build build --config Release --target renodx-twpharaohdynasties.
 
 Build: `cmake --build build --config Release --target renodx-twpharaohdynasties.addon64` (the shared `anti_aliasing.hpp` change: the tw-port-checklist x64 list and build32 Attila, Rome II, Thrones built too). Manual check: DLSS at 50% in a siege: torches and fires light the ground under them as at 100%, the game's SSAO (Visibility Bitmask off) sits in corners and under units as at 100%, the SSR on water as at 100%; Ray Reconstruction on in a battle by a river: the water's reflections steady, stone and metal no blurrier than without it; quitting the game ends with no crash.
 
-### Round v52 (2026-11-12, review fixes; stamped and installed with helper105 for the maintainer's test, not run in game)
+### Round v52 (2026-11-12, review fixes; installed with helper105 for the maintainer's test, not run in game)
 
 - **Fixed: Sprite Soldier Shadows is hidden.** It gated only flat soldiers turned to the sun, and both sun-facing entries here are far tree cards (97C53219, EB2A56A1: Far Tree Shadows' row), so it did nothing. No trace drew sprite soldiers. Shared `twattila/rt_scene.hpp`: the row shows only where a sun-facing entry isn't a far tree (Attila unchanged; Warhammer III hides it too).
 - **Fixed: Torch and Fire Light in Fog and Smoke is hidden.** It reaches the picture only through the fog shadows (Pharaoh has no fog hook) or through lit particle shaders that read the lights' glow (none of Pharaoh's does: `fire02` reads only the traced bits). Shared `twattila/rt_scene.hpp`: the row shows only where fog shadows or that particle hook are installed (Attila, Thrones and Warhammer III unchanged).
@@ -1089,7 +1155,7 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twpharaohdynast
   `screen_space_environment_occlusion_step_count` 16, pushed to the SSR shader every frame +0x30d4fdf),
   Contact Shadow Quality (4x: `screen_space_shadows_step_count` 16).
 - Sharpening: PHARAOH has no sharpening setting (g_sharpening_strength 0). `sharpening.hlsli`: RenoDX's own
-  (0.10, Troy's) x the slider (0-4) in HDR, in ps40_sharpen and in ps40_chromatic_aberration (the game may
+  (0.10, Troy's) x the slider (0-4, default 0 since 2026-12-22) in HDR, in ps40_sharpen and in ps40_chromatic_aberration (the game may
   draw that pass instead).
 
 Verify: Advanced "Engine values found: 17 of 17"; each slider in a battle.

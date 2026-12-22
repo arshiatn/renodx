@@ -24,6 +24,7 @@
 #include <nsight_graphics_sdk/NGFX_GPUTrace_D3D12.h>
 #include <nsight_graphics_sdk/NGFX_GraphicsCapture_D3D12.h>
 #include <psapi.h>
+#include <share.h>
 #include <shellapi.h>
 #include <wrl/client.h>
 
@@ -299,7 +300,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::ofstream(std::filesystem::path(old_log_path), std::ios::binary | std::ios::app)
         << std::ifstream(std::filesystem::path(log_path), std::ios::binary).rdbuf();
   }
-  _wfopen_s(&log_file, log_path.c_str(), L"w");
+  // Others may read it while the helper runs (test/tw_battle_start waits for its lines); no one else writes it.
+  log_file = _wfsopen(log_path.c_str(), L"w", _SH_DENYWR);
   // stderr into the log (a /SUBSYSTEM:WINDOWS exe has none): a failed assert's expression, file and line (below). The
   // play and resident modes hold this log shut (kept_log, above), so their stderr stays unset; they reopen log_file into
   // their own logs (below).
@@ -462,23 +464,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     LogWithTime(std::format("[TW DLAA helper] Test: GPU waits last at least {} ms (RENODX_TW_FENCE_WAIT_MS).",
                             twattila::dlaa_helper::test_fence_wait_ms)
                     .c_str());
-  }
-  // RENODX_TW_WARP_DLL=<full path> (a test switch, R-708 F3, R-731): that d3d10warp.dll loaded before this process's first
-  // device, as the harness loads it in its own (Microsoft.Direct3D.WARP NuGet's README: by full path, from a folder
-  // outside the exe's). D3D11's and D3D12's later loads by name then take the loaded module (Microsoft's "Dynamic-link
-  // library search order": a DLL with the same module name already in memory is used, whatever its folder).
-  if (std::array<wchar_t, MAX_PATH> warp_dll = {};
-      GetEnvironmentVariableW(L"RENODX_TW_WARP_DLL", warp_dll.data(), static_cast<DWORD>(warp_dll.size())) != 0) {
-    if (const HMODULE warp = LoadLibraryW(warp_dll.data()); warp != nullptr) {
-      std::array<wchar_t, MAX_PATH> loaded = {};
-      GetModuleFileNameW(warp, loaded.data(), static_cast<DWORD>(loaded.size()));
-      LogWithTime(std::format("[TW DLAA helper] Test: WARP loaded from {} (RENODX_TW_WARP_DLL).", std::filesystem::path(loaded.data()).string()).c_str());
-    } else {
-      const DWORD error = GetLastError();  // read before the path's conversion below can change it
-      LogWithTime(std::format("[TW DLAA helper] Test: RENODX_TW_WARP_DLL={} did not load (error {}): the system's WARP.",
-                              std::filesystem::path(warp_dll.data()).string(), error)
-                      .c_str());
-    }
   }
 #if defined(RENODX_AFTERMATH)
   // RENODX_TW_AFTERMATH (a dev switch, R-114, ATN's Q36; no row, off unless set): NVIDIA's Nsight Aftermath GPU crash
@@ -836,6 +821,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   auto fg_used = rt_used;
   auto upscale_used = rt_used;
   const std::array used_times = {&rt_used, &rr_used, &fg_used, &upscale_used};
+  // What was made ahead for the addon's settings (WARM_*) and no request has come since: not idle while they still ask for it
+  // (the first battle can come minutes after the menu).
+  uint32_t warm_unused = 0;
+  const auto held_for_first_use = [&](uint32_t feature) { return version >= 41 && (warm_unused & shared->warm_features & feature) != 0; };
   bool generation_resources = false;
   bool streamline_used = false;
   // A GPU reset took frame generation's Streamline device and the addon starts a fresh helper (`restartable`): this one
@@ -1194,8 +1183,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     ReShadeLogMessage(nullptr, 0, (++scene_losses == 1)
                                       ? "[TW ray tracing] Started again on a new device, with GPU Micromap Baking and the Experimental Swaying "
-                                        "Shadows Range, Off-Screen Sway, Shader Execution Reordering and SHaRC Radiance Cache paused until the game "
-                                        "restarts."
+                                        "Shadows Range, Off-Screen Sway, Shader Execution Reordering, SHaRC Radiance Cache and ReSTIR PT paused until "
+                                        "the game restarts."
                                       : "[TW ray tracing] Off until the game restarts (a second GPU reset).");
   };
   // An idle release destroys its device on a thread of its own, off the request loop: ray tracing's scene (its device and
@@ -1239,8 +1228,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   const auto take_made_scene = [&](bool whole) {
     if (!scene_making.valid()) return true;
     if (whole) {
-      // This wait has no limit (the game's requests are skipped meanwhile), so it says that it goes on (R-2595): with its
-      // processor time growing the driver compiles pipelines it does not know, without it the driver hangs.
+      // This wait has no limit of its own: an addon that tells its settings ends the helper after WarmAhead's (off until a
+      // restart), the others skip their requests meanwhile. So it says that it goes on (R-2595): with its processor time
+      // growing the driver compiles pipelines it does not know, without it the driver hangs.
       while (scene_making.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
         FILETIME created = {};
         FILETIME exited = {};
@@ -1580,6 +1570,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       log_memory("DLSS let go", false);
     }
   };
+  // Ray Reconstruction is what the settings ask for (v41; WARM_RECONSTRUCTION alone also follows the guides beside DLSS). An
+  // addon that tells nothing keeps its 10 s: DLSS turned off there sends no request and no empty set (Ryse, Tales, Expeditions
+  // Rome, Shogun 2, Divinity EE), so its last request would hold the memory for the session.
+  const auto reconstruction_chosen = [&] {
+    using namespace twattila::dlaa_bridge;
+    return version >= 41 && std::atomic_ref(shared->warm_serial).load(std::memory_order_acquire) != 0
+           && (shared->warm_features & (WARM_RECONSTRUCTION | WARM_DLSS)) == WARM_RECONSTRUCTION;
+  };
+  // RENODX_TW_TEST_FREE_RECONSTRUCTION=1 (a test arm [OURS], R-2431): its feature (~0.65 GB) freed after IDLE_RELEASE too.
+  std::array<wchar_t, 4> free_reconstruction = {};
+  const bool test_free_reconstruction =
+      GetEnvironmentVariableW(L"RENODX_TW_TEST_FREE_RECONSTRUCTION", free_reconstruction.data(), static_cast<DWORD>(free_reconstruction.size())) == 1
+      && free_reconstruction[0] == L'1';
   // Lets go what was idle for IDLE_RELEASE up to `as_of`: a request's start (so nothing it opens or asks for is let go
   // by it, also after an open longer than IDLE_RELEASE), else now. `woken`: the idle wait timed out, 1 s without a
   // request.
@@ -1614,10 +1617,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       return (used == std::chrono::steady_clock::time_point{}) ? "not asked by this set (another upscaler took over)" : "off for 10 s";
     };
     // Ray Reconstruction first: its NGX shutdown on this thread then runs before the scene's release starts beside it.
-    if (reconstruction_live && as_of - rr_used > IDLE_RELEASE) {
+    // Chosen, its runtime and feature stay between battles (R-2431; made again: 1.5 s, the feature alone 0.13 to 0.22 s of the
+    // game's thread) [NV: DLSS Programming Guide 310.9.16 5.5, a feature is released when it is no longer needed; RTX Remix
+    // a437ee8 releases one that is off, its NGX goes with the device (rtx_ngx_wrapper.cpp:369-378)]. Not a removed device: held,
+    // it would refuse the next one made (MakeOwnDevice).
+    const bool keep_reconstruction = reconstruction_chosen() && !reconstruction->Lost();
+    if (reconstruction_live && as_of - rr_used > IDLE_RELEASE && !held_for_first_use(twattila::dlaa_bridge::WARM_RECONSTRUCTION)
+        && (!keep_reconstruction || test_free_reconstruction)) {
       reconstruction_live = false;
       const std::string released = std::format("[TW DLAA helper] Ray Reconstruction {}: ", release_reason(rr_used));
-      if (streamline_used) {
+      if (streamline_used || keep_reconstruction) {
         // NGX stays: its shutdown, also of another device, crashes Streamline's next evaluation (2026-11-03, fg_bridge_test). The
         // feature's memory goes with it (FreeMemOnReleaseFeature).
         logged_release((released + "its feature released").c_str(), [&] { reconstruction->ReleaseFeature(); });
@@ -1637,7 +1646,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
     }
     // The worker's scene goes only with the worker idle (checked above; only this thread gives it work).
-    if (!worker_busy && scene_live && version >= 15 && as_of - rt_used > IDLE_RELEASE) {
+    if (!worker_busy && scene_live && version >= 15 && as_of - rt_used > IDLE_RELEASE && !held_for_first_use(twattila::dlaa_bridge::WARM_RAY_TRACING)) {
       // Its pools' high-water marks at the end (PKG-F F0: a battle's peak), its memory line with the release's.
       if (const std::string pools = scene->PoolsLine("the idle release"); !pools.empty()) {
         LogWithTime(pools.c_str());
@@ -1839,6 +1848,137 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                       .c_str());
     });
   };
+  // NGX's render sizes of a feature for an output size, into the block (`settled`: an answer, else asked again).
+  const auto answer_render_sizes = [&](twattila::dlaa_bridge::RenderSizesFeature feature, uint32_t output_width, uint32_t output_height,
+                                       const twattila::dlaa_helper::NgxRenderSizes& sizes, bool settled) {
+    std::atomic_ref known(shared->render_sizes_known);
+    if (shared->render_sizes_output_width != output_width || shared->render_sizes_output_height != output_height) {
+      known.store(0);
+      shared->render_sizes_output_width = output_width;
+      shared->render_sizes_output_height = output_height;
+    }
+    std::copy_n(sizes.begin(), twattila::dlaa_bridge::RENDER_SIZES_V36_MODES, shared->render_sizes[feature]);
+    // Ultra Quality's past the first modes', for the add-ons whose block has it.
+    if (version >= 39) shared->render_sizes_ultra_quality[feature] = sizes[twattila::dlaa_bridge::RENDER_SIZES_ULTRA_QUALITY];
+    if (settled) known.fetch_or(1u << feature, std::memory_order_release);
+  };
+  // Whether Ray Reconstruction was refused, for the addon. DLSS's render sizes go first: the addon's next frame takes them
+  // (anti_aliasing.hpp NgxSizesFeature), and a frame that has to ask for them has no upscaler.
+  const auto answer_reconstruction_refused = [&](bool refused) {
+    if (version < 25) return;
+    if (refused && version >= 36
+        && ((std::atomic_ref(shared->render_sizes_known).load() & (1u << twattila::dlaa_bridge::RENDER_SIZES_DLSS)) == 0
+            || shared->render_sizes_output_width != shared->output_width || shared->render_sizes_output_height != shared->output_height)) {
+      const auto sizes = backend.RenderSizes(device, shared->output_width, shared->output_height);
+      answer_render_sizes(twattila::dlaa_bridge::RENDER_SIZES_DLSS, shared->output_width, shared->output_height, sizes,
+                          SUCCEEDED(device->GetDeviceRemovedReason()));
+    }
+    shared->rr_refused = (refused ? 1u : 0u);
+  };
+  // RENODX_TW_TEST_WARM_DELAY_MS=<ms> (a test switch, tw_helper_lifetime P4, tw_battle_start): a cold driver's long
+  // warm-ahead on demand (the game's requests skipped meanwhile, READY_WARMING); unset (players): none.
+  const auto test_warm_delay = [&] {
+    if (std::array<wchar_t, 16> value = {};
+        GetEnvironmentVariableW(L"RENODX_TW_TEST_WARM_DELAY_MS", value.data(), static_cast<DWORD>(value.size())) != 0) {
+      const DWORD delay_ms = std::wcstoul(value.data(), nullptr, 10);
+      LogWithTime(std::format("[TW DLAA helper] Test: the warm-ahead {} ms later (RENODX_TW_TEST_WARM_DELAY_MS).", delay_ms).c_str());
+      WaitForSingleObject(game, delay_ms);
+    }
+  };
+  // What the addon's settings will ask for, made while no request waits (v41, R-2647): at the helper's start, and at an idle
+  // wake after a change in a menu. On this thread: NGX's API is not thread safe (DLSS Programming Guide 5.2.4). The game's
+  // requests are skipped meanwhile (READY_WARMING). Frame generation's Streamline first, as in a set with DLSS alone
+  // (open_generation before the first DLSS request) [NV: Streamline ProgrammingGuide.md 2.2.1, ProgrammingGuideDLSS_G.md 2.0:
+  // slInit before any D3D call; this helper's D3D11 device alone comes earlier], its swap chain with the set (the game's window).
+  // [OURS] Under 2 GB of commit left (log_memory's low line) nothing is made ahead, under 2 + 1.5 GB (what ray tracing's
+  // rooms and pipelines take) no ray tracing: asked again at each idle wake, a request makes it meanwhile, as before. NVIDIA's
+  // samples have no such case.
+  uint32_t warm_serial = 0;        // Shared::warm_serial whose features were made
+  uint32_t warm_without_rays = 0;  // made but for ray tracing (too little commit)
+  uint32_t warm_low_said = 0;
+  const auto warm_for_settings = [&] {
+    // A request's making of ray tracing that outlived its wait is finish_scene_making's, which opens the request's set: taken
+    // here, the set would stay closed, and the game's requests be skipped for the rest of the making.
+    if (version < 41 || replayable || helper_restarting || scene_making.valid()) return;
+    const uint32_t asked = std::atomic_ref(shared->warm_serial).load(std::memory_order_acquire);
+    if (asked == warm_serial) return;
+    const uint32_t features = shared->warm_features;
+    const uint32_t output_width = shared->warm_output_width;
+    const uint32_t output_height = shared->warm_output_height;
+    constexpr uint64_t COMMIT = uint64_t{2} << 30;
+    constexpr uint64_t COMMIT_WITH_RAYS = COMMIT + (uint64_t{3} << 29);
+    const auto low_memory = [&](uint64_t needed, const char* what) {
+      MEMORYSTATUSEX system = {.dwLength = sizeof(system)};
+      if (!GlobalMemoryStatusEx(&system)) return false;
+      // RENODX_TW_TEST_FREE_COMMIT_GB="<n>[ <seconds>]" (tests only, tw_battle_start): as if that much were left, and enough
+      // <seconds> after the first look; unset (players): none.
+      if (std::array<wchar_t, 16> value = {};
+          GetEnvironmentVariableW(L"RENODX_TW_TEST_FREE_COMMIT_GB", value.data(), static_cast<DWORD>(value.size())) != 0) {
+        static const auto first_look = std::chrono::steady_clock::now();
+        wchar_t* end = nullptr;
+        system.ullAvailPageFile = uint64_t{std::wcstoul(value.data(), &end, 10)} << 30;
+        if (const long seconds = std::wcstol(end, nullptr, 10); seconds != 0 && ms_since(first_look) >= seconds * 1000) {
+          system.ullAvailPageFile = needed;
+        }
+      }
+      if (system.ullAvailPageFile >= needed) return false;
+      if (std::exchange(warm_low_said, asked) != asked) {
+        LogWithTime(std::format("[TW DLAA helper] Low memory: {:.1f} GB of commit left: {} not made ahead (tried again).",
+                                static_cast<double>(system.ullAvailPageFile) / twattila::dlaa_helper::GB, what)
+                        .c_str());
+      }
+      return true;
+    };
+    const bool rays_left = warm_without_rays == asked;
+    if (low_memory(rays_left ? COMMIT_WITH_RAYS : COMMIT, "what the settings ask for")) return;
+    std::atomic_ref ready(shared->ready);
+    const bool answered_before = ready.exchange(twattila::dlaa_bridge::READY_WARMING) == twattila::dlaa_bridge::READY_WARMED;
+    // A request that came as this wait ended goes first (a steady one's GPU wait is queued already); made at the next idle
+    // wake. An add-on that read READY_WARMED just before sends its event a moment later (dlaa_bridge.hpp Request: its trace
+    // motion, a flush, its fields): waited for.
+    if (WaitForSingleObject(request, (answered_before ? 100 : 0)) == WAIT_OBJECT_0) {
+      SetEvent(request);
+      ready.store(twattila::dlaa_bridge::READY_WARMED, std::memory_order_release);
+      return;
+    }
+    test_warm_delay();
+    if (!rays_left && (features & twattila::dlaa_bridge::WARM_FRAME_GENERATION) != 0 && !streamline_used
+        && adapter_description.VendorId == 0x10DE) {
+      const auto started = std::chrono::steady_clock::now();
+      streamline_used = true;
+      const bool made = generation->Initialize(adapter.Get(), folder);
+      LogWithTime(std::format("[TW DLAA helper] Warmed ahead (the settings): frame generation's Streamline in {} ms{}.", ms_since(started),
+                              (made ? std::string() : " (" + generation->Status() + ")"))
+                      .c_str());
+      log_memory("frame generation's Streamline started", false);
+    }
+    // A removed D3D11 device is the next request's to replace.
+    if (!rays_left && (features & twattila::dlaa_bridge::WARM_DLSS) != 0 && SUCCEEDED(device->GetDeviceRemovedReason())) {
+      const auto started = std::chrono::steady_clock::now();
+      const auto sizes = backend.RenderSizes(device, output_width, output_height);
+      answer_render_sizes(twattila::dlaa_bridge::RENDER_SIZES_DLSS, output_width, output_height, sizes, SUCCEEDED(device->GetDeviceRemovedReason()));
+      LogWithTime(std::format("[TW DLAA helper] Warmed ahead (the settings): DLSS's runtime in {} ms.", ms_since(started)).c_str());
+      log_memory("DLSS's runtime started", false);
+    }
+    const bool warm_reconstruction = (features & twattila::dlaa_bridge::WARM_RECONSTRUCTION) != 0;
+    const bool warm_rays = (features & twattila::dlaa_bridge::WARM_RAY_TRACING) != 0;
+    const bool rays_wait = warm_rays && !scene_live && low_memory(COMMIT_WITH_RAYS, "ray tracing");
+    const auto live = [&] {
+      return (reconstruction_live ? twattila::dlaa_bridge::WARM_RECONSTRUCTION : 0u) | (scene_live ? twattila::dlaa_bridge::WARM_RAY_TRACING : 0u);
+    };
+    const uint32_t live_before = live();
+    make_side_by_side(warm_reconstruction, warm_rays && !rays_wait, "Warmed ahead (the settings)", false);
+    warm_unused |= live() & ~live_before;  // what this wake made; the rest keeps its own idle time
+    if (warm_reconstruction && reconstruction->Settled() && !reconstruction->Lost()) {
+      answer_render_sizes(twattila::dlaa_bridge::RENDER_SIZES_RR, output_width, output_height, reconstruction->RenderSizes(output_width, output_height), true);
+    }
+    if (rays_wait) {
+      warm_without_rays = asked;
+    } else {
+      warm_serial = asked;
+    }
+    ready.store(twattila::dlaa_bridge::READY_WARMED, std::memory_order_release);
+  };
   const HANDLE waits[] = {request, game, scene_lost};
   // With no requests coming (DLSS turned off) the wait still wakes for release_idle, and at once for a lost scene. Without
   // its event (none made) the wait is the first two.
@@ -1851,6 +1991,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       finish_scene_making();
       publish_fence();
       take_shot();
+      if (woken == WAIT_TIMEOUT) {
+        warm_for_settings();
+      }
       release_idle(std::chrono::steady_clock::now(), woken == WAIT_TIMEOUT);
       free_parked();
     }
@@ -1871,7 +2014,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     bool set_has_color = false;
     bool reconstruction_asked = false;
     bool scene_asked = false;
-    while (!set_read && std::chrono::steady_clock::now() < look_until) {
+    // An addon that says what its settings will ask for (v41) ends the look: made below.
+    const auto told = [&] { return version >= 41 && std::atomic_ref(shared->warm_serial).load(std::memory_order_acquire) != 0; };
+    while (!set_read && !told() && std::chrono::steady_clock::now() < look_until) {
       if (const uint32_t looked = published.load(std::memory_order_acquire); looked != 0) {
         set_has_color = shared->color != 0;
         reconstruction_asked = reconstruction_wanted();
@@ -1883,19 +2028,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (!set_read && WaitForSingleObject(game, 5) != WAIT_TIMEOUT) break;
     }
     if (set_read && set_has_color) {
-      // RENODX_TW_TEST_WARM_DELAY_MS=<ms> (a test switch, tw_helper_lifetime P4): a cold driver's long warm-ahead on
-      // demand (the game's requests skipped meanwhile, READY_WARMING); unset (players): none.
-      if (std::array<wchar_t, 16> value = {};
-          GetEnvironmentVariableW(L"RENODX_TW_TEST_WARM_DELAY_MS", value.data(),
-                                  static_cast<DWORD>(value.size())) != 0) {
-        const DWORD delay_ms = std::wcstoul(value.data(), nullptr, 10);
-        LogWithTime(
-            std::format("[TW DLAA helper] Test: the warm-ahead {} ms later (RENODX_TW_TEST_WARM_DELAY_MS).", delay_ms)
-                .c_str());
-        WaitForSingleObject(game, delay_ms);
-      }
+      test_warm_delay();
       make_side_by_side(reconstruction_asked, scene_asked, "Warmed ahead (the helper's start)", false);
     }
+    warm_for_settings();
   }
   // The game's requests from here on (dlaa_bridge.h READY_WARMED: a cold driver's warm-ahead had turned DLSS and ray
   // tracing off for good).
@@ -1909,6 +2045,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     log_removed_devices();
     last_request = std::chrono::steady_clock::now();
+    // The first request ends the hold of what was made ahead, and its idle time starts here (it may be minutes old).
+    if (std::exchange(warm_unused, 0u) != 0) {
+      rr_used = last_request;
+      rt_used = last_request;
+    }
     // A GPU reset removed the D3D11 device every request waits and signals on: a new one, this set's fence opened again on
     // it (its handles stay open: set_handles; the textures with the next DLSS request). None: the helper ends, which the
     // addon's watcher reports (else every request would pass unanswered for good).
@@ -2157,31 +2298,21 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       context4->Wait(fence.Get(), shared->value);
       const uint32_t output_width = shared->output_width;
       const uint32_t output_height = shared->output_height;
-      if (shared->render_sizes_output_width != output_width || shared->render_sizes_output_height != output_height) {
-        shared->render_sizes_known = 0;
-        shared->render_sizes_output_width = output_width;
-        shared->render_sizes_output_height = output_height;
-      }
-      // Ultra Quality's past the first modes', for the add-ons whose block has it.
-      const auto answer_sizes = [&](twattila::dlaa_bridge::RenderSizesFeature feature, const twattila::dlaa_helper::NgxRenderSizes& sizes) {
-        std::copy_n(sizes.begin(), twattila::dlaa_bridge::RENDER_SIZES_V36_MODES, shared->render_sizes[feature]);
-        if (version >= 39) shared->render_sizes_ultra_quality[feature] = sizes[twattila::dlaa_bridge::RENDER_SIZES_ULTRA_QUALITY];
-      };
-      if (constexpr uint32_t DLSS_BIT = 1u << twattila::dlaa_bridge::RENDER_SIZES_DLSS; (shared->render_sizes_request & DLSS_BIT) != 0) {
-        answer_sizes(twattila::dlaa_bridge::RENDER_SIZES_DLSS, backend.RenderSizes(device, output_width, output_height));
+      if ((shared->render_sizes_request & (1u << twattila::dlaa_bridge::RENDER_SIZES_DLSS)) != 0) {
+        const auto sizes = backend.RenderSizes(device, output_width, output_height);
         // A removed device's empty sizes are no answer: asked again on the new one.
-        if (SUCCEEDED(device->GetDeviceRemovedReason())) shared->render_sizes_known |= DLSS_BIT;
+        answer_render_sizes(twattila::dlaa_bridge::RENDER_SIZES_DLSS, output_width, output_height, sizes, SUCCEEDED(device->GetDeviceRemovedReason()));
       }
-      if (constexpr uint32_t RR_BIT = 1u << twattila::dlaa_bridge::RENDER_SIZES_RR; (shared->render_sizes_request & RR_BIT) != 0) {
+      if ((shared->render_sizes_request & (1u << twattila::dlaa_bridge::RENDER_SIZES_RR)) != 0) {
         if (!replayable) {
           wait_release(&reconstruction_release);
           reconstruction_live = true;
           reconstruction->Initialize(adapter.Get(), folder);
           rr_used = std::chrono::steady_clock::now();
         }
-        answer_sizes(twattila::dlaa_bridge::RENDER_SIZES_RR, reconstruction->RenderSizes(output_width, output_height));
         // Nor are a device refused for now (MakeOwnDevice) and a removed one.
-        if (replayable || (reconstruction->Settled() && !reconstruction->Lost())) shared->render_sizes_known |= RR_BIT;
+        answer_render_sizes(twattila::dlaa_bridge::RENDER_SIZES_RR, output_width, output_height, reconstruction->RenderSizes(output_width, output_height),
+                            replayable || (reconstruction->Settled() && !reconstruction->Lost()));
       }
       context4->Signal(fence.Get(), shared->value + 1);
       context->Flush();
@@ -2218,6 +2349,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (version >= 8) shared->rt_path_flags &= ~PAUSED_PATH_FLAGS;
         if (version >= 18) shared->rt_sway_range = 0.f;
         if (version >= 31) shared->rt_grass_range = 0.f;
+        if (version >= 32) {
+          shared->rt_di_flags &= ~twattila::dlaa_bridge::RT_DI_UNIFIED;
+          shared->rt_restir_flags &= ~twattila::dlaa_bridge::RT_RESTIR_UNIFIED;
+        }
       }
       if (kind(*shared) == 0) {
         const twattila::dlaa_helper::AoDenoising asked = twattila::dlaa_helper::AoDenoisingOf(*shared);
@@ -2355,7 +2490,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       }
       evaluated = reconstruction->Evaluate(reconstruct);
       set_status(reconstruction->Status().c_str());
-      if (version >= 25) shared->rr_refused = (reconstruction->Refuses(reconstruction_key()) ? 1u : 0u);
+      answer_reconstruction_refused(reconstruction->Refuses(reconstruction_key()));
     } else if (fence) {
       reconstruction->ReleaseFeature();
       const auto open = [&](uint64_t handle, ComPtr<ID3D11Texture2D>* texture) {
@@ -2381,17 +2516,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       super_resolution_made_again = std::exchange(super_resolution_ran, true) && (upscale_changed || flags_changed);
       // Asked for Ray Reconstruction that did not start or was refused this size, preset or evaluation: DLSS instead, and
       // the addon told (its rays then denoise without RR), the reason in front of DLSS's status.
-      if (version >= 25) shared->rr_refused = (shared->ray_reconstruction != 0) ? 1u : 0u;
+      answer_reconstruction_refused(shared->ray_reconstruction != 0);
       std::string refusal;
       if (shared->ray_reconstruction != 0) refusal = reconstruction->Status() + "; ";
       context4->Wait(fence.Get(), shared->value);
       if (output) {
         // After the wait (the add-on's motion written): the copy's render rect (motion_xy.hpp), then DLSS.
-        ID3D11Texture2D* motion_vectors = motion_xy.Record(context.Get(), shared->width, shared->height);
+        const bool motion_direct = twattila::dlaa_helper::internal::MotionDirect();
+        ID3D11Texture2D* motion_vectors = (motion_direct ? motion.Get() : motion_xy.Record(context.Get(), shared->width, shared->height));
         evaluated = backend.Evaluate(context.Get(), {
                                                         .color = color.Get(),
                                                         .depth = depth.Get(),
                                                         .motion_vectors = motion_vectors,
+                                                        .motion_four_channels = motion_direct,
                                                         .output = output.Get(),
                                                         .width = shared->width,
                                                         .height = shared->height,

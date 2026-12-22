@@ -10,6 +10,12 @@ usage:
                              --trace NAME=<tw_frame_trace.txt or a folder of traces> [--trace ...] [--atlas 4096] [--fxc <fxc.exe>]
                              [--out <table.txt>]
   python -I caster_census.py --whole-dump --dump ... --cache ... --addon ... [--trace NAME=<file or folder> ...] [--out <table.txt>]
+                             [--more <folder of .cso the dump lacks> ...]
+
+The dump must hold every pack: a pack it skipped (names.tsv names it without bytes, or pack_cut.py / shader_audit.py --census-only
+says so: Rome II's blood_rome2.pack, 6 VS; Rome Remastered's .fxo files, 40 VS) is given with --more (the names.tsv beside that folder
+is read too, as pack_cut.py writes it). A file whose name lost its
+stage (Rome Remastered's .xx_5_0) is read by its bytes.
 
 The addon's tables: SCENE_SHADERS, SmokeVertexShader arrays (rt_scene::PARTICLE_VERTEX_SHADERS too) and a host's scene_draw,
 read from --addon and the files it includes from its own folder (Shogun 2: ray_tracing.hpp).
@@ -30,18 +36,20 @@ Whole-dump verdicts per vertex shader (family from names.tsv's source file, pass
                        depth prepass; Feral's names, Unit.hlsl_p<n>_sm_5_0__vs_VSMain, read as file and entry point)
   in view only         a shadow, depth or point-light pass VS whose family's main pass is held: out of view needs a cascade_keep row
   NOT HELD             a caster family's world-space geometry the rays never get, ranked by family; in no trace = level B (one
-                       trace, or a WARP check of its capture, before it ships); "addon names it": the addon mentions the hash
+                       trace, or its capture drawn offline on the card, before it ships); "addon names it": the addon mentions the hash
                        elsewhere (a skip list, a comment saying why it stays out)
   not a caster         UI, full-screen and post, lights, sky and fog, water, decals and overlays, effects and particles (smoke
                        tables aside), debug and editor, input-layout stubs (no output)
   dead                 every name overridden by a later pack (names.tsv's fourth column: Rome II's data.pack builds)
-The limits are printed under the table.
+The limits are printed under the table; above it, what makes the census short or a table row dead: hashes names.tsv names without
+bytes, and rows of the scene's tables whose hash no given shader has (a typo, or a mod's twin: --more its cut).
 """
 import argparse
 import collections
 import concurrent.futures
 import os
 import re
+import struct
 import subprocess
 
 parser = argparse.ArgumentParser()
@@ -53,17 +61,36 @@ parser.add_argument('--atlas', type=int, default=4096)
 parser.add_argument('--fxc', default=r'C:\Program Files (x86)\Windows Kits\10\bin\10.0.28000.0\x64\fxc.exe')
 parser.add_argument('--out')
 parser.add_argument('--whole-dump', action='store_true')
+parser.add_argument('--more', action='append', default=[])
 args = parser.parse_args()
 
 # The vertex shaders' asm, cached.
 os.makedirs(args.cache, exist_ok=True)
-csos = sorted(name for name in os.listdir(os.path.join(args.dump, 'cso')) if '.vs_' in name and name.endswith('.cso'))
+
+
+def is_vertex_shader(path):
+    """By the file name; a name without a stage (.xx_5_0) by the program type in the bytes."""
+    if '.xx_' not in os.path.basename(path):
+        return '.vs_' in os.path.basename(path)
+    data = open(path, 'rb').read()
+    chunks = [struct.unpack_from('<I', data, 32 + 4 * index)[0] for index in range(struct.unpack_from('<I', data, 28)[0])]
+    return any(data[at:at + 4] in (b'SHEX', b'SHDR') and struct.unpack_from('<I', data, at + 8)[0] >> 16 == 1 for at in chunks)
+
+
+all_hashes = set()
+csos = {}  # file name -> its folder, the dump's first
+for folder in [os.path.join(args.dump, 'cso'), *args.more]:
+    for name in sorted(os.listdir(folder)):
+        if re.match(r'0x[0-9A-Fa-f]{8}\.\w+\.cso$', name) and name[2:10].upper() not in all_hashes:
+            all_hashes.add(name[2:10].upper())
+            if is_vertex_shader(os.path.join(folder, name)):
+                csos[name] = folder
 
 
 def disassemble(name):
     out = os.path.join(args.cache, name.replace('.cso', '.asm'))
     if not os.path.exists(out):
-        subprocess.run([args.fxc, '/nologo', '/dumpbin', os.path.join(args.dump, 'cso', name), '/Fc', out], capture_output=True)
+        subprocess.run([args.fxc, '/nologo', '/dumpbin', os.path.join(csos[name], name), '/Fc', out], capture_output=True)
 
 
 with concurrent.futures.ThreadPoolExecutor(8) as pool:
@@ -75,8 +102,8 @@ asm = {name[2:10].upper(): open(os.path.join(args.cache, name.replace('.cso', '.
 # III's hashed file names shortened. `live`: a name no later pack overrides (Rome II's data.pack builds under data_rome2.pack's).
 names = collections.defaultdict(set)
 live = set()
-for listing in ('names.tsv', 'shader_names.txt'):
-    path = os.path.join(args.dump, listing)
+for path in [os.path.join(args.dump, 'names.tsv'), os.path.join(args.dump, 'shader_names.txt'),
+             *(os.path.join(os.path.dirname(os.path.abspath(folder)), 'names.tsv') for folder in args.more)]:
     for line in open(path, encoding='utf-8', errors='replace') if os.path.exists(path) else []:
         parts = line.rstrip('\n').split('\t')
         found = re.match(r'0x([0-9A-Fa-f]{8})', parts[0])
@@ -85,6 +112,9 @@ for listing in ('names.tsv', 'shader_names.txt'):
             names[found.group(1).upper()].add(re.sub(r'(_hlsl_[0-9a-f]{32})?\.(hlsl_compiled|fxc)$', '', name))
             if len(parts) < 4 or parts[3] != '1':
                 live.add(found.group(1).upper())
+
+# A pack the dump skipped: named, no bytes (another stage's names say so: Attila's blood.pack is all pixel shaders).
+no_bytes = sorted(hash_ for hash_ in set(names) - all_hashes if not all(re.search(r'_(ps|cs|gs|hs|ds)_', name) for name in names[hash_]))
 
 depth_only = {vs: len(re.findall(r'^dcl_output(?:_siv)? (o\d+)', text, re.M)) == 1 for vs, text in asm.items()}
 
@@ -371,6 +401,9 @@ out = [f'Whole-dump caster census: {os.path.basename(os.path.normpath(args.dump)
        f'held {counts["held"]}, in view only {counts["in view only"]}, NOT HELD {counts["NOT HELD"]} (main pass {len(main_not_held)}; '
        f'in a trace {sum(1 for vs in not_held if seen.get(vs))}, level B {sum(1 for vs in not_held if not seen.get(vs))}), '
        f'not a caster {counts["not a caster"]}, dead {counts["dead"]} (every name overridden by a later pack).',
+       f'INPUT GAP: names.tsv names {len(no_bytes)} vertex shaders without bytes in the dump (give their folder with --more): '
+       f'{" ".join(no_bytes[:12])}{" ..." if len(no_bytes) > 12 else ""}' if no_bytes else 'names.tsv: every named vertex shader has its bytes.',
+       f'Rows of the scene\'s tables that no given shader has: {" ".join(sorted((set(held) | smoke) - all_hashes)) or "none"}',
        '',
        'NOT HELD by family (main pass first; * drawn in a trace, level A; the rest level B):']
 for family in CASTERS:
@@ -404,7 +437,7 @@ out += ['',
         'which pixel shaders pair (pixel_masks, cut-outs, a VS shared with water or effects), dynamic buffers, instance data and settings',
         'or modes that select a permutation come only from traces. A scene_draw host holds every main-pass caster here; at run time',
         'only its opaque G-buffer draws. Only overridden packs count as dead: other unused shaders look live, so NOT HELD in no trace',
-        'is level B until one trace or a WARP check of its capture. "addon names it": read why it stays out before calling it a gap.']
+        'is level B until one trace or its capture drawn offline on the card. "addon names it": read why it stays out before calling it a gap.']
 text = '\n'.join(out) + '\n'
 if args.out:
     open(args.out, 'w', encoding='utf-8').write(text)

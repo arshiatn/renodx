@@ -4,12 +4,13 @@
  */
 
 // ReSTIR GI in RTXDI's own form (R-2377): the bridge between RTXDI-Library's GI passes and the Light Bounce's texels, for
-// rt_gi_temporal, rt_gi_spatial and rt_gi_final. The passes and their settings are RTXPT 1.9.0's [REF Rtxpt\RTXDI\
-// GITemporalResampling.hlsl, GISpatialResampling.hlsl, GIFinalShading.hlsl, RtxdiApplicationSettings.cpp:80-112]:
+// rt_gi_temporal, rt_gi_spatial and rt_gi_final. The passes and their settings are RTXPT 1.9.0's, but for the bright spots (RTX
+// Remix's filter in rt_gi_final) [REF Rtxpt\RTXDI\GITemporalResampling.hlsl, GISpatialResampling.hlsl, GIFinalShading.hlsl,
+// RtxdiApplicationSettings.cpp:80-112]:
 //   paths (rt_path.hlsli PathTraceTexel, GI_RTXDI) -> each texel's initial sample (reuse_samples / reuse_data, set 1 - REUSE_SET)
-//   temporal -> array 0 (with last frame's array 1; the boiling filter), and Reflection Reuse's reservoirs (set REUSE_SET)
+//   temporal -> array 0 (with last frame's array 1), and Reflection Reuse's reservoirs (set REUSE_SET)
 //   spatial  -> array 1 (next frame's history)
-//   final    -> the bounce: a visibility ray, the initial sample back in by MIS
+//   final    -> the bounce: a visibility ray, the bright spots' filter, the initial sample back in by MIS
 // The other picks of the ReSTIR rows run rt_path.hlsli's fused reuse as before. NVIDIA's RTXDI-Library 3.2 (NVIDIA RTX SDKs
 // License), included unmodified. This software contains source code provided by NVIDIA Corporation.
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_GI_BRIDGE_HLSLI_
@@ -46,7 +47,7 @@ cbuffer GiPass : register(b2) {
   RTXDI_GISpatialResamplingParameters gi_spatial;  // samplingRadius in bounce texels
   uint gi_block_row_pitch;
   uint gi_array_pitch;
-  float gi_boil_strength;  // 0: no boiling filter
+  float gi_boil_strength;  // on the bounce's reservoirs; 0: none (the player's; tests alone bring RTXPT's)
   uint gi_roles;           // rt_reuse_bits.h GI_*; the neighbour offsets' mask from bit 16
 };
 #define GI_ARRAY(role) (((gi_roles & (role)) != 0u) ? 1u : 0u)
@@ -134,9 +135,11 @@ float3 GiLobe(RAB_Surface surface, float3 direction) {
   return surface.albedo * (saturate(dot(surface.normal, direction)) / RTXDI_PI);
 }
 
-// A sample of the sky, not of a surface: placed kMaxSceneDistance along its ray (rt_path.hlsli GI_SKY_DISTANCE).
+// A sample of the sky, not of a surface: placed kMaxSceneDistance along its ray (rt_path.hlsli GI_SKY_DISTANCE). [OURS: a tenth
+// of it for the way from the pixel that found it; a surface may stand 45 km off: what was seen stays in the rays (R-2508), so the
+// scene reaches farther than one view does.]
 bool GiSampleIsSky(float sample_distance) {
-  return sample_distance > 0.5f * GI_SKY_DISTANCE;
+  return sample_distance > 0.9f * GI_SKY_DISTANCE;
 }
 
 // A sample's light as it arrives at `surface`. The sky's, stored by its direction alone [REF RTXPT PathTracer.hlsli:256-275], by the

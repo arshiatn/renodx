@@ -7,7 +7,7 @@
 ./test/tw_helper_lifetime/fg_memory.ps1 -RealHelper <folder> [-Cycles 6]
 ```
 
-Requires Visual Studio Build Tools and Clang. The test includes the production bridge (`dlaa_bridge.hpp`) and creates every device (the game's D3D11 one, the fake helper's, the rescue's) on the high-performance hardware adapter, or on the software one with `RENODX_TW_TEST_WARP` set (any value), for a PC without a GPU. The checks patch vtables of this process alone. The one device loss is real and harmless: `ID3D12Device5::RemoveDevice` on the rescue's own device in its own process, with no GPU work (no hang, no driver reset, no other program touched).
+Requires Visual Studio Build Tools and Clang. The test includes the production bridge (`dlaa_bridge.hpp`) and creates every device (the game's D3D11 one, the fake helper's, the rescue's) on the high-performance hardware adapter. The checks patch vtables of this process alone. The one device loss is real and harmless: `ID3D12Device5::RemoveDevice` on the rescue's own device in its own process, with no GPU work (no hang, no driver reset, no other program touched).
 
 The card never holds a wait nobody may answer. Most cases end the helper before its value: the test keeps the game's `Wait` whose value is not there yet, and every `Signal` and `Wait` after it, in their order (`RunHeldCalls`), and makes each call on the real context once the front one's value arrived. "The game's GPU gets past every wait" is that queue, its last signal seen on the card. The real helper's runs have no such hook: there the card waits by itself.
 

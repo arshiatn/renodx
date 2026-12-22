@@ -414,7 +414,7 @@ void main(
   if (hdr_mode == 1)
   {
     graded_hdr = ApplyTroyHDR1UserGrading(graded_hdr);
-    graded_hdr = ApplyTroyHDR1PeakShoulder(graded_hdr);
+    graded_hdr = RollOffAboveWhite(graded_hdr, TW_TONE_MAP_PEAK);
   }
   else
   {
