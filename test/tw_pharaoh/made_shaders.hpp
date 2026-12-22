@@ -27,8 +27,9 @@ static ComPtr<ID3D11ShaderResourceView> RandomMap(Random* random, UINT size, UIN
   return view;
 }
 
-// The largest distance along an axis between two lists of places (x, y, z and a 4th value each); infinite where one alone is not finite, or the
-// lists' sizes differ. A capture's 4th value is its UV: some divide by the vertex's w (1 in the game's meshes, random here), as the
+// The largest distance along an axis between two lists of places (x, y, z and a 4th value each), in metres up to 1 m from the origin, past it by
+// the place's largest coordinate (the rounding there: random grass stands up to 7 km off); infinite where one alone is not finite, or the lists'
+// sizes differ. A capture's 4th value is its UV: some divide by the vertex's w (1 in the game's meshes, random here), as the
 // rasterizer does, the others leave it, so `made` is either all through.
 static double PlaceError(const std::vector<float>& game, const std::vector<float>& made, bool capture) {
   if (game.size() != made.size() || game.empty()) return INFINITY;
@@ -38,8 +39,11 @@ static double PlaceError(const std::vector<float>& game, const std::vector<float
     if (index % 4 == 3) continue;
     const double have = made[index];
     for (double* const error : {&worst, &worst_divided}) {
-      const double want = static_cast<double>(game[index]) / (error == &worst ? 1.f : game[index | 3]);
-      if (std::isfinite(want) || std::isfinite(have)) *error = std::max(*error, std::isfinite(want) && std::isfinite(have) ? std::abs(want - have) : INFINITY);
+      const float* const place = &game[index & ~size_t{3}];
+      const double w = (error == &worst) ? 1.0 : place[3];
+      const double want = game[index] / w;
+      const double size = std::max(1.0, std::max({std::abs(place[0]), std::abs(place[1]), std::abs(place[2])}) / std::abs(w));
+      if (std::isfinite(want) || std::isfinite(have)) *error = std::max(*error, std::isfinite(want) && std::isfinite(have) ? std::abs(want - have) / size : INFINITY);
     }
   }
   return capture ? std::min(worst, worst_divided) : worst;
@@ -185,10 +189,10 @@ static void TestEveryMade(const std::string& list) {
         moves = std::max(moves, PlaceError(now, last, false));
       }
     }
-    const auto* const exception = std::ranges::find_if(EXCEPTIONS, [&](const Exception& entry) { return entry.name == field[5] && (entry.hash.empty() || entry.hash == field[1]); });
+    const auto exception = std::ranges::find_if(EXCEPTIONS, [&](const Exception& entry) { return entry.name == field[5] && (entry.hash.empty() || entry.hash == field[1]); });
     const double bar = (exception != EXCEPTIONS.end()) ? exception->bar : 1e-4;
-    CHECK(now_error <= bar && last_error <= bar, "%s: %g m off the game's place this frame, %g m last frame", label.c_str(), now_error, last_error);
-    CHECK(control > 1e-3, "%s: CONTROL 1 cm on its vertices not seen (%g m)", label.c_str(), control);
+    CHECK(now_error <= bar && last_error <= bar, "%s: %g off the game's place this frame, %g last frame", label.c_str(), now_error, last_error);
+    CHECK(control > 1e-3, "%s: CONTROL 1 cm on its vertices not seen (%g)", label.c_str(), control);
     CHECK(finite * 2 > all, "%s: only %zu of %zu values finite", label.c_str(), finite, all);
     std::printf("17 %s: within %.2g m", label.c_str(), now_error);
     if (!capture) std::printf(", last frame's within %.2g m while the game moves it %.2g m", last_error, moves);
