@@ -606,7 +606,7 @@ void RAB_PathTrace(inout RTXDI_PathTracerContext<PTContextType> ctx, inout RTXDI
           if (TORCH_REGIR) {
             const RabRegirSurface at = {surface.origin, surface.normal};
             const RTXDI_LocalLightSelectionContext cell = RTXDI_InitializeLocalLightSelectionContextReGIRRIS(
-                random.initialCoherentRandomSamplerState, RegirLights(), (RTXDI_RISBufferSegmentParameters)0, regir, at);
+                random.initialCoherentRandomSamplerState, RegirLights(), RegirLightTiles(), regir, at);
             pick = PickTorchLight(cell, surface.origin, surface.normal, random.initialRandomSamplerState);
             factor = pick.weight;
           } else {
