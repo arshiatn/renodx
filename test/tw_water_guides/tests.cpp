@@ -16,18 +16,18 @@
 //    double, from the march's own length.
 // B3 the game's march: >= 99 % of its finite distances within its own acceptance (1 m) + 2 %; misses as B1; B4 too.
 // B4 the half-weight rule at every drawn pixel (the weight from the hit target and the depth, in double).
-// B5 the reduced-size pass (ssr00, 0.5): as B1, >= 97 %, against the rays of the 4 texels around the pixel. Its seen hits
-//    FAIL on an RTX 5090 at DLSS 50 % (about 45 %; the maintainer's to rule): the game's own pass finds fewer there.
-//    A texel's centre is on a corner of 4 pixels: which one its point samples read is the device's (ReadPixels asks it).
-//    B5b our shader alone: at every pixel the distance of the texel nearest in depth (the depth it read), finite where that has half the
-//    weight, its length less the bias (0.009 m + 0.1 %).
+// B5 the reduced-size pass (ssr00, 0.5): as B1, >= 97 %, against the rays of the 4 texels around the pixel, each its own whole
+//    pixel's (reflection_pixel.hlsli). B5b our shader alone: at every pixel the distance of the texel nearest in depth, finite where
+//    that has half the weight, its length less the bias (0.009 m + 0.1 %).
+//    B18 (12-22) where those rays start, by the pass itself: on water within 110 m, >= 99.9 % of the texels within 0.1 cm of the
+//    water's surface and 0.1 pixels of their pixel's centre.
 // B6 the guides Ray Reconstruction is given: the water's normal; its roughness and albedos blended with the bed's by
 //    NVIDIA's RTXPT (DenoisingGuidesBaker.hlsl:357-452), each within 2 / 255 at >= 99.9 % of the water; every other pixel the
 //    sun light draw's bytes; the same without a reflection pass and after RewriteGuides (whose own values, which the rays
 //    read, are the water's alone). Ray Reconstruction off: untouched. The request says a hit distance was written.
 // B7 the rays' distances stay where the march drew nothing (`keep_rays`), else 65504.
-// B8 as before without Ray Reconstruction: no hit target, no copy of the bed; ssr00 / ssr01 colour outputs bit for bit the
-//    base build's in both marches; "off" mode's digests (the denoiser over 4 frames) the base tree's (run.ps1 compares).
+// B8 as before without Ray Reconstruction: no hit target, no copy of the bed; ssr00 / ssr01 colour outputs at full size bit for
+//    bit the base build's in both marches (ssr00's half size is new: B18); "off" mode's digests (the denoiser over 4 frames) the base tree's (run.ps1 compares).
 // B9 B6 with the game's own water shaders: the bed's share is what their light changes by with the bed's colour; the share
 //    spans < 0.1 to > 0.6; the draws' constants are overwritten after them. addon.cpp's table against their bindings.
 // B10 what is drawn after the reflection pass: a matte surface of its own and no hit distance, at every pixel.
@@ -45,8 +45,9 @@
 // bias term (B2, B2b), M3 no half-weight rule (B4), M4 late_guides off (B6), M5 keep_rays ignored (B7), M6 the pass's scale
 // ignored (B5, B5b), M7 a colour line changed in ssr01 (B8), M8 0.02 at a river (B9), M9 the bed left out (B9), M10 no
 // Fresnel in its share (B9), M11 what was drawn since left out (B10), M12 the rays' texels left out (B13), M13 a texel's
-// depth of pixel 2t + 1, which an RTX 5090 does not read (B13), M14 the bed at the pixel itself, M15 without the alpha (B16),
-// M16 the alpha read where the picture would stand in a texture of the screen's size (B11b).
+// depth of pixel 2t + 1 (B13), M14 the bed at the pixel itself, M15 without the alpha (B16),
+// M16 the alpha read where the picture would stand in a texture of the screen's size (B11b), M17 the half-size
+// rays from the corner of 4 pixels, as the game has them, M18 that with the depth a quarter pixel on (B18).
 // TW_WATER_GUIDES_HELD (run.ps1): the tree has the shared hunks; without them B3 and the frame's bars are SKIPPED.
 // tests.exe <repo root> <base csos' folder> <the game's shaders' .cso folder> [time <rounds> | frame]   |   tests.exe off
 // time: no bar, the GPU time of the three passes this adds, with water in view and without (run.ps1 -Time, alone on the GPU). frame: the frame's bars alone (B6, B9-B12, B14, B15, the hooks' B13).
@@ -569,18 +570,20 @@ std::vector<uint8_t> ReadFile(const std::filesystem::path& path) {
   return {std::istreambuf_iterator<char>(file), {}};
 }
 
-// A shader of twattila's from its source, `old_text` (there once) replaced: a must-fail arm.
-std::vector<uint8_t> Mutant(const char* name, const char* target, const std::string& old_text, const std::string& new_text,
-                            const std::string& defines = {}) {
+// A shader of twattila's from its source, each old text (there once) replaced by the new one.
+std::vector<uint8_t> Variant(const char* name, const char* target, const std::vector<std::pair<std::string, std::string>>& edits,
+                             const std::string& defines = {}) {
   const std::filesystem::path path = std::filesystem::path(repo_root) / "src/games/twattila" / name;
   const std::vector<uint8_t> bytes = ReadFile(path);
   std::string text(bytes.begin(), bytes.end());
-  const size_t at = text.find(old_text);
-  if (at == std::string::npos || text.find(old_text, at + 1) != std::string::npos) {
-    std::printf("FAIL setup: \"%s\" is not in %s once\n", old_text.c_str(), name);
-    std::exit(1);
+  for (const auto& [old_text, new_text] : edits) {
+    const size_t at = text.find(old_text);
+    if (at == std::string::npos || text.find(old_text, at + 1) != std::string::npos) {
+      std::printf("FAIL setup: \"%s\" is not in %s once\n", old_text.c_str(), name);
+      std::exit(1);
+    }
+    text.replace(at, old_text.size(), new_text);
   }
-  text.replace(at, old_text.size(), new_text);
   text.insert(0, defines);
   tw_ssr_test::RelativeInclude includes(path.parent_path());
   ComPtr<ID3DBlob> code;
@@ -591,6 +594,12 @@ std::vector<uint8_t> Mutant(const char* name, const char* target, const std::str
   Must(compiled, "a mutant");
   const auto* begin = static_cast<const uint8_t*>(code->GetBufferPointer());
   return {begin, begin + code->GetBufferSize()};
+}
+
+// A must-fail arm.
+std::vector<uint8_t> Mutant(const char* name, const char* target, const std::string& old_text, const std::string& new_text,
+                            const std::string& defines = {}) {
+  return Variant(name, target, {{old_text, new_text}}, defines);
 }
 
 struct Hits {
@@ -628,50 +637,9 @@ Hits HitDistance(const Pass& pass, ID3D11PixelShader* shader, bool hierarchical,
   return hits;
 }
 
-float read_shift = 0.f;  // SSR_REDUCED_ON_PIXEL's, in full-size pixels
-// What the pass reads at each of its texels, by ssr00's own arithmetic on this device: the full-size pixel of its point
-// samples and its jitter texel.
-struct TexelRead {
-  float x = 0.f, y = 0.f, jitter_x = 0.f, jitter_y = 0.f;
-};
-
-std::vector<TexelRead> ReadPixels(const Pass& pass, UINT* row_texels) {
-  constexpr char SOURCE[] = R"(
-cbuffer camera : register(b0) { float4 g_screen_size : packoffset(c27); float g_vpos_texel_offset : packoffset(c28); }
-cbuffer parameters : register(b2) { float g_buffers_scale : packoffset(c5); }
-SamplerState s_point : register(s2);
-Texture2D<float2> t_numbers : register(t0);
-float4 main(float4 v0 : SV_Position) : SV_Target0 {
-  float2 at = g_vpos_texel_offset + v0.xy;
-  float2 uv = g_screen_size.zw * at;
-  uv = uv / g_buffers_scale + READ_SHIFT * g_screen_size.zw;
-  float2 j = g_screen_size.xy * uv;
-  j = float2(0.015625,0.015625) * j;
-  j = frac(abs(j));
-  j = float2(64,64) * j;
-  return float4(t_numbers.SampleLevel(s_point, uv, 0), (int2)j);
-})";
-  ComPtr<ID3DBlob> code;
-  const std::string shift = std::to_string(read_shift);
-  const std::array<D3D_SHADER_MACRO, 2> macros = {{{"READ_SHIFT", shift.c_str()}, {}}};
-  Must(D3DCompile(SOURCE, sizeof(SOURCE) - 1, nullptr, macros.data(), nullptr, "main", "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(), nullptr), "the probe");
-  const auto shader = PixelShader(code->GetBufferPointer(), code->GetBufferSize());
-  std::vector<std::array<float, 2>> numbers(size_t{W} * H);
-  for (UINT y = 0; y < H; ++y) {
-    for (UINT x = 0; x < W; ++x) numbers[size_t{y} * W + x] = {static_cast<float>(x), static_cast<float>(y)};
-  }
-  const auto view = ViewOf(Texture(W, H, DXGI_FORMAT_R32G32_FLOAT, D3D11_BIND_SHADER_RESOURCE, numbers.data(), 8).Get());
-  D3D11_TEXTURE2D_DESC desc = {};
-  pass.reflection->GetDesc(&desc);
-  *row_texels = desc.Width;
-  const auto target = Texture(desc.Width, desc.Height, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET);
-  ComPtr<ID3D11RenderTargetView> rtv;
-  Must(device->CreateRenderTargetView(target.Get(), nullptr, rtv.GetAddressOf()), "the probe's target");
-  const auto settings = Settings(true);
-  DrawPass(pass, shader.Get(), settings.Get(), [&] {
-    context->OMSetRenderTargets(1, rtv.GetAddressOf(), nullptr);
-    context->PSSetShaderResources(0, 1, view.GetAddressOf()); }, [] {});
-  return Read<TexelRead>(target.Get());
+// The full-size pixel a texel of the half-size pass stands for (reflection_pixel.hlsli; B18: the pass's own rays start there).
+std::array<UINT, 2> PassPixel(int texel_x, int texel_y) {
+  return {static_cast<UINT>(2 * texel_x + (texel_y & 1)), static_cast<UINT>(2 * texel_y + (texel_x & 1))};
 }
 
 struct Judged {
@@ -682,12 +650,13 @@ struct Judged {
   std::vector<float> errors;  // |distance - truth| / truth of finite_true
 };
 
-// The ray of the pass at one of its texels (`x`, `y`: the full-size pixel its surface is read at, `at_x`, `at_y` where on
-// the view it stands): the surface, the direction with the shader's jitter; false: down into the sea, or no water.
-bool PassRay(const Scene& scene, UINT x, UINT y, double at_x, double at_y, uint32_t jitter, Vec* point, Vec* direction) {
+// The pass's ray at full-size pixel (`x`, `y`): the surface, the direction with the shader's jitter; false: down into the sea,
+// or no water.
+bool PassRay(const Scene& scene, UINT x, UINT y, Vec* point, Vec* direction) {
   const size_t at = size_t{y} * W + x;
   if (scene.kind[at] != WATER) return false;
-  *point = Add(EYE, PixelRay(at_x, at_y, scene.width, scene.height), scene.view_depth[at]);
+  const uint32_t jitter = JitterTexel(x % 64, y % 64);
+  *point = Add(EYE, PixelRay(x + 0.5, y + 0.5, scene.width, scene.height), scene.view_depth[at]);
   const uint32_t packed = scene.normal[at];
   const Vec normal = Normal({(packed & 255u) / 255. * 2. - 1., ((packed >> 8) & 255u) / 255. * 2. - 1., ((packed >> 16) & 255u) / 255. * 2. - 1.});
   const Vec incoming = Normal(Add(*point, EYE, -1.));
@@ -703,22 +672,6 @@ Judged Judge(const Pass& pass, const Hits& hits, double slack) {
   const bool reduced = pass.scale != 1.f;
   const int texels_x = static_cast<int>(std::ceil(scene.width * pass.scale));
   const int texels_y = static_cast<int>(std::ceil(scene.height * pass.scale));
-  UINT row_texels = 0;
-  const std::vector<TexelRead> reads = reduced ? ReadPixels(pass, &row_texels) : std::vector<TexelRead>();
-  if (reduced) {
-    std::array<size_t, 3> odd = {};
-    for (int y = 0; y < texels_y; ++y) {
-      for (int x = 0; x < texels_x; ++x) {
-        const TexelRead& read = reads[size_t(y) * row_texels + x];
-        odd[0] += static_cast<int>(read.x) == 2 * x + 1 ? 1 : 0;
-        odd[1] += static_cast<int>(read.y) == 2 * y + 1 ? 1 : 0;
-        odd[2] += static_cast<int>(read.jitter_x) == static_cast<int>(read.x) % 64 && static_cast<int>(read.jitter_y) == static_cast<int>(read.y) % 64 ? 1 : 0;
-      }
-    }
-    const double all = static_cast<double>(texels_x) * texels_y / 100.;
-    std::printf("  the pass reads pixel 2t + 1 across at %.2f %%, down at %.2f %% of its texels; the jitter of the same pixel at %.2f %%\n", odd[0] / all, odd[1] / all,
-                odd[2] / all);
-  }
   std::vector<Judged> rows(scene.height);
   Parallel(scene.height, [&](UINT y) {
     Judged& row = rows[y];
@@ -729,7 +682,7 @@ Judged Judge(const Pass& pass, const Hits& hits, double slack) {
       Vec point = {};
       Vec direction = {};
       // Down into the sea: the ray has no start above the surface.
-      if (!PassRay(scene, x, y, x + 0.5, y + 0.5, JitterTexel(x % 64, y % 64), &point, &direction)) {
+      if (!PassRay(scene, x, y, &point, &direction)) {
         ++row.down;
         continue;
       }
@@ -746,15 +699,11 @@ Judged Judge(const Pass& pass, const Hits& hits, double slack) {
         for (int index = 0; index < 4; ++index) {
           const int texel_x = std::clamp(first_x + (index & 1), 0, texels_x - 1);
           const int texel_y = std::clamp(first_y + (index >> 1), 0, texels_y - 1);
-          const TexelRead& read = reads[size_t(texel_y) * row_texels + texel_x];
+          const auto [from_x, from_y] = PassPixel(texel_x, texel_y);
           Vec from = {};
           Vec along = {};
           double one = 0.;
-          if (!PassRay(scene, static_cast<UINT>(read.x), static_cast<UINT>(read.y), (texel_x + 0.5) / pass.scale, (texel_y + 0.5) / pass.scale,
-                       JitterTexel(static_cast<uint32_t>(read.jitter_x), static_cast<uint32_t>(read.jitter_y)), &from, &along)
-              || !Trace(from, along, &one, &axis)) {
-            continue;
-          }
+          if (!PassRay(scene, from_x, from_y, &from, &along) || !Trace(from, along, &one, &axis)) continue;
           met = true;
           if (std::abs(distance - one) < best) {
             best = std::abs(distance - one);
@@ -874,8 +823,6 @@ size_t ReducedBreaks(const Pass& pass, const Hits& hits, size_t* finite) {
   const int texels_x = static_cast<int>(std::ceil(scene.width * pass.scale));
   const int texels_y = static_cast<int>(std::ceil(scene.height * pass.scale));
   const auto depth_at = [&](size_t at) { return (scene.depth_stencil[at] & 0xFFFFFFu) / 16777215.; };
-  UINT row_texels = 0;
-  const std::vector<TexelRead> reads = ReadPixels(pass, &row_texels);
   std::atomic<size_t> breaks = 0;
   std::atomic<size_t> given = 0;
   Parallel(scene.height, [&](UINT y) {
@@ -892,9 +839,8 @@ size_t ReducedBreaks(const Pass& pass, const Hits& hits, size_t* finite) {
         const int texel_y = std::clamp(first_y + (index >> 1), 0, texels_y - 1);
         texels[index] = hits.hit[size_t(texel_y) * hits.hit_width + texel_x];
         if (Half(static_cast<uint16_t>(texels[index] >> 16)) <= -1.5f) continue;
-        const TexelRead& read = reads[size_t(texel_y) * row_texels + texel_x];
-        const size_t texel_at = static_cast<size_t>(read.y) * W + static_cast<size_t>(read.x);
-        apart[index] = std::abs(1. / (1. - depth_at(texel_at)) - z);
+        const auto [from_x, from_y] = PassPixel(texel_x, texel_y);
+        apart[index] = std::abs(1. / (1. - depth_at(size_t{from_y} * W + from_x)) - z);
       }
       const double nearest = *std::ranges::min_element(apart);
       const float distance = Half(hits.distance[at]);
@@ -903,7 +849,7 @@ size_t ReducedBreaks(const Pass& pass, const Hits& hits, size_t* finite) {
       bool right = nearest == 1e30 && !is_finite;
       Vec point = {};
       Vec direction = {};
-      PassRay(scene, x, y, x + 0.5, y + 0.5, JitterTexel(x % 64, y % 64), &point, &direction);
+      PassRay(scene, x, y, &point, &direction);
       for (int index = 0; index < 4 && !right; ++index) {
         if (apart[index] == 1e30 || apart[index] > nearest + z * 0.001) continue;
         const double fade = std::clamp((0.99 - depth_at(at)) / (0.99 - 0.996), 0., 1.);
@@ -928,8 +874,7 @@ void HitDistanceTests(const std::string& base_folder) {
   const std::vector<uint8_t> no_rule = Mutant("ssr_rr_hits.cs_5_0.hlsl", "cs_5_0", "< 0.5f)\r\n", "<= 0.f)\r\n");
   const std::vector<uint8_t> no_keep = Mutant("ssr_rr_hits.cs_5_0.hlsl", "cs_5_0", "if (g_keep_rays == 0u) ", "");
   const std::vector<uint8_t> no_scale = Mutant("ssr_rr_hits.cs_5_0.hlsl", "cs_5_0", "if (g_buffers_scale == 1.f)", "if (g_buffers_scale > 0.f)");
-  const std::vector<uint8_t> fixed_pixel = Mutant("ssr_rr_hits.cs_5_0.hlsl", "cs_5_0", "t_depth.SampleLevel(s_depth, texel_uv / g_buffers_scale + READ_SHIFT, 0.f);",
-                                                  "t_depth.Load(int3(int2((float2(texel) + 0.5f) / g_buffers_scale), 0));");
+  const std::vector<uint8_t> fixed_pixel = Mutant("ssr_rr_hits.cs_5_0.hlsl", "cs_5_0", "ReflectionPixel(uint2(texel), g_buffers_scale, g_viewport_dimensions.xy)", "uint2(texel) * 2u + 1u");
   const std::vector<uint8_t> rays_left_out = Mutant("ssr_rr_hits.cs_5_0.hlsl", "cs_5_0", "(candidate.y > -1.5f || g_keep_rays != 0u)", "(candidate.y > -1.5f)");
 #ifdef TW_WATER_GUIDES_HELD
   constexpr bool game_hits = true;
@@ -1004,33 +949,50 @@ void HitDistanceTests(const std::string& base_folder) {
       Bar(wrong == 0 && not_drawn > 10000, mutant,
           std::format("{} {}: {} pixels wrong ({} not drawn)", mutant ? "M5 keep_rays ignored (B7)" : "B7 the rays' distances kept", name, wrong, not_drawn));
     }
-    // B5: the reduced-size pass.
+    // B5: the reduced-size pass; B18: where its rays start, written out by the pass itself.
     const Pass reduced = MakePass(scene, 0.5f);
-    // SSR_REDUCED_ON_PIXEL, a test arm for the maintainer: no bar, B5's and B3's numbers beside the shipped pass's.
-    for (const bool on_pixel : {false, true}) {
-      const std::string define = on_pixel ? "#define SSR_REDUCED_ON_PIXEL\n" : "";
-      const auto pass_code = Mutant("shaders/ssr00_0x66006BEA.ps_5_0.hlsl", "ps_5_0", "r0.xyzw = r0.xyzw / g_buffers_scale;", "r0.xyzw = r0.xyzw / g_buffers_scale;", define);
-      const auto hits_code = Mutant("ssr_rr_hits.cs_5_0.hlsl", "cs_5_0", "if (g_buffers_scale == 1.f)", "if (g_buffers_scale == 1.f)", define);
-      const auto pass_shader = PixelShader(pass_code.data(), pass_code.size());
-      read_shift = on_pixel ? 0.25f : 0.f;
-      for (const bool hierarchical : {true, false}) {
-        if ((on_pixel || !hierarchical) && !game_hits) continue;  // both need the held hunks
-        const Hits hits = HitDistance(reduced, pass_shader.Get(), hierarchical, hits_code, false, 7.f);
-        const Judged j = Judge(reduced, hits, hierarchical ? 0.05 : 1.);
-        size_t finite = 0;
-        const size_t breaks = ReducedBreaks(reduced, hits, &finite);
-        std::printf("ARM the half-size pass %s, %s, %s: right %.3f %%, misses far %.3f %%, seen hits given %.2f %%, B5b %zu off\n", on_pixel ? "read on a pixel" : "as shipped", name.c_str(),
-                    hierarchical ? "the hierarchical march (B5)" : "the game's march (B3's rule)", Share(j.right, j.finite_true), Share(j.misses_far, j.misses), Share(j.seen_finite, j.seen), breaks);
+    const std::pair<std::string, std::string> starts_out = {"  r4.xyz = r4.xyz / r0.xxx;\r\n", "  o0 = r4.xyz / r0.xxx;\r\n  o1 = 0.f;\r\n  return;\r\n"};
+    const std::string own_pixel = "  r0.xy = g_vpos_texel_offset + (pass_pixel + 0.5f);\r\n  r0.zw = g_screen_size.zw * r0.xy;\r\n";
+    const auto judge_starts = [&](const std::string& what, const std::vector<std::pair<std::string, std::string>>& edits, bool must_fail) {
+      const auto code = Variant("shaders/ssr00_0x66006BEA.ps_5_0.hlsl", "ps_5_0", edits);
+      const auto shader = PixelShader(code.data(), code.size());
+      const auto target = Texture(W / 2, H / 2, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_RENDER_TARGET);
+      ComPtr<ID3D11RenderTargetView> view;
+      Must(device->CreateRenderTargetView(target.Get(), nullptr, view.GetAddressOf()), "the starts' target");
+      const auto settings = Settings(true);
+      DrawPass(reduced, shader.Get(), settings.Get(), [&] { context->OMSetRenderTargets(1, view.GetAddressOf(), nullptr); }, [] {});
+      const auto starts = Read<std::array<float, 4>>(target.Get());
+      std::vector<double> heights;
+      size_t wrong = 0;
+      double worst_place = 0.;
+      for (UINT y = 0; y < scene.height / 2; ++y) {
+        for (UINT x = 0; x < scene.width / 2; ++x) {
+          const auto [from_x, from_y] = PassPixel(static_cast<int>(x), static_cast<int>(y));
+          const size_t at = size_t{from_y} * W + from_x;
+          if (scene.kind[at] != WATER || scene.view_depth[at] > 110.) continue;
+          const auto& from = starts[size_t{y} * (W / 2) + x];
+          const Vec from_eye = Add({from[0], from[1], from[2]}, EYE, -1.);
+          const double z = Dot(from_eye, FORWARD);
+          const double place = std::hypot((Dot(from_eye, RIGHT) * SCALE_X / z * 0.5 + 0.5) * scene.width - (from_x + 0.5),
+                                          (0.5 - Dot(from_eye, UP) * SCALE_Y / z * 0.5) * scene.height - (from_y + 0.5));
+          heights.push_back(std::abs(from[1]));
+          worst_place = std::max(worst_place, place);
+          wrong += (std::abs(from[1]) <= 0.001 && place <= 0.1) ? 0 : 1;
+        }
       }
-    }
-    read_shift = 0.f;
+      std::ranges::sort(heights);
+      Bar(heights.size() > 100000 && wrong <= heights.size() / 1000, must_fail,
+          std::format("{} {}: {} texels of water, {} start elsewhere (allowed {}); off the water's surface by {:.4f} / {:.4f} cm (median, most), off their pixel by {:.3f} at most", what,
+                      name, heights.size(), wrong, heights.size() / 1000, heights[heights.size() / 2] * 100., heights.back() * 100., worst_place));
+    };
+    judge_starts("B18 the half-size pass's rays start on the surface at their own pixel", {starts_out}, false);
+    judge_starts("M17 on the corner of 4 pixels, the game's (B18)",
+                 {starts_out, {own_pixel, "  r0.xy = v0.xy / g_buffers_scale;\r\n  r0.zw = g_screen_size.zw * r0.xy;\r\n"}}, true);
+    judge_starts("M18 there, with the depth a quarter pixel on (B18)",
+                 {starts_out, {own_pixel, "  r0.xy = v0.xy / g_buffers_scale;\r\n  r0.zw = g_screen_size.zw * (r0.xy + 0.25f);\r\n"}}, true);
     for (const bool mutant : {false, true}) {
       const Hits hits = HitDistance(reduced, ssr00.Get(), true, mutant ? std::span<const uint8_t>(no_scale) : real, false, 7.f);
       JudgeBars(mutant ? "M6" : "B5", name + (mutant ? ", the scale ignored (B5)" : ", the pass at half size"), Judge(reduced, hits, 0.05), 97., 50., mutant);
-      if (!mutant) {
-        std::printf("  (B5's seen hits: written before any data. The game's own half-size pass finds fewer on an RTX 5090, about 45 %% at DLSS 50 %%, WARP\n"
-                    "   83.6 %%: which of 4 pixels a texel reads is the device's rounding. B5b: the distances given are exactly what that pass found.)\n");
-      }
       size_t finite = 0;
       const size_t breaks = ReducedBreaks(reduced, hits, &finite);
       Bar(breaks == 0 && finite > 10000, mutant,
@@ -1038,8 +1000,6 @@ void HitDistanceTests(const std::string& base_folder) {
     }
 
     // B13 at both sizes: t47 bound, so the armour is the rays' and the water the march's.
-    UINT row_texels = 0;
-    const std::vector<TexelRead> reads = ReadPixels(reduced, &row_texels);
     for (const int mutant : {0, 12, 13}) {
       for (const Pass* mixed : {&pass, &reduced}) {
         const bool half_size = mixed == &reduced;
@@ -1070,8 +1030,8 @@ void HitDistanceTests(const std::string& base_folder) {
             for (int index = 0; index < 4; ++index) {
               const int texel_x = std::clamp(static_cast<int>(std::floor((x + 0.5) * 0.5 - 0.5)) + (index & 1), 0, static_cast<int>(scene.width / 2) - 1);
               const int texel_y = std::clamp(static_cast<int>(std::floor((y + 0.5) * 0.5 - 0.5)) + (index >> 1), 0, static_cast<int>(scene.height / 2) - 1);
-              const TexelRead& read = reads[size_t(texel_y) * row_texels + texel_x];
-              const double apart = std::abs(scene.view_depth[static_cast<size_t>(read.y) * W + static_cast<size_t>(read.x)] - z);
+              const auto [from_x, from_y] = PassPixel(texel_x, texel_y);
+              const double apart = std::abs(scene.view_depth[size_t{from_y} * W + from_x] - z);
               if (apart >= nearest) continue;
               nearest = apart;
               the_rays = Half(static_cast<uint16_t>(hits.hit[size_t(texel_y) * hits.hit_width + texel_x] >> 16)) <= -1.5f;
@@ -1108,10 +1068,10 @@ void HitDistanceTests(const std::string& base_folder) {
       const auto mutant = PixelShader(mutant_code.data(), mutant_code.size());
       for (const bool hierarchical : {true, false}) {
         const auto ours01 = draw(pass, ssr01.Get(), hierarchical);
-        const auto ours00 = draw(reduced, ssr00.Get(), hierarchical);
+        const auto ours00 = draw(pass, ssr00.Get(), hierarchical);
         Bar(ours01 == draw(pass, PixelShader(base01.data(), base01.size()).Get(), hierarchical)
-                && ours00 == draw(reduced, PixelShader(base00.data(), base00.size()).Get(), hierarchical) && !std::get<2>(ours01) && !std::get<2>(ours00),
-            false, std::format("B8 ssr01 and ssr00, {} march: the base build's bits, no third target", hierarchical ? "the hierarchical" : "the game's"));
+                && ours00 == draw(pass, PixelShader(base00.data(), base00.size()).Get(), hierarchical) && !std::get<2>(ours01) && !std::get<2>(ours00),
+            false, std::format("B8 ssr01 and ssr00 at full size, {} march: the base build's bits, no third target", hierarchical ? "the hierarchical" : "the game's"));
         if (!hierarchical) Bar(ours01 == draw(pass, mutant.Get(), hierarchical), true, "M7 a colour line of ssr01 changed (B8)");
       }
     }

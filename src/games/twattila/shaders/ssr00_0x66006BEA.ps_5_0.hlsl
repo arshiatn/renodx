@@ -81,10 +81,13 @@ Texture2D<float4> t_jitter : register(t9);
 // Another game's shared.h first (Thrones of Britannia includes this file with its own).
 #ifndef SI
 #include "../shared.h"
-#define SSR_GAME_HITS  // Attila's: the game's march writes its hit too (ssr_rr_hits.cs)
+#define SSR_GAME_HITS  // Attila's: the game's march writes its hit too (ssr_rr_hits.cs), a half-size texel is a whole pixel
 #endif
 #include "../render_scale.hlsli"
 #include "../ssr_hiz.hlsli"
+#ifdef SSR_GAME_HITS
+#include "../reflection_pixel.hlsli"
+#endif
 #include "../rt_reflection.hlsli"
 
 // 3Dmigoto declarations
@@ -102,8 +105,13 @@ void main(
   uint4 bitmask, uiDest;
   float4 fDest;
 
+#ifdef SSR_GAME_HITS
+  const uint2 pass_pixel = ReflectionPixel(uint2(v0.xy), g_buffers_scale, g_viewport_dimensions.xy);
+  r0.xy = pass_pixel;
+#else
   r0.xy = v0.xy / g_buffers_scale;
   r0.xy = (int2)r0.xy;
+#endif
   r0.zw = float2(0,0);
   r0.x = t_depth_stencil_int.Load(r0.xyz).y;
   r0.x = (int)r0.x & 15;
@@ -111,12 +119,15 @@ void main(
   r0.x = (int)r0.x;
   r0.x = cmp(r0.x < 0);
   if (r0.x != 0) discard;
+#ifdef SSR_GAME_HITS
+  r0.xy = g_vpos_texel_offset + (pass_pixel + 0.5f);
+  r0.zw = g_screen_size.zw * r0.xy;
+  r0.xy = g_viewport_dimensions.zw * r0.xy;
+#else
   r0.xy = g_vpos_texel_offset + v0.xy;
   r0.zw = g_screen_size.zw * r0.xy;
   r0.xy = g_viewport_dimensions.zw * r0.xy;
   r0.xyzw = r0.xyzw / g_buffers_scale;
-#ifdef SSR_REDUCED_ON_PIXEL  // a test arm, never defined in the add-on: its samples on a pixel, not on a corner of four
-  r0.zw += 0.25f * g_screen_size.zw;
 #endif
   r1.xyzw = gbuffer_channel_1_sampler.SampleLevel(gbuffer_channel_1_sampler_s, r0.zw, r0.w).xyzw;
   r2.x = gbuffer_channel_2_sampler.SampleLevel(gbuffer_channel_2_sampler_s, r0.zw, r0.w).w;
@@ -172,7 +183,11 @@ void main(
   // rays start from (the game's material flag 4, its own test for them below: water) take them where they left from
   // their own depth and normal (RtWaterReflections), else keep the march; the march's resolve (ssr_resolve.cs) passes
   // the rays' pixels through.
+#ifdef SSR_GAME_HITS
+  const float2 rt_pixel = pass_pixel;
+#else
   const float2 rt_pixel = v0.xy / g_buffers_scale;
+#endif
   const bool rt_surface = ((int)r2.y & 4) == 0 || RtWaterReflections();
   const bool rt_reflected = RtReflectionsBound() && rt_surface && !RtWholeBarred(g_flags);
   // Path-Traced Reflection Occlusion (addon.cpp): under Path-Traced Ambient the game's AO is white, so the occlusion is traced

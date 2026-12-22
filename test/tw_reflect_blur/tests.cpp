@@ -74,6 +74,11 @@ std::vector<char> ReadFile(const std::string& path) {
   return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
+// The render pixel a texel of the reflections stands for: at half size one of its 2 x 2 (twattila reflection_pixel.hlsli).
+std::array<UINT, 2> RenderPixel(UINT x, UINT y, bool half) {
+  return half ? std::array<UINT, 2>{2 * x + (y & 1), 2 * y + (x & 1)} : std::array<UINT, 2>{x, y};
+}
+
 ComPtr<ID3D11PixelShader> LoadPixelShader(const std::string& path) {
   const std::vector<char> code = ReadFile(path);
   ComPtr<ID3D11PixelShader> shader;
@@ -221,9 +226,7 @@ struct Scene {
                                 std::exp2(Unit(x, y, 32) * 12.f - 6.f), 1.f);
           step[pixel] = {uint8_t(Hash(x / TILE, y / TILE, 33) & 0xFFu), uint8_t(Hash(x / TILE, y / TILE, 34) & 0xFFu)};
           open_step[pixel] = {step[pixel][0], 255};
-          // The render pixel under this one's centre.
-          const UINT render_x = (x << half) + half;
-          const UINT render_y = (y << half) + half;
+          const auto [render_x, render_y] = RenderPixel(x, y, half == 1);
           const Ground& under = ground[size_t(render_y) * WIDTH + render_x];
           if (half == 1 && (under.water || XMConvertHalfToFloat(under.traced[3]) > 0.5f)) step[pixel][1] = 255;
           if (!under.water && Hash(render_x / TILE, render_y / TILE, 41) % 2 == 0) holes[pixel] = ToHalf(0.f, 0.f, 0.f, 1.f);
@@ -370,14 +373,16 @@ Verdict Judge(const Scene& scene, const Cell& cell, ID3D11PixelShader* game, ID3
 
   // Full size: the second pass reads a pixel's own o1.y, which holds the factor.
   const Picture factor = cell.first_pass ? Picture{} : scene.Draw(game, cell, {.flat = true, .open = cell.half}, width, height);
-  const UINT step = (cell.first_pass && cell.half) ? 2 : 1;  // the first pass runs at the reflections' size
+  const auto ground_at = [&](UINT x, UINT y) -> const Ground& {
+    const auto [render_x, render_y] = RenderPixel(x, y, cell.first_pass && cell.half);  // the first pass runs at the reflections' size
+    return scene.ground[size_t(render_y) * WIDTH + render_x];
+  };
   for (const Pass& pass : {Pass{.whole = 1}, Pass{.water = 1, .whole = 1}, Pass{.flags = 2, .water = 1, .whole = 1}}) {
     const Picture picture = scene.Draw(ours, cell, pass, width, height);
     for (UINT y = 0; y < height; ++y) {
       for (UINT x = 0; x < width; ++x) {
         const size_t pixel = size_t(y) * width + x;
-        // The render pixel under an output pixel's centre: (x + 0.5) x step.
-        const Ground& ground = scene.ground[size_t(y * step + step / 2) * WIDTH + (x * step + step / 2)];
+        const Ground& ground = ground_at(x, y);
         const bool taken = XMConvertHalfToFloat(ground.traced[3]) > 0.5f && (!ground.water || pass.water != 0);
         if (!taken) {
           verdict.others += SameBytes(picture[pixel], reference[pixel]) ? 0 : 1;
@@ -402,7 +407,7 @@ Verdict Judge(const Scene& scene, const Cell& cell, ID3D11PixelShader* game, ID3
   for (UINT y = 0; y < height; ++y) {
     for (UINT x = 0; x < width; ++x) {
       const size_t pixel = size_t(y) * width + x;
-      const Ground& ground = scene.ground[size_t(y * step + step / 2) * WIDTH + (x * step + step / 2)];
+      const Ground& ground = ground_at(x, y);
       if (ground.water) {
         bool off = false;
         bool met = false;
@@ -534,7 +539,7 @@ int main(int argc, char** argv) {
     const std::vector<std::string> shared = {"weight", "unwhole", "flags", "water", "mark", "empty"};
     std::vector<Cell> cells = {
         {.name = "X, full size", .game = "0xAEA114D4", .ours = "x", .first_pass = true, .half = false, .faults = shared},
-        {.name = "X, half size", .game = "0xAEA114D4", .ours = "x", .first_pass = true, .half = true},
+        {.name = "X, half size", .game = "0xAEA114D4", .ours = "x", .first_pass = true, .half = true, .faults = {"corner"}},
         {.name = "Y, full size", .game = "0xEAF8F13B", .ours = "y", .first_pass = false, .half = false, .faults = shared},
         {.name = "Y, half size", .game = "0x81D33CEF", .ours = "y_half", .first_pass = false, .half = true, .faults = shared},
     };
