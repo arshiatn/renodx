@@ -27,6 +27,9 @@
 //       screen's rule off.
 //   C19 a frame that drew the scene was not traced, then a leaf asks for a slice: 5,000 frames later no mesh is known here that the
 //       helper let go. Fault: the houses' frame as drawn.
+//   C20 the row turned off in mid-battle: no slice stays held. Fault: they stay.
+//   C21 houses unseen for 1,000 frames come into view in a frame that is not traced: none known here that the helper let go. Fault: they
+//       keep the last traced frame.
 //   age every frame of every bar above: no mesh known past its time (the walk is left out while none can be). Fault: that
 //       frame found too late.
 //   wire Trace's and AtlasSlice's lines that this test copies stand in rt_core.hpp as copied.
