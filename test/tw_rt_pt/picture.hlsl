@@ -37,11 +37,16 @@ void main(uint2 pixel : SV_DispatchThreadID) {
   // Tilted like a normal map's, up to ~17 degrees.
   picture_normals[pixel] = float4(normalize(HitNormal(record_index, query.CommittedPrimitiveIndex(), ray.Direction, query.CommittedObjectToWorld3x4())
                                             + 0.2f * sin(position.yzx * float3(7.f, 5.f, 3.f) + position.zxy)), 0.f);
-  // A colour a 2 m tile, one tile in 16 without any, one in 16 darker than PtBaseColour's least.
-  const uint3 tile = uint3(int3(floor(position * 0.5f + 0.01f)) + 1024);
+  // A colour a 2 m tile of the object, one tile in 16 without any, one in 16 darker than PtBaseColour's least.
+  const uint3 tile = uint3(int3(floor(mul(query.CommittedWorldToObject3x4(), float4(position, 1.f)) * 0.5f + 0.01f)) + 1024);
   const uint number = (tile.x * 73u ^ tile.y * 151u ^ tile.z * 283u) & 15u;
   const float3 colour = (number == 0u) ? 0.f : (number == 1u) ? 3.f / 255.f : float3((uint3(number, number * 7u, number * 13u) & 15u) * 16u + 15u) / 255.f;
   picture_albedo[pixel] = float4(colour, 1.f);
+#if defined(PICTURE_EVEN_HITS)
+  // A path's hit past the screen's edge has the base colour of the edge's pixel (HitAlbedo), which changes with the camera:
+  // every edge pixel the mean, the one of the hits on the screen.
+  if (any(pixel == 0u) || any(pixel + 1u == uint2(width, height))) picture_albedo[pixel] = float4(light_kept[3].rgb, 1.f);
+#endif
   picture_roughness[pixel] = float(number * 16u + 15u) / 255.f;
 #elif defined(PICTURE_PLANT)
   RTXDI_PTReservoir reservoir = RTXDI_EmptyPTReservoir();

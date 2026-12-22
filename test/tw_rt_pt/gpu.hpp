@@ -47,7 +47,7 @@ struct Kernel {
 
 class Gpu {
  public:
-  bool Create(const std::string& dxc_folder, bool warp) {
+  bool Create(const std::string& dxc_folder) {
     if (LoadLibraryA((dxc_folder + "\\dxil.dll").c_str()) == nullptr) return false;
     const HMODULE dxc = LoadLibraryA((dxc_folder + "\\dxcompiler.dll").c_str());
     if (dxc == nullptr) return false;
@@ -56,10 +56,10 @@ class Gpu {
         || FAILED(utils_->CreateDefaultIncludeHandler(&includes_))) {
       return false;
     }
-    // WARP: formulas and stored bits, no picture and no time; the GPU stays free for the jobs that need it (run.ps1 -Gpu:
-    // the far corners' rays, whose rounding is the card's own).
-    const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter(warp);
-    if (adapter == nullptr || FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device_)))) return false;
+    const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
+    DXGI_ADAPTER_DESC1 description = {};
+    if (adapter == nullptr || FAILED(adapter->GetDesc1(&description)) || (description.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0) return false;
+    if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_1, IID_PPV_ARGS(&device_)))) return false;
     D3D12_FEATURE_DATA_D3D12_OPTIONS5 options5 = {};
     device_->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &options5, sizeof(options5));
     if (options5.RaytracingTier < D3D12_RAYTRACING_TIER_1_1) return false;
@@ -173,7 +173,7 @@ class Gpu {
   }
 
   // A compute shader as build.ps1 compiles the module's (-O3, 16-bit types, RTXDI's headers), its root signature one table of
-  // what its reflection names.
+  // what its reflection names. Kept in the program's folder (kernels\) by its preprocessed text: most of a run is DXC's.
   bool Compile(const std::string& path, const std::string& include, const std::vector<std::string>& defines, Kernel* kernel) {
     const std::wstring wide_path(path.begin(), path.end());
     const std::wstring wide_include(include.begin(), include.end());
@@ -190,20 +190,41 @@ class Gpu {
       return false;
     }
     const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
-    ComPtr<IDxcResult> result;
-    compiler_->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes_.Get(), IID_PPV_ARGS(&result));
-    HRESULT status = E_FAIL;
-    result->GetStatus(&status);
-    if (FAILED(status)) {
+    const auto run = [&]() {
+      ComPtr<IDxcResult> result;
+      compiler_->Compile(&source_buffer, arguments.data(), static_cast<UINT32>(arguments.size()), includes_.Get(), IID_PPV_ARGS(&result));
+      HRESULT status = E_FAIL;
+      result->GetStatus(&status);
+      if (SUCCEEDED(status)) return result;
       ComPtr<IDxcBlobUtf8> errors;
       result->GetOutput(DXC_OUT_ERRORS, IID_PPV_ARGS(&errors), nullptr);
       std::printf("compile failed: %s\n", (errors != nullptr) ? errors->GetStringPointer() : "");
-      return false;
+      return ComPtr<IDxcResult>{};
+    };
+    arguments.push_back(L"-P");
+    const ComPtr<IDxcResult> preprocessed = run();
+    arguments.pop_back();
+    ComPtr<IDxcBlob> text;
+    if (preprocessed == nullptr || FAILED(preprocessed->GetOutput(DXC_OUT_HLSL, IID_PPV_ARGS(&text), nullptr))) return false;
+    uint64_t hash = 14695981039346656037ull;  // FNV-1a
+    for (const char byte : std::span(static_cast<const char*>(text->GetBufferPointer()), text->GetBufferSize())) hash = (hash ^ static_cast<uint8_t>(byte)) * 1099511628211ull;
+    const std::wstring kept = std::format(L"kernels\\{:016x}_{}", hash, text->GetBufferSize());
+    const auto load = [&](const wchar_t* extension) {
+      ComPtr<IDxcBlobEncoding> file;
+      utils_->LoadFile((kept + extension).c_str(), nullptr, &file);
+      return ComPtr<IDxcBlob>(file);
+    };
+    ComPtr<IDxcBlob> object = load(L".dxil");
+    ComPtr<IDxcBlob> reflection = load(L".reflection");
+    if (object == nullptr || reflection == nullptr) {
+      const ComPtr<IDxcResult> result = run();
+      if (result == nullptr) return false;
+      CreateDirectoryW(L"kernels", nullptr);
+      if (FAILED(result->GetOutput(DXC_OUT_REFLECTION, IID_PPV_ARGS(&reflection), nullptr)) || !Keep(kept + L".reflection", reflection.Get())
+          || FAILED(result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&object), nullptr)) || !Keep(kept + L".dxil", object.Get())) {
+        return false;
+      }
     }
-    ComPtr<IDxcBlob> object;
-    ComPtr<IDxcBlob> reflection;
-    result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&object), nullptr);
-    result->GetOutput(DXC_OUT_REFLECTION, IID_PPV_ARGS(&reflection), nullptr);
     const DxcBuffer reflection_buffer = {.Ptr = reflection->GetBufferPointer(), .Size = reflection->GetBufferSize()};
     if (FAILED(utils_->CreateReflection(&reflection_buffer, IID_PPV_ARGS(&kernel->reflection)))) return false;
     std::vector<D3D12_DESCRIPTOR_RANGE> ranges;
@@ -289,6 +310,12 @@ class Gpu {
   }
 
  private:
+  static bool Keep(const std::wstring& path, IDxcBlob* blob) {
+    FILE* file = _wfopen(path.c_str(), L"wb");
+    if (file == nullptr) return false;
+    const bool written = std::fwrite(blob->GetBufferPointer(), 1, blob->GetBufferSize(), file) == blob->GetBufferSize();
+    return (std::fclose(file) == 0) && written;
+  }
   static bool Writes(D3D_SHADER_INPUT_TYPE type) {
     return type == D3D_SIT_UAV_RWTYPED || type == D3D_SIT_UAV_RWSTRUCTURED || type == D3D_SIT_UAV_RWBYTEADDRESS;
   }

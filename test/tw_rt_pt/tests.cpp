@@ -3,12 +3,14 @@
 //   Reconstruction on and off, for each reuse row, Bounces 1 and 2, two frames; each test arm changes its named fields only;
 //   the shader's g_Const has every C++ member at its offset; the frame's passes and the buffers' sizes. A program built with
 //   CONTROL_PT_PARAMS_NONRR must differ from the table in exactly the 8 fields that follow the denoiser.
-// G-10, on WARP: the module's shared functions (rt_pt_common.hlsli through units.hlsl) against NVIDIA's formulas in C++: a
+// G-10, on the graphics card: the module's shared functions (rt_pt_common.hlsli through units.hlsl) against NVIDIA's formulas in C++: a
 //   neighbour past the screen's edge, the material test (control: MUTANT_MATERIALS_SIMILAR), the previous G-buffer's copy of
 //   a material, the motion without the cameras' jitter.
-// G-3 (b)'s own tests, on WARP: the identity test's bounds and its rule for a Jacobian of 0 (rt_pt_identity.hlsli) at the
+// G-3 (b)'s own tests, on the card: the identity test's bounds and its rule for a Jacobian of 0 (rt_pt_identity.hlsli) at the
 //   cases R-1947 wrote for its judge (B1, Z1-Z11, S1-S6), and the triangle's error scale against its formula in doubles.
-// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder>
+// The passes over a small picture on the card: initial and final here (CheckPicture), temporal in temporal.hpp (T-0 to T-13).
+// tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <RTXDI Include folder> [settings | module | temporal]: all, or
+// that part (settings: G-2, the only one without the card).
 #include <Rtxdi/RtxdiUtils.h>
 
 #include <algorithm>
@@ -26,8 +28,10 @@
 #include <vector>
 
 #include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
+#include "./check.hpp"
 #include "./gpu.hpp"
 #include "./picture.hpp"
+#include "./temporal.hpp"
 
 using namespace twattila::dlaa_helper;
 using namespace tw_rt_pt;
@@ -36,15 +40,6 @@ namespace {
 
 constexpr uint32_t WIDTH = 3840;
 constexpr uint32_t HEIGHT = 2160;
-
-int failures = 0;
-
-void Check(bool passed, const std::string& what) {
-  std::printf("%s %s\n", passed ? "PASS" : "FAIL", what.c_str());
-  if (!passed) {
-    ++failures;
-  }
-}
 
 struct Field {
   const char* name;
@@ -858,6 +853,11 @@ void CheckIdentity(Gpu* gpu, const std::string& repository, const std::string& i
   Check(off == 0 && by_triangle * 4 >= SCALES, std::format("G-3b judge: {} of {} error scales off the formula ({} set by the triangle)", off, SCALES, by_triangle));
 }
 
+void CheckTemporal(Gpu* gpu, const std::string& repository, const std::string& include) {
+  Picture picture(gpu, repository, include);
+  TemporalTest(&picture).Run();
+}
+
 // A surface joined to the very point its own ray met is open, on triangles however large: a reconnection's furnace, light 1
 // from every direction, the share that arrives.
 void CheckFarCorners(Gpu* gpu, const std::string& repository, const std::string& include) {
@@ -910,32 +910,26 @@ void CheckFarCorners(Gpu* gpu, const std::string& repository, const std::string&
 
 int main(int argc, char** argv) {
   if (argc < 4) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [gpu]\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> [settings | module | temporal]\n");
     return 2;
   }
+  const std::string part = (argc > 4) ? argv[4] : "";
+  if (part.empty() || part == "settings") CheckSettings();
 #if !defined(CONTROL_PT_PARAMS_NONRR)
-  if (argc > 4) {
-    Gpu card;
-    if (card.Create(argv[2], false)) {
-      CheckFarCorners(&card, argv[1], argv[3]);
+  if (part.empty() || part == "settings") CheckArms();
+  if (part != "settings") {
+    Gpu gpu;
+    if (gpu.Create(argv[2])) {
+      if (part.empty() || part == "module") {
+        CheckFunctions(&gpu, argv[1], argv[3]);
+        CheckIdentity(&gpu, argv[1], argv[3]);
+        CheckPicture(&gpu, argv[1], argv[3]);
+        CheckFarCorners(&gpu, argv[1], argv[3]);
+      }
+      if (part.empty() || part == "temporal") CheckTemporal(&gpu, argv[1], argv[3]);
     } else {
       Check(false, "the graphics card and DXC");
     }
-    std::printf("%d FAIL\n", failures);
-    return (failures == 0) ? 0 : 1;
-  }
-#endif
-  CheckSettings();
-#if !defined(CONTROL_PT_PARAMS_NONRR)
-  CheckArms();
-  Gpu gpu;
-  if (gpu.Create(argv[2], true)) {
-    CheckFunctions(&gpu, argv[1], argv[3]);
-    CheckIdentity(&gpu, argv[1], argv[3]);
-    CheckPicture(&gpu, argv[1], argv[3]);
-    CheckFarCorners(&gpu, argv[1], argv[3]);
-  } else {
-    Check(false, "WARP device and DXC");
   }
 #endif
   std::printf("%d FAIL\n", failures);

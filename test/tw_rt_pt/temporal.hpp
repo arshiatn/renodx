@@ -1,0 +1,826 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+// The ReSTIR PT module's temporal pass (rt_pt_temporal.hlsl) over the test's picture, frame after frame as the host will run
+// them, with that pass as the only reuse (Lean ReSTIR Reuse): T-1 to T-13, each against its rule worked out here from what
+// the pass read, with a wrong build or a wrong setting that must miss it. T-0: no path ends on its own pixel's face.
+
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <format>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "../../src/games/twattila/dlaa_helper/rt_pt_host.hpp"
+#include "./check.hpp"
+#include "./gpu.hpp"
+#include "./picture.hpp"
+
+namespace tw_rt_pt {
+
+using twattila::dlaa_helper::MakePtConstants;
+using twattila::dlaa_helper::PtArm;
+using twattila::dlaa_helper::PtConstants;
+using twattila::dlaa_helper::PtFrame;
+
+// Frames in their order: each one's G-buffer and new paths (Paths), its temporal pass (Reuse), its light and what the next
+// frame keeps of it (Show).
+class Chain {
+ public:
+  PtFrame frame = {.width = PICTURE_WIDTH, .height = PICTURE_HEIGHT, .reconstructed = true, .lean = true};
+  std::function<void(PtConstants*)> change;  // on top of the settings
+  bool even_hits = false;                    // one base colour for all the paths' hits, wherever the camera is
+
+  explicit Chain(Picture* picture) : picture_(picture) {}
+
+  PtConstants Constants() const {
+    PtConstants constants = MakePtConstants(frame);
+    if (change != nullptr) {
+      change(&constants);
+    }
+    return constants;
+  }
+  const PictureCamera& Now() const { return now_; }
+  const PictureCamera& Before() const { return before_; }
+  uint32_t Slot() const { return Constants().restirPT.bufferIndices.temporalResamplingOutputBufferIndex; }
+  uint32_t LastSlot() const { return Constants().restirPT.bufferIndices.temporalResamplingInputBufferIndex; }
+
+  bool Pass(const std::string& file, const std::vector<std::string>& defines) { return picture_->Run(file, defines, Constants(), now_, before_); }
+  bool Paths(const PictureCamera& camera) {
+    ++frame.index;
+    if (frame.index == first_index_ + 1) {
+      now_ = camera;
+      if (!picture_->SetDuplicationMap(std::vector<std::array<uint8_t, 2>>(PICTURE_PIXELS))) return false;
+    }
+    before_ = now_;
+    now_ = camera;
+    frame.second_previous_eye = frame.previous_eye;
+    frame.previous_eye = before_.eye;
+    frame.eye = camera.eye;
+    return Pass("", even_hits ? std::vector<std::string>{"PICTURE_GBUFFER", "PICTURE_EVEN_HITS"} : std::vector<std::string>{"PICTURE_GBUFFER"}) && Pass("rt_pt_initial.hlsl", {});
+  }
+  bool Reuse(const std::vector<std::string>& defines = {}) { return Pass("rt_pt_temporal.hlsl", defines); }
+  bool Show() {
+    if (!Pass("rt_pt_final.hlsl", {}) || !picture_->KeepPositions()) return false;
+    frame.history = true;
+    return true;
+  }
+  bool Frame(const PictureCamera& camera, const std::vector<std::string>& defines = {}) { return Paths(camera) && Reuse(defines) && Show(); }
+
+  // Starts again with no history; the frames' numbers, and with them the paths, go on from `index`.
+  void Restart(uint32_t index) {
+    first_index_ = index;
+    frame.index = index;
+    frame.history = false;
+  }
+
+ private:
+  Picture* picture_;
+  PictureCamera now_, before_;
+  uint32_t first_index_ = 0;
+};
+
+// A frame's surfaces as the bridge reads them (picture.hlsl PICTURE_SURFACE), this frame's or the last one's.
+struct Seen {
+  std::vector<Row4> rows;
+
+  bool Valid(size_t pixel) const { return rows[pixel * 6][3] > 0.f; }
+  const Row4& Position(size_t pixel) const { return rows[pixel * 6]; }  // w its view depth
+  float Roughness(size_t pixel) const { return rows[(pixel * 6) + 1][3]; }
+  const Row4& Normal(size_t pixel) const { return rows[(pixel * 6) + 3]; }
+  const Row4& Albedo(size_t pixel) const { return rows[(pixel * 6) + 5]; }
+};
+inline Seen Surfaces(Picture* picture, const Chain& chain, bool previous) {
+  PtConstants constants = chain.Constants();
+  constants.flags = (previous ? twattila::dlaa_helper::PT_HISTORY : 0u);
+  if (!picture->Run("", {"PICTURE_SURFACE"}, constants, chain.Now(), chain.Before())) return {.rows = std::vector<Row4>(size_t{PICTURE_PIXELS} * 6)};
+  return {.rows = picture->Rows(size_t{PICTURE_PIXELS} * 6)};
+}
+
+// Where the last frame's ten tries of a pixel may find its history: which of them pass, by NVIDIA's rules.
+// src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/TemporalResampling.hlsli:55-165, Utils/Math.hlsli:20-31,
+// Utils/ReservoirAddressing.hlsli:50-59: the last try, at the pixel itself, is moved by up to three pixels with the frame's
+// `uniform_random` whether or not the first is.
+struct Tries {
+  bool edge = false;            // a value within rounding of a rule's threshold
+  std::vector<uint32_t> valid;  // the pixels whose path the pass may take; the first is what it takes where `first`
+  bool first = false;           // the pixel the motion names is valid
+};
+inline Tries TriesOf(size_t pixel, const std::array<double, 3>& motion, uint32_t uniform_random, const Seen& now, const Seen& before, const std::vector<Stored>& kept) {
+  Tries tries;
+  const auto x = static_cast<int>(pixel % PICTURE_WIDTH);
+  const auto y = static_cast<int>(pixel / PICTURE_WIDTH);
+  const std::array<double, 2> named = {x + motion[0], y + motion[1]};
+  for (const double at : named) tries.edge = tries.edge || std::abs(at - std::floor(at) - 0.5) < 1e-3;
+  const std::array<int, 2> centre = {static_cast<int>(std::lround(named[0])), static_cast<int>(std::lround(named[1]))};
+  const double expected = now.Position(pixel)[3] + motion[2];
+  const auto near_limit = [](double value, double limit) { return std::abs(value - limit) <= 1e-5 * std::max(limit, 1e-3); };
+  const auto test = [&](int at_x, int at_y, bool fallback) {
+    if (at_x < 0 || at_y < 0 || at_x >= static_cast<int>(PICTURE_WIDTH) || at_y >= static_cast<int>(PICTURE_HEIGHT)) return false;
+    const size_t other = (static_cast<size_t>(at_y) * PICTURE_WIDTH) + static_cast<size_t>(at_x);
+    if (!before.Valid(other)) return false;
+    if (!fallback) {
+      const Row4& a = now.Normal(pixel);
+      const Row4& b = before.Normal(other);
+      const double cosine = (double{a[0]} * b[0]) + (double{a[1]} * b[1]) + (double{a[2]} * b[2]);
+      const double depth = before.Position(other)[3];
+      const double limit = 0.1 * std::max(expected, depth);
+      tries.edge = tries.edge || near_limit(cosine, 0.6) || std::abs(std::abs(expected - depth) - limit) <= 1e-5 * std::max(expected, depth);
+      if (cosine < 0.6 || std::abs(expected - depth) > limit) return false;
+    }
+    const auto luminance = [](const Row4& colour) { return (colour[0] * 0.299) + (colour[1] * 0.587) + (colour[2] * 0.114); };
+    const double roughness = std::abs(double{now.Roughness(pixel)} - before.Roughness(other));
+    const double roughness_limit = 0.5 * std::max(now.Roughness(pixel), before.Roughness(other));
+    const double colour = std::abs(luminance(now.Albedo(pixel)) - luminance(before.Albedo(other)));
+    tries.edge = tries.edge || near_limit(colour, 0.25) || (roughness != roughness_limit && near_limit(roughness, roughness_limit));
+    if (roughness > roughness_limit || colour > 0.25 || !(kept[other].M() > 0.f)) return false;
+    tries.valid.push_back(static_cast<uint32_t>(other));
+    return true;
+  };
+  tries.first = test(centre[0], centre[1], false);
+  for (int step_y = -1; step_y <= 1; ++step_y) {
+    for (int step_x = -1; step_x <= 1; ++step_x) {
+      if (step_x != 0 || step_y != 0) test(centre[0] + step_x, centre[1] + step_y, false);
+    }
+  }
+  const int offset_x = static_cast<int>(uniform_random & 3u);
+  const int offset_y = static_cast<int>((uniform_random >> 2) & 3u);
+  test(((x + offset_x) ^ 3) - offset_x, ((y + offset_y) ^ 3) - offset_y, true);
+  return tries;
+}
+
+// A place on a camera's picture, in pixels (a pixel's centre is its number), and its view depth.
+inline std::array<double, 3> PixelOf(const PictureCamera& camera, const std::array<double, 3>& place) {
+  const auto along = [&](size_t row) {
+    const Row4& at = camera.registers[row];
+    return (at[0] * place[0]) + (at[1] * place[1]) + (at[2] * place[2]) + at[3];
+  };
+  const double w = along(3);
+  return {((along(0) / w * 0.5) + 0.5) * PICTURE_WIDTH - 0.5, ((along(1) / w * -0.5) + 0.5) * PICTURE_HEIGHT - 0.5, w};
+}
+
+class TemporalTest {
+ public:
+  explicit TemporalTest(Picture* picture) : picture_(picture), first_(PictureCameraAt({-2., 3.1, -9.}, 0.15, -0.12)), second_(PictureCameraAt({-1.4, 3.2, -8.5}, 0.19, -0.13)) {}
+
+  void Run() {
+    if (!picture_->Create()) return Check(false, "T: the picture's scene");
+    LeavesItsFace();
+    AddsUp();
+    IsCarried();
+    FindsItsPixel();
+    IsUnbiased();
+    WithoutHistory();
+    FeedsTheDuplicationMap();
+    CountsDuplicates();
+    Ages();
+    DropsBoiling();
+    FollowsObjects();
+    KnowsItsLamps();
+  }
+
+ private:
+  static void WithoutBoilingFilter(PtConstants* constants) { constants->restirPT.boilingFilter.enableBoilingFilter = 0; }
+  static double Share(size_t part, size_t whole) { return 100. * static_cast<double>(part) / static_cast<double>(std::max<size_t>(whole, 1)); }
+  static bool Failed(const std::string& what) {
+    Check(false, what);
+    return false;
+  }
+
+  // A new path's first vertex never lies in its own pixel's plane: such a direction is under the face, though not under the
+  // normal map's normal.
+  void LeavesItsFace() {
+    for (const std::string mutant : {"", "MUTANT_NO_FACE_RULE"}) {
+      Chain chain(picture_);
+      if (!chain.Paths(first_) || (!mutant.empty() && !chain.Pass("rt_pt_initial.hlsl", {mutant}))) return Check(false, "T-0: the new paths");
+      const std::vector<Row4> positions = picture_->Positions();
+      const std::vector<Stored> stored = picture_->Reservoirs(chain.Slot());
+      // The picture's planes: which axis a surface point's plane is square to, or 3 where that is not clear.
+      const auto plane = [&](size_t pixel) -> size_t {
+        const Row4& at = positions[pixel];
+        const auto on = [](float value, float where) { return std::abs(value - where) < 1e-3f; };
+        const std::array<bool, 3> flat = {on(at[0], 2.f) || on(at[0], 5.f), on(at[1], 0.f) || on(at[1], 2.5f), on(at[2], 9.f) || on(at[2], 2.f) || on(at[2], 5.f)};
+        if (flat[0] + flat[1] + flat[2] != 1) return 3;
+        return flat[0] ? 0 : (flat[1] ? 1 : 2);
+      };
+      size_t lit = 0;
+      size_t own = 0;
+      size_t own_inside = 0;
+      double light = 0.;
+      double own_light = 0.;
+      for (size_t pixel = 0; pixel < stored.size(); ++pixel) {
+        if (positions[pixel][3] <= 0.f || !(stored[pixel].Weight() > 0.f) || stored[pixel].ReconnectionLength() != 2) continue;
+        const size_t axis = plane(pixel);
+        ++lit;
+        light += stored[pixel].Luminance();
+        if (axis == 3) continue;
+        const float height = std::abs(std::bit_cast<float>(stored[pixel].words[axis]) - positions[pixel][axis]);
+        if (height >= 1e-3f) continue;
+        ++own;
+        own_light += stored[pixel].Luminance();
+        bool inside = pixel % PICTURE_WIDTH > 0 && pixel % PICTURE_WIDTH < PICTURE_WIDTH - 1 && pixel >= PICTURE_WIDTH && pixel < PICTURE_PIXELS - PICTURE_WIDTH;
+        for (const size_t other : {pixel - 1, pixel + 1, pixel - PICTURE_WIDTH, pixel + PICTURE_WIDTH}) {
+          inside = inside && positions[other][3] > 0.f && plane(other) == axis && std::abs(positions[other][axis] - positions[pixel][axis]) < 1e-3f;
+        }
+        own_inside += inside ? 1 : 0;
+      }
+      const std::string text = std::format("{} of {} paths joined at their first hit end on their own pixel's face ({:.3f} %, {:.3f} % of the light), {} of them inside it", own, lit, Share(own, lit), 100. * own_light / light, own_inside);
+      if (mutant.empty()) {
+        Check(own_inside == 0 && own * 1000 <= lit && lit >= 1000, "T-0: " + text);
+      } else {
+        Check(own * 100 >= lit, "T-0 control: " + text);
+      }
+    }
+  }
+
+  // Six moving frames of the temporal pass alone against one frame's paths seen by the last camera, tile by tile over seeds:
+  // whichever pixel the motion names, so with its own history and with one from 60 pixels (metres) beside it, where another
+  // surface sees other vertices. The box stands before the lit wall, 6 m to the left, and the ground up to 2 m round it, whose
+  // two sides do not see the same, is one more region beside the tiles.
+  // MUTANT_PREV_START_0 can not show here: any odds the pass gives the last frame's surface still share a path's light out
+  // between the two frames, whose shares add up to 1 (IsCarried shows it).
+  void IsUnbiased() {
+    constexpr uint32_t SEEDS = 48;
+    constexpr float BOX = -6.f;
+    constexpr size_t COLUMNS = 6;
+    constexpr size_t TILES = (COLUMNS * 4) + 1;  // the last: round the box
+    constexpr uint32_t FRAMES = 6;
+    using Tiles = std::array<double, TILES>;
+    const auto tile_of = [](size_t pixel) { return (pixel / PICTURE_WIDTH * 4 / PICTURE_HEIGHT * COLUMNS) + (pixel % PICTURE_WIDTH * COLUMNS / PICTURE_WIDTH); };
+    const auto camera_at = [](uint32_t number) {
+      const double along = static_cast<double>(number) / (FRAMES - 1);
+      return PictureCameraAt({-2. + (0.6 * along), 3.1 + (0.1 * along), -9. + (0.5 * along)}, 0.15 + (0.04 * along), -0.12 - (0.01 * along));
+    };
+    struct Case {
+      std::string name;
+      PtArm arm;
+      bool beside = false;
+      std::vector<std::string> defines;
+      bool good = false;
+      bool brighter = false;
+      uint32_t seeds = SEEDS;
+    };
+    std::vector<uint8_t> round_the_box;
+    const auto light = [&](const Case& at, uint32_t first_index, Tiles* tiles) {
+      const bool reuse = at.arm != PtArm::INITIAL_ONLY;
+      Chain chain(picture_);
+      chain.frame.arm = at.arm;
+      chain.frame.minimum_throughput = 0.f;
+      chain.frame.game_motion = at.beside;
+      chain.even_hits = true;
+      chain.Restart(first_index);
+      for (uint32_t number = reuse ? 0 : FRAMES - 1; number < FRAMES; ++number) {
+        if (!chain.Frame(camera_at(number), at.defines)) return false;
+      }
+      tiles->fill(0.);
+      if (round_the_box.empty()) {
+        for (const Row4& at : picture_->Positions()) {
+          round_the_box.push_back(at[3] > 0.f && at[1] < 0.01f && at[0] > BOX && at[0] < BOX + 7.f && at[2] > 0.f && at[2] < 7.f ? 1 : 0);
+        }
+      }
+      const std::vector<Row4> shown = picture_->Bounce();
+      for (size_t pixel = 0; pixel < shown.size(); ++pixel) {
+        const double luminance = (shown[pixel][0] * 0.2126) + (shown[pixel][1] * 0.7152) + (shown[pixel][2] * 0.0722);
+        (*tiles)[tile_of(pixel)] += luminance;
+        if (round_the_box[pixel] != 0) tiles->back() += luminance;
+      }
+      return true;
+    };
+    struct Mean {
+      Tiles sum = {};
+      Tiles squares = {};
+      uint32_t seeds = 0;
+      void Add(const Tiles& tiles) {
+        ++seeds;
+        for (size_t tile = 0; tile < TILES; ++tile) {
+          sum[tile] += tiles[tile];
+          squares[tile] += tiles[tile] * tiles[tile];
+        }
+      }
+      double Of(size_t tile) const { return sum[tile] / seeds; }
+      double ErrorSquared(size_t tile) const { return std::max((squares[tile] / seeds) - (Of(tile) * Of(tile)), 0.) / (seeds - 1); }
+    };
+    if (!picture_->MoveBox(BOX)) return Check(false, "T-4: the box");
+    Mean paths;
+    for (uint32_t seed = 0; seed < SEEDS; ++seed) {
+      Tiles tiles;
+      if (!light({.arm = PtArm::INITIAL_ONLY}, 200'000 + (seed * 8), &tiles)) return Check(false, "T-4: one frame's paths");
+      paths.Add(tiles);
+    }
+    if (!picture_->SetMotion(std::vector<std::array<float, 2>>(PICTURE_PIXELS, {-60.f, 0.f}))) return Check(false, "T-4: the motion");
+    const std::array<Case, 5> cases = {{
+        {.name = "T-4 its own history", .arm = PtArm::UNBIASED, .good = true},
+        {.name = "T-4 a history 60 pixels beside", .arm = PtArm::UNBIASED, .beside = true, .good = true},
+        {.name = "T-4 control: beside, no shadow rays", .arm = PtArm::UNBIASED, .beside = true, .defines = {"MUTANT_BRIDGE_VIS_1"}, .brighter = true},
+        {.name = "T-4 control: beside, a kept path's shadow unchecked", .arm = PtArm::NO_SHADOW_CHECK, .beside = true, .brighter = true},
+        {.name = "T-4 control: beside, weighed on a white surface", .arm = PtArm::UNBIASED, .beside = true, .defines = {"MUTANT_TARGET_WHITE"}, .seeds = 24},
+    }};
+    for (const Case& at : cases) {
+      Mean reused;
+      for (uint32_t seed = 0; seed < at.seeds; ++seed) {
+        Tiles tiles;
+        if (!light(at, 3000 + (seed * 8), &tiles)) return Check(false, "T-4: the temporal pass");
+        reused.Add(tiles);
+      }
+      size_t judged = 0;
+      size_t over = 0;
+      double worst = 0.;
+      double brightest = 0.;
+      double all = 0.;
+      double all_paths = 0.;
+      double error_share = 0.;
+      for (size_t tile = 0; tile < TILES; ++tile) {
+        const double error = std::sqrt(paths.ErrorSquared(tile) + reused.ErrorSquared(tile));
+        if (tile + 1 < TILES) {
+          all += reused.Of(tile);
+          all_paths += paths.Of(tile);
+        }
+        if (!(paths.Of(tile) > 0.) || error > 0.05 * paths.Of(tile)) continue;
+        ++judged;
+        error_share = std::max(error_share, error / paths.Of(tile));
+        const double off = (reused.Of(tile) - paths.Of(tile)) / error;
+        worst = std::max(worst, std::abs(off));
+        brightest = std::max(brightest, off);
+        over += (std::abs(off) > 5.) ? 1 : 0;
+      }
+      const std::string text = std::format("{}: {} of {} judged tiles over 5.00 standard errors (worst {:.2f}, brightest {:.2f}; one is up to {:.2f} % of a tile's light), all together {:.4f} of the paths' light, round the box {:.4f} ({:+.2f} errors)", at.name, over, judged, worst, brightest, 100. * error_share, all / all_paths, reused.Of(TILES - 1) / paths.Of(TILES - 1),
+                                           (reused.Of(TILES - 1) - paths.Of(TILES - 1)) / std::sqrt(paths.ErrorSquared(TILES - 1) + reused.ErrorSquared(TILES - 1)));
+      Check(at.good ? (over == 0 && judged >= 12) : (at.brighter ? brightest > 5. : over >= 1), text);
+    }
+    if (!picture_->MoveBox(0.f)) Check(false, "T-4: the box back");
+  }
+
+  void AddsUp() {
+    for (const bool reconstructed : {true, false}) {
+      Chain chain(picture_);
+      chain.frame.reconstructed = reconstructed;
+      if (!reconstructed) {
+        chain.change = WithoutBoilingFilter;
+      }
+      const uint32_t most = reconstructed ? 21 : 9;
+      size_t off = 0;
+      size_t other_off = 0;
+      size_t judged = 0;
+      size_t flags = 0;
+      for (uint32_t number = 1; number <= 24; ++number) {
+        if (!chain.Frame(first_)) return Check(false, "T-1: the passes");
+        if (number != 1 && number != 2 && number != 9 && number != 10 && number < 21) continue;
+        const std::vector<Row4> positions = picture_->Positions();
+        const std::vector<Stored> stored = picture_->Reservoirs(chain.Slot());
+        for (size_t pixel = 0; pixel < stored.size(); ++pixel) {
+          if (positions[pixel][3] <= 0.f) continue;
+          ++judged;
+          off += (stored[pixel].M() != static_cast<float>(std::min(number, most))) ? 1 : 0;
+          other_off += (stored[pixel].M() != static_cast<float>(std::min(number, 30 - most))) ? 1 : 0;
+          flags += (stored[pixel].Flag() && number > 1) ? 1 : 0;
+        }
+      }
+      const char* const with = reconstructed ? "with Ray Reconstruction" : "without Ray Reconstruction";
+      Check(off == 0 && judged > 0, std::format("T-1: M is not min(frame, {}) at {} of {} pixels {}", most, off, judged, with));
+      Check(other_off * 3 >= judged, std::format("T-1 control: the other denoiser's {} is off at {:.1f} %", 30 - most, Share(other_off, judged)));
+      Check(flags == 0, std::format("T-10: {} pixels that found their history ask for more neighbours {}", flags, with));
+    }
+  }
+
+  // Frame 2 without a new path: the light it keeps of frame 1's.
+  void IsCarried() {
+    struct Class {
+      const char* name;
+      size_t lit = 0;
+      size_t off = 0;
+      double light = 0.;
+      double kept = 0.;
+      size_t sky = 0;  // of `lit`, those joined to the sky
+      size_t sky_off = 0;
+    };
+    const auto carry = [&](const std::vector<std::string>& defines, std::array<Class, 3>* classes) {
+      *classes = {{{"joined at the first hit"}, {"drawn again"}, {"at a light"}}};
+      for (uint32_t pair = 0; pair < 12; ++pair) {
+        Chain chain(picture_);
+        chain.Restart(100 * pair);
+        if (!chain.Frame(first_) || !chain.Paths(first_) || !picture_->SetReservoirs(chain.Slot(), std::vector<Stored>(PICTURE_PIXELS)) || !chain.Reuse(defines)) return false;
+        const std::vector<Stored> before = picture_->Reservoirs(chain.LastSlot());
+        const std::vector<Stored> after = picture_->Reservoirs(chain.Slot());
+        for (size_t pixel = 0; pixel < before.size(); ++pixel) {
+          const double light = before[pixel].Luminance();
+          if (!(light > 0.)) continue;
+          Class& at = (*classes)[before[pixel].AtLight() ? 2 : (before[pixel].ReconnectionLength() > 2) ? 1
+                                                                                                        : 0];
+          const double kept = after[pixel].Luminance();
+          ++at.lit;
+          const bool off = std::abs(kept - light) > 0.01 * light;
+          at.off += off ? 1 : 0;
+          if (std::abs(std::bit_cast<float>(before[pixel].words[1])) + std::abs(std::bit_cast<float>(before[pixel].words[0])) + std::abs(std::bit_cast<float>(before[pixel].words[2])) > 5000.f) {
+            ++at.sky;
+            at.sky_off += off ? 1 : 0;
+          }
+          at.light += light;
+          at.kept += kept;
+        }
+      }
+      return true;
+    };
+    std::array<Class, 3> classes;
+    if (!carry({}, &classes)) return Check(false, "T-2: the passes");
+    for (const Class& at : classes) {
+      Check(at.lit >= 300 && at.off * 200 <= at.lit && std::abs((at.kept / at.light) - 1.) <= 0.005,
+            std::format("T-2: a path {}: {} of {} keep other light ({:.3f} %), all together {:.6f} of it", at.name, at.off, at.lit, Share(at.off, at.lit), at.kept / at.light));
+    }
+    if (!carry({"MUTANT_REPLAY_SEED"}, &classes)) return Check(false, "T-2: the passes");
+    // A path that ends in the sky brings the same light from any hit on the same plane with the same base colour.
+    const Class& drawn = classes[1];
+    Check(drawn.lit - drawn.sky >= 100 && (drawn.off - drawn.sky_off) * 10 >= (drawn.lit - drawn.sky) * 9,
+          std::format("T-2 control: a draw off, {:.1f} % of the paths drawn again to a surface keep other light ({:.1f} % of those to the sky, {:.1f} % of all)", Share(drawn.off - drawn.sky_off, drawn.lit - drawn.sky), Share(drawn.sky_off, drawn.sky), Share(drawn.off, drawn.lit)));
+    if (!carry({"MUTANT_PREV_START_0"}, &classes)) return Check(false, "T-2: the passes");
+    const size_t lit = classes[0].lit + classes[1].lit + classes[2].lit;
+    const size_t off = classes[0].off + classes[1].off + classes[2].off;
+    Check(off * 10 >= lit * 3, std::format("T-2 control: the last frame's starts at 0, {:.1f} % keep other light", Share(off, lit)));
+  }
+
+  // The pass's answer against TriesOf's for a frame whose motion is `motion` a pixel: pixels off the rule, of those judged.
+  struct Verdict {
+    size_t judged = 0;
+    size_t off = 0;
+    size_t edges = 0;
+    size_t found = 0;
+    size_t fresh = 0;      // no history
+    size_t kept = 0;       // an old path kept
+    size_t elsewhere = 0;  // of those, not the path of the pixel the motion names though that was valid
+    size_t flags_off = 0;
+  };
+  Verdict Judge(const Chain& chain, const std::vector<std::array<double, 3>>& motion, const Seen& now, const Seen& before, const std::vector<Stored>& kept, const std::function<bool(size_t)>& judged) {
+    Verdict verdict;
+    const std::vector<Stored> own = picture_->Reservoirs(2);
+    const std::vector<Stored> after = picture_->Reservoirs(chain.Slot());
+    for (size_t pixel = 0; pixel < after.size(); ++pixel) {
+      if (!now.Valid(pixel) || !judged(pixel)) continue;
+      ++verdict.judged;
+      const Tries tries = TriesOf(pixel, motion[pixel], chain.Constants().restirPT.temporalResampling.uniformRandomNumber, now, before, kept);
+      if (tries.edge) {
+        ++verdict.edges;
+        continue;
+      }
+      const bool found = !tries.valid.empty();
+      const Stored& path = after[pixel];
+      const bool old = path.Weight() > 0.f && path.Seed() != own[pixel].Seed();
+      const bool allowed = !old || std::ranges::any_of(tries.valid, [&](uint32_t other) { return kept[other].Seed() == path.Seed(); });
+      const bool elsewhere = old && tries.first && kept[tries.valid.front()].Seed() != path.Seed();
+      const bool added = path.M() == (found ? 2.f : 1.f);
+      verdict.off += (!added || !allowed || elsewhere) ? 1 : 0;
+      verdict.found += found ? 1 : 0;
+      verdict.fresh += found ? 0 : 1;
+      verdict.kept += old ? 1 : 0;
+      verdict.elsewhere += elsewhere ? 1 : 0;
+      verdict.flags_off += (path.Flag() == found) ? 1 : 0;
+    }
+    return verdict;
+  }
+
+  void FindsItsPixel() {
+    for (const std::string mutant : {"", "MUTANT_MOTION_0"}) {
+      Chain chain(picture_);
+      if (!chain.Frame(first_) || !chain.Paths(second_)) return Check(false, "T-3: the passes");
+      const Seen now = Surfaces(picture_, chain, false);
+      const Seen before = Surfaces(picture_, chain, true);
+      const std::vector<Stored> kept = picture_->Reservoirs(chain.LastSlot());
+      if (!chain.Reuse(mutant.empty() ? std::vector<std::string>{} : std::vector{mutant})) return Check(false, "T-3: the temporal pass");
+      std::vector<std::array<double, 3>> motion(PICTURE_PIXELS);
+      for (size_t pixel = 0; pixel < motion.size(); ++pixel) {
+        const Row4& at = now.Position(pixel);
+        const std::array<double, 3> seen = PixelOf(first_, {at[0], at[1], at[2]});
+        motion[pixel] = {seen[0] - static_cast<double>(pixel % PICTURE_WIDTH), seen[1] - static_cast<double>(pixel / PICTURE_WIDTH), seen[2] - at[3]};
+      }
+      const Verdict verdict = Judge(chain, motion, now, before, kept, [](size_t) { return true; });
+      if (mutant.empty()) {
+        Check(verdict.off == 0 && verdict.judged >= 10000 && verdict.edges * 100 <= verdict.judged && verdict.fresh >= 100 && verdict.kept >= 1000,
+              std::format("T-3: {} of {} pixels off the ten tries' rule ({} with history, {} without, {} keep an old path, {} at a rule's edge)", verdict.off, verdict.judged, verdict.found, verdict.fresh,
+                          verdict.kept, verdict.edges));
+        Check(verdict.flags_off == 0, std::format("T-10: {} pixels whose word for the spatial pass is not \"no history\"", verdict.flags_off));
+      } else {
+        Check(verdict.off * 100 >= verdict.judged, std::format("T-3 control: without motion {:.1f} % are off it", Share(verdict.off, verdict.judged)));
+      }
+    }
+  }
+
+  // No history: live old reservoirs around, every pixel keeps its own new path; and nothing stays on the sky.
+  void WithoutHistory() {
+    Chain chain(picture_);
+    if (!chain.Frame(first_)) return Check(false, "T-5: the passes");
+    Stored live;
+    live.words[3] = live.words[12] = live.words[13] = live.words[14] = std::bit_cast<uint32_t>(1.f);
+    live.words[5] = 0x3C00u << 16;
+    for (const bool history : {false, true}) {
+      chain.frame.history = history;
+      if (!picture_->SetReservoirs(1 - chain.Slot(), std::vector<Stored>(PICTURE_PIXELS, live)) || !chain.Paths(first_)) return Check(false, "T-5: the new paths");
+      const std::vector<Stored> planted = picture_->Reservoirs(chain.Slot());
+      if (!chain.Reuse()) return Check(false, "T-5: the temporal pass");
+      const std::vector<Row4> positions = picture_->Positions();
+      const std::vector<Stored> own = picture_->Reservoirs(2);
+      const std::vector<Stored> after = picture_->Reservoirs(chain.Slot());
+      size_t surfaces = 0;
+      size_t off = 0;
+      size_t two = 0;
+      size_t sky = 0;
+      size_t live_before = 0;
+      size_t live_after = 0;
+      for (size_t pixel = 0; pixel < after.size(); ++pixel) {
+        const Stored& a = after[pixel];
+        const Stored& b = own[pixel];
+        if (positions[pixel][3] <= 0.f) {
+          ++sky;
+          live_before += (planted[pixel].M() > 0.f) ? 1 : 0;
+          live_after += (a.M() > 0.f || a.Weight() != 0.f) ? 1 : 0;
+          continue;
+        }
+        ++surfaces;
+        two += (a.M() == 2.f) ? 1 : 0;
+        bool same = a.M() == 1.f && ((b.Weight() > 0.f) ? std::abs(a.Weight() - b.Weight()) <= 1e-6f * b.Weight() : a.Weight() == 0.f);
+        if (b.Weight() > 0.f) {
+          for (const size_t word : {0u, 1u, 2u, 6u, 7u, 8u, 9u, 10u, 12u, 13u, 14u, 15u}) same = same && a.words[word] == b.words[word];
+          same = same && (a.words[11] & ~0x80u) == (b.words[11] & ~0x80u);
+          // The normal is unpacked, made a unit vector and packed again: a last bit.
+          for (const uint32_t shift : {0u, 16u}) same = same && std::abs(static_cast<int>((a.words[4] >> shift) & 0xFFFFu) - static_cast<int>((b.words[4] >> shift) & 0xFFFFu)) <= 1;
+          same = same && std::abs(static_cast<int>(a.words[5] & 0xFFFFu) - static_cast<int>(b.words[5] & 0xFFFFu)) <= 1;
+        }
+        off += same ? 0 : 1;
+      }
+      if (history) {
+        Check(two * 100 >= surfaces * 99, std::format("T-5 control: with it {:.2f} % hold two frames' paths", Share(two, surfaces)));
+      } else {
+        Check(off == 0 && surfaces > 0, std::format("T-5: without history {} of {} pixels hold other than their own new path", off, surfaces));
+        Check(live_after == 0 && live_before == sky && sky >= 500, std::format("T-6: {} of {} live reservoirs on the sky stay ({} there before)", live_after, sky, live_before));
+      }
+    }
+  }
+
+  void FeedsTheDuplicationMap() {
+    std::vector<uint32_t> ids(PICTURE_PIXELS);
+    std::vector<std::array<uint8_t, 2>> map(PICTURE_PIXELS);
+    for (uint32_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+      ids[pixel] = 0xABCD0000u + pixel;
+      map[pixel] = {static_cast<uint8_t>((pixel * 7) & 255u), 251};
+    }
+    struct Case {
+      const char* name;
+      bool reconstructed;
+      bool lean;
+      const char* mutant;
+    };
+    for (const Case& at : {Case{"the only reuse pass", true, true, ""}, Case{"a spatial pass after it", true, false, ""}, Case{"no duplication map", false, true, ""}, Case{"control: always written", true, false, "MUTANT_DUP_INPUTS_ALWAYS"}}) {
+      Chain chain(picture_);
+      chain.frame.reconstructed = at.reconstructed;
+      chain.frame.lean = at.lean;
+      for (int number = 0; number < 3; ++number) {
+        if (!chain.Frame(first_)) return Check(false, "T-7: the passes");
+      }
+      if (!chain.Paths(first_) || !picture_->SetSampleIds(ids) || !picture_->SetDuplicationMap(map) || !chain.Reuse((*at.mutant != '\0') ? std::vector<std::string>{at.mutant} : std::vector<std::string>{})) {
+        return Check(false, "T-7: the temporal pass");
+      }
+      const std::vector<Stored> after = picture_->Reservoirs(chain.Slot());
+      const std::vector<uint32_t> ids_after = picture_->SampleIds();
+      const std::vector<std::array<uint8_t, 2>> map_after = picture_->DuplicationMap();
+      size_t untouched = 0;
+      size_t off = 0;
+      for (size_t pixel = 0; pixel < after.size(); ++pixel) {
+        untouched += (ids_after[pixel] == ids[pixel] && map_after[pixel] == map[pixel]) ? 1 : 0;
+        const uint32_t id = (after[pixel].Weight() == 0.f) ? 0 : after[pixel].Seed();
+        const float age = std::min(1.f, static_cast<float>(after[pixel].Age()) / 40.f) * 255.f;
+        off += (ids_after[pixel] == id && map_after[pixel][0] == map[pixel][0] && std::abs(static_cast<float>(map_after[pixel][1]) - age) <= 0.501f) ? 0 : 1;
+      }
+      if (at.lean && at.reconstructed) {
+        Check(off == 0, std::format("T-7: {}: {} pixels' number, age or kept count off", at.name, off));
+      } else if (*at.mutant != '\0') {
+        Check(untouched * 10 <= after.size(), std::format("T-7 {}: {:.1f} % left alone", at.name, Share(untouched, after.size())));
+      } else {
+        Check(untouched == after.size(), std::format("T-7: {}: {} pixels written", at.name, after.size() - untouched));
+      }
+    }
+  }
+
+  void CountsDuplicates() {
+    Chain chain(picture_);
+    for (int number = 0; number < 24; ++number) {
+      if (!chain.Frame(first_)) return Check(false, "T-8: the passes");
+    }
+    std::vector<std::array<uint8_t, 2>> map(PICTURE_PIXELS);
+    for (uint32_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) map[pixel] = {static_cast<uint8_t>((pixel * 37) & 255u), 0};
+    if (!chain.Paths(first_)) return Check(false, "T-8: the passes");
+    const std::vector<Stored> own = picture_->Reservoirs(chain.Slot());
+    const std::vector<Row4> positions = picture_->Positions();
+    for (const std::string mutant : {"", "MUTANT_DUP_COUNT_0"}) {
+      if (!picture_->SetReservoirs(chain.Slot(), own) || !picture_->SetDuplicationMap(map) || !chain.Reuse(mutant.empty() ? std::vector<std::string>{} : std::vector{mutant})) return Check(false, "T-8: the temporal pass");
+      const std::vector<Stored> after = picture_->Reservoirs(chain.Slot());
+      size_t judged = 0;
+      size_t off = 0;
+      for (size_t pixel = 0; pixel < after.size(); ++pixel) {
+        if (positions[pixel][3] <= 0.f) continue;
+        // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/TemporalResampling.hlsli:405-416 at NVIDIA's 20 and 0.5.
+        const double history = 20. - (19. * std::pow(map[pixel][0] / 288., 0.1));
+        if (map[pixel][0] != 0 && std::abs(history - std::round(history)) < 1e-4) continue;
+        ++judged;
+        off += (after[pixel].M() != 1.f + static_cast<float>(std::max(1, static_cast<int>(history)))) ? 1 : 0;
+      }
+      if (mutant.empty()) {
+        Check(off == 0 && judged >= 10000, std::format("T-8: the history cut by duplicates is off its formula at {} of {} pixels", off, judged));
+      } else {
+        Check(off * 10 >= judged * 9, std::format("T-8 control: the count 0 is off it at {:.1f} %", Share(off, judged)));
+      }
+    }
+  }
+
+  void Ages() {
+    for (const bool reconstructed : {true, false}) {
+      Chain chain(picture_);
+      chain.frame.reconstructed = reconstructed;
+      if (!reconstructed) {
+        chain.change = WithoutBoilingFilter;
+      }
+      if (!chain.Frame(first_) || !chain.Frame(first_) || !chain.Paths(first_)) return Check(false, "T-9: the passes");
+      std::vector<Stored> kept = picture_->Reservoirs(chain.LastSlot());
+      for (size_t pixel = 0; pixel < kept.size(); ++pixel) kept[pixel].words[11] = (kept[pixel].words[11] & ~31u) | (28u + static_cast<uint32_t>(pixel % 4));
+      if (!picture_->SetReservoirs(chain.LastSlot(), kept) || !chain.Reuse()) return Check(false, "T-9: the temporal pass");
+      const std::vector<Stored> own = picture_->Reservoirs(2);
+      const std::vector<Stored> after = picture_->Reservoirs(chain.Slot());
+      const std::vector<Row4> positions = picture_->Positions();
+      size_t judged = 0;
+      size_t off = 0;
+      size_t dropped = 0;
+      for (size_t pixel = 0; pixel < after.size(); ++pixel) {
+        if (positions[pixel][3] <= 0.f) continue;
+        ++judged;
+        // Without Ray Reconstruction a path older than 30 frames goes, and with it its pixel's history.
+        const uint32_t age = std::min(31u, kept[pixel].Age() + 1);
+        const bool stays = reconstructed || age <= 30;
+        const bool old = after[pixel].Weight() > 0.f && after[pixel].Seed() != own[pixel].Seed();
+        dropped += stays ? 0 : 1;
+        off += (after[pixel].M() == (stays ? 3.f : 1.f) && after[pixel].Age() == (old ? age : 0u) && (stays || !old)) ? 0 : 1;
+      }
+      Check(off == 0 && judged >= 10000 && (reconstructed ? dropped == 0 : dropped * 3 >= judged),
+            std::format("T-9: {} of {} pixels off the paths' age {} ({:.1f} % too old to stay)", off, judged, (reconstructed ? "with Ray Reconstruction" : "without"), Share(dropped, judged)));
+    }
+  }
+
+  // The boiling filter, by the reservoirs of the same frame without it.
+  void DropsBoiling() {
+    Chain chain(picture_);
+    chain.frame.reconstructed = false;
+    if (!chain.Frame(first_) || !chain.Paths(first_)) return Check(false, "T-11: the passes");
+    std::vector<Stored> own = picture_->Reservoirs(chain.Slot());
+    // A drop needs more than 41 lit paths in a group: every surface's pixel without light takes a lit one's.
+    const std::vector<Row4> positions = picture_->Positions();
+    const auto lit = std::ranges::find_if(own, [](const Stored& path) { return path.Weight() > 0.f; });
+    if (lit == own.end()) return Check(false, "T-11: no path has light");
+    const Stored some = *lit;
+    for (size_t pixel = 0; pixel < own.size(); ++pixel) {
+      if (positions[pixel][3] > 0.f && !(own[pixel].Weight() > 0.f)) {
+        own[pixel] = some;
+      }
+    }
+    for (uint32_t pixel = 0; pixel < PICTURE_PIXELS; ++pixel) {
+      // One path a group, 1 to 5,000 times as bright: some over the threshold, some under.
+      const uint32_t group = (pixel / PICTURE_WIDTH / 8 * (PICTURE_WIDTH / 8)) + (pixel % PICTURE_WIDTH / 8);
+      if (pixel % PICTURE_WIDTH % 8 == group % 8 && pixel / PICTURE_WIDTH % 8 == (group / 8) % 8) {
+        own[pixel].words[3] = std::bit_cast<uint32_t>(own[pixel].Weight() * std::pow(5000.f, static_cast<float>(group % 97) / 96.f));
+      }
+    }
+    chain.change = WithoutBoilingFilter;
+    if (!picture_->SetReservoirs(chain.Slot(), own) || !chain.Reuse()) return Check(false, "T-11: without the filter");
+    const std::vector<Stored> open = picture_->Reservoirs(chain.Slot());
+    chain.change = nullptr;
+    if (!picture_->SetReservoirs(chain.Slot(), own) || !chain.Reuse({"CONTROL_BOIL_NARROW"})) return Check(false, "T-11: with the narrow filter");
+    const std::vector<Stored> narrow = picture_->Reservoirs(chain.Slot());
+    if (!picture_->SetReservoirs(chain.Slot(), own) || !chain.Reuse()) return Check(false, "T-11: with the filter");
+    const std::vector<Stored> after = picture_->Reservoirs(chain.Slot());
+    size_t apart = 0;
+    for (size_t pixel = 0; pixel < after.size(); ++pixel) apart += (narrow[pixel].words != after[pixel].words) ? 1 : 0;
+    Check(apart == 0, std::format("T-11: the filter for cards below 32 lanes writes other paths than NVIDIA's at {} pixels", apart));
+    for (const double strength : {0.2, 0.4}) {
+      size_t off = 0;
+      size_t dropped = 0;
+      size_t lit = 0;
+      for (uint32_t group = 0; group < PICTURE_PIXELS / 64; ++group) {
+        const uint32_t corner = (group / (PICTURE_WIDTH / 8) * 8 * PICTURE_WIDTH) + (group % (PICTURE_WIDTH / 8) * 8);
+        double sum = 0.;
+        size_t count = 0;
+        for (uint32_t at = 0; at < 64; ++at) {
+          const double weight = open[corner + (at / 8 * PICTURE_WIDTH) + (at % 8)].Luminance();
+          sum += weight;
+          count += (weight > 0.) ? 1 : 0;
+        }
+        const double threshold = sum / static_cast<double>(std::max<size_t>(count, 1)) * ((10. / strength) - 9.);
+        for (uint32_t at = 0; at < 64; ++at) {
+          const uint32_t pixel = corner + (at / 8 * PICTURE_WIDTH) + (at % 8);
+          const double weight = open[pixel].Luminance();
+          if (std::abs(weight - threshold) <= 1e-5 * threshold && threshold > 0.) continue;
+          const bool drop = weight > threshold;
+          lit += (weight > 0.) ? 1 : 0;
+          dropped += drop ? 1 : 0;
+          off += (after[pixel].words == (drop ? Stored{} : open[pixel]).words || (drop && after[pixel].M() == 0.f && after[pixel].Weight() == 0.f)) ? 0 : 1;
+        }
+      }
+      if (strength == 0.2) {
+        Check(off == 0 && dropped >= 100, std::format("T-11: the boiling filter is off its rule at {} pixels ({} of {} lit ones dropped)", off, dropped, lit));
+      } else {
+        Check(off >= 20, std::format("T-11 control: at the strength 0.4 {} pixels would be off", off));
+      }
+    }
+    chain.frame.reconstructed = true;
+    if (!picture_->SetReservoirs(chain.Slot(), own) || !chain.Reuse()) return Check(false, "T-11: with Ray Reconstruction");
+    const std::vector<Stored> reconstructed = picture_->Reservoirs(chain.Slot());
+    size_t dropped = 0;
+    for (size_t pixel = 0; pixel < reconstructed.size(); ++pixel) dropped += (open[pixel].M() > 0.f && reconstructed[pixel].M() == 0.f) ? 1 : 0;
+    Check(dropped == 0, std::format("T-11 control: with Ray Reconstruction the filter is off: {} dropped", dropped));
+  }
+
+  // The box moved along x since the last frame: its pixels' history is where its motion says.
+  void FollowsObjects() {
+    constexpr double STEP = 0.35;
+    for (const bool told : {true, false}) {
+      Chain chain(picture_);
+      if (!picture_->MoveBox(0.f) || !chain.Frame(first_) || !picture_->MoveBox(static_cast<float>(STEP))) return Check(false, "T-12: the last frame");
+      chain.frame.game_motion = told;
+      if (!chain.Paths(first_)) return Check(false, "T-12: the new paths");
+      const Seen now = Surfaces(picture_, chain, false);
+      const Seen before = Surfaces(picture_, chain, true);
+      const std::vector<Stored> kept = picture_->Reservoirs(chain.LastSlot());
+      std::vector<std::array<double, 3>> motion(PICTURE_PIXELS);
+      std::vector<std::array<float, 2>> texels(PICTURE_PIXELS);
+      const auto on_box = [&](size_t pixel) {
+        const Row4& at = now.Position(pixel);
+        const double x = at[0] - STEP;
+        return at[1] > 0.01f && at[1] < 2.51f && x > 1.99 && x < 5.01 && at[2] > 1.99f && at[2] < 5.01f;
+      };
+      for (size_t pixel = 0; pixel < motion.size(); ++pixel) {
+        const Row4& at = now.Position(pixel);
+        const std::array<double, 3> here = PixelOf(first_, {at[0], at[1], at[2]});
+        const std::array<double, 3> last = PixelOf(first_, {at[0] - (on_box(pixel) ? STEP : 0.), at[1], at[2]});
+        texels[pixel] = now.Valid(pixel) ? std::array{static_cast<float>(last[0] - here[0]), static_cast<float>(last[1] - here[1])} : std::array{0.f, 0.f};
+        motion[pixel] = {texels[pixel][0], texels[pixel][1], here[2] - at[3]};
+      }
+      if (!picture_->SetMotion(texels) || !chain.Reuse()) return Check(false, "T-12: the temporal pass");
+      const Verdict box = Judge(chain, motion, now, before, kept, on_box);
+      const Verdict all = Judge(chain, motion, now, before, kept, [](size_t) { return true; });
+      if (told) {
+        Check(all.off == 0 && box.judged >= 500 && box.kept >= 100,
+              std::format("T-12: a box moved {} m: {} of {} pixels off the rule ({} on the box: {} with history, {} without, {} keep an old path)", STEP, all.off, all.judged, box.judged, box.found, box.fresh, box.kept));
+      } else {
+        Check(box.elsewhere * 10 >= box.kept, std::format("T-12 control: by the camera's motion alone {:.1f} % of the box's old paths are another pixel's", Share(box.elsewhere, box.kept)));
+      }
+    }
+    if (!picture_->MoveBox(0.f)) Check(false, "T-12: the box back");
+  }
+
+  // The lamps' list turned round between the frames: a kept path's lamp is the same lamp.
+  void KnowsItsLamps() {
+    struct Case {
+      const char* name;
+      bool turned;
+      bool mapped;
+      std::vector<std::string> defines;
+      size_t off = 0;
+    };
+    std::array<Case, 4> cases = {{{"", false, true, {}}, {"the list turned round", true, true, {}}, {"control: without its map", true, false, {}}, {"control: the last frame's list read", true, true, {"MUTANT_LIGHT_PREVIOUS"}}}};
+    size_t lamps = 0;
+    for (uint32_t pair = 0; pair < 4; ++pair) {
+      Chain chain(picture_);
+      chain.Restart(100 * pair);
+      if (!chain.Frame(first_) || !chain.Paths(first_)) return Check(false, "T-13: the passes");
+      for (const Stored& path : picture_->Reservoirs(chain.LastSlot())) lamps += (path.AtLight() && path.Luminance() > 0.f) ? 1 : 0;
+      std::vector<Stored> straight;
+      for (Case& at : cases) {
+        picture_->lamps_turned = at.turned;
+        picture_->lamps_mapped = at.mapped;
+        const bool ran = picture_->SetReservoirs(chain.Slot(), std::vector<Stored>(PICTURE_PIXELS)) && chain.Reuse(at.defines);
+        picture_->lamps_turned = false;
+        picture_->lamps_mapped = true;
+        if (!ran) return Check(false, "T-13: the temporal pass");
+        const std::vector<Stored> after = picture_->Reservoirs(chain.Slot());
+        if (!at.turned) {
+          straight = after;
+          continue;
+        }
+        for (size_t pixel = 0; pixel < after.size(); ++pixel) {
+          at.off += (std::bit_cast<uint32_t>(after[pixel].Luminance()) != std::bit_cast<uint32_t>(straight[pixel].Luminance())) ? 1 : 0;
+        }
+      }
+    }
+    for (const Case& at : cases) {
+      if (!at.turned) continue;
+      const bool good = at.mapped && at.defines.empty();
+      Check(lamps >= 300 && (good ? at.off == 0 : at.off >= 100), std::format("T-13 {}: {} pixels show other light ({} paths end at a light)", at.name, at.off, lamps));
+    }
+  }
+
+  Picture* picture_;
+  PictureCamera first_;
+  PictureCamera second_;
+};
+
+}  // namespace tw_rt_pt
