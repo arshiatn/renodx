@@ -145,6 +145,9 @@ struct Settings {
   // Ray Reconstruction's specular hit distance without this frame's RT reflections: "infinitely far" (dlaa_bridge
   // Prepare's `hit_distance_fill`, D-17 F1; ATN 12-08 Q53: on in every add-on with Ray Reconstruction); off: none.
   bool reflection_distance_hint = true;
+  // Path-Traced Torch Light's textures in the set (dlaa_bridge PrepareOptions::torch_di; rt_scene.hpp Configure: the row with
+  // Ray Reconstruction).
+  bool torch_di = false;
   // The upscaler on the lit scene before the tone mapper, just before the first pass that reads it, so the game's bloom,
   // automatic exposure and tone mapper all read its result at the display's size [NV: DLSS Programming Guide 310.9.16
   // 3.1: in post-processing before tone mapping, as close to its start as possible; DLSS-RR Integration Guide 3.1]. Needs
@@ -1249,12 +1252,14 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
 };
 
 // The game's copy of the kept channel 4 (Attila's AO pass reads a copy of the depth-stencil buffer made just before it):
-// its destination this frame, for TraceGuides.
+// its destination this frame, for TraceGuides and DepthCopySource; anything else copied into it: it is that copy no more.
 inline bool OnCopyResource(reshade::api::command_list* cmd_list, reshade::api::resource source, reshade::api::resource dest) {
   reflex::internal::OnFrameCall(cmd_list);
   const uintptr_t kept = kept_depth.load(std::memory_order_relaxed);
   if (kept != 0 && source.handle == kept) {
     depth_copy.store(dest.handle, std::memory_order_relaxed);
+  } else if (dest.handle == depth_copy.load(std::memory_order_relaxed)) {
+    depth_copy.store(0, std::memory_order_relaxed);
   }
   return false;
 }
@@ -1741,7 +1746,8 @@ inline bool PrepareBridge(ID3D11Device* device) {
       settings.ray_reconstruction && settings.reflection_distance_hint,
       {.motion_format = formats.upscaler,
        .depth_format = formats.depth,
-       .exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points});
+       .exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points,
+       .torch_di = settings.torch_di});
   // A new set (its fence not used yet; another display size or device makes one too): NGX's sizes may be asked for again.
   if (prepared && dlaa_bridge::bridge.value == 0) {
     runtime.size_asks = 0;
@@ -3019,6 +3025,13 @@ inline bool GameMsaa() {
 inline bool GuidesWritten() {
   const std::shared_lock lock(internal::runtime.mutex);
   return internal::runtime.objects.guides_frame == internal::runtime.frame;
+}
+
+// The game's depth-stencil that `copy` is its copy of this frame (OnCopyResource: the kept channel 4's; the last copy);
+// null: `copy` is none. Compared only, never read through.
+inline const ID3D11Resource* DepthCopySource(const ID3D11Resource* copy) {
+  if (copy == nullptr || reinterpret_cast<uintptr_t>(copy) != internal::depth_copy.load(std::memory_order_relaxed)) return nullptr;
+  return reinterpret_cast<const ID3D11Resource*>(internal::kept_depth.load(std::memory_order_relaxed));
 }
 
 // rt_core's Host::trace_guides, before a trace request under Settings::trace_guides: the G-buffer guides from the kept

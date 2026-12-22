@@ -1,0 +1,146 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+#pragma once
+
+// Path-Traced Torch Light's host half on the 64-bit port (torch_di.hpp is its core, design d_s8_1205.md 3.2-3.6): the
+// light-draw state, asked by each trace request (rt_core.hpp Host::torch_di_ask) and fed every point-light draw (the 40
+// light shaders, any view: a lowdef one in any view stops the next asks) under the ray tracing's lock.
+
+#include <windows.h>
+
+#include <d3d11.h>
+
+#include <array>
+#include <cstdint>
+#include <format>
+#include <mutex>
+#include <shared_mutex>
+#include <string_view>
+#include <utility>
+
+#include <include/reshade.hpp>
+
+#include "../../utils/command_action.hpp"
+#include "../../utils/directx.hpp"
+#include "../../utils/log.hpp"
+#include "./anti_aliasing.hpp"
+#include "./dlaa_bridge.hpp"
+#include "./frame_history.hpp"
+#include "./pass_timing.hpp"
+#include "./rt_scene.hpp"
+#include "./torch_di.hpp"
+
+namespace twattila::torch_di_host {
+
+namespace internal {
+static torch_di::State state;
+}  // namespace internal
+
+constexpr auto OnLightDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  const bool on = rt_scene::TorchDiLightDraw(
+      command.cmd_list, [&](ID3D11DeviceContext* native, uint64_t frame, bool asked, ID3D11Resource* trace_depth, const auto& trace_di,
+                            const auto& time_part) {
+        // RENODX_TW_DI_LIVE_STENCIL=1 (a test switch, off): where the game made no copy (its own SSAO off), the light draws'
+        // stencil read where it lies instead of through a copy of ours.
+        static const bool live_stencil = [] {
+          std::array<char, 2> value = {};
+          return GetEnvironmentVariableA("RENODX_TW_DI_LIVE_STENCIL", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '1';
+        }();
+        const auto& bridge = dlaa_bridge::bridge;
+        const auto render_size = rt_scene::TW_HOST.render_size();
+        return torch_di::OnLightDraw(
+            &internal::state, native,
+            {.shader_hash = command.matched_shader_hash, .frame = frame, .main_view = frame_history::MainViewport(native),
+             .asked = asked, .render_width = render_size[0], .render_height = render_size[1],
+             // The ambient occlusion pass's depth: the game's copy of the depth-stencil the lights test. No draw writes its
+             // stencil between that copy and the lights (12-21: 0 of 2066 draws in 34 frame traces, night and day, skinned
+             // units, SSAO on and off; both stencils equal at every pixel of 24 dumped 4K frames).
+             .stencil_copy = trace_depth, .stencil_copy_of = anti_aliasing::DepthCopySource(trace_depth), .live_stencil = live_stencil},
+            {.light_surface = bridge.rt_light_surface.uav.Get(),
+             .di_light_uavs = {bridge.rt_di_light[0].uav.Get(), bridge.rt_di_light[1].uav.Get()},
+             .di_light_views = {bridge.rt_di_light[0].srv.Get(), bridge.rt_di_light[1].srv.Get()}},
+            [&](uint32_t di_flags) {
+              return trace_di({.frame = static_cast<uint32_t>(frame), .width = render_size[0], .height = render_size[1], .di_flags = di_flags});
+            },
+            [&](const char* name) {
+              // The profile's part timer (design 5.8): the own copy and the clears + pack, not the composite (GPU bars).
+              struct TimedPass {
+                pass_timing::OwnPass mark;
+                decltype(time_part(false)) part;
+              };
+              const std::string_view pass = name;
+              return TimedPass{.mark = pass_timing::OwnPass(native, name, pass_timing::Stage::NONE),
+                               .part = time_part(pass == "rt_di_depth_copy" || pass == "rt_di_clears_pack")};
+            });
+      });
+  if (!on) {
+    // Off (the row, Ray Reconstruction, the set): the copy of the depth-stencil and the light draws seen go with it.
+    const std::unique_lock lock(internal::state.mutex);
+    if (internal::state.objects.device != nullptr) {
+      torch_di::Release(&internal::state);
+    }
+  }
+  return {};
+};
+
+// Host::torch_di_ask: the light draws' verdict. A low-detail draw is logged once a session; no light draw last frame is a
+// view without torches, and a failed check has torch_di::OnLightDraw's own line.
+inline bool Ask(uint64_t frame) {
+  static bool lowdef_logged = false;
+  switch (torch_di::AskRefusal(internal::state, frame)) {
+    case torch_di::Refusal::NONE:
+      return true;
+    case torch_di::Refusal::LOWDEF:
+      if (!std::exchange(lowdef_logged, true)) {
+        renodx::utils::log::i("[Total War] Ray tracing: Path-Traced Torch Light off this frame: a low-detail light draw (logged once).");
+      }
+      return false;
+    case torch_di::Refusal::NO_LIGHT_DRAW:
+    case torch_di::Refusal::CHECKS_FAILED:
+      return false;
+  }
+  return false;
+}
+
+// The game's device is going away: the objects made on it go with it (another API's or device's end, a start-up capability
+// device's, changes nothing).
+inline void OnDestroyDevice(reshade::api::device* device) {
+  if (device->get_api() != reshade::api::device_api::d3d11) return;
+  auto* native = reinterpret_cast<ID3D11Device*>(device->get_native());
+  renodx::utils::directx::TryNativeFromReShadeProxy(&native);
+  const std::unique_lock lock(internal::state.mutex);
+  if (internal::state.objects.device == native) {
+    torch_di::Release(&internal::state);
+  }
+}
+
+// After rt_scene's InstallPointLights and InstallPointShadowLights: their hooks bind the trace's mask at the same draws first.
+inline void Install() {
+  reshade::register_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
+  for (const uint32_t shader_hash : rt_scene::POINT_LIGHT_SHADERS) {
+    renodx::utils::command_action::Register(
+        OnLightDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+  for (const auto& light : rt_scene::POINT_SHADOW_LIGHT_SHADERS) {
+    renodx::utils::command_action::Register(
+        OnLightDraw, {.shader_hash = light.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+}
+
+// One line at the session's end once a light draw came with the row on (S-S8: the check failures <= the run's loads +
+// resizes); the game's exit included, which unloads the add-on with the device alive (no destroy_device).
+inline void Uninstall() {
+  renodx::utils::command_action::Unregister(OnLightDraw);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(OnDestroyDevice);
+  const std::unique_lock lock(internal::state.mutex);
+  if (internal::state.any_light_draw) {
+    renodx::utils::log::i(std::format("[Total War] Ray tracing: Path-Traced Torch Light: {} light draws failed their checks this session.",
+                                      internal::state.check_failures));
+  }
+  torch_di::Release(&internal::state);
+}
+
+}  // namespace twattila::torch_di_host

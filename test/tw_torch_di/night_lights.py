@@ -4,7 +4,7 @@
 # 8 x 8 tiles of the frame at 3840 x 2160 with their lists as the helper builds them (the first 32 listed lights that reach a
 # pixel of the tile), their DI pixels (more than 4 of those reach) and up to 3 other pixels each; and what each record must
 # read: every light's light, and the game's draws' part by the rule of rt_local_lights.hlsli, worked out here on its own.
-# Layout: uint32 lights, records; the lights (8 floats); 128 x 4 floats, the list; the records (16 words); 2 floats a record.
+# Layout: uint32 lights, records; the lights (8 floats: place, reach, brightness, list place, brightest channel, -); 128 x 4 floats, the list; the records (16 words); 2 floats a record.
 import os
 import sys
 
@@ -89,6 +89,7 @@ for count in (64, 128):
     table = np.zeros((len(lights), 8), np.float32)
     table[:, :3], table[:, 3], table[:, 4] = place, reach, brightness
     table[:, 5] = np.frombuffer(index_of.astype(np.int32).tobytes(), np.float32)
+    table[:, 6] = lights[:, :3].max(1)
     listing = np.zeros((128, 4), np.float32)
     listing[:count, :3], listing[:count, 3] = place[listed], reach[listed]
     with open(os.path.join(folder, f'lights_{count}.bin'), 'wb') as file:

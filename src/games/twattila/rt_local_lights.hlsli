@@ -13,6 +13,8 @@
 #ifndef SRC_GAMES_TWATTILA_RT_LOCAL_LIGHTS_HLSLI_
 #define SRC_GAMES_TWATTILA_RT_LOCAL_LIGHTS_HLSLI_
 
+#include "./rt_light_match.h"
+
 Texture2D<uint> t_rt_light_mask : register(t42);
 cbuffer rt_local_lights : register(b9) {
   float4 rt_light_positions[128];  // xyz, w the reach (metres)
@@ -39,11 +41,8 @@ float3 RtLocalLightAt(float3 world) {
   return light * asfloat(rt_light_count.y);
 }
 
-// The traced light nearest a drawn one stands for it within this distance (metres): the traced positions are a few
-// frames old. [OURS: 0.25 m: a carried torch moves that far in them; within 1 cm only, its shadow went.]
-static const float RT_LIGHT_MATCH_DISTANCE = 0.25f;
-
-// Whether the rays trace the light at `light_position` at a render pixel (nothing bound: no), and then its share reaching
+// Whether the rays trace the light at `light_position` at a render pixel (nothing bound: no; the traced light nearest it
+// within RT_LIGHT_MATCH_DISTANCE stands for it: the traced positions are a few frames old), and then its share reaching
 // it (`visibility`: 0 blocked, 1 reached; 1 when not traced). A light pass whose draws hold lights the rays may not trace
 // keeps the game's shadow map for those, per pixel, by it.
 bool RtLocalLightTraced(int2 render_pixel, float3 light_position, out float visibility) {
@@ -88,15 +87,9 @@ float RtLocalLightVisibility(int2 render_pixel, float3 light_position) {
 
 // The two above for a light known by its place and its reach (`light`: xyz, w metres; Attila's light shaders): most of
 // Attila's torches are two lights at one place, a near bright one and a far dim one, often only one of them listed.
-// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md RAB_TranslateLightIndex: each light has its own identity in every
-// pass.
-// [OURS: the game's light draws carry no index into the list, its records are a few frames old] the identity is the place
-// (RT_LIGHT_MATCH_DISTANCE) and the reach within this share of the longer one: a fire's reach flickers by up to 0.22 in
-// those frames (99 of 100), two lights at one place are 0.62 apart (12-18 light logs, night1 and Constantinople).
-static const float RT_LIGHT_MATCH_REACH = 0.3f;
-
 // A light whose own record the pixel's list lacks stays as the game draws it in a DI pixel (the helper's DI lights the
-// listed ones alone); elsewhere it takes the bit of a listed light at its place: the same point's shadow.
+// listed ones alone); elsewhere it takes the bit of a listed light at its place: the same point's shadow. A burning house's
+// lights have nearly the same reach too: the pick lists them together or not at all (light_stacks.hpp).
 bool RtLocalLightTraced(int2 render_pixel, float4 light, out float visibility) {
   visibility = 1.f;
   uint width, height;
@@ -132,7 +125,8 @@ bool RtLocalLightTraced(int2 render_pixel, float4 light, out float visibility) {
   if (placed >= 32u) return false;
   const uint pixel_word = t_rt_light_mask.Load(int3(render_pixel, 0));
   if (own >= 32u) {
-    // With RATIO too, the word 0 may be the ratio 0: the light at its place decides, as in every other pixel.
+    // With RATIO too, the word 0 may be the ratio 0: the light at its place decides, as in every other pixel (the pick then
+    // lists every light at one place or none, so none goes dark by it).
     if (rt_light_count.w == RT_LIGHT_WORDS_DI && pixel_word == 0u) return false;
     own = placed;
   }
