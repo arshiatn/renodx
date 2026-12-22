@@ -687,6 +687,21 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     Check(bridge_api::Prepare(game.device.Get(), 3840, 2160, first_guides, first_ray_tracing, DXGI_FORMAT_UNKNOWN, first_ray_tracing, start.upscaler,
                               bridge_api::FG_BACKEND_DLSS, 0, false, {.environment = start.cube || start.bridge_version != 0}),
           "the set published (the helper started)");
+    const auto read_log = [&] {
+      std::string log;
+      if (const HANDLE file = CreateFileW(log_path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+          file != INVALID_HANDLE_VALUE) {
+        LARGE_INTEGER size = {};
+        DWORD got = 0;
+        GetFileSizeEx(file, &size);
+        log.resize(static_cast<size_t>(size.QuadPart));
+        ReadFile(file, log.data(), static_cast<DWORD>(log.size()), &got, nullptr);
+        log.resize(got);
+        CloseHandle(file);
+      }
+      return log;
+    };
     if (start.second_set) {
       Check(bridge_api::Prepare(game.device.Get(), width, height, start.guides, start.ray_tracing, DXGI_FORMAT_UNKNOWN, start.ray_tracing, start.upscaler),
             "a second set at once");
@@ -772,6 +787,16 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
       } else if (start.warm_delay_ms != 0 && start.first_answer_ms != 0) {
         Check(block_ms > 20000, "a harness's first answer waits for the late warm-ahead, past the answers' 20 s");
       }
+      if (start.upgrade) {
+        // A request waits at most 3 s for the rays' making (R-748): a trace opens them once they are made.
+        const bridge_api::TraceRequest trace = {.flags = bridge_api::RT_SUN_SHADOWS, .width = width, .height = height};
+        Check(Reached([&] {
+                bridge_api::TraceScene(game.context.Get(), trace);
+                get_past();
+                return read_log().find("Ray tracing opened in") != std::string::npos;
+              }, bridge.process),
+              "the rays opened once made");
+      }
       if (start.idle_trace) {
         // An empty scene's trace: its answer (traced or not) is what counts, the log says the rest.
         const bridge_api::TraceRequest trace = {.flags = bridge_api::RT_SUN_SHADOWS, .width = width, .height = height};
@@ -852,18 +877,7 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
                   block_ms);
       return;
     }
-    std::string log;
-    if (const HANDLE file = CreateFileW(log_path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        file != INVALID_HANDLE_VALUE) {
-      LARGE_INTEGER size = {};
-      DWORD got = 0;
-      GetFileSizeEx(file, &size);
-      log.resize(static_cast<size_t>(size.QuadPart));
-      ReadFile(file, log.data(), static_cast<DWORD>(log.size()), &got, nullptr);
-      log.resize(got);
-      CloseHandle(file);
-    }
+    const std::string log = read_log();
     const auto has = [&](const char* text) { return log.find(text) != std::string::npos; };
     const bool reconstruction_wanted = start.guides && start.upscaler == bridge_api::UPSCALER_DLSS;
     for (const char* failure : {"no D3D12 device", "did not start", "Ray Reconstruction unavailable", "could not be", "removed", "Fault ",
