@@ -203,9 +203,28 @@ void main(
   motion_rows[2] = float4(0, 0, 1, 0);
   motion_rows[3] = float4(0, 0, 0, 1);
   motion_time = time_in_sec;
+#if defined(RT_REST_GROUND)
+  GameMain(v0, v1, v2, v3, v4, v5, v6, float4(v7.xyz, 0.f), v8, v9, v10, v8, v9, v10, v14, v15, o0, o1, o2, p2, o3, o4, o5, o6);
+#elif defined(RT_REST_UPRIGHT)
+  GameMain(v0, v1, v2, v3, v4, v5, v6, float4(v7.xyz, 0.f), v11, v12, v13, v11, v12, v13, v14, v15, o0, o1, o2, p2, o3, o4, o5, o6);
+#elif defined(RT_PLANT_FACTS)
+  // The upright set's weight by the game's own blend (of 0 and 1), then the vertex before any rows.
+  GameMain(0.f, 1.f, v2, v3, v4, v5, v6, float4(v7.xyz, 0.f), float4(1.f, 0.f, 0.f, 0.f), float4(0.f, 1.f, 0.f, 0.f), float4(0.f, 0.f, 1.f, 0.f), float4(1.f, 0.f, 0.f, 0.f), float4(0.f, 1.f, 0.f, 0.f), float4(0.f, 0.f, 1.f, 0.f), v14, v15, o0, o1, o2, p2, o3, o4, o5, o6);
+  const float upright_weight = o0.x;
+  GameMain(v0, v1, v2, v3, v4, v5, v6, float4(v7.xyz, 0.f), float4(1.f, 0.f, 0.f, 0.f), float4(0.f, 1.f, 0.f, 0.f), float4(0.f, 0.f, 1.f, 0.f), float4(1.f, 0.f, 0.f, 0.f), float4(0.f, 1.f, 0.f, 0.f), float4(0.f, 0.f, 1.f, 0.f), v14, v15, o0, o1, o2, p2, o3, o4, o5, o6);
+#else
   GameMain(v0, v1, v2, v3, v4, v5, v6, v7, v8, v9, v10, v11, v12, v13, v14, v15, o0, o1, o2, p2, o3, o4, o5, o6);
+#endif
   const float4 world = o0;
+#ifdef RT_PLANT_FACTS
+  // Both weights in 4095 steps, in one whole number a float holds exactly.
+  motion_world = float4(world.xyz / world.w, dot(floor(saturate(float2(upright_weight, v7.w)) * 4095.f + 0.5f), float2(4096.f, 1.f)));
+#elif defined(RT_REST_GROUND) || defined(RT_REST_UPRIGHT)
+  // Over its w, as the game's projection takes it: the two weights are halves and need not add up to 1.
+  motion_world = RtWorldUv(world.xyz / world.w, o2.xy);
+#else
   motion_world = RtWorldUv(world.xyz, o2.xy);
+#endif
 #if defined(RT_CAPTURE_VALUES)
   rt_values = RtFrameValues(o2.xy, asuint(o4.w), o3.xyz, o4.xyz, o5.xyz);
 #endif
