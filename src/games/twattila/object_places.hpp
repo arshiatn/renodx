@@ -126,6 +126,8 @@ struct Copy {
   uint64_t mesh = 0;           // its mesh's key in the rays' scene
   uint64_t first_frame = 0;    // drawn first
   uint64_t drawn_frame = 0;    // drawn last
+  uint64_t view_frame = 0;     // by the main view (0: only its shadow is, SceneShader::cascade_keep)
+  uint64_t noted_frame = 0;    // told to ViewPlaces last
   uint64_t moved_frame = 0;    // came to another place last (0: never)
   uint64_t changed_frame = 0;  // came in another shape last
   uint32_t changes = 0;        // in a row
@@ -194,6 +196,48 @@ inline Copy* FindChanging(Copies* copies, Place place, uint64_t frame) {
   return (found != copies->list.end() ? &*found : nullptr);
 }
 
+// [OURS] Where the main view draws objects, for the shadow maps' draws: one of another mesh than the view's at such a place can be the same
+// object in another level of detail. Placed whole it would shadow the one in view, so only its triangles outside the view are taken.
+class ViewPlaces {
+ public:
+  static constexpr uint64_t NOTE_FRAMES = 16;  // an object that stands is noted again after so many
+
+  void Note(const Place& place, uint64_t frame) { cells_[Cell(place, 0)] = frame; }
+  // Whether one stands within ROOM of `place` (more often than not, within the same cell), or did while its shadow stays.
+  [[nodiscard]] bool Near(const Place& place, uint64_t frame) const {
+    uint64_t before = 0;
+    for (uint32_t side = 1; side <= 8; ++side) {
+      const uint64_t cell = Cell(place, side);
+      if (cell == before) continue;
+      before = cell;
+      const auto found = cells_.find(cell);
+      if (found != cells_.end() && found->second + KEPT_FRAMES + NOTE_FRAMES >= frame) return true;
+    }
+    return false;
+  }
+  void EndFrame(uint64_t frame) {
+    if (frame % 64 != 0) return;
+    std::erase_if(cells_, [&](const auto& cell) { return cell.second + KEPT_FRAMES + NOTE_FRAMES < frame; });
+  }
+  void Clear() { cells_.clear(); }
+
+ private:
+  static constexpr float CELL = 0.25f;  // metres
+  static constexpr float ROOM = 0.01f;
+
+  // The cell of `place`, or of a corner of the box ROOM around it (`side` 1-8).
+  static uint64_t Cell(const Place& place, uint32_t side) {
+    uint64_t cell = 14695981039346656037ull;
+    for (size_t axis = 0; axis < place.position.size(); ++axis) {
+      const float off = (side == 0 ? 0.f : ((((side - 1) >> axis) & 1) != 0 ? ROOM : -ROOM));
+      cell = (cell ^ static_cast<uint64_t>(static_cast<int64_t>(std::floor((place.position[axis] + off) / CELL)))) * 1099511628211ull;
+    }
+    return cell;
+  }
+
+  std::unordered_map<uint64_t, uint64_t> cells_;  // the frame one was noted there last
+};
+
 // A frame's draws are all known: the objects drawn for the first time in `frame` that are ones that went (FindMoved) take their history,
 // the old ones end; so do those not drawn for KEPT_FRAMES. How many moved.
 inline uint32_t EndFrame(Copies* copies, uint64_t frame, uint64_t last_frame) {
@@ -216,7 +260,7 @@ inline uint32_t EndFrame(Copies* copies, uint64_t frame, uint64_t last_frame) {
       --index;
     }
   }
-  std::erase_if(copies->list, [&](const Copy& copy) { return copy.drawn_frame + KEPT_FRAMES < frame; });
+  std::erase_if(copies->list, [&](const Copy& copy) { return (copy.view_frame != 0 ? copy.view_frame : copy.drawn_frame) + KEPT_FRAMES < frame; });
   return moved;
 }
 

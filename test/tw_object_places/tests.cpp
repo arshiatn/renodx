@@ -134,6 +134,20 @@ RWStructuredBuffer<float4> written : register(u0);
 cbuffer Scatter : register(b0) { uint4 unused; uint4 counts; }
 [numthreads(64, 1, 1)] void scatter(uint3 id : SV_DispatchThreadID) { if (id.x < counts.w) written[changed_numbers[id.x]] = changed_rows[id.x]; }
 float4 pixel() : SV_Target { return 1.f; }
+// Total War's rigid draws: the object's rows in a second stream, one an instance.
+float3 Stood(float3 position, float4 rows[3]) { return float3(dot(rows[0], float4(position, 1.f)), dot(rows[1], float4(position, 1.f)), dot(rows[2], float4(position, 1.f))); }
+float4 tw(float3 position : POSITION, float4 rows[3] : ROW) : SV_Position { return Clip(Stood(position, rows)); }
+void tw_capture(float3 position : POSITION, float4 rows[3] : ROW, out float4 clip : SV_Position, out float4 world : TEXCOORD0) {
+  clip = 0.f;
+  world = float4(Stood(position, rows), 1.f);
+}
+void tw_rows(float3 position : POSITION, float4 rows[3] : ROW, out float4 clip : SV_Position, out float4 placed[4] : TEXCOORD0) {
+  clip = 0.f;
+  placed[0] = rows[0];
+  placed[1] = rows[1];
+  placed[2] = rows[2];
+  placed[3] = float4(position, 1.f);
+}
 )";
 
 struct Object {
@@ -148,6 +162,8 @@ struct Object {
   bool moves = false;
   bool every_frame = false;  // the host has it captured every frame (skinned, waving)
   bool casts = false;        // drawn into every shadow map (CryEngine's styles); not `drawn`: there alone
+  UINT shadow_mesh = UINT32_MAX;  // the mesh its shadow is drawn with: another level of detail
+  bool shadow_alone = false;      // not `drawn` for so long that the rays have that mesh whole
   int passes = 1;
   bool written = false;  // its constants as they are now
   ComPtr<ID3D11Buffer> constants;
@@ -207,6 +223,11 @@ struct Counts {
   uint32_t still = 0;    // captures
   uint32_t moving = 0;   // triangles
 };
+
+// The rows of Total War's rigid objects: in a stream each draw is placed from (Attila, Thrones, Warhammer III), a dynamic one each draw is
+// captured every frame with (Rome II's branches, Warhammer I and II, Troy, Pharaoh), one that isn't dynamic (no game's by its logs).
+enum Streams { STREAM_PLACED, STREAM_DYNAMIC, STREAM_STILL, STREAMS };
+constexpr std::array<const char*, STREAMS> STREAM_NAMES = {"placed from its stream", "a dynamic stream", "a stream that stays"};
 
 // The game: its device, its buffers with the events ReShade gives for them, a frame drawn in one of the styles.
 class Game {
@@ -281,6 +302,7 @@ class Game {
     device_.native->CreatePixelShader(pixel_code->GetBufferPointer(), pixel_code->GetBufferSize(), nullptr, pixel_shader_.ReleaseAndGetAddressOf());
     const auto compute_code = Compile("scatter", "cs_5_0");
     device_.native->CreateComputeShader(compute_code->GetBufferPointer(), compute_code->GetBufferSize(), nullptr, scatter_.ReleaseAndGetAddressOf());
+    layout_.Reset();
     MakeLayout();
     // CryEngine: one large vertex buffer, a mesh at its offset; Unreal: a buffer a mesh.
     const float unit = (unreal_ ? 100.f : 1.f);
@@ -435,6 +457,98 @@ class Game {
     return counts;
   }
 
+  // Total War's rigid draws (`Streams`), in world space: the scene shader's table and its shaders.
+  void BeginStreams(Streams form) {
+    streams_ = form;
+    camera_ = {};
+    objects.clear();
+    order.clear();
+    const auto game_code = Compile("tw", "vs_5_0");
+    stream_code_ = {Compile("tw_capture", "vs_5_0"), Compile("tw_rows", "vs_5_0")};
+    device_.native->CreateVertexShader(game_code->GetBufferPointer(), game_code->GetBufferSize(), nullptr, vertex_shaders_[0].ReleaseAndGetAddressOf());
+    const auto span_of = [](ID3DBlob* blob) { return std::span(static_cast<const uint8_t*>(blob->GetBufferPointer()), blob->GetBufferSize()); };
+    stream_shader_ = {{.hash = 0x5EED0100, .capture_shader = span_of(stream_code_[0].Get())}};
+    if (form == STREAM_PLACED) stream_shader_[0].rows_shader = span_of(stream_code_[1].Get());
+    const std::array<D3D11_INPUT_ELEMENT_DESC, 4> elements = {{
+        {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"ROW", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"ROW", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"ROW", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+    }};
+    if (FAILED(device_.native->CreateInputLayout(elements.data(), 4, game_code->GetBufferPointer(), game_code->GetBufferSize(), layout_.ReleaseAndGetAddressOf()))) std::exit(2);
+    std::vector<Vector> corners;
+    for (UINT corner = 0; corner < MESHES * CORNERS; ++corner) corners.push_back(Corner(corner / CORNERS, corner % CORNERS));
+    vertex_buffers_ = {Buffer(corners.data(), corners.size() * 12, D3D11_BIND_VERTEX_BUFFER)};
+    std::vector<uint16_t> indices(CORNERS);
+    std::iota(indices.begin(), indices.end(), uint16_t{0});
+    index_buffer_ = Buffer(indices.data(), indices.size() * 2, D3D11_BIND_INDEX_BUFFER);
+    for (auto& buffer : number_streams_) buffer.Reset();
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = MAX_OBJECTS * 48, .Usage = (form == STREAM_STILL ? D3D11_USAGE_DEFAULT : D3D11_USAGE_DYNAMIC), .BindFlags = D3D11_BIND_VERTEX_BUFFER,
+                                    .CPUAccessFlags = (form == STREAM_STILL ? 0u : UINT{D3D11_CPU_ACCESS_WRITE})};
+    if (FAILED(device_.native->CreateBuffer(&desc, nullptr, number_streams_[0].GetAddressOf()))) std::exit(2);
+    const std::unique_lock lock(core::internal::runtime.mutex);
+    core::internal::ForgetScene();
+    core::internal::runtime.objects = {};
+    core::internal::scene_shaders = stream_shader_;
+    core::internal::clip_captures = false;
+    core::internal::world_captures = false;
+    core::internal::host = {
+        .camera = [](ID3D11Buffer*, core::Camera* found) {
+          *found = camera_;
+          return true;
+        },
+        .render_size = [] { return std::array<UINT, 2>{TARGET_SIZE, TARGET_SIZE}; },
+        .main_view = [](ID3D11DeviceContext*) { return true; },
+    };
+    test_scene = {.read = true};
+  }
+
+  // Its frame: the rows of what is in view packed anew into the stream, or each object's where they always were (STREAM_STILL).
+  Counts StreamFrame() {
+    const Matrix full = ViewProjection(eye, yaw);
+    camera_ = {.view_projection = full, .inverse_view_projection = Inverse(full), .position = eye};
+    std::vector<size_t> draws;
+    for (const size_t index : order) {
+      if (objects[index].drawn) draws.push_back(index);
+    }
+    std::vector<std::array<float, 12>> rows(MAX_OBJECTS);
+    for (size_t at = 0; at < (streams_ == STREAM_STILL ? objects.size() : draws.size()); ++at) {
+      const Object& object = objects[streams_ == STREAM_STILL ? at : draws[at]];
+      const auto axes = Axes(object);
+      for (size_t row = 0; row < 3; ++row) {
+        for (size_t axis = 0; axis < 3; ++axis) rows[at][(row * 4) + axis] = axes[axis][row];
+        rows[at][(row * 4) + 3] = object.place[row];
+      }
+    }
+    Write(number_streams_[0].Get(), rows.data(), rows.size() * 48);
+    context_->IASetInputLayout(layout_.Get());
+    context_->IASetIndexBuffer(index_buffer_.Get(), DXGI_FORMAT_R16_UINT, 0);
+    context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context_->PSSetShader(pixel_shader_.Get(), nullptr, 0);
+    context_->VSSetShader(vertex_shaders_[0].Get(), nullptr, 0);
+    context_->OMSetRenderTargets(1, target_.GetAddressOf(), depth_.Get());
+    std::vector<TestScene::Triangle> wanted;
+    std::vector<size_t> owners;
+    for (size_t at = 0; at < draws.size(); ++at) {
+      Object& object = objects[draws[at]];
+      const std::array<ID3D11Buffer*, 2> buffers = {vertex_buffers_[0].Get(), number_streams_[0].Get()};
+      constexpr std::array<UINT, 2> STRIDES = {12, 48};
+      const std::array<UINT, 2> offsets = {object.mesh * CORNERS * 12, static_cast<UINT>(streams_ == STREAM_STILL ? draws[at] : at) * 48};
+      context_->IASetVertexBuffers(0, 2, buffers.data(), STRIDES.data(), offsets.data());
+      action::CommandContext<action::DrawIndexedArguments> command = {.cmd_list = &cmd_list_, .arguments = {.index_count = CORNERS, .instance_count = 1}};
+      core::internal::Capture(command, stream_shader_[0]);
+      object.last = Triangles(object);
+      wanted.insert(wanted.end(), object.last.begin(), object.last.end());
+      owners.insert(owners.end(), object.last.size(), draws[at]);
+    }
+    CHECK(core::Trace(context_, nullptr, camera_));
+    Counts counts = {.still = test_scene.still_captures, .moving = test_scene.moving_triangles};
+    Judge(wanted, owners, &counts);
+    context_->ClearState();
+    core::Update(SETTINGS);
+    return counts;
+  }
+
   // Writes and reads back `buffers` constant buffers of 256 bytes `rounds` times: ns a write without and with the copy.
   std::array<double, 2> WriteCost(size_t buffers, size_t rounds) {
     std::vector<ComPtr<ID3D11Buffer>> made;
@@ -469,6 +583,12 @@ class Game {
   float yaw = 0.f;
   std::string missing_names;
   int64_t capture_ticks = 0;
+  size_t maps = SHADOW_MAPS;
+#ifdef PLACES_BASE
+  bool every_caster = true;
+#else
+  bool every_caster = false;  // the host has every caster captured every frame, as before Host::object_engine
+#endif
 
  private:
   static ComPtr<ID3DBlob> Compile(const char* entry, const char* model) {
@@ -487,21 +607,25 @@ class Game {
     core::internal::OnInitPipeline(&device_, {}, 1, &subobject, {reinterpret_cast<uint64_t>(handle)});
   }
   void MakeLayout() {
+    // CryEngine's main pass has a second stream (normals), its shadow pass the first alone.
     const char* const semantic = (unreal_ ? "ATTRIBUTE" : "POSITION");
     const std::array<D3D11_INPUT_ELEMENT_DESC, 2> elements = {{
         {semantic, 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
-        {semantic, 13, DXGI_FORMAT_R32_UINT, 1, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {semantic, 13, DXGI_FORMAT_R32_UINT, 1, 0, (unreal_ ? D3D11_INPUT_PER_INSTANCE_DATA : D3D11_INPUT_PER_VERTEX_DATA), (unreal_ ? 1u : 0u)},
     }};
-    const UINT count = (scene_buffer_ ? 2 : 1);
-    if (FAILED(device_.native->CreateInputLayout(elements.data(), count, vertex_code_->GetBufferPointer(), vertex_code_->GetBufferSize(), layout_.ReleaseAndGetAddressOf()))) std::exit(2);
+    for (const UINT count : {(scene_buffer_ || !unreal_) ? 2u : 1u, 1u}) {
+      auto& layout = (count == 2 || unreal_) ? layout_ : shadow_layout_;
+      if (unreal_ && layout) break;
+      if (FAILED(device_.native->CreateInputLayout(elements.data(), count, vertex_code_->GetBufferPointer(), vertex_code_->GetBufferSize(), layout.ReleaseAndGetAddressOf()))) std::exit(2);
 #ifndef PLACES_BASE
-    std::array<reshade::api::input_element, 2> described = {{
-        {.semantic = semantic, .semantic_index = 0, .buffer_binding = 0},
-        {.semantic = semantic, .semantic_index = 13, .buffer_binding = 1, .instance_step_rate = 1},
-    }};
-    const reshade::api::pipeline_subobject subobject = {.type = reshade::api::pipeline_subobject_type::input_layout, .count = count, .data = described.data()};
-    places::internal::OnInitPipeline(&device_, {}, 1, &subobject, {reinterpret_cast<uint64_t>(layout_.Get())});
+      std::array<reshade::api::input_element, 2> described = {{
+          {.semantic = semantic, .semantic_index = 0, .buffer_binding = 0},
+          {.semantic = semantic, .semantic_index = 13, .buffer_binding = 1, .instance_step_rate = (unreal_ ? 1u : 0u)},
+      }};
+      const reshade::api::pipeline_subobject subobject = {.type = reshade::api::pipeline_subobject_type::input_layout, .count = count, .data = described.data()};
+      places::internal::OnInitPipeline(&device_, {}, 1, &subobject, {reinterpret_cast<uint64_t>(layout.Get())});
 #endif
+    }
   }
   ComPtr<ID3D11Buffer> Buffer(const void* data, size_t bytes, UINT bind) {
     const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(bytes), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = bind};
@@ -566,11 +690,11 @@ class Game {
     const float s = std::sin(object.turn) * object.scale;
     return {{{c, s, 0.f}, {-s, c, 0.f}, {0.f, 0.f, object.scale}}};  // the object's x, y and z in the world
   }
-  static std::vector<TestScene::Triangle> Triangles(const Object& object) {
+  static std::vector<TestScene::Triangle> Triangles(const Object& object, bool shadow = false) {
     const auto axes = Axes(object);
     std::vector<TestScene::Triangle> triangles(TRIANGLES);
     for (UINT corner = 0; corner < CORNERS; ++corner) {
-      Vector local = Corner(object.mesh, corner);
+      Vector local = Corner((shadow && object.shadow_mesh != UINT32_MAX) ? object.shadow_mesh : object.mesh, corner);
       local[2] += object.bend;
       for (size_t axis = 0; axis < 3; ++axis) {
         triangles[corner / 3][corner % 3][axis] = (axes[0][axis] * local[0]) + (axes[1][axis] * local[1]) + (axes[2][axis] * local[2]) + object.place[axis];
@@ -653,12 +777,15 @@ class Game {
     const Matrix matrix = ViewProjection({4.f, -90.f, 40.f}, 0.3f);
     std::memcpy(light[0].data(), matrix.data(), sizeof(matrix));
     Write(light_view_.Get(), light.data(), sizeof(light));
-    for (size_t map = 0; map < shadow_maps_.size(); ++map) {
+    context_->IASetInputLayout(shadow_layout_.Get());
+    LARGE_INTEGER began = {};
+    LARGE_INTEGER ended = {};
+    for (size_t map = 0; map < maps; ++map) {
       for (size_t index = 0; index < objects.size(); ++index) {
         Object& object = objects[index];
         if (!object.exists || !object.casts) continue;
         const UINT stride = 12;
-        const UINT offset = object.mesh * CORNERS * 12;
+        const UINT offset = (object.shadow_mesh != UINT32_MAX ? object.shadow_mesh : object.mesh) * CORNERS * 12;
         const std::array<ID3D11Buffer*, 3> buffers = {nullptr, CryConstants(&object, {}), light_view_.Get()};
         context_->IASetVertexBuffers(0, 1, vertex_buffers_[0].GetAddressOf(), &stride, &offset);
         context_->VSSetConstantBuffers(0, 3, buffers.data());
@@ -666,11 +793,15 @@ class Game {
         context_->PSSetShader(nullptr, nullptr, 0);
         context_->OMSetRenderTargets(0, nullptr, shadow_maps_[map].Get());
         core::SceneShader shader = {.hash = shadow_hash_};
-        shader.dynamic = true;
+        shader.dynamic = every_caster || object.every_frame;
         shader.cascade_keep = __rt_outside_view;
-        core::internal::Capture(action::CommandContext<action::DrawIndexedArguments>{.cmd_list = &cmd_list_, .arguments = {.index_count = CORNERS, .instance_count = 1}}, shader);
-        if (!judge || map != 0 || object.drawn) continue;
-        const auto triangles = Triangles(object);
+        action::CommandContext<action::DrawIndexedArguments> command = {.cmd_list = &cmd_list_, .arguments = {.index_count = CORNERS, .instance_count = 1}};
+        QueryPerformanceCounter(&began);
+        core::internal::Capture(command, shader);
+        QueryPerformanceCounter(&ended);
+        capture_ticks += ended.QuadPart - began.QuadPart;
+        if (!judge || map != 0 || object.drawn || (object.shadow_mesh != UINT32_MAX && !object.shadow_alone)) continue;
+        const auto triangles = Triangles(object, true);
         wanted->insert(wanted->end(), triangles.begin(), triangles.end());
         owners->insert(owners->end(), triangles.size(), index);
       }
@@ -679,9 +810,10 @@ class Game {
 
   void Bind(Object* object, size_t draw) {
     const UINT mesh_offset = (unreal_ ? 0u : object->mesh * CORNERS * 12);
-    std::array<ID3D11Buffer*, 2> streams = {vertex_buffers_[unreal_ ? object->mesh : 0].Get(), scene_buffer_ ? number_stream_ : nullptr};
-    const std::array<UINT, 2> strides = {12, scene_buffer_ ? 4u : 0u};
-    const std::array<UINT, 2> offsets = {mesh_offset, scene_buffer_ ? static_cast<UINT>(draw * 4) : 0u};
+    ID3D11Buffer* const vertices = vertex_buffers_[unreal_ ? object->mesh : 0].Get();
+    std::array<ID3D11Buffer*, 2> streams = {vertices, scene_buffer_ ? number_stream_ : (unreal_ ? nullptr : vertices)};
+    const std::array<UINT, 2> strides = {12, scene_buffer_ ? 4u : (unreal_ ? 0u : 12u)};
+    const std::array<UINT, 2> offsets = {mesh_offset, scene_buffer_ ? static_cast<UINT>(draw * 4) : mesh_offset};
     context_->IASetVertexBuffers(0, 2, streams.data(), strides.data(), offsets.data());
     ID3D11Buffer* own = nullptr;
     if (style_ == UE_421) {
@@ -759,6 +891,9 @@ class Game {
   bool watched_ = true;
   uint64_t frame_ = 0;
   std::array<uint32_t, 2> hashes_ = {};
+  Streams streams_ = STREAM_PLACED;
+  std::array<ComPtr<ID3DBlob>, 2> stream_code_;
+  std::array<core::SceneShader, 1> stream_shader_ = {};
   size_t turn_ = 0;
   ComPtr<ID3DBlob> vertex_code_;
   std::array<ComPtr<ID3D11VertexShader>, 2> vertex_shaders_;  // of a moving object: CryEngine's gives its motion, too
@@ -769,6 +904,7 @@ class Game {
   ComPtr<ID3D11PixelShader> pixel_shader_;
   ComPtr<ID3D11ComputeShader> scatter_;
   ComPtr<ID3D11InputLayout> layout_;
+  ComPtr<ID3D11InputLayout> shadow_layout_;
   ComPtr<ID3D11RenderTargetView> target_;
   ComPtr<ID3D11DepthStencilView> depth_;
   std::vector<ComPtr<ID3D11Buffer>> vertex_buffers_;
@@ -907,6 +1043,40 @@ void Play(Game* game, Style style, bool marked) {
   frames("the scene stands", 5, 0, [](uint32_t) {});
 }
 
+// K: a second building of a mesh the first of which was captured alone.
+void PlayStreams(Game* game, Streams form) {
+  game->BeginStreams(form);
+  game->eye = {0.f, -30.f, 6.f};
+  game->yaw = 0.f;
+  std::printf("--- K Total War's rigid draws, %s\n", STREAM_NAMES[form]);
+  bool missed = false;
+  const auto frames = [&](const char* what, uint32_t count, float step) {
+    Counts worst;
+    std::string missing;
+    for (uint32_t index = 0; index < count; ++index) {
+      game->eye[0] += step;
+      const Counts counts = game->StreamFrame();
+      CHECK_FIX(counts.missing == 0 && counts.extra == 0);
+      if (counts.missing > worst.missing) missing = game->missing_names;
+      worst.missing = std::max(worst.missing, counts.missing);
+      worst.extra = std::max(worst.extra, counts.extra);
+      missed = missed || missing.find("a second building") != std::string::npos;
+    }
+    std::printf("%-60s %2u frames: missing %3u, extra %3u at most%s%s\n", what, count, worst.missing, worst.extra, missing.empty() ? "" : "; missing: ", missing.c_str());
+  };
+  const size_t first = game->Add({.name = "a building", .mesh = 1, .place = {-3.f, 5.f, 0.f}});
+  game->Add({.name = "a prop", .mesh = 2, .place = {0.f, 2.f, 0.f}});
+  frames("the first alone", 6, 0.f);
+  game->Add({.name = "a second building", .mesh = 1, .place = {3.f, 6.f, 0.f}, .turn = 0.7f});
+  frames("a second one comes into view", 6, 0.f);
+  frames("the camera moves", 6, 0.1f);
+  std::ranges::reverse(game->order);
+  frames("the order turns", 6, 0.1f);
+  game->objects[first].drawn = false;
+  frames("the first out of view", 6, 0.1f);
+  CHECK_BASE(missed == (form == STREAM_STILL));
+}
+
 // I in one style.
 void PlayEveryFrame(Game* game, Style style) {
   game->Begin(style, false);
@@ -927,7 +1097,7 @@ void PlayEveryFrame(Game* game, Style style) {
     game->Add({.name = "a second caster behind the camera", .mesh = 4, .place = {4.f, -60.f, 0.f}, .drawn = false, .casts = true});
     walking.push_back(game->Add({.name = "a soldier behind the camera", .mesh = 5, .place = {0.f, -64.f, 0.f}, .drawn = false, .casts = true}));
     game->Add({.name = "a column that casts", .mesh = 0, .place = {-6.f, 0.f, 0.f}, .casts = true});  // nothing of it from the maps
-    captured += 4 * TRIANGLES;
+    captured += TRIANGLES;  // the soldier's: the others stand
   }
   std::string missing;
   const auto frames = [&](const char* what, uint32_t count, bool judge_captures, const auto& each) {
@@ -959,7 +1129,74 @@ void PlayEveryFrame(Game* game, Style style) {
   }
   for (Object& object : game->objects) object.passes = 2;
   frames("each is drawn in two passes", 6, true, [] {});
+  if (casters) {
+    game->every_caster = true;
+    captured += 3 * TRIANGLES;
+    frames("every caster captured every frame", 6, true, [] {});
+#ifndef PLACES_BASE
+    game->every_caster = false;
+#endif
+  }
 }
+
+#ifndef PLACES_BASE
+// J: casters that stand, in one of CryEngine's styles.
+void PlayCasters(Game* game, Style style) {
+  constexpr uint32_t LEFT_FRAMES = static_cast<uint32_t>(places::KEPT_FRAMES) + 8;
+  game->Begin(style, false);
+  game->eye = {0.f, -30.f, 6.f};
+  game->yaw = 0.f;
+  std::printf("--- %s, casters that stand\n", NAMES[style]);
+  const size_t crate = game->Add({.name = "a crate", .mesh = 2, .place = {0.f, 2.f, 0.f}, .casts = true});
+  const size_t wall = game->Add({.name = "a wall behind the camera", .mesh = 1, .place = {-4.f, -60.f, 0.f}, .drawn = false, .casts = true});
+  const size_t far_wall = game->Add({.name = "a second wall behind the camera", .mesh = 1, .place = {4.f, -60.f, 0.f}, .drawn = false, .casts = true});
+  const size_t statue = game->Add({.name = "a statue", .mesh = 0, .place = {3.f, 4.f, 0.f}, .casts = true, .shadow_mesh = 6});
+  const auto frames = [&](const char* what, uint32_t count, uint32_t captures, uint32_t moving, const auto& each) {
+    Counts worst;
+    uint32_t still = 0;
+    std::string missing;
+    for (uint32_t index = 0; index < count; ++index) {
+      each();
+      const Counts counts = game->Frame();
+      CHECK(counts.missing == 0 && counts.extra == 0);
+      CHECK(counts.moving <= moving);
+      if (counts.missing > worst.missing) missing = game->missing_names;
+      worst.missing = std::max(worst.missing, counts.missing);
+      worst.extra = std::max(worst.extra, counts.extra);
+      worst.moving = std::max(worst.moving, counts.moving);
+      still += counts.still;
+    }
+    CHECK(still == captures);
+    std::printf("%-60s %3u frames: missing %3u, extra %3u at most; meshes captured once %u, triangles of the frame alone %u at most%s%s\n", what, count, worst.missing,
+                worst.extra, still, worst.moving, missing.empty() ? "" : "; missing: ", missing.c_str());
+  };
+  // The statue's shadow has another mesh: its triangles outside the view are looked for every frame, there are none.
+  frames("they stand", 4, 3, TRIANGLES, [] {});
+  frames("the camera moves", 4, 0, TRIANGLES, [&] { game->eye[0] += 0.1f; });
+  const size_t later = game->Add({.name = "a third wall, later", .mesh = 1, .place = {0.f, -66.f, 0.f}, .turn = 1.f, .drawn = false, .casts = true});
+  frames("one more of a mesh behind the camera", 4, 0, TRIANGLES, [] {});
+  frames("it is moved there", 12, 0, TRIANGLES, [&] { game->Move(later, {0.1f, 0.05f, 0.f}, 0.03f); });
+  frames("and stands", 4, 0, TRIANGLES, [] {});
+  // The main view's draws have another stream: its own mesh, once; the shadows' one goes.
+  frames("the camera turns, the walls are in view", 4, 1, 0, [&] {
+    game->yaw = 3.1415927f;
+    for (const size_t index : {wall, far_wall}) game->objects[index].drawn = true;
+    for (const size_t index : {crate, statue}) game->objects[index].drawn = false;
+    game->objects[statue].casts = false;  // its place is the view's still: judged once it is not
+  });
+  game->objects[statue].casts = true;
+  for (uint32_t frame = 0; frame < LEFT_FRAMES; ++frame) game->Frame(false);
+  game->objects[statue].shadow_alone = true;
+  frames("the statue's shadow alone for long: its mesh, whole", 4, 0, 0, [] {});
+  frames("the camera turns back, the statue is in view", 4, 0, TRIANGLES, [&] {
+    game->yaw = 0.f;
+    game->objects[statue].shadow_alone = false;
+    for (const size_t index : {crate, statue}) game->objects[index].drawn = true;
+    for (const size_t index : {wall, far_wall}) game->objects[index].drawn = false;
+  });
+  frames("the third wall is taken away", static_cast<uint32_t>(places::KEPT_FRAMES) + 2, 0, TRIANGLES, [&] { game->objects[later].exists = false; });
+}
+#endif
 
 #ifndef PLACES_BASE
 // F: `pieces` of a fence 2 m apart, each frame a random few out of view; how many that never moved were taken for another
@@ -1000,6 +1237,9 @@ int main(int argc, char** argv) {
   if (!game.Start()) return 2;
   for (int style = 0; style < STYLES; ++style) Play(&game, static_cast<Style>(style), marked);
   for (int style = 0; style < STYLES; ++style) PlayEveryFrame(&game, static_cast<Style>(style));
+#ifndef PLACES_BASE
+  for (const Style style : {CRY_OWN, CRY_ONE, CRY_POOL}) PlayCasters(&game, style);
+#endif
 
   LARGE_INTEGER frequency = {};
   QueryPerformanceFrequency(&frequency);
@@ -1020,6 +1260,31 @@ int main(int argc, char** argv) {
     std::printf("H %-9s a still draw: %.0f ns (600 objects of 5 meshes, %u still captures, %u moving triangles in the last frame)\n", NAMES[style],
                 double(ticks) * 1e9 / double(frequency.QuadPart) / (40.0 * 600.0), test_scene.still_captures, test_scene.moving_triangles);
   }
+  // 600 casters of 5 meshes behind the camera in one shadow map: captured every frame (a base's: the first of a mesh alone), placed.
+  for (const bool every : {true, false}) {
+    game.Begin(CRY_ONE, false);
+    game.maps = 1;
+    game.every_caster = every;
+    for (int index = 0; index < 600; ++index) {
+      game.Add({.name = "a caster", .mesh = static_cast<UINT>(index % 5), .place = {static_cast<float>(index % 30) * 2.f, -80.f - (static_cast<float>(index / 30) * 2.f), 0.f},
+                .drawn = false, .casts = true});
+    }
+    // One in view: the shadow maps' draws wait for the main view's.
+    game.Add({.name = "an object", .mesh = 6, .place = {0.f, 2.f, 0.f}});
+    test_scene.read = false;
+    for (int warm = 0; warm < 40; ++warm) game.Frame(false);
+    int64_t ticks = 0;
+    for (int timed = 0; timed < 40; ++timed) {
+      game.Frame(false);
+      ticks += game.capture_ticks;
+    }
+    std::printf("H a still caster's draw, %s: %.0f ns (600 of 5 meshes, %u moving triangles in the last frame)\n", every ? "captured every frame" : "placed",
+                double(ticks) * 1e9 / double(frequency.QuadPart) / (40.0 * 600.0), test_scene.moving_triangles);
+#ifdef PLACES_BASE
+    break;
+#endif
+  }
+  game.maps = SHADOW_MAPS;
 #ifndef PLACES_BASE
   for (const size_t buffers : {size_t{500}, size_t{5000}}) {
     const auto costs = game.WriteCost(buffers, 20);
@@ -1065,6 +1330,7 @@ int main(int argc, char** argv) {
     CHECK(frames <= (1500 * TRIANGLES / ROOM) + 2);
   }
 #endif
+  for (int form = 0; form < STREAMS; ++form) PlayStreams(&game, static_cast<Streams>(form));
   std::printf("%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
   return failures == 0 ? 0 : 1;
 }
