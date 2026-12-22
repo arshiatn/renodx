@@ -10,7 +10,7 @@ The file, a line each, key=value; paths from its own folder:
   truth view= file=<h x w x 8 floats: two halves of (sum of rgb, sum of squared luminance)> paths=<a half's>,<the other's>
         [without=<the same, without the board>]
   play  view= form= setting=s|u start= [set=1: other random numbers, for A / A] [word=<reuse word, else the form's name>]
-        path=<n x h x w x 3+ .npy | name with {frame} | play folder> [frames=40,80,..] [only=<one of them>]
+        [of=<how many starts the form has>] path=<n x h x w x 3+ .npy | name with {frame} | play folder> [frames=40,80,..] [only=<one of them>]
         [t4k=ms town=ms spread=ms]
         rr=<R11G11B10 pictures> [size=3840x2160]    for bar D instead of path=
   judge bar=A|B|C|D|M|COLOUR|FRESH view=<one, or for C several with commas> setting= arm= [base=near1]
@@ -131,17 +131,23 @@ def light(truth, labels, base, again, arm, moving=False, names=None):
     counts = np.bincount(labels.ravel(), minlength=len(t))
     twice = np.abs(b2 - b)
     own = np.maximum(2 * twice, COUNT_ERRORS * np.hypot(eb, et))
-    enough = (counts >= least) & (t > 1e-5) & (np.maximum(np.hypot(eb, et), np.hypot(ea, et)) <= .05 * t)
+    enough = (counts >= (np.where(np.arange(len(t)) < ROWS * COLUMNS, least, 100) if moving else least)) & (t > 1e-5) & (np.maximum(np.hypot(eb, et), np.hypot(ea, et)) <= .05 * t)
     base_right = np.abs(b - t) <= own
     judged = enough & base_right
     margin = np.maximum(2 * twice, COUNT_ERRORS * np.hypot(ea, et))
     off = np.abs(a - t)
     if moving:
-        # As written: |arm - truth| <= |base - truth| + the larger A / A. One A / A draw a tile is near 0 by chance in some of
-        # them, so the base misses that against itself; the margin is therefore never under the error of the two means.
-        written = judged & (off > np.abs(b - t) + twice)
-        margin = np.abs(b - t) + np.maximum(twice, COUNT_ERRORS * np.hypot(ea, eb))
+        # NVIDIA's own form loses light here (its bounce points stay where the body was), so it is the measure and need not reach the
+        # truth: the arm gives the light it gives. The same starts share their new paths: the error is that of their differences.
+        if [k for k, _ in arm] != [k for k, _ in base]:
+            raise Invalid("bar M: the arm's samples and the base's are not of the same starts and frames")
+        light_of = lambda plane: mean_of(np.nan_to_num(np.asarray(plane[..., :3], "f8")) @ LUMA, labels)
+        each = np.array([light_of(p) - light_of(q) for (_, p), (_, q) in zip(arm, base)])
+        off, margin = np.abs(a - b), COUNT_ERRORS * each.std(0, ddof=1) / len(each) ** .5
+        judged = enough & (margin <= np.where(np.arange(len(t)) < ROWS * COLUMNS, .03, .05) * t)
     over, tiles = judged & (off > margin), ROWS * COLUMNS
+    whole = lambda mean: (mean * counts)[:tiles].sum() / (t * counts)[:tiles].sum() - 1
+    nearer = moving and abs(whole(a)) < abs(whole(b))
     wrong = int((enough & ~base_right)[:tiles].sum())
     share = (a - t) / np.maximum(t, 1e-12)
     text = (f"{int(over.sum())} of {int(judged.sum())} judged over, all {(a * counts)[:tiles].sum() / (t * counts)[:tiles].sum() - 1:+.2%}, tiles "
@@ -149,12 +155,20 @@ def light(truth, labels, base, again, arm, moving=False, names=None):
     factor = .03 if moving else .02
     text += f", a picture x {1 + factor:.2f} told apart in {int((judged & (factor * a > margin)).sum())}"
     if moving:
-        text += f", over the bar without the error's floor {int(written.sum())}"
+        text += f", the base itself {whole(b):+.2%}{', the arm is nearer to the truth: say why' if over.any() and nearer else ''}"
+    # A tile's margin is 3 to 8 %: only the whole picture (without the tiles the base misses) tells 2 % apart.
+    flat = (enough & ~base_right)[labels].astype(int)
+    (total, spread), light_of_all = means(arm, flat), mean_of(truth.y, flat)[0]
+    bar = COUNT_ERRORS * np.hypot(spread, truth.error(flat))[0]
+    whole_off = not moving and abs(total[0] - light_of_all) > bar
+    blind = not moving and bar >= factor * light_of_all
+    if not moving:
+        text += f", the picture as one {total[0] / light_of_all - 1:+.2%}, its margin {bar / light_of_all:.2%}{' OVER' if whole_off else ''}"
     if names:
         text += "; " + ", ".join(f"{n} {share[tiles + i]:+.2%}{'' if judged[tiles + i] else ' (unjudged)'}{' OVER' if over[tiles + i] else ''}" for i, n in enumerate(names))
-    if over.any():
+    if whole_off or (over.any() and not nearer):
         return FAIL, text
-    if judged[:tiles].sum() < 12 or (not moving and wrong > 2) or (moving and names and not judged[tiles:tiles + 2].any()):
+    if blind or over.any() or judged[:tiles].sum() < 12 or (not moving and wrong > 2) or (moving and names and not judged[tiles:tiles + 2].any()):
         return UNJUDGED, text
     return PASS, text
 
@@ -182,9 +196,32 @@ def light_regions(truth, regions, names, base, again, arm, moving=True):
     return light(both, labels, double(base), double(again), double(arm), moving, names)
 
 
+class Channel:
+    """One channel of a plane in the place of all three: its luminance is the channel's light."""
+
+    def __init__(self, plane, number):
+        self.plane, self.number = plane, number
+
+    def __getitem__(self, at):
+        return np.repeat(np.asarray(self.plane[at])[..., self.number:self.number + 1], 3, -1)
+
+
+def light_channels(truth, labels, base, again, arm):
+    """Bar A for an arm that shows the light of all the paths it weighed (R-2562), whose luminance alone C-1 proves: each channel too."""
+    answers = {"brightness": light(truth, labels, base, again, arm)}
+    for number, name in enumerate(("red", "green", "blue")):
+        one = Truth.__new__(Truth)
+        one.halves, one.y = tuple(np.repeat(h[..., number:number + 1], 3, -1) for h in truth.halves), truth.rgb[..., number]
+        one.var = truth.var * (one.y / np.maximum(truth.y, 1e-12)) ** 2  # the sums hold the luminance's squares alone
+        answers[name] = light(one, labels, *([(k, Channel(p, number)) for k, p in samples] for samples in (base, again, arm)))
+    return next(w for w in WORST if w in [word for word, _ in answers.values()]), "; ".join(f"{name}: {word}, {text}" for name, (word, text) in answers.items())
+
+
 # ---- bar B -------------------------------------------------------------------------------------------------------------------
-def edge(truth, without, arm, along="rows", limit=.01, axes=(LUMA,)):
-    """Bars B1 and B2 on a soft shadow edge: `truth` with the board, `without` without it; `along`: the edge's place changes with it."""
+def edge(truth, without, arm, along="rows", limit=.01, axes=(LUMA,), base=None):
+    """Bars B1 and B2 on a soft shadow edge: `truth` with the board, `without` without it; `along`: the edge's place changes with it.
+    `base`: NVIDIA's own form as it ships, which trades light for calm there: a band then lies no farther from the truth than its
+    band does + 0.5 %, and the edge is at most as wide as its + 3 %."""
     # A line of the picture along the edge has one share: a pixel's own would sort the truth's noise into the bands.
     cut = 1 if along == "rows" else 0
     line = (truth.y * without.lit).sum(cut) / np.maximum(without.y.sum(cut), 1e-12)
@@ -201,12 +238,13 @@ def edge(truth, without, arm, along="rows", limit=.01, axes=(LUMA,)):
         texts.append("B1 " + " ".join(f"{r:.4f}" for r in ratio) + f" (error at most {errors.max():.2%})")
         if errors.max() > .0033:
             verdict = UNJUDGED if verdict == PASS else verdict
-        elif (np.abs(ratio - 1) > limit).any():
+        elif (np.abs(ratio - 1) > (limit if base is None else np.abs(means(base, bands, axis)[0][:4] / t[:4] - 1) + .005)).any():
             verdict = FAIL
     # 10, 50 and 90 % of the way from the truth's darkest line to fully lit: what covers the panel sends some light itself.
     dark = np.convolve(line, np.ones(9) / 9, "valid").min()
     profile = lambda y: ((y * without.lit).sum(cut) / np.maximum(without.y.sum(cut), 1e-12) - dark) / (1 - dark)
-    starts = np.stack([profile(np.asarray(plane[..., :3], "f8") @ LUMA) for _, plane in arm])
+    profiles = lambda samples: np.stack([profile(np.asarray(plane[..., :3], "f8") @ LUMA) for _, plane in samples])
+    starts = profiles(arm)
     marks = [crossings(profile(truth.y)), crossings(starts.mean(0))]
     if None in marks:
         return UNJUDGED if verdict == PASS else verdict, "; ".join(texts) + "; B2: no whole edge in the picture"
@@ -218,9 +256,13 @@ def edge(truth, without, arm, along="rows", limit=.01, axes=(LUMA,)):
     of = lambda what: np.hypot(np.std([what(o) for o in others]) * (len(starts) - 1) ** .5, abs(what(halves[0]) - what(halves[1])) / 2)
     wide_error, moved_error = of(lambda m: abs(m[2] - m[0])) / abs(t90 - t10), of(lambda m: m[1])
     texts.append(f"B2 width {abs(t90 - t10):.1f} pixels, the arm's {wide:+.2%} (error {wide_error:.2%}), middle {moved:+.3f} pixel (error {moved_error:.3f})")
-    if verdict != FAIL and (abs(t90 - t10) < 60 or wide_error > .015 or moved_error > .125):
+    own = None if base is None else crossings(profiles(base).mean(0))
+    own_wide = 0. if own is None else abs(own[2] - own[0]) / abs(t90 - t10) - 1
+    if base is not None:
+        texts.append("the base has no whole edge in the picture" if own is None else f"the base's width {own_wide:+.2%}")
+    if verdict != FAIL and (abs(t90 - t10) < 60 or wide_error > .015 or moved_error > .125 or (base is not None and own is None)):
         verdict = UNJUDGED
-    elif abs(wide) > .03 or abs(moved) > .25:
+    elif (abs(wide) > .03 or abs(moved) > .25) if base is None else (own is not None and wide > own_wide + .03):
         verdict = FAIL
     return verdict, "; ".join(texts)
 
@@ -344,13 +386,13 @@ def win(views, moves=False):
     for name, view in views.items():
         out, text = equal_time(view)
         lines += [f"{name}: {line}" for line in text]
-        bad = bad or out["correlated"] or "outside" in out["verdicts"] or not out["verdicts"]
+        bad = bad or out["correlated"] or "outside" in out["verdicts"] or len(out["verdicts"]) < 2
         # A win must hold with both times.
         kinds.append("loss" if {"loss", "biased"} & set(out["verdicts"]) else "win" if set(out["verdicts"]) == {"win"} else "even")
     if moves:
         return UNJUDGED, lines + ["against the moves a pixel, not against time: a first look, no verdict"]
     if bad:
-        return UNJUDGED, lines + ["samples too close together, or a time outside the curve"]
+        return UNJUDGED, lines + ["samples too close together, a time outside the curve, or one of the two times not given"]
     won = "loss" not in kinds and kinds.count("win") >= 2
     return (PASS if won else FAIL), lines + [f"views: {', '.join(kinds)}: {'WIN' if won else 'no win'}"]
 
@@ -403,6 +445,8 @@ def noise(pictures):
 
 
 def denoised(arm, arm_again, base, base_again):
+    if len(arm) == len(base) and all(np.array_equal(a, b) for a, b in zip(arm, base)):
+        raise Invalid("the arm is the base, bit for bit")
     values = [noise(p) for p in (arm, arm_again, base, base_again)]
     floor = np.maximum(np.abs(values[0] - values[1]), np.abs(values[2] - values[3]))
     a, b = (values[0] + values[1]) / 2, (values[2] + values[3]) / 2
@@ -419,6 +463,8 @@ def judge(path):
         found = [p for p in plays if (p["view"], p["setting"], p["form"], int(p.get("set", 0))) == (view, setting, form, again)]
         if not found:
             raise Invalid(f"no play of {form} ({setting}, set {again}) on {view}")
+        if any(int(p.get("of", len(found))) != len(found) for p in found):
+            raise Invalid(f"{form} ({setting}, set {again}) on {view}: {len(found)} of {found[0]['of']} starts")
         for play in found:
             if not WORDS.fullmatch(play.get("word", form)):
                 raise Invalid(f"unknown reuse word {play.get('word', form)}")
@@ -442,8 +488,9 @@ def judge(path):
             return win(sets, views[names[0]].get("clock") == "moves")
         view, truth, tested = views[names[0]], truth_of(names[0]), pick(names[0], setting, arm)[0]
         if line["bar"] == "B":
-            check_samples([tested])
-            return edge(truth, truth_of(names[0], "without"), tested, view.get("edge", "rows"), float(line.get("limit", .01)), np.eye(3) if line.get("channels") else (LUMA,))
+            own = pick(names[0], setting, base)[0] if arm != base else None
+            check_samples([tested] if own is None else [own, tested])
+            return edge(truth, truth_of(names[0], "without"), tested, view.get("edge", "rows"), float(line.get("limit", .01)), np.eye(3) if line.get("channels") else (LUMA,), own if setting == "s" else None)
         if line["bar"] == "COLOUR":
             return colour(truth, tested, pick(names[0], setting, base)[0])
         first, again = pick(names[0], setting, base)[0], pick(names[0], setting, base, 1)[0]
@@ -452,7 +499,9 @@ def judge(path):
             return fresh(truth, np.asarray(load(view["regions"])), view["names"].split(","), first, again, tested)
         if line["bar"] == "M":
             return light_regions(truth, np.asarray(load(view["regions"])), view["names"].split(","), first, again, tested)
-        return light(truth, tiles_of(truth.y.shape), first, again, tested)
+        if line["bar"] != "A":
+            raise Invalid(f"unknown bar {line['bar']}")
+        return (light_channels if re.match("pair[13][er]?c", arm) else light)(truth, tiles_of(truth.y.shape), first, again, tested)
 
     with open(path, encoding="utf-8") as text:
         for raw in text:
@@ -469,11 +518,116 @@ def judge(path):
             else:
                 try:
                     verdict, said = one(line)
-                except Invalid as reason:
+                except (Invalid, OSError, KeyError, ValueError) as reason:
                     verdict, said = INVALID, str(reason)
                 verdicts.append(verdict)
                 print(f"{verdict} bar {line['bar']} {line['view']} ({line['setting']}) {line['arm']}: " + ("\n   ".join(["", *said]) if isinstance(said, list) else said))
     return next((w for w in WORST if w in verdicts), INVALID)
+
+
+def more_cases(expect):
+    """Cases a judge with one rule left out answers wrongly: each asks for one rule of a bar."""
+    random, shape = np.random.default_rng(7), (144, 256)
+    y, x = np.indices(shape)
+    picture = (.2 + .15 * np.sin(x / 40) * np.cos(y / 30))[..., None] * np.array([1., .8, .6]) + .05
+    frames = [(s, f) for s in (0, 1) for f in range(40, 321, 40)]
+
+    def play(factor=1., spread=1., picture=picture):
+        shape_of = 1 / (.6 * spread)
+        return [(k, (picture * factor * random.gamma(shape_of, 1 / shape_of, shape)[..., None]).astype("f4")) for k in frames]
+
+    def truth(picture=picture, paths=2048):
+        halves = []
+        for _ in (0, 1):
+            halves += [picture * (1 + random.normal(0, (.6 / paths) ** .5, shape))[..., None] * paths, ((picture @ LUMA) ** 2 * 1.6 * paths)[..., None]]
+        return Truth(np.concatenate(halves, -1), (paths, paths))
+
+    scaled = lambda samples, factor: [(k, p * factor) for k, p in samples]
+    tiles, t, first, again = tiles_of(shape), truth(), play(), play()
+    black = lambda which: picture * np.where(np.isin(tiles, which), 0., 1.)[..., None]
+    one_black, many_black = black([8]), black(range(14))
+    glow = [(k, p + np.where(tiles == 8, 1e-7, 0.)[..., None]) for k, p in play(picture=one_black)]
+    expect(light(truth(one_black), tiles, play(picture=one_black), play(picture=one_black), glow)[0] == PASS, "A: a black tile where the arm has 1e-7 is not judged")
+    expect(light(truth(many_black), tiles, *(play(picture=many_black) for _ in range(3)))[0] == UNJUDGED, "A: 14 black tiles of 24: UNJUDGED")
+    expect(light(t, tiles, first, again, play(.96))[0] == FAIL, "A: a picture x 0.96 is told apart")
+    calm = play(1., .2)
+    seen = light(t, tiles, first, again, scaled(calm, 1.006))
+    expect(seen[0] == FAIL and seen[1].startswith("0 of 24 judged over"), "A: the picture as one is told apart where no tile is: " + seen[1])
+    seen = light(t, tiles, first, again, scaled(calm, np.where(tiles == 8, 1.03, 1.)[..., None]))
+    expect(seen[0] == FAIL and seen[1].endswith("%"), "A: one tile 3 % too bright is told apart where the picture as one is not: " + seen[1])
+    expect(light(t, tiles, first, again, play(1., 60.))[0] == UNJUDGED, "A: an arm so noisy that 2 % of the whole picture is not told apart: UNJUDGED")
+    seen = light_channels(t, tiles, first, again, scaled(calm, np.array([1.1, 1 - .1 * LUMA[0] / (LUMA[1] * .8), 1.])))
+    expect(light(t, tiles, first, again, calm)[0] == light_channels(t, tiles, first, again, calm)[0] == PASS and seen[0] == FAIL, "A a channel: red x 1.1 at the same brightness is told apart")
+
+    regions = np.where((x > 100) & (x < 140) & (y > 30) & (y < 80), 1, np.where((x >= 140) & (x < 180) & (y > 30) & (y < 80), 2, 3))
+    names, no_body = ["front", "back", "rest"], picture * (regions == 3)[..., None]
+    hidden = play(picture=no_body)
+    expect(light_regions(truth(no_body), regions, names, hidden, play(picture=no_body), [(k, p * random.gamma(400, 1 / 400, shape)[..., None]) for k, p in hidden])[0] == UNJUDGED, "M: front and back both black: UNJUDGED")
+    dark = play(.94)
+    near_it = lambda factor=1.: [(k, p * factor * random.gamma(400, 1 / 400, shape)[..., None]) for k, p in dark]
+    moving = lambda arm: light_regions(t, regions, names, dark, scaled(again, .94), arm)
+    seen = moving(near_it())
+    expect(seen[0] == PASS and "the base itself -6" in seen[1], "M: the light of NVIDIA's own form, 6 % under the truth, passes: " + seen[1])
+    expect(moving(near_it(.98))[0] == FAIL, "M: 2 % darker than NVIDIA's own form is told apart")
+    seen = moving(near_it(1.03))
+    expect(seen[0] == UNJUDGED and "say why" in seen[1], "M: over the bar but nearer to the truth: UNJUDGED")
+    expect(moving(near_it(np.where(regions == 1, .93, 1.)[..., None]))[0] == FAIL, "M: a body's front alone 7 % darker is told apart")
+    try:
+        moving([((s, f + 1), p) for (s, f), p in dark])
+        refused = False
+    except Invalid:
+        refused = True
+    expect(refused, "M: other frames than the base's: INVALID")
+    expect(fresh(t, np.where(regions == 1, 1, 2), ["fresh", "rest"], first, again, scaled(play(1., .5), np.where(regions == 1, .92, 1.)[..., None]))[0] == FAIL, "FRESH: 8 % too dark there is told apart")
+
+    ramp, lit = np.clip((y - 30.) / 90, 0, 1), np.full((*shape, 3), .3)
+    board, open_ = truth(lit * (.02 + .98 * ramp)[..., None]), truth(lit)
+    shade = lambda ramp, spread=.05: play(1., spread, lit * (.02 + .98 * ramp)[..., None])
+    expect(edge(board, open_, shade(ramp, 3.), limit=1e-4)[0] == UNJUDGED, "B: too noisy to judge: UNJUDGED")
+    expect(edge(board, open_, shade(ramp, .6))[0] == UNJUDGED, "B2: its place not sure enough: UNJUDGED")
+    expect(edge(board, open_, shade(np.where(ramp < .999, ramp * .97, 1.)), limit=.01)[0] == FAIL, "B1: 3 % too dark in the soft edge is told apart")
+    wide = lambda by: np.clip((y - 75.) / (90 * by) + .5, 0, 1)
+    expect(edge(board, open_, shade(wide(1.11)), limit=.5)[0] == FAIL, "B2: an edge 11 % too wide is told apart where B1 is set wide")
+    own = shade(ramp * .96)
+    expect(edge(board, open_, shade(ramp * .96), base=own)[0] == PASS and edge(board, open_, shade(ramp * .96))[0] == FAIL, "B as shipped: as dark as NVIDIA's own there passes, against the truth alone it does not")
+    expect(edge(board, open_, shade(ramp * .94), base=own)[0] == FAIL, "B as shipped: 2 % darker than NVIDIA's own is told apart")
+    expect(edge(board, open_, shade(wide(1.08)), base=shade(wide(1.04)), limit=.5)[0] == FAIL, "B2 as shipped: an edge 4 % wider than NVIDIA's own is told apart")
+    gone = edge(board, open_, shade(ramp), base=shade(np.minimum(ramp, .8)))
+    expect(gone[0] == UNJUDGED and "no whole edge" in gone[1], "B2 as shipped: NVIDIA's own has no whole edge in the picture: UNJUDGED")
+
+    near = {f"near{n}": (play(1., 1 / n ** .5), {"t4k": 1. + n, "town": .1 + .1 * n}) for n in (1, 2, 3, 4)}
+    view = lambda samples, t4k, town, **more: {"truth": t, "near": near, "again": again, "arm": (samples, {"t4k": t4k, "town": town}), **more}
+    better = play(1., .5)
+    expect(win({str(i): view(better, 1.5, .5) for i in range(3)})[0] != PASS, "C: a win at one clock alone is no win")
+    expect(win({str(i): view(better, 3., .3) | {"arm": (better, {"t4k": 3.})} for i in range(3)})[0] == UNJUDGED, "C: one clock not given: UNJUDGED")
+    rough = truth(paths=64)
+    left = error_and_bias(gram(first, rough)[0], rough.own[0])[1] / rough.own[0]
+    expect(abs(left) < .3, f"C: right samples have no bias against a rough truth ({left:+.3f} of its variance)")
+    expect(set(equal_time(view(play(1., .999 / 2 ** .5), 3., .3))[0]["verdicts"]) == {"even"}, "C: E x 0.999 is even")
+    try:
+        equal_time(view([((s, f + 1), p) for (s, f), p in better], 3., .3))
+        refused = False
+    except Invalid:
+        refused = True
+    expect(refused, "C: other frames than the base's: INVALID")
+    twins = [(k, .5 * p + .5 * first[max(i - 1, 0)][1]) for i, (k, p) in enumerate(first)]
+    expect(win({"a": view(better, 3., .3) | {"near": near | {"near1": (twins, near["near1"][1])}}})[0] == UNJUDGED, "C: neighbouring samples hang together: UNJUDGED")
+
+    pack = lambda level: np.uint32(np.clip((np.log2(level) + 15) * 64, 1, 1983)) << 11
+    still = lambda: np.array([pack(.2 * np.exp(random.normal(0, .1, (90, 160)))) for _ in range(24)])
+    drift = lambda: np.array([pack(.2 * np.exp(random.normal(0, .02, (90, 160))) * (1 + .15 * np.sin(np.pi * i / 23) * np.sin(np.arange(160) / 15)[None, :])) for i in range(24)])
+    expect(denoised(drift(), drift(), still(), still())[0] == FAIL, "D: less change a frame, more slow wander: told apart")
+    same = still()
+    try:
+        denoised(same, still(), same, still())
+        refused = False
+    except Invalid:
+        refused = True
+    expect(refused, "D: the arm is the base, bit for bit: INVALID")
+    grey = [random.normal(0, .3, (*shape, 3)) @ (np.eye(3) - np.outer(LUMA, np.ones(3))) for _ in first]
+    level = lambda part, factor=1.: [(k, picture + (p - picture) * factor + part * n * .1) for (k, p), n in zip(first, grey)]
+    expect(colour(t, level(.7), level(1.))[0] == PASS and colour(t, level(.5, 1.05), level(1.))[0] == FAIL, "COLOUR: less colour noise with 10 % more brightness noise is told apart")
+    expect([EXIT[w] for w in (PASS, FAIL, UNJUDGED, INVALID)] == [0, 1, 2, 3] and WORST.index(FAIL) < WORST.index(UNJUDGED), "exit codes: only PASS is 0; FAIL before UNJUDGED")
 
 
 # ---- the self-test -------------------------------------------------------------------------------------------------------------
@@ -577,6 +731,8 @@ def selftest():
     pictures = lambda spread: np.array([pack(.2 * np.exp(random.normal(0, spread, (90, 160)))) << 11 for _ in range(12)])
     expect(denoised(pictures(.1), pictures(.1), pictures(.1), pictures(.1))[0] == PASS and denoised(pictures(.12), pictures(.12), pictures(.1), pictures(.1))[0] == FAIL, "D: 20 % more noise is told apart, the base with other samples is not")
 
+    more_cases(expect)
+
     # The file, its words and what is no measurement.
     with tempfile.TemporaryDirectory(dir=os.environ.get("REUSE_JUDGE_SCRATCH", os.getcwd())) as folder:
         def write(lines):
@@ -594,6 +750,10 @@ def selftest():
         expect(write([*plays[:4], plays[4], plays[4].replace("start=0", "start=1"), ask]) == INVALID, "the file: two starts with equal planes are INVALID")
         expect(write([*plays, "play view=v setting=u form=pear1 path=p0.npy", "judge bar=A view=v setting=u arm=pear1"]) == INVALID, "the file: an unknown reuse word is INVALID")
         expect(write([*plays, "judge bar=A view=v setting=u arm=pair3"]) == INVALID and write(plays) == INVALID, "the file: an empty selection, or nothing asked, is INVALID")
+        expect(write([*plays, ask.replace("bar=A", "bar=E")]) == INVALID, "the file: an unknown bar is INVALID")
+        expect(write([*plays[:4], plays[4].replace("p0", "gone"), plays[5], ask]) == INVALID, "the file: a picture that is not there is INVALID")
+        expect(write([*plays[:4], plays[4].replace(",320", ""), plays[5], ask]) == INVALID, "the file: another number of frames than the pictures' is INVALID")
+        expect(write([*(p + " of=2" for p in plays), ask]) == PASS and write([*plays[:4], plays[4] + " of=2", ask]) == INVALID, "the file: one of two starts missing is INVALID")
     print(f"{bad} FAIL")
     return PASS if bad == 0 else FAIL
 

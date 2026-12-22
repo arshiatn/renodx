@@ -35,7 +35,8 @@
 // The ReSTIR PT module's neighbours in pairs (R-2560, a test arm): each pixel has PT_PARTNERS partners (1 or 3) by Falcor's
 // pictures, whose partner in turn is the pixel itself. So a pair moves each of its two paths once, to the other pixel
 // (rt_pt_pair_shift.hlsl), and both pixels weigh with both moves (rt_pt_pair_spatial.hlsl). RTXDI-Library 3.2 (NVIDIA RTX SDKs
-// License; build\downloads) over our bridge does the moves.
+// License; build\downloads) over our bridge does the moves: PtMovePath is written from its SpatialResampling.hlsli:199-214. This
+// software contains source code provided by NVIDIA Corporation.
 #ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PT_PAIR_HLSLI_
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_PT_PAIR_HLSLI_
 
@@ -127,6 +128,9 @@ PtPairSlot PtMovePath(RTXDI_PTReservoir path, RAB_Surface from, RAB_Surface surf
   const bool joins = ShouldEvaluateSpatialReconnection(path);
   RTXDI_ComputeHybridShift(surface, path, g_Const.restirPT.hybridShift, BuildHSParams(parameters), g_Const.restirPT.reconnection, slot.target, slot.jacobian, user_data);
   if (joins) EvaluateReconnection(g_Const.restirPT.hybridShift, slot.target, surface, path);
+#if defined(MUTANT_PAIR_JACOBIAN_1)
+  slot.jacobian = (slot.jacobian > 0.f) ? 1.f : 0.f;  // tests only: the move as if it changed no density
+#endif
   slot.partial_jacobian = path.partialJacobian;
   return slot;
 }

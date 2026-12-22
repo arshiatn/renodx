@@ -40,6 +40,7 @@ class Chain {
   std::function<void(PtConstants*)> change;  // on top of the settings
   bool even_hits = false;                    // one base colour for all the paths' hits, wherever the camera is
   bool object_normals = false;               // a moved object's normals move with it
+  bool one_material = false;                 // one colour and roughness on every tile
 
   explicit Chain(Picture* picture) : picture_(picture) {}
 
@@ -74,6 +75,9 @@ class Chain {
     }
     if (object_normals) {
       defines.emplace_back("PICTURE_OBJECT_NORMALS");
+    }
+    if (one_material) {
+      defines.emplace_back("PICTURE_ONE_MATERIAL");
     }
     return Pass("", defines) && Pass("rt_pt_initial.hlsl", {});
   }

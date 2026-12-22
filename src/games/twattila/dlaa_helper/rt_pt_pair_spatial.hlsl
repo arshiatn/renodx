@@ -7,7 +7,8 @@
 // rt_pt_pair.hlsli): each pixel's path and its partners' as one reservoir, each weighed by how well the other pixel could have
 // found it (pairwise weights inside the pick, where RTXDI's own spatial pass corrects the picked path afterwards). No ray here:
 // both moves of a pair lie in the slots. After NVIDIA Falcor's ReSTIRPathTracing (BSD-3, rt_pt_pair.hlsli's notice):
-// SpatialResampling.cs.slang:89-291, Shift.slang:106-129. The store and what goes with it are rt_pt_spatial.hlsl's.
+// SpatialResampling.cs.slang:89-291, Shift.slang:106-129. The store and what goes with it are rt_pt_spatial.hlsl's,
+// from RTXDI. This software contains source code provided by NVIDIA Corporation.
 // PT_COLOUR (R-2562): the pixel shows the light of all the paths it weighed, not the kept one's alone (Falcor's
 // USE_DECOUPLED_SHADING, off by default there); the final pass's twin leaves that light in `bounce`.
 #include "./rt_pt_pair.hlsli"

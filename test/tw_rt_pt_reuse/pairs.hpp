@@ -4,8 +4,8 @@
  */
 
 // The passes with neighbours in pairs (rt_pt_pair_shift.hlsl, rt_pt_pair_spatial.hlsl) in the spatial pass's place on the test
-// picture, and their gates against rules worked out here: P-1 the partners, P-2 the moves, P-3 the pick, C-1 and C-3 the light
-// of all weighed paths (R-2560, R-2562). Each with a control that must miss it.
+// picture, and their gates against rules worked out here: P-1 the partners, P-2 the moves and what they do to a path's density,
+// P-3 the pick, C-1 and C-3 the light of all weighed paths (R-2560, R-2562). Each with a control that must miss it.
 
 #pragma once
 
@@ -127,16 +127,21 @@ class PairTest {
       Moved moved;
       Moved next;
       Picked right, without_own, not_after;
+      Densities densities;
       if (!stage_->Play(view, form, 0, 25, [](uint32_t, Chain*) { return true; }, [&](uint32_t number, Chain* chain) {
             if (number == 0 || number % 4 != 0) return true;
             const std::vector<std::string> partners = {std::format("PT_PARTNERS={}", form.partners)};
-            return MoveBack(chain, form, {}, &moved) && MoveBack(chain, form, {"PAIR_NEXT_SLOT"}, &next) && JudgePick(chain, form, &right, &without_own, &not_after);
+            return MoveBack(chain, form, {}, &moved) && MoveBack(chain, form, {"PAIR_NEXT_SLOT"}, &next) && JudgePick(chain, form, &right, &without_own, &not_after, &densities);
           })) {
         return Check(false, "P-2: the passes");
       }
       Check(moved.pairs > 10'000 && moved.lit > 1000 && moved.off * 10'000 <= moved.pairs,
             std::format("P-2 {}: {} of {} moves are not the partner's slot within 1e-5 ({} with light, {} bit for bit, worst {:.2g})", form.name, moved.off, moved.pairs, moved.lit, moved.same, moved.worst));
       Check(next.off * 5 > next.pairs, std::format("P-2 {} control: the slot after it differs at {} of {}", form.name, next.off, next.pairs));
+      Check(densities.judged > 1000 && densities.off * 1000 <= densities.judged,
+            std::format("P-2 {}: the density of {} of {} moves is not what the two solid angles give within 1 % (worst {:.2g})", form.name, densities.off, densities.judged, densities.worst));
+      Check(densities.inverse * 5 > densities.judged && densities.one * 5 > densities.judged,
+            std::format("P-2 {} control: its inverse is off at {}, none at all at {} of {}", form.name, densities.inverse, densities.one, densities.judged));
       Check(right.judged > 10'000 && right.off == 0 && right.edges * 1000 <= right.judged && right.neighbours > 1000,
             std::format("P-3 {}: {} of {} picks off the rule ({} took a partner's path, {} at a rule's edge)", form.name, right.off, right.judged, right.neighbours, right.edges));
       Check(without_own.off > 100, std::format("P-3 {} control: the sum without the own count: {} off", form.name, without_own.off));
@@ -147,7 +152,7 @@ class PairTest {
   }
 
   // C-1: the light of all weighed paths has the kept path's luminance x weight. C-3: nothing the reuse keeps changes with it.
-  void Colour(const View& view) {
+  void Colour(const View& view, const View& steady) {
     for (const uint32_t partners : {1u, 3u}) {
       for (const bool control : {false, true}) {
         Form form = PairForm(partners, false, Setting::SHIPPED);
@@ -163,7 +168,7 @@ class PairTest {
               for (const Row4& row : As<Row4>(gpu_->ReadBuffer(colour_.Get(), uint64_t{PICTURE_PIXELS} * 16))) {
                 const double apart = std::abs(Luminance(row) - row[3]) / std::max({Luminance(row), double{row[3]}, 1e-9});
                 lit += (row[3] > 0.f) ? 1 : 0;
-                off += (apart > 1e-4) ? 1 : 0;
+                off += (apart <= 1e-4) ? 0 : 1;  // a NaN counts
                 worst = std::max(worst, apart);
               }
               return true;
@@ -175,13 +180,19 @@ class PairTest {
       }
       // The same arm twice (the control: the reading itself repeats), then with its colour as the builds are, printed: a product the
       // colour uses as well is not fused into the sum, so its last bit may differ. Judged: both with the pick's sums in strict order.
-      const auto keep = [&](bool colour, bool strict, std::vector<uint8_t>* bytes) {
+      // On a view where nothing moves: with the walking box about one play in 34 of the paths before any reuse gives another
+      // picture, NVIDIA's own form too (R-2753). Two plays that differ are played again: a fault is what differs both times.
+      struct Build {
+        bool colour;
+        bool strict;
+      };
+      const auto keep = [&](const Build& build, std::vector<uint8_t>* bytes) {
         Form form = PairForm(partners, false, Setting::SHIPPED);
-        form.colour = colour;
-        if (strict) {
+        form.colour = build.colour;
+        if (build.strict) {
           form.defines = {"PT_PAIR_STRICT"};
         }
-        if (!stage_->Play(view, form, 1, 9, [](uint32_t, Chain*) { return true; })) return false;
+        if (!stage_->Play(steady, form, 1, 9, [](uint32_t, Chain*) { return true; })) return false;
         const auto add = [bytes](const auto& values) {
           const auto* first = reinterpret_cast<const uint8_t*>(values.data());
           bytes->insert(bytes->end(), first, first + (values.size() * sizeof(values[0])));
@@ -192,19 +203,26 @@ class PairTest {
         for (const uint32_t set : {0u, 1u}) add(picture_->Smoothed(set));
         return true;
       };
-      std::array<std::vector<uint8_t>, 5> kept;
-      if (!keep(false, false, &kept[0]) || !keep(false, false, &kept[1]) || !keep(true, false, &kept[2]) || !keep(false, true, &kept[3]) || !keep(true, true, &kept[4])) {
-        return Check(false, "C-3: the passes");
-      }
-      const auto differ = [&kept](size_t one, size_t other) {
+      const auto differ = [&](const Build& one, const Build& other) {
         size_t count = 0;
-        for (size_t byte = 0; byte < kept[one].size(); ++byte) count += (kept[one][byte] != kept[other][byte]) ? 1 : 0;
+        for (int turn = 0; turn < 2; ++turn) {
+          std::array<std::vector<uint8_t>, 2> kept;
+          if (!keep(one, &kept[0]) || !keep(other, &kept[1])) return ~size_t{0};
+          count = 0;
+          for (size_t byte = 0; byte < kept[0].size(); ++byte) count += (kept[0][byte] != kept[1][byte]) ? 1 : 0;
+          if (count == 0) break;
+          std::printf("     C-3 pair%u, turn %d: %zu of %zu bytes differ\n", partners, turn, count, kept[0].size());
+        }
         return count;
       };
-      Check(differ(0, 1) == 0, std::format("C-3 pair{}: the same arm twice: {} bytes differ", partners, differ(0, 1)));
-      std::printf("     C-3 pair%u: with its colour, as the builds are: %zu of %zu bytes differ\n", partners, differ(0, 2), kept[0].size());
-      Check(differ(3, 4) == 0, std::format("C-3 pair{}: with its colour, the pick's sums in strict order: {} of {} bytes of the paths and their maps differ", partners, differ(3, 4), kept[3].size()));
-      Check(differ(0, 3) > 0, std::format("C-3 pair{} control: the strict order itself is seen: {} bytes differ from the build as it is", partners, differ(0, 3)));
+      const size_t twice = differ({false, false}, {false, false});
+      Check(twice == 0, std::format("C-3 pair{}: the same arm twice: {} bytes differ", partners, twice));
+      const size_t built = differ({false, false}, {true, false});
+      std::printf("     C-3 pair%u: with its colour, as the builds are: %zu bytes differ\n", partners, built);
+      const size_t strict = differ({false, true}, {true, true});
+      Check(strict == 0, std::format("C-3 pair{}: with its colour, the pick's sums in strict order: {} bytes of the paths and their maps differ", partners, strict));
+      const size_t order = differ({false, false}, {false, true});
+      Check(order > 0 && order != ~size_t{0}, std::format("C-3 pair{} control: the strict order itself is seen: {} bytes differ from the build as it is", partners, order));
     }
   }
 
@@ -215,6 +233,10 @@ class PairTest {
   };
   struct Picked {
     size_t judged = 0, off = 0, edges = 0, neighbours = 0;
+  };
+  struct Densities {
+    size_t judged = 0, off = 0, inverse = 0, one = 0;
+    double worst = 0.;
   };
 
   template <typename T>
@@ -321,9 +343,42 @@ class PairTest {
     return (y / BLOCK * ((PICTURE_WIDTH + BLOCK - 1) / BLOCK * BLOCK * BLOCK)) + (x / BLOCK * BLOCK * BLOCK) + (y % BLOCK * BLOCK) + (x % BLOCK);
   }
 
+  // A path that joins at its first hit, moved from the surface point `there` to `here`: its density changes by the solid angle the
+  // hit's surface fills from here over the one it filled from there, and the moved path keeps the inverse of the first.
+  // src: Falcor's Shift.slang:222-223, :382-392; RTXDI-Library Include/Rtxdi/PT/HybridShift.hlsli:80-111.
+  static void JudgeDensity(const Stored& path, const PairSlot& slot, const Row4& here, const Row4& there, Densities* densities) {
+    if (!(slot.jacobian > 0.f) || path.ReconnectionLength() != 2 || path.AtLight()) return;
+    const std::array<uint32_t, 3> packed = {path.words[4] & 0xFFFFu, path.words[4] >> 16, path.words[5] & 0xFFFFu};
+    std::array<double, 3> normal;
+    for (size_t axis = 0; axis < 3; ++axis) normal[axis] = (static_cast<double>(packed[axis]) - 32767.) / 32767.;
+    const auto filled = [&](const Row4& from) {
+      double square = 0.;
+      double along = 0.;
+      double length = 0.;
+      for (size_t axis = 0; axis < 3; ++axis) {
+        const double step = double{from[axis]} - std::bit_cast<float>(path.words[axis]);
+        square += step * step;
+        along += step * normal[axis];
+        length += normal[axis] * normal[axis];
+      }
+      const double cosine = along / std::sqrt(square * length);
+      return cosine > 0.02 ? cosine / square : 0.;  // flatter: the stored normal's 16 bits are too few
+    };
+    const double now = filled(here);
+    const double before = filled(there);
+    if (!(now > 0.) || !(before > 0.)) return;
+    const double jacobian = now / before;
+    const double apart = std::max(std::abs((slot.jacobian / jacobian) - 1.), std::abs((slot.partial_jacobian * now) - 1.));
+    ++densities->judged;
+    densities->off += (apart <= 0.01) ? 0 : 1;
+    densities->inverse += (std::abs((slot.jacobian * jacobian) - 1.) <= 0.01) ? 0 : 1;
+    densities->one += (std::abs(jacobian - 1.) <= 0.01) ? 0 : 1;
+    densities->worst = std::max(densities->worst, apart);
+  }
+
   // The pick once more, in double precision, from what the pass read: the paths before it, the slots, the words and the pass's
   // own random numbers. Which path is kept, its weight, count and age.
-  bool JudgePick(Chain* chain, const Form& form, Picked* right, Picked* without_own, Picked* not_after) {
+  bool JudgePick(Chain* chain, const Form& form, Picked* right, Picked* without_own, Picked* not_after, Densities* densities) {
     if (!chain->Pass(UNITS, {"PAIR_NUMBERS"})) return false;
     const auto numbers = As<std::array<uint32_t, 4>>(gpu_->ReadBuffer(rows_.Get(), uint64_t{PICTURE_PIXELS} * 32));
     const auto slots = As<PairSlot>(gpu_->ReadBuffer(slots_.Get(), uint64_t{slice_} * form.partners * sizeof(PairSlot)));
@@ -331,6 +386,9 @@ class PairTest {
     const RTXDI_PTParameters parameters = chain->Constants().restirPT;
     const std::vector<Stored> before = picture_->Reservoirs(parameters.bufferIndices.spatialResamplingInputBufferIndex);
     const std::vector<Stored> after = picture_->Reservoirs(parameters.bufferIndices.spatialResamplingOutputBufferIndex);
+    const std::vector<Row4> positions = picture_->Positions();
+    // The duplication map's input as it ships. src: RTXDI-Library Include/Rtxdi/PT/DuplicationMap.hlsli:34-37.
+    const std::vector<uint32_t> sample_ids = (form.setting == Setting::SHIPPED) ? picture_->SampleIds() : std::vector<uint32_t>{};
     const std::vector<uint32_t>& pattern = patterns_.at(SetOf(form));
     const auto luminance = [](const auto& colour) { return (double{colour[0]} * 0.2126f) + (double{colour[1]} * 0.7152f) + (double{colour[2]} * 0.0722f); };
     const auto finite = [](double value) { return std::isfinite(value) ? value : 0.; };
@@ -346,6 +404,9 @@ class PairTest {
           const std::array<int, 2> at = PartnerOf(numbers[(pixel * 2) + 1][0], pixel, index, pattern);
           partners.push_back((static_cast<uint32_t>(at[1]) * PICTURE_WIDTH) + static_cast<uint32_t>(at[0]));
           sum += before[partners.back()].M();
+          if (rule == right) {
+            JudgeDensity(before[partners.back()], slots[(PlaceOf(pixel) * form.partners) + index], positions[pixel], positions[partners.back()], densities);
+          }
         }
         if (rule == without_own) {
           sum -= own.M();
@@ -357,8 +418,9 @@ class PairTest {
         bool took = false;
         bool edge = false;
         std::array<float, 3> chosen_target = {};
+        float chosen_partial = 0.f;
         size_t number = 0;
-        const auto offer = [&](double weight, int who, const std::array<float, 3>& target) {
+        const auto offer = [&](double weight, int who, const std::array<float, 3>& target, float partial) {
           const double random = std::bit_cast<float>(numbers[pixel * 2][number++]);
           weight = finite(weight);
           total += weight;
@@ -366,6 +428,7 @@ class PairTest {
           if (!(random * total < weight)) return;
           chosen = who;
           chosen_target = target;
+          chosen_partial = partial;
           took = who >= 0 || (rule == not_after && took);
         };
         size_t counted = 0;
@@ -380,10 +443,10 @@ class PairTest {
           own_share += other.M() / sum * ((own_there > 0.) ? 1. - (own_there * others / ((own_there * others) + (luminance(own.Target()) * own.M()))) : 1.);
           const double other_target = luminance(other.Target()) * others;
           const double share = other.M() / sum * other_target / (other_target + (other_here * own.M()));
-          offer(luminance(here.target) * other.Weight() * here.jacobian * share, static_cast<int>(partner), here.target);
+          offer(luminance(here.target) * other.Weight() * here.jacobian * share, static_cast<int>(partner), here.target, here.partial_jacobian);
         }
         const Row4 own_target = own.Target();
-        offer(luminance(own_target) * own.Weight() * own_share, -1, {own_target[0], own_target[1], own_target[2]});
+        offer(luminance(own_target) * own.Weight() * own_share, -1, {own_target[0], own_target[1], own_target[2]}, 0.f);
         ++rule->judged;
         if (edge) {
           ++rule->edges;
@@ -394,7 +457,21 @@ class PairTest {
         const uint32_t age = (took && parameters.temporalResampling.enableAgeBasedRejection == 0) ? 0u : (chosen == -1 ? own.Age() : (chosen >= 0 ? before[static_cast<size_t>(chosen)].Age() : 0u));
         const bool same = target[0] == chosen_target[0] && target[1] == chosen_target[1] && target[2] == chosen_target[2] && (chosen == -2 || kept.Seed() == (chosen == -1 ? own.Seed() : before[static_cast<size_t>(chosen)].Seed()))
                           && std::abs(kept.Weight() - weight) <= 1e-4 * std::max(weight, 1e-30) && kept.Age() == age && kept.M() == static_cast<float>((rule == without_own) ? sum + own.M() : sum);
-        rule->off += same ? 0 : 1;
+        // The path itself: every word of its source's, but the weight, the partial Jacobian (the move's own) and what the pass counts.
+        bool whole = true;
+        if (chosen != -2) {
+          std::array<uint32_t, 16> source;
+          std::array<uint32_t, 16> stored;
+          std::memcpy(source.data(), (chosen == -1) ? &own : &before[static_cast<size_t>(chosen)], sizeof(source));
+          std::memcpy(stored.data(), &kept, sizeof(stored));
+          for (const size_t word : {0u, 1u, 2u, 4u, 7u, 8u, 9u, 10u}) {
+            whole = whole && source[word] == stored[word];
+          }
+          whole = whole && (source[5] & 0xFFFFu) == (stored[5] & 0xFFFFu) && (source[11] >> 8) == (stored[11] >> 8)
+                  && stored[6] == ((chosen == -1) ? source[6] : std::bit_cast<uint32_t>(chosen_partial));
+        }
+        whole = whole && (sample_ids.empty() || sample_ids[pixel] == (kept.Weight() == 0.f ? 0u : kept.Seed()));
+        rule->off += (same && whole) ? 0 : 1;
         rule->neighbours += (chosen >= 0) ? 1 : 0;
       }
     }

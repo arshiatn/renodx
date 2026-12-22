@@ -81,6 +81,7 @@ struct View {
   std::function<Moment(uint32_t)> at;  // by the frame's number in its play
   uint32_t bounces = 1;                // PtFrame::bounces
   bool shade = true;                   // the light in shade at a path's hits
+  bool one_material = false;           // Chain::one_material
 };
 
 // NVIDIA's form as it ships with Ray Reconstruction, or without what trades a little light for calm.
@@ -126,6 +127,7 @@ class Stage {
     chain.frame.bounces = view.bounces;
     chain.even_hits = true;
     chain.object_normals = true;
+    chain.one_material = view.one_material;
     chain.change = [&form, shipped](PtConstants* constants) {
       RTXDI_PTSpatialResamplingParameters& spatial = constants->restirPT.spatialResampling;
       spatial.numSpatialSamples = form.neighbours;
@@ -166,6 +168,7 @@ class Stage {
     chain.frame.bounces = view.bounces;
     chain.even_hits = true;
     chain.object_normals = true;
+    chain.one_material = view.one_material;
     chain.Restart(FIRST_TRUTH_FRAME + first);
     ClearSum();
     const Moment moment = view.at(number);
@@ -387,8 +390,8 @@ class Plays {
       }
       for (uint32_t sample = 0; sample < (apart ? samples : 1); ++sample) {
         const uint32_t frame = first + (sample * step);
-        lines[job] += std::format("{}play view={}{} form={} word={} setting={} set={} start={} path={}.npy frames={} town={}{}", lines[job].empty() ? "" : "\n", view.name, apart ? std::format("_{}", frame) : "", form.name, (form.no_word || !form.defines.empty()) ? "none" : form.name,
-                         static_cast<char>(form.setting), set, start, name, frames, form.Moves(), apart ? std::format(" only={}", frame) : "");
+        lines[job] += std::format("{}play view={}{} form={} word={} setting={} set={} of={} start={} path={}.npy frames={} town={}{}", lines[job].empty() ? "" : "\n", view.name, apart ? std::format("_{}", frame) : "", form.name, (form.no_word || !form.defines.empty()) ? "none" : form.name,
+                         static_cast<char>(form.setting), set, starts.size(), start, name, frames, form.Moves(), apart ? std::format(" only={}", frame) : "");
       }
       return true;
     }, LATEST);
@@ -413,7 +416,7 @@ class Plays {
           })) {
         return false;
       }
-      lines[job] = std::format("play view={} form={} word={} setting={} set={} start={} path={}.npy frames={}", view.name, form.name, (form.no_word || !form.defines.empty()) ? "none" : form.name, static_cast<char>(form.setting), set, start, name, last);
+      lines[job] = std::format("play view={} form={} word={} setting={} set={} of={} start={} path={}.npy frames={}", view.name, form.name, (form.no_word || !form.defines.empty()) ? "none" : form.name, static_cast<char>(form.setting), set, starts.size(), start, name, last);
       return true;
     }, LATEST);
     for (const std::string& line : lines) Line(line);
