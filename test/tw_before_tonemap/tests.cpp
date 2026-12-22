@@ -26,6 +26,8 @@
 // B12 one history reset on a camera cut, a preset change that changes the exposure, and none on a steady frame.
 // B14 a Debug View at 50 %: over the whole display; the same evaluations as without.
 // B15 from a cold start at 50 %: every evaluation asks for the same feature (size, preset, exposure): one is ever made.
+// B15c (R-2647) the sizes asked for are those of the feature in use alone: Ray Reconstruction's once, when it is picked; none on the way
+//     back. B15d 120 answers without its sizes, then Ray Reconstruction refused in the same set: DLSS's are asked for all the same.
 // The review pair's bars (ruling_s04 E2-E12, 12-19, set before their data):
 // B1b a pixel shader view_share patches is found by the game's hash: one draw callback on its pipeline.
 // B2  the engine draws into the scene after its first reader (SCENE_LATE_DRAWS) in frame n: from n + 1 one evaluation a frame,
@@ -265,9 +267,12 @@ void AnswerRequest(bridge_ns::Shared* shared) {
       for (size_t mode = 0; mode < std::size(modes); ++mode) modes[mode] = {.width = sizes[mode][0], .height = sizes[mode][1]};
     }
     for (auto& size : shared->render_sizes_ultra_quality) size = ultra_quality;
+    if (shared->render_sizes_output_width != shared->output_width || shared->render_sizes_output_height != shared->output_height) {
+      shared->render_sizes_known = 0;
+    }
     shared->render_sizes_output_width = shared->output_width;
     shared->render_sizes_output_height = shared->output_height;
-    shared->render_sizes_known = (sizes_given ? shared->render_sizes_request : 0u);
+    shared->render_sizes_known |= (sizes_given ? shared->render_sizes_request : 0u);
   } else {
     auto& bridge = bridge_ns::bridge;
     Evaluation evaluation = {.width = shared->width, .height = shared->height, .preset = shared->preset, .reset = shared->reset != 0,
@@ -556,6 +561,39 @@ int main() {
   CHECK("B15", evaluations.size() >= 3 && features() == 1 && size_requests == 1);
   CHECK("B15", !evaluations.empty() && evaluations[0].width == 1920 && evaluations[0].height == 1080);
   std::printf("  B15: %zu evaluations in 6 frames from a cold start, %zu feature(s), %u size request(s)\n", evaluations.size(), features(), size_requests);
+
+  // B15c.
+  aa::Settings reconstructed = half;
+  reconstructed.ray_reconstruction = true;
+  {
+    cold();
+    for (int index = 0; index < 6; ++index) frame(half, scene);
+    CHECK("B15c", size_requests == 1 && shared.render_sizes_known == (1u << bridge_ns::RENDER_SIZES_DLSS));
+    for (int index = 0; index < 6; ++index) frame(reconstructed, scene);
+    CHECK("B15c", size_requests == 2 && shared.render_sizes_known == 3u);
+    for (int index = 0; index < 6; ++index) frame(half, scene);
+    CHECK("B15c", size_requests == 2 && runtime.upscaled_frame == runtime.frame);
+    CHECK("B15c", std::ranges::all_of(evaluations, [](const Evaluation& evaluation) { return evaluation.width == 1920 && evaluation.height == 1080; }));
+  }
+
+  // B15d: a Balanced of 2226 x 1252, which the picked share does not give.
+  {
+    aa::Settings balanced = reconstructed;
+    balanced.render_scale = 0.58f;
+    balanced.dlss_mode = bridge_ns::RENDER_SIZES_BALANCED;
+    cold();
+    sizes_given = false;
+    for (int index = 0; index < 130; ++index) frame(balanced, scene);
+    CHECK("B15d", size_requests == 120);
+    sizes_given = true;
+    for (int index = 0; index < 6; ++index) {
+      bridge_ns::bridge.rr_refused = true;  // the helper's word; an evaluation without the G-buffer's guides (here) takes it back
+      frame(balanced, scene);
+    }
+    CHECK("B15d", size_requests == 121 && evaluations.back().width == 2226 && evaluations.back().height == 1252);
+    cold();
+    for (int index = 0; index < 6; ++index) frame(half, scene);
+  }
 
   // B1, B1d.
   {

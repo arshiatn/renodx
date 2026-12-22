@@ -84,6 +84,10 @@ $mutantList = @(
      New = '    if (choice != 0 && runtime.display_width != 0 && runtime.render_width < runtime.display_width) {' },
   @{ Name = 'M11'; Kills = 'B12'; Old = '!continued || input_changed,'; New = '!continued,' },
   @{ Name = 'M12'; Kills = 'B15 B8'; Old = '  if (seen && runtime.scene_waits) {'; New = '  if (false) {' },
+  # R-2647: both features' sizes asked for; one count of the answers without sizes for both.
+  @{ Name = 'M29'; Kills = 'B15c'; Old = 'dlaa_bridge::AskRenderSizes(native, 1u << NgxSizesFeature(runtime.settings));'; New = 'dlaa_bridge::AskRenderSizes(native, 3u);' },
+  @{ Name = 'M30'; Kills = 'B15d'; Old = '++runtime.size_asks[NgxSizesFeature(runtime.settings)] == NGX_SIZE_ASKS)'
+     New = '(++runtime.size_asks[0], ++runtime.size_asks[1]) == NGX_SIZE_ASKS)' },
   @{ Name = 'M13'; Kills = 'B14'; Old = '        if (view != 0 && view != 3) internal::DrawDebugView(native, target.Get());'; New = '        ;' },
   # The scene path through BT.2020 (prepare's matrix, finish's inverse: the round trip alone hides it).
   @{ Name = 'M14'; Kills = 'B6'; Old = '(scene_linear ? DLAA_FEED_SCENE_LIGHT : (input.square_root ? 1.f : 0.f))'; New = '(scene_linear ? 0.f : (input.square_root ? 1.f : 0.f))' },

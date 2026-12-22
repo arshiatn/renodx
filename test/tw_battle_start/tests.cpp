@@ -52,6 +52,11 @@ unsigned Lines(std::string_view text) {
   return count;
 }
 
+// The fresh helper's start may follow (the test keeps one helper's process at a time: tw_helper_lifetime's child_witness).
+void ForgetEndedHelper() {
+  if (child_witness != nullptr && WaitForSingleObject(child_witness, 0) == WAIT_OBJECT_0) CloseHandle(std::exchange(child_witness, nullptr));
+}
+
 constexpr std::string_view RECONSTRUCTION_MADE = "ms, NVIDIA's runtime ";
 constexpr std::string_view RAYS_MADE = " ms on its own thread";
 constexpr std::string_view RAYS_RELEASED = "[TW ray tracing] Off for 10 s: its memory released";
@@ -224,6 +229,7 @@ int RunCase(std::string_view name) {
     Check(menus.PresentUntil([&] { return bridge.failed; }, helper_ended_wait), "the end of the helper seen in the menus");
     menus.PresentFor(1000);
     Check(bridge.restarts == 0, "not started again in the menus");
+    ForgetEndedHelper();
     Check(menus.PresentUntil([&] { return menus.Prepare(); }, helper_ended_wait) && bridge.restarts == 1, "a fresh helper with the next battle picture");
     menus.Present();
     Check(bridge.shared->warm_serial == 1 && bridge.shared->warm_features == WARM_DLSS, "the fresh helper told");
@@ -360,7 +366,10 @@ int RunCase(std::string_view name) {
     }
     SetEnvironmentVariableW(L"RENODX_TW_TEST_DEVICE_REMOVAL", nullptr);
     const auto started = Clock::now();
-    while (bridge.restarts == 0 && MsSince(started) < END_LIMIT) menus.Evaluate(true);
+    while (bridge.restarts == 0 && MsSince(started) < END_LIMIT) {
+      ForgetEndedHelper();
+      menus.Evaluate(true);
+    }
     Check(bridge.restarts == 1, "a fresh helper after the removal");
     menus.Present();
     menus.EvaluateSoon(true, "Ray Reconstruction runs on the fresh helper");
