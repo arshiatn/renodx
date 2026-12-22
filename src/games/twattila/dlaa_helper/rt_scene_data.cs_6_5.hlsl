@@ -77,7 +77,7 @@ void main(uint3 id : SV_DispatchThreadID, uint3 thread : SV_GroupThreadID) {
   }
   GroupMemoryBarrierWithGroupSync();
   if (left_out_triangle) {
-    StoreEmpty(vertex);
+    StoreEmpty(vertex, INACTIVE);
   }
   StorePositions(thread.x);
 }
