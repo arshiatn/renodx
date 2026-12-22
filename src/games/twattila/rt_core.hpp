@@ -1721,19 +1721,29 @@ inline bool CheapFogAlone(const Settings& settings) {
               || settings.local_lights);
 }
 
-// The Denoiser at NRD is asked (RT_NRD) while Ray Reconstruction denoises nothing. Until an evaluation since the set was
-// made (Release / Prepare) answers, the choice of it stands for it (as Configure: not with the fog's shadows alone): a
-// set's first traced frame under RR asks no NRD, the addon's own filters take that frame.
-inline bool NrdAsked(const Settings& settings) {
-  const bool reconstructs = (dlaa_bridge::bridge.reconstruction_answered ? dlaa_bridge::bridge.reconstructing
-                                                                         : (settings.ray_reconstruction && !CheapFogAlone(settings)));
-  return settings.nrd && !reconstructs;
+// Ray Reconstruction denoises the frame. Until an evaluation since the set was made (Release / Prepare) answers, the choice
+// of it stands for it (as Configure: not with the fog's shadows alone).
+inline bool ReconstructionExpected(const Settings& settings) {
+  return (dlaa_bridge::bridge.reconstruction_answered ? dlaa_bridge::bridge.reconstructing
+                                                      : (settings.ray_reconstruction && !CheapFogAlone(settings)));
 }
+
+// The Denoiser at NRD is asked (RT_NRD) while Ray Reconstruction denoises nothing: a set's first traced frame under RR
+// asks no NRD, the addon's own filters take that frame.
+inline bool NrdAsked(const Settings& settings) { return settings.nrd && !ReconstructionExpected(settings); }
 
 // The frame asks the unified mode (ReSTIR PT): Ray Reconstruction denoises it and no NRD. [NV: RTXDI FullSample
 // SceneRenderer.cpp:890-898: without RR its REBLUR; ours not yet, R-2412.] Under the lock.
 inline bool UnifiedAsked() {
   return runtime.settings.unified && runtime.settings.path_tracing && dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_ask_bounce;
+}
+
+// The path-traced Light Bounce shares its samples over the frames and between pixels (ReSTIR GI, bridge RT_PATH_REUSE).
+// `reconstructed`: Ray Reconstruction denoises it; it then takes every pixel's own paths alone, as RTXPT [NV: RTXPT 1.9.0
+// Rtxpt\SampleUI.h:163, :345 DisableReSTIRsWithDLSSRR, on by default], for less noise after it and more of the light in big
+// battles (R-2614). ReSTIR PT brings its own reuse, and the Experimental rows that read the shared samples keep them.
+inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {
+  return !reconstructed || unified || settings.lights_in_bounce || settings.light_ratio || (settings.reflections && settings.reflection_reuse);
 }
 
 // Whether the trace request reads this frame's G-buffer guides, written before it (Host::trace_guides; anti_aliasing's
@@ -5176,6 +5186,11 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // and the sky goes on screen at the next present with the readers. Not while that history still holds the last sky
   // (HELD_AFTER_SKY_FRAMES resolves): this bounce goes on screen now, as the readers after it.
   const bool hold = shows_last && !replacing && runtime.path_ambient_on;
+  // RENODX_TW_RR_REUSE (tests): the samples shared under Ray Reconstruction too.
+  static const bool always_shares = GetEnvironmentVariableA("RENODX_TW_RR_REUSE", nullptr, 0) != 0;
+  // A set's first frame, before Ray Reconstruction answers, shares none either (nor makes ReSTIR GI's memory for it alone).
+  const bool shares = always_shares || dlaa_bridge::bridge.nrd_ask_bounce
+                      || SharesSamples(runtime.settings, ReconstructionExpected(runtime.settings), runtime.unified_ask_frame == runtime.frame);
   const dlaa_bridge::BounceRequest request = {
       .frame = static_cast<uint32_t>(runtime.frame),
       .width = runtime.traced_size[0],
@@ -5187,14 +5202,14 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       .range = runtime.settings.light_bounce_range * RangeScale(),
       .view_projection = runtime.traced_view_projection,
       .jitter = runtime.traced_jitter,
-      .path_flags = runtime.settings.path_tracing ? (dlaa_bridge::RT_PATH_TRACING | dlaa_bridge::RT_PATH_REUSE
+      .path_flags = runtime.settings.path_tracing ? (dlaa_bridge::RT_PATH_TRACING | (shares ? dlaa_bridge::RT_PATH_REUSE : 0u)
                                                      | ((dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_ask_bounce) ? dlaa_bridge::RT_PATH_RECONSTRUCTED : 0u)
                                                      | (runtime.path_ambient_on ? dlaa_bridge::RT_PATH_AMBIENT : 0u)
                                                      // Own Sky Rays always with Balanced ReSTIR Light Off or Basic (ATN 2026-12-08, R-162 (c)): the sky
                                                      // through the helper's own spatial merge reads up to 3 % dark beside taller faces (gq 58's T1
                                                      // before). ReSTIR GI in RTXDI's passes, the ReSTIR rows' defaults, drops the bit: its reservoirs
-                                                     // hold the sky, as RTXPT's (dlaa_helper/rt_gi_bridge.hlsli).
-                                                     | ((runtime.path_ambient_on && (runtime.settings.path_sky_apart || runtime.settings.reuse_balanced != 2))
+                                                     // hold the sky, as RTXPT's (dlaa_helper/rt_gi_bridge.hlsli). Nothing shared: no merge to keep it from.
+                                                     | ((runtime.path_ambient_on && (runtime.settings.path_sky_apart || (shares && runtime.settings.reuse_balanced != 2)))
                                                             ? dlaa_bridge::RT_PATH_SKY_APART : 0u)
                                                      // With the mode chosen also in its frames without Ray Reconstruction (new shared textures, an upscale
                                                      // that does not come): the picture does not change over to the learned light for them.

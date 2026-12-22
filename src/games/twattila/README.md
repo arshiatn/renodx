@@ -71,11 +71,17 @@
 - Processor cost: one frame in 64 walks the list of everything kept (about 0.3 ms in today's cities, about 2 ms at the most).
 - Needs the new helper; with an older one, long rows of equal pieces can still leave while the camera turns.
 
-## Dev, bounce light's check (2026-12-22; 64-bit; built only, not installed, not run in game)
+## Dev, bounce light in big battles (2026-12-22; 64-bit; built only, not installed, not run in game)
 
-- Changed: the **RT/PT** button sets **Balanced ReSTIR Light** to Ray Traced, as RTX Remix does at its High and Ultra
-  quality: bounce light right beside objects is no longer a little dark. In one heavy 4K test battle it took 1.01 ms
-  where Basic took 0.75 ms. Your saved choice stays: press RT/PT again, or pick it under Global Illumination's More Options.
+- Changed: with **Ray Reconstruction**, Path Tracing's bounce light no longer shares samples between pixels and frames, as in
+  NVIDIA's own path tracer (RTXPT): less noise, more of its light in big battles, less graphics memory. The ReSTIR rows
+  are greyed then. Everything below is for the other denoisers.
+- Fixed: Path Tracing's bounce light was too dark where most of it comes from a few bright places. Bright spots are now
+  held back only in the picture, as RTX Remix does it; before, their light was lost for good.
+- Changed: **Balanced ReSTIR Light** is Ray Traced by default, with Reset and with **RT/PT**, as RTX Remix at its High and
+  Ultra quality: bounce light right beside objects is no longer a little dark. In one heavy 4K test battle it took 1.01 ms
+  where Basic took 0.75 ms. A preset saved at Basic, the old default, takes it once; pick Basic again under Global
+  Illumination's More Options if you want it. Off stays.
 
 ## Dev, Ray Reconstruction on water (2026-12-22; built only, not installed, not run in game)
 

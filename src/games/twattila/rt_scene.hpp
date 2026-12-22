@@ -124,7 +124,7 @@ struct Sliders {
   float sharc_detail = 2.f;  // Radiance Cache Detail: SHaRC's scene scale 35, 40 or 50
   float reuse_lean = 1.f;
   float reuse_near = 1.f;
-  float reuse_balanced = 1.f;
+  float reuse_balanced = 2.f;
   float bounce_history = 0.f;  // Bounce History Check: 0 Default (RTXDI's form), 1 RTXDI, 2 kajiya
   float light_importance = 0.f;
   float light_steady = 0.f;
@@ -2547,6 +2547,11 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
       return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedAORange", value) && value != 6.f;
     });
   }
+  // 3: Balanced ReSTIR Light Ray Traced (R-2614): a preset saved at the old default Basic is cleared, Off and Ray Traced kept.
+  graphics_page::ClearSavedRows(3, {"RayTracedReuseBalanced"}, "RayTracingRowsRevision", [](const std::string& preset) {
+    float value = 0.f;
+    return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedReuseBalanced", value) && value != 1.f;
+  });
 #if defined(RENODX_TW_TRACED_GI_FORM)
   // Ray-Traced Light Bounce Range at NVIDIA's 1000 m: a preset saved at exactly the old default (and top) 50 m is cleared once,
   // another value kept. At 50 m the open sky would come in behind every ray's end, the game's ambient being out.
@@ -2561,6 +2566,12 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
   const auto nvidia_reach_read = [sliders, aa] {
     return sliders->denoiser != 0.f && sliders->ambient_quarter != 2.f && sliders->faster_ao == 0.f
            && !feature_settings::AaSettings(*aa).ray_reconstruction;
+  };
+  // The rows of ReSTIR GI's sharing: not read while Ray Reconstruction takes the bounce's own paths.
+  const auto samples_shared = [sliders, aa] {
+    if (!feature_settings::Upscaling(*aa) || sliders->light_bounce != 2.f) return false;
+    const Settings asked = SettingsOf(*sliders, *aa, 1.f);
+    return internal::SharesSamples(asked, asked.ray_reconstruction, asked.unified);
   };
   // Turned on: the Light Bounce (Lighting) on with them when it was off (they trace its light: without it they did
   // nothing, ATN 2026-10-28).
@@ -3220,9 +3231,9 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 1.f,
           .label = "Lean ReSTIR Reuse",
           .section = section,
-          .tooltip = "A faster ReSTIR GI for Path Tracing: the same look.",
+          .tooltip = "A faster ReSTIR GI for Path Tracing: the same look. Not used with Ray Reconstruction.",
           .labels = {"Off", "On"},
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
+          .is_enabled = samples_shared,
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedReuseNear",
@@ -3231,22 +3242,24 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = 1.f,
           .label = "Near ReSTIR Reuse",
           .section = section,
-          .tooltip = "A faster ReSTIR GI for Path Tracing: fewer, nearer neighbours share their light (also a little cleaner).",
+          .tooltip = "A faster ReSTIR GI for Path Tracing: fewer, nearer neighbours share their light (also a little cleaner).\n"
+                     "Not used with Ray Reconstruction.",
           .labels = {"Off", "On"},
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
+          .is_enabled = samples_shared,
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedReuseBalanced",
           .binding = &sliders->reuse_balanced,
           .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 1.f,
+          .default_value = 2.f,
           .label = "Balanced ReSTIR Light",
           .section = section,
           .tooltip = "How the bounce light shared between pixels is checked, as NVIDIA does it.\n"
+                     "Ray Traced: rays check each share (default).\n"
                      "Basic: faster, a little dark right beside objects.\n"
-                     "Ray Traced (RT/PT preset): rays check each share, so that light stays. Heavier.",
+                     "Not used with Ray Reconstruction.",
           .labels = {"Off", "Basic", "Ray Traced"},
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
+          .is_enabled = samples_shared,
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedBounceHistory",
@@ -3258,9 +3271,10 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .tooltip = "How bounce light reuses what it kept from past frames.\n"
                      "Default: NVIDIA's ReSTIR GI while Lean, Near and Balanced ReSTIR are on.\n"
                      "RTXDI: its history in every case, with no new check.\n"
-                     "kajiya: the earlier reuse, which checks its light again (only with Balanced ReSTIR Light on).",
+                     "kajiya: the earlier reuse, which checks its light again (only with Balanced ReSTIR Light on).\n"
+                     "Not used with Ray Reconstruction.",
           .labels = {"Default", "RTXDI", "kajiya"},
-          .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->light_bounce == 2.f; },
+          .is_enabled = samples_shared,
       },
       new renodx::utils::settings::Setting{
           .key = "RayTracedLightBounceRays",

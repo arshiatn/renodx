@@ -105,7 +105,29 @@ $mutants = @(
   @{ N = 41; Gate = 11; File = 'rt_scene.hpp'; What = 'NVIDIA Reach clickable at Half Resolution'; Anchor = '&& sliders->ambient_quarter != 2.f && '
      Edit = '&& (sliders->ambient_quarter != 2.f || tw_unified_mutant == 41) && ' },
   @{ N = 42; Gate = 11; File = 'rt_scene.hpp'; What = 'NVIDIA Reach clickable with Faster AO'; Anchor = 'sliders->faster_ao == 0.f'
-     Edit = '(sliders->faster_ao == 0.f || tw_unified_mutant == 42)' }
+     Edit = '(sliders->faster_ao == 0.f || tw_unified_mutant == 42)' },
+  @{ N = 43; Gate = 12; File = 'rt_core.hpp'; What = 'the samples shared under Ray Reconstruction'; Anchor = '(shares ? dlaa_bridge::RT_PATH_REUSE : 0u)'
+     Edit = '((shares || tw_unified_mutant == 43) ? dlaa_bridge::RT_PATH_REUSE : 0u)' },
+  @{ N = 44; Gate = 12; File = 'rt_core.hpp'; What = 'nothing shared without Ray Reconstruction'
+     Anchor = 'return !reconstructed || unified || settings.lights_in_bounce || settings.light_ratio || (settings.reflections && settings.reflection_reuse);'
+     Edit = 'return (!reconstructed && tw_unified_mutant != 44) || (unified && tw_unified_mutant != 45) || (settings.lights_in_bounce && tw_unified_mutant != 46) || (settings.light_ratio && tw_unified_mutant != 47) || ((settings.reflections || tw_unified_mutant == 49) && settings.reflection_reuse && tw_unified_mutant != 48);' },
+  # 45 to 49: their edit is mutant 44's line.
+  @{ N = 45; Gate = 12; File = 'rt_core.hpp'; What = 'ReSTIR PT without its reuse'; Anchor = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {'
+     Edit = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {' },
+  @{ N = 46; Gate = 12; File = 'rt_core.hpp'; What = 'the torches in the bounce without the shared samples'; Anchor = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {'
+     Edit = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {' },
+  @{ N = 47; Gate = 12; File = 'rt_core.hpp'; What = 'the torches'' shadows without them'; Anchor = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {'
+     Edit = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {' },
+  @{ N = 48; Gate = 12; File = 'rt_core.hpp'; What = 'the reflections without them'; Anchor = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {'
+     Edit = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {' },
+  @{ N = 49; Gate = 12; File = 'rt_core.hpp'; What = 'shared for reflections that are off'; Anchor = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {'
+     Edit = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {' },
+  @{ N = 50; Gate = 12; File = 'rt_core.hpp'; What = 'the sky kept apart from samples nobody shares'; Anchor = '(shares && runtime.settings.reuse_balanced != 2)'
+     Edit = '((shares || tw_unified_mutant == 50) && runtime.settings.reuse_balanced != 2)' },
+  @{ N = 51; Gate = 12; File = 'rt_core.hpp'; What = 'a set''s first frame shares'; Anchor = 'SharesSamples(runtime.settings, ReconstructionExpected(runtime.settings),'
+     Edit = 'SharesSamples(runtime.settings, (tw_unified_mutant == 51 ? dlaa_bridge::bridge.reconstructing : ReconstructionExpected(runtime.settings)),' },
+  @{ N = 52; Gate = 9; File = 'rt_scene.hpp'; What = 'the sharing''s rows clickable under Ray Reconstruction'; Anchor = 'SharesSamples(asked, asked.ray_reconstruction, asked.unified)'
+     Edit = 'SharesSamples(asked, asked.ray_reconstruction && tw_unified_mutant != 52, asked.unified)' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {

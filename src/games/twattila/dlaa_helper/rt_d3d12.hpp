@@ -7172,6 +7172,9 @@ class RtScene12 {
             // (rt_path.hlsli REUSE_SUSPECTS; the tests pipelines' choice stays the environment's). Tied to the bias mode:
             // [OURS: no measurement; R-1847's PIC-REF picks].
             .reuse_tests = reuse_tests | (history_rtxdi ? REUSE_TEST_NO_VALIDATE : 0u)
+                           // A texel's own paths under Ray Reconstruction (nothing shared, RTXPT's form there): their light whole, also
+                           // from right beside their start (no ContactShade, as RTXPT and rt_gi_bridge.hlsli; R-2614 measured this form).
+                           | ((path_traced && !reuse && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? REUSE_TEST_NO_CONTACT : 0u)
                            | ((balanced && keep_light && !history_kajiya) ? REUSE_TEST_VALIDATE_KEEP_LIGHT : 0u),
             // SHaRC's scene scale, a runtime constant as RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.cpp:262]: Radiance
             // Cache Detail's (bridge v34's rt_sharc_scene_scale; 0 from older addons and the harness: RT_SHARC_SCENE_SCALE),
@@ -7497,12 +7500,19 @@ class RtScene12 {
                               && !compatible && !history_kajiya && carried_mode == 0 && !unified_gi && !probe_frame && !gi_swapped && !reuse_suspects && keep_light
                               && (reuse_tests & GI_OTHER_TESTS) == 0 && EnsureGi(list, gi_layout, std::max(shared.rt_bounce_scale, 1u), frame);
         // RENODX_TW_TEST_GI_OFF=<bits> (recorder / reference builds, tests only): parts of that form left out: 1 the history,
-        // 2 the boiling filter, 4 the spatial neighbours, 8 the final visibility ray, 16 the final MIS, 32 the permutation.
+        // 2 the bright spots' filter, 4 the spatial neighbours, 8 the final visibility ray, 16 the final MIS, 32 the permutation;
+        // 64 RTXPT's boiling filter (0.35, on the kept samples) for the filter of the shown light, 128 the own path's sample for it
+        // (a CONTROL_GI_FRESH build alone).
 #if defined(RENODX_RECORDER) || defined(RENODX_REFERENCE)
         static const uint32_t gi_off = [] {
           std::array<wchar_t, 16> value = {};
           GetEnvironmentVariableW(L"RENODX_TW_TEST_GI_OFF", value.data(), static_cast<DWORD>(value.size()));
-          return static_cast<uint32_t>(std::wcstoul(value.data(), nullptr, 10));
+          const auto bits = static_cast<uint32_t>(std::wcstoul(value.data(), nullptr, 10));
+#if defined(CONTROL_GI_FRESH)
+          return bits;
+#else
+          return bits & ~128u;  // that arm's shader is not in this build: the default, not a form without any filter
+#endif
         }();
 #else
         constexpr uint32_t gi_off = 0;
@@ -8183,7 +8193,11 @@ class RtScene12 {
         ProfileStamp(list, slot_index, 1);
         if (gi_rtxdi) {
           // RTXPT's settings [REF Rtxpt\RTXDI\RtxdiApplicationSettings.cpp:80-112], each one set here, whatever the library's own
-          // defaults; the spatial radius, 32 render pixels, in bounce texels.
+          // defaults; the spatial radius, 32 render pixels, in bounce texels. Not its boiling filter: that empties a bright sample's
+          // reservoir, and its light is lost for every later frame and neighbour. RTX Remix's filters the shown light (rt_gi_final.hlsl).
+          // Ray Traced is RTXDI 3.2's own ray-traced bias correction. [OURS beside Remix's filter: Remix weighs the neighbours in pairs with
+          // a ray and asks none for the history (RTXDI's remix branch, ResamplingFunctions.slangh:1199-1345, :1405-1660). Both keep the
+          // light, this one is the noisier: a sample last frame's pixel could not see can show at up to 11 times its light (R-2614).]
           const RTXDI_GIBiasCorrectionMode bias_correction = (gi_raytraced ? RTXDI_GIBiasCorrectionMode::Raytraced : RTXDI_GIBiasCorrectionMode::Basic);
           rtxdi::ReSTIRGIContext gi({.RenderWidth = shared.rt_bounce_width, .RenderHeight = shared.rt_bounce_height});
           gi.SetFrameIndex(frame);
@@ -8202,7 +8216,14 @@ class RtScene12 {
                                              .biasCorrectionMode = bias_correction});
           const RTXDI_GIBufferIndices indices = gi.GetBufferIndices();
           uint32_t roles = ((NEIGHBOR_OFFSETS - 1) << 16) | (((gi_off & 8u) == 0) ? GI_FINAL_VISIBILITY : 0u) | (((gi_off & 16u) == 0) ? GI_FINAL_MIS : 0u)
-                           | ((gi_motion != nullptr && bounce_motion_views_[0] == gi_motion) ? GI_OBJECT_MOTION : 0u);
+                           | ((gi_motion != nullptr && bounce_motion_views_[0] == gi_motion) ? GI_OBJECT_MOTION : 0u)
+                           | (((gi_off & (2u | 64u | 128u)) == 0) ? GI_FILTER_SHOWN : 0u)
+                           | (((requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? GI_FILTER_RECONSTRUCTED : 0u);
+#if defined(CONTROL_GI_FRESH)
+          if ((gi_off & 128u) != 0) {
+            roles |= GI_FILTER_FRESH;
+          }
+#endif
           for (const auto& [index, role] : {std::pair{indices.temporalResamplingInputBufferIndex, GI_TEMPORAL_INPUT},
                                             std::pair{indices.temporalResamplingOutputBufferIndex, GI_TEMPORAL_OUTPUT},
                                             std::pair{indices.spatialResamplingInputBufferIndex, GI_SPATIAL_INPUT},
@@ -8214,7 +8235,7 @@ class RtScene12 {
                                   .spatial = gi.GetSpatialResamplingParameters(),
                                   .block_row_pitch = gi_layout.reservoirBlockRowPitch,
                                   .array_pitch = gi_layout.reservoirArrayPitch,
-                                  .boil_strength = ((gi_off & 2u) == 0) ? 0.35f : 0.f,
+                                  .boil_strength = ((gi_off & 64u) != 0) ? 0.35f : 0.f,
                                   .roles = roles};
           list->SetComputeRoot32BitConstants(ROOT_BOUNCE, sizeof(gi_pass) / sizeof(uint32_t), &gi_pass, 0);
           const ComPtr<ID3D12PipelineState>& gi_temporal = (gi_raytraced ? gi_temporal_raytraced_pipeline_ : gi_temporal_pipeline_);
@@ -9544,7 +9565,7 @@ class RtScene12 {
     uint32_t previous_square_root = 0;  // RT_PATH_COLOR_SQUARE_ROOT
     uint32_t previous_positions_slice = 0;  // kept_positions_' slice with last frame's
     uint32_t lights_in_bounce = 0;  // rt_camera.hlsli LIGHTS_*: the mode (RT_PATH_LIGHTS_IN_BOUNCE 1, with RT_PATH_LIGHT_RATIO 3), the ratio's set and validity
-    uint32_t reuse_tests = 0;  // REUSE_TEST_* (tests, and RT_PATH_REUSE_BALANCED's kept light; 0: none)
+    uint32_t reuse_tests = 0;  // REUSE_TEST_* (tests; RT_PATH_REUSE_BALANCED's kept light; no ContactShade where Ray Reconstruction takes the own paths)
     float sharc_scene_scale = 0.f;  // rt_camera.hlsli: SHaRC's (rt_sharc.hlsli), a paths request's
     // SHaRC's other numbers (rt_camera.hlsli): RTX Remix's [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:94-140, .cpp:163],
     // its read gate too (cone 0; RTXPT's is 3.5 [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:60], an arm). RENODX_TW_SHARC_NUMBERS over them.
