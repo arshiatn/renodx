@@ -1,5 +1,23 @@
 # Total War: PHARAOH DYNASTIES (RenoDX HDR, ATN)
 
+### Parked fixes (2026-12-22; built only, not run in game)
+
+- Fixed: **VFX Brightness and Fire Brightness** work on every build of the lit particles and of the point and spot lights
+  (10 and 52: MSAA, no shadows, every effects and shadow quality), not only on the ones the usual settings draw. The rest
+  of each shader is the game's own (`vfx_brightness.hpp`; at 1 nothing is changed).
+- Fixed: **Fog Strength** above 1 keeps the fog's own colour: thick fog no longer grows brighter than the fog itself.
+- Fixed: **Fog Shadows (Experimental)** works at every in-game shadow quality, also with shadows off. The low-spec fog keeps
+  the game's own; the log says so once.
+- Fixed: **the in-game FXAA keeps HDR** (it clipped the picture at SDR white).
+- Fixed: **the detail sliders** no longer drift: a few of the game's values were scaled by two sliders at once.
+- Fixed: **Ray Reconstruction's surface guides** in the form NVIDIA's guide asks for (the sky's too).
+- Fixed: the unit indicators' brightness (scaled as light, as Troy's), the menu's backdrop, and lens flare in Rendering Mode
+  SDR. Rendering Mode SDR shows the game's own bloom.
+- Fixed: **Gamut Compression** (V31) blends between 0 and 1 instead of switching on.
+- Changed: **Sharpening** starts at 0, and Reset sets 0: the game itself has none. 1 is light, as before. A saved value stays.
+- Changed: **the RT/PT preset** turns on what Attila's does, Smoke Shadows and Sprite Soldier Shadows with it.
+- More failures are said in ReShade's log (a shader or buffer that could not be made; the game's own draw is used then).
+
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
 - New: **Ray-Traced AO Rate** has a third value, **Half Resolution (NVIDIA)** (`RayTracedAOQuarter` 2): NVIDIA's
@@ -166,7 +184,7 @@ Send `ReShade.log`, `renodx-tw-dlaa64.log` and `ReShade.ini` after each.
    (battle): flicker, brightness against the game's, sun glints.
 3. Specular Occlusion on and off on the water.
 4. Smoke Shadows on and off in the burning siege: smoke shadows the ground; fire glow and dust don't.
-5. RT/PT turns Water Reflections and Specular Occlusion on: keep that or leave them off? Smoke Shadows stays off.
+5. RT/PT turns Water Reflections and Specular Occlusion on: keep that or leave them off? Smoke Shadows is on with it since 2026-12-22.
 6. Coloured Shadows (Bend) under cloth: tinted, not bent.
 7. GT-VBAO at DLSS Ultra Performance, campaign and battle: AO over the whole view, no rectangle in the top left; blurred as
    at 100%.
@@ -1089,7 +1107,7 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twpharaohdynast
   `screen_space_environment_occlusion_step_count` 16, pushed to the SSR shader every frame +0x30d4fdf),
   Contact Shadow Quality (4x: `screen_space_shadows_step_count` 16).
 - Sharpening: PHARAOH has no sharpening setting (g_sharpening_strength 0). `sharpening.hlsli`: RenoDX's own
-  (0.10, Troy's) x the slider (0-4) in HDR, in ps40_sharpen and in ps40_chromatic_aberration (the game may
+  (0.10, Troy's) x the slider (0-4, default 0 since 2026-12-22) in HDR, in ps40_sharpen and in ps40_chromatic_aberration (the game may
   draw that pass instead).
 
 Verify: Advanced "Engine values found: 17 of 17"; each slider in a battle.
