@@ -1610,6 +1610,7 @@
 - [x] 12-22 22:4x: R-2797: design ready: proven from 48 saved frames with and 48 without rays (grass +3.39 ms); every grass triangle goes in twice, NVIDIA's forest sample traces one for both faces. Step 1 each triangle once (about -1.7 ms), step 2 the helper makes the blades itself as in NVIDIA's vk_animated_clusters (3.4 to about 0.3 ms); all gains are estimates; two readers next. Owner: coord.
 - [x] 12-22 22:4x: R-2509: the exact picture learns grass (41fa49958): its card test passes at 4K, the player's shaders are byte for byte the same; the plays with recordings are still open. Owner: coord.
 - [x] 12-22 22:5x: R-2797: step 1 uses meshoptimizer 1.3's duplicate filter (MIT) with fully sorted corners; NVIDIA's advice = one triangle for both sides (design.md section 11) Owner: coord.
+- [x] 12-22 22:5x:  Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
