@@ -20,6 +20,8 @@
 #include <string>
 #include <vector>
 
+#include "rt_nrd_pair.h"
+
 // NVIDIA's NRD (NVIDIA RTX SDKs License, github.com/NVIDIA-RTX/NRD: v4.18.1, 5a28bc7, its DXIL shaders in a static library;
 // build.ps1 adds it when build\downloads\nrd holds it, built by its comment there; without it, the built-in denoisers).
 #if __has_include(<NRD.h>)
@@ -522,19 +524,28 @@ class Nrd12 {
     list->ResourceBarrier(1, &uav_barrier);
   }
 
-  // The finishing pass of the pair (rt_nrd_finish.hlsl NRD_FINISH_PAIR; REBLUR_DIFFUSE_SPECULAR) over the last Run's rect: t0 / t1
-  // this object's two outputs (`denoised` off: its packed inputs, a frame NRD did not run), t2 its IN_VIEWZ, t3
-  // `light_surface` (RGBA32_UINT) and t4 `positions` (as `positions_view` says), both readable now; u0 `bounce`
-  // (R16G16B16A16_FLOAT) and u1 `light` (as `light_format`), UAVs now. `flags`: rt_nrd_pair.hlsli PAIR_*. `strength` above 0:
-  // at 0 no light gets through the bounce, so the caller leaves PAIR_PATHS out and the torches come finished in `light`.
-  void FinishPair(ID3D12GraphicsCommandList* list, bool denoised, ID3D12Resource* light_surface, ID3D12Resource* positions,
+  // The finishing pass of the pair (rt_nrd_finish.hlsl NRD_FINISH_PAIR; REBLUR_DIFFUSE_SPECULAR), width x height: t0 / t1 this
+  // object's two outputs (`denoised` off, or a Run that refused: its packed inputs), t2 its IN_VIEWZ, t3 `light_surface`
+  // (RGBA32_UINT) and t4 `positions` (as `positions_view` says), both readable now; u0 `bounce` (R16G16B16A16_FLOAT) and u1
+  // `light` (as `light_format`), UAVs now; null for what `flags` leave out. `ran`: this frame's Run on `list` returned true; if
+  // not, this pass sets the heap, the root signature and `slot`'s first table, which Run sets only when it goes through. `flags`:
+  // rt_nrd_pair.h PAIR_*. `strength`: read with PAIR_PATHS alone, above 0 then (at 0 no light gets through the bounce: the
+  // caller leaves PAIR_PATHS out and the torches come finished in `light`).
+  void FinishPair(ID3D12GraphicsCommandList* list, UINT slot, bool ran, bool denoised, ID3D12Resource* light_surface, ID3D12Resource* positions,
                   const D3D12_SHADER_RESOURCE_VIEW_DESC& positions_view, ID3D12Resource* bounce, ID3D12Resource* light, DXGI_FORMAT light_format,
                   uint32_t width, uint32_t height, float strength, uint32_t flags) {
-    assert(srv_count_ >= 5 && uav_count_ >= 2 && strength > 0.f);
+    assert(srv_count_ >= 5 && uav_count_ >= 2 && ((flags & PAIR_PATHS) == 0 || strength > 0.f));
+    if (!ran) {
+      slot_ = slot;
+      next_table_ = 0;
+      ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
+      list->SetDescriptorHeaps(1, heaps);
+      list->SetComputeRootSignature(root_.Get());
+    }
     const UINT table = TableStart();
     std::vector<D3D12_RESOURCE_BARRIER> barriers;
-    Shown(&own_[denoised ? nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST : nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST], table, 0, &barriers);
-    Shown(&own_[denoised ? nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST : nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST], table, 1, &barriers);
+    Shown(&own_[(ran && denoised) ? nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST : nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST], table, 0, &barriers);
+    Shown(&own_[(ran && denoised) ? nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST : nrd::ResourceType::IN_SPEC_RADIANCE_HITDIST], table, 1, &barriers);
     Shown(&own_[nrd::ResourceType::IN_VIEWZ], table, 2, &barriers);
     const D3D12_SHADER_RESOURCE_VIEW_DESC surface_view = {.Format = DXGI_FORMAT_R32G32B32A32_UINT,
                                                           .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
@@ -551,7 +562,7 @@ class Nrd12 {
       std::array<uint32_t, 2> size;
       float one_over_strength;
       uint32_t flags;
-    } pair = {.size = {width, height}, .one_over_strength = 1.f / strength, .flags = flags};
+    } pair = {.size = {width, height}, .one_over_strength = (strength > 0.f) ? 1.f / strength : 0.f, .flags = flags};
     const uint64_t offset = uint64_t{table / (srv_count_ + uav_count_)} * constants_size_;
     std::memcpy(constants_data_ + offset, &pair, sizeof(pair));
     list->SetComputeRootConstantBufferView(0, constants_->GetGPUVirtualAddress() + offset);

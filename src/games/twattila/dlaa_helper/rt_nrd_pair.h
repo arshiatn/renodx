@@ -4,16 +4,31 @@
  */
 
 // What the pair of NVIDIA's NRD holds this frame (R-2412: the torches and the paths in one REBLUR_DIFFUSE_SPECULAR), its
-// front's and finish's flags (rt_nrd_front.hlsl NRD_FRONT_PAIR, rt_nrd_finish.hlsl NRD_FINISH_PAIR; rt_d3d12.hpp sends them).
-#ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_NRD_PAIR_HLSLI_
-#define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_NRD_PAIR_HLSLI_
+// front's and finish's flags: the one list rt_nrd_front.hlsl (NRD_FRONT_PAIR), rt_nrd_finish.hlsl (NRD_FINISH_PAIR) and
+// nrd_d3d12.hpp include (C++: twattila::dlaa_helper's constants).
+#ifndef SRC_GAMES_TWATTILA_DLAA_HELPER_RT_NRD_PAIR_H_
+#define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_NRD_PAIR_H_
 
-static const uint PAIR_TORCHES = 1u;       // the torches wrote their raw pair this frame
-static const uint PAIR_PATHS = 2u;         // the bounce holds this frame's paths at the render size
-static const uint PAIR_PATHS_SHINE = 4u;   // the paths' shine is in the raw pair's second texture
-static const uint PAIR_GUIDES = 8u;        // the guides hold this frame's normals and roughness
-static const uint PAIR_ADD = 16u;          // the paths are added to the torches; off: the matte light is the paths' alone [NV: isFirstPass]
-static const uint PAIR_PACK = 32u;         // NRD's packing, its view depth and normal; off: plain light and metres
-static const uint PAIR_R11G11B10 = 64u;    // the finish: the addon's light texture is R11G11B10, else R16G16B16A16
+#if defined(__cplusplus)
+#include <cstdint>
 
-#endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_NRD_PAIR_HLSLI_
+namespace twattila::dlaa_helper {
+#define NRD_PAIR_BIT inline constexpr uint32_t
+#else
+#define NRD_PAIR_BIT static const uint
+#endif
+
+NRD_PAIR_BIT PAIR_TORCHES = 1u;       // the torches wrote their raw pair this frame
+NRD_PAIR_BIT PAIR_PATHS = 2u;         // the bounce holds this frame's paths at the render size
+NRD_PAIR_BIT PAIR_PATHS_SHINE = 4u;   // the paths' shine is in the raw pair's second texture
+NRD_PAIR_BIT PAIR_GUIDES = 8u;        // the guides hold this frame's normals and roughness
+NRD_PAIR_BIT PAIR_ADD = 16u;          // the paths are added to the torches; off: the paths' light alone, matte and shine [NV: isFirstPass]
+NRD_PAIR_BIT PAIR_PACK = 32u;         // NRD's packing, its view depth and normal; off: plain light and metres
+NRD_PAIR_BIT PAIR_R11G11B10 = 64u;    // the finish: the addon's light texture is R11G11B10, else R16G16B16A16
+
+#undef NRD_PAIR_BIT
+#if defined(__cplusplus)
+}  // namespace twattila::dlaa_helper
+#endif
+
+#endif  // SRC_GAMES_TWATTILA_DLAA_HELPER_RT_NRD_PAIR_H_

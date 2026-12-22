@@ -190,7 +190,7 @@ $text = [IO.File]::ReadAllText($header).Replace("`r`n", "`n")
 # The test over `source` as the header, as `name`.exe.
 function Build-Header([string]$source, [string]$name) {
   [IO.File]::WriteAllText((Join-Path $testBuild 'nrd_d3d12.hpp'), $source)
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /Od /MT /DNOMINMAX -I $testBuild -I (Split-Path $PSScriptRoot) "-imsvc$Nrd" "$PSScriptRoot\tests.cpp" "/Fe:$name.exe" /link d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /Od /MT /DNOMINMAX -I $testBuild -I (Split-Path $header) -I (Split-Path $PSScriptRoot) "-imsvc$Nrd" "$PSScriptRoot\tests.cpp" "/Fe:$name.exe" /link d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib
   if ($LASTEXITCODE -ne 0) { throw 'NRD settings test compile failed' }
 }
 

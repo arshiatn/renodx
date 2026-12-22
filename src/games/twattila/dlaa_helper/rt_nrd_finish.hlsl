@@ -23,10 +23,10 @@ Texture2D<float4> denoised : register(t0);
 #if defined(NRD_FINISH_PAIR)
 #define TW_POINT_LIGHT_PARTS
 #include "./rt_di_store.hlsli"
-#include "./rt_nrd_pair.hlsli"
+#include "./rt_nrd_pair.h"
 Texture2D<float4> denoised_shine : register(t1);
 Texture2D<float> view_z : register(t2);
-Texture2D<uint4> light_surface : register(t3);  // this frame's with PAIR_TORCHES alone, else not read
+Texture2D<uint4> light_surface : register(t3);  // this frame's: read with PAIR_TORCHES or PAIR_PATHS_SHINE
 Texture2D<float4> positions : register(t4);     // w the distance from the camera
 RWTexture2D<float4> bounce : register(u0);
 RWTexture2D<float4> torch_light : register(u1);  // the addon's rt_di_light[0]
@@ -57,8 +57,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     torch_light[id.xy] = float4(DiRounded(DiKept(light), (pair_flags & PAIR_R11G11B10) != 0u), 0.f);
   }
   if ((pair_flags & PAIR_PATHS) != 0u) {
-    // The w: the texel's distance from the camera, 0 where no path was traced; the composite leaves such a texel out, and
-    // the torches' matte light with it, so with torches it gets the pixel's.
+    // [OURS] The w: the texel's distance from the camera, 0 where no path was traced or the pixel has no base colour; the
+    // composite leaves such a texel out, and the torches' matte light with it, so with torches it gets the pixel's.
     const float before = bounce[id.xy].w;
     bounce[id.xy] = float4(matte * one_over_strength, (before == 0.f && (pair_flags & PAIR_TORCHES) != 0u) ? positions[id.xy].w : before);
   }

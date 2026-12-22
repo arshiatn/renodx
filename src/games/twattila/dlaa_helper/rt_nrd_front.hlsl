@@ -40,11 +40,11 @@ static const uint PATH_AO_SIGNAL = 256u;  // rt_trace.cs_6_5.hlsl's: it wrote th
 #elif defined(NRD_FRONT_REFLECT) || defined(NRD_FRONT_REFLECT_OCCLUSION)
 bool GuidesHeld() { return true; }  // a reflections request always has them
 #elif defined(NRD_FRONT_PAIR)
-#include "./rt_nrd_pair.hlsli"
+#include "./rt_nrd_pair.h"
 cbuffer Pair : register(b2) {  // behind the request's own words (rt_d3d12.hpp)
   uint pair_width : packoffset(c4.x);
   uint pair_height : packoffset(c4.y);
-  float pair_strength : packoffset(c4.z);  // the Light Bounce's Strength, on the paths alone
+  float pair_strength : packoffset(c4.z);  // the Light Bounce's Strength, on the paths alone [OURS: the finish takes it out again, so NRD weighs the light the picture gets]
   uint pair_flags : packoffset(c4.w);      // PAIR_*
 };
 bool GuidesHeld() { return (pair_flags & PAIR_GUIDES) != 0u; }
@@ -150,25 +150,29 @@ void main(uint3 id : SV_DispatchThreadID) {
     pair_out_specular[pixel] = 0.f;
     return;
   }
-  const float4 torch = ((pair_flags & (PAIR_TORCHES | PAIR_ADD)) == (PAIR_TORCHES | PAIR_ADD)) ? pair_diffuse[pixel] : 0.f;
-  const float4 shine = ((pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) != 0u) ? pair_specular[pixel] : 0.f;
+  const bool added = ((pair_flags & (PAIR_TORCHES | PAIR_ADD)) == (PAIR_TORCHES | PAIR_ADD));  // [NV: ShadingHelpers.hlsli:141-156]
+  const float4 torch = added ? pair_diffuse[pixel] : 0.f;
+  const float4 shine = (added || (pair_flags & PAIR_PATHS_SHINE) != 0u) ? pair_specular[pixel] : 0.f;
   float4 paths = 0.f;
   if ((pair_flags & PAIR_PATHS) != 0u) {
     paths = float4(bounce[pixel].rgb * pair_strength, hit_distance[pixel]);
-    // One bad path must not take the torches' light with it (REBLUR's own guard takes the whole pixel).
+    // One bad path must not take the torches' light with it: REBLUR's own guard takes the whole pixel [NV: FullSample
+    // PT/FinalShading.hlsl:40-47, before it adds; there each channel by itself].
     if (!all(isfinite(paths.rgb))) paths.rgb = 0.f;
     if (!isfinite(paths.w)) paths.w = 0.f;
   }
   const float3 matte = paths.rgb + torch.rgb;
   if (!pack) {  // plain light and metres [NV: ShadingHelpers.hlsli:201-204, enableDenoiserInputPacking off]
-    pair_out_diffuse[pixel] = float4(matte, paths.w);
+    pair_out_diffuse[pixel] = float4(matte, (paths.w > 0.f) ? paths.w : torch.w);  // one unknown: the other's (:148)
     pair_out_specular[pixel] = shine;
     return;
   }
   const float depth = dot(float4(position.xyz, 1.f), view_projection[3]);  // "linear view space Z", as the fronts below
   const float3 guide = GuidesHeld() ? guide_normals[pixel].xyz : 0.f;
-  // Without guides 1: the slot reads 0 then, a mirror's.
-  const float roughness = GuidesHeld() ? saturate(guide_roughness[pixel]) : 1.f;
+  // Never under the lobes' narrowest: the guide's 0 marks a mirror for the reflections' rays, a torch's highlight there has the
+  // game's width, as NRD_FRONT_REFLECT hands it [NV: ShadingHelpers.hlsli:195, the roughness the light was shaded with].
+  // Without guides 1: the slot reads 0 then.
+  const float roughness = GuidesHeld() ? max(saturate(guide_roughness[pixel]), sqrt(LEAST_REFLECT_ALPHA)) : 1.f;
   view_z[pixel] = depth;
   normal_roughness[pixel] = NRD_FrontEnd_PackNormalAndRoughness((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position), roughness, 0.f);
   // The matte light's distance: the two mixed by the torch's share of the light, at most half [NV: NRD README.md:850-857

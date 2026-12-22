@@ -74,7 +74,11 @@ $mutants = @(
   @('PAIR.both_four.matte', 'paths.rgb + torch.rgb;', 'paths.rgb + torch.rgb * pair_strength;'),  # F6
   @('PAIR.both.matte', 'REBLUR_FrontEnd_PackRadianceAndNormHitDist(matte, hit, true)', 'REBLUR_FrontEnd_PackRadianceAndNormHitDist(paths.rgb, hit, true) + float4(torch.rgb, 0.f)'),  # F7
   @('PAIR.both.shine_distance', 'paths.w : shine.w, depth, roughness)', 'paths.w : shine.w, depth, 1.f)'),  # F8
-  @('PAIR.no_guides.roughness', 'GuidesHeld() ? saturate(guide_roughness[pixel]) : 1.f', 'saturate(guide_roughness[pixel])'),  # F21
+  @('PAIR.no_guides.roughness', 'GuidesHeld() ? max(saturate(guide_roughness[pixel]), sqrt(LEAST_REFLECT_ALPHA)) : 1.f', 'max(saturate(guide_roughness[pixel]), sqrt(LEAST_REFLECT_ALPHA))'),  # F21
+  @('PAIR.both.roughness', 'max(saturate(guide_roughness[pixel]), sqrt(LEAST_REFLECT_ALPHA))', 'saturate(guide_roughness[pixel])'),
+  @('PAIR.torches_no_pack.matte_distance', '(paths.w > 0.f) ? paths.w : torch.w', 'paths.w'),
+  @('PAIR.no_add.shine', '(added || (pair_flags & PAIR_PATHS_SHINE) != 0u)', '((pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) != 0u)'),
+  @('PAIR.rect.matte', 'id.x >= pair_width || id.y >= pair_height', 'id.x >= pair_height || id.y >= pair_height'),
   @('PAIR.both.matte_distance', '(torch_hit == 0.f) ? paths_hit : ((paths_hit == 0.f) ? torch_hit : lerp(paths_hit, torch_hit, share))', 'lerp(paths_hit, torch_hit, share)'),  # F22
   @('PAIR.both.matte', '    if (!all(isfinite(paths.rgb))) paths.rgb = 0.f;', ''),
   @('PAIR.no_pack.matte_distance', '    if (!isfinite(paths.w)) paths.w = 0.f;', ''),
@@ -91,6 +95,7 @@ $mutants = @(
   @('PAIR_FINISH.both.bounce_w', '(before == 0.f && (pair_flags & PAIR_TORCHES) != 0u) ? positions[id.xy].w : before', 'before', 'rt_nrd_finish.hlsl'),
   @('PAIR_FINISH.both.torch_light', 'if ((pair_flags & PAIR_PATHS) == 0u) light +=', 'light +=', 'rt_nrd_finish.hlsl'),
   @('PAIR_FINISH.torches_r11g11b10.torch_light', '    if (torch_light_written) torch_light[id.xy] = 0.f;', '', 'rt_nrd_finish.hlsl'),
+  @('PAIR_FINISH.paths_shine_alone.torch_light', '(pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) != 0u', '(pair_flags & PAIR_TORCHES) != 0u', 'rt_nrd_finish.hlsl'),
   @('PAIR_FINISH.layout', "cbuffer Pair : register(b0, space1)", "cbuffer Pair : register(b0)", 'rt_nrd_finish.hlsl')
 )
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
