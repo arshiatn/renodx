@@ -1553,6 +1553,7 @@
 - [x] 12-22 19:5x: R-2689: Both design readers: go with fixes. The main draw's alpha test decides what is cut (NVIDIA's form), masks at 512 (about 25 MB instead of 650), a standing tree keeps its mask, micromaps on. After the shared cut-out fixes and R.U.S.E.'s fix round have merged. Owner: coord.
 - [x] 12-22 19:5x: R-2613: Ground at its drawn place in the rays, reader b: the code is right. The light cache was tested only with the camera moving forward; pulling back is the hard direction, 22 rows are ready (7 minutes). Owner: coord.
 - [x] 12-22 19:5x: R-2613: Both readers: the ground is at its drawn place (96 to 100 % of its pixels within 2 cm, before 1.5 to 4 %). AO got a little worse only where our own way finds a wrong direction between grass blades; NVIDIA's face normal (R-2725 step N) cures that, so both merge together. 22 rows for a camera pulling back come with it. Owner: coord.
+- [x] 12-22 19:5x: R-2756: Both design readers: go with fixes. Real light brings the whole torch list itself, follows only the setting (no flips when no torch is in view), keeps light from torches behind the camera. Default only after the torch list is proven at night with a moving camera; without Ray Reconstruction it waits for R-2412. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
