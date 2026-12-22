@@ -167,6 +167,7 @@ struct Bindings {
   float* rays_banner_light = nullptr;  // Every banner lets light through; null: no such row
   float* rays_branch_cut_outs = nullptr;  // Trunks and branches cut out in the rays as drawn; null: no such row
   float* rays_unseen_cut_outs = nullptr;  // Cut-out masks no trace has shown drawn (rt_core.hpp PixelMask::row); null: no such row
+  bool unseen_cut_outs_tested = false;  // true: on by default, not Experimental (a test ran its masks on the game's bytes)
   float* rays_untraced_casters = nullptr;  // Families drawn in no trace (rt_core.hpp SceneShader::held_row); null: no such row
   float* rays_start_past = nullptr;  // Rays start past what hides a pixel from the camera; null: no such row
   float* rays_faded_parts = nullptr;  // Instances the game fades out stay out of the rays (rt_core.hpp Host::faded_row); null: no such row
@@ -1229,8 +1230,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .key = "RayTracedCascadeUnitCutOuts",
           .binding = b.rays_cascade_unit_cut_outs,
           .value_type = SettingValueType::BOOLEAN,
-          .default_value = 0.f,
-          .label = "Cut-outs on Units Out of View (Experimental)",
+          .default_value = 1.f,
+          .label = "Cut-outs on Units Out of View",
           .section = section,
           .tooltip = "With Shadow Casters Out of View: units behind the camera cast with the holes the game cuts in them\n"
                      "(capes, feathers, manes), not as solid shapes.",
@@ -1280,8 +1281,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .key = "RayTracedUnseenCutOuts",
           .binding = b.rays_unseen_cut_outs,
           .value_type = SettingValueType::BOOLEAN,
-          .default_value = 0.f,
-          .label = "Cut-outs on More Models (Experimental)",
+          .default_value = (b.unseen_cut_outs_tested ? 1.f : 0.f),
+          .label = (b.unseen_cut_outs_tested ? "Cut-outs on More Models" : "Cut-outs on More Models (Experimental)"),
           .section = section,
           .tooltip = "Rays see more unit parts and props with the holes the game cuts in them.",
           .is_visible = more_rays,
