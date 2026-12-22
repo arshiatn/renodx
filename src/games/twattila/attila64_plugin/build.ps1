@@ -13,7 +13,8 @@
 # (-TestOut's control folder);
 # elf_sites_test, game_code_test, pose_multiply_test, perffix_blocks_test, fatigue_memo_test and the game-file parts of
 # battle_step_test, node_clears_test, soldier_pool_test, soldier_runs_test, particle_ahead_test (no DLL),
-# formation_sort_test, pack_rows_test and path_count_test with -Elf <the game's Linux executable>; without it, with a path that cannot be opened, or with
+# formation_sort_test, early_sort_test, pack_rows_test and path_count_test with -Elf <the game's Linux executable>;
+# without it, with a path that cannot be opened, or with
 # the game's address range taken, those are SKIPPED and say so in the last line); the exit code is the number of failures. -Bench has
 # game_code_test time its code instead of its long runs (every input of the half and of each of the sprite rows'
 # lanes, about 15 minutes on four threads) and soldier_pool_test time the game's allocator against the pool's
@@ -181,7 +182,8 @@ Set-Location $TestOut
 foreach ($name in @('patcher_test', 'tweaks_test', 'elf_sites_test', 'battle_core_test', 'model_lods_test',
                         'trampoline_test', 'game_code_test', 'los_lanes_test', 'pose_multiply_test', 'effect_guard_test', 'hand_over_test',
                         'list_warm_test', 'unit_copy_test', 'soldier_runs_test', 'sound_guard_test', 'light_id_test', 'soldier_id_test',
-                        'particle_ahead_test', 'formation_sort_test', 'pack_rows_test', 'path_count_test', 'battle_step_test',
+                        'particle_ahead_test', 'formation_sort_test', 'early_sort_test', 'pack_rows_test', 'path_count_test',
+                        'battle_step_test',
                         'node_clears_test',
                         'fatigue_memo_test', 'soldier_pool_test', 'perffix_blocks_test', 'failed_check_test')) {
   Remove-Item "$TestOut\$name.exe" -ErrorAction SilentlyContinue
@@ -327,6 +329,17 @@ if ($Elf) {
     if (-not $variant) { $elf_results += if ($LASTEXITCODE -eq 77) { 'formation_sort_test SKIPPED' } else { 'formation_sort_test ran' } }
   }
 } else { $elf_results += 'formation_sort_test SKIPPED' }
+# The early soldier sort on the game's own pass, node update, join, reset, free and sort, on made-up soldiers: the
+# hooks alone, then the DLL once per case of its key, its code checks and its hooks; the same 77.
+$early_skipped = $false
+foreach ($variant in @('', 'on', 'check', 'off', 'code', 'late', 'site', 'hook', 'row')) {
+  $early_arguments = @(if ($Elf) { $Elf })
+  if ($variant -and -not $Elf) { continue }
+  if ($variant) { $early_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
+  & "$TestOut\early_sort_test.exe" @early_arguments
+  if ($LASTEXITCODE -eq 77) { $early_skipped = $true } else { $failures += $LASTEXITCODE }
+}
+$elf_results += if ($early_skipped) { 'early_sort_test SKIPPED' } else { 'early_sort_test ran' }
 # The soldier pack against the game's own function on random soldiers (without the game file against a copy of its loop,
 # exit 77), then the DLL's start with the row's key, once per process: on without the node clears row and with it, the check mode,
 # without the game code row, a foreign byte in the game's record push, and the key at 0.

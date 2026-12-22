@@ -132,6 +132,7 @@ int wmain(int argc, wchar_t** argv) {
                                std::span<const battle_step::CodeRange>(node_clears::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(particle_ahead::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(formation_sort::CODE_RANGES),
+                               std::span<const battle_step::CodeRange>(early_sort::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(UNIT_COPY_CODE_RANGES),
                                std::span<const battle_step::CodeRange>(soldier_runs::CODE_RANGES)}) {
       for (const battle_step::CodeRange& range : ranges) {
@@ -921,6 +922,21 @@ int wmain(int argc, wchar_t** argv) {
                && word_at(0x30b6268 + 2) == particle_ahead::SCENE_NODE_COUNT
                && word_at(0x30b6252 + 3) == particle_ahead::SCENE_NODES && *at(0x34ace2e + 3) == EFFECT_TYPE_COUNT,
            "particles ahead: the count per type is the sum's own, and the live scene's list is where the hand-out reads it");
+    // What early_sort.hpp takes from it: the byte the scene's update tests (cmp byte [rbx + 0x2958], 0), the pass's test
+    // of the node count, the soldier list's start in the node's update (cmp byte [rbx + flag], 0; mov byte [rbx + flag],
+    // 1; mov rdi, [rbx + task]; xor esi, esi; the start), and the virtual that tells a mesh's kind in the sort.
+    Expect(word_at(0x30b5eb4 + 2) == early_sort::SCENE_REGISTER_AGAIN
+               && word_at(0x30b6238 + 2) == early_sort::SCENE_NODE_COUNT && word_at(0x30b6252 + 3) == early_sort::SCENE_NODES
+               && word_at(0x33f5b36 + 2) == early_sort::SOLDIER_LIST.flag && *at(0x33f5b36 + 6) == 0
+               && word_at(0x33f5b3f + 2) == early_sort::SOLDIER_LIST.flag && *at(0x33f5b3f + 6) == 1
+               && word_at(0x33f5b46 + 3) == early_sort::SOLDIER_LIST.group && *at(0x33f5b4d) == 0x31
+               && *at(0x33f5b4d + 1) == 0xf6 && calls(0x33f5b4f, early_sort::TASK_START)
+               && word_at(0x354fe5f + 2) == early_sort::MESH_PREPARE_SLOT * sizeof(void*),
+           "early soldier sort: the scene's fields and the soldier list's start are where the header has them");
+    for (const Site& site : {early_sort::UPDATE_SITE, early_sort::FREE_SITE}) {
+      Expect(std::memcmp(at(site.address - SITE_MARGIN), site.window.data(), site.length + (2 * SITE_MARGIN)) == 0,
+             "early soldier sort: a site's window is the file's");
+    }
     // cmp byte [rip + disp32], 0 at 0x32fba64, the sum's first test.
     Expect(*at(0x32fba64) == 0x80 && *at(0x32fba65) == 0x3d && *at(0x32fba6a) == 0
                && 0x32fba6b + static_cast<int32_t>(word_at(0x32fba66)) == PARTICLE_DEBUG_FLAG,

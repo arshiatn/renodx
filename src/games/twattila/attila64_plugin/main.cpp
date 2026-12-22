@@ -16,10 +16,11 @@
 // blocks of the game's soldier pool (soldier_pool.hpp), of its scenery pool (rigid_pool.hpp), of its vegetation pool
 // (vegetation_pool.hpp) and of its two detail pools (detail_pool.hpp; all on block_pool.hpp's kernel), sorts the
 // game's scenery draw lists with a sort of its own (list_sort.hpp), sorts a unit's men to their places
-// (formation_sort.hpp), and writes its own forms over the float-to-integer blocks PerfFix 7.7.1 placed (game_code.hpp,
-// perffix_module.hpp). A failed check of its own ends the game with a line in the loader's log and a small dump, never
-// with a window (failed_check.hpp). The loader loads it from its plugins folder, after its own patches and before any
-// game code runs; the add-on finds its block once ReShade loads it. Built by build.ps1.
+// (formation_sort.hpp), writes its own forms over the float-to-integer blocks PerfFix 7.7.1 placed (game_code.hpp,
+// perffix_module.hpp), and starts the soldier lists' sort before the scene's update (early_sort.hpp). A failed check of
+// its own ends the game with a line in the loader's log and a small dump, never with a window (failed_check.hpp). The
+// loader loads it from its plugins folder, after its own patches and before any game code runs; the add-on finds its
+// block once ReShade loads it. Built by build.ps1.
 
 #include <windows.h>
 
@@ -49,6 +50,7 @@
 #include "block_pool.hpp"
 #include "cpu_isa.hpp"
 #include "detail_pool.hpp"
+#include "early_sort.hpp"
 #if !defined(CONTROL_CHECK_BOX)  // the control of tests\failed_check_test.cpp: the C library's own box and ends
 #include "failed_check.hpp"
 #endif
@@ -327,6 +329,9 @@ struct DetailPoolStart {
 };
 DetailPoolStart decal_dirt_pool_start;
 DetailPoolStart billboard_pool_start;
+// The early soldier sort's two sites as its hooks left them (early_sort.hpp), for the game-start compare.
+AppliedSite scene_update_site;
+AppliedSite node_free_site;
 
 // The engine rows (battle_step.hpp, hand_over.hpp): each with its switch in core_wanted, its lane of engine_status,
 // and the check of the game code its reasoning stands on, at init and again at the game's start.
@@ -1971,6 +1976,41 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                        reinterpret_cast<uintptr_t>(
                            &block_pool::TakeBatch<detail_pool::billboard::BLOCK_DATA, detail_pool::billboard::POOL>)},
             "", &billboard_pool_start.site, &detail_pool::billboard::way_back.original);
+  // The early soldier sort (early_sort.hpp), a piece of its own behind the node clears row, whose hook holds the entry
+  // of the list reset it counts on. Both hooks or nothing works: the free's first, so the lists' early start is never
+  // hooked without it, and either alone only passes on. The game's first start turns it on.
+  if (const int early_key = values_int(INI_EARLY_SOLDIER_SORT, EARLY_SOLDIER_SORT_DEFAULT); early_key == 0) {
+    loader->log("renodx_attila64: early soldier sort: off (key)");
+  } else if ((block.rows_applied & RowBit(ROW_NODE_CLEARS)) == 0) {
+    loader->log("renodx_attila64: early soldier sort: off (node clears row out)");
+  } else {
+    early_sort::state.loader = loader;
+    Refusal refusal = CheckSite(early_sort::FREE_SITE, FOREIGN).refusal;
+    if (refusal == REFUSAL_NONE) {
+      refusal = CheckSite(early_sort::UPDATE_SITE, FOREIGN).refusal;
+    }
+    if (refusal == REFUSAL_NONE && !early_sort::CheckGameCode(*loader)) {
+      refusal = REFUSAL_DIFFERS;
+    }
+    if (refusal == REFUSAL_NONE) {
+      refusal = apply_hook(early_sort::FREE_SITE, reinterpret_cast<void*>(&early_sort::NodeFreeEntry), &node_free_site);
+      early_sort::state.node_free = reinterpret_cast<early_sort::NodeFreeFn>(node_free_site.original);
+    }
+    if (refusal == REFUSAL_NONE) {
+      refusal =
+          apply_hook(early_sort::UPDATE_SITE, reinterpret_cast<void*>(&early_sort::SceneUpdateEntry), &scene_update_site);
+      early_sort::state.scene_update = reinterpret_cast<early_sort::SceneUpdateFn>(scene_update_site.original);
+    }
+    if (refusal != REFUSAL_NONE) {
+      loader->log("renodx_attila64: early soldier sort: not used (%s)", REFUSAL_WORDS[refusal]);
+    } else {
+      loader->log("renodx_attila64: early soldier sort: sites %#x, %#x: applied", early_sort::UPDATE_SITE.address,
+                  early_sort::FREE_SITE.address);
+      early_sort::state.wanted.store(
+          ((early_key == EARLY_SOLDIER_SORT_CHECK) ? early_sort::MODE_CHECK : early_sort::MODE_ON),
+          std::memory_order_relaxed);
+    }
+  }
   // The soldier runs row: the block for its copies of the game's two loops, which the game's first start fills
   // (soldier_runs.hpp PlaceCopies). Its code is checked there alone: both other parties that write into the two loops do
   // so after this init. Here, before the memo's step, because nothing may take code memory behind that one.
@@ -3001,6 +3041,21 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
       && formation_sort::CheckGameCode(*loader)) {
     formation_sort::state.on = true;
     loader->log("renodx_attila64: formation sort: on%s", (formation_sort::state.check ? ", each sort checked" : ""));
+  }
+  // The early soldier sort by the same rule, at the first start only: its own two sites, the list reset's (the node
+  // clears row's), and the game's code after the loader's late writes.
+  if (const early_sort::Mode mode = early_sort::state.wanted.exchange(early_sort::MODE_OFF, std::memory_order_relaxed);
+      mode != early_sort::MODE_OFF) {
+    if (!SiteUnchanged(early_sort::UPDATE_SITE, scene_update_site)
+        || !SiteUnchanged(early_sort::FREE_SITE, node_free_site)
+        || (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_NODE_CLEARS)) != 0) {
+      loader->log("renodx_attila64: early soldier sort: off (site changed after we patched it)");
+    } else if (early_sort::CheckGameCode(*loader)) {
+      loader->log((mode == early_sort::MODE_ON)
+                      ? "renodx_attila64: early soldier sort: on"
+                      : "renodx_attila64: early soldier sort: check only (the game starts the sort, both places counted)");
+      early_sort::state.mode.store(mode, std::memory_order_release);
+    }
   }
   // The unit copy row by the same rule, at the first start only (it takes init's result; a later start changes
   // nothing, so a copy a check has ended stays off): neither its own site nor the list warm row's, whose hook holds

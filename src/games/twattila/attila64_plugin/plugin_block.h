@@ -666,6 +666,13 @@ inline constexpr int PARALLEL_NODE_CLEARS_DEFAULT = 1;
 inline constexpr wchar_t INI_PACK_ROWS[] = L"PackRows";
 inline constexpr int PACK_ROWS_DEFAULT = 0;
 inline constexpr int PACK_ROWS_CHECK = 2;
+// Early Soldier Sort for the next start, a whole number (ProfileInt): 0, or no key, leaves its two hooks out, so the
+// game starts the soldier lists' sort where it always did; 2 is the check mode (nothing starts early, the soldiers in
+// the lists are counted at both places; a test's, never a player's); any other number starts it before the scene's
+// update (early_sort.hpp). Off until its in-game run has passed. The add-on writes 0 or 1.
+inline constexpr wchar_t INI_EARLY_SOLDIER_SORT[] = L"EarlySoldierSort";
+inline constexpr int EARLY_SOLDIER_SORT_DEFAULT = 0;
+inline constexpr int EARLY_SOLDIER_SORT_CHECK = 2;
 // List Warm for the next start, a whole number (ProfileInt): 0 prefetches nothing in the list warm row's hook (the row
 // is still checked, and in when its checks pass), any other number, or no key, prefetches while Soldier Runs is off (its
 // marks load the same data). The add-on writes 0 or 1.
