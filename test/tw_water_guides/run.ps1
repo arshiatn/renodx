@@ -1,4 +1,4 @@
-# What Ray Reconstruction gets for Attila's water (R-2405, R-2420; tests.cpp: its bars B1-B17 and must-fail arms M1-M15).
+# What Ray Reconstruction gets for Attila's water (R-2405, R-2420; tests.cpp: its bars B1-B17 and must-fail arms M1-M18).
 # Builds tests.cpp twice: against this tree, and against -Base (the src folders of 215aaff25: git archive of
 # src\games\twattila, src\utils, src\shaders, src\mods) for "off" mode alone, whose digests (the denoiser over 4 frames,
 # both marches, no Ray Reconstruction) must be equal.

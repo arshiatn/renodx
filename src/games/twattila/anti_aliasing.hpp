@@ -3314,10 +3314,10 @@ inline void KeepWaterBed(ID3D11DeviceContext* native, UINT depth_slot, UINT refr
   }
 }
 
-// The game's reflection pass is about to draw: the depth it reads (Runtime::pass_depth), for Ray Reconstruction's guides.
+// The game's reflection pass is about to draw: the depth it reads (Runtime::pass_depth), for Ray Reconstruction's guides alone.
 inline void KeepReflectionDepth(ID3D11ShaderResourceView* depth) {
   const std::unique_lock lock(internal::runtime.mutex);
-  if (internal::runtime.settings.late_guides) {
+  if (internal::runtime.settings.late_guides && internal::runtime.settings.ray_reconstruction) {
     internal::runtime.pass_depth = depth;
   }
 }

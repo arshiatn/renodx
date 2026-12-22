@@ -31,7 +31,8 @@
 // B9 B6 with the game's own water shaders: the bed's share is what their light changes by with the bed's colour; the share
 //    spans < 0.1 to > 0.6; the draws' constants are overwritten after them. addon.cpp's table against their bindings.
 // B10 what is drawn after the reflection pass: a matte surface of its own and no hit distance, at every pixel.
-// B11 B6 at DLSS 50 %. B12 Faded with a moving camera: B6 with the fade's formula.
+// B11 B6 at DLSS 50 %. B11b (12-22) the same with waves of 0.1 and the refraction as it is drawn there, whole, its alpha 1 in the
+//    view's left half and 0 in the right: B16's bar, the bend at alpha 1 >= 2 pixels (median). B12 Faded with a moving camera: B6 with the fade's formula.
 // B13 rays on armour and the march on water in one pass (through rt_scene's hooks; full and half size): no armour pixel
 //    whose nearest texel is the rays' loses their distance. B14 the game's compute stage is put back.
 // B15 the write into the shared target waits for the helper's reads, and only a pass that marched does.
@@ -44,7 +45,8 @@
 // bias term (B2, B2b), M3 no half-weight rule (B4), M4 late_guides off (B6), M5 keep_rays ignored (B7), M6 the pass's scale
 // ignored (B5, B5b), M7 a colour line changed in ssr01 (B8), M8 0.02 at a river (B9), M9 the bed left out (B9), M10 no
 // Fresnel in its share (B9), M11 what was drawn since left out (B10), M12 the rays' texels left out (B13), M13 a texel's
-// depth of pixel 2t + 1, which an RTX 5090 does not read (B13), M14 the bed at the pixel itself, M15 without the alpha (B16).
+// depth of pixel 2t + 1, which an RTX 5090 does not read (B13), M14 the bed at the pixel itself, M15 without the alpha (B16),
+// M16 the alpha read where the picture would stand in a texture of the screen's size (B11b).
 // TW_WATER_GUIDES_HELD (run.ps1): the tree has the shared hunks; without them B3 and the frame's bars are SKIPPED.
 // tests.exe <repo root> <base csos' folder> <the game's shaders' .cso folder> [time <rounds> | frame]   |   tests.exe off
 // time: no bar, the GPU time of the three passes this adds, with water in view and without (run.ps1 -Time, alone on the GPU). frame: the frame's bars alone (B6, B9-B12, B14, B15, the hooks' B13).
@@ -262,7 +264,7 @@ Vec PixelRay(double x, double y, UINT width, UINT height) {
   return Add(Add(FORWARD, RIGHT, view_x), UP, view_y);  // view z 1
 }
 
-Scene MakeScene(UINT width, UINT height, uint32_t water_reflectance = 5u) {
+Scene MakeScene(UINT width, UINT height, uint32_t water_reflectance = 5u, double wave_height = 0.02) {
   Scene scene = {.width = width, .height = height};
   scene.kind.resize(size_t{W} * H, SKY);
   scene.view_depth.resize(size_t{W} * H, 0.);
@@ -282,7 +284,7 @@ Scene MakeScene(UINT width, UINT height, uint32_t water_reflectance = 5u) {
       const double sea = (ray[1] < 0.) ? (-EYE[1] / ray[1]) : 1e30;
       if (sea < t && sea < 3000.) {
         const Vec point = Add(EYE, ray, sea);
-        const Vec wave = Normal({0.02 * std::sin(point[0] * 1.3 + point[2] * 0.4), 1., 0.02 * std::cos(point[2] * 0.9 - point[0] * 0.3)});
+        const Vec wave = Normal({wave_height * std::sin(point[0] * 1.3 + point[2] * 0.4), 1., wave_height * std::cos(point[2] * 0.9 - point[0] * 0.3)});
         scene.kind[at] = WATER;
         scene.view_depth[at] = sea;
         scene.normal[at] = Pack(wave[0] * 0.5 + 0.5, wave[1] * 0.5 + 0.5, wave[2] * 0.5 + 0.5, 31. / 255.);
@@ -1359,6 +1361,8 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
   const Scene half_scene = MakeScene(W / 2, H / 2, 38);
   FrameScene full = MakeFrameScene(scene);
   FrameScene half = MakeFrameScene(half_scene);
+  const Scene wavy_scene = MakeScene(W / 2, H / 2, 38, 0.1);  // B11b's: the bed bent by pixels
+  FrameScene wavy = MakeFrameScene(wavy_scene);
   const auto ssr01 = PixelShader(__0x47D75349.data(), __0x47D75349.size());
 
   // The game's G-buffer: the bed's copied in before the sun light draw, the water after it; its copy of the depth, made
@@ -1373,7 +1377,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
   const auto fill = [&](const std::array<ComPtr<ID3D11Texture2D>, 4>& from) {
     for (size_t index = 0; index < 4; ++index) context->CopyResource(gbuffer[index].Get(), from[index].Get());
   };
-  for (Pass* pass : {&full.pass, &half.pass}) {
+  for (Pass* pass : {&full.pass, &half.pass, &wavy.pass}) {
     for (size_t index = 0; index < 3; ++index) pass->views[index] = ViewOf(gbuffer[index].Get());
     pass->views[3] = depth_copy_view;
     pass->views[8] = ViewOf(gbuffer[3].Get(), DXGI_FORMAT_X24_TYPELESS_G8_UINT);
@@ -2010,7 +2014,7 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
       late_mutant("bed_place += world_normal.xz", "bed_place += 0.f * world_normal.xz");
       frame(drawn);
       report("M14 the bed at the pixel itself (B16)", judge(read_guides(), by_game), true, text, true);
-      late_mutant("water_refraction.SampleLevel(linear_clamp, bed_place, 0.f).a", "1.f");
+      late_mutant("water_refraction.SampleLevel(linear_clamp, uv, 0.f).a", "1.f");
       frame(drawn);
       report("M15 without the refraction's alpha (B16)", judge(read_guides(), by_game), true, text, true);
       runtime.objects.rr_late_guides = late_shader;
@@ -2051,6 +2055,50 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
   // B11: below 100 %.
   frame({.settings = settings, .scaled = true});
   report("B11 DLSS 50 %", judge(read_guides(), {.scene = &half_scene}), finite_hits() > 10000, std::format("hit distances finite at {} pixels", finite_hits()), false);
+  {
+    // The refraction as it is drawn below 100 %: its whole texture holds the view. Alpha 1 in the view's left half, 0 in the right.
+    std::vector<uint32_t> picture(size_t{W / 2} * (H / 2));
+    for (size_t at = 0; at < picture.size(); ++at) picture[at] = at % (W / 2) < W / 4 ? white : (white & 0xFFFFFFu);
+    const auto picture_view = ViewOf(Texture(W / 2, H / 2, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, picture.data()).Get());
+    std::vector<std::array<float, 2>> places(size_t{W} * H);
+    std::vector<uint8_t> edge(size_t{W} * H, 0);
+    std::vector<float> bends;
+    for (UINT y = 0; y < H / 2; ++y) {
+      for (UINT x = 0; x < W / 2; ++x) {
+        const size_t at = size_t{y} * W + x;
+        places[at] = {static_cast<float>(x), static_cast<float>(y)};
+        edge[at] = std::abs(static_cast<int>(x) - static_cast<int>(W / 4)) < 4 ? 1 : 0;
+        if (wavy_scene.kind[at] != WATER || x >= W / 4) continue;
+        const uint32_t packed = wavy_scene.normal[at];
+        const Vec normal = Normal({(packed & 255u) / 255. * 2. - 1., ((packed >> 8) & 255u) / 255. * 2. - 1., ((packed >> 16) & 255u) / 255. * 2. - 1.});
+        const double bed_z = 1. / (1. - (wavy_scene.bed_depth_stencil[at] & 0xFFFFFFu) / 16777215.);
+        const double water_z = 1. / (1. - (wavy_scene.depth_stencil[at] & 0xFFFFFFu) / 16777215.);
+        const auto place = river_place(x, y, normal, -PixelRay(x + 0.5, y + 0.5, W / 2, H / 2)[1] * (bed_z - water_z), 1.);
+        places[at] = {static_cast<float>(place[0]), static_cast<float>(place[1])};
+        bends.push_back(static_cast<float>(std::hypot(place[0] - x, place[1] - y)));
+      }
+    }
+    std::ranges::sort(bends);
+    const Options drawn = {.settings = settings, .water = [&] {
+      const std::array<ID3D11Buffer*, 3> buffers = {nullptr, nullptr, lighting.Get()};
+      context->PSSetShaderResources(2, 1, picture_view.GetAddressOf());
+      context->PSSetShaderResources(3, 1, depth_copy_view.GetAddressOf());
+      context->PSSetConstantBuffers(0, 3, buffers.data());
+      on_water_bed(RIVER);
+      context->ClearState();
+      fill(half.water);
+    }, .scaled = true};
+    const Expected expected = {.scene = &wavy_scene, .places = &places, .left_out = &edge};
+    const std::string text = std::format("bent by {:.2f} pixels (median, alpha 1)", bends[bends.size() / 2]);
+    std::swap(half, wavy);
+    frame(drawn);
+    report("B11b DLSS 50 %, the refraction drawn whole, its alpha 1 left and 0 right", judge(read_guides(), expected), bends[bends.size() / 2] >= 2.f, text, false);
+    late_mutant("SampleLevel(linear_clamp, uv, 0.f).a", "SampleLevel(linear_clamp, bed_place, 0.f).a");
+    frame(drawn);
+    report("M16 the refraction's alpha read at the pixel's share of its texture (B11b)", judge(read_guides(), expected), true, text, true);
+    runtime.objects.rr_late_guides = late_shader;
+    std::swap(half, wavy);
+  }
 
   // B12: the camera moved 5 cm to the side since the last frame.
   {
@@ -2146,6 +2194,9 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
     frame({.settings = dlss});
     Bar(read_guides() == before && hit_distances == given && evaluations == asked + 1 && !runtime.objects.water_bed.textures[0].texture, false,
         "B8 without Ray Reconstruction: no guide written, no hit distance given, no copy of the bed kept");
+    size_t views_kept = 0;
+    frame({.settings = dlss, .middle = [&] { views_kept = (runtime.pass_depth ? 1 : 0) + (runtime.water_refraction ? 1 : 0); }});
+    Bar(views_kept == 0, false, std::format("B8 without Ray Reconstruction: {} views of the game's held after the reflection pass", views_kept));
     const size_t finite = finite_hits();
     frame({.settings = dlss});
     Bar(!ssr::internal::runtime.objects.hit_rtv || ssr::internal::runtime.hit_distance_frame != ssr::internal::runtime.frame, false,

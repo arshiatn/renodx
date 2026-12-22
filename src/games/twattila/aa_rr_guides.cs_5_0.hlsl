@@ -212,7 +212,8 @@ void main(uint3 id : SV_DispatchThreadID)
   if ((g_late_layers & LATE_BED) != 0u && under < 1.f) {
     float bend;
     bed_weight = (saturate(dot(BedShare(uv, depth, under, colour.a, n_dot_v, bend), 1.f / 3.f)) * 0.2f + 0.01f) / 0.27f;
-    bed_place += world_normal.xz * (bend * water_refraction.SampleLevel(linear_clamp, bed_place, 0.f).a);
+    // Its picture fills its texture at every render size (view_share.hpp draws it whole), so the view's own coordinates.
+    bed_place += world_normal.xz * (bend * water_refraction.SampleLevel(linear_clamp, uv, 0.f).a);
     bed_place = clamp(bed_place, 0.5f / size, (1.f / g_inverse_render_size - 0.5f) / size);
   }
   diffuse_albedo[id.xy] = float4(bed_weight * bed_diffuse_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, 1.f);
