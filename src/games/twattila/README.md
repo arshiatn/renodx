@@ -55,6 +55,14 @@
   memory comes back after 10 s. Ray tracing is still made again for a battle after more than 10 s in the menus.
 - Changed: right after DLSS is turned on, and on the first start after a new driver, a battle shows the game's own picture until it is ready.
 
+## Dev, the game's own mid tones (2026-12-22; built only, not installed, not run in game)
+
+- New: **Game's Own Mid Tones (Experimental)** (HDR & Effects, Extra (Experimental); off by default, no restart; the HDR
+  Rendering Modes only). Mid tones up to about half of white get the game's contrast curve and colour matrix; without it
+  they are up to 18 % too dark or 13 % too bright in some weathers. White walls, snow and bright sky move by at most about
+  10 % in the game's normal weathers; sun and fire stay.
+  Reset and the presets turn it off. Uses Musa's C-infinity roll-off. Test: `test/tw_mid_tones`.
+
 ## Dev, rarer objects in the rays (2026-12-22; 64-bit; built only, not installed, not run in game)
 
 - Changed: **Rarer Objects in the Rays (Experimental)** is on by default: moving ropes and objects the game tessellates cast

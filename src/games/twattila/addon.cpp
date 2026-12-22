@@ -231,6 +231,7 @@ void ApplyHDRPreset(
       {"sky_smooth", 0.f},
       {"sky_smooth_strength", 1.f},
       {"fog_strength", 1.f},
+      {"game_mid_tones", 0.f},
   };
   const auto v35 = twattila::psycho35::Defaults(HUE_CLIP_DEFAULT);
   values.insert(values.end(), v35.begin(), v35.end());
@@ -758,6 +759,18 @@ void BuildRuntimeData() {
                    "Only with Video AutoHDR above 0.",
         .labels = {"Off", "On"},
         .is_enabled = [] { return IsHDRMode() && IsHdrOutput() && shader_injection.video_autohdr > 0.f; },
+    },
+    new renodx::utils::settings::Setting{
+        .key = "game_mid_tones",
+        .binding = &shader_injection.game_mid_tones,
+        .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+        .default_value = 0.f,
+        .label = "Game's Own Mid Tones (Experimental)",
+        .section = "Extra (Experimental)",
+        .tooltip = "Keeps the game's own contrast and colors in mid tones; without it they are a little off in some weathers.\n"
+                   "White walls, snow and bright sky can get a little darker or brighter. The sun and fire stay the same.",
+        .labels = {"Off", "On"},
+        .is_enabled = IsHDRMode,
     },
     // Auto Exposure //////////////////////////////////////////////////////////////////////////////////////
     new renodx::utils::settings::Setting{
