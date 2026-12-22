@@ -5,13 +5,23 @@
 - Ray-traced AO now fully replaces the game's. Flat far soldiers and trees cast ray-traced shadows by default.
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
   Textures and NVIDIA Reflex on, Balanced ReSTIR Light Basic, Ray-Traced AO Range 50 m (was 6 m), Ray-Traced Light
-  Bounce Range 1000 m (was 50 m), Water Caustics 0.5 (was 1), Ray-Traced Shadow Softness.
+  Bounce Range 1000 m (was 50 m; 64-bit), Water Caustics 0.5 (was 1), Ray-Traced Shadow Softness.
   Set them again if you liked yours better (NVIDIA Reflex On + Boost too).
 - Changed: Ray Reconstruction's presets D and E are gone; a setting saved at one of them moves to NVIDIA's default.
 - Changed: **Torch and Fire Light / Shadows from Path Tracing** show greyed until Global Illumination is Path-Traced
   (ReSTIR GI): they need it. The Light row also stays grey while Path-Traced Torch Light is on (64-bit).
-- Changed: Reset and a first start give the traced Light Bounce Rays 1, Range 1000 m, Resolution Full and Path Tracing
-  Bounces 1.
+- Changed: Reset and a first start give the traced Light Bounce Rays 1, Range 1000 m (32-bit: 50 m), Resolution Full and
+  Path Tracing Bounces 1.
+- New (64-bit): **Ray-Traced AO Darkens** (Ambient Occlusion's **Darkens**). NVIDIA's, the default: only light from the sky and
+  light that bounced gets darker. Game's Look: torch light and reflections too, as before. Reflections on the game's lowest
+  shader level keep the game's look.
+- Changed (64-bit): with Half Resolution (NVIDIA) the game's blurs no longer soften the ray-traced ambient occlusion again.
+- Fixed: a new building or tree could keep the ray-traced shadow of one that was gone. Torches no longer blink, or light
+  twice, for a frame when a trace is late.
+- Fixed (64-bit): parts of soldiers could leave the ray tracing at the edge of Units Ray Tracing Range; the sun's disc is now
+  smoothed like the rest.
+- Fixed (64-bit): with DLSS, FSR or XeSS below 100%, the fog of war, the depth blur and heat haze no longer read past the
+  picture's right and bottom edge.
 - Fixed: **Gamma Correction** on an SDR monitor shows the gamma 2.2 look in every Rendering Mode. Its dark tones came out too
   light there.
 - Needs Windows 10 (version 1607) or newer; DLSS Frame Generation needs Windows 10 version 2004 or newer.
