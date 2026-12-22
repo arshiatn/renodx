@@ -462,6 +462,22 @@ The startup audio-setting worker is now cancelled and waited for through its act
 
 Build: `cmake --build --preset clang-x64-release --target renodx-twwarhammer.addon64`.
 
+## Parked fixes (2026-12-22; built only, not run in game)
+
+- The ground in the ray-traced scene lies where the drawn one does (it was up to 9 cm too high: a black circle under the
+  camera, ground shadows that changed while moving).
+- Below 100% render scale: unit markers and routing flags are hidden by hills and walls at the right places; Torch and Fire
+  Shadows light the right places.
+- New: **Dead Unit Detail Distance** (where dead soldiers turn into flat sprites; twwarhammer2/dead_units.hpp) and two presets,
+  **With my 4x / 8x unit sizes** and **With vanilla unit sizes** (Attila's values).
+- Ray Reconstruction's guides as NVIDIA's guide asks: the sky's, water's and the roughness.
+- Three More Tests rows that changed the same engine values as Graphics sliders are gone (the values drifted every frame).
+- PsychoV31's Gamut Compression works between 0 and 1; Video Dithering does nothing at Output SDR.
+- A new player starts in HDR (PsychoV35), as Reset; Highlight Hue Shift starts at 1.
+- One tone mapper read the bloom blocky in HDR (t09).
+- Check in game: below 100% unit markers behind a hill; Dead Unit Detail at 0.10x after a fight (ReShade.log: "dead units
+  patched").
+
 ## v37 (2026-11-12, PsychoV35 round; built only, not run in game)
 
 - **HDR (PsychoV35)** (Rendering Mode 3): Musa's custom PsychoV35 (`twattila/psycho_test35.hlsli`, shared with Attila and WH3) with its own sliders (`v35_*`) and **Hue Clip Emulation** (`twattila/psycho35.hlsli`, `psycho35_settings.hpp`). Hue Clip Emulation (0 - 100, default 40) Attila's engine (`AttilaEngineHueClip`, the bloom already in the scene, no highlight limit); default 40 = Attila's (part 4). Reset and Recommended in PsychoV35 (no Extended mode here).
@@ -662,7 +678,7 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twwarhammer.add
   their filtered average). The older pcf / gather 4.1 / software variants read a resolved shadow buffer: not
   patched.
 - Graphics 2 of 2: the executable is protected (its code cannot be read), so names and types come from Pharaoh's code, the ones its exe holds:
-  Attila's 16 and 421 More Tests (unsure; a name the game lacks shows as not found). At-start tests as
+  Attila's 16 and 107 More Tests (unsure; a name the game lacks shows as not found). At-start tests as
   Attila. Engine value lookup is one pass for all names (a search per name took minutes with 1000+). engine_values.txt lists them.
 - Bloom less blocky (Rome II's fix): the high passes average every source pixel a bloom texel covers (twattila/bloom_high_pass.hlsli; stock:
   one tap) and the bloom is read with a cubic B-spline over 4 x 4 texels (the tone mappers; stock: one bilinear tap).

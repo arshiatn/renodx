@@ -434,6 +434,22 @@ The startup audio-setting worker is now cancelled and waited for through its act
 
 Build: `cmake --build --preset clang-x64-release --target renodx-twwarhammer2.addon64`.
 
+## Parked fixes (2026-12-22; built only, not run in game)
+
+- The ground in the ray-traced scene lies where the drawn one does (it was up to 9 cm too high: a black circle under the
+  camera, ground shadows that changed while moving).
+- Below 100% render scale: unit markers and routing flags are hidden by hills and walls at the right places; Torch and Fire
+  Shadows light the right places.
+- New: **Dead Unit Detail Distance** (where dead soldiers turn into flat sprites; twwarhammer2/dead_units.hpp) and two presets,
+  **With my 4x / 8x unit sizes** and **With vanilla unit sizes** (Attila's values).
+- Ray Reconstruction's guides as NVIDIA's guide asks: the sky's, water's and the roughness.
+- Three More Tests rows that changed the same engine values as Graphics sliders are gone (the values drifted every frame).
+- PsychoV31's Gamut Compression works between 0 and 1; Video Dithering does nothing at Output SDR.
+- The Depth of Field slider also works on the four tone mappers with the game's own blur in them.
+- Under GT-VBAO the game's unused depth pass is left out (0xF1CE6943 runs the game's own bytes otherwise).
+- Check in game: below 100% unit markers behind a hill; Dead Unit Detail at 0.10x after a fight (ReShade.log: "dead units
+  patched").
+
 ## v37 (2026-11-12, PsychoV35 round; built only, not run in game)
 
 - **HDR (PsychoV35)** (Rendering Mode 4): Musa's custom PsychoV35 (`twattila/psycho_test35.hlsli`, shared with Attila and WH3) with its own sliders (`v35_*`) and **Hue Clip Emulation** (`twattila/psycho35.hlsli`, `psycho35_settings.hpp`). Hue Clip Emulation (0 - 100, default 100) toward the stock Extended Reinhard on the luminance and its per-channel clip (WH3's form); default 100 (part 5's WH3 form, which gives WH3's own 1.00). Recommended in PsychoV35; Reset stays HDR (Extended).
