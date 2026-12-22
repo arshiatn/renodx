@@ -7,8 +7,11 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -17,7 +20,8 @@
 
 // DXBC (Shader Model 4 / 5 bytecode) for the shaders the addon patches as the game creates them
 // (screen_space_shadows.hpp's sun light, grass_fade.hpp's grass): the program's tokens out and back in; the
-// signatures' elements (ray tracing's scene shaders, rt_core.hpp); the in-draw object motion's targets
+// signatures' elements (ray tracing's scene shaders, rt_core.hpp); the resource definitions' names (rt_material.hpp); the
+// in-draw object motion's targets
 // (object_motion.hpp); WH3's velocity (twwarhammer3/object_motion.hpp).
 namespace twattila::dxbc {
 
@@ -38,7 +42,9 @@ constexpr uint32_t OP_ENDIF = 21;
 constexpr uint32_t OP_EQ = 24;
 constexpr uint32_t OP_FRC = 26;
 constexpr uint32_t OP_FTOU = 28;
+constexpr uint32_t OP_IADD = 30;
 constexpr uint32_t OP_IF = 31;
+constexpr uint32_t OP_IMUL = 38;
 constexpr uint32_t OP_ITOF = 43;
 constexpr uint32_t OP_LABEL = 44;
 constexpr uint32_t OP_LD = 45;
@@ -59,20 +65,36 @@ constexpr uint32_t OP_SAMPLE_C_LZ = 71;
 constexpr uint32_t OP_SAMPLE_L = 72;
 constexpr uint32_t OP_SAMPLE_D = 73;
 constexpr uint32_t OP_SAMPLE_B = 74;
+constexpr uint32_t OP_SINCOS = 77;
+constexpr uint32_t OP_UDIV = 78;
+constexpr uint32_t OP_UMUL = 81;
 constexpr uint32_t OP_UTOF = 86;
 constexpr uint32_t OP_DCL_RESOURCE = 88;
 constexpr uint32_t OP_DCL_CONSTANT_BUFFER = 89;
+constexpr uint32_t OP_DCL_SAMPLER = 90;
+constexpr uint32_t OP_DCL_GS_OUTPUT_PRIMITIVE_TOPOLOGY = 92;
+constexpr uint32_t OP_DCL_GS_INPUT_PRIMITIVE = 93;
+constexpr uint32_t OP_DCL_MAX_OUTPUT_VERTEX_COUNT = 94;
 constexpr uint32_t OP_DCL_INPUT = 95;
+constexpr uint32_t OP_DCL_INPUT_SGV = 96;
+constexpr uint32_t OP_DCL_INPUT_SIV = 97;
 constexpr uint32_t OP_DCL_INPUT_PS = 98;
+constexpr uint32_t OP_DCL_INPUT_PS_SGV = 99;
 constexpr uint32_t OP_DCL_INPUT_PS_SIV = 100;
 constexpr uint32_t OP_DCL_OUTPUT = 101;
+constexpr uint32_t OP_DCL_OUTPUT_SIV = 103;
 constexpr uint32_t OP_DCL_TEMPS = 104;
 constexpr uint32_t OP_DCL_INDEXABLE_TEMP = 105;
 constexpr uint32_t OP_DCL_GLOBAL_FLAGS = 106;
 constexpr uint32_t OP_GATHER4 = 109;
+constexpr uint32_t OP_EMIT_STREAM = 117;
 constexpr uint32_t OP_GATHER4_C = 126;
 constexpr uint32_t OP_GATHER4_PO = 127;
 constexpr uint32_t OP_GATHER4_PO_C = 128;
+constexpr uint32_t OP_UADDC = 132;
+constexpr uint32_t OP_USUBB = 133;
+constexpr uint32_t OP_SWAPC = 142;
+constexpr uint32_t OP_DCL_STREAM = 143;
 constexpr uint32_t OP_DCL_FUNCTION_BODY = 144;
 // The in-draw motion's targets (AddMotionTargets): the motion in render pixels, the surface's depth.
 constexpr uint32_t MOTION_TARGET = 6;
@@ -163,38 +185,148 @@ struct Program {
   size_t chunk = 0;               // the program's
 };
 
-inline Program Read(std::span<const uint8_t> code) {
+// A container's chunks, each whole; empty: not DXBC, or malformed.
+inline std::vector<uint32_t> ReadChunks(std::span<const uint8_t> code) {
   const auto read = [&](size_t at) {
     uint32_t value = 0;
     std::memcpy(&value, code.data() + at, 4);
     return value;
   };
-  Program program;
   if (code.size() < 32 || std::memcmp(code.data(), "DXBC", 4) != 0 || read(24) != code.size()) return {};
   // Each size against what is left, never as a sum (a malformed one would wrap it, 32-bit's size_t too).
   const uint32_t chunk_count = read(28);
   if (chunk_count > (code.size() - 32) / 4) return {};
-  program.offsets.resize(chunk_count);
-  program.chunk = chunk_count;
+  std::vector<uint32_t> offsets(chunk_count);
   for (uint32_t index = 0; index < chunk_count; ++index) {
-    program.offsets[index] = read(32 + 4 * size_t{index});
+    offsets[index] = read(32 + 4 * size_t{index});
     // Every chunk whole, not the program's alone: ReadElements and ReplaceChunks read the others by their sizes.
-    if (program.offsets[index] > code.size() - 8
-        || read(size_t{program.offsets[index]} + 4) > code.size() - 8 - program.offsets[index]) {
-      return {};
-    }
+    if (offsets[index] > code.size() - 8 || read(size_t{offsets[index]} + 4) > code.size() - 8 - offsets[index]) return {};
+  }
+  return offsets;
+}
+
+inline Program Read(std::span<const uint8_t> code) {
+  Program program = {.offsets = ReadChunks(code)};
+  program.chunk = program.offsets.size();
+  for (size_t index = 0; index < program.offsets.size(); ++index) {
     if (std::memcmp(code.data() + program.offsets[index], "SHDR", 4) == 0
         || std::memcmp(code.data() + program.offsets[index], "SHEX", 4) == 0) {
       program.chunk = index;
     }
   }
-  if (program.chunk == chunk_count) return {};
-  const uint32_t size = read(program.offsets[program.chunk] + 4);
+  if (program.chunk == program.offsets.size()) return {};
+  uint32_t size = 0;
+  std::memcpy(&size, code.data() + program.offsets[program.chunk] + 4, 4);
   if (size % 4 != 0) return {};
   program.tokens.resize(size / 4);
   std::memcpy(program.tokens.data(), code.data() + program.offsets[program.chunk] + 8, size);
   if (program.tokens.size() < 2 || program.tokens[1] != program.tokens.size()) return {};
   return program;
+}
+
+// A shader's resource definitions (its RDEF chunk): which slot each texture, sampler and constant buffer name is bound to,
+// and each constant's place. No constant's type is read.
+struct Reflection {
+  // D3D_SHADER_INPUT_TYPE, D3D_SHADER_VARIABLE_FLAGS.
+  static constexpr uint32_t KIND_CONSTANT_BUFFER = 0;
+  static constexpr uint32_t KIND_TEXTURE = 2;
+  static constexpr uint32_t VARIABLE_USED = 2;
+
+  struct Binding {
+    std::string_view name;
+    uint32_t kind = 0;
+    uint32_t dimension = 0;  // D3D_SRV_DIMENSION
+    uint32_t slot = 0;
+    uint32_t count = 0;
+  };
+  struct Variable {
+    std::string_view name;
+    uint32_t buffer = 0;  // buffers' index
+    uint32_t offset = 0;
+    uint32_t size = 0;
+    bool used = false;
+  };
+  struct ConstantBuffer {
+    std::string_view name;
+    uint32_t size = 0;
+  };
+  // The names point into the shader's code: they live as long as it does.
+  std::vector<Binding> bindings;
+  std::vector<ConstantBuffer> buffers;
+  std::vector<Variable> variables;
+
+  [[nodiscard]] const Binding* FindBinding(std::string_view name, uint32_t kind) const {
+    const auto found = std::ranges::find_if(bindings, [&](const Binding& binding) { return binding.kind == kind && binding.name == name; });
+    return (found != bindings.end() ? &*found : nullptr);
+  }
+};
+
+// `code`'s definitions; none: not DXBC, no RDEF (a stripped shader), or malformed. The layout is d3d11shader.h's structures
+// as fxc writes them: a header of 28 bytes (Shader Model 5.0's goes on with "RD11"), bindings of 32, constant buffers of
+// 24, constants of 24 (Shader Model 5.0: 40). Every offset counts from the chunk's data and is checked.
+inline std::optional<Reflection> ReadReflection(std::span<const uint8_t> code) {
+  const auto read = [](std::span<const uint8_t> data, size_t at) {
+    uint32_t value = 0;
+    std::memcpy(&value, data.data() + at, 4);
+    return value;
+  };
+  std::span<const uint8_t> data;
+  for (const uint32_t offset : ReadChunks(code)) {
+    if (std::memcmp(code.data() + offset, "RDEF", 4) == 0) data = code.subspan(size_t{offset} + 8, read(code, size_t{offset} + 4));
+  }
+  if (data.size() < 28) return {};
+  // `count` rows of `size` bytes at `offset`, all inside the chunk.
+  const auto fits = [&](uint32_t offset, uint32_t count, uint32_t size) {
+    return offset <= data.size() && count <= (data.size() - offset) / size;
+  };
+  bool names_whole = true;
+  const auto name_at = [&](uint32_t offset) -> std::string_view {
+    if (offset < data.size()) {
+      const auto* text = reinterpret_cast<const char*>(data.data() + offset);
+      const size_t length = strnlen(text, data.size() - offset);
+      if (length < data.size() - offset) return {text, length};
+    }
+    names_whole = false;
+    return {};
+  };
+  const uint32_t buffer_count = read(data, 0);
+  const uint32_t buffer_offset = read(data, 4);
+  const uint32_t binding_count = read(data, 8);
+  const uint32_t binding_offset = read(data, 12);
+  // Shader Model 5.1 has other rows; D3D11 has none of it.
+  const uint32_t version = read(data, 16) & 0xFFFF;
+  if (version > 0x0500 || !fits(buffer_offset, buffer_count, 24) || !fits(binding_offset, binding_count, 32)) return {};
+  const uint32_t variable_size = (version == 0x0500 ? 40 : 24);
+  Reflection reflection;
+  for (uint32_t index = 0; index < binding_count; ++index) {
+    const size_t at = binding_offset + (32 * size_t{index});
+    reflection.bindings.push_back({
+        .name = name_at(read(data, at)),
+        .kind = read(data, at + 4),
+        .dimension = read(data, at + 12),
+        .slot = read(data, at + 20),
+        .count = read(data, at + 24),
+    });
+  }
+  for (uint32_t index = 0; index < buffer_count; ++index) {
+    const size_t at = buffer_offset + (24 * size_t{index});
+    const uint32_t variable_count = read(data, at + 4);
+    const uint32_t variable_offset = read(data, at + 8);
+    if (!fits(variable_offset, variable_count, variable_size)) return {};
+    reflection.buffers.push_back({.name = name_at(read(data, at)), .size = read(data, at + 12)});
+    for (uint32_t variable = 0; variable < variable_count; ++variable) {
+      const size_t row = variable_offset + (variable_size * size_t{variable});
+      reflection.variables.push_back({
+          .name = name_at(read(data, row)),
+          .buffer = index,
+          .offset = read(data, row + 4),
+          .size = read(data, row + 8),
+          .used = (read(data, row + 12) & Reflection::VARIABLE_USED) != 0,
+      });
+    }
+  }
+  if (!names_whole) return {};
+  return reflection;
 }
 
 // An instruction's (or declaration's) length in tokens at `at`; 0: malformed.
@@ -356,8 +488,8 @@ inline size_t FindChunk(std::span<const uint8_t> code, const Program& program, c
   return static_cast<size_t>(found - program.offsets.begin());
 }
 
-// A signature chunk: the count and 8, the elements (24 bytes each), their names.
-inline bool ReadElements(std::span<const uint8_t> code, const Program& program, size_t chunk, std::vector<Element>* elements) {
+// A signature chunk: the count and 8, the elements (24 bytes each; `streams`: OSG5's, 28, each behind its stream's number), their names.
+inline bool ReadElements(std::span<const uint8_t> code, const Program& program, size_t chunk, std::vector<Element>* elements, bool streams = false) {
   const auto read = [&](size_t at) {
     uint32_t value = 0;
     std::memcpy(&value, code.data() + at, 4);
@@ -366,10 +498,11 @@ inline bool ReadElements(std::span<const uint8_t> code, const Program& program, 
   const size_t data = program.offsets[chunk] + 8;
   const size_t size = read(program.offsets[chunk] + 4);  // inside `code` (Read)
   if (size < 8) return false;
+  const size_t stream_bytes = (streams ? 4 : 0);
   const uint32_t count = read(data);
-  if (count > (size - 8) / 24) return false;
+  if (count > (size - 8) / (24 + stream_bytes)) return false;
   for (uint32_t element = 0; element < count; ++element) {
-    const size_t at = data + 8 + 24 * size_t{element};
+    const size_t at = data + 8 + ((24 + stream_bytes) * size_t{element}) + stream_bytes;
     const size_t name = read(at);
     if (name >= size) return false;
     const char* text = reinterpret_cast<const char*>(code.data() + data + name);
@@ -386,8 +519,9 @@ inline bool ReadElements(std::span<const uint8_t> code, const Program& program, 
   return true;
 }
 
-inline std::vector<uint8_t> WriteElements(const std::vector<Element>& elements) {
-  std::vector<uint8_t> data(8 + 24 * elements.size());
+inline std::vector<uint8_t> WriteElements(const std::vector<Element>& elements, bool streams = false) {
+  const size_t stream_bytes = (streams ? 4 : 0);  // stream 0
+  std::vector<uint8_t> data(8 + ((24 + stream_bytes) * elements.size()));
   const auto put = [&](size_t at, uint32_t value) { std::memcpy(data.data() + at, &value, 4); };
   put(0, static_cast<uint32_t>(elements.size()));
   put(4, 8);
@@ -400,7 +534,7 @@ inline std::vector<uint8_t> WriteElements(const std::vector<Element>& elements) 
       data.insert(data.end(), written.name.begin(), written.name.end());
       data.push_back(0);
     }
-    const size_t at = 8 + 24 * element;
+    const size_t at = 8 + ((24 + stream_bytes) * element) + stream_bytes;
     put(at, name->second);
     put(at + 4, written.index);
     put(at + 8, written.system_value);
@@ -413,47 +547,62 @@ inline std::vector<uint8_t> WriteElements(const std::vector<Element>& elements) 
   return data;
 }
 
-// The container again with `program`'s tokens and both signatures replaced, the rest as they were.
-inline std::vector<uint8_t> ReplaceChunks(std::span<const uint8_t> code, const Program& program, size_t input_chunk, size_t output_chunk,
-                                          const std::vector<Element>& inputs, const std::vector<Element>& outputs) {
-  const auto read = [&](size_t at) {
-    uint32_t value = 0;
-    std::memcpy(&value, code.data() + at, 4);
-    return value;
-  };
-  const std::vector<uint8_t> input_data = WriteElements(inputs);
-  const std::vector<uint8_t> output_data = WriteElements(outputs);
-  const std::span<const uint8_t> program_data(reinterpret_cast<const uint8_t*>(program.tokens.data()), program.tokens.size() * 4);
-  std::vector<std::span<const uint8_t>> chunks;
-  for (size_t index = 0; index < program.offsets.size(); ++index) {
-    if (index == input_chunk) {
-      chunks.emplace_back(input_data);
-    } else if (index == output_chunk) {
-      chunks.emplace_back(output_data);
-    } else if (index == program.chunk) {
-      chunks.emplace_back(program_data);
-    } else {
-      chunks.emplace_back(code.subspan(program.offsets[index] + 8, read(program.offsets[index] + 4)));
-    }
-  }
+// A chunk of a container: its tag and its bytes.
+struct Chunk {
+  std::string_view tag;
+  std::span<const uint8_t> data;
+};
+
+inline std::vector<uint8_t> WriteContainer(std::span<const Chunk> chunks) {
+  constexpr uint32_t CONTAINER_VERSION = 1;
   size_t size = 32 + 4 * chunks.size();
-  for (const auto& chunk : chunks) size += 8 + chunk.size();
-  std::vector<uint8_t> patched(size);
-  const auto write = [&](size_t at, uint32_t value) { std::memcpy(patched.data() + at, &value, 4); };
-  std::memcpy(patched.data(), code.data(), 24);
+  for (const Chunk& chunk : chunks) size += 8 + chunk.data.size();
+  std::vector<uint8_t> container(size);
+  const auto write = [&](size_t at, uint32_t value) { std::memcpy(container.data() + at, &value, 4); };
+  std::memcpy(container.data(), "DXBC", 4);
+  write(20, CONTAINER_VERSION);
   write(24, static_cast<uint32_t>(size));
   write(28, static_cast<uint32_t>(chunks.size()));
   size_t at = 32 + 4 * chunks.size();
   for (size_t index = 0; index < chunks.size(); ++index) {
     write(32 + 4 * index, static_cast<uint32_t>(at));
-    std::memcpy(patched.data() + at, code.data() + program.offsets[index], 4);
-    write(at + 4, static_cast<uint32_t>(chunks[index].size()));
-    std::memcpy(patched.data() + at + 8, chunks[index].data(), chunks[index].size());
-    at += 8 + chunks[index].size();
+    std::memcpy(container.data() + at, chunks[index].tag.data(), 4);
+    write(at + 4, static_cast<uint32_t>(chunks[index].data.size()));
+    std::ranges::copy(chunks[index].data, container.begin() + static_cast<std::ptrdiff_t>(at + 8));
+    at += 8 + chunks[index].data.size();
   }
-  const auto checksum = Checksum(patched);
-  std::memcpy(patched.data() + 4, checksum.data(), 16);
-  return patched;
+  const auto checksum = Checksum(container);
+  std::memcpy(container.data() + 4, checksum.data(), 16);
+  return container;
+}
+
+// The container again with `program`'s tokens and both signatures replaced, the rest as they were.
+inline std::vector<uint8_t> ReplaceChunks(std::span<const uint8_t> code, const Program& program, size_t input_chunk, size_t output_chunk,
+                                          const std::vector<Element>& inputs, const std::vector<Element>& outputs) {
+  const std::vector<uint8_t> input_data = WriteElements(inputs);
+  const std::vector<uint8_t> output_data = WriteElements(outputs);
+  const std::span<const uint8_t> program_data(reinterpret_cast<const uint8_t*>(program.tokens.data()), program.tokens.size() * 4);
+  std::vector<Chunk> chunks;
+  for (size_t index = 0; index < program.offsets.size(); ++index) {
+    const size_t offset = program.offsets[index];
+    uint32_t size = 0;
+    std::memcpy(&size, code.data() + offset + 4, 4);
+    Chunk chunk = {.tag = std::string_view(reinterpret_cast<const char*>(code.data() + offset), 4), .data = code.subspan(offset + 8, size)};
+    if (index == input_chunk) {
+      chunk.data = input_data;
+    } else if (index == output_chunk) {
+      chunk.data = output_data;
+    } else if (index == program.chunk) {
+      chunk.data = program_data;
+    }
+    chunks.push_back(chunk);
+  }
+  return WriteContainer(chunks);
+}
+
+// Whether an element has this semantic name, in any case.
+inline bool Named(const Element& element, std::string_view lower_case) {
+  return std::ranges::equal(element.name, lower_case, [](char a, char b) { return a == b || (b >= 'a' && b <= 'z' && (a | 0x20) == b); });
 }
 
 // Where a program's declarations end (its first instruction), 0: malformed; `temps_at`: dcl_temps' count (0: none).
@@ -555,9 +704,6 @@ inline std::vector<uint8_t> AddMotionTargets(std::span<const uint8_t> code, uint
   const size_t input_chunk = internal::FindChunk(code, program, "ISGN");
   const size_t output_chunk = internal::FindChunk(code, program, "OSGN");
   if (input_chunk == program.offsets.size() || output_chunk == program.offsets.size()) return {};
-  const auto named = [](const internal::Element& element, std::string_view lower_case) {
-    return std::ranges::equal(element.name, lower_case, [](char a, char b) { return a == b || (b >= 'a' && b <= 'z' && (a | 0x20) == b); });
-  };
   std::vector<internal::Element> inputs;
   std::vector<internal::Element> outputs;
   if (!internal::ReadElements(code, program, input_chunk, &inputs) || !internal::ReadElements(code, program, output_chunk, &outputs)) return {};
@@ -566,11 +712,11 @@ inline std::vector<uint8_t> AddMotionTargets(std::span<const uint8_t> code, uint
   }
   // Its targets (and a coverage mask, which drops the motion with the rest), no depth of its own.
   for (const internal::Element& output : outputs) {
-    const bool target = named(output, "sv_target");
+    const bool target = internal::Named(output, "sv_target");
     if (target && output.reg >= MOTION_TARGET) return {};
-    if (!target && !named(output, "sv_coverage")) return {};
+    if (!target && !internal::Named(output, "sv_coverage")) return {};
   }
-  const auto game_target = std::ranges::find_if(outputs, [&](const internal::Element& output) { return named(output, "sv_target"); });
+  const auto game_target = std::ranges::find_if(outputs, [&](const internal::Element& output) { return internal::Named(output, "sv_target"); });
   if (game_target == outputs.end()) return {};
   // MOTION0 / MOTION1 among the inputs by register (system values such as SV_IsFrontFace can sit above them); the
   // motion's targets after the game's.
@@ -579,7 +725,7 @@ inline std::vector<uint8_t> AddMotionTargets(std::span<const uint8_t> code, uint
                                {.name = "MOTION", .index = 1, .component_type = 3, .reg = motion_register + 1, .mask = 0xF, .rw_mask = 0xB}});
   const std::string target_name = game_target->name;
   const uint32_t target_value = game_target->system_value;
-  const auto targets_end = std::ranges::find_if(outputs, [&](const internal::Element& output) { return !named(output, "sv_target"); });
+  const auto targets_end = std::ranges::find_if(outputs, [&](const internal::Element& output) { return !internal::Named(output, "sv_target"); });
   outputs.insert(targets_end, {{.name = target_name, .index = MOTION_TARGET, .system_value = target_value, .component_type = 3,
                                 .reg = MOTION_TARGET, .mask = 0x3, .rw_mask = 0xC},
                                {.name = target_name, .index = MOTION_DEPTH_TARGET, .system_value = target_value,
@@ -634,6 +780,483 @@ inline std::vector<uint8_t> AddMotionTargets(std::span<const uint8_t> code, uint
   tokens[1] = static_cast<uint32_t>(tokens.size());
 
   return internal::ReplaceChunks(code, program, input_chunk, output_chunk, inputs, outputs);
+}
+
+// The soldiers' two numbers in the game's own compiled shaders (R-2397): which record (instance) and which triangle a pixel shows, for the pass
+// that makes their motion afterwards. The vertex shader hands the record on in v12.x, nothing recompiled; the triangle's number comes alone in
+// v13.x, from a fast geometry shader (NVAPI's, FastGeometryShader) or from the vertex number, or the pixel shader reads SV_PrimitiveID itself.
+constexpr uint32_t RECORD_REGISTER = 12;
+constexpr uint32_t NUMBER_REGISTER = 13;
+constexpr uint32_t RECORD_BUFFER = 10;  // b10[0].x: the draw's first record
+
+// Which parts (bits 0 to 3: x to w) of each input register a pixel shader reads.
+using PartMasks = std::array<uint8_t, 32>;
+
+// Where the pixel shader finds the triangle's number: v13.x, or SV_PrimitiveID of its own.
+enum class NumberSource : uint8_t { REGISTER, PRIMITIVE_ID };
+
+// ONE_VERTEX: NVIDIA's fast geometry shader, vertex 0 alone handed on (NvAPI_D3D11_CreateFastGeometryShaderExplicit, nvapi.h:13780-13822).
+// THREE_VERTICES: the ordinary geometry shader of the same, which NvAPI_D3D11_CreateFastGeometryShader converts itself (:13829-13864).
+enum class FastGeometryForm : uint8_t { ONE_VERTEX, THREE_VERTICES };
+
+namespace internal {
+
+// The program types of a version token (from bit 16), the operand types and system values the numbers use.
+constexpr uint32_t PIXEL_PROGRAM = 0;
+constexpr uint32_t VERTEX_PROGRAM = 1;
+constexpr uint32_t GEOMETRY_PROGRAM = 2;
+constexpr uint32_t OPERAND_TEMP = 0;
+constexpr uint32_t OPERAND_INPUT = 1;
+constexpr uint32_t OPERAND_OUTPUT = 2;
+constexpr uint32_t OPERAND_PRIMITIVE_ID = 11;
+constexpr uint32_t OPERAND_STREAM = 16;
+constexpr uint32_t VALUE_POSITION = 1;
+constexpr uint32_t VALUE_VERTEX_ID = 6;
+constexpr uint32_t VALUE_PRIMITIVE_ID = 7;
+constexpr uint32_t VALUE_INSTANCE_ID = 8;
+constexpr uint32_t TYPE_UINT = 1;
+constexpr uint32_t TYPE_FLOAT = 3;
+
+// Operands with four components and one immediate index: a mask (destinations, declarations), one component (sources).
+constexpr uint32_t MaskedOperand(uint32_t type, uint32_t mask) { return 2u | (mask << 4) | (type << 12) | (1u << 20); }
+constexpr uint32_t ComponentOperand(uint32_t type, uint32_t component) { return 2u | (2u << 2) | (component << 4) | (type << 12) | (1u << 20); }
+
+// A shader of `program_type` open for the number patches: its program (every instruction inside it, its first operand too) and both signatures.
+struct OpenShader {
+  Program program;
+  size_t input_chunk = 0;
+  size_t output_chunk = 0;
+  std::vector<Element> inputs;
+  std::vector<Element> outputs;
+  size_t first_instruction = 0;
+  size_t temps_at = 0;
+};
+
+inline bool Open(std::span<const uint8_t> code, uint32_t program_type, OpenShader* shader) {
+  shader->program = Read(code);
+  const std::vector<uint32_t>& tokens = shader->program.tokens;
+  if (tokens.empty() || (tokens[0] >> 16) != program_type || ((tokens[0] >> 4) & 0xF) < 4) return false;
+  const bool streams = (program_type == GEOMETRY_PROGRAM);
+  shader->input_chunk = FindChunk(code, shader->program, "ISGN");
+  shader->output_chunk = (streams ? FindChunk(code, shader->program, "OSG5") : FindChunk(code, shader->program, "OSGN"));
+  const size_t chunks = shader->program.offsets.size();
+  if (shader->input_chunk == chunks || shader->output_chunk == chunks) return false;
+  if (!ReadElements(code, shader->program, shader->input_chunk, &shader->inputs)) return false;
+  if (!ReadElements(code, shader->program, shader->output_chunk, &shader->outputs, streams)) return false;
+  for (size_t at = 2; at < tokens.size();) {
+    const size_t length = Length(tokens, at);
+    if (length == 0) return false;
+    if ((tokens[at] & 0x7FF) != OP_CUSTOMDATA) {
+      size_t token = at;
+      while (token < at + length && (tokens[token] >> 31) != 0) ++token;
+      if (token == at + length) return false;
+    }
+    at += length;
+  }
+  shader->first_instruction = FirstInstruction(tokens, &shader->temps_at);
+  return shader->first_instruction != 0;
+}
+
+// `added` declarations behind the last one of the opcodes `first` to `last` (none: behind the global flags).
+inline void AddDeclarations(std::vector<uint32_t>* tokens, uint32_t first, uint32_t last, std::initializer_list<uint32_t> added) {
+  size_t behind = 2;
+  for (size_t at = 2; at < tokens->size(); at += Length(*tokens, at)) {
+    const uint32_t opcode = (*tokens)[at] & 0x7FF;
+    if ((opcode >= first && opcode <= last) || opcode == OP_DCL_GLOBAL_FLAGS) behind = at + Length(*tokens, at);
+  }
+  tokens->insert(tokens->begin() + static_cast<std::ptrdiff_t>(behind), added);
+}
+
+}  // namespace internal
+
+// The parts a pixel shader declares as read, by register; none: not a pixel shader, or malformed.
+inline std::optional<PartMasks> ReadParts(std::span<const uint8_t> code) {
+  internal::OpenShader shader;
+  if (!internal::Open(code, internal::PIXEL_PROGRAM, &shader)) return std::nullopt;
+  const std::vector<uint32_t>& tokens = shader.program.tokens;
+  PartMasks parts = {};
+  for (size_t at = 2; at < shader.first_instruction; at += Length(tokens, at)) {
+    const uint32_t opcode = tokens[at] & 0x7FF;
+    if (opcode < OP_DCL_INPUT_PS || opcode > OP_DCL_INPUT_PS_SIV) continue;
+    Operand input;
+    if (ParseOperand(tokens, at + 1, at + Length(tokens, at), &input) == 0 || input.index[0] >= parts.size()) return std::nullopt;
+    parts[input.index[0]] |= input.select & 0xF;
+  }
+  return parts;
+}
+
+// A vertex shader without the output parts its pixel shader does not read (`read`, ReadParts): their declarations and writes masked, a write
+// nobody reads into a spare temporary, so that the instruction's other result stays; the registers keep their numbers, and what has a system
+// value (the position, clip distances) stays whole. Empty: refused (malformed, no temporaries, an output written by a computed index).
+inline std::vector<uint8_t> TrimOutputs(std::span<const uint8_t> code, const PartMasks& read) {
+  internal::OpenShader shader;
+  if (!internal::Open(code, internal::VERTEX_PROGRAM, &shader) || shader.temps_at == 0) return {};
+  PartMasks kept = read;
+  for (const internal::Element& output : shader.outputs) {
+    if (output.reg >= kept.size()) return {};
+    if (output.system_value != 0) kept[output.reg] = 0xF;
+  }
+  for (internal::Element& output : shader.outputs) output.rw_mask |= output.mask & ~kept[output.reg] & 0xF;
+
+  const std::vector<uint32_t>& tokens = shader.program.tokens;
+  uint32_t temps = tokens[shader.temps_at];
+  std::array<std::optional<uint32_t>, 32> spares;  // the temporary that takes an unread register's writes
+  std::vector<uint32_t> trimmed(tokens.begin(), tokens.begin() + 2);
+  size_t temps_at = 0;
+  for (size_t at = 2; at < tokens.size();) {
+    const size_t length = Length(tokens, at);
+    const uint32_t opcode = tokens[at] & 0x7FF;
+    const size_t copy = trimmed.size();
+    trimmed.insert(trimmed.end(), tokens.begin() + static_cast<std::ptrdiff_t>(at), tokens.begin() + static_cast<std::ptrdiff_t>(at + length));
+    if (at + 1 == shader.temps_at) temps_at = copy + 1;
+    const bool instruction = at >= shader.first_instruction && opcode != OP_CUSTOMDATA;
+    at += length;
+    if (!instruction && opcode != OP_DCL_OUTPUT) continue;
+    const bool two_destinations = opcode == OP_IMUL || opcode == OP_SINCOS || opcode == OP_UDIV || opcode == OP_UMUL || opcode == OP_UADDC
+                                  || opcode == OP_USUBB || opcode == OP_SWAPC;
+    size_t next = internal::FirstOperand(trimmed, copy);
+    for (uint32_t destination = 0; destination < (two_destinations ? 2u : 1u) && next < trimmed.size(); ++destination) {
+      Operand operand;
+      if (ParseOperand(trimmed, next, trimmed.size(), &operand) == 0) return {};
+      next += operand.length;
+      if (operand.type != internal::OPERAND_OUTPUT) continue;
+      if (operand.relative || operand.mode != 0 || operand.length != 2 || operand.index[0] >= kept.size()) return {};
+      const uint32_t mask = operand.select & kept[operand.index[0]] & 0xF;
+      if (mask != 0) {
+        trimmed[operand.at] = (trimmed[operand.at] & ~0xF0u) | (mask << 4);
+      } else if (instruction) {
+        std::optional<uint32_t>& spare = spares[operand.index[0]];
+        if (!spare) spare = temps++;
+        trimmed[operand.at] &= ~(0xFFu << 12);
+        trimmed[operand.at + 1] = *spare;
+      } else {
+        trimmed.resize(copy);
+      }
+    }
+  }
+  trimmed[temps_at] = temps;
+  trimmed[1] = static_cast<uint32_t>(trimmed.size());
+  shader.program.tokens = std::move(trimmed);
+  return internal::ReplaceChunks(code, shader.program, shader.input_chunk, shader.output_chunk, shader.inputs, shader.outputs);
+}
+
+// A vertex shader that hands its record on in o12.x (b10[0].x + SV_InstanceID, a whole number) and with `vertex_number` SV_VertexID in o13.x. More than
+// 16 inputs need shader model 4.1. Empty: refused (malformed, b10 or registers 12 up in use, no SV_InstanceID, an SV_VertexID of its own, more than one ret).
+inline std::vector<uint8_t> AddDrawNumbers(std::span<const uint8_t> code, bool vertex_number) {
+  constexpr uint32_t VERSION_4_1 = 0x00010041u;
+  internal::OpenShader shader;
+  if (!internal::Open(code, internal::VERTEX_PROGRAM, &shader)) return {};
+  if (std::ranges::any_of(shader.outputs, [](const internal::Element& output) { return output.reg >= RECORD_REGISTER; })) return {};
+  const auto instance = std::ranges::find(shader.inputs, internal::VALUE_INSTANCE_ID, &internal::Element::system_value);
+  if (instance == shader.inputs.end() || instance->mask != 1 || instance->rw_mask != 1) return {};
+  const uint32_t instance_register = instance->reg;
+  std::vector<uint32_t>& tokens = shader.program.tokens;
+  size_t ret_at = 0;
+  for (size_t at = 2; at < tokens.size(); at += Length(tokens, at)) {
+    const uint32_t opcode = tokens[at] & 0x7FF;
+    if (opcode == OP_DCL_CONSTANT_BUFFER) {
+      Operand buffer;
+      if (ParseOperand(tokens, at + 1, at + Length(tokens, at), &buffer) == 0 || buffer.index[0] == RECORD_BUFFER) return {};
+    } else if (opcode == OP_RET || opcode == OP_RETC) {
+      if (ret_at != 0 || opcode == OP_RETC) return {};
+      ret_at = at;
+    }
+  }
+  if (ret_at == 0) return {};
+
+  // iadd o12.x, cb10[0].xxxx, v<instance>.x
+  std::vector<uint32_t> numbers = {
+      OP_IADD | (8u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 1), RECORD_REGISTER, 0x00208006u, RECORD_BUFFER, 0,
+      internal::ComponentOperand(internal::OPERAND_INPUT, 0), instance_register};
+  shader.outputs.push_back({.name = "DRAWNUMBER", .index = 0, .component_type = internal::TYPE_UINT, .reg = RECORD_REGISTER, .mask = 0x1, .rw_mask = 0xE});
+  uint32_t vertex_register = 0;
+  if (vertex_number) {
+    for (const internal::Element& input : shader.inputs) {
+      if (input.system_value == internal::VALUE_VERTEX_ID) return {};
+      vertex_register = std::max(vertex_register, input.reg);
+    }
+    if (++vertex_register >= 32) return {};
+    // mov o13.x, v<vertex>.x
+    numbers.insert(numbers.end(), {OP_MOV | (5u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 1), NUMBER_REGISTER,
+                                   internal::ComponentOperand(internal::OPERAND_INPUT, 0), vertex_register});
+    shader.inputs.push_back({.name = "SV_VertexID", .system_value = internal::VALUE_VERTEX_ID, .component_type = internal::TYPE_UINT, .reg = vertex_register, .mask = 0x1, .rw_mask = 0x1});
+    shader.outputs.push_back({.name = "DRAWNUMBER", .index = 1, .component_type = internal::TYPE_UINT, .reg = NUMBER_REGISTER, .mask = 0x1, .rw_mask = 0xE});
+    if (vertex_register >= 16) tokens[0] = std::max(tokens[0], VERSION_4_1);
+  }
+  // From the back, so that the places found stay.
+  tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(ret_at), numbers.begin(), numbers.end());
+  constexpr std::array<uint32_t, 4> BUFFER = ConstantBufferDeclaration(RECORD_BUFFER, 1);
+  internal::AddDeclarations(&tokens, OP_DCL_CONSTANT_BUFFER, OP_DCL_CONSTANT_BUFFER, {BUFFER[0], BUFFER[1], BUFFER[2], BUFFER[3]});
+  internal::AddDeclarations(&tokens, OP_DCL_OUTPUT, OP_DCL_OUTPUT_SIV, {OP_DCL_OUTPUT | (3u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 1), RECORD_REGISTER});
+  if (vertex_number) {
+    internal::AddDeclarations(&tokens, OP_DCL_OUTPUT, OP_DCL_OUTPUT_SIV, {OP_DCL_OUTPUT | (3u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 1), NUMBER_REGISTER});
+    internal::AddDeclarations(&tokens, OP_DCL_INPUT, OP_DCL_INPUT_SIV,
+                              {OP_DCL_INPUT_SGV | (4u << 24), internal::MaskedOperand(internal::OPERAND_INPUT, 1), vertex_register, internal::VALUE_VERTEX_ID});
+  }
+  tokens[1] = static_cast<uint32_t>(tokens.size());
+  return internal::ReplaceChunks(code, shader.program, shader.input_chunk, shader.output_chunk, shader.inputs, shader.outputs);
+}
+
+// A pixel shader that also writes what it shows: SV_Target6.xy = (record, triangle number) as floats, SV_Target7.x = 2 + its SV_Position.z (the mark of
+// these draws; the cleared target and AddMotionTargets' depths lie below 2). First thing, so that a discard drops them with the rest. Empty: refused
+// (malformed, targets 6 up or registers 12 and 13 in use, an output that is no target, no SV_Position, an SV_PrimitiveID of its own for PRIMITIVE_ID).
+inline std::vector<uint8_t> AddDrawNumbersToPixel(std::span<const uint8_t> code, NumberSource source) {
+  internal::OpenShader shader;
+  if (!internal::Open(code, internal::PIXEL_PROGRAM, &shader)) return {};
+  const bool own_number = (source == NumberSource::PRIMITIVE_ID);
+  for (const internal::Element& input : shader.inputs) {
+    if (input.reg == RECORD_REGISTER || input.reg == NUMBER_REGISTER) return {};
+    if (own_number && input.system_value == internal::VALUE_PRIMITIVE_ID) return {};
+  }
+  size_t targets_end = 0;
+  for (size_t index = 0; index < shader.outputs.size(); ++index) {
+    const internal::Element& output = shader.outputs[index];
+    if (internal::Named(output, "sv_target")) {
+      if (output.reg >= MOTION_TARGET) return {};
+      targets_end = index + 1;
+    } else if (!internal::Named(output, "sv_coverage")) {
+      return {};
+    }
+  }
+  const auto position = std::ranges::find(shader.inputs, internal::VALUE_POSITION, &internal::Element::system_value);
+  if (targets_end == 0 || position == shader.inputs.end()) return {};
+  const uint32_t position_register = position->reg;
+  position->rw_mask |= 0x4;
+  const auto inputs_above = std::ranges::find_if(shader.inputs, [](const internal::Element& input) { return input.reg > NUMBER_REGISTER; });
+  shader.inputs.insert(inputs_above, {{.name = "DRAWNUMBER", .index = 0, .component_type = internal::TYPE_UINT, .reg = RECORD_REGISTER, .mask = 0x1, .rw_mask = 0x1},
+                                      {.name = (own_number ? "SV_PrimitiveID" : "DRAWNUMBER"),
+                                       .index = (own_number ? 0u : 1u),
+                                       .system_value = (own_number ? internal::VALUE_PRIMITIVE_ID : 0u),
+                                       .component_type = internal::TYPE_UINT,
+                                       .reg = NUMBER_REGISTER,
+                                       .mask = 0x1,
+                                       .rw_mask = 0x1}});
+  const std::string target_name = shader.outputs[targets_end - 1].name;
+  const uint32_t target_value = shader.outputs[targets_end - 1].system_value;
+  shader.outputs.insert(shader.outputs.begin() + static_cast<std::ptrdiff_t>(targets_end),
+                        {{.name = target_name, .index = MOTION_TARGET, .system_value = target_value, .component_type = internal::TYPE_FLOAT, .reg = MOTION_TARGET, .mask = 0x3, .rw_mask = 0xC},
+                         {.name = target_name, .index = MOTION_DEPTH_TARGET, .system_value = target_value, .component_type = internal::TYPE_FLOAT, .reg = MOTION_DEPTH_TARGET, .mask = 0x1, .rw_mask = 0xE}});
+
+  std::vector<uint32_t>& tokens = shader.program.tokens;
+  bool position_declared = false;
+  for (size_t at = 2; at < shader.first_instruction; at += Length(tokens, at)) {
+    Operand input;
+    if ((tokens[at] & 0x7FF) != OP_DCL_INPUT_PS_SIV) continue;
+    if (ParseOperand(tokens, at + 1, at + Length(tokens, at), &input) == 0) return {};
+    if (input.index[0] != position_register) continue;
+    tokens[at + 1] |= 0x4u << 4;
+    position_declared = true;
+  }
+  // utof o6.x, v12.x; utof o6.y, v13.x; add o7.x, v<position>.z, l(2.0)
+  const std::array<uint32_t, 17> numbers = {
+      OP_UTOF | (5u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0x1), MOTION_TARGET, internal::ComponentOperand(internal::OPERAND_INPUT, 0), RECORD_REGISTER,
+      OP_UTOF | (5u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0x2), MOTION_TARGET, internal::ComponentOperand(internal::OPERAND_INPUT, 0), NUMBER_REGISTER,
+      OP_ADD | (7u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0x1), MOTION_DEPTH_TARGET, internal::ComponentOperand(internal::OPERAND_INPUT, 2), position_register,
+      IMMEDIATE_SCALAR, 0x40000000u};
+  tokens.insert(tokens.begin() + static_cast<std::ptrdiff_t>(shader.first_instruction), numbers.begin(), numbers.end());
+  internal::AddDeclarations(&tokens, OP_DCL_OUTPUT, OP_DCL_OUTPUT_SIV,
+                            {OP_DCL_OUTPUT | (3u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0x3), MOTION_TARGET,
+                             OP_DCL_OUTPUT | (3u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0x1), MOTION_DEPTH_TARGET});
+  constexpr uint32_t CONSTANT = 1u << 11;                 // the interpolation modes (D3D10_SB_INTERPOLATION_MODE)
+  constexpr uint32_t LINEAR_NOPERSPECTIVE = 4u << 11;
+  if (!position_declared) {
+    internal::AddDeclarations(&tokens, OP_DCL_RESOURCE, OP_DCL_SAMPLER,
+                              {OP_DCL_INPUT_PS_SIV | LINEAR_NOPERSPECTIVE | (4u << 24), internal::MaskedOperand(internal::OPERAND_INPUT, 0x4), position_register, internal::VALUE_POSITION});
+  }
+  const uint32_t one_component = internal::MaskedOperand(internal::OPERAND_INPUT, 0x1);
+  internal::AddDeclarations(&tokens, OP_DCL_INPUT_PS, OP_DCL_INPUT_PS_SIV, {OP_DCL_INPUT_PS | CONSTANT | (3u << 24), one_component, RECORD_REGISTER});
+  if (own_number) {
+    internal::AddDeclarations(&tokens, OP_DCL_INPUT_PS, OP_DCL_INPUT_PS_SIV,
+                              {OP_DCL_INPUT_PS_SGV | CONSTANT | (4u << 24), one_component, NUMBER_REGISTER, internal::VALUE_PRIMITIVE_ID});
+  } else {
+    internal::AddDeclarations(&tokens, OP_DCL_INPUT_PS, OP_DCL_INPUT_PS_SIV, {OP_DCL_INPUT_PS | CONSTANT | (3u << 24), one_component, NUMBER_REGISTER});
+  }
+  tokens[1] = static_cast<uint32_t>(tokens.size());
+  return internal::ReplaceChunks(code, shader.program, shader.input_chunk, shader.output_chunk, shader.inputs, shader.outputs);
+}
+
+// The geometry shader behind a vertex shader (AddDrawNumbers' without the vertex number): the parts it writes handed on unchanged and SV_PrimitiveID ALONE
+// in o13.x (beside another output the fast form loses that one, measured). Empty: refused (malformed, register 13 up in use, a system value but the position).
+// The bytes NVIDIA's fast functions see must pass IsFastGeometryShader first: another form is taken by them and stops the card at its first draw.
+inline std::vector<uint8_t> FastGeometryShader(std::span<const uint8_t> vertex_code, FastGeometryForm form) {
+  constexpr uint32_t VERSION_5_0 = 0x00020050u;
+  constexpr uint32_t REFACTORING_ALLOWED = 1u << 11;
+  constexpr uint32_t TRIANGLE = 3u << 11;        // D3D10_SB_PRIMITIVE
+  constexpr uint32_t TRIANGLE_STRIP = 5u << 11;  // D3D10_SB_PRIMITIVE_TOPOLOGY
+  constexpr uint32_t CORNERS = 3;
+  constexpr uint32_t VERTEX_INPUT = 2u | (internal::OPERAND_INPUT << 12) | (2u << 20);  // v[corner][register], immediate
+  // The parts `mask` of a vertex input as a source, spelled as Microsoft's compiler does: one part alone, or the first again for each part not
+  // asked for (o1.xyz = v.xyzx). NvAPI_D3D11_CreateFastGeometryShader converts no other spelling (v.xyzw behind o1.xyz: NVAPI_ERROR, measured).
+  const auto part_source = [](uint32_t mask) {
+    const auto first = static_cast<uint32_t>(std::countr_zero(mask));
+    if (std::has_single_bit(mask)) return VERTEX_INPUT | (2u << 2) | (first << 4);
+    uint32_t swizzle = 0;
+    for (uint32_t part = 0; part < 4; ++part) swizzle |= (((mask >> part) & 1) != 0 ? part : first) << (2 * part);
+    return VERTEX_INPUT | (1u << 2) | (swizzle << 4);
+  };
+  constexpr uint32_t STREAM = internal::OPERAND_STREAM << 12 | (1u << 20);
+  constexpr uint32_t PRIMITIVE_INPUT = internal::OPERAND_PRIMITIVE_ID << 12;
+  internal::OpenShader shader;
+  if (!internal::Open(vertex_code, internal::VERTEX_PROGRAM, &shader)) return {};
+  std::vector<internal::Element> inputs;
+  std::vector<internal::Element> outputs;
+  PartMasks parts = {};
+  std::vector<uint32_t> tokens = {VERSION_5_0, 0, OP_DCL_GLOBAL_FLAGS | (1u << 24) | REFACTORING_ALLOWED};
+  std::vector<uint32_t> output_declarations;
+  for (const internal::Element& output : shader.outputs) {
+    const uint32_t written = output.mask & ~output.rw_mask & 0xFu;
+    if (output.reg >= NUMBER_REGISTER || (output.system_value != 0 && output.system_value != internal::VALUE_POSITION)) return {};
+    outputs.push_back(output);
+    if (written == 0) continue;  // named all the same, never written: a pixel shader's signature may name it without reading it
+    parts[output.reg] |= written;
+    inputs.push_back(output);
+    inputs.back().rw_mask = static_cast<uint8_t>(written);
+    const uint32_t input_operand = VERTEX_INPUT | (written << 4);
+    const uint32_t output_operand = internal::MaskedOperand(internal::OPERAND_OUTPUT, written);
+    if (output.system_value == internal::VALUE_POSITION) {
+      tokens.insert(tokens.end(), {OP_DCL_INPUT_SIV | (5u << 24), input_operand, CORNERS, output.reg, internal::VALUE_POSITION});
+      output_declarations.insert(output_declarations.end(), {OP_DCL_OUTPUT_SIV | (4u << 24), output_operand, output.reg, internal::VALUE_POSITION});
+    } else {
+      tokens.insert(tokens.end(), {OP_DCL_INPUT | (4u << 24), input_operand, CORNERS, output.reg});
+      output_declarations.insert(output_declarations.end(), {OP_DCL_OUTPUT | (3u << 24), output_operand, output.reg});
+    }
+  }
+  if (std::ranges::count(outputs, internal::VALUE_POSITION, &internal::Element::system_value) != 1) return {};
+  inputs.push_back({.name = "SV_PrimitiveID", .system_value = internal::VALUE_PRIMITIVE_ID, .component_type = internal::TYPE_UINT, .reg = 0xFFFFFFFFu, .mask = 0x1, .rw_mask = 0x1});
+  outputs.push_back({.name = "DRAWNUMBER", .index = 1, .component_type = internal::TYPE_UINT, .reg = NUMBER_REGISTER, .mask = 0x1, .rw_mask = 0xE});
+  const uint32_t corners = (form == FastGeometryForm::ONE_VERTEX ? 1u : CORNERS);
+  tokens.insert(tokens.end(), {OP_DCL_INPUT | (2u << 24), PRIMITIVE_INPUT, OP_DCL_GS_INPUT_PRIMITIVE | (1u << 24) | TRIANGLE,
+                               OP_DCL_STREAM | (3u << 24), STREAM, 0, OP_DCL_GS_OUTPUT_PRIMITIVE_TOPOLOGY | (1u << 24) | TRIANGLE_STRIP});
+  tokens.insert(tokens.end(), output_declarations.begin(), output_declarations.end());
+  tokens.insert(tokens.end(), {OP_DCL_OUTPUT | (3u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0x1), NUMBER_REGISTER,
+                               OP_DCL_MAX_OUTPUT_VERTEX_COUNT | (2u << 24), corners});
+  for (uint32_t corner = 0; corner < corners; ++corner) {
+    for (uint32_t reg = 0; reg < parts.size(); ++reg) {
+      if (parts[reg] == 0) continue;
+      // mov o<reg>.<parts>, v[corner][reg].<parts>
+      tokens.insert(tokens.end(), {OP_MOV | (6u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, parts[reg]), reg, part_source(parts[reg]), corner, reg});
+    }
+    // mov o13.x, vPrim; emit_stream m0
+    tokens.insert(tokens.end(), {OP_MOV | (4u << 24), internal::MaskedOperand(internal::OPERAND_OUTPUT, 0x1), NUMBER_REGISTER, PRIMITIVE_INPUT | 1u,
+                                 OP_EMIT_STREAM | (3u << 24), STREAM, 0});
+  }
+  tokens.push_back(OP_RET | (1u << 24));
+  tokens[1] = static_cast<uint32_t>(tokens.size());
+  const std::vector<uint8_t> input_data = internal::WriteElements(inputs);
+  const std::vector<uint8_t> output_data = internal::WriteElements(outputs, true);
+  const std::span<const uint8_t> program_data(reinterpret_cast<const uint8_t*>(tokens.data()), tokens.size() * 4);
+  const std::array<internal::Chunk, 3> chunks = {{{.tag = "ISGN", .data = input_data}, {.tag = "OSG5", .data = output_data}, {.tag = "SHEX", .data = program_data}}};
+  return internal::WriteContainer(chunks);
+}
+
+// Whether finished bytes are exactly the ONE_VERTEX form, read from the bytes alone (nothing of FastGeometryShader is asked): a triangle in, one vertex out;
+// every part that comes in copied once from vertex 0 to the same register and part, unchanged; the primitive's number alone in o13.x; one emit, the end.
+inline bool IsFastGeometryShader(std::span<const uint8_t> code) {
+  internal::OpenShader shader;
+  if (!internal::Open(code, internal::GEOMETRY_PROGRAM, &shader)) return false;
+  const std::vector<uint32_t>& tokens = shader.program.tokens;
+  PartMasks declared_in = {};
+  PartMasks declared_out = {};
+  PartMasks copied = {};
+  uint32_t number_inputs = 0;
+  uint32_t numbers_copied = 0;
+  uint32_t emits = 0;
+  bool triangle = false;
+  bool one_vertex = false;
+  bool ended = false;
+  for (size_t at = 2; at < tokens.size();) {
+    const size_t length = Length(tokens, at);
+    const uint32_t token = tokens[at];
+    const uint32_t opcode = token & 0x7FF;
+    const size_t end = at + length;
+    if (ended || (token >> 31) != 0) return false;
+    Operand first;
+    if (length > 1 && opcode != OP_DCL_MAX_OUTPUT_VERTEX_COUNT && ParseOperand(tokens, at + 1, end, &first) == 0) return false;
+    const bool to_output = first.type == internal::OPERAND_OUTPUT && first.mode == 0 && first.length == 2 && !first.relative && first.index[0] < copied.size();
+    switch (opcode) {
+      case OP_DCL_GLOBAL_FLAGS:
+      case OP_DCL_STREAM:
+        break;
+      case OP_DCL_GS_OUTPUT_PRIMITIVE_TOPOLOGY:
+        if (((token >> 11) & 0x3F) != 5) return false;  // a triangle strip
+        break;
+      case OP_DCL_GS_INPUT_PRIMITIVE:
+        if (((token >> 11) & 0x3F) != 3) return false;
+        triangle = true;
+        break;
+      case OP_DCL_MAX_OUTPUT_VERTEX_COUNT:
+        if (length != 2 || tokens[at + 1] != 1) return false;
+        one_vertex = true;
+        break;
+      case OP_DCL_INPUT:
+      case OP_DCL_INPUT_SIV:
+        if (first.type == internal::OPERAND_PRIMITIVE_ID) {
+          ++number_inputs;
+        } else if (first.type == internal::OPERAND_INPUT && first.mode == 0 && first.length == 3 && !first.relative && first.index[1] < NUMBER_REGISTER) {
+          if ((declared_in[first.index[1]] & first.select) != 0) return false;
+          declared_in[first.index[1]] |= first.select & 0xF;
+        } else {
+          return false;
+        }
+        break;
+      case OP_DCL_OUTPUT:
+      case OP_DCL_OUTPUT_SIV:
+        if (!to_output || (declared_out[first.index[0]] & first.select) != 0) return false;
+        declared_out[first.index[0]] |= first.select & 0xF;
+        break;
+      case OP_MOV: {
+        Operand source;
+        if (!to_output || emits != 0 || token != (OP_MOV | (static_cast<uint32_t>(length) << 24))) return false;
+        if (ParseOperand(tokens, first.at + first.length, end, &source) == 0 || source.at + source.length != end) return false;
+        if (first.index[0] == NUMBER_REGISTER) {
+          if (source.type != internal::OPERAND_PRIMITIVE_ID || first.select != 0x1) return false;
+          ++numbers_copied;
+        } else {
+          if (source.type != internal::OPERAND_INPUT || source.length != 3 || source.relative || source.mode == 0) return false;
+          for (uint32_t part = 0; part < 4; ++part) {
+            const uint32_t from = (source.mode == 1 ? (source.select >> (2 * part)) & 3 : source.select & 3);
+            if (((first.select >> part) & 1) != 0 && from != part) return false;
+          }
+          if (source.index[0] != 0 || source.index[1] != first.index[0] || (copied[first.index[0]] & first.select) != 0) return false;
+          copied[first.index[0]] |= first.select & 0xF;
+        }
+        break;
+      }
+      case OP_EMIT_STREAM:
+        if (first.type != internal::OPERAND_STREAM || first.index[0] != 0) return false;
+        ++emits;
+        break;
+      case OP_RET:
+        ended = true;
+        break;
+      default:
+        return false;
+    }
+    at = end;
+  }
+  if (!triangle || !one_vertex || !ended || emits != 1 || number_inputs != 1 || numbers_copied != 1 || declared_out[NUMBER_REGISTER] != 0x1) return false;
+  declared_out[NUMBER_REGISTER] = 0;
+  if (copied != declared_in || copied != declared_out || copied[0] != 0xF) return false;
+
+  // The signatures say the same: each part in under the same name out, the number alone.
+  PartMasks named_out = {};
+  auto input = shader.inputs.begin();
+  for (const internal::Element& output : shader.outputs) {
+    const uint32_t written = output.mask & ~output.rw_mask & 0xFu;
+    if (written == 0 && output.reg < NUMBER_REGISTER) continue;
+    if (input == shader.inputs.end()) return false;
+    if (input->system_value == internal::VALUE_PRIMITIVE_ID) {
+      if (&output != &shader.outputs.back() || output.reg != NUMBER_REGISTER || output.system_value != 0 || written != 0x1) return false;
+    } else {
+      if (output.reg >= NUMBER_REGISTER || output.reg != input->reg || output.name != input->name || output.index != input->index || output.mask != input->mask
+          || output.system_value != input->system_value || output.component_type != input->component_type || written != input->rw_mask) {
+        return false;
+      }
+      named_out[output.reg] |= written;
+    }
+    ++input;
+  }
+  return input == shader.inputs.end() && shader.inputs.back().system_value == internal::VALUE_PRIMITIVE_ID && named_out == copied;
 }
 
 // WH3's velocity (twwarhammer3/object_motion.hpp), for a G-buffer pixel shader that writes none: as the game's own (ps 761079CC,

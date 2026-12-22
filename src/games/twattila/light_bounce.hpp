@@ -112,7 +112,7 @@ struct SunDraw {
   // With `shadowless`: its first sun colour reads that take (1 - t49) twice, the skinlm builds' translucency lobe (2), as
   // their shadowed twins shadow it (screen_space_shadows::Patch's `lobe_reads`).
   uint32_t shadowless_lobe_reads = 0;
-  // For its light_bounce.hlsli's BounceDiffuseAlbedo, where a game's sun shaders differ.
+  // For its light_bounce.hlsli's BounceDiffuseAlbedo, where a game's sun shaders differ (Attila's: 0 standard, 1 skin).
   float diffuse_rule = 0.f;
   // Warhammer III: its t_world_spherical_harmonics, for the sky rt_sun builds (UINT_MAX: rt_sun reads no texture).
   UINT sky_harmonics_slot = UINT_MAX;
@@ -160,18 +160,26 @@ struct Passes {
 #endif
 };
 constexpr Passes PASSES = {
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    .prepare = __light_bounce_prepare_models,
+#else
     .prepare = __light_bounce_prepare,
+#endif
     .prepare_msaa = __light_bounce_prepare_ms,
     .trace = __light_bounce_trace,
     .resolve = __light_bounce_resolve,
     .denoise = __light_bounce_denoise,
-    .apply = __light_bounce_apply,
-    .apply_msaa = __light_bounce_apply_ms,
-    .apply_msaa_pixel = __light_bounce_apply_ms_pixel,
 #if defined(RENODX_TW_TRACED_GI_FORM)
+    .apply = __light_bounce_apply_models,
+    .apply_msaa = __light_bounce_apply_ms_models,
+    .apply_msaa_pixel = __light_bounce_apply_ms_pixel_models,
     .apply_direct = __light_bounce_apply_direct,
     .composite = __light_bounce_composite,
     .composite_direct = __light_bounce_composite_direct,
+#else
+    .apply = __light_bounce_apply,
+    .apply_msaa = __light_bounce_apply_ms,
+    .apply_msaa_pixel = __light_bounce_apply_ms_pixel,
 #endif
 };
 #if __has_include(<embed/light_bounce_apply_sh.h>)
@@ -202,7 +210,7 @@ constexpr size_t LIGHT_VIEW = 0;     // the light copy
 constexpr size_t HISTORY_VIEW = 1;   // the trace's last output, then the apply's bounce
 constexpr size_t GBUFFER_VIEW = 2;   // the sun draw's 4 G-buffer channels
 constexpr size_t PREPARED_VIEW = 6;  // the prepared light and geometry
-constexpr size_t FRAMES_VIEW = 8;    // the resolve's last frame counts
+constexpr size_t FRAMES_VIEW = 8;    // the resolve's last frame counts; Attila's prepare: material_id::Stencil
 constexpr UINT VIEW_COUNT = 9;
 // Its constant buffers at b9-b12: the sun draw's lighting constants (the prepare's diffuse bound), the last frame's
 // camera, the sun draw's camera, the Light Bounce constants.
@@ -278,7 +286,7 @@ struct RunEntry {
   uint32_t read_mask = 0;
   uint32_t function = D3D11_COMPARISON_ALWAYS;
   uint32_t reference = 0;
-  uint32_t padding = 0;
+  float diffuse_rule = 0.f;
 };
 struct RunConstants {
   std::array<RunEntry, RUN_ENTRIES> entries = {};
@@ -296,12 +304,14 @@ struct Run {
   ComPtr<ID3D11UnorderedAccessView> light_write;
   std::array<ComPtr<ID3D11ShaderResourceView>, PREPARED_VIEW - GBUFFER_VIEW> gbuffer;
   ComPtr<ID3D11Buffer> camera;
-  float diffuse_rule = 0.f;
   RunConstants constants = {};
 };
 
 // The light buffer's RGBA16F clone, once it is on (SwitchTwin).
 struct LightTwin {
+  // The native one: a texture's own GetDevice gives ReShade's proxy, whose context raises our commands' events again and whose
+  // last release ends the device a second time.
+  ComPtr<ID3D11Device> device;
   ComPtr<ID3D11Texture2D> texture;
   ComPtr<ID3D11UnorderedAccessView> write;
   ComPtr<ID3D11ShaderResourceView> read;
@@ -742,11 +752,9 @@ inline bool EndRun(ID3D11DeviceContext* native) {
     constexpr std::array<ID3D11UnorderedAccessView*, D3D11_1_UAV_SLOT_COUNT> NO_WRITES = {};
     native->CSSetUnorderedAccessViews(0, write_slots, NO_WRITES.data(), nullptr);
 
-    LightBounceConstants settings = runtime.settings;
-    settings.diffuse_rule = run.diffuse_rule;
-    if (std::memcmp(&objects.uploaded, &settings, sizeof(settings)) != 0) {
-      native->UpdateSubresource(objects.constants.Get(), 0, nullptr, &settings, 0, 0);
-      objects.uploaded = settings;
+    if (std::memcmp(&objects.uploaded, &runtime.settings, sizeof(LightBounceConstants)) != 0) {
+      native->UpdateSubresource(objects.constants.Get(), 0, nullptr, &runtime.settings, 0, 0);
+      objects.uploaded = runtime.settings;
     }
     native->UpdateSubresource(objects.run_constants.Get(), 0, nullptr, &run.constants, 0, 0);
     native->CSSetShaderResources(VIEWS_SLOT, VIEW_SLOTS, inputs.data());
@@ -852,9 +860,8 @@ inline void TakeTwinBack(bool keeps_light) {
     game_views.assign(info.resource_view_handles.begin(), info.resource_view_handles.end());
   });
   if (!light) return;
-  ComPtr<ID3D11Device> device;
+  ID3D11Device* const device = twin.device.Get();
   ComPtr<ID3D11DeviceContext> native;
-  twin.texture->GetDevice(device.GetAddressOf());
   device->GetImmediateContext(native.GetAddressOf());
   if (keeps_light) {
     // The game's own has no unordered access: through a texture of its format that has.
@@ -866,7 +873,7 @@ inline void TakeTwinBack(bool keeps_light) {
     ComPtr<ID3D11UnorderedAccessView> write;
     if (SUCCEEDED(device->CreateTexture2D(&desc, nullptr, through.GetAddressOf()))
         && SUCCEEDED(device->CreateUnorderedAccessView(through.Get(), nullptr, write.GetAddressOf()))
-        && ConvertLight(native.Get(), device.Get(), desc, twin.read.Get(), write.Get())) {
+        && ConvertLight(native.Get(), device, desc, twin.read.Get(), write.Get())) {
       const PredicateOff predicate_off(native.Get());
       native->CopyResource(light.Get(), through.Get());
     }
@@ -908,7 +915,7 @@ inline void SwitchTwin(ID3D11DeviceContext* native, ID3D11Device* device, ID3D11
   if (gone) return;
   D3D11_FEATURE_DATA_D3D11_OPTIONS2 options = {};
   const char* reason = nullptr;
-  LightTwin made = {.original = light};
+  LightTwin made = {.device = device, .original = light};
   ComPtr<ID3D11ShaderResourceView> content;
   D3D11_TEXTURE2D_DESC desc = {};
   if (left_behind) {
@@ -1179,10 +1186,11 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
           depth_state->GetDesc(&depth_desc);
         }
       }
-      internal::RunEntry entry;
+      internal::RunEntry entry = {.diffuse_rule = sun_draw.diffuse_rule};
       if (depth_desc.StencilEnable != FALSE) {
         const D3D11_DEPTH_STENCILOP_DESC& face = (raster_desc.CullMode == D3D11_CULL_FRONT ? depth_desc.BackFace : depth_desc.FrontFace);
-        entry = {.read_mask = depth_desc.StencilReadMask, .function = static_cast<uint32_t>(face.StencilFunc), .reference = reference};
+        entry = {.read_mask = depth_desc.StencilReadMask, .function = static_cast<uint32_t>(face.StencilFunc), .reference = reference,
+                 .diffuse_rule = sun_draw.diffuse_rule};
       }
       const char* reason = nullptr;  // what the composite does not replay, or lacks
       if (const internal::MaterialView material_of = internal::material_id_of.load(std::memory_order_relaxed);
@@ -1218,7 +1226,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         if (run.context.Get() == native && run.light == light_texture && run.constants.entry_count < internal::RUN_ENTRIES
             && run.constants.view_size == size
             && std::ranges::none_of(std::span(run.constants.entries).first(run.constants.entry_count), overlaps) && run.camera == camera
-            && !internal::run_camera_changed.load(std::memory_order_relaxed) && run.diffuse_rule == sun_draw.diffuse_rule
+            && !internal::run_camera_changed.load(std::memory_order_relaxed)
             && std::ranges::equal(run.gbuffer, gbuffer, {}, &ComPtr<ID3D11ShaderResourceView>::Get)) {
           run.constants.entries[run.constants.entry_count++] = entry;
           return true;
@@ -1245,7 +1253,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         const PredicateOff predicate_off(native);
         frame_history::KeepCamera(device.Get(), native, camera.Get(), std::addressof(objects.run_camera));
       }
-      run = {.context = native, .light = light_texture, .light_write = light_write, .camera = camera, .diffuse_rule = sun_draw.diffuse_rule};
+      run = {.context = native, .light = light_texture, .light_write = light_write, .camera = camera};
       std::ranges::copy(gbuffer, run.gbuffer.begin());
       run.constants.entries[0] = entry;
       run.constants.entry_count = 1;
@@ -1400,7 +1408,12 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       // The prepare: the light copy and the G-buffer (and the last trace's output) into the prepared light and geometry.
       inputs[internal::LIGHT_VIEW] = objects.light_copy_srv.Get();
       inputs[internal::HISTORY_VIEW] = objects.history[objects.history_index].srv.Get();
+#if defined(RENODX_TW_TRACED_GI_FORM)
+      native->OMSetRenderTargets(0, nullptr, nullptr);  // the game's depth-stencil texture among them
+      inputs[internal::FRAMES_VIEW] = material_id::Stencil(device.Get(), gbuffer.back());
+#endif
       native->PSSetShaderResources(internal::VIEWS_SLOT, internal::VIEW_COUNT, inputs.data());
+      inputs[internal::FRAMES_VIEW] = nullptr;
       ID3D11RenderTargetView* prepared[] = {objects.prepared_light.level_rtvs[0].Get(),
                                             objects.prepared_geometry.level_rtvs[0].Get()};
       native->OMSetRenderTargets(2, prepared, nullptr);
@@ -1891,11 +1904,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   const std::unique_lock lock(internal::runtime.mutex);
 #if defined(RENODX_TW_TRACED_GI_FORM)
   // The twin outlives the objects while the Light Bounce is off; a refusal has no texture and asks again on any device.
-  ComPtr<ID3D11Device> twin_device;
-  if (internal::runtime.twin.texture) {
-    internal::runtime.twin.texture->GetDevice(twin_device.GetAddressOf());
-  }
-  if (!twin_device || twin_device.Get() == native) {
+  if (const ComPtr<ID3D11Device>& twin_device = internal::runtime.twin.device; !twin_device || twin_device.Get() == native) {
     internal::DropRun();
   }
   const reshade::api::device* reader = device;

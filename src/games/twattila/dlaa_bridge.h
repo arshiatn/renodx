@@ -19,6 +19,8 @@ namespace twattila::dlaa_bridge {
 // not share R32G32_FLOAT. An older helper would view it as RG16F (NRD, ray tracing) or refuse it (DLSS), so it refuses
 // this block instead ("another bridge version"). A v38 helper takes older blocks' RG16F as before.
 // v39 (R-2382): NGX's Ultra Quality sizes, at the block's end (render_sizes_ultra_quality).
+// VERSION: <N> at the merge (R-2411): with NVIDIA's ReSTIR PT in the helper (RT_UNIFIED_PATHS) the number goes up by one, no new
+// bytes (SharedBytes(<N>) = SharedBytes(<N> - 1)); a helper before it is refused, it would run the older unified GI.
 constexpr uint32_t VERSION = 39;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
@@ -74,13 +76,14 @@ constexpr uint8_t RT_LIGHT_LINEAR = 1;  // 1 - d / r
 // - DI pixels get no Screen-Space Shadows contact shadow (sss_bend clears mask bits; theirs is 0 already): a seam can
 //   show between DI and exact pixels (a 4d look line).
 constexpr uint32_t RT_DI_LIGHTS = 1;
-// The unified path tracing mode (unified_pt.md section 7 "Signalling", A9.2, A10.1; flag values, no bytes, no VERSION bump:
-// the mode's one bump is U6p's; helpers before U1 ignore them; no addon sends them yet). Each request's word carries its own
+// The unified path tracing mode (unified_pt.md section 7 "Signalling", A9.2, A10.1; flag values, no bytes; helpers before U1
+// ignore them; add-ons send them from RT_UNIFIED_PATHS on: ReSTIR PT, R-2411). Each request's word carries its own
 // stream's mode bit (below: RT_RESTIR_UNIFIED, RT_REFLECTION_UNIFIED). The helper runs the mode only where the selected
 // route's pipelines are ready (rt_di_ok RT_DI_OK_UNIFIED); until then, and with no route, the hybrid runs.
 // - RT_DI_UNIFIED: the mode, this frame (the trace request).
-// - RT_DI_RESET: a camera cut, a load's end or a replay jump this frame (A10.1's first row; the upscale request's `reset` is
-//   the last upscale's when a trace request is read, so the trace request carries its own). [DLSS Programming Guide 3.13
+// - RT_DI_RESET: the camera cut (or a replay jumped) this frame, with RT_DI_LIGHTS or RT_DI_UNIFIED (A10.1's first row; the
+//   upscale request's `reset` is the last upscale's when a trace request is read, so the trace request carries its own; a
+//   load is the helper's own gap event). [DLSS Programming Guide 3.13
 //   "Scene Transitions" (the DLSS-RR Integration Guide 3.8 sends there): the reset on the first frame after a major
 //   transition only; wrong resets show as temporal flicker.] A row the helper cannot tell from the frame's content (Torch
 //   and Fire Light in the Light Bounce on or off) is the addon's to signal, as this one.
@@ -108,12 +111,15 @@ constexpr uint32_t RT_DI_UNIFIED_HYBRID_FOG = 128;
 //   frame whose DI request never comes keeps the last one's value until then; a trace request that ends before it decides
 //   (no visibility, a failed record) keeps it too. Read at a steady answer, the value is the previous DI request's (the
 //   answer comes before the helper runs the request).
-// - RT_DI_OK_UNIFIED: the trace request ran the unified mode (its route's pipelines ready).
+// - RT_DI_OK_UNIFIED: the trace request ran the unified primary (its route's pipelines ready): never without listed torches.
+// - RT_DI_OK_UNIFIED_PATHS: the last Light Bounce request ran ReSTIR PT; that request alone sets and clears it (a trace
+//   request without RT_DI_UNIFIED clears it too).
 // The later values are the design's, each defined by its step: 4 column lists written, 8 smoke shadows written, 16 can run FSR
 // Ray Regeneration, 32 the DI pair demodulated, 64 guided paths ran (the bounce request's, PG). 1u << 31: a CONTROL helper's
 // test bit (rt_d3d12.hpp UNIFIED_PT_CONTROL, tests only), never a player's.
 constexpr uint32_t RT_DI_OK_LIGHTS = 1;
 constexpr uint32_t RT_DI_OK_UNIFIED = 2;
+constexpr uint32_t RT_DI_OK_UNIFIED_PATHS = 128;
 // Shared::rt_restir_flags (v32, a Light Bounce request's; helpers read RT_RESTIR_COMPATIBLE alone): ReSTIR GI's neighbours by
 // compatibility, Ray Reconstruction's decorrelation; the unified mode's GI stream (helpers from U1 on), and that stream alone
 // back to the hybrid. 8 is path guiding's (RT_RESTIR_GUIDE, restir_pg.md): kept free.
@@ -131,6 +137,14 @@ constexpr uint32_t RT_RESTIR_HISTORY_KAJIYA = 64;
 // light back along 3 path vertices with cache resampling from depth 2, RTXPT 1.9.0's pair (SharcBindings.hlsli:23-26),
 // not SHaRC's default depth 2 (SharcCommon.h:94-99); the same buffers.
 constexpr uint32_t RT_RESTIR_SHARC_DEPTH_3 = 128;
+// With RT_RESTIR_UNIFIED, read by ReSTIR PT alone (R-2411), two bits each, 0 NVIDIA's default: its preset (0 Medium, 1 Fast,
+// 2 Ultra [NV: RTXDI FullSample UserInterface.cpp:364-426, the default UserInterface.h:215]) and how far its rays reach (0 no
+// limit, NVIDIA's; 1 100 m, 2 50 m, 3 25 m). [OURS: the numbers and the three shorter reaches]
+constexpr uint32_t RT_RESTIR_UNIFIED_QUALITY_SHIFT = 8;
+constexpr uint32_t RT_RESTIR_UNIFIED_RANGE_SHIFT = 10;
+// The helper this header is built with has ReSTIR PT (R-1865's host commit turns it on with VERSION <N>). Off, the add-on
+// asks for none of the unified mode: its helper would run the older unified GI.
+constexpr bool RT_UNIFIED_PATHS = false;
 // Placed draws (v14) a frame at most, besides the new captures (v20: 16384).
 constexpr uint32_t RT_PLACEMENTS = 16384;
 
@@ -399,7 +413,8 @@ constexpr uint32_t RT_PATH_TORCH_LIGHT = 1u << 27;
 // its history keeps a sample's stored light when it is checked again.
 constexpr uint32_t RT_PATH_REUSE_BALANCED = 1u << 28;
 // With RT_PATH_REUSE_BALANCED, Balanced ReSTIR Light Raytraced (older helpers ignore it: Basic): a neighbour could have made
-// the merge's sample only where it sees the sample's surface (RTXDI's ray-traced bias correction, one shadow ray a neighbour).
+// the merge's sample only where it sees the sample's surface (RTXDI's ray-traced bias correction, one shadow ray a neighbour;
+// at the ReSTIR rows' defaults RTXDI's own passes, and the history's merge too).
 constexpr uint32_t RT_PATH_REUSE_BALANCED_RAYTRACED = 1u << 29;
 // Retired (R-1815): Sky Light at Path End's bit. No add-on sends it since the row went (a path now ends with one more
 // ray, RTXPT's way); older add-ons may, and the helper's test-rows builds still read it. The value stays taken.
@@ -465,10 +480,26 @@ constexpr uint32_t RT_SCENE_AO_HALF = 128;
 // With RT_SCENE_AO_HALF: this frame's G-buffer guides were written before this trace request (the trace point's, or the
 // sun light draws' where the trace runs there). Not `rt_guides`: on trace requests that keeps the last bounce or
 // reflections request's value, which Coloured Shadows read as "last frame's albedo guide" (R-1994 H1 read MUST-1).
+// Under RT_NRD without RT_RECONSTRUCTED too: NRD's normal and the AO rays' hemisphere are then the G-buffer's (R-2378),
+// to be sent only to a helper that turns a card's normal to the seen side (rt_nrd_normal.hlsli).
 constexpr uint32_t RT_SCENE_AO_GUIDES = 256;
+// NRD's AO reaches as far as NVIDIA's: its hit distance parameters, 3 m + 0.1 of the view depth [NV: NRD-Sample
+// NRDSample.cpp:3758-3759], for the rays and for REBLUR (R-2378). Without it (the older add-ons, and the player's own
+// Ray-Traced AO Range) both take `rt_ambient_range`.
+constexpr uint32_t RT_SCENE_AO_NRD_RANGE = 512;
+// With RT_NRD's Light Bounce: REBLUR's SH mode, its light resolved at every render pixel's own normal, so the shared bounce
+// holds a value each render pixel whatever rt_bounce_scale is (rt_nrd_finish_sh.hlsl), and the add-on draws it one to one.
+// Only for the paths' requests with the G-buffer's guides, only while RT_NRD_OFF_BOUNCE_SH is off, and only to a helper that
+// knows the bit (an older one leaves the texels and says nothing). Never without the bit: the add-on's request says which of
+// the two it will read. A request the helper could not answer so holds rt_bounce_scale's texels: told from the resolved form
+// by the shared bounce's own first pixel, whose w is below 0 (minus the camera distance) in that form alone.
+constexpr uint32_t RT_SCENE_BOUNCE_SH = 1024;
 constexpr uint32_t RT_NRD_OFF_AMBIENT = 1;
 constexpr uint32_t RT_NRD_OFF_BOUNCE = 2;
 constexpr uint32_t RT_NRD_OFF_REFLECTIONS = 4;
+// SH mode can not take a Light Bounce like the last one, asked or not: no guides, or no light direction that belongs to its
+// light (ReSTIR GI in another form than RTXDI's, the test rows, the unified mode), or it failed (version 40).
+constexpr uint32_t RT_NRD_OFF_BOUNCE_SH = 8;
 // The upscaler (v22): NVIDIA's DLSS and Ray Reconstruction, AMD's FSR or Intel's XeSS (dlaa_helper/upscale_d3d12.hpp).
 constexpr uint32_t UPSCALER_DLSS = 0;
 constexpr uint32_t UPSCALER_FSR = 1;

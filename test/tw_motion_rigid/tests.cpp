@@ -87,6 +87,7 @@
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
+#include <DirectXPackedVector.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
@@ -146,6 +147,7 @@ static mock::Device mock_device;
 static mock::CommandList cmd_list;
 static std::string shader_folder;
 static std::string dump_folder;
+static std::string rope_folder;  // 0xDF98CBDF.ps_5_0's .cso and decompiled .hlsl (TestSurface)
 
 // ---------------------------------------------------------------------------------------------------------------- shaders
 
@@ -2890,12 +2892,604 @@ static void TestCpu() {
         std::format("{}; a push_descriptors event {:.2f} ns median, {:.2f} least (an empty listener {:.2f})", told, listener.median, listener.least, empty.median));
 }
 
+// ------------------------------------------------------------------------------------------- a solid draw's own surface
+
+// A 4 x 4 matrix's inverse (rows; Gauss-Jordan in double).
+static Matrix Inverse(const Matrix& matrix) {
+  std::array<std::array<double, 8>, 4> rows = {};
+  for (size_t row = 0; row < 4; ++row) {
+    for (size_t column = 0; column < 4; ++column) rows[row][column] = matrix[(row * 4) + column];
+    rows[row][row + 4] = 1.0;
+  }
+  for (size_t pivot = 0; pivot < 4; ++pivot) {
+    const auto best = std::max_element(rows.begin() + static_cast<std::ptrdiff_t>(pivot), rows.end(),
+                                       [&](const auto& a, const auto& b) { return std::abs(a[pivot]) < std::abs(b[pivot]); });
+    std::swap(rows[pivot], *best);
+    const double scale = rows[pivot][pivot];
+    for (double& value : rows[pivot]) value /= scale;
+    for (size_t row = 0; row < 4; ++row) {
+      if (row == pivot) continue;
+      const double factor = rows[row][pivot];
+      for (size_t column = 0; column < 8; ++column) rows[row][column] -= factor * rows[pivot][column];
+    }
+  }
+  Matrix inverse = {};
+  for (size_t row = 0; row < 4; ++row) {
+    for (size_t column = 0; column < 4; ++column) inverse[(row * 4) + column] = static_cast<float>(rows[row][column + 4]);
+  }
+  return inverse;
+}
+
+// T-SURFACE  surface_export.hpp through object_motion.hpp and aa_rr_surface_guides, with the game's own 0xDF98CBDF (ropes and
+//            nets) after its own vertex shader 0x347F3DD9. Bars, written before the first run:
+//            L1  the game's target, the motion and its depth: 0 bytes changed by the surface's targets;
+//                normal, gloss, albedo, reflectance, specular colour and depth within 1 step of their format of the shader's
+//                own (its decompiled first half, compiled again), at the same pixels, none left from the frame before.
+//            L2  the four guides within 1 step (their formats'; the normal 1e-3) of the terms in double from that surface
+//                where the draw is the final surface, 0 bytes changed elsewhere (nothing drawn, or something nearer).
+//            L7  switched off: no texture. Also none bound for the next moving draw, nor for a draw that blends.
+static void TestSurface() {
+  namespace se = twattila::surface_export;
+  const int failures_before = failures;
+  const std::string folder = rope_folder + "\\0xDF98CBDF.ps_5_0.";
+  auto rope_code = Load(folder + "cso");
+  std::ifstream source(folder + "hlsl", std::ios::binary);
+  std::string truth_text{std::istreambuf_iterator<char>(source), std::istreambuf_iterator<char>()};
+  Require(!rope_code.empty() && !truth_text.empty(), "0xDF98CBDF.ps_5_0.cso and its decompiled .hlsl (run.ps1 -Rope)");
+  // Its material alone: cut before its first line of lighting.
+  const size_t lit = truth_text.find("r4.xyz = -camera_position.xyz + v1.xyz;");
+  const std::string one_target = "out float4 o0 : SV_Target0";
+  const size_t target_at = truth_text.find(one_target);
+  Require(lit != std::string::npos && target_at != std::string::npos, "the decompiled shader's form");
+  truth_text = truth_text.substr(0, lit)
+               + "  o1 = float4(asfloat(r3.xyz), asfloat(r0.x)); o2 = float4(asfloat(r1.xyz), asfloat(r0.y));\n"
+                 "  o3 = float4(r2.xyz, 1.f); o4 = v0.z;\n}\n";
+  truth_text.replace(target_at, one_target.size(),
+                     "out float4 o0 : SV_Target4, out float4 o1 : SV_Target0, out float4 o2 : SV_Target1, out float4 o3 : SV_Target2, "
+                     "out float o4 : SV_Target3");
+  const auto truth_code = CompileText(truth_text, "the shader's material", "ps_5_0");
+  ComPtr<ID3D11PixelShader> truth_shader;
+  ComPtr<ID3D11PixelShader> rope_shader;
+  Require(SUCCEEDED(device->CreatePixelShader(truth_code.data(), truth_code.size(), nullptr, truth_shader.GetAddressOf()))
+              && SUCCEEDED(device->CreatePixelShader(rope_code.data(), rope_code.size(), nullptr, rope_shader.GetAddressOf())), "its shaders");
+  const auto surface_code = se::AddTargets(rope_code);
+  Check(!surface_code.empty() && se::AddTargets(game_pixel_code).empty(), "T-SURFACE one of its shaders, and no other");
+
+  Host host = MakeHost(RIGID_SM3, true, true);
+  std::mt19937 random(5);
+  const auto between = [&](float least, float most) { return std::uniform_real_distribution<float>(least, most)(random); };
+  std::vector<float> vertex(size_t{host.vertex_stride} / 4 * 3);
+  std::ranges::generate(vertex, [&] { return between(0.1f, 0.9f); });
+  constexpr std::array<std::array<float, 4>, 3> PLACES = {{{-9.f, -6.f, 0.f, 1.f}, {9.f, -6.f, 1.f, 1.f}, {0.f, 9.f, 2.f, 1.f}}};
+  const size_t place_at = host.vertex_offsets.at("POSITION0") / 4;
+  for (size_t index = 0; index < 3; ++index) {
+    std::ranges::copy(PLACES[index], vertex.begin() + static_cast<std::ptrdiff_t>((index * host.vertex_stride / 4) + place_at));
+  }
+  const auto vertices = MakeBuffer(static_cast<UINT>(vertex.size() * 4), D3D11_BIND_VERTEX_BUFFER, vertex.data());
+  const std::array<Rows, 3> placed = {At(0.0, 1.0, 5.0, 0.3), At(2.0, 1.0, 5.0, 0.3), At(-4.0, 1.0, -8.0)};
+  const auto instances = MakeBuffer(sizeof(placed), D3D11_BIND_VERTEX_BUFFER, placed.data());
+  // Its textures (noise; half of the colour's alpha under its cut-out), samplers and constants.
+  std::array<ComPtr<ID3D11ShaderResourceView>, 9> views;
+  for (size_t slot = 0; slot < views.size(); ++slot) {
+    const bool cube = slot >= 7;
+    constexpr UINT SIDE = 64;
+    std::vector<uint32_t> noise(size_t{SIDE} * SIDE * 6);
+    std::ranges::generate(noise, random);
+    std::array<D3D11_SUBRESOURCE_DATA, 6> faces = {};
+    for (size_t face = 0; face < faces.size(); ++face) faces[face] = {.pSysMem = &noise[face * SIDE * SIDE], .SysMemPitch = SIDE * 4};
+    const D3D11_TEXTURE2D_DESC desc = {.Width = SIDE, .Height = SIDE, .MipLevels = 1, .ArraySize = (cube ? 6u : 1u),
+                                       .Format = (slot < 2 ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM), .SampleDesc = {1, 0},
+                                       .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+                                       .MiscFlags = (cube ? UINT{D3D11_RESOURCE_MISC_TEXTURECUBE} : 0u)};
+    ComPtr<ID3D11Texture2D> texture;
+    Require(SUCCEEDED(device->CreateTexture2D(&desc, faces.data(), texture.GetAddressOf()))
+                && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, views[slot].GetAddressOf())), "a texture of the draw");
+  }
+  const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP,
+                                           .AddressV = D3D11_TEXTURE_ADDRESS_WRAP, .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxLOD = 100.f};
+  ComPtr<ID3D11SamplerState> sampler;
+  Require(SUCCEEDED(device->CreateSamplerState(&sampler_desc, sampler.GetAddressOf())), "a sampler");
+  std::array<std::array<float, 64>, 5> constants = {};
+  for (auto& buffer : constants) std::ranges::generate(buffer, [&] { return between(0.1f, 0.9f); });
+  constants[2][4] = 0.6f;                               // weather: snow
+  constants[2][5] = std::bit_cast<float>(1u);           // its fire branch
+  constants[3][1] = constants[3][2] = 0.f;              // rigid_config: neither dissolving nor untextured
+  std::array<ComPtr<ID3D11Buffer>, 5> pixel_constants;  // b1-b5
+  for (size_t slot = 0; slot < constants.size(); ++slot) pixel_constants[slot] = MakeBuffer(sizeof(constants[slot]), D3D11_BIND_CONSTANT_BUFFER, constants[slot].data());
+
+  bool surfaces_on = false;
+  const auto begin = [&](int frame) {
+    // The present before.
+    om::SetSurfaceTargets(surfaces_on);
+    om::ClearMotionTargets();
+    BeginFrame(NearCamera(frame), FRAME);
+    std::array<float, 36 * 4> camera = {};
+    std::memcpy(camera.data(), camera_uploaded.data(), sizeof(camera));
+    const std::array<float, 3> eye = {0.02f * static_cast<float>(frame), 1.5f, -20.f};
+    std::ranges::copy(eye, camera.begin());
+    const std::array<float, 4> everywhere = {-2.f, -2.f, 2.f, 2.f};  // the rectangle it draws in (clip space)
+    std::ranges::copy(everywhere, camera.begin() + (34 * 4));
+    context->UpdateSubresource(camera_constants.Get(), 0, nullptr, camera.data(), 0, 0);
+    std::memcpy(camera_uploaded.data(), camera.data(), sizeof(camera));
+    constexpr std::array<float, 4> NOTHING = {};
+    context->ClearRenderTargetView(color_views[0].Get(), NOTHING.data());
+  };
+  const auto bind = [&] {
+    BindGame(host, vertices.Get(), instances.Get(), depth_less.Get());
+    context->OMSetRenderTargets(1, color_views[0].GetAddressOf(), depth_view.Get());
+    std::array<ID3D11ShaderResourceView*, 9> bound = {};
+    std::array<ID3D11SamplerState*, 9> samplers = {};
+    std::ranges::transform(views, bound.begin(), [](const auto& view) { return view.Get(); });
+    samplers.fill(sampler.Get());
+    context->PSSetShaderResources(0, 9, bound.data());
+    context->PSSetSamplers(0, 9, samplers.data());
+    context->PSSetConstantBuffers(0, 1, camera_constants.GetAddressOf());
+    std::array<ID3D11Buffer*, 5> buffers = {};
+    std::ranges::transform(pixel_constants, buffers.begin(), [](const auto& buffer) { return buffer.Get(); });
+    context->PSSetConstantBuffers(1, 5, buffers.data());
+  };
+  const auto draw = [&](UINT instance) {
+    Command command = MakeCommand(host, 3, 1, instance);
+    bool draw_again = false;
+    Require(om::internal::DrawObjectMotion(command, &draw_again), "the rope's motion in its own draw");
+    context->DrawInstanced(3, 1, 0, instance);
+  };
+  std::swap(game_pixel_shader, rope_shader);
+  std::swap(game_pixel_code, rope_code);
+  const auto start = [&](bool surfaces) {
+    Start(&host, RIGID_SM3);
+    om::internal::pixel_shaders.shaders[reinterpret_cast<uint64_t>(game_pixel_shader.Get())].surface_code = surface_code;
+    surfaces_on = surfaces;
+    time_now = 1.f;
+    for (const UINT instance : {0u, 1u}) {
+      begin(static_cast<int>(instance));
+      bind();
+      draw(instance);
+      EndFrame();
+    }
+  };
+  const auto& objects = om::internal::state.objects;
+
+  // L7 and L1's first half.
+  start(false);
+  Check(objects.surface.textures[0] == nullptr && om::Surface(frame_number)[0] == nullptr, "T-SURFACE L7 switched off: no texture");
+  const auto digest = [](ID3D11Texture2D* texture, UINT bytes) {
+    const auto texels = ReadTexture(texture, bytes);
+    uint64_t hash = 14695981039346656037ull;
+    for (size_t at = 0; at + 8 <= texels.size(); at += 8) {
+      uint64_t word = 0;
+      std::memcpy(&word, &texels[at], 8);
+      hash = (hash ^ word) * 1099511628211ull;
+    }
+    return hash;
+  };
+  const auto output = [&] {
+    return std::array<uint64_t, 3>{digest(colors[0].Get(), 16), digest(objects.drawn_motion.Get(), 8), digest(objects.drawn_depth.Get(), 4)};
+  };
+  const auto without = output();
+  start(true);
+  const auto with = output();
+  Check(without == with, "T-SURFACE L1 the game's target, the motion and its depth unchanged",
+        std::format("{:016x} {:016x} {:016x}, with the surface {:016x} {:016x} {:016x}", without[0], without[1], without[2], with[0], with[1], with[2]));
+
+  // L1's second half: the shader's own material of the second frame's draw.
+  const auto kept = om::Surface(frame_number);
+  Check(std::ranges::none_of(kept, [](const auto& view) { return view == nullptr; }), "T-SURFACE the frame's surface is there");
+  std::array<ComPtr<ID3D11Texture2D>, 4> truths;
+  std::array<ComPtr<ID3D11RenderTargetView>, 4> truth_views;
+  bind();
+  for (size_t target = 0; target < truths.size(); ++target) {
+    const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1,
+                                       .Format = (target == 3 ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT), .SampleDesc = {1, 0},
+                                       .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
+    Require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, truths[target].GetAddressOf()))
+                && SUCCEEDED(device->CreateRenderTargetView(truths[target].Get(), nullptr, truth_views[target].GetAddressOf())), "the truth's target");
+    constexpr std::array<float, 4> EMPTY = {-1.f};
+    context->ClearRenderTargetView(truth_views[target].Get(), EMPTY.data());
+  }
+  std::array<ID3D11RenderTargetView*, 4> truth_targets = {};
+  std::ranges::transform(truth_views, truth_targets.begin(), [](const auto& view) { return view.Get(); });
+  context->OMSetRenderTargets(4, truth_targets.data(), nullptr);
+  context->PSSetShader(truth_shader.Get(), nullptr, 0);
+  context->DrawInstanced(3, 1, 0, 1);
+  context->OMSetRenderTargets(0, nullptr, nullptr);
+  constexpr size_t PIXELS = size_t{WIDTH} * HEIGHT;
+  const auto drawn_depth = ReadTexture(objects.surface.textures[se::DEPTH].Get(), 4);
+  const auto depth_of = [&](size_t pixel) {
+    float value = 0.f;
+    std::memcpy(&value, &drawn_depth[pixel * 4], 4);
+    return value;
+  };
+  const auto srgb = [](double linear) {
+    const double value = std::clamp(linear, 0.0, 1.0);
+    return 255.0 * (value <= 0.0031308 ? value * 12.92 : (1.055 * std::pow(value, 1.0 / 2.4)) - 0.055);
+  };
+  size_t covered = 0;
+  size_t other_pixels = 0;
+  double worst_depth = 0.0;
+  {
+    const auto truth = ReadTexture(truths[3].Get(), 4);
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      float own = 0.f;
+      std::memcpy(&own, &truth[pixel * 4], 4);
+      covered += (own != -1.f ? 1u : 0u);
+      other_pixels += ((own != -1.f) != (depth_of(pixel) != se::NOT_DRAWN) ? 1u : 0u);
+      if (own != -1.f && depth_of(pixel) != se::NOT_DRAWN) worst_depth = std::max(worst_depth, std::abs(double{own} - depth_of(pixel)));
+    }
+  }
+  Check(covered > PIXELS / 50 && covered < PIXELS / 2 && other_pixels == 0 && worst_depth <= 2.0 / 16777215.0,
+        "T-SURFACE L1 the same pixels, their depth", std::format("{} pixels, {} not the shader's, depth {:.2e} off at most", covered, other_pixels, worst_depth));
+  // `texel_bytes` of the surface; `steps`: a component's distance in steps of its format.
+  const auto compare = [&](size_t target, size_t texel_bytes, const std::string& name, const auto& steps) {
+    const auto truth = ReadTexture(truths[target].Get(), 16);
+    const auto own = ReadTexture(objects.surface.textures[target].Get(), static_cast<UINT>(texel_bytes));
+    std::array<double, 4> worst = {};
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      if (depth_of(pixel) == se::NOT_DRAWN) continue;
+      std::array<float, 4> right = {};
+      std::memcpy(right.data(), &truth[pixel * 16], 16);
+      for (size_t component = 0; component < (target == se::SPECULAR ? 3u : 4u); ++component) {
+        worst[component] = std::max(worst[component], steps(component, right[component], &own[pixel * texel_bytes]));
+      }
+    }
+    Check(std::ranges::all_of(worst, [](double value) { return value <= 1.0; }), "T-SURFACE L1 " + name,
+          std::format("{:.3f} {:.3f} {:.3f} {:.3f} steps at most", worst[0], worst[1], worst[2], worst[3]));
+  };
+  compare(se::NORMAL, 8, "the normal and gloss", [](size_t component, double right, const uint8_t* texel) {
+    std::array<uint16_t, 4> halves = {};
+    std::memcpy(halves.data(), texel, 8);
+    return std::abs(DirectX::PackedVector::XMConvertHalfToFloat(halves[component]) - right) / (1.0 / 1024.0);
+  });
+  compare(se::ALBEDO, 4, "the diffuse colour and reflectance", [&](size_t component, double right, const uint8_t* texel) {
+    return std::abs(texel[component] - (component == 3 ? 255.0 * std::clamp(right, 0.0, 1.0) : srgb(right)));
+  });
+  compare(se::SPECULAR, 4, "the specular colour", [](size_t component, double right, const uint8_t* texel) {
+    return std::abs(texel[component] - (255.0 * std::clamp(right, 0.0, 1.0)));
+  });
+  truths = {};
+  truth_views = {};
+
+  // L2: the third frame: the rope as in the second, then something nearer over a part of it, of no motion.
+  begin(2);
+  bind();
+  draw(1);
+  om::internal::RestoreBindings(context.Get());
+  context->PSSetShader(rope_shader.Get(), nullptr, 0);  // the plain shader of the other parts
+  context->DrawInstanced(3, 1, 0, 2);
+  EndFrame();
+  const auto surface = om::Surface(frame_number);
+  const auto own_normal = ReadTexture(objects.surface.textures[se::NORMAL].Get(), 8);
+  // The colour as the card's own sRGB read gives it to the guides' shader (D3D11.3 functional specification, 3.2.3.7: within
+  // half an sRGB step of the formula, 1.1 linear 8-bit steps near white).
+  std::vector<uint8_t> own_albedo;
+  {
+    const auto code = CompileText(R"(Texture2D<float4> read : register(t0);
+      RWTexture2D<float4> value : register(u0);
+      [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) { value[id.xy] = read[id.xy]; })", "the colour's read", "cs_5_0");
+    ComPtr<ID3D11ComputeShader> shader;
+    const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                       .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+    ComPtr<ID3D11Texture2D> value;
+    ComPtr<ID3D11UnorderedAccessView> value_view;
+    Require(SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf()))
+                && SUCCEEDED(device->CreateTexture2D(&desc, nullptr, value.GetAddressOf()))
+                && SUCCEEDED(device->CreateUnorderedAccessView(value.Get(), nullptr, value_view.GetAddressOf())), "the colour's read");
+    context->OMSetRenderTargets(0, nullptr, nullptr);
+    context->CSSetShader(shader.Get(), nullptr, 0);
+    context->CSSetShaderResources(0, 1, surface[se::ALBEDO].GetAddressOf());
+    context->CSSetUnorderedAccessViews(0, 1, value_view.GetAddressOf(), nullptr);
+    context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
+    context->ClearState();
+    own_albedo = ReadTexture(value.Get(), 16);
+  }
+  const auto own_specular = ReadTexture(objects.surface.textures[se::SPECULAR].Get(), 4);
+  const auto own_depth = ReadTexture(objects.surface.textures[se::DEPTH].Get(), 4);
+  const auto final_depth = ReadTexture(depth_texture.Get(), 4);
+  struct GuidesConstants {
+    Matrix inverse_view_projection;
+    std::array<float, 3> eye;
+    float padding = 0.f;
+    std::array<float, 2> inverse_size = {1.f / WIDTH, 1.f / HEIGHT};
+    std::array<float, 10> rest = {};
+  };
+  const GuidesConstants guides_constants = {.inverse_view_projection = Inverse(camera_now), .eye = {0.04f, 1.5f, -20.f}};
+  const auto guides_buffer = MakeBuffer(sizeof(guides_constants), D3D11_BIND_CONSTANT_BUFFER, &guides_constants);
+  const D3D11_SHADER_RESOURCE_VIEW_DESC depth_srv_desc = {.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
+                                                          .Texture2D = {.MipLevels = 1}};
+  ComPtr<ID3D11ShaderResourceView> depth_srv;
+  Require(SUCCEEDED(device->CreateShaderResourceView(depth_texture.Get(), &depth_srv_desc, depth_srv.GetAddressOf())), "the final depth's view");
+  for (const bool control : {false, true}) {
+    std::vector<Change> changes;
+    if (control) changes.push_back({.from = " || !MotionDepthMatches(drawn_depth, t_depth[id.xy])", .to = ""});
+    const auto code = CompileFile("aa_rr_surface_guides.cs_5_0", &changes);
+    Require(!control || changes[0].found == 1, "the control's text");
+    ComPtr<ID3D11ComputeShader> shader;
+    Require(SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf())), "the guides' shader");
+    constexpr std::array<DXGI_FORMAT, 4> GUIDE_FORMATS = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8_UNORM};
+    constexpr std::array<UINT, 4> GUIDE_BYTES = {4, 4, 8, 1};
+    std::array<ComPtr<ID3D11Texture2D>, 4> guides;
+    std::array<ComPtr<ID3D11UnorderedAccessView>, 4> guide_views;
+    std::array<ID3D11UnorderedAccessView*, 4> uavs = {};
+    for (size_t guide = 0; guide < guides.size(); ++guide) {
+      const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = GUIDE_FORMATS[guide],
+                                         .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+      Require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, guides[guide].GetAddressOf()))
+                  && SUCCEEDED(device->CreateUnorderedAccessView(guides[guide].Get(), nullptr, guide_views[guide].GetAddressOf())), "a guide");
+      constexpr std::array<float, 4> GROUND = {1.f, 1.f, 1.f, 0.f};
+      context->ClearUnorderedAccessViewFloat(guide_views[guide].Get(), GROUND.data());
+      uavs[guide] = guide_views[guide].Get();
+    }
+    const std::array<ID3D11ShaderResourceView*, 5> inputs = {surface[se::NORMAL].Get(), surface[se::ALBEDO].Get(), surface[se::SPECULAR].Get(),
+                                                             surface[se::DEPTH].Get(), depth_srv.Get()};
+    context->OMSetRenderTargets(0, nullptr, nullptr);
+    context->CSSetShader(shader.Get(), nullptr, 0);
+    context->CSSetShaderResources(0, 5, inputs.data());
+    context->CSSetUnorderedAccessViews(0, 4, uavs.data(), nullptr);
+    context->CSSetConstantBuffers(0, 1, guides_buffer.GetAddressOf());
+    context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
+    context->ClearState();
+    const auto diffuse = ReadTexture(guides[0].Get(), GUIDE_BYTES[0]);
+    const auto specular = ReadTexture(guides[1].Get(), GUIDE_BYTES[1]);
+    const auto normals = ReadTexture(guides[2].Get(), GUIDE_BYTES[2]);
+    const auto roughness = ReadTexture(guides[3].Get(), GUIDE_BYTES[3]);
+    size_t ours = 0;
+    size_t behind = 0;
+    size_t changed = 0;
+    std::array<double, 4> worst = {};
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      float own = 0.f;
+      std::memcpy(&own, &own_depth[pixel * 4], 4);
+      uint32_t word = 0;
+      std::memcpy(&word, &final_depth[pixel * 4], 4);
+      const bool final_surface = own != se::NOT_DRAWN && std::abs(double{own} - ((word & 0xFFFFFFu) / 16777215.0)) <= 3.999358e-6;  // motion.hlsli MotionDepthMatches
+      std::array<uint16_t, 4> halves = {};
+      std::memcpy(halves.data(), &normals[pixel * 8], 8);
+      if (!final_surface) {
+        behind += (own != se::NOT_DRAWN ? 1u : 0u);
+        const std::array<uint8_t, 3> white = {255, 255, 255};
+        changed += (std::memcmp(&diffuse[pixel * 4], white.data(), 3) != 0 || std::memcmp(&specular[pixel * 4], white.data(), 3) != 0
+                    || halves[0] != 0x3C00 || halves[1] != 0x3C00 || halves[2] != 0x3C00 || roughness[pixel] != 255 ? 1u : 0u);
+        continue;
+      }
+      ++ours;
+      std::array<uint16_t, 4> own_halves = {};
+      std::memcpy(own_halves.data(), &own_normal[pixel * 8], 8);
+      std::array<double, 4> normal = {};
+      for (size_t axis = 0; axis < 4; ++axis) normal[axis] = DirectX::PackedVector::XMConvertHalfToFloat(own_halves[axis]);
+      const double length = std::sqrt((normal[0] * normal[0]) + (normal[1] * normal[1]) + (normal[2] * normal[2]));
+      const double game_roughness = std::clamp(1.0 - normal[3], 0.0, 1.0);
+      const double linear = (game_roughness < 0.05 ? 0.0 : std::sqrt(0.0064 / std::max(std::pow(1.0 - game_roughness, 2.0), 0.0625)));
+      const std::array<double, 4> place = {(((pixel % WIDTH) + 0.5) / WIDTH * 2.0) - 1.0, 1.0 - (((pixel / WIDTH) + 0.5) / HEIGHT * 2.0), 0.5, 1.0};
+      std::array<double, 4> world = {};
+      for (size_t row = 0; row < 4; ++row) {
+        for (size_t column = 0; column < 4; ++column) world[row] += guides_constants.inverse_view_projection[(row * 4) + column] * place[column];
+      }
+      std::array<double, 3> to_eye = {};
+      for (size_t axis = 0; axis < 3; ++axis) to_eye[axis] = guides_constants.eye[axis] - (world[axis] / world[3]);
+      const double away = std::sqrt((to_eye[0] * to_eye[0]) + (to_eye[1] * to_eye[1]) + (to_eye[2] * to_eye[2]));
+      const double c = std::abs((normal[0] * to_eye[0]) + (normal[1] * to_eye[1]) + (normal[2] * to_eye[2])) / (away * length);
+      // EnvBRDFApprox2 (DLSS-RR Integration Guide's appendix), alpha the linear roughness squared.
+      const double a = linear * linear;
+      const double a3 = a * a * a;
+      const double bias = ((0.99044 - (1.28514 * c)) + (a * (1.29678 - (0.755907 * c))))
+                          / ((1.0 + (2.92338 * c) + (59.4188 * c * c * c)) + (a * (20.3225 - (27.0302 * c) + (222.592 * c * c * c)))
+                             + (a3 * (121.563 + (626.13 * c) + (316.627 * c * c * c))));
+      const double scale = ((0.0365463 + (3.32707 * c)) + (a * (9.0632 - (9.04756 * c))))
+                           / ((1.0 + (3.59685 * c * c) - (1.36772 * c * c * c)) + (a * (9.04401 - (16.3174 * c * c) + (9.22949 * c * c * c)))
+                              + (a3 * (5.56589 + (19.7886 * c * c) - (20.2123 * c * c * c))));
+      std::array<float, 4> own_colour = {};
+      std::memcpy(own_colour.data(), &own_albedo[pixel * 16], 16);
+      const double reflectance = own_colour[3];
+      for (size_t axis = 0; axis < 3; ++axis) {
+        const double f0 = reflectance * own_specular[(pixel * 4) + axis] / 255.0;
+        // src: RrSpecularAlbedo's own F90 rule, the guide's: saturate(50 x F0's green).
+        const double f90 = std::clamp(50.0 * reflectance * own_specular[(pixel * 4) + 1] / 255.0, 0.0, 1.0);
+        worst[0] = std::max(worst[0], std::abs(diffuse[(pixel * 4) + axis] - (255.0 * own_colour[axis] * (1.0 - reflectance))));
+        worst[1] = std::max(worst[1], std::abs(specular[(pixel * 4) + axis]
+                                               - (255.0 * std::clamp((f0 * std::max(0.0, scale)) + (f90 * std::max(0.0, bias)), 0.0, 1.0))));
+        worst[2] = std::max(worst[2], std::abs(DirectX::PackedVector::XMConvertHalfToFloat(halves[axis]) - (normal[axis] / length)));
+      }
+      worst[3] = std::max(worst[3], std::abs(roughness[pixel] - (255.0 * std::min(linear, 1.0))));
+    }
+    const auto told = std::format("{} pixels its own: diffuse {:.3f}, specular {:.3f}, roughness {:.3f} steps, normal {:.2e} off at most; {} others changed, {} "
+                                  "drawn over", ours, worst[0], worst[1], worst[3], worst[2], changed, behind);
+    if (control) {
+      Check(changed != 0, "T-SURFACE L2 CONTROL without the depth's test: seen", told);
+    } else {
+      Check(ours > PIXELS / 50 && behind > PIXELS / 1000 && changed == 0 && worst[0] <= 1.0 && worst[1] <= 1.0 && worst[3] <= 1.0 && worst[2] <= 1e-3,
+            "T-SURFACE L2 the guides", told);
+    }
+  }
+
+  // The next moving draw of the run, another shader's: its targets without the surface's; a draw that blends: none.
+  begin(3);
+  bind();
+  draw(1);
+  om::internal::pixel_shaders.shaders[reinterpret_cast<uint64_t>(rope_shader.Get())] = {.code = rope_code};
+  om::internal::pixel_shaders.generation.fetch_add(1);
+  context->PSSetShader(rope_shader.Get(), nullptr, 0);
+  draw(2);
+  std::array<ID3D11RenderTargetView*, 8> after = {};
+  context->OMGetRenderTargets(8, after.data(), nullptr);
+  Check(after[0] == color_views[0].Get() && after[1] == nullptr && after[4] == nullptr && after[6] != nullptr,
+        "T-SURFACE the next moving draw of the run has the game's targets and the motion's");
+  for (auto* view : after) {
+    if (view != nullptr) view->Release();
+  }
+  EndFrame();
+  begin(4);
+  bind();
+  D3D11_BLEND_DESC blend = {};
+  blend.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ONE, .BlendOp = D3D11_BLEND_OP_ADD,
+                           .SrcBlendAlpha = D3D11_BLEND_ONE, .DestBlendAlpha = D3D11_BLEND_ONE, .BlendOpAlpha = D3D11_BLEND_OP_ADD,
+                           .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL};
+  ComPtr<ID3D11BlendState> blending;
+  Require(SUCCEEDED(device->CreateBlendState(&blend, blending.GetAddressOf())), "a blend state");
+  context->OMSetBlendState(blending.Get(), nullptr, 0xFFFFFFFF);
+  draw(1);
+  EndFrame();
+  Check(om::Surface(frame_number)[0] == nullptr, "T-SURFACE a draw that blends is no surface");
+  // A game target at slot 1: the patched shader writes nothing there; the run's next moving draw has it bound again.
+  D3D11_TEXTURE2D_DESC game_desc = {};
+  colors[0]->GetDesc(&game_desc);
+  ComPtr<ID3D11Texture2D> game_texture;
+  ComPtr<ID3D11RenderTargetView> game_view;
+  Require(SUCCEEDED(device->CreateTexture2D(&game_desc, nullptr, game_texture.GetAddressOf()))
+              && SUCCEEDED(device->CreateRenderTargetView(game_texture.Get(), nullptr, game_view.GetAddressOf())), "the game's second target");
+  constexpr std::array<float, 4> UNTOUCHED = {};
+  context->ClearRenderTargetView(game_view.Get(), UNTOUCHED.data());
+  begin(5);
+  bind();
+  context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+  const std::array<ID3D11RenderTargetView*, 2> two_targets = {color_views[0].Get(), game_view.Get()};
+  context->OMSetRenderTargets(2, two_targets.data(), depth_view.Get());
+  draw(1);
+  const auto untouched = ReadTexture(game_texture.Get(), 16);
+  Check(std::ranges::all_of(untouched, [](auto byte) { return byte == decltype(byte){}; }),
+        "T-SURFACE a rope with a game target at slot 1 leaves it alone");
+  context->PSSetShader(rope_shader.Get(), nullptr, 0);
+  draw(2);
+  context->OMGetRenderTargets(8, after.data(), nullptr);
+  Check(after[1] == game_view.Get() && after[6] != nullptr, "T-SURFACE the next moving draw has the game's slot 1 again");
+  for (auto* view : after) {
+    if (view != nullptr) view->Release();
+  }
+  EndFrame();
+  // L9 (R-2397): the motion's own targets hold nothing once the present is done, and the frame's first moving draw does not
+  // clear them again: a value written between the two stays where it does not draw.
+  begin(1);
+  const auto empty = [](const std::vector<uint8_t>& texels) { return std::ranges::all_of(texels, [](uint8_t byte) { return byte == 0; }); };
+  Check(empty(ReadTexture(objects.drawn_motion.Get(), 8)) && empty(ReadTexture(objects.drawn_depth.Get(), 4)),
+        "T-SURFACE L9 the motion's targets are cleared at the present");
+  constexpr std::array<float, 4> MARK = {0.25f, 0.25f, 0.25f, 0.25f};
+  context->ClearRenderTargetView(objects.drawn_depth_rtv.Get(), MARK.data());
+  bind();
+  context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+  draw(1);
+  EndFrame();
+  float corner = 0.f;
+  std::memcpy(&corner, ReadTexture(objects.drawn_depth.Get(), 4).data(), sizeof(corner));
+  Check(corner == MARK[0], "T-SURFACE L9 no clear at the frame's first moving draw");
+
+  // L8 (R-2397): the 16 x 16 tiles of the rope's depth, the motion and the motion's depth that kept the clear's value under a
+  // finished draw, 352 draws each way behind one to three other pictures of the same submission (alone in it none is lost in
+  // either order): cleared at the present, as the add-on does, and once more right before the draw, as it did before
+  // (printed: which cards lose some is not ours to demand). Two places in turn: what stands writes no motion of its own.
+  if (control_header.empty()) {
+    struct Plane {
+      ID3D11Texture2D* texture;
+      ID3D11RenderTargetView* rtv;
+      size_t bytes;
+      float cleared;
+      ComPtr<ID3D11Texture2D> staging;
+      std::array<std::vector<uint8_t>, 2> whole;  // each place's first draw
+    };
+    std::array<Plane, 3> planes = {{{objects.surface.textures[se::DEPTH].Get(), objects.surface.rtvs[se::DEPTH].Get(), 4, se::NOT_DRAWN},
+                                    {objects.drawn_motion.Get(), objects.drawn_motion_rtv.Get(), 8, 0.f},
+                                    {objects.drawn_depth.Get(), objects.drawn_depth_rtv.Get(), 4, 0.f}}};
+    for (Plane& plane : planes) {
+      D3D11_TEXTURE2D_DESC desc = {};
+      plane.texture->GetDesc(&desc);
+      desc.Usage = D3D11_USAGE_STAGING;
+      desc.BindFlags = 0;
+      desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      Require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, plane.staging.GetAddressOf())), "staging texture");
+    }
+    std::array<std::array<size_t, 3>, 2> lost_tiles = {};
+    std::array<std::array<size_t, 3>, 2> lost_draws = {};
+    for (size_t late = 0; late < 2; ++late) {
+      for (int turn = -2; turn < 352; ++turn) {  // the first two: the frames before
+        const UINT place = static_cast<UINT>(turn + 2) % 2;
+        begin(1);
+        bind();
+        context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+        for (int picture = 0; picture <= (turn + 2) % 3; ++picture) {
+          constexpr std::array<float, 4> NOTHING = {};
+          ID3D11RenderTargetView* other = color_views[1 + (picture % 2)].Get();
+          context->ClearRenderTargetView(other, NOTHING.data());
+          context->OMSetRenderTargets(1, &other, nullptr);
+          context->DrawInstanced(3, 1, 0, 1);
+        }
+        bind();
+        context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+        if (late != 0) {
+          for (const Plane& plane : planes) {
+            const std::array<float, 4> cleared = {plane.cleared};
+            context->ClearRenderTargetView(plane.rtv, cleared.data());
+          }
+        }
+        draw(place);
+        EndFrame();
+        if (turn < 0) continue;
+        for (const Plane& plane : planes) context->CopyResource(plane.staging.Get(), plane.texture);
+        for (size_t index = 0; index < planes.size(); ++index) {
+          Plane& plane = planes[index];
+          std::vector<uint8_t>& whole = plane.whole[place];
+          D3D11_MAPPED_SUBRESOURCE mapped = {};
+          Require(SUCCEEDED(context->Map(plane.staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "map texture");
+          const auto* texels = static_cast<const uint8_t*>(mapped.pData);
+          const size_t row_bytes = WIDTH * plane.bytes;
+          if (whole.empty()) {
+            for (size_t row = 0; row < HEIGHT; ++row) whole.insert(whole.end(), texels + (row * mapped.RowPitch), texels + (row * mapped.RowPitch) + row_bytes);
+          }
+          size_t tiles = 0;
+          for (size_t top = 0; top < HEIGHT; top += 16) {
+            std::array<bool, WIDTH / 16> other = {};
+            for (size_t row = top; row < std::min<size_t>(top + 16, HEIGHT); ++row) {
+              const uint8_t* now = texels + (row * mapped.RowPitch);
+              const uint8_t* first = &whole[row * row_bytes];
+              if (std::memcmp(now, first, row_bytes) == 0) continue;
+              for (size_t tile = 0; tile < other.size(); ++tile) {
+                const size_t at = tile * 16 * plane.bytes;
+                other[tile] = other[tile] || std::memcmp(now + at, first + at, 16 * plane.bytes) != 0;
+              }
+            }
+            tiles += static_cast<size_t>(std::ranges::count(other, true));
+          }
+          context->Unmap(plane.staging.Get(), 0);
+          lost_tiles[late][index] += tiles;
+          lost_draws[late][index] += (tiles != 0 ? 1u : 0u);
+        }
+      }
+    }
+    // The reference: every plane written at the same pixels, the rope's depth of the second place L1's.
+    std::array<size_t, 2> drawn = {};
+    size_t apart = 0;
+    for (size_t place = 0; place < 2; ++place) {
+      for (size_t at = 0; at < planes[0].whole[place].size(); at += 4) {
+        std::array<float, 2> depths = {};
+        std::memcpy(&depths[0], &planes[0].whole[place][at], 4);
+        std::memcpy(&depths[1], &planes[2].whole[place][at], 4);
+        drawn[place] += (depths[1] != 0.f ? 1u : 0u);
+        apart += ((depths[0] != se::NOT_DRAWN) != (depths[1] != 0.f) ? 1u : 0u);
+      }
+    }
+    Check(drawn[0] != 0 && drawn[1] != 0 && apart == 0 && planes[0].whole[1] == drawn_depth, "T-SURFACE L8 the first draws are whole",
+          std::format("{} and {} pixels, {} in one depth alone", drawn[0], drawn[1], apart));
+    const auto text = [&](size_t late) {
+      return std::format("rope's depth {} tiles in {}, motion {} in {}, its depth {} in {} of 352 draws", lost_tiles[late][0], lost_draws[late][0],
+                         lost_tiles[late][1], lost_draws[late][1], lost_tiles[late][2], lost_draws[late][2]);
+    };
+    Check(lost_draws[0] == std::array<size_t, 3>{}, "T-SURFACE L8 no tile lost", "cleared at the present: " + text(0) + "; right before the draw: " + text(1));
+  }
+  om::SetSurfaceTargets(false);
+  Check(objects.surface.textures[0] == nullptr, "T-SURFACE switched off again: its memory back");
+  if (!control_header.empty()) {
+    const bool caught = failures != failures_before;
+    failures = failures_before;
+    Check(caught, "CONTROL T-SURFACE " + control_header + " must fail");
+  }
+  std::swap(game_pixel_shader, rope_shader);
+  std::swap(game_pixel_code, rope_code);
+}
+
 int main(int argc, char** argv) try {
-  Require(argc >= 3, "tests.exe <twattila folder> <the game's shader dump> [parts]");
+  Require(argc >= 3, "tests.exe <twattila folder> <the game's shader dump> [parts] [0xDF98CBDF's folder] [control]");
   shader_folder = argv[1];
   dump_folder = argv[2];
   const std::string only = (argc > 3 ? argv[3] : "all");
-  control_header = (argc > 4 ? argv[4] : "");
+  rope_folder = (argc > 4 ? argv[4] : dump_folder);
+  control_header = (argc > 5 ? argv[5] : "");
   if (only == "cpu") {
     Require(SUCCEEDED(tw_test::CreateNullDevice(&device, &context)), "no null device");
   } else {
@@ -2927,10 +3521,12 @@ int main(int argc, char** argv) try {
     Require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, colors[target].GetAddressOf())), "a target");
     Require(SUCCEEDED(device->CreateRenderTargetView(colors[target].Get(), nullptr, color_views[target].GetAddressOf())), "a target's view");
   }
-  const D3D11_TEXTURE2D_DESC depth_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_D24_UNORM_S8_UINT,
-                                           .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_DEPTH_STENCIL};
+  const D3D11_TEXTURE2D_DESC depth_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R24G8_TYPELESS,
+                                           .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT,
+                                           .BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE};
+  constexpr D3D11_DEPTH_STENCIL_VIEW_DESC DEPTH_VIEW_DESC = {.Format = DXGI_FORMAT_D24_UNORM_S8_UINT, .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D};
   Require(SUCCEEDED(device->CreateTexture2D(&depth_desc, nullptr, depth_texture.GetAddressOf())), "the depth");
-  Require(SUCCEEDED(device->CreateDepthStencilView(depth_texture.Get(), nullptr, depth_view.GetAddressOf())), "the depth's view");
+  Require(SUCCEEDED(device->CreateDepthStencilView(depth_texture.Get(), &DEPTH_VIEW_DESC, depth_view.GetAddressOf())), "the depth's view");
   D3D11_DEPTH_STENCIL_DESC state = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL, .DepthFunc = D3D11_COMPARISON_LESS};
   Require(SUCCEEDED(device->CreateDepthStencilState(&state, depth_less.GetAddressOf())), "a depth state");
   state = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_EQUAL};
@@ -2943,6 +3539,7 @@ int main(int argc, char** argv) try {
       {"banner", TestBanner}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi}, {"kept", TestKept},
       {"twice", TestTwice}, {"rig", TestRig},   {"size", TestSize}, {"standing", TestStanding}, {"far", TestFar},
       {"slow", TestSlow},   {"cost", TestCost}, {"cpu", TestCpu},
+      {"surface", TestSurface},
   };
   size_t ran = 0;
   for (const auto& [name, part] : parts) {

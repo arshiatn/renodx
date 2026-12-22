@@ -1,6 +1,7 @@
-// utils/device_proxy.hpp's removed-device path on WARP, attached as a game attaches it (mods::swapchain v2's Use). The
-// D3D11 proxy device is D3D11On12 over a WARP D3D12 device, so ID3D12Device5::RemoveDevice removes it for real
-// (GetDeviceRemovedReason, the swap chain's calls). The game's device, swap chain and queue and the proxy's ReShade device
+// utils/device_proxy.hpp's removed-device path on the graphics card, attached as a game attaches it (mods::swapchain v2's
+// Use). The D3D11 proxy device is D3D11On12 over the test's own D3D12 device, so ID3D12Device5::RemoveDevice removes it for
+// real (GetDeviceRemovedReason, the swap chain's calls): no GPU work, no hang and no driver reset, and no other process or
+// device is touched (every mode proves the last: a D3D11 device made beside it stays alive). The game's device, swap chain and queue and the proxy's ReShade device
 // are mocks that record what the proxy copies and destroys; the proxy's swap chain is the real thing on the same window.
 // One mode a run (argv[1]), each the site where the removal is first seen:
 //   resize  - ResizeBuffers (a resize pending). Control: a live device whose ResizeBuffers fails (a back buffer held)
@@ -16,6 +17,8 @@
 // 3. The presents after it do nothing (the mocks throw on any call but get_device): one "removed" line in all.
 // 4. The swap chain mod's DETACH detaches device_proxy although the stop turned the proxy off: its module record goes
 //    (not the event handler any more) and its destroy-info callback leaves utils::resource's list.
+// 5. The removed device let go of (a D3D12 device is one an adapter and process, a held removed one refuses the next): a
+//    new D3D12 device in this process, alive.
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d11on12.h>
@@ -32,6 +35,7 @@
 #include <vector>
 
 #include "src/mods/swapchain_v2.hpp"
+#include "test/tw_device.hpp"
 
 using Microsoft::WRL::ComPtr;
 namespace proxy = renodx::utils::device_proxy;
@@ -234,11 +238,12 @@ static int Run(const std::string& mode) {
 
   ComPtr<IDXGIFactory4> factory;
   CHECK(SUCCEEDED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))));
-  ComPtr<IDXGIAdapter> warp;
-  // WARP (R-607 class C): the test removes devices for real (RemoveDevice); never on the GPU other jobs share.
-  CHECK(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp))));
+  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
+  CHECK(adapter != nullptr);
   ComPtr<ID3D12Device5> device12;
-  CHECK(SUCCEEDED(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device12))));
+  CHECK(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device12))));
+  ComPtr<ID3D11Device> beside;
+  CHECK(SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &beside, nullptr, nullptr)));
   ComPtr<ID3D12CommandQueue> queue12;
   const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
   CHECK(SUCCEEDED(device12->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue12))));
@@ -355,6 +360,7 @@ static int Run(const std::string& mode) {
   const HRESULT reason = device11->GetDeviceRemovedReason();
   std::printf("   D3D11On12 device removed reason 0x%08lX\n", static_cast<unsigned long>(reason));
   CHECK(reason != S_OK);
+  CHECK(beside->GetDeviceRemovedReason() == S_OK);
   host.destroyed.clear();
   proxy_reshade.destroyed.clear();
   present(&host_queue);
@@ -408,16 +414,16 @@ static int Run(const std::string& mode) {
   proxy::proxy_device = nullptr;
   proxy::proxy_device_reshade = nullptr;
   DestroyWindow(window);
-  // The removed WARP device's queue and the D3D11On12 device over it are left to the process's end, never released: WARP
-  // destroying a removed device's queue does not wait for its swap chain's colour-convert tasks, which then read freed
-  // memory (2 crash dumps, x86 and amd64, 12-04: the main thread in UMCommandQueue::~UMCommandQueue, a worker in
-  // d3d10warp!Task_ColorConvert; 1 of 30 runs of the base too). Ours, a test-only workaround: these are the test's own
-  // stand-in objects (a WARP D3D12 device removed by RemoveDevice, its queue, D3D11On12 over it); the add-on's proxy
-  // device runs on the GPU's driver, not WARP.
-  context11.Detach();
-  device11.Detach();
-  queue12.Detach();
-  device12.Detach();
+
+  // 5. Let go of, newest first; then a device again.
+  context11.Reset();
+  device11.Reset();
+  queue12.Reset();
+  device12.Reset();
+  ComPtr<ID3D12Device> again;
+  CHECK(SUCCEEDED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&again))));
+  CHECK(again->GetDeviceRemovedReason() == S_OK && beside->GetDeviceRemovedReason() == S_OK);
+  std::printf("5. the removed device released: a new D3D12 device in this process, the D3D11 device beside it alive\n");
   return 0;
 }
 

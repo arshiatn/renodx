@@ -43,6 +43,7 @@
 #include "./frame_trace.hpp"
 #include "./nvapi.hpp"
 #include "./reflex.hpp"
+#include "./surface_export.hpp"
 
 // Object motion (DLSS's motion vectors of what moves on its own): swaying grass, leaves and branches, units, moving
 // rigid objects, deformed meshes and the ocean. Each of their draws is drawn again with its motion vertex shader
@@ -341,9 +342,12 @@ struct DrawSignature {
 };
 
 // A game pixel shader that can follow an in-draw vertex shader: its code and its patched versions by MOTION register
-// (null: not patchable there).
+// (null: not patchable there). `surface_code`: its code with its surface in targets 1-4 (surface_export.hpp; empty: not one
+// of those), whose patched versions have SURFACE_COPY in their register.
+constexpr uint32_t SURFACE_COPY = 1u << 31;
 struct GamePixelShader {
   std::vector<uint8_t> code;
+  std::vector<uint8_t> surface_code;
   std::vector<std::pair<uint32_t, ComPtr<ID3D11PixelShader>>> patched;
 };
 
@@ -370,6 +374,7 @@ struct InDraw {
   std::array<ComPtr<ID3D11RenderTargetView>, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> targets;
   ComPtr<ID3D11DepthStencilView> depth_stencil;
   D3D11_TEXTURE2D_DESC depth_desc = {};  // its texture's (checked at the targets' first draw)
+  std::array<ID3D11RenderTargetView*, surface_export::TARGETS> surface_slots = {};  // bound at slots 1-4 (compared only)
 };
 
 // The last in-draw draw's look-up of its pixel shader (in PixelShaders, under its lock at its `generation`): the game's
@@ -380,6 +385,7 @@ struct InDrawLookup {
   size_t index = SIZE_MAX;
   uint64_t generation = UINT64_MAX;
   bool follows = false;
+  bool surface = false;  // `patched` writes its surface too (SURFACE_COPY)
   ComPtr<ID3D11PixelShader> patched;
 };
 
@@ -411,7 +417,7 @@ inline HRESULT MakeMotionRing(ID3D11Device* device, MotionRing* ring) {
 
 // The fallbacks that went on without a word (G23 2i-5): each says once per process what it gave up and the failed
 // creation's HRESULT; no per-frame lines.
-enum class Fallback : uint32_t { RING, RING_GROWN, TARGETS, TABLES, HISTORY, DEPTH_STATE, RASTERIZER, BLEND };
+enum class Fallback : uint32_t { RING, RING_GROWN, TARGETS, TABLES, HISTORY, DEPTH_STATE, RASTERIZER, BLEND, SURFACE };
 static std::atomic<uint32_t> fallbacks_said = 0;
 
 inline void SayFallback(Fallback fallback, std::string_view what, HRESULT result) {
@@ -474,7 +480,8 @@ struct DeviceObjects {
   ComPtr<ID3D11ShaderResourceView> motion_srv;
   std::array<ComPtr<ID3D11DepthStencilState>, 9> motion_depth_states;  // by D3D11_COMPARISON_FUNC
   std::vector<std::pair<D3D11_RASTERIZER_DESC, ComPtr<ID3D11RasterizerState>>> motion_rasterizer_states;
-  uint64_t motion_frame = UINT64_MAX;  // the frame the target was cleared and written in
+  uint64_t motion_frame = UINT64_MAX;  // the frame the targets were last written in
+  bool motion_cleared = false;         // since their last draw (ClearMotionTargets)
   MotionConstants motion_uploaded = {};
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> placement_key_srvs;
   std::array<ComPtr<ID3D11UnorderedAccessView>, 2> placement_key_uavs;
@@ -560,8 +567,31 @@ struct DeviceObjects {
   ComPtr<ID3D11RenderTargetView> drawn_depth_rtv;
   ComPtr<ID3D11ShaderResourceView> drawn_depth_srv;
   std::vector<std::pair<ComPtr<ID3D11BlendState>, ComPtr<ID3D11BlendState>>> drawn_blend_states;
+  // The surfaces of the frame's solid draws of surface_export.hpp's shaders (surface_targets): made at the first such draw
+  // at the main depth's size, NOT_DRAWN in the depth between the frames (SetSurfaceTargets). Never cleared right before a
+  // draw: the card then left whole 16 x 16 tiles of it at the clear's value in 75 to 86 of 352 draws, cleared earlier in
+  // none (R-2397; legal D3D11, its cause not known), so the frame they are made in keeps none.
+  struct Surface {
+    std::array<ComPtr<ID3D11Texture2D>, surface_export::TARGETS> textures;
+    std::array<ComPtr<ID3D11RenderTargetView>, surface_export::TARGETS> rtvs;
+    std::array<ComPtr<ID3D11ShaderResourceView>, surface_export::TARGETS> srvs;
+    std::array<UINT, 2> size = {};  // the size they were last made or refused at
+    bool cleared = false;           // since the last draw into them
+    uint64_t frame = UINT64_MAX;
+  } surface;
   InDrawLookup in_draw_lookup;
 };
+
+// The motion's targets as where nothing moved.
+inline void ClearMotion(ID3D11DeviceContext* native, DeviceObjects* objects) {
+  constexpr std::array<float, 4> NONE = {};
+  for (ID3D11RenderTargetView* view : {objects->motion_rtv.Get(), objects->drawn_motion_rtv.Get(), objects->drawn_depth_rtv.Get()}) {
+    if (view != nullptr) {
+      native->ClearRenderTargetView(view, NONE.data());
+    }
+  }
+  objects->motion_cleared = true;
+}
 
 // A constant buffer bound at MOTION_SLOT is ours: the one buffer or a ring.
 inline bool MotionConstantsOurs(const DeviceObjects& objects, const ComPtr<ID3D11Buffer>& bound) {
@@ -658,6 +688,8 @@ static std::atomic_bool active = false;
 // The in-draw motion target's format from the next moving draw on (a change makes the targets again): R32G32_FLOAT (the
 // default) or R16G16_FLOAT (anti_aliasing.hpp's Update: MotionFormatsFor).
 static std::atomic<DXGI_FORMAT> drawn_motion_format = DXGI_FORMAT_R32G32_FLOAT;
+// The in-draw draws of surface_export.hpp's shaders write their surface too (SetSurfaceTargets).
+static std::atomic_bool surface_targets = false;
 // The host's shaders have past_compute_shader (Install), and the last frame it was told its camera in (note_camera).
 static std::atomic_bool by_past = false;
 static std::atomic_uint64_t camera_noted_frame = UINT64_MAX;
@@ -690,6 +722,7 @@ inline void ForgetKeptSlots() {
 static std::atomic_bool unit_records_pending = false;
 // Targets 6 and 7's views (PrepareDevice): the game binding them back (a set it read while they were kept) drops them.
 static std::array<std::atomic_uint64_t, 2> drawn_target_views = {};
+static std::atomic_uint64_t surface_target_view = 0;  // the first of DeviceObjects::surface's
 
 // The device's shaders and constants; false: not available.
 inline bool PrepareDevice(ID3D11Device* device) {
@@ -1369,11 +1402,13 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   ID3D11PixelShader* const game_pixel_shader = GameBinding(bound_pixel_shader.Get(), state.in_draw.our_pixel_shader, state.in_draw.pixel_shader);
   ComPtr<ID3D11PixelShader> patched_pixel_shader;  // one not of the last draw's look-up (which holds its own)
   ID3D11PixelShader* drawn_pixel_shader = nullptr;
+  bool surface = false;  // drawn_pixel_shader writes its surface too
   if (in_draw) {
     const uint64_t game_key = reinterpret_cast<uint64_t>(game_pixel_shader);
     bool follows = false;
     bool patched_known = false;
     uint32_t motion_register = 0;
+    uint32_t copy = 0;  // the patched version's register, with SURFACE_COPY where it writes its surface
     std::vector<uint8_t> game_code;  // without a patched copy for this register yet
     // The last draw's look-up while pixel_shaders is unchanged since (the game's pixel shader bound for this draw cannot
     // be destroyed meanwhile: another at its address raised the generation), else made under its lock.
@@ -1381,6 +1416,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     if (lookup.game_key == game_key && lookup.index == index
         && lookup.generation == pixel_shaders.generation.load(std::memory_order_acquire)) {
       follows = lookup.follows;
+      surface = lookup.surface;
       patched_known = true;
       drawn_pixel_shader = lookup.patched.Get();
     } else {
@@ -1391,20 +1427,23 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
         if (const auto game = pixel_shaders.shaders.find(game_key); game != pixel_shaders.shaders.end()) {
           follows = true;
           motion_register = pixel_shaders.draw_signatures[index].motion_register;
+          surface = surface_targets.load(std::memory_order_relaxed) && !game->second.surface_code.empty();
+          copy = motion_register | (surface ? SURFACE_COPY : 0u);
           const auto& patched = game->second.patched;
-          const auto known = std::ranges::find(patched, motion_register, &std::pair<uint32_t, ComPtr<ID3D11PixelShader>>::first);
+          const auto known = std::ranges::find(patched, copy, &std::pair<uint32_t, ComPtr<ID3D11PixelShader>>::first);
           patched_known = known != patched.end();
           if (patched_known) {
             patched_pixel_shader = known->second;
           } else {
-            game_code = game->second.code;
+            game_code = (surface ? game->second.surface_code : game->second.code);
           }
         }
       }
       // Kept only when complete (a patched version still to make: its first draw writes it, the next keeps it), set after
       // the lock (it releases the last one's).
       if (!follows || patched_known) {
-        lookup = {.game_key = game_key, .index = index, .generation = generation, .follows = follows, .patched = patched_pixel_shader};
+        lookup = {.game_key = game_key, .index = index, .generation = generation, .follows = follows, .surface = surface,
+                  .patched = patched_pixel_shader};
       }
       drawn_pixel_shader = patched_pixel_shader.Get();
     }
@@ -1421,7 +1460,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       drawn_pixel_shader = patched_pixel_shader.Get();
       const std::unique_lock pixel_lock(pixel_shaders.mutex);
       if (const auto game = pixel_shaders.shaders.find(game_key); game != pixel_shaders.shaders.end()) {
-        game->second.patched.emplace_back(motion_register, patched_pixel_shader);
+        game->second.patched.emplace_back(copy, patched_pixel_shader);
         pixel_shaders.generation.fetch_add(1, std::memory_order_release);
       }
     }
@@ -1500,6 +1539,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     objects.motion_size = {texture_desc.Width, texture_desc.Height};
     objects.drawn_motion_format = drawn_format;
     objects.motion_frame = UINT64_MAX;
+    objects.motion_cleared = false;
     drawn_target_views[0].store(reinterpret_cast<uint64_t>(objects.drawn_motion_rtv.Get()), std::memory_order_relaxed);
     drawn_target_views[1].store(reinterpret_cast<uint64_t>(objects.drawn_depth_rtv.Get()), std::memory_order_relaxed);
   }
@@ -1508,14 +1548,11 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     return not_in_draw();
   }
   if (objects.motion_frame != frame) {
-    constexpr std::array<float, 4> NONE = {};
-    if (objects.motion_rtv) {
-      native->ClearRenderTargetView(objects.motion_rtv.Get(), NONE.data());
+    // Cleared at the present (ClearMotionTargets); here only the targets made since, and a host's that does not call it.
+    if (!objects.motion_cleared) {
+      ClearMotion(native, &objects);
     }
-    if (objects.drawn_motion_rtv) {
-      native->ClearRenderTargetView(objects.drawn_motion_rtv.Get(), NONE.data());
-      native->ClearRenderTargetView(objects.drawn_depth_rtv.Get(), NONE.data());
-    }
+    objects.motion_cleared = false;
     objects.motion_frame = frame;
   }
   // The placement tables (made at the first such draw; rigid objects: and their records and flags; deformed meshes: and
@@ -2190,6 +2227,44 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> drawn_targets = game_targets;
     drawn_targets[dxbc::MOTION_TARGET] = objects.drawn_motion_rtv.Get();
     drawn_targets[dxbc::MOTION_DEPTH_TARGET] = objects.drawn_depth_rtv.Get();
+    const auto surface_slots = std::span(drawn_targets).subspan(surface_export::FIRST_TARGET, size_t{surface_export::TARGETS});
+    if (surface) {
+      // Solid: no blending and the depth written, so the last fragment there is the surface; else, or without room, the
+      // shader's targets 1-4 are unbound (the game's own there would get the surface).
+      D3D11_BLEND_DESC blend = {};
+      blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+      if (game_blend) {
+        game_blend->GetDesc(&blend);
+      }
+      surface = depth_desc.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL
+                && std::ranges::none_of(surface_slots, [](const auto* target) { return target != nullptr; })
+                && std::ranges::all_of(
+                    std::span(blend.RenderTarget).first(blend.IndependentBlendEnable ? 1 + size_t{surface_export::TARGETS} : 1),
+                    [](const D3D11_RENDER_TARGET_BLEND_DESC& target) {
+                      return !target.BlendEnable && target.RenderTargetWriteMask == D3D11_COLOR_WRITE_ENABLE_ALL;
+                    });
+      auto& own = objects.surface;
+      if (const std::array<UINT, 2> size = {texture_desc.Width, texture_desc.Height}; surface && own.size != size) {
+        own = {.size = size};
+        bool made = true;
+        for (size_t target = 0; target < surface_export::TARGETS && made; ++target) {
+          made = make_target(surface_export::FORMATS[target], &own.textures[target], &own.rtvs[target], &own.srvs[target]);
+        }
+        if (!made) {
+          SayFallback(Fallback::SURFACE, "a solid draw's surface could not be kept, Ray Reconstruction gets the ground's there", failure);
+          own = {.size = size};
+        }
+        surface_target_view.store(reinterpret_cast<uint64_t>(own.rtvs[0].Get()), std::memory_order_relaxed);
+      }
+      surface = surface && (own.cleared || own.frame == frame);
+      if (surface) {
+        std::ranges::transform(own.rtvs, surface_slots.begin(), [](const auto& rtv) { return rtv.Get(); });
+        own.cleared = false;
+        own.frame = frame;
+      } else {
+        std::ranges::fill(surface_slots, nullptr);
+      }
+    }
     auto drawn_blend = std::ranges::find(objects.drawn_blend_states, game_blend,
                                          [](const auto& entry) { return entry.first.Get(); });
     if (drawn_blend == objects.drawn_blend_states.end()) {
@@ -2221,7 +2296,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       drawn_blend = objects.drawn_blend_states.insert(objects.drawn_blend_states.end(), {ComPtr<ID3D11BlendState>(game_blend), std::move(blend_state)});
     }
     // Still bound when kept (but after the captures, which unbind them).
-    if (!kept_targets || captures) {
+    if (!kept_targets || captures || !std::ranges::equal(surface_slots, state.in_draw.surface_slots)) {
       native->OMSetRenderTargets(static_cast<UINT>(drawn_targets.size()), drawn_targets.data(), depth_stencil);
     }
     if (bound_blend != drawn_blend->second) {
@@ -2262,6 +2337,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     }
     keep.depth_stencil = depth_stencil;
     keep.depth_desc = texture_desc;
+    std::ranges::copy(surface_slots, keep.surface_slots.begin());
     targets_kept.store(true, std::memory_order_relaxed);
     bindings_kept.store(true, std::memory_order_relaxed);
     // Known from here on (kept_views): the buffers as set or seen, the views as seen (set now: the next draw's Get sees them).
@@ -2392,6 +2468,13 @@ inline void OnBindRenderTargets(reshade::api::command_list* cmd_list, uint32_t c
   std::array<ID3D11RenderTargetView*, dxbc::MOTION_TARGET> bound = {};
   ComPtr<ID3D11DepthStencilView> bound_depth;
   native->OMGetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), bound_depth.GetAddressOf());
+  if (const auto surface = bound[surface_export::FIRST_TARGET];
+      surface != nullptr && reinterpret_cast<uint64_t>(surface) == surface_target_view.load(std::memory_order_relaxed)) {
+    for (auto*& target : std::span(bound).subspan(surface_export::FIRST_TARGET, size_t{surface_export::TARGETS})) {
+      target->Release();
+      target = nullptr;
+    }
+  }
   native->OMSetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), bound_depth.Get());
   for (auto* target : bound) {
     if (target != nullptr) {
@@ -2460,7 +2543,8 @@ inline void OnInitPipeline(renodx::utils::pipeline::PipelineInfo* info, uint32_t
              });
     });
     if (follows) {
-      replaced = std::exchange(pixel_shaders.shaders[info->pipeline.handle], GamePixelShader{.code = {code.begin(), code.end()}});
+      replaced = std::exchange(pixel_shaders.shaders[info->pipeline.handle],
+                               GamePixelShader{.code = {code.begin(), code.end()}, .surface_code = surface_export::AddTargets(code)});
       pixel_shaders.generation.fetch_add(1, std::memory_order_release);
     }
   }
@@ -2589,6 +2673,42 @@ inline void SetActive(bool active) {
   released = std::move(objects.last_depth_view);
   objects.last_depth_texture = nullptr;
   objects.last_depth_texture_desc = {};
+}
+
+// Every present, on the immediate context's thread: the in-draw draws of surface_export.hpp's shaders write their surface too
+// from now on (true; what the last frame drew is cleared here, long before the next one's first), or as the others (their
+// targets' memory back).
+inline void SetSurfaceTargets(bool wanted) {
+  const bool changed = internal::surface_targets.exchange(wanted, std::memory_order_relaxed) != wanted;
+  if (changed) {
+    const std::unique_lock pixel_lock(internal::pixel_shaders.mutex);
+    internal::pixel_shaders.generation.fetch_add(1, std::memory_order_release);  // the last look-up is of the other version
+  }
+  if (!wanted && !changed) return;
+  const std::unique_lock lock(internal::state.mutex);
+  auto& own = internal::state.objects.surface;
+  if (!wanted) {
+    own = {};
+  } else if (const auto& depth = own.rtvs[surface_export::DEPTH]; depth && !own.cleared) {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> native;
+    depth->GetDevice(device.GetAddressOf());
+    device->GetImmediateContext(native.GetAddressOf());
+    constexpr std::array<float, 4> NOT_DRAWN = {surface_export::NOT_DRAWN};
+    native->ClearRenderTargetView(depth.Get(), NOT_DRAWN.data());
+    own.cleared = true;
+  }
+}
+
+// Every present, on the immediate context's thread, after the frame's last reader: what its moving draws wrote is cleared
+// here, long before the next frame's first one (DeviceObjects::Surface: a clear right before a draw loses tiles of it).
+inline void ClearMotionTargets() {
+  const std::unique_lock lock(internal::state.mutex);
+  auto& objects = internal::state.objects;
+  if (objects.motion_cleared || objects.motion_size[0] == 0) return;
+  ComPtr<ID3D11DeviceContext> native;
+  objects.device->GetImmediateContext(native.GetAddressOf());
+  internal::ClearMotion(native.Get(), &objects);
 }
 
 // The frame's end, after its last motion draw: the rigid objects' flags of a few frames back read (which meshes move),
@@ -2747,6 +2867,14 @@ inline Targets Target(uint64_t frame) {
   const auto& objects = internal::state.objects;
   if (objects.motion_frame != frame) return {};
   return {.redrawn = objects.motion_srv, .drawn_motion = objects.drawn_motion_srv, .drawn_depth = objects.drawn_depth_srv};
+}
+
+// The surfaces drawn in `frame` (surface_export.hpp's targets; null: none).
+inline std::array<ComPtr<ID3D11ShaderResourceView>, surface_export::TARGETS> Surface(uint64_t frame) {
+  const std::shared_lock lock(internal::state.mutex);
+  const auto& surface = internal::state.objects.surface;
+  if (surface.frame != frame) return {};
+  return surface.srvs;
 }
 
 // Whether a rigid mesh (MeshKey) was seen moving lately.

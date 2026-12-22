@@ -46,6 +46,10 @@
 #include "./frame_history.hpp"
 #include "./frame_trace.hpp"
 #include "./light_bounce.hpp"
+#if defined(RENODX_TW_TRACED_GI_FORM)
+#include "./material_id.hpp"
+#include "./output_bindings.hpp"
+#endif
 #include "./object_motion.hpp"
 #include "./reflex.hpp"
 #include "./smaa/AreaTex.h"
@@ -123,6 +127,10 @@ struct SceneReaders {
   std::span<const uint8_t> exposure_shader;  // exposure.cs_5_0.hlsl
   std::span<const uint32_t> late_draws;      // can draw into the scene after its first reader (OnLateSceneDraw)
 };
+
+// aa_rr_surface_guides.cs_5_0.hlsl, a host's whose solid things lit in their own draw give Ray Reconstruction their own
+// surface (surface_export.hpp), set before the device's objects are made; empty: none do.
+static std::span<const uint8_t> surface_guides_shader = {};
 
 // Settings::water_guide's values, aa_rr_guides' g_water_guide (its comment says what each writes).
 constexpr uint32_t WATER_GUIDE_NVIDIA = 0;
@@ -334,6 +342,7 @@ struct DeviceObjects {
   ComPtr<ID3D11ComputeShader> dlaa_prepare;
   ComPtr<ID3D11ComputeShader> dlaa_finish;
   ComPtr<ID3D11ComputeShader> rr_guides;  // Ray Reconstruction's guides, written in `guides_frame`
+  ComPtr<ID3D11ComputeShader> rr_surface_guides;  // surface_guides_shader
   ComPtr<ID3D11Buffer> guides_camera;
   uint64_t guides_frame = UINT64_MAX;
   // The last frame they were written from that frame's sun light draws' G-buffer (OnSunDraw, or TraceGuides at a trace
@@ -619,6 +628,9 @@ inline TaaCameras CamerasFromEye(const Camera& camera, const Camera& previous) {
 // An upload into `buffer` (`data`: at least CAMERA_BYTES): the main view's camera noted and jittered; true: `data`
 // changed.
 inline bool JitterCamera(ID3D11Buffer* buffer, std::byte* data) {
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  light_bounce::CameraUploaded(buffer);
+#endif
   std::array<float, CAMERA_BYTES / 4> c;
   std::memcpy(c.data(), data, CAMERA_BYTES);
   const auto reg = [&](size_t index, size_t component) -> float& { return c[index * 4 + component]; };
@@ -900,6 +912,15 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
     return view != nullptr && view_desc.ViewDimension == D3D11_SRV_DIMENSION_TEXTURE2D;
   });
   if (!single_sample) return false;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // The game's stencil as it is now (the skin; the water drawn over it since): its texture may be the game's target here.
+  constexpr UINT STENCIL_SLOT = 11;  // aa_rr_guides.cs game_stencil
+  const OutputsOff outputs_off(native);
+  ComPtr<ID3D11ShaderResourceView> game_stencil_slot;
+  native->CSGetShaderResources(STENCIL_SLOT, 1, game_stencil_slot.GetAddressOf());
+  ID3D11ShaderResourceView* const stencil = material_id::Stencil(runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get());
+  native->CSSetShaderResources(STENCIL_SLOT, 1, &stencil);
+#endif
   auto& bridge = dlaa_bridge::bridge;
   ComPtr<ID3D11ComputeShader> game_shader;
   native->CSGetShader(game_shader.GetAddressOf(), nullptr, nullptr);
@@ -960,6 +981,9 @@ inline bool WriteGuides(ID3D11DeviceContext* native, const std::array<ID3D11Shad
           counts[3], counts[4], counts[5], counts[6], counts[7], counts[8]));
     }
   }
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  native->CSSetShaderResources(STENCIL_SLOT, 1, game_stencil_slot.GetAddressOf());
+#endif
   return true;
 }
 
@@ -1236,6 +1260,12 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     if (!temporal) return {};
     runtime.main_camera = camera.Get();
     runtime.scene_depth = texture;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    // The Light Bounce composite's lighting models (this callback runs before the Light Bounce's own on the draw).
+    if (light_bounce::internal::composite_form.load(std::memory_order_relaxed) == light_bounce::internal::FORM_COMPOSITE) {
+      material_id::Write(native, runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get(), {runtime.render_width, runtime.render_height});
+    }
+#endif
     // Ray Reconstruction's and the paths' guides from the kept channels, once a frame.
     auto& objects = runtime.objects;
     auto& bridge = dlaa_bridge::bridge;
@@ -1315,7 +1345,12 @@ inline bool PrepareDevice(ID3D11Device* device) {
                     && compute(__aa_cmaa2_resolve, &objects.cmaa2_resolve)
                     && compute(__aa_taa_resolve, &objects.taa_resolve) && compute(__aa_taa_sharpen, &objects.taa_sharpen)
                     && compute(__aa_dlaa_prepare, &objects.dlaa_prepare) && compute(__aa_dlaa_finish, &objects.dlaa_finish)
+#if defined(RENODX_TW_TRACED_GI_FORM)
+                    && compute(__aa_rr_guides_models, &objects.rr_guides)
+#else
                     && compute(__aa_rr_guides, &objects.rr_guides)
+#endif
+                    && (surface_guides_shader.empty() || compute(surface_guides_shader, &objects.rr_surface_guides))
                     && sampler(D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT, &objects.linear_clamp)
                     && sampler(D3D11_FILTER_MIN_MAG_MIP_POINT, &objects.point_clamp)
                     && lookup(AREATEX_WIDTH, AREATEX_HEIGHT, DXGI_FORMAT_R8G8_UNORM, areaTexBytes, AREATEX_PITCH,
@@ -2007,6 +2042,20 @@ inline void Apply(ID3D11DeviceContext* native, ID3D11Texture2D* target, bool sca
       }
     }
     if (scaled) UploadSettings(native, settings);
+    // Ray Reconstruction's guides where a solid thing lit itself in its own draw since they were written: its own surface
+    // (surface_export.hpp), at the camera they were written with.
+    if (const auto surface = object_motion::Surface(runtime.frame);
+        reconstruct && objects.rr_surface_guides && surface[surface_export::DEPTH]) {
+      const auto& bridge = dlaa_bridge::bridge;
+      native->CSSetConstantBuffers(0, 1, objects.guides_camera.GetAddressOf());
+      bind(objects.rr_surface_guides.Get(),
+           {surface[surface_export::NORMAL].Get(), surface[surface_export::ALBEDO].Get(), surface[surface_export::SPECULAR].Get(),
+            surface[surface_export::DEPTH].Get(), depth_view},
+           {bridge.diffuse_albedo.uav.Get(), bridge.specular_albedo.uav.Get(), bridge.normals.uav.Get(), bridge.roughness.uav.Get()});
+      native->Dispatch((input_width + 7) / 8, (input_height + 7) / 8, 1);
+      bind(nullptr, {}, {});
+      native->CSSetConstantBuffers(0, 1, objects.settings.GetAddressOf());
+    }
     if (input.exposure) {
       const auto& points = FramePoints();
       native->CSSetConstantBuffers(0, 1, points.constants.GetAddressOf());
@@ -2659,6 +2708,9 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   object_motion::SetActive(object_motion_on);
   // The in-draw targets' format from the next moving draw on (a change makes them again).
   object_motion::internal::drawn_motion_format.store(internal::MotionFormatsFor(settings).drawn, std::memory_order_relaxed);
+  object_motion::SetSurfaceTargets(object_motion_on && Upscales(settings.method) && settings.ray_reconstruction
+                                   && !surface_guides_shader.empty());
+  object_motion::ClearMotionTargets();
   // Its anti-aliasing gone, nothing bound in the game's draws: its memory back (made again with its next draw; the views'
   // zeros as before its first). Not in SetActive: Shogun 2's DLSS calls that each present.
   if (!object_motion_on && !object_motion::internal::targets_kept.load(std::memory_order_relaxed)
@@ -2699,6 +2751,9 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   frame_trace::OnPresent(runtime.render_width != 0 && runtime.render_width < runtime.display_width,
                          runtime.view_3d_frame == runtime.frame);
   ++runtime.frame;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  material_id::Update();
+#endif
   frame_history::tonemapped.store(false, std::memory_order_relaxed);
   camera_cut::frame_cut.store(false, std::memory_order_relaxed);
   camera_cut::move_limit.store(camera_cut::MOVE_LIMIT / dlaa_bridge::bridge.metres_per_unit, std::memory_order_relaxed);
@@ -3191,6 +3246,9 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   frame_generation::OnDestroyDevice(native);
   reflex::OnDestroyDevice(native);
   view_share::OnDestroyDevice(native);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  material_id::OnDestroyDevice(native);
+#endif
   const std::unique_lock lock(internal::runtime.mutex);
   if (internal::runtime.objects.device.Get() != native) return;
   internal::runtime.objects = {};

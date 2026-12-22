@@ -50,6 +50,11 @@ RWTexture2D<unorm float> specular_occlusion : register(u21);
 RWTexture2D<float> specular_open : register(u96);          // the same output where it is R16_FLOAT (a host with the environment): StoreOpen
 RWTexture2D<float> specular_hit_distance : register(u31);  // out (PATH_RAW): Ray Reconstruction's guide, metres
 RWTexture2D<float> nrd_hit_distance : register(u44);       // out (PATH_NRD, the Light Bounce's): metres
+#if defined(NRD_HIT_CLAMP)
+// out (PATH_NRD, the Light Bounce's; null without NRD's SH mode): the mean of the paths' first directions, in its IN_DIFF_SH1
+// until the front packs it [NV: NRD README.md:356 "diffDirection += ray1", :380].
+RWTexture2D<float4> nrd_direction : register(u119);
+#endif
 RWTexture2D<float4> nrd_reflection : register(u50);        // out (PATH_NRD, the reflections'): light x the share that met, metres
 // PATH_REFLECT_ENVIRONMENT: the cube the game's reflection pass reads, this frame's copy, and the mean weight of a lobe's
 // samples (rt_lobe_weight.py).
@@ -183,9 +188,9 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // else (PathTraceTexel; ReuseTexel reads it into the bounce); NRD_HIT_TRACE the bounce's w = REBLUR's input hit
 // distance (nrd_hit_distance, metres, whichever pass wrote it; with NRD_HIT_CLAMP each ray clamped at REBLUR's
 // normalization, D-25, rt_bounce's too; rt_nrd_finish.hlsl keeps the bounce's w, so the dumped bounce holds the value
-// REBLUR read). NRD_HIT_CLAMP (lab helpers; off by default, ATN 12-04: judged by eye in the game batch first), D-25
-// G2b: PathTraceTexel's REBLUR_PATH_HIT clamps each ray at REBLUR's normalization (rt_bounce.cs_6_5.hlsl's the same);
-// without it (the default) a miss counts the range and hits past the normalization are kept.
+// REBLUR read). NRD_HIT_CLAMP (the paths' builds that NRD's Light Bounce runs; R-2378): PathTraceTexel's REBLUR_PATH_HIT
+// clamps each ray at REBLUR's normalization (rt_bounce.cs_6_5.hlsl's the same); without it a miss counts the range and
+// hits past the normalization are kept.
 // REUSE_VALIDATION_PERIOD (Validate every n-th frame) takes a -D (-D REUSE_VALIDATION_PERIOD=1: every frame).
 #if (defined(REUSE_CLAMP_TRACE) + defined(REUSE_HISTORY_TRACE) + defined(NRD_HIT_TRACE)) > 1
 #error "REUSE_CLAMP_TRACE, REUSE_HISTORY_TRACE and NRD_HIT_TRACE each write the bounce's w: one a build"
@@ -1689,9 +1694,10 @@ static float2 PathDirectionPair(uint2 seed, uint path, uint vertex) {
 }
 #endif
 
-#if defined(GI_RTXDI)
+#if defined(PATH_ROULETTE)
 // RTXPT's realtime Russian roulette after a path vertex's scatter (R-1950's; the Light Bounce's paths in RTXDI's ReSTIR GI
-// form alone: the other builds and the reflections' paths keep none). True: the path ends at its next ray; else `boost` =
+// form and those without reuse, PathTraceTexel's `roulette_runs`; the fused reuse, the unified mode and the reflections'
+// paths have none). True: the path ends at its next ray; else `boost` =
 // 1 / (1 - p) for the kept path. The chance p = saturate(saturate(0.85 - sqrt(luminance(throughput)))^2 + max(0, vertex / L -
 // 0.4)) [NV: RTXPT 1.9.0 Rtxpt/Shaders/PathTracer/PathTracer.hlsli:184-209, Utils/Utils.hlsli:51-53]; `vertex` RTXPT's number
 // (PathState.hlsli:124: 0 the camera, 1 the surface the screen shows, this loop's vertex v is v + 2). L, RTXPT's limit of all
@@ -1705,12 +1711,30 @@ bool RouletteEnds(float3 throughput, uint vertex, uint2 seed, uint path, out flo
   boost = 1.f / (1.f - chance);
   return Random(uint4(seed, frame, DIM_PATH_ROULETTE + path * 32u + vertex)) < chance;
 }
+
+// The throughput a path leaves the screen's surface with, in the chance alone (the composite multiplies the light by that
+// colour). ReSTIR GI: 1, its BRDF waits for the final shading [NV: PathTracerHandleHit.hlsli:47-66]. Without reuse the
+// surface's colour, its scatter's BRDF x cosine / density (:70), and the roulette runs after that surface too (:490).
+#if defined(GI_RTXDI)
+static const bool roulette_runs = true;
+static const float3 roulette_colour = 1.f;
+#else
+static bool roulette_runs;
+static float3 roulette_colour;
+#endif
 #endif
 
 // The light arriving along a ray (`first_distance`: how far its first surface is, 1e30: none; `first_normal` its normal;
 // `sky_calibration`: SkyCalibration's, for the sky it meets first; `path`: its path id, rt_scene.hlsli DIM_*; `may_relearn`:
 // CACHE_RELEARN of its hits leave the cache out; `short_go_on`: with SHORT_RANGE_ASKED a first surface nearer than
 // SHORT_RANGE skips the screen's light, the Light Bounce's paths and the probe's camera rays that stand for them).
+#if defined(NRD_HIT_CLAMP)
+// R-2378 N29: REBLUR's hit distance is the first ray's own, to `nrd_reach` (its normalization f, where saturate ends NVIDIA's
+// rays to INF [NV: NRD-Sample TraceOpaque.cs.hlsl:205, sandbox 515d0d5]; 0: not NRD's), also past the Bounce Range, whose
+// light stays the range's: a surface past it is a miss to everything but `nrd_first_hit`.
+static float nrd_reach = 0.f;
+static float nrd_first_hit = 1e30f;
+#endif
 float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_calibration, uint2 seed, uint path, bool may_relearn,
                     SHORT_GO_ON(bool short_go_on) out float first_distance, out float3 first_normal) {
   first_distance = 1e30f;
@@ -1728,14 +1752,17 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
   float3 unseen_throughput = 1.f;
   float3 radiance_before = 0.f;
 #endif
-#if defined(GI_RTXDI)
-  // The roulette runs after each vertex before the deepest lit one (which stops by the cap). Not after the screen's surface:
-  // a path that feeds ReSTIR GI leaves it with a throughput of 1, its BRDF applied in the final shading, and a chance of 0
+#if defined(PATH_ROULETTE)
+  // The roulette runs after each vertex before the deepest lit one (which stops by the cap), the screen's surface (RTXPT's
+  // vertex 1) without reuse alone: a path that feeds ReSTIR GI leaves it with a throughput of 1 and a chance of 0
   // [NV: RTXPT PathTracerHandleHit.hlsli:47-66]. An ended path still traces its next ray and takes that ray's answers (the
   // sky, the screen's, the own cache's or SHaRC's light); a kept path's boost comes after them, before that vertex's sun and
   // lights [NV: PathTracerHandleHit.hlsli:361-376, :409-418, :487-493].
   float roulette_boost = 1.f;
   bool roulette_ended = false;
+#if !defined(GI_RTXDI)
+  if (roulette_runs) roulette_ended = RouletteEnds(roulette_colour, 1u, seed, path, roulette_boost);
+#endif
 #endif
   [loop]
   for (uint vertex = 0u; vertex <= PATH_VERTICES; ++vertex) {
@@ -1743,9 +1770,17 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     ray.Origin = origin;
     ray.Direction = direction;
     ray.TMin = 0.f;
+#if defined(NRD_HIT_CLAMP)
+    ray.TMax = (vertex == 0u) ? max(range, nrd_reach) : bounce_range;
+    TRACE_SURFACE(query, ray)
+    const bool met = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+    if (vertex == 0u) nrd_first_hit = met ? query.CommittedRayT() : 1e30f;
+    const bool hit = met && (vertex != 0u || query.CommittedRayT() <= range);
+#else
     ray.TMax = (vertex == 0u) ? range : bounce_range;
     TRACE_SURFACE(query, ray)
     const bool hit = query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+#endif
     // Shader execution reordering (DXR 1.2, rt_path_ser.lib_6_9.hlsl) at every surface a path meets (X13): the hit as
     // a HitObject (HitObject::FromRayQuery of the query that committed it) plus a 1-bit hint; a miss runs in place. The
     // bit: the surface is off the screen (the projection alone), so it takes the unseen route (its own sun and lights,
@@ -1850,7 +1885,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // routes at every hit), else nothing (no NEE, no emission, no next ray).
     if (vertex > PATH_BOUNCES) break;
 #endif
-#if defined(GI_RTXDI)
+#if defined(PATH_ROULETTE)
     // The boost is in the unseen record's throughput too, so the own cache's deposit below stays this surface's light: an
     // ended path records nothing here.
     if (roulette_ended) break;
@@ -1989,8 +2024,8 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     direction = CosineDirection(leaving_normal, Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u)),
                                 Random(uint4(seed, frame, DIM_PATH_DIRECTION + path * 32u + vertex * 2u + 1u)));
 #endif
-#if defined(GI_RTXDI)
-    if (vertex < PATH_BOUNCES) roulette_ended = RouletteEnds(throughput, vertex + 2u, seed, path, roulette_boost);
+#if defined(PATH_ROULETTE)
+    if (roulette_runs && vertex < PATH_BOUNCES) roulette_ended = RouletteEnds(roulette_colour * throughput, vertex + 2u, seed, path, roulette_boost);
 #endif
 #if defined(START_CENSUS_ON)
     PathCensusStart(leaving_normal, direction);
@@ -2547,6 +2582,13 @@ void PathTraceTexel(uint2 id) {
 #endif
   const float3 sky_calibration = SkyCalibration(normal);
   const float first_range = FirstRange();
+#if defined(PATH_ROULETTE) && !defined(GI_RTXDI)
+  // [OURS: none for Path-Traced Ambient's rays of one bounce (R-2385's GI Rays): that route is judged as it is.]
+  roulette_runs = !reuse && ((path_flags & PATH_AMBIENT) == 0u || path_bounces != 0u);
+  roulette_colour = ((path_flags & PATH_GUIDES) != 0u)
+                        ? guide_albedo[min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].rgb
+                        : UNSEEN_ALBEDO;
+#endif
   // Path-Traced Ambient: the sky's samples too (ATN's debug29-30: without them its ambient was the ground's bounce alone,
   // darker and warmer over the reservoirs' 1-2 s).
   // Own Sky Rays: a reservoir shows one sample, whatever the rays, and a neighbour sees a sky sample (a point at the AO
@@ -2589,7 +2631,7 @@ void PathTraceTexel(uint2 id) {
   float3 ray_normal;
   float3 ray_light;
 #endif
-  // NRD_HIT_CLAMP (lab helpers; off by default, ATN 12-04: judged by eye in the game batch first), D-25 G2b: REBLUR's
+  // NRD_HIT_CLAMP (the paths' builds that NRD's Light Bounce runs, build.ps1 rt_path_nrd and its kin): REBLUR's
   // hit distance, a ray's part, each ray clamped at REBLUR's normalization f, a miss
   // (1e30) counts as f, open [OFFICIAL: NRD README.md:333-344 and NRD-Sample TraceOpaque.cs.hlsl:732-758, :778: each
   // path's hitT normalized, then averaged; NRD.hlsli:55-58: "normalized hit distance is AO", an open ray is 1;
@@ -2598,10 +2640,12 @@ void PathTraceTexel(uint2 id) {
   // equal to NRD's order in real arithmetic, up to R16F's rounding; under Path-Traced AO a ray past the AO range is a
   // miss, its radiance the sky (ATN 10-30), where NRD-Sample traces to INF.] f at the texel's surface (TexelSurface's
   // centre pixel, the bounce front's) after the ray, so nothing new is live across its trace; with TEXEL_READ_AGAIN
-  // (one ray, D-2) after the path, from the re-read surface. Without it (the default): a miss counts first_range and
-  // hits past f are kept, as rt_bounce.cs_6_5.hlsl's.
+  // (one ray, D-2) after the path, from the re-read surface. Without it (Ray Reconstruction's and the built-in denoisers'
+  // builds, whose requests write none): a miss counts first_range and hits past f are kept.
 #if defined(NRD_HIT_CLAMP)
-#define REBLUR_PATH_HIT(distance) min(distance, ReblurHitNormalization(position.xyz, view_projection[3]))
+  float3 direction_sum = 0.f;
+#define REBLUR_PATH_HIT(distance) min(nrd_first_hit, ReblurRequestHitNormalization(position.xyz, view_projection[3]))
+  nrd_reach = ((path_flags & PATH_NRD) != 0u) ? ReblurRequestHitNormalization(position.xyz, view_projection[3]) : 0.f;
 #else
 #define REBLUR_PATH_HIT(distance) min(distance, first_range)
 #endif
@@ -2632,22 +2676,31 @@ void PathTraceTexel(uint2 id) {
 #endif
     float first_distance;
     float3 first_normal;
+#if defined(GI_RTXDI)
+    // RTXDI's form stores the sky's light by its direction alone, each receiver's calibration comes in there, and has no ContactShade
+    // (rt_gi_bridge.hlsli GiLightAt); own_sky's share below is this texel's.
+    ray_light = PathRadiance(origin, direction, first_range, 1.f, id, path, true, SHORT_GO_ON(true) first_distance, first_normal);
+    const float3 sample_light = (first_distance >= 1e29f) ? ray_light * sky_calibration : ray_light;
+#else
     const float3 sample_light = PathRadiance(origin, direction, first_range, sky_calibration, id, path, true, SHORT_GO_ON(true)
                                              first_distance, first_normal)
-#if !defined(GI_RTXDI)  // RTXDI's passes take ContactShade at each receiver's own distance (rt_gi_bridge.hlsli GiShare)
-                                * ContactShade(first_distance)
+                                * ContactShade(first_distance);
 #endif
-                                ;
     arriving += sample_light * first_weight;
 #if !defined(TEXEL_READ_AGAIN)
     hit_sum += REBLUR_PATH_HIT(first_distance) * first_weight;
+#if defined(NRD_HIT_CLAMP)
+    direction_sum += direction * first_weight;
+#endif
 #endif
     if (first_distance >= 1e29f) sky += sample_light * first_weight;
 #if defined(TEXEL_READ_AGAIN)
     ray_direction = direction;
     ray_distance = first_distance;
     ray_normal = first_normal;
+#if !defined(GI_RTXDI)
     ray_light = sample_light;
+#endif
 #else
     // Cosine-weighted rays: the target over their density is pi times the light's luminance.
     Reservoir candidate;
@@ -2673,6 +2726,9 @@ void PathTraceTexel(uint2 id) {
   position = positions[min(id * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)];
 #endif
   hit_sum = REBLUR_PATH_HIT(ray_distance) * first_weight;
+#if defined(NRD_HIT_CLAMP)
+  direction_sum = ray_direction * first_weight;
+#endif
 #endif
 #undef REBLUR_PATH_HIT
   if (sky_kept) own_sky[sky_set][id] = float4(sky / samples * subsample_scale, 1.f);
@@ -2683,6 +2739,9 @@ void PathTraceTexel(uint2 id) {
   if (!reuse && (path_flags & PATH_NRD) != 0u) nrd_hit_distance[id] = hit_sum / samples;
 #else
   if ((path_flags & PATH_NRD) != 0u) nrd_hit_distance[id] = hit_sum / samples;
+#endif
+#if defined(NRD_HIT_CLAMP)
+  if ((path_flags & PATH_NRD) != 0u) nrd_direction[id] = float4(direction_sum / samples, 0.f);
 #endif
   if (!reuse) {
 #if defined(NRD_HIT_TRACE)
@@ -4367,9 +4426,20 @@ void ReflectPixel(uint2 id) {
       occlusion_ray.Origin = origin;
       occlusion_ray.Direction = direction;
       occlusion_ray.TMin = 0.f;
+#if defined(NRD_HIT_CLAMP)
+      // R-2378 N20: NVIDIA's hit distance parameters, the rays ended at f, where saturate ends its rays to INF [NV: NRD
+      // NRD.hlsli:588-602 (the lobe's factor), NRDSettings.h:221-231; NRD-Sample NRDSample.cpp:3758-3759, sandbox 515d0d5].
+      // The roughness is IN_NORMAL_ROUGHNESS's, the lobe's sqrt(alpha) (rt_nrd_front.hlsl). The host's REBLUR takes the same.
+      occlusion_ray.TMax = ReblurRequestHitNormalization(position.xyz, view_projection[3])
+                           * lerp(REBLUR_HIT_DISTANCE_PARAMETERS.z, 1.f, (1.f - exp2(-200.f * alpha)) * sqrt(saturate(sqrt(alpha))));
+      const float occlusion_reach = occlusion_ray.TMax;
+      TRACE_NEAREST_REACHING(occlusion_hit, occlusion_ray, NO_GRASS_SMOKE)
+      open += (occlusion_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? (occlusion_hit.CommittedRayT() / occlusion_reach) : 1.f;
+#else
       occlusion_ray.TMax = reflection_range;
       TRACE_NEAREST_REACHING(occlusion_hit, occlusion_ray, NO_GRASS_SMOKE)
       open += (occlusion_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? (occlusion_hit.CommittedRayT() / reflection_range) : 1.f;
+#endif
     } else if (occlusion && !OCCLUDED_KIND_A(origin, direction, reflection_range, NO_GRASS_SMOKE)) {
       open += weight;
     }

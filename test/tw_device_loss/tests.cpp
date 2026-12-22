@@ -8,13 +8,16 @@
 #include <minidumpapiset.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <format>
 #include <iterator>
 #include <mutex>
+#include <ranges>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -514,6 +517,77 @@ static int Parent(const wchar_t* self) {
       for (auto& thread : busy) thread.join();
       std::printf("stall dump beside 8 busy threads: 200 of 200, %.1f ms each\n", static_cast<double>(took) / 200.0);
       CHECK(Logged("could not be written") == 0);
+    }
+    // The same on a full processor (this process held to two of its threads, both busy) with 64 sleeping threads of idle
+    // priority, as the driver's: a stopped one is not scheduled for seconds there at its own priority, so it is stopped at the
+    // highest one. Every thread is in the dump, and each has its own priority back.
+    {
+      const HANDLE wake = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+      std::atomic_int asleep = 0;
+      std::vector<std::thread> sleepers;
+      for (int index = 0; index < 64; ++index) {
+        sleepers.emplace_back([&asleep, wake] {
+          ++asleep;
+          WaitForSingleObject(wake, INFINITE);
+        });
+      }
+      while (asleep < 64) Sleep(1);
+      Sleep(100);
+      std::vector<std::string> idle_ids;
+      for (auto& thread : sleepers) {
+        CHECK(SetThreadPriority(thread.native_handle(), THREAD_PRIORITY_IDLE) != FALSE);
+        idle_ids.push_back(std::to_string(GetThreadId(thread.native_handle())));
+      }
+      DWORD_PTR process_mask = 0;
+      DWORD_PTR system_mask = 0;
+      CHECK(GetProcessAffinityMask(GetCurrentProcess(), &process_mask, &system_mask) != FALSE);
+      const DWORD_PTR first = process_mask & (~process_mask + 1);
+      const DWORD_PTR second = (process_mask ^ first) & (~(process_mask ^ first) + 1);
+      CHECK(SetProcessAffinityMask(GetCurrentProcess(), first | second) != FALSE);
+      std::atomic_bool stop = false;
+      std::vector<std::thread> busy;
+      for (int index = 0; index < 2; ++index) {
+        busy.emplace_back([&stop] {
+          while (!stop) YieldProcessor();
+        });
+      }
+      loss::present_thread = GetThreadId(busy[0].native_handle());
+      const auto dumps_before = static_cast<size_t>(Logged("Every thread's place when the frames stopped ("));
+      std::array<uint64_t, 3> took = {};
+      for (uint64_t& dump_ms : took) {
+        const ULONGLONG started = GetTickCount64();
+        loss::LogStall(20000, true);
+        dump_ms = GetTickCount64() - started;
+      }
+      for (auto& thread : sleepers) CHECK(GetThreadPriority(thread.native_handle()) == THREAD_PRIORITY_IDLE);
+      stop = true;
+      for (auto& thread : busy) thread.join();
+      SetEvent(wake);
+      for (auto& thread : sleepers) thread.join();
+      CloseHandle(wake);
+      CHECK(SetProcessAffinityMask(GetCurrentProcess(), process_mask) != FALSE);
+      std::ranges::sort(took);
+      std::printf("stall dump on a full processor beside 64 idle threads: %llu ms in the middle, %llu at most\n", took[1], took[2]);
+      CHECK(took[1] < 10000);
+      const std::unique_lock lock(log_mutex);
+      size_t lines = 0;
+      for (const std::string& text : log_lines) {
+        if (text.find("Every thread's place when the frames stopped (") == std::string::npos) continue;
+        ++lines;
+        if (lines <= dumps_before) continue;
+        size_t left_out = 0;
+        if (const size_t at = text.find("threads left out: "); at != std::string::npos) {
+          const std::string_view ids = std::string_view(text).substr(at + 18, text.find(')', at) - at - 18);
+          for (const auto part : std::views::split(ids, std::string_view(", "))) {
+            CHECK(std::ranges::find(idle_ids, std::string_view(part.begin(), part.end())) != idle_ids.end());
+            ++left_out;
+          }
+        }
+        std::printf("left out of a dump on a full processor: %zu of the 64 idle threads\n", left_out);
+        CHECK(left_out == 0);
+        CHECK(text.find(std::format("; {} of ", left_out)) != std::string::npos);
+      }
+      CHECK(lines == dumps_before + took.size());
     }
     Reset();
     const std::unique_lock lock(log_mutex);

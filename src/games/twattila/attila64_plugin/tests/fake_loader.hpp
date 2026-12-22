@@ -541,6 +541,10 @@ static Plugin LoadUnpinnedPlugin(const wchar_t* dll_path) {
   return plugin;
 }
 
+// The init of each copy whose thread could not be parked at its case's end (a full processor): that thread still runs the
+// copy's code, so the copy stays loaded.
+static std::vector<uintptr_t> kept_copies;
+
 // A case's copy of the plugin DLL (LoadUnpinnedPlugin) and its init's result (-1: not loaded), freed when the case's
 // scope ends. It has one owner: a helper that returns what its case saw moves the copy out with it, so that the copy
 // stays loaded while the caller still calls it. A copy whose battle core is active stays loaded: its watchdog timer,
@@ -550,12 +554,17 @@ struct CaseCopy {
   Plugin plugin;
   int result;
 
-  CaseCopy(const Plugin& loaded, int init_result) : plugin(loaded), result(init_result) {}
+  CaseCopy(const Plugin& loaded, int init_result) : plugin(loaded), result(init_result) {
+    if (Logged("the failed-check ender is not parked")) {
+      kept_copies.push_back(reinterpret_cast<uintptr_t>(plugin.init));
+    }
+  }
   CaseCopy(CaseCopy&& other) noexcept : plugin(std::exchange(other.plugin, Plugin{})), result(other.result) {}
 
   ~CaseCopy() {
     if (plugin.init == nullptr
-        || ((plugin.block->core_status.load() >> CORE_STATE_SHIFT) & CORE_FIELD_MASK) == CORE_ACTIVE) {
+        || ((plugin.block->core_status.load() >> CORE_STATE_SHIFT) & CORE_FIELD_MASK) == CORE_ACTIVE
+        || std::ranges::find(kept_copies, reinterpret_cast<uintptr_t>(plugin.init)) != kept_copies.end()) {
       return;
     }
     constexpr DWORD BY_ADDRESS = GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT;
@@ -691,7 +700,7 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
     std::snprintf(applied_line, sizeof(applied_line), "renodx_attila64: site %s %#x: applied%s", LABEL_WORDS[site.label],
                   site.address, (only_checked ? " (game's bytes kept)" : ""));
     // A hand-made stub's site that is not written says why, in full: its row's install key 0, the builder's own key
-    // not 1, or (the game code row) no stub of its own, or its stub's own key 0 (the default). A list sort window is
+    // not 1, or (the game code row) no stub of its own, or its stub's own key 0. A list sort window is
     // written: no ReShade.ini here is no key, and without a key the sort is on (OBJECT_LIST_SORT_DEFAULT), so a window
     // that is not has no words here.
     // A row off by default (ROWS_OFF_BY_DEFAULT) has no install key here: its sites stay out, like a held row's.

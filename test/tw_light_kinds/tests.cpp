@@ -4,7 +4,7 @@
  */
 
 // W-L3 (designs/d_r1639_1217.md 6.1 (a)): the helper's decode of a light's bridge v38 kind word and of the light
-// surface's w, compiled from the helper's own includes by dxc cs_6_5 -O3 and run on D3D12 WARP (kinds_cs.hlsl).
+// surface's w, compiled from the helper's own includes by dxc cs_6_5 -O3 and run on the card, D3D12 (kinds_cs.hlsl).
 //   falloff  LightLinear(light) = bit 0 for kinds 0..7 (the old whole-byte `kind == LIGHT_LINEAR` reads 3, 5, 7 smooth).
 //   lowdef   LightLowDef(light, model) = bit 1 at slm, bit 2 at skinlm, for kinds 0..7 (W_L3_LOWDEF).
 //   surface  TwSurfaceModel(w) = w & 3 and TwSurfaceSsao(w) the packed SSAO bit for bit, for the models 0..3 x s in
@@ -99,11 +99,10 @@ int main(int argc, char** argv) {
     return object;
   };
 
-  // WARP: a decode test, no GPU ticket.
-  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter(/*warp=*/true);
+  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
   ComPtr<ID3D12Device> device;
   if (adapter == nullptr || FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)))) {
-    return setup_failed("no D3D12 WARP device");
+    return setup_failed("no D3D12 device");
   }
   // b4: rt_scene.hlsli's Lights. Every uint4 of it holds lights 0..7's kinds 0..7 (x lights 0-3, y 4-7, a byte each), so
   // light_kinds reads them wherever the cbuffer puts it; lights 8..15 kind 0.

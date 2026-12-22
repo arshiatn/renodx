@@ -866,7 +866,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
     // The stubs this start writes: the form's, each with its own key on.
     const std::array<bool, game_code::STUB_KEY_COUNT> stub_keys = {
-        true, ini_int(INI_HAS_ITEMS, HAS_ITEMS_DEFAULT) != 0, ini_int(INI_FLAG_AHEAD, FLAG_AHEAD_DEFAULT) != 0};
+        true, values_int(INI_HAS_ITEMS, HAS_ITEMS_DEFAULT) != 0, values_int(INI_FLAG_AHEAD, FLAG_AHEAD_DEFAULT) != 0};
     const auto stub_wanted = [form, &stub_keys](const Site& site) {
       const game_code::Stub& stub = game_code::STUBS[form][site.label];
       return !stub.code.empty() && stub_keys[stub.key];
