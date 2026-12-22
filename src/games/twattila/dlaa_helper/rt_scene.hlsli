@@ -760,8 +760,14 @@ float3 OctahedralDecode(uint packed) {
   return normalize(normal);
 }
 
-// The nearest half-precision value, ties to the even one (IEEE 754 roundTiesToEven); NaN, infinity and what is past the
-// largest half stay as they are. A store of the result into a 16-bit float loses nothing, whatever its own rounding.
+// The nearest half-precision value, ties to the even one (IEEE 754-2019 4.3.1 roundTiesToEven); NaN, infinity and what is
+// past 65504 stay as they are (D3D's store makes 65504 of the last, D3D11.3 3.2.2). Up to 65504 a store of the result into
+// a 16-bit float loses nothing, whatever its own rounding. [OURS, ATN 12-17 (R-970, cf367f70a): NVIDIA does no rounding of
+// her own, her values take the plain conversion, and f32tof16 and typed stores cut off: SHARC SharcCommon.h:349-352, RTXPT
+// Packing.hlsli:222-237, RTXDI PT/Reservoir.hlsli:273, NRD's stores. Here that cut is a dark bias. Measured on the 5090
+// (pdi5_'s f16store 11-26; tw_rt_open_sky part 5: 4096 of 4096 stores of k + 0.75 read back k): the cut. Calculated from
+// it: an average kept over frames stops 0.5 to 1 half step / blend share low, AO's 0.12 to 0.24 %, the torch ratio's 0.3
+// to 1.2 % (fidelity rt_core.md B3); one frame's value half a step. Her form for the textures: CONTROL_F16_STORE_RAW.]
 float4 NearestHalf(float4 value) {
   const uint4 bits = asuint(value);
   const uint4 magnitude = bits & 0x7FFFFFFFu;
