@@ -847,7 +847,7 @@ int main() {
   const Mesh fine = {.record = 5, .box = {.low = {-7.f, 0.f, -7.f}, .high = {7.f, 14.f, 7.f}}};
   const Mesh coarse = {.record = 6, .box = fine.box};
   const Rows in_picture = Place(0.0, 0.0, 30.0);
-  const auto after = [&](ID3D12PipelineState* kernel, const Rows& at, bool drawn, uint32_t frames, const View& view, uint32_t recent_frames) {
+  const auto tree_left = [&](ID3D12PipelineState* kernel, const Rows& at, bool drawn, uint32_t frames, const View& view, uint32_t recent_frames) {
     start({fine, coarse});
     const std::vector<Draw> tree = {{.mesh = &fine, .places = {at}}};
     card.Frame(kernel, 1000, tree, &endless_ahead, FOREVER, OWN_MOTION);
@@ -868,13 +868,13 @@ int main() {
   };
   const auto foot = ahead.Clip({at_edge[3], at_edge[7], at_edge[11]});
   const bool foot_outside = std::abs(foot[0]) > foot[3] && Meets(fine.box, at_edge, ahead, 1.0);
-  const size_t walled = after(place.Get(), in_picture, true, 600, endless_ahead, FOREVER);
-  const size_t unseen = after(place.Get(), in_picture, false, 1200, endless_behind, FOREVER);
-  const size_t taken = after(place.Get(), in_picture, false, 1, endless_ahead, FOREVER);
-  const size_t taken_no_far = after(no_far.Get(), in_picture, false, 1, endless_ahead, FOREVER);
+  const size_t walled = tree_left(place.Get(), in_picture, true, 600, endless_ahead, FOREVER);
+  const size_t unseen = tree_left(place.Get(), in_picture, false, 1200, endless_behind, FOREVER);
+  const size_t taken = tree_left(place.Get(), in_picture, false, 1, endless_ahead, FOREVER);
+  const size_t taken_no_far = tree_left(no_far.Get(), in_picture, false, 1, endless_ahead, FOREVER);
   const std::array<size_t, 2> level = levels(OWN_MOTION);
   const std::array<size_t, 2> level_by_foot = levels(0);
-  const size_t cut = after(place.Get(), in_picture, false, 1, endless_behind, 0);
+  const size_t cut = tree_left(place.Get(), in_picture, false, 1, endless_behind, 0);
   Bar("A6", foot_outside && walled == 1 && unseen == 1 && taken == 0 && level == std::array<size_t, 2>{0, 1} && cut == 0,
       taken_no_far == 1 && level_by_foot != std::array<size_t, 2>{0, 1} && unseen != cut,
       std::format("behind a wall {} of 1, unseen {} of 1, taken away {} ({} without the far plane's text), levels {} + {} ({} + {} by the foot), after a cut {}{}", walled, unseen,
