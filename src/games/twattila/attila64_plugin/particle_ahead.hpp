@@ -13,10 +13,13 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <type_traits>
 
 #include "battle_step.hpp"
+#include "game_code.hpp"
 #include "loader_api.h"
+#include "node_clears.hpp"
 #include "sites.h"
 
 // WaitOnAddress and WakeByAddressSingle, for the DLL and the tests alike.
@@ -26,7 +29,8 @@
 //
 // The game's main thread updates the effects, calls the frame's view pass and asks in the middle of it for each effects
 // node's particle sum (hooks.hpp ParticleSum's note). Nothing changes an effect between the start of that pass and the
-// question: the update has joined its tasks before it returns, and the pass has no update in it. So the pass hook hands
+// question: the update has joined its tasks before it returns, and the pass has no update in it. (Behind the question
+// the pass runs the game's interface code; the fence's note.) So the pass hook hands
 // the nodes to this file's thread, which adds up the game's own per-type counts on the same memory with the same float
 // modes, and the sum's hook answers from the finished job. Integers added in any order give the same sum.
 //
@@ -38,11 +42,18 @@
 //   The game's sum around them copies two strings per slot from its heap and stays on the main thread.
 // - The fence: at the end of the pass, and before any node update or effect walk on any thread, a job not started is
 //   taken back and a running one is waited for (Close), so the thread never reads the game's memory after it. A sum
-//   asked for while its job still runs is the game's own: the main thread waits for the thread at the fence only.
+//   asked for while its job still runs is the game's own: the main thread waits for the thread at the fence only. That
+//   question also tells the thread to stop, without waiting: behind it the pass runs the game's interface code on the
+//   main thread. None of its direct calls reaches a function that changes an effect (read from the game's code; its
+//   virtual calls were not followed), and a stopped job is over before that code or soon after it began. The other
+//   nodes of a stopped job get the game's own sum too.
 // - Ours: one thread and not node_clears.hpp's pool, whose split holds the main thread until it is done; a stop between
-//   two types, so that a fence behind a thread that lost its core waits for one type's count and not for the whole job.
+//   two types, so that a fence behind a thread that lost its core waits at most for the type it is in (one type can hold
+//   most of the effects).
 // - The thread is made once, at the game's start on its main thread (never under the plugin's init: the loader's
-//   lock), has no CPU rule (node_clears.hpp's pool threads' reason) and never ends.
+//   lock), has no CPU rule (node_clears.hpp's pool threads' reason) and never ends. Its priority is above normal, or
+//   the main thread's where that is higher: main waits for it at the fence, so threads that keep it from running hold
+//   the frame. It works about 1 ms a frame. Below LOGICAL_CPUS_MIN it is not made: it would share its core with main.
 namespace twattila::attila64_plugin::particle_ahead {
 
 using battle_step::At;
@@ -54,6 +65,9 @@ inline constexpr size_t NODE_LIMIT = 4;
 
 // The fence: PAUSE this often, then SwitchToThread (node_clears.hpp's join).
 inline constexpr uint32_t FENCE_SPINS = 2000;
+
+// The fewest logical CPUs the game may use for the thread to be made: where node_clears.hpp's pool starts.
+inline constexpr ULONG LOGICAL_CPUS_MIN = 8;
 
 // The game functions' types, all noexcept like hooks.hpp's.
 using KeyEqualFn = bool(ATTILA64_GAME_CALL*)(const void* key, const void* other) noexcept;
@@ -73,13 +87,15 @@ inline constexpr size_t SCENE_NODE_COUNT = 0x724;  // a uint32_t
 inline constexpr size_t SCENE_NODES = 0x728;       // node pointers
 
 // The game code the thread runs, and the table words that lead to it. PARTICLE_COUNT ends in one of the rounding blocks
-// that PerfFix and the game code row write (sites.h PFX_BLOCKS: the same number, on the stack only), so its bytes are
-// held up to that block.
-inline constexpr std::array<battle_step::CodeRange, 6> CODE_RANGES = {{
+// that PerfFix and the game code row write (sites.h PFX_BLOCKS: the same number, on the stack only), so the ranges leave
+// that block out and CheckGameCode takes any of its three known forms.
+inline constexpr PfxBlock ROUNDING_BLOCK = *std::ranges::find(PFX_BLOCKS, PARTICLE_COUNT + 0x36, &PfxBlock::fld);
+inline constexpr std::array<battle_step::CodeRange, 7> CODE_RANGES = {{
     {.address = TYPE_COUNT, .length = 0xa4, .hash = 0x580b14183ef00dab},
     {.address = EMITTER_COUNT, .length = 0x1b, .hash = 0x3524e0e03a5575c0},
     {.address = EMITTER_NO_COUNT, .length = 3, .hash = 0x437eaa18167ba675},
     {.address = PARTICLE_COUNT, .length = 0x36, .hash = 0x5adb62b4b175a611},
+    {.address = ROUNDING_BLOCK.fld + ROUNDING_BLOCK.length, .length = 5, .hash = 0x3a29fecc91644c97},  // loads it, returns
     {.address = PARTICLE_NO_COUNT, .length = 3, .hash = 0x437eaa18167ba675},
     {.address = EFFECT_KEY_EQUAL, .length = 0x38, .hash = 0xa09c90aea3812424},
 }};
@@ -99,13 +115,21 @@ inline constexpr std::array<battle_step::TableWord, 13> TABLE_WORDS = {{
     {.address = EFFECTS_NODE_TABLE + 0x70, .value = 0x32fc4f0},  // the node update, ParticleEpochEntry's site
 }};
 [[nodiscard]] static bool CheckGameCode(const LoaderApi& loader) noexcept {
-  return battle_step::CheckCodeRanges(CODE_RANGES, TABLE_WORDS,
-                                      "renodx_attila64: particles ahead: game code differs (%#x+%#x)", loader);
+  constexpr const char* LINE = "renodx_attila64: particles ahead: game code differs (%#x+%#x)";
+  if (!battle_step::CheckCodeRanges(CODE_RANGES, TABLE_WORDS, LINE, loader)) return false;
+  const auto* rounding = reinterpret_cast<const uint8_t*>(uintptr_t{ROUNDING_BLOCK.fld});
+  const uint64_t hash = battle_step::Fnv1a<uint64_t>(rounding, ROUNDING_BLOCK.length);
+  if (hash == ROUNDING_BLOCK.game_hash || hash == ROUNDING_BLOCK.his_hash
+      || std::memcmp(rounding, game_code::EncodePfxBlock(ROUNDING_BLOCK).bytes.data(), ROUNDING_BLOCK.length) == 0) {
+    return true;
+  }
+  loader.log(LINE, ROUNDING_BLOCK.fld, uint32_t{ROUNDING_BLOCK.length});
+  return false;
 }
 
 // IDLE and DONE belong to the sums' thread: it alone writes the job and makes it READY. READY is taken by whoever is
-// first, the thread (RUNNING) or anyone who cancels (IDLE). RUNNING and STOPPING belong to the thread, which ends them
-// with DONE (every value is there) or IDLE (stopped).
+// first, the thread (RUNNING) or anyone who cancels (IDLE). RUNNING and STOPPING (a closer or a late question wants it
+// over) belong to the thread, which ends them with DONE (every value is there) or IDLE (stopped).
 enum JobState : uint32_t { IDLE, READY, RUNNING, STOPPING, DONE };
 struct Job {
   const uint8_t* node = nullptr;
@@ -122,7 +146,7 @@ struct State {
   uint16_t x87 = 0;
   // The sums' thread's own.
   uint64_t answered = 0;  // sums answered from a finished job
-  uint64_t late = 0;      // asked for while the job ran
+  uint64_t late = 0;      // asked for while the job ran, or after it was stopped or taken back
   // Any closer's.
   alignas(64) std::atomic<uint64_t> cancelled = 0;
   std::atomic<uint64_t> fence_waits = 0;
@@ -225,6 +249,11 @@ static DWORD WINAPI CountThread(void* /*unused*/) noexcept {
 
 // The thread, once, on the game's main thread at the game's start; its line. Without it no job is ever handed out.
 static void StartThread(const LoaderApi& loader) noexcept {
+  if (const ULONG logical = node_clears::UsableLogicalCpus(); logical < LOGICAL_CPUS_MIN) {
+    loader.log("renodx_attila64: particles ahead: no thread (%lu logical CPUs), the sums stay on the game's thread",
+               logical);
+    return;
+  }
   HANDLE thread =
       CreateThread(nullptr, 256 * 1024, &CountThread, nullptr, STACK_SIZE_PARAM_IS_A_RESERVATION, nullptr);
   if (thread == nullptr) {
@@ -233,6 +262,7 @@ static void StartThread(const LoaderApi& loader) noexcept {
     return;
   }
   SetThreadDescription(thread, L"renodx_attila64 particles ahead");
+  SetThreadPriority(thread, std::max(GetThreadPriority(GetCurrentThread()), THREAD_PRIORITY_ABOVE_NORMAL));
   CloseHandle(thread);
   state.thread_up = true;
   loader.log("renodx_attila64: particles ahead: on");

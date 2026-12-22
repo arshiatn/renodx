@@ -500,7 +500,8 @@ static std::atomic_bool effects_offered = false;
 //   then lock the frames' thread out). A sum on another thread, in the game's debug mode (PARTICLE_DEBUG_FLAG, the
 //   sum's own first test: it then answers from another object) or after a sentinel mismatch is the game's alone and
 //   keeps nothing. The thread is taken once: a frame's pass on another thread afterwards writes one line.
-// - The sentinel [ours]: every SENTINEL_HITS-th hit also runs the game's sum; a difference ends the cache for the
+// - The sentinel [ours]: every SENTINEL_HITS-th hit also runs the game's sum (a prime, so that it goes round every
+//   place of a frame's fixed order of nodes and questions); a difference ends the cache for the
 //   session with one line. It is a sample: a stale hit that repeats is found within SENTINEL_HITS hits, a single one
 //   with 1 in SENTINEL_HITS; a stale answer lives until the next epoch (one pass at most) and its caller clamps it. In
 //   check mode every hit runs the game's sum, which is returned, a difference is counted, and the sum's time goes into
@@ -512,10 +513,12 @@ static std::atomic_bool effects_offered = false;
 //   reads the counters for a UI.
 // - The first sum of a frame, ahead: the frame's own pass hands the nodes of the last one to a thread of the plugin's
 //   (particle_ahead.hpp), and a sum it has finished in this generation goes into the table and answers as a hit, so the
-//   sentinel and check mode compare it too. The three epochs are that thread's fences.
+//   sentinel and check mode compare it too. That thread's fences are the end of the frame's own pass, every node update
+//   and every walk (another pass only starts a generation; the walk's second way in is behind one only while the
+//   parallel effects row is in). Its share in the line is ahead / (ahead + late + cancelled): sums, not frames.
 inline constexpr uintptr_t FRAME_PASS_RETURN = 0x31055de;    // behind the frame's own call of the view pass (0x31055d9)
 inline constexpr uintptr_t PARTICLE_DEBUG_FLAG = 0x526318a;  // a byte: the sum tests it first (0x32fba64)
-inline constexpr uint64_t SENTINEL_HITS = 256;
+inline constexpr uint64_t SENTINEL_HITS = 257;
 inline constexpr uint64_t CHECK_LINE_FRAMES = 256;
 inline constexpr uint64_t FIRST_LINE_FRAMES = 1024;
 struct DrawnSum {
@@ -2052,8 +2055,11 @@ static ATTILA64_GAME_CALL uint32_t ParticleSumEntry(const uint8_t* node) {
       if (seen == particle_ahead::DONE) {
         ++job->answered;
         keep(counted->value);
-      } else if (seen != particle_ahead::IDLE) {
+      } else {
         ++job->late;
+        // The number is no longer wanted: the thread leaves at its next type, nobody waits for it here.
+        uint32_t running = particle_ahead::RUNNING;
+        job->job.compare_exchange_strong(running, particle_ahead::STOPPING, std::memory_order_relaxed);
       }
     }
   }
