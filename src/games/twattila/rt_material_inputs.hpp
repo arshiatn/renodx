@@ -40,6 +40,9 @@ enum class Encoding : uint8_t {
   // A vector the game's vertex shader hands out with its length (its pixel shader normalizes after the interpolation, so
   // three corners' lengths weigh their directions): its direction as above, its length one of LENGTHS_WORD's three.
   VECTOR,
+  // A vector as the mesh stores it, its three 8-bit codes of -1 to 1 from the lowest byte up: exact. Where the game turns it
+  // by skewed rows, a rounded direction's error would grow with them.
+  CODES,
 };
 
 // How an instance's rows turn a kept direction or vector.
@@ -62,7 +65,7 @@ struct Input {
   Encoding encoding = Encoding::FLOAT;
   uint8_t byte = 0;             // UNORM8
   uint8_t length = 0;           // VECTOR: 0 to 2
-  Turn turn = Turn::BY_ROWS;    // DIRECTION, VECTOR
+  Turn turn = Turn::BY_ROWS;    // DIRECTION, VECTOR, CODES
 };
 
 // The families that share a vertex shader's outputs.
@@ -220,9 +223,9 @@ constexpr auto CAMPAIGN_VEGETATION_INPUTS = std::to_array<Input>({
 
 constexpr auto CAMPAIGN_TREE_INPUTS = std::to_array<Input>({
     {.semantic = "TEXCOORD", .index = 1, .count = 2, .word = 0},
-    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::VECTOR, .length = 0, .turn = Turn::NONE},
-    {.semantic = "TEXCOORD", .index = 3, .count = 3, .word = 6, .encoding = Encoding::DIRECTION, .turn = Turn::BACK_BY_ROWS},
-    {.semantic = "TEXCOORD", .index = 4, .count = 3, .word = 7, .encoding = Encoding::DIRECTION, .turn = Turn::BACK_BY_ROWS},
+    {.semantic = "TEXCOORD", .index = 2, .count = 3, .word = 5, .encoding = Encoding::CODES, .turn = Turn::NONE},
+    {.semantic = "TEXCOORD", .index = 3, .count = 3, .word = 6, .encoding = Encoding::CODES, .turn = Turn::BACK_BY_ROWS},
+    {.semantic = "TEXCOORD", .index = 4, .count = 3, .word = 7, .encoding = Encoding::CODES, .turn = Turn::BACK_BY_ROWS},
     {.semantic = "TEXCOORD", .index = 0, .count = 3, .source = Source::POSITION},
     // The view direction and the distance to the camera: the ray's own at a hit.
     {.semantic = "TEXCOORD", .index = 6, .count = 4, .source = Source::POSITION},

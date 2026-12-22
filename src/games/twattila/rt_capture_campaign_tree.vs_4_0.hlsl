@@ -27,7 +27,8 @@ void main(
 #if defined(RT_CAPTURE_VALUES)
   // The game leaves the first vector as the mesh has it and turns the others the wrong way round (the instance's rows as
   // columns): all three in the mesh's own space, the rows beside them (rt_rows_campaign_tree).
-  rt_values = RtFrameValues(v1, 0, v2.xyz * 2.f - 1.f, v3.xyz * 2.f - 1.f, v4.xyz * 2.f - 1.f);
+  rt_values.low = uint4(asuint(v1), 0, 0);
+  rt_values.high = uint4(0, RtColourBits(float4(v2.xyz, 0)), RtColourBits(float4(v3.xyz, 0)), RtColourBits(float4(v4.xyz, 0)));
 #endif
   position = 0.f;
 }

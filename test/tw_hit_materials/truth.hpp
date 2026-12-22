@@ -183,11 +183,10 @@ class Painter {
       std::ranges::sort(elements, {}, [](const auto& element) { return std::countr_zero(element.Mask); });
       UINT component = 0;
       const char* mode = (modes[index] == 1 ? "nointerpolation " : modes[index] == 3 ? "centroid " : modes[index] == 4 ? "noperspective " : "");
-      const auto add = [&](const std::string& semantic, const char* type, UINT count, UINT first) {
+      const auto add = [&](const std::string& semantic, UINT count, UINT first) {
         const std::string name = std::format("o{}_{}", index, first);
-        outputs += std::format("  {}{}{} {} : {};\n", mode, type, count, name, semantic);
-        body += std::format("  o.{} = {}(values.Load((id * 32) + {}).{});\n", name, std::string_view(type) == "float" ? "" : "asuint", index,
-                            std::string_view("xyzw").substr(first, count));
+        outputs += std::format("  {}float{} {} : {};\n", mode, count, name, semantic);
+        body += std::format("  o.{} = values.Load((id * 32) + {}).{};\n", name, index, std::string_view("xyzw").substr(first, count));
       };
       for (const auto& element : elements) {
         if (element.SystemValueType == D3D_NAME_POSITION) {
@@ -198,13 +197,14 @@ class Painter {
         }
         const auto first = static_cast<UINT>(std::countr_zero(element.Mask));
         const auto count = static_cast<UINT>(std::popcount(element.Mask));
-        if (first > component) add(std::format("PAD{}", pads++), "float", first - component, component);
+        if (first > component) add(std::format("PAD{}", pads++), first - component, component);
         const std::string semantic = std::format("{}{}", element.SemanticName, element.SemanticIndex);
-        add(semantic, element.ComponentType == D3D_REGISTER_COMPONENT_FLOAT32 ? "float" : "uint", count, first);
+        // Its bits as a float also where the pixel shader reads an integer: fxc would give an integer its own register.
+        add(semantic, count, first);
         expected.emplace_back(semantic, (index * 4) + first);
         component = first + count;
       }
-      if (component < 4) add(std::format("PAD{}", pads++), "float", 4 - component, component);
+      if (component < 4) add(std::format("PAD{}", pads++), 4 - component, component);
     }
     if (!position) outputs += "  float4 position : SV_Position;\n";
     const std::string source = std::format(R"(Buffer<float4> values : register(t0);

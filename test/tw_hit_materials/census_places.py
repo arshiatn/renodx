@@ -1,7 +1,7 @@
 # The shader census's places for tests.cpp's part R: every G-buffer writer's and terrain accumulator's textures, constant
 # buffers and used constants (fxc's own listing of each shader, read by the census: not by twattila/dxbc.hpp).
 #   python -I census_places.py <shader_census> <out.tsv>
-# Rows: hash, "texture" | "buffer" | "constant", name, slot; a constant: its buffer, name, offset.
+# Rows: hash, "shader" once; hash, "texture" | "buffer" | "constant", name, slot; a constant: its buffer, name, offset.
 import json
 import sys
 from pathlib import Path
@@ -14,7 +14,7 @@ for name in ('census_twattila.jsonl', 'census_twattila_tdd.jsonl'):
         if shader['stage'] != 'ps' or sum(output['name'] == 'SV_Target' for output in shader['outputs']) < 3:
             continue
         shader_hash = shader['hash']
-        lines = []
+        lines = [(shader_hash, 'shader', '-', 0)]  # also of a writer without a texture or a constant
         for binding in shader['bindings']:
             if binding['type'] == 'texture':
                 lines.append((shader_hash, 'texture', binding['name'], int(binding['slot'].lstrip('t'))))

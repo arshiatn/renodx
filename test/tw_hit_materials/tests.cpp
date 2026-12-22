@@ -146,6 +146,7 @@ constexpr auto OTHER_CONSTANTS = std::to_array<std::pair<std::string_view, std::
     {"camera_VS_PS.", "the frame's camera (but time_in_sec)"},
     {"shroud_PS.", "the campaign's fog of war: the frame's overlay"},
     {"texel_density_PS.", "the editor's"},
+    {"rigid_config_PS.g_texel_density_uv_scale", "the editor's"},
     {"ps_editor_vis_cb.", "the editor's"},
     {"tree_billboard_constants.g_billboard_cull_camera_position", "TDD hides cards near the picture's camera: by the camera's distance"},
     {"tree_billboard_constants.g_billboard_cull_distance_begin", "TDD hides cards near the picture's camera"},
@@ -423,7 +424,9 @@ static bool MakeStreams(const std::vector<uint8_t>& vs, material::Layout layout,
   streams->semantics.reserve(inputs.size());
   for (const auto& input : inputs) {
     if (input.system != D3D_NAME_UNDEFINED) continue;
-    const bool instanced = input.semantic == form.instance_semantic && input.index >= form.instance_from;
+    // The blended rigid objects' TEXCOORD1 is the instance's too (their rows' record reads it).
+    const bool instanced = (input.semantic == form.instance_semantic && input.index >= form.instance_from)
+                           || (layout == material::Layout::BLEND && input.semantic == "TEXCOORD" && input.index == 1);
     const DXGI_FORMAT format = format_of(input);
     const UINT bytes = (format == DXGI_FORMAT_R32G32B32A32_FLOAT ? 16u
                         : format == DXGI_FORMAT_R32G32_FLOAT || format == DXGI_FORMAT_R16G16B16A16_FLOAT ? 8u : 4u);
@@ -491,6 +494,7 @@ static bool MakeStreams(const std::vector<uint8_t>& vs, material::Layout layout,
 // The game's constants (random but the camera's place and the animation's size) and textures at the slots `vs` declares.
 struct Frame {
   std::array<ComPtr<ID3D11Buffer>, 4> constants;
+  ComPtr<ID3D11Buffer> injected;  // the add-on's own settings
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> views;
 };
 static ComPtr<ID3D11ShaderResourceView> MakeView(const std::vector<float>& texels, UINT width, DXGI_FORMAT format, UINT texel_bytes) {
@@ -532,6 +536,11 @@ static Frame MakeFrame(const std::vector<uint8_t>& vs, material::Layout layout) 
       }
     }
   }
+  // The grass captures' own setting (how far the grass stands): 1, the game's.
+  if (layout == material::Layout::GRASS) {
+    const std::vector<float> ones(1024, 1.f);
+    frame.injected = MakeBuffer(ones.data(), static_cast<UINT>(ones.size() * 4), D3D11_BIND_CONSTANT_BUFFER);
+  }
   // The captures' sun, where the game's shader has no texture.
   if (!frame.views[0]) frame.views[0] = MakeView({SUN[0], SUN[1], SUN[2], 0.f}, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 16);
   return frame;
@@ -539,6 +548,7 @@ static Frame MakeFrame(const std::vector<uint8_t>& vs, material::Layout layout) 
 
 static void BindFrame(const Frame& frame) {
   for (UINT slot = 0; slot < frame.constants.size(); ++slot) context->VSSetConstantBuffers(slot, 1, frame.constants[slot].GetAddressOf());
+  context->VSSetConstantBuffers(13, 1, frame.injected.GetAddressOf());
   for (UINT slot = 0; slot < frame.views.size(); ++slot) context->VSSetShaderResources(slot, 1, frame.views[slot].GetAddressOf());
 }
 
@@ -609,6 +619,12 @@ static Vector Direction(uint32_t word) {
   }
   const double length = Length(v);
   for (double& component : v) component /= length;
+  return v;
+}
+
+static Vector Codes(uint32_t word) {
+  Vector v;
+  for (size_t i = 0; i < 3; ++i) v[i] = (double((word >> (i * 8)) & 0xFF) * 2.0 / 255.0) - 1.0;
   return v;
 }
 
@@ -721,7 +737,8 @@ static Result Compare(material::Layout layout, uint32_t hash, const GameOutputs&
           result.bits += (std::abs((std::bit_cast<float>(game_word(corner, i)) * 255.f) - code) > 1e-3f ? 1 : 0);
         }
       } else {
-        Vector v = Direction(words[input.word]);
+        const bool codes = input.encoding == material::Encoding::CODES;
+        Vector v = (codes ? Codes(words[input.word]) : Direction(words[input.word]));
         if (input.turn == material::Turn::BACK_BY_ROWS) {
           const uint32_t* rows = &kept.instance[corner / VERTICES * material::INSTANCE_WORDS];
           Vector turned = {};
@@ -733,13 +750,15 @@ static Result Compare(material::Layout layout, uint32_t hash, const GameOutputs&
         }
         const Vector truth = game_vector(corner);
         const double length = Length(truth);
-        const double kept_length = (input.encoding == material::Encoding::VECTOR && with_lengths ? KeptLength(words, input.length) : 1.0);
+        const double made = Length(v);  // 1 but of a vector kept as its codes
+        for (double& value : v) value /= made;
+        const double kept_length = (!with_lengths ? 1.0 : input.encoding == material::Encoding::VECTOR ? KeptLength(words, input.length) : made);
         result.angle = std::max(result.angle, Angle(v, truth));
         result.length = std::max(result.length, std::abs(kept_length - length) / length);
         for (size_t i = 0; i < 3; ++i) ours[corner][i] = v[i] * kept_length;
       }
     }
-    if (input.encoding != material::Encoding::DIRECTION && input.encoding != material::Encoding::VECTOR) continue;
+    if (input.encoding == material::Encoding::FLOAT || input.encoding == material::Encoding::UNORM8) continue;
     for (size_t point = 0; point < weights.size(); ++point) {
       const size_t corner = (point % (CORNERS / 3)) * 3;
       Vector truth = {};
@@ -908,7 +927,7 @@ static void CheckValues() {
     }
     control("two words swapped", wrong, true);
     if (std::ranges::any_of(material::LAYOUT_INPUTS[static_cast<size_t>(layout)],
-                            [](const material::Input& input) { return input.encoding == material::Encoding::VECTOR; })) {
+                            [](const material::Input& input) { return input.encoding == material::Encoding::VECTOR || input.encoding == material::Encoding::CODES; })) {
       control("the lengths left out", kept, false);
     }
   }

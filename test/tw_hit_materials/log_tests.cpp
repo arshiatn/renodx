@@ -94,7 +94,7 @@ int main(int argc, char** argv) {
   D3D11_BLEND_DESC blend_desc = {.AlphaToCoverageEnable = FALSE, .IndependentBlendEnable = TRUE};
   blend_desc.RenderTarget[0] = {TRUE, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE, D3D11_BLEND_ZERO, D3D11_BLEND_OP_MAX, 0xF};
   blend_desc.RenderTarget[1] = {TRUE, D3D11_BLEND_BLEND_FACTOR, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, 0x7};
-  D3D11_DEPTH_STENCIL_DESC depth_desc = {FALSE, D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_COMPARISON_GREATER_EQUAL, TRUE, 0x3, 0xF0,
+  D3D11_DEPTH_STENCIL_DESC depth_desc = {TRUE, D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_COMPARISON_GREATER_EQUAL, TRUE, 0x3, 0xF0,
                                          {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_INCR, D3D11_STENCIL_OP_REPLACE, D3D11_COMPARISON_EQUAL},
                                          {D3D11_STENCIL_OP_ZERO, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_INVERT, D3D11_COMPARISON_ALWAYS}};
   D3D11_RASTERIZER_DESC raster_desc = {D3D11_FILL_SOLID, D3D11_CULL_FRONT, TRUE, 3, 0.5f, 1.5f, TRUE, TRUE, FALSE, FALSE};
@@ -133,7 +133,7 @@ int main(int argc, char** argv) {
       "\n  blend state factor 0.25 0.5 0.75 1 mask 0000FFFF coverage 0 independent 1"
       "\n   rt0 f10 v10 blend 1 colour 5 6 1 alpha 2 1 5 write f"
       "\n   rt1 f27 v29 blend 1 colour 14 2 1 alpha 2 2 1 write 7"
-      "\n   depth v45 flags 1 on 0 write 0 func 7 stencil 1 ref 2 read 3 write f0 front 3 3 1 7 back 8 6 2 1"
+      "\n   depth v45 flags 1 on 1 write 0 func 7 stencil 1 ref 2 read 3 write f0 front 3 3 1 7 back 8 6 2 1"
       "\n   raster fill 3 cull 2 ccw 1 bias 3 0.5 1.5 clip 1 scissor 1 multisample 0";
   const std::string join_buffers = "\n   b3 16 bytes: 1 -2.5 0.125 40";
   // The join's own material (listed as a writer) needs the game's shader made: not here.
