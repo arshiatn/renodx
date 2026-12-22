@@ -14,6 +14,7 @@
 static float run_diffuse_rule = 0.f;  // the pixel's draw's
 #define BOUNCE_DIFFUSE_RULE(texel) run_diffuse_rule
 #define main BounceApply
+#define LIGHT_BOUNCE_RESOLVED
 #include "./light_bounce_apply.ps_5_0.hlsl"
 #undef main
 

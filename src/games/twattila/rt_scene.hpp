@@ -2293,7 +2293,9 @@ inline void Install(std::span<const SceneShader> shaders, std::span<const ao_pas
   internal::sprite_shadows_installed = std::ranges::any_of(shaders, [](const SceneShader& shader) { return shader.sun_facing && !shader.far_tree; });
   internal::far_tree_shadows_installed = std::ranges::any_of(shaders, &SceneShader::far_tree);
   light_bounce::SetRayTracedTrace(&TraceLightBounce, &ResolvedBounce);
-  internal::resolved_bounce_shown = true;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  internal::resolved_bounce_shown = true;  // its applies are built with LIGHT_BOUNCE_RESOLVED (light_bounce_apply.hlsli)
+#endif
   for (const auto& draw : ambient_draws) {
     renodx::utils::command_action::Register(
         OnAmbientOcclusionDraw, {.shader_hash = draw.shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW},
@@ -2437,6 +2439,12 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
   });
 #endif
   const auto dlaa_on = [aa] { return feature_settings::Upscaling(*aa); };
+  // Ray-Traced AO NVIDIA Reach is read by NRD's own ambient occlusion alone (the helper's `ao_nrd_parameters`): with Ray
+  // Reconstruction, Half Resolution (NVIDIA) or Faster AO the rays take the Range.
+  const auto nvidia_reach_read = [sliders, aa] {
+    return sliders->denoiser != 0.f && sliders->ambient_quarter != 2.f && sliders->faster_ao == 0.f
+           && !feature_settings::AaSettings(*aa).ray_reconstruction;
+  };
   // Turned on: the Light Bounce (Lighting) on with them when it was off (they trace its light: without it they did
   // nothing, ATN 2026-10-28).
   const auto light_bounce_on = [light_bounce_strength] {
@@ -2831,10 +2839,10 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .label = "Ray-Traced AO NVIDIA Reach",
           .section = section,
           .tooltip = "With NRD, rays look as far as NVIDIA's do: 3 m plus a tenth of the distance. Off: the Range below.\n"
-                     "Needs Ray Tracing Denoiser NRD (Ray Reconstruction off).",
+                     "Not with Ray Reconstruction, Half Resolution or Faster AO: the Range counts there.",
           .labels = {"Off", "On"},
-          .is_enabled = [sliders, aa] {
-            return feature_settings::Upscaling(*aa) && sliders->ambient_occlusion != 0.f && sliders->denoiser != 0.f && !feature_settings::AaSettings(*aa).ray_reconstruction;
+          .is_enabled = [sliders, aa, nvidia_reach_read] {
+            return feature_settings::Upscaling(*aa) && sliders->ambient_occlusion != 0.f && nvidia_reach_read();
           },
       },
       new renodx::utils::settings::Setting{
@@ -2843,14 +2851,13 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .default_value = ambient_range_default,
           .label = "Ray-Traced AO Range",
           .section = section,
-          .tooltip = "How far its rays look for something in the way. With NRD only while NVIDIA Reach is off.",
+          .tooltip = "How far its rays look for something in the way. Greyed while NVIDIA Reach sets it.",
           .min = 0.5f,
           // NVIDIA's slider's top, the helper's clamp (older helpers: 100 m) [NV: RTXPT 1.9.0 IntroSample/IntroSampleUI.cpp:405].
           .max = 200.f,
           .format = "%.1f m",
-          .is_enabled = [sliders, aa] {
-            const bool nvidia_reach = sliders->ambient_nrd_range != 0.f && sliders->denoiser != 0.f && !feature_settings::AaSettings(*aa).ray_reconstruction;
-            return feature_settings::Upscaling(*aa) && sliders->ambient_occlusion != 0.f && !nvidia_reach;
+          .is_enabled = [sliders, aa, nvidia_reach_read] {
+            return feature_settings::Upscaling(*aa) && sliders->ambient_occlusion != 0.f && (sliders->ambient_nrd_range == 0.f || !nvidia_reach_read());
           },
       },
       new renodx::utils::settings::Setting{

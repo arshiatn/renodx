@@ -15,6 +15,8 @@
 //    path-traced AO with ReSTIR PT, its key 0 elsewhere; another AO method falls back to ReSTIR GI; a game without the place.
 // T7 The page in the mode: the rows it takes over greyed, those it never reads hidden, its own two shown; at ReSTIR GI, and in
 //    ReSTIR PT without Ray Reconstruction or with a helper that has none, as without the place.
+// T8 The ray-traced ambient occlusion's NVIDIA Reach and Range rows: over the denoiser x Ray Reconstruction x Rate x Faster AO x
+//    Reach, each clickable exactly where the helper reads it (rt_d3d12.hpp `ao_nrd_parameters`), one of the two always.
 // Each edited line (run.ps1's mutants) has to fail its own gate.
 #define ImTextureID ImU64  // as the add-ons, before ReShade's header: ImGui through its function table
 
@@ -565,11 +567,37 @@ static bool PageInTheMode(Scene* /*scene*/) {
   return without_reconstruction && without_helper;
 }
 
+static bool AoRows(Scene* /*scene*/) {
+  PageRows& rows = Page();
+  const auto enabled = [&](const char* key) { return (*std::ranges::find(rows.settings, std::string(key), &renodx::utils::settings::Setting::key))->is_enabled(); };
+  page::ChooseGi(rows.bindings, page::GI_OFF);
+  page::ChooseAo(rows.bindings, page::AO_RAYS);
+  EXPECT(rows.rays.ambient_occlusion != 0.f);
+  bool as_read = true;
+  for (int index = 0; index < 48; ++index) {
+    rows.rays.denoiser = static_cast<float>(index & 1);
+    rows.aa.ray_reconstruction = static_cast<float>((index >> 1) & 1);
+    rows.rays.faster_ao = static_cast<float>((index >> 2) & 1);
+    rows.rays.ambient_nrd_range = static_cast<float>((index >> 3) & 1);
+    rows.rays.ambient_quarter = static_cast<float>(index >> 4);
+    // NRD's ambient occlusion with its hit distance input: 1, 3, 5, ... of the denoiser, no Ray Reconstruction, no Faster AO,
+    // not Half Resolution.
+    const bool reach_read = (index & 7) == 1 && (index >> 4) != 2;
+    const bool range_read = !reach_read || rows.rays.ambient_nrd_range == 0.f;
+    if (enabled("RayTracedAONvidiaReach") != reach_read || enabled("RayTracedAORange") != range_read) {
+      as_read = false;
+    }
+  }
+  rows.rays = {};
+  rows.aa.ray_reconstruction = 1.f;
+  return as_read;
+}
+
 struct Gate {
   const char* name;
   bool (*passes)(Scene* scene);
 };
-static constexpr std::array<Gate, 9> GATES = {{
+static constexpr std::array<Gate, 10> GATES = {{
     {"T1 the trace's words", TraceWords},
     {"T2 the rows in the mode and out of it", Rows},
     {"T3 the bounce's words from a battle's first frame", BattleStart},
@@ -579,6 +607,7 @@ static constexpr std::array<Gate, 9> GATES = {{
     {"T6 the slider's places", Slider},
     {"T7 the page in the mode", PageInTheMode},
     {"T3 the mode left after 200 frames", ModeLeft},
+    {"T8 the ambient occlusion's reach rows", AoRows},
 }};
 
 int main() {
