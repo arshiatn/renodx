@@ -84,6 +84,7 @@ struct TraceRequest {
   std::span<const std::array<float, 4>> light_colours;  // v11: as `lights`
   std::span<const uint8_t> light_kinds;                  // v32: as `lights`, RT_LIGHT_* (none: smooth)
   std::array<float, 16> view_projection = {};            // v11: the camera's registers (the ambient's history)
+  std::array<float, 2> jitter = {};                      // RT_SCENE_JITTER: pixels, x right, y down
   std::span<const RtPlacement> placements;               // v14: the known placed draws (RT_PLACEMENTS at most)
   // v16: the compact draws and the cluster sets new to the helper, each one's data as `new_set_data` (copied into the
   // second mapping, the offsets packed there; once the helper answered the last request it no longer reads it).
@@ -114,6 +115,7 @@ struct BounceRequest {
   uint32_t rays = 4;
   float range = 10.f;
   std::array<float, 16> view_projection = {};
+  std::array<float, 2> jitter = {};  // as TraceRequest's
   // v8: path tracing (RT_PATH_TRACING), its surfaces past the first and paths a texel; the guides written this frame.
   uint32_t path_flags = 0;
   uint32_t path_bounces = 2;
@@ -146,6 +148,7 @@ struct ReflectRequest {
   float range = 10.f;
   float reflection_range = 10.f;
   std::array<float, 16> view_projection = {};
+  std::array<float, 2> jitter = {};  // as TraceRequest's
   bool guides = false;
   // The faces' size in `bridge.rt_environment` and how many times they were written (PrepareOptions::environment; 0: none).
   uint32_t environment_size = 0;
@@ -277,6 +280,10 @@ struct Bridge {
   bool nrd_ask_bounce = false;
   bool nrd_ask_reflections = false;
   bool nrd_ambient = false;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // The rays' AO at Half Resolution (NVIDIA), and the helper has not said it fell back (rt_nrd_off): cleaned by its own filters.
+  bool ambient_half = false;
+#endif
   bool nrd_bounce = false;
   bool nrd_reflections = false;
   uint32_t upscaler = UPSCALER_DLSS;
@@ -443,6 +450,10 @@ static Bridge bridge;
 // never has it). [NV: DLSS-RR Integration Guide 3.5, p22: RR "allows turning off other denoising passes"; NRD's README:
 // its input is the raw signal.]
 inline bool AmbientDenoisedElsewhere() {
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // [NV: RTXPT 1.9.0 IntroSample/AORenderer.cpp:280-303: trace, spatial and temporal filter, nothing after them.]
+  if (bridge.ambient_half) return true;
+#endif
   return bridge.reconstructing || bridge.nrd_ambient;
 }
 
@@ -1207,6 +1218,9 @@ inline void Shutdown() {
   bridge.nrd_ask_bounce = false;
   bridge.nrd_ask_reflections = false;
   bridge.nrd_ambient = false;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  bridge.ambient_half = false;
+#endif
   bridge.nrd_bounce = false;
   bridge.nrd_reflections = false;
   bridge.status = "DLAA: not started";
@@ -1482,7 +1496,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   static constexpr std::array<float, 16 * 4> SUN_ZEROS = {};
   const D3D11_SUBRESOURCE_DATA sun_zeros = {.pSysMem = SUN_ZEROS.data(), .SysMemPitch = sizeof(SUN_ZEROS)};
   assert(motion_share == DXGI_FORMAT_R16G16_FLOAT || motion_share == DXGI_FORMAT_R32G32_FLOAT
-         || motion_share == DXGI_FORMAT_R32G32B32A32_FLOAT);
+         || motion_share == DXGI_FORMAT_R32G32B32A32_FLOAT || motion_share == DXGI_FORMAT_R16G16B16A16_FLOAT);  // the last: tw_motion_precision's
   assert(options.depth_format == DXGI_FORMAT_R32_FLOAT || options.depth_format == DXGI_FORMAT_R16_FLOAT);
   // The motion first: a 32-bit share that cannot be made (short of memory, or a GPU that lists the format as shareable but
   // refuses it) falls back to R16G16_FLOAT on this device, said once, so the set is still made (R-2396).
@@ -1806,7 +1820,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     shared->rt_grass_shadow_range = request.grass_shadow_range;
     shared->rt_grass_range = request.grass_range;
     shared->rt_units_range = request.units_range;
-    shared->rt_scene_flags = request.scene_flags;
+    shared->rt_scene_flags = request.scene_flags | RT_SCENE_JITTER;
     shared->rt_leaf_cutoff = request.leaf_cutoff;
     shared->rt_di_flags = request.di_flags;
     shared->rt_frame = request.frame;
@@ -1828,6 +1842,8 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
       shared->rt_light_kinds[light] = (light < request.light_kinds.size() ? request.light_kinds[light] : RT_LIGHT_SMOOTH);
     }
     std::copy_n(request.view_projection.begin(), 16, shared->rt_view_projection);
+    shared->jitter_x = request.jitter[0];
+    shared->jitter_y = request.jitter[1];
     shared->rt_placement_count = static_cast<uint32_t>(std::min<size_t>(request.placements.size(), RT_PLACEMENTS));
     std::copy_n(request.placements.begin(), shared->rt_placement_count, shared->rt_placements);
     shared->rt_compact_count = static_cast<uint32_t>(std::min<size_t>(request.compact.size(), RT_COMPACT_DRAWS));
@@ -1964,6 +1980,8 @@ inline bool TraceBounce(ID3D11DeviceContext* context, const BounceRequest& reque
     shared->rt_bounce_rays = request.rays;
     shared->rt_bounce_range = request.range;
     std::copy_n(request.view_projection.begin(), 16, shared->rt_view_projection);
+    shared->jitter_x = request.jitter[0];
+    shared->jitter_y = request.jitter[1];
     shared->rt_path_flags = request.path_flags | (bridge.color_square_root ? RT_PATH_COLOR_SQUARE_ROOT : 0u);
     shared->rt_path_bounces = request.path_bounces;
     shared->rt_path_samples = request.path_samples;
@@ -1992,6 +2010,8 @@ inline bool TraceReflections(ID3D11DeviceContext* context, const ReflectRequest&
     shared->rt_environment_size = request.environment_size;
     shared->rt_environment_count = request.environment_count;
     std::copy_n(request.view_projection.begin(), 16, shared->rt_view_projection);
+    shared->jitter_x = request.jitter[0];
+    shared->jitter_y = request.jitter[1];
     shared->rt_guides = (request.guides && bridge.guides) ? 1u : 0u;
   });
   constexpr uint32_t RAW_REFLECTIONS = RT_REFLECTIONS | RT_REFLECTIONS_RAW;

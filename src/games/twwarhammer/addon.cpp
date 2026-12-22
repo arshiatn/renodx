@@ -2300,8 +2300,8 @@ void ConfigureAddon() {
                  "a little faster.",
   });
   // Path-Traced Reflection Occlusion (Attila's row, on: ours in place of the game's AO): under Path-Traced Ambient ssr00's
-  // reflections take the traced specular occlusion at this strength in place of the game's screen-space AO (0: today's,
-  // nothing traced for it). The page shows it under Path-Traced Ambient (twattila/graphics_page.hpp).
+  // reflections take the traced specular occlusion at this strength in place of the game's screen-space AO (0: the game's
+  // own, nothing traced for it). The page shows it under Path-Traced Ambient (twattila/graphics_page.hpp).
   settings.push_back(new renodx::utils::settings::Setting{
       .key = "PathTracedReflectionOcclusion",
       .binding = &path_reflection_occlusion,

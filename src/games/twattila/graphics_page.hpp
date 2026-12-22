@@ -1435,6 +1435,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "RayTracedAORange", .section = section, .shown = rays, .label = "Range"});
     page.Take({.match = "RayTracedAORays", .section = section, .shown = rays, .label = "Rays"});
     page.Take({.match = "RayTracedAOQuarter", .section = section, .shown = rays, .label = "Rate"});
+    page.Take({.match = "RayTracedAOForm", .section = section, .shown = rays, .label = "Darkens", .only_some_games = true});
     page.Take({.match = "RayTracedPathSkyApart", .section = section, .shown = unless_unified(ao_is(AO_PATHS)), .label = "Own Sky Rays"});
     Row kept_cube = {.match = "RayTracedPathKeptCube", .section = section, .shown = ao_is(AO_PATHS), .label = "Steady Bounce Light (Experimental)",
                      .more_tooltip = part_of_unified};

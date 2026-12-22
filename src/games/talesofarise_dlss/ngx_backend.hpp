@@ -128,6 +128,7 @@ struct Evaluation {
   ID3D11Resource* color = nullptr;
   ID3D11Resource* depth = nullptr;
   ID3D11Resource* motion_vectors = nullptr;
+  bool motion_four_channels = false;  // the motion may be R32G32B32A32_FLOAT or R16G16B16A16_FLOAT, xy read (a test's: R-2381 D)
   ID3D11Resource* output = nullptr;
   // Active input rectangle, not its padded allocation.
   uint32_t width = 0;
@@ -554,7 +555,9 @@ class Backend {
       textures[index]->GetDesc(&desc);
       formats[index] = desc.Format;
       const bool output = index == 3;
-      if ((desc.Format != FORMATS[index][0] && desc.Format != FORMATS[index][1]) || desc.MipLevels != 1 || desc.ArraySize != 1
+      const bool four_channel_motion = index == 2 && evaluation.motion_four_channels
+                                       && (desc.Format == DXGI_FORMAT_R32G32B32A32_FLOAT || desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT);
+      if ((desc.Format != FORMATS[index][0] && desc.Format != FORMATS[index][1] && !four_channel_motion) || desc.MipLevels != 1 || desc.ArraySize != 1
           || desc.SampleDesc.Count != 1 || (desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) == 0
           || (output && ((desc.BindFlags & D3D11_BIND_UNORDERED_ACCESS) == 0 || desc.Width != output_width || desc.Height != output_height))
           || (!output && (desc.Width < evaluation.width || desc.Height < evaluation.height))) {

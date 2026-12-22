@@ -12,6 +12,7 @@
 #include <wrl/client.h>
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <format>
@@ -307,6 +308,18 @@ class RayReconstruction12 {
     HRESULT list_reset = slot->allocator->Reset();
     if (SUCCEEDED(list_reset)) list_reset = list->Reset(slot->allocator.Get(), nullptr);
     if (FAILED(list_reset)) return Fail(std::format("Ray Reconstruction: D3D12 stopped (its list's reset 0x{:08X})", static_cast<uint32_t>(list_reset)));
+#if defined(RENODX_TW_TEST_DLSS_TIMING)
+    UINT64 test_frequency = 0;
+    void* test_mapped = nullptr;
+    if (const UINT width = std::exchange(test_timed_width_, 0u);
+        width != 0 && SUCCEEDED(queue_->GetTimestampFrequency(&test_frequency)) && SUCCEEDED(test_ticks_->Map(0, nullptr, &test_mapped))) {
+      const auto* ticks = static_cast<const uint64_t*>(test_mapped);
+      const double ms = 1000.0 * static_cast<double>(ticks[1] - ticks[0]) / static_cast<double>(test_frequency);
+      test_ticks_->Unmap(0, nullptr);
+      reshade::log::message(reshade::log::level::info,
+                            std::format("[TW DLAA helper] timing: Ray Reconstruction with its motion, input width {}: GPU {:.4f} ms", width, ms).c_str());
+    }
+#endif
     const Key key = {request.width, request.height, request.output_width, request.output_height, request.preset};
     std::string created;  // the creation's line (logged with the motion NVIDIA gets, below)
     if (feature_ == nullptr || created_ != key) {
@@ -394,8 +407,25 @@ class RayReconstruction12 {
     constexpr size_t MAX_BARRIERS = size_t{INPUT_COUNT} + 1 + EXTRA_INPUTS;
     std::array<D3D12_RESOURCE_BARRIER, MAX_BARRIERS> barriers;
     UINT barrier_count = 0;
+#if defined(RENODX_TW_TEST_DLSS_TIMING)
+    if (!test_times_) {
+      const D3D12_QUERY_HEAP_DESC times = {.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP, .Count = 2};
+      const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_READBACK};
+      const D3D12_RESOURCE_DESC ticks = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = 2 * sizeof(uint64_t), .Height = 1,
+                                         .DepthOrArraySize = 1, .MipLevels = 1, .SampleDesc = {.Count = 1},
+                                         .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+      if (SUCCEEDED(device_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &ticks, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                     IID_PPV_ARGS(test_ticks_.ReleaseAndGetAddressOf())))) {
+        device_->CreateQueryHeap(&times, IID_PPV_ARGS(test_times_.GetAddressOf()));
+      }
+    }
+    if (test_times_) {
+      list->EndQuery(test_times_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0);
+      test_timed_width_ = request.width;
+    }
+#endif
     // The motion NVIDIA reads: its copy's render rect recorded first (motion_xy.hpp).
-    ID3D12Resource* motion = motion_xy_.Record(list, request.width, request.height);
+    ID3D12Resource* motion = (internal::MotionDirect() ? inputs_[MOTION].Get() : motion_xy_.Record(list, request.width, request.height));
     if (!created.empty()) {
       // R-2396: the Motion Vector Precision test reads the formats.
       std::ostringstream inputs;
@@ -422,6 +452,21 @@ class RayReconstruction12 {
       };
     }
     list->ResourceBarrier(barrier_count, barriers.data());
+    // The time since the last frame [NV: DLSS Programming Guide 9.4 item 8, optional: "helps in determining the amount to
+    // denoise or anti-alias"; RTX Remix rtx_context.cpp:2029 sends it, Streamline's sl.dlss_d has no field for it].
+    // Ray Reconstruction 310.9.16 does not read it: the same picture at 0 to 100 ms (preset F, which Default is, 12-22; a
+    // newer DLL: compare 0 against 100 again). A feature's first evaluation has no earlier one: Remix's default, 16 ms
+    // (rtx_ray_reconstruction.h:53); at every other reset the real time, as Remix.
+    // RENODX_TW_TEST_RR_FRAME_MS (tests; the harness sets 16.6667): this value every frame, so that equal runs stay equal.
+    static const std::optional<float> test_frame_ms = [] {
+      std::array<char, 32> value = {};
+      const DWORD length = GetEnvironmentVariableA("RENODX_TW_TEST_RR_FRAME_MS", value.data(), static_cast<DWORD>(value.size()));
+      return (length != 0 && length < value.size()) ? std::optional(std::strtof(value.data(), nullptr)) : std::nullopt;
+    }();
+    const bool reset = request.reset || first_frame_;
+    const auto now = std::chrono::steady_clock::now();
+    const float frame_ms = (first_frame_ ? 16.f : std::chrono::duration<float, std::milli>(now - last_time_).count());
+    last_time_ = now;
     // NVIDIA takes the matrices as writable pointers.
     auto world_to_view = request.world_to_view;
     auto view_to_clip = request.view_to_clip;
@@ -439,7 +484,7 @@ class RayReconstruction12 {
         .InJitterOffsetX = request.jitter_x,
         .InJitterOffsetY = request.jitter_y,
         .InRenderSubrectDimensions = {.Width = request.width, .Height = request.height},
-        .InReset = (request.reset || first_frame_) ? 1 : 0,
+        .InReset = reset ? 1 : 0,
         .InMVScaleX = 1.f,
         .InMVScaleY = 1.f,
         .pInColorBeforeTransparency = test_specular_mv ? nullptr : extra[COLOR_BEFORE],
@@ -447,10 +492,17 @@ class RayReconstruction12 {
         .pInSpecularHitDistance = hit_distance,
         .pInWorldToViewMatrix = world_to_view.data(),
         .pInViewToClipMatrix = view_to_clip.data(),
+        .InFrameTimeDeltaInMsec = test_frame_ms.value_or(frame_ms),
         .pInMotionVectorsReflections = test_specular_mv ? extra[COLOR_BEFORE] : nullptr,
         .pInTransparencyLayer = extra[PARTICLE_LAYER],
     };
     const NVSDK_NGX_Result evaluation = NGX_D3D12_EVALUATE_DLSSD_EXT(list, feature_, parameters_, &parameters);
+#if defined(RENODX_TW_TEST_DLSS_TIMING)
+    if (test_times_) {
+      list->EndQuery(test_times_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 1);
+      list->ResolveQueryData(test_times_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, test_ticks_.Get(), 0);
+    }
+#endif
     for (UINT index = 0; index < barrier_count; ++index) std::swap(barriers[index].Transition.StateBefore, barriers[index].Transition.StateAfter);
     list->ResourceBarrier(barrier_count, barriers.data());
     if (const HRESULT closed = list->Close(); FAILED(closed)) {
@@ -459,6 +511,9 @@ class RayReconstruction12 {
     if (NVSDK_NGX_FAILED(evaluation)) {
       // This list, which can hold the feature's creation, does not run: the feature is made again before its next use.
       created_ = {};
+#if defined(RENODX_TW_TEST_DLSS_TIMING)
+      test_timed_width_ = 0;
+#endif
       Refuse(key, std::format("Ray Reconstruction's evaluation failed (0x{:08X})", static_cast<uint32_t>(evaluation)));
       return false;
     }
@@ -467,6 +522,14 @@ class RayReconstruction12 {
     status_ = "DLSS Ray Reconstruction active (D3D12)";
     return true;
   }
+
+#if defined(RENODX_TW_TEST_DLSS_TIMING)
+  // Test builds only (RENODX_TW_CONTROL_DEFINES, as ngx_backend.hpp's): the GPU time of the motion's copy, where one runs, and
+  // NVIDIA's evaluation together, logged at the next request (the test waits for each answer first).
+  ComPtr<ID3D12QueryHeap> test_times_;
+  ComPtr<ID3D12Resource> test_ticks_;
+  UINT test_timed_width_ = 0;  // the timed request's input (0: none waits)
+#endif
 
   ComPtr<ID3D12Device> device_;
   ComPtr<ID3D12CommandQueue> queue_;
@@ -488,6 +551,7 @@ class RayReconstruction12 {
   bool initialized_ = false;
   bool failed_ = false;
   bool first_frame_ = true;
+  std::chrono::steady_clock::time_point last_time_;  // of the last evaluation
   std::string status_ = "Ray Reconstruction off";
 };
 
