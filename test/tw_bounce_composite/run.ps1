@@ -1,0 +1,118 @@
+# The Light Bounce's apply at the render resolution and its composite (tests.cpp: G4 and G6 of R-2385), light_bounce.hpp itself on
+# a D3D11 device. Needs a twattila build's include folder (the embedded shaders): -Include, by default build\twattila.include.
+# The run holds a shared ticket of tools\tw's GPU lock (-NoLock: the caller already holds it); -Warp (or RENODX_TW_TEST_WARP=1):
+# on the processor, only on the coordinator's word (ATN 12-22). -Step build / run: one half (the build queue's part, the GPU lock's part).
+# -Mutants: the planted faults instead, each a build of its own with one place of the module changed (clang's file overlay; no
+# file of this tree is written); each must fail its bar. -Only M3,M5: those alone. -OutDir: where the programs are built and run.
+param([string]$Include = '', [switch]$Warp, [switch]$NoLock, [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [switch]$Mutants,
+      [string[]]$Only = @(), [string]$OutDir = '')
+$ErrorActionPreference = 'Stop'
+$repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
+$external = Join-Path $repairRoot 'external'
+# Test programs only in the maintainer's excluded folder.
+if ($OutDir -eq '') { $OutDir = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_bounce_composite' }
+New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+
+# Name, the bar that must fail, file, the text (once in it), its replacement; of a shader file: the composite's build it changes.
+$bounce = 'light_bounce.hpp'
+$faults = @(
+  @('M1', 5, $bounce, "  for (const BoundView& bound : light_views) {`n    (native->*bound.set)(bound.slot, 1, bound.view.GetAddressOf());`n  }`n", ''),
+  @('M2', 5, $bounce, "  const PredicateOff predicate_off(native);`n  const std::vector<BoundView> light_views", '  const std::vector<BoundView> light_views'),
+  @('M3', 5, 'output_bindings.hpp', 'count_ = slot + 1;', 'count_ = D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT;'),
+  @('M4', 5, $bounce, 'const UINT write_slots = UavSlots(native);', 'const UINT write_slots = 1;'),
+  @('M5', 6, $bounce, '{objects.run_camera.Get(), objects.constants.Get(), objects.run_constants.Get()}',
+    '{run.camera.Get(), objects.constants.Get(), objects.run_constants.Get()}'),
+  @('M6', 7, $bounce, "        internal::EndRun(native);`n        return false;`n      }`n      internal::EndRun(native);`n      if (reason == nullptr && !objects.run_constants)",
+    "        return false;`n      }`n      internal::EndRun(native);`n      if (reason == nullptr && !objects.run_constants)"),
+  @('M7', 3, $bounce, "`n      run.constants.entries[0] = entry;", "`n      entry.function = D3D11_COMPARISON_ALWAYS;`n      run.constants.entries[0] = entry;"),
+  @('M8', 1, 'light_bounce_composite.cs_5_0.hlsl', 'added.rgb, 1.f);', 'added.rgb * ((material & 3u) == 3u ? 0.6f : 1.f), 1.f);',
+    'light_bounce_composite_direct'),
+  @('M9', 7, $bounce, "  light_bounce::EndRun(native);`n  return {};", '  return {};'),
+  @('M10', 1, $bounce, '.direct = objects.bounce_scale == 1', '.direct = false && objects.bounce_scale == 1'),
+  @('M11', 8, $bounce, 'alpha_reader.store(device, std::memory_order_relaxed);', 'alpha_reader.store(nullptr, std::memory_order_relaxed);'),
+  @('M12', 5, $bounce, "        const PredicateOff predicate_off(native);`n        frame_history::KeepCamera", '        frame_history::KeepCamera'),
+  @('M13', 7, $bounce, '} else if (share) {', '} else if (false) {'),
+  @('M14', 9, 'rays_preset.hpp', '1000.f}', '50.f}'),
+  # Directional's gain taken at the trace's normal, not the pixel's.
+  @('M15', 1, 'light_bounce_apply.hlsli', 'pinned.zonal, facing);', 'pinned.zonal, normalize(sh.trace_normal));', 'light_bounce_composite_sh_direct'),
+  @('M16', 8, $bounce, 'if (internal::runtime.twin.texture && internal::alpha_reader', 'if (false && internal::alpha_reader'),
+  @('M17', 8, $bounce, 'resource::upgrade::DeactivateCloneHotSwap(owner, {reinterpret_cast<uint64_t>(own.Get())});', ''),
+  @('M18', 8, $bounce, "  internal::TakeTwinBack(false);`n  internal::DropRun();`n", ''),
+  @('M19', 1, $bounce, ' && objects.traced_frame == runtime.frame && !held', ''),
+  @('M20', 6, $bounce, '  internal::RunEnds::Register();', ''),
+  @('M21', 6, $bounce, 'if (renodx::utils::resource::upgrade::shared.data != nullptr)', 'if (false)'),
+  @('M22', 8, $bounce, '  internal::alpha_reader.compare_exchange_strong(reader, nullptr);', ''),
+  @('M23', 8, $bounce, '!(internal::runtime.twin.refused && internal::runtime.twin.original == light)', '!internal::runtime.twin.refused'),
+  @('M24', 8, $bounce, '    if (SUCCEEDED(device->CreateTexture2D(&desc, nullptr, through', '    if (false && SUCCEEDED(device->CreateTexture2D(&desc, nullptr, through'))
+$Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
+$programs = @(if ($Mutants) { $faults | Where-Object { $Only.Count -eq 0 -or $Only -contains $_[0] } } else { , @('', 0, '', '', '', '') })
+
+if ($Step -ne 'run') {
+  $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+  & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+  Set-Location -LiteralPath $OutDir
+  $fxc = (Select-String -LiteralPath (Join-Path $repairRoot 'build\CMakeCache.txt') -Pattern '^FXC_BIN:FILEPATH=(.*)$').Matches[0].Groups[1].Value
+  foreach ($program in $programs) {
+    $name, $bar, $file, $from, $to, $shader = $program
+    $overlay = @()
+    if ($name -ne '') {
+      $source = Join-Path $repairRoot "src\games\twattila\$file"
+      $text = [IO.File]::ReadAllText($source) -replace "`r`n", "`n"
+      if (($text.Length - $text.Replace($from, '').Length) -ne $from.Length) { throw "$name`: its place in $file changed" }
+      $changed = Join-Path $OutDir "$name.hpp"
+      if ($shader) {
+        # A shader file changed: the build of the composite its bar is about, from a copy of the Light Bounce's shader files,
+        # into a copy of that build's embedded header.
+        $folder = Join-Path $OutDir $name
+        New-Item -ItemType Directory -Force -Path $folder | Out-Null
+        Copy-Item -Force -Path (Join-Path $repairRoot 'src\games\twattila\light_bounce*.hlsl*') -Destination $folder
+        [IO.File]::WriteAllText((Join-Path $folder $file), $text.Replace($from, $to))
+        & $fxc /nologo /O3 /T cs_5_0 /E main /I (Split-Path -Parent $source) /Fo (Join-Path $OutDir "$name.cso") (Join-Path $folder "$shader.cs_5_0.hlsl") | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "$name`: fxc failed" }
+        $source = Join-Path $Include "embed\$shader.h"
+        $code = [IO.File]::ReadAllBytes((Join-Path $OutDir "$name.cso")) -join ', '
+        [IO.File]::WriteAllText($changed, [regex]::Replace([IO.File]::ReadAllText($source), '(?s)(_base\[\] = \{).*?\};', "`${1}`n$code};"))
+      } else {
+        [IO.File]::WriteAllText($changed, $text.Replace($from, $to))
+      }
+      $map = Join-Path $OutDir "$name.yaml"
+      $entry = @{ version = 0; 'case-sensitive' = 'false'; 'use-external-names' = $false
+                  roots = @(@{ name = $source; type = 'file'; 'external-contents' = $changed }) }
+      [IO.File]::WriteAllText($map, (ConvertTo-Json $entry -Depth 5))
+      $overlay = @('-Xclang', '-ivfsoverlay', '-Xclang', $map)
+    }
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations @overlay /I $repairRoot /I $Include /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" "/Fobounce_composite$name.obj" "/Fe:bounce_composite$name.exe" /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
+    if ($LASTEXITCODE -ne 0) { throw "Bounce composite test compile failed $name" }
+  }
+  if ($Step -eq 'build') { exit 0 }
+}
+
+$record = $null
+$callerWarp = $env:RENODX_TW_TEST_WARP
+if ($Warp -or $env:RENODX_TW_TEST_WARP -eq '1') {
+  $env:RENODX_TW_TEST_WARP = '1'
+} elseif (-not $NoLock) {
+  Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_bounce_composite (GPU)' -Kind 'shared' -SettleS 0 -NeedVramGb 1 -NeedRamGb 1
+}
+try {
+  $missed = 0
+  foreach ($program in $programs) {
+    $lines = @(& (Join-Path $OutDir "bounce_composite$($program[0]).exe") $repairRoot)
+    $code = $LASTEXITCODE
+    if ($program[0] -eq '') {
+      $lines
+      if ($code -ne 0) { throw 'Bounce composite test failed' }
+      continue
+    }
+    $failed = @($lines | Where-Object { $_ -match '^FAIL bar (\d+)' } | ForEach-Object { [int]([regex]::Match($_, '^FAIL bar (\d+)').Groups[1].Value) } | Sort-Object -Unique)
+    $caught = $code -eq 1 -and $failed -contains $program[1]
+    if (-not $caught) { $missed++ }
+    '{0} {1}: bar {2} must fail; failing bars: {3} (exit {4})' -f $(if ($caught) { 'CAUGHT' } else { 'MISSED' }), $program[0], $program[1], ($failed -join ', '), $code
+  }
+  if ($missed -ne 0) { throw "$missed planted fault(s) not caught" }
+} finally {
+  if ($record) { Exit-GpuLock -Record $record }
+  $env:RENODX_TW_TEST_WARP = $callerWarp
+}
