@@ -1333,7 +1333,7 @@ void BuildRuntimeData() {
           .label = "Skip the Game's Sun Shadow Maps (Experimental)",
           .section = "Ray Tracing (Experimental)",
           .tooltip = "The game stops drawing its sun shadow maps: the rays alone shadow the sun. Faster.\n"
-                     "Past the Near Ones: hair, smoke, dust and water fog keep the game's shadows near you.\n"
+                     "Past the Near Ones: hair, smoke, dust, water fog and light shafts keep the game's shadows near you.\n"
                      "All: they lose the sun's shadow; out of view only Shadow Casters Out of View casts one.",
           .labels = {"Off", "Past the Near Ones", "All"},
           .is_enabled = [] { return rt_sliders.sun_shadows != 0.f; },
@@ -1910,11 +1910,11 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
     }
   }
 #endif
-  // Not with a modifier held: Shift + Tab is Steam's overlay, Alt + Tab leaves the game.
+  // Tab not with a modifier held: Shift + Tab is Steam's overlay, Alt + Tab leaves the game.
   const bool modifier = std::ranges::any_of(std::array{VK_SHIFT, VK_MENU, VK_CONTROL, VK_LWIN, VK_RWIN},
                                             [](int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; });
   const bool hud_key = KeyWentDown(VK_F6);
-  if ((KeyWentDown(VK_CAPITAL) && !modifier) || hud_key) {
+  if (KeyWentDown(VK_CAPITAL) || hud_key) {
     hud_hidden = !hud_hidden;
   }
   const bool highlights_key = KeyWentDown(VK_F7);

@@ -540,7 +540,7 @@ Changed: Rays Replace Shadow Maps and Shadow Casters Out of View on by default (
 of rays and maps). Rows saved Off are cleared once.
 Changed: sun shafts and lens flares are as bright as the game's up to 90 % of Paper White (they were brighter from 50 %).
 Fixed: GT-VBAO's, Contact Shadows' and Sun Shadow Softness's noise stands still without TAA / DLSS (it crawled).
-Fixed: Tab and Caps Lock do nothing with Shift, Ctrl, Alt or Windows held (Shift + Tab is Steam's overlay).
+Fixed: Tab does nothing with Shift, Ctrl, Alt or Windows held (Shift + Tab is Steam's overlay).
 Fixed: the textures of Light Bounce and of the ray-traced effects are given back when their row is off; a feature that can
 not start says why in ReShade.log ("[Ryse] ... off: could not create ...").
 New: Specular Anti-Aliasing (Experimental) (specular_anti_aliasing; default Off): calms small sparkles on armour and wet
