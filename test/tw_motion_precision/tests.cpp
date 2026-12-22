@@ -1187,6 +1187,7 @@ int main(int argc, char** argv) {
   helper::internal::MotionFullCopy();
   if (arm == "switch") SetEnvironmentVariableW(L"RENODX_TW_DLSS_INPUTS_16BIT", L"1");
   if (arm == "32" || arm == "identity") SetEnvironmentVariableW(L"RENODX_TW_TEST_MOTION_PROBE", L"1");
+  SetEnvironmentVariableW(L"RENODX_TW_TEST_RR_FRAME_MS", L"16.6667");  // equal runs: equal frame times (rr_d3d12.hpp)
   reshade::internal::get_reshade_module_handle(GetModuleHandleW(nullptr));
   Gpu gpu;
   const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
