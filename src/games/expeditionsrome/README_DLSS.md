@@ -11,6 +11,27 @@ Performance and Custom upscaling**, not frame generation or a finished release. 
 game's actual 1–100% Screen Percentage; native 100% uses DLAA. Temporal
 Upscaling must be on below 100%. The Temporal Upscaling-off path is not enabled.
 
+### Fix round (2026-12-22; built and card-tested, not run in game)
+
+- Changed: **DLSS motion** (`0xB69D8215`): each pixel's own velocity and depth, NVIDIA's shader for Unreal 4 (DLSS programming
+  guide 3.6.1.1); before, the nearest neighbour's velocity with the pixel's own depth, which DLSS widened a second time.
+- Changed: **Texture LOD Bias** also at 100% (Sharper: -1, the guide's 3.5): Unreal's code asks for temporal upscaling, not for
+  a scale below 100%.
+- Changed: **Ray Reconstruction's inputs**: the specular albedo through NVIDIA's EnvBRDFApprox2, the guide's own values for the
+  sky, a camera matrix with the camera's position.
+- Changed: **Ray-traced sun shadows** take the place of the game's shadow maps (before: the darker of the two). The baked shadows
+  far away, cloud shadows (the light function) and light through leaves, cloth and skin stay the game's. What the rays do not
+  have (masks read another way than the first texture, particles) casts no sun shadow under them.
+- Changed: **Bend's screen-space shadows** darken by the rule Unreal's light has for its own contact shadows: skin and leaves lit
+  from behind half as much, eyes not at all.
+- Fixed: jitter x and y in one store; a pre-exposed scene or an impossible jitter leaves the frame to the game's TAA with a status
+  line; the add-on's views of the game's textures no longer pile up; an effect that can not start says so in ReShade.log.
+- To check in game: edges of moving soldiers with DLSS; wet stone and metal with Ray Reconstruction while the camera moves; the
+  horizon with Ray Reconstruction; ray-traced sun shadows under trees (is anything without its shadow?); faces and foliage in
+  Bend's shadows; textures at DLAA (shimmer?).
+- Tests on the graphics card: `tests/sun_attenuation.cpp` (the game's own sun light shader on what we write),
+  `tests/utility_shaders.cpp`, `tests/hue_clip_sky.cpp`, `tests/sun_light_texel.cpp`, `tests/base_pass_ao.cpp`.
+
 ### Light Bounce under Ray Reconstruction (2026-12-13; built only, not run in game)
 
 - Changed: **Ray-Traced Light Bounce Resolution** Half / Quarter under DLSS Ray Reconstruction trace Full, as NVIDIA's
@@ -39,8 +60,8 @@ Upscaling must be on below 100%. The Temporal Upscaling-off path is not enabled.
   at 1000 / 203, 29.1 % at 2500 / 275. Shipping it would take two exceptions: the 15 % guard and the recipe's 20 % bound
   at 2500 / 275. With Shadows pinned at 0.3, the next step is a fifth knob (Shadow Contrast or Exposure), with the
   coordinator's OK. A question for ATN; the HDR (Extended) control is 0.04 % off.
-- Unchanged (ATN 11-22): "Brightness 40" stays the in-game line, ray-traced shadows stay min(the game's map, the rays),
-  the ten TAA hooks stay.
+- Unchanged (ATN 11-22): "Brightness 40" stays the in-game line, the ten TAA hooks stay. (Ray-traced shadows were still the darker
+  of the game's map and the rays: replaced 2026-12-22.)
 
 ### Specular Occlusion with other rays (2026-11-18; built only, not run in game)
 
