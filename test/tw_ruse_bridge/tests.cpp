@@ -907,6 +907,50 @@ int main(int argc, char** argv) {
     state.reset = true;
   }
 
+  // 5c. With the game's own anti-aliasing on (no scene draw), the patched shaders' textures hold the game's shading from the
+  // first draw: s14 white (the occlusion; (1, 0, 0, 0) with the bounce), s13 and s15 red 1 and alpha 0; again after a Reset.
+  {
+    namespace rays = ruse::ray_tracing;
+    const uint32_t samples_before = state.game_samples;
+    state.game_samples = 4;
+    state.render_target_is_frame_sized = true;
+    CHECK(!bridge::IsSceneDraw());
+    rays::state.objects = true;
+    rays::state.vbao = true;
+    rays::state.reflections = true;
+    const auto texel_of = [&](DWORD sampler) {
+      ComPtr<IDirect3DBaseTexture9> bound;
+      ComPtr<IDirect3DTexture9> texture;
+      ComPtr<IDirect3DSurface9> copy;
+      D3DLOCKED_RECT locked = {};
+      if (FAILED(host->GetTexture(sampler, bound.GetAddressOf())) || bound == nullptr || FAILED(bound.As(&texture))
+          || FAILED(host->CreateOffscreenPlainSurface(1, 1, D3DFMT_A8R8G8B8, D3DPOOL_SYSTEMMEM, copy.GetAddressOf(), nullptr))
+          || FAILED(host->GetRenderTargetData(Level(texture.Get()).Get(), copy.Get())) || FAILED(copy->LockRect(&locked, nullptr, D3DLOCK_READONLY))) {
+        return 0xDEADBEEFu;
+      }
+      const uint32_t texel = *static_cast<const uint32_t*>(locked.pBits);
+      copy->UnlockRect();
+      return texel;
+    };
+    for (const bool bounce : {false, true}) {
+      rays::state.bounce = bounce;
+      for (const DWORD sampler : {13u, 14u, 15u}) host->SetTexture(sampler, nullptr);
+      rays::ReleaseHost();
+      CHECK(rays::state.unlit == nullptr && rays::state.kept_depth == nullptr);
+      rays::BindUntraced(host);
+      std::printf("game's anti-aliasing on, bounce %d: s13 %08X s14 %08X s15 %08X\n", bounce ? 1 : 0, texel_of(13), texel_of(14), texel_of(15));
+      CHECK(texel_of(13) == 0x00FF0000u && texel_of(14) == (bounce ? 0x00FF0000u : 0xFFFFFFFFu) && texel_of(15) == 0x00FF0000u);
+    }
+    for (const DWORD sampler : {13u, 14u, 15u}) host->SetTexture(sampler, nullptr);
+    rays::ReleaseHost();
+    rays::state.objects = false;
+    rays::state.vbao = false;
+    rays::state.reflections = false;
+    rays::state.bounce = false;
+    state.game_samples = samples_before;
+    state.render_target_is_frame_sized = false;
+  }
+
   // 6. GT-VBAO without the helper.
   if (!anti_aliasing_alone) {
     state = bridge::State{};
