@@ -76,6 +76,7 @@ struct BridgeUse {
   DXGI_FORMAT frame_format = DXGI_FORMAT_UNKNOWN;
   uint32_t frame_backend = twattila::dlaa_bridge::FG_BACKEND_DLSS;
   uint32_t debug_view = 0;  // the Upscaling Debug View: 1 the motion the upscaler gets
+  bool dlss_square_root = false;  // DLSS Square Root (Experimental): the scene's square root into presets L and M
 };
 
 namespace internal {
@@ -308,10 +309,13 @@ inline bool Evaluate(const UpscaleRequest& request, bool guides_written) {
   }
   if (use.upscaler != 0 && !nvidia_model && !state.camera) return false;
   const bool reconstruct = internal::AsksRayReconstruction(use) && guides_written && bridge.guides && state.camera;
-  // Before the tone mapper every upscaler takes the light as it is (Attila's rule, NVIDIA's HDR input).
+  // Before the tone mapper every upscaler takes the light as it is [NV: DLSS Programming Guide 310.9.16 3.1.2]. DLSS Square
+  // Root, off [OURS: to compare, as in Divinity: Original Sin]: the shared rule's root for L and M, never under Ray
+  // Reconstruction.
   const float render_scale = static_cast<float>(request.render_width) / static_cast<float>(output_desc.Width);
-  const bool square_root = twattila::upscaler_feed::SquareRootFeed(twattila::upscaler_feed::ColorStage::SCENE_LINEAR,
-                                                                   twattila::upscaler_feed::NamedPreset(request.preset, render_scale),
+  const auto color_stage = ((use.dlss_square_root && !reconstruct) ? twattila::upscaler_feed::ColorStage::TONE_MAPPED
+                                                                   : twattila::upscaler_feed::ColorStage::SCENE_LINEAR);
+  const bool square_root = twattila::upscaler_feed::SquareRootFeed(color_stage, twattila::upscaler_feed::NamedPreset(request.preset, render_scale),
                                                                    reconstruct, nvidia_model, true);
   bridge.color_square_root = square_root;
   const internal::ShaderSettings settings = {

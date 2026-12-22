@@ -21,6 +21,8 @@ What a player notices:
 - **Texture LOD bias** also at 100 % (DLAA): sharper textures, as NVIDIA asks.
 - DLSS at 100 %: the motion vectors are marked as render-sized and the camera jitter is NVIDIA's pattern (8 positions at 100 %), so fine
   detail settles better. Below 100 % DLSS and Ray Reconstruction get the light as it is, without a square root.
+- **DLSS Square Root (Experimental)**, off, with the RenoDX helper's DLSS: gives presets L and M the light's square root to compare:
+  steadier blacks, a little less fine detail. Off is NVIDIA's way. Reset turns it off.
 - Ray Reconstruction gets NVIDIA's specular guide and sky values: metal, water and the sky's edge denoise better.
 - **Sun shadow softness**: its grain stands still (DLSS smeared the moving one); it moves only under Ray Reconstruction.
 - Rivers and lakes in battles fade to black at the map's edge as in the game; tilt-shift blur is right below 100 %.
