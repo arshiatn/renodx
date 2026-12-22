@@ -795,6 +795,25 @@ class RtScene12 {
       if (device_ && SUCCEEDED(device_.As(&info_queue_))) {
         info_queue_->SetMessageCountLimit(UINT64_MAX);  // no limit: its own 1024 drops the ones after
       }
+#if defined(RENODX_RECORDER)
+      // RENODX_TW_D3D12_GBV=reflections: only the reflections' lists get patched shaders. Every shader patched took 75 s for the
+      // first request of a room of 36 triangles, and a play of a battle never got past its own.
+      if (std::array<wchar_t, 16> only = {}; device_ && gpu_validation
+                                             && GetEnvironmentVariableW(L"RENODX_TW_D3D12_GBV", only.data(), static_cast<DWORD>(only.size())) != 0
+                                             && std::wstring_view(only.data()) == L"reflections") {
+        constexpr D3D12_DEBUG_DEVICE_GPU_BASED_VALIDATION_SETTINGS NOTHING_PATCHED = {
+            .MaxMessagesPerCommandList = 256,
+            .DefaultShaderPatchMode = D3D12_GPU_BASED_VALIDATION_SHADER_PATCH_MODE_NONE,
+            .PipelineStateCreateFlags = D3D12_GPU_BASED_VALIDATION_PIPELINE_STATE_CREATE_FLAG_NONE,
+        };
+        ComPtr<ID3D12DebugDevice1> debug_device;
+        gpu_validation_result_ = device_.As(&debug_device);
+        if (SUCCEEDED(gpu_validation_result_)) {
+          gpu_validation_result_ = debug_device->SetDebugParameter(D3D12_DEBUG_DEVICE_PARAMETER_GPU_BASED_VALIDATION_SETTINGS, &NOTHING_PATCHED, sizeof(NOTHING_PATCHED));
+        }
+        gpu_validation_reflections_ = SUCCEEDED(gpu_validation_result_);
+      }
+#endif
     }
     if (ComPtr<ID3D12DeviceRemovedExtendedDataSettings1> settings;
         !device_ && SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(settings.GetAddressOf())))) {
@@ -8407,6 +8426,20 @@ class RtScene12 {
         ProfileStamp(list, slot_index, 2);
         // The reflections' build that reads SHaRC, made at its first use; without it (said) the own cache's.
         const auto reflect_build = [&](const ComPtr<ID3D12PipelineState>& own) {
+#if defined(RENODX_RECORDER)
+          if (gpu_validation_reflections_) {
+            constexpr D3D12_DEBUG_COMMAND_LIST_GPU_BASED_VALIDATION_SETTINGS PATCHED = {
+                .ShaderPatchMode = D3D12_GPU_BASED_VALIDATION_SHADER_PATCH_MODE_GUARDED_VALIDATION,
+            };
+            ComPtr<ID3D12DebugCommandList1> debug_list;
+            const HRESULT patched = (SUCCEEDED(list->QueryInterface(IID_PPV_ARGS(debug_list.GetAddressOf())))
+                                         ? debug_list->SetDebugParameter(D3D12_DEBUG_COMMAND_LIST_PARAMETER_GPU_BASED_VALIDATION_SETTINGS, &PATCHED, sizeof(PATCHED))
+                                         : E_NOINTERFACE);
+            if (std::exchange(gpu_validation_list_said_, patched) != patched) {
+              slow_report_ += std::format("{}[TW ray tracing] D3D12: the reflections' lists with patched shaders: 0x{:08X}", (slow_report_.empty() ? "" : "\n"), static_cast<uint32_t>(patched));
+            }
+          }
+#endif
 #if defined(RENODX_SHARC)
           const auto twin = std::ranges::find(reflect_sharc_twins_, std::addressof(own), &ReflectSharcTwin::own);
           if (sharc && twin != reflect_sharc_twins_.end()) {
@@ -18834,6 +18867,10 @@ class RtScene12 {
   mutable UINT64 messages_read_ = 0;    // DrainMessages'
   HRESULT debug_result_ = S_FALSE;
   HRESULT gpu_validation_result_ = S_FALSE;  // RENODX_TW_D3D12_GBV (S_FALSE: not asked)
+#if defined(RENODX_RECORDER)
+  bool gpu_validation_reflections_ = false;      // RENODX_TW_D3D12_GBV=reflections
+  HRESULT gpu_validation_list_said_ = S_FALSE;  // what the last of their lists answered
+#endif
   // For the log: the device's start, a slow request's report (GPU over SLOW_MS; at most SLOW_REPORTS), a garbage
   // triangle's (one in 10 s).
   std::string slow_report_;

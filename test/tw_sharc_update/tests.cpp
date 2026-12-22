@@ -32,6 +32,7 @@
 // floats each; -: made up over a battlefield's size] [parts, all: 123456]
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -298,6 +299,7 @@ double BrightFrame(int depth, double a, double bright, double limit) {
 struct Voxel {
   double light = 0.0;
   double samples = 0.0;
+  uint32_t stale = 0;  // frames since its last sample
 };
 using Voxels = std::map<uint64_t, Voxel>;
 
@@ -429,15 +431,15 @@ class Cache {
   Voxels Read() {
     const std::vector<uint64_t> keys = gpu_->Read<uint64_t>(buffers_[0].Get(), ENTRIES);
     Voxels voxels;
-    const auto add = [&](size_t index, double light, double samples) {
-      if (keys[index] != 0 && samples > 0.0) voxels[keys[index]] = {.light = light, .samples = samples};
+    const auto add = [&](size_t index, double light, double samples, uint32_t stale) {
+      if (keys[index] != 0 && samples > 0.0) voxels[keys[index]] = {.light = light, .samples = samples, .stale = stale};
     };
     if (strides_[2] == 24) {
       const std::vector<std::array<float, 6>> lights = gpu_->Read<std::array<float, 6>>(buffers_[2].Get(), ENTRIES);
-      for (size_t index = 0; index < keys.size(); ++index) add(index, lights[index][0], lights[index][3]);
+      for (size_t index = 0; index < keys.size(); ++index) add(index, lights[index][0], lights[index][3], std::bit_cast<uint32_t>(lights[index][4]) >> 16);
     } else {
       const std::vector<std::array<uint16_t, 8>> lights = gpu_->Read<std::array<uint16_t, 8>>(buffers_[2].Get(), ENTRIES);
-      for (size_t index = 0; index < keys.size(); ++index) add(index, DirectX::PackedVector::XMConvertHalfToFloat(lights[index][0]), DirectX::PackedVector::XMConvertHalfToFloat(lights[index][3]));
+      for (size_t index = 0; index < keys.size(); ++index) add(index, DirectX::PackedVector::XMConvertHalfToFloat(lights[index][0]), DirectX::PackedVector::XMConvertHalfToFloat(lights[index][3]), lights[index][5]);
     }
     return voxels;
   }
@@ -1301,9 +1303,11 @@ int main(int argc, char** argv) {
   }
 
   if (parts.find('6') != std::string::npos) {
-    // Frames kept: the closed room at rest, its voxels' samples over one frame's: the 100 kept and the last.
+    // Frames kept: the closed room at rest, its voxels' samples over one frame's: the 100 kept and the last. A small picture: SHaRC
+    // stores at most 65,504 samples a voxel (float16Max, SharcCommon.h:427-429), which 4K's 1,200 a frame here reach in 56 frames.
     gpu::Pass wide_update = update_of({}, REMIX.depth, true, true);
     Cache wide_closed(&gpu, &closed_scene, DARK, true);
+    wide_closed.Show({.width = 960, .height = 540});
     for (const bool fault : {false, true}) {
       gpu::Pass kept = resolve_of(fault ? Changes{{"resolve.accumulationFrameNum = sharc_frames;", "resolve.accumulationFrameNum = 32u;"}} : Changes{}, true);
       wide_closed.Start(&wide_update, &kept, room_a, REMIX);
@@ -1318,18 +1322,19 @@ int main(int argc, char** argv) {
       const double frames = all / (one / 10.0);
       Report((std::abs((frames / 101.0) - 1.0) <= 0.01) != fault, std::format("{}a voxel's samples are {:.2f} frames', known 101", fault ? "fault \"32 frames kept\" caught: " : "", frames));
     }
-    // A voxel without samples stays 63 frames and goes with the 64th.
+    // A voxel without samples stays 63 frames and goes with the 64th: counted from the voxels the last lit frame reached.
     for (const bool fault : {false, true}) {
       gpu::Pass stale = resolve_of(fault ? Changes{{"resolve.staleFrameNumMax = sharc_stale_frames;", "resolve.staleFrameNumMax = sharc_frames;"}} : Changes{}, false);
       closed_cache.Start(&shipped, &stale, room_a, REMIX);
       settle(&closed_cache, 20);
-      const size_t filled = closed_cache.Read().size();
+      const Voxels lit = closed_cache.Read();
+      const auto filled = static_cast<size_t>(std::ranges::count(lit, 0u, [](const auto& voxel) { return voxel.second.stale; }));
       for (int step = 0; step < 63; ++step) closed_cache.Frame(frame++, true, false);
       const size_t before = closed_cache.Read().size();
       closed_cache.Frame(frame++, true, false);
       const size_t after = closed_cache.Read().size();
-      Report((static_cast<double>(before) >= 0.99 * static_cast<double>(filled) && after == 0) != fault,
-             std::format("{}of {} voxels {} are there after 63 frames without samples, {} after 64", fault ? "fault \"gone after the frames kept\" caught: " : "", filled, before, after));
+      Report((filled > 1000 && before == filled && after == 0) != fault,
+             std::format("{}of {} voxels lit in the last frame {} are there after 63 frames without samples, {} after 64", fault ? "fault \"gone after the frames kept\" caught: " : "", filled, before, after));
     }
     // The camera moves 2 m: the wall before it is a level finer, its new voxels take over the light of the coarser ones they lie in.
     for (const bool fault : {false, true}) {
@@ -1394,7 +1399,8 @@ int main(int argc, char** argv) {
     const std::vector<Looked> looks = {
         {nullptr, {}, {}, -1},
         {"start pixels past the picture's edge", {{"(size / ceil(size / sharc_downscale))", "float(sharc_downscale)"}}, {}, 0},
-        {"the picture upside down", {{"* 2.f - 1.f) * float2(1.f, -1.f);", "* 2.f - 1.f) * float2(1.f, 1.f);"}}, {}, 1},
+        // Not here: the picture upside down. Its even start pixels then cover the same picture, so the cache is the same.
+        {"twice the picture", {{"* 2.f - 1.f) * float2(1.f, -1.f);", "* 4.f - 2.f) * float2(1.f, -1.f);"}}, {}, 1},
         {"the paths start at the world's origin", {{"  float3 origin = camera;\n", "  float3 origin = 0.f;\n"}}, {}, 1},
         {"voxels at a scale of 35", {}, {{"rt_path.hlsli", {}}, {"rt_sharc.hlsli", {{"sceneScale = sharc_scene_scale;", "sceneScale = 35.f;"}}}}, 2},
         {"levels around the world's origin", {}, {{"rt_path.hlsli", {}}, {"rt_sharc.hlsli", {{"cameraPosition = Camera();", "cameraPosition = 0.f;"}}}}, 2},
