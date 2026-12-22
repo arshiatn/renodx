@@ -501,11 +501,11 @@ static std::atomic_bool effects_offered = false;
 //   sum's own first test: it then answers from another object) or after a sentinel mismatch is the game's alone and
 //   keeps nothing. The thread is taken once: a frame's pass on another thread afterwards writes one line.
 // - The sentinel [ours]: every SENTINEL_HITS-th hit also runs the game's sum (a prime, so that it goes round every
-//   place of a frame's fixed order of nodes and questions); a difference ends the cache for the
-//   session with one line. It is a sample: a stale hit that repeats is found within SENTINEL_HITS hits, a single one
-//   with 1 in SENTINEL_HITS; a stale answer lives until the next epoch (one pass at most) and its caller clamps it. In
-//   check mode every hit runs the game's sum, which is returned, a difference is counted, and the sum's time goes into
-//   saved_qpc (normal mode reads no clock).
+//   place of a frame's fixed order of nodes and questions); a difference ends the cache for the session with one line.
+//   It is a sample: one node's number that is wrong in every frame is found within SENTINEL_HITS frames, a single wrong
+//   hit with 1 in SENTINEL_HITS; a stale answer lives until the next epoch (one pass at most) and its caller clamps it.
+//   In check mode every hit runs the game's sum, which is returned, a difference is counted, and the sum's time goes
+//   into saved_qpc (normal mode reads no clock).
 // - The line: the counters go to the log from the pass hook at a frame count: in check mode every CHECK_LINE_FRAMES
 //   frames, else at FIRST_LINE_FRAMES frames and at each doubling after it [ours: the game has no battle-end call to
 //   hook and a bench ends its run by ending the process, so the line cannot wait for an end; a killed check run's last

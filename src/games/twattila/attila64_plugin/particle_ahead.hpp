@@ -30,9 +30,9 @@
 // The game's main thread updates the effects, calls the frame's view pass and asks in the middle of it for each effects
 // node's particle sum (hooks.hpp ParticleSum's note). Nothing changes an effect between the start of that pass and the
 // question: the update has joined its tasks before it returns, and the pass has no update in it. (Behind the question
-// the pass runs the game's interface code; the fence's note.) So the pass hook hands
-// the nodes to this file's thread, which adds up the game's own per-type counts on the same memory with the same float
-// modes, and the sum's hook answers from the finished job. Integers added in any order give the same sum.
+// the pass runs the game's interface code; the fence's note.) So the pass hook hands the nodes to this file's thread,
+// which adds up the game's own per-type counts on the same memory with the same float modes, and the sum's hook answers
+// from the finished job. Integers added in any order give the same sum.
 //
 // - Which nodes: those whose sum was asked for in the last frame, by address only, and of them only the ones the live
 //   scene's own node list holds with the effects node's table as their first word. An address alone may be a dead
