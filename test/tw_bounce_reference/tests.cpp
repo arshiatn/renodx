@@ -34,11 +34,14 @@
 // grows with the reach, and S under the same reach, every room and every bar. Each planted fault once, on the smallest room that
 // shows it. An arm that failed a gated bar is drawn on only where S is compared with it (W2, W3); once S failed one, the rest
 // of the rooms is left out (every verdict is decided). The whole gate is then one process and one log (gate.py <folder> <tag>).
+// `--own A`, `--own B`: the S the gate is for: NVIDIA Research's rule (one texel's light with its place) in the levels alone,
+// with the fixed step count and with the growing one; without it S with one pixel's light at every level.
 // `--self`: no gate; G5's leak in single cells: S and four other forms with today's mean light, with one pixel's light at every
 // level, and with each of the two passes alone changed (LightForm).
 // `--dense --light` with `--shipped` and `--frame`: no gate; today's mean light and one pixel's (LightForm) on a recorded frame,
-// each against a dense march that reads every sample at full detail. With `--time N` instead: the trace draw's GPU time of today,
-// the published reach with both step counts and S (the light's form changes the prepare's passes, not the trace).
+// each against a dense march that reads every sample at full detail (`--pictures <folder>`: today's and the published reach's
+// mean bounce with today's levels and NVIDIA's, float rgb a trace texel). With `--time N` instead: the trace draw's GPU time of
+// today, the published reach with both step counts, S and `--own`'s two (the prepare's passes are not timed).
 // `--compile`: only the shaders, into RENODX_TW_SHADER_CACHE's folder (before a run takes the card).
 // `--shipped <folder> --frame <planes folder>`: no gate; both shipped entries on a recorded game frame (frame_planes.py's
 // files: its camera, light buffer, normals and depth): every texel of every frame finite, the sky's texels as with today's
@@ -1305,6 +1308,8 @@ int main(int argc, char** argv) {
   bool dense = false;
   bool step_counts = false;
   bool trim = false;
+  std::string own;       // --own: "A", "B" or empty
+  std::string pictures;  // --pictures' folder
   bool compile_only = false;
   bool self_cells = false;
   bool light_forms = false;
@@ -1321,6 +1326,8 @@ int main(int argc, char** argv) {
     if (arg == "--dense") dense = true;
     if (arg == "--steps") step_counts = true;
     if (arg == "--trim") trim = true;
+    if (arg == "--own" && i + 1 < argc) own = argv[++i];
+    if (arg == "--pictures" && i + 1 < argc) pictures = argv[++i];
     if (arg == "--compile") compile_only = true;
     if (arg == "--self") self_cells = true;
     if (arg == "--light") light_forms = true;
@@ -1415,10 +1422,16 @@ int main(int argc, char** argv) {
         {.name = "S + P [OURS]", .mutations = OwnForm({F1, reach}, Element(DISK_REACH, "1.f")), .reach = Reach::P, .inputs = Inputs::PLANE},
         {.name = "F1 + P, density", .mutations = {F1, reach, DENSITY}, .reach = Reach::P},
         {.name = "density, ends", .mutations = {F1, reach, DENSITY, ENDS}, .reach = Reach::P},
-        {.name = "S + P, full detail", .mutations = OwnForm({F1, reach, FULL_DETAIL}, Element(DISK_REACH, "1.f")), .reach = Reach::P, .inputs = Inputs::PLANE}};
+        {.name = "S + P, full detail", .mutations = OwnForm({F1, reach, FULL_DETAIL}, Element(DISK_REACH, "1.f")), .reach = Reach::P, .inputs = Inputs::PLANE},
+        {.name = "S + P, density [OURS]", .mutations = OwnForm({F1, reach, DENSITY}, Element(DISK_REACH, "1.f")), .reach = Reach::P, .inputs = Inputs::PLANE}};
     std::vector<std::pair<size_t, UINT>> dense_runs = {{0, 32}, {1, 32}, {2, 32}, {3, 32}, {4, 32}, {5, 32}};  // arm, steps a side
     if (step_counts) dense_runs = {{0, 32}, {0, 64}, {0, 128}, {2, 32}, {2, 48}, {2, 64}, {2, 128}, {6, 32}, {7, 32}};
-    if (light_forms) dense_runs = {{0, 32}, {2, 32}, {6, 32}, {5, 32}};
+    std::vector<LightForm> dense_lights;  // --time's, one a run
+    if (light_forms) {
+      dense_runs = {{0, 32}, {2, 32}, {6, 32}, {5, 32}, {5, 32}, {9, 32}};
+      dense_lights = {LightForm::MEAN, LightForm::MEAN, LightForm::MEAN, LightForm::MEAN, LightForm::LEVELS_PICKED, LightForm::LEVELS_PICKED};
+    }
+    dense_lights.resize(dense_runs.size(), LightForm::MEAN);
     for (Arm& arm : dense_arms) {
       if (!dense) break;
       bool found = true;
@@ -1535,7 +1548,7 @@ int main(int argc, char** argv) {
             SetConstants(12, &lb, sizeof(lb));
             context->Begin(disjoint.Get());
             context->End(begin.Get());
-            Draw(arm.shader.Get(), {prepared.traced.rtvs[0].Get()}, TraceViews(prepared, arm.inputs), TRACE_WIDTH, TRACE_HEIGHT);
+            Draw(arm.shader.Get(), {prepared.traced.rtvs[0].Get()}, TraceViews(prepared, arm.inputs, dense_lights[i]), TRACE_WIDTH, TRACE_HEIGHT);
             context->End(end.Get());
             context->End(disjoint.Get());
             D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock = {};
@@ -1550,8 +1563,8 @@ int main(int argc, char** argv) {
           auto& times = milliseconds[i];
           if (times.empty()) return 3;
           std::sort(times.begin(), times.end());
-          std::printf("%-20s %3u steps: trace draw median %.4f ms, lowest %.4f, highest %.4f over %zu rounds\n", dense_arms[dense_runs[i].first].name.c_str(),
-                      dense_runs[i].second, times[times.size() / 2], times.front(), times.back(), times.size());
+          std::printf("%-22s %3u steps, %s: trace draw median %.4f ms, lowest %.4f, highest %.4f over %zu rounds\n", dense_arms[dense_runs[i].first].name.c_str(),
+                      dense_runs[i].second, LIGHT_FORM_NAMES[static_cast<int>(dense_lights[i])], times[times.size() / 2], times.front(), times.back(), times.size());
         }
         return 0;
       }
@@ -1574,15 +1587,23 @@ int main(int argc, char** argv) {
             frames = cycle;
             const Score references = Compare(pixel_light, mean_light, surfaces);
             std::printf("   the full-detail march, one pixel's light against the mean's: bias %+.4f L1 %.4f\n", references.bias, references.error);
-            for (const auto& [arm, steps] : std::vector<std::pair<size_t, UINT>>{{5, 32}, {6, 32}, {0, 32}}) {
+            for (const auto& [arm, steps] : std::vector<std::pair<size_t, UINT>>{{5, 32}, {9, 32}, {2, 32}, {6, 32}, {0, 32}}) {
               for (const LightForm form : {LightForm::MEAN, LightForm::PICKED, LightForm::LEVELS_PICKED}) {
                 const Traced traced = lit(arm, steps, form);
                 const auto values = Lum(traced.mean);
                 const Score mean = Compare(values, mean_light, surfaces);
                 const Score pixel = Compare(values, pixel_light, surfaces);
-                std::printf("   %-18s %-34s against full detail, mean light: bias %+.4f L1 %.4f | one pixel's light: %+.4f %.4f | half cycles %.4f\n",
+                std::printf("   %-22s %-34s against full detail, mean light: bias %+.4f L1 %.4f | one pixel's light: %+.4f %.4f | half cycles %.4f\n",
                             dense_arms[arm].name.c_str(), LIGHT_FORM_NAMES[static_cast<int>(form)], mean.bias, mean.error, pixel.bias, pixel.error,
                             Compare(traced.first_half, traced.second_half, surfaces).error);
+                if (!pictures.empty() && config.name == SHIPPED.name && (arm == 0 || arm == 6) && form != LightForm::PICKED) {
+                  std::vector<std::array<float, 3>> grid(sky.size());
+                  for (size_t k = 0; k < every.size(); ++k) {
+                    for (int c = 0; c < 3; ++c) grid[every[k]][c] = static_cast<float>(traced.mean[k][c]);
+                  }
+                  std::ofstream(pictures + ((arm == 0) ? "\\today" : "\\published") + ((form == LightForm::MEAN) ? "_mean.bin" : "_texel.bin"), std::ios::binary)
+                      .write(reinterpret_cast<const char*>(grid.data()), static_cast<std::streamsize>(grid.size() * sizeof(grid[0])));
+                }
               }
             }
             std::printf("   [%.0f s]\n", elapsed());
@@ -1692,6 +1713,20 @@ int main(int argc, char** argv) {
        .inputs = Inputs::PLANE,
        .light = LightForm::PICKED},
       {.name = "F1 + P, density, one pixel's light", .mutations = {F1, P, DENSITY}, .reach = Reach::P, .reads_thickness = true, .light = LightForm::PICKED},
+      {.name = "S + P, levels one texel's light [OURS]",
+       .mutations = OwnForm({F1, P}, Element(DISK_REACH, "1.f")),
+       .reach = Reach::P,
+       .reads_thickness = true,
+       .inputs = Inputs::PLANE,
+       .light = LightForm::LEVELS_PICKED},
+      {.name = "S + P, density, levels one texel's light [OURS]",
+       .mutations = OwnForm({F1, P, DENSITY}, Element(DISK_REACH, "1.f")),
+       .reach = Reach::P,
+       .reads_thickness = true,
+       .inputs = Inputs::PLANE,
+       .light = LightForm::LEVELS_PICKED},
+      {.name = "C0 today, levels one texel's light", .mutations = {}, .reads_thickness = true, .light = LightForm::LEVELS_PICKED},
+      {.name = "F1 + P, density, levels one texel's light", .mutations = {F1, P, DENSITY}, .reach = Reach::P, .reads_thickness = true, .light = LightForm::LEVELS_PICKED},
   };
   // Printed, no arm of the contest (sec. 6.4): S with a body of two step spacings (k = 2) under the paper's reach in every
   // cell of every_arm, under cut + F3 on the floors in strips.
@@ -1742,8 +1777,19 @@ int main(int argc, char** argv) {
   furnace.push_back({.name = "C2f on O1x: light x 0.8 + fill", .mutations = {F1, R5, EXACT, DARKER, FILL}});
   furnace.push_back({.name = "C2d on O1x: frame 0 x 0.97 + fill", .mutations = {F1, R5, EXACT, FILL, DIP}});
   // --trim: the arms in question, the controls' bases (O1x; S + F3 for C9 and C10) and the controls.
-  const std::vector<std::string> in_question = {"C0 today", "F1 + P", "F1 + P, density", "S + P [OURS]", "S + P, one pixel's light [OURS]",
-                                                "F1 + P, density, one pixel's light"};
+  if (!own.empty() && own != "A" && own != "B") {
+    std::printf("--own takes A or B\n");
+    return 2;
+  }
+  const std::string own_name = own.empty()   ? "S + P, one pixel's light [OURS]"
+                               : (own == "A") ? "S + P, levels one texel's light [OURS]"
+                                              : "S + P, density, levels one texel's light [OURS]";
+  std::vector<std::string> in_question = {"C0 today", "F1 + P", "F1 + P, density", "S + P [OURS]", own_name};
+  if (own.empty()) {
+    in_question.push_back("F1 + P, density, one pixel's light");
+  } else {
+    in_question.insert(in_question.end(), {"C0 today, levels one texel's light", "F1 + P, density, levels one texel's light"});
+  }
   const auto drawn_in_trim = [&](const std::string& name) {
     const std::string arm = name.substr(0, name.find(" + fill"));
     return std::ranges::find(in_question, arm) != in_question.end() || arm == "O1x [OURS-part]" || name == "S + F3 [OURS]"
@@ -2004,12 +2050,14 @@ int main(int argc, char** argv) {
   std::vector<const Arm*> strip_arms = every_arm;  // on the floors in strips
   strip_arms.push_back(&printed_arms[1]);
   const auto failed = [&](const Arm* arm) { return tallies[arm->name].failed > 0; };
-  const Arm* const own_form = &arm_named("S + P, one pixel's light [OURS]");
+  const Arm* const own_form = &arm_named(own_name);
+  std::printf("@own\t%s\n", own_name.c_str());
   std::vector<const Arm*> compared = strip_arms;  // --trim, outside block A: S and what it is compared with
   if (trim) {
     compared = {&arm_named("F1 + P"), &arm_named("F1 + P, density"), own_form};
-    // Block A alone also draws the two forms' other light (information).
-    every_arm = {&arms.front(), compared[0], compared[1], own_form, &arm_named("S + P [OURS]"), &arm_named("F1 + P, density, one pixel's light")};
+    // Block A alone also draws the forms' other light (information).
+    every_arm.clear();
+    for (const std::string& name : in_question) every_arm.push_back(&arm_named(name));
     strip_arms = compared;
   }
   // The arms whose own bars alone a cell reads: --trim leaves out the ones that failed a bar before.
@@ -2020,7 +2068,7 @@ int main(int argc, char** argv) {
   // A scene starts: its part's name for gate.py; --trim: false once S failed a gated bar.
   const auto starts = [&](char block, size_t scene) {
     if (trim && block != 'A' && failed(own_form)) {
-      std::printf("\n== %c%zu left out: S + P with one pixel's light failed a gated bar, every verdict is decided\n", block, scene);
+      std::printf("\n== %c%zu left out: %s failed a gated bar, every verdict is decided\n", block, scene, own_name.c_str());
       return false;
     }
     std::printf("@part\t%c%zu\n", block, scene);
@@ -2169,13 +2217,13 @@ int main(int argc, char** argv) {
                                      Config{"3.00 m (x 30), Auto on, Back-Face off", 30 * SHIPPED_THICKNESS, true, false}}) {
           const std::string cell = cell_name(room, config, 32);
           std::printf("  -- controls (%s)\n", cell.c_str());
-          for (const char* name : {"S + F3 [OURS]", "S + P [OURS]", "S + P, one pixel's light [OURS]"}) {
-            if (trim && (config.auto_thickness || std::string(name) != own_form->name)) continue;
+          for (const std::string& name : {std::string("S + F3 [OURS]"), std::string("S + P [OURS]"), own_name}) {
+            if (trim && (config.auto_thickness || name != own_name)) continue;
             const CellResult c5 = evaluate(state, arm_named(name), config, 32, false, cell);
             const bool g4 = std::all_of(GATED_SURFACES.begin(), GATED_SURFACES.end(), [&](int surface) {
               return c5.surfaces[surface].texels < 100 || std::abs(c5.surfaces[surface].bias) <= 0.12;
             });
-            Invalid(!c5.g1 || !g4, "   C5 CONTROL Thickness x 30 on %s must FAIL G1 or G4: bias %+.4f, side %+.3f floor %+.3f back %+.3f", name, c5.all.bias,
+            Invalid(!c5.g1 || !g4, "   C5 CONTROL Thickness x 30 on %s must FAIL G1 or G4: bias %+.4f, side %+.3f floor %+.3f back %+.3f", name.c_str(), c5.all.bias,
                     c5.surfaces[1].bias, c5.surfaces[2].bias, c5.surfaces[4].bias);
           }
         }
@@ -2351,7 +2399,7 @@ int main(int argc, char** argv) {
       for (const Config& config : {OFF_OFF, SHIPPED}) {
         const std::string cell = cell_name(room, config, 32);
         std::printf("  -- %s (Attila 64's own cell, not W1's: its quantum over the distance 7.7e-4 at the far wall)\n", cell.c_str());
-        for (const char* name : {"C0 today", "F1 + P", "F1 + P, density", "O1x + F3", "O1x + P", "O1c + P", "S + F3 [OURS]", "S + P, one pixel's light [OURS]"}) {
+        for (const char* name : {"C0 today", "F1 + P", "F1 + P, density", "O1x + F3", "O1x + P", "O1c + P", "S + F3 [OURS]", own_name.c_str()}) {
           if (trim && std::ranges::find(in_question, name) == in_question.end()) continue;
           const CellResult own = evaluate(state, arm_named(name), config, 32, false, cell);
           const bool g4 = std::all_of(GATED_SURFACES.begin(), GATED_SURFACES.end(), [&](int surface) {

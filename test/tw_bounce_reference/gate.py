@@ -31,6 +31,8 @@ for part in ['whole'] if whole.exists() else PARTS:
         if cells[0] == '@part' and whole.exists():
             part = cells[1]
             seen.append(part)
+        elif cells[0] == '@own':
+            OWN['P'] = cells[1]
         elif line.startswith('== ') and ' left out: ' in line:
             left_out.append(line.split()[1])
         elif cells[0] == '@arm':
