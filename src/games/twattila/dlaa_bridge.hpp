@@ -1471,7 +1471,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   static constexpr std::array<float, 16 * 4> SUN_ZEROS = {};
   const D3D11_SUBRESOURCE_DATA sun_zeros = {.pSysMem = SUN_ZEROS.data(), .SysMemPitch = sizeof(SUN_ZEROS)};
   assert(motion_share == DXGI_FORMAT_R16G16_FLOAT || motion_share == DXGI_FORMAT_R32G32_FLOAT
-         || motion_share == DXGI_FORMAT_R32G32B32A32_FLOAT);
+         || motion_share == DXGI_FORMAT_R32G32B32A32_FLOAT || motion_share == DXGI_FORMAT_R16G16B16A16_FLOAT);  // the last: tw_motion_precision's
   assert(options.depth_format == DXGI_FORMAT_R32_FLOAT || options.depth_format == DXGI_FORMAT_R16_FLOAT);
   // The motion first: a 32-bit share that cannot be made (short of memory, or a GPU that lists the format as shareable but
   // refuses it) falls back to R16G16_FLOAT on this device, said once, so the set is still made (R-2396).

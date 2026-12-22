@@ -2375,11 +2375,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       context4->Wait(fence.Get(), shared->value);
       if (output) {
         // After the wait (the add-on's motion written): the copy's render rect (motion_xy.hpp), then DLSS.
-        ID3D11Texture2D* motion_vectors = motion_xy.Record(context.Get(), shared->width, shared->height);
+        const bool motion_direct = twattila::dlaa_helper::internal::MotionDirect();
+        ID3D11Texture2D* motion_vectors = (motion_direct ? motion.Get() : motion_xy.Record(context.Get(), shared->width, shared->height));
         evaluated = backend.Evaluate(context.Get(), {
                                                         .color = color.Get(),
                                                         .depth = depth.Get(),
                                                         .motion_vectors = motion_vectors,
+                                                        .motion_four_channels = motion_direct,
                                                         .output = output.Get(),
                                                         .width = shared->width,
                                                         .height = shared->height,
