@@ -3242,7 +3242,7 @@ static void TestSoldierNumbers() {
     int off_after = -1;         // the frame after which the add-on's anti-aliasing is off for a present (anti_aliasing.hpp)
     bool no_pair = false;       // the soldiers' second pair of targets can not be made
     bool keys = false;          // the plugin's table of who each soldier is, handed in before the frame's first draw
-    bool last_at_rest = false;  // in the last frame everybody stands, and it has no table
+    bool last_at_rest = false;  // in the last frame everybody stands, it has no table, and one more soldier is drawn whom the table before knew as moving
     bool mesh_written = false;  // the game writes the soldiers' mesh between their draws and the frame's reader
     uint32_t vendor = 0;  // another card's than this one
     bool wait_checked = false;  // presents after the first frames until NVIDIA's shaders are checked
@@ -3659,6 +3659,7 @@ static void TestSoldierNumbers() {
       }
       draw_soldiers(0, 2, 0, 0, true, true);
       draw_soldiers(0, 2, 0, 0, true, true);
+      if (arm.last_at_rest && last_frame) draw_soldiers(0, 1, 0, 0);
       if (arm.mesh_written) {
         const auto* before = objects.drawn_motion.Get();
         Raise<reshade::addon_event::update_buffer_region>(static_cast<reshade::api::device*>(&mock_device), static_cast<const void*>(vertices.data()),
@@ -3968,7 +3969,9 @@ static void TestSoldierNumbers() {
       }
       if (arm.keys) {
         const Seen drawn = run({.name = "the game's own draws", .motion = false, .last_at_rest = arm.last_at_rest, .step = STEP});
-        Check(seen.digests == drawn.digests && pixels != 0 && not_known == 0 && untrue * 1000 <= pixels && marks == 0 && seen.resolves == 1 && seen.wrong_bindings == 0 && seen.left == 0 && seen.objects_left == 0,
+        // Not known: the one who comes in the last frame, and he alone.
+        const bool known_right = (arm.last_at_rest ? not_known != 0 && not_known * 20 < pixels : not_known == 0);
+        Check(seen.digests == drawn.digests && pixels != 0 && known_right && untrue * 1000 <= pixels && marks == 0 && seen.resolves == 1 && seen.wrong_bindings == 0 && seen.left == 0 && seen.objects_left == 0,
               "T-PASSES " + arm.name, std::format("picture {}; {} soldiers' pixels: {} not known, {} above 1e-3 px from the scene's (worst {:.2e}), {} marks left", picture_text(seen, drawn), pixels, not_known, untrue,
                                                   most_untrue, marks));
         if (!control_header.empty() && failures != failures_before) break;
