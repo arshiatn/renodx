@@ -4843,7 +4843,13 @@ BOOL APIENTRY DllMain(HMODULE h_module, DWORD fdw_reason, LPVOID lpv_reserved) {
   switch (fdw_reason) {
     case DLL_PROCESS_ATTACH:
       addon_module_handle = h_module;
-      if (!reshade::register_addon(h_module)) return FALSE;
+      if (!reshade::register_addon(h_module)) {
+        // Without ReShade in the process there is no log to write to.
+        if (reshade::internal::get_reshade_module_handle() != nullptr) {
+          renodx::utils::log::e("[Total War] RenoDX is not loaded (reason in the line above). It needs ReShade 6.9.0 or newer with add-on support: https://reshade.me");
+        }
+        return FALSE;
+      }
       addon_registered = true;
       break;
 

@@ -394,7 +394,7 @@ inline bool IsCpuReadableTexture(
     default:  // unknown: D3D12's reserved textures, which the CPU can't map
       return false;
   }
-  // Since ReShade 6.9 (API 21) gpu_upload is default memory with a CPU access flag (D3D11) or the GPU upload heap (D3D12);
+  // Since ReShade 6.8 (API 20) gpu_upload is default memory with a CPU access flag (D3D11) or the GPU upload heap (D3D12);
   // custom is D3D12's custom heap. Only the object says who reads them. The others' custom is D3D9's D3DPOOL_MANAGED,
   // which the GPU never writes.
   // At creation such a texture counts as CPU-readable. On D3D11 that is exact: ReShade's gpu_upload is default memory with
