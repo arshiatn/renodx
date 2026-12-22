@@ -121,11 +121,24 @@ struct ClusterBudget {
 
   uint64_t mapped = 0;
   uint64_t limit = 0;    // the most it may grow to; a refused growth doesn't lower it
+  uint64_t grown = 0;    // what of `mapped` this request added; 0 again where the worker is asked for the next one
   bool refused = false;  // the last growth's last step was
+  // [OURS, a test arm, set in the opening alone: all the steps of a growth in one request. NVIDIA's cluster that finds no room
+  // shows its coarser parent; a soldier has none and is missing until the memory is there.]
+  bool all_steps = false;
 
   // `kept_free`: bytes another run needs behind this one. `wanted` may be a refused query's UINT64_MAX.
   [[nodiscard]] constexpr bool Fits(uint64_t used, uint64_t wanted, uint64_t kept_free) const {
     return used <= mapped && wanted <= mapped - used && kept_free <= mapped - used - wanted;
+  }
+
+  // Of a draw's `instances`, `instance_bytes` each, those that fit behind `used` with `kept_free` left: a draw is one model's
+  // soldiers, so on a full card it gives way one by one, not whole [NV: RTXMG compute_cluster_tiling.hlsl:633-650, surface by
+  // surface].
+  [[nodiscard]] constexpr uint32_t InstancesThatFit(uint64_t used, uint64_t instance_bytes, uint32_t instances, uint64_t kept_free) const {
+    assert(instance_bytes != 0);
+    if (!Fits(used, instance_bytes, kept_free)) return 0;
+    return static_cast<uint32_t>(std::min<uint64_t>((mapped - used - kept_free) / instance_bytes, instances));
   }
 
   // The bytes the template instances, placed first, leave free for the clusters built from triangles: all the last request's
@@ -157,11 +170,13 @@ struct ClusterBudget {
   }
 
   // What should be mapped (a growth is due when that is more than `mapped`): a step to spare past the known bytes; none past
-  // the clusters still waiting for their size, whose bytes shrink when it is back. After a refusal one step at a time.
+  // the clusters still waiting for their size, whose bytes shrink when it is back. One step a request, however often it is
+  // asked in it, in the opening too [NV: vk_lod_clusters scene_streaming.cpp:535-550, :2646-2661, which counts the loads under
+  // way at their most as well].
   [[nodiscard]] constexpr uint64_t Target(uint64_t known, uint64_t waiting) const {
     const uint64_t wanted = std::max(known + waiting, known + STEP_BYTES);
     const uint64_t target = std::min((wanted + STEP_BYTES - 1) / STEP_BYTES * STEP_BYTES, limit);
-    return refused ? std::min(target, mapped + STEP_BYTES) : target;
+    return (all_steps && !refused) ? target : std::min(target, mapped - grown + STEP_BYTES);
   }
 
   [[nodiscard]] constexpr uint64_t StepsTo(uint64_t target) const {
@@ -173,8 +188,10 @@ struct ClusterBudget {
   // :2655-2666: one step a request, a refused one returns 0]. The caller asks on its worker while `refused` is set. [OURS:
   // the worker, as for every heap after the opening; NVIDIA grows inside the frame.]
   constexpr void TakeSteps(uint64_t target, uint64_t steps) {
+    const uint64_t before = mapped;
     refused = steps < StepsTo(target);
     mapped = std::max(mapped, std::min(target, mapped + (steps * STEP_BYTES)));
+    grown += mapped - before;
   }
 };
 
@@ -218,9 +235,10 @@ inline PlaceFaults ComparePlaces(std::span<const uint64_t> places, std::span<con
 }
 
 // The step log of one request (the check switch writes it, `tests.exe <log>` reads it): each write, copy, wait and read of a
-// byte range, in the order recorded, the scratch every cluster call writes among them. The log starts with what the request finds: a MAP for each buffer's mapped bytes, a WRITE for
-// what earlier requests left in it, a WAIT on STEP_ALL. A writer's name says which request's data it is ("compact:41", a set's
-// "sized:12" with its templates' request), else what an earlier request left would pass for this one's.
+// byte range, in the order recorded, the scratch every cluster call writes among them. The log starts with what the request
+// finds: a MAP for each buffer's mapped bytes, a WRITE for what earlier requests left in it, a WAIT on STEP_ALL (a read-back
+// still needs its own, the fence). A writer's name says which request's data it is ("compact:41", a set's "sized:12" with its
+// templates' request), else what an earlier request left would pass for this one's.
 enum class StepKind : uint8_t {
   MAP,
   WRITE,      // by a shader or a cluster call
