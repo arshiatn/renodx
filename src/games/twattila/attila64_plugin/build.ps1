@@ -11,8 +11,9 @@
 # trampoline_test, effect_guard_test, hand_over_test, list_warm_test, unit_copy_test, sound_guard_test, light_id_test
 # and soldier_id_test on their own, failed_check_test with the DLL and a copy built without failed_check.hpp, its control
 # (-TestOut's control folder);
-# elf_sites_test, game_code_test, perffix_blocks_test, fatigue_memo_test and the game-file parts of battle_step_test,
-# node_clears_test, soldier_pool_test, soldier_runs_test, particle_ahead_test (no DLL) and pack_rows_test with -Elf <the game's Linux executable>; without it, with a path that cannot be opened, or with
+# elf_sites_test, game_code_test, pose_multiply_test, perffix_blocks_test, fatigue_memo_test and the game-file parts of
+# battle_step_test, node_clears_test, soldier_pool_test, soldier_runs_test, particle_ahead_test (no DLL) and
+# pack_rows_test with -Elf <the game's Linux executable>; without it, with a path that cannot be opened, or with
 # the game's address range taken, those are SKIPPED and say so in the last line); the exit code is the number of failures. -Bench has
 # game_code_test time its code instead of its long runs (every input of the half and of each of the sprite rows'
 # lanes, about 15 minutes on four threads) and soldier_pool_test time the game's allocator against the pool's
@@ -178,7 +179,7 @@ New-Item -ItemType Directory -Force $TestOut | Out-Null
 # The tests' intermediate files stay out of the DLL's folder.
 Set-Location $TestOut
 foreach ($name in @('patcher_test', 'tweaks_test', 'elf_sites_test', 'battle_core_test', 'model_lods_test',
-                        'trampoline_test', 'game_code_test', 'los_lanes_test', 'effect_guard_test', 'hand_over_test',
+                        'trampoline_test', 'game_code_test', 'los_lanes_test', 'pose_multiply_test', 'effect_guard_test', 'hand_over_test',
                         'list_warm_test', 'unit_copy_test', 'soldier_runs_test', 'sound_guard_test', 'light_id_test', 'soldier_id_test',
                         'particle_ahead_test', 'pack_rows_test', 'battle_step_test',
                         'node_clears_test',
@@ -295,7 +296,8 @@ if ($memo_end -lt 0 -or ([regex]::Matches($memo_text, '->hook\(')).Count -ne 1 `
 }
 # The tests on the game file exit with 77 when they did not run (tests\fake_loader.hpp EXIT_SKIPPED).
 $elf_results = @()
-foreach ($name in @('elf_sites_test', 'game_code_test', 'los_lanes_test', 'fatigue_memo_test', 'perffix_blocks_test')) {
+foreach ($name in @('elf_sites_test', 'game_code_test', 'los_lanes_test', 'pose_multiply_test', 'fatigue_memo_test',
+                    'perffix_blocks_test')) {
   $elf_arguments = if ($Elf) { @("$Out\renodx_attila64.dll", $Elf) } else { @() }
   if ($Bench -and $Elf -and $name -eq 'game_code_test') { $elf_arguments += '-bench' }
   & "$TestOut\$name.exe" @elf_arguments
@@ -303,7 +305,8 @@ foreach ($name in @('elf_sites_test', 'game_code_test', 'los_lanes_test', 'fatig
   if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
 }
 # The soldier runs row on the game's own two draw loops: random chunks once as the game runs them and once through the
-# hooks, on up to 13 threads; the same 77.
+# hooks, on up to 13 threads; the same 77. (@() around the whole if: an if's one-element array comes out as the text
+# itself, which @runs_arguments would pass letter by letter.)
 $runs_arguments = @(if ($Elf) { $Elf })
 & "$TestOut\soldier_runs_test.exe" @runs_arguments
 $elf_results += if ($LASTEXITCODE -eq 77) { 'soldier_runs_test game file SKIPPED' } else { 'soldier_runs_test ran' }
