@@ -142,10 +142,24 @@ struct Passes {
   std::span<const uint8_t> apply_msaa;
   std::span<const uint8_t> apply_msaa_pixel;
 };
+// The trace and its levels: where the add-on holds them, Attila's 64-bit build, the published reach with more steps where it is
+// wider on screen (Therrien, Levesque and Gilet 2023, light_bounce_trace.hlsli LIGHT_BOUNCE_SCREEN_REACH), each level's texel with
+// its own light (light_bounce_levels_texel). Its 32-bit build and every other add-on keep the capped reach.
+#if defined(_WIN64) && __has_include(<embed/light_bounce_trace_screen_reach.h>)
+constexpr std::span<const uint8_t> LEVELS = __light_bounce_levels_texel;
+constexpr std::span<const uint8_t> TRACE = __light_bounce_trace_screen_reach;
+constexpr std::span<const uint8_t> TRACE_DIRECTIONAL = __light_bounce_trace_screen_reach_sh;
+#else
+constexpr std::span<const uint8_t> LEVELS = __light_bounce_levels;
+constexpr std::span<const uint8_t> TRACE = __light_bounce_trace;
+#if __has_include(<embed/light_bounce_apply_sh.h>)
+constexpr std::span<const uint8_t> TRACE_DIRECTIONAL = __light_bounce_trace_sh;
+#endif
+#endif
 constexpr Passes PASSES = {
     .prepare = __light_bounce_prepare,
     .prepare_msaa = __light_bounce_prepare_ms,
-    .trace = __light_bounce_trace,
+    .trace = TRACE,
     .resolve = __light_bounce_resolve,
     .denoise = __light_bounce_denoise,
     .apply = __light_bounce_apply,
@@ -157,7 +171,7 @@ constexpr bool DIRECTIONAL_BUILT = true;
 constexpr Passes DIRECTIONAL_PASSES = {
     .prepare = __light_bounce_prepare_sh,
     .prepare_msaa = __light_bounce_prepare_ms_sh,
-    .trace = __light_bounce_trace_sh,
+    .trace = TRACE_DIRECTIONAL,
     .resolve = __light_bounce_resolve_sh,
     .denoise = __light_bounce_denoise_sh,
     .apply = __light_bounce_apply_sh,
@@ -358,7 +372,7 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
     };
     objects.failed =
         FAILED(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr, objects.full_screen.GetAddressOf()))
-        || FAILED(device->CreatePixelShader(__light_bounce_levels.data(), __light_bounce_levels.size(), nullptr, objects.levels.GetAddressOf()))
+        || FAILED(device->CreatePixelShader(LEVELS.data(), LEVELS.size(), nullptr, objects.levels.GetAddressOf()))
         || FAILED(device->CreateBlendState(&replace, objects.replace_blend.GetAddressOf()))
         || FAILED(device->CreateBlendState(&add, objects.add_blend.GetAddressOf()))
         || FAILED(device->CreateRasterizerState(&rasterizer, objects.rasterizer.GetAddressOf()))

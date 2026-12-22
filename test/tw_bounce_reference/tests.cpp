@@ -34,8 +34,8 @@
 // grows with the reach, and S under the same reach, every room and every bar. Each planted fault once, on the smallest room that
 // shows it. An arm that failed a gated bar is drawn on only where S is compared with it (W2, W3); once S failed one, the rest
 // of the rooms is left out (every verdict is decided). The whole gate is then one process and one log (gate.py <folder> <tag>).
-// `--own A`, `--own B`, `--own C`: the S the gate is for: NVIDIA Research's rule (one texel's light with its place) in the levels alone,
-// with the fixed step count, with the growing one, and that with a body at least its texel wide; without it S with one pixel's light at every level.
+// `--own A`, `--own B`, `--own C`, `--own D`: the S the gate is for: NVIDIA Research's rule (one texel's light with its place) in the levels alone,
+// with the fixed step count, with the growing one, that with a body at least its texel wide, and that with 2 directions; without it S with one pixel's light at every level.
 // `--self`: no gate; G5's leak in single cells: S and four other forms with today's mean light, with one pixel's light at every
 // level, and with each of the two passes alone changed (LightForm).
 // `--wall` [`--pictures <folder>`]: no gate; one change at a time to S with the growing count, on the side wall of the room with
@@ -44,9 +44,9 @@
 // things move, with the shipped filter and denoiser (Motion).
 // `--dense --light` with `--shipped` and `--frame`: no gate; today's mean light and one pixel's (LightForm) on a recorded frame,
 // each against a dense march that reads every sample at full detail (`--pictures <folder>`: the march's mean bounce, and
-// today's, the growing published reach's and S's with both step counts, each with today's levels and NVIDIA's, float rgb a
+// that of those four, each with today's levels and NVIDIA's, float rgb a
 // trace texel). With `--time N` instead: the trace draw's GPU time of
-// today, the published reach with both step counts, S and `--own`'s two (the prepare's passes are not timed).
+// today, the growing published reach and S with the growing count and its texel's width with 1 and 2 directions (the prepare's passes are not timed).
 // `--compile`: only the shaders, into RENODX_TW_SHADER_CACHE's folder (before a run takes the card).
 // `--shipped <folder> --frame <planes folder>`: no gate; both shipped entries on a recorded game frame (frame_planes.py's
 // files: its camera, light buffer, normals and depth): every texel of every frame finite, the sky's texels as with today's
@@ -800,10 +800,14 @@ struct Traced {
 };
 
 // What an arm's trace reads as the samples' geometry: today's (the G-buffer's normal), or S's (F4's normal, and the
-// receiver's G-buffer normal beside it); C7: S on the G-buffer's normal. SHIPPED_PLANES: as light_bounce.hpp binds them.
-enum class Inputs { TODAY, PLANE, GBUFFER_AS_PLANE, SHIPPED_PLANES };
+// receiver's G-buffer normal beside it); C7: S on the G-buffer's normal. SHIPPED_LEVELS:
+// today's geometry with the light of light_bounce_levels_texel; SHIPPED_PLANES: light_bounce_planes' geometry too.
+enum class Inputs { TODAY, PLANE, GBUFFER_AS_PLANE, SHIPPED_LEVELS, SHIPPED_PLANES };
 
 Views TraceViews(const Prepared& prepared, Inputs inputs, LightForm form = LightForm::MEAN) {
+  if (inputs == Inputs::SHIPPED_LEVELS) {
+    return {{41, prepared.history.srv.Get()}, {46, prepared.shipped_light.srv.Get()}, {47, prepared.geometry.srv.Get()}};
+  }
   if (inputs == Inputs::SHIPPED_PLANES) {
     return {{41, prepared.history.srv.Get()}, {46, prepared.shipped_light.srv.Get()}, {47, prepared.shipped_planes.srv.Get()}, {48, prepared.geometry.srv.Get()}};
   }
@@ -1020,6 +1024,8 @@ const Mutation P = {"light_bounce_trace.hlsli", "if (!(delta_length > 1e-4f) || 
 // x reach)), so N grows with the reach's root; [OURS] the density kept: today's count at today's cap.
 const Mutation DENSITY = {"light_bounce_trace.hlsli", "max((uint)LB.steps, 1u)",
                           "max((uint)ceil(LB.steps * sqrt(max(1.f, radius_texels / (0.25f * viewport.y)))), 1u)"};
+// Directions 2 whatever the settings ask.
+const Mutation TWO_DIRECTIONS = {"light_bounce_trace.hlsli", "max((uint)LB.slices, 1u)", "2u"};
 // The slice ends once both sides are off the view (a straight line leaves it once): no sample is lost.
 const Mutation ENDS = {"light_bounce_trace.hlsli", "const uint level = BitmaskSampleLevel(length(offset), max(prepared_levels, 1u) - 1u);",
                        "if ((any(v0.xy - offset < 0.f) || any(v0.xy - offset >= viewport)) && (any(v0.xy + offset < 0.f) || any(v0.xy + offset >= viewport))) break;\n"
@@ -1978,13 +1984,14 @@ int main(int argc, char** argv) {
         {.name = "density, ends", .mutations = {F1, reach, DENSITY, ENDS}, .reach = Reach::P},
         {.name = "S + P, full detail", .mutations = OwnForm({F1, reach, FULL_DETAIL}, Element(DISK_REACH, "1.f")), .reach = Reach::P, .inputs = Inputs::PLANE},
         {.name = "S + P, density [OURS]", .mutations = OwnForm({F1, reach, DENSITY}, Element(DISK_REACH, "1.f")), .reach = Reach::P, .inputs = Inputs::PLANE},
-        {.name = "S + P, density, texel", .mutations = OwnForm({F1, reach, DENSITY}, Element(DISK_REACH, "1.f", false, true)), .reach = Reach::P, .inputs = Inputs::PLANE}};
+        {.name = "S + P, density, texel", .mutations = OwnForm({F1, reach, DENSITY}, Element(DISK_REACH, "1.f", false, true)), .reach = Reach::P, .inputs = Inputs::PLANE},
+        {.name = "S + P, density, texel, 2 directions", .mutations = OwnForm({F1, reach, DENSITY, TWO_DIRECTIONS}, Element(DISK_REACH, "1.f", false, true)), .reach = Reach::P, .inputs = Inputs::PLANE}};
     std::vector<std::pair<size_t, UINT>> dense_runs = {{0, 32}, {1, 32}, {2, 32}, {3, 32}, {4, 32}, {5, 32}};  // arm, steps a side
     if (step_counts) dense_runs = {{0, 32}, {0, 64}, {0, 128}, {2, 32}, {2, 48}, {2, 64}, {2, 128}, {6, 32}, {7, 32}};
     std::vector<LightForm> dense_lights;  // --time's, one a run
     if (light_forms) {
-      dense_runs = {{0, 32}, {2, 32}, {6, 32}, {5, 32}, {5, 32}, {9, 32}, {10, 32}};
-      dense_lights = {LightForm::MEAN, LightForm::MEAN, LightForm::MEAN, LightForm::MEAN, LightForm::LEVELS_PICKED, LightForm::LEVELS_PICKED, LightForm::LEVELS_PICKED};
+      dense_runs = {{0, 32}, {6, 32}, {10, 32}, {11, 32}};
+      dense_lights = {LightForm::MEAN, LightForm::LEVELS_PICKED, LightForm::LEVELS_PICKED, LightForm::LEVELS_PICKED};
     }
     dense_lights.resize(dense_runs.size(), LightForm::MEAN);
     for (Arm& arm : dense_arms) {
@@ -2161,7 +2168,7 @@ int main(int argc, char** argv) {
             frames = cycle;
             const Score references = Compare(pixel_light, mean_light, surfaces);
             std::printf("   the full-detail march, one pixel's light against the mean's: bias %+.4f L1 %.4f\n", references.bias, references.error);
-            for (const auto& [arm, steps] : std::vector<std::pair<size_t, UINT>>{{10, 32}, {5, 32}, {9, 32}, {2, 32}, {6, 32}, {0, 32}}) {
+            for (const auto& [arm, steps] : std::vector<std::pair<size_t, UINT>>{{11, 32}, {10, 32}, {6, 32}, {0, 32}}) {
               for (const LightForm form : {LightForm::MEAN, LightForm::PICKED, LightForm::LEVELS_PICKED}) {
                 const Traced traced = lit(arm, steps, form);
                 const auto values = Lum(traced.mean);
@@ -2170,8 +2177,8 @@ int main(int argc, char** argv) {
                 std::printf("   %-22s %-34s against full detail, mean light: bias %+.4f L1 %.4f | one pixel's light: %+.4f %.4f | half cycles %.4f\n",
                             dense_arms[arm].name.c_str(), LIGHT_FORM_NAMES[static_cast<int>(form)], mean.bias, mean.error, pixel.bias, pixel.error,
                             Compare(traced.first_half, traced.second_half, surfaces).error);
-                const std::string file = (arm == 0) ? "today" : ((arm == 6) ? "published" : ((arm == 5) ? "own" : ((arm == 9) ? "own_density" : "own_texel")));
-                if (arm != 2 && form != LightForm::PICKED) picture(traced, file + ((form == LightForm::MEAN) ? "_mean" : "_texel"));
+                const std::string file = (arm == 0) ? "today" : ((arm == 6) ? "published" : ((arm == 10) ? "own_texel" : "own_texel_2"));
+                if (form != LightForm::PICKED) picture(traced, file + ((form == LightForm::MEAN) ? "_mean" : "_texel"));
               }
             }
             std::printf("   [%.0f s]\n", elapsed());
@@ -2244,13 +2251,14 @@ int main(int argc, char** argv) {
         Invalid(fixed_count > 0, "   CONTROL the shipped screen reach against F1 + P with a fixed count must differ: %zu texels", fixed_count);
         std::printf("   (information) the directional entry's bounce against it: %zu texels differ; the slices that end off the view: %zu\n",
                     differing(published, shipped_directional, directional), differing(published, ending, lb));
-        // The shipped planes, levels and trace against the test's own form with the texel's width (--own C), as the host binds them.
-        const auto against_pieces = [&](const ComPtr<ID3D11PixelShader>& form, const ComPtr<ID3D11PixelShader>& entry, const LightBounceConstants& entry_lb, double* largest) {
+        // The shipped trace with its levels, as the host binds them, against the test's own form with one texel's light in the levels.
+        const auto against = [&](const ComPtr<ID3D11PixelShader>& form, Inputs form_inputs, const ComPtr<ID3D11PixelShader>& entry, Inputs entry_inputs,
+                                 const LightBounceConstants& entry_lb, double* largest) {
           size_t count = 0;
           *largest = 0;
           for (UINT frame = 0; frame < 4; ++frame) {
-            const auto one = trace_frame(prepared, form.Get(), Inputs::PLANE, lb, frame, LightForm::LEVELS_PICKED);
-            const auto other = trace_frame(prepared, entry.Get(), Inputs::SHIPPED_PLANES, entry_lb, frame);
+            const auto one = trace_frame(prepared, form.Get(), form_inputs, lb, frame, LightForm::LEVELS_PICKED);
+            const auto other = trace_frame(prepared, entry.Get(), entry_inputs, entry_lb, frame);
             for (size_t i = 0; i < one.size(); ++i) {
               count += (one[i] != other[i]) ? 1 : 0;
               for (int c = 0; c < 3; ++c) *largest = std::max(*largest, std::abs(static_cast<double>(std::bit_cast<float>(one[i][c])) - std::bit_cast<float>(other[i][c])));
@@ -2259,11 +2267,15 @@ int main(int argc, char** argv) {
           return count;
         };
         double largest = 0;
-        const size_t apart = against_pieces(pieces, shipped_pieces, lb, &largest);
+        const size_t drawn = against(published, Inputs::TODAY, shipped_published, Inputs::SHIPPED_LEVELS, lb, &largest);
+        Invalid(drawn == 0, "   the shipped screen reach with its levels against F1 + P, density with one texel's light: %zu texels differ, by %.6f at most", drawn, largest);
+        const size_t mean_levels = against(published, Inputs::TODAY, shipped_published, Inputs::TODAY, lb, &largest);
+        Invalid(mean_levels > 0, "   CONTROL it with today's levels must differ: %zu texels", mean_levels);
+        const size_t apart = against(pieces, Inputs::PLANE, shipped_pieces, Inputs::SHIPPED_PLANES, lb, &largest);
         Invalid(apart == 0, "   the shipped planes' trace against the test's own form C: %zu texels differ, by %.6f at most", apart, largest);
-        const size_t narrow = against_pieces(narrow_pieces, shipped_pieces, lb, &largest);
+        const size_t narrow = against(narrow_pieces, Inputs::PLANE, shipped_pieces, Inputs::SHIPPED_PLANES, lb, &largest);
         Invalid(narrow > 0, "   CONTROL it against the form without the texel's width must differ: %zu texels", narrow);
-        const size_t turned = against_pieces(pieces, shipped_pieces_directional, directional, &largest);
+        const size_t turned = against(pieces, Inputs::PLANE, shipped_pieces_directional, Inputs::SHIPPED_PLANES, directional, &largest);
         std::printf("   (information) its directional entry's bounce against it: %zu texels differ, by %.6f at most\n", turned, largest);
       }
     }
@@ -2523,6 +2535,12 @@ int main(int argc, char** argv) {
        .reads_thickness = true,
        .inputs = Inputs::PLANE,
        .light = LightForm::LEVELS_PICKED},
+      {.name = "S + P, density, texel, 2 directions, levels one texel's light [OURS]",
+       .mutations = OwnForm({F1, P, DENSITY, TWO_DIRECTIONS}, Element(DISK_REACH, "1.f", false, true)),
+       .reach = Reach::P,
+       .reads_thickness = true,
+       .inputs = Inputs::PLANE,
+       .light = LightForm::LEVELS_PICKED},
       {.name = "C0 today, levels one texel's light", .mutations = {}, .reads_thickness = true, .light = LightForm::LEVELS_PICKED},
       {.name = "F1 + P, density, levels one texel's light", .mutations = {F1, P, DENSITY}, .reach = Reach::P, .reads_thickness = true, .light = LightForm::LEVELS_PICKED},
   };
@@ -2575,16 +2593,18 @@ int main(int argc, char** argv) {
   furnace.push_back({.name = "C2f on O1x: light x 0.8 + fill", .mutations = {F1, R5, EXACT, DARKER, FILL}});
   furnace.push_back({.name = "C2d on O1x: frame 0 x 0.97 + fill", .mutations = {F1, R5, EXACT, FILL, DIP}});
   // --trim: the arms in question, the controls' bases (O1x; S + F3 for C9 and C10) and the controls.
-  if (!own.empty() && own != "A" && own != "B" && own != "C") {
-    std::printf("--own takes A, B or C\n");
+  if (!own.empty() && own != "A" && own != "B" && own != "C" && own != "D") {
+    std::printf("--own takes A, B, C or D\n");
     return 2;
   }
   const std::string own_name = own.empty()   ? "S + P, one pixel's light [OURS]"
                                : (own == "A") ? "S + P, levels one texel's light [OURS]"
                                : (own == "B") ? "S + P, density, levels one texel's light [OURS]"
-                                              : "S + P, density, texel, levels one texel's light [OURS]";
+                               : (own == "C") ? "S + P, density, texel, levels one texel's light [OURS]"
+                                              : "S + P, density, texel, 2 directions, levels one texel's light [OURS]";
   std::vector<std::string> in_question = {"C0 today", "F1 + P", "F1 + P, density", "S + P [OURS]", own_name};
   if (own == "C") in_question.push_back("S + P, density, levels one texel's light [OURS]");
+  if (own == "D") in_question.push_back("S + P, density, texel, levels one texel's light [OURS]");
   if (own.empty()) {
     in_question.push_back("F1 + P, density, one pixel's light");
   } else {
