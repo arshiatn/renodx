@@ -1551,6 +1551,7 @@
 - [x] 12-22 19:5x: R-2756: Design reader a: the formula is RTX Remix's, go with 3 fixes. The design told the picture the wrong way round: town torches are the small kinds, so with real light a street gets a quarter to a half of today's light from 2 to 8 m, and only the last metre or two is brighter. Walls inside a torch's radius stay lit, fog ends each light where it falls to 0.01. Owner: coord.
 - [x] 12-22 19:5x: R-2778: Solved: NVIDIA switches DLSS frame generation off while the game's window isn't in front, and the test often starts behind. No fault in the add-on or helper. The test judges 2x only in front from now on.; R-2777: Review: one number: the light bounce takes one ray per 2 x 2 pixels where NVIDIA means one per pixel. Fix written; costs about 4 times today's bounce rays, as many as before this round. Owner: coord.
 - [x] 12-22 19:5x: R-2689: Both design readers: go with fixes. The main draw's alpha test decides what is cut (NVIDIA's form), masks at 512 (about 25 MB instead of 650), a standing tree keeps its mask, micromaps on. After the shared cut-out fixes and R.U.S.E.'s fix round have merged. Owner: coord.
+- [x] 12-22 19:5x: R-2583: Ground at its drawn place in the rays, reader b: the code is right. The light cache was tested only with the camera moving forward; pulling back is the hard direction, 22 rows are ready (7 minutes). Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
