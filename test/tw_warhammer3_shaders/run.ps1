@@ -7,6 +7,7 @@
 # (build\twwarhammer3.include\embed after a twwarhammer3 build). -OutDir: where the test exe is built and run (ATN's
 # antivirus-excluded test folder, tools\tw\testbin); else build\.
 # -Older: a folder with an older build's 0x89AF6FF5.cso (reflection00 before its one-occlusion fix): part 6's control.
+# (Made from any later tree's reflection00 with commit b455152e2 undone.)
 # With rr_extra_inputs.cso before 1bddaccb6 part 10's control, with rt_capture_far_tree*.cso before the lean part 11's: the three together.
 # The exe run holds a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock
 # ticket, not no lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the

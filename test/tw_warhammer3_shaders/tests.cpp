@@ -23,8 +23,8 @@
 //    trace and take the rays' shadow in place of it for one they do (judged against the game's shadowed PS with a lit map; its
 //    unshadowed twin is another program: on WARP that lit-map light is the twin's bit for bit, on the GPU an info line).
 //    CONTROL: the twin is more than 1e-5 of the value from the map's light.
-// The comparisons with the game's (or an older build's) values are WARP's gates at 4K (run.ps1 -Warp; ATN's one rule,
-// 12-04): on the GPU information and a smoke bar (no NaN where the reference has a number); see BYTE_GATE.
+// The comparisons with the game's (or an older build's) values are gates at 4K on the card too (BYTE_GATE); part 5's premise about the
+// twin alone is WARP's.
 // 6. Ray-Traced Specular Occlusion (with an older build's csos): reflection00's cubes dimmed by t46 alone, not
 //    by the AO too. CONTROL: the older build's take the AO.
 // 7. Skip the Game's Reflection Passes: under the rays everywhere reflection00 reads neither the hits nor the light's mips 1-7.
@@ -87,25 +87,16 @@ static int failures = 0;
     }                                                  \
   } while (false)
 
-// A comparison with the game's (or an older build's) values: WARP at 4K is its gate, the bar unchanged (run.ps1 -Warp; ATN's
-// one rule, 12-04). On the GPU (the driver may fuse DXBC mad and fold refactoringAllowed programs) its result is
-// information and the gate a smoke bar, `smoke`: no NaN where the reference has a number. Controls are gates on both.
+// A comparison with the game's (or an older build's) values: `exact`, and `smoke`: no NaN where the reference has a number. Both are
+// gates on the card and on WARP.
 static const bool warp = tw_test::Warp();
-#define BYTE_GATE(exact, smoke, ...)                                                                  \
-  do {                                                                                                \
-    if (warp) {                                                                                       \
-      CHECK(exact, __VA_ARGS__);                                                                      \
-    } else {                                                                                          \
-      CHECK(smoke, __VA_ARGS__);                                                                      \
-      if (!(exact)) {                                                                                 \
-        std::printf("INFO (GPU) line %d: %s: ", __LINE__, #exact);                                    \
-        std::printf(__VA_ARGS__);                                                                     \
-        std::printf(" (the GPU's values information; the byte gate is WARP)\n");                      \
-      }                                                                                               \
-    }                                                                                                 \
+#define BYTE_GATE(exact, smoke, ...) \
+  do {                               \
+    CHECK(exact, __VA_ARGS__);       \
+    CHECK(smoke, __VA_ARGS__);       \
   } while (false)
 
-// Values NaN in `ours` where `reference` has a number (the GPU's smoke bar).
+// Values NaN in `ours` where `reference` has a number (BYTE_GATE's `smoke`).
 static int NewNans(const std::vector<float>& ours, const std::vector<float>& reference) {
   int values = 0;
   for (size_t i = 0; i < std::min(ours.size(), reference.size()); ++i) values += (std::isnan(ours[i]) && !std::isnan(reference[i])) ? 1 : 0;
@@ -1171,7 +1162,7 @@ static void TestPointShadowTwins(const std::string& pack, const std::string& bui
                 twin.shadowed);
       BYTE_GATE(twin_apart < 1e-5f, NewNans(ours_twin_light, twin_light) == 0, "point shadows %s: our twin not the game's", twin.twin);
       // WARP only: the game's shadowed PS with its map lit is its twin bit for bit (the judge's premise; the GPU runs the two
-      // programs two ways, an info line above).
+      // programs two ways).
       if (warp) CHECK(DifferentValues(twin_light, lit_light) == 0, "point shadows %s: the game's with its map lit not its twin", twin.shadowed);
       // The control at the gates' bar: the twin is more than 1e-5 of the value from the game's with its map (bits alone the
       // GPU's two ways could give).
@@ -2090,6 +2081,7 @@ int main(int argc, char** argv) {
        std::initializer_list<std::tuple<UINT, UINT, UINT, DXGI_FORMAT, bool>>{
         {4096u, 4096u, 4u, DXGI_FORMAT_R32_TYPELESS, true}, {2048u, 2048u, 3u, DXGI_FORMAT_R32_TYPELESS, true},
         {1024u, 1024u, 2u, DXGI_FORMAT_R32_TYPELESS, true}, {1024u, 1024u, 1u, DXGI_FORMAT_R32_TYPELESS, false},
+        {1024u, 1024u, 2u, DXGI_FORMAT_R16_TYPELESS, true}, {1024u, 1024u, 3u, DXGI_FORMAT_R24G8_TYPELESS, true},
         {512u, 512u, 6u, DXGI_FORMAT_R32_TYPELESS, false}, {3840u, 2160u, 2u, DXGI_FORMAT_R32_TYPELESS, false},
         {512u, 512u, 3u, DXGI_FORMAT_BC7_UNORM_SRGB, false}}) {
     CHECK(twwarhammer3::sun_shadows::CascadeMaps({.Width = width, .Height = height, .MipLevels = 1, .ArraySize = slices, .Format = format}) == cascades,
@@ -2101,6 +2093,6 @@ int main(int argc, char** argv) {
   TestRrExtraInputs(argv[2], older);
   TestFarTrees(argv[1], argv[2], older);
   std::printf("%s (%d failures; %s)\n", failures == 0 ? "PASS" : "FAIL", failures,
-              warp ? "WARP: the byte gate" : "GPU: a smoke bar; the byte gate is WARP");
+              warp ? "WARP" : "GPU");
   return failures == 0 ? 0 : 1;
 }

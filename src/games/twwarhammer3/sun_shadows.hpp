@@ -29,8 +29,10 @@ constexpr std::array<Mask, 2> MASKS = {{
 // The cascades' array, by its description (twattila::rt_scene::Host::cascade_target): 4096 x 4096 [4] R32_TYPELESS at the highest
 // Shadows in every recording. The mask compares with four splits but takes their number from its constants (E6BCBA8A: cb1[33].w), so
 // a lower Shadows may have fewer maps. The interface's small views, which the same shaders draw, are no arrays.
+// [OURS: the game names no rule. The number of splits is in its constants (E6BCBA8A cb1[33].w, 18A84893 cb2[33].w), not in the map.]
 constexpr bool CascadeMaps(const D3D11_TEXTURE2D_DESC& desc) {
-  return desc.ArraySize >= 2 && desc.ArraySize <= 4 && desc.Width == desc.Height && desc.Format == DXGI_FORMAT_R32_TYPELESS;
+  return desc.ArraySize >= 2 && desc.ArraySize <= 4 && desc.Width == desc.Height
+         && (desc.Format == DXGI_FORMAT_R32_TYPELESS || desc.Format == DXGI_FORMAT_R24G8_TYPELESS || desc.Format == DXGI_FORMAT_R16_TYPELESS);
 }
 
 // The mask without its contact march: its sss constants as a copy with sss_screen_space_shadows_enabled (byte 28) 0, the game
