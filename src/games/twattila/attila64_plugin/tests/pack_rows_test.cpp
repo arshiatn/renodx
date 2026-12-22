@@ -1374,7 +1374,7 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view var
   log_lines.clear();
   Expect(plugin.init(&api) == 0 && (plugin.block->rows_applied & RowBit(ROW_BONE_FLUSH)) != 0
              && LineWith("pack rows: PackRows 0 in [Attila64Plugin.Values], the game's own loop runs") == off
-             && LineWith("pack rows") == off,
+             && LineWith("pack rows") == off && LineWith("ParallelNodeClears 0") == (!off && variant != L"both"),
          "DLL: init puts the hook in; the row says something only when it is off");
   log_lines.clear();
   DeleteFileW(ini_path.c_str());
@@ -1387,8 +1387,7 @@ int TestDll(const LoaderApi& api, const wchar_t* dll_path, std::wstring_view var
   plugin.game_started(&api);
   if (variant == L"foreign") push_bytes[2] ^= 1;
   const bool on = !off && variant != L"foreign";
-  Expect(std::ranges::count_if(log_lines, [](const std::string& line) { return line.find("node clears: pool of ") != std::string::npos; }) <= 1
-             && LineWith("ParallelNodeClears 0") == (!off && variant != L"both"),
+  Expect(std::ranges::count_if(log_lines, [](const std::string& line) { return line.find("node clears: pool of ") != std::string::npos; }) <= 1,
          "DLL: one pool for both rows");
   Expect(LineWith("pack rows: on, ") == on && LineWith("pack rows: game code differs (0x34f37f6+0x7)") == (variant == L"foreign")
              && LineWith("node clears: pool of ") == (variant != L"foreign") && (!off || !LineWith("pack rows")),
