@@ -100,9 +100,8 @@ the ground at 256 x 144, at 4K about a quarter of the rays' surface offset). Our
 | Ground Debug View (live) | Over the scene at the bloom: the ground mask's red (the game's term with ours), our sun visibility (rays or Bend), the ground's occlusion (rays or GT-VBAO); black shadowed, magenta where that frame made none. |
 
 Not covered: 2 shaders whose shadow select writes an output (the ground mask's pre-passes `0x8588D239` / `0x1AD365A4`:
-the mask is covered by its target, whichever draws it), 24 lit object shaders the guides can't patch (16 whose light is
-multiplied into fewer than three channels, 6 without uniAmbientColor / uniSunDirection, 2 whose light goes into a `lrp`:
-619 objects and water edges take the bounced light), 2 terrain shaders without
+the mask is covered by its target, whichever draws it), 6 lit object shaders the guides can't patch (no uniAmbientColor /
+uniSunDirection; 637 objects and water edges take the bounced light), 2 terrain shaders without
 uniAmbientColor (`0xE697765A` / `0xF17D27A4`; they keep the game's shading). The game's shadow-map pass still draws
 (its readers: water, sprites, the shaders above).
 
