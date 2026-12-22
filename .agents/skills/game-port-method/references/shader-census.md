@@ -17,6 +17,9 @@ Rules for the map, whatever tool makes it:
 - **A verdict needs a code line, not a name.** Names (`particles`, `fog`, a cbuffer called `camera_VS_PS`) sort the work, the bytes decide. A game without reflection names must get the same families by shape.
 - **"No" and "not looked at" are two answers.** Every shader appears for every need; a family that prints nothing for a game is a blind spot until a hand sample says otherwise.
 - **A hand sample first**: about 40 shaders a game, all stages, read from the disassembly before the tool's answers are seen, then compared. On 2026-12-22 the older census was wrong or silent on 17 of 41 in Attila and 28 of 39 in Tales, so a game that "went through the census" before that day is mapped again. What it missed: whole families in games without reflection names, and world shaders whose inputs look like a screen pass (Attila's terrain G-buffer among them).
+- **Judged and not judged are counted apart**: the report starts with a table family x shaders judged / not judged. A stage or game the tool can't read (no names, DXIL, DX9, an unknown pack format, an entry without bytes) is an error or a "not judged" line, never a 0.
+- **"Covered" means the row that does that job**: a hash in a motion table doesn't cover the shader's fog. Coverage is per read: which slot or instruction the row patches.
+- **The older census tool is not run on another game** until its check's findings are fixed; on Attila its sun-map, point-light, skin and motion verdicts were confirmed by an independent reader.
 - **The count closes**: packs, dump, records, verdicts, the add-on's tables: each equals the one before or the difference is named, with a must-fail control (a dropped pack, a dropped record).
 - A change of a table or a classifier reruns the map. One reader per game then checks the misses by hand before anything is coded.
 
