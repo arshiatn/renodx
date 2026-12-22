@@ -145,16 +145,18 @@ int wmain(int argc, wchar_t** argv) {
     for (const Site& site : SITES) {
       outside_ours = outside_ours && outside(site.address - SITE_MARGIN, site.address + site.length + SITE_MARGIN);
     }
-    // The ranges with tables of their own: the sound guard's (sound_guard.hpp) and the grass draw's code that init
-    // and the game's start hash (hooks.hpp GRASS_DRAW_NO_LOD_BYTES). A later commit that compares or hashes game code
+    // The ranges with tables of their own: the sound guard's (sound_guard.hpp), the step pieces row's (step_pieces.hpp)
+    // and the grass draw's code that init and the game's start hash (hooks.hpp GRASS_DRAW_NO_LOD_BYTES). A later commit that compares or hashes game code
     // adds its range here.
-    for (const SoundRange& range : SOUND_RANGES) {
-      outside_ours = outside_ours && outside(range.lo, range.hi);
+    for (const auto& ranges : {std::span<const SoundRange>(SOUND_RANGES), std::span<const SoundRange>(STEP_PIECES_RANGES)}) {
+      for (const SoundRange& range : ranges) {
+        outside_ours = outside_ours && outside(range.lo, range.hi);
+      }
     }
     const uint32_t grass_draw = SITES[LABEL_GRASS_DRAW_ENTRY].address;
     outside_ours = outside_ours && grass_draw == 0x33f3e00 && outside(grass_draw, grass_draw + GRASS_DRAW_NO_LOD_BYTES);
     Expect(outside_ours, "sqrt sites: none lies in a contact range, a code range, a held range, a site's window, a "
-                         "sound guard range or the grass draw's hashed code");
+                         "sound guard range, a step pieces range or the grass draw's hashed code");
     std::printf("  sqrt sites: %zu calls, %zu tail jumps\n", SQRT_CALLS.size(), SQRT_TAIL_JUMPS.size());
   }
   // The formation sort row's facts (formation_sort.hpp), read from the game's file.
@@ -180,6 +182,38 @@ int wmain(int argc, wchar_t** argv) {
     Expect(word_at(0x37ce980 + (formation_sort::MAN_BEARING_SLOT * 8)) == 0x7e4bb0 && word_at(0x75a3ed + 2) == 0xb0
                && word_at(0x790d43 + 5) == formation_sort::DIRECTIONS && word_at(0x790d56 + 5) == formation_sort::DIRECTIONS + 4,
            "formation sort, F4: the bearing's slot and the direction table");
+  }
+  // The step pieces row's facts (step_pieces.hpp), read from the game's file.
+  {
+    const Site& site = SITES[LABEL_STEP_PIECES_FETCH];
+    bool hashes = true;
+    for (const SoundRange& range : STEP_PIECES_RANGES) {
+      uint64_t hash = 0xcbf29ce484222325;
+      for (uint32_t address = range.lo; address < range.hi; ++address) {
+        if (address >= range.field && address < range.field + sizeof(uint32_t)) continue;
+        hash = (hash ^ *at(address)) * 0x100000001b3;
+      }
+      hashes = hashes && hash == range.hash;
+    }
+    Expect(hashes && sound_guard::DifferingRanges(STEP_PIECES_RANGES) == 0,
+           "step pieces, F1: the two ranges hash as sites.h says");
+    Expect(*at(site.address - 1) == 0xe8 && site.address + site.length + word_at(site.address) == hand_over::FETCH_ENTRY
+               && std::memcmp(at(hand_over::FETCH_ENTRY), hand_over::FETCH_ENTRY_BYTES.data(), hand_over::FETCH_ENTRY_BYTES.size())
+                      == 0
+               && STEP_PIECES_RANGES[1].lo == hand_over::FETCH_ENTRY + hand_over::FETCH_ENTRY_BYTES.size(),
+           "step pieces, F2: the site is the rel32 of a call of the fetch, whose range starts behind its first five bytes");
+    // The loop asks for the group in r13 until its count is 0: mov ecx, [r13 + 8]; test ecx, ecx; je <behind the loop>
+    // in front of it, mov eax, [r13 + 8]; test eax, eax; jne <the loop> at its end, and mov rbp, rax; test rbp, rbp behind
+    // the call. The fetch takes two arguments: mov ebp, esi; mov r15, rdi.
+    constexpr std::array<uint8_t, 8> LOOP_FRONT = {0x41, 0x8b, 0x4d, 0x08, 0x85, 0xc9, 0x74, 0x6d};
+    constexpr std::array<uint8_t, 8> LOOP_END = {0x41, 0x8b, 0x45, 0x08, 0x85, 0xc0, 0x75, 0x98};
+    constexpr std::array<uint8_t, 6> BEHIND_CALL = {0x48, 0x89, 0xc5, 0x48, 0x85, 0xed};
+    constexpr std::array<uint8_t, 5> FETCH_ARGUMENTS = {0x89, 0xf5, 0x49, 0x89, 0xff};
+    Expect(std::memcmp(at(0x5dfbc3), LOOP_FRONT.data(), LOOP_FRONT.size()) == 0
+               && std::memcmp(at(0x5dfc30), LOOP_END.data(), LOOP_END.size()) == 0
+               && std::memcmp(at(site.address + site.length), BEHIND_CALL.data(), BEHIND_CALL.size()) == 0
+               && std::memcmp(at(0x6e88f7), FETCH_ARGUMENTS.data(), FETCH_ARGUMENTS.size()) == 0,
+           "step pieces, F3: the loop waits for the count of the group in r13, and rdx is no argument of the fetch");
   }
   // The sound guard row's facts (sound_guard.hpp), read from the game's file.
   {

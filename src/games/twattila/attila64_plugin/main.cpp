@@ -17,10 +17,11 @@
 // (vegetation_pool.hpp) and of its two detail pools (detail_pool.hpp; all on block_pool.hpp's kernel), sorts the
 // game's scenery draw lists with a sort of its own (list_sort.hpp), sorts a unit's men to their places
 // (formation_sort.hpp), writes its own forms over the float-to-integer blocks PerfFix 7.7.1 placed (game_code.hpp,
-// perffix_module.hpp), and starts the soldier lists' sort before the scene's update (early_sort.hpp). A failed check of
-// its own ends the game with a line in the loader's log and a small dump, never with a window (failed_check.hpp). The
-// loader loads it from its plugins folder, after its own patches and before any game code runs; the add-on finds its
-// block once ReShade loads it. Built by build.ps1.
+// perffix_module.hpp), starts the soldier lists' sort before the scene's update (early_sort.hpp), and puts the battle
+// step's last pieces of work first in the game's task queue (step_pieces.hpp). A failed check of its own ends the game
+// with a line in the loader's log and a small dump, never with a window (failed_check.hpp). The loader loads it from its
+// plugins folder, after its own patches and before any game code runs; the add-on finds its block once ReShade loads
+// it. Built by build.ps1.
 
 #include <windows.h>
 
@@ -74,6 +75,7 @@
 #include "soldier_pool.hpp"
 #include "soldier_runs.hpp"
 #include "sound_guard.hpp"
+#include "step_pieces.hpp"
 #include "trampoline.hpp"
 #include "tweaks.h"
 #include "tweaks.hpp"
@@ -129,7 +131,7 @@ inline constexpr std::array<std::array<char, ROW_WORD_CAPACITY>, ROW_COUNT> ROW_
     {"game code"},  {"parallel effects"}, {"battle step"}, {"contact split"},  {"sprite shadows"},
     {"soldier parts"}, {"hand over"}, {"animation pages"}, {"node clears"}, {"list warm"}, {"sound guard"},
     {"particle sum"}, {"unit copy"}, {"light id"}, {"soldier id"}, {"soldier runs"},
-    {"formation sort"}}};
+    {"formation sort"}, {"step pieces"}}};
 static_assert(std::ranges::none_of(ROW_WORDS, [](const auto& word) { return word.front() == 0 || word.back() != 0; }),
               "a word for every row, with its zero byte");
 // The rows with a site in this build; the rows line shows the others as "-".
@@ -303,6 +305,8 @@ inline constexpr std::array<SqrtTable, 2> SQRT_TABLES = {{
 size_t sqrt_written = 0;
 // The sound guard's relay is in and its sites point at it (sound_guard.hpp), for the game-start check.
 bool sound_guard_in = false;
+// The step pieces row's relay is in and its site points at it (step_pieces.hpp), the same.
+bool step_pieces_in = false;
 // The line-of-sight lanes as init placed them (los_lanes.hpp), for the game-start check.
 los_lanes::Placement los_placement;
 // The pose multiply as init placed it (pose_multiply.hpp), for the game-start check.
@@ -650,6 +654,17 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                   "checked only");
     }
   }
+  // The step pieces row's own check (step_pieces.hpp), with the row tried and its site the game's: whether its step
+  // below writes the site. When it does not (the add-on's value key is 0 or not there, or the game code the row stands
+  // on is not the game's), the site loop takes it as a patch site with nothing to write, and the row is in.
+  bool step_pieces_written = false;
+  if ((block.rows_tried & ~block.rows_refused & RowBit(ROW_STEP_PIECES_FIRST)) != 0) {
+    if (values_int(INI_STEP_PIECES_FIRST, STEP_PIECES_FIRST_DEFAULT) != 0) {
+      step_pieces_written = step_pieces::CheckGameCode(*api, STEP_PIECES_RANGES, "init");
+    } else {
+      loader->log("renodx_attila64: step pieces first: off (StepPiecesFirst in [Attila64Plugin.Values])");
+    }
+  }
   // Shadow Map Size, restart-only like the engine values: the add-on's key, written only where the add-on runs.
   const int shadow_map_size = values_int(INI_SHADOW_MAP_SIZE, 0);
   const bool shadow_size_in_range = (shadow_map_size >= 1 && shadow_map_size <= SHADOW_MAP_SIZE_STEPS);
@@ -771,12 +786,13 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         default:                      break;
       }
     }
-    // A hand-made stub's site, a call site, a slot call site, a rewrite in place (the game code row's patches) and a
-    // sound guard site that will be written belong to their row's steps after this loop, which take their code memory
-    // after this loop's rows.
+    // A hand-made stub's site, a call site, a slot call site, a rewrite in place (the game code row's patches), and a
+    // sound guard site or the step pieces row's when it will be written, belong to their row's steps after this loop,
+    // which take their code memory after this loop's rows.
     if (check.refusal == REFUSAL_NONE
         && (site.kind == SITE_RAW_STUB || site.kind == SITE_CALL || site.kind == SITE_SLOT_CALL
-            || (site.kind == SITE_PATCH && row == ROW_GAME_CODE) || (row == ROW_SOUND_GUARD && sound_guard_written))) {
+            || (site.kind == SITE_PATCH && row == ROW_GAME_CODE) || (row == ROW_SOUND_GUARD && sound_guard_written)
+            || (row == ROW_STEP_PIECES_FIRST && step_pieces_written))) {
       continue;
     }
     if (check.refusal == REFUSAL_NONE && site.kind == SITE_HOOK && !checked_only) {
@@ -1677,10 +1693,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
   }
   // The sound guard row's step (sound_guard.hpp), after the maths step: the last row's request for code near the game
-  // of this init (only the pieces of their own behind the game code row ask later: the line-of-sight lanes, the
-  // soldier pool and the fatigue memo), so code memory that runs out costs only this row and those pieces. Before
-  // the loop below, which takes the row's written sites out again when a later one failed. It refuses no other row
-  // and writes nothing of theirs.
+  // of this init (only the step pieces row's below and the pieces of their own behind the game code row ask later: the
+  // line-of-sight lanes, the soldier pool and the fatigue memo), so code memory that runs out costs only this row and
+  // those. Before the loop below, which takes the row's written sites out again when a later one failed. It refuses no
+  // other row and writes nothing of theirs.
   if (sound_guard_written) {
     const auto first_skip_byte = reinterpret_cast<uintptr_t>(&sound_first_skip);
     uintptr_t relay_address = 0;
@@ -1692,6 +1708,15 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                   relay_address, relay_address + sound_guard::RELAY.size(), first_skip_byte);
     } else {
       block.rows_refused |= RowBit(ROW_SOUND_GUARD);
+    }
+  }
+  // The step pieces row's step (step_pieces.hpp): its relay behind the sound guard's, then its one site.
+  if (step_pieces_written) {
+    if (step_pieces::Install(near_api, *api, ini_int(INI_STEP_PIECES_CHECK, 0) == 1, applied_sites) == REFUSAL_NONE) {
+      block.rows_applied |= RowBit(ROW_STEP_PIECES_FIRST);
+      step_pieces_in = true;
+    } else {
+      block.rows_refused |= RowBit(ROW_STEP_PIECES_FIRST);
     }
   }
   // A group is in only when all of its sites are (every row but the game code row is one group). A patch, check,
@@ -2553,6 +2578,12 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
                   "%#x): both on",
                   SOUND_RANGES[std::countr_zero(differing)].lo, differing);
     }
+  }
+  // The game code the step pieces row stands on once more; when it changed, its site gets the game's bytes back.
+  if (step_pieces_in
+      && !step_pieces::RecheckAtGameStart(*loader, STEP_PIECES_RANGES, &applied_sites[LABEL_STEP_PIECES_FETCH])) {
+    step_pieces_in = false;
+    block.rows_changed.fetch_or(RowBit(ROW_STEP_PIECES_FIRST));
   }
   if (los_placement.in) {
     los_lanes::RecheckAtGameStart(*loader, &los_placement);
