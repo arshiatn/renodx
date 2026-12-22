@@ -1383,10 +1383,10 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .key = "RayTracedGrassShadowFix",
         .binding = &b.rt->grass_shadow_fix,
         .value_type = SettingValueType::BOOLEAN,
-        .default_value = 1.f,
+        .default_value = 0.f,
         .label = "Grass Shadow Fix (Experimental)",
         .section = section,
-        .tooltip = "Much faster grass shadows with NRD, nearly the same look.\n"
+        .tooltip = "Faster grass shadows with NRD, their soft edges less exact.\n"
                    "Needs Ray Tracing Denoiser NRD (Ray Reconstruction off) and Softness above 0.",
         .labels = {"Off", "On"},
         .is_enabled = [b] { return b.rt->denoiser != 0.f && b.rt->sun_softness > 0.f && !(b.aa->method == 5.f && b.aa->ray_reconstruction != 0.f); },
@@ -1427,6 +1427,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "ssao_strength", .section = section, .shown = gtvbao});
     page.Take({.match = "ssao_radius", .section = section, .shown = gtvbao});
     page.Take({.match = "ssao_resolution", .section = section, .shown = gtvbao});
+    page.Take({.match = "RayTracedAONvidiaReach", .section = section, .shown = rays, .label = "NVIDIA Reach"});
     page.Take({.match = "RayTracedAORange", .section = section, .shown = rays, .label = "Range"});
     page.Take({.match = "RayTracedAORays", .section = section, .shown = rays, .label = "Rays"});
     page.Take({.match = "RayTracedAOQuarter", .section = section, .shown = rays, .label = "Rate"});
