@@ -380,7 +380,7 @@ inline const Host TW_HOST = {
     .main_view = frame_history::MainViewport,
     .rewrite_guides = anti_aliasing::RewriteGuides,
     .trace_guides = anti_aliasing::TraceGuides,
-    .places_from_eye = true,
+    .positions_code = __rt_positions_eye,
 };
 
 namespace internal {
@@ -943,8 +943,9 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
             const float facing = (normal[0] * to_camera[0]) + (normal[1] * to_camera[1]) + (normal[2] * to_camera[2]);
             const float sign_to_camera = (facing < 0.f ? -1.f : 1.f);
             const float length = (normal_length > 0.f ? normal_length : 1.f);
-            text += std::format("World position {:.3f}, {:.3f}, {:.3f}, camera {:.3f}, {:.3f}, {:.3f}.\n", position[0], position[1], position[2],
-                                camera_texels[0][0], camera_texels[0][1], camera_texels[0][2]);
+            const auto& eye = runtime.eye;
+            text += std::format("World position {:.3f}, {:.3f}, {:.3f}, camera {:.3f}, {:.3f}, {:.3f}.\n", position[0] + eye[0], position[1] + eye[1],
+                                position[2] + eye[2], camera_texels[0][0] + eye[0], camera_texels[0][1] + eye[1], camera_texels[0][2] + eye[2]);
             text += std::format("Normal the rays start from {:.3f}, {:.3f}, {:.3f} (y up{}), steps to its neighbours {:.4f} and {:.4f} m.\n",
                                 normal[0] * sign_to_camera / length, normal[1] * sign_to_camera / length, normal[2] * sign_to_camera / length,
                                 normal_length > 0.f ? "" : "; none: the rays use the way to the camera",

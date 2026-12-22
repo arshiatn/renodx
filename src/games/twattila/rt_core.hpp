@@ -644,10 +644,10 @@ struct Host {
   // relative_inverse, no division by w (Rome Remastered: near 1 m, far 25 km; the inverse's w row cancels to metres of noise
   // at a kilometre in floats). False: the inverse view-projection.
   bool clip_relative = false;
-  // The pixels' places are made as offsets from the camera, in rows taken from `view_projection` and `jitter_clip`
-  // (frame_history::InverseFromEye), its place added last. For a host whose rows are, to the bit, those the depth was drawn
-  // with, and whose depth is 0 near. False: through inverse_view_projection.
-  bool places_from_eye = false;
+  // rt_positions built with RT_PLACES_FROM_EYE: the pixels' places from this frame's eye (the block's rt_eye), through rows taken
+  // from `view_projection` and `jitter_clip` (frame_history::UploadedRowsFromEye). For a host whose rows are, to the bit, those
+  // the depth was drawn with, and whose depth is 0 near. Empty: from the map's origin, through inverse_view_projection.
+  std::span<const uint8_t> positions_code;
   // Whether the host calls FlushUnitCaptures before the game writes the bones its unit draws read again (Attila's PackAnimations
   // hook): Batched Unit Capture makes their corners later than the draw. Null: never batched.
   bool (*flushes_unit_captures)() = nullptr;
@@ -844,6 +844,7 @@ struct DeviceObjects {
   ComPtr<ID3D11Texture2D> debug_ambient_copy;
   ComPtr<ID3D11ShaderResourceView> debug_ambient;
   ComPtr<ID3D11ComputeShader> positions_shader;
+  ComPtr<ID3D11ComputeShader> positions_eye_shader;  // Host::positions_code
   ComPtr<ID3D11ComputeShader> sun_shader;
   ComPtr<ID3D11ComputeShader> occlusion_shader;
   ComPtr<ID3D11ComputeShader> atlas_shader;
@@ -1137,7 +1138,6 @@ struct PositionConstants {
   std::array<float, 4> camera;
   std::array<uint32_t, 4> size;
 };
-constexpr uint32_t POSITIONS_FROM_EYE = 2;  // size's w: the rows give the offset from the camera, for 1 - depth
 
 // How long after its first ask Path-Traced (ReSTIR PT) counts as getting ready (the helper makes its pipelines on a thread
 // of its own; cold, 42 to 75 s measured), not as fallen back to ReSTIR GI. Ours: the page's line and one log line read it.
@@ -1494,6 +1494,8 @@ struct Runtime {
   ComPtr<ID3D11Buffer> ambient_game_lighting;  // the game's, put back after the draw at ambient_slot
   UINT ambient_slot = 0;
   PositionConstants positions = {};       // the trace's positions pass's (the reflection pass runs it again for the water)
+  std::array<float, 4> eye = {};          // the eye those places are from, w 1 (the requests' rt_eye); 0: the map's origin
+  std::array<float, 4> drawn_jitter = {};  // with it, the requests' rt_jitter
   ComPtr<ID3D11ShaderResourceView> game_ao;  // the AO it was made from, null: none bound (compared only; to the present: Update)
   std::array<UINT, 2> traced_size = {};   // the render size traced
   std::array<float, 16> traced_view_projection = {};  // its camera's (the ray-traced Light Bounce's)
@@ -2101,6 +2103,7 @@ inline bool PrepareDevice(ID3D11Device* device) {
                     "the smoke's count's view")
          && created(device->CreateBuffer(&quads_read_desc, nullptr, objects.smoke_quads_read.GetAddressOf()), "the smoke's count's copy")
          && compute(__rt_debug, &objects.debug_shader, "rt_debug") && compute(__rt_positions, &objects.positions_shader, "rt_positions")
+        && (host.positions_code.empty() || compute(host.positions_code, &objects.positions_eye_shader, "rt_positions_eye"))
          && compute(__rt_sun, &objects.sun_shader, "rt_sun") && compute(__rt_occlusion, &objects.occlusion_shader, "rt_occlusion")
          && compute(__rt_atlas, &objects.atlas_shader, "rt_atlas")
          && compute(__rt_ambient_combine, &objects.combine_shader, "rt_ambient_combine")
@@ -4740,18 +4743,30 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         .camera = {camera.position[0], camera.position[1], camera.position[2], 1.f},
         .size = {render_size[0], render_size[1], ((frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 && host.campaign_sea_level) ? 1u : 0u), 0},
     };
-    if (auto inverse = (host.places_from_eye ? frame_history::InverseFromEye(camera.view_projection, camera.jitter_clip, camera.position)
-                                             : std::nullopt)) {
-      // For the depth turned round, 1 - z, which float32 holds exactly [NV: the reversed depth of Donut's and RTXPT's views]:
-      // clip z near 1 cancels the w row (1 / w = z x M + M'), and M's own rounding moves the whole frame by up to a depth step.
-      for (size_t row = 0; row < inverse->size(); row += 4) {
-        (*inverse)[row + 3] += (*inverse)[row + 2];
-        (*inverse)[row + 2] = -(*inverse)[row + 2];
+    runtime.eye = {};
+    if (!host.positions_code.empty() && std::ranges::all_of(camera.position, [](float axis) { return std::isfinite(axis); })) {
+      // For the depth from the far plane, z - 1, which float32 holds exactly [NV: the reversed depth of Donut's and RTXPT's
+      // views]: clip z near 1 cancels the w row, and its own rounding moves the whole frame by up to a depth step.
+      auto rows = frame_history::UploadedRowsFromEye(camera);
+      for (size_t column = 0; column < 4; ++column) {
+        rows[8 + column] -= rows[12 + column];
       }
-      runtime.positions.inverse_view_projection = frame_history::Stored(*inverse);
-      runtime.positions.size[3] = POSITIONS_FROM_EYE;
+      if (const auto inverse = frame_history::Inverse(rows)) {
+        runtime.positions.inverse_view_projection = frame_history::Stored(*inverse);
+        runtime.eye = runtime.positions.camera;
+      }
     }
-    if (depth != nullptr) {
+    if (runtime.eye[3] != 0.f) {
+      // The game's targets off for it, as for WriteMotion's (anti_aliasing.hpp): what it reads may be among them.
+      BoundSlots<ID3D11RenderTargetView, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> game_targets;
+      ComPtr<ID3D11DepthStencilView> game_depth_target;
+      native->OMGetRenderTargets(static_cast<UINT>(game_targets.size()), game_targets.data(), game_depth_target.GetAddressOf());
+      native->OMSetRenderTargets(0, nullptr, nullptr);
+      Dispatch(native, objects.positions_eye_shader.Get(), {depth, nullptr},
+               {dlaa_bridge::bridge.rt_positions.uav.Get(), dlaa_bridge::bridge.rt_sun.uav.Get()}, &runtime.positions,
+               sizeof(runtime.positions), (render_size[0] + 7) / 8, (render_size[1] + 7) / 8);
+      native->OMSetRenderTargets(static_cast<UINT>(game_targets.size()), game_targets.data(), game_depth_target.Get());
+    } else if (depth != nullptr) {
       Dispatch(native, objects.positions_shader.Get(), {depth, nullptr},
                {dlaa_bridge::bridge.rt_positions.uav.Get(), dlaa_bridge::bridge.rt_sun.uav.Get()}, &runtime.positions,
                sizeof(runtime.positions), (render_size[0] + 7) / 8, (render_size[1] + 7) / 8);
@@ -4884,6 +4899,15 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   const uint32_t kept_frames = KeptFramesForSlices();
   const std::array<float, 2> jitter = {camera.jitter_clip[0] * 0.5f * static_cast<float>(render_size[0]),
                                        camera.jitter_clip[1] * -0.5f * static_cast<float>(render_size[1])};
+  runtime.drawn_jitter = {};
+  if (runtime.eye[3] != 0.f) {
+    // Beside the jitter, what its float32 sum moved the rows' translation by (pixels x view depth).
+    const auto drawn = frame_history::UploadedRowsFromEye(camera);
+    const auto meant = frame_history::RowsFromEye(camera.view_projection, camera.position);
+    runtime.drawn_jitter = {jitter[0], jitter[1],
+                            static_cast<float>((drawn[3] - meant[3] - (camera.jitter_clip[0] * meant[15])) * render_size[0] * 0.5),
+                            static_cast<float>((drawn[7] - meant[7] - (camera.jitter_clip[1] * meant[15])) * render_size[1] * -0.5)};
+  }
   const dlaa_bridge::TraceRequest request = {
       .flags = (runtime.settings.sun_shadows ? dlaa_bridge::RT_SUN_SHADOWS : 0u)
                | (runtime.settings.ambient_occlusion ? dlaa_bridge::RT_AMBIENT_OCCLUSION : 0u)
@@ -4932,6 +4956,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .light_kinds = runtime.light_kinds,
       .view_projection = camera.view_projection,
       .jitter = jitter,
+      .eye = runtime.eye,
+      .drawn_jitter = runtime.drawn_jitter,
       .placements = runtime.placements,
       .compact = runtime.compact,
       .new_sets = new_sets,
@@ -5187,6 +5213,8 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       .range = runtime.settings.light_bounce_range * RangeScale(),
       .view_projection = runtime.traced_view_projection,
       .jitter = runtime.traced_jitter,
+      .eye = runtime.eye,
+      .drawn_jitter = runtime.drawn_jitter,
       .path_flags = runtime.settings.path_tracing ? (dlaa_bridge::RT_PATH_TRACING | dlaa_bridge::RT_PATH_REUSE
                                                      | ((dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_ask_bounce) ? dlaa_bridge::RT_PATH_RECONSTRUCTED : 0u)
                                                      | (runtime.path_ambient_on ? dlaa_bridge::RT_PATH_AMBIENT : 0u)
@@ -5924,7 +5952,8 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
           // The game's bindings back before the guides read the positions and before the helper's signal (TraceReflections).
           // Left bound as UAVs, the runtime unbinds the game's view of a resource bound again for input (D3D11.3 spec 5.3.9.4).
           const internal::ComputeState kept(native);
-          internal::Dispatch(native, objects.positions_shader.Get(), {objects.surface_depth.Get(), nullptr},
+          internal::Dispatch(native, (runtime.eye[3] != 0.f ? objects.positions_eye_shader : objects.positions_shader).Get(),
+                             {objects.surface_depth.Get(), nullptr},
                              {bridge.rt_positions.uav.Get(), bridge.rt_sun.uav.Get()}, &runtime.positions, sizeof(runtime.positions),
                              (runtime.positions.size[0] + 7) / 8, (runtime.positions.size[1] + 7) / 8);
         }
@@ -5994,6 +6023,8 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
         .reflection_range = 10.f * internal::RangeScale(),
         .view_projection = runtime.traced_view_projection,
         .jitter = runtime.traced_jitter,
+        .eye = runtime.eye,
+        .drawn_jitter = runtime.drawn_jitter,
         .guides = internal::host.guides_written(),
     };
     const bool reflected = dlaa_bridge::TraceReflections(native, request);

@@ -316,6 +316,8 @@ struct Camera {
   bool valid = false;
 };
 
+using frame_history::UploadedRowsFromEye;
+
 // A constant buffer that has held the main view's camera, and its last upload's (not valid: another camera since).
 struct Upload {
   ID3D11Buffer* buffer = nullptr;
@@ -724,7 +726,7 @@ inline bool JitterCamera(ID3D11Buffer* buffer, std::byte* data) {
   camera.jitter_clip = {jitter_x, jitter_y};
   // The inverses again, in doubles: float32 cofactors of rows that hold the map's coordinates put every place a pixel shows 5 to
   // 40 mm off at 200 m, the whole frame the same way. Stored as the game reads them, the most of it is about halved, a single
-  // frame can be worse (places from the camera have none of it: InverseFromEye).
+  // frame can be worse (places from the camera have none of it: UploadedRowsFromEye).
   const auto invert = [&](size_t from, size_t to) {
     std::array<double, 16> rows;
     std::copy_n(&c[from * 4], rows.size(), rows.begin());
@@ -3189,7 +3191,7 @@ inline HistoryNow HistoryCamerasNow(ID3D11Buffer* bound) {
       || upload->camera.position != camera.position) {
     return now;
   }
-  const auto inverse = frame_history::InverseFromEye(camera.view_projection, camera.jitter_clip, camera.position);
+  const auto inverse = frame_history::Inverse(internal::UploadedRowsFromEye(camera));
   if (!inverse) return now;
   auto& cameras = now.cameras.emplace(HistoryCameras{
       .view_projection = frame_history::Stored(frame_history::RowsFromEye(camera.view_projection, camera.position)),
