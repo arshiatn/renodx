@@ -28,7 +28,9 @@
 #include "./dxbc.hpp"
 
 // The soldiers' draws (Attila, R-2397): what a draw records of its instances for the passes that make their motion after the
-// draws (soldier_lists.cs, soldier_past.cs).
+// draws (soldier_lists.cs, soldier_past.cs) [OURS: NVIDIA writes the motion in the draw's own pixel shader, from SV_PrimitiveID
+// and SV_Barycentrics (RTXDI RasterizedGBuffer.hlsl:109-125). D3D11 has no SV_Barycentrics, and last frame's record looked up in
+// every draw took 7.39 ms, once an instance in one dispatch 0.055 ms (R-2397 S7)].
 namespace twattila::soldier_motion {
 
 using Microsoft::WRL::ComPtr;
@@ -52,7 +54,8 @@ struct GeometryNumbers {
 };
 
 // A draw's records start at a multiple of BLOCK (soldier_past.hlsli SOLDIER_BLOCK); a record's bytes (motion_unit_point.vs) and
-// typed texels; room for the first frame's; a record's number is drawn as a float, exact up to MOST_RECORDS.
+// typed texels; room for the first frame's; a record's number is drawn as a float, exact up to MOST_RECORDS [OURS: blocks, growth
+// and the pages' slots below; NVIDIA's samples own their scene and need none].
 constexpr UINT BLOCK = 64;
 constexpr UINT RECORD_BYTES = 64;
 constexpr UINT RECORD_TEXELS = 4;
@@ -184,10 +187,6 @@ inline void NotePageWritten(const ID3D11Resource* texture, BonePages* pages) {
   }
 }
 
-inline bool KnowsPage(const ID3D11Resource* texture, const BonePages& pages) {
-  return std::ranges::any_of(pages.pages, [texture](const BonePages::Page& known) { return known.texture.Get() == texture; });
-}
-
 // The slot that holds `texture`'s bones as they are now, for a draw of frame `frame` that reads them through a view of
 // `format`. Written since its copy (or without one): copied, with every other page written since (the game closes a page
 // before it draws). Failed: no slot, nothing changed for the other draws.
@@ -208,8 +207,16 @@ inline HRESULT TakePage(ID3D11Device* device, ID3D11DeviceContext* native, uint6
     const auto fits = [pages](const D3D11_TEXTURE2D_DESC& other) {
       return other.Width == pages->desc.Width && other.Height == pages->desc.Height && other.Format == pages->desc.Format;
     };
-    // One size and format in the game; another has no slot.
-    if (pages->copies && !fits(desc)) return E_INVALIDARG;
+    // One size and format at a time. Made anew at another one: the old copies go once no draw of this or the last frame names them.
+    if (pages->copies && !fits(desc)) {
+      if (std::ranges::any_of(pages->free_from, [frame](uint64_t from) { return from > frame; })) return E_INVALIDARG;
+      pages->copies.Reset();
+      pages->srv.Reset();
+      pages->free_from.clear();
+      for (auto& known : pages->pages) {
+        known.slot = NO_SLOT;
+      }
+    }
     std::vector<BonePages::Page*> copied;
     for (auto& known : pages->pages) {
       if (&known == &*page) {
@@ -271,7 +278,9 @@ inline HRESULT TakePage(ID3D11Device* device, ID3D11DeviceContext* native, uint6
 // reads its geometry): where its records and its triangles are, how the vertices hold their bones, what it is looked for by
 // next frame (soldier_past.hlsli). It holds both buffers until the passes ran. `page` NO_SLOT: its triangles or its bones can not
 // be read (another vertex layout, no list of triangles, no page), its soldiers' motion is not known.
-enum class NumberForm : uint8_t { VERTEX, PRIMITIVE };  // the triangle's number: the first vertex', or its own
+// The triangle's number: its own as NVIDIA's, or its first vertex' [OURS: where the card's fast geometry shader can not be had:
+// SV_PrimitiveID without it made the game's draw take 2.7 x as long on NVIDIA's cards (R-2397)].
+enum class NumberForm : uint8_t { VERTEX, PRIMITIVE };
 struct VertexLayout {
   UINT position = 0;  // four halves
   UINT bones = 0;     // B8G8R8A8_UNORM, as the weights
@@ -300,7 +309,8 @@ struct Draw {
 };
 
 // The game's soldier vertex shaders with the draws' two numbers (dxbc.hpp TrimOutputs, AddDrawNumbers): one version for each set
-// of parts a pixel shader reads, made once a device when a draw first needs it, on a thread pool's thread where the device
+// of parts a pixel shader reads [OURS: NVIDIA's samples hand on the position alone, the game's pixel shaders read more], made
+// once a device when a draw first needs it, on a thread pool's thread where the device
 // allows that, else SHADERS_A_FRAME a frame on the game's. Until then the draw takes the untrimmed one, made before any draw.
 constexpr dxbc::PartMasks EVERY_PART = [] {
   dxbc::PartMasks parts = {};
@@ -461,20 +471,42 @@ inline void ReleaseMeshViews(uint64_t frame, MeshViews* views) {
   std::erase_if(views->views, [frame](const auto& entry) { return entry.second.asked + MESH_KEPT_FRAMES < frame; });
 }
 
-// `buffer` where the passes can read it (MeshBufferHook), else a copy of it as it is now: a dynamic one, or one made before
-// the hook (`copied` counts them; none expected).
-inline HRESULT TakeMeshBuffer(ID3D11Device* device, ID3D11DeviceContext* native, ID3D11Buffer* buffer, ComPtr<ID3D11Buffer>* readable,
-                              UINT* copied) {
+// The frame's copies of mesh buffers the passes can not read, by the game's buffer (held: no other one comes to its address).
+struct MeshCopies {
+  struct Copy {
+    ComPtr<ID3D11Buffer> game;
+    ComPtr<ID3D11Buffer> copy;
+  };
+  std::map<ID3D11Buffer*, Copy> copies;
+  uint64_t frame = UINT64_MAX;
+};
+
+// `buffer` where the passes can read it (MeshBufferHook), else a copy of it (`copied` counts them; none expected): of one made
+// before the hook once a frame, for all its draws (the game's meshes share buffers of many MB); of a dynamic one at every draw.
+inline HRESULT TakeMeshBuffer(ID3D11Device* device, ID3D11DeviceContext* native, uint64_t frame, ID3D11Buffer* buffer, MeshCopies* copies,
+                              ComPtr<ID3D11Buffer>* readable, UINT* copied) {
   D3D11_BUFFER_DESC desc = {};
   buffer->GetDesc(&desc);
   if ((desc.BindFlags & D3D11_BIND_SHADER_RESOURCE) != 0) {
     *readable = buffer;
     return S_OK;
   }
+  if (copies->frame != frame) {
+    copies->frame = frame;
+    copies->copies.clear();
+  }
+  if (const auto known = copies->copies.find(buffer); known != copies->copies.end()) {
+    *readable = known->second.copy;
+    return S_OK;
+  }
+  const bool dynamic = desc.Usage == D3D11_USAGE_DYNAMIC;
   desc = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
   ComPtr<ID3D11Buffer> copy;
   if (const HRESULT result = device->CreateBuffer(&desc, nullptr, copy.GetAddressOf()); FAILED(result)) return result;
   native->CopyResource(copy.Get(), buffer);
+  if (!dynamic) {
+    copies->copies[buffer] = {.game = buffer, .copy = copy};
+  }
   *readable = std::move(copy);
   ++*copied;
   return S_OK;
@@ -483,11 +515,12 @@ inline HRESULT TakeMeshBuffer(ID3D11Device* device, ID3D11DeviceContext* native,
 namespace internal {
 
 // The game's index and vertex buffers readable by the passes: ID3D11Device::CreateBuffer of the driver's device (a slot all
-// D3D11 devices of the process share; only `mesh_device`'s calls are changed, any thread). Not ReShade's create_resource:
+// D3D11 devices of the process share, changed while `mesh_device` is set, any thread; another device's meshes too, which harms
+// nothing: refused with the flag, one is made without). Not ReShade's create_resource:
 // up to 6.8.0 it hands wrong start data on for a D3D11 buffer an add-on changed. What a buffer got its GetDesc says.
 using CreateBufferFunction = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const D3D11_BUFFER_DESC*, const D3D11_SUBRESOURCE_DATA*, ID3D11Buffer**);
 constexpr size_t CREATE_BUFFER_SLOT = 3;
-static std::atomic<ID3D11Device*> mesh_device = nullptr;  // compared only
+static std::atomic<ID3D11Device*> mesh_device = nullptr;  // the game's; null: nothing is changed
 static CreateBufferFunction original_create_buffer = nullptr;  // the slot's own
 // The same, there before the slot is changed and never taken away: other threads may be inside CreateMeshBuffer.
 static std::atomic<CreateBufferFunction> create_buffer = nullptr;
@@ -496,7 +529,7 @@ static renodx::utils::vtable::Slot<CreateBufferFunction> create_buffer_slot;
 static HRESULT STDMETHODCALLTYPE CreateMeshBuffer(ID3D11Device* device, const D3D11_BUFFER_DESC* desc, const D3D11_SUBRESOURCE_DATA* data,
                                                   ID3D11Buffer** buffer) {
   const auto create = create_buffer.load(std::memory_order_acquire);
-  if (desc != nullptr && device == mesh_device.load(std::memory_order_relaxed)
+  if (desc != nullptr && mesh_device.load(std::memory_order_relaxed) != nullptr
       && (desc->Usage == D3D11_USAGE_DEFAULT || desc->Usage == D3D11_USAGE_IMMUTABLE)
       && (desc->BindFlags == D3D11_BIND_INDEX_BUFFER || desc->BindFlags == D3D11_BIND_VERTEX_BUFFER)) {
     D3D11_BUFFER_DESC readable = *desc;
@@ -531,7 +564,7 @@ inline void HookMeshBuffers(ID3D11Device* device) {
       renodx::utils::vtable::Install(&internal::create_buffer_slot);
     } catch (const std::exception& error) {
       internal::create_buffer_slot = {};
-      renodx::utils::log::w("[Total War] Soldier motion: the soldiers' meshes are copied at every draw: ", error.what());
+      renodx::utils::log::w("[Total War] Soldier motion: the soldiers' meshes are copied once a frame: ", error.what());
       return;
     }
   }

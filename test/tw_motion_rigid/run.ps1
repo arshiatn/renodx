@@ -50,7 +50,11 @@ $Controls = @(
   @{ Name = 'numbers_page_kept'; Part = 'numbers'; From = 'soldier_motion::NotePageWritten(texture, &objects.soldiers.pages);'; To = '' },
   @{ Name = 'numbers_of_the_vertex'; Part = 'numbers'; From = '(state.soldier.geometry_shader ? version.with_record : version.with_vertex_number).Get();'; To = 'version.with_vertex_number.Get();' },
   @{ Name = 'numbers_ring_map'; Part = 'numbers'; From = '(numbered ? 0u : mesh_key), ((has_word'; To = '(numbered ? soldiers.records.grown + static_cast<uint32_t>(soldiers.draws.size()) : mesh_key), ((has_word' },
-  @{ Name = 'numbers_draws_kept'; Part = 'numbers'; From = "  objects.soldiers.draws.clear();`n  if"; To = '  if' },
+  @{ Name = 'numbers_draws_kept'; Part = 'numbers'; From = "  soldiers.draws.clear();`n  soldiers.mesh_copies = {};`n"; To = '' },
+  @{ Name = 'numbers_last_page_kept'; Part = 'numbers'; From = 'objects.soldiers.last_page = soldier_motion::NO_SLOT;'; To = '' },
+  @{ Name = 'numbers_pages_held'; Part = 'numbers'; From = 'soldiers.pages.pages.clear();'; To = '' },
+  @{ Name = 'numbers_one_material'; Part = 'numbers'; From = '.material = fold(material)};'; To = '.material = 0};' },
+  @{ Name = 'numbers_front_unread'; Part = 'numbers'; From = 'rasterizer_desc.FrontCounterClockwise == FALSE || '; To = 'true || ' },
   @{ Name = 'surface_wrong_normal'; Part = 'surface'; File = 'surface_export.hpp'; From = 'move(NORMAL, 0x7, colour, shader->normal);'; To = 'move(NORMAL, 0x7, colour, shader->albedo);' },
   @{ Name = 'surface_not_cleared'; Part = 'surface'; From = 'native->ClearRenderTargetView(depth.Get(), NOT_DRAWN.data());'; To = '' },
   @{ Name = 'motion_not_cleared'; Part = 'surface'; From = '  internal::ClearMotion(native.Get(), &objects);'; To = '' },
@@ -115,4 +119,4 @@ try {
   $env:RENODX_TW_TEST_WARP = $callerWarp
 }
 if (($exits | Where-Object { $_ -ne 0 }).Count -ne 0) { throw "motion rigid test failed (exits $($exits -join ', '))" }
-'MOTION RIGID: every row PASS'
+"MOTION RIGID: every row of parts '$Parts' PASS"
