@@ -59,6 +59,7 @@
 #include "../twattila/water_effects.hpp"
 #include "./building_masks.hpp"
 #include "./cut_out_masks.hpp"
+#include "./dead_units.hpp"
 #include "./faded_pixel_shaders.hpp"
 #include "./game_gi.hpp"
 #include "./shadow_map_size.hpp"
@@ -2442,6 +2443,7 @@ void BuildRuntimeData() {
 // Graphics (Experimental): the LOD tweaks (pixels per triangle before a model's next LOD) / the sliders (their tweaks
 // are filled in ConfigureAddon).
 tw::engine_tweaks::Option unit_detail;
+tw::engine_tweaks::Option dead_units;  // dead_units.hpp
 tw::engine_tweaks::Option building_detail;
 tw::engine_tweaks::Option tree_detail;
 tw::engine_tweaks::Option grass_detail;
@@ -2700,6 +2702,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
 };
 
 renodx::utils::settings::Setting* graphics_status = nullptr;
+bool dead_units_installed = false;
 // The pixel trace's position, % of the screen's width and height.
 std::array<float, 2> traced_pixel = {50.f, 50.f};
 bool graphics_found = false;
@@ -3114,6 +3117,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   // A DLSS Preset saved at v38's Auto (3) loads as L (the row's last choice).
   auto aa_settings = twattila::feature_settings::AaSettings(aa_sliders);
   aa_settings.sdr_output = shader_injection.swap_chain_encoding == 2.f;
+  // The upscaler's passes below 100% in the frame's own curve (2.2 with Gamma Correction on: the swap chain proxy's decode).
+  aa_settings.frame_gamma = TW_FRAME_GAMMA;
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twwarhammer3::taa_dlss::Update(swapchain, aa_settings, !third_party_upscale, rt_sliders.debug_log != 0.f);
   // The game's LOD and culling count the render's pixels (one battle's index counts: 50% with the sliders at x8 equal 100% at x2). Through
@@ -3138,6 +3143,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     }
   }
   tw::engine_tweaks::Update(nullptr, graphics_options, nullptr, &graphics_found, graphics_status);
+  twwarhammer3::dead_units::Update(dead_units.scale, &dead_units_installed, graphics_status);
   if (farther_trees) {
     first_map_reach->scale = 0.f;
   }
@@ -3273,6 +3279,7 @@ void ConfigureAddon() {
   // graphics settings at their defaults; not the ambient occlusion or the Light Bounce).
   const std::vector<std::pair<std::string, float>> graphics_defaults = {
       {"GraphicsUnitDetail", 1.f},
+      {"GraphicsDeadUnits", 1.f},
       {"GraphicsBuildingDetail", 1.f},
       {"GraphicsTreeDetail", 1.f},
       {"GraphicsGrassDetail", 1.f},
@@ -3290,6 +3297,7 @@ void ConfigureAddon() {
   };
   const std::vector<std::pair<std::string, float>> graphics_max = {
       {"GraphicsUnitDetail", 8.f},
+      {"GraphicsDeadUnits", 1.f},
       {"GraphicsBuildingDetail", 8.f},
       {"GraphicsTreeDetail", 8.f},
       {"GraphicsGrassDetail", 8.f},
@@ -3327,6 +3335,10 @@ void ConfigureAddon() {
                                 "Soldiers, monsters and heroes keep their detailed models farther away. Heavier for the CPU\n"
                                 "and GPU. From the next battle or campaign load.",
                                 8.f, 0.25f),
+      tw::engine_tweaks::Slider(&dead_units, "GraphicsDeadUnits", "Dead Unit Detail Distance",
+                                "Where dead soldiers turn into their simplest models, x the living ones' distance.\n"
+                                "Lower: cheaper battles with many dead. Works for units that have such a model.",
+                                1.f, 0.01f),
       tw::engine_tweaks::Slider(&building_detail, "GraphicsBuildingDetail", "Building Detail Distance",
                                 "Buildings and walls keep their detailed models farther away. From the next battle or\n"
                                 "campaign load.",
@@ -4030,6 +4042,7 @@ void DetachAddon() {
 #endif
   reshade::unregister_event<reshade::addon_event::present>(OnPresent);
   tw::engine_tweaks::Uninstall(graphics_options);
+  twwarhammer3::dead_units::Uninstall();
   twwarhammer3::game_gi::Uninstall();
   twwarhammer3::shadow_map_size::Uninstall();
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::light_bounce::OnDestroyDevice);

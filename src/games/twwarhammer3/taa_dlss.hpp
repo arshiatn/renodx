@@ -121,6 +121,7 @@ struct Objects {
   ComPtr<ID3D11ComputeShader> scaled_finish;
   ComPtr<ID3D11SamplerState> linear_sampler;  // dlss_scaled_finish's
   ComPtr<ID3D11Buffer> shader_settings;       // the compute shaders'
+  ComPtr<ID3D11Buffer> scaled_settings;       // the passes' below 100%: the same four, then the frame's gamma
   // Written by a compute shader, then copied over the picture (its texture takes no UAV): while the Motion Debug View is on, or below 100%.
   ComPtr<ID3D11Texture2D> display_copy;
   ComPtr<ID3D11UnorderedAccessView> display_copy_uav;
@@ -249,6 +250,7 @@ inline bool Create(ID3D11Device* device) {
   ComPtr<ID3D11Device1> device1;
   const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
   const D3D11_BUFFER_DESC settings_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  const D3D11_BUFFER_DESC scaled_settings_desc = {.ByteWidth = 32, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR,
                                            .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
                                            .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP,
@@ -266,7 +268,8 @@ inline bool Create(ID3D11Device* device) {
                    || FAILED(device->CreateComputeShader(__dlss_scaled_prepare.data(), __dlss_scaled_prepare.size(), nullptr, objects.scaled_prepare.GetAddressOf()))
                    || FAILED(device->CreateComputeShader(__dlss_scaled_finish.data(), __dlss_scaled_finish.size(), nullptr, objects.scaled_finish.GetAddressOf()))
                    || FAILED(device->CreateSamplerState(&sampler_desc, objects.linear_sampler.GetAddressOf()))
-                   || FAILED(device->CreateBuffer(&settings_desc, nullptr, objects.shader_settings.GetAddressOf()));
+                   || FAILED(device->CreateBuffer(&settings_desc, nullptr, objects.shader_settings.GetAddressOf()))
+                   || FAILED(device->CreateBuffer(&scaled_settings_desc, nullptr, objects.scaled_settings.GetAddressOf()));
   if (objects.failed) renodx::utils::log::i("[Warhammer III] DLSS: its shaders could not be made.");
   return !objects.failed;
 }
@@ -925,8 +928,9 @@ inline void OnTonemapDrawnAtRenderSize(reshade::api::command_list* cmd_list, ID3
   {
     talesofarise::dlss::ContextStateScope scope(context1.Get(), objects.private_state.Get());
     const bool reconstruct = internal::Reconstructs();
-    std::array<float, 4> shader_settings = {internal::SquareRootInput(reconstruct) ? 1.f : 0.f, 0.f, static_cast<float>(width), static_cast<float>(height)};
-    context1->UpdateSubresource(objects.shader_settings.Get(), 0, nullptr, shader_settings.data(), 0, 0);
+    std::array<float, 8> shader_settings = {internal::SquareRootInput(reconstruct) ? 1.f : 0.f, 0.f, static_cast<float>(width), static_cast<float>(height),
+                                            state.settings.frame_gamma};
+    context1->UpdateSubresource(objects.scaled_settings.Get(), 0, nullptr, shader_settings.data(), 0, 0);
     twattila::dlaa_bridge::bridge.color_square_root = shader_settings[0] != 0.f;
     // Ray Reconstruction's particle rows (the composite's copies taken this frame): rr_extra_scaled writes the colour and theirs.
     using namespace twattila::dlaa_bridge;
@@ -937,7 +941,7 @@ inline void OnTonemapDrawnAtRenderSize(reshade::api::command_list* cmd_list, ID3
     if (particle_inputs != 0u) {
       const bool layer = (particle_inputs & (1u << RR_EXTRA_PARTICLE_LAYER)) != 0u;
       shader_settings[0] = layer ? 1.f : 0.f;
-      context1->UpdateSubresource(objects.shader_settings.Get(), 0, nullptr, shader_settings.data(), 0, 0);
+      context1->UpdateSubresource(objects.scaled_settings.Get(), 0, nullptr, shader_settings.data(), 0, 0);
       shader_settings[0] = 1.f;
       const std::array<ID3D11ShaderResourceView*, 3> sources = {picture, objects.rr_particles.srv.Get(), objects.rr_before_particles.srv.Get()};
       const std::array<ID3D11UnorderedAccessView*, 3> destinations = {
@@ -951,7 +955,7 @@ inline void OnTonemapDrawnAtRenderSize(reshade::api::command_list* cmd_list, ID3
       context1->CSSetShaderResources(0, 1, &picture);
       context1->CSSetUnorderedAccessViews(0, 1, bridge.color.uav.GetAddressOf(), nullptr);
     }
-    context1->CSSetConstantBuffers(0, 1, objects.shader_settings.GetAddressOf());
+    context1->CSSetConstantBuffers(0, 1, objects.scaled_settings.GetAddressOf());
     context1->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
     context1->ClearState();
     if (state.rr_extra_logged != (particle_inputs | 8u) && particle_inputs != 0u) {
@@ -960,7 +964,7 @@ inline void OnTonemapDrawnAtRenderSize(reshade::api::command_list* cmd_list, ID3
     }
     evaluated = internal::EvaluateInputs(context1.Get(), width, height, state.taa_jitter, state.taa_reset, reconstruct, state.taa_camera.data(), particle_inputs);
     shader_settings[1] = evaluated ? 0.f : 1.f;
-    context1->UpdateSubresource(objects.shader_settings.Get(), 0, nullptr, shader_settings.data(), 0, 0);
+    context1->UpdateSubresource(objects.scaled_settings.Get(), 0, nullptr, shader_settings.data(), 0, 0);
     const std::array<ID3D11ShaderResourceView*, 2> sources = {bridge.output.srv.Get(), bridge.color.srv.Get()};
     D3D11_TEXTURE2D_DESC desc = {};
     target->GetDesc(&desc);
@@ -969,7 +973,7 @@ inline void OnTonemapDrawnAtRenderSize(reshade::api::command_list* cmd_list, ID3
     context1->CSSetSamplers(0, 1, objects.linear_sampler.GetAddressOf());
     ID3D11UnorderedAccessView* const result = (in_place ? picture_uav : objects.display_copy_uav.Get());
     context1->CSSetUnorderedAccessViews(0, 1, &result, nullptr);
-    context1->CSSetConstantBuffers(0, 1, objects.shader_settings.GetAddressOf());
+    context1->CSSetConstantBuffers(0, 1, objects.scaled_settings.GetAddressOf());
     context1->Dispatch((desc.Width + 7) / 8, (desc.Height + 7) / 8, 1);
     context1->ClearState();
   }
