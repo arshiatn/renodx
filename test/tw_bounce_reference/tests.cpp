@@ -1347,10 +1347,20 @@ struct Arm {
   ComPtr<ID3D11PixelShader> shader;
 };
 
-// S's mutations: the reach's (F1 always), the receiver's normal, the rays and the element.
-std::vector<Mutation> OwnForm(const std::vector<Mutation>& reach, const Mutation& element) {
+// S's mutations: the reach's (F1 always), the receiver's normal, the rays and the element. `beside`: --fix's bit 8, a receiver without a
+// plane of its own (F4's then faces the camera) is held to its G-buffer normal, as SSRTCS.compute:280's.
+std::vector<Mutation> OwnForm(const std::vector<Mutation>& reach, const Mutation& element, int beside = -1) {
   std::vector<Mutation> mutations = reach;
-  for (const Mutation& mutation : {S_RECEIVER_VIEW, S_RECEIVER, S_RAYS, element}) mutations.push_back(mutation);
+  Mutation receiver = S_RECEIVER;
+  if ((((beside < 0) ? fix : beside) & 8) != 0) {
+    receiver.to =
+        "  BounceGeometry center = LoadGeometry(int2(v0.xy), 0u, 0u);\n"
+        "  float3 center_plane = center.normal;\n"
+        "  center.normal = ReceiverNormal(int2(v0.xy));\n"
+        "  if (abs(dot(center_plane, center.position)) > 0.999999f * length(center.position)) center_plane = center.normal;\n"
+        "  if (dot(center_plane, center.position) > 0.f) center_plane = -center_plane;\n";
+  }
+  for (const Mutation& mutation : {S_RECEIVER_VIEW, receiver, S_RAYS, element}) mutations.push_back(mutation);
   return mutations;
 }
 
@@ -2950,15 +2960,15 @@ int main(int argc, char** argv) {
     const auto own = [&](const char* name, int beside, size_t plane, bool two = false) {
       std::vector<Mutation> reach = {F1, seen, DENSITY};
       if (two) reach.push_back(TWO_DIRECTIONS);
-      return Form{{.name = name, .mutations = OwnForm(reach, Element(DISK_REACH, "1.f", false, true, beside)), .inputs = Inputs::PLANE, .light = LightForm::LEVELS_PICKED}, plane};
+      return Form{{.name = name, .mutations = OwnForm(reach, Element(DISK_REACH, "1.f", false, true, beside), beside), .inputs = Inputs::PLANE, .light = LightForm::LEVELS_PICKED}, plane};
     };
     std::vector<Form> forms = {{{.name = "today", .mutations = {}}, 0},
                                {{.name = "A", .mutations = {F1, seen, DENSITY}, .light = LightForm::LEVELS_PICKED}, 0},
                                own("B", 0, 0),
-                               own("B + ridge", 1, 0),
+                               own("B + ridge, edge-on, receiver", 9, 2),
                                own("B + ridge, edge-on", 1, 2),
                                own("B, 2 directions", 0, 0, true),
-                               own("B + ridge, edge-on, 2 directions", 1, 2, true)};
+                               own("B + all three, 2 directions", 9, 2, true)};
     for (Form& form : forms) {
       bool found = true;
       form.arm.shader = PixelShader(Compile("light_bounce_trace.ps_5_0.hlsl", "ps_5_0", form.arm.mutations, &found));
@@ -3224,7 +3234,7 @@ int main(int argc, char** argv) {
         std::iota(every.begin(), every.end(), size_t{0});
         passes.prepare_plane = PixelShader(Compile("light_bounce_prepare.ps_5_0.hlsl", "ps_5_0", {PlaneNormal(0), F4_STORE}));
         const Prepared before = Prepare(scene, LightSet::NORMAL, room, passes);
-        const auto b_before = PixelShader(Compile("light_bounce_trace.ps_5_0.hlsl", "ps_5_0", OwnForm({F1, P, DENSITY}, Element(DISK_REACH, "1.f", false, true, 0))));
+        const auto b_before = PixelShader(Compile("light_bounce_trace.ps_5_0.hlsl", "ps_5_0", OwnForm({F1, P, DENSITY}, Element(DISK_REACH, "1.f", false, true, 0), 0)));
         for (const Config& config : {OFF_OFF, SHIPPED}) {
           const std::string kind = config.auto_thickness ? "_shipped" : "_hand";
           const LightBounceConstants lb = Settings(room.radius, config.thickness, 32, config.auto_thickness, config.backface);

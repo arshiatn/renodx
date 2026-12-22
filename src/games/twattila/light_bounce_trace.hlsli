@@ -64,10 +64,14 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
   o2 = 0.f;
   const bool directional = BOUNCE_DIRECTIONAL;
 #if defined(LIGHT_BOUNCE_PLANES)
-  // Its hemisphere is the G-buffer normal's, its own surface's plane hides what lies behind it.
+  // Its hemisphere is the G-buffer normal's, its own surface's plane hides what lies behind it. Where the depth buffer gave no
+  // plane (light_bounce_planes: facing the camera) the G-buffer's normal alone does both, as in the paper's own code
+  // (SSRT3's SSRTCS.compute:280).
   BounceGeometry center = LoadGeometry(int2(v0.xy), 0u, 0u);
-  const float3 center_plane = (dot(center.normal, center.position) > 0.f) ? -center.normal : center.normal;
+  float3 center_plane = center.normal;
   center.normal = ReceiverNormal(int2(v0.xy));
+  if (abs(dot(center_plane, center.position)) > 0.999999f * length(center.position)) center_plane = center.normal;
+  if (dot(center_plane, center.position) > 0.f) center_plane = -center_plane;
 #else
   const BounceGeometry center = LoadGeometry(int2(v0.xy), 0u, 0u);
 #endif
