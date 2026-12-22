@@ -1423,6 +1423,7 @@ void Twin() {
                && !twattila::material_id::state.depth,
         lost ? "a lost device leaves no twin, run or material plane, and no reference" : "a resize leaves no twin, run or material plane, and no reference");
     if (!lost) Bar(8, clone_on() == 0, "a buffer the game keeps over a resize is in its own format again");
+    module::DropRun();  // a planted fault's: the next cases draw nothing with it
   }
 
   // A new light buffer beside a refusal and beside a twin of the last one.
