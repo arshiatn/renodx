@@ -3264,8 +3264,10 @@ int main(int argc, char** argv) {
                                own("B", 0, 0),
                                own("B + ridge, edge-on, receiver", 9, 2),
                                own("B + ridge, edge-on", 1, 2),
+                               own("B as shipped", 25, 2),
                                own("B, 2 directions", 0, 0, true),
-                               own("B + all three, 2 directions", 9, 2, true)};
+                               own("B + all three, 2 directions", 9, 2, true),
+                               own("B as shipped, 2 directions", 25, 2, true)};
     for (Form& form : forms) {
       bool found = true;
       form.arm.shader = PixelShader(Compile("light_bounce_trace.ps_5_0.hlsl", "ps_5_0", form.arm.mutations, &found));
