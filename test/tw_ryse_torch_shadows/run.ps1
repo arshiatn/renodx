@@ -15,9 +15,11 @@ New-Item -ItemType Directory -Force -Path (Join-Path $build 'embed') | Out-Null
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 Set-Location -LiteralPath $build
-# The add-on's embed\shaders.h with the one shader the header needs.
+# The add-on's embed\shaders.h with the two shaders the header needs.
 & fxc.exe /nologo /T ps_5_0 /E main /O3 /Vn torch_shadows_apply_code /Fh embed\torch_shadows_apply_code.h "$root\src\games\rysesonofrome\torch_shadows_apply.ps_5_0.hlsl"
 if ($LASTEXITCODE -ne 0) { throw 'torch_shadows_apply.ps_5_0.hlsl compile failed' }
+& fxc.exe /nologo /T vs_5_0 /E main /O3 /Vn full_screen_code /Fh embed\full_screen_code.h "$root\src\games\rysesonofrome\0x52C5E002.vs_5_0.hlsl"
+if ($LASTEXITCODE -ne 0) { throw '0x52C5E002.vs_5_0.hlsl compile failed' }
 @'
 #pragma once
 #include <windows.h>
@@ -25,7 +27,9 @@ if ($LASTEXITCODE -ne 0) { throw 'torch_shadows_apply.ps_5_0.hlsl compile failed
 #include <cstdint>
 #include <span>
 
+#include "./full_screen_code.h"
 #include "./torch_shadows_apply_code.h"
+inline const std::span<const std::uint8_t> __0x52C5E002{full_screen_code};
 inline const std::span<const std::uint8_t> __torch_shadows_apply{torch_shadows_apply_code};
 '@ | Set-Content -LiteralPath 'embed\shaders.h' -Encoding ascii
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations `
