@@ -1,13 +1,15 @@
 # R-1678 T1 (tests.cpp): no torch of a real battle is cut on the CPU; the add-on's own light read and pick over the 12-18
-# logs of two battles, on WARP (no GPU ticket). Needs a twattila build's include folder (rt_scene.hpp's embedded shaders):
-# -Include, by default build\twattila.include.
+# logs of two battles, on the graphics card (a GPU ticket: -Kind). Needs a twattila build's include folder (rt_scene.hpp's
+# embedded shaders): -Include, by default build\twattila.include.
 # -Limits: new (the tree's), or a copy of the tree's headers with the old numbers, which must fail: list (MAX_LOCAL_LIGHTS
 # 8,192), ring (POINT_LIGHT_BYTES 512 KB), old (both; for -Time), screen (the
-# screen-space copy alone 512 KB: the two sizes apart).
+# screen-space copy alone 512 KB: the two sizes apart), room (a draw's count not limited by the room left in
+# the ring: copies past its end; always alone on the card).
 # -Time: a frame's cost in place of the check. -Logs: renodx_light_records_*.bin, night1's window 1 first.
 # -Out: the build folder (test programs only in the maintainer's excluded folder).
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [ValidateSet('new', 'list', 'ring', 'old', 'screen')][string]$Limits = 'new', [switch]$Time,
-      [string[]]$Logs = @(), [string]$Include = '', [string]$Out = '')
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [ValidateSet('new', 'list', 'ring', 'old', 'screen', 'room')][string]$Limits = 'new', [switch]$Time,
+      [string[]]$Logs = @(), [string]$Include = '', [string]$Out = '',
+      [ValidateSet('shared', 'exclusive')][string]$Kind = 'shared')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_light_records'
@@ -31,7 +33,8 @@ if ($Limits -ne 'new') {
   $edits = @(
     @{ File = 'rt_core.hpp'; New = 'MAX_LOCAL_LIGHTS = 32768;'; Old = 'MAX_LOCAL_LIGHTS = 8192;'; In = 'list', 'old' },
     @{ File = 'screen_space_lights.hpp'; New = 'POINT_LIGHT_BYTES = 1024 * 1024;'; Old = 'POINT_LIGHT_BYTES = 512 * 1024;'; In = 'ring', 'old', 'screen' },
-    @{ File = 'rt_scene.hpp'; New = 'using screen_space_lights::POINT_LIGHT_BYTES;'; Old = 'constexpr UINT POINT_LIGHT_BYTES = 1024 * 1024;'; In = @('screen') }
+    @{ File = 'rt_scene.hpp'; New = 'using screen_space_lights::POINT_LIGHT_BYTES;'; Old = 'constexpr UINT POINT_LIGHT_BYTES = 1024 * 1024;'; In = @('screen') },
+    @{ File = 'rt_scene.hpp'; New = 'std::min(instance_count, (internal::POINT_LIGHT_BYTES - used) / stride)'; Old = 'std::min(instance_count, internal::POINT_LIGHT_BYTES / stride)'; In = @('room') }
   )
   foreach ($edit in $edits | Where-Object { $Limits -in $_.In }) {
     $file = Join-Path $copy $edit.File
@@ -50,13 +53,30 @@ $detoursArch = if ($Architecture -eq 'x86') { 'X86' } else { 'X64' }
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' "--target=$triple" /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations @sources "/I$repairRoot" "/I$Include" "/I$repairRoot\external\reshade" "/I$repairRoot\external\frozen\include" "/I$repairRoot\external\Detours\include" "/I$repairRoot\external\gtl\include" "$testRoot\tests.cpp" /Fe:light_records.exe /link /OPT:REF /OPT:ICF "$repairRoot\external\Detours\lib.$detoursArch\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
 if ($LASTEXITCODE -ne 0) { throw 'Light records test compile failed' }
 $mode = if ($Time) { 'time' } else { 'check' }
-$printed = & (Join-Path $build 'light_records.exe') $mode @Logs
-$code = $LASTEXITCODE
+$record = $null
+$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
+if (Test-Path -LiteralPath $lockModule) {
+  Import-Module $lockModule -Force
+  $ticket = if ($Limits -eq 'room' -or $Kind -eq 'exclusive') { @{ Kind = 'exclusive' } } else { @{ Kind = 'shared'; NeedVramGb = 3; NeedRamGb = 1 } }
+  $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_light_records $Limits ($Architecture)" -SettleS 0 @ticket
+}
+try {
+  $run = Start-Process (Join-Path $build 'light_records.exe') -ArgumentList (@($mode) + @($Logs | ForEach-Object { "`"$_`"" })) -NoNewWindow -PassThru -RedirectStandardOutput "$build\last_run.txt"
+  $null = $run.Handle
+  $ended = $run.WaitForExit(120000)
+  if (-not $ended) { $run.Kill(); $run.WaitForExit() }
+} finally {
+  if ($record) { Exit-GpuLock -Record $record }
+}
+$printed = Get-Content -LiteralPath "$build\last_run.txt"
 $printed
+if (-not $ended) { throw 'Light records test: no end after 120 s, stopped' }
+$code = $run.ExitCode
+'exit code 0x{0:X8}' -f $code
 if ($Time -or $Limits -eq 'new') {
   if ($code -ne 0) { throw 'Light records test failed' }
 } else {
-  $expected = @{ list = 'FAIL logs: .* window 1, .*: 1384 missing there'; ring = 'FAIL two battles'; old = 'FAIL limits|FAIL logs'; screen = 'FAIL screen: .*524288 bytes beside a ring of 1048576' }[$Limits]
+  $expected = @{ list = 'FAIL logs: .* window 1, .*: 1384 missing there'; ring = 'FAIL two battles'; old = 'FAIL limits|FAIL logs'; screen = 'FAIL screen: .*524288 bytes beside a ring of 1048576'; room = 'FAIL (device|full)' }[$Limits]
   if ($code -ne 1 -or -not ($printed -match $expected)) { throw "The old limit ($Limits) was not caught" }
-  "CAUGHT the old limit ($Limits)"
+  "CAUGHT: $Limits"
 }
