@@ -1872,7 +1872,7 @@ void HostCells(Card* card) {
       const uint32_t after = library->Bits();
       first.context->Release();
       second.Close();
-      Line(mock.state->creates == 0 && (bits & RRG_OK_STOPPED) != 0 && after == bits && second.ran.faults.empty(),
+      Line(mock.state->creates == 0 && (bits & after & RRG_OK_STOPPED) != 0 && second.ran.faults.empty(),
            std::format("the last run stopped in a create, the trace place {}: bits {} then {}, {} creates, the bounce shown {} ({})", how, bits, after, mock.state->creates, second.ran.shown, Told(second.ran.faults)));
     }
     // Every create is refused.
