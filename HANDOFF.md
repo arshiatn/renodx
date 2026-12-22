@@ -1538,6 +1538,7 @@
 - [x] 12-22 19:2x: R-2617: Step 16b joined (join_s16b_1222, 9677bf1e6): Ryse torches, hair and skin, NRD for torches and paths, hit materials, soldiers' motion, Divinity 1 + 2, Shogun 2, Light Bounce, Keep Buildings and Trees. All builds, tests and two replays pass. One reader for one merge spot, then join_1220 moves. Owner: coord.
 - [x] 12-22 19:3x: R-2397: Branch addon_round7_1222 (9944057b0): the motion of every soldier pixel from the triangle that was drawn, 32-bit; at most 26 pixels a scene are above a thousandth of a pixel. Two readers next, then it merges. Owner: coord.
 - [x] 12-22 19:4x: R-2617: The reviews that waited run now: code and designs of eleven lanes, tomorrow's motion check first in line. No coder and no new design starts before ATN's word. Owner: coord.
+- [x] 12-22 19:4x: R-2617: join_1220 = 9677bf1e6: Ryse, NRD, hit materials, Divinity 1 + 2, Shogun 2, Light Bounce, Keep Buildings and Trees are in the base. The reader of the one risky spot found nothing. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
