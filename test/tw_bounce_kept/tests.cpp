@@ -467,6 +467,31 @@ int main() {
     CHECK("T3", applied_after == (std::array<uint64_t, 3>{10, 20, 20}));
     CHECK("T4", sky_counted == 0);
   }
+  // Part 1e: the torches of a kept bounce in a frame without a trace. K1: with Path-Traced Ambient replacing the game's ambient,
+  // BindLocalLights binds the kept bounce's lights (their count, no tiles' row) and a mask that is 0. K2: not replacing, or no
+  // torch in the last bounce: nothing bound (the game's light).
+  {
+    const auto bound_dark = [&](bool replacing, bool torches) {
+      {
+        const std::unique_lock lock(core::runtime.mutex);
+        core::PrepareDevice(device.Get());
+        core::runtime.traced_frame = core::runtime.frame - 1;
+        core::runtime.bounced_frame = core::runtime.frame - 1;
+        core::runtime.objects.kept_lights_frame = UINT64_MAX;
+        core::runtime.paths_replace = replacing;
+        core::runtime.bounced_lights.clear();
+        if (torches) core::runtime.bounced_lights = {{1.f, 2.f, 3.f, 40.f}, {5.f, 6.f, 7.f, 80.f}};
+      }
+      context->ClearState();
+      if (!twattila::rt_scene::BindLocalLights(context.Get())) return false;
+      ComPtr<ID3D11ShaderResourceView> mask;
+      context->PSGetShaderResources(42, 1, &mask);
+      return mask && mask == core::runtime.objects.no_lit_bits;
+    };
+    CHECK("K1", bound_dark(true, true));
+    CHECK("K2", !bound_dark(false, true) && !bound_dark(true, false));
+    context->ClearState();
+  }
   helper_stop.store(true);
   helper.join();
   settle("part 1b");

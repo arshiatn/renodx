@@ -846,6 +846,11 @@ struct DeviceObjects {
   ComPtr<ID3D11ComputeShader> combine_shader;
   // The traced local lights' positions (RT_MAX_LIGHTS, then their count: rt_local_lights.hlsli's b12).
   ComPtr<ID3D11Buffer> light_constants;
+  // The same for the lights in a kept bounce (Runtime::bounced_lights) of the frame `kept_lights_frame`, and a texel of 0 as
+  // their lit bits: dark at every pixel (a Load outside a texture is 0). BindLocalLights.
+  ComPtr<ID3D11Buffer> kept_light_constants;
+  uint64_t kept_lights_frame = UINT64_MAX;
+  ComPtr<ID3D11ShaderResourceView> no_lit_bits;
   ComPtr<ID3D11Buffer> water_flags;  // rt_reflection.hlsli's rt_reflection_flags: the water traced
   ComPtr<ID3D11Buffer> ambient_lighting;  // Path-Traced Ambient: the sun light draws' lighting constants, no ambient cube
   UINT ambient_lighting_bytes = 0;
@@ -1394,6 +1399,7 @@ struct Runtime {
   uint64_t bounced_frame = UINT64_MAX;    // the frame the Light Bounce was traced (a texel each `bounce_scale` pixels)
   UINT bounce_scale = 1;
   std::array<UINT, 2> bounce_size = {};   // its texels (a keep needs the same with the same scale: TraceLightBounce)
+  std::vector<std::array<float, 4>> bounced_lights;  // the lights whose own light it holds (lights_in_bounce 1), else none
   bool bounce_sh_asked = false;           // this frame's request asked RT_SCENE_BOUNCE_SH
   bool bounce_resolved = false;           // the last rays' bounce is in objects.resolved_bounce, not in the caller's `traced`
   // The Light Bounce's calls (its caller's resolves) since the last that gave it the paths' sky (traced with
@@ -1949,6 +1955,11 @@ inline bool PrepareDevice(ID3D11Device* device) {
   const D3D11_BUFFER_DESC sun_desc = {.ByteWidth = 32, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC light_constants_desc = {.ByteWidth = ((dlaa_bridge::RT_ALL_LIGHTS * 2) + 1) * 16, .Usage = D3D11_USAGE_DEFAULT,
                                                   .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  constexpr uint32_t NO_LIT_BITS = 0u;
+  const D3D11_TEXTURE2D_DESC no_lit_bits_desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_UINT,
+                                                 .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+  const D3D11_SUBRESOURCE_DATA no_lit_bits_data = {.pSysMem = &NO_LIT_BITS, .SysMemPitch = sizeof(NO_LIT_BITS)};
+  ComPtr<ID3D11Texture2D> no_lit_bits;
   const D3D11_BUFFER_DESC water_flags_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   constexpr std::array<uint32_t, 4> WATER_FLAGS = {1u, 0u, 0u, 0u};
   const D3D11_SUBRESOURCE_DATA water_flags_data = {.pSysMem = WATER_FLAGS.data()};
@@ -2037,6 +2048,9 @@ inline bool PrepareDevice(ID3D11Device* device) {
          && compute(__rt_ambient_combine, &objects.combine_shader, "rt_ambient_combine")
          && created(device->CreateSamplerState(&wrap_desc, objects.linear_wrap.GetAddressOf()), "the wrapping sampler")
          && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.light_constants.GetAddressOf()), "the lights' constants")
+         && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.kept_light_constants.GetAddressOf()), "the kept lights' constants")
+         && created(device->CreateTexture2D(&no_lit_bits_desc, &no_lit_bits_data, no_lit_bits.GetAddressOf()), "the kept lights' texel")
+         && created(device->CreateShaderResourceView(no_lit_bits.Get(), nullptr, objects.no_lit_bits.GetAddressOf()), "the kept lights' view")
          && created(device->CreateBuffer(&water_flags_desc, &water_flags_data, objects.water_flags.GetAddressOf()), "the water's flags")
          && created(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr,
                                                objects.fullscreen_shader.GetAddressOf()),
@@ -5062,6 +5076,11 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   runtime.bounce_resolved = resolved;
   runtime.bounced_frame = runtime.frame;
   runtime.applied_bounce_frame = runtime.frame;
+  runtime.bounced_lights.clear();
+  if (runtime.lights_in_bounce == 1) {
+    runtime.bounced_lights.assign(runtime.lights.begin(),
+                                  runtime.lights.begin() + static_cast<ptrdiff_t>(std::min<size_t>(runtime.lights.size(), dlaa_bridge::RT_MAX_LIGHTS)));
+  }
   if (runtime.path_ambient_on) {
     runtime.plain_resolves = 0;
   }
@@ -6488,17 +6507,34 @@ inline void AddLocalLights(std::span<const LocalLight> lights, uint32_t light_or
 
 // For a light draw (its pixel shader with rt_local_lights.hlsli): this frame's lit bits at t42 and the traced lights'
 // positions at b9; false: none traced this frame, or its DI light did not come (nothing bound).
+// A frame without a trace whose Light Bounce keeps the last one for Path-Traced Ambient (TraceLightBounce keep_last): the
+// torches whose own light is in that bounce are dark here too, or they would light the frame twice. [OURS, as the kept bounce
+// itself: NVIDIA's samples trace in their own frame and never miss one.]
 inline bool BindLocalLights(ID3D11DeviceContext* native) {
   ID3D11ShaderResourceView* mask = nullptr;
   ID3D11Buffer* constants = nullptr;
   {
-    const std::shared_lock lock(internal::runtime.mutex);
-    if (internal::runtime.traced_frame != internal::runtime.frame || !internal::runtime.lights_traced
-        || internal::runtime.lights_back_frame == internal::runtime.frame) {
-      return false;
+    auto& runtime = internal::runtime;
+    auto& objects = runtime.objects;
+    const std::unique_lock lock(runtime.mutex);
+    if (runtime.lights_back_frame == runtime.frame) return false;
+    if (runtime.traced_frame == runtime.frame) {
+      if (!runtime.lights_traced) return false;
+      mask = dlaa_bridge::bridge.rt_light_mask.srv.Get();
+      constants = objects.light_constants.Get();
+    } else {
+      if (!internal::PathsReplaceAmbientNow() || runtime.bounced_lights.empty() || !objects.kept_light_constants) return false;
+      if (objects.kept_lights_frame != runtime.bounced_frame) {
+        objects.kept_lights_frame = runtime.bounced_frame;
+        std::array<std::array<float, 4>, (dlaa_bridge::RT_ALL_LIGHTS * 2) + 1> kept = {};
+        std::ranges::copy(runtime.bounced_lights, kept.begin());
+        // No glow, no tiles' row (the bits are the first 32 lights' own), no RT_LIGHT_WORDS_*.
+        kept[dlaa_bridge::RT_ALL_LIGHTS][0] = std::bit_cast<float>(static_cast<uint32_t>(runtime.bounced_lights.size()));
+        native->UpdateSubresource(objects.kept_light_constants.Get(), 0, nullptr, kept.data(), 0, 0);
+      }
+      mask = objects.no_lit_bits.Get();
+      constants = objects.kept_light_constants.Get();
     }
-    mask = dlaa_bridge::bridge.rt_light_mask.srv.Get();
-    constants = internal::runtime.objects.light_constants.Get();
   }
   native->PSSetShaderResources(42, 1, &mask);
   native->PSSetConstantBuffers(9, 1, &constants);
