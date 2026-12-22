@@ -31,7 +31,7 @@ package is downloaded and extracted when the test suite is built.
   cloned RGBA16F resources. Vulkan controls first verify native packed transfer
   behavior, then independently validate application-visible readback and the
   normalized half-float texels stored by the upgraded transfer path. On D3D11
-  (WARP, without ReShade) it verifies the application's copy of an RGBA16F
+  (the graphics card, without ReShade; `run.ps1` there) it verifies the application's copy of an RGBA16F
   upgrade (a texture or a back buffer) into an 8- or 10-bit staging texture,
   the context state and the memory kept after it, and that every other
   mismatched copy is left as it was.

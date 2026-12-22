@@ -24,9 +24,10 @@
 //    anti-aliasing off): the ground quad and a plateau 1,000 units over its middle into the INTZ depth; the occlusion the
 //    terrain shaders read (the shared R32F, read back on D3D9) near 1 on open ground (mean over 0.95: seen at the trace
 //    camera's 13.6 degree pitch about one sector of 32 at the horizon goes, 0.969 at 256 x 144, 0.978 at 4K; 0.9975
-//    facing the camera), darker on the ground beside the plateau on screen, and the same shader over the same depth and
-//    constants on WARP (the whole 4K frame: 0.25 s) within one sector's share (1 / 128) at 99% of the pixels; released as
-//    at a D3D9 Reset and made again: the same occlusion. Then Bend's screen-space ground shadows (no helper) with a low
+//    facing the camera), darker on the ground beside the plateau on screen; within one sector's share (1 / 128) at 99% of
+//    the pixels of the formula in double precision (vbao_reference.hpp: a grid of 576 and as many beside the plateau), and
+//    over the whole frame of a second, unoptimized and strict build of the shader's source; that source with a fault
+//    planted (no thickness, one side of each slice, three slices) misses the formula; released as at a D3D9 Reset and made again: the same occlusion. Then Bend's screen-space ground shadows (no helper) with a low
 //    sun: open ground lit; the plateau's shadow 80 % shadowed, little beside it (at 256 x 144 the floating sheet was no
 //    caster for its march, 2-3 of 1,294 pixels; at 4K its steps find it: 256,365 of 291,530, RTX 5090 2026-12-01).
 // 6b. The screen-space rows over O1's start depth (and H3's O1 reprojection on the GPU): the pre-pass's depth holds the
@@ -121,10 +122,12 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -143,6 +146,7 @@
 #include "src/utils/vtable.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 #include "test/tw_ruse_bridge/trace_camera.h"
+#include "test/tw_ruse_bridge/vbao_reference.hpp"
 
 static std::vector<std::string> logged;
 extern "C" __declspec(dllexport) const char* const NAME = "R.U.S.E. bridge test";
@@ -1180,53 +1184,122 @@ int main(int argc, char** argv) {
     CHECK(open > 1000 * SCENE_AREA && open_mean > 0.95);
     CHECK(beside > 100 * SCENE_AREA && beside_mean < open_mean - 0.03);
 
-    // The same shader on WARP over the depth and constants this GPU had. It runs in every bridge test; since 12-22 such
-    // work belongs on the graphics card (open: what the check compares with is not changed yet).
-    ComPtr<ID3D11Device> warp;
-    ComPtr<ID3D11DeviceContext> warp_context;
-    REQUIRE(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, warp.GetAddressOf(), nullptr,
-                                        warp_context.GetAddressOf())));
+    // What that occlusion has to be, over the depth and constants the pass had: at single pixels the formula in double
+    // precision (vbao_reference.hpp), over the whole frame a second build of the shader's source (no optimization, IEEE
+    // strict: no operation joined, moved or left out). The planted faults in that source must miss the formula.
     const std::vector<uint8_t> start_depth = ReadProxy(devices, state.depth.proxy.Get(), 4);
-    D3D11_BUFFER_DESC settings_desc = {};
-    rays.vbao_settings->GetDesc(&settings_desc);
-    settings_desc.Usage = D3D11_USAGE_STAGING;
-    settings_desc.BindFlags = 0;
-    settings_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-    ComPtr<ID3D11Buffer> settings_copy;
-    REQUIRE(SUCCEEDED(devices.proxy->CreateBuffer(&settings_desc, nullptr, settings_copy.GetAddressOf())));
-    devices.context->CopyResource(settings_copy.Get(), rays.vbao_settings.Get());
-    D3D11_MAPPED_SUBRESOURCE mapped = {};
-    REQUIRE(SUCCEEDED(devices.context->Map(settings_copy.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
-    std::vector<uint8_t> settings(settings_desc.ByteWidth);
-    std::memcpy(settings.data(), mapped.pData, settings.size());
-    devices.context->Unmap(settings_copy.Get(), 0);
-    const D3D11_TEXTURE2D_DESC depth_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT,
-                                             .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
-    const D3D11_SUBRESOURCE_DATA depth_data = {.pSysMem = start_depth.data(), .SysMemPitch = WIDTH * 4};
-    D3D11_TEXTURE2D_DESC output_desc = depth_desc;
-    output_desc.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
-    const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = settings_desc.ByteWidth, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-    const D3D11_SUBRESOURCE_DATA constants_data = {.pSysMem = settings.data()};
-    ComPtr<ID3D11Texture2D> warp_depth;
-    ComPtr<ID3D11ShaderResourceView> warp_depth_view;
-    ComPtr<ID3D11Texture2D> warp_output;
-    ComPtr<ID3D11UnorderedAccessView> warp_output_view;
-    ComPtr<ID3D11Buffer> warp_constants;
-    ComPtr<ID3D11ComputeShader> warp_shader;
-    REQUIRE(SUCCEEDED(warp->CreateTexture2D(&depth_desc, &depth_data, warp_depth.GetAddressOf()))
-            && SUCCEEDED(warp->CreateShaderResourceView(warp_depth.Get(), nullptr, warp_depth_view.GetAddressOf()))
-            && SUCCEEDED(warp->CreateTexture2D(&output_desc, nullptr, warp_output.GetAddressOf()))
-            && SUCCEEDED(warp->CreateUnorderedAccessView(warp_output.Get(), nullptr, warp_output_view.GetAddressOf()))
-            && SUCCEEDED(warp->CreateBuffer(&constants_desc, &constants_data, warp_constants.GetAddressOf()))
-            && SUCCEEDED(warp->CreateComputeShader(__ground_vbao.data(), __ground_vbao.size(), nullptr, warp_shader.GetAddressOf())));
-    warp_context->CSSetShader(warp_shader.Get(), nullptr, 0);
-    warp_context->CSSetShaderResources(0, 1, warp_depth_view.GetAddressOf());
-    warp_context->CSSetUnorderedAccessViews(0, 1, warp_output_view.GetAddressOf(), nullptr);
-    warp_context->CSSetConstantBuffers(0, 1, warp_constants.GetAddressOf());
-    const ULONGLONG warp_started = GetTickCount64();
-    warp_context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
-    const std::vector<uint8_t> reference = ReadProxy({.proxy = warp, .context = warp_context}, warp_output.Get(), 4);
-    std::printf("GT-VBAO on WARP: %llu ms\n", GetTickCount64() - warp_started);
+    vbao_reference::Frame formula_input = {.depth = reinterpret_cast<const float*>(start_depth.data()), .width = WIDTH, .height = HEIGHT};
+    // The constants the pass just run had, for the formula.
+    const auto read_settings = [&] {
+      D3D11_BUFFER_DESC settings_desc = {};
+      rays.vbao_settings->GetDesc(&settings_desc);
+      settings_desc.Usage = D3D11_USAGE_STAGING;
+      settings_desc.BindFlags = 0;
+      settings_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      ComPtr<ID3D11Buffer> settings_copy;
+      REQUIRE(settings_desc.ByteWidth >= sizeof(formula_input.settings)
+              && SUCCEEDED(devices.proxy->CreateBuffer(&settings_desc, nullptr, settings_copy.GetAddressOf())));
+      devices.context->CopyResource(settings_copy.Get(), rays.vbao_settings.Get());
+      D3D11_MAPPED_SUBRESOURCE mapped = {};
+      REQUIRE(SUCCEEDED(devices.context->Map(settings_copy.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+      std::memcpy(formula_input.settings.data(), mapped.pData, sizeof(formula_input.settings));
+      devices.context->Unmap(settings_copy.Get(), 0);
+    };
+    read_settings();
+    // A grid over the frame; as many pixels again spread over those beside the plateau (the darkest, at its edges); and
+    // over those at an outline, where a pixel's two neighbours on an axis lie on two surfaces (the normal takes the
+    // nearer's).
+    struct SampleSet {
+      const char* name;
+      std::vector<size_t> pixels;
+    };
+    std::array<SampleSet, 3> sample_sets = {{{.name = "over the frame"}, {.name = "beside the plateau"}, {.name = "at an outline"}}};
+    constexpr size_t GRID = 120;
+    for (size_t y = GRID / 2 + 1; y < HEIGHT; y += GRID) {
+      for (size_t x = GRID / 2 + 7; x < WIDTH; x += GRID) sample_sets[0].pixels.push_back((y * WIDTH) + x);
+    }
+    size_t beside_seen = 0;
+    std::vector<size_t> outline;
+    for (size_t y = 1; y + 1 < HEIGHT; ++y) {
+      for (size_t x = 1; x + 1 < WIDTH; ++x) {
+        const size_t index = (y * WIDTH) + x;
+        if (on_plateau[index] == 0 && within_beside[index] != 0 && beside_seen++ % std::max<size_t>(beside / sample_sets[0].pixels.size(), 1) == 0) {
+          sample_sets[1].pixels.push_back(index);
+        }
+        const auto on_two_surfaces = [&](size_t step) {
+          const auto [near_side, far_side] = std::minmax({std::abs(Float(start_depth, index + step) - Float(start_depth, index)),
+                                                         std::abs(Float(start_depth, index) - Float(start_depth, index - step))});
+          return far_side > (10.f * near_side) + 5e-7f;  // past the depth's own steps (2^-24)
+        };
+        if (Float(start_depth, index) < 1.f && (on_two_surfaces(1) || on_two_surfaces(WIDTH))) outline.push_back(index);
+      }
+    }
+    for (size_t index = 0; index < outline.size(); index += std::max<size_t>(outline.size() / 1000, 1)) sample_sets[2].pixels.push_back(outline[index]);
+    constexpr double SECTOR = (1.0 / 128) + 1e-4;
+    // Whether a picture is within one sector's share of the formula at 99% of each set's pixels.
+    const auto is_formula = [&](const std::vector<uint8_t>& picture, const char* label) {
+      bool holds = true;
+      for (const auto& [name, pixels] : sample_sets) {
+        double largest = 0;
+        size_t near_enough = 0;
+        for (const size_t index : pixels) {
+          const double difference =
+              std::abs(Float(picture, index) - vbao_reference::Occlusion(formula_input, static_cast<int>(index % WIDTH), static_cast<int>(index / WIDTH)));
+          largest = std::max(largest, difference);
+          if (difference <= SECTOR) ++near_enough;
+        }
+        std::printf("GT-VBAO, %s, against the formula in doubles, %s: largest difference %.4f, %zu of %zu within 1 / 128\n", label, name, largest,
+                    near_enough, pixels.size());
+        holds = holds && pixels.size() > 500 && near_enough * 100 >= pixels.size() * 99;
+      }
+      return holds;
+    };
+    CHECK(is_formula(occlusion, "the add-on's pass"));
+
+    const std::string shader_path = (std::filesystem::path(__FILE__).parent_path() / "../../src/games/ruse/ground_vbao.cs_5_0.hlsl").lexically_normal().string();
+    const std::vector<uint8_t> shader_file = ReadFile(shader_path);
+    REQUIRE(!shader_file.empty());
+    const D3D11_TEXTURE2D_DESC output_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_FLOAT,
+                                              .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+    ComPtr<ID3D11Texture2D> second_output;
+    ComPtr<ID3D11UnorderedAccessView> second_output_view;
+    ComPtr<ID3D11ShaderResourceView> start_depth_view;
+    REQUIRE(SUCCEEDED(devices.proxy->CreateTexture2D(&output_desc, nullptr, second_output.GetAddressOf()))
+            && SUCCEEDED(devices.proxy->CreateUnorderedAccessView(second_output.Get(), nullptr, second_output_view.GetAddressOf()))
+            && SUCCEEDED(devices.proxy->CreateShaderResourceView(state.depth.proxy.Get(), nullptr, start_depth_view.GetAddressOf())));
+    // The occlusion from the shader's source, with `from` in it replaced by `to`.
+    const auto second_build = [&](std::string_view from, std::string_view to) {
+      std::string source(shader_file.begin(), shader_file.end());
+      if (!from.empty()) {
+        const size_t at = source.find(from);
+        REQUIRE(at != std::string::npos && source.find(from, at + 1) == std::string::npos);
+        source.replace(at, from.size(), to);
+      }
+      ComPtr<ID3DBlob> code;
+      ComPtr<ID3DBlob> errors;
+      const HRESULT compiled = D3DCompile(source.data(), source.size(), shader_path.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0",
+                                          D3DCOMPILE_SKIP_OPTIMIZATION | D3DCOMPILE_IEEE_STRICTNESS, 0, code.GetAddressOf(), errors.GetAddressOf());
+      if (FAILED(compiled)) std::printf("%s\n", (errors != nullptr) ? static_cast<const char*>(errors->GetBufferPointer()) : "no message");
+      REQUIRE(SUCCEEDED(compiled));
+      ComPtr<ID3D11ComputeShader> shader;
+      REQUIRE(SUCCEEDED(devices.proxy->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, shader.GetAddressOf())));
+      auto* context = devices.context.Get();
+      const std::array<float, 4> unwritten = {-1.f, -1.f, -1.f, -1.f};
+      context->ClearUnorderedAccessViewFloat(second_output_view.Get(), unwritten.data());
+      context->CSSetShader(shader.Get(), nullptr, 0);
+      context->CSSetShaderResources(0, 1, start_depth_view.GetAddressOf());
+      context->CSSetUnorderedAccessViews(0, 1, second_output_view.GetAddressOf(), nullptr);
+      context->CSSetConstantBuffers(0, 1, rays.vbao_settings.GetAddressOf());
+      context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
+      ID3D11ShaderResourceView* no_view = nullptr;
+      ID3D11UnorderedAccessView* no_output = nullptr;
+      ID3D11Buffer* no_constants = nullptr;
+      context->CSSetShaderResources(0, 1, &no_view);
+      context->CSSetUnorderedAccessViews(0, 1, &no_output, nullptr);
+      context->CSSetConstantBuffers(0, 1, &no_constants);
+      return ReadProxy(devices, second_output.Get(), 4);
+    };
+    const std::vector<uint8_t> reference = second_build({}, {});
     double difference_sum = 0;
     double difference_most = 0;
     size_t within = 0;
@@ -1234,12 +1307,29 @@ int main(int argc, char** argv) {
       const double difference = std::abs(Float(occlusion, index) - Float(reference, index));
       difference_sum += difference;
       difference_most = std::max(difference_most, difference);
-      if (difference <= (1.0 / 128) + 1e-4) ++within;
+      if (difference <= SECTOR) ++within;
     }
     const size_t pixels = static_cast<size_t>(WIDTH) * HEIGHT;
-    std::printf("GT-VBAO against WARP: mean difference %.2e, largest %.4f, %zu of %zu within 1 / 128\n", difference_sum / pixels, difference_most, within,
-                pixels);
+    std::printf("GT-VBAO against its strict build: mean difference %.2e, largest %.4f, %zu of %zu within 1 / 128\n", difference_sum / pixels, difference_most,
+                within, pixels);
     CHECK(within * 100 >= pixels * 99);
+    CHECK(is_formula(reference, "the strict build"));
+    CHECK(!is_formula(second_build("normalize(sample_position) * range.y", "normalize(sample_position) * 0.f"), "CONTROL no thickness"));
+    CHECK(!is_formula(second_build("side <= 1; side += 2", "side <= 0; side += 2"), "CONTROL one side of each slice"));
+    CHECK(!is_formula(second_build("SLICES = 4u", "SLICES = 3u"), "CONTROL three slices"));
+    CHECK(!is_formula(second_build("abs(right.z - position.z) < abs(position.z - left.z)", "abs(right.z - position.z) > abs(position.z - left.z)"),
+                      "CONTROL the farther neighbour's normal"));
+
+    // The Exact Depth Samples row: the same formula with its samples' depths between the pixels.
+    rays.vbao_exact = 1.f;
+    host->BeginScene();
+    REQUIRE(ruse::ray_tracing::ShadeGround(&command_list));
+    host->EndScene();
+    read_settings();
+    CHECK(formula_input.settings[29] == 1.f);
+    CHECK(is_formula(ReadHost(host, rays.occlusion.host_surface.Get(), 4), "Exact Depth Samples"));
+    CHECK(!is_formula(second_build("options.y != 0.f", "options.y > 1.f"), "CONTROL Exact Depth Samples left out"));
+    rays.vbao_exact = 0.f;
 
     // The game's swap chain ending (a D3D9 Reset: addon.cpp's destroy_swapchain): the bridge's and the rays' objects go,
     // and after the next frame's camera pass and mask copy ShadeGround makes them again (the same size here: the same
