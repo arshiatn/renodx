@@ -12,7 +12,6 @@
 #include <array>
 #include <bit>
 #include <bitset>
-#include <climits>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -100,6 +99,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
   constexpr uint32_t OPERAND_TEMP = 0, OPERAND_INPUT = 1, OPERAND_INDEXABLE_TEMP = 3, OPERAND_RESOURCE = 7, OPERAND_CONSTANT_BUFFER = 8;
   constexpr uint32_t VALUE_POSITION = 1;
   constexpr uint32_t TEXTURE_2D = 3;
+  constexpr uint32_t INTERPOLATION_CONSTANT = 1;
   constexpr uint32_t MAX_TEMPS = 4096;
   constexpr size_t MAX_READS = 256;
   constexpr uint32_t ALPHA = 3;
@@ -120,12 +120,16 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
   // Most shaders have no discard: nothing to follow.
   bool discards = false;
   std::bitset<D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT> flat;  // the slots of 2D textures: no other is a mask
+  uint64_t place_registers = 0;  // the inputs that say where the pixel is, not where on the surface: its position, what a triangle has once
   for (size_t at = 2; at < tokens.size() && !discards;) {
     const size_t length = dxbc::Length(tokens, at);
     if (length == 0) return {.coverage = Coverage::LEFT_OUT};
     discards = (tokens[at] & 0x7FF) == dxbc::OP_DISCARD;
     if ((tokens[at] & 0x7FF) == dxbc::OP_DCL_RESOURCE && ((tokens[at] >> 11) & 0x1F) == TEXTURE_2D && length > 2 && tokens[at + 2] < flat.size()) {
       flat.set(tokens[at + 2]);
+    }
+    if ((tokens[at] & 0x7FF) == dxbc::OP_DCL_INPUT_PS && ((tokens[at] >> 11) & 0xF) == INTERPOLATION_CONSTANT && length > 2) {
+      place_registers |= 1ull << (tokens[at + 2] & 63);
     }
     at += length;
   }
@@ -180,6 +184,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
     uint64_t inputs = 0;           // the input registers it depends on
     uint64_t scaled_by = 0;        // those of them a texture's value was multiplied by
     bool constants = false;        // whether it depends on a constant buffer
+    bool projected = false;        // or on an input divided by its own w: a place on the screen
     std::bitset<MAX_READS> masks;  // the texture reads (`reads`) it depends on
     std::bitset<MAX_READS> fades;  // those of them met by a changing threshold
     std::bitset<MAX_READS> effects;  // and those by one its vertices carry, on every path
@@ -194,11 +199,10 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
   std::map<std::pair<size_t, uint32_t>, size_t> read_places;
   std::vector<Read> reads;
 
-  uint64_t position_registers = 0;
   dxbc::SignatureElement position;
   dxbc::FindSignatureElement(code, program, "ISGN", [&](const dxbc::SignatureElement& element, uint32_t found) {
     if (element.system_value == VALUE_POSITION) {
-      position_registers |= 1ull << (found & 63);
+      place_registers |= 1ull << (found & 63);
     }
     return false;
   }, &position);
@@ -234,6 +238,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
     joined.inputs |= right.inputs;
     joined.scaled_by |= right.scaled_by;
     joined.constants = left.constants || right.constants;
+    joined.projected = left.projected || right.projected;
     joined.masks |= right.masks;
     joined.fades |= right.fades;
     joined.effects |= right.effects;
@@ -286,7 +291,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
     for (const auto& [texture, threshold] : {std::pair{&left, &right}, std::pair{&right, &left}}) {
       if (texture->masks.any() && threshold->masks.none() && (threshold->constants || (threshold->inputs & ~texture->scaled_by) != 0)) {
         value.fades |= texture->masks;
-        if ((threshold->inputs & ~texture->inputs & ~position_registers) != 0) {
+        if ((threshold->inputs & ~texture->inputs & ~place_registers) != 0) {
           value.effects |= texture->masks;
         }
       }
@@ -300,7 +305,7 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
     if (left.affine.Moving() != right.affine.Moving() && !value.affine.known) {
       const Value& base = left.affine.Moving() ? left : right;
       const Value& shift = left.affine.Moving() ? right : left;
-      if (shift.masks.any() || (shift.inputs & ~(1ull << ((base.affine.inputs[0] / 4) & 63))) != 0) {
+      if (shift.masks.any() || (joining != 0 && (shift.inputs & ~(1ull << ((base.affine.inputs[0] / 4) & 63))) != 0)) {
         value.affine = base.affine;
       }
     }
@@ -496,9 +501,9 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
       const bool sampled = opcode == dxbc::OP_SAMPLE || opcode == dxbc::OP_SAMPLE_L || opcode == dxbc::OP_SAMPLE_D || opcode == dxbc::OP_SAMPLE_B;
       if (resource != sources.end() && sampled && !resource->relative && resource->index[0] < flat.size() && flat[resource->index[0]]) {
         const std::array<Value, 2> uv = {read(sources[0], 0), read(sources[0], 1)};
-        // At the pixel's place (a dither's noise) or at one place: no mask.
+        // At the pixel's place (a dither's noise, a depth) or at one place: no mask.
         const uint64_t uv_inputs = uv[0].inputs | uv[1].inputs;
-        if ((uv_inputs & ~position_registers) != 0) {
+        if ((uv_inputs & ~place_registers) != 0 && !uv[0].projected && !uv[1].projected) {
           for (uint32_t component = 0; component < 4; ++component) {
             const uint32_t channel = (resource->select >> (2 * component)) & 3;
             const auto [place, added] = read_places.try_emplace({at, channel}, reads.size());
@@ -533,6 +538,8 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
           value = read(sources[0], component);
         } else if (opcode == dxbc::OP_DIV && first.Moving() && second.Constant()) {
           value.affine = affine_product(first, {.known = true, .offset = express(Operation::DIVIDE, ONE, second.offset)});
+        } else if (opcode == dxbc::OP_DIV && first.Moving() && second.Moving()) {
+          value.projected = value.projected || first.inputs[0] / 4 == second.inputs[0] / 4;
         } else if (opcode == dxbc::OP_ADD && sources.size() == 2) {
           value = sum(read(sources[0], component), read(sources[1], component));
         } else if (opcode == dxbc::OP_MUL && sources.size() == 2) {
@@ -584,9 +591,16 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
 
   // The mask among the reads that cut: an alpha first, then the lowest slot (NVIDIA's: the first texture's alpha). A dissolve's or a
   // see-through hole's noise is none: alpha is never taken for one (a cut-off in a register or a vertex's own).
+  // [OURS: nor is a texture laid over the world, read at two components of a place that are not neighbours (x and z: a campaign map's
+  // shroud): NVIDIA's masks are at texture coordinates.]
+  const auto over_world = [](const Read& read) {
+    const std::array<const Affine*, 2> axes = {&read.uv[0].affine, &read.uv[1].affine};
+    return std::ranges::all_of(axes, [](const Affine* axis) { return axis->Moving() && axis->inputs[1] < 0; })
+           && axes[0]->inputs[0] / 4 == axes[1]->inputs[0] / 4 && axes[1]->inputs[0] - axes[0]->inputs[0] == 2 && axes[0]->inputs[0] % 4 == 0;
+  };
   std::vector<const Read*> masks;
   for (size_t index = 0; index < reads.size(); ++index) {
-    if (cut_by[index] && (reads[index].channel == ALPHA || !cut_by_fades[index])) {
+    if (cut_by[index] && (reads[index].channel == ALPHA || !cut_by_fades[index]) && !over_world(reads[index])) {
       masks.push_back(&reads[index]);
     }
   }
@@ -596,23 +610,27 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
   std::ranges::stable_sort(masks, {}, [](const Read* mask) { return std::pair{mask->channel != ALPHA, mask->slot}; });
   for (const Read* mask : masks) {
     // The two components both are made of, next to each other in one register.
-    int lowest = INT_MAX;
-    int highest = -1;
+    // [OURS: a component of another register is an offset its vertices carry (the damage of a sail as its place in the mask's texture):
+    // left out of the matrix, which has no room for a third input.]
+    if (!mask->uv[0].affine.known || !mask->uv[1].affine.known) continue;
+    std::map<int, uint32_t> used;  // by register: its components
     for (const Value& axis : mask->uv) {
       for (const int input : axis.affine.inputs) {
-        if (input < 0) continue;
-        lowest = std::min(lowest, input);
-        highest = std::max(highest, input);
+        if (input >= 0) {
+          used[input / 4] |= 1u << (input % 4);
+        }
       }
     }
-    if (lowest == highest) {
-      lowest &= ~1;
-    }
-    const auto uv_register = static_cast<uint32_t>(lowest / 4);
-    if (!mask->uv[0].affine.known || !mask->uv[1].affine.known || highest < 0 || highest > lowest + 1 || lowest % 4 == 3) continue;
+    const bool one_register = used.size() == 1;
+    const auto pairs = std::ranges::count_if(used, [&](const auto& components) { return one_register || std::popcount(components.second) == 2; });
+    if (pairs != 1 || std::ranges::any_of(used, [](const auto& components) { return std::popcount(components.second) > 2; })) continue;
+    const auto& [uv_register, components] = *std::ranges::find_if(used, [&](const auto& found) { return one_register || std::popcount(found.second) == 2; });
+    const int first_component = (std::popcount(components) == 1) ? (std::countr_zero(components) & ~1) : std::countr_zero(components);
+    if (((components >> first_component) & ~3u) != 0) continue;
+    const int lowest = (uv_register * 4) + first_component;
     dxbc::SignatureElement element;
     if (!dxbc::FindSignatureElement(code, program, "ISGN", [&](const dxbc::SignatureElement& candidate, uint32_t at) {
-          return at == uv_register && ((candidate.mask >> (lowest % 4)) & 3) == 3;
+          return at == static_cast<uint32_t>(uv_register) && ((candidate.mask >> first_component) & 3) == 3;
         }, &element)) {
       continue;
     }
@@ -622,12 +640,16 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
         .mask_channel = mask->channel,
         .uv_semantic = std::string(element.name),
         .uv_index = element.index,
-        .uv_component = static_cast<UINT>(lowest % 4) - static_cast<UINT>(std::countr_zero(element.mask)),
+        .uv_component = static_cast<UINT>(first_component - std::countr_zero(element.mask)),
     };
     std::array<uint32_t, 6> matrix = {};
     for (size_t axis = 0; axis < 2; ++axis) {
       const Affine& affine = mask->uv[axis].affine;
-      for (size_t term = 0; term < 2 && affine.inputs[term] >= 0; ++term) matrix[(axis * 3) + (affine.inputs[term] - lowest)] = affine.factors[term];
+      for (size_t term = 0; term < 2 && affine.inputs[term] >= 0; ++term) {
+        if (affine.inputs[term] / 4 == uv_register) {
+          matrix[(axis * 3) + (affine.inputs[term] - lowest)] = affine.factors[term];
+        }
+      }
       matrix[(axis * 3) + 2] = affine.offset;
     }
     if (matrix == std::array<uint32_t, 6>{ONE, ZERO, ZERO, ZERO, ONE, ZERO}) return found;

@@ -25,5 +25,5 @@ if ($CompileOnly) { return }
 $arguments = @($root)
 if ($DumpFolder -ne '') { $arguments += @($DumpFolder, $Table) }
 if ($Cards -ne '') { $arguments += @('--cards', $Cards) }
-Invoke-OnCard -Exe (Join-Path $build 'scene_coverage.exe') -Arguments $arguments -Minutes 1 -VramGb 1 -RamGb 1 -NoLock:$NoLock
+Invoke-OnCard -Exe (Join-Path $build 'scene_coverage.exe') -Arguments $arguments -Minutes $(if ($Cards -ne '') { 4 } else { 1 }) -VramGb 1 -RamGb 1 -NoLock:$NoLock
 if ($LASTEXITCODE -ne 0) { throw 'Scene coverage test failed' }

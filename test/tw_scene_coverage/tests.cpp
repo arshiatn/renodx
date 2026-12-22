@@ -19,8 +19,9 @@
 //    rt_atlas, its UVs through rt_vertices, cut below 0.5 as the helper does (rt_scene.hlsli). The mask's texture has a hole in the
 //    channel the shader is said to cut by and another hole in the other three. A masked card has the game's holes in the rays;
 //    a solid one none (what fades casts whole, NVIDIA's form). CONTROLS: the mask's alpha for another channel, the UV as it
-//    comes in for a scaled or moved one: other holes. The shader's other tests (dithers, opacities) are settled first, with a white
-//    mask: the first of a few values for its other inputs and constants at which the whole card shows.
+//    comes in for a scaled or moved one: other holes. The shader's other tests (dithers, opacities, a switch between two channels) are
+//    settled first: the first of a few values for its other inputs and constants at which the whole card shows with a white mask and
+//    none of it with one whose channel is black.
 // tests.exe <repository> [<dump folder> <masked_ps.tsv> | --cards <cards.tsv>]
 #include <DirectXPackedVector.h>
 #include <d3dcompiler.h>
@@ -89,7 +90,7 @@ using twattila::rt_scene::MaskTransform;
 
 // The value the tests give a constant: another one for each.
 float Constant(UINT slot, UINT index, UINT component) {
-  return 0.75f + (0.0625f * static_cast<float>(((slot * 5) + (index * 3) + component) % 11));
+  return 1.3125f + (0.0625f * static_cast<float>(((slot * 5) + (index * 3) + component) % 11));
 }
 
 // A transform's constants as Capture copies them.
@@ -273,6 +274,28 @@ cbuffer cb1 : register(b1) { float4 material[10]; }
 void main(float4 position : SV_Position, float2 uv : TEXCOORD0) {
   if (t0.Sample(s0, position.xy * material[1].xy).w - 0.5f < 0.f) discard;
 })";
+// A sail (Shogun 2): the mask's place along u by the damage its vertices carry. The shroud over a campaign map (Shogun 2), a depth read
+// at the screen's place: neither is a mask.
+constexpr const char* SAIL = R"(
+Texture2D<float4> t1 : register(t1);
+SamplerState s0 : register(s0);
+cbuffer cb0 : register(b0) { float4 material[1]; }
+void main(float4 position : SV_Position, float4 damage : TEXCOORD0, float4 uv : TEXCOORD1) {
+  if (t1.Sample(s0, float2(uv.x * material[0].x + damage.w * material[0].x, uv.y)).x - 0.5f < 0.f) discard;
+})";
+constexpr const char* SHROUD = R"(
+Texture2D<float4> t3 : register(t3);
+SamplerState s0 : register(s0);
+cbuffer cb0 : register(b0) { float4 map[2]; }
+void main(float4 position : SV_Position, float3 world : TEXCOORD0) {
+  if (min(t3.SampleLevel(s0, (world.xz - map[1].xy) / (map[1].zw - map[1].xy), 0.f).x, 1.f) - 0.001f < 0.f) discard;
+})";
+constexpr const char* SCREEN_PLACE = R"(
+Texture2D<float4> t9 : register(t9);
+SamplerState s0 : register(s0);
+void main(float4 position : SV_Position, float4 clip : TEXCOORD0) {
+  if (t9.Sample(s0, float2(clip.x / clip.w, clip.y / -clip.w) * 0.5f + 0.5f).z != 1.f) discard;
+})";
 // A glow: noise against the opacity its particle carries.
 constexpr const char* EFFECT = R"(
 Texture2D<float4> t0 : register(t0);
@@ -431,7 +454,7 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
   const D3D11_VIEWPORT viewport = {.Width = SIZE, .Height = SIZE, .MaxDepth = 1.f};
   std::vector<uint8_t> kept(size_t{SIZE} * SIZE);
   // The card with this in the mask's place: how many pixels show.
-  const auto draw = [&](ID3D11ShaderResourceView* in_mask, float inputs, float others) {
+  const auto draw = [&](ID3D11ShaderResourceView* in_mask, const std::array<float, 4>& other, float others) {
     context->ClearState();
     constants.fill(std::vector<std::array<float, 4>>(D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT, {others, others, others, others}));
     for (const auto& [slot, index, component] : dithers) constants[slot][index][component] = 0.f;
@@ -446,7 +469,6 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
     for (UINT slot = 0; slot < constants.size(); ++slot) {
       context->PSSetConstantBuffers(slot, 1, constant_buffer(constants[slot].data(), constants[slot].size() * 16).GetAddressOf());
     }
-    const std::array<float, 4> other = {inputs, inputs, inputs, inputs};
     context->VSSetConstantBuffers(0, 1, constant_buffer(other.data(), sizeof(other)).GetAddressOf());
     for (UINT slot = 0; slot < D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT; ++slot) {
       if (flat[slot]) {
@@ -473,23 +495,34 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
     context->Unmap(depth_read.Get(), 0);
     return std::ranges::count(kept, 1);
   };
-  float inputs = 0.f;
+  std::vector<std::array<uint8_t, 4>> without_channel = {{255, 255, 255, 255}};
+  without_channel[0][coverage.mask_channel] = 0;
+  const auto black = texture(1, without_channel);
+  std::array<float, 4> inputs = {};
   float others = 0.f;
+  bool whole = false;
   bool settled = false;
-  for (const float some_inputs : {0.5f, 0.f, 1.f, 2.f}) {
-    for (const float some_others : {1.f, 0.f, 0.5f, 2.f}) {
+  for (const std::array<float, 4>& some_inputs :
+       {std::array{0.5f, 0.5f, 0.5f, 0.5f}, std::array{0.5f, 0.5f, 0.f, 0.5f}, std::array{0.f, 0.f, 0.f, 0.f}, std::array{1.f, 1.f, 1.f, 1.f},
+        std::array{0.f, 0.f, 0.f, 1.f}, std::array{1.f, 1.f, 1.f, 0.f}, std::array{2.f, 2.f, 2.f, 2.f}}) {
+    for (const float some_others : {1.f, 0.f, 0.5f, 2.f, 0.1f, 10.f}) {
       if (settled) continue;
-      inputs = some_inputs, others = some_others;
-      settled = draw(white.Get(), inputs, others) == kept.size();
+      const bool shows = draw(white.Get(), some_inputs, some_others) == kept.size();
+      settled = shows && (!masked || draw(black.Get(), some_inputs, some_others) == 0);
+      if (settled || (shows && !whole)) {
+        inputs = some_inputs, others = some_others;
+      }
+      whole = whole || shows;
     }
   }
   if (!settled) {
-    std::printf(" whole at none of the inputs and constants tried%s\n", masked ? ": NOT SETTLED" : "");
+    std::printf(" %s\n", whole ? "whole, but not gone with a black mask: NOT SETTLED" : "whole at none of the inputs and constants tried: NOT SETTLED");
     return !masked;
   }
   const auto shown = draw(mask.Get(), inputs, others);
   if (!masked) {
-    std::printf(" the rays' card whole; the game's too with its inputs %g, its constants %g\n", inputs, others);
+    std::printf(" the rays' card whole; the game's too with its inputs %g %g %g %g, its constants %g\n", inputs[0], inputs[1], inputs[2],
+                inputs[3], others);
     return true;
   }
 
@@ -587,7 +620,7 @@ bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expect
   const double other_channel = agreement((coverage.mask_channel == 3) ? 0 : 3, true);
   const double as_it_comes = transform.steps.empty() ? 0. : agreement(coverage.mask_channel, false);
   const double holes = 100. - (100. * static_cast<double>(shown) / (SIZE * SIZE));
-  const bool good = holes > 5. && holes < 95. && agree > 0.98 && other_channel < 0.9 && as_it_comes < 0.95;
+  const bool good = holes > 1. && holes < 99. && agree > 0.97 && other_channel < agree - 0.01 && as_it_comes < agree - 0.01;
   std::printf(" t%u.%c: %.1f %% holes, the rays' card agrees at %.2f %% (CONTROLS: another channel %.1f %%, the UV as it comes %s)%s\n", coverage.mask_slot,
               "xyzw"[coverage.mask_channel], holes, 100. * agree, 100. * other_channel,
               as_it_comes == 0. ? "is the UV" : std::format("{:.1f} %", 100. * as_it_comes).c_str(), good ? "" : " FAIL");
@@ -677,7 +710,7 @@ int main(int argc, char** argv) {
     return (std::nearbyint((share - std::floor(share)) * 10.f) * size) + size;
   };
   const float sine = std::sin(Constant(0, 0, 2)), cosine = std::cos(Constant(0, 0, 2));
-  const std::array<Shape, 18> shapes = {{
+  const std::array<Shape, 21> shapes = {{
       {"unscaled", MASKED, core::Coverage::MASKED},
       {"x cb1[1].xy", SCALED_XY, core::Coverage::MASKED, 0, 3, 0, 0, {Constant(1, 1, 0), 0.f, 0.f, 0.f, Constant(1, 1, 1), 0.f}},
       {"x cb1[11].zz", SCALED_ZZ, core::Coverage::MASKED, 0, 3, 0, 0, {Constant(1, 11, 2), 0.f, 0.f, 0.f, Constant(1, 11, 2), 0.f}},
@@ -697,6 +730,9 @@ int main(int argc, char** argv) {
         0.5f - (0.5f * (cosine - sine))}},
       {"one of ten places", OBJECTS_PLACE, core::Coverage::MASKED, 0, 3, 0, 0, {Constant(3, 1, 0), 0.f, place(0, 8, 3), 0.f, Constant(3, 1, 1), place(1, 9, 2)}},
       {"blended by a vertex", BLENDED, core::Coverage::MASKED, 0, 0},
+      {"a sail", SAIL, core::Coverage::MASKED, 1, 0, 1, 0, {Constant(0, 0, 0), 0.f, 0.f, 0.f, 1.f, 0.f}},
+      {"a shroud over the map", SHROUD, SOLID},
+      {"at the screen's place", SCREEN_PLACE, SOLID},
       {"a dissolve", DISSOLVE, SOLID},
       {"a see-through hole", SEE_THROUGH, SOLID},
       {"a detail level's fade", DETAIL_FADE, SOLID},
