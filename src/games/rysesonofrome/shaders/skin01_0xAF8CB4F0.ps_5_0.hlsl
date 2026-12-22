@@ -75,8 +75,11 @@ void main(
   float3 drawn = color * color + 0.0001f;
   drawn /= dot(drawn, 1.f);
 
+  // The frame's random numbers: one row a point, the last the coin's. (The point's own row with only its top bit turned is
+  // not free of the point's radius in every second frame.)
+  uint random_row = uint(SI.ssao_frame) * (RANDOM_POINT_COUNT + 1u);
   SkinSurface disc = surface;
-  if (SKIN_BOTH_DISCS && Random(uint3(surface.pixel, uint(SI.ssao_frame) | 0x80000000u)).x <= 0.5f) {
+  if (SKIN_BOTH_DISCS && Random(uint3(surface.pixel, random_row + RANDOM_POINT_COUNT)).x <= 0.5f) {
     // Faces the camera. The surface's normal stays: a point's surface is still held against the skin's own plane.
     disc.tangent = float3(1.f, 0.f, 0.f);
     disc.bitangent = float3(0.f, 1.f, 0.f);
@@ -95,7 +98,7 @@ void main(
     if (SKIN_RANDOM_POINTS) {
       // The colour whose curve gives the radius at random, the density the mean of the three by the same shares. The radius
       // held off the curve's ends, where log rounds to 0 or infinity (3e-5 of the light lies past 30 d).
-      float3 random = Random(uint3(surface.pixel, uint(SI.ssao_frame) * RANDOM_POINT_COUNT + i));
+      float3 random = Random(uint3(surface.pixel, random_row + i));
       radius = clamp(CurveRadius(1.f - random.x), 0.001f, 30.f)
                * ((random.z < drawn.r) ? scatter.r : (random.z < drawn.r + drawn.g) ? scatter.g : scatter.b);
       sincos(6.28318531f * random.y, offset.y, offset.x);
@@ -117,7 +120,7 @@ void main(
       // plane only happens to cross another surface (the nose from the cheek) it would draw a bright line.]
       float half_gap = TakeSkinPoint(surface, 0.5f * offset).depth_gap;
       distance = length(float2(0.5f * radius, half_gap)) + length(float2(0.5f * radius, taken.depth_gap - half_gap));
-    } else if (SKIN_BOTH_DISCS) {
+    } else if (SKIN_RANDOM_POINTS) {
       distance = radius;
     } else {
       distance = length(float2(radius, taken.depth_gap));

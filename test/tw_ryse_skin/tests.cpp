@@ -14,13 +14,14 @@
 //   width    the contrast 256 frames of random points leave in waves of 5 scatter distances of red: within 5 % of the exact
 //            curve's for each colour, kinds 0 and 1, with the shader's number of points and with 26;
 //   tilted   the spread on a surface tilted by 60 degrees within 5 % of the facing one's; the same with a dot of 3 x 3 pixels;
-//            random points too, 256 frames. NVIDIA's form can not hold it (half its discs face the camera): it fails, marked;
+//            random points too, 256 frames. The test key's points (NVIDIA's sample, every second disc faces the camera): within
+//            5 % of 1 + tan^2 / 4 = 1.75 times the facing one's, what the sample's own rays give on a plane;
 //   ball     a ball of 15 and of 85 mm lit from the side: nearer the exact curve than the game's blur, fixed set;
 //   warm     the most red has over blue in the dark beside a hard light edge: within 15 % of the game's, strength 0.3 and 0.6;
 // Random points in flat and edge: the mean of 256 frames, over the picture and over the 8 pixels beside the edge, the same
 // limits (ATN's decision of 2026-12-22, asked after the first data: one random point a pixel can not hold them in every pixel of
 // one frame, each point's colours weigh differently and Ray Reconstruction has to clean that). One frame: information.
-// "random": NVIDIA's form (skin_curve 2). "random on the surface": the test key's (3), its discs never turned to the camera.
+// "random": NVIDIA's form (skin_curve 2), on the surface's disc. "random, RTXCR's coin": the test key's (3), NVIDIA's sample.
 // Controls: planted faults in the shader's text, each over its bar.
 // Arguments: the repository, the folder with the game's 0x<hash>.ps_5_0.cso, then optionally a folder for the pictures of a
 // made head (raw RGB float, before and after), --time (both forms' passes on a full screen of skin at 4K) --ball (how
@@ -64,17 +65,10 @@ using Float3 = std::array<float, 3>;
 using Float4 = std::array<float, 4>;
 
 int failures = 0;
-int waiting = 0;  // of them
 
 void Judge(bool good, const std::string& line) {
   std::printf("%s  %s\n", good ? "ok  " : "FAIL", line.c_str());
   if (!good) ++failures;
-}
-
-// A bar whose failure is known and waits for ATN (the header's).
-void JudgeWaiting(bool good, const std::string& line, const char* reason) {
-  Judge(good, (good ? line : std::format("{}  (WAITS: {})", line, reason)));
-  if (!good) ++waiting;
 }
 
 void Need(HRESULT result, const char* what) {
@@ -369,11 +363,12 @@ class Stage {
 
 constexpr float FIXED_POINTS = 1.f;
 constexpr float RANDOM_POINTS = 2.f;
-constexpr float SURFACE_POINTS = 3.f;
+constexpr float COIN_POINTS = 3.f;
+constexpr float COIN_SPREAD = 1.75f;  // on a surface tilted by 60 degrees, mean square over the facing one's
 
 const char* PointsName(float mode) {
   if (mode == FIXED_POINTS) return "fixed";
-  return (mode == RANDOM_POINTS) ? "random" : "random on the surface";
+  return (mode == RANDOM_POINTS) ? "random" : "random, RTXCR's coin";
 }
 
 Picture Draw(const Scene& scene, const Passes& passes, float skin_curve = FIXED_POINTS) {
@@ -765,7 +760,7 @@ BallError JudgeBall(const Ball& ball, const Picture& picture) {
 }
 
 // How far random points' spread on a surface tilted by 60 degrees is off the facing one's: a dot of 9 x 9 pixels at 4 pixels a
-// scatter distance, its own spread taken off.
+// scatter distance, its own spread taken off. RTXCR's coin: off COIN_SPREAD times the facing one's.
 float RandomTiltError(const Passes& passes, float mode, float across, float down) {
   const auto spread = [&](float degrees) {
     const Scene scene = Dot(640, 360, 0, FULL, DistanceFor(0, FULL, 360, 4.f), degrees, across, down, 4);
@@ -776,7 +771,11 @@ float RandomTiltError(const Passes& passes, float mode, float across, float down
     for (size_t colour = 0; colour < 3; ++colour) result[colour] -= own[colour];
     return result;
   };
-  return WorstRatio(spread(60.f), spread(0.f));
+  Float3 expected = spread(0.f);
+  if (mode == COIN_POINTS) {
+    for (float& colour : expected) colour *= COIN_SPREAD;
+  }
+  return WorstRatio(spread(60.f), expected);
 }
 
 // One frame of random points on evenly lit skin: how far each colour and the brightness stray, root mean square.
@@ -924,7 +923,7 @@ void HeadPictures(const std::filesystem::path& folder, const Passes& game, const
     return Pixel{.metres = place[2], .mark = MarkOf(0, 0.6f), .colour = root, .light = {lit[0] * root[0], lit[1] * root[1], lit[2] * root[2]}};
   });
   for (const auto& [name, passes, mode] : {std::tuple{"game", &game, FIXED_POINTS}, std::tuple{"curve", &ours, FIXED_POINTS},
-                                           std::tuple{"curve_random", &ours, RANDOM_POINTS}, std::tuple{"curve_surface", &ours, SURFACE_POINTS}}) {
+                                           std::tuple{"curve_random", &ours, RANDOM_POINTS}, std::tuple{"curve_coin", &ours, COIN_POINTS}}) {
     // Random points: 256 frames' mean, what Ray Reconstruction works toward.
     const Picture picture = ((mode == FIXED_POINTS) ? Draw(scene, *passes) : RandomMean(scene, *passes, mode));
     std::vector<Float3> shown = others;
@@ -1001,7 +1000,7 @@ void TimePasses(const Passes& game, const Passes& ours) {
   std::map<std::string, std::vector<double>> times;
   for (uint32_t round = 0; round < 40; ++round) {
     for (const auto& [name, passes, mode] : {std::tuple{"game", &game, FIXED_POINTS}, std::tuple{"curve, fixed", &ours, FIXED_POINTS},
-                                             std::tuple{"curve, random", &ours, RANDOM_POINTS}, std::tuple{"curve, random on the surface", &ours, SURFACE_POINTS}}) {
+                                             std::tuple{"curve, random", &ours, RANDOM_POINTS}, std::tuple{"curve, random, RTXCR's coin", &ours, COIN_POINTS}}) {
       context->Begin(disjoint.Get());
       context->End(begin.Get());
       stage.Draw(*passes, mode, round);
@@ -1065,18 +1064,18 @@ int main(int argc, char** argv) {
         const float theirs = BallSpread(game, FIXED_POINTS, radius, strength);
         const float fixed = BallSpread(ours, FIXED_POINTS, radius, strength);
         const float random = BallSpread(ours, RANDOM_POINTS, radius, strength);
-        const float surface = BallSpread(ours, SURFACE_POINTS, radius, strength);
-        std::printf("ball (%s), strength %.2f, red: the game %.2f mm, fixed x %.2f, random x %.2f, random on the surface x %.2f\n", name, strength, theirs,
-                    fixed / theirs, random / theirs, surface / theirs);
+        const float coin = BallSpread(ours, COIN_POINTS, radius, strength);
+        std::printf("ball (%s), strength %.2f, red: the game %.2f mm, fixed x %.2f, random x %.2f, RTXCR's coin x %.2f\n", name, strength, theirs,
+                    fixed / theirs, random / theirs, coin / theirs);
       }
     }
     return 0;
   }
   if (option == "--arms") {
-    // Between the two: NVIDIA's coin, the curve at the real distance.
+    // [OURS]: the curve at the real distance.
     const Passes real_distance = compile({"      distance = radius;\n", "      distance = length(float2(radius, taken.depth_gap));\n"});
-    for (const auto& [name, passes, mode] : {std::tuple{"NVIDIA's form", &ours, RANDOM_POINTS}, std::tuple{"NVIDIA's discs, the real distance", &real_distance, RANDOM_POINTS},
-                                             std::tuple{"always the surface's disc", &ours, SURFACE_POINTS}}) {
+    for (const auto& [name, passes, mode] : {std::tuple{"NVIDIA's form", &ours, RANDOM_POINTS}, std::tuple{"the same, the real distance", &real_distance, RANDOM_POINTS},
+                                             std::tuple{"RTXCR's coin (tilted: off 1.75)", &ours, COIN_POINTS}}) {
       std::printf("%s\n", name);
       for (const float radius : {0.085f, 0.015f, 0.009f}) {
         for (const float strength : {0.3f, 0.6f, FULL}) {
@@ -1166,7 +1165,7 @@ int main(int argc, char** argv) {
     std::printf("      information: past 2 d in the dark, most %.2f %% of the light from the exact curve; without the bell %.2f %%\n", 100.f * dark, 100.f * dots);
   }
 
-  for (const float mode : {FIXED_POINTS, RANDOM_POINTS, SURFACE_POINTS}) {
+  for (const float mode : {FIXED_POINTS, RANDOM_POINTS, COIN_POINTS}) {
     const char* points = PointsName(mode);
     const auto judge = [&](bool good, const std::string& line) {
       if (mode == FIXED_POINTS) {
@@ -1222,7 +1221,7 @@ int main(int argc, char** argv) {
       return sum / static_cast<double>(picture.texels.size() * 3);
     };
     const Passes many = compile({"RANDOM_POINT_COUNT = 1u", "RANDOM_POINT_COUNT = 26u"});
-    for (const auto& [name, passes, mode] : {std::tuple{"1 point", &ours, RANDOM_POINTS}, std::tuple{"26 points", &many, RANDOM_POINTS}, std::tuple{"1 point", &ours, SURFACE_POINTS}}) {
+    for (const auto& [name, passes, mode] : {std::tuple{"1 point", &ours, RANDOM_POINTS}, std::tuple{"26 points", &many, RANDOM_POINTS}, std::tuple{"1 point", &ours, COIN_POINTS}}) {
       const double error = difference(RandomMean(scene, *passes, mode));  // not a number where one frame's pixel was none
       Judge(error <= 0.01, std::format("mean, {}, {}: 256 frames against the fixed set: {:.3f} % of the light (one frame's noise {:.2f} %)", PointsName(mode), name,
                                        100.0 * error, 100.0 * difference(Draw(scene, *passes, mode))));
@@ -1231,15 +1230,11 @@ int main(int argc, char** argv) {
         Judge(width <= 0.05f, std::format("width, {}, {}: kind {}: worst {:.2f} %", PointsName(mode), name, kind, 100.f * width));
       }
     }
-    for (const float mode : {RANDOM_POINTS, SURFACE_POINTS}) {
+    for (const float mode : {RANDOM_POINTS, COIN_POINTS}) {
       for (const auto& [name, down] : {std::pair{"down", 1.f}, std::pair{"diagonal", std::sqrt(0.5f)}}) {
         const float error = RandomTiltError(ours, mode, std::sqrt(1.f - (down * down)), down);
-        const std::string line = std::format("tilted {}, {}, 256 frames: mean square spread {:.2f} % off the facing one's", name, PointsName(mode), 100.f * error);
-        if (mode == RANDOM_POINTS) {
-          JudgeWaiting(error <= 0.05f, line, "NVIDIA's form, by its design; ATN decides");
-        } else {
-          Judge(error <= 0.05f, line);
-        }
+        Judge(error <= 0.05f, std::format("tilted {}, {}, 256 frames: mean square spread {:.2f} % off {:.2f} times the facing one's", name, PointsName(mode), 100.f * error,
+                                          (mode == COIN_POINTS) ? COIN_SPREAD : 1.f));
       }
     }
   }
@@ -1317,6 +1312,8 @@ int main(int argc, char** argv) {
     Judge(one_width > 0.05f, std::format("fault, one random point over its own weight: {:.1f} %", 100.f * one_width));
     const float dropped = RandomEdge(compile({OVER_COUNT, "light /= float(RANDOM_POINT_COUNT);"}), RANDOM_POINTS, 0.f, 0.f, false);
     Judge(dropped < 0.99f, std::format("fault, what the random points miss dropped (NVIDIA's sample): {:.4f} beside not-skin", dropped));
+    const float tied = RandomTiltError(compile({"random_row + RANDOM_POINT_COUNT)", "random_row)"}), COIN_POINTS, 0.f, 1.f);
+    Judge(tied > 0.05f, std::format("fault, the coin tied to the point's radius: {:.1f} % off {:.2f} times the facing one's", 100.f * tied, COIN_SPREAD));
     const Ball ball = MakeBall(0.015f, 0.6f);
     const float cut = JudgeBall(ball, Draw(ball.scene, compile({"SKIN_SAME_SURFACE = 0.005f", "SKIN_SAME_SURFACE = 0.0005f"}))).away;
     const float theirs = JudgeBall(ball, Draw(ball.scene, game)).away;
@@ -1326,7 +1323,7 @@ int main(int argc, char** argv) {
   if (failures == 0) {
     std::printf("ryse_skin: all passed, peak %.2f GB\n", tw_test::PrivateGb(true));
   } else {
-    std::printf("ryse_skin: %d FAILED, %d of them wait for ATN's answer, peak %.2f GB\n", failures, waiting, tw_test::PrivateGb(true));
+    std::printf("ryse_skin: %d FAILED, peak %.2f GB\n", failures, tw_test::PrivateGb(true));
   }
   return (failures == 0) ? 0 : 1;
 }

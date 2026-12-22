@@ -286,7 +286,7 @@ std::atomic_bool rays_ambient_applied = false;
 bool ssdo_drawn = false;
 float specular_anti_aliasing = 0.f;  // specular_aa.hpp
 float softer_skin_light = 0.f;       // skin00, skin01
-bool skin_disc_on_surface = false;   // [Ryse AA] SkinDiscOnSurface, a test key: skin_curve 3 for 2
+bool skin_disc_to_camera = false;    // [Ryse AA] SkinDiscToCamera, a test key: skin_curve 3 for 2
 constexpr uint32_t RAYS_TINT = 0x6BE0D8;
 
 // Path-Traced Ambient: with path tracing on the Light Bounce (its paths bring the sky), in place of the ray-traced AO too.
@@ -1827,7 +1827,7 @@ void OnPresentHotkeys(reshade::api::command_queue* queue, reshade::api::swapchai
   if (softer_skin_light == 0.f) {
     shader_injection.skin_curve = 0.f;
   } else if (twattila::dlaa_bridge::bridge.reconstructing) {
-    shader_injection.skin_curve = (skin_disc_on_surface ? 3.f : 2.f);
+    shader_injection.skin_curve = (skin_disc_to_camera ? 3.f : 2.f);
   } else {
     shader_injection.skin_curve = 1.f;
   }
@@ -2503,7 +2503,7 @@ void ConfigureAddon() {
   // Simple / Advanced was Settings Mode's (renodx) and the DLSS add-on's own ([Ryse AA] SettingsMode) until the one
   // add-on: either one's Advanced becomes SettingsAdvanced, once, and Settings Mode starts on HDR & Effects.
   const char* global = renodx::utils::settings::global_name.c_str();
-  reshade::get_config_value(nullptr, "Ryse AA", "SkinDiscOnSurface", skin_disc_on_surface);
+  reshade::get_config_value(nullptr, "Ryse AA", "SkinDiscToCamera", skin_disc_to_camera);
   if (float saved = 0.f; !reshade::get_config_value(nullptr, global, "SettingsAdvanced", saved)) {
     float mode = 0.f;
     int overlay_mode = 0;

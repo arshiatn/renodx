@@ -571,8 +571,8 @@ kind of skin and strength the artists set; wider on cheeks turned away, narrower
 Works on every graphics card and with every upscaler; with Ray Reconstruction it takes one random point a pixel, NVIDIA's
 form and count (it cleans the noise), else one fixed set. Light stays on its own surface (within about 5 mm): not across an
 arm's edge onto the chest behind it, and not from or into eyes, hair and clothes. Off: the game's own two shaders.
-Test key in ReShade.ini, [Ryse AA] SkinDiscOnSurface=1: with Ray Reconstruction the points stay on the skin's surface
-(NVIDIA's form turns every second one to the camera).
+Test key in ReShade.ini, [Ryse AA] SkinDiscToCamera=1: with Ray Reconstruction every second disc of points faces the camera, as
+in NVIDIA's sample (wider on skin turned away); without it all lie on the skin, as in RTX Remix.
 Tests: `test/tw_ryse_skin` (against the game's two shaders and the exact curve; `-Pictures`, `-Time`, `-Ball`, `-Arms`).
 To check in game: a face close up in a cutscene with the row off and on: the shadow's edge on the cheek, the nostrils, the
 hairline and the eyelids (no dark or bright rim), an arm in front of a body; the same with Ray Reconstruction (no grain).

@@ -4,11 +4,12 @@
 // Written from the paper's formulas; the form (points drawn from the curve on a disc on the surface, "geometry-normal-
 // facing", then taken to the screen) is NVIDIA's RTX Character Rendering guide's (RtxcrSssGuide.md, Diffusion Profile and
 // step 3). skin00 and skin01 take the places of the game's two passes. SI.skin_curve (addon.cpp):
-//   2, Ray Reconstruction on: NVIDIA's form, random points each pixel and frame (it cleans their noise), all in skin01. A
-//      coin between the disc on the surface and one that faces the camera, as NVIDIA's sample (RTXCR, subsurface.hlsli:319)
-//      and RTX Remix (rtxcr_material.slangh:153), the curve taken at the point's radius on the disc;
-//   3, a test key: [OURS: always the disc on the surface, the curve taken at the real distance; NVIDIA's coin spreads light
-//      wider than the artists set on skin turned away, 1.3 times at 60 degrees];
+//   2, Ray Reconstruction on: NVIDIA's form, random points each pixel and frame (it cleans their noise), all in skin01: on
+//      the surface's disc (the guide's step 3, "geometry-normal-facing"; RTX Remix too, rtxcr_material.slangh:156: its coin,
+//      :153, turns only the way from the disc to the skin), the curve taken at the point's radius on the disc
+//      (SubsurfaceScattering.hlsli:94). As wide at every angle to the camera;
+//   3, a test key: the form of NVIDIA's sample (RTXCR, subsurface.hlsli:319): a coin turns the disc itself to the camera,
+//      which spreads light wider on skin turned away, 1.3 times at 60 degrees;
 //   1: one fixed set for all pixels, on the surface's disc. [OURS: nothing after these passes cleans noise without Ray
 //      Reconstruction, and DLSS smears dots that change every frame.]
 #ifndef SRC_RYSESONOFROME_SKIN_CURVE_HLSLI_
@@ -28,7 +29,7 @@ Texture2D<float4> _tex1 : register(t1);  // depth, 0 - 1 of the far distance
 Texture2D<float4> _tex2 : register(t2);  // the skin's colour (its root), the mark
 
 static const bool SKIN_RANDOM_POINTS = (SI.skin_curve >= 2.f);
-static const bool SKIN_BOTH_DISCS = (SI.skin_curve == 2.f);
+static const bool SKIN_BOTH_DISCS = (SI.skin_curve == 3.f);
 // The fixed sets' angles: the golden ratio's.
 float2 SkinDirection(float i) {
   float2 direction;
@@ -158,7 +159,7 @@ struct SkinPoint {
 
 // The point `offset` ("mm") from the middle of the disc on the surface, taken to the screen. Counts: only the same kind of
 // skin (eyes, hair and cloth hold no such light, 0: dark edges) and the same surface (SKIN_SAME_SURFACE).
-// depth_gap has the offset's unit: the curve takes the distance through both (Golubev, "Efficient Screen-Space Subsurface
+// depth_gap has the offset's unit: the fixed set's curve takes the distance through both (Golubev, "Efficient Screen-Space Subsurface
 // Scattering Using Burley's Normalized Diffusion in Real-Time", SIGGRAPH 2018).
 SkinPoint TakeSkinPoint(SkinSurface surface, float2 offset) {
   offset *= surface.metres;
