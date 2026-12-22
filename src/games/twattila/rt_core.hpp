@@ -491,12 +491,12 @@ struct SceneShader {
   uint32_t key_family = 0;
   // In the scene only while this row is on (null: always): a family drawn in no trace (level B) behind an Experimental row.
   const float* held_row = nullptr;
-  // A dynamic draw captured even when one with its key was this frame: its own transform lies outside the key (Rome
-  // Remastered: one object buffer at VS b7 written again for each draw). False: one capture a key a frame.
-  bool every_draw = false;
   // A dynamic draw that is no character (a host that captures its houses and props anew each frame too: Divinity: Original Sin EE):
   // not left out by Units Ray Tracing Range, not within the soldiers' share. False: as before.
   bool rigid = false;
+  // A dynamic draw captured even when one with its key was this frame: its own transform lies outside the key (Rome
+  // Remastered: one object buffer at VS b7 written again for each draw). False: one capture a key a frame.
+  bool every_draw = false;
   // Batched Unit Capture (Settings::batched_units): a compact draw's mesh streamed once (`batch_mesh_shader`: `batch_mesh_texels`
   // TEXCOORDs a vertex) and its instances as points (`batch_rows_shader`: TEXCOORD0-3, as rows_shader's), its corners made from
   // both by `batch_compute` (rt_batch_unit.hlsli: the capture version's own code) at FlushBatch, its VS t0 (the bones) as the draw
