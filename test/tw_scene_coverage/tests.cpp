@@ -14,19 +14,31 @@
 // 5. Capture's copy of the register from a dynamic constant buffer (as the game's) into the registers' buffer.
 // 6. With <dump folder> <masked_ps.tsv> (tools/toa/rt_tests: Tales' masked prepass shaders as 3Dmigoto dumped them, and the
 //    scanner's table of their UV registers): each mask's classification against the table.
-// tests.exe <repository> [<dump folder> <masked_ps.tsv>]
+// 7. With --cards <cards.tsv> (a line a card: its name, a game pixel shader's file, "masked" or "solid"): a card drawn with the
+//    game's own shader bytes against the same card as the rays test it: its classification, its mask through this add-on's
+//    rt_atlas, its UVs through rt_vertices, cut below 0.5 as the helper does (rt_scene.hlsli). The mask's texture has a hole in the
+//    channel the shader is said to cut by and another hole in the other three. A masked card has the game's holes in the rays;
+//    a solid one none (what fades casts whole, NVIDIA's form). CONTROLS: the mask's alpha for another channel, the UV as it
+//    comes in for a scaled or moved one: other holes.
+// tests.exe <repository> [<dump folder> <masked_ps.tsv> | --cards <cards.tsv>]
+#include <DirectXPackedVector.h>
 #include <d3dcompiler.h>
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <iterator>
 #include <span>
 #include <sstream>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "../tw_device.hpp"
@@ -172,15 +184,302 @@ std::vector<uint8_t> ReadFile(const std::string& path) {
   return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
 }
 
+// A game's pixel shader drawn over 256 x 256 pixels and the same card in the rays; false: something did not work.
+bool Card(const std::string& name, const std::vector<uint8_t>& code, bool expected_masked) {
+  constexpr UINT SIZE = 256;
+  constexpr UINT MASK_SIZE = 256;
+  namespace dxbc = twattila::dxbc;
+  const core::PixelCoverage coverage = core::ClassifyCoverage(code);
+  const bool masked = coverage.coverage == core::Coverage::MASKED;
+  std::printf("part 7: %-34s %s", name.c_str(), masked ? "masked" : (coverage.coverage == core::Coverage::SOLID ? "solid " : "left out"));
+  if (masked != expected_masked || coverage.coverage == core::Coverage::LEFT_OUT) {
+    std::printf(" NOT AS EXPECTED\n");
+    return false;
+  }
+
+  // The vertex shader: a triangle over the target, the mask's UV at its input, 0.5 everywhere else.
+  const dxbc::Program program = dxbc::Read(code);
+  std::vector<dxbc::internal::Element> elements;
+  if (!dxbc::internal::ReadElements(code, program, dxbc::internal::FindChunk(code, program, "ISGN"), &elements)) return false;
+  std::string outputs;
+  std::string body;
+  for (size_t index = 0; index < elements.size(); ++index) {
+    const auto& element = elements[index];
+    if (element.system_value > 1) continue;  // made by the rasterizer
+    const int components = std::popcount(element.mask);
+    const bool whole = element.component_type != 3;
+    outputs += std::format("  {}{}{} o{} : {}{};\n", whole ? "nointerpolation " : "", whole ? "uint" : "float", components, index, element.name, element.index);
+    if (element.system_value == 1) {
+      body += std::format("  o.o{} = float4(uv.x * 2 - 1, 1 - uv.y * 2, 0.5, 1);\n", index);
+    } else {
+      body += std::format("  o.o{} = {};\n", index, whole ? "0" : "0.5");
+      if (masked && element.name == coverage.uv_semantic && element.index == coverage.uv_index) {
+        body += std::format("  o.o{}.{} = uv;\n", index, std::string_view("xyzw").substr(coverage.uv_component, 2));
+      }
+    }
+  }
+  const std::string source = "struct Out {\n" + outputs + "};\nOut main(uint id : SV_VertexID) {\n  float2 uv = float2(id == 1 ? 2 : 0, id == 2 ? 2 : 0);\n  Out o;\n"
+                             + body + "  return o;\n}\n";
+  ComPtr<ID3DBlob> vertex_code;
+  ComPtr<ID3DBlob> errors;
+  if (FAILED(D3DCompile(source.data(), source.size(), "card", nullptr, nullptr, "main", "vs_5_0", 0, 0, &vertex_code, &errors))) {
+    std::printf(" vertex shader: %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
+    return false;
+  }
+  // Each input where the pixel shader has it.
+  const std::span<const uint8_t> made(static_cast<const uint8_t*>(vertex_code->GetBufferPointer()), vertex_code->GetBufferSize());
+  const dxbc::Program made_program = dxbc::Read(made);
+  std::vector<dxbc::internal::Element> made_elements;
+  if (!dxbc::internal::ReadElements(made, made_program, dxbc::internal::FindChunk(made, made_program, "OSGN"), &made_elements)) return false;
+  for (const auto& element : elements) {
+    if (element.system_value > 1) continue;
+    const auto found = std::ranges::find_if(made_elements, [&](const auto& other) { return other.name == element.name && other.index == element.index; });
+    if (found == made_elements.end() || found->reg != element.reg || found->mask != element.mask) {
+      std::printf(" %s%u lies elsewhere\n", element.name.c_str(), element.index);
+      return false;
+    }
+  }
+  ComPtr<ID3D11VertexShader> vertex_shader;
+  ComPtr<ID3D11PixelShader> pixel_shader;
+  if (FAILED(device->CreateVertexShader(made.data(), made.size(), nullptr, &vertex_shader))
+      || FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, &pixel_shader))) {
+    return false;
+  }
+
+  // Every constant 1, the mask's registers 2 (its scale) and 0.25 (its offset).
+  std::array<std::vector<std::array<float, 4>>, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT> constants;
+  constants.fill(std::vector<std::array<float, 4>>(D3D11_REQ_CONSTANT_BUFFER_ELEMENT_COUNT, {1.f, 1.f, 1.f, 1.f}));
+  const auto& transform = coverage.transform;
+  for (const auto& [asked, value] : {std::pair{&transform.offset_register, 0.25f}, std::pair{&transform.scale_register, 2.f}}) {
+    if (asked->slot == twattila::rt_scene::NO_UV_REGISTER) continue;
+    for (const uint32_t component : asked->components) constants[asked->slot][asked->index][component] = value;
+  }
+  context->ClearState();
+  for (UINT slot = 0; slot < constants.size(); ++slot) {
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(constants[slot].size() * 16), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    const D3D11_SUBRESOURCE_DATA init = {.pSysMem = constants[slot].data()};
+    ComPtr<ID3D11Buffer> buffer;
+    if (FAILED(device->CreateBuffer(&desc, &init, &buffer))) return false;
+    context->PSSetConstantBuffers(slot, 1, buffer.GetAddressOf());
+  }
+  // The mask: a hole in its channel, another in the rest; every other flat texture white.
+  const auto texture = [](UINT size, const std::vector<std::array<uint8_t, 4>>& texels) {
+    const D3D11_TEXTURE2D_DESC desc = {size, size, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+    const D3D11_SUBRESOURCE_DATA init = {.pSysMem = texels.data(), .SysMemPitch = size * 4};
+    ComPtr<ID3D11Texture2D> flat;
+    ComPtr<ID3D11ShaderResourceView> view;
+    if (SUCCEEDED(device->CreateTexture2D(&desc, &init, &flat))) {
+      device->CreateShaderResourceView(flat.Get(), nullptr, &view);
+    }
+    return view;
+  };
+  std::vector<std::array<uint8_t, 4>> texels(size_t{MASK_SIZE} * MASK_SIZE);
+  for (UINT y = 0; y < MASK_SIZE; ++y) {
+    for (UINT x = 0; x < MASK_SIZE; ++x) {
+      const auto outside = [&](float centre_x, float centre_y) -> uint8_t {
+        return std::hypot((static_cast<float>(x) / MASK_SIZE) - centre_x, (static_cast<float>(y) / MASK_SIZE) - centre_y) > 0.2f ? 255 : 0;
+      };
+      for (UINT channel = 0; channel < 4; ++channel) {
+        texels[(size_t{y} * MASK_SIZE) + x][channel] = (channel == coverage.mask_channel) ? outside(0.3f, 0.4f) : outside(0.7f, 0.65f);
+      }
+    }
+  }
+  const auto mask = texture(MASK_SIZE, texels);
+  const auto white = texture(1, {{255, 255, 255, 255}});
+  for (size_t at = 2; at < program.tokens.size();) {
+    const size_t length = dxbc::Length(program.tokens, at);
+    if (length == 0) return false;
+    if ((program.tokens[at] & 0x7FF) == dxbc::OP_DCL_RESOURCE && ((program.tokens[at] >> 11) & 0x1F) == 3) {
+      const UINT slot = program.tokens[at + 2];
+      context->PSSetShaderResources(slot, 1, (masked && slot == coverage.mask_slot) ? mask.GetAddressOf() : white.GetAddressOf());
+    }
+    at += length;
+  }
+  const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP, .AddressV = D3D11_TEXTURE_ADDRESS_WRAP,
+                                           .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxLOD = D3D11_FLOAT32_MAX};
+  ComPtr<ID3D11SamplerState> sampler;
+  if (FAILED(device->CreateSamplerState(&sampler_desc, &sampler))) return false;
+  for (UINT slot = 0; slot < D3D11_COMMONSHADER_SAMPLER_SLOT_COUNT; ++slot) context->PSSetSamplers(slot, 1, sampler.GetAddressOf());
+
+  // What the game keeps: its depth.
+  const D3D11_TEXTURE2D_DESC depth_desc = {SIZE, SIZE, 1, 1, DXGI_FORMAT_D32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_DEPTH_STENCIL, 0, 0};
+  D3D11_TEXTURE2D_DESC depth_read_desc = depth_desc;
+  depth_read_desc.Usage = D3D11_USAGE_STAGING, depth_read_desc.BindFlags = 0, depth_read_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  const D3D11_RASTERIZER_DESC rasterizer_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
+  ComPtr<ID3D11Texture2D> depth;
+  ComPtr<ID3D11Texture2D> depth_read;
+  ComPtr<ID3D11DepthStencilView> depth_view;
+  ComPtr<ID3D11RasterizerState> rasterizer;
+  if (FAILED(device->CreateTexture2D(&depth_desc, nullptr, &depth)) || FAILED(device->CreateTexture2D(&depth_read_desc, nullptr, &depth_read))
+      || FAILED(device->CreateDepthStencilView(depth.Get(), nullptr, &depth_view)) || FAILED(device->CreateRasterizerState(&rasterizer_desc, &rasterizer))) {
+    return false;
+  }
+  const D3D11_VIEWPORT viewport = {.Width = SIZE, .Height = SIZE, .MaxDepth = 1.f};
+  context->ClearDepthStencilView(depth_view.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
+  context->OMSetRenderTargets(0, nullptr, depth_view.Get());
+  context->RSSetViewports(1, &viewport);
+  context->RSSetState(rasterizer.Get());
+  context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  context->VSSetShader(vertex_shader.Get(), nullptr, 0);
+  context->PSSetShader(pixel_shader.Get(), nullptr, 0);
+  context->Draw(3, 0);
+  context->ClearState();
+  context->CopyResource(depth_read.Get(), depth.Get());
+  std::vector<uint8_t> kept(size_t{SIZE} * SIZE);
+  D3D11_MAPPED_SUBRESOURCE mapped = {};
+  if (FAILED(context->Map(depth_read.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
+  for (UINT y = 0; y < SIZE; ++y) {
+    const auto* row = reinterpret_cast<const float*>(static_cast<const char*>(mapped.pData) + (size_t{y} * mapped.RowPitch));
+    for (UINT x = 0; x < SIZE; ++x) kept[(size_t{y} * SIZE) + x] = row[x] != 1.f ? 1 : 0;
+  }
+  context->Unmap(depth_read.Get(), 0);
+  const auto shown = std::ranges::count(kept, 1);
+  if (!masked) {
+    std::printf(" the rays' card whole; the game shows %.1f %% of it with every constant 1\n", 100. * static_cast<double>(shown) / (SIZE * SIZE));
+    return true;
+  }
+
+  // The same card in the rays: the mask's channel in the atlas, the triangle's UVs from rt_vertices.
+  constexpr UINT ATLAS = twattila::dlaa_bridge::RT_ATLAS_SIZE;
+  const auto dispatch = [](std::span<const uint8_t> shader_code, std::span<ID3D11ShaderResourceView* const> views, ID3D11SamplerState* wrap, const void* values,
+                           UINT bytes, const D3D11_TEXTURE2D_DESC& out_desc, UINT groups) {
+    ComPtr<ID3D11ComputeShader> shader;
+    ComPtr<ID3D11Buffer> buffer;
+    ComPtr<ID3D11Texture2D> out;
+    ComPtr<ID3D11Texture2D> out_read;
+    ComPtr<ID3D11UnorderedAccessView> out_view;
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    const D3D11_SUBRESOURCE_DATA init = {.pSysMem = values};
+    const D3D11_UNORDERED_ACCESS_VIEW_DESC array_view = {.Format = out_desc.Format, .ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY, .Texture2DArray = {0, 0, 1}};
+    D3D11_TEXTURE2D_DESC read_desc = out_desc;
+    read_desc.Usage = D3D11_USAGE_STAGING, read_desc.BindFlags = 0, read_desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    device->CreateComputeShader(shader_code.data(), shader_code.size(), nullptr, &shader);
+    device->CreateBuffer(&desc, &init, &buffer);
+    device->CreateTexture2D(&out_desc, nullptr, &out);
+    device->CreateTexture2D(&read_desc, nullptr, &out_read);
+    device->CreateUnorderedAccessView(out.Get(), wrap != nullptr ? &array_view : nullptr, &out_view);
+    context->CSSetShader(shader.Get(), nullptr, 0);
+    context->CSSetShaderResources(0, static_cast<UINT>(views.size()), views.data());
+    context->CSSetSamplers(0, 1, &wrap);
+    context->CSSetConstantBuffers(0, 1, buffer.GetAddressOf());
+    context->CSSetUnorderedAccessViews(0, 1, out_view.GetAddressOf(), nullptr);
+    context->Dispatch(groups, groups, 1);
+    context->ClearState();
+    context->CopyResource(out_read.Get(), out.Get());
+    return out_read;
+  };
+  const auto buffer_view = [](const void* data, UINT bytes, DXGI_FORMAT format, UINT count) {
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    const D3D11_SUBRESOURCE_DATA init = {.pSysMem = data};
+    D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {.Format = format, .ViewDimension = D3D11_SRV_DIMENSION_BUFFER};
+    view_desc.Buffer.NumElements = count;
+    ComPtr<ID3D11Buffer> made_buffer;
+    ComPtr<ID3D11ShaderResourceView> view;
+    device->CreateBuffer(&desc, &init, &made_buffer);
+    device->CreateShaderResourceView(made_buffer.Get(), &view_desc, &view);
+    return view;
+  };
+  // The share of pixels where the rays' card and the game's agree.
+  const auto agreement = [&](UINT channel, bool transformed) {
+    const std::array<uint32_t, 4> atlas_constants = {0, 0, ATLAS, channel};
+    const D3D11_TEXTURE2D_DESC atlas_desc = {ATLAS, ATLAS, 1, 1, DXGI_FORMAT_R8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0};
+    const std::array<ID3D11ShaderResourceView*, 1> mask_view = {mask.Get()};
+    const auto atlas = dispatch(__rt_atlas, mask_view, sampler.Get(), atlas_constants.data(), sizeof(atlas_constants), atlas_desc, ATLAS / 8);
+    const std::array<std::array<float, 4>, 3> positions = {{{-1.f, 1.f, 0.5f, 1.f}, {3.f, 1.f, 0.5f, 1.f}, {-1.f, -3.f, 0.5f, 1.f}}};
+    const std::array<std::array<float, 2>, 3> uvs = {{{0.f, 0.f}, {2.f, 0.f}, {0.f, 2.f}}};
+    const bool scale_register = transform.scale_register.slot != twattila::rt_scene::NO_UV_REGISTER;
+    const bool offset_register = transform.offset_register.slot != twattila::rt_scene::NO_UV_REGISTER;
+    const core::Runtime::UvScale range = {
+        .first_vertex = 0,
+        .vertices = 3,
+        .registers = (scale_register ? 1u : 0u) | (offset_register ? 2u : 0u),
+        .components = transform.scale_register.components[0] | (transform.scale_register.components[1] << 2) | (transform.offset_register.components[0] << 4)
+                      | (transform.offset_register.components[1] << 6),
+        .scale = transform.scale,
+        .offset = transform.offset,
+        .offset_factor = transform.offset_factor,
+    };
+    std::array<std::array<float, 4>, 2> registers = {};
+    if (scale_register) registers[0] = constants[transform.scale_register.slot][transform.scale_register.index];
+    if (offset_register) registers[1] = constants[transform.offset_register.slot][transform.offset_register.index];
+    const auto position_view = buffer_view(positions.data(), sizeof(positions), DXGI_FORMAT_R32G32B32A32_FLOAT, 3);
+    const auto uv_view = buffer_view(uvs.data(), sizeof(uvs), DXGI_FORMAT_R32G32_FLOAT, 3);
+    const auto range_view = buffer_view(&range, sizeof(range), DXGI_FORMAT_R32G32B32A32_UINT, 3);
+    const auto register_view = buffer_view(registers.data(), sizeof(registers), DXGI_FORMAT_R32G32B32A32_FLOAT, 2);
+    const std::array<ID3D11ShaderResourceView*, 4> views = {position_view.Get(), uv_view.Get(), range_view.Get(), register_view.Get()};
+    struct VertexConstants {
+      std::array<uint32_t, 4> counts;
+      std::array<float, 16> inverse_view_projection;
+      std::array<uint32_t, 4> world_part;
+    };
+    const VertexConstants vertex_constants = {.counts = {3u, 4u, 1u, 0u},
+                                              .inverse_view_projection = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
+                                              .world_part = {0u, transformed ? 1u : 0u, 0u, 0u}};
+    const D3D11_TEXTURE2D_DESC vertices_desc = {4, 1, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0};
+    const auto vertices = dispatch(__rt_vertices, views, nullptr, &vertex_constants, sizeof(vertex_constants), vertices_desc, 1);
+
+    std::array<DirectX::XMFLOAT2, 3> corners = {};
+    D3D11_MAPPED_SUBRESOURCE read = {};
+    context->Map(vertices.Get(), 0, D3D11_MAP_READ, 0, &read);
+    for (size_t corner = 0; corner < 3; ++corner) {
+      const uint32_t packed = std::bit_cast<uint32_t>(static_cast<const float*>(read.pData)[(corner * 4) + 3]);
+      corners[corner] = {DirectX::PackedVector::XMConvertHalfToFloat(static_cast<uint16_t>(packed)),
+                         DirectX::PackedVector::XMConvertHalfToFloat(static_cast<uint16_t>(packed >> 16))};
+    }
+    context->Unmap(vertices.Get(), 0);
+    context->Map(atlas.Get(), 0, D3D11_MAP_READ, 0, &read);
+    size_t same = 0;
+    for (UINT y = 0; y < SIZE; ++y) {
+      for (UINT x = 0; x < SIZE; ++x) {
+        const float b = (static_cast<float>(x) + 0.5f) / SIZE / 2.f;
+        const float c = (static_cast<float>(y) + 0.5f) / SIZE / 2.f;
+        const float u = (corners[0].x * (1.f - b - c)) + (corners[1].x * b) + (corners[2].x * c);
+        const float v = (corners[0].y * (1.f - b - c)) + (corners[1].y * b) + (corners[2].y * c);
+        const auto texel = [](float at) { return std::min(static_cast<UINT>((at - std::floor(at)) * ATLAS), ATLAS - 1); };
+        const bool in_rays = static_cast<const uint8_t*>(read.pData)[(size_t{texel(v)} * read.RowPitch) + texel(u)] >= 128;
+        same += (in_rays == (kept[(size_t{y} * SIZE) + x] != 0)) ? 1 : 0;
+      }
+    }
+    context->Unmap(atlas.Get(), 0);
+    return static_cast<double>(same) / (SIZE * SIZE);
+  };
+  const double agree = agreement(coverage.mask_channel, true);
+  const double other_channel = agreement((coverage.mask_channel == 3) ? 0 : 3, true);
+  const double as_it_comes = (transform == twattila::rt_scene::MaskTransform{}) ? 0. : agreement(coverage.mask_channel, false);
+  const double holes = 100. - (100. * static_cast<double>(shown) / (SIZE * SIZE));
+  const bool good = holes > 5. && holes < 95. && agree > 0.98 && other_channel < 0.9 && as_it_comes < 0.95;
+  std::printf(" t%u.%c: %.1f %% holes, the rays' card agrees at %.2f %% (CONTROLS: another channel %.1f %%, the UV as it comes %s)%s\n", coverage.mask_slot,
+              "xyzw"[coverage.mask_channel], holes, 100. * agree, 100. * other_channel,
+              as_it_comes == 0. ? "is the UV" : std::format("{:.1f} %", 100. * as_it_comes).c_str(), good ? "" : " FAIL");
+  return good;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
   if (argc != 2 && argc != 4) {
-    std::printf("usage: tests.exe <repository> [<dump folder> <masked_ps.tsv>]\n");
+    std::printf("usage: tests.exe <repository> [<dump folder> <masked_ps.tsv> | --cards <cards.tsv>]\n");
     return 2;
   }
   const std::string repository = argv[1];
   CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context)));
+  if (argc == 4 && std::string_view(argv[2]) == "--cards") {
+    std::ifstream list(argv[3]);
+    size_t cards = 0;
+    size_t bad = 0;
+    for (std::string line; std::getline(list, line);) {
+      const size_t path = line.find('\t') + 1;
+      const size_t kind = line.rfind('\t') + 1;
+      if (path == 0 || kind <= path) continue;
+      const auto code = ReadFile(line.substr(path, kind - 1 - path));
+      ++cards;
+      bad += (!code.empty() && Card(line.substr(0, path - 1), code, line.compare(kind, 6, "masked") == 0)) ? 0 : 1;
+    }
+    std::printf("part 7: %zu cards, %zu not as expected\n", cards, bad);
+    CHECK(cards > 0 && bad == 0);
+    std::printf("PASS\n");
+    return 0;
+  }
   core::PixelCoverage coverage;
   const auto masked = Bind(MASKED, &coverage);
   CHECK(masked && coverage.coverage == core::Coverage::MASKED && coverage.uv_semantic == "TEXCOORD" && coverage.uv_index == 0);
