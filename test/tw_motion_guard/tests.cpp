@@ -1,5 +1,5 @@
 // The twattila add-on's motion where last frame's clip w <= 0, on every path: R-1965 the in-draw path, R-1969 the camera
-// and redraw paths. WARP (tw_device.hpp: WARP = the gate) and the CPU.
+// and redraw paths. The graphics card and the CPU.
 // Official form: where last frame's clip w <= 0 the motion is 0 (DLSS SR guide 310.6.0 3.6.1.1's resolve shader, the
 // camera's motion from the depth: `if (PrevClipPos.w > 0)`; Donut motion_vectors_ps.hlsl, the same from the depth;
 // RTXDI FullSample, RTXPT 1.9.0 and Donut GetMotionVector, per surface: `return 0`).
@@ -128,6 +128,7 @@
 #include <d3d11shader.h>
 #include <d3dcompiler.h>
 #include <DirectXPackedVector.h>
+#include <dxgi1_3.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -325,13 +326,14 @@ class FolderInclude final : public ID3DInclude {
   std::deque<std::string> opened_;
 };
 
-// `text` compiled as `target` (entry main, optimization level 3); `source`: where its includes resolve (none: no includes).
-static ComPtr<ID3DBlob> Compile(std::string_view text, const char* target, const Source* source = nullptr) {
+// `text` compiled as `target` (entry main, optimization level 3 | `flags`); `source`: where its includes resolve (none: no
+// includes).
+static ComPtr<ID3DBlob> Compile(std::string_view text, const char* target, const Source* source = nullptr, UINT flags = 0) {
   FolderInclude includes(source);
   ComPtr<ID3DBlob> code;
   ComPtr<ID3DBlob> errors;
   if (FAILED(D3DCompile(text.data(), text.size(), target, nullptr, source != nullptr ? &includes : nullptr, "main", target,
-                        D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(), errors.GetAddressOf()))) {
+                        D3DCOMPILE_OPTIMIZATION_LEVEL3 | flags, 0, code.GetAddressOf(), errors.GetAddressOf()))) {
     std::printf("  compile %s failed: %s\n", target, errors ? static_cast<const char*>(errors->GetBufferPointer()) : "");
     return nullptr;
   }
@@ -504,6 +506,12 @@ static std::vector<T> ReadBack(ID3D11Texture2D* texture, size_t texel_bytes) {
   desc.Usage = D3D11_USAGE_STAGING;
   desc.BindFlags = 0;
   desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  // The textures of the rows before are gone, but the card's driver keeps their memory (33 GB at the end of a run).
+  ComPtr<IDXGIDevice3> dxgi_device;
+  if (SUCCEEDED(device.As(&dxgi_device))) {
+    context->Flush();
+    dxgi_device->Trim();
+  }
   ComPtr<ID3D11Texture2D> staging;
   device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf());
   context->CopyResource(staging.Get(), texture);
@@ -1203,8 +1211,11 @@ struct TaaShader {
       sharpening, jitter, object_motion;
 };
 
+// Every TAA shader strict (IEEE: each instruction `precise`): the rows hold two sources to the same bits, and a driver may
+// fuse a mul and an add in the base, whose motion is not `precise`, that it must not fuse in this tree's (D3D11.3 functional
+// spec 22.3.2; the RTX 5090 does: 48 % of T-A's pixels a last bit apart without it). A software device never fuses.
 static TaaShader MakeTaaShader(const Source& source, const char* file) {
-  const ComPtr<ID3DBlob> code = Compile(SourceText(source, file), "cs_5_0", &source);
+  const ComPtr<ID3DBlob> code = Compile(SourceText(source, file), "cs_5_0", &source, D3DCOMPILE_IEEE_STRICTNESS);
   if (!code) return {};
   const ComPtr<ID3D11ShaderReflection> reflection = Reflect(code.Get());
   if (!reflection) return {};
@@ -1782,12 +1793,11 @@ static void WordRows(const TaaShader& taa, const TaaShader& taa_base, const TaaS
 }
 
 int main(int argc, char** argv) {
-  // WARP: the gate (tw_device.hpp, ATN 12-04: WARP = the gate, the GPU a smoke bar), no GPU lock.
-  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter(true);
+  const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
   if (!adapter || FAILED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION,
                                            device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
-    std::printf("FAIL no WARP device\n");
+    std::printf("FAIL no device\n");
     return 2;
   }
   if (argc < 4) {
