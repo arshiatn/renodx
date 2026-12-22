@@ -39,7 +39,8 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float occlusion = (flags.y != 0u) ? t_occlusion.Load(int3(id.xy, 0)) : 1.f;
   float3 light = 0.f;
   if (position.w > 0.f) {
-    // The four texels around the pixel's place in the bounce, the one whose distance is nearest its own.
+    // The four texels around the pixel's place in the bounce, the one whose distance is nearest its own [OURS: until the port
+    // brings the shared weighted upsample (twattila/ao_upsample.hlsli)].
     const float distance_here = position.w;
     const int2 nearest = int2((id.xy + 0.5f) / texels.z - 0.5f);
     float closest = 3.402823466e+38f;

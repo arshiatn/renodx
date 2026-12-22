@@ -29,6 +29,8 @@ cbuffer vbao_settings : register(b0) {
                       // y: 1 Exact Depth Samples
 };
 
+// [OURS: no denoising pass here, so more slices than the paper's one a frame (Therrien et al. 2023, 4: noise spread over
+// space and time, then denoised); the paper's form waits for the port of the shared resolve.]
 static const uint SLICES = 4u;
 static const uint MOST_STEPS = 12u;
 

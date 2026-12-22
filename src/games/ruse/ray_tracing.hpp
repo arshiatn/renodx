@@ -75,8 +75,8 @@ namespace ruse::ray_tracing {
 constexpr double HELPER_METRES = 0.01;
 // The rays' ambient range, metres.
 constexpr float AMBIENT_RANGE = 2.f;
-// GT-VBAO's radius and its samples' thickness, world units (the hollows and slopes of terrain: ten times the rays'; the
-// T-run checks).
+// GT-VBAO's radius and its samples' thickness, world units [OURS: the scene's scale, which the paper leaves to the scene
+// (Therrien et al. 2023): 20 m and 5 m, the hollows and slopes of terrain, ten times the rays'].
 constexpr float VBAO_RADIUS = 2000.f;
 constexpr float VBAO_THICKNESS = 500.f;
 // The bounced light's strength (1: the scene's light as it was).
@@ -85,13 +85,12 @@ constexpr float BOUNCE_STRENGTH = 1.f;
 // centimetre; the T-run checks).
 constexpr float REFLECTION_REACH = 100000.f;
 constexpr float REFLECTION_THICKNESS = 500.f;
-// The rays' Light Bounce: a texel each BOUNCE_SCALE x BOUNCE_SCALE pixels, paths a texel, their reach past the first
-// surface in metres.
+// The rays' Light Bounce: a texel each BOUNCE_SCALE x BOUNCE_SCALE pixels, their reach past the first surface in metres
+// (the paths a texel: rt_core's default).
 constexpr UINT BOUNCE_SCALE = 2;
-constexpr uint32_t BOUNCE_RAYS = 2;
 constexpr float BOUNCE_RANGE = 10.f;
 // After a frame without rays (the helper didn't trace, or no trace point) the next try this many frames on: the replay
-// records the frame before a try and the try's own, not every frame.
+// records the frame before a try and the try's own, not every frame [OURS: scheduling only, no picture].
 constexpr uint32_t RAYS_RETRY_FRAMES = 60;
 // Without Rays Replace Shadow Maps the object shaders take the rays only where they found the sun blocked (below this
 // visibility: their umbra), the game's shadow-map factor elsewhere.
@@ -280,6 +279,7 @@ struct BendSettings {
   float foliage_bit = 0.f;
   std::array<float, 3> padding = {};
 };
+static_assert(sizeof(BendSettings) == 24 * sizeof(float), "sss.hlsli's sss_settings");
 
 // `ticks` while rt_core's profile records (its CpuTime adds a scope's time to them), else null (nothing timed).
 inline int64_t* Timed(int64_t* ticks) {
@@ -1265,13 +1265,12 @@ inline void OnPresent() {
       .ambient_occlusion = state.ambient && !PathsReplaceAmbient(),
       .ambient_range = AMBIENT_RANGE,
       .light_bounce = state.traced_bounce != 0,
-      .light_bounce_rays = BOUNCE_RAYS,
       .light_bounce_range = BOUNCE_RANGE,
       .path_tracing = state.traced_bounce == 2,
       .path_ambient = state.traced_bounce == 2,
       .reflections = state.traced_reflections,
       .units_range = state.units_range,
-      // Lean and Near ReSTIR Reuse with path tracing: faster, the same look in tests (Lean on by default: ATN 11-16; Near
+      // [OURS] Lean and Near ReSTIR Reuse with path tracing: faster, the same look in tests (Lean on by default: ATN 11-16; Near
       // as Ryse's and Shogun 2's defaults, reuse -46 %).
       .reuse_lean = state.traced_bounce == 2,
       .reuse_near = state.traced_bounce == 2,

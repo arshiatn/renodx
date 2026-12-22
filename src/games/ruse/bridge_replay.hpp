@@ -50,7 +50,8 @@ constexpr UINT STREAM_OUTPUT_BYTES = 64u << 20;  // 4 M clip positions a frame
 constexpr UINT STREAMS = 4;
 // A placement's model is the camera pass's inverse view-projection (0x88292FC6's c4-c7) x the draw's c0-c3: that float
 // inverse at world coordinates near 2e6 is a few units off, differently as the camera moves, so a placement keeps its
-// place while its translation stays within PLACE_TOLERANCE world units; unseen for PLACE_RELEASE_FRAMES it is forgotten.
+// place while its translation stays within PLACE_TOLERANCE world units; unseen for PLACE_RELEASE_FRAMES it is forgotten
+// [OURS: the game names no object, its draws are told apart by where they are].
 constexpr double PLACE_TOLERANCE = 32.0;
 constexpr uint64_t PLACE_RELEASE_FRAMES = 600;
 // A rigid draw at its placement this many frames since it was made is still: a static mesh for ray tracing (CaptureScene);
