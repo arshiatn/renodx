@@ -28,6 +28,9 @@ Upscaling must be on below 100%. The Temporal Upscaling-off path is not enabled.
   no sun shadow under them. **Shadow Map Size** stays on the page under the rays for what still uses the maps.
 - Fixed: under both kinds of sun shadows, light through leaves, skin and hair no longer goes out in a line where the game's
   shadow maps start to fade with the distance: the written shadows hold the fade, the sun's draw gets none.
+- Fixed: **NRD** (the rays' denoiser without Ray Reconstruction) now runs in this game: the rays' camera gave its view depth in
+  centimetres while the scene is in metres, so NRD refused it and the add-on's older filters stood in. Shadows, ambient
+  occlusion, light bounce and reflections of the rays look different: look at them.
 - Changed: **Ray-traced light bounce under NRD**: NRD's result as it is, without our average over 24 frames after it (less
   trailing), and at Full without our 3 x 3 filter, under Ray Reconstruction too.
 - Changed: **Bend's screen-space shadows** darken by the rule Unreal's light has for its own contact shadows: skin and leaves lit

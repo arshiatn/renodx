@@ -33,6 +33,7 @@
 #include "../talesofarise_dlss/upscaling.hpp"
 #include "./contact_shadows.hpp"
 #include "./sun_light.hpp"
+#include "./view_matrix.hpp"
 
 // Ray tracing (Experimental): Expeditions: Rome's scene through the Total War helper (twattila/rt_core.hpp;
 // renodx-tw-dlaa64.exe next to the addon, its own D3D12 device with DXR), in metres (Unreal's centimetres / 100).
@@ -89,7 +90,6 @@ constexpr uint32_t LIGHT_DIRECTION = 5;
 // 2491478D / A45907DE, the final pass ao00 31A1C68C / ao01 BD381E21 (run_epic_173834: 0.97 ms at 4K DLAA with the rays).
 constexpr uint32_t BASE_PASS_AO_SHADER = 0x192686A0;
 constexpr std::array<uint32_t, 6> GAME_AO_SHADERS = {0x73FDC01C, 0xFB43A251, 0x2491478D, 0xA45907DE, 0x31A1C68C, 0xBD381E21};
-constexpr double CENTIMETRES = 100.0;
 // The light bounce: the most frames its resolve averages (its texels: Ray-Traced Light Bounce Resolution's 1, 2 or 4
 // render pixels each way).
 constexpr float BOUNCE_FRAMES = 24.f;
@@ -309,13 +309,7 @@ inline UINT ReadView(ID3D11Buffer* buffer, UINT first, UINT count, std::array<st
 // G-buffer A - C, the trace from the scene depth (`inputs`: the depth, then A - C); false: not traced.
 inline bool TraceScene(ID3D11DeviceContext1* context, std::span<const std::array<float, 4>> view, const Sun& sun,
                        const std::array<ID3D11ShaderResourceView*, 4>& inputs, const twattila::rt_scene::Settings& settings, uint64_t frame) {
-  // Unreal's WorldToClip (row vectors, centimetres) as rows acting on metres.
-  std::array<float, 16> view_projection = {};
-  for (size_t row = 0; row < 4; ++row) {
-    for (size_t column = 0; column < 4; ++column) {
-      view_projection[(row * 4) + column] = static_cast<float>(view[VIEW_WORLD_TO_CLIP + column][row] * (column < 3 ? CENTIMETRES : 1.0));
-    }
-  }
+  const std::array<float, 16> view_projection = ViewProjectionInMetres(view.subspan<VIEW_WORLD_TO_CLIP, 4>());
   const auto& origin = view[VIEW_WORLD_CAMERA_ORIGIN];
   const twattila::rt_scene::Camera camera = {
       .view_projection = view_projection,
