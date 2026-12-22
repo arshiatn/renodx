@@ -1497,6 +1497,7 @@
 - [x] 12-22 17:1x: R-2726: 82 own parts looked at: 27 can switch now, 7 being built, 7 only until a named step, 17 with proof, 6 without an NVIDIA form. Plan and briefs: N/nvidia_switch.; R-2717: Torch and fire light take NO ambient occlusion (ATN 12-17, NVIDIA's form): the added readers go back out; with SSAO off the game's white is that form.; R-2538: Step 3 (reflections at every roughness) is the owner's rule now, not a cost question; its brief comes from N/nvidia_switch. Owner: coord.
 - [x] 12-22 17:2x: R-2613: Its start rule becomes the test arm; the default is R-2732 (the ray scene follows the raster), its tests stay the judges.; R-2725: Review A: go with fixes; the ground needs no ray and no question to ATN (R-2732); the exact depth from the draw stays the first step. Owner: coord.
 - [x] 12-22 17:2x: R-2707: Brief checked and ready; step A (AO) is being coded as campaign_ao_1222, step B (bounce) after ssgi_b and ssgi_faces. Four more places that fill the constants themselves were found (Tales, Expeditions, Divinity 2, Ryse). Owner: coord.
+- [x] 12-22 17:4x: R-2739: corrected by ATN 17:44: every running agent finishes its whole work, card runs and builds included; after 18:00 only new reviews AND designs start (they read and write text, no load on his PC). The held-back list stays held until the queue is empty. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
