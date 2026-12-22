@@ -71,7 +71,7 @@ struct Job {
 // Every injection's GT-VBAO on, where the game has the field; then each job's own.
 constexpr const char* DEFAULTS =
     "ssao_mode=1 ao_method=1 ssao_strength=1 ssao_radius=1 ssao_thickness=0.1 ssao_quality=1 ssao_directions=1 "
-    "ssao_scale=1";
+    "ssao_scale=1 units_per_metre=1";
 // R.U.S.E.'s ground march (vbao_settings): P00 / P11 / A / B as a 60-degree camera (depth = A + B / z, z 6-23 over the
 // planes), the radius 2 and thickness 0.5 world units, noise frame 0; options.x 1 (this march's occlusion).
 // Attila's camera_VS_PS / ssao_resolve_PS (bitmask_ssao.hlsli): the WIDTH x HEIGHT view, a 60-degree field of view and

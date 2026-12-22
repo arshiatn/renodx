@@ -19,6 +19,7 @@ WARHAMMER = "src/games/twwarhammer2/bitmask_ao.hlsli"  # the other six
 CALLS = ("src/games/twpharaohdynasties/shaders/ssao01_0xD42C3523.ps_5_0.hlsl", "src/games/twtroy/shaders/ssao01_0xD42C3523.ps_5_0.hlsl",
          "src/games/twwarhammer2/ao_bitmask_blur.hlsli", "src/games/twwarhammer3/line_sweep_bitmask.hlsli",
          "src/games/twshogun2completeedition/ao_bitmask_collect.cs_5_0.hlsl")
+EXACT = "test/tw_gtvbao_exact/tests.cpp"  # fills the constants by name, in a text
 CORE = "src/games/twattila/rt_core.hpp"
 # The other engines' own ambient occlusion: no campaign map, their ShaderInjectData without the field.
 OTHER_ENGINES = ("tw_d2_helper", "tw_ryse_path_ambient")
@@ -72,7 +73,7 @@ def judge(sources, folder, clang):
   tests = sorted(path.relative_to(sources.root).as_posix() for path in (sources.root / "test").rglob("*.cpp"))
   filled = 0
   for path in tests:
-    if path.split("/")[1] in OTHER_ENGINES:
+    if path.split("/")[1] in (*OTHER_ENGINES, HERE.name):
       continue
     text = sources[path]
     radii = len(re.findall(r"[.]ssao_radius = ", text))
@@ -80,6 +81,9 @@ def judge(sources, folder, clang):
     filled += radii
     if units < radii:
       failures.append(f"{path}: {radii} radii filled, units_per_metre {units} times")
+  constants = re.search(r"DEFAULTS =\n([^;]+);", sources[EXACT])
+  if constants is None or "ssao_radius=1 " not in constants.group(1) or "units_per_metre=1\"" not in constants.group(1):
+    failures.append(f"{EXACT}: its DEFAULTS fill a radius without units_per_metre=1")
   if filled == 0:
     failures.append("no test fills a radius: the search is wrong")
 
@@ -121,6 +125,7 @@ def plants(root):
     found.append((f"{game} never sets it", addon, PRESENT, ""))
     found.append((f"{game} sets 1", addon, PRESENT, PRESENT.replace("twattila::rt_scene::RangeScale()", "1.f")))
     found.append((f"{game}'s field isn't the last", shared, "  float units_per_metre;", "  float units_per_metre;\n  float appended;\n//"))
+  found.append(("tw_gtvbao_exact leaves it 0", EXACT, " units_per_metre=1\"", "\""))
   for path in sorted((root / "test").rglob("*.cpp")):
     text = path.read_text(encoding="utf-8", errors="surrogateescape")
     if HERE in path.parents or not re.search(r"[.]ssao_radius = ", text) or path.parent.name in OTHER_ENGINES:
