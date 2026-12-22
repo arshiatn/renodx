@@ -10,7 +10,7 @@
 // Bars (written before any run) and, with each, the planted fault that must fail it:
 //   box  200 meshes with left-out triangles in them: the smallest and largest corner equal the processor's, bit for bit; a
 //        dynamic capture writes none. Fault: the left-out triangles counted.
-//   view 20,000 random boxes and views against an exact processor answer (the box's faces clipped by the view, in doubles):
+//   view 20,000 random boxes in 100 views against an exact processor answer (the box's faces clipped by the view, in doubles):
 //        none different, but those whose answer changes with the box 0.1 % larger or smaller. Fault: the view's five normals alone.
 //   C1   a street of 200 meshes and 100 equal stakes 1 m apart leaves the view as the camera turns; 5,000 frames away: the
 //        instance list equals the whole street's (count and rows). Faults: 300 frames; the neighbours' "moved" rule.
@@ -35,13 +35,11 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
-#include <functional>
 #include <limits>
 #include <map>
 #include <random>
 #include <span>
 #include <string>
-#include <tuple>
 #include <vector>
 
 #include "test/tw_device.hpp"
@@ -547,7 +545,7 @@ int main() {
     size_t edge = 0;
     std::array<size_t, 2> wrong = {};
     uint32_t frame = 100;
-    for (size_t round = 0; round < 10; ++round) {
+    for (size_t round = 0; round < 100; ++round) {
       const Vector at = {uniform(-4000.0, 4000.0), uniform(2.0, 200.0), uniform(-4000.0, 4000.0)};
       const double yaw = uniform(-3.1, 3.1);
       const double pitch = uniform(-1.2, 0.6);
@@ -560,7 +558,7 @@ int main() {
       std::vector<Draw> draws(meshes.size());
       for (size_t index = 0; index < meshes.size(); ++index) {
         draws[index].mesh = &meshes[index];
-        for (size_t instance = 0; instance < 10; ++instance) {
+        for (size_t instance = 0; instance < 1; ++instance) {
           const double depth = (random() % 4 == 0 ? uniform(-60.0, 30.0) : uniform(1.0, 900.0));
           const double wide = (std::abs(depth) * tan_half_up * 16.0 / 9.0 * uniform(-1.5, 1.5)) + uniform(-40.0, 40.0);
           const double high = (std::abs(depth) * tan_half_up * uniform(-1.5, 1.5)) + uniform(-40.0, 40.0);
