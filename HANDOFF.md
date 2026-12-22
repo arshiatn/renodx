@@ -1631,6 +1631,7 @@
 - [x] 12-22 23:3x: R-2797: reader B: NVIDIA's own code exists (Falcor 2 collapse_exact_opposite_triangles); with Swaying Shadows Range 50 m 95 to 98 % of the copied vertices are thrown away; the helper asks the range before it makes vertices; no question to the maintainer left Owner: coord.
 - [x] 12-22 23:3x:  Owner: coord.
 - [x] 12-22 23:4x: R-2801: designed (hybrid_pt, briefs P1 to P4): RTXDI FullSample's own default, same kernels as unified; two readers next, then P1 Owner: coord.
+- [x] 12-22 23:4x: R-1979: falls (12-22 23:5x, both fog readers): NVIDIA's particles have no lit and dark side Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
