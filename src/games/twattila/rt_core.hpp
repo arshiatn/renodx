@@ -4631,10 +4631,13 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       // At every camera cut the torch light's history and SHaRC's cache start again [NV: DLSS Programming Guide 310.9.16 3.13;
       // dxvk-remix rtx_context.cpp:423, :444]; a new battle's scene empties the cache by itself.
       .di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u)
-                  | (camera_cut::frame_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),
+                  | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),
   };
   part_done(3);
   const bool traced = dlaa_bridge::TraceScene(native, request);
+  if (traced) {
+    camera_cut::untold_cut.store(false, std::memory_order_relaxed);
+  }
   const bool di_asked_before = runtime.di_frame + 1 == runtime.frame;
   runtime.di_frame = ((traced && di_ask) ? runtime.frame : UINT64_MAX);
   // This request's answer came with the last DI request's: whether that one ran the passes (logged at each change). Only where

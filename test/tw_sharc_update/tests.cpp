@@ -1256,7 +1256,8 @@ int main(int argc, char** argv) {
       std::string must;
       std::string fault;
     };
-    const std::string host = text_of(helper + "\\rt_d3d12.hpp") + text_of(helper + "\\..\\rt_core.hpp");
+    const std::string host = text_of(helper + "\\rt_d3d12.hpp") + text_of(helper + "\\..\\rt_core.hpp") + text_of(helper + "\\..\\rt_scene.hpp")
+                             + text_of(helper + "\\..\\anti_aliasing.hpp");
     const std::vector<Rule> rules = {
         {"100 frames kept", "uint32_t sharc_frames = 100;", "uint32_t sharc_frames = 10;"},
         {"a voxel goes after 64 frames", "uint32_t sharc_stale_frames = 64;", "uint32_t sharc_stale_frames = 32;"},
@@ -1291,8 +1292,12 @@ int main(int argc, char** argv) {
         {"the memory goes back after the last request, not after a clear", "        if (sharc_buffers_[0] && frame - sharc_asked_frame_ > 1u) {\n",
          "        if (!sharc && sharc_buffers_[0] && frame - sharc_frame_ > 1u) {\n"},
         {"a later request reads at the size its first one filled with", "        if (sharc_frame_ == frame) {\n          constants.sharc_scene_scale = sharc_fill_.scene_scale;\n", "        if (sharc_frame_ == frame) {\n"},
-        {"the add-on tells every camera cut", "                  | (camera_cut::frame_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),\n",
-         "                  | ((runtime.settings.sharc && camera_cut::frame_cut.load(std::memory_order_relaxed)) ? dlaa_bridge::RT_DI_RESET : 0u),\n"},
+        {"the add-on tells every camera cut", "                  | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),\n",
+         "                  | ((runtime.settings.sharc && camera_cut::untold_cut.load(std::memory_order_relaxed)) ? dlaa_bridge::RT_DI_RESET : 0u),\n"},
+        {"one it saw waits for a trace", "  if (measure.cut) {\n    camera_cut::untold_cut.store(true, std::memory_order_relaxed);\n  }\n", ""},
+        {"that was made", "  if (traced) {\n    camera_cut::untold_cut.store(false, std::memory_order_relaxed);\n  }\n", "  camera_cut::untold_cut.store(false, std::memory_order_relaxed);\n"},
+        {"the trace's own pass looks for it", "      anti_aliasing::NoteMainCamera(camera.Get());\n    }\n    internal::Trace(native, depth.Get(), camera.Get());\n",
+         "    }\n    internal::Trace(native, depth.Get(), camera.Get());\n"},
         {"a new scene gives the buffers back", "    if (version >= 24 && shared.rt_kept_frames == 1) {\n      for (ComPtr<ID3D12Resource>& buffer : sharc_buffers_) {\n", "    if (version >= 24 && shared.rt_kept_frames == 1) {\n"},
     };
     const auto broken = [&](const std::string& text) {

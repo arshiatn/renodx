@@ -1082,6 +1082,9 @@ inline void NoteCamera(const Camera& camera) {
             << std::flush;
   }
   camera_cut::frame_cut.store(measure.cut, std::memory_order_relaxed);
+  if (measure.cut) {
+    camera_cut::untold_cut.store(true, std::memory_order_relaxed);
+  }
   runtime.previous_camera = runtime.camera;
   runtime.camera_frame = runtime.frame;
 }
@@ -2832,9 +2835,9 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
 }
 
 // A pass that keeps a history and runs before the sun light draws (ao_pass.hpp: the game's AO draw; object_motion.hpp: the
-// frame's first moving draw, with Shaders::past_compute_shader), with the camera constants it reads (`camera`): where they
-// hold the main view's camera (a watching method), the frame's camera cut is told there (camera_cut::frame_cut), so that
-// history can start again this frame too.
+// frame's first moving draw, with Shaders::past_compute_shader; rt_scene.hpp: the trace), with the camera constants it reads
+// (`camera`): where they hold the main view's camera (a watching method), the frame's camera cut is told there
+// (camera_cut::frame_cut), so that history can start again this frame too.
 inline void NoteMainCamera(ID3D11Buffer* camera) {
   if (!internal::camera_watched.load(std::memory_order_relaxed)) return;
   const std::unique_lock lock(internal::runtime.mutex);

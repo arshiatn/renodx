@@ -497,6 +497,10 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
     ComPtr<ID3D11Buffer> camera;
     native->PSGetShaderResources(ao_pass::internal::DEPTH_SLOT, 1, depth.GetAddressOf());
     native->PSGetConstantBuffers(ao_pass::internal::CAMERA_SLOT, 1, camera.GetAddressOf());
+    // The trace tells the helper this frame's camera cut: seen here where no pass before it looked.
+    if (frame_history::MainViewport(native)) {
+      anti_aliasing::NoteMainCamera(camera.Get());
+    }
     internal::Trace(native, depth.Get(), camera.Get());
     if (!keep_ambient && internal::TracedAmbient() == nullptr) return {};
     return {.post_callback = [](Context& post, const void*) {
@@ -678,6 +682,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(Context& command) ->
     ComPtr<ID3D11Buffer> camera;
     native->PSGetShaderResources(draw.gbuffer_slot + 3, 1, depth.GetAddressOf());
     native->PSGetConstantBuffers(draw.camera_slot, 1, camera.GetAddressOf());
+    anti_aliasing::NoteMainCamera(camera.Get());
     internal::Trace(native, depth.Get(), camera.Get());
   }
   if (runtime.ambient_frame != runtime.frame) {
