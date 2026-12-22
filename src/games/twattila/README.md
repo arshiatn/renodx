@@ -6,6 +6,11 @@
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, rarer objects in the rays (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- Changed: **Rarer Objects in the Rays (Experimental)** is on by default: moving ropes and objects the game tessellates cast
+  shadows again with ray-traced sun shadows (the game's own shadow map stays empty then). A saved Off is cleared once.
+
 ## Dev, bounce light's check (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
 
 - Changed: the **RT/PT** button sets **Balanced ReSTIR Light** to Ray Traced, as RTX Remix does at its High and Ultra

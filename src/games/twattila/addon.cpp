@@ -1550,8 +1550,9 @@ constexpr auto MOTION_SHADERS = WithTwins<8, &twattila::anti_aliasing::MotionSha
 // models' material) and the flags the CPU moves (rigidcommon from a dynamic vertex buffer, drawn from both sides or by the
 // capture-point flag's pixel shaders) as thin cloth.
 float rays_banner_light_row = 0.f;
-// Rarer Objects in the Rays (Experimental): the scene's families drawn in no trace (level B: SCENE_SHADERS' held_row).
-float rays_untraced_casters_row = 0.f;
+// Rarer Objects in the Rays (Experimental): the scene's families drawn in no trace (level B: SCENE_SHADERS' held_row). On in the 64-bit
+// game: its sun shadow map stays empty while the rays shadow the sun, so without the row they would cast nothing.
+float rays_untraced_casters_row = ATTILA64 ? 1.f : 0.f;
 // The capture-point flag: rigidstandard's ps30_gbuffer_alpha_test with vs 347F3DD9 (a pixel trace and names.tsv: level A), its
 // ps41_gbuffer_alpha_test_ms twin with vs D830AD9B under MSAA (the shader dump only: level B). The game culls its back faces.
 constexpr auto FLAG_PIXEL_SHADERS = WithTwins<1>(std::array<uint32_t, 1>{0xED1DF335});
@@ -3578,7 +3579,8 @@ void ConfigureAddon() {
                                              .ssr_hierarchical = &shader_injection.ssr_hierarchical,
                                              .smoke_strength = &smoke_map_sliders.strength, .smoke_softness = &smoke_map_sliders.softness,
                                              .lod_bias_trilinear = &lod_bias_trilinear_row, .rays_banner_light = &rays_banner_light_row,
-                                             .rays_untraced_casters = &rays_untraced_casters_row, .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
+                                             .rays_untraced_casters = &rays_untraced_casters_row, .untraced_casters_on = ATTILA64,
+                                             .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
                                              .engine_code = &engine_code_row, .rr_inputs = rr_inputs,
                                              .motion_precision = &motion_precision_row,
                                              .lights_in_bounce = &rt_sliders.lights_in_bounce,
@@ -4616,7 +4618,7 @@ bool AttachAddon() {
   // Model Detail Distance (below). 5, Skip the Game's Shadow Map Work on (after 3 / 4: ClearSavedRows raises the
   // revision they test). 6, Faster Fatigue Lookups on. 7, Battle Hand-over on (no player could set it before: its row
   // was hidden, then greyed reading Off, so a saved Off is the old default's). 8, Denoise Before Tone Mapping On (its row
-  // hidden). A later port default change takes the next number.
+  // hidden). 9, Rarer Objects in the Rays On. A later port default change takes the next number.
   twattila::graphics_page::ClearSavedRows(1, {"RayTracingDenoiser", "ScreenSpaceShadowsBannerLight", "ScreenSpaceShadowsColoured"});
   twattila::graphics_page::ClearSavedRows(2, {"DrawRecordingStage", "DrawRecordingDepthA", "DrawRecordingColourA", "DrawRecordingDepthB",
                                               "DrawRecordingColourB", "DrawRecordingFamilies", "AnimationRowsWorkers", "ParallelInstanceFill",
@@ -4658,6 +4660,7 @@ bool AttachAddon() {
     twattila::graphics_page::ClearSavedRows(6, {"FatigueMemo"}, "Attila64SettingsRevision");
     twattila::graphics_page::ClearSavedRows(7, {"BattleHandOver"}, "Attila64SettingsRevision");
     twattila::graphics_page::ClearSavedRows(8, {"RayReconstructionBeforeToneMap"}, "Attila64SettingsRevision");
+    twattila::graphics_page::ClearSavedRows(9, {"RayTracedUntracedCasters"}, "Attila64SettingsRevision");
   }
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);

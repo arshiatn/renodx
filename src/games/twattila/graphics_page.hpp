@@ -168,6 +168,7 @@ struct Bindings {
   float* rays_branch_cut_outs = nullptr;  // Trunks and branches cut out in the rays as drawn; null: no such row
   float* rays_unseen_cut_outs = nullptr;  // Cut-out masks no trace has shown drawn (rt_core.hpp PixelMask::row); null: no such row
   float* rays_untraced_casters = nullptr;  // Families drawn in no trace (rt_core.hpp SceneShader::held_row); null: no such row
+  bool untraced_casters_on = false;  // that row's default: the shadow maps the rays replace held these casters
   float* rays_start_past = nullptr;  // Rays start past what hides a pixel from the camera; null: no such row
   float* rays_faded_parts = nullptr;  // Instances the game fades out stay out of the rays (rt_core.hpp Host::faded_row); null: no such row
   float* rays_trunks_as_drawn = nullptr;  // Tree trunks captured every frame as drawn (rt_core.hpp SceneShader::dynamic_row); null: no such row
@@ -1292,7 +1293,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .key = "RayTracedUntracedCasters",
           .binding = b.rays_untraced_casters,
           .value_type = SettingValueType::BOOLEAN,
-          .default_value = 0.f,
+          .default_value = b.untraced_casters_on ? 1.f : 0.f,
           .label = "Rarer Objects in the Rays (Experimental)",
           .section = section,
           .tooltip = b.texts->untraced_casters_tooltip,
