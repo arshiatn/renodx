@@ -66,8 +66,9 @@ Needs renodx-tw-dlaa64.exe and its DLLs next to the add-on (the full download); 
   default: NVIDIA's -1 at DLAA; Off is the game's own). A camera that jumps (a portal, a character on the other side of
   the map) starts the upscaler's history again: no smear of the old view.
 - Ray tracing (Experimental, restart after turning the first effect on; `ray_tracing.hpp`): a host of the Total War
-  helper's rt_core. Every G-buffer draw goes into the scene (skinned characters every frame, alpha-tested materials
-  with their cut-out); the frame is traced at DownsampleDepth (0xEB741AE5: the G-buffer done, before SSAO and the
+  helper's rt_core. Every G-buffer draw goes into the scene every frame, where it stands now (alpha-tested materials
+  with their cut-out). Walls that open around a hidden hero stay whole for the rays: their shadow and shade stay, the hero
+  inside stands in them. Heroes' clothes, hair and skin are solid for the rays for now, without their small holes. The frame is traced at DownsampleDepth (0xEB741AE5: the G-buffer done, before SSAO and the
   shadow casters; else at the shadow filter or the sun pass). Ray-Traced Shadows replace the sun's shadow filter
   (CascadedPCSS / Unfiltered / VSM are left out; `d1_rt_shadow` writes the mask the sun pass and the forward materials
   read); Skip the Game's Shadow Maps (Experimental, off) leaves out every draw into the sun's shadow atlas while the

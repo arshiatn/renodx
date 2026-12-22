@@ -15,6 +15,7 @@
 #include <mutex>
 #include <shared_mutex>
 #include <span>
+#include <unordered_set>
 
 #include <include/reshade.hpp>
 
@@ -22,6 +23,7 @@
 
 #include "../../utils/command_action.hpp"
 #include "../../utils/directx.hpp"
+#include "../../utils/hash.hpp"
 #include "../../utils/log.hpp"
 #include "../talesofarise_dlss/matrix.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
@@ -33,8 +35,8 @@
 // Ray tracing (Experimental): Divinity's scene through the Total War helper (twattila/rt_core.hpp; renodx-tw-dlaa64.exe
 // next to the add-on, its own D3D12 device with DXR), a clip-space host as Ryse's: every opaque draw into the G-buffer
 // (five targets, gBuffer1 R32F linear depth at rt1, the depth written; the 494 _D_ material pixel shaders are too many
-// to list) streamed out through its own vertex shader (skinned ones, BLENDINDICES, every frame; alpha-tested _AT_ ones by
-// rt_core's SceneCoverage with their UV), their camera the b12 PerView they drew with as uploaded (upscaling.hpp keeps
+// to list) streamed out every frame through its own vertex shader (alpha-tested _AT_ ones by rt_core's SceneCoverage with
+// their UV, the see-through ones by the lists below), their camera the b12 PerView they drew with as uploaded (upscaling.hpp keeps
 // every upload). At DownsampleDepth (0xEB741AE5, SSAO's half-size depth from gBuffer1: after the G-buffer, before SSAO and
 // the sun's shadow casters) or, where it isn't drawn, at the sun's shadow filter (CascadedPCSS 0x8F114E47 at ShadowQuality
 // 0, CascadedUnfiltered 0x7697084B, CascadedVSM 0x1C0323E3) or the sun's light pass (0xCCCB7253): the pixels' world
@@ -78,6 +80,20 @@ constexpr uint32_t SSAO_BLUR_SHADER = 0xB887004F;
 // DeferredFog: its t1 the scene lit by the sun and every local light (R1 T1: after the point and spot lights, before the
 // forward surfaces).
 constexpr uint32_t FOG_SHADER = 0xEDA7F8A1;
+// Pixel shaders (sorted) that are whole for the rays though they throw pixels away. Of the 494 with the G-buffer's five
+// targets all nine whose only test is the hole the game opens around a hero whom a wall hides from the camera
+// (SeeThroughEnabled: a noise at t0, at the UV times 2): walls, houses, props (R1 T1: 143 of 256 G-buffer draws). [OURS: the
+// hole follows the camera and the hero, no surface has it; a ray sees the wall.] And six of the characters' and animals',
+// cut by their SM map's blue, where the helper's masks take a map's alpha (here another map's strength): whole until the
+// masks can take a channel.
+constexpr std::array<uint32_t, 15> WHOLE_PIXEL_SHADERS = {0x12E7A857, 0x170D2429, 0x32738CC8, 0x34D43429, 0x37F8C0BC,
+                                                          0x4F777ADD, 0x4FEBC7AB, 0x50408725, 0x6A453AB2, 0x835EBFA0,
+                                                          0x85FA87E8, 0xCA10D80A, 0xE510A642, 0xEAA24392, 0xFE61CDE9};
+static_assert(std::ranges::is_sorted(WHOLE_PIXEL_SHADERS));
+// Trees and bushes with that noise at t0 and their own cut-out at t1 (the colour map's alpha at TEXCOORD0, below 0.5
+// thrown away: the helper's cut-off).
+constexpr std::array<uint32_t, 5> TREE_PIXEL_SHADERS = {0x097A874C, 0x5621F159, 0x71A85F2F, 0x8A3C56F7, 0xBC4B5A8C};
+static_assert(std::ranges::is_sorted(TREE_PIXEL_SHADERS));
 
 namespace internal {
 
@@ -167,6 +183,11 @@ static State state;
 static ComPtr<ID3D11Resource> shadow_atlas;
 static std::atomic<uintptr_t> shadow_atlas_address = 0;
 static std::atomic_bool skipping_casters = false;
+// The game's WHOLE_PIXEL_SHADERS and TREE_PIXEL_SHADERS as made (ReShade's D3D11 pipeline handle is the native shader); their own
+// lock: destroy_pipeline also fires inside D3D11 calls made under state.mutex.
+static std::shared_mutex pixel_shader_mutex;
+static std::unordered_set<uint64_t> whole_pixel_shaders;
+static std::unordered_set<uint64_t> tree_pixel_shaders;
 
 // Render targets bound: the sun's shadow atlas under Skip the Game's Shadow Maps with this frame's traced sun skips the
 // draws into it until the next bind.
@@ -202,8 +223,31 @@ inline bool OnCasterDrawIndirect(reshade::api::command_list*, reshade::api::indi
          && skipping_casters.load(std::memory_order_relaxed);
 }
 
-// A G-buffer draw: five targets, gBuffer1 (R32F linear depth) at rt1, the depth written, rt0 unblended; its pixel shader's
-// alpha test (rt_core's SceneCoverage), its vertex shader skinned or not.
+inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_layout, uint32_t subobject_count,
+                           const reshade::api::pipeline_subobject* subobjects, reshade::api::pipeline pipeline) {
+  if (device->get_api() != reshade::api::device_api::d3d11) return;
+  for (uint32_t index = 0; index < subobject_count; ++index) {
+    const auto* desc = static_cast<const reshade::api::shader_desc*>(subobjects[index].data);
+    if (subobjects[index].type != reshade::api::pipeline_subobject_type::pixel_shader || desc == nullptr || desc->code == nullptr) continue;
+    const uint32_t hash = renodx::utils::hash::ComputeCRC32(static_cast<const uint8_t*>(desc->code), desc->code_size);
+    const bool whole = std::ranges::binary_search(WHOLE_PIXEL_SHADERS, hash);
+    if (!whole && !std::ranges::binary_search(TREE_PIXEL_SHADERS, hash)) continue;
+    const std::unique_lock lock(pixel_shader_mutex);
+    auto& shaders = (whole ? whole_pixel_shaders : tree_pixel_shaders);
+    shaders.insert(pipeline.handle);
+  }
+}
+
+inline void OnDestroyPipeline(reshade::api::device*, reshade::api::pipeline pipeline) {
+  const std::unique_lock lock(pixel_shader_mutex);
+  whole_pixel_shaders.erase(pipeline.handle);
+  tree_pixel_shaders.erase(pipeline.handle);
+}
+
+// A G-buffer draw of the main view: five targets, gBuffer1 (R32F linear depth) at rt1 at the display's size (another view's,
+// as the inventory's portrait in Divinity: Original Sin 2, is no part of the scene), the depth written, rt0 unblended; whole, a
+// tree or its pixel shader's alpha test (rt_core's SceneCoverage). Captured every frame, each draw its own: the object's matrix is in VS
+// b0, outside rt_core's key, so by the key a second barrel was the first and an opened door stayed shut.
 inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShader* shader) {
   std::array<ID3D11RenderTargetView*, 6> targets = {};
   ComPtr<ID3D11DepthStencilView> depth_view;
@@ -233,14 +277,38 @@ inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShad
   D3D11_TEXTURE2D_DESC depth_texture_desc = {};
   if (FAILED(depth_target.As(&depth_texture))) return false;
   depth_texture->GetDesc(&depth_texture_desc);
+  const std::array<UINT, 2> size = {depth_texture_desc.Width, depth_texture_desc.Height};
+  {
+    const std::unique_lock lock(upscaling::internal::state.mutex);
+    if (size != upscaling::internal::state.display) return false;
+  }
   {
     const std::unique_lock lock(state.mutex);
-    state.render_size = {depth_texture_desc.Width, depth_texture_desc.Height};
+    state.render_size = size;
   }
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
-  if (!talesofarise::upscaling::PrepareBridge(device.Get()) || !twattila::rt_scene::SceneCoverage(native, shader)) return false;
-  shader->dynamic = twattila::rt_scene::SkinnedVertexShader(shader->hash);
+  if (!talesofarise::upscaling::PrepareBridge(device.Get())) return false;
+  bool whole = false;
+  bool tree = false;
+  {
+    ComPtr<ID3D11PixelShader> pixel_shader;
+    native->PSGetShader(pixel_shader.GetAddressOf(), nullptr, nullptr);
+    const auto handle = reinterpret_cast<uint64_t>(pixel_shader.Get());
+    const std::shared_lock lock(pixel_shader_mutex);
+    whole = whole_pixel_shaders.contains(handle);
+    tree = tree_pixel_shaders.contains(handle);
+  }
+  if (tree) {
+    shader->foliage = true;
+    shader->uv_semantic = "TEXCOORD";
+    shader->mask_slot = 1;
+  } else if (!whole && !twattila::rt_scene::SceneCoverage(native, shader)) {
+    return false;
+  }
+  shader->dynamic = true;
+  shader->every_draw = true;
+  shader->rigid = !twattila::rt_scene::SkinnedVertexShader(shader->hash);
   return true;
 }
 
@@ -835,6 +903,8 @@ inline void Install() {
                                                                  .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   renodx::utils::command_action::Register(internal::OnFog, {.shader_hash = FOG_SHADER,
                                                             .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  reshade::register_event<reshade::addon_event::init_pipeline>(internal::OnInitPipeline);
+  reshade::register_event<reshade::addon_event::destroy_pipeline>(internal::OnDestroyPipeline);
   reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(internal::OnBindTargets);
   reshade::register_event<reshade::addon_event::draw>(internal::OnCasterDraw);
   reshade::register_event<reshade::addon_event::draw_indexed>(internal::OnCasterDrawIndexed);
@@ -848,6 +918,8 @@ inline void Uninstall() {
   renodx::utils::command_action::Unregister(internal::OnSsao);
   renodx::utils::command_action::Unregister(internal::OnSsaoBlur);
   renodx::utils::command_action::Unregister(internal::OnFog);
+  reshade::unregister_event<reshade::addon_event::init_pipeline>(internal::OnInitPipeline);
+  reshade::unregister_event<reshade::addon_event::destroy_pipeline>(internal::OnDestroyPipeline);
   reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(internal::OnBindTargets);
   reshade::unregister_event<reshade::addon_event::draw>(internal::OnCasterDraw);
   reshade::unregister_event<reshade::addon_event::draw_indexed>(internal::OnCasterDrawIndexed);

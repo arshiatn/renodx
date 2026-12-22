@@ -79,7 +79,7 @@ float vfx_brightness = 1.f;
 // Installed when VFX or Ground Marker Brightness is not 1 at launch (their shaders are patched as the game creates them).
 bool vfx_brightness_installed = false;
 // Whose Peak it is, kept over starts: "display" (the row follows the display's peak, OnInitSwapchain) until the player
-// moves it, then "player". A saved Peak alone does not tell: every save writes every row, Auto's first SDR preset too.
+// moves it, then "player" until the row's Reset. A saved Peak alone does not tell: every save writes every row, Auto's first SDR preset too.
 constexpr const char* PEAK_OWNER_KEY = "PeakOwner";
 bool peak_follows_display = false;
 // DLSS Square Root (Experimental): the scene's square root into presets L and M (OnPresent).
@@ -309,9 +309,10 @@ renodx::utils::settings::Settings settings = {
         .min = 48.f,
         .max = 10000.f,
         .is_enabled = IsHDR,
-        .on_change_value = [](float, float) {
-          peak_follows_display = false;
-          renodx::utils::settings::WriteGlobalString(PEAK_OWNER_KEY, "player");
+        .on_change_value = [](float, float value) {
+          // Its Reset gives the row back to the display.
+          peak_follows_display = (value == renodx::utils::settings::FindSetting("peak_white_nits")->default_value);
+          renodx::utils::settings::WriteGlobalString(PEAK_OWNER_KEY, (peak_follows_display ? "display" : "player"));
         },
         .is_visible = ShowPeak,
     },
