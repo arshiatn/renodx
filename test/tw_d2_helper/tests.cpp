@@ -10,6 +10,10 @@
 //    buffer, a read-only map, every row off. A 256-byte buffer is PerView too. UpdateSubresource: the jittered camera
 //    uploaded instead (its last 16 bytes the game's), true returned; CONTROL: an orthographic one, false.
 // 3. The jitter: 0 unless DLAA ran the frame presented; then Halton (2, 3) over 8 frames, centred, all distinct.
+//    3b. A camera cut: told at the main view's first upload of a frame that jumped 60 m, kept for the frame, cleared at the
+//    present (CONTROLS: 0.1 m a frame, the frame after the jump, a jump after a frame without the view: none).
+//    3c. The textures' bias while results come: -1 under DLSS, -2 at Sharpest, 0 under XeSS, with the row off and without
+//    a result; the main view's depth takes it (CONTROLS: the shadow atlas' size, no depth).
 // 4. aa_dlaa_prepare / finish (TW_AA_FRAME_LINEAR: PPApplyLUT's input is the linear scene): a ground 15 m below the eye
 //    drawn with the jittered camera, the camera 0.3 m away the frame before: the camera's motion against the CPU's
 //    reprojection; the colour into BT.2020 as it is (CONTROL: not its square, Attila's 2.0 frame); finish(prepare) gives
@@ -31,10 +35,11 @@
 //    game's draw with the black cube gives no diffuse and the same specular bit for bit, its own cube bound again after
 //    (CONTROL: Path-Traced Ambient off, the game's diffuse); rt_bounce_apply adds the resolved light times the game's own
 //    diffuse factor (its o1 under a white cube: 0 on the sky and unlit pixels) and the strength, alpha kept, its
-//    neighbours weighed in the world normal's plane (CONTROL: the view's rows transposed); the sun at the lighting's
+//    neighbours weighed in the world normal's plane (CONTROL: the view's rows transposed), under a denoiser its own texel
+//    alone (CONTROL: the 3 x 3 gather is another picture); the sun at the lighting's
 //    display-size target (CONTROL: another size, nothing written); the G-buffer guides at the lighting draw: its diffuse
 //    and specular colours the game's own o1 / o0 under white cubes (a per-pixel camera ray, a LUT ramp), the world normal
-//    and roughness it lights with, none on the sky / unlit, once a frame (CONTROLS: F0 without the LUT, the rotation
+//    and roughness it lights with, NVIDIA's on the sky (diffuse 0.5, the rest 0), none (roughness 1) on unlit, once a frame (CONTROLS: F0 without the LUT, the rotation
 //    instead of its transpose); the rays' reflections over the game's own IBL specular (o0) at the lighting draw: met
 //    everywhere at the game's light gives o0 again, a share a of light 2 gives o0 x (1 + a), share 0 leaves it bit for
 //    bit, Specular Occlusion alone dims it by the open share (CONTROL: the rotation transposed); DeferredSSR not drawn and
@@ -170,6 +175,25 @@ static std::array<double, 4> Apply(const Matrix& m, const std::array<double, 4>&
 
 static mock::Device mock_device;
 static mock::CommandList mock_list;
+
+// The queue a present comes with: its device and immediate command list the mocks'.
+struct TestQueue : reshade::api::command_queue {
+  uint64_t get_native() const override { return mock_list.get_native(); }
+  void get_private_data(const uint8_t[16], uint64_t* data) const override { *data = 0; }
+  void set_private_data(const uint8_t[16], const uint64_t) override {}
+  reshade::api::device* get_device() override { return &mock_device; }
+  reshade::api::command_queue_type get_type() const override { return reshade::api::command_queue_type::graphics; }
+  void wait_idle() const override {}
+  void flush_immediate_command_list() const override {}
+  reshade::api::command_list* get_immediate_command_list() override { return &mock_list; }
+  void begin_debug_event(const char*, const float[4]) override {}
+  void end_debug_event() override {}
+  void insert_debug_marker(const char*, const float[4]) override {}
+  bool wait(reshade::api::fence, uint64_t) override { return false; }
+  bool signal(reshade::api::fence, uint64_t) override { return false; }
+  uint64_t get_timestamp_frequency() const override { return 0; }
+};
+static TestQueue test_queue;
 static ComPtr<ID3D11Device> device;
 static ComPtr<ID3D11DeviceContext> context;
 
@@ -479,19 +503,19 @@ int main(int argc, char** argv) {
   // 3. The jitter.
   {
     state.evaluated_frame = 0;
-    dlaa::internal::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+    dlaa::internal::OnPresent(&test_queue, nullptr, nullptr, nullptr, 0, nullptr);
     CHECK(state.jitter[0] == 0.f && state.jitter[1] == 0.f);
     std::vector<std::array<float, 2>> seen;
     for (int frame = 0; frame < 8; ++frame) {
       state.evaluated_frame = state.frame;
-      dlaa::internal::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+      dlaa::internal::OnPresent(&test_queue, nullptr, nullptr, nullptr, 0, nullptr);
       CHECK(std::abs(state.jitter[0]) < 0.5f && std::abs(state.jitter[1]) < 0.5f);
       CHECK(std::ranges::find(seen, state.jitter) == seen.end());
       seen.push_back(state.jitter);
     }
     // Ray Reconstruction off: the 9th position is the 1st again (8 phases).
     state.evaluated_frame = state.frame;
-    dlaa::internal::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+    dlaa::internal::OnPresent(&test_queue, nullptr, nullptr, nullptr, 0, nullptr);
     CHECK(state.jitter == seen[0]);
     // X35: Ray Reconstruction with the rays: 32 distinct positions, the 33rd the 1st again (RRG 3.6); CONTROL: the 8
     // phases before X35 repeat at the 9th.
@@ -501,7 +525,7 @@ int main(int argc, char** argv) {
       std::vector<std::array<float, 2>> reconstructed;
       for (int frame = 0; frame <= 32; ++frame) {
         state.evaluated_frame = state.frame;
-        dlaa::internal::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+        dlaa::internal::OnPresent(&test_queue, nullptr, nullptr, nullptr, 0, nullptr);
         reconstructed.push_back(state.jitter);
       }
       CHECK(reconstructed[32] == reconstructed[0]);
@@ -512,9 +536,78 @@ int main(int argc, char** argv) {
     }
     dlaa::sliders.method = 0.f;
     state.evaluated_frame = state.frame;
-    dlaa::internal::OnPresent(nullptr, nullptr, nullptr, nullptr, 0, nullptr);
+    dlaa::internal::OnPresent(&test_queue, nullptr, nullptr, nullptr, 0, nullptr);
     CHECK(state.jitter[0] == 0.f && state.jitter[1] == 0.f);
     dlaa::sliders.method = 5.f;
+  }
+
+  // 3b. The camera cut.
+  {
+    const auto& cut = twattila::camera_cut::frame_cut;
+    const auto upload_moved = [&](float metres) {
+      PerView moved = CITY;
+      moved[48] += metres;
+      for (int row = 0; row < 3; ++row) moved[(row * 4) + 3] -= CITY[row * 4] * metres;
+      const Matrix moved_vp = Multiply(Rows(moved.data() + 16), Rows(moved.data()));
+      for (int index = 0; index < 16; ++index) moved[32 + index] = static_cast<float>(moved_vp[index]);
+      Sleep(10);
+      Upload(camera_buffer.Get(), &moved);
+      CHECK(state.camera.frame == state.frame);
+      return cut.load();
+    };
+    const auto next_frame = [&] { dlaa::internal::OnPresent(&test_queue, nullptr, nullptr, nullptr, 0, nullptr); };
+    next_frame();
+    next_frame();
+    const bool from_rest = upload_moved(0.f);
+    next_frame();
+    const bool walked = upload_moved(.1f);
+    next_frame();
+    const bool jumped = upload_moved(60.f);
+    const bool kept = upload_moved(60.f);
+    next_frame();
+    const bool cleared = !cut.load();
+    const bool after = upload_moved(60.1f);
+    next_frame();
+    next_frame();
+    const bool gap = upload_moved(0.f);
+    std::printf("camera cut: a 60 m jump %d, for the whole frame %d, cleared at the present %d; CONTROLS from rest %d, 0.1 m %d, the frame after %d, "
+                "over a gap %d\n",
+                jumped, kept, cleared, from_rest, walked, after, gap);
+    CHECK(jumped && kept && cleared);
+    CHECK(!from_rest && !walked && !after && !gap);
+  }
+
+  // 3c. The textures' bias.
+  {
+    const auto bias_after = [&](float method, float choice, bool resulted) {
+      dlaa::sliders.method = method;
+      dlaa::sliders.texture_lod_bias = choice;
+      state.evaluated_frame = resulted ? state.frame : 0;
+      dlaa::internal::OnPresent(&test_queue, nullptr, nullptr, nullptr, 0, nullptr);
+      return twattila::texture_lod_bias::Bias();
+    };
+    CHECK(bias_after(7.f, 2.f, true) == 0.f);
+    CHECK(bias_after(5.f, 3.f, true) == -2.f);
+    CHECK(bias_after(5.f, 0.f, true) == 0.f);
+    CHECK(bias_after(5.f, 2.f, false) == 0.f);
+    CHECK(bias_after(5.f, 2.f, true) == -1.f);
+    const auto bound = [&](UINT width, UINT height) {
+      ComPtr<ID3D11DepthStencilView> view;
+      if (width != 0) {
+        const auto depth_texture = MakeTexture(width, height, DXGI_FORMAT_D24_UNORM_S8_UINT, D3D11_BIND_DEPTH_STENCIL);
+        REQUIRE(SUCCEEDED(device->CreateDepthStencilView(depth_texture.Get(), nullptr, view.GetAddressOf())));
+      }
+      dlaa::internal::OnBindTargets(&mock_list, 0, nullptr, {reinterpret_cast<uint64_t>(view.Get())});
+      return dlaa::internal::scene_bound.load();
+    };
+    const bool main_view = bound(WIDTH, HEIGHT);
+    const bool atlas = bound(4096, 4096);
+    const bool none = bound(0, 0);
+    std::printf("texture LOD bias: DLSS -1, Sharpest -2, XeSS 0; the main view's depth %d; CONTROLS the shadow atlas %d, no depth %d\n", main_view, atlas, none);
+    CHECK(main_view && !atlas && !none);
+    state.evaluated_frame = 0;
+    dlaa::internal::OnPresent(&test_queue, nullptr, nullptr, nullptr, 0, nullptr);
+    CHECK(twattila::texture_lod_bias::Bias() == 0.f);
   }
 
   // 4. The shaders: a ground 15 m below the eye drawn with the jittered camera (points past it or past 90 m: 90 m along
@@ -1269,8 +1362,8 @@ int main(int argc, char** argv) {
       std::array<float, 4> settings;
       std::array<float, 16> rows;
     };
-    const auto apply = [&](bool transposed) {
-      ApplyConstants constants = {.sizes = {WIDTH, HEIGHT, WIDTH, HEIGHT}, .settings = {STRENGTH, 1.f}};
+    const auto apply = [&](bool transposed, float denoised = 0.f) {
+      ApplyConstants constants = {.sizes = {WIDTH, HEIGHT, WIDTH, HEIGHT}, .settings = {STRENGTH, 1.f, denoised}};
       for (int row = 0; row < 3; ++row) {
         for (int column = 0; column < 3; ++column) {
           constants.rows[(row * 4) + column] = static_cast<float>(transposed ? rotation[column][row] : rotation[row][column]);
@@ -1284,7 +1377,7 @@ int main(int argc, char** argv) {
                                  objects.add.Get());
       return ReadBack<Texel>(scene.Get(), WIDTH, HEIGHT);
     };
-    const auto compare = [&](const std::vector<Texel>& out, bool* alpha_kept) {
+    const auto compare = [&](const std::vector<Texel>& out, bool* alpha_kept, int reach = 1) {
       double worst = 0.;
       *alpha_kept = true;
       for (UINT y = 0; y < HEIGHT; ++y) {
@@ -1292,8 +1385,8 @@ int main(int argc, char** argv) {
           const size_t at = (static_cast<size_t>(y) * WIDTH) + x;
           std::array<double, 3> light = {};
           double weights = 0.;
-          for (int dy = -1; dy <= 1; ++dy) {
-            for (int dx = -1; dx <= 1; ++dx) {
+          for (int dy = -reach; dy <= reach; ++dy) {
+            for (int dx = -reach; dx <= reach; ++dx) {
               const int tx = static_cast<int>(x) + dx;
               const int ty = static_cast<int>(y) + dy;
               if (tx < 0 || ty < 0 || tx >= static_cast<int>(WIDTH) || ty >= static_cast<int>(HEIGHT)) continue;
@@ -1325,6 +1418,14 @@ int main(int argc, char** argv) {
                 unlit, pixels, STRENGTH, apply_worst, (alpha_kept ? "kept" : "CHANGED"), transposed_worst);
     CHECK(apply_worst < 1e-4 && alpha_kept && unlit > pixels / 10);
     CHECK(transposed_worst > .05);
+    bool own_alpha = false;
+    const double own_worst = compare(apply(false, 1.f), &own_alpha, 0);
+    bool gathered_alpha = false;
+    const double gathered_worst = compare(apply(false), &gathered_alpha, 0);
+    std::printf("GI apply under a denoiser: the pixel's own texel within %.2e, alpha %s; CONTROL the gather: %.3f off\n", own_worst,
+                (own_alpha ? "kept" : "CHANGED"), gathered_worst);
+    CHECK(own_worst < 1e-4 && own_alpha);
+    CHECK(gathered_worst > .05);
 
     // d. KeepSun at the lighting draw: its target the display's size (its t0 the 1 x 1 exposure); CONTROL: another size.
     std::array<float, 32> per_frame = {};
@@ -1437,10 +1538,19 @@ int main(int argc, char** argv) {
     double f0_worst = 0.;
     double turned_nearest = 1e30;
     bool unlit_zero = true;
+    bool sky_nvidia = true;
+    size_t sky_pixels = 0;
     size_t lit_pixels = 0;
     for (size_t at = 0; at < pixels; ++at) {
       const uint32_t bits = surface[at] >> 24;
       const bool lit = depth[at] != 1.f && ((bits >> 1) & 3u) != 1u;
+      if (depth[at] == 1.f) {
+        ++sky_pixels;
+        bool half = (diffuse_guide[at] >> 24) == 255u;
+        for (int channel = 0; channel < 3; ++channel) half = half && std::abs(unorm(diffuse_guide[at], channel) - .5) <= .6 / 255.;
+        sky_nvidia = sky_nvidia && half && (specular_guide[at] & 0xFFFFFFu) == 0u && roughness_guide[at] == 0u && normal_guide[at] == std::array<uint16_t, 4>{};
+        continue;
+      }
       if (!lit) {
         unlit_zero = unlit_zero && diffuse_guide[at] == 0u && specular_guide[at] == 0u && roughness_guide[at] == 255u
                      && normal_guide[at] == std::array<uint16_t, 4>{};
@@ -1472,11 +1582,11 @@ int main(int argc, char** argv) {
     lighting();
     const bool once = ReadBack<uint32_t>(bridge.diffuse_albedo.texture.Get(), WIDTH, HEIGHT)[0] == 0xFF0000FFu;
     std::printf("guides: %zu lit pixels; diffuse within %.4f of the game's o1, specular within %.4f of its o0 (a unorm step %.4f), normal within "
-                "%.2e, roughness within %.4f, sky / unlit %s, noted %d, once a frame %d; CONTROLS F0 without the LUT %.3f off at the worst, "
+                "%.2e, roughness within %.4f, unlit %s, NVIDIA's sky in %zu pixels %d, noted %d, once a frame %d; CONTROLS F0 without the LUT %.3f off at the worst, "
                 "the rotation instead of its transpose %.3f\n",
                 lit_pixels, guide_diffuse_worst, guide_specular_worst, 1. / 255., guide_normal_worst, guide_roughness_worst,
-                (unlit_zero ? "none" : "WRITTEN"), noted, once, f0_worst, turned_nearest);
-    CHECK(lit_pixels > pixels / 2 && unlit_zero && noted && once);
+                (unlit_zero ? "none" : "WRITTEN"), sky_pixels, sky_nvidia, noted, once, f0_worst, turned_nearest);
+    CHECK(lit_pixels > pixels / 2 && unlit_zero && sky_nvidia && sky_pixels > pixels / 20 && noted && once);
     // The diffuse guide is 8-bit: within 0.6 of a step (the 5090's rounding reaches 0.56).
     CHECK(guide_diffuse_worst <= .6 / 255. + 1e-4 && guide_specular_worst <= 1. / 255. && guide_normal_worst < 2e-3 && guide_roughness_worst <= .5 / 255. + 1e-6);
     CHECK(f0_worst > .05 && turned_nearest > .1);
@@ -1787,6 +1897,23 @@ int main(int argc, char** argv) {
     };
     rays::lighting_rows = {.ssao_radius = 2.f, .ssao_thickness = .1f, .ssao_quality = 1.f, .ssao_directions = 1.f};
     const AoRun ours = run_chain(normals.Get(), 1.f);
+    // The noise's frame: the main view's under an upscaler, 0 for a picture of another size (the inventory's portrait).
+    {
+      const auto kept_size = state.depth_size;
+      const float kept_method = std::exchange(dlaa::sliders.method, 5.f);
+      const uint64_t kept_frame = std::exchange(screen::internal::state.frame, 5);
+      state.depth_size = {AO_WIDTH, AO_HEIGHT};
+      run_chain(normals.Get(), 1.f);
+      const float main_noise = screen::internal::state.uploaded.frame;
+      state.depth_size = {AO_WIDTH / 2, AO_HEIGHT / 2};
+      run_chain(normals.Get(), 1.f);
+      const float portrait_noise = screen::internal::state.uploaded.frame;
+      std::printf("GT-VBAO's noise under an upscaler: frame %.0f in the main view, %.0f in another picture\n", main_noise, portrait_noise);
+      CHECK(main_noise == 5.f && portrait_noise == 0.f);
+      state.depth_size = kept_size;
+      dlaa::sliders.method = kept_method;
+      screen::internal::state.frame = kept_frame;
+    }
     const AoRun game = run_chain(normals.Get(), 0.f);
     const AoRun wrong_frame = run_chain(world_normals.Get(), 1.f);
     size_t depth_differs = 0;
@@ -2093,7 +2220,8 @@ int main(int argc, char** argv) {
     talesofarise::ue_light_bounce::Release(device.Get());
     screen::internal::state.device.Reset();
     screen::internal::state.bounce_view.Reset();
-    screen::internal::state.scene_views.clear();
+    screen::internal::state.scene.Reset();
+    screen::internal::state.scene_view.Reset();
   }
 
   // 12. Bend's screen-space shadows into the sun's mask.

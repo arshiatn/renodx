@@ -376,7 +376,7 @@ void main(uint3 vThreadID : SV_DispatchThreadID, uint group_index : SV_GroupInde
   r3.x = r3.y ? r3.x : 0;
   r1.z = r1.z * r1.w + r3.x;
   r1.w = cmp(r0.z < -r0.z);
-  r1.w = r1.w ? -3.141593 : 0;
+  r1.w = r1.w ? -3.14159274 : 0;
   r1.z = r1.z + r1.w;
   r1.w = min(r0.y, r0.z);
   r0.y = max(r0.y, r0.z);
