@@ -273,8 +273,8 @@ class RrgLibrary {
     const std::scoped_lock lock(report_mutex_);
     return std::ranges::find(refused_sizes_, SizeKey{size[0], size[1], signals}) != refused_sizes_.end();
   }
-  // Each trace request that does not ask for AMD: the row was moved, so what was refused may be asked again when it comes
-  // back. Not what the marker holds against loading AMD's DLLs, nor a scene lost in this session.
+  // Each trace request with RrgAsk::row_moved: what was refused may be asked again when the row comes back. Not what the
+  // marker holds against loading AMD's DLLs, nor a scene lost in this session.
   void Forgive() {
     if (forgiven_.exchange(true)) return;
     for (auto& refused : refused_) refused = false;
@@ -555,19 +555,6 @@ class RrgLibrary {
       }
     }
     if (identity.VendorId != RRG_AMD_VENDOR && !mock_) return std::format("no AMD graphics card (its query named {})", versions);
-    if (!configured_) {
-      configured_ = true;
-      const Inside inside(this, RrgStep::CONFIGURE);
-      const ffxConfigureDescGlobalDebug debug = {
-          .header = {.type = FFX_API_CONFIGURE_DESC_TYPE_GLOBALDEBUG},
-          .effectId = FFX_API_EFFECT_ID_DENOISER,
-          .fpMessage = &RrgMessage,
-          .debugLevel = FFX_API_CONFIGURE_GLOBALDEBUG_LEVEL_VERBOSE,
-      };
-      if (const ffxReturnCode_t code = functions_.Configure(nullptr, &debug.header); code != FFX_API_RETURN_OK) {
-        Say(std::format("AMD FSR Ray Regeneration: its messages are not logged (code {})", code));
-      }
-    }
     marker_.Flush();
     Say("AMD FSR Ray Regeneration can run: " + versions);
     return {};
@@ -776,7 +763,11 @@ struct RrgView {
 // What Begin needs to say who draws. The pointers are read in the call alone.
 struct RrgAsk {
   uint32_t frame = 0;
-  bool asked = false;                 // the player's row (RrgLibrary::CanRun is asked here)
+  bool asked = false;                 // AMD is to draw this place in this request (RrgLibrary::CanRun is asked here)
+  // TRACE: the trace request came without RT_SCENE_RAY_REGENERATION, i.e. the player moved the row: what stopped or was refused
+  // may be asked again when it comes back. Never for a request that only holds no signal of the place or whose settings leave
+  // it to NRD: `asked` alone is false then.
+  bool row_moved = false;
   bool on_nrd = false;                // RrgFrame's: no guides, no sun direction yet
   bool cut = false;                   // RrgFrame's
   std::array<uint32_t, 2> size = {};  // the place's grid
@@ -816,6 +807,13 @@ class RrgContext {
   template <typename T>
   using ComPtr = Microsoft::WRL::ComPtr<T>;
   static constexpr UINT SLOTS = 3;  // below the four frames AMD's backend keeps in flight
+
+  RrgContext() = default;
+  RrgContext(const RrgContext&) = delete;
+  RrgContext& operator=(const RrgContext&) = delete;
+  ~RrgContext() {
+    if (library_ != nullptr) Release();
+  }
 
   // `library` and `sets` outlive it. False: `error`.
   bool Create(RrgLibrary* library, RrgSets* sets, const ComPtr<ID3D12Device>& device, RrgPlaceKind kind, const RrgShaders& shaders, std::string* error) {
@@ -888,7 +886,7 @@ class RrgContext {
   // Once a request of the place, before anything of it is traced. `show`: Record fills what the game reads; else NRD draws,
   // and with `dispatch` Record comes first (NRD's passes write over what AMD and the check read).
   RrgDecision Begin(const RrgAsk& ask) {
-    if (!ask.asked && kind_ == RrgPlaceKind::TRACE) {
+    if (ask.row_moved && kind_ == RrgPlaceKind::TRACE) {
       library_->Forgive();
     }
     const bool asked = ask.asked && ask.signals != 0 && library_->CanRun();
@@ -902,7 +900,11 @@ class RrgContext {
     } else if (handle_ && ask.frame - asked_frame_ > RRG_IDLE_FRAMES) {
       Release();
     }
+    const bool made_none = handle_ && handle_->state == RrgHandle::State::REFUSED;  // read before Refused: its line comes first
     bool refused = asked && library_->Refused(kind_, size_, signals_);
+    if (asked && !refused && made_none) {
+      Release();  // refused while the row stood elsewhere and forgiven since: asked again
+    }
     if (asked && !refused && !handle_) {
       handle_ = library_->Create(device_, size_, signals_);
     }
@@ -935,6 +937,10 @@ class RrgContext {
     if (refused && handle_) {
       Release();
     }
+    if (decision_.dispatch && !recorded_) {
+      place_.Skipped();  // the last request ended between Begin and Record: AMD never saw its frame
+    }
+    recorded_ = false;
     decision_ = place_.Begin({.frame = ask.frame,
                               .asked = asked,
                               .refused = refused,
@@ -956,6 +962,7 @@ class RrgContext {
   // The descriptor heap, root signature and pipeline are this object's after it, whatever happened. False: AMD refused; NRD
   // draws this request (its inputs are as they were), another denoiser than Begin said.
   bool Record(const RrgRequest& request) {
+    recorded_ = true;
     if (set_->spoiled) {  // by another place's error since Begin
       place_.Skipped();
       return false;
@@ -1402,6 +1409,7 @@ class RrgContext {
 
   RrgPlace place_;
   RrgDecision decision_;
+  bool recorded_ = true;  // Record came after the last Begin
   RrgCamera camera_;
   RrgConstants constants_now_ = {};
   uint32_t frame_ = 0;

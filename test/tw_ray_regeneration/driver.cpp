@@ -900,6 +900,7 @@ class Helper {
   bool any_dispatch = false;
   Ran ran;
   bool held = false;  // the frame is recorded and never handed to the card
+  bool skip = false;  // the request ends between Begin and Record
   std::vector<double> times;
   std::function<void(uint32_t, RrgAsk*, RrgRequest*)> lie;  // the request as a faulty caller would send it (the request is null in Begin's turn)
 
@@ -1057,13 +1058,16 @@ class Helper {
     const std::array<float, 16> now = stage.Sent(stage.camera, stage.jitter);
     const std::array<float, 16> before = stage.Sent(stage.last_camera, stage.last_jitter);
     const bool cut = cell.cut_at != 0 && local == cell.cut_at;
-    RrgAsk ask = {.frame = frame, .asked = asked, .cut = cut, .size = stage.grid, .signals = cell.signals, .view_projection = now.data(), .previous_view_projection = before.data(), .metres_per_unit = cell.metres_per_unit};
+    RrgAsk ask = {.frame = frame, .asked = asked, .row_moved = !asked, .cut = cut, .size = stage.grid, .signals = cell.signals, .view_projection = now.data(), .previous_view_projection = before.data(), .metres_per_unit = cell.metres_per_unit};
     if (lie) lie(frame, &ask, nullptr);
     const auto started = std::chrono::steady_clock::now();
     RrgDecision decision = context->Begin(ask);
     bool amd = decision.show;
     const uint64_t at = card->value + 1;
-    if (decision.dispatch) {
+    if (decision.dispatch && skip) {
+      amd = false;
+      any_dispatch = false;
+    } else if (decision.dispatch) {
       RrgRequest request = {
           .list = slot->list.Get(),
           .slot = index,
@@ -1196,13 +1200,13 @@ class Helper {
 
 int libraries = 0;
 volatile LONG word = 0;
-RrgLibrary* NewLibrary(Card* card, const std::filesystem::path& dlls, std::filesystem::path marker = {}, uint64_t session = 1) {
+RrgLibrary* NewLibrary(Card* card, const std::filesystem::path& dlls, std::filesystem::path marker = {}, uint64_t session = 1, bool details = false) {
   if (marker.empty()) {
     marker = folder / std::format(L"cell_{}.mark", ++libraries);
     std::error_code ignored;
     std::filesystem::remove(marker, ignored);
   }
-  auto* library = new RrgLibrary({.folder = dlls, .marker = marker, .helper_version = 1, .session = session}, &word);  // never deleted, as in the helper
+  auto* library = new RrgLibrary({.folder = dlls, .marker = marker, .helper_version = 1, .session = session, .details = details}, &word);  // never deleted, as in the helper
   library->Ask(card->device, card->adapter.Get());
   for (int tries = 0; tries < 2000 && !library->CanRun() && library->Reason().empty(); ++tries) std::this_thread::sleep_for(std::chrono::milliseconds{2});
   return library;
@@ -1419,6 +1423,25 @@ void ErrorCells(Card* card) {
   ran = Run(card, cell, {.configure_code = 1, .memory_code = 1});
   Line(ran.faults.empty() && ran.shown > 20 && Has(ran.lines, "its messages are not logged") && Has(ran.lines, "its memory unknown, largest light unknown"), std::format("configuration and memory query fail: it runs ({})", Told(ran.faults)));
 
+  // One set of signals refused at a size: another one is still asked for there.
+  {
+    mock.Start({.versions = 1, .create_at = 1, .create_code = 3});
+    RrgLibrary* library = NewLibrary(card, folder);
+    RrgSets sets;
+    Helper first(card, library, cell, &sets);
+    first.WaitMade();
+    Helper second(card, library, Cell{.name = "errors", .kind = RrgPlaceKind::BOUNCE, .signals = RRG_SIGNAL_INDIRECT_DIFFUSE}, &sets);
+    second.WaitMade();
+    for (uint32_t index = 0; index < 40; ++index) {
+      first.Step();
+      second.Step();
+    }
+    first.Drain();
+    first.context->Release();
+    second.Close();
+    Line(mock.state->creates == 2 && first.ran.shown == 0 && second.ran.last_shown == second.frame && first.ran.faults.empty() && second.ran.faults.empty(),
+         std::format("the sun and ambient refused at a size, the bounce of that size runs: {} creates, shown {} and {} ({}; {})", mock.state->creates, first.ran.shown, second.ran.shown, Told(first.ran.faults), Told(second.ran.faults)));
+  }
   // The third of three places; the sets of one size are theirs together.
   {
     mock.Start({.dispatch_context = 3, .dispatch_at = 30, .dispatch_code = 3});
@@ -1640,6 +1663,15 @@ void LibraryCells(Card* card) {
     Line(steady.ran.faults.empty() && marked && counted && steady.ran.slowest_ms < 50. && (word & static_cast<LONG>(RRG_OK_INSIDE)) == 0,
          std::format("a slow start beside another place's frames: marks {} and {}, frames {:.2f} ms, slowest {:.2f} ({})", marked, counted, steady.ran.usual_ms, steady.ran.slowest_ms, Told(steady.ran.faults)));
   }
+  // AMD's own checks run with Log Details alone.
+  for (const bool details : {false, true}) {
+    mock.Start({});
+    Helper helper(card, NewLibrary(card, folder, {}, 1, details), Cell{.name = "details"});
+    helper.WaitMade();
+    helper.Close();
+    Line(mock.state->creates == 1 && mock.state->create_flags == (details ? static_cast<uint32_t>(FFX_DENOISER_ENABLE_VALIDATION) : 0u) && helper.ran.faults.empty(),
+         std::format("Log Details {}: a context's flags {} ({})", (details ? "on" : "off"), mock.state->create_flags, Told(helper.ran.faults)));
+  }
   // Resizes, the row moved, idle.
   {
     mock.Start({});
@@ -1785,6 +1817,140 @@ void LibraryCells(Card* card) {
     helper.Close();
     Line(helper.ran.faults.contains("destroyed before the card was done with it"), "planted: a context destroyed too early is caught");
     mock.state->fence = nullptr;
+  }
+}
+
+// What a host does with it: places that hold nothing for a while, a row that moves, requests that end early (review c's cells).
+void HostCells(Card* card) {
+  const Cell trace = {.name = "host"};
+  const Cell bounce = {.name = "host", .kind = RrgPlaceKind::BOUNCE, .signals = RRG_SIGNAL_INDIRECT_DIFFUSE};
+  const auto sleep = [](int ms) { std::this_thread::sleep_for(std::chrono::milliseconds{ms}); };
+  // The sun's and the ambient's rows are off, AMD's row stands: the trace place holds nothing.
+  const auto nothing_held = [](uint32_t, RrgAsk* ask, RrgRequest*) {
+    if (ask == nullptr) return;
+    ask->signals = 0;
+    ask->row_moved = false;
+  };
+  for (const bool asked : {false, true}) {
+    const char* how = (asked ? "asked without signals" : "not asked");
+    // The last run stopped in a create.
+    {
+      const std::filesystem::path marker = folder / L"host.mark";
+      std::error_code ignored;
+      std::filesystem::remove(marker, ignored);
+      {
+        RrgMarker last;
+        std::string error;
+        LARGE_INTEGER driver = {};
+        card->adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &driver);
+        last.Open(marker, static_cast<uint64_t>(driver.QuadPart), 1, 5, &error);
+        last.Raise(RrgStep::CREATE);
+      }
+      mock.Start({});
+      RrgLibrary* library = NewLibrary(card, folder, marker, 6);
+      const uint32_t bits = library->Bits();
+      RrgSets sets;
+      Helper first(card, library, trace, &sets);
+      Helper second(card, library, bounce, &sets);
+      first.lie = nothing_held;
+      for (int index = 0; index < 40; ++index) {
+        first.Step(asked);
+        second.Step();
+        sleep(2);
+      }
+      const uint32_t after = library->Bits();
+      first.context->Release();
+      second.Close();
+      Line(mock.state->creates == 0 && (bits & RRG_OK_STOPPED) != 0 && after == bits && second.ran.faults.empty(),
+           std::format("the last run stopped in a create, the trace place {}: bits {} then {}, {} creates, the bounce shown {} ({})", how, bits, after, mock.state->creates, second.ran.shown, Told(second.ran.faults)));
+    }
+    // Every create is refused.
+    {
+      mock.Start({.versions = 1, .create_at = -1, .create_code = 3});
+      RrgLibrary* library = NewLibrary(card, folder);
+      RrgSets sets;
+      Helper first(card, library, trace, &sets);
+      Helper second(card, library, bounce, &sets);
+      first.lie = nothing_held;
+      for (int index = 0; index < 100; ++index) {
+        first.Step(asked);
+        second.Step();
+        sleep(2);
+      }
+      const size_t lines = Count(first.ran.lines, "is off at") + Count(second.ran.lines, "is off at");
+      first.context->Release();
+      second.Close();
+      Line(mock.state->creates == 1 && lines == 1 && second.ran.faults.empty(),
+           std::format("every create refused, the trace place {}: {} creates and {} lines in 100 frames ({})", how, mock.state->creates, lines, Told(second.ran.faults)));
+    }
+  }
+  // Refused while the row stood elsewhere; it comes back before the context is given back.
+  {
+    mock.Start({.versions = 1, .create_at = 1, .create_code = 3, .create_ms = 150});
+    Helper helper(card, NewLibrary(card, folder), trace);
+    helper.Step();
+    for (int tries = 0; tries < 80 && !Has(helper.ran.lines, "is off at"); ++tries) {
+      helper.Step(false);
+      sleep(5);
+    }
+    const bool told = Has(helper.ran.lines, "is off at");
+    helper.Step(false);
+    helper.Step(false);
+    for (int index = 0; index < 200; ++index) {
+      helper.Step();
+      sleep(1);
+    }
+    helper.Close();
+    Line(told && mock.state->creates == 2 && helper.ran.last_shown == helper.frame && helper.ran.faults.empty(),
+         std::format("refused while the row was away, asked again when it is back: {} creates, shown {} of 200 ({})", mock.state->creates, helper.ran.shown, Told(helper.ran.faults)));
+  }
+  // A request ends between Begin and Record: a frame of a shown place, then the last frame of the first check.
+  {
+    mock.Start({});
+    Helper helper(card, NewLibrary(card, folder), trace);
+    helper.WaitMade();
+    for (int index = 0; index < 20; ++index) helper.Step();
+    helper.skip = true;
+    helper.Step();
+    helper.skip = false;
+    for (int index = 0; index < 3; ++index) helper.Step();
+    helper.Close();
+    Line(helper.ran.faults.empty(), std::format("one frame without Record: a reset in the next ({})", Told(helper.ran.faults)));
+  }
+  {
+    mock.Start({});
+    Helper helper(card, NewLibrary(card, folder), trace);
+    helper.WaitMade();
+    while (helper.ran.dispatched < 7 && helper.Step()) {
+    }
+    helper.skip = true;
+    helper.Step();
+    helper.skip = false;
+    const uint32_t from = helper.frame;
+    for (int index = 0; index < 100; ++index) helper.Step();
+    helper.Close();
+    Line(helper.ran.first_shown > from && helper.ran.first_shown < from + 16 && helper.ran.faults.empty(),
+         std::format("the first check's last frame without Record: shown {} frames later ({})", static_cast<int32_t>(helper.ran.first_shown - from), Told(helper.ran.faults)));
+  }
+  // The object goes without Release (the card is done with it).
+  {
+    mock.Start({});
+    RrgLibrary* library = NewLibrary(card, folder);
+    Helper helper(card, library, trace);
+    helper.WaitMade();
+    for (int index = 0; index < 5; ++index) helper.Step();
+    helper.Drain();
+    helper.context.reset();
+    for (int tries = 0; tries < 60 && mock.state->destroyed == 0; ++tries) sleep(5);
+    Line(mock.state->made == 1 && mock.state->destroyed == 1 && mock.state->faults[0].count == 0, std::format("let go without Release: {} of {} contexts ended", mock.state->destroyed, mock.state->made));
+    static_cast<void>(library->DropDevice(card->device.Get()));
+  }
+  // The stand-in says a line of 1505 letters in each dispatch; a line is told once a process.
+  {
+    const std::scoped_lock lock(rrg_messages.mutex);
+    const auto kept = std::ranges::find_if(rrg_messages.lines, [](const std::string& line) { return In(line, "long:"); });
+    const size_t letters = (kept != rrg_messages.lines.end() ? kept->size() : 0);
+    Line(letters > 500 && letters < 540, std::format("a line of 1505 letters out of a dispatch: {} kept", letters));
   }
 }
 
@@ -1956,7 +2122,7 @@ int wmain(int argc, wchar_t** argv) {
   timed(L"place", PlaceCells);
   timed(L"recorded", RecordedCells);
   timed(L"marker", [] { MarkerCells(folder); });
-  if (wanted(L"words") || wanted(L"planted") || wanted(L"errors") || wanted(L"pictures") || wanted(L"library")) {
+  if (wanted(L"words") || wanted(L"planted") || wanted(L"errors") || wanted(L"pictures") || wanted(L"library") || wanted(L"host")) {
     auto* card = new Card;  // the libraries' threads outlive main
     if (!passes.Load() || !mock.Load(folder) || !card->Create(true)) {
       std::printf("FAIL the card, the mock or the passes\n");
@@ -1968,6 +2134,7 @@ int wmain(int argc, wchar_t** argv) {
     timed(L"errors", [&] { ErrorCells(card); });
     timed(L"pictures", [&] { PictureCells(card); });
     timed(L"library", [&] { LibraryCells(card); });
+    timed(L"host", [&] { HostCells(card); });
   }
   timed(L"children", ChildCells);
   std::printf("%s: %d failed\n", (failures == 0 ? "ALL PASS" : "FAILED"), failures);

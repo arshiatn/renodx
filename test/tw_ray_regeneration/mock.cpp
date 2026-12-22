@@ -405,16 +405,27 @@ ffxReturnCode_t Dispatch(Context* context, const ffxApiHeader* head) {
     state.stop = true;
     return FFX_API_RETURN_OK;
   }
+  if (message != nullptr) message(FFX_API_MESSAGE_TYPE_WARNING, (L"long:" + std::wstring(1500, L'x')).c_str());  // longer than the helper keeps
   const bool planned = state.plan.dispatch_context == static_cast<int32_t>(context->number);
+  auto* list = static_cast<ID3D12GraphicsCommandList*>(desc->commandList);
+  ID3D12DescriptorHeap* heaps[] = {context->heap.Get()};
   if (planned && state.plan.dispatch_at == static_cast<int32_t>(context->dispatches)) {
     for (const Plane& plane : planes) {
       auto* resource = static_cast<ID3D12Resource*>(plane.resource.resource);
       broken[resource] = resource;
     }
+    // It gives up half way: its own bindings stay, and one input is left in another state.
+    list->SetDescriptorHeaps(1, heaps);
+    list->SetComputeRootSignature(context->root.Get());
+    list->SetPipelineState(context->pipeline.Get());
+    const D3D12_RESOURCE_BARRIER turned = {.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+                                           .Transition = {.pResource = static_cast<ID3D12Resource*>(planes[0].resource.resource),
+                                                          .StateBefore = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                                          .StateAfter = D3D12_RESOURCE_STATE_COPY_SOURCE}};
+    list->ResourceBarrier(1, &turned);
     return static_cast<ffxReturnCode_t>(state.plan.dispatch_code);
   }
 
-  auto* list = static_cast<ID3D12GraphicsCommandList*>(desc->commandList);
   const UINT frame = context->dispatches % FRAMES;
   ReadCounts(context, frame);
   const UINT step = context->device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
@@ -442,7 +453,6 @@ ffxReturnCode_t Dispatch(Context* context, const ffxApiHeader* head) {
                                                  .Buffer = {.NumElements = context->size[0] * context->size[1] * 8, .Flags = D3D12_BUFFER_UAV_FLAG_RAW}};
   context->device->CreateUnorderedAccessView(context->kept.Get(), nullptr, &kept, at(10));
   // Its own heap, root signature and pipeline stay bound, as AMD's do.
-  ID3D12DescriptorHeap* heaps[] = {context->heap.Get()};
   list->SetDescriptorHeaps(1, heaps);
   list->SetComputeRootSignature(context->root.Get());
   const bool shown = state.plan.picture_context == 0 || state.plan.picture_context == static_cast<int32_t>(context->number);
@@ -488,8 +498,9 @@ __declspec(dllexport) void RenodxMockForget() {
 }
 
 ffxReturnCode_t ffxCreateContext(ffxContext* context, ffxCreateContextDescHeader* desc, const ffxAllocationCallbacks* callbacks) {
-  *context = nullptr;
   if (!IsDenoiser(desc->type)) return RealLoader().CreateContext(context, desc, callbacks);
+  if (*context != nullptr) Fault("a create gets a context that is not empty");
+  *context = nullptr;
   names = {};
   if (creating.fetch_add(1) != 0) Fault("two creates at once");
   const struct Leave {
@@ -503,6 +514,7 @@ ffxReturnCode_t ffxCreateContext(ffxContext* context, ffxCreateContextDescHeader
   if (create->version != FFX_DENOISER_VERSION) Fault("another header version");
   if (create->checkerboardSignalFlags != FFX_DENOISER_SIGNAL_NONE) Fault("a checkerboard");
   if (create->signalFlags == 0) Fault("a context without signals");
+  state.create_flags = create->flags;
   ID3D12Device* device = nullptr;
   bool pinned = false;
   for (const ffxApiHeader* at = desc->pNext; at != nullptr; at = at->pNext) {
@@ -524,8 +536,15 @@ ffxReturnCode_t ffxCreateContext(ffxContext* context, ffxCreateContextDescHeader
     message(FFX_API_MESSAGE_TYPE_WARNING, L"mock: a create");
     message(FFX_API_MESSAGE_TYPE_WARNING, L"mock: a create");
   }
-  if (state.plan.default_code != 0 && !pinned) return static_cast<ffxReturnCode_t>(state.plan.default_code);
-  if (state.plan.create_at == static_cast<int32_t>(number)) return static_cast<ffxReturnCode_t>(state.plan.create_code);
+  int32_t refusal = 0;
+  const bool planned = state.plan.create_at == -1 || state.plan.create_at == static_cast<int32_t>(number);
+  if (planned) refusal = state.plan.create_code;
+  if (state.plan.default_code != 0 && !pinned) refusal = state.plan.default_code;
+  if (refusal != 0) {
+    *context = &state;  // what it had begun: nobody may use it or hand it in again
+    return static_cast<ffxReturnCode_t>(refusal);
+  }
+  if (planned) return FFX_API_RETURN_OK;
   auto made = std::make_unique<Context>();
   made->desc = create;
   made->size = {create->maxRenderSize.width, create->maxRenderSize.height};

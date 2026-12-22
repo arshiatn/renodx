@@ -25,7 +25,7 @@ struct MockPlan {
   int32_t configure_code = 0;
   int32_t memory_code = 0;      // the memory query's and the default values'
   int32_t default_code = 0;     // a create without a version override
-  int32_t create_at = 0;        // the n-th create (from 1) gives create_code; create_code 0: OK without a context
+  int32_t create_at = 0;        // the n-th create (from 1; -1: every) gives create_code; create_code 0: OK without a context
   int32_t create_code = 0;
   int32_t create_ms = 0;        // how long each takes
   int32_t dispatch_context = 0;  // the n-th context's
@@ -73,6 +73,7 @@ struct MockState {
 
   uint32_t queries = 0;
   uint32_t creates = 0;  // calls
+  uint32_t create_flags = 0;  // the last one's
   uint32_t made = 0;
   uint32_t destroyed = 0;
   uint32_t dispatches = 0;
