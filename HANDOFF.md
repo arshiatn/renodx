@@ -1361,6 +1361,7 @@
 - [x] 12-22 03:3x: R-1542: ReShade 6.9.1's first start needs ATN's go; the switch plan is being written Owner: coord.
 - [x] 12-22 03:4x: R-2539: proven by compiling: the direct light pass of NVIDIA's FullSample and of RTXPT's intro sample ship without the correction ray over time (0 ray queries, 3 and 2 with the define); nothing sent, ATN decides; R-2520: corrected: FullSample keeps last frame's scene for bounce light, not for direct light; the proof for torches is RTX Remix and our own bench; R-2545: first part reviewed: no fault in the code; the sun's ray start needs its own textures, 133 MB at DLAA instead of 66 Owner: coord.
 - [x] 12-22 03:5x: R-2041: step 5 passed both reviews, merges together with its add-on patch; R-2386: burning triangles as lights: two reviews found faults in the wiring and one weight, fix round running; R-2545: first part passed both reviews; small points and the next brief are being corrected Owner: coord.
+- [x] 12-22 03:5x: R-2386: ground for ray hits built (step S7): right to 0.2 percent in colour, the game's own picture unchanged; 3.5 GB at the largest size, 0.9 GB one step lower; two reviews running Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
