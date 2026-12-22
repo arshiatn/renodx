@@ -1,9 +1,9 @@
 # Rome II's and Thrones' cut-outs in the rays with the game's shadows off, and Rome II's Blood Splash brightness, against the
 # games' own shader bytes on the card (tests.cpp: bars and controls). -Revision: another commit's add-ons (99065172e, the one
-# before: it must fail), default the working tree. -Dumps: the pack dumps. -BloodPack: blood_rome2.pack's shaders, which the
-# dump lacks (cso\ and names.tsv as the dumps'). -CompileOnly, then -NoCompile: never the card's queue in a build slot.
+# before: it must fail), default the working tree. -Dumps: the pack dumps. -BloodPacks: the blood packs' shaders the
+# dumps lack (rome2\ and thrones\, each cso\ and names.tsv as the dumps'). -CompileOnly, then -NoCompile: never the card's queue in a build slot.
 param([string]$Revision = '', [string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16',
-  [string]$BloodPack = "$env:USERPROFILE\.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\night_1221\shader_map\sets\rome2",
+  [string]$BloodPacks = "$env:USERPROFILE\.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\night_1221\shader_map\sets",
   [string]$BuildDir = "$env:USERPROFILE\.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_rome2_thrones_masks_blood",
   [string]$Fxc = 'C:\Program Files (x86)\Windows Kits\10\bin\10.0.26100.0\x64\fxc.exe', [switch]$CompileOnly, [switch]$NoCompile)
 $ErrorActionPreference = 'Stop'
@@ -19,7 +19,7 @@ if (-not $NoCompile) {
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "$PSScriptRoot\tests.cpp" /Fe:masks_blood.exe /link /OPT:REF /OPT:ICF d3d11.lib dxgi.lib d3dcompiler.lib dxguid.lib
   if ($LASTEXITCODE -ne 0) { throw 'The test did not compile' }
   if ($Revision) {
-    & git -C $tree archive --format=tar -o "$sources.tar" $Revision src/games/twrome2 src/games/twthronesofbritannia/addon.cpp src/shaders
+    & git -C $tree archive --format=tar -o "$sources.tar" $Revision src/games/twrome2 src/games/twattila src/games/twthronesofbritannia/addon.cpp src/shaders
     if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
     & "$env:SystemRoot\System32\tar.exe" -xf "$sources.tar" -C $sources
     if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
@@ -38,7 +38,7 @@ if ($CompileOnly) { return }
 Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
 $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_rome2_thrones_masks_blood (GPU)' -Kind shared -NeedVramGb 1 -NeedRamGb 1 -SettleS 0
 try {
-  & (Join-Path $BuildDir 'masks_blood.exe') "$sources\src\games\twrome2\addon.cpp" "$sources\src\games\twthronesofbritannia\addon.cpp" $Dumps $BloodPack $ours |
+  & (Join-Path $BuildDir 'masks_blood.exe') "$sources\src\games\twrome2\addon.cpp" "$sources\src\games\twthronesofbritannia\addon.cpp" $Dumps $BloodPacks $ours |
       Tee-Object -FilePath (Join-Path $BuildDir "run_$arm.txt")
   if ($LASTEXITCODE -ne 0) { throw "The test failed ($arm)" }
 } finally {

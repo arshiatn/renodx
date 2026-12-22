@@ -1,9 +1,9 @@
 // Rome II and Thrones of Britannia on the card, against the games' own shader bytes (their pack dumps, names.tsv: which entry of
 // which pack; a later pack's entry replaces an earlier one's).
-// tests.exe <Rome II's addon.cpp> <Thrones' addon.cpp> <dump root> <blood_rome2.pack's dump> <folder of our blood shaders, <hash>.cso>
+// tests.exe <Rome II's addon.cpp> <Thrones' addon.cpp> <dump root> <the blood packs' dumps: rome2, thrones> <folder of our blood shaders, <hash>.cso>
 // 1. Cut-outs with the game's shadows off. Every rigid G-buffer pixel shader that alpha-tests (rigid* ps30_gbuffer_alpha_test* and
 //    ps30_gbuffer_shroud*) draws a ramp of the 256 alphas of its t0, read at TEXCOORD1 alone (the other coordinates stand on alpha
-//    1). The rays cut its texture out only if the add-on registers the shader (RIGID_CUT_OUT_PIXEL_SHADERS, else the mesh is
+//    1), on a face turned to the camera (the campaign's builds also drop faces seen edge-on). The rays cut its texture out only if the add-on registers the shader (RIGID_CUT_OUT_PIXEL_SHADERS, else the mesh is
 //    solid), below 0.35 in Rome II (SCENE_SHADERS' alpha_cutoff) and 0.5 in Thrones (the helper's).
 //    BAR: 0 of 256 alphas apart between the game and the rays, every shader; no listed shader that is none of these.
 //    CONTROLS: every shader discards some alphas and not all; at the other game's cut-off 38 alphas are apart.
@@ -248,9 +248,13 @@ static void CheckCutOuts(const char* game, const std::string& addon, const Packs
       CHECK(false, "%s %08X: no shader", game, hash);
       continue;
     }
-    // TEXCOORD5.w: the object's fade in thousandths, whole here.
+    // TEXCOORD0: the place in the world, a face of z 0 below the camera; TEXCOORD5.w: the object's fade in thousandths, whole here.
     const auto vertex_shader = VertexShaderFor(reflection.Get(), [](UINT, const D3D11_SIGNATURE_PARAMETER_DESC& parameter) {
-      return parameter.SemanticIndex == 1 ? "float4(uv, 0, 0)" : "float4(1, 1, 1, 1000)";
+      switch (parameter.SemanticIndex) {
+        case 0:  return "float4(uv, 0, 1)";
+        case 1:  return "float4(uv, 0, 0)";
+        default: return "float4(1, 1, 1, 1000)";
+      }
     });
     CHECK(vertex_shader, "%s %08X: no vertex shader", game, hash);
     context->ClearState();
@@ -260,6 +264,11 @@ static void CheckCutOuts(const char* game, const std::string& addon, const Packs
       context->PSSetShaderResources(slot, 1, (slot == 0) ? ramp_view.GetAddressOf() : white.GetAddressOf());
       context->PSSetSamplers(slot, 1, point.GetAddressOf());
     }
+    D3D11_SHADER_INPUT_BIND_DESC camera = {};
+    CHECK(SUCCEEDED(reflection->GetResourceBindingDescByName("camera_VS_PS", &camera)), "%s %08X: no camera", game, hash);
+    std::vector<float> camera_constants(64 * 4);
+    std::ranges::copy(std::array{0.5f, 0.5f, 100.f}, camera_constants.begin());  // camera_position
+    BindConstants(camera.BindPoint, camera_constants, false);
     const std::vector<float> drawn = Draw(ALPHAS, 1);
     CHECK(drawn.size() == ALPHAS * 4, "%s %08X: no picture", game, hash);
     if (drawn.empty()) continue;
@@ -394,9 +403,9 @@ int main(int argc, char** argv) {
     return 2;
   }
   const std::string dumps = argv[3];
-  const Packs rome2 = ReadPacks({dumps + "/dump_shader_twrome2_pack", argv[4]});
+  const Packs rome2 = ReadPacks({dumps + "/dump_shader_twrome2_pack", std::string(argv[4]) + "/rome2"});
   CheckCutOuts("Rome II", argv[1], rome2, 0.35f, 0.5f, 55);
-  CheckCutOuts("Thrones", argv[2], ReadPacks({dumps + "/dump_shader_twthronesofbritannia_pack"}), 0.5f, 0.35f, 53);
+  CheckCutOuts("Thrones", argv[2], ReadPacks({dumps + "/dump_shader_twthronesofbritannia_pack", std::string(argv[4]) + "/thrones"}), 0.5f, 0.35f, 53);
   CheckBlood(rome2, argv[5]);
   CHECK(device->GetDeviceRemovedReason() == S_OK, "the device was lost");
   std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
