@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <random>
@@ -264,6 +265,17 @@ void Toggle(std::vector<Key>* set, Key key) {
   } else {
     set->insert(at, key);
   }
+}
+
+// Another element in place of the first one: the count stays.
+template <typename Key>
+void Exchange(std::vector<Key>* set) {
+  Key other = 0;
+  while (std::ranges::binary_search(*set, other)) {
+    ++other;
+  }
+  set->front() = other;
+  std::ranges::sort(*set);
 }
 
 Question MakeQuestion(std::mt19937* random) {
@@ -521,7 +533,9 @@ void TestOneInput(std::mt19937* random) {
   fake_found = true;
   Question base = MakeQuestion(random);
   while (base.start_costs.size() < 2 || base.target_costs.size() < 2 || !base.permissions.has_value()
-         || base.point.has_value() || base.from == base.to) {
+         || base.permissions->pass.empty() || base.permissions->pass.size() == FACTIONS || base.permissions->stand.empty()
+         || base.permissions->stand.size() == FACTIONS || base.permissions->regions.empty()
+         || base.permissions->areas.empty() || base.point.has_value() || base.from == base.to) {
     base = MakeQuestion(random);
   }
   std::vector<std::pair<const char*, Question>> variants = {{"the base", base}};
@@ -541,6 +555,14 @@ void TestOneInput(std::mt19937* random) {
   vary("a start cost", [](Question& q) { ++q.start_costs.begin()->second; });
   vary("the last start cost", [](Question& q) { ++q.start_costs.rbegin()->second; });
   vary("a start cost less", [](Question& q) { q.start_costs.erase(q.start_costs.begin()); });
+  vary("a start cost at another point", [](Question& q) {
+    uint32_t number = 0;
+    while (q.start_costs.contains(number)) {
+      ++number;
+    }
+    q.start_costs[number] = q.start_costs.begin()->second;
+    q.start_costs.erase((number == q.start_costs.begin()->first) ? std::next(q.start_costs.begin()) : q.start_costs.begin());
+  });
   vary("no start costs", [](Question& q) { q.start_costs.clear(); });
   vary("a target cost", [](Question& q) { ++q.target_costs.begin()->second; });
   vary("the last target cost", [](Question& q) { ++q.target_costs.rbegin()->second; });
@@ -552,6 +574,10 @@ void TestOneInput(std::mt19937* random) {
   vary("a faction to stand", [](Question& q) { Toggle(&q.permissions->stand, uint32_t{3}); });
   vary("a region", [](Question& q) { Toggle(&q.permissions->regions, uint16_t{17}); });
   vary("an area", [](Question& q) { Toggle(&q.permissions->areas, uint8_t{17}); });
+  vary("another faction to pass", [](Question& q) { Exchange(&q.permissions->pass); });
+  vary("another faction to stand", [](Question& q) { Exchange(&q.permissions->stand); });
+  vary("another region", [](Question& q) { Exchange(&q.permissions->regions); });
+  vary("another area", [](Question& q) { Exchange(&q.permissions->areas); });
   Clear();
   const path_count::Totals& totals = path_count::state.totals;
   for (size_t index = 0; index < variants.size(); ++index) {
