@@ -861,7 +861,9 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
   const bool decal_dirt_in = Logged("renodx_attila64: decal-dirt pool: site 0x3547020: applied");
   const bool billboard_in = Logged("renodx_attila64: billboard pool: site 0x3541130: applied");
   const size_t start_lines = 2 + (Logged("renodx_attila64: game started: sqrt sites ") ? 1 : 0)
-                             + (Logged("renodx_attila64: sound guard: in, game code unchanged") ? 1 : 0) + (pool_in ? 2 : 0) + (scenery_in ? 2 : 0)
+                             + (Logged("renodx_attila64: sound guard: in, game code unchanged") ? 1 : 0)
+                             + (Logged("renodx_attila64: pose multiply: in, game code unchanged") ? 1 : 0)
+                             + (pool_in ? 2 : 0) + (scenery_in ? 2 : 0)
                              + (vegetation_in ? 2 : 0) + (decal_dirt_in ? 2 : 0) + (billboard_in ? 2 : 0);
   Expect(pool_in == Logged("renodx_attila64: soldier pool: game code differs (0x52700d0+0x8)")
              && pool_in == Logged("renodx_attila64: soldier pool: not used after game start")
@@ -885,8 +887,8 @@ static Plugin ExpectPluginDll(const LoaderApi& api, const wchar_t* dll_path, boo
          "game start finds the game code beside the sound guard unchanged, where its relay is in");
   Expect(shared->render_core_status.load() == (uint32_t{CORE_WAITING} << CORE_STATE_SHIFT) && Logged(render_thread)
              && !Logged("render core:") && sites_and_fetch_lines_last && line_count() == lines_before + start_lines,
-         "game start captures the render thread once: a second start logs only the sound guard's line, the soldier "
-         "pool's, the scenery pool's, the vegetation pool's and the two detail pools' two lines each, its sites line, the square root sites' line and the hand-over row's task fetch line (the "
+         "game start captures the render thread once: a second start logs only the sound guard's line, the pose "
+         "multiply's line, the soldier pool's, the scenery pool's, the vegetation pool's and the two detail pools' two lines each, its sites line, the square root sites' line and the hand-over row's task fetch line (the "
          "engine values too)");
   return plugin;
 }

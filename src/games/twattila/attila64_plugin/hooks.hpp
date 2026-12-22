@@ -29,8 +29,10 @@
 #include "../prefetch.hpp"
 #include "battle_core.hpp"
 #include "battle_step.hpp"
+#include "early_sort.hpp"
 #include "effect_calls.hpp"
 #include "effect_times.hpp"
+#include "formation_sort.hpp"
 #include "game_code.hpp"
 #include "hand_over.hpp"
 #include "loader_api.h"
@@ -127,6 +129,11 @@ static NearCodeWatch near_code_watch;
 // the particle add (effect_calls.hpp) calls no game code but by a tail call. The soldier runs row's two loop hooks keep
 // one around their copy of the game's loop while the row plays a chunk, and no frame above either site catches (gates
 // 354ba30 and 354b670).
+// The early soldier sort's two entries (early_sort.hpp SceneUpdateEntry, NodeFreeEntry; sites and a step of their own)
+// pass on by a tail call; before it they call the game's task start and task wait under a frame of ours, and no frame
+// above either site catches (gates 30b5e20 and 33f9840).
+// The formation sort's hook keeps one around the game's position and bearing functions, and in its check mode around the
+// game's sort; none of them throws, and no frame above its site catches (gate 7453c0).
 using PackFn = pack_rows::PackFn;
 using ViewDrawFn = void(ATTILA64_GAME_CALL*)(void* node, void* context, void* view) noexcept;
 using ViewKindFn = uint32_t(ATTILA64_GAME_CALL*)(void* view) noexcept;
@@ -519,11 +526,12 @@ static std::atomic_bool effects_offered = false;
 //   then lock the frames' thread out). A sum on another thread, in the game's debug mode (PARTICLE_DEBUG_FLAG, the
 //   sum's own first test: it then answers from another object) or after a sentinel mismatch is the game's alone and
 //   keeps nothing. The thread is taken once: a frame's pass on another thread afterwards writes one line.
-// - The sentinel [ours]: every SENTINEL_HITS-th hit also runs the game's sum; a difference ends the cache for the
-//   session with one line. It is a sample: a stale hit that repeats is found within SENTINEL_HITS hits, a single one
-//   with 1 in SENTINEL_HITS; a stale answer lives until the next epoch (one pass at most) and its caller clamps it. In
-//   check mode every hit runs the game's sum, which is returned, a difference is counted, and the sum's time goes into
-//   saved_qpc (normal mode reads no clock).
+// - The sentinel [ours]: every SENTINEL_HITS-th hit also runs the game's sum (a prime, so that it goes round every
+//   place of a frame's fixed order of nodes and questions); a difference ends the cache for the session with one line.
+//   It is a sample: one node's number that is wrong in every frame is found within SENTINEL_HITS frames, a single wrong
+//   hit with 1 in SENTINEL_HITS; a stale answer lives until the next epoch (one pass at most) and its caller clamps it.
+//   In check mode every hit runs the game's sum, which is returned, a difference is counted, and the sum's time goes
+//   into saved_qpc (normal mode reads no clock).
 // - The line: the counters go to the log from the pass hook at a frame count: in check mode every CHECK_LINE_FRAMES
 //   frames, else at FIRST_LINE_FRAMES frames and at each doubling after it [ours: the game has no battle-end call to
 //   hook and a bench ends its run by ending the process, so the line cannot wait for an end; a killed check run's last
@@ -531,10 +539,12 @@ static std::atomic_bool effects_offered = false;
 //   reads the counters for a UI.
 // - The first sum of a frame, ahead: the frame's own pass hands the nodes of the last one to a thread of the plugin's
 //   (particle_ahead.hpp), and a sum it has finished in this generation goes into the table and answers as a hit, so the
-//   sentinel and check mode compare it too. The three epochs are that thread's fences.
+//   sentinel and check mode compare it too. That thread's fences are the end of the frame's own pass, every node update
+//   and every walk (another pass only starts a generation; the walk's second way in is behind one only while the
+//   parallel effects row is in). Its share in the line is ahead / (ahead + late + cancelled): sums, not frames.
 inline constexpr uintptr_t FRAME_PASS_RETURN = 0x31055de;    // behind the frame's own call of the view pass (0x31055d9)
 inline constexpr uintptr_t PARTICLE_DEBUG_FLAG = 0x526318a;  // a byte: the sum tests it first (0x32fba64)
-inline constexpr uint64_t SENTINEL_HITS = 256;
+inline constexpr uint64_t SENTINEL_HITS = 257;
 inline constexpr uint64_t CHECK_LINE_FRAMES = 256;
 inline constexpr uint64_t FIRST_LINE_FRAMES = 1024;
 struct DrawnSum {
@@ -1621,6 +1631,7 @@ static ATTILA64_GAME_CALL void ContactEntry(void* manager) {
 // (the generator's catch gate on it). Restart-only: the row has no switch.
 static ATTILA64_GAME_CALL void NodeClearsEntry(void* node) {
   LogFirstCall(LABEL_NODE_CLEARS_ENTRY);
+  early_sort::CheckAtReset(node);
   node_clears::State* state = &node_clears::state;
   const auto original = reinterpret_cast<node_clears::GameCallFn>(originals[LABEL_NODE_CLEARS_ENTRY]);
   const DWORD main_tid = state->main_tid.load(std::memory_order_relaxed);
@@ -2132,8 +2143,11 @@ static ATTILA64_GAME_CALL uint32_t ParticleSumEntry(const uint8_t* node) {
       if (seen == particle_ahead::DONE) {
         ++job->answered;
         keep(counted->value);
-      } else if (seen != particle_ahead::IDLE) {
+      } else {
         ++job->late;
+        // The number is no longer wanted: the thread leaves at its next type, nobody waits for it here.
+        uint32_t running = particle_ahead::RUNNING;
+        job->job.compare_exchange_strong(running, particle_ahead::STOPPING, std::memory_order_relaxed);
       }
     }
   }
@@ -2425,6 +2439,17 @@ static ATTILA64_GAME_CALL void RigidPartHandler(trampoline::MidContext* context)
                                                          + trampoline::RED_ZONE + RIGID_PART_ROWS));
 }
 
+// ROW_FORMATION_SORT: the men of a unit sorted to the places of its formation (formation_sort.hpp Run), or the game's own
+// sort by a tail call. Ours has written every pair when it returns true, and writes no other memory of the game's.
+static ATTILA64_GAME_CALL bool FormationSortEntry(const formation_sort::EmptyCosts* empty_costs, formation_sort::Pair* first,
+                                                  formation_sort::Pair* last, void* calculator, uint32_t passes,
+                                                  float limit) {
+  LogFirstCall(LABEL_FORMATION_SORT_ENTRY);
+  const auto original = reinterpret_cast<formation_sort::SortFn>(originals[LABEL_FORMATION_SORT_ENTRY]);
+  if (formation_sort::Run(original, empty_costs, first, last, calculator, passes, limit, *loader)) return true;
+  [[clang::musttail]] return original(empty_costs, first, last, calculator, passes, limit);
+}
+
 // Each hook site's hook and each mid-function site's handler, by SiteLabel; a patch site has none (patcher_test checks
 // that each label holds its own).
 static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
@@ -2462,6 +2487,7 @@ static const std::array<void*, LABEL_COUNT> REPLACEMENTS = [] {
   hooks[LABEL_RIGID_PART_ADD_2] = reinterpret_cast<void*>(&RigidPartHandler<LABEL_RIGID_PART_ADD_2>);
   hooks[LABEL_SOLDIER_COLOUR_LOOP] = reinterpret_cast<void*>(&SoldierColourLoopEntry);
   hooks[LABEL_SOLDIER_DEPTH_LOOP] = reinterpret_cast<void*>(&SoldierDepthLoopEntry);
+  hooks[LABEL_FORMATION_SORT_ENTRY] = reinterpret_cast<void*>(&FormationSortEntry);
   return hooks;
 }();
 // Each mid-function site's gate: its handler is called only while it is open (trampoline.hpp MidGate). The sprite

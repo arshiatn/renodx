@@ -24,10 +24,11 @@ $external = Join-Path $repairRoot 'external'
 foreach ($path in @((Join-Path $Base 'src\games\twattila\anti_aliasing.hpp'), (Join-Path $Include 'embed\shaders.h'))) {
   if (-not (Test-Path -LiteralPath $path)) { throw "missing $path" }
 }
-# R1's static bar (R-1994 H1 read MUST-1): rt_core.hpp sets RT_SCENE_AO_GUIDES on one line, with Half and this frame's guides.
+# R1's static bar (R-1994 H1 read MUST-1): rt_core.hpp sets RT_SCENE_AO_GUIDES on one line, with Half or NRD (a host that
+# writes the guides at the trace) and this frame's guides.
 $core = [IO.File]::ReadAllText((Join-Path $repairRoot 'src\games\twattila\rt_core.hpp'))
 $flagLines = @([regex]::Matches($core, '(?m)^.*RT_SCENE_AO_GUIDES.*$') | ForEach-Object { $_.Value })
-$flagForm = '(runtime.settings.ambient_half && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u'
+$flagForm = '((runtime.settings.ambient_half || (nrd && host.trace_guides != nullptr)) && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u'
 if ($flagLines.Count -ne 1 -or -not $flagLines[0].Contains($flagForm)) { throw "R1 static bar: rt_core.hpp's RT_SCENE_AO_GUIDES lines $($flagLines.Count) (want 1: $flagForm)" }
 'R1 static bar: ok'
 

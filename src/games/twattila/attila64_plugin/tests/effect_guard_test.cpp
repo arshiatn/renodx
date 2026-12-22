@@ -898,10 +898,11 @@ int wmain(int argc, wchar_t** argv) {
   for (uint64_t hit = 1; hit < SENTINEL_HITS; ++hit) {
     hits_kept = hits_kept && sum_at(0, 20) == 10;
   }
-  Expect(hits_kept && sum_record.calls == 1 && counters_are(SENTINEL_HITS - 1, 1, 0), "T12 sentinel: 255 hits without the game's sum");
+  Expect(hits_kept && sum_record.calls == 1 && counters_are(SENTINEL_HITS - 1, 1, 0),
+         "T12 sentinel: SENTINEL_HITS - 1 hits without the game's sum");
   Expect(sum_at(0, 10) == 10 && sum_record.calls == 2 && counters_are(SENTINEL_HITS, 1, 0) && !particle_sum.ended
              && particle_sum.saved_qpc == 0 && log_lines.size() == 1,
-         "T12 sentinel: the 256th hit runs the game's sum; equal, the cache stays on and no time is taken");
+         "T12 sentinel: the SENTINEL_HITS-th hit runs the game's sum; equal, the cache stays on and no time is taken");
   for (uint64_t hit = 1; hit < SENTINEL_HITS; ++hit) {
     hits_kept = hits_kept && sum_at(0, 20) == 10;
   }
@@ -910,7 +911,7 @@ int wmain(int argc, wchar_t** argv) {
              && log_lines.back()
                     == "renodx_attila64: cached particle count: the game's sum is 20, the kept one 10: off for this session"
              && log_lines.size() == 2,
-         "T12 sentinel: a changed value at the 512th hit is a counted mismatch, the game's value, one line");
+         "T12 sentinel: a changed value at the sentinel's second turn is a counted mismatch, the game's value, one line");
   Expect(sum_at(0, 30) == 30 && sum_at(0, 40) == 40 && frame() && sum_at(0, 50) == 50 && sum_at(0, 60) == 60
              && sum_record.calls == 7 && counters_are(2 * SENTINEL_HITS, 1, 1) && log_lines.size() == 2,
          "T12 sentinel: every later call is the game's own sum");

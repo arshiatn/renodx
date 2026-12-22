@@ -231,7 +231,7 @@ static void GameFrame(const View& view, const Options& options = {}) {
   DrawGame(view, options);
 }
 
-static std::optional<terrain::FrameOutput> HandOver() { return terrain::EndFrame(captured_rocks); }
+static std::optional<terrain::FrameOutput> HandOver(bool last_was_read = true) { return terrain::EndFrame(captured_rocks, last_was_read); }
 
 static bool IsBaked(const std::optional<terrain::FrameOutput>& output) {
   return output && output->size != 0 && output->sums[0] && output->levels.front().half_width == terrain::FIRST_HALF_WIDTH;
@@ -308,9 +308,10 @@ class Alive final : public IUnknown {
   std::atomic<ULONG> references_ = 1;
 };
 
-// How much of `expected` bytes came back within a second since `before` was measured. What comes later counts as not given back, but
-// is told: it is the driver's delay then, no leak.
-static double GivenBack(uint64_t before, double expected) {
+// How much of `expected` bytes came back within a second since `before` was measured, told and no bar (12-22, before S5): with other programs on
+// the card it is what Windows keeps there at that moment, 0.01 to 1.27 with the same code. The add-on's half of the memory is judged by its
+// textures (Alive: 0 left), the helper's by a count of its own.
+static void TellGivenBack(uint64_t before, double expected) {
   const auto start = std::chrono::steady_clock::now();
   const auto milliseconds = [&]() { return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(); };
   const auto measure = [&](double limit) {
@@ -329,7 +330,6 @@ static double GivenBack(uint64_t before, double expected) {
     const double late = measure(6000.);
     std::printf("  late: %.2f after %.0f ms\n", late, milliseconds());
   }
-  return in_time;
 }
 
 static size_t LogLines(std::string_view text) {
@@ -532,7 +532,7 @@ int main(int count, char** arguments) {
   for (auto& key : moved) key.first_instance = 7;
   moved.push_back(moved.front());
   moved.back().first = 3;
-  output = terrain::EndFrame(moved);
+  output = terrain::EndFrame(moved, true);
   bar("rocks with other instances pair by their mesh; an unknown one says so",
       output && output->rock_blends == std::vector<uint32_t>{ALL_ADD, ALL_ADD, terrain::BLENDS_UNKNOWN} && LogLines("paired by the mesh") == 1
           && LogLines("without a material draw") == 1);
@@ -699,6 +699,57 @@ int main(int count, char** arguments) {
   cell("with the setting off no listed draw has one", asked > 0 && answered == 0);
   terrain::Use(size, false);
 
+  // The textures' handles: with the first frame, then again only where the helper holds none.
+  {
+    enum class Kind : uint8_t { WHOLE, NO_JOIN, NO_LEVELS };
+    const auto hand_over = [&](Kind kind, bool last_was_read) {
+      GameFrame(view_a);
+      if (kind != Kind::WHOLE) {
+        const std::unique_lock lock(runtime.mutex);
+        // As a frame with terrain draws and no join, or with a join whose levels were not begun: the last were the frame's before.
+        --(kind == Kind::NO_JOIN ? runtime.join_frame : runtime.begun_frame);
+      }
+      output = HandOver(last_was_read);
+      Present();
+      return IsBaked(output) && output->send_sums;
+    };
+    const bool first = baked_again() && output->send_sums;
+    // The first frames have room for every level: the map read back, the textures are made anew once more (a generation of their own).
+    int renewed = 0;
+    int renewed_sent = 0;
+    int same_sent = 0;
+    const auto settle = [&]() {
+      for (int index = 0; index < 8; ++index) {
+        const auto textures_before = output->sums[0];
+        const bool sent = hand_over(Kind::WHOLE, true);
+        Require(IsBaked(output), "a baked frame");
+        const bool is_new = output->sums[0] != textures_before;
+        renewed += (is_new ? 1 : 0);
+        (is_new ? renewed_sent : same_sent) += (sent ? 1 : 0);
+      }
+    };
+    settle();
+    const uint32_t first_generation = output->generation;
+    const bool second = hand_over(Kind::WHOLE, true);
+    const bool without_join = hand_over(Kind::NO_JOIN, true) || output.has_value();
+    const bool after_none = hand_over(Kind::WHOLE, true);
+    const bool same = output && output->generation == first_generation;
+    const bool settled = hand_over(Kind::WHOLE, true);
+    const bool without_levels = hand_over(Kind::NO_LEVELS, true) || !output || output->size != 0;
+    // The levels went with that frame: the next that is baked has textures of its own.
+    const bool levels_gone = runtime.bake.size == 0;
+    const bool after_no_levels = baked_again() && output->send_sums;
+    settle();
+    const bool unread = hand_over(Kind::WHOLE, false);
+    std::printf("  handles sent: first %d, for %d of %d renewed textures, second %d, after a frame without a join %d (the same textures: %d), then %d, after one without levels %d "
+                "(the levels gone: %d), %d times without need, after an unread request %d\n", first, renewed_sent, renewed, second, after_none, same, settled, after_no_levels, levels_gone, same_sent, unread);
+    bar("the handles go with the first frame, not with the next", first && !second && !without_join && !settled && !without_levels && levels_gone && same_sent == 0 && same);
+    cell("textures made anew by their slices are sent", renewed != 0 && renewed_sent == renewed);
+    cell("they go again after a frame without an output", after_none);
+    cell("and after a frame without levels", after_no_levels);
+    cell("and after a request that was not answered", unread);
+  }
+
   // 8. A join without sums: nothing to bake, and the levels' memory goes.
   Require(baked_again() && baked_again(), "a baked frame");
   output.reset();
@@ -713,7 +764,8 @@ int main(int count, char** arguments) {
   }
   bar("the low join bakes nothing and is handed over", output && output->join == terrain::JOIN_LOW && !IsBaked(output));
   are_destroyed("their textures are destroyed two frames after the last bake");
-  bar("the levels go two frames after the last bake", runtime.bake.size == 0 && GivenBack(before, expected_bytes) >= 0.9);
+  bar("the levels go two frames after the last bake", runtime.bake.size == 0 && Alive::count == 0);
+  TellGivenBack(before, expected_bytes);
 
   // 9. Another size, the sums shared with the helper's device.
   Require(baked_again() && baked_again(), "a baked frame");
@@ -730,7 +782,7 @@ int main(int count, char** arguments) {
   cell("the new ones are not made in the same frame", runtime.bake.size == 0);
   Present();
   are_destroyed("the old textures are destroyed first");
-  bar("their memory came back first", planted || GivenBack(before, expected_bytes) >= 0.9);
+  TellGivenBack(before, expected_bytes);
   bar("the new size is baked, as a new generation", baked_again() && output->size == size / 2 && output->generation == generation + 1);
   Require(IsBaked(output), "a baked frame");
   {
@@ -801,7 +853,8 @@ int main(int count, char** arguments) {
   terrain::Uninstall();
   Present();
   are_destroyed("their textures are destroyed with the add-on");
-  bar("the levels go with the add-on", runtime.bake.size == 0 && places.vertex.empty() && places.pixel.empty() && GivenBack(before, expected_bytes) >= 0.9);
+  bar("the levels go with the add-on", runtime.bake.size == 0 && places.vertex.empty() && places.pixel.empty() && Alive::count == 0);
+  TellGivenBack(before, expected_bytes);
   const auto is_registered = [](Event event, void* callback) { return std::ranges::count(event_lists[static_cast<size_t>(event)], callback) != 0; };
   bar("no event calls it any more", !is_registered(Event::present, reinterpret_cast<void*>(&terrain::internal::OnPresent))
                                         && !is_registered(Event::destroy_device, reinterpret_cast<void*>(&terrain::internal::OnDestroyDevice)));
