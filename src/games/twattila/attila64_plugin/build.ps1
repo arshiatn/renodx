@@ -12,8 +12,8 @@
 # and soldier_id_test on their own, failed_check_test with the DLL and a copy built without failed_check.hpp, its control
 # (-TestOut's control folder);
 # elf_sites_test, game_code_test, pose_multiply_test, perffix_blocks_test, fatigue_memo_test and the game-file parts of
-# battle_step_test, node_clears_test, soldier_pool_test, soldier_runs_test, particle_ahead_test (no DLL) and
-# pack_rows_test with -Elf <the game's Linux executable>; without it, with a path that cannot be opened, or with
+# battle_step_test, node_clears_test, soldier_pool_test, soldier_runs_test, particle_ahead_test (no DLL),
+# pack_rows_test and path_count_test with -Elf <the game's Linux executable>; without it, with a path that cannot be opened, or with
 # the game's address range taken, those are SKIPPED and say so in the last line); the exit code is the number of failures. -Bench has
 # game_code_test time its code instead of its long runs (every input of the half and of each of the sprite rows'
 # lanes, about 15 minutes on four threads) and soldier_pool_test time the game's allocator against the pool's
@@ -181,7 +181,7 @@ Set-Location $TestOut
 foreach ($name in @('patcher_test', 'tweaks_test', 'elf_sites_test', 'battle_core_test', 'model_lods_test',
                         'trampoline_test', 'game_code_test', 'los_lanes_test', 'pose_multiply_test', 'effect_guard_test', 'hand_over_test',
                         'list_warm_test', 'unit_copy_test', 'soldier_runs_test', 'sound_guard_test', 'light_id_test', 'soldier_id_test',
-                        'particle_ahead_test', 'pack_rows_test', 'battle_step_test',
+                        'particle_ahead_test', 'pack_rows_test', 'path_count_test', 'battle_step_test',
                         'node_clears_test',
                         'fatigue_memo_test', 'soldier_pool_test', 'perffix_blocks_test', 'failed_check_test')) {
   Remove-Item "$TestOut\$name.exe" -ErrorAction SilentlyContinue
@@ -327,6 +327,18 @@ foreach ($variant in @('', 'on', 'both', 'check', 'plain', 'foreign', 'key-0')) 
   if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
   if (-not $variant) {
     $elf_results += if ($LASTEXITCODE -eq 77) { 'pack_rows_test game file SKIPPED' } else { 'pack_rows_test ran' }
+  }
+}
+# The path count against the game's own search on made-up maps (without the game file its counts alone, exit 77), then the
+# DLL's start and one End Turn, once per process: with the test key, without it, and with a foreign byte in the code.
+foreach ($variant in @('', 'on', 'off', 'foreign')) {
+  $count_arguments = @(if ($Elf) { $Elf })
+  if ($variant) { $count_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }
+  if ($variant -and -not $Elf) { continue }
+  & "$TestOut\path_count_test.exe" @count_arguments
+  if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
+  if (-not $variant) {
+    $elf_results += if ($LASTEXITCODE -eq 77) { 'path_count_test game file SKIPPED' } else { 'path_count_test ran' }
   }
 }
 # The battle step row against the game's pair resolver; the same 77 when its game-file part did not run.

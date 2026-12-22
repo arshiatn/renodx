@@ -61,6 +61,7 @@
 #include "node_clears.hpp"
 #include "pack_rows.hpp"
 #include "patcher.hpp"
+#include "path_count.hpp"
 #include "perffix_module.hpp"
 #include "plugin_block.h"
 #include "pose_multiply.hpp"
@@ -1989,6 +1990,36 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         loader->log("renodx_attila64: soldier runs: test key SoldierRunsCheck=%d", check_key);
       }
     }
+  }
+  // The path count (path_count.hpp), a test key's: two entry hooks of a step of its own, both or no count. Without the key
+  // nothing is checked, written or said.
+  if (ini_int(path_count::INI_PATH_COUNT, 0) == 1) {
+    Refusal refusal = CheckSite(path_count::SEARCH_SITE, FOREIGN).refusal;
+    if (refusal == REFUSAL_NONE) {
+      refusal = CheckSite(path_count::TURN_SITE, FOREIGN).refusal;
+    }
+    if (refusal == REFUSAL_NONE && !battle_step::CheckCodeRanges(path_count::CODE_RANGES, {}, path_count::CODE_LINE, *api)) {
+      refusal = REFUSAL_DIFFERS;
+    }
+    if (refusal == REFUSAL_NONE) {
+      path_count::state.entries = static_cast<path_count::Entry*>(VirtualAlloc(
+          nullptr, path_count::ENTRY_COUNT * sizeof(path_count::Entry), MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+      refusal = ((path_count::state.entries == nullptr) ? REFUSAL_NO_MEMORY : REFUSAL_NONE);
+    }
+    AppliedSite turn_site;
+    AppliedSite search_site;
+    if (refusal == REFUSAL_NONE) {
+      refusal = apply_hook(path_count::TURN_SITE, reinterpret_cast<void*>(&path_count::TurnEntry), &turn_site);
+      path_count::state.turn_started = reinterpret_cast<path_count::TurnFn>(turn_site.original);
+    }
+    if (refusal == REFUSAL_NONE) {
+      LARGE_INTEGER frequency = {};
+      QueryPerformanceFrequency(&frequency);
+      path_count::state.frequency = frequency.QuadPart;
+      refusal = apply_hook(path_count::SEARCH_SITE, reinterpret_cast<void*>(&path_count::SearchEntry), &search_site);
+      path_count::state.search = reinterpret_cast<path_count::SearchFn>(search_site.original);
+    }
+    loader->log("renodx_attila64: path count: %s", ((refusal == REFUSAL_NONE) ? "on" : REFUSAL_WORDS[refusal]));
   }
   // The fatigue memo (fatigue_memo.hpp), a piece of its own behind the game code row, which is final here, and the
   // last taker of the loader's page in this init: a full page costs only the memo. Its two entry hooks are no sites of
