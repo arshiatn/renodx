@@ -17,11 +17,9 @@
 //
 // MODES
 //   0  native SDR, untouched.
-//   1  faithful. The stock curve runs inside a reversible NeuTwo proxy so its internal
-//      saturate() never fires. Close to SDR in dark and middle tones (Highlight Expansion on:
-//      +2 % at SDR 0.46, +9 % at 0.6, +19 % at 0.69; off: +2.5 % at 0.9);
-//      above the white point the signal expands into HDR headroom instead of the shoulder. burn
-//      still works. t01 adds user grading + the peak shoulder.
+//   1  HDR (Extended). Up to its white point (PharaohExtendedWhite) the SDR image; above it the
+//      brightest channel goes on into HDR headroom instead of the curve's shoulder, the others
+//      by the same scale. burn still works. t01 adds user grading + the peak shoulder.
 //   2  curve dropped entirely, scene-linear handoff anchored so mid-grey arrives at
 //      0.18 for PsychoV30 in t01. No lift, so shadows behave like burn 0.
 
@@ -100,6 +98,25 @@ float PharaohAcesFit(float x)
   return num / den;
 }
 
+// HDR (Extended)'s white point, in exposed scene units (Troy's form, the same curve). Highlight Expansion off: where the fit
+// reaches 1 (x = (7 + sqrt(56)) / 2), so only what the game clips; on: 3.5 stops lower. Not from HDR_PEAK, so the look does
+// not change with the display.
+float PharaohExtendedWhite(float lift)
+{
+  return max(7.2416574f - lift, 0.000001f) * ((SI.highlight_expansion >= 0.5f) ? exp2(-3.5f) : 1.f);
+}
+
+// HDR (Extended)'s curve input for the brightest channel, both over the white point: itself up to 1, back to 1 far above.
+// The picture is the curve there times peak / this: with this at 1, straight on.
+// [OURS, not RenoDX's Extended (the curve's tangent above its knee, rysesonofrome/uncharted2extended.hlsli): from this
+// curve's knee it leaves the game's picture at 0.26 of white, from this white point it halves the highlights. This one: the
+// game's picture up to the white point, the same slope there, straight on above]
+float PharaohExtendedInput(float peak)
+{
+  const float over = max(peak - 1.f, 0.f);
+  return min(peak, 1.f) + over / (1.f + 16.f * over * over);
+}
+
 
 void main(
   float4 v0 : SV_Position0,
@@ -146,30 +163,10 @@ void main(
 
     if (hdr_mode == 1)
     {
-      // Faithful: keep the stock curve, remove only its clipping. NeuTwo compresses the
-      // max channel into the curve's domain, the curve runs there, the same scalar
-      // divides back out. The scale is 1 / sqrt(1 + m^2): close to 1 for dark and middle tones.
-      // The lift is added after the scale, so it still cancels the black offset.
-
-      // Where the fit saturates: AcesFit(x) == 1 gives x = (7 + sqrt(56))/2 = 7.2416574,
-      // minus the share of the domain the lift has already taken.
-      const float kStockCurveCeilingInput = 7.2416574f;
-      float ceiling_input = max(kStockCurveCeilingInput - curve_lift, 0.000000999922f);
-
-      // EXTENDED WHITE POINT. The NeuTwo normaliser IS the white point: well below it the
-      // output is close to the SDR image, above it the signal expands into HDR headroom.
-      //   Off: the curve's own ceiling, ~5 stops over mid-grey, so almost nothing
-      //        reaches it - only what stock actually clipped expands.
-      //   On:  3.5 stops lower, pulling ACES' heavily compressed top end back out.
-      // Fixed, not derived from HDR_PEAK, so the look does not change with the display.
-      const float kExpansionStops = 3.5f;
-
-      float expansion_stops = (SI.highlight_expansion >= 0.5f) ? kExpansionStops : 0.f;
-
-      float white_input = max(ceiling_input * exp2(-expansion_stops), 0.000001f);
-
-      float3 normalized = exposed / white_input;
-      float curve_scale = renodx::tonemap::neutwo::ComputeMaxChannelScale(normalized);
+      // The brightest channel over the white point; the curve's input for it; the same scale for every channel, divided
+      // out again after the curve. The lift is added after the scale, so it still cancels the black offset.
+      const float peak = max(exposed.r, max(exposed.g, exposed.b)) / PharaohExtendedWhite(curve_lift);
+      const float curve_scale = (peak > 1.f) ? PharaohExtendedInput(peak) / peak : 1.f;
 
       float3 curve_input = exposed * curve_scale + curve_lift.xxx;
 
