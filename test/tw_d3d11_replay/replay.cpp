@@ -2201,9 +2201,6 @@ static Replayed ReplayBounce(const Frame& frame, const json& event) {
   if (sun_draw.standard && traced_before != runtime.frame) {
     out.expected_passes = {"light_bounce_light_copy", "light_bounce_prepare" + sh, "light_bounce_levels", "light_bounce_trace" + sh,
                            "light_bounce_resolve" + sh};
-    if (bounce::internal::PLANES_BUILT) {
-      out.expected_passes.insert(out.expected_passes.begin() + 2, "light_bounce_planes");
-    }
     if (runtime.denoise) {
       out.expected_passes.push_back("light_bounce_denoise" + sh);
     }
