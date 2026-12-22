@@ -1899,6 +1899,11 @@ int main(int argc, char** argv) {
       set_uint(&trace, "Settings", "height", SHEET_HEIGHT);
       set_float(&trace, "Settings", "sun_cone", 1.0e-3f);  // > 0 and no RR: sun_rays (lit, blocker distance), straight up
       set_uint(&trace, "Settings", "shadow_rays", 1);
+      // The camera at the sun texture's place (10 m up, straight down), a pixel STEP wide, the near plane at 1 m: the sun ray's
+      // start takes its pixel's size and the depth's step from it (rt_camera.hlsli PixelRayStart).
+      constexpr float FOCAL = 2.f * 10.f / (SHEET_HEIGHT * STEP);
+      constexpr std::array<std::array<float, 4>, 4> DOWN = {{{FOCAL * SHEET_HEIGHT / SHEET_WIDTH, 0.f, 0.f, 0.f}, {0.f, 0.f, FOCAL, 0.f}, {0.f, -1.f, 0.f, 9.f}, {0.f, -1.f, 0.f, 10.f}}};
+      set_constant(&trace, "Paths", "view_projection", DOWN.data(), sizeof(DOWN));
       CHECK(dispatch(&trace, SHEET_WIDTH, SHEET_HEIGHT));
       const std::vector<uint8_t> sheet_rays = read(sun_rays_texture.Get(), 8);
       set_uint(&trace, "Settings", "flags", SUN_SHADOWS | LEAF_LIGHT | PART_SUN);

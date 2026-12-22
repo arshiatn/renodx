@@ -54,7 +54,6 @@ uint KindMet(float3 origin, float3 direction) {
 
 // Whether the exact ray's own steps pass a solid thing: SunRay's walk, with what each step leaves out looked at.
 bool StepsOverSolid(SunPixel pixel, float3 origin, float3 direction) {
-  if (pixel.turned_away) return false;
   // SunRay asks the leaves' own meshes apart from the rest, except from a banner.
   const uint instances = (pixel.sheet != NO_SHEET && (flags & SHEETS_UNSELFED) != 0u) ? NO_GRASS_SMOKE : (NO_GRASS_SMOKE & NO_LEAVES);
   RayDesc ray;
@@ -68,7 +67,7 @@ bool StepsOverSolid(SunPixel pixel, float3 origin, float3 direction) {
     TRACE_NEAREST_REACHING(query, ray, instances)
     if (query.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
     const float met = query.CommittedRayT();
-    const bool blocks = SunBlocks(records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16, met, false);
+    const bool blocks = SunBlocks(records[query.CommittedInstanceID() + query.CommittedGeometryIndex()].z >> 16, met);
     if (met <= left_out_to) {
       if (blocks) return true;
     } else {
@@ -93,7 +92,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 #include "../../src/games/twattila/dlaa_helper/rt_sun_pixel.hlsli"
 #undef RT_SUN_PIXEL_BODY
 
-  const SunPixel pixel = SunPixelAt(int2(id.xy), position, near_grass);
+  const SunPixel pixel = SunPixelAt(position, near_grass);
   float3 colour;
   float smoke;
   const float seen = SunSeen(pixel, SunLightPoint(float2(Random(uint4(id.xy, frame, DIM_SUN_DISK)), Random(uint4(id.xy, frame, DIM_SUN_DISK + 1u)))), colour, smoke);
@@ -103,19 +102,19 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (seen > 0.f && any(abs((1.f - colour) - tint_out) > 2.4e-7f)) InterlockedAdd(probe[DIFFERENT_COLOUR], 1u);
 
   // As the memory keeps it (R16G16B16A16_FLOAT, from the pixel's position).
-  const float3 kept_start = pixel.position + f16tof32(f32tof16(SunStart(pixel, sun[uint2(0, 0)].xyz) - pixel.position));
+  const float3 kept_start = position.xyz + f16tof32(f32tof16(PixelRayStart(position, sun[uint2(0, 0)].xyz) - position.xyz));
   uint found[4] = {0u, 0u, 0u, 0u};  // a bit for each count
   [loop]
   for (uint point_index = 0u; point_index < POINTS; ++point_index) {
     const float2 uv = float2((point_index + 0.5f) / POINTS, frac(point_index * 0.61803399f + Random(uint4(id.xy, frame, DIM_SUN_DISK + 2u))));
     const float3 direction = SunLightPoint(uv);
-    const float3 start = SunStart(pixel, direction);
-    const uint kind = pixel.turned_away ? FROM_BEHIND : KindMet(start, direction);
+    const float3 start = PixelRayStart(position, direction);
+    const uint kind = (dot(depth_normal, direction) < 0.f) ? FROM_BEHIND : KindMet(start, direction);
     if (kind == 4u) continue;
     found[kind] |= 1u;
     if (SunSeen(pixel, direction, colour, smoke) <= 0.f) continue;
-    if (!SunSeenConservative(start, direction, pixel.turned_away)) found[kind] |= StepsOverSolid(pixel, start, direction) ? (1u << LEAK) : (1u << BLOCKED);
-    if (!SunSeenConservative(kept_start, direction, pixel.turned_away)) found[kind] |= StepsOverSolid(pixel, kept_start, direction) ? (1u << KEPT_LEAK) : (1u << KEPT_BLOCKED);
+    if (!SunSeenConservative(start, direction)) found[kind] |= StepsOverSolid(pixel, start, direction) ? (1u << LEAK) : (1u << BLOCKED);
+    if (!SunSeenConservative(kept_start, direction)) found[kind] |= StepsOverSolid(pixel, kept_start, direction) ? (1u << KEPT_LEAK) : (1u << KEPT_BLOCKED);
   }
   [unroll]
   for (uint kind = 0u; kind < 4u; ++kind) {

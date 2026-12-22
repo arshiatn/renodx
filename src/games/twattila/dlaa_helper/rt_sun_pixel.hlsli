@@ -33,13 +33,21 @@
   // round towers flickered between lit and shadowed, near and far (ATN's debug33-34). Exact where the depth's normal is
   // noise: every frame's jitter and the depth's steps turn that by a degree or more. The sun's part only (the AO pass,
   // PART_AMBIENT, traces no shown ray).
+  // R-2609: the ray's start asks no side any more (PixelRayStart), so the control alone.
+#if defined(CONTROL_SUN_START_TWO_STEPS)
   const bool edge_on = sun_part && abs(dot(normal, toward_sun.xyz)) < EDGE_ON + (EDGE_ON_PER_METRE * position.w);
+#else
+  const bool edge_on = false;
+#endif
   // Banners Without Self-Shadows: the cloth or sail the pixel shows, lit from either side as the game lights it: its
-  // rays toward the sun from the camera's side, through itself. Without it (A-51, bug4.md (e)) the sheet's pixels
-  // turned away from the sun ask too while the scene holds a sheet (sun_side below); those turned to it trace as any
-  // surface.
+  // rays toward the sun from the camera's side, through itself. Without it the sheet traces as any surface (the control's
+  // pixels turned away from the sun ask too while the scene holds a sheet, sun_side below: A-51, bug4.md (e)).
   const bool unselfed = (flags & SHEETS_UNSELFED) != 0u;
+#if defined(CONTROL_SUN_START_TWO_STEPS)
   const bool sheets = sun_part && (unselfed || ((flags & SHEETS_MET) != 0u && dot(normal, toward_sun.xyz) <= 0.f));
+#else
+  const bool sheets = sun_part && unselfed;
+#endif
   // Both ask the triangle the pixel shows (the surface the camera's way meets at it; none there: a blade of grass) with
   // one ray: its normal, facing the camera, for an edge-on surface; its record for the sheet.
   bool exact = false;
@@ -67,6 +75,7 @@
   }
   const bool planar = Planar(int2(id.xy), position, normal);
   const float3 origin = StartPast(RayOrigin(position, normal, planar), position);
+#if defined(CONTROL_SUN_START_TWO_STEPS)
   const bool turned_to_sun = (unselfed && sheet != NO_SHEET) || dot(normal, toward_sun.xyz) > 0.f;
   // A blade of grass: the game lights it by its G-buffer normal whichever way the blade's card is turned, so its pixels
   // take the sun's rays as those turned to the sun do (ShowsGrass). So does a sheet turned away without Banners Without
@@ -75,6 +84,7 @@
   // still shades it (its folds farther along the ray).
   const bool sun_side = !turned_to_sun && (sheet != NO_SHEET || (near_grass && sun_part && ShowsGrass(position)));
   const bool facing = turned_to_sun || sun_side;
+#endif
   float sun_visibility = 1.f;
   float blocker_distance = 0.f;
 #if defined(NRD_AO_HIT_DISTANCE)
@@ -104,6 +114,9 @@
 #define SUN_TRACED sun_part
 #endif
   float3 tint_out = 0.f;  // Coloured Shadows: 1 - the colour of the light that came through (0: none)
+  // R-2609: every surface with the sun's rays from its own place (PixelRayStart), whichever way it is turned: thin leaves by
+  // their own alpha test and those beside them, a thick thing turned away by its own far side. Before
+  // (CONTROL_SUN_START_TWO_STEPS), two steps of SurfaceOffset (0.44 m at 210 m) jumped over the nearest leaves, and:
   // Every surface: facing the sun (by the depth's normal) with the sun's rays; facing away against solid surfaces only,
   // from past itself (a thick one meets itself, as its back faces in a shadow map; through a leaf or blade what stands
   // beyond: a leaf lit from behind stays lit), an edge-on one's start behind it (in front a ray at its tiny angle left
@@ -179,6 +192,7 @@
 #endif
       }
       const float3 spot = (rays > 1u && planar) ? PixelSpot(int2(id.xy), SpotOf(ray, turn)) : 0.f;
+#if defined(CONTROL_SUN_START_TWO_STEPS)
       // Off along the normal and toward the sun; where not planar toward the camera. Grass apart, over the ray's first
       // stretch only (rays skimming whole fields toward a low sun cost the sun 22-27 ms zoomed into grass, ATN's
       // debug29). A blade turned away: from its sun side (its normal's side is the camera's: the ray would cross the
@@ -192,7 +206,13 @@
                            : (sheet != NO_SHEET) ? behind : position.xyz + toward * offset;
       float2 result = facing ? SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET)
                              : float2(OccludedSolid(behind, toward, 1.0e4f) ? 0.f : 1.f, 0.f);
-      if (facing && near_grass && result.x > 0.f) {
+      const bool asks = facing;
+#else
+      const bool asks = true;
+      const float3 start = PixelRayStart(position, toward) + spot;
+      float2 result = SunRay(start, toward, NO_GRASS_SMOKE, unselfed ? sheet : NO_SHEET);
+#endif
+      if (asks && near_grass && result.x > 0.f) {
         RayDesc grass_ray;
         grass_ray.Origin = start;
         grass_ray.Direction = toward;
@@ -237,7 +257,7 @@
       }
       // The smoke apart where the sun still comes through: Smoke Shadow Quality's particles that dim it (8, 16, 32 or
       // 64: 8u << its 2 bits).
-      if (facing && result.x > 0.f) result.x *= SmokeTransmittance(start, toward, 1.0e4f, 8u << ((flags >> SMOKE_QUALITY_SHIFT) & 3u));
+      if (asks && result.x > 0.f) result.x *= SmokeTransmittance(start, toward, 1.0e4f, 8u << ((flags >> SMOKE_QUALITY_SHIFT) & 3u));
       sum += result;
       tint_sum += result.x * sun_tint;
     }
