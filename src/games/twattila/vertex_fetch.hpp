@@ -1,0 +1,303 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ */
+
+#pragma once
+
+#include <d3d11.h>
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "./dxbc.hpp"
+
+// The soldiers' vertices read by their vertex shader itself instead of the card's input assembler (R-2603), in the game's own compiled shaders. NVIDIA's
+// form and default: Donut's useInputAssembler = false, "Using Buffer SRVs is often faster." (include/donut/render/GBufferFillPass.h:95-97; shaders/passes/
+// gbuffer_vs.hlsl:81-124: the draw's first vertex + SV_VertexID, its first instance + SV_InstanceID, ByteAddressBuffer.Load; index buffer and draw call stay).
+// A draw's two numbers come as NVIDIA's gl_cadscene_rendertechniques hands them over ("indexedmdi"): from an instanced stream of 0, 1, 2 .., chosen by
+// its offset, so nothing is written for a draw.
+// [OURS] The rows' buffer is raw where Donut's is structured: the game's is a vertex buffer, and D3D11 takes no structured one (D3D11.3 spec, 5.4.2).
+// [OURS] The inputs of four bytes come through a typed view, where Donut unpacks them in the shader: the card's own conversion, equal to its input
+// assembler's to the last bit.
+namespace twattila::vertex_fetch {
+
+// The views the shader reads, in slots the game never uses: the vertices as raw bytes and as R8G8B8A8_UNORM, the instances' rows as raw bytes.
+constexpr UINT RAW_VERTICES = 100;
+constexpr UINT BYTE_VERTICES = 101;
+constexpr UINT RAW_ROWS = 102;
+
+// The shader's whole input layout: the draw's first vertex (one number for all instances) and its instance's row.
+constexpr UINT FIRST_VERTEX_SLOT = 14;
+constexpr UINT ROW_SLOT = 15;
+constexpr UINT NUMBER_BYTES = 4;
+constexpr UINT WHOLE_DRAW = 0x40000000;  // instances a step
+constexpr std::array<D3D11_INPUT_ELEMENT_DESC, 2> NUMBER_LAYOUT = {{
+    {.SemanticName = "FIRST", .SemanticIndex = 0, .Format = DXGI_FORMAT_R32_UINT, .InputSlot = FIRST_VERTEX_SLOT, .InputSlotClass = D3D11_INPUT_PER_INSTANCE_DATA, .InstanceDataStepRate = WHOLE_DRAW},
+    {.SemanticName = "FIRST", .SemanticIndex = 1, .Format = DXGI_FORMAT_R32_UINT, .InputSlot = ROW_SLOT, .InputSlotClass = D3D11_INPUT_PER_INSTANCE_DATA, .InstanceDataStepRate = 1},
+}};
+
+// Where a game draw's vertices (slot 0) and rows (slot 1) begin, as it binds and draws them.
+struct Draw {
+  UINT vertex_offset = 0;
+  UINT vertex_stride = 0;
+  INT base_vertex = 0;
+  UINT row_offset = 0;
+  UINT row_stride = 0;
+  UINT instances = 0;
+  UINT first_instance = 0;
+};
+
+// The byte offsets in the buffer of `numbers` numbers 0, 1, 2 .. to bind at FIRST_VERTEX_SLOT and ROW_SLOT. None: the draw goes the game's way (an offset
+// between two vertices or rows has no number; the card would add a first instance to both slots; a number past the buffer's end).
+inline std::optional<std::array<UINT, 2>> PlaceNumbers(const Draw& draw, UINT numbers) {
+  if (draw.vertex_stride == 0 || draw.row_stride == 0 || draw.first_instance != 0) return std::nullopt;
+  if (draw.vertex_offset % draw.vertex_stride != 0 || draw.row_offset % draw.row_stride != 0) return std::nullopt;
+  const int64_t first_vertex = int64_t{draw.vertex_offset / draw.vertex_stride} + draw.base_vertex;
+  const uint64_t first_row = draw.row_offset / draw.row_stride;
+  if (first_vertex < 0 || first_vertex >= int64_t{numbers} || first_row + draw.instances > numbers) return std::nullopt;
+  return std::array<UINT, 2>{static_cast<UINT>(first_vertex) * NUMBER_BYTES, static_cast<UINT>(first_row) * NUMBER_BYTES};
+}
+
+namespace internal {
+
+using namespace dxbc::internal;
+
+constexpr uint32_t OP_USHR = 85;
+constexpr uint32_t OP_DCL_INDEX_RANGE = 91;
+constexpr uint32_t OP_F16TOF32 = 131;
+constexpr uint32_t OP_DCL_RESOURCE_RAW = 161;
+constexpr uint32_t OP_DCL_RESOURCE_STRUCTURED = 162;
+constexpr uint32_t OP_LD_RAW = 165;
+constexpr uint32_t OPERAND_RESOURCE = 7;
+constexpr uint32_t NULL_OPERAND = 0x0000D000u;
+constexpr uint32_t IMMEDIATE_VECTOR = 2u | (dxbc::OPERAND_IMMEDIATE << 12);  // four values follow
+
+// Four components of a register, each from the one two bits of `swizzle` name.
+constexpr uint32_t SwizzledOperand(uint32_t type, uint32_t swizzle) { return 2u | (1u << 2) | (swizzle << 4) | (type << 12) | (1u << 20); }
+constexpr uint32_t Swizzle(uint32_t x, uint32_t y, uint32_t z, uint32_t w) { return x | (y << 2) | (z << 4) | (w << 6); }
+constexpr uint32_t XYZW = Swizzle(0, 1, 2, 3);
+
+// What a format's bytes become: `parts` floats of 32 or 16 bits, or four of 8 bits in this order.
+struct Format {
+  enum class Kind : uint8_t { FLOATS, HALVES, BYTES };
+  Kind kind = Kind::FLOATS;
+  uint32_t parts = 0;
+  uint32_t swizzle = XYZW;
+};
+
+inline std::optional<Format> FindFormat(DXGI_FORMAT format) {
+  switch (format) {
+    case DXGI_FORMAT_R32G32B32A32_FLOAT: return Format{.kind = Format::Kind::FLOATS, .parts = 4};
+    case DXGI_FORMAT_R32G32_FLOAT:       return Format{.kind = Format::Kind::FLOATS, .parts = 2};
+    case DXGI_FORMAT_R16G16B16A16_FLOAT: return Format{.kind = Format::Kind::HALVES, .parts = 4};
+    case DXGI_FORMAT_R16G16_FLOAT:       return Format{.kind = Format::Kind::HALVES, .parts = 2};
+    case DXGI_FORMAT_R8G8B8A8_UNORM:     return Format{.kind = Format::Kind::BYTES, .parts = 4};
+    case DXGI_FORMAT_B8G8R8A8_UNORM:     return Format{.kind = Format::Kind::BYTES, .parts = 4, .swizzle = Swizzle(2, 1, 0, 3)};
+    default:                             return std::nullopt;
+  }
+}
+
+// Where the program's input registers went: a temporary, or another input register.
+struct Moved {
+  uint32_t type = 0;
+  uint32_t reg = 0;
+};
+using MovedInputs = std::array<std::optional<Moved>, 32>;
+
+// One operand at `at` with its input register moved, and those its indices are read from. Returns its length; 0: malformed, or an input that did not move.
+inline size_t MoveInput(std::vector<uint32_t>* tokens, size_t at, size_t end, const MovedInputs& moved) {
+  dxbc::Operand operand;
+  if (dxbc::ParseOperand(*tokens, at, end, &operand) == 0) return 0;
+  const uint32_t token = (*tokens)[at];
+  size_t next = at + 1;
+  if ((token >> 31) != 0) {
+    while (((*tokens)[next] >> 31) != 0) ++next;
+    ++next;
+  }
+  if (operand.type == OPERAND_INPUT) {
+    if (((token >> 20) & 3) != 1 || operand.relative || operand.index[0] >= moved.size() || !moved[operand.index[0]]) return 0;
+    const Moved& place = *moved[operand.index[0]];
+    (*tokens)[at] = (token & ~(0xFFu << 12)) | (place.type << 12);
+    (*tokens)[next] = place.reg;
+    return operand.length;
+  }
+  if (!operand.relative) return operand.length;
+  const uint32_t dimensions = (token >> 20) & 3;
+  for (uint32_t dimension = 0; dimension < dimensions; ++dimension) {
+    const uint32_t representation = (token >> (22 + 3 * dimension)) & 7;
+    if (representation == 0 || representation == 3) {
+      ++next;
+    } else if (representation == 1 || representation == 4) {
+      next += 2;
+    }
+    if (representation >= 2) {
+      const size_t nested = MoveInput(tokens, next, end, moved);
+      if (nested == 0) return 0;
+      next += nested;
+    }
+  }
+  return operand.length;
+}
+
+}  // namespace internal
+
+// A soldier's vertex shader `code` (the game's own, or dxbc.hpp's TrimOutputs' and AddDrawNumbers' of it) that loads its inputs itself: from the vertices of
+// `vertex_stride` bytes in slot 0 and the rows of `row_stride` bytes in slot 1, each input by its element of the draw's input `layout`. Its own instructions stay as
+// they are, and its global flags too (whether the driver may merge a multiply and an add decides the last bit of a depth); its inputs become temporaries
+// loaded before them. Shader model 5.0 (raw loads, f16tof32); inputs left: NUMBER_LAYOUT's two, SV_InstanceID, SV_VertexID.
+// Empty: refused, the draw goes the game's way (malformed, not a vertex shader, no temporaries, an input by a computed index, the views' slots in use, an input the
+// layout lacks or has in a slot, step, format or place not listed here).
+inline std::vector<uint8_t> FetchInputs(std::span<const uint8_t> code, std::span<const D3D11_INPUT_ELEMENT_DESC> layout, UINT vertex_stride, UINT row_stride) {
+  using namespace internal;
+  using dxbc::IMMEDIATE_SCALAR;
+  using Kind = Format::Kind;
+  constexpr uint32_t VERSION_5_0 = 0x00010050u;
+  constexpr uint32_t VERTEX_NUMBER = 0;  // the input registers
+  constexpr uint32_t ROW_NUMBER = 1;
+  if (vertex_stride == 0 || vertex_stride % 4 != 0 || row_stride == 0 || row_stride % 4 != 0) return {};
+  OpenShader shader;
+  if (!Open(code, VERTEX_PROGRAM, &shader) || shader.temps_at == 0) return {};
+  std::vector<uint32_t>& tokens = shader.program.tokens;
+
+  // The system's inputs move behind the two numbers, the others into temporaries of their own.
+  std::vector<Element> inputs = {
+      {.name = "FIRST", .index = 0, .component_type = TYPE_UINT, .reg = VERTEX_NUMBER, .mask = 0x1, .rw_mask = 0x1},
+      {.name = "FIRST", .index = 1, .component_type = TYPE_UINT, .reg = ROW_NUMBER, .mask = 0x1, .rw_mask = 0x1},
+  };
+  uint32_t temps = tokens[shader.temps_at];
+  MovedInputs moved;
+  std::vector<Element> loaded;
+  std::optional<uint32_t> vertex_id;
+  for (const Element& input : shader.inputs) {
+    if (input.reg >= moved.size() || moved[input.reg]) return {};
+    if (input.system_value == 0) {
+      moved[input.reg] = {.type = OPERAND_TEMP, .reg = temps++};
+      loaded.push_back(input);
+      continue;
+    }
+    if (input.system_value != VALUE_INSTANCE_ID && input.system_value != VALUE_VERTEX_ID) return {};
+    const auto reg = static_cast<uint32_t>(inputs.size());
+    if (input.system_value == VALUE_VERTEX_ID) vertex_id = reg;
+    moved[input.reg] = {.type = OPERAND_INPUT, .reg = reg};
+    inputs.push_back(input);
+    inputs.back().reg = reg;
+  }
+  const bool own_vertex_id = !vertex_id;
+  if (own_vertex_id) {
+    vertex_id = static_cast<uint32_t>(inputs.size());
+    inputs.push_back({.name = "SV_VertexID", .system_value = VALUE_VERTEX_ID, .component_type = TYPE_UINT, .reg = *vertex_id, .mask = 0x1, .rw_mask = 0x1});
+  }
+  const uint32_t places = temps++;   // x, y: the vertex in units of four bytes and in bytes, z: the row in bytes
+  const uint32_t scratch = temps++;
+
+  // The declarations without the inputs that are loaded now (the parts of each that are read: `parts`), then the instructions.
+  dxbc::PartMasks parts = {};
+  std::vector<uint32_t> patched = {VERSION_5_0, 0};
+  size_t first_instruction = 0;
+  for (size_t at = 2; at < tokens.size();) {
+    const size_t length = dxbc::Length(tokens, at);
+    const uint32_t opcode = tokens[at] & 0x7FF;
+    if (at == shader.first_instruction) first_instruction = patched.size();
+    if (at >= shader.first_instruction && opcode != dxbc::OP_CUSTOMDATA) {
+      for (size_t operand = FirstOperand(tokens, at); operand < at + length;) {
+        const size_t operand_length = MoveInput(&tokens, operand, at + length, moved);
+        if (operand_length == 0) return {};
+        operand += operand_length;
+      }
+    } else if (opcode == dxbc::OP_DCL_INPUT || opcode == dxbc::OP_DCL_INPUT_SGV) {
+      dxbc::Operand input;
+      if (dxbc::ParseOperand(tokens, at + 1, at + length, &input) == 0 || input.index[0] >= moved.size() || !moved[input.index[0]]) return {};
+      const bool load = moved[input.index[0]]->type == OPERAND_TEMP;
+      if (load != (opcode == dxbc::OP_DCL_INPUT)) return {};
+      if (load) {
+        parts[input.index[0]] |= input.select & 0xF;
+        at += length;
+        continue;
+      }
+      tokens[at + 2] = moved[input.index[0]]->reg;
+    } else if (opcode == dxbc::OP_DCL_INPUT_SIV || opcode == OP_DCL_INDEX_RANGE) {
+      return {};
+    } else if (opcode == dxbc::OP_DCL_RESOURCE || opcode == OP_DCL_RESOURCE_RAW || opcode == OP_DCL_RESOURCE_STRUCTURED) {
+      dxbc::Operand resource;
+      if (dxbc::ParseOperand(tokens, at + 1, at + length, &resource) == 0 || (resource.index[0] >= RAW_VERTICES && resource.index[0] <= RAW_ROWS)) return {};
+    } else if (at + 1 == shader.temps_at) {
+      tokens[at + 1] = temps;
+    }
+    patched.insert(patched.end(), tokens.begin() + static_cast<std::ptrdiff_t>(at), tokens.begin() + static_cast<std::ptrdiff_t>(at + length));
+    at += length;
+  }
+
+  // iadd places.x, v<number>.x, v<vertex>.x; imul places.y, places.x, l(stride); imul places.x, places.x, l(stride / 4); imul places.z, v<row>.x, l(stride)
+  const uint32_t input_x = ComponentOperand(OPERAND_INPUT, 0);
+  std::vector<uint32_t> loads = {
+      dxbc::OP_IADD | (7u << 24), MaskedOperand(OPERAND_TEMP, 0x1), places, input_x, VERTEX_NUMBER, input_x, *vertex_id,
+      dxbc::OP_IMUL | (8u << 24), NULL_OPERAND, MaskedOperand(OPERAND_TEMP, 0x2), places, ComponentOperand(OPERAND_TEMP, 0), places, IMMEDIATE_SCALAR, vertex_stride,
+      dxbc::OP_IMUL | (8u << 24), NULL_OPERAND, MaskedOperand(OPERAND_TEMP, 0x1), places, ComponentOperand(OPERAND_TEMP, 0), places, IMMEDIATE_SCALAR, vertex_stride / 4,
+      dxbc::OP_IMUL | (8u << 24), NULL_OPERAND, MaskedOperand(OPERAND_TEMP, 0x4), places, input_x, ROW_NUMBER, IMMEDIATE_SCALAR, row_stride};
+  for (const Element& input : loaded) {
+    const uint32_t mask = parts[input.reg];
+    if (mask == 0) continue;
+    const auto element = std::ranges::find_if(layout, [&input](const D3D11_INPUT_ELEMENT_DESC& candidate) {
+      return candidate.SemanticIndex == input.index
+             && std::ranges::equal(std::string_view(candidate.SemanticName), input.name, [](char a, char b) { return a == b || ((a ^ b) == 0x20 && (a | 0x20) >= 'a' && (a | 0x20) <= 'z'); });
+    });
+    if (element == layout.end()) return {};
+    const auto format = FindFormat(element->Format);
+    const bool row = element->InputSlotClass == D3D11_INPUT_PER_INSTANCE_DATA;
+    if (!format || element->InputSlot != (row ? 1u : 0u) || element->InstanceDataStepRate != (row ? 1u : 0u) || (mask >> format->parts) != 0) return {};
+    if (row && format->kind == Kind::BYTES) return {};
+    const uint32_t bytes = format->parts * (format->kind == Kind::FLOATS ? 4 : (format->kind == Kind::HALVES ? 2 : 1));
+    const uint32_t stride = (row ? row_stride : vertex_stride);
+    if (element->AlignedByteOffset % 4 != 0 || element->AlignedByteOffset > stride || bytes > stride - element->AlignedByteOffset) return {};
+
+    // iadd scratch.x, places.<x, y or z>, l(offset)
+    const bool typed = format->kind == Kind::BYTES;
+    const uint32_t place = (typed ? 0 : (row ? 2 : 1));
+    loads.insert(loads.end(), {dxbc::OP_IADD | (7u << 24), MaskedOperand(OPERAND_TEMP, 0x1), scratch, ComponentOperand(OPERAND_TEMP, place), places,
+                               IMMEDIATE_SCALAR, (typed ? element->AlignedByteOffset / 4 : element->AlignedByteOffset)});
+    const uint32_t destination = moved[input.reg]->reg;
+    if (typed) {
+      // ld_indexable(buffer)(float,float,float,float) r<input>.<parts>, scratch.xxxx, t<bytes>.<order>
+      loads.insert(loads.end(), {0x80000000u | dxbc::OP_LD | (9u << 24), 0x80000042u, 0x00155543u, MaskedOperand(OPERAND_TEMP, mask), destination,
+                                 SwizzledOperand(OPERAND_TEMP, 0), scratch, SwizzledOperand(OPERAND_RESOURCE, format->swizzle), BYTE_VERTICES});
+      continue;
+    }
+    // ld_raw_indexable(raw_buffer)(mixed,mixed,mixed,mixed) r<input>.<parts> or the halves' scratch.x(y), scratch.x, t<raw>.xyzw
+    const bool halves = format->kind == Kind::HALVES;
+    const uint32_t pairs = (format->parts == 4 ? 0x3 : 0x1);
+    loads.insert(loads.end(), {0x80000000u | OP_LD_RAW | (9u << 24), 0x800002C2u, 0x00199983u, MaskedOperand(OPERAND_TEMP, (halves ? pairs : mask)), (halves ? scratch : destination),
+                               ComponentOperand(OPERAND_TEMP, 0), scratch, SwizzledOperand(OPERAND_RESOURCE, XYZW), (row ? RAW_ROWS : RAW_VERTICES)});
+    if (!halves) continue;
+    // ushr scratch.z(w), scratch.xxxy, l(16, 16, 16, 16); f16tof32 r<input>.<parts>, scratch.xzyw (its lower 16 bits)
+    loads.insert(loads.end(), {OP_USHR | (10u << 24), MaskedOperand(OPERAND_TEMP, pairs << 2), scratch, SwizzledOperand(OPERAND_TEMP, Swizzle(0, 0, 0, 1)), scratch, IMMEDIATE_VECTOR, 16, 16, 16, 16,
+                               OP_F16TOF32 | (5u << 24), MaskedOperand(OPERAND_TEMP, mask), destination, SwizzledOperand(OPERAND_TEMP, Swizzle(0, 2, 1, 3)), scratch});
+  }
+  patched.insert(patched.begin() + static_cast<std::ptrdiff_t>(first_instruction), loads.begin(), loads.end());
+
+  AddDeclarations(&patched, dxbc::OP_DCL_RESOURCE, dxbc::OP_DCL_RESOURCE,
+                  {OP_DCL_RESOURCE_RAW | (3u << 24), 0x00107000u, RAW_VERTICES,
+                   dxbc::OP_DCL_RESOURCE | (1u << 11) | (4u << 24), 0x00107000u, BYTE_VERTICES, 0x00005555u,  // a buffer of floats
+                   OP_DCL_RESOURCE_RAW | (3u << 24), 0x00107000u, RAW_ROWS,
+                   dxbc::OP_DCL_INPUT | (3u << 24), MaskedOperand(OPERAND_INPUT, 0x1), VERTEX_NUMBER,
+                   dxbc::OP_DCL_INPUT | (3u << 24), MaskedOperand(OPERAND_INPUT, 0x1), ROW_NUMBER});
+  if (own_vertex_id) {
+    AddDeclarations(&patched, dxbc::OP_DCL_INPUT, dxbc::OP_DCL_INPUT_SGV, {dxbc::OP_DCL_INPUT_SGV | (4u << 24), MaskedOperand(OPERAND_INPUT, 0x1), *vertex_id, VALUE_VERTEX_ID});
+  }
+  patched[1] = static_cast<uint32_t>(patched.size());
+
+  // Only what the runtime reads: the game's resource definitions and statistics are shader model 4's.
+  const std::vector<uint8_t> input_data = WriteElements(inputs);
+  const std::vector<uint8_t> output_data = WriteElements(shader.outputs);
+  const std::span<const uint8_t> program_data(reinterpret_cast<const uint8_t*>(patched.data()), patched.size() * 4);
+  const std::array<Chunk, 3> chunks = {{{.tag = "ISGN", .data = input_data}, {.tag = "OSGN", .data = output_data}, {.tag = "SHEX", .data = program_data}}};
+  return WriteContainer(chunks);
+}
+
+}  // namespace twattila::vertex_fetch
