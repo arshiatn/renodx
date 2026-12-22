@@ -9,7 +9,9 @@
 // D3 is RUNS: rain, snow, time, the editor's view without maps, fades.
 // D4 skin converts to metalness 0 and F0 0.04, grass has no F0.
 // D5 CONTROLS (Fault): each fails on every writer that has the part.
-// decode_tests.exe <the census's packs: the shaders the dump lacks> <the dump of the game's shaders> <decode.cso>
+// L3 the address modes: a texture through the sampler that the four bits beside its number name (address.hlsl), and through the
+//    game's own, from UV -2 to 3, within 1/255. CONTROLS: a clamped texture read with wrap; U and V the other way round.
+// decode_tests.exe <the census's packs: the shaders the dump lacks> <the dump of the game's shaders> <decode.cso> <address.cso>
 #include "../tw_device.hpp"
 
 #include "../tw_hit_materials/truth.hpp"
@@ -1012,8 +1014,101 @@ static Parameters Faulty(Fault fault, const Shader& shader, Parameters parameter
   return parameters;
 }
 
+// L3. The game's sampler as a capture finds it at a draw: its description.
+static void CheckAddresses(ID3D11Device* device, ID3D11DeviceContext* context, const std::vector<uint8_t>& code) {
+  constexpr UINT SIDE = 8;
+  constexpr std::array<const char*, 4> MODES = {"wrap", "mirror", "clamp", "border"};
+  std::mt19937 rng(3);
+  std::vector<uint32_t> texels(size_t{SIDE} * SIDE);
+  for (uint32_t& texel : texels) texel = static_cast<uint32_t>(rng());
+  const D3D11_TEXTURE2D_DESC texture_desc = {SIDE, SIDE, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+  const D3D11_SUBRESOURCE_DATA texture_init = {texels.data(), SIDE * 4, 0};
+  const D3D11_BUFFER_DESC results_desc = {truth::TEXELS * 16, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, 16};
+  const D3D11_BUFFER_DESC staging_desc = {truth::TEXELS * 16, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0, 0};
+  const D3D11_BUFFER_DESC parameters_desc = {16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0};
+  ComPtr<ID3D11ComputeShader> kernel;
+  ComPtr<ID3D11Texture2D> texture;
+  ComPtr<ID3D11ShaderResourceView> view;
+  ComPtr<ID3D11Buffer> results;
+  ComPtr<ID3D11UnorderedAccessView> results_view;
+  ComPtr<ID3D11Buffer> staging;
+  ComPtr<ID3D11Buffer> parameters;
+  device->CreateComputeShader(code.data(), code.size(), nullptr, kernel.GetAddressOf());
+  device->CreateTexture2D(&texture_desc, &texture_init, texture.GetAddressOf());
+  device->CreateShaderResourceView(texture.Get(), nullptr, view.GetAddressOf());
+  device->CreateBuffer(&results_desc, nullptr, results.GetAddressOf());
+  device->CreateUnorderedAccessView(results.Get(), nullptr, results_view.GetAddressOf());
+  device->CreateBuffer(&staging_desc, nullptr, staging.GetAddressOf());
+  device->CreateBuffer(&parameters_desc, nullptr, parameters.GetAddressOf());
+  const auto sampler = [&](uint32_t u, uint32_t v) {
+    const std::array<float, 4> border = {};
+    const CD3D11_SAMPLER_DESC desc(D3D11_FILTER_MIN_MAG_MIP_LINEAR, static_cast<D3D11_TEXTURE_ADDRESS_MODE>(u), static_cast<D3D11_TEXTURE_ADDRESS_MODE>(v), D3D11_TEXTURE_ADDRESS_WRAP, 0, 1,
+                                   D3D11_COMPARISON_NEVER, border.data(), 0, D3D11_FLOAT32_MAX);
+    ComPtr<ID3D11SamplerState> made;
+    device->CreateSamplerState(&desc, made.GetAddressOf());
+    return made;
+  };
+  // The helper's static samplers: U by the number's low two bits, V by its high two.
+  std::array<ComPtr<ID3D11SamplerState>, MATERIAL_SAMPLERS> owned;
+  std::array<ID3D11SamplerState*, MATERIAL_SAMPLERS> samplers = {};
+  for (uint32_t i = 0; i < MATERIAL_SAMPLERS; ++i) {
+    owned[i] = sampler((i & 3) + 1, (i >> 2) + 1);
+    samplers[i] = owned[i].Get();
+  }
+  context->ClearState();
+  context->CSSetShader(kernel.Get(), nullptr, 0);
+  context->CSSetShaderResources(0, 1, view.GetAddressOf());
+  context->CSSetConstantBuffers(0, 1, parameters.GetAddressOf());
+  context->CSSetUnorderedAccessViews(0, 1, results_view.GetAddressOf(), nullptr);
+  const auto read = [&](uint32_t word, ID3D11SamplerState* game) {
+    context->CSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
+    if (game != nullptr) context->CSSetSamplers(0, 1, &game);
+    const std::array<uint32_t, 4> values = {word, game != nullptr ? 1u : 0u, 0, 0};
+    context->UpdateSubresource(parameters.Get(), 0, nullptr, values.data(), 0, 0);
+    context->Dispatch(truth::SIDE / 8, truth::SIDE / 8, 1);
+    context->CopyResource(staging.Get(), results.Get());
+    std::vector<Floats> texels_read(truth::TEXELS);
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+      std::memcpy(texels_read.data(), mapped.pData, texels_read.size() * sizeof(Floats));
+      context->Unmap(staging.Get(), 0);
+    }
+    return texels_read;
+  };
+  const auto apart = [](const std::vector<Floats>& a, const std::vector<Floats>& b) {
+    float largest = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+      for (size_t c = 0; c < 4; ++c) largest = std::max(largest, std::abs(a[i][c] - b[i][c]));
+    }
+    return largest;
+  };
+  constexpr float BAR = 1.f / 255.f;
+  float worst = 0;
+  float wrapped = 1;  // the least that a clamped texture read with wrap is off
+  float swapped = 1;
+  std::string which;
+  for (uint32_t u = 1; u <= 4; ++u) {
+    for (uint32_t v = 1; v <= 4; ++v) {
+      const auto made = sampler(u, v);
+      D3D11_SAMPLER_DESC found = {};
+      made->GetDesc(&found);
+      const auto game = read(0, made.Get());
+      const float off = apart(game, read(material::PackMaterialTexture(77, found.AddressU, found.AddressV), nullptr));
+      worst = std::max(worst, off);
+      if (off > BAR) which += std::format(" {}-{}", MODES[u - 1], MODES[v - 1]);
+      if (u == D3D11_TEXTURE_ADDRESS_CLAMP || v == D3D11_TEXTURE_ADDRESS_CLAMP) {
+        wrapped = std::min(wrapped, apart(game, read(material::PackMaterialTexture(77, D3D11_TEXTURE_ADDRESS_WRAP, D3D11_TEXTURE_ADDRESS_WRAP), nullptr)));
+      }
+      if (u != v) swapped = std::min(swapped, apart(game, read(material::PackMaterialTexture(77, found.AddressV, found.AddressU), nullptr)));
+    }
+  }
+  Check(worst <= BAR && kernel && view && results_view, std::format("L3 16 pairs of address modes against the game's own sampler: {:.4f} off at most{}", worst, which));
+  Check(wrapped > BAR, std::format("L3 control, a clamped texture read with wrap: {:.2f} off at least", wrapped));
+  Check(swapped > BAR, std::format("L3 control, U and V the other way round: {:.2f} off at least", swapped));
+}
+
 int main(int argc, char** argv) {
-  if (argc < 4) return 2;
+  if (argc < 5) return 2;
   const std::filesystem::path packs = argv[1];
   const std::filesystem::path dump = argv[2];
   ComPtr<ID3D11Device> device;
@@ -1032,7 +1127,7 @@ int main(int argc, char** argv) {
     return 1;
   }
   // (One writer alone, by its hash: for a look at its differences.)
-  const uint32_t only = (argc > 4 ? static_cast<uint32_t>(std::strtoul(argv[4], nullptr, 16)) : 0);
+  const uint32_t only = (argc > 5 ? static_cast<uint32_t>(std::strtoul(argv[5], nullptr, 16)) : 0);
   const ULONGLONG start = GetTickCount64();
   size_t compared = 0;
   size_t floor = 0;
@@ -1161,6 +1256,7 @@ int main(int argc, char** argv) {
     for (size_t i = 0; i < std::min<size_t>(missed[f].size(), 12); ++i) which += std::format(" {:08X}", missed[f][i]);
     Check(missed[f].empty() && (tried[f] != 0 || only != 0), std::format("D5 control, {}: fails on {} of {} writers{}", FAULT_NAMES[f], tried[f] - missed[f].size(), tried[f], which));
   }
+  CheckAddresses(device.Get(), context.Get(), Load(argv[4]));
   std::printf("%s: %d failed; %.1f s, peak %.2f GB\n", failures == 0 ? "ALL PASS" : "FAILED", failures, double(GetTickCount64() - start) / 1000.0, tw_test::PrivateGb(true));
   return failures == 0 ? 0 : 1;
 }

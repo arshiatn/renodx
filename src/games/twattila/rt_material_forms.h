@@ -8,6 +8,10 @@
 #ifndef SRC_GAMES_TWATTILA_RT_MATERIAL_FORMS_H_
 #define SRC_GAMES_TWATTILA_RT_MATERIAL_FORMS_H_
 
+#ifdef __cplusplus
+#include <cstdint>
+#endif
+
 #define MATERIAL_KIND                0xFu
 #define MATERIAL_KIND_FLOOR          0u  // no decode: Remix's legacy material (the game's debug views and atlas makers)
 #define MATERIAL_KIND_RIGID          1u
@@ -76,5 +80,23 @@
 #define MATERIAL_MAP_NEAR_COLOUR     36u
 #define MATERIAL_MAP_FAR_DIFFUSE     37u
 #define MATERIAL_MAPS                38u
+
+// A texture in a material's record: its number (HIT_TEXTURE_COUNT) and beside it how the game's sampler of the same name (the
+// decal arrays': s_decal_diffuse, s_decal_normal) addresses it, D3D's mode - 1 (wrap, mirror, clamp, border) for U, then V. The
+// four bits number the helper's static samplers: U = number & 3, V = number >> 2.
+#define MATERIAL_TEXTURE_NUMBER 0xFFFFu
+#define MATERIAL_ADDRESS_SHIFT  16u
+#define MATERIAL_SAMPLERS       16u
+
+#ifdef __cplusplus
+namespace twattila::rt_material {
+
+// `address_u`, `address_v`: D3D11_TEXTURE_ADDRESS_MODE's or D3D12's numbers (they are the same).
+constexpr uint32_t PackMaterialTexture(uint32_t number, uint32_t address_u, uint32_t address_v) {
+  return number | ((((address_u - 1u) & 3u) | (((address_v - 1u) & 3u) << 2u)) << MATERIAL_ADDRESS_SHIFT);
+}
+
+}  // namespace twattila::rt_material
+#endif
 
 #endif  // SRC_GAMES_TWATTILA_RT_MATERIAL_FORMS_H_

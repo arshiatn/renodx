@@ -454,7 +454,7 @@ MaterialDecoded MaterialDecodeTree(MATERIAL_INPUTS inputs, uint form, MaterialDr
   const float3 along = normalize(hit.along);
   float3 world = normalize(across * tangent.x + along * tangent.y + normal * tangent.z);
   // How far out of the crown the leaf hangs. The game darkens its snow with it too, TDD does not.
-  const float open = leaf ? 1.f - pow(max(1.f - lerp(1.f, hit.uv.z, 0.7f), 0.f), 1.5f) : 1.f;
+  const float open = leaf ? max(1.f - pow(max(1.f - lerp(1.f, hit.uv.z, 0.7f), 0.f), 1.5f), 0.f) : 1.f;
   const bool tdd = (form & MATERIAL_TDD_WEATHER) != 0u;
   if (leaf) {
     world = normalize(lerp(world, float3(0.f, 1.f, 0.f), 0.65f));
@@ -716,7 +716,7 @@ struct MaterialSurface {
 
 static const float MATERIAL_DIELECTRIC = 0.04f;
 
-float MaterialBrightness(float3 colour) { return sqrt(dot(colour * colour, float3(0.299f, 0.587f, 0.114f))); }
+float MaterialBrightness(float3 colour) { return sqrt(0.299f * colour.r * colour.r + 0.587f * colour.g * colour.g + 0.114f * colour.b * colour.b); }
 
 // Donut's ConvertSpecularGlossToMetalRough whole [NV: scene_material.hlsli:88-117; from glTF's examples, MIT, Copyright (c)
 // 2016-2017 Gary Hsu], then RTXPT's split of it [NV: PathTracerSurfaceBridgeDonut.hlsli:115-118, :447-456].
@@ -778,7 +778,7 @@ struct MaterialNormals {
 // PathTracerSurfaceBridgeDonut.hlsli:363-370, ShadingData.hlsli:225-229].
 MaterialNormals MaterialTurnNormals(float3 face, float3 shading, float3 ray) {
   static const float EARLIER = 0.05f;
-  const float side = dot(face, ray) < 0.f ? 1.f : -1.f;
+  const float side = dot(face, ray) <= 0.f ? 1.f : -1.f;
   MaterialNormals normals;
   normals.face = side * face;
   normals.shading = all(shading == 0.f) ? normals.face : side * shading;
@@ -787,7 +787,11 @@ MaterialNormals MaterialTurnNormals(float3 face, float3 shading, float3 ray) {
   return normals;
 }
 
-// ---- The texture level
+// ---- The texture level and its sampler
+
+// Of a texture's word in a material's record (MATERIAL_TEXTURE_NUMBER): which of the helper's MATERIAL_SAMPLERS static samplers
+// reads it, the game's own sampler's two address modes [NV: Remix keeps the game's sampler, rtx_scene_manager.cpp:2104-2126].
+uint MaterialSampler(uint texture_word) { return (texture_word >> MATERIAL_ADDRESS_SHIFT) & (MATERIAL_SAMPLERS - 1u); }
 
 float MaterialLog2(float x) { return log2(clamp(x, 1.175494351e-38f, 3.402823466e+38f)); }
 
@@ -816,7 +820,8 @@ float MaterialLimitLevel(float unit_level, float2 size, uint mips) {
 // ---- The rough shine (the unified's lobe and the mirrors')
 // RTXPT's GGX reflection [NV: BxDF.hlsli:245-372, Microfacet.hlsli]: height-correlated Smith, Schlick, x Turquin's factor for the
 // light that bounces twice between the facets; its directions from the bounded visible normals (Eto and Tokuyoshi 2023), with
-// their own density. All in the shading normal's frame (z along it); alpha = roughness x roughness.
+// their own density. All in the shading normal's frame (z along it); alpha = roughness x roughness, 0.0016 at least: under it
+// RTXPT takes a perfect mirror [NV: BxDF.hlsli:54, :742].
 static const float MATERIAL_SHINE_LEAST_COSINE = 1e-6f;
 
 float MaterialShineCap(float3 view, float alpha) {

@@ -1,4 +1,6 @@
 // rt_material.hlsli's word reader, decode and conversion at the 64 x 64 points of the truth's triangle (decode_tests.cpp).
+#include "../../src/games/twattila/rt_material_forms.h"
+
 #define MATERIAL_INPUTS TestInputs
 
 cbuffer Parameters : register(b0) {
