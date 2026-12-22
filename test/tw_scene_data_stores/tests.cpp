@@ -29,6 +29,7 @@
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> [another tree's dlaa_helper folder]
 // The third: its two kernels must write the same bytes (but part 1's skipped triangles, part 4's case and parts 5 and 8).
 #include <windows.h>
+#include <DirectXPackedVector.h>
 #include <d3d12.h>
 #include <dxcapi.h>
 #include <wrl/client.h>
@@ -495,7 +496,7 @@ Scene Compact(uint32_t seed, uint32_t draw_count, uint32_t instances, bool share
   scene.dispatch = {draw_count, clusters, FIRST_RECORD, std::bit_cast<uint32_t>(OWN_CUTOFF), static_cast<uint32_t>(VERTICES_ADDRESS),
                     static_cast<uint32_t>(VERTICES_ADDRESS >> 32), static_cast<uint32_t>(SETS_ADDRESS), static_cast<uint32_t>(SETS_ADDRESS >> 32)};
   scene.templates = {static_cast<uint32_t>(TEMPLATES_ADDRESS), static_cast<uint32_t>(TEMPLATES_ADDRESS >> 32), TEMPLATE_BYTES, templated, built_arguments,
-                     1u | (static_cast<uint32_t>(RANGE) << 16), std::bit_cast<uint32_t>(RANGE), std::bit_cast<uint32_t>(RANGE)};
+                     1u | (uint32_t{DirectX::PackedVector::XMConvertFloatToHalf(RANGE)} << 16), std::bit_cast<uint32_t>(RANGE), std::bit_cast<uint32_t>(RANGE)};
   scene.templates[8 + 8 + 2] = std::bit_cast<uint32_t>(1.f);  // the view's row 3: z
 
   uint32_t cluster_index = 0;

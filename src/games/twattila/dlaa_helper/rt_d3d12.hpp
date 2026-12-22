@@ -6349,8 +6349,9 @@ class RtScene12 {
       for (const Root root : {ROOT_MICROMAP_DATA, ROOT_MICROMAP_INDICES, ROOT_MICROMAP_DESCS}) {
         list->SetComputeRootUnorderedAccessView(root, tlas_scratch_->GetGPUVirtualAddress());
       }
-      const float bounce_range = std::clamp(shared.rt_bounce_range, 0.5f, 1000.f);  // [NV: RTXPT RTGI.hlsl:108]
-      const float reflection_range = std::clamp(shared.rt_reflection_range, 0.5f, 200.02019f);
+      // The lowest ranges are metres too: a campaign map's are that many of its units (a unit under a metre: as they were).
+      const float bounce_range = std::clamp(shared.rt_bounce_range, 0.5f * std::min(UnitsPerMetre(shared, version), 1.f), 1000.f);  // [NV: RTXPT RTGI.hlsl:108]
+      const float reflection_range = std::clamp(shared.rt_reflection_range, 0.5f * std::min(UnitsPerMetre(shared, version), 1.f), 200.02019f);
       const bool environment = environment_sent && EnsureEnvironment(list, environment_size_count[0], environment_size_count[1]);
       // The Denoiser setting at NRD: REBLUR on this request's light (the Light Bounce at its texels' size; reflections
       // only with the G-buffer's normals and roughness), with the game's environment also on the specular occlusion. Both or
@@ -7122,7 +7123,7 @@ class RtScene12 {
             // The reflections' request has no Path-Traced Ambient: with Reflection Reuse from ReSTIR GI its sky_range carries
             // the reservoirs' reach instead (rt_path.hlsli ReflectPixel's support test). The AO's reach up to the AO's top,
             // RTXPT's 200 m (AMBIENT_RANGE_MAX).
-            .sky_range = ((flags & PATH_REFLECT_REUSE) != 0) ? reuse_reach_ : std::clamp(shared.rt_ambient_range, 0.1f, 1000.f),
+            .sky_range = ((flags & PATH_REFLECT_REUSE) != 0) ? reuse_reach_ : std::clamp(shared.rt_ambient_range, 0.1f * std::min(UnitsPerMetre(shared, version), 1.f), 1000.f),
             .previous_square_root = (version >= 28 && (requested & dlaa_bridge::RT_PATH_COLOR_SQUARE_ROOT) != 0) ? 1u : 0u,
             .previous_positions_slice = previous_positions_slice_,
             // Torch and Fire Light in the Light Bounce: ReuseTexel shades the lights' samples (the paths with ReSTIR GI), or
@@ -12707,14 +12708,15 @@ class RtScene12 {
     // leave it 0, none): grass past it leaves both passes' scene, its swaying copies by the same cut.
     const float grass_range = (version >= 31) ? std::clamp(shared.rt_grass_range, 0.f, 1.0e4f) : 0.f;
     // Units Ray Tracing Range (in v7's padding: older addons leave it 0, none): RT_UNIT draws' instances past it leave the
-    // compact pass's scene, in whole metres in the sway flags' high bits (the compact pass's constants are full). The
-    // harness's RENODX_TW_UNITS_RANGE: that range for every request.
+    // compact pass's scene, a half float in the sway flags' high bits (the compact pass's constants are full; whole metres
+    // are exact up to 2,048, and a campaign map's 6 m of 0.24 units stay a range). The harness's RENODX_TW_UNITS_RANGE: that
+    // range for every request.
     static const float harness_units_range = [] {
       std::array<wchar_t, 32> value = {};
       return (GetEnvironmentVariableW(L"RENODX_TW_UNITS_RANGE", value.data(), static_cast<DWORD>(value.size())) != 0) ? std::wcstof(value.data(), nullptr) : 0.f;
     }();
-    const uint32_t units_range =
-        static_cast<uint32_t>(std::clamp((harness_units_range > 0.f) ? harness_units_range : ((version >= 31) ? shared.rt_units_range : 0.f), 0.f, 65535.f));
+    const uint32_t units_range = DirectX::PackedVector::XMConvertFloatToHalf(
+        std::clamp((harness_units_range > 0.f) ? harness_units_range : ((version >= 31) ? shared.rt_units_range : 0.f), 0.f, 65504.f));
     // RT_OWN_CUTOFF's alpha cut-off (in v8's padding: older addons leave it 0, the 0.5 of every other alpha-tested draw); the
     // harness's RENODX_TW_OWN_CUTOFF: every alpha-tested draw RT_OWN_CUTOFF at that.
     static const float harness_cutoff = [] {
@@ -14937,7 +14939,7 @@ class RtScene12 {
             | (local_lights ? dlaa_bridge::RT_LOCAL_LIGHTS : 0u) | (lights_in_bounce ? dlaa_bridge::RT_LIGHTS_IN_BOUNCE : 0u) | (light_ratio ? dlaa_bridge::RT_LIGHT_RATIO : 0u)
             | (smoke_scene ? TRACE_SMOKE : 0u) | (sheets_met_ ? TRACE_SHEETS : 0u)
             | (nrd_sun ? dlaa_bridge::RT_NRD : 0u) | (nrd_ambient ? TRACE_NRD_AMBIENT : 0u),
-        std::bit_cast<uint32_t>(ao_nrd_parameters ? NRD_HIT_DISTANCE_METRES * units_per_metre : std::clamp(ambient_range, 0.1f, AMBIENT_RANGE_MAX)),
+        std::bit_cast<uint32_t>(ao_nrd_parameters ? NRD_HIT_DISTANCE_METRES * units_per_metre : std::clamp(ambient_range, 0.1f * std::min(units_per_metre, 1.f), AMBIENT_RANGE_MAX)),
         std::clamp(ambient_rays, 1u, 16u),
         shared.rt_width,
         shared.rt_height,
@@ -15660,7 +15662,7 @@ class RtScene12 {
                                                         nrd_ambient_.denoiser->FramesSinceReset(frame, frame == denoisers_reset_frame_), units_per_metre,
                                                         (shared.rt_flags & dlaa_bridge::RT_AMBIENT_QUARTER) != 0);
       if (!ao_nrd_parameters) {
-        reblur.hitDistanceParameters = {.A = std::clamp(ambient_range, 0.1f, AMBIENT_RANGE_MAX), .B = 0.f, .C = 1.f};
+        reblur.hitDistanceParameters = {.A = std::clamp(ambient_range, 0.1f * std::min(units_per_metre, 1.f), AMBIENT_RANGE_MAX), .B = 0.f, .C = 1.f};
       }
 #if defined(NRD_INPUT_HASH)
       CopyNrdInput(list, "ao", nrd_ambient_.hashed_input, shared.rt_width, shared.rt_height, frame);

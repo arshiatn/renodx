@@ -596,9 +596,12 @@ struct Host {
   bool keep_placed = false;
   // A light draw's colour to light in the rays (the paths): times the game's light shader's own scale of its diffuse.
   float local_light_scale = 1.f;
-  // A metre in the campaign map's world units, for the rays' ranges and the lights' radius (frame_history::campaign_frames;
-  // 1: as in a battle).
+  // A metre in the campaign map's world units, for the rays' ranges, the camera-distance cut-offs and the lights' radius
+  // (frame_history::campaign_frames; 1: as in a battle).
   float campaign_metre = 1.f;
+  // The campaign map's land lies at or above its sea (y = 0): rt_positions starts the rays of a lower pixel on the water above
+  // it. False: dry land lies lower (Pharaoh's western desert, to -2.7).
+  bool campaign_sea_level = true;
   // Pixel shaders (sorted) that discard by their instance's fade, and the row (0: off) that leaves such instances out of the
   // rays (SceneShader::faded_rows_shader). Null: no such rule.
   const float* faded_row = nullptr;
@@ -4626,7 +4629,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     runtime.positions = {
         .inverse_view_projection = camera.inverse_view_projection,
         .camera = {camera.position[0], camera.position[1], camera.position[2], 1.f},
-        .size = {render_size[0], render_size[1], (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 ? 1u : 0u), 0},
+        .size = {render_size[0], render_size[1], ((frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 && host.campaign_sea_level) ? 1u : 0u), 0},
     };
     if (depth != nullptr) {
       Dispatch(native, objects.positions_shader.Get(), {depth, nullptr},
@@ -4657,7 +4660,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       return (x * x) + (y * y) + (z * z);
     };
     auto& candidates = runtime.lights_last;
-    if (const float range = runtime.settings.light_range; range > 0.f) {
+    if (const float range = runtime.settings.light_range * RangeScale(); range > 0.f) {
       std::erase_if(candidates, [&](const LocalLight& light) { return distance_squared(light) > range * range; });
     }
     // The paths light the first 32 and darken them for the game's light shaders (or give them their one ratio): a light
@@ -4814,10 +4817,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .new_set_data = new_set_data,
       .light_size = runtime.settings.light_size * RangeScale(),
       .shadow_rays = runtime.settings.shadow_rays,
-      .sway_range = runtime.settings.sway_range,
-      .grass_shadow_range = runtime.settings.grass_shadow_range,
-      .grass_range = runtime.settings.grass_range,
-      .units_range = runtime.settings.units_range,
+      .sway_range = runtime.settings.sway_range * RangeScale(),
+      .grass_shadow_range = runtime.settings.grass_shadow_range * RangeScale(),
+      .grass_range = runtime.settings.grass_range * RangeScale(),
+      .units_range = runtime.settings.units_range * RangeScale(),
       // RT_SCENE_LIGHT_BITS: every host's light shaders read the mask through rt_local_lights.hlsli.
       .scene_flags = (runtime.settings.smoke_fast_build ? dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD : 0u) | dlaa_bridge::RT_SCENE_LIGHT_BITS
                      | (runtime.settings.tlas_fast_build ? dlaa_bridge::RT_SCENE_TLAS_FAST_BUILD : 0u)
