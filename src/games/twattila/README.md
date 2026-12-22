@@ -197,7 +197,7 @@ All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
 
 - Fixed: on the campaign map the rays' AO and sky reach, the Light Bounce's range, the reflections' occlusion and the
   torches' shadow softness used battle metres in a world about 25 times smaller (so 6 m reached across whole cities).
-  They now take the campaign's scale (0.04 units a metre, from the game's own pyramid models: campaign vs battle). FSR
+  They now take the campaign's scale (0.04 units a metre: its trees' scale). FSR
   gets the campaign's unit too. Battles unchanged.
 
 ## Dev, Radiance Cache Depth (2026-12-15; built only, not installed, not run in game)
