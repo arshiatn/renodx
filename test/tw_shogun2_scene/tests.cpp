@@ -3,11 +3,16 @@
 //    0xE093C89F, burning ones' 0xE872F033, are in MOTION_SHADERS, and their motion shader, through the game's input layout, puts every
 //    corner (random, w too) where the game's does (SV_Position, bit for bit: the merge compares depths), its two clip positions the
 //    corner's world through both cameras (1e-5 of the terms' sum). CONTROL: 0x41913E64's motion shader on 0xE872F033's corners (their
-//    w) is apart.
+//    w) is apart. Banner plates' last clip position is their corner's by last frame's rows, which their instances carry (inputs 9-11);
+//    with those rows 0, by this frame's.
 // 2. The rays' scene (TestScene): Install's own init_pipeline handlers classify the shaders, then SceneDraw takes each draw as listed:
 //    soldiers and horses every frame, ropes whole and every frame, models in the shroud whole, leaves / grass / campaign trees with
 //    their own cut-off, the others with the helper's; both far tree card sets facing the sun; the campaign's flags in a shadow map
 //    through their out-of-view capture, in the main view's own depth-only draws not at all.
+//    The campaign's trees out of view (TestCampaignTree): SCENE_SHADERS has their shadow pass's draws (0xBBB96766 with 0xC50046F7, its t0)
+//    placed; the capture puts every corner where the game's TEXCOORD0 does (1e-5 of the terms' sum) with the game's UV (as halves), an
+//    instance's rows put its corner there too (1e-5), and the rows left out are those whose origin is in the view by the CPU, some and not
+//    all of them; none without a view.
 // 3. The traced sun for every reader of the game's shadow mask (TestSunMask): OnSunDraw and its finalize callback with made traced
 //    values, 3840 x 2160 with 2560 x 1440 rendered: the mask then holds what the sun light draw itself takes (shaders/rt_sun.hlsli
 //    RtSunVisibility: the traced sun, or with Rays Replace Shadow Maps off the darker of the two) at every render pixel, nothing
@@ -35,6 +40,7 @@
 #include <random>
 #include <span>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -202,8 +208,11 @@ void TestMotion() {
   std::vector<Corner> corners(3000);
   for (auto& corner : corners) {
     for (auto& input : corner) input = {spread(random), spread(random), spread(random), spread(random)};
-    for (int row = 0; row < 3; ++row) corner[6 + row][3] *= 200.f;  // the object's place
+    // The object's place, this frame's and last frame's.
+    for (int row = 0; row < 6; ++row) corner[6 + row][3] *= 200.f;
   }
+  // Every fourth instance without last frame's rows.
+  for (size_t index = 0; index < corners.size(); index += 4) corners[index][9] = corners[index][10] = corners[index][11] = {};
   const auto& table = twshogun2::object_velocity::internal::MOTION_SHADERS;
   const auto common = std::ranges::find(table, 0x41913E64u, &twattila::object_motion::MotionShader::hash);
   for (const char* name : {"41913E64", "3E7B4490", "E093C89F", "E872F033"}) {
@@ -222,15 +231,17 @@ void TestMotion() {
     for (size_t index = 0; index < corners.size(); ++index) {
       const auto& corner = corners[index];
       const std::array<float, 4> local = {corner[0][0], corner[0][1], corner[0][2], burning ? corner[0][3] : 1.f};
-      std::array<float, 4> world = {0.f, 0.f, 0.f, local[3]};
-      std::array<float, 4> world_size = {0.f, 0.f, 0.f, std::fabs(local[3])};
-      for (int row = 0; row < 3; ++row) {
-        for (int column = 0; column < 4; ++column) {
-          world[row] += corner[6 + row][column] * local[column];
-          world_size[row] += std::fabs(corner[6 + row][column] * local[column]);
+      for (const auto& [rows, clip, place_input] :
+           {std::tuple(&motion.current, &clips[index * 2], 6),
+            std::tuple(&motion.previous, &clips[(index * 2) + 1], (std::strcmp(name, "E093C89F") == 0 && index % 4 != 0) ? 9 : 6)}) {
+        std::array<float, 4> world = {0.f, 0.f, 0.f, local[3]};
+        std::array<float, 4> world_size = {0.f, 0.f, 0.f, std::fabs(local[3])};
+        for (int row = 0; row < 3; ++row) {
+          for (int column = 0; column < 4; ++column) {
+            world[row] += corner[place_input + row][column] * local[column];
+            world_size[row] += std::fabs(corner[place_input + row][column] * local[column]);
+          }
         }
-      }
-      for (const auto& [rows, clip] : {std::pair(&motion.current, &clips[index * 2]), std::pair(&motion.previous, &clips[(index * 2) + 1])}) {
         for (int row = 0; row < 4; ++row) {
           float expected = 0.f;
           float size = 0.f;
@@ -360,6 +371,73 @@ void TestScene() {
   }
 }
 
+void TestCampaignTree() {
+  const auto entry = std::ranges::find(rays::SCENE_SHADERS, 0xBBB96766u, &SceneShader::hash);
+  if (entry == rays::SCENE_SHADERS.end()) {
+    Check(false, "campaign trees out of view: their shadow draws are not in the scene");
+    return;
+  }
+  Check(entry->pixel_masks.size() == 1 && entry->pixel_masks[0].pixel_shader == 0xC50046F7u && entry->pixel_masks[0].slot == 0 && entry->foliage
+            && !entry->dynamic && !entry->rows_shader.empty() && !entry->cascade_keep.empty(),
+        "campaign trees out of view: placed, masked, the shadow pass's pixel shader alone");
+  const auto game = GameCode("BBB96766", "vs");
+  std::mt19937 random(13);
+  std::uniform_real_distribution<float> spread(-1.f, 1.f);
+  std::vector<Corner> corners(3000);
+  for (auto& corner : corners) {
+    for (auto& input : corner) input = {spread(random), spread(random), spread(random), spread(random)};
+    corner[0][3] = 1.f;
+    corner[5] = {100.f * spread(random), 5.f * spread(random), 100.f * spread(random), 1.f + (0.5f * spread(random))};  // its place and scale
+  }
+  // The main view's rows at c10-c13, looking along +z from (0, 0, -60), 0.8 wide; and none.
+  std::array<float, 64 * 4> view = {};
+  const std::array<std::array<float, 4>, 4> view_rows = {{{1.25f, 0.f, 0.f, 0.f}, {0.f, 1.25f, 0.f, 0.f}, {0.f, 0.f, 1.f, 0.f}, {0.f, 0.f, 1.f, 60.f}}};
+  std::memcpy(&view[10 * 4], view_rows.data(), sizeof(view_rows));
+  const std::array<float, 64 * 4> none = {};
+  const auto view_buffer = Buffer(view.data(), sizeof(view), D3D11_BIND_CONSTANT_BUFFER);
+  const auto none_buffer = Buffer(none.data(), sizeof(none), D3D11_BIND_CONSTANT_BUFFER);
+  const auto game_out = StreamOut(game, game, "TEXCOORD", 2, corners, view_buffer.Get(), nullptr);  // the world position, the UV in xy
+  const auto captured = StreamOut(entry->capture_shader, game, "TEXCOORD", 1, corners, view_buffer.Get(), nullptr);
+  const auto rows = StreamOut(entry->rows_shader, game, "TEXCOORD", 4, corners, view_buffer.Get(), nullptr);
+  const auto new_rows = StreamOut(entry->rows_shader, game, "TEXCOORD", 4, corners, none_buffer.Get(), nullptr);
+  size_t places_apart = 0;
+  size_t uvs_apart = 0;
+  size_t rows_apart = 0;
+  size_t view_wrong = 0;
+  size_t left_out = 0;
+  for (size_t index = 0; index < corners.size(); ++index) {
+    const auto& corner = corners[index];
+    const auto& world = game_out[index * 2];
+    const auto& uv = game_out[(index * 2) + 1];
+    uint32_t halves = 0;
+    std::memcpy(&halves, &captured[index][3], 4);
+    for (int axis = 0; axis < 2; ++axis) {
+      // A half's step at the UV (its bits cut off, not rounded).
+      const uint32_t half = (halves >> (16 * axis)) & 0xFFFFu;
+      const float magnitude = std::ldexp(static_cast<float>((half & 0x3FFu) + 0x400u), static_cast<int>((half >> 10) & 0x1Fu) - 25);
+      uvs_apart += (std::fabs(((half & 0x8000u) != 0 ? -magnitude : magnitude) - uv[axis]) <= (std::fabs(uv[axis]) / 1024.f) + 6.2e-5f) ? 0 : 1;
+    }
+    for (int axis = 0; axis < 3; ++axis) {
+      const float size = std::fabs(corner[5][axis]) + 3.f;
+      places_apart += (std::fabs(captured[index][axis] - world[axis]) <= 1e-5f * size) ? 0 : 1;
+      const auto& row = new_rows[(index * 4) + axis];
+      const float placed = (row[0] * corner[0][0]) + (row[1] * corner[0][1]) + (row[2] * corner[0][2]) + row[3];
+      rows_apart += (std::fabs(placed - world[axis]) <= 1e-5f * size) ? 0 : 1;
+    }
+    const float x = 1.25f * corner[5][0];
+    const float y = 1.25f * corner[5][1];
+    const float w = corner[5][2] + 60.f;
+    const bool in_view = w + x >= 0.f && w - x >= 0.f && w + y >= 0.f && w - y >= 0.f;
+    const bool out = rows[index * 4][3] == 1e30f;
+    left_out += out ? 1 : 0;
+    view_wrong += (out == in_view && (out || std::memcmp(&rows[index * 4], &new_rows[index * 4], 48) == 0)) ? 0 : 1;
+  }
+  Check(places_apart == 0 && uvs_apart == 0 && rows_apart == 0, "campaign trees out of view: %zu coordinates, %zu UVs, %zu of the rows' not the game's",
+        places_apart, uvs_apart, rows_apart);
+  Check(view_wrong == 0 && left_out > 0 && left_out < corners.size(), "campaign trees out of view: %zu instances wrongly in or out, %zu of %zu in the view",
+        view_wrong, left_out, corners.size());
+}
+
 // ---- 3. The traced sun in the game's shadow mask.
 
 std::vector<uint8_t> Read(ID3D11Texture2D* texture) {
@@ -476,6 +554,7 @@ int main(int argc, char** argv) {
   rays::Install(true, false);
   TestMotion();
   TestScene();
+  TestCampaignTree();
   TestSunMask();
   if (ComPtr<ID3D11InfoQueue> messages; SUCCEEDED(device.As(&messages))) {
     size_t bad = 0;

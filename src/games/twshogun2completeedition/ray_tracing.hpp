@@ -139,8 +139,12 @@ inline std::atomic_bool sun_replaces_maps = true;
 // inputs and rows, placed as it), wind-swayed rigid meshes (rigidvertexwind EDCD8445) and soldiers drawn without the animation
 // map (variantweighted 1E0425DE: bones from its matrix stack at b1) world alone, and grass with the in-game grass shadows on
 // (rigidgrass F6CBD06E: its shrink and sway from the pass's camera) masked as its pixel shader's test, and the other far tree
-// cards (rigidtreebillboard_3k 63E273F4: g_num_billboard_faces views in its atlas) as 30C453EE's.
-inline const std::array<twattila::rt_scene::SceneShader, 17> SCENE_SHADERS = {{
+// cards (rigidtreebillboard_3k 63E273F4: g_num_billboard_faces views in its atlas) as 30C453EE's. The campaign map's trees (BBB96766:
+// 573 shadow draws in the one trace that has them) placed as AC25DAB8's, masked as their shadow pixel shader C50046F7's first test; its
+// shroud and its fade with the distance left out, as in view. Their G-buffer draws have the same vertex shader and stay SceneDraw's: only
+// the shadow pass's pixel shader is listed here.
+constexpr std::array<twattila::rt_scene::PixelMask, 1> CAMPAIGN_TREE_SHADOW_MASKS = {{{.pixel_shader = 0xC50046F7, .slot = 0}}};
+inline const std::array<twattila::rt_scene::SceneShader, 18> SCENE_SHADERS = {{
     {.hash = 0xAC25DAB8, .capture_shader = __rt_capture_cascade_rigid, .rows_shader = __rt_rows_cascade_rigid, .cascade_keep = __rt_outside_view},
     {.hash = 0x7B067623, .capture_shader = __rt_capture_cascade_rigid, .rows_shader = __rt_rows_cascade_rigid, .cascade_keep = __rt_outside_view},
     {.hash = 0xB0E006EE, .capture_shader = __rt_capture_cascade_variant, .rows_shader = __rt_rows_cascade_variant, .moving = true,
@@ -172,6 +176,8 @@ inline const std::array<twattila::rt_scene::SceneShader, 17> SCENE_SHADERS = {{
      .cascade_keep = __rt_outside_view_leaf, .cascade_world = true},
     {.hash = 0x63E273F4, .capture_shader = __rt_capture_cascade_far_tree_3k, .dynamic = true, .foliage = true, .sun_facing = true,
      .far_tree = true, .mask_slot = 1, .cascade_keep = __rt_outside_view_leaf, .cascade_world = true},
+    {.hash = CAMPAIGN_TREE_VERTEX_SHADER, .capture_shader = __rt_capture_cascade_campaign_tree, .rows_shader = __rt_rows_cascade_campaign_tree,
+     .foliage = true, .still = true, .alpha_cutoff = LEAF_CUTOFF, .pixel_masks = CAMPAIGN_TREE_SHADOW_MASKS, .cascade_keep = __rt_outside_view},
 }};
 // Smoke Shadows (Experimental): the particles' vertex shader (particle.hlsl particle_vertex_30, BEA3F2D4: a quad an instance)
 // through rt_particle_quads (one record an instance), the lit draws those with volumetric_particle_alpha 3D0BC5F1 (texture
@@ -338,8 +344,8 @@ inline bool Camera(ID3D11Buffer* buffer, twattila::rt_scene::Camera* camera) {
 
 // A G-buffer draw (rt0-2 RGBA16F and the depth, depth written, unblended) of the main view (its depth the sun draws'
 // size): the bridge prepared at that size, the pixel shader's alpha test, its vertex shader skinned or not. The campaign's flags
-// in its shadow maps (their depth alone, not the main view's): out of view through their capture version, as SCENE_SHADERS' (whose
-// entries go by the vertex shader alone).
+// in its shadow maps (their depth alone, not the main view's): out of view through their capture version, as SCENE_SHADERS' (which tell
+// a shadow draw by its pixel shader at most, and the flags' is the same in both).
 inline bool SceneDraw(ID3D11DeviceContext* native, twattila::rt_scene::SceneShader* shader) {
   std::array<ID3D11RenderTargetView*, 3> targets = {};
   ComPtr<ID3D11DepthStencilView> depth_view;

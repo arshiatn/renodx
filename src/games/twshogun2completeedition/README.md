@@ -16,7 +16,7 @@ What a player notices:
 - With ray-traced sun shadows, roads, blood and other marks on the ground take the traced shadow too (they kept the game's shadow
   map, also where it had none).
 - In the rays: ropes keep their shadow and follow the ship, soldiers and horses count as moving, objects half in the shroud are whole,
-  leaves and grass cast as full as they look, the campaign map's flags cast from out of view, the second set of far trees faces the sun.
+  leaves and grass cast as full as they look, the campaign map's trees and flags cast from out of view, the second set of far trees faces the sun.
 - **AMD and Intel**: render scale, the RenoDX helper's upscalers and frame generation work with the in-game Anti-Aliasing on FSR as
   on DLSS (the game offers DLSS on NVIDIA only). A red line in Anti-Aliasing and Upscaling says so while neither runs. Not tried in game yet.
 - DLSS, FSR and XeSS: ships' hulls, banner plates and burning wrecks no longer smear when they move (they told no motion).
