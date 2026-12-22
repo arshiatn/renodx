@@ -1545,6 +1545,7 @@
 - [x] 12-22 19:4x: R-2617: Rome II and Thrones round 4: flags and poles in the rays are right. One fault: GT-VBAO with the in-game SSAO off does nothing while our Anti-Aliasing is Off (display size 0 x 0 there). The fix is written and waits for the coders. Owner: coord.
 - [x] 12-22 19:5x: R-2409: Third review: no fault. The one pixel that missed the limit gets a better rounding, the limit stays. Two small texts (rounding, 75 MB freed when the rays go off) wait for the coders. Owner: coord.
 - [x] 12-22 19:5x: R-1959: Review: the rule is NVIDIA's (2016 paper, eq. 5), the direction comes from the depth picture as in NVIDIA's vk_animated_clusters. It ties or wins in all six scenes once too dark counts like too bright. Merges with comment fixes. Owner: coord.
+- [x] 12-22 19:5x: R-2760: Design review: go with 8 fixes. First a one-minute forecast on the card whether torches at night gain anything; if not, RTXDI's form of the same signal is tried. Waits for the torch list. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
