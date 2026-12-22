@@ -31,9 +31,9 @@ namespace {
 
 using Microsoft::WRL::ComPtr;
 
-constexpr uint32_t SETS = 64;
-constexpr uint32_t POINTS = 256;
-constexpr uint32_t PLACES = SETS * POINTS;
+constexpr uint32_t SET_COUNT = 64;
+constexpr uint32_t POINT_COUNT = 256;
+constexpr uint32_t PLACE_COUNT = SET_COUNT * POINT_COUNT;
 constexpr uint32_t CUBE_SIDE = 64;
 constexpr uint32_t SUN_WIDTH = 16;
 constexpr float BAR = 1.f / 1024.f;
@@ -200,7 +200,7 @@ class Game {
     Must(device_->CreateShaderResourceView(depth.Get(), nullptr, &depth_), "the depth's view");
     const D3D11_SAMPLER_DESC sampler = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP, .AddressV = D3D11_TEXTURE_ADDRESS_WRAP, .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxLOD = D3D11_FLOAT32_MAX};
     Must(device_->CreateSamplerState(&sampler, &sampler_), "the sampler");
-    const D3D11_TEXTURE2D_DESC target_desc = {.Width = POINTS, .Height = SETS, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_RENDER_TARGET};
+    const D3D11_TEXTURE2D_DESC target_desc = {.Width = POINT_COUNT, .Height = SET_COUNT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_RENDER_TARGET};
     Must(device_->CreateTexture2D(&target_desc, nullptr, &target_), "the target");
     Must(device_->CreateRenderTargetView(target_.Get(), nullptr, &target_view_), "the target's view");
     const D3D11_TEXTURE2D_DESC sun_desc = {.Width = SUN_WIDTH, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
@@ -236,9 +236,9 @@ class Game {
     context_->PSSetConstantBuffers(0, 3, constants);
     context_->PSSetConstantBuffers(13, 1, injection_constants_.GetAddressOf());
     context_->OMSetRenderTargets(1, target_view_.GetAddressOf(), nullptr);
-    for (uint32_t place = 0; place < PLACES; ++place) {
-      if (place % POINTS == 0) {
-        const Set set = set_of(place / POINTS);
+    for (uint32_t place = 0; place < PLACE_COUNT; ++place) {
+      if (place % POINT_COUNT == 0) {
+        const Set set = set_of(place / POINT_COUNT);
         context_->UpdateSubresource(lighting_constants_.Get(), 0, nullptr, set.lighting.data(), 0, 0);
         context_->UpdateSubresource(fog_constants_.Get(), 0, nullptr, set.fog.data(), 0, 0);
         std::memcpy(injection_.data() + strength_offset_, &set.fog_strength, sizeof(float));
@@ -255,7 +255,7 @@ class Game {
       }
       camera[24][3] = 1.f;
       context_->UpdateSubresource(camera_constants_.Get(), 0, nullptr, camera.data(), 0, 0);
-      const D3D11_VIEWPORT pixel = {.TopLeftX = float(place % POINTS), .TopLeftY = float(place / POINTS), .Width = 1.f, .Height = 1.f, .MaxDepth = 1.f};
+      const D3D11_VIEWPORT pixel = {.TopLeftX = float(place % POINT_COUNT), .TopLeftY = float(place / POINT_COUNT), .Width = 1.f, .Height = 1.f, .MaxDepth = 1.f};
       context_->RSSetViewports(1, &pixel);
       context_->Draw(3, 0);
     }
@@ -350,9 +350,9 @@ class Helper {
  public:
   Helper(const std::string& repository, const std::string& dxc_folder, const std::vector<Float4>& fog_cube)
       : device_(dxc_folder), probe_(repository + "\\test\\tw_battle_fog\\probe.hlsl"), shipped_(repository + "\\src\\games\\twattila") {
-    places_ = device_.Buffer(PLACES * sizeof(Place));
-    results_ = device_.Buffer(PLACES * sizeof(Float4));
-    sun_ = device_.Texture(SUN_WIDTH, SETS, DXGI_FORMAT_R32G32B32A32_FLOAT);
+    places_ = device_.Buffer(PLACE_COUNT * sizeof(Place));
+    results_ = device_.Buffer(PLACE_COUNT * sizeof(Float4));
+    sun_ = device_.Texture(SUN_WIDTH, SET_COUNT, DXGI_FORMAT_R32G32B32A32_FLOAT);
     // As the bridge's texture: the reflection pass's cube in slices 0 to 5 (here another colour), the fog's in 6 to 11.
     const D3D12_HEAP_PROPERTIES heap = {.Type = D3D12_HEAP_TYPE_DEFAULT};
     const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D, .Width = CUBE_SIDE, .Height = CUBE_SIDE, .DepthOrArraySize = 12, .MipLevels = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {.Count = 1}};
@@ -401,9 +401,9 @@ class Helper {
     device_.Write(places_.Get(), places.data(), places.size() * sizeof(Place));
     device_.WriteTexture(sun_.Get(), sun_rows.data(), sizeof(Float4));
     device_.Execute();
-    device_.Bind(pass, {{"places", {.resource = places_.Get(), .elements = PLACES, .stride = sizeof(Place)}},
+    device_.Bind(pass, {{"places", {.resource = places_.Get(), .elements = PLACE_COUNT, .stride = sizeof(Place)}},
                         {"sun_rows", {.resource = sun_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT}},
-                        {"results", {.resource = results_.Get(), .elements = PLACES, .stride = sizeof(Float4)}}});
+                        {"results", {.resource = results_.Get(), .elements = PLACE_COUNT, .stride = sizeof(Float4)}}});
     // The cube's view, over the plain one Bind made in its place.
     D3D12_CPU_DESCRIPTOR_HANDLE handle = pass->heap->GetCPUDescriptorHandleForHeapStart();
     gpu::Device::ForEachBinding(*pass, [&](const D3D12_SHADER_INPUT_BIND_DESC& bind) {
@@ -417,9 +417,9 @@ class Helper {
       }
       handle.ptr += device_.device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     });
-    device_.Dispatch(pass, PLACES / 64, 1, 1);
+    device_.Dispatch(pass, PLACE_COUNT / 64, 1, 1);
     device_.Execute();
-    return device_.Read<Float4>(results_.Get(), PLACES);
+    return device_.Read<Float4>(results_.Get(), PLACE_COUNT);
   }
 
  private:
@@ -484,12 +484,12 @@ int main(int argc, char** argv) {
   take(2, [](const Weather& weather) { return weather.distance_strength >= 1.f; });
   take(2, [](const Weather& weather) { return weather.height_top == 0.f; });
   take(24, [](const Weather& weather) { return weather.height_strength > 0.f; });
-  take(SETS - 28, [](const Weather&) { return true; });
+  take(SET_COUNT - 28, [](const Weather&) { return true; });
 
   std::vector<Set> sets;
   std::vector<Place> from_camera;
   std::vector<Place> from_water;
-  for (uint32_t index = 0; index < SETS; ++index) {
+  for (uint32_t index = 0; index < SET_COUNT; ++index) {
     const Weather& weather = chosen[index];
     const bool hdr = index % 2 == 0;
     Set set;
@@ -507,7 +507,7 @@ int main(int argc, char** argv) {
     set.fog[2] = {weather.height_strength, weather.colour_blend, weather.clear_distance, 0.f};
     set.fog_strength = (index % 4 < 2) ? 1.f : float(uniform(0.3, 1.5));
     sets.push_back(set);
-    for (uint32_t point = 0; point < POINTS; ++point) {
+    for (uint32_t point = 0; point < POINT_COUNT; ++point) {
       const auto way = [&](const std::array<float, 3>& start, double low, double high, double metres) {
         const double height = uniform(low, high);
         const double angle = uniform(0.0, 6.283185);
@@ -560,8 +560,8 @@ int main(int argc, char** argv) {
 
   Bars shipped;
   uint32_t hazy = 0;
-  for (uint32_t index = 0; index < PLACES; ++index) {
-    if (sets[index / POINTS].fog_strength != 1.f) continue;
+  for (uint32_t index = 0; index < PLACE_COUNT; ++index) {
+    if (sets[index / POINT_COUNT].fog_strength != 1.f) continue;
     hazy += straight[index][3] > 0.01f ? 1u : 0u;
     for (int channel = 0; channel < 4; ++channel) {
       const double ours = straight[index][channel];
@@ -572,7 +572,7 @@ int main(int argc, char** argv) {
   std::printf("the game's fog hides more than 1 %% at %u of %u points\n", hazy, shipped["B0"].judged / 4);
 
   const auto judge_camera = [&](const std::vector<Float4>& got, Bars* bars) {
-    for (uint32_t index = 0; index < PLACES; ++index) {
+    for (uint32_t index = 0; index < PLACE_COUNT; ++index) {
       const double opacity = straight[index][3];
       for (int channel = 0; channel < 3; ++channel) {
         const double wanted = (from_camera[index].light[channel] * (1.0 - opacity)) + (straight[index][channel] * opacity);
@@ -582,7 +582,7 @@ int main(int argc, char** argv) {
   };
   // `lit` and `dark`: a light of 1 and of 0 through the haze, so what is left and what is added stand apart.
   const auto judge_water = [&](const std::vector<Float4>& lit, const std::vector<Float4>& dark, Bars* bars) {
-    for (uint32_t index = 0; index < PLACES; ++index) {
+    for (uint32_t index = 0; index < PLACE_COUNT; ++index) {
       const double metres = Length(Minus(from_water[index].hit, from_water[index].origin));
       if (std::abs(metres - NEAREST_HIT) < 0.01) continue;
       if (metres < NEAREST_HIT) {
@@ -601,7 +601,7 @@ int main(int argc, char** argv) {
     }
   };
   const auto judge_bits = [&](const std::vector<Float4>& got, const std::vector<Float4>& wanted, const char* bar, Bars* bars) {
-    for (uint32_t index = 0; index < PLACES; ++index) (*bars)[bar].JudgeBits(got[index], wanted[index]);
+    for (uint32_t index = 0; index < PLACE_COUNT; ++index) (*bars)[bar].JudgeBits(got[index], wanted[index]);
   };
 
   const std::string numbers_text = ReadText(repository + "\\src\\games\\twattila\\rt_fog_numbers.cs_5_0.hlsl");
@@ -610,8 +610,8 @@ int main(int argc, char** argv) {
   std::vector<Float4> plain;
   for (const Place& place : from_camera) plain.push_back(place.light);
   // Warhammer III's numbers in plausible sizes (rt_fog_learn.cs_5_0.hlsl's layout).
-  std::vector<Float4> warhammer(SETS * SUN_WIDTH);
-  for (uint32_t set = 0; set < SETS; ++set) {
+  std::vector<Float4> warhammer(SET_COUNT * SUN_WIDTH);
+  for (uint32_t set = 0; set < SET_COUNT; ++set) {
     Float4* const texels = warhammer.data() + (static_cast<size_t>(set) * SUN_WIDTH) + 9;
     texels[0] = {float(uniform(0.1, 1.0)), float(uniform(0.1, 1.0)), float(uniform(0.1, 1.0)), 1.f};
     texels[1] = {float(uniform(50.0, 300.0)), float(uniform(-20.0, 40.0)), float(uniform(0.0, 1.0)), float(uniform(0.0, 1.0))};
