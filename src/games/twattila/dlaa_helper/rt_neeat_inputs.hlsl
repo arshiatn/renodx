@@ -12,8 +12,9 @@
 #include "./rt_scene.hlsli"
 #include "./rt_camera.hlsli"
 
-RWTexture2D<float> neeat_depth : register(u0, space2);
-RWTexture2D<float4> neeat_motion : register(u1, space2);
+// Not u0 / u1, the votes' (rt_neeat.hlsli): the ray passes share one table.
+RWTexture2D<float> neeat_depth : register(u2, space2);
+RWTexture2D<float4> neeat_motion : register(u3, space2);
 
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {

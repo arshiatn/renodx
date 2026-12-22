@@ -7,7 +7,7 @@
 // _spatial and _shade: each DI pixel's torches, a few candidates and one or two shadow rays, the light through DiStore into
 // the same two textures. No reuse between pixels or frames [NV: RTXPT uses NEE-AT without ReSTIR DI at the first surface,
 // SampleCommon\CommandLine.h:45-46]. This software contains source code provided by NVIDIA Corporation.
-// Build: as rt_di_shade (-D PATH_DI -D PATH_REGIR, RTXDI's -I) and rt_neeat.hlsli's.
+// Build: as rt_di_shade (-D PATH_DI -D PATH_REGIR, RTXDI's -I) and rt_neeat.hlsli's, its three pairs of picks.
 // DiStore lives in the shading pass's file, under its main: that name is set aside here.
 #define main DiShadeMain
 #include "./rt_di_shade.hlsl"
@@ -17,7 +17,8 @@
 
 struct NeeatFirstSurface {
   RAB_Surface surface;
-  // A torch the pixel's tile does not list keeps the game's own unshadowed light, so it is not to be picked.
+  // A torch the pixel's tile does not list keeps the game's own unshadowed light, so it is not to be picked. [OURS until step
+  // W: a pick of such a torch, or of one past number 128, is thrown away; right on average, noisier with thousands of them.]
   float3 LightAt(uint light) {
     if (light >= 128u || SetBit(surface.members, light) == 0u) return 0.f;
     return DiLight(surface.texel, surface.position, light);
@@ -38,13 +39,17 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float3 origin = StartPast(RayOrigin(position, normal, Planar(int2(id.xy), position, normal)), position);
     RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_DI_INITIAL));
     const LightSampler light_sampler = NeeatSampler(id.xy, true);
-    [loop]
-    for (uint ray = 0u; ray < neeat_rays; ++ray) {
-      const NeeatPick pick = NeeatPickLight(light_sampler, first, neeat_candidates, rng);
+    const NeeatPath path = {float3(1.f, 1.f, 1.f), 1.f, 1.f};
+    [unroll]
+    for (uint ray = 0u; ray < NEEAT_RAYS; ++ray) {
+      const NeeatPick pick = NeeatPickLight(light_sampler, first, rng);
       if (pick.light == NEEAT_INVALID_LIGHT_INDEX) continue;
+      // The torch's sphere with and without Ray Reconstruction, NVIDIA's one form (rt_light_point.hlsli); RTXDI's passes still
+      // aim at the centre without it (rt_rtxdi_bridge.hlsli RAB_SamplePolymorphicLight).
       const float2 random = float2(NeeatRandom(rng), NeeatRandom(rng));
-      if (!DiVisible(origin, LightPoint(origin, lights[pick.light].xyz, light_size, random))) continue;
-      light += NeeatLight(light_sampler, pick, neeat_candidates, neeat_rays, 1.f, rng);
+      float point_chance;
+      if (!DiVisible(origin, LightPoint(origin, lights[pick.light].xyz, light_size, random, point_chance))) continue;
+      light += NeeatLight(light_sampler, pick, point_chance, path, rng);
     }
   }
   DiStore(id.xy, first.surface.texel.w & 0xFFu, light);
