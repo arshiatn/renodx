@@ -1444,6 +1444,7 @@
 - [x] 12-22 11:1x: R-2643: ATN 12-22: check the old tools first, then Attila and Tales again, then every other game. Two blind checks run (the one-pass census, the skills' own scripts).; R-2644: The skills' own scripts are checked against today's code (branch skill_scripts_1222).; R-2640: ATN fetches the download when he is home. Owner: coord.
 - [x] 12-22 11:1x: R-2646: The list is being made. Owner: coord.
 - [x] 12-22 11:1x: R-1542: Last check for gaps: no new start needed, same minutes. Two faults of our own tables found and being fixed (battle thread per time, end state of the city battle). New tables: longest battle steps, slowest pictures with cause, speed settings, mouse, campaign panels.; R-842: Upper limit measured in old recordings: 2.1 ms without rays, 4.1 with rays, 3.6 in the burning city. Rule for the ride: 3 ms or more with rays or in the city = design with the loader's author after the release; less = closed. Owner: coord.
+- [x] 12-22 11:2x: R-2426: Design done (N/ryse_ideas): 1. ray shadows for torches and fires that already have a shadow in the game (can be coded now, Ryse files only), 2. a recording, 3. helper inputs, 4. hair cards and hair mask, 5. skin blur off by default, 6. fog and lit smoke after Attila's. Two blind checks run. Correction: 0x91A72BC2 is the water's fog; the fog volumes' march is 0x28D63039, 0xD0A40029, 0x77599CB5, 0x1DCF5BA6. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
