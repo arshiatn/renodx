@@ -289,7 +289,7 @@ int main(int argc, char** argv) {
 
   // The camera at b12 as the game uploads it.
   {
-    std::array<float, divinity::upscaling::PER_VIEW_BYTES / 4> view = {};
+    std::array<float, divinity::upscaling::internal::PER_VIEW_BYTES / 4> view = {};
     const Matrix view_projection = Multiply(PROJECTION, VIEW);
     for (size_t i = 0; i < 16; ++i) {
       view[i] = static_cast<float>(VIEW[i / 4][i % 4]);
@@ -382,7 +382,7 @@ int main(int argc, char** argv) {
   // 1.
   {
     size_t whole = 0;
-    for (const uint32_t hash : rays::internal::WHOLE_PIXEL_SHADERS) {
+    for (const uint32_t hash : rays::WHOLE_PIXEL_SHADERS) {
       NextFrame();
       bind_masks();
       const auto shader = pixel_shader_of(hash);
@@ -392,7 +392,7 @@ int main(int argc, char** argv) {
       whole += good ? 1 : 0;
     }
     size_t trees = 0;
-    for (const uint32_t hash : rays::internal::TREE_PIXEL_SHADERS) {
+    for (const uint32_t hash : rays::TREE_PIXEL_SHADERS) {
       NextFrame();
       bind_masks();
       const auto shader = pixel_shader_of(hash);
@@ -417,10 +417,10 @@ int main(int argc, char** argv) {
     const bool let_go = !known();
     std::printf("1. whole for the rays: %zu of %zu; trees by t1's alpha: %zu of %zu; CONTROLS a cut-out at t0: %u corners, mask %d (t0's %d), blood: "
                 "%u corners, a wall's shader noted %d and let go %d\n",
-                whole, rays::internal::WHOLE_PIXEL_SHADERS.size(), trees, rays::internal::TREE_PIXEL_SHADERS.size(), cut.vertices, cut_alpha, T0_ALPHA,
+                whole, rays::WHOLE_PIXEL_SHADERS.size(), trees, rays::TREE_PIXEL_SHADERS.size(), cut.vertices, cut_alpha, T0_ALPHA,
                 surface.vertices, noted, let_go);
-    CHECK(whole == rays::internal::WHOLE_PIXEL_SHADERS.size());
-    CHECK(trees == rays::internal::TREE_PIXEL_SHADERS.size());
+    CHECK(whole == rays::WHOLE_PIXEL_SHADERS.size());
+    CHECK(trees == rays::TREE_PIXEL_SHADERS.size());
     CHECK(cut.vertices == INDICES && (cut.flags & twattila::dlaa_bridge::RT_FOLIAGE) != 0u && cut_alpha == T0_ALPHA);
     CHECK(surface.vertices == 0);
     CHECK(noted && let_go);

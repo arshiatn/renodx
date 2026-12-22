@@ -99,9 +99,9 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
     .rays_tooltip = "Ray-traced sun shadows, ambient occlusion and global illumination at my settings. The rest of this page at\n"
                     "its default. Needs an upscaler (Anti-Aliasing above); on NVIDIA also turns DLSS Ray Reconstruction on.\n"
                     "Restart the game after turning ray tracing on.",
-    .shadow_tooltip = "Game's Shadow Maps: the original. DXR: ray-traced sun shadows in place of the game's (needs in-game\n"
-                      "shadows on). Needs an upscaler. Restart the game after turning it on.",
-    .ao_tooltip = "Soft shadows in corners and where objects meet the ground. Keep in-game SSAO on.\n"
+    .shadow_tooltip = "Game's Shadow Maps: the original. DXR: ray-traced sun shadows in place of the game's. Needs an\n"
+                      "upscaler. Restart the game after turning it on.",
+    .ao_tooltip = "Soft shadows in corners and where objects meet the ground.\n"
                   "Game's SSAO: the original. RTAO: from rays through the scene, in place of the game's.\n"
                   "Path-Traced: the sky's light itself from Global Illumination's paths, its shade included.\n"
                   "Needs an upscaler. Restart the game after turning it on.",

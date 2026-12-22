@@ -30,6 +30,7 @@
 #include "../talesofarise_dlss/upscaling.hpp"
 #include "../twattila/camera_cut.hpp"
 #include "../twattila/rt_core.hpp"
+#include "./game_switches.hpp"
 #include "./upscaling.hpp"
 
 // Ray tracing (Experimental): Divinity's scene through the Total War helper (twattila/rt_core.hpp; renodx-tw-dlaa64.exe
@@ -44,7 +45,9 @@
 // Reconstruction or the paths want them (d1_rt_guides, at the sun pass). Ray-Traced Shadows replace the
 // filter's mask (the filter left out; d1_rt_shadow): the sun pass and the forward materials that read it get the rays
 // alone. Ray-Traced AO is drawn over the SSAO chain's half-size result at the sun pass (its Base, t5; d1_rt_ambient) for
-// the forward materials (t3 in R1's trace); the sun pass itself reads the rays' full-size AO in its place. Global
+// the forward materials (t3 in R1's trace); the sun pass itself reads the rays' full-size AO in its place. With
+// in-game Shadows or SSAO off neither is drawn and the sun pass's switches skip t6 and t5: it gets the rays' own there and a
+// copy of its b0 with the switches on for its draw (game_switches.hpp; the forward materials keep the game's). Global
 // Illumination (the rays' One Bounce or the paths' ReSTIR GI; Expeditions' route, as Divinity 2's): the scene before
 // DeferredFog (0xEDA7F8A1, its t1: the sun and every local light in) prepared, traced, resolved over frames and added to
 // it times each pixel's diffuse colour (d1_rt_bounce_apply). Path-Traced Ambient (Divinity 2's route for a host without
@@ -101,6 +104,8 @@ namespace internal {
 constexpr float BOUNCE_FRAMES = 24.f;
 // b13 PerFrame (R1: 128 bytes; the sun pass reads its first 4 registers).
 constexpr UINT PER_FRAME_BYTES = 128;
+// The game's folder in Documents\Larian Studios (its graphicSettings.lsx).
+constexpr const wchar_t* SETTINGS_FOLDER = L"Divinity Original Sin Enhanced Edition";
 
 struct InputConstants {
   std::array<float, 16> inverse_view;
@@ -151,6 +156,16 @@ struct State {
   // (SSAO's result: the rays' full-size AO).
   ComPtr<ID3D11Buffer> kept_frame;
   ComPtr<ID3D11ShaderResourceView> kept_occlusion;
+  // In-game Shadows or SSAO off: the last frames the game's shadow filter and SSAO's blur were drawn in; the rays' sun as
+  // the filter writes its mask (every channel), and the game's b0 and t6 while the sun pass draws with ours (`switched`).
+  uint64_t filter_frame = UINT64_MAX;
+  uint64_t ssao_frame = UINT64_MAX;
+  twattila::dlaa_bridge::Texture sun_mask;
+  ComPtr<ID3D11RenderTargetView> sun_mask_target;
+  std::array<UINT, 2> sun_mask_size = {};
+  ComPtr<ID3D11Buffer> kept_constants;
+  ComPtr<ID3D11ShaderResourceView> kept_shadow;
+  bool switched = false;
   Bounce bounce;
   ComPtr<ID3D11Device> device;
   ComPtr<ID3DDeviceContextState> private_state;
@@ -555,6 +570,7 @@ constexpr auto OnShadowFilter = []<typename Context>(Context& command) -> renodx
     const std::unique_lock lock(state.mutex);
     sun_shadows = state.settings.sun_shadows;
     size = state.render_size;
+    state.filter_frame = state.frame;
   }
   auto* sun = twattila::rt_scene::Visibilities()[0];
   ComPtr<ID3D11RenderTargetView> target;
@@ -575,20 +591,26 @@ constexpr auto OnShadowFilter = []<typename Context>(Context& command) -> renodx
 // guides (its t1-t4) when Ray Reconstruction or the paths want them (read at the tone mapper and the bounce); with Global
 // Illumination its G-buffer kept for the bounce and Path-Traced Ambient's sky (d1_rt_sky), this draw without the game's
 // ambient while the paths bring the sky (PerFrame's copy at b13); the traced ambient over the SSAO chain's result it reads
-// (t5; only while the game's SSAO is on: its shaderProperties.x samples it) and itself at t5 for this draw. The game's own
-// b13 and t5 are bound again when the draw is over, whether it was drawn or left out.
+// (t5) and itself at t5 for this draw; with in-game Shadows or SSAO off the rays' sun and AO at t6 and t5 with b0's switches
+// on. The game's own are bound again when the draw is over, whether it was drawn or left out.
 constexpr auto OnSunLight = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   ID3D11DeviceContext* context = nullptr;
   ComPtr<ID3D11DeviceContext1> context1;
   if (!NativeContext(command.cmd_list, &context, &context1)) return {};
   Trace(context, context1.Get(), 1);
+  bool sun_shadows = false;
   bool ambient_occlusion = false;
   bool light_bounce = false;
   bool path_ambient = false;
   std::array<UINT, 2> size;
   uint64_t frame = 0;
+  uint64_t filter_frame = 0;
+  uint64_t ssao_frame = 0;
   {
     const std::unique_lock lock(state.mutex);
+    filter_frame = state.filter_frame;
+    ssao_frame = state.ssao_frame;
+    sun_shadows = state.settings.sun_shadows;
     ambient_occlusion = state.settings.ambient_occlusion;
     light_bounce = state.settings.light_bounce;
     path_ambient = state.settings.path_ambient;
@@ -604,12 +626,19 @@ constexpr auto OnSunLight = []<typename Context>(Context& command) -> renodx::ut
       if (state.kept_frame) {
         drawn_context->PSSetConstantBuffers(13, 1, state.kept_frame.GetAddressOf());
       }
-      if (state.kept_occlusion) {
+      if (state.kept_occlusion || state.switched) {
         drawn_context->PSSetShaderResources(5, 1, state.kept_occlusion.GetAddressOf());
+      }
+      if (state.switched) {
+        drawn_context->PSSetShaderResources(6, 1, state.kept_shadow.GetAddressOf());
+        drawn_context->PSSetConstantBuffers(0, 1, state.kept_constants.GetAddressOf());
       }
     }
     state.kept_frame.Reset();
     state.kept_occlusion.Reset();
+    state.kept_shadow.Reset();
+    state.kept_constants.Reset();
+    state.switched = false;
   };
   auto& bridge = twattila::dlaa_bridge::bridge;
   ComPtr<ID3D11Buffer> per_frame;
@@ -673,7 +702,42 @@ constexpr auto OnSunLight = []<typename Context>(Context& command) -> renodx::ut
       state.guides_frame = frame;
     }
   }
-  auto* ambient = twattila::rt_scene::Visibilities()[1];
+  const auto visibilities = twattila::rt_scene::Visibilities();
+  auto* ambient = visibilities[1];
+  // The pass samples t5 over the whole screen: the rays' AO itself only where its texture is the render's size.
+  const bool ambient_fits = bridge.width == size[0] && bridge.height == size[1];
+  const bool ambient_alone = ambient_occlusion && ambient != nullptr && ambient_fits && ssao_frame != frame;
+  bool sun_alone = sun_shadows && visibilities[0] != nullptr && filter_frame != frame && game_switches::ShadowsOff(SETTINGS_FOLDER);
+  if (sun_alone && state.sun_mask_size != size) {
+    ComPtr<ID3D11Device> device;
+    context->GetDevice(device.GetAddressOf());
+    sun_alone = MakeTexture(device.Get(), size, DXGI_FORMAT_R8G8B8A8_UNORM, &state.sun_mask, &state.sun_mask_target);
+    state.sun_mask_size = (sun_alone ? size : std::array<UINT, 2>{});
+  }
+  ComPtr<ID3D11Buffer> constants;
+  context->PSGetConstantBuffers(0, 1, constants.GetAddressOf());
+  if ((sun_alone || ambient_alone) && constants) {
+    // shaderProperties (b0's first register): x reads t5, w t6; y and z, SSAO's strength on the direct light and
+    // its whole strength, stay the game's (1 in every recorded frame).
+    std::array<std::array<UINT, 2>, 2> ones = {};
+    size_t count = 0;
+    if (ambient_alone) ones[count++] = {0, 4};
+    if (sun_alone) ones[count++] = {12, 4};
+    if (auto* switched = game_switches::WithOnes(context, constants.Get(), std::span(ones).first(count)); switched != nullptr) {
+      state.kept_constants = constants;
+      context->PSGetShaderResources(5, 1, state.kept_occlusion.ReleaseAndGetAddressOf());
+      context->PSGetShaderResources(6, 1, state.kept_shadow.ReleaseAndGetAddressOf());
+      state.switched = true;
+      result.finalize_callback = put_back;
+      context->PSSetConstantBuffers(0, 1, &switched);
+      if (ambient_alone) context->PSSetShaderResources(5, 1, &ambient);
+      if (sun_alone) {
+        FullScreen(context1.Get(), state.sun_mask_target.Get(), size, state.shadow.Get(), std::span(visibilities).first(1), nullptr);
+        context->PSSetShaderResources(6, 1, state.sun_mask.srv.GetAddressOf());
+      }
+    }
+  }
+  if (ambient_alone) return result;
   ComPtr<ID3D11ShaderResourceView> occlusion_view;
   context->PSGetShaderResources(5, 1, occlusion_view.GetAddressOf());
   if (!ambient_occlusion || ambient == nullptr || !occlusion_view) return result;
@@ -702,8 +766,7 @@ constexpr auto OnSunLight = []<typename Context>(Context& command) -> renodx::ut
   context->UpdateSubresource(state.ambient_constants.Get(), 0, nullptr, texel.data(), 0, 0);
   FullScreen(context1.Get(), state.occlusion_target.Get(), {desc.Width, desc.Height}, state.ambient.Get(), std::span(&ambient, 1),
              state.ambient_constants.Get());
-  // The pass samples t5 over the whole screen: the rays' AO itself where its texture is the render's size.
-  if (bridge.width == size[0] && bridge.height == size[1]) {
+  if (ambient_fits) {
     state.kept_occlusion = occlusion_view;
     context->PSSetShaderResources(5, 1, &ambient);
     result.finalize_callback = put_back;
@@ -728,6 +791,10 @@ constexpr auto OnSsaoBlur = []<typename Context>(Context& command) -> renodx::ut
   if (!NativeContext(command.cmd_list, &context, &context1)) return {};
   const ComPtr<ID3D11RenderTargetView> target = HalfSizeTarget(context);
   if (!target) return {};
+  {
+    const std::unique_lock lock(state.mutex);
+    state.ssao_frame = state.frame;
+  }
   if (PathsBringSky()) {
     constexpr std::array<float, 4> OPEN = {1.f, 1.f, 1.f, 1.f};
     context->ClearRenderTargetView(target.Get(), OPEN.data());
@@ -959,12 +1026,19 @@ inline void Release(reshade::api::device* device) {
     state.gbuffer = {};
     state.kept_frame.Reset();
     state.kept_occlusion.Reset();
+    state.sun_mask = {};
+    state.sun_mask_target.Reset();
+    state.sun_mask_size = {};
+    state.kept_constants.Reset();
+    state.kept_shadow.Reset();
+    state.switched = false;
     state.bounce = {};
     state.failed = false;
   }
   // Learned at the shadow filter, also where nothing was traced and no device was prepared.
   internal::shadow_atlas_address.store(0, std::memory_order_relaxed);
   internal::shadow_atlas.Reset();
+  game_switches::OnDestroyDevice();
   twattila::rt_scene::OnDestroyDevice(device);
 }
 
