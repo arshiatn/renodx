@@ -12,10 +12,13 @@
 //      1e-4 of itself; a texture-blend tile's UV, worked out of the kept UV and the draw's constants, within 1e-6 of itself;
 //      an input the game does not hand out fails but for NOT_HANDED_OUT's;
 //   V1n the vectors interpolated and normalized as the pixel shaders do, at 1,000 random points of each triangle: within 0.01
-//      degrees (the design's bar);
+//      degrees (the design's bar). Random corners cancel out where no mesh of the game's does: see V1m;
+//   V1m the same on the game's own meshes (real_corners.py: 4,096 triangles of each vertex kind, evenly picked), at 100 points a
+//      triangle: 99.9 % of the points within 0.01 degrees, the worst told; a triangle moves with its first corner's bones;
 //   V1p a placed copy: instance A's words turned to instance B by the rows (rt_place's rows B x inverse(rows A), then the
 //      input's Turn) against the game's vectors of B, within 0.01 degrees: rows that turn, scale and mirror, then ones that
-//      scale each axis on its own (0.5 to 2: a copy's turn from another's is then skewed); grass at distances up to 100 m;
+//      scale each axis on its own (0.5 to 2: a copy's turn from another's is then skewed), and ones that do so no more than the
+//      game's do (MOST_UNEVEN); grass at distances up to 100 m;
 //   V1u the trees stand upright with their values (rt_core.hpp SceneShader::upright_rows_shader): a corner of the rest form's
 //      values version, moved from instance A to B by the upright rows' values version, lies within 1 mm of the game's own at B
 //      where the vertex follows the upright rows alone (no sway); the same along the ground;
@@ -30,11 +33,11 @@
 //   CONTROLS (each must fail): an instance's words one instance off; two words swapped; the lengths left out (units, trees,
 //   cloth, sails, campaign plants); one input dropped from the table; the copy through a colour's clamp to 8 bits; a tile's UV
 //   by the next tile's constants; the grass turned by its rows alone; the cases without the cut-outs; the camera looking down
-//   on the leaning cards and plants; an upright rest form placed by the ground's rows (V1u: the values version leans again).
+//   on the leaning cards and plants; V1m's directions cut to 12 bits a number; an upright rest form placed by the ground's rows (V1u: the values version leans again).
 // Card families turned to the sun instead of the camera (far trees, sprite soldiers) are held with the camera far away in the
 // sun's direction; the far trees' card values (computed twice over, from the camera and from the sun) within 1e-3.
 // tests.exe <tree root> <packs: the folder holding twattila\cso and twattila_tdd\cso> <census_places.py's file> <the dump's cso folder>
-//           [parts: RV; R, V1c and V3 with it, only reads code: no graphics card]
+//           <real_corners.py's file> [parts: RV; R, V1c and V3 with it, only reads code: no graphics card]
 #include <windows.h>
 
 #include <d3d11_4.h>
@@ -465,10 +468,17 @@ static std::vector<uint32_t> ReadBack(ID3D11Buffer* buffer, UINT bytes) {
   return values;
 }
 
-// For V1p and V1u: the instances stand at places of their own (grass within 100 m of the camera).
+// The longest over the shortest axis of a placed copy's rows in the game: 3.4 million copies of 64 recorded frames, battles and
+// the campaign, 12-22; the grass's shrink apart, which is the capture's own.
+constexpr float MOST_UNEVEN = 1.4782f;
+
+using RealCorner = std::array<std::array<uint8_t, 8>, 3>;  // a mesh corner's normal, tangent and bitangent as its vertex has them
+
+// For V1p, V1u and V1m: the instances stand at places of their own (grass within 100 m of the camera).
 struct Placed {
-  bool skewed = false;  // the turn after a scale of its own for each axis (0.5 to 2); else one scale. Every other one mirrored
+  float uneven = 1.f;  // the turn after a scale of its own for each axis, the longest at most this over the shortest. Every other one mirrored
   std::optional<bool> upright = {};  // the trees: every vertex follows the upright rows alone, or the ground's; no sway
+  std::span<const RealCorner> corners = {};  // the vertices' vectors: a mesh's
 };
 
 // Random vertices and instances for a game vertex shader (`vertices`, `instances`), as its input signature orders them.
@@ -520,8 +530,8 @@ static bool MakeStreams(const std::vector<uint8_t>& vs, material::Layout layout,
         for (float& value : q) value = Range(-1.f, 1.f);
         const float square = (q[0] * q[0]) + (q[1] * q[1]) + (q[2] * q[2]) + (q[3] * q[3]);
         std::array<float, 3> scales;
-        for (float& scale : scales) scale = Range(0.5f, 2.f);
-        if (!placed->skewed) scales[1] = scales[2] = scales[0];
+        const float even = Range(0.5f, 2.f);
+        for (float& scale : scales) scale = (placed->uneven == 1.f ? even : Range(1.f, placed->uneven) / std::sqrt(placed->uneven));
         for (size_t i = 0; i < 3; ++i) {
           for (size_t k = 0; k < 3; ++k) {
             const float cross = (i == k ? 0.f : ((k + 3 - i) % 3 == 1 ? -1.f : 1.f) * q[3] * q[3 - i - k]);
@@ -594,6 +604,25 @@ static bool MakeStreams(const std::vector<uint8_t>& vs, material::Layout layout,
         }
       }
     }
+    if (slot == 0 && placed && !placed->corners.empty()) {
+      const UINT first = (tree || (layout == material::Layout::UNIT && !four_bones) ? 2u : layout == material::Layout::UNIT ? 3u : 0u);
+      for (const auto& element : streams->elements) {
+        if (element.InputSlot != 0) continue;
+        const UINT index = element.SemanticIndex;
+        const bool vector = (layout == material::Layout::RIGID ? std::string_view(element.SemanticName) == "NORMAL" : index >= first);
+        // The soldiers' second and third stand behind their UV.
+        const UINT which = (layout == material::Layout::UNIT && index > first + 1 ? index - first - 1 : index - first);
+        const bool bones = layout == material::Layout::UNIT && index == 1;
+        for (UINT row = 0; row < vertices; ++row) {
+          uint8_t* place = data.data() + (size_t{row} * streams->strides[0]) + element.AlignedByteOffset;
+          if (vector && which < 3 && !(layout == material::Layout::UNIT && index == first + 1)) {
+            std::memcpy(place, placed->corners[row][which].data(), tree ? 8 : 4);
+          }
+          // (Of two bones the first byte is the weight.)
+          if (bones && row % 3 != 0) std::memcpy(place + (four_bones ? 0 : 1), place - (size_t{row % 3} * streams->strides[0]) + (four_bones ? 0 : 1), four_bones ? 4 : 2);
+        }
+      }
+    }
     streams->buffers[slot] = MakeBuffer(data.data(), static_cast<UINT>(data.size()), D3D11_BIND_VERTEX_BUFFER);
   }
   return SUCCEEDED(device->CreateInputLayout(streams->elements.data(), static_cast<UINT>(streams->elements.size()), vs.data(), vs.size(),
@@ -619,10 +648,14 @@ static ComPtr<ID3D11ShaderResourceView> MakeView(const std::vector<float>& texel
   return view;
 }
 constexpr size_t VIEW_DOWN_WORD = (14 * 4) + 2;
+using Vector = std::array<double, 3>;
+static double Length(const Vector& v) { return std::sqrt((v[0] * v[0]) + (v[1] * v[1]) + (v[2] * v[2])); }
+
 struct FrameForm {
   float view_down = 0.f;         // how far the picture's camera looks down on the far trees
   float camera_height = -1000.f;  // over the campaign's plants: under them, the game leans none
   bool wind = true;
+  bool real_bones = false;  // each turned by up to 45 degrees, no scale; else random numbers
 };
 static Frame MakeFrame(const std::vector<uint8_t>& vs, material::Layout layout, const FrameForm& form = {}) {
   Frame frame;
@@ -653,6 +686,19 @@ static Frame MakeFrame(const std::vector<uint8_t>& vs, material::Layout layout, 
       if (binding.name == "t_animation_map") {
         std::vector<float> texels(size_t{ANIMATION_WIDTH} * ANIMATION_HEIGHT * 4);
         for (float& texel : texels) texel = Range(-1.f, 1.f);
+        for (size_t bone = 0; form.real_bones && bone < texels.size() / 12; ++bone) {
+          Vector axis = {Range(-1.f, 1.f), Range(-1.f, 1.f), Range(-1.f, 1.f)};
+          const double length = Length(axis);
+          for (double& value : axis) value /= length;
+          const double angle = Range(0.f, 0.785f);
+          for (size_t row = 0; row < 3; ++row) {
+            for (size_t i = 0; i < 3; ++i) {
+              const double cross = (i == row ? 0.0 : ((i + 3 - row) % 3 == 1 ? -1.0 : 1.0) * axis[3 - row - i]);
+              texels[(bone * 12) + (row * 4) + i] = static_cast<float>(((i == row ? 1.0 : 0.0) * std::cos(angle)) + (cross * std::sin(angle))
+                                                                       + (axis[row] * axis[i] * (1.0 - std::cos(angle))));
+            }
+          }
+        }
         frame.views[binding.slot] = MakeView(texels, ANIMATION_WIDTH, DXGI_FORMAT_R32G32B32A32_FLOAT, 16);
       } else {
         frame.views[binding.slot] = MakeView(std::vector<float>(16), 4, DXGI_FORMAT_R32_UINT, 4);
@@ -728,9 +774,6 @@ static std::vector<D3D11_SO_DECLARATION_ENTRY> Entries(UINT rows, UINT values) {
 }
 
 // ---------------------------------------------------------------- V: the checks
-
-using Vector = std::array<double, 3>;
-static double Length(const Vector& v) { return std::sqrt((v[0] * v[0]) + (v[1] * v[1]) + (v[2] * v[2])); }
 
 static Vector Direction(uint32_t word) {
   const double x = std::max(double(int16_t(word & 0xFFFF)) / 32767.0, -1.0);
@@ -933,6 +976,7 @@ static Result Compare(material::Layout layout, uint32_t hash, const GameOutputs&
         const Vector truth = game_vector(corner);
         const double length = Length(truth);
         const double made = Length(v);  // 1 but of a vector kept as the mesh has it
+        if (length == 0 && made == 0) continue;  // a few of the game's trees have corners without a tangent, all zeros: ours[corner] is
         for (double& value : v) value /= made;
         const double kept_length = (!with_lengths ? 1.0 : input.encoding == material::Encoding::VECTOR ? KeptLength(words, input.length) : made);
         result.angle = std::max(result.angle, Angle(v, truth));
@@ -961,7 +1005,9 @@ static Result Compare(material::Layout layout, uint32_t hash, const GameOutputs&
                               (mine[0] * truth[1]) - (mine[1] * truth[0])};
         const double along = (mine[0] * truth[0]) + (mine[1] * truth[1]) + (mine[2] * truth[2]);
         const double across = (cross[0] * cross[0]) + (cross[1] * cross[1]) + (cross[2] * cross[2]);
-        const double tangent = (along > 0 ? across / (along * along) : 1e30);
+        // Three corners without a tangent: ours is right if it is nothing too.
+        const bool nothing = truth == Vector{} && mine == Vector{};
+        const double tangent = (along > 0 ? across / (along * along) : nothing ? 0 : 1e30);
         const double whole = 0.5 * ((weight[0] * lengths[0]) + (weight[1] * lengths[1]) + (weight[2] * lengths[2]));
         most = std::max(most, tangent);
         if ((truth[0] * truth[0]) + (truth[1] * truth[1]) + (truth[2] * truth[2]) > whole * whole) most_clear = std::max(most_clear, tangent);
@@ -1086,13 +1132,19 @@ static material::Layout LayoutOfCapture(std::string_view capture) {
   return std::ranges::find_if(LAYOUTS, [&](const auto& known) { return capture.starts_with(known.first); })->second;
 }
 
-static void CheckValues() {
-  std::vector<std::array<double, 3>> weights(1000);
+// Points inside a triangle, for V1n and V1m.
+static std::vector<std::array<double, 3>> PointWeights(size_t count) {
+  std::vector<std::array<double, 3>> weights(count);
   for (auto& weight : weights) {
     for (double& value : weight) value = Range(0.f, 1.f);
     const double sum = weight[0] + weight[1] + weight[2];
     for (double& value : weight) value /= sum;
   }
+  return weights;
+}
+
+static void CheckValues() {
+  const auto weights = PointWeights(1000);
   const Range1D corners = {VERTICES, INSTANCES, 0, 0};
   const Range1D points = {1, INSTANCES, 0, 0};
   std::map<std::string, std::array<int, 2>> controls;  // by its name: cases it was tried on, cases it passed
@@ -1256,10 +1308,10 @@ static void CheckPlaced() {
     const material::Layout layout = LayoutOfCapture(test.capture);
     if (std::ranges::find(PLACED_LAYOUTS, layout) == PLACED_LAYOUTS.end() || std::string_view(test.capture).find("cut_out") != std::string_view::npos) continue;
     const auto vs = GameShader(test.game, "vs");
-    for (const bool skewed : {false, true}) {
-      if (skewed && layout == material::Layout::CAMPAIGN_VEGETATION) continue;  // its rows turn round the vertical alone
+    for (const float uneven : {1.f, MOST_UNEVEN, 4.f}) {
+      if (uneven != 1.f && layout == material::Layout::CAMPAIGN_VEGETATION) continue;  // its rows turn round the vertical alone
       Streams streams;
-      if (vs.empty() || !MakeStreams(vs, layout, VERTICES, INSTANCES, &streams, Placed{.skewed = skewed})) {
+      if (vs.empty() || !MakeStreams(vs, layout, VERTICES, INSTANCES, &streams, Placed{.uneven = uneven})) {
         Check(false, std::format("V1p 0x{:08X}: no shader or no input layout", test.game));
         continue;
       }
@@ -1333,12 +1385,74 @@ static void CheckPlaced() {
         }
       }
       Check(angle <= 0.01 && length_off <= 1e-4,
-            std::format("V1p 0x{:08X} {}, {} rows: {:.5f} deg, lengths {:.1e}{}", test.game, test.capture, skewed ? "skewed" : "turned", angle, length_off,
+            std::format("V1p 0x{:08X} {}, {} rows: {:.5f} deg, lengths {:.1e}{}", test.game, test.capture,
+                        uneven == 1.f ? "turned" : uneven == MOST_UNEVEN ? "the game's most uneven" : "skewed", angle, length_off,
                         layout == material::Layout::GRASS ? std::format("; the blades' shrink {:.2f} to {:.2f}", least_shrink, most_shrink) : ""));
       Check((layout == material::Layout::GRASS ? rows_alone : unturned) > 1.0,
             std::format("V1p 0x{:08X} control, {}: {:.1f} deg", test.game, layout == material::Layout::GRASS ? "the rows alone" : "not turned",
                         layout == material::Layout::GRASS ? rows_alone : unturned));
     }
+  }
+}
+
+// V1m: `path` real_corners.py's file.
+static void CheckRealCorners(const std::filesystem::path& path) {
+  const auto bytes = Load(path);
+  uint32_t kinds = 0;
+  if (bytes.size() >= 8) std::memcpy(&kinds, bytes.data() + 4, 4);
+  constexpr std::array<std::string_view, 5> CAPTURES = {"rt_capture_rigid_sm3", "rt_capture_unit_sm3", "rt_capture_unit_4_bones_sm3",
+                                                        "rt_capture_branch_rest_upright", "rt_capture_leaf_rest_upright"};
+  Check(kinds == CAPTURES.size(), std::format("V1m {} kinds of vertex in {}", kinds, path.string()));
+  if (kinds != CAPTURES.size()) return;
+  const auto weights = PointWeights(100);
+  const Range1D range = {VERTICES, INSTANCES, 0, 0};
+  size_t at = 8;
+  for (const std::string_view capture : CAPTURES) {
+    uint32_t triangles = 0;
+    std::memcpy(&triangles, bytes.data() + at, 4);
+    std::vector<RealCorner> corners(size_t{triangles} * 3);
+    std::memcpy(corners.data(), bytes.data() + at + 4, corners.size() * sizeof(RealCorner));
+    at += 4 + (corners.size() * sizeof(RealCorner));
+    const Case& test = *std::ranges::find(CASES, capture, &Case::capture);
+    const material::Layout layout = LayoutOfCapture(capture);
+    const auto vs = GameShader(test.game, "vs");
+    GameOutputs outputs;
+    ReadOutputs(vs, &outputs);
+    const Frame frame = MakeFrame(vs, layout, {.real_bones = true});
+    const bool octahedral = std::ranges::any_of(material::LAYOUT_INPUTS[static_cast<size_t>(layout)], [](const material::Input& input) {
+      return input.encoding == material::Encoding::DIRECTION || input.encoding == material::Encoding::VECTOR;
+    });
+    Result whole;
+    Result cut;  // the control
+    for (size_t first = 0; first + VERTICES <= corners.size(); first += VERTICES) {
+      Streams streams;
+      if (!MakeStreams(vs, layout, VERTICES, INSTANCES, &streams, Placed{.corners = std::span(corners).subspan(first, VERTICES)})) break;
+      const auto game = WordsOf(StreamOut(vs, streams, frame, outputs.entries, {outputs.stride}, range), 0, outputs.stride * CORNERS);
+      Kept kept = {.vertex = WordsOf(StreamOut(AddonShader(std::string(capture) + "_values"), streams, frame, Entries(1, 2), {16, 32}, range), 1, 32 * CORNERS),
+                   .instance = WordsOf(StreamOut(AddonShader(test.values_rows), streams, frame, Entries(4, 4), {64, 64}, {1, INSTANCES, 0, 0}), 1, 64 * INSTANCES)};
+      if (game.empty() || kept.vertex.empty() || kept.instance.empty()) break;
+      const auto add = [&](Result* sum) {
+        const Result result = Compare(layout, test.game, outputs, game, kept, frame, weights);
+        sum->points += result.points;
+        sum->points_off += result.points_off;
+        sum->inside = std::max(sum->inside, result.inside);
+        sum->angle = std::max(sum->angle, result.angle);
+      };
+      add(&whole);
+      if (octahedral) {
+        for (size_t word = 0; word < kept.vertex.size(); ++word) {
+          if (word % material::VERTEX_WORDS >= 5) kept.vertex[word] &= 0xFFF0FFF0u;
+        }
+        add(&cut);
+      }
+    }
+    // Every triangle of the file, 64 copies of each, three vectors.
+    const size_t expected = size_t{triangles} / (VERTICES / 3) * (CORNERS / 3) * weights.size() * 3;
+    const auto share = [](const Result& result) { return 100.0 * static_cast<double>(result.points_off) / static_cast<double>(std::max<size_t>(result.points, 1)); };
+    Check(whole.points == expected && share(whole) <= 0.1,
+          std::format("V1m 0x{:08X} {}: {} triangles of the game's meshes, {:.5f} % of {} points past 0.01 deg, {:.4f} at most; at the corners {:.5f}", test.game,
+                      capture, triangles, share(whole), whole.points, whole.inside, whole.angle));
+    if (octahedral) Check(share(cut) > 0.1, std::format("V1m 0x{:08X} control, 12 bits a number: {:.2f} % of the points past 0.01 deg", test.game, share(cut)));
   }
 }
 
@@ -1841,14 +1955,14 @@ void main(uint3 id : SV_DispatchThreadID)
 }
 
 int main(int argc, char** argv) {
-  if (argc < 5) {
-    std::printf("tests.exe <tree root> <packs> <census_places.py's file> <dump> [parts]\n");
+  if (argc < 6) {
+    std::printf("tests.exe <tree root> <packs> <census_places.py's file> <dump> <real_corners.py's file> [parts]\n");
     return 2;
   }
   tree_root = argv[1];
   packs_root = argv[2];
   dump_root = argv[4];
-  const std::string parts = (argc > 5 ? argv[5] : "RV");
+  const std::string parts = (argc > 6 ? argv[6] : "RV");
   if (parts.find('R') != std::string::npos) {
     CheckRoles(argv[3]);
     CheckInputs();
@@ -1866,6 +1980,7 @@ int main(int argc, char** argv) {
     CheckValues();
     CheckPlaced();
     CheckStanding();
+    CheckRealCorners(argv[5]);
     CheckBatch();
     CheckCarrier();
   }
