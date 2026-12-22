@@ -1,6 +1,6 @@
 // DLSS Sharpness: NVIDIA Image Scaling's NVSharpen on hdr_to_screen's output (nis_sharpen.hpp, nis_sharpen.cs_5_0.hlsl; R-2382,
 // C6-55) against NVIDIA's own shipped shaders (sl.nis NIS_shaders.h NIS_Sharpen_V0_H1_cs, HDR linear; _H0_, SDR) on what the
-// display shows of that frame, on WARP at 3840 x 2160. Bars (12-21 21:0x and 21:4x; the frame's encoding, N7 and N8 12-22 00:1x
+// display shows of that frame, on the GPU at 3840 x 2160. Bars (12-21 21:0x and 21:4x; the frame's encoding, N7 and N8 12-22 00:1x
 // after the reviews: the sharpening ran before hdr_to_screen; each before its first run):
 // N1 the frame's 1.0 (UI Brightness) at 80 nits, gamma 2.2, sharpness 0.25, 0.5, 1: every channel within one R16F step of NVIDIA's.
 // N2 at 203 nits, gamma 2.2 and 2.0: the same.
@@ -29,6 +29,7 @@
 #include <string>
 #include <vector>
 #include "../no_dialogs.hpp"
+#include "../tw_device.hpp"
 #include "external/Streamline/source/plugins/sl.nis/NIS_shaders.h"
 #include "test/tw_particle_history/mock_reshade.hpp"
 #include "src/games/twattila/nis_sharpen.hpp"
@@ -260,7 +261,7 @@ int wmain(int argc, wchar_t** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   if (argc != 2) return 2;
   constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
-  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, &device, nullptr, &context))) return 2;
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, &device, nullptr, &context))) return 2;
   std::array<ComPtr<ID3DBlob>, 2> code;
   for (size_t index = 0; index < code.size(); ++index) {
     ComPtr<ID3DBlob> errors;
@@ -411,7 +412,7 @@ int wmain(int argc, wchar_t** argv) {
   mock::Device ours_lost;
   ours_lost.native = device;
   mock::Device another;
-  D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, &another.native, nullptr, nullptr);
+  D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, &another.native, nullptr, nullptr);
   sharpened(picture, 1.f, hdr, &ran);
   nis::OnDestroyDevice(&another);
   const bool kept = another.native && pass.output != nullptr && pass.device == device;
