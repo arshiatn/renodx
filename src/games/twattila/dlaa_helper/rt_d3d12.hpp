@@ -4651,6 +4651,7 @@ class RtScene12 {
           if ((reflection_masks.first | reflection_masks.second) != 0) {
             const uint32_t recorded_reflection_flags =
                 std::exchange(block->rt_reflection_flags, (block->rt_reflection_flags & ~reflection_masks.second) | reflection_masks.first);
+            if (reflection_masks.first != 0) block->version = std::max(block->version, 33u);  // the word's first version
             if (loop == 0) {
               flags += std::format("; {}: reflection flags {} -> {}{}", playback_.requests[index].path.filename().string(), recorded_reflection_flags,
                                    block->rt_reflection_flags, ((std::max(playback_.version, block->version) >= 33 || planted_environment_ != 0) ? "" : " (ignored: v<33)"));
@@ -7148,10 +7149,23 @@ class RtScene12 {
         // paths and the reflections read it (their SHaRC variants).
         bool sharc = sharc_path_pipeline_ && version >= 18 && (requested & dlaa_bridge::RT_PATH_SHARC) != 0 && !(reflections && test_rows);
 #if defined(RENODX_RECORDER)
-        // A play's reflections only with RENODX_TW_SHARC_REFLECTIONS=1: their variant of October hung the GPU at 4K, so these run by
-        // the climb alone until they passed it.
-        static const bool sharc_reflections = GetEnvironmentVariableW(L"RENODX_TW_SHARC_REFLECTIONS", nullptr, 0) != 0;
-        sharc = sharc && (!reflections || sharc_reflections);
+        // A play's reflections only with RENODX_TW_SHARC_REFLECTIONS=<n>[,held|,cleared]: their variant of October hung the GPU at 4K, so
+        // these run by the climb alone until they passed it. They read from the n-th frame after the cache's last clear on; `held`:
+        // from there no update or resolve runs either; `cleared`: the cache starts empty every frame, as October's did.
+        static const std::string sharc_reflections = [] {
+          std::array<char, 32> text = {};
+          GetEnvironmentVariableA("RENODX_TW_SHARC_REFLECTIONS", text.data(), static_cast<DWORD>(text.size()));
+          return std::string(text.data());
+        }();
+        const auto sharc_reflections_from = static_cast<uint32_t>(std::strtoul(sharc_reflections.c_str(), nullptr, 10));
+        const bool sharc_reflected = sharc_reflections_from != 0 && frame + 1 >= sharc_test_.reset_frame.value_or(frame) + sharc_reflections_from;
+        const bool sharc_held = sharc_reflected && sharc_reflections.ends_with(",held");
+        if (sharc && sharc_frame_ != frame && sharc_reflections.ends_with(",cleared")) {
+          ClearSharc();
+        }
+        sharc = sharc && (!reflections || sharc_reflected);
+#else
+        constexpr bool sharc_held = false;
 #endif
         // ReSTIR GI's suspects or a bias correction other than Basic asked (tests; no bias bit: 1 / M, RENODX_TW_REUSE_BIAS=0):
         // the compute paths' and the reuse's REUSE_TESTS builds (not with SHaRC; with SER the same picture).
@@ -7798,7 +7812,7 @@ class RtScene12 {
           list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, sharc_buffers_[0]->GetGPUVirtualAddress());
           list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_INDICES, sharc_buffers_[1]->GetGPUVirtualAddress());
           list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DESCS, sharc_buffers_[2]->GetGPUVirtualAddress());
-          if (sharc_frame_ != frame) {
+          if (sharc_frame_ != frame && !sharc_held) {
 #if defined(RENODX_RECORDER)
             // The census's copy of all three buffers into a free read-back (at most SHARC_CENSUS_COPIES in flight; nullptr:
             // none free). `before` (ahead of this frame's update): in COMMON (decayed after their last list, or just made and
@@ -8394,6 +8408,8 @@ class RtScene12 {
               if (!MakePso(code.data(), code.size(), &twin->state)) {
                 twin->state.Reset();
                 slow_report_ += std::format("{}[TW ray tracing] sharc: a build of the reflections failed; they read the helper's own cache.", (slow_report_.empty() ? "" : "\n"));
+              } else {
+                slow_report_ += std::format("{}[TW ray tracing] sharc: the reflections read it by {} from frame {}, {} x {}", (slow_report_.empty() ? "" : "\n"), twin->name, frame, width, height);
               }
             }
             if (twin->state) return twin->state.Get();
@@ -19468,6 +19484,7 @@ class RtScene12 {
 #if defined(RENODX_SHARC)
   // The reflections' builds that read SHaRC, by the build each stands for (build.ps1).
   struct ReflectSharcTwin {
+    const char* name;
     std::span<const unsigned char> code;
     std::span<const unsigned char> code_omm;
     const ComPtr<ID3D12PipelineState>* own;
@@ -19475,16 +19492,16 @@ class RtScene12 {
     bool tried = false;
   };
   std::vector<ReflectSharcTwin> reflect_sharc_twins_ = {
-      {.code = RT_REFLECT_SHARC, .code_omm = RT_REFLECT_SHARC_OMM, .own = &reflect_pipeline_},
-      {.code = RT_REFLECT_WHOLE_SHARC, .code_omm = RT_REFLECT_WHOLE_SHARC_OMM, .own = &reflect_whole_pipeline_},
-      {.code = RT_REFLECT_GRAZE_SHARC, .code_omm = RT_REFLECT_GRAZE_SHARC_OMM, .own = &reflect_graze_pipeline_},
-      {.code = RT_REFLECT_GRAZE_WHOLE_SHARC, .code_omm = RT_REFLECT_GRAZE_WHOLE_SHARC_OMM, .own = &reflect_graze_whole_pipeline_},
-      {.code = RT_REFLECT_ONE_SHARC, .code_omm = RT_REFLECT_ONE_SHARC_OMM, .own = &reflect_one_pipeline_},
-      {.code = RT_REFLECT_ONE_WHOLE_SHARC, .code_omm = RT_REFLECT_ONE_WHOLE_SHARC_OMM, .own = &reflect_one_whole_pipeline_},
-      {.code = RT_REFLECT_ONE_GRAZE_SHARC, .code_omm = RT_REFLECT_ONE_GRAZE_SHARC_OMM, .own = &reflect_one_graze_pipeline_},
-      {.code = RT_REFLECT_ONE_GRAZE_WHOLE_SHARC, .code_omm = RT_REFLECT_ONE_GRAZE_WHOLE_SHARC_OMM, .own = &reflect_one_graze_whole_pipeline_},
-      {.code = RT_REFLECT_RESERVOIR_SHARC, .code_omm = RT_REFLECT_RESERVOIR_SHARC_OMM, .own = &reflect_reservoir_pipeline_},
-      {.code = RT_REFLECT_RESERVOIR_GRAZE_SHARC, .code_omm = RT_REFLECT_RESERVOIR_GRAZE_SHARC_OMM, .own = &reflect_reservoir_graze_pipeline_},
+      {.name = "rt_reflect", .code = RT_REFLECT_SHARC, .code_omm = RT_REFLECT_SHARC_OMM, .own = &reflect_pipeline_},
+      {.name = "rt_reflect_whole", .code = RT_REFLECT_WHOLE_SHARC, .code_omm = RT_REFLECT_WHOLE_SHARC_OMM, .own = &reflect_whole_pipeline_},
+      {.name = "rt_reflect_graze", .code = RT_REFLECT_GRAZE_SHARC, .code_omm = RT_REFLECT_GRAZE_SHARC_OMM, .own = &reflect_graze_pipeline_},
+      {.name = "rt_reflect_graze_whole", .code = RT_REFLECT_GRAZE_WHOLE_SHARC, .code_omm = RT_REFLECT_GRAZE_WHOLE_SHARC_OMM, .own = &reflect_graze_whole_pipeline_},
+      {.name = "rt_reflect_one", .code = RT_REFLECT_ONE_SHARC, .code_omm = RT_REFLECT_ONE_SHARC_OMM, .own = &reflect_one_pipeline_},
+      {.name = "rt_reflect_one_whole", .code = RT_REFLECT_ONE_WHOLE_SHARC, .code_omm = RT_REFLECT_ONE_WHOLE_SHARC_OMM, .own = &reflect_one_whole_pipeline_},
+      {.name = "rt_reflect_one_graze", .code = RT_REFLECT_ONE_GRAZE_SHARC, .code_omm = RT_REFLECT_ONE_GRAZE_SHARC_OMM, .own = &reflect_one_graze_pipeline_},
+      {.name = "rt_reflect_one_graze_whole", .code = RT_REFLECT_ONE_GRAZE_WHOLE_SHARC, .code_omm = RT_REFLECT_ONE_GRAZE_WHOLE_SHARC_OMM, .own = &reflect_one_graze_whole_pipeline_},
+      {.name = "rt_reflect_reservoir", .code = RT_REFLECT_RESERVOIR_SHARC, .code_omm = RT_REFLECT_RESERVOIR_SHARC_OMM, .own = &reflect_reservoir_pipeline_},
+      {.name = "rt_reflect_reservoir_graze", .code = RT_REFLECT_RESERVOIR_GRAZE_SHARC, .code_omm = RT_REFLECT_RESERVOIR_GRAZE_SHARC_OMM, .own = &reflect_reservoir_graze_pipeline_},
   };
 #endif
   bool rows_failed_ = false;
