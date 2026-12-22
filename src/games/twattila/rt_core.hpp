@@ -586,6 +586,9 @@ struct Host {
   // A metre in the campaign map's world units, for the rays' ranges, the camera-distance cut-offs and the lights' radius
   // (frame_history::campaign_frames; 1: as in a battle).
   float campaign_metre = 1.f;
+  // The campaign map's land lies at or above its sea (y = 0): rt_positions starts the rays of a lower pixel on the water above
+  // it. False: dry land lies lower (Pharaoh's western desert, to -2.7).
+  bool campaign_sea_level = true;
   // Pixel shaders (sorted) that discard by their instance's fade, and the row (0: off) that leaves such instances out of the
   // rays (SceneShader::faded_rows_shader). Null: no such rule.
   const float* faded_row = nullptr;
@@ -4491,7 +4494,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     runtime.positions = {
         .inverse_view_projection = camera.inverse_view_projection,
         .camera = {camera.position[0], camera.position[1], camera.position[2], 1.f},
-        .size = {render_size[0], render_size[1], (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 ? 1u : 0u), 0},
+        .size = {render_size[0], render_size[1], ((frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 && host.campaign_sea_level) ? 1u : 0u), 0},
     };
     if (depth != nullptr) {
       Dispatch(native, objects.positions_shader.Get(), {depth, nullptr},
