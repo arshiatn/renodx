@@ -3376,6 +3376,29 @@ int wmain(int argc, wchar_t** argv) {
            "dll: a patch next to the step site leaves the battle core out (tried, status not built)");
   }
 
+  // Another party's patch inside the same function, past the site's window (a probe's place in the battle step's task):
+  // no byte the site's check reads, so the step hook goes in beside it and the other patch stays.
+  {
+    const Site& step_site = SITES[LABEL_STEP_ENTRY];
+    constexpr uintptr_t OTHER_PATCH = 0xbb4e2a;
+    static_assert(OTHER_PATCH >= SITES[LABEL_STEP_ENTRY].address + SITES[LABEL_STEP_ENTRY].length + SITE_MARGIN);
+    write_game();
+    *at(OTHER_PATCH) ^= 1;
+    const uint8_t patched = *at(OTHER_PATCH);
+    const auto [plugin, result] = init_copy(L"step_beside_other_patch", MODULE_NAME, api);
+    Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && plugin.block->rows_refused == OFF_ROWS
+               && !site_untouched(step_site) && *at(OTHER_PATCH) == patched
+               && Logged("STEP_ENTRY 0xbb4e00: applied"),
+           "dll: another party's patch in the step's function past the site's window: the step hook goes in");
+    // The last byte of the window: the first place where the other patch refuses the site.
+    write_game();
+    *at(step_site.address + step_site.length + SITE_MARGIN - 1) ^= 1;
+    Expect(CheckSite(step_site, FOREIGN).refusal == REFUSAL_NEIGHBOUR, "the window's last byte refuses the step site");
+    write_game();
+    *at(step_site.address + step_site.length + SITE_MARGIN) ^= 1;
+    Expect(CheckSite(step_site, FOREIGN).refusal == REFUSAL_NONE, "the byte behind the window does not");
+  }
+
   write_game();
   hook_mode = HOOK_NO_MEMORY;
   {
