@@ -1035,8 +1035,8 @@ static const uint DIM_LIGHT_IMPORTANCE = 25u << 12;  // rt_lights: the importanc
 static const uint DIM_FOG_JITTER = 26u << 12;        // rt_fog: the points' jitter
 static const uint DIM_FOG_LIGHT = 27u << 12;         // rt_fog: a point's light pick (point)
 static const uint DIM_BOUNCE_DIRECTION = 28u << 12;  // rt_bounce: a ray's direction (ray x 2 + 0 / 1)
-static const uint DIM_SHARC_PICK = 29u << 12;        // rt_sharc_update: the block's texel (0 / 1)
-static const uint DIM_SHARC_FIRST = 30u << 12;       // its first direction (0 / 1)
+static const uint DIM_SHARC_PICK = 29u << 12;        // rt_sharc_update: the block's pixel (0 / 1; SHARC_RANDOM_PIXEL)
+static const uint DIM_SHARC_THROUGH = 30u << 12;     // a vertex's pass through a leaf or cloth (vertex x 2)
 static const uint DIM_SHARC_HIT = 31u << 12;         // a vertex's SharcUpdateHit (vertex x 2)
 static const uint DIM_SHARC_DIRECTION = 32u << 12;   // a vertex's next direction (vertex x 2 + 0 / 1)
 static const uint DIM_SHARC_LIGHTS = 33u << 12;      // a vertex's LocalLights picks (vertex x 2 + 0 / 1)
@@ -1067,6 +1067,8 @@ static const uint DIM_PATH_ROULETTE = 48u << 12;
 // Torch Light in Path-Traced GI's ReGIR picks (rt_path.hlsli TorchLight): its caller's seed with the kind moved up by this,
 // so each caller's kind k takes kind k + 64 of its own (every kind above stays below 64).
 static const uint TORCH_KIND_SHIFT = 64u << 12;
+// Where a path hit's torch ray aims (rt_path.hlsli HitTorchLight, SHaRC's builds): two numbers, kinds k + 128 and k + 192.
+static const uint LIGHT_POINT_KIND_SHIFT = 128u << 12;
 
 // A number in [0, 1) of lanes (x, y, frame, dimension): pcg4d's lane .y (the reference's RefRandom reads lane .x, a
 // stream of its own).
