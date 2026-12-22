@@ -485,8 +485,11 @@ if ($gpuTests) {
 } else {
   $record = Enter-CardTicket "tw_screen_space_shadows $Architecture" 2 3 -NoLock:$NoLock
 }
+$plain = $arguments.Count -eq 1
+$limitMinutes = if ($plain) { 4 } else { 20 }
+"tw_screen_space_shadows $Architecture`: $(if ($plain) { 'the cases, expected 1.5 min on the card' } else { "$($arguments[1..($arguments.Count - 1)] -join ' '), up to 10 min expected" }), stopped after $($limitMinutes * 60) s"
 try {
-  Invoke-OnCard (Join-Path $testBuild 'screen_space_shadows.exe') $arguments -Minutes 20 -NoLock
+  Invoke-OnCard (Join-Path $testBuild 'screen_space_shadows.exe') $arguments -Minutes $limitMinutes -NoLock
   if ($LASTEXITCODE -ne 0) { throw 'Screen-space shadows test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record }

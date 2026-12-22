@@ -37,7 +37,8 @@
 // 8. Shogun 2's own sun shadow passes (twshogun2completeedition/shaders/sss00 / sss01 / sss02, whose bytes changed since
 //    fc24dbce: Bend's parameters as rows, Light Through Foliage's caster light) at the rows' defaults (shader_injection all
 //    0: the game's parameters, foliage off) to the bit as fc24dbce's (run.ps1's csos) on the box scene: its depth, the sun's
-//    Bend dispatches as sss_setup lists them, 4 cascades of random depths; 32 runs each in turns, as case 1. CONTROLS (must
+//    Bend dispatches as sss_setup lists them, 4 cascades of random depths; 32 runs each in turns, as case 1 (up to 128 while
+//    a pixel is apart; the varying ones all among those written twice). CONTROLS (must
 //    differ): Bend's contrast row at 2 (sss00, sss01), the shadow map stability row at 2 (sss02).
 // 9. Torch and Fire Shadows at a battle's light count (5120 instances in 128 draws, repeats and mirrored lights): every
 //    output as f6408aa1's sss_lights gives it (run.ps1's sss_lights_f6408aa1.cso), the pick the CPU's. CONTROL: the CPU's
@@ -1875,46 +1876,6 @@ static std::vector<uint8_t> RunShogunPass(const Frame& frame, const ShogunInputs
   return ReadTexture<uint8_t>(output.texture.Get());
 }
 
-static void TestShogun2(const std::string& before_folder) {
-  std::printf("8. Shogun 2's sss00-02 at the rows' defaults\n");
-  MakeDevice();
-  const Frame frame = MakeFrame(480, 270, BOX_SCENE, BOX_SUN);
-  const ShogunInputs inputs = MakeShogunInputs(frame, false);
-  const Texture output = MakeTexture(frame.camera.width, frame.camera.height, DXGI_FORMAT_R8_UNORM, nullptr, 0, D3D11_BIND_UNORDERED_ACCESS);
-  ComPtr<ID3D11UnorderedAccessView> output_uav;
-  REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(output.texture.Get(), nullptr, output_uav.GetAddressOf())));
-  const auto defaults = ShogunInjection({});
-  struct Pass {
-    const char* name;
-    bool cascades;
-    bool bend;
-    size_t control_row;
-  };
-  constexpr std::array<Pass, 3> PASSES = {{
-      {.name = "sss00_0x34ECD06E", .cascades = true, .bend = true, .control_row = offsetof(shogun2::ShaderInjectData, sss_contrast)},
-      {.name = "sss01_0x1B529672", .cascades = false, .bend = true, .control_row = offsetof(shogun2::ShaderInjectData, sss_contrast)},
-      {.name = "sss02_0x78E88E1D", .cascades = true, .bend = false, .control_row = offsetof(shogun2::ShaderInjectData, shadow_map_stability)},
-  }};
-  // This tree's with every writer's write (R-621's all_: fc24dbce's racy writes alike).
-  const std::filesystem::path after_folder = std::filesystem::path(before_folder).parent_path() / "r621_cso";
-  for (const auto& pass : PASSES) {
-    const auto before = LoadCso(before_folder + "\\" + pass.name + ".cso");
-    const auto after = LoadCso((after_folder / ("all_" + std::string(pass.name) + ".cso")).string());
-    const auto control = ShogunInjection({{pass.control_row, 2.f}});
-    std::vector<std::vector<uint8_t>> ours;
-    std::vector<std::vector<uint8_t>> theirs;
-    std::vector<std::vector<uint8_t>> controls;
-    for (int round = 0; round < RACY_RUNS; ++round) {
-      ours.push_back(RunShogunPass(frame, inputs, output, output_uav.Get(), after.Get(), pass.cascades, pass.bend, defaults.Get()));
-      theirs.push_back(RunShogunPass(frame, inputs, output, output_uav.Get(), before.Get(), pass.cascades, pass.bend, defaults.Get()));
-      controls.push_back(RunShogunPass(frame, inputs, output, output_uav.Get(), after.Get(), pass.cascades, pass.bend, control.Get()));
-    }
-    CompareRuns((std::string(pass.name) + " at the rows' defaults against fc24dbce's").c_str(), ours, theirs);
-    CompareRuns((std::string("CONTROL ") + pass.name + " with " + (pass.bend ? "Bend's contrast" : "shadow map stability") + " at 2").c_str(),
-                controls, theirs, false);
-  }
-}
-
 // 10. Shogun 2's Light Through Banners and Coloured Shadows: its extended passes (sss_distance / sss_distance_cascades, which its
 //    screen_space_shadows.hpp swaps in; from this tree, run.ps1's after_cso) on case 3's red banner with its depth at t5 and the
 //    G-buffer's colour (linear, as Shogun's sun draws read it) at t6, the cascades lit: the banner's shadow keeps Light Through
@@ -2745,6 +2706,81 @@ static void TestBlockSkip(const std::string& before_folder, SkipForm form) {
                 writes(skip_all_case, written_before), false);
   // The module's own passes back.
   sss::internal::runtime.objects = {};
+}
+
+static void TestShogun2(const std::string& before_folder) {
+  std::printf("8. Shogun 2's sss00-02 at the rows' defaults\n");
+  MakeDevice();
+  const Frame frame = MakeFrame(480, 270, BOX_SCENE, BOX_SUN);
+  const ShogunInputs inputs = MakeShogunInputs(frame, false);
+  const Texture output = MakeTexture(frame.camera.width, frame.camera.height, DXGI_FORMAT_R8_UNORM, nullptr, 0, D3D11_BIND_UNORDERED_ACCESS);
+  ComPtr<ID3D11UnorderedAccessView> output_uav;
+  REQUIRE(SUCCEEDED(device->CreateUnorderedAccessView(output.texture.Get(), nullptr, output_uav.GetAddressOf())));
+  const auto defaults = ShogunInjection({});
+  test_pixels = static_cast<size_t>(frame.camera.width) * frame.camera.height;
+  const CounterBuffer counters = MakeCounterBuffer(static_cast<UINT>(16 + (WRITE_WORDS * 2 * test_pixels)));
+  struct Pass {
+    const char* name;
+    bool cascades;
+    bool bend;
+    size_t control_row;
+    const char* writes = nullptr;  // Bend's: case 14's writes build with every writer's write
+  };
+  constexpr std::array<Pass, 3> PASSES = {{
+      {.name = "sss00_0x34ECD06E", .cascades = true, .bend = true, .control_row = offsetof(shogun2::ShaderInjectData, sss_contrast), .writes = "wall_s2_sss00.cso"},
+      {.name = "sss01_0x1B529672", .cascades = false, .bend = true, .control_row = offsetof(shogun2::ShaderInjectData, sss_contrast), .writes = "wall_s2_sss01.cso"},
+      {.name = "sss02_0x78E88E1D", .cascades = true, .bend = false, .control_row = offsetof(shogun2::ShaderInjectData, shadow_map_stability)},
+  }};
+  // This tree's with every writer's write (R-621's all_: fc24dbce's racy writes alike).
+  const std::filesystem::path after_folder = std::filesystem::path(before_folder).parent_path() / "r621_cso";
+  for (const auto& pass : PASSES) {
+    const auto before = LoadCso(before_folder + "\\" + pass.name + ".cso");
+    const auto after = LoadCso((after_folder / ("all_" + std::string(pass.name) + ".cso")).string());
+    const auto control = ShogunInjection({{pass.control_row, 2.f}});
+    std::vector<std::vector<uint8_t>> ours;
+    std::vector<std::vector<uint8_t>> theirs;
+    std::vector<std::vector<uint8_t>> controls;
+    for (int round = 0; round < RACY_RUNS; ++round) {
+      ours.push_back(RunShogunPass(frame, inputs, output, output_uav.Get(), after.Get(), pass.cascades, pass.bend, defaults.Get()));
+      theirs.push_back(RunShogunPass(frame, inputs, output, output_uav.Get(), before.Get(), pass.cascades, pass.bend, defaults.Get()));
+      controls.push_back(RunShogunPass(frame, inputs, output, output_uav.Get(), after.Get(), pass.cascades, pass.bend, control.Get()));
+    }
+    // On the card one side's groups can take the same order in all of its runs, the other side's the other one: a pixel
+    // Bend's waves write twice is then apart by the order alone (x86 12-22: 2 pixels in one run of the test, none in the
+    // next two). While one is, both sides run as often again, up to 4 times; a pixel written once must never vary.
+    const auto apart_at = [&] {
+      for (size_t pixel = 0; pixel < test_pixels; ++pixel) {
+        const bool shared = std::ranges::any_of(ours, [&](const auto& run) {
+          return std::ranges::any_of(theirs, [&](const auto& other) { return run[pixel] == other[pixel]; });
+        });
+        if (!shared) return pixel;
+      }
+      return test_pixels;
+    };
+    for (size_t pixel = apart_at(); pixel < test_pixels && ours.size() < 4 * RACY_RUNS; pixel = apart_at()) {
+      std::printf("   %s: pixel %zu apart after %zu runs a side (%u against %u): as many again\n", pass.name, pixel, ours.size(), ours[0][pixel], theirs[0][pixel]);
+      for (int round = 0; round < RACY_RUNS; ++round) {
+        ours.push_back(RunShogunPass(frame, inputs, output, output_uav.Get(), after.Get(), pass.cascades, pass.bend, defaults.Get()));
+        theirs.push_back(RunShogunPass(frame, inputs, output, output_uav.Get(), before.Get(), pass.cascades, pass.bend, defaults.Get()));
+      }
+    }
+    const auto varying = CompareRuns((std::string(pass.name) + " at the rows' defaults against fc24dbce's").c_str(), ours, theirs);
+    std::vector<uint8_t> twice(test_pixels);
+    if (pass.writes != nullptr) {
+      const auto writes = LoadCso((std::filesystem::path(before_folder).parent_path() / "e2_cso" / pass.writes).string());
+      twice = WrittenTwice(TestWords(counters, [&] {
+        context->CSSetUnorderedAccessViews(7, 1, counters.uav.GetAddressOf(), nullptr);
+        RunShogunPass(frame, inputs, output, output_uav.Get(), writes.Get(), pass.cascades, pass.bend, defaults.Get());
+      }));
+    }
+    size_t once = 0;
+    for (size_t pixel = 0; pixel < test_pixels; ++pixel) once += (varying[pixel] != 0 && twice[pixel] == 0) ? 1 : 0;
+    std::printf("   %s: %td pixels written more than once, %zu varying ones written once\n", pass.name, std::ranges::count(twice, 1), once);
+    CHECK(once == 0);
+    theirs.resize(RACY_RUNS);
+    CompareRuns((std::string("CONTROL ") + pass.name + " with " + (pass.bend ? "Bend's contrast" : "shadow map stability") + " at 2").c_str(),
+                controls, theirs, false);
+  }
 }
 
 // 11 on Shogun 2's sun shadow passes (sss.hlsli, SAMPLE_COUNT 3840): sss00 / sss01, Light Through Foliage's sss_foliage(_cascades)
@@ -6043,6 +6079,11 @@ int main(int argc, char** argv) {
     TestLightFormsGpu(argv[1]);
     TestLightFormsCut(3840, 2160);
     TestLitOutput(argv[1]);
+    std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
+    return failures == 0 ? 0 : 1;
+  }
+  if (mode == "--shogun2") {
+    TestShogun2(argv[1]);
     std::printf(failures == 0 ? "PASS\n" : "%d FAILED\n", failures);
     return failures == 0 ? 0 : 1;
   }
