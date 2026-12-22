@@ -14,8 +14,8 @@
 #include <cstdio>
 #include <span>
 
-#include "battle_step.hpp"
 #include "loader_api.h"
+#include "particle_ahead.hpp"
 #include "sites.h"
 
 // The test key EffectsTimes (plugin_block.h INI_EFFECTS_TIMES) of the parallel effects row: how many particles the
@@ -28,11 +28,6 @@ namespace twattila::attila64_plugin::effect_times {
 inline constexpr int64_t LINE_SECONDS = 5;
 // Walks of one line; the rest of a line's span is counted, not sampled (over 800 walks a second).
 inline constexpr size_t SAMPLE_LIMIT = 4096;
-// A table with more slots is not counted, as the Automatic rule leaves it (hooks.hpp TABLE_SLOT_LIMIT).
-inline constexpr uint32_t COUNTED_SLOT_LIMIT = 4096;
-
-// Effects nodes with a line of their own, as the Automatic rule decides per node (hooks.hpp EFFECT_NODE_LIMIT).
-inline constexpr size_t COUNTED_NODE_LIMIT = 4;
 
 struct NodeTimes {
   const uint8_t* node = nullptr;  // null: free. Only compared, never read (a node dies with its battle)
@@ -47,7 +42,7 @@ struct NodeTimes {
 struct State {
   bool on = false;
   bool node_limit_logged = false;
-  std::array<NodeTimes, COUNTED_NODE_LIMIT> nodes = {};
+  std::array<NodeTimes, particle_ahead::NODE_LIMIT> nodes = {};  // a line of its own each, as the Automatic rule decides
 };
 static State state;
 
@@ -57,39 +52,39 @@ static void TimeWalk(const uint8_t* node, const char* mode, const LoaderApi& loa
   LARGE_INTEGER start = {};
   LARGE_INTEGER end = {};
   QueryPerformanceFrequency(&frequency);
+  QueryPerformanceCounter(&start);
   auto times = std::ranges::find(state.nodes, node, &NodeTimes::node);
   if (times == state.nodes.end()) {
-    // A free entry, or that of a node no walk came to for a line's span.
+    // A free entry, or that of the node whose last walk is the oldest.
     times = std::ranges::min_element(state.nodes, {}, &NodeTimes::last_walk);
-    QueryPerformanceCounter(&start);
-    if (times->node != nullptr && start.QuadPart - times->last_walk < LINE_SECONDS * frequency.QuadPart) {
-      if (!state.node_limit_logged) {
-        state.node_limit_logged = true;
-        loader.log("renodx_attila64: effects times: more than %zu nodes, the others are not counted", COUNTED_NODE_LIMIT);
-      }
-      walk();
-      return;
-    }
-    times->node = node;
+  }
+  const auto start_empty = [&times] {
     times->line_start = 0;
     times->walks = 0;
     times->counted = 0;
     times->timed = {};
+  };
+  // An entry without a walk for a line's span starts empty, for its own node too: a pause or a loading screen lies
+  // between, and the node may be the next battle's at the same address.
+  if (times->node == nullptr || start.QuadPart - times->last_walk >= LINE_SECONDS * frequency.QuadPart) {
+    times->node = node;
+    start_empty();
+  } else if (times->node != node) {
+    if (!state.node_limit_logged) {
+      state.node_limit_logged = true;
+      loader.log("renodx_attila64: effects times: more than %zu nodes, the others are not counted", state.nodes.size());
+    }
+    walk();
+    return;
   }
   const uint32_t capacity = *reinterpret_cast<const uint32_t*>(node + EFFECT_TABLE_CAPACITY);
-  if (capacity <= COUNTED_SLOT_LIMIT && times->counted < SAMPLE_LIMIT) {
-    // The Automatic rule's own sum (hooks.hpp EffectWalkEntry says why the two key tests come first).
-    const auto key_equal = reinterpret_cast<bool(ATTILA64_GAME_CALL*)(const void*, const void*) noexcept>(EFFECT_KEY_EQUAL);
-    const auto* slots = *reinterpret_cast<const uint8_t* const*>(node + EFFECT_TABLE_SLOTS);
+  if (capacity <= particle_ahead::TABLE_SLOT_LIMIT && times->counted < SAMPLE_LIMIT) {
+    // The Automatic rule's own sum.
     uint32_t particles = 0;
-    for (uint32_t index = 0; index < capacity; ++index) {
-      const uint8_t* slot = slots + (index * EFFECT_SLOT_BYTES);
-      if (key_equal(slot, node + EFFECT_EMPTY_KEY) || key_equal(slot, node + EFFECT_DELETED_KEY)) continue;
-      const auto* type = *reinterpret_cast<const uint8_t* const*>(slot + EFFECT_SLOT_VALUE);
-      if (type != nullptr) {
-        particles += *reinterpret_cast<const uint32_t*>(type + EFFECT_TYPE_COUNT);
-      }
-    }
+    particle_ahead::ForEachEffectType(node, [&](const uint8_t* type) {
+      particles += *reinterpret_cast<const uint32_t*>(type + EFFECT_TYPE_COUNT);
+      return true;
+    });
     times->particles[times->counted++] = particles;
   }
   const size_t side = ((*reinterpret_cast<const uint8_t*>(EFFECT_FLAG) != 0) ? 1 : 0);
@@ -131,10 +126,7 @@ static void TimeWalk(const uint8_t* node, const char* mode, const LoaderApi& loa
              capacity, lowest(particles), median(particles), highest(particles),
              all_cores.size(), milliseconds(median(all_cores)), milliseconds(highest(all_cores)),
              one_thread.size(), milliseconds(median(one_thread)), milliseconds(highest(one_thread)));
-  times->line_start = 0;
-  times->walks = 0;
-  times->counted = 0;
-  times->timed = {};
+  start_empty();
 }
 
 }  // namespace twattila::attila64_plugin::effect_times

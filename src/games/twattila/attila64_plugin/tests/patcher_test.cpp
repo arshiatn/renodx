@@ -2256,6 +2256,8 @@ int wmain(int argc, wchar_t** argv) {
     if (mode_key == 1) {  // the two test keys beside it, in the case that walks no node
       WritePrivateProfileStringW(INI_SECTION, INI_EFFECTS_LIMIT, L"3000", ini_path.c_str());
       WritePrivateProfileStringW(INI_SECTION, INI_EFFECTS_TIMES, L"1", ini_path.c_str());
+    } else if (mode_key == 2) {  // no value of the key: the walk below reads no node
+      WritePrivateProfileStringW(INI_SECTION, INI_EFFECTS_TIMES, L"2", ini_path.c_str());
     }
     write_game();
     const auto [plugin, result] = init_copy((std::wstring(L"effects_mode_") + std::to_wstring(mode_key)).c_str(), MODULE_NAME, api);

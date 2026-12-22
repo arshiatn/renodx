@@ -489,6 +489,38 @@ static Plugin LoadPlugin(const wchar_t* dll_path) {
   return plugin;
 }
 
+// Every place of a loaded copy's sections that holds `bytes` (a table or a constant of its own), and a write there.
+static std::vector<uint8_t*> FindInCopy(const Plugin& plugin, const void* bytes, size_t size) {
+  std::vector<uint8_t*> found;
+  HMODULE module = nullptr;
+  GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                     reinterpret_cast<LPCWSTR>(plugin.init), &module);
+  auto* base = reinterpret_cast<uint8_t*>(module);
+  const auto* headers =
+      reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+  const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(headers);
+  for (WORD index = 0; index < headers->FileHeader.NumberOfSections; ++index, ++section) {
+    if (section->Misc.VirtualSize < size) continue;
+    uint8_t* begin = base + section->VirtualAddress;
+    uint8_t* end = begin + section->Misc.VirtualSize;
+    for (uint8_t* at = begin; at + size <= end; ++at) {
+      at = static_cast<uint8_t*>(std::memchr(at, *static_cast<const uint8_t*>(bytes), end - size - at + 1));
+      if (at == nullptr) break;
+      if (std::memcmp(at, bytes, size) == 0) {
+        found.push_back(at);
+      }
+    }
+  }
+  return found;
+}
+static void WriteCopy(uint8_t* at, const void* bytes, size_t size) {
+  DWORD protection = 0;
+  VirtualProtect(at, size, PAGE_EXECUTE_READWRITE, &protection);
+  std::memcpy(at, bytes, size);
+  VirtualProtect(at, size, protection, &protection);
+  FlushInstructionCache(GetCurrentProcess(), at, size);
+}
+
 // One kernel32 import of a loaded copy of the plugin pointed at `stand_in`: the copy's import address table holds
 // kernel32's function, as the loader resolved it. False when the copy does not import it.
 static bool SwapImport(const Plugin& plugin, const char* name, void* stand_in) {

@@ -477,7 +477,14 @@ int wmain(int argc, wchar_t** argv) {
                && all_median >= 2.0 && all_highest >= all_median
                && log_lines[0].ends_with("; one thread 0 walks, median 0.000 ms, highest 0.000 ms"),
            "times: On, one line at the span's end with the particles and the time on all cores");
-    Expect(times.walks == 0 && times.counted == 0 && walk(0) && log_lines.size() == 1, "times: the next span starts empty");
+    Expect(times.walks == 0 && times.counted == 0 && times.timed == std::array<size_t, 2>{} && walk(0) && log_lines.size() == 1,
+           "times: the next span starts empty");
+    // A pause as long as a span: the node's own entry starts empty, the span before it gives no line.
+    times.line_start -= effect_times::LINE_SECONDS * frequency.QuadPart;
+    times.last_walk -= effect_times::LINE_SECONDS * frequency.QuadPart;
+    Expect(walk_with(0, 77) && log_lines.size() == 1 && times.walks == 1 && times.counted == 1 && times.particles[0] == 77
+               && times.timed[1] == 1 && times.last_walk - times.line_start < effect_times::LINE_SECONDS * frequency.QuadPart,
+           "times: after a pause a node's span starts again, empty");
 
     // Automatic below its limit prints too, and the side is the one the game's flag gave each walk.
     start(OTHER_BITS | AUTOMATIC_BITS, 0);
@@ -500,12 +507,17 @@ int wmain(int argc, wchar_t** argv) {
     walk_ticks = 0;
     nodes[0].SetCapacity(TABLE_SLOT_LIMIT + 1);
     Expect(walk(0) && times.walks == walks_before + 1 && times.counted == 0, "times: 4097 slots, timed without a count");
-    nodes[0].SetCapacity(5);
+    nodes[0].SetCapacity(TABLE_SLOT_LIMIT);
+    std::memcpy(nodes[0].node.data() + EFFECT_TABLE_SLOTS, &big_slots, sizeof(big_slots));
+    Expect(walk(0) && times.walks == walks_before + 2 && times.counted == 1, "times: 4096 slots are counted");
+    nodes[0].Build(dead);
+    nodes[0].SetInstances(7);
     bool all_walked = true;
     for (size_t index = 0; index < effect_times::SAMPLE_LIMIT + 10; ++index) {
       all_walked = all_walked && walk(0);
     }
-    Expect(all_walked && times.counted == effect_times::SAMPLE_LIMIT && times.walks == effect_times::SAMPLE_LIMIT + 11,
+    Expect(all_walked && times.counted == effect_times::SAMPLE_LIMIT && times.walks == effect_times::SAMPLE_LIMIT + 12
+               && times.timed[0] == effect_times::SAMPLE_LIMIT,
            "times: more walks than samples");
     // Each node has its own line; a fifth one is the game's alone with one line, until an entry had no walk for a span.
     // Off prints the same line.
@@ -524,9 +536,10 @@ int wmain(int argc, wchar_t** argv) {
                       == 1
                && log_lines.size() == 2 && times.walks == 2,
            "times: Off prints the node's own line, the other nodes' spans go on");
+    times.line_start -= effect_times::LINE_SECONDS * frequency.QuadPart;
     times.last_walk -= effect_times::LINE_SECONDS * frequency.QuadPart;
     Expect(walk_with(4, 70) && times.node == nodes[4].node.data() && times.walks == 1 && times.counted == 1
-               && times.particles[0] == 70,
+               && times.particles[0] == 70 && times.timed[0] + times.timed[1] == 1 && log_lines.size() == 2,
            "times: an entry without a walk for a span is taken by a new node, empty");
     state = {};
   }
@@ -546,6 +559,8 @@ int wmain(int argc, wchar_t** argv) {
     ApplyEffectsLimitKey(edge);
     Expect(effect_walk.auto_on == static_cast<uint32_t>(edge), "limit: the range's ends count");
   }
+  ApplyEffectsLimitKey(static_cast<int>(AUTO_FLOOR));
+  Expect(effect_walk.auto_off == AUTO_FLOOR, "limit: the off number stays at 256, below which no node runs parallel");
   ApplyEffectsLimitKey(static_cast<int>(AUTO_ON));
   Expect(effect_walk.auto_off == AUTO_OFF, "limit: the build's own number as a key gives its own pair");
   log_lines.clear();

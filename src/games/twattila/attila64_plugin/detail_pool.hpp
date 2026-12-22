@@ -81,7 +81,8 @@ inline constexpr uint32_t SORT_WINDOW = 0x35142dd;
 inline constexpr std::array<uint8_t, rigid_pool::SORT_WINDOW_BYTES - trampoline::JUMP_BYTES> PERFFIX_SORT_TAIL = {
     0x48, 0x89, 0xdf, 0x4c, 0x89, 0xfe, 0x0f, 0x1f, 0x44, 0x00, 0x00};
 // The game-start probe's records are the rigid list's (rigid_pool::RIGID_PROBE_KEY, RIGID_PROBE_SERIAL): the same
-// uint64_t key at +0x50, and no sort that can run here reads +0x60. An item is 0xf0 bytes (the add sites' size).
+// uint64_t key at +0x50, and no sort that can run here reads +0x60: neither the game's, nor ours, nor PerfFix 7.7.1's,
+// the one version of his that is asked (main.cpp detail_pool_start). An item is 0xf0 bytes (the add sites' size).
 static_assert(block_pool::PROBE_RECORD_STRIDE >= 0xf0);
 
 // The game code all of the above is read from, as FNV-1a (64 bits) of its bytes in memory. In order: the entry after

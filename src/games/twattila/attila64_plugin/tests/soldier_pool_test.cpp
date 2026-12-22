@@ -66,6 +66,7 @@
 #include "../detail_pool.hpp"
 #include "../hooks.hpp"
 #include "../patcher.hpp"
+#include "../perffix_module.hpp"
 #include "../rigid_pool.hpp"
 #include "../soldier_pool.hpp"
 #include "../vegetation_pool.hpp"
@@ -2721,8 +2722,7 @@ int wmain(int argc, wchar_t** argv) {
   // init as on a real start, with a stand-in for his module (a copy of the plugin's DLL, mapped without its imports)
   // and 16-byte stubs of ours, outside every module and in reach of the window's call, in place of his. Taken only as a
   // whole and only while the module is loaded; everything else about it that could differ leaves the list the game's.
-  if (const Group& group = groups[3]; !left_out(group)) {
-    const Pool& pool = *group.pools[0];
+  if (!left_out(groups[3])) {
     constexpr std::span<const uint8_t> TAIL = detail_pool::decal_dirt::PERFFIX_SORT_TAIL;
     Begin("decal-dirt I-2 (w) PerfFix's window: the form against the fingerprints of our own logs");
     // The three windows he rewrites, as list_sort.hpp OtherSortAt's lines gave them on ATN's setup (12-20 and 12-21): the
@@ -2767,6 +2767,7 @@ int wmain(int argc, wchar_t** argv) {
     struct PerfFixCase {
       const char* name;
       bool module_loaded = true;
+      bool version_771 = true;  // the module's text is the version's whose sort was read
       uint8_t opcode = 0xe8;
       size_t changed_tail_byte = SIZE_MAX;
       Target target = TARGET_STUB;
@@ -2774,14 +2775,16 @@ int wmain(int argc, wchar_t** argv) {
       bool on = false;
       bool by_address = false;
       Change change = CHANGE_NONE;  // between the first start and the second
+      size_t group = 3;             // whose list's window: the decal-dirt pool's; the billboard pool takes no rewrite
     };
-    constexpr std::array<PerfFixCase, 16> PERFFIX_CASES = {{
+    constexpr std::array<PerfFixCase, 18> PERFFIX_CASES = {{
         {.name = "his sort", .on = true},
         {.name = "his stub changed between two starts", .on = true, .change = CHANGE_STUB},
         {.name = "the game's window back between two starts", .on = true, .change = CHANGE_GAME_WINDOW},
         {.name = "his sort orders by address", .target = TARGET_STUB_BY_ADDRESS, .by_address = true},
         {.name = "the game's sort behind his orders by address", .fallback_by_address = true, .by_address = true},
         {.name = "no module of his", .module_loaded = false},
+        {.name = "another version of his", .version_771 = false},
         {.name = "a jump, no call", .opcode = 0xe9},
         {.name = "another first move", .changed_tail_byte = 2},
         {.name = "another second move", .changed_tail_byte = 5},
@@ -2792,6 +2795,7 @@ int wmain(int argc, wchar_t** argv) {
         {.name = "a call to a guard page", .target = TARGET_GUARD_PAGE},
         {.name = "a call into another image", .target = TARGET_OTHER_IMAGE},
         {.name = "a call to no memory", .target = TARGET_FREE},
+        {.name = "the billboard list's window", .group = 4},
     }};
     // Four pages in reach of the window's call: the stubs, memory that is no code, a guard page, no memory. And the
     // test's DLL file mapped as an image there, which is no loaded module.
@@ -2819,11 +2823,13 @@ int wmain(int argc, wchar_t** argv) {
     const std::wstring stand_in_path = stand_in_dir + L"\\perffix64.dll";
     Check(CopyFileW(argv[1], stand_in_path.c_str(), FALSE) != FALSE, "a stand-in for PerfFix's module");
 
-    const std::string probes = line_of(group, "probes: ");
-    const std::string unknown_line = line_of(group, "the list's sort call at 0x35142dd is not a known one: not used");
-    const std::string changed_line = line_of(group, "sort changed since the first start: not used");
     for (const PerfFixCase& perffix_case : PERFFIX_CASES) {
       if (pages == nullptr || image == nullptr) break;
+      const Group& group = groups[perffix_case.group];
+      const Pool& pool = *group.pools[0];
+      const std::string probes = line_of(group, "probes: ");
+      const std::string changed_line = line_of(group, "sort changed since the first start: not used");
+      const std::string unknown_line = line_of(group, "the list's sort call at ");
       Begin(std::string("decal-dirt I-2 (w) PerfFix's window: ") + perffix_case.name);
       const HMODULE stand_in =
           (perffix_case.module_loaded ? LoadLibraryExW(stand_in_path.c_str(), nullptr, DONT_RESOLVE_DLL_REFERENCES) : nullptr);
@@ -2858,7 +2864,7 @@ int wmain(int argc, wchar_t** argv) {
         std::memcpy(game_window.data(), At8(group.window), game_window.size());
         std::memcpy(At8(group.window), window.data(), window.size());
       });
-      const bool stands_aside = perffix_case.module_loaded && perffix_case.target != TARGET_GAME
+      const bool stands_aside = perffix_case.module_loaded && perffix_case.group == 3 && perffix_case.target != TARGET_GAME
                                 && perffix_case.target != TARGET_NO_CODE && perffix_case.target != TARGET_GUARD_PAGE
                                 && perffix_case.target != TARGET_OTHER_IMAGE && perffix_case.target != TARGET_FREE;
       Check(result == 0 && LinesWith(applied_line(group)) == 1
@@ -2866,6 +2872,15 @@ int wmain(int argc, wchar_t** argv) {
                 && LinesWith("SORT_CALL_35142DD 0x35142dd: checked (another party's sort kept)") == (stands_aside ? 1u : 0u),
             "the init puts the pool's hook in and leaves his window as it is");
       if (plugin.game_started != nullptr) {
+        // The stand-in's text counts as 7.7.1's from here: this copy of the DLL compares with the stand-in's hash.
+        if (uint64_t stand_in_hash = 0; perffix_case.version_771) {
+          const auto state = perffix_module::PerfFixModuleState(&stand_in_hash);
+          const std::vector<uint8_t*> hashes = FindInCopy(plugin, &PERFFIX_771_TEXT_HASH, sizeof(PERFFIX_771_TEXT_HASH));
+          Check(!hashes.empty() && state != perffix_module::PERFFIX_771, "the copy holds the version's text hash");
+          for (uint8_t* hash : hashes) {
+            WriteCopy(hash, &stand_in_hash, sizeof(stand_in_hash));
+          }
+        }
         if (perffix_case.fallback_by_address) {
           WriteJump(pool.sort, reinterpret_cast<void*>(&TestSort));
           WriteJump(pool.sort_finish, reinterpret_cast<void*>(&TestSortFinish));
@@ -2876,6 +2891,7 @@ int wmain(int argc, wchar_t** argv) {
         const bool known = perffix_case.on || perffix_case.by_address;
         Check(LinesWith(probes) == 1 && LinesWith(probes + (perffix_case.on ? "game + PerfFix" : "off")) == 1
                   && LinesWith(unknown_line) == (known ? 0u : 1u)
+                  && LinesWith(line_of(group, "asking PerfFix's sort at ")) == ((known && !perffix_case.fallback_by_address) ? 1u : 0u)
                   && LinesWith(line_of(group, "the list sort orders by address (")) == (perffix_case.by_address ? 1u : 0u)
                   && LinesWith(changed_line) == 0,
               "his window is taken as a whole or not at all, and only with sorts that pass the probe");
