@@ -554,8 +554,9 @@ struct Host {
   bool (*moving)(ID3D11Buffer* index_buffer, UINT index_offset, const renodx::utils::command_action::DrawArguments& arguments) = nullptr;
   bool (*moving_indexed)(ID3D11Buffer* index_buffer, UINT index_offset, const renodx::utils::command_action::DrawIndexedArguments& arguments) = nullptr;
   // How the game's vertex shaders take their object's matrix (object_places.hpp): each still draw's mesh is then captured once and
-  // each of its objects placed by its matrix, whenever it comes into view and wherever it moves. Null: a mesh is told by its buffers
-  // and stays where it was captured.
+  // each of its objects placed by its matrix, whenever it comes into view and wherever it moves; a draw captured every frame, or for
+  // its shadow alone (SceneShader::cascade_keep), is one capture an object a frame, however many of its mesh there are. Null: a mesh is
+  // told by its buffers and stays where it was captured.
   const object_places::Engine* object_engine = nullptr;
   // Whether a draw is the main view's (null: every draw into its depth is).
   bool (*main_view)(ID3D11DeviceContext* native) = nullptr;
@@ -2425,7 +2426,9 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   // Where its object stands (Host::object_engine). An instanced draw of several objects (Unreal joins one mesh's) is each one's draw.
   object_places::Object world_object;
-  if (host.object_engine != nullptr && !dynamic && !cascade_draw) {
+  std::optional<uint64_t> own_place;  // captured every frame: its place tells it from its mesh's other objects
+  if (host.object_engine != nullptr) {
+    const bool every_frame = dynamic || cascade_draw;
     const object_places::Source* source = object_places::FindShader(shader.hash);
     if (source == nullptr) {
       const std::unique_lock lock(runtime.mutex);
@@ -2435,6 +2438,8 @@ void Capture(Context& command, const SceneShader& shader) {
     }
     if (source != nullptr) {
       const auto camera_position = [&](std::array<float, 3>* position) {
+        // Only compared within the frame, and a cascade's draw has another camera.
+        if (every_frame) return true;
         if (runtime.object_camera_frame != runtime.frame || runtime.frame == 0) {
           Camera view;
           if (host.capture_camera == nullptr || !host.capture_camera(native, &view)) return false;
@@ -2447,7 +2452,7 @@ void Capture(Context& command, const SceneShader& shader) {
       world_object = object_places::ReadObject(native, Context1(native, shader.hash), *source, arguments.first_instance,
                                                std::max(arguments.instance_count, 1u), camera_position);
     }
-    if (world_object.apart) {
+    if (world_object.apart && !every_frame) {
       Context one = command;
       one.arguments.instance_count = 1;
       for (UINT instance = 0; instance < arguments.instance_count; ++instance) {
@@ -2456,7 +2461,7 @@ void Capture(Context& command, const SceneShader& shader) {
       }
       return;
     }
-    if (world_object.unsure) {
+    if (world_object.unsure && !every_frame) {
       dynamic = true;
       runtime.objects_unsure = true;
     }
@@ -2475,8 +2480,12 @@ void Capture(Context& command, const SceneShader& shader) {
         Count(CENSUS_DESCRIBED);
       }
     }
-    world_object.read = world_object.read && !dynamic;
   }
+  if (world_object.read && (dynamic || cascade_draw)) {
+    own_place = object_places::PlaceKey(world_object.place);
+    world_object.read = false;
+  }
+  const bool told_by_place = world_object.read || own_place;
   if (!thin && dynamic && !cascade_draw && shader.thin_sheets_row != nullptr && (*shader.thin_sheets_row != 0.f || runtime.settings.debug_log)) {
     ComPtr<ID3D11RasterizerState> rasterizer;
     native->RSGetState(rasterizer.GetAddressOf());
@@ -2704,7 +2713,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // Their ranges too (D3D11.1: one buffer can hold many draws' constants).
   std::array<UINT, 4> first_constants = {};
   std::array<UINT, 4> constant_counts = {};
-  if (!placed && !world_object.read) {
+  if (!placed && !told_by_place) {
     if (auto* native1 = Context1(native, shader.hash); native1 != nullptr) {
       native1->VSGetConstantBuffers1(1, static_cast<UINT>(constant_buffers.size()), constant_buffers.data(), first_constants.data(),
                                      constant_counts.data());
@@ -2713,6 +2722,8 @@ void Capture(Context& command, const SceneShader& shader) {
     }
     native->VSGetShaderResources(0, static_cast<UINT>(textures.size()), textures.data());
   }
+  // Without its object's place: rather an object twice than one of two missing.
+  const bool every_draw = shader.every_draw || (host.object_engine != nullptr && !told_by_place && !cascade_draw);
   const UINT identity_slots = (placed ? 1u : static_cast<UINT>(input.vertex_buffers.size()));
   input.ReadVertexBuffers(identity_slots);
   input.ReadIndexBuffer();
@@ -2723,7 +2734,7 @@ void Capture(Context& command, const SceneShader& shader) {
   const auto mix = [&key](uint64_t value) { key = (key ^ value) * 1099511628211ull; };
   mix((world_object.read && host.object_engine->moving_shaders) ? 0u : (shader.key_family != 0u ? shader.key_family : shader.hash));
   // A numbered object: which of a joined draw's instances it is changes with what else is in view.
-  const bool numbered = world_object.read && world_object.number_slot != UINT32_MAX && arguments.instance_count <= 1;
+  const bool numbered = told_by_place && world_object.number_slot != UINT32_MAX && arguments.instance_count <= 1;
   const uint32_t first_instance = ((placed || numbered) ? 0u : arguments.first_instance);
   if constexpr (INDEXED) {
     for (const uint64_t value : {uint64_t{arguments.index_count}, uint64_t{(placed ? 0u : arguments.instance_count)}, uint64_t{arguments.first_index},
@@ -2742,7 +2753,8 @@ void Capture(Context& command, const SceneShader& shader) {
   }
   for (auto* texture : textures) mix(reinterpret_cast<uintptr_t>(texture));
   // An object's mesh: its constants tell the object, not the mesh; the textures its vertex shader has.
-  for (uint32_t left = (world_object.read ? world_object.textures : 0u); left != 0; left &= left - 1) {
+  if (own_place) mix(*own_place);
+  for (uint32_t left = (told_by_place ? world_object.textures : 0u); left != 0; left &= left - 1) {
     ComPtr<ID3D11ShaderResourceView> texture;
     native->VSGetShaderResources(static_cast<UINT>(std::countr_zero(left)), 1, texture.GetAddressOf());
     mix(reinterpret_cast<uintptr_t>(texture.Get()));
@@ -2750,7 +2762,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // Slots past the identity's: none (an object's: those its input layout reads, but its number's).
   for (UINT slot = 0; slot < input.vertex_buffers.size(); ++slot) {
     const bool identity_slot = slot < identity_slots
-                               && (!world_object.read || (((world_object.vertex_slots >> slot) & 1) != 0 && slot != world_object.number_slot));
+                               && (!told_by_place || (((world_object.vertex_slots >> slot) & 1) != 0 && slot != world_object.number_slot));
     mix(identity_slot ? reinterpret_cast<uintptr_t>(input.vertex_buffers[slot]) : 0u);
     mix(identity_slot ? ((uint64_t{input.strides[slot]} << 32) | input.offsets[slot]) : 0u);
   }
@@ -2923,7 +2935,7 @@ void Capture(Context& command, const SceneShader& shader) {
         ++runtime.object_report.waited;
         return;
       }
-    } else if (host.object_engine != nullptr && !shader.dynamic && runtime.settings.debug_log) {
+    } else if (host.object_engine != nullptr && !own_place && runtime.settings.debug_log) {
       ++runtime.object_report.not_read[shader.hash];
     }
     runtime.last_key = key;
@@ -3043,7 +3055,7 @@ void Capture(Context& command, const SceneShader& shader) {
         Count(CENSUS_PLACED_IN_TURN);
       }
       place = !corners_wanted;
-    } else if (!shader.tessellated && !(shader.every_draw && dynamic) && runtime.captured_keys.contains(key)) {
+    } else if (!shader.tessellated && !(every_draw && dynamic) && runtime.captured_keys.contains(key)) {
       if (traced) {
         Count(dynamic ? CENSUS_DYNAMIC_REDRAWN : CENSUS_NEW_AGAIN);
       }

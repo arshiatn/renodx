@@ -89,6 +89,16 @@ inline bool SamePlace(const Place& first, const Place& second) {
   return apart <= AXIS * longest;
 }
 
+// The very same place alone: an object's draws within a frame.
+inline uint64_t PlaceKey(const Place& place) {
+  uint64_t key = 14695981039346656037ull;
+  const auto mix = [&key](uint64_t value) { key = (key ^ value) * 1099511628211ull; };
+  for (const float value : place.position) mix(std::bit_cast<uint32_t>(value));
+  for (const float value : place.axes) mix(std::bit_cast<uint32_t>(value));
+  mix(place.shape);
+  return key;
+}
+
 inline float DistanceSquared(const Place& first, const Place& second) {
   float sum = 0.f;
   for (size_t axis = 0; axis < first.position.size(); ++axis) {

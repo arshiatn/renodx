@@ -21,12 +21,15 @@
 //      another object of a known mesh comes into view;
 //   F  fence pieces swapping in and out of view: none that stands is lost; with Remix's distance from rest some are;
 //   G  a new scene's still triangles a frame within the budget and one mesh, all in soon after;
-//   H  told: the CPU's cost a constant buffer write and a still draw.
+//   H  told: the CPU's cost a constant buffer write and a still draw;
+//   I  what is captured every frame (two soldiers, two flags of one mesh each) and what only the shadow maps draw (casters behind the
+//      camera, CryEngine's styles): every object in once, however many of its mesh there are, in however many passes and maps it is drawn.
 // Built with PLACES_BASE against a tree without Host::object_engine (run.ps1 -Base) the faults themselves are judged: a copy that comes
-// into view after its mesh was captured alone is missing whole, in every style but the two whose number stream is dynamic (each
+// into view after its mesh was captured alone is missing whole, as the second soldier, flag and caster where one buffer holds every
+// object's matrix (Ryse's own way); the copy is missing in every style but the two whose number stream is dynamic (each
 // of their draws is captured in every frame); what moved is left at its old place.
 // Faults to plant (run.ps1 -Tree; each must FAIL): a place not compared (A), the other constants not compared (A), a mesh's build rows
-// not written (A), a new copy never takes a gone one's place (B), a mesh's end not told (B), an older read-back's rows over newer (A).
+// not written (A), an object's place out of the key of what is captured every frame (I), a new copy never takes a gone one's place (B), a mesh's end not told (B), an older read-back's rows over newer (A).
 // tests.exe [marked]: marked: the draws of a thing that moves are marked dynamic, as a host with a rule of its own does.
 #include <windows.h>
 #include <d3d11.h>
@@ -49,6 +52,7 @@
 #include "../tw_device.hpp"
 
 #include "../tw_rays_stand_in.hpp"
+#include "src/games/twwarhammer3/rt_outside_view_gs.h"
 
 #define Prepare PrepareForTest
 #define TraceScene TraceSceneForTest
@@ -86,6 +90,8 @@ namespace {
 enum Style { CRY_OWN, CRY_ONE, CRY_POOL, UE_421, UE_423, UE_JOINED, UE_STATIC, STYLES };
 constexpr std::array<const char*, STYLES> NAMES = {"cry_own", "cry_one", "cry_pool", "ue_421", "ue_423", "ue_joined", "ue_static"};
 constexpr UINT TARGET_SIZE = 64;
+constexpr UINT SHADOW_SIZE = 128;
+constexpr UINT SHADOW_MAPS = 4;
 constexpr UINT TRIANGLES = 6;
 constexpr UINT CORNERS = TRIANGLES * 3;
 constexpr UINT MESHES = 8;
@@ -96,14 +102,14 @@ constexpr const char* SHADERS = R"(
 cbuffer PER_INSTANCE : register(b1) { float4 ObjWorldMatrix[3]; float4 BendInfo; }
 cbuffer PER_FRAME : register(b2) { float4 g_VS_ViewProjMatr[4]; float4 before[2]; float4 g_VS_WorldViewPos; float4 between[3]; float4 g_VS_ViewProjZeroMatr[4]; }
 float4 cry(float3 position : POSITION) : SV_Position {
-  const float4 local = float4(position, 1.f);
+  const float4 local = float4(position.xy, position.z + BendInfo.x, 1.f);
   const float4 world = float4(dot(ObjWorldMatrix[0], local), dot(ObjWorldMatrix[1], local), dot(ObjWorldMatrix[2], local), 1.f);
   return float4(dot(g_VS_ViewProjMatr[0], world), dot(g_VS_ViewProjMatr[1], world), dot(g_VS_ViewProjMatr[2], world), dot(g_VS_ViewProjMatr[3], world));
 }
 struct Moving { float4 clip : SV_Position; float4 motion : TEXCOORD0; };
 Moving cry_moving(float3 position : POSITION) { const Moving moving = {cry(position), g_VS_ViewProjMatr[0]}; return moving; }
 float4 cry_near(float3 position : POSITION) : SV_Position {
-  const float4 local = float4(position, 1.f);
+  const float4 local = float4(position.xy, position.z + BendInfo.x, 1.f);
   const float4 world = float4(dot(ObjWorldMatrix[0], local), dot(ObjWorldMatrix[1], local), dot(ObjWorldMatrix[2], local), 1.f);
   return float4(dot(g_VS_ViewProjZeroMatr[0], world), dot(g_VS_ViewProjZeroMatr[1], world), dot(g_VS_ViewProjZeroMatr[2], world), dot(g_VS_ViewProjZeroMatr[3], world));
 }
@@ -136,10 +142,13 @@ struct Object {
   Vector place = {};
   float turn = 0.f;
   float scale = 1.f;
-  float bend = 0.f;     // Unreal's loose constants: a shift along z, metres
+  float bend = 0.f;     // Unreal's loose constants, CryEngine's BendInfo: a shift along z, metres
   bool drawn = true;
   bool exists = true;
   bool moves = false;
+  bool every_frame = false;  // the host has it captured every frame (skinned, waving)
+  bool casts = false;        // drawn into every shadow map (CryEngine's styles); not `drawn`: there alone
+  int passes = 1;
   bool written = false;  // its constants as they are now
   ComPtr<ID3D11Buffer> constants;
   uint32_t number = UINT32_MAX;
@@ -237,6 +246,9 @@ class Game {
           return true;
         },
         .scene_draw = [](ID3D11DeviceContext*, core::SceneShader*) { return true; },
+        .cascade_view_slot = 2,
+        .cascade_view_row = 0,
+        .cascade_target = [](const D3D11_TEXTURE2D_DESC& desc) { return desc.Width == SHADOW_SIZE; },
     };
     unreal_ = style >= UE_421;
     scene_buffer_ = style >= UE_423;
@@ -245,6 +257,7 @@ class Game {
     host.object_engine = (scene_buffer_ ? &TEST_SCATTER : (unreal_ ? &places::UNREAL_4_21 : &places::CRYENGINE));
 #endif
     core::InstallReplayedScene(host);
+    core::internal::cascade_captures = true;
     {
       const std::unique_lock lock(core::internal::runtime.mutex);
       core::internal::ForgetScene();
@@ -256,6 +269,13 @@ class Game {
       device_.native->CreateVertexShader(vertex_code_->GetBufferPointer(), vertex_code_->GetBufferSize(), nullptr, vertex_shaders_[moving].ReleaseAndGetAddressOf());
       hashes_[moving] = renodx::utils::hash::ComputeCRC32(static_cast<const uint8_t*>(vertex_code_->GetBufferPointer()), vertex_code_->GetBufferSize());
       Created(vertex_code_.Get(), reshade::api::pipeline_subobject_type::vertex_shader, vertex_shaders_[moving].Get());
+    }
+    const auto shadow_code = Compile("cry", "vs_5_0");
+    device_.native->CreateVertexShader(shadow_code->GetBufferPointer(), shadow_code->GetBufferSize(), nullptr, shadow_shader_.ReleaseAndGetAddressOf());
+    shadow_hash_ = renodx::utils::hash::ComputeCRC32(static_cast<const uint8_t*>(shadow_code->GetBufferPointer()), shadow_code->GetBufferSize());
+    Created(shadow_code.Get(), reshade::api::pipeline_subobject_type::vertex_shader, shadow_shader_.Get());
+    for (auto& map : shadow_maps_) {
+      device_.native->CreateDepthStencilView(Texture(SHADOW_SIZE, SHADOW_SIZE, DXGI_FORMAT_D32_FLOAT, D3D11_BIND_DEPTH_STENCIL).Get(), nullptr, map.ReleaseAndGetAddressOf());
     }
     const auto pixel_code = Compile("pixel", "ps_5_0");
     device_.native->CreatePixelShader(pixel_code->GetBufferPointer(), pixel_code->GetBufferSize(), nullptr, pixel_shader_.ReleaseAndGetAddressOf());
@@ -279,6 +299,7 @@ class Game {
     std::iota(indices.begin(), indices.end(), uint16_t{0});
     index_buffer_ = Buffer(indices.data(), indices.size() * 2, D3D11_BIND_INDEX_BUFFER);
     view_ = Dynamic((unreal_ ? 4096 : 256), D3D11_BIND_CONSTANT_BUFFER);
+    light_view_ = Dynamic(256, D3D11_BIND_CONSTANT_BUFFER);
     loose_ = Loose(4096);
     for (auto& buffer : turn_buffers_) buffer = Dynamic(256, D3D11_BIND_CONSTANT_BUFFER);
     const D3D11_BUFFER_DESC scene_desc = {.ByteWidth = MAX_OBJECTS * OBJECT_ROWS * 16, .Usage = D3D11_USAGE_DEFAULT,
@@ -297,8 +318,7 @@ class Game {
     for (auto& buffer : number_streams_) {
       buffer = (style == UE_STATIC) ? Loose(MAX_OBJECTS * 4, D3D11_BIND_VERTEX_BUFFER) : Dynamic(MAX_OBJECTS * 4, D3D11_BIND_VERTEX_BUFFER);
     }
-    const twattila::rt_scene::Settings settings = {.sun_shadows = true};
-    core::Update(settings);
+    core::Update(SETTINGS);
   }
 
   size_t Add(Object object) {
@@ -327,6 +347,7 @@ class Game {
 
   void Bend(size_t index, float by) {
     objects[index].bend += by;
+    objects[index].written = objects[index].written && unreal_;
   }
 
   void Move(size_t index, const Vector& by, float turn) {
@@ -390,9 +411,9 @@ class Game {
       const size_t moving = (object.moves ? 1 : 0);
       context_->VSSetShader(vertex_shaders_[moving].Get(), nullptr, 0);
       core::SceneShader shader = {.hash = hashes_[moving]};
-      shader.dynamic = marked_ && object.moves;
+      shader.dynamic = object.every_frame || (marked_ && object.moves);
       QueryPerformanceCounter(&began);
-      core::internal::Capture(command, shader);
+      for (int pass = 0; pass < object.passes; ++pass) core::internal::Capture(command, shader);
       QueryPerformanceCounter(&ended);
       capture_ticks += ended.QuadPart - began.QuadPart;
       for (size_t instance = 0; judge && instance < joined; ++instance) {
@@ -403,13 +424,13 @@ class Game {
       }
       at += joined;
     }
+    if (!unreal_) DrawShadows(judge, &wanted, &owners);
     CHECK(core::Trace(context_, nullptr, camera_));
     Counts counts = {.still = test_scene.still_captures, .moving = test_scene.moving_triangles};
     if (judge) Judge(wanted, owners, &counts);
     for (Object& object : objects) object.moves = false;
     context_->ClearState();
-    const twattila::rt_scene::Settings settings = {.sun_shadows = true};
-    core::Update(settings);
+    core::Update(SETTINGS);
     ++frame_;
     return counts;
   }
@@ -608,6 +629,54 @@ class Game {
     context_->ClearState();
   }
 
+  // CryEngine's constants of an object, its place counted from `from`.
+  ID3D11Buffer* CryConstants(Object* object, const Vector& from) {
+    const auto axes = Axes(*object);
+    std::array<std::array<float, 4>, 4> rows = {};
+    for (size_t row = 0; row < 3; ++row) rows[row] = {axes[0][row], axes[1][row], axes[2][row], object->place[row] - from[row]};
+    rows[3][0] = object->bend;
+    ID3D11Buffer* own = nullptr;
+    if (style_ == CRY_OWN) {
+      if (!object->constants) object->constants = Dynamic(256, D3D11_BIND_CONSTANT_BUFFER);
+      own = object->constants.Get();
+    } else {
+      own = turn_buffers_[style_ == CRY_POOL ? (turn_++ % turn_buffers_.size()) : 0].Get();
+    }
+    if (style_ != CRY_OWN || !object->written) Write(own, rows.data(), sizeof(rows));
+    object->written = true;
+    return own;
+  }
+
+  // The casters into each shadow map, from a light above the scene.
+  void DrawShadows(bool judge, std::vector<TestScene::Triangle>* wanted, std::vector<size_t>* owners) {
+    std::array<std::array<float, 4>, 14> light = {};
+    const Matrix matrix = ViewProjection({4.f, -90.f, 40.f}, 0.3f);
+    std::memcpy(light[0].data(), matrix.data(), sizeof(matrix));
+    Write(light_view_.Get(), light.data(), sizeof(light));
+    for (size_t map = 0; map < shadow_maps_.size(); ++map) {
+      for (size_t index = 0; index < objects.size(); ++index) {
+        Object& object = objects[index];
+        if (!object.exists || !object.casts) continue;
+        const UINT stride = 12;
+        const UINT offset = object.mesh * CORNERS * 12;
+        const std::array<ID3D11Buffer*, 3> buffers = {nullptr, CryConstants(&object, {}), light_view_.Get()};
+        context_->IASetVertexBuffers(0, 1, vertex_buffers_[0].GetAddressOf(), &stride, &offset);
+        context_->VSSetConstantBuffers(0, 3, buffers.data());
+        context_->VSSetShader(shadow_shader_.Get(), nullptr, 0);
+        context_->PSSetShader(nullptr, nullptr, 0);
+        context_->OMSetRenderTargets(0, nullptr, shadow_maps_[map].Get());
+        core::SceneShader shader = {.hash = shadow_hash_};
+        shader.dynamic = true;
+        shader.cascade_keep = __rt_outside_view;
+        core::internal::Capture(action::CommandContext<action::DrawIndexedArguments>{.cmd_list = &cmd_list_, .arguments = {.index_count = CORNERS, .instance_count = 1}}, shader);
+        if (!judge || map != 0 || object.drawn) continue;
+        const auto triangles = Triangles(object);
+        wanted->insert(wanted->end(), triangles.begin(), triangles.end());
+        owners->insert(owners->end(), triangles.size(), index);
+      }
+    }
+  }
+
   void Bind(Object* object, size_t draw) {
     const UINT mesh_offset = (unreal_ ? 0u : object->mesh * CORNERS * 12);
     std::array<ID3D11Buffer*, 2> streams = {vertex_buffers_[unreal_ ? object->mesh : 0].Get(), scene_buffer_ ? number_stream_ : nullptr};
@@ -633,19 +702,7 @@ class Game {
       }
       own = object->constants.Get();
     } else if (!unreal_) {
-      const auto axes = Axes(*object);
-      std::array<std::array<float, 4>, 4> rows = {};
-      for (size_t row = 0; row < 3; ++row) {
-        rows[row] = {axes[0][row], axes[1][row], axes[2][row], object->place[row] - (style_ == CRY_OWN ? 0.f : eye[row])};
-      }
-      if (style_ == CRY_OWN) {
-        if (!object->constants) object->constants = Dynamic(256, D3D11_BIND_CONSTANT_BUFFER);
-        own = object->constants.Get();
-      } else {
-        own = turn_buffers_[style_ == CRY_POOL ? (turn_++ % turn_buffers_.size()) : 0].Get();
-      }
-      if (style_ != CRY_OWN || !object->written) Write(own, rows.data(), sizeof(rows));
-      object->written = true;
+      own = CryConstants(object, (style_ == CRY_OWN ? Vector{} : eye));
     }
     if (unreal_) {
       std::array<std::array<float, 4>, 8> loose = {};
@@ -690,6 +747,7 @@ class Game {
     counts->extra = static_cast<uint32_t>(scene.size());
   }
 
+  static inline const core::Settings SETTINGS = {.sun_shadows = true, .casters_out_of_view = true};
   static inline core::Camera camera_;
   mock::Device device_;
   mock::CommandList cmd_list_;
@@ -704,6 +762,10 @@ class Game {
   size_t turn_ = 0;
   ComPtr<ID3DBlob> vertex_code_;
   std::array<ComPtr<ID3D11VertexShader>, 2> vertex_shaders_;  // of a moving object: CryEngine's gives its motion, too
+  ComPtr<ID3D11VertexShader> shadow_shader_;
+  uint32_t shadow_hash_ = 0;
+  std::array<ComPtr<ID3D11DepthStencilView>, SHADOW_MAPS> shadow_maps_;
+  ComPtr<ID3D11Buffer> light_view_;
   ComPtr<ID3D11PixelShader> pixel_shader_;
   ComPtr<ID3D11ComputeShader> scatter_;
   ComPtr<ID3D11InputLayout> layout_;
@@ -845,6 +907,60 @@ void Play(Game* game, Style style, bool marked) {
   frames("the scene stands", 5, 0, [](uint32_t) {});
 }
 
+// I in one style.
+void PlayEveryFrame(Game* game, Style style) {
+  game->Begin(style, false);
+  game->eye = {0.f, -30.f, 6.f};
+  game->yaw = 0.f;
+  const bool casters = style < UE_421;
+  std::printf("--- %s, what is captured every frame\n", NAMES[style]);
+  std::vector<size_t> walking;
+  std::vector<size_t> waving;
+  game->Add({.name = "a crate", .mesh = 2, .place = {0.f, 2.f, 0.f}});
+  walking.push_back(game->Add({.name = "a soldier", .mesh = 3, .place = {3.f, 5.f, 0.f}, .every_frame = true}));
+  walking.push_back(game->Add({.name = "a second soldier", .mesh = 3, .place = {5.f, 5.f, 0.f}, .every_frame = true}));
+  waving.push_back(game->Add({.name = "a flag", .mesh = 7, .place = {9.f, 14.f, 0.f}, .every_frame = true}));
+  waving.push_back(game->Add({.name = "a second flag", .mesh = 7, .place = {11.f, 14.f, 0.f}, .every_frame = true}));
+  uint32_t captured = 4 * TRIANGLES;
+  if (casters) {
+    game->Add({.name = "a caster behind the camera", .mesh = 4, .place = {-4.f, -60.f, 0.f}, .drawn = false, .casts = true});
+    game->Add({.name = "a second caster behind the camera", .mesh = 4, .place = {4.f, -60.f, 0.f}, .drawn = false, .casts = true});
+    walking.push_back(game->Add({.name = "a soldier behind the camera", .mesh = 5, .place = {0.f, -64.f, 0.f}, .drawn = false, .casts = true}));
+    game->Add({.name = "a column that casts", .mesh = 0, .place = {-6.f, 0.f, 0.f}, .casts = true});  // nothing of it from the maps
+    captured += 4 * TRIANGLES;
+  }
+  std::string missing;
+  const auto frames = [&](const char* what, uint32_t count, bool judge_captures, const auto& each) {
+    Counts worst;
+    uint32_t most = 0;
+    missing.clear();
+    for (uint32_t index = 0; index < count; ++index) {
+      each();
+      const Counts counts = game->Frame();
+      CHECK_FIX(counts.missing == 0 && counts.extra == 0);
+      if (judge_captures) CHECK_FIX(counts.moving == captured && counts.still == 0);
+      if (counts.missing > worst.missing) missing = game->missing_names;
+      worst.missing = std::max(worst.missing, counts.missing);
+      worst.extra = std::max(worst.extra, counts.extra);
+      most = std::max(most, counts.moving);
+    }
+    std::printf("%-60s %2u frames: missing %3u, extra %3u at most; %3u triangles captured in a frame at most%s%s\n", what, count, worst.missing, worst.extra, most,
+                missing.empty() ? "" : "; missing: ", missing.c_str());
+  };
+  frames("they stand", 6, false, [] {});
+  frames("soldiers walk, flags wave, the camera moves", 12, true, [&] {
+    for (const size_t index : walking) game->Move(index, {0.1f, 0.05f, 0.f}, 0.03f);
+    for (const size_t index : waving) game->Bend(index, 0.03f);
+    game->eye[0] += 0.1f;
+  });
+  const bool one_buffer = style == CRY_ONE;
+  for (const char* name : {"a second soldier", "a second flag", "a second caster"}) {
+    CHECK_BASE((missing.find(name) != std::string::npos) == one_buffer);
+  }
+  for (Object& object : game->objects) object.passes = 2;
+  frames("each is drawn in two passes", 6, true, [] {});
+}
+
 #ifndef PLACES_BASE
 // F: `pieces` of a fence 2 m apart, each frame a random few out of view; how many that never moved were taken for another
 // piece that came into view. `rest`: they stood long enough for START_DISTANCE; else Remix's distance holds.
@@ -854,7 +970,7 @@ uint32_t Fence(bool rest) {
   std::mt19937 random(11);
   places::Copies copies;
   std::vector<bool> seen(PIECES);
-  std::ranges::generate(seen, [&] { return random() % 2 == 0; });
+  for (uint32_t piece = 0; piece < PIECES; ++piece) seen[piece] = random() % 2 == 0;
   uint32_t lost = 0;
   for (uint64_t frame = 1000; frame < 1000 + FRAMES; ++frame) {
     for (uint32_t piece = 0; piece < PIECES; ++piece) {
@@ -883,6 +999,7 @@ int main(int argc, char** argv) {
   static Game game;
   if (!game.Start()) return 2;
   for (int style = 0; style < STYLES; ++style) Play(&game, static_cast<Style>(style), marked);
+  for (int style = 0; style < STYLES; ++style) PlayEveryFrame(&game, static_cast<Style>(style));
 
   LARGE_INTEGER frequency = {};
   QueryPerformanceFrequency(&frequency);
