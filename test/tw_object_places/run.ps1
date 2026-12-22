@@ -1,6 +1,6 @@
 # Two copies of one mesh told apart by where they stand (tests.cpp), on the graphics card through rt_core.hpp's own capture and trace.
 # Needs one add-on's compiled shader headers (-Shaders: a clip-space game's, build\rysesonofrome.include). -Tree: another tree whose
-# src is tested (a planted fault); -Base: it has no Host::object_places (its misses are told). -Marked: movers marked dynamic by the
+# src is tested (a planted fault); -Base: it has no Host::object_engine (its misses are told). -Marked: movers marked dynamic by the
 # host. -OutDir: where the exe goes. The run holds a shared ticket of tools/tw's GPU lock (tw_run_on_card.ps1); -NoLock: the caller
 # already holds it. -Step build / run: the one alone.
 param([string]$Shaders = '', [string]$Tree = '', [switch]$Base, [switch]$Marked, [string]$OutDir = '', [string]$Step = 'both', [switch]$NoLock)

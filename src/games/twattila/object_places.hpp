@@ -32,7 +32,7 @@
 #include "./dxbc.hpp"
 
 // Where a draw's object stands, for the games whose objects have a matrix each (CryEngine, Unreal): what tells two copies of one
-// mesh apart in the rays' scene (rt_core.hpp, Host::object_places). The Total War games' rigid objects need none of it: their
+// mesh apart in the rays' scene (rt_core.hpp, Host::object_engine). The Total War games' rigid objects need none of it: their
 // instances' rows are in the draw's own stream, which places them.
 // NVIDIA's form (RTX Remix, dxvk-remix a437ee8, rtx_draw_call_tracker.cpp): an instance is its geometry, material and
 // objectToWorld (:84-138); a draw is matched to the instance with the same one (:225-300), else to the nearest of the same geometry
@@ -677,7 +677,7 @@ inline Object ReadObject(ID3D11DeviceContext* native, ID3D11DeviceContext1* nati
       numbers->GetDesc(&desc);
       lock.lock();
       const auto [content, first] = contents.try_emplace(reinterpret_cast<uint64_t>(numbers.Get()));
-      if (first && desc.Usage == D3D11_USAGE_DYNAMIC && desc.ByteWidth <= MAX_NUMBER_BYTES) {
+      if (first && desc.Usage != D3D11_USAGE_IMMUTABLE && desc.ByteWidth <= MAX_NUMBER_BYTES) {
         content->second.bytes.resize(desc.ByteWidth);  // kept from its next write on
       }
       if (!content->second.valid) return object;

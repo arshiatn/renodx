@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Two copies of one mesh told apart by where they stand (src/games/twattila/object_places.hpp, Host::object_places): rt_core.hpp's own
+// Two copies of one mesh told apart by where they stand (src/games/twattila/object_places.hpp, Host::object_engine): rt_core.hpp's own
 // Capture and Trace on the graphics card over a small scene drawn the way each engine draws:
 //   cry_own     CryEngine, a constant buffer an object, written when it moves;
 //   cry_one     one buffer written again for every draw, the place counted from the camera;
@@ -22,7 +22,9 @@
 //   F  fence pieces swapping in and out of view: none that stands loses its still mesh; with Remix's distance from rest some do;
 //   G  a new scene's still triangles a frame within the budget and one mesh, all in soon after;
 //   H  told: the CPU's cost a constant buffer write and a still draw.
-// Built with PLACES_BASE against a tree without Host::object_places, its misses are told, not judged (run.ps1 -Base).
+// Built with PLACES_BASE against a tree without Host::object_engine (run.ps1 -Base) the faults themselves are judged: a copy that comes
+// into view after its mesh was captured alone is missing whole, in every style but the two whose number stream is dynamic (each
+// of their draws is captured in every frame); what moved is left at its old place.
 // Faults to plant (run.ps1 -Tree; each must FAIL): a place not compared (A), the other constants not compared (A), no still mesh leaves
 // the scene (B), a new copy never takes a gone one's place (B).
 // tests.exe [marked]: marked: the draws of a thing that moves are marked dynamic, as a host with a rule of its own does.
@@ -143,8 +145,10 @@ static int failures = 0;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); ++failures; } } while (false)
 #ifdef PLACES_BASE
 #define CHECK_FIX(x) do { } while (false)
+#define CHECK_BASE(x) CHECK(x)
 #else
 #define CHECK_FIX(x) CHECK(x)
+#define CHECK_BASE(x) do { } while (false)
 namespace places = twattila::object_places;
 #endif
 
@@ -310,7 +314,7 @@ class Game {
     scene_buffer_ = style >= UE_423;
 #ifndef PLACES_BASE
     static constexpr places::Engine TEST_SCATTER = {.metres = 0.01f, .other_constants = true, .scatter_shader = 1};
-    host.object_places = (scene_buffer_ ? &TEST_SCATTER : (unreal_ ? &places::UNREAL_4_21 : &places::CRYENGINE));
+    host.object_engine = (scene_buffer_ ? &TEST_SCATTER : (unreal_ ? &places::UNREAL_4_21 : &places::CRYENGINE));
 #endif
     core::InstallReplayedScene(host);
     {
@@ -814,6 +818,7 @@ void Play(Game* game, Style style, bool marked) {
     pipes[1] = game->Add({.name = "a pipe of its place, bent otherwise", .mesh = 6, .place = {-6.f, 14.f, 0.f}, .bend = 1.5f, .drawn = false});
   }
   std::mt19937 random(5);
+  uint32_t last_missing = 0;  // in the frame after them
   // `count` frames: their worst counts. `starts`: a movement starts in them; `stands`: nothing new is drawn.
   const auto frames = [&](const char* what, uint32_t count, bool starts, bool stands, const auto& each) {
     Counts worst;
@@ -837,14 +842,19 @@ void Play(Game* game, Style style, bool marked) {
       moving += counts.moving;
     }
     if (stands) CHECK_FIX(still == 0 && moving == 0);  // C
-    std::printf("%-44s %2u frames: missing %3u, extra %3u at most, %2u frames wrong; %3u still captures, %4.1f triangles moving a frame%s%s\n", what, count,
+    last_missing = game->Frame().missing;
+    CHECK_FIX(last_missing == 0);
+    std::printf("%-60s %2u frames: missing %3u, extra %3u at most, %2u frames wrong; %3u still captures, %4.1f triangles moving a frame%s%s\n", what, count,
                 worst.missing, worst.extra, bad_frames, still, double(moving) / count, names.empty() ? "" : "; missing: ", names.c_str());
     return still;
   };
   frames("the first frames", 14, false, false, [] {});
   frames("the scene stands", 5, false, true, [] {});
   game->objects[second_wall].drawn = true;
-  frames("a second wall comes into view", 12, false, false, [] {});
+  // The first wall was captured alone (Ryse's lane found it: tw_ryse_movers' line TOLD).
+  frames("a second wall comes into view, the first was captured alone", 12, false, false, [] {});
+  const bool every_frame = style == UE_423 || style == UE_JOINED;  // today: their stream is dynamic
+  CHECK_BASE((last_missing != 0 && game->missing_names.find("a second wall") != std::string::npos) != every_frame);
   if (style >= UE_421) {
     game->objects[pipes[1]].drawn = true;
     frames("a second pipe, by its constants alone", 12, false, false, [] {});
@@ -869,14 +879,17 @@ void Play(Game* game, Style style, bool marked) {
   });
   const uint32_t stopped = frames("they stop", 14, false, false, [&] { game->eye[0] -= 0.2f; });
   CHECK_FIX(stopped == 3);
+  CHECK_BASE((last_missing != 0 && game->missing_names.find("a cart") != std::string::npos) != every_frame);
   frames("they stand", 5, false, true, [] {});
-  frames("the cart rolls back to its first place", 14, true, false, [&] {
-    Object& moving = game->objects[cart];
-    const Vector left = {(3.f - moving.place[0]) * 0.4f, (5.f - moving.place[1]) * 0.4f, 0.f};
-    game->Move(cart, left, -moving.turn * 0.4f);
+  speed = 0.f;
+  frames("the cart rolls back to its first place", 18, true, false, [&] {
+    const Object& moving = game->objects[cart];
+    const Vector left = {3.f - moving.place[0], 5.f - moving.place[1], 0.f};
+    const float distance = std::sqrt((left[0] * left[0]) + (left[1] * left[1]));
+    speed = std::min(speed + 0.15f, 0.6f);
+    const float share = (distance <= speed ? 1.f : speed / distance);
+    game->Move(cart, {left[0] * share, left[1] * share, 0.f}, -moving.turn * share);
   });
-  Object& back = game->objects[cart];
-  game->Move(cart, {3.f - back.place[0], 5.f - back.place[1], 0.f}, -back.turn);
   frames("and stops there", 14, false, false, [] {});
   game->Remove(crate);
   const size_t crate_last = game->objects[crate].last.size();
