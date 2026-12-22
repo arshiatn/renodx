@@ -230,7 +230,11 @@ static const float SUN_START_NORMAL_REACH = 60.f;
 // Known: past 60 m a solid whose drawn place lies more than 0.05 pixel under its triangle shades itself, 6 % at 130 to 250 m
 // (today 2 %), 1.0 % at 250 to 500 m (0.3 %); worst, a flat wall in grazing sun, 41 % (0.7 %).
 // Test arms: TEST_SUN_START_NORMAL_FAR (the normal's step at every distance), TEST_SUN_START_RTXPT, TEST_SUN_START_RTXDI,
-// TEST_SUN_START_KICKSTART.
+// TEST_SUN_START_KICKSTART; TEST_SUN_START_TRACED: the surface itself, as NVIDIA's own tracers start [NV: NRD-Sample
+// TraceOpaque.cs.hlsl:473, :491, :665; RTXPT GBufferHelpers.hlsli:191-194; Falcor MinimalPathTracer.rt.slang:277]. The raster
+// has found the first hit already, so the camera's ray is asked only across the drawn place, two steps of SurfaceOffset to
+// each side; none met there (a thing that moved, ground drawn lifted): the start above. [OURS: that short reach.] From the
+// eight views' recorded values, ground drawn lifted left out: solids wrongly dark 24 000 -> 600 pixels, that flat wall 41 -> 0 %.
 float3 PixelSunStart(float4 position, float3 normal, float3 toward) {
   const float3 side = (dot(normal, toward) >= 0.f) ? normal : -normal;
 #if defined(TEST_SUN_START_RTXDI)
@@ -241,6 +245,29 @@ float3 PixelSunStart(float4 position, float3 normal, float3 toward) {
   const float3 view = normalize(position.xyz - sun[uint2(1, 0)].xyz);
   return position.xyz + ((dot(normal, toward) >= 0.f) ? (normal - view) : (view - normal))
                             * (0.00174f - 0.0001547f * position.w + 0.0000996f * position.w * position.w);
+#elif defined(TEST_SUN_START_TRACED)
+  const float3 way = normalize(position.xyz - sun[uint2(1, 0)].xyz);
+  RayDesc shown;
+  shown.Origin = position.xyz - way * (2.f * SurfaceOffset(position.w));
+  shown.Direction = way;
+  shown.TMin = 0.f;
+  shown.TMax = 4.f * SurfaceOffset(position.w);
+  if (all(StartPast(shown.Origin, position) == shown.Origin)) {  // no hidden shape around the place
+    SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) first;
+    first.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE | GRASS, shown);
+    while (first.Proceed()) {
+      if (CANDIDATE_PASSES(first)) first.CommitNonOpaqueTriangleHit();
+    }
+    if (first.CommittedStatus() == COMMITTED_TRIANGLE_HIT) {
+      const float3 met = shown.Origin + way * first.CommittedRayT();
+      const float3 face = HitNormal(first.CommittedInstanceID() + first.CommittedGeometryIndex(), first.CommittedPrimitiveIndex(), way,
+                                    first.CommittedObjectToWorld3x4());
+      // From the ray's length, not the triangle's corners (position_pool is not bound for the trace), so four times the error.
+      return LeavingOrigin(met, (dot(face, toward) >= 0.f) ? face : -face, 4.f * max(abs(met.x), max(abs(met.y), abs(met.z))));
+    }
+  }
+  const float3 start = PixelRayStart(position, toward);
+  return (position.w < SUN_START_NORMAL_REACH) ? start + side * QuarterPixel(position.xyz) : start;
 #elif defined(TEST_SUN_START_NORMAL_FAR)
   return PixelRayStart(position, toward) + side * QuarterPixel(position.xyz);
 #else
