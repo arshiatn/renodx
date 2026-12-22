@@ -14,8 +14,8 @@
 # elf_sites_test, game_code_test, pose_multiply_test, perffix_blocks_test, fatigue_memo_test and the game-file parts of
 # battle_step_test, node_clears_test, soldier_pool_test, soldier_runs_test, particle_ahead_test and step_pieces_test
 # (no DLL), formation_sort_test, early_sort_test, pack_rows_test, path_count_test and draw_walk_test with -Elf <the
-# game's Linux executable>; without it, with a path that cannot be opened, or with
-# the game's address range taken, those are SKIPPED and say so in the last line); the exit code is the number of failures. -Bench has
+# game's Linux executable>; without it, with a path that cannot be opened, or with the game's address range taken, those
+# are SKIPPED and say so in the last line, one failure more when -Elf was given); the exit code is the number of failures. -Bench has
 # game_code_test time its code instead of its long runs (every input of the half and of each of the sprite rows'
 # lanes, about 15 minutes on four threads) and soldier_pool_test time the game's allocator against the pool's
 # (about 3 minutes, alone on a quiet PC): a -Bench run is no gate. It also builds the contact bench's exes
@@ -349,8 +349,8 @@ foreach ($variant in @('', 'on', 'both', 'check', 'plain', 'foreign', 'key-0')) 
   if ($variant -and -not $Elf) { continue }
   & "$TestOut\pack_rows_test.exe" @pack_arguments
   if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
-  if (-not $variant) {
-    $elf_results += if ($LASTEXITCODE -eq 77) { 'pack_rows_test game file SKIPPED' } else { 'pack_rows_test ran' }
+  if (-not $variant -or $LASTEXITCODE -eq 77) {
+    $elf_results += if ($LASTEXITCODE -eq 77) { "$("pack_rows_test $variant".Trim()) game file SKIPPED" } else { 'pack_rows_test ran' }
   }
 }
 # The path count against the game's own search on made-up maps (without the game file its counts alone, exit 77), then the
@@ -361,8 +361,8 @@ foreach ($variant in @('', 'on', 'off', 'foreign')) {
   if ($variant -and -not $Elf) { continue }
   & "$TestOut\path_count_test.exe" @count_arguments
   if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
-  if (-not $variant) {
-    $elf_results += if ($LASTEXITCODE -eq 77) { 'path_count_test game file SKIPPED' } else { 'path_count_test ran' }
+  if (-not $variant -or $LASTEXITCODE -eq 77) {
+    $elf_results += if ($LASTEXITCODE -eq 77) { "$("path_count_test $variant".Trim()) game file SKIPPED" } else { 'path_count_test ran' }
   }
 }
 # The soldier walk's prefetch stub and the part copy's stub against the game's own code, then the DLL's placement of both,
@@ -409,5 +409,7 @@ if ($Bench) { $pool_arguments += '-bench' }
 $pool_result = if ($LASTEXITCODE -eq 77) { 'soldier_pool_test game file SKIPPED' } else { 'soldier_pool_test ran' }
 if ($LASTEXITCODE -ne 77) { $failures += $LASTEXITCODE }
 Remove-Item -Recurse -Force "$TestOut\dll_cases" -ErrorAction SilentlyContinue
+# Asked to run on the game file and not run is no pass.
+if ($Elf -and "$elf_results $step_result $clears_result $pool_result" -match 'SKIPPED') { $failures += 1 }
 "tests: $failures failure(s), $($elf_results -join ', '), $step_result, $clears_result, $pool_result"
 exit $failures

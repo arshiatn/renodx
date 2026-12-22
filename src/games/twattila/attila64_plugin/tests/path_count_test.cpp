@@ -450,8 +450,8 @@ path_count::Totals Expected(const std::vector<Step>& script, const std::vector<A
       ++totals.same;
     } else {
       ++((at->second.owners == owners) ? totals.unexplained : totals.owners);
-      at->second = {.answer = answers[index], .owners = owners};
     }
+    at->second = {.answer = answers[index], .owners = owners};
   }
   return totals;
 }
@@ -522,6 +522,12 @@ ATTILA64_GAME_CALL bool FakeSearch(void* /*search*/, void* path, const void* /*s
   list->nodes[0] = node;
   list->count = 1;
   return true;
+}
+// The same with a time that can be seen.
+ATTILA64_GAME_CALL bool SlowSearch(void* search, void* path, const void* start, const void* const* target, float limit,
+                                   void* scratch) noexcept {
+  Sleep(1);
+  return FakeSearch(search, path, start, target, limit, scratch);
 }
 bool AskHook(void* search, void* path, const void* start, const void* const* target, float limit) {
   return path_count::SearchEntry(search, path, start, target, limit, nullptr);
@@ -600,7 +606,21 @@ void TestOneInput(std::mt19937* random) {
   Expect(totals.unexplained == 1 && totals.owners == 1, "no way any more with another owner is the owners'");
   Ask(base, random, &AskHook);
   Expect(totals.same == variants.size() + 1 && totals.calls == (2 * variants.size()) + 3, "the newest answer is kept");
+  // An owner change that changes no answer, then another answer without one: unexplained, not the owner's. Neither
+  // the first repeat after the change nor another answer is time a memory keeps; the repeat after them is.
+  const auto change_owner = [] {
+    campaign.settlements[2][1] = campaign.factions[(campaign.settlements[2][1] == campaign.factions[0].data()) ? 1 : 0].data();
+  };
+  change_owner();
+  path_count::state.search = &SlowSearch;
+  const int64_t kept_before = totals.kept_ticks;
+  Ask(base, random, &AskHook);
+  Expect(totals.kept_ticks == kept_before, "a repeat after an owner change is no time a memory keeps");
   fake_found = true;
+  Ask(base, random, &AskHook);
+  Expect(totals.unexplained == 2 && totals.owners == 1, "another way after an owner change that changed nothing is unexplained");
+  Ask(base, random, &AskHook);
+  Expect(totals.kept_ticks > kept_before && totals.kept_ticks < totals.same_ticks, "a repeat with every owner as before is");
   fake_node = {};
 }
 
@@ -629,9 +649,14 @@ void TestTurns(std::mt19937* random) {
   turn_of(false);
   ask(3);
   Expect(!LineHas("path count"), "turns: no line before the player's turn");
+  const int64_t second = path_count::state.frequency;
+  path_count::state.totals.search_ticks = 4 * second;
+  path_count::state.totals.same_ticks = 3 * second;
+  path_count::state.totals.kept_ticks = 2 * second;
+  path_count::state.totals.own_ticks = second;
   turn_of(true);
-  Expect(LineHas("path count: end turn 1: calls 5, questions 1, same 4, owners 0, unexplained 0, not kept 0, search ")
-             && LineHas(" ms, before 3"),
+  Expect(LineHas("path count: end turn 1: calls 5, questions 1, same 4, owners 0, unexplained 0, not kept 0, "
+                 "search 4000.0 ms, same 3000.0 ms, kept 2000.0 ms, own 1000.0 ms, before 3"),
          "turns: the End Turn's line, the player's own questions beside it");
   ask(1);
   turn_of(false);
