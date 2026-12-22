@@ -264,8 +264,10 @@ inline FpControl ReadFpControl() {
 // pointer slots in code near the game; nullptr = none placed. The block lives for the process: the call sites reach
 // it for as long as the game runs, so nothing frees it but init's own withdraw loop, before any game code runs.
 // maths_slot_count: the forms that got a slot, in slot order (game_code.hpp FORM_SLOT) from the first on: every form
-// but atan2_lrint, or fewer from the last one down to the maths forms alone when the code near the game had no room.
-// maths_lrint_slot: atan2_lrint's slot, behind the other forms' in the first request's grant; nullptr: it has none.
+// the start asked for (all but atan2_lrint, and without SSE4.1 all but STLF_SSE41_FORMS too), or fewer from the last
+// asked one down to the maths forms alone when the code near the game had no room.
+// maths_lrint_slot: atan2_lrint's slot, right behind the asked forms' in the first request's grant, not at its number
+// in FORM_SLOT; nullptr: it has none.
 uint8_t* maths_kernels = nullptr;
 const uintptr_t* maths_slots = nullptr;
 size_t maths_slot_count = 0;
@@ -831,9 +833,13 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   const bool game_code_wanted = values_int(INI_FASTER_GAME_CODE, FASTER_GAME_CODE_DEFAULT) != 0;
   // The CPU's instruction sets, read once for every piece behind the game code row that asks (the sprite rows' form
   // here, the line-of-sight lanes below), and only when that row is tried: nothing else reads the answer.
-  const cpu_isa::IsaSupport isa = (((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0)
-                                       ? cpu_isa::SupportedIsa(cpu_isa::ReadCpuFeatures())
-                                       : cpu_isa::IsaSupport{});
+  cpu_isa::IsaSupport isa = (((block.rows_tried & RowBit(ROW_GAME_CODE)) != 0)
+                                 ? cpu_isa::SupportedIsa(cpu_isa::ReadCpuFeatures())
+                                 : cpu_isa::IsaSupport{});
+  const int stlf_sse41_arm = ini_int(INI_STLF_SSE41_ARM, 1);
+  if (stlf_sse41_arm == STLF_SSE41_ARM_NO_CPU_BIT) {
+    isa.sse41 = cpu_isa::ISA_NO_CPU_BIT;
+  }
   // The game code row, after the loop's rows have their code memory and before the sprite shadows row's step: when
   // no code memory near the game is left, only these two rows' stubs stay out. All of its stubs go into one piece of
   // code memory, whole before the first site points at it, then the sites one by one; a site that fails takes its
@@ -852,12 +858,19 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     } else if (avx2_wanted && isa.avx2 == cpu_isa::ISA_USABLE) {
       form = game_code::STUB_FORM_AVX2;
     }
+    // The stubs this start writes: the form's, each with its own key on.
+    const std::array<bool, game_code::STUB_KEY_COUNT> stub_keys = {
+        true, ini_int(INI_HAS_ITEMS, HAS_ITEMS_DEFAULT) != 0, ini_int(INI_FLAG_AHEAD, FLAG_AHEAD_DEFAULT) != 0};
+    const auto stub_wanted = [form, &stub_keys](const Site& site) {
+      const game_code::Stub& stub = game_code::STUBS[form][site.label];
+      return !stub.code.empty() && stub_keys[stub.key];
+    };
     // The stubs' one piece of code memory failed: each hand-made stub's site says so, and its group is out.
     Refusal stubs_refusal = REFUSAL_NONE;
     uintptr_t stubs_address = 0;
     // With no stub to place (every stub's group out by now) no code memory is taken.
-    if (game_code_wanted && std::ranges::any_of(SITES, [&group_out, form](const Site& site) {
-          return site.row == ROW_GAME_CODE && !game_code::STUBS[form][site.label].code.empty() && !group_out(site);
+    if (game_code_wanted && std::ranges::any_of(SITES, [&group_out, &stub_wanted](const Site& site) {
+          return site.row == ROW_GAME_CODE && stub_wanted(site) && !group_out(site);
         })) {
       // In front of the stubs, the part of the gap the plugin's earlier blocks do not cover (std::min: with more of
       // them than the gap the lead is 0, not a wrapped size). First with that lead, then without it (ours: without the
@@ -877,7 +890,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       for (const Site& site : SITES) {
         const game_code::Stub& stub = game_code::STUBS[form][site.label];
         // A stub whose group is out is not jumped to: where it would reach is nothing to the groups that are in.
-        if (stub.code.empty() || group_out(site)) continue;
+        if (!stub_wanted(site) || group_out(site)) continue;
         const size_t offset = game_code::LAYOUT.offsets[site.label];
         in_reach = in_reach && trampoline::InJumpReach(site.address, stubs_address + offset);
         for (const game_code::StubExit& stub_exit : stub.exits) {
@@ -895,7 +908,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
         loader->log("renodx_attila64: game code stubs: their code near the game stays writable (error %lu)", close_error);
       }
     }
-    char stub_words[128] = {};
+    char stub_words[320] = {};
     size_t stub_words_length = 0;
     for (size_t index = 0; index < SITES.size(); ++index) {
       const Site& site = SITES[index];
@@ -904,8 +917,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       if (site.row != ROW_GAME_CODE || site.kind != SITE_RAW_STUB || group_skipped(site)) continue;
       const game_code::Stub& stub = game_code::STUBS[form][site.label];
       const uintptr_t stub_address = stubs_address + game_code::LAYOUT.offsets[site.label];
-      const bool written = (game_code_wanted && !stub.code.empty() && stubs_refusal == REFUSAL_NONE);
-      Refusal refusal = stubs_refusal;
+      const bool written = (game_code_wanted && stub_wanted(site) && stubs_refusal == REFUSAL_NONE);
+      // A stub that this start does not want is not missed when the code memory failed: its site is checked only.
+      Refusal refusal = ((stub.code.empty() || stub_wanted(site)) ? stubs_refusal : REFUSAL_NONE);
       if (written) {
         refusal = ApplyJump(*api, site, stub_address, &applied_sites[index]);
       }
@@ -920,10 +934,11 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                                         "%s%s %#x bytes at %#zx", ((stub_words_length == 0) ? "" : ", "), stub.word,
                                         static_cast<uint32_t>(stub.code.size()), stub_address);
         stub_words_length = std::min(stub_words_length + std::max(words, 0), sizeof(stub_words) - 1);
-      } else if (game_code_wanted) {
-        // No stub of its own is placed: the site and its held code stay watched for the row's other stubs.
+      } else if (game_code_wanted && stub_keys[stub.key]) {
+        // The half's site, which has no stub of its own: it and its held code stay watched for the sprite rows' stub.
         loader->log("renodx_attila64: site %s %#x: checked (check only)", LABEL_WORDS[site.label], site.address);
       } else {
+        // The row's value key or the stub's own key is 0: nothing of ours stands on the site.
         loader->log("renodx_attila64: site %s %#x: checked (value 0)", LABEL_WORDS[site.label], site.address);
       }
     }
@@ -1081,7 +1096,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // must keep both.
   // Each pair or thunk rewrite and the check site behind it are one group of one rewrite: a refusal takes out that
   // group alone and nothing of it is written. With [Attila64Plugin] StlfPairArm 0 (a test arm) the three pair rewrites
-  // are only checked, and their groups stay in.
+  // are only checked, and their groups stay in (they hold no row: nothing of them is written).
   // The 20-byte element copy (STLF_DEFC29 and the three sites behind it, one group, then their check site): the game
   // copies an element's last 8 bytes with one load right after its callers stored them as two floats; the four sites
   // together copy the element as five dwords through edx. They leave rdx and xmm0 with other values than the game's:
@@ -1205,10 +1220,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       }
       // The SSE4.1 forms (game_code.hpp STLF_SSE41_FORMS, the last forms: their kernels use insertps) are asked a slot
       // only with the test key's yes and then the CPU's; without one of them their sites are only checked, as a
-      // form's that the code near the game had no room for. The key first: its 0 is the way to this path on a CPU with
-      // SSE4.1, and the CPU's answer is not looked at then.
+      // form's that the code near the game had no room for. The key first: with its 0 the CPU's answer is not looked at.
       const char* sse41_forms_off = nullptr;
-      if (ini_int(INI_STLF_SSE41_ARM, 1) == 0) {
+      if (stlf_sse41_arm == 0) {
         sse41_forms_off = "SSE4.1 arm off";
       } else if (isa.sse41 != cpu_isa::ISA_USABLE) {
         sse41_forms_off = "no SSE4.1";
@@ -1412,22 +1426,27 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
                   reinterpret_cast<uintptr_t>(maths_lrint_slot));
     }
   }
-  // The game code row is in while one of its groups is (each went in whole or not at all above); with every group out
-  // the row is refused, and the loop below takes the written sites of its groups out. A row that was not tried (its
-  // install key 0) has every group out too. A list sort window that was only checked (its own value key is 0) counts
-  // as a group in for the line and holds no row: with every other group out nothing of the row is there, and the
-  // row's later steps must not run.
+  // The game code row is in while one of its groups is written (each went in whole or not at all above); with none the
+  // row is refused, and the loop below takes the written sites of its groups out. A row that was not tried (its install
+  // key 0) has every group out too. A group whose sites were only checked (a key of its own or a test arm at 0, no
+  // SSE4.1, no memory for the kernels or a form's slot) counts as in for the line and holds no row: with every other
+  // group out nothing of the row is there, and the row's later steps must not run. With the row's value key 0 nothing
+  // is written at all, and the row is in while a group is.
   {
     size_t groups = 0;
     size_t groups_in = 0;
     bool row_held = false;
     const Site* first_out = nullptr;
     for (const Site& site : SITES) {
-      if (site.row != ROW_GAME_CODE || site.group != site.label) continue;
+      if (site.row != ROW_GAME_CODE) continue;
+      const bool group_in = (group_refusals[site.group] == REFUSAL_NONE);
+      // A check site's `applied` says that it was compared: nothing is written there.
+      const bool written = (site.kind != SITE_CHECK && applied_sites[site.label].applied);
+      row_held = row_held || (group_in && (written || !game_code_wanted));
+      if (site.group != site.label) continue;
       ++groups;
-      if (group_refusals[site.label] == REFUSAL_NONE) {
+      if (group_in) {
         ++groups_in;
-        row_held = row_held || site.kind != SITE_SLOT_CALL || applied_sites[site.label].applied;
       } else if (first_out == nullptr) {
         first_out = &site;
       }
@@ -1663,9 +1682,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     }
     if (RevertPatch(*api, site, &applied_sites[index])) {
       // A check site was only compared: nothing of ours comes out, the game's start just no longer looks at it.
-      // The game code row's sites say "group": its other groups stay in.
+      // The game code row's sites say "group": its other groups stay in. But for a check site of a group that was only
+      // checked: it goes out with the row.
       // Each text whole: a log reader matches it.
-      const bool by_group = (site.row == ROW_GAME_CODE);
+      const bool by_group = (site.row == ROW_GAME_CODE && group_refusals[site.group] != REFUSAL_NONE);
       const char* words = (by_group ? "withdrawn (a later site of its group failed)"
                                     : "withdrawn (a later site of its row failed)");
       if (site.kind == SITE_CHECK) {
