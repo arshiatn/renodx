@@ -91,6 +91,9 @@ struct ShaderInjectData {
   float screen_space_shadows;
   float gtvbgi;
   float ssao_exact_depth;  // GT-VBAO: 1 Exact Depth Samples (twattila/bitmask.hlsli BitmaskPlaneDepth, Experimental)
+  // sunshadow00: 1 the traced sun (t40) takes the place of the game's shadow map (the helper's rays), 0 the darker of both
+  // (the in-process rays, which leave characters' own pixels to the map).
+  float rays_replace_sun_shadows;
 };
 
 #define SI  shader_injection
