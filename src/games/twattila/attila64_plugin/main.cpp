@@ -1003,7 +1003,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       } else if (!stub_keys[key]) {
         reason = " (its key is 0)";
       } else if (!built) {
-        reason = " (no AVX2)";
+        reason = " (AVX2 Game Code is off or not usable)";
       } else if (written < places) {
         reason = " (the site's line says why)";
       }

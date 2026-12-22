@@ -34,6 +34,7 @@
 #include "../patcher.hpp"
 #include "../plugin_block.h"
 #include "fake_loader.hpp"
+#include "soldier_layout.hpp"
 
 namespace twattila::attila64_plugin::test {
 namespace {
@@ -178,15 +179,15 @@ void ATTILA64_GAME_CALL DrawSoldier(void* /*display*/, uint8_t* tracker) {
   uint8_t* record = walk_records + (size_t{*walk_next++} * 0x120);
   At<uint8_t>(tracker, 0x2a9) &= 0xbf;
   uint64_t state = Work(walk_state, walk_filler) + At<uint64_t>(tracker, 0xf0);
-  state = Work(state ^ At<uint32_t>(At<uint8_t*>(tracker, 0x20), 0x2f0), walk_filler * 3);
+  state = Work(state ^ At<uint32_t>(At<uint8_t*>(tracker, OBJECT_BODY), BODY_READ), walk_filler * 3);
   state += At<uint64_t>(tracker, 0x138) + At<uint16_t>(tracker, 0x2a8);
   At<uint64_t>(record, 8) = state;
-  const uint8_t mode = At<uint8_t>(record, 0x11c);
+  const uint8_t mode = At<uint8_t>(record, RECORD_MODE);
   if ((mode & 0x40) == 0) {
     state = Work(state, walk_filler);
-    uint8_t* model = At<uint8_t*>(tracker, 0x110);
-    uint8_t* slots = At<uint8_t*>(model, 0x10);
-    uint8_t* definition = At<uint8_t*>(model, 0x18);
+    uint8_t* model = At<uint8_t*>(tracker, OBJECT_MODEL);
+    uint8_t* slots = At<uint8_t*>(model, MODEL_LIST);
+    uint8_t* definition = At<uint8_t*>(model, MODEL_DEFINITION);
     state += At<uint32_t>(definition, 0x30);
     uint8_t* parts = At<uint8_t*>(definition, 0x10);
     for (uint32_t slot = 0; slot < At<uint32_t>(definition, 0xc); ++slot) {
@@ -277,15 +278,18 @@ int BenchWalk(uint32_t threads, uint32_t soldiers, Case kind) {
       auto* model = static_cast<uint8_t*>(std::calloc(1, 0x28));
       auto* slots = static_cast<uint8_t*>(std::calloc(SLOTS, 12));
       for (uint32_t slot = 0; slot < SLOTS; ++slot) slots[slot * 12] = ((own() % 10) != 0) ? 1 : 0;
-      At<void*>(tracker, 0x20) = std::calloc(1, 0x500);
-      At<void*>(tracker, 0x110) = model;
-      At<void*>(model, 0x10) = slots;
-      At<void*>(model, 0x18) = definitions[own() % definitions.size()];
+      At<void*>(tracker, OBJECT_BODY) = std::calloc(1, 0x500);
+      At<void*>(tracker, OBJECT_MODEL) = model;
+      At<void*>(model, MODEL_LIST) = slots;
+      At<void*>(model, MODEL_DEFINITION) = definitions[own() % definitions.size()];
       walker.trackers.push_back(tracker);
       walker.list.push_back(index);
-      walker.records[(size_t{index} * 0x120) + 0x11c] = (kind == Case::SPRITES) ? 0x42 : 0x02;
+      walker.records[(size_t{index} * 0x120) + RECORD_MODE] = (kind == Case::SPRITES) ? 0x42 : 0x02;
     }
     std::ranges::shuffle(walker.trackers, own);
+    for (uint32_t index = 0; index < soldiers; ++index) {
+      At<void*>(walker.trackers[index], OBJECT_RECORD) = walker.records.data() + (size_t{index} * 0x120);
+    }
     touched[id] = walker.trackers;
     walker.touch = &touched[(id + 1) % threads];
     return walker;
@@ -423,6 +427,10 @@ int wmain(int argc, wchar_t** argv) {
   }
   GameImage image;
   if (const int mapped = MapGameElf(argv[1], &image); mapped != 0) return mapped;
+  if (!HasGameLayout()) {
+    std::printf("FAIL: the made-up soldiers do not have the game's layout\n");
+    return 1;
+  }
   LARGE_INTEGER frequency;
   QueryPerformanceFrequency(&frequency);
   nanoseconds_a_tick = 1e9 / static_cast<double>(frequency.QuadPart);

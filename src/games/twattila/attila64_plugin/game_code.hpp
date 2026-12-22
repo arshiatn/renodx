@@ -808,9 +808,10 @@ static_assert([] {
 //   the list, only below the end of this piece;
 //   the object pointers and last draw records of the soldiers the list names, as the game does for the same soldiers a
 //   moment later (an entry the list does not name can be null);
-//   an object's two pointers, which only its constructor writes;
-//   the model's record, only for a soldier drawn as a model when he was drawn last (his record's byte 0x11c: 2 seen,
-//   0x40 as a sprite): the game followed that pointer then. A sprite soldier's model data is read by nobody.
+//   an object's pointers to his body (only prefetched through) and to his model's record (only its constructor writes it);
+//   the model's record, only for a soldier whose own record says seen and not a sprite (byte 0x11c: 2 seen, 0x40 as a
+//   sprite) from his last draw or from his constructor. It is freed only with its model's definition. A sprite soldier's
+//   model data is read by nobody.
 // Everything else is a prefetch, which cannot fault. The model's shared lists of parts are not followed: another thread may
 // be filling them again.
 // The stub changes rdx, rsi, r8 to r11 and the flags beside the site's own registers: all of them are written before they
@@ -850,7 +851,7 @@ inline constexpr std::array<uint8_t, 261> SOLDIERS_AHEAD = {
     /* +0x82 shl r11, 0x5 */ 0x49, 0xc1, 0xe3, 0x05,
     /* +0x86 movzx r11d, byte ptr [r10 + r11 + 0x11c] */ 0x47, 0x0f, 0xb6, 0x9c, 0x1a, 0x1c, 0x01, 0x00, 0x00,
     /* +0x8f mov rdx, qword ptr [r8 + 8*rdx] */ 0x49, 0x8b, 0x14, 0xd0,
-    /* +0x93 mov rsi, qword ptr [rdx + 0x20] */ 0x48, 0x8b, 0x72, 0x20,
+    /* +0x93 mov rsi, qword ptr [rdx + 0x10] */ 0x48, 0x8b, 0x72, 0x10,
     /* +0x97 prefetcht0 byte ptr [rsi + 0x2f0] */ 0x0f, 0x18, 0x8e, 0xf0, 0x02, 0x00, 0x00,
     /* +0x9e and r11d, 0x42 */ 0x41, 0x83, 0xe3, 0x42,
     /* +0xa2 cmp r11d, 0x2 */ 0x41, 0x83, 0xfb, 0x02,
@@ -869,7 +870,7 @@ inline constexpr std::array<uint8_t, 261> SOLDIERS_AHEAD = {
     /* +0xd1 prefetcht0 byte ptr [rsi + 0x8] */ 0x0f, 0x18, 0x4e, 0x08,
     /* +0xd5 prefetcht0 byte ptr [rsi + 0x11c] */ 0x0f, 0x18, 0x8e, 0x1c, 0x01, 0x00, 0x00,
     /* +0xdc mov rdx, qword ptr [r8 + 8*rdx] */ 0x49, 0x8b, 0x14, 0xd0,
-    /* +0xe0 prefetcht0 byte ptr [rdx + 0x20] */ 0x0f, 0x18, 0x4a, 0x20,
+    /* +0xe0 prefetcht0 byte ptr [rdx + 0x10] */ 0x0f, 0x18, 0x4a, 0x10,
     /* +0xe4 prefetcht0 byte ptr [rdx + 0xf0] */ 0x0f, 0x18, 0x8a, 0xf0, 0x00, 0x00, 0x00,
     /* +0xeb prefetcht0 byte ptr [rdx + 0x110] */ 0x0f, 0x18, 0x8a, 0x10, 0x01, 0x00, 0x00,
     /* +0xf2 prefetcht0 byte ptr [rdx + 0x138] */ 0x0f, 0x18, 0x8a, 0x38, 0x01, 0x00, 0x00,
