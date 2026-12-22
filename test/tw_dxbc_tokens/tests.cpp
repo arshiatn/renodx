@@ -363,6 +363,20 @@ float4 main(float4 position : SV_Position, float s : SINE, float4 b : B) : SV_Ta
         }
       }));
 
+  // Its output signature (28 bytes an element, its stream first): the program is the good one.
+  const size_t outputs_at = program.offsets[dxbc::internal::FindChunk(fast, program, "OSG5")] + 8;
+  const uint32_t output_count = Get(fast, outputs_at);
+  const auto renamed = [&](uint32_t element, size_t field, uint32_t value) {
+    std::vector<uint8_t> code = fast;
+    Put(&code, outputs_at + 8 + (28 * size_t{element}) + field, value);
+    return code != fast && !dxbc::IsFastGeometryShader(code);
+  };
+  row(6, "refused: a signature that gives a part another index", renamed(1, 8, 9));
+  row(6, "refused: a signature that gives a part another register", renamed(1, 20, 11));
+  row(6, "refused: a signature that gives the number register 12", renamed(output_count - 1, 20, 12));
+  row(6, "refused: a signature that calls a written part unwritten", renamed(1, 24, 0x0000FFFFu & Get(fast, outputs_at + 8 + 28 + 24) | 0xFF00u));
+  row(6, "a part never written is named in the output signature all the same", output_count == elements(record_code, "OSGN").size() + 1);
+
   // 7. Every 4 bytes of each kind of shader replaced by values that end, wrap or run on.
   size_t runs = 0;
   size_t taken = 0;

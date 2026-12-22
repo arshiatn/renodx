@@ -984,10 +984,10 @@ inline std::vector<uint8_t> FastGeometryShader(std::span<const uint8_t> vertex_c
   std::vector<uint32_t> output_declarations;
   for (const internal::Element& output : shader.outputs) {
     const uint32_t written = output.mask & ~output.rw_mask & 0xFu;
-    if (written == 0) continue;
     if (output.reg >= NUMBER_REGISTER || (output.system_value != 0 && output.system_value != internal::VALUE_POSITION)) return {};
-    parts[output.reg] |= written;
     outputs.push_back(output);
+    if (written == 0) continue;  // named all the same, never written: a pixel shader's signature may name it without reading it
+    parts[output.reg] |= written;
     inputs.push_back(output);
     inputs.back().rw_mask = static_cast<uint8_t>(written);
     const uint32_t input_operand = VERTEX_INPUT | (written << 4);
@@ -1114,23 +1114,24 @@ inline bool IsFastGeometryShader(std::span<const uint8_t> code) {
   if (copied != declared_in || copied != declared_out || copied[0] != 0xF) return false;
 
   // The signatures say the same: each part in under the same name out, the number alone.
-  if (shader.outputs.size() != shader.inputs.size()) return false;
   PartMasks named_out = {};
-  for (size_t index = 0; index < shader.outputs.size(); ++index) {
-    const internal::Element& input = shader.inputs[index];
-    const internal::Element& output = shader.outputs[index];
+  auto input = shader.inputs.begin();
+  for (const internal::Element& output : shader.outputs) {
     const uint32_t written = output.mask & ~output.rw_mask & 0xFu;
-    if (index + 1 == shader.outputs.size()) {
-      if (input.system_value != internal::VALUE_PRIMITIVE_ID || output.reg != NUMBER_REGISTER || output.system_value != 0 || written != 0x1) return false;
+    if (written == 0 && output.reg < NUMBER_REGISTER) continue;
+    if (input == shader.inputs.end()) return false;
+    if (input->system_value == internal::VALUE_PRIMITIVE_ID) {
+      if (&output != &shader.outputs.back() || output.reg != NUMBER_REGISTER || output.system_value != 0 || written != 0x1) return false;
     } else {
-      if (output.reg >= NUMBER_REGISTER || output.reg != input.reg || output.name != input.name || output.index != input.index || output.mask != input.mask
-          || output.system_value != input.system_value || output.component_type != input.component_type || written != input.rw_mask) {
+      if (output.reg >= NUMBER_REGISTER || output.reg != input->reg || output.name != input->name || output.index != input->index || output.mask != input->mask
+          || output.system_value != input->system_value || output.component_type != input->component_type || written != input->rw_mask) {
         return false;
       }
       named_out[output.reg] |= written;
     }
+    ++input;
   }
-  return named_out == copied;
+  return input == shader.inputs.end() && shader.inputs.back().system_value == internal::VALUE_PRIMITIVE_ID && named_out == copied;
 }
 
 // WH3's velocity (twwarhammer3/object_motion.hpp), for a G-buffer pixel shader that writes none: as the game's own (ps 761079CC,
