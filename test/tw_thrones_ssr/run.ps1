@@ -38,14 +38,22 @@ $testRoot = Join-Path $repairRoot 'test\tw_thrones_ssr'
 $testBuild = Join-Path $(if ($OutDir) { $OutDir } else { Join-Path $repairRoot 'build' }) 'tw_thrones_ssr_test_amd64'
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 $wholeShaders = Join-Path $testBuild 'whole'
+$twattila = Join-Path $repairRoot 'src\games\twattila'
+# -RunOnly takes only a build of the sources as they are now (the exe's, with -Whole also part R's shaders').
+. (Join-Path $PSScriptRoot '..\source_stamp.ps1')
+$stamp = Join-Path $testBuild $(if ($Whole) { 'sources_whole.txt' } else { 'sources.txt' })
+$sources = @($PSCommandPath, (Join-Path $testRoot 'tests.cpp'))
+if ($Whole) {
+  $sources += (Get-ChildItem -Path (Join-Path $twattila 'shaders\*') -Include 'reflections_blur_*.hlsl', 'ssr0[0-5]_*.hlsl').FullName
+}
+if ($RunOnly) { Assert-SourceStamp $stamp $sources } else { Remove-Item -LiteralPath $stamp -ErrorAction SilentlyContinue }
 if ($Whole -and -not $RunOnly) {
   New-Item -ItemType Directory -Force -Path $wholeShaders | Out-Null
-  $twattila = Join-Path $repairRoot 'src\games\twattila'
   function Build-Shader([string]$Name, [string]$Target, [string]$Text) {
     $source = Join-Path $wholeShaders "$Name.hlsl"
     [System.IO.File]::WriteAllText($source, $Text)
-    $shaderArguments = @($source, '/T', $Target, '/I', (Join-Path $twattila 'shaders'), '/D', "__SHADER_TARGET_MAJOR=$($Target[3])",
-                         '/D', '__SHADER_TARGET_MINOR=0', '/DNDEBUG', '/Gec', '/nologo', '/O3', '/Qstrip_reflect', '/E', 'main',
+    $shaderArguments = @($source, '/T', $Target, '/I', $twattila, '/I', (Join-Path $twattila 'shaders'), '/D', "__SHADER_TARGET_MAJOR=$($Target[3])",
+                         '/D', "__SHADER_TARGET_MINOR=$($Target[5])", '/DNDEBUG', '/Gec', '/nologo', '/O3', '/Qstrip_reflect', '/E', 'main',
                          '/Fo', (Join-Path $wholeShaders "$Name.cso"))
     # fxc's warnings go to stderr, which Windows PowerShell would turn into errors here.
     $ErrorActionPreference = 'Continue'
@@ -71,8 +79,29 @@ if ($Whole -and -not $RunOnly) {
       Build-Shader "$name.$variant" 'ps_5_0' $text.Replace($old, $new)
     }
   }
+  # The game's Shader Model 4.1 and 4.0 builds of the two (R1 to R3 and R5): the files, and ssr00's / ssr01's "today" there.
+  foreach ($file in @('ssr02_0x485F33D7.ps_4_1', 'ssr03_0x0AC579F6.ps_4_1', 'ssr04_0x8E734BAA.ps_4_0', 'ssr05_0xC8BD2B2F.ps_4_0')) {
+    $name = $file.Split('_')[0]
+    $text = [System.IO.File]::ReadAllText((Join-Path $twattila "shaders\$file.hlsl")).Replace("`r`n", "`n")
+    Build-Shader $name $file.Split('.')[1] $text
+    $include = '#include "./ssr0([01])_0x[0-9A-F]{8}\.ps_5_0\.hlsl"'
+    if ([regex]::Matches($text, $include).Count -ne 1) { throw "$file does not include ssr00 or ssr01 once" }
+    $source = "ssr0$([regex]::Match($text, $include).Groups[1].Value)"
+    Build-Shader "$name.today" $file.Split('.')[1] ([System.IO.File]::ReadAllText((Join-Path $wholeShaders "$source.today.hlsl")))
+  }
+  $blurInclude = [System.IO.File]::ReadAllText((Join-Path $twattila 'rt_reflection_blur.hlsli')).Replace("`r`n", "`n")
   foreach ($blur in @(@('x', 'x_0xAEA114D4'), @('y', 'y_0xEAF8F13B'), @('y_half', 'y_half_0x81D33CEF'))) {
-    Build-Shader $blur[0] 'ps_4_0' ([System.IO.File]::ReadAllText((Join-Path $twattila "shaders\reflections_blur_$($blur[1]).ps_4_0.hlsl")))
+    $text = [System.IO.File]::ReadAllText((Join-Path $twattila "shaders\reflections_blur_$($blur[1]).ps_4_0.hlsl")).Replace("`r`n", "`n")
+    Build-Shader $blur[0] 'ps_4_0' $text
+    # The pixels without light left in the taps; the rays' light read as if the view filled the texture; the occlusion on it.
+    $faults = @(@('empty', '#include "../rt_reflection_blur.hlsli"', $blurInclude.Replace('return RT_BLUR_LIT;', 'return RT_BLUR_GAME;')),
+                @('share', 'rt_reflection.Load(int3(', 'rt_reflection.Load(int3(2.f * '))
+    if ($blur[0] -eq 'y_half') { $faults += , @('occlusion', "    r3.y = 1.f;`n", '') }
+    foreach ($fault in $faults) {
+      $faulty = $text.Replace($fault[1], $fault[2])
+      if ($faulty -eq $text -or ($fault[0] -eq 'empty' -and $fault[2] -eq $blurInclude)) { throw "Not there: $($blur[0]) $($fault[0])" }
+      Build-Shader "$($blur[0]).$($fault[0])" 'ps_4_0' $faulty
+    }
   }
 }
 if (-not $RunOnly) {
@@ -81,6 +110,7 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 Set-Location -LiteralPath $testBuild
 & $ClangCl --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 "$testRoot\tests.cpp" /Fe:thrones_ssr.exe /link /OPT:REF /OPT:ICF d3d11.lib dxgi.lib d3dcompiler.lib
 if ($LASTEXITCODE -ne 0) { throw 'Thrones SSR test compile failed' }
+Save-SourceStamp $stamp $sources
 }
 if ($CompileOnly) {
   "Built $testBuild\thrones_ssr.exe (-CompileOnly: not run)."
