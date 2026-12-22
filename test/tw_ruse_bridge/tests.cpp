@@ -77,7 +77,7 @@
 //    frame, over the screen), 300 frames at about 60 a second (the D3D9Ex device presenting under it as the game's
 //    does, its back buffer frame-sized): the final post's FP16 target into the shared HUD-less texture at the next draw
 //    (KeepHudless), the frame ready at the present, KeepFrame's HUD-less pass through the proxy's swap chain shader
-//    (HDR10: its PQ code of the post's grey within 2), the inputs Evaluate kept (near 5,000 and far 5e7 from the trace
+//    (HDR10: its PQ code of the post's grey within 2), the inputs Evaluate kept (near 50 m and far 5e5 m from the trace
 //    camera, its forward axis), and the requests the proxy's present makes (frame_generation's OnReshadePresent,
 //    without ReShade's runtime) all answered once the first is, frame generation not failed. The frames DLSS-G shows a
 //    rendered one are printed, not checked: over the old 256 x 144 window it showed 2 in 7 of 11 runs and 1 ("no
@@ -2220,8 +2220,6 @@ int main(int argc, char** argv) {
     // degrees) and after a frame without an evaluation, and on no other; the zoom of FSR and XeSS is this frame's.
     {
       auto& helper = twattila::dlaa_bridge::bridge;
-      const float metres_before = helper.metres_per_unit;
-      helper.metres_per_unit = static_cast<float>(ruse::ray_tracing::HELPER_METRES);
       Matrix last = view_projection;
       const auto frame_resets = [&](const Matrix& current) {
         std::ranges::copy(ToFloat(last), state.camera.begin());
@@ -2268,7 +2266,6 @@ int main(int argc, char** argv) {
                   upscaler.c_str(), still, step, jump, after_jump, turn, after_turn, zoom, gap, after_gap, zoom_sent, 1.5 * p11);
       CHECK(!still && !step && jump && !after_jump && turn && !after_turn && !zoom && gap && !after_gap);
       CHECK(std::abs(zoom_sent - (1.5 * p11)) < 1e-4);
-      helper.metres_per_unit = metres_before;
       std::ranges::copy(VIEW_PROJECTION, state.camera.begin());
       std::ranges::copy(inverse_float, state.camera.begin() + 16);
     }
@@ -2456,7 +2453,8 @@ int main(int argc, char** argv) {
       CHECK(requests >= 298 && presented >= 280 && refused == 0);
       CHECK(!twattila::dlaa_bridge::FrameGenerationFailed());
       CHECK(worst_code <= 2.0);
-      CHECK(std::abs(inputs.near_plane - 5000.0) < 5.0 && std::abs(inputs.far_plane / 5e7 - 1.0) < 0.05);
+      // In metres, as the rays' camera (bridge.hpp HELPER_METRES).
+      CHECK(std::abs(inputs.near_plane - 50.0) < 0.05 && std::abs(inputs.far_plane / 5e5 - 1.0) < 0.05);
       CHECK(forward_error < 1e-3);
       generation::Update({});
       SetWindowPos(devices.window, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);

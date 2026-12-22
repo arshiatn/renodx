@@ -68,11 +68,6 @@
 // light becomes the s14 texel; its reflections (a mirror on the water) the s13 texel.
 namespace ruse::ray_tracing {
 
-// A world unit is a centimetre (the terrain's box 2,621,440 units square and 84,421 high: a 26 km map with 844 m of
-// relief; the haze's eye height capped at 750,000); the helper's scene, rays and ranges are in metres (its scene data
-// drops a vertex past 200 km as garbage, its ray offsets and reaches are metres). Its camera and ranges take world units
-// times this: R.U.S.E.'s centimetres near 2e6 left every captured triangle out (run_rn3_rt_093315: no shadow traced).
-constexpr double HELPER_METRES = 0.01;
 // The rays' ambient range by default, metres: NVIDIA's [NV: RTXPT 1.9.0 SampleUI.h:365 AORadius], as rt_scene.hpp's
 // AMBIENT_RANGE_DEFAULT (that file pulls Attila's shaders in: not included here).
 constexpr float AMBIENT_RANGE_DEFAULT = 50.f;

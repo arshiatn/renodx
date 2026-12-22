@@ -46,6 +46,17 @@
 // Frame generation (twattila/frame_generation.hpp, the helper presents): the final post's target (the back buffer's FP16
 // clone) copied before the first draw after it (the UI's) into a fifth shared texture, the HUD-less image the proxy draws
 // through its swap chain shader at its present; the frame's inputs are the upscaler's.
+namespace ruse {
+
+// A world unit is a centimetre (the terrain's box 2,621,440 units square and 84,421 high: a 26 km map with 844 m of
+// relief; the haze's eye height capped at 750,000); the helper's scene, rays and ranges are in metres (its scene data
+// drops a vertex past 200 km as garbage, its ray offsets and reaches are metres). Its camera and ranges take world units
+// times this: R.U.S.E.'s centimetres near 2e6 left every captured triangle out (run_rn3_rt_093315: no shadow traced). So do
+// the upscalers' and frame generation's cameras: the helper takes one unit for all (dlaa_bridge.h metres_per_unit, left 1).
+constexpr double HELPER_METRES = 0.01;
+
+}  // namespace ruse
+
 namespace ruse::bridge {
 
 using Microsoft::WRL::ComPtr;
@@ -509,7 +520,8 @@ inline void Evaluate(reshade::api::command_list* cmd_list, std::span<const uint8
   context->CopyResource(helper.depth.texture.Get(), state.depth.proxy.Get());
   context->CopyResource(helper.motion.texture.Get(), state.motion.proxy.Get());
   // FSR and XeSS take near, far and the field of view from a row-vector projection: this frame's view-projection (rows
-  // P00 x view.x, P11 x view.y, P22 x view.z + P23, view.z: a unit view) holds them as its rows' lengths.
+  // P00 x view.x, P11 x view.y, P22 x view.z + P23, view.z: a unit view) holds them as its rows' lengths. In metres: P23 is
+  // its one length.
   std::array<double, 16> view_projection = {};
   std::array<double, 3> eye = {};
   const bool camera_known = CurrentCamera(&view_projection, &eye);
@@ -522,7 +534,7 @@ inline void Evaluate(reshade::api::command_list* cmd_list, std::span<const uint8
   view_to_clip[5] = p11;
   view_to_clip[10] = z_scale;
   view_to_clip[11] = 1.f;
-  view_to_clip[14] = z_offset;
+  view_to_clip[14] = static_cast<float>(z_offset * HELPER_METRES);
   // The history starts again on a camera cut's first frame and after frames without an evaluation (menus, loading)
   // [NV: DLSS Programming Guide 310.9.16 3.13], told as Attila's NoteCamera tells it (camera_cut.hpp Test).
   bool cut = false;
@@ -539,7 +551,7 @@ inline void Evaluate(reshade::api::command_list* cmd_list, std::span<const uint8
     const float seconds = std::chrono::duration<float>(now - state.cut_time).count();
     if (state.cut_frame + 1 == state.frame && seconds > 0.f) {
       cut = twattila::camera_cut::Test(state.cut_pose, pose, seconds,
-                                       twattila::camera_cut::MOVE_LIMIT / helper.metres_per_unit, &state.cut_tracker)
+                                       twattila::camera_cut::MOVE_LIMIT / static_cast<float>(HELPER_METRES), &state.cut_tracker)
                 .cut;
     } else {
       cut = true;
@@ -561,19 +573,21 @@ inline void Evaluate(reshade::api::command_list* cmd_list, std::span<const uint8
   if (!evaluated) return;
   // Frame generation's inputs (the helper's row vectors: the registers' transposes, without the jitter): this frame's
   // view-projection and last frame's (c0-c3), the camera's axes from the view-projection's rows (P00 x right, P11 x up,
-  // the w row forward), near and far from the projection's depth (a + b / z: 0 at near, 1 at far).
+  // the w row forward), near and far from the projection's depth (a + b / z: 0 at near, 1 at far), all in metres: the
+  // view-projections take points in them and give clip w, the view depth, in them (one factor over the whole matrix).
   if (twattila::frame_generation::Wanted() && camera_known) {
     auto& inputs = state.generation_inputs;
     inputs = {.width = state.width, .height = state.height, .jitter_x = state.jitter[0], .jitter_y = state.jitter[1], .reset = reset || cut,
               .view_to_clip = view_to_clip};
     for (size_t row = 0; row < 4; ++row) {
       for (size_t column = 0; column < 4; ++column) {
-        inputs.view_projection[(column * 4) + row] = static_cast<float>(view_projection[(row * 4) + column]);
-        inputs.previous_view_projection[(column * 4) + row] = state.camera[(row * 4) + column];
+        const double scale = (column == 3 ? HELPER_METRES : 1.0);
+        inputs.view_projection[(column * 4) + row] = static_cast<float>(view_projection[(row * 4) + column] * scale);
+        inputs.previous_view_projection[(column * 4) + row] = static_cast<float>(state.camera[(row * 4) + column] * scale);
       }
     }
     for (size_t axis = 0; axis < 3; ++axis) {
-      inputs.camera[axis] = static_cast<float>(eye[axis]);
+      inputs.camera[axis] = static_cast<float>(eye[axis] * HELPER_METRES);
     }
     for (const auto [row, slot] : {std::pair{0, 3}, std::pair{1, 6}, std::pair{3, 9}}) {
       const double* values = view_projection.data() + (row * 4);
@@ -582,7 +596,7 @@ inline void Evaluate(reshade::api::command_list* cmd_list, std::span<const uint8
         inputs.camera[slot + axis] = static_cast<float>(values[axis] / row_length);
       }
     }
-    inputs.near_plane = (z_scale != 0.f ? -z_offset / z_scale : 0.f);
+    inputs.near_plane = (z_scale != 0.f ? -view_to_clip[14] / z_scale : 0.f);
     inputs.far_plane = (z_scale != 1.f ? z_scale * inputs.near_plane / (z_scale - 1.f) : 0.f);
     state.generation_frame = state.frame;
   }
