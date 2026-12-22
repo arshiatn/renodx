@@ -2253,6 +2253,10 @@ int wmain(int argc, wchar_t** argv) {
   for (const int mode_key : {1, 2, 0, 7}) {
     DeleteFileW(ini_path.c_str());
     WritePrivateProfileStringW(INI_SECTION, INI_EFFECTS_MODE, std::to_wstring(mode_key).c_str(), ini_path.c_str());
+    if (mode_key == 1) {  // the two test keys beside it, in the case that walks no node
+      WritePrivateProfileStringW(INI_SECTION, INI_EFFECTS_LIMIT, L"3000", ini_path.c_str());
+      WritePrivateProfileStringW(INI_SECTION, INI_EFFECTS_TIMES, L"1", ini_path.c_str());
+    }
     write_game();
     const auto [plugin, result] = init_copy((std::wstring(L"effects_mode_") + std::to_wstring(mode_key)).c_str(), MODULE_NAME, api);
     if (result != 0) {
@@ -2266,6 +2270,9 @@ int wmain(int argc, wchar_t** argv) {
     Expect(plugin.block->core_wanted.load() == (CORE_WANTED_DEFAULT | effect_bits) && Logged(mode_line)
                && Logged("EffectsMode=7 is not 0, 1 or 2 (no change)") == (mode_key == 7),
            "dll: the EffectsMode key sets the two effect bits at init and says the mode");
+    Expect(Logged("parallel effects: Automatic on from 3000, off below 2400 (test key EffectsLimit)") == (mode_key == 1)
+               && Logged("effects times: on (test key EffectsTimes)") == (mode_key == 1),
+           "dll: the test keys EffectsLimit and EffectsTimes are read at init, and silent without them");
     plugin.game_started(&api);
     if (mode_key == 1) continue;  // Automatic reads a node's table: effect_guard_test
     const auto walk_site = reinterpret_cast<EffectWalkFn>(uintptr_t{SITES[LABEL_EFFECT_WALK_ENTRY].address});
