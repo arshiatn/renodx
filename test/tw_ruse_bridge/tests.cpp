@@ -112,6 +112,7 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -134,6 +135,7 @@
 #include "src/games/ruse/bridge.hpp"
 #include "src/games/ruse/ray_tracing.hpp"
 #include "src/games/ruse/shared.h"
+#include "src/utils/vtable.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
 #include "test/tw_ruse_bridge/trace_camera.h"
 
@@ -508,6 +510,16 @@ Output main() {
   return output;
 })";
 
+// SetSamplerState as the add-on hooks it (addon.cpp SetNativeSamplerState).
+using SetSamplerStateFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, DWORD, D3DSAMPLERSTATETYPE, DWORD);
+static SetSamplerStateFn original_set_sampler_state = nullptr;
+static HRESULT STDMETHODCALLTYPE SetNativeSamplerState(IDirect3DDevice9* native, DWORD sampler, D3DSAMPLERSTATETYPE type, DWORD value) {
+  if (type == D3DSAMP_MIPMAPLODBIAS) {
+    value = ruse::bridge::SamplerBias(sampler, value);
+  }
+  return original_set_sampler_state(native, sampler, type, value);
+}
+
 int main(int argc, char** argv) {
   // Unbuffered: a crash keeps every line printed before it (run.ps1 pipes the output: fully buffered otherwise).
   std::setvbuf(stdout, nullptr, _IONBF, 0);
@@ -515,6 +527,8 @@ int main(int argc, char** argv) {
   const std::string upscaler = (argc > 2) ? argv[2] : "dlss";
   // Tests 1 to 5 (the set-up H2 needs) and 7 alone: a short run on a shared GPU ticket (run.ps1 -AntiAliasing).
   const bool anti_aliasing_alone = argc > 3 && std::string(argv[3]) == "aa";
+  // The DLSS Preset of 7: K, M or N (NVIDIA's); else the row's default, L.
+  const char preset = (argc > 4) ? argv[4][0] : 'L';
   Devices devices = MakeDevices();
   auto* host = devices.host.Get();
 
@@ -838,6 +852,60 @@ int main(int argc, char** argv) {
   host->GetVertexShaderConstantF(0, written.data(), 4);
   CHECK(std::memcmp(written.data(), VIEW_PROJECTION.data(), sizeof(written)) == 0 && !state.jitter_written);
   state.render_target_is_frame_sized = false;
+
+  // 5b. The textures' bias with the jitter: the game's own (0, or -0.5 by material, set between the draws too) - 1 on s0 to
+  // s12 with DLSS and FSR, the game's again after the scene's draws; none with XeSS, on s13 to s15 or without the hook.
+  {
+    const auto bias_of = [&](DWORD sampler) {
+      DWORD value = 0;
+      host->GetSamplerState(sampler, D3DSAMP_MIPMAPLODBIAS, &value);
+      return std::bit_cast<float>(value);
+    };
+    const auto game_sets = [&](DWORD sampler, float bias) {
+      host->SetSamplerState(sampler, D3DSAMP_MIPMAPLODBIAS, std::bit_cast<DWORD>(bias));
+    };
+    const auto draw = [&](bool jittered) {
+      state.reset = false;
+      state.render_target_is_frame_sized = jittered;
+      bridge::OnDraw(&command_list);
+    };
+    const uint32_t row_upscaler = state.upscaler;
+    game_sets(3, -0.5f);
+    draw(true);
+    CHECK(bias_of(0) == 0.f && bias_of(3) == -0.5f && !state.samplers_biased);  // no hook
+    draw(false);
+    renodx::utils::vtable::Slot<SetSamplerStateFn> slot = {
+        .object = host, .index = 69u, .original = &original_set_sampler_state, .replacement = &SetNativeSamplerState};
+    renodx::utils::vtable::Install(&slot);
+    state.sampler_hook = true;
+    state.upscaler = twattila::dlaa_bridge::UPSCALER_XESS;
+    draw(true);
+    CHECK(bias_of(0) == 0.f && bias_of(3) == -0.5f);
+    draw(false);
+    for (const uint32_t biased : {twattila::dlaa_bridge::UPSCALER_DLSS, twattila::dlaa_bridge::UPSCALER_FSR}) {
+      state.upscaler = biased;
+      draw(true);
+      CHECK(bias_of(0) == -1.f && bias_of(3) == -1.5f && bias_of(12) == -1.f && bias_of(13) == 0.f && bias_of(15) == 0.f);
+      game_sets(3, 0.f);
+      game_sets(4, -0.5f);
+      game_sets(13, -0.5f);
+      CHECK(bias_of(3) == -1.f && bias_of(4) == -1.5f && bias_of(13) == -0.5f);
+      draw(true);
+      CHECK(bias_of(0) == -1.f && bias_of(3) == -1.f && bias_of(4) == -1.5f);
+      draw(false);
+      CHECK(bias_of(0) == 0.f && bias_of(3) == 0.f && bias_of(4) == -0.5f && bias_of(12) == 0.f && bias_of(13) == -0.5f);
+      game_sets(4, 0.f);
+      CHECK(bias_of(4) == 0.f);
+      game_sets(3, -0.5f);
+      game_sets(13, 0.f);
+    }
+    std::printf("texture bias: s0 %.1f, s3 %.1f after the scene's draws\n", bias_of(0), bias_of(3));
+    game_sets(3, 0.f);
+    renodx::utils::vtable::Uninstall(&slot);
+    state.sampler_hook = false;
+    state.upscaler = row_upscaler;
+    state.reset = true;
+  }
 
   // 6. GT-VBAO without the helper.
   if (!anti_aliasing_alone) {
@@ -1925,6 +1993,13 @@ int main(int argc, char** argv) {
     state.enabled = true;
     state.upscaler = (upscaler == "fsr") ? twattila::dlaa_bridge::UPSCALER_FSR
                                          : ((upscaler == "xess") ? twattila::dlaa_bridge::UPSCALER_XESS : twattila::dlaa_bridge::UPSCALER_DLSS);
+    switch (preset) {
+      case 'K': state.dlss_preset = twattila::upscaler_feed::PRESET_K; break;
+      case 'M': state.dlss_preset = twattila::upscaler_feed::PRESET_M; break;
+      case 'N': state.dlss_preset = twattila::upscaler_feed::PRESET_DEFAULT; break;
+      default:  break;
+    }
+    std::printf("H2 %s: preset %u\n", upscaler.c_str(), state.dlss_preset);
     const ComPtr<IDirect3DTexture9> scene = MakeTarget(host, D3DFMT_A2R10G10B10);
     REQUIRE(scene != nullptr);
     const ComPtr<IDirect3DSurface9> scene_surface = Level(scene.Get());
@@ -1980,6 +2055,62 @@ int main(int argc, char** argv) {
                 GetTickCount64() - started, evaluated, missed, state.ready ? 1 : 0, state.failed ? 1 : 0, twattila::dlaa_bridge::bridge.status.c_str());
     CHECK(evaluated == 24 && missed == 0);
     const std::vector<uint8_t> result = ReadHost(host, scene_surface.Get(), 4);
+    // 7b. The history starts again (the request's reset) on the first frame of a camera cut (the eye 40 m on, or turned by 60
+    // degrees) and after a frame without an evaluation, and on no other; the zoom of FSR and XeSS is this frame's.
+    {
+      auto& helper = twattila::dlaa_bridge::bridge;
+      const float metres_before = helper.metres_per_unit;
+      helper.metres_per_unit = static_cast<float>(ruse::ray_tracing::HELPER_METRES);
+      Matrix last = view_projection;
+      const auto frame_resets = [&](const Matrix& current) {
+        std::ranges::copy(ToFloat(last), state.camera.begin());
+        std::ranges::copy(ToFloat(Inverse(current)), state.camera.begin() + 16);
+        last = current;
+        bridge::OnPresent(host);
+        draw_frame(true);
+        host->BeginScene();
+        bridge::Evaluate(&command_list, __bridge_quad, __bridge_prepare, __bridge_writeback);
+        host->EndScene();
+        return helper.shared->reset != 0;
+      };
+      // The camera moved along x, turned about the vertical through its eye, or zoomed (rows 0 and 1).
+      const auto moved = [&](double x) { return Multiply(view_projection, {1, 0, 0, -x, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}); };
+      const auto turned = [&](double degrees) {
+        const double c = std::cos(degrees * 3.14159265358979 / 180);
+        const double s = std::sin(degrees * 3.14159265358979 / 180);
+        std::array<double, 3> eye = {};
+        std::array<double, 16> ignored = {};
+        std::ranges::copy(inverse_float, state.camera.begin() + 16);
+        REQUIRE(bridge::CurrentCamera(&ignored, &eye));
+        const Matrix about = {c, -s, 0, eye[0] - (c * eye[0]) + (s * eye[1]), s, c, 0, eye[1] - (s * eye[0]) - (c * eye[1]), 0, 0, 1, 0, 0, 0, 0, 1};
+        return Multiply(view_projection, about);
+      };
+      const auto zoomed = [&](double factor) {
+        Matrix result = view_projection;
+        for (int column = 0; column < 8; ++column) result[column] *= factor;
+        return result;
+      };
+      const bool still = frame_resets(view_projection);
+      const bool step = frame_resets(moved(100));  // 1 m
+      const bool jump = frame_resets(moved(4100));  // 40 m on
+      const bool after_jump = frame_resets(moved(4100));
+      const bool turn = frame_resets(turned(60));
+      const bool after_turn = frame_resets(turned(60));
+      const bool zoom = frame_resets(zoomed(1.5));
+      const float zoom_sent = helper.shared->view_to_clip[5];
+      bridge::OnPresent(host);  // a frame without an evaluation
+      const bool gap = frame_resets(zoomed(1.5));
+      const bool after_gap = frame_resets(zoomed(1.5));
+      const double p11 = std::sqrt((view_projection[4] * view_projection[4]) + (view_projection[5] * view_projection[5])
+                                   + (view_projection[6] * view_projection[6]));
+      std::printf("H2 %s: resets still %d step %d jump %d then %d turn %d then %d zoom %d gap %d then %d; the zoom sent %.4f of %.4f\n",
+                  upscaler.c_str(), still, step, jump, after_jump, turn, after_turn, zoom, gap, after_gap, zoom_sent, 1.5 * p11);
+      CHECK(!still && !step && jump && !after_jump && turn && !after_turn && !zoom && gap && !after_gap);
+      CHECK(std::abs(zoom_sent - (1.5 * p11)) < 1e-4);
+      helper.metres_per_unit = metres_before;
+      std::ranges::copy(VIEW_PROJECTION, state.camera.begin());
+      std::ranges::copy(inverse_float, state.camera.begin() + 16);
+    }
     const auto red = [](const std::vector<uint8_t>& pixels, int x, int y) {
       uint32_t pixel = 0;
       std::memcpy(&pixel, pixels.data() + ((static_cast<size_t>(y) * WIDTH + x) * 4), 4);

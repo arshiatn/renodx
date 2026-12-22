@@ -433,16 +433,19 @@ using D3D9PresentExFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9Ex*, const R
 using D3D9SwapchainPresentFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DSwapChain9*, const RECT*, const RECT*, HWND, const RGNDATA*, DWORD);
 using DXGIPresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
 using D3D9DrawIndexedFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, D3DPRIMITIVETYPE, INT, UINT, UINT, UINT, UINT);
+using D3D9SetSamplerStateFn = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, DWORD, D3DSAMPLERSTATETYPE, DWORD);
 D3D9PresentFn original_present = nullptr;
 D3D9PresentExFn original_present_ex = nullptr;
 D3D9SwapchainPresentFn original_swapchain_present = nullptr;
 DXGIPresentFn original_proxy_present = nullptr;
 D3D9DrawIndexedFn original_draw_indexed = nullptr;
+D3D9SetSamplerStateFn original_set_sampler_state = nullptr;
 renodx::utils::vtable::Slot<D3D9PresentFn> present_slot;
 renodx::utils::vtable::Slot<D3D9PresentExFn> present_ex_slot;
 renodx::utils::vtable::Slot<D3D9SwapchainPresentFn> swapchain_present_slot;
 renodx::utils::vtable::Slot<DXGIPresentFn> proxy_present_slot;
 renodx::utils::vtable::Slot<D3D9DrawIndexedFn> gui_draw_slot;
+renodx::utils::vtable::Slot<D3D9SetSamplerStateFn> sampler_state_slot;
 IDirect3DDevice9* hooked_device = nullptr;
 IDirect3DDevice9Ex* hooked_device_ex = nullptr;
 IDirect3DSwapChain9* hooked_swapchain = nullptr;
@@ -505,6 +508,14 @@ HRESULT STDMETHODCALLTYPE DrawNativeIndexed(
   return original_draw_indexed(native, type, vertex_offset, first_vertex, vertex_count, first_index, primitive_count);
 }
 
+// The upscaler's texture bias over the game's own (bridge.hpp SamplerBias), which it sets by material between the draws.
+HRESULT STDMETHODCALLTYPE SetNativeSamplerState(IDirect3DDevice9* native, DWORD sampler, D3DSAMPLERSTATETYPE type, DWORD value) {
+  if (type == D3DSAMP_MIPMAPLODBIAS && native == hooked_device) {
+    value = ruse::bridge::SamplerBias(sampler, value);
+  }
+  return original_set_sampler_state(native, sampler, type, value);
+}
+
 HRESULT STDMETHODCALLTYPE PresentHost(
     IDirect3DDevice9* native, const RECT* source, const RECT* dest, HWND window, const RGNDATA* dirty) {
   if (native == hooked_device && ConsumeHostPresentSkip()) return D3D_OK;
@@ -556,6 +567,11 @@ void UninstallPresentHooks() {
     }
   };
   uninstall(&proxy_present_slot);
+  if (sampler_state_slot.installed_address != nullptr) {
+    ruse::bridge::BiasSamplers(hooked_device, false);
+  }
+  uninstall(&sampler_state_slot);
+  ruse::bridge::state.sampler_hook = sampler_state_slot.installed_address != nullptr;
   uninstall(&gui_draw_slot);
   uninstall(&swapchain_present_slot);
   uninstall(&present_ex_slot);
@@ -564,6 +580,7 @@ void UninstallPresentHooks() {
       && present_ex_slot.installed_address == nullptr
       && swapchain_present_slot.installed_address == nullptr
       && proxy_present_slot.installed_address == nullptr
+      && sampler_state_slot.installed_address == nullptr
       && gui_draw_slot.installed_address == nullptr) {
     hooked_device = nullptr;
     hooked_device_ex = nullptr;
@@ -813,6 +830,21 @@ void OnPresentFrame(
       } catch (const std::exception& error) {
         // Keep the established Present guard if the optional GUI test hook fails.
         reshade::log::message(reshade::log::level::warning, error.what());
+      }
+      if (ruse::bridge::state.enabled) {
+        sampler_state_slot = {
+            .object = hooked_device,
+            .index = 69u,
+            .original = &original_set_sampler_state,
+            .replacement = &SetNativeSamplerState,
+        };
+        try {
+          renodx::utils::vtable::Install(&sampler_state_slot);
+          ruse::bridge::state.sampler_hook = true;
+        } catch (const std::exception& error) {
+          reshade::log::message(reshade::log::level::warning,
+                                (std::string("[R.U.S.E.] Anti-aliasing: the textures keep the game's sharpness (") + error.what() + ")").c_str());
+        }
       }
     } catch (const std::exception& error) {
       reshade::log::message(reshade::log::level::warning, error.what());
@@ -1420,6 +1452,29 @@ void ConfigureAddon() {
     };
     renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, setting);
     settings.push_back(setting);
+    auto* dlss_preset = new renodx::utils::settings::Setting{
+        .key = "RuseDlssPreset",
+        .value_type = renodx::utils::settings::SettingValueType::INTEGER,
+        .default_value = 2.f,
+        .label = "DLSS Preset",
+        .section = AA_SECTION,
+        .tooltip = "NVIDIA's models: K the first transformer, M the second, L the sharpest (default).\n"
+                   "NVIDIA's: its own choice for DLAA (K).",
+        .labels = {"K", "M", "L", "NVIDIA's"},
+        .is_global = true,
+        .is_enabled = [] {
+          return ruse::bridge::state.enabled && ruse::bridge::state.upscaler == twattila::dlaa_bridge::UPSCALER_DLSS;
+        },
+        .is_visible = [] { return twattila::dlaa_bridge::OnNvidia(); },
+    };
+    const auto take_preset = [](float value) {
+      ruse::bridge::state.dlss_preset = std::array<uint32_t, 4>{
+          twattila::upscaler_feed::PRESET_K, twattila::upscaler_feed::PRESET_M, twattila::upscaler_feed::PRESET_L,
+          twattila::upscaler_feed::PRESET_DEFAULT}[std::clamp(static_cast<int>(value), 0, 3)];
+    };
+    dlss_preset->on_change_value = [take_preset](float, float value) { take_preset(value); };
+    renodx::utils::settings::LoadSetting(renodx::utils::settings::global_name, dlss_preset);
+    take_preset(dlss_preset->GetValue());
     // Off NVIDIA's GPUs the list without DLAA (Attila's): the slider's places past Game's are one lower than the values.
     settings.push_back(new renodx::utils::settings::Setting{
         .value_type = renodx::utils::settings::SettingValueType::CUSTOM,
@@ -1439,6 +1494,7 @@ void ConfigureAddon() {
         },
         .is_visible = [] { return !twattila::dlaa_bridge::OnNvidia(); },
     });
+    settings.push_back(dlss_preset);
     // The game's MSAA off under ours (Option.ini MainRTAA: RUSE.exe's anti-aliasing list at rva 0x1083AFC pairs 1, 2, 4,
     // 8, 8.5, 16, 16.5 with "1x", "2x", "4x", "8x CSAA", "8x MSAA", "16x CSAA", "16x MSAA"), for the game's next start
     // (it reads the file before its device); its value back with Game's.

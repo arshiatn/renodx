@@ -14,6 +14,8 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -28,8 +30,10 @@
 
 #include "../../utils/device_proxy.hpp"
 #include "../../utils/gpu_fence.hpp"
+#include "../twattila/camera_cut.hpp"
 #include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/frame_generation.hpp"
+#include "../twattila/upscaler_feed.hpp"
 
 // R.U.S.E.'s D3D9 bridge (tools/nontw/ruse/plan.md 10b W2, W3, D2-D5): DLAA, FSR or XeSS (native) through the TW helper
 // on the DX11 proxy's device. The game's D3D9Ex device (the swap chain mod's upgrade) and the proxy share four textures
@@ -75,9 +79,13 @@ struct PassTiming {
   bool answered = false;
 };
 
+// The scene draws' samplers that take the texture bias (OnDraw): all but s13 to s15, the add-on's own texels.
+constexpr DWORD BIASED_SAMPLERS = 13;
+
 struct State {
   bool enabled = false;  // the Anti-Aliasing row (restart)
   uint32_t upscaler = twattila::dlaa_bridge::UPSCALER_DLSS;
+  uint32_t dlss_preset = twattila::upscaler_feed::PRESET_L;  // the DLSS Preset row (live)
   bool gpu_sync = false;  // the GPU Sync row (restart): gpu_fence's attached before the game's device
   bool ray_tracing = false;  // the helper started with its ray tracing (ray_tracing.hpp's row, restart)
   bool guides = false;  // with the helper's guides (ray_tracing.hpp's traced bounce or reflections, restart)
@@ -89,7 +97,17 @@ struct State {
   bool ready = false;
   bool scene_closed = false;  // from the bloom to the present: no scene draws (the final post's and the UI's)
   bool jitter_written = false;
+  // The game's own bias of each sampler while the scene draws are jittered (SamplerBias), and whether they are biased now.
+  // `sampler_hook`: SetSamplerState comes through SamplerBias (addon.cpp); without it no bias.
+  std::array<DWORD, BIASED_SAMPLERS> game_sampler_bias = {};
+  bool samplers_biased = false;
+  bool sampler_hook = false;
   bool reset = true;
+  // The last evaluated frame's camera, for the cut test (Evaluate).
+  twattila::camera_cut::Pose cut_pose;
+  twattila::camera_cut::Tracker cut_tracker;
+  std::chrono::steady_clock::time_point cut_time;
+  uint32_t cut_frame = UINT32_MAX;
   uint32_t changes_logged = 0;  // the result's comings and goings logged this start (a few: never a line a frame)
   uint32_t frame = 0;
   uint32_t depth_frame = UINT32_MAX;  // the frame whose main depth `depth` holds (Evaluate's prepare pass)
@@ -487,20 +505,52 @@ inline void Evaluate(reshade::api::command_list* cmd_list, std::span<const uint8
   context->CopyResource(helper.color.texture.Get(), state.color.proxy.Get());
   context->CopyResource(helper.depth.texture.Get(), state.depth.proxy.Get());
   context->CopyResource(helper.motion.texture.Get(), state.motion.proxy.Get());
-  // FSR and XeSS take near, far and the field of view from a row-vector projection: the camera pass's view-projection
-  // (rows P00 x view.x, P11 x view.y, P22 x view.z + P23, view.z: a unit view) holds them as its rows' lengths.
-  std::array<double, 16> previous_view_projection = {};
-  std::ranges::copy(std::span(state.camera).first<16>(), previous_view_projection.begin());
-  const auto [p00, p11, z_scale, z_offset] = ProjectionTerms(previous_view_projection);
+  // FSR and XeSS take near, far and the field of view from a row-vector projection: this frame's view-projection (rows
+  // P00 x view.x, P11 x view.y, P22 x view.z + P23, view.z: a unit view) holds them as its rows' lengths.
+  std::array<double, 16> view_projection = {};
+  std::array<double, 3> eye = {};
+  const bool camera_known = CurrentCamera(&view_projection, &eye);
+  if (!camera_known) {
+    std::ranges::copy(std::span(state.camera).first<16>(), view_projection.begin());  // last frame's
+  }
+  const auto [p00, p11, z_scale, z_offset] = ProjectionTerms(view_projection);
   std::array<float, 16> view_to_clip = {};
   view_to_clip[0] = p00;
   view_to_clip[5] = p11;
   view_to_clip[10] = z_scale;
   view_to_clip[11] = 1.f;
   view_to_clip[14] = z_offset;
+  // The history starts again on a camera cut's first frame and after frames without an evaluation (menus, loading)
+  // [NV: DLSS Programming Guide 310.9.16 3.13], told as Attila's NoteCamera tells it (camera_cut.hpp Test).
+  bool cut = false;
+  if (camera_known) {
+    twattila::camera_cut::Pose pose;
+    for (size_t axis = 0; axis < 3; ++axis) {
+      pose.position[axis] = static_cast<float>(eye[axis]);
+      // The view-projection's rows: P00 x right, P11 x up, the w row forward.
+      pose.axes[0][axis] = static_cast<float>(view_projection[axis]);
+      pose.axes[1][axis] = static_cast<float>(view_projection[4 + axis]);
+      pose.axes[2][axis] = static_cast<float>(view_projection[12 + axis]);
+    }
+    const auto now = std::chrono::steady_clock::now();
+    const float seconds = std::chrono::duration<float>(now - state.cut_time).count();
+    if (state.cut_frame + 1 == state.frame && seconds > 0.f) {
+      cut = twattila::camera_cut::Test(state.cut_pose, pose, seconds,
+                                       twattila::camera_cut::MOVE_LIMIT / helper.metres_per_unit, &state.cut_tracker)
+                .cut;
+    } else {
+      cut = true;
+      state.cut_tracker = {};
+    }
+    state.cut_pose = pose;
+    state.cut_time = now;
+    state.cut_frame = state.frame;
+  }
   const bool reset = state.reset;
+  // The colour is linear light for every preset (bridge_prepare), as NVIDIA asks before the tone mapper: upscaler_feed.hpp's
+  // SCENE_LINEAR rule.
   const bool evaluated = twattila::dlaa_bridge::Evaluate(context.Get(), state.width, state.height, state.jitter[0], state.jitter[1],
-                                                         reset, 0u, nullptr, &view_to_clip);
+                                                         reset || cut, state.dlss_preset, nullptr, &view_to_clip);
   if (evaluated == reset) {
     log_change(evaluated ? "applied (its result written back into the scene)" : "gave no result: the game's picture until one comes");
   }
@@ -509,11 +559,9 @@ inline void Evaluate(reshade::api::command_list* cmd_list, std::span<const uint8
   // Frame generation's inputs (the helper's row vectors: the registers' transposes, without the jitter): this frame's
   // view-projection and last frame's (c0-c3), the camera's axes from the view-projection's rows (P00 x right, P11 x up,
   // the w row forward), near and far from the projection's depth (a + b / z: 0 at near, 1 at far).
-  std::array<double, 16> view_projection = {};
-  std::array<double, 3> eye = {};
-  if (twattila::frame_generation::Wanted() && CurrentCamera(&view_projection, &eye)) {
+  if (twattila::frame_generation::Wanted() && camera_known) {
     auto& inputs = state.generation_inputs;
-    inputs = {.width = state.width, .height = state.height, .jitter_x = state.jitter[0], .jitter_y = state.jitter[1], .reset = reset,
+    inputs = {.width = state.width, .height = state.height, .jitter_x = state.jitter[0], .jitter_y = state.jitter[1], .reset = reset || cut,
               .view_to_clip = view_to_clip};
     for (size_t row = 0; row < 4; ++row) {
       for (size_t column = 0; column < 4; ++column) {
@@ -575,6 +623,31 @@ inline std::array<float, 2> DrawnJitter() {
   return (state.jittered_frame == state.frame) ? state.jitter : std::array<float, 2>{};
 }
 
+// Textures sharper while the scene draws are jittered, for the upscaler to find the detail: the game's own bias (0 or
+// -0.5 by material) - 1 with DLSS [NV: DLSS Programming Guide 310.9.16 3.5: NativeBias + log2(Render / Display) - 1] and
+// FSR [REF: FidelityFX SDK 2.4.0 super-resolution-upscaler.md, the same form]; XeSS asks for log2(Render / Display)
+// alone: none at native resolution.
+inline DWORD SamplerBias(DWORD sampler, DWORD game_bias) {
+  if (!state.samplers_biased || sampler >= BIASED_SAMPLERS) return game_bias;
+  state.game_sampler_bias[sampler] = game_bias;
+  return std::bit_cast<DWORD>(std::bit_cast<float>(game_bias) - 1.f);
+}
+
+// The jitter coming or going: every sampler's bias with it.
+inline void BiasSamplers(IDirect3DDevice9* host, bool biased) {
+  if (biased == state.samplers_biased || (biased && (!state.sampler_hook || state.upscaler == twattila::dlaa_bridge::UPSCALER_XESS))) return;
+  if (biased) {
+    for (DWORD sampler = 0; sampler < BIASED_SAMPLERS; ++sampler) {
+      if (FAILED(host->GetSamplerState(sampler, D3DSAMP_MIPMAPLODBIAS, &state.game_sampler_bias[sampler]))) return;
+    }
+  }
+  state.samplers_biased = biased;
+  // These calls come through SamplerBias too: the game's values in, the biased ones out while `biased`.
+  for (DWORD sampler = 0; sampler < BIASED_SAMPLERS; ++sampler) {
+    host->SetSamplerState(sampler, D3DSAMP_MIPMAPLODBIAS, state.game_sampler_bias[sampler]);
+  }
+}
+
 // D3: the scene draws' camera (c0-c3, row-major MVP: clip_i = row_i . position) moved by the jitter: rows 0 and 1 +=
 // offset x row 3 (clip.xy += offset x clip.w), the game's values back on every other draw. None after a reset (no
 // result yet, or the helper lost): the game's picture is shown then.
@@ -594,10 +667,12 @@ inline void OnDraw(reshade::api::command_list* cmd_list) {
       jittered[4 + column] += offset_y * state.vertex_camera[12 + column];
     }
     host->SetVertexShaderConstantF(0, jittered.data(), 4);
+    BiasSamplers(host, true);
     state.jitter_written = true;
     state.jittered_frame = state.frame;
   } else if (state.jitter_written) {
     host->SetVertexShaderConstantF(0, state.vertex_camera.data(), 4);
+    BiasSamplers(host, false);
     state.jitter_written = false;
   }
 }
@@ -657,6 +732,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   } else {
     state.intz_depths.clear();
     state.game_samples = 0;
+    state.samplers_biased = false;
   }
 }
 
