@@ -106,8 +106,8 @@ $mutants = @(
      Edit = '&& (sliders->ambient_quarter != 2.f || tw_unified_mutant == 41) && ' },
   @{ N = 42; Gate = 11; File = 'rt_scene.hpp'; What = 'NVIDIA Reach clickable with Faster AO'; Anchor = 'sliders->faster_ao == 0.f'
      Edit = '(sliders->faster_ao == 0.f || tw_unified_mutant == 42)' },
-  @{ N = 43; Gate = 12; File = 'rt_core.hpp'; What = 'the samples shared under Ray Reconstruction'; Anchor = '(shares ? dlaa_bridge::RT_PATH_REUSE : 0u)'
-     Edit = '((shares || tw_unified_mutant == 43) ? dlaa_bridge::RT_PATH_REUSE : 0u)' },
+  @{ N = 53; Gate = 12; File = 'rt_core.hpp'; What = 'the samples shared under Ray Reconstruction'; Anchor = '(shares ? dlaa_bridge::RT_PATH_REUSE : 0u)'
+     Edit = '((shares || tw_unified_mutant == 53) ? dlaa_bridge::RT_PATH_REUSE : 0u)' },
   @{ N = 44; Gate = 12; File = 'rt_core.hpp'; What = 'nothing shared without Ray Reconstruction'
      Anchor = 'return !reconstructed || unified || settings.lights_in_bounce || settings.light_ratio || (settings.reflections && settings.reflection_reuse);'
      Edit = 'return (!reconstructed && tw_unified_mutant != 44) || (unified && tw_unified_mutant != 45) || (settings.lights_in_bounce && tw_unified_mutant != 46) || (settings.light_ratio && tw_unified_mutant != 47) || ((settings.reflections || tw_unified_mutant == 49) && settings.reflection_reuse && tw_unified_mutant != 48);' },
@@ -126,8 +126,10 @@ $mutants = @(
      Edit = '((shares || tw_unified_mutant == 50) && runtime.settings.reuse_balanced != 2)' },
   @{ N = 51; Gate = 12; File = 'rt_core.hpp'; What = 'a set''s first frame shares'; Anchor = 'SharesSamples(runtime.settings, ReconstructionExpected(runtime.settings),'
      Edit = 'SharesSamples(runtime.settings, (tw_unified_mutant == 51 ? dlaa_bridge::bridge.reconstructing : ReconstructionExpected(runtime.settings)),' },
-  @{ N = 52; Gate = 9; File = 'rt_scene.hpp'; What = 'the sharing''s rows clickable under Ray Reconstruction'; Anchor = 'SharesSamples(asked, asked.ray_reconstruction, asked.unified)'
-     Edit = 'SharesSamples(asked, asked.ray_reconstruction && tw_unified_mutant != 52, asked.unified)' }
+  @{ N = 52; Gate = 9; File = 'rt_scene.hpp'; What = 'the sharing''s rows clickable under Ray Reconstruction'; Anchor = 'SharesSamples(asked, asked.ray_reconstruction && !dlaa_bridge::bridge.rr_refused, asked.unified)'
+     Edit = 'SharesSamples(asked, asked.ray_reconstruction && !dlaa_bridge::bridge.rr_refused && tw_unified_mutant != 52, asked.unified)' },
+  @{ N = 54; Gate = 12; File = 'dlaa_bridge.hpp'; What = 'a missed evaluation leaves its answer standing'; Anchor = 'bridge.reconstruction_answered = evaluated;'
+     Edit = 'bridge.reconstruction_answered = (tw_unified_mutant == 54 && bridge.reconstruction_answered) || evaluated;' }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {

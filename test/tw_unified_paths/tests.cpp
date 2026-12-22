@@ -639,6 +639,13 @@ static bool Sharing(Scene* scene) {
   bridge_api::bridge.reconstruction_answered = true;
   scene->settings.ray_reconstruction = true;
   EXPECT((first & (REUSE | RECONSTRUCTED)) == 0u && (first_without & (REUSE | RECONSTRUCTED)) == REUSE);
+  // Answered, then an evaluation without an answer: the choice stands for it again.
+  bridge_api::bridge.failed = true;
+  const bool missed = !bridge_api::Evaluate(scene->context.Get(), WIDTH, HEIGHT, 0.f, 0.f, false, 0);
+  bridge_api::bridge.failed = false;
+  const uint32_t after_missed = word(false);
+  bridge_api::bridge.reconstruction_answered = true;
+  EXPECT(missed && (after_missed & (REUSE | RECONSTRUCTED)) == 0u);
   // The rows that read the shared samples.
   for (bool core::Settings::* const row : {&core::Settings::lights_in_bounce, &core::Settings::light_ratio, &core::Settings::reflection_reuse}) {
     scene->settings.reflections = true;

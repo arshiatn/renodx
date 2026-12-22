@@ -2571,7 +2571,7 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
   const auto samples_shared = [sliders, aa] {
     if (!feature_settings::Upscaling(*aa) || sliders->light_bounce != 2.f) return false;
     const Settings asked = SettingsOf(*sliders, *aa, 1.f);
-    return internal::SharesSamples(asked, asked.ray_reconstruction, asked.unified);
+    return internal::SharesSamples(asked, asked.ray_reconstruction && !dlaa_bridge::bridge.rr_refused, asked.unified);
   };
   // Turned on: the Light Bounce (Lighting) on with them when it was off (they trace its light: without it they did
   // nothing, ATN 2026-10-28).

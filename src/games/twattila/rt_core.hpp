@@ -90,15 +90,15 @@ struct LocalLight {
   uint8_t falloff = dlaa_bridge::RT_LIGHT_SMOOTH;
 };
 
-// The Light Bounce Rays rows' tooltip and the Rays a Pixel Global Illumination rows' (rt_scene.hpp's and Shogun 2's): path
-// tracing's ReSTIR GI traces one path a texel whatever they ask (dlaa_helper rt_d3d12.hpp PathConstants' samples, RTXPT's
-// rule), so the rays only count for the ray-traced Light Bounce.
+// The Light Bounce Rays rows' tooltip and the Rays a Pixel Global Illumination rows' (rt_scene.hpp's and Shogun 2's): with its samples
+// shared (no Ray Reconstruction) path tracing takes one path a texel whatever they ask; under Ray Reconstruction nothing is shared and
+// they count (dlaa_helper rt_d3d12.hpp PathConstants' samples [NV: RTXPT Rtxpt\SampleUI.h:164 ActualSamplesPerPixel]).
 constexpr const char* LIGHT_BOUNCE_RAYS_TOOLTIP =
     "More rays: less noise. Heavier.\n"
-    "Only with path tracing off: path tracing's ReSTIR GI always traces one ray (NVIDIA's way).";
+    "With path tracing they count while Ray Reconstruction is on: else it traces one ray and shares it (NVIDIA's way).";
 constexpr const char* RAYS_A_PIXEL_GI_TOOLTIP =
-    "Ray-traced Global Illumination takes the extra rays (up to 16 a pixel).\n"
-    "Path tracing keeps one ray (NVIDIA's way). The heaviest.";
+    "Global Illumination takes the extra rays (up to 16 a pixel). The heaviest.\n"
+    "Path tracing without Ray Reconstruction keeps one ray (NVIDIA's way).";
 
 struct Settings {
   bool sun_shadows = false;
@@ -1742,6 +1742,9 @@ inline bool UnifiedAsked() {
 // `reconstructed`: Ray Reconstruction denoises it; it then takes every pixel's own paths alone, as RTXPT [NV: RTXPT 1.9.0
 // Rtxpt\SampleUI.h:163, :345 DisableReSTIRsWithDLSSRR, on by default], for less noise after it and more of the light in big
 // battles (R-2614). ReSTIR PT brings its own reuse, and the Experimental rows that read the shared samples keep them.
+// Not RTXPT whole yet: its firefly filter is missing (on there, threshold 0.10: SampleUI.h:272-273, PathTracerHelpers.hlsli:187-205;
+// R-2780), it traces three quarters of the pixels then (SampleUI.h:165, :231; ours all) and draws its directions from low-discrepancy
+// numbers (SampleUI.h:241; ours are white, R-1819).
 inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {
   return !reconstructed || unified || settings.lights_in_bounce || settings.light_ratio || (settings.reflections && settings.reflection_reuse);
 }

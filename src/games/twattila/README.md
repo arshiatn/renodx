@@ -75,7 +75,8 @@
 
 - Changed: with **Ray Reconstruction**, Path Tracing's bounce light no longer shares samples between pixels and frames, as in
   NVIDIA's own path tracer (RTXPT): less noise, more of its light in big battles, less graphics memory. The ReSTIR rows
-  are greyed then. Everything below is for the other denoisers.
+  are greyed then. Rays and Rays a Pixel now count for path tracing with Ray Reconstruction: heavier where you raised them.
+  Everything below is for the other denoisers.
 - Fixed: Path Tracing's bounce light was too dark where most of it comes from a few bright places. Bright spots are now
   held back only in the picture, as RTX Remix does it; before, their light was lost for good.
 - Changed: **Balanced ReSTIR Light** is Ray Traced by default, with Reset and with **RT/PT**, as RTX Remix at its High and
