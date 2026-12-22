@@ -6928,10 +6928,13 @@ class RtScene12 {
         if (gi_rtxdi) {
           constants.flags &= ~PATH_SKY_APART;  // the sky's samples are in the reservoirs [REF RTXPT PathTracer.hlsli:256-266]
         }
-        // The two forms keep different histories: none after a frame of the other.
-        if (gi_rtxdi != (gi_frame_ != UINT32_MAX && gi_frame_ + 1 == frame) || (gi_rtxdi && (gi_off & 1u) != 0)) {
+        // The two forms keep different histories: none after a frame of the other, nor across Path-Traced Ambient's switch (the sky's
+        // samples kept from before it would fail the final ray, a darker bounce for up to their age limit).
+        const bool gi_ambient = (constants.flags & PATH_AMBIENT) != 0;
+        if (gi_rtxdi != (gi_frame_ != UINT32_MAX && gi_frame_ + 1 == frame) || (gi_rtxdi && ((gi_off & 1u) != 0 || gi_ambient != gi_ambient_))) {
           constants.flags &= ~PATH_REUSE_HISTORY;
         }
+        gi_ambient_ = gi_ambient;
         const uint32_t gi_mode = (gi_rtxdi ? (gi_raytraced ? 2u : 1u) : 0u);
         if (path_traced && gi_mode != gi_logged_) {
           gi_logged_ = gi_mode;
@@ -17906,6 +17909,7 @@ class RtScene12 {
   uint32_t gi_logged_ = 0;                  // how it ran at the last log line (GI_MODES)
   uint32_t gi_used_ = 0;
   uint32_t gi_frame_ = UINT32_MAX;
+  bool gi_ambient_ = false;  // the last paths' PATH_AMBIENT
 #if defined(RENODX_PATH_PROBE)
   ComPtr<ID3D12PipelineState> path_probe_pipeline_;  // RENODX_TW_PATH_PROBE's (tests)
 #if defined(RENODX_PATH_PROBE_UNIFIED)
