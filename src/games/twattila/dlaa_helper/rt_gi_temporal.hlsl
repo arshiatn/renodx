@@ -10,7 +10,6 @@
 // Remix's (rt_gi_final.hlsl). This software contains source code provided by NVIDIA Corporation.
 // Build (build.ps1): dxc -T cs_6_5 -I <RTXDI>\Include -Fh rt_gi_temporal.h -Vn RT_GI_TEMPORAL (no ray: no micromap twin); -D GI_BIAS_RAYTRACED
 // -Vn RT_GI_TEMPORAL_RAYTRACED, with -T cs_6_9 -D OPACITY_MICROMAPS -Vn RT_GI_TEMPORAL_RAYTRACED_OMM.
-#define GI_TEMPORAL
 #include "./rt_gi_bridge.hlsli"
 #include "Rtxdi/GI/TemporalResampling.hlsli"
 #define RTXDI_ENABLE_BOILING_FILTER

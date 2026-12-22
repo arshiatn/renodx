@@ -1076,7 +1076,7 @@ int main(int argc, char** argv) {
     };
     // A merge's weight is a sample's light x albedo x cosine x W, W a cosine ray's (pi / cosine): the cosine of the target alone
     // cancels it. The green light on the red surface: the albedo's floor of 0.01.
-    // Without the boiling filter: it takes the few green ones, whose W is large.
+    // The bounce's own reservoirs, without the boiling filter: it takes the few green ones, whose W is large.
     const float slant = std::sqrt(0.75f);
     const std::array<Pair, 2> pairs = {{{"even light, at a cosine of 0.5 and at 1", {128, 128, 128, 255}, {.sample = Sample::Given, .history = false, .direction = {slant, 0.5f, 0.f}, .spatial_samples = 0, .boil = 0.f},
                                          {.sample = Sample::Given, .spatial_samples = 0, .boil = 0.f}, 0.5},
@@ -1086,11 +1086,9 @@ int main(int argc, char** argv) {
     for (const Pair& pair : pairs) {
       fill_material({.albedo = pair.albedo});
       run_frame(far_below, pair.kept);
-      const uint32_t kept_set = run_frame(far_below, pair.made);
-      std::vector<Float4> hits;
-      read(samples[kept_set].Get(), &hits);
+      run_frame(far_below, pair.made);
       size_t new_one = 0;
-      for (const Float4& hit : hits) new_one += (hit.y > 750.f) ? 1 : 0;
+      for (const RTXDI_PackedGIReservoir& reservoir : read_reservoirs(GI_TEMPORAL_OUTPUT)) new_one += (reservoir.position[1] > 750.f) ? 1 : 0;
       const double share = static_cast<double>(new_one) / TEXELS;
       std::printf("   %s: the new sample in %.4f of the texels (%.4f)\n", pair.name, share, pair.expected);
       holds = holds && std::abs(share - pair.expected) < 0.003;

@@ -44,9 +44,8 @@ float3 GiArriving(RAB_Surface surface, RTXDI_GIReservoir reservoir, float3 direc
 // restir_gi_final_shading.comp.slang:62-122 applyBoilingFilter, :336-345]. The limit, times the mean: from the low one at a
 // grazing view to the high one face on; 10 to 20 [REF rtx_restir_gi_rayquery.h:131-132 boilingFilterMinThreshold,
 // boilingFilterMaxThreshold], 15 to 20 for Ray Reconstruction [REF rtx_restir_gi_rayquery.cpp:252-255
-// setToRayReconstructionPreset]. Remix pairs them with a history of 30 frames (rtx_restir_gi_rayquery.h:136), this one is RTXPT's
-// 10: a fresh find stands up to 3 times as high over its group here. Remix's removal of a sample from the history goes by its
-// specular light, which this bounce has none of.
+// setToRayReconstructionPreset]. Remix's removal of a sample from the history goes by its specular light, which this bounce has
+// none of.
 static const float GI_FILTER_LOW = 10.f;
 static const float GI_FILTER_LOW_RECONSTRUCTED = 15.f;
 static const float GI_FILTER_HIGH = 20.f;
