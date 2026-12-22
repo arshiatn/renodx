@@ -1,0 +1,82 @@
+# The pair's finishing pass as the helper calls it (tests.cpp): NVIDIA's NRD (build\downloads\nrd\NRD_lean_conf, as build.ps1's)
+# through dlaa_helper/nrd_d3d12.hpp, under D3D12's debug layer; then each of $mutants, a changed copy of the header, must fail
+# in the row it names. None can hang the card: a list the debug layer says something against is not executed, the others read
+# and write textures of the test's own. amd64.
+# The runs hold a shared ticket of tools/tw's GPU lock (-NoLock: the caller holds it). Never on WARP.
+# -CompileOnly / -NoCompile: the programs alone (inside build_lock), then the runs. -NoMutants: the header as it is only.
+# -Out: the folder of the programs.
+param([string]$Bin = '', [string]$Nrd = '', [string]$Lock = '', [string]$Out = '', [switch]$NoLock, [switch]$NoMutants, [switch]$CompileOnly, [switch]$NoCompile)
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+$helper = Join-Path $root 'src\games\twattila\dlaa_helper'
+if ($Bin -eq '') { $Bin = Join-Path $root 'bin' }
+if ($Nrd -eq '') { $Nrd = Join-Path $root 'build\downloads\nrd\NRD_lean_conf' }
+$testBuild = if ($Out -ne '') { $Out } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_pair' }
+
+# The line that must be said, how often the header says the text, what it says, what the mutant says.
+$mutants = @(
+  @('FAIL debug:', 1, "    if (!ran) {`n      slot_ = slot;", "    if (false) {`n      slot_ = slot;"),  # the heap and root signature of the caller stay
+  @('FAIL refused_both:', 1, "      next_table_ = 0;`n      ID3D12DescriptorHeap*", "      ID3D12DescriptorHeap*"),  # 100 refusals write into the next slot
+  @('FAIL refused_both:', 1, "    if (!ran) {`n      slot_ = slot;", "    if (!ran) {"),  # the last Run's slot
+  @('FAIL refused_both:', 2, '(ran && denoised)', 'denoised'),  # the outputs of an older frame
+  @('FAIL run_packed:', 1, '(strength > 0.f) ? 1.f / strength : 0.f', 'strength'),
+  @('Assertion failed', 1, '((flags & PAIR_PATHS) == 0 || strength > 0.f)', 'strength > 0.f'),  # the torches alone at Strength 0
+  @('FAIL refused_first:', 2, 'list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);', 'list->Dispatch((last_width_ + 7) / 8, (last_height_ + 7) / 8, 1);'),  # the last Run's rect
+  @('FAIL refused_both:', 1, "    device_->CreateShaderResourceView(light_surface, &surface_view, Cpu(table + 3));`n    device_->CreateShaderResourceView(positions, &positions_view, Cpu(table + 4));", "    device_->CreateShaderResourceView(light_surface, &surface_view, Cpu(table + 4));`n    device_->CreateShaderResourceView(positions, &positions_view, Cpu(table + 3));"),
+  @('FAIL debug:', 1, '{.Format = light_format, .ViewDimension', '{.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension'),  # R11G11B10 as the bounce's format
+  @('FAIL refused_both:', 1, "uint64_t{table / (srv_count_ + uav_count_)} * constants_size_;`n    std::memcpy(constants_data_ + offset, &pair", "uint64_t{ran ? table / (srv_count_ + uav_count_) : 0u} * constants_size_;`n    std::memcpy(constants_data_ + offset, &pair")  # every slot's constants in the first one's place
+)
+New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
+Set-Location -LiteralPath $testBuild
+if (-not $NoCompile) {
+  & (Join-Path $Bin 'dxc.exe') -nologo -T cs_6_5 -E main -O3 -I "$Nrd\Shaders" -D NRD_FINISH_PAIR -Fo "$testBuild\finish_pair.cso" "$helper\rt_nrd_finish.hlsl"
+  if ($LASTEXITCODE -ne 0) { throw 'rt_nrd_finish.hlsl NRD_FINISH_PAIR failed' }
+  $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
+  & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+  Set-Location -LiteralPath $testBuild
+  $text = [IO.File]::ReadAllText((Join-Path $helper 'nrd_d3d12.hpp')).Replace("`r`n", "`n")
+  $builds = @(, @('nrd_pair', $text))
+  for ($i = 0; $i -lt $mutants.Count; ++$i) {
+    $before = $mutants[$i][2]
+    if ($text.Split([string[]]@($before), [StringSplitOptions]::None).Count -ne $mutants[$i][1] + 1) { throw "nrd_d3d12.hpp must say $($mutants[$i][1]) times: $before" }
+    $builds += , @("mutant_$i", $text.Replace($before, $mutants[$i][3]))
+  }
+  foreach ($build in $builds) {
+    New-Item -ItemType Directory -Force -Path "$testBuild\$($build[0])" | Out-Null
+    [IO.File]::WriteAllText("$testBuild\$($build[0])\nrd_d3d12.hpp", $build[1])
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX -I "$testBuild\$($build[0])" -I $helper -I (Split-Path $PSScriptRoot) "-imsvc$Nrd\Include" "$PSScriptRoot\tests.cpp" "/Fe:$($build[0]).exe" /link d3d12.lib dxgi.lib dxguid.lib "$Nrd\_Bin\NRD.lib" "$Nrd\_Build\_deps\shadermake-build\ShaderMakeBlob.lib"
+    if ($LASTEXITCODE -ne 0) { throw 'NRD pair test compile failed' }
+  }
+}
+if ($CompileOnly) { return }
+
+$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
+$record = $null
+if ($NoLock) {
+  'The runs under the caller''s lock (-NoLock).'
+} elseif (Test-Path -LiteralPath $lockModule) {
+  Import-Module $lockModule -Force
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_nrd_pair (GPU)' -Kind shared -SettleS 0 -NeedVramGb 4 -NeedRamGb 3 -Lock $Lock
+} else {
+  "No $lockModule`: the runs without the lock."
+}
+try {
+  & (Join-Path $testBuild 'nrd_pair.exe') "$testBuild\finish_pair.cso"
+  if ($LASTEXITCODE -ne 0) { throw 'NRD pair test failed' }
+  if (-not $NoMutants) {
+    $missed = 0
+    for ($i = 0; $i -lt $mutants.Count; ++$i) {
+      $said = @(& (Join-Path $testBuild "mutant_$i.exe") "$testBuild\finish_pair.cso")
+      if ($LASTEXITCODE -eq 0 -or @($said | Where-Object { $_.Contains($mutants[$i][0]) }).Count -eq 0) {
+        ++$missed
+        "MUTANT NOT CAUGHT ($($mutants[$i][0])): $($mutants[$i][2]) -> $($mutants[$i][3])"
+        $said
+      }
+    }
+    "$($mutants.Count) mutants, $missed not caught by their row"
+    if ($missed -ne 0) { throw 'NRD pair: a mutant passed' }
+  }
+} finally {
+  if ($record) { Exit-GpuLock -Record $record -Lock $Lock }
+}
+$global:LASTEXITCODE = 0

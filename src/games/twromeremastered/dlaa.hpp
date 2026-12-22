@@ -17,6 +17,7 @@
 #include <cstring>
 #include <format>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <string>
 #include <utility>
@@ -59,6 +60,9 @@ static twattila::feature_settings::AaSliders sliders;
 static bool rays = false;
 // Screen-space shadows (contact_shadows.hpp) are on: the main camera and the scene's depth kept without DLAA too.
 static bool contact = false;
+// The gamma the tone mapper's output is encoded with (shared.h EncodeFrame: 2.2, 2 with Gamma Correction Off): the
+// upscalers get the frame linear from it and give it back at it.
+static float frame_gamma = 2.2f;
 
 namespace internal {
 
@@ -74,10 +78,12 @@ constexpr uint32_t JITTER_PHASES = 8;
 constexpr UINT SRV_COUNT = 7;  // aa_dlaa_finish's t0-t6
 constexpr UINT UAV_COUNT = 3;  // aa_dlaa_prepare's u0-u2
 
-// aa.hlsli's aa_settings (DLAA reads the metrics and the Debug View's).
+// aa.hlsli's aa_settings (DLAA reads the metrics, the frame's gamma and the Debug View's).
 struct ShaderSettings {
   std::array<float, 4> metrics = {};
-  std::array<float, 12> smaa_and_cmaa2 = {};
+  std::array<float, 7> smaa_and_cmaa2 = {};
+  float frame_gamma = 2.f;
+  std::array<float, 4> smaa_subsample_indices = {};
   std::array<float, 4> dlaa_debug = {};
 };
 
@@ -164,6 +170,8 @@ static Objects objects;
 
 static thread_local ID3D11Buffer* mapped_buffer = nullptr;
 static thread_local float* mapped_data = nullptr;
+// The game's viewport while a draw's is moved by the jitter (JitterViewport, RestoreViewport).
+static thread_local std::optional<D3D11_VIEWPORT> game_viewport;
 
 // The game's cameras act as v x rows (its VS: v.x x row 8, + v.y x row 9...); aa.hlsli's matrices (column-major under
 // mul(v, m)) and rt_core's (rows acting on column vectors) are their transposes.
@@ -173,6 +181,15 @@ inline std::array<float, 16> Transposed(const std::array<float, 16>& rows) {
     for (size_t column = 0; column < 4; ++column) columns[(column * 4) + row] = rows[(row * 4) + column];
   }
   return columns;
+}
+
+// aa_settings for a pass of `width` x `height`.
+inline ShaderSettings MakeShaderSettings(UINT width, UINT height, const std::array<float, 4>& dlaa_debug) {
+  return {
+      .metrics = {1.f / static_cast<float>(width), 1.f / static_cast<float>(height), static_cast<float>(width), static_cast<float>(height)},
+      .frame_gamma = frame_gamma,
+      .dlaa_debug = dlaa_debug,
+  };
 }
 
 // aa_taa for this frame.
@@ -381,16 +398,33 @@ inline void OnDestroyDevice(reshade::api::device* device) {
 
 }  // namespace internal
 
-// The shadow mask's resolve (its PS, or CS with `compute`) just read the scene's depth at t1: kept for this frame's DLAA
-// (and the rays and the screen-space shadows: SceneDepth).
-inline void KeepDepth(reshade::api::command_list* cmd_list, bool compute) {
+// The passes that read the scene's depth at t0, in the order they run; the last one's of a frame is kept (KeepDepth), so
+// the shadow mask's resolve (addon.cpp, its depth at t1) wins where the game draws one: it doesn't with its Shadows Off, or
+// at night without Night Shadows. DownsampleDepth and DepthLinearise run then too: they read a copy with the water drawn
+// in. ASSAO's four depth prepares read the depth the prepass draws into (the rays' captures compare with it).
+struct DepthReader {
+  uint32_t hash = 0;
+  bool compute = false;
+};
+constexpr std::array<DepthReader, 6> DEPTH_READERS = {{
+    {.hash = 0xC7EF6B8F},                   // DownsampleDepth
+    {.hash = 0x0CB3A17D, .compute = true},  // DepthLinearise
+    {.hash = 0xA57AA840},                   // ASSAO: depths and normals
+    {.hash = 0x7D0EC279},                   // ASSAO: depths
+    {.hash = 0xC2A36021},                   // ASSAO: two depths
+    {.hash = 0xF294ABC7},                   // ASSAO: two depths and normals
+}};
+
+// A pass's pixel (or `compute`) shader reads the scene's depth at `slot`: kept for this frame's DLAA (and the rays and the
+// screen-space shadows: SceneDepth).
+inline void KeepDepth(reshade::api::command_list* cmd_list, bool compute, UINT slot) {
   if (!internal::CameraWanted() || cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   ComPtr<ID3D11ShaderResourceView> depth;
   if (compute) {
-    context->CSGetShaderResources(1, 1, depth.GetAddressOf());
+    context->CSGetShaderResources(slot, 1, depth.GetAddressOf());
   } else {
-    context->PSGetShaderResources(1, 1, depth.GetAddressOf());
+    context->PSGetShaderResources(slot, 1, depth.GetAddressOf());
   }
   // Its size: the render's (the rays' render_size).
   D3D11_TEXTURE2D_DESC depth_desc = {};
@@ -402,6 +436,68 @@ inline void KeepDepth(reshade::api::command_list* cmd_list, bool compute) {
   internal::state.depth = depth;
   internal::state.depth_size = {depth_desc.Width, depth_desc.Height};
   internal::state.depth_frame = internal::state.frame;
+}
+
+// A target of half the render's `width` x `height`, each side's half rounded down: the game's shadow mask at Shadow
+// Resolution Low and Medium.
+inline bool HalfSize(const D3D11_TEXTURE2D_DESC& target, UINT width, UINT height) {
+  return width > 1 && height > 1 && target.Width == width >> 1u && target.Height == height >> 1u;
+}
+
+// The scene's draws the camera's jitter doesn't reach: these vertex shaders take their matrix from another buffer than the
+// main camera's.
+constexpr std::array<uint32_t, 4> UNJITTERED_VERTEX_SHADERS = {
+    0xB6E1E42E, 0x6518EEA3,  // UnitBanner (its prepass too), its glow: b0
+    0x4B3E198A, 0xA95AFD56,  // trueSKY's stars, its sun (and every other disc in its sky, the moon): b10
+};
+
+// Before such a draw, and the shadow mask's resolve (it takes each pixel's place in the world from the screen with the
+// unjittered camera, its depth from the jittered picture): this frame's jitter moves the viewport as it moved the camera,
+// until RestoreViewport after the draw [NV: DLSS Programming Guide 310.9.16 3.7.2: the jitter moves the camera or the
+// viewport]. In the half-size mask by half (its viewport is the render's there too).
+inline void JitterViewport(reshade::api::command_list* cmd_list) {
+  using internal::state;
+  if (sliders.method == 0.f || cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return;
+  std::array<float, 2> jitter = {};
+  std::array<UINT, 2> render = {};
+  {
+    const std::shared_lock lock(state.mutex);
+    if (state.camera.frame != state.frame) return;
+    jitter = state.camera.jitter;
+    render = state.display;
+  }
+  if (jitter == std::array<float, 2>{}) return;
+  auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
+  D3D11_VIEWPORT viewport = {};
+  UINT count = 1;
+  context->RSGetViewports(&count, &viewport);
+  // Another view's than the main camera's.
+  if (count == 0 || viewport.TopLeftX != 0.f || viewport.TopLeftY != 0.f || viewport.Width != static_cast<float>(render[0])
+      || viewport.Height != static_cast<float>(render[1])) {
+    return;
+  }
+  ComPtr<ID3D11RenderTargetView> target_view;
+  context->OMGetRenderTargets(1, target_view.GetAddressOf(), nullptr);
+  if (target_view) {
+    ComPtr<ID3D11Resource> resource;
+    target_view->GetResource(resource.GetAddressOf());
+    D3D11_TEXTURE2D_DESC target = {};
+    if (ComPtr<ID3D11Texture2D> texture; SUCCEEDED(resource.As(&texture))) texture->GetDesc(&target);
+    if (HalfSize(target, render[0], render[1])) {
+      jitter = {jitter[0] * 0.5f, jitter[1] * 0.5f};
+    }
+  }
+  internal::game_viewport = viewport;
+  // The camera's jitter is y up, the viewport's y down.
+  viewport.TopLeftX += jitter[0];
+  viewport.TopLeftY -= jitter[1];
+  context->RSSetViewports(1, &viewport);
+}
+
+inline void RestoreViewport(reshade::api::command_list* cmd_list) {
+  if (!internal::game_viewport) return;
+  reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native())->RSSetViewports(1, &*internal::game_viewport);
+  internal::game_viewport.reset();
 }
 
 // The bridge for a render of `width` x `height` (DLSS's output's size: OutputSize) as DLAA, the rays and frame generation
@@ -425,8 +521,9 @@ inline std::array<UINT, 2> SceneSize() {
   return internal::state.depth_size;
 }
 
-// The scene's depth as last kept (one texture through the frames: before this frame's resolve, the last frame's view of
-// it, this frame's prepass already drawn into it); null: none yet.
+// The scene's depth as last kept (one texture through the frames: before this frame's first reader of it, the last frame's
+// view of it, this frame's prepass already drawn into it; the copy with the water with the game's Shadows and SSAO both
+// off, where the rays have nothing to draw into); null: none yet.
 inline ComPtr<ID3D11ShaderResourceView> SceneDepth() {
   const std::shared_lock lock(internal::state.mutex);
   return internal::state.depth;
@@ -541,7 +638,7 @@ inline void OnToneMapped(reshade::api::command_list* cmd_list) {
     return;
   }
   if (!depth) {
-    report("off: no scene depth this frame (the shadow mask's resolve didn't run).");
+    report("off: no scene depth this frame (none of the passes that read it ran).");
     return;
   }
   {
@@ -628,13 +725,10 @@ inline void OnToneMapped(reshade::api::command_list* cmd_list) {
   const bool square_root = dlss && (preset == 12u || preset == 13u);
   // aa_dlaa_prepare at the tone mapper's size, aa_dlaa_finish at the output's (the input size its Debug View's).
   const auto update_settings = [&](UINT pass_width, UINT pass_height) {
-    const float pass_width_f = static_cast<float>(pass_width);
-    const float pass_height_f = static_cast<float>(pass_height);
-    const internal::ShaderSettings shader_settings = {
-        .metrics = {1.f / pass_width_f, 1.f / pass_height_f, pass_width_f, pass_height_f},
-        // The DLSS Debug View: its Motion Vectors (1) alone here (no object motion).
-        .dlaa_debug = {(sliders.debug_view != 0.f ? 1.f : 0.f), static_cast<float>(width), static_cast<float>(height), (square_root ? 1.f : 0.f)},
-    };
+    // The DLSS Debug View: its Motion Vectors (1) alone here (no object motion).
+    const internal::ShaderSettings shader_settings = internal::MakeShaderSettings(
+        pass_width, pass_height,
+        {(sliders.debug_view != 0.f ? 1.f : 0.f), static_cast<float>(width), static_cast<float>(height), (square_root ? 1.f : 0.f)});
     native->UpdateSubresource(objects.settings.Get(), 0, nullptr, &shader_settings, 0, 0);
   };
   update_settings(width, height);

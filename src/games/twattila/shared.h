@@ -179,8 +179,8 @@ struct ShaderInjectData {
 // colour matrix in hdr_to_screen.hlsli); dividing by it afterwards gives the HDR range back. The HDR rules' SDR LUT bridge
 // (.agents/skills/game-port-method/references/hdr-review-rules.md: given by ShortFuse and Musa, written down by boostedwarr),
 // "a smooth shoulder that is the identity below its start", with Musa's C-infinity roll-off by the largest channel: to 0.5
-// the grade is the game's own, the copy never passes 1. [OURS] the start 0.5 (R-2444): from 0.66, the game's scene limit, the
-// graded ramp fell again in 4 of the game's 874 weathers, from 0.5 in none.
+// the grade is the game's own, the copy never passes 1. [OURS] the start 0.5 (R-2444): from 0.66, the game's scene limit, of
+// 874 weathers (the game's and the TDD mod's) the grey ramp fell again in 4, from 0.5 in none.
 #define AttilaMidToneScale(color) renodx::tonemap::c_infinity_rolloff::ComputeMaxChannelScale((color), 1.f, 0.5f)
 
 // For the modded auto exposure

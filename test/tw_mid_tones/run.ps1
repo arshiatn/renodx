@@ -1,9 +1,9 @@
 # Game's Own Mid Tones (R-2444): Attila's t00 to t10 on the graphics card, the row off against the code before it to the bit, the
 # row on against the game's own formula (tests.cpp has the bars). Expected about 1 minute on the card, stopped after 3.
-# -Before: the commit before the row. -OutDir: where the test is built and run (else tools\tw\testbin, the maintainer's excluded
+# -Before: a commit without the row that has every shader tests.cpp draws. -OutDir: where the test is built and run (else tools\tw\testbin, the maintainer's excluded
 # folder). RENODX_TW_TEST_STEP=build: built, not run (no build slot is held while the run waits for its card ticket); -NoBuild:
 # only the run. -NoLock: the caller holds the GPU lock.
-param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Before = '505926c54', [string]$OutDir = '',
+param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [string]$Before = '9677bf1e6', [string]$OutDir = '',
       [switch]$NoBuild, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path

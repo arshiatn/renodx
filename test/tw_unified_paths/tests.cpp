@@ -8,7 +8,7 @@
 //    frame's trace, nor with Ray Reconstruction not running; and back after a gap. Left after 200 frames: the 150 frames
 //    without the paths' sky unless they were before it; frames without Ray Reconstruction inside it keep the game's cube.
 // T4 A camera jump is in that frame's trace word at both places a trace starts (the ambient occlusion pass, the sun draw),
-//    once; none in steady frames; with the mode and the torch light off nothing notes the camera there.
+//    once; none in steady frames; with the mode and the torch light off the camera is noted there too (SHaRC's cache starts again).
 // T5 What the page's line reads: getting ready, running, ReSTIR GI in its place, not asked; and the log's one line once its
 //    time to get ready is over.
 // T6 Every move between the Global Illumination slider's places, after every ambient occlusion method: the place asked for,
@@ -242,7 +242,7 @@ static bool TraceWords(Scene* scene) {
     const auto trace = Asked(1);
     EXPECT(trace.has_value());
     if (tw_unified_mutant == 0) std::printf("  torches %u, mode %u, cut %u: rt_di_flags 0x%X\n", input & 1, (input >> 1) & 1, input >> 2, trace->di);
-    EXPECT(trace->di == (mode | ((cut && mode != 0u) ? bridge_api::RT_DI_RESET : 0u)));
+    EXPECT(trace->di == (mode | (cut ? bridge_api::RT_DI_RESET : 0u)));
   }
   return true;
 }
@@ -396,7 +396,15 @@ static bool CameraCuts(Scene* scene, Place place) {
   for (int frame = 0; frame < 600; ++frame) EXPECT(!reset(0.f));
   EXPECT(reset(5000.f));
   EXPECT(!reset(5000.f));
-  // The mode and the torch light off: the camera not noted there.
+  // A cut whose trace was refused goes with the next one, once.
+  for (int frame = 0; frame < 10; ++frame) EXPECT(!reset(5000.f));
+  refused_kind.store(1);
+  const bool asked_refused = reset(0.f);
+  refused_kind.store(0);
+  EXPECT(asked_refused);
+  EXPECT(reset(0.f));
+  EXPECT(!reset(0.f));
+  // The mode and the torch light off: the camera noted there all the same.
   scene->settings.unified = false;
   scene->settings.torch_di = false;
   Present(scene, 0.f);
@@ -405,7 +413,7 @@ static bool CameraCuts(Scene* scene, Place place) {
     return aa::internal::runtime.camera_frame == aa::internal::runtime.frame;
   };
   TraceAt(scene, place);
-  EXPECT(Asked(1).has_value() && !noted());
+  EXPECT(Asked(1).has_value() && noted());
   scene->settings.torch_di = true;
   Present(scene, 0.f);
   TraceAt(scene, place);

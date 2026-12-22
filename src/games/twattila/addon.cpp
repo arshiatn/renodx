@@ -229,6 +229,7 @@ void ApplyHDRPreset(
       {"sky_smooth", 0.f},
       {"sky_smooth_strength", 1.f},
       {"fog_strength", 1.f},
+      {"game_mid_tones", 0.f},
   };
   const auto v35 = twattila::psycho35::Defaults(HUE_CLIP_DEFAULT);
   values.insert(values.end(), v35.begin(), v35.end());
@@ -299,6 +300,15 @@ void BuildRuntimeData() {
   custom_shaders[0x8BF6B657].code = __light_twin_tone_mapper_t00;
   custom_shaders[0x95398068].code = __light_twin_tone_mapper_t09;
   custom_shaders[0x6E20B0EF].code = __light_twin_tone_mapper_t10;
+  // The others below 100% render scale: no read past the 3D's edge.
+  custom_shaders[0x2C8169CA].code = __edge_hold_tone_mapper_t01;
+  custom_shaders[0xFEA9F9E2].code = __edge_hold_tone_mapper_t02;
+  custom_shaders[0xBA446301].code = __edge_hold_tone_mapper_t03;
+  custom_shaders[0xB7FBF3E2].code = __edge_hold_tone_mapper_t04;
+  custom_shaders[0xA2D88FCD].code = __edge_hold_tone_mapper_t05;
+  custom_shaders[0xCC79C76F].code = __edge_hold_tone_mapper_t06;
+  custom_shaders[0x836B7901].code = __edge_hold_tone_mapper_t07;
+  custom_shaders[0xF42FDDC6].code = __edge_hold_tone_mapper_t08;
 #endif
   // The point lights with the game's point light shadows (pointlight08-39): the game's bytes but at a traced draw.
   twattila::rt_scene::TakePointShadowLightCodes(&custom_shaders);
@@ -317,6 +327,16 @@ void BuildRuntimeData() {
   // Lens flares 00-03 and the vignette: part of frame generation's HUD-less image.
   for (const uint32_t hash : {0x37FA1283u, 0x177AC333u, 0xF0153CB5u, 0x1125AA01u, 0x2C002375u}) {
     custom_shaders[hash].on_drawn = twattila::anti_aliasing::OnOutputEffectDrawn;
+  }
+  // The sun disc (sun00_0x72799792): the main view's jitter, 64-bit (the frozen 32-bit add-on keeps the game's shader).
+  // RENODX_TW_TEST_SUN_JITTER, any value (its cost A/B only; unset as players get it): the game's shader.
+  if (ATTILA64 && GetEnvironmentVariableW(L"RENODX_TW_TEST_SUN_JITTER", nullptr, 0) == 0) {
+    custom_shaders[0x72799792].on_draw = twattila::anti_aliasing::OnSunDiscDraw;
+  } else {
+    custom_shaders.erase(0x72799792);
+    if constexpr (ATTILA64) {
+      renodx::utils::log::i("[Total War] Sun disc jitter: off (RENODX_TW_TEST_SUN_JITTER): the game's shader");
+    }
   }
 
   // Settings ////////////////////////////////////////////////////////////////////////////////////////////////////////////////
@@ -738,7 +758,6 @@ void BuildRuntimeData() {
         .labels = {"Off", "On"},
         .is_enabled = [] { return IsHDRMode() && IsHdrOutput() && shader_injection.video_autohdr > 0.f; },
     },
-    // Mid tones: no preset writes the row (ApplyHDRPreset).
     new renodx::utils::settings::Setting{
         .key = "game_mid_tones",
         .binding = &shader_injection.game_mid_tones,
@@ -746,8 +765,8 @@ void BuildRuntimeData() {
         .default_value = 0.f,
         .label = "Game's Own Mid Tones (Experimental)",
         .section = "Extra (Experimental)",
-        .tooltip = "Gives mid tones exactly the game's contrast and colors. Without it they are a little too dark or too\n"
-                   "bright in some weathers. Spots right at white can get a little darker or brighter; sun and fire stay.",
+        .tooltip = "Keeps the game's own contrast and colors in mid tones; without it they are a little off in some weathers.\n"
+                   "White walls, snow and bright sky can get a little darker or brighter. The sun and fire stay the same.",
         .labels = {"Off", "On"},
         .is_enabled = IsHDRMode,
     },
@@ -1565,8 +1584,9 @@ constexpr auto MOTION_SHADERS = WithTwins<8, &twattila::anti_aliasing::MotionSha
 // models' material) and the flags the CPU moves (rigidcommon from a dynamic vertex buffer, drawn from both sides or by the
 // capture-point flag's pixel shaders) as thin cloth.
 float rays_banner_light_row = 0.f;
-// Rarer Objects in the Rays (Experimental): the scene's families drawn in no trace (level B: SCENE_SHADERS' held_row).
-float rays_untraced_casters_row = 0.f;
+// Rarer Objects in the Rays (Experimental): the scene's families drawn in no trace (level B: SCENE_SHADERS' held_row). On in the 64-bit
+// game: the sun's shadow map stays empty while the rays shadow the sun, so without the row they cast nothing (32-bit too: frozen, left off).
+float rays_untraced_casters_row = (ATTILA64 ? 1.f : 0.f);
 // The capture-point flag: rigidstandard's ps30_gbuffer_alpha_test with vs 347F3DD9 (a pixel trace and names.tsv: level A), its
 // ps41_gbuffer_alpha_test_ms twin with vs D830AD9B under MSAA (the shader dump only: level B). The game culls its back faces.
 constexpr auto FLAG_PIXEL_SHADERS = WithTwins<1>(std::array<uint32_t, 1>{0xED1DF335});
@@ -3623,7 +3643,8 @@ void ConfigureAddon() {
                                              .ssr_hierarchical = &shader_injection.ssr_hierarchical,
                                              .smoke_strength = &smoke_map_sliders.strength, .smoke_softness = &smoke_map_sliders.softness,
                                              .lod_bias_trilinear = &lod_bias_trilinear_row, .rays_banner_light = &rays_banner_light_row,
-                                             .rays_untraced_casters = &rays_untraced_casters_row, .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
+                                             .rays_untraced_casters = &rays_untraced_casters_row, .untraced_casters_on = ATTILA64,
+                                             .rays_sheets_unselfed = &rt_sliders.sheets_unselfed,
                                              .engine_code = &engine_code_row, .rr_inputs = rr_inputs,
                                              .motion_precision = &motion_precision_row,
                                              .lights_in_bounce = &rt_sliders.lights_in_bounce,
@@ -3631,6 +3652,7 @@ void ConfigureAddon() {
                                              // The slider's place only with a helper that has ReSTIR PT.
                                              .unified = ATTILA64 && twattila::dlaa_bridge::RT_UNIFIED_PATHS,
                                              .river_mirror = ATTILA64 && twattila::dlaa_bridge::RT_WATER_HITS,
+                                             .keep_seen_casters = ATTILA64,
                                              .has_dlss_auto = true, .has_dlss_input = ATTILA64, .has_dlss_sharpness = true});
   if constexpr (ATTILA64) {
     namespace plugin = twattila::attila64_plugin;
@@ -4730,7 +4752,7 @@ bool AttachAddon() {
   // Model Detail Distance (below). 5, Skip the Game's Shadow Map Work on (after 3 / 4: ClearSavedRows raises the
   // revision they test). 6, Faster Fatigue Lookups on. 7, Battle Hand-over on (no player could set it before: its row
   // was hidden, then greyed reading Off, so a saved Off is the old default's). 8, Denoise Before Tone Mapping On (its row
-  // hidden). A later port default change takes the next number.
+  // hidden). 9, Rarer Objects in the Rays On. A later port default change takes the next number.
   twattila::graphics_page::ClearSavedRows(1, {"RayTracingDenoiser", "ScreenSpaceShadowsBannerLight", "ScreenSpaceShadowsColoured"});
   twattila::graphics_page::ClearSavedRows(2, {"DrawRecordingStage", "DrawRecordingDepthA", "DrawRecordingColourA", "DrawRecordingDepthB",
                                               "DrawRecordingColourB", "DrawRecordingFamilies", "AnimationRowsWorkers", "ParallelInstanceFill",
@@ -4772,6 +4794,7 @@ bool AttachAddon() {
     twattila::graphics_page::ClearSavedRows(6, {"FatigueMemo"}, "Attila64SettingsRevision");
     twattila::graphics_page::ClearSavedRows(7, {"BattleHandOver"}, "Attila64SettingsRevision");
     twattila::graphics_page::ClearSavedRows(8, {"RayReconstructionBeforeToneMap"}, "Attila64SettingsRevision");
+    twattila::graphics_page::ClearSavedRows(9, {"RayTracedUntracedCasters"}, "Attila64SettingsRevision");
   }
 
   renodx::utils::settings::Use(DLL_PROCESS_ATTACH, &settings, nullptr);
@@ -4817,6 +4840,13 @@ bool AttachAddon() {
 
   renodx::mods::shader::Use(DLL_PROCESS_ATTACH, custom_shaders, &shader_injection);
   twattila::draw_dispatch::Use(DLL_PROCESS_ATTACH);
+  if constexpr (ATTILA64) {
+    // The terrain virtual texture's page touch (virtualtexture ps30_page_touch 0FB73442; no trace drew it) builds its NDC
+    // from (SV_Position + c28.x) x cbPageTouch.g_page_touch_constants.xy, 1 / its target: patched as the camera's target
+    // size, below 100% its page requests from the right world positions (test/tw_vt_page_touch).
+    // 64-bit only: the 32-bit add-on is frozen.
+    twattila::view_share::SetTargetSizes(std::array<const char*, 1>{"g_page_touch_constants"});
+  }
   // Before the Light Bounce's (its callback draws the sun draw again).
   twattila::anti_aliasing::Install(LIGHT_BOUNCE_DRAWS, {.shaders = MOTION_SHADERS,
                                                         .wind_pixel_shader = __motion_wind_past,
@@ -4864,15 +4894,15 @@ bool AttachAddon() {
     host.flushes_unit_captures = twattila::graphics_hooks::PacksHooked;
   }
   host.scene_release = true;
+  host.keep_placed = ATTILA64;
 #if defined(RENODX_TW_TRACED_GI_FORM)
   host.light_copy = __rt_light_copy;  // the light buffer's twin for the reflections' hits
 #endif
   // aa_rr_guides' roughness: the traced lobe's linear roughness (R-2033).
   host.lobe_roughness_guide = true;
-  // Giza's pyramid in the packs: the campaign map's model (settlements\wonders\pyramide_wonder) 6.22 units tall and 7.91
-  // wide, the battle's (buildings\pyramid, true to the real one) 147 m and 221 m: 0.042 and 0.036 units a metre (the
-  // models' own sizes; their placed scale not yet read from a campaign frame). motion.hlsli's PlacementScale takes about
-  // a twentieth, from the camera's planes.
+  // The campaign map's scale [OURS: no official number, the map has no one scale]: Thrones' map, of this engine, is the makers'
+  // own 25 m a unit (its sea's absorption against a battle's), and this map's trees stand at 0.04 to 0.055 units a metre (drawn
+  // at 0.4 of their model). Its buildings and wonders stand at 0.012 to 0.017 (0.42 and 0.4 of their models).
   host.campaign_metre = 0.04f;
   twattila::rt_scene::Install(SCENE_SHADERS, AO_DRAWS, host);
   twattila::rt_scene::InstallCutOuts(0xF79BFB14, UNIT_CUT_OUT_PIXEL_SHADERS);  // rigidcommon ps30_shadow_alpha_test
@@ -4900,6 +4930,13 @@ bool AttachAddon() {
 #endif
   // The point lights' ray-traced shadows (their light shaders replaced: shaders/pointlight00-07), and with the game's point
   // light shadows (pointlight08-39, after them: their hook reads what InstallPointLights' bound).
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // Before the point lights' own hooks: one of them can draw the light itself.
+  for (const uint32_t shader_hash : twattila::rt_scene::TORCH_AO_SHADERS) {
+    renodx::utils::command_action::Register(
+        twattila::rt_scene::OnTorchAmbientDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
+#endif
   twattila::rt_scene::InstallPointLights(twattila::rt_scene::POINT_LIGHT_SHADERS);
   twattila::rt_scene::InstallPointShadowLights(&rt_sliders.game_point_shadows);
   twattila::rt_scene::InstallLinearFalloff(twattila::rt_scene::LINEAR_FALLOFF_LIGHT_SHADERS);

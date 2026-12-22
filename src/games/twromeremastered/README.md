@@ -18,10 +18,20 @@ Build: `cmake --build --preset clang-x64-release --target renodx-twromeremastere
 - Fixed: textures a little too soft with DLSS, FSR or XeSS at 100% Resolution Scale (NVIDIA's sharper bias there too).
 - Fixed: the game's FXAA blurred the picture again after DLSS, FSR or XeSS; it is left out while they run.
 - Fixed: PsychoV31's **Gamut Compression** now moves smoothly between 0 and 1 (was off or full).
+- Fixed: DLSS, FSR, XeSS and frame generation did nothing with the in-game **Shadows** Off (the Low preset), or in a night
+  battle without Night Shadows; Ray-Traced AO too. Ray-traced sun shadows still need in-game Shadows on, Ray-Traced AO the
+  in-game SSAO: on the Low preset (both off) neither can show.
+- Fixed: ray-traced sun shadows and Bend Screen-Space Shadows never showed at Shadow Resolution Low or Medium.
+- Fixed: Ray-Traced AO did nothing at the lowest in-game SSAO step (the Medium preset). With SSAO off it still can't.
+- Fixed: with DLSS, FSR or XeSS the edges of unit banners, the stars, the sun and the moon missed the upscaler's anti-aliasing.
+- Fixed: DLSS, FSR and XeSS read the picture with a slightly wrong gamma: edges between very bright and dark came out a
+  little too dark.
 - Changed: FXAA and SMAA run on the game's own shaders again (the add-on only adds its HDR targets).
 - Faster: the rays' setup runs once a frame, not at every shadow draw.
 - In game: contact shadows with Anti-Aliasing at Game's, and at 67% / 50% Resolution Scale the same length as at 100%;
   a click on the minimap with DLSS: no smear; Gamma Correction off / on: only shadows and midtones change.
+- In game: the in-game Low preset with DLSS (ReShade.log says "DLAA: on"); the Medium preset with ray-traced sun shadows
+  and AO: both show; a unit banner's edge at 50% Resolution Scale and a night sky with DLSS.
 
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
@@ -193,7 +203,7 @@ Test (ATN; the v13 lines first):
    (Ray Tracing Debug View Sun Shadows lines up with the picture), ReShade.log's DLSS line.
 
 Not done (the Upscaling Debug View, Softer Away from the Caster and Bend's Debug View: done above):
-- Texture LOD Bias below 100%, units' object motion, units / banners / grass in the rays, static captures, smoke shadows:
+- Texture LOD Bias below 100%, object motion of units and of the banners, units / banners / grass in the rays, static captures, smoke shadows:
   each needs a fact no trace shows yet. Step: one battle trace with `[renodx] FrameTraceReads=1` at 67%, and a siege
   with fire.
 - GT-VBAO, Global Illumination, reflections, the Warscape engine pages: not in this game (proof in the table).

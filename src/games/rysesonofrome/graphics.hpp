@@ -37,6 +37,7 @@
 #include <string_view>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 
 #include "../../utils/command_action.hpp"
 #include "../../utils/command_action_fast.hpp"
@@ -47,17 +48,22 @@
 #include "../../utils/png.hpp"
 #include "../../utils/state.hpp"
 #include "./attack_patterns.hpp"
+#include "./camera_zoom.hpp"
 #include "./constant_mirror.hpp"
 #include "./dlss_capture.hpp"
 #include "./engine_memory.hpp"
-#include "./native_state.hpp"
+#include "./hair_motion.hpp"
+#include "./hair_motion_code.hpp"
 #include "./particle_counts.hpp"
 #include "./performance.hpp"
 #include "./pixel_trace.hpp"
 #include "./ray_tracing.hpp"
+#include "./tiled_lights_488bf732_cs.h"
 #include "./tiled_lights_cs.h"
 #include "./upscaling.hpp"
 #include "../talesofarise_dlss/frame_trace.hpp"
+#include "../talesofarise_dlss/native_state.hpp"
+#include "../twattila/camera_cut.hpp"
 #include "../twattila/dlaa_bridge.hpp"
 #include "../twattila/frame_generation.hpp"
 #include "../twattila/reflex.hpp"
@@ -101,6 +107,10 @@ constexpr uint32_t REFLECTION_TRACE_SHADER = 0xE0B7E115;
 // The game's tiled lighting (lights, probes, the sun; 255 lights at most): with the light limit raised the addon's copy
 // (tiled_lights_cs.h, particle_counts.hpp) is dispatched instead.
 constexpr uint32_t TILED_LIGHTING_SHADER = 0x897232B5;
+// Its permutations: another sun highlight, and without the screen-space reflections (the setting's Off): that one does
+// not read t6, so 0x897232B5's copy takes its place whenever something of ours is bound there (OnLightingDispatch).
+constexpr uint32_t TILED_LIGHTING_SUN_SHADER = 0x488BF732;
+constexpr uint32_t TILED_LIGHTING_NO_REFLECTIONS_SHADER = 0xCDB59F36;
 
 // The game's Rendering Resolution (its menu: 50-100% in steps of 10; the cvars take any size): r_Width / r_Height with
 // Native Upscaling (r_FullscreenNativeRes). The game renders into targets of that size; its native upscale stretches
@@ -150,7 +160,8 @@ constexpr std::array<ModeSettings, 8> AA_MODES = {{
     {.label = "Balanced (58%)", .name = "DLSS Balanced", .scale = .58f},
     {.label = "Performance (50%)", .name = "DLSS Performance", .scale = .5f},
     {.label = "Ultra Performance (33%)", .name = "DLSS Ultra Performance", .scale = 1.f / 3.f},
-    // Not an NVIDIA SDK mode: the common 77%.
+    // [OURS: not modes of NVIDIA's optimal-settings query (Programming Guide 3.2.1): a step between DLAA and Quality and a
+    // free one (ATN 12-18: they stay). DLSS takes any input size.]
     {.label = "Ultra Quality (77%)", .name = "DLSS Ultra Quality", .scale = .77f},
     {.label = "Custom (14-100%)", .name = "DLSS Custom", .scale = .5f},
 }};
@@ -165,18 +176,21 @@ struct PresetSettings {
   const char* label;
 };
 
-constexpr std::array<PresetSettings, 4> PRESETS = {{
-    {.value = NVSDK_NGX_DLSS_Hint_Render_Preset_E, .label = "E (CNN, Fastest, Worst looking, not recommended)"},
-    {.value = NVSDK_NGX_DLSS_Hint_Render_Preset_K, .label = "K (Transformer 1, Slower but better than E)"},
-    {.value = NVSDK_NGX_DLSS_Hint_Render_Preset_M, .label = "M (Transformer 2, recommended, default)"},
-    {.value = NVSDK_NGX_DLSS_Hint_Render_Preset_L, .label = "L (Transformer 2, Slower but better than M)"},
+// A saved E gives the default: NVIDIA deprecated it (Programming Guide 3.12).
+constexpr std::array<PresetSettings, 3> PRESETS = {{
+    {.value = NVSDK_NGX_DLSS_Hint_Render_Preset_K, .label = "K (Transformer 1, faster)"},
+    {.value = NVSDK_NGX_DLSS_Hint_Render_Preset_M, .label = "M (Transformer 2, faster than L)"},
+    {.value = NVSDK_NGX_DLSS_Hint_Render_Preset_L, .label = "L (Transformer 2, best, default)"},
 }};
 
 // The helper's upscalers ([Ryse AA] Upscaler: dlaa_bridge::UPSCALER_*) at the AA mode's render size.
 constexpr std::array<const char*, 3> UPSCALERS = {"DLSS (NVIDIA)", "FSR (AMD)", "XeSS (Intel)"};
-// Ray Reconstruction ([Ryse AA] RayReconstruction): its choices' NVSDK_NGX_RayReconstruction_Hint_Render_Preset.
-constexpr std::array<const char*, 5> RAY_RECONSTRUCTION_CHOICES = {"Off", "NVIDIA's preset", "D", "E", "F"};
-constexpr std::array<uint32_t, 5> RAY_RECONSTRUCTION_PRESETS = {0, 0, 4, 5, 6};
+// Ray Reconstruction ([Ryse AA] RayReconstructionPreset): its choices' NVSDK_NGX_RayReconstruction_Hint_Render_Preset, as
+// the Total War games' (Default lets NVIDIA choose; D and E gone: R-2360). RAY_RECONSTRUCTION_OLD: the old key's items
+// (RayReconstruction: Off, NVIDIA's, D, E, F), read until the new one is saved.
+constexpr std::array<const char*, 3> RAY_RECONSTRUCTION_CHOICES = {"Off", "Default", "F"};
+constexpr std::array<uint32_t, 3> RAY_RECONSTRUCTION_PRESETS = {0, 0, 6};
+constexpr std::array<int, 5> RAY_RECONSTRUCTION_OLD = {0, 1, 1, 1, 2};
 // Frame generation's method ([Ryse AA] FrameGenerationMethod, as the Total War games').
 constexpr std::array<const char*, 4> FRAME_METHODS = {"Auto", "DLSS", "FSR", "XeSS"};
 constexpr std::array<uint32_t, 4> FRAME_BACKENDS = {twattila::dlaa_bridge::FG_BACKEND_AUTO, twattila::dlaa_bridge::FG_BACKEND_DLSS,
@@ -233,7 +247,8 @@ constexpr size_t STUB_OFFSET = 64;  // the stub's offset value (two floats), aft
 // Where the game adds the offset to a camera's projection, if r_PostAA is on, the scene allows post processing,
 // the recursion level is 1 or lower, it is no render-to-texture / shadow pass, stereo is off, r_PostAAMode > 0 and
 // bit 27 of the renderer's per-frame flags (+0x4524) is clear: set while the game is paused. With the addon's own
-// jitter that last check's "and cl, al" (at 84) becomes two nops: the per-camera checks stay.
+// jitter while paused (jitter_while_paused) that last check's "and cl, al" (at 84) becomes two nops: the per-camera checks
+// stay.
 constexpr std::string_view JITTER_APPLY =
     "83 3D ?? ?? ?? ?? 00 74 21 F6 87 88 52 00 00 20 74 18 48 63 87 A0 37 00 00 48 8D 0D ?? ?? ?? ?? 83 3C 81 01 "
     "7F 04 B2 01 EB 02 32 D2 48 63 87 A0 37 00 00 48 8D 0C 40 8B 87 24 45 00 00 48 C1 E1 08 F7 84 39 A8 37 00 00 "
@@ -253,13 +268,15 @@ struct PassConstants {
   uint32_t color_encoding;  // 0: the view decodes sRGB, 1: stored values are encoded (gamma 2.2 round trip)
   uint32_t has_camera;      // the current camera below (else motion from the TAA's texture coordinates)
   uint32_t depth_reversed;  // its clip z / w falls with distance (reverse-Z)
-  uint32_t padding;
+  uint32_t has_hair;        // the blended hair's motion and depth are bound (hair_motion.hpp)
   // This frame's camera (g_VS_ViewProjMatr) as world -> uv: x, y and w coefficients (world x, y, z, 1), then its clip
   // z (the DLSS depth).
   std::array<std::array<float, 4>, 3> current_uv;
   std::array<float, 4> current_z;
+  std::array<float, 2> zoom = {1.f, 1.f};  // camera_zoom.hpp
+  std::array<float, 2> padding = {};
 };
-static_assert(sizeof(PassConstants) == 80);
+static_assert(sizeof(PassConstants) == 96);
 
 // Must match ReflectionConstants (b12) in 0x52594506.
 struct ReflectionConstants {
@@ -289,7 +306,11 @@ struct GameDrawShaders {
   ComPtr<ID3D11Buffer> constants;
   int constants_quality = 0;  // the REFLECTION_QUALITIES item in `constants` (0: none yet)
   ComPtr<ID3D11ComputeShader> tiled_lights;
-  ComPtr<ID3D11ComputeShader> game_lighting;  // the game's cs while the addon's is swapped in for its dispatch
+  ComPtr<ID3D11ComputeShader> tiled_lights_sun;  // TILED_LIGHTING_SUN_SHADER's
+  // The game's cs, and t6 when taken out, while the addon's is swapped in for its dispatch.
+  ComPtr<ID3D11ComputeShader> game_lighting;
+  ComPtr<ID3D11ShaderResourceView> game_reflections;
+  bool reflections_unbound = false;
   bool failed = false;
 } game_draw_shaders;
 
@@ -297,6 +318,10 @@ struct Runtime {
   // The last unjittered view-projection (frame generation's motion), and whether there was one.
   std::array<float, 16> previous_view_projection = {};
   bool previous_kept = false;
+  // The last frame's camera and when it was seen (twattila/camera_cut.hpp).
+  twattila::camera_cut::Pose previous_pose;
+  std::chrono::steady_clock::time_point previous_time;
+  twattila::camera_cut::Tracker cut_tracker;
   // Frame generation's inputs of the frame `generation_frame` (its HUD-less image after the post pass: OnPostDraw).
   twattila::frame_generation::Inputs generation;
   uint64_t generation_frame = UINT64_MAX;
@@ -315,8 +340,10 @@ struct Runtime {
   ComPtr<ID3D11Buffer> upscale_settings;
   Texture depth;
   Texture motion;
+  DXGI_FORMAT motion_format = DXGI_FORMAT_UNKNOWN;  // of `motion` (upscaling.hpp BridgeUse's)
   Texture color;
   Texture output;  // the helper's result: render size (DLAA) or the display size (upscaling)
+  rysesonofrome::hair_motion::HairMotion hair;
   // Upscaling, at the display size: the helper's result encoded like the game's TAA target (its format and view; the
   // view the post pass reads), and the post pass drawn from it (its target's format) for the native upscale.
   Texture taa_full;
@@ -350,10 +377,12 @@ struct State {
 } state;
 
 std::atomic<AAMode> requested_mode = AAMode::OFF;
-std::atomic<uint32_t> preset = NVSDK_NGX_DLSS_Hint_Render_Preset_M;  // L looks the same in Ryse and costs more
+std::atomic<uint32_t> preset = NVSDK_NGX_DLSS_Hint_Render_Preset_L;  // every game's default (ATN 12-18)
 std::atomic<int> upscaler = twattila::dlaa_bridge::UPSCALER_DLSS;     // UPSCALERS' item
 std::atomic<int> ray_reconstruction = 0;                              // RAY_RECONSTRUCTION_CHOICES' item
 std::atomic_bool reflection_distance_hint = true;                     // upscaling.hpp BridgeUse's
+std::atomic<int> motion_precision = 0;                                // MOTION_PRECISIONS' item, as every add-on's row (R-2396)
+constexpr std::array<const char*, 2> MOTION_PRECISIONS = {"32-bit", "16-bit"};
 std::atomic<int> upscaling_debug_view = 0;                            // 1: the motion the upscaler gets (upscale_output)
 
 // The upscaler that runs: the item, with FSR in DLSS's place when DLSS could not start on this GPU (the helper's answer,
@@ -380,6 +409,9 @@ std::atomic<int> frame_preset = 0;        // the driver's, A, B, C
 std::atomic<int> frame_debug_view = 0;    // off, the HUD-less image, the UI layer
 // The addon's own jitter (JITTER_SETUP, JITTER_APPLY), or the game's (stops in slow motion and pauses).
 std::atomic_bool own_jitter = true;
+// The own jitter also while the game is paused. Off, the game's choice there: none, so armour's glints smaller than a pixel
+// stand still in a paused picture (ATN 12-01).
+std::atomic_bool jitter_while_paused = false;
 // Percent; below 14 the game renders at its minimum anyway (512x300; 544x306 at 4K in the display's ratio).
 constexpr float MIN_CUSTOM_SCALE = 14.f;
 std::atomic<float> custom_scale = 50.f;
@@ -487,7 +519,7 @@ struct QualityCvar {
   // Non-zero: written in the CryAnimation console object at this offset (AnimationCvars), for ca_ cvars the console
   // refuses. `cvar` then points at the value.
   size_t animation_offset = 0;
-  // True: a VF_CHEAT int the console refuses, written at the static its registration binds (engine_memory::FindIntCvar).
+  // True: a VF_CHEAT int the console refuses, written at the static its registration binds (engine_memory::FindStaticCvar).
   bool static_int = false;
   int from_choice = 0;  // the option's items below this one keep the in-game value
   void* cvar = nullptr;  // ICVar*
@@ -1125,28 +1157,44 @@ int texture_lod_bias_choice = 2;  // Present thread (the overlay runs in it): 0 
 // the main view's now (OnBindViewports).
 std::atomic<uint64_t> main_view_size = 0;
 std::atomic_bool main_view_bound = false;
-// While DLSS / DLAA runs (AA mode not Off), renderer statics written directly (FindIntCvar; the game's values come
+// While DLSS / DLAA runs (AA mode not Off), renderer statics written directly (FindStaticCvar; the game's values come
 // back with Off and at unload). r_TexNoAnisoAlphaTest 0: anisotropic filtering also on alpha-tested textures (foliage,
 // fences, cloth; read while drawing, +0x18338EB; its ICVar refuses sets, flags 0x800100). r_DeferredShadingFilterGBuffer
 // 0: no smoothing of normals and gloss against sparkling highlights (DLSS / DLAA calm them; fine surface detail stays;
 // ATN: armour still shimmers a little with DLAA, the same without the HDR addon: the game's specular aliasing; the
 // filter's smoothing was an option in v56, removed: off gives much better highlights; v108: the game's on request,
-// gbuffer_filter).
+// gbuffer_filter). r_MotionBlurMaxViewDist without a limit: the game gives an object its own motion only nearer than this
+// (32 m; read at +0x1819A33 and +0x181D4B4 alone, both to set the object's motion flags), so the upscalers, Ray
+// Reconstruction and frame generation took everything farther as still. NVIDIA: "Motion vectors for all scenes, materials
+// and objects are accurate" (DLSS Programming Guide 3.6). The game's own motion blur keeps its limit: mb00 takes the
+// camera's motion past motion_blur_range, as the game does. Frame generation needs an AA mode, so it is covered.
+// r_MotionBlurThreshold 0 (the game's: 0.0001): an object whose matrix changed by no more than this in a frame gets no motion
+// of its own, 6 mm/s at 60 frames a second, 24 at 240. A helmet's plume on a breathing soldier then changed between its own
+// motion and that of what is behind it from frame to frame (hair_motion.hpp). At 0 all that moves has its own (the same rule
+// of NVIDIA's); what stands still keeps the camera's exact motion. Neither is an option of the game's menu.
+std::atomic<float> motion_blur_range = 0.f;  // the game's limit in metres while it is raised, else 0 (addon.cpp, mb00)
 std::atomic_bool gbuffer_filter = false;  // the game's G-buffer filter kept with DLSS / DLAA (ReShade.ini)
 struct RendererPin {
   const char* name;
-  int value;  // while DLSS / DLAA runs
+  int value;  // while DLSS / DLAA runs (`game_float`: a float's bits)
   const std::atomic_bool* keep_game = nullptr;  // while it holds true, the game's value stays
+  std::atomic<float>* game_float = nullptr;     // a float cvar: its game's value while pinned, else 0
   bool searched = false;
   int* address = nullptr;
   std::string details;  // where, or why not; for the log
   bool set = false;
   int game_value = 0;
 };
-std::array<RendererPin, 2> renderer_pins = {{
+std::atomic<float> motion_blur_threshold = 0.f;  // the game's while ours is set, else 0 (its pin's `game_float`)
+std::array<RendererPin, 4> renderer_pins = {{
     {.name = "r_TexNoAnisoAlphaTest", .value = 0},
     {.name = "r_DeferredShadingFilterGBuffer", .value = 0, .keep_game = &gbuffer_filter},
+    {.name = "r_MotionBlurMaxViewDist", .value = std::bit_cast<int>(100000.f), .game_float = &motion_blur_range},
+    {.name = "r_MotionBlurThreshold", .value = std::bit_cast<int>(0.f), .game_float = &motion_blur_threshold},
 }};  // Present thread
+// The motion draws of the game's blended hair at every Motion Blur setting (hair_motion_code.hpp), while an AA mode is on.
+rysesonofrome::hair_motion::GameCode hair_motion_code;  // Present thread
+std::atomic<int*> motion_blur_setting = nullptr;  // the player's r_MotionBlur (GameCode::motion_blur); null: not found
 bool attached = false;
 
 // The game's projection jitter (r_PostAAMode): whether it was found, pattern length (frames until the first offset
@@ -1603,9 +1651,9 @@ void CaptureTexture(ID3D11DeviceContext1* context, ID3D11Resource* resource, DXG
   }
   // An sRGB view decodes: linear.
   const bool srgb = format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-  const std::array<float, 4> values = {scale, bias, (srgb ? 1.f / 2.2f : gamma), 0.f};
+  const std::array<float, sizeof(PassConstants) / sizeof(float)> values = {scale, bias, (srgb ? 1.f / 2.2f : gamma)};  // the buffer's size
   context->UpdateSubresource(runtime.capture_constants.Get(), 0, nullptr, values.data(), 0, 0);
-  const rysesonofrome::dlss::ContextStateScope scope(context, runtime.private_state.Get());
+  const talesofarise::dlss::ContextStateScope scope(context, runtime.private_state.Get());
   const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(desc.Width), .Height = static_cast<float>(desc.Height), .MaxDepth = 1.f};
   ID3D11ShaderResourceView* sources[] = {view.Get()};
   ID3D11Buffer* buffers[] = {runtime.capture_constants.Get()};
@@ -1842,8 +1890,8 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
       if (current_camera) {
         jitter_ndc_x = current_camera->jitter_ndc[0];
         jitter_ndc_y = current_camera->jitter_ndc[1];
-        // At most 2 pixels.
-        jitter_found = std::abs(jitter_ndc_x) * width <= 4.f && std::abs(jitter_ndc_y) * height <= 4.f;
+        // Half a pixel at most (DLSS Programming Guide 3.7.3), 2% over for the matrix's float noise.
+        jitter_found = std::abs(jitter_ndc_x) * width <= 1.02f && std::abs(jitter_ndc_y) * height <= 1.02f;
       }
       if (!jitter_found) {
         jitter_ndc_x = 0.f;
@@ -1912,22 +1960,19 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
 
     ComPtr<ID3D11Device> device;
     context->GetDevice(device.GetAddressOf());
+    const DXGI_FORMAT motion_format = upscaling::CurrentUse().motion_format;
     if (runtime.device != device || runtime.width != width || runtime.height != height || runtime.output_width != output_width
-        || runtime.output_height != output_height) {
+        || runtime.output_height != output_height || runtime.motion_format != motion_format) {
       renodx::utils::log::i("[Ryse DLSS] TAA input ", width, "x", height, ", output ", output_width, "x", output_height, ", color view format ",
-                            static_cast<uint32_t>(color_view.Format), ", target format ", static_cast<uint32_t>(target_desc.Format));
+                            static_cast<uint32_t>(color_view.Format), ", target format ", static_cast<uint32_t>(target_desc.Format), ", motion ",
+                            (motion_format == DXGI_FORMAT_R32G32_FLOAT ? "32-bit" : "16-bit"));
       auto performance = std::move(runtime.performance);
       runtime = {};
       runtime.performance = std::move(performance);
-      ComPtr<ID3D11Device1> device1;
-      if (FAILED(device.As(&device1))) {
+      if (!talesofarise::dlss::MakeContextState(device.Get(), &runtime.private_state)) {
         SetStatus("Game TAA: D3D11.1 context-state support unavailable");
         return {};
       }
-      const auto feature_level = device->GetFeatureLevel();
-      const uint32_t flags = ((device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0
-                                  ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED
-                                  : 0);
       const D3D11_BUFFER_DESC buffer_desc = {
           .ByteWidth = sizeof(PassConstants),
           .Usage = D3D11_USAGE_DEFAULT,
@@ -1938,9 +1983,7 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
           .Usage = D3D11_USAGE_DEFAULT,
           .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
       };
-      if (FAILED(device1->CreateDeviceContextState(flags, &feature_level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1),
-                                                   nullptr, runtime.private_state.GetAddressOf()))
-          || FAILED(device->CreatePixelShader(__0x52594501.data(), __0x52594501.size(), nullptr, runtime.prepare_shader.GetAddressOf()))
+      if (FAILED(device->CreatePixelShader(__0x52594501.data(), __0x52594501.size(), nullptr, runtime.prepare_shader.GetAddressOf()))
           || FAILED(device->CreatePixelShader(__0x52594502.data(), __0x52594502.size(), nullptr, runtime.copy_shader.GetAddressOf()))
           || FAILED(device->CreatePixelShader(__0x52594503.data(), __0x52594503.size(), nullptr, runtime.smaa_shader.GetAddressOf()))
           || FAILED(device->CreateVertexShader(__0x52594504.data(), __0x52594504.size(), nullptr, runtime.fullscreen_shader.GetAddressOf()))
@@ -1951,7 +1994,7 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
           || FAILED(device->CreateBuffer(&buffer_desc, nullptr, runtime.capture_constants.GetAddressOf()))
           || FAILED(device->CreateBuffer(&settings_desc, nullptr, runtime.upscale_settings.GetAddressOf()))
           || !CreateTexture(device.Get(), DXGI_FORMAT_R32_FLOAT, D3D11_BIND_RENDER_TARGET, width, height, &runtime.depth)
-          || !CreateTexture(device.Get(), DXGI_FORMAT_R16G16_FLOAT, D3D11_BIND_RENDER_TARGET, width, height, &runtime.motion)
+          || !CreateTexture(device.Get(), motion_format, D3D11_BIND_RENDER_TARGET, width, height, &runtime.motion)
           || !CreateTexture(device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET, width, height, &runtime.color)
           || !CreateTexture(device.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_UNORDERED_ACCESS, output_width, output_height,
                             &runtime.output)) {
@@ -1964,6 +2007,7 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
       runtime.height = height;
       runtime.output_width = output_width;
       runtime.output_height = output_height;
+      runtime.motion_format = motion_format;
     }
     upscaling::SetOutputSize(output_width, output_height);
     auto& bridge = twattila::dlaa_bridge::bridge;
@@ -1974,7 +2018,21 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
 
     // The sRGB view decodes; other views (8-bit UNORM, or FP16 from the HDR addon) hold encoded values.
     const bool srgb_view = color_view.Format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || color_view.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-    PassConstants constants = {.color_encoding = (srgb_view ? 0u : 1u), .has_camera = (current_camera ? 1u : 0u)};
+    const bool has_hair = runtime.hair.frame == frame && runtime.hair.device == device && runtime.hair.width == width && runtime.hair.height == height;
+    // Said once when no such hair came at first (OnHairMotionDraw says when it comes).
+    static uint32_t frames_without_hair = 0;
+    constexpr uint32_t FRAMES_WITHOUT_HAIR = 600;
+    if (has_hair) {
+      frames_without_hair = FRAMES_WITHOUT_HAIR + 1;
+    } else if (frames_without_hair <= FRAMES_WITHOUT_HAIR && ++frames_without_hair == FRAMES_WITHOUT_HAIR) {
+      renodx::utils::log::i("[Ryse DLSS] frame ", frame, ": no motion of blended hair in the first ", FRAMES_WITHOUT_HAIR,
+                            " frames: none was near, or the game does not draw it.");
+    }
+    PassConstants constants = {
+        .color_encoding = (srgb_view ? 0u : 1u),
+        .has_camera = (current_camera ? 1u : 0u),
+        .has_hair = (has_hair ? 1u : 0u),
+    };
     if (current_camera) {
       // uv = (0.5 x + 0.5 w, -0.5 y + 0.5 w) / w, as the game's mViewProjPrev.
       const auto& rows = current_camera->view_projection;
@@ -1998,7 +2056,6 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
       };
       constants.depth_reversed = (depth_at(1.f) > depth_at(1000.f) ? 1u : 0u);
     }
-    context->UpdateSubresource(runtime.constants.Get(), 0, nullptr, &constants, 0, 0);
 
     // The camera without its jitter (Ray Reconstruction's, FSR's, XeSS's and frame generation's; column vectors, row by
     // row, scaled so that row 3, view forward, has unit length; a symmetric projection): the view (its rows the axes
@@ -2043,14 +2100,26 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
       for (uint32_t row = 0; row < 4; ++row) std::copy_n(rows[row].begin(), 4, view_projection.begin() + (row * 4));
       near_plane = -z_offset / z_scale;
       far_plane = (std::abs(1.f - z_scale) > 1e-6f) ? z_offset / (1.f - z_scale) : 10001.542f;
+      if (runtime.previous_kept && runtime.last_frame != UINT64_MAX && frame == runtime.last_frame + 1) {
+        constants.zoom = rysesonofrome::CameraZoom(runtime.previous_view_projection, view_projection);
+        // Once: the first zoom (over a tenth of a pixel at 4K's edge), the log's proof.
+        static bool logged_zoom = false;
+        if (std::abs(constants.zoom[0] - 1.f) > 5e-5f && !std::exchange(logged_zoom, true)) {
+          renodx::utils::log::i("[Ryse DLSS] frame ", frame, ": the camera zooms, and its motion is in the upscaler's (last frame's scale ",
+                                constants.zoom[0], " of this one's).");
+        }
+      }
     }
+    context->UpdateSubresource(runtime.constants.Get(), 0, nullptr, &constants, 0, 0);
 
+    constexpr UINT HAIR_SLOT = 8;  // 0x52594501's t8, t9
     // The game's pixel-stage and output state this pass changes, restored on every exit (CryEngine caches
     // its bindings).
     struct SavedState {
       ID3D11DeviceContext1* context;
       ComPtr<ID3D11PixelShader> shader;
       ComPtr<ID3D11ShaderResourceView> srv;
+      std::array<ComPtr<ID3D11ShaderResourceView>, 2> hair_srvs;
       ComPtr<ID3D11Buffer> constants;
       ComPtr<ID3D11BlendState> blend;
       std::array<float, 4> blend_factor = {};
@@ -2066,12 +2135,17 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
         context->PSSetShader(shader.Get(), nullptr, 0);
         ID3D11ShaderResourceView* srvs[] = {srv.Get()};
         context->PSSetShaderResources(0, 1, srvs);
+        const std::array<ID3D11ShaderResourceView*, 2> hair_pointers = {hair_srvs[0].Get(), hair_srvs[1].Get()};
+        context->PSSetShaderResources(HAIR_SLOT, static_cast<UINT>(hair_pointers.size()), hair_pointers.data());
         ID3D11Buffer* buffers[] = {constants.Get()};
         context->PSSetConstantBuffers(12, 1, buffers);
       }
     } saved = {.context = context.Get(), .targets = &targets, .depth_stencil = depth_stencil.Get()};
     context->PSGetShader(saved.shader.GetAddressOf(), nullptr, nullptr);
     context->PSGetShaderResources(0, 1, saved.srv.GetAddressOf());
+    for (UINT index = 0; index < saved.hair_srvs.size(); ++index) {
+      context->PSGetShaderResources(HAIR_SLOT + index, 1, saved.hair_srvs[index].GetAddressOf());
+    }
     context->PSGetConstantBuffers(12, 1, saved.constants.GetAddressOf());
     context->OMGetBlendState(saved.blend.GetAddressOf(), saved.blend_factor.data(), &saved.sample_mask);
 
@@ -2090,6 +2164,9 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
       ID3D11RenderTargetView* outputs[] = {runtime.depth.rtv.Get(), runtime.motion.rtv.Get(), runtime.color.rtv.Get()};
       context->PSSetShader(runtime.prepare_shader.Get(), nullptr, 0);
       context->PSSetConstantBuffers(12, 1, buffers);
+      // Also without hair (then not used): the shader reads them, and a view of the game's may be of another kind.
+      const std::array<ID3D11ShaderResourceView*, 2> hair = {runtime.hair.motion.srv.Get(), runtime.hair.depth.srv.Get()};
+      context->PSSetShaderResources(HAIR_SLOT, static_cast<UINT>(hair.size()), hair.data());
       context->OMSetRenderTargets(3, outputs, nullptr);
       context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
       DrawAgain(context.Get(), command.arguments);
@@ -2103,11 +2180,38 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
     const bool skipped = !restart && frame != runtime.last_frame + 1;
     if (restart) ++diagnostics.restarts;
     if (skipped) ++diagnostics.skipped_frames;
-    const bool reset = restart || skipped;
+    // A cut to another shot (executions, cutscenes): the last frames' history is another picture's [NV: DLSS Programming
+    // Guide 3.13; DLSS-FG's Reset]. The engine's own signal is not known, so told from the two cameras as in the Total War
+    // games (world units are metres here too).
+    const auto now = std::chrono::steady_clock::now();
+    bool cut = false;
+    twattila::camera_cut::Pose pose = {};
+    if (current_camera) {
+      pose.position = {current_camera->position[0], current_camera->position[1], current_camera->position[2]};
+      for (size_t axis = 0; axis < pose.axes.size(); ++axis) std::copy_n(view.begin() + (axis * 4), 3, pose.axes[axis].begin());
+    }
+    if (restart || skipped || !current_camera || !runtime.previous_kept) {
+      runtime.cut_tracker = {};
+    } else {
+      // 3 m [NV: RTX Remix, RtCamera::isCameraCut (rtx_camera.cpp:126) with rtx.uniqueObjectDistance, 300 units of 1 cm]: this
+      // game's cuts are a few metres.
+      const auto measure = twattila::camera_cut::Test(runtime.previous_pose, pose, std::chrono::duration<float>(now - runtime.previous_time).count(),
+                                                      3.f, &runtime.cut_tracker);
+      cut = measure.cut;
+      static bool logged_cut = false;
+      if (cut && !std::exchange(logged_cut, true)) {
+        renodx::utils::log::i("[Ryse DLSS] frame ", frame, ": the first camera cut (moved ", measure.move, " m, turned ", measure.turn_degrees,
+                              " degrees): the history of the anti-aliasing and of frame generation starts again at each.");
+      }
+    }
+    runtime.previous_pose = pose;
+    runtime.previous_time = now;
+    const bool reset = restart || skipped || cut;
     // Ray Reconstruction with this frame's guides (the ray tracing's, while a ray-traced effect is on) and the camera.
-    // Its denoiser takes the colour's square root (upscale_output squares it back), as DLSS presets L and M (always
-    // auto-exposed: given linear colour they flatten dark tones, as in the Total War games, twattila anti_aliasing.hpp);
-    // DLSS's other presets, FSR and XeSS the light as it is.
+    // Its denoiser takes the colour's square root (upscale_output squares it back), as DLSS presets L and M; DLSS's other
+    // presets, FSR and XeSS the light as it is. [OURS: NVIDIA's form is linear colour (Programming Guide 3.1.2). L and M
+    // always expose by themselves and Ray Reconstruction takes no exposure (3.9): given linear colour they flatten dark
+    // tones, measured in the Total War games (twattila anti_aliasing.hpp; ATN 12-18: stays).]
     const auto use = upscaling::CurrentUse();
     const bool reconstruct = nvidia_model && use.ray_reconstruction != 0 && current_camera && bridge.guides
                              && rysesonofrome::ray_tracing::HOST.guides_written();
@@ -2133,7 +2237,7 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
     runtime.performance.Mark(context.Get());
     twattila::dlaa_bridge::BeforeSharedWrites(context.Get());
     {
-      const rysesonofrome::dlss::ContextStateScope restore(context.Get(), runtime.private_state.Get());
+      const talesofarise::dlss::ContextStateScope restore(context.Get(), runtime.private_state.Get());
       ID3D11Buffer* upscale_settings = runtime.upscale_settings.Get();
       context->UpdateSubresource(upscale_settings, 0, nullptr, &settings, 0, 0);
       const std::array<ID3D11ShaderResourceView*, 3> sources = {runtime.color.srv.Get(), runtime.depth.srv.Get(), runtime.motion.srv.Get()};
@@ -2146,7 +2250,9 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
       context->ClearState();
       evaluated = twattila::dlaa_bridge::Evaluate(context.Get(), width, height, jitter_x, jitter_y, reset, chosen_preset,
                                                   reconstruct ? &reconstruction : nullptr,
-                                                  nvidia_model ? nullptr : &reconstruction.view_to_clip);
+                                                  nvidia_model ? nullptr : &reconstruction.view_to_clip,
+                                                  // The picture is display-referred: exposure 1 for the presets that take one.
+                                                  {.exposure = square_root ? 0.f : 1.f});
       if (evaluated) {
         const std::array<ID3D11ShaderResourceView*, 3> results = {bridge.output.srv.Get(), bridge.motion.srv.Get(), bridge.color.srv.Get()};
         ID3D11UnorderedAccessView* output = runtime.output.uav.Get();
@@ -2184,8 +2290,8 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
         runtime.generation_frame = frame;
       }
       runtime.previous_view_projection = view_projection;
-      runtime.previous_kept = true;
     }
+    runtime.previous_kept = current_camera.has_value();
 
     // The helper's result encoded like the game's TAA output with its blend state. DLAA: into its TAA target, the stock
     // draw skipped. Upscaling: into the addon's copy of that target at the display size (taa_full) for the post pass
@@ -2232,8 +2338,8 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
                          1.f, 0.f, 1.f / 2.2f);
           if (captured == frame) {
             // Pixels / 32 around gray, and fine: -0.5 to 0.5 pixels (still camera: gray).
-            CaptureTexture(context.Get(), runtime.motion.resource.Get(), DXGI_FORMAT_R16G16_FLOAT, "dlss_motion", 1.f / 32.f, .5f, 1.f);
-            CaptureTexture(context.Get(), runtime.motion.resource.Get(), DXGI_FORMAT_R16G16_FLOAT, "dlss_motion_fine", 1.f, .5f, 1.f);
+            CaptureTexture(context.Get(), runtime.motion.resource.Get(), runtime.motion_format, "dlss_motion", 1.f / 32.f, .5f, 1.f);
+            CaptureTexture(context.Get(), runtime.motion.resource.Get(), runtime.motion_format, "dlss_motion_fine", 1.f, .5f, 1.f);
           }
           CaptureTexture(context.Get(), runtime.output.resource.Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, std::format("dlss_output{}", next),
                          1.f, 0.f, 1.f / 2.2f);
@@ -2263,6 +2369,47 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
     if (!jitter_found) status += ", but the game's jitter was not found (see below)";
     SetStatus(status);
     return {.bypass = !upscaling};
+  }
+};
+
+// The game's motion draws of its blended objects, before its TAA: the hair's first into the upscalers' motion
+// (hair_motion.hpp). The draw itself is for the game's motion blur of objects: left out while the player has that off.
+constexpr auto OnHairMotionDraw = []<typename Context>(Context& command) -> command_action::CallbackResult<Context> {
+  using Arguments = typename Context::ArgumentType;
+  if constexpr (!std::is_same_v<Arguments, command_action::DrawArguments>
+                && !std::is_same_v<Arguments, command_action::DrawIndexedArguments>) {
+    return {};
+  } else {
+    using rysesonofrome::hair_motion::SHADERS;
+    int* const setting = motion_blur_setting.load();
+    const command_action::CallbackResult<Context> result = {
+        .bypass = setting != nullptr
+                  && std::atomic_ref<int>(*setting).load(std::memory_order_relaxed) < rysesonofrome::hair_motion::MOTION_BLUR_OBJECTS,
+    };
+    const auto shader = std::ranges::find(SHADERS, command.matched_shader_hash);
+    if (shader == SHADERS.end() || requested_mode.load() == AAMode::OFF
+        || command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) {
+      return result;
+    }
+    uint64_t frame;
+    {
+      const std::shared_lock lock(state.mutex);
+      if (state.device != command.cmd_list->get_device()) return result;
+      frame = state.frame;
+    }
+    const auto context = ImmediateContext(command.cmd_list);
+    if (!context) return result;
+    const std::lock_guard runtime_lock(runtime_mutex);
+    const std::string_view missed = rysesonofrome::hair_motion::DrawHair(
+        context.Get(), &runtime.hair, {__0x52594507, __0x52594508}, static_cast<size_t>(shader - SHADERS.begin()), frame,
+        [&] { DrawAgain(context.Get(), command.arguments); });
+    static std::vector<std::string_view> logged;  // each answer once
+    if (std::ranges::find(logged, missed) == logged.end()) {
+      logged.push_back(missed);
+      renodx::utils::log::i("[Ryse DLSS] frame ", frame, ": the blended hair's motion ",
+                            (missed.empty() ? "goes to the upscaler" : "is left out: "), missed);
+    }
+    return result;
   }
 };
 
@@ -2305,7 +2452,10 @@ void ReleaseGameDrawShaders() {
   game_draw_shaders.trace.Reset();
   game_draw_shaders.constants.Reset();
   game_draw_shaders.tiled_lights.Reset();
+  game_draw_shaders.tiled_lights_sun.Reset();
   game_draw_shaders.game_lighting.Reset();
+  game_draw_shaders.game_reflections.Reset();
+  game_draw_shaders.reflections_unbound = false;
   game_draw_shaders.device.Reset();
 }
 
@@ -2323,10 +2473,13 @@ bool PrepareGameDrawShaders(ID3D11DeviceContext* context) {
         .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
     };
     const auto& tiled_lights = rysesonofrome::tiled_lights_cs::CODE;
+    const auto& tiled_lights_sun = rysesonofrome::tiled_lights_488bf732_cs::CODE;
     shaders.failed =
         FAILED(device->CreatePixelShader(__0x52594506.data(), __0x52594506.size(), nullptr, shaders.trace.ReleaseAndGetAddressOf()))
         || FAILED(device->CreateBuffer(&desc, nullptr, shaders.constants.ReleaseAndGetAddressOf()))
-        || FAILED(device->CreateComputeShader(tiled_lights.data(), tiled_lights.size(), nullptr, shaders.tiled_lights.ReleaseAndGetAddressOf()));
+        || FAILED(device->CreateComputeShader(tiled_lights.data(), tiled_lights.size(), nullptr, shaders.tiled_lights.ReleaseAndGetAddressOf()))
+        || FAILED(device->CreateComputeShader(tiled_lights_sun.data(), tiled_lights_sun.size(), nullptr,
+                                              shaders.tiled_lights_sun.ReleaseAndGetAddressOf()));
     shaders.constants_quality = 0;
     if (shaders.failed) {
       renodx::utils::log::w("[Ryse DLSS] Could not create the addon's reflection / lighting shaders: the game's draws.");
@@ -2371,13 +2524,19 @@ constexpr auto OnReflectionDraw = []<typename Context>(Context& command) -> comm
 
 // The raised light limit (while particle_counts applies it): the game's tiled lighting dispatched with the addon's cs,
 // with the game's bindings: the cs swapped in and the dispatch replayed (the HDR addon's passes before and after it
-// still run), the game's cs put back after.
+// still run), the game's cs put back after. Without the game's screen-space reflections (its cs has no t6) also while the
+// traced reflections or the specular occlusion are bound there (ray_tracing.hpp BindLightingInputs, before this
+// callback); without them t6 is unbound for the dispatch: a sample of nothing is 0, its share of the light too, so the
+// probes' reflections stay as the game's cs has them (test/tw_ryse_tiled_lights).
 constexpr auto OnLightingDispatch = []<typename Context>(Context& command) -> command_action::CallbackResult<Context> {
   using Arguments = typename Context::ArgumentType;
   if constexpr (!std::is_same_v<Arguments, command_action::DispatchArguments>) {
     return {};
   } else {
-    if (!rysesonofrome::particle_counts::RaisedLightsActive()
+    const uint32_t shader_hash = command.matched_shader_hash;
+    const bool no_reflections = shader_hash == TILED_LIGHTING_NO_REFLECTIONS_SHADER;
+    const bool reflections_bound = no_reflections && rysesonofrome::ray_tracing::LightingReflectionsBound();
+    if (!(rysesonofrome::particle_counts::RaisedLightsActive() || reflections_bound)
         || command.cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) {
       return {};
     }
@@ -2387,7 +2546,15 @@ constexpr auto OnLightingDispatch = []<typename Context>(Context& command) -> co
     if (!PrepareGameDrawShaders(context.Get())) return {};
     game_draw_shaders.game_lighting.Reset();
     context->CSGetShader(game_draw_shaders.game_lighting.GetAddressOf(), nullptr, nullptr);
-    context->CSSetShader(game_draw_shaders.tiled_lights.Get(), nullptr, 0);
+    const auto& lighting = ((shader_hash == TILED_LIGHTING_SUN_SHADER) ? game_draw_shaders.tiled_lights_sun : game_draw_shaders.tiled_lights);
+    context->CSSetShader(lighting.Get(), nullptr, 0);
+    game_draw_shaders.reflections_unbound = no_reflections && !reflections_bound;
+    if (game_draw_shaders.reflections_unbound) {
+      game_draw_shaders.game_reflections.Reset();
+      context->CSGetShaderResources(6, 1, game_draw_shaders.game_reflections.GetAddressOf());
+      ID3D11ShaderResourceView* none = nullptr;
+      context->CSSetShaderResources(6, 1, &none);
+    }
     return {
         .post_callback = [](Context& dispatched, const void*) {
           const auto context = ImmediateContext(dispatched.cmd_list);
@@ -2395,6 +2562,11 @@ constexpr auto OnLightingDispatch = []<typename Context>(Context& command) -> co
           const std::unique_lock lock(game_draw_shaders.mutex);
           context->CSSetShader(game_draw_shaders.game_lighting.Get(), nullptr, 0);
           game_draw_shaders.game_lighting.Reset();
+          if (!game_draw_shaders.reflections_unbound) return;
+          ID3D11ShaderResourceView* reflections = game_draw_shaders.game_reflections.Get();
+          context->CSSetShaderResources(6, 1, &reflections);
+          game_draw_shaders.game_reflections.Reset();
+          game_draw_shaders.reflections_unbound = false;
         },
         .replay = true,
     };
@@ -2667,11 +2839,13 @@ void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
 void OnInitDevice(reshade::api::device* device) {
   if (device->get_api() != reshade::api::device_api::d3d11) return;
   rysesonofrome::particle_counts::Install();
+#ifdef RYSE_ATTACK_PATTERNS
   if (save_attack_patterns.load()) {
     std::wstring exe(32768, L'\0');
     exe.resize(GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size())));
     rysesonofrome::attack_patterns::SaveAtStart(std::filesystem::path(exe).parent_path() / L"ryse_attack_patterns");
   }
+#endif
 }
 
 void OnDestroyDevice(reshade::api::device* device) {
@@ -2820,10 +2994,16 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     for (auto& pin : renderer_pins) {
       if (!pin.searched) {
         pin.searched = true;
-        const auto found = rysesonofrome::engine_memory::FindIntCvar(pin.name);
-        pin.address = found.value;
-        pin.details = found.details;
-        renodx::utils::log::i("[Ryse DLSS] ", found.details);
+        const auto take = [&pin](const auto& found) {
+          pin.address = reinterpret_cast<int*>(found.value);
+          pin.details = found.details;
+          renodx::utils::log::i("[Ryse DLSS] ", found.details);
+        };
+        if (pin.game_float != nullptr) {
+          take(rysesonofrome::engine_memory::FindStaticCvar<float>(pin.name));
+        } else {
+          take(rysesonofrome::engine_memory::FindStaticCvar<int>(pin.name));
+        }
       }
       if (pin.address == nullptr) continue;
       const std::atomic_ref<int> value(*pin.address);
@@ -2835,12 +3015,25 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
           pin.set = true;
         }
         if (current != pin.value) {
+          pin.game_value = current;  // also one the game sets meanwhile
           value.store(pin.value, std::memory_order_relaxed);
         }
       } else if (pin.set) {
         value.store(pin.game_value, std::memory_order_relaxed);
         pin.set = false;
       }
+      if (pin.game_float != nullptr) {
+        pin.game_float->store(pin.set ? std::bit_cast<float>(pin.game_value) : 0.f, std::memory_order_relaxed);
+      }
+    }
+    if (mode != AAMode::OFF && !hair_motion_code.searched) {
+      rysesonofrome::hair_motion::Find(&hair_motion_code);
+      motion_blur_setting.store(hair_motion_code.motion_blur);
+      renodx::utils::log::i("[Ryse DLSS] The game's code of its blended hair's motion: ", hair_motion_code.details);
+    }
+    if (const std::string became = rysesonofrome::hair_motion::Use(&hair_motion_code, mode != AAMode::OFF); !became.empty()) {
+      renodx::utils::log::i("[Ryse DLSS] The game draws its blended hair's motion ", became,
+                            (hair_motion_code.motion_blur != nullptr ? std::format(" (its Motion Blur is {})", *hair_motion_code.motion_blur) : ""));
     }
   }
 
@@ -2963,7 +3156,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
             entry.cvar = (animation_cvars != nullptr ? animation_cvars + entry.animation_offset : nullptr);
           } else if (entry.static_int) {
             entry.looked_up = true;
-            auto found = rysesonofrome::engine_memory::FindIntCvar(entry.name);
+            auto found = rysesonofrome::engine_memory::FindStaticCvar<int>(entry.name);
             entry.cvar = found.value;
             renodx::utils::log::i("[Ryse DLSS] ", found.details);
           } else if (entry.engine_offset == 0) {
@@ -3039,7 +3232,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   const int desired = (mode != AAMode::OFF ? GAME_JITTER_MODE : -1);
   if (desired >= 0 && !control.searched) {
     control.searched = true;
-    const auto found = rysesonofrome::engine_memory::FindIntCvar("r_PostAAMode");
+    const auto found = rysesonofrome::engine_memory::FindStaticCvar<int>("r_PostAAMode");
     control.value = found.value;
     control.details = found.details;
     if (found.value != nullptr) {
@@ -3053,7 +3246,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     control.setup_searched = true;
     std::string details;
     uint8_t* site = rysesonofrome::engine_memory::FindPattern(JITTER_SETUP, &details);
-    uint8_t* stub = (site != nullptr ? rysesonofrome::engine_memory::AllocateNearExe(4096) : nullptr);
+    uint8_t* stub = (site != nullptr ? rysesonofrome::engine_memory::AllocateNearExe(4096, PAGE_EXECUTE_READWRITE) : nullptr);
     // rel32 from the end of an instruction to `target`; false if out of reach.
     const auto rel32 = [](const uint8_t* end, const uint8_t* target, uint8_t* out) {
       const int64_t delta = target - end;
@@ -3108,11 +3301,14 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     renodx::utils::log::i("[Ryse DLSS] Jitter setup: ", control.jitter_setup.details, "; pause flag check: ",
                           control.pause_flag_check.details);
   }
-  if (control.jitter_setup.address != nullptr && control.jitter_setup.applied != own) {
+  const bool through_pause = own && jitter_while_paused.load();
+  if (control.jitter_setup.address != nullptr
+      && (control.jitter_setup.applied != own
+          || (control.pause_flag_check.address != nullptr && control.pause_flag_check.applied != through_pause))) {
     const bool applied = rysesonofrome::engine_memory::ApplyCodePatch(&control.jitter_setup, own)
                          && (control.pause_flag_check.address == nullptr
-                             || rysesonofrome::engine_memory::ApplyCodePatch(&control.pause_flag_check, own));
-    renodx::utils::log::i("[Ryse DLSS] Jitter: ", (own ? "the addon's own" : "the game's"),
+                             || rysesonofrome::engine_memory::ApplyCodePatch(&control.pause_flag_check, through_pause));
+    renodx::utils::log::i("[Ryse DLSS] Jitter: ", (own ? (through_pause ? "the addon's own, also paused" : "the addon's own") : "the game's"),
                           (applied ? "" : std::string(" (failed: ") + control.jitter_setup.details + "; "
                                               + control.pause_flag_check.details + ")"));
   }
@@ -3299,8 +3495,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     // Vegetation detail at the display width while rendering below it (VEGETATION_SCREEN_RES).
     auto& pin = screen_res_pin;
     const bool below = rendering.controlling && rendering.target[0] > 0 && rendering.target[0] < static_cast<int>(display_width);
-    // Texture LOD bias below the display width: log2(render / display width), minus 1 (Sharper) or 2 (Sharpest; XeSS 0 or 1), in the
-    // main view. The render size: the addon's Rendering Resolution, or with AA mode Off the game's own while it upscales
+    // Texture LOD bias: log2(render / display width), minus 1 (Sharper) or 2 (Sharpest; XeSS 0 or 1), in the main view: with
+    // the upscaler at every render size (the default -1 at 100%, DLSS Programming Guide 3.5 and FSR's own for native
+    // anti-aliasing). The render size: the addon's Rendering Resolution, or with AA mode Off the game's own while it upscales
     // natively (Native Upscaling on, fullscreen or borderless: windowed it renders at the window's size).
     std::array<int, 2> render_size = {};
     if (below) {
@@ -3308,12 +3505,15 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     } else if (off_bias && rendering.width != nullptr && rendering.problem.empty() && GetCvar(rendering.native_res) != 0
                && (GetCvar(rendering.fullscreen) != 0 || GetCvar(rendering.fullscreen_window) != 0)) {
       render_size = {GetCvar(rendering.width), GetCvar(rendering.height)};
+    } else if (mode != AAMode::OFF) {
+      render_size = {static_cast<int>(display_width), static_cast<int>(display_height)};
     }
     // XeSS: src: XeSS SR developer guide 3.0.2 (doc/xess_sr_developer_guide_english.md:90-94, :495-502), its bias is
     // log2(render / display) with no -1, so the default (Sharper) gives Intel's and Sharpest one step past it.
     const bool xess = mode != AAMode::OFF && ChosenUpscaler() == static_cast<int>(twattila::dlaa_bridge::UPSCALER_XESS);
     float bias = 0.f;
-    if (texture_lod_bias_choice != 0 && render_size[0] > 0 && render_size[1] > 0 && render_size[0] < static_cast<int>(display_width)) {
+    if (texture_lod_bias_choice != 0 && render_size[0] > 0 && render_size[1] > 0
+        && (mode != AAMode::OFF || render_size[0] < static_cast<int>(display_width))) {
       bias = std::log2(static_cast<float>(render_size[0]) / static_cast<float>(display_width))
              - static_cast<float>(xess ? std::max(texture_lod_bias_choice - 2, 0) : (texture_lod_bias_choice - 1));
     }
@@ -3376,6 +3576,8 @@ inline void UpdateHelper(reshade::api::swapchain* swapchain, upscaling::BridgeUs
   use.reflection_distance_hint = reflection_distance_hint.load();
   use.guides = use.guides || reconstruct;
   use.upscaler = active ? static_cast<uint32_t>(chosen) + 1 : 0u;
+  const bool precise = active && chosen == static_cast<int>(twattila::dlaa_bridge::UPSCALER_DLSS) && motion_precision.load() == 0;
+  use.motion_format = precise ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R16G16_FLOAT;
   // FrameGenerationMultiplier 2-6, 0 Dynamic (frame_generation.hpp's 1), 1 off (Reflex alone).
   const bool generation = active && frame_generation.load();
   const uint32_t multiplier = frame_multiplier.load();
@@ -3404,7 +3606,6 @@ inline void DrawAntiAliasing(bool advanced) {
     aa_page_frame.store(state.frame + 1);
     if (advanced) overlay_frame.store(state.frame + 1);
   }
-  if (advanced) rysesonofrome::particle_counts::KeepCounting();
   const bool helper = twattila::dlaa_bridge::HelperInstalled();
   auto mode = requested_mode.load();
   // A choice of `items` saved as `key` ([Ryse AA]).
@@ -3456,7 +3657,10 @@ inline void DrawAntiAliasing(bool advanced) {
       ImGui::EndCombo();
     }
     if (nvidia_model) {
-      combo("Ray Reconstruction (Experimental)", "RayReconstruction", &ray_reconstruction, RAY_RECONSTRUCTION_CHOICES,
+      combo("Motion Vector Precision", "MotionPrecision", &motion_precision, MOTION_PRECISIONS,
+            "32-bit: more precise for fast motion; uses more video memory at 4K.\n"
+            "16-bit: less video memory; fast motion is a little less precise.");
+      combo("Ray Reconstruction (Experimental)", "RayReconstructionPreset", &ray_reconstruction, RAY_RECONSTRUCTION_CHOICES,
             "NVIDIA's denoiser for ray tracing in place of DLSS's usual model: less noise in everything ray-traced.\n"
             "Runs only while something is ray-traced. Needs nvngx_dlssd.dll next to nvngx_dlss.dll.");
     }
@@ -3630,20 +3834,24 @@ inline void DrawAntiAliasing(bool advanced) {
   }
   const auto& control = jitter_control;
   const bool active = requested_mode.load() != AAMode::OFF && completed != 0;
-  if (active && (!diagnostics.jitter_found.load() || (phases != 0 && phases < 8))) {
+  // 8 x (display / render)^2 positions (NVIDIA, DLSS Programming Guide 3.7.1); none while paused is the choice's.
+  const float ratio = (extent[0] != 0 ? static_cast<float>(output[0]) / static_cast<float>(extent[0]) : 1.f);
+  const auto wanted_phases = static_cast<uint32_t>(std::ceil(JITTER_PHASES * ratio * ratio - 0.01f));
+  const bool still = phases == 1 && control.jitter_setup.applied && !jitter_while_paused.load();
+  if (active && !still && (!diagnostics.jitter_found.load() || (phases != 0 && phases < wanted_phases))) {
     if (control.searched && control.value == nullptr) {
       ImGui::TextWrapped("The game's camera jitter is %s, and the addon could not find r_PostAAMode in the game (details in "
-                         "ReShade.log). The upscaler needs 8 or more positions.", jitter.c_str());
+                         "ReShade.log). The upscaler needs %u or more positions.", jitter.c_str(), wanted_phases);
     } else if (!own_jitter.load()) {
-      ImGui::TextWrapped("The game's camera jitter is %s: the game stops it in slow motion, hit stops and pauses. Choose "
-                         "Jitter: the addon's own (Advanced).", jitter.c_str());
+      ImGui::TextWrapped("The game's camera jitter is %s: too few for this AA mode (%u), and the game stops it in slow motion "
+                         "and pauses. Choose Jitter: the addon's own (Advanced).", jitter.c_str(), wanted_phases);
     } else if (control.setup_searched && !control.jitter_setup.applied) {
       ImGui::TextWrapped("The game's camera jitter is %s, and the addon could not take it over: %s.", jitter.c_str(),
                          control.jitter_setup.details.c_str());
     } else if (diagnostics.jittered_uploads.load() == 0) {
       ImGui::TextWrapped("The game is not jittering its camera right now (jitter %s). The upscaler then only smooths edges.", jitter.c_str());
     } else {
-      ImGui::TextWrapped("The game's camera jitter is %s. The upscaler needs 8 or more positions.", jitter.c_str());
+      ImGui::TextWrapped("The game's camera jitter is %s. The upscaler needs %u or more positions.", jitter.c_str(), wanted_phases);
     }
   }
   if (!advanced) return;
@@ -3657,7 +3865,7 @@ inline void DrawAntiAliasing(bool advanced) {
     combo("Frame generation debug view", "FrameGenerationDebugView", &frame_debug_view, FRAME_VIEWS,
           "What frame generation gets, shown while this menu is closed: the picture without the HUD, or the HUD in magenta.");
   }
-  ImGui::TextWrapped("Presets: E is the last CNN model, K the first transformer, M and L the second; L is the heaviest and in Ryse looks like M (the default).");
+  ImGui::TextWrapped("Presets: K is the first transformer, M and L the second; L (the default) is the best and the heaviest.");
   ImGui::TextWrapped("The AA modes replace the game's TAA pass (and its SMAA) with the RenoDX helper's upscaler (renodx-tw-dlaa64.exe). "
                      "Below 100%% they set the game's Rendering Resolution for the mode (any size; needs Native Upscaling on and fullscreen; each change "
                      "resizes the game's textures) and the result goes through the game's post effects (sharpening, film grain, lens "
@@ -3679,7 +3887,11 @@ inline void DrawAntiAliasing(bool advanced) {
   ImGui::TextWrapped("%s", twattila::texture_lod_bias::Report().c_str());
   for (const auto& pin : renderer_pins) {
     if (pin.address != nullptr) {
-      ImGui::Text("%s: %d%s", pin.name, *pin.address, (pin.set ? std::format(" (the game's: {})", pin.game_value).c_str() : ""));
+      const auto text = [&pin](int value) {
+        return (pin.game_float != nullptr) ? std::format("{}", std::bit_cast<float>(value)) : std::format("{}", value);
+      };
+      ImGui::Text("%s: %s%s", pin.name, text(*pin.address).c_str(),
+                  (pin.set ? std::format(" (the game's: {})", text(pin.game_value)).c_str() : ""));
     } else if (pin.searched) {
       ImGui::TextWrapped("%s not found: %s", pin.name, pin.details.c_str());
     }
@@ -3702,10 +3914,11 @@ inline void DrawAntiAliasing(bool advanced) {
                        control.pause_flag_check.details.c_str(), (control.pause_flag_check.applied ? ", skipped" : ""));
   }
   ImGui::Separator();
-  ImGui::TextWrapped("Particles last frame: %s", rysesonofrome::particle_counts::LastFrameText().c_str());
+  if (ImGui::Button("Count the lights and particles (debug, one frame)")) rysesonofrome::particle_counts::CountFrame();
+  ImGui::TextWrapped("Counted frame: %s", rysesonofrome::particle_counts::LastFrameText().c_str());
   ImGui::TextWrapped("Lights: the game lights 255 at most (Light limit). Particle vertices: the most of the frame's buffer used, "
                      "65535 with the addon (the game: 30720); parts that did not fit are not drawn (they blink). "
-                     "Particles not spawned: Particle memory full. Counted only while Advanced is open.");
+                     "Particles not spawned: Particle memory full. Counted for one frame by the button above.");
   if (performance.gpu_samples != 0) {
     ImGui::Separator();
     ImGui::Text("GPU input preparation: %.3f ms", performance.gpu_ms[1]);
@@ -3833,6 +4046,7 @@ inline void DrawAntiAliasing(bool advanced) {
     ImGui::SetTooltip("Every particle effect part seen since the game began: the kind its particle option sees (fire,\n"
                       "sparks, smoke, blood, other), its effect, texture and material.");
   }
+#ifdef RYSE_ATTACK_PATTERNS  // a development build's (the game's own encrypted script files)
   if (ImGui::Button("Save the enemy attack patterns at the next game start (debug, ryse_attack_patterns next to the exe)")) {
     save_attack_patterns.store(true);
     reshade::set_config_value(nullptr, "Ryse AA", "SaveAttackPatterns", true);
@@ -3846,6 +4060,7 @@ inline void DrawAntiAliasing(bool advanced) {
   } else if (save_attack_patterns.load()) {
     ImGui::TextWrapped("Attack patterns: restart the game; they are saved when it starts.");
   }
+#endif
   ImGui::TextWrapped("Particle counts: %s%s%s", rysesonofrome::particle_counts::Details().c_str(),
                      (saved_particle_names.empty() ? "" : "; saved "), saved_particle_names.c_str());
   if (ImGui::Button("Save the game's settings (debug, ryse_cvars.txt next to the exe)")) {
@@ -3924,10 +4139,13 @@ inline void DrawAntiAliasing(bool advanced) {
   }
   if (!saved_cvars.empty()) ImGui::TextWrapped("%s", saved_cvars.c_str());
   ImGui::Separator();
-  if (int source = (own_jitter.load() ? 0 : 1);
-      ImGui::Combo("Jitter", &source, "The addon's own (always on)\0The game's (stops in slow motion and pauses)\0")) {
-    own_jitter.store(source == 0);
-    reshade::set_config_value(nullptr, "Ryse AA", "OwnJitter", source == 0);
+  if (int source = (own_jitter.load() ? (jitter_while_paused.load() ? 1 : 0) : 2);
+      ImGui::Combo("Jitter", &source,
+                   "The addon's own (still while paused)\0The addon's own (always on)\0The game's (stops in slow motion and pauses)\0")) {
+    own_jitter.store(source != 2);
+    jitter_while_paused.store(source == 1);
+    reshade::set_config_value(nullptr, "Ryse AA", "OwnJitter", source != 2);
+    reshade::set_config_value(nullptr, "Ryse AA", "JitterWhilePaused", source == 1);
     // Measures the new jitter from the start; the upscaler's history restarts.
     Reset();
   }
@@ -4079,6 +4297,7 @@ inline void Install(std::span<const uint8_t> vertex_code, std::span<const uint8_
     preset.store(saved_preset);
   }
   if (bool value = true; reshade::get_config_value(nullptr, "Ryse AA", "OwnJitter", value)) own_jitter.store(value);
+  if (bool value = false; reshade::get_config_value(nullptr, "Ryse AA", "JitterWhilePaused", value)) jitter_while_paused.store(value);
   if (bool value = false; reshade::get_config_value(nullptr, "Ryse AA", "SaveAttackPatterns", value)) {
     save_attack_patterns.store(value);
   }
@@ -4109,7 +4328,10 @@ inline void Install(std::span<const uint8_t> vertex_code, std::span<const uint8_
     }
   };
   load_choice("Upscaler", &upscaler, UPSCALERS.size());
-  load_choice("RayReconstruction", &ray_reconstruction, RAY_RECONSTRUCTION_CHOICES.size());
+  load_choice("RayReconstruction", &ray_reconstruction, RAY_RECONSTRUCTION_OLD.size());
+  ray_reconstruction.store(RAY_RECONSTRUCTION_OLD[ray_reconstruction.load()]);
+  load_choice("RayReconstructionPreset", &ray_reconstruction, RAY_RECONSTRUCTION_CHOICES.size());
+  load_choice("MotionPrecision", &motion_precision, MOTION_PRECISIONS.size());
   load_choice("UpscalingDebugView", &upscaling_debug_view, 2);
   load_choice("FrameGenerationMethod", &frame_method, FRAME_METHODS.size());
   load_choice("FrameGenerationHudRecomposition", &hud_recomposition, 2);
@@ -4151,6 +4373,10 @@ inline void Install(std::span<const uint8_t> vertex_code, std::span<const uint8_
   reshade::register_event<reshade::addon_event::push_descriptors>(twattila::texture_lod_bias::OnPushDescriptors);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::texture_lod_bias::OnDestroyDevice);
   command_action::Register(OnTaaDraw, {.shader_hash = TAA_SHADER, .command_types = command_action::COMMAND_TYPE_DIRECT_DRAW});
+  for (const uint32_t shader_hash : {rysesonofrome::hair_motion::SHADERS[0], rysesonofrome::hair_motion::SHADERS[1],
+                                     rysesonofrome::hair_motion::OTHER_BLENDED_SHADER}) {
+    command_action::Register(OnHairMotionDraw, {.shader_hash = shader_hash, .command_types = command_action::COMMAND_TYPE_DIRECT_DRAW});
+  }
   for (const uint32_t shader_hash : {SMAA_EDGES_SHADER, SMAA_WEIGHTS_SHADER, SMAA_BLEND_SHADER}) {
     command_action::Register(OnSmaaDraw, {.shader_hash = shader_hash, .command_types = command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
@@ -4159,7 +4385,9 @@ inline void Install(std::span<const uint8_t> vertex_code, std::span<const uint8_
   }
   command_action::Register(OnUpscaleDraw, {.shader_hash = UPSCALE_SHADER, .command_types = command_action::COMMAND_TYPE_DIRECT_DRAW});
   command_action::Register(OnReflectionDraw, {.shader_hash = REFLECTION_TRACE_SHADER, .command_types = command_action::COMMAND_TYPE_DIRECT_DRAW});
-  command_action::Register(OnLightingDispatch, {.shader_hash = TILED_LIGHTING_SHADER, .command_types = command_action::COMMAND_TYPE_DISPATCH});
+  for (const uint32_t shader_hash : {TILED_LIGHTING_SHADER, TILED_LIGHTING_SUN_SHADER, TILED_LIGHTING_NO_REFLECTIONS_SHADER}) {
+    command_action::Register(OnLightingDispatch, {.shader_hash = shader_hash, .command_types = command_action::COMMAND_TYPE_DISPATCH});
+  }
   rysesonofrome::dlss::constants::Use(DLL_PROCESS_ATTACH);
   rysesonofrome::dlss::constants::SetUploadCallback(OnCameraUpload);
   attached = true;
@@ -4169,6 +4397,7 @@ inline void Install(std::span<const uint8_t> vertex_code, std::span<const uint8_
 inline void Uninstall() {
   if (!attached) return;
   command_action::Unregister(OnTaaDraw);
+  command_action::Unregister(OnHairMotionDraw);
   command_action::Unregister(OnSmaaDraw);
   command_action::Unregister(OnPostDraw);
   command_action::Unregister(OnUpscaleDraw);
@@ -4210,6 +4439,7 @@ inline void Uninstall() {
   rysesonofrome::engine_memory::ApplyCodePatch(&jitter_control.jitter_setup, false);
   rysesonofrome::engine_memory::ApplyCodePatch(&jitter_control.pause_flag_check, false);
   rysesonofrome::engine_memory::ApplyCodePatch(&character_animation.lod_lists, false);
+  rysesonofrome::hair_motion::Use(&hair_motion_code, false);
   rysesonofrome::particle_counts::Uninstall();
   rysesonofrome::attack_patterns::Uninstall();
   Reset();

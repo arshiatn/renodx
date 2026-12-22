@@ -11,7 +11,7 @@
 // hashes), its own sampling (concentric disk and Malley, Duff et al.'s basis, Heitz 2018's visible normals, Burley
 // 2020's Owen-scrambled Sobol for a sample's first draw), its own starts (Waechter and Binder 2019) and uncapped
 // visibility loops; shared with the helper only the scene (both TLASes, records, pools, the alpha atlas) and the model
-// terms of the design's table 1.1 (the ambient cube, OpenSky, LightArriving, HitAlbedo, ReflectAlpha). rt_d3d12.hpp
+// terms of the design's table 1.1 (the ambient cube, OpenSky, LightArriving, HitColour, ReflectAlpha). rt_d3d12.hpp
 // binds the frozen copies at the live registers for its slices (a second descriptor table), so every function here and
 // every shared model term reads the frozen frame and nothing the helper rewrites.
 // World units: metres, y up.
@@ -656,7 +656,7 @@ float RefTransmittance(uint record_index) {
 }
 
 // The light leaving a surface at `hit` (normal `normal` facing the ray that met it, `record_index`'s flags) by its own
-// emission, as the game's model gives it (`full`): its base colour (HitAlbedo, frozen) x the sun's light (from behind it
+// emission, as the game's model gives it (`full`): its base colour (HitColour, frozen) x the sun's light (from behind it
 // through a leaf or a sheet at their transmittance: the design's 1.3) and every local light's; the furnace's a x E. Its
 // rays start at RTXPT's start on the light's face side (`hit`'s face normal and error scale, R-1974).
 float3 RefEmitted(SurfacePoint hit, float3 normal, uint record_index, float3 albedo, bool furnace, float2 u, inout uint overflow) {
@@ -712,7 +712,7 @@ float3 RefIncoming(float3 origin, float3 direction, float3 origin_normal, float 
     }
     const float3 hit = surface_point.position;
     if (contact && vertex == 0u) throughput *= ContactShade(hit_distance);
-    const float3 albedo = furnace ? ref_parameters[0].xxx : HitAlbedo(hit, normal);
+    const float3 albedo = furnace ? ref_parameters[0].xxx : HitColour(hit, normal);
     const float2 sun_point = float2(RefRandom(texel, sample_index, dimension), RefRandom(texel, sample_index, dimension + 1u));
     radiance += throughput * RefEmitted(surface_point, normal, record_index, albedo, furnace, sun_point, overflow);
     throughput *= albedo;

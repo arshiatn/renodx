@@ -19,6 +19,7 @@
 #include <format>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <ranges>
 #include <shared_mutex>
 #include <span>
@@ -112,6 +113,10 @@ struct Shaders {
   // With past_compute_shader: told the camera constants of the frame's first moving draw of the main view (it comes before
   // the draws that tell the camera cut: anti_aliasing.hpp NoteMainCamera).
   void (*note_camera)(ID3D11Buffer* camera) = nullptr;
+  // With it (Attila, R-2397) a unit's draw keeps the game's own vertex shader, which hands on the numbers of its record and its
+  // triangle, for the passes that make the soldiers' motion of them after the draws (soldier_motion.hpp). The rows' in-draw
+  // versions are then drawn only while the game's vertex shader's bytes have not come. Empty: nothing changes.
+  std::optional<soldier_motion::GeometryNumbers> soldiers;
 };
 
 // motion.hlsli's motion_VS (b12): the cameras' view-projection rows, last frame's time, this frame's, the render size;
@@ -349,9 +354,12 @@ struct DrawSignature {
 // (null: not patchable there). `surface_code`: its code with its surface in targets 1-4 (surface_export.hpp; empty: not one
 // of those), whose patched versions have SURFACE_COPY in their register.
 constexpr uint32_t SURFACE_COPY = 1u << 31;
+// The patched version that writes a soldier's two numbers instead (no MOTION register; Shaders::soldiers).
+constexpr uint32_t NUMBER_COPY = 1u << 30;
 struct GamePixelShader {
   std::vector<uint8_t> code;
   std::vector<uint8_t> surface_code;
+  dxbc::PartMasks read_parts = {};  // of the inputs, by the code above that reads more; known with a NUMBER_COPY
   std::vector<std::pair<uint32_t, ComPtr<ID3D11PixelShader>>> patched;
 };
 
@@ -389,13 +397,15 @@ struct InDraw {
 
 // The last in-draw draw's look-up of its pixel shader (in PixelShaders, under its lock at its `generation`): the game's
 // pixel shader (compared only) and the motion shader, whether that pixel shader can follow it and its version patched
-// for the motion shader's MOTION register (null: not patchable there).
+// for the motion shader's MOTION register or for a soldier's numbers (null: not patchable there).
 struct InDrawLookup {
   uint64_t game_key = 0;
   size_t index = SIZE_MAX;
+  bool numbers = false;
   uint64_t generation = UINT64_MAX;
   bool follows = false;
   bool surface = false;  // `patched` writes its surface too (SURFACE_COPY)
+  dxbc::PartMasks read_parts = {};  // GamePixelShader's
   ComPtr<ID3D11PixelShader> patched;
 };
 
@@ -427,7 +437,7 @@ inline HRESULT MakeMotionRing(ID3D11Device* device, MotionRing* ring) {
 
 // The fallbacks that went on without a word (G23 2i-5): each says once per process what it gave up and the failed
 // creation's HRESULT; no per-frame lines.
-enum class Fallback : uint32_t { RING, RING_GROWN, TARGETS, TABLES, HISTORY, DEPTH_STATE, RASTERIZER, BLEND, SURFACE };
+enum class Fallback : uint32_t { RING, RING_GROWN, TARGETS, TABLES, HISTORY, DEPTH_STATE, RASTERIZER, BLEND, SURFACE, SOLDIER_RECORDS, SOLDIER_MESH };
 static std::atomic<uint32_t> fallbacks_said = 0;
 
 inline void SayFallback(Fallback fallback, std::string_view what, HRESULT result) {
@@ -590,6 +600,27 @@ struct DeviceObjects {
     uint64_t frame = UINT64_MAX;
   } surface;
   InDrawLookup in_draw_lookup;
+  // The soldiers' draws with numbers (Shaders::soldiers; without: `shaders` null): the vertex shaders' versions, by row the
+  // game's one among them (none: its bytes have not come yet), and what the frame's draws left for the passes.
+  struct Soldiers {
+    struct VertexShader {
+      size_t index = 0;  // NumberShaders::codes'
+      bool four_bones = false;
+    };
+    std::unique_ptr<soldier_motion::NumberShaders> shaders;
+    std::vector<std::optional<VertexShader>> vertex_shaders;
+    soldier_motion::Records records;
+    ComPtr<ID3D11Buffer> one_record;  // without D3D11.1's offsets
+    soldier_motion::BonePages pages;
+    // The slot of last_animation_map's page as the frame's last soldiers' draw took it (the game wrote it or another map was
+    // drawn since: none).
+    UINT last_page = soldier_motion::NO_SLOT;
+    std::vector<soldier_motion::Draw> draws;  // of `frame`; let go at the present (ClearMotionTargets)
+    uint64_t frame = UINT64_MAX;
+    uint64_t idle_presents = 0;  // since a soldiers' draw
+    soldier_motion::MeshCopies mesh_copies;
+    UINT meshes_copied = 0;
+  } soldiers;
 };
 
 // The motion's targets as where nothing moved.
@@ -688,6 +719,10 @@ struct PixelShaders {
   std::shared_mutex mutex;
   std::vector<DrawSignature> draw_signatures;
   std::unordered_map<uint64_t, GamePixelShader> shaders;
+  // With Shaders::soldiers: the game's vertex shaders of the unit rows by their hash, as it made them, and its input layouts of
+  // soldiers' meshes, by their handle.
+  std::unordered_map<uint32_t, std::vector<uint8_t>> soldier_codes;
+  std::unordered_map<uint64_t, soldier_motion::VertexLayout> soldier_layouts;
   // Raised by every write, inside the lock: a lookup made under the lock at this value still holds (InDrawLookup).
   std::atomic_uint64_t generation = 0;
 };
@@ -816,6 +851,11 @@ inline bool PrepareDevice(ID3D11Device* device) {
       SayFallback(Fallback::RING, "its constants' ring could not be made, the moving draws' constants in one buffer", result);
       objects.motion_rings.clear();
     }
+  }
+  if (shaders.soldiers) {
+    objects.soldiers.shaders = std::make_unique<soldier_motion::NumberShaders>();
+    objects.soldiers.vertex_shaders.resize(shaders.shaders.size());
+    soldier_motion::PrepareNumberShaders(device, shaders.soldiers->ask, objects.soldiers.shaders.get());
   }
   return true;
 }
@@ -1304,16 +1344,38 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     return false;
   }
   const bool by_place = has_word && shader.kind == MotionKind::RIGID;
+  // A soldier's draw with its numbers: the versions of its vertex shader are begun at its first draw.
+  auto& soldiers = objects.soldiers;
+  bool numbered = in_draw && shader.kind == MotionKind::UNIT && soldiers.shaders && objects.record_outputs[index];
+  if (numbered) {
+    auto& vertex_shader = soldiers.vertex_shaders[index];
+    if (!vertex_shader) {
+      std::vector<uint8_t> code;
+      {
+        const std::shared_lock pixel_lock(pixel_shaders.mutex);
+        if (const auto game = pixel_shaders.soldier_codes.find(shader.hash); game != pixel_shaders.soldier_codes.end()) {
+          code = game->second;
+        }
+      }
+      if (!code.empty()) {
+        dxbc::SignatureElement unused;
+        vertex_shader = DeviceObjects::Soldiers::VertexShader{
+            .index = soldier_motion::AddNumberShader(code, soldiers.shaders.get()),
+            .four_bones = dxbc::FindSignatureElement(code, dxbc::Read(code), "ISGN", [](const dxbc::SignatureElement& element, uint32_t) {
+              return element.name == "POSITION" && element.index == 6;  // the two bones' shaders end at 5
+            }, &unused)};
+      }
+    }
+    numbered = vertex_shader && soldiers.shaders->untrimmed[vertex_shader->index]->state.load(std::memory_order_relaxed) == soldier_motion::NumberShaders::State::READY;
+  }
   // Units, rigid objects and deformed meshes: the mesh.
   uint32_t mesh_key = 0;
-  ID3D11Buffer* mesh_index_buffer = nullptr;  // compared only (the census), still bound to the input assembler
+  ComPtr<ID3D11Buffer> index_buffer;
+  DXGI_FORMAT index_format = DXGI_FORMAT_UNKNOWN;
+  UINT index_offset = 0;
   if (tabled) {
-    ComPtr<ID3D11Buffer> index_buffer;
-    DXGI_FORMAT index_format = DXGI_FORMAT_UNKNOWN;
-    UINT index_offset = 0;
     native->IAGetIndexBuffer(index_buffer.GetAddressOf(), &index_format, &index_offset);
     mesh_key = MeshKey(index_buffer.Get(), index_offset, arguments);
-    mesh_index_buffer = index_buffer.Get();
   }
   // Rigid objects: recorded while sampled (first seen, every RIGID_SAMPLE_PERIOD frames) or moving, drawn again while
   // moving.
@@ -1443,6 +1505,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   ComPtr<ID3D11PixelShader> patched_pixel_shader;  // one not of the last draw's look-up (which holds its own)
   ID3D11PixelShader* drawn_pixel_shader = nullptr;
   bool surface = false;  // drawn_pixel_shader writes its surface too
+  dxbc::PartMasks read_parts = {};  // with a soldier's numbers: what the game's pixel shader reads
   if (in_draw) {
     const uint64_t game_key = reinterpret_cast<uint64_t>(game_pixel_shader);
     bool follows = false;
@@ -1453,10 +1516,11 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     // The last draw's look-up while pixel_shaders is unchanged since (the game's pixel shader bound for this draw cannot
     // be destroyed meanwhile: another at its address raised the generation), else made under its lock.
     auto& lookup = objects.in_draw_lookup;
-    if (lookup.game_key == game_key && lookup.index == index
+    if (lookup.game_key == game_key && lookup.index == index && lookup.numbers == numbered
         && lookup.generation == pixel_shaders.generation.load(std::memory_order_acquire)) {
       follows = lookup.follows;
       surface = lookup.surface;
+      read_parts = lookup.read_parts;
       patched_known = true;
       drawn_pixel_shader = lookup.patched.Get();
     } else {
@@ -1468,7 +1532,8 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
           follows = true;
           motion_register = pixel_shaders.draw_signatures[index].motion_register;
           surface = surface_targets.load(std::memory_order_relaxed) && !game->second.surface_code.empty();
-          copy = motion_register | (surface ? SURFACE_COPY : 0u);
+          copy = (numbered ? NUMBER_COPY : motion_register) | (surface ? SURFACE_COPY : 0u);
+          read_parts = game->second.read_parts;
           const auto& patched = game->second.patched;
           const auto known = std::ranges::find(patched, copy, &std::pair<uint32_t, ComPtr<ID3D11PixelShader>>::first);
           patched_known = known != patched.end();
@@ -1482,8 +1547,8 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       // Kept only when complete (a patched version still to make: its first draw writes it, the next keeps it), set after
       // the lock (it releases the last one's).
       if (!follows || patched_known) {
-        lookup = {.game_key = game_key, .index = index, .generation = generation, .follows = follows, .surface = surface,
-                  .patched = patched_pixel_shader};
+        lookup = {.game_key = game_key, .index = index, .numbers = numbered, .generation = generation, .follows = follows, .surface = surface,
+                  .read_parts = read_parts, .patched = patched_pixel_shader};
       }
       drawn_pixel_shader = patched_pixel_shader.Get();
     }
@@ -1492,7 +1557,8 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       return not_in_draw();
     }
     if (!patched_known) {
-      const std::vector<uint8_t> code = dxbc::AddMotionTargets(game_code, motion_register);
+      const std::vector<uint8_t> code = (numbered ? dxbc::AddDrawNumbersToPixel(game_code, dxbc::NumberSource::REGISTER)
+                                                  : dxbc::AddMotionTargets(game_code, motion_register));
       if (!code.empty() && FAILED(device->CreatePixelShader(code.data(), code.size(), nullptr, patched_pixel_shader.GetAddressOf()))) {
         renodx::utils::log::w("[Total War] Object motion: a patched pixel shader was refused (its draws drawn again; with the word none of their own).");
         patched_pixel_shader.Reset();
@@ -1501,6 +1567,11 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       const std::unique_lock pixel_lock(pixel_shaders.mutex);
       if (const auto game = pixel_shaders.shaders.find(game_key); game != pixel_shaders.shaders.end()) {
         game->second.patched.emplace_back(copy, patched_pixel_shader);
+        if (numbered) {
+          const auto& reads_most = (game->second.surface_code.empty() ? game->second.code : game->second.surface_code);
+          read_parts = dxbc::ReadParts(reads_most).value_or(soldier_motion::EVERY_PART);
+          game->second.read_parts = read_parts;
+        }
         pixel_shaders.generation.fetch_add(1, std::memory_order_release);
       }
     }
@@ -1524,8 +1595,8 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   // motion constants serve the redraw and the captures, which alone change the rasterizer and depth states.
   const bool drawn = drawn_pixel_shader != nullptr;
   const bool captures = shader.kind == MotionKind::DEFORMED;
-  const bool unit_stream = shader.kind == MotionKind::UNIT && objects.unit_records_compute && objects.record_outputs[index];
-  const bool unit_table = shader.kind == MotionKind::UNIT && !unit_stream;
+  const bool unit_stream = shader.kind == MotionKind::UNIT && !numbered && objects.unit_records_compute && objects.record_outputs[index];
+  const bool unit_table = shader.kind == MotionKind::UNIT && !numbered && !unit_stream;
   const bool pixel_constants = !drawn || captures;
   // The last failed creation's result below, for its fallback's line (SayFallback).
   HRESULT failure = S_OK;
@@ -1551,7 +1622,8 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
            && succeeded(device->CreateRenderTargetView(texture->Get(), nullptr, rtv->GetAddressOf()))
            && succeeded(device->CreateShaderResourceView(texture->Get(), nullptr, srv->GetAddressOf()));
   };
-  const DXGI_FORMAT drawn_format = drawn_motion_format.load(std::memory_order_relaxed);
+  // Whole numbers of records and triangles need 32 bits.
+  const DXGI_FORMAT drawn_format = (soldiers.shaders ? DXGI_FORMAT_R32G32_FLOAT : drawn_motion_format.load(std::memory_order_relaxed));
   if (objects.motion_size[0] != texture_desc.Width || objects.motion_size[1] != texture_desc.Height
       || (objects.drawn_motion && objects.drawn_motion_format != drawn_format)) {
     const bool has_in_draw = std::ranges::any_of(objects.draw_shaders, [](const auto& draw_shader) { return draw_shader != nullptr; });
@@ -1601,7 +1673,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   std::array<uint32_t, 4> draw_range = {};
   ComPtr<ID3D11ShaderResourceView> bound_animation_map;
   ID3D11ShaderResourceView* animation_map = nullptr;
-  if (tabled && !by_place) {
+  if (tabled && !by_place && !numbered) {
     if (!objects.placement_key_uavs[0]) {
       const auto make = [&](DXGI_FORMAT format, UINT elements, UINT element_bytes, ComPtr<ID3D11ShaderResourceView>* srv,
                             ComPtr<ID3D11UnorderedAccessView>* uav) {
@@ -1713,28 +1785,33 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       objects.last_animation_texture = nullptr;
       objects.placement_frame = frame;
     }
-    if (shader.kind == MotionKind::UNIT) {
-      // The draw's animation texture (its bones), and its key for the pool: this frame's, new since the game last wrote it.
-      if ((known_views & 1u) != 0 && objects.last_animation_map) {
-        animation_map = objects.last_animation_map.Get();
-      } else {
-        native->VSGetShaderResources(0, 1, bound_animation_map.GetAddressOf());
-        animation_map = bound_animation_map.Get();
-      }
-      if (animation_map != nullptr && animation_map == objects.last_animation_map.Get()) {
-        draw_word = objects.last_animation_key;
-      } else if (animation_map != nullptr) {
-        ComPtr<ID3D11Resource> animation_texture;
-        animation_map->GetResource(animation_texture.GetAddressOf());
+  }
+  if (shader.kind == MotionKind::UNIT) {
+    // The draw's animation texture (its bones), and its key for the pool: this frame's, new since the game last wrote it (0: a
+    // draw with numbers, which needs none, asked last).
+    if ((known_views & 1u) != 0 && objects.last_animation_map) {
+      animation_map = objects.last_animation_map.Get();
+    } else {
+      native->VSGetShaderResources(0, 1, bound_animation_map.GetAddressOf());
+      animation_map = bound_animation_map.Get();
+    }
+    const bool same_map = animation_map != nullptr && animation_map == objects.last_animation_map.Get();
+    if (same_map && (numbered || objects.last_animation_key != 0)) {
+      draw_word = (numbered ? 0u : objects.last_animation_key);
+    } else if (animation_map != nullptr) {
+      ComPtr<ID3D11Resource> animation_texture;
+      animation_map->GetResource(animation_texture.GetAddressOf());
+      if (!numbered) {
         auto known = std::ranges::find(objects.animation_textures, animation_texture.Get());
         if (known == objects.animation_textures.end()) {
           known = objects.animation_textures.insert(objects.animation_textures.end(), animation_texture.Get());
         }
         draw_word = static_cast<uint32_t>(known - objects.animation_textures.begin()) + 1;
-        objects.last_animation_map = animation_map;
-        objects.last_animation_texture = animation_texture.Get();
-        objects.last_animation_key = draw_word;
       }
+      objects.last_animation_map = animation_map;
+      objects.last_animation_texture = animation_texture.Get();
+      objects.last_animation_key = draw_word;
+      objects.soldiers.last_page = soldier_motion::NO_SLOT;
     }
   }
   // Rigid objects by place: room for the draw's objects, else no motion this frame (the next one has it), above the most
@@ -1861,7 +1938,8 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     may_know = may_know && objects.previous_placements;
   }
   MotionConstants constants = view.constants;
-  constants.unit = {mesh_key, ((has_word ? may_know : objects.previous_placements) ? 1u : 0u),
+  // A draw with numbers has its mesh and page in its entry (soldier_motion::Draw): the same constants for all.
+  constants.unit = {(numbered ? 0u : mesh_key), ((has_word ? may_know : objects.previous_placements) ? 1u : 0u),
                     (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 ? 1u : 0u), draw_word};
   constants.draw = draw_range;
   if (has_word) {
@@ -2033,7 +2111,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   ID3D11BlendState* const game_blend = GameBinding(bound_blend.Get(), kept.our_blend, kept.blend);
   const UINT first_view = (shader.kind == MotionKind::HISTORY ? HISTORY_SRV_SLOT - DEFORMED_SRV_SLOT
                                                               : (by_place ? PAST_SRV_SLOT - DEFORMED_SRV_SLOT : 0u));
-  const UINT view_count = (shader.kind == MotionKind::HISTORY ? HISTORY_SLOTS : (by_place ? 3u : (tabled ? 7u : 0u)));
+  const UINT view_count = (shader.kind == MotionKind::HISTORY ? HISTORY_SLOTS : (by_place ? 3u : (tabled && !numbered ? 7u : 0u)));
   const bool camera_known = (known_buffers & (1u << CAMERA_SLOT)) != 0;
   ComPtr<ID3D11Buffer> got_vs_camera;
   if (has_word && !camera_known) {
@@ -2054,15 +2132,134 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     }
     game_motion_views[slot] = GameBinding(bound_views[slot], kept.our_views[slot], kept.motion_views[slot]);
   }
+  D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
+  native->IAGetPrimitiveTopology(&topology);
+  ComPtr<ID3D11GeometryShader> bound_geometry_shader;
+  ComPtr<ID3D11GeometryShader> game_geometry_shader;
+  if (numbered || (drawn && shader.kind == MotionKind::UNIT && state.soldier.record)) {
+    native->GSGetShader(bound_geometry_shader.GetAddressOf(), nullptr, nullptr);
+    game_geometry_shader = GameBinding(bound_geometry_shader.Get(), kept.our_geometry_shader, kept.geometry_shader);
+  }
+  // A soldier's draw with its numbers: room for its records, its shaders and its entry for the passes [OURS: NVIDIA writes the
+  // motion here (RTXDI RasterizedGBuffer.hlsl:125), see soldier_motion.hpp]. One the numbers can not follow (a geometry shader of
+  // the game's, a pixel shader AddDrawNumbersToPixel refuses) keeps the camera's motion at its depth [OURS: NVIDIA gives every
+  // visible object its own (DLSS PG p68 d); none is known behind a soldier].
+  ID3D11VertexShader* drawn_vertex_shader = objects.draw_shaders[index].Get();
+  if (numbered) {
+    // A geometry shader of the game's (none seen behind a soldier) would not hand the numbers on.
+    if (game_geometry_shader) {
+      release_targets();
+      return not_in_draw();
+    }
+    if (soldiers.frame != frame) {
+      soldiers.frame = frame;
+      soldiers.last_page = soldier_motion::NO_SLOT;
+      soldiers.draws.clear();
+      soldier_motion::StepNumberShaders(soldiers.shaders.get());
+    }
+    const auto& vertex_shader = *soldiers.vertex_shaders[index];
+    UINT first_record = 0;
+    const UINT records_grown = soldiers.records.grown;
+    HRESULT result = soldier_motion::TakeRecords(device, native, frame, arguments.instance_count, &soldiers.records, &first_record);
+    if (SUCCEEDED(result)) {
+      result = soldier_motion::BindFirstRecord(device, native, !objects.motion_rings.empty(), first_record, soldiers.records, std::addressof(soldiers.one_record), &state.soldier);
+    }
+    if (FAILED(result)) {
+      SayFallback(Fallback::SOLDIER_RECORDS, "no room for a soldiers' draw's records, no motion of its own", result);
+      release_targets();
+      return not_in_draw();
+    }
+    if (soldiers.records.grown != records_grown) {
+      renodx::utils::log::i("[Total War] Object motion: the soldiers' records have room for ", soldiers.records.sides[soldiers.records.index].capacity, " now.");
+    }
+    const auto& version = soldier_motion::TakeVersion(vertex_shader.index, read_parts, soldiers.shaders.get());
+    const auto find_geometry_shader = state.shaders.soldiers->find;
+    state.soldier.geometry_shader = (version.pattern != 0 && find_geometry_shader != nullptr ? find_geometry_shader(version.pattern) : nullptr);
+    drawn_vertex_shader = (state.soldier.geometry_shader ? version.with_record : version.with_vertex_number).Get();
+    // By what Remix knows a draw's kind of (rtx_draw_call_tracker.cpp:266-272): its mesh, vertex buffer and material.
+    const auto mix = [](uint64_t hashed, uint64_t next) { return (hashed * 1099511628211ull) ^ next; };
+    const auto fold = [](uint64_t hashed) { return static_cast<uint32_t>(hashed ^ (hashed >> 32)); };
+    std::array<ID3D11ShaderResourceView*, 4> material_views = {};
+    native->PSGetShaderResources(0, static_cast<UINT>(material_views.size()), material_views.data());
+    uint64_t material = reinterpret_cast<uintptr_t>(game_pixel_shader);
+    for (auto* material_view : material_views) {
+      material = mix(material, reinterpret_cast<uintptr_t>(material_view));
+      if (material_view != nullptr) {
+        material_view->Release();
+      }
+    }
+    ComPtr<ID3D11Buffer> vertex_buffer;
+    UINT vertex_stride = 0;
+    UINT vertex_offset = 0;
+    native->IAGetVertexBuffers(0, 1, vertex_buffer.GetAddressOf(), &vertex_stride, &vertex_offset);
+    soldier_motion::Draw soldier_draw = {.first_record = first_record,
+                                         .records = arguments.instance_count,
+                                         .index_count = vertex_count,
+                                         .four_bones = vertex_shader.four_bones,
+                                         .number = (state.soldier.geometry_shader ? soldier_motion::NumberForm::PRIMITIVE : soldier_motion::NumberForm::VERTEX),
+                                         .mesh = fold(mix(mix(mesh_key, reinterpret_cast<uintptr_t>(vertex_buffer.Get())), vertex_offset)),
+                                         .material = fold(material)};
+    if constexpr (INDEXED) {
+      soldier_draw.first_index = arguments.first_index;
+      soldier_draw.base_vertex = arguments.vertex_offset;
+      soldier_draw.index_offset = index_offset;
+      soldier_draw.index_format = index_format;
+      soldier_draw.vertex_offset = vertex_offset;
+      soldier_draw.vertex_stride = vertex_stride;
+      ComPtr<ID3D11RasterizerState> rasterizer;
+      native->RSGetState(rasterizer.GetAddressOf());
+      if (rasterizer) {
+        D3D11_RASTERIZER_DESC rasterizer_desc = {};
+        rasterizer->GetDesc(&rasterizer_desc);
+        // As with the clockwise side in front, which the passes take.
+        soldier_draw.cull = (rasterizer_desc.FrontCounterClockwise == FALSE || rasterizer_desc.CullMode == D3D11_CULL_NONE ? rasterizer_desc.CullMode
+                             : rasterizer_desc.CullMode == D3D11_CULL_BACK                                                  ? D3D11_CULL_FRONT
+                                                                                                                            : D3D11_CULL_BACK);
+      }
+      ComPtr<ID3D11InputLayout> input_layout;
+      native->IAGetInputLayout(input_layout.GetAddressOf());
+      bool readable = topology == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST && index_buffer && vertex_buffer;
+      {
+        const std::shared_lock pixel_lock(pixel_shaders.mutex);
+        const auto layout = pixel_shaders.soldier_layouts.find(reinterpret_cast<uint64_t>(input_layout.Get()));
+        readable = readable && layout != pixel_shaders.soldier_layouts.end();
+        if (readable) {
+          soldier_draw.layout = layout->second;
+        }
+      }
+      const UINT meshes_copied = soldiers.meshes_copied;
+      const UINT pages_grown = soldiers.pages.grown;
+      if (readable && animation_map != nullptr
+          && SUCCEEDED(soldier_motion::TakeMeshBuffer(device, native, frame, index_buffer.Get(), &soldiers.mesh_copies, &soldier_draw.index_buffer, &soldiers.meshes_copied))
+          && SUCCEEDED(soldier_motion::TakeMeshBuffer(device, native, frame, vertex_buffer.Get(), &soldiers.mesh_copies, &soldier_draw.vertex_buffer, &soldiers.meshes_copied))) {
+        if (ComPtr<ID3D11Texture2D> page; soldiers.last_page == soldier_motion::NO_SLOT
+                                          && SUCCEEDED(objects.last_animation_texture->QueryInterface(IID_PPV_ARGS(page.GetAddressOf())))) {
+          D3D11_SHADER_RESOURCE_VIEW_DESC page_view = {};
+          animation_map->GetDesc(&page_view);
+          result = soldier_motion::TakePage(device, native, frame, page.Get(), page_view.Format, &soldiers.pages, &soldiers.last_page);
+        }
+        soldier_draw.page = soldiers.last_page;
+        soldier_draw.page_width = soldiers.pages.desc.Width;
+      }
+      if (meshes_copied == 0 && soldiers.meshes_copied != 0) {
+        renodx::utils::log::i("[Total War] Object motion: a soldiers' mesh the passes can not read, copied at its draw.");
+      }
+      if (soldiers.pages.grown != pages_grown) {
+        renodx::utils::log::i("[Total War] Object motion: room for ", soldiers.pages.free_from.size(), " copies of the soldiers' bone pages now.");
+      }
+    }
+    // The passes then know no motion for it, nor for a draw without room for its records (above) [OURS: NVIDIA gives every visible
+    // object its own (DLSS PG p68 d); without its mesh, its bones or memory there is nothing to make it from. Said once].
+    if (soldier_draw.page == soldier_motion::NO_SLOT) {
+      SayFallback(Fallback::SOLDIER_MESH, "a soldiers' draw whose mesh or bones can not be read, its motion not known", result);
+    }
+    soldiers.draws.push_back(std::move(soldier_draw));
+  }
   // A soldier's draw: its geometry shader (else the game's) and its first record; any other draw: the game's of both. Set before
   // the records and captures: they put back what is bound here.
   const bool soldier_bound = drawn && shader.kind == MotionKind::UNIT && state.soldier.record != nullptr;
   if (soldier_bound) {
     const auto& soldier = state.soldier;
-    ComPtr<ID3D11GeometryShader> bound_geometry_shader;
-    native->GSGetShader(bound_geometry_shader.GetAddressOf(), nullptr, nullptr);
-    const ComPtr<ID3D11GeometryShader> game_geometry_shader =
-        GameBinding(bound_geometry_shader.Get(), kept.our_geometry_shader, kept.geometry_shader);
     ID3D11GeometryShader* const geometry_shader = (soldier.geometry_shader ? soldier.geometry_shader : game_geometry_shader).Get();
     if (bound_geometry_shader.Get() != geometry_shader) {
       native->GSSetShader(geometry_shader, nullptr, 0);
@@ -2103,8 +2300,6 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   if (unit_table) {
     native->PSGetShaderResources(ANIMATION_SRV_SLOT, 1, game_animation_view.GetAddressOf());
   }
-  D3D11_PRIMITIVE_TOPOLOGY topology = D3D11_PRIMITIVE_TOPOLOGY_UNDEFINED;
-  native->IAGetPrimitiveTopology(&topology);
   if (traced) {
     ++census.moving;
     census.units += (shader.kind == MotionKind::UNIT ? 1u : 0u);
@@ -2142,8 +2337,8 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     census.same_views += (previous && game_motion_views == census.views ? 1u : 0u);
     census.views = game_motion_views;
     if (tabled) {
-      census.same_index_buffer += (previous && mesh_index_buffer == census.index_buffer ? 1u : 0u);
-      census.index_buffer = mesh_index_buffer;
+      census.same_index_buffer += (previous && index_buffer.Get() == census.index_buffer ? 1u : 0u);
+      census.index_buffer = index_buffer.Get();
     }
     if (shader.kind == MotionKind::UNIT) {
       census.same_animation_map += (previous && animation_map == census.animation_map ? 1u : 0u);
@@ -2200,14 +2395,21 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     if (traced) {
       ++census.record_draws;
     }
-    ComPtr<ID3D11GeometryShader> game_geometry_shader;
-    native->GSGetShader(game_geometry_shader.GetAddressOf(), nullptr, nullptr);
+    ComPtr<ID3D11GeometryShader> drawn_geometry_shader;
+    if (soldier_bound) {
+      drawn_geometry_shader = (state.soldier.geometry_shader ? state.soldier.geometry_shader : game_geometry_shader);
+    } else {
+      native->GSGetShader(drawn_geometry_shader.GetAddressOf(), nullptr, nullptr);
+    }
     ComPtr<ID3D11Buffer> game_output;
     native->SOGetTargets(1, game_output.GetAddressOf());
     shaders_changed = true;
     native->VSSetShader(objects.record_shaders[index].Get(), nullptr, 0);
     native->GSSetShader(objects.record_outputs[index].Get(), nullptr, 0);
-    native->PSSetShader(nullptr, nullptr, 0);
+    // A soldier's draw leaves the pixel shader bound: the record's geometry shader has no rasterized stream, so none runs.
+    if (!numbered) {
+      native->PSSetShader(nullptr, nullptr, 0);
+    }
     native->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_POINTLIST);
     native->SOSetTargets(1, &records, &offset);
     if constexpr (INDEXED) {
@@ -2219,7 +2421,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     constexpr UINT APPEND = UINT_MAX;
     native->SOSetTargets(1, &output, &APPEND);
     native->IASetPrimitiveTopology(topology);
-    native->GSSetShader(game_geometry_shader.Get(), nullptr, 0);
+    native->GSSetShader(drawn_geometry_shader.Get(), nullptr, 0);
   };
   if (record && by_place) {
     auto& past = objects.past;
@@ -2269,7 +2471,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     const std::array<ID3D11ShaderResourceView*, 3> past_views = {objects.past.cells.srv.Get(), objects.past.next.srv.Get(),
                                                                  objects.past.sides[objects.past.index ^ 1].kept.srv.Get()};
     std::ranges::copy(past_views, motion_views.begin() + first_view);
-  } else if (tabled) {
+  } else if (tabled && !numbered) {
     motion_views = {objects.deformed_position_srvs[last].Get(), objects.anchor_srv.Get(),     objects.bone_key_srvs[last].Get(),
                     objects.bone_entry_srvs[last].Get(),        objects.bone_srvs[last].Get(), objects.placement_key_srvs[last].Get(),
                     objects.placement_srvs[last].Get()};
@@ -2291,6 +2493,9 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
   constexpr std::array<ID3D11UnorderedAccessView*, 5> NO_TABLE = {};
   if (unit_table) {
     native->PSSetShaderResources(ANIMATION_SRV_SLOT, 1, &animation_map);
+  }
+  if (numbered) {
+    stream_records(soldiers.records.sides[soldiers.records.index].buffer.Get(), soldiers.draws.back().first_record * soldier_motion::RECORD_BYTES);
   }
   if (unit_stream && animation_map != nullptr
       && objects.unit_record_count + uint64_t{arguments.instance_count} <= UNIT_RECORDS) {
@@ -2389,15 +2594,15 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
       native->OMSetDepthStencilState(game_depth_state.Get(), stencil_reference);
       native->RSSetState(game_rasterizer.Get());
     }
-    if (shaders_changed || bound_vertex_shader != objects.draw_shaders[index]) {
-      native->VSSetShader(objects.draw_shaders[index].Get(), nullptr, 0);
+    if (shaders_changed || bound_vertex_shader.Get() != drawn_vertex_shader) {
+      native->VSSetShader(drawn_vertex_shader, nullptr, 0);
     }
-    if (shaders_changed || bound_pixel_shader.Get() != drawn_pixel_shader) {
+    if ((shaders_changed && !numbered) || bound_pixel_shader.Get() != drawn_pixel_shader) {
       native->PSSetShader(drawn_pixel_shader, nullptr, 0);
     }
     auto& keep = state.in_draw;
     keep.vertex_shader = game_vertex_shader;
-    keep.our_vertex_shader = objects.draw_shaders[index];
+    keep.our_vertex_shader = drawn_vertex_shader;
     keep.pixel_shader = game_pixel_shader;
     keep.our_pixel_shader = drawn_pixel_shader;
     keep.blend = game_blend;
@@ -2487,6 +2692,9 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
         view->Release();
       }
     }
+  }
+  if (numbered) {
+    state.soldier = {};  // the next draw's own
   }
   release_targets();
   return drawn;
@@ -2594,14 +2802,28 @@ inline void OnFinishEffects(reshade::api::effect_runtime*, reshade::api::command
 }
 
 // The game's pixel shaders as it creates them: kept where one can follow an in-draw vertex shader (its inputs, but
-// system values, among that shader's outputs: same semantic, register, components within).
+// system values, among that shader's outputs: same semantic, register, components within). With Shaders::soldiers its soldiers'
+// vertex shaders too.
 inline void OnInitPipeline(renodx::utils::pipeline::PipelineInfo* info, uint32_t subobject_count,
                            const reshade::api::pipeline_subobject* subobjects) {
   for (uint32_t subobject = 0; subobject < subobject_count; ++subobject) {
-    if (subobjects[subobject].type != reshade::api::pipeline_subobject_type::pixel_shader) continue;
+    const bool vertex_shader = subobjects[subobject].type == reshade::api::pipeline_subobject_type::vertex_shader;
+    if (!vertex_shader && subobjects[subobject].type != reshade::api::pipeline_subobject_type::pixel_shader) continue;
     const auto* desc = static_cast<const reshade::api::shader_desc*>(subobjects[subobject].data);
     if (desc == nullptr || desc->code == nullptr) continue;
     const std::span<const uint8_t> code(static_cast<const uint8_t*>(desc->code), desc->code_size);
+    if (vertex_shader) {
+      // The host's shaders, read without the lock: written at attach and detach alone.
+      if (!state.shaders.soldiers) continue;
+      const auto details = std::ranges::find(info->shader_details, subobject, &renodx::utils::pipeline::PipelineShaderHashEntry::subobject_index);
+      if (details == info->shader_details.end()
+          || std::ranges::none_of(state.shaders.shaders, [&](const MotionShader& shader) { return shader.kind == MotionKind::UNIT && shader.hash == details->shader_hash; })) {
+        continue;
+      }
+      const std::unique_lock lock(pixel_shaders.mutex);
+      pixel_shaders.soldier_codes.try_emplace(details->shader_hash, code.begin(), code.end());
+      continue;
+    }
     const dxbc::Program program = dxbc::Read(code);
     if (program.tokens.empty()) continue;
     std::vector<std::pair<dxbc::SignatureElement, uint32_t>> inputs;
@@ -2632,6 +2854,42 @@ inline void OnInitPipeline(renodx::utils::pipeline::PipelineInfo* info, uint32_t
       pixel_shaders.generation.fetch_add(1, std::memory_order_release);
     }
   }
+}
+
+// The game's input layouts: where a soldier's vertex has its place, bones and weights (POSITION0 to 2, all in slot 0), kept by
+// their handle where they are of the kinds the passes read. A layout made at the address of one that went replaces it.
+inline void OnInitInputLayout(reshade::api::device* device, reshade::api::pipeline_layout, uint32_t subobject_count,
+                              const reshade::api::pipeline_subobject* subobjects, reshade::api::pipeline pipeline) {
+  if (device->get_api() != reshade::api::device_api::d3d11) return;
+  for (const auto& subobject : std::span(subobjects, subobject_count)) {
+    if (subobject.type != reshade::api::pipeline_subobject_type::input_layout) continue;
+    std::array<UINT, 3> offsets = {};
+    uint32_t found = 0;
+    UINT next_offset = 0;  // D3D11_APPEND_ALIGNED_ELEMENT's
+    for (const auto& element : std::span(static_cast<const reshade::api::input_element*>(subobject.data), subobject.count)) {
+      if (element.buffer_binding != 0) continue;
+      const UINT bytes = reshade::api::format_row_pitch(element.format, 1);
+      const UINT offset = (element.offset == D3D11_APPEND_ALIGNED_ELEMENT ? (next_offset + std::min(bytes, 4u) - 1) & ~(std::min(bytes, 4u) - 1) : element.offset);
+      next_offset = offset + bytes;
+      if (element.semantic == nullptr || _stricmp(element.semantic, "POSITION") != 0 || element.semantic_index >= offsets.size()) continue;
+      const auto format = (element.semantic_index == 0 ? reshade::api::format::r16g16b16a16_float : reshade::api::format::b8g8r8a8_unorm);
+      if (element.format != format || element.instance_step_rate != 0) continue;
+      offsets[element.semantic_index] = offset;
+      found |= 1u << element.semantic_index;
+    }
+    const std::unique_lock lock(pixel_shaders.mutex);
+    if (found == 0b111u) {
+      pixel_shaders.soldier_layouts.insert_or_assign(pipeline.handle, soldier_motion::VertexLayout{.position = offsets[0], .bones = offsets[1], .weights = offsets[2]});
+    } else {
+      pixel_shaders.soldier_layouts.erase(pipeline.handle);
+    }
+  }
+}
+
+// The game's device: its meshes are made readable for the passes (the game makes a first one and drops it: the last counts).
+inline void OnInitDevice(reshade::api::device* device) {
+  if (device->get_api() != reshade::api::device_api::d3d11) return;
+  soldier_motion::HookMeshBuffers(reinterpret_cast<ID3D11Device*>(device->get_native()));
 }
 
 inline void OnDestroyPipeline(const renodx::utils::pipeline::PipelineInfo& info) {
@@ -2696,23 +2954,28 @@ inline void RecordUnits(ID3D11DeviceContext* native) {
 // The game writes a texture (after its Map, before its UpdateSubresource; any thread): where it is one of this frame's
 // animation pages, it holds other soldiers' bones from now on. Its next draws take a new key, and its draws' records not
 // yet recorded (FlushUnitRecords did not run before the write) record their placements without bones: this frame's pose
-// at last frame's place next frame, never another soldier's.
+// at last frame's place next frame, never another soldier's. A page of the soldiers' draws with numbers, of whatever frame:
+// its next draw copies it.
 inline void OnTextureWritten(uint64_t resource) {
   auto* texture = reinterpret_cast<ID3D11Resource*>(resource);
   if (texture == nullptr) return;
   {
     const std::shared_lock lock(state.mutex);
-    if (std::ranges::find(state.objects.animation_textures, texture) == state.objects.animation_textures.end()) return;
+    if (std::ranges::find(state.objects.animation_textures, texture) == state.objects.animation_textures.end()
+        && std::ranges::none_of(state.objects.soldiers.pages.pages, [texture](const auto& page) { return page.texture.Get() == texture; })) {
+      return;
+    }
   }
   const std::unique_lock lock(state.mutex);
   auto& objects = state.objects;
-  const auto page = std::ranges::find(objects.animation_textures, texture);
-  if (page == objects.animation_textures.end()) return;
-  *page = nullptr;
+  soldier_motion::NotePageWritten(texture, &objects.soldiers.pages);
   if (objects.last_animation_texture == texture) {
     objects.last_animation_map.Reset();
     objects.last_animation_texture = nullptr;
   }
+  const auto page = std::ranges::find(objects.animation_textures, texture);
+  if (page == objects.animation_textures.end()) return;
+  *page = nullptr;
   uint32_t stale = 0;
   for (auto& draw : objects.unit_record_draws | std::views::drop(objects.unit_record_draws_recorded)) {
     if (draw.animation_texture == texture && !draw.stale) {
@@ -2785,10 +3048,18 @@ inline void SetSurfaceTargets(bool wanted) {
 }
 
 // Every present, on the immediate context's thread, after the frame's last reader: what its moving draws wrote is cleared
-// here, long before the next frame's first one (DeviceObjects::Surface: a clear right before a draw loses tiles of it).
+// here, long before the next frame's first one (DeviceObjects::Surface: a clear right before a draw loses tiles of it), and the
+// game's meshes its soldiers' draws held are let go.
 inline void ClearMotionTargets() {
   const std::unique_lock lock(internal::state.mutex);
   auto& objects = internal::state.objects;
+  auto& soldiers = objects.soldiers;
+  soldiers.idle_presents = (soldiers.draws.empty() ? soldiers.idle_presents + 1 : 0);
+  if (soldiers.idle_presents > soldier_motion::PAGE_KEPT_FRAMES) {
+    soldiers.pages.pages.clear();  // the game's textures held; the next draw copies its page anew
+  }
+  soldiers.draws.clear();
+  soldiers.mesh_copies = {};
   if (objects.motion_cleared || objects.motion_size[0] == 0) return;
   ComPtr<ID3D11DeviceContext> native;
   objects.device->GetImmediateContext(native.GetAddressOf());
@@ -3024,6 +3295,10 @@ inline void Install(const Shaders& shaders, MakeView make_view) {
     reshade::register_event<reshade::addon_event::map_texture_region>(internal::OnMapTextureRegion);
     reshade::register_event<reshade::addon_event::update_texture_region>(internal::OnUpdateTextureRegion);
   }
+  if (shaders.soldiers) {
+    reshade::register_event<reshade::addon_event::init_pipeline>(internal::OnInitInputLayout);
+    reshade::register_event<reshade::addon_event::init_device>(internal::OnInitDevice);
+  }
 }
 
 inline void Uninstall() {
@@ -3035,6 +3310,9 @@ inline void Uninstall() {
   reshade::unregister_event<reshade::addon_event::reshade_finish_effects>(internal::OnFinishEffects);
   reshade::unregister_event<reshade::addon_event::map_texture_region>(internal::OnMapTextureRegion);
   reshade::unregister_event<reshade::addon_event::update_texture_region>(internal::OnUpdateTextureRegion);
+  reshade::unregister_event<reshade::addon_event::init_pipeline>(internal::OnInitInputLayout);
+  reshade::unregister_event<reshade::addon_event::init_device>(internal::OnInitDevice);
+  soldier_motion::UnhookMeshBuffers();
   renodx::utils::pipeline::UnregisterOnInitCallback(internal::OnInitPipeline);
   renodx::utils::pipeline::UnregisterOnDestroyCallback(internal::OnDestroyPipeline);
   SetActive(false);
@@ -3045,6 +3323,8 @@ inline void Uninstall() {
     const std::unique_lock pixel_lock(internal::pixel_shaders.mutex);
     internal::pixel_shaders.draw_signatures.clear();
     released_shaders.swap(internal::pixel_shaders.shaders);
+    internal::pixel_shaders.soldier_codes.clear();
+    internal::pixel_shaders.soldier_layouts.clear();
     internal::pixel_shaders.generation.fetch_add(1, std::memory_order_release);
   }
   const std::unique_lock lock(internal::state.mutex);

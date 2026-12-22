@@ -8,6 +8,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -17,9 +18,12 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
-// The game's memory: CryEngine int console variables and small code patches. The exe's code is decrypted at
+#include "../../utils/log.hpp"
+
+// The game's memory: CryEngine console variables held in statics and small code patches. The exe's code is decrypted at
 // start (Steam DRM), so search only after the game runs.
 namespace rysesonofrome::engine_memory {
 
@@ -59,14 +63,18 @@ inline std::vector<Section> ReadableSections() {
 
 }  // namespace internal
 
-struct IntCvar {
-  int* value = nullptr;
+template <typename Value>
+struct StaticCvar {
+  Value* value = nullptr;
   std::string details;  // what was found where, or what was seen; for the log
 };
 
 // REGISTER_CVAR2(name, &static_int, ...): the code that loads the name (lea rdx) loads the static's address
 // (lea r8) within a few instructions. The renderer reads the static every frame, so writing it sets the cvar.
-inline IntCvar FindIntCvar(std::string_view name) {
+// `Value`: int or float, as the game registers it; a value it cannot have (an int over 64, a float below 0 or over
+// 100000) is none. Only the nearest lea r8 counts: a farther one is the next registration's (another cvar's static).
+template <typename Value>
+StaticCvar<Value> FindStaticCvar(std::string_view name) {
   const auto base = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
   std::vector<internal::Section> code;
   std::vector<internal::Section> readonly;
@@ -115,21 +123,29 @@ inline IntCvar FindIntCvar(std::string_view name) {
     for (const uint8_t* at = range.begin; at + 7 <= range.end; ++at) {
       if (lea_target(at, 0x48, 0x15) != text) continue;
       ++references;
-      for (int32_t distance = 7; distance <= 64; ++distance) {
+      bool refused = false;
+      for (int32_t distance = 7; distance <= 64 && !refused; ++distance) {
         for (const uint8_t* next : {at + distance, at - distance}) {
           if (next < range.begin || next + 7 > range.end) continue;
           const uint8_t* target = lea_target(next, 0x4C, 0x05);
           if (target == nullptr) continue;
-          int value = -1;
-          const bool usable = reinterpret_cast<uintptr_t>(target) % alignof(int) == 0 && inside(writable, target, sizeof(int));
+          Value value = -1;
+          const bool usable = reinterpret_cast<uintptr_t>(target) % alignof(Value) == 0 && inside(writable, target, sizeof(Value));
           if (usable) std::memcpy(&value, target, sizeof(value));
-          if (!usable || value < 0 || value > 64) {
+          // A small whole number there reads as a float next to 0.
+          if constexpr (std::is_same_v<Value, float>) {
+            if (usable && std::fpclassify(value) == FP_SUBNORMAL) {
+              value = -1;
+            }
+          }
+          if (!(usable && value >= 0 && value <= (std::is_same_v<Value, float> ? 100000 : 64))) {
             seen += std::format(" [code +{:#x}: r8 +{:#x}{}]", at - base, target - base,
                                 (usable ? std::format(" = {}", value) : std::string(" not data")));
-            continue;
+            refused = true;
+            break;
           }
           return {
-              .value = reinterpret_cast<int*>(const_cast<uint8_t*>(target)),
+              .value = reinterpret_cast<Value*>(const_cast<uint8_t*>(target)),
               .details = std::format("{} at +{:#x} (code +{:#x}), value {}", name, target - base, at - base, value),
           };
         }
@@ -142,7 +158,7 @@ inline IntCvar FindIntCvar(std::string_view name) {
       }
     }
   }
-  return {.details = std::format("{}: name at +{:#x}, {} code references, no int found{}", name, text - base, references, seen)};
+  return {.details = std::format("{}: name at +{:#x}, {} code references, no value found{}", name, text - base, references, seen)};
 }
 
 // A few code bytes, replaced while applied.
@@ -205,7 +221,8 @@ inline uint8_t* FindPattern(std::string_view pattern, std::string* details) {
 }
 
 // Writes the replacement (true) or the original bytes (false), after checking the other set is in place. Within
-// one aligned 8-byte block it is a single atomic store: other threads see the old or the new instructions.
+// one aligned 8-byte block it is a single atomic store: other threads see the old or the new instructions; across two it
+// is not, which the log says. False: nothing written (the patch is then given up: no address).
 inline bool ApplyCodePatch(CodePatch* patch, bool apply) {
   if (patch->address == nullptr) return false;
   if (patch->applied == apply) return true;
@@ -228,8 +245,19 @@ inline bool ApplyCodePatch(CodePatch* patch, bool apply) {
     std::memcpy(&current, reinterpret_cast<const void*>(block), sizeof(current));
     uint64_t desired = current;
     std::memcpy(reinterpret_cast<uint8_t*>(&desired) + (first - block), bytes.data(), bytes.size());
-    InterlockedCompareExchange64(reinterpret_cast<volatile LONG64*>(block), static_cast<LONG64>(desired), static_cast<LONG64>(current));
+    const auto seen = InterlockedCompareExchange64(reinterpret_cast<volatile LONG64*>(block), static_cast<LONG64>(desired),
+                                                   static_cast<LONG64>(current));
+    if (seen != static_cast<LONG64>(current)) {
+      VirtualProtect(protect_begin, protect_size, protection, &protection);
+      patch->details += "; changed by something else, left alone";
+      patch->address = nullptr;
+      return false;
+    }
   } else {
+    if (apply) {
+      renodx::utils::log::w("[Ryse] A code patch of ", bytes.size(), " bytes at ", static_cast<const void*>(patch->address),
+                            " crosses an 8-byte block: not written in one step.");
+    }
     std::memcpy(patch->address, bytes.data(), bytes.size());
   }
   VirtualProtect(protect_begin, protect_size, protection, &protection);
@@ -238,9 +266,9 @@ inline bool ApplyCodePatch(CodePatch* patch, bool apply) {
   return true;
 }
 
-// Executable memory within 1 GB of the exe, reachable by rel32 jumps from its code. Never freed: a thread may
-// still run in it after a patch is undone.
-inline uint8_t* AllocateNearExe(size_t size) {
+// Memory within 1 GB of the exe, reachable by rel32 from its code: PAGE_EXECUTE_READWRITE for code, PAGE_READWRITE for
+// data. Never freed: a thread may still run in it (or read it) after a patch is undone.
+inline uint8_t* AllocateNearExe(size_t size, DWORD protection) {
   const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
   const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
   SYSTEM_INFO system = {};
@@ -251,7 +279,7 @@ inline uint8_t* AllocateNearExe(size_t size) {
   for (uintptr_t distance = 0; distance < (uintptr_t{1} << 30); distance += granularity) {
     for (const uintptr_t candidate : {above + distance, below - granularity - distance}) {
       if (candidate > below + (uintptr_t{1} << 31)) continue;  // wrapped below 0
-      if (void* memory = VirtualAlloc(reinterpret_cast<void*>(candidate), size, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE)) {
+      if (void* memory = VirtualAlloc(reinterpret_cast<void*>(candidate), size, MEM_RESERVE | MEM_COMMIT, protection)) {
         return static_cast<uint8_t*>(memory);
       }
     }

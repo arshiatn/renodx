@@ -50,7 +50,7 @@
 // game's Create (BUFFER_CREATE_CODE) and the lighting cs is the addon's (tiled_lights_cs.h: up to MOST_LIGHTS lights,
 // each 8x8-pixel tile the game's 255; swapped in by the addon while raised). Transparent objects' per-tile list stays
 // 8-bit: the first 255 lights.
-// The counting hooks count only while the overlay shows the counts (KeepCounting).
+// The counting hooks count only for the overlay's button (CountFrame).
 // The game's two particle limits, both raised (ATN v78: torches vanish and come back at 8x):
 // - Live particles: one 256-byte block each from a pool (e_ParticlesPoolSize, 12288 KB: 49152 blocks), a lock-free
 //   free list (SLIST_HEADER first; free pushes, the particle allocation PARTICLE_ALLOC_CODE pops, null when empty: no
@@ -224,6 +224,7 @@ static VertexAlloc original_vertex_alloc = nullptr;
 static ParticleBuffers original_particle_buffers = nullptr;
 static int* particle_vertices = nullptr;  // r_ParticleVerticePoolSize's int
 static const uint8_t* cull_info = nullptr;
+static const uint8_t* shade_info = nullptr;
 static uint8_t* const* renderer = nullptr;
 // A light list site's operand and, for the array sites, its displacement to the raised arrays.
 struct RaisedSite {
@@ -240,6 +241,9 @@ struct RaisedLights {
   uint32_t lights = MAX_LIGHTS;
 };
 static RaisedLights raised;
+// The render thread, each light list just built: its cull info (the stride; an entry's first number 0: the end), its shade
+// info and the most entries (ray_tracing.hpp OnLights).
+static void (*on_lights)(const uint8_t* cull, size_t cull_stride, const uint8_t* shade, uint32_t most_entries) = nullptr;
 static std::atomic<uint32_t> requested_lights = MAX_LIGHTS;
 static std::atomic<bool> raise_active = false;  // the lighting dispatch's (render thread)
 // The game's particle pool and the blocks the hook added (particle threads).
@@ -250,9 +254,9 @@ struct ParticlePool {
   uint32_t target_growths = 0;  // the option's
 };
 static ParticlePool particle_pool;
-// Light lists left to count (KeepCounting: while the overlay shows the counts); 0: the hooks only pass through.
+// Light lists left to count (CountFrame: the overlay's button); 0: the hooks only pass through.
 static std::atomic<uint32_t> counting_frames = 0;
-constexpr uint32_t COUNTING_FRAMES = 120;
+constexpr uint32_t COUNTING_FRAMES = 2;  // the rest of this frame, then a whole one
 // Since the last light list (particle and render threads).
 static std::atomic<uint32_t> unspawned_particles = 0;
 static std::atomic<uint32_t> undrawn_parts = 0;
@@ -475,6 +479,11 @@ inline void OnLightList(uint8_t* tiled_shading, void* lists, void* view, void* f
     raise_active.store(raised.lights != MAX_LIGHTS, std::memory_order_relaxed);
   }
   original_light_list(tiled_shading, lists, view, frame);
+  if (on_lights != nullptr && shade_info != nullptr) {
+    const bool uses_raised = raised.lights != MAX_LIGHTS;
+    on_lights((uses_raised ? raised.cull_info : cull_info), CULL_INFO_SIZE,
+              (uses_raised ? raised.cull_info + (MOST_LIGHTS * CULL_INFO_SIZE) : shade_info), raised.lights);
+  }
   if (counting_frames.load(std::memory_order_relaxed) == 0) return;
   counting_frames.fetch_sub(1, std::memory_order_relaxed);
   const uint8_t* taken = (raised.lights != MAX_LIGHTS ? raised.cull_info : cull_info);
@@ -503,7 +512,7 @@ inline void OnParticleBuffers(void* renderer) {
   if (game_vertices < MOST_PARTICLE_VERTICES) {
     *particle_vertices = MOST_PARTICLE_VERTICES;
   }
-  renodx::utils::log::i("[Ryse DLSS] Particle vertex buffers made: ", game_vertices, " -> ", *particle_vertices, " vertices");
+  renodx::utils::log::i("[Ryse] Particle vertex buffers made: ", game_vertices, " -> ", *particle_vertices, " vertices");
   original_particle_buffers(renderer);
 }
 
@@ -534,7 +543,7 @@ inline void Install() {
       details += std::format("; hook failed: {}", error.what());
     }
   }
-  renodx::utils::log::i("[Ryse DLSS] Particle vertices: ", details);
+  renodx::utils::log::i("[Ryse] Particle vertices: ", details);
   std::string found_at;
   std::string light_found_at;
   std::string light_list_at;
@@ -572,7 +581,7 @@ inline void Install() {
     uint8_t* create_code = engine_memory::FindPattern(internal::BUFFER_CREATE_CODE, &create_at);
     uint8_t* arrays = nullptr;
     if (create_code != nullptr) {
-      arrays = engine_memory::AllocateNearExe(internal::MOST_LIGHTS * (internal::CULL_INFO_SIZE + internal::SHADE_INFO_SIZE));
+      arrays = engine_memory::AllocateNearExe(internal::MOST_LIGHTS * (internal::CULL_INFO_SIZE + internal::SHADE_INFO_SIZE), PAGE_READWRITE);
     }
     const uint8_t* game_shade = nullptr;
     for (const auto& site : internal::LIGHT_LIST_SITES) {
@@ -580,6 +589,7 @@ inline void Install() {
       const uint8_t* site_target = target(light_list_code + site.offset);
       if (game_shade == nullptr || site_target < game_shade) game_shade = site_target;
     }
+    internal::shade_info = game_shade;
     bool expected = arrays != nullptr;
     std::vector<internal::RaisedSite> sites;
     for (const auto& site : internal::LIGHT_LIST_SITES) {
@@ -646,7 +656,7 @@ inline void Install() {
       state.details += std::format("; hook failed: {}", error.what());
     }
   }
-  renodx::utils::log::i("[Ryse DLSS] Particle counts: ", state.details);
+  renodx::utils::log::i("[Ryse] Particle counts: ", state.details);
 }
 
 // Present thread, once the game draws its world. The pool is made with the particle system, before any level: its block
@@ -675,7 +685,7 @@ inline void FindParticlePool() {
     pool_details += std::format(" ({} blocks of {} bytes{})", blocks, block_size, (expected ? "" : ": not as expected, not grown"));
   }
   state.details += ", " + pool_details;
-  renodx::utils::log::i("[Ryse DLSS] Particle pool: ", pool_details);
+  renodx::utils::log::i("[Ryse] Particle pool: ", pool_details);
 }
 
 // Present thread: the particle pool's size in times the game's (1-16), grown once the pool is known (FindParticlePool);
@@ -706,12 +716,22 @@ inline bool RaisedLightsActive() {
   return internal::raise_active.load(std::memory_order_relaxed);
 }
 
-// Overlay: the hooks count for the next COUNTING_FRAMES frames.
-inline void KeepCounting() {
+// Whether each frame's light list reaches SetLightsCallback's callback.
+inline bool LightListHooked() {
+  return internal::shade_info != nullptr && !internal::state.hooks.empty();
+}
+
+// Before the first frame (null: none).
+inline void SetLightsCallback(decltype(internal::on_lights) callback) {
+  internal::on_lights = callback;
+}
+
+// Overlay: the hooks count the next whole frame.
+inline void CountFrame() {
   internal::counting_frames.store(internal::COUNTING_FRAMES, std::memory_order_relaxed);
 }
 
-// The last frame's lights, particle vertices and particles missed, and the particle pool, for the overlay.
+// The counted frame's lights, particle vertices and particles missed, and the particle pool, for the overlay.
 inline std::string LastFrameText() {
   uint32_t growths;
   {

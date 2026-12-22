@@ -15,6 +15,7 @@
 param([string]$Base = '', [string]$Include = '', [string]$OutDir = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock,
       [switch]$Mutants, [string[]]$Only = @())
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\part_names.ps1')
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 if ($Base -eq '') { $Base = Join-Path $tools 'testbin\scratch\coord_1218\r1994_a1\base_src' }
@@ -119,6 +120,7 @@ static ComPtr<ID3D11Texture2D> first;
   ID3D11ShaderResourceView* const stencil = first_view.Get();
 '@ }
 )
+if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 
 $record = $null
 $callerWarp = $env:RENODX_TW_TEST_WARP
@@ -155,7 +157,7 @@ try {
   if ($Mutants) {
     $mirror = Join-Path $OutDir 'mutant_src'
     foreach ($mutant in $mutantList) {
-      if ($Only.Count -and ($Only -split ',') -notcontains $mutant.Name) { continue }
+      if ($Only -and $Only -notcontains $mutant.Name) { continue }
       foreach ($folder in 'games\twattila', 'utils', 'shaders', 'mods') {
         & robocopy (Join-Path $repairRoot "src\$folder") (Join-Path $mirror "src\$folder") /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
         if ($LASTEXITCODE -ge 8) { throw "robocopy $folder failed ($LASTEXITCODE)" }

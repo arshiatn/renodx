@@ -1930,6 +1930,10 @@ int main(int argc, char** argv) {
       return 1;
     }
   }
+  if (cases == 0 && setup == 0) {
+    std::printf("NOTHING RAN: no row %s to draw\n", (only != nullptr ? only : "at all"));
+    return 2;
+  }
   std::printf("draws: %d cases; failing cases W1 %d, W2 %d, W3 %d, W4 %d, C1 %d, C3 %d, SHOULD 1 %d; setup failures %d\n", cases, failing[0],
               failing[1], failing[2], failing[3], failing[4], failing[5], failing[6], setup);
   std::printf(failures == 0 ? "AMBIENT SITES ALL PASSED\n" : "AMBIENT SITES: %d FAILED\n", failures);

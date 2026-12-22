@@ -67,9 +67,11 @@ Texture2D<float4> s_fog_of_war_mask : register(t3);
 
 // 3Dmigoto declarations
 #define cmp -
-// fxc always dropped PsychoV30's shortcut at h = 1 here (the pow differs in its last bits only), but keeps it once an instruction
-// is added: off by name, so the picture's bits stay.
+// fxc dropped PsychoV30's shortcut at h = 1 here (the pow differs in its last bits only), but keeps it once an instruction
+// is added: off by name, so the picture's bits stay. The 64-bit add-on's copy (edge_hold_tone_mapper_t04) has kept it.
+#ifndef TW_EDGE_HOLD
 #define PSYCHO30_UNIFORM_RESPONSE(h) false
+#endif
 #include "../hdr_to_screen.hlsli"
 #include "../psycho_test30.hlsli"
 #include "../render_scale.hlsli"
@@ -88,12 +90,25 @@ void main(
   r0.xy = g_screen_size.zw * r0.xy;
 
   // Distortion
+#if defined(TW_EDGE_HOLD)
+  // Below 100% render scale: held on the 3D's last texel, not read from beyond it.
+  float2 distortion_size;
+  distortion_sampler.GetDimensions(distortion_size.x, distortion_size.y);
+  r1.xyzw = distortion_sampler.SampleLevel(distortion_sampler_s, RenderShareUv(r0.xy, distortion_size), r0.y).xyzw;
+#else
   r1.xyzw = distortion_sampler.SampleLevel(distortion_sampler_s, (r0.xy) * FrameRenderShare(), r0.y).xyzw;
+#endif
   r0.zw = float2(-0.498039216,-0.498039216) + r1.xy;
   r0.xy = r0.zw * float2(0.0199999996,0.0199999996) * SI.uvdistort + r0.xy;  // Distortion slider
 
   // Depth of Field
+#if defined(TW_EDGE_HOLD)
+  float2 depth_size;
+  gbuffer_channel_4_sampler.GetDimensions(depth_size.x, depth_size.y);
+  r1.xyzw = gbuffer_channel_4_sampler.SampleLevel(gbuffer_channel_4_sampler_s, RenderShareUv(r0.xy, depth_size), 0).yzxw;
+#else
   r1.xyzw = gbuffer_channel_4_sampler.SampleLevel(gbuffer_channel_4_sampler_s, (r0.xy) * FrameRenderShare(), 0).yzxw;
+#endif
   r1.xy = r0.xy * float2(2,-2) + float2(-1,1);
   r1.w = 1;
   r0.z = dot(r1.xyzw, inv_projection._m02_m12_m22_m32);
@@ -130,7 +145,11 @@ void main(
   r2.xyzw = blur_kernel_scale * r2.xyzw + r3.xyzw;
 
   // 3D Projection
+#if defined(TW_EDGE_HOLD)
+  r0.xyzw = gbuffer_channel_4_sampler.SampleLevel(gbuffer_channel_4_sampler_s, RenderShareUv(r0.xy, depth_size), r0.y).yzxw;
+#else
   r0.xyzw = gbuffer_channel_4_sampler.SampleLevel(gbuffer_channel_4_sampler_s, (r0.xy) * FrameRenderShare(), r0.y).yzxw;
+#endif
   r0.xyw = r1.xyw;
   r1.x = dot(r0.xyzw, inv_view_projection._m00_m10_m20_m30);
   r1.w = dot(r0.xyzw, inv_view_projection._m02_m12_m22_m32);

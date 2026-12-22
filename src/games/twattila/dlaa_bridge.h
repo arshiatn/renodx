@@ -82,9 +82,10 @@ constexpr uint32_t RT_DI_LIGHTS = 1;
 // stream's mode bit (below: RT_RESTIR_UNIFIED, RT_REFLECTION_UNIFIED). The helper runs the mode only where the selected
 // route's pipelines are ready (rt_di_ok RT_DI_OK_UNIFIED); until then, and with no route, the hybrid runs.
 // - RT_DI_UNIFIED: the mode, this frame (the trace request).
-// - RT_DI_RESET: the camera cut (or a replay jumped) this frame, with RT_DI_LIGHTS or RT_DI_UNIFIED (A10.1's first row; the
-//   upscale request's `reset` is the last upscale's when a trace request is read, so the trace request carries its own; a
-//   load is the helper's own gap event). [DLSS Programming Guide 3.13
+// - RT_DI_RESET: the camera cut (or a replay jumped) since the last trace, whatever else is asked (A10.1's first row, and
+//   SHaRC's cache starts again [NV: dxvk-remix rtx_context.cpp:423, :444]; the upscale request's `reset` is the last
+//   upscale's when a trace request is read, so the trace request carries its own; a load is the helper's own gap event).
+//   [DLSS Programming Guide 3.13
 //   "Scene Transitions" (the DLSS-RR Integration Guide 3.8 sends there): the reset on the first frame after a major
 //   transition only; wrong resets show as temporal flicker.] A row the helper cannot tell from the frame's content (Torch
 //   and Fire Light in the Light Bounce on or off) is the addon's to signal, as this one.
@@ -116,7 +117,7 @@ constexpr uint32_t RT_DI_UNIFIED_HYBRID_FOG = 128;
 // - RT_DI_OK_UNIFIED_PATHS: the last Light Bounce request ran ReSTIR PT; that request alone sets and clears it (a trace
 //   request without RT_DI_UNIFIED clears it too).
 // The later values are the design's, each defined by its step: 4 column lists written, 8 smoke shadows written, 16 can run FSR
-// Ray Regeneration, 32 the DI pair demodulated, 64 guided paths ran (the bounce request's, PG). 1u << 31: a CONTROL helper's
+// Ray Regeneration, 64 guided paths ran (the bounce request's, PG). 1u << 31: a CONTROL helper's
 // test bit (rt_d3d12.hpp UNIFIED_PT_CONTROL, tests only), never a player's.
 constexpr uint32_t RT_DI_OK_LIGHTS = 1;
 constexpr uint32_t RT_DI_OK_UNIFIED = 2;
@@ -353,7 +354,7 @@ constexpr uint32_t PATH_KEEP_LIGHT_FRAMES = 2;
 // Path Tracing SER (v18, with the paths or the reflections): DXR 1.2's shader execution reordering for their rays.
 constexpr uint32_t RT_PATH_SER = 128;
 // SHaRC Radiance Cache (v18, with the paths): NVIDIA's SHaRC in place of the helper's own world radiance cache for what
-// the screen does not know (the reflections keep the helper's).
+// the screen does not know. A reflections request's too (this year's helpers before it ignore it there): they read what the paths filled.
 constexpr uint32_t RT_PATH_SHARC = 256;
 // Reflection Reuse from ReSTIR GI (v19, a reflections request's, with the paths' ReSTIR GI this frame): the reflections'
 // rougher lobes resample the Light Bounce's reservoir at their texel with their own rays' light.
@@ -408,7 +409,8 @@ constexpr uint32_t RT_PATH_RATIO_FOLLOW = 1u << 25;
 // Near ReSTIR Reuse (as RT_PATH_REUSE_LEAN's, older helpers ignore it; before it): three neighbours within half the reach.
 constexpr uint32_t RT_PATH_REUSE_NEAR = 1u << 26;
 // Torch Light in Path-Traced GI (Experimental; a path-traced Light Bounce request's with the trace's local lights, older
-// helpers ignore it): the local lights on the screen's surfaces a path meets too, not only on those nobody saw.
+// helpers ignore it): the local lights on the screen's surfaces a path meets too, not only on those nobody saw. A reflections
+// request's only with RT_PATH_SHARC.
 constexpr uint32_t RT_PATH_TORCH_LIGHT = 1u << 27;
 // Balanced ReSTIR Light (a path-traced Light Bounce request's with RT_PATH_REUSE, older helpers ignore it):
 // ReSTIR GI's spatial merge weighs the neighbours that could have made its sample (RTXDI's Basic bias correction), and
@@ -502,6 +504,14 @@ constexpr uint32_t RT_SCENE_BOUNCE_SH = 1024;
 // without the bit as a material's number does in NVIDIA's programs. The sea and the campaign's water store 2 % already. It
 // holds for every ray of the frame: a Light Bounce or reflections request reads its frame's trace's.
 constexpr uint32_t RT_SCENE_RIVER_REAL_WATER = 2048;
+// Keep Buildings and Trees Out of View (R-2508; older helpers ignore it): the add-on says itself which rigid meshes move
+// (RT_PLACE_MOVING), so rt_place judges a kept instance by that, not by its neighbours, and by its box in view, not its origin
+// [NV: dxvk-remix rtx_draw_call_tracker.cpp:566-595]. [OURS: by mesh, not by object, for a stream of rows names no object: a
+// mesh ever seen moving goes 300 frames after its last draw, and while it moves it takes every kept copy of the mesh with it;
+// NVIDIA drops the one object that moved in its last frame (:577-583). A mesh drawn in one frame alone goes after 300 frames
+// too, NVIDIA's at once (:563). At a jump of the camera everything stays, where NVIDIA drops all it does not see (:549, :565):
+// it is the same battle; a new one is told by the loading screen.] Without it (Warhammer III's kept meshes) the old rules.
+constexpr uint32_t RT_SCENE_OWN_MOTION = 1u << 20;
 // The helper this header is built with gives water at a ray's hit its own mirror (R-2386 S4 and its water part turn it on
 // and read RT_SCENE_RIVER_REAL_WATER). Off, the add-on has no row for it.
 constexpr bool RT_WATER_HITS = false;
@@ -823,8 +833,8 @@ struct Shared {
   uint32_t rt_di_ok = 0;
   // The addon's (v32): Rough Diffuse's roughness (vMF diffuse at the receivers, 0-1; 0: Lambert).
   float rt_diffuse_roughness = 0.f;
-  // The addon's (v32; 0: none): Path-Traced Torch Light's two helper-written DI textures (RT_DI_LIGHTS' rules: the light
-  // SSAO dims and the light it does not), for the addon's composite.
+  // The addon's (v32; 0: none): Path-Traced Torch Light's two helper-written DI textures (RT_DI_LIGHTS' rules: slm,
+  // skinlm: the game's two light models; no ambient occlusion on either), for the addon's composite.
   uint64_t rt_di_light[2] = {};
   // The addon's (v33, at the start and with every request; older addons: none, 1): the game's view-space unit in
   // metres, FSR's viewSpaceToMetersFactor (src: FSR SDK 2.4.0 ffx_upscale.h:110, ffx_framegeneration.h:241, "The scale
@@ -880,8 +890,9 @@ struct Shared {
   // [NV: nvsdk_ngx_defs.h:258 NVSDK_NGX_PerfQuality_Value_UltraQuality], all 0 where NGX gives none.
   RenderSizes render_sizes_ultra_quality[RENDER_SIZES_FEATURES] = {};
 };
-// SHaRC's default scene scale: RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:46] (ATN 12-12).
-constexpr float RT_SHARC_SCENE_SCALE = 35.f;
+// SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's
+// start [NV: SHARC AGENTS.md:312].
+constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
