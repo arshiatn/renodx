@@ -29,12 +29,12 @@
 - Fixed: **ray-traced sun shadows and contact shadows with in-game Shadows Off** did nothing (the sun lit everything), in every MSAA setting too.
 - Changed: **Rarer Objects in the Rays** is on by default (a saved Off is cleared once): ropes had no shadow without it, as the
   rays replace the game's.
+- Fixed: **campaign ground outside the picture casts ray-traced shadows where it is made of its own pieces** (cliffs, coasts:
+  38232691 in the shadow pass; look at a low sun near the picture's edge).
 
 To check in game: god rays and glow against a bright sky in HDR (Extended) and PsychoV35, DOF off and on; HDR (Extended)
 against Rendering Mode SDR; Smoke Shadows in a burning siege with MSAA; photo mode with Depth of Field 0 and 2; Shadow Map
 Size 16384 at the second highest Shadows setting (log: "shadow map size found").
-- Fixed: **campaign ground outside the picture casts ray-traced shadows where it is made of its own pieces** (cliffs, coasts:
-  38232691 in the shadow pass; look at a low sun near the picture's edge).
 
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 
