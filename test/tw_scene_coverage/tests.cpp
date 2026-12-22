@@ -347,6 +347,15 @@ cbuffer cb1 : register(b1) { float4 material[10]; }
 void main(float4 position : SV_Position, float2 uv : TEXCOORD0) {
   if ((t0.Sample(s0, uv).w - 0.251f >= 0.f ? 1.f : 0.f) * (t1.Sample(s0, uv).x * material[2].x - 0.07f >= 0.f ? 1.f : 0.f) - 0.01f < 0.f) discard;
 })";
+// Dropped wherever its red is not 0 (Rome Remastered).
+constexpr const char* NOT_ZERO = R"(
+Texture2D<float4> t0 : register(t0);
+SamplerState s0 : register(s0);
+void main(float4 position : SV_Position, float2 uv : TEXCOORD0)
+{
+  if (t0.Sample(s0, uv).x != 0.f) discard;
+})";
+
 // Left out: a channel a constant picks, a UV that flows along a texture's two channels.
 constexpr const char* PICKED = R"(
 Texture2D<float4> t0 : register(t0);
@@ -855,7 +864,7 @@ int main(int argc, char** argv) {
     return (std::nearbyint((share - std::floor(share)) * 10.f) * size) + size;
   };
   const float sine = std::sin(Constant(0, 0, 2)), cosine = std::cos(Constant(0, 0, 2));
-  const std::array<Shape, 33> shapes = {{
+  const std::array<Shape, 34> shapes = {{
       {"unscaled", MASKED, core::Coverage::MASKED, 0, 3, 0, 0, {1.f, 0.f, 0.f, 0.f, 1.f, 0.f}, {Constant(1, 9, 1), -0.3333f}},
       {"x cb1[1].xy", SCALED_XY, core::Coverage::MASKED, 0, 3, 0, 0, {Constant(1, 1, 0), 0.f, 0.f, 0.f, Constant(1, 1, 1), 0.f}, {Constant(1, 9, 1), -0.3333f}},
       {"x cb1[11].zz", SCALED_ZZ, core::Coverage::MASKED, 0, 3, 0, 0, {Constant(1, 11, 2), 0.f, 0.f, 0.f, Constant(1, 11, 2), 0.f}, {Constant(1, 14, 0), -0.3333f}},
@@ -881,6 +890,7 @@ int main(int argc, char** argv) {
       {"with UE4's dither", DITHERED, core::Coverage::MASKED, 0, 0, 0, 0, {1.f, 0.f, 0.f, 0.f, 1.f, 0.f}, {1.f, (0.166667f * 2.5f) - 0.8333f}},
       {"a leaf with snow", SNOW, core::Coverage::MASKED, 0, 3, 0, 0, {1.f, 0.f, 0.f, 0.f, 1.f, 0.f}, {1.f, -0.1961f}},
       {"a comparison's 1 or 0", ONE_OR_ZERO, core::Coverage::MASKED, 0, 3, 0, 0, {1.f, 0.f, 0.f, 0.f, 1.f, 0.f}, {1.f, -0.251f}},
+      {"dropped where not 0", NOT_ZERO, core::Coverage::MASKED, 0, 0, 0, 0, {1.f, 0.f, 0.f, 0.f, 1.f, 0.f}, {-1.f, 0.5f / 255.f}},
       {"a burning panel", BURN, SOLID},
       {"a colour's sum", COLOUR_SUM, SOLID},
       {"a limb cut off", LIMB, SOLID},

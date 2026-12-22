@@ -757,6 +757,20 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
             }
             value.affine = {};
             value.truth = true;
+          } else if ((opcode == dxbc::OP_EQ || opcode == dxbc::OP_IEQ || opcode == dxbc::OP_NE || opcode == dxbc::OP_INE)
+                     && ((left.Constant() && left.offset == ZERO) || (right.Constant() && right.offset == ZERO))) {
+            // Whether it is 0: a comparison turned round, or a texture's value below half of its smallest step.
+            const Value asked = read(sources[left.Constant() ? 1 : 0], component);
+            const bool equal = opcode == dxbc::OP_EQ || opcode == dxbc::OP_IEQ;
+            if (equal) {
+              std::swap(value.rises, value.falls);
+            }
+            if (asked.level.Moving()) {
+              constexpr float HALF_A_STEP = 0.5f / 255.f;
+              const Affine above = asked.truth ? asked.level : affine_sum(asked.level, {.known = true, .offset = express(Operation::NUMBER, std::bit_cast<uint32_t>(-HALF_A_STEP))});
+              value.level = affine_product(above, {.known = true, .offset = express(Operation::NUMBER, std::bit_cast<uint32_t>(equal ? -1.f : 1.f))});
+              value.truth = true;
+            }
           } else if (opcode == dxbc::OP_AND && (right.Constant() ? right : left).Constant() && (left.Moving() || right.Moving())) {
             // 1 or 0 of a comparison.
             const Affine mask = (right.Constant() ? right : left);
@@ -862,21 +876,21 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
            && axes[0]->inputs[0] / 4 == axes[1]->inputs[0] / 4 && axes[1]->inputs[0] - axes[0]->inputs[0] == 2 && axes[0]->inputs[0] % 4 == 0;
   };
   std::vector<const Read*> masks;
-  bool upside_down = false;
+  const Read* upside_down = nullptr;
   for (size_t index = 0; index < reads.size(); ++index) {
     if (!cut_by[index] || cut_by_switched[index] || (reads[index].channel != ALPHA && cut_by_fades[index]) || over_world(reads[index])) continue;
     // One that drops what is above a value no line gives (`1 - mask` against a burn, a colour's sum with constants): no hole of a mask's.
     const bool line_known = std::ranges::any_of(limits, [&](const Affine& level) { return level.inputs[0] == static_cast<int>(index); });
     if (line_known || kept_high[index] || !kept_low[index]) {
       masks.push_back(&reads[index]);
-    } else {
-      upside_down = true;
+    } else if (upside_down == nullptr || order(reads[index]) < order(*upside_down)) {
+      upside_down = &reads[index];
     }
   }
-  // What fills such a blend is none either, unless it has a line of its own.
-  if (upside_down) {
+  // What fills such a blend, taken only after it, is none either, unless it has a line of its own.
+  if (upside_down != nullptr) {
     std::erase_if(masks, [&](const Read* mask) {
-      return std::ranges::none_of(limits, [&](const Affine& level) { return level.inputs[0] == mask - reads.data(); });
+      return order(*upside_down) < order(*mask) && std::ranges::none_of(limits, [&](const Affine& level) { return level.inputs[0] == mask - reads.data(); });
     });
   }
   // [OURS: with nothing but noise against what the vertices carry, a particle's or a glow's opacity, it is no surface: out of the scene.
