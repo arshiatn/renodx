@@ -22,12 +22,15 @@ void main(uint3 id : SV_DispatchThreadID) {
   SceneRayFlags();
   if (id.x >= width || id.y >= height) return;
   RAB_Surface surface = RAB_GetGBufferSurface(int2(id.xy), false);
-  // dev: spec:rtxdi@fdbd9b3:Samples/MinimalSample/Shaders/InitialSampling.hlsl:34: no store at a non-DI pixel (RTXDI
-  // stores an empty reservoir there); RAB_GetGBufferSurface rejects that pixel as a neighbour or history, so its old
-  // reservoir is never read.
-  if (!RAB_IsSurfaceValid(surface)) return;
+  // A pixel without a DI surface stores an empty reservoir [NV: RTXDI FullSample DI\GenerateInitialSamples.hlsl:52].
+  if (!RAB_IsSurfaceValid(surface)) {
+    RTXDI_StoreDIReservoir(RTXDI_EmptyDIReservoir(), DiReservoirParameters(), id.xy, DI_INITIAL_ARRAY);
+    return;
+  }
   // The pixel's rays start where rt_lights' do (off a planar surface along the normal from the depth, else toward the
-  // camera; past a hidden shape with Rays Start Past Hidden Shapes), stored for every DI pass that loads this surface,
+  // camera; past a hidden shape with Rays Start Past Hidden Shapes) [OURS, by the game: the depth and the traced shapes
+  // are two geometries, a ray from the depth's point would meet its own surface; RTXDI's starts there with TMin 0.001
+  // (ATN 12-20, Q12)], stored for every DI pass that loads this surface,
   // as its own or as a neighbour, this trace or the next (B1). Ours: kept as a half-float offset (8 bytes a pixel; at
   // most ~0.7 mm off for StartPast's 1.5 m, under SurfaceOffset's 3 mm) and used rounded here too, so every pass's
   // origin is the same float.

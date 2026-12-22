@@ -1,7 +1,7 @@
 // Attila's screen-space shadow march (twattila/sss_bend.cs_5_0.hlsl over bend_sss_gpu.hlsli, R-978 / U-SS2) against
 // Bend Studio's header as Creative Assembly ships it (SM5) in Total War: SHOGUN 2's data\shaders.pack (bend_sss_gpu.h,
 // Apache 2.0, Copyright 2023 Sony Interactive Entertainment; run.ps1 extracts it unchanged from the installed game into
-// the test's folder: it is the game's file and is not in this repository), on WARP at 3840 x 2160.
+// the test's folder: it is the game's file and is not in this repository), on the graphics card at 3840 x 2160.
 // CA's wrapper (screen_space_shadows.hlsl in the same pack) compiles the header at WAVE_SIZE 64 with SetDefaults and its
 // cascades as ReadShadowMap; this test's CA side is that cs() with ReadShadowMap 1 (sss_bend's), at Attila's counts
 // (240 samples, 4 hard, 8 fade-out: screen_space_shadows.hpp Settings). Attila's sss_setup builds the dispatch list as
@@ -538,7 +538,6 @@ int main(int argc, char** argv) {
   }
   repository = argv[1];
   const std::string ca_header = argv[2];
-  if (!tw_test::Warp()) std::printf("note: not on WARP (RENODX_TW_TEST_WARP unset): the bars are WARP's\n");
   if (ReadFile(ca_header).size() < 20000) {
     std::printf("CA's header %s missing or short: INVALID\n", ca_header.c_str());
     return 5;

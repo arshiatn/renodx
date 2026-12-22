@@ -110,7 +110,7 @@ static const uint NRD_DIGIT_PERMUTATIONS[24] = {0xE4u, 0xB4u, 0xD8u, 0x78u, 0x6C
 // A site's two numbers from its arm (rt_nrd_sampler_arms.h), in the order its own map takes them. `draw`: 0 the site's
 // draw, 1 the Light Bounce's next direction at its first hit (pbrt's next Get2D: d + 2; NRD-Sample's bounceIndex 2).
 // `denoised`: NRD denoises the site's signal now (NRD_SUN, NRD_AMBIENT, PATH_NRD, NRD_BOUNCE); under RR and the built-in
-// denoisers the site keeps `today`, its own pair, as it does at NRD_ARM_DEFAULT and at NRD_ARM_G (AO's own). `cell` on
+// denoisers the site keeps `today`, its own pair, as it does at NRD_ARM_DEFAULT and at NRD_ARM_G (AO's gradient noise; its own is the blue noise). `cell` on
 // the denoiser's grid of `grid` cells: the render pixel, the bounce texel, the 2 x 2 block under AO Rate Quarter (design
 // 5.1, [OURS-3]); `k` the ray of `rays` in the cell and frame; `white_dim` the site's Random dimension of ray k (today's
 // white draws, W's). The cell's traced-frame count is `frame` at every site.

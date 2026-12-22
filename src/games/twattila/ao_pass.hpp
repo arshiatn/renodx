@@ -508,8 +508,9 @@ constexpr auto OnAmbientOcclusionDraw = []<typename T, typename Context>(
         note_failure(std::format("a constant buffer of {} bytes (0x{:08X})", bytes, static_cast<uint32_t>(result)));
       }
     };
-    make_buffer(settings_bytes, &objects.settings);
-    make_buffer(sizeof(internal::HistoryConstants), &objects.history_motion);
+    // std::addressof: ComPtr's own & would release the kept buffer first.
+    make_buffer(settings_bytes, std::addressof(objects.settings));
+    make_buffer(sizeof(internal::HistoryConstants), std::addressof(objects.history_motion));
     // The shaders read these from the settings: without their shaders or targets the game's AO.
     if (!bitmask || !objects.settings || !objects.history_motion || (own_targets && !upsample) || (history_step && !resolve)
         || (own_targets && filtered && !denoise)) {
@@ -987,6 +988,14 @@ inline float ResolutionScale(float resolution) {
                   1.f);
 }
 
+#if defined(RENODX_TW_TRACED_GI_FORM)
+// Whether this frame's AO pass has ours in its target (GT-VBAO's, or the rays' multiplied in after it).
+inline bool OursThisFrame() {
+  const std::shared_lock lock(internal::runtime.mutex);
+  return internal::runtime.ours_frame == internal::runtime.frame;
+}
+
+#endif
 // Every present: the visibility bitmask ambient occlusion on or off, its Temporal Smoothing, its resolution (`scale`: the
 // game's size over its own, 1 full), Denoiser (the shaders read them from the settings too) and Sky Light Through
 // Openings; returns the noise's coded frame for the shader (bitmask_ssao.hlsli AmbientNoise), d_ao_noise.md 3.1:

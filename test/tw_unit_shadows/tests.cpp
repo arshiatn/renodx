@@ -17,7 +17,7 @@
 //    off, or no camera yet: the game's bits; on: no farther than where a soldier of its size is N pixels tall (h x focal /
 //    d = N at random 0.5), the game's spread kept, nearer game distances untouched, sizes past 3 as 0; printed: where
 //    each size switches at 4K with a 40 degree vertical field of view.
-// 5b. The focal through anti_aliasing.hpp's own path on WARP (Update, the map / unmap events, one sun light draw) under
+// 5b. The focal through anti_aliasing.hpp's own path on the card (Update, the map / unmap events, one sun light draw) under
 //    every method at 1 and 4 samples, the row on and off; CONTROLs: no watch with the row off, nothing jittered outside
 //    a temporal method (and TAA's bytes do change), no main view -> no focal, no stale focal, the MSAA warning TAA's.
 // 6. Two Shadow Cascades Under Rays (graphics_hooks.hpp shadow_map) over the shadow setup's code as empire.retail.dll ships
@@ -59,6 +59,7 @@
 #include "src/games/twattila/start_files.hpp"
 #include "src/games/twrome2/shadow_cascades.hpp"
 #include "test/tw_particle_history/mock_reshade.hpp"
+#include "test/tw_device.hpp"
 
 namespace hooks = twattila::graphics_hooks;
 namespace scene = twattila::rt_scene;
@@ -328,7 +329,7 @@ int main(int argc, char** argv) {
               focal, switch_at[0], switch_at[1], switch_at[2], switch_at[3]);
   settle({1.f, 1.f, 1.f, 1.f}, 0.f, 0.f);
 
-  // 5b. The focal Small Soldiers as Sprites gets, through anti_aliasing.hpp's own path on a WARP device: Update with the
+  // 5b. The focal Small Soldiers as Sprites gets, through anti_aliasing.hpp's own path on the card: Update with the
   //     method and Settings::main_focal, one camera upload through the map / unmap events (perspective, 40 degrees, the
   //     back buffer's viewport), the buffer and a depth target bound, one sun light draw, then MainFocalPixels.
   {
@@ -341,8 +342,7 @@ int main(int argc, char** argv) {
 #define EXPECT(x) do { if (!(x)) { std::printf("FAIL 5b line %d: %s\n", __LINE__, #x); ++failed; } } while (false)
     ComPtr<ID3D11Device> d3d;
     ComPtr<ID3D11DeviceContext> context;
-    // WARP by choice (R-607 class D, wgc_ 12-01): no GPU result is judged here, so no GPU lock to wait for.
-    CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+    CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                       d3d.GetAddressOf(), nullptr, context.GetAddressOf())));
     constexpr UINT WIDTH = 480;
     constexpr UINT HEIGHT = 270;
@@ -426,7 +426,7 @@ int main(int argc, char** argv) {
           .ViewDimension = (frame.samples > 1 ? D3D11_DSV_DIMENSION_TEXTURE2DMS : D3D11_DSV_DIMENSION_TEXTURE2D)};
       if (FAILED(d3d->CreateTexture2D(&depth_desc, nullptr, depth.GetAddressOf()))
           || FAILED(d3d->CreateDepthStencilView(depth.Get(), &view_desc, depth_view.GetAddressOf()))) {
-        std::printf("FAIL 5b: no %ux%u depth target with %u samples on WARP\n", depth_desc.Width, depth_desc.Height,
+        std::printf("FAIL 5b: no %ux%u depth target with %u samples\n", depth_desc.Width, depth_desc.Height,
                     frame.samples);
         ++failed;
         return 0.f;

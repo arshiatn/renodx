@@ -80,7 +80,7 @@ static const uint NRD_SUN = 2097152u;      // RT_NRD: rt_trace's soft shadows fo
 static const uint NRD_BOUNCE = 4194304u;   // rt_bounce: its hit distance for NRD
 static const uint NRD_AMBIENT = 8388608u;  // rt_trace: the ambient as traced for NRD, no history
 // Under NRD_SUN the grass ray's blocker distance (rt_d3d12.hpp sets these in bits the trace's flags never carry otherwise):
-// GRASS_BLOCKER_FIRST, Grass Shadow Fix (R-876 fix 1b, the default: off with dlaa_bridge.h RT_SCENE_GRASS_NEAREST_BLOCKER),
+// GRASS_BLOCKER_FIRST, Grass Shadow Fix (R-876 fix 1b: off with dlaa_bridge.h RT_SCENE_GRASS_NEAREST_BLOCKER),
 // from the first passing blade the grass ray met; TEST_GRASS_BLOCKER_CAP (RENODX_TW_TEST_GRASS_BLOCKER_CAP, a test arm),
 // from NearestBlocker over at most GRASS_BLOCKER_CANDIDATES blades (fix 1a); neither, from NearestBlocker.
 static const uint TEST_GRASS_BLOCKER_CAP = 16777216u;
@@ -1035,8 +1035,8 @@ static const uint DIM_LIGHT_IMPORTANCE = 25u << 12;  // rt_lights: the importanc
 static const uint DIM_FOG_JITTER = 26u << 12;        // rt_fog: the points' jitter
 static const uint DIM_FOG_LIGHT = 27u << 12;         // rt_fog: a point's light pick (point)
 static const uint DIM_BOUNCE_DIRECTION = 28u << 12;  // rt_bounce: a ray's direction (ray x 2 + 0 / 1)
-static const uint DIM_SHARC_PICK = 29u << 12;        // rt_sharc_update: the block's texel (0 / 1)
-static const uint DIM_SHARC_FIRST = 30u << 12;       // its first direction (0 / 1)
+static const uint DIM_SHARC_PICK = 29u << 12;        // rt_sharc_update: the block's pixel (0 / 1; SHARC_RANDOM_PIXEL)
+static const uint DIM_SHARC_THROUGH = 30u << 12;     // a vertex's pass through a leaf or cloth (vertex x 2)
 static const uint DIM_SHARC_HIT = 31u << 12;         // a vertex's SharcUpdateHit (vertex x 2)
 static const uint DIM_SHARC_DIRECTION = 32u << 12;   // a vertex's next direction (vertex x 2 + 0 / 1)
 static const uint DIM_SHARC_LIGHTS = 33u << 12;      // a vertex's LocalLights picks (vertex x 2 + 0 / 1)
@@ -1058,9 +1058,17 @@ static const uint DIM_GI_PERMUTE = 43u << 12;
 // PathTraceTexel's RTXDI temporal search start (R-1849 arm 1, UNIFIED_RTXDI_TEMPORAL_SEARCH; lanes the texel, frame).
 static const uint DIM_GI_TEMPORAL_SEARCH = 44u << 12;
 // 45u << 12: RT AO at Half Resolution (NVIDIA)'s rays (rt_ao_half.hlsl DIM_AO_HALF, ray x 2 + 0 / 1), declared there.
+// ReSTIR GI's passes in RTXDI's form (rt_gi_bridge.hlsli GiSampler; Pcg4d lane .y).
+static const uint DIM_GI_TEMPORAL = 46u << 12;  // rt_gi_temporal
+static const uint DIM_GI_SPATIAL = 47u << 12;   // rt_gi_spatial
+// The Light Bounce's roulette (rt_path.hlsli RouletteEnds): a path vertex's (path x 32 + RTXPT's vertex number).
+static const uint DIM_AO_LEAF = 49u << 12;  // rt_trace (NRD_AO_HIT_DISTANCE): whether a leaf's draw goes through it (ray)
+static const uint DIM_PATH_ROULETTE = 48u << 12;
 // Torch Light in Path-Traced GI's ReGIR picks (rt_path.hlsli TorchLight): its caller's seed with the kind moved up by this,
 // so each caller's kind k takes kind k + 64 of its own (every kind above stays below 64).
 static const uint TORCH_KIND_SHIFT = 64u << 12;
+// Where a path hit's torch ray aims (rt_path.hlsli HitTorchLight, SHaRC's builds): two numbers, kinds k + 128 and k + 192.
+static const uint LIGHT_POINT_KIND_SHIFT = 128u << 12;
 
 // A number in [0, 1) of lanes (x, y, frame, dimension): pcg4d's lane .y (the reference's RefRandom reads lane .x, a
 // stream of its own).

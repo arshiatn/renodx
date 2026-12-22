@@ -339,7 +339,11 @@ void main(
   float2 v14 : TEXCOORD7,
   uint v15 : SV_InstanceID0,
   out float4 motion_position : SV_Position0,
-  out float4 motion_world : TEXCOORD0)
+  out float4 motion_world : TEXCOORD0
+#if defined(RT_CAPTURE_VALUES)
+  , out RtValues rt_values
+#endif
+)
 {
   float4 o0 = 0;
   float4 o1 = 0;
@@ -366,6 +370,9 @@ void main(
   motion_world = RtWorldUv(world.xyz, o2.xy);
 #else
   motion_world = world;
+#endif
+#if defined(RT_CAPTURE_VALUES)
+  rt_values = RtFrameValues(o2.xy, asuint(o9.x), o3.xyz, o4.xyz, o6.xyz);
 #endif
   motion_position = 0.f;
 }

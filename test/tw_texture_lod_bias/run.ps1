@@ -6,7 +6,8 @@
 # each its own build and process with the arm's copy of texture_lod_bias.hpp first on the include path: -Base <git ref>
 # (the change's parent: must equal the oracle, 0 differing cases) and the mutants MU-F1a..d of the tree's header (each
 # must differ in exactly its enumerated cases, 8 / 6 / 6 / 4, of the table's 1,920; without its GATE line only Debug's
-# bounds-check fail fast counts as killed). -OutDir: where the exes go.
+# bounds-check fail fast counts as killed); then part 4 alone (the clones kept per slot): the base must pass it with this
+# tree's digest and Report() line, and the mutants MU-M6*, each without one thing that ends a kept clone, must fail it. -OutDir: where the exes go.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [string]$Lock = '', [switch]$Warp, [switch]$NoLock,
   [ValidateSet('Release', 'Debug')][string]$Configuration = 'Release', [switch]$Mutants, [string]$Base = '', [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
@@ -47,6 +48,21 @@ if ($Mutants) {
     'MU-F1c' = @('update.binding >= internal::SLOTS || update.count > internal::SLOTS - update.binding', 'update.binding >= internal::SLOTS', 6)
     'MU-F1d' = @('update.binding >= internal::SLOTS || update.count > internal::SLOTS - update.binding', 'update.binding + update.count > internal::SLOTS', 4)
   }
+  # Part 4 (R-2372 M6).
+  $cloneEdits = [ordered]@{
+    'MU-M6game' = @('kept.game != sampler || ', '')
+    'MU-M6bias' = @(' || kept.bias != current_bias', '')
+    'MU-M6replaced' = @("    if (previous.handle != 0u) {`n      clone_generation.fetch_add(1u, std::memory_order_release);`n", "    if (previous.handle != 0u) {`n")
+    'MU-M6refused' = @("  if (!created) {`n    clone_generation.fetch_add(1u, std::memory_order_release);`n  }`n", '')
+    'MU-M6trilinear' = @("!= biased) {`n    internal::clone_generation.fetch_add(1u, std::memory_order_release);`n", "!= biased) {`n")
+    'MU-M6made' = @(".trilinear = trilinear});`n    internal::clone_generation.fetch_add(1u, std::memory_order_release);`n", ".trilinear = trilinear});`n")
+    'MU-M6destroyed' = @("clone = biased_sampler.clone;`n    internal::clone_generation.fetch_add(1u, std::memory_order_release);`n", "clone = biased_sampler.clone;`n")
+    'MU-M6list' = @('tracked != nullptr && tracked->commands == cmd_list', 'tracked != nullptr')
+    'MU-M6device' = @('    internal::tracked_slots.store(nullptr, std::memory_order_relaxed);', '')
+  }
+  foreach ($name in $cloneEdits.Keys) {
+    $edits[$name] = $cloneEdits[$name] + @(-1)
+  }
   foreach ($name in $edits.Keys) {
     $from, $to, $enumerated = $edits[$name]
     $at = $treeText.IndexOf($from)
@@ -72,7 +88,7 @@ if ($Warp) {
 } elseif (Test-Path -LiteralPath $lockModule) {
   Import-Module $lockModule -Force
   # -SettleS 0: the settle only re-checks against takers that skip the queue; a shared correctness run need not wait.
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_texture_lod_bias (GPU)' -Kind shared -SettleS 0 -Lock $Lock
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_texture_lod_bias (GPU)' -Kind shared -SettleS 0 -NeedVramGb 1 -NeedRamGb 1 -Lock $Lock
 } else {
   "No $lockModule`: the GPU run without the lock."
 }
@@ -80,7 +96,18 @@ try {
   & (Join-Path $testBuild "texture_lod_bias.exe")
   if ($LASTEXITCODE -ne 0) { throw "Texture LOD Bias test failed" }
   $failed = @()
+  $treeClones = @(& (Join-Path $testBuild 'texture_lod_bias.exe') clones | Where-Object { $_ -like 'CLONES *' })
   foreach ($name in $arms.Keys) {
+    if ($arms[$name].Expect -le 0) {
+      $lines = @(& (Join-Path $testBuild "texture_lod_bias_$name.exe") clones)
+      $code = $LASTEXITCODE
+      $lines | ForEach-Object { "  [$name] $_" }
+      $clones = @($lines | Where-Object { $_ -like 'CLONES *' })
+      $good = if ($arms[$name].Expect -eq 0) { $code -eq 0 -and "$clones" -eq "$treeClones" } else { $code -eq 1 -and $clones.Count -eq 2 }
+      if (-not $good) { $failed += "$name (part 4)" }
+      "$Architecture $Configuration $name, part 4: $(if (-not $good) { 'FAIL' } elseif ($code -eq 0) { 'PASS (the tree''s digest and line)' } else { 'killed' })"
+      if ($arms[$name].Expect -lt 0) { continue }
+    }
     $lines = @(& (Join-Path $testBuild "texture_lod_bias_$name.exe") gate)
     $code = $LASTEXITCODE
     $lines | ForEach-Object { "  [$name] $_" }

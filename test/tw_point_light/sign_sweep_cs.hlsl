@@ -8,7 +8,7 @@
 // the light geometry. DiLight's arguments: the texels decoded as bytes / 255 (rt_di_surface.hlsli DiLight), the colour at
 // 0 and up (DiLight's max), ssao 1, low_def false. Each thread makes one case from its index (PCG hash) and counts its
 // sign class into `results` (atomics); the first cases with a negative or non-finite value are kept with their inputs.
-// dxc cs_6_5 -O3 (the helper's compiler and flags) on D3D12 WARP.
+// dxc cs_6_5 -O3 (the helper's compiler and flags) on D3D12.
 #include "../../src/games/twattila/tw_point_light.hlsli"
 
 // sweep_mode: 0 the sweep; 1 control C1 (colour.g negated: a sign error in the input); 2 control C2 (colour.r +inf);

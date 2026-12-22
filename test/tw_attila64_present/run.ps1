@@ -18,8 +18,8 @@ $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repoRoot 'test\tw_attila64_present'
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
 $controls = Join-Path $tools 'testbin\attila64_present'
-$stage = if ($Stage -eq '') { $controls } else { $Stage }
-$binDir = Join-Path $stage 'bin'
+$stageRoot = if ($Stage -eq '') { $controls } else { $Stage }
+$binDir = Join-Path $stageRoot 'bin'
 $reshade = Join-Path $tools 'testbin\reshade_suites\reshade680_amd64\ReShade64.dll'
 if ($Addon -eq '') { $Addon = Join-Path $repoRoot 'build\Release\renodx-twattila.addon64' }
 $addons = @{ current = $Addon; c2 = (Join-Path $controls 'c2\renodx-twattila.addon64'); step4 = (Join-Path $controls 'step4\renodx-twattila.addon64'); none = '' }
@@ -32,7 +32,7 @@ if (-not $NoBuild) {
   & rc.exe /nologo /fo attila64.res "$testRoot\attila64.rc"
   if ($LASTEXITCODE -ne 0) { throw 'attila64.rc failed' }
   $clang = 'C:\Program Files\LLVM\bin\clang-cl.exe'
-  & $clang --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32_LEAN_AND_MEAN /I $repoRoot "$testRoot\tests.cpp" /Fe:attila64.exe /link attila64.res d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib user32.lib gdi32.lib
+  & $clang --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32_LEAN_AND_MEAN /I $repoRoot /I "$repoRoot\external\reshade" /I "$repoRoot\external\Detours\include" "$testRoot\tests.cpp" /Fe:attila64.exe /link attila64.res d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib user32.lib gdi32.lib
   if ($LASTEXITCODE -ne 0) { throw 'attila64.exe compile failed' }
   & $clang --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /LD /DNOMINMAX /DWIN32_LEAN_AND_MEAN /I $repoRoot /I "$repoRoot\external\reshade" "$testRoot\capture.cpp" /Fe:zz_capture.addon64 /link
   if ($LASTEXITCODE -ne 0) { throw 'zz_capture.addon64 compile failed' }
@@ -111,11 +111,14 @@ $table['plugin_scales'] = @{
 # 0x1b), the row and the rays' shadows on, a key 1 left: 0 written.
 $cascadesValue = '[Total War] 64-bit Attila: engine value ShadowCascades'
 $raysShadowsOn = @('RayTracedShadowCascades=1', 'RayTracedSunShadows=1', 'AntiAliasing=5')
+$raysSeen = @('[Attila]', 'RaysShadowTheSun=1')
 $cascadesCases = [ordered]@{
-  plugin_cascades_on = @{ plugin = '1 59 0 2 59'; ini = $raysShadowsOn; offered = '0x3b'; value = "${cascadesValue}: 0x1 at the next start" }
+  plugin_cascades_on = @{ plugin = '1 59 0 2 59'; ini = $raysShadowsOn + $raysSeen; offered = '0x3b'; value = "${cascadesValue}: 0x1 at the next start" }
+  plugin_cascades_rays_not_seen = @{ plugin = '1 59 0 2 59'; ini = $raysShadowsOn + @('[Attila64Plugin.Values]', 'ShadowCascades=1')
+                                     offered = '0x3b'; value = "${cascadesValue}: 0x0 at the next start" }
   plugin_cascades_rays_off = @{ plugin = '1 59 0 2 59'; ini = @('RayTracedShadowCascades=1', '[Attila64Plugin.Values]', 'ShadowCascades=1')
                                 offered = '0x3b'; value = "${cascadesValue}: 0x0 at the next start" }
-  plugin_cascades_not_offered = @{ plugin = '1 27 0 2 59'; ini = $raysShadowsOn + @('[Attila64Plugin.Values]', 'ShadowCascades=1')
+  plugin_cascades_not_offered = @{ plugin = '1 27 0 2 59'; ini = $raysShadowsOn + $raysSeen + @('[Attila64Plugin.Values]', 'ShadowCascades=1')
                                    offered = '0x1b'; value = "${cascadesValue}: 0x0 at the next start" }
 }
 foreach ($name in $cascadesCases.Keys) {
@@ -344,6 +347,27 @@ $listWarmCases = [ordered]@{
   plugin_list_warm_default = @{ plugin = '1 524291 0 2 524291'; ini = @(); offered = '0x80003'; tried = '0x80003' }
   plugin_list_warm_refused = @{ plugin = '1 3 0 2 524291'; ini = @('ListWarm=0'); offered = '0x3'; tried = '0x80003' }
 }
+# Soldier Runs the same way, on when the key is absent (rows 0x2000003), into SoldierRuns.
+$soldierRunsValue = '[Total War] 64-bit Attila: engine value SoldierRuns'
+$soldierRunsCases = [ordered]@{
+  plugin_soldier_runs = @{ plugin = '1 33554435 0 2 33554435'; ini = @('SoldierRuns=0'); offered = '0x2000003'
+                           tried = '0x2000003'; value = "${soldierRunsValue}: 0x0 at the next start (this start: 0x1)" }
+  plugin_soldier_runs_key_off = @{ plugin = '1 33554435 0 2 33554435'; ini = @('[Attila64Plugin.Values]', 'SoldierRuns=0')
+                                   offered = '0x2000003'; tried = '0x2000003'
+                                   value = "${soldierRunsValue}: 0x1 at the next start (this start: 0x0)" }
+  plugin_soldier_runs_default = @{ plugin = '1 33554435 0 2 33554435'; ini = @(); offered = '0x2000003'; tried = '0x2000003' }
+  plugin_soldier_runs_refused = @{ plugin = '1 3 0 2 33554435'; ini = @('SoldierRuns=0'); offered = '0x3'; tried = '0x2000003' }
+}
+# Soldier Pack on Several Cores the same way, off when the key is absent, behind the bone flush row (bit 0, rows 0x3), into PackRows.
+$soldierPackValue = '[Total War] 64-bit Attila: engine value PackRows'
+$soldierPackCases = [ordered]@{
+  plugin_soldier_pack = @{ plugin = '1 3 0 2 3'; ini = @('PackRows=1'); offered = '0x3'; tried = '0x3'
+                           value = "${soldierPackValue}: 0x1 at the next start (this start: 0x0)" }
+  plugin_soldier_pack_key_on = @{ plugin = '1 3 0 2 3'; ini = @('[Attila64Plugin.Values]', 'PackRows=1'); offered = '0x3'; tried = '0x3'
+                                  value = "${soldierPackValue}: 0x0 at the next start (this start: 0x1)" }
+  plugin_soldier_pack_default = @{ plugin = '1 3 0 2 3'; ini = @(); offered = '0x3'; tried = '0x3' }
+  plugin_soldier_pack_refused = @{ plugin = '1 2 0 2 3'; ini = @('PackRows=1'); offered = '0x2'; tried = '0x3' }
+}
 # The port's settings revision 6 (Faster Fatigue Lookups on by default, R-1590) the same way, through the game code
 # row's Faster Fatigue Lookups (rows 0x403): FatigueMemo=0 saved, as by a build whose row was Off by default, the key
 # absent (on). plugin_fatigue_memo_revision_6: the ini at revision 5: the saved Off is cleared once, the row at its
@@ -357,7 +381,8 @@ $fatigueMemoCases = [ordered]@{
                                      tried = '0x403'; value = "${fatigueMemoValue}: 0x0 at the next start (this start: 0x1)" }
 }
 foreach ($group in @(@($gameCodeValue, $gameCodeCases), @($spriteShadowValue, $spriteShadowCases),
-                     @($nodeClearsValue, $nodeClearsCases), @($listWarmValue, $listWarmCases),
+                     @($nodeClearsValue, $nodeClearsCases), @($listWarmValue, $listWarmCases), @($soldierRunsValue, $soldierRunsCases),
+                    @($soldierPackValue, $soldierPackCases),
                      @($fatigueMemoValue, $fatigueMemoCases))) {
   $valueLine, $restartCases = $group
   foreach ($name in $restartCases.Keys) {
@@ -546,6 +571,16 @@ foreach ($encoding in 'hdr10', 'scrgb', 'sdr') {
                                        loader_shots = '1'; readback = 'loader_shot_plain'; allow = @($eightBitDraw)
                                        lines = $table["${encoding}_fixed"].lines + @($loaderShot, $eightBitDraw) }
 }
+# R-475: Windows HDR switched while the game runs (scripted in the exe: the PC's setting is only read, and must be on), for
+# Output Auto, HDR10 and scRGB. The window stays hidden. The exe checks every frame's colour space and the first five
+# frames of each part. An add-on without the fix must fail them (-Addon).
+$followed = @('Output now SDR', 'Output now HDR10', "for the game's display, color space listed: ")
+foreach ($name in 'auto', 'hdr10', 'scrgb') {
+  $table["hdr_switch_$name"] = @{ addon = 'current'; args = 'd3d11 fixed upgraded hdr_switch'; switch = $true
+                                  encoding = $(if ($name -eq 'auto') { 3 } else { $encodings[$name] })
+                                  lines = @($identity) + $upgraded + $followed + @(if ($name -eq 'scrgb') { 'Output now scRGB on a 16-bit chain' })
+                                  forbid = @('refused for the running swap chain') }
+}
 $Cases = @($Cases | ForEach-Object { $_ -split "," } | Where-Object { $_ })
 if ($Cases.Count -eq 0) { $Cases = @($table.Keys | Where-Object { $_ -ne 'C2_scrgb_1320' }) }
 
@@ -557,10 +592,10 @@ $dirs = @{}
 foreach ($name in $Cases) {
   $case = $table[$name]
   if ($null -eq $case) { throw "no case $name" }
-  $dir = Join-Path $stage "run\$name"
+  $dir = Join-Path $stageRoot "run\$name"
   for ($try = 2; (Test-Path -LiteralPath $dir); ++$try) {
     try { Get-ChildItem -LiteralPath $dir -File | Remove-Item -Force; break }
-    catch { "  ${name}: $dir is held by a process: run\$name.$try"; $dir = Join-Path $stage "run\$name.$try" }
+    catch { "  ${name}: $dir is held by a process: run\$name.$try"; $dir = Join-Path $stageRoot "run\$name.$try" }
   }
   $dirs[$name] = $dir
   New-Item -ItemType Directory -Force -Path $dir | Out-Null
@@ -570,7 +605,7 @@ foreach ($name in $Cases) {
   $addonPath = $addons[$case.addon]
   if ($addonPath -ne '') { Copy-Item -LiteralPath $addonPath -Destination (Join-Path $dir 'renodx-twattila.addon64') }
   if ($case.plugin) { Copy-Item -LiteralPath (Join-Path $binDir 'renodx_attila64.dll') -Destination $dir }
-  $bridgeDir = Join-Path $stage 'run\FrameBridge'
+  $bridgeDir = Join-Path $stageRoot 'run\FrameBridge'
   if (Test-Path -LiteralPath $bridgeDir) { Remove-Item -LiteralPath $bridgeDir -Recurse -Force }
   if ($case.perffix) {
     Copy-Item -LiteralPath (Join-Path $binDir 'renodx_attila64.dll') -Destination (Join-Path $dir 'perffix64.dll')
@@ -599,12 +634,12 @@ foreach ($name in $Cases) {
   ) + @(if (-not $case.no_revision) { "Attila64SettingsRevision=$(if ($case.revision) { $case.revision } else { 2 })" }) + @(
     '[renodx-preset1]', 'tonemapper=3', 'peak_white_nits=1000', 'diffuse_white_nits=203', 'graphics_white_nits=203', 'gamma_correction=1'
   ) + @($case.ini | Where-Object { $_ })) | Set-Content -LiteralPath (Join-Path $dir 'ReShade.ini') -Encoding ascii
-  $env:RENODX_CAPTURE_EVERY = '1'
+  $env:RENODX_CAPTURE_EVERY = $(if ($case.switch) { 'app' } else { '1' })
   $env:RENODX_CAPTURE_LOADER_SHOTS = $case.loader_shots
   # R-2311c: the plain read-back a loader_shot case's bytes are held against (tests.cpp); none: the case fails below.
   $env:RENODX_F7_READBACK_REFERENCE = ''
   if ($case.readback) {
-    $source = if ($dirs.ContainsKey($case.readback)) { $dirs[$case.readback] } else { Join-Path $stage "run\$($case.readback)" }
+    $source = if ($dirs.ContainsKey($case.readback)) { $dirs[$case.readback] } else { Join-Path $stageRoot "run\$($case.readback)" }
     $reference = Join-Path $source 'loader_readback.raw'
     if (Test-Path -LiteralPath $reference) { $env:RENODX_F7_READBACK_REFERENCE = $reference }
   }
@@ -626,11 +661,11 @@ foreach ($name in $Cases) {
   $captureAt = $log.LastIndexOf("zz_capture.addon64' ...")
   if ($captureAt -lt 0) { $problems += 'zz_capture not loaded' }
   if ($case.addon -ne 'none' -and ($renodxAt -lt 0 -or $renodxAt -gt $captureAt)) { $problems += 'zz_capture did not load after RenoDX' }
-  if ($case.args.StartsWith('d3d11') -and $case.addon -ne 'none' -and $case.addon -ne 'c2' -and -not $log.Contains($outputNames[$case.encoding])) {
+  if ($case.args.StartsWith('d3d11') -and $case.addon -ne 'none' -and $case.addon -ne 'c2' -and -not $case.switch -and -not $log.Contains($outputNames[$case.encoding])) {
     $problems += "no '$($outputNames[$case.encoding])' line (Windows HDR off?)"
   }
   foreach ($line in $case.lines) { if (-not $log.Contains($line)) { $problems += "ReShade.log lacks '$line'" } }
-  if ($case.args.StartsWith('d3d11') -and $case.addon -ne 'none' -and -not $controlCrash) {
+  if ($case.args.StartsWith('d3d11') -and $case.addon -ne 'none' -and -not $case.switch -and -not $controlCrash) {
     $spaces = @([regex]::Matches($log, 'OnInitEffectRuntime\(Runtime: \d+, colorspace: (\w+)\)') | ForEach-Object { $_.Groups[1].Value })
     $wrong = @($spaces | Where-Object { $_ -ne $colorSpaces[$case.encoding] })
     if ($spaces.Count -eq 0) { $problems += 'no colorspace line' }
@@ -641,7 +676,7 @@ foreach ($name in $Cases) {
   if ($case.addon -ne 'c2') { foreach ($line in $forbid) { if ($log.Contains($line)) { $problems += "ReShade.log has '$line'" } } }
   elseif ($log.Contains('was not unregistered')) { $problems += "ReShade.log has 'was not unregistered'" }
   if ($case.compare) {
-    $other = if ($dirs.ContainsKey($case.compare)) { $dirs[$case.compare] } else { Join-Path $stage "run\$($case.compare)" }
+    $other = if ($dirs.ContainsKey($case.compare)) { $dirs[$case.compare] } else { Join-Path $stageRoot "run\$($case.compare)" }
     $mine = @(Get-ChildItem -LiteralPath $dir -Filter 'capture_*.raw' | Sort-Object Name)
     $theirCount = @(Get-ChildItem -LiteralPath $other -Filter 'capture_*.raw' -ErrorAction SilentlyContinue).Count
     # OpenGL: ReShade loaded as dxgi.dll may not hook GL at all (no captures with or without the add-on): recorded, and
@@ -670,7 +705,7 @@ foreach ($name in $Cases) {
     if ($compareSources -notcontains $name) { Get-ChildItem -LiteralPath $dir -Filter '*.raw' | Where-Object { $_.Name -like 'capture_*' -or $_.Name -like 'loadershot_*' } | Remove-Item -Force }
     if ($readbackSources -notcontains $name) { Remove-Item -LiteralPath (Join-Path $dir 'loader_readback.raw') -Force -ErrorAction SilentlyContinue }
   } else { "FAIL: ${name}: $($problems -join '; ')"; $failed += $name }
-  $summary | Where-Object { $_ -match 'FAIL|present (2|5|7|10) |freed|loader picture' } | ForEach-Object { "  $_" }
+  $summary | Where-Object { $_ -match 'FAIL|present (2|5|7|10) |freed|loader picture|this PC|quiet for' } | ForEach-Object { "  $_" }
 }
 "F7: $($passed.Count) passed, $($failed.Count) failed of $($Cases.Count)"
 if ($failed.Count -ne 0) { throw "F7 failed: $($failed -join ', ')" }

@@ -8,7 +8,13 @@
 
 // The capture version's world position from a streamed vertex and an instance's 4 rows: GameMain with identity rows (the
 // world position comes out as the clip position, as in its main), the inputs its position doesn't read 0.
-float4 RtBatchWorld(float4 mesh[RT_BATCH_MESH_TEXELS], float4 rows[4])
+// With RT_CAPTURE_VALUES (the *_values builds) also the vertex's values as its values version packs them: `extra` its UV and
+// three vectors (rt_batch_unit*_mesh_values).
+float4 RtBatchWorld(float4 mesh[RT_BATCH_MESH_TEXELS], float4 rows[4]
+#if defined(RT_CAPTURE_VALUES)
+                    , float4 extra[3], out RtValues values
+#endif
+)
 {
   float4 o0 = 0;
   float4 o1 = 0;
@@ -27,7 +33,22 @@ float4 RtBatchWorld(float4 mesh[RT_BATCH_MESH_TEXELS], float4 rows[4])
   motion_rows[1] = float4(0, 1, 0, 0);
   motion_rows[2] = float4(0, 0, 1, 0);
   motion_rows[3] = float4(0, 0, 0, 1);
+#if defined(RT_CAPTURE_VALUES)
+  const float2 uv = extra[0].xy;
+  const float4 x = float4(extra[0].zw, extra[1].x, 0.f);
+  const float4 y = float4(extra[1].yzw, 0.f);
+  const float4 z = float4(extra[2].xyz, 0.f);
+  const float4 base = float4(rows[3].x, 0.f, 0.f, 0.f);
+  const float4 cut = float4(rows[3].z, 0.f, 0.f, 0.f);
 #if RT_BATCH_MESH_TEXELS == 3
+  GameMain(mesh[0], mesh[1], mesh[2], x, uv, y, z, rows[0], rows[1], rows[2], base, 0, cut, 0, 0, 0, o0, o1, o2, o3, o4, o5, o6, o7, o8,
+           o9, o10, p10, o11);
+#else
+  GameMain(mesh[0], mesh[1], x, uv, y, z, rows[0], rows[1], rows[2], base, 0, cut, 0, 0, 0, o0, o1, o2, o3, o4, o5, o6, o7, o8, o9, o10,
+           p10, o11);
+#endif
+  values = RtFrameValues(o2.xy, asuint(o9.x), o3.xyz, o4.xyz, o6.xyz);
+#elif RT_BATCH_MESH_TEXELS == 3
   GameMain(mesh[0], mesh[1], mesh[2], 0, 0, 0, 0, rows[0], rows[1], rows[2], float4(rows[3].x, 0, 0, 0), 0, 0, 0, 0, 0, o0, o1, o2, o3,
            o4, o5, o6, o7, o8, o9, o10, p10, o11);
 #else
@@ -40,9 +61,14 @@ float4 RtBatchWorld(float4 mesh[RT_BATCH_MESH_TEXELS], float4 rows[4])
 Buffer<float4> rt_batch_meshes : register(t2);  // RT_BATCH_MESH_TEXELS a vertex
 Buffer<float4> rt_batch_rows : register(t3);    // 4 an instance: TEXCOORD0-2, then (bone base, its draw's animation width)
 // 2 a draw: (its mesh's first texel, vertices, its rows' first instance, instances), (its output's first texel, its first
-// group in the run, stale, 0).
+// group in the run, stale, with RT_CAPTURE_VALUES its mesh's first vertex in rt_batch_mesh_values: meshes of two and three
+// texels a vertex share rt_batch_meshes).
 Buffer<uint4> rt_batch_draws : register(t4);
 RWByteAddressBuffer rt_batch_output : register(u0);
+#if defined(RT_CAPTURE_VALUES)
+Buffer<float4> rt_batch_mesh_values : register(t5);  // 3 a vertex
+RWByteAddressBuffer rt_batch_values : register(u1);  // 8 words a corner, beside rt_batch_output's
+#endif
 
 cbuffer rt_batch_run : register(b3)
 {
@@ -82,7 +108,16 @@ void main(uint3 group_id : SV_GroupID, uint thread : SV_GroupIndex)
   for (uint row = 0; row < 4; ++row) {
     rows[row] = rt_batch_rows[((draw.z + instance) * 4) + row];
   }
+#if defined(RT_CAPTURE_VALUES)
+  const uint first = (place.w + vertex) * 3;
+  const float4 extra[3] = {rt_batch_mesh_values[first], rt_batch_mesh_values[first + 1], rt_batch_mesh_values[first + 2]};
+  RtValues values;
+  float4 world = RtBatchWorld(mesh, rows, extra, values);
+  rt_batch_values.Store4((place.x + corner) * 32, values.low);
+  rt_batch_values.Store4(((place.x + corner) * 32) + 16, values.high);
+#else
   float4 world = RtBatchWorld(mesh, rows);
+#endif
   // Its bones written by the game since its draw (another soldier's now), or its draw's width not the texture's: left out (a
   // NaN corner: the helper leaves out its triangles).
   if (place.z != 0 || floor(0.5 + rows[3].y) != floor(0.5 + rt_batch_width)) {

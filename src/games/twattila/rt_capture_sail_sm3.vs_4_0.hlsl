@@ -92,7 +92,11 @@ void main(
   float v3 : TEXCOORD2,
   float4 v4 : COLOR0,
   out float4 motion_position : SV_Position0,
-  out float4 motion_world : TEXCOORD0)
+  out float4 motion_world : TEXCOORD0
+#if defined(RT_CAPTURE_VALUES)
+  , out RtValues rt_values
+#endif
+)
 {
   float4 o0 = 0;
   float4 o1 = 0;
@@ -110,5 +114,10 @@ void main(
   GameMain(v0, v1, v2, v3, v4, o0, o1, o2, o3, o4, p4, o5);
   const float4 world = o0;
   motion_world = world;
+#if defined(RT_CAPTURE_VALUES)
+  rt_values = RtFrameValues(o4.xy, asuint(o5.x), o3.xyz, 0.f, 0.f);
+  rt_values.low.w = asuint(p4.x);
+  rt_values.high.zw = asuint(o5.yz);
+#endif
   motion_position = 0.f;
 }

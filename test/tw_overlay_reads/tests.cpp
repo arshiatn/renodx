@@ -523,6 +523,7 @@ int main(int argc, char** argv) {
   const std::array<float, 4> share = {third, third, third, third};
   const std::array<float, 4> share_whole = {third, third, 1.f, 1.f};
   const std::string attila_rt = ReadText(repo / "src/games/twattila/rt_scene.hpp");
+  const std::string attila_forward = ReadText(repo / "src/games/twattila/forward_shadows.hpp");
 
   for (const char* game :
        {"twattila", "twthronesofbritannia", "twrome2", "twwarhammer", "twwarhammer2", "twtroy", "twpharaohdynasties"}) {
@@ -543,15 +544,18 @@ int main(int argc, char** argv) {
     }
     const bool declare_position = text.find("PatchForwardShadows(SHADOW_READER_SHADERS, true)") != std::string::npos;
     std::string shadow_block = Block(text, "SHADOW_READER_SHADERS");
-    // Attila's (rt_scene.hpp): the game's forward passes at their shadow's end in Attila 64 (G1 S2), the particles' two.
+    // Attila 64's (forward_shadows.hpp): the battle's waters at their shadow's end, the campaign's sea on the whole of the
+    // sun's light; and the particles' two (rt_scene.hpp).
     std::string end_site_block;
+    std::string whole_light_block;
     if (shadow_block.empty()) {
-      const auto list = [&](const std::string& name) {
-        const size_t at = attila_rt.find(name + " = {");
-        return (at == std::string::npos) ? std::string() : attila_rt.substr(at, attila_rt.find("};", at) - at);
+      const auto list = [](const std::string& source, const std::string& name) {
+        const size_t at = source.find(name + " = {");
+        return (at == std::string::npos) ? std::string() : source.substr(at, source.find("};", at) - at);
       };
-      end_site_block = list("FORWARD_SHADOW_READERS") + list("CAMPAIGN_SEA_SHADERS");
-      shadow_block = end_site_block + list("PARTICLE_SHADOW_READERS");
+      whole_light_block = list(attila_forward, "CAMPAIGN_SEA");
+      end_site_block = list(attila_forward, "BATTLE_WATER") + whole_light_block;
+      shadow_block = end_site_block + list(attila_rt, "PARTICLE_SHADOW_READERS");
     }
     const auto suns = Entries(Block(text, "LIGHT_BOUNCE_DRAWS"), "{.shader_hash = 0x");
     const auto waters = Entries(Block(text, "WATER_SHADERS"), "{.hash = 0x");
@@ -597,8 +601,9 @@ int main(int argc, char** argv) {
         const bool forward = shadow_block.find(hex) != std::string::npos;
         if (sun != suns.end() || forward) {
           const bool end_site = forward && end_site_block.find(hex) != std::string::npos;
+          const bool whole_light = forward && whole_light_block.find(hex) != std::string::npos;
           const auto shadow = ambient_patch::Patch(start, forward, colour_register, forward && (declare_position || end_site), end_site,
-                                                   !forward && Field(*sun, "shadowless", 0) != 0, forward ? 0u : Field(*sun, "shadowless_lobe_reads", 0));
+                                                   whole_light || (!forward && Field(*sun, "shadowless", 0) != 0), forward ? 0u : Field(*sun, "shadowless_lobe_reads", 0));
           result.steps.push_back(std::string("shadows:") + (shadow.empty() ? "empty" : "patched"));
           if (!shadow.empty()) result.code = shadow;
           if (!forward) {

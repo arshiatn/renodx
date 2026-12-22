@@ -18,11 +18,9 @@
 // pass: a thread a cell slot, RTXDI_PresampleLocalLightsForReGIR over the local-light region.
 [numthreads(64, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
-  // dev: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/Presampling/PresampleReGIR.hlsl:22-23:
-  // RabSampler's H0 hash (the bridge's seed rule), not RTXDI_InitRandomSampler's, and the coherent sampler a copy of
-  // it, since it only picks power-RIS tiles and the candidates here are uniform.
+  // Two samplers as RTXDI's build has them, seeded by RabSampler: a slot's own, and one shared by 256 slots, which picks
+  // the candidates' power tile [NV: RTXDI Samples/FullSample/Shaders/LightingPasses/Presampling/PresampleReGIR.hlsl:22-23].
   RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, frame, DIM_REGIR_BUILD));
-  // The power-RIS candidates' tile pick only (unused: uniform candidates).
-  RTXDI_RandomSamplerState coherent = rng;
-  RTXDI_PresampleLocalLightsForReGIR(rng, coherent, id.x, RegirLights(), (RTXDI_RISBufferSegmentParameters)0, regir);
+  RTXDI_RandomSamplerState coherent = RabSampler(uint4(id.x >> 8u, 0u, frame, DIM_REGIR_BUILD + 1u));
+  RTXDI_PresampleLocalLightsForReGIR(rng, coherent, id.x, RegirLights(), RegirLightTiles(), regir);
 }

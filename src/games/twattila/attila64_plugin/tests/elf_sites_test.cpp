@@ -36,11 +36,25 @@
 #include "../hooks.hpp"
 #include "../loader_api.h"
 #include "../patcher.hpp"
+#include "../pose_multiply.hpp"
 #include "../sound_guard.hpp"
 #include "../trampoline.hpp"
 #include "../tweaks.h"
 #include "../tweaks.hpp"
 #include "fake_loader.hpp"
+
+namespace {
+
+uint32_t soldier_runs_differs_lines = 0;
+uint32_t soldier_runs_jump_lines = 0;
+void CountSoldierRunsLines(const char* format, ...) noexcept {
+  const std::string_view line(format);
+  soldier_runs_differs_lines += (line == "renodx_attila64: soldier runs: game code differs (%#x+%#x)") ? 1 : 0;
+  soldier_runs_jump_lines +=
+      (line == "renodx_attila64: soldier runs: the jump at %#x goes to code that is not a prefetch (%#llx)") ? 1 : 0;
+}
+
+}  // namespace
 
 int wmain(int argc, wchar_t** argv) {
   using namespace twattila::attila64_plugin;
@@ -116,7 +130,11 @@ int wmain(int argc, wchar_t** argv) {
     for (const auto& ranges : {std::span<const battle_step::CodeRange>(battle_step::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(hand_over::CODE_RANGES),
                                std::span<const battle_step::CodeRange>(node_clears::CODE_RANGES),
-                               std::span<const battle_step::CodeRange>(UNIT_COPY_CODE_RANGES)}) {
+                               std::span<const battle_step::CodeRange>(particle_ahead::CODE_RANGES),
+                               std::span<const battle_step::CodeRange>(formation_sort::CODE_RANGES),
+                               std::span<const battle_step::CodeRange>(early_sort::CODE_RANGES),
+                               std::span<const battle_step::CodeRange>(UNIT_COPY_CODE_RANGES),
+                               std::span<const battle_step::CodeRange>(soldier_runs::CODE_RANGES)}) {
       for (const battle_step::CodeRange& range : ranges) {
         outside_ours = outside_ours && outside(range.address, range.address + range.length);
       }
@@ -127,17 +145,75 @@ int wmain(int argc, wchar_t** argv) {
     for (const Site& site : SITES) {
       outside_ours = outside_ours && outside(site.address - SITE_MARGIN, site.address + site.length + SITE_MARGIN);
     }
-    // The ranges with tables of their own: the sound guard's (sound_guard.hpp) and the grass draw's code that init
-    // and the game's start hash (hooks.hpp GRASS_DRAW_NO_LOD_BYTES). A later commit that compares or hashes game code
+    // The ranges with tables of their own: the sound guard's (sound_guard.hpp), the step pieces row's (step_pieces.hpp)
+    // and the grass draw's code that init and the game's start hash (hooks.hpp GRASS_DRAW_NO_LOD_BYTES). A later commit that compares or hashes game code
     // adds its range here.
-    for (const SoundRange& range : SOUND_RANGES) {
-      outside_ours = outside_ours && outside(range.lo, range.hi);
+    for (const auto& ranges : {std::span<const SoundRange>(SOUND_RANGES), std::span<const SoundRange>(STEP_PIECES_RANGES)}) {
+      for (const SoundRange& range : ranges) {
+        outside_ours = outside_ours && outside(range.lo, range.hi);
+      }
     }
     const uint32_t grass_draw = SITES[LABEL_GRASS_DRAW_ENTRY].address;
     outside_ours = outside_ours && grass_draw == 0x33f3e00 && outside(grass_draw, grass_draw + GRASS_DRAW_NO_LOD_BYTES);
     Expect(outside_ours, "sqrt sites: none lies in a contact range, a code range, a held range, a site's window, a "
-                         "sound guard range or the grass draw's hashed code");
+                         "sound guard range, a step pieces range or the grass draw's hashed code");
     std::printf("  sqrt sites: %zu calls, %zu tail jumps\n", SQRT_CALLS.size(), SQRT_TAIL_JUMPS.size());
+  }
+  // The formation sort row's facts (formation_sort.hpp), read from the game's file.
+  {
+    const uint32_t entry = SITES[LABEL_FORMATION_SORT_ENTRY].address;
+    constexpr uint32_t CALLER = 0x7102e3;
+    uint32_t callers = 0;
+    for (uint32_t address = 0x40a400; address + 5 <= 0x37832b0; ++address) {
+      callers += (((*at(address) == 0xe8 || *at(address) == 0xe9) && address + 5 + word_at(address + 1) == entry) ? 1 : 0);
+    }
+    Expect(callers == 1 && *at(CALLER) == 0xe8 && CALLER + 5 + word_at(CALLER + 1) == entry,
+           "formation sort, F1: one call in the whole code reaches the sort");
+    // Its caller: the full form's limit (movss xmm0, [rip + ..] at 0x7102ce) is the largest float; the two costs of an
+    // empty pair on its stack are 0 and the largest float; passes = 1 minus the form's flag (mov r8d, eax; xor r8d, 1).
+    Expect(word_at(0x7102ce + 8 + word_at(0x7102ce + 4)) == 0x7f7fffff && word_at(0x7100c3 + 7) == 0
+               && word_at(0x7100ce + 7) == 0x7f7fffff && *at(0x7102bc) == 0x41 && *at(0x7102bf) == 0x01,
+           "formation sort, F2: the full form comes without a limit and without a number of passes");
+    // The cost's two constants, and the switch that ties a man's offset to the place's row (mov cl, [rip + ..]).
+    Expect(word_at(0x75a401 + 8 + word_at(0x75a401 + 4)) == 0x3f800000 && word_at(0x75a439 + 8 + word_at(0x75a439 + 4)) == 0x3f000000
+               && 0x790c93 + 6 + word_at(0x790c93 + 2) == formation_sort::OFFSET_BY_ROW,
+           "formation sort, F3: 1 and 0.5 in the cost, the row switch's address");
+    // The bearing in a soldier's table and in the cost's call of it, and the table of directions in the position function.
+    Expect(word_at(0x37ce980 + (formation_sort::MAN_BEARING_SLOT * 8)) == 0x7e4bb0 && word_at(0x75a3ed + 2) == 0xb0
+               && word_at(0x790d43 + 5) == formation_sort::DIRECTIONS && word_at(0x790d56 + 5) == formation_sort::DIRECTIONS + 4,
+           "formation sort, F4: the bearing's slot and the direction table");
+  }
+  // The step pieces row's facts (step_pieces.hpp), read from the game's file.
+  {
+    const Site& site = SITES[LABEL_STEP_PIECES_FETCH];
+    bool hashes = true;
+    for (const SoundRange& range : STEP_PIECES_RANGES) {
+      uint64_t hash = 0xcbf29ce484222325;
+      for (uint32_t address = range.lo; address < range.hi; ++address) {
+        if (address >= range.field && address < range.field + sizeof(uint32_t)) continue;
+        hash = (hash ^ *at(address)) * 0x100000001b3;
+      }
+      hashes = hashes && hash == range.hash;
+    }
+    Expect(hashes && sound_guard::DifferingRanges(STEP_PIECES_RANGES) == 0,
+           "step pieces, F1: the two ranges hash as sites.h says");
+    Expect(*at(site.address - 1) == 0xe8 && site.address + site.length + word_at(site.address) == hand_over::FETCH_ENTRY
+               && std::memcmp(at(hand_over::FETCH_ENTRY), hand_over::FETCH_ENTRY_BYTES.data(), hand_over::FETCH_ENTRY_BYTES.size())
+                      == 0
+               && STEP_PIECES_RANGES[1].lo == hand_over::FETCH_ENTRY + hand_over::FETCH_ENTRY_BYTES.size(),
+           "step pieces, F2: the site is the rel32 of a call of the fetch, whose range starts behind its first five bytes");
+    // The loop asks for the group in r13 until its count is 0: mov ecx, [r13 + 8]; test ecx, ecx; je <behind the loop>
+    // in front of it, mov eax, [r13 + 8]; test eax, eax; jne <the loop> at its end, and mov rbp, rax; test rbp, rbp behind
+    // the call. The fetch takes two arguments: mov ebp, esi; mov r15, rdi.
+    constexpr std::array<uint8_t, 8> LOOP_FRONT = {0x41, 0x8b, 0x4d, 0x08, 0x85, 0xc9, 0x74, 0x6d};
+    constexpr std::array<uint8_t, 8> LOOP_END = {0x41, 0x8b, 0x45, 0x08, 0x85, 0xc0, 0x75, 0x98};
+    constexpr std::array<uint8_t, 6> BEHIND_CALL = {0x48, 0x89, 0xc5, 0x48, 0x85, 0xed};
+    constexpr std::array<uint8_t, 5> FETCH_ARGUMENTS = {0x89, 0xf5, 0x49, 0x89, 0xff};
+    Expect(std::memcmp(at(0x5dfbc3), LOOP_FRONT.data(), LOOP_FRONT.size()) == 0
+               && std::memcmp(at(0x5dfc30), LOOP_END.data(), LOOP_END.size()) == 0
+               && std::memcmp(at(site.address + site.length), BEHIND_CALL.data(), BEHIND_CALL.size()) == 0
+               && std::memcmp(at(0x6e88f7), FETCH_ARGUMENTS.data(), FETCH_ARGUMENTS.size()) == 0,
+           "step pieces, F3: the loop waits for the count of the group in r13, and rdx is no argument of the fetch");
   }
   // The sound guard row's facts (sound_guard.hpp), read from the game's file.
   {
@@ -517,6 +593,16 @@ int wmain(int argc, wchar_t** argv) {
              "the check site is in with the game's bytes");
       continue;
     }
+    if (site.kind == SITE_RAW_STUB) {
+      // The plugin writes these with the loader's patch, not its hook: a jump, int3 behind it, and the way back.
+      std::array<uint8_t, SITE_MAX_LENGTH> jump = {};
+      jump.fill(0xcc);
+      jump[0] = 0xe9;
+      Expect(ApplyPatch(api, site, jump.data(), &applied) == REFUSAL_NONE && SiteUnchanged(site, applied)
+                 && RevertPatch(api, site, &applied) && CheckSite(site, FOREIGN).refusal == REFUSAL_NONE,
+             "the fake loader writes the stub's site, and the site is put back");
+      continue;
+    }
     if (site.kind == SITE_MID) {
       Expect(ApplyMidSite(api, site, reinterpret_cast<trampoline::MidHandler>(REPLACEMENTS[site.label]),
                           MID_SITE_GATES[site.label], &applied)
@@ -872,6 +958,29 @@ int wmain(int argc, wchar_t** argv) {
     };
     Expect(calls(0x32fd01c, SITES[LABEL_PARTICLE_SUM].address),
            "particle sum: the node's draw into a view calls the sum (its one live caller)");
+    // What particle_ahead.hpp takes from the game's code: the sum's count per type, the scene the pass reads
+    // (mov rdi, [rbx + 0x10], its first argument in rbx) and that scene's node list, as the loop right before the pass
+    // walks it (cmp ebp, [rbx + 0x724]; mov rcx, [rbx + 0x728]), and the types' list and the emitters' table slot.
+    Expect(calls(0x32fbade, particle_ahead::TYPE_COUNT) && *at(0x3108ceb + 2) == 0xfb
+               && *at(0x3108d51 + 3) == particle_ahead::RENDER_SCENE
+               && word_at(0x30b6268 + 2) == particle_ahead::SCENE_NODE_COUNT
+               && word_at(0x30b6252 + 3) == particle_ahead::SCENE_NODES && *at(0x34ace2e + 3) == EFFECT_TYPE_COUNT,
+           "particles ahead: the count per type is the sum's own, and the live scene's list is where the hand-out reads it");
+    // What early_sort.hpp takes from it: the byte the scene's update tests (cmp byte [rbx + 0x2958], 0), the pass's test
+    // of the node count, the soldier list's start in the node's update (cmp byte [rbx + flag], 0; mov byte [rbx + flag],
+    // 1; mov rdi, [rbx + task]; xor esi, esi; the start), and the virtual that tells a mesh's kind in the sort.
+    Expect(word_at(0x30b5eb4 + 2) == early_sort::SCENE_REGISTER_AGAIN
+               && word_at(0x30b6238 + 2) == early_sort::SCENE_NODE_COUNT && word_at(0x30b6252 + 3) == early_sort::SCENE_NODES
+               && word_at(0x33f5b36 + 2) == early_sort::SOLDIER_LIST.flag && *at(0x33f5b36 + 6) == 0
+               && word_at(0x33f5b3f + 2) == early_sort::SOLDIER_LIST.flag && *at(0x33f5b3f + 6) == 1
+               && word_at(0x33f5b46 + 3) == early_sort::SOLDIER_LIST.group && *at(0x33f5b4d) == 0x31
+               && *at(0x33f5b4d + 1) == 0xf6 && calls(0x33f5b4f, early_sort::TASK_START)
+               && word_at(0x354fe5f + 2) == early_sort::MESH_PREPARE_SLOT * sizeof(void*),
+           "early soldier sort: the scene's fields and the soldier list's start are where the header has them");
+    for (const Site& site : {early_sort::UPDATE_SITE, early_sort::FREE_SITE}) {
+      Expect(std::memcmp(at(site.address - SITE_MARGIN), site.window.data(), site.length + (2 * SITE_MARGIN)) == 0,
+             "early soldier sort: a site's window is the file's");
+    }
     // cmp byte [rip + disp32], 0 at 0x32fba64, the sum's first test.
     Expect(*at(0x32fba64) == 0x80 && *at(0x32fba65) == 0x3d && *at(0x32fba6a) == 0
                && 0x32fba6b + static_cast<int32_t>(word_at(0x32fba66)) == PARTICLE_DEBUG_FLAG,
@@ -899,6 +1008,171 @@ int wmain(int argc, wchar_t** argv) {
              && *at(0x354ca49 + 2) == BODY_FIRST_RING_INDEX && word_at(0x354ca28 + 2) == SOLDIER_RECORD_OFFSET
              && SOLDIER_RECORD_OFFSET + UNIT_RECORD_SIZES.front() <= SOLDIER_INSTANCE_BYTES,
          "unit copy: each offset of hooks.hpp is the operand of a write task's own instruction");
+  // The soldier runs row's code check (soldier_runs.hpp CheckGameCode) on the game's bytes: it holds as they are; one
+  // changed byte in any range, at the first and at the last place, is found; the loop tops take a jump to a prefetch with
+  // PerfFix there alone; the loader's four places are the game's or nops, two and two.
+  {
+    LoaderApi quiet = {};
+    quiet.log = CountSoldierRunsLines;
+    bool merges = true;
+    const auto holds = [&](bool perffix) {
+      const uint32_t lines_before = soldier_runs_differs_lines;
+      const bool result = soldier_runs::CheckGameCode(perffix, &merges, quiet);
+      return result && soldier_runs_differs_lines == lines_before;
+    };
+    const auto refused = [&](bool perffix) {
+      const uint32_t lines_before = soldier_runs_differs_lines;
+      const bool result = soldier_runs::CheckGameCode(perffix, &merges, quiet);
+      return !result && soldier_runs_differs_lines == lines_before + 1;
+    };
+    bool found = holds(false) && !merges && holds(true) && !merges;
+    Expect(found, "soldier runs: the row's code check holds on the game file, shader sets apart");
+    uint64_t looked_at = 0;
+    for (const battle_step::CodeRange& range : soldier_runs::CODE_RANGES) {
+      for (const uintptr_t place : {uintptr_t{range.address}, uintptr_t{range.address} + (range.length / 2),
+                                    uintptr_t{range.address} + range.length - 1}) {
+        *at(place) ^= 1;
+        found = found && refused(true);
+        *at(place) ^= 1;
+      }
+      looked_at += range.length;
+    }
+    // Together with the loops' first five bytes and the places below they are both loops and the submit function whole.
+    for (const auto& loop : soldier_runs::SET_PLACES) {
+      looked_at += loop[0].length + loop[1].length;
+    }
+    for (const soldier_runs::CodePlace& top : soldier_runs::LOOP_TOPS) {
+      looked_at += top.length;
+    }
+    Expect(found && looked_at + (2 * 5) == 0x9af + 0x3b5 + 0x298 + 0x50e,
+           "soldier runs: a changed byte at either end or in the middle of any code range is found, with one line, and "
+           "the ranges and places leave no byte of the four functions out");
+    found = true;
+    // The code the jump goes to: (a load) prefetcht0 [rdi], the top's own bytes, the jump back behind them.
+    auto* const page = static_cast<uint8_t*>(api.code_near_game(0x200));
+    const auto jump_to = [](uint8_t* from, uintptr_t target) {
+      from[0] = 0xe9;
+      const auto displacement = static_cast<int32_t>(target - (reinterpret_cast<uintptr_t>(from) + 5));
+      std::memcpy(from + 1, &displacement, sizeof(displacement));
+    };
+    const auto refused_jump = [&] {
+      const uint32_t lines_before = soldier_runs_jump_lines;
+      return !soldier_runs::CheckGameCode(true, &merges, quiet) && soldier_runs_jump_lines == lines_before + 1;
+    };
+    for (const soldier_runs::CodePlace& top : soldier_runs::LOOP_TOPS) {
+      const uintptr_t behind = uintptr_t{top.address} + top.length;
+      const auto write_code = [&](size_t before, uint8_t opcode, uintptr_t back) {
+        std::memset(page, 0x90, 0x200);
+        page[0] = 0x0f;
+        page[1] = opcode;
+        page[2] = 0x0f;
+        std::memcpy(page + before, top.bytes.data(), top.length);
+        jump_to(page + before + top.length, back);
+      };
+      write_code(29, 0x18, behind);
+      jump_to(at(top.address), reinterpret_cast<uintptr_t>(page));
+      found = found && refused(false) && holds(true);
+      write_code(3, 0x18, behind);
+      found = found && holds(true);
+      write_code(63, 0x18, behind);
+      found = found && holds(true);
+      write_code(64, 0x18, behind);  // too much code in front
+      found = found && refused_jump();
+      write_code(29, 0x1f, behind);  // no prefetch
+      found = found && refused_jump();
+      write_code(29, 0x18, behind + 1);  // back to another place
+      found = found && refused_jump();
+      write_code(29, 0x18, behind);
+      page[29 + top.length] = 0xe8;  // no jump back
+      found = found && refused_jump();
+      write_code(29, 0x18, behind);
+      page[29 + top.length - 1] ^= 1;  // the game's bytes changed
+      found = found && refused_jump();
+      // The other order: the top's own bytes at the start, prefetcht0 [rdi] at `prefetch`, the jump back at `back_at`.
+      const auto write_bytes_first = [&](size_t prefetch, uint8_t opcode, size_t back_at, uintptr_t back) {
+        std::memset(page, 0x90, 0x200);
+        std::memcpy(page, top.bytes.data(), top.length);
+        page[prefetch] = 0x0f;
+        page[prefetch + 1] = opcode;
+        page[prefetch + 2] = 0x0f;
+        jump_to(page + back_at, back);
+      };
+      bool other_order = true;
+      write_bytes_first(top.length, 0x18, top.length + 3u, behind);
+      other_order = other_order && refused(false) && holds(true);
+      write_bytes_first(top.length + 25u, 0x18, top.length + 28u, behind);
+      other_order = other_order && holds(true);
+      write_bytes_first(top.length + 25u, 0x18, top.length + 63u, behind);
+      other_order = other_order && holds(true);
+      write_bytes_first(top.length + 25u, 0x18, top.length + 64u, behind);  // too much code behind
+      other_order = other_order && refused_jump();
+      write_bytes_first(top.length + 25u, 0x1f, top.length + 28u, behind);  // no prefetch
+      other_order = other_order && refused_jump();
+      write_bytes_first(top.length + 25u, 0x18, top.length + 28u, behind + 1);  // back to another place
+      other_order = other_order && refused_jump();
+      write_bytes_first(top.length + 25u, 0x18, top.length + 28u, uintptr_t{top.address});  // runs the bytes twice
+      other_order = other_order && refused_jump();
+      write_bytes_first(top.length + 25u, 0x18, top.length + 28u, behind);
+      page[top.length + 28u] = 0xe8;  // no jump back
+      other_order = other_order && refused_jump();
+      write_bytes_first(top.length + 25u, 0x18, top.length + 28u, behind);
+      page[top.length - 1] ^= 1;  // the game's bytes changed
+      other_order = other_order && refused_jump();
+      write_bytes_first(top.length + 25u, 0x18, top.length + 28u, behind);
+      std::memmove(page + 1, page, 0x100);  // something in front of the bytes
+      page[0] = 0x90;
+      jump_to(page + top.length + 29u, behind);
+      other_order = other_order && refused_jump();
+      write_bytes_first(top.length + 25u, 0x18, top.length + 28u, behind);
+      jump_to(page + top.length, behind);  // the prefetch behind the jump back never runs
+      other_order = other_order && refused_jump();
+      Expect(other_order, "soldier runs: the top's own bytes first and a prefetch behind them are taken too, by the same rules");
+      // Memory that does not run, and none at all.
+      write_code(29, 0x18, behind);
+      DWORD before = 0;
+      auto* const other = VirtualAlloc(reinterpret_cast<void*>(uintptr_t{0x61000000}), 0x1000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+      found = found && other != nullptr;
+      if (other != nullptr) {
+        jump_to(at(top.address), reinterpret_cast<uintptr_t>(other));
+        std::memcpy(other, page, 29);
+        std::memcpy(static_cast<uint8_t*>(other) + 29, top.bytes.data(), top.length);
+        jump_to(static_cast<uint8_t*>(other) + 29 + top.length, behind);
+        found = found && refused_jump();
+        VirtualProtect(other, 0x1000, PAGE_EXECUTE_READ, &before);
+        found = found && holds(true);  // the same code where it runs
+        VirtualFree(other, 0, MEM_RELEASE);
+        found = found && refused_jump();
+      }
+      *at(top.address) = 0xe8;
+      found = found && refused(true);
+      std::memcpy(at(top.address), top.bytes.data(), top.length);
+      found = found && holds(false);
+    }
+    Expect(found, "soldier runs: a jump at a loop's top is taken with PerfFix's module loaded and refused without it; it must "
+                  "go to a prefetch, the top's own bytes and the way back behind them; a call there is refused");
+    found = true;
+    const auto set_places = [&](uint32_t nops) {
+      for (uint32_t bit = 0; bit < 4; ++bit) {
+        const soldier_runs::CodePlace& place = soldier_runs::SET_PLACES[bit / 2][bit % 2];
+        std::memcpy(at(place.address), place.bytes.data(), place.length);
+        if ((nops & (1u << bit)) != 0) {
+          std::memset(at(place.address), 0x90, place.length);
+        }
+      }
+    };
+    for (uint32_t nops = 0; nops < 16; ++nops) {
+      set_places(nops);
+      const bool colour_whole = (nops & 3) == 0 || (nops & 3) == 3;
+      const bool depth_whole = (nops >> 2) == 0 || (nops >> 2) == 3;
+      found = found && ((colour_whole && depth_whole) ? (holds(false) && merges == (nops == 15)) : refused(false));
+    }
+    set_places(0);
+    *at(soldier_runs::SET_PLACES[0][1].address + 3) ^= 1;
+    found = found && refused(false);
+    set_places(0);
+    Expect(found && holds(false), "soldier runs: the loader's places are the game's or nops, two and two; sets merge only "
+                                  "with all four nops, and one of a loop's two alone is refused");
+  }
   {
     const auto hashes_hold = [&] {
       return std::ranges::all_of(UNIT_COPY_CODE_RANGES, [&](const battle_step::CodeRange& range) {
@@ -957,10 +1231,15 @@ int wmain(int argc, wchar_t** argv) {
   Expect(VirtualProtect(at(LOOKUP), fatigue_memo::HELD_CODE[0].hi - LOOKUP, PAGE_EXECUTE_READWRITE, &lookup_protection)
              != FALSE,
          "fatigue memo: the game's lookup executable for the init's probe");
+  // The pose multiply's init step runs the game's function too (pose_multiply.hpp Install), on its own page.
+  Expect(VirtualProtect(at(pose_multiply::FUNCTION), pose_multiply::FUNCTION_BYTES, PAGE_EXECUTE_READWRITE,
+                        &lookup_protection) != FALSE,
+         "pose multiply: the game's function executable for the init's check");
   const Plugin plugin =
       ExpectPluginDll(api, argv[1], false, ENGINE_NOT_USED_YET, ENGINE_NOT_USED_YET, ENGINE_NOT_USED_YET);
   Expect(Logged("renodx_attila64: fatigue memo: on (0x1e79490, 0x265bad0; block ") && !Logged("fatigue memo: off"),
          "fatigue memo: on in the default start (its probe of the game's lookup passed)");
+  Expect(Logged("renodx_attila64: pose multiply: in (call "), "pose multiply: in in the default start");
   // The square root sites as a start left them: how many hold game_code.hpp's bytes (`ours`), or the game's own call
   // or jmp to the import's PLT entry, through which the game calls the loader's function.
   constexpr size_t SQRT_SITE_COUNT = SQRT_CALLS.size() + SQRT_TAIL_JUMPS.size();
@@ -1849,6 +2128,65 @@ int wmain(int argc, wchar_t** argv) {
                && Logged("renodx_attila64: unit copy: on (soldiers and objects)") && !Logged("unit copy: game code differs")
                && copy.block->rows_changed.load() == 0,
            "unit copy on the game file: UnitCopy=1 is live after the game's start, both executes as read");
+  }
+
+  // The soldier runs row on the game file: on at the game's start, by default, with the parts of one shader set apart;
+  // with the loader's patch in, together; and off with a byte of either loop, the submit function or the driver changed.
+  {
+    struct RunsCase {
+      const wchar_t* folder;
+      bool merged;
+      uintptr_t changed;
+      const char* line;
+    };
+    for (const RunsCase& runs :
+         {RunsCase{L"soldier_runs_on", false, 0, "renodx_attila64: soldier runs: on (sets merge no), copies 0"},
+          RunsCase{L"soldier_runs_merged", true, 0, "renodx_attila64: soldier runs: on (sets merge yes), copies 0"},
+          RunsCase{L"soldier_runs_differs", false, 0x34ee6b5,
+                   "renodx_attila64: soldier runs: game code differs (0x34ee290+0x50e)"}}) {
+      const Plugin copy = copy_on_the_game_again(runs.folder);
+      {
+        const std::scoped_lock lock(log_mutex);
+        log_lines.clear();
+      }
+      const bool init_ran = (copy.init != nullptr && copy.init(&api) == 0);
+      for (const auto& loop : soldier_runs::SET_PLACES) {
+        for (const soldier_runs::CodePlace& place : loop) {
+          if (runs.merged) {
+            std::memset(at(place.address), 0x90, place.length);
+          }
+        }
+      }
+      if (runs.changed != 0) {
+        *at(runs.changed) ^= 1;
+      }
+      if (init_ran) {
+        copy.game_started(&api);
+      }
+      const auto lines = [] {
+        const std::shared_lock lock(log_mutex);
+        return std::ranges::count_if(
+            log_lines, [](const std::string& line) { return line.starts_with("renodx_attila64: soldier runs: "); });
+      }();
+      // Where the copies are, from the line itself: both loops' first instructions, and eight functions of ours named.
+      bool copies = runs.changed != 0;
+      if (!copies) {
+        const std::shared_lock lock(log_mutex);
+        for (const std::string& line : log_lines) {
+          if (!line.starts_with(runs.line)) continue;
+          const std::string rest = line.substr(line.find("copies ") + 7);
+          const auto* block = reinterpret_cast<const uint8_t*>(std::strtoull(rest.c_str(), nullptr, 16));
+          copies = std::ranges::count(line, '+') == 1 + (8 * 2) && line.find("+0xd8d, code renodx_attila64 +0x") != std::string::npos
+                   && std::memcmp(block, SITES[LABEL_SOLDIER_COLOUR_LOOP].window.data() + SITE_MARGIN, 16) == 0
+                   && std::memcmp(block + 0x9c0, SITES[LABEL_SOLDIER_DEPTH_LOOP].window.data() + SITE_MARGIN, 16) == 0
+                   && block[0x173] == (runs.merged ? 0x90 : 0x75);
+        }
+      }
+      Expect(init_ran && Logged(runs.line) && lines == 1 && copies && copy.block->rows_changed.load() == 0
+                 && Logged(", soldier runs on"),
+             "soldier runs on the game file: the game's start says on, with how the loops treat a shader set, where the copies "
+             "of the loops are and where our functions are, or names the code that differs");
+    }
   }
 
   // The build check on the game file: one byte of the build id changed, and a copy's init refuses the game and

@@ -823,7 +823,7 @@ void main(
   r1.xyz = r6.xxx * r1.xyz;
   r1.xyz = r1.xyz * r0.xxx;
   r1.w = 1;
-  o0.xyzw = r1.xyzw * r0.wwww;
-  o0.xyz *= RtLocalLightVisibility(int2(v0.xy), v3.xyz);
+  o0.xyzw = r1.xyzw * RtLocalLightOcclusion(r0.w);
+  o0.xyz *= RtLocalLightVisibility(int2(v0.xy), v3);
   return;
 }

@@ -80,7 +80,11 @@ void main(
   float4 v1 : TEXCOORD0,
   float2 v2 : TEXCOORD1,
   out float4 motion_position : SV_Position0,
-  out float4 motion_world : TEXCOORD0)
+  out float4 motion_world : TEXCOORD0
+#if defined(RT_CAPTURE_VALUES)
+  , out RtValues rt_values
+#endif
+)
 {
   float4 o0 = 0;
   float4 o1 = 0;
@@ -96,5 +100,8 @@ void main(
   GameMain(v0, v1, v2, o0, o1, o2, o3, o4);
   const float4 world = o0;
   motion_world = world;
+#if defined(RT_CAPTURE_VALUES)
+  rt_values = RtVectorValues(o4.xy, 0.f, 0.f, o3.xyz);
+#endif
   motion_position = 0.f;
 }

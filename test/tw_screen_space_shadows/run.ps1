@@ -1,37 +1,39 @@
-# Screen-space shadows' extended march on WARP (tests.cpp: byte proofs against older shaders) with Attila's addon's shaders (build32\twattila.include: build
+# Screen-space shadows' extended march on the graphics card (tests.cpp: byte proofs against older shaders) with Attila's addon's shaders (build32\twattila.include: build
 # renodx-twattila.addon32 first; amd64: build\twattila.include, addon64). First the shader bytes: the plain passes and Shogun 2's own Bend passes compiled from
 # this tree and from fc24dbce (the last commit before round v42's phase D) with the build's flags must be the same, but
-# sss_setup (its dispatch list moved into sss_dispatch.hlsli), whose output case 1 compares on WARP with fc24dbce's.
-# Run as x86 and amd64; -Time times the rows on the hardware GPU at 4K instead of the WARP cases (--time-only). -BlockSkipGpu: the block skip's times alone
+# sss_setup (its dispatch list moved into sss_dispatch.hlsli), whose output case 1 compares with fc24dbce's.
+# Run as x86 and amd64; -Time times the rows at 4K instead of the cases (--time-only). -BlockSkipGpu: the block skip's times alone
 # on the hardware GPU at 4K (this tree's Bend passes without the skips against them as shipped); it needs the gate id
-# (-Gate). Both run under an exclusive ticket of tools/tw's GPU lock (the gate id, if any, in its note; the WARP cases
-# alone take none). -GpuCases (amd64): the GPU cases alone on the hardware GPU at 4K (case 16, R-621's one writer a pixel;
+# (-Gate). Both run under an exclusive ticket of tools/tw's GPU lock (the gate id, if any, in its note; the cases
+# alone a shared one, tw_run_on_card.ps1's; -NoLock: the caller holds it). -GpuCases (amd64): the GPU cases alone on the hardware GPU at 4K (case 16, R-621's one writer a pixel;
 # case 14's 4K form) under a shared ticket, with case 16's builds (r621_cso). -NearLight (amd64): case 17 alone (R-689,
 # NearLightShare 0.5 against 0) the same way; -WritesDiagnosis (amd64): case 14's 4K writes per word on 4 of its cases;
-# -BlockSkip4K (amd64): case 14's 4K forms alone, the same way. -BlockSkipWarp4K (amd64): case 14 alone on WARP
-# at 4K (no ticket).
+# -BlockSkip4K (amd64): case 14's 4K forms alone, the same way. -BlockSkipBefore4K (amd64): case 14 alone
+# at 4K against 50ba8be34's, the same way.
 # -OwnerGpu: R-621's speed gate alone (exclusive, -Gate): df50b413d's Bend forms (base_) against this tree's default
 # (own_) and Precise (prc_). -Folder: a suffix for the build folder (a run beside another one's);
 # -NotAfter HH:mm: no GPU start after then. -LightForms (amd64): case 18 alone (R-817 X0a: the torch light forms through
 # OnLightDraw against the march before them, the cull field, the mutants) the same way as -GpuCases, with its builds
 # (light_cso). -LightFormsTime (amd64): R-817 Step A's times (--light-forms-time) on case 18's builds, exclusive (-Gate);
 # with -Shares R-861's untimed shares instead (--light-forms-time --shares).
-# -DryRun: everything before the GPU lock (builds, proofs, picks, rows), then the test's arguments and its row count, no GPU.
-# R-834 (d_trim_r834_1206.md b.4): -BlockSkipGpu first runs --block-skip-picks on WARP (no ticket): every row's
+# -DryRun: everything before the run (builds, proofs, case 15's old outputs, picks, rows), then its arguments and its row count.
+# RENODX_TW_TEST_STEP=build: the builds and proofs alone, nothing on the card.
+# R-834 (d_trim_r834_1206.md b.4): -BlockSkipGpu first runs --block-skip-picks (a shared ticket): every row's
 # BendShader picks on the two sides, compared pointer by pointer (t2_picks.txt in the build folder); -BlockSkipPicks:
 # that alone. Both write t2_bytes.tsv (HEAD, the timed passes' e2_cso bytes, the arch build's embeds the test includes;
 # t2_includes.txt). -TrimRows (off by default; only with -BlockSkipGpu): the timed run takes only the rows
 # t2_judge_1206.py's 'rows' mode lists from t2_picks.txt (--rows t2_rows.txt); any doubt there: all rows.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'x86', [switch]$Time, [switch]$BlockSkipGpu, [switch]$GpuCases, [switch]$NearLight,
-      [switch]$WritesDiagnosis, [switch]$BlockSkip4K, [switch]$LightForms, [switch]$LightFormsTime, [switch]$BlockSkipWarp4K, [switch]$OwnerGpu,
-      [switch]$BlockSkipPicks, [switch]$TrimRows, [switch]$Shares, [switch]$DryRun, [string]$Gate = '', [string]$Folder = '', [string]$NotAfter = '')
+      [switch]$WritesDiagnosis, [switch]$BlockSkip4K, [switch]$LightForms, [switch]$LightFormsTime, [switch]$BlockSkipBefore4K, [switch]$OwnerGpu,
+      [switch]$BlockSkipPicks, [switch]$TrimRows, [switch]$Shares, [switch]$DryRun, [string]$Gate = '', [string]$Folder = '', [string]$NotAfter = '', [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '..\tw_run_on_card.ps1')
 if (($BlockSkipGpu -or $OwnerGpu -or $LightFormsTime) -and $Gate -eq '') { throw '-BlockSkipGpu, -OwnerGpu and -LightFormsTime time on the hardware GPU: give the gate id (-Gate)' }
 if ($LightFormsTime -and $Architecture -ne 'amd64') { throw '-LightFormsTime: amd64' }
 if ($Shares -and -not $LightFormsTime) { throw '-Shares picks -LightFormsTime''s rows: give -LightFormsTime' }
 if ($TrimRows -and -not $BlockSkipGpu) { throw '-TrimRows trims -BlockSkipGpu''s rows: give -BlockSkipGpu' }
-$gpuTests = $GpuCases -or $NearLight -or $WritesDiagnosis -or $BlockSkip4K -or $LightForms
-if (($gpuTests -or $BlockSkipWarp4K) -and $Architecture -ne 'amd64') { throw '-GpuCases, -NearLight, -WritesDiagnosis, -BlockSkip4K and -BlockSkipWarp4K read 4K maps: amd64' }
+$gpuTests = $GpuCases -or $NearLight -or $WritesDiagnosis -or $BlockSkip4K -or $LightForms -or $BlockSkipBefore4K
+if ($gpuTests -and $Architecture -ne 'amd64') { throw '-GpuCases, -NearLight, -WritesDiagnosis, -BlockSkip4K, -LightForms and -BlockSkipBefore4K read 4K maps: amd64' }
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_screen_space_shadows'
 $testBuild = Join-Path $repairRoot "build\tw_screen_space_shadows_test_$Architecture$Folder"
@@ -72,14 +74,14 @@ foreach ($shader in @('sss_distance.cs_5_0', 'sss_distance_cascades.cs_5_0')) {
   & $fxc /nologo -T cs_5_0 -E main /O3 /Qstrip_reflect -Fo (Join-Path $afterShaders "$name.cso") (Join-Path $repairRoot "src\games\twshogun2completeedition\$shader.hlsl") | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "fxc failed: $shader" }
 }
-# sss_depth (and its MSAA form): the G-buffer's foliage mark (Warhammer III); its output against fc24dbce's on WARP too.
+# sss_depth (and its MSAA form): the G-buffer's foliage mark (Warhammer III); its output against fc24dbce's too.
 # Shogun 2's sss00-02: Bend's parameters as rows and Light Through Foliage (its shader_injection grew): case 8 compares their
-# output at the rows' defaults with fc24dbce's on WARP.
+# output at the rows' defaults with fc24dbce's.
 # sss_bend: its plain march takes the counts in fours too (X27); case 1 compares it with fc24dbce's at 100% (counts in fours)
 # to the bit, and below 100% against fc24dbce's with the odd counts (its CONTROL). O-SS5 (bend_sss_gpu.hlsli's screen steps)
 # changes sss_bend's and sss00-02's bytes too: case 1 and case 8 hold them to the bit at 100% / Shogun 2's step 1.
 # X30: sss_blur and sss_soft read the depth at infinity (t3); case 12 holds sss_blur against bc423ef9d's. The block skip
-# and the FarFade skip (bend_sss_gpu.hlsli): case 14 compares sss_bend's output with 50ba8be34's on WARP.
+# and the FarFade skip (bend_sss_gpu.hlsli): case 14 compares sss_bend's output with 50ba8be34's.
 # sss_debug: drawn at the display's size where the upscaler runs before the tone mapper (141aac04c).
 $allowed = @('sss_setup', 'sss_depth', 'sss_depth_ms', 'sss_bend', 'sss_blur', 'sss_soft', 'sss_debug', 'sss00_0x34ECD06E', 'sss01_0x1B529672', 'sss02_0x78E88E1D')
 if (($changed | Where-Object { $_ -notin $allowed }).Count -ne 0) { throw "Plain shader bytes changed: $($changed -join ', ')" }
@@ -124,6 +126,9 @@ $shogunSkip = @('/D', 'BEND_SSS_TEST_SHOGUN2_SKIP')
 $builds = @(
   @{ Prefix = 'old_'; Root = $e2Before; Names = $bend.Keys; Defines = @() },
   @{ Prefix = 'new_'; Root = $repairRoot; Names = $bend.Keys; Defines = @() },
+  # Against old_: without R-620's round, which 50ba8be34 has not. An average halfway between two codes is the driver's
+  # choice there (0.5: the RTX 5090 writes 127, a software device 128; D3D11 allows 0.6 ULP), not the skips'.
+  @{ Prefix = 'newu_'; Root = $repairRoot; Names = $bend.Keys; Defines = $unrounded },
   @{ Prefix = 'noskip_'; Root = $repairRoot; Names = $bend.Keys; Defines = $noSkip + $before621 },
   @{ Prefix = 'unround_'; Root = $repairRoot; Names = @('sss_bend_extended_auto', 'sss_bend_extended_auto_find'); Defines = $unrounded + $before621 },
   # --block-skip-gpu's reference: both skips out, R-620's round in (the skips' times alone).
@@ -216,7 +221,7 @@ foreach ($name in @('sss_bend', 'sss_bend_extended', 'sss_bend_extended_find', '
   }
 }
 # sss_lights as f6408aa1 had it (before its repeat test read a light's position only where the scores match): case 9
-# compares its output with today's on WARP, --time both on the hardware GPU.
+# compares its output with today's, --time both.
 $lightsBefore = Join-Path $testBuild 'before_f6408aa1'
 if (Test-Path -LiteralPath $lightsBefore) { Remove-Item -LiteralPath $lightsBefore -Recurse -Force -Confirm:$false }
 New-Item -ItemType Directory -Force -Path $lightsBefore | Out-Null
@@ -295,7 +300,8 @@ if ($LASTEXITCODE -ne 0) { throw 'git archive failed' }
 if ($LASTEXITCODE -ne 0) { throw 'tar failed' }
 $allWrites = @('/D', 'BEND_SSS_ALL_WRITES')
 $precise = @('/D', 'BEND_SSS_PRECISE_POSITIONS')
-$r621Builds = @(@{ Prefix = 'all_'; Defines = $allWrites })
+# allu_: all_ without R-620's round, for the compares with commits older than it (case 1's fc24dbce, 11's W1; newu_'s reason).
+$r621Builds = @(@{ Prefix = 'all_'; Defines = $allWrites }, @{ Prefix = 'allu_'; Defines = $allWrites + $unrounded })
 if ($GpuCases) {
   $dispatchWrites = @('/D', 'BEND_SSS_TEST_DISPATCH_WRITES')
   $r621Builds += @(@{ Prefix = 'own_'; Defines = @() }, @{ Prefix = 'prc_'; Defines = $precise }, @{ Prefix = 'allp_'; Defines = $allWrites + $precise },
@@ -417,12 +423,13 @@ foreach ($build in @(@{ Exe = 'screen_space_shadows_row_before.exe'; Extra = @('
     Write-Host "t2_bytes.tsv: HEAD, $(@($manifest | Where-Object { $_ -like 'e2_cso*' }).Count) e2_cso passes, $($embeds.Count) embeds ($($includes.Count) includes)"
   }
 }
-& (Join-Path $testBuild 'screen_space_shadows_row_before.exe') $beforeShaders --resolution-dump
+if ($env:RENODX_TW_TEST_STEP -eq 'build') { return }
+Invoke-OnCard (Join-Path $testBuild 'screen_space_shadows_row_before.exe') @($beforeShaders, '--resolution-dump') -NoLock:$NoLock
 if ($LASTEXITCODE -ne 0) { throw "50ba8be34's Full outputs (case 15) not written" }
 $arguments = @($beforeShaders)
-# R-834: the picks of every row on WARP (no ticket) before any timing; -TrimRows: the rows the judge lists from them.
+# R-834: the picks of every row before any timing; -TrimRows: the rows the judge lists from them.
 if ($BlockSkipGpu -or $BlockSkipPicks) {
-  $picks = @(& (Join-Path $testBuild 'screen_space_shadows.exe') $beforeShaders --block-skip-picks | ForEach-Object { "$_" })
+  $picks = @(Invoke-OnCard (Join-Path $testBuild 'screen_space_shadows.exe') @($beforeShaders, '--block-skip-picks') -NoLock:$NoLock | ForEach-Object { "$_" })
   $code = $LASTEXITCODE
   $picksFile = Join-Path $testBuild 't2_picks.txt'
   [IO.File]::WriteAllLines($picksFile, [string[]]$picks)
@@ -439,7 +446,7 @@ if ($BlockSkipGpu -or $BlockSkipPicks) {
     else { Write-Host "-TrimRows: the judge's rows mode exit $LASTEXITCODE (unsure): every row" }
   }
 }
-# The timing alone under the GPU lock (the WARP cases: a run without -Time).
+# The timing alone under the GPU lock (the cases: a run without -Time).
 if ($Time) { $arguments += '--time-only' }
 if ($BlockSkipGpu -and $arguments.Count -eq 1) { $arguments += '--block-skip-gpu' }
 if ($GpuCases) { $arguments += '--gpu-cases' }
@@ -449,12 +456,11 @@ if ($LightFormsTime) { $arguments += '--light-forms-time' }
 if ($Shares) { $arguments += '--shares' }
 if ($WritesDiagnosis) { $arguments += '--writes-diagnosis' }
 if ($BlockSkip4K) { $arguments += '--block-skip-4k' }
-# Case 14 on WARP at 4K (the CPU, no GPU ticket): every word of the writes builds exact.
-if ($BlockSkipWarp4K) { $arguments += '--block-skip-warp-4k' }
+if ($BlockSkipBefore4K) { $arguments += '--block-skip-before-4k' }
 if ($OwnerGpu) { $arguments += '--owner-gpu' }
 if ($DryRun) {
   $rowCount = $(if ($arguments -contains '--rows') { @(Get-Content -LiteralPath $arguments[-1] | Where-Object { $_ }).Count } else { 'all' })
-  Write-Host "DRY RUN: would run screen_space_shadows.exe $($arguments -join ' ') ($rowCount rows); no GPU lock taken"
+  Write-Host "DRY RUN: would run screen_space_shadows.exe $($arguments -join ' ') ($rowCount rows)"
   return
 }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
@@ -476,9 +482,14 @@ if ($gpuTests) {
   $record = Enter-GpuLock -Script $PSCommandPath -Note "tw_screen_space_shadows gate '$Gate' $Architecture $($arguments[1..($arguments.Count - 1)] -join ' ') (GPU)" -Kind exclusive @wait
 } elseif ($Time -or $BlockSkipGpu -or $OwnerGpu -or $LightFormsTime) {
   "No $lockModule`: the GPU timing without the lock."
+} else {
+  $record = Enter-CardTicket "tw_screen_space_shadows $Architecture" 2 3 -NoLock:$NoLock
 }
+$plain = $arguments.Count -eq 1
+$limitMinutes = if ($plain) { 4 } else { 20 }
+"tw_screen_space_shadows $Architecture`: $(if ($plain) { 'the cases, expected 1.5 min on the card' } else { "$($arguments[1..($arguments.Count - 1)] -join ' '), up to 10 min expected" }), stopped after $($limitMinutes * 60) s"
 try {
-  & (Join-Path $testBuild 'screen_space_shadows.exe') @arguments
+  Invoke-OnCard (Join-Path $testBuild 'screen_space_shadows.exe') $arguments -Minutes $limitMinutes -NoLock
   if ($LASTEXITCODE -ne 0) { throw 'Screen-space shadows test failed' }
 } finally {
   if ($record) { Exit-GpuLock -Record $record }

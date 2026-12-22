@@ -6,12 +6,106 @@
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
 
+## Dev, bounce light's check (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- Changed: the **RT/PT** button sets **Balanced ReSTIR Light** to Ray Traced, as RTX Remix does at its High and Ultra
+  quality: bounce light right beside objects is no longer a little dark. In one heavy 4K test battle it took 1.01 ms
+  where Basic took 0.75 ms. Your saved choice stays: press RT/PT again, or pick it under Global Illumination's More Options.
+
+## Dev, Ray Reconstruction on water (2026-12-22; built only, not stamped, not installed, not run in game)
+
+- Fixed (64-bit): without ray-traced water reflections, **Ray Reconstruction** was told the ground under the water where
+  the picture shows the water. It now gets the water's surface, and how far away the things in its reflections are.
+- Changed (64-bit): the ground under clear water counts by how much of it the game's water lets through (NVIDIA's
+  blending, taken where the waves of rivers, lakes and seas bend the view to), and battle rivers and ponds reflect as strongly as
+  the game draws them, not as weakly as the sea.
+- Changed: **Water Ray Reconstruction Guide (Experimental)** acts with and without ray-traced water reflections, and has
+  a fourth choice for tests, Water Only.
+- Fixed (64-bit): ropes, nets and sail edges no longer take the reflections' distance of what is behind them.
+- Fixed (64-bit): with **Reflection Denoiser** and without Ray Reconstruction, reflections on water and armour swam and
+  went soft while the camera moved.
+
+## Dev, Windows HDR switched in game (2026-12-21; 64-bit; built only, not stamped, not installed, not run in game)
+
+- Fixed: **Output** follows Windows HDR and the display while the game runs. HDR switched on or off, or the window moved
+  to another display, took effect only after a restart; with HDR switched off the colours were wrong until then.
+  A chosen HDR10 or scRGB gives way to SDR while the game's display has no HDR and comes back with it. scRGB chosen in a
+  game started without HDR shows HDR10 until the next start.
+- **Peak**'s Reset value follows the display too. Your Peak stays as it is.
+- ReShade compiles your effects again at each such change (it does so for every change of the colour space).
+
+## Dev, CPU page (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- New: **Fewer Draw List Writes** and **Faster Billboard Count**, both on: a little less CPU time in battles, same
+  results. Measured in test programs only so far. Each needs Faster Game CPU Code and a restart.
+- New: **Soldier Runs**, on: soldier draws are prepared on several cores, same picture. In a test program it took about
+  1.2 ms off the drawing thread in a big battle. Needs a restart. **List Warm** does nothing while it is on.
+- New: **Soldier Pack on Several Cores (Experimental)**, off: soldier animations are prepared on several cores, same
+  picture. Not measured in the game yet. Needs a restart.
+- Changed: **Cached Particle Count (Experimental)**, off as before: effect particles are now counted on another CPU
+  thread, so it no longer needs the game's Distortion option to help. Needs a restart.
+- New, on: **Faster Formation Sorting** (same places) and **Faster Soldier Bones** (same picture; needs AVX2 Game Code).
+- New, off until measured in the game, all with the same picture and battle results: **Early Soldier Sort**, **Load
+  Soldiers Ahead**, **Faster Soldier Part Copy** and **Battle Step First**. Each needs a restart.
+
+## Dev, latency markers (2026-12-22; built only, not stamped, not installed, not run in game)
+
+- Changed: PC latency tools such as FrameView now get their markers on AMD and Intel cards too, and on NVIDIA cards
+  Reflex's flash square also works without frame generation.
+
+## Dev, sharpness (2026-12-22; 32-bit; built only, not stamped, not installed, not run in game)
+
+- Fixed: **DLSS Sharpness** did nothing with the scRGB output in 32-bit Attila. Now it sharpens there too.
+
+## Dev, ambient light (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- Changed: **Ray-Traced Light Bounce Range** is 1000 m, NVIDIA's value, and goes up to it (50 m before). A preset saved at
+  the old 50 m takes the new one once.
+- Changed: the traced light bounce now lights skin, leaves and grass with all of its light, as in NVIDIA's form. Before, they got
+  0.6 or 0.8 of it, so they can look brighter.
+- Changed: with Global Illumination off, our ambient occlusion darkens bright surfaces less than dark ones, as light that
+  bounces in a corner does.
+
+## Dev, Ray Reconstruction on ropes and nets (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- Fixed: **Ray Reconstruction** was told the ground behind ropes and nets, with their own depth. It now gets their own
+  surface.
+
+## Dev, Ray Tracing Denoiser NRD (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+All of this needs **Ray Tracing Denoiser** at NRD and Ray Reconstruction off.
+
+- Changed: the path-traced light bounce at Half and Quarter is now worked out at every pixel's own surface direction, as
+  NVIDIA asks for it: more of the fine shape stays.
+- Changed: NRD now knows the true surface directions of walls, ground and soldiers for the ambient occlusion, the sun's
+  shadows and the light bounce. Until now it guessed them from the depth.
+- New: **Ray-Traced AO NVIDIA Reach**, on by default: ambient occlusion rays go as far as NVIDIA's (3 m plus a tenth of
+  the distance). The Range row counts when it is off, at Half Resolution and with Faster AO; else it is greyed.
+- Changed: **Grass Shadow Fix (Experimental)** is off by default: soft grass shadow edges as NVIDIA makes them, slower.
+  A saved value stays.
+- The add-on and its helper (renodx-tw-dlaa64.exe) belong together: replace both.
+
+## Dev, skin (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- Fixed: **Ray Reconstruction** and the ray-traced and path-traced light bounce took part of the soldiers' skin for water.
+  Skin is now skin for both.
+
 ## Dev, torches (2026-12-22; built only, not stamped, not installed, not run in game)
 
 - Fixed: in night battles with very many torches the ray-traced torch shadows left some torches out before choosing the
   ones that matter most. Now every torch counts.
 - Changed: **Torch and Fire Shadows** without ray tracing, at 100% render scale: the skipping of torches too far away to
   matter now works in those night battles too. It switched itself off there before.
+- Fixed: **Torch and Fire Shadows** without ray tracing chose among the first 4,096 torches and fires alone, so in a big
+  night battle strong ones near you could be left without a shadow. Now all of them count.
+- New (64-bit, off by default): **Path-Traced Torch Light (Experimental)**, NVIDIA's RTXDI: where many torches and fires
+  overlap, a few rays picked among all of them light a pixel. Set Torch and Fire Shadow Lights to 128 for it: at 32 it
+  hardly changes the picture. Torch light then has no ambient occlusion, as in NVIDIA's form, so corners near torches are
+  lighter. Needs Ray Reconstruction and Torch and Fire Shadows. In a frame where it can't run, the game lights its torches
+  as before. **Importance-Sampled Torch Shadows** and **Steady Torch Shadows** are greyed out while it is on.
+  After a camera cut it starts its light again, so nothing of the old view stays in the new one.
+- Fixed: where two torch lights stand at one place, each now has its own ray-traced shadow. Before, both took the same
+  one, so a few spots only the wider light reaches had no shadow.
 
 ## Dev, object motion (2026-12-20; built only, not stamped, not installed, not run in game)
 
@@ -1006,7 +1100,7 @@ Not changed, found on the way: the paths' and reflections' nearest-surface rays 
 No row and no default changed. Shared code only:
 
 - **After a GPU reset** the game's new swap chain gets its window (a player's v2.5.1 died there: the second device lost 15 ms after its first frame). Attila destroys its old device first: the step runs at that device's end. A real reset: not tested.
-- **Output is chosen for every new swap chain:** Auto follows Windows HDR each time; a chosen HDR10 or scRGB stays unless no display has Windows HDR on.
+- **Output is chosen for every new swap chain:** Auto follows Windows HDR each time; a chosen HDR10 or scRGB stays unless no display has Windows HDR on (64-bit since 2026-12-21: unless the display the game is on has none, also while it runs).
 - **Graphics (Experimental) values stay as they are when the add-on's image goes with a lost device,** and are not scaled twice by the next one.
 - **The add-on makes no D3D11 device of its own any more.** The helper's rescue did, on the game's thread (v116 to v135 = players' v2.5.1: a deadlock in one crash report, and the add-on unloading itself at a second device loss): the next players' release must carry this.
 - **When frames stop for 20 s:** one log line with the frame thread's place. `renodx-stall.dmp` beside the exe only once a device was lost in this session, or with `StallDump=1` under `[Total War]` in ReShade.ini.
@@ -1033,7 +1127,7 @@ Shared by Attila, Rome II, Thrones, Troy, Pharaoh, WH1, WH2, WH3 and Shogun 2 (`
 
 - **After a GPU reset** a removed device's bindings are cleared and flushed so the game's new swap chain gets the window (0x80070005 otherwise): before the new chain where the game keeps the old device (WH3), at the device's destroy where it does not (Attila). One log line with the removed reason, the last frame's age and whether the window was in front; three samples of the frame thread if frames stop (32-bit too).
 - **No frame for 90 s after a reset** (counting only time its window is in front or does not answer Windows): one error line in ReShade.log, the game goes on (until 2026-12-19 the add-on closed it). A frame counts when its Present came back (`finish_present`), not when it was asked for. Counted from the new swap chain where the game keeps the old device, from the new device where it does not (Attila).
-- **Output is decided for every new swap chain**: Auto follows Windows HDR each time; a chosen HDR10 or scRGB becomes SDR for a chain made while Windows HDR is known off for every active display (white picture before; since the close, off for the window's display alone no longer counts: the window can still stand on an SDR display then). Auto keeps the chain before's output where Windows gives no answer. One log line per chain.
+- **Output is decided for every new swap chain**: Auto follows Windows HDR each time; a chosen HDR10 or scRGB becomes SDR for a chain made while Windows HDR is known off for every active display (white picture before; since the close, off for the window's display alone no longer counts: the window can still stand on an SDR display then). Auto keeps the chain before's output where Windows gives no answer. One log line per chain. Attila's 64-bit add-on since 2026-12-21 also follows the display the game is on while it runs (`Follow`, opt-in: `follow_display`).
 - **The game's own blt swap chain after a failed flip one** (WH3, Pharaoh, Troy) is left as asked, shown in SDR, and not treated as upgraded.
 - **Objects released with the game's device**: water (caustics, clarity), the ray tracing's mask textures and point light readback, in-draw motion's last bindings, the bitmask AO's kept depth and camera (never bound on another device now). ReShade's "reference count is inconsistent" line should show a smaller number: read it in a run.
 - **Frame generation** drops the image it reads in place when the swap chain's buffers go (a readable back buffer kept there failed ResizeBuffers on WARP).

@@ -18,10 +18,21 @@ void main(
   out float4 row0 : TEXCOORD0,
   out float4 row1 : TEXCOORD1,
   out float4 row2 : TEXCOORD2,
-  out uint4 record : TEXCOORD3)
+  out uint4 record : TEXCOORD3
+#if defined(RT_CAPTURE_VALUES)
+  , out RtInstanceValues rt_values
+#endif
+)
 {
   row0 = v7;
   row1 = v8;
   row2 = v9;
   record = 0u;
+#if defined(RT_CAPTURE_VALUES)
+  // The rows again: the game turns two of the mesh's vectors by them (rt_capture_campaign_tree).
+  rt_values = (RtInstanceValues)0;
+  rt_values.words0 = asuint(v7);
+  rt_values.words4 = asuint(v8);
+  rt_values.words8 = asuint(v9);
+#endif
 }

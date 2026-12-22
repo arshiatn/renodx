@@ -213,6 +213,6 @@ void main(
   r0.xyz = r0.www * r0.xyz;
   r0.w = 1;
   o0.xyzw = saturate(r5.xxxx * r0.xyzw);
-  o0.xyz *= RtLocalLightVisibility(int2(v0.xy), v3.xyz);
+  o0.xyz *= RtLocalLightVisibility(int2(v0.xy), v3);
   return;
 }

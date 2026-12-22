@@ -84,6 +84,7 @@ struct TraceRequest {
   std::span<const std::array<float, 4>> light_colours;  // v11: as `lights`
   std::span<const uint8_t> light_kinds;                  // v32: as `lights`, RT_LIGHT_* (none: smooth)
   std::array<float, 16> view_projection = {};            // v11: the camera's registers (the ambient's history)
+  std::array<float, 2> jitter = {};                      // RT_SCENE_JITTER: pixels, x right, y down
   std::span<const RtPlacement> placements;               // v14: the known placed draws (RT_PLACEMENTS at most)
   // v16: the compact draws and the cluster sets new to the helper, each one's data as `new_set_data` (copied into the
   // second mapping, the offsets packed there; once the helper answered the last request it no longer reads it).
@@ -98,6 +99,7 @@ struct TraceRequest {
   float units_range = 0.f;  // Shared::rt_units_range: RT_UNIT draws' instances farther (metres) out of the scene (0: all in)
   uint32_t scene_flags = 0;  // Shared::rt_scene_flags: RT_SCENE_*
   float leaf_cutoff = 0.f;   // Shared::rt_leaf_cutoff: RT_OWN_CUTOFF's alpha cut-off (0: the helper's 0.5)
+  uint32_t di_flags = 0;     // Shared::rt_di_flags: RT_DI_LIGHTS when this frame asks Path-Traced Torch Light
 };
 
 // A ray-traced Light Bounce request (light_bounce.hpp through rt_scene.hpp): the render size, the bounce's size and its
@@ -113,6 +115,7 @@ struct BounceRequest {
   uint32_t rays = 4;
   float range = 10.f;
   std::array<float, 16> view_projection = {};
+  std::array<float, 2> jitter = {};  // as TraceRequest's
   // v8: path tracing (RT_PATH_TRACING), its surfaces past the first and paths a texel; the guides written this frame.
   uint32_t path_flags = 0;
   uint32_t path_bounces = 2;
@@ -145,6 +148,7 @@ struct ReflectRequest {
   float range = 10.f;
   float reflection_range = 10.f;
   std::array<float, 16> view_projection = {};
+  std::array<float, 2> jitter = {};  // as TraceRequest's
   bool guides = false;
   // The faces' size in `bridge.rt_environment` and how many times they were written (PrepareOptions::environment; 0: none).
   uint32_t environment_size = 0;
@@ -194,6 +198,10 @@ struct PrepareOptions {
   bool exposure_texture = false;  // `bridge.dlss_exposure_texture` (Shared::dlss_exposure_texture)
   bool fg_motion = false;         // `bridge.fg_motion` (Shared::fg_motion), with frame generation
   bool environment = false;       // `bridge.rt_environment` (Shared::rt_environment) and an R16_FLOAT `rt_specular`, with the reflections
+  // Path-Traced Torch Light's (dlaa_bridge.h RT_DI_LIGHTS), with ray tracing: `bridge.rt_light_surface` and
+  // `bridge.rt_di_light`. RENODX_TW_DI_NO_SURFACE=1 (test switch) leaves the light surface out (handle 0: the helper runs
+  // no DI, rt_di_ok reads 0).
+  bool torch_di = false;
 
   bool operator==(const PrepareOptions&) const = default;
 };
@@ -329,7 +337,8 @@ struct Bridge {
   Texture rt_fog_lights;  // v18: the local lights' light in the fog (as rt_fog)
   Texture rt_tint;        // v19: Coloured Shadows' filter (as rt_visibility)
   // The reflections' (v8, made when they are on): the reflected light and the specular occlusion out; Ray
-  // Reconstruction's specular hit distance (v17), written by this frame's reflections (`hit_distance_written`).
+  // Reconstruction's specular hit distance (v17), written by this frame's reflections, ray-traced or the screen-space
+  // march's (rt_scene OnReflectionDrawn) (`hit_distance_written`).
   Texture rt_reflection;
   Texture rt_specular;
   Texture rt_environment;  // v37: the game's environment cube, RT_ENVIRONMENT_SIZE square slices (PrepareOptions::environment)
@@ -339,6 +348,9 @@ struct Bridge {
   // reflections request may have written it).
   bool hit_distance_fill = false;
   bool hit_distance_filled = false;
+  // PrepareOptions::torch_di's (v32 fields): the light surface the add-on packs, the two DI textures the helper writes.
+  Texture rt_light_surface;
+  std::array<Texture, 2> rt_di_light;
   // Ray Reconstruction's optional inputs (v25), the bits of `rr_extra` that asked for them.
   std::array<Texture, RR_EXTRA_INPUTS> rr_extra_textures;
   uint32_t rr_extra = 0;
@@ -941,6 +953,8 @@ struct SharedSet {
   uint64_t rt_environment = 0;
   uint64_t rr_hit_distance = 0;
   uint64_t dlss_exposure_texture = 0;
+  uint64_t rt_light_surface = 0;
+  std::array<uint64_t, 2> rt_di_light = {};
   uint64_t fg_frame = 0;
   uint64_t fg_hudless = 0;
   uint64_t fg_motion = 0;
@@ -998,6 +1012,8 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   shared.rt_environment = set.rt_environment;
   shared.rr_hit_distance = set.rr_hit_distance;
   shared.dlss_exposure_texture = set.dlss_exposure_texture;
+  shared.rt_light_surface = set.rt_light_surface;
+  std::ranges::copy(set.rt_di_light, shared.rt_di_light);
   shared.fg_frame = set.fg_frame;
   shared.fg_hudless = set.fg_hudless;
   shared.fg_motion = set.fg_motion;
@@ -1122,6 +1138,8 @@ inline void Release(bool tell_helper = false) {
   bridge.rt_specular = {};
   bridge.rt_environment = {};
   bridge.rr_hit_distance = {};
+  bridge.rt_light_surface = {};
+  bridge.rt_di_light = {};
   bridge.rr_extra_textures = {};
   bridge.dlss_exposure_texture = {};
   bridge.fg_motion = {};
@@ -1221,6 +1239,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   hit_distance_fill = hit_distance_fill && guides;
   options.fg_motion = options.fg_motion && fg_format != DXGI_FORMAT_UNKNOWN;
   options.environment = options.environment && reflections;
+  options.torch_di = options.torch_di && ray_tracing;
   // The motion's share: R32G32_FLOAT motion goes as R32G32B32A32_FLOAT (xy written) where D3D11 does not share R32G32_FLOAT
   // by NT handle (FORMAT_SUPPORT2_SHAREABLE 0 on an RTX 5090 12-21, its CreateTexture2D E_INVALIDARG), the helper copying xy
   // into an R32G32_FLOAT of its own for the upscalers (dlaa_helper/motion_xy.hpp) [OURS: D3D11 cannot share RG32F]; neither
@@ -1304,6 +1323,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rt_specular = {};
     bridge.rt_environment = {};
     bridge.rr_hit_distance = {};
+    bridge.rt_light_surface = {};
+    bridge.rt_di_light = {};
     bridge.rr_extra_textures = {};
     bridge.dlss_exposure_texture = {};
     bridge.fg_motion = {};
@@ -1436,6 +1457,13 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     }
     return true;
   };
+  bool make_light_surface = false;
+  if (options.torch_di) {
+    std::array<wchar_t, 4> no_surface = {};
+    make_light_surface = GetEnvironmentVariableW(L"RENODX_TW_DI_NO_SURFACE", no_surface.data(),
+                                                 static_cast<DWORD>(no_surface.size())) != 1
+                         || no_surface[0] != L'1';
+  }
   HANDLE fence_handle = nullptr;
   // rt_sun made zeroed (d18 3.3, a bug fix): a texel neither the game's rt_sun.cs nor the harness writes (texel 2's
   // "0: not written yet", rt_light_tiles.hlsli; texels 3-8 without HARNESS_SKY) reads 0, not undefined memory
@@ -1487,6 +1515,10 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                                         nullptr, 6))))
                     && (!(reflections || hit_distance_fill)
                         || make(DXGI_FORMAT_R16_FLOAT, &bridge.rr_hit_distance, &shared.rr_hit_distance))
+                    && (!options.torch_di
+                        || ((!make_light_surface || make(DXGI_FORMAT_R32G32B32A32_UINT, &bridge.rt_light_surface, &shared.rt_light_surface))
+                            && make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.rt_di_light[0], &shared.rt_di_light[0])
+                            && make(DXGI_FORMAT_R11G11B10_FLOAT, &bridge.rt_di_light[1], &shared.rt_di_light[1])))
                     && make_extra()
                     && (!options.exposure_texture
                         || make(DXGI_FORMAT_R16_FLOAT, &bridge.dlss_exposure_texture, &shared.dlss_exposure_texture, 1, 1))
@@ -1716,8 +1748,9 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     shared->rt_grass_shadow_range = request.grass_shadow_range;
     shared->rt_grass_range = request.grass_range;
     shared->rt_units_range = request.units_range;
-    shared->rt_scene_flags = request.scene_flags;
+    shared->rt_scene_flags = request.scene_flags | RT_SCENE_JITTER;
     shared->rt_leaf_cutoff = request.leaf_cutoff;
+    shared->rt_di_flags = request.di_flags;
     shared->rt_frame = request.frame;
     shared->rt_width = request.width;
     shared->rt_height = request.height;
@@ -1737,6 +1770,8 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
       shared->rt_light_kinds[light] = (light < request.light_kinds.size() ? request.light_kinds[light] : RT_LIGHT_SMOOTH);
     }
     std::copy_n(request.view_projection.begin(), 16, shared->rt_view_projection);
+    shared->jitter_x = request.jitter[0];
+    shared->jitter_y = request.jitter[1];
     shared->rt_placement_count = static_cast<uint32_t>(std::min<size_t>(request.placements.size(), RT_PLACEMENTS));
     std::copy_n(request.placements.begin(), shared->rt_placement_count, shared->rt_placements);
     shared->rt_compact_count = static_cast<uint32_t>(std::min<size_t>(request.compact.size(), RT_COMPACT_DRAWS));
@@ -1873,6 +1908,8 @@ inline bool TraceBounce(ID3D11DeviceContext* context, const BounceRequest& reque
     shared->rt_bounce_rays = request.rays;
     shared->rt_bounce_range = request.range;
     std::copy_n(request.view_projection.begin(), 16, shared->rt_view_projection);
+    shared->jitter_x = request.jitter[0];
+    shared->jitter_y = request.jitter[1];
     shared->rt_path_flags = request.path_flags | (bridge.color_square_root ? RT_PATH_COLOR_SQUARE_ROOT : 0u);
     shared->rt_path_bounces = request.path_bounces;
     shared->rt_path_samples = request.path_samples;
@@ -1901,6 +1938,8 @@ inline bool TraceReflections(ID3D11DeviceContext* context, const ReflectRequest&
     shared->rt_environment_size = request.environment_size;
     shared->rt_environment_count = request.environment_count;
     std::copy_n(request.view_projection.begin(), 16, shared->rt_view_projection);
+    shared->jitter_x = request.jitter[0];
+    shared->jitter_y = request.jitter[1];
     shared->rt_guides = (request.guides && bridge.guides) ? 1u : 0u;
   });
   constexpr uint32_t RAW_REFLECTIONS = RT_REFLECTIONS | RT_REFLECTIONS_RAW;
@@ -2043,15 +2082,18 @@ inline bool AskRenderSizes(ID3D11DeviceContext* context, uint32_t features) {
   });
 }
 
-// NGX's render sizes of `feature` for the set's output size, by RenderSizesMode (empty: not known yet, AskRenderSizes; a
+// NGX's render sizes of `feature` for the set's output size, by RenderSizesMode (none: not known yet, AskRenderSizes; a
 // mode's width 0: NGX gives none for it).
-inline std::span<const RenderSizes> NgxRenderSizes(RenderSizesFeature feature) {
+inline std::optional<std::array<RenderSizes, RENDER_SIZES_MODES>> NgxRenderSizes(RenderSizesFeature feature) {
   const Shared* shared = bridge.shared;
   if (shared == nullptr || bridge.width == 0 || (shared->render_sizes_known & (1u << feature)) == 0
       || shared->render_sizes_output_width != bridge.width || shared->render_sizes_output_height != bridge.height) {
-    return {};
+    return std::nullopt;
   }
-  return shared->render_sizes[feature];
+  std::array<RenderSizes, RENDER_SIZES_MODES> sizes = {};
+  std::ranges::copy(shared->render_sizes[feature], sizes.begin());
+  sizes[RENDER_SIZES_ULTRA_QUALITY] = shared->render_sizes_ultra_quality[feature];
+  return sizes;
 }
 
 // DLSS could not start on this GPU (no nvngx_dlss.dll, NGX or the driver): the settings run FSR in its place.

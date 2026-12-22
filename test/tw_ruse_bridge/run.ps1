@@ -70,7 +70,7 @@ if ($V35) {
   if ($LASTEXITCODE -ne 0) { throw 'fxc failed: R.U.S.E. post' }
   $ErrorActionPreference = 'Stop'
   & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 -Wno-macro-redefined `
-      /I $repairRoot (Join-Path $testRoot 'v35_fit.cpp') /Fe:ruse_v35_fit.exe /link /OPT:REF /OPT:ICF d3d11.lib d3dcompiler.lib
+      /I $repairRoot (Join-Path $testRoot 'v35_fit.cpp') /Fe:ruse_v35_fit.exe /link /OPT:REF /OPT:ICF advapi32.lib d3d11.lib d3dcompiler.lib
   if ($LASTEXITCODE -ne 0) { throw 'R.U.S.E. v35_fit.cpp compile failed' }
   $fit = {
     & (Join-Path $testBuild 'ruse_v35_fit.exe') $testBuild
@@ -90,7 +90,7 @@ if ($V35) {
   return
 }
 foreach ($test in @(@('tests.cpp', 'ruse_bridge.exe'), @('replay.cpp', 'ruse_replay.exe'))) {
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations -Wno-unused-command-line-argument /I $repairRoot /I "$repairRoot\build\ruse.include" /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" /I "$repairRoot\external\minhook\include" (Join-Path $testRoot $test[0]) "$repairRoot\external\minhook\src\buffer.c" "$repairRoot\external\minhook\src\hook.c" "$repairRoot\external\minhook\src\trampoline.c" "$repairRoot\external\minhook\src\hde\hde64.c" "/Fe:$($test[1])" /link /OPT:REF /OPT:ICF user32.lib gdi32.lib d3d9.lib d3d11.lib dxgi.lib d3dcompiler.lib opengl32.lib "$repairRoot\external\Detours\lib.X64\detours.lib"
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations -Wno-unused-command-line-argument /I $repairRoot /I "$repairRoot\build\ruse.include" /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" /I "$repairRoot\external\minhook\include" (Join-Path $testRoot $test[0]) "$repairRoot\external\minhook\src\buffer.c" "$repairRoot\external\minhook\src\hook.c" "$repairRoot\external\minhook\src\trampoline.c" "$repairRoot\external\minhook\src\hde\hde64.c" "/Fe:$($test[1])" /link /OPT:REF /OPT:ICF advapi32.lib user32.lib gdi32.lib d3d9.lib d3d11.lib dxgi.lib d3dcompiler.lib opengl32.lib "$repairRoot\external\Detours\lib.X64\detours.lib"
   if ($LASTEXITCODE -ne 0) { throw "R.U.S.E. $($test[0]) compile failed" }
 }
 if ($CompileOnly) { return }

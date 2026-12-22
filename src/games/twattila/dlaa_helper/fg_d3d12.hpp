@@ -445,6 +445,13 @@ class FrameGeneration12 {
       SignalOnly(value);
       return false;
     }
+    if (const std::array<uint32_t, 7> settings = {shared->fg_multiplier, shared->fg_reflex_boost, shared->fg_frame_limit, shared->fg_sdr,
+                                                  version_ >= 12 ? shared->fg_preset : 0u, version_ >= 12 ? shared->fg_ui : 0u,
+                                                  version_ >= 13 ? shared->fg_debug : 0u};
+        settings != player_settings_) {
+      player_settings_ = settings;
+      Rearm();
+    }
     static const long test_removal_at = TestRemovalAt(L"RENODX_TW_TEST_FG_DEVICE_REMOVAL");
     static long test_presents = 0;
     if (++test_presents == test_removal_at) {
@@ -722,9 +729,6 @@ class FrameGeneration12 {
   static constexpr DWORD FENCE_TIMEOUT = 10'000;
   static constexpr UINT BUFFER_COUNT = 3;
   static constexpr uint32_t FAILED_PRESENTS_LIMIT = 60;
-  // An error stopped DLSS-G: on again after these presents, this often (UpdateStatus).
-  static constexpr uint32_t STOPPED_PRESENTS = 300;
-  static constexpr uint32_t STOPPED_RETRIES = 3;
   // Test switch: every Present fails (fg_bridge_test: Auto moves on).
   inline static const bool TEST_PRESENT_FAILS = GetEnvironmentVariableW(L"RENODX_TW_TEST_FG_PRESENT_FAILS", nullptr, 0) != 0;
 
@@ -799,13 +803,8 @@ class FrameGeneration12 {
   // The swap chain's buffers are smaller than DLSS-G takes: off [NV: ProgrammingGuideDLSS_G.md 17.0 :957].
   [[nodiscard]] bool TooSmall() const { return std::min(chain_width_, chain_height_) < least_side_; }
 
-  // Generation stopped by an error may run again: other buffers, or turned off and on by the player.
-  void Rearm() {
-    stopped_.clear();
-    stopped_presents_ = 0;
-    healthy_presents_ = 0;
-    retries_ = 0;
-  }
+  // Generation stopped by an error may run again: the player changed a setting (off included), or other buffers.
+  void Rearm() { stopped_.clear(); }
 
   void WaitIdle() {
     if (!present_queue_ || !own_fence_) return;
@@ -972,6 +971,9 @@ class FrameGeneration12 {
     };
     if (same_buffers) {
       if (chain_sdr_ != sdr) {
+        // Off first, as before a size change: Present is asynchronous with DLSS-G on [NV: ProgrammingGuideDLSS_G.md 13.0],
+        // so frames of the old output can still wait to be shown.
+        StopGenerating();
         set_color_space();
       }
       return true;
@@ -1076,17 +1078,19 @@ class FrameGeneration12 {
     Report(set_constants_(constants, token, VIEWPORT), "its camera");
   }
 
+  [[nodiscard]] std::string StoppedStatus() const {
+    return "Frame generation: stopped (" + stopped_ + "); changing one of its settings starts it again";
+  }
+
   // What DLSS-G says of the presents so far, before this one's options: at each present while it generates [NV:
   // ProgrammingGuideDLSS_G.md 13.0 :781-798 "after each present"; an error left on shows the pink overlay, 14.3 :876],
-  // until its limits are known and while it is stopped, after a failed call, else every 30. An error while it generates
-  // stops it [NV: ibid. 14.3 :851-876 "Turn off DLSS-G", 17.0 :956-958]. Off it can read as fine again: it stays off
-  // until Rearm, or for STOPPED_PRESENTS, STOPPED_RETRIES times; as many presents generated without an error give the
-  // retries back [OURS: NVIDIA names no way back; an error of one frame would keep it off for the session, one at each
-  // frame would turn it on and off]. The status line changes every 30 presents alone (the addon logs each change).
+  // until its limits are known, after a failed call, else every 30. An error while it generates stops it until Rearm [NV:
+  // ibid. 14.3 :864 "Turn off DLSS-G", 17.0 :957], though it can read as fine again once off. The status line changes
+  // every 30 presents alone (the addon logs each change).
   void UpdateStatus(bool inputs, bool hudless) {
     const std::string failure = std::exchange(failure_, {});
     const uint64_t present = presents_++;
-    const bool said = present % 30 == 0 || max_frames_ == 0 || !stopped_.empty() || !failure.empty();
+    const bool said = present % 30 == 0 || max_frames_ == 0 || !failure.empty();
     const bool generated = applied_generated_ != 0 && applied_generated_ != UINT32_MAX;
     if (!said && !generated) return;
     sl::DLSSGState state = {};
@@ -1094,7 +1098,7 @@ class FrameGeneration12 {
       presented_ = 0;
       if (generated) {
         stopped_ = std::format("its state failed ({})", sl::getResultAsStr(read));
-        status_ = "Frame generation: stopped (" + stopped_ + ")";
+        status_ = StoppedStatus();
       }
       return;
     }
@@ -1118,22 +1122,12 @@ class FrameGeneration12 {
     if (error.empty() && state.status != sl::DLSSGStatus::eOk) {
       error = (reasons.empty() ? std::format("status {:#x}", static_cast<uint32_t>(state.status)) : reasons);
     }
-    if (!stopped_.empty()) {
-      if (retries_ < STOPPED_RETRIES && ++stopped_presents_ >= STOPPED_PRESENTS) {
-        ++retries_;
-        stopped_presents_ = 0;
-        healthy_presents_ = 0;
-        stopped_.clear();
-      }
-    } else if (generated && !error.empty()) {
-      stopped_ = error;
-    } else if (generated && ++healthy_presents_ >= STOPPED_PRESENTS) {
-      retries_ = 0;
-    }
-    if (!said && stopped_.empty()) return;
+    const bool stops = stopped_.empty() && generated && !error.empty();
+    if (stops) stopped_ = error;
+    if (!said && !stops) return;
     presented_ = ((generated && error.empty() && inputs) ? std::min(state.numFramesActuallyPresented, 255u) : 0u);
     if (!stopped_.empty()) {
-      status_ = "Frame generation: stopped (" + stopped_ + ")";
+      status_ = StoppedStatus();
     } else if (TooSmall()) {
       status_ = std::format("Frame generation: off (the picture is smaller than its {} pixels a side)", least_side_);
     } else if (!error.empty()) {
@@ -1249,9 +1243,7 @@ class FrameGeneration12 {
   bool after_hidden_ = false;           // the next frame has no connection to the last one presented
   std::string failure_;                 // a failed call since the last UpdateStatus
   std::string stopped_;                 // the error that stopped generation (empty: none)
-  uint32_t stopped_presents_ = 0;       // since
-  uint32_t healthy_presents_ = 0;       // generated without an error since the last one
-  uint32_t retries_ = 0;                // turned on again after one since Rearm or STOPPED_PRESENTS healthy presents
+  std::array<uint32_t, 7> player_settings_ = {};  // the last present's (Present)
   uint32_t applied_generated_ = UINT32_MAX;
   bool applied_hudless_ = false;
   bool applied_dynamic_ = false;

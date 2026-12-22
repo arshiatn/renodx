@@ -33,13 +33,16 @@ static const uint PART_SUN = 1u << 30;
 static const uint PATH_GUIDES = 64u;              // guide_normals hold this frame's: the rays spread around them
 static const uint PATH_AO_NRD_PARAMETERS = 128u;  // ambient_range is NVIDIA's A, not the player's reach
 static const uint PATH_AO_SIGNAL = 256u;          // ambient_signal takes the mean itself, not rt_nrd_front its R8 copy
+static const uint PATH_AO_OPEN_SHARE = 512u;      // NRD's AO without its hit distances (Faster AO, older add-ons): rt_trace's own rays
 Texture2D<float4> guide_normals : register(t12);  // world normals (x 0: none)
 // REBLUR's input (rt_nrd_front.hlsl's u53): R16_UNORM [NV: NRD-Sample NRDSample.cpp:2936-2937, sandbox 515d0d5, its
 // occlusion builds], where `ambient` is the add-on's R8.
 RWTexture2D<unorm float> ambient_signal : register(u53);
-// Whether a pixel shows a thin card, grass or a tree's leaves: one of theirs crosses the camera's way within the surface's
-// offsets of the pixel's place (rt_sun.hlsli ShowsGrass, with the leaves too).
-bool ShowsCard(float4 position) {
+// The share of a leaf's diffuse draws that leave from its other side [NV: NRD-Sample Shared.hlsli:108 PT_LEAF_TRANSLUCENCY].
+static const float LEAF_THROUGH_SHARE = 0.25f;
+// Whether a pixel shows a thin card of `instances` (grass, a tree's leaves): one of theirs crosses the camera's way within
+// the surface's offsets of the pixel's place (rt_sun.hlsli ShowsGrass).
+bool ShowsCard(float4 position, uint instances) {
   const float3 to_camera = normalize(sun[uint2(1, 0)].xyz - position.xyz);
   const float reach = 2.f * SurfaceOffset(position.w);
   RayDesc ray;
@@ -48,7 +51,7 @@ bool ShowsCard(float4 position) {
   ray.TMin = 0.f;
   ray.TMax = 2.f * reach;
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
-  query.TraceRayInline(scene, RAY_FLAG_NONE, GRASS | GRASS_STILL | LEAVES, ray);
+  query.TraceRayInline(scene, RAY_FLAG_NONE, instances, ray);
   // A card there is enough, no alpha test: the pixel passed the game's own.
   if (query.Proceed()) query.CommitNonOpaqueTriangleHit();
   return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
@@ -169,22 +172,27 @@ void main(uint3 id : SV_DispatchThreadID) {
     // gets the open share [OURS: ATN 11-22's; the add-on's Faster AO (Experimental) row and the form older add-ons keep
     // (ATN 12-11 16:49): this route was closer to a 1536-ray truth on all 7 parts, noisier on ground, and cost +0.30 ms
     // (battle) / +4.18 ms (forest) in NS-6 (swl2b_1211, BARS 321EC223)]. The built-in denoisers and RR keep the share.
-    const bool nrd_hit_distance = (flags & NRD_AMBIENT) != 0u;
+    const bool nrd_hit_distance = (flags & NRD_AMBIENT) != 0u && (path_flags & PATH_AO_OPEN_SHARE) == 0u;
     float reached = 0.f;
     const float ray_range = ambient_range
                             + (((path_flags & PATH_AO_NRD_PARAMETERS) != 0u) ? abs(ClipOf(position.xyz, view_projection).w) * REBLUR_HIT_DISTANCE_PARAMETERS.y : 0.f);
     // The hemisphere NRD's IN_NORMAL names (rt_nrd_front.hlsl): the shading normal's, turned to the side the camera sees
     // (NrdNormal). A draw below the surface is not traced and counts with hit distance 0 [NV: NRD-Sample
-    // TraceOpaque.cs.hlsl:518, RaytracingShared.hlsli:1243-1245, its throughput 0 ends the path before its first hit], but on
-    // the thin ones NVIDIA exempts there, hair (its settings' "hair (grass)", NRDSettings.h strandMaterialID) and leaves
-    // (isTransmission): those rays leave from the card's other side [NV: RaytracingShared.hlsli:1043, :1071, a leaf's
-    // transmitted ray starts past its thickness]. [OURS: a leaf's or a blade's pixel is known by a ray across it, asked once
-    // and only at its first draw below: NVIDIA reads its material's flag, the G-buffer holds none. The start past the card is
-    // this one's start mirrored at the pixel's place: the cards have no thickness of their own.]
+    // TraceOpaque.cs.hlsl:518, RaytracingShared.hlsli:1243-1245, its throughput 0 ends the path before its first hit].
+    // Leaves: one draw in four, by a white-noise number of its own, goes through the leaf: turned round, from past its
+    // thickness, traced wherever it points [NV: RaytracingShared.hlsli:1043, :1071, :1203-1206, :1244].
+    // [OURS: grass: every draw below a blade leaves from its other side. NVIDIA has no rule for one: its settings' "hair
+    // (grass)" (NRDSettings.h strandMaterialID) has no diffuse draws there (TraceOpaque.cs.hlsl:656, :664-665), and the games'
+    // blades hold the ground's up normal, so half of an upright blade's draws would count as blocked by the blade itself.]
+    // [OURS: a leaf's or a blade's pixel is known by a ray across it, asked once and only at the first draw that needs the
+    // answer: NVIDIA reads its material's flag, the G-buffer holds none. The start past the card is this one's start mirrored
+    // at the pixel's place: the cards have no thickness of their own.]
     const float3 guide = ((path_flags & PATH_GUIDES) != 0u) ? guide_normals[id.xy].xyz : 0.f;
-    const float3 ray_normal = NrdNormal(guide, depth_normal);
-    bool card_asked = false;
-    bool card = false;
+    const float3 ray_normal = NrdNormal(guide, depth_normal, sun[uint2(1, 0)].xyz - position.xyz);
+    bool leaf_asked = false;
+    bool leaf = false;
+    bool blade_asked = false;
+    bool blade = false;
     float3 ray_start = ambient_origin;
     // The rays' numbers: NVIDIA's blue noise (its diffuse paths are the odd ones [NV: NRD-Sample TraceOpaque.cs.hlsl:661];
     // Cosine::GetRay's roles, the azimuth from x, the cosine from y [NV: ml.hlsli:2445-2449]). A quarter rate's cell is its
@@ -219,19 +227,28 @@ void main(uint3 id : SV_DispatchThreadID) {
       pair = NrdLanePoint(NRD_SITE_AO, 0u, (flags & NRD_AMBIENT) != 0u, quarter ? (id.xy >> 1u) : id.xy,
                           quarter ? ((uint2(width, height) + 1u) >> 1u) : uint2(width, height), ray, ambient_rays, DIM_AO_JITTER + 2u + ray * 2u, pair);
 #endif
-      const float3 direction = CosineDirection(AMBIENT_NORMAL, pair.x, pair.y);
+      float3 direction = CosineDirection(AMBIENT_NORMAL, pair.x, pair.y);
 #else  // no local: one moves the bytes Ray Reconstruction's requests run
       const float3 direction = CosineDirection(AMBIENT_NORMAL, ((float)ray + band_jitter) / (float)ambient_rays, frac(turn + (float)ray * 0.618034f));
 #endif
 #if defined(NRD_AO_HIT_DISTANCE)
       if (nrd_hit_distance) {
         const bool below = dot(depth_normal, direction) < 0.f;
-        if (below && !card_asked) {
-          card_asked = true;
-          card = ShowsCard(position);
+        const bool through_leaf = Random(uint4(id.xy, frame, DIM_AO_LEAF + ray)) < LEAF_THROUGH_SHARE;
+        if ((below || through_leaf) && !leaf_asked) {
+          leaf_asked = true;
+          leaf = ShowsCard(position, LEAVES);
         }
-        if (below && !card) continue;
-        ray_start = below ? position.xyz + (position.xyz - RayOrigin(position, depth_normal, Planar(int2(id.xy), position, depth_normal))) : ambient_origin;
+        if (below && !leaf && !blade_asked) {
+          blade_asked = true;
+          blade = ShowsCard(position, GRASS | GRASS_STILL);
+        }
+        if (leaf && through_leaf) {
+          direction = -direction;
+        } else if (below && !blade) {
+          continue;
+        }
+        ray_start = (leaf ? through_leaf : below) ? position.xyz + (position.xyz - RayOrigin(position, depth_normal, Planar(int2(id.xy), position, depth_normal))) : ambient_origin;
       }
 #endif
       // Grass only within GRASS_AMBIENT_RANGE: its blades darken what they stand on, farther ones barely, and a ray

@@ -18,6 +18,7 @@
 #include <exception>
 #include <format>
 #include <mutex>
+#include <optional>
 #include <shared_mutex>
 #include <span>
 #include <string>
@@ -40,7 +41,7 @@
 // through the addon's swap chain shader into the swap chain's format: KeepFrame) with its depth, motion and camera; after
 // ReShade drew its overlay (reshade_present) the back buffer is copied and the helper presents both (dlaa_bridge.hpp
 // PresentFrame). Needs DLAA or DLSS and a windowed or borderless game. Streamline takes no scRGB: an scRGB swap chain's
-// frames go to the helper as HDR10 (Install's shader).
+// frames go to the helper as HDR10, or as SDR while the addon sends SDR on it (Install's shaders).
 namespace twattila::frame_generation {
 
 using Microsoft::WRL::ComPtr;
@@ -94,7 +95,7 @@ constexpr UINT INJECTION_SLOT = 13;
 // DrawHudless calls (one or two a frame) before its failed objects are tried again.
 constexpr uint32_t SETUP_RETRY_CALLS = 120;
 
-// An scRGB swap chain's picture on its way to HDR10 (size 0: none): the back buffer's copy, or the HUD-less image.
+// An scRGB swap chain's picture on its way to HDR10 or SDR (size 0: none): the back buffer's copy, or the HUD-less image.
 struct ScrgbPicture {
   ComPtr<ID3D11Texture2D> texture;
   ComPtr<ID3D11ShaderResourceView> srv;
@@ -119,6 +120,7 @@ struct DeviceObjects {
   ComPtr<ID3D11Texture2D> scene;
   ComPtr<ID3D11ShaderResourceView> scene_srv;
   ComPtr<ID3D11PixelShader> hdr10_pixel_shader;
+  ComPtr<ID3D11PixelShader> sdr_linear_pixel_shader;  // null: the addon gave none
   ScrgbPicture scrgb;
 
   [[nodiscard]] bool Ready() const {
@@ -134,14 +136,17 @@ struct State {
   std::span<const uint8_t> vertex_code;
   std::span<const uint8_t> pixel_code;
   std::span<const uint8_t> hdr10_pixel_code;  // scRGB to HDR10
+  std::span<const uint8_t> sdr_linear_pixel_code;  // an SDR output's linear light on an scRGB chain to its signal
+  const float* sdr_linear_output = nullptr;        // not 0: the scRGB chain holds that now
   const void* injection = nullptr;
   UINT injection_bytes = 0;
   UINT injection_slot = INJECTION_SLOT;  // the register its swap chain shader reads them from
   DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;  // the frames' (the swap chain's; HDR10 for scRGB), seen at a present
-  bool scrgb = false;                        // the swap chain is scRGB and its frames go as HDR10
+  bool scrgb = false;                        // the swap chain is scRGB and its frames go as HDR10 or SDR
   uint32_t frame_index = 0;
   bool kept = false;        // KeepFrame ran since the last present
   bool hudless = false;     // and drew the HUD-less image
+  std::optional<bool> presented_sdr;  // Settings::sdr_output of the last kept frame the helper presented
   bool presenting = false;  // the helper's window shows (an off request hides it)
   bool hidden_for_opening = false;  // the helper's window hidden here while it opens (dlaa_bridge::Opening)
   bool overlay_open = false;  // ReShade's menu: only the frame has it, so no generated frames while it is open
@@ -220,6 +225,14 @@ inline void DrawPass(ID3D11DeviceContext* context, ID3D11PixelShader* pixel_shad
   context->OMSetRenderTargets(0, nullptr, nullptr);
 }
 
+// An scRGB chain's pass to the frames' format. By the addon's own flag, not Settings::sdr_output: the HUD-less image is
+// drawn before the settings of its frame come (at its present). The state's lock held.
+inline ID3D11PixelShader* ScrgbPass() {
+  const bool sdr = state.objects.sdr_linear_pixel_shader && state.sdr_linear_output != nullptr && *state.sdr_linear_output != 0.f;
+  const auto& pass = (sdr ? state.objects.sdr_linear_pixel_shader : state.objects.hdr10_pixel_shader);
+  return pass.Get();
+}
+
 // After ReShade's overlay: the HUD-less image into the swap chain's format, the frame copied, the helper presents.
 inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
   // Every bridge add-on registers this: an opening's deadline and owed empty set also come where no request runs.
@@ -237,9 +250,9 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
   back_texture->GetDesc(&back_desc);
   // R-899: Ctrl+Print Screen, an HDR screenshot the helper writes (ReShade's key, Print Screen alone, stays its own).
   const bool shot_pressed = runtime->is_key_pressed(VK_SNAPSHOT) && runtime->is_key_down(VK_CONTROL);
-  // scRGB, or HDR10 unless the add-on's output is SDR (Settings::sdr_output).
-  bool hdr = back_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT;
-  if (shot_pressed && back_desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM) {
+  // scRGB or HDR10, unless the add-on's output is SDR (Settings::sdr_output).
+  bool hdr = false;
+  if (shot_pressed && (back_desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT || back_desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM)) {
     const std::shared_lock lock(state.mutex);
     hdr = !state.settings.sdr_output;
   }
@@ -318,7 +331,7 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
         native->CopyResource(objects.scrgb.texture.Get(), back_texture.Get());
         ComPtr<ID3DDeviceContextState> game_state;
         context1->SwapDeviceContextState(objects.context_state.Get(), game_state.GetAddressOf());
-        DrawPass(native, objects.hdr10_pixel_shader.Get(), objects.scrgb.srv.Get(), bridge.fg_frame_rtv.Get(), back_desc.Width, back_desc.Height);
+        DrawPass(native, ScrgbPass(), objects.scrgb.srv.Get(), bridge.fg_frame_rtv.Get(), back_desc.Width, back_desc.Height);
         context1->SwapDeviceContextState(game_state.Get(), nullptr);
       } else {
         native->CopyResource(bridge.fg_frame.Get(), back_texture.Get());
@@ -347,7 +360,8 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
       request.height = inputs.height;
       request.jitter_x = inputs.jitter_x;
       request.jitter_y = inputs.jitter_y;
-      request.reset = inputs.reset;
+      // No picture between an HDR and an SDR frame either.
+      request.reset = inputs.reset || state.presented_sdr.value_or(settings.sdr_output) != settings.sdr_output;
       request.view_to_clip = inputs.view_to_clip;
       request.view_projection = inputs.view_projection;
       request.previous_view_projection = inputs.previous_view_projection;
@@ -361,6 +375,9 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
   const bool presented = dlaa_bridge::PresentFrame(native, request);
   const std::unique_lock lock(state.mutex);
   state.presenting = (request.multiplier != 0 && presented);
+  if (state.presenting && request.inputs) {
+    state.presented_sdr = request.sdr_output;
+  }
   // While the helper opens, no request reaches it to hide its window, which would stay over the game on its last frame.
   // It shows again after its next present (fg_d3d12.hpp / fg_proxy_d3d12.hpp, the same window class).
   if (!dlaa_bridge::Opening()) {
@@ -448,6 +465,9 @@ inline bool DrawHudless(ID3D11DeviceContext* context, ID3D11Texture2D* target) {
         || FAILED(device1->CreatePixelShader(state.pixel_code.data(), state.pixel_code.size(), nullptr, objects.pixel_shader.GetAddressOf()))
         || FAILED(device1->CreatePixelShader(state.hdr10_pixel_code.data(), state.hdr10_pixel_code.size(), nullptr,
                                              objects.hdr10_pixel_shader.GetAddressOf()))
+        || (!state.sdr_linear_pixel_code.empty()
+            && FAILED(device1->CreatePixelShader(state.sdr_linear_pixel_code.data(), state.sdr_linear_pixel_code.size(), nullptr,
+                                                 objects.sdr_linear_pixel_shader.GetAddressOf())))
         || FAILED(device1->CreateSamplerState(&sampler_desc, objects.sampler.GetAddressOf()))
         || FAILED(device1->CreateBuffer(&injection_desc, nullptr, objects.injection.GetAddressOf()))) {
       objects = {};
@@ -563,7 +583,7 @@ inline bool DrawHudless(ID3D11DeviceContext* context, ID3D11Texture2D* target) {
   context->PSSetConstantBuffers(state.injection_slot, 1, &injection);
   if (state.scrgb) {
     DrawPass(context, objects.pixel_shader.Get(), scene, objects.scrgb.rtv.Get(), desc.Width, desc.Height);
-    DrawPass(context, objects.hdr10_pixel_shader.Get(), objects.scrgb.srv.Get(), bridge.fg_hudless_rtv.Get(), desc.Width, desc.Height);
+    DrawPass(context, ScrgbPass(), objects.scrgb.srv.Get(), bridge.fg_hudless_rtv.Get(), desc.Width, desc.Height);
   } else {
     DrawPass(context, objects.pixel_shader.Get(), scene, bridge.fg_hudless_rtv.Get(), desc.Width, desc.Height);
   }
@@ -619,14 +639,19 @@ inline bool Presenting() {
 }
 
 // The addon's swap chain shaders and its shader constants (`injection_bytes` at `injection`: kept while installed; its
-// swap chain shader reads them from register `injection_slot`), and its scRGB to HDR10 shader.
+// swap chain shader reads them from register `injection_slot`), and its scRGB to HDR10 shader. An addon whose scRGB
+// chain can turn SDR (output_encoding.hpp's Follow) also gives the shader from that linear light to the SDR signal, and
+// its flag (kept while installed): not 0 while the chain holds it.
 inline void Install(std::span<const uint8_t> vertex_code, std::span<const uint8_t> pixel_code, const void* injection, UINT injection_bytes,
-                    std::span<const uint8_t> hdr10_pixel_code, UINT injection_slot = internal::INJECTION_SLOT) {
+                    std::span<const uint8_t> hdr10_pixel_code, UINT injection_slot = internal::INJECTION_SLOT,
+                    std::span<const uint8_t> sdr_linear_pixel_code = {}, const float* sdr_linear_output = nullptr) {
   {
     const std::unique_lock lock(internal::state.mutex);
     internal::state.vertex_code = vertex_code;
     internal::state.pixel_code = pixel_code;
     internal::state.hdr10_pixel_code = hdr10_pixel_code;
+    internal::state.sdr_linear_pixel_code = sdr_linear_pixel_code;
+    internal::state.sdr_linear_output = sdr_linear_output;
     internal::state.injection = injection;
     internal::state.injection_bytes = injection_bytes;
     internal::state.injection_slot = injection_slot;
@@ -646,6 +671,8 @@ inline void Uninstall() {
   internal::state.vertex_code = {};
   internal::state.pixel_code = {};
   internal::state.hdr10_pixel_code = {};
+  internal::state.sdr_linear_pixel_code = {};
+  internal::state.sdr_linear_output = nullptr;
   internal::state.injection = nullptr;
 }
 

@@ -70,13 +70,24 @@
 //   T-OLD   a host without past_compute_shader: a row without an in-draw version drawn again only while it moves (standing,
 //           moving, stopped again), as before. CONTROL: past_compute_shader set for it (the count must change: with the
 //           word nothing is drawn again, ruling V32).
+//   T-KEPT  (R-2372) the vertex stage's slots kept known through a run (object_motion.hpp kept_views): 35 draws a frame of soldiers,
+//           rigid objects, a leaf, a cloth and the ocean, between them the game's calls that change a slot (told through what Install
+//           registered, as ReShade tells them), another add-on's effects and the add-on's own binds that tell nothing: the motions,
+//           their targets, the picture and its depth byte-equal to a run that reads every slot again before each draw, no known slot
+//           wrong; in both runs none of the game's own buffers and views at our slots lost (bound, or kept to be put back, after
+//           each draw). CONTROLS (run.ps1, part kept): each thing that makes a slot unknown left out, a listener not registered, a
+//           binding of the game's not kept. Its digest is the read-again run's: equal to an older header's, whose draws read every
+//           slot.
 //   COST    (ruling V34; part "cost", only when named: run.ps1 -Cost) V27's cost: 64 full-screen layers in the draw, the
 //           game's draw timed with the motion in 32 and in 16 bits (half_motion's exe). Untimed numbers, no bar.
+//   CPU     (R-2372; part "cpu", only when named: this exe and one with the header before) DrawObjectMotion's CPU time a frame over the
+//           12-20 stress replay's moving draws, and its push_descriptors listener's an event. Numbers, no bar here.
 // tests.exe <twattila folder> <the game's shader dump (0x347F3DD9.vs_4_0.cso)> [a part's name, as main lists them; all] [the name
 // of the line this exe's header has changed]
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
+#include <DirectXPackedVector.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
@@ -97,6 +108,7 @@
 #include <tuple>
 #include <vector>
 
+#include "../tw_cpu_clock.hpp"
 #include "../tw_device.hpp"
 
 #include "src/games/twattila/object_motion.hpp"
@@ -105,6 +117,16 @@
 
 extern "C" __declspec(dllexport) const char* const NAME = "Attila rigid motion by place test";
 extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("log: %s\n", message); }
+
+// ReShade's events: who listens to each now, and an event raised to them.
+static std::map<reshade::addon_event, std::vector<void*>> listeners;
+extern "C" __declspec(dllexport) void ReShadeRegisterEvent(reshade::addon_event event, void* listener) { listeners[event].push_back(listener); }
+extern "C" __declspec(dllexport) void ReShadeUnregisterEvent(reshade::addon_event event, void* listener) { std::erase(listeners[event], listener); }
+
+template <reshade::addon_event EVENT, typename... Arguments>
+static void Raise(const Arguments&... arguments) {
+  for (void* listener : listeners[EVENT]) reinterpret_cast<typename reshade::addon_event_traits<EVENT>::decl>(listener)(arguments...);
+}
 
 using Microsoft::WRL::ComPtr;
 namespace om = twattila::object_motion;
@@ -125,6 +147,7 @@ static mock::Device mock_device;
 static mock::CommandList cmd_list;
 static std::string shader_folder;
 static std::string dump_folder;
+static std::string rope_folder;  // 0xDF98CBDF.ps_5_0's .cso and decompiled .hlsl (TestSurface)
 
 // ---------------------------------------------------------------------------------------------------------------- shaders
 
@@ -2337,16 +2360,1354 @@ static void TestOtherApi() {
   Check(good, "S5 a D3D12 command list is not taken for the game's context");
 }
 
+// ---------------------------------------------------------------------------------------------------------------- T-KEPT
+
+// The camera of the main view's draws (T-KEPT's host view answers for it alone: a mirror's has no motion of its own).
+static ID3D11Buffer* main_camera = nullptr;
+
+static uint64_t Digest(const std::vector<uint8_t>& bytes) {
+  uint64_t digest = 0xCBF29CE484222325ull;
+  for (size_t at = 0; at + 8 <= bytes.size(); at += 8) {
+    uint64_t word = 0;
+    std::memcpy(&word, &bytes[at], sizeof(word));
+    digest = (digest ^ word) * 0x100000001B3ull;
+  }
+  return digest;
+}
+
+static void TestKept() {
+  enum Kind : size_t { UNITS, RIGID, WIND, DRAPED, SEA, KINDS };
+  constexpr std::array<const Row*, KINDS> ROWS = {&SOLDIER, &RIGID_SM3, &LEAF, &CLOTH, &OCEAN};
+  constexpr size_t MOST = 40;  // draws a frame
+  constexpr int FRAMES = 6;
+  constexpr UINT PAGE = 256;
+  constexpr UINT VERTICES = 3;
+  std::vector<Host> hosts;
+  for (const Row* row : ROWS) hosts.push_back(MakeHost(*row, true, true));
+  using Stage = reshade::api::shader_stage;
+  using Type = reshade::api::descriptor_type;
+  // What a run of the frames wrote, and how the kept slots did.
+  struct Seen {
+    std::vector<std::vector<uint8_t>> motions;  // a frame's draws' MOTION0 / MOTION1
+    std::vector<std::array<uint64_t, 6>> targets;  // a frame's motion, its depth, the picture's three targets and depth
+    size_t draws = 0;
+    size_t in_draw = 0;
+    size_t known = 0;  // slots taken as known, over the draws
+    size_t wrong = 0;  // of them, holding something else
+    size_t lost = 0;   // of the game's buffers and views at our slots, over the draws
+    size_t written = 0;  // pixels with a motion of their own
+    size_t reused = 0;   // cameras made at the address of one still known
+  };
+  // `kept`: as the add-on draws; else every slot read again before each draw.
+  const auto run = [&](bool kept) {
+    std::vector<om::MotionShader> rows;
+    for (size_t kind = KINDS; kind-- > 0;) {
+      Start(&hosts[kind], *ROWS[kind]);
+      rows.insert(rows.begin(), hosts[kind].rows[0]);
+    }
+    om::Shaders shaders = om::internal::state.shaders;
+    shaders.shaders = rows;
+    shaders.unit_records_compute_shader = hosts[UNITS].unit_records_code;
+    shaders.capture_pixel_shader = hosts[DRAPED].capture_code;
+    // As the add-on installs it: the game's calls below reach what it registered.
+    om::Install(shaders, [](ID3D11Buffer* camera, om::View* view) { return camera == main_camera && MakeView(camera, view); });
+    frame_number = 1000;
+    camera_now = Camera(-0.05f, 1.5f, -20.f);
+    time_now = 1.f;
+    // A thing a draw: its own vertices and its instance's rows.
+    std::array<ComPtr<ID3D11Buffer>, MOST> vertices;
+    std::array<ComPtr<ID3D11Buffer>, MOST> instances;
+    size_t largest = 0;
+    for (const Host& host : hosts) largest = std::max<size_t>(largest, host.vertex_stride);
+    for (size_t index = 0; index < MOST; ++index) {
+      vertices[index] = MakeBuffer(static_cast<UINT>(largest * VERTICES), D3D11_BIND_VERTEX_BUFFER);
+      instances[index] = MakeBuffer(sizeof(Rows), D3D11_BIND_VERTEX_BUFFER);
+    }
+    // The soldiers' two pages of bones and the ocean's four textures; a stray one of the game's; its own constants at our slots.
+    struct Page {
+      ComPtr<ID3D11Texture2D> texture;
+      ComPtr<ID3D11ShaderResourceView> view;
+      ComPtr<ID3D11RenderTargetView> target;
+      ComPtr<ID3D11UnorderedAccessView> output;
+    };
+    std::array<Page, 7> pages;
+    for (Page& page : pages) {
+      const D3D11_TEXTURE2D_DESC desc = {.Width = PAGE, .Height = 4, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {1, 0},
+                                         .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS};
+      Require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, page.texture.GetAddressOf()))
+                  && SUCCEEDED(device->CreateShaderResourceView(page.texture.Get(), nullptr, page.view.GetAddressOf()))
+                  && SUCCEEDED(device->CreateRenderTargetView(page.texture.Get(), nullptr, page.target.GetAddressOf()))
+                  && SUCCEEDED(device->CreateUnorderedAccessView(page.texture.Get(), nullptr, page.output.GetAddressOf())), "a page");
+    }
+    const auto& stray = pages[6];
+    std::array<float, 256> strange = {};
+    strange.fill(3.7f);
+    const auto game_constants = MakeBuffer(sizeof(strange), D3D11_BIND_CONSTANT_BUFFER, strange.data());
+    const auto mirror_camera = MakeBuffer(36 * 16, D3D11_BIND_CONSTANT_BUFFER, strange.data());
+    const auto motion = MakeBuffer(32, D3D11_BIND_STREAM_OUTPUT);
+    const auto motions = MakeBuffer(32 * MOST, D3D11_BIND_VERTEX_BUFFER);
+    Seen seen;
+    // The game's own at the slots that ours take too (b11, b12, t9-t23), as last set by it or, natively, for it.
+    std::array<ID3D11Buffer*, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT> game_buffers = {};
+    std::array<ID3D11ShaderResourceView*, 32> game_views = {};
+    // Each of them must be bound now, or be what is put back for ours that is. Two cases are not made here, as they lose a view of the
+    // game's with every slot read again too: under a null of ours (the ocean's slots without a texture, t16-t23: no vertex shader of the
+    // games with an ocean's row reads t9 or up), and under a view of ours that D3D11 takes off because its table is bound for writing:
+    // by the game (it cannot), or by a frame's first rigid draw (BeginPasts, t14 and t15) with nothing but moving draws since one past
+    // the last frame's end.
+    const auto count_lost = [&] {
+      const auto& kept_bindings = om::internal::state.in_draw;
+      const bool ours = om::internal::bindings_kept.load();
+      for (const auto& [slot, our, game] : {std::tuple{om::internal::CAMERA_SLOT, kept_bindings.our_vs_camera.Get(), kept_bindings.vs_camera.Get()},
+                                            std::tuple{om::internal::MOTION_SLOT, kept_bindings.our_vs_constants.Get(), kept_bindings.vs_constants.Get()}}) {
+        ComPtr<ID3D11Buffer> bound;
+        context->VSGetConstantBuffers(slot, 1, bound.GetAddressOf());
+        seen.lost += ((ours && bound && bound.Get() == our ? game : bound.Get()) != game_buffers[slot] ? 1u : 0u);
+      }
+      for (UINT slot = 0; slot < om::internal::MOTION_VIEWS; ++slot) {
+        ComPtr<ID3D11ShaderResourceView> bound;
+        context->VSGetShaderResources(om::internal::DEFORMED_SRV_SLOT + slot, 1, bound.GetAddressOf());
+        const auto* game = (ours && bound && bound == kept_bindings.our_views[slot] ? kept_bindings.motion_views[slot] : bound).Get();
+        seen.lost += (game != game_views[om::internal::DEFORMED_SRV_SLOT + slot] ? 1u : 0u);
+      }
+    };
+    // The game's calls: made, then told as ReShade tells them.
+    const auto tell = [](Stage stages, Type type, UINT first, UINT count) {
+      const reshade::api::descriptor_table_update update = {.binding = first, .count = count, .type = type};
+      Raise<reshade::addon_event::push_descriptors>(&cmd_list, stages, reshade::api::pipeline_layout{}, 0u, update);
+    };
+    const auto set_buffer = [&](UINT slot, ID3D11Buffer* buffer) {
+      game_buffers[slot] = buffer;
+      context->VSSetConstantBuffers(slot, 1, &buffer);
+      tell(Stage::vertex, Type::constant_buffer, slot, 1);
+    };
+    const auto set_views = [&](UINT slot, const std::vector<ID3D11ShaderResourceView*>& views) {
+      std::ranges::copy(views, game_views.begin() + slot);
+      context->VSSetShaderResources(slot, static_cast<UINT>(views.size()), views.data());
+      tell(Stage::vertex, Type::shader_resource_view, slot, static_cast<UINT>(views.size()));
+    };
+    const auto tell_targets = [](const std::vector<ID3D11RenderTargetView*>& targets) {
+      std::vector<reshade::api::resource_view> handles;
+      for (auto* target : targets) handles.push_back({reinterpret_cast<uint64_t>(target)});
+      Raise<reshade::addon_event::bind_render_targets_and_depth_stencil>(&cmd_list, static_cast<uint32_t>(handles.size()), handles.data(), reshade::api::resource_view{});
+    };
+    // A buffer the add-on's own code sets at b12 without a call of the game's: from then on it stands for the game's.
+    const auto set_natively = [&] {
+      game_buffers[om::internal::MOTION_SLOT] = game_constants.Get();
+      context->VSSetConstantBuffers(om::internal::MOTION_SLOT, 1, game_constants.GetAddressOf());
+    };
+    const auto bind_all = [&](size_t kind, size_t index) {
+      BindGame(hosts[kind], vertices[index].Get(), instances[index].Get(), depth_less.Get());
+      tell(Stage::vertex, Type::constant_buffer, 0, 4);
+      tell_targets({color_views[0].Get(), color_views[1].Get(), color_views[2].Get()});
+    };
+    const auto count_known = [] {
+      const auto known = om::internal::KnownSlots(context.Get());
+      return static_cast<size_t>(std::popcount(known.views) + std::popcount(known.buffers));
+    };
+    size_t index = 0;
+    size_t bound = KINDS;
+    // The next thing, of `kind`: the state of its kind set where another's is bound, its vertices, the add-on's part, the game's draw.
+    const auto draw = [&](size_t kind) {
+      const Host& host = hosts[kind];
+      if (bound != kind) {
+        const std::array<ID3D11Buffer*, 4> constants = {camera_constants.Get(), (kind == WIND ? wind_constants : other_constants).Get(),
+                                                        (kind == UNITS ? animation_constants : other_constants).Get(), other_constants.Get()};
+        context->IASetInputLayout(host.layout.Get());
+        context->VSSetShader(host.game_shader.Get(), nullptr, 0);
+        context->PSSetShader(game_pixel_shader.Get(), nullptr, 0);
+        context->VSSetConstantBuffers(0, 4, constants.data());
+        tell(Stage::vertex, Type::constant_buffer, 0, 4);
+        bound = kind;
+      }
+      const std::array<ID3D11Buffer*, 2> buffers = {vertices[index].Get(), instances[index].Get()};
+      const std::array<UINT, 2> strides = {host.vertex_stride, sizeof(Rows)};
+      constexpr std::array<UINT, 2> OFFSETS = {};
+      context->IASetVertexBuffers(0, 2, buffers.data(), strides.data(), OFFSETS.data());
+      if (!kept) {
+        om::internal::kept_views.store(0);
+        om::internal::kept_buffers.store(0);
+      }
+      seen.known += count_known();
+      seen.wrong += om::internal::WrongKeptSlots(context.Get());
+      Command command = MakeCommand(host, VERTICES, 1, 0, static_cast<UINT>(index));
+      command.callback_data = &rows[kind];
+      bool draw_again = false;
+      const bool drawn = om::internal::DrawObjectMotion(command, &draw_again);
+      ++seen.draws;
+      if (drawn) {
+        ++seen.in_draw;
+        StreamPoints(host.motions_out.Get(), motion.Get(), 1, 0);
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        const D3D11_BOX box = {.left = 0, .top = 0, .front = 0, .right = 32, .bottom = 1, .back = 1};
+        context->CopySubresourceRegion(motions.Get(), 0, static_cast<UINT>(index * 32), 0, 0, motion.Get(), 0, &box);
+      } else {
+        om::internal::RestoreBindings(context.Get());  // OnMovingDraw
+      }
+      count_lost();
+      context->DrawInstanced(VERTICES, 1, 0, 0);
+      ++index;
+    };
+    // The bones a page holds: the identity, moved aside by the frame (the second page further).
+    const auto pack = [&](size_t page, double aside) {
+      om::FlushUnitRecords();
+      om::internal::OnTextureWritten(reinterpret_cast<uint64_t>(pages[page].texture.Get()));
+      std::vector<std::array<float, 4>> texels(size_t{PAGE} * 4);
+      for (size_t texel = 0; texel < texels.size(); ++texel) {
+        texels[texel][texel % 3] = 1.f;
+        texels[texel][3] = (texel % 3 == 0 ? static_cast<float>(aside) : 0.f);
+      }
+      context->UpdateSubresource(pages[page].texture.Get(), 0, nullptr, texels.data(), PAGE * 16, 0);
+    };
+    om::SetActive(true);
+    for (int frame = 0; frame < FRAMES; ++frame) {
+      BeginFrame(Camera(0.05f * static_cast<float>(frame), 1.5f, -20.f), 0.1f);
+      main_camera = camera_constants.Get();
+      constexpr std::array<float, 4> CLEAR = {};
+      for (const auto& view : color_views) context->ClearRenderTargetView(view.Get(), CLEAR.data());
+      context->UpdateSubresource(motions.Get(), 0, nullptr, std::vector<UINT>(MOST * 8).data(), 0, 0);
+      // Every thing walks 0.05 m a frame, its place along the row its own: whichever kind draws it finds its rows.
+      for (size_t thing = 0; thing < MOST; ++thing) {
+        const Rows placed = At(-9.0 + (static_cast<double>(thing % 20) * 0.95) + (0.05 * frame), 0.4 + (1.6 * static_cast<double>(thing / 20)), 0.0);
+        context->UpdateSubresource(instances[thing].Get(), 0, nullptr, placed.data(), 0, 0);
+      }
+      const auto fill = [&](size_t kind, size_t thing) {
+        const Host& host = hosts[kind];
+        std::vector<float> vertex(largest / 4 * VERTICES);
+        for (size_t at = 0; at < vertex.size(); ++at) vertex[at] = 0.3f + (0.1f * static_cast<float>(at % 4));
+        const Rows placed = At(-9.0 + (static_cast<double>(thing % 20) * 0.95) + (0.05 * frame), 0.4 + (1.6 * static_cast<double>(thing / 20)), 0.0);
+        for (size_t of = 0; of < VERTICES; ++of) {
+          const auto value = [&](const std::string& semantic) { return &vertex[((of * host.vertex_stride) + host.vertex_offsets.at(semantic)) / 4]; };
+          value("POSITION0")[0] = (of == 1 ? 0.8f : 0.f) + (kind == DRAPED ? placed[3] : 0.f);
+          value("POSITION0")[1] = (of == 2 ? 1.2f : 0.f) + (kind == DRAPED ? placed[7] : 0.f);
+          value("POSITION0")[3] = 1.f;
+          if (kind == UNITS) {
+            for (size_t at = 0; at < 3; ++at) std::copy_n(placed.begin() + static_cast<std::ptrdiff_t>(at * 4), 4, value("TEXCOORD" + std::to_string(at)));
+            std::fill_n(value("TEXCOORD3"), 4, 0.f);
+          }
+        }
+        context->UpdateSubresource(vertices[thing].Get(), 0, nullptr, vertex.data(), 0, 0);
+      };
+      // The kinds in the order the draws below ask for them.
+      constexpr std::array<size_t, 36> ORDER = {UNITS, UNITS, UNITS, UNITS, RIGID, RIGID, WIND, WIND, UNITS, UNITS, UNITS, UNITS, UNITS, UNITS, UNITS, UNITS, UNITS, UNITS,
+                                                UNITS, UNITS, UNITS, UNITS, DRAPED, DRAPED, UNITS, UNITS, SEA, SEA, UNITS, UNITS, UNITS, UNITS, UNITS, UNITS, UNITS, UNITS};
+      for (size_t thing = 0; thing < ORDER.size(); ++thing) fill(ORDER[thing], thing);
+      for (size_t slot = 0; slot < 4; ++slot) {
+        std::vector<std::array<float, 4>> texels(size_t{PAGE} * 4);
+        for (auto& texel : texels) texel.fill(static_cast<float>(4.0 * std::sin((slot % 2 == 1 ? 1.3 * frame : 0.0) + static_cast<double>(slot))));
+        context->UpdateSubresource(pages[2 + slot].texture.Get(), 0, nullptr, texels.data(), PAGE * 16, 0);
+      }
+      pack(0, 0.02 * frame);
+      pack(1, 0.05 * frame);
+      index = 0;
+      bound = UNITS;
+      bind_all(UNITS, 0);
+      set_views(0, {pages[0].view.Get()});
+      draw(UNITS);
+      draw(UNITS);
+      draw(UNITS);
+      // Another page.
+      set_views(0, {pages[1].view.Get()});
+      draw(UNITS);
+      // Other kinds in the same run.
+      draw(RIGID);
+      draw(RIGID);
+      draw(WIND);
+      draw(WIND);
+      draw(UNITS);
+      // Another view's camera, then the main one's back; then its buffer gone and another made (perhaps at its address).
+      set_buffer(0, mirror_camera.Get());
+      draw(UNITS);
+      set_buffer(0, camera_constants.Get());
+      draw(UNITS);
+      draw(UNITS);
+      const auto* gone = camera_constants.Get();
+      camera_constants.Reset();
+      camera_constants = MakeBuffer(36 * 16, D3D11_BIND_CONSTANT_BUFFER, camera_uploaded.data());
+      seen.reused += (camera_constants.Get() == gone ? 1u : 0u);
+      main_camera = camera_constants.Get();
+      set_buffer(0, camera_constants.Get());
+      draw(UNITS);
+      // Buffers and views of the game's at our slots.
+      set_buffer(om::internal::MOTION_SLOT, game_constants.Get());
+      draw(UNITS);
+      set_buffer(om::internal::CAMERA_SLOT, game_constants.Get());
+      draw(UNITS);
+      set_views(9, {stray.view.Get(), stray.view.Get(), nullptr, stray.view.Get()});
+      draw(UNITS);
+      // The page bound for writing by a compute shader, then as a target: both take it off the inputs, no call sets it back.
+      ID3D11UnorderedAccessView* output = pages[1].output.Get();
+      context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
+      tell(Stage::compute, Type::unordered_access_view, 0, 1);
+      output = nullptr;
+      context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
+      draw(UNITS);
+      set_views(0, {pages[0].view.Get()});
+      draw(UNITS);
+      // Every slot at once.
+      std::vector<ID3D11ShaderResourceView*> many(game_views.begin(), game_views.end());
+      many[om::internal::DEFORMED_SRV_SLOT + 2] = stray.view.Get();
+      set_views(0, many);
+      draw(UNITS);
+      context->OMSetRenderTargets(1, pages[0].target.GetAddressOf(), nullptr);
+      tell_targets({pages[0].target.Get()});
+      bind_all(UNITS, index);
+      draw(UNITS);
+      set_views(0, {pages[1].view.Get()});
+      draw(UNITS);
+      draw(UNITS);
+      // All state gone (ClearState, a command list run without keeping it), the game's set again.
+      context->ClearState();
+      game_buffers = {};
+      game_views = {};
+      tell(Stage::all, Type::shader_resource_view, 0, D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT);
+      tell(Stage::all, Type::constant_buffer, 0, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT);
+      tell(Stage::all, Type::unordered_access_view, 0, D3D11_1_UAV_SLOT_COUNT);
+      tell_targets({});
+      bind_all(DRAPED, index);
+      bound = DRAPED;
+      // The captures between draws of soldiers.
+      draw(DRAPED);
+      draw(DRAPED);
+      set_views(0, {pages[1].view.Get()});
+      draw(UNITS);
+      draw(UNITS);
+      set_views(0, {pages[2].view.Get(), pages[3].view.Get(), pages[4].view.Get(), pages[5].view.Get()});
+      draw(SEA);
+      draw(SEA);
+      set_views(0, {pages[1].view.Get()});
+      draw(UNITS);
+      // The bones packed again into the page still bound.
+      pack(1, 0.1 + (0.05 * frame));
+      draw(UNITS);
+      {
+        // Another add-on's effects drawn here: ReShade sets the state back after them, no call of it told, the buffers without offsets.
+        std::array<ID3D11Buffer*, D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT> buffers = {};
+        context->VSGetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
+        Raise<reshade::addon_event::reshade_finish_effects>(static_cast<reshade::api::effect_runtime*>(nullptr), &cmd_list, reshade::api::resource_view{},
+                                                            reshade::api::resource_view{});
+        context->VSSetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
+        for (auto* buffer : buffers) {
+          if (buffer != nullptr) buffer->Release();
+        }
+      }
+      draw(UNITS);
+      // A table of ours still bound for writing while it is set (refused), let go without a call of the game's.
+      output = om::internal::state.objects.placement_uavs[om::internal::state.objects.placement_index ^ 1].Get();
+      context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
+      tell(Stage::compute, Type::unordered_access_view, 0, 1);
+      draw(UNITS);
+      output = nullptr;
+      context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
+      draw(UNITS);
+      // A draw that is not a moving one: the game's bindings back, a buffer of the add-on's own set without a call of the game's.
+      om::internal::RestoreBindings(context.Get());
+      count_lost();
+      set_natively();
+      draw(UNITS);
+      if (kept && frame + 1 == FRAMES) {
+        // The game's device lost its place to another: nothing is known of that one's context.
+        ComPtr<ID3D11Device> other_device;
+        ComPtr<ID3D11DeviceContext> other_context;
+        Require(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, other_device.GetAddressOf(), nullptr,
+                                            other_context.GetAddressOf())), "another device");
+        const auto known = om::internal::KnownSlots(other_context.Get());
+        seen.wrong += static_cast<size_t>(std::popcount(known.views) + std::popcount(known.buffers));
+      }
+      EndFrame();
+      // A moving draw after the frame's end, still bound at the present, where the add-on sets a buffer without a call of the game's.
+      draw(UNITS);
+      om::SetActive(true);
+      seen.wrong += count_known();  // none is known past it (the views' part: the next frame's targets, bound first, would hide it)
+      set_natively();
+      Require(index <= ORDER.size(), "more draws than things");
+      seen.motions.push_back(ReadBuffer(motions.Get(), 32 * MOST));
+      const auto& objects = om::internal::state.objects;
+      const std::vector<uint8_t> drawn_depth = ReadTexture(objects.drawn_depth.Get(), 4);
+      for (size_t at = 0; at < drawn_depth.size(); at += 4) {
+        uint32_t depth = 0;
+        std::memcpy(&depth, &drawn_depth[at], 4);
+        seen.written += (depth != 0 ? 1u : 0u);
+      }
+      seen.targets.push_back({Digest(ReadTexture(objects.drawn_motion.Get(), 8)), Digest(drawn_depth), Digest(ReadTexture(colors[0].Get(), 16)),
+                              Digest(ReadTexture(colors[1].Get(), 16)), Digest(ReadTexture(colors[2].Get(), 16)), Digest(ReadTexture(depth_texture.Get(), 4))});
+    }
+    om::internal::RestoreBindings(context.Get());
+    count_lost();
+    om::SetActive(false);
+    om::Uninstall();
+    for (const auto& [event, still] : listeners) {
+      constexpr std::array EVENTS = {reshade::addon_event::bind_render_targets_and_depth_stencil, reshade::addon_event::push_descriptors,
+                                     reshade::addon_event::reshade_finish_effects};
+      Require(still.empty() || std::ranges::find(EVENTS, event) == EVENTS.end(), "Uninstall leaves no listener");
+    }
+    return seen;
+  };
+  const Seen again = run(false);
+  const Seen kept = run(true);
+  size_t draws_differ = 0;
+  size_t targets_differ = 0;
+  for (size_t frame = 0; frame < kept.motions.size(); ++frame) {
+    for (size_t at = 0; at < kept.motions[frame].size(); at += 32) draws_differ += (std::memcmp(&kept.motions[frame][at], &again.motions[frame][at], 32) != 0 ? 1u : 0u);
+    for (size_t target = 0; target < kept.targets[frame].size(); ++target) targets_differ += (kept.targets[frame][target] != again.targets[frame][target] ? 1u : 0u);
+  }
+  uint64_t digest = 0;
+  for (const auto& frame : again.targets) {
+    for (const uint64_t target : frame) digest = (digest ^ target) * 0x100000001B3ull;
+  }
+  const bool good = draws_differ == 0 && targets_differ == 0 && kept.wrong == 0 && kept.lost == 0 && again.lost == 0 && kept.reused == 0 && again.known == 0;
+  const bool drawn = kept.draws == again.draws && kept.in_draw == again.in_draw && kept.written > 100000 && kept.known > kept.draws * 4;
+  Check(control_header.empty() ? good && drawn : !good,
+        control_header.empty() ? "T-KEPT the slots kept known: every draw as with each slot read again" : "CONTROL T-KEPT " + control_header + " must fail",
+        std::format("{} draws ({} in the draw) in {} frames, {} pixels with a motion of their own; {} slots taken as known, {} of them wrong; the game's own lost {} "
+                    "(every slot read again: {}); differ: {} draws' motions, {} of {} targets; every slot read again: digest 0x{:016X}",
+                    kept.draws, kept.in_draw, FRAMES, kept.written, kept.known, kept.wrong, kept.lost, again.lost, draws_differ, targets_differ,
+                    kept.targets.size() * 6, digest));
+}
+
+// T-BIND (R-2397): a soldier's draw also binds a geometry shader and its first record at b10 (soldier_motion.hpp). Before every draw both are
+// asked for: a soldier's own, else the game's. A draw behind a wrong geometry shader is counted and NEVER sent, nor any after it. The geometry shader here is a
+// harmless stand-in, the ordinary one that hands its triangle on: picture and motion must be those without it.
+static void TestSoldierBindings() {
+  enum Kind : size_t { UNITS, RIGID, WIND, DRAPED, SEA, KINDS };
+  constexpr std::array<const Row*, KINDS> ROWS = {&SOLDIER, &RIGID_SM3, &LEAF, &CLOTH, &OCEAN};
+  constexpr UINT VERTICES = 3;
+  constexpr UINT PAGE = 256;
+  constexpr int FRAMES = 4;
+  std::vector<Host> hosts;
+  for (const Row* row : ROWS) hosts.push_back(MakeHost(*row, true, true));
+  // The triangle handed on with every output of the in-draw vertex shader (motion too, past the registers dxbc::FastGeometryShader leaves free).
+  const auto signature = [](const std::vector<uint8_t>& code, const char (&tag)[5]) {
+    std::vector<std::tuple<std::string, uint32_t, uint32_t, uint32_t, uint8_t>> elements;
+    twattila::dxbc::SignatureElement unused;
+    twattila::dxbc::FindSignatureElement(code, twattila::dxbc::Read(code), tag, [&](const twattila::dxbc::SignatureElement& element, uint32_t reg) {
+      elements.emplace_back(std::string(element.name), element.index, element.component_type, reg, element.mask);
+      return false;
+    }, &unused);
+    return elements;
+  };
+  const auto outputs = signature(hosts[UNITS].draw_code, "OSGN");
+  std::string text = "struct Vertex {\n";
+  for (size_t at = 0; at < outputs.size(); ++at) {
+    const auto& [name, index, type, reg, mask] = outputs[at];
+    text += std::format("  {}{} v{} : {}{};\n", (type == 1 ? "uint" : (type == 2 ? "int" : "float")), std::popcount(mask), at, name, index);
+  }
+  text += "};\n[maxvertexcount(3)] void main(triangle Vertex corners[3], inout TriangleStream<Vertex> stream) {\n"
+          "  for (uint c = 0; c < 3; ++c) stream.Append(corners[c]);\n}\n";
+  const auto stand_in_code = CompileText(text, "stand_in", "gs_4_0");
+  Require(!outputs.empty() && signature(stand_in_code, "ISGN") == outputs, "the stand-in geometry shader takes what the vertex shader gives");
+  ComPtr<ID3D11GeometryShader> stand_in;
+  Require(SUCCEEDED(device->CreateGeometryShader(stand_in_code.data(), stand_in_code.size(), nullptr, stand_in.GetAddressOf())), "the stand-in geometry shader");
+  ComPtr<ID3D11DeviceContext1> context1;
+  Require(SUCCEEDED(context.As(&context1)), "D3D11.1");
+  std::vector<uint32_t> first_records(64 * 4);
+  for (size_t slot = 0; slot < 4; ++slot) first_records[slot * 64] = static_cast<uint32_t>(slot * 64);
+  const auto records = MakeBuffer(static_cast<UINT>(first_records.size() * 4), D3D11_BIND_CONSTANT_BUFFER, first_records.data());
+  const std::vector<float> strange(64, 3.7f);
+  const auto game_record = MakeBuffer(256, D3D11_BIND_CONSTANT_BUFFER, strange.data());
+  const auto mirror_camera = MakeBuffer(36 * 16, D3D11_BIND_CONSTANT_BUFFER);
+  struct Seen {
+    std::vector<uint64_t> targets;
+    size_t draws = 0;
+    size_t soldiers = 0;  // in the draw, with our two bindings
+    size_t wrong = 0;     // draws with another geometry shader or record than their own
+    size_t unsent = 0;
+    size_t left = 0;  // after RestoreBindings: not the game's
+    size_t kept_wrong = 0;
+  };
+  // `numbered`: the soldiers' draws bind the stand-in and their records; else as every other game's.
+  const auto run = [&](bool numbered) {
+    std::vector<om::MotionShader> rows;
+    for (size_t kind = KINDS; kind-- > 0;) {
+      Start(&hosts[kind], *ROWS[kind]);
+      rows.insert(rows.begin(), hosts[kind].rows[0]);
+    }
+    om::Shaders shaders = om::internal::state.shaders;
+    shaders.shaders = rows;
+    shaders.unit_records_compute_shader = hosts[UNITS].unit_records_code;
+    shaders.capture_pixel_shader = hosts[DRAPED].capture_code;
+    om::Install(shaders, [](ID3D11Buffer* camera, om::View* view) { return camera == main_camera && MakeView(camera, view); });
+    frame_number = 1000;
+    camera_now = Camera(-0.05f, 1.5f, -20.f);
+    time_now = 1.f;
+    Seen seen;
+    std::array<ComPtr<ID3D11Texture2D>, 4> textures;
+    std::array<ComPtr<ID3D11ShaderResourceView>, 4> views;
+    for (size_t slot = 0; slot < textures.size(); ++slot) {
+      const D3D11_TEXTURE2D_DESC desc = {.Width = PAGE, .Height = 4, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                         .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+      Require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, textures[slot].GetAddressOf()))
+                  && SUCCEEDED(device->CreateShaderResourceView(textures[slot].Get(), nullptr, views[slot].GetAddressOf())), "a page");
+      std::vector<std::array<float, 4>> texels(size_t{PAGE} * 4);
+      for (size_t texel = 0; texel < texels.size(); ++texel) texels[texel][texel % 3] = 1.f;
+      context->UpdateSubresource(textures[slot].Get(), 0, nullptr, texels.data(), PAGE * 16, 0);
+    }
+    om::SetActive(true);
+    for (int frame = 0; frame < FRAMES; ++frame) {
+      BeginFrame(Camera(0.05f * static_cast<float>(frame), 1.5f, -20.f), 0.1f);
+      main_camera = camera_constants.Get();
+      for (const auto& view : color_views) context->ClearRenderTargetView(view.Get(), std::array<float, 4>{}.data());
+      context->VSSetConstantBuffers(om::internal::RECORD_SLOT, 1, game_record.GetAddressOf());
+      size_t thing = 0;
+      // Whether what is bound is `geometry_shader` and `record` from `first` on.
+      const auto right = [&](ID3D11GeometryShader* geometry_shader, ID3D11Buffer* record, UINT first) {
+        ComPtr<ID3D11GeometryShader> bound;
+        context->GSGetShader(bound.GetAddressOf(), nullptr, nullptr);
+        ComPtr<ID3D11Buffer> buffer;
+        UINT at = 0;
+        UINT count = 0;
+        context1->VSGetConstantBuffers1(om::internal::RECORD_SLOT, 1, buffer.GetAddressOf(), &at, &count);
+        return std::pair{bound.Get() == geometry_shader, buffer.Get() == record && at == first};
+      };
+      // `form`: the soldier's triangles numbered by the stand-in, else by the vertex number (no geometry shader).
+      const auto draw = [&](size_t kind, bool form = false, UINT slot = 0, bool portrait = false) {
+        if (seen.unsent != 0) return;  // nothing more behind a wrong geometry shader, the add-on's own point draws neither
+        const Host& host = hosts[kind];
+        std::vector<float> vertex(host.vertex_stride / 4 * VERTICES);
+        for (size_t at = 0; at < vertex.size(); ++at) vertex[at] = 0.3f + (0.1f * static_cast<float>(at % 4));
+        const Rows placed = At(-9.0 + (static_cast<double>(thing % 20) * 0.95) + (0.05 * frame), 0.4 + (1.6 * static_cast<double>(thing / 20)), 0.0);
+        for (size_t of = 0; of < VERTICES; ++of) {
+          const auto value = [&](const std::string& semantic) { return &vertex[((of * host.vertex_stride) + host.vertex_offsets.at(semantic)) / 4]; };
+          value("POSITION0")[0] = (of == 1 ? 0.8f : 0.f) + (kind == DRAPED ? placed[3] : 0.f);
+          value("POSITION0")[1] = (of == 2 ? 1.2f : 0.f) + (kind == DRAPED ? placed[7] : 0.f);
+          value("POSITION0")[3] = 1.f;
+          if (kind == UNITS) {
+            for (size_t at = 0; at < 3; ++at) std::copy_n(placed.begin() + static_cast<std::ptrdiff_t>(at * 4), 4, value("TEXCOORD" + std::to_string(at)));
+            std::fill_n(value("TEXCOORD3"), 4, 0.f);
+          }
+        }
+        ++thing;
+        const auto vertices = MakeBuffer(static_cast<UINT>(vertex.size() * 4), D3D11_BIND_VERTEX_BUFFER, vertex.data());
+        const auto instances = MakeBuffer(sizeof(Rows), D3D11_BIND_VERTEX_BUFFER, &placed);
+        const std::array<ID3D11Buffer*, 4> constants = {(portrait ? mirror_camera : camera_constants).Get(), (kind == WIND ? wind_constants : other_constants).Get(),
+                                                        (kind == UNITS ? animation_constants : other_constants).Get(), other_constants.Get()};
+        const std::array<ID3D11Buffer*, 2> buffers = {vertices.Get(), instances.Get()};
+        const std::array<UINT, 2> strides = {host.vertex_stride, sizeof(Rows)};
+        constexpr std::array<UINT, 2> OFFSETS = {};
+        std::array<ID3D11ShaderResourceView*, 4> pages = {};
+        std::ranges::transform(views, pages.begin(), [](const auto& view) { return view.Get(); });
+        context->IASetInputLayout(host.layout.Get());
+        context->IASetVertexBuffers(0, 2, buffers.data(), strides.data(), OFFSETS.data());
+        context->VSSetShader(host.game_shader.Get(), nullptr, 0);
+        context->PSSetShader(game_pixel_shader.Get(), nullptr, 0);
+        context->VSSetConstantBuffers(0, 4, constants.data());
+        context->VSSetShaderResources(0, 4, pages.data());
+        const reshade::api::descriptor_table_update set_buffers = {.binding = 0, .count = 4, .type = reshade::api::descriptor_type::constant_buffer};
+        const reshade::api::descriptor_table_update set_pages = {.binding = 0, .count = 4, .type = reshade::api::descriptor_type::shader_resource_view};
+        Raise<reshade::addon_event::push_descriptors>(&cmd_list, reshade::api::shader_stage::vertex, reshade::api::pipeline_layout{}, 0u, set_buffers);
+        Raise<reshade::addon_event::push_descriptors>(&cmd_list, reshade::api::shader_stage::vertex, reshade::api::pipeline_layout{}, 0u, set_pages);
+        om::internal::state.soldier = {};
+        if (numbered) {
+          om::internal::state.soldier = {.geometry_shader = (form ? stand_in : nullptr), .record = records, .first = slot * 16, .count = 16};
+        }
+        seen.kept_wrong += om::internal::WrongKeptSlots(context.Get());
+        Command command = MakeCommand(host, VERTICES, 1, 0, static_cast<UINT>(thing));
+        command.callback_data = &rows[kind];
+        bool draw_again = false;
+        const bool drawn = om::internal::DrawObjectMotion(command, &draw_again);
+        if (!drawn) om::internal::RestoreBindings(context.Get());  // OnMovingDraw
+        const bool ours = drawn && numbered && kind == UNITS;
+        const auto [geometry_right, record_right] =
+            right((ours && form ? stand_in.Get() : nullptr), (ours ? records : game_record).Get(), (ours ? slot * 16 : 0u));
+        ++seen.draws;
+        seen.soldiers += (ours ? 1u : 0u);
+        seen.wrong += (geometry_right && record_right ? 0u : 1u);
+        if (!geometry_right) {
+          ++seen.unsent;
+          context->GSSetShader(nullptr, nullptr, 0);
+          return;
+        }
+        context->DrawInstanced(VERTICES, 1, 0, 0);
+      };
+      const auto any_draw = [&] {  // OnAnyDraw, before a draw that is not a moving one
+        om::internal::RestoreBindings(context.Get());
+        const auto [geometry_right, record_right] = right(nullptr, game_record.Get(), 0);
+        seen.left += (geometry_right && record_right ? 0u : 1u);
+        if (!geometry_right) context->GSSetShader(nullptr, nullptr, 0);
+      };
+      BindGame(hosts[UNITS], nullptr, nullptr, depth_less.Get());
+      draw(UNITS, true, 0);
+      draw(UNITS, true, 1);
+      draw(RIGID);
+      draw(UNITS, true, 2);
+      draw(DRAPED);
+      draw(UNITS, true, 3);
+      draw(SEA);
+      draw(UNITS, true, 0);
+      draw(WIND);
+      draw(UNITS, false, 1);
+      draw(UNITS, true, 2);
+      draw(UNITS, false, 3);
+      draw(UNITS, false, 3);
+      draw(UNITS, true, 1);
+      draw(UNITS, true, 1, true);  // a portrait's view: no motion there, the game's own draw
+      draw(UNITS, true, 2);
+      any_draw();
+      draw(UNITS, true, 3);
+      // The game's own at b10, told.
+      context->VSSetConstantBuffers(om::internal::RECORD_SLOT, 1, game_record.GetAddressOf());
+      const reshade::api::descriptor_table_update record_set = {.binding = om::internal::RECORD_SLOT, .count = 1, .type = reshade::api::descriptor_type::constant_buffer};
+      Raise<reshade::addon_event::push_descriptors>(&cmd_list, reshade::api::shader_stage::vertex, reshade::api::pipeline_layout{}, 0u, record_set);
+      draw(UNITS, true, 3);
+      any_draw();
+      EndFrame();
+      const auto& objects = om::internal::state.objects;
+      seen.targets.push_back(Digest(ReadTexture(objects.drawn_motion.Get(), 8)));
+      seen.targets.push_back(Digest(ReadTexture(objects.drawn_depth.Get(), 4)));
+      for (const auto& color : colors) seen.targets.push_back(Digest(ReadTexture(color.Get(), 16)));
+      seen.targets.push_back(Digest(ReadTexture(depth_texture.Get(), 4)));
+    }
+    om::SetActive(false);
+    om::Uninstall();
+    om::internal::state.soldier = {};
+    return seen;
+  };
+  const Seen plain = run(false);
+  const Seen numbered = run(true);
+  size_t differ = 0;
+  for (size_t target = 0; target < plain.targets.size(); ++target) differ += (plain.targets[target] != numbered.targets[target] ? 1u : 0u);
+  const bool good = numbered.wrong == 0 && numbered.unsent == 0 && numbered.left == 0 && numbered.kept_wrong == 0 && differ == 0;
+  const bool drawn = plain.wrong == 0 && plain.left == 0 && numbered.soldiers == size_t{FRAMES} * 13;
+  Check(control_header.empty() ? good && drawn : !good,
+        control_header.empty() ? "T-BIND a soldier's geometry shader and record, every other draw the game's" : "CONTROL T-BIND " + control_header + " must fail",
+        std::format("{} draws, {} of soldiers with ours; {} with a wrong binding ({} not sent), {} left bound for the game's draws, {} kept slots wrong; {} of {} targets "
+                    "differ from those without",
+                    numbered.draws, numbered.soldiers, numbered.wrong, numbered.unsent, numbered.left, numbered.kept_wrong, differ, plain.targets.size()));
+}
+
+// CPU (R-2372 M1; part "cpu", only when named, no bar here): DrawObjectMotion's CPU time a frame over the 12-20 stress replay's
+// moving draws (its census, 1175 a frame): 848 of soldiers, 105 of rigid objects, 222 without a table, in 3 runs; the game's
+// shaders set again before 494 of them, 5 other animation pages, 529 with other constants, the soldiers' records of the first
+// ~310 draws. `rebound`: the game sets b0 again before every draw too (the engine skips a slot that holds the object already:
+// texture_lod_bias.hpp; not seen for b0). Then OnPushDescriptors' time an event over a mix of the game's.
+static void TestCpu() {
+  enum Kind : size_t { UNITS, RIGID, WIND, KINDS };
+  constexpr std::array<const Row*, KINDS> ROWS = {&SOLDIER, &RIGID_SM3, &LEAF};
+  constexpr int WARM = 10;
+  constexpr int FRAMES = 60;
+  constexpr UINT SOLDIERS = 210;  // a draw's
+  std::vector<Host> hosts;
+  for (const Row* row : ROWS) hosts.push_back(MakeHost(*row, true, true));
+  std::vector<om::MotionShader> rows;
+  auto& signatures = om::internal::pixel_shaders.draw_signatures;
+  std::remove_reference_t<decltype(signatures)> all;
+  for (size_t kind = KINDS; kind-- > 0;) {
+    Start(&hosts[kind], *ROWS[kind]);
+    rows.insert(rows.begin(), hosts[kind].rows[0]);
+    all.insert(all.begin(), signatures[0]);
+  }
+  signatures = all;
+  om::internal::state.shaders.shaders = rows;
+  om::internal::state.shaders.unit_records_compute_shader = hosts[UNITS].unit_records_code;
+  const std::vector<float> nothing(4096, 0.f);
+  const auto vertices = MakeBuffer(16384, D3D11_BIND_VERTEX_BUFFER, nothing.data());
+  const std::vector<Rows> places(SOLDIERS, At(0.0, 0.0, 10.0));
+  const auto instances = MakeBuffer(static_cast<UINT>(places.size() * sizeof(Rows)), D3D11_BIND_VERTEX_BUFFER, places.data());
+  const auto indices = MakeBuffer(4096, D3D11_BIND_INDEX_BUFFER);
+  std::array<ComPtr<ID3D11Texture2D>, 2> pages;
+  std::array<ComPtr<ID3D11ShaderResourceView>, 2> page_views;
+  for (size_t page = 0; page < pages.size(); ++page) {
+    constexpr D3D11_TEXTURE2D_DESC DESC = {.Width = 256, .Height = 4, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .SampleDesc = {1, 0},
+                                           .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+    Require(SUCCEEDED(device->CreateTexture2D(&DESC, nullptr, pages[page].GetAddressOf()))
+                && SUCCEEDED(device->CreateShaderResourceView(pages[page].Get(), nullptr, page_views[page].GetAddressOf())), "a page");
+  }
+  std::vector<size_t> order(105, RIGID);
+  order.insert(order.end(), 58, WIND);
+  order.insert(order.end(), 848, UNITS);
+  order.insert(order.end(), 164, WIND);
+  using Stage = reshade::api::shader_stage;
+  using Type = reshade::api::descriptor_type;
+  const auto tell = [](Stage stages, Type type, UINT first, UINT count) {
+    om::internal::OnPushDescriptors(&cmd_list, stages, {}, 0, {.binding = first, .count = count, .type = type});
+  };
+  const double ticks = tw_test::StartCpuClock();
+  std::string told;
+  for (const bool rebound : {false, true}) {
+    std::vector<double> times;
+    for (int frame = 0; frame < WARM + FRAMES; ++frame) {
+      BeginFrame(NearCamera(frame), FRAME);
+      uint64_t spent = 0;
+      size_t bound = KINDS;
+      size_t page = 0;
+      for (size_t index = 0; index < order.size(); ++index) {
+        const size_t kind = order[index];
+        const Host& host = hosts[kind];
+        if (index == 0 || index == 163 || index == 1011) {
+          om::internal::RestoreBindings(context.Get());  // another draw of the game's between the runs
+          BindGame(host, vertices.Get(), instances.Get(), depth_less.Get());
+          context->IASetIndexBuffer(indices.Get(), DXGI_FORMAT_R16_UINT, 0);
+          context->VSSetShaderResources(0, 1, page_views[page].GetAddressOf());
+          om::internal::OnBindRenderTargets(&cmd_list, 0, nullptr, {0});
+          tell(Stage::vertex, Type::constant_buffer, 0, 4);
+          tell(Stage::vertex, Type::shader_resource_view, 0, 1);
+        } else if (bound != kind || (index * 494 / order.size()) != ((index + 1) * 494 / order.size())) {
+          context->IASetInputLayout(host.layout.Get());
+          context->VSSetShader(host.game_shader.Get(), nullptr, 0);
+          context->PSSetShader(game_pixel_shader.Get(), nullptr, 0);
+        }
+        bound = kind;
+        if (kind == UNITS && index % 170 == 169) {
+          page ^= 1;
+          context->VSSetShaderResources(0, 1, page_views[page].GetAddressOf());
+          tell(Stage::vertex, Type::shader_resource_view, 0, 1);
+        }
+        if (rebound) {
+          context->VSSetConstantBuffers(0, 1, camera_constants.GetAddressOf());
+          tell(Stage::vertex, Type::constant_buffer, 0, 1);
+        }
+        Command command = MakeCommand(host, 3, (kind == UNITS ? SOLDIERS : 1u), 0, static_cast<UINT>(index * 529 / order.size()));
+        command.callback_data = &rows[kind];
+        bool draw_again = false;
+        const uint64_t start = __rdtsc();
+        const bool drawn = om::internal::DrawObjectMotion(command, &draw_again);
+        spent += __rdtsc() - start;
+        Require(drawn, "a moving draw");
+        context->DrawInstanced(3, 1, 0, 0);
+      }
+      EndFrame();
+      if (frame >= WARM) times.push_back(static_cast<double>(spent) / ticks);
+    }
+    const auto found = tw_test::Times(times);
+    told += std::format("{}{} draws a frame{}: DrawObjectMotion {:.4f} ms a frame median, {:.4f} least of {}", (told.empty() ? "" : "; "), order.size(),
+                        (rebound ? ", b0 set again before each" : ""), found.median, found.least, times.size());
+  }
+  // A kept run's bits up, the game's events: pixel views and buffers, vertex buffers at b1-b3, samplers.
+  om::internal::kept_views.store(0x00FFFE01u);
+  om::internal::kept_buffers.store(0x1801u);
+  constexpr std::array<std::tuple<Stage, Type, UINT, UINT>, 8> EVENTS = {{{Stage::pixel, Type::shader_resource_view, 0, 4}, {Stage::vertex, Type::constant_buffer, 1, 1},
+                                                                         {Stage::pixel, Type::constant_buffer, 2, 1}, {Stage::pixel, Type::sampler, 0, 1},
+                                                                         {Stage::pixel, Type::shader_resource_view, 5, 1}, {Stage::vertex, Type::constant_buffer, 3, 1},
+                                                                         {Stage::pixel, Type::shader_resource_view, 1, 1}, {Stage::vertex, Type::shader_resource_view, 4, 1}}};
+  std::array<reshade::api::descriptor_table_update, 8> updates = {};
+  for (size_t event = 0; event < EVENTS.size(); ++event) {
+    updates[event] = {.binding = std::get<2>(EVENTS[event]), .count = std::get<3>(EVENTS[event]), .type = std::get<1>(EVENTS[event])};
+  }
+  // Through a pointer read anew, as ReShade calls it.
+  const auto measure = [&](void (*listener)(reshade::api::command_list*, Stage, reshade::api::pipeline_layout, uint32_t, const reshade::api::descriptor_table_update&)) {
+    void (*volatile called)(reshade::api::command_list*, Stage, reshade::api::pipeline_layout, uint32_t, const reshade::api::descriptor_table_update&) = listener;
+    std::vector<double> events;
+    for (int repeat = 0; repeat < 400; ++repeat) {
+      const uint64_t start = __rdtsc();
+      for (size_t event = 0; event < 8000; ++event) called(&cmd_list, std::get<0>(EVENTS[event % 8]), {}, 0, updates[event % 8]);
+      events.push_back(static_cast<double>(__rdtsc() - start) / ticks * 1e6 / 8000);
+    }
+    return tw_test::Times(events);
+  };
+  const auto listener = measure(&om::internal::OnPushDescriptors);
+  const auto empty = measure([](reshade::api::command_list*, Stage, reshade::api::pipeline_layout, uint32_t, const reshade::api::descriptor_table_update&) {});
+  om::internal::kept_views.store(0);
+  om::internal::kept_buffers.store(0);
+  Check(true, "CPU (not a gate)",
+        std::format("{}; a push_descriptors event {:.2f} ns median, {:.2f} least (an empty listener {:.2f})", told, listener.median, listener.least, empty.median));
+}
+
+// ------------------------------------------------------------------------------------------- a solid draw's own surface
+
+// A 4 x 4 matrix's inverse (rows; Gauss-Jordan in double).
+static Matrix Inverse(const Matrix& matrix) {
+  std::array<std::array<double, 8>, 4> rows = {};
+  for (size_t row = 0; row < 4; ++row) {
+    for (size_t column = 0; column < 4; ++column) rows[row][column] = matrix[(row * 4) + column];
+    rows[row][row + 4] = 1.0;
+  }
+  for (size_t pivot = 0; pivot < 4; ++pivot) {
+    const auto best = std::max_element(rows.begin() + static_cast<std::ptrdiff_t>(pivot), rows.end(),
+                                       [&](const auto& a, const auto& b) { return std::abs(a[pivot]) < std::abs(b[pivot]); });
+    std::swap(rows[pivot], *best);
+    const double scale = rows[pivot][pivot];
+    for (double& value : rows[pivot]) value /= scale;
+    for (size_t row = 0; row < 4; ++row) {
+      if (row == pivot) continue;
+      const double factor = rows[row][pivot];
+      for (size_t column = 0; column < 8; ++column) rows[row][column] -= factor * rows[pivot][column];
+    }
+  }
+  Matrix inverse = {};
+  for (size_t row = 0; row < 4; ++row) {
+    for (size_t column = 0; column < 4; ++column) inverse[(row * 4) + column] = static_cast<float>(rows[row][column + 4]);
+  }
+  return inverse;
+}
+
+// T-SURFACE  surface_export.hpp through object_motion.hpp and aa_rr_surface_guides, with the game's own 0xDF98CBDF (ropes and
+//            nets) after its own vertex shader 0x347F3DD9. Bars, written before the first run:
+//            L1  the game's target, the motion and its depth: 0 bytes changed by the surface's targets;
+//                normal, gloss, albedo, reflectance, specular colour and depth within 1 step of their format of the shader's
+//                own (its decompiled first half, compiled again), at the same pixels, none left from the frame before.
+//            L2  the four guides within 1 step (their formats'; the normal 1e-3) of the terms in double from that surface
+//                where the draw is the final surface, 0 bytes changed elsewhere (nothing drawn, or something nearer).
+//            L7  switched off: no texture. Also none bound for the next moving draw, nor for a draw that blends.
+static void TestSurface() {
+  namespace se = twattila::surface_export;
+  const int failures_before = failures;
+  const std::string folder = rope_folder + "\\0xDF98CBDF.ps_5_0.";
+  auto rope_code = Load(folder + "cso");
+  std::ifstream source(folder + "hlsl", std::ios::binary);
+  std::string truth_text{std::istreambuf_iterator<char>(source), std::istreambuf_iterator<char>()};
+  Require(!rope_code.empty() && !truth_text.empty(), "0xDF98CBDF.ps_5_0.cso and its decompiled .hlsl (run.ps1 -Rope)");
+  // Its material alone: cut before its first line of lighting.
+  const size_t lit = truth_text.find("r4.xyz = -camera_position.xyz + v1.xyz;");
+  const std::string one_target = "out float4 o0 : SV_Target0";
+  const size_t target_at = truth_text.find(one_target);
+  Require(lit != std::string::npos && target_at != std::string::npos, "the decompiled shader's form");
+  truth_text = truth_text.substr(0, lit)
+               + "  o1 = float4(asfloat(r3.xyz), asfloat(r0.x)); o2 = float4(asfloat(r1.xyz), asfloat(r0.y));\n"
+                 "  o3 = float4(r2.xyz, 1.f); o4 = v0.z;\n}\n";
+  truth_text.replace(target_at, one_target.size(),
+                     "out float4 o0 : SV_Target4, out float4 o1 : SV_Target0, out float4 o2 : SV_Target1, out float4 o3 : SV_Target2, "
+                     "out float o4 : SV_Target3");
+  const auto truth_code = CompileText(truth_text, "the shader's material", "ps_5_0");
+  ComPtr<ID3D11PixelShader> truth_shader;
+  ComPtr<ID3D11PixelShader> rope_shader;
+  Require(SUCCEEDED(device->CreatePixelShader(truth_code.data(), truth_code.size(), nullptr, truth_shader.GetAddressOf()))
+              && SUCCEEDED(device->CreatePixelShader(rope_code.data(), rope_code.size(), nullptr, rope_shader.GetAddressOf())), "its shaders");
+  const auto surface_code = se::AddTargets(rope_code);
+  Check(!surface_code.empty() && se::AddTargets(game_pixel_code).empty(), "T-SURFACE one of its shaders, and no other");
+
+  Host host = MakeHost(RIGID_SM3, true, true);
+  std::mt19937 random(5);
+  const auto between = [&](float least, float most) { return std::uniform_real_distribution<float>(least, most)(random); };
+  std::vector<float> vertex(size_t{host.vertex_stride} / 4 * 3);
+  std::ranges::generate(vertex, [&] { return between(0.1f, 0.9f); });
+  constexpr std::array<std::array<float, 4>, 3> PLACES = {{{-9.f, -6.f, 0.f, 1.f}, {9.f, -6.f, 1.f, 1.f}, {0.f, 9.f, 2.f, 1.f}}};
+  const size_t place_at = host.vertex_offsets.at("POSITION0") / 4;
+  for (size_t index = 0; index < 3; ++index) {
+    std::ranges::copy(PLACES[index], vertex.begin() + static_cast<std::ptrdiff_t>((index * host.vertex_stride / 4) + place_at));
+  }
+  const auto vertices = MakeBuffer(static_cast<UINT>(vertex.size() * 4), D3D11_BIND_VERTEX_BUFFER, vertex.data());
+  const std::array<Rows, 3> placed = {At(0.0, 1.0, 5.0, 0.3), At(2.0, 1.0, 5.0, 0.3), At(-4.0, 1.0, -8.0)};
+  const auto instances = MakeBuffer(sizeof(placed), D3D11_BIND_VERTEX_BUFFER, placed.data());
+  // Its textures (noise; half of the colour's alpha under its cut-out), samplers and constants.
+  std::array<ComPtr<ID3D11ShaderResourceView>, 9> views;
+  for (size_t slot = 0; slot < views.size(); ++slot) {
+    const bool cube = slot >= 7;
+    constexpr UINT SIDE = 64;
+    std::vector<uint32_t> noise(size_t{SIDE} * SIDE * 6);
+    std::ranges::generate(noise, random);
+    std::array<D3D11_SUBRESOURCE_DATA, 6> faces = {};
+    for (size_t face = 0; face < faces.size(); ++face) faces[face] = {.pSysMem = &noise[face * SIDE * SIDE], .SysMemPitch = SIDE * 4};
+    const D3D11_TEXTURE2D_DESC desc = {.Width = SIDE, .Height = SIDE, .MipLevels = 1, .ArraySize = (cube ? 6u : 1u),
+                                       .Format = (slot < 2 ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM), .SampleDesc = {1, 0},
+                                       .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE,
+                                       .MiscFlags = (cube ? UINT{D3D11_RESOURCE_MISC_TEXTURECUBE} : 0u)};
+    ComPtr<ID3D11Texture2D> texture;
+    Require(SUCCEEDED(device->CreateTexture2D(&desc, faces.data(), texture.GetAddressOf()))
+                && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, views[slot].GetAddressOf())), "a texture of the draw");
+  }
+  const D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR, .AddressU = D3D11_TEXTURE_ADDRESS_WRAP,
+                                           .AddressV = D3D11_TEXTURE_ADDRESS_WRAP, .AddressW = D3D11_TEXTURE_ADDRESS_WRAP, .MaxLOD = 100.f};
+  ComPtr<ID3D11SamplerState> sampler;
+  Require(SUCCEEDED(device->CreateSamplerState(&sampler_desc, sampler.GetAddressOf())), "a sampler");
+  std::array<std::array<float, 64>, 5> constants = {};
+  for (auto& buffer : constants) std::ranges::generate(buffer, [&] { return between(0.1f, 0.9f); });
+  constants[2][4] = 0.6f;                               // weather: snow
+  constants[2][5] = std::bit_cast<float>(1u);           // its fire branch
+  constants[3][1] = constants[3][2] = 0.f;              // rigid_config: neither dissolving nor untextured
+  std::array<ComPtr<ID3D11Buffer>, 5> pixel_constants;  // b1-b5
+  for (size_t slot = 0; slot < constants.size(); ++slot) pixel_constants[slot] = MakeBuffer(sizeof(constants[slot]), D3D11_BIND_CONSTANT_BUFFER, constants[slot].data());
+
+  bool surfaces_on = false;
+  const auto begin = [&](int frame) {
+    // The present before.
+    om::SetSurfaceTargets(surfaces_on);
+    om::ClearMotionTargets();
+    BeginFrame(NearCamera(frame), FRAME);
+    std::array<float, 36 * 4> camera = {};
+    std::memcpy(camera.data(), camera_uploaded.data(), sizeof(camera));
+    const std::array<float, 3> eye = {0.02f * static_cast<float>(frame), 1.5f, -20.f};
+    std::ranges::copy(eye, camera.begin());
+    const std::array<float, 4> everywhere = {-2.f, -2.f, 2.f, 2.f};  // the rectangle it draws in (clip space)
+    std::ranges::copy(everywhere, camera.begin() + (34 * 4));
+    context->UpdateSubresource(camera_constants.Get(), 0, nullptr, camera.data(), 0, 0);
+    std::memcpy(camera_uploaded.data(), camera.data(), sizeof(camera));
+    constexpr std::array<float, 4> NOTHING = {};
+    context->ClearRenderTargetView(color_views[0].Get(), NOTHING.data());
+  };
+  const auto bind = [&] {
+    BindGame(host, vertices.Get(), instances.Get(), depth_less.Get());
+    context->OMSetRenderTargets(1, color_views[0].GetAddressOf(), depth_view.Get());
+    std::array<ID3D11ShaderResourceView*, 9> bound = {};
+    std::array<ID3D11SamplerState*, 9> samplers = {};
+    std::ranges::transform(views, bound.begin(), [](const auto& view) { return view.Get(); });
+    samplers.fill(sampler.Get());
+    context->PSSetShaderResources(0, 9, bound.data());
+    context->PSSetSamplers(0, 9, samplers.data());
+    context->PSSetConstantBuffers(0, 1, camera_constants.GetAddressOf());
+    std::array<ID3D11Buffer*, 5> buffers = {};
+    std::ranges::transform(pixel_constants, buffers.begin(), [](const auto& buffer) { return buffer.Get(); });
+    context->PSSetConstantBuffers(1, 5, buffers.data());
+  };
+  const auto draw = [&](UINT instance) {
+    Command command = MakeCommand(host, 3, 1, instance);
+    bool draw_again = false;
+    Require(om::internal::DrawObjectMotion(command, &draw_again), "the rope's motion in its own draw");
+    context->DrawInstanced(3, 1, 0, instance);
+  };
+  std::swap(game_pixel_shader, rope_shader);
+  std::swap(game_pixel_code, rope_code);
+  const auto start = [&](bool surfaces) {
+    Start(&host, RIGID_SM3);
+    om::internal::pixel_shaders.shaders[reinterpret_cast<uint64_t>(game_pixel_shader.Get())].surface_code = surface_code;
+    surfaces_on = surfaces;
+    time_now = 1.f;
+    for (const UINT instance : {0u, 1u}) {
+      begin(static_cast<int>(instance));
+      bind();
+      draw(instance);
+      EndFrame();
+    }
+  };
+  const auto& objects = om::internal::state.objects;
+
+  // L7 and L1's first half.
+  start(false);
+  Check(objects.surface.textures[0] == nullptr && om::Surface(frame_number)[0] == nullptr, "T-SURFACE L7 switched off: no texture");
+  const auto digest = [](ID3D11Texture2D* texture, UINT bytes) {
+    const auto texels = ReadTexture(texture, bytes);
+    uint64_t hash = 14695981039346656037ull;
+    for (size_t at = 0; at + 8 <= texels.size(); at += 8) {
+      uint64_t word = 0;
+      std::memcpy(&word, &texels[at], 8);
+      hash = (hash ^ word) * 1099511628211ull;
+    }
+    return hash;
+  };
+  const auto output = [&] {
+    return std::array<uint64_t, 3>{digest(colors[0].Get(), 16), digest(objects.drawn_motion.Get(), 8), digest(objects.drawn_depth.Get(), 4)};
+  };
+  const auto without = output();
+  start(true);
+  const auto with = output();
+  Check(without == with, "T-SURFACE L1 the game's target, the motion and its depth unchanged",
+        std::format("{:016x} {:016x} {:016x}, with the surface {:016x} {:016x} {:016x}", without[0], without[1], without[2], with[0], with[1], with[2]));
+
+  // L1's second half: the shader's own material of the second frame's draw.
+  const auto kept = om::Surface(frame_number);
+  Check(std::ranges::none_of(kept, [](const auto& view) { return view == nullptr; }), "T-SURFACE the frame's surface is there");
+  std::array<ComPtr<ID3D11Texture2D>, 4> truths;
+  std::array<ComPtr<ID3D11RenderTargetView>, 4> truth_views;
+  bind();
+  for (size_t target = 0; target < truths.size(); ++target) {
+    const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1,
+                                       .Format = (target == 3 ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_R32G32B32A32_FLOAT), .SampleDesc = {1, 0},
+                                       .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_RENDER_TARGET};
+    Require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, truths[target].GetAddressOf()))
+                && SUCCEEDED(device->CreateRenderTargetView(truths[target].Get(), nullptr, truth_views[target].GetAddressOf())), "the truth's target");
+    constexpr std::array<float, 4> EMPTY = {-1.f};
+    context->ClearRenderTargetView(truth_views[target].Get(), EMPTY.data());
+  }
+  std::array<ID3D11RenderTargetView*, 4> truth_targets = {};
+  std::ranges::transform(truth_views, truth_targets.begin(), [](const auto& view) { return view.Get(); });
+  context->OMSetRenderTargets(4, truth_targets.data(), nullptr);
+  context->PSSetShader(truth_shader.Get(), nullptr, 0);
+  context->DrawInstanced(3, 1, 0, 1);
+  context->OMSetRenderTargets(0, nullptr, nullptr);
+  constexpr size_t PIXELS = size_t{WIDTH} * HEIGHT;
+  const auto drawn_depth = ReadTexture(objects.surface.textures[se::DEPTH].Get(), 4);
+  const auto depth_of = [&](size_t pixel) {
+    float value = 0.f;
+    std::memcpy(&value, &drawn_depth[pixel * 4], 4);
+    return value;
+  };
+  const auto srgb = [](double linear) {
+    const double value = std::clamp(linear, 0.0, 1.0);
+    return 255.0 * (value <= 0.0031308 ? value * 12.92 : (1.055 * std::pow(value, 1.0 / 2.4)) - 0.055);
+  };
+  size_t covered = 0;
+  size_t other_pixels = 0;
+  double worst_depth = 0.0;
+  {
+    const auto truth = ReadTexture(truths[3].Get(), 4);
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      float own = 0.f;
+      std::memcpy(&own, &truth[pixel * 4], 4);
+      covered += (own != -1.f ? 1u : 0u);
+      other_pixels += ((own != -1.f) != (depth_of(pixel) != se::NOT_DRAWN) ? 1u : 0u);
+      if (own != -1.f && depth_of(pixel) != se::NOT_DRAWN) worst_depth = std::max(worst_depth, std::abs(double{own} - depth_of(pixel)));
+    }
+  }
+  Check(covered > PIXELS / 50 && covered < PIXELS / 2 && other_pixels == 0 && worst_depth <= 2.0 / 16777215.0,
+        "T-SURFACE L1 the same pixels, their depth", std::format("{} pixels, {} not the shader's, depth {:.2e} off at most", covered, other_pixels, worst_depth));
+  // `texel_bytes` of the surface; `steps`: a component's distance in steps of its format.
+  const auto compare = [&](size_t target, size_t texel_bytes, const std::string& name, const auto& steps) {
+    const auto truth = ReadTexture(truths[target].Get(), 16);
+    const auto own = ReadTexture(objects.surface.textures[target].Get(), static_cast<UINT>(texel_bytes));
+    std::array<double, 4> worst = {};
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      if (depth_of(pixel) == se::NOT_DRAWN) continue;
+      std::array<float, 4> right = {};
+      std::memcpy(right.data(), &truth[pixel * 16], 16);
+      for (size_t component = 0; component < (target == se::SPECULAR ? 3u : 4u); ++component) {
+        worst[component] = std::max(worst[component], steps(component, right[component], &own[pixel * texel_bytes]));
+      }
+    }
+    Check(std::ranges::all_of(worst, [](double value) { return value <= 1.0; }), "T-SURFACE L1 " + name,
+          std::format("{:.3f} {:.3f} {:.3f} {:.3f} steps at most", worst[0], worst[1], worst[2], worst[3]));
+  };
+  compare(se::NORMAL, 8, "the normal and gloss", [](size_t component, double right, const uint8_t* texel) {
+    std::array<uint16_t, 4> halves = {};
+    std::memcpy(halves.data(), texel, 8);
+    return std::abs(DirectX::PackedVector::XMConvertHalfToFloat(halves[component]) - right) / (1.0 / 1024.0);
+  });
+  compare(se::ALBEDO, 4, "the diffuse colour and reflectance", [&](size_t component, double right, const uint8_t* texel) {
+    return std::abs(texel[component] - (component == 3 ? 255.0 * std::clamp(right, 0.0, 1.0) : srgb(right)));
+  });
+  compare(se::SPECULAR, 4, "the specular colour", [](size_t component, double right, const uint8_t* texel) {
+    return std::abs(texel[component] - (255.0 * std::clamp(right, 0.0, 1.0)));
+  });
+  truths = {};
+  truth_views = {};
+
+  // L2: the third frame: the rope as in the second, then something nearer over a part of it, of no motion.
+  begin(2);
+  bind();
+  draw(1);
+  om::internal::RestoreBindings(context.Get());
+  context->PSSetShader(rope_shader.Get(), nullptr, 0);  // the plain shader of the other parts
+  context->DrawInstanced(3, 1, 0, 2);
+  EndFrame();
+  const auto surface = om::Surface(frame_number);
+  const auto own_normal = ReadTexture(objects.surface.textures[se::NORMAL].Get(), 8);
+  // The colour as the card's own sRGB read gives it to the guides' shader (D3D11.3 functional specification, 3.2.3.7: within
+  // half an sRGB step of the formula, 1.1 linear 8-bit steps near white).
+  std::vector<uint8_t> own_albedo;
+  {
+    const auto code = CompileText(R"(Texture2D<float4> read : register(t0);
+      RWTexture2D<float4> value : register(u0);
+      [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) { value[id.xy] = read[id.xy]; })", "the colour's read", "cs_5_0");
+    ComPtr<ID3D11ComputeShader> shader;
+    const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                       .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+    ComPtr<ID3D11Texture2D> value;
+    ComPtr<ID3D11UnorderedAccessView> value_view;
+    Require(SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf()))
+                && SUCCEEDED(device->CreateTexture2D(&desc, nullptr, value.GetAddressOf()))
+                && SUCCEEDED(device->CreateUnorderedAccessView(value.Get(), nullptr, value_view.GetAddressOf())), "the colour's read");
+    context->OMSetRenderTargets(0, nullptr, nullptr);
+    context->CSSetShader(shader.Get(), nullptr, 0);
+    context->CSSetShaderResources(0, 1, surface[se::ALBEDO].GetAddressOf());
+    context->CSSetUnorderedAccessViews(0, 1, value_view.GetAddressOf(), nullptr);
+    context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
+    context->ClearState();
+    own_albedo = ReadTexture(value.Get(), 16);
+  }
+  const auto own_specular = ReadTexture(objects.surface.textures[se::SPECULAR].Get(), 4);
+  const auto own_depth = ReadTexture(objects.surface.textures[se::DEPTH].Get(), 4);
+  const auto final_depth = ReadTexture(depth_texture.Get(), 4);
+  struct GuidesConstants {
+    Matrix inverse_view_projection;
+    std::array<float, 3> eye;
+    float padding = 0.f;
+    std::array<float, 2> inverse_size = {1.f / WIDTH, 1.f / HEIGHT};
+    std::array<float, 10> rest = {};
+  };
+  const GuidesConstants guides_constants = {.inverse_view_projection = Inverse(camera_now), .eye = {0.04f, 1.5f, -20.f}};
+  const auto guides_buffer = MakeBuffer(sizeof(guides_constants), D3D11_BIND_CONSTANT_BUFFER, &guides_constants);
+  const D3D11_SHADER_RESOURCE_VIEW_DESC depth_srv_desc = {.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D,
+                                                          .Texture2D = {.MipLevels = 1}};
+  ComPtr<ID3D11ShaderResourceView> depth_srv;
+  Require(SUCCEEDED(device->CreateShaderResourceView(depth_texture.Get(), &depth_srv_desc, depth_srv.GetAddressOf())), "the final depth's view");
+  for (const bool control : {false, true}) {
+    std::vector<Change> changes;
+    if (control) changes.push_back({.from = " || !MotionDepthMatches(drawn_depth, t_depth[id.xy])", .to = ""});
+    const auto code = CompileFile("aa_rr_surface_guides.cs_5_0", &changes);
+    Require(!control || changes[0].found == 1, "the control's text");
+    ComPtr<ID3D11ComputeShader> shader;
+    Require(SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf())), "the guides' shader");
+    constexpr std::array<DXGI_FORMAT, 4> GUIDE_FORMATS = {DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R8_UNORM};
+    constexpr std::array<UINT, 4> GUIDE_BYTES = {4, 4, 8, 1};
+    std::array<ComPtr<ID3D11Texture2D>, 4> guides;
+    std::array<ComPtr<ID3D11UnorderedAccessView>, 4> guide_views;
+    std::array<ID3D11UnorderedAccessView*, 4> uavs = {};
+    for (size_t guide = 0; guide < guides.size(); ++guide) {
+      const D3D11_TEXTURE2D_DESC desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = GUIDE_FORMATS[guide],
+                                         .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
+      Require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, guides[guide].GetAddressOf()))
+                  && SUCCEEDED(device->CreateUnorderedAccessView(guides[guide].Get(), nullptr, guide_views[guide].GetAddressOf())), "a guide");
+      constexpr std::array<float, 4> GROUND = {1.f, 1.f, 1.f, 0.f};
+      context->ClearUnorderedAccessViewFloat(guide_views[guide].Get(), GROUND.data());
+      uavs[guide] = guide_views[guide].Get();
+    }
+    const std::array<ID3D11ShaderResourceView*, 5> inputs = {surface[se::NORMAL].Get(), surface[se::ALBEDO].Get(), surface[se::SPECULAR].Get(),
+                                                             surface[se::DEPTH].Get(), depth_srv.Get()};
+    context->OMSetRenderTargets(0, nullptr, nullptr);
+    context->CSSetShader(shader.Get(), nullptr, 0);
+    context->CSSetShaderResources(0, 5, inputs.data());
+    context->CSSetUnorderedAccessViews(0, 4, uavs.data(), nullptr);
+    context->CSSetConstantBuffers(0, 1, guides_buffer.GetAddressOf());
+    context->Dispatch((WIDTH + 7) / 8, (HEIGHT + 7) / 8, 1);
+    context->ClearState();
+    const auto diffuse = ReadTexture(guides[0].Get(), GUIDE_BYTES[0]);
+    const auto specular = ReadTexture(guides[1].Get(), GUIDE_BYTES[1]);
+    const auto normals = ReadTexture(guides[2].Get(), GUIDE_BYTES[2]);
+    const auto roughness = ReadTexture(guides[3].Get(), GUIDE_BYTES[3]);
+    size_t ours = 0;
+    size_t behind = 0;
+    size_t changed = 0;
+    std::array<double, 4> worst = {};
+    for (size_t pixel = 0; pixel < PIXELS; ++pixel) {
+      float own = 0.f;
+      std::memcpy(&own, &own_depth[pixel * 4], 4);
+      uint32_t word = 0;
+      std::memcpy(&word, &final_depth[pixel * 4], 4);
+      const bool final_surface = own != se::NOT_DRAWN && std::abs(double{own} - ((word & 0xFFFFFFu) / 16777215.0)) <= 3.999358e-6;  // motion.hlsli MotionDepthMatches
+      std::array<uint16_t, 4> halves = {};
+      std::memcpy(halves.data(), &normals[pixel * 8], 8);
+      if (!final_surface) {
+        behind += (own != se::NOT_DRAWN ? 1u : 0u);
+        const std::array<uint8_t, 3> white = {255, 255, 255};
+        changed += (std::memcmp(&diffuse[pixel * 4], white.data(), 3) != 0 || std::memcmp(&specular[pixel * 4], white.data(), 3) != 0
+                    || halves[0] != 0x3C00 || halves[1] != 0x3C00 || halves[2] != 0x3C00 || roughness[pixel] != 255 ? 1u : 0u);
+        continue;
+      }
+      ++ours;
+      std::array<uint16_t, 4> own_halves = {};
+      std::memcpy(own_halves.data(), &own_normal[pixel * 8], 8);
+      std::array<double, 4> normal = {};
+      for (size_t axis = 0; axis < 4; ++axis) normal[axis] = DirectX::PackedVector::XMConvertHalfToFloat(own_halves[axis]);
+      const double length = std::sqrt((normal[0] * normal[0]) + (normal[1] * normal[1]) + (normal[2] * normal[2]));
+      const double game_roughness = std::clamp(1.0 - normal[3], 0.0, 1.0);
+      const double linear = (game_roughness < 0.05 ? 0.0 : std::sqrt(0.0064 / std::max(std::pow(1.0 - game_roughness, 2.0), 0.0625)));
+      const std::array<double, 4> place = {(((pixel % WIDTH) + 0.5) / WIDTH * 2.0) - 1.0, 1.0 - (((pixel / WIDTH) + 0.5) / HEIGHT * 2.0), 0.5, 1.0};
+      std::array<double, 4> world = {};
+      for (size_t row = 0; row < 4; ++row) {
+        for (size_t column = 0; column < 4; ++column) world[row] += guides_constants.inverse_view_projection[(row * 4) + column] * place[column];
+      }
+      std::array<double, 3> to_eye = {};
+      for (size_t axis = 0; axis < 3; ++axis) to_eye[axis] = guides_constants.eye[axis] - (world[axis] / world[3]);
+      const double away = std::sqrt((to_eye[0] * to_eye[0]) + (to_eye[1] * to_eye[1]) + (to_eye[2] * to_eye[2]));
+      const double c = std::abs((normal[0] * to_eye[0]) + (normal[1] * to_eye[1]) + (normal[2] * to_eye[2])) / (away * length);
+      // EnvBRDFApprox2 (DLSS-RR Integration Guide's appendix), alpha the linear roughness squared.
+      const double a = linear * linear;
+      const double a3 = a * a * a;
+      const double bias = ((0.99044 - (1.28514 * c)) + (a * (1.29678 - (0.755907 * c))))
+                          / ((1.0 + (2.92338 * c) + (59.4188 * c * c * c)) + (a * (20.3225 - (27.0302 * c) + (222.592 * c * c * c)))
+                             + (a3 * (121.563 + (626.13 * c) + (316.627 * c * c * c))));
+      const double scale = ((0.0365463 + (3.32707 * c)) + (a * (9.0632 - (9.04756 * c))))
+                           / ((1.0 + (3.59685 * c * c) - (1.36772 * c * c * c)) + (a * (9.04401 - (16.3174 * c * c) + (9.22949 * c * c * c)))
+                              + (a3 * (5.56589 + (19.7886 * c * c) - (20.2123 * c * c * c))));
+      std::array<float, 4> own_colour = {};
+      std::memcpy(own_colour.data(), &own_albedo[pixel * 16], 16);
+      const double reflectance = own_colour[3];
+      for (size_t axis = 0; axis < 3; ++axis) {
+        const double f0 = reflectance * own_specular[(pixel * 4) + axis] / 255.0;
+        // src: RrSpecularAlbedo's own F90 rule, the guide's: saturate(50 x F0's green).
+        const double f90 = std::clamp(50.0 * reflectance * own_specular[(pixel * 4) + 1] / 255.0, 0.0, 1.0);
+        worst[0] = std::max(worst[0], std::abs(diffuse[(pixel * 4) + axis] - (255.0 * own_colour[axis] * (1.0 - reflectance))));
+        worst[1] = std::max(worst[1], std::abs(specular[(pixel * 4) + axis]
+                                               - (255.0 * std::clamp((f0 * std::max(0.0, scale)) + (f90 * std::max(0.0, bias)), 0.0, 1.0))));
+        worst[2] = std::max(worst[2], std::abs(DirectX::PackedVector::XMConvertHalfToFloat(halves[axis]) - (normal[axis] / length)));
+      }
+      worst[3] = std::max(worst[3], std::abs(roughness[pixel] - (255.0 * std::min(linear, 1.0))));
+    }
+    const auto told = std::format("{} pixels its own: diffuse {:.3f}, specular {:.3f}, roughness {:.3f} steps, normal {:.2e} off at most; {} others changed, {} "
+                                  "drawn over", ours, worst[0], worst[1], worst[3], worst[2], changed, behind);
+    if (control) {
+      Check(changed != 0, "T-SURFACE L2 CONTROL without the depth's test: seen", told);
+    } else {
+      Check(ours > PIXELS / 50 && behind > PIXELS / 1000 && changed == 0 && worst[0] <= 1.0 && worst[1] <= 1.0 && worst[3] <= 1.0 && worst[2] <= 1e-3,
+            "T-SURFACE L2 the guides", told);
+    }
+  }
+
+  // The next moving draw of the run, another shader's: its targets without the surface's; a draw that blends: none.
+  begin(3);
+  bind();
+  draw(1);
+  om::internal::pixel_shaders.shaders[reinterpret_cast<uint64_t>(rope_shader.Get())] = {.code = rope_code};
+  om::internal::pixel_shaders.generation.fetch_add(1);
+  context->PSSetShader(rope_shader.Get(), nullptr, 0);
+  draw(2);
+  std::array<ID3D11RenderTargetView*, 8> after = {};
+  context->OMGetRenderTargets(8, after.data(), nullptr);
+  Check(after[0] == color_views[0].Get() && after[1] == nullptr && after[4] == nullptr && after[6] != nullptr,
+        "T-SURFACE the next moving draw of the run has the game's targets and the motion's");
+  for (auto* view : after) {
+    if (view != nullptr) view->Release();
+  }
+  EndFrame();
+  begin(4);
+  bind();
+  D3D11_BLEND_DESC blend = {};
+  blend.RenderTarget[0] = {.BlendEnable = TRUE, .SrcBlend = D3D11_BLEND_ONE, .DestBlend = D3D11_BLEND_ONE, .BlendOp = D3D11_BLEND_OP_ADD,
+                           .SrcBlendAlpha = D3D11_BLEND_ONE, .DestBlendAlpha = D3D11_BLEND_ONE, .BlendOpAlpha = D3D11_BLEND_OP_ADD,
+                           .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL};
+  ComPtr<ID3D11BlendState> blending;
+  Require(SUCCEEDED(device->CreateBlendState(&blend, blending.GetAddressOf())), "a blend state");
+  context->OMSetBlendState(blending.Get(), nullptr, 0xFFFFFFFF);
+  draw(1);
+  EndFrame();
+  Check(om::Surface(frame_number)[0] == nullptr, "T-SURFACE a draw that blends is no surface");
+  // A game target at slot 1: the patched shader writes nothing there; the run's next moving draw has it bound again.
+  D3D11_TEXTURE2D_DESC game_desc = {};
+  colors[0]->GetDesc(&game_desc);
+  ComPtr<ID3D11Texture2D> game_texture;
+  ComPtr<ID3D11RenderTargetView> game_view;
+  Require(SUCCEEDED(device->CreateTexture2D(&game_desc, nullptr, game_texture.GetAddressOf()))
+              && SUCCEEDED(device->CreateRenderTargetView(game_texture.Get(), nullptr, game_view.GetAddressOf())), "the game's second target");
+  constexpr std::array<float, 4> UNTOUCHED = {};
+  context->ClearRenderTargetView(game_view.Get(), UNTOUCHED.data());
+  begin(5);
+  bind();
+  context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+  const std::array<ID3D11RenderTargetView*, 2> two_targets = {color_views[0].Get(), game_view.Get()};
+  context->OMSetRenderTargets(2, two_targets.data(), depth_view.Get());
+  draw(1);
+  const auto untouched = ReadTexture(game_texture.Get(), 16);
+  Check(std::ranges::all_of(untouched, [](auto byte) { return byte == decltype(byte){}; }),
+        "T-SURFACE a rope with a game target at slot 1 leaves it alone");
+  context->PSSetShader(rope_shader.Get(), nullptr, 0);
+  draw(2);
+  context->OMGetRenderTargets(8, after.data(), nullptr);
+  Check(after[1] == game_view.Get() && after[6] != nullptr, "T-SURFACE the next moving draw has the game's slot 1 again");
+  for (auto* view : after) {
+    if (view != nullptr) view->Release();
+  }
+  EndFrame();
+  // L9 (R-2397): the motion's own targets hold nothing once the present is done, and the frame's first moving draw does not
+  // clear them again: a value written between the two stays where it does not draw.
+  begin(1);
+  const auto empty = [](const std::vector<uint8_t>& texels) { return std::ranges::all_of(texels, [](uint8_t byte) { return byte == 0; }); };
+  Check(empty(ReadTexture(objects.drawn_motion.Get(), 8)) && empty(ReadTexture(objects.drawn_depth.Get(), 4)),
+        "T-SURFACE L9 the motion's targets are cleared at the present");
+  constexpr std::array<float, 4> MARK = {0.25f, 0.25f, 0.25f, 0.25f};
+  context->ClearRenderTargetView(objects.drawn_depth_rtv.Get(), MARK.data());
+  bind();
+  context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+  draw(1);
+  EndFrame();
+  float corner = 0.f;
+  std::memcpy(&corner, ReadTexture(objects.drawn_depth.Get(), 4).data(), sizeof(corner));
+  Check(corner == MARK[0], "T-SURFACE L9 no clear at the frame's first moving draw");
+
+  // L8 (R-2397): the 16 x 16 tiles of the rope's depth, the motion and the motion's depth that kept the clear's value under a
+  // finished draw, 352 draws each way behind one to three other pictures of the same submission (alone in it none is lost in
+  // either order): cleared at the present, as the add-on does, and once more right before the draw, as it did before
+  // (printed: which cards lose some is not ours to demand). Two places in turn: what stands writes no motion of its own.
+  if (control_header.empty()) {
+    struct Plane {
+      ID3D11Texture2D* texture;
+      ID3D11RenderTargetView* rtv;
+      size_t bytes;
+      float cleared;
+      ComPtr<ID3D11Texture2D> staging;
+      std::array<std::vector<uint8_t>, 2> whole;  // each place's first draw
+    };
+    std::array<Plane, 3> planes = {{{objects.surface.textures[se::DEPTH].Get(), objects.surface.rtvs[se::DEPTH].Get(), 4, se::NOT_DRAWN},
+                                    {objects.drawn_motion.Get(), objects.drawn_motion_rtv.Get(), 8, 0.f},
+                                    {objects.drawn_depth.Get(), objects.drawn_depth_rtv.Get(), 4, 0.f}}};
+    for (Plane& plane : planes) {
+      D3D11_TEXTURE2D_DESC desc = {};
+      plane.texture->GetDesc(&desc);
+      desc.Usage = D3D11_USAGE_STAGING;
+      desc.BindFlags = 0;
+      desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+      Require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, plane.staging.GetAddressOf())), "staging texture");
+    }
+    std::array<std::array<size_t, 3>, 2> lost_tiles = {};
+    std::array<std::array<size_t, 3>, 2> lost_draws = {};
+    for (size_t late = 0; late < 2; ++late) {
+      for (int turn = -2; turn < 352; ++turn) {  // the first two: the frames before
+        const UINT place = static_cast<UINT>(turn + 2) % 2;
+        begin(1);
+        bind();
+        context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+        for (int picture = 0; picture <= (turn + 2) % 3; ++picture) {
+          constexpr std::array<float, 4> NOTHING = {};
+          ID3D11RenderTargetView* other = color_views[1 + (picture % 2)].Get();
+          context->ClearRenderTargetView(other, NOTHING.data());
+          context->OMSetRenderTargets(1, &other, nullptr);
+          context->DrawInstanced(3, 1, 0, 1);
+        }
+        bind();
+        context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+        if (late != 0) {
+          for (const Plane& plane : planes) {
+            const std::array<float, 4> cleared = {plane.cleared};
+            context->ClearRenderTargetView(plane.rtv, cleared.data());
+          }
+        }
+        draw(place);
+        EndFrame();
+        if (turn < 0) continue;
+        for (const Plane& plane : planes) context->CopyResource(plane.staging.Get(), plane.texture);
+        for (size_t index = 0; index < planes.size(); ++index) {
+          Plane& plane = planes[index];
+          std::vector<uint8_t>& whole = plane.whole[place];
+          D3D11_MAPPED_SUBRESOURCE mapped = {};
+          Require(SUCCEEDED(context->Map(plane.staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "map texture");
+          const auto* texels = static_cast<const uint8_t*>(mapped.pData);
+          const size_t row_bytes = WIDTH * plane.bytes;
+          if (whole.empty()) {
+            for (size_t row = 0; row < HEIGHT; ++row) whole.insert(whole.end(), texels + (row * mapped.RowPitch), texels + (row * mapped.RowPitch) + row_bytes);
+          }
+          size_t tiles = 0;
+          for (size_t top = 0; top < HEIGHT; top += 16) {
+            std::array<bool, WIDTH / 16> other = {};
+            for (size_t row = top; row < std::min<size_t>(top + 16, HEIGHT); ++row) {
+              const uint8_t* now = texels + (row * mapped.RowPitch);
+              const uint8_t* first = &whole[row * row_bytes];
+              if (std::memcmp(now, first, row_bytes) == 0) continue;
+              for (size_t tile = 0; tile < other.size(); ++tile) {
+                const size_t at = tile * 16 * plane.bytes;
+                other[tile] = other[tile] || std::memcmp(now + at, first + at, 16 * plane.bytes) != 0;
+              }
+            }
+            tiles += static_cast<size_t>(std::ranges::count(other, true));
+          }
+          context->Unmap(plane.staging.Get(), 0);
+          lost_tiles[late][index] += tiles;
+          lost_draws[late][index] += (tiles != 0 ? 1u : 0u);
+        }
+      }
+    }
+    // The reference: every plane written at the same pixels, the rope's depth of the second place L1's.
+    std::array<size_t, 2> drawn = {};
+    size_t apart = 0;
+    for (size_t place = 0; place < 2; ++place) {
+      for (size_t at = 0; at < planes[0].whole[place].size(); at += 4) {
+        std::array<float, 2> depths = {};
+        std::memcpy(&depths[0], &planes[0].whole[place][at], 4);
+        std::memcpy(&depths[1], &planes[2].whole[place][at], 4);
+        drawn[place] += (depths[1] != 0.f ? 1u : 0u);
+        apart += ((depths[0] != se::NOT_DRAWN) != (depths[1] != 0.f) ? 1u : 0u);
+      }
+    }
+    Check(drawn[0] != 0 && drawn[1] != 0 && apart == 0 && planes[0].whole[1] == drawn_depth, "T-SURFACE L8 the first draws are whole",
+          std::format("{} and {} pixels, {} in one depth alone", drawn[0], drawn[1], apart));
+    const auto text = [&](size_t late) {
+      return std::format("rope's depth {} tiles in {}, motion {} in {}, its depth {} in {} of 352 draws", lost_tiles[late][0], lost_draws[late][0],
+                         lost_tiles[late][1], lost_draws[late][1], lost_tiles[late][2], lost_draws[late][2]);
+    };
+    Check(lost_draws[0] == std::array<size_t, 3>{}, "T-SURFACE L8 no tile lost", "cleared at the present: " + text(0) + "; right before the draw: " + text(1));
+  }
+  om::SetSurfaceTargets(false);
+  Check(objects.surface.textures[0] == nullptr, "T-SURFACE switched off again: its memory back");
+  if (!control_header.empty()) {
+    const bool caught = failures != failures_before;
+    failures = failures_before;
+    Check(caught, "CONTROL T-SURFACE " + control_header + " must fail");
+  }
+  std::swap(game_pixel_shader, rope_shader);
+  std::swap(game_pixel_code, rope_code);
+}
+
 int main(int argc, char** argv) try {
-  Require(argc >= 3, "tests.exe <twattila folder> <the game's shader dump> [parts]");
+  Require(argc >= 3, "tests.exe <twattila folder> <the game's shader dump> [parts] [0xDF98CBDF's folder] [control]");
   shader_folder = argv[1];
   dump_folder = argv[2];
   const std::string only = (argc > 3 ? argv[3] : "all");
-  control_header = (argc > 4 ? argv[4] : "");
-  const auto adapter = tw_test::Adapter();
-  Require(adapter != nullptr, "no adapter");
-  constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
-  Require(SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())), "no device");
+  rope_folder = (argc > 4 ? argv[4] : dump_folder);
+  control_header = (argc > 5 ? argv[5] : "");
+  if (only == "cpu") {
+    Require(SUCCEEDED(tw_test::CreateNullDevice(&device, &context)), "no null device");
+  } else {
+    const auto adapter = tw_test::Adapter();
+    Require(adapter != nullptr, "no adapter");
+    constexpr D3D_FEATURE_LEVEL LEVEL = D3D_FEATURE_LEVEL_11_0;
+    Require(SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, &LEVEL, 1, D3D11_SDK_VERSION, device.GetAddressOf(), nullptr, context.GetAddressOf())), "no device");
+  }
   mock_device.native = device;
   cmd_list.owner = &mock_device;
   cmd_list.native = context;
@@ -2370,10 +3731,12 @@ int main(int argc, char** argv) try {
     Require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, colors[target].GetAddressOf())), "a target");
     Require(SUCCEEDED(device->CreateRenderTargetView(colors[target].Get(), nullptr, color_views[target].GetAddressOf())), "a target's view");
   }
-  const D3D11_TEXTURE2D_DESC depth_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_D24_UNORM_S8_UINT,
-                                           .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_DEPTH_STENCIL};
+  const D3D11_TEXTURE2D_DESC depth_desc = {.Width = WIDTH, .Height = HEIGHT, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R24G8_TYPELESS,
+                                           .SampleDesc = {1, 0}, .Usage = D3D11_USAGE_DEFAULT,
+                                           .BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE};
+  constexpr D3D11_DEPTH_STENCIL_VIEW_DESC DEPTH_VIEW_DESC = {.Format = DXGI_FORMAT_D24_UNORM_S8_UINT, .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D};
   Require(SUCCEEDED(device->CreateTexture2D(&depth_desc, nullptr, depth_texture.GetAddressOf())), "the depth");
-  Require(SUCCEEDED(device->CreateDepthStencilView(depth_texture.Get(), nullptr, depth_view.GetAddressOf())), "the depth's view");
+  Require(SUCCEEDED(device->CreateDepthStencilView(depth_texture.Get(), &DEPTH_VIEW_DESC, depth_view.GetAddressOf())), "the depth's view");
   D3D11_DEPTH_STENCIL_DESC state = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL, .DepthFunc = D3D11_COMPARISON_LESS};
   Require(SUCCEEDED(device->CreateDepthStencilState(&state, depth_less.GetAddressOf())), "a depth state");
   state = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_EQUAL};
@@ -2383,14 +3746,15 @@ int main(int argc, char** argv) try {
 
   const std::vector<std::pair<std::string, std::function<void()>>> parts = {
       {"word", TestWord},   {"kinds", TestKinds}, {"overlap", TestOverlap}, {"camera", TestCamera}, {"full", TestFull}, {"rings", [] { TestRings(control_header == "eight_rings"); }},
-      {"banner", TestBanner}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi},
+      {"banner", TestBanner}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi}, {"kept", TestKept}, {"soldier", TestSoldierBindings},
       {"twice", TestTwice}, {"rig", TestRig},   {"size", TestSize}, {"standing", TestStanding}, {"far", TestFar},
-      {"slow", TestSlow},   {"cost", TestCost},
+      {"slow", TestSlow},   {"cost", TestCost}, {"cpu", TestCpu},
+      {"surface", TestSurface},
   };
   size_t ran = 0;
   for (const auto& [name, part] : parts) {
-    // Several: "word,old". "cost" only when named (a timing arm: ruling V34).
-    const bool wanted = (only == "all" ? name != "cost" : ("," + only + ",").find("," + name + ",") != std::string::npos);
+    // Several: "word,old". "cost" and "cpu" only when named (timing arms: ruling V34, R-2372).
+    const bool wanted = (only == "all" ? name != "cost" && name != "cpu" : ("," + only + ",").find("," + name + ",") != std::string::npos);
     if (!wanted) continue;
     part();
     ++ran;

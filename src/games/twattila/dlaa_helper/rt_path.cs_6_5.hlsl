@@ -10,6 +10,11 @@
 // build's RTXDI GI contest with -D REUSE_RTXDI_PACK (RtxdiPackTexel) and -D REUSE -D REUSE_RTXDI (ReuseTexel with RTXDI's).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_path.h -Vn RT_PATH; -D REFLECT -Vn RT_REFLECT; with -T cs_6_9
 // -D OPACITY_MICROMAPS the _omm variants.
+// The Light Bounce's paths alone (rt_path.hlsli RouletteEnds).
+#if !defined(REFLECT) && !defined(REFLECT_RESERVOIR) && !defined(REUSE) && !defined(REUSE_BOIL) && !defined(REUSE_RTXDI_PACK) && !defined(PATH_PROBE) \
+    && !defined(UNIFIED_PT)
+#define PATH_ROULETTE
+#endif
 #include "./rt_path.hlsli"
 
 [numthreads(8, 8, 1)]

@@ -55,7 +55,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       const RAB_LightSample light_sample = RAB_SamplePolymorphicLight(picked, surface, RTXDI_GetDIReservoirSampleUV(reservoir));
       const float weight = RTXDI_GetDIReservoirInvPdf(reservoir);
       if (light_sample.light < 128u && weight > 0.f && RAB_GetConservativeVisibility(surface, light_sample)) {
-        light = DiLight(surface.texel, surface.position, light_sample.light) * weight;
+        light = DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, false)) * weight;
       }
     }
   }

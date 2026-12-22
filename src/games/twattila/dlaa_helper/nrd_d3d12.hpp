@@ -139,7 +139,7 @@ class Nrd12 {
   }
 
   // The denoiser, its pools and pipelines at `width` x `height`, for `slots` requests at once; `finish_code`: a compute
-  // shader of the caller's on this root signature (t and u registers from 0, no constants). `error`: why not.
+  // shader of the caller's on this root signature (t and u registers from 0; FinishSh's constants b0, space1). `error`: why not.
   bool Create(ID3D12Device* device, nrd::Denoiser denoiser, UINT slots, uint32_t width, uint32_t height, const void* finish_code, size_t finish_bytes,
               std::string* error) {
     device_ = device;
@@ -250,7 +250,8 @@ class Nrd12 {
   }
 
   // This frame's dispatches on `list`, once a frame (they take its descriptor heap and root signature: the caller sets
-  // its own again). `view_projection`: the camera's registers (clip = dot(position, row)); `settings`: the denoiser's.
+  // its own again). `view_projection`: the camera's registers (clip = dot(position, row)); `drawn_jitter`: how far the picture
+  // was drawn beside it, over the rect, x right, y down (0: not at all, or its rows hold it); `settings`: the denoiser's.
   // `Add`ed inputs hold this frame's data, in UAV or SRV state as this object last left them (all textures start as
   // UAVs). `screen_motion`: the caller's IN_MV in place of the `Add`ed one (RG16F, RG32F or RGBA32F with xy [NV: NRDDescs.h
   // IN_MV "RG16f+"], viewed in its own format; the rect's pixels to where each pixel
@@ -260,8 +261,8 @@ class Nrd12 {
   // `restart`: this frame resets every denoiser's history (NRD-Sample's global reset, CLEAR_AND_RESTART [NV:
   // NRDSample.cpp:3951]). A new rect size continues it: NRD reprojects from rectSizePrev [NV: NRDSample.cpp:3940-3941,
   // :3951].
-  bool Run(ID3D12GraphicsCommandList* list, UINT slot, const float* view_projection, uint32_t frame, bool restart, uint32_t width, uint32_t height,
-           const void* settings, ID3D12Resource* screen_motion) {
+  bool Run(ID3D12GraphicsCommandList* list, UINT slot, const float* view_projection, const std::array<float, 2>& drawn_jitter, uint32_t frame,
+           bool restart, uint32_t width, uint32_t height, const void* settings, ID3D12Resource* screen_motion) {
     const auto row = [&](size_t index) { return std::array<float, 4>{view_projection[index * 4], view_projection[index * 4 + 1], view_projection[index * 4 + 2], view_projection[index * 4 + 3]}; };
     const auto dot3 = [](const std::array<float, 4>& a, const std::array<float, 4>& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
     // clip.w is the view's z (a rigid view, column vectors: the rows' xyz are the view's axes times the projection's
@@ -302,10 +303,11 @@ class Nrd12 {
     std::memcpy(common.worldToViewMatrix, world_to_view.data(), sizeof(common.worldToViewMatrix));
     std::memcpy(common.viewToClipMatrixPrev, (first ? view_to_clip : last_view_to_clip_).data(), sizeof(common.viewToClipMatrixPrev));
     std::memcpy(common.worldToViewMatrixPrev, (first ? world_to_view : last_world_to_view_).data(), sizeof(common.worldToViewMatrixPrev));
-    // NRD's jitter is in pixels of the rect ([-0.5, 0.5]; its SetCommonSettings refuses more): the shear is in clip units,
-    // two across the rect.
-    const std::array<float, 2> jitter = {std::clamp(-x_shear * 0.5f * static_cast<float>(width), -0.5f, 0.5f),
-                                         std::clamp(y_shear * 0.5f * static_cast<float>(height), -0.5f, 0.5f)};
+    // Where a pixel's sample lies from its middle [NV: NRDSettings.h:124 "sampleUv = pixelUv + cameraJitter"; NRDSample.cpp:
+    // 3930-3933]: against the picture's own shift, which the rows hold as a shear (clip units, two across the rect, y up) or
+    // the caller names. In pixels of the rect ([-0.5, 0.5]; NRD's SetCommonSettings refuses more).
+    const std::array<float, 2> jitter = {std::clamp(-((x_shear * 0.5f) + drawn_jitter[0]) * static_cast<float>(width), -0.5f, 0.5f),
+                                         std::clamp(((y_shear * 0.5f) - drawn_jitter[1]) * static_cast<float>(height), -0.5f, 0.5f)};
     // Motion [OFFICIAL: NRD README IN_MV "old = new + MV", non-jittered; NRDSettings.h motionVectorScale "pixelUvPrev =
     // pixelUv + mv.xy"; NRDSample.cpp:3927-3928]: the caller's pixels over the rect. Without it, zero world-space motion
     // [OFFICIAL: README "NRD can track camera motion internally"]: NRD reprojects by the matrices alone.
@@ -406,12 +408,17 @@ class Nrd12 {
       list->SetPipelineState(pipelines_[dispatch.pipelineIndex].Get());
       list->Dispatch(dispatch.gridWidth, dispatch.gridHeight, 1);
     }
+    // REBLUR's last pass binds the motion as an output: back to the state the caller hands it over in.
+    if (screen_space && screen_motion_texture.state != D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE) {
+      const D3D12_RESOURCE_BARRIER back = Transitioned(&screen_motion_texture, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      list->ResourceBarrier(1, &back);
+    }
 #if defined(CONTROL_NRD_TWICE)
     // CONTROL (tests only, hn_proof.ps1): every request calls again for its frame, as a second request in one frame
     // would (its tables and constants after these, on the same list).
     if (!second_call_) {
       second_call_ = true;
-      const bool again = Run(list, slot, view_projection, frame, restart, width, height, settings, screen_motion);
+      const bool again = Run(list, slot, view_projection, drawn_jitter, frame, restart, width, height, settings, screen_motion);
       second_call_ = false;
       return again;
     }
@@ -457,6 +464,44 @@ class Nrd12 {
     list->SetComputeRootDescriptorTable(1, Gpu(table));
     list->SetPipelineState(finish_.Get());
     list->Dispatch((last_width_ + 7) / 8, (last_height_ + 7) / 8, 1);
+    const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
+    list->ResourceBarrier(1, &uav_barrier);
+  }
+
+  // The finishing pass of REBLUR_DIFFUSE_SH (rt_nrd_finish_sh.hlsl), at `width` x `height` render pixels, `scale` of them a
+  // denoised texel each way: t0 / t2 this object's SH outputs, t1 `positions` (as `positions_view` says) and t3 `normals`,
+  // both readable now, t4 this object's IN_VIEWZ, u0 `written` (R16G16B16A16_FLOAT, a UAV now). By the last Run's camera.
+  void FinishSh(ID3D12GraphicsCommandList* list, ID3D12Resource* positions, const D3D12_SHADER_RESOURCE_VIEW_DESC& positions_view, ID3D12Resource* normals,
+                ID3D12Resource* written, uint32_t width, uint32_t height, uint32_t scale) {
+    const UINT table = TableStart();
+    std::vector<D3D12_RESOURCE_BARRIER> barriers;
+    Shown(&own_[nrd::ResourceType::OUT_DIFF_SH0], table, 0, &barriers);
+    device_->CreateShaderResourceView(positions, &positions_view, Cpu(table + 1));
+    Shown(&own_[nrd::ResourceType::OUT_DIFF_SH1], table, 2, &barriers);
+    device_->CreateShaderResourceView(normals, nullptr, Cpu(table + 3));
+    Shown(&own_[nrd::ResourceType::IN_VIEWZ], table, 4, &barriers);
+    if (!barriers.empty()) list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+    const D3D12_UNORDERED_ACCESS_VIEW_DESC written_view = {.Format = DXGI_FORMAT_R16G16B16A16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
+    device_->CreateUnorderedAccessView(written, nullptr, &written_view, Cpu(table + srv_count_));
+    struct {  // rt_nrd_finish_sh.hlsl Resolve
+      std::array<float, 4> depth_row;
+      std::array<float, 3> camera;
+      uint32_t scale;
+      std::array<uint32_t, 2> grid;
+      std::array<uint32_t, 2> pixels;
+    } resolve = {.scale = scale, .grid = {last_width_, last_height_}, .pixels = {width, height}};
+    // World to view is a rotation and a translation (Run): the camera is the translation taken back through the rotation.
+    const std::array<float, 16>& view = last_world_to_view_;
+    resolve.depth_row = {view[2], view[6], view[10], view[14]};
+    for (size_t axis = 0; axis < resolve.camera.size(); ++axis) {
+      resolve.camera[axis] = -((view[axis * 4] * view[12]) + (view[(axis * 4) + 1] * view[13]) + (view[(axis * 4) + 2] * view[14]));
+    }
+    const uint64_t offset = uint64_t{table / (srv_count_ + uav_count_)} * constants_size_;
+    std::memcpy(constants_data_ + offset, &resolve, sizeof(resolve));
+    list->SetComputeRootConstantBufferView(0, constants_->GetGPUVirtualAddress() + offset);
+    list->SetComputeRootDescriptorTable(1, Gpu(table));
+    list->SetPipelineState(finish_.Get());
+    list->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
     const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
     list->ResourceBarrier(1, &uav_barrier);
   }

@@ -1325,7 +1325,7 @@ int wmain(int argc, wchar_t** argv) {
     Expect(dll_bytes.find("\0node clears\0"sv) != std::string::npos
                && dll_bytes.find("\0NODE_CLEARS_ENTRY\0"sv) != std::string::npos,
            "N18: the DLL file holds the row's word and its site's word as whole strings");
-    Expect(ROW_NODE_CLEARS == 18 && ROW_COUNT == 25 && std::wstring_view(ROW_INI_KEYS[ROW_NODE_CLEARS]) == L"NodeClears"
+    Expect(ROW_NODE_CLEARS == 18 && ROW_COUNT == 28 && std::wstring_view(ROW_INI_KEYS[ROW_NODE_CLEARS]) == L"NodeClears"
                && SITES[LABEL_NODE_CLEARS_ENTRY].address == node_clears::NODE_CLEAR
                && SITES[LABEL_NODE_CLEARS_ENTRY].length == node_clears::HOOK_BYTES
                && SITES[LABEL_NODE_CLEARS_ENTRY].row == ROW_NODE_CLEARS && SITES[LABEL_NODE_CLEARS_ENTRY].kind == SITE_HOOK,
@@ -1355,10 +1355,11 @@ int wmain(int argc, wchar_t** argv) {
                && static_cast<uint32_t>(std::popcount(narrowed)) == variant_cpus,
            "N17: the process on four or eight logical CPUs");
   }
-  // The pool's threads by their name, as a trace of the game finds them. COULD_NOT_LOOK when the list or a thread of
-  // this process could not be read, so that no count (0 included) can mean "could not look".
+  // The plugin's threads by their name (the pool's unless another is asked for), as a trace of the game finds them.
+  // COULD_NOT_LOOK when the list or a thread of this process could not be read, so that no count (0 included) can mean
+  // "could not look". `priority`: the last one's.
   constexpr uint32_t COULD_NOT_LOOK = UINT32_MAX;
-  const auto named_threads = [] {
+  const auto named_threads = [](std::wstring_view name = L"renodx_attila64 node clears", int* priority = nullptr) {
     const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snapshot == INVALID_HANDLE_VALUE) return COULD_NOT_LOOK;
     uint32_t named = 0;
@@ -1374,12 +1375,18 @@ int wmain(int argc, wchar_t** argv) {
       }
       wchar_t* description = nullptr;
       const bool read = SUCCEEDED(GetThreadDescription(thread, &description));
+      const int thread_priority = GetThreadPriority(thread);
       CloseHandle(thread);
       if (!read) {
         named = COULD_NOT_LOOK;
         break;
       }
-      named += ((std::wstring_view(description) == L"renodx_attila64 node clears") ? 1 : 0);
+      if (description == name) {
+        ++named;
+        if (priority != nullptr) {
+          *priority = thread_priority;
+        }
+      }
       LocalFree(description);
     }
     CloseHandle(snapshot);
@@ -1594,10 +1601,12 @@ int wmain(int argc, wchar_t** argv) {
   // `key-0`: the add-on's value key ParallelNodeClears=0 (plugin_block.h INI_PARALLEL_NODE_CLEARS): the row is in and
   // checked, its one line comes at init, and no start makes a pool.
   constexpr const char* KEY_0_LINE = "renodx_attila64: node clears: ParallelNodeClears 0, the game's own clears run";
+  const std::wstring wide_ini_path(ini_path.begin(), ini_path.end());
   if (variant == L"key-0") {
-    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_PARALLEL_NODE_CLEARS, L"0",
-                               std::wstring(ini_path.begin(), ini_path.end()).c_str());
+    WritePrivateProfileStringW(INI_VALUES_SECTION, INI_PARALLEL_NODE_CLEARS, L"0", wide_ini_path.c_str());
   }
+  // The particle sum row on, for its thread's start (`ahead_is`, below).
+  WritePrivateProfileStringW(INI_VALUES_SECTION, INI_CACHED_PARTICLE_COUNT, L"1", wide_ini_path.c_str());
   WriteTweakObjects();
   WriteLoaderGuards();
   const Plugin plugin = LoadPlugin(argv[1]);
@@ -1616,6 +1625,18 @@ int wmain(int argc, wchar_t** argv) {
          "G4: the DLL's init puts the row in on the game's code, without a line of the row (with the value key 0: "
          "that key's line)");
   DeleteFileA(ini_path.c_str());
+  // particle_ahead.hpp's thread, which the DLL makes at the game's start: `line` alone of its lines, once, and the
+  // thread with its priority, or no thread.
+  const auto ahead_is = [&](const char* line, int expected_priority) {
+    int priority = THREAD_PRIORITY_ERROR_RETURN;
+    const bool made = expected_priority != THREAD_PRIORITY_ERROR_RETURN;
+    return LinesWith(line) == 1 && LinesWith("particles ahead: ") == 1
+           && named_threads(L"renodx_attila64 particles ahead", &priority) == (made ? 1u : 0u)
+           && priority == expected_priority;
+  };
+  constexpr const char* AHEAD_LINE = "renodx_attila64: particles ahead: on";
+  Expect(LinesWith("particles ahead: ") == 0 && named_threads(L"renodx_attila64 particles ahead") == 0,
+         "G4 particles ahead: no line and no thread before the game's start");
   const auto same_bytes = [&game](const Result& result) {
     return result.arena == game.arena && result.pools == game.pools && result.flag == game.flag;
   };
@@ -1637,6 +1658,8 @@ int wmain(int argc, wchar_t** argv) {
                              + LinesWith("billboard pool: game code differs (0x526ffa0+0x8)")
                && named_threads() == 2 * node_clears::state.pool_threads,
            "G4: the start checks the code again and makes the pool: its line, once, and its named threads");
+    Expect(ahead_is(AHEAD_LINE, THREAD_PRIORITY_ABOVE_NORMAL),
+           "G4 particles ahead: the start makes the thread, above normal beside a normal main thread");
     Begin("G4 after the start");
     const Result after = Run(world, RUN_GAME_SITE);
     Expect(same_bytes(after) && LinesWith(TYPE_LINE) == 1 && LinesWith(LIST_LINE) == 1 && after.pool_touched[0]
@@ -1648,19 +1671,31 @@ int wmain(int argc, wchar_t** argv) {
     plugin.game_started(&api);
     Expect(LinesWith("node clears: ") == 3 && same_bytes(Run(world, RUN_GAME_SITE)) && LinesWith(LIST_LINE) == 1,
            "G4: a second start makes no second pool and no line; the row goes on");
+    Expect(ahead_is(AHEAD_LINE, THREAD_PRIORITY_ABOVE_NORMAL), "G4 particles ahead: a second start makes no second thread");
   } else {
     // The two starts that leave the row off, each with its one line. `stand-down`: a byte the clean lists never run
     // (the first of the vegetation merge's working path, past its early return's jump), changed after init, which
     // the start's re-check finds. `no-pool`: the process is on N17's four logical CPUs. `key-0`: the row's line came
     // at init, and the start adds none (its code is not read again, no pool is asked for).
+    // The particle sums' thread beside it: stood down by a byte of its own code, not made on four logical CPUs, and with
+    // `key-0`, where nothing is wrong for it, made at the main thread's priority, here a higher one than its own.
     const char* start_line = NO_POOL_LINE;
+    const char* ahead_line = "renodx_attila64: particles ahead: no thread (4 logical CPUs), ";
+    int ahead_priority = THREAD_PRIORITY_ERROR_RETURN;
     if (variant == L"stand-down") {
       *at(0x3524ce0 + 0x16) ^= 1;
       start_line = "renodx_attila64: node clears: game code differs (0x3524ce0+0x1e0)";
+      *at(particle_ahead::TYPE_COUNT) ^= 1;
+      ahead_line = "renodx_attila64: particles ahead: game code differs (0x34ace20+0xa4)";
     } else if (variant == L"key-0") {
       start_line = KEY_0_LINE;
+      ahead_line = AHEAD_LINE;
+      ahead_priority = THREAD_PRIORITY_HIGHEST;
+      SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     }
     plugin.game_started(&api);
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
+    Expect(ahead_is(ahead_line, ahead_priority), "G4 particles ahead: its one line, and the thread only with nothing in its way");
     Expect(LinesWith(start_line) == 1 && LinesWith("node clears: ") == 1,
            "G4 off: the row's one line (the changed range, no pool, or the value key 0), and no pool line");
     Begin("G4 off");
@@ -1671,6 +1706,7 @@ int wmain(int argc, wchar_t** argv) {
            "G4 off: a call from a second thread too, without the off-thread line (the row has no main thread)");
     plugin.game_started(&api);
     Expect(LinesWith("node clears: ") == 1, "G4 off: a second start adds no line of the row");
+    Expect(ahead_is(ahead_line, ahead_priority), "G4 particles ahead: a second start changes nothing");
     Expect(named_threads() == 0, "G4 off: no thread with the row's name (the DLL made no pool, not a part of one)");
   }
 

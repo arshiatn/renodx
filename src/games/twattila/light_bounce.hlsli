@@ -43,7 +43,7 @@ cbuffer bounce_lighting : register(b9) {
 #include "./light_bounce_gbuffer.hlsli"
 
 BounceGBuffer gbuffer_normal : register(t42);  // channel 1: world normal x 0.5 + 0.5, gloss
-BounceGBuffer gbuffer_colour : register(t43);  // channel 2: albedo (gamma 2), metalness
+BounceGBuffer gbuffer_colour : register(t43);  // channel 2: albedo (gamma 2), metalness; the skin model's: its colour, a Phong scale
 BounceGBuffer gbuffer_depth : register(t45);   // channel 4
 
 float BounceDepth(int2 texel) {
@@ -72,9 +72,22 @@ float3 BounceViewNormal(int2 texel) {
   return normalize(float3(dot(world, view._m00_m10_m20), dot(world, view._m01_m11_m21), dot(world, view._m02_m12_m22)));
 }
 
-// As the game's ambient: albedo (gamma 2) x (1 - metalness).
+// LIGHT_BOUNCE_MODELS (Attila's builds; the other games' keep the standard model alone): the lighting model at `texel` is
+// SunDraw::diffuse_rule, the draw's own, or what the includer says before this file.
+#if defined(LIGHT_BOUNCE_MODELS) && !defined(BOUNCE_DIFFUSE_RULE)
+#define BOUNCE_DIFFUSE_RULE(texel) LB.diffuse_rule
+#endif
+
+// As the game's ambient: albedo (gamma 2) x (1 - metalness) on the standard lighting model (rule 0; all its 26 sun and 36
+// point light shaders square it), the colour as it is on the skin model (rule 1; all its 24 and 36: 592DA747's r6, 0D7A1213's
+// r2), whose G-buffer shaders store no square root (A482BA91 beside its standard twin BB381C44) and whose alpha is a Phong
+// scale. The game's third model, unlit, has no light of ours on it: its sun draws are no SunDraw.
 float3 BounceDiffuseAlbedo(int2 texel) {
   const float4 colour = BounceLoad(gbuffer_colour, texel);
+#if defined(BOUNCE_DIFFUSE_RULE)
+  [flatten]
+  if (BOUNCE_DIFFUSE_RULE(texel) == 1.f) return colour.rgb;
+#endif
   return colour.rgb * colour.rgb * (1.f - colour.a);
 }
 

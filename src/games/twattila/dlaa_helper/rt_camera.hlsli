@@ -32,6 +32,18 @@ cbuffer Paths : register(b3) {
 // as they were; the probe builds keep its place before probe_mode (rt_d3d12.hpp PathConstants).
 #if defined(SHARC) || defined(PATH_PROBE)
   float sharc_scene_scale;
+// SHaRC's other numbers, run-time constants as in RTXPT and RTX Remix [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:35-62;
+// dxvk-remix rtx_spatially_hashed_radiance_cache.h:94-163]: 48 bytes at 184, probe_mode then at 232 (rt_d3d12.hpp
+// PathConstants).
+  uint sharc_frames;           // frames a voxel's mean holds
+  uint sharc_stale_frames;     // a voxel without samples for so many frames goes
+  uint sharc_downscale;        // one update path a block of downscale x downscale render pixels
+  uint sharc_flags;            // SHARC_* (rt_sharc_bits.h)
+  float sharc_too_bright;      // a sample's limit in means of the voxel it is handed to (0: none)
+  float sharc_cone_voxels;     // the read gate's ray cone in voxels (0: none)
+  float sharc_radiance_scale;  // the update's fixed point: counts for 1 of light
+  float3 sharc_last_camera;    // the last update's camera
+  float2 sharc_jitter;         // this frame's pixel in every block (0 to 1)
 #endif
 #if defined(PATH_PROBE)
   uint probe_mode;  // RENODX_TW_PATH_PROBE (tests): rt_path.hlsli ProbeTexel's mode, its rays a texel << 8
@@ -94,6 +106,16 @@ float4 LastTracePosition(uint2 pixel) {
 float4 ClipOf(float3 world, float4 registers[4]) {
   const float4 position = float4(world, 1.f);
   return float4(dot(position, registers[0]), dot(position, registers[1]), dot(position, registers[2]), dot(position, registers[3]));
+}
+
+// Where `world` lies on the trace's pixels (continuous) through `registers` without the jitter's shear: rows 0 and 1 less
+// their part along row 3 (nrd_d3d12.hpp Run's decomposition), which holds under a rigid, symmetric view.
+float2 UnshearedScreen(float3 world, float4 registers[4]) {
+  const float4 position = float4(world, 1.f);
+  const float3 forward = registers[3].xyz;
+  const float4 right = registers[0] - (dot(registers[0].xyz, forward) / dot(forward, forward)) * registers[3];
+  const float4 up = registers[1] - (dot(registers[1].xyz, forward) / dot(forward, forward)) * registers[3];
+  return (float2(dot(position, right), dot(position, up)) / dot(position, registers[3]) * float2(0.5f, -0.5f) + 0.5f) * float2(width, height);
 }
 
 // Where the last trace saw `world` (its pixel), if it saw the same surface there.

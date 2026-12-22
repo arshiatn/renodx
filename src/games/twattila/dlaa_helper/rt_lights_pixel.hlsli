@@ -98,6 +98,8 @@
   // do not apply). Without the game's HDR state this frame (the sun texel's w not written yet) no pixel is DI. With Torch
   // and Fire Shadows from the Light Bounce (rt_lights_di_bounce) the word 0 is the ratio 0 for the listed lights alike
   // (rt_local_lights.hlsli: the unlisted keep the game's shadow maps); that bounce leaves these lights out.
+  // [OURS: exact: a pixel reaching at most LIGHT_RAYS_ALWAYS listed lights has a ray for each, so nothing is left to pick
+  // or reuse; RTXDI samples such a pixel too (ATN 12-20, Q13).]
   if (countbits(reached_slots) > LIGHT_RAYS_ALWAYS && DiShadedFrame()) {
     light_mask[id.xy] = 0u;
     light_history[parity_written][id.xy] = DI_PIXEL_WORD;
@@ -227,9 +229,8 @@
 #endif
   if (!steady && reached_count > (importance ? LIGHT_IMPORTANCE_RAYS : LIGHT_RAYS_ALWAYS + LIGHT_RAYS_TURNS)
       && (path_flags & PATH_LIGHT_HISTORY) != 0u && SeenByLastTrace(position.xyz, seen_pixel)) {
-    // The list's first LIGHT_RAYS_ALWAYS every frame, the others in turns by their place (under Ray Reconstruction each
-    // pixel its own random turn, else each 8 x 8 block its own phase: below); a light new to the list, or not in the last
-    // trace's list where it saw the surface, is traced.
+    // The list's first LIGHT_RAYS_ALWAYS every frame, the others in turns by their place (each pixel its own random turn:
+    // below); a light new to the list, or not in the last trace's list where it saw the surface, is traced.
     const uint parity_read = 1u - parity_written;
     const uint kept_bits = light_history[parity_read][seen_pixel];
     // The last trace's lights there (by their place in its whole list: light_previous) and those it found blocked.
@@ -251,22 +252,21 @@
       }
     }
     const uint turns = max((size + LIGHT_RAYS_TURNS - 1u - min(size, LIGHT_RAYS_ALWAYS)) / LIGHT_RAYS_TURNS, 1u);
-    // Under Ray Reconstruction (R-2015, ATN 12-19) the turn and the importance picks' start take numbers of their own per
-    // pixel and frame, RTXDI's form (its sampler seeded by the pixel, the frame and the pass, each local light pick a draw
-    // of the pixel's sampler [NV: RTXDI-Library Include/Rtxdi/Utils/RandomSamplerState.hlsli:30-38,
-    // DI/InitialSampling.hlsli:272-283]), as the RR guide asks [NV: DLSS-RR Integration Guide 3.5, rrg.txt:712-715
-    // independent samples with minimal correlation in space and time, white noise, :727-728 no screen-space dithering or
-    // sampling patterns shared across the screen, :742-744 the temporal reuse step randomized]. The turn is a random group
-    // of the lights each frame: a light is traced in 1 / turns of the frames on average, not surely once every turns
-    // frames. [OURS: the kept bits stay (the lights not traced keep the last trace's bit, their temporal reuse); the RR
-    // guide's randomized reuse step is this random group.] Measured behind RR with a still camera, the block's form was a
-    // little better (turns: noise by 0.0002, edges by 0.0004; picks: bias by 0.0005); NVIDIA's form stays (ATN). Off RR
-    // each 8 x 8 block has its phase and start [OURS: nothing reconstructs the bits there, so a light's shadows change a
-    // block at a time, steady from frame to frame].
+    // The turn and the importance picks' start take numbers of their own per pixel and frame (under Ray Reconstruction
+    // R-2015, ATN 12-19; without it R-2379, ATN 12-20 Q32), RTXDI's form (its sampler seeded by the pixel, the frame and the
+    // pass, each local light pick a draw of the pixel's sampler [NV: RTXDI-Library
+    // Include/Rtxdi/Utils/RandomSamplerState.hlsli:30-38, DI/InitialSampling.hlsli:272-283]), as the RR guide asks [NV:
+    // DLSS-RR Integration Guide 3.5, rrg.txt:712-715 independent samples with minimal correlation in space and time, white
+    // noise, :727-728 no screen-space dithering or sampling patterns shared across the screen, :742-744 the temporal reuse
+    // step randomized]. The turn is a random group of the lights each frame: a light is traced in 1 / turns of the frames
+    // on average, not surely once every turns frames. [OURS: the kept bits stay (the lights not traced keep the last
+    // trace's bit, their temporal reuse); the RR guide's randomized reuse step is this random group.] Measured behind RR
+    // with a still camera, a phase and start shared by each 8 x 8 block was a little better (turns: noise by 0.0002, edges
+    // by 0.0004; picks: bias by 0.0005); NVIDIA's form stays (ATN).
 #if defined(CONTROL_TURNS_SWAPPED)
-#define OWN_TURNS (!reconstructed)  // tests only: the other form each way
+#define OWN_TURNS false  // tests only: the 8 x 8 blocks' shared phase and start
 #else
-#define OWN_TURNS reconstructed
+#define OWN_TURNS true
 #endif
     const uint phase = OWN_TURNS ? (uint)(Random(uint4(id.xy, frame, DIM_LIGHT_IMPORTANCE + 1u)) * (float)turns)
                                  : frame + (id.x >> 3) + ((id.y >> 3) * 7u);
@@ -312,17 +312,19 @@
   }
   // Soft shadows under Ray Reconstruction: each ray to a point of the light's disk (light_size). Several rays a pixel
   // (Rays a Pixel) each from its own spot of a planar pixel, the spots turned per pixel; the bit lit where the share
-  // of rays that reached the light beats a threshold uniform in [0, 1) (P(lit) = the share), which RR averages into
-  // the share (hard: half). With one ray neither threshold nor turn decides anything (the bit is the ray's; its disk
-  // point is Random already). Steady: each ray to the light's centre, most of a pixel's rays decide.
-  // X20: under RR the threshold and the turn are white noise, new each frame (src: DLSS-RR Integration Guide 3.5,
+  // of rays that reached the light beats a threshold uniform in [0, 1) (P(lit) = the share), which RR, or off RR the
+  // game's own TAA / DLSS, averages into the share. With one ray neither threshold nor turn decides anything (the bit is
+  // the ray's; its disk point is Random already). Steady: each ray to the light's centre, most of a pixel's rays decide.
+  // X20 (off RR too: R-2379, ATN Q32): the threshold and the turn are white noise, new each frame, draws of the pixel's own
+  // [NV: RTXDI-Library Include/Rtxdi/Utils/RandomSamplerState.hlsli:30-38] (src: DLSS-RR Integration Guide 3.5,
   // p17-18: "DLSS RR assumes independent samples", "Do use high quality hash functions and white noise", avoid "screen
   // space dithering in the sampling algorithms"; Random is rt_scene.hlsli's pcg4d, the hash paper the guide cites),
   // a threshold for each light (the guide's "Correlations should be minimized between all lower-dimensional
   // projections": one shared threshold made a pixel's lights' bits move together). ours: one turn a pixel for all its
   // lights, the pixel's spots as the sun's (rt_trace). Torch Shadow Sampling Gradient (LIGHT_GRADIENT_NOISE: the helper
   // sets bit 30 on this dispatch alone, from the addon's RT_SCENE_LIGHT_GRADIENT_NOISE; rt_trace reads it as PART_SUN)
-  // or CONTROL_LIGHT_GRADIENT_NOISE (tests): the interleaved gradient noise of before X20, one for all lights.
+  // or CONTROL_LIGHT_GRADIENT_NOISE (tests): the interleaved gradient noise of before X20, one for all lights (off RR:
+  // half of the rays decide, the turn that noise's).
   static const uint LIGHT_GRADIENT_NOISE = 1u << 30;
   // Random's dimensions: DIM_LIGHT_DISK's indices past every light's rays (light x 16 + ray x 2 + 0 / 1 < 128 x 16):
   // the thresholds at + 2048 + light (light < 128), the turn at + 2176.
@@ -331,7 +333,7 @@
 #if defined(CONTROL_LIGHT_GRADIENT_NOISE)
   const bool white_noise = false;
 #else
-  const bool white_noise = reconstructed && !steady && (flags & LIGHT_GRADIENT_NOISE) == 0u;
+  const bool white_noise = !steady && (flags & LIGHT_GRADIENT_NOISE) == 0u;
 #endif
   const uint rays = clamp(shadow_rays, 1u, 8u);
   const float threshold = (reconstructed && !steady && (soft || rays > 1u)) ? InterleavedGradientNoise(float2(id.xy)) : 0.5f;
