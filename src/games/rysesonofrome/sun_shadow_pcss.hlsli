@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 
-// Sun Shadow Softness (SI.sun_shadow_softness, degrees): contact-hardening sun shadows (PCSS,
+// Sun Shadow Softness (SI.sun_shadow_softness, degrees): contact-hardening sun shadows (PCSS [REF: Fernando 2005],
 // twattila/pcss.hlsli) in CryEngine's sun shadow mask passes (sunshadow00-18: one cascade
 // each, an orthographic map of its own). Their constants give the screen's basis in the cascade's space
 // (CShadowUtils::ProjectScreenToWorldExpansionBasis: one pixel right, one down, the ray to the top-left far corner,
@@ -16,7 +16,8 @@
 
 #include "../twattila/pcss.hlsli"
 
-// The penumbra's widest (and the blocker search's reach), in texels.
+// The penumbra's widest (and the blocker search's reach), in texels. [OURS: the paper names no limit; past it the
+// samples lie so far apart that thin casters fall between them.]
 static const float RYSE_PCSS_MAX_TEXELS = 32.f;
 
 // The lit share at `tc` (the cascade map's uv and depth) with the sun SI.sun_shadow_softness degrees across.
@@ -40,7 +41,8 @@ float RyseSunShadowPcss(Texture2D shadow_map, SamplerComparisonState comparison,
   const float inverse_tangent_squared = (abs(orthogonal_denominator) > abs(length_denominator))
                                             ? (-u_row.z * v_row.z / orthogonal_denominator)
                                             : (-(u_row.z * u_row.z - v_row.z * v_row.z) / length_denominator);
-  // A degenerate solve (or an implausible field of view): about 70 degrees across.
+  // A degenerate solve (or an implausible field of view): about 70 degrees across. [OURS: the pass has no projection
+  // to read the field of view from.]
   const float tangent_x = (inverse_tangent_squared > 1.f / 16.f && inverse_tangent_squared < 100.f)
                               ? rsqrt(inverse_tangent_squared)
                               : 0.7f;

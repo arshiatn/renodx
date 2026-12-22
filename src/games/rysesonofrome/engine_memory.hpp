@@ -252,9 +252,9 @@ inline bool ApplyCodePatch(CodePatch* patch, bool apply) {
   return true;
 }
 
-// Executable memory within 1 GB of the exe, reachable by rel32 jumps from its code. Never freed: a thread may
-// still run in it after a patch is undone.
-inline uint8_t* AllocateNearExe(size_t size) {
+// Memory within 1 GB of the exe, reachable by rel32 from its code: PAGE_EXECUTE_READWRITE for code, PAGE_READWRITE for
+// data. Never freed: a thread may still run in it (or read it) after a patch is undone.
+inline uint8_t* AllocateNearExe(size_t size, DWORD protection) {
   const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
   const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
   SYSTEM_INFO system = {};
@@ -265,7 +265,7 @@ inline uint8_t* AllocateNearExe(size_t size) {
   for (uintptr_t distance = 0; distance < (uintptr_t{1} << 30); distance += granularity) {
     for (const uintptr_t candidate : {above + distance, below - granularity - distance}) {
       if (candidate > below + (uintptr_t{1} << 31)) continue;  // wrapped below 0
-      if (void* memory = VirtualAlloc(reinterpret_cast<void*>(candidate), size, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE)) {
+      if (void* memory = VirtualAlloc(reinterpret_cast<void*>(candidate), size, MEM_RESERVE | MEM_COMMIT, protection)) {
         return static_cast<uint8_t*>(memory);
       }
     }

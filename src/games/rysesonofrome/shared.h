@@ -189,7 +189,7 @@ float3 RyseScreen(float3 base, float3 blend) {
 
 // The luminance of light an SDR blend lost past white, added back to a display-linear color in that color's own
 // hue (SDR's: per channel, the lost light is mostly one channel, e.g. orange shafts), rolled off (Neutwo, by
-// the max channel) into the headroom left below peak.
+// the max channel) into the headroom left below peak. [OURS: no official form for light an SDR blend lost.]
 float3 RyseAddLight(float3 color, float3 lost, float peak) {
   float lost_y = renodx::color::y::from::BT709(lost);
   float color_y = renodx::color::y::from::BT709(color);

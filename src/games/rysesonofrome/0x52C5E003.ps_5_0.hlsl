@@ -48,6 +48,7 @@ void main(float4 position : SV_Position, out float4 shadow_mask : SV_Target0, ou
   const uint2 pixel = uint2(position.xy);
   uint ambient_width, ambient_height;
   traced_ambient.GetDimensions(ambient_width, ambient_height);
+  // [OURS: in the units of the game's SSDO amount, so that its lighting's 1 - z x amount gives the rays' visibility.]
   if (ambient_width != 0u && ssdo_parameters.z > 0.f) occlusion.a = (1.f - traced_ambient.Load(int3(pixel, 0))) / ssdo_parameters.z;
   const uint channels = sun[1];
   // Only slice 0's target is bound: a sun elsewhere (or none) gets nothing.

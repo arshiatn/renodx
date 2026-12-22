@@ -18,6 +18,7 @@
 
 #include "../../utils/directx.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
+#include "./create_failed.hpp"
 
 // Contact shadows (Experimental): before Ryse's tiled lighting (cs 0x897232B5: t0 linear depth, t4 the shadow mask
 // array, t32 its light list, b0 its camera), the sun's shadow mask gets short screen-space shadows toward the sun: which
@@ -68,11 +69,6 @@ inline bool Create(ID3D11Device* device) {
   if (objects.device.Get() == device) return !objects.failed;
   objects = {};
   objects.device = device;
-  ComPtr<ID3D11Device1> device1;
-  const auto feature_level = device->GetFeatureLevel();
-  const UINT state_flags = ((device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0)
-                               ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED
-                               : 0;
   const D3D11_BUFFER_DESC sun_desc = {
       .ByteWidth = 8,
       .Usage = D3D11_USAGE_DEFAULT,
@@ -115,22 +111,21 @@ inline bool Create(ID3D11Device* device) {
       .RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL,
   };
   const D3D11_RASTERIZER_DESC rasterizer_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE};
+  const auto failed = [](HRESULT result, const char* object) { return CreateFailed(result, "Contact Shadows", object); };
   objects.failed =
-      FAILED(device->QueryInterface(IID_PPV_ARGS(device1.GetAddressOf())))
-      || FAILED(device1->CreateDeviceContextState(state_flags, &feature_level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1),
-                                                  nullptr, objects.private_state.GetAddressOf()))
-      || FAILED(device->CreateComputeShader(__0x52C5E001.data(), __0x52C5E001.size(), nullptr, objects.find_sun.GetAddressOf()))
-      || FAILED(device->CreateVertexShader(__0x52C5E002.data(), __0x52C5E002.size(), nullptr, objects.vertex_shader.GetAddressOf()))
-      || FAILED(device->CreatePixelShader(__0x52C5E003.data(), __0x52C5E003.size(), nullptr, objects.pixel_shader.GetAddressOf()))
-      || FAILED(device->CreatePixelShader(__rt_sun_keep.data(), __rt_sun_keep.size(), nullptr, objects.keep_shader.GetAddressOf()))
-      || FAILED(device->CreateBuffer(&sun_desc, nullptr, objects.sun.GetAddressOf()))
-      || FAILED(device->CreateUnorderedAccessView(objects.sun.Get(), &sun_uav_desc, objects.sun_uav.GetAddressOf()))
-      || FAILED(device->CreateShaderResourceView(objects.sun.Get(), &sun_srv_desc, objects.sun_srv.GetAddressOf()))
-      || FAILED(device->CreateBuffer(&constants_desc, nullptr, objects.constants.GetAddressOf()))
-      || FAILED(device->CreateBlendState(&blend_desc, objects.max_blend.GetAddressOf()))
-      || FAILED(device->CreateBlendState(&replacing_desc, objects.replacing_blend.GetAddressOf()))
-      || FAILED(device->CreateBlendState(&keep_desc, objects.keep_blend.GetAddressOf()))
-      || FAILED(device->CreateRasterizerState(&rasterizer_desc, objects.no_cull.GetAddressOf()));
+      failed(talesofarise::dlss::MakeContextState(device, &objects.private_state) ? S_OK : E_FAIL, "private_state")
+      || failed(device->CreateComputeShader(__0x52C5E001.data(), __0x52C5E001.size(), nullptr, objects.find_sun.GetAddressOf()), "find_sun")
+      || failed(device->CreateVertexShader(__0x52C5E002.data(), __0x52C5E002.size(), nullptr, objects.vertex_shader.GetAddressOf()), "vertex_shader")
+      || failed(device->CreatePixelShader(__0x52C5E003.data(), __0x52C5E003.size(), nullptr, objects.pixel_shader.GetAddressOf()), "pixel_shader")
+      || failed(device->CreatePixelShader(__rt_sun_keep.data(), __rt_sun_keep.size(), nullptr, objects.keep_shader.GetAddressOf()), "keep_shader")
+      || failed(device->CreateBuffer(&sun_desc, nullptr, objects.sun.GetAddressOf()), "sun")
+      || failed(device->CreateUnorderedAccessView(objects.sun.Get(), &sun_uav_desc, objects.sun_uav.GetAddressOf()), "sun_uav")
+      || failed(device->CreateShaderResourceView(objects.sun.Get(), &sun_srv_desc, objects.sun_srv.GetAddressOf()), "sun_srv")
+      || failed(device->CreateBuffer(&constants_desc, nullptr, objects.constants.GetAddressOf()), "constants")
+      || failed(device->CreateBlendState(&blend_desc, objects.max_blend.GetAddressOf()), "max_blend")
+      || failed(device->CreateBlendState(&replacing_desc, objects.replacing_blend.GetAddressOf()), "replacing_blend")
+      || failed(device->CreateBlendState(&keep_desc, objects.keep_blend.GetAddressOf()), "keep_blend")
+      || failed(device->CreateRasterizerState(&rasterizer_desc, objects.no_cull.GetAddressOf()), "no_cull");
   return !objects.failed;
 }
 
@@ -150,8 +145,13 @@ struct Applied {
 inline Applied Apply(reshade::api::command_list* cmd_list, const Settings& settings, ID3D11ShaderResourceView* sun_visibility = nullptr,
                      ID3D11ShaderResourceView* ambient_visibility = nullptr, bool replaces_ambient = false, bool replaces_sun = false) {
   using internal::objects;
-  if ((settings.strength <= 0.f && sun_visibility == nullptr && ambient_visibility == nullptr)
-      || cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) {
+  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return {};
+  if (settings.strength <= 0.f && sun_visibility == nullptr && ambient_visibility == nullptr) {
+    // Nothing to put in: the game's mask and occlusion are not held.
+    objects.mask.Reset();
+    objects.mask_target.Reset();
+    objects.occlusion.Reset();
+    objects.occlusion_target.Reset();
     return {};
   }
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());

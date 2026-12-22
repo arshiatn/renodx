@@ -12,6 +12,7 @@
 
 #include "../../utils/log.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
+#include "./create_failed.hpp"
 
 // Specular Anti-Aliasing (Experimental, off): the tiled lighting (cs 0x897232B5 and its two permutations: t1 the
 // normals, t2 the specular texture, its x the gloss) reads a copy of the specular texture with less gloss where the
@@ -44,10 +45,11 @@ inline bool Create(ID3D11Device* device, UINT width, UINT height) {
   if (objects.device.Get() != device) {
     objects = {};
     objects.device = device;
-    objects.failed = !talesofarise::dlss::MakeContextState(device, &objects.private_state)
-                     || FAILED(device->CreateComputeShader(__specular_aa.data(), __specular_aa.size(), nullptr,
-                                                           objects.filter.GetAddressOf()));
-    if (objects.failed) renodx::utils::log::e("[Ryse] Specular Anti-Aliasing: its shader or context state failed, off.");
+    const auto failed = [](HRESULT result, const char* object) { return CreateFailed(result, "Specular Anti-Aliasing", object); };
+    objects.failed = failed(talesofarise::dlss::MakeContextState(device, &objects.private_state) ? S_OK : E_FAIL, "private_state")
+                     || failed(device->CreateComputeShader(__specular_aa.data(), __specular_aa.size(), nullptr,
+                                                           objects.filter.GetAddressOf()),
+                               "filter");
   }
   if (objects.failed) return false;
   if (objects.width == width && objects.height == height) return objects.filtered_srv != nullptr;

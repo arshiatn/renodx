@@ -387,7 +387,8 @@ void BuildRuntimeData() {
       CustomShaderEntry(0xF2B4EF30),  // sunshadow02 (middle cascade)
       CustomShaderEntry(0xF864A048),  // sunshadow03
       CustomShaderEntry(0xF81C7168),  // sunshadow04 (far cascade)
-      // The same passes under the other shadow settings.
+      // The same passes under the other shadow settings. 0x671B02E5 (16 taps) stays the game's: its map has another depth
+      // (z over the light's far distance, no bias) and it writes the filter's square, not 1 - it; in no frame trace yet.
       CustomShaderEntry(0x2324CF7A),  // sunshadow05
       CustomShaderEntry(0x3017167D),  // sunshadow06
       CustomShaderEntry(0x34BADB04),  // sunshadow07
@@ -1932,7 +1933,7 @@ struct Data {
 };
 
 Data data;
-std::mutex mutex;
+std::shared_mutex mutex;
 std::atomic_bool check_after_present = false;
 // Read without the mutex on every bind and draw (the mutex only for back buffer binds): the current and earlier back
 // buffers (data.current, data.old_buffers), the game's views of them (data.views: a bind is matched by its view, no

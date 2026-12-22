@@ -7,7 +7,8 @@
 // bindings: more steps along a longer ray, and exact hits. The game takes 4 + 28 x gloss steps along 1.5 x the pixel's
 // distance and stops at the first sample within ~0.6 steps of the depth buffer, in front or behind. Here each crossing
 // behind the depth buffer is bisected to the surface and kept when it lands within the game's thickness. Output as the
-// game's: the previous frame's scene at the hit, alpha its fade.
+// game's: the previous frame's scene at the hit, alpha its fade. [OURS: more steps of the game's own trace, so its look
+// stays; the official screen-space form is FidelityFX SSSR, the better one here the traced reflections (ray_tracing.hpp).]
 cbuffer PER_BATCH : register(b0) {
   float4 g_WorldViewPos : packoffset(c0);
   float4 g_ScreenSize : packoffset(c1);

@@ -572,7 +572,7 @@ inline void Install() {
     uint8_t* create_code = engine_memory::FindPattern(internal::BUFFER_CREATE_CODE, &create_at);
     uint8_t* arrays = nullptr;
     if (create_code != nullptr) {
-      arrays = engine_memory::AllocateNearExe(internal::MOST_LIGHTS * (internal::CULL_INFO_SIZE + internal::SHADE_INFO_SIZE));
+      arrays = engine_memory::AllocateNearExe(internal::MOST_LIGHTS * (internal::CULL_INFO_SIZE + internal::SHADE_INFO_SIZE), PAGE_READWRITE);
     }
     const uint8_t* game_shade = nullptr;
     for (const auto& site : internal::LIGHT_LIST_SITES) {

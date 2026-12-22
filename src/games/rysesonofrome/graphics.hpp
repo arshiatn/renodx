@@ -50,7 +50,6 @@
 #include "./constant_mirror.hpp"
 #include "./dlss_capture.hpp"
 #include "./engine_memory.hpp"
-#include "./native_state.hpp"
 #include "./particle_counts.hpp"
 #include "./performance.hpp"
 #include "./pixel_trace.hpp"
@@ -1619,7 +1618,7 @@ void CaptureTexture(ID3D11DeviceContext1* context, ID3D11Resource* resource, DXG
   const bool srgb = format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
   const std::array<float, 4> values = {scale, bias, (srgb ? 1.f / 2.2f : gamma), 0.f};
   context->UpdateSubresource(runtime.capture_constants.Get(), 0, nullptr, values.data(), 0, 0);
-  const rysesonofrome::dlss::ContextStateScope scope(context, runtime.private_state.Get());
+  const talesofarise::dlss::ContextStateScope scope(context, runtime.private_state.Get());
   const D3D11_VIEWPORT viewport = {.Width = static_cast<float>(desc.Width), .Height = static_cast<float>(desc.Height), .MaxDepth = 1.f};
   ID3D11ShaderResourceView* sources[] = {view.Get()};
   ID3D11Buffer* buffers[] = {runtime.capture_constants.Get()};
@@ -1933,15 +1932,10 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
       auto performance = std::move(runtime.performance);
       runtime = {};
       runtime.performance = std::move(performance);
-      ComPtr<ID3D11Device1> device1;
-      if (FAILED(device.As(&device1))) {
+      if (!talesofarise::dlss::MakeContextState(device.Get(), &runtime.private_state)) {
         SetStatus("Game TAA: D3D11.1 context-state support unavailable");
         return {};
       }
-      const auto feature_level = device->GetFeatureLevel();
-      const uint32_t flags = ((device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0
-                                  ? D3D11_1_CREATE_DEVICE_CONTEXT_STATE_SINGLETHREADED
-                                  : 0);
       const D3D11_BUFFER_DESC buffer_desc = {
           .ByteWidth = sizeof(PassConstants),
           .Usage = D3D11_USAGE_DEFAULT,
@@ -1952,9 +1946,7 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
           .Usage = D3D11_USAGE_DEFAULT,
           .BindFlags = D3D11_BIND_CONSTANT_BUFFER,
       };
-      if (FAILED(device1->CreateDeviceContextState(flags, &feature_level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1),
-                                                   nullptr, runtime.private_state.GetAddressOf()))
-          || FAILED(device->CreatePixelShader(__0x52594501.data(), __0x52594501.size(), nullptr, runtime.prepare_shader.GetAddressOf()))
+      if (FAILED(device->CreatePixelShader(__0x52594501.data(), __0x52594501.size(), nullptr, runtime.prepare_shader.GetAddressOf()))
           || FAILED(device->CreatePixelShader(__0x52594502.data(), __0x52594502.size(), nullptr, runtime.copy_shader.GetAddressOf()))
           || FAILED(device->CreatePixelShader(__0x52594503.data(), __0x52594503.size(), nullptr, runtime.smaa_shader.GetAddressOf()))
           || FAILED(device->CreateVertexShader(__0x52594504.data(), __0x52594504.size(), nullptr, runtime.fullscreen_shader.GetAddressOf()))
@@ -2148,7 +2140,7 @@ constexpr auto OnTaaDraw = []<typename Context>(Context& command) -> command_act
     runtime.performance.Mark(context.Get());
     twattila::dlaa_bridge::BeforeSharedWrites(context.Get());
     {
-      const rysesonofrome::dlss::ContextStateScope restore(context.Get(), runtime.private_state.Get());
+      const talesofarise::dlss::ContextStateScope restore(context.Get(), runtime.private_state.Get());
       ID3D11Buffer* upscale_settings = runtime.upscale_settings.Get();
       context->UpdateSubresource(upscale_settings, 0, nullptr, &settings, 0, 0);
       const std::array<ID3D11ShaderResourceView*, 3> sources = {runtime.color.srv.Get(), runtime.depth.srv.Get(), runtime.motion.srv.Get()};
@@ -3097,7 +3089,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     control.setup_searched = true;
     std::string details;
     uint8_t* site = rysesonofrome::engine_memory::FindPattern(JITTER_SETUP, &details);
-    uint8_t* stub = (site != nullptr ? rysesonofrome::engine_memory::AllocateNearExe(4096) : nullptr);
+    uint8_t* stub = (site != nullptr ? rysesonofrome::engine_memory::AllocateNearExe(4096, PAGE_EXECUTE_READWRITE) : nullptr);
     // rel32 from the end of an instruction to `target`; false if out of reach.
     const auto rel32 = [](const uint8_t* end, const uint8_t* target, uint8_t* out) {
       const int64_t delta = target - end;

@@ -13,7 +13,10 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <span>
+#include <utility>
+#include <vector>
 
 #include <include/reshade.hpp>
 
@@ -28,6 +31,7 @@
 #include "../talesofarise_dlss/matrix.hpp"
 #include "../talesofarise_dlss/native_state.hpp"
 #include "../twattila/rt_core.hpp"
+#include "./create_failed.hpp"
 
 // Ray tracing (Experimental): Ryse's scene through the Total War helper (twattila/rt_core.hpp; renodx-tw-dlaa64.exe
 // next to the addon, its own D3D12 device with DXR). The scene: every opaque draw into the G-buffer (three RGBA16F
@@ -54,14 +58,8 @@ using Microsoft::WRL::ComPtr;
 
 namespace internal {
 
-struct State {
-  std::mutex mutex;
-  twattila::rt_scene::Camera camera;  // the G-buffer's, last captured
-  bool camera_found = false;
-  twattila::rt_scene::Settings settings;  // the addon's (Update)
-  uint64_t frame = 0;
-  uint64_t guides_frame = UINT64_MAX;  // the frame the guides were written in
-  std::array<UINT, 2> render_size = {};  // the G-buffer's depth's, last seen
+// What belongs to the game's device.
+struct DeviceObjects {
   ComPtr<ID3D11Device> device;
   ComPtr<ID3DDeviceContextState> private_state;
   ComPtr<ID3D11ComputeShader> positions;
@@ -98,6 +96,16 @@ struct State {
   UINT game_batch_count = 0;
   bool batch_bound = false;
   bool failed = false;
+};
+
+struct State : DeviceObjects {
+  std::shared_mutex mutex;
+  twattila::rt_scene::Camera camera;  // the G-buffer's, last captured
+  bool camera_found = false;
+  twattila::rt_scene::Settings settings;  // the addon's (Update)
+  uint64_t frame = 0;
+  uint64_t guides_frame = UINT64_MAX;  // the frame the guides were written in
+  std::array<UINT, 2> render_size = {};  // the G-buffer's depth's, last seen
 };
 static State state;
 // Settings::casters_out_of_view as Update last set it (SceneDraw's depth-only draws return at once without it).
@@ -235,11 +243,11 @@ inline bool CaptureCamera(ID3D11DeviceContext* native, twattila::rt_scene::Camer
 
 inline const twattila::rt_scene::Host HOST = {
     .render_size = [] {
-      const std::unique_lock lock(internal::state.mutex);
+      const std::shared_lock lock(internal::state.mutex);
       return internal::state.render_size;
     },
     .guides_written = [] {
-      const std::unique_lock lock(internal::state.mutex);
+      const std::shared_lock lock(internal::state.mutex);
       return internal::state.guides_frame == internal::state.frame;
     },
     .capture_camera = internal::CaptureCamera,
@@ -260,14 +268,14 @@ inline bool Trace(ID3D11DeviceContext* context) {
   }
   twattila::rt_scene::Camera camera;
   std::array<UINT, 2> size;
-  bool keep_color = false;
+  ComPtr<ID3D11Texture2D> kept_color;
   bool path_ambient = false;
   {
-    const std::unique_lock lock(state.mutex);
+    const std::shared_lock lock(state.mutex);
     if (!state.camera_found) return false;
     camera = state.camera;
     size = state.render_size;
-    keep_color = (state.settings.reflections || state.settings.path_tracing) && state.kept_color;
+    if (state.settings.reflections || state.settings.path_tracing) kept_color = state.kept_color;
     path_ambient = state.settings.path_ambient;
   }
   ComPtr<ID3D11ShaderResourceView> depth;
@@ -285,19 +293,8 @@ inline bool Trace(ID3D11DeviceContext* context) {
   ComPtr<ID3D11Device> device;
   context->GetDevice(device.GetAddressOf());
   if (state.device != device) {
-    ComPtr<ID3D11Device1> device1;
-    const auto feature_level = device->GetFeatureLevel();
-    state.device = device;
-    state.private_state.Reset();
-    state.positions.Reset();
-    state.guides.Reset();
-    state.color.Reset();
-    state.specular_merge.Reset();
-    state.linear_sampler.Reset();
-    state.probe_sky.Reset();
-    state.no_probes.Reset();
-    state.neutral_batch.Reset();
-    state.zero.Reset();
+    kept_color.Reset();  // the old device's
+    internal::DeviceObjects made = {.device = device};
     const D3D11_SAMPLER_DESC sampler_desc = {
         .Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR,
         .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
@@ -328,20 +325,22 @@ inline bool Trace(ID3D11DeviceContext* context) {
     const std::array<float, 4> zeros = {};
     const D3D11_SUBRESOURCE_DATA zero_data = {.pSysMem = zeros.data()};
     const D3D11_BUFFER_DESC zero_desc = {.ByteWidth = sizeof(zeros), .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-    state.failed = FAILED(device->QueryInterface(IID_PPV_ARGS(device1.GetAddressOf())))
-                   || FAILED(device1->CreateDeviceContextState(0, &feature_level, 1, D3D11_SDK_VERSION, __uuidof(ID3D11Device1), nullptr,
-                                                               state.private_state.GetAddressOf()))
-                   || FAILED(device->CreateComputeShader(__0x52C5E004.data(), __0x52C5E004.size(), nullptr, state.positions.GetAddressOf()))
-                   || FAILED(device->CreateComputeShader(__0x52C5E005.data(), __0x52C5E005.size(), nullptr, state.guides.GetAddressOf()))
-                   || FAILED(device->CreateComputeShader(__0x52C5E006.data(), __0x52C5E006.size(), nullptr, state.color.GetAddressOf()))
-                   || FAILED(device->CreateComputeShader(__rt_specular_merge.data(), __rt_specular_merge.size(), nullptr,
-                                                         state.specular_merge.GetAddressOf()))
-                   || FAILED(device->CreateSamplerState(&sampler_desc, state.linear_sampler.GetAddressOf()))
-                   || FAILED(device->CreateComputeShader(__rt_probe_sky.data(), __rt_probe_sky.size(), nullptr, state.probe_sky.GetAddressOf()))
-                   || FAILED(device->CreateTexture2D(&cube_desc, black_faces.data(), cube.GetAddressOf()))
-                   || FAILED(device->CreateShaderResourceView(cube.Get(), &cube_view, state.no_probes.GetAddressOf()))
-                   || FAILED(device->CreateBuffer(&batch_desc, nullptr, state.neutral_batch.GetAddressOf()))
-                   || FAILED(device->CreateBuffer(&zero_desc, &zero_data, state.zero.GetAddressOf()));
+    const auto failed = [](HRESULT result, const char* object) { return CreateFailed(result, "Ray tracing", object); };
+    made.failed = failed(talesofarise::dlss::MakeContextState(device.Get(), &made.private_state) ? S_OK : E_FAIL, "private_state")
+                   || failed(device->CreateComputeShader(__0x52C5E004.data(), __0x52C5E004.size(), nullptr, made.positions.GetAddressOf()), "positions")
+                   || failed(device->CreateComputeShader(__0x52C5E005.data(), __0x52C5E005.size(), nullptr, made.guides.GetAddressOf()), "guides")
+                   || failed(device->CreateComputeShader(__0x52C5E006.data(), __0x52C5E006.size(), nullptr, made.color.GetAddressOf()), "color")
+                   || failed(device->CreateComputeShader(__rt_specular_merge.data(), __rt_specular_merge.size(), nullptr,
+                                                         made.specular_merge.GetAddressOf()), "specular_merge")
+                   || failed(device->CreateSamplerState(&sampler_desc, made.linear_sampler.GetAddressOf()), "linear_sampler")
+                   || failed(device->CreateComputeShader(__rt_probe_sky.data(), __rt_probe_sky.size(), nullptr, made.probe_sky.GetAddressOf()), "probe_sky")
+                   || failed(device->CreateTexture2D(&cube_desc, black_faces.data(), cube.GetAddressOf()), "black cube")
+                   || failed(device->CreateShaderResourceView(cube.Get(), &cube_view, made.no_probes.GetAddressOf()), "no_probes")
+                   || failed(device->CreateBuffer(&batch_desc, nullptr, made.neutral_batch.GetAddressOf()), "neutral_batch")
+                   || failed(device->CreateBuffer(&zero_desc, &zero_data, made.zero.GetAddressOf()), "zero");
+    internal::DeviceObjects replaced;  // gone after the lock: their end comes back as events
+    const std::unique_lock lock(state.mutex);
+    replaced = std::exchange(static_cast<internal::DeviceObjects&>(state), std::move(made));
   }
   if (state.failed) return false;
   auto& bridge = twattila::dlaa_bridge::bridge;
@@ -382,10 +381,10 @@ inline bool Trace(ID3D11DeviceContext* context) {
   }
   // Last frame's light (KeepColor) where the helper's rays read it; the upscaler's input takes that texture after.
   D3D11_TEXTURE2D_DESC kept = {};
-  if (keep_color) state.kept_color->GetDesc(&kept);
-  if (keep_color && bridge.color.texture && kept.Width == size[0] && kept.Height == size[1]) {
+  if (kept_color) kept_color->GetDesc(&kept);
+  if (kept_color && bridge.color.texture && kept.Width == size[0] && kept.Height == size[1]) {
     const D3D11_BOX box = {.right = size[0], .bottom = size[1], .back = 1};
-    context->CopySubresourceRegion(bridge.color.texture.Get(), 0, 0, 0, 0, state.kept_color.Get(), 0, &box);
+    context->CopySubresourceRegion(bridge.color.texture.Get(), 0, 0, 0, 0, kept_color.Get(), 0, &box);
     bridge.color_square_root = false;
   }
   if (write_guides) {
@@ -401,6 +400,7 @@ inline bool Trace(ID3D11DeviceContext* context) {
 // without them the traced specular occlusion merged into the screen-space ones (rt_specular_merge: the probes' share times
 // it). Either way the lighting's own SSDO reflection occlusion (SSDOParams.y on the probes' share) is left out: ours
 // replaces it (else the probes' share is occluded twice). The game's put back after the dispatch (RestoreLightingInputs).
+// [OURS: where the traced terms go in is this game's own lighting shader; NVIDIA's samples light in their own.]
 // `game_reflections`: whether this lighting shader reads the screen-space ones (0xCDB59F36 does not: whatever its t6
 // still holds is no reflection of this frame, and OnLightingDispatch in graphics.hpp puts a shader in its place that reads ours).
 inline void BindLightingInputs(ID3D11DeviceContext* context, bool game_reflections) {
@@ -485,7 +485,7 @@ inline void BindLightingInputs(ID3D11DeviceContext* context, bool game_reflectio
 
 // Whether BindLightingInputs has ours at the coming dispatch's t6 (graphics.hpp OnLightingDispatch).
 inline bool LightingReflectionsBound() {
-  const std::unique_lock lock(internal::state.mutex);
+  const std::shared_lock lock(internal::state.mutex);
   return internal::state.reflections_bound;
 }
 
@@ -522,7 +522,7 @@ inline void RestoreLightingInputs(ID3D11DeviceContext* context) {
 // The game's screen-space reflection trace (ps 0xE0B7E115, before the lighting): left out while the traced reflections
 // take its place (they did at the last lighting). True: draw.
 inline bool OnReflectionTrace() {
-  const std::unique_lock lock(internal::state.mutex);
+  const std::shared_lock lock(internal::state.mutex);
   return !(internal::state.reflecting && internal::state.settings.reflections);
 }
 
@@ -533,7 +533,7 @@ inline void KeepColor(ID3D11DeviceContext* context) {
   auto& state = internal::state;
   std::array<UINT, 2> size;
   {
-    const std::unique_lock lock(state.mutex);
+    const std::shared_lock lock(state.mutex);
     if (!(state.settings.reflections || state.settings.path_tracing) || state.failed || !state.color) return;
     size = state.render_size;
   }
@@ -565,9 +565,22 @@ inline void KeepColor(ID3D11DeviceContext* context) {
 // Every present: the settings and a new frame.
 inline void Update(const twattila::rt_scene::Settings& settings) {
   {
-    const std::unique_lock lock(internal::state.mutex);
-    internal::state.settings = settings;
-    ++internal::state.frame;
+    auto& state = internal::state;
+    std::vector<ComPtr<IUnknown>> released;  // gone after the lock: their end comes back as events
+    const auto drop = [&released](auto*... unused) { (released.emplace_back(std::move(*unused)), ...); };
+    const std::unique_lock lock(state.mutex);
+    state.settings = settings;
+    ++state.frame;
+    // The textures of what is off (made again when it is on).
+    if (state.kept_color && !(settings.reflections || settings.path_tracing)) {
+      drop(std::addressof(state.kept_color), std::addressof(state.kept_color_uav));
+    }
+    if (state.reflections_copy && !settings.reflections && !state.reflections_bound) {
+      drop(std::addressof(state.reflections_copy), std::addressof(state.reflections_copy_srv));
+    }
+    if (state.merged && !settings.specular_occlusion && !state.reflections_bound) {
+      drop(std::addressof(state.merged), std::addressof(state.merged_uav), std::addressof(state.merged_srv));
+    }
   }
   internal::casters_out_of_view.store(settings.casters_out_of_view, std::memory_order_relaxed);
   twattila::rt_scene::Update(settings);
@@ -586,32 +599,9 @@ inline void Uninstall() {
 // The game's device is going away: the addon's objects on it with it (the bridge's after: graphics.hpp).
 inline void Release() {
   auto& state = internal::state;
-  state.device.Reset();
-  state.private_state.Reset();
-  state.positions.Reset();
-  state.guides.Reset();
-  state.color.Reset();
-  state.kept_color.Reset();
-  state.kept_color_uav.Reset();
-  state.reflections_copy.Reset();
-  state.reflections_copy_srv.Reset();
-  state.specular_merge.Reset();
-  state.linear_sampler.Reset();
-  state.merged.Reset();
-  state.merged_uav.Reset();
-  state.merged_srv.Reset();
-  state.game_reflections.Reset();
-  state.reflections_bound = false;
-  state.reflecting = false;
-  state.probe_sky.Reset();
-  state.no_probes.Reset();
-  state.game_probes.Reset();
-  state.probes_bound = false;
-  state.neutral_batch.Reset();
-  state.zero.Reset();
-  state.game_batch.Reset();
-  state.batch_bound = false;
-  state.failed = false;
+  internal::DeviceObjects released;  // gone after the lock: their end comes back as events
+  const std::unique_lock lock(state.mutex);
+  released = std::exchange(static_cast<internal::DeviceObjects&>(state), {});
 }
 
 }  // namespace rysesonofrome::ray_tracing

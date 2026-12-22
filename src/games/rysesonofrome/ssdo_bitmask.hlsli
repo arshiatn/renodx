@@ -108,6 +108,7 @@ float4 RyseBitmaskOcclusion(float2 uv, uint2 pixel, float3 normal, Texture2D<flo
         }
         const float3 delta = sample_position - position;
         const float delta_length = length(delta);
+        // [OURS: past the radius nothing counts, as the Total War games' bitmask_ssao.hlsli; the paper samples within it.]
         if (!(delta_length > 1e-4f) || delta_length > radius) continue;
         // Its thickness along its own camera ray (Auto Thickness: its occluder's).
         float3 back;
@@ -125,6 +126,8 @@ float4 RyseBitmaskOcclusion(float2 uv, uint2 pixel, float3 normal, Texture2D<flo
     }
     visibility += 1.f - countbits(occluded) / (float)BITMASK_SECTORS;
   }
+  // [OURS: the strength row as an exponent (1: the paper's visibility), and / 0.35 into the units of the game's SSDO
+  // amount, which its lighting reads.]
   const float amount = (1.f - exp2(log2(max(visibility / slices, 1e-4f)) * SI.ssao_strength)) / 0.35f;
   const float toward_length = length(toward_occluders);
   return float4((toward_length > 0.f) ? toward_occluders * (amount / toward_length) : 0.f, amount);
