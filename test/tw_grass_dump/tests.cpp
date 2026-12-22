@@ -4,7 +4,7 @@
 // OnDrawScrub) into empire.retail.dll's cell loop (+0x1897a30) and DrawScrub (+0x17f9800), read from disk and mapped
 // (relocated, never loaded as a DLL), on 4 threads as the game's workers. The parts' draws (vtable +0x10c) are the
 // test's: they keep what the game passes (the part's 3x4, the parameters) as the instance rows, put into a dynamic vertex
-// buffer on a WARP device and read back by AddGrassDumpRows at two draws a mesh (prefill, G-buffer). Three dumps:
+// buffer on the card and read back by AddGrassDumpRows at two draws a mesh (prefill, G-buffer). Three dumps:
 // a: the game's defaults (x87 53-bit, no burn override); b: x87 24-bit on the workers, a burn override, Grass Detail
 //    Distance 1.5x and Density 2x (the hook's own written values);
 // c: DrawScrub's early-out off (every call reaches the game's DrawScrub: its own LOD pick decides the rows).
@@ -39,6 +39,7 @@
 #include <vector>
 
 #include "src/games/twattila/graphics_hooks.hpp"
+#include "test/tw_device.hpp"
 
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (false)
 
@@ -545,8 +546,7 @@ int main(int argc, char** argv) {
     for (const PartDraw& draw : drawn) meshes[draw.part].push_back(&draw);
     Microsoft::WRL::ComPtr<ID3D11Device> device;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> context;
-    // WARP by choice (R-607 class D, wgc_ 12-01): no GPU result is judged here, so no GPU lock to wait for.
-    CHECK(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+    CHECK(SUCCEEDED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                       device.GetAddressOf(), nullptr, context.GetAddressOf())));
     // A row: the part's 3x4 as DrawScrub passes it, then (the test's choice for TEXCOORD4) the burn (+0x8) and the bias (+0x10).
     std::vector<uint8_t> rows;
