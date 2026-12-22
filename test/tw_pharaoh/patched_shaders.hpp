@@ -550,8 +550,8 @@ static void TestShadowsOff(const std::string& game_folder) {
     double shadowed = 0.0;
     double ruled_shadowed = 0.0;
     double lit = 0.0;
-    double sun = 1.0;
-    for (uint32_t seed = 1; seed <= 4; ++seed) {
+    double sun = 0.0;  // in the seed that shows it most: the multisampled G-buffer is one material a seed, and some take no sun
+    for (uint32_t seed = 1; seed <= 16; ++seed) {
       const std::array<std::pair<const char*, float>, 1> no_sun = {{{"sun_colour", 0.f}}};
       const std::array<std::pair<const char*, float>, 1> a_sun = {{{"sun_colour", 1e5f}}};
       draw.views.assign(64, nullptr);
@@ -564,7 +564,7 @@ static void TestShadowsOff(const std::string& game_folder) {
       ruled_shadowed = std::max(ruled_shadowed, ShareOff(dark, draw.Draw(ruled_shader.Get(), 13, nullptr)));
       draw.views[twattila::screen_space_shadows::internal::MASK_SLOT] = FlatTexture(0.f);
       lit = std::max({lit, ShareOff(game_lit, draw.Draw(patched_shader.Get(), 13, nullptr)), ShareOff(game_lit, draw.Draw(ruled_shader.Get(), 13, nullptr))});
-      sun = std::min(sun, ShareOff(dark, game_lit));
+      sun = std::max(sun, ShareOff(dark, game_lit));
     }
     CHECK(shadowed <= 1e-3 && ruled_shadowed <= 1e-3, "Shadows Off %s: in full shadow %.4f / %.4f of the values off the picture without the sun", build.hash, shadowed, ruled_shadowed);
     CHECK(lit <= 1e-3, "Shadows Off %s: with no shadow %.4f of the values off the game's", build.hash, lit);
@@ -595,20 +595,20 @@ static void TestBakedOnly(const std::string& game_folder) {
     const bool ready = shader != nullptr && draw.Open(code);
     CHECK(ready, "Shadows 1 %s: the patched shader (%zu bytes)", hash, patched.size());
     if (!ready) continue;
-    // The baked map: the one texture compared.
+    // The baked map: the one texture compared (not its directions, tBakedShadowDirs).
     UINT baked_slot = UINT_MAX;
     D3D11_SHADER_DESC desc = {};
     draw.reflection->GetDesc(&desc);
     for (UINT index = 0; index < desc.BoundResources; ++index) {
       D3D11_SHADER_INPUT_BIND_DESC bind = {};
       draw.reflection->GetResourceBindingDesc(index, &bind);
-      if (bind.Type == D3D_SIT_TEXTURE && std::string_view(bind.Name).find("BakedShadow") != std::string_view::npos) baked_slot = bind.BindPoint;
+      if (bind.Type == D3D_SIT_TEXTURE && std::string_view(bind.Name).find("tBakedShadowBuffer") != std::string_view::npos) baked_slot = bind.BindPoint;
     }
     CHECK(baked_slot != UINT_MAX, "Shadows 1 %s: no baked map among its textures", hash);
     if (baked_slot == UINT_MAX) continue;
     double off = 0.0;
-    double before = 1.0;
-    for (uint32_t seed = 1; seed <= 4; ++seed) {
+    double before = 0.0;  // in the seed that shows it most, as above
+    for (uint32_t seed = 1; seed <= 16; ++seed) {
       const std::array<std::pair<const char*, float>, 1> a_sun = {{{"sun_colour", 1e5f}}};
       draw.views.assign(64, nullptr);
       draw.Fill(seed, nullptr, a_sun);
@@ -625,7 +625,7 @@ static void TestBakedOnly(const std::string& game_folder) {
       draw.views[baked_slot] = baked;
       off = std::max(off, ShareOff(unshadowed, draw.Draw(shader.Get(), 13, nullptr)));
       draw.samplers[1] = game_sampler;
-      before = std::min(before, ShareOff(unshadowed, twice));
+      before = std::max(before, ShareOff(unshadowed, twice));
     }
     CHECK(off <= 1e-3, "Shadows 1 %s: %.4f of the values still shadowed by the baked map", hash, off);
     CHECK(before > 0.005, "Shadows 1 %s: CONTROL the baked map changes only %.4f of the values", hash, before);

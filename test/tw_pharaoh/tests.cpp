@@ -1064,6 +1064,56 @@ static void TestRigidDefaultMotion(const std::string& game_folder, const std::st
 // campaign's mountains (the height map under them): the motion shader's SV_Position and the captures' world position against the
 // game's own vertex shader's, from the same random vertices.
 // Troy's two trees with the palms' integer noise: from its own dump beside `game_folder`'s, when its built csos are given.
+// The largest difference in metres (Worst is relative: small beside the camera's clip values).
+static double Farthest(const std::vector<float>& reference, const std::vector<float>& values) {
+  double farthest = 0.0;
+  for (size_t index = 0; index < std::min(reference.size(), values.size()); ++index) {
+    farthest = std::max(farthest, static_cast<double>(std::abs(reference[index] - values[index])));
+  }
+  return farthest;
+}
+
+// Troy's campaign ground of own tiles in the shadow pass (38232691) gives SV_Position alone; the rays capture it with
+// rt_capture_terrain_custom, made of its main pass 8974E616: both game shaders place the same vertices at the same spot.
+static void TestCustomTerrain(const std::string& game_folder) {
+  const std::string folder = game_folder + "\\..\\..\\dump_shader_twtroy_pack\\cso\\0x";
+  const auto shadow = ReadFile(folder + "38232691.vs_5_0.cso");
+  const auto main_pass = ReadFile(folder + "8974E616.vs_5_0.cso");
+  CHECK(!shadow.empty() && !main_pass.empty(), "custom terrain: the game's csos");
+  if (shadow.empty() || main_pass.empty()) return;
+  Random random;
+  std::vector<ComPtr<ID3D11Buffer>> constants = {ConstantBuffer(CAMERA.data(), sizeof(CAMERA))};
+  for (int slot = 1; slot <= 2; ++slot) {
+    std::array<float, 80> values = {};
+    for (float& value : values) value = random(0.1f, 1.f);
+    constants.push_back(ConstantBuffer(values.data(), sizeof(values)));
+  }
+  std::vector<float> texels(static_cast<size_t>(64 * 64 * 4));
+  for (float& value : texels) value = random(0.f, 1.f);
+  const D3D11_TEXTURE2D_DESC desc = {.Width = 64, .Height = 64, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
+                                     .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+  const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = texels.data(), .SysMemPitch = 64 * 16};
+  ComPtr<ID3D11Texture2D> texture;
+  std::vector<ComPtr<ID3D11ShaderResourceView>> textures(1);
+  device->CreateTexture2D(&desc, &initial, &texture);
+  device->CreateShaderResourceView(texture.Get(), nullptr, &textures[0]);
+  constexpr size_t VERTICES = 256;
+  std::vector<float> vertices(VERTICES * 8 * 4);
+  for (float& value : vertices) value = random(-1.f, 1.f);
+  const auto reference = StreamOut(shadow, "SV_Position", vertices, constants, 0, textures);
+  const auto positions = StreamOut(main_pass, "SV_Position", vertices, constants, 0, textures);
+  const std::vector<ComPtr<ID3D11ShaderResourceView>> flat(1);
+  const auto without_heights = StreamOut(main_pass, "SV_Position", vertices, constants, 0, flat);
+  const bool sizes = reference.size() == VERTICES * 4 && positions.size() == reference.size() && without_heights.size() == reference.size();
+  CHECK(sizes, "custom terrain: stream output sizes");
+  if (!sizes) return;
+  const double error = Worst(reference, positions);
+  const double control = Farthest(reference, without_heights);
+  CHECK(error < 1e-5, "custom terrain: the main pass %g off the shadow pass", error);
+  CHECK(control > 1e-3, "custom terrain: CONTROL without the height map the same (%g)", control);
+  std::printf("14 Troy 38232691: its main pass 8974E616 (the capture's) within %.2g of its SV_Position; CONTROL without the height map %.2g off\n", error, control);
+}
+
 static void TestMovedRigids(const std::string& game_folder, const std::string& built_folder, const std::string& troy_built_folder) {
   struct Moved {
     const char* game;
@@ -1102,7 +1152,10 @@ static void TestMovedRigids(const std::string& game_folder, const std::string& b
     const bool palm = moved.game == std::string_view("1C4B8681") || moved.game == std::string_view("54D2CFBD");
     // b1-b4 random values from 0.1 to 1 but the selection (c4) off; the palms' rigid_config is their b2.
     std::vector<ComPtr<ID3D11Buffer>> constants = {ConstantBuffer(CAMERA.data(), sizeof(CAMERA))};
-    std::vector<ComPtr<ID3D11Buffer>> still_constants = constants;  // CONTROL: the wind, the material and the height map's scale at 0
+    // CONTROL: the wind, the material and the height map's scale at 0, and a second later.
+    auto later = CAMERA;
+    later[104] += 1.f;  // time_in_sec (c26.x)
+    std::vector<ComPtr<ID3D11Buffer>> still_constants = {ConstantBuffer(later.data(), sizeof(later))};
     for (int slot = 1; slot <= 4; ++slot) {
       std::array<float, 80> values = {};
       const bool selection = slot == (palm ? 2 : 1);
@@ -1142,13 +1195,15 @@ static void TestMovedRigids(const std::string& game_folder, const std::string& b
     for (size_t vertex = 0; vertex < VERTICES && inputs > 5; ++vertex) {
       for (size_t component = 0; component < 4; ++component) vertices[(((vertex * inputs) + 5) * 4) + component] = random(0.f, 1.f);  // COLOR0
     }
+    // POSITION4.w: the mesh's own number from 0 to 1000 (the flames' and the cinematic banners' strength).
+    for (size_t vertex = 0; vertex < VERTICES && inputs > 9; ++vertex) vertices[(((vertex * inputs) + 9) * 4) + 3] = random(0.f, 1000.f);
     const char* const place = (moved.capture == nullptr) ? "SV_Position" : "TEXCOORD";  // the oceans and flames give no world position
     const auto worlds = StreamOut(game, place, vertices, constants, 0, textures);
     const auto still = StreamOut(game, place, vertices, still_constants, 0, textures);
     CHECK(worlds.size() == VERTICES * 4 && still.size() == VERTICES * 4, "moved %s: stream output sizes", moved.game);
     if (worlds.size() != VERTICES * 4 || still.size() != VERTICES * 4) continue;
     CHECK(std::ranges::all_of(worlds, [](float value) { return std::isfinite(value); }), "moved %s: values not finite", moved.game);
-    const double control_error = Worst(worlds, still);
+    const double control_error = Farthest(worlds, still);
     CHECK(control_error > 1e-3, "moved %s: CONTROL its own movement not in play (%g)", moved.game, control_error);
     std::printf("14 %s%s:", moved.game, moved.slices ? " (slices)" : "");
     if (moved.motion != nullptr) {
@@ -1210,6 +1265,7 @@ int main(int argc, char** argv) {
   TestFeathers(argv[1], argv[2]);
   TestRigidDefaultMotion(argv[1], argv[2]);
   TestMovedRigids(argv[1], argv[2], (argc > 4) ? argv[4] : "");
+  TestCustomTerrain(argv[1]);
   TestVfxBrightness(argv[1]);
   TestFogStrength(argv[1]);
   TestFogShadowCopies(argv[1], argv[2]);

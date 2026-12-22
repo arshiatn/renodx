@@ -210,7 +210,7 @@ void GameMain(
     r0.x = t_pixel_selection_object_id_texture.Load(r0.xyz).x;
   }
   o13.x = g_pixel_selection_active ? r0.x : -1;
-  r0.xy = sp_Noise_Speed_U * motion_time;
+  r0.xy = float2(sp_Noise_Speed_U, sp_Noise_Speed_V) * motion_time;
   r0.xy = v1.zw * sp_Noise_Tile + r0.xy;
   r0.zw = cmp(r0.xy >= -r0.xy);
   r0.xy = frac(abs(r0.xy));
@@ -220,7 +220,7 @@ void GameMain(
   r0.zw = float2(0,0);
   r0.x = t_Noise_Texture.Load(r0.xyz).x;
   r0.x = -0.5 + r0.x;
-  r0.xyz = sp_Noise_Multiplier_X * r0.xxx;
+  r0.xyz = float3(sp_Noise_Multiplier_X, sp_Noise_Multiplier_Y, sp_Noise_Multiplier_Z) * r0.xxx;
   r0.w = 1 + -v1.w;
   r0.w = log2(r0.w);
   r0.w = sp_Noise_Ramp_Gamma * r0.w;
