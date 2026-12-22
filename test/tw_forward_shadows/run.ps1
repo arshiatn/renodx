@@ -15,14 +15,18 @@
 # fog buffer's name misspelt; 3 no tint in a shader with a fog buffer; 5 the first read of the sun's colour kept for the
 # fog's (1, 2, 3 and 5 with -Draw); 4 the fog's read also kept without the end site (W0). The whole light's (with -Draw): 6
 # at the shadow's site too; 7 the comparisons kept as sites; 8 the shadow not on the sun's colour; 9 no SV_Position declared.
+# The rule of each read's (with -Draw): 10 the fog's read not counted; 11 the floor and 1 - floor exchanged; 12 no square; 13
+# the factors made before rT's mad; 14 the bare reads shadowed; 15 the right factors on the wrong reads.
+# -FoldTable: R-2041's judged table of each read's strength in the game's shadowed builds (C4).
 # -LimitS: the drawing is stopped after so many seconds (the wait for the card not counted).
 # -Step build: the compile alone (under the build queue); -Step run: the test alone, compiled before; all (the default): both.
 param([string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [string]$Golden = '', [switch]$Draw, [switch]$All,
       [string]$SiteRows = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\g1_code\site_rows.tsv'),
       [string]$Packs = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs'),
+      [string]$FoldTable = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\night_1221\forward_census_b\fold_table.tsv'),
       [string]$Out = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_forward_shadows'),
       [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Rows = '',
-      [ValidateRange(0, 9)][int]$Fault = 0, [int]$LimitS = 600)
+      [ValidateRange(0, 15)][int]$Fault = 0, [int]$LimitS = 600)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_forward_shadows'
@@ -55,18 +59,37 @@ if ($Fault -ne 0) {
     @('saturate_at = (shadowless ? 0 : atlas_saturate_at);', 'saturate_at = atlas_saturate_at;'),
     @('comparisons.clear();', ''),
     @('instruction(&load, OP_MUL, {masked(colour, 0b0111), swizzled(TYPE_TEMP, colour, XYZX), swizzled(TYPE_TEMP, temp, XXXX)});', ''),
-    @('if (declare_position) {', 'if (!declare_position) {'))[$Fault - 1]
+    @('if (declare_position) {', 'if (!declare_position) {'),
+    @('sun_reads += sun_colour ? 1 : 0;', 'sun_reads += (sun_colour && !fog_read) ? 1 : 0;'),
+    @('std::bit_cast<uint32_t>(1.f - floor)}, {1u | (TYPE_IMMEDIATE << 12), std::bit_cast<uint32_t>(floor)}', 'std::bit_cast<uint32_t>(floor)}, {1u | (TYPE_IMMEDIATE << 12), std::bit_cast<uint32_t>(1.f - floor)}'),
+    @('if (power == 2) {', 'if (power == 3) {'),
+    @('tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(code_at), load.begin(), load.end());',
+      'if (!factors.empty()) std::rotate(load.begin() + 50, load.begin() + 59, load.end()); tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(code_at), load.begin(), load.end());'),
+    @('if (read.first != 0 && std::ranges::find(factors, read) == factors.end()) {', 'if (std::ranges::find(factors, read) == factors.end()) {'),
+    @('reads[sun_reads - 1]', 'reads[sun_reads % reads.size()]'))[$Fault - 1]
   if ($patch.Split([string[]]@($from), [StringSplitOptions]::None).Count -ne 2) { throw "-Fault ${Fault}: its line is not in Patch once" }
   $patch = $patch.Replace($from, $to)
 }
-# S2's parameter in the tree's Patch (none before S2).
-$endSite = $patch.Substring(0, 400) -match 'bool end_site'
+# S2's and step 6's parameters in the tree's Patch, and step 6's rules (none before them: W0's golden rows alone).
+$rules = ''
+$forward = Join-Path $twattila 'forward_shadows.hpp'
+if (Test-Path -LiteralPath $forward) {
+  $rules = [IO.File]::ReadAllText($forward)
+  $start = $rules.IndexOf('struct ReadRule {')
+  $end = $rules.IndexOf('// After screen_space_shadows::Install and', [Math]::Max($start, 0))
+  $rules = if ($start -ge 0 -and $end -ge 0) { $rules.Substring($start, $end - $start) } else { '' }
+}
+$endSite = $patch.Substring(0, 400) -match 'bool end_site' -and $rules -ne ''
 if ($Step -ne 'run') {
   $slots = ($shadows -split "`r?`n" | Where-Object { $_ -match '^constexpr UINT \w+_SLOT' }) -join "`n"
   $harmonics = ([IO.File]::ReadAllLines((Join-Path $twattila 'light_bounce.hpp')) | Where-Object { $_ -match '^constexpr uint32_t AMBIENT_' }) -join "`n"
   $dxbc = (Join-Path $twattila 'dxbc.hpp') -replace '\\', '/'
   $header = "#pragma once`n#include <format>`n#include `"$dxbc`"`nnamespace twattila::light_bounce {`n$harmonics`n}`n" +
             "namespace ambient_patch {`nusing namespace twattila;`n$slots`n$patch`n}  // namespace ambient_patch`n"
+  if ($endSite) {
+    $sunRead = ($shadows -split "`r?`n" | Where-Object { $_ -match '^using SunRead = ' }) -join "`n"
+    $header += "namespace twattila::screen_space_shadows {`n$sunRead`n}`nnamespace twattila::forward_shadows {`n$rules`n}`n"
+  }
   [IO.File]::WriteAllText((Join-Path $Out 'ambient_patch.h'), $header)
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
@@ -93,7 +116,7 @@ if ($Draw) {
     $started = Get-Date
     $scope = if ($Rows -ne '') { "rows:$Rows" } elseif ($All) { 'all' } else { 'design' }
     $test = Start-Process -FilePath (Join-Path $Out 'forward_shadows.exe') -NoNewWindow -PassThru -ArgumentList @(
-      @($sourceRoot, $Dumps, $SiteRows, 'draw', $scope, $Packs) | ForEach-Object { "`"$_`"" })
+      @($sourceRoot, $Dumps, $SiteRows, 'draw', $scope, $Packs, $FoldTable) | ForEach-Object { "`"$_`"" })
     $null = $test.Handle  # its exit code is kept only with a handle taken while it runs
     if (-not $test.WaitForExit($LimitS * 1000)) {
       Stop-Process -Id $test.Id -Force -Confirm:$false
