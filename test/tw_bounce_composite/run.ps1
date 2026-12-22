@@ -4,8 +4,11 @@
 # on the processor, only on the coordinator's word (ATN 12-22). -Step build / run: one half (the build queue's part, the GPU lock's part).
 # -Mutants: the planted faults instead, each a build of its own with one place of the module changed (clang's file overlay; no
 # file of this tree is written); each must fail its bar. -Only M3,M5: those alone. -OutDir: where the programs are built and run.
+# -Dump: the game's shader files (0x<hash>.<target>.cso). -ReShade: a ReShade64.dll for bar 12 (proxy.cpp), copied beside it as
+# d3d11.dll; without one bar 12 is left out, with a line.
 param([string]$Include = '', [switch]$Warp, [switch]$NoLock, [ValidateSet('both', 'build', 'run')][string]$Step = 'both', [switch]$Mutants,
-      [string[]]$Only = @(), [string]$OutDir = '')
+      [string[]]$Only = @(), [string]$OutDir = '', [string]$Dump = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16\dump_shader_twattila_pack\cso',
+      [string]$ReShade = '')
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
@@ -44,9 +47,24 @@ $faults = @(
   @('M21', 6, $bounce, 'if (renodx::utils::resource::upgrade::shared.data != nullptr)', 'if (false)'),
   @('M22', 8, $bounce, '  internal::alpha_reader.compare_exchange_strong(reader, nullptr);', ''),
   @('M23', 8, $bounce, '!(internal::runtime.twin.refused && internal::runtime.twin.original == light)', '!internal::runtime.twin.refused'),
-  @('M24', 8, $bounce, '    if (SUCCEEDED(device->CreateTexture2D(&desc, nullptr, through', '    if (false && SUCCEEDED(device->CreateTexture2D(&desc, nullptr, through'))
+  @('M24', 8, $bounce, '    if (SUCCEEDED(device->CreateTexture2D(&desc, nullptr, through', '    if (false && SUCCEEDED(device->CreateTexture2D(&desc, nullptr, through'),
+  # The skin model's colour squared as the standard one's (the form before 12-22, R-2610); its rule left out of the composite; the
+  # prepare without each pixel's model.
+  @('M25', 1, 'light_bounce.hlsli', 'return colour.rgb;', 'return colour.rgb * colour.rgb * (1.f - colour.a);', 'light_bounce_composite_direct'),
+  @('M26', 4, 'light_bounce_composite.cs_5_0.hlsl', "    run_diffuse_rule = run_entries[index].diffuse_rule;`n", '', 'light_bounce_composite'),
+  @('M27', 11, $bounce, 'inputs[internal::FRAMES_VIEW] = (material_of != nullptr) ? material_of() : nullptr;', ''),
+  # The twin's device from its texture again: ReShade's proxy.
+  @('M28', 12, $bounce, 'ID3D11Device* const device = twin.device.Get();', "ComPtr<ID3D11Device> of;`n  twin.texture->GetDevice(of.GetAddressOf());`n  ID3D11Device* const device = of.Get();"),
+  @('M29', 12, $bounce, 'if (const ComPtr<ID3D11Device>& twin_device = internal::runtime.twin.device; !twin_device || twin_device.Get() == native) {',
+    'if (ComPtr<ID3D11Device> twin_device; !internal::runtime.twin.texture || (internal::runtime.twin.texture->GetDevice(twin_device.GetAddressOf()), twin_device.Get() == native)) {'))
 $Only = @($Only | ForEach-Object { $_ -split ',' } | Where-Object { $_ })
-$programs = @(if ($Mutants) { $faults | Where-Object { $Only.Count -eq 0 -or $Only -contains $_[0] } } else { , @('', 0, '', '', '', '') })
+# Bar 12 is proxy.cpp's.
+$programOf = { param($name, $bar) if ($bar -eq 12) { "twin_proxy$name" } else { "bounce_composite$name" } }
+$programs = @(if ($Mutants) { $faults | Where-Object { $Only.Count -eq 0 -or $Only -contains $_[0] } } else { @('', 0, '', '', '', ''), @('', 12, '', '', '', '') })
+if ($ReShade -eq '') {
+  'OPEN bar 12: no -ReShade, the twin under the real ReShade is not run'
+  $programs = @($programs | Where-Object { $_[1] -ne 12 })
+}
 
 if ($Step -ne 'run') {
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
@@ -82,7 +100,7 @@ if ($Step -ne 'run') {
       [IO.File]::WriteAllText($map, (ConvertTo-Json $entry -Depth 5))
       $overlay = @('-Xclang', '-ivfsoverlay', '-Xclang', $map)
     }
-    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations @overlay /I $repairRoot /I $Include /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\tests.cpp" "/Fobounce_composite$name.obj" "/Fe:bounce_composite$name.exe" /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
+    & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /bigobj /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations @overlay /I $repairRoot /I $Include /I "$external\reshade" /I "$external\frozen\include" /I "$external\Detours\include" /I "$external\gtl\include" "$PSScriptRoot\$(if ($bar -eq 12) { 'proxy.cpp' } else { 'tests.cpp' })" "/Fo$(& $programOf $name $bar).obj" "/Fe:$(& $programOf $name $bar).exe" /link /OPT:REF /OPT:ICF "$external\Detours\lib.X64\detours.lib" user32.lib advapi32.lib d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib dxguid.lib
     if ($LASTEXITCODE -ne 0) { throw "Bounce composite test compile failed $name" }
   }
   if ($Step -eq 'build') { exit 0 }
@@ -99,8 +117,22 @@ if ($Warp -or $env:RENODX_TW_TEST_WARP -eq '1') {
 try {
   $missed = 0
   foreach ($program in $programs) {
-    $lines = @(& (Join-Path $OutDir "bounce_composite$($program[0]).exe") $repairRoot)
-    $code = $LASTEXITCODE
+    $path = Join-Path $OutDir "$(& $programOf $program[0] $program[1]).exe"
+    if ($program[1] -eq 12) {
+      # In a folder of its own: every other program takes Windows' d3d11.dll.
+      $folder = Join-Path $OutDir "reshade_run$($program[0])"
+      New-Item -ItemType Directory -Force -Path $folder | Out-Null
+      Copy-Item -Force -LiteralPath $ReShade -Destination (Join-Path $folder 'd3d11.dll')
+      Copy-Item -Force -LiteralPath $path -Destination $folder
+      $path = Join-Path $folder (Split-Path -Leaf $path)
+      Push-Location $folder
+      $lines = @(& $path)
+      $code = $LASTEXITCODE
+      Pop-Location
+    } else {
+      $lines = @(& $path $repairRoot $Dump)
+      $code = $LASTEXITCODE
+    }
     if ($program[0] -eq '') {
       $lines
       if ($code -ne 0) { throw 'Bounce composite test failed' }
