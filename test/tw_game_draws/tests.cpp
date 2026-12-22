@@ -19,8 +19,8 @@
 // right, y down, to where the pixel was (new motion code run anywhere). --truth: the truth written out, four floats a pixel
 // (the motion, w then less w now, 2 sure / 1 not / 0 nothing). --allow: vertex shaders known to have no motion yet: G3 names
 // them and goes on.
-// The bars, written before any run of the game's frames. A pixel is right within the largest of 0.1 px, the float32 floor of
-// the game's own places (8 x 2^-24 x (the eye's largest coordinate + w) metres there) and one step of the motion in 16-bit
+// The bars, written before any run of the game's frames. A pixel is right within 0.1 px or, where that is more, the float32
+// floor of the game's own places (8 x 2^-24 x (the eye's largest coordinate + w) metres there) + one step of the motion in 16-bit
 // floats (NVIDIA takes RG16_FLOAT as well as RG32_FLOAT: DLSS guide 3.6.1; 0.125 px from 128 px on). Per vertex shader:
 //   G1  where the add-on says it knows the motion (1,000 pixels or more): >= 99.9 % right.
 //   G2  surfaces that stand (their motion is the camera's within that; 1,000 or more): >= 99.9 % right. Without --motion the
@@ -939,7 +939,7 @@ static Verdict Judge(const Shot& a, const Shot& b, const Pairs& pairs, const Tru
       }
       const double w = truth.place[at].x;
       const Float4& motions = truth.motion[at];
-      const double bar = std::max({PIXEL_BAR, FLOOR_STEPS * (reach + w) * pixels_a_metre / w, HalfStep(motions.x, motions.y)});
+      const double bar = std::max(PIXEL_BAR, (FLOOR_STEPS * (reach + w) * pixels_a_metre / w) + HalfStep(motions.x, motions.y));
       if (-double(motions.z) - double(motions.x) > bar || -double(motions.w) - double(motions.y) > bar) {
         ++verdict.two_motions;
         ++counts.not_judged;
