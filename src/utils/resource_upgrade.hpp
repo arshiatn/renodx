@@ -365,21 +365,21 @@ inline uint32_t BufferBitDepthUpsizeRatio(const utils::resource::ResourceUpgrade
 // functional spec 5.6.1) or locks a texture in its own format, so each of these keeps the format the application asked
 // for, its in-place rule unapplied (one warning a process): D3D11 staging, and default memory with a CPU access flag of
 // either kind; D3D9 SCRATCH and SYSTEMMEM, a dynamic texture, a lockable render target and an off-screen plain surface;
-// D3D12 custom heaps, the GPU upload heap and reserved textures. The cost: those stay at the application's format, a
-// lockable render target the application never locks too.
+// D3D12 custom heaps and the GPU upload heap. The cost: those stay at the application's format, a lockable
+// render target the application never locks too.
 inline bool IsCpuReadableTexture(
     reshade::api::device* device,
     const reshade::api::resource& resource,
     const reshade::api::resource_desc& desc) {
   if (desc.type == reshade::api::resource_type::buffer) return false;
   switch (desc.heap) {
-    case reshade::api::memory_heap::gpu_to_cpu:
-    case reshade::api::memory_heap::cpu_only:  // D3D10 / D3D11: staging the CPU writes, or both; D3D9: D3DPOOL_SCRATCH
+    case reshade::api::memory_heap::readback:
+    case reshade::api::memory_heap::scratch:  // D3D10 / D3D11: staging the CPU writes, or both; D3D9: D3DPOOL_SCRATCH
       return true;
-    case reshade::api::memory_heap::cpu_to_gpu:
+    case reshade::api::memory_heap::upload:
       // D3D9: D3DPOOL_SYSTEMMEM, where GetRenderTargetData writes, and a one-level D3DUSAGE_DYNAMIC texture.
       return device->get_api() == reshade::api::device_api::d3d9;
-    case reshade::api::memory_heap::gpu_only:
+    case reshade::api::memory_heap::default_:
       // D3D9's default pool: a lockable render target and a dynamic texture (ReShade's flag for both), and an off-screen
       // plain surface, which is always lockable. ReShade never calls a back buffer lockable: it stays cloneable.
       return device->get_api() == reshade::api::device_api::d3d9
@@ -389,21 +389,20 @@ inline bool IsCpuReadableTexture(
                          desc.usage,
                          reshade::api::resource_usage::render_target | reshade::api::resource_usage::depth_stencil)));
     case reshade::api::memory_heap::custom:
-    case reshade::api::memory_heap::unknown:
+    case reshade::api::memory_heap::gpu_upload:
       break;
-    default:
+    default:  // unknown: D3D12's reserved textures, which the CPU can't map
       return false;
   }
-  // Custom: default memory with a CPU access flag (D3D11) or a custom heap (D3D12), where only the object says who reads
-  // it. The others' custom is D3D9's D3DPOOL_MANAGED, which the GPU never writes. Unknown: the heap ReShade has no name
-  // for, D3D12's GPU upload heap (video memory the CPU sees); no other API's answer depends on it.
-  // At creation such a texture counts as CPU-readable. On D3D11 that is exact: ReShade's custom heap is default memory with
+  // Since ReShade 6.9 (API 21) gpu_upload is default memory with a CPU access flag (D3D11) or the GPU upload heap (D3D12);
+  // custom is D3D12's custom heap. Only the object says who reads them. The others' custom is D3D9's D3DPOOL_MANAGED,
+  // which the GPU never writes.
+  // At creation such a texture counts as CPU-readable. On D3D11 that is exact: ReShade's gpu_upload is default memory with
   // a CPU access flag (d3d11_impl_type_convert.cpp convert_d3d_usage_to_memory_heap), and a map of either kind sees the
   // texture's own format (5.6.1).
-  // [OURS: on D3D12 a custom heap and "unknown" count as CPU-readable at creation. The description does not say the custom
-  // heap's CPU page property, nor whether "unknown" is the GPU upload heap or a reserved texture (one description for both,
-  // d3d12_impl_type_convert.cpp). A custom heap without CPU pages and a reserved texture are wrong yeses: they keep the
-  // application's format (logged). A wrong no would give the CPU the new format's texels]
+  // [OURS: on D3D12 a custom heap counts as CPU-readable at creation: the description does not say its CPU page property. A
+  // custom heap without CPU pages is a wrong yes: it keeps the application's format (logged). A wrong no would give the CPU
+  // the new format's texels]
   switch (device->get_api()) {
     case reshade::api::device_api::d3d11: {
       if (desc.type != reshade::api::resource_type::texture_2d && desc.type != reshade::api::resource_type::texture_3d) {
