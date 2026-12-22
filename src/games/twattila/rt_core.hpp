@@ -57,6 +57,7 @@
 #include "./frame_trace.hpp"
 #include "./light_stacks.hpp"
 #include "./nvapi.hpp"
+#include "./object_places.hpp"
 #include "./rays_preset.hpp"
 #include "./reflex.hpp"
 
@@ -552,6 +553,9 @@ struct Host {
   // Whether a rigid draw's mesh moves, by its bound index buffer and offset and its arguments.
   bool (*moving)(ID3D11Buffer* index_buffer, UINT index_offset, const renodx::utils::command_action::DrawArguments& arguments) = nullptr;
   bool (*moving_indexed)(ID3D11Buffer* index_buffer, UINT index_offset, const renodx::utils::command_action::DrawIndexedArguments& arguments) = nullptr;
+  // How the game's vertex shaders take their object's matrix: its still draws are then told apart by where they stand
+  // (object_places.hpp), a mesh's second copy, one that moved and one that stopped each captured there. Null: by their buffers.
+  const object_places::Engine* object_places = nullptr;
   // Whether a draw is the main view's (null: every draw into its depth is).
   bool (*main_view)(ID3D11DeviceContext* native) = nullptr;
   // The G-buffer guides again from the reflection pass's G-buffer (null: none; the water's reflections need it).
@@ -1293,6 +1297,27 @@ struct Runtime {
     bool ambiguous = false;
   };
   std::unordered_map<uint64_t, ShortKey> short_keys;
+  // Host::object_places: the objects of each mesh; this frame's new still captures, one an object (its mesh's key, its own);
+  // the still ones to take out of the rays' scene with the next trace (theirs moves now).
+  std::unordered_map<uint64_t, object_places::Copies> object_copies;
+  std::vector<std::pair<uint64_t, uint64_t>> new_copies;
+  std::vector<uint64_t> leaving_copies;
+  uint64_t copies_made = 0;
+  object_places::Budget still_budget;
+  std::chrono::steady_clock::time_point still_budget_time;
+  std::array<float, 3> object_camera = {};  // the main view's place in frame object_camera_frame
+  uint64_t object_camera_frame = 0;
+  // Log Details' ten seconds of them (Update).
+  struct ObjectReport {
+    uint32_t read = 0;
+    uint32_t moving = 0;
+    uint32_t captured = 0;
+    uint32_t moved = 0;
+    uint32_t left = 0;
+    uint32_t waited = 0;
+    std::unordered_map<uint32_t, uint32_t> not_read;  // draws by vertex shader
+  };
+  ObjectReport object_report;
   // New static meshes captured per vertex shader since the last report (Update: every 10 s), the report's time (ATN
   // 2026-10-28: the helper's 16384 static records filled within a minute, 93 meshes in the scene).
   std::unordered_map<uint32_t, uint32_t> new_static;
@@ -2393,11 +2418,43 @@ void Capture(Context& command, const SceneShader& shader) {
       renodx::utils::log::i("[Total War] State check: 100000 captures checked (each difference is logged).");
     }
   }
+  // Where its object stands (Host::object_places). An instanced draw of several objects (Unreal joins one mesh's) is each one's draw.
+  object_places::Object object;
+  if (host.object_places != nullptr && !dynamic && !cascade_draw) {
+    const object_places::Source* source = object_places::FindShader(shader.hash);
+    if (source == nullptr) {
+      const std::unique_lock lock(runtime.mutex);
+      if (const auto code = game_code.find(shader.hash); code != game_code.end()) {
+        source = object_places::AddShader(shader.hash, code->second);
+      }
+    }
+    if (source != nullptr) {
+      object = object_places::ReadObject(native, Context1(native, shader.hash), *source, arguments.first_instance, std::max(arguments.instance_count, 1u), [&](std::array<float, 3>* position) {
+        if (runtime.object_camera_frame != runtime.frame || runtime.frame == 0) {
+          Camera view;
+          if (host.capture_camera == nullptr || !host.capture_camera(native, &view)) return false;
+          runtime.object_camera = view.position;
+          runtime.object_camera_frame = runtime.frame;
+        }
+        *position = runtime.object_camera;
+        return true;
+      });
+    }
+    if (object.apart) {
+      Context one = command;
+      one.arguments.instance_count = 1;
+      for (UINT instance = 0; instance < arguments.instance_count; ++instance) {
+        one.arguments.first_instance = arguments.first_instance + instance;
+        Capture(one, shader);
+      }
+      return;
+    }
+  }
   if (!dynamic) {
     const UINT slots = (shader.rows_shader.empty() ? static_cast<UINT>(input.vertex_buffers.size()) : 1u);
     input.ReadVertexBuffers(slots);
     for (UINT slot = 0; slot < slots; ++slot) {
-      if (input.vertex_buffers[slot] == nullptr) continue;
+      if (input.vertex_buffers[slot] == nullptr || (object.read && slot == object.number_slot)) continue;
       D3D11_BUFFER_DESC buffer_desc = {};
       input.vertex_buffers[slot]->GetDesc(&buffer_desc);
       dynamic = dynamic || buffer_desc.Usage == D3D11_USAGE_DYNAMIC;
@@ -2531,7 +2588,7 @@ void Capture(Context& command, const SceneShader& shader) {
   if (moving && !placed) return;
   // The fast path (CPU): a static mesh drawn before, known by its short key while that stood for it alone, is only
   // marked drawn (no camera, depth or full identity check). Units, leaves and placed draws take their own paths.
-  const bool short_path = !dynamic && !shader.foliage && !placed;
+  const bool short_path = !dynamic && !shader.foliage && !placed && host.object_places == nullptr;
   uint64_t short_key = 14695981039346656037ull;
   if (short_path) {
     input.ReadVertexBuffers(1);
@@ -2633,7 +2690,7 @@ void Capture(Context& command, const SceneShader& shader) {
   // Their ranges too (D3D11.1: one buffer can hold many draws' constants).
   std::array<UINT, 4> first_constants = {};
   std::array<UINT, 4> constant_counts = {};
-  if (!placed) {
+  if (!placed && !object.read) {
     if (auto* native1 = Context1(native, shader.hash); native1 != nullptr) {
       native1->VSGetConstantBuffers1(1, static_cast<UINT>(constant_buffers.size()), constant_buffers.data(), first_constants.data(),
                                      constant_counts.data());
@@ -2667,9 +2724,15 @@ void Capture(Context& command, const SceneShader& shader) {
     mix(first_constants[slot]);
   }
   for (auto* texture : textures) mix(reinterpret_cast<uintptr_t>(texture));
-  // Slots past the identity's: none.
+  // An object: its mesh's key, its place tells it from the others (its constants stay out); the textures its vertex shader has.
+  for (uint32_t left = (object.read ? object.textures : 0u); left != 0; left &= left - 1) {
+    ComPtr<ID3D11ShaderResourceView> texture;
+    native->VSGetShaderResources(static_cast<UINT>(std::countr_zero(left)), 1, texture.GetAddressOf());
+    mix(reinterpret_cast<uintptr_t>(texture.Get()));
+  }
+  // Slots past the identity's: none (an object's: those its input layout reads, but its number's).
   for (UINT slot = 0; slot < input.vertex_buffers.size(); ++slot) {
-    const bool identity_slot = slot < identity_slots;
+    const bool identity_slot = slot < identity_slots && (!object.read || (((object.vertex_slots >> slot) & 1) != 0 && slot != object.number_slot));
     mix(identity_slot ? reinterpret_cast<uintptr_t>(input.vertex_buffers[slot]) : 0u);
     mix(identity_slot ? ((uint64_t{input.strides[slot]} << 32) | input.offsets[slot]) : 0u);
   }
@@ -2727,6 +2790,8 @@ void Capture(Context& command, const SceneShader& shader) {
   // here (the held depth view replaced after the game let it go) fires destroy_resource(_view) under runtime.mutex: no
   // destroy handler may take runtime.mutex.
   Runtime::Plant* plant = nullptr;  // under the lock
+  uint64_t object_mesh = 0;         // Runtime::object_copies' key
+  object_places::Copy* object_copy = nullptr;  // under the lock
   const std::unique_lock lock(runtime.mutex);
   // This draw, or a placed one's swaying copy, in the frame's counts (Runtime::scene).
   const auto count_scene = [&](size_t answer) {
@@ -2811,6 +2876,40 @@ void Capture(Context& command, const SceneShader& shader) {
     // The mask as kept (a static mesh's only as its cut-out): the key's last value.
     ID3D11ShaderResourceView* const kept_mask = ((cut_out_texture_asked && !cut_out) ? nullptr : mask.Get());
     mix(reinterpret_cast<uintptr_t>(kept_mask));
+    if (object.read) {
+      object_mesh = key;
+      auto& copies = runtime.object_copies[object_mesh];
+      object_copy = object_places::FindPlace(&copies, object.place);
+      if (object_copy == nullptr) {
+        object_copy = object_places::FindMoved(&copies, object.place, runtime.frame, runtime.traced_frame, true);
+        if (object_copy != nullptr) {
+          object_copy->place = object.place;
+          object_copy->moved_frame = runtime.frame;
+          if (runtime.known.erase(object_copy->key) != 0) {
+            runtime.leaving_copies.push_back(object_copy->key);
+          }
+        }
+      }
+      if (object_copy != nullptr) {
+        if (object_copy->drawn_frame == runtime.frame) return;  // the same object again
+        object_copy->drawn_frame = runtime.frame;
+        key = object_copy->key;
+      } else {
+        mix(++runtime.copies_made);
+      }
+      const bool still_there = runtime.known.contains(key);
+      const bool settling = object_copy != nullptr && object_copy->moved_frame != 0 && object_copy->moved_frame + object_places::SETTLE_FRAMES > runtime.frame;
+      dynamic = !still_there && (settling || (object_copy == nullptr && object.late)
+                                 || (object_copy != nullptr && object_copy->moved_frame != 0 && runtime.still_budget.Full()));
+      if (runtime.settings.debug_log) {
+        ++runtime.object_report.read;
+        runtime.object_report.moving += (dynamic ? 1 : 0);
+        runtime.object_report.waited += ((!still_there && !dynamic && runtime.still_budget.Full()) ? 1 : 0);
+      }
+      if (!still_there && !dynamic && runtime.still_budget.Full()) return;
+    } else if (host.object_places != nullptr && !shader.dynamic && runtime.settings.debug_log) {
+      ++runtime.object_report.not_read[shader.hash];
+    }
     runtime.last_key = key;
     if (short_path) {
       const auto [entry, added] = runtime.short_keys.try_emplace(short_key, Runtime::ShortKey{.key = key});
@@ -3852,6 +3951,18 @@ void Capture(Context& command, const SceneShader& shader) {
     }
   }
   runtime.captured_keys.insert(key);
+  if (object.read && object_copy == nullptr) {
+    runtime.object_copies[object_mesh].list.push_back({.place = object.place, .key = key, .first_frame = runtime.frame, .drawn_frame = runtime.frame,
+                                                       .moved_frame = (dynamic ? runtime.frame : 0u)});
+    runtime.new_copies.emplace_back(object_mesh, key);
+  }
+  if (object.read && !dynamic) {
+    runtime.still_budget.taken += triangles;
+    std::erase(runtime.leaving_copies, key);  // one that stopped before a trace took its empty triangle
+    if (runtime.settings.debug_log) {
+      ++runtime.object_report.captured;
+    }
+  }
   if (traced && cascade_draw) {
     Count(CENSUS_SUN_KEPT);
   }
@@ -4322,6 +4433,45 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   }
   // Batched Unit Capture: the corners still to make, before rt_vertices reads them.
   FlushBatch(native);
+  if (host.object_places != nullptr && host.object_places->scatter_shader != 0) {
+    object_places::TakeReadbacks(native);
+  }
+  // Host::object_places: an object's first frame at another place is a new copy (its old one is not known to be gone before every draw
+  // of the frame came): it takes the old one's key, so the helper puts it in its place; captured for this frame alone, the old one goes.
+  for (const auto& [mesh, key] : runtime.new_copies) {
+    auto& copies = runtime.object_copies.at(mesh);
+    const auto added = std::ranges::find(copies.list, key, &object_places::Copy::key);
+    if (added == copies.list.end()) continue;
+    const auto* gone = object_places::FindMoved(&copies, added->place, runtime.frame, runtime.traced_frame, false);
+    if (gone == nullptr) continue;
+    const bool in_scene = runtime.known.erase(gone->key) != 0;  // a still one is again once this trace took it
+    if (added->moved_frame == 0) {
+      std::ranges::find(runtime.captures, key, &dlaa_bridge::RtCapture::key)->key = gone->key;
+      added->key = gone->key;
+      added->moved_frame = runtime.frame;
+    } else if (in_scene) {
+      runtime.leaving_copies.push_back(gone->key);
+    }
+    copies.list.erase(copies.list.begin() + (gone - copies.list.data()));
+    ++runtime.object_report.moved;
+  }
+  runtime.new_copies.clear();
+  // The still meshes of the objects that move now leave the scene: one empty triangle (NaN: inactive) each under their keys. [OURS]
+  // the helper has no request to drop a mesh (Remix moves the instance).
+  size_t left_copies = 0;
+  if (!runtime.leaving_copies.empty() && runtime.captured_vertices + 3 <= (world_captures ? WORLD_BASE : MAX_VERTICES)) {
+    std::array<uint32_t, 12> empty = {};
+    empty.fill(0x7FC00000u);
+    const D3D11_BOX box = {.left = runtime.captured_vertices * 16, .top = 0, .front = 0,
+                           .right = (runtime.captured_vertices * 16) + static_cast<UINT>(sizeof(empty)), .bottom = 1, .back = 1};
+    native->UpdateSubresource(objects.captured.Get(), 0, &box, empty.data(), 0, 0);
+    left_copies = std::min(runtime.leaving_copies.size(), dlaa_bridge::RT_CAPTURES - std::min<size_t>(runtime.captures.size(), dlaa_bridge::RT_CAPTURES));
+    for (const uint64_t key : std::span(runtime.leaving_copies).first(left_copies)) {
+      runtime.captures.push_back({.key = key, .first_vertex = runtime.captured_vertices, .vertex_count = 3});
+      runtime.slices.push_back(0);
+    }
+    runtime.captured_vertices += 3;
+  }
   // The world-space part goes after the clip-space vertices in the vertex texture (rt_vertices); what points at it follows.
   const UINT world_first = runtime.captured_vertices;
   if (runtime.world_vertices != WORLD_BASE) {
@@ -4760,6 +4910,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
         seen.placed_mesh = (capture.flags & dlaa_bridge::RT_INSTANCED) != 0;
       }
     }
+    for (const uint64_t key : std::span(runtime.leaving_copies).first(left_copies)) runtime.known.erase(key);
+    runtime.leaving_copies.erase(runtime.leaving_copies.begin(), runtime.leaving_copies.begin() + static_cast<ptrdiff_t>(left_copies));
+    runtime.object_report.left += static_cast<uint32_t>(left_copies);
     for (const uint64_t set_key : runtime.new_sets) runtime.cluster_meshes.at(set_key).sent = true;
     runtime.traced_frame = runtime.frame;
     objects.traced_ambient = (runtime.settings.ambient_occlusion ? dlaa_bridge::bridge.rt_ambient.srv.Get() : nullptr);
@@ -5236,6 +5389,9 @@ inline void OnMapIndices(reshade::api::device* device, reshade::api::resource re
 inline void ForgetScene() {
   runtime.known.clear();
   runtime.short_keys.clear();
+  runtime.object_copies.clear();
+  runtime.new_copies.clear();
+  runtime.leaving_copies.clear();
   runtime.new_sets.clear();
   runtime.new_set_bytes = 0;
   runtime.compact.clear();
@@ -5948,6 +6104,23 @@ inline void Update(const Settings& settings) {
       if (runtime.left_out_said) runtime.left_out_shaders.clear();
       runtime.shadow_readers.clear();
     }
+    if (const auto report = std::exchange(runtime.object_report, {}); settings.debug_log && internal::host.object_places != nullptr) {
+      size_t copies = 0;
+      size_t most = 0;
+      for (const auto& [mesh, objects] : runtime.object_copies) {
+        copies += objects.list.size();
+        most = std::max(most, objects.list.size());
+      }
+      std::vector<std::pair<uint32_t, uint32_t>> not_read(report.not_read.begin(), report.not_read.end());
+      std::ranges::sort(not_read, std::ranges::greater{}, &std::pair<uint32_t, uint32_t>::second);
+      std::string line;
+      for (const auto& [hash, draws] : not_read | std::views::take(6)) line += std::format("{}{:08X} x{}", (line.empty() ? "" : ", "), hash, draws);
+      renodx::utils::log::i(std::format("[Total War] Ray tracing: objects by place in 10 s: {} draws read ({} moving), {} captured still, {} moved, {} left, "
+                                        "{} waited for the frame's room; {} objects of {} meshes known (at most {} of one); {} bytes of constants kept; "
+                                        "place not read: {}.",
+                                        report.read, report.moving, report.captured, report.moved, report.left, report.waited, copies, runtime.object_copies.size(),
+                                        most, object_places::internal::copied_bytes.exchange(0, std::memory_order_relaxed), (line.empty() ? "none" : line)));
+    }
     if (!runtime.new_static.empty()) {
       std::vector<std::pair<uint32_t, uint32_t>> counts(runtime.new_static.begin(), runtime.new_static.end());
       std::ranges::sort(counts, std::ranges::greater{}, &std::pair<uint32_t, uint32_t>::second);
@@ -6228,6 +6401,20 @@ inline void Update(const Settings& settings) {
   const uint64_t kept_release = (runtime.kept_frames != 0 ? runtime.kept_frames : internal::RELEASE_FRAMES);
   if (std::erase_if(runtime.known, [&](const auto& entry) { return entry.second.frame + (entry.second.placed_mesh ? kept_release : internal::RELEASE_FRAMES) < runtime.frame; }) != 0) {
     std::erase_if(runtime.short_keys, [&](const auto& entry) { return !runtime.known.contains(entry.second.key); });
+  }
+  if (internal::host.object_places != nullptr) {
+    const auto now = std::chrono::steady_clock::now();
+    runtime.still_budget.Begin(runtime.frame, std::chrono::duration<double>(now - std::exchange(runtime.still_budget_time, now)).count(),
+                               runtime.known.empty() || camera_cut::frame_cut.load(std::memory_order_relaxed));
+    runtime.new_copies.clear();
+    // As long as the helper keeps an undrawn mesh; looked through in turns, a mesh in OBJECT_TURNS frames.
+    constexpr uint64_t OBJECT_TURNS = 64;
+    if (runtime.frame % OBJECT_TURNS == 0) {
+      std::erase_if(runtime.object_copies, [&](auto& entry) {
+        std::erase_if(entry.second.list, [&](const object_places::Copy& copy) { return copy.drawn_frame + internal::RELEASE_FRAMES < runtime.frame; });
+        return entry.second.list.empty();
+      });
+    }
   }
 }
 
@@ -6511,6 +6698,16 @@ constexpr auto OnAnyDraw = []<typename Context>(Context& command) -> renodx::uti
   return {};
 };
 
+// Host::object_places: the engine's write of changed objects into their buffer.
+constexpr auto OnObjectScatter = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
+  if constexpr (std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DispatchArguments>) {
+    if (auto* native = internal::NativeContext(command.cmd_list); native != nullptr) {
+      object_places::Scattered(native, command.arguments.group_count_x, internal::active.load(std::memory_order_relaxed));
+    }
+  }
+  return {};
+};
+
 // A host replaying another API's draws on its own D3D11 device (R.U.S.E.'s D3D9 scene): no ReShade draw events, so no
 // InstallScene; `host` (its scene_draw only marks the capture versions as the host's own) and a clip-space scene whose
 // draws come through CaptureReplayed.
@@ -6518,6 +6715,7 @@ inline void InstallReplayedScene(const Host& host) {
   const std::unique_lock lock(internal::runtime.mutex);
   internal::scene_shaders = {};
   internal::host = host;
+  object_places::SetEngine(host.object_places);
   internal::clip_captures = true;
   internal::world_captures = false;
   internal::leaf_cutoff = host.leaf_cutoff;
@@ -6563,6 +6761,13 @@ inline bool MarkDrawn(uint64_t key) {
 inline void InstallScene(std::span<const SceneShader> shaders, const Host& host) {
   internal::scene_shaders = shaders;
   internal::host = host;
+  if (host.object_places != nullptr) {
+    object_places::SetEngine(host.object_places);
+    object_places::Install();
+    if (host.object_places->scatter_shader != 0) {
+      renodx::utils::command_action::Register(OnObjectScatter, {.shader_hash = host.object_places->scatter_shader, .command_types = renodx::utils::command_action::COMMAND_TYPE_DISPATCH});
+    }
+  }
   // A bench's A/B arm (read once here).
   if (std::array<char, 2> value = {}; host.scene_release
       && GetEnvironmentVariableA("RENODX_TW_SCENE_RELEASE", value.data(), static_cast<DWORD>(value.size())) == 1 && value[0] == '0') {
@@ -6611,6 +6816,10 @@ inline void InstallScene(std::span<const SceneShader> shaders, const Host& host)
 }
 
 inline void UninstallScene() {
+  if (internal::host.object_places != nullptr) {
+    object_places::Uninstall();
+    renodx::utils::command_action::Unregister(OnObjectScatter);
+  }
   if (internal::clip_captures) reshade::unregister_event<reshade::addon_event::init_pipeline>(internal::OnInitPipeline);
   if (internal::host.scene_draw != nullptr) reshade::unregister_event<reshade::addon_event::destroy_pipeline>(internal::OnDestroyPipeline);
   reshade::unregister_event<reshade::addon_event::update_buffer_region>(internal::OnUpdateIndices);
@@ -6654,6 +6863,9 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   }
 #endif
   internal::runtime.indirect_arguments_buffer.Reset();
+  if (internal::host.object_places != nullptr) {
+    object_places::ReleaseReadbacks();
+  }
   if (internal::runtime.objects.device.Get() == native) {
     internal::runtime.objects = {};
     internal::runtime.batch_draws.clear();
