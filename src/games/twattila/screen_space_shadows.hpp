@@ -239,7 +239,9 @@ static std::vector<ID3D11ComputeShader*>* pick_log = nullptr;
 //   named g_tShadowBuffer_SM50 (gather 5) and sHardShadowBuffer (SM 3 / 4.0), every instruction with it as an operand a
 //   read (the comparisons too), the site the first mov_sat after its last read that writes exactly one component from
 //   itself (the component its source selects for it: of `mov_sat r3.zw, r3.yyyw` w), scaled on that component alone:
-//   mul_sat rN.c, rN.c, rT.xxxx. No such site: each comparison, as without it.
+//   mul_sat rN.c, rN.c, rT.xxxx. No such site: each comparison, as without it. The sunlit fog's colour (an instruction
+//   with fog_VS_PS's element 0, the volume fog's) keeps the sun's own colour: the filter is the surface's [OURS: the game
+//   mixes both reads in one shader and marks the fog's by nothing else].
 // - `shadowless` (light_bounce::SunDraw::shadowless: the game's shadows-off sun builds, no shadow of their own): no site,
 //   the sun colour's rC x rT after rT's mad, mul rC.xyz, rC.xyzx, rT.xxxx, as the shadowed twins (each entry's hardware
 //   fetch4 build) take their shadow once on the sun's sum (slm 95A706E4 L430). `lobe_reads` (SunDraw::
@@ -271,6 +273,7 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
   uint32_t mask_slot = UINT32_MAX;
   uint32_t atlas_slot = UINT32_MAX;
   uint32_t lighting_slot = UINT32_MAX;
+  uint32_t fog_slot = UINT32_MAX;  // fog_VS_PS's (its element 0 the volume fog's colour): `end_site` only
   uint32_t signature_position = UINT32_MAX;  // SV_Position's input register (the ISGN chunk's 24-byte elements)
   for (const uint32_t offset : program.offsets) {
     const auto read = [&](size_t at) {
@@ -309,6 +312,9 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
       if (read(binding + 4) == 0 && named("lighting_VS_PS")) {
         lighting_slot = read(binding + 20);
       }
+      if (end_site && read(binding + 4) == 0 && named("fog_VS_PS")) {
+        fog_slot = read(binding + 20);
+      }
     }
   }
 
@@ -345,13 +351,21 @@ inline std::vector<uint8_t> Patch(std::span<const uint8_t> code, bool forward = 
     }
     const size_t first = recoloured.size();
     recoloured.insert(recoloured.end(), tokens.begin() + static_cast<ptrdiff_t>(at), tokens.begin() + static_cast<ptrdiff_t>(operand_at));
+    bool fog_read = false;
+    for (size_t scan_at = operand_at; fog_slot != UINT32_MAX && scan_at < at + length;) {
+      dxbc::Operand operand;
+      const size_t operand_length = dxbc::ParseOperand(tokens, scan_at, at + length, &operand);
+      if (operand_length == 0) break;
+      fog_read = fog_read || (operand.type == TYPE_CONSTANT_BUFFER && !operand.relative && operand.index[0] == fog_slot && operand.index[1] == 0);
+      scan_at += operand_length;
+    }
     bool changed = false;
     while (operand_at < at + length) {
       dxbc::Operand operand;
       const size_t operand_length = dxbc::ParseOperand(tokens, operand_at, at + length, &operand);
       if (operand_length == 0) break;
       const bool sun_colour = operand.type == TYPE_CONSTANT_BUFFER && operand.index[0] == lighting_slot && operand.index[1] == colour_register;
-      if (sun_colour) {
+      if (sun_colour && !fog_read) {
         const bool reads_w = (operand.mode == 1) ? std::ranges::any_of(std::array{0u, 2u, 4u, 6u}, [&](uint32_t shift) { return ((operand.select >> shift) & 3) == 3; })
                                                  : (operand.mode == 2 && operand.select == 3);
         if (operand.relative || reads_w) {
