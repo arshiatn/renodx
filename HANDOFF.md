@@ -1395,6 +1395,7 @@
 - [x] 12-22 06:5x: R-2411: the add-on half of Unified Path Tracing (one more place on the Global Illumination slider) is being coded; the helper's half follows after path reuse; R-2385: ambient light steps are complete in the add-on; one review running Owner: coord.
 - [x] 12-22 07:0x: R-2041: sea shadows complete in the joint build (all six steps); R-2386: surface materials at ray hits and fires as lights are in the joint build (nothing uses them yet); R-2610: the skin fix is in the joint build; its second half for Ray Reconstruction is running Owner: coord.
 - [x] 12-22 07:0x: R-2397: soldier motion reviewed: clearly better than RTX Remix's own rule by place; one gap at game speed 3 while units brake is being closed Owner: coord.
+- [x] 12-22 07:1x: R-2595: CAUSE FOUND 12-22: not a hang. On a cold driver cache the helper builds about 65 pipelines one after another on one thread (42-53 s, 75 s on a loaded PC); test runs gave up at 65 s. A player's first start after a helper or driver update gets DLSS and ray tracing that much later, then they come on by themselves. Fix = pipelines on a thread pool as RTXPT's PTPipelineBaker does: 52.6 -> about 10 s cold, 3.8 -> 2.0-2.5 s warm; picture byte-equal on one row. Patch waits for one review, then the host slot takes it. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
