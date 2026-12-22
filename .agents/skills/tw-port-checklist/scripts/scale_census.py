@@ -660,7 +660,8 @@ def main():
                 continue
             code = shader.listing["code"]
             index = int(m.group(2))
-            want = "mad" if m.group(1) in ("NDC", "PROJECTED") else ("sample", "ld", "gather4")
+            # PROJECTED: the uv's mad, or the mul that makes a texel address of it.
+            want = {"NDC": "mad", "PROJECTED": ("mad", "mul"), "OFFSET": "mad", "FOOTPRINT": "div"}.get(m.group(1), ("sample", "ld", "gather4"))
             if index >= len(code) or not code[index]["op"].startswith(want):
                 counts["site index mismatches"] = counts.get("site index mismatches", 0) + 1
         v = verdict(shader, replay.get(h), tables, traces, (names.get(h) or [""])[0])

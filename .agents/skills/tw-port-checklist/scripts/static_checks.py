@@ -311,6 +311,8 @@ def check_pipelines(files):
 
 
 if __name__ == '__main__':
+    if '--help' in sys.argv:
+        raise SystemExit(__doc__)
     rev = sys.argv[sys.argv.index('--rev') + 1] if '--rev' in sys.argv else None
     files = read_files(rev)
     tonemap, hosts = check_tonemap(files)

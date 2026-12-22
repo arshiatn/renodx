@@ -102,6 +102,8 @@ def same_dots(text):
 
 
 arguments = sys.argv[1:]
+if '--help' in arguments:
+    raise SystemExit(__doc__)
 ROOT = pathlib.Path(__file__).resolve().parents[4]
 if '--tree' in arguments:
     at = arguments.index('--tree')
