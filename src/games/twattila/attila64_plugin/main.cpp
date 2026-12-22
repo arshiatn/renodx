@@ -1427,9 +1427,9 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   }
   // The game code row is in while one of its groups is (each went in whole or not at all above); with every group out
   // the row is refused, and the loop below takes the written sites of its groups out. A row that was not tried (its
-  // install key 0) has every group out too. A list sort window that was only checked (its own value key is 0) counts
-  // as a group in for the line and holds no row: with every other group out nothing of the row is there, and the
-  // row's later steps must not run.
+  // install key 0) has every group out too. A list sort window or a stub's site that was only checked (its own key is
+  // 0) counts as a group in for the line and holds no row: with every other group out nothing of the row is there, and
+  // the row's later steps must not run.
   {
     size_t groups = 0;
     size_t groups_in = 0;
@@ -1440,7 +1440,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       ++groups;
       if (group_refusals[site.label] == REFUSAL_NONE) {
         ++groups_in;
-        row_held = row_held || site.kind != SITE_SLOT_CALL || applied_sites[site.label].applied;
+        // A stub's key is the same in every form.
+        const bool own_key = site.kind == SITE_SLOT_CALL
+                             || game_code::STUBS[game_code::STUB_FORM_SSE2][site.label].key != game_code::STUB_KEY_NONE;
+        row_held = row_held || !own_key || applied_sites[site.label].applied;
       } else if (first_out == nullptr) {
         first_out = &site;
       }

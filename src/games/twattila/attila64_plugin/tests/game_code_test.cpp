@@ -2140,7 +2140,7 @@ int wmain(int argc, wchar_t** argv) {
       } else if (words == nullptr
                  && (site.label == LABEL_HALF_ENTRY
                      || game_code::STUBS[stub_form][site.label].key != game_code::STUB_KEY_NONE)) {
-        words = "checked (check only)";
+        words = ((std::string_view(written_words) == "checked (value 0)") ? written_words : "checked (check only)");
       } else if (words == nullptr && site.kind == SITE_SLOT_CALL) {
         words = "checked (value 0)";
       } else if (words == nullptr) {
@@ -7011,9 +7011,9 @@ int wmain(int argc, wchar_t** argv) {
     refused_patch = [](uintptr_t) { return true; };
     const auto [plugin, result] = init_case((sort_on ? L"group_all_out_sort" : L"group_all_out"), 0);
     refused_patch = nullptr;
-    const size_t windows_in = (sort_on ? 0 : list_sort::WINDOW_COUNT);
+    const size_t checked_in = (sort_on ? 0 : list_sort::WINDOW_COUNT) + KEYED_STUBS;
     Expect(result == 0 && rows_are(plugin, 0, GAME_CODE, GAME_CODE) && Logged("sprites off, game code off")
-               && logged_count(groups_line(windows_in, &*std::ranges::find(SITES, uint8_t{ROW_GAME_CODE}, &Site::row),
+               && logged_count(groups_line(checked_in, &*std::ranges::find(SITES, uint8_t{ROW_GAME_CODE}, &Site::row),
                                            REFUSAL_WRITE_FAILED))
                       == 1
                && row_sites_are("skipped (WRITE_FAILED)", "skipped (WRITE_FAILED)",
@@ -7029,7 +7029,7 @@ int wmain(int argc, wchar_t** argv) {
                && !Logged("game code stubs") && !Logged("x87 maths slots 0x") && !Logged(": withdrawn (")
                && near_code_used - used_before == ROW_NEAR_CODE,
            "group: with every patch refused every written group is out, each site in its own words, and the row is "
-           "off: windows that were only checked do not keep it on");
+           "off: windows and stubs' sites that were only checked do not keep it on");
     const auto line_at = [](const std::string& line) {
       const std::shared_lock lock(log_mutex);
       return std::ranges::find(log_lines, line) - log_lines.begin();
@@ -7048,7 +7048,7 @@ int wmain(int argc, wchar_t** argv) {
     };
     const auto [plugin, result] = init_case(L"group_windows_alone", 0);
     refused_patch = nullptr;
-    Expect(groups_in(plugin, result, GROUP_COUNT - list_sort::WINDOW_COUNT,
+    Expect(groups_in(plugin, result, GROUP_COUNT - list_sort::WINDOW_COUNT - KEYED_STUBS,
                      *std::ranges::find(SITES, uint8_t{ROW_GAME_CODE}, &Site::row), REFUSAL_WRITE_FAILED)
                && row_sites_are("skipped (WRITE_FAILED)", "skipped (WRITE_FAILED)",
                                 [](const Site& site) -> const char* {
@@ -8515,6 +8515,11 @@ int wmain(int argc, wchar_t** argv) {
     std::memcpy(at(address + 1), &displacement, sizeof(displacement));
   };
 
+  // The next two cases' test stack. Windows puts a fault's record (some KB) on the stack the code runs on, and the
+  // arena lies on this thread's own one, a few bytes above the caller's variables.
+  std::vector<uint8_t> fault_stack(0x20000);
+  const uintptr_t fault_rsp = (reinterpret_cast<uintptr_t>(fault_stack.data()) + 0x18000) & ~uintptr_t{0xf};
+
   // The soldier lists' has-items stubs (game_code.hpp HAS_ITEMS_LABELS), written by their key.
   std::printf("  the has-items stubs\n");
   {
@@ -8559,6 +8564,7 @@ int wmain(int argc, wchar_t** argv) {
     // differ by design (game_code.hpp). On a page that cannot be written our stub passes with the byte at 1 and
     // faults with any other value; the game's store faults with both (the control).
     auto* page = static_cast<uint8_t*>(VirtualAlloc(nullptr, PAGE_BYTES, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+    void* handler = AddVectoredExceptionHandler(1, ResumeAfterFault);
     constexpr size_t BYTE_AT = 0x7e8;
     constexpr uint64_t LIST_OFFSET = 0x3d0;
     for (size_t index = 0; sites_in && page != nullptr && index < game_code::HAS_ITEMS_LABELS.size(); ++index) {
@@ -8575,7 +8581,7 @@ int wmain(int argc, wchar_t** argv) {
           reg = random();
         }
         const uint64_t list_register = (random() & 0xff) * 0x30;
-        in.gpr[RSP] = arena_at(ARENA_RSP);
+        in.gpr[RSP] = fault_rsp;
         in.gpr[(index == 1) ? R15 : RBP] = list_register;
         in.gpr[RBX] = reinterpret_cast<uintptr_t>(page) + BYTE_AT - LIST_OFFSET - list_register;
         const auto run_site = [&](const uint8_t* bytes, bool writable, CpuState* out) {
@@ -8620,6 +8626,7 @@ int wmain(int argc, wchar_t** argv) {
       Expect(pages_right, "has items: our stub writes nothing when the byte is 1 already, the game's store always writes");
       Expect(wrong_seen, "has items, control: a stub without its store is seen");
     }
+    RemoveVectoredExceptionHandler(handler);
     Expect(page != nullptr, "has items: a page for the byte");
     if (page != nullptr) VirtualFree(page, 0, MEM_RELEASE);
   }
@@ -8659,6 +8666,7 @@ int wmain(int argc, wchar_t** argv) {
       std::memcpy(&to_stub, ours.data() + 1, sizeof(to_stub));
       uint8_t* const limit = at(uintptr_t{site.address} + trampoline::JUMP_BYTES + to_stub + site.length + 2);
       write_jump(LOOP_END, exit_pad);
+      void* handler = AddVectoredExceptionHandler(1, ResumeAfterFault);
       struct LoopResult {
         CpuState out;
         std::vector<uint8_t> entries;
@@ -8695,7 +8703,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         in.gpr[RAX] = count;
         in.gpr[RBX] = reinterpret_cast<uintptr_t>(node.data());
-        in.gpr[RSP] = arena_at(ARENA_RSP);
+        in.gpr[RSP] = fault_rsp;
         in.gpr[RSI] = 8;
         in.gpr[uint8_t{8}] = 1;
         in.gpr[uint8_t{9}] = uint64_t{1} << (random() % 64);
@@ -8731,6 +8739,7 @@ int wmain(int argc, wchar_t** argv) {
         *limit = game_code::FLAG_AHEAD_ENTRIES;
         FlushInstructionCache(GetCurrentProcess(), limit, 1);
       }
+      RemoveVectoredExceptionHandler(handler);
       Expect(same, "flag ahead: the game's loop and ours leave the same entries, flags, sum and registers, and neither "
                    "reads past the last entry");
       Expect(control_faults, "flag ahead, control: a stub that looks one entry too far reads past the array");
