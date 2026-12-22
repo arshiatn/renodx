@@ -1,6 +1,6 @@
 // ---- Created with 3Dmigoto v1.3.16 on Sun Nov 15 18:38:16 2026
-// PPVignette (EngineShaders.pak, the only PS of its file; level B: the SDR picture's, the game's HDR off). Vignette
-// (Extra): its mask x SI.vignette; 1 = the game's bytes (x 1 is exact).
+// PPVignette (EngineShaders.pak, the only PS of its file; level A: the inventory's
+// portrait, with the game's HDR on too). Vignette (Extra): its mask x SI.vignette; 1 = the game's bytes (x 1 is exact).
 
 cbuffer _Globals : register(b0)
 {

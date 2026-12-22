@@ -26,8 +26,9 @@ its colour space and sets the swap chain's): HDR10 with Windows HDR on, its own 
 picture with it off. The add-on leaves that alone, so the page has no Output choice.
 Before, it set HDR10 again after every resize, over the SDR picture too.
 
-**Peak:** a first start with HDR on takes the display's own peak (400 where Windows
-names none); the row goes down to 100.
+**Peak:** a first start with HDR on takes the display's own peak. Where Windows names
+none (HDR off, or a display that does not say) Peak starts at 400, and Reset gives
+1000. The row goes down to 100.
 
 **Bloom:** multiplies the glow once, where it goes onto the scene. Before, each of
 the chain's five passes took it, so 0.44 left almost nothing of the widest glow:
@@ -43,11 +44,16 @@ take the sun's angle from `LightProperties.x`; the row scales its tangent, the
 light size that sets the blocker search and the penumbra, as Divinity 1's row
 does. 1 is the game's bytes.
 
-**Fog (Experimental, Extra, default 1)** and **Vignette (Extra, default 1):**
-DeferredFog's height and distance fog (fog00 / fog01, the perspective and the
-orthographic camera's) and PPVignette(_HDR)'s mask (vignette00 / vignette01,
-HDR and SDR) times the row; 1 is the game's (fog: the change skipped at 1;
-vignette: x 1). The vignette is not in a traced frame yet.
+**Fog (Experimental, Extra, default 1):** the game's distance and height fog, the
+same amount for everything that has it: the ground and objects (DeferredFog), water,
+effects, particles and see-through surfaces. All 1,721 shaders with fog read it from
+one buffer (PerFrame, b13), so the row changes the numbers there and no shader
+(`fog.hpp`): 0.5 lets the fog build up over twice the distance, 2 over half, 0 is no
+fog. At 1 the game's upload is left alone. The inventory's portrait has fog too and
+follows the row.
+
+**Vignette (Extra, default 1):** PPVignette(_HDR)'s mask (vignette00 / vignette01)
+times the row; 1 is the game's. The inventory's portrait draws it, with HDR on too.
 
 **Modded Auto Exposure (Experimental, Extra, off):** the meter's first
 downsample (PPDownSampleLog2, autoexposure00) counts each sample at most
@@ -110,7 +116,8 @@ shoulder and ceiling, so bright fire's red rolls off before its green and the
 core turns orange / white as the SDR clip does. Expansions (Peak above it) keep
 the channel ratios either way: no per-channel boost. Its shoulder starts at Paper
 White (at half of Peak where Peak is under twice Paper White): nothing at or below
-Paper White is dimmed. Off = the brightest-channel shoulder.
+Paper White is dimmed. Off = one shoulder by the brightest channel, from the same
+place.
 
 The captured spline, luminance/per-channel blend, native colour processing,
 black normalization and output matrix are retained. The baseline curve comes

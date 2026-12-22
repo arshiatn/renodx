@@ -111,8 +111,9 @@ float3 Calibrate(float3 native_nits, float paper_white, float peak_nits, bool pe
 
   float mapped_channel = highest_channel;
   if (source_peak != peak_nits) {
-    // The curve's scene-linear 1.0 output is about 107.437 reference nits.
-    float knee = min(ToneMap(1.f) * scene_scale, peak_nits * 0.5f);
+    // Compressed: nothing at or below Paper White is dimmed here either. An expansion starts at the curve's scene-linear
+    // 1.0, about 107.437 reference nits.
+    float knee = min(peak_nits < source_peak ? paper_white : (ToneMap(1.f) * scene_scale), peak_nits * 0.5f);
     mapped_channel = Shoulder(highest_channel, knee, source_peak, peak_nits);
   }
 

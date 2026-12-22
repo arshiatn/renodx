@@ -41,7 +41,9 @@
 #include "../twattila/pass_timing.hpp"
 #include "../twattila/psycho35_settings.hpp"
 #include "../twattila/reflex.hpp"
+#include "./bloom.hpp"
 #include "./dlaa.hpp"
+#include "./fog.hpp"
 #include "./ray_tracing.hpp"
 #include "./screen_space.hpp"
 #include "./shared.h"
@@ -649,11 +651,11 @@ renodx::utils::settings::Settings settings = {
     },
     new renodx::utils::settings::Setting{
         .key = "fog_strength",
-        .binding = &shader_injection.fog_strength,
+        .binding = &divinity2::fog::strength,
         .default_value = 1.f,
         .label = "Fog (Experimental)",
         .section = "Extra",
-        .tooltip = "How thick the distance and height fog is. 1: the game's.",
+        .tooltip = "How thick the game's fog is: over the ground, water and effects. 0: none; 1: the game's.",
         .min = 0.f,
         .max = 2.f,
         .format = "%.2f",
@@ -710,6 +712,8 @@ constexpr uint32_t APPLY_LUT_HASH = 0xC5E7DE4B;    // t01, PPApplyLUT: DLAA on i
 constexpr uint32_t COMBINE_UI_HASH = 0x2EDB0AFA;   // ui00, CombineUI_HDR: its t0 is frame generation's HUD-less picture
 constexpr uint32_t BLOOM_FIRST_HASH = 0xCB13821E;  // PPBloomScaleBiasDownsampleAndBlur: the scene at its t0
 constexpr uint32_t BLOOM_ADD_HASH = 0xB2119AB1;    // bloom00, PPBloomUpsampleAndBlur: five a chain, the last onto the scene
+// DeferredFog, the perspective and the orthographic camera's: PerFrame at its b13 (fog.hpp).
+constexpr std::array<uint32_t, 2> DEFERRED_FOG_HASHES = {0xBEB56048, 0xB857D5B4};
 constexpr uint32_t SIGHT_HASH = 0xA3A4EC44;        // outlines00, EoCSight_HDR: binds PerView b12
 constexpr uint32_t ORTHO_SIGHT_HASH = 0x5C4137E2;  // outlines02, the orthographic camera's EoCSight_HDR
 // The game's own bytes (no code), level A in R1 / R1b (EngineShaders.pak names): LinearizeDepth reads the scene's depth at
@@ -794,21 +798,6 @@ void AppendConstants(reshade::api::command_list* cmd_list, bool compute, UINT sl
   }
   context->Unmap(staging.Get(), 0);
   talesofarise::frame_trace::internal::Append(line);
-}
-
-// The bloom chain's scene, only compared (no reference held).
-const ID3D11Resource* bloom_scene = nullptr;
-
-// The resource a draw's pixel shader reads at t0, only compared.
-const ID3D11Resource* PixelInput(reshade::api::command_list* cmd_list) {
-  auto* context = talesofarise::frame_trace::internal::NativeContext(cmd_list);
-  if (context == nullptr) return nullptr;
-  Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view;
-  context->PSGetShaderResources(0, 1, &view);
-  if (view == nullptr) return nullptr;
-  Microsoft::WRL::ComPtr<ID3D11Resource> resource;
-  view->GetResource(&resource);
-  return resource.Get();
 }
 
 // The frame trace's frame (Time Each Pass has its own present event); the helper's rows for the next frame.
@@ -901,7 +890,7 @@ void ConfigureAddon() {
   settings.push_back(new renodx::utils::settings::Setting{
       .value_type = renodx::utils::settings::SettingValueType::TEXT,
       .label = "The game follows Windows HDR: HDR10 with it on, SDR with it off.",
-      .section = "Output (Restart Required)",
+      .section = "Output",
   });
 
   // Experimental, off (D2-8b): the game keeps its scene (lighting, forward passes, bloom, PPApplyLUT's input) in
@@ -915,7 +904,7 @@ void ConfigureAddon() {
         .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
         .default_value = 0.f,
         .label = "Higher Precision Scene (Experimental)",
-        .section = "Output (Restart Required)",
+        .section = "Output",
         .tooltip = "16-bit scene colour instead of the game's 11-bit: smoother skies and highlights. Restart the game.",
         .is_global = true,
         .is_visible = IsAdvancedSettings,
@@ -1036,8 +1025,7 @@ void ConfigureAddon() {
       } else if (hash == COMBINE_UI_HASH) {
         divinity2::dlaa::KeepPicture(cmd_list);
       } else if (hash == BLOOM_ADD_HASH) {
-        const ID3D11Resource* base = PixelInput(cmd_list);
-        shader_injection.bloom_onto_scene = (base != nullptr && base == bloom_scene) ? 1.f : 0.f;
+        shader_injection.bloom_onto_scene = (divinity2::bloom::OntoScene(cmd_list) ? 1.f : 0.f);
       } else if (std::ranges::find(divinity2::ray_tracing::internal::SUN_MASK_SHADERS, hash)
                      != divinity2::ray_tracing::internal::SUN_MASK_SHADERS.end()
                  && divinity2::ray_tracing::ReplaceSunMask(cmd_list)) {
@@ -1065,14 +1053,22 @@ void ConfigureAddon() {
       return true;
     };
   }
-  // The scene the bloom chain starts from (the portrait's chain comes first, on its own).
   custom_shaders[BLOOM_FIRST_HASH] = {
       .crc32 = BLOOM_FIRST_HASH,
       .on_draw = [](reshade::api::command_list* cmd_list) {
-        bloom_scene = PixelInput(cmd_list);
+        divinity2::bloom::KeepScene(cmd_list);
         return true;
       },
   };
+  for (const uint32_t hash : DEFERRED_FOG_HASHES) {
+    custom_shaders[hash] = {
+        .crc32 = hash,
+        .on_draw = [](reshade::api::command_list* cmd_list) {
+          divinity2::fog::KeepPerFrame(cmd_list);
+          return true;
+        },
+    };
+  }
   // After DLAA its input goes back; the rays' Debug View over its output.
   custom_shaders[APPLY_LUT_HASH].on_drawn = [](reshade::api::command_list* cmd_list) {
     divinity2::dlaa::OnApplyLutDrawn(cmd_list);
@@ -1330,6 +1326,7 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);  // peak nits
   reshade::register_event<reshade::addon_event::present>(OnPresent);
   divinity2::dlaa::Install();
+  divinity2::fog::Install();
   divinity2::screen_space::Install();
   // Frame generation's HUD-less frame through the swap chain shader, its constants at b10 (shared.h's shader_injection).
   twattila::frame_generation::Install(__swap_chain_proxy_vertex_shader_dx11, __swap_chain_proxy_pixel_shader_dx11, &shader_injection,
@@ -1370,6 +1367,7 @@ void DetachAddon() {
   talesofarise::frame_trace::Stop();
   reshade::unregister_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);  // peak nits
   divinity2::dlaa::Uninstall();
+  divinity2::fog::Uninstall();
   divinity2::screen_space::Uninstall();
   divinity2::ray_tracing::Uninstall();
   twattila::frame_generation::Uninstall();

@@ -86,11 +86,10 @@ struct ShaderInjectData {
   float auto_exposure_highlight_protection;
   float auto_exposure_highlight_headroom_stops;
 
-  // 1 = the game's: PPVignette(_HDR)'s mask (vignette00 / 01) and DeferredFog's height and distance fog (fog00 / 01) x these.
+  // 1 = the game's: PPVignette(_HDR)'s mask (vignette00 / 01) x this.
   float vignette;
-  float fog_strength;
 
-  // bloom00: 1 on the chain's last pass, onto the scene (addon.cpp): Bloom multiplies the glow once.
+  // bloom00: 1 on the chain's last pass, onto the scene (bloom.hpp): Bloom multiplies the glow once.
   float bloom_onto_scene;
 };
 
