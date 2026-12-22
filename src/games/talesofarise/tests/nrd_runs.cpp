@@ -8,18 +8,22 @@
  *  runs    The sun's shadow, the ambient and the light bounce with NRD asked: the helper's status line names ", NRD SIGMA",
  *          and its answer says NRD took the ambient and the bounce (rt_nrd_off without their bits).
  *  shadow  The shadow it made is the plate's: 99 % of the ground's pixels farther than 0.3 m from its edge are right.
- *  CONTROL The matrix as it was before 2026-12-22 (columns 0 to 2 x 100, w in centimetres), the same requests: NRD refuses
- *          all three, the status line does not name it.
+ *  range   With NVIDIA's ambient range (RT_SCENE_AO_NRD_RANGE: 3 m + 0.1 x the view depth) the ambient under the plate is
+ *          the mean normalized hit distance over that range within 0.03, by the processor's own rays.
+ *  CONTROLS (each also fails `range`) The bridge's metres_per_unit at 0.01 as it was before 2026-12-22: the range is 300 m
+ *          longer. The matrix as it was then (columns 0 to 2 x 100, w in centimetres): NRD refuses all three, the status
+ *          line does not name it.
  * Run by hand, not by test/tw_tales_unit (it has no helper): in the helper's folder, under a shared ticket of the GPU lock.
  */
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
-#include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -42,11 +46,12 @@ using Point = std::array<double, 3>;
 constexpr UINT WIDTH = 3840;
 constexpr UINT HEIGHT = 2160;
 constexpr UINT BOUNCE_SCALE = 2;
-constexpr uint32_t FRAMES = 24;
+constexpr uint32_t FRAMES = 40;
 constexpr Point EYE = {12.0, -8.0, 1.7};     // metres
 constexpr Point PLATE = {21.0, -4.5, 3.0};   // its centre
 constexpr double PLATE_HALF = 2.0;
 constexpr double EDGE = 0.3;                 // the shadow's edge left out (metres)
+constexpr double UNDER_PLATE = 0.5;          // the ambient's pixels: this near (metres) the ground's point below its centre
 constexpr float NEAR_PLANE = 10.f;           // UE's (centimetres)
 
 double Dot(const Point& a, const Point& b) { return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]); }
@@ -88,6 +93,7 @@ int main() {
     std::vector<std::array<float, 4>> positions(size_t{WIDTH} * HEIGHT);
     std::vector<int8_t> expected(positions.size(), -1);
     std::array<size_t, 2> counted = {};
+    std::vector<size_t> under_plate;
     double place_error = 0.0;
     for (UINT y = 0; y < HEIGHT; ++y) {
       for (UINT x = 0; x < WIDTH; ++x) {
@@ -119,6 +125,7 @@ int main() {
                             static_cast<float>(std::sqrt(Dot(offset, offset)))};
         for (size_t axis = 0; axis < 3; ++axis) place_error = std::max(place_error, std::abs(offset[axis] - (ray[axis] * depth)) / depth);
         if (plate) continue;
+        if (std::hypot(place[0] - PLATE[0], place[1] - PLATE[1]) < UNDER_PLATE) under_plate.push_back(index);
         const double rise = PLATE[2] / toward_sun[2];
         const double inside = PLATE_HALF - std::max(std::abs(place[0] + (toward_sun[0] * rise) - PLATE[0]), std::abs(place[1] + (toward_sun[1] * rise) - PLATE[1]));
         if (std::abs(inside) < EDGE) continue;
@@ -128,7 +135,27 @@ int main() {
     }
     std::cout << "The scene: " << counted[1] << " lit and " << counted[0] << " shadowed ground pixels; the places from the camera's inverse "
               << place_error << " of their depth off at most\n";
-    expect(place_error < 1e-4 && counted[0] > 20000 && counted[1] > 1000000, "the scene is as meant");
+    expect(place_error < 1e-4 && counted[0] > 20000 && counted[1] > 1000000 && under_plate.size() > 1000, "the scene is as meant");
+    // The ambient there: the mean over cosine-weighted rays of min(t, f) / f (a miss 1), f NVIDIA's range at the pixel.
+    double open_wanted = 0.0;
+    constexpr size_t PLACES = 200;
+    constexpr int RAYS = 128;
+    for (size_t sample = 0; sample < PLACES; ++sample) {
+      const auto& place = positions[under_plate[sample * under_plate.size() / PLACES]];
+      const double depth = Dot({place[0] - EYE[0], place[1] - EYE[1], place[2] - EYE[2]}, forward);
+      const double range = 3.0 + (0.1 * depth);
+      for (int i = 0; i < RAYS; ++i) {
+        for (int j = 0; j < RAYS; ++j) {
+          const double radius = std::sqrt((i + 0.5) / RAYS);
+          const double turn = 6.283185307 * (j + 0.5) / RAYS;
+          const double rise = std::sqrt(1.0 - (radius * radius));
+          const double t = PLATE[2] / rise;
+          const bool met = std::abs(place[0] + (radius * std::cos(turn) * t) - PLATE[0]) < PLATE_HALF
+                           && std::abs(place[1] + (radius * std::sin(turn) * t) - PLATE[1]) < PLATE_HALF;
+          open_wanted += (met ? std::min(t, range) / range : 1.0) / (static_cast<double>(PLACES) * RAYS * RAYS);
+        }
+      }
+    }
 
     bridge::first_answer_ms = 180000;  // a cold driver cache: the helper compiles its pipelines first
     const ULONGLONG started = GetTickCount64();
@@ -137,6 +164,10 @@ int main() {
       Sleep(20);
     }
     auto& shared_set = bridge::bridge;
+    while (std::atomic_ref(shared_set.shared->ready).load(std::memory_order_acquire) < bridge::READY_WARMING) {
+      if (GetTickCount64() - started > 120000) throw std::runtime_error("the helper's device did not start");
+      Sleep(20);
+    }
     context->UpdateSubresource(shared_set.rt_positions.texture.Get(), 0, nullptr, positions.data(), WIDTH * 16, 0);
     const std::array<std::array<float, 4>, 2> sun = {{{static_cast<float>(toward_sun[0]), static_cast<float>(toward_sun[1]), static_cast<float>(toward_sun[2]), 1.f},
                                                       {camera.position[0], camera.position[1], camera.position[2], 1.f}}};
@@ -158,9 +189,16 @@ int main() {
     auto planted = camera.view_projection;
     for (float& value : planted) value *= 100.f;
     uint32_t frame = 100;
-    for (const bool metres : {true, false}) {
-      const std::string name = metres ? "runs: " : "control, w in centimetres: ";
+    struct Arm {
+      std::string name;
+      bool metres;
+      float metres_per_unit;
+    };
+    for (const Arm& arm : {Arm{"runs: ", true, 1.f}, Arm{"control, metres_per_unit 0.01: ", true, 0.01f}, Arm{"control, w in centimetres: ", false, 1.f}}) {
+      const std::string& name = arm.name;
+      const bool metres = arm.metres;
       const auto& matrix = metres ? camera.view_projection : planted;
+      shared_set.metres_per_unit = arm.metres_per_unit;
       for (uint32_t step = 0; step < FRAMES; ++step, ++frame) {
         const bool traced = bridge::TraceScene(context.Get(), {.flags = bridge::RT_SUN_SHADOWS | bridge::RT_AMBIENT_OCCLUSION | bridge::RT_NRD | bridge::RT_DETAILS,
                                                               .ambient_rays = 1,
@@ -170,7 +208,7 @@ int main() {
                                                               .height = HEIGHT,
                                                               .captures = captures,
                                                               .view_projection = matrix,
-                                                              .scene_flags = bridge::RT_SCENE_AO_HIT_DISTANCE});
+                                                              .scene_flags = bridge::RT_SCENE_AO_HIT_DISTANCE | bridge::RT_SCENE_AO_NRD_RANGE});
         if (!traced) throw std::runtime_error("frame " + std::to_string(frame) + " was not traced: " + bridge::TraceStatus());
         if (!bridge::TraceBounce(context.Get(), {.frame = frame,
                                                  .width = WIDTH,
@@ -185,33 +223,43 @@ int main() {
         }
         context->Flush();
       }
-      // The visibility read back: the helper is past the last request then.
-      D3D11_TEXTURE2D_DESC desc = {};
-      shared_set.rt_visibility.texture->GetDesc(&desc);
-      desc.Usage = D3D11_USAGE_STAGING;
-      desc.BindFlags = 0;
-      desc.MiscFlags = 0;
-      desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-      ComPtr<ID3D11Texture2D> staging;
-      Check(device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()));
-      context->CopyResource(staging.Get(), shared_set.rt_visibility.texture.Get());
-      D3D11_MAPPED_SUBRESOURCE mapped = {};
-      Check(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped));
-      std::array<size_t, 2> right_pixels = {};
-      for (UINT y = 0; y < HEIGHT; ++y) {
-        const auto* row = static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch);
-        for (UINT x = 0; x < WIDTH; ++x) {
-          const int want = expected[(size_t{y} * WIDTH) + x];
-          if (want >= 0 && ((row[x] > 127) == (want == 1))) ++right_pixels[want];
+      // An R8 texture read back (the helper is past the last request then).
+      const auto read = [&](ID3D11Texture2D* texture) {
+        D3D11_TEXTURE2D_DESC desc = {};
+        texture->GetDesc(&desc);
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.MiscFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> staging;
+        Check(device->CreateTexture2D(&desc, nullptr, staging.GetAddressOf()));
+        context->CopyResource(staging.Get(), texture);
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        Check(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped));
+        std::vector<uint8_t> bytes(size_t{WIDTH} * HEIGHT);
+        for (UINT y = 0; y < HEIGHT; ++y) {
+          std::memcpy(&bytes[size_t{y} * WIDTH], static_cast<const uint8_t*>(mapped.pData) + (size_t{y} * mapped.RowPitch), WIDTH);
         }
+        context->Unmap(staging.Get(), 0);
+        return bytes;
+      };
+      const auto visibility = read(shared_set.rt_visibility.texture.Get());
+      const auto ambient = read(shared_set.rt_ambient.texture.Get());
+      std::array<size_t, 2> right_pixels = {};
+      for (size_t index = 0; index < expected.size(); ++index) {
+        if (expected[index] >= 0 && ((visibility[index] > 127) == (expected[index] == 1))) ++right_pixels[expected[index]];
       }
-      context->Unmap(staging.Get(), 0);
+      double open = 0.0;
+      for (const size_t index : under_plate) open += ambient[index] / 255.0 / static_cast<double>(under_plate.size());
       Sleep(200);
       const std::string status = bridge::TraceStatus();
       const uint32_t off = shared_set.shared->rt_nrd_off;
       const double lit_share = static_cast<double>(right_pixels[1]) / static_cast<double>(counted[1]);
       const double shadow_share = static_cast<double>(right_pixels[0]) / static_cast<double>(counted[0]);
-      std::cout << name << status << "\n  rt_nrd_off " << off << "; right pixels: lit " << lit_share << ", shadowed " << shadow_share << "\n";
+      std::cout << name << status << "\n  rt_nrd_off " << off << "; right pixels: lit " << lit_share << ", shadowed " << shadow_share << "; the ambient under the plate "
+                << open << " (wanted " << open_wanted << ")\n";
+      const bool in_range = std::abs(open - open_wanted) <= 0.03;
+      expect(in_range == (metres && arm.metres_per_unit == 1.f), name + (in_range ? "the ambient has NVIDIA's range" : "the ambient's range is not NVIDIA's"));
       const bool named = status.find(", NRD SIGMA") != std::string::npos;
       constexpr uint32_t ASKED = bridge::RT_NRD_OFF_AMBIENT | bridge::RT_NRD_OFF_BOUNCE;
       if (metres) {
