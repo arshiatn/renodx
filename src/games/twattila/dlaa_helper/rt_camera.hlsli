@@ -32,6 +32,18 @@ cbuffer Paths : register(b3) {
 // as they were; the probe builds keep its place before probe_mode (rt_d3d12.hpp PathConstants).
 #if defined(SHARC) || defined(PATH_NEEAT) || defined(PATH_PROBE)
   float sharc_scene_scale;
+// SHaRC's other numbers, run-time constants as in RTXPT and RTX Remix [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:35-62;
+// dxvk-remix rtx_spatially_hashed_radiance_cache.h:94-163]: 48 bytes at 184, NEE-AT's two then at 232,
+// probe_mode at 240 (rt_d3d12.hpp PathConstants).
+  uint sharc_frames;           // frames a voxel's mean holds
+  uint sharc_stale_frames;     // a voxel without samples for so many frames goes
+  uint sharc_downscale;        // one update path a block of downscale x downscale render pixels
+  uint sharc_flags;            // SHARC_* (rt_sharc_bits.h)
+  float sharc_too_bright;      // a sample's limit in means of the voxel it is handed to (0: none)
+  float sharc_cone_voxels;     // the read gate's ray cone in voxels (0: none)
+  float sharc_radiance_scale;  // the update's fixed point: counts for 1 of light
+  float3 sharc_last_camera;    // the last update's camera
+  float2 sharc_jitter;         // this frame's pixel in every block (0 to 1)
 #endif
 // The firefly filter's two thresholds of NEE-AT (rt_neeat.hlsli; PATH_NEEAT: a build that picks torches with it), the frame's
 // own and that of SHaRC's training paths: rt_neeat_host.hpp NeeatFrame's, in every request; 0: no filter. Behind the SHaRC
