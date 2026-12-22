@@ -3,10 +3,11 @@
 # the caller holds it). Without -Frames: the self test on a small "game" of its own; with: two "draws" frame folders in a row
 # judged, "<frame N>,<frame N + 1>" (powershell -File hands a list over as one text, so it is taken apart here), with -Motion,
 # -Allow "<hash>,<hash>", -Truth, -Speed as the program's.
-# -Recorder: the tree that wrote the frames: its pass_dump.hpp, test\tw_d3d11_replay and motion.hlsli (by default this one).
-# -NeedGb: video memory and RAM a run needs: the self test 2 (1.7 at most); a battle's frames 14 (66 million triangles: 3 x 3.2 GB of places and
+# -Recorder: the tree that wrote the frames: its pass_dump.hpp, test\tw_d3d11_replay and motion.hlsli (by default this one). -Include: the
+# add-on's built shader headers (aa_dlaa_prepare's bytes for the self test; by default the recorder's build\twattila.include, else this tree's).
+# -NeedGb: video memory and RAM a run needs: the self test 3 (2.3 at most); a battle's frames 14 (66 million triangles: 3 x 3.2 GB of places and
 # the pictures; the program stops at RENODX_TW_TEST_MAX_PRIVATE_GB, 16).
-# Exit: the program's own (0 every bar holds, 1 a bar fails or no verdict, 2 nothing run: arguments, files, memory).
+# Exit: the program's own (0 every bar holds, 1 a bar fails or no verdict, 2 nothing run: arguments, files, memory; 9 the card stopped).
 param([string]$Include = '', [string]$OutDir = '', [string]$Recorder = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string[]]$Frames = @(),
       [string]$Motion = '', [string]$Allow = '', [string]$Truth = '', [string]$Speed = '', [double]$NeedGb = 0, [switch]$NoLock)
 $ErrorActionPreference = 'Stop'
@@ -15,12 +16,13 @@ $Frames = @($Frames -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $
 if ($Frames.Count -ne 0 -and $Frames.Count -ne 2) { Write-Host "NOTHING RAN: -Frames takes two folders, not $($Frames.Count)"; exit 2 }
 foreach ($folder in $Frames) { if (-not (Test-Path -LiteralPath $folder)) { Write-Host "NOTHING RAN: no folder $folder"; exit 2 } }
 if ($Frames.Count -eq 0 -and "$Motion$Allow$Truth$Speed" -ne '') { Write-Host 'NOTHING RAN: -Motion, -Allow, -Truth and -Speed go with -Frames'; exit 2 }
-if ($NeedGb -eq 0) { $NeedGb = $(if ($Frames.Count -eq 2) { 14 } else { 2 }) }
+if ($NeedGb -eq 0) { $NeedGb = $(if ($Frames.Count -eq 2) { 14 } else { 3 }) }
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'
-if ($Include -eq '') { $Include = Join-Path $repairRoot 'build\twattila.include' }
 if ($OutDir -eq '') { $OutDir = Join-Path $tools 'testbin\tw_game_draws' }
 if ($Recorder -eq '') { $Recorder = $repairRoot }
+if ($Include -eq '') { $Include = Join-Path $Recorder 'build\twattila.include' }
+if (-not (Test-Path -LiteralPath $Include)) { $Include = Join-Path $repairRoot 'build\twattila.include' }
 $external = Join-Path $repairRoot 'external'
 # ReShade's headers are of the add-on API the recorder's sources are written for.
 $reshade = Join-Path $Recorder 'external\reshade'

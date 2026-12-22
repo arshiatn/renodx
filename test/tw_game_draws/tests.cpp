@@ -14,8 +14,9 @@
 //   game_draws.exe --judge <frame N> <frame N + 1> <source folder> <twattila folder> [--motion <file>] [--allow <hash,...>]
 //                  [--truth <file>] [--speed <m/s>]
 // Exit 0: every bar holds; 1: a bar fails, or the frames can't be judged; 2: the arguments, the files' form, the device or the memory.
-// The motion under test: what the second frame's "ao.draw" event holds (object_motion.hpp's targets, read by motion.hlsli's
-// ObjectMotionAt; the camera's where they have none), or --motion: a finished one, two floats a pixel in render pixels, x
+// The motion under test: what the upscaler got (the second frame's event "aa.motion", anti_aliasing.hpp: every pixel's, the sky's
+// too; object_motion.hpp's targets beside it say, read by motion.hlsli's ObjectMotionAt, where it is a thing's own); in older dumps
+// the event "ao.draw"'s targets (the camera's where they have none); or --motion: a finished one, two floats a pixel in render pixels, x
 // right, y down, to where the pixel was (new motion code run anywhere). --truth: the truth written out, four floats a pixel
 // (the motion, w then less w now, 2 sure / 1 not / 0 nothing). --allow: vertex shaders known to have no motion yet: G3 names
 // them and goes on.
@@ -23,28 +24,31 @@
 // floor of the game's own places (8 x 2^-24 x (the eye's largest coordinate + w) metres there) + one step of the motion in 16-bit
 // floats (NVIDIA takes RG16_FLOAT as well as RG32_FLOAT: DLSS guide 3.6.1; 0.125 px from 128 px on). Per vertex shader:
 //   G1  where the add-on says it knows the motion (1,000 pixels or more): >= 99.9 % right.
-//   G2  surfaces that stand (their motion is the camera's within that; 1,000 or more): >= 99.9 % right. Without --motion the
-//       pixels nothing is written at get this test's own camera motion: only --motion judges the add-on's (WriteMotion), and
-//       there the sky too, as far away as can be. A camera that hardly moved (printed) can't show a wrong last camera.
-//   G3  surfaces that move on their own (500 or more): >= 95 % right; else the shader is named.
+//   G2  surfaces that stand (their motion is the camera's within that; 1,000 or more): >= 99.9 % right. With an older dump the
+//       pixels nothing is written at get this test's own camera motion: only a finished motion ("aa.motion", --motion) shows the add-on's, and
+//       there the sky too, as far away as can be. A camera that hardly moved (printed) can't show a wrong last camera; one that did not
+//       move at all: the mean motion of what stands at most 0.01 px, x and y, and how much of it is exactly 0 is printed (DLSS guide 8.4.1).
+//   G3  surfaces that move on their own (500 or more): >= 95 % right; else the shader is named. A finished motion without words: at most
+//       0.1 % of them further off than with nothing written.
 //   G4  every surface is judged or named, else there is no verdict: the truth covers >= 90 % of the pixels with a depth and of
 //       each vertex shader's own (one with over 10 % and 500 of them or more not judged is named, --allow lets it go), at most 1 % of
 //       the pixels are no draw's, every draw of the scene's depth could be run (else its shader is named, --allow the same),
 //       no draw has more triangles than the game counted, and 500 pixels or more move.
+//   G5  the motion's length over the right pixels of a shader (500 or more, 0.05 px or more on average): the true one's within 1 %.
 //   What the shaders below those numbers have is added up and judged as one (G4: 0.1 % of the pixels).
 // A pixel has no truth where its instance is not sure, where two surfaces with other motions lie in one place, or where no
 // recorded draw has its depth. An instance is sure when one of its equals alone was within --speed (12 m/s by default) x the
 // time + 0.02 m; or when its draw kept its order: 8 instances or more, as many in both frames, each one's own number within
-// that way and, for this one, no equal nearer (grass, stakes); or when the shapes tell (a man's pose). It is not when most of
+// that way and, for this one, no equal nearer (grass, stakes); never where another one now stands nearer to that earlier place; or when the shapes tell (a man's pose). It is not when most of
 // its mesh found nobody: faster than --speed (a volley). Over 0.5 m between the frames (12 m/s: 0.04 s) nobody can say who
 // was who, and the add-on's own search errs alike (motion.hlsli PLACEMENT_REACH, "soldiers stand further apart"): such a pair
 // is refused. Campaign map: --speed 0.6 (its world is a twentieth: motion.hlsli PlacementScale).
 // The self test: a small "game" recorded by the dump's own code (men who walk and bend, in another order each frame; standing
-// and sliding things; a strip; holes; equal tufts of grass in one order; equal posts closer than a step in another each frame), its own motion pass knowing who was who: PASS wanted, the truth
+// and sliding things; a strip; holes; equal tufts of grass in one order; equal posts closer than a step in another each frame), its own motion pass knowing who was who, the add-on's own aa_dlaa_prepare behind it: PASS wanted, the truth
 // within 0.02 px of it; its viewport is a part of its targets, as at a DLSS render scale. CONTROLS, each must fail its bar: the posts not
 // allowed (G4, them alone), the grass in another order (G4), the reviewers' (plants.hpp), the camera's motion alone (G3), the motion turned round (G1), the
 // neighbour's earlier place (G1), one shader's motion left out (G3, that one named), another earlier camera (G1), a finished
-// motion from a camera that stood still (G2), the same frame given twice (G1), a draw's instances from the draw before it
+// motion from a camera that stood still (G2), what the upscaler got with one fault each (plants.hpp HandedOver, StillCamera), the same frame given twice (G1), a draw's instances from the draw before it
 // (G4), a frame whose draws are half lost (G4).
 #define main replay_main
 #include "test/tw_d3d11_replay/replay.cpp"
@@ -75,6 +79,7 @@ constexpr size_t MOST_NEAR = 32;                  // equals within reach: more a
 static fs::path source_folder;
 static fs::path twattila_folder;
 static double most_speed = 12.0;
+static bool still_camera = false;  // the self test's: its camera stands, but for the jitter
 
 struct Camera {
   std::array<float, 120> c = {};
@@ -195,12 +200,14 @@ static std::string SceneDepth(const Frame& frame) {
   return (most == draws.end()) ? std::string() : most->first;
 }
 
-// The event that holds the motion under test (none: the frame's end).
+// The event that holds the motion under test: the upscaler's own, else the ambient light's (none: the frame's end).
 static const json* MotionEvent(const Frame& frame) {
+  const json* ambient = nullptr;
   for (const auto& event : frame.manifest["events"]) {
-    if (event["before"].contains("ao.drawn_depth") || event["before"].contains("ao.redrawn")) return &event;
+    if (event["before"].contains("aa.motion")) return &event;
+    if (ambient == nullptr && (event["before"].contains("ao.drawn_depth") || event["before"].contains("ao.redrawn"))) ambient = &event;
   }
-  return nullptr;
+  return ambient;
 }
 
 // A frame's draws of the scene's depth up to its motion's event (else all), their places and the depth they left.
@@ -451,6 +458,14 @@ static bool Take(Frame* frame, Shot* shot) {
       depth_copy = index;
     }
   }
+  if (motion_event != nullptr && depth_copy != SIZE_MAX && depth_copy >= (*motion_event)["copies"].get<size_t>()) {
+    const auto writes = std::ranges::count_if(frame->manifest["events"], [&](const json& event) {
+      const json& om = event["host"]["om"];
+      return event["index"].get<int>() > end && event["name"] == "draw" && !om["dsv"].is_null() && frame->copies[om["dsv"][0].get<size_t>()].id == depth_id && WritesDepth(event["host"]);
+    });
+    std::printf("%s: the scene's depth was copied after the motion under test (\"%s\"), %d draws wrote into it in between: where they did, pixels are nobody's\n",
+                frame->folder.string().c_str(), frame->copies[depth_copy].reason.c_str(), static_cast<int>(writes));
+  }
   if (depth_copy == SIZE_MAX || !shot->camera.valid || shot->draws.empty()) {
     std::printf("%s: %s\n", frame->folder.string().c_str(),
                 (depth_copy == SIZE_MAX ? "no copy of the scene's depth after its draws" : (shot->draws.empty() ? "no draw of it could be run" : "no camera at the vertex shaders' b0")));
@@ -520,6 +535,7 @@ struct Pairs {
   size_t alone = 0;    // none of its equals within reach
   size_t several = 0;  // more than one, and their shapes don't tell
 };
+static bool ask_neighbours = true;  // Pair's nobody_nearer; off: the self test's control
 
 // The second frame's instances found in the first one by their places alone.
 static Pairs Pair(const Shot& a, const Shot& b, double reach) {
@@ -578,6 +594,22 @@ static Pairs Pair(const Shot& a, const Shot& b, double reach) {
         if (std::ranges::all_of(middle, [](double value) { return std::isfinite(value); })) cells[cell_of(middle)].push_back(index);
       }
     }
+    std::map<Cell, std::vector<size_t>> now_cells;
+    for (size_t index = 0; index < wanted.size(); ++index) {
+      if (std::ranges::all_of(wanted[index].middle, [](double value) { return std::isfinite(value); })) now_cells[cell_of(wanted[index].middle)].push_back(index);
+    }
+    // Nobody else now stands nearer to where the one before stood (what came into the picture is not its neighbour).
+    const auto nobody_nearer = [&](size_t earlier, size_t now) {
+      if (!ask_neighbours) return true;
+      const double way = apart(wanted[now], found->second[earlier], false);
+      const Cell cell = cell_of(found->second[earlier].middle);
+      for (int64_t neighbour = 0; neighbour < 27; ++neighbour) {
+        const auto there = now_cells.find({cell[0] + (neighbour % 3) - 1, cell[1] + (neighbour / 3 % 3) - 1, cell[2] + (neighbour / 9) - 1});
+        if (there == now_cells.end()) continue;
+        if (std::ranges::any_of(there->second, [&](size_t other) { return other != now && apart(wanted[other], found->second[earlier], false) < way - 1e-4; })) return false;
+      }
+      return true;
+    };
     std::vector<std::pair<size_t, size_t>> chosen;  // of the first frame, of the second
     const size_t alone_before = pairs.alone;
     // Each draw's earlier self where every one of its instances is within reach of the same number's (SIZE_MAX: none).
@@ -613,7 +645,7 @@ static Pairs Pair(const Shot& a, const Shot& b, double reach) {
           const auto there = cells.find({cell[0] + (neighbour % 3) - 1, cell[1] + (neighbour / 3 % 3) - 1, cell[2] + (neighbour / 9) - 1});
           nearest = there == cells.end() || std::ranges::none_of(there->second, [&](size_t one) { return apart(instance, found->second[one], false) < way; });
         }
-        if (nearest) {
+        if (nearest && nobody_nearer(same_number, index)) {
           chosen.emplace_back(same_number, index);
           ++pairs.ordered;
           continue;
@@ -644,6 +676,10 @@ static Pairs Pair(const Shot& a, const Shot& b, double reach) {
           ++pairs.several;
           continue;
         }
+      }
+      if (near_ones.size() == 1 && !nobody_nearer(near_ones[0], index)) {
+        ++pairs.alone;
+        continue;
       }
       chosen.emplace_back(near_ones[0], index);
     }
@@ -841,22 +877,68 @@ static Given Resolve(const Shot& shot, const std::array<ID3D11Resource*, 3>& tex
   return {.motion = ReadPicture<Float4>(out.Get())};
 }
 
-// The recorded motion targets of a frame's motion event.
+// The recorded motion of a frame's motion event: what moved on its own (the words), and over it what the upscaler got where the
+// recorder has that (anti_aliasing.hpp "aa.motion": render pixels, x right, y down, without the jitter, as the truth's).
 static std::optional<Given> Recorded(const Frame& frame, const Shot& shot) {
   const json* const event = MotionEvent(frame);
   if (event == nullptr) return std::nullopt;
+  const json& named = (*event)["before"];
+  const std::string site = (named.contains("aa.motion") ? "aa." : "ao.");
+  const auto copy_of = [&](const std::string& name) -> std::optional<Copy> {
+    const int index = named[name];  // -1: the recorder had no memory for it
+    if (index >= 0 && static_cast<size_t>(index) < frame.copies.size()) {
+      Copy copy = frame.copies[static_cast<size_t>(index)];
+      if (!copy.multisampled && !copy.subresources.empty() && FillCopy(frame, &copy)) return copy;
+    }
+    std::printf("%s: %s is named, but its picture is not in the dump\n", frame.folder.string().c_str(), name.c_str());
+    return std::nullopt;
+  };
   std::array<ComPtr<ID3D11Resource>, 3> textures;
-  constexpr std::array<const char*, 3> NAMES = {"ao.redrawn", "ao.drawn_motion", "ao.drawn_depth"};
+  constexpr std::array<const char*, 3> NAMES = {"redrawn", "drawn_motion", "drawn_depth"};
   for (size_t index = 0; index < NAMES.size(); ++index) {
-    if (!(*event)["before"].contains(NAMES[index])) continue;
-    Copy copy = frame.copies[(*event)["before"][NAMES[index]].get<size_t>()];
-    if (FillCopy(frame, &copy)) textures[index] = Make(copy);
+    const std::string name = site + NAMES[index];
+    if (!named.contains(name)) continue;
+    const auto copy = copy_of(name);
+    if (!copy) return std::nullopt;
+    textures[index] = Make(*copy);
     if (!textures[index]) {
-      std::printf("%s could not be made\n", NAMES[index]);
+      std::printf("%s could not be made\n", name.c_str());
       return std::nullopt;
     }
   }
-  return Resolve(shot, {textures[0].Get(), textures[1].Get(), textures[2].Get()});
+  Given given = Resolve(shot, {textures[0].Get(), textures[1].Get(), textures[2].Get()});
+  if (site == "ao.") return given;
+  const auto motion = copy_of("aa.motion");
+  if (!motion) return std::nullopt;
+  const Subresource& level = motion->subresources[0];
+  const auto format = static_cast<DXGI_FORMAT>(motion->desc["Format"].get<int>());
+  size_t texel = 0;
+  switch (format) {
+    case DXGI_FORMAT_R16G16_FLOAT:       texel = 4; break;
+    case DXGI_FORMAT_R32G32_FLOAT:       texel = 8; break;
+    case DXGI_FORMAT_R32G32B32A32_FLOAT: texel = 16; break;
+    default:                             break;
+  }
+  if (texel == 0 || level.width < shot.width || level.height < shot.height) {
+    std::printf("aa.motion: format %d, %u x %u: not one to read (%u x %u wanted)\n", static_cast<int>(format), level.width, level.height, shot.width, shot.height);
+    return std::nullopt;
+  }
+  for (UINT y = 0; y < shot.height; ++y) {
+    for (UINT x = 0; x < shot.width; ++x) {
+      const uint8_t* const from = level.data.data() + (size_t{y} * level.row_bytes) + (x * texel);
+      Float4& own = given.motion[(size_t{y} * shot.width) + x];
+      if (texel == 4) {
+        std::array<uint16_t, 2> halves = {};
+        std::memcpy(halves.data(), from, 4);
+        own.x = DirectX::PackedVector::XMConvertHalfToFloat(halves[0]);
+        own.y = DirectX::PackedVector::XMConvertHalfToFloat(halves[1]);
+      } else {
+        std::memcpy(&own, from, 8);  // x and y; z keeps the word
+      }
+    }
+  }
+  given.finished = true;
+  return given;
 }
 
 struct Counts {
@@ -869,6 +951,10 @@ struct Counts {
   size_t moving_unnamed = 0;  // moving, and the add-on has nothing there
   size_t not_judged = 0;
   double worst = 0.0;  // of the known ones
+  size_t worse = 0;    // moving, and further off than with nothing written
+  double along = 0.0;  // G5, over the right ones: own x true, true x true
+  double square = 0.0;
+  size_t scaled = 0;
 };
 
 struct Verdict {
@@ -878,6 +964,12 @@ struct Verdict {
   size_t two_motions = 0;
   size_t sky = 0;  // of a finished motion
   size_t sky_right = 0;
+  double sky_worst = 0.0;
+  double far_plane = 0.0;  // how far the motion of a place on the far plane is from the sky's, at most
+  bool still = false;      // both cameras are the same but for the jitter, and the motion is a finished one
+  size_t standing = 0;     // then: what stands to 0.01 px, its own motion's sum and how many have exactly none
+  size_t exactly_zero = 0;
+  std::array<double, 2> rest = {};
   double camera_motion = 0.0;  // its largest, pixels
   size_t no_owner = 0;
   double worst_floor = 0.0;
@@ -916,14 +1008,40 @@ static Verdict Judge(const Shot& a, const Shot& b, const Pairs& pairs, const Tru
   for (size_t row = 0; row < 4; ++row) {
     earlier_eye[row] = (a.camera.Row(row, 0) * double(b.camera.c[0])) + (a.camera.Row(row, 1) * double(b.camera.c[1])) + (a.camera.Row(row, 2) * double(b.camera.c[2])) + a.camera.Row(row, 3);
   }
+  // The camera's motion of a place, in doubles.
+  const auto camera_motion = [&](double ndc_x, double ndc_y, double w) -> std::array<double, 2> {
+    const Double3 place = b.camera.FromClip(ndc_x * w, ndc_y * w, w);
+    std::array<double, 4> clip = {};
+    for (size_t row = 0; row < 4; ++row) clip[row] = (a.camera.Row(row, 0) * place[0]) + (a.camera.Row(row, 1) * place[1]) + (a.camera.Row(row, 2) * place[2]) + earlier_eye[row];
+    return {(((clip[0] / clip[3]) - before_jitter_x) - (ndc_x - jitter_x)) * 0.5 * b.width, (((clip[1] / clip[3]) - before_jitter_y) - (ndc_y - jitter_y)) * -0.5 * b.height};
+  };
+  const double far_w = double(b.camera.c[31]) / (1.0 - double(b.camera.c[30]));  // where the depth is 1 (c7: depth = z + w' / w)
+  // The same eye, projection, depth and w rows bit by bit, and the same x and y rows less the jitter.
+  verdict.still = given.finished;
+  for (const size_t at : {0, 1, 2, 20, 25, 44, 45, 46, 47, 48, 49, 50, 51}) verdict.still = verdict.still && a.camera.c[at] == b.camera.c[at];
+  for (const size_t row : {0, 1}) {
+    for (size_t column = 0; column < 3; ++column) {
+      const double before = a.camera.Row(row, column) - (a.camera.Jitter(row) * a.camera.Row(3, column));
+      const double now = b.camera.Row(row, column) - (b.camera.Jitter(row) * b.camera.Row(3, column));
+      verdict.still = verdict.still && std::abs(before - now) <= 1e-6;
+    }
+  }
   for (UINT y = 0; y < b.height; ++y) {
     for (UINT x = 0; x < b.width; ++x) {
       const size_t at = (size_t{y} * b.width) + x;
+      const double ndc_x = ((double(x) + 0.5) / b.width * 2.0) - 1.0;
+      const double ndc_y = 1.0 - ((double(y) + 0.5) / b.height * 2.0);
       if (b.depth[at] >= 1.f) {
         if (given.finished) {
           const auto sky = SkyMotion(a, b, x, y);
+          const double error = std::hypot(double(given.motion[at].x) - sky[0], double(given.motion[at].y) - sky[1]);
           ++verdict.sky;
-          verdict.sky_right += (std::hypot(double(given.motion[at].x) - sky[0], double(given.motion[at].y) - sky[1]) <= std::max(PIXEL_BAR, HalfStep(sky[0], sky[1]))) ? 1 : 0;
+          verdict.sky_right += (error <= std::max(PIXEL_BAR, HalfStep(sky[0], sky[1]))) ? 1 : 0;
+          verdict.sky_worst = std::max(verdict.sky_worst, error);
+          if (far_w > 0.0 && std::isfinite(far_w)) {
+            const auto far_one = camera_motion(ndc_x, ndc_y, far_w);
+            verdict.far_plane = std::max(verdict.far_plane, std::hypot(far_one[0] - sky[0], far_one[1] - sky[1]));
+          }
         }
         continue;
       }
@@ -939,7 +1057,8 @@ static Verdict Judge(const Shot& a, const Shot& b, const Pairs& pairs, const Tru
       }
       const double w = truth.place[at].x;
       const Float4& motions = truth.motion[at];
-      const double bar = std::max(PIXEL_BAR, (FLOOR_STEPS * (reach + w) * pixels_a_metre / w) + HalfStep(motions.x, motions.y));
+      const double nearer = std::min(w, w + double(truth.place[at].y));  // of both frames' distances
+      const double bar = std::max(PIXEL_BAR, (FLOOR_STEPS * (reach + nearer) * pixels_a_metre / nearer) + HalfStep(motions.x, motions.y));
       if (-double(motions.z) - double(motions.x) > bar || -double(motions.w) - double(motions.y) > bar) {
         ++verdict.two_motions;
         ++counts.not_judged;
@@ -947,14 +1066,7 @@ static Verdict Judge(const Shot& a, const Shot& b, const Pairs& pairs, const Tru
       }
       ++verdict.judged;
       verdict.worst_floor = std::max(verdict.worst_floor, bar);
-      // The camera's motion of that place, in doubles.
-      const double ndc_x = ((double(x) + 0.5) / b.width * 2.0) - 1.0;
-      const double ndc_y = 1.0 - ((double(y) + 0.5) / b.height * 2.0);
-      const Double3 place = b.camera.FromClip(ndc_x * w, ndc_y * w, w);
-      std::array<double, 4> clip = {};
-      for (size_t row = 0; row < 4; ++row) clip[row] = (a.camera.Row(row, 0) * place[0]) + (a.camera.Row(row, 1) * place[1]) + (a.camera.Row(row, 2) * place[2]) + earlier_eye[row];
-      const double camera_x = (((clip[0] / clip[3]) - before_jitter_x) - (ndc_x - jitter_x)) * 0.5 * b.width;
-      const double camera_y = (((clip[1] / clip[3]) - before_jitter_y) - (ndc_y - jitter_y)) * -0.5 * b.height;
+      const auto [camera_x, camera_y] = camera_motion(ndc_x, ndc_y, w);
       verdict.camera_motion = std::max(verdict.camera_motion, std::hypot(camera_x, camera_y));
       const Float4& own = given.motion[at];
       const bool known = own.z == 2.f;
@@ -966,8 +1078,20 @@ static Verdict Judge(const Shot& a, const Shot& b, const Pairs& pairs, const Tru
         counts.known_right += right ? 1 : 0;
         counts.worst = std::max(counts.worst, error);
       }
-      if (std::hypot(camera_x - motions.x, camera_y - motions.y) > bar) {
+      if (right && final_one) {
+        counts.along += (double(own.x) * motions.x) + (double(own.y) * motions.y);
+        counts.square += (double(motions.x) * motions.x) + (double(motions.y) * motions.y);
+        ++counts.scaled;
+      }
+      if (verdict.still && std::hypot(double(motions.x), double(motions.y)) <= 0.01) {
+        ++verdict.standing;
+        verdict.rest[0] += own.x;
+        verdict.rest[1] += own.y;
+        verdict.exactly_zero += (own.x == 0.f && own.y == 0.f) ? 1 : 0;
+      }
+      if (const double alone = std::hypot(camera_x - motions.x, camera_y - motions.y); alone > bar) {
         ++counts.moving;
+        counts.worse += (error <= alone + bar) ? 0 : 1;
         counts.moving_right += right ? 1 : 0;
         counts.moving_unnamed += (own.z == 0.f) ? 1 : 0;
       } else {
@@ -982,7 +1106,11 @@ static Verdict Judge(const Shot& a, const Shot& b, const Pairs& pairs, const Tru
     verdict.failed.insert(std::format("{} {}", bar, who));
   };
   const auto hidden = [](const Counts& counts) { return counts.not_judged >= 500 && 10 * counts.not_judged > counts.not_judged + counts.standing + counts.moving; };
+  // A finished motion that came without words: G1 has nothing to hold it to.
+  const bool wordless = given.finished && std::ranges::none_of(given.motion, [](const Float4& own) { return own.z != 0.f; });
+  const auto worse = [&](const Counts& counts) { return wordless && counts.moving >= 500 && 1000 * counts.worse > counts.moving; };
   size_t moving = 0;
+  size_t let_go_pixels = 0;
   Counts rest;  // of the shaders with too few pixels for a bar of their own
   for (const auto& [shader, counts] : verdict.shaders) {
     const bool let_go = allowed.contains(shader);
@@ -990,10 +1118,17 @@ static Verdict Judge(const Shot& a, const Shot& b, const Pairs& pairs, const Tru
     const bool g2 = below(counts.standing_right, counts.standing, 1000, 0.999);
     const bool g3 = below(counts.moving_right, counts.moving, 500, 0.95);
     const bool g4 = hidden(counts);
+    // G5: the share of the true motion that is there, within 1 % (each pixel's own bar lets 5 % pass under 2 px).
+    const bool measured = counts.scaled >= 500 && counts.square > 0.0025 * double(counts.scaled);
+    const double scale = measured ? counts.along / counts.square : 0.0;
+    const bool g5 = measured && std::abs(scale - 1.0) > 0.01;
+    if (g5 && !let_go) fail("G5", std::format("{:08X}", shader));
+    if (worse(counts)) fail("G3", std::format("{:08X} worse than nothing written", shader));
+    let_go_pixels += let_go ? counts.not_judged : 0;
     moving += counts.moving;
     verdict.largest_known_error = std::max(verdict.largest_known_error, counts.worst);
-    if (g1) verdict.failed.insert("G1");
-    if (g2) verdict.failed.insert("G2");
+    if (g1) fail("G1", std::format("{:08X}", shader));
+    if (g2) fail("G2", std::format("{:08X}", shader));
     if (g3 && !let_go) fail("G3", std::format("{:08X}", shader));
     if (g4 && !let_go) fail("G4", std::format("{:08X}", shader));
     if (counts.known < 1000) {
@@ -1007,11 +1142,13 @@ static Verdict Judge(const Shot& a, const Shot& b, const Pairs& pairs, const Tru
     if (counts.moving < 500 && !let_go) {
       rest.moving += counts.moving;
       rest.moving_right += counts.moving_right;
+      rest.worse += counts.worse;
     }
     if (counts.not_judged < 500 && 10 * counts.not_judged > counts.not_judged + counts.standing + counts.moving && !let_go) rest.not_judged += counts.not_judged;
     if (print) {
-      std::printf("  %08X known %zu (%zu right, worst %.3f px), standing %zu (%zu), moving %zu (%zu, nothing written at %zu), not judged %zu%s%s%s%s\n", shader, counts.known,
-                  counts.known_right, counts.worst, counts.standing, counts.standing_right, counts.moving, counts.moving_right, counts.moving_unnamed, counts.not_judged,
+      std::printf("  %08X known %zu (%zu right, worst %.3f px), standing %zu (%zu), moving %zu (%zu, nothing written at %zu), %s, not judged %zu%s%s%s%s%s\n", shader,
+                  counts.known, counts.known_right, counts.worst, counts.standing, counts.standing_right, counts.moving, counts.moving_right, counts.moving_unnamed,
+                  (measured ? std::format("scale {:.4f} of {:.2f} px", scale, std::sqrt(counts.square / double(counts.scaled))) : std::string("no scale")).c_str(), counts.not_judged, (g5 ? (let_go ? "  SCALE (allowed)" : "  G5 SCALE") : ""),
                   (g1 ? "  G1" : ""), (g2 ? "  G2" : ""), (g3 ? (let_go ? "  MISSING (allowed)" : "  G3 MISSING") : ""), (g4 ? (let_go ? "  NOT JUDGED (allowed)" : "  G4 NOT JUDGED") : ""));
     }
   }
@@ -1019,10 +1156,15 @@ static Verdict Judge(const Shot& a, const Shot& b, const Pairs& pairs, const Tru
     std::printf("  the small ones together: known %zu (%zu right), standing %zu (%zu), moving %zu (%zu), not judged %zu\n", rest.known, rest.known_right, rest.standing, rest.standing_right,
                 rest.moving, rest.moving_right, rest.not_judged);
   }
-  if (below(rest.known_right, rest.known, 1000, 0.999)) verdict.failed.insert("G1");
-  if (below(rest.standing_right, rest.standing, 1000, 0.999)) verdict.failed.insert("G2");
+  if (below(rest.known_right, rest.known, 1000, 0.999)) fail("G1", "the small ones");
+  if (below(rest.standing_right, rest.standing, 1000, 0.999)) fail("G2", "the small ones");
   if (below(verdict.sky_right, verdict.sky, 1000, 0.999)) fail("G2", "the sky");
   if (below(rest.moving_right, rest.moving, 500, 0.95)) fail("G3", "the small ones");
+  if (worse(rest)) fail("G3", "the small ones worse than nothing written");
+  if (verdict.still && verdict.standing >= 1000
+      && !std::ranges::all_of(verdict.rest, [&](double sum) { return std::abs(sum / double(verdict.standing)) <= 0.01; })) {
+    fail("G2", "the still camera");
+  }
   if (rest.not_judged > std::max<size_t>(500, verdict.surface / 1000)) fail("G4", "the small ones");
   for (const auto* shot : {&a, &b}) {
     for (const uint32_t shader : shot->not_run) {
@@ -1030,7 +1172,7 @@ static Verdict Judge(const Shot& a, const Shot& b, const Pairs& pairs, const Tru
     }
   }
   if (a.counts_apart != 0 || b.counts_apart != 0) fail("G4", "more triangles than the game counted");
-  if (10 * verdict.judged < 9 * verdict.surface) fail("G4", "under 90 % judged");
+  if (10 * verdict.judged < 9 * (verdict.surface - let_go_pixels)) fail("G4", "under 90 % judged");
   if (100 * verdict.no_owner > verdict.surface) fail("G4", "over 1 % no draw's");
   if (moving < 500) fail("G4", "nothing moves");
   return verdict;
@@ -1041,8 +1183,15 @@ static void PrintVerdict(const std::string& what, const Verdict& verdict) {
   for (const auto& bar : verdict.failed) failed += std::format("{}{}", (failed.empty() ? "" : ", "), bar);
   std::printf("%s: %zu pixels with a depth, %zu judged, %zu two motions in one place, %zu no draw's, %s; largest bar %.3f px; the camera's own motion at most %.1f px; %s\n", what.c_str(),
               verdict.surface, verdict.judged, verdict.two_motions, verdict.no_owner,
-              (verdict.sky == 0 ? std::string("the sky not looked at (--motion does)") : std::format("the sky {} of {} right", verdict.sky_right, verdict.sky)).c_str(), verdict.worst_floor,
-              verdict.camera_motion, (failed.empty() ? "PASS" : ("fails " + failed).c_str()));
+              (verdict.sky == 0 ? std::string("no sky looked at") : std::format("the sky {} of {} right (worst {:.3f} px; the far plane's own motion is up to {:.3f} px from the sky's)", verdict.sky_right,
+                                                                                verdict.sky, verdict.sky_worst, verdict.far_plane)).c_str(),
+              verdict.worst_floor, verdict.camera_motion, (failed.empty() ? "PASS" : ("fails " + failed).c_str()));
+  if (verdict.camera_motion < 2.0) std::printf("  the camera (nearly) stood still: its part of the motion is not judged\n");
+  if (verdict.still) {
+    const double all = double(std::max<size_t>(verdict.standing, 1));
+    std::printf("  both cameras are the same: the mean motion of %zu pixels that stand is %.4f, %.4f px, %.2f %% have exactly none\n", verdict.standing, verdict.rest[0] / all, verdict.rest[1] / all,
+                100.0 * double(verdict.exactly_zero) / all);
+  }
 }
 
 static void PrintShot(const char* name, const Shot& shot) {
@@ -1130,6 +1279,9 @@ struct Scene {
   std::array<ComPtr<ID3D11RenderTargetView>, 3> targets;
   ComPtr<ID3D11Texture2D> depth;
   ComPtr<ID3D11DepthStencilView> depth_view;
+  ComPtr<ID3D11ShaderResourceView> depth_read;
+  ComPtr<ID3D11ComputeShader> hand_over;                          // the add-on's aa_dlaa_prepare
+  DXGI_FORMAT handed_format = DXGI_FORMAT_R32G32B32A32_FLOAT;  // dlaa_bridge.hpp motion_share: this, R32G32_FLOAT or R16G16_FLOAT
   ComPtr<ID3D11DepthStencilState> depth_kept;
   ComPtr<ID3D11RasterizerState> two_sided;
 };
@@ -1194,7 +1346,7 @@ static std::vector<Things> ThingsAt(int frame) {
   return all;
 }
 
-static std::array<float, 120> CameraAt(int frame) {
+static std::array<float, 120> CameraAt(int frame, bool jittered = true) {
   std::array<float, 120> c = {};
   const auto row = [&](size_t at, double x, double y, double z, double w) {
     c[at * 4] = static_cast<float>(x);
@@ -1203,8 +1355,9 @@ static std::array<float, 120> CameraAt(int frame) {
     c[(at * 4) + 3] = static_cast<float>(w);
   };
   const double time = double(frame) / 30.0;
-  const std::array<double, 3> eye = {300.0 + (2.0 * time), 4.5, 196.0 + (1.0 * time)};
-  const double yaw = 0.05 + (0.15 * time);
+  const double way = still_camera ? 0.4 : time;
+  const std::array<double, 3> eye = {300.0 + (2.0 * way), 4.5, 196.0 + (1.0 * way)};
+  const double yaw = 0.05 + (0.15 * way) + (0.5 * way * way);  // faster and faster: a motion of the frame before is another one
   const double pitch = -0.12;
   const std::array<double, 3> forward = {std::sin(yaw) * std::cos(pitch), std::sin(pitch), std::cos(yaw) * std::cos(pitch)};
   const std::array<double, 3> right = {std::cos(yaw), 0.0, -std::sin(yaw)};
@@ -1214,8 +1367,8 @@ static std::array<float, 120> CameraAt(int frame) {
   constexpr double NEAR_PLANE = 0.3;
   constexpr double FAR_PLANE = 2000.0;
   constexpr double DEPTH_SCALE = FAR_PLANE / (FAR_PLANE - NEAR_PLANE);
-  const double jitter_x = ((frame % 2 == 0) ? 0.35 : -0.2) * 2.0 / Scene::WIDTH;
-  const double jitter_y = ((frame % 3 == 0) ? 0.4 : -0.3) * 2.0 / Scene::HEIGHT;
+  const double jitter_x = !jittered ? 0.0 : (((frame % 2 == 0) ? 0.35 : -0.2) * 2.0 / Scene::WIDTH);
+  const double jitter_y = !jittered ? 0.0 : (((frame % 3 == 0) ? 0.4 : -0.3) * 2.0 / Scene::HEIGHT);
   const auto from_eye = [&](const std::array<double, 3>& axis) { return -((axis[0] * eye[0]) + (axis[1] * eye[1]) + (axis[2] * eye[2])); };
   row(0, eye[0], eye[1], eye[2], 0.0);
   row(5, SCALE_X, 0.0, jitter_x, 0.0);
@@ -1296,8 +1449,14 @@ static Scene MakeScene() {
     s.pictures[index] = Picture(Scene::TARGET_WIDTH, Scene::TARGET_HEIGHT, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
     device->CreateRenderTargetView(s.pictures[index].Get(), nullptr, s.targets[index].GetAddressOf());
   }
-  s.depth = Picture(Scene::TARGET_WIDTH, Scene::TARGET_HEIGHT, DXGI_FORMAT_D24_UNORM_S8_UINT, D3D11_BIND_DEPTH_STENCIL);
-  device->CreateDepthStencilView(s.depth.Get(), nullptr, s.depth_view.GetAddressOf());
+  s.depth = Picture(Scene::TARGET_WIDTH, Scene::TARGET_HEIGHT, DXGI_FORMAT_R24G8_TYPELESS, D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE);
+  constexpr D3D11_DEPTH_STENCIL_VIEW_DESC DRAWN_TO = {.Format = DXGI_FORMAT_D24_UNORM_S8_UINT, .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D};
+  constexpr D3D11_SHADER_RESOURCE_VIEW_DESC READ = {.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
+  device->CreateDepthStencilView(s.depth.Get(), &DRAWN_TO, s.depth_view.GetAddressOf());
+  device->CreateShaderResourceView(s.depth.Get(), &READ, s.depth_read.GetAddressOf());
+  if (const HRESULT result = device->CreateComputeShader(__aa_dlaa_prepare.data(), __aa_dlaa_prepare.size(), nullptr, s.hand_over.GetAddressOf()); FAILED(result)) {
+    GpuStop("the add-on's aa_dlaa_prepare", result);
+  }
   constexpr D3D11_DEPTH_STENCIL_DESC KEPT = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_LESS_EQUAL};
   device->CreateDepthStencilState(&KEPT, s.depth_kept.GetAddressOf());
   constexpr D3D11_RASTERIZER_DESC TWO_SIDED = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
@@ -1408,6 +1567,55 @@ static void DrawFrame(const Scene& s, int frame) {
     dump::Resource(context.Get(), "ao.drawn_motion", motion[0].Get());
     dump::Resource(context.Get(), "ao.drawn_depth", motion[1].Get());
   }
+  // What the upscaler gets, made and told as anti_aliasing.hpp does it: aa_dlaa_prepare's own bytes, its own cameras. The right half of what moves is
+  // as of draws the add-on drew again (motion.hlsli MotionTexel), the left half as of the game's own.
+  auto drawn_depth = ReadPicture<float>(motion[1].Get());
+  std::vector<std::array<uint32_t, 2>> texels(drawn_depth.size());
+  const auto drawn_motion = ReadPicture<DirectX::XMFLOAT2>(motion[0].Get());
+  for (size_t at = 0; at < texels.size(); ++at) {
+    if (drawn_depth[at] == 0.f || at % Scene::TARGET_WIDTH < Scene::WIDTH / 2) continue;
+    texels[at] = {DirectX::PackedVector::XMConvertFloatToHalf(drawn_motion[at].x) | (uint32_t{DirectX::PackedVector::XMConvertFloatToHalf(drawn_motion[at].y)} << 16),
+                  std::bit_cast<uint32_t>(std::exchange(drawn_depth[at], 0.f))};
+  }
+  constexpr UINT READ = D3D11_BIND_SHADER_RESOURCE;
+  const auto handed = Picture(Scene::TARGET_WIDTH, Scene::TARGET_HEIGHT, s.handed_format, READ | D3D11_BIND_UNORDERED_ACCESS);
+  const std::array<ComPtr<ID3D11Texture2D>, 3> own = {Picture(Scene::TARGET_WIDTH, Scene::TARGET_HEIGHT, DXGI_FORMAT_R32G32_UINT, READ, texels.data(), Scene::TARGET_WIDTH * 8), motion[0],
+                                                      Picture(Scene::TARGET_WIDTH, Scene::TARGET_HEIGHT, DXGI_FORMAT_R32_FLOAT, READ, drawn_depth.data(), Scene::TARGET_WIDTH * 4)};
+  std::array<ComPtr<ID3D11ShaderResourceView>, 3> own_views;
+  for (size_t index = 0; index < own.size(); ++index) device->CreateShaderResourceView(own[index].Get(), nullptr, own_views[index].GetAddressOf());
+  ComPtr<ID3D11UnorderedAccessView> handed_view;
+  device->CreateUnorderedAccessView(handed.Get(), nullptr, handed_view.GetAddressOf());
+  namespace upscaling = twattila::anti_aliasing::internal;
+  const auto camera_of = [](int of) {
+    const auto plain = CameraAt(of, false);
+    const auto jittered = CameraAt(of);
+    upscaling::Camera made = {.position = {plain[0], plain[1], plain[2]}, .jitter_clip = {jittered[(5 * 4) + 2], jittered[(6 * 4) + 2]}, .valid = true};
+    std::copy_n(plain.begin() + (9 * 4), 16, made.view_projection.begin());
+    return made;
+  };
+  const upscaling::ShaderSettings settings = {.metrics = upscaling::Metrics(Scene::WIDTH, Scene::HEIGHT)};
+  const upscaling::TaaConstants cameras = {.cameras = upscaling::CamerasFromEye(camera_of(frame), camera_of(frame - 1)), .reset = 0.f};
+  std::array<ComPtr<ID3D11Buffer>, 2> constants;
+  const std::array<std::pair<const void*, UINT>, 2> values = {{{&settings, static_cast<UINT>(sizeof(settings))}, {&cameras, static_cast<UINT>(sizeof(cameras))}}};
+  for (size_t index = 0; index < constants.size(); ++index) {
+    const D3D11_BUFFER_DESC desc = {.ByteWidth = values[index].second, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+    const D3D11_SUBRESOURCE_DATA initial = {values[index].first, 0, 0};
+    if (const HRESULT result = device->CreateBuffer(&desc, &initial, constants[index].GetAddressOf()); FAILED(result)) GpuStop("aa_dlaa_prepare's constants", result);
+  }
+  const std::array<ID3D11Buffer*, 2> buffers = {constants[0].Get(), constants[1].Get()};
+  const std::array<ID3D11ShaderResourceView*, 5> inputs = {nullptr, s.depth_read.Get(), own_views[0].Get(), own_views[1].Get(), own_views[2].Get()};
+  context->ClearState();
+  context->CSSetShader(s.hand_over.Get(), nullptr, 0);
+  context->CSSetConstantBuffers(0, static_cast<UINT>(buffers.size()), buffers.data());
+  context->CSSetShaderResources(0, static_cast<UINT>(inputs.size()), inputs.data());
+  context->CSSetUnorderedAccessViews(2, 1, handed_view.GetAddressOf(), nullptr);
+  context->Dispatch((Scene::WIDTH + 7) / 8, (Scene::HEIGHT + 7) / 8, 1);
+  context->ClearState();
+  const dump::Pass pass(context.Get(), "aa.motion");
+  dump::Resource(context.Get(), "aa.motion", handed.Get());
+  dump::Resource(context.Get(), "aa.redrawn", own_views[0].Get());
+  dump::Resource(context.Get(), "aa.drawn_motion", own_views[1].Get());
+  dump::Resource(context.Get(), "aa.drawn_depth", own_views[2].Get());
 }
 
 #include "./plants.hpp"
@@ -1415,40 +1623,65 @@ static void DrawFrame(const Scene& s, int frame) {
 static bool SelfTest(const fs::path& folder) {
   namespace dumped = dump::internal;
   std::error_code ignored;
-  fs::remove_all(folder / "pair", ignored);
-  const Scene scene = MakeScene();
+  Scene scene = MakeScene();
+  // Two frames of the dump's own from `from` on, into <folder>\<label>: the later one's number.
+  const auto record = [&](const char* label, int from) {
+    fs::remove_all(folder / label, ignored);
+    {
+      const std::unique_lock lock(dumped::state.mutex);
+      dumped::Arm(std::format("2 {} draws", label));
+    }
+    std::vector<int> recorded;
+    for (int frame = from; frame < from + 3; ++frame) {
+      dumped::Present(context.Get());
+      if (dumped::tracking.load()) recorded.push_back(frame);
+      DrawFrame(scene, frame);
+    }
+    for (int present = 0; present < 3; ++present) dumped::Present(context.Get());
+    CHECK(recorded.size() == 2);
+    return recorded.empty() ? 0 : recorded.back();
+  };
   dumped::Start(folder);
-  {
-    const std::unique_lock lock(dumped::state.mutex);
-    dumped::Arm("2 pair draws");
-  }
-  std::vector<int> recorded;
-  for (int frame = 10; frame < 13; ++frame) {
-    dumped::Present(context.Get());
-    if (dumped::tracking.load()) recorded.push_back(frame);
-    DrawFrame(scene, frame);
-  }
-  for (int present = 0; present < 3; ++present) dumped::Present(context.Get());
+  const int last = record("pair", 10);
+  still_camera = true;
+  scene.handed_format = DXGI_FORMAT_R16G16_FLOAT;
+  record("still", 20);
+  still_camera = false;
   CHECK(dumped::Stop(60000));
-  std::vector<fs::path> folders;
-  for (const auto& entry : fs::directory_iterator(folder / "pair", ignored)) folders.push_back(entry.path());
-  std::ranges::sort(folders, {}, [](const fs::path& path) { return std::stoull(path.filename().string().substr(6)); });
-  CHECK(folders.size() == 2 && recorded.size() == 2);
+  const auto folders_of = [&](const char* label) {
+    std::vector<fs::path> folders;
+    for (const auto& entry : fs::directory_iterator(folder / label, ignored)) folders.push_back(entry.path());
+    std::ranges::sort(folders, {}, [](const fs::path& path) { return std::stoull(path.filename().string().substr(6)); });
+    CHECK(folders.size() == 2);
+    return folders;
+  };
+  const auto folders = folders_of("pair");
+  const auto still_folders = folders_of("still");
   if (failures != 0) return false;
-  const int last = recorded[1];
   std::array<Frame, 2> frames;
   Judged judged;
   if (!Load(folders[0], &frames[0]) || !Load(folders[1], &frames[1]) || !Prepare(&frames[0], &frames[1], &judged)) return false;
   const auto& [a, b, pairs, truth] = judged;
   const std::set<uint32_t> posts = {scene.kinds[4].hash};
 
-  // The recorded motion is right: PASS, and the truth is the scene's own motion.
-  const auto recorded_motion = Recorded(frames[1], b);
+  // A dump without `names` in its events.
+  const auto without = [](Frame frame, const std::string& names) {
+    for (auto& event : frame.manifest["events"]) {
+      std::vector<std::string> gone;
+      for (const auto& [name, copy] : event["before"].items()) {
+        if (name.starts_with(names)) gone.push_back(name);
+      }
+      for (const auto& name : gone) event["before"].erase(name);
+    }
+    return frame;
+  };
+  // An older recorder's dump, the ambient light's targets alone: the recorded motion is right: PASS, and the truth is the scene's own motion.
+  const auto recorded_motion = Recorded(without(frames[1], "aa."), b);
   CHECK(recorded_motion.has_value());
   if (!recorded_motion) return false;
   const Verdict good = Judge(a, b, pairs, truth, *recorded_motion, posts, true);
   PrintVerdict("the recorded motion", good);
-  CHECK(good.failed.empty());
+  CHECK(good.failed.empty() && !recorded_motion->finished);
   CHECK(Judge(a, b, pairs, truth, *recorded_motion, {}, false).failed == (std::set<std::string>{"G4", std::format("G4 {:08X}", scene.kinds[4].hash)}));
   CHECK(good.largest_known_error <= 0.02);
   size_t moving = 0;
@@ -1467,6 +1700,21 @@ static bool SelfTest(const fs::path& folder) {
     CHECK(std::memcmp(parts.motion.data(), truth.motion.data(), truth.motion.size() * sizeof(Float4)) == 0 && parts.instance == truth.instance && parts.word == truth.word);
   }
   CHECK(a.left_out == 0 && b.left_out == 0 && moving > 20000);
+  CHECK(HandedOver(frames, judged, scene));
+  CHECK(!Recorded(without(without(frames[1], "aa."), "ao."), b).has_value());  // no event: nothing to judge, no crash
+  {
+    Frame lost = frames[1];
+    for (auto& event : lost.manifest["events"]) {
+      if (event["before"].contains("aa.motion")) event["before"]["aa.motion"] = -1;
+    }
+    CHECK(!Recorded(lost, b).has_value());  // named, but the recorder had no memory for it
+  }
+  {
+    std::array<Frame, 2> still_frames;
+    Judged still;
+    if (!Load(still_folders[0], &still_frames[0]) || !Load(still_folders[1], &still_frames[1]) || !Prepare(&still_frames[0], &still_frames[1], &still)) return false;
+    CHECK(StillCamera(still_frames[1], still, scene));
+  }
 
   CHECK(Crowds());
   CHECK(MotionPlants(judged, *recorded_motion, scene));
@@ -1630,6 +1878,11 @@ int main(int argc, char** argv) try {
     std::printf("the two frames are not one after the other\n");
     return 1;
   }
+  if (option("--motion").empty() && judge::MotionEvent(second) == nullptr) {
+    std::printf("%s holds no motion: no event with \"aa.motion\" (what the upscaler got: the recorder writes it from e447d67b2 on, in a frame DLSS ran in) and none with \"ao.drawn_depth\" or "
+                "\"ao.redrawn\": give one with --motion\n", arguments[2].c_str());
+    return 1;
+  }
   if (!judge::Prepare(&first, &second, &judged)) return 1;
   const auto& b = judged.b;
   if (const auto path = option("--truth"); !path.empty()) {
@@ -1650,6 +1903,9 @@ int main(int argc, char** argv) try {
     }
     given = judge::Given{.motion = std::vector<judge::Float4>(texels), .finished = true};
     for (size_t at = 0; at < texels; ++at) std::memcpy(&given->motion[at], &bytes[at * 8], 8);
+    if (const auto words = judge::Recorded(second, b)) {
+      for (size_t at = 0; at < texels; ++at) given->motion[at].z = words->motion[at].z;
+    }
   } else {
     given = judge::Recorded(second, b);
   }
@@ -1659,9 +1915,11 @@ int main(int argc, char** argv) try {
     return 2;
   }
   if (!given) {
-    std::printf("the frame holds no motion (no \"ao.draw\" event with it): give one with --motion\n");
+    std::printf("the frame's motion can not be read: give one with --motion\n");
     return 1;
   }
+  std::printf("judged: %s\n", !option("--motion").empty() ? "the finished motion of --motion" : (given->finished ? "what the upscaler got (aa.motion)"
+                                                                                                     : "what the ambient light had of things that move; the camera's part is this test's own"));
   const judge::Verdict verdict = judge::Judge(judged.a, b, judged.pairs, judged.truth, *given, allowed, true);
   judge::PrintVerdict("TW GAME DRAWS", verdict);
   std::printf("%.1f GB at most\n", tw_test::PrivateGb(true));
