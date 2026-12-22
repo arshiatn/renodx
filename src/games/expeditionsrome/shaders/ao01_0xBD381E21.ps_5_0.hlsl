@@ -1,5 +1,5 @@
 // ---- Created with 3Dmigoto v1.3.16 on Fri Oct 09 12:44:24 2026
-// UE 4.21 ambient occlusion, its last level (AmbientOcclusionPS with the lower levels upsampled; t0 the
+// UE 4.23 ambient occlusion, its last level (AmbientOcclusionPS with the lower levels upsampled; t0 the
 // scene depth, t1 the G-buffer normal, cb1 the View: TranslatedWorldToView 12-14, InvDeviceZToWorldZTransform 61).
 // RenoDX: Ambient occlusion GT-VBAO (SI.ssao_mode 1) in place of the levels' result: the game's intensity
 // (cb0[27].w) kept, not its power (Strength instead).
@@ -50,6 +50,19 @@ void main(
   float4 r0,r1,r2,r3,r4,r5,r6,r7,r8,r9,r10,r11,r12;
   uint4 bitmask, uiDest;
   float4 fDest;
+
+  // The depth texture's place for a screen position, from the interpolants (uv and screen position are both linear).
+  const float2 ao_depth_scale = float2(ddx(v0.x) / ddx(v0.z), ddy(v0.y) / ddy(v0.w));
+  [branch]
+  if (SI.ssao_mode != 0.f) {
+    const float3 world_normal = t1.SampleLevel(s1_s, v0.xy, 0).xyz * 2.f - 1.f;
+    const float3 normal = world_normal.x * cb1[12].xyz + world_normal.y * cb1[13].xyz + world_normal.z * cb1[14].xyz;
+    const float visibility = UeBitmaskAmbientOcclusion(v0.zw, normal, uint2(v1.xy), t0, s0_s, ao_depth_scale,
+                                                       v0.xy - v0.zw * ao_depth_scale,
+                                                       float2(cb0[30].w, cb0[30].w * cb0[28].w), cb1[61]);
+    o0.xyzw = 1.f - (1.f - visibility) * cb0[27].w;
+    return;
+  }
 
   r0.y = cb0[30].w * cb0[28].w;
   r1.x = 1 / cb0[30].w;
@@ -594,18 +607,6 @@ void main(
   r0.z = saturate(r2.z * cb0[31].x + cb0[31].y);
   r0.x = -r0.x * 0.0833326355 + 1;
   r0.x = r0.z * r0.x + r0.y;
-  // The depth texture's place for a screen position, from the interpolants (uv and screen position are both linear).
-  const float2 ao_depth_scale = float2(ddx(v0.x) / ddx(v0.z), ddy(v0.y) / ddy(v0.w));
-  [branch]
-  if (SI.ssao_mode != 0.f) {
-    const float3 world_normal = t1.SampleLevel(s1_s, v0.xy, 0).xyz * 2.f - 1.f;
-    const float3 normal = world_normal.x * cb1[12].xyz + world_normal.y * cb1[13].xyz + world_normal.z * cb1[14].xyz;
-    const float visibility = UeBitmaskAmbientOcclusion(v0.zw, normal, uint2(v1.xy), t0, s0_s, ao_depth_scale,
-                                                       v0.xy - v0.zw * ao_depth_scale,
-                                                       float2(cb0[30].w, cb0[30].w * cb0[28].w), cb1[61]);
-    o0.xyzw = 1.f - (1.f - visibility) * cb0[27].w;
-    return;
-  }
   r0.x = log2(r0.x);
   r0.x = cb0[27].x * r0.x;
   r0.x = exp2(r0.x);

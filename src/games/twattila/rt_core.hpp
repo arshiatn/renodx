@@ -108,6 +108,10 @@ struct Settings {
   // Half Resolution (NVIDIA) (R-1994): RTXPT's RT AO form (dlaa_bridge.h RT_SCENE_AO_HALF), from the G-buffer normal
   // (Host::trace_guides writes the guides before the request) [NV: RTXPT 1.9.0 Shaders/IntroSample/RTAOTrace.hlsl:66].
   bool ambient_half = false;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // The rays' AO on the sky's and the bounced light alone (rt_scene.hpp OnTorchAmbientDraw, OnReflectionDraw).
+  bool ambient_indirect_alone = false;
+#endif
   bool ambient_alone = true;     // The sun draws' combine (rt_ambient_combine): the rays in place of the game's AO, not on top
   float sun_softness = graphics_page::SUN_SOFTNESS_DEFAULT;  // the sun's angular radius in degrees (0: hard shadows)
   float light_size = 0.f;     // the local lights' radius (metres) for soft shadows under Ray Reconstruction (bridge v18)
@@ -321,9 +325,10 @@ constexpr float WATER_SOFT_ROUGHNESS = 0.06f;
 // (rr_specular.hlsli ReflectRoughnessOf): water's raw roughness must stay below it, or the helper decodes it as a lobe's.
 static_assert(WATER_SOFT_ROUGHNESS < 0.08f);
 
-// Radiance Cache Detail's choice (0, 1, 2) as SHaRC's scene scale: 35 (RTXPT's), 40, 50.
+// Radiance Cache Detail's choice (0, 1, 2) as SHaRC's scene scale: 35 (RTXPT's), 40, 50 (RTX Remix's and the guide's). The order is
+// every game's saved choices'.
 inline float SharcSceneScale(float detail) {
-  return std::array{dlaa_bridge::RT_SHARC_SCENE_SCALE, 40.f, 50.f}[std::clamp(static_cast<size_t>(detail), size_t{0}, size_t{2})];
+  return std::array{35.f, 40.f, dlaa_bridge::RT_SHARC_SCENE_SCALE}[std::clamp(static_cast<size_t>(detail), size_t{0}, size_t{2})];
 }
 
 // A ray-traced effect on besides Specular Occlusion (Path-Traced Ambient and the paths come with the Light Bounce, smoke
@@ -500,6 +505,10 @@ struct SceneShader {
   // A dynamic draw captured even when one with its key was this frame: its own transform lies outside the key (Rome
   // Remastered: one object buffer at VS b7 written again for each draw). False: one capture a key a frame.
   bool every_draw = false;
+  // The mesh drawn, by the host's own name for it (0: none given). Once a draw of it is dynamic (a door that opens, a cart that
+  // starts), the still copies captured before leave the scene: the helper keeps a mesh no longer drawn for a while, and a
+  // moving one would cast from where it stood too.
+  uint64_t mesh = 0;
   // Batched Unit Capture (Settings::batched_units): a compact draw's mesh streamed once (`batch_mesh_shader`: `batch_mesh_texels`
   // TEXCOORDs a vertex) and its instances as points (`batch_rows_shader`: TEXCOORD0-3, as rows_shader's), its corners made from
   // both by `batch_compute` (rt_batch_unit.hlsli: the capture version's own code) at FlushBatch, its VS t0 (the bones) as the draw
@@ -554,6 +563,10 @@ struct Host {
   // each draw, its UVs scaled in rt_vertices (the add-on's rt_vertices built with RT_VERTICES_UV_SCALES). False: such draws
   // stay out of the scene, as before.
   bool mask_uv_scales = false;
+  // The pixel shaders' masks followed through their program (TraceMask): a mask read where the shader shifts an input's UV
+  // along the view (parallax) is taken at that input, and a discard no surface texture reaches (a fade between detail levels)
+  // makes no mask. False: such masks stay out of the scene, such fades are masks (every other game, unchanged).
+  bool trace_masks = false;
   // Whether a vertex shader's code has bone inputs (null: BLENDINDICES in its input signature).
   bool (*skinned_code)(std::span<const uint8_t> code) = nullptr;
   // scene_draw marks only its characters' draws dynamic (skinned; Expeditions: Rome): the helper's RT_UNIT draws, which
@@ -583,9 +596,12 @@ struct Host {
   bool keep_placed = false;
   // A light draw's colour to light in the rays (the paths): times the game's light shader's own scale of its diffuse.
   float local_light_scale = 1.f;
-  // A metre in the campaign map's world units, for the rays' ranges and the lights' radius (frame_history::campaign_frames;
-  // 1: as in a battle).
+  // A metre in the campaign map's world units, for the rays' ranges, the camera-distance cut-offs and the lights' radius
+  // (frame_history::campaign_frames; 1: as in a battle).
   float campaign_metre = 1.f;
+  // The campaign map's land lies at or above its sea (y = 0): rt_positions starts the rays of a lower pixel on the water above
+  // it. False: dry land lies lower (Pharaoh's western desert, to -2.7; Warhammer III's sunken city, to -6.9).
+  bool campaign_sea_level = true;
   // Pixel shaders (sorted) that discard by their instance's fade, and the row (0: off) that leaves such instances out of the
   // rays (SceneShader::faded_rows_shader). Null: no such rule.
   const float* faded_row = nullptr;
@@ -842,6 +858,11 @@ struct DeviceObjects {
   ComPtr<ID3D11ComputeShader> combine_shader;
   // The traced local lights' positions (RT_MAX_LIGHTS, then their count: rt_local_lights.hlsli's b12).
   ComPtr<ID3D11Buffer> light_constants;
+  // The same for the lights in a kept bounce (Runtime::bounced_lights) of the frame `kept_lights_frame`, and a texel of 0 as
+  // their lit bits: dark at every pixel (a Load outside a texture is 0). BindLocalLights.
+  ComPtr<ID3D11Buffer> kept_light_constants;
+  uint64_t kept_lights_frame = UINT64_MAX;
+  ComPtr<ID3D11ShaderResourceView> no_lit_bits;
   ComPtr<ID3D11Buffer> water_flags;  // rt_reflection.hlsli's rt_reflection_flags: the water traced
   ComPtr<ID3D11Buffer> ambient_lighting;  // Path-Traced Ambient: the sun light draws' lighting constants, no ambient cube
   UINT ambient_lighting_bytes = 0;
@@ -1292,8 +1313,14 @@ struct Runtime {
     bool drawn_before_trace = false;
     uint32_t triangles = 0;
     bool placed_mesh = false;
+    // A buffer of its draw destroyed since (ForgetGoneBuffers): a later mesh's at the same address has this key too, so its next draw
+    // is captured again, over this one in the helper; `captured_again`: it was, for the next trace (Trace knows it anew then).
+    bool gone = false;
+    bool captured_again = false;
   };
   std::unordered_map<uint64_t, Known> known;
+  // The keys of `known` and `plants` by each vertex, index and constant buffer in them (no reference held: ForgetGoneBuffers).
+  std::unordered_map<uint64_t, gtl::flat_hash_set<uint64_t>> mesh_buffers;
   uint32_t kept_frames = 0;  // TraceRequest::kept_frames
   bool scene_gone = false;   // the next trace's kept_frames is 1
   // A static draw's short key (its shader, arguments, first vertex buffer and index buffer) and the full key it stood
@@ -1303,6 +1330,13 @@ struct Runtime {
     bool ambiguous = false;
   };
   std::unordered_map<uint64_t, ShortKey> short_keys;
+  // SceneShader::mesh: the keys of each mesh's still copies, and those to leave the scene (Trace) with the frame that said so.
+  struct LeavingCopy {
+    uint64_t key = 0;
+    uint64_t frame = 0;
+  };
+  std::unordered_map<uint64_t, std::vector<uint64_t>> still_copies;
+  std::vector<LeavingCopy> leaving_copies;
   // New static meshes captured per vertex shader since the last report (Update: every 10 s), the report's time (ATN
   // 2026-10-28: the helper's 16384 static records filled within a minute, 93 meshes in the scene).
   std::unordered_map<uint32_t, uint32_t> new_static;
@@ -1384,6 +1418,7 @@ struct Runtime {
   uint64_t bounced_frame = UINT64_MAX;    // the frame the Light Bounce was traced (a texel each `bounce_scale` pixels)
   UINT bounce_scale = 1;
   std::array<UINT, 2> bounce_size = {};   // its texels (a keep needs the same with the same scale: TraceLightBounce)
+  std::vector<std::array<float, 4>> bounced_lights;  // the lights whose own light it holds (lights_in_bounce 1), else none
   bool bounce_sh_asked = false;           // this frame's request asked RT_SCENE_BOUNCE_SH
   bool bounce_resolved = false;           // the last rays' bounce is in objects.resolved_bounce, not in the caller's `traced`
   // The Light Bounce's calls (its caller's resolves) since the last that gave it the paths' sky (traced with
@@ -1499,9 +1534,6 @@ static bool cascade_captures = false;  // some capture the cascades' draws, with
 static float leaf_cutoff = 0.f;
 // Either effect on (else every callback returns at once).
 static std::atomic_bool active = false;
-// The trace request tells the helper this frame's camera cut (RT_DI_RESET: Path-Traced Torch Light or ReSTIR PT on): the
-// trace's own draws note the main camera before it (rt_scene.hpp NoteTraceCamera).
-static std::atomic_bool cut_before_trace = false;
 // The light draws' view of the frame, one value set by Update: (runtime.frame << 1) | whether the rays trace the local
 // lights (settings.local_lights; `active` with it). 0 before the first Update.
 static std::atomic_uint64_t light_frame = 0;
@@ -1679,6 +1711,49 @@ inline void AddDrawn(uint64_t key) {
   } else if (!std::exchange(runtime.drawn_full_logged, true)) {
     renodx::utils::log::w(std::format("[Total War] Ray tracing: more than {} meshes drawn in one frame: the shadows of those past it may flicker (said once).",
                                       dlaa_bridge::RT_DRAWN));
+  }
+}
+
+// The resources destroyed since the last ForgetGoneBuffers, on any thread. A lock of its own: a final Release under
+// runtime.mutex destroys one too (Capture).
+struct GoneBuffers {
+  std::shared_mutex mutex;
+  std::vector<uint64_t> handles;
+};
+static GoneBuffers gone_buffers;
+static std::atomic_bool buffers_gone = false;
+
+// [OFFICIAL: ReShade examples/09-depth/generic_depth_addon.cpp on_destroy_resource: what is kept by a resource's address goes with it.]
+inline void OnDestroyMeshBuffer(reshade::api::device*, reshade::api::resource resource) {
+  const std::unique_lock lock(gone_buffers.mutex);
+  gone_buffers.handles.push_back(resource.handle);
+  buffers_gone.store(true, std::memory_order_release);
+}
+
+// Before a look-up in runtime.known or runtime.plants (no pointer into them held): the meshes of the buffers destroyed since the
+// last one are no longer known. Under the lock.
+inline void ForgetGoneBuffers() {
+  if (!buffers_gone.load(std::memory_order_acquire)) return;
+  std::vector<uint64_t> handles;
+  {
+    const std::unique_lock lock(gone_buffers.mutex);
+    handles.swap(gone_buffers.handles);
+    buffers_gone.store(false, std::memory_order_relaxed);
+  }
+  for (const uint64_t handle : handles) {
+    const auto buffer = runtime.mesh_buffers.find(handle);
+    if (buffer == runtime.mesh_buffers.end()) continue;
+    for (const uint64_t key : buffer->second) {
+      runtime.plants.erase(key);
+      if (const auto known = runtime.known.find(key); known != runtime.known.end()) {
+        known->second.gone = true;
+        known->second.captured_again = false;
+      } else if (runtime.captured_keys.contains(key)) {
+        // Captured for the next trace: known once that took it (Trace), and gone then.
+        runtime.known[key] = {.frame = runtime.frame, .gone = true};
+      }
+    }
+    runtime.mesh_buffers.erase(buffer);
   }
 }
 
@@ -1896,6 +1971,11 @@ inline bool PrepareDevice(ID3D11Device* device) {
   const D3D11_BUFFER_DESC sun_desc = {.ByteWidth = 32, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC light_constants_desc = {.ByteWidth = ((dlaa_bridge::RT_ALL_LIGHTS * 2) + 1) * 16, .Usage = D3D11_USAGE_DEFAULT,
                                                   .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  constexpr uint32_t NO_LIT_BITS = 0u;
+  const D3D11_TEXTURE2D_DESC no_lit_bits_desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_UINT,
+                                                 .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+  const D3D11_SUBRESOURCE_DATA no_lit_bits_data = {.pSysMem = &NO_LIT_BITS, .SysMemPitch = sizeof(NO_LIT_BITS)};
+  ComPtr<ID3D11Texture2D> no_lit_bits;
   const D3D11_BUFFER_DESC water_flags_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   constexpr std::array<uint32_t, 4> WATER_FLAGS = {1u, 0u, 0u, 0u};
   const D3D11_SUBRESOURCE_DATA water_flags_data = {.pSysMem = WATER_FLAGS.data()};
@@ -1984,6 +2064,9 @@ inline bool PrepareDevice(ID3D11Device* device) {
          && compute(__rt_ambient_combine, &objects.combine_shader, "rt_ambient_combine")
          && created(device->CreateSamplerState(&wrap_desc, objects.linear_wrap.GetAddressOf()), "the wrapping sampler")
          && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.light_constants.GetAddressOf()), "the lights' constants")
+         && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.kept_light_constants.GetAddressOf()), "the kept lights' constants")
+         && created(device->CreateTexture2D(&no_lit_bits_desc, &no_lit_bits_data, no_lit_bits.GetAddressOf()), "the kept lights' texel")
+         && created(device->CreateShaderResourceView(no_lit_bits.Get(), nullptr, objects.no_lit_bits.GetAddressOf()), "the kept lights' view")
          && created(device->CreateBuffer(&water_flags_desc, &water_flags_data, objects.water_flags.GetAddressOf()), "the water's flags")
          && created(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr,
                                                objects.fullscreen_shader.GetAddressOf()),
@@ -2566,12 +2649,13 @@ void Capture(Context& command, const SceneShader& shader) {
     mix_short((uint64_t{static_cast<uint32_t>(input.index_format)} << 32) | input.index_offset);
     const std::unique_lock lock(runtime.mutex);
     runtime.scene_frame = runtime.frame;
+    ForgetGoneBuffers();
     if (const auto entry = runtime.short_keys.find(short_key); entry != runtime.short_keys.end()) {
       if (entry->second.ambiguous) {
         if (traced) {
           Count(CENSUS_SHORT_AMBIGUOUS);
         }
-      } else if (const auto known = runtime.known.find(entry->second.key); known != runtime.known.end()) {
+      } else if (const auto known = runtime.known.find(entry->second.key); known != runtime.known.end() && !known->second.gone) {
         runtime.last_key = entry->second.key;
         if (known->second.frame != runtime.frame) {
           known->second.frame = runtime.frame;
@@ -2738,6 +2822,19 @@ void Capture(Context& command, const SceneShader& shader) {
   // here (the held depth view replaced after the game let it go) fires destroy_resource(_view) under runtime.mutex: no
   // destroy handler may take runtime.mutex.
   Runtime::Plant* plant = nullptr;  // under the lock
+  // What is kept by `kept_key` goes with the draw's buffers (ForgetGoneBuffers).
+  const auto note_buffers = [&](uint64_t kept_key) {
+    const auto note = [&](ID3D11Buffer* buffer) {
+      if (buffer != nullptr) {
+        runtime.mesh_buffers[reinterpret_cast<uintptr_t>(buffer)].insert(kept_key);
+      }
+    };
+    for (UINT slot = 0; slot < identity_slots; ++slot) {
+      note(input.vertex_buffers[slot]);
+    }
+    note(index_buffer);
+    std::ranges::for_each(constant_buffers, note);
+  };
   const std::unique_lock lock(runtime.mutex);
   // This draw, or a placed one's swaying copy, in the frame's counts (Runtime::scene).
   const auto count_scene = [&](size_t answer) {
@@ -2766,11 +2863,16 @@ void Capture(Context& command, const SceneShader& shader) {
   // Not a lock's scope (the lock above holds on): the scene state's names stay in it.
   {
     if (!Enabled() || !dlaa_bridge::bridge.ray_tracing) return;
+    ForgetGoneBuffers();
     if (cut_out_texture_asked) {
       cut_out = CutOutTexture(read_mask_resource());
     }
     if (placed && !shader.upright_rows_shader.empty()) {
-      plant = &runtime.plants[key];
+      const auto [entry, added] = runtime.plants.try_emplace(key);
+      plant = &entry->second;
+      if (added) {
+        note_buffers(key);
+      }
       plant->used_frame = runtime.frame;
       if (plant->staging && runtime.frame >= plant->copied_frame + 2 && runtime.plant_reads < MAX_PLANT_READS) {
         D3D11_MAPPED_SUBRESOURCE mapped = {};
@@ -2868,8 +2970,14 @@ void Capture(Context& command, const SceneShader& shader) {
     if (traced && dynamic) {
       Count(CENSUS_DYNAMIC);
     }
+    if (dynamic && shader.mesh != 0u) {
+      if (const auto copies = runtime.still_copies.find(shader.mesh); copies != runtime.still_copies.end()) {
+        for (const uint64_t copy : copies->second) runtime.leaving_copies.push_back({.key = copy, .frame = runtime.frame});
+        runtime.still_copies.erase(copies);
+      }
+    }
     // A dynamic draw is never a known mesh: not looked up.
-    if (const auto known = (dynamic ? runtime.known.end() : runtime.known.find(key)); known != runtime.known.end()) {
+    if (const auto known = (dynamic ? runtime.known.end() : runtime.known.find(key)); known != runtime.known.end() && !known->second.gone) {
       if (traced) {
         Count(placed ? CENSUS_PLACED : CENSUS_KNOWN);
       }
@@ -3863,6 +3971,17 @@ void Capture(Context& command, const SceneShader& shader) {
     }
   }
   runtime.captured_keys.insert(key);
+  if (!dynamic) {
+    note_buffers(key);
+    if (const auto known = runtime.known.find(key); known != runtime.known.end()) {
+      known->second.captured_again = known->second.gone;
+    }
+  }
+  if (!dynamic && !placed && shader.mesh != 0u) {
+    if (auto& copies = runtime.still_copies[shader.mesh]; std::ranges::find(copies, key) == copies.end()) {
+      copies.push_back(key);
+    }
+  }
   if (traced && cascade_draw) {
     Count(CENSUS_SUN_KEPT);
   }
@@ -4333,6 +4452,25 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   }
   // Batched Unit Capture: the corners still to make, before rt_vertices reads them.
   FlushBatch(native);
+  // Still copies of meshes that move (SceneShader::mesh): one empty triangle (NaN: inactive) in each one's place under its key.
+  // From the frame after: a draw before the first moving one may have marked its copy drawn, so nothing is missing between.
+  size_t left_copies = 0;
+  if (!runtime.leaving_copies.empty() && runtime.leaving_copies.front().frame < runtime.frame
+      && runtime.captured_vertices + 3 <= (world_captures ? WORLD_BASE : MAX_VERTICES)) {
+    const std::array<uint32_t, 12> empty = {0x7FC00000u, 0x7FC00000u, 0x7FC00000u, 0x7FC00000u, 0x7FC00000u, 0x7FC00000u,
+                                            0x7FC00000u, 0x7FC00000u, 0x7FC00000u, 0x7FC00000u, 0x7FC00000u, 0x7FC00000u};
+    const UINT offset = runtime.captured_vertices * 16;
+    const D3D11_BOX box = {.left = offset, .top = 0, .front = 0, .right = offset + static_cast<UINT>(sizeof(empty)), .bottom = 1, .back = 1};
+    native->UpdateSubresource(objects.captured.Get(), 0, &box, empty.data(), 0, 0);
+    for (const auto& [key, frame] : runtime.leaving_copies) {
+      if (frame == runtime.frame || runtime.captures.size() >= dlaa_bridge::RT_CAPTURES) break;
+      ++left_copies;
+      if (!runtime.known.contains(key)) continue;  // never traced
+      runtime.captures.push_back({.key = key, .first_vertex = runtime.captured_vertices, .vertex_count = 3});
+      runtime.slices.push_back(0);
+    }
+    runtime.captured_vertices += 3;
+  }
   // The world-space part goes after the clip-space vertices in the vertex texture (rt_vertices); what points at it follows.
   const UINT world_first = runtime.captured_vertices;
   if (runtime.world_vertices != WORLD_BASE) {
@@ -4491,7 +4629,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     runtime.positions = {
         .inverse_view_projection = camera.inverse_view_projection,
         .camera = {camera.position[0], camera.position[1], camera.position[2], 1.f},
-        .size = {render_size[0], render_size[1], (frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 ? 1u : 0u), 0},
+        .size = {render_size[0], render_size[1], ((frame_history::campaign_frames.load(std::memory_order_relaxed) != 0 && host.campaign_sea_level) ? 1u : 0u), 0},
     };
     if (depth != nullptr) {
       Dispatch(native, objects.positions_shader.Get(), {depth, nullptr},
@@ -4522,7 +4660,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       return (x * x) + (y * y) + (z * z);
     };
     auto& candidates = runtime.lights_last;
-    if (const float range = runtime.settings.light_range; range > 0.f) {
+    if (const float range = runtime.settings.light_range * RangeScale(); range > 0.f) {
       std::erase_if(candidates, [&](const LocalLight& light) { return distance_squared(light) > range * range; });
     }
     // The paths light the first 32 and darken them for the game's light shaders (or give them their one ratio): a light
@@ -4679,10 +4817,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .new_set_data = new_set_data,
       .light_size = runtime.settings.light_size * RangeScale(),
       .shadow_rays = runtime.settings.shadow_rays,
-      .sway_range = runtime.settings.sway_range,
-      .grass_shadow_range = runtime.settings.grass_shadow_range,
-      .grass_range = runtime.settings.grass_range,
-      .units_range = runtime.settings.units_range,
+      .sway_range = runtime.settings.sway_range * RangeScale(),
+      .grass_shadow_range = runtime.settings.grass_shadow_range * RangeScale(),
+      .grass_range = runtime.settings.grass_range * RangeScale(),
+      .units_range = runtime.settings.units_range * RangeScale(),
       // RT_SCENE_LIGHT_BITS: every host's light shaders read the mask through rt_local_lights.hlsli.
       .scene_flags = (runtime.settings.smoke_fast_build ? dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD : 0u) | dlaa_bridge::RT_SCENE_LIGHT_BITS
                      | (runtime.settings.tlas_fast_build ? dlaa_bridge::RT_SCENE_TLAS_FAST_BUILD : 0u)
@@ -4694,9 +4832,11 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | (runtime.bounce_sh_asked ? dlaa_bridge::RT_SCENE_BOUNCE_SH : 0u)
                      | (runtime.settings.river_real_water ? dlaa_bridge::RT_SCENE_RIVER_REAL_WATER : 0u),
       .leaf_cutoff = leaf_cutoff,
+      // At every camera cut the torch light's history, ReSTIR PT's and SHaRC's cache start again [NV: DLSS Programming Guide
+      // 310.9.16 3.13; dxvk-remix rtx_context.cpp:423, :444]; a new battle's scene empties the cache by itself.
       .di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u)
                   | (unified_ask ? (dlaa_bridge::RT_DI_UNIFIED | dlaa_bridge::RT_DI_UNIFIED_RR) : 0u)
-                  | (((di_ask || unified_ask) && camera_cut::frame_cut.load(std::memory_order_relaxed)) ? dlaa_bridge::RT_DI_RESET : 0u),
+                  | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),
   };
   part_done(3);
   // The last Light Bounce request's answer, before this frame's requests.
@@ -4720,6 +4860,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     runtime.unified_late_logged = true;
   }
   const bool traced = dlaa_bridge::TraceScene(native, request);
+  if (traced) {
+    camera_cut::untold_cut.store(false, std::memory_order_relaxed);
+  }
   const bool di_asked_before = runtime.di_frame + 1 == runtime.frame;
   runtime.di_frame = ((traced && di_ask) ? runtime.frame : UINT64_MAX);
   runtime.unified_ask_frame = ((traced && unified_ask) ? runtime.frame : UINT64_MAX);
@@ -4770,11 +4913,17 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     for (const auto& capture : runtime.captures) {
       if ((capture.flags & dlaa_bridge::RT_DYNAMIC) == 0) {
         Runtime::Known& seen = runtime.known[capture.key];
+        // Captured again over a gone one: known anew. Gone after its capture: its next draw is captured again.
+        if (seen.gone && seen.captured_again) {
+          seen = {};
+        }
         seen.frame = runtime.frame;
         seen.triangles = capture.vertex_count / 3;
         seen.placed_mesh = (capture.flags & dlaa_bridge::RT_INSTANCED) != 0;
       }
     }
+    for (size_t copy = 0; copy < left_copies; ++copy) runtime.known.erase(runtime.leaving_copies[copy].key);
+    runtime.leaving_copies.erase(runtime.leaving_copies.begin(), runtime.leaving_copies.begin() + static_cast<ptrdiff_t>(left_copies));
     for (const uint64_t set_key : runtime.new_sets) runtime.cluster_meshes.at(set_key).sent = true;
     runtime.traced_frame = runtime.frame;
     objects.traced_ambient = (runtime.settings.ambient_occlusion ? dlaa_bridge::bridge.rt_ambient.srv.Get() : nullptr);
@@ -4858,14 +5007,20 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // the DLSS render scale moves them without a new target). Taken before path_ambient_on's recompute below (the
   // warm-up's last frame: its readers kept the game's ambient).
   const bool replacing = PathsReplaceAmbientNow();
+  // The same for this frame's light draws: its trace made the first torches dark for them, their light comes with the
+  // bounce (Trace's lights_in_bounce; 3, their shadow alone, leaves them lit). [OURS, as the kept bounce itself: they are
+  // drawn already, only the last frame's bounce still has their light.]
+  const bool torches_dark = runtime.traced_frame == runtime.frame && runtime.lights_in_bounce == 1;
   const auto keep_last = [&] {
-    if (!traced_kept || !replacing || runtime.bounce_size != std::array{width, height} || runtime.bounce_scale != scale) {
+    if (!traced_kept || (!replacing && !torches_dark) || runtime.bounce_size != std::array{width, height} || runtime.bounce_scale != scale) {
       return false;
     }
     if (runtime.frame - runtime.bounced_frame <= PATHS_KEPT_FRAMES) {
       runtime.applied_bounce_frame = runtime.frame;
     }
-    runtime.plain_resolves = 0;  // its bounce brought the paths' sky: a keep needs `replacing`
+    if (replacing) {
+      runtime.plain_resolves = 0;  // its bounce brought the paths' sky
+    }
     return true;
   };
   if (!runtime.settings.light_bounce || runtime.traced_frame != runtime.frame || !bridge.ray_tracing || !bridge.rt_light.texture
@@ -4974,6 +5129,11 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   runtime.bounce_resolved = resolved;
   runtime.bounced_frame = runtime.frame;
   runtime.applied_bounce_frame = runtime.frame;
+  runtime.bounced_lights.clear();
+  if (runtime.lights_in_bounce == 1) {
+    runtime.bounced_lights.assign(runtime.lights.begin(),
+                                  runtime.lights.begin() + static_cast<ptrdiff_t>(std::min<size_t>(runtime.lights.size(), dlaa_bridge::RT_MAX_LIGHTS)));
+  }
   if (runtime.path_ambient_on) {
     runtime.plain_resolves = 0;
   }
@@ -5004,10 +5164,254 @@ inline ComPtr<ID3D11ShaderResourceView> ResolvedBounce() {
   return runtime.bounce_resolved ? runtime.objects.resolved_bounce.srv : nullptr;
 }
 
+// What a pixel shader's discards read, and where it samples t0 (Host::trace_masks).
+struct MaskTrace {
+  bool cut_by_t0 = false;
+  bool cut_by_other_texture = false;
+  // Each sample of t0 (its first token): the input components (register * 4 + component) its u and v are, moved along
+  // the view at most; -1: something else.
+  std::unordered_map<size_t, std::array<int, 2>> samples;
+};
+
+// Follows each temporary's component through a pixel shader's program: the inputs and textures it depends on and the one
+// input component it is but for a shift. A shift is a sum with a value that depends on another input than the UV (parallax:
+// the view direction's); a UV plus constants alone (a scroll) is not one. In a branch or loop a write joins what was
+// there (loops until nothing changes), so what can't be told stays a mask or left out. None: malformed.
+// NVIDIA's form for the mask of such a surface is the UV before the shift: RTX Remix's visibility rays ("Parallax
+// displacement of the hit surface is not needed to evaluate its opacity for visibility", dxvk-remix
+// src/dxvk/shaders/rtx/algorithm/visibility.slangh:161, enablePom false) and its opacity micromaps
+// (rtx/pass/opacity_micromap/bake_opacity_micromap.comp.slang:84-86: the vertices' texture coordinates).
+inline std::optional<MaskTrace> TraceMask(const std::vector<uint32_t>& tokens) {
+  constexpr uint32_t OPERAND_TEMP = 0, OPERAND_INPUT = 1, OPERAND_INDEXABLE_TEMP = 3, OPERAND_RESOURCE = 7;
+  constexpr uint32_t READS_T0 = 1, READS_OTHER = 2;
+  constexpr uint32_t MAX_TEMPS = 4096;
+  struct Value {
+    uint64_t inputs = 0;
+    uint32_t textures = 0;
+    int shifted = -1;
+    bool operator==(const Value&) const = default;
+  };
+  size_t temps_at = 0;
+  const size_t start = dxbc::internal::FirstInstruction(tokens, &temps_at);
+  if (start == 0) return {};
+  const uint32_t temp_count = (temps_at == 0) ? 0 : tokens[temps_at];
+  if (temp_count > MAX_TEMPS) return {};
+  // The pixel's place on the screen: another texture read there alone (a fade's noise) is no cut-out's.
+  uint64_t screen_position = 0;
+  for (size_t at = 2; at < start; at += dxbc::Length(tokens, at)) {
+    dxbc::Operand operand;
+    if ((tokens[at] & 0x7FF) != dxbc::OP_DCL_INPUT_PS_SIV) continue;
+    const size_t name = at + 1 + dxbc::ParseOperand(tokens, at + 1, start, &operand);
+    if (name < start && (tokens[name] & 0xFFFF) == dxbc::internal::VALUE_POSITION) screen_position |= 1ull << (operand.index[0] & 63);
+  }
+  std::vector<std::array<Value, 4>> temps(temp_count);
+  Value indexable;                   // every indexable temporary as one
+  std::vector<uint32_t> conditions;  // what each open branch's or loop's condition reads
+  size_t loop = 0;                   // the outermost open loop's instruction, and the branches open around it
+  size_t loop_depth = 0;
+  uint32_t loop_reads = 0;
+  bool changed = false;
+  bool malformed = false;
+  MaskTrace trace;
+
+  const auto join = [](Value value, const Value& other) {
+    value.inputs |= other.inputs;
+    value.textures |= other.textures;
+    value.shifted = (value.shifted == other.shifted) ? value.shifted : -1;
+    return value;
+  };
+  const auto read = [&](const dxbc::Operand& operand, uint32_t component) -> Value {
+    const uint32_t from = (operand.mode == 1) ? ((operand.select >> (2 * component)) & 3) : ((operand.mode == 2) ? (operand.select & 3) : component);
+    Value value;
+    if (operand.type == OPERAND_TEMP) {
+      if (operand.index[0] >= temps.size()) {
+        malformed = true;
+        return {};
+      }
+      value = temps[operand.index[0]][from];
+    } else if (operand.type == OPERAND_INPUT) {
+      value.inputs = operand.relative ? UINT64_MAX : (1ull << (operand.index[0] & 63));
+      value.shifted = operand.relative ? -1 : static_cast<int>((operand.index[0] * 4) + from);
+    } else if (operand.type == OPERAND_INDEXABLE_TEMP) {
+      value = indexable;
+    }
+    if (operand.modified) {
+      value.shifted = -1;
+    }
+    return value;
+  };
+  const auto sum = [&](const Value& left, const Value& right) {
+    Value value = join(left, right);
+    const Value& base = (left.shifted >= 0) ? left : right;
+    const Value& shift = (left.shifted >= 0) ? right : left;
+    const bool along_view = base.shifted >= 0 && shift.shifted < 0 && (shift.inputs & ~(1ull << ((base.shifted / 4) & 63))) != 0;
+    value.shifted = along_view ? base.shifted : -1;
+    return value;
+  };
+
+  for (size_t at = start; at < tokens.size();) {
+    const uint32_t opcode = tokens[at] & 0x7FF;
+    const size_t length = dxbc::Length(tokens, at);
+    if (length == 0) return {};
+    const size_t end = at + length;
+    if (opcode == dxbc::OP_CUSTOMDATA) {
+      at = end;
+      continue;
+    }
+    std::vector<dxbc::Operand> operands;
+    for (size_t next = dxbc::internal::FirstOperand(tokens, at); next < end;) {
+      dxbc::Operand operand;
+      if (dxbc::ParseOperand(tokens, next, end, &operand) == 0) return {};
+      next += operand.length;
+      operands.push_back(operand);
+    }
+    uint32_t reads = 0;
+    for (const uint32_t condition : conditions) reads |= condition;
+    size_t destinations = 1;
+    switch (opcode) {
+      case dxbc::OP_DISCARD:
+      case dxbc::OP_IF:
+      case dxbc::OP_SWITCH:
+      case dxbc::OP_BREAKC:
+      case dxbc::OP_CONTINUEC:
+        if (operands.empty()) return {};
+        reads |= read(operands[0], 0).textures;
+        [[fallthrough]];
+      case dxbc::OP_BREAK:
+      case dxbc::OP_CONTINUE:
+      case dxbc::OP_LOOP:
+      case dxbc::OP_ELSE:
+      case dxbc::OP_ENDIF:
+      case dxbc::OP_ENDLOOP:
+      case dxbc::OP_ENDSWITCH:
+      case dxbc::OP_CASE:
+      case dxbc::OP_CALLC:
+      case dxbc::OP_RETC:
+        destinations = 0;
+        break;
+      case dxbc::OP_SINCOS:
+      case dxbc::OP_UDIV:
+      case dxbc::OP_UMUL:
+      case dxbc::OP_IMUL:
+      case dxbc::OP_SWAPC:
+      case dxbc::OP_UADDC:
+      case dxbc::OP_USUBB:
+        destinations = 2;
+        break;
+      default:
+        break;
+    }
+    if (opcode == dxbc::OP_DISCARD) {
+      trace.cut_by_t0 = trace.cut_by_t0 || (reads & READS_T0) != 0;
+      trace.cut_by_other_texture = trace.cut_by_other_texture || (reads & READS_OTHER) != 0;
+    } else if (opcode == dxbc::OP_IF || opcode == dxbc::OP_SWITCH) {
+      conditions.push_back(reads);
+    } else if (opcode == dxbc::OP_LOOP) {
+      if (loop == 0) {
+        loop = at;
+        loop_depth = conditions.size();
+        changed = false;
+      }
+      conditions.push_back(loop_reads);
+    } else if (opcode == dxbc::OP_BREAK || opcode == dxbc::OP_BREAKC || opcode == dxbc::OP_CONTINUE || opcode == dxbc::OP_CONTINUEC) {
+      // What runs after it in this loop, and in its next turns, depends on it too.
+      for (uint32_t& condition : conditions) condition |= reads;
+      changed = changed || (reads & ~loop_reads) != 0;
+      loop_reads |= reads;
+    } else if (opcode == dxbc::OP_ENDIF || opcode == dxbc::OP_ENDSWITCH || opcode == dxbc::OP_ENDLOOP) {
+      if (conditions.empty()) return {};
+      conditions.pop_back();
+      // The outermost loop again until its values stay (they only join: it ends).
+      if (opcode == dxbc::OP_ENDLOOP && loop != 0 && conditions.size() == loop_depth) {
+        if (changed) {
+          at = std::exchange(loop, 0);
+          continue;
+        }
+        loop = 0;
+        loop_reads = 0;
+      }
+    }
+    if (destinations == 0 || operands.size() <= destinations) {
+      at = end;
+      continue;
+    }
+
+    const std::span<const dxbc::Operand> sources = std::span(operands).subspan(destinations);
+    std::array<Value, 4> results;
+    if (const auto resource = std::ranges::find(sources, OPERAND_RESOURCE, &dxbc::Operand::type); resource != sources.end()) {
+      Value value;
+      for (const dxbc::Operand& source : sources) {
+        for (uint32_t component = 0; component < 4; ++component) value = join(value, read(source, component));
+      }
+      const bool first = !resource->relative && resource->index[0] == 0;
+      const bool sampled = (opcode >= dxbc::OP_SAMPLE && opcode <= dxbc::OP_SAMPLE_B);
+      if (first) {
+        value.textures |= READS_T0;
+      } else if ((value.inputs & ~screen_position) != 0
+                 && (sampled || opcode == dxbc::OP_LD || opcode == dxbc::OP_LD_MS || opcode == dxbc::OP_GATHER4)) {
+        value.textures |= READS_OTHER;
+      }
+      if (first && sampled) {
+        trace.samples[at] = {read(sources[0], 0).shifted, read(sources[0], 1).shifted};
+      }
+      value.shifted = -1;
+      results.fill(value);
+    } else if (opcode == dxbc::OP_DP2 || opcode == dxbc::OP_DP3 || opcode == dxbc::OP_DP4) {
+      Value value;
+      for (const dxbc::Operand& source : sources) {
+        for (uint32_t component = 0; component <= opcode - dxbc::OP_DP2 + 1; ++component) value = join(value, read(source, component));
+      }
+      value.shifted = -1;
+      results.fill(value);
+    } else {
+      for (uint32_t component = 0; component < 4; ++component) {
+        Value value = read(sources[0], component);
+        for (const dxbc::Operand& source : sources.subspan(1)) value = join(value, read(source, component));
+        value.shifted = -1;
+        if (((tokens[at] >> 13) & 1) == 0) {
+          if (opcode == dxbc::OP_MOV) {
+            value = read(sources[0], component);
+          } else if (opcode == dxbc::OP_ADD && sources.size() == 2) {
+            value = sum(read(sources[0], component), read(sources[1], component));
+          } else if (opcode == dxbc::OP_MAD && sources.size() == 3) {
+            Value product = join(read(sources[0], component), read(sources[1], component));
+            product.shifted = -1;
+            value = sum(product, read(sources[2], component));
+          } else if (opcode == dxbc::OP_MOVC && sources.size() == 3) {
+            value.shifted = join(read(sources[1], component), read(sources[2], component)).shifted;
+          }
+        }
+        results[component] = value;
+      }
+    }
+    for (const dxbc::Operand& destination : std::span(operands).first(destinations)) {
+      for (uint32_t component = 0; component < 4; ++component) {
+        if (((destination.select >> component) & 1) == 0) continue;
+        results[component].textures |= reads;
+        if (destination.type == OPERAND_INDEXABLE_TEMP) {
+          const Value joined = join(indexable, results[component]);
+          changed = changed || joined != indexable;
+          indexable = joined;
+        } else if (destination.type == OPERAND_TEMP) {
+          if (destination.index[0] >= temps.size()) return {};
+          Value& temp = temps[destination.index[0]][component];
+          const Value written = conditions.empty() ? results[component] : join(temp, results[component]);
+          changed = changed || written != temp;
+          temp = written;
+        }
+      }
+    }
+    if (malformed) return {};
+    at = end;
+  }
+  return trace;
+}
+
 // A pixel shader's coverage: whether it discards, and where it samples t0: at an input (MASKED), at an input times a constant
 // buffer register (the instruction right before the sample `mul rN.xy, vM.xy, cbS[R].xy`, either order: MASKED with that
-// register; Tales' masked prepass), else left out.
-inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
+// register; Tales' masked prepass), else left out. `follow` (Host::trace_masks): also at an input shifted along the view, and
+// only a discard that t0 reaches makes a mask; one that only another texture reaches: left out.
+inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code, bool follow = false) {
   constexpr uint32_t OP_DISCARD = 13, OP_MUL = 56, OP_SAMPLE = 69, OP_SAMPLE_B = 74;
   constexpr uint32_t OPERAND_TEMP = 0, OPERAND_INPUT = 1, OPERAND_RESOURCE = 7, OPERAND_CONSTANT_BUFFER = 8;
   constexpr uint32_t SWIZZLE_MODE = 1;
@@ -5028,8 +5432,11 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
   };
   const auto type = [&](size_t at) { return (tokens[at] >> 12) & 0xFF; };
   const auto first_index = [&](size_t at) { return tokens[at + 1 + (tokens[at] >> 31)]; };
+  const std::optional<MaskTrace> trace = follow ? TraceMask(tokens) : std::nullopt;
+  if (follow && !trace.has_value()) return {.coverage = Coverage::LEFT_OUT};
   bool discards = false;
   bool sampled_elsewhere = false;
+  bool shifted = false;
   uint32_t uv_register = UINT32_MAX;
   PixelCoverage scaled = {.coverage = Coverage::MASKED};
   std::array<uint32_t, 2> uv_components = {0, 1};  // the input's components the UV's u and v are (a scaled one's)
@@ -5066,6 +5473,18 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
     scaled.uv_scale_components = ((constant_swizzle >> (2 * u)) & 3) | (((constant_swizzle >> (2 * v)) & 3) << 2);
     return true;
   };
+  // The sample at `sample` (its instruction's start) reads t0 at one input's two components, shifted along the view: those.
+  const auto shifted_uv = [&](size_t sample) -> bool {
+    if (!trace.has_value() || scaled.uv_scale_slot != NO_UV_SCALE) return false;
+    const auto found = trace->samples.find(sample);
+    if (found == trace->samples.end()) return false;
+    const auto [u, v] = found->second;
+    if (u < 0 || v < 0 || u / 4 != v / 4 || (uv_register != UINT32_MAX && uv_register != static_cast<uint32_t>(u / 4))) return false;
+    uv_register = static_cast<uint32_t>(u / 4);
+    uv_components = {static_cast<uint32_t>(u % 4), static_cast<uint32_t>(v % 4)};
+    shifted = true;
+    return true;
+  };
   size_t previous = 0;
   for (size_t at = 2; at < tokens.size();) {
     const uint32_t opcode = tokens[at] & 0x7FF;
@@ -5083,7 +5502,8 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
         const bool input = type(address) == OPERAND_INPUT;
         if (input && uv_register == UINT32_MAX) {
           uv_register = first_index(address);
-        } else if (!input && !(type(address) == OPERAND_TEMP && uv_register == UINT32_MAX && scaled_uv(previous, address))) {
+        } else if (!input && !(type(address) == OPERAND_TEMP && uv_register == UINT32_MAX && scaled_uv(previous, address))
+                   && !shifted_uv(at)) {
           sampled_elsewhere = true;
         }
       }
@@ -5091,14 +5511,19 @@ inline PixelCoverage ClassifyCoverage(std::span<const uint8_t> code) {
     previous = at;
     at += length;
   }
+  if (trace.has_value()) {
+    if (trace->cut_by_other_texture && !trace->cut_by_t0) return {.coverage = Coverage::LEFT_OUT};
+    discards = trace->cut_by_t0;
+  }
   if (!discards || (uv_register == UINT32_MAX && !sampled_elsewhere)) return {};
-  // The UV's element: a scaled one's u and v its first two components (as its stream output takes them).
+  const bool components_checked = shifted || scaled.uv_scale_slot != NO_UV_SCALE;
+  // The UV's element: a scaled or shifted one's u and v its first two components (as its stream output takes them).
   dxbc::SignatureElement uv;
   if (sampled_elsewhere || uv_register == UINT32_MAX
       || !dxbc::FindSignatureElement(code, program, "ISGN", [&](const dxbc::SignatureElement& element, uint32_t found) {
-           return found == uv_register && (scaled.uv_scale_slot == NO_UV_SCALE || ((element.mask >> uv_components[0]) & 1) != 0);
+           return found == uv_register && (!components_checked || ((element.mask >> uv_components[0]) & 1) != 0);
          }, &uv)
-      || (scaled.uv_scale_slot != NO_UV_SCALE
+      || (components_checked
           && (uv_components[0] != static_cast<uint32_t>(std::countr_zero(uv.mask)) || uv_components[1] != uv_components[0] + 1))) {
     return {.coverage = Coverage::LEFT_OUT};
   }
@@ -5122,7 +5547,7 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
     if (desc == nullptr || desc->code == nullptr || desc->code_size == 0) continue;
     const auto* code = static_cast<const uint8_t*>(desc->code);
     if (subobjects[index].type == reshade::api::pipeline_subobject_type::pixel_shader && host.scene_draw != nullptr) {
-      PixelCoverage coverage = ClassifyCoverage({code, desc->code_size});
+      PixelCoverage coverage = ClassifyCoverage({code, desc->code_size}, host.trace_masks);
       const std::unique_lock lock(pixel_coverage_mutex);
       pixel_coverage[pipeline.handle] = std::move(coverage);
       continue;
@@ -5252,7 +5677,10 @@ inline void OnMapIndices(reshade::api::device* device, reshade::api::resource re
 // cut-out textures noted again. runtime.mutex held.
 inline void ForgetScene() {
   runtime.known.clear();
+  runtime.mesh_buffers.clear();
   runtime.short_keys.clear();
+  runtime.still_copies.clear();
+  runtime.leaving_copies.clear();
   runtime.new_sets.clear();
   runtime.new_set_bytes = 0;
   runtime.compact.clear();
@@ -5421,6 +5849,10 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
                  | ((runtime.settings.water_soft && runtime.water_traced) ? dlaa_bridge::RT_REFLECTIONS_WATER_POSITIONS : 0u)
                  | (runtime.settings.reflection_squared_lobe ? dlaa_bridge::RT_REFLECTIONS_SQUARED_LOBE : 0u)
                  | (light_copied ? dlaa_bridge::RT_REFLECTIONS_LIGHT : 0u)
+                 // SHaRC's cache, which this frame's paths filled, and the torches they filled it with.
+                 | ((runtime.settings.reflections && runtime.settings.sharc && runtime.settings.path_tracing)
+                        ? (dlaa_bridge::RT_PATH_SHARC | (runtime.settings.path_torch_light ? dlaa_bridge::RT_PATH_TORCH_LIGHT : 0u))
+                        : 0u)
                  // Only over the scene's light before its fog (this pass's buffer, or the Light Bounce's prepared light): last
                  // frame's picture has its fog in it.
                  | ((runtime.settings.reflection_fog && (light_copied || runtime.bounced_frame == runtime.frame)) ? dlaa_bridge::RT_REFLECTIONS_FOG : 0u),
@@ -5666,6 +6098,7 @@ inline UnifiedState UnifiedStateNow() {
 inline void Update(const Settings& settings) {
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
+  internal::ForgetGoneBuffers();  // without the rays too: the list ends with its frame
   constexpr uint64_t STATUS_LINE_DELAY_MS = 3000;
   if (!(runtime.settings == settings)) runtime.status_log_time = GetTickCount64() + STATUS_LINE_DELAY_MS;
   runtime.settings = settings;
@@ -5673,7 +6106,6 @@ inline void Update(const Settings& settings) {
   dlaa_bridge::bridge.nrd_ask_bounce = nrd && settings.light_bounce;
   dlaa_bridge::bridge.nrd_ask_reflections = nrd && settings.reflections;
   const uint32_t nrd_off = (dlaa_bridge::bridge.shared != nullptr) ? dlaa_bridge::bridge.shared->rt_nrd_off : 0u;
-  dlaa_bridge::bridge.nrd_ambient = nrd && settings.ambient_occlusion && (nrd_off & dlaa_bridge::RT_NRD_OFF_AMBIENT) == 0;
   dlaa_bridge::bridge.nrd_bounce = dlaa_bridge::bridge.nrd_ask_bounce && (nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE) == 0;
   dlaa_bridge::bridge.nrd_reflections = dlaa_bridge::bridge.nrd_ask_reflections && (nrd_off & dlaa_bridge::RT_NRD_OFF_REFLECTIONS) == 0;
   if (!dlaa_bridge::bridge.nrd_ask_bounce) {
@@ -5692,7 +6124,6 @@ inline void Update(const Settings& settings) {
   internal::index_maps_logging.store(settings.debug_log && (runtime.index_writes_logged & (1u << (2 * internal::INDEX_MAP))) == 0,
                                      std::memory_order_relaxed);
   internal::active.store(internal::Enabled(), std::memory_order_relaxed);
-  internal::cut_before_trace.store(settings.torch_di || settings.unified, std::memory_order_relaxed);
   const uint64_t tick = GetTickCount64();
   if (runtime.traced_frame == runtime.frame) runtime.traced_tick = tick;
   // The traced frame's census (this present comes before the frame trace's, which saves it), then cleared.
@@ -5791,6 +6222,13 @@ inline void Update(const Settings& settings) {
   // published one.
   runtime.paths_replace = runtime.settings.path_ambient && runtime.path_ambient_on && internal::RaysBounceLately();
   internal::PublishAmbientReplaced();
+  // The AO's blurs are left out only where the frame that begins has the rays' AO (TracedAmbient: this frame's or the last's):
+  // without it the game's own is in the target, and its blurs are its own.
+  const bool ambient_cleaned = settings.ambient_occlusion && (nrd_off & dlaa_bridge::RT_NRD_OFF_AMBIENT) == 0 && internal::TracedLately();
+  dlaa_bridge::bridge.nrd_ambient = nrd && ambient_cleaned;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  dlaa_bridge::bridge.ambient_half = settings.ambient_half && ambient_cleaned;
+#endif
   // Off for longer than the helper's IDLE_RELEASE: its scene is gone and nothing points at these, the addon's memory and
   // its hold on the game's mask textures back.
   if (internal::Enabled() || dlaa_bridge::bridge.ray_tracing) {
@@ -6246,6 +6684,10 @@ inline void Update(const Settings& settings) {
   const uint64_t kept_release = (runtime.kept_frames != 0 ? runtime.kept_frames : internal::RELEASE_FRAMES);
   if (std::erase_if(runtime.known, [&](const auto& entry) { return entry.second.frame + (entry.second.placed_mesh ? kept_release : internal::RELEASE_FRAMES) < runtime.frame; }) != 0) {
     std::erase_if(runtime.short_keys, [&](const auto& entry) { return !runtime.known.contains(entry.second.key); });
+    std::erase_if(runtime.still_copies, [&](auto& entry) {
+      std::erase_if(entry.second, [&](uint64_t copy) { return !runtime.known.contains(copy); });
+      return entry.second.empty();
+    });
   }
 }
 
@@ -6393,17 +6835,34 @@ inline void AddLocalLights(std::span<const LocalLight> lights, uint32_t light_or
 
 // For a light draw (its pixel shader with rt_local_lights.hlsli): this frame's lit bits at t42 and the traced lights'
 // positions at b9; false: none traced this frame, or its DI light did not come (nothing bound).
+// A frame without a trace whose Light Bounce keeps the last one for Path-Traced Ambient (TraceLightBounce keep_last): the
+// torches whose own light is in that bounce are dark here too, or they would light the frame twice. [OURS, as the kept bounce
+// itself: NVIDIA's samples trace in their own frame and never miss one.]
 inline bool BindLocalLights(ID3D11DeviceContext* native) {
   ID3D11ShaderResourceView* mask = nullptr;
   ID3D11Buffer* constants = nullptr;
   {
-    const std::shared_lock lock(internal::runtime.mutex);
-    if (internal::runtime.traced_frame != internal::runtime.frame || !internal::runtime.lights_traced
-        || internal::runtime.lights_back_frame == internal::runtime.frame) {
-      return false;
+    auto& runtime = internal::runtime;
+    auto& objects = runtime.objects;
+    const std::unique_lock lock(runtime.mutex);
+    if (runtime.lights_back_frame == runtime.frame) return false;
+    if (runtime.traced_frame == runtime.frame) {
+      if (!runtime.lights_traced) return false;
+      mask = dlaa_bridge::bridge.rt_light_mask.srv.Get();
+      constants = objects.light_constants.Get();
+    } else {
+      if (!internal::PathsReplaceAmbientNow() || runtime.bounced_lights.empty() || !objects.kept_light_constants) return false;
+      if (objects.kept_lights_frame != runtime.bounced_frame) {
+        objects.kept_lights_frame = runtime.bounced_frame;
+        std::array<std::array<float, 4>, (dlaa_bridge::RT_ALL_LIGHTS * 2) + 1> kept = {};
+        std::ranges::copy(runtime.bounced_lights, kept.begin());
+        // No glow, no tiles' row (the bits are the first 32 lights' own), no RT_LIGHT_WORDS_*.
+        kept[dlaa_bridge::RT_ALL_LIGHTS][0] = std::bit_cast<float>(static_cast<uint32_t>(runtime.bounced_lights.size()));
+        native->UpdateSubresource(objects.kept_light_constants.Get(), 0, nullptr, kept.data(), 0, 0);
+      }
+      mask = objects.no_lit_bits.Get();
+      constants = objects.kept_light_constants.Get();
     }
-    mask = dlaa_bridge::bridge.rt_light_mask.srv.Get();
-    constants = internal::runtime.objects.light_constants.Get();
   }
   native->PSSetShaderResources(42, 1, &mask);
   native->PSSetConstantBuffers(9, 1, &constants);
@@ -6605,6 +7064,7 @@ inline void InstallScene(std::span<const SceneShader> shaders, const Host& host)
   reshade::register_event<reshade::addon_event::update_buffer_region_command>(internal::OnUpdateIndicesCommand);
   reshade::register_event<reshade::addon_event::copy_buffer_region>(internal::OnCopyIndices);
   reshade::register_event<reshade::addon_event::copy_resource>(internal::OnCopyIndexBuffer);
+  reshade::register_event<reshade::addon_event::destroy_resource>(internal::OnDestroyMeshBuffer);
   float log_details_saved = 0.f;
   reshade::get_config_value(nullptr, (renodx::utils::settings::global_name + "-preset1").c_str(), internal::LOG_DETAILS_KEY, log_details_saved);
   internal::index_maps_registered = log_details_saved != 0.f;
@@ -6635,6 +7095,7 @@ inline void UninstallScene() {
   reshade::unregister_event<reshade::addon_event::update_buffer_region_command>(internal::OnUpdateIndicesCommand);
   reshade::unregister_event<reshade::addon_event::copy_buffer_region>(internal::OnCopyIndices);
   reshade::unregister_event<reshade::addon_event::copy_resource>(internal::OnCopyIndexBuffer);
+  reshade::unregister_event<reshade::addon_event::destroy_resource>(internal::OnDestroyMeshBuffer);
   if (std::exchange(internal::index_maps_registered, false)) {
     reshade::unregister_event<reshade::addon_event::map_buffer_region>(internal::OnMapIndices);
   }

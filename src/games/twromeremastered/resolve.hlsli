@@ -112,7 +112,8 @@ float3 ApplyPsychoV31(float3 color)
   }
   [branch]
   if (SI.v31_gamut_compression > 0.f) {
-    result = renodx::tonemap::psychov::FitToTargetGamut(result, target_gamut);
+    // The slider blends the fit in, from the fitted colour so that 1 is the fit to the bit (twattila/psycho31.hlsli).
+    result = lerp(renodx::tonemap::psychov::FitToTargetGamut(result, target_gamut), result, 1.f - SI.v31_gamut_compression);
   }
   return result;
 }
@@ -221,15 +222,19 @@ float4 ResolveMainColor(float2 v1)
     o0.xyz = saturate(sdr + dither);
     o0.w = (cb0[0].z != 0) ? dot(luma_weights, o0.xyz) : 1.f;
 
-    // Undo the game's gamma (the tone mapped image's; else the frame's 2.2), scene to paper white, encode for the 2.2
-    // swapchain.
+    // Undo the game's gamma (the tone mapped image's; else the frame's), scene to paper white, encode for the frame.
+    // Gamma Correction off: the picture as it is on a gamma 2.0 display (the in-game Gamma stays in it).
 #if RMC_TONEMAP
-    o0.xyz = renodx::color::gamma::DecodeSafe(o0.xyz, cb0[1].x);
+    if (SI.gamma_correction != 0.f) {
+      o0.xyz = renodx::color::gamma::DecodeSafe(o0.xyz, cb0[1].x);
+    } else {
+      o0.xyz = DecodeFrame(o0.xyz);
+    }
 #else
-    o0.xyz = renodx::color::gamma::DecodeSafe(o0.xyz);
+    o0.xyz = DecodeFrame(o0.xyz);
 #endif
     o0.xyz *= SI.diffuse_white_nits / SI.graphics_white_nits;
-    o0.xyz = renodx::color::gamma::EncodeSafe(o0.xyz);
+    o0.xyz = EncodeFrame(o0.xyz);
     return o0;
   }
 
@@ -257,9 +262,17 @@ float4 ResolveMainColor(float2 v1)
     graded_hdr = ApplyPsychoV35(graded_hdr, HDR_PEAK, SI.swap_chain_encoding == 2.f);
   }
 
+  // Gamma Correction off: the game's 2.2 picture as gamma 2.0 shows it, up to paper white only: the power would dim what is
+  // brighter [OURS: twattila/frame_gamma.hlsli's HdrToFrame the other way round, where the power brightens highlights].
+  [branch]
+  if (SI.gamma_correction == 0.f) {
+    const float3 magnitude = abs(graded_hdr);
+    graded_hdr = sign(graded_hdr) * ((magnitude < 1.f) ? pow(magnitude, 2.f / 2.2f) : magnitude);
+  }
+
   float4 o0;
   o0.xyz = graded_hdr * (SI.diffuse_white_nits / SI.graphics_white_nits);
-  o0.xyz = renodx::color::gamma::EncodeSafe(o0.xyz);
+  o0.xyz = EncodeFrame(o0.xyz);
 
   // Brightness/fade, vignette and tint act on the encoded image, as in stock. No dither in FP16.
   o0.xyz *= cb0[0].w * keep;

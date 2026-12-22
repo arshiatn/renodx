@@ -7,7 +7,7 @@ struct ShaderInjectData {
   float graphics_white_nits;
   float swap_chain_encoding;  // 0 HDR10, 1 scRGB, 2 SDR (gamma 2.2; Peak, Paper White and UI unused)
 
-  float hdr;  // 0 SDR, 1 HDR (Extended), 2 HDR (PsychoV31)
+  float hdr;  // 0 SDR, 1 HDR (Extended), 2 HDR (PsychoV31), 3 PsychoV35
   float bloom;
   float vignette;
   float sun_shafts;
@@ -74,7 +74,7 @@ struct ShaderInjectData {
   float light_bounce_resolution;   // 0-2: the trace at 1 / 2^n of the resolution
   float light_bounce_multi;        // 0-1: the last frame's bounce bouncing again
   float light_bounce_denoise;      // 1: smoothed along surfaces
-  // Sun Shadow Softness (appended; sunshadow00-04, sun_shadow_pcss.hlsli).
+  // Sun Shadow Softness (appended; sunshadow00-18, sun_shadow_pcss.hlsli).
   float sun_shadow_softness;  // the sun's size in degrees; 0 the game's filter
 
   // PsychoV35 (Rendering Mode 3): Musa's (twattila/psycho35.hlsli), its own sliders as V31's, appended.
@@ -103,6 +103,9 @@ struct ShaderInjectData {
   // ray-traced AO (the SSDO's amount 0: the rays' goes in at the tiled lighting), 3 Path-Traced Ambient.
   float ao_method;
   float ssao_exact_depth;  // GT-VBAO: 1 Exact Depth Samples (twattila/bitmask.hlsli BitmaskPlaneDepth, Experimental)
+  // Appended (mb00): the game's range in metres of the objects' own motion blur while graphics.hpp raises
+  // r_MotionBlurMaxViewDist for the upscalers; 0: not raised.
+  float motion_blur_range;
 };
 
 #define SI  shader_injection
@@ -179,16 +182,17 @@ float4 RyseSampleSRGB(Texture2D<float4> tex, float2 uv, float encoded_scale) {
 }
 
 // The game's screen blend (base + blend x (1 - base), encoded) for HDR bases. Stock: (1 - base) saturated, flat at
-// white and a crease where the base passes 1 (rings around HDR bloom). Here: 1 - base up to 0.5, then a C1
-// exponential tail (0.5 e^(-2 (base - 0.5))) that never reaches 0: smooth past white.
+// white and a crease where the base passes 1 (rings around HDR bloom). Here: the game's 1 - base up to 0.9, then a C1
+// exponential tail (0.1 e^(-10 (base - 0.9))) that never reaches 0: smooth past white. [OURS: no official form; the
+// knee near white so shafts and lens flares inside the SDR range stay the game's (at 0.5 they were brighter there).]
 float3 RyseScreen(float3 base, float3 blend) {
-  float3 room = (base < 0.5f) ? saturate(1.f - base) : 0.5f * exp2(-2.885390f * (base - 0.5f));
+  float3 room = (base < 0.9f) ? saturate(1.f - base) : 0.1f * exp2(-14.42695f * (base - 0.9f));
   return base + room * saturate(blend);
 }
 
 // The luminance of light an SDR blend lost past white, added back to a display-linear color in that color's own
 // hue (SDR's: per channel, the lost light is mostly one channel, e.g. orange shafts), rolled off (Neutwo, by
-// the max channel) into the headroom left below peak.
+// the max channel) into the headroom left below peak. [OURS: no official form for light an SDR blend lost.]
 float3 RyseAddLight(float3 color, float3 lost, float peak) {
   float lost_y = renodx::color::y::from::BT709(lost);
   float color_y = renodx::color::y::from::BT709(color);
