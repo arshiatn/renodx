@@ -242,12 +242,19 @@ void RecordedCells() {
         *shown_from = (shown == 0 ? 0 : 81 - shown);
         return check;
       };
+      // Too few tiles with anything in them (a low camera over matte ground: no reflections): shown unchecked after 60 frames.
+      const uint32_t tile_pixels = ((recorded->size[0] + RRG_TILES_X - 1) / RRG_TILES_X) * ((recorded->size[1] + RRG_TILES_Y - 1) / RRG_TILES_Y) * RECORDED_FRAMES;
+      const auto nothing = [&](size_t part) {
+        return std::count_if(tiles.begin() + static_cast<std::ptrdiff_t>(part * RRG_TILES), tiles.begin() + static_cast<std::ptrdiff_t>((part + 1) * RRG_TILES),
+                             [&](const RrgTile& tile) { return tile.pixels * 8 >= tile_pixels && tile.input_sum > 0.f; }) < 16;
+      };
       uint32_t from = 0;
       bool refused = false;
       bool first_enough = false;
       const RrgCheck good = told(tiles, &from, &refused);
       const bool first_alarm = FirstForm(tiles.data(), signals, recorded->size, &first_enough);
-      Line(!good.broken && good.enough && good.raw.empty() && !refused && from != 0 && from <= 12,
+      const bool unseen = nothing(0) || (RrgSignals(signals)[1] != 0 && nothing(1));
+      Line(!good.broken && good.enough == !unseen && good.raw.empty() && !refused && from != 0 && from <= (unseen ? 64 : 12),
            std::format("recorded {}, {}: a good picture is shown from frame {} {}(first numbers: {}{})", recorded->name.data(), name, from, good.why, (first_enough ? "from frame 12" : "from frame 64"),
                        (first_alarm ? ", a false alarm" : "")));
       const std::array<uint32_t, 2> parts = RrgSignals(signals);
@@ -257,6 +264,10 @@ void RecordedCells() {
         for (size_t index = part * RRG_TILES; index < (part + 1) * RRG_TILES; ++index) black[index].output_sum = 0.f;
         told(black, &from, &refused);
         const bool first_seen = FirstForm(black.data(), signals, recorded->size, &first_enough);
+        if (nothing(part)) {
+          Line(!refused, std::format("recorded {}, {}, signal {}: nothing to see", recorded->name.data(), name, part + 1));
+          continue;
+        }
         first_missed += (first_seen ? 0 : 1);
         Line(refused && from == 0, std::format("recorded {}, {}, signal {} black: never shown (first numbers: {})", recorded->name.data(), name, part + 1, (first_seen ? "seen too" : "NOT seen")));
       }

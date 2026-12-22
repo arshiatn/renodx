@@ -1204,7 +1204,8 @@ void TestFinish(Suite& suite) {
   std::mt19937 random(10);
   std::uniform_real_distribution<float> uniform(0.f, 1.f);
   const View view = MakeView("finish", 320, 180, Eye{}, Eye{}, JITTER);
-  for (size_t place = 0; place < PLACES.size(); ++place) {
+  for (size_t turn = 0; turn < 2 * PLACES.size(); ++turn) {  // the second half: a view along -z
+    const size_t place = turn % PLACES.size();
     Inputs inputs = InputsOf(view, place, 1);
     std::array<std::vector<Float4>, 2> denoised;
     std::array<std::vector<Float4>, 2> held;
@@ -1225,18 +1226,23 @@ void TestFinish(Suite& suite) {
       held[0][index] = {9.f, 9.f, 9.f, (place == REFLECT) ? ((index % 4 == 0) ? 0.f : (0.2f + 0.8f * uniform(random))) : (sky ? 0.f : 7.f)};
       held[1][index] = {9.f, 9.f, 9.f, 6.f};
     }
-    const RrgConstants constants = ConstantsOf(view, inputs, place);
+    RrgConstants constants = ConstantsOf(view, inputs, place);
+    if (turn != place) constants.flags |= RRG_VIEW_DOWN_Z;
     const Packed packed = suite.Pack(suite.pack[place], place, inputs, constants);
     const auto shown = Finish(suite, place, packed, constants, denoised, held, inputs.first);
     size_t wrong = 0;
     size_t sky_wrong = 0;
     size_t alpha_wrong = 0;
     size_t noisy_wrong = 0;
+    size_t sky_in = 0;
     const auto off = [](double got, double wanted) { return !(std::abs(got - wanted) <= 1e-5 * std::max(1.0, std::abs(wanted))); };
     for (size_t index = 0; index < inputs.Texels(); ++index) {
       const bool sky = !(view.positions[index][3] > 0.f);
       const Float4& first = denoised[0][index];
       const Float4& second = denoised[1][index];
+      // The sample's values of a ray that met nothing.
+      if (sky && (place == TRACE || place == REFLECT)) sky_in += (packed.open[index] != 255) ? 1 : 0;
+      if (sky && (place == BOUNCE || place == REFLECT)) sky_in += (packed.light[index] != Half4{0, 0, 0, 0x7BFF}) ? 1 : 0;
       if (place == TRACE) {
         if (sky) {
           sky_wrong += (shown[0][index][0] != 1.f || shown[1][index][0] != 1.f) ? 1 : 0;
@@ -1272,6 +1278,7 @@ void TestFinish(Suite& suite) {
     Row(wrong == 0, "finish", "%s: %zu values off", PLACES[place], wrong);
     Row(noisy_wrong == 0, "finish not finite", "%s: %zu values are not the noisy pixel's", PLACES[place], noisy_wrong);
     Row(sky_wrong == 0, "finish sky", "%s: %zu sky texels wrong", PLACES[place], sky_wrong);
+    Row(sky_in == 0, "sky signals", "%s: %zu sky texels hold more than a ray that met nothing", PLACES[place], sky_in);
     Row(alpha_wrong == 0, "finish alpha", "%s: %zu alphas not kept", PLACES[place], alpha_wrong);
   }
 }
@@ -1377,7 +1384,7 @@ void TestCheck(Suite& suite) {
           picture.output[part].resize(count);
         }
         for (size_t index = 0; index < count; ++index) {
-          picture.depth[index] = (uniform(random) < 0.2f) ? 65504.f : (uniform(random) * 60000.f);
+          picture.depth[index] = ((frame == 1) ? -1.f : 1.f) * ((uniform(random) < 0.2f) ? 65504.f : (uniform(random) * 60000.f));  // 1: a view along -z
           const bool left_out = uniform(random) < 0.5f;
           picture.normals[index] = {0.5f, 0.5f, 0.3f, left_out ? (1.f / 3.f) : 0.f};
           for (size_t part = 0; part < 2; ++part) {
@@ -1386,7 +1393,7 @@ void TestCheck(Suite& suite) {
             if (uniform(random) < 0.1f) picture.output[part][index][index % 3] = (index % 2 == 0) ? NOT_A_NUMBER : ENDLESS;
           }
           if (place == TRACE) picture.input[0][index][0] = (uniform(random) < 0.5f) ? 65504.f : (uniform(random) * 900.f);
-          if (picture.depth[index] > RRG_LARGEST_DEPTH) continue;
+          if (std::abs(picture.depth[index]) > RRG_LARGEST_DEPTH) continue;
           const size_t tile = ((index / size[0]) / tile_height) * RRG_TILES_X + ((index % size[0]) / tile_width);
           for (size_t part = 0; part < 2; ++part) {
             if (part == 1 && place == BOUNCE) continue;
@@ -1615,7 +1622,13 @@ const std::vector<Mutant> MUTANTS = {
     {"finish not finite", "finish", "rt_rrg_finish.hlsl", {TRACE, BOUNCE}, "all(isfinite(denoised)) ? HeldLight(denoised) : noisy", "HeldLight(denoised)"},
     {"finish sky", "finish", "rt_rrg_finish.hlsl", {TRACE}, "    visibility[id.xy] = 1.f;\n", ""},
     {"finish sky", "finish", "rt_rrg_finish.hlsl", {BOUNCE}, "if (!(camera_distance > 0.f)) return;", ""},
+    {"finish sky", "finish", "rt_rrg_finish.hlsl", {TRACE}, "return abs(packed_depth[pixel]) < RRG_FAR;", "return packed_depth[pixel] < RRG_FAR;"},
+    {"finish sky", "finish", "rt_rrg_finish.hlsl", {REFLECT}, "if (abs(packed_depth[id.xy]) >= RRG_FAR) {", "if (packed_depth[id.xy] >= RRG_FAR) {"},
+    {"finish sky", "finish", "rt_rrg_finish.hlsl", {TORCHES}, "if (abs(packed_depth[id.xy]) >= RRG_FAR) return;", "if (packed_depth[id.xy] >= RRG_FAR) return;"},
+    {"sky signals", "finish", "rt_rrg_pack.hlsl", {TRACE}, "    packed_ambient[id.xy] = 1.f;", "    packed_ambient[id.xy] = 0.f;"},
+    {"sky signals", "finish", "rt_rrg_pack.hlsl", {BOUNCE}, "    packed_light[id.xy] = float4(0.f, 0.f, 0.f, RRG_FAR);", "    packed_light[id.xy] = 0.f;"},
     // The check.
+    {"check", "check", "rt_rrg_check.hlsl", {}, "abs(packed_depth[pixel]) > RRG_LARGEST_DEPTH", "packed_depth[pixel] > RRG_LARGEST_DEPTH"},
     {"check", "check", "rt_rrg_check.hlsl", {}, "(rrg.size + uint2(RRG_TILES_X, RRG_TILES_Y) - 1u)", "rrg.size"},
     {"check", "check", "rt_rrg_check.hlsl", {}, "if ((rrg.flags & RRG_CHECK_FIRST) == 0u) total = tiles[slot];", "total = tiles[slot];"},
     {"check", "check", "rt_rrg_check.hlsl", {}, "if ((rrg.flags & RRG_CHECK_FIRST) == 0u) total = tiles[slot];", ""},

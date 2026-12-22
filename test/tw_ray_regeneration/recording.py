@@ -21,7 +21,7 @@ TILES = (36, 64)
 TEXELS = {2: (np.float32, 4), 10: (np.float16, 4), 61: (np.uint8, 1)}
 
 
-def chunks(path, wanted):
+def chunks(path, wanted, instead=None):
     found = {}
     with open(path, 'rb') as file:
         file.seek(struct.calcsize('<IIIIQII64s'))
@@ -37,6 +37,8 @@ def chunks(path, wanted):
                 found[name] = np.frombuffer(file.read(shape[4] * shape[6]), kind).reshape(shape[6], -1, channels)
             file.seek(start + size)
     if set(found) != set(wanted):
+        if instead:  # a request that shares the trace's textures holds none of them
+            return chunks(instead, wanted)
         sys.exit('%s holds %s of %s' % (path, sorted(found), sorted(wanted)))
     return found
 
@@ -66,7 +68,7 @@ def main():
         for folder in sys.argv[2:]:
             request = sorted(glob.glob(os.path.join(folder, 'request_*_2_reflections.bin')))[0]
             output = lambda place: sorted(glob.glob(os.path.join(folder, 'output_*_%s.bin' % place)))[0]
-            guides = chunks(request, ('positions', 'roughness'))
+            guides = chunks(request, ('positions', 'roughness'), request.replace('_2_reflections.bin', '_0_trace.bin'))
             surface = guides['positions'][..., 3] > 0
             smooth = surface & (guides['roughness'][..., 0] <= .75 * 255)
             height, width = surface.shape

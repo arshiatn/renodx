@@ -788,8 +788,9 @@ struct RrgRequest {
   std::array<float, 2> jitter = {};  // render pixels, x right, y down: what the depth was drawn with and view_projection does not hold
   RrgJitter jitter_mode = RrgJitter::SAMPLE;
   // ReShade.ini RayRegenerationView=1: AMD gets a view that looks along -z (its projection, depth and depth change with it),
-  // as its sample's does; 0: along +z, the game's own and the guide's (denoising.md 5.2.1 "Assuming camera looks along the +Z
-  // axis").
+  // as its sample's does (gbufferps.hlsl: the depth change is (-Prev.w) - (-Cur.w)); 0: along +z, the game's own and the guide's
+  // (denoising.md 5.2.1 "Assuming camera looks along the +Z axis": prev.w - cur.w). Expected, never
+  // seen (no AMD card): the wrong one shows in reflections while the camera moves, not with a still one or in the self-check.
   bool view_down_z = false;
   std::array<float, 3> toward_sun = {};  // unit length
   std::array<float, 3> sun_light = {1.f, 1.f, 1.f};
