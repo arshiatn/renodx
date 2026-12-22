@@ -378,8 +378,8 @@ void main(
     float x_mid = 0.36f / (0.82f + sqrt(0.6724f + 0.72f * inv_w));
     float slope = 1.f + (x_mid * inv_w) / (1.f + x_mid * inv_w) - x_mid / (1.f + x_mid);
     float handoff_y = 0.18f * pow(max(exposure * y / x_mid, 0.f), slope);
-    // PsychoV35: the game's own curve below mid grey (its shadows at every burn), above it the larger of the two: never
-    // darker than SDR, the highlights as open as the power (test/tw_psychov35 part 8). Y <= 0 stays black.
+    // PsychoV35: the game's own curve below mid grey (its shadows at every burn), above it the larger of the two: never under
+    // the game's curve, never under the power (test/tw_psychov35 part 8b). Y <= 0 stays black.
     const float stock_x = max(exposure * y, 0.f);
     const float stock_y = stock_x * (1.f + stock_x * inv_w) / (1.f + stock_x);
     if (HDR >= 3.5f) {
