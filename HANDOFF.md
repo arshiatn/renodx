@@ -1562,6 +1562,7 @@
 - [x] 12-22 20:1x: R-1542: The full game code test passed against the plug-in that flies tomorrow: 1,420 checks, 0 failures. Owner: coord.
 - [x] 12-22 20:2x: R-1865: Reader b: the helper side is right, merge with the module off. The light lost in a fast pan is most likely the test's fault: it moved the camera's matrix but not the eye the shaders read. 12 rows with the eye right will show it. Owner: coord.
 - [x] 12-22 20:3x: R-1865: Both readers: merge with the module off. The pan's lost light is explained: NVIDIA's library only estimates where the eye was last frame; the 2026 paper's form uses the true one and cures it in the model (-1.6 to -0.04 %). Both run once the test's pan is mended. Owner: coord.
+- [x] 12-22 20:3x: R-1542: Processor speed tests alone on the PC: Battle Step First, particles ahead and formation sorting hold every limit. Load Soldiers Ahead is 11 to 18 % faster, its limit was 20 %: it stays off by default and the ride measures it.; R-203: Its cost alone: 0.009 ms a frame. Merges with step 17, on by default.; R-1959: Its cost alone at 4K: 0.02 to 0.06 ms. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
