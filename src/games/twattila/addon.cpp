@@ -10,6 +10,11 @@
 // Threaded Draw Recording, Parallel Instance Fill and Fill With Draw Recording (draw_recording.hpp, instance_fill.hpp) are
 // built into this add-on; the other TW add-ons share those headers without them.
 #define TWATTILA_DRAW_RECORDING 1
+#if defined(_WIN64)
+// The traced global illumination's official form (R-2385): Attila 64 alone; the other Total War add-ons and 32-bit Attila share the
+// headers without it.
+#define RENODX_TW_TRACED_GI_FORM
+#endif
 
 #include <algorithm>
 #include <array>
@@ -283,6 +288,12 @@ void BuildRuntimeData() {
       UpgradeRTVReplaceShader(0x6E20B0EF),  // t10 constant tone mapper
       __ALL_CUSTOM_SHADERS,
   };
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // The tone mappers of the light buffer's twin: its light at least 0 and its alpha 1, as R11G11B10F reads (the same picture there).
+  custom_shaders[0x8BF6B657].code = __light_twin_tone_mapper_t00;
+  custom_shaders[0x95398068].code = __light_twin_tone_mapper_t09;
+  custom_shaders[0x6E20B0EF].code = __light_twin_tone_mapper_t10;
+#endif
   // The point lights with the game's point light shadows (pointlight08-39): the game's bytes but at a traced draw.
   twattila::rt_scene::TakePointShadowLightCodes(&custom_shaders);
   // The reflections' draws (ssr00, ssr01; ssr02-05 their Shader Model 4 / 4.1 builds): the ray-traced reflections, else the
@@ -2136,6 +2147,10 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   // FSR's view-space unit (Shared::metres_per_unit), as Warhammer III's: a campaign unit is 1 / campaign_metre metres.
   twattila::dlaa_bridge::bridge.metres_per_unit = 1.f / twattila::rt_scene::RangeScale();
   twattila::light_bounce::Update(swapchain, twattila::lighting_settings::LightBounceSliders(shader_injection));
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // Our AO on the game's ambient in RTXPT's multi-bounce form with no bounce traced (Global Illumination Off alone).
+  twattila::rt_scene::multi_bounce_ao = shader_injection.light_bounce_strength == 0.f;
+#endif
   twattila::particle_layer::Update(swapchain);
   // Before any setting is read this frame: DLSS never starts on another vendor's GPU, a saved DLSS or a preset's is XeSS
   // on Intel's, else FSR.
@@ -2641,6 +2656,20 @@ void ConfigureAddon() {
       .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
       .usage_include = reshade::api::resource_usage::render_target,
   });
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // The light buffer's RGBA16F twin the Light Bounce writes (light_bounce.hpp SwitchTwin, the one place that turns a clone of
+  // this rule on: for the main view's sun draws' target alone).
+  renodx::mods::swapchain::resource_upgrade_infos.push_back({
+      .old_format = reshade::api::format::r11g11b10_float,
+      .new_format = reshade::api::format::r16g16b16a16_float,
+      .ignore_size = false,
+      .use_resource_view_cloning = true,
+      .use_resource_view_hot_swap = true,
+      .aspect_ratio = renodx::mods::swapchain::SwapChainUpgradeTarget::BACK_BUFFER,
+      .usage_set = static_cast<uint32_t>(reshade::api::resource_usage::unordered_access),
+      .usage_include = reshade::api::resource_usage::render_target,
+  });
+#endif
 
   // Appended Settings (Graphics (Experimental))
   building_detail.tweaks = {
@@ -4490,6 +4519,9 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::init_swapchain>(OnInitSwapchain);
   reshade::register_event<reshade::addon_event::init_device>(OnInitDevice);
   reshade::register_event<reshade::addon_event::present>(OnPresent);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  twattila::light_bounce::InstallRunEnds();  // before swapchain::Use: its resource upgrade makes the game's copies itself
+#endif
   if constexpr (ATTILA64) {
     // Before swapchain::Use's resource upgrade registers its copy_resource: the clone is on when it copies.
     reshade::register_event<reshade::addon_event::copy_resource>(OnCopyPresentPicture);
@@ -4648,6 +4680,9 @@ bool AttachAddon() {
     host.flushes_unit_captures = twattila::graphics_hooks::PacksHooked;
   }
   host.scene_release = true;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  host.light_copy = __rt_light_copy;  // the light buffer's twin for the reflections' hits
+#endif
   // aa_rr_guides' roughness: the traced lobe's linear roughness (R-2033).
   host.lobe_roughness_guide = true;
   // Giza's pyramid in the packs: the campaign map's model (settlements\wonders\pyramide_wonder) 6.22 units tall and 7.91
@@ -4698,6 +4733,9 @@ bool AttachAddon() {
     renodx::utils::command_action::Register(
         twattila::water_effects::OnWaterDraw, {.shader_hash = water.hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  twattila::light_bounce::internal::material_id_of = twattila::material_id::View;
+#endif
   twattila::light_bounce::Install(LIGHT_BOUNCE_DRAWS);
   twattila::screen_space_shadows::SetExtraOcclusion(&twattila::rt_scene::Occlusion);
   twattila::screen_space_shadows::SetSmokeOcclusion(&twattila::smoke_map::Occlusion);

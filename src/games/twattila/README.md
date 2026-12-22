@@ -20,6 +20,15 @@
 - New: **Fewer Draw List Writes** and **Faster Billboard Count**, both on: a little less CPU time in battles, same
   results. Measured in test programs only so far. Each needs Faster Game CPU Code and a restart.
 
+## Dev, ambient light (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+
+- Changed: **Ray-Traced Light Bounce Range** is 1000 m, NVIDIA's value, and goes up to it (50 m before). A preset saved at
+  the old 50 m takes the new one once.
+- Changed: the traced light bounce now lights skin, leaves and grass with all of its light, as in NVIDIA's form. Before, they got
+  0.6 or 0.8 of it, so they can look brighter.
+- Changed: with Global Illumination off, our ambient occlusion darkens bright surfaces less than dark ones, as light that
+  bounces in a corner does.
+
 ## Dev, Ray Reconstruction on ropes and nets (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
 
 - Fixed: **Ray Reconstruction** was told the ground behind ropes and nets, with their own depth. It now gets their own

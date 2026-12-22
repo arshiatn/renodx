@@ -46,6 +46,9 @@
 #include "./frame_history.hpp"
 #include "./frame_trace.hpp"
 #include "./light_bounce.hpp"
+#if defined(RENODX_TW_TRACED_GI_FORM)
+#include "./material_id.hpp"
+#endif
 #include "./object_motion.hpp"
 #include "./reflex.hpp"
 #include "./smaa/AreaTex.h"
@@ -624,6 +627,9 @@ inline TaaCameras CamerasFromEye(const Camera& camera, const Camera& previous) {
 // An upload into `buffer` (`data`: at least CAMERA_BYTES): the main view's camera noted and jittered; true: `data`
 // changed.
 inline bool JitterCamera(ID3D11Buffer* buffer, std::byte* data) {
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  light_bounce::CameraUploaded(buffer);
+#endif
   std::array<float, CAMERA_BYTES / 4> c;
   std::memcpy(c.data(), data, CAMERA_BYTES);
   const auto reg = [&](size_t index, size_t component) -> float& { return c[index * 4 + component]; };
@@ -1241,6 +1247,12 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     if (!temporal) return {};
     runtime.main_camera = camera.Get();
     runtime.scene_depth = texture;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+    // The Light Bounce composite's lighting models (this callback runs before the Light Bounce's own on the draw).
+    if (light_bounce::internal::composite_form.load(std::memory_order_relaxed) == light_bounce::internal::FORM_COMPOSITE) {
+      material_id::Write(native, runtime.objects.device.Get(), runtime.guides_gbuffer[3].Get(), {runtime.render_width, runtime.render_height});
+    }
+#endif
     // Ray Reconstruction's and the paths' guides from the kept channels, once a frame.
     auto& objects = runtime.objects;
     auto& bridge = dlaa_bridge::bridge;
@@ -2721,6 +2733,9 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   frame_trace::OnPresent(runtime.render_width != 0 && runtime.render_width < runtime.display_width,
                          runtime.view_3d_frame == runtime.frame);
   ++runtime.frame;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  material_id::Update();
+#endif
   frame_history::tonemapped.store(false, std::memory_order_relaxed);
   camera_cut::frame_cut.store(false, std::memory_order_relaxed);
   camera_cut::move_limit.store(camera_cut::MOVE_LIMIT / dlaa_bridge::bridge.metres_per_unit, std::memory_order_relaxed);
@@ -3213,6 +3228,9 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   frame_generation::OnDestroyDevice(native);
   reflex::OnDestroyDevice(native);
   view_share::OnDestroyDevice(native);
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  material_id::OnDestroyDevice(native);
+#endif
   const std::unique_lock lock(internal::runtime.mutex);
   if (internal::runtime.objects.device.Get() != native) return;
   internal::runtime.objects = {};
