@@ -803,7 +803,7 @@ static_assert([] {
 // fetched: the third soldier on, his object and his last draw's record; the second on, his body and his model's record;
 // the next one, what that record points to. Prefetching along a chain of pointers in steps is the method of Chen,
 // Ailamaki, Gibbons and Mowry, "Improving Hash Join Performance through Prefetching" (ICDE 2004); the distances are ours
-// (1, 2, 3 against 2, 4, 6, measured).
+// (1, 2, 3; 2, 4, 6 was no faster in draw_walk_bench).
 // It writes nothing, and it reads:
 //   the list, only below the end of this piece;
 //   the object pointers and last draw records of the soldiers the list names, as the game does for the same soldiers a

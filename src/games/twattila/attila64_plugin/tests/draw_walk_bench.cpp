@@ -148,12 +148,13 @@ int Report(bool net) {
   bool equal = true;
   for (Arm& arm : arms) {
     std::ranges::sort(arm.samples);
-    equal = equal && arm.sums == arms[0].sums;
+    // The arm that jumps over the block leaves the copy as it was: its sum is another.
+    equal = equal && (arm.sums == arms[0].sums || (net && &arm == &arms.back()));
   }
   const auto at = [](const Arm& arm, double part) {
     return arm.samples[static_cast<size_t>(part * static_cast<double>(arm.samples.size() - 1))];
   };
-  // The arm that jumps over the block: everything but the block.
+  // What is not the block's time.
   const double around = net ? at(arms.back(), 0.5) : 0;
   for (const Arm& arm : arms) {
     const double median = at(arm, 0.5);
