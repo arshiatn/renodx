@@ -281,8 +281,8 @@ struct Bridge {
   bool nrd_reflections = false;
   uint32_t upscaler = UPSCALER_DLSS;
   uint32_t fg_backend = FG_BACKEND_DLSS;
-  // The game's view-space unit in metres (Shared::metres_per_unit, written at the session's start and with every
-  // request): a game in centimetres sets 0.01 as it installs, WH3 its campaign map's at each present.
+  // The unit of every length the helper gets, in metres (Shared::metres_per_unit, written at the session's start and with
+  // every request): 1, but on Attila's and Warhammer III's campaign maps (set at each present).
   std::atomic<float> metres_per_unit = 1.f;
   HANDLE mapping = nullptr;
   HANDLE request = nullptr;

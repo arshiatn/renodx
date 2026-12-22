@@ -11530,7 +11530,7 @@ class RtScene12 {
     device_->CreateUnorderedAccessView(resource, nullptr, &view, Descriptor(descriptor));
   }
 
-  // The world's units a metre: 1, on the campaign its scale (version 33's metres_per_unit).
+  // The rays' units a metre: 1, on the campaign its scale (version 33's metres_per_unit, the block's one unit of length).
   static float UnitsPerMetre(const dlaa_bridge::Shared& shared, uint32_t version) {
     return (version >= 33 && shared.metres_per_unit > 0.f) ? 1.f / shared.metres_per_unit : 1.f;
   }

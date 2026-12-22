@@ -813,10 +813,15 @@ struct Shared {
   // The addon's (v32; 0: none): Path-Traced Torch Light's two helper-written DI textures (RT_DI_LIGHTS' rules: the light
   // SSAO dims and the light it does not), for the addon's composite.
   uint64_t rt_di_light[2] = {};
-  // The addon's (v33, at the start and with every request; older addons: none, 1): the game's view-space unit in
-  // metres, FSR's viewSpaceToMetersFactor (src: FSR SDK 2.4.0 ffx_upscale.h:110, ffx_framegeneration.h:241, "The scale
-  // factor to convert view space units to meters"): 1 for the games in metres, 0.01 for Unreal's and R.U.S.E.'s
-  // centimetres, WH3's campaign map 1 / its metre.
+  // The addon's (v33, at the start and with every request; older addons: none, 1): this block's one unit of length in
+  // metres. Every length here is in that unit: the upscalers', Ray Reconstruction's and frame generation's cameras with
+  // their near and far, the rays' camera (its clip w too), positions, reaches (rt_core.hpp RangeScale; not yet the grass,
+  // units and sway ranges, metres on a campaign map too) and hit distances. FSR takes it as
+  // viewSpaceToMetersFactor (src: FSR SDK 2.4.0 ffx_upscale.h:110, ffx_framegeneration.h:241, "The scale factor to
+  // convert view space units to meters"), the rays for NRD's hit distance constant (rt_d3d12.hpp UnitsPerMetre) [NV:
+  // NRD-Sample NRDSample.cpp:2017 near plane, :3759 hit distances: one meterToUnitsMultiplier for both]. A host whose ray
+  // scene is in metres (Unreal's and R.U.S.E.'s centimetres) sends its other cameras in metres too and leaves this 1: 0.01
+  // there made NRD's 3 m 300 (R-2668). A campaign map: 1 / its metre. test/tw_rays_unit has every host's.
   float metres_per_unit = 1.f;
   // The addon's (in v33's padding; an older v33 addon leaves it 0: none): RT_REFLECTION_* in a reflections request.
   uint32_t rt_reflection_flags = 0;
