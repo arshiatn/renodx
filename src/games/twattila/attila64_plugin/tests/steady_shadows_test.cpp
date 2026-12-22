@@ -320,7 +320,13 @@ View MakeView(size_t level, float size_scale, uint32_t kind = 0) {
   return view;
 }
 
-void Frame(View* view) { reinterpret_cast<FrameFn>(FRAME_FUNCTION)(view->bytes.data()); }
+// The scene's sun view, when the frame's view is another one (the smoke's).
+View* sun_view_of_scene = nullptr;
+void Frame(View* view) {
+  View* const sun_view = ((sun_view_of_scene != nullptr) ? sun_view_of_scene : view);
+  At<void*>(scene.data(), steady_shadows::SCENE_SUN_VIEW) = sun_view->bytes.data();
+  reinterpret_cast<FrameFn>(FRAME_FUNCTION)(view->bytes.data());
+}
 
 void MakeGame() {
   WriteJump(RANGE_FUNCTION, reinterpret_cast<void*>(&FakeRange));
@@ -636,6 +642,14 @@ void TestGame(const std::array<uint8_t*, 2>& sites) {
   Expect(Same(Record(recorded, 2), game[2]), "T6: without the code check the view is the game's to the byte");
   steady_shadows::state.on = true;
   Expect(Same(Record(recorded, 2, 1), game_campaign), "the campaign map's view is the game's to the byte");
+  // The smoke's view beside the sun's: kind 0 on every map, so the scene's sun view decides.
+  for (const uint32_t sun_kind : {0u, 1u}) {
+    View sun = MakeView(2, 1.f, sun_kind);
+    sun_view_of_scene = &sun;
+    Expect(Same(Record(recorded, 2), game[2]) == (sun_kind == 1),
+           "a view without a mark: the game's to the byte where the scene's sun view is the campaign's, else steady");
+    sun_view_of_scene = nullptr;
+  }
 
   // On: the form, at every level and size, on every recorded camera; whole texels in the shader's floats.
   bool steady = true;
@@ -748,7 +762,7 @@ struct DllCase {
   bool automatic = true;      // the block says that Automatic made them bigger
   bool steady = true;
 };
-constexpr std::array<DllCase, 14> DLL_CASES = {{
+constexpr std::array<DllCase, 15> DLL_CASES = {{
     {.name = L"first-start"},
     {.name = L"first-start-rays", .rays = true, .size = 2048.f, .automatic = false},
     {.name = L"no-addon", .addon_file = false, .size = 2048.f, .automatic = false},
@@ -763,6 +777,7 @@ constexpr std::array<DllCase, 14> DLL_CASES = {{
     {.name = L"code", .changed_byte = 0x30e8000, .size = 2048.f, .automatic = false, .steady = false},
     {.name = L"site", .changed_byte = 0x30e65e1, .size = 2048.f, .automatic = false, .steady = false},
     {.name = L"code-late", .changed_late = 0x30e8000, .steady = false},
+    {.name = L"loader-refresh", .changed_byte = 0x30e5340},
 }};
 
 int TestDll(const wchar_t* dll_path, std::wstring_view variant) {
@@ -800,12 +815,28 @@ int TestDll(const wchar_t* dll_path, std::wstring_view variant) {
   const int result = plugin.init(&api);
   DeleteFileW(ini.c_str());
   DeleteFileW(addon.c_str());
-  const bool row_in = !test.row_off && test.changed_byte != 0x30e65e1;
+  const bool row_in = !test.row_off && test.changed_byte != 0x30e65e1 && test.changed_byte != 0x30e8000;
   Expect(result == 0 && ((plugin.block->rows_applied & RowBit(ROW_STEADY_SHADOWS)) != 0) == row_in
+             && ((plugin.block->rows_refused & RowBit(ROW_STEADY_SHADOWS)) != 0) == !row_in
              && (plugin.block->rows_applied & RowBit(ROW_SHADOW_MAP)) != 0,
-         "DLL: both hooks go in, or neither");
-  const float size = *reinterpret_cast<const float*>(uintptr_t{SITES[LABEL_SHADOW_SIZE_MAX].address});
-  Expect(size == test.size && ((plugin.block->notices.load() & NOTICE_STEADY_MAP_SIZE) != 0) == test.automatic, "DLL: the maps' size at this start");
+         "DLL: the row is in, or refused");
+  for (const SiteLabel label : {LABEL_STEADY_SPLITS, LABEL_STEADY_LIGHT_CAMERA}) {
+    const Site& site = SITES[label];
+    std::array<uint8_t, 5> game_bytes = {};
+    std::copy_n(site.window.data() + SITE_MARGIN, game_bytes.size(), game_bytes.data());
+    if (test.changed_byte == site.address + 1) game_bytes[1] ^= 1;
+    const auto* const bytes = reinterpret_cast<const uint8_t*>(uintptr_t{site.address});
+    Expect(row_in ? *bytes == 0xe9 : std::equal(game_bytes.begin(), game_bytes.end(), bytes),
+           "DLL: both hooks go in, or both sites stay the game's");
+  }
+  // Medium's game size is half of the others'; Automatic's is the same at every level.
+  for (const auto& [label, size] : {std::pair{LABEL_SHADOW_SIZE_MAX, test.size}, std::pair{LABEL_SHADOW_SIZE_HIGH, test.size},
+                                    std::pair{LABEL_SHADOW_SIZE_MEDIUM, (test.automatic ? test.size : test.size * .5f)}}) {
+    const auto* const sizes = reinterpret_cast<const float*>(uintptr_t{SITES[label].address});
+    Expect(sizes[0] == size && sizes[1] == size, "DLL: the maps' size at this start, at each level");
+  }
+  Expect(((plugin.block->notices.load() & NOTICE_STEADY_MAP_SIZE) != 0) == test.automatic,
+         "DLL: the block says whether Automatic wrote it");
   if (test.changed_late != 0) *reinterpret_cast<uint8_t*>(uintptr_t{test.changed_late}) ^= 1;
   plugin.game_started(&api);
   for (const uint32_t changed : {test.changed_byte, test.changed_late}) {
@@ -814,6 +845,8 @@ int TestDll(const wchar_t* dll_path, std::wstring_view variant) {
   Expect(Logged("renodx_attila64: steady shadow maps: ready") == test.steady
              && Logged("steady shadow maps: game code differs (0x30e7b52+0x10b2)") == (test.changed_byte == 0x30e8000 || test.changed_late == 0x30e8000),
          "DLL: the row's line at the game's start");
+  Expect(((plugin.block->rows_changed.load() & RowBit(ROW_STEADY_SHADOWS)) != 0) == (test.changed_late != 0),
+         "DLL: code changed after the init takes the row out of the add-on's offer");
   MakeGame();
   const RecordedCamera& recorded = RECORDED_CAMERAS[3];
   const Walk walk = MakeWalk(recorded);

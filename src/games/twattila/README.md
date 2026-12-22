@@ -13,8 +13,9 @@ The 64-bit version requires ReShade 6.9.0 or newer with add-on support (older Re
 
 - New, on: **Steady Shadow Maps**: shadow edges no longer crawl while the camera moves (the form of NVIDIA's Donut). For
   battles without ray-traced shadows. Distant shadows get softer; a bigger Shadow Map Size makes up for it.
-- Changed: **Shadow Map Size** has a new default, **Automatic**: 4096 with Steady Shadow Maps, else the game's 2048. A
-  saved 4096 or 8192 stays; a saved 2048 was the old default and becomes Automatic: pick 2048 (Game's) again to keep it.
+- Changed: **Shadow Map Size** has a new default, **Automatic**: 4096 with Steady Shadow Maps (at every Shadows level),
+  else the game's 2048. A saved 4096 or 8192 stays; a saved 2048 was the old default and becomes Automatic: pick
+  2048 (Game's) again to keep it.
 
 ## Dev, bounce light's check (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
 

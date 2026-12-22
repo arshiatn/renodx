@@ -1245,7 +1245,7 @@ inline void PublishScales(const std::array<float, internal::plugin::SCALE_COUNT>
       (notices & ~internal::notices_logged) != 0) {
     internal::notices_logged = notices;
     renodx::utils::log::i(std::format(
-        "[Total War] 64-bit Attila: engine plugin notices {:#x} (rest pack: {}, model table full: {}, Automatic shadow map x 2: {})", notices,
+        "[Total War] 64-bit Attila: engine plugin notices {:#x} (rest pack: {}, model table full: {}), Automatic shadow map 4096: {}", notices,
         ((notices & plugin::NOTICE_REST_PACK) != 0 ? "yes" : "no"),
         ((notices & plugin::NOTICE_MODEL_TABLE_FULL) != 0 ? "yes" : "no"),
         ((notices & plugin::NOTICE_STEADY_MAP_SIZE) != 0 ? "yes" : "no")));

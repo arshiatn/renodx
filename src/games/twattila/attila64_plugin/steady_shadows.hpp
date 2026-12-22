@@ -33,14 +33,16 @@
 // - The axes across the sun come from the sun alone, and the box's middle is rounded to whole texels along each. The
 //   tiles of the game's Medium level are half as wide as they are high, so each axis has its own texel (Donut's size of a
 //   map and of a texel are pairs too). No warp.
-// [OURS] What stays the game's own, because its shaders and its casters are made for it: a map starts where the game
-// starts to blend into it (its filter reads both maps there; Donut's reads the first map whose box holds the place), and
-// along the sun the box keeps the game's reach towards the sun (Donut's lightSpaceZUp, the caller's number).
+// - The game's shaders pick a map by the distance and blend two of them (Donut's read the first map whose box holds the
+//   place), so a map starts where the game starts to blend into it: NVIDIA's Falcor 4.4 widens its splits by the blend
+//   zone for the same reason (CSM.cpp:552-555). The zone's size stays the game's number.
+// - Along the sun the box keeps the game's reach towards the sun: Donut's lightSpaceZUp, the caller's number (NVIDIA,
+//   "Cascaded Shadow Maps", 2007, Shadow-map generation: the near side goes far enough to hold the occluders).
 //
 // Two entry hooks: the splits' ends, and the light's camera of one map. The game culls its casters with that camera,
 // draws them with it and hands it to every shader that reads the map, so all three move together. Its own function still
-// makes the camera, from our box, and the rows that must be exact to the bit are written after it. The campaign map and a
-// camera without a plain perspective keep the game's form.
+// makes the camera, from our box, and the rows that must be exact to the bit are written after it. The campaign map (its
+// smoke's maps too) and a camera without a plain perspective keep the game's form.
 namespace twattila::attila64_plugin::steady_shadows {
 
 inline constexpr size_t MAP_LIMIT = 4;
@@ -121,10 +123,11 @@ using ProjectionFn = void(ATTILA64_GAME_CALL*)(float* projection, const uint8_t*
 
 inline constexpr size_t MAIN_CAMERA_SLOT = 0x58 / sizeof(void*);  // of the scene
 inline constexpr size_t PROJECTION_SLOT = 0x1e8 / sizeof(void*);  // of a camera
+inline constexpr size_t SCENE_SUN_VIEW = 0x4a0;                    // of the scene: null until the game makes it
 
 // The view that owns a sun shadow map's tiles (the sun's, and the smaller one that smoke is drawn into).
 inline constexpr size_t VIEW_SCENE = 0x78;
-inline constexpr size_t VIEW_MAP_KIND = 0xb4;  // 0 a battle, 1 the campaign map
+inline constexpr size_t VIEW_MAP_KIND = 0xb4;  // 0 a battle, 1 the campaign map: of the sun's view only
 inline constexpr size_t VIEW_LEVEL = 0xb8;     // 0 Medium, 1 High, 2 Max
 inline constexpr size_t VIEW_COUNT = 0xcc;
 inline constexpr size_t VIEW_COUNT_BEFORE = 0xd0;  // another number than the count: the splits are made again next frame
@@ -150,10 +153,11 @@ inline constexpr uint32_t LEVEL_COUNT = 3;
 
 // What the reasoning is about, as FNV-1a (64 bits): the splits function and the light camera's behind the hooks' bytes,
 // their one caller, and the widths' table (data). Without the square roots' calls, which the game code row writes, and
-// the 16 bytes on each side that the site generator keeps clear of hashed code.
+// the 16 bytes on each side that the site generator keeps clear of hashed code. The caller's first five bytes are left
+// out: the loader's shadow refresh puts its jump there.
 inline constexpr std::array<battle_step::CodeRange, 16> CODE_RANGES = {{
     {.address = 0x30e5135, .length = 0x1ff, .hash = 0x69958a9143f2b89d},
-    {.address = 0x30e5340, .length = 0x717, .hash = 0x714dc48f919b32fa},
+    {.address = 0x30e5345, .length = 0x712, .hash = 0x9091175a95cbf200},
     {.address = 0x30e5a7c, .length = 0x274, .hash = 0x3656d91f6fa11490},
     {.address = 0x30e5d15, .length = 0x4d, .hash = 0x4bf528d7ee082d96},
     {.address = 0x30e5d87, .length = 0x49, .hash = 0x837122a2ef172783},
@@ -181,10 +185,12 @@ struct State {
 static State state;
 
 // Whether `view` gets the steady form now: the row's code is the game's, the add-on asks for it, and the maps are a
-// battle's.
+// battle's. The scene's sun view says which: the smoke's view carries no mark of its own.
 [[nodiscard]] static bool Wanted(uint8_t* view, uint32_t core_wanted) noexcept {
+  if (!state.on || (core_wanted & CORE_STEADY_SHADOWS) == 0) return false;
+  auto* const sun_view = battle_step::At<uint8_t*>(battle_step::At<uint8_t*>(view, VIEW_SCENE), SCENE_SUN_VIEW);
   const uint32_t count = battle_step::At<uint32_t>(view, VIEW_COUNT);
-  return state.on && (core_wanted & CORE_STEADY_SHADOWS) != 0 && battle_step::At<uint32_t>(view, VIEW_MAP_KIND) == 0
+  return sun_view != nullptr && battle_step::At<uint32_t>(sun_view, VIEW_MAP_KIND) == 0
          && battle_step::At<uint32_t>(view, VIEW_LEVEL) < LEVEL_COUNT && count >= 2 && count <= MAP_LIMIT;
 }
 

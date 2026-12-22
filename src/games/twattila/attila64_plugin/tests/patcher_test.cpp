@@ -3805,7 +3805,7 @@ int wmain(int argc, wchar_t** argv) {
                && Logged("renodx_attila64: shadow map 8192: patched"),
            "shadow: ShadowMapSize=2 makes them four times the game's");
   }
-  // 0 is Automatic: the fake game has none of the code the steady shadow maps need, so it is the game's size too, as 3 is
+  // 0 is Automatic: the steady shadow maps row is out here (HELD_ROWS), so it is the game's size too, as 3 is
   // (steady_shadows_test has Automatic's other answers, on the game's own code).
   for (const auto& [folder, key_text] : {std::pair{L"shadow_0", L"0"}, std::pair{L"shadow_3", L"3"}}) {
     const auto [plugin, result] = shadow_case(folder, key_text, true);

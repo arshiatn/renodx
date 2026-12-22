@@ -1052,7 +1052,7 @@ int main(int argc, char** argv) {
       renodx::utils::settings::Setting values_status;
       const auto present = [&](bool loader_frame_cap) {
         tw::engine_tweaks::Update(L"empire.retail.dll", options, nullptr, &values_found, &values_status);
-        link::MirrorRestartValues(loader_frame_cap, 0, true);
+        link::MirrorRestartValues(loader_frame_cap, 0, false, true);
       };
       plugin::Block values_block;
       values_block.status.store(plugin::STATUS_READY);
@@ -1421,24 +1421,27 @@ int main(int argc, char** argv) {
       link::PublishScales(scales);
       CHECK(logged.size() == 2 && lines("engine plugin notices 0x3 (rest pack: yes, model table full: yes)") == 1);
       // Shadow Map Size: this start read 1 (4096). The row at 1: nothing written, not pending; at 2: written, one line,
-      // pending (the audio note's flag stays clear); a row value past 2 (a hand-edited ReShade.ini): clamped; back at 1.
+      // pending (the audio note's flag stays clear); a row value past 3 (a hand-edited ReShade.ini): clamped to 3, the
+      // game's 2048; back at 1. The steady shadow maps row is not offered here, and its key says so already.
       config["Attila64Plugin.Values|ShadowMapSize"] = "1";
+      config["Attila64Plugin.Values|SteadyShadowMaps"] = "0";
       logged.clear();
-      link::MirrorRestartValues(false, 1, true);
+      link::MirrorRestartValues(false, 1, false, true);
       CHECK(shadow_key() == "1" && logged.empty() && !link::ShadowMapSizePending());
-      link::MirrorRestartValues(false, 2, true);
+      link::MirrorRestartValues(false, 2, false, true);
       CHECK(shadow_key() == "2" && logged.size() == 1
             && lines("engine value ShadowMapSize: 0x2 at the next start (this start: 0x1)") == 1
             && link::ShadowMapSizePending() && !link::ValuesPending() && !link::SolFrameCapPending());
-      link::MirrorRestartValues(false, 7, true);
-      CHECK(shadow_key() == "2" && logged.size() == 1 && link::ShadowMapSizePending());
-      link::MirrorRestartValues(false, 1, true);
-      CHECK(shadow_key() == "1" && logged.size() == 2 && !link::ShadowMapSizePending());
+      link::MirrorRestartValues(false, 7, false, true);
+      CHECK(shadow_key() == "3" && logged.size() == 2 && link::ShadowMapSizePending());
+      link::MirrorRestartValues(false, 1, false, true);
+      CHECK(shadow_key() == "1" && logged.size() == 3 && !link::ShadowMapSizePending());
       // Its row not offered: the key left alone, no note.
       scale_block.rows_changed.store(plugin::RowBit(plugin::ROW_SHADOW_MAP));
-      link::MirrorRestartValues(false, 2, true);
-      CHECK(shadow_key() == "1" && logged.size() == 2 && !link::ShadowMapSizePending());
+      link::MirrorRestartValues(false, 2, false, true);
+      CHECK(shadow_key() == "1" && logged.size() == 3 && !link::ShadowMapSizePending());
       scale_block.rows_changed.store(0);
+      logged.resize(2);
       // Two Shadow Cascades Under Rays' key (S5e), the shadow map row offered: not wanted with the key absent: nothing
       // written; wanted: 1, one line; again: nothing; ended: 0 at once. Its row not offered: 0 whatever is asked.
       const auto cascades_key = [] {
@@ -1476,7 +1479,7 @@ int main(int argc, char** argv) {
       // The detach: the mirror's state reset, the scales kept (a hook reads them for the process).
       scales[0] = 2.f;
       link::PublishScales(scales);
-      link::MirrorRestartValues(false, 2, true);
+      link::MirrorRestartValues(false, 2, false, true);
       CHECK(link::ShadowMapSizePending());
       link::Uninstall();
       CHECK(!link::ShadowMapSizePending() && !link::internal::shadow_map_size_mirrored.has_value()
@@ -1489,27 +1492,48 @@ int main(int argc, char** argv) {
       config["Attila64Plugin.Values|ShadowMapSize"] = "5";
       link::internal::found.store(link::Found::READY);
       logged.clear();
-      link::MirrorRestartValues(false, 0, true);
+      link::MirrorRestartValues(false, 0, false, true);
       CHECK(shadow_key() == "0" && lines("engine value ShadowMapSize: 0x0 at the next start (this start: 0x0)") == 1
             && !link::ShadowMapSizePending());
-      link::MirrorRestartValues(false, 1, true);
+      link::MirrorRestartValues(false, 1, false, true);
       CHECK(shadow_key() == "1" && link::ShadowMapSizePending());
+      // Automatic (0) with steady maps: at a start with the game's sizes pending, at one the plugin made 4096 (its
+      // notice) not; and with the steady row taken out at the game's start (its code changed) never.
+      config["Attila64Plugin.Values|ShadowMapSize"] = "0";
+      for (const auto& [steady_out, made_bigger, pending] :
+           {std::tuple{false, false, true}, std::tuple{false, true, false}, std::tuple{true, false, false}}) {
+        config["Attila64Plugin.Values|SteadyShadowMaps"] = "0";
+        link::internal::shadow_map_size_mirrored.reset();
+        link::internal::shadow_map_size_at_start.reset();
+        link::internal::steady_shadow_maps_read = false;
+        scale_block.rows_applied |= plugin::RowBit(plugin::ROW_STEADY_SHADOWS);
+        scale_block.rows_changed.store(steady_out ? plugin::RowBit(plugin::ROW_STEADY_SHADOWS) : 0);
+        scale_block.notices.store(made_bigger ? plugin::NOTICE_STEADY_MAP_SIZE : 0);
+        link::MirrorRestartValues(false, 0, true, true);
+        CHECK(link::ShadowMapSizePending() == pending && shadow_key() == "0"
+              && config["Attila64Plugin.Values|SteadyShadowMaps"] == (steady_out ? "0" : "1"));
+      }
+      scale_block.rows_applied &= ~plugin::RowBit(plugin::ROW_STEADY_SHADOWS);
+      scale_block.rows_changed.store(0);
+      scale_block.notices.store(0);
+      config["Attila64Plugin.Values|SteadyShadowMaps"] = "0";
+      link::internal::steady_shadow_maps_read = false;
       // Hand-edited text read as the plugin reads it (ProfileInt): `0x2` and `+2` are this start's 2, written back as
-      // the row's 0 and pending.
+      // the row's 3 (the game's 2048) and pending.
       for (const char* text : {"0x2", "+2"}) {
         config["Attila64Plugin.Values|ShadowMapSize"] = text;
         link::internal::shadow_map_size_mirrored.reset();
         link::internal::shadow_map_size_at_start.reset();
         logged.clear();
-        link::MirrorRestartValues(false, 0, true);
-        CHECK(shadow_key() == "0" && logged.size() == 1
-              && lines("engine value ShadowMapSize: 0x0 at the next start (this start: 0x2)") == 1
+        link::MirrorRestartValues(false, 3, false, true);
+        CHECK(shadow_key() == "3" && logged.size() == 1
+              && lines("engine value ShadowMapSize: 0x3 at the next start (this start: 0x2)") == 1
               && link::ShadowMapSizePending());
       }
       // A start the plugin saw as not DX11 (a restart-only value with a key: NOT_DX11): nothing patched, so the row at
       // the key's 1 is pending; the same value APPLIED: not pending.
       link::internal::shadow_map_size_at_start = 1;
-      link::MirrorRestartValues(false, 1, true);
+      link::MirrorRestartValues(false, 1, false, true);
       CHECK(!link::ShadowMapSizePending());
       plugin::TweakSlot route_slot = {.name = "SOUND_DEFAULT_BUFFER_SIZE_IN_KB", .default_bits = 0x5da4,
                                       .written_bits = 0x5da4, .type = plugin::TWEAK_UINT, .verdict = plugin::VERDICT_OK,
@@ -1529,10 +1553,10 @@ int main(int argc, char** argv) {
       CHECK(cascades_key() == "0" && logged.size() == 1
             && lines("engine value ShadowCascades: 0x0 at the next start (this start: 0x0)") == 1);
       logged.clear();
-      link::MirrorRestartValues(false, 1, true);
+      link::MirrorRestartValues(false, 1, false, true);
       CHECK(link::ShadowMapSizePending() && logged.empty());
       route_slot.restart_state = plugin::RESTART_APPLIED;
-      link::MirrorRestartValues(false, 1, true);
+      link::MirrorRestartValues(false, 1, false, true);
       CHECK(!link::ShadowMapSizePending());
       // Faster Game CPU Code (its row offered; ShadowMapSize's key stays 1, the row's 1: no other line). This start read
       // the key absent (on), once: the row On writes nothing, not pending; Off writes 0 with one line, pending; a hand
@@ -1557,27 +1581,27 @@ int main(int argc, char** argv) {
       scale_block.rows_applied |= plugin::RowBit(plugin::ROW_GAME_CODE);
       scale_block.rows_tried |= plugin::RowBit(plugin::ROW_GAME_CODE);
       logged.clear();
-      link::MirrorRestartValues(false, 1, true);
+      link::MirrorRestartValues(false, 1, false, true);
       CHECK(code_key() == "absent" && logged.empty() && !link::GameCodePending()
             && link::internal::game_code_at_start == std::optional<bool>(true));
-      link::MirrorRestartValues(false, 1, false);
+      link::MirrorRestartValues(false, 1, false, false);
       CHECK(code_key() == "0" && logged.size() == 1
             && lines("engine value FasterGameCpuCode: 0x0 at the next start (this start: 0x1)") == 1
             && link::GameCodePending() && !link::ShadowMapSizePending() && !link::SolFrameCapPending());
       config[code_entry] = "1";
-      link::MirrorRestartValues(false, 1, false);
+      link::MirrorRestartValues(false, 1, false, false);
       CHECK(code_key() == "1" && logged.size() == 1 && link::GameCodePending());
-      link::MirrorRestartValues(false, 1, true);
+      link::MirrorRestartValues(false, 1, false, true);
       CHECK(code_key() == "1" && logged.size() == 2
             && lines("engine value FasterGameCpuCode: 0x1 at the next start (this start: 0x1)") == 1
             && !link::GameCodePending());
       scale_block.rows_changed.store(plugin::RowBit(plugin::ROW_GAME_CODE));
-      link::MirrorRestartValues(false, 1, false);
+      link::MirrorRestartValues(false, 1, false, false);
       CHECK(code_key() == "1" && logged.size() == 2 && !link::GameCodePending());
       scale_block.rows_changed.store(0);
       // The detach: mirrored and pending reset, this start's key kept (the next READY reads the file again, but not as
       // this start's): text the plugin reads as 0 is written again, against this start's On.
-      link::MirrorRestartValues(false, 1, false);
+      link::MirrorRestartValues(false, 1, false, false);
       CHECK(link::GameCodePending());
       link::Uninstall();
       CHECK(!link::GameCodePending() && !link::internal::game_code_read && !link::internal::game_code_mirrored.has_value()
@@ -1585,37 +1609,37 @@ int main(int argc, char** argv) {
       link::internal::found.store(link::Found::READY);
       config[code_entry] = "abc";
       logged.clear();
-      link::MirrorRestartValues(false, 1, true);
+      link::MirrorRestartValues(false, 1, false, true);
       CHECK(code_key() == "1" && lines("engine value FasterGameCpuCode: 0x1 at the next start (this start: 0x1)") == 1
             && !link::GameCodePending());
       // Read as the plugin reads it (GetPrivateProfileIntW): text 0 (off), written again; 0x1 and +1 on, written
       // again; empty as an absent key (on: nothing written); 16 digits fill the buffer: written again; a plain number
       // left as it is when the row matches it (0 / Off, 1 / On: no line, not pending).
       code_start("abc");
-      link::MirrorRestartValues(false, 1, true);
+      link::MirrorRestartValues(false, 1, false, true);
       CHECK(code_key() == "1" && lines("engine value FasterGameCpuCode: 0x1 at the next start (this start: 0x0)") == 1
             && link::GameCodePending());
       for (const char* text : {"0x1", "+1"}) {
         code_start(text);
-        link::MirrorRestartValues(false, 1, true);
+        link::MirrorRestartValues(false, 1, false, true);
         CHECK(code_key() == "1" && lines("engine value FasterGameCpuCode: 0x1 at the next start (this start: 0x1)") == 1
               && !link::GameCodePending());
       }
       code_start("");
-      link::MirrorRestartValues(false, 1, true);
+      link::MirrorRestartValues(false, 1, false, true);
       CHECK(code_key().empty() && logged.empty() && !link::GameCodePending());
       // (the row Off: the cut text would parse as a plain 0 and stay)
       code_start("0000000000000001");
-      link::MirrorRestartValues(false, 1, false);
+      link::MirrorRestartValues(false, 1, false, false);
       CHECK(code_key() == "0" && logged.size() == 1);
       code_start("0");
-      link::MirrorRestartValues(false, 1, false);
+      link::MirrorRestartValues(false, 1, false, false);
       CHECK(code_key() == "0" && logged.empty() && !link::GameCodePending());
-      link::MirrorRestartValues(false, 1, true);
+      link::MirrorRestartValues(false, 1, false, true);
       CHECK(code_key() == "1" && lines("engine value FasterGameCpuCode: 0x1 at the next start (this start: 0x0)") == 1
             && link::GameCodePending());
       code_start("1");
-      link::MirrorRestartValues(false, 1, true);
+      link::MirrorRestartValues(false, 1, false, true);
       CHECK(code_key() == "1" && logged.empty() && !link::GameCodePending());
       code_start(nullptr);
       // The animation pages' count (its row offered). This start read no key (the game's count), once: the row at 0

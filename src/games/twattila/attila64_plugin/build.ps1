@@ -352,7 +352,7 @@ if ($Elf) {
 # once per case of the keys, files and code its start can find (the test's DLL_CASES).
 $steady_skipped = $false
 foreach ($variant in @('', 'first-start', 'first-start-rays', 'no-addon', 'zero-steady', 'zero-not-steady', 'size-1', 'size-2',
-                       'size-game', 'size-past', 'not-dx11', 'row-off', 'code', 'site', 'code-late')) {
+                       'size-game', 'size-past', 'not-dx11', 'row-off', 'code', 'site', 'code-late', 'loader-refresh')) {
   if ($variant -and -not $Elf) { continue }
   $steady_arguments = @(if ($Elf) { $Elf })
   if ($variant) { $steady_arguments += @('dll', "$Out\renodx_attila64.dll", $variant) }

@@ -1965,7 +1965,7 @@ int wmain(int argc, wchar_t** argv) {
   originals[LABEL_LIST_WARM_ENTRY] = reinterpret_cast<void*>(&GameWrite);
   originals[LABEL_SOLDIER_COLOUR_LOOP] = reinterpret_cast<void*>(COLOUR);
   originals[LABEL_SOLDIER_DEPTH_LOOP] = reinterpret_cast<void*>(DEPTH);
-  Expect(ROW_SOLDIER_RUNS == 25 && ROW_COUNT == 29 && std::wstring_view(ROW_INI_KEYS[ROW_SOLDIER_RUNS]) == L"SoldierRuns"
+  Expect(ROW_SOLDIER_RUNS == 25 && ROW_COUNT == 30 && std::wstring_view(ROW_INI_KEYS[ROW_SOLDIER_RUNS]) == L"SoldierRuns"
              && SITES[LABEL_SOLDIER_COLOUR_LOOP].address == COLOUR && SITES[LABEL_SOLDIER_DEPTH_LOOP].address == DEPTH
              && SOLDIER_RUNS_DEFAULT == 1
              && (ROWS_OFF_BY_DEFAULT & RowBit(ROW_SOLDIER_RUNS)) == 0,

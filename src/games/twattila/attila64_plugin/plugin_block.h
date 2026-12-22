@@ -133,6 +133,8 @@ enum Row : uint32_t {
   // Step Pieces First: the battle step's last loop waits for its own pieces with them at the head of the game's task
   // queue, before the drawing's (step_pieces.hpp). One patch site, restart-only; the same battle results.
   ROW_STEP_PIECES_FIRST,
+  // 28 is kept for the camera cut (R-972): it has no site in this build.
+  ROW_CAMERA_CUT,
   // Steady Shadow Maps: the sun shadow maps' texels stay where they are in the world while the camera turns and moves
   // (steady_shadows.hpp; core_wanted CORE_STEADY_SHADOWS, live). Two entry hooks; without the bit the game's own maps.
   ROW_STEADY_SHADOWS,
@@ -339,7 +341,7 @@ struct TweakSlot {
 // notices: sticky fetch_or bits, no counters.
 inline constexpr uint32_t NOTICE_REST_PACK = 1u << 0;         // the game packed the rest of a big battle's animation
 inline constexpr uint32_t NOTICE_MODEL_TABLE_FULL = 1u << 1;  // models past the LOD table keep the game's distances
-inline constexpr uint32_t NOTICE_STEADY_MAP_SIZE = 1u << 2;   // Shadow Map Size Automatic wrote x 2 at this start
+inline constexpr uint32_t NOTICE_STEADY_MAP_SIZE = 1u << 2;   // Shadow Map Size Automatic wrote 4096 at this start
 
 // One live multiplier each; bit s of scales_active = scales[s] is not NEUTRAL_SCALES[s]. Slots 26-30 are reserved
 // (neutral, bit clear): a later plugin reads a new scale without a v3, and an older add-on leaves it neutral. The
@@ -480,7 +482,8 @@ inline constexpr const wchar_t* ROW_INI_KEYS[ROW_COUNT] = {L"BoneFlush", L"PassD
                                                            L"AnimPages", L"NodeClears", L"ListWarm",
                                                            L"SoundGuard", L"ParticleSum", L"UnitCopy",
                                                            L"LightId", L"SoldierId", L"SoldierRuns",
-                                                           L"FormationSort", L"StepPiecesFirst", L"SteadyShadows"};
+                                                           L"FormationSort", L"StepPiecesFirst", L"CameraCut",
+                                                           L"SteadyShadows"};
 inline constexpr int ROW_INSTALL_DEFAULT = 1;
 // The rows whose install default is 0 (a refusal, REFUSAL_OFF, without their key). ROW_LIGHT_ID: the light identity is
 // on by default only after E-ID0's ID-1 and ID-2 pass (d_r1942_1216 10.1), so a player's game keeps no hook of it
@@ -547,9 +550,9 @@ constexpr int ProfileInt(std::string_view text, int absent) {
 // turns it off. The add-on writes 0 or 1. (An engine value's key is its tweak name, its text 8 hex digits.)
 inline constexpr wchar_t INI_SOL_FRAME_CAP[] = L"SolFrameCap";
 // Shadow Map Size for the next start, a whole number (ProfileInt): n = 1 or 2 makes the game's sizes x 2^n (Max and High
-// 2048, Medium 1024), 3 keeps them, 0 (or absent) is Automatic: x 2 at a start whose sun shadows will be steady maps
-// (their texels are bigger), else the game's. The add-on writes the row's number, 0 to 3. Written only on the DirectX 11
-// route.
+// 2048, Medium 1024), 3 keeps them, 0 (or absent) is Automatic: 4096 at every level (Medium's x 4) at a start whose sun
+// shadows will be steady maps (their texels are bigger), else the game's. The add-on writes the row's number, 0 to 3.
+// Written only on the DirectX 11 route.
 inline constexpr wchar_t INI_SHADOW_MAP_SIZE[] = L"ShadowMapSize";
 inline constexpr int SHADOW_MAP_SIZE_AUTOMATIC = 0;
 inline constexpr int SHADOW_MAP_SIZE_STEPS = 2;  // the largest step

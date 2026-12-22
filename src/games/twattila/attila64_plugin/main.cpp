@@ -133,7 +133,7 @@ inline constexpr std::array<std::array<char, ROW_WORD_CAPACITY>, ROW_COUNT> ROW_
     {"game code"},  {"parallel effects"}, {"battle step"}, {"contact split"},  {"sprite shadows"},
     {"soldier parts"}, {"hand over"}, {"animation pages"}, {"node clears"}, {"list warm"}, {"sound guard"},
     {"particle sum"}, {"unit copy"}, {"light id"}, {"soldier id"}, {"soldier runs"},
-    {"formation sort"}, {"step pieces"}, {"steady shadows"}}};
+    {"formation sort"}, {"step pieces"}, {"camera cut"}, {"steady shadows"}}};
 static_assert(std::ranges::none_of(ROW_WORDS, [](const auto& word) { return word.front() == 0 || word.back() != 0; }),
               "a word for every row, with its zero byte");
 // The rows with a site in this build; the rows line shows the others as "-".
@@ -676,6 +676,10 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   // sites the game's, and again at the game's start.
   const bool steady_shadows_read = (block.rows_tried & ~block.rows_refused & RowBit(ROW_STEADY_SHADOWS)) != 0
                                    && steady_shadows::CheckGameCode(*api);
+  // Without its code the row is refused before its sites are written: neither hook goes in, and the add-on hides the row.
+  if ((block.rows_tried & ~block.rows_refused & RowBit(ROW_STEADY_SHADOWS)) != 0 && !steady_shadows_read) {
+    block.rows_refused |= RowBit(ROW_STEADY_SHADOWS);
+  }
   // Shadow Map Size, restart-only like the engine values: the add-on's key. The sizes are written before the add-on is
   // loaded, so what Automatic stands for is settled here (plugin_block.h INI_STEADY_SHADOW_MAPS).
   int shadow_map_size = values_int(INI_SHADOW_MAP_SIZE, SHADOW_MAP_SIZE_AUTOMATIC);
@@ -833,8 +837,12 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       if (size_rewritten) {
         std::array<float, 2> size = {};
         std::memcpy(size.data(), site.window.data() + SITE_MARGIN, sizeof(size));
-        size[0] *= static_cast<float>(1 << shadow_map_size);
-        size[1] *= static_cast<float>(1 << shadow_map_size);
+        // Automatic's 4096 at every level: Medium's game size is half of the others'.
+        const int step =
+            shadow_map_size
+            + ((shadow_size_automatic && shadow_map_size == 1 && site.label == LABEL_SHADOW_SIZE_MEDIUM) ? 1 : 0);
+        size[0] *= static_cast<float>(1 << step);
+        size[1] *= static_cast<float>(1 << step);
         std::memcpy(written.data(), size.data(), sizeof(size));
       } else if (cascade_number != nullptr) {
         std::memcpy(written.data(), cascade_number, site.length);
@@ -2317,7 +2325,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   }
   if ((block.rows_applied & RowBit(ROW_SHADOW_MAP)) != 0) {
     if (shadow_sizes_written) {
-      // The size at Max and High (Medium's is half), from the site's own float.
+      // The size at Max and High (Medium's is half, Automatic's the same), from the site's own float.
       float game_size = 0.f;
       std::memcpy(&game_size, SITES[LABEL_SHADOW_SIZE_MAX].window.data() + SITE_MARGIN, sizeof(game_size));
       loader->log("renodx_attila64: shadow map %u: patched", static_cast<uint32_t>(game_size) << shadow_map_size);
@@ -3205,10 +3213,13 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
   }
   // The steady shadow maps row by the same rule; whether its hooks do anything is the add-on's live switch.
   if (steady_shadows::state.start_pending.exchange(false, std::memory_order_relaxed)
-      && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_STEADY_SHADOWS)) == 0
-      && steady_shadows::CheckGameCode(*loader)) {
-    steady_shadows::state.on = true;
-    loader->log("renodx_attila64: steady shadow maps: ready");
+      && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_STEADY_SHADOWS)) == 0) {
+    if (steady_shadows::CheckGameCode(*loader)) {
+      steady_shadows::state.on = true;
+      loader->log("renodx_attila64: steady shadow maps: ready");
+    } else {
+      block.rows_changed.fetch_or(RowBit(ROW_STEADY_SHADOWS));  // the add-on then hides the row
+    }
   }
   // The early soldier sort by the same rule, at the first start only: its own two sites, the list reset's (the node
   // clears row's), and the game's code after the loader's late writes.
