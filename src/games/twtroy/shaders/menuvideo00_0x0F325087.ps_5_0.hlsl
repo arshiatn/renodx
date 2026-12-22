@@ -1,12 +1,9 @@
 // TROY menuvideo00 - menu / UI video sprite (BT.601 limited-range YUV -> RGB).
 //
-// Same change as Pharaoh's cinematics00. Stock encodes pow(1/g_gamma_output); encode the
-// frame's gamma instead and put SDR white at Paper White. Same in both modes - the video is display-
-// referred, there is nothing to tone map. Matches t01-t08's SDR path exactly: their
-// decode/encode round trip is identity here, nothing touches the value in between.
-//
-// Troy's chain and swapchain proxy are gamma end to end now, so this matches them.
-// Still disabled: it made no visible difference in testing.
+// Same change as Pharaoh's cinematics00: the game's pow(1 / g_gamma_output) gives way to the frame's gamma, SDR white at
+// Paper White. The same in every Rendering Mode but for AutoHDR: the video is display-referred, nothing to tone map. It
+// shows the linear light the game's own path shows at the in-game Gamma 22, without Gamma Correction's x^1.1 (that is the
+// 3D scene's).
 
 cbuffer colorimetry_VS_PS : register(b0)
 {

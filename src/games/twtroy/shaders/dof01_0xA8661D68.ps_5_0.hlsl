@@ -1,69 +1,10 @@
-// ---- Created with 3Dmigoto v1.3.16 on Sun Sep 20 02:33:44 2026
+// hdr_to_screen ps50_dof_preprocess_ms (3Dmigoto): not the blur. With DOF on it composites the god rays and the glow into the
+// frame in place (t01's mask and depth masking; t04 / t05 / t07 / t08, which blur after it, have neither) and writes the
+// linear view depth into the frame's alpha, which their spiral reads. dof00 for the game's MSAA.
 //
-// TROY - "dof01" (dof00 for MSAA: hdr_to_screen ps50_dof_preprocess_ms) - GOD RAYS + GLOW COMPOSITE AND DEPTH WRITE (UAV, in place)
-//
-// ===========================================================================
-// THIS IS NOT A DEPTH-OF-FIELD BLUR
-// ===========================================================================
-// It is a read-modify-write pass over the frame (RWTexture2D u0) that does two
-// things, and the blur is not one of them:
-//
-//   1. Composites god rays and glow into the frame - the same mask, the same
-//      squared mask for glow, the same glow depth masking as t01/t02/t03/t06.
-//   2. Reconstructs LINEAR VIEW DEPTH from the gbuffer and writes it into the
-//      frame's ALPHA channel, clamped to scene_max_distance.
-//
-// That explains two things at once:
-//
-//   - Why the DOF permutations (t04, t05, t07, t08) have no god rays and no glow
-//     code: those effects move HERE when DOF is enabled. Which also means
-//     SI.godrays and SI.bloom did nothing at all with DOF on until now. Fixed
-//     below - this pass needed them, not those four.
-//
-//   - Why changing t00's alpha had no effect: this pass runs after t00 and
-//     OVERWRITES alpha with real view depth. Whatever t00 put there is gone. The
-//     DOF spiral in t04/t05/t07/t08 reads the alpha THIS pass wrote.
-//
-// ===========================================================================
-// THE NEGATIVE / NaN, AND WHY IT ONLY APPEARS WITH DOF ON
-// ===========================================================================
-// Stock ends with
-//
-//     r1.w = min(scene_max_distance, view_depth);
-//
-// and writes it to alpha. On the stock R8G8B8A8_UNORM frame that was clamped to
-// 0..1 by the ROP. The addon upgrades the frame to R16G16B16A16_FLOAT, whose
-// maximum finite value is 65504 - so if scene_max_distance (or the reconstructed
-// depth) exceeds that, alpha is stored as +INF.
-//
-// Nothing downstream cares about an infinite alpha EXCEPT the DOF spiral, which is
-// the only pass that subtracts alpha from alpha:
-//
-//     r6 = accumulator / n          // running average, alpha = +Inf
-//     r4 = -r6 + sample             // Inf - Inf = NaN   <-- here
-//
-// From that point the accumulator's alpha is NaN for every remaining iteration, and
-// NaN reaches the frame. RGB survives the loop untouched, which is why the image
-// still looks right while the analysis overlay reports a garbage minimum.
-//
-// It is DOF-exclusive because only the DOF loop performs that subtraction, and it is
-// HDR-exclusive because SDR keeps the UNORM clamp that made the value finite.
-//
-// The fix is to keep depth inside the finite FP16 range at the source. 65000 is
-// below the 65504 limit with margin, and is a no-op whenever scene_max_distance is
-// already sane - it only ever replaces a value that was going to be Inf anyway.
-//
-// ===========================================================================
-// DECOMPILER: THREE INSTRUCTIONS 3DMIGOTO COULD NOT EMIT
-// ===========================================================================
-// The dump does not compile. It left placeholder text for:
-//   - dcl_uav_typed_texture2d      (the u0 declaration)
-//   - resinfo on u0                (dimensions of the UAV)
-//   - ld_uav_typed  / store_uav_typed
-//
-// All three are reconstructed below. The pixel address is the same one stock
-// computed: uv * dimensions, truncated to integer, which the original built in
-// r0.xw via the .xyyy broadcast.
+// kMaxFiniteDepth: the game's 8-bit frame clamped that alpha; ours is FP16, where a depth over 65504 is stored as Inf and
+// the spiral's sample - average makes NaN of it.
+// Fixed by hand (3Dmigoto writes placeholders): dcl_uav_typed_texture2d, resinfo, ld_uav_typed and store_uav_typed on u0.
 
 cbuffer camera : register(b0)
 {
@@ -190,7 +131,7 @@ RWTexture2D<float4> frame_texture_rw : register(u0);
 
 // 3Dmigoto declarations
 #define cmp -
-#include "../shared.h"
+#include "../display_mask.hlsli"
 
 
 // Below the 65504 FP16 limit, with margin. See the header - this only ever replaces
@@ -210,8 +151,6 @@ void main(
   float4 r0,r1,r2,r3,r4;
   uint4 bitmask, uiDest;
   float4 fDest;
-
-  const bool is_hdr = (HDR >= 0.5f);
 
   // God rays and glow are composited HERE when DOF is on, not in t04/t05/t07/t08,
   // so this is where their multipliers have to live.
@@ -238,8 +177,7 @@ void main(
   r1.z = god_rays_texture.SampleLevel(god_rays_sampler_s, r1.zw, 0).x;
   r3.xyz = sun_colour_unscaled.xyz * r1.zzz;
   r3.xyz = (god_rays_strength * god_rays_multiplier) * r3.xyz;
-  r1.z = dot(r2.xyz, float3(0.330000013,0.560000002,0.109999999));
-  r1.z = saturate(1 + -r1.z);
+  r1.z = TroyDisplayMask(r2.xyz);
   r2.xyz = r3.xyz * r1.zzz + r2.xyz;
   r1.z = r1.z * r1.z;
 
