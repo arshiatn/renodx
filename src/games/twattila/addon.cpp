@@ -2217,6 +2217,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   aa_settings.main_focal = small_soldiers_as_sprites != 0.f;
   // The AO, reflections, Light Bounce and particle histories start again on a camera cut under every method (a fix).
   aa_settings.camera_cut = true;
+  aa_settings.warm_ahead = ATTILA64;
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
   aa_settings.linear_frame = IsHDRMode();  // t00 writes linear in the HDR modes (rrbi_ G0); SDR as before (aaf_ 11-26)
   if (aa_settings.method != twattila::anti_aliasing::Method::DLAA || aa_settings.dlss_sharpness == 0.f) twattila::nis_sharpen::Release();

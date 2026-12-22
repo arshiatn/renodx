@@ -172,6 +172,9 @@ struct Settings {
   // Before the tone mapper, DLSS's mode (dlaa_bridge::RenderSizesMode): the scene drawn at NGX's own size for it. None
   // (Custom; FSR, XeSS), or no size of NGX's: at `render_scale`.
   std::optional<dlaa_bridge::RenderSizesMode> dlss_mode = std::nullopt;
+  // The helper started at the first present with DLSS on, its runtimes made in the menus (dlaa_bridge::WarmAhead); off: at
+  // the first battle picture.
+  bool warm_ahead = false;
   bool ray_tracing = false;               // DLAA / DLSS: the bridge's ray tracing textures (rt_scene.hpp)
   // DLAA / DLSS: the G-buffer guides for ray tracing's paths (path tracing, reflections) and the reflections' textures.
   bool ray_traced_guides = false;
@@ -2775,7 +2778,7 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   internal::camera_watched.store(camera_watched, std::memory_order_relaxed);
   // Objects' motion: TAA's at once (all in this D3D11 addon; MotionView waits for TAA's first frame), an upscaler's once the
   // helper runs (the menus before a battle draw none of it for nothing).
-  const bool object_motion_on = settings.object_motion && (settings.method == Method::TAA || (Upscales(settings.method) && dlaa_bridge::bridge.started));
+  const bool object_motion_on = settings.object_motion && (settings.method == Method::TAA || (Upscales(settings.method) && dlaa_bridge::bridge.width != 0));
   object_motion::SetActive(object_motion_on);
   // The in-draw targets' format from the next moving draw on (a change makes them again).
   object_motion::internal::drawn_motion_format.store(internal::MotionFormatsFor(settings).drawn, std::memory_order_relaxed);
@@ -2813,7 +2816,8 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
   if (settings.method == Method::OFF && runtime.objects.width != 0) {
     internal::ReleaseStorage();
   }
-  // Another anti-aliasing took over and frame generation's window is hidden: the shared set and the helper's DLSS back.
+  // Another anti-aliasing took over and frame generation's window is hidden: the shared set and the helper's DLSS back (each
+  // present until the set is gone: Release waits for a warm-up's end).
   if (auto& bridge = dlaa_bridge::bridge; !Upscales(settings.method) && bridge.width != 0 && bridge.shared != nullptr && bridge.shared->ready != 0
       && frame_generation::Format() == DXGI_FORMAT_UNKNOWN) {
     dlaa_bridge::Release(true);
@@ -2895,6 +2899,24 @@ inline void Update(reshade::api::swapchain* swapchain, const Settings& settings)
       renodx::utils::directx::TryNativeFromReShadeProxy(&device);
       if (device != nullptr) {
         device->GetImmediateContext(context.GetAddressOf());
+        if (settings.warm_ahead) {
+          // What the set will open (PrepareBridge): one with the guides opens Ray Reconstruction, also when DLSS runs. Another
+          // anti-aliasing: nothing (what waits for its first use goes).
+          const bool guides = settings.ray_reconstruction || settings.ray_traced_guides || settings.trace_guides;
+          uint32_t features = 0;
+          if (settings.method == Method::DLAA) {
+            features = (settings.ray_reconstruction ? 0u : dlaa_bridge::WARM_DLSS) | (guides ? dlaa_bridge::WARM_RECONSTRUCTION : 0u);
+          }
+          if (Upscales(settings.method) && settings.ray_tracing) {
+            features |= dlaa_bridge::WARM_RAY_TRACING;
+          }
+          // FSR's and XeSS's make their chain on a thread of their own (main.cpp open_generation): not told.
+          if (Upscales(settings.method) && settings.frame_generation != 0u && dlaa_bridge::OnNvidia()
+              && (settings.frame_backend == dlaa_bridge::FG_BACKEND_DLSS || settings.frame_backend == dlaa_bridge::FG_BACKEND_AUTO)) {
+            features |= dlaa_bridge::WARM_FRAME_GENERATION;
+          }
+          dlaa_bridge::WarmAhead(device, features, UpscalerOf(settings.method), display_size[0], display_size[1]);
+        }
       }
     }
     view_share::Update(context.Get(), scaled, render, display_size);

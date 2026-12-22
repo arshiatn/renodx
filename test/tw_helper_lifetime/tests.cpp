@@ -1043,7 +1043,9 @@ int RealHelper(unsigned cold, unsigned warm, unsigned remakes, bool delayed, boo
     run({.name = "an older addon's block (v36)", .bridge_version = 36});
     run({.name = "an older addon's block (v37)", .bridge_version = 37});
     run({.name = "an older addon's block (v38)", .bridge_version = 38});
-    run({.name = "this addon's block (v39)", .bridge_version = 39});
+    run({.name = "an older addon's block (v39)", .bridge_version = 39});
+    run({.name = "an older addon's block (v40)", .bridge_version = 40});
+    run({.name = "this addon's block (v41)", .bridge_version = 41});
     run({.name = "this addon's block with the game's environment", .cube = true});
     run({.name = "this addon's block without the environment, RT_REFLECTION_WHOLE asked", .r8_whole = true});
     std::puts("PASS: real helper, older addons' blocks: their trace and paths requests answered, nothing past a view but zeros; the cube's "
