@@ -285,6 +285,11 @@ void BuildRuntimeData() {
   };
   // The point lights with the game's point light shadows (pointlight08-39): the game's bytes but at a traced draw.
   twattila::rt_scene::TakePointShadowLightCodes(&custom_shaders);
+  // The reflections' two blurs (reflections_blur_x, _y, _y_half): the game's own shaders draw, ours are for whole ray-traced
+  // reflections alone.
+  for (const uint32_t hash : {0xAEA114D4u, 0xEAF8F13Bu, 0x81D33CEFu}) {
+    custom_shaders.erase(hash);
+  }
   // The reflections' draws (ssr00, ssr01; ssr02-05 their Shader Model 4 / 4.1 builds): the ray-traced reflections, else the
   // depth pyramid (rt_scene.hpp, ssr_hiz.hpp). The game's MSAA builds (ssr06, ssr07) have neither.
   for (const uint32_t hash : {0x66006BEAu, 0x47D75349u, 0x485F33D7u, 0x0AC579F6u, 0x8E734BAAu, 0xC8BD2B2Fu}) {
