@@ -45,7 +45,7 @@ static const uint DI_NO_SPATIAL = 16u;
 // at the next bit; each else R16G16B16A16_FLOAT (dlaa_bridge.h's two).
 static const uint DI_LIGHT_R11G11B10 = 32u;
 // The last trace's scene is bound whole at `scene_previous`: the temporal bias ray asks it (rt_d3d12.hpp; R-2520: not set
-// before the host keeps that scene).
+// before the host keeps that scene; t15 is bound in every list that runs these passes, set or not).
 static const uint DI_LAST_SCENE = 512u;
 // Test switch (RENODX_TW_DI_TEST=128): no boiling filter (rt_di_temporal / rt_di_spatiotemporal; today's reservoirs).
 static const uint DI_NO_BOIL = 128u;

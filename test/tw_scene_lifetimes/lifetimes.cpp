@@ -7,6 +7,8 @@
 //   lifetimes.exe <log ...>                     each log against the rules; 0: every rule kept in all
 //   lifetimes.exe --plant <fault> <log> <copy>  a copy of the log with one fault, which its own rule must catch
 //   lifetimes.exe --selftest                    made logs, right and with each fault
+// A helper makes a scene object anew after an idle time, a lost device or a new set, and an old one may end beside the new
+// one: each line names its object, and each object is judged alone.
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -28,20 +30,25 @@ namespace {
 enum class Word {
   BEGIN,        // a trace that builds `scene` starts; `keep`: the scene before it stays as the last trace's
   UNSUBMITTED,  // that trace's list never ran: there is no such scene
-  REQUEST,      // a request that asks the scenes there are (torches, bounce light, reflections)
+  REQUEST,      // a request that asks `scene` and `last` (0: none): torches, bounce light, reflections
   HELD,         // a thing is let go and put away until `scene` is asked no more
   BACK,         // a thing's memory is given back
-  DROP,         // everything put away goes at once (a dead helper, a new map; the card is idle)
+  WRITE,        // this trace builds into a thing that an earlier trace built into too (a set in turns, a refit)
+  DROP,         // everything put away goes at once (the scene object ends): the card has to be past `request`
 };
 
 struct Event {
   Word word;
   uint64_t scene = 0;
   bool keep = false;
+  uint64_t last = 0;     // REQUEST: the last trace's scene it asks too
   uint64_t request = 0;  // the request's own number (its fence value)
-  uint64_t done = 0;     // the newest request the card had finished
-  std::string thing;     // kind and id; a request's name
+  uint64_t done = 0;     // the newest request the card had finished; LOST: the device is gone, nothing runs
+  std::string thing = {};  // kind and id; a request's name
 };
+
+// What a removed device's fence reads.
+constexpr uint64_t LOST = UINT64_MAX;
 
 enum Rule : size_t {
   EARLY_THIS,    // given back while its scene was still the newest one
@@ -50,11 +57,15 @@ enum Rule : size_t {
   NOT_HELD,      // given back without having been put away by scene
   WRONG_SCENE,   // put away with another scene's number than the newest it can be in
   LATE,          // kept longer than the rule and the requests in flight need
-  KEPT_NOTHING,  // a trace keeps a scene that never ran
+  KEPT_NOTHING,  // a trace keeps a scene that never ran or went with a drop
+  ASKED_OVER,    // a request asks a scene that never ran, whose things may be gone, or that this object never built
+  WRITTEN_OVER,  // a structure built again while a scene that points at it is still asked
+  AHEAD,         // the card is said to have finished a request that was not sent yet
   RULES,
 };
 constexpr std::array<const char*, RULES> RULE_NAMES = {"early, still this trace's scene", "early, still the last trace's scene", "early, the card still ran",
-                                                       "never put away", "wrong scene number", "late", "kept a scene that never ran"};
+                                                       "never put away", "wrong scene number", "late", "kept a scene that never ran",
+                                                       "asked a scene that is over", "written while still asked", "finished before it was sent"};
 
 // A request waits for the one this many before it (rt_d3d12.hpp SLOTS), and things are given back when a trace starts.
 constexpr size_t REQUESTS_IN_FLIGHT = 3;
@@ -67,7 +78,7 @@ struct Verdict {
   uint32_t open = 0;  // still put away at the log's end, not late
 
   [[nodiscard]] bool Passes() const {
-    return given_back != 0 && std::ranges::all_of(broken, [](uint32_t count) { return count == 0; });
+    return std::ranges::all_of(broken, [](uint32_t count) { return count == 0; });
   }
 };
 
@@ -92,12 +103,15 @@ Verdict Check(const std::vector<Event>& events) {
   Verdict verdict = {};
   std::vector<Trace> traces;
   std::map<std::string, Hold> held;
+  std::map<std::string, uint64_t> written;  // the scene each reused thing was built for last
   uint64_t lost_scene = UINT64_MAX;
+  uint64_t dropped_scene = 0;  // the newest one at the last drop: it and all before it are gone
+  uint64_t sent = 0;  // the newest request
   size_t order = 0;
   const auto broke = [&](Rule rule, const std::string& what) {
     if (verdict.broken[rule]++ == 0) verdict.first[rule] = what;
   };
-  // What a trace had to give back at its start: asked once its start is over (the next line that is no BACK).
+  // What a trace had to give back at its start: asked once the trace is over (the next trace, request or drop).
   const auto judge_late = [&] {
     for (auto& [thing, hold] : held) {
       const std::optional<Trace> over = SceneOver(traces, hold.scene);
@@ -108,11 +122,15 @@ Verdict Check(const std::vector<Event>& events) {
   };
   bool giving_back = false;
   for (const Event& event : events) {
-    if (giving_back && event.word != Word::BACK) {
+    if (giving_back && (event.word == Word::BEGIN || event.word == Word::REQUEST || event.word == Word::DROP)) {
       judge_late();
       giving_back = false;
     }
     const uint64_t newest = (traces.empty() ? 0 : traces.back().scene);
+    if (event.word == Word::BEGIN || event.word == Word::REQUEST) sent = event.request;
+    if (event.done != 0 && event.done != LOST && (event.word == Word::BEGIN ? event.done >= sent : event.done > (event.word == Word::DROP ? event.request : sent))) {
+      broke(AHEAD, std::format("{} done at request {}", event.done, sent));
+    }
     switch (event.word) {
       case Word::BEGIN:
         if (event.keep && (traces.empty() || lost_scene == newest)) broke(KEPT_NOTHING, std::format("trace {}", event.scene));
@@ -124,7 +142,19 @@ Verdict Check(const std::vector<Event>& events) {
         break;
       case Word::REQUEST:
         ++order;
+        for (const uint64_t scene : {event.scene, event.last}) {
+          if (scene != 0 && (scene > newest || scene <= dropped_scene || scene == lost_scene || SceneOver(traces, scene).has_value())) {
+            broke(ASKED_OVER, std::format("{} {} asks scene {}", event.thing, event.request, scene));
+          }
+        }
         break;
+      case Word::WRITE: {
+        const auto [last, first] = written.try_emplace(event.thing, newest);
+        if (!first && !SceneOver(traces, std::exchange(last->second, newest)).has_value()) {
+          broke(WRITTEN_OVER, std::format("{} in trace {}", event.thing, newest));
+        }
+        break;
+      }
       case Word::HELD:
         if (event.scene != newest) broke(WRONG_SCENE, std::format("{} says {}, the newest is {}", event.thing, event.scene, newest));
         held[event.thing] = {.scene = newest};
@@ -141,15 +171,18 @@ Verdict Check(const std::vector<Event>& events) {
         const std::string what = std::format("{} of scene {} in trace {}, request {} done", event.thing, scene, newest, event.done);
         if (!over.has_value()) {
           broke((newest == scene) ? EARLY_THIS : EARLY_LAST, what);
-        } else if (event.done + 1 < over->request) {
+        } else if (event.done < over->request - 1) {
           broke(CARD_BUSY, what);
         }
         held.erase(hold);
         break;
       }
       case Word::DROP:
+        if (event.done < event.request) broke(CARD_BUSY, std::format("a drop with request {} still running, {} done", event.request, event.done));
         verdict.dropped += static_cast<uint32_t>(held.size());
         held.clear();
+        written.clear();
+        lost_scene = dropped_scene = newest;
         break;
     }
   }
@@ -158,38 +191,42 @@ Verdict Check(const std::vector<Event>& events) {
   return verdict;
 }
 
-constexpr std::string_view MARK = "[life] ";
+constexpr std::string_view MARK = "[life ";
+using Objects = std::map<uint32_t, std::vector<Event>>;  // by the scene object's number
 
 // A log's own lines; anything else in it is passed over. False with `why`: a line it can not read, or things out of order.
-bool Read(std::istream& log, std::vector<Event>* events, std::string* why) {
+bool Read(std::istream& log, Objects* objects, std::string* why) {
   std::string line;
   size_t number = 0;
-  uint64_t scene = 0;
+  std::map<uint32_t, uint64_t> scenes;
   std::map<std::string, bool> held;
   while (std::getline(log, line)) {
     ++number;
     const size_t mark = line.find(MARK);
     if (mark == std::string::npos) continue;
     std::istringstream words(line.substr(mark + MARK.size()));
+    uint32_t object = 0;
+    char close = 0;
     std::string word;
-    words >> word;
+    words >> object >> close >> word;
+    uint64_t& scene = scenes[object];
     Event event = {};
-    bool right = true;
+    bool right = close == ']';
     if (word == "begin") {
       std::string keep;
       words >> event.scene >> keep >> event.request >> event.done;
       event.word = Word::BEGIN;
       event.keep = keep == "keep";
-      right = (event.keep || keep == "off") && event.scene > scene;
+      right = right && (event.keep || keep == "off") && event.scene == scene + 1;
       scene = event.scene;
     } else if (word == "unsubmitted") {
       words >> event.scene;
       event.word = Word::UNSUBMITTED;
-      right = event.scene == scene;
+      right = right && event.scene == scene;
     } else if (word == "request") {
-      words >> event.request >> event.thing;
+      words >> event.request >> event.thing >> event.scene >> event.last;
       event.word = Word::REQUEST;
-    } else if (word == "held" || word == "back") {
+    } else if (word == "held" || word == "back" || word == "write") {
       std::string kind;
       std::string id;
       words >> kind >> id;
@@ -197,12 +234,15 @@ bool Read(std::istream& log, std::vector<Event>* events, std::string* why) {
       if (word == "held") {
         words >> event.scene;
         event.word = Word::HELD;
-        right = !std::exchange(held[event.thing], true);  // an id is one thing's for good
-      } else {
+        right = right && !std::exchange(held[event.thing], true);  // an id is one thing's for good, in every object
+      } else if (word == "back") {
         words >> event.done;
         event.word = Word::BACK;
+      } else {
+        event.word = Word::WRITE;
       }
     } else if (word == "drop") {
+      words >> event.request >> event.done;
       event.word = Word::DROP;
     } else {
       right = false;
@@ -211,14 +251,14 @@ bool Read(std::istream& log, std::vector<Event>* events, std::string* why) {
       *why = std::format("line {}: {}", number, line);
       return false;
     }
-    events->push_back(std::move(event));
+    (*objects)[object].push_back(std::move(event));
   }
   return true;
 }
 
-void Write(const std::vector<Event>& events, std::ostream* log) {
+void Write(uint32_t object, const std::vector<Event>& events, std::ostream* log) {
   for (const Event& event : events) {
-    *log << MARK;
+    *log << MARK << object << "] ";
     switch (event.word) {
       case Word::BEGIN:
         *log << std::format("begin {} {} {} {}\n", event.scene, (event.keep ? "keep" : "off"), event.request, event.done);
@@ -227,7 +267,7 @@ void Write(const std::vector<Event>& events, std::ostream* log) {
         *log << std::format("unsubmitted {}\n", event.scene);
         break;
       case Word::REQUEST:
-        *log << std::format("request {} {}\n", event.request, event.thing);
+        *log << std::format("request {} {} {} {}\n", event.request, event.thing, event.scene, event.last);
         break;
       case Word::HELD:
         *log << std::format("held {} {}\n", event.thing, event.scene);
@@ -235,8 +275,11 @@ void Write(const std::vector<Event>& events, std::ostream* log) {
       case Word::BACK:
         *log << std::format("back {} {}\n", event.thing, event.done);
         break;
+      case Word::WRITE:
+        *log << std::format("write {}\n", event.thing);
+        break;
       case Word::DROP:
-        *log << "drop\n";
+        *log << std::format("drop {} {}\n", event.request, event.done);
         break;
     }
   }
@@ -249,7 +292,7 @@ struct Fault {
   const char* what;
   Rule also = RULES;  // a second rule the fault truly breaks; RULES: none
 };
-constexpr std::array<Fault, 8> FAULTS = {{
+constexpr std::array<Fault, 14> FAULTS = {{
     {"old_rule", EARLY_LAST, "given back when the request that let it go is done, as before R-2520",
      CARD_BUSY},  // two traces later its last scene is over, but not the requests that asked it
     {"set_micromaps", NOT_HELD, "a dropped set's micromaps through the old path, never put away"},
@@ -258,7 +301,13 @@ constexpr std::array<Fault, 8> FAULTS = {{
     {"card_busy", CARD_BUSY, "given back when the trace starts, the last frame's requests still running"},
     {"scene_before", WRONG_SCENE, "put away with the scene before"},
     {"never_back", LATE, "given back eight traces late"},
-    {"kept_unsubmitted", KEPT_NOTHING, "a trace whose list never ran, kept by the next"},
+    {"kept_unsubmitted", KEPT_NOTHING, "a trace whose list never ran, kept by the next", ASKED_OVER},  // its followers ask it
+    {"kept_dropped", KEPT_NOTHING, "a drop, and the next trace keeps the scene that went with it", ASKED_OVER},
+    {"drop_busy", CARD_BUSY, "a drop while the last request still runs"},
+    {"asked_over", ASKED_OVER, "the requests ask the wrong set: the scene two traces back"},
+    {"asked_other", ASKED_OVER, "the requests ask a scene this object never built: the one before it, let go when idle"},
+    {"same_set", WRITTEN_OVER, "one set built again each trace, the last trace's scene kept"},
+    {"done_ahead", AHEAD, "the request's own number written in place of what the card finished"},
 }};
 
 std::vector<Event> Plant(const std::vector<Event>& events, std::string_view fault) {
@@ -311,7 +360,10 @@ std::vector<Event> Plant(const std::vector<Event>& events, std::string_view faul
       const size_t to = next(line, 1, [](const Event& event) { return event.word == Word::BEGIN || event.word == Word::REQUEST; });
       return (to == events.size()) ? Place{} : Place{{to, request_at(line)}};
     });
-    for (Event& event : result) event.keep = false;
+    for (Event& event : result) {
+      event.keep = false;
+      event.last = 0;
+    }
     return result;
   }
   if (fault == "one_trace_early") {
@@ -334,7 +386,43 @@ std::vector<Event> Plant(const std::vector<Event>& events, std::string_view faul
     });
   }
   std::vector<Event> result = events;
-  if (fault == "scene_before") {
+  if (fault == "kept_dropped" || fault == "drop_busy") {
+    // Before the last trace that keeps a scene.
+    const auto keeper = std::find_if(result.rbegin(), result.rend(), [](const Event& event) { return event.word == Word::BEGIN && event.keep; });
+    if (keeper != result.rend()) {
+      const uint64_t last = keeper->request - 1;
+      if (fault == "drop_busy") {
+        keeper->keep = false;
+        for (auto after = std::prev(keeper.base()); ++after != result.end();) after->last = 0;
+      }
+      result.insert(std::prev(keeper.base()), {.word = Word::DROP, .request = last, .done = (fault == "drop_busy" ? last - 1 : last)});
+      // What was put away before it went with it.
+      std::map<std::string, bool> gone;
+      std::erase_if(result, [&, past = false](const Event& event) mutable {
+        past = past || event.word == Word::DROP;
+        if (event.word == Word::HELD && !past) gone[event.thing] = true;
+        return past && event.word == Word::BACK && gone[event.thing];
+      });
+    }
+  } else if (fault == "asked_over") {
+    for (Event& event : result) {
+      if (event.last > 1) --event.last;
+    }
+  } else if (fault == "asked_other") {
+    for (Event& event : result) {
+      if (event.last != 0) event.last += 1'000'000;
+    }
+  } else if (fault == "same_set") {
+    for (Event& event : result) {
+      if (event.word == Word::WRITE) event.thing = event.thing.substr(0, event.thing.find(' ')) + " 0";
+    }
+  } else if (fault == "done_ahead") {
+    uint64_t request = 0;
+    for (Event& event : result) {
+      if (event.word == Word::BEGIN) request = event.request;
+      if (event.word == Word::BEGIN || event.word == Word::BACK) event.done = request;
+    }
+  } else if (fault == "scene_before") {
     for (Event& event : result) {
       if (event.word == Word::HELD && event.scene != 0) --event.scene;
     }
@@ -366,6 +454,8 @@ std::vector<Event> MakeLog(Keeping keeping, uint32_t frames, uint32_t seed) {
   uint64_t done = 0;
   uint64_t things = 0;
   bool ran = false;  // the newest scene's list
+  bool kept = false;  // the newest trace keeps the scene before it
+  uint64_t turn = 0;  // the set written
   const auto advance = [&] {
     ++request;
     const uint64_t least = (request > REQUESTS_IN_FLIGHT ? request - REQUESTS_IN_FLIGHT : 0);
@@ -383,6 +473,7 @@ std::vector<Event> MakeLog(Keeping keeping, uint32_t frames, uint32_t seed) {
     const bool turns = keeping == Keeping::TURNS;
     if (!turns || !chance(9)) {
       const bool keep = ran && (turns ? !chance(3) : keeping == Keeping::ALWAYS);
+      kept = keep;
       advance();
       ++scene;
       events.push_back({.word = Word::BEGIN, .scene = scene, .keep = keep, .request = request, .done = done});
@@ -396,6 +487,8 @@ std::vector<Event> MakeLog(Keeping keeping, uint32_t frames, uint32_t seed) {
         events.push_back({.word = Word::BACK, .done = done, .thing = kept.thing});
         return true;
       });
+      turn ^= 1;
+      for (const char* set : {"clusters", "units"}) events.push_back({.word = Word::WRITE, .thing = std::format("{} {}", set, 1'000'000'000 + turn)});
       let_go();
       ran = !turns || !chance(12);
       if (!ran) events.push_back({.word = Word::UNSUBMITTED, .scene = scene});
@@ -403,14 +496,16 @@ std::vector<Event> MakeLog(Keeping keeping, uint32_t frames, uint32_t seed) {
     for (const char* name : {"torches", "bounce", "reflections"}) {
       if (chance(4)) continue;
       advance();
-      events.push_back({.word = Word::REQUEST, .request = request, .thing = name});
+      // After a list that never ran it asks nothing.
+      events.push_back({.word = Word::REQUEST, .scene = (ran ? scene : 0), .last = (ran && kept ? scene - 1 : 0), .request = request, .thing = name});
       let_go();
     }
     if (turns && chance(40)) {
-      events.push_back({.word = Word::DROP});
+      done = request;
+      events.push_back({.word = Word::DROP, .request = request, .done = done});
       put_away.clear();
       releases.clear();
-      done = request;
+      ran = false;
     }
   }
   return events;
@@ -418,7 +513,6 @@ std::vector<Event> MakeLog(Keeping keeping, uint32_t frames, uint32_t seed) {
 
 void Print(const char* name, const Verdict& verdict) {
   std::printf("%s %s: %u given back, %u dropped at once, %u still kept\n", verdict.Passes() ? "PASS" : "FAIL", name, verdict.given_back, verdict.dropped, verdict.open);
-  if (verdict.given_back == 0) std::printf("  nothing was given back: the log proves nothing\n");
   for (size_t rule = 0; rule < RULES; ++rule) {
     if (verdict.broken[rule] != 0) std::printf("  %u %s, first: %s\n", verdict.broken[rule], RULE_NAMES[rule], verdict.first[rule].c_str());
   }
@@ -435,13 +529,14 @@ int SelfTest() {
       // Through the text and back, as a helper's log comes.
       std::stringstream log;
       log << "another line of the log\n";
-      Write(made, &log);
-      std::vector<Event> events;
+      Write(1, made, &log);
+      Objects objects;
       std::string why;
-      const bool read = Read(log, &events, &why);
+      const bool read = Read(log, &objects, &why);
+      const std::vector<Event>& events = objects[1];
       const Verdict verdict = Check(events);
       given_back += verdict.given_back;
-      if (!read || events.size() != made.size() || !verdict.Passes()) {
+      if (!read || events.size() != made.size() || !verdict.Passes() || verdict.given_back == 0) {
         if (wrong++ == 0) Print(std::format("{}, seed {} {}", name, seed, why).c_str(), verdict);
       }
     }
@@ -483,9 +578,9 @@ int main(int argc, char** argv) {
   int code = 0;
   for (const std::string& path : logs) {
     std::ifstream log(path);
-    std::vector<Event> events;
-    std::string why = "no such file";
-    if (!log || !Read(log, &events, &why)) {
+    Objects objects;
+    std::string why = "no such file, or no line of a scene object";
+    if (!log || !Read(log, &objects, &why) || objects.empty()) {
       std::printf("FAIL %s: %s\n", path.c_str(), why.c_str());
       return 2;
     }
@@ -495,12 +590,20 @@ int main(int argc, char** argv) {
         return 2;
       }
       std::ofstream copy(arguments[3]);
-      Write(Plant(events, arguments[1]), &copy);
+      for (const auto& [object, events] : objects) Write(object, Plant(events, arguments[1]), &copy);
       return copy ? 0 : 2;
     }
-    const Verdict verdict = Check(events);
-    Print(path.c_str(), verdict);
-    code = verdict.Passes() ? code : 1;
+    uint32_t given_back = 0;
+    for (const auto& [object, events] : objects) {
+      const Verdict verdict = Check(events);
+      Print(std::format("{}, scene object {}", path, object).c_str(), verdict);
+      given_back += verdict.given_back;
+      code = verdict.Passes() ? code : 1;
+    }
+    if (given_back == 0) {
+      std::printf("FAIL %s: nothing was given back, the log proves nothing\n", path.c_str());
+      code = 1;
+    }
   }
   return code;
 }

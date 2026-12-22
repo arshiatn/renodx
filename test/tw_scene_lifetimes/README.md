@@ -1,23 +1,32 @@
 # tw_scene_lifetimes: life times by scene (R-2520, bar L-8)
 
 `lifetimes.exe` reads a test helper's log and says whether anything was given back while a ray could still meet it in a
-scene (0 early), or was kept too long (0 late). It needs no card. `run.ps1` builds it and runs its self test.
+scene (0 early), was kept too long (0 late), or was asked or written at the wrong time. It needs no card. `run.ps1` builds it
+and runs its self test.
 
 ## The lines a test helper writes
 
-One line each, in the order things happen. Everything before `[life] ` and every line without it is passed over.
+One line each, in the order things happen. Everything before `[life ` and every line without it is passed over. `<object>`:
+the scene object's own number, from a counter of the process. A helper makes a new object after 10 s without a request, after
+a lost device and for a new set; the old one may end on another thread while the new one runs, so its lines may stand between
+the new one's. Each object is judged alone. A line is written whole, under one lock.
 
-| Line | Written |
+| Line after `[life <object>] ` | Written |
 |---|---|
-| `[life] begin <scene> <keep or off> <request> <done>` | at the start of a trace that builds a scene, before anything is given back. `scene` counts up by one. `keep`: the scene before it stays valid as the last trace's scene. `request`: this request's fence value. `done`: the newest value the card has finished |
-| `[life] unsubmitted <scene>` | that trace's list never ran |
-| `[life] request <request> <name>` | at the start of every other request (torches, bounce light, reflections) |
-| `[life] held <kind> <id> <scene>` | a thing is let go and put away; `scene`: the newest scene that can point at it (inside a trace, that trace's own). `id`: a number used once only, not an address (an address comes back) |
-| `[life] back <kind> <id> <done>` | its memory is really let go: where the release list lets the entry go, not where it is moved there |
-| `[life] drop` | everything put away goes at once (a dead helper, a new map; the card is idle) |
+| `begin <scene> <keep or off> <request> <done>` | where the trace starts to record, once nothing can end it any more without the object ending too, and before it lets anything go. `scene`: from 1, up by one. `keep`: the scene before it stays whole as the last trace's scene. `request`: this request's fence value. `done`: the newest value the card has finished, as read from the fence (a removed device: all ones) |
+| `unsubmitted <scene>` | that trace's list never ran |
+| `request <request> <name> <scene> <last>` | every other request (torches, bounce light, reflections), with the scenes its list really binds: this trace's and the last trace's, 0 for none. From the addresses bound, not from what was meant |
+| `held <kind> <id> <scene>` | a thing is let go and put away; `scene`: the newest scene that can point at it (inside a trace, that trace's own). `id`: a number used once only, not an address (an address comes back) |
+| `back <kind> <id> <done>` | its memory is really gone: written by the thing's own end (below), whatever path let it go. It may stand before the trace's `begin` line |
+| `write <kind> <id>` | this trace builds into a structure or a set that an earlier trace built into too: the cluster set and the top level in turns, the units' structure, a refit |
+| `drop <request> <done>` | the object ends: everything put away goes at once. `request`: its newest one. After the wait for the card; the object writes nothing after it (its last things end now) |
 
-A kind is one word: `blas`, `micromaps`, `units`, `top`. A thing that never was put away but that a structure points at must
-write its `back` line too, else the checker can not see it: every place marked "hold" in the host brief's table.
+A kind is one word: `blas`, `micromaps`, `units`, `top`, `clusters`.
+
+**`back` has to come from the thing's own end.** A place that forgets to put a thing away also forgets a line written beside
+it, so a line written by the release list proves nothing about the place that goes round it. A buffer of its own: a callback on
+the resource, `ID3DDestructionNotifier::RegisterDestructionCallback` (Microsoft, d3dcommon.h), registered when it is made. A
+place in a pool chunk: where the chunk takes the room back (`free.Give`).
 
 ## The rules
 
@@ -27,16 +36,30 @@ Scene n is asked until the start of the next trace that does not keep it, at the
 |---|---|
 | early, still this trace's scene | given back before the trace after its scene |
 | early, still the last trace's scene | given back while the next trace keeps its scene |
-| early, the card still ran | its scenes were over, but the last request that asked one was not done |
+| early, the card still ran | its scenes were over, but the last request that asked one was not done; or a drop before the card was idle |
 | never put away | given back without a `held` line |
 | wrong scene number | `held` names another scene than the newest |
 | late | still there after the start of a trace that comes three or more traces and requests after its last scene's end (a request waits for the one three before it) |
-| kept a scene that never ran | `keep` in the first trace, or after `unsubmitted` |
+| kept a scene that never ran | `keep` in an object's first trace, after `unsubmitted` or after a drop |
+| asked a scene that is over | a request asks a scene whose things may be gone, that never ran, or that this object never built |
+| written while still asked | built into again while a scene that points at it is still asked |
+| finished before it was sent | `done` is not a finished request: the wrong number is written |
 
 A log in which nothing was given back fails: it proves nothing.
 
 ## Faults
 
 `lifetimes.exe --plant <fault> <log> <copy>` writes a copy with one fault; the checker must then fail by that fault's rule.
-Without arguments it lists them. The host brief asks for `old_rule`, `set_micromaps` and `off_next_request`.
-`old_rule` breaks two rules, the last trace's scene and the running card; every other fault breaks its own alone.
+Without arguments it lists them.
+
+**Not every fault can be planted in every log.**
+
+| Log | Faults that show in it |
+|---|---|
+| nothing kept (every `begin` says `off`) | `card_busy`, `set_micromaps`, `off_next_request`, `scene_before`, `never_back`, `done_ahead` |
+| last trace's scene kept | all |
+
+`old_rule` and `one_trace_early` are no faults while nothing is kept: the next trace may let the thing go then.
+
+Where the helper waits for each request (lock step, every play of a recording) the card is never behind: a right log from there
+says nothing about "the card still ran". Take logs of live scenes without lock step.

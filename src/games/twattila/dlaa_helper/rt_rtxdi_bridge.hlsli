@@ -403,14 +403,14 @@ static const uint DI_HISTORY_FRAMES = 4u;
 // and the same ray (R-2379 D-6). Where every torch was blocked, the temporal pass alone has 1 - (4 / 5)^(n + 1) of the light
 // back after n frames (tw_rt_di 4, 19).
 // The history's two tests are Remix's too (tw_rt_di 23): the depth within 1 % over the cosine between the view and the
-// surface's own plane, 100 % at most, and the shading normals within 0.8. [OURS: the plane from the depth, not from
-// `surface.normal` (the game's shading normal): the G-buffer holds no triangle normal, Remix's; the depth along the view
+// surface's own plane, 100 % at most, and the shading normals within 0.8. [OURS: the plane from the depth where it has one,
+// not from `surface.normal` (the game's shading normal): the G-buffer holds no triangle normal, Remix's; the depth along the view
 // (RAB_GetSurfaceLinearDepth, the motion's unit), Remix's the hit distance: both grow alike along a tilted plane]
 // src: spec:dxvk-remix@a437ee8:src/dxvk/shaders/rtx/pass/rtxdi/rtxdi_temporal_reuse.comp.slang:90 (the cosine), :109-110.
 // src: spec:rtxdi-lib@b67f61c:Source/ReSTIRDI.cpp:53 GetDefaultReSTIRDITemporalResamplingParams (permutation on,
 // at every pixel as RTXPT's Rtxpt\RTXDI\TemporalResampling.hlsl:46-51, whose test for thin, detailed surfaces is commented
 // out; Remix's Ray Reconstruction preset too, rtx_options.cpp:285), the bias correction ray traced (DiBiasCorrection).
-// Not taken from Remix: the history of a surface that turns toward the camera dropped by chance
+// Not taken from Remix: the history of a surface that the last camera saw flatter dropped by chance
 // (enableDiscardEnlargedPixels, RtxdiApplicationBridge.slangh:995-1023: it needs the last trace's camera; open); its
 // search of eight looks within 5 pixels, each permuted (RTXDI's nine within 4, the first permuted, stand in NVIDIA's
 // unmodified function); a reservoir the final ray finds blocked thrown out (integrator_direct.slangh:536-544); the last
@@ -421,7 +421,14 @@ RTXDI_DITemporalResamplingParameters DiTemporalParameters(uint2 pixel, RAB_Surfa
   parameters.maxHistoryLength = DI_HISTORY_FRAMES;
   parameters.biasCorrectionMode = DiBiasCorrection();
   const float3 view = normalize(surface.position - sun[uint2(1, 0)].xyz);
-  const float3 geometry_normal = SurfaceNormal(int2(pixel), float4(surface.position, surface.depth));
+  // [OURS: at a spear, a blade or a helmet's edge both neighbours on an axis belong to other things and the depth has no
+  // plane: its "normal" stands across the view and the test lets everything pass (4 % of a battle's surfaces); there the
+  // light surface's normal, the nearest to Remix's triangle normal]
+  const int2 at = int2(pixel);
+  const Neighbours neighbours = LoadNeighbours(at);
+  const float4 gaps = abs(float4(neighbours.left.w, neighbours.right.w, neighbours.above.w, neighbours.below.w) - surface.depth);
+  const bool plane = max(min(gaps.x, gaps.y), min(gaps.z, gaps.w)) <= 0.02f * surface.depth;
+  const float3 geometry_normal = plane ? SurfaceNormalOf(at, float4(surface.position, surface.depth), neighbours) : surface.normal;
   parameters.depthThreshold = 0.01f / max(abs(dot(view, geometry_normal)), 0.01f);
   parameters.normalThreshold = 0.8f;
   parameters.enablePermutationSampling = 1u;

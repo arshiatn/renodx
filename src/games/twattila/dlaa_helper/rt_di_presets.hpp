@@ -302,10 +302,13 @@ struct DiHistoryForm {
   float depth_threshold;
   bool depth_over_cosine;  // the depth threshold is divided by the cosine between the view and the surface, 0.01 at least
   HistoryScene scene;
-  bool drop_turned;  // a surface that turns toward the camera loses its history by chance: its old pixel stood for less of it
+  // A surface that the last camera saw flatter loses its history by chance: one old pixel is stretched over several new ones.
+  // Both angles take this frame's normal, so an object's own turning does not count.
+  bool drop_turned;
 };
 
-// FullSample's (UI, LIB:56-59; its LightingPasses.h:81 for the scene). A test arm: more of a moving shadow stays wrong than with F4.
+// FullSample's settings (UI, LIB:56-59; its LightingPasses.h:81 for the scene), with the ray that its own temporal pass leaves
+// out (its shader never allows a bias correction). A test arm: more of a moving shadow stays wrong than with F4.
 inline constexpr DiHistoryForm HISTORY_F20 = {
     .frames = 20,
     .normal_threshold = 0.5f,

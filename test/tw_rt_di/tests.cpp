@@ -2216,13 +2216,37 @@ int main(int argc, char** argv) {
     Tests no_floor;
     CHECK(history_tests(shader, &tests));
     CHECK(history_tests(with_mutant(shader, BRIDGE, DEPTH_TEST, "0.01f"), &no_cosine));
-    CHECK(history_tests(with_mutant(shader, BRIDGE, "SurfaceNormal(int2(pixel), float4(surface.position, surface.depth))", "surface.normal"), &light_normal));
+    constexpr const char* PLANE = "plane ? SurfaceNormalOf(at, float4(surface.position, surface.depth), neighbours) : surface.normal";
+    CHECK(history_tests(with_mutant(shader, BRIDGE, PLANE, "surface.normal"), &light_normal));
     CHECK(history_tests(with_mutant(shader, BRIDGE, DEPTH_TEST, "0.01f / abs(dot(view, geometry_normal))"), &no_floor));
-    const bool part23 = tests.wrong == 0 && tests.wrong_rest == 0 && no_cosine.wrong > 0 && light_normal.wrong > 0 && no_floor.wrong > 0;
+    // A spear: the middle pixel, its neighbours left and right 0.6 m lower and 10 % farther away: the light surface's normal.
+    const auto spear = [&](const Shader& tested, double* off) {
+      std::vector<std::array<float, 4>> thin = positions;
+      for (const uint32_t x : {(WIDTH / 2) - 1, (WIDTH / 2) + 1}) {
+        auto& beside = thin[(size_t{HEIGHT / 2} * WIDTH) + x];
+        beside[1] -= 0.6f;
+        beside[3] *= 1.1f;
+      }
+      sun[1] = {cameras[0][0], cameras[0][1], cameras[0][2], 1.f};
+      fill(sun_texture.Get(), sun.data(), 16);
+      fill(positions_texture.Get(), thin.data(), 16);
+      std::vector<Float4> results;
+      if (!execute() || !probe(tested, std::vector<Float4>{pixels[8], pixels[9]}, RECONSTRUCTED, &results)) return false;
+      *off = std::abs((results[0][0] / (0.01 / std::cos(double{TILT}))) - 1.0);  // the camera stands over this pixel
+      fill(positions_texture.Get(), positions.data(), 16);
+      return execute();
+    };
+    double spear_off = 0.0;
+    double spear_mutant = 0.0;
+    CHECK(spear(shader, &spear_off));
+    CHECK(spear(with_mutant(shader, BRIDGE, PLANE, "SurfaceNormalOf(at, float4(surface.position, surface.depth), neighbours)"), &spear_mutant));
+    const bool part23 = tests.wrong == 0 && tests.wrong_rest == 0 && no_cosine.wrong > 0 && light_normal.wrong > 0 && no_floor.wrong > 0
+                        && spear_off <= 2e-3 && spear_mutant > 1.0;
     std::printf("%s 23 the history's tests: %u of 27 depth thresholds off 0.01 over the view's cosine (%.3f to %.3f, %.4f to %.4f, %.5f to %.5f by camera), "
-                "%u normal thresholds or lengths not 0.8 and %g; mutants: no cosine %u, the light surface's normal %u, no floor under the cosine %u (each must be > 0)\n",
+                "%u normal thresholds or lengths not 0.8 and %g; mutants: no cosine %u, the light surface's normal %u, no floor under the cosine %u (each must be > 0); a spear's threshold %.5f off "
+                "(at most 0.002), mutant without the plane's test %.2f off (must be > 1)\n",
                 part23 ? "PASS" : "FAIL", tests.wrong, cosines[0][0], cosines[0][1], cosines[1][0], cosines[1][1], cosines[2][0], cosines[2][1], tests.wrong_rest,
-                HISTORY_FRAMES, no_cosine.wrong, light_normal.wrong, no_floor.wrong);
+                HISTORY_FRAMES, no_cosine.wrong, light_normal.wrong, no_floor.wrong, spear_off, spear_mutant);
     failures += part23 ? 0 : 1;
   }
 
