@@ -174,17 +174,20 @@ $table = [ordered]@{
   # control caught (fix round 2026-11-16: tools/tw/troy/vanilla_exact_tp_1116.txt; Troy fxaa00 and menuvideo01 since tw2_ 11-16:
   # the decompile's (int) casts on fxaa00's end-of-edge mask, menuvideo01's sRGB decode the game doesn't do; menuvideo01 without
   # the Gamma Correction check, as menuvideo00: its control isn't caught in Rendering Mode SDR). Left out, each with
-  # its reason there: Pharaoh highlightindicator00 / 03 (their stock 10x overbright saturated and its division by 0 made safe, on purpose);
+  # its reason there:
   # the UI, cinematics and fire02 (their control not caught: outputs the inputs here don't move); sharpening, chromatic
   # aberration, menuvideo00, Troy's ui03 and photo02 / 04 (the Gamma Correction check, made for the tone mappers, on a pass
   # that takes the tone mapper's output); compute shaders (autoexposure00); passes with their own WARP tests (fog, AO, SSR).
   # Pharaoh's DOF composite (dof00 / 01, R-210): a pixel shader that reads the frame from a RWTexture2D and writes it back
   # (tests.cpp: the texture's copy is the draw's output).
+  # PharaohLight: its unit indicators, drawn into the light buffer before the tone mapper.
   'Troy'        = @{ Folder = 'twtroy'; Dump = 'dump_shader_twtroy_pack\cso'; FrameGamma = '2'; Modes = '0,1,2,3,4'
                      Shaders = '^(t|bloom|lensflare|chromatic|godrays|vignette|skydome|markershighlight|fxaa)\d+_|^(photo0[13]|menuvideo01)_'
                      NoGamma = '^menuvideo01_' }
   'Pharaoh'     = @{ Folder = 'twpharaohdynasties'; Dump = 'dump_shader_twpharaohdynasties_pack\cso'; FrameGamma = '2'; Modes = '0,1,2,3,4'
-                     Shaders = '^(t|bloom|lensflare|lensblood|godrays|vignette|skydome)\d+_|^(fire0[01]|highlightindicator0[12]|photo0[1-4]|dof0[01])_' }
+                     Shaders = '^(t|bloom|lensflare|lensblood|godrays|vignette|skydome|fxaa)\d+_|^(fire0[01]|photo0[1-4]|dof0[01])_'
+                     StockBloom = '^(t0[1-4]|bloom0[01]|dof0[01])_' }
+  'PharaohLight' = @{ Folder = 'twpharaohdynasties'; Dump = 'dump_shader_twpharaohdynasties_pack\cso'; Shaders = '^highlightindicator\d+_'; Target = 'float' }
   # Rome Remastered (Feral's port, no names): the resolve (resolve.hlsli: screen size, luma off, brightness 1; gamma 2.2,
   # white scale, exposure, shadow boost; its falloff, the vignette's ellipse and power; its scale and strength; tint, LUT
   # strength), the bright pass (threshold, scale, cap; texel size; its source is a 0 - 1 mask here: no names), the flare

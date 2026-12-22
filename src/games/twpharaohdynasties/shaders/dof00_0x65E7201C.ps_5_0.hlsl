@@ -201,9 +201,10 @@ RWTexture2D<float4> frame_texture_rw : register(u0);
 static const float kMaxFiniteDepth = 65000.f;
 
 
-// Stock: one bilinear tap of the bloom; bloom_filter.hlsli: a cubic B-spline over 4 x 4 texels.
+// Rendering Mode SDR: the game's one bilinear tap of the bloom; HDR: bloom_filter.hlsli's cubic B-spline over 4 x 4 texels.
 #define BLOOM_SAMPLE_ONLY
 #include "../../twattila/bloom_filter.hlsli"
+#include "../display_mask.hlsli"
 #include "../../twattila/render_scale.hlsli"
 
 void main(
@@ -225,8 +226,7 @@ void main(
   frame_texture_rw.GetDimensions(frame_dims.x, frame_dims.y);
   const int2 frame_pixel = (int2)(r0.xy * (float2)frame_dims);
   r2.xyz = frame_texture_rw[frame_pixel].xyz;  // manual fix: ld_uav_typed
-  r0.z = dot(r2.xyz, float3(0.330000013,0.560000002,0.109999999));
-  r0.z = saturate(1 + -r0.z);
+  r0.z = PharaohDisplayMask(r2.xyz);
   r3.xy = g_render_target_dimensions.xy * r0.xy;
   r3.xy = g_viewport_dimensions.zw * r3.xy;
   r0.w = god_rays_texture.SampleLevel(god_rays_sampler_s, r3.xy, 0).x;
@@ -363,7 +363,7 @@ void main(
   r2.w = -0.999989986 + r5.z;
   r2.w = saturate(100000 * r2.w);
   r0.w = r2.w * r0.w;
-  r3.xyz = SampleBloomSmooth(glow_texture1, r0.xy).xyz;
+  r3.xyz = SampleBloom(glow_texture1, glow_sampler_s, r0.xy).xyz;
   r2.w = glow_strength.y + -glow_strength.x;
   r2.w = r0.w * r2.w + glow_strength.x;
   r3.xyz = r3.xyz * r2.www * glow_multiplier;

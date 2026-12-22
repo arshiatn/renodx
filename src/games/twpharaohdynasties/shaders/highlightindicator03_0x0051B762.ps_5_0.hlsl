@@ -19,9 +19,8 @@
 // I scanned all 11 instructions that read 2+ components of one cbuffer row; only asm 37
 // spans two fields. The other ten are single float2/float3 fields and decompiled fine.
 //
-// Brightness follows highlightindicator02 exactly: saturate restores the write clamp the
-// FP16 target no longer provides - in SDR as well as HDR, since the upgrade applies either
-// way - and SI.someindicators stays HDR-only. 1.0 on the slider is exactly stock.
+// Drawn into the game's linear FP16 light buffer before the tone mapper (tools\tw\pharaoh\phase2\order_battle_100.txt), so
+// nothing clamps it in the game either: its output as it is, in HDR x the indicators' slider (1 is the game's).
 
 cbuffer camera : register(b0)
 {
@@ -213,13 +212,8 @@ void main(
   r1.xyz = sp_glow_strength * sp_colour.xyz;
   r0.yzw = r1.xyz * r0.yzw;
 
-  // Same shape as highlightindicator02. Alpha is stock - it drives the blend.
   o0.xyz = r0.yzw * r0.xxx;
-  // o0.xyz = renodx::color::gamma::DecodeSafe(o0.xyz);
-  // if (HDR >= 0.5f) o0.xyz *=  0.5f;
-  o0.xyz *= 0.5f;         //IT WAS TOO BRIGHT.
-  // o0.xyz = renodx::color::gamma::EncodeSafe(o0.xyz);
-  o0.w = saturate(r0.x);
-  
+  if (HDR >= 0.5f) o0.xyz *= SI.someindicators;
+  o0.w = r0.x;
   return;
 }
