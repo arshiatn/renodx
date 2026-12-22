@@ -3,8 +3,8 @@
 # -Bin: the folder of dxcompiler.dll and dxil.dll (the repository's bin; a worktree without one: the main checkout's).
 # The runs hold a shared ticket of tools/tw's GPU lock (-Lock: another lock file; '' = the default gpu_job.lock ticket, not
 # no lock). -NoLock: the caller already holds the GPU lock. Never on WARP.
-# -NoMutants: the shaders as they are only.
-param([string]$Bin = '', [string]$Lock = '', [switch]$NoLock, [switch]$NoMutants)
+# -NoMutants: the shaders as they are only. -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run.
+param([string]$Bin = '', [string]$Lock = '', [switch]$NoLock, [switch]$NoMutants, [switch]$CompileOnly, [switch]$NoCompile)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
@@ -14,8 +14,11 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 $testBuild = Join-Path $env:USERPROFILE ".claude\projects\D--Dev-renodx\tools\tw\testbin\tw_nrd_ao"
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "$PSScriptRoot\tests.cpp" /Fe:nrd_ao.exe /link d3d12.lib dxgi.lib dxguid.lib
-if ($LASTEXITCODE -ne 0) { throw 'NRD AO test compile failed' }
+if (-not $NoCompile) {
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "$PSScriptRoot\tests.cpp" /Fe:nrd_ao.exe /link d3d12.lib dxgi.lib dxguid.lib
+  if ($LASTEXITCODE -ne 0) { throw 'NRD AO test compile failed' }
+}
+if ($CompileOnly) { return }
 
 # The patch that must fail (<run>/<patch>), the file, what it says, what the mutant says.
 $mutants = @(

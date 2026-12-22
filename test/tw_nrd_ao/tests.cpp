@@ -107,7 +107,8 @@ const std::vector<Patch>& Patches() {
       {.name = "hit_at_10_metres", .side = BACK, .guide = BACK, .planes = {{.normal = BACK, .away = 1.0}}},
       {.name = "hit_at_100_metres", .depth = 100.0, .side = BACK, .guide = BACK, .planes = {{.normal = BACK, .away = 1.0}}},
       {.name = "leaf_at_90", .mask = LEAVES, .side = BACK, .guide = UP},
-      {.name = "solid_before_grass", .side = BACK, .guide = BACK, .planes = {{.normal = BACK, .away = 0.3, .mask = PLACED_GRASS}}},
+      // Past this patch's ray start (0.35 m: it stands 350 m to the side), within GRASS_REACH of it.
+      {.name = "solid_before_grass", .side = BACK, .guide = BACK, .planes = {{.normal = BACK, .away = 0.6, .mask = PLACED_GRASS}}},
       // The normal of its other side, 130 degrees to this one: turned.
       {.name = "solid_guide_at_130", .side = BACK, .guide = Turned(130.0)},
       // A blade stands 10 cm behind it: still a solid, its low draws 0.
@@ -613,7 +614,7 @@ int main(int argc, char** argv) {
     const Patch& patch = patches[index];
     const double u = ((x % column + 0.5) / column - 0.5) * PATCH_HALF;
     const double v = ((static_cast<double>(texel / WIDTH) + 0.5) / HEIGHT - 0.5) * PATCH_HALF;
-    const Vec3 at = Add(centre(index), Add(Scale(across(patch.side), u), Scale(Cross(patch.side, across(patch.side)), v)));
+    const Vec3 at = Add(centre(index), Add(Scale(Across(patch.side), u), Scale(Cross(patch.side, Across(patch.side)), v)));
     position_texels[texel] = {static_cast<float>(at.x), static_cast<float>(at.y), static_cast<float>(at.z), static_cast<float>(std::sqrt(Dot(at, at)))};
     guide_texels[texel] = {static_cast<float>(patch.guide.x), static_cast<float>(patch.guide.y), static_cast<float>(patch.guide.z), 0.f};
   }
