@@ -555,6 +555,7 @@ def more_cases(expect):
     expect(seen[0] == FAIL and seen[1].startswith("0 of 24 judged over"), "A: the picture as one is told apart where no tile is: " + seen[1])
     seen = light(t, tiles, first, again, scaled(calm, np.where(tiles == 8, 1.03, 1.)[..., None]))
     expect(seen[0] == FAIL and seen[1].endswith("%"), "A: one tile 3 % too bright is told apart where the picture as one is not: " + seen[1])
+    expect(light(t, tiles, first, again, scaled(calm, np.where(tiles == 8, .97, 1.)[..., None]))[0] == FAIL, "A: one tile 3 % too dark is told apart")
     expect(light(t, tiles, first, again, play(1., 60.))[0] == UNJUDGED, "A: an arm so noisy that 2 % of the whole picture is not told apart: UNJUDGED")
     seen = light_channels(t, tiles, first, again, scaled(calm, np.array([1.1, 1 - .1 * LUMA[0] / (LUMA[1] * .8), 1.])))
     expect(light(t, tiles, first, again, calm)[0] == light_channels(t, tiles, first, again, calm)[0] == PASS and seen[0] == FAIL, "A a channel: red x 1.1 at the same brightness is told apart")
