@@ -53,10 +53,13 @@ struct PassShaders {
 
 // A host's soldiers whose triangles a geometry shader numbers where it can (fast_geometry_shader.hpp's Ask and Find; none: the
 // vertex shader numbers all): the pattern of a version's shaders, asked once from its bytes on any thread, and that pattern's
-// geometry shader, asked at every draw (null: the vertex number).
+// geometry shader, asked at every draw (null: the vertex number). `step`: every present, after the frame's last draw, whether it
+// drew soldiers; `refuse`: that shader's numbers named other triangles than the drawn ones.
 struct GeometryNumbers {
   uint32_t (*ask)(std::span<const uint8_t> vertex_shader) = nullptr;
   ID3D11GeometryShader* (*find)(uint32_t pattern) = nullptr;
+  void (*step)(ID3D11Device* device, ID3D11DeviceContext* native, bool drew) = nullptr;
+  void (*refuse)() = nullptr;
   PassShaders passes;
 };
 

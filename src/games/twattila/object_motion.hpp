@@ -636,7 +636,10 @@ struct DeviceObjects {
     MotionConstants view;
     bool camera_cut = false;
     size_t resolved_draws = 0;
-    bool own_numbers = false;  // the geometry shader's were refused by the live check: the vertex shaders' from then on
+    // The plugin's table of the frame's soldiers, until the present (SetSoldierKeys; empty: found by place).
+    std::vector<attila64_plugin::SoldierKeySlot> keys;
+    std::vector<std::array<float, 4>> moves;
+    uint32_t key_frame = 0;
   } soldiers;
 };
 
@@ -952,7 +955,9 @@ inline void LookUpSoldiers(ID3D11DeviceContext* native) {
   auto& soldiers = state.objects.soldiers;
   if (!soldiers.passes || !soldier_motion::Waiting(SoldierDraws(), *soldiers.passes)) return;
   const auto game = soldier_motion::SaveComputeState(native);
-  if (const HRESULT result = soldier_motion::LookUp(state.objects.device.Get(), native, SoldierDraws(), {}, &*soldiers.passes); FAILED(result)) {
+  if (const HRESULT result = soldier_motion::LookUp(state.objects.device.Get(), native, SoldierDraws(),
+                                                    {.keys = soldiers.keys, .moves = soldiers.moves, .frame = soldiers.key_frame}, &*soldiers.passes);
+      FAILED(result)) {
     SayFallback(Fallback::SOLDIER_PASSES, "no memory for the soldiers' passes, no motion of its own for what moves", result);
   }
   soldier_motion::RestoreComputeState(native, game);
@@ -2237,7 +2242,7 @@ bool DrawObjectMotion(Context& command, bool* draw_again) {
     }
     const auto& version = soldier_motion::TakeVersion(vertex_shader.index, read_parts, soldiers.shaders.get());
     const auto find_geometry_shader = state.shaders.soldiers->find;
-    state.soldier.geometry_shader = (version.pattern != 0 && find_geometry_shader != nullptr && !soldiers.own_numbers ? find_geometry_shader(version.pattern) : nullptr);
+    state.soldier.geometry_shader = (version.pattern != 0 && find_geometry_shader != nullptr ? find_geometry_shader(version.pattern) : nullptr);
     drawn_vertex_shader = (state.soldier.geometry_shader ? version.with_record : version.with_vertex_number).Get();
     // By what Remix knows a draw's kind of (rtx_draw_call_tracker.cpp:266-272): its mesh, vertex buffer and material.
     const auto mix = [](uint64_t hashed, uint64_t next) { return (hashed * 1099511628211ull) ^ next; };
@@ -3105,21 +3110,58 @@ inline void SetSurfaceTargets(bool wanted) {
 // here, long before the next frame's first one (DeviceObjects::Surface: a clear right before a draw loses tiles of it), and the
 // game's meshes its soldiers' draws held are let go.
 inline void ClearMotionTargets() {
-  const std::unique_lock lock(internal::state.mutex);
+  std::unique_lock lock(internal::state.mutex);
   auto& objects = internal::state.objects;
   if (!objects.device) return;
   ComPtr<ID3D11DeviceContext> native;
   objects.device->GetImmediateContext(native.GetAddressOf());
   // Those drawn after the last reader: next frame looks for them.
   internal::LookUpSoldiers(native.Get());
-  if (auto& soldiers = objects.soldiers; soldiers.passes && soldier_motion::ReadChecked(native.Get(), &*soldiers.passes)) {
-    renodx::utils::log::w("[Total War] Object motion: soldiers' triangles were not where they were drawn ",
-                          (soldiers.own_numbers ? "with their vertex shaders' numbers." : ", their numbers come from the vertex shaders now."));
-    soldiers.own_numbers = true;
+  auto& soldiers = objects.soldiers;
+  const auto host = internal::state.shaders.soldiers;
+  bool refused = false;
+  if (soldiers.passes) {
+    auto& passes = *soldiers.passes;
+    const UINT counted = passes.frames_counted;
+    refused = soldier_motion::ReadChecked(native.Get(), soldiers.records, &passes);
+    if (counted < soldier_motion::COUNTED_FRAMES && passes.frames_counted == soldier_motion::COUNTED_FRAMES) {
+      // soldier_past.hlsli's COUNT_...
+      const auto& counts = passes.counted;
+      renodx::utils::log::i("[Total War] Object motion: soldiers' last frames in this battle's first ", soldier_motion::COUNTED_FRAMES,
+                            " frames: by number ", counts[0] + counts[1] + counts[2] + counts[3], ", by place ", counts[6] + counts[7] + counts[8] + counts[10],
+                            ", by a guess ", counts[16], ", by another part ", counts[9], ", not known ", counts[4] + counts[11], ".");
+    }
   }
-  objects.soldiers.draws.clear();
-  if (objects.motion_cleared || objects.motion_size[0] == 0) return;
-  internal::ClearMotion(native.Get(), &objects);
+  const bool drew = !soldiers.draws.empty();
+  soldiers.draws.clear();
+  soldiers.keys.clear();
+  soldiers.moves.clear();
+  if (!objects.motion_cleared && objects.motion_size[0] != 0) {
+    internal::ClearMotion(native.Get(), &objects);
+  }
+  const auto device = objects.device;
+  lock.unlock();
+  if (!host) return;
+  if (refused) {
+    renodx::utils::log::w("[Total War] Object motion: soldiers' triangles were not where they were drawn, their numbers are the vertex shaders' now.");
+    if (host->refuse != nullptr) {
+      host->refuse();
+    }
+  }
+  if (host->step != nullptr) {
+    host->step(device.Get(), native.Get(), drew);
+  }
+}
+
+// The plugin's table of who the soldiers of the frame now drawn are (attila64_plugin_link.hpp SoldierMovesReader), copied: before
+// its first soldiers' draw, any thread. A frame without a call has none.
+inline void SetSoldierKeys(uint32_t frame, std::span<const attila64_plugin::SoldierKeySlot> keys, std::span<const std::array<float, 4>> moves) {
+  const std::unique_lock lock(internal::state.mutex);
+  auto& soldiers = internal::state.objects.soldiers;
+  if (!soldiers.passes) return;
+  soldiers.keys.assign(keys.begin(), keys.end());
+  soldiers.moves.assign(moves.begin(), moves.end());
+  soldiers.key_frame = frame;
 }
 
 // The frame's end, after its last motion draw: the rigid objects' flags of a few frames back read (which meshes move),

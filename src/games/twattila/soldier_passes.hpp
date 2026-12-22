@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <span>
 #include <tuple>
@@ -120,6 +121,9 @@ constexpr size_t CHECK_READBACKS = 4;
 // The live check's limit: this many frames in a row with more than a thousandth of the read pixels refused, and at least as many.
 constexpr UINT REFUSED_FRAMES = 3;
 constexpr UINT REFUSED_PIXELS = 100;
+// So many presents without soldiers end a battle.
+constexpr UINT COUNTED_FRAMES = 600;
+constexpr UINT FRAMES_BETWEEN = 300;
 
 struct Passes {
   ComPtr<ID3D11ComputeShader> lists;
@@ -162,6 +166,10 @@ struct Passes {
   std::array<ComPtr<ID3D11Buffer>, CHECK_READBACKS> check_readbacks;
   uint64_t checked_frame = UINT64_MAX;
   UINT frames_refused = 0;  // in a row
+  // The look-up's counts (soldier_past.hlsli COUNT_...) of a battle's first COUNTED_FRAMES frames with soldiers, for the log.
+  std::array<uint64_t, COUNTS> counted = {};
+  UINT frames_counted = 0;
+  UINT frames_without = 0;  // in a row, presents without soldiers
 };
 
 // The compute bindings the passes change, as they were.
@@ -202,7 +210,7 @@ inline HRESULT MakePasses(ID3D11Device* device, const PassShaders& code, Passes*
   };
   if (const HRESULT result = make(sizeof(PastConstants), &passes->past_constants); FAILED(result)) return result;
   for (auto& readback : passes->check_readbacks) {
-    constexpr D3D11_BUFFER_DESC DESC = {.ByteWidth = CHECK_COUNTS * 4, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    constexpr D3D11_BUFFER_DESC DESC = {.ByteWidth = (CHECK_COUNTS + COUNTS) * 4, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
     if (const HRESULT result = device->CreateBuffer(&DESC, nullptr, readback.GetAddressOf()); FAILED(result)) return result;
   }
   return make(sizeof(PixelConstants), &passes->pixel_constants);
@@ -559,19 +567,32 @@ inline HRESULT ResolvePixels(ID3D11Device* device, ID3D11DeviceContext* native, 
 }
 
 // Once a frame, after its last reader: its live check's counts on their way back and those of CHECK_READBACKS frames before read.
-// True: the REFUSED_FRAMESth frame in a row now had too many triangles refused.
-inline bool ReadChecked(ID3D11DeviceContext* native, Passes* passes) {
-  if (passes->checked_frame == UINT64_MAX) return false;
+// The look-up's are read with them (Passes::counted). True: the REFUSED_FRAMESth frame in a row now had too many triangles refused.
+inline bool ReadChecked(ID3D11DeviceContext* native, const Records& records, Passes* passes) {
+  if (passes->checked_frame == UINT64_MAX) {
+    if (++passes->frames_without == FRAMES_BETWEEN) {
+      passes->counted = {};
+      passes->frames_counted = 0;
+    }
+    return false;
+  }
+  passes->frames_without = 0;
   ID3D11Buffer* const readback = passes->check_readbacks[passes->checked_frame % CHECK_READBACKS].Get();
   D3D11_MAPPED_SUBRESOURCE mapped = {};
   if (SUCCEEDED(native->Map(readback, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped))) {
-    std::array<uint32_t, CHECK_COUNTS> counts = {};
+    std::array<uint32_t, CHECK_COUNTS + COUNTS> counts = {};
     std::memcpy(counts.data(), mapped.pData, sizeof(counts));
     native->Unmap(readback, 0);
     passes->frames_refused = (counts[1] >= REFUSED_PIXELS && counts[1] > counts[0] / 1000 ? passes->frames_refused + 1 : 0u);
+    std::ranges::transform(passes->counted, std::span(counts).last<COUNTS>(), passes->counted.begin(), std::plus<uint64_t>());
+    ++passes->frames_counted;
   }
-  constexpr D3D11_BOX BOX = {.left = 0, .top = 0, .front = 0, .right = CHECK_COUNTS * 4, .bottom = 1, .back = 1};
-  native->CopySubresourceRegion(readback, 0, 0, 0, 0, passes->checked.buffer.Get(), 0, &BOX);
+  constexpr D3D11_BOX CHECKED = {.left = 0, .top = 0, .front = 0, .right = CHECK_COUNTS * 4, .bottom = 1, .back = 1};
+  constexpr D3D11_BOX LOOKED_UP = {.left = 0, .top = 0, .front = 0, .right = COUNTS * 4, .bottom = 1, .back = 1};
+  native->CopySubresourceRegion(readback, 0, 0, 0, 0, passes->checked.buffer.Get(), 0, &CHECKED);
+  if (const auto& counts = passes->sides[records.index].counts.buffer; counts) {
+    native->CopySubresourceRegion(readback, 0, CHECK_COUNTS * 4, 0, 0, counts.Get(), 0, &LOOKED_UP);
+  }
   passes->checked_frame = UINT64_MAX;
   return passes->frames_refused == REFUSED_FRAMES;
 }

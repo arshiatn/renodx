@@ -640,7 +640,7 @@ std::vector<Seen> Bench::Run(const Scene& scene, const std::vector<const Control
       now.refused = static_cast<const uint32_t*>(mapped.pData)[1];
       context->Unmap(staging.Get(), 0);
     }
-    if (sm::ReadChecked(context.Get(), &passes)) std::printf("       frame %u: the live check gives the geometry shader's numbers up\n", frame);
+    if (sm::ReadChecked(context.Get(), records, &passes)) std::printf("       frame %u: the live check gives the geometry shader's numbers up\n", frame);
     const auto motion = ReadTarget<std::array<float, 2>>(motions[current]);
     const auto depth = ReadTarget<float>(depths[current]);
     const auto drawn_motion = ReadTarget<std::array<float, 2>>(own_motion);

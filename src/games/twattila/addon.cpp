@@ -100,6 +100,7 @@
 #include "./smoke_map.hpp"
 #include "./ssr_hiz.hpp"
 #include "./shared.h"
+#include "./soldier_host.hpp"
 #include "./frame_gamma.hlsli"
 #include "./nis_sharpen.hpp"
 
@@ -2551,7 +2552,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
                : 0u)
           | (pass_draw ? plugin::RowBit(plugin::ROW_PASS_DRAW) : 0u)
           // E-ID0's windows (rt_scene.hpp LightIdLog): the light identity's rows.
-          | (twattila::rt_scene::LightIdWanted() ? plugin::RowBit(plugin::ROW_LIGHT_ID) : 0u),
+          | (twattila::rt_scene::LightIdWanted() ? plugin::RowBit(plugin::ROW_LIGHT_ID) : 0u)
+          | (twattila::soldier_host::WantsKeys() ? plugin::RowBit(plugin::ROW_SOLDIER_ID) : 0u),
           keep_battle_core_row != 0.f,
           // Hidden until measured: the plugin's own bit stays (a saved On, from a copied 32-bit ini say, waits too).
           (RENDER_CORE_ROW_MEASURED ? keep_render_core_row != 0.f : twattila::attila64_plugin_link::RENDER_CORE_DEFAULT),
@@ -4699,6 +4701,13 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::screen_space_shadows::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::smoke_map::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ao_pass::OnDestroyDevice);
+  // Its own handler of a device's end comes before the anti-aliasing's.
+  std::optional<twattila::soldier_motion::GeometryNumbers> soldiers;
+  if constexpr (ATTILA64) {
+    soldiers = twattila::soldier_host::Install(
+        {.lists = __soldier_lists, .past = __soldier_past, .corners = __soldier_corners, .pixels = __soldier_pixels},
+        {.check_vertex_shader = __soldier_check_vs, .check_pixel_shader = __soldier_check, .check_parts_pixel_shader = __soldier_check_parts});
+  }
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::anti_aliasing::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::nis_sharpen::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
@@ -4813,7 +4822,8 @@ bool AttachAddon() {
                                                         .unit_pixel_shader = __motion_unit_recorded_past,
                                                         .unit_records_compute_shader = __motion_unit_records,
                                                         .capture_pixel_shader = __motion_capture_past,
-                                                        .past_compute_shader = __motion_past},
+                                                        .past_compute_shader = __motion_past,
+                                                        .soldiers = soldiers},
                                    RENDER_SCALE_READS, RENDER_SCALE_VERTEX_SHADERS, FULL_DEPTH_SHADERS,
                                    twattila::view_share::WHOLE_TEXTURES, {.on_demand = true,
                                                                           .at_100 = true,
@@ -4972,6 +4982,7 @@ void DetachAddon() {
     reshade::unregister_event<reshade::addon_event::copy_resource>(OnCopyPresentPicture);
     reshade::unregister_event<reshade::addon_event::destroy_resource>(OnDestroyPresentPicture);
     reshade::unregister_event<reshade::addon_event::update_texture_region>(OnUpdateOverlay);
+    twattila::soldier_host::Uninstall();
     // Before the modules its callbacks call are uninstalled (a present still in flight looks up and registers nothing
     // after it).
     twattila::attila64_plugin_link::Uninstall();
