@@ -3,7 +3,7 @@
 // 0. The hash list: sorted, no hash twice, none of FORWARD_ROWS, 563; must fail: a swap, a double, a FORWARD_ROWS hash.
 // 1. A planted draw list (a G-buffer and a sun map draw, readers, a twin, the other forward passes, both fog passes, an OIT
 //    batch, helper requests and the add-on's steps between them, all in one tick of the clock, Frame Generation's request
-//    after the present event) gives the expected log, byte for byte.
+//    after the present event), after a frame of shadow casters alone, gives the expected log, byte for byte.
 // 2. Must fail: one planted state changed (CHANGES: the draws' states and targets, every step's place) changes the log, and
 //    only in the lines that name it.
 // 3. Outside the census frame no event touches its command list or queue (null here); every draw of the frame leaves the
@@ -65,7 +65,7 @@ constexpr uint32_t FOG_MSAA = 0xA538288B;
 constexpr uint32_t NO_ROW = 0x5CE0E004;
 
 // One planted state changed (2.).
-enum class Change : uint8_t { NONE, BLEND, DEPTH_WRITE, TARGET_SLOT, TARGET_FORMAT, DUAL_SOURCE, ALPHA_TO_COVERAGE, DEPTH_BIAS, MOTION_IN_DRAW, MOTION_TARGET,
+enum class Change : uint8_t { NONE, BLEND, DEPTH_WRITE, TARGET_SLOT, TARGET_FORMAT, DUAL_SOURCE, ALPHA_TO_COVERAGE, DEPTH_BIAS, MOTION_IN_DRAW, MOTION_TARGET, CASTER, CASTER_BEFORE,
                               SECOND_FOG, REQUEST_PLACE, TRACE_MOTION_PLACE, GUIDES_PLACE, UPSCALER_PLACE, TONE_MAPPER_PLACE, GENERATED_PRESENT, FOG_PLACE, CHANGES };
 
 struct CommandList : mock::CommandList {
@@ -119,6 +119,7 @@ struct Fixture {
   std::unique_ptr<bridge::Shared> shared = std::make_unique<bridge::Shared>();
   ComPtr<ID3D11Buffer> mesh_a;
   ComPtr<ID3D11Buffer> mesh_b;
+  ComPtr<ID3D11Buffer> mesh_c;
   ComPtr<ID3D11Buffer> indices;
   ComPtr<ID3D11Buffer> shadow_constants;
   ComPtr<ID3D11UnorderedAccessView> heads;
@@ -187,7 +188,8 @@ bool Setup(Fixture* fixture) {
   CHECK(MakeTarget(f.device.Get(), SIZE, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_R32_FLOAT, DXGI_FORMAT_UNKNOWN, DXGI_FORMAT_UNKNOWN, &f.motion_depth));
   f.context->ClearDepthStencilView(f.depth.depth.Get(), D3D11_CLEAR_DEPTH, 0.5f, 0);
   const D3D11_BUFFER_DESC mesh_desc = {.ByteWidth = 64, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_VERTEX_BUFFER};
-  CHECK(SUCCEEDED(f.device->CreateBuffer(&mesh_desc, nullptr, &f.mesh_a)) && SUCCEEDED(f.device->CreateBuffer(&mesh_desc, nullptr, &f.mesh_b)));
+  CHECK(SUCCEEDED(f.device->CreateBuffer(&mesh_desc, nullptr, &f.mesh_a)) && SUCCEEDED(f.device->CreateBuffer(&mesh_desc, nullptr, &f.mesh_b))
+        && SUCCEEDED(f.device->CreateBuffer(&mesh_desc, nullptr, &f.mesh_c)));
   constexpr std::array<uint16_t, 4> INDICES = {0, 1, 2, 0};
   const D3D11_BUFFER_DESC index_desc = {.ByteWidth = sizeof(INDICES), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_INDEX_BUFFER};
   const D3D11_SUBRESOURCE_DATA index_data = {.pSysMem = INDICES.data()};
@@ -361,7 +363,12 @@ bool Census(Fixture* fixture, Change change, std::string* log) {
   ID3D11ShaderResourceView* const no_view = nullptr;
   f.context->PSSetShaderResources(9, 1, &no_view);
   std::unique_ptr<renodx::utils::settings::Setting>(census::Button("Test"))->on_change();
-  Present(&f);  // the frame starts, after the last one's generated present
+  // The frame before: a caster in the sun map, by a vertex shader the scene does not list, and a mesh in another depth target.
+  Present(&f);
+  CHECK(Draw(&f, {.pixel_shader = GBUFFER_PS, .depth = f.atlas.depth.Get(), .depth_write = true,
+                  .mesh = change == Change::CASTER_BEFORE ? f.mesh_c.Get() : f.mesh_b.Get()}));
+  CHECK(Draw(&f, {.pixel_shader = GBUFFER_PS, .depth = f.depth.depth.Get(), .mesh = f.mesh_c.Get()}));
+  Present(&f);  // the census frame starts, after the last one's generated present
   // This frame's numbers, as the add-on's modules leave them when a step is done.
   const auto traced = [&runtime](uint64_t* step) {
     const std::unique_lock lock(runtime.mutex);
@@ -386,7 +393,7 @@ bool Census(Fixture* fixture, Change change, std::string* log) {
   CHECK(Draw(&f, {.vertex_shader = SCENE_VS, .pixel_shader = GBUFFER_PS, .colours = {colour}, .depth = depth, .blend = opaque, .depth_write = true,
                   .mesh = f.mesh_a.Get()}));
   CHECK(Draw(&f, {.vertex_shader = SCENE_VS, .pixel_shader = GBUFFER_PS, .depth = f.atlas.depth.Get(), .blend = opaque, .depth_write = true,
-                  .mesh = f.mesh_a.Get()}));
+                  .mesh = change == Change::CASTER ? f.mesh_b.Get() : f.mesh_a.Get()}));
   if (change != Change::TRACE_MOTION_PLACE) {
     written(&anti_aliasing::runtime.objects.trace_motion_frame);
   }
@@ -481,7 +488,7 @@ bool Census(Fixture* fixture, Change change, std::string* log) {
                   .mesh = f.mesh_b.Get()}));
   // 9: an OIT draw, its lists in the first two UAV slots; its batch ends at the next draw (10, a row of the other passes).
   CHECK(Draw(&f, {.pixel_shader = OIT_READER, .depth = depth, .uavs = {f.heads.Get(), f.nodes.Get()}, .blend = opaque, .mesh = f.mesh_b.Get()}));
-  CHECK(Draw(&f, {.pixel_shader = OTHER[3], .colours = {colour}, .depth = depth, .blend = blended(D3D11_BLEND_ONE, D3D11_BLEND_ZERO), .mesh = f.mesh_b.Get()}));
+  CHECK(Draw(&f, {.pixel_shader = OTHER[3], .colours = {colour}, .depth = depth, .blend = blended(D3D11_BLEND_ONE, D3D11_BLEND_ZERO), .mesh = f.mesh_c.Get()}));
   // 11: a dual-source factor in the alpha's alone. 12: the other fog pass.
   D3D11_BLEND_DESC dual_alpha = blended(D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_INV_SRC_ALPHA);
   dual_alpha.RenderTarget[0].DestBlendAlpha = (change == Change::DUAL_SOURCE) ? D3D11_BLEND_INV_SRC_ALPHA : D3D11_BLEND_INV_SRC1_ALPHA;
@@ -523,40 +530,40 @@ constexpr std::string_view EXPECTED =
     "behind = always - front - on.\n"
     "G-buffer / shadow pass: its mesh and its instance (mesh + placement) among this frame's G-buffer scene draws / the sun map's depth-only draws.\n\n"
     "draw\tps\tvs\tkind\tfamily\tset\tldr\tbuilds\tmain view\tafter trace\tafter occlusion\tafter tone mapper\tcommand\tcount\tinstances\t"
-    "own\talways\tfront\ton\tbehind\tG-buffer\tshadow pass\ttargets\tstate\tsteps before\tafter fog\tblend class\tfree targets\tmotion in draw\n"
+    "own\talways\tfront\ton\tbehind\tG-buffer\tshadow pass\ttargets\tstate\tsteps before\tafter fog\tblend class\tfree targets\tmotion in draw\tmesh in a shadow map\n"
     "2\t001EE3E0\t5CE0E001\treader\trigid\tvanilla\tfalse\tgather_5_0/sm5_0\ttrue\ttrue\ttrue\tfalse\tindexed\t3\t1\t"
     "4096\t4096\t4096\t0\t0\tmesh/instance\tmesh/instance\tvp 64x64 at 0,0 rt0 64x64 f10 v10 rt1 64x64 f27 v29 ds 64x64 f39 v40\t"
-    "blend false 2/1/1 a 2/1/1 mask F a2c false factor 0 0 0 0 dual source false" DEPTH_WRITES NO_BIAS "\t" STEPS_2 "\tfalse\topaque\t2,3,4,5,6,7\ttrue\n"
+    "blend false 2/1/1 a 2/1/1 mask F a2c false factor 0 0 0 0 dual source false" DEPTH_WRITES NO_BIAS "\t" STEPS_2 "\tfalse\topaque\t2,3,4,5,6,7\ttrue\t-\n"
     "3\t00B0264C\t5CE0E002\tother forward\t-\t-\tfalse\t-\ttrue\ttrue\ttrue\tfalse\tindexed\t3\t1\t"
     "4096\t4096\t0\t4096\t0\t-/-\t-/-\tvp 64x64 at 0,0 rt0 64x64 f10 v10 rt6 64x64 f16 v16 (motion) rt7 64x64 f41 v41 (motion) ds 64x64 f39 v40\t"
-    "blend true 5/6/1 a 2/1/1 mask F a2c false factor 0 0 0 0 dual source false" DEPTH_READS NO_BIAS "\t" STEPS_2 "\tfalse\talpha\t1,2,3,4,5,6 (motion),7 (motion)\tfalse\n"
+    "blend true 5/6/1 a 2/1/1 mask F a2c false factor 0 0 0 0 dual source false" DEPTH_READS NO_BIAS "\t" STEPS_2 "\tfalse\talpha\t1,2,3,4,5,6 (motion),7 (motion)\tfalse\tthe last frame\n"
     "4\t001EE3E0\t5CE0E001\treader\trigid\tvanilla\tfalse\tgather_5_0/sm5_0\tfalse\ttrue\ttrue\tfalse\tindexed\t3\t2\t"
     "2048\t2048\t0\t2048\t0\tmesh/-\tmesh/-\tvp 32x32 at 0,0 rt0 64x64 f10 v10 ds 64x64 f39 v40\t"
-    "blend true 2/6/1 a 2/1/1 mask F a2c true factor 0 0 0 0 dual source false" DEPTH_WRITES NO_BIAS "\t" STEPS_2 "\tfalse\tpremultiplied\t1,2,3,4,5,6,7\tfalse\n"
+    "blend true 2/6/1 a 2/1/1 mask F a2c true factor 0 0 0 0 dual source false" DEPTH_WRITES NO_BIAS "\t" STEPS_2 "\tfalse\tpremultiplied\t1,2,3,4,5,6,7\tfalse\tthis frame\n"
     "6\t00F6A0A7\t5CE0E002\tother forward\t-\t-\tfalse\t-\ttrue\ttrue\ttrue\tfalse\tindexed\t3\t1\t"
     "0\t4096\t0\t0\t4096\t-/-\t-/-\tvp 64x64 at 0,0 rt0 64x64 f10 v10 ds 64x64 f39 v40\t"
     "blend true 2/2/1 a 2/1/1 mask F a2c false factor 0 0 0 0 dual source false" DEPTH_READS
-    " | cull 3 ccw false scissor false bias -4 slope -1.5 clamp 0.5\t" STEPS_6 "\ttrue\tadditive\t1,2,3,4,5,6,7\tfalse\n"
+    " | cull 3 ccw false scissor false bias -4 slope -1.5 clamp 0.5\t" STEPS_6 "\ttrue\tadditive\t1,2,3,4,5,6,7\tfalse\tthe last frame\n"
     "7\t085620ED\t5CE0E002\ttwin\trigid\tTDD\tfalse\tnone/sm4_0\tfalse\ttrue\ttrue\ttrue\tindexed\t3\t1\t"
     "4096\t4096\t0\t4096\t0\t-/-\t-/-\tvp 64x64 at 0,0 rt0 64x64 f10 v10 rt1 64x64 f27 v29 ds 64x64 f39 v40\t"
     "blend false 2/1/1 a 2/1/1 mask F a2c false factor 0 0 0 0 rt1 true 9/1/1 a 2/1/1 mask F dual source false" DEPTH_WRITES NO_BIAS
-    "\t" STEPS_7 "\ttrue\topaque rt1 multiply\t2,3,4,5,6,7\tfalse\n"
+    "\t" STEPS_7 "\ttrue\topaque rt1 multiply\t2,3,4,5,6,7\tfalse\tthe last frame\n"
     "8\t030648D7\t5CE0E002\tother forward\t-\t-\tfalse\t-\tfalse\ttrue\ttrue\ttrue\tindexed\t3\t1\t"
     "4096\t4096\t0\t4096\t0\t-/-\t-/-\tvp 64x64 at 0,0 rt0 64x64 f10 v10 ds 64x64 f39 v40\t"
     "blend true 2/19/1 a 2/1/1 mask F a2c false factor 0 0 0 0 dual source true" DEPTH_READS NO_BIAS
-    "\t" STEPS_8 "\ttrue\tother\t1,2,3,4,5,6,7\tfalse\n"
+    "\t" STEPS_8 "\ttrue\tother\t1,2,3,4,5,6,7\tfalse\tthe last frame\n"
     "9\t0F7F49E2\t5CE0E002\treader\toit foliage\tvanilla\tfalse\tpcf/sm5_0\tfalse\ttrue\ttrue\ttrue\tindexed\t3\t1\t"
     "4096\t4096\t0\t4096\t0\t-/-\t-/-\tvp 64x64 at 0,0 ds 64x64 f39 v40 u0 buffer flags 1 u1 buffer flags 4\t"
     "blend false 2/1/1 a 2/1/1 mask F a2c false factor 0 0 0 0 dual source false" DEPTH_READS NO_BIAS
-    "\t" STEPS_8 "\ttrue\tno target\t2,3,4,5,6,7\tfalse\n"
+    "\t" STEPS_8 "\ttrue\tno target\t2,3,4,5,6,7\tfalse\t-\n"
     "10\t03616B82\t5CE0E002\tother forward\t-\t-\tfalse\t-\tfalse\ttrue\ttrue\ttrue\tindexed\t3\t1\t"
     "4096\t4096\t0\t4096\t0\t-/-\t-/-\tvp 64x64 at 0,0 rt0 64x64 f10 v10 ds 64x64 f39 v40\t"
     "blend true 2/1/1 a 2/1/1 mask F a2c false factor 0 0 0 0 dual source false" DEPTH_READS NO_BIAS
-    "\t" STEPS_8 "\ttrue\treplace\t1,2,3,4,5,6,7\tfalse\n"
+    "\t" STEPS_8 "\ttrue\treplace\t1,2,3,4,5,6,7\tfalse\tno\n"
     "11\t041974F5\t5CE0E002\tother forward\t-\t-\tfalse\t-\tfalse\ttrue\ttrue\ttrue\tindexed\t3\t1\t"
     "4096\t4096\t0\t4096\t0\t-/-\t-/-\tvp 64x64 at 0,0 rt0 64x64 f10 v10 ds 64x64 f39 v40\t"
     "blend true 5/6/1 a 2/19/1 mask F a2c false factor 0 0 0 0 dual source true" DEPTH_READS NO_BIAS
-    "\t" STEPS_8 "\ttrue\talpha\t1,2,3,4,5,6,7\tfalse\n"
+    "\t" STEPS_8 "\ttrue\talpha\t1,2,3,4,5,6,7\tfalse\tthe last frame\n"
     "\nBy pixel shader: ps, draws, pixels own / always / front / on, draws blending / writing depth\n"
     "001EE3E0\t2\t6144\t6144\t4096\t2048\t1\t2\n"
     "00B0264C\t1\t4096\t4096\t0\t4096\t1\t0\n"
@@ -578,6 +585,7 @@ constexpr std::string_view EXPECTED =
     "  after the present event: present\n"
     "HDR-off (gamma_correct_ldr) row draws: 0.\n"
     "G-buffer scene draws before the trace: 1 (1 meshes, 1 instances); foliage 0, grass 0.\n"
+    "Draws into shadow maps: 1 this frame (1 meshes), 1 the last one (1 meshes).\n"
     "Scene shaders' depth-only draws by depth target (the sun map's is the shadow pass):\n"
     "  1024x1024 f39 (the readers' atlas): 1 draws, 1 meshes, 1 instances\n"
     "Other pixel shaders reading a sun atlas (no census row, no sun draw): A538288B x1 A6A0F887 x1 \n"
@@ -659,6 +667,9 @@ bool Run() {
       {.name = "depth bias", .touched = {"6\t"}},
       {.name = "motion in the draw", .touched = {"2\t"}},
       {.name = "the motion's target", .touched = {"3\t"}},
+      // Its mesh is the scene's shadow pass as well: the drawn-before columns of every row of either mesh change.
+      {.name = "the caster this frame", .touched = {"2\t", "3\t", "4\t", "6\t", "7\t", "8\t", "9\t", "11\t"}},
+      {.name = "the caster in the last frame", .touched = {"3\t", "6\t", "7\t", "8\t", "10\t", "11\t"}},
       {.name = "the second fog pass", .touched = {"Fog pass:", "Other pixel shaders"}},
       {.name = "a request's place", .touched = {"2\t", "  before draw 2", "  before draw 3"}},
       {.name = "the trace motion's place", .touched = {"2\t", "  before draw 2", "  before draw 3"}},
@@ -680,7 +691,10 @@ bool Run() {
       ++differ;
       // The fog pass earlier moves every later draw's number: its own line and the after-fog column are looked at.
       if (static_cast<Change>(index + 1) == Change::FOG_PLACE) continue;
-      CHECK(std::ranges::any_of(planned[index].touched, [&line](const std::string& start) { return line.starts_with(start); }));
+      if (std::ranges::none_of(planned[index].touched, [&line](const std::string& start) { return line.starts_with(start); })) {
+        std::printf("FAIL: %s changed a line it does not plan: %s\n", planned[index].name.data(), line.c_str());
+        return false;
+      }
     }
     if (static_cast<Change>(index + 1) == Change::GENERATED_PRESENT) {  // its line alone gone
       CHECK(differ == 0 && got.size() + 1 == expected.size() && changed.find("after the present event") == std::string::npos);

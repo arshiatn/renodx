@@ -63,7 +63,8 @@
 // frame, whether the fog pass drew before it, its blend class, the target slots the game leaves free (those the last draw's
 // in-draw motion still holds marked), whether it wrote its own motion in the draw, dual-source factors and depth bias; once
 // the steps' and the fog pass's places, the pixel shaders drawn both blending and not, the feature level and whether RGBA32F
-// targets blend.
+// targets blend. A blending draw also says whether its mesh was drawn into a shadow map this frame or the last one (the
+// frame before the census frame is watched for that alone; the mesh key below: another buffer or range of it shows "no").
 // [OURS] The mesh key (the vertex buffer 0, the index buffer and the draw's range) and the instance key (with it the
 // placement: the vertex shader's constant buffers b1-b4 with their first constants, its t0-t3, the instance streams and
 // range): rt_core's scene key without the vertex shader's hash (a forward draw's shader is never the G-buffer's) and the
@@ -158,7 +159,7 @@ constexpr std::array<std::string_view, STEPS> STEP_NAMES = {"evaluate", "scene",
                                                             "sizes", "sun occlusion", "guides", "trace motion", "upscaled"};
 constexpr uint32_t REQUESTS = (1u << dlaa_bridge::REQUEST_KINDS) - 1;
 
-enum class Phase : uint8_t { IDLE, REQUESTED, CENSUS, READING };
+enum class Phase : uint8_t { IDLE, REQUESTED, BEFORE, CENSUS, READING };
 // The replays: the draw's own depth test, ALWAYS, LESS (in front of the frame's depth), EQUAL (on it).
 enum Test : uint8_t { OWN, ALWAYS, FRONT, ON, TESTS };
 
@@ -196,6 +197,12 @@ struct Keys {
   std::string target;  // its depth target's size and format
 };
 
+// A frame's depth-only draws into shadow maps, any vertex shader's.
+struct Casters {
+  std::unordered_set<uint64_t> meshes;
+  uint32_t draws = 0;
+};
+
 struct State {
   std::shared_mutex mutex;
   std::atomic_bool in_frame = false;
@@ -212,6 +219,8 @@ struct State {
   std::vector<std::string> fog;
   std::vector<Draw> census;
   Keys gbuffer;  // scene shaders' draws with a colour target, before the trace
+  Casters casters_before;
+  Casters casters;
   uint32_t foliage_gbuffer = 0;
   uint32_t grass_gbuffer = 0;
   std::unordered_map<uintptr_t, Keys> depth_only;  // scene shaders' draws with no colour target, by depth target
@@ -439,26 +448,7 @@ inline void OnAnyDraw(reshade::api::command_list* cmd_list, const char* kind, ui
   ID3D11DeviceContext* native = rt_scene::internal::NativeContext(cmd_list);
   if (native == nullptr) return;
   const std::lock_guard lock(state.mutex);
-  if (state.phase != Phase::CENSUS) return;
-  NoteSteps(std::format("before draw {}", state.draws));
-  NoteMotionInDraw();
-  const uint32_t index = state.draws++;
-  const bool after_trace = (state.seen & (1u << dlaa_bridge::TRACE_SCENE)) != 0;
-  const bool after_occlusion = (state.seen & (1u << SUN_OCCLUSION)) != 0;
-  const bool after_tonemap = frame_history::tonemapped.load(std::memory_order_relaxed);
-  if (after_trace && state.first_after_trace == UINT32_MAX) {
-    state.first_after_trace = index;
-  }
-  if (after_tonemap && state.first_after_tonemap == UINT32_MAX) {
-    state.first_after_tonemap = index;
-  }
-  const uint32_t pixel_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::pixel_shader);
-  const uint32_t vertex_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::vertex_shader);
-  const auto found = std::ranges::lower_bound(FORWARD_ROWS, pixel_shader, {}, &ForwardRow::hash);
-  const ForwardRow* row = (found != FORWARD_ROWS.end() && found->hash == pixel_shader) ? &*found : nullptr;
-  if (std::ranges::find(FOG_PASSES, pixel_shader) != FOG_PASSES.end()) {
-    state.fog.push_back(std::format("draw {} (ps {:08X})", index, pixel_shader));
-  }
+  if (state.phase != Phase::BEFORE && state.phase != Phase::CENSUS) return;
   std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> colours = {};
   std::array<ID3D11UnorderedAccessView*, D3D11_PS_CS_UAV_REGISTER_COUNT> uavs = {};
   ID3D11DepthStencilView* depth_target = nullptr;
@@ -527,6 +517,40 @@ inline void OnAnyDraw(reshade::api::command_list* cmd_list, const char* kind, ui
     }
     return std::pair<uint64_t, uint64_t>{mesh, key};
   };
+  // A sun atlas as the sun draws find theirs (rt_scene's OnSunDraw): a square depth texture, 1024 and up.
+  const auto shadow_map = [](const ComPtr<ID3D11Resource>& resource) {
+    D3D11_TEXTURE2D_DESC desc = {};
+    if (ComPtr<ID3D11Texture2D> texture; resource && SUCCEEDED(resource.As(&texture))) {
+      texture->GetDesc(&desc);
+    }
+    return desc.Width == desc.Height && desc.Width >= 1024
+           && (desc.Format == DXGI_FORMAT_R32_TYPELESS || desc.Format == DXGI_FORMAT_R24G8_TYPELESS || desc.Format == DXGI_FORMAT_R16_TYPELESS);
+  };
+  if (shadow_map(depth_resource) && std::ranges::none_of(colours, [](const auto* view) { return view != nullptr; })) {
+    auto& casters = (state.phase == Phase::BEFORE) ? state.casters_before : state.casters;
+    casters.meshes.insert(keys().first);
+    ++casters.draws;
+  }
+  if (state.phase == Phase::BEFORE) return;
+  NoteSteps(std::format("before draw {}", state.draws));
+  NoteMotionInDraw();
+  const uint32_t index = state.draws++;
+  const bool after_trace = (state.seen & (1u << dlaa_bridge::TRACE_SCENE)) != 0;
+  const bool after_occlusion = (state.seen & (1u << SUN_OCCLUSION)) != 0;
+  const bool after_tonemap = frame_history::tonemapped.load(std::memory_order_relaxed);
+  if (after_trace && state.first_after_trace == UINT32_MAX) {
+    state.first_after_trace = index;
+  }
+  if (after_tonemap && state.first_after_tonemap == UINT32_MAX) {
+    state.first_after_tonemap = index;
+  }
+  const uint32_t pixel_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::pixel_shader);
+  const uint32_t vertex_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::vertex_shader);
+  const auto found = std::ranges::lower_bound(FORWARD_ROWS, pixel_shader, {}, &ForwardRow::hash);
+  const ForwardRow* row = (found != FORWARD_ROWS.end() && found->hash == pixel_shader) ? &*found : nullptr;
+  if (std::ranges::find(FOG_PASSES, pixel_shader) != FOG_PASSES.end()) {
+    state.fog.push_back(std::format("draw {} (ps {:08X})", index, pixel_shader));
+  }
   if (row == nullptr) {
     // An OIT batch ends at the first other draw after it: its lists read (every batch: Bar K reads the frame's last).
     if (state.oit_nodes) {
@@ -562,15 +586,7 @@ inline void OnAnyDraw(reshade::api::command_list* cmd_list, const char* kind, ui
       bool reads_atlas = false;
       for (auto* view : views) {
         if (view == nullptr) continue;
-        // A sun atlas as the sun draws find theirs (rt_scene's OnSunDraw): a square depth texture, 1024 and up.
-        D3D11_TEXTURE2D_DESC desc = {};
-        if (ComPtr<ID3D11Texture2D> texture; SUCCEEDED(ResourceOf(view).As(&texture))) {
-          texture->GetDesc(&desc);
-        }
-        reads_atlas = reads_atlas
-                      || (desc.Width == desc.Height && desc.Width >= 1024
-                          && (desc.Format == DXGI_FORMAT_R32_TYPELESS || desc.Format == DXGI_FORMAT_R24G8_TYPELESS
-                              || desc.Format == DXGI_FORMAT_R16_TYPELESS));
+        reads_atlas = reads_atlas || shadow_map(ResourceOf(view));
         view->Release();
       }
       if (reads_atlas) {
@@ -830,6 +846,8 @@ inline void Clear() {
   state.fog.clear();
   state.census.clear();
   state.gbuffer = {};
+  state.casters_before = {};
+  state.casters = {};
   state.foliage_gbuffer = 0;
   state.grass_gbuffer = 0;
   state.depth_only.clear();
@@ -860,9 +878,12 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
     case Phase::REQUESTED:
       Clear();
       state.device = device;
+      state.phase = Phase::BEFORE;
+      state.in_frame.store(true);
+      break;
+    case Phase::BEFORE:
       state.bridge_value = dlaa_bridge::bridge.value;
       state.phase = Phase::CENSUS;
-      state.in_frame.store(true);
       break;
     case Phase::CENSUS:
       state.in_frame.store(false);
@@ -901,7 +922,7 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
           "behind = always - front - on.\n"
           "G-buffer / shadow pass: its mesh and its instance (mesh + placement) among this frame's G-buffer scene draws / the sun map's depth-only draws.\n\n"
           "draw\tps\tvs\tkind\tfamily\tset\tldr\tbuilds\tmain view\tafter trace\tafter occlusion\tafter tone mapper\tcommand\tcount\tinstances\t"
-          "own\talways\tfront\ton\tbehind\tG-buffer\tshadow pass\ttargets\tstate\tsteps before\tafter fog\tblend class\tfree targets\tmotion in draw\n",
+          "own\talways\tfront\ton\tbehind\tG-buffer\tshadow pass\ttargets\tstate\tsteps before\tafter fog\tblend class\tfree targets\tmotion in draw\tmesh in a shadow map\n",
           state.draws, state.first_after_trace, state.first_after_tonemap, state.census.size(), state.depth_note, state.shadow_constants);
       struct Sum {
         uint32_t draws = 0;
@@ -918,16 +939,25 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
           read[test] = draw.queries[test] && context->GetData(draw.queries[test].Get(), &pixels[test], sizeof(uint64_t), D3D11_ASYNC_GETDATA_DONOTFLUSH) == S_OK;
         }
         const auto value = [&](size_t test) { return (draw.replayed && read[test]) ? std::to_string(pixels[test]) : std::string("-"); };
+        const char* casts = "-";  // not blending
+        if (draw.blends) {
+          casts = "no";
+          if (state.casters.meshes.contains(draw.mesh)) {
+            casts = "this frame";
+          } else if (state.casters_before.meshes.contains(draw.mesh)) {
+            casts = "the last frame";
+          }
+        }
         const bool all = draw.replayed && std::ranges::all_of(read, [](bool done) { return done; });
         const std::string behind = all ? std::to_string(pixels[ALWAYS] - std::min(pixels[ALWAYS], pixels[FRONT] + pixels[ON])) : "-";
-        text += std::format("{}\t{:08X}\t{:08X}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", draw.index, draw.pixel_shader,
+        text += std::format("{}\t{:08X}\t{:08X}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n", draw.index, draw.pixel_shader,
                             draw.vertex_shader, draw.row != nullptr ? KINDS[static_cast<size_t>(draw.row->kind)] : "other forward",
                             draw.row != nullptr ? FAMILIES[static_cast<size_t>(draw.row->family)] : "-",
                             draw.row == nullptr ? "-" : (draw.row->set == ForwardSet::TDD ? "TDD" : "vanilla"), draw.row != nullptr && draw.row->ldr,
                             draw.row != nullptr ? draw.row->builds : "-", draw.main_view, draw.after_trace, draw.after_occlusion, draw.after_tonemap, draw.kind, draw.count,
                             draw.instances, value(OWN), value(ALWAYS), value(FRONT), value(ON), behind, in(state.gbuffer, draw.mesh, draw.instance),
                             in(sun_map, draw.mesh, draw.instance), draw.targets, draw.state, draw.steps == 0 ? "-" : StepNames(draw.steps), draw.after_fog,
-                            draw.blend_class.empty() ? "no target" : draw.blend_class, draw.free_targets.empty() ? "-" : draw.free_targets, draw.motion_in_draw);
+                            draw.blend_class.empty() ? "no target" : draw.blend_class, draw.free_targets.empty() ? "-" : draw.free_targets, draw.motion_in_draw, casts);
         auto& sum = by_shader[draw.pixel_shader];
         ++sum.draws;
         sum.blending += draw.blends ? 1 : 0;
@@ -958,6 +988,8 @@ inline void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchai
       text += std::format("HDR-off (gamma_correct_ldr) row draws: {}.\n", ldr_draws);
       text += std::format("G-buffer scene draws before the trace: {} ({} meshes, {} instances); foliage {}, grass {}.\n", state.gbuffer.draws,
                           state.gbuffer.meshes.size(), state.gbuffer.instances.size(), state.foliage_gbuffer, state.grass_gbuffer);
+      text += std::format("Draws into shadow maps: {} this frame ({} meshes), {} the last one ({} meshes).\n", state.casters.draws,
+                          state.casters.meshes.size(), state.casters_before.draws, state.casters_before.meshes.size());
       text += "Scene shaders' depth-only draws by depth target (the sun map's is the shadow pass):\n";
       for (const auto& [target, keys] : state.depth_only) {
         text += std::format("  {}{}: {} draws, {} meshes, {} instances\n", keys.target, target == state.atlas ? " (the readers' atlas)" : "", keys.draws,
