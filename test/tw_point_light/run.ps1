@@ -6,7 +6,8 @@
 # ticket, not no lock). -Warp (or RENODX_TW_TEST_WARP=1): on WARP (CPU), no lock. -NoLock: the caller already holds the
 # GPU lock (gpu_lock.py has no re-entry: it would wait on itself).
 # -Out: the build and log folder (default: testbin\tw_point_light).
-param([string]$Bin = '', [string]$Cso = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [string]$Out = '')
+# -CompileOnly / -NoCompile: the program alone (inside build_lock), then the run.
+param([string]$Bin = '', [string]$Cso = '', [string]$Lock = '', [switch]$Warp, [switch]$NoLock, [string]$Out = '', [switch]$CompileOnly, [switch]$NoCompile)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_point_light'
@@ -20,8 +21,11 @@ $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.ex
 $testBuild = if ($Out -ne '') { $Out } else { Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_point_light' }
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
-& 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /I $repairRoot "$testRoot\tests.cpp" /Fe:point_light.exe /link d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib
-if ($LASTEXITCODE -ne 0) { throw 'point-light test compile failed' }
+if (-not $NoCompile) {
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /I $repairRoot "$testRoot\tests.cpp" /Fe:point_light.exe /link d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib
+  if ($LASTEXITCODE -ne 0) { throw 'point-light test compile failed' }
+}
+if ($CompileOnly) { return }
 $lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
 $record = $null
 $callerWarp = $env:RENODX_TW_TEST_WARP

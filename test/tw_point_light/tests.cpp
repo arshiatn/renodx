@@ -22,6 +22,10 @@
 //   W1 dxc   point_light_cs.hlsl (dxc cs_6_5 -O3, D3D12 on the GPU, the helper's compiler) on records of what the pixel
 //            probe read, against the same game outputs (rgb): the same bar. The include spells out the DXBC's mad()s
 //            and acos and makes its result precise: dxc's Acos and fast fmul / fadd gave up to 8e8 ulp without them.
+//   parts    R-2412: the same records through TwPointLight's two parts (point_light_cs.hlsl TW_POINT_LIGHT_PARTS): matte x
+//            its colour + shine against TwPointLight's own value, the 4 highdef combinations of model and falloff: within
+//            1e-5 of it, 0 where it is 0 (a value under the smallest normal float counts as 0). Controls: the colour
+//            divided out instead of left out; the matte light without its division by 1 - reflectance (slm).
 //   model    per slm / skinlm pair, a random stencil & 3 per pixel: 1 = the slm shader's value, 3 = the skinlm one's,
 //            0 / 2 = rgb 0 (both draws stencilled out), bit-exact.
 //   static   fxc ps_4_0 / ps_4_1 / ps_5_0 / cs_5_0 and dxc cs_6_5 / cs_6_9 compile the include without warnings.
@@ -61,6 +65,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <map>
 #include <optional>
 #include <random>
@@ -645,8 +650,9 @@ int main(int argc, char** argv) {
   }
   if (FAILED(utils->LoadFile(probe_cs.c_str(), nullptr, &source))) return setup_failed("dxc probe source");
   const DxcBuffer source_buffer = {.Ptr = source->GetBufferPointer(), .Size = source->GetBufferSize(), .Encoding = DXC_CP_ACP};
-  const auto compile = [&](const wchar_t* target, const char* name) {
+  const auto compile = [&](const wchar_t* target, const char* name, std::vector<LPCWSTR> defines = {}) {
     std::vector<LPCWSTR> arguments = {probe_cs.c_str(), L"-T", target, L"-E", L"main", L"-O3"};
+    arguments.insert(arguments.end(), defines.begin(), defines.end());
     ComPtr<IDxcResult> result;
     HRESULT status = E_FAIL;
     ComPtr<IDxcBlob> object;
@@ -666,6 +672,12 @@ int main(int argc, char** argv) {
   if (compile(L"cs_6_9", "cs_6_9") == nullptr) return setup_failed("dxc cs_6_9");
   const ComPtr<IDxcBlob> object = compile(L"cs_6_5", "cs_6_5");
   if (object == nullptr) return setup_failed("dxc cs_6_5");
+  // The light in two parts, and its two controls (PARTS_FAULT).
+  std::array<ComPtr<IDxcBlob>, 3> parts_objects = {
+      compile(L"cs_6_5", "cs_6_5 parts", {L"-D", L"TW_POINT_LIGHT_PARTS", L"-D", L"PARTS_FAULT=0"}),
+      compile(L"cs_6_5", "cs_6_5 parts, colour divided out", {L"-D", L"TW_POINT_LIGHT_PARTS", L"-D", L"PARTS_FAULT=1"}),
+      compile(L"cs_6_5", "cs_6_5 parts, 1 - reflectance forgotten", {L"-D", L"TW_POINT_LIGHT_PARTS", L"-D", L"PARTS_FAULT=2"})};
+  if (std::find(parts_objects.begin(), parts_objects.end(), nullptr) != parts_objects.end()) return setup_failed("dxc cs_6_5 parts");
   // D3D12CreateDevice(nullptr) would take the default adapter: no adapter is a setup failure.
   const ComPtr<IDXGIAdapter1> adapter = tw_test::Adapter();
   if (adapter == nullptr) return setup_failed("no D3D12 adapter");
@@ -687,6 +699,12 @@ int main(int argc, char** argv) {
   const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline_desc = {
       .pRootSignature = root.Get(), .CS = {.pShaderBytecode = object->GetBufferPointer(), .BytecodeLength = object->GetBufferSize()}};
   if (FAILED(device12->CreateComputePipelineState(&pipeline_desc, IID_PPV_ARGS(&pipeline)))) return setup_failed("D3D12 pipeline");
+  std::array<ComPtr<ID3D12PipelineState>, 3> parts_pipelines;
+  for (size_t arm = 0; arm < parts_pipelines.size(); ++arm) {
+    const D3D12_COMPUTE_PIPELINE_STATE_DESC desc = {
+        .pRootSignature = root.Get(), .CS = {.pShaderBytecode = parts_objects[arm]->GetBufferPointer(), .BytecodeLength = parts_objects[arm]->GetBufferSize()}};
+    if (FAILED(device12->CreateComputePipelineState(&desc, IID_PPV_ARGS(&parts_pipelines[arm])))) return setup_failed("D3D12 parts pipeline");
+  }
   const auto buffer = [&](size_t size, D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state, D3D12_RESOURCE_FLAGS flags) {
     const D3D12_HEAP_PROPERTIES heap_properties = {.Type = heap};
     const D3D12_RESOURCE_DESC desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = size, .Height = 1, .DepthOrArraySize = 1,
@@ -722,8 +740,8 @@ int main(int argc, char** argv) {
   uint64_t fence_value = 0;
   // The compute probe's lights (rgba32f a pixel) for `inputs` and their pixel probe's reads (`read_back`: its targets 1-3),
   // combination `c` (bit 0 skinlm, bit 1 linear, bit 2 lowdef); `kinds`: the records carry the combination's v38 kind word
-  // (W-L1: the probe decodes it), else NO_KIND (W1). Empty on a failure (its reason printed).
-  const auto dxc_lights = [&](const Inputs& inputs, const std::vector<std::vector<float>>& read_back, uint32_t c, bool kinds) {
+  // (W-L1: the probe decodes it), else NO_KIND (W1); `probe`: another build of it. Empty on a failure (its reason printed).
+  const auto dxc_lights = [&](const Inputs& inputs, const std::vector<std::vector<float>>& read_back, uint32_t c, bool kinds, ID3D12PipelineState* probe = nullptr) {
     std::vector<float> lights;
     const auto failed = [&](const char* what) {
       std::printf("FAIL setup: %s\n", what);
@@ -753,7 +771,7 @@ int main(int argc, char** argv) {
     if (FAILED(upload->Map(0, nullptr, &mapped))) return failed("D3D12 upload map");
     std::memcpy(mapped, records.data(), input_size);
     upload->Unmap(0, nullptr);
-    if (FAILED(allocator->Reset()) || FAILED(list->Reset(allocator.Get(), pipeline.Get()))) return failed("D3D12 list reset");
+    if (FAILED(allocator->Reset()) || FAILED(list->Reset(allocator.Get(), (probe != nullptr) ? probe : pipeline.Get()))) return failed("D3D12 list reset");
     list->SetComputeRootSignature(root.Get());
     for (size_t first = 0; first < records.size(); first += SLICE_GROUPS * GROUP) {
       const size_t count = std::min(SLICE_GROUPS * GROUP, records.size() - first);
@@ -820,6 +838,13 @@ int main(int argc, char** argv) {
   std::vector<Distance> shipped_distances(VARIANTS.size());
   std::vector<Distance> dxc_distances(VARIANTS.size());
   std::vector<Distance> pair_distances(VARIANTS.size());
+  // The two parts, by arm (0 the include's, 1 / 2 the controls) and combination: values apart, values lit, the worst share.
+  struct Parts {
+    size_t apart = 0;
+    size_t lit = 0;
+    double worst = 0.0;
+  };
+  std::array<std::array<Parts, 4>, 3> parts = {};
   std::vector<size_t> zero_apart(VARIANTS.size(), 0);
   std::vector<Controls> controls(VARIANTS.size());
   for (size_t r = 0; r < runs.size(); ++r) {
@@ -917,6 +942,20 @@ int main(int argc, char** argv) {
         const auto game = Draw(games[variant.index].written.Get(), games[variant.index].code.Get(), inputs);
         if (game.size() != 1) return setup_failed("a draw");
         dxc_distances[variant.index].Add(Compare(game[0], lights, true));
+      }
+      for (size_t arm = 0; arm < parts.size() && c < parts[arm].size(); ++arm) {
+        const std::vector<float> sums = dxc_lights(inputs, read_back, c, false, parts_pipelines[arm].Get());
+        if (sums.empty()) return setup_failed("the parts' dispatch");
+        Parts& total = parts[arm][c];
+        for (size_t value = 0; value < sums.size(); ++value) {
+          if (value % 4 == 3 || (std::isnan(lights[value]) && std::isnan(sums[value]))) continue;
+          const auto normal = [](float number) { return (std::abs(number) < std::numeric_limits<float>::min()) ? 0.f : number; };
+          const double whole = normal(lights[value]), sum = normal(sums[value]);
+          total.lit += (whole > 0.0) ? 1 : 0;
+          const double share = (whole == sum) ? 0.0 : ((whole == 0.0) ? 1.0 : std::abs(sum - whole) / std::abs(whole));
+          if (!(share <= 1e-5)) ++total.apart;
+          if (!(share <= total.worst)) total.worst = share;
+        }
       }
     }
     std::printf("run %zu of %zu (seed %u, HDR %s) done; private bytes %.2f GB, peak %.2f GB\n", r + 1, runs.size(), runs[r].seed,
@@ -1123,6 +1162,13 @@ int main(int argc, char** argv) {
     const auto [within, text] = bar(variant, dxc_distances[variant.index]);
     dxc_text[variant.index] = text;
     byte_gate("W1 dxc cs_6_5 (D3D12, rgb) " + Name(variant), within, dxc_distances[variant.index].max_ulp != UINT64_MAX, text);
+  }
+  for (uint32_t c = 0; c < parts[0].size(); ++c) {
+    const std::string what = Format("parts %s %s", ((c & 1u) != 0) ? "skinlm" : "slm", ((c & 2u) != 0) ? "linear" : "smooth");
+    const auto text = [&](size_t arm) { return Format("%zu of %zu lit values apart, the worst by %.3g", parts[arm][c].apart, parts[arm][c].lit, parts[arm][c].worst); };
+    gate(what, parts[0][c].apart == 0 && parts[0][c].lit > 1000000, text(0));
+    control(what + ", the colour divided out", parts[1][c].apart > 0, text(1));
+    if ((c & 1u) == 0) control(what + ", 1 - reflectance forgotten", parts[2][c].apart > 0, text(2));
   }
   std::vector<std::string> kind_clip_text(VARIANTS.size(), "-");
   std::vector<std::string> kind_control_text(VARIANTS.size());
