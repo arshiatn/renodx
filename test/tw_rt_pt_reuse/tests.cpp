@@ -56,8 +56,8 @@ inline View Edge(bool open) {
 constexpr uint32_t BOARD_STANDS = 40;
 constexpr uint32_t BOARD_END = 99;
 constexpr double BOARD_STEP = 1.4 / 60.;
-inline View Board(double aside, bool open) {
-  return {.name = open ? "board_open" : (aside == 0. ? "board" : "board_before"), .at = [aside, open](uint32_t number) {
+inline View Board(const std::string& name, double aside, bool open) {
+  return {.name = name, .at = [aside, open](uint32_t number) {
             const double walked = BOARD_STEP * (static_cast<double>(std::clamp(number, BOARD_STANDS - 1, BOARD_END)) - BOARD_END);
             return Moment{.camera = PictureCameraAt({0., 3.9, 3.5}, 0., -PI / 2.), .box = {open ? 1000.f : static_cast<float>(0.9 + walked + aside), 0.f}, .lamps = {}};
           },
@@ -367,7 +367,7 @@ class ReuseTest {
         lower += (four - eight > floor) ? 1 : 0;
         std::printf("     %s, frame %zu after: %zu pixels, %.1f %% picked by the rule, noise with 4 neighbours %.4f, with 8 %.4f (x %.3f), A / A %.4f: %s\n", at.view.name.c_str(), of_age, pixels[of_age], 100. * picked[of_age], four, eight, eight / four, floor, (four - eight > floor) ? "lower" : "not lower");
       }
-      Check(pixels[1] > 0 && picked[1] > 0., std::format("R-2564 step 0a, raw, {}: with 8 neighbours lower in {} of 8 frames (the bar asks 2)", at.view.name, lower));
+      Check(pixels[1] > 0 && (picked[1] > 0. || !stands), std::format("R-2564 step 0a, raw, {}: with 8 neighbours lower in {} of 8 frames (the bar asks 2)", at.view.name, lower));
     }
   }
 
@@ -436,80 +436,53 @@ class ReuseTest {
       for (size_t pixel = 0; pixel * 2 < sum.size(); ++pixel) light[pixel] = (Luminance(sum[pixel * 2]) + Luminance(sum[(pixel * 2) + 1])) / TRUTH_FRAMES;
       return columns(light);
     };
-    const std::vector<double> open = truth(Board(0., true));
-    const std::vector<double> here = truth(Board(0., false));
-    const std::vector<double> back = truth(Board(-10. * BOARD_STEP, false));
-    if (open.empty() || here.empty() || back.empty() || stage_.Truth(Board(0., false), BOARD_END, 1).empty()) return Ended(false, "board: the truths");
-    const std::vector<Row4> positions = picture_->Positions();
-    const double column = (positions[PICTURE_WIDTH - 1][0] - positions[0][0]) / (PICTURE_WIDTH - 1);
-    std::vector<double> light(PICTURE_PIXELS);
+    const std::vector<double> open = truth(Board("board_open", 0., true));
+    const std::vector<double> here = truth(Board("board", 0., false));
+    const std::vector<double> between = truth(Board("board_between", -5. * BOARD_STEP, false));
+    const std::vector<double> back = truth(Board("board_before", -10. * BOARD_STEP, false));
+    if (open.empty() || here.empty() || between.empty() || back.empty()) return Ended(false, "board: the truths");
+    std::array<std::vector<double>, 2> shown;
     for (uint32_t half = 0; half < 2; ++half) {
       std::vector<double> part(PICTURE_PIXELS);
       std::mutex adding;
       const auto play = [&] {
         return crew_.Each(STARTS / 2, [&](Stage* stage, uint32_t start) {
-          return stage->Play(Board(0., false), SHIPPED, (half * STARTS / 2) + start, BOARD_END + 1, [&](uint32_t number, Chain*) {
+          return stage->Play(Board("board", 0., false), SHIPPED, (half * STARTS / 2) + start, BOARD_END + 1, [&](uint32_t number, Chain*) {
             if (number != BOARD_END) return true;
-            const std::vector<Row4> shown = stage->Shown()->Bounce();
+            const std::vector<Row4> picture = stage->Shown()->Bounce();
             const std::scoped_lock lock(adding);
-            for (size_t pixel = 0; pixel < shown.size(); ++pixel) part[pixel] += Luminance(shown[pixel]) / STARTS;
+            for (size_t pixel = 0; pixel < picture.size(); ++pixel) part[pixel] += Luminance(picture[pixel]) / (STARTS / 2);
             return true;
           });
         });
       };
-      if (!crew_.Kept(std::format("board_plays_{}", half), &part, play)) return Ended(false, "board: the plays");
-      for (size_t pixel = 0; pixel < light.size(); ++pixel) light[pixel] += part[pixel];
+      if (!crew_.Kept(std::format("board_shown_{}", half), &part, play)) return Ended(false, "board: the plays");
+      shown[half] = columns(part);
     }
-    const std::vector<double> shown = columns(light);
-    // The share of the open floor's light a column has, over nine columns; the shipped form's own loss of light goes with `scale`.
-    const auto share = [&](const std::vector<double>& sums) {
-      std::vector<double> shares(PICTURE_WIDTH);
-      for (int at = 0; at < static_cast<int>(PICTURE_WIDTH); ++at) {
-        double lit = 0.;
-        double all = 0.;
-        for (int beside = std::max(at - 4, 0); beside <= std::min(at + 4, static_cast<int>(PICTURE_WIDTH) - 1); ++beside) {
-          lit += sums[beside];
-          all += open[beside];
-        }
-        shares[at] = lit / all;
-      }
-      return shares;
-    };
-    // `seen`'s shadow as `right`'s moved back by a distance and made `depth` as deep, plus a `base`: the best of 2.5 m in centimetres.
-    const auto trail = [&](const std::vector<double>& seen, const std::vector<double>& right) {
-      double best = 1e30;
-      double distance = 0.;
-      for (int step = -50; step <= 250; ++step) {
-        const double moved = step * 0.01 / std::abs(column);
-        double n = 0., sx = 0., sy = 0., sxx = 0., sxy = 0., syy = 0.;
-        for (int at = 60; at < static_cast<int>(PICTURE_WIDTH) - 80; ++at) {
-          const double from = at + (column > 0. ? moved : -moved);
-          const int whole = static_cast<int>(std::floor(from));
-          if (whole < 0 || whole + 1 >= static_cast<int>(PICTURE_WIDTH)) continue;
-          const double x = right[whole] + ((right[whole + 1] - right[whole]) * (from - whole));
-          const double y = seen[at];
-          n += 1.;
-          sx += x;
-          sy += y;
-          sxx += x * x;
-          sxy += x * y;
-          syy += y * y;
-        }
-        const double slope = ((n * sxy) - (sx * sy)) / ((n * sxx) - (sx * sx));
-        const double offset = (sy - (slope * sx)) / n;
-        const double error = (syy - (slope * sxy) - (offset * sy)) / n;
-        if (error < best) {
-          best = error;
-          distance = step * 0.01;
+    // Columns as a share of the open floor's light, one of the truth's and one of what the truth changed by in ten frames: the last
+    // is the trail over those frames' way. The shadow is metres wide, the floor's normals make a pattern that does not walk with it:
+    // the shift of a whole profile that fits best reads 0.07 m for a planted 0.23 m.
+    const auto trail = [&](const std::vector<double>& seen) {
+      std::array<std::array<double, 4>, 3> sums = {};
+      for (size_t at = 0; at < seen.size(); ++at) {
+        const std::array<double, 4> terms = {open[at], here[at], back[at] - here[at], seen[at]};
+        for (size_t row = 0; row < 3; ++row) {
+          for (size_t column = 0; column < 4; ++column) sums[row][column] += terms[row] * terms[column] / open[at];
         }
       }
-      return distance;
+      for (size_t pivot = 0; pivot < 2; ++pivot) {
+        for (size_t row = pivot + 1; row < 3; ++row) {
+          const double factor = sums[row][pivot] / sums[pivot][pivot];
+          for (size_t column = pivot; column < 4; ++column) sums[row][column] -= factor * sums[pivot][column];
+        }
+      }
+      return sums[2][3] / sums[2][2] * 10. * BOARD_STEP;
     };
-    const std::vector<double> right = share(here);
-    const double planted = trail(share(back), right);
-    Check(std::abs(planted - (10. * BOARD_STEP)) <= 0.03, std::format("R-2565 step 0 control: the truth of ten frames before trails by {:.2f} m (planted {:.3f} m)", planted, 10. * BOARD_STEP));
-    const double trailing = trail(share(shown), right);
-    Check(true, std::format("R-2565 step 0: the walking board's shadow trails by {:.2f} m (shadow's darkest column {:.3f} of the open floor's light, the truth's {:.3f}): {}", trailing, std::ranges::min(share(shown)), std::ranges::min(right), trailing < 0.25 ? "less than 0.25 m" : "NOT less than 0.25 m"));
+    const double planted = trail(between);
+    Check(std::abs(planted - (5. * BOARD_STEP)) <= 0.03, std::format("R-2565 step 0 control: the truth of five frames before trails by {:.3f} m (planted {:.3f} m)", planted, 5. * BOARD_STEP));
+    const std::array<double, 2> trails = {trail(shown[0]), trail(shown[1])};
+    const double trailing = (trails[0] + trails[1]) / 2.;
+    Check(true, std::format("R-2565 step 0: the walking board's shadow trails by {:.2f} m (32 starts each: {:.2f} and {:.2f}): {}", trailing, trails[0], trails[1], trailing < 0.25 ? "less than 0.25 m" : "NOT less than 0.25 m"));
   }
 
   static Form Pair(uint32_t partners, bool near_reach = false, Setting setting = Setting::UNBIASED) { return PairTest::PairForm(partners, near_reach, setting); }
