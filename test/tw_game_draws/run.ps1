@@ -5,7 +5,7 @@
 # -Allow "<hash>,<hash>", -Truth, -Speed as the program's.
 # -Recorder: the tree that wrote the frames: its pass_dump.hpp, test\tw_d3d11_replay and motion.hlsli (by default this one). -Include: the
 # add-on's built shader headers (aa_dlaa_prepare's bytes for the self test; by default the recorder's build\twattila.include, else this tree's).
-# -NeedGb: video memory and RAM a run needs: the self test 3 (2.3 at most); a battle's frames 14 (66 million triangles: 3 x 3.2 GB of places and
+# -NeedGb: the RAM a run needs, and its video memory up to 8 (a battle's places go to the card 1 GB at a time): the self test 3 (2.3 at most); a battle's frames 14 (66 million triangles: 3 x 3.2 GB of places and
 # the pictures; the program stops at RENODX_TW_TEST_MAX_PRIVATE_GB, 16).
 # Exit: the program's own (0 every bar holds, 1 a bar fails or no verdict, 2 nothing run: arguments, files, memory; 9 the card stopped).
 param([string]$Include = '', [string]$OutDir = '', [string]$Recorder = '', [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string[]]$Frames = @(),
@@ -49,7 +49,7 @@ $twattila = Join-Path $Recorder 'src\games\twattila'
 $record = $null
 if (-not $NoLock) {
   Import-Module (Join-Path $tools 'lab\GpuLock.psm1') -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_game_draws (GPU)' -Kind shared -SettleS 0 -NeedVramGb $NeedGb -NeedRamGb $NeedGb
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_game_draws (GPU)' -Kind shared -SettleS 0 -NeedVramGb ([Math]::Min($NeedGb, 8)) -NeedRamGb $NeedGb
 }
 try {
   if ($Frames.Count -eq 2) {
