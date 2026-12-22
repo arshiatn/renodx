@@ -199,7 +199,8 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
     if (subobject.type != reshade::api::pipeline_subobject_type::pixel_shader) continue;
     const auto* desc = static_cast<const reshade::api::shader_desc*>(subobject.data);
     if (desc == nullptr || desc->code == nullptr || desc->code_size == 0) continue;
-    if (!std::ranges::contains(SOLID_PIXEL_SHADERS, renodx::utils::hash::ComputeCRC32(static_cast<const uint8_t*>(desc->code), desc->code_size))) {
+    if (std::ranges::find(SOLID_PIXEL_SHADERS, renodx::utils::hash::ComputeCRC32(static_cast<const uint8_t*>(desc->code), desc->code_size))
+        == SOLID_PIXEL_SHADERS.end()) {
       continue;
     }
     const std::unique_lock lock(twattila::rt_scene::internal::pixel_coverage_mutex);
