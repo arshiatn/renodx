@@ -4,7 +4,7 @@
  */
 
 // Sun Shadow Softness (SI.sun_shadow_softness, degrees): contact-hardening sun shadows (PCSS,
-// twattila/pcss.hlsli) in CryEngine's sun shadow mask passes (sunshadow00-04: one cascade
+// twattila/pcss.hlsli) in CryEngine's sun shadow mask passes (sunshadow00-18: one cascade
 // each, an orthographic map of its own). Their constants give the screen's basis in the cascade's space
 // (CShadowUtils::ProjectScreenToWorldExpansionBasis: one pixel right, one down, the ray to the top-left far corner,
 // each normalized with its length in vBasisMagnitudes), not the world's scale. That comes from the orthographic map

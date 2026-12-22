@@ -53,6 +53,7 @@
 #include "./light_bounce.hpp"
 #include "./ray_tracing.hpp"
 #include "./shadow_skip.hpp"
+#include "./specular_aa.hpp"
 #include "../twattila/psycho35_settings.hpp"
 #include "../twattila/credits.hpp"
 #include "../twattila/device_loss.hpp"
@@ -283,6 +284,7 @@ std::atomic_bool rays_ambient_applied = false;
 // A replaced SSDO pass drew since the last lighting (render thread): the rays' AO is added only where one left the game's
 // amount out (the AO method 2). The setting with the classic SSAO instead (ps 0x4FB1027A) keeps the darker of the two.
 bool ssdo_drawn = false;
+float specular_anti_aliasing = 0.f;  // specular_aa.hpp
 constexpr uint32_t RAYS_TINT = 0x6BE0D8;
 
 // Path-Traced Ambient: with path tracing on the Light Bounce (its paths bring the sky), in place of the ray-traced AO too.
@@ -364,6 +366,7 @@ void BuildRuntimeData() {
       CustomShaderEntry(0xC3970136),  // tonemap01 (without the color chart)
       CustomShaderEntry(0xF2D692D1),  // smaa00 (SMAA neighborhood blending)
       CustomShaderEntry(0x121C45E4),  // taa00
+      CustomShaderEntry(0x6A057F66),  // taa01 (the game's other TAA)
       CustomShaderEntry(0xD0B247FF),  // post00 (sharpening, grain)
       CustomShaderEntry(0xB022AFEA),  // post01 (sharpening, grain, lens flares)
       CustomShaderEntry(0xC3A469C1),  // post02 (grain)
@@ -449,6 +452,12 @@ void BuildRuntimeData() {
     if (applied.sun) rysesonofrome::shadow_skip::NoteRays();
     rays_ambient_applied.store(applied.ambient, std::memory_order_relaxed);
     if (context != nullptr) rysesonofrome::ray_tracing::BindLightingInputs(context, game_reflections);
+    // Last: ray tracing's guides above took the game's own gloss.
+    if (specular_anti_aliasing != 0.f && cmd_list->get_device()->get_api() == reshade::api::device_api::d3d11) {
+      auto* lighting_context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
+      renodx::utils::directx::TryNativeFromReShadeProxy(&lighting_context);
+      rysesonofrome::specular_aa::Bind(lighting_context);
+    }
     return true;
   };
   // After it: the Light Bounce added to the scene it lit. Traced by rays: at their own resolution, every texel each frame
@@ -459,6 +468,7 @@ void BuildRuntimeData() {
     auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
     renodx::utils::directx::TryNativeFromReShadeProxy(&context);
     if (ray_tracing_installed) rysesonofrome::ray_tracing::RestoreLightingInputs(context);
+    rysesonofrome::specular_aa::Restore(context);
     const bool traced = ray_tracing_installed && (rt_sliders.light_bounce != 0.f || rt_sliders.path_tracing != 0.f);
     // Traced: per pixel on the request (CurrentUse(): the last UpdateHelper's, the RR row with DLSS chosen).
     const bool per_pixel =
@@ -1078,7 +1088,7 @@ void BuildRuntimeData() {
           .format = "%.2f m",
           .is_enabled = [] { return shader_injection.contact_shadows > 0.f; },
       },
-      // Sun Shadow Softness (sunshadow00-04, sun_shadow_pcss.hlsli): contact-hardening sun shadows (PCSS).
+      // Sun Shadow Softness (sunshadow00-18, sun_shadow_pcss.hlsli): contact-hardening sun shadows (PCSS).
       new renodx::utils::settings::Setting{
           .key = "sun_shadow_softness",
           .binding = &shader_injection.sun_shadow_softness,
@@ -2155,6 +2165,7 @@ void OnDestroyDevice(reshade::api::device* device) {
   // Unlocked: a view's release comes back as an event (OnDestroyResourceView).
   rysesonofrome::contact_shadows::Release();
   rysesonofrome::light_bounce::Release();
+  rysesonofrome::specular_aa::Release();
   if (ray_tracing_installed) {
     rysesonofrome::ray_tracing::Release();
     rysesonofrome::shadow_skip::Release();
@@ -2404,6 +2415,18 @@ void ConfigureAddon() {
                      "Off: those stay blurrier while the game renders below 100%.",
           .labels = {"Off", "On"},
           .is_visible = [] { return twattila::dlaa_bridge::HelperInstalled() && IsAdvancedSettings(); },
+      },
+      // specular_aa.hpp: a look of ours, off.
+      new renodx::utils::settings::Setting{
+          .key = "specular_anti_aliasing",
+          .binding = &specular_anti_aliasing,
+          .value_type = renodx::utils::settings::SettingValueType::BOOLEAN,
+          .default_value = 0.f,
+          .label = "Specular Anti-Aliasing (Experimental)",
+          .section = AA_SECTION,
+          .tooltip = "Calms the small sparkles on armour, wet stone and folds. Some highlights get a little wider\n"
+                     "and softer. Off: the game's.",
+          .labels = {"Off", "On"},
       },
       // One frame's GPU time of every pass (twattila/pass_timing.hpp, the add-on's first draw hooks).
       new renodx::utils::settings::Setting{

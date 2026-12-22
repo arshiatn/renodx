@@ -74,7 +74,7 @@ struct ShaderInjectData {
   float light_bounce_resolution;   // 0-2: the trace at 1 / 2^n of the resolution
   float light_bounce_multi;        // 0-1: the last frame's bounce bouncing again
   float light_bounce_denoise;      // 1: smoothed along surfaces
-  // Sun Shadow Softness (appended; sunshadow00-04, sun_shadow_pcss.hlsli).
+  // Sun Shadow Softness (appended; sunshadow00-18, sun_shadow_pcss.hlsli).
   float sun_shadow_softness;  // the sun's size in degrees; 0 the game's filter
 
   // PsychoV35 (Rendering Mode 3): Musa's (twattila/psycho35.hlsli), its own sliders as V31's, appended.
