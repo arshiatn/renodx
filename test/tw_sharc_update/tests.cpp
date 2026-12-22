@@ -1305,6 +1305,9 @@ int main(int argc, char** argv) {
         {"a reflection reservoir's", "path_start = ScreenCone(position.w, GgxReflectionDensity(n_dot_v, saturate(dot(normal, normalize(view + direction))), alpha), sqrt(alpha));\n", "path_start = ScreenCone(position.w, 1.f, 1.f);\n"},
         {"the add-on tells every camera cut", "                  | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),\n",
          "                  | ((runtime.settings.sharc && camera_cut::untold_cut.load(std::memory_order_relaxed)) ? dlaa_bridge::RT_DI_RESET : 0u),\n"},
+        {"the reflections ask for the cache with the paths' torches", "                 | ((runtime.settings.sharc && runtime.settings.path_tracing)\n"
+                                                                    "                        ? (dlaa_bridge::RT_PATH_SHARC | (runtime.settings.path_torch_light ? dlaa_bridge::RT_PATH_TORCH_LIGHT : 0u))\n",
+         "                 | (runtime.settings.sharc\n                        ? dlaa_bridge::RT_PATH_SHARC\n"},
         {"one it saw waits for a trace", "  if (measure.cut) {\n    camera_cut::untold_cut.store(true, std::memory_order_relaxed);\n  }\n", ""},
         {"that was made", "  if (traced) {\n    camera_cut::untold_cut.store(false, std::memory_order_relaxed);\n  }\n", "  camera_cut::untold_cut.store(false, std::memory_order_relaxed);\n"},
         {"the trace's own pass looks for it", "      anti_aliasing::NoteMainCamera(camera.Get());\n    }\n    internal::Trace(native, depth.Get(), camera.Get());\n",
