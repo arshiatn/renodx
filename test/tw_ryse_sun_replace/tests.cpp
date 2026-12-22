@@ -69,8 +69,8 @@ static_assert(sizeof(Light) == 256);
 // into every channel (the blend state's write mask leaves the sun's).
 constexpr const char* CLOUDS = R"(
 Texture2D<float> clouds : register(t0);
-float4 vertex_main(uint vertex : SV_VertexID) : SV_Position {
-  return float4((vertex & 1) ? 1.f : -1.f, (vertex & 2) ? -1.f : 1.f, 0.f, 1.f);
+float4 vertex_main(uint corner : SV_VertexID) : SV_Position {
+  return float4((corner & 1) ? 1.f : -1.f, (corner & 2) ? -1.f : 1.f, 0.f, 1.f);
 }
 float4 pixel_main(float4 position : SV_Position) : SV_Target0 { return clouds.Load(int3(position.xy, 0)); }
 )";

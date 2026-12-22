@@ -131,7 +131,7 @@ extern "C" __declspec(dllexport) bool ReShadeGetConfigValue(void*, reshade::api:
 
 namespace {
 
-constexpr UINT SIZE = 64;
+constexpr UINT TARGET_SIZE = 64;
 constexpr UINT TRIANGLES = 6;  // a mesh
 constexpr UINT CORNERS = TRIANGLES * 3;
 constexpr UINT STRIDE = 20;  // position, bone
@@ -221,8 +221,8 @@ int main(int argc, char** argv) {
   };
   auto& bridge = twattila::dlaa_bridge::bridge;
   bridge.ray_tracing = true;
-  bridge.width = SIZE;
-  bridge.height = SIZE;
+  bridge.width = TARGET_SIZE;
+  bridge.height = TARGET_SIZE;
   bridge.rt_vertices.texture = make_texture(twattila::dlaa_bridge::RT_TRANSFER_WIDTH, 4, DXGI_FORMAT_R32G32B32A32_FLOAT, D3D11_BIND_UNORDERED_ACCESS);
   device.native->CreateUnorderedAccessView(bridge.rt_vertices.texture.Get(), nullptr, bridge.rt_vertices.uav.GetAddressOf());
 
@@ -268,11 +268,11 @@ int main(int argc, char** argv) {
 
   std::array<ComPtr<ID3D11RenderTargetView>, 4> target_views;
   for (size_t index = 0; index < target_views.size(); ++index) {
-    const auto texture = make_texture(SIZE, SIZE, index < 3 ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8_UNORM, D3D11_BIND_RENDER_TARGET);
+    const auto texture = make_texture(TARGET_SIZE, TARGET_SIZE, index < 3 ? DXGI_FORMAT_R16G16B16A16_FLOAT : DXGI_FORMAT_R8G8_UNORM, D3D11_BIND_RENDER_TARGET);
     device.native->CreateRenderTargetView(texture.Get(), nullptr, target_views[index].GetAddressOf());
   }
   ComPtr<ID3D11DepthStencilView> depth_view;
-  device.native->CreateDepthStencilView(make_texture(SIZE, SIZE, DXGI_FORMAT_D32_FLOAT, D3D11_BIND_DEPTH_STENCIL).Get(), nullptr, depth_view.GetAddressOf());
+  device.native->CreateDepthStencilView(make_texture(TARGET_SIZE, TARGET_SIZE, DXGI_FORMAT_D32_FLOAT, D3D11_BIND_DEPTH_STENCIL).Get(), nullptr, depth_view.GetAddressOf());
 
   std::array<Object, 9> objects = {{
       {.name = "a column", .mesh = 0, .shader = RIGID, .place = {-6.f, 0.f, 0.f}},
