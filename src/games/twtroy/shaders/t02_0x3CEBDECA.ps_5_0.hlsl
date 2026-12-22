@@ -151,6 +151,7 @@ Texture2D<float4> rain_texture : register(t8);
 // 3Dmigoto declarations
 #define cmp -
 #include "../hdr_to_screen.hlsli"
+#include "../display_mask.hlsli"
 
 // Stock: one bilinear tap of the bloom; bloom_filter.hlsli: a cubic B-spline over 4 x 4 texels.
 #define BLOOM_SAMPLE_ONLY
@@ -198,7 +199,7 @@ void main(
     float3 no_post_hdr = max(r1.xyz, 0.f.xxx);
     if (hdr_mode == 1) {
       no_post_hdr = ApplyTroyHDR1UserGrading(no_post_hdr);
-      no_post_hdr = ApplyTroyHDR1PeakShoulder(no_post_hdr);
+      no_post_hdr = RollOffAboveWhite(no_post_hdr, TW_TONE_MAP_PEAK);
     } else {
       no_post_hdr = ApplyTroyPsycho(no_post_hdr);
     }
@@ -212,8 +213,7 @@ void main(
     r0.zw = float2(-0.501960814,-0.501960814) + r0.zw;
     r0.xy = r0.zw * (float2(0.0199999996,0.0199999996) * uv_distort_multiplier) + r0.xy;
     r1.xyzw = frame_texture.SampleLevel(frame_sampler_s, r0.xy, 0).xyzw;
-    r0.z = dot(r1.xyz, float3(0.330000013,0.560000002,0.109999999));
-    r0.z = saturate(1 + -r0.z);
+    r0.z = TroyDisplayMask(r1.xyz);
     r2.xy = g_render_target_dimensions.xy * r0.xy;
     r2.xy = g_viewport_dimensions.zw * r2.xy;
     r0.w = god_rays_texture.SampleLevel(god_rays_sampler_s, r2.xy, 0).x;
@@ -422,7 +422,7 @@ void main(
     if (hdr_mode == 1)
     {
       graded_hdr = ApplyTroyHDR1UserGrading(graded_hdr);
-      graded_hdr = ApplyTroyHDR1PeakShoulder(graded_hdr);
+      graded_hdr = RollOffAboveWhite(graded_hdr, TW_TONE_MAP_PEAK);
     }
     else
     {

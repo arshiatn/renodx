@@ -190,7 +190,7 @@ RWTexture2D<float4> frame_texture_rw : register(u0);
 
 // 3Dmigoto declarations
 #define cmp -
-#include "../shared.h"
+#include "../display_mask.hlsli"
 
 
 // Below the 65504 FP16 limit, with margin. See the header - this only ever replaces
@@ -210,8 +210,6 @@ void main(
   float4 r0,r1,r2,r3,r4;
   uint4 bitmask, uiDest;
   float4 fDest;
-
-  const bool is_hdr = (HDR >= 0.5f);
 
   // God rays and glow are composited HERE when DOF is on, not in t04/t05/t07/t08,
   // so this is where their multipliers have to live.
@@ -238,8 +236,7 @@ void main(
   r1.z = god_rays_texture.SampleLevel(god_rays_sampler_s, r1.zw, 0).x;
   r3.xyz = sun_colour_unscaled.xyz * r1.zzz;
   r3.xyz = (god_rays_strength * god_rays_multiplier) * r3.xyz;
-  r1.z = dot(r2.xyz, float3(0.330000013,0.560000002,0.109999999));
-  r1.z = saturate(1 + -r1.z);
+  r1.z = TroyDisplayMask(r2.xyz);
   r2.xyz = r3.xyz * r1.zzz + r2.xyz;
   r1.z = r1.z * r1.z;
 

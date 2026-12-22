@@ -4,20 +4,21 @@
 // hdr_to_screen, every permutation (t01-t08, photo01-04): the native grade bridge, Extended's grading, PsychoV30 /
 // V31. Include after the shader's cbuffers and textures (colour_matrix, lut_texture, lut_strength, g_gamma_output).
 #include "./shared.h"
-#include "./psycho_test30.hlsli"
-#include "./psycho_test31.hlsli"
+#include "./highlights.hlsli"
+#include "../twattila/psycho_test30.hlsli"
+#define PSYCHO31_BLACK_Y 1.0001283e-6f
+#include "../twattila/psycho31.hlsli"
 #include "../twattila/psycho35.hlsli"
 
-// The native matrix + LUT are authored for a bounded gamma-domain signal. Compress
-// reversibly, grade in that domain, expand back. Same bridge as Warhammer 1/2.
+// The game's matrix + LUT, made for the gamma-encoded 0-1 picture: sampled where SDR samples them up to 1, a brighter colour
+// scaled to a brightest channel of 1 before and back after (as Warhammer II's). At in-game Brightness 10 and Gamma 22, as the
+// page asks for: the HDR modes read neither, their brightness is Paper White and Exposure.
 float3 ApplyTroyNativeGradeHDRSafe(float3 grade_source_linear)
 {
-  float grade_scale =
-      renodx::tonemap::neutwo::ComputeMaxChannelScale(grade_source_linear, 1.f, TW_TONE_MAP_PEAK);
+  const float grade_peak = max(grade_source_linear.r, max(grade_source_linear.g, grade_source_linear.b));
+  const float grade_scale = (grade_peak > 1.f) ? rcp(grade_peak) : 1.f;
   float3 grade_proxy_linear = grade_source_linear * grade_scale;
 
-  // Stock's saturate(g_brightness * c) is dropped: the proxy is already bounded, and
-  // re-clamping would only reintroduce clipping ahead of the matrix and LUT.
   float3 grade_proxy_gamma = renodx::color::gamma::EncodeSafe(grade_proxy_linear);
 
   float4 matrix_input = float4(grade_proxy_gamma, 1.f);
@@ -59,62 +60,6 @@ float3 ApplyTroyHDR1UserGrading(float3 color)
   return lerp(graded_y.xxx, color, SI.saturation_tpm);
 }
 
-// Mode 1 peak management: rolls everything above 1.0 into the display's headroom.
-// Runs last, and leaves everything at or below 1.0 alone - that is the SDR image.
-float3 ApplyTroyHDR1PeakShoulder(float3 color)
-{
-  // Above 1 each channel rolls off to Peak on its own, as SDR clips each channel: bright fire turns yellow / white at
-  // its core (as Ryse). (The brightest-channel roll-off kept fire's full orange saturation up to Peak: flat, salmon.)
-  const float headroom = max(TW_TONE_MAP_PEAK, 1.0001f) - 1.f;
-  const float3 over = max(color - 1.f, 0.f);
-  return min(color, 1.f)
-         + float3(renodx::tonemap::Neutwo(over.r, headroom), renodx::tonemap::Neutwo(over.g, headroom),
-                  renodx::tonemap::Neutwo(over.b, headroom));
-}
-
-// PsychoV31, on t00's scene-linear handoff (mid gray at 0.18); target-only where its source cage returns
-// black. Highlight Hue / Saturation Shift: toward the SDR image's, which clips each channel at white (bright fire turns
-// orange / yellow there, V31 keeps the scene's hue), above mid gray, fully from white. Last, what the shifts pushed out
-// of the target gamut is brought back.
-float3 ApplyPsychoV31(float3 color)
-{
-  // SDR output: BT.709 (the proxy clips per channel).
-  const int target_gamut = ((SI.swap_chain_encoding == 2.f) ? renodx::tonemap::psychov::CUSTOM_PSYCHO31_TARGET_GAMUT_BT709
-                                                          : int(SI.v31_gamut_compression_mode));
-  const float compression = 1.f + 0.5f * SI.v31_roll_off * SI.v31_roll_off;
-  float3 result = renodx::tonemap::psychov::custom_psychotm_test31(
-      color, TW_TONE_MAP_PEAK, SI.v31_exposure, SI.v31_highlights, SI.v31_shadows, SI.v31_contrast, SI.v31_flare,
-      SI.v31_highlight_contrast, SI.v31_shadow_contrast, SI.v31_saturation, SI.v31_highlight_saturation,
-      SI.v31_dechroma, 0.18f, 0.18f, 0.f, SI.v31_gamut_compression, target_gamut, compression, 1.f, 0.5f, 0.f,
-      renodx::tonemap::psychov::PSYCHO30_SOURCE_BOUNDARY_BT709, 1.f);
-  const float3 exposed = color * SI.v31_exposure;
-  const float scene_y = renodx::color::y::from::BT709(exposed);
-  [branch]
-  if (all(result == 0.f) && scene_y > 1.0001283e-6f) {
-    result = renodx::tonemap::psychov::custom_psychotm_test31(
-        color, TW_TONE_MAP_PEAK, SI.v31_exposure, SI.v31_highlights, SI.v31_shadows, SI.v31_contrast, SI.v31_flare,
-        SI.v31_highlight_contrast, SI.v31_shadow_contrast, SI.v31_saturation, SI.v31_highlight_saturation,
-        SI.v31_dechroma, 0.18f, 0.18f, 0.f, SI.v31_gamut_compression, target_gamut, compression, 1.f, 0.5f, 0.f,
-        renodx::tonemap::psychov::PSYCHO30_SOURCE_BOUNDARY_BT709, 0.f);
-  }
-  [branch]
-  if ((SI.v31_highlight_hue_shift > 0.f || SI.v31_highlight_saturation_shift > 0.f) && scene_y > 0.18f) {
-    const float t = saturate(log2(scene_y / 0.18f) / log2(1.f / 0.18f));
-    const float weight = t * t * (3.f - 2.f * t);
-    const float3 sdr = saturate(exposed);
-    result = renodx::color::correct::Hue(result, sdr, SI.v31_highlight_hue_shift * weight);
-    [branch]
-    if (SI.v31_highlight_saturation_shift > 0.f) {
-      result = renodx::tonemap::psychov::ShiftSaturationToward(result, sdr, SI.v31_highlight_saturation_shift * weight);
-    }
-  }
-  [branch]
-  if (SI.v31_gamut_compression > 0.f) {
-    result = renodx::tonemap::psychov::FitToTargetGamut(result, target_gamut);
-  }
-  return result;
-}
-
 // The Psycho modes: PsychoV30 (Rendering Mode 2) or PsychoV31 (3).
 float3 ApplyTroyPsycho(float3 color)
 {
@@ -145,7 +90,7 @@ float4 HdrToScreenOutput(float3 color, float alpha)
   [branch]
   if (HDR < 1.5f) {
     graded_hdr = ApplyTroyHDR1UserGrading(graded_hdr);
-    graded_hdr = ApplyTroyHDR1PeakShoulder(graded_hdr);
+    graded_hdr = RollOffAboveWhite(graded_hdr, TW_TONE_MAP_PEAK);
   } else {
     graded_hdr = ApplyTroyPsycho(graded_hdr);
   }

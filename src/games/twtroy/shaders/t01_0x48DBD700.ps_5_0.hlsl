@@ -154,6 +154,7 @@ Texture2D<float4> rain_texture : register(t7);
 // 3Dmigoto declarations
 #define cmp -
 #include "../hdr_to_screen.hlsli"
+#include "../display_mask.hlsli"
 
 // Stock: one bilinear tap of the bloom; bloom_filter.hlsli: a cubic B-spline over 4 x 4 texels.
 #define BLOOM_SAMPLE_ONLY
@@ -173,7 +174,7 @@ void main(
   int hdr_mode = (HDR < 0.5f) ? 0 : ((HDR < 1.5f) ? 1 : 2);
   const bool is_hdr = (hdr_mode != 0);
 
-  // Native strength kept; the user multiplier only applies in HDR.
+  // The game's strength x the sliders (the film grain's in HDR alone).
   const float god_rays_multiplier = SI.godrays;
   const float glow_multiplier = SI.bloom;
   const float film_grain_multiplier = is_hdr ? SI.filmgrain : 1.f;
@@ -204,7 +205,7 @@ void main(
     if (hdr_mode == 1)
     {
       no_post_hdr = ApplyTroyHDR1UserGrading(no_post_hdr);
-      no_post_hdr = ApplyTroyHDR1PeakShoulder(no_post_hdr);
+      no_post_hdr = RollOffAboveWhite(no_post_hdr, TW_TONE_MAP_PEAK);
     }
     else
     {
@@ -219,10 +220,8 @@ void main(
   // Full post-processing chain, stock throughout.
   r1.xyzw = frame_texture.SampleLevel(frame_sampler_s, r0.xy, 0).xyzw;
 
-  // Stock god-ray / glow mask, correct in every mode: t00 hands over mid-grey at 0.18
-  // either way, so the mask sees the same numbers it always did.
-  r0.z = dot(r1.xyz, float3(0.330000013,0.560000002,0.109999999));
-  r0.z = saturate(1 + -r0.z);
+  // The god rays' and the glow's mask, the game's in every mode.
+  r0.z = TroyDisplayMask(r1.xyz);
 
   r2.xy = g_render_target_dimensions.xy * r0.xy;
   r2.xy = g_viewport_dimensions.zw * r2.xy;
@@ -444,7 +443,7 @@ void main(
   {
     // Faithful. At defaults this leaves the SDR image intact.
     graded_hdr = ApplyTroyHDR1UserGrading(graded_hdr);
-    graded_hdr = ApplyTroyHDR1PeakShoulder(graded_hdr);
+    graded_hdr = RollOffAboveWhite(graded_hdr, TW_TONE_MAP_PEAK);
   }
   else
   {

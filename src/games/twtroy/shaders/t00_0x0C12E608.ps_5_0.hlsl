@@ -12,9 +12,9 @@
 //
 // MODES
 //   0  native SDR, untouched.
-//   1  faithful. Stock curve inside a reversible NeuTwo proxy so its saturate() never
-//      fires. Below the white point, bit-identical to SDR; above it, expands into HDR
-//      headroom instead of the shoulder. burn still works. t01 adds grading + shoulder.
+//   1  HDR (Extended). Up to its white point (tone_curve.hlsli) the SDR image; above it the
+//      brightest channel goes on into HDR headroom instead of the curve's shoulder, the
+//      others by the same scale. burn still works. t01 adds grading + shoulder.
 //   2  curve dropped, scene-linear handoff anchored so mid-grey arrives at 0.18 for
 //      PsychoV30 in t01. No lift, so shadows behave like burn 0.
 
@@ -68,21 +68,7 @@ Texture2D<float4> g_hdr_rgb_texture : register(t0);
 #define cmp -
 #include "../shared.h"
 #include "../../twattila/psycho35.hlsli"
-
-// Stock Narkowicz fit, Troy's exact constants.
-float3 TroyAcesFit(float3 x)
-{
-  float3 num = x * (2.50999999f * x + 0.0299999993f);
-  float3 den = x * (2.43000007f * x + 0.589999974f) + 0.140000001f;
-  return num / den;
-}
-
-float TroyAcesFit(float x)
-{
-  float num = x * (2.50999999f * x + 0.0299999993f);
-  float den = x * (2.43000007f * x + 0.589999974f) + 0.140000001f;
-  return num / den;
-}
+#include "../tone_curve.hlsli"
 
 void main(
   float4 v0 : SV_Position0,
@@ -120,31 +106,11 @@ void main(
 
     if (hdr_mode == 1)
     {
-      // Faithful: keep the stock curve, remove only its clipping. NeuTwo compresses the
-      // max channel into the curve's domain, the curve runs there, the same scalar
-      // divides back out. At or below the white point scale == 1, so it is SDR exactly.
-      // The lift is added after the scale, so it still cancels the black offset.
-
-      // Where the fit saturates: AcesFit(x) == 1 gives x = (7 + sqrt(56))/2 = 7.2416574,
-      // minus the share of the domain the lift has already taken.
-      const float kStockCurveCeilingInput = 7.2416574f;
-      float ceiling_input = max(kStockCurveCeilingInput - curve_lift, 0.000001000071f);
-
-      // EXTENDED WHITE POINT. The NeuTwo normaliser IS the white point: below it the
-      // output is the SDR image, above it the signal expands into HDR headroom.
-      //   Off: the curve's own ceiling, ~5 stops over mid-grey, so almost nothing
-      //        reaches it - only what stock actually clipped expands.
-      //   On:  3.5 stops lower, pulling ACES' heavily compressed top end back out.
-      //        ~32% of the SDR range then lands above paper white.
-      // Fixed, not derived from HDR_PEAK, so the look does not change with the display.
-      const float kExpansionStops = 3.5f;
-
-      float expansion_stops = (SI.highlight_expansion >= 0.5f) ? kExpansionStops : 0.f;
-
-      float white_input = max(ceiling_input * exp2(-expansion_stops), 0.000001f);
-
-      float3 normalized = exposed / white_input;
-      float curve_scale = renodx::tonemap::neutwo::ComputeMaxChannelScale(normalized);
+      // The brightest channel over the white point; the curve's input for it; the same scale for every channel, divided
+      // out again after the curve. The lift is added after the scale, so it still cancels the black offset.
+      const float white_input = TroyExtendedWhite(curve_lift);
+      const float peak = max(exposed.r, max(exposed.g, exposed.b)) / white_input;
+      const float curve_scale = (peak > 1.f) ? TroyExtendedInput(peak) / peak : 1.f;
 
       float3 curve_input = exposed * curve_scale + curve_lift.xxx;
 
@@ -158,31 +124,9 @@ void main(
       return;
     }
 
-    // Mode 2: scene-linear handoff for PsychoV30, anchored on mid-grey. Solve
-    //     AcesFit(x_mid) = 0.18 + black_offset        (a plain quadratic)
-    // black_offset is in the target because stock subtracts it at the very end. x_mid is
-    // a curve INPUT, so the lift comes back off it to get the exposed value we scale -
-    // skipping that leaves the handoff 1.6x to 2.5x too dark. Anchoring at 0.18 also
-    // samples t01's matrix + LUT at the coordinate SDR uses.
-    const float kMidGrey = 0.18f;
-
-    // The fit asymptotes at 2.51/2.43 = 1.0329, so a target at or above that has no
-    // root. Only reachable at burn >= 5.17; this is purely a NaN guard.
-    float mid_target = min(kMidGrey + black_offset, 1.02f);
-
-    float qa = 2.50999999f - 2.43000007f * mid_target;
-    float qb = 0.0299999993f - 0.589999974f * mid_target;
-    float qc = 0.140000001f * mid_target;   // = -c, since c = -0.14 * mid_target
-
-    float disc = qb * qb + 4.f * qa * qc;
-    float x_mid = (-qb + sqrt(max(disc, 0.f))) / (2.f * max(qa, 0.000001f));
-
-    // Back off the lift. The curve is monotonic, so x_mid > curve_lift always.
-    float exposed_mid = max(x_mid - curve_lift, 0.000001f);
-
-    float handoff_scale = kMidGrey / exposed_mid;
-
-    o0.xyz = exposed * handoff_scale;
+    // Mode 2: scene-linear handoff for the PsychoV modes, anchored on mid-grey: the exposed value the curve shows at 0.18
+    // arrives at 0.18, where t01's matrix + LUT are sampled as in SDR.
+    o0.xyz = exposed * TroyHandoffScale(curve_lift, black_offset);
 
     // PsychoV35: Hue Clip Emulation toward the hue the stock ACES fit gives each channel, clipped (twattila/psycho35.hlsli).
     [branch]
