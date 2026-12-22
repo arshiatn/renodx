@@ -55,9 +55,14 @@ if ($Sample -ne '' -and (Test-Path -LiteralPath $Sample)) {
 
 # The row that must fail, what the header says, what the mutant says.
 $mutants = @(
-  @('cameraJitter_x', 'std::clamp(-x_shear * 0.5f', 'std::clamp(x_shear * 0.5f'),
-  @('cameraJitter_y', 'std::clamp(y_shear * 0.5f', 'std::clamp(-y_shear * 0.5f'),
-  @('cameraJitter_x', '-x_shear * 0.5f * static_cast<float>(width)', '-x_shear * 0.5f'),
+  @('cameraJitter_x', '-((x_shear * 0.5f)', '-((-x_shear * 0.5f)'),
+  @('cameraJitter_y', '((y_shear * 0.5f)', '((-y_shear * 0.5f)'),
+  @('cameraJitter_x', 'drawn_jitter[0]) * static_cast<float>(width)', 'drawn_jitter[0])'),
+  @('named.cameraJitter_x', '(x_shear * 0.5f) + drawn_jitter[0]', '(x_shear * 0.5f) + 0.f'),  # before R-2633: the rows' alone
+  @('named.cameraJitter_y', '(y_shear * 0.5f) - drawn_jitter[1]', '(y_shear * 0.5f) - 0.f'),
+  @('named.cameraJitter_x', '(x_shear * 0.5f) + drawn_jitter[0]', '(x_shear * 0.5f) - drawn_jitter[0]'),
+  @('named.cameraJitter_y', '(y_shear * 0.5f) - drawn_jitter[1]', '(y_shear * 0.5f) + drawn_jitter[1]'),
+  @('named.cameraJitterPrev_x', 'last_jitter_ = jitter;', 'last_jitter_ = {};'),
   @('cameraJitterPrev_x', 'first ? jitter[0] : last_jitter_[0]', 'first ? jitter[0] : -last_jitter_[0]'),
   @('cameraJitterPrev_y', 'first ? jitter[1] : last_jitter_[1]', 'jitter[1]'),
   @('matrices', '0.f, y_scale, 0.f, 0.f,', '0.f, x_scale, 0.f, 0.f,'),

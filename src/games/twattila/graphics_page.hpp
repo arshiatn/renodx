@@ -194,6 +194,8 @@ struct Bindings {
   bool torch_di = false;
   // Path-Traced (ReSTIR PT) on the Global Illumination slider (rt_scene.hpp UnifiedOn), with its rows and lines.
   bool unified = false;
+  // The helper gives water at a ray's hit its own mirror (dlaa_bridge.h RT_WATER_HITS): River Mirror in Rays' row.
+  bool river_mirror = false;
   const Texts* texts = &ATTILA_TEXTS;
   std::span<const int> aa_methods = ALL_AA_METHODS;  // ascending
   // The status line under the anti-aliasing with any upscaler; null: the helper's (DLSS, FSR, XeSS).
@@ -1685,6 +1687,20 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
         .labels = {"Built-in", "NRD"},
         .is_visible = [more_rt_rows, reconstructing] { return more_rt_rows() && !reconstructing(); },
     });
+    if (b.river_mirror) {
+      page.Add(new Setting{
+          .key = "RayTracedRiverMirror",
+          .binding = &b.rt->river_mirror,
+          .value_type = SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "River Mirror in Rays (Experimental)",
+          .section = section,
+          .tooltip = "How much battle rivers and lakes mirror inside reflections and bounce light.\n"
+                     "Game's: as the river you see. Real Water: mirrors less, shows more of its bed.",
+          .labels = {"Game's (15%)", "Real Water (2%)"},
+          .is_visible = [more_rt_rows, gi_traced, reflections_are] { return more_rt_rows() && (gi_traced() || reflections_are(REFLECTION_RAYS)()); },
+      });
+    }
     // NRD's AO only (Ray Tracing Denoiser NRD without Ray Reconstruction: NVIDIA runs no NRD under it, R-1994), never with
     // Path-Traced AO (SettingsOf turns the rays' AO off): rt_core.hpp Settings::faster_ao.
     page.Add(new Setting{

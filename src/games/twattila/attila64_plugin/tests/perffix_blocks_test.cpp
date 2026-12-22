@@ -977,34 +977,6 @@ int wmain(int argc, wchar_t** argv) {
     const auto planted_hash = [&](size_t plant) {
       return battle_step::Fnv1a<uint64_t>(planted_bytes[plant].data(), planted_bytes[plant].size());
     };
-    // A copy's own table and its expected text hash, found in the loaded copy by their bytes.
-    const auto find_in_copy = [](const Plugin& plugin, const void* bytes, size_t size, std::vector<uint8_t*>* found) {
-      HMODULE module = nullptr;
-      GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                         reinterpret_cast<LPCWSTR>(plugin.init), &module);
-      auto* base = reinterpret_cast<uint8_t*>(module);
-      const auto* headers =
-          reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
-      const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(headers);
-      for (WORD index = 0; index < headers->FileHeader.NumberOfSections; ++index, ++section) {
-        if (section->Misc.VirtualSize < size) continue;
-        uint8_t* begin = base + section->VirtualAddress;
-        uint8_t* end = begin + section->Misc.VirtualSize;
-        for (uint8_t* at = begin; at + size <= end; ++at) {
-          at = static_cast<uint8_t*>(std::memchr(at, *static_cast<const uint8_t*>(bytes), end - size - at + 1));
-          if (at == nullptr) break;
-          if (std::memcmp(at, bytes, size) == 0) found->push_back(at);
-        }
-      }
-    };
-    const auto write_copy = [](uint8_t* at, const void* bytes, size_t size) {
-      DWORD protection = 0;
-      VirtualProtect(at, size, PAGE_EXECUTE_READWRITE, &protection);
-      std::memcpy(at, bytes, size);
-      VirtualProtect(at, size, protection, &protection);
-      FlushInstructionCache(GetCurrentProcess(), at, size);
-    };
-
     enum Module : uint8_t { MODULE_NONE, MODULE_OTHER, MODULE_771 };
     enum Start : uint8_t { START_NONE, START_INTACT, START_ALL_PUT_BACK, START_ONE_PUT_BACK, START_K_GAMES, START_KS_GAMES,
                            START_RANDOM, START_FP_STATE, START_ALL_PUT_BACK_FP_STATE };
@@ -1181,31 +1153,29 @@ int wmain(int argc, wchar_t** argv) {
         loader_sites.clear();
       }
       if (dll_case.module == MODULE_771) {
-        std::vector<uint8_t*> hashes;
-        find_in_copy(plugin, &PERFFIX_771_TEXT_HASH, sizeof(PERFFIX_771_TEXT_HASH), &hashes);
+        const std::vector<uint8_t*> hashes = FindInCopy(plugin, &PERFFIX_771_TEXT_HASH, sizeof(PERFFIX_771_TEXT_HASH));
         expect(!hashes.empty(), "the copy holds the expected text hash");
         for (uint8_t* hash : hashes) {
-          write_copy(hash, &stand_in_hash, sizeof(stand_in_hash));
+          WriteCopy(hash, &stand_in_hash, sizeof(stand_in_hash));
         }
       }
       // The copy's table: the planted blocks' pins are the plants' hashes (the table's own pins are PerfFix 7.7.1's,
       // from the census start; no block of the game file has them, so every other row reads as the game's own).
       // Without pins (a table before the census start) every pin is 0.
-      std::vector<uint8_t*> tables;
-      find_in_copy(plugin, PFX_BLOCKS.data(), 4 * sizeof(PfxBlock), &tables);
+      const std::vector<uint8_t*> tables = FindInCopy(plugin, PFX_BLOCKS.data(), 4 * sizeof(PfxBlock));
       expect(tables.size() == 1, "the copy holds the table once");
       if (tables.size() != 1) continue;
       if (dll_case.pins) {
         for (size_t plant = 0; plant < PLANT_COUNT; ++plant) {
           const uint64_t pin = ((plant == PLANT_OTHER) ? 0x1234 : planted_hash(plant));
-          write_copy(tables[0] + (plants[plant] * sizeof(PfxBlock)) + offsetof(PfxBlock, his_hash), &pin, sizeof(pin));
+          WriteCopy(tables[0] + (plants[plant] * sizeof(PfxBlock)) + offsetof(PfxBlock, his_hash), &pin, sizeof(pin));
         }
       } else {
         std::vector<PfxBlock> no_pins(PFX_BLOCKS.begin(), PFX_BLOCKS.end());
         for (PfxBlock& block : no_pins) {
           block.his_hash = 0;
         }
-        write_copy(tables[0], no_pins.data(), no_pins.size() * sizeof(PfxBlock));
+        WriteCopy(tables[0], no_pins.data(), no_pins.size() * sizeof(PfxBlock));
       }
       if (dll_case.xstate != nullptr) {
         expect(SwapImport(plugin, "GetEnabledXStateFeatures", reinterpret_cast<void*>(dll_case.xstate)),

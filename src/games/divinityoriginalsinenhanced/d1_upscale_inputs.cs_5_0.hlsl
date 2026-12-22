@@ -5,7 +5,7 @@
 
 // The helper upscaler's inputs (upscaling.hpp, at the tone mapper's draw) from the game's exposed scene (t0, the tone
 // mapper's Base: linear BT.709, R11G11B10F, nothing below 0) and its linear depth (t1, gBuffer1: view z / far, cleared to
-// 1): the colour (its square root for DLSS's L / M presets and Ray Reconstruction, which d1_upscale_output squares back),
+// 1): the colour (its square root where g_projection.w asks for it, which d1_upscale_output squares back),
 // the depth as the game's projection writes it (A + B / z: 0 near, 1 far) and the camera's motion in pixels to where each
 // pixel was last frame (x right, y down, as NVIDIA's): the pixel's world point from this frame's camera without the jitter
 // (the picture was drawn jittered: its point sits `g_jitter` away in NDC), projected by last frame's. The point is placed
