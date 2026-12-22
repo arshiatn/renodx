@@ -1,5 +1,5 @@
-#ifndef SRC_TEMPLATE_SHARED_H_
-#define SRC_TEMPLATE_SHARED_H_
+#ifndef SRC_GAMES_DIVINITYORIGINALSINENHANCED_SHARED_H_
+#define SRC_GAMES_DIVINITYORIGINALSINENHANCED_SHARED_H_
 
 struct ShaderInjectData {
   float peak_white_nits;
@@ -46,7 +46,8 @@ struct ShaderInjectData {
   float ext_hue_clip;              // HDR (Extended)'s Hue Clip Emulation, 0 - 1
   float sun_shadow_softness;       // the sun's PCSS light size x this, 1 the game's
   float grade_shoulder;            // Smooth Grade Shoulder (Experimental): 1 a smooth shoulder from 0.8, 0 the knee at 1
-  float vfx_brightness;            // VFX Brightness (Experimental): the effects' colour x this, 1 the game's
+  float vfx_brightness;            // VFX Brightness (Experimental): the effects' colour x this, 1 the game's (and until a
+                                   // restart installs the other effects' patch: addon.cpp OnPresent)
 };
 
 #define SI shader_injection
@@ -83,7 +84,7 @@ struct ShaderInjectData {
 // compression use PsychoV30 defaults. Compatibility placeholders stay neutral.
 #define ApplyAttilaPsychoV30(color)                                               \
   renodx_custom::tonemap::psycho30::psychotm_test30(                             \
-      (color), HDR_PEAK, SI.exposure, SI.highlights, SI.shadows, SI.contrast,            \
+      (color), DIVINITY_PEAK, SI.exposure, SI.highlights, SI.shadows, SI.contrast,            \
       SI.purity_scale, 1.f, 100.f, 1.f, 1.f, 0, SI.cone_response_exponent)
 
 //extra
@@ -103,8 +104,10 @@ cbuffer shader_injection : register(b10) {          // Changed to b10
   ShaderInjectData shader_injection : packoffset(c0);
 }
 
+// Pragmap's JzAzBz takes the scene's absolute light: Paper White, not renodx.hlsl's 203 nits.
+#define RENODX_DIFFUSE_WHITE_NITS SI.diffuse_white_nits
 #include "../../shaders/renodx.hlsl"
 
 #endif
 
-#endif  // SRC_TEMPLATE_SHARED_H_
+#endif  // SRC_GAMES_DIVINITYORIGINALSINENHANCED_SHARED_H_

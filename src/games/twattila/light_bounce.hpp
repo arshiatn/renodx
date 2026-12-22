@@ -371,6 +371,7 @@ struct DeviceObjects {
   ShTargets denoised_sh;
   bool sh_traced = false;  // the last trace was the screen-space one with it on (the rays' have none)
   bool traced_rays = false;  // `traced` holds the rays' bounce (the screen-space trace writes over it)
+  bool held_rays = false;    // the bounce a held frame shows was the rays'
   ComPtr<ID3D11ShaderResourceView> resolved_bounce;  // the last trace's, resolved at the render pixels (none: the passes')
   uint64_t traced_frame = UINT64_MAX;
   float texel_centre = 0.f;  // the last trace's LightBounceConstants::texel_centre (its history's)
@@ -420,6 +421,14 @@ inline float PowerOfTwo(float exponent, float most) {
 }
 
 static Runtime runtime;
+
+// Our Denoiser smooths the bounce the frame shows: not one NRD cleaned (the rays'; its resolve over frames stays, NRD's texels are
+// coarser). The screen-space trace that stands in for rays that gave none is no signal of NRD's.
+inline bool DenoiserSmooths() {
+  const auto& objects = runtime.objects;
+  const bool rays = (objects.held_frame == runtime.frame ? objects.held_rays : objects.traced_rays);
+  return runtime.denoise && !(rays && dlaa_bridge::bridge.nrd_bounce);
+}
 // The trace through rays (rt_scene.hpp: the prepared light's first level, its texels' size and scale, the raw target;
 // `traced_kept`: `traced` holds the rays' last bounce; false: the screen-space trace; `held`: in, the history holds this
 // caller's traces since its targets were made; out, this frame shows its last frame's bounce); null: off.
@@ -651,7 +660,7 @@ struct ShownBounce {
 inline ShownBounce Shown() {
   const auto& objects = runtime.objects;
   const bool held = (objects.held_frame == runtime.frame);
-  const bool smoothed = runtime.denoise && !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);
+  const bool smoothed = DenoiserSmooths() && !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);
   const size_t index = (held ? (objects.history_index ^ 1) : objects.history_index);
   const ShTargets& sh = (smoothed ? objects.denoised_sh : objects.history_sh[index]);
   const auto& bridge = dlaa_bridge::bridge;
@@ -1440,6 +1449,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       // Under this module's lock (the passes after it use the objects a device's end would clear): rt_core's is taken
       // inside it, never the other way round.
       bool held = (objects.traced_frame != UINT64_MAX);
+      const bool last_rays = objects.traced_rays;
       const bool rays = ray_traced != nullptr
                         && ray_traced(native, objects.prepared_light.texture.Get(), static_cast<UINT>(trace_viewport.Width),
                                       static_cast<UINT>(trace_viewport.Height), scale, objects.traced.texture.Get(),
@@ -1459,6 +1469,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
         objects.held_frame = runtime.frame;
         objects.held_texel_centre = objects.texel_centre;
         objects.held_sh = objects.sh_traced;
+        objects.held_rays = last_rays;
         shows_held = true;
       }
       // The apply weighs the texels where this trace took them: the rays' at their block's centre pixel (scale / 2 off the
@@ -1548,7 +1559,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
           runtime.settings.directional = (objects.held_sh ? 1.f : 0.f);
           upload("bounce.constants_held");
         }
-        if (runtime.denoise) {
+        if (internal::DenoiserSmooths()) {
           inputs[internal::LIGHT_VIEW] = objects.history[shows_held ? previous_index : objects.history_index].srv.Get();
           inputs[internal::HISTORY_VIEW] = nullptr;
           const internal::ShTargets& smoothed_sh = (shows_held ? previous_sh : resolved_sh);
@@ -1611,7 +1622,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
     // The denoised bounce, but not while the last trace was a held frame's and not this frame's (the frame after it
     // before its trace, or later ones with no standard draw since): `denoised` holds the held bounce smoothed again,
     // the resolve's output is the last trace's own.
-    const bool smoothed = runtime.denoise
+    const bool smoothed = internal::DenoiserSmooths()
                           && !(objects.traced_frame == objects.held_frame && objects.traced_frame != runtime.frame);
     const size_t shown_index = (shows_held ? (objects.history_index ^ 1) : objects.history_index);
     inputs[internal::HISTORY_VIEW] = objects.resolved_bounce ? objects.resolved_bounce.Get()
@@ -1773,9 +1784,9 @@ inline void Update(reshade::api::swapchain* swapchain, const Sliders& sliders) {
   internal::runtime.display_height = display.texture.height;
   internal::runtime.apply_per_pixel = (sliders.msaa_pixel != 0.f);
   internal::runtime.directional = internal::DIRECTIONAL_BUILT && (sliders.directional != 0.f);
-  // Ray Reconstruction or NRD denoises it: one denoiser a signal (src: RRG 3.5, "turn off other denoisers"; NRD the same
-  // rule). NRD's: the bounce's resolve over frames stays, its texels are coarser.
-  internal::runtime.denoise = (sliders.denoise != 0.f) && !dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_bounce;
+  // Ray Reconstruction denoises it: one denoiser a signal (src: RRG 3.5, "turn off other denoisers"; NRD the same rule: its own
+  // bounces, DenoiserSmooths).
+  internal::runtime.denoise = (sliders.denoise != 0.f) && !dlaa_bridge::bridge.reconstructing;
   if (sliders.strength <= 0.f) {
     internal::runtime.objects.resolved_bounce.Reset();  // no draw lets go of it
   }

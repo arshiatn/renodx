@@ -7077,6 +7077,9 @@ class RtScene12 {
             // (rt_path.hlsli REUSE_SUSPECTS; the tests pipelines' choice stays the environment's). Tied to the bias mode:
             // [OURS: no measurement; R-1847's PIC-REF picks].
             .reuse_tests = reuse_tests | (history_rtxdi ? REUSE_TEST_NO_VALIDATE : 0u)
+                           // A texel's own paths under Ray Reconstruction (nothing shared, RTXPT's form there): their light whole, also
+                           // from right beside their start (no ContactShade, as RTXPT and rt_gi_bridge.hlsli; R-2614 measured this form).
+                           | ((path_traced && !reuse && (requested & dlaa_bridge::RT_PATH_RECONSTRUCTED) != 0) ? REUSE_TEST_NO_CONTACT : 0u)
                            | ((balanced && keep_light && !history_kajiya) ? REUSE_TEST_VALIDATE_KEEP_LIGHT : 0u),
             // SHaRC's scene scale, a runtime constant as RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.cpp:262]: Radiance
             // Cache Detail's (bridge v34's rt_sharc_scene_scale; 0 from older addons and the harness: SHARC_SCENE_SCALE, without SHaRC
@@ -9377,7 +9380,7 @@ class RtScene12 {
     uint32_t previous_square_root = 0;  // RT_PATH_COLOR_SQUARE_ROOT
     uint32_t previous_positions_slice = 0;  // kept_positions_' slice with last frame's
     uint32_t lights_in_bounce = 0;  // rt_camera.hlsli LIGHTS_*: the mode (RT_PATH_LIGHTS_IN_BOUNCE 1, with RT_PATH_LIGHT_RATIO 3), the ratio's set and validity
-    uint32_t reuse_tests = 0;  // REUSE_TEST_* (tests, and RT_PATH_REUSE_BALANCED's kept light; 0: none)
+    uint32_t reuse_tests = 0;  // REUSE_TEST_* (tests; RT_PATH_REUSE_BALANCED's kept light; no ContactShade where Ray Reconstruction takes the own paths)
     float sharc_scene_scale = 0.f;  // rt_camera.hlsli: SHaRC's (rt_sharc.hlsli), a paths request's
     // SHaRC's other numbers (rt_camera.hlsli): RTX Remix's [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:94-140, .cpp:163],
     // but for the read gate, RTXPT's [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:60; ATN 12-17]. RENODX_TW_SHARC_NUMBERS over them.
@@ -15536,7 +15539,8 @@ class RtScene12 {
 #endif
     // RT AO at Half Resolution (NVIDIA) is its own denoiser [NV: AORenderer.cpp:280-303, IntroSample.cpp:186-189; RTXPT
     // runs no other AO denoiser]: not off (the add-on's filters stay off).
-    if (ambient_by_nrd && (rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0) {
+    // Asked without NRD too: its fall-back to Quarter gives the add-on's filters back.
+    if ((ambient_by_nrd || (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_AO_HALF) != 0) && (rt_flags & dlaa_bridge::RT_AMBIENT_OCCLUSION) != 0) {
       NoteNrd(dlaa_bridge::RT_NRD_OFF_AMBIENT, nrd_ambient_ran || ao_half);
     }
 #if defined(RENODX_REFERENCE)

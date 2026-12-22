@@ -108,6 +108,10 @@ struct Settings {
   // Half Resolution (NVIDIA) (R-1994): RTXPT's RT AO form (dlaa_bridge.h RT_SCENE_AO_HALF), from the G-buffer normal
   // (Host::trace_guides writes the guides before the request) [NV: RTXPT 1.9.0 Shaders/IntroSample/RTAOTrace.hlsl:66].
   bool ambient_half = false;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // The rays' AO on the sky's and the bounced light alone (rt_scene.hpp OnTorchAmbientDraw, OnReflectionDraw).
+  bool ambient_indirect_alone = false;
+#endif
   bool ambient_alone = true;     // The sun draws' combine (rt_ambient_combine): the rays in place of the game's AO, not on top
   float sun_softness = graphics_page::SUN_SOFTNESS_DEFAULT;  // the sun's angular radius in degrees (0: hard shadows)
   float light_size = 0.f;     // the local lights' radius (metres) for soft shadows under Ray Reconstruction (bridge v18)
@@ -842,6 +846,11 @@ struct DeviceObjects {
   ComPtr<ID3D11ComputeShader> combine_shader;
   // The traced local lights' positions (RT_MAX_LIGHTS, then their count: rt_local_lights.hlsli's b12).
   ComPtr<ID3D11Buffer> light_constants;
+  // The same for the lights in a kept bounce (Runtime::bounced_lights) of the frame `kept_lights_frame`, and a texel of 0 as
+  // their lit bits: dark at every pixel (a Load outside a texture is 0). BindLocalLights.
+  ComPtr<ID3D11Buffer> kept_light_constants;
+  uint64_t kept_lights_frame = UINT64_MAX;
+  ComPtr<ID3D11ShaderResourceView> no_lit_bits;
   ComPtr<ID3D11Buffer> water_flags;  // rt_reflection.hlsli's rt_reflection_flags: the water traced
   ComPtr<ID3D11Buffer> ambient_lighting;  // Path-Traced Ambient: the sun light draws' lighting constants, no ambient cube
   UINT ambient_lighting_bytes = 0;
@@ -1292,8 +1301,14 @@ struct Runtime {
     bool drawn_before_trace = false;
     uint32_t triangles = 0;
     bool placed_mesh = false;
+    // A buffer of its draw destroyed since (ForgetGoneBuffers): a later mesh's at the same address has this key too, so its next draw
+    // is captured again, over this one in the helper; `captured_again`: it was, for the next trace (Trace knows it anew then).
+    bool gone = false;
+    bool captured_again = false;
   };
   std::unordered_map<uint64_t, Known> known;
+  // The keys of `known` and `plants` by each vertex, index and constant buffer in them (no reference held: ForgetGoneBuffers).
+  std::unordered_map<uint64_t, gtl::flat_hash_set<uint64_t>> mesh_buffers;
   uint32_t kept_frames = 0;  // TraceRequest::kept_frames
   bool scene_gone = false;   // the next trace's kept_frames is 1
   // A static draw's short key (its shader, arguments, first vertex buffer and index buffer) and the full key it stood
@@ -1384,6 +1399,7 @@ struct Runtime {
   uint64_t bounced_frame = UINT64_MAX;    // the frame the Light Bounce was traced (a texel each `bounce_scale` pixels)
   UINT bounce_scale = 1;
   std::array<UINT, 2> bounce_size = {};   // its texels (a keep needs the same with the same scale: TraceLightBounce)
+  std::vector<std::array<float, 4>> bounced_lights;  // the lights whose own light it holds (lights_in_bounce 1), else none
   bool bounce_sh_asked = false;           // this frame's request asked RT_SCENE_BOUNCE_SH
   bool bounce_resolved = false;           // the last rays' bounce is in objects.resolved_bounce, not in the caller's `traced`
   // The Light Bounce's calls (its caller's resolves) since the last that gave it the paths' sky (traced with
@@ -1647,19 +1663,29 @@ inline bool CheapFogAlone(const Settings& settings) {
               || settings.local_lights);
 }
 
-// The Denoiser at NRD is asked (RT_NRD) while Ray Reconstruction denoises nothing. Until an evaluation since the set was
-// made (Release / Prepare) answers, the choice of it stands for it (as Configure: not with the fog's shadows alone): a
-// set's first traced frame under RR asks no NRD, the addon's own filters take that frame.
-inline bool NrdAsked(const Settings& settings) {
-  const bool reconstructs = (dlaa_bridge::bridge.reconstruction_answered ? dlaa_bridge::bridge.reconstructing
-                                                                         : (settings.ray_reconstruction && !CheapFogAlone(settings)));
-  return settings.nrd && !reconstructs;
+// Ray Reconstruction denoises the frame. Until an evaluation since the set was made (Release / Prepare) answers, the choice
+// of it stands for it (as Configure: not with the fog's shadows alone).
+inline bool ReconstructionExpected(const Settings& settings) {
+  return (dlaa_bridge::bridge.reconstruction_answered ? dlaa_bridge::bridge.reconstructing
+                                                      : (settings.ray_reconstruction && !CheapFogAlone(settings)));
 }
+
+// The Denoiser at NRD is asked (RT_NRD) while Ray Reconstruction denoises nothing: a set's first traced frame under RR
+// asks no NRD, the addon's own filters take that frame.
+inline bool NrdAsked(const Settings& settings) { return settings.nrd && !ReconstructionExpected(settings); }
 
 // The frame asks the unified mode (ReSTIR PT): Ray Reconstruction denoises it and no NRD. [NV: RTXDI FullSample
 // SceneRenderer.cpp:890-898: without RR its REBLUR; ours not yet, R-2412.] Under the lock.
 inline bool UnifiedAsked() {
   return runtime.settings.unified && runtime.settings.path_tracing && dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_ask_bounce;
+}
+
+// The path-traced Light Bounce shares its samples over the frames and between pixels (ReSTIR GI, bridge RT_PATH_REUSE).
+// `reconstructed`: Ray Reconstruction denoises it; it then takes every pixel's own paths alone, as RTXPT [NV: RTXPT 1.9.0
+// Rtxpt\SampleUI.h:163, :345 DisableReSTIRsWithDLSSRR, on by default], for less noise after it and more of the light in big
+// battles (R-2614). ReSTIR PT brings its own reuse, and the Experimental rows that read the shared samples keep them.
+inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {
+  return !reconstructed || unified || settings.lights_in_bounce || settings.light_ratio || (settings.reflections && settings.reflection_reuse);
 }
 
 // Whether the trace request reads this frame's G-buffer guides, written before it (Host::trace_guides; anti_aliasing's
@@ -1679,6 +1705,49 @@ inline void AddDrawn(uint64_t key) {
   } else if (!std::exchange(runtime.drawn_full_logged, true)) {
     renodx::utils::log::w(std::format("[Total War] Ray tracing: more than {} meshes drawn in one frame: the shadows of those past it may flicker (said once).",
                                       dlaa_bridge::RT_DRAWN));
+  }
+}
+
+// The resources destroyed since the last ForgetGoneBuffers, on any thread. A lock of its own: a final Release under
+// runtime.mutex destroys one too (Capture).
+struct GoneBuffers {
+  std::shared_mutex mutex;
+  std::vector<uint64_t> handles;
+};
+static GoneBuffers gone_buffers;
+static std::atomic_bool buffers_gone = false;
+
+// [OFFICIAL: ReShade examples/09-depth/generic_depth_addon.cpp on_destroy_resource: what is kept by a resource's address goes with it.]
+inline void OnDestroyMeshBuffer(reshade::api::device*, reshade::api::resource resource) {
+  const std::unique_lock lock(gone_buffers.mutex);
+  gone_buffers.handles.push_back(resource.handle);
+  buffers_gone.store(true, std::memory_order_release);
+}
+
+// Before a look-up in runtime.known or runtime.plants (no pointer into them held): the meshes of the buffers destroyed since the
+// last one are no longer known. Under the lock.
+inline void ForgetGoneBuffers() {
+  if (!buffers_gone.load(std::memory_order_acquire)) return;
+  std::vector<uint64_t> handles;
+  {
+    const std::unique_lock lock(gone_buffers.mutex);
+    handles.swap(gone_buffers.handles);
+    buffers_gone.store(false, std::memory_order_relaxed);
+  }
+  for (const uint64_t handle : handles) {
+    const auto buffer = runtime.mesh_buffers.find(handle);
+    if (buffer == runtime.mesh_buffers.end()) continue;
+    for (const uint64_t key : buffer->second) {
+      runtime.plants.erase(key);
+      if (const auto known = runtime.known.find(key); known != runtime.known.end()) {
+        known->second.gone = true;
+        known->second.captured_again = false;
+      } else if (runtime.captured_keys.contains(key)) {
+        // Captured for the next trace: known once that took it (Trace), and gone then.
+        runtime.known[key] = {.frame = runtime.frame, .gone = true};
+      }
+    }
+    runtime.mesh_buffers.erase(buffer);
   }
 }
 
@@ -1896,6 +1965,11 @@ inline bool PrepareDevice(ID3D11Device* device) {
   const D3D11_BUFFER_DESC sun_desc = {.ByteWidth = 32, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   const D3D11_BUFFER_DESC light_constants_desc = {.ByteWidth = ((dlaa_bridge::RT_ALL_LIGHTS * 2) + 1) * 16, .Usage = D3D11_USAGE_DEFAULT,
                                                   .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  constexpr uint32_t NO_LIT_BITS = 0u;
+  const D3D11_TEXTURE2D_DESC no_lit_bits_desc = {.Width = 1, .Height = 1, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_UINT,
+                                                 .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
+  const D3D11_SUBRESOURCE_DATA no_lit_bits_data = {.pSysMem = &NO_LIT_BITS, .SysMemPitch = sizeof(NO_LIT_BITS)};
+  ComPtr<ID3D11Texture2D> no_lit_bits;
   const D3D11_BUFFER_DESC water_flags_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   constexpr std::array<uint32_t, 4> WATER_FLAGS = {1u, 0u, 0u, 0u};
   const D3D11_SUBRESOURCE_DATA water_flags_data = {.pSysMem = WATER_FLAGS.data()};
@@ -1984,6 +2058,9 @@ inline bool PrepareDevice(ID3D11Device* device) {
          && compute(__rt_ambient_combine, &objects.combine_shader, "rt_ambient_combine")
          && created(device->CreateSamplerState(&wrap_desc, objects.linear_wrap.GetAddressOf()), "the wrapping sampler")
          && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.light_constants.GetAddressOf()), "the lights' constants")
+         && created(device->CreateBuffer(&light_constants_desc, nullptr, objects.kept_light_constants.GetAddressOf()), "the kept lights' constants")
+         && created(device->CreateTexture2D(&no_lit_bits_desc, &no_lit_bits_data, no_lit_bits.GetAddressOf()), "the kept lights' texel")
+         && created(device->CreateShaderResourceView(no_lit_bits.Get(), nullptr, objects.no_lit_bits.GetAddressOf()), "the kept lights' view")
          && created(device->CreateBuffer(&water_flags_desc, &water_flags_data, objects.water_flags.GetAddressOf()), "the water's flags")
          && created(device->CreateVertexShader(__light_bounce_vs.data(), __light_bounce_vs.size(), nullptr,
                                                objects.fullscreen_shader.GetAddressOf()),
@@ -2566,12 +2643,13 @@ void Capture(Context& command, const SceneShader& shader) {
     mix_short((uint64_t{static_cast<uint32_t>(input.index_format)} << 32) | input.index_offset);
     const std::unique_lock lock(runtime.mutex);
     runtime.scene_frame = runtime.frame;
+    ForgetGoneBuffers();
     if (const auto entry = runtime.short_keys.find(short_key); entry != runtime.short_keys.end()) {
       if (entry->second.ambiguous) {
         if (traced) {
           Count(CENSUS_SHORT_AMBIGUOUS);
         }
-      } else if (const auto known = runtime.known.find(entry->second.key); known != runtime.known.end()) {
+      } else if (const auto known = runtime.known.find(entry->second.key); known != runtime.known.end() && !known->second.gone) {
         runtime.last_key = entry->second.key;
         if (known->second.frame != runtime.frame) {
           known->second.frame = runtime.frame;
@@ -2738,6 +2816,19 @@ void Capture(Context& command, const SceneShader& shader) {
   // here (the held depth view replaced after the game let it go) fires destroy_resource(_view) under runtime.mutex: no
   // destroy handler may take runtime.mutex.
   Runtime::Plant* plant = nullptr;  // under the lock
+  // What is kept by `kept_key` goes with the draw's buffers (ForgetGoneBuffers).
+  const auto note_buffers = [&](uint64_t kept_key) {
+    const auto note = [&](ID3D11Buffer* buffer) {
+      if (buffer != nullptr) {
+        runtime.mesh_buffers[reinterpret_cast<uintptr_t>(buffer)].insert(kept_key);
+      }
+    };
+    for (UINT slot = 0; slot < identity_slots; ++slot) {
+      note(input.vertex_buffers[slot]);
+    }
+    note(index_buffer);
+    std::ranges::for_each(constant_buffers, note);
+  };
   const std::unique_lock lock(runtime.mutex);
   // This draw, or a placed one's swaying copy, in the frame's counts (Runtime::scene).
   const auto count_scene = [&](size_t answer) {
@@ -2766,11 +2857,16 @@ void Capture(Context& command, const SceneShader& shader) {
   // Not a lock's scope (the lock above holds on): the scene state's names stay in it.
   {
     if (!Enabled() || !dlaa_bridge::bridge.ray_tracing) return;
+    ForgetGoneBuffers();
     if (cut_out_texture_asked) {
       cut_out = CutOutTexture(read_mask_resource());
     }
     if (placed && !shader.upright_rows_shader.empty()) {
-      plant = &runtime.plants[key];
+      const auto [entry, added] = runtime.plants.try_emplace(key);
+      plant = &entry->second;
+      if (added) {
+        note_buffers(key);
+      }
       plant->used_frame = runtime.frame;
       if (plant->staging && runtime.frame >= plant->copied_frame + 2 && runtime.plant_reads < MAX_PLANT_READS) {
         D3D11_MAPPED_SUBRESOURCE mapped = {};
@@ -2869,7 +2965,7 @@ void Capture(Context& command, const SceneShader& shader) {
       Count(CENSUS_DYNAMIC);
     }
     // A dynamic draw is never a known mesh: not looked up.
-    if (const auto known = (dynamic ? runtime.known.end() : runtime.known.find(key)); known != runtime.known.end()) {
+    if (const auto known = (dynamic ? runtime.known.end() : runtime.known.find(key)); known != runtime.known.end() && !known->second.gone) {
       if (traced) {
         Count(placed ? CENSUS_PLACED : CENSUS_KNOWN);
       }
@@ -3863,6 +3959,12 @@ void Capture(Context& command, const SceneShader& shader) {
     }
   }
   runtime.captured_keys.insert(key);
+  if (!dynamic) {
+    note_buffers(key);
+    if (const auto known = runtime.known.find(key); known != runtime.known.end()) {
+      known->second.captured_again = known->second.gone;
+    }
+  }
   if (traced && cascade_draw) {
     Count(CENSUS_SUN_KEPT);
   }
@@ -4770,6 +4872,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     for (const auto& capture : runtime.captures) {
       if ((capture.flags & dlaa_bridge::RT_DYNAMIC) == 0) {
         Runtime::Known& seen = runtime.known[capture.key];
+        // Captured again over a gone one: known anew. Gone after its capture: its next draw is captured again.
+        if (seen.gone && seen.captured_again) {
+          seen = {};
+        }
         seen.frame = runtime.frame;
         seen.triangles = capture.vertex_count / 3;
         seen.placed_mesh = (capture.flags & dlaa_bridge::RT_INSTANCED) != 0;
@@ -4858,14 +4964,20 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // the DLSS render scale moves them without a new target). Taken before path_ambient_on's recompute below (the
   // warm-up's last frame: its readers kept the game's ambient).
   const bool replacing = PathsReplaceAmbientNow();
+  // The same for this frame's light draws: its trace made the first torches dark for them, their light comes with the
+  // bounce (Trace's lights_in_bounce; 3, their shadow alone, leaves them lit). [OURS, as the kept bounce itself: they are
+  // drawn already, only the last frame's bounce still has their light.]
+  const bool torches_dark = runtime.traced_frame == runtime.frame && runtime.lights_in_bounce == 1;
   const auto keep_last = [&] {
-    if (!traced_kept || !replacing || runtime.bounce_size != std::array{width, height} || runtime.bounce_scale != scale) {
+    if (!traced_kept || (!replacing && !torches_dark) || runtime.bounce_size != std::array{width, height} || runtime.bounce_scale != scale) {
       return false;
     }
     if (runtime.frame - runtime.bounced_frame <= PATHS_KEPT_FRAMES) {
       runtime.applied_bounce_frame = runtime.frame;
     }
-    runtime.plain_resolves = 0;  // its bounce brought the paths' sky: a keep needs `replacing`
+    if (replacing) {
+      runtime.plain_resolves = 0;  // its bounce brought the paths' sky
+    }
     return true;
   };
   if (!runtime.settings.light_bounce || runtime.traced_frame != runtime.frame || !bridge.ray_tracing || !bridge.rt_light.texture
@@ -4893,6 +5005,11 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // and the sky goes on screen at the next present with the readers. Not while that history still holds the last sky
   // (HELD_AFTER_SKY_FRAMES resolves): this bounce goes on screen now, as the readers after it.
   const bool hold = shows_last && !replacing && runtime.path_ambient_on;
+  // RENODX_TW_RR_REUSE (tests): the samples shared under Ray Reconstruction too.
+  static const bool always_shares = GetEnvironmentVariableA("RENODX_TW_RR_REUSE", nullptr, 0) != 0;
+  // A set's first frame, before Ray Reconstruction answers, shares none either (nor makes ReSTIR GI's memory for it alone).
+  const bool shares = always_shares || dlaa_bridge::bridge.nrd_ask_bounce
+                      || SharesSamples(runtime.settings, ReconstructionExpected(runtime.settings), runtime.unified_ask_frame == runtime.frame);
   const dlaa_bridge::BounceRequest request = {
       .frame = static_cast<uint32_t>(runtime.frame),
       .width = runtime.traced_size[0],
@@ -4904,14 +5021,14 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
       .range = runtime.settings.light_bounce_range * RangeScale(),
       .view_projection = runtime.traced_view_projection,
       .jitter = runtime.traced_jitter,
-      .path_flags = runtime.settings.path_tracing ? (dlaa_bridge::RT_PATH_TRACING | dlaa_bridge::RT_PATH_REUSE
+      .path_flags = runtime.settings.path_tracing ? (dlaa_bridge::RT_PATH_TRACING | (shares ? dlaa_bridge::RT_PATH_REUSE : 0u)
                                                      | ((dlaa_bridge::bridge.reconstructing && !dlaa_bridge::bridge.nrd_ask_bounce) ? dlaa_bridge::RT_PATH_RECONSTRUCTED : 0u)
                                                      | (runtime.path_ambient_on ? dlaa_bridge::RT_PATH_AMBIENT : 0u)
                                                      // Own Sky Rays always with Balanced ReSTIR Light Off or Basic (ATN 2026-12-08, R-162 (c)): the sky
                                                      // through the helper's own spatial merge reads up to 3 % dark beside taller faces (gq 58's T1
                                                      // before). ReSTIR GI in RTXDI's passes, the ReSTIR rows' defaults, drops the bit: its reservoirs
-                                                     // hold the sky, as RTXPT's (dlaa_helper/rt_gi_bridge.hlsli).
-                                                     | ((runtime.path_ambient_on && (runtime.settings.path_sky_apart || runtime.settings.reuse_balanced != 2))
+                                                     // hold the sky, as RTXPT's (dlaa_helper/rt_gi_bridge.hlsli). Nothing shared: no merge to keep it from.
+                                                     | ((runtime.path_ambient_on && (runtime.settings.path_sky_apart || (shares && runtime.settings.reuse_balanced != 2)))
                                                             ? dlaa_bridge::RT_PATH_SKY_APART : 0u)
                                                      // With the mode chosen also in its frames without Ray Reconstruction (new shared textures, an upscale
                                                      // that does not come): the picture does not change over to the learned light for them.
@@ -4974,6 +5091,11 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   runtime.bounce_resolved = resolved;
   runtime.bounced_frame = runtime.frame;
   runtime.applied_bounce_frame = runtime.frame;
+  runtime.bounced_lights.clear();
+  if (runtime.lights_in_bounce == 1) {
+    runtime.bounced_lights.assign(runtime.lights.begin(),
+                                  runtime.lights.begin() + static_cast<ptrdiff_t>(std::min<size_t>(runtime.lights.size(), dlaa_bridge::RT_MAX_LIGHTS)));
+  }
   if (runtime.path_ambient_on) {
     runtime.plain_resolves = 0;
   }
@@ -5252,6 +5374,7 @@ inline void OnMapIndices(reshade::api::device* device, reshade::api::resource re
 // cut-out textures noted again. runtime.mutex held.
 inline void ForgetScene() {
   runtime.known.clear();
+  runtime.mesh_buffers.clear();
   runtime.short_keys.clear();
   runtime.new_sets.clear();
   runtime.new_set_bytes = 0;
@@ -5666,6 +5789,7 @@ inline UnifiedState UnifiedStateNow() {
 inline void Update(const Settings& settings) {
   auto& runtime = internal::runtime;
   const std::unique_lock lock(runtime.mutex);
+  internal::ForgetGoneBuffers();  // without the rays too: the list ends with its frame
   constexpr uint64_t STATUS_LINE_DELAY_MS = 3000;
   if (!(runtime.settings == settings)) runtime.status_log_time = GetTickCount64() + STATUS_LINE_DELAY_MS;
   runtime.settings = settings;
@@ -5673,7 +5797,6 @@ inline void Update(const Settings& settings) {
   dlaa_bridge::bridge.nrd_ask_bounce = nrd && settings.light_bounce;
   dlaa_bridge::bridge.nrd_ask_reflections = nrd && settings.reflections;
   const uint32_t nrd_off = (dlaa_bridge::bridge.shared != nullptr) ? dlaa_bridge::bridge.shared->rt_nrd_off : 0u;
-  dlaa_bridge::bridge.nrd_ambient = nrd && settings.ambient_occlusion && (nrd_off & dlaa_bridge::RT_NRD_OFF_AMBIENT) == 0;
   dlaa_bridge::bridge.nrd_bounce = dlaa_bridge::bridge.nrd_ask_bounce && (nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE) == 0;
   dlaa_bridge::bridge.nrd_reflections = dlaa_bridge::bridge.nrd_ask_reflections && (nrd_off & dlaa_bridge::RT_NRD_OFF_REFLECTIONS) == 0;
   if (!dlaa_bridge::bridge.nrd_ask_bounce) {
@@ -5791,6 +5914,13 @@ inline void Update(const Settings& settings) {
   // published one.
   runtime.paths_replace = runtime.settings.path_ambient && runtime.path_ambient_on && internal::RaysBounceLately();
   internal::PublishAmbientReplaced();
+  // The AO's blurs are left out only where the frame that begins has the rays' AO (TracedAmbient: this frame's or the last's):
+  // without it the game's own is in the target, and its blurs are its own.
+  const bool ambient_cleaned = settings.ambient_occlusion && (nrd_off & dlaa_bridge::RT_NRD_OFF_AMBIENT) == 0 && internal::TracedLately();
+  dlaa_bridge::bridge.nrd_ambient = nrd && ambient_cleaned;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  dlaa_bridge::bridge.ambient_half = settings.ambient_half && ambient_cleaned;
+#endif
   // Off for longer than the helper's IDLE_RELEASE: its scene is gone and nothing points at these, the addon's memory and
   // its hold on the game's mask textures back.
   if (internal::Enabled() || dlaa_bridge::bridge.ray_tracing) {
@@ -6393,17 +6523,34 @@ inline void AddLocalLights(std::span<const LocalLight> lights, uint32_t light_or
 
 // For a light draw (its pixel shader with rt_local_lights.hlsli): this frame's lit bits at t42 and the traced lights'
 // positions at b9; false: none traced this frame, or its DI light did not come (nothing bound).
+// A frame without a trace whose Light Bounce keeps the last one for Path-Traced Ambient (TraceLightBounce keep_last): the
+// torches whose own light is in that bounce are dark here too, or they would light the frame twice. [OURS, as the kept bounce
+// itself: NVIDIA's samples trace in their own frame and never miss one.]
 inline bool BindLocalLights(ID3D11DeviceContext* native) {
   ID3D11ShaderResourceView* mask = nullptr;
   ID3D11Buffer* constants = nullptr;
   {
-    const std::shared_lock lock(internal::runtime.mutex);
-    if (internal::runtime.traced_frame != internal::runtime.frame || !internal::runtime.lights_traced
-        || internal::runtime.lights_back_frame == internal::runtime.frame) {
-      return false;
+    auto& runtime = internal::runtime;
+    auto& objects = runtime.objects;
+    const std::unique_lock lock(runtime.mutex);
+    if (runtime.lights_back_frame == runtime.frame) return false;
+    if (runtime.traced_frame == runtime.frame) {
+      if (!runtime.lights_traced) return false;
+      mask = dlaa_bridge::bridge.rt_light_mask.srv.Get();
+      constants = objects.light_constants.Get();
+    } else {
+      if (!internal::PathsReplaceAmbientNow() || runtime.bounced_lights.empty() || !objects.kept_light_constants) return false;
+      if (objects.kept_lights_frame != runtime.bounced_frame) {
+        objects.kept_lights_frame = runtime.bounced_frame;
+        std::array<std::array<float, 4>, (dlaa_bridge::RT_ALL_LIGHTS * 2) + 1> kept = {};
+        std::ranges::copy(runtime.bounced_lights, kept.begin());
+        // No glow, no tiles' row (the bits are the first 32 lights' own), no RT_LIGHT_WORDS_*.
+        kept[dlaa_bridge::RT_ALL_LIGHTS][0] = std::bit_cast<float>(static_cast<uint32_t>(runtime.bounced_lights.size()));
+        native->UpdateSubresource(objects.kept_light_constants.Get(), 0, nullptr, kept.data(), 0, 0);
+      }
+      mask = objects.no_lit_bits.Get();
+      constants = objects.kept_light_constants.Get();
     }
-    mask = dlaa_bridge::bridge.rt_light_mask.srv.Get();
-    constants = internal::runtime.objects.light_constants.Get();
   }
   native->PSSetShaderResources(42, 1, &mask);
   native->PSSetConstantBuffers(9, 1, &constants);
@@ -6605,6 +6752,7 @@ inline void InstallScene(std::span<const SceneShader> shaders, const Host& host)
   reshade::register_event<reshade::addon_event::update_buffer_region_command>(internal::OnUpdateIndicesCommand);
   reshade::register_event<reshade::addon_event::copy_buffer_region>(internal::OnCopyIndices);
   reshade::register_event<reshade::addon_event::copy_resource>(internal::OnCopyIndexBuffer);
+  reshade::register_event<reshade::addon_event::destroy_resource>(internal::OnDestroyMeshBuffer);
   float log_details_saved = 0.f;
   reshade::get_config_value(nullptr, (renodx::utils::settings::global_name + "-preset1").c_str(), internal::LOG_DETAILS_KEY, log_details_saved);
   internal::index_maps_registered = log_details_saved != 0.f;
@@ -6635,6 +6783,7 @@ inline void UninstallScene() {
   reshade::unregister_event<reshade::addon_event::update_buffer_region_command>(internal::OnUpdateIndicesCommand);
   reshade::unregister_event<reshade::addon_event::copy_buffer_region>(internal::OnCopyIndices);
   reshade::unregister_event<reshade::addon_event::copy_resource>(internal::OnCopyIndexBuffer);
+  reshade::unregister_event<reshade::addon_event::destroy_resource>(internal::OnDestroyMeshBuffer);
   if (std::exchange(internal::index_maps_registered, false)) {
     reshade::unregister_event<reshade::addon_event::map_buffer_region>(internal::OnMapIndices);
   }
