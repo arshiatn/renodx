@@ -84,7 +84,14 @@ void main(
   r0.xy = g_screen_size.zw * r0.xy;
 
   // Distortion
+#if defined(TW_EDGE_HOLD)
+  // Below 100% render scale: held on the 3D's last texel, not read from beyond it.
+  float2 distortion_size;
+  distortion_sampler.GetDimensions(distortion_size.x, distortion_size.y);
+  r0.zw = distortion_sampler.SampleLevel(distortion_sampler_s, RenderShareUv(r0.xy, distortion_size), r0.y).xy;
+#else
   r0.zw = distortion_sampler.SampleLevel(distortion_sampler_s, (r0.xy) * FrameRenderShare(), r0.y).xy;
+#endif
   r0.zw = float2(-0.498039216,-0.498039216) + r0.zw;
   r0.xy = r0.zw * float2(0.0199999996,0.0199999996) * SI.uvdistort + r0.xy;  // Distortion slider
 
@@ -92,7 +99,13 @@ void main(
   r1.xyzw = frame_sampler.SampleLevel(frame_sampler_s, r0.xy, r0.y).xyzw;
 
   // 3D Projection
+#if defined(TW_EDGE_HOLD)
+  float2 depth_size;
+  gbuffer_channel_4_sampler.GetDimensions(depth_size.x, depth_size.y);
+  r2.z = gbuffer_channel_4_sampler.SampleLevel(gbuffer_channel_4_sampler_s, RenderShareUv(r0.xy, depth_size), r0.y).x;
+#else
   r2.z = gbuffer_channel_4_sampler.SampleLevel(gbuffer_channel_4_sampler_s, (r0.xy) * FrameRenderShare(), r0.y).x;
+#endif
   r2.xy = r0.xy * float2(2,-2) + float2(-1,1);
   r2.w = 1;
   r0.x = dot(r2.xyzw, inv_view_projection._m00_m10_m20_m30);
