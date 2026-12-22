@@ -1598,7 +1598,7 @@ void SpoilLog(const std::vector<Step>& steps) {
     }
   }
   for (const auto& [kind, counts] : tried) std::printf("spoiled %-29s %u of %u caught\n", kind.c_str(), counts[1], counts[0]);
-  for (const char* kind : {"map out", "write out", "write and read swapped", "write moved", "wait out", "fence out", "wait before a write out", "transition before a write out"}) {
+  for (const char* kind : {"map out", "write out", "write and read swapped", "write moved", "wait out", "wait before a write out", "transition before a write out"}) {
     Check(tried.contains(kind), std::format("spoiled log: no {}", kind));
   }
 }
@@ -1618,6 +1618,7 @@ void TestLog() {
     const auto read = ReadLog(&text);
     Check(read && read->size() == steps.size(), "log: read back whole");
     if (!read) return;
+    Check(std::ranges::any_of(*read, [](const Step& step) { return step.kind == StepKind::HOST_READ; }), "log: no answer read, so no fence taken out");
     const std::vector<Finding> found = RunLog(*read);
     Check(found.empty(), std::format("log: {}", found.empty() ? "" : found[0].text));
     std::printf("log    %zu steps of one request%s, %zu faults\n", read->size(), own_list ? " in the opening" : "", found.size());
