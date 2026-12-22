@@ -16,12 +16,14 @@
 //   U3 the first frames, before the facts: U2 as well;
 //   F1 the facts read back (RT plant facts) are the mesh file's: the upright set's mean weight picks the same set, the largest
 //      sway weight, the box within 1 mm;
+//   V1 the still copies' w (a leaf's UV, a trunk's 1) is the game's capture version's, bit for bit;
 //   S1 the game's shaders, stream output target and topology are back after each Capture.
 // Planted faults, each must fail its bar:
 //   P1 the ground's rows for all, the shape in the wind of its moment (what the add-on did): U1 from 5 degrees on, and U2;
 //   P2 the leaves' weight not turned round: leaves fail U1 or U2;
 //   P3 the shape in the wind of its moment, the right rows: U2;
 //   P4 no facts (upright for all): leaves and bushes fail U1.
+// Told, no bar: the facts' bytes a mesh and the CPU time of a Capture that reads them against one that does not.
 // PLANT_BASE (run.ps1 -Base): a tree before R-2601: its own table's fields alone, judged by the same bars (must fail).
 // tests.exe <meshes.py's file>
 #include <windows.h>
@@ -364,7 +366,9 @@ int main(int argc, char** argv) {
 
   // One frame of an arm: every mesh drawn once through Capture, then what the trace takes: the new shapes and the places.
   std::map<uint64_t, Shape> shapes;
-  std::vector<double> read_ticks;
+  std::vector<double> read_us;
+  std::vector<double> other_us;
+  uint32_t uv_lost = 0;
   uint32_t captures_made = 0;
   uint32_t state_lost = 0;
   using Distances = std::array<std::vector<double>, LEANS.size()>;
@@ -384,7 +388,20 @@ int main(int argc, char** argv) {
         captures_before = runtime.captures.size();
         placements_before = runtime.placements.size();
       }
+#ifndef PLANT_BASE
+      const uint32_t reads_before = runtime.plant_reads;
+#endif
+      LARGE_INTEGER frequency;
+      LARGE_INTEGER started;
+      LARGE_INTEGER ended;
+      QueryPerformanceFrequency(&frequency);
+      QueryPerformanceCounter(&started);
       core::internal::Capture(command, shaders[(arm * 6) + (kind * 3) + (index % 3)]);
+      QueryPerformanceCounter(&ended);
+#ifndef PLANT_BASE
+      const double microseconds = static_cast<double>(ended.QuadPart - started.QuadPart) * 1e6 / static_cast<double>(frequency.QuadPart);
+      if (judged != nullptr && arm == 0) (runtime.plant_reads != reads_before ? read_us : other_us).push_back(microseconds);
+#endif
       ComPtr<ID3D11VertexShader> vertex_shader;
       ComPtr<ID3D11GeometryShader> geometry_shader;
       ComPtr<ID3D11Buffer> target;
@@ -407,6 +424,9 @@ int main(int argc, char** argv) {
         shape.corners = read_buffer(runtime.objects.captured.Get(), capture.first_vertex, capture.vertex_count);
         const auto build = read_buffer(runtime.objects.captured.Get(), rows_first, 3);
         std::memcpy(shape.build.data(), build.data(), sizeof(shape.build));
+        for (size_t corner = 0; arm == 0 && corner < shape.corners.size(); ++corner) {
+          uv_lost += (std::memcmp(&shape.corners[corner][3], &references[index][corner][3], 4) != 0) ? 1u : 0u;
+        }
         ++captures_made;
       } else if (runtime.placements.size() > placements_before) {
         key = runtime.placements.back().key;
@@ -507,6 +527,7 @@ int main(int argc, char** argv) {
     std::printf("  %s: %u shapes captured for %zu meshes\n", arms[arm], captures_made, meshes.size());
   }
   CHECK(state_lost == 0);  // S1
+  CHECK(uv_lost == 0);     // V1
   const auto passes = [](const Verdict& verdict) {
     return verdict.middle[0][LEAN_10] && verdict.middle[1][LEAN_10] && verdict.level[0] && verdict.level[1];
   };
@@ -559,6 +580,14 @@ int main(int argc, char** argv) {
     }
     std::printf("  the facts of %u of %zu meshes are their file's; %u stand upright\n", matched, meshes.size(), upright);
     CHECK(matched == meshes.size());
+  }
+  std::vector<double> kilobytes;
+  for (const Mesh& mesh : meshes) kilobytes.push_back(static_cast<double>(mesh.indices.size()) * CORNER / 1024.0);
+  CHECK(!read_us.empty());
+  if (!read_us.empty()) {
+    std::printf("  the facts, once a mesh: %.1f KB in the middle, %.0f KB at most; a Capture that reads them %.1f us in the middle, %.1f us at most; one that does "
+                "not %.1f us in the middle\n",
+                Quantile(kilobytes, 0.5), std::ranges::max(kilobytes), Quantile(read_us, 0.5), std::ranges::max(read_us), Quantile(other_us, 0.5));
   }
 #endif
   std::printf("%s\n", failures == 0 ? "ALL PASS" : "FAILED");

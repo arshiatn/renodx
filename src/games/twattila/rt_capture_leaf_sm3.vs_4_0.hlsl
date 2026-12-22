@@ -213,7 +213,8 @@ void main(
 #endif
   const float4 world = o0;
 #ifdef RT_PLANT_FACTS
-  motion_world = RtWorldUv(world.xyz, float2(upright_weight, v7.w));
+  // Both weights in 4095 steps, in one whole number a float holds exactly.
+  motion_world = float4(world.xyz, dot(floor(saturate(float2(upright_weight, v7.w)) * 4095.f + 0.5f), float2(4096.f, 1.f)));
 #else
   motion_world = RtWorldUv(world.xyz, o2.xy);
 #endif

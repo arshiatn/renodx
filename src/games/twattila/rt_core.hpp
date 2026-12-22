@@ -5,7 +5,6 @@
 
 #pragma once
 
-#include <DirectXPackedVector.h>
 #include <d3d11_4.h>
 #include <wrl/client.h>
 
@@ -2542,15 +2541,16 @@ void Capture(Context& command, const SceneShader& shader) {
         if (const HRESULT result = native->Map(plant->staging.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
             result != DXGI_ERROR_WAS_STILL_DRAWING) {
           if (SUCCEEDED(result)) {
-            // rt_plant_facts_*: a corner's place in the mesh, and as halves the upright set's weight and its sway weight.
+            // rt_plant_facts_*: a corner's place in the mesh, and in w the upright set's weight and its sway weight in 4095 steps
+            // (4096 x the first + the second).
             const std::span<const std::array<float, 4>> corners(static_cast<const std::array<float, 4>*>(mapped.pData), vertex_count);
             double upright_weight = 0.0;
             plant->low = {corners[0][0], corners[0][1], corners[0][2]};
             plant->high = plant->low;
             for (const auto& corner : corners) {
-              const uint32_t weights = std::bit_cast<uint32_t>(corner[3]);
-              upright_weight += DirectX::PackedVector::XMConvertHalfToFloat(static_cast<uint16_t>(weights));
-              plant->sway = std::max(plant->sway, DirectX::PackedVector::XMConvertHalfToFloat(static_cast<uint16_t>(weights >> 16)));
+              const auto weights = static_cast<uint32_t>(corner[3]);
+              upright_weight += static_cast<double>(weights / 4096) / 4095.0;
+              plant->sway = std::max(plant->sway, static_cast<float>(weights % 4096) / 4095.f);
               for (size_t axis = 0; axis < plant->low.size(); ++axis) {
                 plant->low[axis] = std::min(plant->low[axis], corner[axis]);
                 plant->high[axis] = std::max(plant->high[axis], corner[axis]);
