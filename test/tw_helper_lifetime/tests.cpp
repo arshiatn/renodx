@@ -41,6 +41,7 @@ std::atomic<bool> fail_exit_read = false;
 std::atomic<unsigned> processes_created = 0;
 std::atomic<unsigned> warnings = 0;
 HANDLE child_witness = nullptr;
+std::wstring helper_copy;  // the helper started from this copy instead (tw_battle_start's cold_start)
 // The rescue's (the watcher's thread makes it): read by the test's thread; whether it was in the helper's job as
 // CreateProcessW returned (a job close then ends it even if it never ran).
 std::atomic<HANDLE> rescue_witness = nullptr;
@@ -331,7 +332,7 @@ BOOL WINAPI TestCreateProcessW(LPCWSTR application, LPWSTR command, LPSECURITY_A
     return FALSE;
   }
   ++processes_created;
-  const BOOL created = CreateProcessW(application, command, process_attributes, thread_attributes, inherit, flags, environment,
+  const BOOL created = CreateProcessW((helper_copy.empty() || rescue) ? application : helper_copy.c_str(), command, process_attributes, thread_attributes, inherit, flags, environment,
                                       directory, startup, information);
   if (created && rescue) {
     HANDLE witness = nullptr;

@@ -433,6 +433,29 @@ int RunCase(std::string_view name) {
     Check(menus.PresentUntil([] { return Lines(RAYS_MADE) == 1; }, 30000), "ray tracing made once there is memory");
     return end();
   }
+  if (name == "cold_start" || name == "cold_start_4") {
+    // The first start after a new driver, its driver left alone: the driver keeps a shader cache for each program's name, so a
+    // copy with a new name starts with none. Everything the menus make, then the same copy again, its shaders known. `_4`: on
+    // four of the PC's threads (the helper inherits them).
+    if (name == "cold_start_4") Check(SetProcessAffinityMask(GetCurrentProcess(), 0xF) != FALSE, "four threads");
+    std::wstring helper(MAX_PATH, L'\0');
+    helper.resize(GetModuleFileNameW(nullptr, helper.data(), MAX_PATH));
+    helper = helper.substr(0, helper.find_last_of(L"\\/") + 1) + L"renodx-tw-dlaa64";
+    helper_copy = helper + L"-cold" + std::to_wstring(GetTickCount64()) + L".exe";
+    Check(CopyFileW((helper + L".exe").c_str(), helper_copy.c_str(), TRUE) != FALSE, "the helper's copy");
+    for (const char* start : {"the first start", "the second start"}) {
+      menus.features = WARM_DLSS | WARM_RECONSTRUCTION | WARM_RAY_TRACING;
+      const auto started = Clock::now();
+      Check(menus.PresentUntil([&] {
+              return bridge.failed || (bridge.shared != nullptr && bridge.shared->ready == READY_WARMED && Lines(RAYS_MADE) == 1);
+            }, 1000000.0) && !bridge.failed, start);
+      std::printf("RESULT %.*s: %s: all made after %.1f s\n", static_cast<int>(name.size()), name.data(), start, MsSince(started) / 1000.0);
+      Shutdown();
+      CheckClosed();
+    }
+    Check(DeleteFileW(helper_copy.c_str()) != FALSE, "the copy removed");
+    return end();
+  }
   std::fprintf(stderr, "no case %.*s\n", static_cast<int>(name.size()), name.data());
   return 2;
 }
