@@ -1340,6 +1340,7 @@
 - [x] 12-22 02:4x: R-475: fix round done (cd00b8237): every finding of both reviews handled, the old code fails five rows and the new one passes, 13 planted faults caught; the long device-loss test hit its time limits on the loaded PC and is not passed whole yet; one fresh review runs; R-1942: replay self test passed on tonight's first joint build (1,175 lines the same); once more on the final build before any install Owner: coord.
 - [x] 12-22 02:4x: R-2041: step 4 reviewed: MERGE, no must-fix (every fog read of 5,534 shaders checked a second way, 0 exceptions; other games' 21,133 shaders byte-equal); being merged. The old cloth-coloured fog stays in Rome II, Thrones and Warhammer until their port Owner: coord.
 - [x] 12-22 02:4x: R-2536: fix round done (92f8b1222): barrier and counts as in RTXPT, NVIDIA's firefly filter on, all planted faults and 34 wrong judges caught, 37 s on the card. Votes cut the noise at one pick a ray 13 times (127 against 1,652). The filter's strength follows RTXPT's presets per DLSS mode. One short check runs; the comparison's rule gets stricter before any data. Test T0 stays failed (119 of 128) Owner: coord.
+- [x] 12-22 02:4x: R-1959: ATN 12-22 02:4x: own test and picture runs are always allowed; the picture's frames are being made. He asks whether 2016 is too old: a reader looks for newer methods without rays (2024 to 2026) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
