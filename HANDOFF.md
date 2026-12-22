@@ -1601,6 +1601,7 @@
 - [x] 12-22 22:3x: R-2538: reader one of the new maths: yes with changes: normals of sails, flags and leaves seen from behind are turned first, as NVIDIA does (0 to 1.3 % of the pixels were wrong); fix tested on the card; the second reader still runs. Owner: coord.
 - [x] 12-22 22:3x: R-2745: linear colour coded and tested (03e039544), one test limit was finer than 16-bit storage and is corrected; not merged alone: DLSS has to move before the tone mapper first (R-2803). Owner: coord.
 - [x] 12-22 22:3x: R-2538: both readers: yes with changes, fixes tested on the card: bend and pull are no longer run one after the other (NVIDIA never does; flat water at a low view was up to 5.4 degrees off), sails and leaves seen from behind keep their reflection, the test now catches three wrong functions it let pass. Owner: coord.
+- [x] 12-22 22:3x: R-2756: step T1 done (a7a8ac8bf): at most 0.0007 % off the exact formula, today's light bit for bit the same; two readers next. Before it becomes the default, R-2379 has to be in: behind a thin wall a torch's light would be 22 times today's.; R-2379: now needed before the real torch light becomes the default: 2 m from a torch behind a 5 cm wall the light is 67 instead of 3.0 today. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
