@@ -519,8 +519,8 @@ static int Parent(const wchar_t* self) {
       CHECK(Logged("could not be written") == 0);
     }
     // The same on a full processor (this process held to two of its threads, both busy) with 64 sleeping threads of idle
-    // priority, as the driver's: a stopped one is not scheduled for seconds there. They come last, while the dump's 5 s last,
-    // and the line names each thread left out.
+    // priority, as the driver's: a stopped one is not scheduled for seconds there at its own priority, so it is stopped at the
+    // highest one. Every thread is in the dump, and each has its own priority back.
     {
       const HANDLE wake = CreateEventW(nullptr, TRUE, FALSE, nullptr);
       std::atomic_int asleep = 0;
@@ -559,6 +559,7 @@ static int Parent(const wchar_t* self) {
         loss::LogStall(20000, true);
         dump_ms = GetTickCount64() - started;
       }
+      for (auto& thread : sleepers) CHECK(GetThreadPriority(thread.native_handle()) == THREAD_PRIORITY_IDLE);
       stop = true;
       for (auto& thread : busy) thread.join();
       SetEvent(wake);
@@ -567,8 +568,7 @@ static int Parent(const wchar_t* self) {
       CHECK(SetProcessAffinityMask(GetCurrentProcess(), process_mask) != FALSE);
       std::ranges::sort(took);
       std::printf("stall dump on a full processor beside 64 idle threads: %llu ms in the middle, %llu at most\n", took[1], took[2]);
-      // The 5 s and one thread begun within them (4 to 5 s each here; all 64: minutes).
-      CHECK(took[1] < 15000);
+      CHECK(took[1] < 10000);
       const std::unique_lock lock(log_mutex);
       size_t lines = 0;
       for (const std::string& text : log_lines) {
@@ -584,7 +584,7 @@ static int Parent(const wchar_t* self) {
           }
         }
         std::printf("left out of a dump on a full processor: %zu of the 64 idle threads\n", left_out);
-        CHECK(left_out < 64);
+        CHECK(left_out == 0);
         CHECK(text.find(std::format("; {} of ", left_out)) != std::string::npos);
       }
       CHECK(lines == dumps_before + took.size());

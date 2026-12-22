@@ -586,19 +586,10 @@ static void LogStall(uint64_t age_ms, bool dump) {
   };
   using QueryThread = LONG(NTAPI*)(HANDLE, int, void*, ULONG, ULONG*);
   const auto query_thread = reinterpret_cast<QueryThread>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationThread"));
-  // GetThreadContext returns once the stopped thread was scheduled: on a full processor one of idle priority (the driver
-  // has many) is not for seconds each. One of them may hold the lock the frame thread waits for, so they come last.
-  std::stable_partition(thread_ids.begin() + 1, thread_ids.end(), [](DWORD id) {
-    const HANDLE thread = OpenThread(THREAD_QUERY_INFORMATION, FALSE, id);
-    if (thread == nullptr) return true;
-    const bool idle = GetThreadPriority(thread) == THREAD_PRIORITY_IDLE;
-    CloseHandle(thread);
-    return !idle;
-  });
   const uint64_t dump_start = GetTickCount64();
   for (const DWORD id : thread_ids) {
     if (id != frame_thread && GetTickCount64() - dump_start > STALL_DUMP_MS) break;
-    const HANDLE other = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, id);
+    const HANDLE other = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION | THREAD_SET_INFORMATION, FALSE, id);
     if (other == nullptr) continue;
     StoppedThread stopped_thread = {.id = id};
     if (ThreadBasics basics = {}; query_thread != nullptr && query_thread(other, 0, &basics, sizeof(basics), nullptr) >= 0) {
@@ -607,9 +598,14 @@ static void LogStall(uint64_t age_ms, bool dump) {
     stopped_thread.context.ContextFlags = CONTEXT_FULL;
     SIZE_T copied = 0;
     bool known = false;
+    // GetThreadContext returns once the stopped thread was scheduled: on a full processor one of idle priority (the driver
+    // has many) is not for 4 to 5 s. So it stops at the highest priority; its own is back before it runs on.
+    const int priority = GetThreadPriority(other);
+    const bool raised = priority != THREAD_PRIORITY_ERROR_RETURN && SetThreadPriority(other, THREAD_PRIORITY_TIME_CRITICAL) != FALSE;
     if (SuspendThread(other) != static_cast<DWORD>(-1)) {
       // Until the resume: system calls only (the stopped thread may hold the heap's or the loader's lock).
       known = GetThreadContext(other, &stopped_thread.context) != FALSE;
+      if (raised) SetThreadPriority(other, priority);
       if (known && file_end - STACKS_START < STALL_DUMP_BYTES) {
 #if defined(_WIN64)
         stopped_thread.stack_start = stopped_thread.context.Rsp;
@@ -630,6 +626,8 @@ static void LogStall(uint64_t age_ms, bool dump) {
                           std::min<size_t>(end - stopped_thread.stack_start, one_stack.size()), &copied);
       }
       ResumeThread(other);
+    } else if (raised) {
+      SetThreadPriority(other, priority);
     }
     CloseHandle(other);
     if (!known) continue;
