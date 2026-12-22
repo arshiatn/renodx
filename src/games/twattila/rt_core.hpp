@@ -4908,14 +4908,20 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   // the DLSS render scale moves them without a new target). Taken before path_ambient_on's recompute below (the
   // warm-up's last frame: its readers kept the game's ambient).
   const bool replacing = PathsReplaceAmbientNow();
+  // The same for this frame's light draws: its trace made the first torches dark for them, their light comes with the
+  // bounce (Trace's lights_in_bounce; 3, their shadow alone, leaves them lit). [OURS, as the kept bounce itself: they are
+  // drawn already, only the last frame's bounce still has their light.]
+  const bool torches_dark = runtime.traced_frame == runtime.frame && runtime.lights_in_bounce == 1;
   const auto keep_last = [&] {
-    if (!traced_kept || !replacing || runtime.bounce_size != std::array{width, height} || runtime.bounce_scale != scale) {
+    if (!traced_kept || (!replacing && !torches_dark) || runtime.bounce_size != std::array{width, height} || runtime.bounce_scale != scale) {
       return false;
     }
     if (runtime.frame - runtime.bounced_frame <= PATHS_KEPT_FRAMES) {
       runtime.applied_bounce_frame = runtime.frame;
     }
-    runtime.plain_resolves = 0;  // its bounce brought the paths' sky: a keep needs `replacing`
+    if (replacing) {
+      runtime.plain_resolves = 0;  // its bounce brought the paths' sky
+    }
     return true;
   };
   if (!runtime.settings.light_bounce || runtime.traced_frame != runtime.frame || !bridge.ray_tracing || !bridge.rt_light.texture
