@@ -5,15 +5,19 @@
 // addon that never configures the output (its own target stays), a game that owns its output chain (presets as Auto,
 // the chain's target stays), the default HDR outputs (Auto HDR10, scRGB only where chosen: R-354, ATN 12-08) and Ryse's
 // configuration (HDR10 with its frame generation or Auto, scRGB where chosen without it).
+// Then Follow, the running chain's output (R-475), on a scripted Windows: each PASS line names its rows.
 // A fake ReShade.ini, the real settings code, restarts between steps. `control`: the first start with Windows HDR on leaves no "off" mark; its sequence must then fail.
 #include <windows.h>
 
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
+#include "../tw_device_loss/mock_reshade.hpp"
 #include "src/games/twattila/output_encoding.hpp"
 
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); return 1; } } while (false)
@@ -433,6 +437,688 @@ static int RyseConfig() {
   return 0;
 }
 
+// Follow: the game's running chain against a scripted Windows. The rows are R-475's table (T1).
+constexpr uint64_t FRAME_US = 8333;  // 120 fps
+static HMONITOR const FIRST_MONITOR = reinterpret_cast<HMONITOR>(static_cast<uintptr_t>(1));
+static HMONITOR const SECOND_MONITOR = reinterpret_cast<HMONITOR>(static_cast<uintptr_t>(2));
+
+constexpr auto HDR10_SPACE = reshade::api::color_space::hdr10_st2084;
+constexpr auto SCRGB_SPACE = reshade::api::color_space::extended_srgb_linear;
+constexpr auto SDR_SPACE = reshade::api::color_space::srgb_nonlinear;
+
+struct World {
+  uint64_t now_us = 0;
+  std::map<HMONITOR, bool> hdr = {{FIRST_MONITOR, true}, {SECOND_MONITOR, true}};
+  std::map<HMONITOR, float> peak = {{FIRST_MONITOR, 1000.f}, {SECOND_MONITOR, 600.f}};
+  HMONITOR monitor = FIRST_MONITOR;
+  bool minimised = false;
+  bool answers = true;              // the window's display is found
+  bool makes_factory = true;
+  bool factory_ever_current = true;
+  bool flips = false;               // each question answers the opposite of the one before
+  uint64_t displays = 1;            // counts the changes
+  std::optional<uint64_t> factory;  // the kept factory's
+  int questions = 0;
+  bool accepts = true;              // SetColorSpace1
+  bool lists = true;                // CheckColorSpaceSupport
+  std::vector<reshade::api::color_space> color_spaces;  // accepted, in order
+  int refused = 0;
+
+  void SetHdr(bool on) {
+    hdr[monitor] = on;
+    ++displays;
+  }
+};
+static World world;
+static float sdr_linear_output = 0.f;
+static float shown_peak = 0.f;
+
+static output::WindowsHdr Ask(HWND, Microsoft::WRL::ComPtr<IDXGIFactory1>*) {
+  ++world.questions;
+  world.factory.reset();
+  if (!world.makes_factory) return {.known = false, .on = false};
+  world.factory = world.displays;
+  if (!world.answers) return {.known = false, .on = false};
+  if (world.flips) {
+    world.hdr[world.monitor] = !world.hdr[world.monitor];
+  }
+  const bool on = world.hdr[world.monitor];
+  return {.known = true, .on = on, .on_elsewhere = !on && (world.hdr[FIRST_MONITOR] || world.hdr[SECOND_MONITOR]), .peak_nits = world.peak[world.monitor]};
+}
+
+struct ChainDevice : mock::Device {
+  std::map<uint64_t, uint64_t> data;  // by the GUID's first half
+  reshade::api::device_api api = reshade::api::device_api::d3d11;
+  static uint64_t Key(const uint8_t guid[16]) {
+    uint64_t key = 0;
+    std::memcpy(&key, guid, sizeof(key));
+    return key;
+  }
+  reshade::api::device_api get_api() const override { return api; }
+  void get_private_data(const uint8_t guid[16], uint64_t* value) const override {
+    const auto found = data.find(Key(guid));
+    *value = (found == data.end() ? 0 : found->second);
+  }
+  void set_private_data(const uint8_t guid[16], const uint64_t value) override { data[Key(guid)] = value; }
+  reshade::api::resource_desc get_resource_desc(reshade::api::resource buffer) const override {
+    return {3840, 2160, 1, 1, static_cast<reshade::api::format>(buffer.handle), 1, reshade::api::memory_heap::gpu_only, reshade::api::resource_usage::render_target};
+  }
+};
+
+struct Chain : mock::Swapchain {
+  ChainDevice chain_device;
+  void* window = nullptr;
+  reshade::api::color_space color_space = SDR_SPACE;  // its own: what SetColorSpace1 took
+  reshade::api::format format = reshade::api::format::unknown;
+  reshade::api::device* get_device() override { return &chain_device; }
+  void* get_hwnd() const override { return window; }
+  reshade::api::color_space get_color_space() const override { return color_space; }
+  reshade::api::resource get_back_buffer(uint32_t) override { return {static_cast<uint64_t>(format)}; }
+  bool check_color_space_support(reshade::api::color_space) const override { return world.lists; }
+};
+
+// A chain is destroyed: ReShade's event, then the mod's own list.
+static void Destroy(Chain* chain) {
+  output::OnDestroySwapchain(chain, false);
+  if (auto* mod_data = renodx::utils::data::Get<renodx::mods::swapchain::DeviceData>(&chain->chain_device); mod_data != nullptr) {
+    mod_data->upgraded_swapchains.erase(chain);
+  }
+}
+
+// A chain is made, in the add-on's order: the output decided (device_loss.hpp BeforeSwapchainMod: D3D11's), the mod's
+// upgrade, both init_swapchain events; the mod ignores a refused colour space.
+static void Make(Chain* chain, bool upgraded = true, reshade::api::format format = reshade::api::format::unknown) {
+  if (chain->chain_device.api == reshade::api::device_api::d3d11) {
+    output::Decide(HWND{});
+  }
+  chain->format = (format == reshade::api::format::unknown) ? renodx::mods::swapchain::target_format : format;
+  if (upgraded) {
+    renodx::mods::swapchain::upgraded_swapchain_desc = reshade::api::swapchain_desc{};
+  } else {
+    renodx::mods::swapchain::upgraded_swapchain_desc.reset();
+  }
+  output::OnInitSwapchain(chain);
+  chain->color_space = (chain->format == reshade::api::format::r16g16b16a16_float ? SCRGB_SPACE : SDR_SPACE);  // DXGI's
+  if (upgraded && world.accepts) {
+    chain->color_space = renodx::mods::swapchain::target_color_space;
+  }
+  renodx::mods::swapchain::DeviceData* mod_data = nullptr;
+  renodx::utils::data::CreateOrGet(&chain->chain_device, mod_data);
+  if (upgraded) {
+    mod_data->upgraded_swapchains[chain] = {};
+  }
+  renodx::mods::swapchain::upgraded_swapchain_desc.reset();
+}
+
+static void Present(Chain* chain, double seconds = 0.) {
+  const uint64_t end_us = world.now_us + static_cast<uint64_t>(seconds * 1e6);
+  do {
+    world.now_us += FRAME_US;
+    output::Follow(chain);
+  } while (world.now_us < end_us);
+}
+
+// A game start with Follow on.
+static void StartFollowing(int output_setting) {
+  world = {};
+  output::Uninstall();
+  output::answers_settled = false;
+  sdr_linear_output = 0.f;
+  shown_peak = 0.f;
+  Start(output_setting);
+  output::config.follow_display = true;
+  output::config.sdr_linear_output = &sdr_linear_output;
+  output::config.display_peak = [](float nits) { shown_peak = nits; };
+  output::follow_calls = {
+      .now_ms = [] { return world.now_us / 1000; },
+      .monitor = [](HWND) { return world.monitor; },
+      .minimised = [](HWND) { return world.minimised; },
+      .factory_current = [] { return world.factory == world.displays && world.factory_ever_current; },
+      .display_hdr = &Ask,
+      .change_color_space = [](reshade::api::swapchain* swapchain, reshade::api::color_space color_space) {
+        if (!world.accepts) {
+          ++world.refused;
+          return false;
+        }
+        world.color_spaces.push_back(color_space);
+        static_cast<Chain*>(swapchain)->color_space = color_space;
+        return true;
+      },
+  };
+}
+
+// The whole output at once: the shader's encoding, the chain's colour space (a resize's too), the linear flag, `decided`.
+static bool Shows(int encoding, reshade::api::color_space color_space, bool linear = false) {
+  const bool shown = shader_encoding == static_cast<float>(encoding) && renodx::mods::swapchain::target_color_space == color_space
+                     && (world.color_spaces.empty() || world.color_spaces.back() == color_space) && sdr_linear_output == (linear ? 1.f : 0.f)
+                     && output::decided == encoding;
+  if (!shown) {
+    std::printf("  output %g, colour space %d (last set %d), linear %g, decided %d\n", shader_encoding,
+                static_cast<int>(renodx::mods::swapchain::target_color_space),
+                world.color_spaces.empty() ? -1 : static_cast<int>(world.color_spaces.back()), sdr_linear_output, output::decided.value_or(-1));
+  }
+  return shown;
+}
+
+// 1, 2, 10: Windows HDR on, off and on again, on each chain and setting.
+static int FollowSwitch() {
+  for (const int setting : {output::AUTO, output::HDR10, output::SCRGB, output::SDR}) {
+    Fresh();
+    StartFollowing(setting);
+    Chain chain;
+    Make(&chain);
+    const bool float_chain = setting == output::SCRGB;
+    const int hdr = (setting == output::SDR) ? output::SDR : (float_chain ? output::SCRGB : output::HDR10);
+    const auto hdr_space = (setting == output::SDR) ? SDR_SPACE : (float_chain ? SCRGB_SPACE : HDR10_SPACE);
+    CHECK(chain.format == (float_chain ? reshade::api::format::r16g16b16a16_float : reshade::api::format::r10g10b10a2_unorm));
+    const auto kept_format = renodx::mods::swapchain::target_format;
+    Present(&chain, 2.);
+    CHECK(Shows(hdr, hdr_space) && world.questions == 3 && !output::following.pending && shown_peak == 1000.f);
+    CHECK(world.color_spaces.empty());
+    for (int round = 0; round < 2; ++round) {
+      world.SetHdr(false);
+      Present(&chain);  // the present that sees the change
+      CHECK(Shows(output::SDR, float_chain ? SCRGB_SPACE : SDR_SPACE, float_chain));
+      Present(&chain, 2.);
+      CHECK(!output::following.pending);
+      world.peak[FIRST_MONITOR] = 1500.f + static_cast<float>(round);
+      world.SetHdr(true);
+      Present(&chain);
+      CHECK(Shows(hdr, hdr_space));
+      Present(&chain, 2.);
+      CHECK(!output::following.pending && shown_peak == 1500.f + static_cast<float>(round));
+    }
+    CHECK(renodx::mods::swapchain::target_format == kept_format);
+    CHECK(world.color_spaces.size() == ((setting == output::SDR || float_chain) ? 0u : 4u));
+    CHECK(sdr_applied == 0 && recommended_applied == 0);
+
+    // 2: Windows HDR goes between the chain's Decide and its first present.
+    Destroy(&chain);
+    Chain second;
+    Make(&second);
+    world.SetHdr(false);
+    Present(&second);
+    CHECK(Shows(output::SDR, float_chain ? SCRGB_SPACE : SDR_SPACE, float_chain));
+    // The old chain is not followed any more.
+    world.SetHdr(true);
+    const int questions = world.questions;
+    Present(&chain, 2.);
+    CHECK(world.questions == questions && shader_encoding == static_cast<float>(output::SDR));
+    // A resize keeps the output and the flag.
+    world.SetHdr(false);
+    Present(&second, 2.);
+    output::OnDestroySwapchain(&second, true);
+    output::OnInitSwapchain(&second);
+    CHECK(Shows(output::SDR, float_chain ? SCRGB_SPACE : SDR_SPACE, float_chain));
+
+    // 10: the next chain is made for SDR (no display has HDR on), 10-bit: no linear flag from the float one.
+    Destroy(&second);
+    world.hdr[SECOND_MONITOR] = false;
+    Chain third;
+    Make(&third);
+    CHECK(third.format == reshade::api::format::r10g10b10a2_unorm);
+    CHECK(sdr_linear_output == 0.f && shader_encoding == static_cast<float>(output::SDR));
+    world.color_spaces.clear();
+    Present(&third, 2.);
+    CHECK(Shows(output::SDR, SDR_SPACE));
+    // 12: the window's last chain still lived, so the next is the game's own 8-bit one: no linear flag there either.
+    if (float_chain) {
+      Destroy(&third);
+      world.SetHdr(true);
+      Chain float_again;
+      Make(&float_again);
+      Present(&float_again, 2.);
+      world.SetHdr(false);
+      Present(&float_again, 2.);
+      CHECK(Shows(output::SDR, SCRGB_SPACE, true));
+      Destroy(&float_again);
+      Chain fallback;
+      Make(&fallback, false, reshade::api::format::r8g8b8a8_unorm);
+      Present(&fallback, 2.);
+      CHECK(shader_encoding == static_cast<float>(output::SDR) && sdr_linear_output == 0.f);
+      Destroy(&fallback);
+      Make(&third);
+      Present(&third, 2.);
+    }
+    // A chosen scRGB made without Windows HDR: HDR10 on that chain when it comes (Microsoft's rule by the format).
+    world.SetHdr(true);
+    Present(&third);
+    CHECK(Shows(setting == output::SDR ? output::SDR : output::HDR10, setting == output::SDR ? SDR_SPACE : HDR10_SPACE));
+  }
+  std::printf("PASS follow: Windows HDR on / off / on, a change before the first present, a resize, the next chain\n");
+  return 0;
+}
+
+// 3: HDR off on the window's display and on for another: a new chain keeps a chosen HDR output, the shown one does not.
+// Then the window goes to the display with HDR.
+static int FollowDisplays() {
+  for (const int setting : {output::HDR10, output::SCRGB}) {
+    Fresh();
+    StartFollowing(setting);
+    world.hdr[FIRST_MONITOR] = false;
+    Chain chain;
+    Make(&chain);
+    CHECK(shader_encoding == static_cast<float>(setting));
+    Present(&chain);
+    const bool float_chain = setting == output::SCRGB;
+    CHECK(Shows(output::SDR, float_chain ? SCRGB_SPACE : SDR_SPACE, float_chain));
+    Present(&chain, 2.);
+    CHECK(!output::following.pending && shown_peak == 0.f);
+    world.monitor = SECOND_MONITOR;
+    Present(&chain);
+    CHECK(Shows(setting, float_chain ? SCRGB_SPACE : HDR10_SPACE));
+    Present(&chain, 2.);
+    CHECK(!output::following.pending && shown_peak == 600.f);
+  }
+  std::printf("PASS follow: another display's HDR counts for a new chain only, and the window's move\n");
+  return 0;
+}
+
+// 4: no answer. The first chain: SDR for Auto, HDR for a chosen HDR output; a running one: nothing changes.
+static int FollowNoAnswer() {
+  for (const int setting : {output::AUTO, output::HDR10, output::SCRGB, output::SDR}) {
+    Fresh();
+    StartFollowing(setting);
+    world.answers = false;
+    Chain first;
+    Make(&first);
+    const bool sdr = setting == output::AUTO || setting == output::SDR;
+    CHECK(shader_encoding == static_cast<float>(sdr ? output::SDR : setting) && State().empty() && sdr_applied == 0);
+    for (const bool from_hdr : {true, false}) {
+      Fresh();
+      StartFollowing(setting);
+      world.hdr[FIRST_MONITOR] = from_hdr;
+      world.hdr[SECOND_MONITOR] = false;
+      Chain chain;
+      Make(&chain);
+      Present(&chain, 2.);
+      const auto kept_ini = ini;
+      const auto kept_encoding = shader_encoding;
+      const auto kept_decided = output::decided;
+      const auto kept_space = renodx::mods::swapchain::target_color_space;
+      world.answers = false;
+      world.SetHdr(!from_hdr);
+      Present(&chain, 3.);
+      CHECK(shader_encoding == kept_encoding && output::decided == kept_decided && renodx::mods::swapchain::target_color_space == kept_space);
+      CHECK(ini == kept_ini && output::following.pending);
+    }
+  }
+  std::printf("PASS follow: no answer changes nothing\n");
+  return 0;
+}
+
+// 5: the colour space refused. By SetColorSpace1, whatever the check lists; by the check alone only without Windows HDR.
+static int FollowRefused() {
+  for (const bool lists : {true, false}) {
+    for (const bool to_hdr : {true, false}) {
+      Fresh();
+      StartFollowing(output::AUTO);
+      world.hdr[FIRST_MONITOR] = !to_hdr;
+      world.hdr[SECOND_MONITOR] = false;
+      Chain chain;
+      Make(&chain);
+      Present(&chain, 2.);
+      CHECK(!output::following.pending);
+      const auto kept_ini = ini;
+      last_log.clear();
+      world.accepts = false;
+      world.lists = lists;
+      world.SetHdr(to_hdr);
+      Present(&chain, 3.);
+      CHECK(Shows(to_hdr ? output::SDR : output::HDR10, to_hdr ? SDR_SPACE : HDR10_SPACE));
+      CHECK(ini == kept_ini && output::following.pending);
+      CHECK((world.refused != 0) == (lists || to_hdr));
+      const size_t line = last_log.find("refused for the running swap chain");
+      CHECK(line != std::string::npos && last_log.find("refused for the running swap chain", line + 1) == std::string::npos);
+      CHECK(last_log.find(lists ? "color space listed: yes" : "color space listed: no") != std::string::npos);
+      // Accepted later: with Windows HDR on, although the check still does not list it.
+      world.accepts = true;
+      world.lists = lists || to_hdr ? lists : true;
+      Present(&chain, 2.);
+      CHECK(Shows(to_hdr ? output::HDR10 : output::SDR, to_hdr ? HDR10_SPACE : SDR_SPACE) && !output::following.pending);
+    }
+  }
+  std::printf("PASS follow: a refused colour space changes nothing, is asked again and logged once\n");
+  return 0;
+}
+
+// 13: the colour space refused when the chain was made, which the mod does not hear of: SDR's picture until the chain takes
+// it. A chosen HDR10 made on the display without HDR and shown on the other, and Auto during the switch itself.
+static int FollowRefusedAtStart() {
+  for (const int setting : {output::HDR10, output::AUTO}) {
+    for (const bool refused_again : {false, true}) {
+      Fresh();
+      StartFollowing(setting);
+      world.hdr[FIRST_MONITOR] = (setting == output::AUTO);
+      world.accepts = false;
+      Chain chain;
+      Make(&chain);
+      CHECK(shader_encoding == static_cast<float>(output::HDR10) && chain.color_space == SDR_SPACE);
+      world.monitor = (setting == output::AUTO) ? FIRST_MONITOR : SECOND_MONITOR;
+      if (refused_again) {
+        Present(&chain, 2.);
+        CHECK(Shows(output::SDR, SDR_SPACE) && output::following.pending && world.refused != 0);
+      }
+      world.accepts = true;
+      Present(&chain, refused_again ? 1. : 0.);
+      CHECK(Shows(output::HDR10, HDR10_SPACE) && chain.color_space == HDR10_SPACE && world.color_spaces.size() == 1);
+      Present(&chain, 2.);
+      CHECK(!output::following.pending);
+    }
+  }
+  std::printf("PASS follow: a colour space refused at the chain's start is set as soon as it is taken\n");
+  return 0;
+}
+
+// 14: another chain in the process: its output never stays on the game's, which stays the followed one.
+static int FollowBesideOthers() {
+  // Made between the game's chain and its first present, another API's and another window's.
+  for (const auto api : {reshade::api::device_api::d3d12, reshade::api::device_api::d3d11}) {
+    Fresh();
+    StartFollowing(output::AUTO);
+    Chain game;
+    Make(&game);
+    Chain other;
+    other.chain_device.api = api;
+    Make(&other);
+    Present(&game, 2.);
+    CHECK(output::followed_chain == &game);
+    Present(&other, 2.);
+    CHECK(output::followed_chain == &game);
+    world.SetHdr(false);
+    Present(&game);
+    CHECK(Shows(output::SDR, SDR_SPACE) && game.color_space == SDR_SPACE);
+  }
+
+  // Started without Windows HDR, scRGB chosen, HDR came: HDR10 on 10 bits. The other's Decide says scRGB on a float chain.
+  Fresh();
+  StartFollowing(output::SCRGB);
+  world.hdr = {{FIRST_MONITOR, false}, {SECOND_MONITOR, false}};
+  Chain ten_bit;
+  Make(&ten_bit);
+  Present(&ten_bit, 2.);
+  world.SetHdr(true);
+  Present(&ten_bit, 2.);
+  CHECK(Shows(output::HDR10, HDR10_SPACE));
+  Chain other;
+  Make(&other);
+  Present(&ten_bit);
+  CHECK(Shows(output::HDR10, HDR10_SPACE) && ten_bit.color_space == HDR10_SPACE);
+  CHECK(renodx::mods::swapchain::target_format == reshade::api::format::r10g10b10a2_unorm);  // the next resize's
+
+  // HDR10 chosen, SDR shown on the display without HDR beside one with it: the other's Decide keeps HDR10.
+  Fresh();
+  StartFollowing(output::HDR10);
+  world.hdr[FIRST_MONITOR] = false;
+  Chain beside;
+  Make(&beside);
+  Present(&beside, 2.);
+  CHECK(Shows(output::SDR, SDR_SPACE));
+  Chain tool;
+  Make(&tool);
+  Present(&beside);
+  CHECK(Shows(output::SDR, SDR_SPACE) && beside.color_space == SDR_SPACE);
+  // The same without an answer: the output the chain had.
+  Present(&beside, 2.);
+  Destroy(&tool);
+  world.answers = false;
+  Make(&tool);
+  CHECK(shader_encoding == static_cast<float>(output::HDR10));
+  Present(&beside);
+  CHECK(Shows(output::SDR, SDR_SPACE));
+
+  // The game's float chain shows SDR as linear light: another upgraded chain does not take the flag.
+  Fresh();
+  StartFollowing(output::SCRGB);
+  world.hdr[SECOND_MONITOR] = false;
+  Chain float_chain;
+  Make(&float_chain);
+  Present(&float_chain, 2.);
+  world.SetHdr(false);
+  Present(&float_chain, 2.);
+  CHECK(Shows(output::SDR, SCRGB_SPACE, true));
+  Chain second;
+  Make(&second);
+  Present(&second, 2.);
+  Present(&float_chain);
+  CHECK(Shows(output::SDR, SCRGB_SPACE, true) && output::followed_chain == &float_chain);
+  // The game presents between the other chain's Decide and its init_swapchain.
+  output::Decide(HWND{});
+  Present(&float_chain);
+  renodx::mods::swapchain::upgraded_swapchain_desc = reshade::api::swapchain_desc{};
+  output::OnInitSwapchain(&second);
+  renodx::mods::swapchain::upgraded_swapchain_desc.reset();
+  CHECK(Shows(output::SDR, SCRGB_SPACE, true));
+
+  // The followed chain goes: the next is followed from its first present, at the old address too.
+  Destroy(&second);
+  Destroy(&float_chain);
+  CHECK(output::followed_chain == nullptr);
+  Make(&float_chain);
+  Present(&float_chain, 2.);
+  CHECK(output::followed_chain == &float_chain && Shows(output::SDR, SDR_SPACE));
+  world.SetHdr(true);
+  Present(&float_chain);
+  CHECK(Shows(output::HDR10, HDR10_SPACE));
+  std::printf("PASS follow: another chain in the process keeps nothing of the game's output, nor its place\n");
+  return 0;
+}
+
+// 15: the real question (DXGI only, no device): a new factory only where the kept one is not current, and a new chain's
+// question leaves it alone: Decide can run on another thread than the present.
+static int FollowFactory() {
+  Fresh();
+  StartFollowing(output::AUTO);
+  output::follow_calls.display_hdr = output::FollowCalls{}.display_hdr;
+  Chain chain;
+  Make(&chain);
+  CHECK(output::display_factory == nullptr);
+  Present(&chain, 0.1);
+  const Microsoft::WRL::ComPtr<IDXGIFactory1> kept = output::display_factory;  // held: another cannot get its address
+  CHECK(kept != nullptr && output::FollowCalls{}.factory_current());
+  world.monitor = SECOND_MONITOR;
+  Present(&chain, 2.);
+  CHECK(output::display_factory == kept);
+  output::Decide(HWND{});
+  CHECK(output::display_factory == kept);
+  std::printf("PASS follow: the kept factory stays while it is current, and is the presenting thread's only\n");
+  return 0;
+}
+
+// 6: other chains: not the mod's, 8-bit, D3D12. Then the game's own is still followed beside one of them.
+static int FollowOtherChains() {
+  Fresh();
+  StartFollowing(output::AUTO);
+  Chain game;
+  const int before = world.questions;
+  Chain not_upgraded;
+  Make(&not_upgraded, false);
+  Chain eight_bit;
+  Make(&eight_bit, true, reshade::api::format::r8g8b8a8_unorm);
+  Chain other_api;
+  other_api.chain_device.api = reshade::api::device_api::d3d12;
+  Make(&other_api);
+  const int made = world.questions;
+  CHECK(made == before + 2);  // Decide's own, for D3D11
+  world.SetHdr(false);
+  for (Chain* chain : {&not_upgraded, &eight_bit, &other_api}) {
+    Present(chain, 2.);
+    CHECK(world.questions == made && shader_encoding == static_cast<float>(output::HDR10) && world.color_spaces.empty());
+    CHECK(output::followed_chain == nullptr);
+  }
+  world.SetHdr(true);
+  Make(&game);
+  Present(&game, 2.);
+  world.SetHdr(false);
+  Present(&game);
+  CHECK(Shows(output::SDR, SDR_SPACE));
+  // The game's chain goes and one that is not the mod's comes to its address: not followed.
+  Present(&game, 2.);
+  Destroy(&game);
+  world.SetHdr(true);
+  const int questions = world.questions;
+  Present(&game, 2.);
+  CHECK(world.questions == questions && shader_encoding == static_cast<float>(output::SDR));
+  std::printf("PASS follow: other chains are left alone\n");
+  return 0;
+}
+
+// 7: the limit on questions; a change starts the quick ones again, time without a window on screen does not count.
+static int FollowQuestions() {
+  for (const bool makes_factory : {true, false}) {
+    Fresh();
+    StartFollowing(output::AUTO);
+    Chain chain;
+    Make(&chain);
+    world.factory_ever_current = false;
+    world.makes_factory = makes_factory;
+    world.questions = 0;
+    Present(&chain, 60.);
+    std::printf("  %s: %d questions in 60 s\n", makes_factory ? "a factory never current" : "no factory", world.questions);
+    CHECK(world.questions <= 26 && world.questions >= 20 && output::following.pending);
+  }
+
+  // A television off for a minute: no answer, its factory current. When it wakes, at once and quickly again.
+  Fresh();
+  StartFollowing(output::AUTO);
+  Chain chain;
+  Make(&chain);
+  Present(&chain, 2.);
+  world.answers = false;
+  world.SetHdr(false);
+  Present(&chain, 60.);
+  world.answers = true;
+  ++world.displays;
+  world.questions = 0;
+  Present(&chain, 0.6);
+  CHECK(world.questions >= 1 && Shows(output::SDR, SDR_SPACE));
+  Present(&chain, 2.);
+  CHECK(!output::following.pending);
+
+  // Another monitor after a slow minute starts them again too.
+  world.factory_ever_current = false;
+  world.monitor = SECOND_MONITOR;
+  Present(&chain, 60.);
+  world.monitor = FIRST_MONITOR;
+  world.questions = 0;
+  Present(&chain, 5.);
+  CHECK(world.questions >= 9 && world.questions <= 11);
+
+  // Minimised for a minute while pending, with presents and without: the quick questions go on after it.
+  for (const bool presents : {true, false}) {
+    Fresh();
+    StartFollowing(output::AUTO);
+    Chain hidden;
+    Make(&hidden);
+    world.answers = false;
+    Present(&hidden, 2.);
+    world.minimised = true;
+    world.questions = 0;
+    if (presents) {
+      Present(&hidden, 60.);
+    } else {
+      world.now_us += 60'000'000;
+    }
+    CHECK(world.questions == 0);
+    world.minimised = false;
+    Present(&hidden, 5.);
+    CHECK(world.questions >= 9 && world.questions <= 11);
+  }
+
+  // A change at every present is not a question at every present.
+  Fresh();
+  StartFollowing(output::AUTO);
+  Chain busy;
+  Make(&busy);
+  world.questions = 0;
+  for (int frame = 0; frame < 1200; ++frame) {
+    ++world.displays;
+    Present(&busy);
+  }
+  CHECK(world.questions <= 21);
+  std::printf("PASS follow: the limit on questions\n");
+  return 0;
+}
+
+// 8: the presets: the first settled answer decides the first start; a flickering display saves nothing until it settles.
+static int FollowPresets() {
+  Fresh();
+  StartFollowing(output::AUTO);
+  world.hdr[FIRST_MONITOR] = false;
+  world.hdr[SECOND_MONITOR] = false;
+  Chain chain;
+  Make(&chain);
+  CHECK(output::first_start && sdr_applied == 0);
+  Present(&chain);
+  CHECK(sdr_applied == 0);
+  Present(&chain, 2.);
+  CHECK(sdr_applied == 1 && State().starts_with("sdr ") && !output::following.pending);
+
+  world.flips = true;
+  ++world.displays;
+  auto kept_ini = ini;
+  Present(&chain, 3.);
+  CHECK(ini == kept_ini && sdr_applied == 1 && recommended_applied == 0);
+  world.flips = false;
+  world.hdr[FIRST_MONITOR] = true;
+  Present(&chain, 2.);
+  CHECK(sdr_applied == 1 && recommended_applied == 1 && State().starts_with("hdr ") && Shows(output::HDR10, HDR10_SPACE));
+  world.SetHdr(false);
+  Present(&chain, 2.);
+  CHECK(sdr_applied == 2 && recommended_applied == 1);
+
+  // A first start with Windows HDR on: never a preset, a later change neither.
+  Fresh();
+  StartFollowing(output::AUTO);
+  Chain second;
+  Make(&second);
+  Present(&second, 2.);
+  CHECK(State() == "off");
+  world.SetHdr(false);
+  Present(&second, 2.);
+  CHECK(sdr_applied == 0 && recommended_applied == 0 && Shows(output::SDR, SDR_SPACE));
+  std::printf("PASS follow: the presets switch once, after the answers settled\n");
+  return 0;
+}
+
+// 9: minimised while Windows HDR goes.
+static int FollowMinimised() {
+  Fresh();
+  StartFollowing(output::AUTO);
+  Chain chain;
+  Make(&chain);
+  Present(&chain, 2.);
+  const int questions = world.questions;
+  world.minimised = true;
+  world.SetHdr(false);
+  Present(&chain, 5.);
+  CHECK(world.questions == questions && world.color_spaces.empty() && Shows(output::HDR10, HDR10_SPACE));
+  world.minimised = false;
+  Present(&chain, 5.);
+  CHECK(world.color_spaces.size() == 1 && Shows(output::SDR, SDR_SPACE));
+  std::printf("PASS follow: nothing while minimised, one change after\n");
+  return 0;
+}
+
+// 11: without the flag (every other game) nothing is asked, set or kept.
+static int FollowOff() {
+  Fresh();
+  StartFollowing(output::AUTO);
+  output::config.follow_display = false;
+  Chain chain;
+  output::Decide(HDR_ON);
+  output::OnInitSwapchain(&chain);
+  world.SetHdr(false);
+  Present(&chain, 2.);
+  output::Follow(nullptr);  // tw_fault_watch's presents have no chain
+  CHECK(world.questions == 0 && world.color_spaces.empty() && shader_encoding == static_cast<float>(output::HDR10));
+  CHECK(output::followed_chain == nullptr);
+  output::Uninstall();
+  output::follow_calls = {};
+  std::printf("PASS follow off: nothing\n");
+  return 0;
+}
+
 int main(int argc, char** argv) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash keeps every line printed before it (R-670)
   control = (argc > 1 && std::strcmp(argv[1], "control") == 0);
@@ -444,6 +1130,12 @@ int main(int argc, char** argv) {
   }
   if (SdrFirstStart() != 0 || HdrFirstStart() != 0 || PlayerChanged() != 0 || OtherStarts() != 0 || FirstStartKeys() != 0
       || NotConfigured() != 0 || GameOwnedOutput() != 0 || DefaultHdr() != 0 || RyseConfig() != 0) {
+    return 1;
+  }
+  const int follow_failures = FollowSwitch() + FollowDisplays() + FollowNoAnswer() + FollowRefused() + FollowRefusedAtStart() + FollowOtherChains() + FollowBesideOthers() + FollowFactory() + FollowQuestions()
+                              + FollowPresets() + FollowMinimised() + FollowOff();
+  if (follow_failures != 0) {
+    std::printf("%d Follow rows failed\n", follow_failures);
     return 1;
   }
   std::printf("ALL PASS\n");
