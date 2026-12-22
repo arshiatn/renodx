@@ -343,7 +343,8 @@ int main(int argc, char** argv) {
   const std::array<uint32_t, 4> first_record = {FIRST_RECORD, 77, 78, 79};
   const auto record_constants = MakeBuffer(first_record.data(), sizeof(first_record), D3D11_BIND_CONSTANT_BUFFER);
 
-  // Textures: the bones' rows near the identity; what a pixel shader samples: noise, its alpha mostly high (the game's alpha test).
+  // Textures: the bones' rows near the identity; what a pixel shader samples: noise, its alpha mostly above 0.9: the game's alpha test
+  // (discard below its limit), and the 23 pixel shaders that write a coverage mask cover whole((alpha + 0.1) x samples) samples: none of 1 below 0.9.
   const auto make_texture = [](UINT texture_width, UINT height, UINT layers, DXGI_FORMAT format, UINT texel, const void* data, bool array) {
     const D3D11_TEXTURE2D_DESC desc = {.Width = texture_width, .Height = height, .MipLevels = 1, .ArraySize = layers, .Format = format, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_IMMUTABLE, .BindFlags = D3D11_BIND_SHADER_RESOURCE};
     const std::vector<D3D11_SUBRESOURCE_DATA> start(layers, {.pSysMem = data, .SysMemPitch = texture_width * texel});
@@ -364,7 +365,7 @@ int main(int argc, char** argv) {
   const std::vector<uint32_t> ids(4096, 7);
   const auto id_view = make_texture(4096, 1, 1, DXGI_FORMAT_R32_UINT, 4, ids.data(), false);
   std::vector<uint32_t> noise(size_t{64} * 64);
-  for (uint32_t& texel : noise) texel = (random() & 0x00FFFFFFu) | ((random() % 8 == 0 ? 20u : 200u + random() % 56) << 24);
+  for (uint32_t& texel : noise) texel = (random() & 0x00FFFFFFu) | ((random() % 8 == 0 ? 20u : 236u + random() % 20) << 24);
   const auto noise_view = make_texture(64, 64, 1, DXGI_FORMAT_R8G8B8A8_UNORM, 4, noise.data(), false);
   const auto noise_layers = make_texture(64, 64, 4, DXGI_FORMAT_R8G8B8A8_UNORM, 4, noise.data(), true);
   ComPtr<ID3D11SamplerState> sampler;
@@ -497,6 +498,9 @@ int main(int argc, char** argv) {
     }
     context->OMSetRenderTargets(0, nullptr, nullptr);
     context->GSSetShader(nullptr, nullptr, 0);
+    // One picture a submission: with several in one, whole 16 x 16 tiles of a later picture's targets kept the clear's zeros under a finished
+    // draw (12-22, RTX 5090: 1 in 6 of the third pictures; none with this).
+    context->Flush();
   };
   const auto judge = [&](const Picture& picture, size_t mesh, const Row& row) {
     const std::array<uint32_t, 4> values = {static_cast<uint32_t>(rows.size()), FIRST_RECORD, static_cast<uint32_t>(row.kind), meshes[mesh].index_count / 3};
@@ -726,6 +730,7 @@ int main(int argc, char** argv) {
   }
 
   // The controls, on the pair of each vertex shader that reads the most registers.
+  std::set<UINT64> planted_messages;  // the debug layer's at "a part that is read trimmed": it must see that fault, and no draw but these may have one
   if (wants("controls")) {
     std::vector<size_t> richest(shaders.vertex.size(), SIZE_MAX);
     const auto read_of = [&](size_t index) { return shaders.patterns[shaders.pairs[index].pattern].size(); };
@@ -769,7 +774,9 @@ int main(int argc, char** argv) {
       control("CONTROL a part handed on through another instruction", clamped, pixels.by_primitive.Get(), NumberKind::TRIANGLE);
       dxbc::PartMasks less = *dxbc::ReadParts(shaders.pixel[pixel].code);
       less[2] = 0;  // the texture coordinates
+      const UINT64 before = (debug ? messages->GetNumStoredMessages() : 0);
       control("CONTROL a part that is read trimmed", dxbc::TrimOutputs(shaders.vertex[job.vertex].code, less), pixels.game.Get(), NumberKind::NONE);
+      for (UINT64 index = before; debug && index < messages->GetNumStoredMessages(); ++index) planted_messages.insert(index);
     }
     // The triangle number + 1 behind the last geometry shader alone, one draw behind each of the 44: the pixel shader adds it.
     std::set<size_t> seen;
@@ -893,15 +900,21 @@ int main(int argc, char** argv) {
   }
   if (debug) {
     std::map<std::string, size_t> said;
+    size_t planted = 0;
     for (UINT64 index = 0; index < messages->GetNumStoredMessages(); ++index) {
       SIZE_T size = 0;
       messages->GetMessage(index, nullptr, &size);
       std::vector<uint8_t> bytes(size);
       auto* message = reinterpret_cast<D3D11_MESSAGE*>(bytes.data());
       if (FAILED(messages->GetMessage(index, message, &size)) || message->Severity > D3D11_MESSAGE_SEVERITY_WARNING) continue;
+      if (message->ID == D3D11_MESSAGE_ID_DEVICE_SHADER_LINKAGE_NEVERWRITTEN_ALWAYSREADS && planted_messages.contains(index)) {
+        ++planted;
+        continue;
+      }
       ++said[std::string(message->pDescription, std::min<size_t>(message->DescriptionByteLength, 300))];
     }
-    std::printf("debug layer: %zu different errors and warnings\n", said.size());
+    if (wants("controls")) say(planted == shaders.vertex.size(), "must be seen by the debug layer in every draw: CONTROL a part that is read trimmed: a linkage error in " + std::to_string(planted) + " of " + std::to_string(shaders.vertex.size()));
+    say(said.empty(), "debug layer, every other draw: " + std::to_string(said.size()) + " different errors and warnings");
     for (const auto& [text, times] : said) std::printf("  %zu x %s\n", times, text.c_str());
   }
   std::printf("%s\n", failures == 0 ? "PASS every row" : "FAIL");
