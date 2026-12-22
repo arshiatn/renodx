@@ -17318,7 +17318,6 @@ class RtScene12 {
     // In parts of 256 MB or more, each on a thread of its own (one stream read ~1.2 GB/s): the bytes each got, and why it
     // stopped before its end.
     constexpr uint64_t PART_BYTES = uint64_t{256} << 20;
-    constexpr uint64_t READ_BYTES = uint64_t{64} << 20;
     const auto read_parts = [&](std::vector<uint8_t>* to) {
       const uint64_t parts = std::max<uint64_t>(to->size() / PART_BYTES, 1);
       std::vector<std::future<std::pair<uint64_t, DWORD>>> reads;
@@ -17333,6 +17332,7 @@ class RtScene12 {
             failure = GetLastError();
             return result;
           }
+          constexpr uint64_t READ_BYTES = uint64_t{64} << 20;
           while (got < bytes && failure == ERROR_SUCCESS) {
             const uint64_t offset = begin + got;
             OVERLAPPED place = {.Offset = static_cast<DWORD>(offset), .OffsetHigh = static_cast<DWORD>(offset >> 32)};
