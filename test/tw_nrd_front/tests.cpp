@@ -660,7 +660,8 @@ int main(int argc, char** argv) {
         std::vector<std::array<float, 4>> light(WIDTH * HEIGHT);
         CHECK(done.ran && copy(resolved_texture.Get(), light.data(), 16, false));
         // The window of light_bounce_apply.hlsli: the texels within 1.5 each way, by distance and depth, those on the pixel's
-        // plane alone while there are any.
+        // plane alone while there are any (asked only where one of the window's four corners is off it, as there: a normal
+        // tilted along the grid keeps its corners and loses the texels between them).
         const auto off_plane = [&](const std::array<float, 4>& there, const std::array<float, 4>& here, const Vec3& normal) {
           const Vec3 to = {there[0] - here[0], there[1] - here[1], there[2] - here[2]};
           return std::abs(Dot(to, normal)) > 0.35f * std::sqrt(Dot(to, to));
@@ -680,8 +681,17 @@ int main(int argc, char** argv) {
               const float at_y = (static_cast<float>(y) - static_cast<float>(scale / 2)) / static_cast<float>(scale);
               std::array<float, 7> sum = {};
               float weight = 0.f;
+              bool corners_on = true;
+              for (const float side_y : {std::ceil(at_y - 1.5f), std::floor(at_y + 1.5f)}) {
+                for (const float side_x : {std::ceil(at_x - 1.5f), std::floor(at_x + 1.5f)}) {
+                  const auto v = static_cast<size_t>(std::clamp(static_cast<int>(side_y), 0, static_cast<int>(HEIGHT / scale) - 1));
+                  const auto u = static_cast<size_t>(std::clamp(static_cast<int>(side_x), 0, static_cast<int>(WIDTH / scale) - 1));
+                  corners_on = corners_on && !off_plane(positions[(((v * scale) + (scale / 2)) * WIDTH) + (u * scale) + (scale / 2)], here, normal);
+                }
+              }
               for (const bool plane : {true, false}) {
                 if (weight > 0.f) break;
+                if (plane && corners_on) continue;
                 for (int v = (scale == 1) ? static_cast<int>(y) : static_cast<int>(std::ceil(at_y - 1.5f)); v <= ((scale == 1) ? static_cast<int>(y) : static_cast<int>(std::floor(at_y + 1.5f))); ++v) {
                   for (int u = (scale == 1) ? static_cast<int>(x) : static_cast<int>(std::ceil(at_x - 1.5f)); u <= ((scale == 1) ? static_cast<int>(x) : static_cast<int>(std::floor(at_x + 1.5f))); ++u) {
                     if (u < 0 || v < 0 || u >= static_cast<int>(WIDTH / scale) || v >= static_cast<int>(HEIGHT / scale)) continue;

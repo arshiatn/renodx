@@ -8027,6 +8027,9 @@ class RtScene12 {
         }
         nrd_light_ran = nrd_light_ran && ran;
       }
+      if (!reflections && (requested & dlaa_bridge::RT_PATH_NRD) != 0 && (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_BOUNCE_SH) != 0) {
+        NoteNrd(dlaa_bridge::RT_NRD_OFF_BOUNCE_SH, nrd_light_ran && bounce_sh);
+      }
 #endif
       if ((requested & dlaa_bridge::RT_PATH_NRD) != 0) {
         NoteNrd(reflections ? dlaa_bridge::RT_NRD_OFF_REFLECTIONS : dlaa_bridge::RT_NRD_OFF_BOUNCE, nrd_light_ran);
