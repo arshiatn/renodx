@@ -17,6 +17,7 @@
 // row instead.
 
 #include <windows.h>
+#include <winternl.h>
 
 #include <algorithm>
 #include <array>
@@ -1515,6 +1516,9 @@ struct BenchScene {
   std::vector<const uint8_t*> pointers;
   std::vector<uint8_t> ring;
   uint32_t part_count = 0;
+  DWORD drawing_thread = 0;
+  std::atomic<uint64_t> drawing_cpus = 0;  // the logical CPUs the drawing thread was seen on, and the other threads
+  std::atomic<uint64_t> worker_cpus = 0;
 };
 BenchScene bench;
 
@@ -1567,6 +1571,8 @@ struct FrameTimes {
 FrameTimes BenchFrame(Workers* workers, Arm arm, uint32_t threads, double tick_ms) {
   FrameTimes times;
   const std::function<void(uint32_t)> touch = [&](uint32_t piece) {
+    std::atomic<uint64_t>& seen = (GetCurrentThreadId() == bench.drawing_thread ? bench.drawing_cpus : bench.worker_cpus);
+    seen.fetch_or(uint64_t{1} << GetCurrentProcessorNumber(), std::memory_order_relaxed);
     const size_t bytes = bench.parts.size() / 64;
     for (size_t place = bytes * piece / threads * 64; place < bytes * (piece + 1) / threads * 64; place += 64) {
       auto* word = reinterpret_cast<volatile uint32_t*>(bench.parts.data() + place);
@@ -1706,28 +1712,65 @@ int Bench(Workers* workers, const wchar_t* draws_path, uint32_t starts) {
   Put(part_list.data(), 0x4, bench.part_count);
   Put(part_list.data(), 0x8, bench.pointers.data() + LIST_PADDING);
 
-  // The threads with the largest level 3 cache.
+  // The threads as the game's with the mod: the game has the CPUs with the largest level 3 cache (the player's CPU set
+  // rule), then Keep Battle Core Free and Keep Render Core Free, both on by default, take a whole core each out of them
+  // (battle_core.hpp PickCores and OnStepStart's two writes): the drawing thread alone on the render core, the workers on
+  // the rest, the battle core empty. Measured on a 7950X3D: the game's loop takes 1.33 ms while the core's second CPU
+  // sleeps and 1.95 ms as soon as anything is awake on it, a spinning worker of ours too.
+  std::array<SYSTEM_CPU_SET_INFORMATION, battle_core::MAX_CPUS> cpu_sets = {};
+  ULONG cpu_set_bytes = 0;
   std::vector<uint8_t> buffer(1 << 16);
   auto buffer_bytes = static_cast<DWORD>(buffer.size());
-  DWORD_PTR best_mask = 0;
-  DWORD best_size = 0;
-  if (GetLogicalProcessorInformationEx(RelationCache, reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buffer.data()),
-                                       &buffer_bytes)) {
-    for (size_t place = 0; place < buffer_bytes;) {
-      const auto* info = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buffer.data() + place);
-      if (info->Cache.Level == 3 && info->Cache.CacheSize > best_size) {
-        best_size = info->Cache.CacheSize;
-        best_mask = info->Cache.GroupMask.Mask;
-      }
-      place += info->Size;
+  if (GetSystemCpuSetInformation(cpu_sets.data(), sizeof(cpu_sets), &cpu_set_bytes, GetCurrentProcess(), 0) == FALSE
+      || GetLogicalProcessorInformationEx(
+             RelationCache, reinterpret_cast<SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buffer.data()), &buffer_bytes) == FALSE) {
+    std::printf("FAIL: this machine's CPUs could not be read (error %lu)\n", GetLastError());
+    return 1;
+  }
+  std::vector<battle_core::L3Cache> caches;
+  for (size_t place = 0; place < buffer_bytes;) {
+    const auto* info = reinterpret_cast<const SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX*>(buffer.data() + place);
+    if (info->Cache.Level == 3) {
+      caches.push_back({.logical_cpus = info->Cache.GroupMask.Mask, .bytes = info->Cache.CacheSize});
+    }
+    place += info->Size;
+  }
+  const battle_core::L3Cache largest = *std::ranges::max_element(caches, {}, &battle_core::L3Cache::bytes);
+  const std::span machine = std::span(cpu_sets).first(cpu_set_bytes / sizeof(SYSTEM_CPU_SET_INFORMATION));
+  std::vector<ULONG> allowed;
+  for (const SYSTEM_CPU_SET_INFORMATION& entry : machine) {
+    if (((largest.logical_cpus >> entry.CpuSet.LogicalProcessorIndex) & 1) != 0) {
+      allowed.push_back(entry.CpuSet.Id);
     }
   }
-  SetProcessAffinityMask(GetCurrentProcess(), best_mask);
+  const battle_core::Picks picks = battle_core::PickCores(machine, allowed, caches, CORE_BATTLE | CORE_RENDER);
+  if (picks.battle.state != CORE_ACTIVE || picks.render.state != CORE_ACTIVE
+      || SetThreadSelectedCpuSets(GetCurrentThread(), picks.render.ids.data(), static_cast<ULONG>(picks.render.ids.size())) == FALSE
+      || SetProcessDefaultCpuSets(GetCurrentProcess(), picks.keep.ids.data(), picks.keep.count) == FALSE) {
+    std::printf("FAIL: the threads could not be placed as the game's (battle core %u, render core %u, error %lu)\n",
+                picks.battle.state, picks.render.state, GetLastError());
+    return 1;
+  }
+  const uint64_t render_core = (uint64_t{1} << picks.render.logical[0]) | (uint64_t{1} << picks.render.logical[1]);
+  bench.drawing_thread = GetCurrentThreadId();
+  // {the time the render core's two CPUs were in use, by anybody; the time that went by}, 100 ns.
+  const auto query = reinterpret_cast<decltype(&NtQuerySystemInformation)>(
+      GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQuerySystemInformation"));
+  const auto render_core_times = [&]() -> std::array<int64_t, 2> {
+    std::array<SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION, battle_core::MAX_CPUS> cpus = {};
+    query(SystemProcessorPerformanceInformation, cpus.data(), sizeof(cpus), nullptr);
+    std::array<int64_t, 2> times = {};
+    for (const uint8_t cpu : picks.render.logical) {
+      times[1] = cpus[cpu].KernelTime.QuadPart + cpus[cpu].UserTime.QuadPart;  // the kernel's holds the idle time
+      times[0] += times[1] - cpus[cpu].IdleTime.QuadPart;
+    }
+    return times;
+  };
   LARGE_INTEGER frequency = {};
   QueryPerformanceFrequency(&frequency);
   const double tick_ms = 1000.0 / static_cast<double>(frequency.QuadPart);
-  std::printf("  bench: %zu draws, %u parts, thread mask %#llx, level 3 cache %lu MB, %u starts of %u frames\n", draws.size(),
-              bench.part_count, static_cast<unsigned long long>(best_mask), best_size >> 20, starts, BENCH_FRAMES);
+  std::printf("  bench: %zu draws, %u parts, render core %#llx, level 3 cache %lu MB, %u starts of %u frames\n", draws.size(),
+              bench.part_count, render_core, largest.bytes >> 20, starts, BENCH_FRAMES);
   for (const bool worst : {false, true}) {
     if (worst) {
       // Every part a head: neighbours in the list never share their page.
@@ -1740,6 +1783,9 @@ int Bench(Workers* workers, const wchar_t* draws_path, uint32_t starts) {
       std::array<std::vector<double>, ARM_COUNT> writes;
       std::array<std::vector<double>, ARM_COUNT> worker_sums;
       const uint64_t played_before = state.played;
+      uint64_t drawing_cpus = 0;
+      uint64_t worker_cpus = 0;
+      double second_cpu_percent = 0;
       for (uint32_t start = 0; start < starts; ++start) {
         std::array<uint32_t, ARM_COUNT> order = {0, 1, 2, 3, 4};
         for (uint32_t place = ARM_COUNT - 1; place > 0; --place) {
@@ -1752,16 +1798,26 @@ int Bench(Workers* workers, const wchar_t* draws_path, uint32_t starts) {
           std::vector<double> loop;
           std::vector<double> write;
           std::vector<double> sum;
+          const std::array<int64_t, 2> times_before = render_core_times();
           for (uint32_t frame = 0; frame < BENCH_FRAMES; ++frame) {
             const FrameTimes times = BenchFrame(workers, static_cast<Arm>(arm), threads, tick_ms);
-            if (frame < BENCH_WARM_UP) continue;
+            if (frame < BENCH_WARM_UP) {
+              bench.drawing_cpus.store(0);
+              bench.worker_cpus.store(0);
+              continue;
+            }
             loop.push_back(times.loop);
             write.push_back(times.write);
             sum.push_back(times.workers);
           }
+          const std::array<int64_t, 2> times_after = render_core_times();
+          second_cpu_percent = std::max(second_cpu_percent, (100.0 * static_cast<double>(times_after[0] - times_before[0])
+                                                             / static_cast<double>(times_after[1] - times_before[1])) - 100.0);
           loops[arm].push_back(Median(loop));
           writes[arm].push_back(Median(write));
           worker_sums[arm].push_back(Median(sum));
+          drawing_cpus |= bench.drawing_cpus.load();
+          worker_cpus |= bench.worker_cpus.load();
         }
       }
       std::printf("  %s, %u threads (%llu chunks played)\n", (worst ? "every part a head" : "the traced list"), threads,
@@ -1772,6 +1828,13 @@ int Bench(Workers* workers, const wchar_t* draws_path, uint32_t starts) {
         const double loop = Median(loops[arm]);
         std::printf("    %-28s %6.3f (%.3f..%.3f)                  %6.2f     %6.3f          %6.3f\n", ARM_WORDS[arm], loop, low, high,
                     loop * 1e6 / bench.part_count, Median(writes[arm]), Median(worker_sums[arm]));
+      }
+      // CPU sets are a strong wish, no order: a run in which Windows moved a thread across says so and is none.
+      std::printf("    placed: the drawing thread on %#llx, the workers on %#llx; its core's second CPU in use at most %.0f %% of a start\n",
+                  drawing_cpus, worker_cpus, second_cpu_percent);
+      if ((drawing_cpus & ~render_core) != 0 || (worker_cpus & render_core) != 0) {
+        std::printf("FAIL: the drawing thread's core was not its own\n");
+        return 1;
       }
     }
   }
