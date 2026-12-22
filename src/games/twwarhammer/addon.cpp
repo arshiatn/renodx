@@ -318,10 +318,11 @@ constexpr std::array<uint32_t, 18> ATLAS_SAMPLED_SUN_SHADERS = {
     0xD0F4F425, 0xB1AFBCF1, 0xCAD9815A, 0x27AF3D62, 0xA359A234, 0x7BC58986, 0x8A72EA4D, 0x0EADBE7E, 0x110884BF};
 constexpr UINT ATLAS_SLOT = 1;
 // Skip the Shadow Maps (Experimental, off; under the rays' sun shadows): rt_scene's Ray-Traced Shadows Only skips the
-// atlas's casters. Its other readers in ATN's traces (tools/tw/wh1/atlas_readers_wh1.txt: battle and campaign water,
-// forward-lit units and props, particles, all gather4_c through their comparison sampler) take the rays' shadow instead
-// (screen_space_shadows::PatchForwardShadows with declare_position: 0BF2DB7F / BCB9B1D6 / 7865CDC9 leave SV_Position's xy
-// undeclared; rt_scene::InstallShadowReaders).
+// atlas's casters. Its other readers that light the scene, the waters in each of their four shadow builds, take the rays' shadow
+// instead at their shadow's end (screen_space_shadows::PatchForwardShadows with end_site; rt_scene::InstallShadowReaders, the
+// main view alone). Left with the emptied map (lit): the forward-lit units and props (0BF2DB7F, BCB9B1D6, 7865CDC9: in every
+// trace the user interface's pictures, 133 to 253 pixels high) and the lit particles (122F218C, drawn at half size), whose
+// pixels are not the rays'.
 float rays_skip_cascades_row = 0.f;
 // Light Through All Banners (Experimental, off; Warhammer III's row): the units' banners are rigidtextureblend meshes
 // (DBCC30FD, and E7F0D71A with 2 bones: ATN's battles draw 20 a frame), the same shaders as other unit parts, so only with
@@ -499,7 +500,11 @@ constexpr std::array<twattila::screen_space_shadows::ThinShader, 4> THIN_SHADERS
     {.hash = 0xDBCC30FD, .row = &rays_banner_light_row},
     {.hash = 0xE7F0D71A, .row = &rays_banner_light_row},
 }};
-constexpr std::array<uint32_t, 7> SHADOW_READER_SHADERS = {0x44B4A2F0, 0x0BF2DB7F, 0xBCB9B1D6, 0x7865CDC9, 0x122F218C, 0x1A3FE75F, 0x0FDF70BF};
+constexpr std::array<uint32_t, 12> SHADOW_READER_SHADERS = {
+    0x44B4A2F0, 0x5C9DF968, 0x0A239262, 0x58755B07,  // waterplane battle
+    0x1A3FE75F, 0x7E0790C6, 0x94FF8BC4, 0xFA8ED5D5,  // waterplane campaign_high
+    0x0FDF70BF, 0x39362879, 0x235DDA71, 0x391EA7FA,  // waterplane campaign_lake
+};
 // One occlusion a reflection (shaders/ssr00): the AO the sun draws read (twwarhammer2/sun_ambient.hpp) at the resolve's t45 /
 // s5, under Ray-Traced Specular Occlusion or the rays' reflections (test/tw_warhammer_shaders part 30).
 constexpr UINT SUN_AMBIENT_SLOT = 45;
@@ -1699,7 +1704,7 @@ void OnInitDevice(reshade::api::device*) {
 // DLAA / DLSS object motion (twattila/anti_aliasing.hpp, as Attila's): the game's shaders whose things move on
 // their own and their motion versions (tools\tw\attila_motion\port_motion.py, GPU-checked by test_motion.py).
 using twattila::anti_aliasing::MotionKind;
-constexpr std::array<twattila::anti_aliasing::MotionShader, 36> MOTION_SHADERS = {{
+constexpr std::array<twattila::anti_aliasing::MotionShader, 37> MOTION_SHADERS = {{
     {.hash = 0x0EA8B7F1, .motion_shader = __motion_unit_weighted_0ea8, .kind = MotionKind::UNIT},
     {.hash = 0x1857BB54, .motion_shader = __motion_ocean_shallow_ocean2_1857, .kind = MotionKind::HISTORY, .history_textures = 0b101},
     {.hash = 0x1A7891F6, .motion_shader = __motion_tree_campaignvegetation_1a78},
@@ -1733,6 +1738,7 @@ constexpr std::array<twattila::anti_aliasing::MotionShader, 36> MOTION_SHADERS =
     {.hash = 0xDA2B125C, .motion_shader = __motion_unit_weightedwithburn_da2b, .kind = MotionKind::UNIT},
     {.hash = 0xDBCC30FD, .motion_shader = __motion_rigid_rigidtextureblend_dbcc, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidtextureblend_dbcc},
     {.hash = 0xE4B46D0E, .motion_shader = __motion_sail_sail_e4b4, .kind = MotionKind::DEFORMED, .record_shader = __motion_capture_sail_sail_e4b4},
+    {.hash = 0xE7F0D71A, .motion_shader = __motion_unit_banner_e7f0, .kind = MotionKind::UNIT},  // the units' floating banners
     {.hash = 0xEDAC68AD, .motion_shader = __motion_leaf_leaf_v3_edac},
     {.hash = 0xF336AA76, .motion_shader = __motion_leaf_leaf_v3_f336},
     {.hash = 0xF6DBA4F4, .motion_shader = __motion_rigid_rigidambientmapfiremesh_f6db, .kind = MotionKind::RIGID, .record_shader = __motion_record_rigid_rigidambientmapfiremesh_f6db},
@@ -1891,15 +1897,17 @@ constexpr std::array<twattila::view_share::RegionRead, 33> RENDER_SCALE_READS = 
 // The 31 sun light shaders. Their diffuse ambient is the spherical harmonics (t_world_spherical_harmonics, if on
 // lighting_VS_PS c11.z: on in every battle and campaign frame of ATN's 2026-11-14 traces) or the ambient cube; the
 // ambient patch sits after both (AMBIENT_AFTER_HARMONICS_Z) and rt_sun reads the harmonics (sky_harmonics_slot, the RDEFs).
+// `shadowless`: the builds without a sun shadow (the game's Shadows Off, its low sun and their MSAA ones): the rays' and Bend's
+// shadow on their sun colour, once on every read, the skins' too, as their shadowed twins take the game's (B8F4B964's last mad).
 using twattila::light_bounce::AMBIENT_AFTER_HARMONICS_Z;
 constexpr std::array<twattila::light_bounce::SunDraw, 31> LIGHT_BOUNCE_DRAWS = {{
     {.shader_hash = 0x230F2241, .standard = true, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 5, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},
     {.shader_hash = 0x27AF3D62, .standard = true, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 5, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},
-    {.shader_hash = 0x2B3F8DC8, .standard = true, .gbuffer_slot = 4, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 2},
+    {.shader_hash = 0x2B3F8DC8, .standard = true, .gbuffer_slot = 4, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 2, .shadowless = true},
     {.shader_hash = 0xC601C862, .standard = true, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 5, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},
     {.shader_hash = 0xCF0C5118, .standard = true, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 5, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},
-    {.shader_hash = 0x9547FB5E, .standard = true, .gbuffer_slot = 3, .camera_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 1},
-    {.shader_hash = 0x1CE77E85, .gbuffer_slot = 4, .camera_slot = 2, .lighting_slot = 3, .ao_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 2},
+    {.shader_hash = 0x9547FB5E, .standard = true, .gbuffer_slot = 3, .camera_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 1, .shadowless = true},
+    {.shader_hash = 0x1CE77E85, .gbuffer_slot = 4, .camera_slot = 2, .lighting_slot = 3, .ao_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 2, .shadowless = true},
     {.shader_hash = 0x4324BBE8, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},
     {.shader_hash = 0xA14D4C74, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},
     {.shader_hash = 0xA359A234, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},
@@ -1910,17 +1918,17 @@ constexpr std::array<twattila::light_bounce::SunDraw, 31> LIGHT_BOUNCE_DRAWS = {
     {.shader_hash = 0x7BC58986, .standard = true, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 5, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // slm_edges
     {.shader_hash = 0x8A72EA4D, .standard = true, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 5, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // slm_interior
     {.shader_hash = 0xA8D2616A, .standard = true, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 5, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // slm_edges
-    {.shader_hash = 0xC65915B6, .standard = true, .gbuffer_slot = 4, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 2},  // slm_interior
+    {.shader_hash = 0xC65915B6, .standard = true, .gbuffer_slot = 4, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 2, .shadowless = true},  // slm_interior
     {.shader_hash = 0xD0F4F425, .standard = true, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 5, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // slm_interior
     {.shader_hash = 0xD56D16EA, .standard = true, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 5, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // slm_edges
     {.shader_hash = 0xD9DDB44A, .standard = true, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 5, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // slm_interior
-    {.shader_hash = 0xDA9B8767, .standard = true, .gbuffer_slot = 4, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 2},  // slm_edges
-    {.shader_hash = 0x0C2B2229, .gbuffer_slot = 4, .camera_slot = 2, .lighting_slot = 3, .ao_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 2},  // skinlm_interior
+    {.shader_hash = 0xDA9B8767, .standard = true, .gbuffer_slot = 4, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 2, .shadowless = true},  // slm_edges
+    {.shader_hash = 0x0C2B2229, .gbuffer_slot = 4, .camera_slot = 2, .lighting_slot = 3, .ao_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 2, .shadowless = true},  // skinlm_interior
     {.shader_hash = 0x0EADBE7E, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // skinlm_interior
     {.shader_hash = 0x110884BF, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // skinlm_edges
     {.shader_hash = 0x34FEF0FF, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // skinlm_interior
     {.shader_hash = 0x7BA77953, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // skinlm_edges
-    {.shader_hash = 0x8647AA2A, .gbuffer_slot = 4, .camera_slot = 2, .lighting_slot = 3, .ao_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 2},  // skinlm_edges
+    {.shader_hash = 0x8647AA2A, .gbuffer_slot = 4, .camera_slot = 2, .lighting_slot = 3, .ao_slot = 1, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 2, .shadowless = true},  // skinlm_edges
     {.shader_hash = 0x9AA0E558, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // skinlm_interior
     {.shader_hash = 0xA1AF2AEC, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // skinlm_edges
     {.shader_hash = 0xB1AFBCF1, .gbuffer_slot = 5, .camera_slot = 2, .lighting_slot = 4, .ao_slot = 2, .ambient_final_sites = AMBIENT_AFTER_HARMONICS_Z, .sky_harmonics_slot = 3},  // skinlm_edges
@@ -2574,14 +2582,13 @@ void ConfigureAddon() {
   twattila::feature_settings::SetTints({}, engine_sections);
 
   // Graphics 1 of 2's layout (as Warhammer II's and Pharaoh's), ATN's RT/PT preset as the defaults of what the methods leave,
-  // then Settings Mode's pages. Rays
-  // Replace and Skip the Shadow Maps, Far Tree Shadows, Shadow Casters Out of View and Light Through Foliage Experimental,
-  // off (the *_tested flags).
+  // then Settings Mode's pages. Skip the
+  // Shadow Maps, Shadow Casters Out of View and Light Through Foliage Experimental, off (the *_tested flags).
   // The paths' sky from the game's ambient (the spherical harmonics or the cube, rt_sun) and Path-Traced AO in the AO methods
   // (Experimental), as Warhammer II's: ATN's 2026-11-14 traces show g_hdr_on and g_use_spherical_harmonics on.
   twattila::graphics_page::SetRaysPresetDefaults(&settings);
   // Fog Shadows and the torches' light in it start off (Experimental: no game run has shown them here), Smoke Shadows too
-  // (Experimental and left out of RT/PT: smoke_shadows_tested), Specular Occlusion, Sprite Soldier and Far Tree Shadows, Water
+  // (Experimental and left out of RT/PT: smoke_shadows_tested), Specular Occlusion, Water
   // Caustics and Ray-Traced Water Reflections too (Experimental); RT/PT turns them on, as Attila's (rays_preset_as_attila).
   // Before Apply: No RT/PT and Reset read these defaults as the page is built.
   for (auto* setting : settings) {
@@ -2623,15 +2630,15 @@ void ConfigureAddon() {
                                              .water_caustics_tested = false,
                                              .rays_preset_as_attila = true,
                                              .lights_own_row = true});
-  // Skip the Shadow Maps here: the water and the forward-lit units take the rays' shadow (SHADOW_READER_SHADERS).
+  // Skip the Shadow Maps here: the waters take the rays' shadow (SHADOW_READER_SHADERS).
   for (auto* setting : settings) {
     if (setting->key == "RayTracedUntracedCasters") {
       setting->default_value = 1.f;
       setting->label = "Rarer Objects in the Rays";
     }
     if (setting->key == "RayTracedSkipCascades") {
-      setting->tooltip = "Nothing is drawn into the game's shadow maps. Faster with many units and buildings. Water and the\n"
-                         "other forward-lit surfaces take the rays' shadow too.";
+      setting->tooltip = "Nothing is drawn into the game's shadow maps. Faster with many units and buildings.\n"
+                         "Water takes the rays' shadow too.";
     }
   }
   twattila::feature_settings::AssignPages(&settings, &current_settings_mode, engine_sections, twattila::graphics_page::Sections());
@@ -2734,8 +2741,8 @@ bool AttachAddon() {
   twattila::screen_space_shadows::Install(LIGHT_BOUNCE_DRAWS);
   // Skip the Shadow Maps: the atlas's casters skipped (Ray-Traced Shadows Only); its forward readers patched as they are
   // created to take the rays' occlusion at t49, bound at their draws only then (test/tw_warhammer_shaders part 8).
-  twattila::screen_space_shadows::PatchForwardShadows(SHADOW_READER_SHADERS, true);
-  twattila::rt_scene::InstallShadowReaders(SHADOW_READER_SHADERS);
+  twattila::screen_space_shadows::PatchForwardShadows(SHADOW_READER_SHADERS, true, true);
+  twattila::rt_scene::InstallShadowReaders(SHADOW_READER_SHADERS, true);
   twattila::rt_scene::InstallShadowsOnly();
   twattila::rt_scene::InstallCutOutMasks(CUT_OUT_MASKS);
   // Light Through Foliage: the G-buffer's channel 3 alpha byte, bit 128 (Warhammer III's: the leaves' 744FDFF0 writes 128,
