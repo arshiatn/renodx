@@ -5,12 +5,12 @@
 # tree with S2 writes its rows with S2's parameter off (W0's "S2 off" bar: those are the tree before S2's), so a new
 # Patch caller is goldened after the merge; the Thrones control still holds S2 on against them.
 # -Out: the build folder (test programs only in the maintainer's excluded folders).
-# -Warp: S2's site check (CPU) and its WARP bars (W1-W4, W2b) on Attila's readers instead of W0 (no GPU lock: WARP);
+# -Draw: S2's site check (CPU) and its drawn bars (W1-W4, W2b, W3P, W8, W8T) on Attila's readers instead of W0, on the
+# card (many small draws in one process under a shared ticket of the GPU queue; never on WARP: 35 to 38 minutes there);
 # -SiteRows: site_rows.tsv (the G1 code lane's gen_forward_census.py: each reader's bytes, site and loaded set, both
-# sets); -All: every reader on WARP; -Rows <hash>,<hash>: those rows alone on WARP (a look at a row).
-# -Step build: the compile alone (under the build queue); -Step run: the test alone, compiled before (WARP under the GPU
-# lock); all (the default): both.
-param([string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [string]$Golden = '', [switch]$Warp, [switch]$All,
+# sets); -All: every reader drawn; -Rows <hash>,<hash>: those rows alone (a look at a row).
+# -Step build: the compile alone (under the build queue); -Step run: the test alone, compiled before; all (the default): both.
+param([string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [string]$Golden = '', [switch]$Draw, [switch]$All,
       [string]$SiteRows = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\g1_code\site_rows.tsv'),
       [string]$Out = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_forward_shadows'),
       [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Rows = '')
@@ -61,9 +61,19 @@ if ($Step -ne 'run') {
 }
 if ($Step -eq 'build') { return }
 if (-not (Test-Path -LiteralPath (Join-Path $Out 'forward_shadows.exe'))) { throw "-Step run: no forward_shadows.exe in $Out (-Step build first)" }
-if ($Warp) {
-  if (-not $endSite) { throw '-Warp: this tree has no S2' }
-  & (Join-Path $Out 'forward_shadows.exe') $sourceRoot $Dumps $SiteRows warp $(if ($Rows -ne '') { "rows:$Rows" } elseif ($All) { 'all' } else { 'design' })
+if ($Draw) {
+  if (-not $endSite) { throw '-Draw: this tree has no S2' }
+  Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_forward_shadows draws' -Kind shared -NeedVramGb 1 -NeedRamGb 1 -SettleS 0
+  try {
+    $started = Get-Date
+    & (Join-Path $Out 'forward_shadows.exe') $sourceRoot $Dumps $SiteRows draw $(if ($Rows -ne '') { "rows:$Rows" } elseif ($All) { 'all' } else { 'design' })
+    $code = $LASTEXITCODE
+    Write-Host "drawn in $([Math]::Round(((Get-Date) - $started).TotalSeconds, 1)) s"
+  } finally {
+    Exit-GpuLock -Record $record
+  }
+  $global:LASTEXITCODE = $code
 } else {
   & (Join-Path $Out 'forward_shadows.exe') $sourceRoot $Dumps (Join-Path $testRoot 'golden.tsv') $(if ($Golden -ne '') { 'golden' } else { 'check' })
 }

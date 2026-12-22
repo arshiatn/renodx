@@ -13,8 +13,10 @@
 // even radiance over this even chance.
 // [NV: RTXPT Rtxpt\Shaders\PathTracer\Lighting\PolymorphicLight.hlsli:107 SphereLight::CalcSample; a radius of 0: :278
 // PointLight::CalcSample, the centre.]
-// ours: from inside the sphere the centre: RTXPT gives no light there, the game lights such a surface.
-float3 LightPoint(float3 origin, float3 center, float radius, float2 random) {
+// `chance`: the point's, over the solid angle (RTXPT's SolidAnglePdf; 1 for the centre, as there).
+// [OURS: from inside the sphere the centre: RTXPT gives no light there, the game lights such a surface.]
+float3 LightPoint(float3 origin, float3 center, float radius, float2 random, out float chance) {
+  chance = 1.f;
   const float3 to_center = center - origin;
   const float distance_squared = dot(to_center, to_center);
   const float radius_squared = radius * radius;
@@ -22,6 +24,8 @@ float3 LightPoint(float3 origin, float3 center, float radius, float2 random) {
   const float center_distance = sqrt(distance_squared);
   const float3 axis = to_center / center_distance;
   const float edge_cosine = sqrt(1.f - radius_squared / distance_squared);
+  // 1 - edge_cosine without the loss of its last digits for a small or far torch.
+  chance = (1.f + edge_cosine) * distance_squared / (6.28318531f * radius_squared);
   const float cosine = lerp(edge_cosine, 1.f, random.y);
   const float sine_squared = max(1.f - cosine * cosine, 0.f);
   // DiskPoint's point of the unit disk at that angle is the direction's part across the axis.

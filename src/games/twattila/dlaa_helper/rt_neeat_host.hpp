@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <initializer_list>
@@ -58,7 +59,8 @@ static_assert(NO_MATCHING_LIGHT == NEEAT_INVALID_LIGHT_INDEX);
 
 // The torches looked at for a ray and the rays a surface, by the DLSS mode (dlaa_bridge.h RENDER_SIZES_*' order: DLAA,
 // Quality, Balanced, Performance, Ultra Performance) [NV: SampleUI.cpp:54-83, its presets for the same modes; its plain
-// default, SampleUI.h:208-209, is Balanced's].
+// default, SampleUI.h:208-209, is Balanced's]. Compiled in: each pair here is a build of every shader that picks
+// (rt_neeat.hlsli).
 struct NeeatPickCounts {
   uint32_t candidates;
   uint32_t rays;
@@ -67,6 +69,10 @@ inline constexpr std::array<NeeatPickCounts, 5> NEEAT_PICKS = {{{3, 2}, {3, 2}, 
 
 // RTXPT's settings, all of them its defaults with a slider or a checkbox, none a limit.
 struct NeeatSettings {
+  // The firefly filter's strength, on as RTXPT ships it in real time; 0 (the test arm): off. It takes light away: a sample
+  // brighter than NeeatFrame::firefly_threshold is cut down to it [NV: SampleUI.h:272-273; its presets have 1.0 at DLAA, 0.2,
+  // 0.1, 0.05, 0.01 at Ultra Performance, SampleUI.cpp:54-83].
+  float firefly_filter = 0.10f;
   float vote_share = 0.75f;            // of the votes in the list of all torches; at most 0.95 [NV: SampleUI.h:212, LBC:1091]
   bool clean_votes = true;             // the two passes against single stray votes [NV: LightsBaker.h:318]
   float brighter_boost = 12.f;         // a new or brighter torch [NV: LightsBaker.h:312-313]
@@ -142,6 +148,7 @@ struct NeeatFrame {
   nvidia::NEEAT::ControlData control;
   std::vector<NeeatStep> early;
   std::vector<NeeatStep> late;
+  float firefly_threshold = 0.f;  // the pickers' constant (rt_neeat.hlsli b0, space2)
 };
 
 struct NeeatView {
@@ -152,11 +159,15 @@ struct NeeatView {
   std::array<float, 3> camera;
   std::array<std::array<float, 4>, 4> view_projection;  // the camera's registers: clip = (dot(position, [0]), ...)
   bool reversed_depth;                                  // 1 at the near plane
+  // The light that the picture shows as middle grey: 0.18 / the exposure the tone mapper multiplies the scene by [NV: RTXPT
+  // ToneMappingPasses.cpp:459 GetPreExposedGray]; Attila's: 0.18 x (white - black) of its two points (exposure.cs_5_0.hlsl).
+  float middle_grey;
 };
 
 // A torch's record in NVIDIA's list, a point light [NV: PolymorphicLight.hlsli:267-328 PointLight, :845-895 its colour's
 // packing: 8 bits a channel of the brightest, that one as a 16-bit logarithm]. NEE-AT reads its place and its power alone;
 // the light itself is the game's.
+// A torch with a size too: RTXPT makes a sphere light of it, whose power, all that is read, is the same (:88-260).
 // [OURS: the flux. RTXPT's point light gives flux / distance^2 for ever; the game's torch ends at its reach. So the flux
 // with which RTXPT's light, over the ball of that reach, gives as much in all as the game's: colour x reach^2 x 1/30 (the
 // smooth fall-off's integral of (1 - x)^2 x^2) or 1/12 (the linear one's of (1 - x) x^2), x pi, which the game's diffuse
@@ -193,6 +204,8 @@ class NeeatState {
   // [OURS: no sky in the list yet (RTXPT keeps it there): the sky has its own sampler until step N3. That is NVIDIA's host
   // with NEEAT_ENABLE_ENVMAP_PROCESSING 0: no sky lights, none of the EnvLights passes.]
   NeeatFrame Begin(const NeeatView& view, const NeeatSettings& settings) {
+    // The torches alone, never LISTED_LIGHTS: room counted as black torches makes every torch's part of the list coarser.
+    assert(view.lights <= MAX_LISTED_TORCHES);
     NeeatFrame frame = {};
     if (view.lights == 0) {
       // All zero: the pick sees an empty list [NV: LBC:1049-1062, its form for a bake it skips].
@@ -261,15 +274,17 @@ class NeeatState {
     constants.EnvMapParams.ColorMultiplier = {1.f, 1.f, 1.f};
     SetFrustum(view, &constants);
     last_control_ = control;
+    frame.firefly_threshold = settings.firefly_filter * view.middle_grey * (1000.f / std::sqrt(0.18f));  // [NV: Sample.cpp:2202-2208]
 
-    // The early part. The first group reads last frame's data only, so the upload waits for it [NV: LBC:1228-1297].
+    // The early part. The first group waits for the last trace's picks, whose votes it reads; the upload waits for that group
+    // [NV: LBC:1227-1297].
     const std::array<uint32_t, 3> clean_groups = {groups(view.width, LLB_PREPROCESS_BLOCK_SIZE_INNER), groups(view.height, LLB_PREPROCESS_BLOCK_SIZE_INNER), 1};
     const std::array<uint32_t, 3> vote_groups = {vote_groups_x, vote_groups_y, 1};
     const std::array<uint32_t, 3> light_groups = {groups(view.lights, LLB_NUM_COMPUTE_THREADS), 1, 1};
     const bool clean = voted && settings.clean_votes;
-    if (clean) frame.early.push_back({"ProcessFeedbackHistoryPreFilterA", clean_groups, false});
+    if (clean) frame.early.push_back({"ProcessFeedbackHistoryPreFilterA", clean_groups, true});
     // One more than the torches: the last counts the pixels without a vote.
-    frame.early.push_back({"ResetLightProxyCounters", {groups(view.lights + 1, LLB_NUM_COMPUTE_THREADS), 1, 1}, false});
+    frame.early.push_back({"ResetLightProxyCounters", {groups(view.lights + 1, LLB_NUM_COMPUTE_THREADS), 1, 1}, !clean});
     frame.early.push_back({"ResetPastToCurrentHistory", {groups(std::max(control.HistoricTotalLightCount, view.lights), LLB_NUM_COMPUTE_THREADS), 1, 1}, false});
     frame.early.push_back({nullptr, {}, true});
     if (clean) frame.early.push_back({"ProcessFeedbackHistoryPreFilterB", clean_groups, true});

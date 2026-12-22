@@ -5,14 +5,16 @@
 
 // The test's surface for the bridge (rt_neeat.hlsli; NEEAT_BRIDGE: its path, a copy with a fault for the faulty builds): a
 // floor of one pixel a metre, torches with the game's smooth fall-off, each blocked in half of the floor's 8 m squares.
-// Pick: a frame of picks, votes and all. Truth: every torch at every pixel.
+// Pick: a frame of picks, votes and all. Truth: every torch at every pixel. The floor's colour is not in LightAt, as at a
+// path's hit. PROBE_SHIFT (a fault of the picture, not of the bridge): a pixel's light lands that far aside.
 #include NEEAT_BRIDGE
 
 StructuredBuffer<float4> probe_lights : register(t0);   // place, reach
 StructuredBuffer<float4> probe_colours : register(t1);
 RWStructuredBuffer<float> probe_blocks : register(u0);   // a pixel's light, summed over a block of frames
 RWStructuredBuffer<float> probe_squares : register(u1);  // its square, summed over all frames
-RWStructuredBuffer<float4> probe_last : register(u2);    // the last ray's: torch, whether visible, light x throughput
+RWStructuredBuffer<float4> probe_last : register(u2);    // the last ray's: torch, whether visible, light x throughput, chance
+RWStructuredBuffer<float4> probe_colour : register(u3);  // the frame's light
 cbuffer Probe : register(b0) {
   uint probe_width;
   uint probe_height;
@@ -23,6 +25,10 @@ cbuffer Probe : register(b0) {
 };
 
 static const float PROBE_THROUGHPUT = 0.5f;
+static const float3 PROBE_REFLECTED = float3(0.9f, 0.5f, 0.2f);
+#if !defined(PROBE_SHIFT)
+#define PROBE_SHIFT 0u
+#endif
 
 float ProbeLuminance(float3 colour) { return dot(colour, float3(0.2126f, 0.7152f, 0.0722f)); }
 
@@ -55,18 +61,22 @@ void Pick(uint3 id : SV_DispatchThreadID) {
   const ProbeSurface surface = SurfaceAt(id.xy);
   RTXDI_RandomSamplerState rng = RTXDI_InitRandomSampler(id.xy, probe_frame, 7u);
   const LightSampler light_sampler = NeeatSampler(id.xy, probe_near != 0u);
-  float light = 0.f;
+  float3 colour = 0.f;
   float4 last = float4(-1.f, 0.f, 0.f, 0.f);
-  for (uint ray = 0u; ray < neeat_rays; ++ray) {
-    const NeeatPick pick = NeeatPickLight(light_sampler, surface, neeat_candidates, rng);
+  const NeeatPath path = {PROBE_REFLECTED, PROBE_THROUGHPUT, 1.f};
+  [unroll]
+  for (uint ray = 0u; ray < NEEAT_RAYS; ++ray) {
+    const NeeatPick pick = NeeatPickLight(light_sampler, surface, rng);
     if (pick.light == NEEAT_INVALID_LIGHT_INDEX) continue;
-    last = float4(pick.light, 0.f, 0.f, 0.f);
+    last = float4(pick.light, 0.f, 0.f, pick.chance);
     if (!surface.Sees(pick.light)) continue;
-    const float got = ProbeLuminance(NeeatLight(light_sampler, pick, neeat_candidates, neeat_rays, PROBE_THROUGHPUT, rng));
-    last.yz = float2(1.f, got * PROBE_THROUGHPUT);
-    light += got;
+    const float3 got = NeeatLight(light_sampler, pick, 1.f, path, rng);
+    last.yz = float2(1.f, ProbeLuminance(got) * PROBE_THROUGHPUT);
+    colour += got;
   }
-  const uint at = id.y * probe_width + id.x;
+  const float light = ProbeLuminance(colour);
+  const uint at = id.y * probe_width + (id.x ^ PROBE_SHIFT);
+  probe_colour[at] = float4(colour, 0.f);
   probe_blocks[probe_block * probe_width * probe_height + at] += light;
   probe_squares[at] += light * light;
   probe_last[at] = last;
@@ -78,5 +88,5 @@ void Truth(uint3 id : SV_DispatchThreadID) {
   const ProbeSurface surface = SurfaceAt(id.xy);
   float3 light = 0.f;
   for (uint torch = 0u; torch < probe_count; ++torch) light += surface.LightAt(torch) * (surface.Sees(torch) ? 1.f : 0.f);
-  probe_blocks[id.y * probe_width + id.x] = ProbeLuminance(light);
+  probe_blocks[id.y * probe_width + id.x] = ProbeLuminance(light * PROBE_REFLECTED);
 }

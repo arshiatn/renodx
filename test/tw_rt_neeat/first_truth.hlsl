@@ -3,8 +3,9 @@
  * SPDX-License-Identifier: MIT
  */
 
-// What rt_neeat_first.hlsl's mean must be: every torch the pixel's tile lists, each with its own ray to its centre (the
-// test's torches have no size), into the same textures.
+// What rt_neeat_first.hlsl's mean must be: every torch the pixel's tile lists, its shadow the mean of 16 x 16 even rays to the
+// points of its sphere that NVIDIA's own SphereLight::CalcSample gives (RTXPT, included, not copied); without a size one ray
+// to its centre. Into the same textures.
 #include "../../src/games/twattila/dlaa_helper/rt_neeat_first.hlsl"
 
 [numthreads(8, 8, 1)]
@@ -16,14 +17,32 @@ void Truth(uint3 id : SV_DispatchThreadID) {
   const float4 position = float4(first.surface.position, first.surface.depth);
   const float3 normal = SurfaceNormal(int2(id.xy), position);
   const float3 origin = StartPast(RayOrigin(position, normal, Planar(int2(id.xy), position, normal)), position);
+  RTXDI_RandomSamplerState rng = RabSampler(uint4(id.xy, 12345u, DIM_DI_INITIAL));
+  const uint side = (light_size > 0.f) ? 16u : 1u;
   float3 light = 0.f;
-  for (uint torch = 0u; torch < light_count; ++torch) light += first.LightAt(torch) * (DiVisible(origin, lights[torch].xyz) ? 1.f : 0.f);
+  for (uint torch = 0u; torch < light_count; ++torch) {
+    const float3 arriving = first.LightAt(torch);
+    if (!any(arriving > 0.f)) continue;
+    SphereLight sphere = (SphereLight)0;
+    sphere.position = lights[torch].xyz;
+    sphere.radius = light_size;
+    const float2 turn = float2(NeeatRandom(rng), NeeatRandom(rng));
+    float seen = 0.f;
+    for (uint ray = 0u; ray < side * side; ++ray) {
+      const float2 random = (float2(ray % side, ray / side) + turn) / (float)side;
+      const float3 aim = (light_size > 0.f) ? sphere.CalcSample(random, origin).Position : lights[torch].xyz;
+      seen += DiVisible(origin, aim) ? 1.f : 0.f;
+    }
+    light += arriving * (seen / (float)(side * side));
+  }
   DiStore(id.xy, first.surface.texel.w & 0xFFu, light);
 }
 
-// LightPoint's points: 64 x 64 even pairs of random numbers from the middle of the floor toward a torch of light_size.
-RWStructuredBuffer<float4> light_points : register(u2, space2);
+// LightPoint's points and their chance: 64 x 64 even pairs of random numbers from the middle of the floor toward a torch of light_size.
+RWStructuredBuffer<float4> light_points : register(u4, space2);
 [numthreads(8, 8, 1)]
 void Points(uint3 id : SV_DispatchThreadID) {
-  light_points[id.y * 64u + id.x] = float4(LightPoint(float3(1.f, 0.f, 2.f), lights[0].xyz, light_size, (float2(id.xy) + 0.5f) / 64.f), 0.f);
+  float chance;
+  const float3 light_point = LightPoint(float3(1.f, 0.f, 2.f), lights[0].xyz, light_size, (float2(id.xy) + 0.5f) / 64.f, chance);
+  light_points[id.y * 64u + id.x] = float4(light_point, chance);
 }

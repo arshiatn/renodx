@@ -44,6 +44,9 @@ inline constexpr float MOVED_LIGHT_DISTANCE = 3.f;
 // the sky's, so a number of the last trace stays right when the count of torches changes. FullSample too has one list with
 // the lights without a place last (PrepareLightsPass.cpp:445-456). Empty for now: no torch may take them, and MatchLights has
 // no entry for them (each is itself in every trace). The sky's map must not hold the sun, or it counts twice.
+// Inside NEE-AT's own list the order will be another (step N3): the sky's 2,812 lights first, then the torches, then the sun.
+// NVIDIA's EnvLights passes write the sky's from number 0 on, and its host puts them into an empty list [NV: RTXPT 303b408
+// LightsBaker.hlsl:324-345, LightsBaker.cpp:465-485, :1179-1182]. Only its records and the maps it gets move by 2,812.
 inline constexpr uint32_t MAX_LISTED_TORCHES = 32768;  // the bridge's room; NEE-AT's own is 2 M (NEEATConfig.h:18)
 inline constexpr uint32_t SUN_LIGHT = MAX_LISTED_TORCHES;
 inline constexpr uint32_t SKY_LIGHT = MAX_LISTED_TORCHES + 1;
@@ -56,7 +59,7 @@ struct LightMaps {
 
 // Pairs the two lists one to one; the rest is new or gone (NO_MATCHING_LIGHT). After a skipped trace, a restart, a lost
 // device or in another battle the caller passes an empty `previous`, so no index of a dead list survives.
-// ours: the reach in step 1's key and step 2's order by reach. Remix hashes place and radius too, but ignores a second light
+// [OURS] the reach in step 1's key and step 2's order by reach. Remix hashes place and radius too, but ignores a second light
 // with an equal place in its later steps (isSimilar compares the position alone); 4,000 of the 5,567 places of the 12-18
 // night battle hold two torches, which it would merge or swap. For the same reason every light goes through step 1 before
 // any goes to step 2, where Remix matches light by light as the game adds them.
