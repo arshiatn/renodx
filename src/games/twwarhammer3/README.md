@@ -51,6 +51,8 @@
 - Fixed: Fog Shadows and Specular Occlusion that an older version had saved as on, are cleared once.
 - Fixed: **Gamma Correction** on an SDR monitor shows the gamma 2.2 look in every Rendering Mode. Its dark tones came out too
   light there.
+- Changed: on the campaign map **Ambient Occlusion** (GT-VBAO) takes its Radius and Thickness at the map's scale: shade at the
+  foot of trees, towns and cliffs instead of a wide haze over whole valleys. Battles look as before. (Not run in game.)
 
 ### Ray-Traced AO at Half Resolution (NVIDIA) (2026-12-18; built only, not run in game)
 

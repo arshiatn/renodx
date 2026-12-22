@@ -2620,6 +2620,7 @@ void OnPresent(reshade::api::command_queue*, reshade::api::swapchain* swapchain,
   // The HBAO setting's Visibility Bitmask (ssao01): its Depth Levels (twattila/ao_pass.hpp; no Temporal Smoothing).
   twattila::ao_pass::Update(bitmask_ao, false, (shader_injection.ssao_resolution != 0.f) ? 2.f : 1.f,
                             false);
+  shader_injection.units_per_metre = twattila::rt_scene::RangeScale();
   twattila::light_bounce::Update(swapchain, twattila::lighting_settings::LightBounceSliders(shader_injection));
   twattila::particle_layer::Update(swapchain);
   // As Warhammer III's rows (the rays replace the game's shadow maps, so behind the camera only these casters shadow).

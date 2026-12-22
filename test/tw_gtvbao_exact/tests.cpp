@@ -13,6 +13,17 @@
 // refactoringAllowed programs; Ryse's and R.U.S.E.'s off paths differ that way, r630_G4), and its bar is a smoke bar:
 // the code the same, no NaN in off where the build before has none, and CONTROL on caught.
 // tests.exe <repository> <before root> (the before root: a copy of each add-on's embed folder, <root>\<game>\*.cso)
+//
+// tests.exe --units <before root> <after root> [<game>]: the campaign map's scale (SI.units_per_metre) in the 15 Total War passes
+// (units.py compiles both roots, each shader alone), on the graphics card, over a depth with boxes 0.5 to 5 m high:
+//   battle    the shader before against this one at 1, Auto Thickness off and on: 0 values apart in every output
+//   1/32      the same place drawn as a world of 1 / 32 units a metre, the field 1 / 32: the battle's AO (at most 0.1 % of the
+//             pixels more than 1 / 255 apart): a radius and a thickness in the scene's own units, NVIDIA's form for the radius. A
+//             power of two rounds nothing anew, so what differs is a length left in metres
+//   0.04      the same at Attila's map's scale: every distance is rounded anew there, and one sector of 32 in one of two slices is
+//             1 / 64 of the AO. At most twice what a world of 1.04 units a metre shows (1.04: that rounding alone), and 0.1 %
+//   CONTROL   must differ: the battle's place at 0.04 and at 0 (nobody set the field). Must fail the 0.1 %: the world of 1 / 32 with
+//             the field 1, and with a thickness still in metres (Auto Thickness off)
 #include <windows.h>
 #include <d3d11.h>
 #include <d3d11shader.h>
@@ -63,7 +74,7 @@ struct Job {
 // Every injection's GT-VBAO on, where the game has the field; then each job's own.
 constexpr const char* DEFAULTS =
     "ssao_mode=1 ao_method=1 ssao_strength=1 ssao_radius=1 ssao_thickness=0.1 ssao_quality=1 ssao_directions=1 "
-    "ssao_scale=1";
+    "ssao_scale=1 units_per_metre=1";
 // R.U.S.E.'s ground march (vbao_settings): P00 / P11 / A / B as a 60-degree camera (depth = A + B / z, z 6-23 over the
 // planes), the radius 2 and thickness 0.5 world units, noise frame 0; options.x 1 (this march's occlusion).
 // Attila's camera_VS_PS / ssao_resolve_PS (bitmask_ssao.hlsli): the WIDTH x HEIGHT view, a 60-degree field of view and
@@ -120,6 +131,56 @@ constexpr std::array<Job, 32> JOBS = {{
     {"ruse", false, "ground_bounce.cs_5_0.hlsl", "ground_bounce", "options+4", RUSE},
     {"divinity2originalsindefinitive", false, "ao_vbao.ps_5_0.hlsl", "ao_vbao", "ao_exact_depth", DIVINITY2},
 }};
+
+// --units: a pass's camera (60 degrees, near 5 m) at `world` units a metre, "W" that scale's factor in a number ("-5W").
+struct UnitsJob {
+  const char* game;
+  const char* cso;
+  bool compute;
+  bool linear;  // its depth is the distance along the view (Troy's and Pharaoh's half-size one), else the projection's
+  const char* camera;
+};
+
+constexpr const char* UNITS_ATTILA =
+    "g_screen_size=3840,2160,0.000260416667,0.000462962963 g_viewport_dimensions=3840,2160,0.000260416667,0.000462962963"
+    " g_vpos_texel_offset=0 g_AOResolution=3840,2160 g_VerticalFieldOfView=1.04719755 inv_projection+32=0,0,0,-5W,0,0,1,-1.00005";
+// The one pass with the Light Bounce: its records too (every second pixel's, as many as the buffers here hold).
+constexpr const char* UNITS_ONE_PASS =
+    "g_screen_size=3840,2160,0.000260416667,0.000462962963 g_viewport_dimensions=3840,2160,0.000260416667,0.000462962963"
+    " g_vpos_texel_offset=0 g_AOResolution=3840,2160 g_VerticalFieldOfView=1.04719755 inv_projection+32=0,0,0,-5W,0,0,1,-1.00005"
+    " projection+20=1.7320508 light_bounce_radius=20 gtvb_ratio=2 gtvb_gi_scale=2 gtvb_gi_width=1920 gtvb_gi_height=1080 gtvb_gi_levels=4"
+    " gtvb_record_cap=16 gtvb_near_min=4 gtvb_parity_frame=-1 gtvb_stamp=1";
+constexpr const char* UNITS_LINEAR =
+    "g_Resolution=3840,2160,0.000260416667,0.000462962963 g_ToViewTransform=2.0528,-1.1547005,-1.0264,0.57735027 g_render_scale=0,0,0,0";
+constexpr const char* UNITS_MATRIX = "inv_projection=-5.132W,0,0,0,0,-2.88675135W,0,0,0,0,0,-5W,0,0,1,-1.00005";
+constexpr const char* UNITS_WARHAMMER3 = "ssao_overscan=1 ao_inv_projection=-5.132W,0,0,0,0,-2.88675135W,0,0,0,0,0,-5W,0,0,1,-1.00005";
+constexpr const char* UNITS_COLLECT = "ao_inv_projection=-5.132W,0,0,0,0,-2.88675135W,0,0,0,0,0,-5W,0,0,1,-1.00005";
+constexpr const char* UNITS_SHOGUN2 =
+    "g_viewport_dimensions=3840,2160,0.000260416667,0.000462962963 inv_projection=-5.132W,0,0,0,0,-2.88675135W,0,0,0,0,0,-5W,0,0,1,-1.00005";
+
+constexpr std::array<UnitsJob, 15> UNITS_JOBS = {{
+    {"twattila", "ao_bitmask", false, false, UNITS_ATTILA},
+    {"twattila", "ao_bitmask_sky", false, false, UNITS_ATTILA},
+    {"twattila", "ao_bitmask_gtvb", false, false, UNITS_ONE_PASS},
+    {"twattila", "ao_bitmask_gtvb_sky", false, false, UNITS_ONE_PASS},
+    {"twthronesofbritannia", "ao_bitmask", false, false, UNITS_ATTILA},
+    {"twrome2", "ao_bitmask01", false, false, UNITS_ATTILA},
+    {"twtroy", "ao_bitmask", false, true, UNITS_LINEAR},
+    {"twtroy", "ao_bitmask_blur", true, false, UNITS_MATRIX},
+    {"twpharaohdynasties", "ao_bitmask", false, true, UNITS_LINEAR},
+    {"twpharaohdynasties", "ao_bitmask_blur", true, false, UNITS_MATRIX},
+    {"twwarhammer", "ao_bitmask_blur", true, false, UNITS_MATRIX},
+    {"twwarhammer2", "ao_bitmask_collect", true, false, UNITS_COLLECT},
+    {"twwarhammer3", "ao_bitmask_collect01", true, false, UNITS_WARHAMMER3},
+    {"twwarhammer3", "ao_bitmask_collect02", true, false, UNITS_WARHAMMER3},
+    {"twshogun2completeedition", "ao_bitmask_collect", true, false, UNITS_SHOGUN2},
+}};
+constexpr float ATTILA_MAP = 0.04f;
+constexpr float EXACT_MAP = 1.f / 32.f;
+constexpr float ROUNDED_BATTLE = 1.04f;
+
+// --units: channel 0 of every texture (WIDTH x HEIGHT; empty: the planes), no Depth Levels bound.
+std::vector<float> scene_depth;
 
 std::vector<char> ReadFile(const std::string& path) {
   std::ifstream file(path, std::ios::binary);
@@ -353,6 +414,7 @@ Result Run(const std::vector<char>& code, bool compute, ID3D11ShaderReflection* 
         std::printf("  t%u %s: dimension %d not made\n", bind.BindPoint, bind.Name, bind.Dimension);
         return result;
       }
+      if (!scene_depth.empty() && std::strcmp(bind.Name, "t_depth_levels") == 0) continue;
       // The plane: channel 0 0.2 + 0.05 u + 0.5 v (a depth), the others other planes.
       const bool integer = bind.ReturnType == D3D_RETURN_TYPE_UINT || bind.ReturnType == D3D_RETURN_TYPE_SINT;
       std::vector<float> texels(size_t{WIDTH} * HEIGHT * 4);
@@ -363,6 +425,7 @@ Result Run(const std::vector<char>& code, bool compute, ID3D11ShaderReflection* 
           float* texel = texels.data() + ((size_t{y} * WIDTH + x) * 4);
           texel[0] = 0.2f + (0.05f * u) + (0.5f * v), texel[1] = 0.5f + (0.3f * u), texel[2] = 0.5f + (0.3f * v),
           texel[3] = 0.75f;
+          if (!scene_depth.empty()) texel[0] = scene_depth[(size_t{y} * WIDTH) + x];
           if (integer) {
             const std::array<uint32_t, 4> words = {x, y, 1u, 0u};
             std::memcpy(texel, words.data(), 16);
@@ -421,6 +484,18 @@ Result Run(const std::vector<char>& code, bool compute, ID3D11ShaderReflection* 
       srv_slots[bind.BindPoint] = view.Get();
       srv_count = std::max(srv_count, bind.BindPoint + 1);
       views.push_back(view);
+    } else if (bind.Type == D3D_SIT_UAV_RWTYPED && bind.Dimension == D3D_SRV_DIMENSION_BUFFER) {
+      Output output = {.slot = bind.BindPoint, .buffer = true, .buffer_bytes = 4u << 20};
+      const D3D11_BUFFER_DESC desc = {output.buffer_bytes, D3D11_USAGE_DEFAULT, D3D11_BIND_UNORDERED_ACCESS, 0, 0, 0};
+      D3D11_UNORDERED_ACCESS_VIEW_DESC view_desc = {.Format = Format(bind.ReturnType, 1), .ViewDimension = D3D11_UAV_DIMENSION_BUFFER};
+      view_desc.Buffer = {0, output.buffer_bytes / 4, 0};
+      ComPtr<ID3D11Buffer> buffer;
+      if (FAILED(device->CreateBuffer(&desc, nullptr, &buffer))
+          || FAILED(device->CreateUnorderedAccessView(buffer.Get(), &view_desc, &output.uav))) {
+        return result;
+      }
+      output.resource = buffer;
+      outputs.push_back(output);
     } else if (bind.Type == D3D_SIT_UAV_RWTYPED) {
       if (bind.Dimension != D3D_SRV_DIMENSION_TEXTURE2D) {
         std::printf("  u%u %s: dimension %d not made\n", bind.BindPoint, bind.Name, bind.Dimension);
@@ -636,9 +711,157 @@ std::pair<double, double> Channel0(const Result& result) {
   return {sum / std::max<size_t>(count, 1), static_cast<double>(under) / std::max<size_t>(count, 1)};
 }
 
+// A shader's constant buffers with the pattern in each.
+std::vector<Constants> PatternBuffers(ID3D11ShaderReflection* reflection) {
+  D3D11_SHADER_DESC shader_desc = {};
+  reflection->GetDesc(&shader_desc);
+  std::vector<Constants> buffers;
+  for (UINT i = 0; i < shader_desc.BoundResources; ++i) {
+    D3D11_SHADER_INPUT_BIND_DESC bind = {};
+    reflection->GetResourceBindingDesc(i, &bind);
+    if (bind.Type != D3D_SIT_CBUFFER) continue;
+    D3D11_SHADER_BUFFER_DESC desc = {};
+    reflection->GetConstantBufferByName(bind.Name)->GetDesc(&desc);
+    Constants constants = {.name = bind.Name, .slot = bind.BindPoint, .values = std::vector<float>(desc.Size / 4)};
+    for (size_t f = 0; f < constants.values.size(); ++f) constants.values[f] = (f / 4) % 4 == f % 4 ? 1.f : 0.25f;
+    buffers.push_back(constants);
+  }
+  return buffers;
+}
+
+// The shader with dcl_globalFlags' refactoringAllowed cleared.
+std::vector<char> AsWritten(const std::vector<char>& code) {
+  const std::span bytes(reinterpret_cast<const uint8_t*>(code.data()), code.size());
+  auto program = twattila::dxbc::Read(bytes);
+  if (program.tokens.size() < 3 || (program.tokens[2] & 0x7FF) != twattila::dxbc::OP_DCL_GLOBAL_FLAGS) return code;
+  program.tokens[2] &= ~(uint32_t{1} << 11);
+  const auto written = twattila::dxbc::Write(bytes, program);
+  return {written.begin(), written.end()};
+}
+
+// --units (the head of the file).
+int TestUnits(const std::string& before_root, const std::string& after_root, const std::string& only) {
+  // The place: ground seen from 18 m up, 35 degrees down (no sky), a box of 3 m by 3 m and 0.5 to 5 m high in every 8 m by 8 m.
+  // Metres along the view per pixel.
+  std::vector<float> place(size_t{WIDTH} * HEIGHT);
+  const float sine = std::sin(0.61086524f), cosine = std::cos(0.61086524f);
+  for (UINT y = 0; y < HEIGHT; ++y) {
+    for (UINT x = 0; x < WIDTH; ++x) {
+      const float across = (((x + 0.5f) / WIDTH * 2.f) - 1.f) * 1.0264f;
+      const float up = (1.f - ((y + 0.5f) / HEIGHT * 2.f)) * 0.57735027f;
+      const std::array<float, 3> ray = {across, (up * cosine) - sine, cosine + (up * sine)};  // for 1 m along the view
+      float nearest = -18.f / ray[1];
+      // Below 5 m, where the boxes are: every cell the ray passes there.
+      const float from = -13.f / ray[1];
+      for (float along = from; along < nearest + 0.5f; along += 0.5f) {
+        const float cell_x = std::floor(ray[0] * along / 8.f), cell_z = std::floor(ray[2] * along / 8.f);
+        const float noise = std::sin((cell_x * 12.9898f) + (cell_z * 78.233f)) * 43758.547f;
+        const float height = 0.5f + (4.5f * (noise - std::floor(noise)));
+        const std::array<std::pair<float, float>, 3> sides = {{{(cell_x * 8.f) + 2.f, (cell_x * 8.f) + 5.f}, {-18.f, height - 18.f}, {(cell_z * 8.f) + 2.f, (cell_z * 8.f) + 5.f}}};
+        float enter = 0.f, leave = nearest;
+        for (size_t axis = 0; axis < 3; ++axis) {
+          const float first = sides[axis].first / ray[axis], second = sides[axis].second / ray[axis];
+          enter = std::max(enter, std::min(first, second)), leave = std::min(leave, std::max(first, second));
+        }
+        if (enter < leave) nearest = enter;
+      }
+      place[(size_t{y} * WIDTH) + x] = nearest;
+    }
+  }
+  int failures = 0;
+  int judged = 0;
+  std::printf("%-26s %-22s | %7s %7s | %8s %7s | %9s %9s | %8s %8s | %8s %8s | %8s %8s | %7s %7s\n", "game", "shader", "battle", "auto", "mean", "<0.999", "CTRL 0.04", "CTRL 0", "1/32",
+              "auto", "0.04", "auto", "1.04", "auto", "CTRL 1", "CTRL t");
+  for (const auto& job : UNITS_JOBS) {
+    if (!only.empty() && only != job.game) continue;
+    ++judged;
+    const std::string file = std::string("\\") + job.game + "\\" + job.cso + ".cso";
+    const auto before_code = ReadFile(before_root + file), after_code = ReadFile(after_root + file);
+    ComPtr<ID3D11ShaderReflection> reflection;
+    if (before_code.empty() || FAILED(D3DReflect(after_code.data(), after_code.size(), IID_PPV_ARGS(&reflection)))) {
+      std::printf("%-26s %-22s FAIL: not read\n", job.game, job.cso);
+      ++failures;
+      continue;
+    }
+    bool ran = true;
+    // One draw: `world` units a metre in the camera (and a linear depth), the field `units`, the thickness in metres.
+    const auto draw = [&](const std::vector<char>& code, float world, float units, float auto_thickness, float thickness) {
+      scene_depth.resize(place.size());
+      std::ranges::transform(place, scene_depth.begin(), [&](float metres) { return job.linear ? metres * world : 1.00005f - (5.f / metres); });
+      std::string camera = job.camera;
+      for (size_t at = camera.find('W'); at != std::string::npos; at = camera.find('W', at)) {
+        const size_t start = camera.find_last_of("=,", at) + 1;
+        char number[32];
+        std::snprintf(number, sizeof(number), "%.9g", std::strtof(camera.c_str() + start, nullptr) * world);
+        camera.replace(start, at + 1 - start, number);
+      }
+      std::vector<Constants> buffers = PatternBuffers(reflection.Get());
+      const auto field = Find(reflection.Get(), buffers, "units_per_metre");
+      if (!field) return ran = false, Result{};
+      std::ranges::fill(buffers[field->first].values, 0.f);
+      char settings[160];
+      std::snprintf(settings, sizeof(settings), "ssao_radius=12.5 ssao_thickness=%.9g ssao_auto_thickness=%g ssao_quality=2", thickness, auto_thickness);
+      if (!Apply(reflection.Get(), &buffers, DEFAULTS, false) || !Apply(reflection.Get(), &buffers, settings, true) || !Apply(reflection.Get(), &buffers, camera.c_str(), true)) {
+        return ran = false, Result{};
+      }
+      Result result = Run(code, job.compute, reflection.Get(), buffers, *field, units);
+      ran = ran && result.ran;
+      return result;
+    };
+    // The share of the pixels whose AO is more than 1 / 255 apart.
+    const auto apart = [](const Result& left, const Result& right) {
+      if (left.outputs.empty() || right.outputs.empty()) return 1.0;
+      const size_t stride = left.outputs[0].size() / (size_t{WIDTH} * HEIGHT);
+      size_t count = 0;
+      for (size_t i = 0; i < left.outputs[0].size(); i += stride) {
+        count += std::abs(std::bit_cast<float>(left.outputs[0][i]) - std::bit_cast<float>(right.outputs[0][i])) <= 1.f / 255.f ? 0 : 1;
+      }
+      return static_cast<double>(count) / (size_t{WIDTH} * HEIGHT);
+    };
+    std::array<size_t, 2> battle_apart = {};
+    std::array<double, 2> exact_apart = {}, map_apart = {}, rounding_apart = {};
+    std::array<Result, 2> battle;
+    for (const size_t auto_thickness : {size_t{0}, size_t{1}}) {
+      const float row = static_cast<float>(auto_thickness);
+      const Result before = draw(before_code, 1.f, 1.f, row, 0.1f);
+      battle[auto_thickness] = draw(after_code, 1.f, 1.f, row, 0.1f);
+      battle_apart[auto_thickness] = Differing(before, battle[auto_thickness]);
+      if (battle_apart[auto_thickness] != 0) {
+        PrintMagnitude("battle, this one vs before", before, battle[auto_thickness]);
+        std::printf("    as written (refactoringAllowed cleared): %zu values differ\n",
+                    Differing(draw(AsWritten(before_code), 1.f, 1.f, row, 0.1f), draw(AsWritten(after_code), 1.f, 1.f, row, 0.1f)));
+      }
+      for (const auto& [world, share] : {std::pair{EXACT_MAP, &exact_apart}, std::pair{ATTILA_MAP, &map_apart}, std::pair{ROUNDED_BATTLE, &rounding_apart}}) {
+        (*share)[auto_thickness] = apart(battle[auto_thickness], draw(after_code, world, world, row, 0.1f));
+      }
+    }
+    const size_t control_scaled = Differing(battle[0], draw(after_code, 1.f, ATTILA_MAP, 0.f, 0.1f));
+    const size_t control_unset = Differing(battle[0], draw(after_code, 1.f, 0.f, 0.f, 0.1f));
+    const double control_metres = apart(battle[0], draw(after_code, EXACT_MAP, 1.f, 0.f, 0.1f));
+    const double control_thickness = apart(battle[0], draw(after_code, EXACT_MAP, EXACT_MAP, 0.f, 0.1f / EXACT_MAP));
+    const auto [mean, under] = Channel0(battle[0]);
+    constexpr double MAP_BAR = 0.001;
+    const bool shaded = under > 0.1 && mean > 0.2;  // the place has AO to judge
+    bool pass = ran && shaded && control_scaled != 0 && control_unset != 0 && control_metres > MAP_BAR && control_thickness > MAP_BAR;
+    for (size_t row = 0; row < 2; ++row) {
+      pass = pass && battle_apart[row] == 0 && exact_apart[row] <= MAP_BAR && map_apart[row] <= (2.0 * rounding_apart[row]) + MAP_BAR;
+    }
+    std::printf("%-26s %-22s | %7zu %7zu | %8.5f %7.4f | %9zu %9zu | %8.6f %8.6f | %8.6f %8.6f | %8.6f %8.6f | %7.4f %7.4f %s\n", job.game, job.cso, battle_apart[0], battle_apart[1], mean,
+                under, control_scaled, control_unset, exact_apart[0], exact_apart[1], map_apart[0], map_apart[1], rounding_apart[0], rounding_apart[1], control_metres, control_thickness,
+                pass ? "PASS" : (ran ? "FAIL" : "FAIL: not run"));
+    failures += pass ? 0 : 1;
+  }
+  std::printf("%s units: %d of %d shaders\n", (failures == 0 && judged != 0) ? "PASS" : "FAIL", judged - failures, judged);
+  return (failures == 0 && judged != 0) ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
+  if (argc >= 4 && std::strcmp(argv[1], "--units") == 0) {
+    if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, &context))) return 3;
+    return TestUnits(argv[2], argv[3], argc > 4 ? argv[4] : "");
+  }
   if (argc != 3) {
     std::printf("usage: tests.exe <repository> <before root>\n");
     return 2;
@@ -688,19 +911,7 @@ int main(int argc, char** argv) {
         Code(blob->GetBufferPointer(), blob->GetBufferSize()) == Code(after_code.data(), after_code.size());
     ComPtr<ID3D11ShaderReflection> reflection;
     D3DReflect(blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&reflection));
-    D3D11_SHADER_DESC shader_desc = {};
-    reflection->GetDesc(&shader_desc);
-    std::vector<Constants> buffers;
-    for (UINT i = 0; i < shader_desc.BoundResources; ++i) {
-      D3D11_SHADER_INPUT_BIND_DESC bind = {};
-      reflection->GetResourceBindingDesc(i, &bind);
-      if (bind.Type != D3D_SIT_CBUFFER) continue;
-      D3D11_SHADER_BUFFER_DESC desc = {};
-      reflection->GetConstantBufferByName(bind.Name)->GetDesc(&desc);
-      Constants constants = {.name = bind.Name, .slot = bind.BindPoint, .values = std::vector<float>(desc.Size / 4)};
-      for (size_t f = 0; f < constants.values.size(); ++f) constants.values[f] = (f / 4) % 4 == f % 4 ? 1.f : 0.25f;
-      buffers.push_back(constants);
-    }
+    std::vector<Constants> buffers = PatternBuffers(reflection.Get());
     // The injection: zeros, then GT-VBAO's fields.
     const auto toggle = Find(reflection.Get(), buffers, job.toggle);
     if (!toggle) {
@@ -741,16 +952,8 @@ int main(int argc, char** argv) {
       const Result again = Run(before_code, compute, reflection.Get(), buffers, *toggle, 0.f);
       std::printf("    before run again: %zu values differ\n", Differing(before, again));
       PrintMagnitude("before run again", before, again);
-      const auto as_written = [](const std::vector<char>& code) {
-        const std::span bytes(reinterpret_cast<const uint8_t*>(code.data()), code.size());
-        auto program = twattila::dxbc::Read(bytes);
-        if (program.tokens.size() < 3 || (program.tokens[2] & 0x7FF) != twattila::dxbc::OP_DCL_GLOBAL_FLAGS) return code;
-        program.tokens[2] &= ~(uint32_t{1} << 11);
-        const auto written = twattila::dxbc::Write(bytes, program);
-        return std::vector<char>(written.begin(), written.end());
-      };
-      const Result before_written = Run(as_written(before_code), compute, reflection.Get(), buffers, *toggle, 0.f);
-      const Result off_written = Run(as_written(after_code), compute, reflection.Get(), buffers, *toggle, 0.f);
+      const Result before_written = Run(AsWritten(before_code), compute, reflection.Get(), buffers, *toggle, 0.f);
+      const Result off_written = Run(AsWritten(after_code), compute, reflection.Get(), buffers, *toggle, 0.f);
       std::printf("    as written (refactoringAllowed cleared), off vs before: %zu values differ\n",
                   Differing(before_written, off_written));
       PrintMagnitude("as written, off vs before", before_written, off_written);

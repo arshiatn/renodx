@@ -36,6 +36,8 @@
   send `ReShade.log` and `renodx-tw-dlaa64.log`. Switched on while the game runs, part of the log is missing.
 - Changed (64-bit): **Battle Hand-over (Experimental)** is now usable and on by default.
 - Tested on one PC (AMD CPU, NVIDIA GPU): untested on other CPUs.
+- Changed: on the campaign map **Ambient Occlusion** (GT-VBAO) takes its Radius and Thickness at the map's scale: shade at the
+  foot of trees, towns and cliffs instead of a wide haze over whole valleys. Battles look as before. (Not run in game.)
 
 ## Dev, battles start sooner (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
 

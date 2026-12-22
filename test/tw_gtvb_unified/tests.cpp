@@ -312,6 +312,7 @@ class Pass {
     attila::ShaderInjectData injection = {};
     injection.ssao_strength = 1.f;
     injection.ssao_radius = AO_RADIUS;
+    injection.units_per_metre = 1.f;
     injection.ssao_thickness = THICKNESS;
     injection.ssao_quality = 2.f;
     injection.ssao_directions = test.directions;

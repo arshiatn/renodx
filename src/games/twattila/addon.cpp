@@ -2285,6 +2285,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   }
   // FSR's view-space unit (Shared::metres_per_unit), as Warhammer III's: a campaign unit is 1 / campaign_metre metres.
   twattila::dlaa_bridge::bridge.metres_per_unit = 1.f / twattila::rt_scene::RangeScale();
+  shader_injection.units_per_metre = twattila::rt_scene::RangeScale();
   twattila::light_bounce::Update(swapchain, twattila::lighting_settings::LightBounceSliders(shader_injection));
 #if defined(RENODX_TW_TRACED_GI_FORM)
   // Our AO on the game's ambient in RTXPT's multi-bounce form with no bounce traced (Global Illumination Off alone).

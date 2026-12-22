@@ -4235,6 +4235,7 @@ static void TestBitmaskSkips(const std::string& root, const std::string& dump) {
   injected.ssao_mode = 1.f;
   injected.ssao_strength = 1.f;
   injected.ssao_radius = 1.f;
+  injected.units_per_metre = 1.f;
   injected.ssao_thickness = 0.15f;
   injected.ssao_quality = 1.f;
   injected.ssao_directions = 2.f;
