@@ -105,17 +105,19 @@ void main(uint3 id : SV_DispatchThreadID) {
   packed_depth[id.xy] = min(view_z * rrg.metres_per_unit, RRG_FAR - 1.f);
 
   // Where the pixel was last frame, UV, y down, without jitter, and how much deeper it was: "PreviousUV - CurrentUV",
-  // "PreviousLinearDepth - CurrentLinearDepth" (H motionVectors; the host's motionVectorScale is 1).
+  // "PreviousLinearDepth - CurrentLinearDepth" (H motionVectors; the host's motionVectorScale is 1). The UV of the grid
+  // AMD gets: where the render size is no multiple of the scale, its last texels reach past the picture.
   // [OURS: a moving thing's depth change is the camera's part alone; the game's motion holds no depth (R-2381).]
   precise float3 motion = 0.f;
   if ((rrg.flags & RRG_LAST_CAMERA) != 0u) {
+    const float2 grid_pixels = float2(rrg.size * rrg.scale);
     const float3 now = float3(dot(world, rrg.view_projection[0]), dot(world, rrg.view_projection[1]), view_z);
     const float3 before = float3(dot(world, rrg.previous_view_projection[0]), dot(world, rrg.previous_view_projection[1]),
                                  dot(world, rrg.previous_view_projection[3]));
     if ((rrg.flags & RRG_GAME_MOTION) != 0u) {
-      motion.xy = game_motion[pixel].xy / float2(rrg.render_size);
+      motion.xy = game_motion[pixel].xy / grid_pixels;
     } else {
-      motion.xy = (before.xy / before.z - now.xy / now.z) * float2(0.5f, -0.5f);
+      motion.xy = (before.xy / before.z - now.xy / now.z) * float2(0.5f, -0.5f) * (float2(rrg.render_size) / grid_pixels);
     }
     motion.z = (before.z - now.z) * rrg.metres_per_unit;
   }

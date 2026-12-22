@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: MIT
 """A recorded pair of trace requests (the helper's recorder, request_<frame>_<n>_trace.bin) as tests.cpp's recording file.
 
-usage: python -I recording.py <folder> <first frame> <out file> [--jitter-known]
+usage: python -I recording.py <folder> <first frame> <out file> [--jitter-known] [--still]
 The second frame of the pair is the one that is packed. Its cameras are the two requests' rt_view_projection; the jitter its
-picture was drawn with is what the third request still holds (the recorded words are one frame late). Only the top-left
+picture was drawn with is what the third request still holds (the recorded words are one frame late). --still: a pair whose camera does not
+move; its first frame is packed, as its own last frame, and the second holds its jitter. Only the top-left
 rt_width x rt_height is read; the game's motion where the request has it."""
 import glob
 import os
@@ -43,7 +44,7 @@ def chunks(path, wanted):
 
 def main():
     folder, first, out = sys.argv[1], int(sys.argv[2]), sys.argv[3]
-    paths = [glob.glob(os.path.join(folder, 'request_%d_0_trace.bin' % (first + index))) for index in range(3)]
+    paths = [glob.glob(os.path.join(folder, 'request_%d_0_trace.bin' % (first + index))) for index in ((0, 0, 1) if '--still' in sys.argv[4:] else (0, 1, 2))]
     if any(len(path) != 1 for path in paths[:2]):
         sys.exit('no pair at %d in %s' % (first, folder))
     before = chunks(paths[0][0], {'block', 'positions'})
@@ -74,7 +75,7 @@ def main():
         file.write(position.tobytes() + depth_before.tobytes())
         if flags & 2:
             file.write(now['motion'][:height, :width].astype(np.float32).tobytes())
-    print('%s frame %d: %d x %d, jitter %.4f %.4f, camera %s, flags %d' % (folder, first + 1, width, height, *late, np.round(camera, 2), flags))
+    print('%s frame %d: %d x %d, jitter %.4f %.4f, camera %s, flags %d' % (folder, first + (0 if '--still' in sys.argv[4:] else 1), width, height, *late, np.round(camera, 2), flags))
 
 
 main()
