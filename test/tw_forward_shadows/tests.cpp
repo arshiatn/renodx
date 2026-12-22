@@ -4,21 +4,23 @@
 // PARTICLE_SHADOW_READERS in rt_scene.hpp; Shogun 2 has its own patch: none), each from its game's
 // dump, with that add-on's arguments (sun_colour_register, PatchForwardShadows's declare_position). `golden` writes each
 // row's output (empty or its size and FNV-1a 64) from the tree before S2 (run.ps1 -Golden <commit>); `check` holds every
-// row to it with S2's parameter off (0 rows differ), then with the arguments the add-ons pass (Attila's forward list with
-// S2's end site): exactly C9FBACCB, 2E9F5935 and 05A111E1 change (the shipped water rows move to the shadow's end), no
-// other row. Must fail: Thrones' C9FBACCB with Attila's parameter on differs from its golden row.
-// `warp` (S2 on Attila's readers, design rev 2.3.1's two loaded sets: VANILLA, and the TDD set as the game loads it with
+// row to it with S2's parameter off (0 rows differ), then with the arguments the add-ons pass (Attila 64's forward list
+// forward_shadows.hpp's: BATTLE_WATER at the shadow's end, CAMPAIGN_SEA on the whole of the sun's light): exactly those 11
+// change, no other row. Must fail: Thrones' C9FBACCB with Attila's parameter on differs from its golden row.
+// `draw` (S2 on Attila's readers, design rev 2.3.1's two loaded sets: VANILLA, and the TDD set as the game loads it with
 // TDD; site_rows.tsv, gen_forward_census.py's join of the design lane's site lists with the census: each reader's bytes,
 // site and whether it loads with TDD):
 // - Site (CPU, every reader of forward_census_rows.h): S2's site is site_flow.py's (the same instruction and component),
 //   the taint proof's site (atlas-derived, cut clean there); a census reader with no site row fails (no site proof), as
 //   does a site row that is no census reader of its set or loaded set.
-// - On WARP, the game's bytes on three frames (each bar holds on each; each control and must-fail fires on one at least):
+// - On the card, the game's bytes on three frames (each bar holds on each; each control and must-fail fires on one at least):
 //   SMOOTH (one triangle over the view, its inputs linear along it), VARIED (a quad a pixel, each input hashed per pixel
 //   with a slope: the shaders' discard tests, the sun's side of the normal and the water's depth gate met apart, some
 //   pixels all at once; its constants from another seed, a partial fog) and VARIED LDR (the same, g_hdr_on = 0); on a row
 //   whose controls the three leave blind GLINT (flat textures, the camera on the sun's mirror) and RESEED (VARIED LDR on
-//   a third seed) too. Each with an atlas of +1e30 (lit) / -1e30 (shadowed) / both in a checker (half; the fetch4
+//   a third seed) too; then on every row CAPTURED (a battle frame's own camera, shadow map and lighting constants) and,
+//   where that leaves a control blind, CAPTURED GLINT: the same bars, W3 and its controls relative to the value past 1 (the
+//   captured sun is 12500), their must-fails counted apart ("Captured constants"). Each with an atlas of +1e30 (lit) / -1e30 (shadowed) / both in a checker (half; the fetch4
 //   build's in all four channels), t49 = 1 - v, the camera's clip rectangle open, the screen size the target's, the sun
 //   shining down (unit length). The OIT rows (no render target) by their node words: each pixel's list (its fragments'
 //   colour and depth words as a set; or its head: empty, past the budget) or, AOIT, its per-pixel words and the counter
@@ -28,19 +30,45 @@
 //   the shadowed atlas, 0 values differ; control: the unpatched shader's lit and shadowed outputs differ), W2b (no split:
 //   lit atlas at v = 0 equals the unpatched bytes with the site's component set to 0, 0 values differ; must fail: today's
 //   comparisons form, or today's empty patch), W3 (v in 0.25 / 0.5 / 0.75, lit atlas: equal to the unpatched bytes with
-//   the site's component set to v, max abs diff <= 1e-6; control: that reference at 0.5 moves the lit game > 1e-5),
+//   the site's component set to v, max abs diff <= 1e-6; control: that reference at 0.5 moves the lit game > 1e-5; must
+//   fail: v 0.0001 off, the bar's own reach), W3P (t49 a picture of 0 / 0.25 / 0.5 / 0.75 by pixel, no two neighbours alike:
+//   each pixel equal to that v's reference; must fail: the picture read with x and y exchanged, or one texel off). Both on
+//   the render target rows: the OIT rows' node words hold a colour in 4 to 5 bits a channel and are not by pixel;
 //   W4 (the 16 M rows: today's scale, the site's two-component mask and the lowest component's select-1 source, fails W3
 //   and W1; a create refusal counts and is named).
-//   W8 (rev 2.3.1 SH-3: the 38 fog-reading comparison readers and the extra 2E9F5935): fog on (the frames' fog constants),
-//   visibility 1, t50 = 0.25: today's every-read tint (S2's patch) against the test-only reference (the unpatched bytes
-//   with sun_colour x 0.75 at the census's sun-term reads alone, the fog's read kept) differs by > 1e-3 (must fail); the
-//   reference at t50 = 0 equals the game (its control). W8's bar (S3's fog skip equal to the reference) waits for S3.
+//   W8 (the fog keeps the sun's own colour: every row with a fog read, the 240 readers and the 545 shadowless rows below): fog
+//   on (the frames' fog constants), visibility 1, t50 = 0.25: equal to the test-only reference (the unpatched bytes with
+//   sun_colour x 0.75 at the census's sun-term reads alone, the fog's read kept) <= 1e-6; controls: the reference at t50 = 0
+//   equals the game, at 0.25 it moves the picture (an OIT row whose node words are too coarse for that: at 1, the bar there too); must fail: the tint at every read, the fog's too (Patch on a copy of the
+//   bytes whose RDEF calls the fog's buffer another name) > 1e-3 from the reference on rev 2.3.1 SH-3's 38 rows and the extra
+//   2E9F5935, the other rows' number printed.
+//   W8T (every row the patch gives t50's tint): the same bar on the rows without a fog read (their reference tints every
+//   read); must fail on the 38 + 1: the reference with the fog's read tinted too.
+//   The shadowless rows (forward_census_rows.h's TWIN and NEVER_SHADOWED; drawn: those with a fog read) by W1, one atlas
+//   or none, and W8. Patch gives them back empty until it folds the shadow into their reads (S3), so the test passes
+//   `shadowless` with the end site: the shadow lies on the sun's colour then, which visibility 1 leaves alone. No add-on
+//   passes the two together.
+// - C3 (tokens, CPU): on all 2039 sun-lit rows of the census the reads of lighting_VS_PS c1 left after the patch's own load
+//   are as many as W8's reference counts by reflection (it knows the fog's read by both constants of its instruction): 785
+//   (621 a loaded set; 240 readers, 50 twins, 495 never-shadowed), 0 on the 1254 others; each stands in the game's own
+//   tokens; and the every-read tint's bytes (above) equal the patch's on the rows without one alone.
+// - The whole light (R-2041 step 5: the end site and `shadowless` together, t49 on the sun's colour at every read but the
+//   fog's, the shader's own shadow left as it is), v = 1 - t49, on all 2039 sun-lit rows:
+//   C3w: C3 with it on the readers too, no instruction added but the load's eight, all before the game's own.
+//   W1w (t49 and t50 unbound, the readers on the three atlases: 0 values differ from the game; must fail: v 0), W10 (lit
+//   atlas, v 0 / 0.25 / 0.5 / 0.75 / 1: W8's reference with v in the tint's place <= 1e-6; must fail, > 1e-3: the shadow at
+//   the site in its place on the 400 skins (v 0.5) and the 18 waters with a map (v 0), no patch at all on the 758 rows
+//   without a map (v 0); a row that does not fire is named), W10P (W3P's picture against W10's references, its must-fails)
+//   and W8w (the 240 readers with a fog read: W8's bar and must-fail). The 11 seas whose order overlay's read of the sun's
+//   colour gets its own rule in step 6 are in C3w and W1w alone. Reported, no bar: on the other 852 readers, how many the
+//   site form and the whole light tell apart by more than 1e-4 at v 0 or 0.5.
 // - By loaded set (rev 2.3.1 section 8): each set's rows, bar failures and the rows each must-fail fires on; with `all`
 //   each must-fail is held to its count (VANILLA 1019 / 204 / 815 / 16 / 38 + 1, the TDD set the same, the union
 //   1275 / 256 / 1019 / 16 / 38 + 1), the rows it misses named.
 // tests.exe <source root> <dumps folder> <golden tsv> golden|check
-// tests.exe <source root> <dumps folder> <site_rows.tsv> warp [all | rows:<hash>,<hash>]   (default: the M rows, the
-//   comparison rows, W8's rows and one row a class, set and build; all: every site row; rows: those rows alone)
+// tests.exe <source root> <dumps folder> <site_rows.tsv> draw <all | design | rows:<hash>,<hash>> <census packs folder>
+//   (design: the M rows, the comparison rows, W8's 38 + 1 and one row a class, set and build on every bar, every other row
+//   with a fog read on W1 and W8; all: every reader on every bar; rows: those rows alone, on every bar)
 #include <windows.h>
 
 #include <d3d11.h>
@@ -75,6 +103,8 @@
 
 #include "../../src/games/twattila/forward_census_rows.h"
 #include "ambient_patch.h"
+#include "captured_constants.h"
+#include "skin_readers.h"
 
 namespace {
 
@@ -88,6 +118,16 @@ std::string ReadText(const std::filesystem::path& path) {
 std::vector<uint8_t> ReadBytes(const std::filesystem::path& path) {
   std::ifstream file(path, std::ios::binary);
   return {std::istreambuf_iterator<char>(file), {}};
+}
+
+// A folder's pixel shaders (0x<hash>.ps_<model>.cso) by hash; a hash already there keeps its file.
+void AddShaderFiles(const std::filesystem::path& folder, std::map<uint32_t, std::filesystem::path>* files) {
+  for (const auto& found : std::filesystem::directory_iterator(folder)) {
+    const auto name = found.path().filename().string();
+    if (name.starts_with("0x") && name.find(".ps_") == 10 && name.ends_with(".cso")) {
+      files->try_emplace(static_cast<uint32_t>(std::stoul(name.substr(2, 8), nullptr, 16)), found.path());
+    }
+  }
 }
 
 // The hashes of `name = {...};` (an array of uint32_t or of {.shader_hash = 0x...} rows) in `text`; an element
@@ -158,7 +198,7 @@ constexpr std::array<const char*, LOADED_SETS> SET_NAMES = {"VANILLA", "TDD set"
 
 // Section 8's must-fail counts (rev 2.3.1, written before data), each loaded set: the readers (W1: t49 at visibility 0),
 // the comparison rows (W2b: today's comparisons form), the other readers (W2b: today's empty patch), the M rows (W4:
-// today's scale fails W3), W8's rows (today's every-read tint) and W8's extra.
+// today's scale fails W3), W8's rows (the every-read tint) and W8's extra.
 struct MustFailCounts {
   uint32_t readers = 0;
   uint32_t comparisons = 0;
@@ -173,7 +213,7 @@ constexpr std::array<MustFailCounts, LOADED_SETS> DESIGN_COUNTS = {{
     {.readers = 1275, .comparisons = 256, .others = 1019, .m = 16, .w8 = 38, .w8_extra = 1},
 }};
 
-// W8's must-fail rows (rev 2.3.1 section 8, SH-3): the 38 comparison readers with a fog read whose WARP controls all
+// W8's must-fail rows (rev 2.3.1 section 8, SH-3): the 38 comparison readers with a fog read whose drawn controls all
 // fired before W8 (23 dump + 15 blood: the gather 5 ps30 skin LDR readers, one fog read each, all in both sets), and the
 // extra, the shipped battle river.
 constexpr std::array<uint32_t, 38> W8_ROWS = {
@@ -182,6 +222,11 @@ constexpr std::array<uint32_t, 38> W8_ROWS = {
     0xE28BC906, 0xE5BC45D6, 0xFE95FFF8, 0x0DE669DE, 0x1D448952, 0x22598A8B, 0x35DDB46F, 0x478D513D, 0x716058B5, 0x98AC805A,
     0x9C61DB23, 0xB147C896, 0xBE8274DE, 0xCE1D8F1C, 0xD279B6BD, 0xDCEC86C2, 0xE4C479AF, 0xFFE25180};
 constexpr uint32_t W8_EXTRA = 0x2E9F5935;
+// C3's and W8's rows with a fog read (one read each), by loaded set and by kind (READER, TWIN, NEVER_SHADOWED).
+constexpr std::array<uint32_t, LOADED_SETS> FOG_ROWS = {621, 621, 785};
+constexpr std::array<uint32_t, 3> FOG_KINDS = {240, 50, 495};
+constexpr uint32_t SUN_LIT_ROWS = 2039;
+constexpr double TOLERANCE = 1e-6;  // W3's, W3P's, W8's and W8T's bar
 constexpr float W8_TINT = 0.25f;  // 1 - 0.25 exact in float: the patch's (1 - t50) x sun_colour equals the reference's
 
 // A reader of site_rows.tsv (gen_forward_census.py: the design lane's site lists, VANILLA and TDD, joined with the
@@ -195,7 +240,7 @@ struct Reader {
   bool m = false;
   uint32_t ordinal = 0;
   uint32_t component = 0;
-  std::string kind;  // family, set and builds: one WARP row each by default
+  std::string kind;  // family, set and builds: one drawn row each by default
   bool loads_with_tdd = false;
 };
 
@@ -290,8 +335,9 @@ std::vector<uint8_t> TodaysScale(std::span<const uint8_t> patched, uint32_t temp
 // read of lighting_VS_PS's sun_colour from rC = sun_colour x l(1 - tint, 1 - tint, 1 - tint, 1) (one more temp, made where
 // the code starts), but the fog's read keeps sun_colour (gen_forward_census / sets_check.py's rule: an instruction whose
 // constant operands are sun_colour and fog_VS_PS's g_volume_fog_colour alone). `fog_reads`: the fog's reads kept. Empty:
-// no sun_colour, or a read of it the patch would not take either (relative).
-std::vector<uint8_t> SunTermsTinted(std::span<const uint8_t> code, float tint, uint32_t* fog_reads) {
+// no sun_colour, or a read of it the patch would not take either (relative). `every_read`: the fog's read tinted too (W8T's
+// must-fail).
+std::vector<uint8_t> SunTermsTinted(std::span<const uint8_t> code, float tint, uint32_t* fog_reads, bool every_read = false) {
   constexpr uint32_t OP_CUSTOMDATA = 53, OP_MUL = 56, TYPE_TEMP = 0, TYPE_IMMEDIATE = 4, TYPE_CONSTANT_BUFFER = 8;
   ComPtr<ID3D11ShaderReflection> reflection;
   if (FAILED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(&reflection)))) return {};
@@ -346,7 +392,7 @@ std::vector<uint8_t> SunTermsTinted(std::span<const uint8_t> code, float tint, u
     *fog_reads += fog_read ? 1 : 0;
     rebuilt.insert(rebuilt.end(), tokens.begin() + static_cast<ptrdiff_t>(at), tokens.begin() + static_cast<ptrdiff_t>(operands_at));
     for (const auto& operand : operands) {
-      if (!reads_sun(operand) || fog_read) {
+      if (!reads_sun(operand) || (fog_read && !every_read)) {
         rebuilt.insert(rebuilt.end(), tokens.begin() + static_cast<ptrdiff_t>(operand.at),
                        tokens.begin() + static_cast<ptrdiff_t>(operand.at + operand.length));
         continue;
@@ -367,6 +413,22 @@ std::vector<uint8_t> SunTermsTinted(std::span<const uint8_t> code, float tint, u
   return twattila::dxbc::Write(code, program);
 }
 
+// The tint at every read of the sun's colour, the fog's too (W8's must-fail): Patch on a copy of the bytes whose RDEF calls
+// fog_VS_PS by another name.
+std::vector<uint8_t> EveryReadPatch(std::vector<uint8_t> code, bool shadowless) {
+  constexpr std::string_view NAME("fog_VS_PS\0", 10);
+  for (const uint32_t offset : twattila::dxbc::Read(code).offsets) {
+    if (std::memcmp(code.data() + offset, "RDEF", 4) != 0) continue;
+    uint32_t size = 0;
+    std::memcpy(&size, code.data() + offset + 4, 4);
+    const auto end = code.begin() + static_cast<ptrdiff_t>(size_t{offset} + 8 + size);
+    for (auto at = code.begin() + static_cast<ptrdiff_t>(size_t{offset} + 8); (at = std::search(at, end, NAME.begin(), NAME.end())) != end; ++at) {
+      at[8] = 'X';
+    }
+  }
+  return ambient_patch::Patch(code, true, 1, true, true, shadowless);
+}
+
 struct Buffer {
   UINT slot = 0;
   std::vector<uint8_t> bytes;
@@ -378,7 +440,7 @@ struct Buffer {
   }
 };
 
-// The three frames a WARP row runs on. SMOOTH (round 1's): one triangle over the view, each input linear along it (z
+// The three frames a drawn row runs on. SMOOTH (round 1's): one triangle over the view, each input linear along it (z
 // along y: a test of x against z, the units' cut-outs, keeps about half the view). VARIED [OURS]: a quad a pixel, each
 // input's components hashed per pixel (x, y, z in -1..1, w in 0.5..1.5, integers 0..3) with a hashed slope, the
 // constants from another seed and a partial fog: on the smooth frame a unit's discard tests and the sun's side of its
@@ -393,9 +455,12 @@ struct Buffer {
 // is the sun's 0.5 degree disc in a lobe of a few degrees (0D72F8E1 L353-479): on random normals no pixel meets it.
 // RESEED [OURS], with GLINT: VARIED_LDR with constants from a third seed (a row whose random constants close its
 // discard tests or its sun's share on the other seeds).
-enum class FrameKind : uint8_t { SMOOTH, VARIED, VARIED_LDR, GLINT, RESEED };
+// CAPTURED: VARIED with the constants of captured_constants.h (a battle frame's; every reader has these three buffers) but
+// the camera's position, VARIED's own (the inputs lie around the origin). CAPTURED_GLINT: GLINT's camera, depth and
+// textures on them.
+enum class FrameKind : uint8_t { SMOOTH, VARIED, VARIED_LDR, GLINT, RESEED, CAPTURED, CAPTURED_GLINT };
 constexpr std::array<FrameKind, 3> FRAME_KINDS = {FrameKind::SMOOTH, FrameKind::VARIED, FrameKind::VARIED_LDR};
-constexpr std::array<const char*, 5> FRAME_NAMES = {"smooth", "varied", "varied LDR", "glint", "reseed"};
+constexpr std::array<const char*, 7> FRAME_NAMES = {"smooth", "varied", "varied LDR", "glint", "reseed", "captured", "captured glint"};
 // The sun's direction in every frame, unit length (the glint's lobe reads its angle to the reflection: round 1's
 // (0.3, -0.85, 0.4) had length 0.986, 9.6 degrees off at best); it shines down: an up-facing surface is sun-lit.
 constexpr std::array<float, 3> SUN = {0.36f, -0.8f, 0.48f};
@@ -414,6 +479,8 @@ struct Frame {
   bool replicate_atlas = false;
   // GLINT: every texture but the atlas 0.5.
   bool flat_textures = false;
+  // Its bindings' textures and each atlas (by Atlas), made at its first draw: every draw of the frame reads the same ones.
+  mutable std::map<size_t, ComPtr<ID3D11ShaderResourceView>> textures;
 };
 
 bool MakeFrame(std::span<const uint8_t> code, FrameKind kind, Frame* frame) {
@@ -422,6 +489,8 @@ bool MakeFrame(std::span<const uint8_t> code, FrameKind kind, Frame* frame) {
   D3D11_SHADER_DESC shader_desc = {};
   reflection->GetDesc(&shader_desc);
   const bool varied = kind != FrameKind::SMOOTH;
+  const bool captured = kind == FrameKind::CAPTURED || kind == FrameKind::CAPTURED_GLINT;
+  const bool glint = kind == FrameKind::GLINT || kind == FrameKind::CAPTURED_GLINT;
   std::string vs = "struct Out {\n  float4 position : SV_Position;\n";
   std::string body;
   for (UINT index = 0; index < shader_desc.InputParameters; ++index) {
@@ -468,12 +537,18 @@ bool MakeFrame(std::span<const uint8_t> code, FrameKind kind, Frame* frame) {
           "  const float2 ndc = corner * float2(2, -2) + float2(-1, 1);\n  o.position = float4(ndc, 0.5, 1);\n" + body + "  return o;\n}\n";
     frame->vertices = 3;
   }
-  ComPtr<ID3DBlob> vs_blob, errors;
-  if (FAILED(D3DCompile(vs.data(), vs.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &vs_blob, &errors))) {
-    std::printf("  vertex shader not compiled: %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
-    return false;
+  // Compiled once a source: the rows share a few input signatures, and compiling was most of the test's time.
+  static std::map<std::string, ComPtr<ID3D11VertexShader>> compiled;
+  auto& vertex_shader = compiled[vs];
+  if (!vertex_shader) {
+    ComPtr<ID3DBlob> vs_blob, errors;
+    if (FAILED(D3DCompile(vs.data(), vs.size(), nullptr, nullptr, nullptr, "main", "vs_5_0", 0, 0, &vs_blob, &errors))) {
+      std::printf("  vertex shader not compiled: %s\n", errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
+      return false;
+    }
+    device->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), nullptr, &vertex_shader);
   }
-  device->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(), nullptr, &frame->vertex_shader);
+  frame->vertex_shader = vertex_shader;
   for (UINT index = 0; index < shader_desc.OutputParameters; ++index) {
     D3D11_SIGNATURE_PARAMETER_DESC parameter = {};
     reflection->GetOutputParameterDesc(index, &parameter);
@@ -518,7 +593,13 @@ bool MakeFrame(std::span<const uint8_t> code, FrameKind kind, Frame* frame) {
       }
     }
     if (kind == FrameKind::VARIED_LDR || kind == FrameKind::RESEED) buffer.Put("g_hdr_on", 0, 0.f);
-    if (kind == FrameKind::GLINT) {
+    if (captured) {
+      for (const auto& constant : CAPTURED_CONSTANTS) {
+        if (frame->names.back() != constant.buffer || std::string_view(constant.variable) == "camera_position") continue;
+        for (UINT word = 0; word < constant.words.size(); ++word) buffer.Put(constant.variable, 4 * word, std::bit_cast<float>(constant.words[word]));
+      }
+    }
+    if (glint) {
       // The view direction whose mirror in the up plane is the way to the sun: (sun.x, -sun.y, sun.z).
       for (UINT component = 0; component < 3; ++component) {
         buffer.Put("camera_position", 4 * component, 1000.f * (component == 1 ? -SUN[component] : SUN[component]));
@@ -527,7 +608,7 @@ bool MakeFrame(std::span<const uint8_t> code, FrameKind kind, Frame* frame) {
     }
     frame->buffers.push_back(std::move(buffer));
   }
-  frame->flat_textures = kind == FrameKind::GLINT;
+  frame->flat_textures = glint;
   return true;
 }
 
@@ -600,8 +681,26 @@ struct Values {
   std::vector<uint32_t> words;
 };
 
-// One draw over the W x H target: the atlas `atlas`, t49 at `occlusion` (< 0: unbound), t50 at `tint` (< 0: unbound),
+// W3P's visibility at a pixel, in quarters: it changes with x and with y, and otherwise with each.
+constexpr size_t Quarters(size_t x, size_t y) { return (x + (2 * y) + (y / 4)) % 4; }
+// W3P's and W10P's must-fails: that picture with x and y exchanged, and one texel off.
+constexpr size_t Exchanged(size_t x, size_t y) { return Quarters(y, x); }
+constexpr size_t OneOff(size_t x, size_t y) { return Quarters(x + 1, y); }
+
+// Each pixel's render target values from the draw at its visibility (`quarters`): `at_quarter` at 0, 0.25, 0.5 and 0.75.
+Values PictureOf(std::span<const Values> at_quarter, size_t (*quarters)(size_t x, size_t y)) {
+  Values values = at_quarter[0];
+  for (size_t at = 0; at < values.floats.size(); ++at) {
+    const size_t pixel = (at / 4) % (size_t{W} * H);
+    values.floats[at] = at_quarter[quarters(pixel % W, pixel / W)].floats.at(at);
+  }
+  return values;
+}
+
+// One draw over the W x H target: the atlas `atlas`, t49 at `occlusion` (< 0: unbound; PICTURE: 1 - W3P's visibility a
+// pixel), t50 at `tint` (< 0: unbound),
 // shadowmap_PS inside the first of four splits far from their fades (`in_range`) or with no split. Empty: not run.
+constexpr float PICTURE = 2.f;
 Values Run(const Frame& frame, ID3D11PixelShader* shader, Atlas atlas, float occlusion, bool in_range, float tint = -1.f) {
   std::array<ComPtr<ID3D11ShaderResourceView>, 64> views = {};
   std::array<ID3D11SamplerState*, 16> samplers = {};
@@ -666,7 +765,13 @@ Values Run(const Frame& frame, ID3D11PixelShader* shader, Atlas atlas, float occ
     }
     if (bind.Type != D3D_SIT_TEXTURE || bind.BindPoint >= views.size()) continue;
     const bool array = bind.Dimension == D3D_SRV_DIMENSION_TEXTURE2DARRAY;
-    if (std::ranges::find(ATLAS_NAMES, frame.names[index]) != ATLAS_NAMES.end()) {
+    const bool is_atlas = std::ranges::find(ATLAS_NAMES, frame.names[index]) != ATLAS_NAMES.end();
+    auto& made = frame.textures[(index * 4) + (is_atlas ? 1 + static_cast<size_t>(atlas) : 0)];
+    if (made) {
+      views[bind.BindPoint] = made;
+      continue;
+    }
+    if (is_atlas) {
       const UINT layers = array ? 4 : 1;
       const size_t channels = frame.replicate_atlas ? 4 : 1;
       std::vector<float> texels(size_t{ATLAS} * ATLAS * layers * channels);
@@ -675,7 +780,7 @@ Values Run(const Frame& frame, ID3D11PixelShader* shader, Atlas atlas, float occ
         const bool lit = (atlas == Atlas::LIT) || (atlas == Atlas::HALF && ((texel % ATLAS) + (texel / ATLAS)) % 2 == 0);
         texels[at] = lit ? 1e30f : -1e30f;
       }
-      views[bind.BindPoint] = Texture(ATLAS, ATLAS, layers, false, frame.replicate_atlas ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_R32_FLOAT, texels);
+      made = views[bind.BindPoint] = Texture(ATLAS, ATLAS, layers, false, frame.replicate_atlas ? DXGI_FORMAT_R32G32B32A32_FLOAT : DXGI_FORMAT_R32_FLOAT, texels);
       continue;
     }
     std::mt19937 rng(640 + static_cast<uint32_t>(index));
@@ -687,10 +792,10 @@ Values Run(const Frame& frame, ID3D11PixelShader* shader, Atlas atlas, float occ
     switch (bind.Dimension) {
       case D3D_SRV_DIMENSION_TEXTURE2D:
       case D3D_SRV_DIMENSION_TEXTURE2DARRAY:
-        views[bind.BindPoint] = Texture(W, H, array ? 4 : 1, false, DXGI_FORMAT_R32G32B32A32_FLOAT, random(size_t{W} * H * 4 * (array ? 4 : 1)));
+        made = views[bind.BindPoint] = Texture(W, H, array ? 4 : 1, false, DXGI_FORMAT_R32G32B32A32_FLOAT, random(size_t{W} * H * 4 * (array ? 4 : 1)));
         break;
       case D3D_SRV_DIMENSION_TEXTURECUBE:
-        views[bind.BindPoint] = Texture(8, 8, 6, true, DXGI_FORMAT_R32G32B32A32_FLOAT, random(size_t{8} * 8 * 4 * 6));
+        made = views[bind.BindPoint] = Texture(8, 8, 6, true, DXGI_FORMAT_R32G32B32A32_FLOAT, random(size_t{8} * 8 * 4 * 6));
         break;
       case D3D_SRV_DIMENSION_TEXTURE3D: {
         const D3D11_TEXTURE3D_DESC desc = {.Width = 8, .Height = 8, .Depth = 8, .MipLevels = 1, .Format = DXGI_FORMAT_R32G32B32A32_FLOAT,
@@ -699,7 +804,8 @@ Values Run(const Frame& frame, ID3D11PixelShader* shader, Atlas atlas, float occ
         const D3D11_SUBRESOURCE_DATA init = {.pSysMem = texels.data(), .SysMemPitch = 8 * 16, .SysMemSlicePitch = 8 * 8 * 16};
         ComPtr<ID3D11Texture3D> texture;
         device->CreateTexture3D(&desc, &init, &texture);
-        device->CreateShaderResourceView(texture.Get(), nullptr, &views[bind.BindPoint]);
+        device->CreateShaderResourceView(texture.Get(), nullptr, &made);
+        views[bind.BindPoint] = made;
         break;
       }
       default:
@@ -707,7 +813,11 @@ Values Run(const Frame& frame, ID3D11PixelShader* shader, Atlas atlas, float occ
     }
   }
   if (occlusion >= 0.f) {
-    views[ambient_patch::MASK_SLOT] = Texture(W, H, 1, false, DXGI_FORMAT_R32_FLOAT, std::vector<float>(size_t{W} * H, occlusion));
+    std::vector<float> texels(size_t{W} * H, occlusion);
+    for (size_t pixel = 0; occlusion == PICTURE && pixel < texels.size(); ++pixel) {
+      texels[pixel] = 1.f - (0.25f * static_cast<float>(Quarters(pixel % W, pixel / W)));
+    }
+    views[ambient_patch::MASK_SLOT] = Texture(W, H, 1, false, DXGI_FORMAT_R32_FLOAT, texels);
   }
   if (tint >= 0.f) {
     views[ambient_patch::TINT_SLOT] = Texture(W, H, 1, false, DXGI_FORMAT_R32G32B32A32_FLOAT, std::vector<float>(size_t{W} * H * 4, tint));
@@ -860,23 +970,26 @@ Values Run(const Frame& frame, ID3D11PixelShader* shader, Atlas atlas, float occ
 struct Apart {
   uint64_t values = 0;
   double largest = 0.0;
+  double relative = 0.0;  // the largest difference over the second's value, or over 1 where that is under 1
 };
 
 Apart Compare(const Values& a, const Values& b) {
   Apart apart;
   if (a.floats.size() != b.floats.size() || a.words.size() != b.words.size() || (a.floats.empty() && a.words.empty())) {
-    return {.values = UINT64_MAX, .largest = INFINITY};
+    return {.values = UINT64_MAX, .largest = INFINITY, .relative = INFINITY};
   }
   for (size_t at = 0; at < a.floats.size(); ++at) {
     if (std::memcmp(&a.floats[at], &b.floats[at], 4) == 0) continue;
     ++apart.values;
     const double difference = (std::isnan(a.floats[at]) || std::isnan(b.floats[at])) ? INFINITY : std::fabs(static_cast<double>(a.floats[at]) - b.floats[at]);
     apart.largest = std::max(apart.largest, difference);
+    apart.relative = std::max(apart.relative, std::isinf(difference) ? difference : difference / std::max(1.0, std::fabs(static_cast<double>(b.floats[at]))));
   }
   for (size_t at = 0; at < a.words.size(); ++at) {
     if (a.words[at] == b.words[at]) continue;
     ++apart.values;
     apart.largest = INFINITY;
+    apart.relative = INFINITY;
   }
   return apart;
 }
@@ -887,10 +1000,245 @@ ComPtr<ID3D11PixelShader> Shader(std::span<const uint8_t> code) {
   return shader;
 }
 
-int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32_t>& only) {
-  if (FAILED(D3D11CreateDevice(tw_test::Adapter(true).Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device,
+// W8's and W8T's shaders of one row beside its patch.
+struct TintShaders {
+  ComPtr<ID3D11PixelShader> reference;  // the sun terms' reads x (1 - W8_TINT), the fog's kept
+  ComPtr<ID3D11PixelShader> reference_whole;  // an OIT row's (4 to 5 bits a channel in its node words): the same at t50 = 1
+  // With a fog read alone: the reference at t50 = 0, and the two forms with the tint at every read.
+  ComPtr<ID3D11PixelShader> reference_zero;
+  ComPtr<ID3D11PixelShader> every_reference;
+  ComPtr<ID3D11PixelShader> every_patch;
+};
+
+TintShaders MakeTintShaders(const std::vector<uint8_t>& code, bool shadowless, bool oit) {
+  uint32_t fog_reads = 0;
+  TintShaders shaders = {.reference = Shader(SunTermsTinted(code, W8_TINT, &fog_reads))};
+  if (oit) {
+    shaders.reference_whole = Shader(SunTermsTinted(code, 1.f, &fog_reads));
+  }
+  if (fog_reads != 0) {
+    shaders.reference_zero = Shader(SunTermsTinted(code, 0.f, &fog_reads));
+    shaders.every_reference = Shader(SunTermsTinted(code, W8_TINT, &fog_reads, true));
+    shaders.every_patch = Shader(EveryReadPatch(code, shadowless));
+  }
+  return shaders;
+}
+
+// One frame's W8 / W8T: the patch at t50 = W8_TINT and visibility 1 against the reference, and that against the rest.
+struct TintDraws {
+  Apart bar;
+  Apart control;  // the reference against the game: it moves the picture
+  Apart zero;     // the reference at t50 = 0 against the game
+  Apart every_reference;  // the patch against the reference with the tint at every read
+  Apart every_patch;      // the patch with the tint at every read against the reference
+};
+
+TintDraws DrawTint(const Frame& frame, const TintShaders& shaders, ID3D11PixelShader* patched, const Values& game_lit) {
+  const auto reference = Run(frame, shaders.reference.Get(), Atlas::LIT, -1.f, true);
+  const auto ours = Run(frame, patched, Atlas::LIT, 0.f, true, W8_TINT);
+  TintDraws draws = {.bar = Compare(ours, reference), .control = Compare(reference, game_lit)};
+  if (shaders.reference_whole && draws.bar.values == 0 && draws.control.values == 0) {
+    const auto whole = Run(frame, shaders.reference_whole.Get(), Atlas::LIT, -1.f, true);
+    draws.bar = Compare(Run(frame, patched, Atlas::LIT, 0.f, true, 1.f), whole);
+    draws.control = Compare(whole, game_lit);
+  }
+  if (shaders.reference_zero) {
+    draws.zero = Compare(Run(frame, shaders.reference_zero.Get(), Atlas::LIT, -1.f, true), game_lit);
+    draws.every_reference = Compare(ours, Run(frame, shaders.every_reference.Get(), Atlas::LIT, -1.f, true));
+    draws.every_patch = Compare(Run(frame, shaders.every_patch.Get(), Atlas::LIT, 0.f, true, W8_TINT), reference);
+  }
+  return draws;
+}
+
+// The 11 seas with a read of the sun's colour for their order overlay (step 6's own rule for it): no part of W10, W10P, W8w.
+constexpr std::array<uint32_t, 11> ORDER_OVERLAY_ROWS = {0x2BD86A89, 0x18FF7787, 0x1F407A91, 0x2BD79C89, 0xE31E1F10, 0x108F6C71,
+                                                         0x301DB1B5, 0x333ECE21, 0x33758F15, 0x6583F5D8, 0xBEFDC3F9};
+
+// The whole light's drawn bars (W1w, W10, W10P, W8w) and its report beside the site form; the failures. `all`: every
+// sun-lit row, else the waters (or `only`).
+int WholeLight(const std::map<uint32_t, std::filesystem::path>& files, const std::set<uint32_t>& fog_rows, bool all,
+               const std::set<uint32_t>& only) {
+  using twattila::forward_census::ForwardFamily;
+  using twattila::forward_census::ForwardKind;
+  constexpr double SEEN = 1e-3;      // W10's and W8w's must-fails
+  constexpr double REPORTED = 1e-4;  // the site form beside the whole light
+  // W10's must-fail is another form by the row's class.
+  enum RowClass : uint8_t { SKIN, WATER_WITH_MAP, NO_MAP, OTHER_READER, ROW_CLASSES };
+  constexpr std::array<const char*, ROW_CLASSES> CLASS_NAMES = {"skins, the shadow at the site, v 0.5", "waters with a map, the shadow at the site, v 0",
+                                                                "rows without a map, no patch, v 0", "other readers"};
+  constexpr std::array<uint32_t, ROW_CLASSES> CLASS_ROWS = {400, 18, 758, 852};
+  std::array<uint32_t, ROW_CLASSES> class_rows = {};
+  std::array<uint32_t, ROW_CLASSES> class_fires = {};
+  std::array<std::string, ROW_CLASSES> class_misses;
+  uint32_t rows = 0, overlay_rows = 0, w1_fires = 0, picture_rows = 0, picture_fires = 0, fog_drawn = 0, fog_fires = 0, overlay_fog = 0;
+  int failures = 0;
+  double most = 0.0;      // W10's, W10P's and W8w's largest difference on a passing or failing frame
+  std::string reported;   // OTHER_READER rows over REPORTED, each with its largest difference
+  for (const auto& row : twattila::forward_census::FORWARD_ROWS) {
+    if (row.kind == ForwardKind::NOT_SUN_LIT || !(only.empty() ? (all || row.family == ForwardFamily::WATER) : only.contains(row.hash))) continue;
+    ++rows;
+    const bool reader = row.kind == ForwardKind::READER;
+    const bool overlay = std::ranges::find(ORDER_OVERLAY_ROWS, row.hash) != ORDER_OVERLAY_ROWS.end();
+    const bool fog_row = reader && fog_rows.contains(row.hash);
+    const RowClass row_class = !reader ? NO_MAP
+                               : (row.family == ForwardFamily::WATER) ? WATER_WITH_MAP
+                               : std::ranges::binary_search(SKIN_READERS, row.hash) ? SKIN : OTHER_READER;
+    const auto code = files.contains(row.hash) ? ReadBytes(files.at(row.hash)) : std::vector<uint8_t>();
+    const auto game = Shader(code);
+    const auto ours = Shader(ambient_patch::Patch(code, true, 1, true, true, true));
+    const auto at_site = reader ? Shader(ambient_patch::Patch(code, true, 1, true, true)) : game;
+    std::array<ComPtr<ID3D11PixelShader>, 5> references;  // v = 0, 0.25, 0.5, 0.75, 1
+    TintShaders tint_shaders;
+    uint32_t fog_reads = 0;
+    if (!overlay && !code.empty()) {
+      for (size_t index = 0; index < references.size(); ++index) {
+        references[index] = Shader(SunTermsTinted(code, 1.f - (0.25f * static_cast<float>(index)), &fog_reads));
+      }
+      if (fog_row) {
+        tint_shaders = MakeTintShaders(code, true, row.family == ForwardFamily::OIT_FOLIAGE);
+      }
+    }
+    if (!game || !ours || !at_site || (!overlay && std::ranges::any_of(references, [](const auto& shader) { return !shader; }))
+        || (!overlay && fog_row && !(tint_shaders.reference && tint_shaders.reference_zero && tint_shaders.every_reference && tint_shaders.every_patch))) {
+      std::printf("  %08X whole light: a shader not made: FAIL\n", row.hash);
+      ++failures;
+      continue;
+    }
+    std::string text;
+    const auto fail = [&](const std::string& note) {
+      text += note + "; ";
+      ++failures;
+    };
+    bool w1 = false, w10 = false, picture = false, w8 = false, has_targets = false;
+    double apart_from_site = 0.0;
+    std::vector<FrameKind> frame_kinds(FRAME_KINDS.begin(), FRAME_KINDS.end());
+    for (size_t frame_index = 0; frame_index < frame_kinds.size(); ++frame_index) {
+      const FrameKind frame_kind = frame_kinds[frame_index];
+      const char* tag = FRAME_NAMES[static_cast<size_t>(frame_kind)];
+      const bool captured = frame_kind == FrameKind::CAPTURED || frame_kind == FrameKind::CAPTURED_GLINT;
+      const auto size = [captured](const Apart& apart) { return captured ? apart.relative : apart.largest; };
+      const auto hold = [&](const char* bar, const Apart& apart) {
+        most = std::max(most, size(apart));
+        if (size(apart) > TOLERANCE) fail(std::format("{} {}: {} values differ, at most {:.3g}", bar, tag, apart.values, size(apart)));
+      };
+      Frame frame;
+      if (!MakeFrame(code, frame_kind, &frame)) {
+        fail(std::format("{}: no frame", tag));
+        break;
+      }
+      frame.replicate_atlas = std::string_view(row.builds).find("fetch4/") != std::string_view::npos;
+      has_targets = frame.targets != 0;
+      // W1w: unbound, the readers on three atlases; must fail: v 0.
+      Values game_lit;
+      for (const Atlas atlas : {Atlas::LIT, Atlas::SHADOWED, Atlas::HALF}) {
+        if (!reader && atlas != Atlas::LIT) continue;
+        const auto game_out = Run(frame, game.Get(), atlas, -1.f, true);
+        if (const Apart apart = Compare(Run(frame, ours.Get(), atlas, -1.f, true), game_out); apart.values != 0) {
+          fail(std::format("W1w {} atlas {}: {} values differ", tag, static_cast<int>(atlas), apart.values));
+        }
+        if (atlas == Atlas::LIT) game_lit = game_out;
+      }
+      const auto ours_zero = Run(frame, ours.Get(), Atlas::LIT, 1.f, true);
+      w1 = w1 || Compare(ours_zero, game_lit).values != 0;
+      if (!overlay) {
+        // W10: each v against its reference; must fail: the row's other form.
+        std::array<Values, 5> reference_out;
+        Values ours_half;
+        for (size_t index = 0; index < references.size(); ++index) {
+          reference_out[index] = Run(frame, references[index].Get(), Atlas::LIT, -1.f, true);
+          const auto out = (index == 0) ? ours_zero : Run(frame, ours.Get(), Atlas::LIT, 1.f - (0.25f * static_cast<float>(index)), true);
+          hold(std::format("W10 v {}", 0.25f * static_cast<float>(index)).c_str(), Compare(out, reference_out[index]));
+          if (index == 2) ours_half = out;
+        }
+        if (row_class == NO_MAP) {
+          w10 = w10 || size(Compare(game_lit, reference_out[0])) > SEEN;
+        } else if (row_class == SKIN) {
+          w10 = w10 || size(Compare(Run(frame, at_site.Get(), Atlas::LIT, 0.5f, true), reference_out[2])) > SEEN;
+        } else {
+          const double at_zero = size(Compare(Run(frame, at_site.Get(), Atlas::LIT, 1.f, true), ours_zero));
+          w10 = w10 || row_class == OTHER_READER || at_zero > SEEN;
+          if (row_class == OTHER_READER) {
+            apart_from_site = std::max({apart_from_site, at_zero, size(Compare(Run(frame, at_site.Get(), Atlas::LIT, 0.5f, true), ours_half))});
+          }
+        }
+        // W10P: each pixel its own v; must fail: x and y exchanged, and one texel off.
+        if (frame.targets != 0) {
+          const Values pictured = Run(frame, ours.Get(), Atlas::LIT, PICTURE, true);
+          hold("W10P", Compare(pictured, PictureOf(reference_out, Quarters)));
+          picture = picture
+                    || (size(Compare(pictured, PictureOf(reference_out, Exchanged))) > TOLERANCE
+                        && size(Compare(pictured, PictureOf(reference_out, OneOff))) > TOLERANCE);
+        }
+        // W8w: v 1, t50 0.25; must fail: the tint on the fog's read too.
+        if (fog_row) {
+          const TintDraws draws = DrawTint(frame, tint_shaders, ours.Get(), game_lit);
+          hold("W8w", draws.bar);
+          w8 = w8 || size(draws.every_patch) > SEEN;
+        }
+      }
+      // The other frames for a row these left blind, the captured one for every row.
+      const bool fired = w1 && (overlay || (w10 && (picture || !has_targets) && (w8 || !fog_row)));
+      if (frame_index + 1 == FRAME_KINDS.size()) {
+        if (!fired) {
+          frame_kinds.insert(frame_kinds.end(), {FrameKind::GLINT, FrameKind::RESEED});
+        }
+        frame_kinds.push_back(FrameKind::CAPTURED);
+      } else if (frame_kind == FrameKind::CAPTURED && !fired) {
+        frame_kinds.push_back(FrameKind::CAPTURED_GLINT);
+      }
+    }
+    if (!w1) fail("W1w MUST-FAIL: v 0 equal");
+    w1_fires += w1 ? 1 : 0;
+    overlay_rows += overlay ? 1 : 0;
+    overlay_fog += (overlay && fog_row) ? 1 : 0;
+    if (!overlay) {
+      ++class_rows[row_class];
+      class_fires[row_class] += w10 ? 1 : 0;
+      if (!w10) class_misses[row_class] += std::format(" {:08X}", row.hash);
+      if (has_targets) {
+        ++picture_rows;
+        picture_fires += picture ? 1 : 0;
+        if (!picture) fail("W10P MUST-FAIL: the picture with x and y exchanged, or one texel off, passes");
+      }
+      if (fog_row) {
+        ++fog_drawn;
+        fog_fires += w8 ? 1 : 0;
+        if (!w8) fail("W8w MUST-FAIL: the every-read tint within 1e-3 of the reference");
+      }
+      if (row_class == OTHER_READER && apart_from_site > REPORTED) reported += std::format(" {:08X} {:.2g}", row.hash, apart_from_site);
+    }
+    if (!text.empty() || !only.empty()) {
+      std::printf("  %08X whole light%s: %s\n", row.hash, overlay ? " (order overlay: W1w alone)" : "", text.empty() ? "pass" : (text + "FAIL").c_str());
+    }
+  }
+  std::printf("Whole light: %u rows; W1w's must-fail fires on %u; W10, W10P and W8w differ by at most %.3g; not in them: %u with an order overlay\n",
+              rows, w1_fires, most, overlay_rows);
+  for (size_t index = 0; index < ROW_CLASSES; ++index) {
+    const bool count_differs = all && class_rows[index] != CLASS_ROWS[index];
+    if (index == OTHER_READER) {
+      std::printf("  %s: %u rows%s; the site form and the whole light more than 1e-4 apart at v 0 or 0.5 on %td:%s\n", CLASS_NAMES[index], class_rows[index],
+                  count_differs ? " (want 852): FAIL" : "", std::ranges::count(reported, ' ') / 2, reported.c_str());
+    } else {
+      std::printf("  W10 must-fail (%s): over 1e-3 on %u of %u rows (want %u)%s%s%s\n", CLASS_NAMES[index], class_fires[index], class_rows[index],
+                  CLASS_ROWS[index], class_misses[index].empty() ? "" : ", not on", class_misses[index].c_str(), count_differs ? ": FAIL" : "");
+    }
+    failures += count_differs ? 1 : 0;
+  }
+  std::printf("  W10P must-fail: fires on %u of %u render target rows; W8w: %u readers with a fog read and %u with an order overlay, its must-fail fires on %u\n",
+              picture_fires, picture_rows, fog_drawn, overlay_fog, fog_fires);
+  if (all && fog_drawn + overlay_fog != FOG_KINDS[0]) {
+    std::printf("  W8w: want %u readers: FAIL\n", FOG_KINDS[0]);
+    ++failures;
+  }
+  std::printf("Whole light: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
+  return failures;
+}
+
+int Draws(const std::filesystem::path& site_rows, const std::filesystem::path& dumps, const std::filesystem::path& packs, bool all,
+          const std::set<uint32_t>& only) {
+  if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &device,
                                nullptr, &context))) {
-    std::printf("no WARP device: FAIL\n");
+    std::printf("no device: FAIL\n");
     return 1;
   }
   D3D11_SAMPLER_DESC sampler_desc = {.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT, .AddressU = D3D11_TEXTURE_ADDRESS_CLAMP,
@@ -906,26 +1254,127 @@ int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32
     std::printf("site_rows.tsv: %u lines are no row (its fields changed?): FAIL\n", unread);
     ++failures;
   }
-  uint32_t sites = 0, warp_rows = 0, glint_rows = 0, census_readers = 0;
+  uint32_t sites = 0, drawn_rows = 0, glint_rows = 0, census_readers = 0;
   std::string unproven;  // the census's readers with no site row (no site proof)
   for (const auto& row : twattila::forward_census::FORWARD_ROWS) {
     if (row.kind != twattila::forward_census::ForwardKind::READER) continue;
     ++census_readers;
     if (std::ranges::none_of(readers, [&row](const Reader& reader) { return reader.hash == row.hash; })) unproven += std::format(" {:08X}", row.hash);
   }
-  // Each row's results: run on WARP; a bar failed; each control and must-fail fired on one frame at least.
+  // C3: the sun-lit rows' bytes, and each one's reads of the sun's colour left by the patch against the reference's fog reads.
+  std::map<uint32_t, std::filesystem::path> files;
+  for (const auto& reader : readers) files[reader.hash] = reader.bytes;
+  for (const auto& folder : {dumps / "dump_shader_twattila_pack", packs / "twattila", packs / "twattila_tdd"}) AddShaderFiles(folder / "cso", &files);
+  using twattila::forward_census::ForwardKind;
+  std::set<uint32_t> fog_rows;
+  // C3, then C3w: the whole light on every row, the readers' too.
+  for (const bool whole_light : {false, true}) {
+    const char* name = whole_light ? "C3w" : "C3";
+    fog_rows.clear();
+    uint32_t token_rows = 0, token_failures = 0, reads_left = 0;
+    std::array<uint32_t, LOADED_SETS> fog_sets = {};
+    std::array<uint32_t, 3> fog_kinds = {};
+    for (const auto& row : twattila::forward_census::FORWARD_ROWS) {
+      if (row.kind == ForwardKind::NOT_SUN_LIT) continue;
+      ++token_rows;
+      const bool shadowless = whole_light || row.kind != ForwardKind::READER;
+      const auto code = files.contains(row.hash) ? ReadBytes(files[row.hash]) : std::vector<uint8_t>();
+      const auto original = twattila::dxbc::Read(code);
+      const auto patched = twattila::dxbc::Read(ambient_patch::Patch(code, true, 1, true, true, shadowless));
+      uint32_t fog_reads = 0, temps = 0;
+      ComPtr<ID3D11ShaderReflection> reflection;
+      D3D11_SHADER_INPUT_BIND_DESC lighting = {};
+      if (code.empty() || patched.tokens.empty() || SunTermsTinted(code, W8_TINT, &fog_reads).empty()
+          || FAILED(D3DReflect(code.data(), code.size(), IID_PPV_ARGS(&reflection)))
+          || FAILED(reflection->GetResourceBindingDescByName("lighting_VS_PS", &lighting))) {
+        std::printf("  %s %08X: %s: FAIL\n", name, row.hash, code.empty() ? "no bytes" : (patched.tokens.empty() ? "the patch is empty" : "no reference"));
+        ++token_failures;
+        continue;
+      }
+      // An instruction's reads of lighting_VS_PS c1.
+      const auto sun_reads = [&lighting](const std::vector<uint32_t>& tokens, size_t at) {
+        uint32_t reads = 0;
+        if ((tokens[at] & 0x7FF) == twattila::dxbc::OP_CUSTOMDATA) return reads;
+        const size_t end = at + twattila::dxbc::Length(tokens, at);
+        for (size_t operand_at = twattila::dxbc::internal::FirstOperand(tokens, at); operand_at < end;) {
+          twattila::dxbc::Operand operand;
+          if (twattila::dxbc::ParseOperand(tokens, operand_at, end, &operand) == 0) break;
+          reads += (operand.type == 8 && operand.index[0] == lighting.BindPoint && operand.index[1] == 1) ? 1 : 0;
+          operand_at += operand.length;
+        }
+        return reads;
+      };
+      const auto instruction = [](const std::vector<uint32_t>& tokens, size_t at) {
+        return std::vector<uint32_t>(tokens.begin() + static_cast<ptrdiff_t>(at),
+                                     tokens.begin() + static_cast<ptrdiff_t>(at + twattila::dxbc::Length(tokens, at)));
+      };
+      const auto original_list = Instructions(original.tokens, &temps);
+      const auto patched_list = Instructions(patched.tokens, &temps);
+      std::set<std::vector<uint32_t>> own_reads;  // the game's instructions with the sun's colour
+      for (const size_t at : original_list) {
+        if (sun_reads(original.tokens, at) != 0) own_reads.insert(instruction(original.tokens, at));
+      }
+      // The patch's own instructions: its loads where the code starts (t50's three, t49's four and with the whole light the
+      // sun's colour x rT), and at a reader's site the scale.
+      const size_t loads = shadowless ? 8 : 7;
+      const bool added = patched_list.size() == original_list.size() + 8;
+      // On the sun's colour all eight come before the game's own, which follow in their order.
+      bool in_order = added;
+      for (size_t index = 0; shadowless && in_order && index < original_list.size(); ++index) {
+        in_order = ((patched.tokens[patched_list[index + loads]] ^ original.tokens[original_list[index]]) & 0x7FF) == 0;
+      }
+      uint32_t load_reads = 0, left = 0;
+      bool own_tokens = true;
+      for (size_t index = 0; index < patched_list.size(); ++index) {
+        const uint32_t reads = sun_reads(patched.tokens, patched_list[index]);
+        if (index < loads) {
+          load_reads += reads;
+        } else {
+          left += reads;
+          own_tokens = own_tokens && (reads == 0 || own_reads.contains(instruction(patched.tokens, patched_list[index])));
+        }
+      }
+      const bool every_equal = twattila::dxbc::Read(EveryReadPatch(code, shadowless)).tokens == patched.tokens;
+      reads_left += left;
+      if (!in_order || left != fog_reads || load_reads != 1 || !own_tokens || every_equal != (fog_reads == 0)) {
+        if (++token_failures <= 12) {
+          std::printf("  %s %08X: %zu instructions added (want 8), %s, %u reads of the sun's colour left (the reference keeps %u), the load reads it %u times, %s tokens, the every-read tint's bytes %s: FAIL\n",
+                      name, row.hash, patched_list.size() - original_list.size(), in_order ? "the game's in order" : "NOT all before the game's", left, fog_reads, load_reads, own_tokens ? "the game's" : "OTHER", every_equal ? "equal" : "differ");
+        }
+      }
+      if (fog_reads == 0) continue;
+      fog_rows.insert(row.hash);
+      fog_sets[VANILLA_SET] += (row.set == twattila::forward_census::ForwardSet::VANILLA) ? 1 : 0;
+      fog_sets[TDD_SET] += row.loads_with_tdd ? 1 : 0;
+      ++fog_sets[UNION_SET];
+      ++fog_kinds[static_cast<size_t>(row.kind)];
+    }
+    const bool tokens_pass = token_failures == 0 && token_rows == SUN_LIT_ROWS && reads_left == FOG_ROWS[UNION_SET] && fog_sets == FOG_ROWS && fog_kinds == FOG_KINDS;
+    std::printf("%s: %u rows, %u reads of the sun's colour left; rows with a fog read %u / %u / %u (want %u / %u / %u), readers %u, twins %u, never shadowed %u; %u rows fail: %s\n",
+                name, token_rows, reads_left, fog_sets[0], fog_sets[1], fog_sets[2], FOG_ROWS[0], FOG_ROWS[1], FOG_ROWS[2], fog_kinds[0], fog_kinds[1], fog_kinds[2],
+                token_failures, tokens_pass ? "PASS" : "FAIL");
+    failures += tokens_pass ? 0 : 1;
+  }
+  // Each row's results: drawn (`full`: on every bar); a bar failed; each control and must-fail fired on one frame at least.
   struct Result {
     bool site = false;
     bool compared = false;
+    bool full = false;
     bool bar_failed = false;
     bool w1 = false;
     bool w2 = false;
     bool w2b = false;
     bool w3 = false;
+    bool w3_reach = false;
+    bool w3_picture = false;
     bool w4 = false;
     bool w8 = false;
+    bool w8_tint = false;
+    bool w8_every = false;
+    double w8_most = 0.0;  // the every-read tint's largest distance to the reference
   };
   std::vector<Result> results(readers.size());
+  std::vector<Result> captured_results(readers.size());  // on the captured frames alone
   std::set<std::string> classes;  // one row a class, set and build
   for (size_t reader_index = 0; reader_index < readers.size(); ++reader_index) {
     const Reader& reader = readers[reader_index];
@@ -944,7 +1393,7 @@ int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32
     uint32_t patched_temps = 0;
     const auto patched_list = Instructions(patched_program.tokens, &patched_temps);
     const Scale scale = patched.empty() ? Scale{} : FindScale(patched_program.tokens, patched_list, temps);
-    // The loads before the game's first instruction: rT's four, rC's three more where t50 is declared (today's tint).
+    // The loads before the game's first instruction: rT's four, rC's three more where t50 is declared (its tint).
     bool tint = false;
     for (size_t at = 2; !patched_list.empty() && at < patched_list.front(); at += twattila::dxbc::Length(patched_program.tokens, at)) {
       tint = tint || ((patched_program.tokens[at] & 0x7FF) == 88 && patched_program.tokens[at + 2] == ambient_patch::TINT_SLOT);
@@ -964,10 +1413,14 @@ int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32
       ++failures;
       continue;
     }
-    // WARP: the M rows, the comparison rows, W8's rows, one row a class, set and build; or all.
+    // On every bar: the M rows, the comparison rows, W8's rows, one row a class, set and build; or all. The other rows with a
+    // fog read on W1 and W8.
     const std::string& kind = reader.kind;
     const bool w8_row = std::ranges::find(W8_ROWS, reader.hash) != W8_ROWS.end() || reader.hash == W8_EXTRA;
-    if (only.empty() ? !(all || reader.m || reader.comparisons || w8_row || classes.insert(kind).second) : !only.contains(reader.hash)) continue;
+    const bool fog_row = fog_rows.contains(reader.hash);
+    const bool full = only.empty() ? (all || reader.m || reader.comparisons || w8_row || classes.insert(kind).second) : only.contains(reader.hash);
+    if (!full && !(fog_row && only.empty())) continue;
+    result.full = full;
     const auto game = Shader(code);
     const auto ours = Shader(patched);
     const auto todays = ambient_patch::Patch(code, true, 1, true, false);
@@ -982,10 +1435,11 @@ int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32
       continue;
     }
     std::vector<std::string> notes;
+    bool captured = false;  // the frame at hand is a captured one
     const auto fail = [&](const std::string& note) {
       notes.push_back(note);
       ++failures;
-      result.bar_failed = true;
+      (captured ? captured_results[reader_index] : result).bar_failed = true;
     };
     ComPtr<ID3D11PixelShader> today_scale;
     if (reader.m) {
@@ -994,33 +1448,36 @@ int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32
       if (!today_scale) {
         notes.push_back("W4: today's scale refused at create (counts as its failure)");
         result.w4 = true;
+        captured_results[reader_index].w4 = true;
       }
     }
-    // W8: the reference at t50 = 0.25 and at 0 (its control), the fog's reads it kept.
-    ComPtr<ID3D11PixelShader> w8_reference, w8_reference_zero;
-    uint32_t fog_reads = 0;
-    bool sun_terms_reach = false;
-    if (w8_row) {
-      uint32_t fog_reads_zero = 0;
-      w8_reference = Shader(SunTermsTinted(code, W8_TINT, &fog_reads));
-      w8_reference_zero = Shader(SunTermsTinted(code, 0.f, &fog_reads_zero));
-      if (!w8_reference || !w8_reference_zero || fog_reads != 1 || !tint) {
-        fail(std::format("W8: reference {}, fog reads {} (want 1), today's tint {}", w8_reference ? "made" : "not made", fog_reads, tint ? "yes" : "NO"));
+    // W8 and W8T: t50's tint against the reference.
+    TintShaders tint_shaders;
+    if (tint || fog_row) {
+      tint_shaders = MakeTintShaders(code, false, kind.starts_with("OIT_FOLIAGE"));
+      if (!tint_shaders.reference || (fog_row && !(tint_shaders.reference_zero && tint_shaders.every_reference && tint_shaders.every_patch))) {
+        fail("W8: a reference not made");
+        tint_shaders = {};
       }
     }
+    if (fog_row && !tint) fail("W8: the patch gives no tint");
     bool w4_w1 = false;
     std::string w3_moves;  // each frame's W3 control move (named where it misses)
     std::vector<FrameKind> frame_kinds(FRAME_KINDS.begin(), FRAME_KINDS.end());
     for (size_t frame_index = 0; frame_index < frame_kinds.size(); ++frame_index) {
       const FrameKind frame_kind = frame_kinds[frame_index];
       const char* tag = FRAME_NAMES[static_cast<size_t>(frame_kind)];
+      captured = frame_kind == FrameKind::CAPTURED || frame_kind == FrameKind::CAPTURED_GLINT;
+      // The frame's own result, and its measure of a difference.
+      Result& hit = captured ? captured_results[reader_index] : result;
+      const auto size = [captured](const Apart& apart) { return captured ? apart.relative : apart.largest; };
       Frame frame;
       if (!MakeFrame(code, frame_kind, &frame)) {
         fail(std::format("{}: no frame", tag));
         break;
       }
       frame.replicate_atlas = kind.find("fetch4/") != std::string::npos;
-      result.compared = true;
+      hit.compared = true;
       // W1: unbound, three atlases; must fail: visibility 0.
       std::array<Values, 3> game_at;  // LIT, SHADOWED, HALF
       for (const Atlas atlas : {Atlas::LIT, Atlas::SHADOWED, Atlas::HALF}) {
@@ -1031,57 +1488,90 @@ int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32
       const Values& game_lit = game_at[static_cast<size_t>(Atlas::LIT)];
       const Values& game_shadowed = game_at[static_cast<size_t>(Atlas::SHADOWED)];
       const auto ours_zero = Run(frame, ours.Get(), Atlas::LIT, 1.f, true);
-      result.w1 = result.w1 || Compare(ours_zero, game_lit).values != 0;
-      // W2: in range, v = 0 on a lit atlas against the shadowed atlas; control: the inputs reach the shadow.
-      if (Compare(game_lit, game_shadowed).values != 0) {
-        result.w2 = true;
-        if (const Apart apart = Compare(ours_zero, game_shadowed); apart.values != 0) fail(std::format("W2 {}: {} values differ", tag, apart.values));
-      }
-      // W2b: no split, v = 0 on a lit atlas against the site set to 0; must fail: today's form (comparisons or empty).
-      const auto forced_zero = Run(frame, forced[0].Get(), Atlas::LIT, -1.f, false);
-      if (const Apart apart = Compare(Run(frame, ours.Get(), Atlas::LIT, 1.f, false), forced_zero); apart.values != 0) {
-        fail(std::format("W2b {}: {} values differ", tag, apart.values));
-      }
-      const auto todays_out = Run(frame, todays_shader ? todays_shader.Get() : game.Get(), Atlas::LIT, todays_shader ? 1.f : -1.f, false);
-      result.w2b = result.w2b || Compare(todays_out, forced_zero).values != 0;
-      // W3: v = 0.25, 0.5, 0.75 against the site set to v.
-      std::array<Values, 4> forced_out;
-      for (size_t index = 1; index < forced.size(); ++index) {
-        const float v = 0.25f * static_cast<float>(index);
-        forced_out[index] = Run(frame, forced[index].Get(), Atlas::LIT, -1.f, true);
-        const Apart apart = Compare(Run(frame, ours.Get(), Atlas::LIT, 1.f - v, true), forced_out[index]);
-        if (apart.largest > 1e-6) fail(std::format("W3 {} v {}: {} values differ, at most {:.3g}", tag, v, apart.values, apart.largest));
-      }
-      // Control: the reference moves by more than ten times W3's tolerance at v = 0.5 (W3's pass is not within its noise).
-      const Apart move = Compare(forced_out[2], game_lit);
-      w3_moves += std::format(" {} {:.3g} ({} values)", tag, move.largest, move.values);
-      result.w3 = result.w3 || move.largest > 1e-5;
-      // W4 (the M rows): today's scale fails W3 (and W1, noted).
-      if (today_scale) {
+      hit.w1 = hit.w1 || Compare(ours_zero, game_lit).values != 0;
+      if (full) {
+        // W2: in range, v = 0 on a lit atlas against the shadowed atlas; control: the inputs reach the shadow.
+        if (Compare(game_lit, game_shadowed).values != 0) {
+          hit.w2 = true;
+          if (const Apart apart = Compare(ours_zero, game_shadowed); apart.values != 0) fail(std::format("W2 {}: {} values differ", tag, apart.values));
+        }
+        // W2b: no split, v = 0 on a lit atlas against the site set to 0; must fail: today's form (comparisons or empty).
+        const auto forced_zero = Run(frame, forced[0].Get(), Atlas::LIT, -1.f, false);
+        if (const Apart apart = Compare(Run(frame, ours.Get(), Atlas::LIT, 1.f, false), forced_zero); apart.values != 0) {
+          fail(std::format("W2b {}: {} values differ", tag, apart.values));
+        }
+        const auto todays_out = Run(frame, todays_shader ? todays_shader.Get() : game.Get(), Atlas::LIT, todays_shader ? 1.f : -1.f, false);
+        hit.w2b = hit.w2b || Compare(todays_out, forced_zero).values != 0;
+        // W3: v = 0.25, 0.5, 0.75 against the site set to v.
+        std::array<Values, 4> forced_out;
         for (size_t index = 1; index < forced.size(); ++index) {
           const float v = 0.25f * static_cast<float>(index);
-          result.w4 = result.w4 || Compare(Run(frame, today_scale.Get(), Atlas::LIT, 1.f - v, true), forced_out[index]).largest > 1e-6;
+          forced_out[index] = Run(frame, forced[index].Get(), Atlas::LIT, -1.f, true);
+          const Apart apart = Compare(Run(frame, ours.Get(), Atlas::LIT, 1.f - v, true), forced_out[index]);
+          if (size(apart) > TOLERANCE) fail(std::format("W3 {} v {}: {} values differ, at most {:.3g}", tag, v, apart.values, size(apart)));
         }
-        w4_w1 = w4_w1 || Compare(Run(frame, today_scale.Get(), Atlas::LIT, -1.f, true), game_lit).values != 0;
-      }
-      // W8: today's every-read tint (S2's patch, visibility 1, t50 = 0.25) against the reference.
-      if (w8_reference && w8_reference_zero) {
-        if (const Apart apart = Compare(Run(frame, w8_reference_zero.Get(), Atlas::LIT, -1.f, true), game_lit); apart.values != 0) {
-          fail(std::format("W8 {}: the reference at t50 0 differs from the game in {} values", tag, apart.values));
+        // W3's reach (must fail: a visibility 0.0001 off) and W3P: each pixel its own v; must fail: the same picture's pixels
+        // with x and y exchanged, and one texel off.
+        if (frame.targets != 0) {
+          hit.w3_reach = hit.w3_reach || size(Compare(Run(frame, ours.Get(), Atlas::LIT, 0.5f + 1e-4f, true), forced_out[2])) > TOLERANCE;
+          forced_out[0] = Run(frame, forced[0].Get(), Atlas::LIT, -1.f, true);
+          const Values pictured = Run(frame, ours.Get(), Atlas::LIT, PICTURE, true);
+          if (const Apart apart = Compare(pictured, PictureOf(forced_out, Quarters)); size(apart) > TOLERANCE) {
+            fail(std::format("W3P {}: {} values differ, at most {:.3g}", tag, apart.values, size(apart)));
+          }
+          hit.w3_picture = hit.w3_picture
+                           || (size(Compare(pictured, PictureOf(forced_out, Exchanged))) > TOLERANCE
+                               && size(Compare(pictured, PictureOf(forced_out, OneOff))) > TOLERANCE);
+        } else {
+          hit.w3_reach = true;
+          hit.w3_picture = true;
         }
-        const auto reference = Run(frame, w8_reference.Get(), Atlas::LIT, -1.f, true);
-        sun_terms_reach = sun_terms_reach || Compare(reference, game_lit).values != 0;
-        result.w8 = result.w8 || Compare(Run(frame, ours.Get(), Atlas::LIT, 0.f, true, W8_TINT), reference).largest > 1e-3;
+        // Control: the reference moves by more than ten times W3's tolerance at v = 0.5 (W3's pass is not within its noise).
+        const Apart move = Compare(forced_out[2], game_lit);
+        w3_moves += std::format(" {} {:.3g} ({} values)", tag, size(move), move.values);
+        hit.w3 = hit.w3 || size(move) > 1e-5;
+        // W4 (the M rows): today's scale fails W3 (and W1, noted).
+        if (today_scale) {
+          for (size_t index = 1; index < forced.size(); ++index) {
+            const float v = 0.25f * static_cast<float>(index);
+            hit.w4 = hit.w4 || size(Compare(Run(frame, today_scale.Get(), Atlas::LIT, 1.f - v, true), forced_out[index])) > TOLERANCE;
+          }
+          w4_w1 = w4_w1 || Compare(Run(frame, today_scale.Get(), Atlas::LIT, -1.f, true), game_lit).values != 0;
+        }
       }
-      // GLINT and RESEED after the three on a row whose controls they left blind.
-      const bool fired = result.w1 && result.w2 && result.w2b && result.w3 && (!w8_row || result.w8) && (!reader.m || result.w4);
-      if (frame_index + 1 == FRAME_KINDS.size() && !fired) {
-        frame_kinds.insert(frame_kinds.end(), {FrameKind::GLINT, FrameKind::RESEED});
-        ++glint_rows;
+      // W8 (a fog read) or W8T, and W8's controls.
+      if (tint_shaders.reference) {
+        const TintDraws draws = DrawTint(frame, tint_shaders, ours.Get(), game_lit);
+        if (size(draws.bar) > TOLERANCE) {
+          fail(std::format("{} {}: {} values differ, at most {:.3g}", fog_row ? "W8" : "W8T", tag, draws.bar.values, size(draws.bar)));
+        }
+        if (draws.zero.values != 0) {
+          fail(std::format("W8 {}: the reference at t50 0 differs from the game in {} values", tag, draws.zero.values));
+        }
+        hit.w8_tint = hit.w8_tint || draws.control.values != 0;
+        hit.w8 = hit.w8 || size(draws.every_patch) > 1e-3;
+        hit.w8_every = hit.w8_every || size(draws.every_reference) > TOLERANCE;
+        hit.w8_most = std::max(hit.w8_most, size(draws.every_patch));
+      } else {
+        hit.w8_tint = true;
+      }
+      // GLINT and RESEED after the three on a row whose controls they left blind, then CAPTURED, and CAPTURED GLINT where that
+      // leaves one blind.
+      const bool fired = hit.w1 && (!w8_row || hit.w8) && (captured || hit.w8_tint)
+                         && (!full || (hit.w2 && hit.w2b && hit.w3 && (!today_scale || hit.w4) && (captured || (hit.w3_reach && hit.w3_picture))));
+      if (frame_index + 1 == FRAME_KINDS.size()) {
+        if (!fired) {
+          frame_kinds.insert(frame_kinds.end(), {FrameKind::GLINT, FrameKind::RESEED});
+          ++glint_rows;
+        }
+        frame_kinds.push_back(FrameKind::CAPTURED);
+      } else if (frame_kind == FrameKind::CAPTURED && !fired) {
+        frame_kinds.push_back(FrameKind::CAPTURED_GLINT);
       }
     }
+    captured = false;
     if (!result.compared) continue;
-    ++warp_rows;
+    ++drawn_rows;
     // The controls and must-fails on no frame: named (each a failure).
     const auto missed = [&](bool fired, const std::string& note) {
       if (fired) return;
@@ -1089,21 +1579,99 @@ int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32
       ++failures;
     };
     missed(result.w1, "W1 CONTROL: t49 at visibility 0 equal");
-    missed(result.w2, "W2 CONTROL: lit and shadowed atlas alike");
-    missed(result.w2b, std::format("W2b CONTROL: today's {} equal", todays_shader ? "comparisons form" : "empty patch"));
-    missed(result.w3, "W3 CONTROL: the reference at v 0.5 moves the lit game by 1e-5 or less (at most:" + w3_moves + ")");
+    missed(!full || result.w2, "W2 CONTROL: lit and shadowed atlas alike");
+    missed(!full || result.w2b, std::format("W2b CONTROL: today's {} equal", todays_shader ? "comparisons form" : "empty patch"));
+    missed(!full || result.w3, "W3 CONTROL: the reference at v 0.5 moves the lit game by 1e-5 or less (at most:" + w3_moves + ")");
+    missed(!full || result.w3_reach, "W3 MUST-FAIL: a visibility 0.0001 off passes W3's bar");
+    missed(!full || result.w3_picture, "W3P MUST-FAIL: the picture with x and y exchanged, or one texel off, passes");
+    missed(result.w8_tint, "W8 CONTROL: t50's tint moves nothing");
     if (reader.m) {
       missed(result.w4, "W4: today's scale passes W3");
       notes.push_back(std::format("W4: today's scale fails W3 {}, W1 {}", result.w4 ? "yes" : "NO", w4_w1 ? "yes" : "no"));
     }
     if (w8_row) {
-      missed(result.w8, "W8 MUST-FAIL: today's every-read tint within 1e-3 of the reference");
-      notes.push_back(std::format("W8: today's tint {}, the sun terms' tint reaches the outputs {}", result.w8 ? "differs" : "EQUAL", sun_terms_reach ? "yes" : "no"));
+      missed(result.w8, "W8 MUST-FAIL: the every-read tint within 1e-3 of the reference");
+      missed(result.w8_every, "W8T MUST-FAIL: the reference with the fog's read tinted too passes the bar");
     }
-    std::string text = notes.empty() ? "W1 W2 W2b W3 pass" : "";
+    if (fog_row) {
+      notes.push_back(std::format("W8: the every-read tint {:.3g} from the reference", result.w8_most));
+    }
+    std::string text = notes.empty() ? "pass" : "";
     for (const auto& note : notes) text += note + "; ";
-    std::printf("  %08X %s%s%s%s%s: %s\n", reader.hash, reader.m ? "M " : "", reader.comparisons ? "cmp " : "", w8_row ? "W8 " : "", kind.c_str(),
+    std::printf("  %08X %s%s%s%s%s%s: %s\n", reader.hash, full ? "" : "W1 W8 alone ", reader.m ? "M " : "", reader.comparisons ? "cmp " : "", w8_row ? "W8 " : "", kind.c_str(),
                 reader.loads_with_tdd ? "" : " (not with TDD)", text.c_str());
+  }
+  // The rows with a fog read, the readers' and the shadowless ones': by loaded set below.
+  struct FogRow {
+    uint32_t hash = 0;
+    std::array<bool, LOADED_SETS> sets = {};
+    Result result;
+  };
+  std::vector<FogRow> fog_results;
+  for (size_t index = 0; index < readers.size(); ++index) {
+    if (!fog_rows.contains(readers[index].hash)) continue;
+    fog_results.push_back({.hash = readers[index].hash, .sets = {readers[index].set == "VANILLA", readers[index].loads_with_tdd, true}, .result = results[index]});
+  }
+  for (const auto& row : twattila::forward_census::FORWARD_ROWS) {
+    if (row.kind == ForwardKind::READER || !fog_rows.contains(row.hash)) continue;
+    fog_results.push_back({.hash = row.hash, .sets = {row.set == twattila::forward_census::ForwardSet::VANILLA, row.loads_with_tdd, true}});
+    if (!only.empty() && !only.contains(row.hash)) continue;
+    Result& result = fog_results.back().result;
+    const auto code = ReadBytes(files[row.hash]);
+    const auto game = Shader(code);
+    const auto ours = Shader(ambient_patch::Patch(code, true, 1, true, true, true));
+    const TintShaders tint_shaders = MakeTintShaders(code, true, row.family == twattila::forward_census::ForwardFamily::OIT_FOLIAGE);
+    if (!game || !ours || !tint_shaders.reference || !tint_shaders.reference_zero || !tint_shaders.every_reference || !tint_shaders.every_patch) {
+      std::printf("  %08X shadowless: a shader not made: FAIL\n", row.hash);
+      ++failures;
+      result.bar_failed = true;
+      continue;
+    }
+    std::string text;
+    const auto fail = [&](const std::string& note) {
+      text += note + "; ";
+      ++failures;
+      result.bar_failed = true;
+    };
+    std::vector<FrameKind> frame_kinds(FRAME_KINDS.begin(), FRAME_KINDS.end());
+    frame_kinds.push_back(FrameKind::CAPTURED);
+    for (size_t frame_index = 0; frame_index < frame_kinds.size(); ++frame_index) {
+      const char* tag = FRAME_NAMES[static_cast<size_t>(frame_kinds[frame_index])];
+      const bool captured = frame_kinds[frame_index] == FrameKind::CAPTURED;
+      const auto size = [captured](const Apart& apart) { return captured ? apart.relative : apart.largest; };
+      Frame frame;
+      if (!MakeFrame(code, frame_kinds[frame_index], &frame)) {
+        fail(std::format("{}: no frame", tag));
+        break;
+      }
+      result.compared = true;
+      const Values game_lit = Run(frame, game.Get(), Atlas::LIT, -1.f, true);
+      if (const Apart apart = Compare(Run(frame, ours.Get(), Atlas::LIT, -1.f, true), game_lit); apart.values != 0) {
+        fail(std::format("W1 {}: {} values differ, at most {:.3g}", tag, apart.values, size(apart)));
+      }
+      const TintDraws draws = DrawTint(frame, tint_shaders, ours.Get(), game_lit);
+      if (size(draws.bar) > TOLERANCE) {
+        fail(std::format("W8 {}: {} values differ, at most {:.3g}", tag, draws.bar.values, size(draws.bar)));
+      }
+      if (draws.zero.values != 0) {
+        fail(std::format("W8 {}: the reference at t50 0 differs from the game in {} values", tag, draws.zero.values));
+      }
+      if (!captured) {
+        result.w1 = result.w1 || Compare(Run(frame, ours.Get(), Atlas::LIT, 1.f, true), game_lit).values != 0;
+        result.w8_tint = result.w8_tint || draws.control.values != 0;
+        result.w8 = result.w8 || size(draws.every_patch) > 1e-3;
+        result.w8_every = result.w8_every || size(draws.every_reference) > TOLERANCE;
+        result.w8_most = std::max(result.w8_most, size(draws.every_patch));
+      }
+      // The two frames for a row its frames left blind, as the readers'.
+      if (captured && !(result.w1 && result.w8_tint)) {
+        frame_kinds.insert(frame_kinds.end(), {FrameKind::GLINT, FrameKind::RESEED});
+      }
+    }
+    if (!result.w1) fail("W1 CONTROL: t49 at visibility 0 equal");
+    if (!result.w8_tint) fail("W8 CONTROL: t50's tint moves nothing");
+    std::printf("  %08X %s: %sW8: the every-read tint %.3g from the reference\n", row.hash, row.kind == ForwardKind::TWIN ? "twin" : "never shadowed",
+                text.c_str(), result.w8_most);
   }
   // Every reader of the census (forward_census_rows.h, both sets) needs its site row; every site row is a census reader
   // of its own set and loaded set.
@@ -1168,31 +1736,86 @@ int Warp(const std::filesystem::path& site_rows, bool all, const std::set<uint32
       }
     }
     const MustFailCounts& design = DESIGN_COUNTS[set];
-    std::printf("%s: %u readers (%u at their site), %u compared on WARP, %u with a bar failure; W2 control %u, W3 control %u\n", SET_NAMES[set],
+    std::printf("%s: %u readers (%u at their site), %u drawn, %u with a bar failure; W2 control %u, W3 control %u\n", SET_NAMES[set],
                 rows.readers, set_sites, compared, bar_failed, w2, w3);
     const std::array<std::tuple<const char*, uint32_t, uint32_t, uint32_t>, 6> lines = {{
         {"W1 must-fail (t49 at visibility 0)", fired.readers, rows.readers, design.readers},
         {"W2b must-fail (today's comparisons form)", fired.comparisons, rows.comparisons, design.comparisons},
         {"W2b must-fail (today's empty patch)", fired.others, rows.others, design.others},
         {"W4 must-fail (today's scale fails W3)", fired.m, rows.m, design.m},
-        {"W8 must-fail (today's every-read tint)", fired.w8, rows.w8, design.w8},
-        // Section 8 asks it "with its captured constants": none exist yet, so the row fires on the synthetic frames.
-        {"W8 extra 2E9F5935 (synthetic GLINT / RESEED frames; captured constants pending)", fired.w8_extra, rows.w8_extra, design.w8_extra},
+        {"W8 must-fail (the every-read tint)", fired.w8, rows.w8, design.w8},
+        // Section 8 asks it "with its captured constants": its line under "Captured constants".
+        {"W8 extra 2E9F5935 (the synthetic frames)", fired.w8_extra, rows.w8_extra, design.w8_extra},
     }};
     for (size_t line = 0; line < lines.size(); ++line) {
       const auto& [name, fires, set_rows, count] = lines[line];
       // The site rows' own count of the set against section 8's; with `all` the must-fail on each of them.
       const bool rows_differ = set_rows != count;
-      const bool short_of = all && fires != count;
+      // W4's, W8's and its extra's rows are drawn unless `only` names others.
+      const bool short_of = (all || (only.empty() && line >= 3)) && fires != count;
       std::printf("  %s: fires on %u of %u rows (section 8: %u)%s%s\n", name, fires, set_rows, count, rows_differ ? ": the set's rows differ from section 8: FAIL" : "",
                   short_of ? std::format(": FAIL, missed:{}", misses[line]).c_str() : "");
       failures += (rows_differ || short_of) ? 1 : 0;
     }
+    uint32_t fog_drawn = 0, fog_failed = 0, fog_shadow = 0, fog_moved = 0, fog_every = 0, fog_every_reference = 0;
+    std::string unmoved;
+    for (const auto& row : fog_results) {
+      if (!row.sets[set] || !row.result.compared) continue;
+      ++fog_drawn;
+      fog_failed += row.result.bar_failed ? 1 : 0;
+      fog_shadow += row.result.w1 ? 1 : 0;
+      fog_moved += row.result.w8_tint ? 1 : 0;
+      if (!row.result.w8_tint) unmoved += std::format(" {:08X}", row.hash);
+      fog_every += row.result.w8 ? 1 : 0;
+      fog_every_reference += row.result.w8_every ? 1 : 0;
+    }
+    const bool fog_short = (only.empty() && fog_drawn != FOG_ROWS[set]) || (all && fog_every != FOG_ROWS[set]);
+    std::printf("  W8, the rows with a fog read: %u of %u drawn, %u with a bar failure; W1's must-fail fires on %u, the reference moves %u%s, the every-read"
+                " tint is over 1e-3 on %u, its reference fails W8's bar on %u%s\n",
+                fog_drawn, FOG_ROWS[set], fog_failed, fog_shadow, fog_moved, unmoved.empty() ? "" : std::format(" (not{})", unmoved).c_str(), fog_every, fog_every_reference, fog_short ? ": FAIL" : "");
+    failures += fog_short ? 1 : 0;
   }
+  // The captured frames: their bars count above (a failure each); their controls and must-fails on the rows each asks for: a
+  // miss fails, but on an HDR-off build (gamma_correct_ldr: its frame is not this HDR one, whose sun saturates it) it is named.
+  std::array<uint32_t, 7> captured_fires = {};
+  std::array<uint32_t, 7> captured_rows = {};
+  std::array<std::string, 7> captured_misses;
+  uint32_t captured_failed = 0;
+  std::array<uint32_t, 7> hdr_misses = {};
+  for (size_t index = 0; index < readers.size(); ++index) {
+    const Result& result = captured_results[index];
+    if (!result.compared) continue;
+    captured_failed += result.bar_failed ? 1 : 0;
+    const Reader& reader = readers[index];
+    const bool full = results[index].full;
+    const std::array<std::pair<bool, bool>, 7> asked = {{{true, result.w1}, {full, result.w2}, {full, result.w2b}, {full, result.w3}, {reader.m, result.w4},
+                                                         {std::ranges::find(W8_ROWS, reader.hash) != W8_ROWS.end(), result.w8}, {reader.hash == W8_EXTRA, result.w8}}};
+    for (size_t line = 0; line < asked.size(); ++line) {
+      if (!asked[line].first) continue;
+      ++captured_rows[line];
+      captured_fires[line] += asked[line].second ? 1 : 0;
+      if (asked[line].second) continue;
+      const auto row = std::ranges::lower_bound(twattila::forward_census::FORWARD_ROWS, reader.hash, {}, &twattila::forward_census::ForwardRow::hash);
+      const bool hdr_off = row != twattila::forward_census::FORWARD_ROWS.end() && row->hash == reader.hash && row->ldr;
+      captured_misses[line] += std::format(" {:08X}{}", reader.hash, hdr_off ? "" : "!");
+      hdr_misses[line] += hdr_off ? 0 : 1;
+    }
+  }
+  std::printf("Captured constants (camera, shadow map, lighting of a day battle frame): %u rows, %u with a bar failure\n", captured_rows[0], captured_failed);
+  constexpr std::array<const char*, 7> CAPTURED_NAMES = {"W1 must-fail", "W2 control", "W2b must-fail", "W3 control", "W4 must-fail", "W8 must-fail", "W8 extra 2E9F5935"};
+  for (size_t line = 0; line < CAPTURED_NAMES.size(); ++line) {
+    std::printf("  %s: fires on %u of %u rows%s%s%s\n", CAPTURED_NAMES[line], captured_fires[line], captured_rows[line],
+                captured_misses[line].empty() ? "" : ", not on (HDR-off builds; ! another's):", captured_misses[line].c_str(),
+                hdr_misses[line] != 0 ? ": FAIL" : "");
+    failures += hdr_misses[line] != 0 ? 1 : 0;
+  }
+  const auto fired = [&results](auto member) { return std::ranges::count_if(results, [member](const Result& result) { return result.compared && result.*member; }); };
+  std::printf("On the synthetic frames, of %u rows (%td on every bar): W3's reach (0.0001) fires on %td, W3P's pixel order on %td, t50's tint moves %td\n",
+              drawn_rows, fired(&Result::full), fired(&Result::w3_reach), fired(&Result::w3_picture), fired(&Result::w8_tint));
   std::printf("Site: %u of %u census readers at site_flow.py's site (%zu site rows)\n", sites, census_readers, readers.size());
-  std::printf("WARP: %u rows on %zu frames each, the glint and reseed frames on %u of them\n", warp_rows, FRAME_KINDS.size(), glint_rows);
-  std::printf("W8's bar (S3's fog skip equal to the reference): not run (no S3 in this tree)\n");
-  std::printf("S2 WARP: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
+  std::printf("Drawn: %u rows on %zu frames each, the glint and reseed frames on %u of them\n", drawn_rows, FRAME_KINDS.size(), glint_rows);
+  failures += WholeLight(files, fog_rows, all, only);
+  std::printf("S2 draws: %s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
   return failures == 0 ? 0 : 1;
 }
 #endif
@@ -1204,14 +1827,15 @@ int main(int argc, char** argv) {
   const std::filesystem::path repo = argv[1], dumps = argv[2], golden_path = argv[3];
   const std::string mode = argv[4];
 #ifdef PATCH_END_SITE
-  if (mode == "warp") {
-    // "all", "design" or "rows:<hash>,<hash>" (those rows alone on WARP: a look at a row, its per-set counts short).
-    const std::string scope = argc > 5 ? argv[5] : "design";
+  if (mode == "draw") {
+    // "all", "design" or "rows:<hash>,<hash>" (those rows alone: a look at a row, its per-set counts short).
+    if (argc < 7) return 2;
+    const std::string scope = argv[5];
     std::set<uint32_t> only;
     if (scope.starts_with("rows:")) {
       for (const auto part : std::views::split(std::string_view(scope).substr(5), ',')) only.insert(std::stoul(std::string(part.begin(), part.end()), nullptr, 16));
     }
-    return Warp(golden_path, scope == "all", only);
+    return Draws(golden_path, dumps, argv[6], scope == "all", only);
   }
 #endif
   const std::string attila_rt = ReadText(repo / "src/games/twattila/rt_scene.hpp");
@@ -1228,12 +1852,7 @@ int main(int argc, char** argv) {
       colour_register = std::stoul(match[1]);
     }
     std::map<uint32_t, std::filesystem::path> files;
-    for (const auto& found : std::filesystem::directory_iterator(dumps / (std::string("dump_shader_") + game + "_pack") / "cso")) {
-      const auto name = found.path().filename().string();
-      if (name.starts_with("0x") && name.find(".ps_") == 10 && name.ends_with(".cso")) {
-        files[static_cast<uint32_t>(std::stoul(name.substr(2, 8), nullptr, 16))] = found.path();
-      }
-    }
+    AddShaderFiles(dumps / (std::string("dump_shader_") + game + "_pack") / "cso", &files);
     const auto file = [&](uint32_t hash) { return files.contains(hash) ? files[hash] : std::filesystem::path(); };
     for (const uint32_t hash : Hashes(text, "LIGHT_BOUNCE_DRAWS", "\\{\\.shader_hash = 0x")) {
       const size_t at = text.find(std::format("{{.shader_hash = 0x{:08X}", hash), text.find("LIGHT_BOUNCE_DRAWS = {"));
@@ -1294,6 +1913,23 @@ int main(int argc, char** argv) {
     std::printf("W0: %zu golden rows, %zu now, not the same rows: FAIL\n", golden.size(), rows.size());
     return 1;
   }
+  // As installed: Attila 64's forward list is forward_shadows.hpp's, its own calls (the test switch's two lists have no
+  // array there), in FORWARD_SHADOW_READERS' place (the 32-bit add-on's).
+  auto installed = rows;
+  {
+    const auto frozen = Hashes(attila_rt, "FORWARD_SHADOW_READERS", "");
+    std::erase_if(installed, [&](const Row& row) { return row.game == "twattila" && row.forward && std::ranges::find(frozen, row.hash) != frozen.end(); });
+    std::map<uint32_t, std::filesystem::path> files;
+    AddShaderFiles(dumps / "dump_shader_twattila_pack" / "cso", &files);
+    const std::string text = ReadText(repo / "src/games/twattila/forward_shadows.hpp");
+    const std::regex call("screen_space_shadows::PatchForwardShadows\\((\\w+)(, true)?(, true)?(, true)?\\);");
+    for (auto found = std::sregex_iterator(text.begin(), text.end(), call); found != std::sregex_iterator(); ++found) {
+      for (const uint32_t hash : Hashes(text, (*found)[1], "")) {
+        installed.push_back({.game = "twattila", .forward = true, .hash = hash, .file = files.contains(hash) ? files[hash] : std::filesystem::path(),
+                             .declare_position = (*found)[2].matched, .end_site = (*found)[3].matched, .shadowless = (*found)[4].matched});
+      }
+    }
+  }
   // S2's and the shadows-off builds' parameters off, the golden run's arguments: every row as before.
   int same = 0;
   for (const auto& row : rows) {
@@ -1307,19 +1943,19 @@ int main(int argc, char** argv) {
     }
   }
   std::printf("W0 S2 off: %d of %zu rows as golden\n", same, rows.size());
-  // The add-ons' own arguments: only the three shipped water rows and the 24 shadows-off sun builds (R-2042 G2: 8 each in
-  // Attila, Thrones and Rome II) change.
-  std::set<std::string> expected = {"twattila\tforward\tC9FBACCB", "twattila\tforward\t2E9F5935", "twattila\tforward\t05A111E1"};
-  for (const auto& row : rows) {
-    if (row.shadowless) expected.insert(Key(row));
+  // The add-ons' own arguments: only Attila's 2 battle waters and 9 campaign seas and the 24 shadows-off sun builds (R-2042
+  // G2: 8 each in Attila, Thrones and Rome II) change.
+  std::set<std::string> expected;
+  for (const auto& row : installed) {
+    if (row.end_site || row.shadowless) expected.insert(Key(row));
   }
-  if (expected.size() != 3 + 24) {
-    std::printf("W0: %zu shadows-off sun builds, want 24: FAIL\n", expected.size() - 3);
+  if (expected.size() != 2 + 9 + 24) {
+    std::printf("W0: %zu rows at the shadow's end or on the sun's colour, want 2 + 9 + 24: FAIL\n", expected.size());
     ++failures;
   }
   std::set<std::string> changed;
-  for (const auto& row : rows) {
-    const std::string& before = golden[Key(row)].second;
+  for (const auto& row : installed) {
+    const std::string before = golden.contains(Key(row)) ? golden[Key(row)].second : "no row";
     const auto now = Output(row, row.declare_position, row.end_site, row.shadowless);
     if (before != now) {
       changed.insert(Key(row));

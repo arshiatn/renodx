@@ -66,6 +66,7 @@
 #include "./engine_tests.hpp"
 #include "./feature_settings.hpp"
 #include "./forward_census.hpp"
+#include "./forward_shadows.hpp"
 #include "./credits.hpp"
 #include "./grass_fade.hpp"
 #include "./graphics_page.hpp"
@@ -83,12 +84,14 @@
 // RENODX_TW_SET's key "memory": the constant buffer ring's own reservations beside the address space.
 #define RENODX_TEST_HOOKS_MEMORY twattila::buffer_pool::Reserved
 #include "./test_hooks.hpp"
+#include "./torch_di_host.hpp"
 #include "./water_effects.hpp"
 #include "./worker_pool.hpp"
 #include "./smoke_map.hpp"
 #include "./ssr_hiz.hpp"
 #include "./shared.h"
 #include "./frame_gamma.hlsli"
+#include "./nis_sharpen.hpp"
 
 constexpr char BUILD_DATE[] = __DATE__;
 constexpr char BUILD_TIME[] = __TIME__;
@@ -283,6 +286,11 @@ void BuildRuntimeData() {
   };
   // The point lights with the game's point light shadows (pointlight08-39): the game's bytes but at a traced draw.
   twattila::rt_scene::TakePointShadowLightCodes(&custom_shaders);
+  // The reflections' two blurs (reflections_blur_x, _y, _y_half): the game's own shaders draw, ours are for whole ray-traced
+  // reflections alone.
+  for (const uint32_t hash : {0xAEA114D4u, 0xEAF8F13Bu, 0x81D33CEFu}) {
+    custom_shaders.erase(hash);
+  }
   // The reflections' draws (ssr00, ssr01; ssr02-05 their Shader Model 4 / 4.1 builds): the ray-traced reflections, else the
   // depth pyramid (rt_scene.hpp, ssr_hiz.hpp). The game's MSAA builds (ssr06, ssr07) have neither.
   for (const uint32_t hash : {0x66006BEAu, 0x47D75349u, 0x485F33D7u, 0x0AC579F6u, 0x8E734BAAu, 0xC8BD2B2Fu}) {
@@ -869,7 +877,8 @@ bool TwoShadowCascades(const twattila::rt_scene::Settings& rt_settings) {
 float shadow_pass_row = (ATTILA64 ? 1.f : 0.f);  // Skip the Game's Shadow Map Work (shadow_pass.hpp)
 twattila::feature_settings::SssSliders sss_sliders;
 twattila::smoke_map::Sliders smoke_map_sliders;
-twattila::feature_settings::AaSliders aa_sliders;
+// DLSS Input: t00 writes linear in every mode. 32-bit has no such row and runs DLSS after the tone mapper: the square root.
+twattila::feature_settings::AaSliders aa_sliders = {.dlss_input = (ATTILA64 ? 0.f : 2.f)};
 // Ray tracing's (twattila/rt_scene.hpp).
 twattila::rt_scene::Sliders rt_sliders;
 tw::engine_tweaks::Option dead_units;
@@ -1539,6 +1548,11 @@ float water_guide_row = 0.f;
 // Motion Vector Precision (graphics_page.hpp): anti_aliasing.hpp Settings::motion_format, 0: R32G32_FLOAT (the default),
 // 1: R16G16_FLOAT.
 float motion_precision_row = 0.f;
+
+// DLSS Sharpness on hdr_to_screen's output (anti_aliasing.hpp InstallSharpener).
+void SharpenFrame(ID3D11DeviceContext* native, ID3D11Texture2D* frame, float sharpness) {
+  twattila::nis_sharpen::Sharpen(native, frame, sharpness, shader_injection, {.linear = __nis_sharpen, .encoded = __nis_sharpen_sdr});
+}
 // Faster Render Lists (on by default; graphics_page.hpp): engine_code.hpp's render list push site.
 float render_lists_row = 1.f;
 // Faster Job Wake-Ups (Experimental, off; graphics_page-style row below): engine_code.hpp's job system sites.
@@ -1742,12 +1756,19 @@ constexpr auto SCENE_SHADERS = WithTwins<19, &twattila::rt_scene::SceneShader::h
     {.hash = 0x9AEE504E, .capture_shader = __rt_capture_rigid_sm41, .rows_shader = __motion_record_rigid_sm41, .patch_triangles = true, .held_row = &rays_untraced_casters_row},
     // Rocks and cliffs blended into the terrain (rigidterrainblend): its depth pass (its material pass has no camera).
     {.hash = 0xE03E161C, .capture_shader = __rt_capture_rigid_terrain_blend_sm3, .rows_shader = __motion_record_rigid_terrain_blend_sm3},
-    {.hash = 0x77B993FD, .capture_shader = __rt_capture_branch_sm3, .rows_shader = __motion_record_tree},
-    {.hash = 0xB8C3E83D, .capture_shader = __rt_capture_branch_sm41, .rows_shader = __motion_record_tree},
-    {.hash = 0x6EEF4062, .capture_shader = __rt_capture_branch_sm5, .rows_shader = __motion_record_tree},
-    {.hash = 0x46C616F0, .capture_shader = __rt_capture_leaf_sm3, .rows_shader = __motion_record_tree, .foliage = true},
-    {.hash = 0x5B880546, .capture_shader = __rt_capture_leaf_sm41, .rows_shader = __motion_record_tree, .foliage = true},
-    {.hash = 0xCABCB9D1, .capture_shader = __rt_capture_leaf_sm5, .rows_shader = __motion_record_tree, .foliage = true},
+    // Trees: a still copy stands by the rows its vertices follow, in its rest pose (SceneShader::upright_rows_shader; test/tw_plant_rays).
+    {.hash = 0x77B993FD, .capture_shader = __rt_capture_branch_sm3, .rows_shader = __motion_record_tree, .upright_rows_shader = __rt_rows_tree_upright,
+     .rest_shaders = {__rt_capture_branch_rest_ground, __rt_capture_branch_rest_upright}, .plant_facts_shader = __rt_plant_facts_branch},
+    {.hash = 0xB8C3E83D, .capture_shader = __rt_capture_branch_sm41, .rows_shader = __motion_record_tree, .upright_rows_shader = __rt_rows_tree_upright,
+     .rest_shaders = {__rt_capture_branch_rest_ground, __rt_capture_branch_rest_upright}, .plant_facts_shader = __rt_plant_facts_branch},
+    {.hash = 0x6EEF4062, .capture_shader = __rt_capture_branch_sm5, .rows_shader = __motion_record_tree, .upright_rows_shader = __rt_rows_tree_upright,
+     .rest_shaders = {__rt_capture_branch_rest_ground, __rt_capture_branch_rest_upright}, .plant_facts_shader = __rt_plant_facts_branch},
+    {.hash = 0x46C616F0, .capture_shader = __rt_capture_leaf_sm3, .rows_shader = __motion_record_tree, .upright_rows_shader = __rt_rows_tree_upright,
+     .rest_shaders = {__rt_capture_leaf_rest_ground, __rt_capture_leaf_rest_upright}, .plant_facts_shader = __rt_plant_facts_leaf, .foliage = true},
+    {.hash = 0x5B880546, .capture_shader = __rt_capture_leaf_sm41, .rows_shader = __motion_record_tree, .upright_rows_shader = __rt_rows_tree_upright,
+     .rest_shaders = {__rt_capture_leaf_rest_ground, __rt_capture_leaf_rest_upright}, .plant_facts_shader = __rt_plant_facts_leaf, .foliage = true},
+    {.hash = 0xCABCB9D1, .capture_shader = __rt_capture_leaf_sm5, .rows_shader = __motion_record_tree, .upright_rows_shader = __rt_rows_tree_upright,
+     .rest_shaders = {__rt_capture_leaf_rest_ground, __rt_capture_leaf_rest_upright}, .plant_facts_shader = __rt_plant_facts_leaf, .foliage = true},
     // Batched Unit Capture (on by default): the units' compact draws (weightedcommon vs30_main: 2 bones a vertex; main_4_bones: 4;
     // each with or without dismemberment) streamed as their mesh and rows, their corners their capture version's own code in one
     // pass (test/tw_rays_captures B).
@@ -2047,23 +2068,23 @@ inline bool OnUpdateOverlay(reshade::api::device* device, const reshade::api::su
 
 // Lifecycle /////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-void OnInitSwapchain(reshade::api::swapchain* swapchain, bool) {
-  if constexpr (ATTILA64) {
-    if (StandsDown(swapchain->get_device())) return;
-  }
-  auto peak = renodx::utils::swapchain::GetPeakNits(swapchain);
-  if (!peak.has_value()) {
-    peak = 1000.f;
-  }
-
-  // find and set
+// Peak's Reset value: the display's. The player's Peak stays as it is.
+void SetPeakReset(float peak_nits) {
   for (auto& setting : settings) {
     if (setting->binding != &shader_injection.peak_white_nits) continue;
-    setting->default_value = peak.value();
-    setting->max = std::max(peak.value(), setting->max);
+    setting->default_value = peak_nits;
+    setting->max = std::max(peak_nits, setting->max);
     setting->can_reset = true;
     break;
   }
+}
+
+void OnInitSwapchain(reshade::api::swapchain* swapchain, bool resize) {
+  if constexpr (ATTILA64) {
+    // A resized chain still names the output of its start (Microsoft: stale once the display changed): Follow's value stays.
+    if (resize || StandsDown(swapchain->get_device())) return;
+  }
+  SetPeakReset(renodx::utils::swapchain::GetPeakNits(swapchain).value_or(1000.f));
 
   // settings[3]->default_value = renodx::utils::swapchain::ComputeReferenceWhite(peak.value());
 }
@@ -2159,6 +2180,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   aa_settings.camera_cut = true;
   aa_settings.frame_gamma = TW_FRAME_GAMMA;
   aa_settings.linear_frame = IsHDRMode();  // t00 writes linear in the HDR modes (rrbi_ G0); SDR as before (aaf_ 11-26)
+  if (aa_settings.method != twattila::anti_aliasing::Method::DLAA || aa_settings.dlss_sharpness == 0.f) twattila::nis_sharpen::Release();
   aa_settings.motion_format = (motion_precision_row == 0.f ? DXGI_FORMAT_R32G32_FLOAT : DXGI_FORMAT_R16G16_FLOAT);
   if constexpr (ATTILA64) {
     aa_settings.water_guide = std::min(static_cast<uint32_t>(std::max(water_guide_row, 0.f)),
@@ -3404,6 +3426,9 @@ void ConfigureAddon() {
         .setting = value,
         .first_start_without_hdr = &ApplySdrPreset,
         .recommended_preset = &ApplyRecommendedPreset,
+        .follow_display = ATTILA64,
+        .sdr_linear_output = &shader_injection.sdr_linear_output,
+        .display_peak = &SetPeakReset,
     });
     settings.push_back(setting);
   }
@@ -3491,7 +3516,8 @@ void ConfigureAddon() {
                                              .engine_code = &engine_code_row, .rr_inputs = rr_inputs,
                                              .motion_precision = &motion_precision_row,
                                              .lights_in_bounce = &rt_sliders.lights_in_bounce,
-                                             .light_ratio = &rt_sliders.light_ratio});
+                                             .light_ratio = &rt_sliders.light_ratio, .torch_di = ATTILA64,
+                                             .has_dlss_auto = true, .has_dlss_input = ATTILA64, .has_dlss_sharpness = true});
   if constexpr (ATTILA64) {
     namespace plugin = twattila::attila64_plugin;
     // The game-code rows wait for the 64-bit engine plugin: wrapped (never replaced) before AssignPages wraps them in
@@ -4453,6 +4479,7 @@ bool AttachAddon() {
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::smoke_map::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ao_pass::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::anti_aliasing::OnDestroyDevice);
+  reshade::register_event<reshade::addon_event::destroy_device>(twattila::nis_sharpen::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::ssr_hiz::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::grass_fade::OnDestroyDevice);
@@ -4563,7 +4590,8 @@ bool AttachAddon() {
                                    RENDER_SCALE_READS, RENDER_SCALE_VERTEX_SHADERS, FULL_DEPTH_SHADERS,
                                    twattila::view_share::WHOLE_TEXTURES, {.on_demand = true, .at_100 = true});
   twattila::frame_generation::Install(__swap_chain_proxy_vertex_shader_dx11, __swap_chain_proxy_pixel_shader_dx11, &shader_injection,
-                                      sizeof(shader_injection), __fg_hdr10);
+                                      sizeof(shader_injection), __fg_hdr10, twattila::frame_generation::internal::INJECTION_SLOT, __fg_sdr,
+                                      &shader_injection.sdr_linear_output);
   // Ray tracing's sun draw hooks first: the screen-space shadows read its trace.
   // Their lighting buffer's ambient cube at c2 (lighting_VS_PS): the paths' sky; its sun_colour at c1 (B6DA03C5, C64DB947,
   // 9ECED7F8: N.L x the G-buffer's albedo^2 x (1 - its reflectivity) x c1 x 0.004 with c11.x, the shadow): their sun.
@@ -4588,6 +4616,8 @@ bool AttachAddon() {
   if constexpr (ATTILA64) {
     host.flushes_unit_captures = twattila::attila64_plugin_link::UnitFlushRunsHere;
     host.unit_flush_offered = twattila::attila64_plugin_link::UnitFlushOffered;
+    // With the page's `.torch_di = ATTILA64` (the row) and torch_di_host's light draws below: this host packs the light surface.
+    host.torch_di_ask = twattila::torch_di_host::Ask;
   } else {
     host.flushes_unit_captures = twattila::graphics_hooks::PacksHooked;
   }
@@ -4605,6 +4635,13 @@ bool AttachAddon() {
     renodx::utils::command_action::Register(
         OnCampaignDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
   }
+  if constexpr (ATTILA64) {
+    // Every build of the sea: rt_positions lifts the pixels under it onto it only in frames marked as the campaign's.
+    for (const uint32_t shader_hash : twattila::forward_shadows::CAMPAIGN_SEA) {
+      renodx::utils::command_action::Register(
+          OnCampaignDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
+    }
+  }
   for (const uint32_t shader_hash : GRASS_VERTEX_SHADERS) {
     renodx::utils::command_action::Register(
         OnGrassDumpDraw, {.shader_hash = shader_hash, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
@@ -4614,6 +4651,9 @@ bool AttachAddon() {
   twattila::rt_scene::InstallPointLights(twattila::rt_scene::POINT_LIGHT_SHADERS);
   twattila::rt_scene::InstallPointShadowLights(&rt_sliders.game_point_shadows);
   twattila::rt_scene::InstallLinearFalloff(twattila::rt_scene::LINEAR_FALLOFF_LIGHT_SHADERS);
+  if constexpr (ATTILA64) {
+    twattila::torch_di_host::Install();
+  }
   // The battle fog's ray-traced shadows (its shader replaced: shaders/battlefog00).
   twattila::rt_scene::InstallFogShadows(twattila::rt_scene::FOG_SHADERS);
   // Smoke's ray-traced shadows (the lit particles streamed out).
@@ -4627,12 +4667,16 @@ bool AttachAddon() {
   } else {
     twattila::shadow_pass::Install();
   }
-  // The game's forward passes in Attila 64 (G1 S2; the 32-bit add-on is frozen) at the shadow's end in every shadow build,
-  // SV_Position's xy declared.
-  twattila::screen_space_shadows::PatchForwardShadows(twattila::rt_scene::FORWARD_SHADOW_READERS, ATTILA64, ATTILA64);
+  if constexpr (ATTILA64) {
+    // The game's forward passes and their t49, in the main view alone (R-2041).
+    twattila::forward_shadows::Install();
+  } else {
+    // The 32-bit add-on is frozen: each comparison of the four.
+    twattila::screen_space_shadows::PatchForwardShadows(twattila::rt_scene::FORWARD_SHADOW_READERS);
+    twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::FORWARD_SHADOW_READERS);
+  }
+  // The particles' as before (their layer's own gate).
   twattila::screen_space_shadows::PatchForwardShadows(twattila::rt_scene::PARTICLE_SHADOW_READERS);
-  // Their t49 in the main view alone (G1 S4); the particles' as before (their layer's own gate).
-  twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::FORWARD_SHADOW_READERS, ATTILA64);
   twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::PARTICLE_SHADOW_READERS);
   twattila::rt_scene::InstallShadowReaders(twattila::rt_scene::PARTICLE_BUILD_READERS);
   for (const auto& water : WATER_SHADERS) {
@@ -4649,6 +4693,7 @@ bool AttachAddon() {
     twattila::anti_aliasing::InstallSceneReaders(
         {.readers = SCENE_READERS, .points_shaders = SCENE_POINTS_SHADERS, .exposure_shader = __exposure, .late_draws = SCENE_LATE_DRAWS});
   }
+  twattila::anti_aliasing::InstallSharpener(&SharpenFrame);
 
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
   reshade::register_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);
@@ -4688,6 +4733,7 @@ void DetachAddon() {
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::smoke_map::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ao_pass::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::anti_aliasing::OnDestroyDevice);
+  reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::nis_sharpen::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::rt_scene::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::ssr_hiz::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::grass_fade::OnDestroyDevice);
@@ -4711,8 +4757,12 @@ void DetachAddon() {
   twattila::graphics_hooks::shadow_map::Uninstall();
   renodx::utils::command_action::Unregister(OnCampaignDraw);
   renodx::utils::command_action::Unregister(OnGrassDumpDraw);
+  if constexpr (ATTILA64) {
+    twattila::torch_di_host::Uninstall();
+  }
   renodx::utils::command_action::Unregister(twattila::water_effects::OnWaterDraw);
   twattila::anti_aliasing::Uninstall();
+  twattila::nis_sharpen::Release();
   twattila::frame_generation::Uninstall();
   twattila::screen_space_shadows::Uninstall();
   renodx::utils::pipeline::UnregisterOnCreateCallback(twattila::water_effects::OnCreateWater);

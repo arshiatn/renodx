@@ -190,12 +190,17 @@ struct Bindings {
   // shadows binds both to its rt_scene::Sliders.
   float* lights_in_bounce = nullptr;
   float* light_ratio = nullptr;
+  // The host packs the light surface at its light draws (rt_core.hpp Host::torch_di_ask): Path-Traced Torch Light's row.
+  bool torch_di = false;
   const Texts* texts = &ATTILA_TEXTS;
   std::span<const int> aa_methods = ALL_AA_METHODS;  // ascending
   // The status line under the anti-aliasing with any upscaler; null: the helper's (DLSS, FSR, XeSS).
   std::string (*upscaler_status)() = nullptr;
   // The upscaling mode, render scale, LOD bias, effects' resolution, object motion; false: the game owns its scale.
   bool has_scale_rows = true;
+  bool has_dlss_auto = false;       // With the scale rows: DLSS's Auto mode (feature_settings.hpp AUTO_MODE).
+  bool has_dlss_input = false;      // DLSS Input: a game whose readers of the lit scene are installed (InstallSceneReaders).
+  bool has_dlss_sharpness = false;  // DLSS Sharpness (anti_aliasing.hpp InstallSharpener).
   bool has_object_motion = false;  // Without the scale rows: Object Motion Vectors still has an effect.
   bool lod_bias_at_game_scale = false;  // Without the scale rows: Texture LOD Bias follows the game's own scale.
   bool has_foliage_light = true;  // Screen-space shadows know grass and leaves.
@@ -528,10 +533,15 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
   // Anti-aliasing, then the upscalers' parts in the order of the frame: upscaling, denoising, generated frames, latency.
   {
     const std::string& section = AA_SECTION;
+    std::vector<std::string> mode_labels;
     for (Setting* setting : *settings) {
       // Hidden (the row below draws it), but the saved value is clamped to these labels at each start.
       if (setting->key == "AntiAliasing") setting->labels = std::vector<std::string>(b.texts->aa_labels.begin(), b.texts->aa_labels.end());
-      if (setting->key == "AntiAliasingDlssMode") setting->labels[0] = "Native (100%)";
+      if (setting->key == "AntiAliasingDlssMode") {
+        setting->labels[0] = "Native (100%)";
+        if (b.has_dlss_auto) setting->labels.emplace_back("Auto");
+        mode_labels = setting->labels;
+      }
       if (setting->key == "AntiAliasingDebugView" && !b.has_scale_rows) setting->labels = {"Off", "Motion Vectors"};
       // NVIDIA's goes by the mode, which only the add-on's own scale rows tell.
       if (setting->key == "AntiAliasingDlaaPreset" && !b.has_scale_rows) setting->labels = {"K", "M", "L"};
@@ -641,8 +651,46 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
                .label = "Sharpening"});
     // Its own row shows it only while FSR runs.
     page.Take({.match = "AntiAliasingFsrSharpening", .section = section, .shown = [] { return true; }});
-    page.Take({.match = "AntiAliasingDlssMode", .section = section, .shown = scale_rows, .label = "Upscaling Mode",
-               .tooltip = "Native: the game at your resolution. The others draw it smaller and the upscaler brings it up (faster)."});
+    if (b.has_dlss_sharpness) {
+      page.Add(new Setting{
+          .key = "AntiAliasingDlssSharpness",
+          .binding = &b.aa->dlss_sharpness,
+          .default_value = 0.f,
+          .label = "DLSS Sharpness (Experimental)",
+          .section = section,
+          .tooltip = "Sharpens DLSS's image (NVIDIA Image Scaling's sharpening; 0: off).",
+          .max = 1.f,
+          .format = "%.2f",
+          .is_visible = dlss,
+      });
+    }
+    page.Take({.match = "AntiAliasingDlssMode", .section = section, .shown = [] { return false; }});
+    // Auto first [NV: RTX UI Developer Guidelines, "DLSS Super Resolution Options"], whatever its value; a mode NVIDIA has no
+    // size for is left out, but one saved before: it still runs, at its share.
+    page.Add(new Setting{
+        .value_type = SettingValueType::CUSTOM,
+        .label = "Upscaling Mode",
+        .section = section,
+        .tooltip = b.has_dlss_auto ? "Native: the game at your resolution. The others draw it smaller and the upscaler brings it up (faster).\n"
+                                     "Auto: NVIDIA's mode for your resolution (Performance at 4K, Quality at 1440p)."
+                                   : "Native: the game at your resolution. The others draw it smaller and the upscaler brings it up (faster).",
+        .on_draw = [b, mode_labels] {
+          const auto mode = static_cast<size_t>(std::clamp(b.aa->dlss_mode, 0.f, static_cast<float>(mode_labels.size() - 1)));
+          std::vector<size_t> listed;
+          if (mode_labels.size() > feature_settings::AUTO_MODE) listed.push_back(feature_settings::AUTO_MODE);
+          for (size_t entry = 0; entry <= feature_settings::CUSTOM_MODE; ++entry) {
+            if (entry == mode || feature_settings::OffersMode(*b.aa, entry)) listed.push_back(entry);
+          }
+          std::string shown = mode_labels[mode];
+          if (mode == feature_settings::AUTO_MODE) shown += ": " + mode_labels[feature_settings::DlssMode(*b.aa)];
+          int place = static_cast<int>(std::ranges::find(listed, mode) - listed.begin());
+          const bool changed = ImGui::SliderInt("Upscaling Mode", &place, 0, static_cast<int>(listed.size()) - 1, shown.c_str(),
+                                                ImGuiSliderFlags_AlwaysClamp | ImGuiSliderFlags_NoInput);
+          if (changed) renodx::utils::settings::UpdateSettings({{"AntiAliasingDlssMode", static_cast<float>(listed[place])}});
+          return changed;
+        },
+        .is_visible = scale_rows,
+    });
     if (b.upscaling_mode == nullptr) {
       page.Take({.match = "AntiAliasingRenderScale", .section = section, .shown = scale_rows,
                  .tooltip = "The size the game is drawn at (100%: Native). Below 33% the upscalers' own modes end."});
@@ -656,6 +704,20 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     const auto extra_rays = [b, ray_traced] { return ray_traced() && b.rt->output_rays != 0.f; };
     page.Take({.match = "AntiAliasingDlaaPreset", .section = section, .shown = dlss, .label = "DLSS Preset",
                .tooltip = b.texts->dlss_preset_tooltip});
+    if (b.has_dlss_input) {
+      page.Add(new Setting{
+          .key = "AntiAliasingDlssInput",
+          .binding = &b.aa->dlss_input,
+          .value_type = SettingValueType::INTEGER,
+          .default_value = 0.f,
+          .label = "DLSS Input (Experimental)",
+          .section = section,
+          .tooltip = "Where DLSS runs. Before Tone Mapping: NVIDIA's way.\n"
+                     "Square Root: steadier dark tones with presets L, M and Ray Reconstruction.",
+          .labels = {"Before Tone Mapping", "After, Linear", "After, Square Root"},
+          .is_visible = dlss,
+      });
+    }
     page.Take({.match = "AntiAliasingRayReconstruction", .section = section, .shown = dlss, .label = "DLSS Ray Reconstruction",
                .tooltip = "NVIDIA's denoiser for ray tracing in place of DLSS's usual model: much less noise in everything\n"
                           "ray-traced. Runs only while something is ray-traced. Needs nvngx_dlssd.dll next to nvngx_dlss.dll."});
@@ -967,6 +1029,9 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
       // The two rows show greyed under the other GI methods, so their "Needs" line can be read.
       const auto path_gi = [b] { return GiMethodOf(b) == GI_PATHS; };
       const auto more_path_lights = [more_lights, path_gi] { return more_lights() && path_gi(); };
+      // Ray Reconstruction as the mapping runs it (DLSS refused: off), as rt_scene::SettingsOf reads it.
+      const auto ray_reconstruction = [b] { return feature_settings::AaSettings(*b.aa).ray_reconstruction; };
+      const auto torch_di_on = [b, ray_reconstruction] { return rt_scene::TorchDiOn(*b.rt, ray_reconstruction()); };
       page.Add(new Setting{
           .key = "RayTracedLightsInBounce",
           .binding = b.lights_in_bounce,
@@ -974,11 +1039,12 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .default_value = 0.f,
           .label = "Torch and Fire Light from Path Tracing (Experimental)",
           .section = section,
-          .tooltip = "Torches and fires lit by the path-traced Light Bounce instead of their own shadow rays: faster with many fires.\n"
-                     "Noisier (most at Half resolution), without the torches' highlights; follows Light Bounce Strength.\n"
-                     "Needs Global Illumination's Path-Traced (ReSTIR GI).",
+          .tooltip = std::string("Torches and fires lit by the path-traced Light Bounce instead of their own shadow rays: faster with many fires.\n"
+                                 "Noisier (most at Half resolution), without the torches' highlights; follows Light Bounce Strength.\n"
+                                 "Needs Global Illumination's Path-Traced (ReSTIR GI).")
+                     + (b.torch_di ? "\nNot used with Path-Traced Torch Light on: that lights these torches then." : ""),
           .labels = {"Off", "On"},
-          .is_enabled = path_gi,
+          .is_enabled = [path_gi, torch_di_on] { return path_gi() && !torch_di_on(); },
           .is_visible = more_lights,
       });
       page.Add(new Setting{
@@ -1019,6 +1085,21 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .labels = {"Off", "On"},
           .is_visible = more_path_lights,
       });
+      if (b.torch_di) {
+        page.Add(new Setting{
+            .key = "RayTracedTorchDi",
+            .binding = &b.rt->torch_di,
+            .value_type = SettingValueType::BOOLEAN,
+            .default_value = 0.f,
+            .label = "Path-Traced Torch Light (Experimental)",
+            .section = section,
+            .tooltip = "Torches and fires lit NVIDIA's way (RTXDI) where many overlap: a few sampled rays instead of\n"
+                       "one to each fire. A little grain where fires crowd. Needs Ray Reconstruction.",
+            .labels = {"Off", "On"},
+            .is_enabled = ray_reconstruction,
+            .is_visible = more_lights,
+        });
+      }
     }
     page.Take({.match = "RayTracedSpriteShadows", .section = section, .shown = more_rays,
                .label = (b.far_cards_tested && b.sprites_tested) ? "" : "Sprite Soldier Shadows (Experimental)"});

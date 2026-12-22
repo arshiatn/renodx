@@ -36,6 +36,9 @@
 //     the open OwnPass (3.6, S6)
 //   --crumbs (--exact, never --time): each draw-hosted replay's passes one at a time, a "crumb" line as each finishes
 //     (Crumb); --debug-layer (never --time): the D3D11 debug layer on, its errors and warnings printed ("debug" lines)
+//   replay.exe --arms <n> <frame> --out <file.json> --composite <cso> [--direct <cso>] [--settle] [--warp]
+//     (replay_arms.hpp, R-2385: the Light Bounce's composite against its per-draw apply on the frame's sun draws, each
+//     arm's light compared and, n > 0, timed; the game's AO draw with the rays' beside theirs alone)
 //   replay.exe --profile [<exe name> ...]                            the driver profile's filtering keys (NVAPI DRS, read only)
 // Replayed: sss.compute (screen_space_shadows' Compute), ssr.build / ssr.resolve (ssr_hiz), ao_filter.filter, and the
 // draw-hosted ones (d3d11_draw_replay.md 3): ao.draw and bounce.sun_draw through the modules' own callbacks (the tests'
@@ -682,13 +685,23 @@ static bool BindRaceMap(UINT width, UINT height) {
 static RaceResult ReadRaceMap() {
   constexpr std::array<ID3D11UnorderedAccessView*, 3> NONE = {};
   context->CSSetUnorderedAccessViews(4, 3, NONE.data(), nullptr);
+  // Not Read: its bytes and this copy of them would stand side by side (1.6 GB a half at 4K).
   const auto read = [](ID3D11Buffer* buffer, auto* out) {
     D3D11_BUFFER_DESC desc = {};
     buffer->GetDesc(&desc);
-    const Copy like = {.kind = "buffer", .subresources = {{.width = desc.ByteWidth, .row_bytes = desc.ByteWidth}}};
-    const auto data = Read(buffer, like);
-    out->resize(data[0].size() / sizeof((*out)[0]));
-    std::memcpy(out->data(), data[0].data(), data[0].size());
+    desc = {.ByteWidth = desc.ByteWidth, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    ComPtr<ID3D11Buffer> staging;
+    if (const HRESULT result = device->CreateBuffer(&desc, nullptr, staging.GetAddressOf()); FAILED(result)) {
+      GpuStop(std::format("race map: the staging CreateBuffer ({} bytes)", desc.ByteWidth), result);
+    }
+    context->CopyResource(staging.Get(), buffer);
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (const HRESULT result = context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped); FAILED(result)) {
+      GpuStop("race map: Map of its staging buffer", result);
+    }
+    out->resize(desc.ByteWidth / sizeof((*out)[0]));
+    std::memcpy(out->data(), mapped.pData, desc.ByteWidth);
+    context->Unmap(staging.Get(), 0);
   };
   RaceResult result;
   read(race_map.count.Get(), &result.count);
@@ -2296,6 +2309,18 @@ static Replayed ReplayLights(const Frame& frame, const json& event, Kept* kept) 
   own.records[last].resize(light_settings.light_draws);
   std::memcpy(own.records[last].data(), draws_bytes.data(), own.records[last].size() * 16);
   own.bytes[last] = static_cast<UINT>(Value(event, "sss.lights_last_bytes"));
+  // Last frame's copy at the dump's size (512 KB before R-1678): the fill below needs the same.
+  if (const Copy* copy = Find(frame, event, "before", "sss.lights_instances"); copy != nullptr) {
+    own.instances[last].Reset();
+    own.instances_srv[last].Reset();
+    if (const auto made = Make(*copy); made) made.As(&own.instances[last]);
+    const D3D11_SHADER_RESOURCE_VIEW_DESC view = {.Format = DXGI_FORMAT_R32_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX,
+                                                  .BufferEx = {.NumElements = copy->desc["ByteWidth"].get<UINT>() / 4, .Flags = D3D11_BUFFEREX_SRV_FLAG_RAW}};
+    if (!own.instances[last]
+        || FAILED(device->CreateShaderResourceView(own.instances[last].Get(), &view, own.instances_srv[last].GetAddressOf()))) {
+      return {.why = "sss.lights_instances was not made"};
+    }
+  }
   // R-817 L1's light_cull reads earlier frames' CPU state a new process (--only) lacks: whether last frame's copy holds
   // every light draw's instances and the sun draw's MSAA (sss.compute's). A dump without the first: false (L1 off).
   own.complete[last] = Value(event, "sss.lights_last_complete") != 0.0;
@@ -3719,7 +3744,17 @@ static bool SelfTest(const fs::path& folder) {
     // The replay against its own outputs (the --against path, its race maps the same): equal.
     all = Exact(frame, {}, path / "replay_out") && all;
     // --only equivalence (M3, SHOULD 1): each event alone in a new process of this exe (no module state but its own
-    // set-up's) against all of them together (their outputs, byte for byte, and its verdict).
+    // set-up's) against all of them together (their outputs, byte for byte, and its verdict). This process's frame and
+    // race map let go meanwhile (each run loads its own: 4K's two side by side were 24 GB), the frame then loaded again.
+    frame = {};
+    race_map.count.Reset();
+    race_map.count_uav.Reset();
+    race_map.tuples = {};
+    race_map.tuples_uavs = {};
+    race_map.width = 0;
+    race_map.height = 0;
+    context->ClearState();
+    context->Flush();
     for (const auto& name : expected_names) {
       std::vector<std::string> alone_arguments = {"--exact", path.string(), "--only", name, "--against", (path / "replay_out").string()};
       if (race_map.loaded) {
@@ -3733,6 +3768,7 @@ static bool SelfTest(const fs::path& folder) {
         CHECK(!"--only alone differs from all together");
       }
     }
+    CHECK(LoadFrame(path, &frame));
 
     // The draw events' controls (5.3, each must DIFFER or fire), the event's verdict line FAIL with the one rule each
     // breaks (MUST 3): the second replay against a first with one byte of ao.raw flipped; ao.raw's dumped after with one
@@ -4162,6 +4198,7 @@ static bool SelfTest(const fs::path& folder) {
     const fs::path& last = frames.back();
     Frame frame;
     CHECK(LoadFrame(last, &frame));
+    frame.copies.clear();  // the manifest alone from here on: the runs below load their own
     std::vector<json> blocks;
     for (const bool resident : {false, true}) {
       std::vector<std::string> time_arguments = {"--time", "1", last.string(), "--out", (last / std::format("time_{}.json", resident ? "resident" : "upload")).string()};
@@ -4243,6 +4280,8 @@ static bool SelfTest(const fs::path& folder) {
 
 // ---- Main -------------------------------------------------------------------------------------------------------------
 
+#include "./replay_arms.hpp"
+
 int main(int argc, char** argv) {
   std::vector<std::string> arguments(argv + 1, argv + argc);
   const auto option = [&](const char* name) -> std::string {
@@ -4299,8 +4338,8 @@ int main(int argc, char** argv) {
   crumbs = std::ranges::find(arguments, "--crumbs") != arguments.end();
   const bool debug_layer = std::ranges::find(arguments, "--debug-layer") != arguments.end();
   for (const auto& [flag, on] : {std::pair{"--log-shaders", log_shaders}, std::pair{"--crumbs", crumbs}, std::pair{"--debug-layer", debug_layer}}) {
-    if (on && !option("--time").empty()) {
-      std::printf("%s: never with --time (its CPU time between draws)\n", flag);
+    if (on && (!option("--time").empty() || !option("--arms").empty())) {
+      std::printf("%s: never with --time / --arms (its CPU time between draws)\n", flag);
       return 2;
     }
   }
@@ -4348,6 +4387,12 @@ int main(int argc, char** argv) {
     const bool all = Exact(frame, option("--out"), option("--against"));
     PrintDebugMessages();
     return all ? 0 : 1;
+  }
+  if (const auto n = option("--arms"); !n.empty()) {
+    const auto found = std::ranges::find(arguments, "--arms");
+    Frame frame;
+    if (found + 2 >= arguments.end() || !LoadFrame(*(found + 2), &frame)) return 1;
+    return arms::Run(&frame, std::stoi(n), option("--out"), option("--composite"), option("--direct")) ? 0 : 1;
   }
   if (const auto n = option("--time"); !n.empty()) {
     const auto found = std::ranges::find(arguments, "--time");

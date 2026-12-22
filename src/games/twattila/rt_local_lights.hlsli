@@ -13,12 +13,20 @@
 #ifndef SRC_GAMES_TWATTILA_RT_LOCAL_LIGHTS_HLSLI_
 #define SRC_GAMES_TWATTILA_RT_LOCAL_LIGHTS_HLSLI_
 
+#include "./rt_light_match.h"
+
 Texture2D<uint> t_rt_light_mask : register(t42);
 cbuffer rt_local_lights : register(b9) {
   float4 rt_light_positions[128];  // xyz, w the reach (metres)
-  uint4 rt_light_count;            // x; y the glow (asfloat: torch and fire light in fog and smoke, 0 none); z the tiles' row; w 1: the mask holds shadow ratios
+  uint4 rt_light_count;            // x; y the glow (asfloat: torch and fire light in fog and smoke, 0 none); z the tiles' row; w RT_LIGHT_WORDS_*
   float4 rt_light_colours[128];    // rgb; w 1: the light falls off linearly (its shader's), 0 squared
 };
+
+// b9's w, bits: what this frame's mask words are. RATIO: each pixel's shadow ratio (bridge RT_LIGHT_RATIO). DI: the frame
+// asked Path-Traced Torch Light (bridge RT_DI_LIGHTS): the word 0 marks a pixel whose listed lights the helper's DI lights
+// (elsewhere at most 4 of its list's lights reach a pixel, so without RATIO no other word is 0).
+static const uint RT_LIGHT_WORDS_RATIO = 1u;
+static const uint RT_LIGHT_WORDS_DI = 2u;
 
 // The local lights' light reaching a world point (no shadows): each one's colour times its shader's falloff (smooth
 // (1 - distance / reach)^2 or linear 1 - distance / reach), times the glow setting. Torches and fires lighting the smoke
@@ -33,11 +41,8 @@ float3 RtLocalLightAt(float3 world) {
   return light * asfloat(rt_light_count.y);
 }
 
-// The traced light nearest a drawn one stands for it within this distance (metres): the traced positions are a few
-// frames old. [OURS: 0.25 m: a carried torch moves that far in them; within 1 cm only, its shadow went.]
-static const float RT_LIGHT_MATCH_DISTANCE = 0.25f;
-
-// Whether the rays trace the light at `light_position` at a render pixel (nothing bound: no), and then its share reaching
+// Whether the rays trace the light at `light_position` at a render pixel (nothing bound: no; the traced light nearest it
+// within RT_LIGHT_MATCH_DISTANCE stands for it: the traced positions are a few frames old), and then its share reaching
 // it (`visibility`: 0 blocked, 1 reached; 1 when not traced). A light pass whose draws hold lights the rays may not trace
 // keeps the game's shadow map for those, per pixel, by it.
 bool RtLocalLightTraced(int2 render_pixel, float3 light_position, out float visibility) {
@@ -78,6 +83,69 @@ float RtLocalLightVisibility(int2 render_pixel, float3 light_position) {
   float visibility;
   RtLocalLightTraced(render_pixel, light_position, visibility);
   return visibility;
+}
+
+// The two above for a light known by its place and its reach (`light`: xyz, w metres; Attila's light shaders): most of
+// Attila's torches are two lights at one place, a near bright one and a far dim one, often only one of them listed.
+// A light whose own record the pixel's list lacks stays as the game draws it in a DI pixel (the helper's DI lights the
+// listed ones alone); elsewhere it takes the bit of a listed light at its place: the same point's shadow. A burning house's
+// lights have nearly the same reach too: the pick lists them together or not at all (light_stacks.hpp).
+bool RtLocalLightTraced(int2 render_pixel, float4 light, out float visibility) {
+  visibility = 1.f;
+  uint width, height;
+  t_rt_light_mask.GetDimensions(width, height);
+  if (width == 0u) return false;
+  const uint count = min(rt_light_count.x, 128u);
+  const uint tile_row = rt_light_count.z;
+  const int2 tile = render_pixel >> 3;
+  uint own = 32u;
+  uint placed = 32u;  // the nearest of any reach
+  float own_distance = RT_LIGHT_MATCH_DISTANCE * RT_LIGHT_MATCH_DISTANCE;
+  float placed_distance = own_distance;
+  uint word = 0u;
+  [loop]
+  for (uint slot = 0u; slot < 32u; ++slot) {
+    if (tile_row != 0u && (slot & 3u) == 0u) {
+      word = t_rt_light_mask.Load(int3((tile.x * 4) + int((slot >> 2) & 3u), int(tile_row) + (tile.y * 2) + int(slot >> 4), 0));
+    }
+    const uint index = (tile_row != 0u) ? ((word >> ((slot & 3u) * 8u)) & 0xFFu) : slot;
+    if (index >= count) break;
+    const float4 listed = rt_light_positions[index];
+    const float3 offset = listed.xyz - light.xyz;
+    const float distance_squared = dot(offset, offset);
+    if (distance_squared < placed_distance) {
+      placed_distance = distance_squared;
+      placed = slot;
+    }
+    if (distance_squared < own_distance && abs(listed.w - light.w) <= RT_LIGHT_MATCH_REACH * max(listed.w, light.w)) {
+      own_distance = distance_squared;
+      own = slot;
+    }
+  }
+  if (placed >= 32u) return false;
+  const uint pixel_word = t_rt_light_mask.Load(int3(render_pixel, 0));
+  if (own >= 32u) {
+    // With RATIO too, the word 0 may be the ratio 0: the light at its place decides, as in every other pixel (the pick then
+    // lists every light at one place or none, so none goes dark by it).
+    if (rt_light_count.w == RT_LIGHT_WORDS_DI && pixel_word == 0u) return false;
+    own = placed;
+  }
+  visibility = ((rt_light_count.w & RT_LIGHT_WORDS_RATIO) != 0u && pixel_word < 0x80000000u) ? saturate(asfloat(pixel_word))
+                                                                                             : (float)((pixel_word >> own) & 1u);
+  return true;
+}
+
+float RtLocalLightVisibility(int2 render_pixel, float4 light) {
+  float visibility;
+  RtLocalLightTraced(render_pixel, light, visibility);
+  return visibility;
+}
+
+// The ambient occlusion `ssao` a light shader multiplies its light by: left out (1) in a frame that asked Path-Traced
+// Torch Light, whose DI pixels take none (rt_di_composite), so no edge shows between the two kinds of pixel.
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/CompositingPass.hlsl:100 direct light without ambient occlusion.
+float RtLocalLightOcclusion(float ssao) {
+  return ((rt_light_count.w & RT_LIGHT_WORDS_DI) != 0u) ? 1.f : ssao;
 }
 
 #endif  // SRC_GAMES_TWATTILA_RT_LOCAL_LIGHTS_HLSLI_

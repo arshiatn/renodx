@@ -5,15 +5,24 @@
 # tree with S2 writes its rows with S2's parameter off (W0's "S2 off" bar: those are the tree before S2's), so a new
 # Patch caller is goldened after the merge; the Thrones control still holds S2 on against them.
 # -Out: the build folder (test programs only in the maintainer's excluded folders).
-# -Warp: S2's site check (CPU) and its WARP bars (W1-W4, W2b) on Attila's readers instead of W0 (no GPU lock: WARP);
+# -Draw: S2's site check and C3 (CPU) and the drawn bars (W1-W4, W2b, W3P, W8, W8T) on Attila's readers and its rows
+# without a shadow of their own instead of W0, on the card (many small draws in one process under a shared ticket of the
+# GPU queue; never on WARP: 35 to 38 minutes there);
 # -SiteRows: site_rows.tsv (the G1 code lane's gen_forward_census.py: each reader's bytes, site and loaded set, both
-# sets); -All: every reader on WARP; -Rows <hash>,<hash>: those rows alone on WARP (a look at a row).
-# -Step build: the compile alone (under the build queue); -Step run: the test alone, compiled before (WARP under the GPU
-# lock); all (the default): both.
-param([string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [string]$Golden = '', [switch]$Warp, [switch]$All,
+# sets); -Packs: the shader census's packs (the bytes of the rows no dump holds); -All: every reader on every bar;
+# -Rows <hash>,<hash>: those rows alone (a look at a row).
+# -Fault <n>: a planted fault in the copy of Patch (never in src): the run must fail. 1 the fog's element 1 for 0; 2 the
+# fog buffer's name misspelt; 3 no tint in a shader with a fog buffer; 5 the first read of the sun's colour kept for the
+# fog's (1, 2, 3 and 5 with -Draw); 4 the fog's read also kept without the end site (W0). The whole light's (with -Draw): 6
+# at the shadow's site too; 7 the comparisons kept as sites; 8 the shadow not on the sun's colour; 9 no SV_Position declared.
+# -LimitS: the drawing is stopped after so many seconds (the wait for the card not counted).
+# -Step build: the compile alone (under the build queue); -Step run: the test alone, compiled before; all (the default): both.
+param([string]$Dumps = 'D:\Dev\renodx\bin\cmd_Decompiler-1.3.16', [string]$Golden = '', [switch]$Draw, [switch]$All,
       [string]$SiteRows = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\g1_code\site_rows.tsv'),
+      [string]$Packs = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\scratch\coord_1218\shader_census\packs'),
       [string]$Out = (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_forward_shadows'),
-      [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Rows = '')
+      [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Rows = '',
+      [ValidateRange(0, 9)][int]$Fault = 0, [int]$LimitS = 600)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $testRoot = Join-Path $repairRoot 'test\tw_forward_shadows'
@@ -35,14 +44,29 @@ $shadows = [IO.File]::ReadAllText((Join-Path $twattila 'screen_space_shadows.hpp
 $start = $shadows.IndexOf('inline std::vector<uint8_t> Patch(std::span<const uint8_t> code')
 $end = $shadows.IndexOf('struct LightObjects', $start)
 if ($start -lt 0 -or $end -lt 0) { throw 'screen_space_shadows.hpp changed: update run.ps1' }
+$patch = $shadows.Substring($start, $end - $start)
+if ($Fault -ne 0) {
+  $from, $to = @(
+    @('operand.index[0] == fog_slot && operand.index[1] == 0)', 'operand.index[0] == fog_slot && operand.index[1] == 1)'),
+    @('named("fog_VS_PS")', 'named("fog_VS_P")'),
+    @('if (sun_colour && !fog_read) {', 'if (sun_colour && fog_slot == UINT32_MAX) {'),
+    @('if (end_site && read(binding + 4) == 0 && named("fog_VS_PS"))', 'if (read(binding + 4) == 0 && named("fog_VS_PS"))'),
+    @('if (sun_colour && !fog_read) {', 'if (sun_colour && std::exchange(fog_slot, UINT32_MAX) == UINT32_MAX) {'),
+    @('saturate_at = (shadowless ? 0 : atlas_saturate_at);', 'saturate_at = atlas_saturate_at;'),
+    @('comparisons.clear();', ''),
+    @('instruction(&load, OP_MUL, {masked(colour, 0b0111), swizzled(TYPE_TEMP, colour, XYZX), swizzled(TYPE_TEMP, temp, XXXX)});', ''),
+    @('if (declare_position) {', 'if (!declare_position) {'))[$Fault - 1]
+  if ($patch.Split([string[]]@($from), [StringSplitOptions]::None).Count -ne 2) { throw "-Fault ${Fault}: its line is not in Patch once" }
+  $patch = $patch.Replace($from, $to)
+}
 # S2's parameter in the tree's Patch (none before S2).
-$endSite = $shadows.Substring($start, 400) -match 'bool end_site'
+$endSite = $patch.Substring(0, 400) -match 'bool end_site'
 if ($Step -ne 'run') {
   $slots = ($shadows -split "`r?`n" | Where-Object { $_ -match '^constexpr UINT \w+_SLOT' }) -join "`n"
   $harmonics = ([IO.File]::ReadAllLines((Join-Path $twattila 'light_bounce.hpp')) | Where-Object { $_ -match '^constexpr uint32_t AMBIENT_' }) -join "`n"
   $dxbc = (Join-Path $twattila 'dxbc.hpp') -replace '\\', '/'
   $header = "#pragma once`n#include <format>`n#include `"$dxbc`"`nnamespace twattila::light_bounce {`n$harmonics`n}`n" +
-            "namespace ambient_patch {`nusing namespace twattila;`n$slots`n$($shadows.Substring($start, $end - $start))`n}  // namespace ambient_patch`n"
+            "namespace ambient_patch {`nusing namespace twattila;`n$slots`n$patch`n}  // namespace ambient_patch`n"
   [IO.File]::WriteAllText((Join-Path $Out 'ambient_patch.h'), $header)
   $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
   & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
@@ -61,9 +85,26 @@ if ($Step -ne 'run') {
 }
 if ($Step -eq 'build') { return }
 if (-not (Test-Path -LiteralPath (Join-Path $Out 'forward_shadows.exe'))) { throw "-Step run: no forward_shadows.exe in $Out (-Step build first)" }
-if ($Warp) {
-  if (-not $endSite) { throw '-Warp: this tree has no S2' }
-  & (Join-Path $Out 'forward_shadows.exe') $sourceRoot $Dumps $SiteRows warp $(if ($Rows -ne '') { "rows:$Rows" } elseif ($All) { 'all' } else { 'design' })
+if ($Draw) {
+  if (-not $endSite) { throw '-Draw: this tree has no S2' }
+  Import-Module (Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1') -Force
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_forward_shadows draws' -Kind shared -NeedVramGb 1 -NeedRamGb 1 -SettleS 0
+  try {
+    $started = Get-Date
+    $scope = if ($Rows -ne '') { "rows:$Rows" } elseif ($All) { 'all' } else { 'design' }
+    $test = Start-Process -FilePath (Join-Path $Out 'forward_shadows.exe') -NoNewWindow -PassThru -ArgumentList @(
+      @($sourceRoot, $Dumps, $SiteRows, 'draw', $scope, $Packs) | ForEach-Object { "`"$_`"" })
+    $null = $test.Handle  # its exit code is kept only with a handle taken while it runs
+    if (-not $test.WaitForExit($LimitS * 1000)) {
+      Stop-Process -Id $test.Id -Force -Confirm:$false
+      throw "stopped after $LimitS s (-LimitS)"
+    }
+    $code = $test.ExitCode
+    Write-Host "drawn in $([Math]::Round(((Get-Date) - $started).TotalSeconds, 1)) s"
+  } finally {
+    Exit-GpuLock -Record $record
+  }
+  $global:LASTEXITCODE = $code
 } else {
   & (Join-Path $Out 'forward_shadows.exe') $sourceRoot $Dumps (Join-Path $testRoot 'golden.tsv') $(if ($Golden -ne '') { 'golden' } else { 'check' })
 }
