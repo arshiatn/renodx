@@ -1591,6 +1591,7 @@
 - [x] 12-22 22:2x: R-2785: design ready in RTX Remix's form: when a torch goes out, the old light in the bounce after 5 frames falls from 56 % to 18 / 45 / 52 % where torches give 90 / 50 / 20 % of it (model); nothing gained when one comes on; no effect with Ray Reconstruction in the hybrid (no samples are shared there). Off the critical path: comes with R-2412 step 5. The full cure is R-2565 in unified. Owner: coord.
 - [x] 12-22 22:2x: R-2772: Falcor's licence (BSD 3-Clause) allows using its code; before the own carrying-over is coded, R-2801 is tried: NVIDIA's whole ReSTIR PT for the hybrid's bounced light. Owner: coord.
 - [x] 12-22 22:2x: R-2760: step 0 failed on a valid run: NRD-Sample's form reacts on 0 % of the surfaces (25 % needed), lowest confidence 0.970. RTXDI's division form is written; its gain in the recorded views is tiny (old light after 10 frames 89 to 85 %) because the rest sits in the shared samples. Moved back until a night street with torches is recorded. Owner: coord.
+- [x] 12-22 22:2x: R-2774: done (3b9c2c753): all fixes of the last review in, four games built, five more compile, all tests pass, 11 of 11 planted faults caught; Divinity 1 keeps 19 overlays (decals, frozen blood) out of the rays; a short read, then the merge. Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
