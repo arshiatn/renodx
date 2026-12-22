@@ -173,6 +173,7 @@ struct State {
   // (R32 typeless: float to trace, uint to scatter by minimum), the object shaders' s15 when untraced.
   uint32_t kept_frame = UINT32_MAX;
   uint32_t bound_frame = UINT32_MAX;
+  bool texel_failure_logged = false;
   std::array<float, 16> kept_inverse = {};
   std::array<float, 2> kept_jitter = {};
   ComPtr<ID3D11Texture2D> kept_depth;
@@ -864,8 +865,9 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
       reflected = true;
     }
   }
-  // Without the rays this frame, GT-VBGI and the screen-space march.
-  const bool bouncing = state.bounce && light_kept && !bounced;
+  // Without the rays this frame, GT-VBGI and the screen-space march. With no last frame's light (after a menu) the texel
+  // still takes the occlusion.
+  const bool bouncing = state.bounce && !bounced && (light_kept || rays_occlusion || state.vbao);
   // GT-VBAO where the rays' ambient occlusion didn't run this frame; with the bounce GT-VBGI's march instead, its light
   // and the occlusion (the rays', else its own with the GT-VBAO row) in one texel. Their noise still without the upscaler
   // (no frames to settle it). The bounce's light: this frame's clip to last frame's (c0-c3 x c4-c7, in doubles). Not
@@ -880,7 +882,8 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
     context->UpdateSubresource(state.vbao_settings.Get(), 0, nullptr, settings.data(), 0, 0);
     context->CSSetConstantBuffers(0, 1, state.vbao_settings.GetAddressOf());
     if (bouncing) {
-      const std::array<ID3D11ShaderResourceView*, 2> inputs = {state.light_view.Get(), state.occlusion_view.Get()};
+      // An empty slot reads 0: no light.
+      const std::array<ID3D11ShaderResourceView*, 2> inputs = {(light_kept ? state.light_view.Get() : nullptr), state.occlusion_view.Get()};
       context->CSSetShaderResources(1, 2, inputs.data());
       run(state.bounce_shader.Get(), start_depth, state.ground_light.work_uav.Get());
       state.bounce_frame = bridge.frame;
@@ -1035,6 +1038,30 @@ inline void BindTraced(IDirect3DDevice9* host, bool traced) {
   if (state.reflections) {
     bind(13, (traced && state.reflection_frame == bridge::state.frame) ? state.reflection.host.Get() : state.unlit.Get());
   }
+}
+
+// The patched shaders' textures white from each frame's first draw until a trace. Every indexed draw asks, not only the
+// scene's: the patched shaders draw also with the game's MSAA on (no scene draw then: bridge.hpp IsSceneDraw) and into the
+// sprite atlas, and an unbound texture reads black there. No game shader reads s13 to s15 (the census of 1,803).
+inline void BindUntraced(IDirect3DDevice9* host) {
+  if (state.bound_frame == bridge::state.frame) return;
+  if (!state.objects && !state.ambient && !state.vbao && !state.bounce && !state.reflections) return;
+  state.bound_frame = bridge::state.frame;
+  const auto make_texel = [host](D3DCOLOR color, ComPtr<IDirect3DTexture9>* texture) {
+    if (*texture != nullptr) return;
+    ComPtr<IDirect3DSurface9> texel;
+    if (FAILED(host->CreateTexture(1, 1, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, texture->GetAddressOf(), nullptr))
+        || FAILED((*texture)->GetSurfaceLevel(0, texel.GetAddressOf())) || FAILED(host->ColorFill(texel.Get(), nullptr, color))) {
+      texture->Reset();
+      if (!std::exchange(state.texel_failure_logged, true)) {
+        reshade::log::message(reshade::log::level::error,
+                              "[R.U.S.E.] The patched shaders' neutral texture wasn't made: the ground and objects may be too dark");
+      }
+    }
+  };
+  make_texel(D3DCOLOR_ARGB(255, 255, 255, 255), std::addressof(state.unshadowed));
+  make_texel(D3DCOLOR_ARGB(0, 255, 0, 0), std::addressof(state.unlit));
+  BindTraced(host, false);
 }
 
 // The guide targets bound beside the scene's (`bind`) or not, with the write masks a draw needs.
@@ -1210,22 +1237,6 @@ inline void OnSceneDraw(reshade::api::command_list* cmd_list) {
       }
     }
   }
-  // The patched shaders' textures white from each frame's first scene draw until a trace.
-  auto* host = reinterpret_cast<IDirect3DDevice9*>(cmd_list->get_device()->get_native());
-  if ((state.objects || state.ambient || state.vbao || state.bounce || state.reflections) && state.bound_frame != bridge.frame) {
-    state.bound_frame = bridge.frame;
-    const auto make_texel = [host](D3DCOLOR color, ComPtr<IDirect3DTexture9>* texture) {
-      if (*texture != nullptr) return;
-      ComPtr<IDirect3DSurface9> texel;
-      if (FAILED(host->CreateTexture(1, 1, 1, D3DUSAGE_RENDERTARGET, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, texture->GetAddressOf(), nullptr))
-          || FAILED((*texture)->GetSurfaceLevel(0, texel.GetAddressOf())) || FAILED(host->ColorFill(texel.Get(), nullptr, color))) {
-        texture->Reset();
-      }
-    };
-    make_texel(D3DCOLOR_ARGB(255, 255, 255, 255), std::addressof(state.unshadowed));
-    make_texel(D3DCOLOR_ARGB(0, 255, 0, 0), std::addressof(state.unlit));
-    BindTraced(host, false);
-  }
   // Path-Traced Ambient's sky: the game's ambient from the first terrain shader drawn (the next frame's trace takes it).
   if (state.traced_bounce == 2 && state.ambient_frame != bridge.frame) {
     const uint32_t pixel_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::pixel_shader);
@@ -1300,6 +1311,9 @@ inline void ReleaseHost() {
   state.unshadowed.Reset();
   state.unlit.Reset();
   state.bound_frame = UINT32_MAX;
+  // At the old size, and nothing in a new one until the next bloom writes it.
+  state.kept_depth.Reset();
+  state.kept_depth_view.Reset();
   state.kept_frame = UINT32_MAX;
   state.visibility = {};
   state.object_visibility = {};

@@ -23,7 +23,8 @@ float4 RuseScaleVideo(float4 color, float2 vpos) {
     // Restore native UNORM clipping before scaling the final video draw.
     color = saturate(color);
     [branch]
-    if (HDR >= 1.f && SI.video_autohdr > 0.f) {
+    // 2: the SDR output (gamma), where the rows are greyed out.
+    if (HDR >= 1.f && SI.video_autohdr > 0.f && SI.swap_chain_encoding != 2.f) {
       if (SI.video_dithering != 0.f) {
         color.rgb += (frac(52.9829189f * frac(dot(floor(vpos), float2(0.06711056f, 0.00583715f)))) - 0.5f) / 255.f;
       }

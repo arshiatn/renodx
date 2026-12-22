@@ -164,6 +164,7 @@ bool OnBridgeDrawIndexed(reshade::api::command_list* cmd_list, uint32_t index_co
   if (ruse::bridge::state.post_surface) {
     ruse::bridge::KeepHudless(reinterpret_cast<IDirect3DDevice9*>(cmd_list->get_device()->get_native()));
   }
+  ruse::ray_tracing::BindUntraced(reinterpret_cast<IDirect3DDevice9*>(cmd_list->get_device()->get_native()));
   if (ruse::ray_tracing::Shading() && ruse::bridge::IsSceneDraw()) {
     ruse::ray_tracing::OnSceneDraw(cmd_list);
   }
@@ -251,11 +252,18 @@ constexpr char REFLECTIONS_SECTION[] = "Reflections and Water";
 constexpr std::array<std::string_view, 6> GRAPHICS_1_SECTIONS = {RAYS_SECTION, AA_SECTION, SHADOWS_SECTION, AO_SECTION, GI_SECTION,
                                                                  REFLECTIONS_SECTION};
 
-// The ray tracing presets (R.U.S.E. has no path tracing): RT/PT every ray-traced row on, No RT/PT every one off.
-const std::vector<std::pair<std::string, float>> RAYS_ON = {
-    {"RuseRayTracedGroundShadows", 1.f}, {"RuseRayTracedObjectShadows", 1.f}, {"RuseRayTracedGroundOcclusion", 1.f}};
-const std::vector<std::pair<std::string, float>> RAYS_OFF = {
-    {"RuseRayTracedGroundShadows", 0.f}, {"RuseRayTracedObjectShadows", 0.f}, {"RuseRayTracedGroundOcclusion", 0.f}};
+// The ray tracing presets: RT/PT every ray-traced row on (the bounce and the water at Ray-Traced; Path-Traced stays the
+// player's choice), No RT/PT every one off.
+const std::vector<std::pair<std::string, float>> RAYS_ON = {{"RuseRayTracedGroundShadows", 1.f},
+                                                            {"RuseRayTracedObjectShadows", 1.f},
+                                                            {"RuseRayTracedGroundOcclusion", 1.f},
+                                                            {"RuseGroundLightBounce", 2.f},
+                                                            {"RuseWaterReflections", 2.f}};
+const std::vector<std::pair<std::string, float>> RAYS_OFF = {{"RuseRayTracedGroundShadows", 0.f},
+                                                             {"RuseRayTracedObjectShadows", 0.f},
+                                                             {"RuseRayTracedGroundOcclusion", 0.f},
+                                                             {"RuseGroundLightBounce", 0.f},
+                                                             {"RuseWaterReflections", 0.f}};
 constexpr char OPTION_INI_CONFIG[] = "RUSE Option.ini";
 struct GameOption {
   std::vector<std::string> option_keys;  // [advanced_video]
@@ -306,9 +314,12 @@ void ApplyGameOption(const GameOption& option, int choice) {
     text.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
   }
   const size_t section = text.find("[advanced_video]");
-  if (section == std::string::npos) return;
+  if (section == std::string::npos) {
+    reshade::log::message(reshade::log::level::warning, "[R.U.S.E.] Option.ini has no [advanced_video] section: the game's settings weren't changed");
+    return;
+  }
   const size_t section_end = std::min(text.find("\n[", section), text.size());
-  bool changed = false;
+  std::string changes;
   for (const std::string& name : option.option_keys) {
     const std::string needle = "\t" + name + " = ";
     const size_t at = text.find(needle, section);
@@ -343,19 +354,29 @@ void ApplyGameOption(const GameOption& option, int choice) {
     }
     if (wanted_text == current_text) continue;
     text.replace(value_at, value_end - value_at, wanted_text);
-    changed = true;
-    reshade::log::message(reshade::log::level::info,
-                          std::format("[R.U.S.E.] Option.ini {} {} -> {} (the game reads it at its next start)", name, current_text, wanted_text).c_str());
+    changes += std::format("{}{} {} -> {}", (changes.empty() ? "" : ", "), name, current_text, wanted_text);
   }
-  if (!changed) return;
+  if (changes.empty()) return;
   auto temporary = OPTION_INI;
   temporary += L".renodx";
   {
     std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
     file.write(text.data(), static_cast<std::streamsize>(text.size()));
-    if (!file) return;
+    file.close();
+    if (!file) {
+      reshade::log::message(reshade::log::level::error, std::format("[R.U.S.E.] Option.ini not changed ({}): its copy couldn't be written", changes).c_str());
+      DeleteFileW(temporary.c_str());
+      return;
+    }
   }
-  MoveFileExW(temporary.c_str(), OPTION_INI.c_str(), MOVEFILE_REPLACE_EXISTING);
+  if (MoveFileExW(temporary.c_str(), OPTION_INI.c_str(), MOVEFILE_REPLACE_EXISTING) == FALSE) {
+    reshade::log::message(reshade::log::level::error,
+                          std::format("[R.U.S.E.] Option.ini not changed ({}): the file couldn't be replaced (error {})", changes, GetLastError()).c_str());
+    DeleteFileW(temporary.c_str());
+    return;
+  }
+  reshade::log::message(reshade::log::level::info,
+                        std::format("[R.U.S.E.] Option.ini {} (the game reads it at its next start)", changes).c_str());
 }
 
 // Rays Replace Shadow Maps with both ray-traced shadow rows and the anti-aliasing's helper at the next start: the rays
@@ -1344,7 +1365,7 @@ void ConfigureAddon() {
           .label = "RT/PT",
           .section = RAYS_SECTION,
           .group = "rays-presets",
-          .tooltip = "Ray-traced ground and object shadows and ground ambient occlusion on (restart the game).\n"
+          .tooltip = "Ray-traced shadows, ambient occlusion, light bounce and water reflections on (restart the game).\n"
                      "The rays need Anti-Aliasing: the game's becomes DLAA (XeSS Native AA on Intel, FSR Native AA on AMD).",
           .on_change = [] {
             renodx::utils::settings::UpdateSettings(RAYS_ON);
@@ -1360,7 +1381,7 @@ void ConfigureAddon() {
           .label = "No RT/PT (Recommended)",
           .section = RAYS_SECTION,
           .group = "rays-presets",
-          .tooltip = "Ray-traced ground and object shadows and ground ambient occlusion off (restart the game).",
+          .tooltip = "Ray-traced shadows, ambient occlusion, light bounce and water reflections off (restart the game).",
           .on_change = [] {
             renodx::utils::settings::UpdateSettings(RAYS_OFF);
             ApplyGameOptions();  // the game's own shadow map size again (ShadowMapReplaced)
@@ -1430,6 +1451,15 @@ void ConfigureAddon() {
         .section = AA_SECTION,
         .tint = 0xFF5050,
         .is_visible = [] { return ruse::bridge::state.enabled && ruse::bridge::state.game_samples != 0; },
+    });
+    settings.push_back(new renodx::utils::settings::Setting{
+        .value_type = renodx::utils::settings::SettingValueType::TEXT,
+        .label = "The in-game anti-aliasing is on: set it to 1x and restart the game for the ambient occlusion.",
+        .section = AO_SECTION,
+        .tint = 0xFF5050,
+        .is_visible = [] {
+          return ruse::ray_tracing::state.vbao && !ruse::bridge::state.enabled && ruse::bridge::state.game_samples != 0;
+        },
     });
     const int choice = static_cast<int>(setting->GetValue());
     ruse::bridge::state.enabled = choice != 0 && twattila::dlaa_bridge::HelperInstalled();

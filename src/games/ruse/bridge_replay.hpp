@@ -59,6 +59,7 @@ constexpr uint64_t PLACE_STILL_FRAMES = 16;
 // The ground pre-pass's vertex shader: its 32 patches are the terrain; the main pass draws it again layer by layer
 // (300-odd draws in the same vertex declaration on the B0 trace, each a part of the patches), so those stay out (Record).
 constexpr uint32_t GROUND_SHADER = 0xF01502EA;
+constexpr uint32_t TERRAIN_SHADER = 0xF28418A2;  // the main pass's terrain
 
 struct Placement {
   std::array<double, 3> translation = {};
@@ -202,7 +203,8 @@ inline void OnUnmapBuffer(reshade::api::device* device, reshade::api::resource r
   if (device->get_api() != reshade::api::device_api::d3d9) return;
   Mapping mapping;
   if (!state.mappings.erase_if(resource.handle, [&](const auto& entry) {
-        mapping = entry.second;
+        const auto& [handle, written] = entry;
+        mapping = written;
         return true;
       })) {
     return;
@@ -235,8 +237,9 @@ inline void OnDestroyResource(reshade::api::device* device, reshade::api::resour
 }
 
 // A3: the game's vertex declarations (ReShade's input_layout subobjects), their semantics copied.
-inline void OnInitPipeline(reshade::api::device*, reshade::api::pipeline_layout, uint32_t subobject_count,
+inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_layout, uint32_t subobject_count,
                            const reshade::api::pipeline_subobject* subobjects, reshade::api::pipeline pipeline) {
+  if (device->get_api() != reshade::api::device_api::d3d9) return;
   for (uint32_t index = 0; index < subobject_count; ++index) {
     if (subobjects[index].type != reshade::api::pipeline_subobject_type::input_layout) continue;
     const auto* elements = static_cast<const reshade::api::input_element*>(subobjects[index].data);
@@ -254,18 +257,21 @@ inline void OnInitPipeline(reshade::api::device*, reshade::api::pipeline_layout,
   }
 }
 
-inline void OnDestroyPipeline(reshade::api::device*, reshade::api::pipeline pipeline) {
+inline void OnDestroyPipeline(reshade::api::device* device, reshade::api::pipeline pipeline) {
+  if (device->get_api() != reshade::api::device_api::d3d9) return;
   state.declarations.erase(pipeline.handle);
 }
 
-inline void OnBindPipeline(reshade::api::command_list*, reshade::api::pipeline_stage stages, reshade::api::pipeline pipeline) {
+inline void OnBindPipeline(reshade::api::command_list* cmd_list, reshade::api::pipeline_stage stages, reshade::api::pipeline pipeline) {
+  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d9) return;
   if ((stages & reshade::api::pipeline_stage::input_assembler) == reshade::api::pipeline_stage::input_assembler) {
     state.declaration = pipeline.handle;
   }
 }
 
-inline void OnBindVertexBuffers(reshade::api::command_list*, uint32_t first, uint32_t count, const reshade::api::resource* buffers,
+inline void OnBindVertexBuffers(reshade::api::command_list* cmd_list, uint32_t first, uint32_t count, const reshade::api::resource* buffers,
                                 const uint64_t* offsets, const uint32_t* strides) {
+  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d9) return;
   for (uint32_t index = 0; index < count && first + index < STREAMS; ++index) {
     state.streams[first + index] = buffers[index].handle;
     state.offsets[first + index] = static_cast<uint32_t>(offsets[index]);
@@ -273,13 +279,16 @@ inline void OnBindVertexBuffers(reshade::api::command_list*, uint32_t first, uin
   }
 }
 
-inline void OnBindIndexBuffer(reshade::api::command_list*, reshade::api::resource buffer, uint64_t offset, uint32_t index_size) {
+inline void OnBindIndexBuffer(reshade::api::command_list* cmd_list, reshade::api::resource buffer, uint64_t offset, uint32_t index_size) {
+  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d9) return;
   state.index_buffer = buffer.handle;
   state.index_offset = static_cast<uint32_t>(offset);
   state.index_size = index_size;
 }
 
-inline void OnBindPipelineStates(reshade::api::command_list*, uint32_t count, const reshade::api::dynamic_state* states, const uint32_t* values) {
+inline void OnBindPipelineStates(reshade::api::command_list* cmd_list, uint32_t count, const reshade::api::dynamic_state* states,
+                                 const uint32_t* values) {
+  if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d9) return;
   for (uint32_t index = 0; index < count; ++index) {
     if (states[index] == reshade::api::dynamic_state::primitive_topology) state.topology = values[index];
   }
@@ -739,7 +748,7 @@ inline void CaptureScene(reshade::api::command_list* cmd_list, const std::array<
     const uint64_t key = twattila::rt_scene::CaptureReplayed(
         cmd_list,
         {.hash = draw.shader->hash, .capture_shader = draw.shader->code,
-         .terrain = draw.shader->hash == GROUND_SHADER || draw.shader->hash == 0xF28418A2, .dynamic = !still, .every_draw = !still},
+         .terrain = draw.shader->hash == GROUND_SHADER || draw.shader->hash == TERRAIN_SHADER, .dynamic = !still, .every_draw = !still},
         {.index_count = draw.index_count, .instance_count = 1, .first_index = draw.first_index, .vertex_offset = draw.vertex_offset,
          .first_instance = (still ? placement->serial : 0u)});
     if (still) {

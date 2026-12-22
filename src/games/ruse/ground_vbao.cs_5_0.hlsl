@@ -42,7 +42,7 @@ float3 ViewPosition(int2 pixel) {
 }
 
 #ifdef GROUND_LIGHT_BOUNCE
-// Last frame's light where `pixel`'s point was then (0 off screen or at the sky).
+// Last frame's light (linear) where `pixel`'s point was then (0 off screen or at the sky).
 float3 PreviousLight(int2 pixel) {
   const float depth = t_depth.Load(int3(pixel, 0));
   if (depth >= 1.f) return 0.f;
@@ -51,7 +51,7 @@ float3 PreviousLight(int2 pixel) {
   if (previous.w <= 0.f) return 0.f;
   const float2 uv = previous.xy / previous.w * float2(0.5f, -0.5f) + 0.5f;
   if (any(uv < 0.f) || any(uv >= 1.f)) return 0.f;
-  return pow(max(t_light.Load(int3(uv * size.xy, 0)).rgb, 0.f), 1.f / 2.2f);
+  return max(t_light.Load(int3(uv * size.xy, 0)).rgb, 0.f);
 }
 #endif
 
@@ -131,7 +131,8 @@ void main(uint3 id : SV_DispatchThreadID) {
       visibility += 1.f - countbits(occluded) / (float)BITMASK_SECTORS;
     }
     value = saturate(visibility / SLICES);
-    light *= range.w / SLICES;
+    // The sum in linear light (Therrien et al. 2023, Algorithm 1), then once into the shaders' gamma 2.2 (as rt_texels).
+    light = pow(light / SLICES, 1.f / 2.2f) * range.w;
   }
 #ifdef GROUND_LIGHT_BOUNCE
   const float occlusion = (options.x == 2.f) ? t_occlusion.Load(int3(pixel, 0)) : ((options.x == 1.f) ? value : 1.f);
