@@ -1,7 +1,8 @@
-# twattila/device_loss.hpp, output_encoding.hpp and the line-sweep AO's device change on WARP (tests.cpp). -Step build: the exe
-# alone (the build queue); -Step run: the exe made before. -Root: another tree's src (a mutant's: it must fail).
+# twattila/device_loss.hpp, output_encoding.hpp and the line-sweep AO's device change on the graphics card (tests.cpp; a shared
+# ticket of tools/tw's GPU lock, about 75 s). -Step build: the exe alone (the build queue); -Step run: the exe made before.
+# -Root: another tree's src (a mutant's: it must fail). -Foreground: also the case of a game in front, with windows on the screen.
 param([ValidateSet('x86', 'amd64')][string]$Architecture = 'amd64', [Alias('OutDir')][string]$BuildFolder = '',
-      [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Root = '')
+      [ValidateSet('all', 'build', 'run')][string]$Step = 'all', [string]$Root = '', [switch]$Foreground)
 $ErrorActionPreference = 'Stop'
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 if ($Root -eq '') { $Root = $repairRoot }
@@ -18,8 +19,22 @@ if ($Step -ne 'run') {
   if ($LASTEXITCODE -ne 0) { throw 'Device loss test compile failed' }
 }
 if ($Step -eq 'build') { return }
-& (Join-Path $testBuild "device_loss.exe")
-if ($LASTEXITCODE -ne 0) { throw "Device loss test failed" }
+$lockModule = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\lab\GpuLock.psm1'
+$record = $null
+if (Test-Path -LiteralPath $lockModule) {
+  Import-Module $lockModule -Force
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_device_loss (GPU)' -Kind shared -SettleS 0 -NeedVramGb 1 -NeedRamGb 1
+} else {
+  "No $lockModule`: the run without the lock."
+}
+$env:RENODX_TW_TEST_FOREGROUND = if ($Foreground) { '1' } else { $null }
+try {
+  & (Join-Path $testBuild "device_loss.exe")
+  if ($LASTEXITCODE -ne 0) { throw "Device loss test failed" }
+} finally {
+  $env:RENODX_TW_TEST_FOREGROUND = $null
+  if ($record) { Exit-GpuLock -Record $record }
+}
 
 # The stall dump the test left, opened by a debugger (when one is installed): the faulting thread's and the waiting
 # thread's stacks unwind to names. Export names only: no symbol server is asked.

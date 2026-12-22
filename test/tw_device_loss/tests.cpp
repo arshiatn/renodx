@@ -1,6 +1,6 @@
 // The Total War addons' device-loss handling and output choice (twattila/device_loss.hpp, output_encoding.hpp) and the
-// line-sweep AO's device change (twwarhammer2/line_sweep_ao.hpp) on WARP.
-// A removed device cannot be made on WARP: the test answers GetDeviceRemovedReason for chosen devices through the
+// line-sweep AO's device change (twwarhammer2/line_sweep_ao.hpp) on the graphics card.
+// No device is really removed: the test answers GetDeviceRemovedReason for chosen devices through the
 // device's vtable; everything else (ClearState, Flush, the swap chains, the window rules) is the real thing.
 #include <windows.h>
 #include <d3d11.h>
@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <format>
 #include <iterator>
 #include <mutex>
 #include <stdexcept>
@@ -17,6 +18,7 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#include "./mock_reshade.hpp"
 #include "src/games/twattila/device_loss.hpp"
 #include "src/games/twwarhammer2/line_sweep_ao.hpp"
 
@@ -40,126 +42,20 @@ static size_t Logged(const char* part) {
   return static_cast<size_t>(std::ranges::count_if(log_lines, [part](const std::string& line) { return line.find(part) != std::string::npos; }));
 }
 
-namespace mock {
-using namespace reshade::api;
-
-struct Device : device {
-  Microsoft::WRL::ComPtr<ID3D11Device> native;
-  uint64_t get_native() const override { return reinterpret_cast<uint64_t>(native.Get()); }
-  device_api get_api() const override { return device_api::d3d11; }
-  void get_private_data(const uint8_t guid[16], uint64_t* data) const override { throw std::runtime_error("unexpected mock call: get_private_data"); }
-  void set_private_data(const uint8_t guid[16], const uint64_t data) override { throw std::runtime_error("unexpected mock call: set_private_data"); }
-  bool check_capability(device_caps capability) const override { throw std::runtime_error("unexpected device call: check_capability"); }
-  bool check_format_support(format format, resource_usage usage) const override { throw std::runtime_error("unexpected device call: check_format_support"); }
-  bool create_sampler(const sampler_desc& desc, sampler* out_sampler) override { throw std::runtime_error("unexpected device call: create_sampler"); }
-  void destroy_sampler(sampler sampler) override { throw std::runtime_error("unexpected device call: destroy_sampler"); }
-  bool create_resource(const resource_desc& desc, const subresource_data* initial_data, resource_usage initial_state, resource* out_resource, void** shared_handle = nullptr) override { throw std::runtime_error("unexpected device call: create_resource"); }
-  void destroy_resource(resource resource) override { throw std::runtime_error("unexpected device call: destroy_resource"); }
-  resource_desc get_resource_desc(resource resource) const override { throw std::runtime_error("unexpected device call: get_resource_desc"); }
-  bool create_resource_view(resource resource, resource_usage usage_type, const resource_view_desc& desc, resource_view* out_view) override { throw std::runtime_error("unexpected device call: create_resource_view"); }
-  void destroy_resource_view(resource_view view) override { throw std::runtime_error("unexpected device call: destroy_resource_view"); }
-  resource get_resource_from_view(resource_view view) const override { throw std::runtime_error("unexpected device call: get_resource_from_view"); }
-  resource_view_desc get_resource_view_desc(resource_view view) const override { throw std::runtime_error("unexpected device call: get_resource_view_desc"); }
-  bool map_buffer_region(resource resource, uint64_t offset, uint64_t size, map_access access, void** out_data) override { throw std::runtime_error("unexpected device call: map_buffer_region"); }
-  void unmap_buffer_region(resource resource) override { throw std::runtime_error("unexpected device call: unmap_buffer_region"); }
-  bool map_texture_region(resource resource, uint32_t subresource, const subresource_box* box, map_access access, subresource_data* out_data) override { throw std::runtime_error("unexpected device call: map_texture_region"); }
-  void unmap_texture_region(resource resource, uint32_t subresource) override { throw std::runtime_error("unexpected device call: unmap_texture_region"); }
-  void update_buffer_region(const void* data, resource dest, uint64_t dest_offset, uint64_t size) override { throw std::runtime_error("unexpected device call: update_buffer_region"); }
-  void update_texture_region(const subresource_data& data, resource dest, uint32_t dest_subresource, const subresource_box* dest_box = nullptr) override { throw std::runtime_error("unexpected device call: update_texture_region"); }
-  bool create_pipeline(pipeline_layout layout, uint32_t subobject_count, const pipeline_subobject* subobjects, pipeline* out_pipeline) override { throw std::runtime_error("unexpected device call: create_pipeline"); }
-  void destroy_pipeline(pipeline pipeline) override { throw std::runtime_error("unexpected device call: destroy_pipeline"); }
-  bool create_pipeline_layout(uint32_t param_count, const pipeline_layout_param* params, pipeline_layout* out_layout) override { throw std::runtime_error("unexpected device call: create_pipeline_layout"); }
-  void destroy_pipeline_layout(pipeline_layout layout) override { throw std::runtime_error("unexpected device call: destroy_pipeline_layout"); }
-  bool allocate_descriptor_tables(uint32_t count, pipeline_layout layout, uint32_t param, descriptor_table* out_tables) override { throw std::runtime_error("unexpected device call: allocate_descriptor_tables"); }
-  void free_descriptor_tables(uint32_t count, const descriptor_table* tables) override { throw std::runtime_error("unexpected device call: free_descriptor_tables"); }
-  void get_descriptor_heap_offset(descriptor_table table, uint32_t binding, uint32_t array_offset, descriptor_heap* out_heap, uint32_t* out_offset) const override { throw std::runtime_error("unexpected device call: get_descriptor_heap_offset"); }
-  void copy_descriptor_tables(uint32_t count, const descriptor_table_copy* copies) override { throw std::runtime_error("unexpected device call: copy_descriptor_tables"); }
-  void update_descriptor_tables(uint32_t count, const descriptor_table_update* updates) override { throw std::runtime_error("unexpected device call: update_descriptor_tables"); }
-  bool create_query_heap(query_type type, uint32_t count, query_heap* out_heap) override { throw std::runtime_error("unexpected device call: create_query_heap"); }
-  void destroy_query_heap(query_heap heap) override { throw std::runtime_error("unexpected device call: destroy_query_heap"); }
-  bool get_query_heap_results(query_heap heap, uint32_t first, uint32_t count, void* results, uint32_t stride) override { throw std::runtime_error("unexpected device call: get_query_heap_results"); }
-  void set_resource_name(resource resource, const char* name) override { throw std::runtime_error("unexpected device call: set_resource_name"); }
-  void set_resource_view_name(resource_view view, const char* name) override { throw std::runtime_error("unexpected device call: set_resource_view_name"); }
-  bool create_fence(uint64_t initial_value, fence_flags flags, fence* out_fence, void** shared_handle = nullptr) override { throw std::runtime_error("unexpected device call: create_fence"); }
-  void destroy_fence(fence fence) override { throw std::runtime_error("unexpected device call: destroy_fence"); }
-  uint64_t get_completed_fence_value(fence fence) const override { throw std::runtime_error("unexpected device call: get_completed_fence_value"); }
-  bool wait(fence fence, uint64_t value, uint64_t timeout = UINT64_MAX) override { throw std::runtime_error("unexpected device call: wait"); }
-  bool signal(fence fence, uint64_t value) override { throw std::runtime_error("unexpected device call: signal"); }
-  bool get_property(device_properties property, void* data) const override { throw std::runtime_error("unexpected device call: get_property"); }
-  uint64_t get_resource_view_gpu_address(resource_view view) const override { throw std::runtime_error("unexpected device call: get_resource_view_gpu_address"); }
-  void get_acceleration_structure_size(acceleration_structure_type type, acceleration_structure_build_flags flags, uint32_t input_count, const acceleration_structure_build_input* inputs, uint64_t* out_size, uint64_t* out_build_scratch_size, uint64_t* out_update_scratch_size) const override { throw std::runtime_error("unexpected device call: get_acceleration_structure_size"); }
-  bool get_pipeline_shader_group_handles(pipeline pipeline, uint32_t first, uint32_t count, void* out_handles) override { throw std::runtime_error("unexpected device call: get_pipeline_shader_group_handles"); }
-};
-
-struct CommandList : command_list {
-  Device* owner = nullptr;
-  Microsoft::WRL::ComPtr<ID3D11DeviceContext> native;
-  uint64_t get_native() const override { return reinterpret_cast<uint64_t>(native.Get()); }
-  device* get_device() override { return owner; }
-  void get_private_data(const uint8_t guid[16], uint64_t* data) const override { throw std::runtime_error("unexpected mock call: get_private_data"); }
-  void set_private_data(const uint8_t guid[16], const uint64_t data) override { throw std::runtime_error("unexpected mock call: set_private_data"); }
-  void barrier(uint32_t count, const resource* resources, const resource_usage* old_states, const resource_usage* new_states) override { throw std::runtime_error("unexpected command list call: barrier"); }
-  void begin_render_pass(uint32_t count, const render_pass_render_target_desc* rts, const render_pass_depth_stencil_desc* ds = nullptr) override { throw std::runtime_error("unexpected command list call: begin_render_pass"); }
-  void end_render_pass() override { throw std::runtime_error("unexpected command list call: end_render_pass"); }
-  void bind_render_targets_and_depth_stencil(uint32_t count, const resource_view* rtvs, resource_view dsv = {0}) override { throw std::runtime_error("unexpected command list call: bind_render_targets_and_depth_stencil"); }
-  void bind_pipeline(pipeline_stage stages, pipeline pipeline) override { throw std::runtime_error("unexpected command list call: bind_pipeline"); }
-  void bind_pipeline_states(uint32_t count, const dynamic_state* states, const uint32_t* values) override { throw std::runtime_error("unexpected command list call: bind_pipeline_states"); }
-  void bind_viewports(uint32_t first, uint32_t count, const viewport* viewports) override { throw std::runtime_error("unexpected command list call: bind_viewports"); }
-  void bind_scissor_rects(uint32_t first, uint32_t count, const rect* rects) override { throw std::runtime_error("unexpected command list call: bind_scissor_rects"); }
-  void push_constants(shader_stage stages, pipeline_layout layout, uint32_t param, uint32_t first, uint32_t count, const void* values) override { throw std::runtime_error("unexpected command list call: push_constants"); }
-  void push_descriptors(shader_stage stages, pipeline_layout layout, uint32_t param, const descriptor_table_update& update) override { throw std::runtime_error("unexpected command list call: push_descriptors"); }
-  void bind_descriptor_tables(shader_stage stages, pipeline_layout layout, uint32_t first, uint32_t count, const descriptor_table* tables) override { throw std::runtime_error("unexpected command list call: bind_descriptor_tables"); }
-  void bind_index_buffer(resource buffer, uint64_t offset, uint32_t index_size) override { throw std::runtime_error("unexpected command list call: bind_index_buffer"); }
-  void bind_vertex_buffers(uint32_t first, uint32_t count, const resource* buffers, const uint64_t* offsets, const uint32_t* strides) override { throw std::runtime_error("unexpected command list call: bind_vertex_buffers"); }
-  void bind_stream_output_buffers(uint32_t first, uint32_t count, const resource* buffers, const uint64_t* offsets, const uint64_t* max_sizes, const resource* counter_buffers, const uint64_t* counter_offsets) override { throw std::runtime_error("unexpected command list call: bind_stream_output_buffers"); }
-  void draw(uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex, uint32_t first_instance) override { throw std::runtime_error("unexpected command list call: draw"); }
-  void draw_indexed(uint32_t index_count, uint32_t instance_count, uint32_t first_index, int32_t vertex_offset, uint32_t first_instance) override { throw std::runtime_error("unexpected command list call: draw_indexed"); }
-  void dispatch(uint32_t group_count_x, uint32_t group_count_y, uint32_t group_count_z) override { throw std::runtime_error("unexpected command list call: dispatch"); }
-  void draw_or_dispatch_indirect(indirect_command type, resource buffer, uint64_t offset, uint32_t draw_count, uint32_t stride) override { throw std::runtime_error("unexpected command list call: draw_or_dispatch_indirect"); }
-  void copy_resource(resource source, resource dest) override { throw std::runtime_error("unexpected command list call: copy_resource"); }
-  void copy_buffer_region(resource source, uint64_t source_offset, resource dest, uint64_t dest_offset, uint64_t size) override { throw std::runtime_error("unexpected command list call: copy_buffer_region"); }
-  void copy_buffer_to_texture(resource source, uint64_t source_offset, uint32_t row_length, uint32_t slice_height, resource dest, uint32_t dest_subresource, const subresource_box* dest_box = nullptr) override { throw std::runtime_error("unexpected command list call: copy_buffer_to_texture"); }
-  void copy_texture_region(resource source, uint32_t source_subresource, const subresource_box* source_box, resource dest, uint32_t dest_subresource, const subresource_box* dest_box, filter_mode filter = filter_mode::min_mag_mip_point) override { throw std::runtime_error("unexpected command list call: copy_texture_region"); }
-  void copy_texture_to_buffer(resource source, uint32_t source_subresource, const subresource_box* source_box, resource dest, uint64_t dest_offset, uint32_t row_length = 0, uint32_t slice_height = 0) override { throw std::runtime_error("unexpected command list call: copy_texture_to_buffer"); }
-  void resolve_texture_region(resource source, uint32_t source_subresource, const subresource_box* source_box, resource dest, uint32_t dest_subresource, uint32_t dest_x, uint32_t dest_y, uint32_t dest_z, format format) override { throw std::runtime_error("unexpected command list call: resolve_texture_region"); }
-  void clear_depth_stencil_view(resource_view dsv, const float* depth, const uint8_t* stencil, uint32_t rect_count = 0, const rect* rects = nullptr) override { throw std::runtime_error("unexpected command list call: clear_depth_stencil_view"); }
-  void clear_render_target_view(resource_view rtv, const float color[4], uint32_t rect_count = 0, const rect* rects = nullptr) override { throw std::runtime_error("unexpected command list call: clear_render_target_view"); }
-  void clear_unordered_access_view_uint(resource_view uav, const uint32_t values[4], uint32_t rect_count = 0, const rect* rects = nullptr) override { throw std::runtime_error("unexpected command list call: clear_unordered_access_view_uint"); }
-  void clear_unordered_access_view_float(resource_view uav, const float values[4], uint32_t rect_count = 0, const rect* rects = nullptr) override { throw std::runtime_error("unexpected command list call: clear_unordered_access_view_float"); }
-  void generate_mipmaps(resource_view srv) override { throw std::runtime_error("unexpected command list call: generate_mipmaps"); }
-  void begin_query(query_heap heap, query_type type, uint32_t index) override { throw std::runtime_error("unexpected command list call: begin_query"); }
-  void end_query(query_heap heap, query_type type, uint32_t index) override { throw std::runtime_error("unexpected command list call: end_query"); }
-  void copy_query_heap_results(query_heap heap, query_type type, uint32_t first, uint32_t count, resource dest, uint64_t dest_offset, uint32_t stride) override { throw std::runtime_error("unexpected command list call: copy_query_heap_results"); }
-  void begin_debug_event(const char* label, const float color[4] = nullptr) override { throw std::runtime_error("unexpected command list call: begin_debug_event"); }
-  void end_debug_event() override { throw std::runtime_error("unexpected command list call: end_debug_event"); }
-  void insert_debug_marker(const char* label, const float color[4] = nullptr) override { throw std::runtime_error("unexpected command list call: insert_debug_marker"); }
-  void dispatch_mesh(uint32_t group_count_x, uint32_t group_count_y, uint32_t group_count_z) override { throw std::runtime_error("unexpected command list call: dispatch_mesh"); }
-  void dispatch_rays(resource raygen, uint64_t raygen_offset, uint64_t raygen_size, resource miss, uint64_t miss_offset, uint64_t miss_size, uint64_t miss_stride, resource hit_group, uint64_t hit_group_offset, uint64_t hit_group_size, uint64_t hit_group_stride, resource callable, uint64_t callable_offset, uint64_t callable_size, uint64_t callable_stride, uint32_t width, uint32_t height, uint32_t depth) override { throw std::runtime_error("unexpected command list call: dispatch_rays"); }
-  void copy_acceleration_structure(resource_view source, resource_view dest, acceleration_structure_copy_mode mode) override { throw std::runtime_error("unexpected command list call: copy_acceleration_structure"); }
-  void build_acceleration_structure(acceleration_structure_type type, acceleration_structure_build_flags flags, uint32_t input_count, const acceleration_structure_build_input* inputs, resource scratch, uint64_t scratch_offset, resource_view source, resource_view dest, acceleration_structure_build_mode mode) override { throw std::runtime_error("unexpected command list call: build_acceleration_structure"); }
-  void query_acceleration_structures(uint32_t count, const resource_view* acceleration_structures, query_heap heap, query_type type, uint32_t first) override { throw std::runtime_error("unexpected command list call: query_acceleration_structures"); }
-  void update_buffer_region(const void* data, resource dest, uint64_t dest_offset, uint64_t size) override { throw std::runtime_error("unexpected command list call: update_buffer_region"); }
-  void update_texture_region(const subresource_data& data, resource dest, uint32_t dest_subresource, const subresource_box* dest_box = nullptr) override { throw std::runtime_error("unexpected command list call: update_texture_region"); }
-};
-
-struct Swapchain : swapchain {
-  Device* owner = nullptr;
-  IDXGISwapChain* native_chain = nullptr;  // the destroyed chain of case 3c
-  uint64_t get_native() const override {
-    if (native_chain == nullptr) throw std::runtime_error("unexpected swapchain call: get_native");
-    return reinterpret_cast<uint64_t>(native_chain);
+// A stall line for `limit` seconds names them or the next second. The watch looks every 1000 to 1047 ms: a
+// frame just under the limit at one look is more than a second older at the next.
+static bool NamesStall(const std::string& line, int limit) {
+  return line.find(std::format("No frame for {} s,", limit)) != std::string::npos
+         || line.find(std::format("No frame for {} s,", limit + 1)) != std::string::npos;
+}
+static bool StallLines(int limit, int wanted) {
+  const std::unique_lock lock(log_mutex);
+  if (std::ranges::count_if(log_lines, [limit](const std::string& line) { return NamesStall(line, limit); }) == wanted) return true;
+  for (const std::string& line : log_lines) {
+    std::printf("  logged: %s\n", line.c_str());
   }
-  device* get_device() override { return owner; }
-  void get_private_data(const uint8_t guid[16], uint64_t* data) const override { throw std::runtime_error("unexpected swapchain call: get_private_data"); }
-  void set_private_data(const uint8_t guid[16], const uint64_t data) override { throw std::runtime_error("unexpected swapchain call: set_private_data"); }
-  void* get_hwnd() const override { throw std::runtime_error("unexpected swapchain call: get_hwnd"); }
-  resource get_back_buffer(uint32_t index) override { throw std::runtime_error("unexpected swapchain call: get_back_buffer"); }
-  uint32_t get_back_buffer_count() const override { throw std::runtime_error("unexpected swapchain call: get_back_buffer_count"); }
-  uint32_t get_current_back_buffer_index() const override { throw std::runtime_error("unexpected swapchain call: get_current_back_buffer_index"); }
-  bool check_color_space_support(color_space color_space) const override { throw std::runtime_error("unexpected swapchain call: check_color_space_support"); }
-  color_space get_color_space() const override { throw std::runtime_error("unexpected swapchain call: get_color_space"); }
-};
-}  // namespace mock
+  return false;
+}
 
 // GetDeviceRemovedReason of chosen devices: DXGI_ERROR_DEVICE_HUNG. Who asked, and on which thread.
 struct Asked {
@@ -223,14 +119,17 @@ static size_t AskedOnThread(ID3D11Device* device, DWORD thread) {
 static ComPtr<IDXGIFactory1> factory;
 
 static bool MakeDevice(mock::Device* device, ComPtr<ID3D11DeviceContext>* context, UINT flags = 0) {
-  // WARP by choice (R-607 class D, wgc_ 12-01): no GPU result is judged here, so no GPU lock to wait for.
-  return SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, device->native.GetAddressOf(),
+  return SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, device->native.GetAddressOf(),
                                      nullptr, context->GetAddressOf()))
          && Patch(device->native.Get());
 }
 
+// run.ps1 -Foreground: the windows on the screen, one of them in front. Else beside it, without that case.
+static const bool foreground = GetEnvironmentVariableA("RENODX_TW_TEST_FOREGROUND", nullptr, 0) != 0;
+
 static HWND MakeWindow(int show) {
-  HWND window = CreateWindowExW(0, L"STATIC", L"tw_device_loss", WS_OVERLAPPEDWINDOW, 40, 40, 320, 200, nullptr, nullptr, nullptr, nullptr);
+  const int position = (foreground ? 40 : -4000);
+  HWND window = CreateWindowExW(0, L"STATIC", L"tw_device_loss", WS_OVERLAPPEDWINDOW, position, position, 320, 200, nullptr, nullptr, nullptr, nullptr);
   ShowWindow(window, show);
   return window;
 }
@@ -420,7 +319,8 @@ static int Parent(const wchar_t* self) {
   // The no-frame line's children first: they run beside the rest.
   const wchar_t* const modes[] = {L"front", L"background", L"minimised", L"hung", L"presents", L"refused", L"new_image"};
   HANDLE children[std::size(modes)] = {};
-  for (size_t index = 0; index < std::size(modes); ++index) {
+  const size_t first_mode = (foreground ? 0 : 1);
+  for (size_t index = first_mode; index < std::size(modes); ++index) {
     std::wstring command = std::wstring(L"\"") + self + L"\" " + modes[index];
     STARTUPINFOW startup = {.cb = sizeof(startup)};
     PROCESS_INFORMATION process = {};
@@ -471,8 +371,156 @@ static int Parent(const wchar_t* self) {
   CHECK(renodx::mods::swapchain::target_color_space == reshade::api::color_space::srgb_nonlinear);
   output::Configure({.shader_encoding = &encoding, .setting = output::SCRGB});
 
-  CHECK(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))));
+  // 0. The stall lines and the stall dump, before this process has a device: the graphics driver keeps threads of idle priority
+  //    beside one (NVIDIA's 64), and on a full processor a dump can wait seconds for the registers of each.
   const DWORD this_thread = GetCurrentThreadId();
+  {
+    mock::Swapchain chain;
+    loss::watch_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    CHECK(loss::watch_stop != nullptr);
+    loss::watch_thread = CreateThread(nullptr, 0, loss::WatchLoop, loss::watch_stop, 0, nullptr);
+    CHECK(loss::watch_thread != nullptr);
+    wchar_t dump_path[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, dump_path, MAX_PATH);
+    *(wcsrchr(dump_path, L'\\') + 1) = 0;
+    wcscat_s(dump_path, L"renodx-stall.dmp");
+    DeleteFileW(dump_path);
+    // Frames stop with no device lost in this process and no switch in the ini (a long load): the line, no file.
+    loss::stall_log_ms = 2000;
+    PresentFrame(&chain);
+    Sleep(3500);
+    CHECK(StallLines(2, 1) && Logged("Every thread's place when the frames stopped (") == 0);
+    CHECK(GetFileAttributesW(dump_path) == INVALID_FILE_ATTRIBUTES);
+    // The ini's switch: the file too.
+    loss::stall_dump_always = true;
+    PresentFrame(&chain);
+    Sleep(3500);
+    CHECK(StallLines(2, 2) && Logged("Every thread's place when the frames stopped (") == 1);
+    CHECK(GetFileAttributesW(dump_path) != INVALID_FILE_ATTRIBUTES);
+    loss::stall_dump_always = false;
+    loss::stall_log_ms = 20000;
+    // The frame thread faults and its handler takes its time (a game's crash reporter): after 20 s one line with that
+    // thread's place, a module and an offset; on x64 a second one naming the fault; and, a device having been lost in
+    // this process, every thread's place in a file.
+    DeleteFileW(dump_path);
+    SetEnvironmentVariableW(loss::DEVICE_LOST_MARK, L"1");
+    const HANDLE frame_thread = CreateThread(nullptr, 0, FaultingFrameThread, &chain, 0, &faulting_thread_id);
+    Sleep(21500);
+    CHECK(StallLines(20, 1));
+    {
+      const std::unique_lock lock(log_mutex);
+      const auto line = std::ranges::find_if(log_lines, [](const std::string& text) { return NamesStall(text, 20); });
+      CHECK(line->find("the frame thread at: ") != std::string::npos && line->find("+0x") != std::string::npos);
+      std::printf("%s\n", line->c_str());
+#if defined(_WIN64)
+      const auto fault = std::ranges::find_if(log_lines, [](const std::string& text) { return text.find("is handling an exception") != std::string::npos; });
+      CHECK(fault != log_lines.end());
+      CHECK(fault->find("0xC0000005 at device_loss.exe+0x") != std::string::npos);
+      std::printf("%s\n", fault->c_str());
+#endif
+    }
+    CHECK(Logged("Every thread's place when the frames stopped (") == 2 && Logged("could not be written") == 0);
+    {
+      // The file as a debugger reads it: the faulting thread first, this thread too, each with registers in this exe or
+      // a system module and a stack that starts at its stack pointer; this exe among the modules.
+      const HANDLE file = CreateFileW(dump_path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+      CHECK(file != INVALID_HANDLE_VALUE);
+      std::vector<uint8_t> dump(GetFileSize(file, nullptr));
+      DWORD read = 0;
+      CHECK(ReadFile(file, dump.data(), static_cast<DWORD>(dump.size()), &read, nullptr) != FALSE && read == dump.size());
+      CloseHandle(file);
+      const auto* header = reinterpret_cast<const MINIDUMP_HEADER*>(dump.data());
+      CHECK(header->Signature == MINIDUMP_SIGNATURE && header->NumberOfStreams == 5);
+      const auto* directory = reinterpret_cast<const MINIDUMP_DIRECTORY*>(dump.data() + header->StreamDirectoryRva);
+      const MINIDUMP_THREAD_LIST* thread_list = nullptr;
+      const MINIDUMP_MODULE_LIST* module_list = nullptr;
+      for (ULONG32 index = 0; index < header->NumberOfStreams; ++index) {
+        CHECK(directory[index].Location.Rva + directory[index].Location.DataSize <= dump.size());
+        if (directory[index].StreamType == ThreadListStream) thread_list = reinterpret_cast<const MINIDUMP_THREAD_LIST*>(dump.data() + directory[index].Location.Rva);
+        if (directory[index].StreamType == ModuleListStream) module_list = reinterpret_cast<const MINIDUMP_MODULE_LIST*>(dump.data() + directory[index].Location.Rva);
+      }
+      CHECK(thread_list != nullptr && module_list != nullptr);
+      CHECK(thread_list->NumberOfThreads >= 2 && thread_list->Threads[0].ThreadId == faulting_thread_id);
+      bool this_thread_listed = false;
+      for (ULONG32 index = 0; index < thread_list->NumberOfThreads; ++index) {
+        const MINIDUMP_THREAD& listed = thread_list->Threads[index];
+        CHECK(listed.ThreadId != GetThreadId(loss::watch_thread));
+        CHECK(listed.ThreadContext.DataSize == sizeof(CONTEXT) && listed.ThreadContext.Rva + sizeof(CONTEXT) <= dump.size());
+        CHECK(listed.Stack.Memory.Rva + listed.Stack.Memory.DataSize <= dump.size());
+        const auto* context = reinterpret_cast<const CONTEXT*>(dump.data() + listed.ThreadContext.Rva);
+#if defined(_WIN64)
+        CHECK(listed.Stack.StartOfMemoryRange == context->Rsp);
+#else
+        CHECK(listed.Stack.StartOfMemoryRange == context->Esp);
+#endif
+        if (listed.ThreadId == this_thread || listed.ThreadId == faulting_thread_id) CHECK(listed.Stack.Memory.DataSize >= 256);
+        this_thread_listed |= listed.ThreadId == this_thread;
+      }
+      CHECK(this_thread_listed);
+      bool exe_listed = false;
+      for (ULONG32 index = 0; index < module_list->NumberOfModules; ++index) {
+        const MINIDUMP_MODULE& listed = module_list->Modules[index];
+        if (listed.BaseOfImage != reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))) continue;
+        const auto* name = reinterpret_cast<const MINIDUMP_STRING*>(dump.data() + listed.ModuleNameRva);
+        exe_listed = std::wstring(name->Buffer, name->Length / sizeof(wchar_t)).ends_with(L"device_loss.exe") && listed.SizeOfImage != 0
+                     && listed.TimeDateStamp != 0;
+      }
+      CHECK(exe_listed);
+      std::printf("stall dump: %u threads, %u modules, %zu KB\n", thread_list->NumberOfThreads, module_list->NumberOfModules, dump.size() / 1024);
+    }
+    // The thread leaves its handler: no thread was left stopped.
+    CHECK(WaitForSingleObject(frame_thread, 30000) == WAIT_OBJECT_0);
+    CloseHandle(frame_thread);
+    // Kept for run.ps1's debugger: the next step writes over the file.
+    std::wstring first_dump = dump_path;
+    first_dump.replace(first_dump.size() - 4, 4, L"-first.dmp");
+    CHECK(CopyFileW(dump_path, first_dump.c_str(), FALSE) != FALSE);
+    loss::StopWatch();  // in the add-on only the watch calls LogStall
+    // Threads that live in the heap and the loader, sampled and dumped 200 times: a lock taken while one of them is
+    // stopped inside it would stop the sampler for good.
+    {
+      std::atomic_bool stop = false;
+      std::vector<std::thread> busy;
+      for (int index = 0; index < 8; ++index) {
+        busy.emplace_back([&stop, index] {
+          while (!stop) {
+            std::vector<std::string> blocks;
+            for (int block = 0; block < 64; ++block) blocks.emplace_back(static_cast<size_t>(64 + block * 16), 'x');
+            if (index % 2 == 0) {
+              FreeLibrary(LoadLibraryW(L"version.dll"));
+              GetModuleHandleW(L"kernel32.dll");
+            }
+          }
+        });
+      }
+      loss::present_thread = GetThreadId(busy[0].native_handle());
+      std::atomic_int done = 0;
+      const ULONGLONG started = GetTickCount64();
+      std::thread sampler([&done] {
+        for (int round = 0; round < 200; ++round) {
+          loss::LogStall(20000, true);
+          ++done;
+        }
+      });
+      while (done < 200 && GetTickCount64() - started < 120000) Sleep(50);
+      const ULONGLONG took = GetTickCount64() - started;
+      if (done < 200) {
+        std::printf("FAIL: the stall dump stopped after %d of 200 beside busy threads\n", done.load());
+        std::fflush(stdout);
+        TerminateProcess(GetCurrentProcess(), 1);
+      }
+      stop = true;
+      sampler.join();
+      for (auto& thread : busy) thread.join();
+      std::printf("stall dump beside 8 busy threads: 200 of 200, %.1f ms each\n", static_cast<double>(took) / 200.0);
+      CHECK(Logged("could not be written") == 0);
+    }
+    Reset();
+    const std::unique_lock lock(log_mutex);
+    log_lines.clear();
+  }
+
+  CHECK(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))));
 
   // 1. The new device made beside the removed one (WH3's order).
   {
@@ -932,7 +980,7 @@ static int Parent(const wchar_t* self) {
     std::erase_if(log_lines, [](const std::string& line) { return line.find("No frame for ") != std::string::npos; });
   }
 
-  // 4. Who asks a device for its removed reason, and the frame thread's place when frames stop.
+  // 4. Who asks a device for its removed reason.
   {
     mock::Device single_threaded;
     mock::Device multi_threaded;
@@ -943,27 +991,6 @@ static int Parent(const wchar_t* self) {
     loss::OnInitDevice(&single_threaded);
     loss::OnInitDevice(&multi_threaded);
     CHECK(loss::devices[0].single_threaded && !loss::devices[1].single_threaded);
-    wchar_t dump_path[MAX_PATH] = {};
-    GetModuleFileNameW(nullptr, dump_path, MAX_PATH);
-    *(wcsrchr(dump_path, L'\\') + 1) = 0;
-    wcscat_s(dump_path, L"renodx-stall.dmp");
-    DeleteFileW(dump_path);
-    mock::Swapchain multi_chain;
-    multi_chain.owner = &multi_threaded;
-    // Frames stop with no device lost in this process and no switch in the ini (a long load): the line, no file.
-    loss::stall_log_ms = 2000;
-    PresentFrame(&multi_chain);
-    Sleep(3500);
-    CHECK(Logged("No frame for 2 s") == 1 && Logged("Every thread's place when the frames stopped (") == 0);
-    CHECK(GetFileAttributesW(dump_path) == INVALID_FILE_ATTRIBUTES);
-    // The ini's switch: the file too.
-    loss::stall_dump_always = true;
-    PresentFrame(&multi_chain);
-    Sleep(3500);
-    CHECK(Logged("No frame for 2 s") == 2 && Logged("Every thread's place when the frames stopped (") == 1);
-    CHECK(GetFileAttributesW(dump_path) != INVALID_FILE_ATTRIBUTES);
-    loss::stall_dump_always = false;
-    loss::stall_log_ms = 20000;
     Sleep(2500);
     CHECK(AskedOffThread(single_threaded.native.Get(), this_thread) == 0);
     CHECK(AskedOffThread(multi_threaded.native.Get(), this_thread) >= 1);
@@ -985,120 +1012,6 @@ static int Parent(const wchar_t* self) {
     Sleep(1500);
     loss::OnPresent(nullptr, &chain, nullptr, nullptr, 0, nullptr);
     CHECK(Logged("GPU reset: the game's device removed") == removals + 2);
-    // The frame thread faults and its handler takes its time (a game's crash reporter): after 20 s one line with that
-    // thread's place, a module and an offset; on x64 a second one naming the fault; and, a device having been lost in
-    // this process, every thread's place in a file.
-    DeleteFileW(dump_path);
-    const HANDLE frame_thread = CreateThread(nullptr, 0, FaultingFrameThread, &multi_chain, 0, &faulting_thread_id);
-    Sleep(21500);
-    CHECK(Logged("No frame for 20 s") == 1);
-    {
-      const std::unique_lock lock(log_mutex);
-      const auto line = std::ranges::find_if(log_lines, [](const std::string& text) { return text.find("No frame for 20 s") != std::string::npos; });
-      CHECK(line->find("the frame thread at: ") != std::string::npos && line->find("+0x") != std::string::npos);
-      std::printf("%s\n", line->c_str());
-#if defined(_WIN64)
-      const auto fault = std::ranges::find_if(log_lines, [](const std::string& text) { return text.find("is handling an exception") != std::string::npos; });
-      CHECK(fault != log_lines.end());
-      CHECK(fault->find("0xC0000005 at device_loss.exe+0x") != std::string::npos);
-      std::printf("%s\n", fault->c_str());
-#endif
-    }
-    CHECK(Logged("Every thread's place when the frames stopped (") == 2 && Logged("could not be written") == 0);
-    {
-      // The file as a debugger reads it: the faulting thread first, this thread too, each with registers in this exe or
-      // a system module and a stack that starts at its stack pointer; this exe among the modules.
-      const HANDLE file = CreateFileW(dump_path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
-      CHECK(file != INVALID_HANDLE_VALUE);
-      std::vector<uint8_t> dump(GetFileSize(file, nullptr));
-      DWORD read = 0;
-      CHECK(ReadFile(file, dump.data(), static_cast<DWORD>(dump.size()), &read, nullptr) != FALSE && read == dump.size());
-      CloseHandle(file);
-      const auto* header = reinterpret_cast<const MINIDUMP_HEADER*>(dump.data());
-      CHECK(header->Signature == MINIDUMP_SIGNATURE && header->NumberOfStreams == 5);
-      const auto* directory = reinterpret_cast<const MINIDUMP_DIRECTORY*>(dump.data() + header->StreamDirectoryRva);
-      const MINIDUMP_THREAD_LIST* thread_list = nullptr;
-      const MINIDUMP_MODULE_LIST* module_list = nullptr;
-      for (ULONG32 index = 0; index < header->NumberOfStreams; ++index) {
-        CHECK(directory[index].Location.Rva + directory[index].Location.DataSize <= dump.size());
-        if (directory[index].StreamType == ThreadListStream) thread_list = reinterpret_cast<const MINIDUMP_THREAD_LIST*>(dump.data() + directory[index].Location.Rva);
-        if (directory[index].StreamType == ModuleListStream) module_list = reinterpret_cast<const MINIDUMP_MODULE_LIST*>(dump.data() + directory[index].Location.Rva);
-      }
-      CHECK(thread_list != nullptr && module_list != nullptr);
-      CHECK(thread_list->NumberOfThreads >= 2 && thread_list->Threads[0].ThreadId == faulting_thread_id);
-      bool this_thread_listed = false;
-      for (ULONG32 index = 0; index < thread_list->NumberOfThreads; ++index) {
-        const MINIDUMP_THREAD& listed = thread_list->Threads[index];
-        CHECK(listed.ThreadId != GetThreadId(loss::watch_thread));
-        CHECK(listed.ThreadContext.DataSize == sizeof(CONTEXT) && listed.ThreadContext.Rva + sizeof(CONTEXT) <= dump.size());
-        CHECK(listed.Stack.Memory.Rva + listed.Stack.Memory.DataSize <= dump.size());
-        const auto* context = reinterpret_cast<const CONTEXT*>(dump.data() + listed.ThreadContext.Rva);
-#if defined(_WIN64)
-        CHECK(listed.Stack.StartOfMemoryRange == context->Rsp);
-#else
-        CHECK(listed.Stack.StartOfMemoryRange == context->Esp);
-#endif
-        if (listed.ThreadId == this_thread || listed.ThreadId == faulting_thread_id) CHECK(listed.Stack.Memory.DataSize >= 256);
-        this_thread_listed |= listed.ThreadId == this_thread;
-      }
-      CHECK(this_thread_listed);
-      bool exe_listed = false;
-      for (ULONG32 index = 0; index < module_list->NumberOfModules; ++index) {
-        const MINIDUMP_MODULE& listed = module_list->Modules[index];
-        if (listed.BaseOfImage != reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr))) continue;
-        const auto* name = reinterpret_cast<const MINIDUMP_STRING*>(dump.data() + listed.ModuleNameRva);
-        exe_listed = std::wstring(name->Buffer, name->Length / sizeof(wchar_t)).ends_with(L"device_loss.exe") && listed.SizeOfImage != 0
-                     && listed.TimeDateStamp != 0;
-      }
-      CHECK(exe_listed);
-      std::printf("stall dump: %u threads, %u modules, %zu KB\n", thread_list->NumberOfThreads, module_list->NumberOfModules, dump.size() / 1024);
-    }
-    // The thread leaves its handler: no thread was left stopped.
-    CHECK(WaitForSingleObject(frame_thread, 30000) == WAIT_OBJECT_0);
-    CloseHandle(frame_thread);
-    // Kept for run.ps1's debugger: the next step writes over the file.
-    std::wstring first_dump = dump_path;
-    first_dump.replace(first_dump.size() - 4, 4, L"-first.dmp");
-    CHECK(CopyFileW(dump_path, first_dump.c_str(), FALSE) != FALSE);
-    // Threads that live in the heap and the loader, sampled and dumped 200 times: a lock taken while one of them is
-    // stopped inside it would stop the sampler for good.
-    {
-      std::atomic_bool stop = false;
-      std::vector<std::thread> busy;
-      for (int index = 0; index < 8; ++index) {
-        busy.emplace_back([&stop, index] {
-          while (!stop) {
-            std::vector<std::string> blocks;
-            for (int block = 0; block < 64; ++block) blocks.emplace_back(static_cast<size_t>(64 + block * 16), 'x');
-            if (index % 2 == 0) {
-              FreeLibrary(LoadLibraryW(L"version.dll"));
-              GetModuleHandleW(L"kernel32.dll");
-            }
-          }
-        });
-      }
-      loss::present_thread = GetThreadId(busy[0].native_handle());
-      std::atomic_int done = 0;
-      const ULONGLONG started = GetTickCount64();
-      std::thread sampler([&done] {
-        for (int round = 0; round < 200; ++round) {
-          loss::LogStall(20000, true);
-          ++done;
-        }
-      });
-      while (done < 200 && GetTickCount64() - started < 120000) Sleep(50);
-      const ULONGLONG took = GetTickCount64() - started;
-      if (done < 200) {
-        std::printf("FAIL: the stall dump stopped after %d of 200 beside busy threads\n", done.load());
-        std::fflush(stdout);
-        TerminateProcess(GetCurrentProcess(), 1);
-      }
-      stop = true;
-      sampler.join();
-      for (auto& thread : busy) thread.join();
-      std::printf("stall dump beside 8 busy threads: 200 of 200, %.1f ms each\n", static_cast<double>(took) / 200.0);
-      CHECK(Logged("could not be written") == 0);
-    }
     CHECK(AskedOffThread(single_threaded.native.Get(), this_thread) == 0);
     loss::OnDestroyDevice(&single_threaded);
     loss::OnDestroyDevice(&multi_threaded);
@@ -1159,11 +1072,37 @@ static int Parent(const wchar_t* self) {
     }
   }
 
+  // 7. The followed output (output_encoding.hpp Follow; its rows are tw_output_encoding's): another API's chain does not
+  // decide it, and the chain is let go when it is destroyed, not when it is resized.
+  {
+    float followed_encoding = 0.f;
+    output::Configure({.shader_encoding = &followed_encoding, .setting = output::HDR10, .follow_display = true});
+    output::follow_calls.display_hdr = [](HWND, ComPtr<IDXGIFactory1>*) { return output::WindowsHdr{.known = true, .on = true}; };
+    followed_encoding = static_cast<float>(output::SDR);
+    HWND window = MakeWindow(SW_SHOWNOACTIVATE);
+    auto desc = GameDesc(DXGI_SWAP_EFFECT_FLIP_DISCARD);
+    loss::BeforeSwapchainMod(reshade::api::device_api::d3d12, desc, window);
+    CHECK(followed_encoding == static_cast<float>(output::SDR));
+    loss::BeforeSwapchainMod(reshade::api::device_api::d3d11, desc, window);
+    CHECK(followed_encoding == static_cast<float>(output::HDR10));
+    loss::release_flip_chains_before_recreate = false;
+    mock::Swapchain chain;
+    output::followed_chain = &chain;
+    loss::OnDestroySwapchain(&chain, true);
+    CHECK(output::followed_chain == &chain);
+    loss::OnDestroySwapchain(&chain, false);
+    CHECK(output::followed_chain == nullptr);
+    output::Uninstall();
+    output::follow_calls = {};
+    output::config = {};
+    DestroyWindow(window);
+  }
+
   // 6. The no-frame line after a loss: said once for a game in front and for one that does not answer, not for one in the
   // background, minimised or drawing; a game whose Presents all fail has not drawn. Every game goes on (exit 0 is the
   // child's own).
-  int skipped = 0;
-  for (size_t index = 0; index < std::size(modes); ++index) {
+  int skipped = static_cast<int>(first_mode);
+  for (size_t index = first_mode; index < std::size(modes); ++index) {
     DWORD exit_code = STILL_ACTIVE;
     if (WaitForSingleObject(children[index], 60000) != WAIT_OBJECT_0) TerminateProcess(children[index], 99);
     WaitForSingleObject(children[index], 5000);
@@ -1176,7 +1115,7 @@ static int Parent(const wchar_t* self) {
     }
     CHECK(exit_code == 0);
   }
-  std::printf("PASS (%d no-frame cases skipped: the window could not be put in front or kept behind)\n", skipped);
+  std::printf("PASS (%d no-frame cases skipped: no -Foreground, or the window could not be put in front or kept behind)\n", skipped);
   return 0;
 }
 

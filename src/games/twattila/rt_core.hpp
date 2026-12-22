@@ -53,6 +53,7 @@
 #include "./dxbc.hpp"
 #include "./frame_history.hpp"
 #include "./frame_trace.hpp"
+#include "./light_stacks.hpp"
 #include "./nvapi.hpp"
 #include "./rays_preset.hpp"
 #include "./reflex.hpp"
@@ -241,6 +242,9 @@ struct Settings {
   // Short Ray Light Fix (bridge RT_PATH_SHORT_RANGE, with Path Tracing): a path's first surface nearer than 0.3 m lit by the
   // paths, not the screen. Experimental, off.
   bool path_short_range = false;
+  // Path-Traced Torch Light (bridge RT_DI_LIGHTS, with Ray Reconstruction and the lights traced; Host::torch_di_ask's
+  // hosts): the torches' and fires' direct light from RTXDI's sampled rays where many overlap. Experimental, off.
+  bool torch_di = false;
   // Fog shadows (bridge v11): the games' fog loses the sun's light where the camera's ray runs through shadow
   // (BindFogShadows for their fog pass).
   bool fog_shadows = false;
@@ -600,6 +604,10 @@ struct Host {
   // host after its own run (Attila; R.U.S.E. keeps its scene alive between its replays). A bench's RENODX_TW_SCENE_RELEASE=0
   // takes it out.
   bool scene_release = false;
+  // Path-Traced Torch Light's ask for this frame (the host's light-draw state, torch_di.hpp AskRefusal: a passing light
+  // draw seen, no lowdef draw lately); called under the runtime's lock, so it calls no public function of this file. Null:
+  // no such row (the host does not pack the light surface).
+  bool (*torch_di_ask)(uint64_t frame) = nullptr;
 };
 
 namespace internal {
@@ -867,7 +875,9 @@ struct DeviceObjects {
 struct Costs {
   int64_t capture_ticks = 0;
   int64_t trace_ticks = 0;
-  int64_t terrain_wait_ticks = 0;  // of trace_ticks: waiting for the GPU to count the terrain's triangles
+  int64_t terrain_wait_ticks = 0;   // of trace_ticks: waiting for the GPU to count the terrain's triangles
+  int64_t torch_di_part_ticks = 0;  // Path-Traced Torch Light's own copy, clears and pack (TorchDiLightDraw)
+  int64_t di_request_ticks = 0;     // its DI requests (TraceDi)
   uint32_t frames = 0;
   double passes_ms = 0.0;
   double waiting_ms = 0.0;
@@ -897,6 +907,8 @@ struct Profile {
   LARGE_INTEGER presented = {};
   int64_t capture_ticks = 0;
   int64_t trace_ticks = 0;
+  int64_t torch_di_part_ticks = 0;
+  int64_t di_request_ticks = 0;
   int64_t answer_ticks = 0;
   int64_t present_answer_ticks = 0;
   int64_t set_ticks = 0;
@@ -981,6 +993,15 @@ struct PositionConstants {
 struct Runtime {
   std::shared_mutex mutex;
   Costs costs;  // the render thread's (as `frame`)
+  // The frame whose trace request carried RT_DI_LIGHTS (Path-Traced Torch Light: its light draws send the DI request);
+  // UINT64_MAX: none. The DI requests' rt_di_ok RT_DI_OK_LIGHTS as last logged (each change logged once).
+  uint64_t di_frame = UINT64_MAX;
+  bool di_ok = false;
+  // The frame whose DI light does not come after its ask: its light draws keep the game's own light, no mask bound.
+  uint64_t lights_back_frame = UINT64_MAX;
+  // This frame's trace's depth (Trace's view's resource; the row on, null else): at the ambient occlusion pass the
+  // game's own copy of its depth-stencil, whose stencil the light draws' host reuses (TorchDiLightDraw).
+  ComPtr<ID3D11Resource> trace_depth;
   Profile profile;
   std::atomic<int64_t> set_ticks = 0;  // the cluster sets' making on workers so far (CPU ticks; the profile)
   Settings settings;
@@ -1189,6 +1210,8 @@ struct Runtime {
     uint32_t index = 0;
   };
   std::vector<LightRank> light_ranks;
+  std::vector<uint32_t> lights_picked;  // the frame's list: places in lights_last (its room kept, as the workspace's)
+  light_stacks::Workspace stack_workspace;
   std::vector<LocalLight> lights_ranked;
   bool lights_traced = false;
   // This frame's trace's Torch and Fire Light in the Light Bounce: 0 none, 1 the lights' light in the bounce, 3 the
@@ -4168,6 +4191,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   const bool lights_in_bounce = (runtime.settings.lights_in_bounce || runtime.settings.light_ratio) && runtime.settings.light_bounce
                                 && runtime.settings.path_tracing && RaysBounceLately();
   const bool light_ratio = lights_in_bounce && runtime.settings.light_ratio;
+  // Path-Traced Torch Light: the helper's RTXDI passes light the listed torches where many overlap (its DI request at
+  // the host's first main-view light draw); only with Ray Reconstruction (dlaa_bridge.h RT_DI_LIGHTS) and the set's
+  // textures, and while the host's light draws allow it.
+  bool di_ask = false;
   // The local lights: last frame's nearest and brightest (their reach over their distance, squared, by their colour's
   // brightest channel) within Torch and Fire Shadow Range.
   runtime.lights.clear();
@@ -4202,8 +4229,23 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                                * light.light[3] / std::max(distance_squared(light), 1.f),
                       .index = index};
     }
-    std::partial_sort(ranks.begin(), ranks.begin() + static_cast<ptrdiff_t>(count), ranks.end(),
+    di_ask = count != 0 && runtime.settings.torch_di && dlaa_bridge::bridge.reconstructing && dlaa_bridge::bridge.options.torch_di
+             && host.torch_di_ask != nullptr && host.torch_di_ask(runtime.frame);
+    // With DI no stack of lights is parted (light_stacks.hpp): the next ones, up to twice the list, fill a left-out one's room.
+    const size_t sorted = (di_ask ? std::min(count * 2, ranks.size()) : count);
+    std::partial_sort(ranks.begin(), ranks.begin() + static_cast<ptrdiff_t>(sorted), ranks.end(),
                       [](const Runtime::LightRank& a, const Runtime::LightRank& b) { return a.score > b.score; });
+    auto& picked = runtime.lights_picked;
+    if (di_ask) {
+      light_stacks::PickWhole(candidates | std::views::transform(&LocalLight::light),
+                              ranks | std::views::take(sorted) | std::views::transform(&Runtime::LightRank::index), count, light_ratio,
+                              &runtime.stack_workspace, &picked);
+      di_ask = !picked.empty();  // empty: every stack larger than the list
+    }
+    if (!di_ask) {
+      const auto best = ranks | std::views::take(count) | std::views::transform(&Runtime::LightRank::index);
+      picked.assign(best.begin(), best.end());
+    }
     // RENODX_TW_SQUARED_FALLOFF=1 (a test switch, for A/B runs against the helpers before bridge v32): every light's
     // falloff squared, the linear-falloff shaders' lights too.
     static const bool squared_falloff = [] {
@@ -4212,10 +4254,11 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
              && value[0] == '1';
     }();
     // b9 (rt_local_lights.hlsli): positions and reach, the count, the glow (torch and fire light in fog and smoke), the
-    // lit mask's first tile row (bridge v31) and whether its words are shadow ratios, the colours with the falloff in w.
+    // lit mask's first tile row (bridge v31) and what its words are (RT_LIGHT_WORDS_RATIO, RT_LIGHT_WORDS_DI), the colours
+    // with the falloff in w.
     std::array<std::array<float, 4>, (dlaa_bridge::RT_ALL_LIGHTS * 2) + 1> constants = {};
-    for (size_t index = 0; index < count; ++index) {
-      const LocalLight& light = candidates[ranks[index].index];
+    for (size_t index = 0; index < picked.size(); ++index) {
+      const LocalLight& light = candidates[picked[index]];
       const std::array<float, 4> colour = (light.shadows_only ? std::array<float, 4>{} : light.colour);
       const uint8_t kind = (squared_falloff ? dlaa_bridge::RT_LIGHT_SMOOTH : light.falloff);
       runtime.lights.push_back(light.light);
@@ -4224,8 +4267,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       constants[index] = light.light;
       constants[dlaa_bridge::RT_ALL_LIGHTS + 1 + index] = {colour[0], colour[1], colour[2], static_cast<float>(kind)};
     }
-    constants[dlaa_bridge::RT_ALL_LIGHTS] = {std::bit_cast<float>(static_cast<uint32_t>(count)), runtime.settings.light_glow,
-                                             std::bit_cast<float>(dlaa_bridge::bridge.rt_light_tile_row), std::bit_cast<float>(light_ratio ? 1u : 0u)};
+    constants[dlaa_bridge::RT_ALL_LIGHTS] = {std::bit_cast<float>(static_cast<uint32_t>(picked.size())), runtime.settings.light_glow,
+                                             std::bit_cast<float>(dlaa_bridge::bridge.rt_light_tile_row), std::bit_cast<float>((light_ratio ? 1u : 0u) | (di_ask ? 2u : 0u))};
     native->UpdateSubresource(objects.light_constants.Get(), 0, nullptr, constants.data(), 0, 0);
   }
   const bool lights = !runtime.lights.empty();
@@ -4255,6 +4298,9 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   // the request, at every anti-aliasing method (d_r1994 4.2 step 0).
   if (runtime.settings.ambient_occlusion && runtime.settings.ambient_half && host.trace_guides != nullptr && depth != nullptr) {
     host.trace_guides(native, depth);
+  }
+  if (runtime.settings.torch_di && depth != nullptr) {
+    depth->GetResource(runtime.trace_depth.ReleaseAndGetAddressOf());
   }
   const dlaa_bridge::TraceRequest request = {
       .flags = (runtime.settings.sun_shadows ? dlaa_bridge::RT_SUN_SHADOWS : 0u)
@@ -4314,9 +4360,22 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                      | (runtime.settings.ambient_half ? dlaa_bridge::RT_SCENE_AO_HALF : 0u)
                      | ((runtime.settings.ambient_half && host.guides_written()) ? dlaa_bridge::RT_SCENE_AO_GUIDES : 0u),
       .leaf_cutoff = leaf_cutoff,
+      .di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u),
   };
   part_done(3);
   const bool traced = dlaa_bridge::TraceScene(native, request);
+  runtime.di_frame = ((traced && di_ask) ? runtime.frame : UINT64_MAX);
+  // This request's answer came with the last DI request's: whether that one ran the passes (logged at each change).
+  if (runtime.settings.torch_di) {
+    // The helper may be writing it for this request already (a steady request returns before its answer).
+    const bool di_ok = traced
+                       && (std::atomic_ref(dlaa_bridge::bridge.shared->rt_di_ok).load(std::memory_order_acquire)
+                           & dlaa_bridge::RT_DI_OK_LIGHTS) != 0u;
+    if (di_ok != std::exchange(runtime.di_ok, di_ok)) {
+      renodx::utils::log::i(std::format("[Total War] Ray tracing: Path-Traced Torch Light {} in the helper.",
+                                        (di_ok ? "runs" : "does not run")));
+    }
+  }
   // The address space's chain: a steady request returns before its answer (read at the next request).
   if (std::exchange(runtime.address_space_trace, false)) {
     renodx::utils::log::i(std::format("[Total War] Ray tracing: that frame's trace request returned (traced {}, its answer {}): {}.", traced ? 1 : 0,
@@ -5202,6 +5261,7 @@ inline void Update(const Settings& settings) {
     }
   }
   ++runtime.frame;
+  runtime.trace_depth.Reset();
   if (runtime.address_space_present == runtime.frame + 1) {
     internal::address_space_after_present.store(true, std::memory_order_relaxed);
   } else if (runtime.address_space_present == runtime.frame) {
@@ -5330,7 +5390,7 @@ inline void Update(const Settings& settings) {
     QueryPerformanceFrequency(&frequency);
     const auto ms = [&](int64_t ticks) { return static_cast<double>(ticks) * 1000.0 / static_cast<double>(frequency.QuadPart); };
     const int64_t set_ticks = runtime.set_ticks.load();
-    profile.file << std::format("{},{:.2f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{}\n",
+    profile.file << std::format("{},{:.2f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{},{},{:.3f},{:.3f},{:.3f},{:.3f},{},{},{},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{:.3f},{},{:.3f},{:.3f}\n",
                                 runtime.frame - 1, ms(now.QuadPart - profile.started.QuadPart), ms(now.QuadPart - profile.presented.QuadPart),
                                 ms(costs.capture_ticks - profile.capture_ticks), ms(costs.trace_ticks - profile.trace_ticks),
                                 ms(dlaa_bridge::bridge.answer_ticks - profile.answer_ticks), ms(set_ticks - profile.set_ticks), runtime.set_builds,
@@ -5339,12 +5399,16 @@ inline void Update(const Settings& settings) {
                                 static_cast<double>(costs.no_room - profile.no_room) / 1.0e6, profile.counts[5],
                                 (runtime.traced_frame + 1 == runtime.frame) ? 1 : 0, profile.gpu_frame, profile.passes_ms, profile.waiting_ms,
                                 ms(dlaa_bridge::bridge.present_answer_ticks - profile.present_answer_ticks), profile.part_ms[0],
-                                profile.part_ms[1], profile.part_ms[2], profile.part_ms[3], profile.light_order);
+                                profile.part_ms[1], profile.part_ms[2], profile.part_ms[3], profile.light_order,
+                                ms(costs.torch_di_part_ticks - profile.torch_di_part_ticks),
+                                ms(costs.di_request_ticks - profile.di_request_ticks));
     profile.counts = {};
     profile.light_order = 0;
     profile.presented = now;
     profile.capture_ticks = costs.capture_ticks;
     profile.trace_ticks = costs.trace_ticks;
+    profile.torch_di_part_ticks = costs.torch_di_part_ticks;
+    profile.di_request_ticks = costs.di_request_ticks;
     profile.answer_ticks = dlaa_bridge::bridge.answer_ticks;
     profile.present_answer_ticks = dlaa_bridge::bridge.present_answer_ticks;
     profile.set_ticks = set_ticks;
@@ -5484,6 +5548,8 @@ inline void Update(const Settings& settings) {
     costs = {};
     runtime.profile.capture_ticks = 0;
     runtime.profile.trace_ticks = 0;
+    runtime.profile.torch_di_part_ticks = 0;
+    runtime.profile.di_request_ticks = 0;
     runtime.profile.left_out = 0;
     runtime.profile.no_room = 0;
     runtime.new_static_time = now;
@@ -5644,12 +5710,15 @@ inline void StartProfile() {
   }
   profile.file << "frame,time_ms,frame_ms,capture_ms,trace_ms,answer_wait_ms,set_worker_ms,sets_started,captures,compact_draws,placements,"
                   "new_sets,captured_mtexels,dynamic_mtexels,left_out_mtexels,no_room_mtexels,lights,traced,gpu_frame,gpu_passes_ms,"
-                  "gpu_helper_wait_ms,present_pacing_ms,gpu_vertices_ms,gpu_smoke_ms,gpu_positions_ms,gpu_lights_ms,light_order\n";
+                  "gpu_helper_wait_ms,present_pacing_ms,gpu_vertices_ms,gpu_smoke_ms,gpu_positions_ms,gpu_lights_ms,light_order,"
+                  "torch_di_light_draws_ms,torch_di_request_ms\n";
   profile.end_time = GetTickCount64() + internal::PROFILE_MS;
   QueryPerformanceCounter(&profile.started);
   profile.presented = profile.started;
   profile.capture_ticks = runtime.costs.capture_ticks;
   profile.trace_ticks = runtime.costs.trace_ticks;
+  profile.torch_di_part_ticks = runtime.costs.torch_di_part_ticks;
+  profile.di_request_ticks = runtime.costs.di_request_ticks;
   profile.answer_ticks = dlaa_bridge::bridge.answer_ticks;
   profile.present_answer_ticks = dlaa_bridge::bridge.present_answer_ticks;
   profile.set_ticks = runtime.set_ticks.load();
@@ -5754,13 +5823,16 @@ inline void AddLocalLights(std::span<const LocalLight> lights, uint32_t light_or
 }
 
 // For a light draw (its pixel shader with rt_local_lights.hlsli): this frame's lit bits at t42 and the traced lights'
-// positions at b9; false: none traced this frame (nothing bound).
+// positions at b9; false: none traced this frame, or its DI light did not come (nothing bound).
 inline bool BindLocalLights(ID3D11DeviceContext* native) {
   ID3D11ShaderResourceView* mask = nullptr;
   ID3D11Buffer* constants = nullptr;
   {
     const std::shared_lock lock(internal::runtime.mutex);
-    if (internal::runtime.traced_frame != internal::runtime.frame || !internal::runtime.lights_traced) return false;
+    if (internal::runtime.traced_frame != internal::runtime.frame || !internal::runtime.lights_traced
+        || internal::runtime.lights_back_frame == internal::runtime.frame) {
+      return false;
+    }
     mask = dlaa_bridge::bridge.rt_light_mask.srv.Get();
     constants = internal::runtime.objects.light_constants.Get();
   }
@@ -5802,6 +5874,45 @@ inline void UnbindLocalLights(ID3D11DeviceContext* native) {
   ID3D11Buffer* no_constants = nullptr;
   native->PSSetShaderResources(42, 1, &no_mask);
   native->PSSetConstantBuffers(9, 1, &no_constants);
+}
+
+// Path-Traced Torch Light at one of the host's point-light draws (torch_di.hpp OnLightDraw), after that draw's
+// BindLocalLights: under the runtime's lock, so its DI request never interleaves with the other bridge requests, while the
+// row is on with Ray Reconstruction and the set holds its textures (false: not; no COM call then, but in a frame that
+// asked before that ended).
+// `light_draw(native, frame, asked, trace_depth, trace_di, time_part)`: `asked` when this frame's trace request carried
+// RT_DI_LIGHTS, `trace_depth` the resource this frame's trace read its depth from (null: none), `trace_di(request)` its DI
+// request (dlaa_bridge::TraceDi, the profile's C1 timer), `time_part(part)` a scope object adding its CPU time to the
+// profile's part timer when `part` (design d_s8_1205.md 5.8: the host's own copy, clears and pack). It returns whether the
+// frame's DI light does not come after its ask: the mask, dark where DI was to light, goes from this draw and the frame's
+// later ones; the lights in fog and smoke read the list alone and stay.
+template <typename LightDraw>
+bool TorchDiLightDraw(reshade::api::command_list* cmd_list, const LightDraw& light_draw) {
+  auto& runtime = internal::runtime;
+  const std::unique_lock lock(runtime.mutex);
+  const bool on = internal::active.load(std::memory_order_relaxed) && runtime.settings.torch_di && dlaa_bridge::bridge.reconstructing
+                  && dlaa_bridge::bridge.options.torch_di;
+  const bool asked = runtime.di_frame == runtime.frame;
+  if (!on && !asked) return false;
+  auto* native = internal::NativeContext(cmd_list);
+  if (native == nullptr) return on;
+  bool lights_back = asked;
+  if (on) {
+    lights_back = light_draw(
+        native, runtime.frame, asked, runtime.trace_depth.Get(),
+        [&](const dlaa_bridge::DiRequest& request) {
+          const internal::CpuTime requested(runtime.timed ? &runtime.costs.di_request_ticks : nullptr);
+          return dlaa_bridge::TraceDi(native, request);
+        },
+        [&](bool part) {
+          return internal::CpuTime((runtime.timed && part) ? &runtime.costs.torch_di_part_ticks : nullptr);
+        });
+  }
+  if (lights_back) {
+    runtime.lights_back_frame = runtime.frame;
+    UnbindLocalLights(native);
+  }
+  return on;
 }
 
 // A scene draw's pixel shader (the one bound; host.scene_draw's): its alpha test into `shader` (foliage: the UV's

@@ -170,7 +170,7 @@ void main(
   // the rays' pixels through.
   const float2 rt_pixel = v0.xy / g_buffers_scale;
   const bool rt_surface = ((int)r2.y & 4) == 0 || RtWaterReflections();
-  const bool rt_reflected = RtReflectionsBound() && rt_surface;
+  const bool rt_reflected = RtReflectionsBound() && rt_surface && !RtWholeBarred(g_flags);
   // Path-Traced Reflection Occlusion (addon.cpp): under Path-Traced Ambient the game's AO is white, so the occlusion is traced
   // for these reflections alone and taken at the row's strength (SI 1: whole, as Ray-Traced Specular Occlusion's own).
   // Ours, a select in place of precise: fxc spreads precise through the whole shader (no refactoringAllowed, mul + add
@@ -343,8 +343,8 @@ void main(
   // occlusion (t46, bound with it on) dimmed above: one occlusion a reflection.
   uint occlusion_width, occlusion_height;
   t_rt_specular_occlusion.GetDimensions(occlusion_width, occlusion_height);
-  // The rays' own reflection here (a surface smooth enough for them).
-  const bool rt_traced = rt_reflected && r0.y <= RT_REFLECTION_ROUGH_LIMIT;
+  // The rays' own reflection here (their mark; with the split a surface smooth enough for them).
+  const bool rt_traced = rt_reflected && RtTracedHere(rt_pixel, r0.y);
   if (r1.x != 0 || rt_traced || occlusion_width != 0u) {
     r0.z = 1;
   }
