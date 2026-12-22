@@ -158,6 +158,12 @@ void KnownAnswers() {
   Case("the near one of a pair kept, the far one drawn for the first time at its place: both", {{{edge_bright}, turned, 12}, {{edge_dim}, AHEAD}}, {3, 4});
   Case("only the near one of a pair leaves the view: both", {{{edge_bright, edge_dim}, turned, 12}, {{edge_dim}, AHEAD, 3}}, {3, 4});
 
+  // Two torches of like reach 5.4 m outside the view's right side: the smaller one leaves first.
+  const Torch left = {{25, 0, 20, 5.f}, 5};
+  const Torch stays = {{25, 0, 20, 6.f}, 6};
+  Case("two alike at one place, one leaves the view: both", {{{left, stays}, turned, 12}, {{stays}, AHEAD, 3}}, {5, 6});
+  Case("two alike kept, one comes back: both", {{{left, stays}, turned, 12}, {{}, BEHIND, 3}, {{stays}, AHEAD, 3}}, {5, 6});
+
   // In the view's rim a torch counts as outside and the game draws it: a kept one goes there only because it is drawn again.
   const auto rim = [](float reach, int name) {
     // 100 m deep, the side's distance 0.1 m short of the reach: inside for the game, outside by the slack (0.2 m there).
@@ -348,6 +354,7 @@ void Readbacks() {
   RingCase("a night battle, 10 frames without a scene, a day battle: empty", {{{one, two}, AHEAD, 12}, {{}, std::nullopt, 10, Kind::NO_SCENE}, {{}, BEHIND, 4}}, {});
   RingCase("20 frames that are not traced: nothing lost", {{{one, two}, AHEAD, 12}, {{}, BEHIND, 10}, {{}, std::nullopt, 20}, {{}, BEHIND, 5}}, {1, 2});
   RingCase("the camera turns away in frames that are not traced: nothing judged by an older one", {{{one}, AHEAD, 12}, {{}, std::nullopt, 3}, {{}, BEHIND, 5}}, {1});
+  RingCase("the list off: nothing is given out", {{{one}, AHEAD, 12}, {{}, BEHIND, 1, Kind::OFF}}, {});
   RingCase("the list off, a cut meanwhile, on again: empty", {{{one}, AHEAD, 12}, {{}, BEHIND, 10, Kind::OFF}, {{}, BEHIND, 8}}, {});
 }
 

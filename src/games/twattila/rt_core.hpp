@@ -57,7 +57,9 @@
 #include "./frame_history.hpp"
 #include "./frame_trace.hpp"
 #include "./kept_casters.hpp"
+#include "./kept_lights.hpp"
 #include "./light_stacks.hpp"
+#include "./middle_grey.hpp"
 #include "./nvapi.hpp"
 #include "./rays_preset.hpp"
 #include "./reflex.hpp"
@@ -88,6 +90,7 @@ struct LocalLight {
   std::array<float, 4> colour = {};
   bool shadows_only = false;
   uint8_t falloff = dlaa_bridge::RT_LIGHT_SMOOTH;
+  bool main_view = true;  // drawn in the main view (other views' torches are not kept: kept_lights.hpp)
 };
 
 // The Light Bounce Rays rows' tooltip and the Rays a Pixel Global Illumination rows' (rt_scene.hpp's and Shogun 2's): path
@@ -165,6 +168,7 @@ struct Settings {
   bool local_lights = false;
   uint32_t light_count = dlaa_bridge::RT_MAX_LIGHTS;
   float light_range = 0.f;
+  bool all_lights = false;  // Torch and Fire Lights "All": light_count is 128, the helper gets the whole list too
   // Light through leaves (bridge v11): the sun's rays pass each leaf at a share (else leaves block it).
   bool leaf_light = false;
   // Coloured Shadows (bridge v19, with leaf_light): the sun's light through cloth and sails takes their colour (the sun
@@ -1406,6 +1410,9 @@ struct Runtime {
   // objects.light_constants, b12) and whether it did.
   std::vector<LocalLight> lights_drawn;
   std::vector<LocalLight> lights_last;
+  // Torch and Fire Lights "All": every torch of the last readback and those that left the view (kept_lights.hpp); the list as sent.
+  kept_lights::LightHistory<LocalLight> light_history;
+  std::vector<dlaa_bridge::RtLight> listed_lights;
   std::vector<std::array<float, 4>> lights;
   std::vector<std::array<float, 4>> light_colours;
   std::vector<uint8_t> light_kinds;
@@ -1576,6 +1583,8 @@ static bool cascade_captures = false;  // some capture the cascades' draws, with
 static float leaf_cutoff = 0.f;
 // Either effect on (else every callback returns at once).
 static std::atomic_bool active = false;
+// Torch and Fire Lights "All" is on: the light readback turns at the trace too (rt_scene.hpp TurnLightRingBeforeTrace).
+static std::atomic_bool all_lights_wanted = false;
 // The light draws' view of the frame, one value set by Update: (runtime.frame << 1) | whether the rays trace the local
 // lights (settings.local_lights; `active` with it). 0 before the first Update.
 static std::atomic_uint64_t light_frame = 0;
@@ -4446,6 +4455,7 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   // A refused request let the frame's captures go: a second one this frame would send an empty scene.
   if (!Enabled() || runtime.traced_frame == runtime.frame || runtime.refused_frame == runtime.frame) return false;
   runtime.trace_asked = true;
+  runtime.light_history.NoteView(camera.view_projection, runtime.frame);
   const CpuTime timed(runtime.timed ? &runtime.costs.trace_ticks : nullptr);
   if (!dlaa_bridge::bridge.ray_tracing || !objects.constants) {
     NotTraced(dlaa_bridge::bridge.ray_tracing ? "its objects were not made" : "DLAA's bridge has no ray tracing textures");
@@ -4884,6 +4894,15 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   const uint32_t kept_frames = KeptFramesForSlices();
   const std::array<float, 2> jitter = {camera.jitter_clip[0] * 0.5f * static_cast<float>(render_size[0]),
                                        camera.jitter_clip[1] * -0.5f * static_cast<float>(render_size[1])};
+  // Torch and Fire Lights "All": every torch (light_history), past the range row and the 128; none with the row off.
+  auto& listed_lights = runtime.listed_lights;
+  listed_lights.clear();
+  for (const LocalLight& light : runtime.light_history.Lights() | std::views::take(dlaa_bridge::RT_LISTED_LIGHTS)) {
+    listed_lights.push_back({.place = {light.light[0], light.light[1], light.light[2]},
+                             .reach = light.light[3],
+                             .colour = {light.colour[0], light.colour[1], light.colour[2]},
+                             .kind = light.falloff});
+  }
   const dlaa_bridge::TraceRequest request = {
       .flags = (runtime.settings.sun_shadows ? dlaa_bridge::RT_SUN_SHADOWS : 0u)
                | (runtime.settings.ambient_occlusion ? dlaa_bridge::RT_AMBIENT_OCCLUSION : 0u)
@@ -4959,6 +4978,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       .di_flags = (di_ask ? dlaa_bridge::RT_DI_LIGHTS : 0u)
                   | (unified_ask ? (dlaa_bridge::RT_DI_UNIFIED | dlaa_bridge::RT_DI_UNIFIED_RR) : 0u)
                   | (camera_cut::untold_cut.load(std::memory_order_relaxed) ? dlaa_bridge::RT_DI_RESET : 0u),
+      .all_lights = listed_lights,
+      .middle_grey = middle_grey::latest.load(std::memory_order_relaxed),
   };
   part_done(3);
   // The last Light Bounce request's answer, before this frame's requests.
@@ -6259,6 +6280,12 @@ inline void Update(const Settings& settings) {
   const bool keep_placed = internal::host.keep_placed && (settings.casters_out_of_view || keep_seen)
                            && (internal::host.placed_row == nullptr || *internal::host.placed_row != 0.f);
   runtime.keep_seen = keep_placed && keep_seen;
+  // Torch and Fire Lights "All": with the rays tracing the torches; else the list is forgotten here, not at a light draw.
+  const bool all_lights = settings.all_lights && settings.local_lights;
+  internal::all_lights_wanted.store(all_lights, std::memory_order_relaxed);
+  if (!all_lights) {
+    runtime.light_history.Clear();
+  }
   const uint64_t tick = GetTickCount64();
   if (runtime.traced_frame == runtime.frame) runtime.traced_tick = tick;
   // The traced frame's census (this present comes before the frame trace's, which saves it), then cleared.

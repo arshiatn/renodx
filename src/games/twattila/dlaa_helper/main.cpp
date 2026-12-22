@@ -624,6 +624,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     cluster_data = static_cast<const uint8_t*>(MapViewOfFile(clusters, FILE_MAP_READ, 0, 0, twattila::dlaa_bridge::RT_CLUSTER_DATA_BYTES));
     CloseHandle(clusters);
   }
+  const twattila::dlaa_bridge::RtLight* light_data = nullptr;
+  if (HANDLE lights = (version >= 46) ? OpenFileMappingW(FILE_MAP_READ, FALSE, (name + L"_lights").c_str()) : nullptr; lights != nullptr) {
+    light_data = static_cast<const twattila::dlaa_bridge::RtLight*>(MapViewOfFile(lights, FILE_MAP_READ, 0, 0, sizeof(twattila::dlaa_bridge::RtLight) * twattila::dlaa_bridge::RT_LISTED_LIGHTS));
+    CloseHandle(lights);
+  }
 
   // A device on the game's GPU (again after a GPU reset removed it: every request waits and signals on it).
   ComPtr<IDXGIFactory4> factory;

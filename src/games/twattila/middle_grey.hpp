@@ -21,6 +21,8 @@
 #include <cstring>
 
 #include <DirectXPackedVector.h>
+// DirectXMath takes in clang's <cpuid.h>, a macro of the same name as intrin.h's function (cpu_isa.hpp calls that one).
+#undef __cpuid
 
 namespace twattila::middle_grey {
 

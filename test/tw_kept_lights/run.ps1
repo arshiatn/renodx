@@ -69,7 +69,10 @@ $faults = @(
   @('gap_not_looked_at', 'if (cut || picture_ == 0 || last_frame_ + 1 != frame)', 'if (cut || picture_ == 0)'),
   @('an_older_view', 'return (view.frame == frame) ?', 'return (view.frame != frame + 1) ?'),
   @('not_traced_is_a_cut', '    if (!cut && !view) return;', ''),
-  @('todays_view', '= ViewOf(fill.frame);', '= ViewOf(last_frame_);')
+  @('todays_view', '= ViewOf(fill.frame);', '= ViewOf(last_frame_);'),
+  @('clear_keeps_the_list', "    kept_ = {};`n    picture_taken_ = 0;", '    picture_taken_ = 0;'),
+  @('known_torch_takes_a_kept_one', "      if (is_new_[now] == 0) continue;`n", ''),
+  @('first_not_nearest', 'nearest == kept_.size() || by < nearest_by', 'nearest == kept_.size()')
 )
 $missed = @()
 foreach ($fault in $faults) {

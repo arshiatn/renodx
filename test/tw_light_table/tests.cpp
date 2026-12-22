@@ -132,6 +132,7 @@ void Maker(const std::string& log) {
     std::ranges::shuffle(*list, random);
   });
   after("one torch moved by 2.5 cm", true, [](std::vector<Light>* list) { (*list)[77][0] += 0.025f; });
+  after("one torch 2.5 cm higher", true, [](std::vector<Light>* list) { (*list)[77][1] += 0.025f; });
   after("one reach 4 % longer", false, [](std::vector<Light>* list) { (*list)[77][3] *= 1.04f; });
   after("one reach 6 % longer", true, [](std::vector<Light>* list) { (*list)[77][3] *= 1.065f; });
   after("one torch gone", true, [](std::vector<Light>* list) { list->pop_back(); });

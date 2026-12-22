@@ -48,7 +48,8 @@ if ($Step -ne 'run') {
     @('by_the_order_alone', 'if (std::none_of(entries,', 'if (true || std::none_of(entries,'),
     @('number_not_looked_at', 'if (now_.size() != lights_.size()) return false;', 'if (now_.size() > lights_.size()) return false;'),
     @('from_the_last_frame', "    return true;`n  }`n`n  std::vector<uint32_t> words_;", "    lights_ = now_;`n    return true;`n  }`n`n  std::vector<uint32_t> words_;"),
-    @('not_a_number', 'return std::abs(value) < 1.e5f;', 'return value < 1.e5f || value != value;')
+    @('not_a_number', 'return std::abs(value) < 1.e5f;', 'return value < 1.e5f || value != value;'),
+    @('height_not_looked_at', 'held[1] - light[1], ', '0.f, ')
   )
   $missed = @()
   foreach ($fault in $faults) {

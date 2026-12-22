@@ -21,9 +21,11 @@ namespace twattila::dlaa_bridge {
 // v39 (R-2382): NGX's Ultra Quality sizes, at the block's end (render_sizes_ultra_quality).
 // v40 (no bytes, as v38): RT_SCENE_BOUNCE_SH asked. An older helper would leave the bounce at its texels and say nothing.
 // v41 (R-2647): what the settings will ask for, at the block's end (warm_features), made by the helper in the menus.
+// v46 (R-2536): the whole list of torches in its own mapping, its length and the scene's middle grey at the block's end
+// (rt_light_total). v42 to v45 are other branches' (none of their fields is here).
 // VERSION: <N> at the merge (R-2411): with NVIDIA's ReSTIR PT in the helper (RT_UNIFIED_PATHS) the number goes up by one, no new
 // bytes (SharedBytes(<N>) = SharedBytes(<N> - 1)); a helper before it is refused, it would run the older unified GI.
-constexpr uint32_t VERSION = 41;
+constexpr uint32_t VERSION = 46;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -47,6 +49,17 @@ constexpr uint32_t RT_ENVIRONMENT_SIZE = 512;
 // 8 x 8 tile of the mask its own RT_MAX_LIGHTS (their list in the mask's rows from rt_light_tile_row on).
 constexpr uint32_t RT_MAX_LIGHTS = 32;
 constexpr uint32_t RT_ALL_LIGHTS = 128;
+// Torch and Fire Lights "All" (v46): every torch the game drew and those it left out behind the camera (kept_lights.hpp), in the
+// mapping <name>_lights; `rt_light_flags`: the list is whole (false: the mapping is missing).
+constexpr uint32_t RT_LISTED_LIGHTS = 32768;
+constexpr uint32_t RT_LIST_WHOLE = 1;
+struct RtLight {
+  float place[3];
+  float reach;
+  float colour[3];
+  uint32_t kind;  // RT_LIGHT_SMOOTH, RT_LIGHT_LINEAR
+};
+static_assert(sizeof(RtLight) == 32);
 // The lit mask's tiles (v31): a tile's RT_MAX_LIGHTS lights a byte each (RT_NO_LIGHT past the last), its eight words at
 // column tile x * 4 + (word & 3), row rt_light_tile_row + tile y * 2 + (word >> 2); the mask that many rows taller.
 constexpr uint32_t RT_LIGHT_TILE = 8;
@@ -901,6 +914,12 @@ struct Shared {
   uint32_t warm_output_width = 0;
   uint32_t warm_output_height = 0;
   uint32_t warm_serial = 0;
+  // v46, Torch and Fire Lights "All" (Attila 64): the lights in the mapping <name>_lights (0: only the 128 above), RT_LIST_*,
+  // the scene's middle grey (middle_grey.hpp; 0: none).
+  uint32_t rt_light_total = 0;
+  uint32_t rt_light_flags = 0;
+  float rt_middle_grey = 0.f;
+  uint32_t rt_light_fill = 0;
 };
 // SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's
 // start [NV: SHARC AGENTS.md:312].
@@ -908,7 +927,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 41) return sizeof(Shared);
+  if (version >= 46) return sizeof(Shared);
+  if (version >= 41) return offsetof(Shared, rt_light_total);
   if (version >= 39) return offsetof(Shared, warm_features);
   if (version >= 37) return offsetof(Shared, render_sizes_ultra_quality);  // v38: no bytes
   if (version == 36) return offsetof(Shared, rt_environment);
@@ -953,7 +973,8 @@ static_assert(SharedBytes(38) == offsetof(Shared, reflect_denoise_off) + sizeof(
               "v39 starts right after v37's and v38's block in both builds");
 static_assert(SharedBytes(39) == offsetof(Shared, render_sizes_ultra_quality) + sizeof(Shared::render_sizes_ultra_quality),
               "v41 starts right after v39's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, warm_serial) + sizeof(uint32_t),
+static_assert(SharedBytes(45) == offsetof(Shared, warm_serial) + sizeof(uint32_t), "v46 starts right after v41's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_light_fill) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 
