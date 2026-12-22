@@ -510,7 +510,8 @@ static bool PageInTheMode(Scene* /*scene*/) {
   PageRows& rows = Page();
   rows.rays.sun_shadows = 1.f;
   rows.light_ratio = 1.f;
-  rows.rays.reuse_balanced = 2.f;  // Own Sky Rays' own condition
+  rows.rays.reuse_balanced = 2.f;  // Own Sky Rays' own condition, with the reuse that reads the row (kajiya)
+  rows.rays.bounce_history = 2.f;
   constexpr std::array GREYED = {"RayTracedLightsInBounce", "RayTracedLightShadowRatio", "RayTracedLightRatioFollow", "RayTracedPathTorchLight",
                                  "RayTracedTorchDi", "RayTracedPathKeptCube", "RayTracedLightImportance", "RayTracedLightSteady"};
   constexpr std::array HIDDEN = {"RayTracedLightBounceRays", "RayTracedLightBounceResolution", "RayTracedLightBounceRange", "RayTracedPathSkyApart"};
