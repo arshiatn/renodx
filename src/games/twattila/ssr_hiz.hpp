@@ -44,6 +44,9 @@ using Microsoft::WRL::ComPtr;
 
 // The add-on's ssr_rr_hits.cs (Ray Reconstruction's specular hit distance from the march's hits); empty: none is made.
 static std::span<const uint8_t> hit_distance_shader = {};
+// The add-on's ssr_resolve_scene_pixel.cs (ResolveSettings::depth_size is set for it), before the device's objects are
+// made; empty: ssr_resolve.cs.
+static std::span<const uint8_t> resolve_shader = {};
 
 namespace internal {
 
@@ -60,7 +63,7 @@ struct ResolveSettings {
   float history_weight = 0.f;
   float from_eye = 0.f;  // 1: the cameras below
   std::array<float, 2> texture_inverse_size = {};
-  std::array<float, 2> padding2 = {};
+  std::array<float, 2> depth_size = {};  // the view's in the scene's depth, under a host's resolve_shader (else 0)
   std::array<float, 16> inverse_view_projection = {};   // this frame's rows as uploaded, inverted, from its eye
   std::array<float, 16> previous_view_projection = {};  // the last frame's as uploaded, from this frame's eye
 };
@@ -160,7 +163,8 @@ inline bool PrepareDevice(ID3D11Device* device) {
       SUCCEEDED(device->CreateComputeShader(__ssr_hiz_copy.data(), __ssr_hiz_copy.size(), nullptr, objects.copy.GetAddressOf()))
       && SUCCEEDED(device->CreateComputeShader(__ssr_hiz_reduce.data(), __ssr_hiz_reduce.size(), nullptr,
                                                objects.reduce.GetAddressOf()))
-      && SUCCEEDED(device->CreateComputeShader(__ssr_resolve.data(), __ssr_resolve.size(), nullptr,
+      && SUCCEEDED(device->CreateComputeShader((resolve_shader.empty() ? __ssr_resolve.data() : resolve_shader.data()),
+                                               (resolve_shader.empty() ? __ssr_resolve.size() : resolve_shader.size()), nullptr,
                                                objects.resolve.GetAddressOf()))
       && SUCCEEDED(device->CreateBuffer(&settings_desc, nullptr, objects.resolve_settings.GetAddressOf()))
       && SUCCEEDED(device->CreateSamplerState(&sampler_desc, objects.linear_clamp.GetAddressOf()));
@@ -426,6 +430,9 @@ inline void Resolve(ID3D11DeviceContext* native, ID3D11Resource* target, ID3D11S
       .from_eye = (from_eye ? 1.f : 0.f),
       .texture_inverse_size = {1.f / static_cast<float>(objects.target_width), 1.f / static_cast<float>(objects.target_height)},
   };
+  if (!resolve_shader.empty()) {
+    settings.depth_size = {static_cast<float>(render_size[0]), static_cast<float>(render_size[1])};
+  }
   if (from_eye) {
     settings.inverse_view_projection = cameras->inverse_view_projection;
     settings.previous_view_projection = cameras->previous_uploaded;

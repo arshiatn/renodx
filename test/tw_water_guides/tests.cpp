@@ -48,6 +48,10 @@
 // B20 a frame without a water draw and without a rope draw: the late pass does not run, and its run would change no byte; a
 //    water draw (under Water Only too, which keeps no bed) or a rope draw alone brings it. B21 at DLSS 50 % the bed's three
 //    guides are kept over the render size alone (B11 judges what is read there).
+// B22 (12-22, R-2612) ssr_resolve_scene_pixel.cs through ssr_hiz.hpp's hooks: where the Reflection Denoiser reads the last
+//    frame's reflection, against the place in double (the texel's centre + the way of the scene pixel it stands for): half
+//    size with a still camera (the texel's own centre), and one that slid 5 cm since the last frame, at 100 % and DLSS 50 %:
+//    99.9 % of the drawn texels within 0.01 of a texel, the worst within 0.1. At full size ssr_resolve.cs's places bit for bit.
 // Must-fail arms, each printed as "arm Mx ... fails" and counted a failure when it passes: M1 65504 everywhere (B1), M2 no
 // bias term (B2, B2b), M3 no half-weight rule (B4), M4 late_guides off (B6), M5 keep_rays ignored (B7), M6 the pass's scale
 // ignored (B5, B5b), M7 a colour line changed in ssr01 (B8), M8 0.02 at a river (B9), M9 the bed left out (B9), M10 no
@@ -55,7 +59,8 @@
 // depth of pixel 2t + 1 (B13), M14 the bed at the pixel itself, M15 without the alpha (B16),
 // M16 the alpha read where the picture would stand in a texture of the screen's size (B11b), M17 the half-size
 // rays from the corner of 4 pixels, as the game has them, M18 that with the depth a quarter pixel on (B18), M19 the
-// wave's normal not read, M20 the folded ray's Fresnel whole (B16).
+// wave's normal not read, M20 the folded ray's Fresnel whole (B16), M21 ssr_resolve.cs at half size, the depth at the
+// texel's own number (B22, sliding), M22 the history not put back to the texel's centre (B22, still).
 // TW_WATER_GUIDES_HELD (run.ps1): the tree has the shared hunks; without them B3 and the frame's bars are SKIPPED.
 // tests.exe <repo root> <base csos' folder> <the game's shaders' .cso folder> [time <rounds> | frame]   |   tests.exe off
 // time: no bar, the GPU time of the three passes this adds, with water in view and without (run.ps1 -Time, alone on the GPU). frame: the frame's bars alone (B6, B9-B12, B14, B15, the hooks' B13).
@@ -410,7 +415,7 @@ struct Pass {
   std::array<ComPtr<ID3D11RenderTargetView>, 2> targets;
 };
 
-Pass MakePass(const Scene& scene, float scale) {
+Pass MakePass(const Scene& scene, float scale, const Vec& eye = EYE) {
   Pass pass = {.scene = &scene, .scale = scale};
   pass.gbuffer = {Texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, scene.normal.data()),
                   Texture(W, H, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, scene.colour.data()),
@@ -445,9 +450,9 @@ Pass MakePass(const Scene& scene, float scale) {
       for (int row = 0; row < 4; ++row) camera[at * 4 + column * 4 + row] = static_cast<float>(matrix[row][column]);
     }
   };
-  const Matrix view = View();
+  const Matrix view = View(eye);
   const Matrix view_projection = Multiply(view, PROJECTION);
-  for (int k = 0; k < 3; ++k) camera[k] = static_cast<float>(EYE[k]);
+  for (int k = 0; k < 3; ++k) camera[k] = static_cast<float>(eye[k]);
   put(1, view);
   put(5, PROJECTION);
   put(9, view_projection);
@@ -1085,6 +1090,100 @@ void HitDistanceTests(const std::string& base_folder) {
         if (!hierarchical) Bar(ours01 == draw(pass, mutant.Get(), hierarchical), true, "M7 a colour line of ssr01 changed (B8)");
       }
     }
+  }
+}
+
+// B22: the texels' history places (x, y in texels, the reflected length, 2 where the history is read) of a pass at `scale`
+// after one from `last_eye`.
+std::vector<std::array<float, 4>> HistoryPlaces(const Scene& scene, float scale, const Vec& last_eye, std::span<const uint8_t> code) {
+  ssr::hit_distance_shader = {};
+  ssr::resolve_shader = code;
+  {
+    const std::unique_lock lock(ssr::internal::runtime.mutex);
+    ssr::internal::runtime.objects = {};
+    ssr::internal::runtime.history_valid = false;
+  }
+  twattila::frame_history::render_width.store(scene.width < W ? scene.width : 0);
+  twattila::frame_history::render_height.store(scene.width < W ? scene.height : 0);
+  const auto shader = scale == 1.f ? PixelShader(__0x47D75349.data(), __0x47D75349.size()) : PixelShader(__0x66006BEA.data(), __0x66006BEA.size());
+  const auto settings = Settings(true);
+  std::vector<std::array<float, 4>> places;
+  for (const Vec& eye : {last_eye, EYE}) {
+    Pass pass = MakePass(scene, scale, eye);
+    pass.reflection = Texture(static_cast<UINT>(W * scale), static_cast<UINT>(H * scale), DXGI_FORMAT_R32G32B32A32_FLOAT,
+                              D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+    Must(device->CreateRenderTargetView(pass.reflection.Get(), nullptr, pass.targets[0].ReleaseAndGetAddressOf()), "a target");
+    ssr::Update(true, true, 0);
+    DrawPass(pass, shader.Get(), settings.Get(), [] { ssr::OnReflectionDraw(&commands); }, [] { ssr::OnReflectionDrawn(&commands); });
+    places = Read<std::array<float, 4>>(pass.reflection.Get());
+  }
+  twattila::frame_history::render_width.store(0);
+  twattila::frame_history::render_height.store(0);
+  ssr::resolve_shader = {};
+  const std::unique_lock lock(ssr::internal::runtime.mutex);
+  ssr::internal::runtime.objects = {};
+  return places;
+}
+
+void HistoryPlaceTests() {
+  const std::string valid = "  const bool valid = g_reset == 0.f && before.w > 0.f && all(history_uv >= 0.f) && all(history_uv <= 1.f);";
+  const std::pair<std::string, std::string> written = {valid, valid + "\n  t_rw_result[pixel] = float4(history_uv * g_size, reflected, valid ? 2.f : 3.f);\n  return;"};
+  constexpr const char* NAME = "ssr_resolve.cs_5_0.hlsl";
+  constexpr const char* SCENE_PIXEL = "#define TW_SSR_SCENE_PIXEL\n";
+  const std::vector<uint8_t> ours = Variant(NAME, "cs_5_0", {written}, SCENE_PIXEL);
+  const std::vector<uint8_t> before = Variant(NAME, "cs_5_0", {written});
+  const std::vector<uint8_t> no_centre = Variant(NAME, "cs_5_0", {written, {"  history_uv += (float2(pixel) + 0.5f) * g_inverse_size - uv;", ""}}, SCENE_PIXEL);
+  const Vec slid = Add(EYE, RIGHT, -0.05);
+  for (const UINT divide : {1u, 2u}) {
+    const Scene scene = MakeScene(W / divide, H / divide);
+    const UINT width = W / 2;  // the target's
+    const UINT view_width = scene.width / 2;
+    const UINT view_height = scene.height / 2;
+    const auto row = [&](const char* name, const Vec& last_eye, std::span<const uint8_t> code, bool must_fail) {
+      const auto places = HistoryPlaces(scene, 0.5f, last_eye, code);
+      const Matrix inverse = Inverse(Multiply(View(), PROJECTION));
+      const Matrix last = Multiply(View(last_eye), PROJECTION);
+      std::vector<float> errors;
+      std::vector<float> ways;
+      for (UINT y = 0; y < view_height; ++y) {
+        for (UINT x = 0; x < view_width; ++x) {
+          const auto& place = places[size_t{y} * width + x];
+          if (place[3] != 2.f) continue;
+          const auto [pixel_x, pixel_y] = PassPixel(static_cast<int>(x), static_cast<int>(y));
+          const double u = (pixel_x + 0.5) / scene.width;
+          const double v = (pixel_y + 0.5) / scene.height;
+          const double depth = (scene.depth_stencil[size_t{pixel_y} * W + pixel_x] & 0xFFFFFFu) / 16777215.;
+          const auto apply = [](const Matrix& matrix, const std::array<double, 4>& vector) {
+            std::array<double, 4> product = {};
+            for (int column = 0; column < 4; ++column) {
+              for (int k = 0; k < 4; ++k) product[column] += vector[k] * matrix[k][column];
+            }
+            return product;
+          };
+          const auto surface = apply(inverse, {u * 2. - 1., 1. - v * 2., depth, 1.});
+          const Vec point = {surface[0] / surface[3], surface[1] / surface[3], surface[2] / surface[3]};
+          const Vec mirrored = Add(point, Normal(Add(point, EYE, -1.)), place[2]);
+          const auto clip = apply(last, {mirrored[0], mirrored[1], mirrored[2], 1.});
+          const double way_x = ((clip[0] / clip[3] * 0.5 + 0.5) - u) * view_width;
+          const double way_y = ((0.5 - clip[1] / clip[3] * 0.5) - v) * view_height;
+          ways.push_back(static_cast<float>(std::hypot(way_x, way_y)));
+          errors.push_back(static_cast<float>(std::hypot(place[0] - (x + 0.5 + way_x), place[1] - (y + 0.5 + way_y))));
+        }
+      }
+      std::ranges::sort(errors);
+      std::ranges::sort(ways);
+      const size_t count = errors.size();
+      const auto at = [count](const std::vector<float>& sorted, double share) { return count == 0 ? 1e9f : sorted[static_cast<size_t>((count - 1) * share)]; };
+      Bar(count > 50000 && at(errors, 0.999) <= 0.01f && at(errors, 1.) <= 0.1f, must_fail,
+          std::format("{}, {}: {} texels, off by {:.4f} / {:.4f} / {:.4f} texels (median, 99.9 %, worst); the reflections moved {:.2f} (median)", name,
+                      divide == 1 ? "100 %" : "DLSS 50 %", count, at(errors, 0.5), at(errors, 0.999), at(errors, 1.), at(ways, 0.5)));
+    };
+    row("B22 half size, a still camera", EYE, ours, false);
+    row("B22 half size, 5 cm to the side", slid, ours, false);
+    row("M21 the depth at the texel's own number (B22)", slid, before, true);
+    row("M22 not from the texel's centre (B22)", EYE, no_centre, true);
+    Bar(HistoryPlaces(scene, 1.f, slid, ours) == HistoryPlaces(scene, 1.f, slid, before), false,
+        std::format("B22 full size, {}: ssr_resolve.cs's places bit for bit", divide == 1 ? "100 %" : "DLSS 50 %"));
   }
 }
 
@@ -2446,7 +2545,10 @@ int main(int argc, char** argv) {
     return failures;
   }
 #endif
-  if (argc < 5) HitDistanceTests(argv[2]);
+  if (argc < 5) {
+    HitDistanceTests(argv[2]);
+    HistoryPlaceTests();
+  }
 #ifdef TW_WATER_GUIDES_HELD
   GuidesTests(argv[3]);
 #else

@@ -16,6 +16,8 @@
 - Changed: **Water Ray Reconstruction Guide (Experimental)** acts with and without ray-traced water reflections, and has
   a fourth choice for tests, Water Only.
 - Fixed (64-bit): ropes, nets and sail edges no longer take the reflections' distance of what is behind them.
+- Fixed (64-bit): with **Reflection Denoiser** and without Ray Reconstruction, reflections on water and armour swam and
+  went soft while the camera moved.
 
 ## Dev, Windows HDR switched in game (2026-12-21; 64-bit; built only, not stamped, not installed, not run in game)
 
