@@ -1996,7 +1996,7 @@ constexpr std::array<twattila::rt_scene::SceneShader, 49> SCENE_SHADERS = {{
      .cut_out_shader = __rt_capture_rigid_standard_cut_out, .clip_cut_outs = true},
     // Rigid objects with the game's Tessellation on (vs40_displacement 4CC2D68F, HS EB3218C8, DS C92A2D5F: 3-control-point patches; in no
     // trace, level B): 16AFAF14's placement and world position (the same instructions and input signature), the patches without the
-    // domain shader's displacement, which fades out 5 to 20 m from the camera; Rarer Objects in the Rays (Experimental, off).
+    // domain shader's displacement, which fades out 5 to 20 m from the camera; Rarer Objects in the Rays.
     // WARP against the game's bytes: test/tw_rays_captures (T).
     {.hash = 0x4CC2D68F, .capture_shader = __rt_capture_rigid_standard, .rows_shader = __motion_record_rigid_rigidstandard_16af, .patch_triangles = true,
      .held_row = &rays_untraced_casters_row},
@@ -2323,7 +2323,7 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
                     "The rest of this page at its default. Needs an upscaler (Anti-Aliasing above).\n"
                     "On NVIDIA also turns DLSS Ray Reconstruction on. Elsewhere Experimental, slower: its own denoisers.",
     .shadow_tooltip = "Game's Shadow Maps: the original. Bend Screen-Space Shadows: those plus fine contact shadows from\n"
-                      "what is on screen (Bend Studio's; soldiers, weapons, grass; needs in-game shadows on).\n"
+                      "what is on screen (Bend Studio's; soldiers, weapons, grass).\n"
                       "DXR: DirectX Raytracing, the sun's shadow from rays in place of the game's shadow maps and of Bend's.\n"
                       "Needs an upscaler.",
     .ao_tooltip = "Soft shadows in corners and where objects meet the ground. Keep in-game SSAO on for all of these.\n"
