@@ -1065,6 +1065,7 @@ class HitTextures {
       if (run.id >= textures_.size() || run.mips == 0 || uint32_t{run.first_mip} + run.mips > textures_[run.id].mips) continue;
       Texture& texture = textures_[run.id];
       if (!pages_[texture.kind] || run.first_mip < run.target_first) continue;
+      if (run.id < hit_textures::FIRST_ID && (probe_done_ & (1u << (run.id - 1))) != 0) continue;  // answered: sent once more beside another kind's
       const bool at_size = texture.now.resource && run.target_first == texture.now.first;
       const bool in_place = at_size && run.whole_update != 0;
       if (in_place) {
@@ -1563,6 +1564,8 @@ class HitTextures {
       }
       buffer->Unmap(0, nullptr);
       probe_done_ |= 1u << probe.kind;
+      // Sent once more meanwhile and without room: nobody sends it again now that it is answered, and it would wait for ever.
+      textures_[probe.kind + 1].awaited = false;
       if (wrong == 0) {
         probe_passed_ |= 1u << probe.kind;
       }
