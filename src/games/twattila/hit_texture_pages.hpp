@@ -194,6 +194,7 @@ class PageWriter {
   void Write(ID3D11DeviceContext* context) {
     const std::unique_lock lock(mutex_);
     ++frame_;
+    written_ = true;
     list_ready_ = false;
     LetGo();  // also while nothing can be sent: the game's textures are not held for nobody
     auto& bridge = dlaa_bridge::bridge;
@@ -228,6 +229,15 @@ class PageWriter {
     }
     context_ = nullptr;
     list_ready_ = true;
+  }
+
+  // Every present, traced or not: where Write did not run since the last one (the rays off, no camera, no helper), the frame is
+  // counted and what nobody needs is let go of here.
+  void Present() {
+    const std::unique_lock lock(mutex_);
+    if (std::exchange(written_, false)) return;
+    ++frame_;
+    LetGo();
   }
 
   // Inside the fill of the first request after Write: the last answer's part of the block is read, this list written.
@@ -1111,6 +1121,7 @@ class PageWriter {
   uint32_t serial_ = 0;
   uint32_t epoch_ = 0;
   uint32_t frame_ = 0;
+  bool written_ = false;  // Write ran since the last present
   bool unaligned_blocks_ = false;
 
   uint32_t route_ = ROUTE_NONE;

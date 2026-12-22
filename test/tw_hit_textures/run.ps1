@@ -2,8 +2,9 @@
 # between two processes, over the real bridge's shared fence (tests.cpp has the bars). amd64, on the card.
 # -Step build: shaders and exe (the build queue's part: build_lock.py run -- ... -Step build); -Step run: the cells, under a
 # shared ticket of tools/tw's GPU lock; -Validate: the helper under D3D12's debug layer (slower). -Cells: names, comma-separated
-# (default: every cell and planted fault that may share the card, about 4 minutes: split them by -Cells). `life` and its
-# faults life:rows and life:value: -Kind exclusive.
+# (default: every cell and planted fault that may share the card, about 4 minutes: split them by -Cells). It stops at the first
+# cell that fails: a fault that resets the card would do it again in the next one, and Windows shows a blue screen after more
+# than five resets in a minute. `life` and its faults life:rows and life:value: -Kind exclusive.
 param([ValidateSet('build', 'run')][string]$Step = 'run', [Parameter(Mandatory)][string]$OutDir, [string]$Cells = '', [double]$NeedVramGb = 3, [double]$NeedRamGb = 2, [int]$LimitSeconds = 60, [switch]$Validate, [ValidateSet('shared', 'exclusive')][string]$Kind = 'shared')
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -37,16 +38,16 @@ try {
   foreach ($cell in $(if ($Cells) { $Cells -split ',' } else { & "$out\hit_textures.exe" list })) {
     $process = Start-Process -FilePath "$out\hit_textures.exe" -ArgumentList $cell -PassThru -NoNewWindow -RedirectStandardOutput "$out\$($cell -replace ':', '_').txt" -RedirectStandardError "$out\$($cell -replace ':', '_').err.txt"
     $null = $process.Handle
-    if (-not $process.WaitForExit($LimitSeconds * 1000)) { $process.Kill(); $process.WaitForExit(); "$cell : STOPPED at $LimitSeconds s"; ++$failed; continue }
+    if (-not $process.WaitForExit($LimitSeconds * 1000)) { $process.Kill(); $process.WaitForExit(); "$cell : STOPPED at $LimitSeconds s"; ++$failed; break }
     Get-Content "$out\$($cell -replace ':', '_').txt"
     for ($try = 0; $try -lt 30; ++$try) {  # the helper's: its own as long as it runs, which ends with the game
       try { Move-Item -Force "$out\helper.txt" "$out\$($cell -replace ':', '_').helper.txt" -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 100 }
     }
     Get-Content "$out\$($cell -replace ':', '_').helper.txt" -TotalCount 20 -ErrorAction SilentlyContinue
-    if ($process.ExitCode -ne 0) { ++$failed; Get-Content "$out\$($cell -replace ':', '_').err.txt" }
+    if ($process.ExitCode -ne 0) { ++$failed; Get-Content "$out\$($cell -replace ':', '_').err.txt"; break }
   }
 } finally {
   Exit-GpuLock -Record $record
 }
-"$failed cell(s) failed"
+$(if ($failed -ne 0) { "STOPPED: $cell failed, the cells after it did not run" } else { 'every cell passed' })
 exit $failed

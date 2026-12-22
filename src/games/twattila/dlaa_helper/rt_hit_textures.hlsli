@@ -20,7 +20,8 @@ Texture2D<float4> hit_texture_views[] : register(t0, space11);
 // One sample of texture `id`, counted at its level of the reference size
 // [RX opaque_surface_material_interaction.slangh:470-497]. The policy's levels go by a texture's longer side (Remix), a read's
 // by its area (RTXPT, ReadHitTexture): the difference, half the sides' ratio, is taken off here, so that a long texture holds
-// the mip its reads ask for.
+// the mip its reads ask for [OURS: each rule is NVIDIA's, neither has the other's beside it; without it a 4 : 1 texture stays a
+// mip coarser than its reads].
 void CountHitTexture(uint id, float unit_level) {
   const uint size = hit_texture_table[id].size;  // 0: nothing there yet
   const float2 sides = max(float2(size & 0xFFFFu, size >> 16u), 1.f);
