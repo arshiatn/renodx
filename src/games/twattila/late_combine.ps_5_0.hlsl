@@ -10,7 +10,8 @@
 // [OURS, ATN 12-17 (R-970)] The game's light has 11 and 10 bits a channel where NVIDIA's has 16 (RTXDI RenderTargets.cpp:235-236),
 // and every store into it cuts (D3D11_3_FunctionalSpec.htm:617). So each of the two pictures gets half of its own last step back, as
 // rt_di_shade.hlsl's DiStore gives it before a store, and the mix is cut once, as the game's own draw is: at most 1 code from one
-// draw. Half a step of the mix in its place was 2 codes off: a bright lit water's steps are wider than those of its shaded mix.
+// draw (measured: blended, 1 pixel of 8,294,400 at 2). Half a step of the mix in its place was 2 codes off: a bright lit water's
+// steps are wider than those of its shaded mix.
 // One visibility on the whole of the sun's light, as NVIDIA's (RTXPT PathTracerNEE.hlsli:200-216, Remix
 // integrator_direct.slangh:234-237).
 #include "./late_light.hlsli"

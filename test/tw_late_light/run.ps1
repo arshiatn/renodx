@@ -3,7 +3,7 @@
 # shaders are compiled here from the tree. -Dumps: the game's shader files (0x<hash>.<target>.cso). -DumpsTdd: The Dawnless Days'.
 # -Fxc: the shader compiler, by default the build's. -OutDir: where the programs are built and run.
 # -Step build / run: one half (the build queue's part, the GPU lock's part). -Which bars / faults: one of the two programs.
-# -Which time: the bars' program measures the card's time for the mix; a number only with -Quiet (the card alone, no other work on the PC).
+# -Which time: the bars' program measures the card's time for the late draws and the mix; a number only with -Quiet (the card alone, no other work on the PC).
 # faults is built with a changed copy of late_light.hpp (clang's file overlay; no file of this tree is written) whose places play
 # a fault while tests.cpp asks for it.
 # The run holds a shared ticket of tools\tw's GPU lock (small-job lane); never on the processor.
