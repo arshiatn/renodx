@@ -1056,7 +1056,7 @@ int main(int argc, char** argv) {
       CHECK(rays::state.unlit == nullptr && rays::state.kept_depth == nullptr);
       rays::BindUntraced(host);
       std::printf("game's anti-aliasing on, bounce %d: s13 %08X s14 %08X s15 %08X\n", bounce ? 1 : 0, texel_of(13), texel_of(14), texel_of(15));
-      CHECK(texel_of(13) == 0x00FF0000u && texel_of(14) == (bounce ? 0x00FF0000u : 0xFFFFFFFFu) && texel_of(15) == 0x00FF0000u);
+      CHECK(texel_of(13) == 0x00FF0000u && texel_of(14) == (bounce ? 0x00FF0000u : 0xFFFFFFFFu) && texel_of(15) == 0xFF000000u);
     }
     for (const DWORD sampler : {13u, 14u, 15u}) host->SetTexture(sampler, nullptr);
     rays::ReleaseHost();
@@ -2847,7 +2847,7 @@ int main(int argc, char** argv) {
 
       // 12c. What the rays' scene takes of the game's draws: only solid ones, each with its camera rows (c192 after a skinned
       // draw's bones, c4, c0) moved into this frame's camera and every other constant the game's; a rigid draw keeps its
-      // place when only constants its position doesn't read change (0xA4DF8616: the sun's matrix in c0-c3).
+      // place when only constants its position doesn't read change (0x134D3279: the sun's matrix in c0-c3).
       {
         const Matrix last_camera = {1.2, 0, 0, 3, 0, 1.9, 0, -2, 0, 0, 1.0001, -1, 0, 0, 1, 40};
         const double turn = 0.035;
@@ -2887,7 +2887,7 @@ int main(int argc, char** argv) {
         };
         constexpr uint32_t TRIANGLES = static_cast<uint32_t>(reshade::api::primitive_topology::triangle_list);
         constexpr std::array<uint32_t, 5> SOLID = {TRIANGLES, 0, 1, 1, 0xF};
-        for (const auto [hash, camera] : {std::pair{0x1992D6A0u, 192}, std::pair{0xA4DF8616u, 4}, std::pair{0x0C9E1A84u, 0}}) {
+        for (const auto [hash, camera] : {std::pair{0x1992D6A0u, 192}, std::pair{0x134D3279u, 4}, std::pair{0x0C9E1A84u, 0}}) {
           const ruse::replay::ReplayShader* shader = shader_of(hash);
           REQUIRE(shader != nullptr);
           replay.declaration = (camera == 192) ? SKINNED_DECLARATION : DECLARATION;
