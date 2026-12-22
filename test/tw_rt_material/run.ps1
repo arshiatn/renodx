@@ -1,6 +1,6 @@
 # The material at a ray hit (dlaa_helper\rt_material.hlsli, R-2386): its decode against the game's own G-buffer pixel shaders
 # (decode_tests.cpp, D3D11) and its NVIDIA forms against RTXPT's and Donut's own functions (nvidia_tests.cpp, D3D12). amd64,
-# always on the card, never on WARP, under a shared ticket of tools/tw's GPU lock.
+# always on the card, never on WARP, under a shared ticket of tools/tw's GPU lock (1 GB each, the least it takes; measured 0.3 GB).
 # -OutDir: where the test exes are built and run (the maintainer's antivirus-excluded test folder, tools\tw\testbin). -Census:
 # the shader census (packs\<set>\cso; only read). -GameShaders: the decompiler's dump of the game's shaders (only read; what it
 # lacks is in the census's packs). -Bin: the folder of dxcompiler.dll and dxil.dll. -Rtxpt, -Donut: the maintainer's local copies

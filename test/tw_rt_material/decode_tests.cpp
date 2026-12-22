@@ -44,6 +44,7 @@ static std::vector<uint8_t> Load(const std::filesystem::path& path) {
 constexpr float COLOUR_BAR = 2.f / 255.f;
 constexpr float NORMAL_BAR = 1.f;  // degrees
 constexpr double MOVE = 1e-6;
+constexpr size_t MOVED = 8;  // pictures: all inputs to one side, then each to its own, three times; there and back
 constexpr double LEFT_OUT = 0.005;
 constexpr size_t MAPS = MATERIAL_MAPS;
 constexpr size_t SLICES = 16;
@@ -65,9 +66,8 @@ struct Run {
   float grey = 0;
   uint32_t tinted = 0;  // 1 to 3: the layer that the instance's own colour takes; 0: none, the faction's stay
 };
-// (Whole numbers, which nothing moves: a part in a million of a time slides the scrolling maps by a texel's hundredth.)
-constexpr float EARLY = 123.f;
-constexpr float LATE = 872.f;
+constexpr float EARLY = 12.34f;
+constexpr float LATE = 41.7f;
 constexpr auto RUNS = std::to_array<Run>({
     {.rain = false, .snow = 0.f, .time = EARLY},
     {.rain = true, .snow = 0.f, .time = LATE, .fade = 0.7f},
@@ -444,7 +444,8 @@ struct Shader {
   std::map<std::string, Variable, std::less<>> variables;
   std::array<std::vector<uint32_t>, 14> constants;  // the painter's
   bool skin = false;
-  float covers = 0;  // over 0: a writer of covered samples; the alpha of the first of four
+  float covers = 0;       // over 0: a writer of covered samples; the first of four has one from this alpha on
+  float covers_to = 1e9;  // and to this one
 };
 
 // The texels of a draw as the lights read them (truth.hpp's Texel, without what this test does not use).
@@ -551,9 +552,12 @@ class Bench {
     }
     if (const auto samples = shader->variables.find("g_num_of_samples"); samples != shader->variables.end() && samples->second.used) {
       const uint32_t kind = form & MATERIAL_KIND;
-      // Four samples, uint(4 x (alpha + 0.1)) of them: the masks of 1 to 4 are 4, 3, 7, 15, so the first (this target's one) is
-      // covered from 2 on. Leaves, grass and far trees: uint(5 x 1.11111 x alpha), the first from 1 on.
-      shader->covers = (kind == MATERIAL_KIND_LEAF || kind == MATERIAL_KIND_GRASS || kind == MATERIAL_KIND_BILLBOARD ? 0.18f : 0.4f);
+      // Leaves, grass and far trees: uint(5 x 1.11111 x alpha) of the four, the first (this target's one) from 1 on. The others:
+      // uint(4 x (alpha + 0.1)), whose masks are 4, 3, 7, 15 for 1 to 4, so the first from 2 on; and 0 from 5 on, past their
+      // table's row: the game's own pinholes where a burning soldier's alpha is over 1.15. A ray keeps the soldier there.
+      const bool counts = kind == MATERIAL_KIND_LEAF || kind == MATERIAL_KIND_GRASS || kind == MATERIAL_KIND_BILLBOARD;
+      shader->covers = counts ? 0.18f : 0.4f;
+      if (!counts) shader->covers_to = 1.15f;
     }
     for (size_t map = 0; map < MAPS; ++map) {
       constexpr std::array<material::Role, MAPS - MATERIAL_MAP_MIDDLE_COLOUR> LAST = {material::Role::TERRAIN_MIDDLE_COLOUR, material::Role::TERRAIN_MIDDLE_NORMAL,
@@ -731,11 +735,11 @@ class Bench {
   }
 
   // The game's own answer; for `side` not 0 every number that is no whole one moved by one part in a million, all to that side or
-  // (`apart`) each to its own.
-  void DrawTruth(size_t which, const std::array<Floats, 96>& values, const Shader& shader, const std::array<std::vector<uint32_t>, 14>& constants, double side, bool apart) {
-    std::mt19937 sides(17);
+  // (`apart`, a seed) each to its own.
+  void DrawTruth(size_t which, const std::array<Floats, 96>& values, const Shader& shader, const std::array<std::vector<uint32_t>, 14>& constants, double side, uint32_t apart) {
+    std::mt19937 sides(apart);
     const auto moved = [&](float value) {
-      const double step = ((sides() & 1) != 0 || !apart ? MOVE : -MOVE) * side;
+      const double step = ((sides() & 1) != 0 || apart == 0 ? MOVE : -MOVE) * side;
       return (std::floor(value) == value) ? value : static_cast<float>(value * (1 + step));
     };
     std::array<Floats, 96> moved_values = values;
@@ -875,7 +879,7 @@ class Bench {
   ComPtr<ID3D11Buffer> results_;
   ComPtr<ID3D11UnorderedAccessView> results_view_;
   ComPtr<ID3D11Buffer> results_staging_;
-  std::array<ComPtr<ID3D11Texture2D>, 15> target_staging_;  // three a draw
+  std::array<ComPtr<ID3D11Texture2D>, 3 * (MOVED + 1)> target_staging_;
 };
 
 // ---------------------------------------------------------------- the comparison
@@ -902,7 +906,7 @@ static float Largest(const std::array<float, 3>& a, const std::array<float, 3>& 
   return largest;
 }
 
-static std::vector<uint8_t> LeftOut(const Shader& shader, const std::vector<Truth>& truth, const std::array<std::vector<Truth>, 4>& moved) {
+static std::vector<uint8_t> LeftOut(const Shader& shader, const std::vector<Truth>& truth, const std::array<std::vector<Truth>, MOVED>& moved) {
   const Compared what = WhatOf(shader);
   std::vector<uint8_t> left_out(truth.size());
   for (size_t i = 0; i < truth.size(); ++i) {
@@ -934,7 +938,8 @@ static Differences Compare(const Shader& shader, const std::vector<Truth>& truth
     const Truth& a = truth[i];
     const Result& b = results[i];
     const float cut_off = (shader.covers > 0 ? shader.covers : b.cut_off);
-    if (a.written == (b.alpha < cut_off) && !(std::abs(b.alpha - cut_off) <= COLOUR_BAR)) ++differences.cut_wrong;
+    const bool kept = b.alpha >= cut_off && b.alpha < shader.covers_to;
+    if (a.written != kept && !(std::abs(b.alpha - cut_off) <= COLOUR_BAR || std::abs(b.alpha - shader.covers_to) <= COLOUR_BAR)) ++differences.cut_wrong;
     if (!a.written) continue;
     ++differences.texels;
     if (skin) differences.worst_metal = std::max({differences.worst_metal, std::abs(b.metalness), Largest(b.surface_f0, {0.04f, 0.04f, 0.04f}), Largest(b.base, b.colour)});
@@ -1185,11 +1190,13 @@ int main(int argc, char** argv) {
         std::printf("  0x%08X reads inputs without words:%s\n", hash, error.c_str());
         break;
       }
-      bench.DrawTruth(0, values, shader, constants, 0, false);
-      for (size_t i = 1; i <= 4; ++i) bench.DrawTruth(i, values, shader, constants, (i & 1) != 0 ? 1 : -1, i > 2);
+      bench.DrawTruth(0, values, shader, constants, 0, 0);
+      for (uint32_t i = 0; i < MOVED; ++i) bench.DrawTruth(i + 1, values, shader, constants, (i & 1) == 0 ? 1 : -1, i / 2);
       const auto results = bench.Decode(parameters);
       const auto truth = bench.ReadTruth(0, shader.skin);
-      const auto left_out = LeftOut(shader, truth, {bench.ReadTruth(1, shader.skin), bench.ReadTruth(2, shader.skin), bench.ReadTruth(3, shader.skin), bench.ReadTruth(4, shader.skin)});
+      std::array<std::vector<Truth>, MOVED> moved;
+      for (size_t i = 0; i < MOVED; ++i) moved[i] = bench.ReadTruth(i + 1, shader.skin);
+      const auto left_out = LeftOut(shader, truth, moved);
       const Differences differences = Compare(shader, truth, left_out, results);
       all.Add(differences);
       if (differences.wrong != 0 || differences.cut_wrong != 0) {
