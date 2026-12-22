@@ -46,8 +46,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
   // Off this texel's plane by 2% of its distance: another surface.
   const float tolerance = 0.02f * center.a;
   const float turn = frac(LB.frame * 0.618034f) * 6.2831853f;
-  // Directional: the trace's normal here, this texel's light.
-  const float3 normal = BitmaskShFacing(geometry.normal, -geometry.position / length(geometry.position));
+  // Directional: this texel's light.
   const float center_y = dot(center.rgb, BITMASK_SH_LUMINANCE);
   float4 sum = float4(center.rgb, 1.f);
   float4 sh_sum = o1;
@@ -71,7 +70,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
       const float other_zonal = t_resolved_zonal.Load(int3(other_texel, 0));
       const float other_y = dot(other.rgb, BITMASK_SH_LUMINANCE);
       // Its gain toward this normal as the apply's (0-4, against 1% of the brighter of the two), LB.transport of it.
-      const float gain = BitmaskShEvaluate(other_y, other_sh, other_zonal, normal) / max(other_y, 0.01f * max(center_y, other_y) + 1e-6f);
+      const float gain = BitmaskShEvaluate(other_y, other_sh, other_zonal, geometry.normal) / max(other_y, 0.01f * max(center_y, other_y) + 1e-6f);
       light *= 1.f + LB.transport * (clamp(gain, 0.f, 4.f) - 1.f);
       sh_sum += other_sh * weight;
       zonal_sum += other_zonal * weight;
@@ -81,7 +80,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
   o0.rgb = sum.rgb / sum.a;
   [branch]
   if (directional) {
-    const BitmaskShLight pinned = BitmaskShPinned(sh_sum.xyz / sum.a, zonal_sum / sum.a, normal);
+    const BitmaskShLight pinned = BitmaskShPinned(sh_sum.xyz / sum.a, zonal_sum / sum.a, geometry.normal);
     o1 = float4(pinned.g, pinned.w);
     o2 = pinned.zonal;
   }

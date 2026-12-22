@@ -29,7 +29,9 @@
 // that start with @), names the official candidates and reads W1-W3 (sec. 6.5).
 // `--shipped <twattila folder>`: no gate; that folder's entries against the snapshot's, bit for bit on the rooms of block A:
 // light_bounce_trace_screen_reach is "F1 + P, density", light_bounce_trace is C0 and light_bounce_trace_planes with its planes
-// and levels is `--own C`'s form (exit 0), so the gate's numbers are the shipped shaders'.
+// and levels is `--own C`'s form (exit 0), so the gate's numbers are the shipped shaders'. Then a room whose normals lean 20 degrees away
+// from the camera, past it on surfaces seen flatter than that: the same bits, and on those texels the exact light found both ways and by formula, and each
+// form against it. CONTROLS there: the snapshot's receiver, its normal turned toward the camera, and an exact light with that turn.
 // `--trim`: the gate for the arms still in question: today, the published reach (F1 + P) with a fixed count and with the one that
 // grows with the reach, and S under the same reach, every room and every bar. Each planted fault once, on the smallest room that
 // shows it. An arm that failed a gated bar is drawn on only where S is compared with it (W2, W3); once S failed one, the rest
@@ -231,8 +233,15 @@ class Includes final : public ID3DInclude {
 };
 
 // As the build compiles it (fxc /O3, backwards compatible), from the snapshot; `found`: every mutation matched once.
-std::vector<char> Compile(const std::string& file, const char* profile, const std::vector<Mutation>& mutations = {},
-                          bool* found = nullptr) {
+// The snapshot's trace turned the receiver's normal toward the camera; the shipped shaders take it as it is (R-1959, 12-22). So does
+// every arm made from the snapshot, unless `turned_receiver` (the planted fault: --shipped, the room whose normals lean away).
+const Mutation RECEIVER_AS_IS = {"light_bounce_trace.hlsli", "const float3 normal = (dot(center.normal, view_direction) < 0.f) ? -center.normal : center.normal;",
+                                 "const float3 normal = center.normal;"};
+bool turned_receiver = false;
+
+std::vector<char> Compile(const std::string& file, const char* profile, const std::vector<Mutation>& asked = {}, bool* found = nullptr) {
+  std::vector<Mutation> mutations = asked;
+  if (file.starts_with("light_bounce_trace") && !turned_receiver) mutations.push_back(RECEIVER_AS_IS);
   const std::string path = shader_folder + "\\" + file;
   const auto unchanged = ReadFile(path);
   auto text = unchanged;
@@ -255,7 +264,7 @@ std::vector<char> Compile(const std::string& file, const char* profile, const st
       char name[64];
       std::snprintf(name, sizeof(name), "\\%016llx_%zu.cso", static_cast<unsigned long long>(hash), blob->GetBufferSize());
       kept = cache + std::string(name);
-      if (found != nullptr) *found = std::all_of(unread.begin(), unread.end(), [](int count) { return count == 1; });
+      if (found != nullptr) *found = std::all_of(unread.begin(), unread.begin() + static_cast<std::ptrdiff_t>(asked.size()), [](int count) { return count == 1; });
       if (auto code = ReadFile(kept); !code.empty()) return code;
     }
     blob = nullptr;
@@ -269,8 +278,8 @@ std::vector<char> Compile(const std::string& file, const char* profile, const st
     return {};
   }
   if (found != nullptr) {
-    *found = std::all_of(matches.begin(), matches.end(), [](int count) { return count == 1; });
-    for (size_t i = 0; i < mutations.size(); ++i) {
+    *found = std::all_of(matches.begin(), matches.begin() + static_cast<std::ptrdiff_t>(asked.size()), [](int count) { return count == 1; });
+    for (size_t i = 0; i < asked.size(); ++i) {
       if (matches[i] != 1) std::printf("  mutation of %s not matched once: \"%.60s\"\n", mutations[i].file, mutations[i].from.c_str());
     }
   }
@@ -486,6 +495,7 @@ struct Geometry {
   bool pole = false;
   double radius = 3;
   double bump = 0;   // G9: the G-buffer normals tilted by a per-pixel hash, up to this (radians)
+  double lean = 0;   // --shipped: every G-buffer normal turned away from the camera by this (radians), past it on surfaces seen flatter
   double slope = 0;  // G9g: the floor's strips' slope (radians; 0 flat)
   double near_plane = 0;  // G9d: the depth buffer D24 UNORM, standard z, this near / G9D_FAR (0: float 1 / z)
   bool d16 = false;       // C10: that depth as D16 UNORM
@@ -606,6 +616,7 @@ Scene Build(const Geometry& room) {
         if (surface == 0) continue;  // nothing (none in these rooms): depth 0, the sky
         const double z = t * ray.z;
         V3 n = SurfaceNormal(room, surface, ray * t);
+        if (room.lean > 0) n = Unit((n * std::cos(room.lean)) + (Unit(ray - (n * Dot(ray, n))) * std::sin(room.lean)));
         if (room.bump > 0) {
           const uint32_t first_hash = Hash(static_cast<uint32_t>(i));
           const double tilt = room.bump * std::sqrt(first_hash / 4294967296.0);
@@ -912,7 +923,7 @@ Reference ReferenceTexels(const Scene& scene, UINT stride = REFERENCE_STRIDE, st
 // prepared normal (G9: the tilted one; rays below the geometric plane carry nothing); `seed` per texel. `only`: these trace
 // texels.
 Reference MakeReference(const Geometry& room, const Scene& scene, const Prepared& prepared, uint32_t seed, UINT stride = REFERENCE_STRIDE, int rays = RAYS,
-                        std::array<UINT, 2> columns = {0, TRACE_WIDTH}, const std::vector<size_t>* only = nullptr) {
+                        std::array<UINT, 2> columns = {0, TRACE_WIDTH}, const std::vector<size_t>* only = nullptr, bool turned = false) {
   Reference reference = ReferenceTexels(scene, stride, columns);
   if (only != nullptr) {
     reference = {.texels = *only};
@@ -937,10 +948,11 @@ Reference MakeReference(const Geometry& room, const Scene& scene, const Prepared
       const V3 p = Position(x * SCALE, y * SCALE, scene.depth[pixel]);
       const double distance = Length(p);
       std::mt19937_64 rng(seed + i);
-      V3 n = prepared.cpu_normal[i];
-      if (Dot(n, p * -1) < 0) n = n * -1;
       V3 geometric = SurfaceNormal(room, reference.surface[k], p);
       if (Dot(geometric, p * -1) < 0) geometric = geometric * -1;
+      // As SurfaceLight's: on the surface's own side, never turned toward the camera (`turned`: the planted fault).
+      V3 n = prepared.cpu_normal[i];
+      if (Dot(n, turned ? p * -1 : geometric) < 0) n = n * -1;
       const V3 helper = (std::abs(n.x) < 0.9) ? V3{1, 0, 0} : V3{0, 1, 0};
       const V3 t = Unit(Cross(helper, n));
       const V3 b = Cross(n, t);
@@ -952,7 +964,7 @@ Reference MakeReference(const Geometry& room, const Scene& scene, const Prepared
         const double r2 = uniform(rng);
         const double sr = std::sqrt(r1);
         const V3 dir = Unit((t * (sr * std::cos(2 * PI * r2))) + (b * (sr * std::sin(2 * PI * r2))) + (n * std::sqrt(1 - r1)));
-        if (room.bump > 0 && Dot(dir, geometric) <= 0) continue;
+        if ((room.bump > 0 || room.lean > 0) && Dot(dir, geometric) <= 0) continue;
         const V3 origin = p + (n * (1e-4 * distance));
         double hit_t = 0;
         const int surface = RoomHit(room, origin, dir, &hit_t);
@@ -1026,6 +1038,45 @@ int Exact() {
 }
 
 using SurfaceLights = std::array<double, SURFACES>;
+// Lambert's closed formula, no ray in it: `light` that the parts of the flat room's lit surfaces on screen send to `p` on `own`, over the
+// hemisphere of `n` (no radius: OPEN_VIS; nothing hides anything in there). Each part's polygon cut at the horizon of `n`, then the
+// integral along its outline.
+double RoomFormula(const Geometry& room, V3 p, V3 n, int own, const SurfaceLights& light) {
+  const double side = -room.size;
+  const double floor = -1.2 * room.size;
+  const double back = 6 * room.size;
+  const double wall_from = room.size / A;  // where the screen's left and lower edges meet the wall and the floor
+  const double floor_from = -floor / B;
+  const std::array<std::vector<V3>, SURFACES> polygons = {
+      std::vector<V3>{},
+      {{side, -wall_from * B, wall_from}, {side, floor, floor_from}, {side, floor, back}, {side, back * B, back}, {side, wall_from * B, wall_from}},
+      {{side, floor, floor_from}, {floor_from * A, floor, floor_from}, {back * A, floor, back}, {side, floor, back}},
+      {},
+      {{side, floor, back}, {back * A, floor, back}, {back * A, back * B, back}, {side, back * B, back}}};
+  double sum = 0;
+  for (int surface = 1; surface < SURFACES; ++surface) {
+    if (surface == own) continue;
+    const std::vector<V3>& polygon = polygons[surface];
+    std::vector<V3> above;
+    for (size_t i = 0; i < polygon.size(); ++i) {
+      const V3 from = polygon[i] - p;
+      const V3 to = polygon[(i + 1) % polygon.size()] - p;
+      const double from_height = Dot(from, n);
+      const double to_height = Dot(to, n);
+      if (from_height >= 0) above.push_back(from);
+      if ((from_height > 0) != (to_height > 0) && from_height != to_height) above.push_back(from + ((to - from) * (from_height / (from_height - to_height))));
+    }
+    V3 outline = {};
+    for (size_t i = 0; i < above.size(); ++i) {
+      const V3 across = Cross(above[i], above[(i + 1) % above.size()]);
+      const double size = Length(across);
+      if (size > 1e-14) outline = outline + (across * (std::atan2(size, Dot(above[i], above[(i + 1) % above.size()])) / size));
+    }
+    sum += light[surface] * std::abs(Dot(outline, n)) / (2 * PI);
+  }
+  return sum;
+}
+
 constexpr SurfaceLights NORMAL_LUMINANCE = {0, 1.25, 0.25, 0.02, 0.1};  // Luminance of NORMAL_LIGHTS
 constexpr SurfaceLights WHITE_LUMINANCE = {0, 1, 1, 1, 1};
 
@@ -1504,11 +1555,13 @@ void trace_rays(uint3 id : SV_DispatchThreadID) {
   const float3 p = PositionAt(at);
   const float distance = length(p);
   float3 n = normalize(view_normal.Load(int3(at, 0)).xyz);
-  n = (dot(n, p) > 0.f) ? -n : n;
   // The surface's own normal.
   const float3 crossed = cross(Side(at, int2(1, 0), p), Side(at, int2(0, 1), p));
   float3 g = (dot(crossed, crossed) > 0.f) ? normalize(crossed) : n;
   g = (dot(g, p) > 0.f) ? -g : g;
+  // The hemisphere on the surface's own side: a leaf's or a banner's back may hold its front's normal. Not the camera's side: a normal
+  // map on a surface seen at a flat angle leans past it, and turned round there every ray starts into the surface (R-1959, 12-22).
+  n = (dot(n, g) < 0.f) ? -n : n;
   const float3 t = normalize(cross((abs(n.x) < 0.9f) ? float3(1.f, 0.f, 0.f) : float3(0.f, 1.f, 0.f), n));
   const float3 b = cross(n, t);
   const float3 origin = p + g * (1e-4f * distance);
@@ -1596,13 +1649,21 @@ void trace_rays(uint3 id : SV_DispatchThreadID) {
 }
 )";
 
-std::vector<std::array<std::array<double, 3>, 2>> SurfaceLight(const View& view, const std::vector<size_t>& texels, double radius, int rays, uint32_t seed = 0) {
-  static std::array<ComPtr<ID3D11ComputeShader>, 2> shaders;
+// `turned`: the planted fault, the normal turned toward the camera.
+std::vector<std::array<std::array<double, 3>, 2>> SurfaceLight(const View& view, const std::vector<size_t>& texels, double radius, int rays, uint32_t seed = 0, bool turned = false) {
+  static std::array<ComPtr<ID3D11ComputeShader>, 3> shaders;
   if (!shaders[0]) {
-    for (const auto& [index, entry] : {std::pair{0, "make_cells"}, std::pair{1, "trace_rays"}}) {
+    for (const auto& [index, entry] : {std::pair{0, "make_cells"}, std::pair{1, "trace_rays"}, std::pair{2, "trace_rays"}}) {
+      std::string source = SURFACE_SOURCE;
+      if (index == 2) {
+        constexpr const char* OWN_SIDE = "n = (dot(n, g) < 0.f) ? -n : n;";
+        const size_t at = source.find(OWN_SIDE);
+        if (at == std::string::npos) std::exit(4);
+        source.replace(at, std::strlen(OWN_SIDE), "n = (dot(n, p) > 0.f) ? -n : n;");
+      }
       ComPtr<ID3DBlob> blob;
       ComPtr<ID3DBlob> errors;
-      if (FAILED(D3DCompile(SURFACE_SOURCE, sizeof(SURFACE_SOURCE) - 1, entry, nullptr, nullptr, entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &errors))
+      if (FAILED(D3DCompile(source.data(), source.size(), entry, nullptr, nullptr, entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &errors))
           || FAILED(device->CreateComputeShader(blob->GetBufferPointer(), blob->GetBufferSize(), nullptr, &shaders[index]))) {
         std::printf("%s not compiled: %s\n", entry, errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?");
         std::exit(4);
@@ -1662,7 +1723,7 @@ std::vector<std::array<std::array<double, 3>, 2>> SurfaceLight(const View& view,
   targets[0] = nullptr, targets[1] = found_target.Get();
   context->CSSetUnorderedAccessViews(0, 2, targets, nullptr);
   context->CSSetShaderResources(3, 1, cells_view.GetAddressOf());
-  context->CSSetShader(shaders[1].Get(), nullptr, 0);
+  context->CSSetShader(shaders[turned ? 2 : 1].Get(), nullptr, 0);
   for (; settings.ray_first < settings.ray_total; settings.ray_first += settings.ray_count) {
     SetConstants(2, &settings, sizeof(settings));
     context->Dispatch(static_cast<UINT>((list.size() + 63) / 64), 1, 1);
@@ -3021,6 +3082,12 @@ int main(int argc, char** argv) {
     const auto ending = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", {F1, P, DENSITY, ENDS}));
     const auto pieces = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", OwnForm({F1, reach, DENSITY}, Element(DISK_REACH, "1.f", false, true))));
     const auto narrow_pieces = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", OwnForm({F1, reach, DENSITY}, Element(DISK_REACH, "1.f"))));
+    turned_receiver = true;
+    const auto today_turned = PixelShader(Compile(TRACE_ENTRY, "ps_5_0"));
+    const auto published_turned = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", {F1, P, DENSITY}));
+    const auto pieces_turned = PixelShader(Compile(TRACE_ENTRY, "ps_5_0", OwnForm({F1, reach, DENSITY}, Element(DISK_REACH, "1.f", false, true))));
+    turned_receiver = false;
+    if (!today_turned || !published_turned || !pieces_turned) return 3;
     shader_folder = shipped;
     const auto shipped_today = PixelShader(Compile(TRACE_ENTRY, "ps_5_0"));
     const auto shipped_published = PixelShader(Compile("light_bounce_trace_screen_reach.ps_5_0.hlsl", "ps_5_0"));
@@ -3186,8 +3253,11 @@ int main(int argc, char** argv) {
       std::printf("\nFRAME %s: %d INVALID  [%.0f s]\n", (invalid == 0) ? "VALID" : "NOT VALID", invalid, elapsed());
       return (invalid == 0) ? 0 : 1;
     }
-    for (const Geometry& room : four) {
-      const Prepared prepared = Prepare(Build(room), LightSet::NORMAL, room, passes);
+    std::vector<Geometry> rooms = four;
+    rooms.push_back({.name = "room x5 r20, normals leaning 20 degrees away", .size = 5, .radius = 20, .lean = 20 * PI / 180});
+    for (const Geometry& room : rooms) {
+      const Scene scene = Build(room);
+      const Prepared prepared = Prepare(scene, LightSet::NORMAL, room, passes);
       for (const Config& config : {SHIPPED, SHIPPED_BACKFACE, OFF_OFF}) {
         const LightBounceConstants lb = Settings(room.radius, config.thickness, 32, config.auto_thickness, config.backface);
         LightBounceConstants directional = lb;
@@ -3209,6 +3279,11 @@ int main(int argc, char** argv) {
         Invalid(reach == 0, "   the shipped screen reach against F1 + P with the step count that grows with the reach: %zu texels differ", reach);
         Invalid(old == 0, "   the shipped trace without it against C0: %zu texels differ", old);
         Invalid(control > 0, "   CONTROL the shipped screen reach against C0 must differ: %zu texels", control);
+        if (room.lean > 0) {
+          const size_t old_turned = differing(today_turned, shipped_today, lb);
+          const size_t reach_turned = differing(published_turned, shipped_published, lb);
+          Invalid(old_turned > 0 && reach_turned > 0, "   CONTROL both against the snapshot's receiver, its normal turned to the camera, must differ: %zu and %zu texels", old_turned, reach_turned);
+        }
         const size_t fixed_count = differing(without_density, shipped_published, lb);
         Invalid(fixed_count > 0, "   CONTROL the shipped screen reach against F1 + P with a fixed count must differ: %zu texels", fixed_count);
         // At 128 samples the near surfaces ask for more than the 256 a side may take (at the default 32 none here does).
@@ -3252,8 +3327,64 @@ int main(int argc, char** argv) {
         Invalid(apart == 0, "   the shipped planes' trace against the test's own form C: %zu texels differ, by %.6f at most", apart, largest);
         const size_t narrow = against(narrow_pieces, Inputs::PLANE, shipped_pieces, Inputs::SHIPPED_PLANES, lb, &largest);
         Invalid(narrow > 0, "   CONTROL it against the form without the texel's width must differ: %zu texels", narrow);
-        const size_t turned = against(pieces, Inputs::PLANE, shipped_pieces_directional, Inputs::SHIPPED_PLANES, directional, &largest);
-        std::printf("   (information) its directional entry's bounce against it: %zu texels differ, by %.6f at most\n", turned, largest);
+        const size_t beside = against(pieces, Inputs::PLANE, shipped_pieces_directional, Inputs::SHIPPED_PLANES, directional, &largest);
+        std::printf("   (information) its directional entry's bounce against it: %zu texels differ, by %.6f at most\n", beside, largest);
+      }
+      if (room.lean == 0) continue;
+      // The texels whose normal faces away from the camera. The exact light there: from the room's planes, that against Lambert's formula
+      // (0.5 % / 5 %), then from the depth buffer. With the turn both lose most of it, over the depth buffer all, and Compare leaves out
+      // what is under 1 % of the largest: how the fault stayed unseen.
+      const Reference all = MakeReference(room, scene, prepared, 7);
+      std::vector<size_t> away;
+      std::vector<double> formula;
+      for (size_t k = 0; k < all.texels.size(); ++k) {
+        const size_t texel = all.texels[k];
+        const auto x = static_cast<UINT>(texel % TRACE_WIDTH) * SCALE;
+        const auto y = static_cast<UINT>(texel / TRACE_WIDTH) * SCALE;
+        const V3 place = Position(x, y, scene.depth[(size_t{y} * WIDTH) + x]);
+        if (Dot(prepared.cpu_normal[texel], place) <= 0) continue;
+        away.push_back(texel);
+        formula.push_back(RoomFormula(room, place, prepared.cpu_normal[texel], all.surface[k], NORMAL_LUMINANCE));
+      }
+      const auto mean = [](const std::vector<double>& values) { return std::accumulate(values.begin(), values.end(), 0.0) / static_cast<double>(std::max<size_t>(values.size(), 1)); };
+      const Reference there = MakeReference(room, scene, prepared, 7, REFERENCE_STRIDE, 16384, {0, TRACE_WIDTH}, &away);
+      const std::vector<double> right = Values(there, DISK_VIS, false, NORMAL_LUMINANCE);
+      const double everywhere = mean(Values(all, DISK_VIS, false, NORMAL_LUMINANCE));
+      std::printf("%s: %zu of %zu texels hold a normal that faces away from the camera\n", room.name.c_str(), away.size(), all.texels.size());
+      Invalid(away.size() >= 100 && mean(right) >= 0.1 * everywhere, "   the exact light there: %.4f, everywhere %.4f (at least a tenth of it)", mean(right), everywhere);
+      const std::vector<int> surfaces(away.size(), 0);
+      for (const bool turned : {false, true}) {
+        const Score score = Compare(Values(turned ? MakeReference(room, scene, prepared, 7, REFERENCE_STRIDE, 16384, {0, TRACE_WIDTH}, &away, true) : there,
+                                           OPEN_VIS, false, NORMAL_LUMINANCE), formula, surfaces);
+        const bool agrees = std::abs(score.bias) <= 0.005 && score.error <= 0.05;
+        Invalid(agrees != turned, turned ? "   CONTROL with the normal turned to the camera it must not: bias %+.4f, error %.4f"
+                                         : "   Lambert's formula agrees with it (no radius): bias %+.4f (0.5 %%), error %.4f (5 %%)", score.bias, score.error);
+      }
+      const View view = RoomView(scene);
+      for (const bool turned : {false, true}) {
+        std::vector<double> rays;
+        for (const auto& value : SurfaceLight(view, away, room.radius, 8192, 0, turned)) rays.push_back(Luminance(value[0][0], value[0][1], value[0][2]));
+        const Score score = Compare(rays, right, surfaces);
+        const bool agrees = std::abs(score.bias) <= 0.02 && score.error <= 0.05;
+        Invalid(agrees != turned, turned ? "   CONTROL with its normal turned to the camera it must not: bias %+.4f, error %.4f"
+                                         : "   the exact light over the depth buffer agrees: bias %+.4f (2 %%), error %.4f (5 %%)", score.bias, score.error);
+      }
+      for (const Config& config : {SHIPPED, OFF_OFF}) {
+        const LightBounceConstants lb = Settings(room.radius, config.thickness, 32, config.auto_thickness, config.backface);
+        const auto against_right = [&](const ComPtr<ID3D11PixelShader>& shader, Inputs inputs, LightForm form) {
+          return Compare(Lum(Trace(prepared, passes, shader.Get(), inputs, lb, away, form).mean), right, surfaces);
+        };
+        struct Entry {
+          const char* name;
+          Score shipped;
+          Score turned;
+        };
+        for (const Entry& entry : {Entry{"today's form", against_right(shipped_today, Inputs::TODAY, LightForm::MEAN), against_right(today_turned, Inputs::TODAY, LightForm::MEAN)},
+                                   Entry{"the screen reach", against_right(shipped_published, Inputs::SHIPPED_LEVELS, LightForm::MEAN), against_right(published_turned, Inputs::TODAY, LightForm::LEVELS_PICKED)},
+                                   Entry{"the planes", against_right(shipped_pieces, Inputs::SHIPPED_PLANES, LightForm::MEAN), against_right(pieces_turned, Inputs::PLANE, LightForm::LEVELS_PICKED)}}) {
+          Invalid(entry.shipped.error < 0.5 * entry.turned.error, "   %s, %s: error %.4f (bias %+.4f), under half of it with the normal turned to the camera, %.4f (%+.4f)", entry.name,
+                  config.name, entry.shipped.error, entry.shipped.bias, entry.turned.error, entry.turned.bias);
+        }
       }
     }
     std::printf("\nSHIPPED %s: %d INVALID  [%.0f s]\n", (invalid == 0) ? "VALID" : "NOT VALID", invalid, elapsed());
@@ -3429,7 +3560,7 @@ int main(int argc, char** argv) {
       std::printf("   %-34s %s%6.3f | all %+.3f error %.3f", name.c_str(), fit ? "x" : " ", factor, all.bias, all.error);
       for (const int surface : GATED_SURFACES) {
         const Score one = Compare(values, truth, surfaces, surface);
-        if (one.texels > 0) std::printf(" | %s %+.3f %.3f", SURFACE_NAMES[surface], one.bias, one.error);
+        if (one.texels > 0) std::printf(" | %s %+.3f %.3f", recorded.empty() ? SURFACE_NAMES[surface] : "normal faces away", one.bias, one.error);
       }
       std::printf("\n");
     };
@@ -3478,7 +3609,15 @@ int main(int argc, char** argv) {
       }
       const auto lit = SurfaceLight(view, texels, 20, 2048);
       ssrt3.Show(view);
-      const std::vector<int> surfaces(texels.size(), 0);
+      // 1: the texel's normal faces away from the camera.
+      std::vector<int> surfaces;
+      for (const size_t texel : texels) {
+        const size_t x = (texel % TRACE_WIDTH) * SCALE;
+        const size_t y = (texel / TRACE_WIDTH) * SCALE;
+        const auto& n = view.normal[(y * WIDTH) + x];
+        surfaces.push_back((Dot({n[0], n[1], n[2]}, {view.tan_x * (((x + 0.5) / WIDTH * 2) - 1), view.tan_y * (1 - ((y + 0.5) / HEIGHT * 2)), 1}) > 0) ? 1 : 0);
+      }
+      std::printf("%zu of %zu texels hold a normal that faces away from the camera\n", static_cast<size_t>(std::count(surfaces.begin(), surfaces.end(), 1)), surfaces.size());
       for (const int side : {0, 1}) {
         std::vector<double> truth;
         for (const auto& value : lit) truth.push_back(Luminance(value[side][0], value[side][1], value[side][2]));

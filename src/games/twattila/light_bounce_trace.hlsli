@@ -109,7 +109,10 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
   [branch]
   if (radius_texels >= 1.f) {
     const float3 view_direction = -center.position / distance;
-    const float3 normal = (dot(center.normal, view_direction) < 0.f) ? -center.normal : center.normal;
+    // The G-buffer's normal as it is, also where it leans away from the camera (a normal map on a surface seen at a flat angle): as
+    // Therrien, Levesque and Gilet 2023, Algorithm 1, SSRT3's SSRTCS.compute:328 and NVIDIA's DeepGBufferRadiosity.pix:379. Turned round
+    // it points into the surface, whose own pixels then light it: about 9 times the right light there.
+    const float3 normal = center.normal;
     // A constant thickness behind each sample, growing with distance [OURS: the ambient occlusion's 0.02 per metre
     // (bitmask_ssao.hlsli), so a surface is about as thick in both passes: there per metre of depth (position.z), here of
     // distance from the camera (length(position)): the same in the view's middle, thicker here towards its corners].

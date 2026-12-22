@@ -38,7 +38,7 @@ $faults = @(
   @('M13', 7, $bounce, '} else if (share) {', '} else if (false) {'),
   @('M14', 9, 'rays_preset.hpp', '1000.f}', '50.f}'),
   # Directional's gain taken at the trace's normal, not the pixel's.
-  @('M15', 1, 'light_bounce_apply.hlsli', 'pinned.zonal, facing);', 'pinned.zonal, normalize(sh.trace_normal));', 'light_bounce_composite_sh_direct'),
+  @('M15', 1, 'light_bounce_apply.hlsli', 'pinned.zonal, normal);', 'pinned.zonal, normalize(sh.trace_normal));', 'light_bounce_composite_sh_direct'),
   @('M16', 8, $bounce, 'if (internal::runtime.twin.texture && internal::alpha_reader', 'if (false && internal::alpha_reader'),
   @('M17', 8, $bounce, 'resource::upgrade::DeactivateCloneHotSwap(owner, {reinterpret_cast<uint64_t>(own.Get())});', ''),
   @('M18', 8, $bounce, "  internal::TakeTwinBack(false);`n  internal::DropRun();`n", ''),

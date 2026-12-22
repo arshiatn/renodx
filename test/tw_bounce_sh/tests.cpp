@@ -18,8 +18,8 @@
 //     on the GPU, each against the CPU in doubles at 256 points; the statistics over every 15th pixel each way (36,864,
 //     9 x the 64 x 64 patch's), every pixel's output checked finite.
 //   5 the rewrite last: a history with another g and Y: after the resolve and after the denoiser Y(n0) = Y0.
-//   6 bumpy normals (Full scalar vs Quarter scalar and Quarter + SH, printed); guards: rgb0 0, huge g, back-facing pixel
-//     normals, grazing light (the gain cap), a thin pole in front of the lit wall (the trace exact at n0); the _ms
+//   6 bumpy normals (Full scalar vs Quarter scalar and Quarter + SH, printed); guards: rgb0 0, huge g, pixel normals that
+//     face away from the camera, grazing light (the gain cap), a thin pole in front of the lit wall (the trace exact at n0); the _ms
 //     prepare and apply on a 4x G-buffer.
 //   7 item 3 at pixel normals almost 90 degrees off the texels', at its bar; CONTROLS: the apply with the weighted
 //     normals' sum not divided first, with and without a bound of 1e-12 on the weight.
@@ -415,8 +415,6 @@ V3 Position(const Camera& camera, double x, double y, double depth) {
   return V3{camera.a * ndc_x, camera.b * ndc_y, 1} * (1 / depth);
 }
 
-V3 Facing(V3 normal, V3 position) { return (Dot(normal, position) > 0) ? normal * -1 : normal; }
-
 // The prepared geometry's normal (light_bounce_prepare.hlsli's octahedron; light_bounce_geometry.hlsli's decode).
 uint32_t EncodeNormal(V3 n) {
   const double sum = std::abs(n.x) + std::abs(n.y) + std::abs(n.z);
@@ -579,7 +577,7 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out float4 o1 : 
   const int2 texel = int2(v0.xy);
   const BounceGeometry geometry = LoadGeometry(texel, 0u, 0u);
   const float distance = length(geometry.position);
-  const float3 normal = BitmaskShFacing(geometry.normal, -geometry.position / distance);
+  const float3 normal = geometry.normal;
   const float3 light = t_inject_light.Load(int3(texel, 0)).rgb;
   const float4 moments = t_inject_moments.Load(int3(texel, 0));
   BitmaskShLight stored;
@@ -1173,16 +1171,10 @@ void RowOff(const Passes& before, const Passes& on, const std::array<std::vector
   }
 }
 
-// Each texel's normal as the passes take it (decoded, turned toward the view).
+// Each texel's normal as the passes take it (decoded).
 std::vector<V3> TexelNormals(const Chain& chain) {
   std::vector<V3> normals;
-  const auto geometry = ReadBack(chain.prepared_geometry);
-  for (size_t i = 0; i < geometry.size(); ++i) {
-    const double x = static_cast<double>(i % chain.trace_width) * chain.scale;
-    const double y = static_cast<double>(i / chain.trace_width) * chain.scale;
-    const V3 position = Position(chain.camera, x, y, std::bit_cast<float>(geometry[i][0]));
-    normals.push_back(Facing(DecodeNormal(geometry[i][1]), position));
-  }
+  for (const auto& texel : ReadBack(chain.prepared_geometry)) normals.push_back(DecodeNormal(texel[1]));
   return normals;
 }
 
@@ -1246,7 +1238,7 @@ void FlatRoom(const Passes& on) {
     for (int dy = -5; dy <= 5; ++dy) {
       for (int dx = -5; dx <= 5; ++dx) {
         const size_t t = (size_t(std::clamp(ty + dy, 0, static_cast<int>(th) - 1)) * tw) + std::clamp(tx + dx, 0, static_cast<int>(tw) - 1);
-        all = all && Dot(n0[t], Facing(normal, n0[t] * -1)) > 1 - 1e-6 && traced_off[t] == traced_on[t];
+        all = all && Dot(n0[t], normal) > 1 - 1e-6 && traced_off[t] == traced_on[t];
       }
     }
     if (all) relative.push_back(std::abs(results[1][i] - results[0][i]) / results[0][i]);
@@ -1326,10 +1318,8 @@ void UniformSky(const Passes& on) {
     for (UINT y = 0; y < HEIGHT; ++y) {
       for (UINT x = 0; x < WIDTH; ++x) {
         const size_t i = (size_t{y} * WIDTH) + x;
-        const V3 position = Position(scene.camera, x, y, 0.25);
-        const V3 n = Facing(ToView(normals[i]), position);
-        // Turned toward the view past 90 degrees from n0 (grazing at the patch's sides): the bounce as without it.
-        const double cosine = Dot(n, V3{0, 0, -1});
+        // Past 90 degrees from n0: the bounce as without it.
+        const double cosine = Dot(ToView(normals[i]), V3{0, 0, -1});
         const double expected = (cosine > 0) ? (1 + cosine) / 2 : 1;
         away += (cosine > 0) ? 0 : 1;
         const double error = std::abs(Luminance(output[i]) - expected) / expected;
@@ -1408,7 +1398,7 @@ void SteepNormals(const Passes& on) {
     for (UINT y = 0; y < HEIGHT; ++y) {
       for (UINT x = 0; x < WIDTH; ++x) {
         const size_t i = (size_t{y} * WIDTH) + x;
-        const double cosine = Dot(Facing(ToView(normals[i]), Position(chain.camera, x, y, 0.25)), V3{0, 0, -1});
+        const double cosine = Dot(ToView(normals[i]), V3{0, 0, -1});
         const double expected = (cosine > 0) ? (1 + cosine) / 2 : 1;
         const double light_here = Luminance(output[i]);
         double error = std::abs(light_here - expected) / expected;
@@ -1657,7 +1647,7 @@ ChainResult ChainCheck(const Passes& on, double strength, UINT scale, const std:
       };
       const V3 g = c1 + (n0[t] * (1.5 * (y0 - (c0 + Dot(c1, n0[t]) + zonal_term(c1, n0[t])))));
       const double w = Dot(g, n0[t]) + zonal_term(g, n0[t]);
-      const V3 n = Facing(ToView(sampled_normals[s]), Position(scene.camera, x, y, 0.25));
+      const V3 n = ToView(sampled_normals[s]);
       own[s] = y0 * std::clamp((y0 - w + Dot(g, n) + zonal_term(g, n)) / std::max(y0, (0.01 * y0) + 1e-6), 0.0, 4.0);
     }
     result.stats[OWN_TEXEL].Add(own, truth);
@@ -1981,7 +1971,8 @@ void Bumpy(const Passes& on) {
             denoised, denoiser_cap, applied, both, 4.0 * denoiser_cap);
   }
   {
-    // Back-facing pixel normals (the G-buffer's turned away from the camera): the passes turn them back.
+    // Pixel normals that face away from the camera: the passes take them as they are, so with the light's directions turned round with
+    // them the chain gives the same light. CONTROL: the light's directions as before must not (they did where a pass turned a normal back).
     // The stored normals on a 2^-20 grid, where 1 - n is exact: the float rounding of 1 - n otherwise moves a few of
     // the 2 million texels' packed normals one octahedron step, which the denoiser's weights carry to 3e-3 at 4K.
     Scene front = patch;
@@ -1992,22 +1983,30 @@ void Bumpy(const Passes& on) {
         flipped.normal[i][c] = 1.f - front.normal[i][c];
       }
     }
-    std::vector<std::array<float, 4>> outputs[2];
-    for (int side = 0; side < 2; ++side) {
+    std::vector<std::array<float, 4>> outputs[3];
+    std::pair<std::vector<std::array<float, 4>>, std::vector<std::array<float, 4>>> injected;
+    for (int side = 0; side < 3; ++side) {
       Chain chain = patch_chain((side == 0) ? front : flipped);
-      const auto [light, moments] = InjectedMoments(Project(MakeField("wall_side", {}), ToView(TexelNormals(chain))));
-      Inject(&chain, on, light, moments, 0.f, 2);
+      if (side == 0) injected = InjectedMoments(Project(MakeField("wall_side", {}), ToView(TexelNormals(chain))));
+      auto moments = injected.second;
+      if (side == 1) {
+        for (auto& moment : moments) moment = {-moment[0], -moment[1], -moment[2], moment[3]};
+      }
+      Inject(&chain, on, injected.first, moments, 0.f, 2);
       DenoiseStep(chain, on);
       ApplyStep(chain, on, true);
       outputs[side] = ReadFloats(chain.output);
     }
-    double most = 0;
+    std::array<double, 2> most = {};
     for (size_t i = 0; i < outputs[0].size(); ++i) {
       for (size_t c = 0; c < 3; ++c) {
-        most = std::max(most, static_cast<double>(std::abs(outputs[0][i][c] - outputs[1][i][c]) / std::max(std::abs(outputs[0][i][c]), 1e-3f)));
+        for (size_t side = 0; side < 2; ++side) {
+          most[side] = std::max(most[side], static_cast<double>(std::abs(outputs[0][i][c] - outputs[side + 1][i][c]) / std::max(std::abs(outputs[0][i][c]), 1e-3f)));
+        }
       }
     }
-    Verdict(most <= 1e-3, "  back-facing pixel normals: max relative difference to the front-facing ones %.2e", most);
+    Verdict(most[0] <= 1e-3, "  pixel normals facing away, the light turned with them: max relative difference to the front-facing ones %.2e", most[0]);
+    Verdict(most[1] > 0.1, "  CONTROL the light not turned with them must differ: %.2e", most[1]);
   }
   {
     // Grazing light (a 10-degree cap 5 degrees above the plane) on the bumps: the gain within 0-4.
