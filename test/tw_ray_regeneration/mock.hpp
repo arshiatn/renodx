@@ -1,0 +1,81 @@
+/*
+ * Copyright (C) 2026 ArshiaTN
+ * SPDX-License-Identifier: MIT
+ *
+ * What the stand-in for AMD's loader (mock.cpp) and the test (driver.cpp) share.
+ */
+
+#pragma once
+
+#include <d3d12.h>
+
+#include <array>
+#include <cstdint>
+
+enum class MockEnd : int32_t { NEVER, LOAD, QUERY, CREATE, DISPATCH, DESTROY };
+enum class MockPicture : int32_t { LIGHT, BLACK, NOT_A_NUMBER, ALL_LIT, FROZEN, BRIGHT, SHIFTED };
+
+// What it does wrong; 0: nothing. A child process gets it from RENODX_RRG_MOCK ("name=value name=value"), read as the DLL is
+// loaded; the test writes it through RenodxMockState.
+struct MockPlan {
+  int32_t versions = 2;         // the query's: 2 the driver's own and the kit's, 1 the kit's, 0 none
+  int32_t query_code = 0;       // the version query's
+  int32_t configure_code = 0;
+  int32_t memory_code = 0;
+  int32_t default_code = 0;     // a create without a version override
+  int32_t create_at = 0;        // the n-th create (from 1) gives create_code; create_code 0: OK without a context
+  int32_t create_code = 0;
+  int32_t create_ms = 0;        // how long each takes
+  int32_t dispatch_context = 0;  // the n-th context's
+  int32_t dispatch_at = 0;       // n-th dispatch gives dispatch_code
+  int32_t dispatch_code = 0;
+  int32_t close_at = 0;          // the n-th dispatch of dispatch_context closes the command list
+  int32_t end_in = 0;            // MockEnd: the process ends there
+  int32_t end_at = 1;            // at the n-th
+  int32_t picture = 0;           // MockPicture
+  int32_t picture_context = 0;   // of this context alone (0: every)
+};
+
+// A dispatch's words, for the test to compare with what it drew.
+struct MockDispatch {
+  uint32_t context = 0;  // its number, from 1
+  uint32_t signals = 0;
+  std::array<uint32_t, 2> size = {};
+  std::array<float, 3> motion_scale = {};
+  std::array<float, 2> jitter = {};
+  std::array<float, 3> camera_delta = {};
+  std::array<float, 16> view = {};
+  std::array<float, 16> projection = {};
+  std::array<float, 2> bounds = {};
+  uint32_t frame_index = 0;
+  uint32_t flags = 0;
+  bool sun = false;
+  std::array<float, 3> sun_direction = {};
+  std::array<float, 3> sun_emission = {};
+  float sun_radius = 0.f;
+};
+
+struct MockFault {
+  std::array<char, 120> text = {};
+  uint32_t count = 0;
+};
+
+struct MockState {
+  MockPlan plan;
+  // Set by the test with each list: what a context's destruction is held against.
+  ID3D12Fence* fence = nullptr;
+  uint64_t value = 0;
+
+  uint32_t queries = 0;
+  uint32_t creates = 0;  // calls
+  uint32_t made = 0;
+  uint32_t destroyed = 0;
+  uint32_t dispatches = 0;
+  bool stop = false;  // a fault that must not reach the card: nothing was recorded, and the test does not submit
+  MockDispatch last;
+  std::array<MockFault, 64> faults = {};
+};
+
+using MockStateFunction = MockState* (*)();                                         // RenodxMockState
+using MockTrackFunction = void (*)(ID3D12Resource*, D3D12_RESOURCE_STATES);         // RenodxMockTrack: the state it really has
+using MockForgetFunction = void (*)();                                              // RenodxMockForget: states, broken textures

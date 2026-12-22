@@ -239,10 +239,13 @@ class RrgLibrary {
   // One of a context's first dispatches is about to be recorded; it is done on the card at `value`.
   void FirstFrame(const ComPtr<ID3D12Device>& device, const ComPtr<ID3D12Fence>& fence, uint64_t value) {
     Raise(RrgStep::FIRST_FRAMES);
-    Post(device.Get(), [this, waiting = Waiting{.device = device, .fence = fence, .value = value, .first_frame = true}] {
-      waiting_.push_back(waiting);
-      marker_.Flush();
-    });
+    Post(
+        device.Get(),
+        [this, waiting = Waiting{.device = device, .fence = fence, .value = value, .first_frame = true}] {
+          waiting_.push_back(waiting);
+          marker_.Flush();
+        },
+        true);
   }
 
   // Refusals last until the player moves the row (Forgive): NRD draws the place, one line says so.
@@ -331,7 +334,13 @@ class RrgLibrary {
     const auto done = std::make_shared<Done>();
     {
       const std::scoped_lock lock(jobs_mutex_);
-      std::erase_if(jobs_, [&](const Job& job) { return job.device == device; });
+      std::erase_if(jobs_, [&](const Job& job) {
+        if (job.device != device) return false;
+        if (job.first_frame) {
+          Lower(RrgStep::FIRST_FRAMES);
+        }
+        return true;
+      });
       jobs_.push_front({.run = [this, device, done] {
         std::vector<std::shared_ptr<RrgHandle>> handles;
         {
@@ -368,6 +377,7 @@ class RrgLibrary {
   struct Job {
     ID3D12Device* device = nullptr;  // whose it is, for DropDevice alone
     std::function<void()> run;
+    bool first_frame = false;  // it answers for one count of FIRST_FRAMES
   };
   struct Waiting {
     std::shared_ptr<RrgHandle> handle;
@@ -378,10 +388,10 @@ class RrgLibrary {
     bool first_frame = false;
   };
 
-  void Post(ID3D12Device* device, std::function<void()> run) {
+  void Post(ID3D12Device* device, std::function<void()> run, bool first_frame = false) {
     {
       const std::scoped_lock lock(jobs_mutex_);
-      jobs_.push_back({.device = device, .run = std::move(run)});
+      jobs_.push_back({.device = device, .run = std::move(run), .first_frame = first_frame});
     }
     jobs_changed_.notify_one();
   }
@@ -907,6 +917,10 @@ class RrgContext {
   // The descriptor heap, root signature and pipeline are this object's after it, whatever happened. False: AMD refused; NRD
   // draws this request (its inputs are as they were), another denoiser than Begin said.
   bool Record(const RrgRequest& request) {
+    if (set_->spoiled) {  // by another place's error since Begin
+      place_.Skipped();
+      return false;
+    }
     ID3D12GraphicsCommandList* list = request.list;
     fence_ = request.fence;
     value_ = request.value;
@@ -1200,7 +1214,6 @@ class RrgContext {
       const bool whole = reading.frames > 1;
       if (whole) {
         // Frozen: not one tile's sum moved since the last whole check while what came in did.
-        std::string looks_off = check.looks_off;
         std::vector<RrgTile> tiles(reading.tiles, reading.tiles + (size_t{2} * RRG_TILES));
         const std::array<uint32_t, 2> parts = RrgSignals(signals_);
         for (size_t part = 0; part < parts.size(); ++part) {
@@ -1212,13 +1225,12 @@ class RrgContext {
             return true;
           };
           if (same(&RrgTile::output_sum) && !same(&RrgTile::input_sum)) {
-            looks_off += (looks_off.empty() ? "" : ", ") + std::string("it stands still");
+            LooksOff("it stands still", &still_told_);
           }
         }
         last_tiles_ = std::move(tiles);
-        if (!looks_off.empty() && !looks_off_told_) {
-          looks_off_told_ = true;
-          library_->Say(std::format("AMD FSR Ray Regeneration looks off in {}: {}", RRG_PLACE_NAMES[static_cast<size_t>(kind_)], looks_off));
+        if (!check.looks_off.empty()) {
+          LooksOff(check.looks_off, &looks_off_told_);
         }
       }
       const RrgState before = place_.State();
@@ -1253,6 +1265,7 @@ class RrgContext {
     for (Reading& reading : readings_) reading.value = 0;
     last_tiles_.clear();
     looks_off_told_ = false;
+    still_told_ = false;
     library_->Destroy(handle_, objects, device_, fence_, value);
     handle_.reset();
     dispatches_ = 0;
@@ -1286,6 +1299,11 @@ class RrgContext {
     uint64_t value = 0;  // 0: none waits
     uint32_t frames = 0;
   };
+
+  void LooksOff(const std::string& what, bool* told) {
+    if (std::exchange(*told, true)) return;
+    library_->Say(std::format("AMD FSR Ray Regeneration looks off in {}: {}", RRG_PLACE_NAMES[static_cast<size_t>(kind_)], what));
+  }
 
   RrgLibrary* library_ = nullptr;
   RrgSets* sets_ = nullptr;
@@ -1325,6 +1343,7 @@ class RrgContext {
   uint32_t check_frames_ = 0;
   std::vector<RrgTile> last_tiles_;
   bool looks_off_told_ = false;
+  bool still_told_ = false;
 };
 
 }  // namespace twattila::dlaa_helper

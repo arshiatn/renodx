@@ -37,7 +37,7 @@ struct RrgCheck {
   bool broken = false;
   bool enough = false;    // enough lit tiles of every signal to say so
   std::string why;        // broken: what
-  std::string looks_off;  // for the report alone: far brighter or darker than what came in
+  std::string looks_off;  // for the report alone: far brighter or darker than what came in, or not where it came in
 };
 
 inline constexpr uint32_t RRG_ENOUGH_TILES = 256;
@@ -70,6 +70,7 @@ inline RrgCheck RrgJudge(const RrgTile* tiles, uint32_t signals, const std::arra
     uint32_t open = 0;
     double lit_input = 0.;
     double lit_output = 0.;
+    double apart = 0.;  // tile by tile: a picture in the wrong place keeps its sum
     for (const RrgTile* tile = first; tile != first + RRG_TILES; ++tile) {
       if (tile->pixels == 0 || tile->pixels * 2 < tile_pixels || tile->not_finite == tile->pixels) continue;
       const double input = tile->input_sum / static_cast<double>(tile->pixels);
@@ -78,6 +79,7 @@ inline RrgCheck RrgJudge(const RrgTile* tiles, uint32_t signals, const std::arra
         ++lit;
         lit_input += input;
         lit_output += output;
+        apart += std::abs(output - input);
         if (output < 0.01 * input) ++black;
       }
       if (share && input < 0.8) {
@@ -92,8 +94,8 @@ inline RrgCheck RrgJudge(const RrgTile* tiles, uint32_t signals, const std::arra
     check.enough = check.enough && lit >= RRG_ENOUGH_TILES;
     if (lit != 0) {
       const double ratio = lit_output / std::max(lit_input, 1e-12);
-      const bool off = (share ? std::abs(lit_output - lit_input) > 0.2 * lit : (ratio < 0.5 || ratio > 2.));
-      if (off) check.looks_off += std::format("{}{} is {:.2f} x its rays'", (check.looks_off.empty() ? "" : ", "), name, ratio);
+      const bool off = (share ? apart > 0.2 * lit : (ratio < 0.5 || ratio > 2. || apart > 0.5 * lit_input));
+      if (off) check.looks_off += std::format("{}{} is {:.2f} x its rays', tile by tile {:.2f} apart", (check.looks_off.empty() ? "" : ", "), name, ratio, apart / std::max(lit_input, 1e-12));
     }
   }
   return check;
@@ -206,6 +208,13 @@ class RrgPlace {
   void Failed() {
     state_ = RrgState::REFUSED;
     since_reset_ = 0;
+    shown_ = false;
+  }
+
+  // Begin said AMD runs and it did not: its history starts again with the next frame.
+  void Skipped() {
+    since_reset_ = 0;
+    window_left_ = 0;
     shown_ = false;
   }
 
