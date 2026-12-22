@@ -1,15 +1,5 @@
 // PHARAOH highlightindicator00 - unit selection indicator (the yellow marker under a
-// selected unit). Draws AFTER t00, before t01, so it writes into the post-process
-// target - the one the addon upgrades from UNORM to FP16.
-//
-// Stock ends with a hard 10x overbright. On the UNORM target the ROP clamped that to
-// 1.0; on the upgraded target it survives, sails through t01's bridge and pins to
-// whatever peak_white_nits is set to. That happens in SDR as well, since the upgrade
-// applies either way - so the saturate is unconditional and SI.someindicators is not.
-//
-// 1.0 on the slider is exactly stock. The buffer domain differs between HDR modes:
-// mode 1 is display-referred (1.0 = SDR white), mode 2 scene-linear (0.18 = mid grey),
-// so the same slider value reads brighter in mode 2.
+// selected unit): the game's 10 x its texture and colour, in linear light before the tone mapper.
 
 cbuffer camera : register(b0)
 {
@@ -115,9 +105,9 @@ void main(
   r0.x = dot(r3.xyzw, inv_projection._m02_m12_m22_m32);
   r0.y = dot(r3.xyzw, inv_projection._m03_m13_m23_m33);
 
-  // Perspective divides. Guarded so a degenerate w cannot push a NaN into the alpha.
-  r0.x = renodx::math::DivideSafe(r0.x, r0.y, 0.f);
-  r0.y = renodx::math::DivideSafe(v4.z, v4.w, 0.f);
+  // The game's divides: in HDR the saturate at the end takes a NaN of theirs to 0.
+  r0.x = r0.x / r0.y;
+  r0.y = v4.z / v4.w;
 
   r0.z = cmp(r0.x < r0.y);
   r0.w = 1.10000002 + -abs(view._m12);

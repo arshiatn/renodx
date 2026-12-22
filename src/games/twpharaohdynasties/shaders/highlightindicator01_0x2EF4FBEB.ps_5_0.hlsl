@@ -1,10 +1,7 @@
 // PHARAOH highlightindicator01 - grid / spline overlay (g_spline_colour * diffuse).
 //
-// Stock ends with a hard 2x on the RGB, the same shape as highlightindicator00's 10x
-// and with nothing clamping it once the target is FP16.
-//
-// The clamp applies in SDR and HDR alike; SI.someindicators then sets the level in HDR
-// only, so this tracks the other indicators. 1.0 is exactly stock.
+// Stock ends with a hard 2x on the RGB, the same shape as highlightindicator00's 10x.
+// Rendering Mode SDR: the game's output. HDR: held to 1, then SI.someindicators, as the other indicators.
 
 cbuffer grid_spline_PS : register(b0)
 {
