@@ -214,6 +214,10 @@ cbuffer shader_injection : register(b13) {
   ShaderInjectData shader_injection : packoffset(c0);
 }
 
+// Every isnan() below tests the bits (renodx::math::IsNaN, math.hlsl): PsychoV30 / V31's guards and ZeroNaN, whose isnan()
+// fxc drops where it takes the value for never NaN. Here and not in those files, so the other games that include them
+// keep their shaders until their own turn.
+#define isnan(x) renodx::math::IsNaN(x)
 #include "../../shaders/renodx.hlsl"
 #include "./frame_gamma.hlsli"
 
