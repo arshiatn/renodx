@@ -319,12 +319,14 @@ struct CommandList : command_list {
   void end_debug_event() override { throw std::runtime_error("unexpected call: end_debug_event"); }
   void insert_debug_marker(const char* label, const float color[4] = nullptr) override { throw std::runtime_error("unexpected call: insert_debug_marker"); }
   void dispatch_mesh(uint32_t group_count_x, uint32_t group_count_y, uint32_t group_count_z) override { throw std::runtime_error("unexpected call: dispatch_mesh"); }
-  void dispatch_rays(resource raygen, uint64_t raygen_offset, uint64_t raygen_size, resource miss, uint64_t miss_offset, uint64_t miss_size, uint64_t miss_stride, resource hit_group, uint64_t hit_group_offset, uint64_t hit_group_size, uint64_t hit_group_stride, resource callable, uint64_t callable_offset, uint64_t callable_size, uint64_t callable_stride, uint32_t width, uint32_t height, uint32_t depth) override { throw std::runtime_error("unexpected call: dispatch_rays"); }
+  void dispatch_rays(uint64_t raygen_gpu_address, uint64_t raygen_size, uint64_t miss_gpu_address, uint64_t miss_size, uint64_t miss_stride, uint64_t hit_group_gpu_address, uint64_t hit_group_size, uint64_t hit_group_stride, uint64_t callable_gpu_address, uint64_t callable_size, uint64_t callable_stride, uint32_t width, uint32_t height, uint32_t depth) override { throw std::runtime_error("unexpected call: dispatch_rays"); }
   void copy_acceleration_structure(resource_view source, resource_view dest, acceleration_structure_copy_mode mode) override { throw std::runtime_error("unexpected call: copy_acceleration_structure"); }
   void build_acceleration_structure(acceleration_structure_type type, acceleration_structure_build_flags flags, uint32_t input_count, const acceleration_structure_build_input* inputs, resource scratch, uint64_t scratch_offset, resource_view source, resource_view dest, acceleration_structure_build_mode mode) override { throw std::runtime_error("unexpected call: build_acceleration_structure"); }
   void query_acceleration_structures(uint32_t count, const resource_view* acceleration_structures, query_heap heap, query_type type, uint32_t first) override { throw std::runtime_error("unexpected call: query_acceleration_structures"); }
   void update_buffer_region(const void* data, resource dest, uint64_t dest_offset, uint64_t size) override { throw std::runtime_error("unexpected call: update_buffer_region"); }
   void update_texture_region(const subresource_data& data, resource dest, uint32_t dest_subresource, const subresource_box* dest_box = nullptr) override { throw std::runtime_error("unexpected call: update_texture_region"); }
+  void begin_render_pass2(uint32_t count, const render_pass_render_target_desc* rts, const render_pass_depth_stencil_desc* ds, render_pass_flags flags) override { throw std::runtime_error("unexpected call: begin_render_pass2"); }
+  void bind_descriptor_tables2(shader_stage stages, pipeline_layout layout, uint32_t first, uint32_t count, const descriptor_table* tables, uint32_t dynamic_offset_count, const uint32_t* dynamic_offsets) override { throw std::runtime_error("unexpected call: bind_descriptor_tables2"); }
 };
 
 }  // namespace mock

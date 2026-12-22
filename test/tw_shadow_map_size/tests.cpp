@@ -64,7 +64,7 @@ struct Map {
 
 // A depth array as the game makes its shadow maps, through the addon's create and init events as ReShade raises them.
 static Map MakeMap(uint32_t asked, uint32_t slices, bool announce) {
-  reshade::api::resource_desc desc(asked, asked, static_cast<uint16_t>(slices), 1, reshade::api::format::r32_typeless, 1, reshade::api::memory_heap::gpu_only,
+  reshade::api::resource_desc desc(asked, asked, static_cast<uint16_t>(slices), 1, reshade::api::format::r32_typeless, 1, reshade::api::memory_heap::default_,
                                    reshade::api::resource_usage::depth_stencil | reshade::api::resource_usage::shader_resource);
   if (announce) size::OnCreateResource(nullptr, desc, nullptr, reshade::api::resource_usage::undefined);
   const D3D11_TEXTURE2D_DESC native = {.Width = desc.texture.width, .Height = desc.texture.height, .MipLevels = 1, .ArraySize = slices,
@@ -173,18 +173,18 @@ int main(int argc, char** argv) {
 
   // 1.
   {
-    reshade::api::resource_desc map(GAME, GAME, 4, 1, reshade::api::format::r32_typeless, 1, reshade::api::memory_heap::gpu_only,
+    reshade::api::resource_desc map(GAME, GAME, 4, 1, reshade::api::format::r32_typeless, 1, reshade::api::memory_heap::default_,
                                     reshade::api::resource_usage::depth_stencil | reshade::api::resource_usage::shader_resource);
     size::made_size = size::GAME_SIZE;
     CHECK(!size::OnCreateResource(nullptr, map, nullptr, reshade::api::resource_usage::undefined) && map.texture.width == GAME);
     size::made_size = LARGER;
-    for (auto other : {reshade::api::resource_desc(2048, 2048, 4, 1, reshade::api::format::r32_typeless, 1, reshade::api::memory_heap::gpu_only,
+    for (auto other : {reshade::api::resource_desc(2048, 2048, 4, 1, reshade::api::format::r32_typeless, 1, reshade::api::memory_heap::default_,
                                                    reshade::api::resource_usage::depth_stencil | reshade::api::resource_usage::shader_resource),
-                       reshade::api::resource_desc(GAME, GAME, 1, 1, reshade::api::format::r32_typeless, 1, reshade::api::memory_heap::gpu_only,
+                       reshade::api::resource_desc(GAME, GAME, 1, 1, reshade::api::format::r32_typeless, 1, reshade::api::memory_heap::default_,
                                                    reshade::api::resource_usage::depth_stencil | reshade::api::resource_usage::shader_resource),
-                       reshade::api::resource_desc(GAME, GAME, 4, 1, reshade::api::format::r32_float, 1, reshade::api::memory_heap::gpu_only,
+                       reshade::api::resource_desc(GAME, GAME, 4, 1, reshade::api::format::r32_float, 1, reshade::api::memory_heap::default_,
                                                    reshade::api::resource_usage::render_target | reshade::api::resource_usage::shader_resource),
-                       reshade::api::resource_desc(GAME, GAME, 4, 1, reshade::api::format::r24_g8_typeless, 1, reshade::api::memory_heap::gpu_only,
+                       reshade::api::resource_desc(GAME, GAME, 4, 1, reshade::api::format::r24_g8_typeless, 1, reshade::api::memory_heap::default_,
                                                    reshade::api::resource_usage::depth_stencil | reshade::api::resource_usage::shader_resource)}) {
       const uint32_t before = other.texture.width;
       CHECK(!size::OnCreateResource(nullptr, other, nullptr, reshade::api::resource_usage::undefined) && other.texture.width == before);
@@ -241,7 +241,7 @@ int main(int argc, char** argv) {
     GameBindsDepth(immediate.Get(), dynamic.depth.Get());
     CHECK(ViewportOf(immediate.Get()) == GAME);
     immediate->ClearState();
-    reshade::api::resource_desc larger(LARGER, LARGER, 4, 1, reshade::api::format::r32_typeless, 1, reshade::api::memory_heap::gpu_only,
+    reshade::api::resource_desc larger(LARGER, LARGER, 4, 1, reshade::api::format::r32_typeless, 1, reshade::api::memory_heap::default_,
                                        reshade::api::resource_usage::depth_stencil | reshade::api::resource_usage::shader_resource);
     size::OnInitResource(nullptr, larger, nullptr, reshade::api::resource_usage::undefined, {reinterpret_cast<uint64_t>(dynamic.texture.Get())});
     CHECK(size::live_maps == 1);
@@ -273,7 +273,7 @@ int main(int argc, char** argv) {
                                     .CPUAccessFlags = (usage == D3D11_USAGE_DYNAMIC) ? static_cast<UINT>(D3D11_CPU_ACCESS_WRITE) : 0u};
     ComPtr<ID3D11Buffer> buffer;
     device->CreateBuffer(&desc, nullptr, buffer.GetAddressOf());
-    const reshade::api::resource_desc announced(bytes, reshade::api::memory_heap::cpu_to_gpu, reshade::api::resource_usage::constant_buffer);
+    const reshade::api::resource_desc announced(bytes, reshade::api::memory_heap::upload, reshade::api::resource_usage::constant_buffer);
     size::OnInitResource(nullptr, announced, nullptr, reshade::api::resource_usage::undefined, {reinterpret_cast<uint64_t>(buffer.Get())});
     return buffer;
   };
@@ -329,7 +329,7 @@ int main(int argc, char** argv) {
     upload(shadow_constants.Get(), game);
     CHECK(read_back(shadow_constants.Get()) == game);
     CHECK(!size::UpdateWithSize(immediate.Get(), game.data(), {reinterpret_cast<uint64_t>(updated.Get())}, 0, UINT64_MAX));
-    reshade::api::resource_desc larger(LARGER, LARGER, 4, 1, reshade::api::format::r32_typeless, 1, reshade::api::memory_heap::gpu_only,
+    reshade::api::resource_desc larger(LARGER, LARGER, 4, 1, reshade::api::format::r32_typeless, 1, reshade::api::memory_heap::default_,
                                        reshade::api::resource_usage::depth_stencil | reshade::api::resource_usage::shader_resource);
     size::OnInitResource(nullptr, larger, nullptr, reshade::api::resource_usage::undefined, {reinterpret_cast<uint64_t>(dynamic.texture.Get())});
     size::OnDestroyResource(nullptr, {reinterpret_cast<uint64_t>(updated.Get())});
@@ -383,7 +383,7 @@ int main(int argc, char** argv) {
       upload(shadow_constants.Get(), game_constants(static_cast<float>(GAME)));
       const auto constants = read_back(shadow_constants.Get());
       if (!larger) {
-        reshade::api::resource_desc desc(LARGER, LARGER, 4, 1, reshade::api::format::r32_typeless, 1, reshade::api::memory_heap::gpu_only,
+        reshade::api::resource_desc desc(LARGER, LARGER, 4, 1, reshade::api::format::r32_typeless, 1, reshade::api::memory_heap::default_,
                                          reshade::api::resource_usage::depth_stencil | reshade::api::resource_usage::shader_resource);
         size::OnInitResource(nullptr, desc, nullptr, reshade::api::resource_usage::undefined, {reinterpret_cast<uint64_t>(dynamic.texture.Get())});
       }

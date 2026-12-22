@@ -111,7 +111,7 @@ struct Device : device {
   void update_descriptor_tables(uint32_t count, const descriptor_table_update* updates) override UNEXPECTED
   bool create_query_heap(query_type type, uint32_t count, query_heap* out_heap) override UNEXPECTED
   void destroy_query_heap(query_heap heap) override UNEXPECTED
-  bool get_query_heap_results(query_heap heap, uint32_t first, uint32_t count, void* results, uint32_t stride) override UNEXPECTED
+  bool get_query_heap_results(query_heap heap, query_type type, uint32_t first, uint32_t count, void* results, uint32_t stride) override UNEXPECTED
   void set_resource_name(resource resource, const char* name) override UNEXPECTED
   void set_resource_view_name(resource_view view, const char* name) override UNEXPECTED
   bool create_fence(uint64_t initial_value, fence_flags flags, fence* out_fence, void** shared_handle = nullptr) override UNEXPECTED
@@ -120,7 +120,7 @@ struct Device : device {
   bool wait(fence fence, uint64_t value, uint64_t timeout = UINT64_MAX) override UNEXPECTED
   bool signal(fence fence, uint64_t value) override UNEXPECTED
   bool get_property(device_properties property, void* data) const override UNEXPECTED
-  uint64_t get_resource_view_gpu_address(resource_view view) const override UNEXPECTED
+  uint64_t get_resource_gpu_address(resource buffer) const override UNEXPECTED
   void get_acceleration_structure_size(acceleration_structure_type type, acceleration_structure_build_flags flags, uint32_t input_count, const acceleration_structure_build_input* inputs, uint64_t* out_size, uint64_t* out_build_scratch_size, uint64_t* out_update_scratch_size) const override UNEXPECTED
   bool get_pipeline_shader_group_handles(pipeline pipeline, uint32_t first, uint32_t count, void* out_handles) override UNEXPECTED
 };

@@ -165,13 +165,13 @@ inline bool SegmentedButtons(
       }
     }
 
-    ImDrawFlags corners = ImDrawFlags_RoundCornersNone;
+    ImDrawFlags corners = ImDrawFlags_RoundNone;
     if (option_count == 1) {
-      corners = ImDrawFlags_RoundCornersAll;
+      corners = ImDrawFlags_RoundAll;
     } else if (index == 0) {
-      corners = ImDrawFlags_RoundCornersLeft;
+      corners = ImDrawFlags_RoundLeft;
     } else if (index + 1 == option_count) {
-      corners = ImDrawFlags_RoundCornersRight;
+      corners = ImDrawFlags_RoundRight;
     }
 
     draw_list->AddRectFilled(
@@ -213,27 +213,23 @@ inline bool SegmentedButtons(
   const float border_size = std::max(style.FrameBorderSize, 1.f);
   for (int index = 1; index < option_count; ++index) {
     const float x = frame_min.x + (segment_width * index);
-    draw_list->AddLine(
-        ImVec2(x, frame_min.y),
-        ImVec2(x, frame_max.y),
-        border_color,
-        border_size);
+    draw_list->AddLineV(x, frame_min.y, frame_max.y, border_color, border_size);
   }
   draw_list->AddRect(
       frame_min,
       frame_max,
       border_color,
       style.FrameRounding,
-      ImDrawFlags_RoundCornersAll,
-      border_size);
+      border_size,
+      ImDrawFlags_RoundAll);
   if (group_focused) {
     draw_list->AddRect(
         ImVec2(frame_min.x + 1.f, frame_min.y + 1.f),
         ImVec2(frame_max.x - 1.f, frame_max.y - 1.f),
         ImGui::GetColorU32(ImGuiCol_NavCursor),
         style.FrameRounding,
-        ImDrawFlags_RoundCornersAll,
-        1.f);
+        1.f,
+        ImDrawFlags_RoundAll);
   }
 
   const ImVec2 label_size = ImGui::CalcTextSize(label, nullptr, true);

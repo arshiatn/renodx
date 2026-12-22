@@ -86,7 +86,7 @@ struct Device : device {
   void destroy_resource(resource resource) override { destroyed.push_back(resource.handle); }
   resource_desc get_resource_desc(resource resource) const override {
     if (resource.handle != BACK_BUFFER) UNEXPECTED("get_resource_desc (not the back buffer)")
-    return resource_desc(SIZE, SIZE, 1, 1, format::b8g8r8a8_unorm, 1, memory_heap::gpu_only, resource_usage::render_target);
+    return resource_desc(SIZE, SIZE, 1, 1, format::b8g8r8a8_unorm, 1, memory_heap::default_, resource_usage::render_target);
   }
   bool create_resource_view(resource resource, resource_usage usage_type, const resource_view_desc& desc, resource_view* out_view) override { UNEXPECTED("create_resource_view") }
   void destroy_resource_view(resource_view view) override { UNEXPECTED("destroy_resource_view") }
@@ -109,7 +109,7 @@ struct Device : device {
   void update_descriptor_tables(uint32_t count, const descriptor_table_update* updates) override { UNEXPECTED("update_descriptor_tables") }
   bool create_query_heap(query_type type, uint32_t count, query_heap* out_heap) override { UNEXPECTED("create_query_heap") }
   void destroy_query_heap(query_heap heap) override { UNEXPECTED("destroy_query_heap") }
-  bool get_query_heap_results(query_heap heap, uint32_t first, uint32_t count, void* results, uint32_t stride) override { UNEXPECTED("get_query_heap_results") }
+  bool get_query_heap_results(query_heap heap, query_type type, uint32_t first, uint32_t count, void* results, uint32_t stride) override { UNEXPECTED("get_query_heap_results") }
   void set_resource_name(resource resource, const char* name) override { UNEXPECTED("set_resource_name") }
   void set_resource_view_name(resource_view view, const char* name) override { UNEXPECTED("set_resource_view_name") }
   bool create_fence(uint64_t initial_value, fence_flags flags, fence* out_fence, void** shared_handle = nullptr) override { UNEXPECTED("create_fence") }
@@ -118,7 +118,7 @@ struct Device : device {
   bool wait(fence fence, uint64_t value, uint64_t timeout = UINT64_MAX) override { UNEXPECTED("wait") }
   bool signal(fence fence, uint64_t value) override { UNEXPECTED("signal") }
   bool get_property(device_properties property, void* data) const override { UNEXPECTED("get_property") }
-  uint64_t get_resource_view_gpu_address(resource_view view) const override { UNEXPECTED("get_resource_view_gpu_address") }
+  uint64_t get_resource_gpu_address(resource buffer) const override { UNEXPECTED("get_resource_gpu_address") }
   void get_acceleration_structure_size(acceleration_structure_type type, acceleration_structure_build_flags flags, uint32_t input_count, const acceleration_structure_build_input* inputs, uint64_t* out_size, uint64_t* out_build_scratch_size, uint64_t* out_update_scratch_size) const override { UNEXPECTED("get_acceleration_structure_size") }
   bool get_pipeline_shader_group_handles(pipeline pipeline, uint32_t first, uint32_t count, void* out_handles) override { UNEXPECTED("get_pipeline_shader_group_handles") }
 };
@@ -167,12 +167,14 @@ struct CommandList : command_list {
   void end_debug_event() override { UNEXPECTED("end_debug_event") }
   void insert_debug_marker(const char* label, const float color[4] = nullptr) override { UNEXPECTED("insert_debug_marker") }
   void dispatch_mesh(uint32_t group_count_x, uint32_t group_count_y, uint32_t group_count_z) override { UNEXPECTED("dispatch_mesh") }
-  void dispatch_rays(resource raygen, uint64_t raygen_offset, uint64_t raygen_size, resource miss, uint64_t miss_offset, uint64_t miss_size, uint64_t miss_stride, resource hit_group, uint64_t hit_group_offset, uint64_t hit_group_size, uint64_t hit_group_stride, resource callable, uint64_t callable_offset, uint64_t callable_size, uint64_t callable_stride, uint32_t width, uint32_t height, uint32_t depth) override { UNEXPECTED("dispatch_rays") }
+  void dispatch_rays(uint64_t raygen_gpu_address, uint64_t raygen_size, uint64_t miss_gpu_address, uint64_t miss_size, uint64_t miss_stride, uint64_t hit_group_gpu_address, uint64_t hit_group_size, uint64_t hit_group_stride, uint64_t callable_gpu_address, uint64_t callable_size, uint64_t callable_stride, uint32_t width, uint32_t height, uint32_t depth) override { UNEXPECTED("dispatch_rays") }
   void copy_acceleration_structure(resource_view source, resource_view dest, acceleration_structure_copy_mode mode) override { UNEXPECTED("copy_acceleration_structure") }
   void build_acceleration_structure(acceleration_structure_type type, acceleration_structure_build_flags flags, uint32_t input_count, const acceleration_structure_build_input* inputs, resource scratch, uint64_t scratch_offset, resource_view source, resource_view dest, acceleration_structure_build_mode mode) override { UNEXPECTED("build_acceleration_structure") }
   void query_acceleration_structures(uint32_t count, const resource_view* acceleration_structures, query_heap heap, query_type type, uint32_t first) override { UNEXPECTED("query_acceleration_structures") }
   void update_buffer_region(const void* data, resource dest, uint64_t dest_offset, uint64_t size) override { UNEXPECTED("command list update_buffer_region") }
   void update_texture_region(const subresource_data& data, resource dest, uint32_t dest_subresource, const subresource_box* dest_box = nullptr) override { UNEXPECTED("command list update_texture_region") }
+  void begin_render_pass2(uint32_t count, const render_pass_render_target_desc* rts, const render_pass_depth_stencil_desc* ds, render_pass_flags flags) override { UNEXPECTED("command list begin_render_pass2") }
+  void bind_descriptor_tables2(shader_stage stages, pipeline_layout layout, uint32_t first, uint32_t count, const descriptor_table* tables, uint32_t dynamic_offset_count, const uint32_t* dynamic_offsets) override { UNEXPECTED("command list bind_descriptor_tables2") }
 };
 
 struct Queue : command_queue {

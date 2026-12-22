@@ -135,7 +135,7 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
       || staging.desc.texture.height != back_desc.texture.height || staging.desc.texture.format != back_desc.texture.format) {
     ReleaseStaging();
     staging.desc = reshade::api::resource_desc(back_desc.texture.width, back_desc.texture.height, 1, 1, back_desc.texture.format, 1,
-                                               reshade::api::memory_heap::gpu_to_cpu, reshade::api::resource_usage::copy_dest);
+                                               reshade::api::memory_heap::readback, reshade::api::resource_usage::copy_dest);
     if (!device->create_resource(staging.desc, nullptr, reshade::api::resource_usage::copy_dest, &staging.resource)) {
       reshade::log::message(reshade::log::level::error, "zz_capture: no staging texture");
       staging = {};

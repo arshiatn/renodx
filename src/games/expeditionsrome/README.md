@@ -1,5 +1,7 @@
 # RenoDX — Expeditions: Rome (UE4, DX11)
 
+Requires ReShade 6.9.0 or newer with add-on support (older ReShade versions do not load this add-on). Remove RenoDX add-ons made for older ReShade versions from the game folder first: never mix old and new RenoDX add-ons.
+
 The game has no HDR option; RenoDX outputs HDR10/scRGB through a swap chain proxy.
 
 **One add-on** (UE4 merge round, 2026-11-15): the former DLSS add-on (`renodx-expeditionsrome_dlss.addon64`: DLAA /

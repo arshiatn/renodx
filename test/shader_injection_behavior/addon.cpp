@@ -181,15 +181,15 @@ uint32_t GetD3D12RootCost(const reshade::api::pipeline_layout_param& param) {
       }
     case reshade::api::pipeline_layout_param_type::push_descriptors_with_ranges:
       return param.descriptor_table.count != 0u ? 1u : 0u;
-    case reshade::api::pipeline_layout_param_type::descriptor_table_with_static_samplers:
-    case reshade::api::pipeline_layout_param_type::push_descriptors_with_static_samplers: {
-      if (param.descriptor_table_with_static_samplers.count == 0u) return 0u;
-      const auto& first = param.descriptor_table_with_static_samplers.ranges[0];
+    case reshade::api::pipeline_layout_param_type::descriptor_table_with_flags:
+    case reshade::api::pipeline_layout_param_type::push_descriptors_with_ranges_and_flags: {
+      if (param.descriptor_table_with_flags.count == 0u) return 0u;
+      const auto& first = param.descriptor_table_with_flags.ranges[0];
       if (first.static_samplers != nullptr) return 0u;
-      if (param.type == reshade::api::pipeline_layout_param_type::descriptor_table_with_static_samplers) {
+      if (param.type == reshade::api::pipeline_layout_param_type::descriptor_table_with_flags) {
         return first.count != 0u ? 1u : 0u;
       }
-      if (param.descriptor_table_with_static_samplers.count != 1u
+      if (param.descriptor_table_with_flags.count != 1u
           || first.count != 1u
           || first.binding != 0u) {
         return 1u;
@@ -250,13 +250,13 @@ bool OnInitPipelineLayout(
     const auto& param = params[index];
     root_cost += GetD3D12RootCost(param);
 
-    if (param.type == reshade::api::pipeline_layout_param_type::descriptor_table_with_static_samplers
-        || param.type == reshade::api::pipeline_layout_param_type::push_descriptors_with_static_samplers) {
+    if (param.type == reshade::api::pipeline_layout_param_type::descriptor_table_with_flags
+        || param.type == reshade::api::pipeline_layout_param_type::push_descriptors_with_ranges_and_flags) {
       // The app's only sampler is static. ReShade 6.8 (API 20) put descriptor_range_with_flags::flags in front of
       // static_samplers: x64 keeps the pointer's offset (flags fills padding), x86 moves it 4 bytes, so an x86
       // add-on built on the 6.7.3 headers reads flags as the pointer and counts the sampler as a root parameter.
-      for (uint32_t range_index = 0u; range_index < param.descriptor_table_with_static_samplers.count; ++range_index) {
-        const auto& range = param.descriptor_table_with_static_samplers.ranges[range_index];
+      for (uint32_t range_index = 0u; range_index < param.descriptor_table_with_flags.count; ++range_index) {
+        const auto& range = param.descriptor_table_with_flags.ranges[range_index];
         if (range.type != reshade::api::descriptor_type::sampler) continue;
         static_samplers_found = true;
         static_samplers_readable &= range.static_samplers != nullptr;

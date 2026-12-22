@@ -111,7 +111,7 @@ void OnLogResource(reshade::api::device* device, const reshade::api::resource_de
       std::format("[R.U.S.E.] resource 0x{:x}: type {} {} heap {} usage 0x{:x} flags 0x{:x}", resource.handle,
                   static_cast<uint32_t>(desc.type),
                   (desc.type == reshade::api::resource_type::buffer)
-                      ? std::format("{} bytes stride {}", desc.buffer.size, desc.buffer.stride)
+                      ? std::format("{} bytes stride {}", desc.buffer.size, desc.buffer.structured.stride)
                       : std::format("{}x{} levels {} format {} samples {}", desc.texture.width, desc.texture.height,
                                     desc.texture.levels, static_cast<uint32_t>(desc.texture.format), desc.texture.samples),
                   static_cast<uint32_t>(desc.heap), static_cast<uint32_t>(desc.usage), static_cast<uint32_t>(desc.flags))
