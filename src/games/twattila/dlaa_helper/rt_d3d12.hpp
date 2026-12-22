@@ -8863,6 +8863,27 @@ class RtScene12 {
   static constexpr std::array<uint32_t, 4> CLUSTER_TIERS = {MAX_CLUSTERS, MAX_CLUSTERS / 4 * 3, MAX_CLUSTERS / 4, MAX_CLUSTERS / 8};
   static constexpr uint32_t CLUSTER_ROOM = 32768;  // Mega Geometry's room for a frame's clusters at first (~300 MB)
   static constexpr uint32_t CLUSTER_STEP = 8192;   // its runs grow in steps of this
+  // RENODX_TW_TEST_CLUSTER_ROOM=<clusters>[~<more>][:<request>] (GPU harness): each run's compact draws find room for that many
+  // clusters alone, every second request for <more> more, from request <request> on the real room.
+  static uint32_t TestClusterRoom(uint64_t request) {
+    static const std::array<uint32_t, 3> planted = [] {
+      std::array<uint32_t, 3> numbers = {UINT32_MAX, 0u, UINT32_MAX};
+      std::array<wchar_t, 48> value = {};
+      if (GetEnvironmentVariableW(L"RENODX_TW_TEST_CLUSTER_ROOM", value.data(), static_cast<DWORD>(value.size())) != 0) {
+        numbers[0] = static_cast<uint32_t>(_wtoi(value.data()));
+        if (const wchar_t* more = std::wcschr(value.data(), L'~')) {
+          numbers[1] = static_cast<uint32_t>(_wtoi(more + 1));
+        }
+        if (const wchar_t* until = std::wcschr(value.data(), L':')) {
+          numbers[2] = static_cast<uint32_t>(_wtoi(until + 1));
+        }
+      }
+      return numbers;
+    }();
+    if (request >= planted[2]) return UINT32_MAX;
+    return planted[0] + (((request & 1) != 0) ? planted[1] : 0u);
+  }
+
   // The set's opening (PKG-F F3): its first this many requests with clusters since Open, grown in or not (ours: the first
   // trace requests may hold only units, the compact draws come when their sets are sent; the harness's compact stress
   // grew its room for 80,000 clusters at the log's request 4 (own_value_ + 1), after an opening ended by the first
@@ -12554,6 +12575,8 @@ class RtScene12 {
         }
       }
     }
+    const uint32_t planted_room = TestClusterRoom(own_value_ + 1);
+    std::array<uint32_t, 2> swaying_draws = {};  // the placed draws' swaying copies: asked, in
     uint32_t templated_clusters = 0;  // the first two runs'
     uint32_t grass_first = 0;         // the grass's clusters
     uint32_t grass_end = 0;
@@ -12686,10 +12709,13 @@ class RtScene12 {
           }
         }
 #endif
-        const uint64_t run_room = templated_run ? cluster_room_ - built_limit_ : built_limit_;
+        const uint64_t run_room = std::min(templated_run ? cluster_room_ - built_limit_ : built_limit_, planted_room);
         const bool cluster_room = run_clusters + clusters <= run_room;
         clusters_crowded_ = clusters_crowded_ || (run_clusters + clusters) * 4 > run_room * 3;
         (templated_run ? templated_wanted_ : built_wanted_) += clusters;
+        if ((draw.flags & dlaa_bridge::RT_INSTANCED) != 0) {
+          ++swaying_draws[0];
+        }
         if (block_end > TRANSFER_VERTICES || !cluster_room || dynamic_triangles_used + triangles > DYNAMIC_TRIANGLES || (masked && dynamic_uvs_used + (triangles * 3) > dynamic_uvs_)
             || cluster_vertices + (uint64_t{set.vertices} * draw.instances) > TRANSFER_VERTICES) {
           continue;
@@ -12717,6 +12743,9 @@ class RtScene12 {
         }
         compact_keys.push_back(draw.set);
         compact_flags.push_back(draw.flags);
+        if ((draw.flags & dlaa_bridge::RT_INSTANCED) != 0) {
+          ++swaying_draws[1];
+        }
         ++compact_drawn;
         compact_clusters += static_cast<uint32_t>(clusters);
         dynamic_triangles_used += static_cast<uint32_t>(triangles);
@@ -12729,6 +12758,11 @@ class RtScene12 {
       }
       if (templated_run) templated_clusters = compact_clusters;
       if (!templated_run && grass_run) grass_end = compact_clusters;
+    }
+    if (planted_room != UINT32_MAX) {
+      slow_report_ += std::format("{}[TW ray tracing] Test: request {}, room for {} clusters a run: {} asked, {} in; {} of {} swaying draws in.",
+                                  (slow_report_.empty() ? "" : "\n"), own_value_ + 1, planted_room, templated_wanted_ + built_wanted_, compact_clusters,
+                                  swaying_draws[1], swaying_draws[0]);
     }
 #if defined(RENODX_NVAPI_CLUSTERS)
     // The new templates, built from the sets' triangles (their places copied where the build reads them).
