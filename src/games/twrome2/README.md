@@ -229,7 +229,7 @@ Not done:
 
 Build: `cmake --build build32 --config Release --target renodx-twrome2.addon32`.
 
-### Faster Game CPU Code (2026-11-14; installed as "rome2 r3" with Round 3, stamped and installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game)
+### Faster Game CPU Code (2026-11-14; installed as "rome2 r3" with Round 3, installed 07:50 with renodx-tw-dlaa64.exe helper112, not run in game)
 
 New:
 - **Faster Game CPU Code (Experimental, off)**, under the ray-traced options' More Options, as Attila's and Thrones': the soldier draw's rounding, the half floats (sprite soldiers) and the animations' fmod run faster with the same results, each checked against this game's own code (every register, the x87 state; test/tw_engine_code with this game's DLL).
@@ -256,7 +256,7 @@ Test (ATN): a siege at night and a daytime battle with burning buildings, RT sha
 
 Build: `cmake --build build32 --config Release --target renodx-twrome2.addon32`.
 
-### Round 2 (2026-11-13, toward Attila's package; stamped "rome2 r2" and installed 22:59 with helper110, not run in game)
+### Round 2 (2026-11-13, toward Attila's package; "rome2 r2", installed 22:59 with helper110, not run in game)
 
 New:
 - **Water Clarity** and **Water Caustics (Experimental, off)** on the battle water (plane Ultra and High, rivers), as Attila. At 1 / 0: the game's water. RT/PT leaves Caustics off here.

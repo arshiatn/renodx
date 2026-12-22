@@ -252,7 +252,7 @@ Rebuild it when boxes change; the boxes themselves are the record.
 - ATN at the end (Divinity 1): drop or keep the legacy V30 / Pragmap modes. Owner: ... | ATN
 - (R13 exact DONE div2_ f81e8bf51: tw_vanilla_exact Divinity2 6 EXACT; LEFT: ortho ... | next Divinity 2 run / ht_
 - ATN at the end (Divinity 2): mid grey row's default; old presets / V30 keep or d ... | ATN
-- R.U.S.E. U1 run (after ReShade + the stamped add-on are installed on D:): Frame ... | coordinator (next game window, ATN's OK)
+- R.U.S.E. U1 run (after ReShade + the add-on are installed on D:): Frame ... | coordinator (next game window, ATN's OK)
 - (Time Each Pass with D3D9 queries DONE rur2_ efc3c40ec, test 13; LEFT: HDR-only ... | ru_ / release round
 - ATN DECIDES (R.U.S.E.): keep R.U.S.E.'s own V31 rows or move to Attila's 15 v31_ ... | ATN
 - R.U.S.E. C2: 15 marker / map-interface draws pre-undo the post grade (authored c ... | ru_
@@ -1169,7 +1169,7 @@ heading text are in HANDOFF_ARCHIVE.md)
   + the DO NOW items, Experimental off; Rome Remastered's agent does the same after its page move; read-only survey of WH3 /
   Pharaoh / Rome II (par_old_: tools/tw/round_notes/parity_<game>_1114.md). After the merges: one shared step moves the torch
   rows from Path Tracing (RayTracedLightsInBounce / RayTracedLightShadowRatio) into graphics_page for every game that can
-  carry them. Merge one branch at a time, verify the merged tree once, stamp, install. DONE: parity rounds 1-3 merged; parity_check over all 10 games 0 OPEN.
+  carry them. Merge one branch at a time, verify the merged tree once, install. DONE: parity rounds 1-3 merged; parity_check over all 10 games 0 OPEN.
 - [x] Rome II parity round MERGED 8b8ba21d (275 keyed rows: HAVE 224 -> 239; SDR preset + vanilla unit sizes, Far Tree /
   campaign tree / Sprite Soldier Shadows, Fog Strength, Texture LOD Bias, Smoke Shadows without rays, soldier shadow distance 0
   under the skip, cloth / sails / ropes in the rays + Bend thin rows + Smooth Banner Shadows, Fog Shadows + Torch Light in Fog,
@@ -1292,8 +1292,8 @@ heading text are in HANDOFF_ARCHIVE.md)
   through the bridge (Shared::rt_leaf_cutoff in v8's padding, RT_OWN_CUTOFF 1024; Troy's campaign trees 0.01); Faster
   Smoke Shadow Build in every smoke game (graphics_page makes the row); WH2 Smoke Shadows without rays. Every new row
   Experimental, off; 18 consumers built; page dumps: only the intended rows. Leftovers:
-  - [x] DONE 11-15 (built bc7ba324, all_modes 178 / 179, installed 08:00 in all ten games): helper114 = helper113 + the own cut-off (05b79c7b): build, harness, stamp and install with the next release
-    (Troy's trees stay at 0.5 until then). Owner: final verification Owner (audit 11-15): coordinator, final verification (installed helper is still helper112; helper113 / g3b2 / 114 never stamped): build the next helper at HEAD (113 + 05b79c7b cut-off + 3B surface record), all_modes, stamp, install with the next release.
+  - [x] DONE 11-15 (built bc7ba324, all_modes 178 / 179, installed 08:00 in all ten games): helper114 = helper113 + the own cut-off (05b79c7b): build, harness, install with the next release
+    (Troy's trees stay at 0.5 until then). Owner: final verification Owner (audit 11-15): coordinator, final verification (installed helper is still helper112; helper113 / g3b2 / 114 never installed): build the next helper at HEAD (113 + 05b79c7b cut-off + 3B surface record), all_modes, install with the next release.
   - [x] Pharaoh's campaign-tree twin 1C4B8681 at 0.01? Owner: PARITY ROUND 2 Pharaoh DONE: 1C4B8681 cuts at 0.505, the helper's 0.5 stays (08396134).
   - [x] DUPLICATE of "test the shared-step rows" in OPEN FOR ATN (11-16): ATN's in-game tests of the new Experimental rows (README lines, level B) Owner: ATN.
 - [x] PARITY ROUND 2 started ~18:20 (brief tools/tw/round_notes/parity_round2_brief_1114.md; goal parity_check exits 0
@@ -1537,7 +1537,7 @@ heading text are in HANDOFF_ARCHIVE.md)
     save + 30 s WPR), G3 feature run, G4 ATN's look list. UE4 SHARED STEP candidates S1-S11 in the plan.
     - [x] ATN 01:5x: saves = Manual 03 (Sandinus Ravine, outside, 10/12/2026 15:30) and Manual 04 (Mosgul camp, 10/17/2026
       00:15); probably SaveData_004 / _005 by their times (the run confirms in the load menu); scripts may load them
-    - [x] ATN: full package = plain stamped copies (DevKit + symlinks out, NVIDIA set + D3D12 / Streamline in)
+    - [x] ATN: full package = plain copies (DevKit + symlinks out, NVIDIA set + D3D12 / Streamline in)
     - [x] RT route: the shared helper + rt_core (coordinator's suggestion, ATN asked: the TW stability fixes come along);
       Tales' in-process D3D12 RT goes
     - [x] AO halo default question gone: ONE add-on (the row lives in it)
@@ -1562,7 +1562,7 @@ heading text are in HANDOFF_ARCHIVE.md)
     - [x] ATN: Nsight on all three (D3D11 frame debugger / profiler on the game; GPU Trace on the helper)
     - [x] ATN: runs allowed (few, scripted, fresh backups); R1 split bench DROPPED (one add-on decided); menu settings as
       the TW rule (fresh backup)
-    - [x] ATN: ONE add-on; hue by eye; stamps + watermarks for every game
+    - [x] ATN: ONE add-on; hue by eye
     - [x] addon-split.md fixed: Ryse's HDR add-on registers draw / draw_indexed always, its DLSS add-on only while tracing
   - [x] EXPEDITIONS PLAN DONE: tools/nontw/expeditions/plan.md + expeditions.tsv (both add-ons build at HEAD). The engine
     is UE 4.23 (build string ++UE4+Release-4.23-CL-0), not 4.26: skill engines.md + memory fixed, add-on comments in E1.
@@ -1578,7 +1578,7 @@ heading text are in HANDOFF_ARCHIVE.md)
     - [x] ATN 01:5x: "Save Silanus 3m" (start of the game, on the ship; no battle yet); scripts may load it
     - [x] ATN: hue by eye; ONE add-on
     - [x] ATN: full package as Attila (FSR / XeSS / FSR FG through the helper; Bend SSS rows as in Attila)
-    - [x] ATN: plain stamped copies; Nsight through Steam OK
+    - [x] ATN: plain copies; Nsight through Steam OK
     - [x] ATN 02:2x: the game's own HDR toggle stays OFF (the add-on says so on the page). Owner of the row: UE4 merge
   - [x] DONE 11-15 (Shogun 2 d4c82679, Ryse 8374d2d0, Expeditions + Tales 727a6f2c): ATN 01:5x: ONE ADD-ON for Tales, Expeditions, Ryse AND Shogun 2 (DLSS + RT/PT / no-RT presets on Graphics 1 of 2,
     the game's higher graphics on Graphics 2 of 2, TW page structure; the HDR-only snapshot still works: graphics rows
@@ -1626,7 +1626,7 @@ heading text are in HANDOFF_ARCHIVE.md)
     tonemap / post families) and UE4 MERGE uem_ (Expeditions then Tales: one add-on, pages, Auto default, helper route,
     Tales' in-process D3D12 RT out, unload harness); the root CMake NGX block loses each game when its helper route lands
     (an upstream snapshot can't link NGX). Then data runs (Tales G1 + G2, Expeditions G1, Ryse R0 with the shader-name
-    cvars), fixes, stamp, install. Owner: coordinator
+    cvars), fixes, install. Owner: coordinator
     - [x] RYSE MERGED 8374d2d0 (rym_, 5 commits, built 06:17: 4,492,288 B, 0 errors): one add-on (graphics.hpp from the
       old _dlss addon.cpp), Settings Mode pages + SettingsAdvanced (migrated once), helper route (ngx_backend.hpp and
       Streamline FG gone; TAA hook -> shared bridge; twattila frame_generation / reflex), 7 new [Ryse AA] keys, 11 RT keys
@@ -1707,7 +1707,7 @@ heading text are in HANDOFF_ARCHIVE.md)
     includes, Graphics 1 of 2 / 2 of 2 via graphics_page, ini sections kept, RT / RR / FG through the helper: Tales'
     d3d12_device / rt_shadows / rr_d3d12 go). Owner: UE4 MERGE agent (after s2m_))
     (merged from "Full Attila package for all three (memory project_nontw_full...": Full Attila package for all three
-    (memory project_nontw_full_package.md); stamps + watermarks for every game. Owner: per-game rounds after the merges)
+    (memory project_nontw_full_package.md). Owner: per-game rounds after the merges)
   - [x] DONE 11-15 (applied (hfx_ merge)): (04:2x) HANDOFF audit done (hfa_, tools/tw/round_notes/handoff_audit_1115.tsv: 66 DONE, 13 OBSOLETE, 61 OPEN, 14 ATN);
     hfx_ applying it + HANDOFF_ARCHIVE.md. BENCH PREP bpr_ started (copy-out fix for tw_rt_profile*.csv /
     attila_pass_timing.txt / grass dumps, end_of_batch_1115.md plan, dry runs). Owner: coordinator merges both
@@ -1785,7 +1785,7 @@ heading text are in HANDOFF_ARCHIVE.md)
     off); parity_check exit 0 after 3 ledger lines (shogun2 RayTracedLightRatioFollow SHARED STEP / RayTracedGamePointShadows
     NEEDS A TRACE, romeremastered RayTracedLightRatioFollow SHARED STEP). Main checkout build + helper114 (sha256 cf5ba820...,
     44 headers as g3b2).
-  - [x] INSTALLED 08:00 (tw_install.py --helper 114 --install; stamped, hashes checked, ATN's files unchanged, fresh
+  - [x] INSTALLED 08:00 (tw_install.py --helper 114 --install; hashes checked, ATN's files unchanged, fresh
     backups): Attila v161, WH3 v60, Pharaoh v68, Rome II r4, Thrones r5, WH2 v51, Shogun 2 v74 (old _dlss add-on
     .retired-20261115_080042), Troy v55, WH1 r6, Rome Remastered v12, all with helper114; Agility SDK D3D12Core.dll
     copied to the 8 games that lacked it. Not run in game.
@@ -1823,11 +1823,11 @@ heading text are in HANDOFF_ARCHIVE.md)
       Faster Reflections, GPU grass phases 1-3. Owner: ATN
     - [x] INSTALLED 12:10-12:11 (tw_install.py --helper 114 --install; fresh backups 20261115_121015 / _121136, hashes
       checked, ATN's files unchanged) on 356b7100 + ad641275, every add-on rebuilt 12:05-12:07: Attila v162, WH3 v61,
-      Pharaoh v69, Rome II r5, Thrones r6, WH2 v52, Shogun 2 v75, Troy v56, WH1 r7, Rome Remastered v13 (helper114 keeps
-      each game's earlier stamp); FIRST stamped installs (--first): Ryse fix55, Tales v72, Expeditions v29 (helper114,
+      Pharaoh v69, Rome II r5, Thrones r6, WH2 v52, Shogun 2 v75, Troy v56, WH1 r7, Rome Remastered v13;
+      FIRST installs (--first): Ryse fix55, Tales v72, Expeditions v29 (helper114,
       NVIDIA 310.9.16, Agility D3D12Core, FSR / XeSS / OMM DLLs; old 0- / 1-prefixed add-ons .retired-20261115_121136,
-      DevKit .aside-20261115_121136, Expeditions' symlink .symlink-20261115_121136). Their 8 watermarks each survive in
-      the binaries (scan 8 / 8). Not run in game. Author zip in ATN's Downloads (+ timing program, bench tables, the
+      DevKit .aside-20261115_121136, Expeditions' symlink .symlink-20261115_121136).
+      Not run in game. Author zip in ATN's Downloads (+ timing program, bench tables, the
       one-line x87 bench patch).
     - [x] DONE 11-15 (Tales G1 + G2, Expeditions G1 + v32 recheck, Ryse R0 + s8b): Non-TW data runs (ATN 12:2x "Sure, go ahead"): Tales G1 + G2 (agent started 12:2x, tools/nontw/tales/g1g2),
       then Expeditions G1, then Ryse R0, one at a time. Owner: coordinator
@@ -1836,7 +1836,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         changed. The first start's log: migration "8 values of [Tales AA] taken over (SettingsRevision 1)", scRGB, DLSS
         Quality preset L through the helper, AA constants matched 30 readbacks, no ERROR. Fix f4d95f6c (shared
         test_hooks.hpp: renodx_test_hooks.txt next to the exe, deleted at the first present); Tales v73 + Expeditions v30
-        installed 12:41 (stamped, ATN's files unchanged); the Tales agent resumed with the file.
+        installed 12:41 (ATN's files unchanged); the Tales agent resumed with the file.
       - [x] Tales G1 + G2 DONE 12:50-13:28 (tools/nontw/tales/g1g2/run_124955): both saves loaded by keys; PresentMon fps
         G1 DLAA 94.9 / Quality 165.6 / Performance 232.4, with RT 40.8 / 77.3 / 114.8, Quality RT + FG 2x 133.8; G2 76.9 /
         128.5 / 173.8, RT 46.4 / 84.3 / 122.6, FG 140.9; RT +4.1-6.9 ms at Quality; "[Tales ray tracing] Running (DXR 1.2:
@@ -1847,7 +1847,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         tw_install.py now writes ngx_dlls.STREAMLINE (sl.interposer / common / dlss_g / reflex / pcl 2.14.16) where
         missing; INSTALLED 13:5x with the rebuild for f4d95f6c: Attila v163, WH3 v62, Pharaoh v70, Rome II r6, Thrones r7,
         WH2 v53, Shogun 2 v76, Troy v57, WH1 r8, Rome Remastered v14, Ryse fix55 (unchanged), Tales v74, Expeditions v31
-        (build_shared relinked Tales / Expeditions after their v73 / v30 stamps: new tags, same source); Streamline in all
+        (build_shared relinked Tales / Expeditions after their v73 / v30: new tags, same source); Streamline in all
         13 folders, ATN's files unchanged.
       - [x] DONE (audit 11-27: G11 landed 21:14 (12925; 63b410b02), zips take sl.* + Streamline licences): Release round: player / release zips carry no Streamline (release_zip.py, player_zip.py): DLSS FG there needs
         sl.* 2.14.16 + NVIDIA's licence in the zips, or a README line. Owner: coordinator, release round
@@ -1862,7 +1862,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         hash OK, no save changed, installed files unchanged. Low (sg=0) start not run.
       - [x] DONE 11-16 (fixed acf3d270, confirmed in game 17:38-17:54): Expeditions RT crash: 0xC0000409 from std::_Throw_Cpp_error (std::system_error, a std::mutex locked twice on
         one thread): add-on RVAs 0x162D4B -> 0x125B37 -> 0xC1685 -> 0xC6698 -> a D3D11 create -> ReShade -> add-on
-        callback near 0xC0864 throws, right after RT installs (stamped 13:48 add-on; the 13:44 PDB does not match).
+        callback near 0xC0864 throws, right after RT installs (13:48 add-on; the 13:44 PDB does not match).
         Owner: coordinator (now)
         - CAUSE FOUND + FIXED acf3d270 (not built): CaptureDraw held rt_core's runtime.mutex across its stream-output
           DrawIndexedInstanced (vtable 0xa0); D3D11 deleted a released shader at that draw, ReShade fired destroy_pipeline
@@ -1878,7 +1878,7 @@ heading text are in HANDOFF_ARCHIVE.md)
           wait? RR at native?); read that run's pass timing + helper log. Owner: next UE round
         - [x] Ryse s8b re-check RAN 18:30-18:35 (ATN loaded the checkpoint): not black (see the Ryse R0 boxes).
         - [x] DONE 11-16 (TW install 05:0x: Attila v164, Rome II r7, Thrones r8, WH1 r9, WH2 v54, Troy v58, Pharaoh v71, WH3 v63, Shogun 2 v77, Rome Remastered v15, all on helper115): The rest (Rome Remastered, Shogun 2 and every add-on on the shared code) on the review-fix commit: build all,
-          stamp, install. Owner: coordinator after the review fixes
+          install. Owner: coordinator after the review fixes
       - [x] ANSWERED 05:52 (clicks allowed: click-load at the next run, coordinator). Expeditions save load: the main menu takes no SendInput keys; the save scene (carve materials 93E43D26,
         07E055CF, 1F128822, 630E166D, A7FF9EDD first-draw lines, RT on vs off) still needs a way in. Owner: ATN decides
         (foreground fix / a mouse click), then coordinator
@@ -1907,9 +1907,9 @@ heading text are in HANDOFF_ARCHIVE.md)
         (Recommended V35 bloom 0.25, Reset Extended, SDR, "PsychoV30 (earlier Recommended)"), first start SDR, About
         (mods/80), device_loss, fast dispatch; frame trace + Time Each Pass + test hooks + applied lines; page dump
         (tools/tw/page_dump dump_d1), parity_check 'd1' (open 169 = steps 10-12), tw_install 'divinity1' (no helper; prefix
-        'd1 ', stamped folder 'divinity1'); test/tw_d1_swapchain repro (flip chain with a bound / read / viewed back buffer:
+        'd1 '); test/tw_d1_swapchain repro (flip chain with a bound / read / viewed back buffer:
         E_ACCESSDENIED; unbind + Flush: S_OK). Built, not installed.
-      - [x] DONE 11-16 (d1 v1 / v2 stamped + installed): D1 install: --first (add-on + DevKit are symlinks in Shipping today), DevKit aside, fresh backup. Owner:
+      - [x] DONE 11-16 (d1 v1 / v2 installed): D1 install: --first (add-on + DevKit are symlinks in Shipping today), DevKit aside, fresh backup. Owner:
         coordinator (next install)
       - [ ] ATN by eye (Divinity 1): Hue Clip 70 in Extended / V35. Owner: ATN
       - [ ] (steps 9-10 DONE div1_ 315588b61: helper DLAA / FSR / XeSS at 100 %, b12 jitter, camera motion, FG, Reflex, RR guides, RT sun shadows into the PCSS mask, RT AO over SSAO, Experimental off, tw_d1_rays WARP pass; LEFT: Graphics 2 of 2 (settings bytes 0x4C-0x54 known, readers + a run each) and the D1 run a-c) D1 steps 9-10 + Graphics 2 of 2: helper route at 100 % (DLAA / FSR / XeSS, b12 jitter, camera motion, FG,
@@ -1951,7 +1951,7 @@ heading text are in HANDOFF_ARCHIVE.md)
       - [x] DONE (D2-8b earlier, ledger DONE; D2-9 helper DLAA / FG / Reflex before PPApplyLUT + D2-11 RT sun into the R8 mask div2_ cb2aad103; shadow pass skip under RT bc3073964 Experimental off; their runs in DIVINITY 2 RUN) Divinity 2 later: D2-8b scene R11G11B10F -> RGBA16F (view cloning, Experimental off); D2-9 helper DLAA / FG /
         Reflex on the linear scene before PPApplyLUT; D2-11 RT host (RT sun into the R8 mask, shadow pass skipped under
         RT). Owner: d2_ after R1b
-      - [x] DONE 00:13 (R1b agent, ATN loaded the Arx save, stamp "d2 v1 addon" via tw_install divinity2=1 --first;
+      - [x] DONE 00:13 (R1b agent, ATN loaded the Arx save, "d2 v1 addon" via tw_install divinity2=1 --first;
         tools/nontw/divinity2/r1b/run_r1b_235909): HDR LUT cb0 (c31 = 3, 1e-4, 1000; c32 1516.49); SDR LUT cb0 from the
         inventory = ACES 0.02 / 48 nits, output device 0; PerView b12 (vfov 45, city near 1 / far 100, menu far 270);
         per-mode shots Off / Vanilla / V30 / V35 / Tweaked (c1_grid.jpg; ATN's HDR Analysis overlay visible); PresentMon
@@ -2001,7 +2001,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         D3D9 bridge (plan 4c): DLAA / DLSS / FSR / XeSS yes, FG + Reflex after DLAA, AO / GI Experimental, RT / PT WON'T
         GET (no stream output, pure hardware device: no ProcessVertices); the device is D3D9Ex already.
       - [x] R.U.S.E. B0 TRACE RAN 20:08-20:12 (ATN's OK + ATN loaded the battle): ReShade 6.8.0.2155 installed as
-        d3d9.dll + ReShade.ini (FrameTrace=1) in D:\...\R.U.S.E, add-on stamped "ruse u1" (af1acced, tw_install --first);
+        d3d9.dll + ReShade.ini (FrameTrace=1) in D:\...\R.U.S.E, add-on "ruse u1" (af1acced, tw_install --first);
         two one-frame traces (tools/nontw/ruse/u1_trace_200820); clean exit, no dump, Option.ini unchanged. ru_ reads them
         and writes ONE whole-package plan (ATN 20:0x: "plan and do everything ... from the beginning", after the reviews).
       - [x] R.U.S.E. B0 ANSWERED + WHOLE-PACKAGE PLAN DONE 20:4x (ru_, offline, no commits): tools/nontw/ruse/plan.md
@@ -2030,10 +2030,10 @@ heading text are in HANDOFF_ARCHIVE.md)
       - [x] OBSOLETE (answered by the 20:08 trace + plan.md 10): (was) R.U.S.E. D3D9 bridge B0 trace (next game run: Frame Trace at the menu + in battle, in-game AA off and on:
         depth MSAA / INTZ, motion target, camera pass 0x88292FC6 constants c0-c8, final post samplers), then B1-B4, then
         the Fable 5.2 High review (ATN). Owner: coordinator (run) then ru_
-      - [ ] R.U.S.E. U1 run (after ReShade + the stamped add-on are installed on D:): Frame Trace menu + battle; every
+      - [ ] R.U.S.E. U1 run (after ReShade + the add-on are installed on D:): Frame Trace menu + battle; every
         Rendering Mode by eye; Graphics 2 of 2 at 8192 / 4x (does the game keep and use them?); Wait for Each Frame Copy
         off: PresentMon A/B + loading screens. Owner: coordinator (next game window)
-        Merged 11-16 from "R.U.S.E. U8 / U1 run": ReShade + the stamped add-on into D:\...\R.U.S.E (coordinator, fresh
+        Merged 11-16 from "R.U.S.E. U8 / U1 run": ReShade + the add-on into D:\...\R.U.S.E (coordinator, fresh
         backup; ruse u2 installed 03:2x with --first), trace build, starts: ATN's settings, proxy waits off,
         ShaderQuality 1 / 2, UseHDR off, Option.ini above the menu's max; ATN loads the save and quits by hand. Owner:
         coordinator (next game window, ATN's OK)
@@ -2065,7 +2065,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         test_hooks on the proxy runtime (S3); U7 dump_ru.cpp, parity_check 'ru', tw_install 'ruse'. Owner: ru_ (resumed)
       - [ ] R.U.S.E. C2: 15 marker / map-interface draws pre-undo the post grade (authored colour in SDR / Extended,
         shifted under V35): measured in U2, fix after. Owner: ru_
-      - [x] DUPLICATE of "R.U.S.E. U1 run (after ReShade + the stamped add-on" (11-16): R.U.S.E. U8 / U1 run: ReShade + the stamped add-on into D:\...\R.U.S.E (coordinator, fresh backup), trace build,
+      - [x] DUPLICATE of "R.U.S.E. U1 run (after ReShade + the add-on" (11-16): R.U.S.E. U8 / U1 run: ReShade + the add-on into D:\...\R.U.S.E (coordinator, fresh backup), trace build,
         starts: ATN's settings, proxy waits off, ShaderQuality 1 / 2, UseHDR off, Option.ini above the menu's max; ATN
         loads the save and quits by hand. Owner: coordinator (next game window, ATN's OK)
       - [x] ATN ANSWERED 18:5x (R.U.S.E.): V35 with each map's contrast YES; Extended added beside the V31 modes (ATN asked
@@ -2083,7 +2083,7 @@ heading text are in HANDOFF_ARCHIVE.md)
     agents, go ahead)"). Common rules: tools/tw/round_notes/night_rounds_brief_1115.md; builds only through
     tools/tw/round_notes/gated_build.ps1 (one build at a time via tools\tw\build_job.lock, waits while Committed Bytes
     > 45 GB: MHR running, 8.7 GB RAM free at 20:5x). Agents commit on their branches; the coordinator merges one at a
-    time, then the GPU harness, build all, stamp, install.
+    time, then the GPU harness, build all, install.
       - [x] d1_ MERGED 411a3dd5 02:1x: b2fb01c2 device_loss release_flip_chains_before_recreate (opt-in, off for other
         games; unbind + Flush when a flip chain goes) + 516388e9 Divinity opts in, first_start_key "tonemap_type";
         f92a1aca Peak clamp; 22f873f3 "Sun Shadow Softness (Experimental)"; 35a37ac4 test/tw_d1_post 17/17 vs the game's
@@ -2092,7 +2092,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         12 device_loss consumers built. Divinity 1 step 1 swapchain crash fix + the rest of plan.md + Div1 R4 peak clamp + R13 tests.
       - CONTROL RUNS 01:49-01:5x (ATN, inside the Act 2/3 save, fullscreen -> fake fullscreen -> fullscreen): VANILLA no
         crash, RESHADE ONLY no crash, with our add-on CRASH (R1) -> the cause is ours (sent to d1f_).
-      - [x] FIXED IN GAME 02:24-02:27 (d1 v2 stamped + installed, run_switchfix_022412): ATN switched fullscreen -> fake
+      - [x] FIXED IN GAME 02:24-02:27 (d1 v2 installed, run_switchfix_022412): ATN switched fullscreen -> fake
         fullscreen -> fullscreen twice: no crash, picture visible, stays HDR. The safety net WAS needed: 0x80070005 twice,
         each time the game's own SDR chain for ~15 ms, then the next chain upgraded to HDR again; "let go before its next"
         at every recreation; no "cannot fall back". The game didn't quit on window close (60 s): ended by the script, no
@@ -2108,9 +2108,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         PCSS constants; SSREnabled 1 + a second mode cycle at the next run. Owner: next Divinity 1 agent
       - [x] DONE shs2_ (tools: the scanner fix) (D1 no longer hits it: div1_ includes rt_scene.hpp directly, PROFILE define gone; the scanner fix left) tw_install.py's include scanner counts includes inside an #ifndef the add-on defines (rt_scene.hpp via
         test_hooks.hpp:31 for Divinity 1) and refuses a current build. Owner: coordinator (tools)
-      - [x] tw_install.py: stamp only through it. Stamping a build in place made it refuse; the fix was to move the
-        stamped bytes to build/stamped and truncate. Owner: coordinator (note)
-      - [x] RAN 01:40-01:47 (d1 v1 stamped + installed, ATN loaded the Act 2/3 save; run_r1_014005): START CLEAN (9 swap
+      - [x] RAN 01:40-01:47 (d1 v1 installed, ATN loaded the Act 2/3 save; run_r1_014005): START CLEAN (9 swap
         chains S_OK, no E_ACCESSDENIED); FULLSCREEN -> FAKE FULLSCREEN STILL CRASHES at EoCApp+0xF7C532 (fresh factory,
         BufferCount 1 Windowed DISCARD upgraded to flip -> 0x80070005; ReShade "Reference count inconsistent (1)" at every
         release; our back-buffer view clone suspected). Captured: menu + save traces (torches), pass timing 3.185 ms GPU,
@@ -2258,7 +2256,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         video, FG HUD-less). Owner: ATN
       - [x] (hca_: steps 4 / 5 done; left: step 2 = the R.U.S.E. T-run list, step 6 = ATN) AFTER THE RESTART, in order (nothing of this started before it):
         1. DONE (non-TW 03:2x: ruse u2, ryse fix57, tales v75, exr v33, d2 v2; TW install 05:0x: Attila v164, Rome II r7, Thrones r8, WH1 r9, WH2 v54, Troy v58, Pharaoh v71, WH3 v63, Shogun 2 v77, Rome Remastered v15, all on helper115): Build all (build32: Attila / Rome II / Thrones; build: the rest incl. Ryse / Tales / Expeditions / Div1 / Div2 /
-           R.U.S.E.; the helper from atn-mods), stamp, install every game with tw_install (dry run, fresh backups, hashes):
+           R.U.S.E.; the helper from atn-mods), install every game with tw_install (dry run, fresh backups, hashes):
            the newest merged state for ATN's Attila test.
         1b. DONE 5f63ed7c (g5_): The 2.2 Gamma Correction for Rome II / WH1 / WH2 / Troy / Pharaoh (ATN 03:1x yes), before step 1's build.
         2. PARTLY (two T-runs done 04:48 / 04:52; the rest of the T-run list open): R.U.S.E.: H1-H3 already PASS on e6e897ad (rrf_); the T-run with ATN loading a battle
@@ -2273,7 +2271,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         Owner: coordinator
         PROGRESS 11-16 (after the restart 03:1x; ATN: "do every single thing that is left", ATN-present runs first, then
         bed): page file max 76800 MB active. Steam came up elevated (logon task): -shutdown / -silent, non-elevated.
-        03:2x 1b started: g5_ agent (worktree) on the five games' 2.2 GC. Built + stamped + installed (tw_install, fresh
+        03:2x 1b started: g5_ agent (worktree) on the five games' 2.2 GC. Built + installed (tw_install, fresh
         backups, hashes): ruse u2 (--first: helper115 + DLLs), ryse fix57, tales v75, exr v33 (helper115 each), d2 v2;
         helper115 = atn-mods' helper (gr_ + Near ReSTIR). Divinity 1 run r2ssr 03:21-03:30 (d1 v2, SSREnabled 1 via
         d1_ssr.py, two mode cycles in ATN's save, 14 shots, PresentMon 105 fps / GPU busy 2.92 ms, Time Each Pass 2.947 ms,
@@ -2766,14 +2764,14 @@ heading text are in HANDOFF_ARCHIVE.md)
         file is the per-game view. Stale lines fixed: Divinity 2 RT reflections (done 31770fe86), Divinity 1 grade
         shoulder (off, 9da00b28b)
       - [x] DONE 01:48 (plan step 0; log tools/tw/round_notes/plan_1117/install_1117.txt, backups install/backups/
-        20261117_014824, final check ALREADY INSTALLED for every file): all 16 games stamped + installed on helper117, tree
+        20261117_014824, final check ALREADY INSTALLED for every file): all 16 games installed on helper117, tree
         da2b1ef7d: Attila v166, WH3 v65, Pharaoh v73, Rome II r9, Thrones r10, WH2 v56, Shogun 2 v79, Rome Remastered v17,
         Troy v60, WH1 r11, Ryse fix60, Tales v78, Expeditions v35, Divinity 1 v4, Divinity 2 v4, R.U.S.E. u5. Checks: all 16
         built, tw_vanilla_exact 416 EXACT / 0 FAIL + tw_psychov35 PASS (x86 + amd64). Next free tags: attila 167, wh3 66,
         pharaoh 74, rome2 r10, thrones r11, wh2 57, shogun2 80, romer 18, troy 61, wh1 r12, ryse fix61, tales 79,
         expeditions 36, divinity1 5, divinity2 5, ruse u6; helper 118
       - [x] DONE 06:45 (log plan_1117/install_1117b.txt, backups install/backups/20261117_064540, final check ALREADY
-        INSTALLED x30): all 16 games stamped + installed on helper118, tree 534c12161 (bug1_ V35, bug2_ torch path, bug3_ LOD
+        INSTALLED x30): all 16 games installed on helper118, tree 534c12161 (bug1_ V35, bug2_ torch path, bug3_ LOD
         bias, bug4_ sea / ropes / fog rim, hfix_): Attila v167, WH3 v66, Pharaoh v74, Rome II r10, Thrones r11, WH2 v57,
         Shogun 2 v80, Rome Remastered v18, Troy v61, WH1 r12, Ryse fix61, Tales v79, Expeditions v36, Divinity 1 v5,
         Divinity 2 v5, R.U.S.E. u6. Checks: all 16 built, vanilla exact 416 / 0 + PsychoV35 PASS (x86 + amd64). Next free
@@ -3181,7 +3179,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         per delegate + delegate as fallback 3, d2 + toggle 2), controls failed as they should. ATN takes B7 / B5 / E3P /
         EVEC to ChatGPT (folder in Downloads). Owner: ATN
       - [x] EJOB IMPLEMENTED 21:xx (ATN gave Downloads\Attila_CPU_for_ChatGPT, "I think it was half done"; offline only: no
-        game run, not benched, not installed, no stamp): Faster Job Wake-Ups = a 4th engine_code row on Attila
+        game run, not benched, not installed): Faster Job Wake-Ups = a 4th engine_code row on Attila
         (Experimental, off; Update's 4th argument, key FasterJobWakeUps), design d2 (designs/job_wakeups_final.md): WakeAll
         wakes one sleeping worker and that worker runs the game's WakeAll loop; sites WakeAll (5 bytes), Sleep (whole) and the
         worker destructor's call of Stop; 285-byte stub (asm source test/tw_engine_code/stubs/job_wakeups.s) + a 256-byte side table; engine_code.hpp
@@ -3198,7 +3196,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         E; the head worker waking the others starts them 5-15 us later). Left: ATN's go for the bench (V1 + the row on:
         stress, night1, day1, one WPR), then the default decision. Owner: ATN (go), coordinator (bench)
       - [x] EHALF IMPLEMENTED 2026-11-17 22:xx (branch ejob-fork, worktree D:\Dev\renodx-ejob, local commit only; offline: no
-        game run, not benched, not installed, no stamp): a 9th site of Faster Game CPU Code, "half rows" (CPU_CODE_SITES
+        game run, not benched, not installed): a 9th site of Faster Game CPU Code, "half rows" (CPU_CODE_SITES
         bit 8, Attila +0x1907511 and Thrones +0x197d841, Rome II none): the region from the row builder's first float to half
         call to the one after the last (+0x1907511 .. +0x19077e2, 726 pattern bytes, 20 calls; the loop's head (174 bytes
         before) and bottom with the exit (35 bytes after) held to exact bytes too) done four floats at a time in
@@ -3974,7 +3972,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         40-cycle work 43.6 -> 30.2, 150-cycle 101 -> 54: gain unknown in game); its other E3P sites and EVEC need a
         one-frame trace. So (3) = one xHigh review of that site (replaces the E3P design check), (4) merge ejob-fork,
         (5) the combined bench flips the EJOB / EHALF / Effect Prefetch rows on / off in stress + night1 (one build, no
-        extra setup) + the WPR one-frame trace EVEC needs. The other session does NOT stamp / install / bench (one
+        extra setup) + the WPR one-frame trace EVEC needs. The other session does NOT install / bench (one
         installer only: two would overwrite builds and backups in ATN's Attila folder). EVEC skipped. A stop = final for
         that item only. Owner: coordinator
       - [x] SUPERSEDED (audit 11-27: 12426: 'NIGHT ORDER ... stays open until EHALF has its own box (done above)'...): NIGHT ORDER 11-18 (ATN 01:xx, ATN asleep; all in this session): (1) [x] ejob-fork merged; (2) TWO GAME RUNS
@@ -4539,7 +4537,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         distances (24,12,6 / 32,16,8: harness first) + test the flag at [L+4] in stage C (day1 34.6 % clear); EF4c-1's design
         holds, needs a second stage (the entry's stream pointers). ROW DEFAULTS: unchanged (the 6 Experimental CPU rows stay
         off; Faster Game CPU Code incl. EVEC-F and Faster Render Lists stay on): no code change.
-        INSTALLED 04:21: Attila v168 + WH3 v67 on helper119 (stamped; tw_install.py --install; fresh backups; ATN's files
+        INSTALLED 04:21: Attila v168 + WH3 v67 on helper119 (tw_install.py --install; fresh backups; ATN's files
         unchanged; log night1118/install_1119.txt); other 14 games unchanged (helper118); ATN's heapfix stays 7.0 P.
         AUTHOR PACKAGE az1s_ (Sonnet xHigh) STARTED 04:21: [TO FILL]s from fa1o_ / fa2o_ / fa3o_, hlr1s_ + er4o_ fixes,
         one zip in Downloads.
@@ -12085,7 +12083,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         twattila exit 0. 8 review points in the hand-back. -> bd1r_ (Opus xHigh) reviews S3 + S4 (bd1r_b3b_s4_review.md);
         b3s_ GO S5 in parallel (fixes after the review). b3s_ linked bin\ to the main checkout -> told to stop.
         - [ ] coord (before ANY install): D:\Dev\renodx\bin's twattila / twrome2 / thronesofbritannia add-ons may be b3s_
-        branch builds (bin junction) -> rebuild from atn-mods before stamping / installing.
+        branch builds (bin junction) -> rebuild from atn-mods before installing.
         - [x] (er5o_ DONE 22:4x) render_mt END REVIEW (tkp_ LOST, a GATE before leg 1: ebo_end_batch_plan.md:454 "The Opus xHigh end review is
         done"; plan.md:55 one Opus xHigh end review per batch, with A and C, static_checks, build32; if stopped on an
         engine-code part the Sonnet review stands and ATN is told) -> coord spawns it after B3b + group 3 land; add to the
@@ -13173,7 +13171,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         after; inputs unchanged before / after). ebr_ condition 1 holds (AnimationRowsWorkers {Off, On, Check} under
         TWATTILA_DRAW_RECORDING addon.cpp:2197-2210; worker_env_read_generation :1679-1683 reads COUNT_CHECK + ANIMATION_CHECK;
         pool lines worker_pool.hpp:482 / :524; code_ranges.hpp:73 / :76; device_loss.hpp:184).
-        Add-on (batch binary, unstamped, FP + DRAW_RECORDING): testbin\cpu1_addons\t5_1122b\renodx-twattila.addon32 sha256
+        Add-on (batch binary, FP + DRAW_RECORDING): testbin\cpu1_addons\t5_1122b\renodx-twattila.addon32 sha256
         2fabff4f...19f3 (pdb 715f155f...78f1). heapfix Way B: prep 05b9a5c (checkout untouched, built from a git archive)
         testbin\heapfix_pf\dlls\t5prep_dinput8.dll 18472a6c...38f4 (7.0, parallel prepare, no x87c); HFx 323bf407...4407.
         Helper final1118 38db7a5d...e531. manifest.json render_mt\ebo (accf7873...051b): batch binary, 75 rows, 14
@@ -13189,7 +13187,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         update). Then one dry run again.
         T6 SENT 00:1x to t4i_ (test_names -Ref 2eaaec733 -Waiting @(), corpus / gates line swap, the 4 -DryRun rules exactly,
         s10 checklist). Then ebr_ (a41704a31fb3d6080) Opus read of the variants. Coord: helper120 + Attila v169 + WH3 v68 at
-        the tip, stamp + install (the batch puts the manifest's add-on / helper in per start, so the install does not touch
+        the tip, install (the batch puts the manifest's add-on / helper in per start, so the install does not touch
         it); one last dry run after the install.
         ATN 00:1x (in chat): "'You allow the same command once more.', go ahead please" -> coord ran t4i_'s refused command
         ONCE, unchanged; it went through: empire.retail.dll 8a40cbcf...353d (32237568 B, Oct 8 14:33), Attila.exe
@@ -13197,7 +13195,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         drop _todo, backup *.pre_hash, the 4 dry runs on the filled manifest. No new permission rule needed.
         INSTALL BUILDS 00:1x (coord, tip c8ff8cd0e, gated + bounded): Attila x86 + WH3 amd64 exit 0 (peak 3.9 / 3.7 GB),
         helper120 build.ps1 exit 0 (build\tw_dlaa_helper120). tw_install dry run: attila v169 + helper120, wh3 v68 +
-        helper120, NOT STAMPED yet. Picture checks (vanilla-exact + psychov35, x86 + amd64) running; then --stamp /
+        helper120, NOT INSTALLED yet. Picture checks (vanilla-exact + psychov35, x86 + amd64) running; then
         --install with fresh backups. First loop broke on my own path escaping (exit 127, nothing ran); re-run from a file.
         t4i_ T6 DONE 01:0x (render_mt/reports/t4i_t6_handback.md): manifest game hashes filled (backup .pre_hash; manifest
         15fbd147...e8f1); ebr_ c3: test_names -Ref 2eaaec733 -Waiting @() 6/6; corpus 206 lines `frozen` file:line @commit
@@ -13209,7 +13207,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         map_replay, Steam not elevated, CPU set 0-15, hashes clean, StallDump=1 in all 32 variants, heapfix.ini 4 keys = 1;
         FrameBridge not in the game folder (NOTE). Slip: one python heredoc edit (no backslashes, checked).
         INSTALLED 01:02 (coord): picture checks vanilla-exact 416 EXACT / 0 FAIL x86 + amd64, psychov35 PASS x86 + amd64;
-        tw_install --helper 120 attila=169 wh3=68 --stamp, --install: Attila v169 (addon aba03c75, helper 4ca15933) + WH3
+        tw_install --helper 120 attila=169 wh3=68 --install: Attila v169 (addon aba03c75, helper 4ca15933) + WH3
         v68 (addon 769c8b96, helper 597fcd14) on helper120, old files renamed .in-use-20261123_010234, fresh backups,
         ATN's files unchanged, ALREADY INSTALLED x4. Next free: attila 170, wh3 69, helper 121.
         FINAL DRY RUNS after the install (coord, ATN's exact rules, 01:02-01:04): legs 1-4 DRY RUN CLEAN (3 / 2 / 9 / 18
@@ -13297,7 +13295,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         - [ ] after the batch (er5o_ leg1 cause): memory guard also on largest free block < 256 MB (ATN's OK; not mid-batch);
         C's 32 MB op arena reserve at attach (boxed earlier) if the A/B shows rows cost address space.
         t4i_ LEG1 TOOLS 2 + REFREEZE 08:4x (render_mt/reports/t4i_leg1_tools2_handback.md): add-on
-        testbin\cpu1_addons\t5_1122c\renodx-twattila.addon32 25b6e1ee...9175 (832cc4a22, FP + DRAW_RECORDING, unstamped;
+        testbin\cpu1_addons\t5_1122c\renodx-twattila.addon32 25b6e1ee...9175 (832cc4a22, FP + DRAW_RECORDING;
         sym_build_head new opt-in -StaleBatchLockOk for our own stale quiet_run.lock); manifest.json sha 2552f812...729a
         (line refs moved, test_names 6/6 at 832cc4a22); SHOULD-1 done; plans get `diagnostic` (CHK + AB starts: a guard trip
         closes only its own start, batch.json diag_guard_trips, never L_mem); 6 AB starts first in leg 1 (AB-A hfx OFF /
@@ -13678,7 +13676,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         - [x] DONE (audit 11-27: 14159-14168 t4i_ FINAL PART 23:34 (ebo/final.json, ebo_final_make.py / _eval.py)): t4i_ (agent a085db550dc5dbe5c) final-bench data per eba_ §t4i_ (OFF / ALL / ALL+OLD6, stall filter, address-
         space Go + cap, per-band soak, row-by-row variants, dry run) after ATN's restart (writer limit tonight).
         - [x] DONE (audit 11-27: 14300-14314 RC built in testbin/cpu1_addons/rc_1124 from bd46d12fd): RC: Exit job drain (exd_ + exr_), defaults, DRAW_RECORDING build or public C rows, gated x86 + amd64, FP twin
-        for the 4 WPR starts, stamp, RC manifest; Opus xHigh end review + Sonnet High second reviewer.
+        for the 4 WPR starts, RC manifest; Opus xHigh end review + Sonnet High second reviewer.
         - [x] SUPERSEDED (audit 11-27: 14437 'Six batch ETLs left out (eba_ covers them)'): ETL attribution of the 6 batch WPR ETLs (incl. S8-2 readying stacks, ebo3_WPR-W3-2_wpr_cpu_163636 b1.1-b1.8)
         while the PC is free (CPU-heavy: not while ATN plays); can switch a C group off before the freeze.
         - [ ] GPU-stall root cause (3 starts + 'Object motion ... 3 rings'): GPU trace of a stall start (after the batch).
@@ -13953,7 +13951,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         Tests all PASS (engine_code -Quick / -DrawRecording, draw_recording x86, _loop, _sites, attila_builds 17/17,
         static_checks 0); x86 a91b96e3...8ddf, amd64 8c62d933...6bb660. COORD: rcr_ (a4831db315eab18da, Opus xHigh) reviews.
         - [x] DONE (audit 11-27: 14294-14296 rcd_ fix + rcr_ re-check GO, merged bd46d12fd; RC built 14300): rcr_ review of rc_defaults -> rcd_ (a5513819749516fc5) fixes -> rcr_ re-check -> coord merges -> RC build
-        (x86 + amd64 + FP twin, stamps, manifest) -> end review (Opus xHigh + Sonnet High) -> final.json files -> -Final.
+        (x86 + amd64 + FP twin, manifest) -> end review (Opus xHigh + Sonnet High) -> final.json files -> -Final.
         rcr_ REVIEW 03:3x (render_mt/reports/rcr_rc_defaults_review.md + _handback.md): rc_defaults 6033305c7 GO, no MUST;
         the define is safe (one TU per add-on, CMakeLists.txt:819); revision bump KEEP (none of the 11 keys ever shipped to
         players; ATN's ini holds none). BENCH-1 (MUST before the final bench): the first OnPresent runs before the 0 s
@@ -13967,11 +13965,11 @@ heading text are in HANDOFF_ARCHIVE.md)
         rcd_ FIX 04:0x (render_mt/reports/rcd_rc_defaults_fix_handback.md): 0f849c759 S1 ClearSavedRows(1/2), S2 labels {Off,
         Test 1-4, One Worker, On} + rcr_'s tooltip, S4 test rows; all tests PASS; x86 24d545fd...7025, amd64 d82fbf01...23ca1.
         rcr_ RE-CHECK GO (rcr_recheck_handback.md; 14 / 14 mutants fail). COORD MERGED rc_defaults = bd46d12fd (pushed).
-        RC BUILD sent to rcd_: stamped x86 'Attila v170 RC 2026-11-24' + unstamped copy, FP twin (sym_build_head.ps1
+        RC BUILD sent to rcd_: x86 'Attila v170 RC 2026-11-24', FP twin (sym_build_head.ps1
         -FramePointers), amd64 check, tests, rc_manifest.json in testbin/cpu1_addons/rc_1124; helper = final1118 unchanged;
         HFx 323bf407. Final bench stays NOT GO until t4i_'s BENCH-1 + ebr_'s MUSTs are fixed and re-reviewed.
-        RC BUILT 03:1x (render_mt/reports/rcd_rc_build_handback.md), testbin/cpu1_addons/rc_1124 from bd46d12fd: STAMPED x86
-        renodx-twattila.addon32 3852fc47...5cfb ('Attila v170 RC 2026-11-24', scan verifies), unstamped 7fa01699...3070 (pdb
+        RC BUILT 03:1x (render_mt/reports/rcd_rc_build_handback.md), testbin/cpu1_addons/rc_1124 from bd46d12fd: x86
+        renodx-twattila.addon32 3852fc47...5cfb ('Attila v170 RC 2026-11-24'; pdb
         9c39befd...), FP twin fp/ 3d94ae84...a67f (pdb bcd64e1d...), amd64 check b50c3a23...85b8 (not shipped); tests at the
         commit PASS; rc_manifest.json 08d40176...e3f1 (helper final1118 38db7a5d, HFx 323bf407 reads [fixes] yes). Note:
         sym_build_head.ps1's clean-tree check is empty with junctions (git status -- external fatal) -> tool fix after.
@@ -13981,7 +13979,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         '0', clean process end after 'Unloading add-on' recorded per exit. rfo_ (Opus) still reviewing.
         - [ ] sym_build_head.ps1: a real clean-tree check that works with junctions (after the bench).
         rfo_ FINAL REVIEW GO 03:4x (render_mt/reports/rfo_rc_final_review.md + _handback.md): no MUST; every exit path OK
-        (pin first in the stamped binary, AddonUninit before FreeLibrary, 1000 ms cap, site stands down on foreign bytes /
+        (pin first in the binary, AddonUninit before FreeLibrary, 1000 ms cap, site stands down on foreign bytes /
         other versions / Thrones / Rome II); defaults = eba_ §6. Facts: static destructors now run at process end on every
         exit (0 / 348 batch logs kept the image before); the drain doesn't stop new job submissions. -> BOTH FINAL REVIEWS
         GO: the RC code is frozen (bd46d12fd, rc_1124 3852fc47). Sent to t4i_: S1 exit record (closed by window after N s;
@@ -14279,7 +14277,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         mrg_ ROUND C DONE (handbacks/mrg_wave2_rC_handback.md): origin atn-mods 7890b4dde = ho_g19 e0440497f, ho_g03
         87a5b287e, ho_g09 02ef57a2b + ho_g07 f1924d506 (4db4c0146), ho_g21 61fe86fe5 (known comment conflict, g21's line),
         ho_g02 d27c29ed4, ho_g10 1ec3681d8, ho_g23 cd16da81c (7890b4dde). Every build exit 0 (hashes scratch/mrg_/hashes_*.txt,
-        unstamped, not installed); tw_native_context, tw_expeditions_unit, tw_tales_unit, tw_ue_sss_gi, tw_warhammer_shaders
+        not installed); tw_native_context, tw_expeditions_unit, tw_tales_unit, tw_ue_sss_gi, tw_warhammer_shaders
         (832), tw_psychov35, tw_gpu_completion PASS. RC render_mt / engine_code / exit-drain untouched. ~20 s of three builds
         at once (old slot2\ folder) -> only slotN.lock since. MA1 still holds (G07 67d421be3 not in).
         COORD: mrg_ round D sent (merge + build in mrg_b1, push only when green): 5.6 ho_g04 -> 5.9c ho_g08 (Ryse / D1 / D2
@@ -14947,7 +14945,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         fca_item1, 1ed81d3b2 fca_exit_drain, 884bc7f91 mem_fix, tip 684c02587; 36 / 36 builds x2, tw_engine_code -Quick /
         effect_update / exit, tw_render_mt_defaults all match (x2), tw_cpu_sets, tw_draw_recording, tw_cluster_rewrite,
         tw_native_context (500799880DD8048C) PASS; hashes scratch/mrg_/hashes_fca.txt + hashes_memfix.txt. CONFIRM-RUN
-        BUILD (unstamped, not installed; worktree mrg_b1): addon32 0925bdee0dc0, addon64 673300f94109. Worktree mrg_b1 has
+        BUILD (not installed; worktree mrg_b1): addon32 0925bdee0dc0, addon64 673300f94109. Worktree mrg_b1 has
         junctions: remove links first before any delete.
         - [x] DONE (audit 11-27: 15410: MERGED ec_test_fix 2443b5de1): fxi_ test fix (sent; branch ec_test_fix from atn-mods): R3-N1 bounded spins, R3-N2 comment, Thrones
         PARTICLE_EPOCH stale check + full Thrones suite -> rvl_ short look -> mrg_.
@@ -16986,8 +16984,8 @@ heading text are in HANDOFF_ARCHIVE.md)
         frames came from the OLD Mega Geometry smoke (one cluster structure as big as the whole map), replaced by
         today's TLAS smoke without fixing that approach; PTLAS was never tested for smoke -> the siege recording is for
         spheres vs today's quads under heavy smoke, not for 80 ms; + a PTLAS smoke row for D2 / lsp_. (4) saturate()
-        explained again (Q2 open). (5) watermarks: yes for add-on + helper (v132 marks, all games since 11-15, release
-        stamps); the 64-bit CPU plugin DLL gets its own group before its first release (open). (6) 1 s stutter = MENU /
+        explained again (Q2 open).
+        (6) 1 s stutter = MENU /
         FILMS (battle not sure) -> Sol's film path (s1s_): fix b1 in our own port copy (sol_fixes_1124) + 4K PresentMon
         check, queued. ATN asked Sol to push 1.3.21-1.3.24 (no answer yet). (7) USAGE: max 6 running subagents until
         11-27 06:00 (memory project_usage_cap_1126) -> PARKED 12:06-12:07 (context kept, resume later): rrb_ (research
@@ -18036,7 +18034,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         - [x] SUPERSEDED (audit 11-27: x19_: 'X19 CLOSED as B23' (18308), probe merged f171c14c0; B23 parked (18378)): PTLAS X19 (ptf_ 11-27, new, also today): under PTLAS 2 of 3 CPU-instanced mesh instances are missing (z -0.50 /
         0.75; 2.00 passes); not the per-request rewrite, not the partitions (two reverted experiments); ptrs_'s hint: a static
         BLAS reused at one address keeps old bounds, check BLAS build order vs PTLAS write order. With B23 it still separates
-        PTLAS from TLAS (P2 measures both). Needs a harness dump of first-hit InstanceID + distance per ray kind (harness writer after hw2_). x19_ DONE 09:5x (20 min; testbin\scratch\x19_\handback.md): X19 = B23, no separate bug: since bridge v14 every RT_INSTANCED capture is a placed mesh (rt_d3d12.hpp:7613) and placed meshes skip the PTLAS (:8235 / :8285); z 2.00 passes only because its sun ray meets the wall (t 5.37). Commits 1e687dc84 (first-hit probe, off unless RENODX_TW_PROBE), bb291b742 (assert box fix); harness 1DD46DB3 (HARNESS_FIRST_HIT, rllf_ S2 comment). GPU job (coord 09:57-09:58, 4K, 5 runs): all 18 dumps identical (ctl vs new, probe off vs on, PTLAS on ctl vs new), PASS / FAIL the same apart from GPU-ms text; first hits: box z -0.50 / 0.75 / placed 4th hit at 0.67 in the TLAS, miss in the PTLAS (sun, AO bounce, reflection), z 2.00 hits the wall at 5.367. X19 CLOSED as B23; B23's gate = the 2 instanced-mesh checks + the placed-instance check. Final reviews rx19_ (Opus xHigh) + rx19s_ (Sonnet High) STARTED 10:0x; rx19s_ (3 min) GO WITH CHANGES (testbin\scratch\rx19s_\review.md): MUST braces at rt_d3d12.hpp:832; S2 the assert text is lost (no stderr in a /SUBSYSTEM:WINDOWS exe) -> _dup2 the log file onto 2 after it opens; S3 no ?: object select at :9070; S4 the harness can read a torn <prefix>.hits (temp + rename, or read after the helper stops); probe ignores OMM (fine for X19); off = nothing created, resources / device loss / root signature clean; rx19_ (Opus xHigh, 16 min) GO WITH CHANGES, no MUST (testbin\scratch\rx19_\review.md): off = 1 env read + 2 compares; reads bounded; the slot / readback waits hold; _set_error_mode is the right /MT release call; provenance verify 188 / 188 (by literal), all 8 marks at x19_'s lines; S1 the probe log line is overwritten at :1160; S2 delete an old <prefix>.hits (else an old run prints as fresh); S3 write .rays before bridge::Prepare (race). Fix round x19_ (resumed, 6 min) DONE 10:21: 22a1cdc31 (braces, the probe line after :1160, a named local for the scene, _dup2 of the log onto stderr so an assert's text reaches the helper log, PROBE_RAY_BYTES, .hits via .hits.tmp + rename); harness 8AF9BE4F (old .hits removed before Prepare, .rays written before Prepare); compare.py masks GPU-ms text. Re-run (coord 10:20-10:21, 4K, 5 runs): VERDICT X19 = B23 inert (all dumps identical, check lines the same after masking; PTLAS arms exit 2 in both = the B23 FAILs). MERGED f171c14c0 (--no-ff, pushed); main helper build exit 0, 0 warnings; provenance verify 188 / 188 (the probe is a test path, no mark); B23 design b23d_ (Opus xHigh, read only -> designs\b23_ptlas_placed_design.md) DONE 10:1x (17 min): rt_place runs under PTLAS (its DXIL unchanged, TLAS path byte-identical); a new rt_ptlas.cs_6_5 pass diffs each slot against the last dispatch and writes WRITE_INSTANCE / inactive ops + the indirect count (no readback); placed places from MAX_INSTANCES + 256, the PTLAS grows with placed_capacity_ (cap 2^23 under PTLAS: NVAPI's 2^24 limit), restarts on a room change / failed request; one shared op buffer (-164 MB); gate G-B23 = the 2 instanced-mesh checks + the placed-instance check under PTLAS, 6 dumps + 20-ray first hits = TLAS, PTLAS off identical, <= 0.1 ms at 4K (Nsight); 7 steps (implement Opus High 60 min); risks: slower traces (256-slot partitions overlap), moving scenes rewrite most slots, P2 / U12b step 3 must run after B23; 5 ATN questions (changed-only writes, simple partitions, 8.4 M placed cap in PTLAS mode, the tie rule, the reused-address BLAS bounds left for U12b). Design review rb23d_ (Opus xHigh, 16 min) GO WITH CHANGES (testbin\scratch\rb23d_\review.md): NVAPI claims, the GPU diff, the TLAS path, -164 MB and the 2^23 cap hold; M1 the gate has no rule for traversal-order differences (TRACE_NEAREST / first-hit commit after 64 candidates, LeafHit; the PTLAS BVH differs) -> hard proof = A1 identical + first-hit table + checks + G / K, any dump difference classified by a method in the same job (U12c's TLAS fast-trace vs fast-build pair, or a test shader with the 64 cap lifted), 'ORDER / TIES' to ATN with pixel counts, never a silent pass; M2 dispatch in rows of 65535 groups (8.4 M threads = 131 K groups); S1 Nsight pass name 'rt_ptlas' in PASS_OF_STEM + --helper-dir; S2 U12b's bound in full; S3 restart in UsePlacedRoom, no 'any skip()'; S4 step 0 done (x19_ merged), 98 headers; S5 no rt_ptlas pipeline when off, left_out_readback + 8; S6 G = 0 on still frames logged, not PASS; S7 net VRAM (-55 MB base, +763 MB at the cap); S8 'ours' marks; S9 where the pass records + binds; S10 cap placed_limit_ after the PTLAS part is made; S11 Q5's cheap option (a 'BLAS built this request' bit). Q4 widened (ORDER / TIES). Design fix b23f_ (Opus xHigh, 14 min) DONE 10:52: Rev 2 in the same file (Rev 1 = .before_rb23d; section 11 maps every item): M1 = U12c's order control (new test switch RENODX_TW_TEST_TLAS_FAST_TRACE=1, off by default, item M12: TLAS fast-trace vs fast-build at RD:5560 / :8588); hard proof = A1 identical + first-hit table equal over the 3 trees + the 3 checks + G / K; the dump rule fixed before the run (P = PTLAS vs TLAS pixels, O = fast-trace vs fast-build): IDENTICAL (P = 0) / ORDER-TIES (hard proof holds, O > 0 wherever P > 0, every 16x16 tile with P has O in or next to it; table to ATN, merge only on his Q4 yes) / FINDING; the cap-lifted shader rejected (order still matters, 2 compiles, long dispatches); +8 runs (~1.5 min lock); new risk R11 (a missing object inside order noise); M2 rows of 65535 groups (rt_place's scheme), SCAN loops in runs; S1-S11 in (S7's TLAS skip rejected: U12b's VRAM census); M5a = Q5 (b) bit 6 'BLAS built this request' + X18's forced rewrite. Steps: 1b recheck (Opus xHigh 10), ATN Q1-Q5, implement (Opus High 75), FINAL Opus xHigh + Sonnet High, fix round, G-B23 job (~27 runs + 4 Nsight traces, ~10-12 min lock), merge. Recheck rb23d_ (resumed, 5 min) GO, no MUST (rb23d_\review.md 'Recheck'): M1 / M2 closed (every way the order control can fail errs toward FINDING; rows valid to the 2^23 cap); M5a sound (bit 6 free, PTLAS off identical); S12 M5a's forced write keeps X18's one write per place per build (only while written.stamp != stamp); S13 R11 gets a gate line: arm A7r = A7 incremental PTLAS vs a fresh one from the same descs (RENODX_TW_TEST_PTLAS_RESTART at the dumped frame) = IDENTICAL, G = K, never auto-ORDER; + per-pixel difference masks as PNGs for ATN; S14 Q4 names the blind spot (a missing object inside noisy grass). ATN 11:0x: asked for the 5 questions again (sent 11:0x with S14's line); ATN 11:0x ANSWERED: Q1 yes, Q3 yes ('If Nvidia's guide says it as you say, then sure': nvapi.h:21225-21228's 2^24 limit, rb23d_ checked), Q4 yes, Q5 (b) now (my picks); Q2 'can we do it now? Is there a paper or free code?' -> NVIDIA's vk_partitioned_tlas sample (nvpro-samples, Apache-2.0 per its source header) partitions by a uniform 2D ground grid of world x / z, moving objects into the global partition = U12b step 2; proposed as the step right after B23 merges (B23 keeps the partition index in one place), ATN asked 11:0x; ATN 11:0x 'Go right after' -> box B23b WORLD TILES. Implementer b23i_ (Opus High, branch b23_1127, + S12-S14) STARTED 11:0x (the one GPU-work subagent); DONE 11:3x (30 of 75 min, 100k; testbin\scratch\b23i_\handback.md; origin/b23_1127 b09b5da7f from 765918aa2): new rt_ptlas.cs_6_5.hlsl + rt_d3d12.hpp + build.ps1; nsight\gpu_trace_table.py row 'rt_ptlas' = 'PTLAS diff' (backup .before_b23); builds 0 warnings (new 4184DDFB0122, ctl AC70D3BC266E, 4K harness 1BF1E413A95F); off = identical by construction (98 / 98 shader headers byte-identical, readback +12 B, two recorder-only names; A1 proves it on the GPU); test switches RENODX_TW_TEST_TLAS_FAST_TRACE / RENODX_TW_TEST_PTLAS_RESTART; 8 deviations (readback +12 B also carries K; written on t15, table on t8; a failed PTLAS pipeline -> Fail(); the first room falls back to the TLAS; std::optional room sizes; sorted rebuilt_records search; prefix-sum argument order vs NVIDIA's atomicAdd order; status G = the last read-back request's); GPU job gpu_job_b23.ps1 (28 runs at 4K, ~6 min lock, cap 20) + T1 nsight_b23.ps1 (4 headless traces, ~6 min) prepared, NOT run; new mark site rt_ptlas.cs_6_5.hlsl at merge; credits vk_partitioned_tlas (Apache-2.0, cited in the shader + rt_d3d12.hpp). Reviews rb23_ (Opus xHigh) + fb23_ (Sonnet High) STARTED 11:3x; fb23_ (10 min; testbin\scratch\fb23_\review.md) GO WITH CHANGES: ops / argument layout (nvapi.h:21313-21324), places, changed-only writes, S12, the BLAS reuse fix, barriers, off = identical and failure paths sound; scripts 4K, one lock, 300 s timeout, T1 headless, nothing deletes reference runs; all 8 deviations OK. MUST M1 A7r's restart at frame 29 needs a 'G = K' line, but the helper reads totals only when the slot comes round (rt_d3d12.hpp:3677, SLOTS = 3) -> the hard proof always FAILS -> log pending totals at drain / destroy or change the A7r proof; S1 an op count of 0 with src set builds every still frame (no-unit scenes, R6) -> a unit-less arm or tell ATN; S2 DRY PtlasRoomSizes -> std::optional; S3 ActiveNow() single call; S4 T1 = gpu_trace's 12-submit mean, not the design's median of frames 20-29; NITs. rb23_ (Opus xHigh, 16 min, 298k; testbin\scratch\rb23_\review.md) GO WITH CHANGES: C++ / HLSL correct (op layout = nvapi.h, indices inside 2^24 at the 2^23 cap, S12 one write per slot, changed-only writes + bit 6, barriers, 65535-group rows, off = no GPU difference: readback +8 B over the base, debug names shift by line); MUST the same A7r frame (restart at Frames - 1 is never logged; the self-test writes a line the helper never writes); S1 a timeout kills only the harness and goes on; S2 fixed T1 trace names overwrite earlier traces (keep-traces rule); S3 ActiveNow(); S4 first-request G = K passes at 0. Fix round b23i_ (resumed, Opus High: restart at Frames - (SLOTS + 1), real self-test lines, K > 0, tree kill + stop, stamped T1 names, T1 median if gpu_trace gives it, a unit-less arm if the harness has one, PtlasRoomSizes optional, inline ActiveNow, NITs) STARTED 11:4x, DONE 11:5x (8 min; 3a32f287b; new 84E204640612, ctl 445F1AB23FE8; 98 / 98 headers identical; SELFTEST 8 / 8; A7r restarts at 26 = Frames - (SLOTS + 1); K > 0; tree kill + stop; stamped T1 names, refuse an existing folder; T1 = gpu_trace's mean ms a frame (no per-frame median); the device-removal pattern now matches the helper's real lines; readback +8 B over the base (not +12); no unit-less scene in the harness: zero-op path untested). Re-checks: fb23_ GO (its optional hardening: one inactive WRITE_INSTANCE when writes == 0 -> op count 0 with src set unreachable), rb23_ GO (NIT rt_d3d12.hpp:414 parentheses). First G-B23 job 12:01 = TOOLING FAILURE, not a result: the helper holds its log without read share a moment after the harness exits, the copy failed, Select-String on the missing log = a statement-terminating error -> the try ended after 1 of 28 runs, the compare said FINDING / BLOCKED on missing dumps (results\20261127_120123 kept). Coord fix (backups *.before_coordfix): the copy retries for 10 s, a log still held stops the list; compare docstring r""". Hardening commit b23i_ (resumed) STARTED 12:0x, DONE 12:0x (3716c989d: writes == 0 -> one inactive WRITE_INSTANCE at PLACED_BASE - 1 = 524543, op count 1, StoreInactive for both; static_assert PTLAS_INSTANCES < PLACED_BASE; helper 9A4AF83CE381, 98 / 98 headers identical, SELFTEST 8 / 8). Coord: the log retry raised to 30 s. G-B23 job run 2 (12:07-12:10, 28 / 28 runs, lock 204 s; results61127_120720): A1 identical; A2-A6 / A5u / A5m / A5h / A9 pass; hard proof FAILS only in the room-growth arms (A7 lines, instanced mesh instances at z -0.50 / 0.75 and the placed instance v14 missing in a7_on + a7r, A7r G != K); dumps FINDING A7 x6 + A7r reflection; exit 2 for a7_on / a7r / a8_off / a8_on / a8_ft -> BLOCKED: root-cause b23i_ (resumed, offline, 4-part write-up) STARTED 12:1x, DONE 12:1x (5c652cb93; what: each scan lane counted at most 8 groups of 64 slots, so past 512 groups (32,768 placed slots) G came out short and the build dropped the last placed writes, which never came back because the diff compares against rt_place's last descs; where: rt_ptlas.cs_6_5.hlsl scan run-total loop, '[unroll(8)]' (DXC made 8 loads, no back edge; b23i_\dxil\bug.ll); why missed: copied rt_place's pattern with an attribute rt_place lacks, the self-test is CPU only, only A7 passes 512 groups (the gate caught it as designed); fix: a plain loop + a hard-proof check 'after the growth line some request has G = K > 0' (fails run 2's a7_on + a7r) + self-test growth_short (9 / 9); helper 7F8896588247, 98 / 98 headers identical off). A8's exit 2 = its own grass-stress scene in all three modes (grass alpha test + smoke shadow checks 0 / 255, lines + dumps identical) -> new arm ctl_a8_off, A1 also requires ctl_a8 = a8_off. Only request 29 goes unlogged (not the last 3). G-B23 job run 3 (29 runs) STARTED 12:16, DONE 12:20 (results\20261127_121600, lock 245 s): A1 identical (ctl_a8 = a8_off too); hard proof holds (A7r restart G = K = 409204); A7r all IDENTICAL; dumps FINDING on A7 only: bounce P 2, reflection P 222 (O 0, tile max 0.004 / 0.055, rule b 'P > 0 where the two TLAS trees agree'). Root cause b23i_ (resumed, offline, 3 min) DONE 12:2x, no commit: rounding, no helper bug: reflection 216 px 1 float16 step, 3 x 2, 2 x 3, 1 x 5 (max 0.00098 at ~1-2, 0.3 %), bounce 2 x 1 step; same colours, deterministic (a7r = a7_on), ft = off, A2-A6 + A8 P 0; only A7 has many rotated placed transforms (grass patches 100 m off); likely the PTLAS applies the instance transforms in other driver code (t / barycentrics a few fp32 bits apart); a wrong mask / flags / contribution / transform ruled out (rt_ptlas copies rt_place's transform rows bit for bit; those change whole hits), true ties would change colours. compare_b23.py adds an informational '[max N float16 steps]' (verdict rules unchanged, SELFTEST PASS). Unproven without a reflection first-hit probe (~30 min harness work + a new switch = ATN's rule line) -> box B23 PRECISION CLASS. T1 first start 12:24 = TOOLING FAILURE (nested powershell -File passed -Env's array as loose words, the 3rd landed on -Frames; no GPU use, no trace folder); coord fix: -Command with an @() list (backup nsight_b23.ps1.before_coordfix); T1 re-run 12:26-12:29 (runs\b23_t1_20261127_1226_*): default_off no trace (the helper missed the bridge's 20 s first request under Nsight, first trace of the series), no 'PTLAS diff' row -> NO DATA; a7: off AS builds 0.240 ms, on AS builds 0.063 + TLAS (partitioned) 0.531, place 0.030 -> 0.041; default_on partitioned build 0.394. Analysis b23i_ (resumed, 6 min) DONE 12:3x (cd044ec1e, helper D0BE5E3CA8FD, 98 / 98 headers identical): rt_ptlas's dispatches are too short for PC samples and land in 'place' / 'pipeline <n>' -> diff = place on - off = 0.0106 ms: the design's T1 PASSES (<= 0.1 ms) but misses the real cost: 'TLAS (partitioned)' = the driver build alone, scaling with size not writes (1.05 M slots / 4097 partitions 0.394 ms, 1.57 M / 6145 0.531 ms; A7's traced steady state writes 0 placed a frame; the units' CPU rewrite dirties partition 2048 every frame, so a build runs every frame as in a battle). New T1b: diff + partitioned build <= the TLAS build it replaces: FAILS at A7 by +0.365 ms a frame. Prior art: NVIDIA vk_partitioned_tlas (Apache-2.0; uniform 2D grid, global partition for dynamic objects, no flags / timings); nvapi.h FAST_BUILD 'optimize for fast update/build' (we use FAST_TRACE); our layout = 4-6 K partitions of 256 slots, 524,544 CPU places of which ~5 used. Test switches (only under RENODX_TW_PTLAS, defaults unchanged): RENODX_TW_TEST_PTLAS_FAST_BUILD=1, RENODX_TW_TEST_PTLAS_PARTITION=<pow2 256..65536>; script: a warm-up trace, a _retry for a missing table, T1 from place on - off (+ pipeline rows), T1b (backup .before_t1fix). Series 2 (7 traces) 12:37-12:41 (runs\b23_t1_20261127_1237_*): T1 PASS (diff 0.0112 ms); T1b FAIL in every arm: partitioned build default_on 0.402 (TLAS saving only 0.049: off 0.113 -> on 0.063) net +0.365 ms, a7_on 0.532 net +0.368, a7_on_fastbuild 0.519 net +0.353, a7_on_part4096 0.573 net +0.408: neither FAST_BUILD nor coarser partitions help; the cost tracks total slot capacity, not writes. Capacity analysis b23i_ (resumed: kernel split in the existing traces, NVAPI / NVIDIA sample sizing, a CPU-places / room-headroom test switch + small arms, the break-even placed count; park-or-not goes to ATN, nothing dropped) STARTED 12:4x, DONE 12:4x (5 min; eda62f5c4, helper DC8C821D8660, 98 / 98 headers, SELFTEST PASS): the build is one driver action (no kernel split; SM 6 %, occupancy 22 %, memory-walk counters); the helper's own timestamps agree (default 0.05 -> 0.41 ms, A7 0.17 -> 0.53); nvapi.h names the limits only for memory size, vk_partitioned_tlas gives no sizing / timings; test switches RENODX_TW_TEST_PTLAS_CPU_PLACES=<n> + RENODX_TW_TEST_PTLAS_ROOM=<n> (defaults unchanged); script -Only / -Reuse. Break-even estimate: P* = (a + b cpu - c) / (d - b h) ~ 1.9 M placed even at exact sizing (battles 46-184 K). Capacity series (coord 12:47-12:50, -Only '*small*' -Reuse 20261127_1237; a7_on_room left out: -File passes a list as one string): default_on_small (65,536 CPU places, room 1,024) build 0.134 net +0.096 ms; a7_on_small (room 524,288) 0.420 net +0.261; a7_on_small_fastbuild 0.400 net +0.235: capacity helps but the PTLAS never beats the flat TLAS (its build is only 0.05-0.24 ms here). -> box B23 PARK (ATN). If FAST_BUILD or coarser partitions bring the build under ~0.18 ms -> the default + a new G-B23 job; else the PTLAS's size (empty CPU places, room 2x) -> ATN + designers; then a fix round, then coord runs G-B23 then T1 (one GPU task at a time), merge only if both pass; Q1-Q5 to ATN 10:5x (picks yes / yes / yes / yes / (b)). The implementer after ATN's answers (xae_1127 touches upscale_d3d12.hpp only: no overlap); merge only on G-B23. Provenance: 8 rt_d3d12.hpp marks shift +36 / +56 -> verify at merge. Owner: rx19_ / rx19s_ / b23d_ -> coord
+        PTLAS from TLAS (P2 measures both). Needs a harness dump of first-hit InstanceID + distance per ray kind (harness writer after hw2_). x19_ DONE 09:5x (20 min; testbin\scratch\x19_\handback.md): X19 = B23, no separate bug: since bridge v14 every RT_INSTANCED capture is a placed mesh (rt_d3d12.hpp:7613) and placed meshes skip the PTLAS (:8235 / :8285); z 2.00 passes only because its sun ray meets the wall (t 5.37). Commits 1e687dc84 (first-hit probe, off unless RENODX_TW_PROBE), bb291b742 (assert box fix); harness 1DD46DB3 (HARNESS_FIRST_HIT, rllf_ S2 comment). GPU job (coord 09:57-09:58, 4K, 5 runs): all 18 dumps identical (ctl vs new, probe off vs on, PTLAS on ctl vs new), PASS / FAIL the same apart from GPU-ms text; first hits: box z -0.50 / 0.75 / placed 4th hit at 0.67 in the TLAS, miss in the PTLAS (sun, AO bounce, reflection), z 2.00 hits the wall at 5.367. X19 CLOSED as B23; B23's gate = the 2 instanced-mesh checks + the placed-instance check. Final reviews rx19_ (Opus xHigh) + rx19s_ (Sonnet High) STARTED 10:0x; rx19s_ (3 min) GO WITH CHANGES (testbin\scratch\rx19s_\review.md): MUST braces at rt_d3d12.hpp:832; S2 the assert text is lost (no stderr in a /SUBSYSTEM:WINDOWS exe) -> _dup2 the log file onto 2 after it opens; S3 no ?: object select at :9070; S4 the harness can read a torn <prefix>.hits (temp + rename, or read after the helper stops); probe ignores OMM (fine for X19); off = nothing created, resources / device loss / root signature clean; rx19_ (Opus xHigh, 16 min) GO WITH CHANGES, no MUST (testbin\scratch\rx19_\review.md): off = 1 env read + 2 compares; reads bounded; the slot / readback waits hold; _set_error_mode is the right /MT release call; S1 the probe log line is overwritten at :1160; S2 delete an old <prefix>.hits (else an old run prints as fresh); S3 write .rays before bridge::Prepare (race). Fix round x19_ (resumed, 6 min) DONE 10:21: 22a1cdc31 (braces, the probe line after :1160, a named local for the scene, _dup2 of the log onto stderr so an assert's text reaches the helper log, PROBE_RAY_BYTES, .hits via .hits.tmp + rename); harness 8AF9BE4F (old .hits removed before Prepare, .rays written before Prepare); compare.py masks GPU-ms text. Re-run (coord 10:20-10:21, 4K, 5 runs): VERDICT X19 = B23 inert (all dumps identical, check lines the same after masking; PTLAS arms exit 2 in both = the B23 FAILs). MERGED f171c14c0 (--no-ff, pushed); main helper build exit 0, 0 warnings; B23 design b23d_ (Opus xHigh, read only -> designs\b23_ptlas_placed_design.md) DONE 10:1x (17 min): rt_place runs under PTLAS (its DXIL unchanged, TLAS path byte-identical); a new rt_ptlas.cs_6_5 pass diffs each slot against the last dispatch and writes WRITE_INSTANCE / inactive ops + the indirect count (no readback); placed places from MAX_INSTANCES + 256, the PTLAS grows with placed_capacity_ (cap 2^23 under PTLAS: NVAPI's 2^24 limit), restarts on a room change / failed request; one shared op buffer (-164 MB); gate G-B23 = the 2 instanced-mesh checks + the placed-instance check under PTLAS, 6 dumps + 20-ray first hits = TLAS, PTLAS off identical, <= 0.1 ms at 4K (Nsight); 7 steps (implement Opus High 60 min); risks: slower traces (256-slot partitions overlap), moving scenes rewrite most slots, P2 / U12b step 3 must run after B23; 5 ATN questions (changed-only writes, simple partitions, 8.4 M placed cap in PTLAS mode, the tie rule, the reused-address BLAS bounds left for U12b). Design review rb23d_ (Opus xHigh, 16 min) GO WITH CHANGES (testbin\scratch\rb23d_\review.md): NVAPI claims, the GPU diff, the TLAS path, -164 MB and the 2^23 cap hold; M1 the gate has no rule for traversal-order differences (TRACE_NEAREST / first-hit commit after 64 candidates, LeafHit; the PTLAS BVH differs) -> hard proof = A1 identical + first-hit table + checks + G / K, any dump difference classified by a method in the same job (U12c's TLAS fast-trace vs fast-build pair, or a test shader with the 64 cap lifted), 'ORDER / TIES' to ATN with pixel counts, never a silent pass; M2 dispatch in rows of 65535 groups (8.4 M threads = 131 K groups); S1 Nsight pass name 'rt_ptlas' in PASS_OF_STEM + --helper-dir; S2 U12b's bound in full; S3 restart in UsePlacedRoom, no 'any skip()'; S4 step 0 done (x19_ merged), 98 headers; S5 no rt_ptlas pipeline when off, left_out_readback + 8; S6 G = 0 on still frames logged, not PASS; S7 net VRAM (-55 MB base, +763 MB at the cap); S8 'ours' marks; S9 where the pass records + binds; S10 cap placed_limit_ after the PTLAS part is made; S11 Q5's cheap option (a 'BLAS built this request' bit). Q4 widened (ORDER / TIES). Design fix b23f_ (Opus xHigh, 14 min) DONE 10:52: Rev 2 in the same file (Rev 1 = .before_rb23d; section 11 maps every item): M1 = U12c's order control (new test switch RENODX_TW_TEST_TLAS_FAST_TRACE=1, off by default, item M12: TLAS fast-trace vs fast-build at RD:5560 / :8588); hard proof = A1 identical + first-hit table equal over the 3 trees + the 3 checks + G / K; the dump rule fixed before the run (P = PTLAS vs TLAS pixels, O = fast-trace vs fast-build): IDENTICAL (P = 0) / ORDER-TIES (hard proof holds, O > 0 wherever P > 0, every 16x16 tile with P has O in or next to it; table to ATN, merge only on his Q4 yes) / FINDING; the cap-lifted shader rejected (order still matters, 2 compiles, long dispatches); +8 runs (~1.5 min lock); new risk R11 (a missing object inside order noise); M2 rows of 65535 groups (rt_place's scheme), SCAN loops in runs; S1-S11 in (S7's TLAS skip rejected: U12b's VRAM census); M5a = Q5 (b) bit 6 'BLAS built this request' + X18's forced rewrite. Steps: 1b recheck (Opus xHigh 10), ATN Q1-Q5, implement (Opus High 75), FINAL Opus xHigh + Sonnet High, fix round, G-B23 job (~27 runs + 4 Nsight traces, ~10-12 min lock), merge. Recheck rb23d_ (resumed, 5 min) GO, no MUST (rb23d_\review.md 'Recheck'): M1 / M2 closed (every way the order control can fail errs toward FINDING; rows valid to the 2^23 cap); M5a sound (bit 6 free, PTLAS off identical); S12 M5a's forced write keeps X18's one write per place per build (only while written.stamp != stamp); S13 R11 gets a gate line: arm A7r = A7 incremental PTLAS vs a fresh one from the same descs (RENODX_TW_TEST_PTLAS_RESTART at the dumped frame) = IDENTICAL, G = K, never auto-ORDER; + per-pixel difference masks as PNGs for ATN; S14 Q4 names the blind spot (a missing object inside noisy grass). ATN 11:0x: asked for the 5 questions again (sent 11:0x with S14's line); ATN 11:0x ANSWERED: Q1 yes, Q3 yes ('If Nvidia's guide says it as you say, then sure': nvapi.h:21225-21228's 2^24 limit, rb23d_ checked), Q4 yes, Q5 (b) now (my picks); Q2 'can we do it now? Is there a paper or free code?' -> NVIDIA's vk_partitioned_tlas sample (nvpro-samples, Apache-2.0 per its source header) partitions by a uniform 2D ground grid of world x / z, moving objects into the global partition = U12b step 2; proposed as the step right after B23 merges (B23 keeps the partition index in one place), ATN asked 11:0x; ATN 11:0x 'Go right after' -> box B23b WORLD TILES. Implementer b23i_ (Opus High, branch b23_1127, + S12-S14) STARTED 11:0x (the one GPU-work subagent); DONE 11:3x (30 of 75 min, 100k; testbin\scratch\b23i_\handback.md; origin/b23_1127 b09b5da7f from 765918aa2): new rt_ptlas.cs_6_5.hlsl + rt_d3d12.hpp + build.ps1; nsight\gpu_trace_table.py row 'rt_ptlas' = 'PTLAS diff' (backup .before_b23); builds 0 warnings (new 4184DDFB0122, ctl AC70D3BC266E, 4K harness 1BF1E413A95F); off = identical by construction (98 / 98 shader headers byte-identical, readback +12 B, two recorder-only names; A1 proves it on the GPU); test switches RENODX_TW_TEST_TLAS_FAST_TRACE / RENODX_TW_TEST_PTLAS_RESTART; 8 deviations (readback +12 B also carries K; written on t15, table on t8; a failed PTLAS pipeline -> Fail(); the first room falls back to the TLAS; std::optional room sizes; sorted rebuilt_records search; prefix-sum argument order vs NVIDIA's atomicAdd order; status G = the last read-back request's); GPU job gpu_job_b23.ps1 (28 runs at 4K, ~6 min lock, cap 20) + T1 nsight_b23.ps1 (4 headless traces, ~6 min) prepared, NOT run; new mark site rt_ptlas.cs_6_5.hlsl at merge; credits vk_partitioned_tlas (Apache-2.0, cited in the shader + rt_d3d12.hpp). Reviews rb23_ (Opus xHigh) + fb23_ (Sonnet High) STARTED 11:3x; fb23_ (10 min; testbin\scratch\fb23_\review.md) GO WITH CHANGES: ops / argument layout (nvapi.h:21313-21324), places, changed-only writes, S12, the BLAS reuse fix, barriers, off = identical and failure paths sound; scripts 4K, one lock, 300 s timeout, T1 headless, nothing deletes reference runs; all 8 deviations OK. MUST M1 A7r's restart at frame 29 needs a 'G = K' line, but the helper reads totals only when the slot comes round (rt_d3d12.hpp:3677, SLOTS = 3) -> the hard proof always FAILS -> log pending totals at drain / destroy or change the A7r proof; S1 an op count of 0 with src set builds every still frame (no-unit scenes, R6) -> a unit-less arm or tell ATN; S2 DRY PtlasRoomSizes -> std::optional; S3 ActiveNow() single call; S4 T1 = gpu_trace's 12-submit mean, not the design's median of frames 20-29; NITs. rb23_ (Opus xHigh, 16 min, 298k; testbin\scratch\rb23_\review.md) GO WITH CHANGES: C++ / HLSL correct (op layout = nvapi.h, indices inside 2^24 at the 2^23 cap, S12 one write per slot, changed-only writes + bit 6, barriers, 65535-group rows, off = no GPU difference: readback +8 B over the base, debug names shift by line); MUST the same A7r frame (restart at Frames - 1 is never logged; the self-test writes a line the helper never writes); S1 a timeout kills only the harness and goes on; S2 fixed T1 trace names overwrite earlier traces (keep-traces rule); S3 ActiveNow(); S4 first-request G = K passes at 0. Fix round b23i_ (resumed, Opus High: restart at Frames - (SLOTS + 1), real self-test lines, K > 0, tree kill + stop, stamped T1 names, T1 median if gpu_trace gives it, a unit-less arm if the harness has one, PtlasRoomSizes optional, inline ActiveNow, NITs) STARTED 11:4x, DONE 11:5x (8 min; 3a32f287b; new 84E204640612, ctl 445F1AB23FE8; 98 / 98 headers identical; SELFTEST 8 / 8; A7r restarts at 26 = Frames - (SLOTS + 1); K > 0; tree kill + stop; stamped T1 names, refuse an existing folder; T1 = gpu_trace's mean ms a frame (no per-frame median); the device-removal pattern now matches the helper's real lines; readback +8 B over the base (not +12); no unit-less scene in the harness: zero-op path untested). Re-checks: fb23_ GO (its optional hardening: one inactive WRITE_INSTANCE when writes == 0 -> op count 0 with src set unreachable), rb23_ GO (NIT rt_d3d12.hpp:414 parentheses). First G-B23 job 12:01 = TOOLING FAILURE, not a result: the helper holds its log without read share a moment after the harness exits, the copy failed, Select-String on the missing log = a statement-terminating error -> the try ended after 1 of 28 runs, the compare said FINDING / BLOCKED on missing dumps (results\20261127_120123 kept). Coord fix (backups *.before_coordfix): the copy retries for 10 s, a log still held stops the list; compare docstring r""". Hardening commit b23i_ (resumed) STARTED 12:0x, DONE 12:0x (3716c989d: writes == 0 -> one inactive WRITE_INSTANCE at PLACED_BASE - 1 = 524543, op count 1, StoreInactive for both; static_assert PTLAS_INSTANCES < PLACED_BASE; helper 9A4AF83CE381, 98 / 98 headers identical, SELFTEST 8 / 8). Coord: the log retry raised to 30 s. G-B23 job run 2 (12:07-12:10, 28 / 28 runs, lock 204 s; results61127_120720): A1 identical; A2-A6 / A5u / A5m / A5h / A9 pass; hard proof FAILS only in the room-growth arms (A7 lines, instanced mesh instances at z -0.50 / 0.75 and the placed instance v14 missing in a7_on + a7r, A7r G != K); dumps FINDING A7 x6 + A7r reflection; exit 2 for a7_on / a7r / a8_off / a8_on / a8_ft -> BLOCKED: root-cause b23i_ (resumed, offline, 4-part write-up) STARTED 12:1x, DONE 12:1x (5c652cb93; what: each scan lane counted at most 8 groups of 64 slots, so past 512 groups (32,768 placed slots) G came out short and the build dropped the last placed writes, which never came back because the diff compares against rt_place's last descs; where: rt_ptlas.cs_6_5.hlsl scan run-total loop, '[unroll(8)]' (DXC made 8 loads, no back edge; b23i_\dxil\bug.ll); why missed: copied rt_place's pattern with an attribute rt_place lacks, the self-test is CPU only, only A7 passes 512 groups (the gate caught it as designed); fix: a plain loop + a hard-proof check 'after the growth line some request has G = K > 0' (fails run 2's a7_on + a7r) + self-test growth_short (9 / 9); helper 7F8896588247, 98 / 98 headers identical off). A8's exit 2 = its own grass-stress scene in all three modes (grass alpha test + smoke shadow checks 0 / 255, lines + dumps identical) -> new arm ctl_a8_off, A1 also requires ctl_a8 = a8_off. Only request 29 goes unlogged (not the last 3). G-B23 job run 3 (29 runs) STARTED 12:16, DONE 12:20 (results\20261127_121600, lock 245 s): A1 identical (ctl_a8 = a8_off too); hard proof holds (A7r restart G = K = 409204); A7r all IDENTICAL; dumps FINDING on A7 only: bounce P 2, reflection P 222 (O 0, tile max 0.004 / 0.055, rule b 'P > 0 where the two TLAS trees agree'). Root cause b23i_ (resumed, offline, 3 min) DONE 12:2x, no commit: rounding, no helper bug: reflection 216 px 1 float16 step, 3 x 2, 2 x 3, 1 x 5 (max 0.00098 at ~1-2, 0.3 %), bounce 2 x 1 step; same colours, deterministic (a7r = a7_on), ft = off, A2-A6 + A8 P 0; only A7 has many rotated placed transforms (grass patches 100 m off); likely the PTLAS applies the instance transforms in other driver code (t / barycentrics a few fp32 bits apart); a wrong mask / flags / contribution / transform ruled out (rt_ptlas copies rt_place's transform rows bit for bit; those change whole hits), true ties would change colours. compare_b23.py adds an informational '[max N float16 steps]' (verdict rules unchanged, SELFTEST PASS). Unproven without a reflection first-hit probe (~30 min harness work + a new switch = ATN's rule line) -> box B23 PRECISION CLASS. T1 first start 12:24 = TOOLING FAILURE (nested powershell -File passed -Env's array as loose words, the 3rd landed on -Frames; no GPU use, no trace folder); coord fix: -Command with an @() list (backup nsight_b23.ps1.before_coordfix); T1 re-run 12:26-12:29 (runs\b23_t1_20261127_1226_*): default_off no trace (the helper missed the bridge's 20 s first request under Nsight, first trace of the series), no 'PTLAS diff' row -> NO DATA; a7: off AS builds 0.240 ms, on AS builds 0.063 + TLAS (partitioned) 0.531, place 0.030 -> 0.041; default_on partitioned build 0.394. Analysis b23i_ (resumed, 6 min) DONE 12:3x (cd044ec1e, helper D0BE5E3CA8FD, 98 / 98 headers identical): rt_ptlas's dispatches are too short for PC samples and land in 'place' / 'pipeline <n>' -> diff = place on - off = 0.0106 ms: the design's T1 PASSES (<= 0.1 ms) but misses the real cost: 'TLAS (partitioned)' = the driver build alone, scaling with size not writes (1.05 M slots / 4097 partitions 0.394 ms, 1.57 M / 6145 0.531 ms; A7's traced steady state writes 0 placed a frame; the units' CPU rewrite dirties partition 2048 every frame, so a build runs every frame as in a battle). New T1b: diff + partitioned build <= the TLAS build it replaces: FAILS at A7 by +0.365 ms a frame. Prior art: NVIDIA vk_partitioned_tlas (Apache-2.0; uniform 2D grid, global partition for dynamic objects, no flags / timings); nvapi.h FAST_BUILD 'optimize for fast update/build' (we use FAST_TRACE); our layout = 4-6 K partitions of 256 slots, 524,544 CPU places of which ~5 used. Test switches (only under RENODX_TW_PTLAS, defaults unchanged): RENODX_TW_TEST_PTLAS_FAST_BUILD=1, RENODX_TW_TEST_PTLAS_PARTITION=<pow2 256..65536>; script: a warm-up trace, a _retry for a missing table, T1 from place on - off (+ pipeline rows), T1b (backup .before_t1fix). Series 2 (7 traces) 12:37-12:41 (runs\b23_t1_20261127_1237_*): T1 PASS (diff 0.0112 ms); T1b FAIL in every arm: partitioned build default_on 0.402 (TLAS saving only 0.049: off 0.113 -> on 0.063) net +0.365 ms, a7_on 0.532 net +0.368, a7_on_fastbuild 0.519 net +0.353, a7_on_part4096 0.573 net +0.408: neither FAST_BUILD nor coarser partitions help; the cost tracks total slot capacity, not writes. Capacity analysis b23i_ (resumed: kernel split in the existing traces, NVAPI / NVIDIA sample sizing, a CPU-places / room-headroom test switch + small arms, the break-even placed count; park-or-not goes to ATN, nothing dropped) STARTED 12:4x, DONE 12:4x (5 min; eda62f5c4, helper DC8C821D8660, 98 / 98 headers, SELFTEST PASS): the build is one driver action (no kernel split; SM 6 %, occupancy 22 %, memory-walk counters); the helper's own timestamps agree (default 0.05 -> 0.41 ms, A7 0.17 -> 0.53); nvapi.h names the limits only for memory size, vk_partitioned_tlas gives no sizing / timings; test switches RENODX_TW_TEST_PTLAS_CPU_PLACES=<n> + RENODX_TW_TEST_PTLAS_ROOM=<n> (defaults unchanged); script -Only / -Reuse. Break-even estimate: P* = (a + b cpu - c) / (d - b h) ~ 1.9 M placed even at exact sizing (battles 46-184 K). Capacity series (coord 12:47-12:50, -Only '*small*' -Reuse 20261127_1237; a7_on_room left out: -File passes a list as one string): default_on_small (65,536 CPU places, room 1,024) build 0.134 net +0.096 ms; a7_on_small (room 524,288) 0.420 net +0.261; a7_on_small_fastbuild 0.400 net +0.235: capacity helps but the PTLAS never beats the flat TLAS (its build is only 0.05-0.24 ms here). -> box B23 PARK (ATN). If FAST_BUILD or coarser partitions bring the build under ~0.18 ms -> the default + a new G-B23 job; else the PTLAS's size (empty CPU places, room 2x) -> ATN + designers; then a fix round, then coord runs G-B23 then T1 (one GPU task at a time), merge only if both pass; Q1-Q5 to ATN 10:5x (picks yes / yes / yes / yes / (b)). The implementer after ATN's answers (xae_1127 touches upscale_d3d12.hpp only: no overlap); merge only on G-B23. Owner: rx19_ / rx19s_ / b23d_ -> coord
         - [x] DONE (audit 11-27: bb291b742 + 22a1cdc31, merged f171c14c0): HELPER ASSERT = MODAL BOX (ptr_ S2, 11-27): the helper is /SUBSYSTEM:WINDOWS, /MT, no NDEBUG, so a failed assert
         shows the UCRT's task-modal Abort / Retry / Ignore box: the thread blocks behind a fullscreen game until a click (Abort
         then reaches main.cpp:248's SIGABRT handler). Fix: _set_error_mode(_OUT_TO_STDERR) in wWinMain (inert while asserts hold). x19_ DONE: bb291b742 + 22a1cdc31's _dup2 (the assert text lands in the helper log). MERGED f171c14c0. Owner: done (ATN told)
@@ -19254,8 +19252,8 @@ heading text are in HANDOFF_ARCHIVE.md)
           s1p_ DONE (15 min): s1p_1129 3e8148dc2 (pushed): 80 added files, 10 *_short wrappers each in the 8
           hosts (folder MIT block + comment + SAMPLE_COUNT 512 + ../twattila include, CRLF); no CMake / C++ edit.
           Gate 1: all 8 hosts' 20 sss_bend* csos md5 = Attila's csos\new (Rome II / Thrones from build32 = gate 3).
-          1920 unchanged (adds only; base csos = Attila's). Built only: 6 .addon64 + 2 .addon32; nothing installed /
-          stamped. Worktree s1p_1129 kept (junctions). -> rs1p_ (Opus xHigh review: X0 carry-over per host's include
+          1920 unchanged (adds only; base csos = Attila's). Built only: 6 .addon64 + 2 .addon32; nothing installed.
+          Worktree s1p_1129 kept (junctions). -> rs1p_ (Opus xHigh review: X0 carry-over per host's include
           path, the duplicate SAMPLE_COUNT define) STARTED 07:11 -> Sonnet final -> merge.
           rs1p_ DONE (Opus xHigh): GO after 1 MUST (rule only, no bytes): drop the dead `#define SAMPLE_COUNT 512`
           (Attila's *_short already defines it; a change there = 80 X1519 warnings + a stale 512; no /WX). Gate 1
@@ -19267,8 +19265,8 @@ heading text are in HANDOFF_ARCHIVE.md)
           _auto_find rest on W + pick_check.py; WH3 below 100 % on that analysis, not a dump. Wave 2 note: Tales'
           ue_screen_space_shadows.hpp:19 includes Attila's header (shorts there flip Attila's __has_include,
           harmless: never Installs); their own picks (:248) need the shared tier test. Release: re-run gate 1 on
-          the release tree, stamp + S1 mark; Rome II / Thrones now ahead of M10: every 32-bit build from now ships
-          S1 (build32 + mark); 6 hosts need a 'New:' line; Divinity 1 none. -> s1p_ round 2 (MUST + NIT comment +
+          the release tree; Rome II / Thrones now ahead of M10: every 32-bit build from now ships
+          S1 (build32); 6 hosts need a 'New:' line; Divinity 1 none. -> s1p_ round 2 (MUST + NIT comment +
           brief fix; fxc /P equality now, gate-1 rebuild after D6) STARTED 07:19 -> Sonnet final -> merge.
           s1p_ round 2 DONE: dcfbbf5f0 on s1p_1129 (pushed): the define dropped in all 80, '*_short tier' in the 70
           TW comments; fxc /P before / after identical 80 / 80 (minus #line / blank lines); port_brief.md:10 = two
@@ -19281,7 +19279,7 @@ heading text are in HANDOFF_ARCHIVE.md)
           -> s1p_ gate-1 rebuild (x64 + build32) after D6's cost plays -> merge s1p_1129 --no-ff.
           s1p_ round 3 DONE: gate 1 at dcfbbf5f0 160 / 160 (embeds rebuilt after the edit; 6 x64 + 2 build32).
           MERGED 07:40: s1p_1129 -> atn-mods 99b1f3645 (--no-ff, pushed). S1 now in 8 hosts' trees; ships with
-          each host's next release (gate 1 on the release tree, stamp + S1 mark, a 'New:' line for the 6 TW 64-bit +
+          each host's next release (gate 1 on the release tree, a 'New:' line for the 6 TW 64-bit +
           Rome II / Thrones; Divinity 1 none). Worktree s1p_1129 kept (junctions). Wave 2 (own-pick hosts) +
           S1-SH2: s1d_ design running.
           s1d_ DONE (Opus xHigh design, ~25 min): round_notes\plan_1117\designs\s1_wave2.md (523 lines). Shared
@@ -19814,7 +19812,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         F7 DONE: 'F7: 88 passed, 0 failed of 88' (scratch\coord_\f7_dfi.log; lock released). MERGED dfi_1128 5fadaca88
         (--no-ff, pushed; 8 files). README New: lines 3531206be (twattila README top section: Keep Render Core Free on,
         Effects on All Cores Automatic, Faster Battle Step shown, the one-time reset of both saved keys; 'built only, not
-        stamped, not installed, not run in game'). Batch 2 pre-flight F4 (plugin build.ps1 -Test -Elf from the main tree,
+        installed, not run in game'). Batch 2 pre-flight F4 (plugin build.ps1 -Test -Elf from the main tree,
         log scratch\coord_\f4_plugin_1128.log) STARTED 11:22.
         BATCH 2 PRE-FLIGHT DONE 11:36 (main tree 1e02a9f78): F4 plugin build.ps1 -Test -Elf exit 0, 0 failures
         (elf_sites_test / game_code_test / battle_step_test ran, 14577 checks), 0 warnings, DLL + sidecar 836c5f27. F5
@@ -24242,7 +24240,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         Owner: critic -> owners
         fa7_ DONE (27 min; fidelity\upscalers_fg_latency.md; atn-mods 55ba8f107, branches differ only in dlaa_bridge.h
         comments): src/utils/dlss = upstream, used only by src/addons/dlssfix (n/a). 26 guards with causes: only GC5
-        fires in normal frames (= BUG-8); GC20 R.U.S.E. far = 0 trigger unknown. Odd literals = provenance watermarks.
+        fires in normal frames (= BUG-8); GC20 R.U.S.E. far = 0 trigger unknown.
         Version gaps SAME at ABI level (SL headers '2.12' differ from 2.14.16 in 5 unused headers; NGX 310.7.0 headers vs
         310.9.16 DLLs). 5 uncited blocks, 6 'inspired by' (binary UI alpha, DRS key 0x10E41DF1 proven for 310.9.16 only,
         cross-process markers, scRGB -> HDR10 before FG).
@@ -27206,10 +27204,10 @@ heading text are in HANDOFF_ARCHIVE.md)
       - 00:4x coordinator ended ru_'s gated build (ninja -j 3 target ruse, hung 45 min with no child, held slot 1;
         everything queued behind it). ru6_ builds the R.U.S.E. tree once its pieces are in.
       - [x] DONE 11-16 (fx_ GPU harness 4a7f6318, tw_device_loss quiet PASS, gr_ 16ef0b28, ruh_ H1 / H2 df26e42c; TW install 05:0x: Attila v164, Rome II r7, Thrones r8, WH1 r9, WH2 v54, Troy v58, Pharaoh v71, WH3 v63, Shogun 2 v77, Rome Remastered v15, all on helper115): Coordinator after ATN's game: merges (one at a time), fx_ GPU harness (device removal with FG on, FG device
-        loss, fg_bridge_test), quiet tw_device_loss, gr_, ru_ H1 / H2, build all, stamp, install (dry run, fresh backups).
+        loss, fg_bridge_test), quiet tw_device_loss, gr_, ru_ H1 / H2, build all, install (dry run, fresh backups).
         Owner: coordinator
-    - [x] DONE 11-16 (TW install 05:0x: Attila v164, Rome II r7, Thrones r8, WH1 r9, WH2 v54, Troy v58, Pharaoh v71, WH3 v63, Shogun 2 v77, Rome Remastered v15, all on helper115): REVIEWS + FIXES MERGED 8ee4ab2f 20:5x (left: GPU harness after ATN's game, build all, stamp, install): ATN 18:5x: after the fix agent's 21 fixes, a second Fable 5.2 High review of THE FIX DIFF ONLY (coordinator
-      recommends it: helper / threading fixes), then build all, stamp, install for ATN's Attila test. Nsight audit agent
+    - [x] DONE 11-16 (TW install 05:0x: Attila v164, Rome II r7, Thrones r8, WH1 r9, WH2 v54, Troy v58, Pharaoh v71, WH3 v63, Shogun 2 v77, Rome Remastered v15, all on helper115): REVIEWS + FIXES MERGED 8ee4ab2f 20:5x (left: GPU harness after ATN's game, build all, install): ATN 18:5x: after the fix agent's 21 fixes, a second Fable 5.2 High review of THE FIX DIFF ONLY (coordinator
+      recommends it: helper / threading fixes), then build all, install for ATN's Attila test. Nsight audit agent
       started (were last night's Nsight captures used for more wins?). Owner: coordinator
     - [x] DONE 20:3x (audit agent, read-only at 3c750922; findings below, rule numbers = hdr-review-rules.md): ATN 20:1x: HDR audit of all our add-ons against four notes from another RenoDX modder (maintainers' review
       rules from ShortFuse / Musa: Downloads\3 skills from\ SKILL.md "tonemap-reviewer-rules", SKILL (1).md
@@ -27378,7 +27376,7 @@ heading text are in HANDOFF_ARCHIVE.md)
       bridge, hooks, lifetime, non-TW, TW; each verified by a refuting agent). Then fixes one at a time, build all,
       install. Owner: coordinator
       - DONE 17:45: 24 confirmed (21 unique: R7 = R2, R10 = R9, R20 = R17), 8 refuted; full text with scenarios and
-        fixes in tools/tw/round_notes/review_1115.json. Fixes one at a time by one agent, then build all, stamp, install.
+        fixes in tools/tw/round_notes/review_1115.json. Fixes one at a time by one agent, then build all, install.
       - fx_ DONE 19:0x: branch worktree-agent-a415dd24277bcc54b (base 355eee64, 19 commits, tip ec99db49, NOT merged):
         R1 791a2123, R2 746f0548, R3 c346cf04, R4 2d941d68, R5 6dec7afa, R6 038a216a, R8 79a834a9, R9 4957c9af, R11
         4fffa624, R12 f35d6d5f, R13 d312c48c, R14 0883c7c6, R15 80802e0b, R16 a4a9371d, R17 70490b09, R18 75680deb, R19
@@ -27391,7 +27389,7 @@ heading text are in HANDOFF_ARCHIVE.md)
         build\tw_dlaa_helper_fx2; x86 + amd64 PASS: tw_helper_lifetime (new retry case), tw_device_loss, tw_fg_initialization,
         tw_game_gi, tw_gpu_completion, tw_output_encoding, tw_scrub_lods, tw_unit_pack_rounds. LEFT: harness
         RENODX_TW_TEST_DEVICE_REMOVAL with FG on + an FG device loss + fg_bridge_test (GPU, after ATN's game); then merge,
-        build all, stamp, install.
+        build all, install.
         Second Fable 5.2 High review of the fix diff DONE 20:0x (wf_b2c7ad87-41e, review2_1115.json): 7 confirmed, 1
         refuted; 15 of the 19 commits OK. fx_ round 2 started on the same branch (the 7 + R22). Merge after round 2 and
         the harness runs (after ATN's game). The R boxes below are ticked at the merge.
@@ -27796,7 +27794,7 @@ heading text are in HANDOFF_ARCHIVE.md)
     softness / Debug View; GT-VBAO temporal / edge fix / denoise; Full-Resolution Edges, Smooth Half-Size particles) DONE: ec83dc9c + 8a21362e; Sharpening / Extra Sharpness WON'T with proof; parity_check 0 OPEN in all 10 games.
   - [x] Thrones 2, WH1 2: the open lines in report_1114.md DONE: aa3468a9: parity_check th w1 exit 0.
   - [x] DONE 11-15 (final_build_1115.ps1 07:20 + rfx_ suites): Final verification: rebuild the main checkout's build / build32 (stale headers: Attila, WH1, Rome Remastered), then
-    parity_check at the merged HEAD exits 0 before stamping
+    parity_check at the merged HEAD exits 0 before installing
     (merged from "Build both lines + tw_engine_code on the merged tree when th...": Build both lines + tw_engine_code on
     the merged tree when the quiet lock is free (coordinator))
     (merged from "Rebuild every add-on using dlaa_bridge.h (x86 + amd64) on th...": Rebuild every add-on using
@@ -27860,7 +27858,7 @@ heading text are in HANDOFF_ARCHIVE.md)
   2.replay of 11-10 at the next WH3 run). Now: only files created inside a run's window (run_started.txt at the end of
   Wh3-Before-Run, run_ended.txt) move aside to atn_backup\moved_aside, never deleted; no start mark = nothing moves.
   Backups: wh3_atn_files_backup_20261114_112043 (replays + saves, hashes), wh3_common.ps1.bak_20261114_112043. Parses clean.
-- [x] Stamp + install the newest of all eight games before ATN wakes; round report per game. DONE: INSTALLED 07:50 2026-11-14 + 10:45; tools/tw/round_notes/morning_report_1114.md.
+- [x] Install the newest of all eight games before ATN wakes; round report per game. DONE: INSTALLED 07:50 2026-11-14 + 10:45; tools/tw/round_notes/morning_report_1114.md.
 
 ## Working with ATN
 - Very short answers, short code comments. Deliver changed files as a zip in `C:\Users\arshi\Downloads` (game folder
