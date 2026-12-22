@@ -19,8 +19,15 @@
 // 6. Upscale (below 100%): DLSS's result copied into the upscaler's display-size target in its place, the target's size
 //    noted; CONTROL: no result this frame, another size, DLAA off: the game's draw. DLSS's output size with the upscaler
 //    drawn: the upscaler's, the rays on or off; CONTROL: the upscaler not drawn: the render's.
+// 11. The scene's depth without the shadow mask's resolve (the game's Shadows Off): each of the game's other readers of it
+//    keeps it at its slot, the resolve's wins where it draws; the tone mapper then has a depth. CONTROL: no reader, none.
+// 12. JitterViewport: a triangle by a matrix of its own covers the pixels it covers with the jitter in the matrix (under 5%
+//    of the pixels the jitter changes); the shadow mask's resolve takes each texel's place where the jittered depth's texel
+//    is, in a full and a half-size mask (within 0.02 px). CONTROL: without it, off by the jitter; another view's viewport and
+//    a frame without jitter are left alone; the game's viewport back after.
 #include <windows.h>
 #include <d3d11.h>
+#include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <algorithm>
 #include <array>
@@ -796,6 +803,212 @@ int main(int argc, char** argv) {
       const double turned_by = test(BATTLE, true, 0., false);
       const std::array<double, 3> world_axis = {1., 0., 0.};
       CHECK(std::abs(turned_by - degrees(world_axis, turned(world_axis))) > 1.);
+      dlaa::sliders.method = 0.f;
+    }
+
+    // 11. The scene's depth without the shadow mask's resolve.
+    {
+      dlaa::sliders.method = 5.f;
+      constexpr UINT DEPTH_BIND = D3D11_BIND_SHADER_RESOURCE;
+      const auto scene_view = srv(MakeTexture(DISPLAY_WIDTH, DISPLAY_HEIGHT, DXGI_FORMAT_R32_FLOAT, DEPTH_BIND).Get());
+      const auto water_view = srv(MakeTexture(DISPLAY_WIDTH, DISPLAY_HEIGHT, DXGI_FORMAT_R32_FLOAT, DEPTH_BIND).Get());
+      const auto other_view = srv(MakeTexture(DISPLAY_WIDTH, DISPLAY_HEIGHT, DXGI_FORMAT_R32_FLOAT, DEPTH_BIND).Get());
+      state.display = {DISPLAY_WIDTH, DISPLAY_HEIGHT};
+      // A frame of these passes (the game's order), the depth as the traces bind it at t0, another texture at t1.
+      const auto frame = [&](const std::vector<uint32_t>& passes, bool resolve) {
+        ++state.frame;
+        state.camera = {};
+        state.said.clear();
+        for (const uint32_t hash : passes) {
+          const auto reader = std::ranges::find(dlaa::DEPTH_READERS, hash, &dlaa::DepthReader::hash);
+          if (reader == dlaa::DEPTH_READERS.end()) continue;
+          const bool copy = hash == 0xC7EF6B8F || hash == 0x0CB3A17D;
+          const std::array<ID3D11ShaderResourceView*, 2> views = {(copy ? water_view : scene_view).Get(), other_view.Get()};
+          if (hash == 0x0CB3A17D) {
+            context->CSSetShaderResources(0, 2, views.data());
+          } else {
+            context->PSSetShaderResources(0, 2, views.data());
+          }
+          dlaa::KeepDepth(&upscaler_list, reader->compute, 0);
+          context->ClearState();
+        }
+        if (resolve) {
+          context->PSSetShaderResources(1, 1, scene_view.GetAddressOf());
+          dlaa::KeepDepth(&upscaler_list, false, 1);
+          context->ClearState();
+        }
+        const auto kept = (state.depth_frame == state.frame ? state.depth : ComPtr<ID3D11ShaderResourceView>());
+        auto* target_view = fxaa_view.Get();
+        context->OMSetRenderTargets(1, &target_view, nullptr);
+        dlaa::OnToneMapped(&upscaler_list);
+        context->ClearState();
+        const std::string status = (state.said.empty() ? std::string() : state.said.back());
+        std::printf("depth, %zu passes%s: %s\n", passes.size(), (resolve ? " and the resolve" : ""), status.c_str());
+        return std::pair{kept, status.starts_with("off: no main camera")};  // the step after the depth's
+      };
+      CHECK((frame({0xC7EF6B8F}, false) == std::pair{water_view, true}));
+      CHECK((frame({0x0CB3A17D}, false) == std::pair{water_view, true}));
+      for (const uint32_t assao : {0xA57AA840u, 0x7D0EC279u, 0xC2A36021u, 0xF294ABC7u}) {
+        CHECK((frame({0xC7EF6B8F, 0x0CB3A17D, assao}, false) == std::pair{scene_view, true}));
+      }
+      CHECK((frame({0xC7EF6B8F, 0x0CB3A17D}, true) == std::pair{scene_view, true}));
+      CHECK((frame({}, false) == std::pair{ComPtr<ID3D11ShaderResourceView>(), false}));  // CONTROL
+      CHECK(state.depth_size == (std::array<UINT, 2>{DISPLAY_WIDTH, DISPLAY_HEIGHT}));
+    }
+
+    // 12. JitterViewport.
+    {
+      constexpr char SOURCE[] = R"(
+cbuffer constants : register(b0) { row_major float4x4 projection; float4 place; };
+struct Output { float4 position : SV_POSITION; float2 uv : TEXCOORD0; };
+Output flag(uint id : SV_VertexID)
+{
+  const float3 view[3] = {float3(-20.f, -10.f, 64.f), float3(3.f, 15.f, 60.f), float3(22.f, -8.f, 80.f)};
+  Output output;
+  output.position = mul(float4(view[id], 1.f), projection);
+  output.uv = 0.f;
+  return output;
+}
+float4 white() : SV_Target { return 1.f; }
+Output full_screen(uint id : SV_VertexID)
+{
+  Output output;
+  output.uv = float2((id >> 1) * 2.f, 1.f - ((id & 1) * 2.f));
+  output.position = float4(((id >> 1) * 4.f) - 1.f, ((id & 1) * 4.f) - 1.f, 0.f, 1.f);
+  return output;
+}
+float2 screen_place(float4 position : SV_POSITION, float2 uv : TEXCOORD0) : SV_Target { return uv * place.xy; }
+)";
+      const auto compile = [&](const char* entry, const char* target) {
+        ComPtr<ID3DBlob> code;
+        ComPtr<ID3DBlob> errors;
+        if (FAILED(D3DCompile(SOURCE, sizeof(SOURCE) - 1, nullptr, nullptr, nullptr, entry, target, 0, 0, code.GetAddressOf(), errors.GetAddressOf()))) {
+          std::printf("%s\n", static_cast<const char*>(errors->GetBufferPointer()));
+          REQUIRE(false);
+        }
+        return code;
+      };
+      const auto vertex_shader = [&](const char* entry) {
+        const auto code = compile(entry, "vs_5_0");
+        ComPtr<ID3D11VertexShader> shader;
+        REQUIRE(SUCCEEDED(device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, shader.GetAddressOf())));
+        return shader;
+      };
+      const auto pixel_shader = [&](const char* entry) {
+        const auto code = compile(entry, "ps_5_0");
+        ComPtr<ID3D11PixelShader> shader;
+        REQUIRE(SUCCEEDED(device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, shader.GetAddressOf())));
+        return shader;
+      };
+      const auto flag = vertex_shader("flag");
+      const auto white = pixel_shader("white");
+      const auto full_screen = vertex_shader("full_screen");
+      const auto screen_place = pixel_shader("screen_place");
+      const D3D11_RASTERIZER_DESC no_cull_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
+      ComPtr<ID3D11RasterizerState> no_cull;
+      REQUIRE(SUCCEEDED(device->CreateRasterizerState(&no_cull_desc, no_cull.GetAddressOf())));
+      const auto constants = MakeBuffer(80, D3D11_USAGE_DEFAULT);
+      constexpr D3D11_VIEWPORT VIEWPORT = {.Width = DISPLAY_WIDTH, .Height = DISPLAY_HEIGHT, .MaxDepth = 1.f};
+      const auto draw = [&]<typename T>(ID3D11VertexShader* vertex, ID3D11PixelShader* pixel, const std::array<float, 20>& values, UINT width, UINT height,
+                                        DXGI_FORMAT format, bool step, T) {
+        const auto target = MakeTexture(width, height, format, D3D11_BIND_RENDER_TARGET);
+        ComPtr<ID3D11RenderTargetView> view;
+        REQUIRE(SUCCEEDED(device->CreateRenderTargetView(target.Get(), nullptr, view.GetAddressOf())));
+        constexpr std::array<float, 4> BLACK = {};
+        context->ClearRenderTargetView(view.Get(), BLACK.data());
+        context->UpdateSubresource(constants.Get(), 0, nullptr, values.data(), 0, 0);
+        context->OMSetRenderTargets(1, view.GetAddressOf(), nullptr);
+        context->RSSetViewports(1, &VIEWPORT);
+        context->RSSetState(no_cull.Get());
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context->VSSetShader(vertex, nullptr, 0);
+        context->VSSetConstantBuffers(0, 1, constants.GetAddressOf());
+        context->PSSetShader(pixel, nullptr, 0);
+        context->PSSetConstantBuffers(0, 1, constants.GetAddressOf());
+        if (step) {
+          dlaa::JitterViewport(&upscaler_list);
+        }
+        context->Draw(3, 0);
+        if (step) {
+          dlaa::RestoreViewport(&upscaler_list);
+        }
+        D3D11_VIEWPORT after = {};
+        UINT count = 1;
+        context->RSGetViewports(&count, &after);
+        CHECK(std::memcmp(&after, &VIEWPORT, sizeof(after)) == 0);
+        context->ClearState();
+        return ReadBack<T>(target.Get(), width, height);
+      };
+      dlaa::sliders.method = 5.f;
+      state.display = {DISPLAY_WIDTH, DISPLAY_HEIGHT};
+      state.jitter = jitter;
+      Camera uploaded = BATTLE;
+      Upload(camera_buffer.Get(), &uploaded);
+      std::array<float, 20> plain = {};
+      std::copy_n(BATTLE.begin() + 16, 16, plain.begin());
+      std::array<float, 20> jittered = {};
+      std::copy_n(uploaded.begin() + 16, 16, jittered.begin());
+      const auto in_matrix = draw(flag.Get(), white.Get(), jittered, DISPLAY_WIDTH, DISPLAY_HEIGHT, DXGI_FORMAT_R8_UNORM, false, uint8_t{});
+      const auto stepped = draw(flag.Get(), white.Get(), plain, DISPLAY_WIDTH, DISPLAY_HEIGHT, DXGI_FORMAT_R8_UNORM, true, uint8_t{});
+      const auto unstepped = draw(flag.Get(), white.Get(), plain, DISPLAY_WIDTH, DISPLAY_HEIGHT, DXGI_FORMAT_R8_UNORM, false, uint8_t{});
+      const auto apart = [&](const std::vector<uint8_t>& picture) {
+        size_t count = 0;
+        for (size_t at = 0; at < picture.size(); ++at) count += (picture[at] != in_matrix[at]) ? 1 : 0;
+        return count;
+      };
+      const size_t covered = static_cast<size_t>(std::ranges::count(in_matrix, uint8_t{255}));
+      std::printf("a flag's triangle, %zu pixels: %zu apart from the jittered matrix with the viewport's step, %zu without\n", covered, apart(stepped), apart(unstepped));
+      CHECK(covered > 100000);
+      CHECK(apart(unstepped) > 200);
+      CHECK(apart(stepped) * 20 < apart(unstepped));
+
+      // The resolve's place on the screen, in the render's pixels (its uv x cb0[0].z x the render's size), against the pixel
+      // whose depth it loads: that pixel shows what stands the jitter before it.
+      for (const UINT scale : {1u, 2u}) {
+        const UINT width = DISPLAY_WIDTH / scale;
+        const UINT height = DISPLAY_HEIGHT / scale;
+        std::array<float, 20> values = {};
+        values[16] = static_cast<float>(DISPLAY_WIDTH * scale);
+        values[17] = static_cast<float>(DISPLAY_HEIGHT * scale);
+        const auto worst = [&](bool step) {
+          const auto places = draw(full_screen.Get(), screen_place.Get(), values, width, height, DXGI_FORMAT_R32G32_FLOAT, step, std::array<float, 2>{});
+          double off = 0.;
+          for (UINT y = 0; y < height; ++y) {
+            for (UINT x = 0; x < width; ++x) {
+              const auto& place = places[(static_cast<size_t>(y) * width) + x];
+              off = std::max({off, std::abs(place[0] - (((x + 0.5) * scale) - jitter[0])), std::abs(place[1] - (((y + 0.5) * scale) + jitter[1]))});
+            }
+          }
+          return off;
+        };
+        const double with_step = worst(true);
+        const double without = worst(false);
+        std::printf("the shadow mask's resolve at 1/%u: its place within %.4f px of the jittered depth's, %.4f without the step\n", scale, with_step, without);
+        CHECK(with_step < 0.02);
+        CHECK(without > 0.25);
+      }
+
+      // Left alone: another view's viewport, a frame without jitter.
+      const auto moved = [&](const D3D11_VIEWPORT& viewport) {
+        context->RSSetViewports(1, &viewport);
+        dlaa::JitterViewport(&upscaler_list);
+        D3D11_VIEWPORT now = {};
+        UINT count = 1;
+        context->RSGetViewports(&count, &now);
+        dlaa::RestoreViewport(&upscaler_list);
+        context->ClearState();
+        return std::memcmp(&now, &viewport, sizeof(now)) != 0;
+      };
+      CHECK(moved(VIEWPORT));
+      CHECK(!moved({.Width = 512.f, .Height = 512.f, .MaxDepth = 1.f}));
+      state.jitter = {};
+      uploaded = BATTLE;
+      Upload(camera_buffer.Get(), &uploaded);
+      CHECK(!moved(VIEWPORT));
+      // The draws of the traces that bring their own matrix.
+      for (const uint32_t hash : {0xB6E1E42Eu, 0x6518EEA3u, 0x4B3E198Au, 0xA95AFD56u}) {
+        CHECK(std::ranges::find(dlaa::UNJITTERED_VERTEX_SHADERS, hash) != dlaa::UNJITTERED_VERTEX_SHADERS.end());
+      }
       dlaa::sliders.method = 0.f;
     }
   }

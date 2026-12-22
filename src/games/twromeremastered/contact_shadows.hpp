@@ -249,7 +249,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
   if (state.objects.device.Get() == native) state.objects = {};
 }
 
-// The march and the multiply (Apply; test/tw_romer_rays): the scene's `depth` (standard depth, the mask's size) with
+// The march and the multiply (Apply; test/tw_romer_rays): the scene's `depth` (standard depth, the mask's size or twice it) with
 // `camera` toward the sun of `frame_constants` (c2), into the mask's red (`mask`). `screen`: what the scene is shown at
 // (larger than the depth below 100% Resolution Scale).
 inline void Draw(ID3D11DeviceContext1* native, ID3D11ShaderResourceView* depth, const dlaa::internal::Camera& camera,
@@ -265,7 +265,8 @@ inline void Draw(ID3D11DeviceContext1* native, ID3D11ShaderResourceView* depth, 
   D3D11_TEXTURE2D_DESC mask_desc = {};
   depth_texture->GetDesc(&depth_desc);
   mask_texture->GetDesc(&mask_desc);
-  if (depth_desc.Width != mask_desc.Width || depth_desc.Height != mask_desc.Height || depth_desc.SampleDesc.Count != 1) return;
+  const bool half = dlaa::HalfSize(mask_desc, depth_desc.Width, depth_desc.Height);
+  if ((!half && (depth_desc.Width != mask_desc.Width || depth_desc.Height != mask_desc.Height)) || depth_desc.SampleDesc.Count != 1) return;
   ComPtr<ID3D11Device> device;
   native->GetDevice(device.GetAddressOf());
   if (!ray_tracing::internal::MakeObjects(device.Get())) return;
@@ -392,7 +393,7 @@ inline void Draw(ID3D11DeviceContext1* native, ID3D11ShaderResourceView* depth, 
     }
   }
   const auto& occlusion = (softened ? objects.soft_srv : objects.occlusion_srv);
-  ray_tracing::internal::DrawMultiply(native, mask, occlusion.Get(), true);
+  ray_tracing::internal::DrawMultiply(native, mask, occlusion.Get(), true, half);
   objects.drawn_frame = camera.frame;
   objects.softened = softened;
 }

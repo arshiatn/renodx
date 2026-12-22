@@ -616,7 +616,6 @@ constexpr std::array<uint32_t, 8> SHADOW_MASK_COMPUTE_SHADERS = {0x04703051, 0x3
                                                                 0xA830F64F, 0xAC8C2013, 0xBD9CE680, 0xCAB0BAE6};
 constexpr std::array<uint32_t, 8> SHADOW_MASK_PIXEL_SHADERS = {0x04FFC05E, 0x07775E27, 0x3F59063F, 0x674F2947,
                                                               0x72517DFF, 0x7D9E3AB5, 0x9DB159A1, 0xDA14DE2C};
-constexpr uint32_t AO_APPLY_PIXEL_SHADER = 0x6A73BA10;
 constexpr uint32_t TREE_AO_PIXEL_SHADER = 0x94FFC07C;
 // ResolveMainColor's permutations (resolve.hlsli: t00-t11): DLAA after whichever drew.
 constexpr std::array<uint32_t, 12> TONE_MAPPER_SHADERS = {0xB72063D6, 0xEC84B8D1, 0x28D6CB27, 0x0257CFFE, 0xD32CFCB5, 0x4371A094,
@@ -716,10 +715,11 @@ constexpr twattila::graphics_page::Texts PAGE_TEXTS = {
                     "Needs an upscaler (Anti-Aliasing above). Restart the game after turning ray tracing on.",
     .shadow_tooltip = "Game's Shadow Maps: the original. Bend Screen-Space Shadows: those plus fine contact shadows from\n"
                       "what is on screen (Bend Studio's; soldiers, weapons; needs in-game shadows on).\n"
-                      "DXR: ray-traced sun shadows over the game's. Needs an upscaler. Restart the game after turning it on.",
+                      "DXR: ray-traced sun shadows over the game's. Needs an upscaler and in-game shadows on (at night: Night\n"
+                      "Shadows). Restart the game after turning it on.",
     .ao_tooltip = "Soft shadows in corners and where objects meet the ground.\n"
-                  "Game's SSAO: the original. RTAO: from rays through the scene, in place of the game's. Needs an upscaler.\n"
-                  "Restart the game after turning it on.",
+                  "Game's SSAO: the original. RTAO: from rays through the scene, in place of the game's. Needs an upscaler\n"
+                  "and the in-game SSAO on (any level). Restart the game after turning it on.",
 };
 
 void BuildRuntimeData() {
@@ -752,11 +752,26 @@ void BuildRuntimeData() {
       },
       __ALL_CUSTOM_SHADERS,
   };
-  // The game's own bytes (no code): the Test rows' hooks after the shadow mask and AO passes; the mask's resolve reads the
-  // scene's depth at t1 (DLAA keeps it).
+  // The game's own bytes (no code): the scene's depth kept where a pass reads it (dlaa.hpp), the mask's resolve at t1.
+  for (const auto& reader : twromeremastered::dlaa::DEPTH_READERS) {
+    custom_shaders[reader.hash] = {.crc32 = reader.hash, .on_draw = [compute = reader.compute](reshade::api::command_list* cmd_list) {
+                                     twromeremastered::dlaa::KeepDepth(cmd_list, compute, 0);
+                                     return true;
+                                   }};
+  }
+  // The draws whose matrices the camera's jitter doesn't reach.
+  for (const uint32_t hash : twromeremastered::dlaa::UNJITTERED_VERTEX_SHADERS) {
+    custom_shaders[hash] = {.crc32 = hash,
+                            .on_draw = [](reshade::api::command_list* cmd_list) {
+                              twromeremastered::dlaa::JitterViewport(cmd_list);
+                              return true;
+                            },
+                            .on_drawn = twromeremastered::dlaa::RestoreViewport};
+  }
+  // The Test rows' hooks after the shadow mask and AO passes.
   for (const uint32_t hash : SHADOW_MASK_COMPUTE_SHADERS) {
     custom_shaders[hash] = {.crc32 = hash, .on_drawn = [](reshade::api::command_list* cmd_list) {
-                              twromeremastered::dlaa::KeepDepth(cmd_list, true);
+                              twromeremastered::dlaa::KeepDepth(cmd_list, true, 1);
                               if (test_sun_shadows_off != 0.f) { ClearOutputToOne(cmd_list, true, &logged_test_shadows, "the sun's shadow mask"); }
                             }};
   }
@@ -764,11 +779,14 @@ void BuildRuntimeData() {
   for (const uint32_t hash : SHADOW_MASK_PIXEL_SHADERS) {
     custom_shaders[hash] = {.crc32 = hash,
                             .on_draw = [](reshade::api::command_list* cmd_list) {
+                              // Before the trace: with the game's SSAO off the frame's kept depth is still the copy with the water.
+                              twromeremastered::dlaa::KeepDepth(cmd_list, false, 1);
                               twromeremastered::ray_tracing::Trace(cmd_list);
+                              twromeremastered::dlaa::JitterViewport(cmd_list);
                               return true;
                             },
                             .on_drawn = [](reshade::api::command_list* cmd_list) {
-                              twromeremastered::dlaa::KeepDepth(cmd_list, false);
+                              twromeremastered::dlaa::RestoreViewport(cmd_list);
                               if (test_sun_shadows_off != 0.f) { ClearOutputToOne(cmd_list, false, &logged_test_shadows, "the sun's shadow mask"); }
                               // One sun-shadow method (Attila's addon.cpp:1481): Bend's contact shadows only where the rays
                               // didn't shadow this frame (its rows stay set: they come back without an upscaler or a trace).
@@ -797,15 +815,17 @@ void BuildRuntimeData() {
   for (const uint32_t hash : UPSCALER_PIXEL_SHADERS) {
     custom_shaders[hash] = {.crc32 = hash, .on_draw = [](reshade::api::command_list* cmd_list) { return !twromeremastered::dlaa::Upscale(cmd_list); }};
   }
-  custom_shaders[AO_APPLY_PIXEL_SHADER] = {.crc32 = AO_APPLY_PIXEL_SHADER,
-                                           .on_draw = [](reshade::api::command_list* cmd_list) {
-                                             twromeremastered::ray_tracing::Trace(cmd_list);
-                                             return true;
-                                           },
-                                           .on_drawn = [](reshade::api::command_list* cmd_list) {
-                                             if (test_ao_off != 0.f) { ClearOutputToOne(cmd_list, false, &logged_test_ao, "the ambient occlusion"); }
-                                             twromeremastered::ray_tracing::Multiply(cmd_list, true);
-                                           }};
+  for (const uint32_t hash : twromeremastered::ray_tracing::AO_APPLY_PIXEL_SHADERS) {
+    custom_shaders[hash] = {.crc32 = hash,
+                            .on_draw = [](reshade::api::command_list* cmd_list) {
+                              twromeremastered::ray_tracing::Trace(cmd_list);
+                              return true;
+                            },
+                            .on_drawn = [](reshade::api::command_list* cmd_list) {
+                              if (test_ao_off != 0.f) { ClearOutputToOne(cmd_list, false, &logged_test_ao, "the ambient occlusion"); }
+                              twromeremastered::ray_tracing::Multiply(cmd_list, true);
+                            }};
+  }
   // The trees' AO drawn into ASSAO's target: left out while the Test row is on or the rays' AO stands in place of ASSAO's.
   custom_shaders[TREE_AO_PIXEL_SHADER] = {.crc32 = TREE_AO_PIXEL_SHADER, .on_draw = [](reshade::api::command_list*) {
                                             return test_ao_off == 0.f && !twromeremastered::ray_tracing::AmbientReplaced();
@@ -1562,7 +1582,8 @@ bool AttachAddon() {
   std::vector<uint32_t> value_hashes(TONE_MAPPER_SHADERS.begin(), TONE_MAPPER_SHADERS.end());
   value_hashes.insert(value_hashes.end(), SHADOW_MASK_PIXEL_SHADERS.begin(), SHADOW_MASK_PIXEL_SHADERS.end());
   value_hashes.insert(value_hashes.end(), UPSCALER_PIXEL_SHADERS.begin(), UPSCALER_PIXEL_SHADERS.end());
-  value_hashes.insert(value_hashes.end(), {AO_APPLY_PIXEL_SHADER, TREE_AO_PIXEL_SHADER, 0x76A75628, 0x9F3C9B3D});
+  value_hashes.insert(value_hashes.end(), twromeremastered::ray_tracing::AO_APPLY_PIXEL_SHADERS.begin(), twromeremastered::ray_tracing::AO_APPLY_PIXEL_SHADERS.end());
+  value_hashes.insert(value_hashes.end(), {TREE_AO_PIXEL_SHADER, 0x76A75628, 0x9F3C9B3D});
   twattila::frame_trace::Install({
       .value_hashes = value_hashes,
       .value_slots = 9,
