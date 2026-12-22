@@ -1,12 +1,16 @@
 // The truth of Attila's materials (truth.hpp) for every G-buffer writer and terrain accumulator of rt_material_writers.hpp,
 // vanilla's and TDD's, on the GPU: each drawn once from its pack's bytes over planted textures, constants and inputs.
-// P1 each shader draws: its inputs at their registers, some texels written, every written one finite.
+// P1 each shader draws: its inputs at their registers, a sixteenth of the texels or more written, every written one finite.
 // P2 the same values twice: the same texels within 1e-4 (the driver may run one of two compiled variants).
 // P3 the campaign's fog of war on, and s_ambient_map (baked light) not white: each changes only the colour, and only in
 //    shaders that read it (vanilla 81 and 16, TDD 145 and 32: the design's section 1b), and the colour sum of 2 terrain
 //    accumulators, their first target (the design's "normal of 2": its count took every first target for a normal).
-// P4 CONTROL: the reflectance read from another channel differs on every decoded writer but the 5 that write zeros alone (the
-//    game's wireframe view).
+// P4 CONTROL: the reflectance read from another channel differs on every decoded writer but the game's wireframe view's five
+//    (WIREFRAME), whose code moves literal zeros into every target and does no more; no other decoded writer's code or picture is so.
+// P5 the terrain's accumulators (truth::WritesSums) are the terrain's and rocks' writers with three targets, and each weighs its
+//    first two sums alike.
+// P6 what a role's name says (rt_material.hpp's ROLE_NAMES): another diffuse map changes the colour, a normal map the normal, a
+//    gloss map the gloss and never the specular colour, a specular colour map the specular colour and never the gloss.
 // truth_tests.exe <the census's packs: the shaders the dump lacks> <the dump of the game's shaders>
 #include "../tw_device.hpp"
 
@@ -16,6 +20,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <set>
 
 static int failures = 0;
 static void Check(bool passed, const std::string& what) {
@@ -26,6 +31,34 @@ static void Check(bool passed, const std::string& what) {
 static std::vector<uint8_t> Load(const std::filesystem::path& path) {
   std::ifstream file(path, std::ios::binary);
   return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+constexpr std::array<uint32_t, 5> WIREFRAME = {0x0294692C, 0x6E634CBA, 0x8EC2FF64, 0xB60E543A, 0xE74FA5EF};
+
+// The program is declarations, mov oN.xyzw, l(0, 0, 0, 0) and ret.
+static bool MovesZerosAlone(const std::vector<uint8_t>& code) {
+  constexpr uint32_t OP_MOV = 0x36;
+  constexpr uint32_t OP_RET = 0x3E;
+  constexpr uint32_t FIRST_DECLARATION = 0x58;
+  constexpr uint32_t LAST_DECLARATION = 0x6A;
+  constexpr uint32_t WHOLE_OUTPUT = 0x001020F2;
+  constexpr uint32_t FOUR_LITERALS = 0x00004002;
+  const auto program = twattila::dxbc::Read(code);
+  size_t moves = 0;
+  for (size_t at = 2; at < program.tokens.size();) {
+    const uint32_t opcode = program.tokens[at] & 0x7FF;
+    const size_t length = twattila::dxbc::Length(program.tokens, at);
+    if (length == 0) return false;
+    if (opcode == OP_MOV) {
+      const std::array<uint32_t, 5> zeros = {FOUR_LITERALS};
+      if (length != 8 || program.tokens[at + 1] != WHOLE_OUTPUT || !std::equal(zeros.begin(), zeros.end(), program.tokens.begin() + at + 3)) return false;
+      ++moves;
+    } else if (opcode != OP_RET && (opcode < FIRST_DECLARATION || opcode > LAST_DECLARATION)) {
+      return false;
+    }
+    at += length;
+  }
+  return moves >= 3;
 }
 
 struct Change {
@@ -74,7 +107,8 @@ int main(int argc, char** argv) {
   }
   truth::Painter painter(device.Get(), context.Get());
   constexpr float SAME = 1e-4f;
-  constexpr uint32_t SEEDS = 32;
+  constexpr uint32_t SEEDS = 256;
+  constexpr size_t FEWEST = truth::TEXELS / 16;
   size_t reseeded = 0;
   size_t drawn_count = 0;
   size_t failed = 0;
@@ -83,7 +117,13 @@ int main(int argc, char** argv) {
   size_t unrepeated = 0;
   size_t control_same = 0;
   size_t control_tried = 0;
-  size_t blank = 0;  // decoded writers of zeros alone
+  std::set<uint32_t> blank;       // decoded writers that wrote zeros alone
+  std::set<uint32_t> blank_code;  // and those whose code does no more
+  size_t fewest = truth::TEXELS;  // texels a writer drew
+  size_t scarce = 0;              // writers that drew fewer than FEWEST
+  size_t sums = 0;
+  size_t other_sums = 0;  // P5: writers the list and the shader disagree on
+  std::array<std::array<size_t, 2>, 4> roles = {};  // P6: tried, and not as the name says
   size_t wrong_channel = 0;
   // By set (vanilla, TDD): the writers whose colour the fog and the baked light change, and the accumulators whose colour sum
   // the fog does.
@@ -103,16 +143,21 @@ int main(int argc, char** argv) {
       }
     }
     // The game's own discards (a cut limb's side, an instance's alpha, a decal's box) can leave a random draw empty: the first
-    // seed that draws a sixteenth of the picture, or the best of them.
+    // seed that draws FEWEST, or the best of them.
     uint32_t seed = 1;
     size_t most = 0;
-    for (uint32_t tried = 1; tried <= SEEDS && most < truth::TEXELS / 16; ++tried) {
+    for (uint32_t tried = 1; tried <= SEEDS && most < FEWEST; ++tried) {
       const size_t texels = std::ranges::count_if(painter.Draw(hash, code, {.seed = tried}).texels, &truth::Texel::written);
       if (texels <= most) continue;
       seed = tried;
       most = texels;
     }
     if (seed > 1) ++reseeded;
+    fewest = std::min(fewest, most);
+    if (most < FEWEST) {
+      ++scarce;
+      std::printf("  0x%08X family %d: %zu texels at most\n", hash, static_cast<int>(family), most);
+    }
     const auto drawn = painter.Draw(hash, code, {.seed = seed});
     if (!drawn.made) {
       ++failed;
@@ -125,6 +170,7 @@ int main(int argc, char** argv) {
     size_t bad = 0;
     float control = 0;
     bool zeros = true;
+    bool alike = true;
     for (const truth::Texel& texel : drawn.texels) {
       if (!texel.written) continue;
       ++written;
@@ -132,13 +178,22 @@ int main(int argc, char** argv) {
       for (const auto& target : texel.raw) finite = finite && std::ranges::all_of(target, [](float value) { return std::isfinite(value); });
       bad += (finite ? 0 : 1);
       for (const auto& target : texel.raw) zeros = zeros && std::ranges::all_of(target, [](float value) { return value == 0.f; });
+      alike = alike && texel.raw[0][3] == texel.raw[1][3];
       control = std::max(control, std::abs(texel.reflectance - texel.raw[1][0]));
     }
     if (written == 0 || bad != 0) std::printf("  0x%08X family %d: %zu texels written, %zu not finite\n", hash, static_cast<int>(family), written, bad);
     empty += (written == 0 ? 1 : 0);
     not_finite += (bad != 0 ? 1 : 0);
+    const bool terrain = family == truth::material::Family::RIGIDTERRAIN || family == truth::material::Family::RIGIDTERRAINBLEND;
+    sums += (drawn.sums ? 1 : 0);
+    if (drawn.sums != (terrain && drawn.targets == 3) || (drawn.sums && !alike)) {
+      ++other_sums;
+      std::printf("  0x%08X family %d: %zu targets, %s the accumulators' list, its first two weights %s\n", hash, static_cast<int>(family), drawn.targets,
+                  drawn.sums ? "in" : "not in", alike ? "alike" : "different");
+    }
+    if (decoded && MovesZerosAlone(code)) blank_code.insert(hash);
     if (!drawn.sums && decoded && zeros) {
-      ++blank;
+      blank.insert(hash);
     } else if (!drawn.sums && decoded) {
       ++control_tried;
       control_same += (control > SAME ? 0 : 1);
@@ -149,6 +204,21 @@ int main(int argc, char** argv) {
       std::printf("  0x%08X family %d: the same values again differ\n", hash, static_cast<int>(family));
     }
     const auto reflection = twattila::dxbc::ReadReflection(code);
+    constexpr std::array<truth::material::Role, 4> ROLES = {truth::material::Role::DIFFUSE, truth::material::Role::NORMAL, truth::material::Role::GLOSS,
+                                                            truth::material::Role::SPECULAR_COLOUR};
+    for (size_t role = 0; role < ROLES.size() && decoded && !drawn.sums && !zeros; ++role) {
+      const auto name = std::ranges::find_if(truth::material::ROLE_NAMES, [&](const truth::material::RoleName& known) {
+        return known.role == ROLES[role] && reflection->FindBinding(known.name, twattila::dxbc::Reflection::KIND_TEXTURE) != nullptr;
+      });
+      if (name == truth::material::ROLE_NAMES.end()) continue;
+      const Change change = Between(drawn, painter.Draw(hash, code, {.seed = seed, .other_texture = name->name}));
+      const std::array<float, 4> moved = {change.albedo, change.normal, change.gloss, change.specular};
+      ++roles[role][0];
+      if (moved[role] > SAME && !(role >= 2 && moved[5 - role] > SAME)) continue;
+      ++roles[role][1];
+      std::printf("  0x%08X family %d: another %.*s changes albedo %.4f normal %.4f gloss %.4f specular %.4f\n", hash, static_cast<int>(family),
+                  static_cast<int>(name->name.size()), name->name.data(), change.albedo, change.normal, change.gloss, change.specular);
+    }
     for (const bool shroud : {true, false}) {
       const bool reads = reflection->FindBinding(shroud ? "s_shroud" : "s_ambient_map", twattila::dxbc::Reflection::KIND_TEXTURE) != nullptr;
       const Change change = Between(drawn, painter.Draw(hash, code, {.seed = seed, .shroud = shroud, .ambient_white = shroud}));
@@ -174,15 +244,22 @@ int main(int argc, char** argv) {
       }
     }
   }
-  Check(failed == 0 && empty == 0 && not_finite == 0,
-        std::format("P1 {} shaders drawn; {} not made, {} wrote nothing, {} with values not finite; {} by another seed than the first", drawn_count, failed, empty,
-                    not_finite, reseeded));
+  Check(failed == 0 && empty == 0 && not_finite == 0 && scarce == 0,
+        std::format("P1 {} shaders drawn; {} not made, {} wrote nothing, {} with values not finite; {} by another seed than the first; {} texels at the fewest, {} "
+                    "shaders under {}",
+                    drawn_count, failed, empty, not_finite, reseeded, fewest, scarce, FEWEST));
   Check(unrepeated == 0, std::format("P2 the same values again: {} differ", unrepeated));
   Check(wrong_channel == 0 && fog[0] == 81 && fog[1] == 145 && ambient[0] == 16 && ambient[1] == 32 && fog_sums[0] == 2 && fog_sums[1] == 2,
         std::format("P3 the fog changes the colour of {} / {} (vanilla / TDD) and the sum of {} / {} accumulators, the baked light the colour of {} / {}; {} more",
                     fog[0], fog[1], fog_sums[0], fog_sums[1], ambient[0], ambient[1], wrong_channel));
-  Check(control_same == 0 && control_tried != 0 && blank == 5,
-        std::format("P4 control, the reflectance from another channel: the same on {} of {}; {} more write zeros alone", control_same, control_tried, blank));
+  const std::set<uint32_t> wireframe(WIREFRAME.begin(), WIREFRAME.end());
+  Check(control_same == 0 && control_tried != 0 && blank == wireframe && blank_code == wireframe,
+        std::format("P4 control, the reflectance from another channel: the same on {} of {}; {} more write zeros alone, {} by their code, the wireframe view's: {}",
+                    control_same, control_tried, blank.size(), blank_code.size(), blank == wireframe && blank_code == wireframe));
+  Check(other_sums == 0 && sums != 0, std::format("P5 {} terrain accumulators; {} writers the list has wrong", sums, other_sums));
+  Check(roles[0][1] + roles[1][1] + roles[2][1] + roles[3][1] == 0 && roles[0][0] * roles[1][0] * roles[2][0] * roles[3][0] != 0,
+        std::format("P6 another diffuse / normal / gloss / specular colour map: tried on {} / {} / {} / {} writers, not what its name says on {} / {} / {} / {}",
+                    roles[0][0], roles[1][0], roles[2][0], roles[3][0], roles[0][1], roles[1][1], roles[2][1], roles[3][1]));
   std::printf("%s: %d failed; %.1f s, peak %.2f GB\n", failures == 0 ? "ALL PASS" : "FAILED", failures, double(GetTickCount64() - start) / 1000.0,
               tw_test::PrivateGb(true));
   return failures == 0 ? 0 : 1;

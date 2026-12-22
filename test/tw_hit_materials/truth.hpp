@@ -44,6 +44,7 @@ struct Planted {
   bool rain = true;
   float snow = 0.6f;
   float time = 123.4f;
+  std::string_view other_texture;  // the texture of this name holds other random texels
 };
 
 // A texel of the G-buffer as the lights read it, or of the terrain's three sums as they are.
@@ -61,14 +62,16 @@ struct Drawn {
   bool made = false;
   bool sums = false;  // a terrain accumulator: raw alone
   bool skin = false;
+  size_t targets = 0;  // the colours it writes
   std::string error;
   std::vector<Texel> texels;
 };
 
-// The terrain's layers, rocks and custom tiles: they add to three sums that a join divides.
+// The terrain's layers, rocks and custom tiles: they add to three sums that a join divides. (truth_tests.cpp's P5 holds the list
+// against the shaders themselves.)
 constexpr bool WritesSums(uint32_t hash) {
   constexpr auto ACCUMULATORS = std::to_array<uint32_t>({0x60A41D54, 0xF8E3854B, 0x1235D351, 0x17F0F5DC, 0x315E9639, 0xFC1FFD63, 0x9AE10D4F, 0x932C7489,
-                                                         0x0C3433AB, 0x41741DC5});
+                                                         0x0C3433AB, 0x41741DC5, 0x78D5A2EC});
   return std::ranges::find(ACCUMULATORS, hash) != ACCUMULATORS.end();
 }
 
@@ -111,6 +114,7 @@ class Painter {
       D3D11_SIGNATURE_PARAMETER_DESC output = {};
       reflection->GetOutputParameterDesc(i, &output);
       if (output.SystemValueType != D3D_NAME_TARGET) continue;
+      ++drawn.targets;
       const DXGI_FORMAT format = (output.ComponentType == D3D_REGISTER_COMPONENT_FLOAT32 ? DXGI_FORMAT_R32G32B32A32_FLOAT
                                   : output.ComponentType == D3D_REGISTER_COMPONENT_UINT32 ? DXGI_FORMAT_R32G32B32A32_UINT : DXGI_FORMAT_R32G32B32A32_SINT);
       targets[output.SemanticIndex] = Target(output.SemanticIndex, format);
@@ -334,7 +338,8 @@ void main(uint id : SV_VertexID, out Output o)
         context_->PSSetSamplers(binding.BindPoint, 1, &sampler);
       } else if (binding.Type == D3D_SIT_TEXTURE) {
         *skin |= std::string_view(binding.Name) == "s_skin_mask_map";
-        ID3D11ShaderResourceView* view = Texture(binding, binding.BindPoint, planted.ambient_white && std::string_view(binding.Name) == "s_ambient_map");
+        ID3D11ShaderResourceView* view = Texture(binding, binding.BindPoint + (binding.Name == planted.other_texture ? 128u : 0u),
+                                                 planted.ambient_white && std::string_view(binding.Name) == "s_ambient_map");
         context_->PSSetShaderResources(binding.BindPoint, 1, &view);
       }
     }

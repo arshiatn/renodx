@@ -239,6 +239,14 @@ int main(int argc, char** argv) {
   rock.first = 360;
   CheckText("B4 the next", material::log::Read(rock), "\n  depth draw 1");
   rock.vertex_shader = 0x758C250B;
+  rock.first_instance = 4;
+  CheckText("B4 control, its mesh with other instances", material::log::Read(rock), "\n  material draw of no depth draw (depth draw 1: its mesh, other instances)");
+  rock.first_instance = 0;
+  constexpr UINT OTHER_OFFSET = 32;
+  context->IASetVertexBuffers(1, 1, light_buffer.GetAddressOf(), &LIGHT_STRIDE, &OTHER_OFFSET);
+  CheckText("B4 control, its mesh with the instance buffer from another place", material::log::Read(rock),
+            "\n  material draw of no depth draw (depth draw 1: its mesh, other instances)");
+  context->IASetVertexBuffers(1, 1, light_buffer.GetAddressOf(), &LIGHT_STRIDE, &OFFSET);
   CheckText("B4 the second one's material draw", material::log::Read(rock), "\n  material draw of depth draw 1");
   rock.first = 999;
   CheckText("B4 control, another mesh's", material::log::Read(rock), "\n  material draw of no depth draw");
