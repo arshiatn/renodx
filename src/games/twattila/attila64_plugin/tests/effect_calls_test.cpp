@@ -934,7 +934,7 @@ constexpr std::array<Variant, 23> VARIANTS = {{
     {.name = L"add-foreign", .flip_before_init = ADD_SITE + 1, .add_in = false, .add_on = false, .line = "effect calls: particle add: not used ("},
     {.name = L"add-window", .flip_before_init = ADD_SITE - 12, .add_in = false, .add_on = false, .line = "effect calls: particle add: not used ("},
     {.name = L"add-code", .flip_before_init = 0x34e1e45, .add_in = false, .add_on = false, .line = "effect calls: particle add: game code differs (0x34e1e40+0x4a)"},
-    {.name = L"add-reader", .flip_before_init = 0x34e1870, .add_in = false, .add_on = false, .line = "effect calls: particle add: game code differs (0x34e1869+0x15)"},
+    {.name = L"add-reader", .flip_before_init = 0x34e1870, .add_in = false, .add_on = false, .line = "effect calls: particle add: game code differs (0x34e1866+0x18)"},
     {.name = L"add-word", .flip_before_init = 0x3c64230, .add_in = false, .add_on = false, .line = "effect calls: particle add: game code differs (0x3c64230+0x8)"},
     {.name = L"type-foreign", .flip_before_init = TYPE_SITE + 1, .type_in = false, .limit = 0, .line = "effect calls: effect type: not used ("},
     {.name = L"type-code", .flip_before_init = 0x34ad1f0, .type_in = false, .limit = 0, .line = "effect calls: effect type: game code differs (0x34ad1e5+0x208)"},

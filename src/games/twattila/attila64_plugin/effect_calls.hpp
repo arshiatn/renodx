@@ -67,9 +67,9 @@ inline constexpr size_t CONTROL_DESCRIPTION = 0xa8;
 inline constexpr std::array<size_t, 3> DESCRIPTION_LINKS = {0x40c, 0x380, 0x398};
 
 // The game code each call stands on. The add: what reads the rows and empties the buffer, the append and the buffer's
-// "is there room" behind the pipeline's table, and the one function that adds, up to its call. The type: the per-type update around its read of
-// the flag (which the row's own offer checks, main.cpp), the emitters' loop of an effect's update and the description's
-// place in an emitter.
+// "is there room" behind the pipeline's table, and the one function that adds, up to its call. The type: the per-type
+// update around its read of the flag (which the row's own offer checks, main.cpp), the emitters' loop of an effect's
+// update and the description's place in an emitter.
 inline constexpr std::array<battle_step::CodeRange, 8> ADD_RANGES = {{
     // The walk's last call reads and empties: its entry, the copy of the counted rows, the draw's test of the count,
     // where the count goes back to 0, and the walk's call of it.
@@ -192,7 +192,8 @@ inline constexpr uint32_t ALONE_SAMPLES = 8;
   const uint32_t samples = std::min(effects, ALONE_SAMPLES);
   uint32_t alone = 0;
   for (uint32_t sample = 0; sample < samples; ++sample) {
-    alone += (UpdatesAlone(battle_step::At<uint8_t*>(list, (size_t{sample} * effects / samples) * TYPE_EFFECT_BYTES)) ? 1 : 0);
+    const size_t index = size_t{sample} * effects / samples;
+    alone += (UpdatesAlone(battle_step::At<uint8_t*>(list, index * TYPE_EFFECT_BYTES)) ? 1 : 0);
   }
   return alone * 2 > samples;
 }
