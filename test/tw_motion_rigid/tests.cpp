@@ -3519,6 +3519,7 @@ static void TestSoldierNumbers() {
       if (!arm.motion) continue;
       seen.format = objects.drawn_motion_format;
       seen.pictures.push_back(ReadTexture(objects.drawn_motion.Get(), (seen.format == DXGI_FORMAT_R16G16_FLOAT ? 4u : 8u)));
+      seen.pictures.back().resize(size_t{WIDTH} * HEIGHT * 8);  // read as 32 bits below; 16 bits are a failure of their own (seen.format)
       seen.pictures.push_back(ReadTexture(objects.drawn_depth.Get(), 4));
       const auto& soldiers = objects.soldiers;
       seen.grown = std::max(seen.grown, soldiers.records.grown);
