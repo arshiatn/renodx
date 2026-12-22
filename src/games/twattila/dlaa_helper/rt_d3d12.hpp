@@ -419,6 +419,7 @@
 #include <optional>
 #include <tuple>
 
+#include "./rt_camera.hpp"
 #include "./rt_recording.h"
 #include "./rt_uses.h"
 #include "rt_burn.h"     // dxc -Fh (build.ps1, recorder builds)
@@ -8292,7 +8293,8 @@ class RtScene12 {
   static constexpr uint32_t RELEASE_FRAMES = 3600;
   // The dynamic BLASes (the units' without Mega Geometry, each drawn grass version) are refitted to each frame's poses
   // while their draws stay the same, and rebuilt after this many refits (NVIDIA's "Best Practices for Using NVIDIA RTX Ray
-  // Tracing", "Dynamic BLASes": refits degrade the BVH, so rebuild periodically).
+  // Tracing", "Dynamic BLASes": refits degrade the BVH, so rebuild periodically). RTX Remix never updates one with micromaps
+  // (rtx_accel_manager.cpp:1687); these hold none.
   static constexpr uint32_t UNITS_REBUILD_FRAMES = 30;
   // R-1867: the drawn grass's BLAS versions, each refitted while the frame's drawn grass has its layout (the same best
   // practices, "Dynamic BLASes": an update may not change the topology, so keep separate BLAS versions per topology)
@@ -12210,9 +12212,11 @@ class RtScene12 {
         const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
         const auto& placement = placements[index];
         const uint32_t slice = (version >= 6) ? shared.rt_capture_slices[index] : 0u;
+        const bool updated = (capture.flags & dlaa_bridge::RT_DYNAMIC) != 0
+                             && (capture_part[index] == CapturePart::DRAWN_GRASS || (capture_part[index] == CapturePart::REST && !clusters_));
         const std::array<uint32_t, 8> entry = {capture.first_vertex, capture.vertex_count / 3 * 3, placement.normal_offset, placement.uv_offset,
                                                placement.record, slice | (RecordFlags(capture, placement.masked, version) << 16),
-                                               scene_triangles, capture.flags | own_cutoff_flags};
+                                               scene_triangles, capture.flags | own_cutoff_flags | (updated ? 0x80000000u : 0u)};  // CAPTURE_UPDATED
         std::memcpy(slot->table_data + index * 8, entry.data(), sizeof(entry));
         sheets_met_ = sheets_met_ || (version >= 11 && (capture.flags & dlaa_bridge::RT_THIN) != 0);
         if (placement.record != UINT32_MAX) scene_triangles += capture.vertex_count / 3;
@@ -12233,6 +12237,7 @@ class RtScene12 {
       list->SetPipelineState(scene_data_pipeline_.Get());
       list->SetComputeRoot32BitConstants(ROOT_DISPATCH, 4, scene_dispatch.data(), 0);
       list->SetComputeRoot32BitConstants(ROOT_DISPATCH, 4, shared.rt_view_projection + 12, 4);
+      list->SetComputeRoot32BitConstants(ROOT_BOUNCE, 3, CameraAt(shared.rt_view_projection).data(), 0);
       list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, vertex_buffer_->GetGPUVirtualAddress());
       list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_INDICES, slot->left_out->GetGPUVirtualAddress());
       // The position pool for this dispatch and the compact one below (no pass between them binds the scratch).
