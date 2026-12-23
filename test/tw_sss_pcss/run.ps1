@@ -153,7 +153,7 @@ if ($Step -eq 'build' -or $Step -eq 'all') {
   )
   $faultFolder = Join-Path $testBuild 'fault_src'
   New-Item -ItemType Directory -Force -Path $faultFolder | Out-Null
-  Copy-Item -Path (Join-Path $shaders 'sss*.hlsl*') -Destination $faultFolder -Force
+  Copy-Item -Path (Join-Path $shaders 'sss*.hlsl*'), (Join-Path $shaders 'depth_normal.hlsli') -Destination $faultFolder -Force
   # Attila's form ends at the #else before the other add-ons' (they have lines of the same text).
   $whole = [IO.File]::ReadAllText($header) -replace "`r`n", "`n"
   $formEnd = $whole.IndexOf("`n#else`n")

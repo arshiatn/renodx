@@ -555,17 +555,28 @@ Viewed ViewPosition(const Frame& frame, int x, int y, const Arithmetic& arithmet
   return {.position = {arithmetic.Divide(view[0], view[3]), arithmetic.Divide(view[1], view[3]), arithmetic.Divide(view[2], view[3])}, .view = view};
 }
 
+// Along each screen axis the side whose two pixels go on to this pixel's depth (depth_normal.hlsli).
 Vector ViewNormal(const Frame& frame, int x, int y, const Vector& position, const Arithmetic& arithmetic) {
-  const Vector left = ViewPosition(frame, std::max(x - 1, 0), y, arithmetic).From(position, arithmetic);
-  const Vector right = ViewPosition(frame, std::min(x + 1, WIDTH - 1), y, arithmetic).Less(position, arithmetic);
-  const Vector up = ViewPosition(frame, x, std::max(y - 1, 0), arithmetic).From(position, arithmetic);
-  const Vector down = ViewPosition(frame, x, std::min(y + 1, HEIGHT - 1), arithmetic).Less(position, arithmetic);
-  const Vector across = (x == WIDTH - 1 || (x > 0 && std::fabs(left[2]) < std::fabs(right[2]))) ? left : right;
-  const Vector along = (y == HEIGHT - 1 || (y > 0 && std::fabs(up[2]) < std::fabs(down[2]))) ? up : down;
-  const Vector normal = arithmetic.Cross(across, along);
-  const float length_squared = arithmetic.Dot(normal, normal);
-  if (!(length_squared > 0.f)) return {0.f, 0.f, 0.f};
-  return Scale(normal, arithmetic.InverseRoot(length_squared) * ((arithmetic.Dot(normal, position) > 0.f) ? -1.f : 1.f));
+  const auto along = [&](int step_x, int step_y) -> Vector {
+    const auto depth = [&](int steps) { return std::fabs(frame.depth[size_t(y + (steps * step_y)) * WIDTH + x + (steps * step_x)]); };
+    const auto there = [&](int steps) {
+      const int at_x = x + (steps * step_x);
+      const int at_y = y + (steps * step_y);
+      return at_x >= 0 && at_y >= 0 && at_x < WIDTH && at_y < HEIGHT && depth(steps) != 1.f;
+    };
+    const auto miss = [&](int side) {
+      return (there(side) && there(2 * side)) ? std::fabs((depth(side) - depth(2 * side)) + (depth(side) - depth(0))) : 1.0e30f;
+    };
+    const float minus = miss(-1);
+    const float plus = miss(1);
+    const bool no_side = plus >= 1.0e30f && minus >= 1.0e30f;
+    if (no_side ? there(1) : (plus <= minus)) return ViewPosition(frame, x + step_x, y + step_y, arithmetic).Less(position, arithmetic);
+    if (!no_side || there(-1)) return ViewPosition(frame, x - step_x, y - step_y, arithmetic).From(position, arithmetic);
+    return {float(step_x), float(step_y), 0.f};
+  };
+  const Vector normal = arithmetic.Cross(along(1, 0), along(0, 1));
+  const Vector unit = Scale(normal, arithmetic.InverseRoot(arithmetic.Dot(normal, normal)));
+  return (arithmetic.Dot(unit, position) > 0.f) ? Scale(unit, -1.f) : unit;
 }
 
 // `from`: less that point.

@@ -58,12 +58,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (cell.x >= width || cell.y >= height || (path_flags & PATH_HISTORY_VALID) == 0u) return;
     const float4 seen = KeptPosition(cell);
     if (seen.w <= 0.f) return;
-    // Its cell's face by the normal across last frame's positions there (toward the camera).
-    const uint2 last = uint2(width, height) - 1u;
-    const float3 along_x = KeptPosition(min(cell + uint2(1u, 0u), last)).xyz - seen.xyz;
-    const float3 along_y = KeptPosition(min(cell + uint2(0u, 1u), last)).xyz - seen.xyz;
-    const float3 normal = cross(along_y, along_x);
-    CacheAddInWave(seen.xyz, (dot(normal, Camera() - seen.xyz) < 0.f) ? -normal : normal, PreviousLight(cell), entry);
+    // Its cell's face by the surface's normal in last frame's picture, toward its eye (0 in its own places, history_step in these).
+    const float3 last_eye = (history_step.w != 0.f) ? history_step.xyz : Camera();
+    const float3 normal = SurfaceNormalBy(int2(cell), int2(width, height), seen, KeptNeighbours(int2(cell)), previous_view_projection, last_eye);
+    CacheAddInWave(seen.xyz, normal, PreviousLight(cell), entry);
     return;
   }
   if (cell.x >= bounce_width || cell.y >= bounce_height) return;

@@ -817,6 +817,12 @@ int main(int argc, char** argv) {
       if (last_place[torch] != NO_TORCH) maps_written[LISTED_ROOM + last_place[torch]] = torch;
     }
   };
+  // The camera over the floor, for its surface normals: the picture across is x, down is z, the view is down.
+  const float across = camera[1] / camera[0];
+  const float down = camera[1] / camera[2];
+  const std::array<float, 16> FLOOR_ROWS = {across, 0.f, 0.f, -camera[1], 0.f, 0.f, -down, camera[1], 0.f, 0.f, 0.f, 0.f, 0.f, -1.f, 0.f, camera[1]};
+  // The last trace's: the same picture, every place as deep as the floor (some parts put the last trace's surfaces far below it).
+  const std::array<float, 16> LAST_ROWS = {across, 0.f, 0.f, -camera[1], 0.f, 0.f, -down, camera[1], 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, camera[1]};
   // The constants a pass reads (set_bytes leaves out a cbuffer it does not).
   const auto set_constants = [&](Pass* pass, uint32_t frame, uint32_t di_flags, uint32_t flags) {
     set_uint(pass, "Settings", "frame", frame);
@@ -825,6 +831,8 @@ int main(int argc, char** argv) {
     set_uint(pass, "Settings", "height", HEIGHT);
     set_bytes(pass, "Settings", "light_size", &light_size, 4);
     set_uint(pass, "Settings", "light_tile_row", HEIGHT);
+    set_bytes(pass, "Paths", "view_projection", FLOOR_ROWS.data(), sizeof(FLOOR_ROWS));
+    set_bytes(pass, "Paths", "previous_view_projection", LAST_ROWS.data(), sizeof(LAST_ROWS));
     set_bytes(pass, "Lights", "lights", lights.data(), sizeof(lights));
     set_uint(pass, "Lights", "light_count", light_total);
     set_bytes(pass, "Lights", "light_colours", colours.data(), sizeof(colours));

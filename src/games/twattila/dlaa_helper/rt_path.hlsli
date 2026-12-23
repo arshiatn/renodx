@@ -3035,13 +3035,7 @@ void PathTraceTexel(uint2 id) {
     if (previous.count > 0.f && held.w > 0.f) {
       const float3 held_normal = LoadReceiverNormal(reuse_data[RESERVOIR_HISTORY], previous_texel);
       const uint2 held_pixel = min(previous_texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u);
-      const int2 last = int2(width, height) - 1;
-      Neighbours around;
-      around.left = KeptPosition(clamp(int2(held_pixel) - int2(1, 0), 0, last));
-      around.right = KeptPosition(clamp(int2(held_pixel) + int2(1, 0), 0, last));
-      around.above = KeptPosition(clamp(int2(held_pixel) - int2(0, 1), 0, last));
-      around.below = KeptPosition(clamp(int2(held_pixel) + int2(0, 1), 0, last));
-      held_origin = StartPast(RayOrigin(held, held_normal, PlanarOf(held, held_normal, around)), held);
+      held_origin = StartPast(RayOrigin(held, held_normal, PlanarOf(held, held_normal, KeptNeighbours(int2(held_pixel)))), held);
     }
 #else
     const float4 kept_start = MovedPlace(surface_origins[1u - set][previous_texel], history_step);
