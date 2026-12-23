@@ -74,7 +74,9 @@
 // W3  under the border, the arcs and the particles: the colour of the same frame drawn without them.
 // W4  nothing see-through: equal everywhere and written, also after a frame that looked different.
 // W5  no fog, the fog into another texture or into a multisampled one: not written, said once.
-// W6  Particle Resolution Half and Quarter, with and without its edges: the same bytes as Full.
+// W6  Particle Resolution Half and Quarter, with and without its edges: the same bytes as Full. From a camera that sees the layer
+//     holds the card (its mean light in the scene within 2 % of Full's); from the battle's own, which has no size, every pixel is
+//     an edge and the colour is Full's.
 // W7  at 50 and 67 %: right in the drawn corner, nothing written outside it.
 // W8  the game's picture, and what is bound after every hooked draw, are what they are without it.
 // W9  draws into an 8-bit picture, a portrait, another texture and a corner of the scene change nothing.
@@ -991,6 +993,19 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
       cold();
       for (uint32_t index = 0; index < 6; ++index) draw_battle(settings, lit, layers);
     };
+    // The particles' camera: one that sees, 1 + 3 x the depth in front of the eye at the drawn size (c17-c20, c29: light_bounce.hlsli's
+    // camera), or the battle's, which has no size (every pixel an edge, nothing right in the particles' layer).
+    ComPtr<ID3D11Buffer> seeing_camera;
+    device->CreateBuffer(&camera_desc, nullptr, seeing_camera.GetAddressOf());
+    const auto look = [&](bool sees) {
+      std::array<float, 4 * 36> seeing = {};
+      seeing[17 * 4] = seeing[(18 * 4) + 1] = seeing[(19 * 4) + 3] = seeing[(20 * 4) + 3] = 1.f;
+      seeing[(19 * 4) + 2] = 3.f;
+      const std::array<float, 2> drawn = {float(runtime.render_width), float(runtime.render_height)};
+      std::ranges::copy(std::array{drawn[0], drawn[1], 1.f / drawn[0], 1.f / drawn[1]}, seeing.begin() + (29 * 4));
+      context->UpdateSubresource(seeing_camera.Get(), 0, nullptr, seeing.data(), 0, 0);
+      particle_camera = (sees ? seeing_camera : camera).Get();
+    };
     layer::half_resolution_row = 0.f;
 
     if (!before_alone || masks_alone) {
@@ -1117,22 +1132,13 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
       // F3, F4: the cover out of the particles' layer; the game's picture.
       {
         std::vector<uint8_t> full;
-        ComPtr<ID3D11Buffer> seeing_camera;
-        device->CreateBuffer(&camera_desc, nullptr, seeing_camera.GetAddressOf());
         for (const auto& [resolution, edges, sees] : {std::tuple{0.f, 0.f, true}, std::tuple{1.f, 0.f, true}, std::tuple{1.f, 1.f, true}, std::tuple{1.f, 1.f, false},
                                                       std::tuple{2.f, 0.f, true}, std::tuple{2.f, 1.f, true}, std::tuple{2.f, 1.f, false}}) {
           layer::half_resolution_row = resolution;
           layer::edges_row = edges;
           fsr_inputs = 0;
           settle(fsr_quality, scene, {.points = true, .cards = CARDS});
-          // 1 + 3 x the depth in front of the eye (c17-c20, c29: light_bounce.hlsli's camera).
-          std::array<float, 4 * 36> seeing = {};
-          seeing[17 * 4] = seeing[(18 * 4) + 1] = seeing[(19 * 4) + 3] = seeing[(20 * 4) + 3] = 1.f;
-          seeing[(19 * 4) + 2] = 3.f;
-          const std::array<float, 2> drawn = {float(runtime.render_width), float(runtime.render_height)};
-          std::ranges::copy(std::array{drawn[0], drawn[1], 1.f / drawn[0], 1.f / drawn[1]}, seeing.begin() + (29 * 4));
-          context->UpdateSubresource(seeing_camera.Get(), 0, nullptr, seeing.data(), 0, 0);
-          particle_camera = (sees ? seeing_camera : camera).Get();
+          look(sees);
           settle(fsr_quality, scene, {.points = true, .cards = CARDS});  // the layer's smoothing: both pictures' frames from this camera
           draw_battle(fsr_quality, scene, {.seed = 5, .points = true, .cards = CARDS});
           CHECK("F4", !masks_written());
@@ -1163,7 +1169,7 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
           std::printf("  F3: Particle Resolution %.0f, edges %.0f%s: %zu of %zu covered pixels off Full's cover\n", resolution, edges, (sees ? "" : ", every pixel an edge"), wrong, covered);
           CHECK("F3", wrong == 0 && covered > 1000);
         }
-        particle_camera = camera.Get();
+        look(false);
         layer::half_resolution_row = 0.f;
         layer::edges_row = 1.f;
       }
@@ -1329,10 +1335,29 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
     {
       std::vector<uint8_t> full;
       std::vector<uint8_t> full_colour;
-      for (const auto& [resolution, edges] : {std::pair{0.f, 0.f}, std::pair{1.f, 0.f}, std::pair{1.f, 1.f}, std::pair{2.f, 0.f}, std::pair{2.f, 1.f}}) {
+      // The card's mean light (green), without the layer's two texels at its rim.
+      const auto card_mean = [&](const std::vector<uint8_t>& colour, float rim) {
+        const auto& card = SEE_THROUGH[2];
+        const auto pixel = [rim](float share, UINT size, float inwards) { return static_cast<UINT>((share * float(size)) + (inwards * rim)); };
+        double sum = 0.;
+        size_t count = 0;
+        for (UINT y = pixel(card[1], runtime.render_height, 1.f); y < pixel(card[3], runtime.render_height, -1.f); ++y) {
+          for (UINT x = pixel(card[0], runtime.render_width, 1.f); x < pixel(card[2], runtime.render_width, -1.f); ++x) {
+            HALF green = 0;
+            std::memcpy(&green, colour.data() + (((size_t{y} * W) + x) * 8) + 2, 2);
+            sum += double{XMConvertHalfToFloat(green)};
+            ++count;
+          }
+        }
+        return sum / double(std::max<size_t>(count, 1));
+      };
+      for (const auto& [resolution, edges, sees] : {std::tuple{0.f, 0.f, true}, std::tuple{1.f, 0.f, true}, std::tuple{1.f, 1.f, true}, std::tuple{1.f, 1.f, false},
+                                                    std::tuple{2.f, 0.f, true}, std::tuple{2.f, 1.f, true}, std::tuple{2.f, 1.f, false}}) {
         layer::half_resolution_row = resolution;
         layer::edges_row = edges;
         settle(performance, scene);
+        look(sees);
+        settle(performance, scene);  // every frame of the picture from this camera
         draw_battle(performance, scene, {.seed = 5});
         CHECK("W6", (layer::internal::runtime.closed_frame == layer::internal::runtime.frame) == (resolution != 0.f) && written());
         const std::vector<uint8_t> before = before_plane();
@@ -1344,10 +1369,13 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
         }
         const size_t same = differing(before, full);
         const size_t particles = differing(colour, full_colour);
-        // This camera makes every pixel an edge: there the particles are drawn again at full size, the colour is Full's.
-        CHECK("W6", same == 0 && (particles != 0) == (edges == 0.f));
-        std::printf("  W6: Particle Resolution %.0f, edges %.0f: %zu pixels of the picture before differ from Full's, %zu of the colour\n", resolution, edges, same, particles);
+        const float rim = 4.f * resolution;  // two texels of the layer
+        const double light = card_mean(colour, rim) / card_mean(full_colour, rim);
+        CHECK("W6", same == 0 && (particles != 0) == sees && std::abs(light - 1.) < 0.02);
+        std::printf("  W6: Particle Resolution %.0f, edges %.0f%s: %zu pixels of the picture before differ from Full's, %zu of the colour; the card's light x %.4f\n",
+                    resolution, edges, (sees ? "" : ", every pixel an edge"), same, particles, light);
       }
+      look(false);
       layer::half_resolution_row = 0.f;
     }
 
