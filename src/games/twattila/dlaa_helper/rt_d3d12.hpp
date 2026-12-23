@@ -3361,9 +3361,9 @@ class RtScene12 {
     const BakeCounts& counts = bake_counts_;
     return std::format(
         "Bake census frame {}: {} static masked meshes baked, {} unbaked, {} waiting, {} failed, {} kept at their build; queue: {} dropped (gone {}, "
-        "rebuilt {}), {} cancelled at a new scene, {} queued at load; {} bakes in flight, lab mutants 0x{:X}",
+        "rebuilt {}), {} cancelled at a new scene, {} queued at load; {} bakes in flight, lab mutants 0x{:X}; {} cluster sets given theirs",
         frame, baked, masked - baked, micromap_waiting_.size(), counts.failed, counts.kept_at_build,
-        counts.gone + counts.rebuilt, counts.gone, counts.rebuilt, counts.cancelled, counts.queued_at_load, MicromapsUnderWay(), BakeMutants());
+        counts.gone + counts.rebuilt, counts.gone, counts.rebuilt, counts.cancelled, counts.queued_at_load, MicromapsUnderWay(), BakeMutants(), counts.sets_given);
   }
 
   // The scene between two frames (none of its work on its way) into `folder`/state.bin, `frame` the first recorded: its
@@ -11777,8 +11777,8 @@ class RtScene12 {
   }
 #if defined(RENODX_RECORDER)
   // R-1968's lab mutants (recorder builds only: each plants a wrong queue or a wrong bake, a bar's control; set and not 0):
-  // RENODX_TW_MUTANT_KEEP_STALE (no cancel, no walk: C2d's KS), RENODX_TW_MUTANT_DEFER_DROP (no room, no queue entry: today's rule, C2c's DD), RENODX_TW_MUTANT_KEPT_SHIFT (a queued
-  // bake's rebuild from its kept positions + 48 B, one triangle fewer: P1's FP), RENODX_TW_MUTANT_NEW_BAKES=ft|fo (a
+  // RENODX_TW_MUTANT_KEEP_STALE (no cancel, no walk: C2d's KS), RENODX_TW_MUTANT_DEFER_DROP (no room, no queue entry: the
+  // rule before R-1968, C2c's DD), RENODX_TW_MUTANT_KEPT_SHIFT (a queued bake's rebuild from its kept positions + 48 B, one triangle fewer: P1's FP), RENODX_TW_MUTANT_NEW_BAKES=ft|fo (a
   // queued bake links every triangle to the special index fully transparent / fully opaque instead of its array: P1's FT,
   // P2's FO) and RENODX_TW_MUTANT_BAKE_CUTOFF (R-1613's MUTANT_BAKE_CUTOFF: +0.05 on the bakes' cut-off alone, both
   // bakers and the player's rebake: C2b's control).
@@ -14735,14 +14735,19 @@ class RtScene12 {
       list->ResourceBarrier(1, &uav_barrier);
     }
     // A scratch arena for builds recorded together (one barrier after them; grown, the old one released once the GPU
-    // is past this request).
+    // is past this request). Without memory for a larger one the old one stays: the micromaps' arrays ask again every request,
+    // and the BLASes after them must not lose the scratch they fit in.
     const auto ensure_scratch = [&](uint64_t bytes) {
       if (bytes <= scratch_bytes_) return true;
-      if (scratch_) releases_.push_back({.value = own_value_ + 1, .resource = std::move(scratch_)});
-      scratch_bytes_ = std::max(bytes, scratch_bytes_ * 2);
-      scratch_ = Buffer(scratch_bytes_, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
-      if (!scratch_) scratch_bytes_ = 0;
-      return static_cast<bool>(scratch_);
+      for (const uint64_t size : {std::max(bytes, scratch_bytes_ * 2), bytes}) {
+        ComPtr<ID3D12Resource> larger = Buffer(size, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COMMON);
+        if (!larger) continue;
+        if (scratch_) releases_.push_back({.value = own_value_ + 1, .resource = std::move(scratch_)});
+        scratch_ = std::move(larger);
+        scratch_bytes_ = size;
+        return true;
+      }
+      return false;
     };
     // New captures: their vertices copied from the shared texture, a place each (record, pool ranges), the scene data,
     // micromaps for new leaves (DXR 1.2), a BLAS each (built for tracing) and the units' one BLAS (refitted).
@@ -15790,6 +15795,7 @@ class RtScene12 {
             set.micromap_indices = made.indices_offset;
             ++micromap_tally_[3];
 #if defined(RENODX_RECORDER)
+            ++bake_counts_.sets_given;
             if (journal_on_) {
               set_journal_[made.bake->key] = {.build = set.generation, .unread = made.bake->gpu && made.bake->indices.empty(), .data = made.bake->data,
                                               .descs = made.bake->descs, .indices = made.bake->indices, .histogram = made.bake->histogram};
@@ -19157,8 +19163,13 @@ class RtScene12 {
       return buffer->Release() == 1;
     };
     if (bakes.empty()) {
-      // They go once nothing is on its way: 100 MB and more at a battle's start.
-      if (micromap_reads_.empty() && micromap_waiting_.empty()) {
+      // They go once nothing is on its way: 100 MB and more at a battle's start. A mesh that waits for its mask, or for Opacity
+      // Micromaps to be on, bakes nothing now, and it may wait as long as it lives; an array waiting for its BLAS's room says that
+      // memory is short [as RTXPT lets its baker go with its last task: OmmBuildQueue.cpp:815-818; RTX Remix its scratch every
+      // frame: rtx_opacity_micromap_manager.cpp:2637-2640].
+      if (micromap_reads_.empty()
+          && (!leaf_micromaps_ || !micromap_links_.empty()
+              || std::ranges::none_of(micromap_waiting_, [this](const MicromapRead& waiting) { return MaskBakes(waiting.mask); }))) {
         for (auto& kept : gpu.outputs) std::erase_if(kept, unused);
       }
       return;
@@ -22171,6 +22182,7 @@ class RtScene12 {
     uint64_t rebuilt = 0;
     uint64_t cancelled = 0;
     uint64_t queued_at_load = 0;
+    uint64_t sets_given = 0;  // cluster sets whose micromaps' array was built
   };
   BakeCounts bake_counts_;
 #endif
