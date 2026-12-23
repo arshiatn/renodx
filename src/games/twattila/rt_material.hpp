@@ -199,6 +199,24 @@ enum class Constant : uint8_t {
   WIND_DIRECTION,
 };
 constexpr size_t CONSTANT_COUNT = 36;
+static_assert(static_cast<uint32_t>(Constant::UNLIT) == MATERIAL_CONSTANT_UNLIT);
+static_assert(static_cast<uint32_t>(Constant::DISSOLVE_ENABLE) == MATERIAL_CONSTANT_DISSOLVE_ENABLE);
+static_assert(static_cast<uint32_t>(Constant::UNTEXTURED) == MATERIAL_CONSTANT_UNTEXTURED);
+static_assert(static_cast<uint32_t>(Constant::SECOND_UV_TILE_INTERVAL) == MATERIAL_CONSTANT_SECOND_UV_TILE_INTERVAL);
+static_assert(static_cast<uint32_t>(Constant::DECAL_UV_RECT) == MATERIAL_CONSTANT_DECAL_UV_RECT);
+static_assert(static_cast<uint32_t>(Constant::FACTION_COLOURS) == MATERIAL_CONSTANT_FACTION_COLOURS);
+static_assert(static_cast<uint32_t>(Constant::TREE_TINTS) == MATERIAL_CONSTANT_TREE_TINTS);
+static_assert(static_cast<uint32_t>(Constant::LEAF_TINTS) == MATERIAL_CONSTANT_LEAF_TINTS);
+static_assert(static_cast<uint32_t>(Constant::CAMPAIGN_TREE_FADE) == MATERIAL_CONSTANT_CAMPAIGN_TREE_FADE);
+static_assert(static_cast<uint32_t>(Constant::GRASS_FAR_ADDITION) == MATERIAL_CONSTANT_GRASS_FAR_ADDITION);
+static_assert(static_cast<uint32_t>(Constant::GRASS_FAR_SCALE) == MATERIAL_CONSTANT_GRASS_FAR_SCALE);
+static_assert(static_cast<uint32_t>(Constant::CLOTH_FRONT_COLOUR) == MATERIAL_CONSTANT_CLOTH_FRONT_COLOUR);
+static_assert(static_cast<uint32_t>(Constant::CLOTH_BACK_COLOUR) == MATERIAL_CONSTANT_CLOTH_BACK_COLOUR);
+static_assert(static_cast<uint32_t>(Constant::SAIL_SCALE) == MATERIAL_CONSTANT_SAIL_SCALE);
+static_assert(static_cast<uint32_t>(Constant::OUTPUT_GAMMA) == MATERIAL_CONSTANT_OUTPUT_GAMMA);
+static_assert(static_cast<uint32_t>(Constant::BLEND_BUFFER) == MATERIAL_CONSTANT_BLEND_BUFFER);
+static_assert(static_cast<uint32_t>(Constant::BLEND_SCALES_BUFFER) == MATERIAL_CONSTANT_BLEND_SCALES_BUFFER);
+static_assert(static_cast<uint32_t>(Constant::TERRAIN_HEIGHT_BUFFER) == MATERIAL_CONSTANT_HEIGHT_BUFFER);
 
 struct ConstantName {
   std::string_view buffer;

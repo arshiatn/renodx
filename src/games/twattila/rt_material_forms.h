@@ -100,6 +100,26 @@
 #define MATERIAL_SAMPLERS       16u
 #define MATERIAL_LAYERS_SHIFT   20u
 
+// The draw's constants, in rt_material.hpp's Constant order: where dlaa_bridge.h RtSurface::places_row has each one's place.
+#define MATERIAL_CONSTANT_UNLIT                   0u
+#define MATERIAL_CONSTANT_DISSOLVE_ENABLE         1u
+#define MATERIAL_CONSTANT_UNTEXTURED              2u
+#define MATERIAL_CONSTANT_SECOND_UV_TILE_INTERVAL 3u
+#define MATERIAL_CONSTANT_DECAL_UV_RECT           4u
+#define MATERIAL_CONSTANT_FACTION_COLOURS         6u
+#define MATERIAL_CONSTANT_TREE_TINTS              7u
+#define MATERIAL_CONSTANT_LEAF_TINTS              9u
+#define MATERIAL_CONSTANT_CAMPAIGN_TREE_FADE      10u
+#define MATERIAL_CONSTANT_GRASS_FAR_ADDITION      12u
+#define MATERIAL_CONSTANT_GRASS_FAR_SCALE         13u
+#define MATERIAL_CONSTANT_CLOTH_FRONT_COLOUR      14u
+#define MATERIAL_CONSTANT_CLOTH_BACK_COLOUR       15u
+#define MATERIAL_CONSTANT_SAIL_SCALE              16u
+#define MATERIAL_CONSTANT_OUTPUT_GAMMA            17u
+#define MATERIAL_CONSTANT_BLEND_BUFFER            18u  // whole buffers from here on
+#define MATERIAL_CONSTANT_BLEND_SCALES_BUFFER     19u
+#define MATERIAL_CONSTANT_HEIGHT_BUFFER           20u
+
 #ifdef __cplusplus
 namespace twattila::rt_material {
 

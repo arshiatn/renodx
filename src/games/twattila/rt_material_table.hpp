@@ -433,13 +433,13 @@ class Surfaces {
     // Water, terrain, sky and decals have no material of their own here (rt_material_form_table.hpp).
     if (!map || (listed && LayoutOf(map->family) == Layout::NONE)) return nullptr;
     auto writer = std::make_unique<Writer>(Writer{.map = *map, .listed = listed.has_value()});
-    std::array<uint8_t, dlaa_bridge::RT_PLACE_ROW_BYTES> places;
+    std::array<uint8_t, dlaa_bridge::RT_CONSTANT_ROW_BYTES> places;
     places.fill(NO_PLACE);
     std::ranges::copy(map->places, places.begin());
     const auto row = std::ranges::find(place_rows_, places);
     writer->places_row = static_cast<uint32_t>(row - place_rows_.begin());
     if (row == place_rows_.end()) {
-      if (place_rows_.size() >= dlaa_bridge::RT_PLACE_ROWS) return nullptr;
+      if (place_rows_.size() >= dlaa_bridge::RT_CONSTANT_ROWS) return nullptr;
       place_rows_.push_back(places);
     }
     for (size_t index = 0; index < MATERIAL_MAPS; ++index) {
@@ -536,7 +536,7 @@ class Surfaces {
   Streamed constants_shader_;
   std::unordered_map<uint32_t, Shaders> shaders_;  // by the game's vertex shader
   std::unordered_map<uint32_t, std::unique_ptr<Writer>> writers_;  // by the game's pixel shader; null: it has no material
-  std::vector<std::array<uint8_t, dlaa_bridge::RT_PLACE_ROW_BYTES>> place_rows_;
+  std::vector<std::array<uint8_t, dlaa_bridge::RT_CONSTANT_ROW_BYTES>> place_rows_;
   std::vector<dlaa_bridge::RtMaterial> records_;
   std::unordered_map<dlaa_bridge::RtMaterial, uint32_t, RecordHash, RecordEqual> numbers_;
   uint32_t material_generation_ = 1;

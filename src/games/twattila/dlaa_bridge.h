@@ -256,8 +256,8 @@ struct RtSurface {
 constexpr uint32_t RT_MATERIALS = 16384;
 constexpr uint32_t RT_SURFACES = 3072;  // a frame; the battles counted had 2,306 at most
 static_assert(RT_SURFACES <= RT_SURFACE_NUMBER);
-constexpr uint32_t RT_PLACE_ROWS = 1024;
-constexpr uint32_t RT_PLACE_ROW_BYTES = 48;
+constexpr uint32_t RT_CONSTANT_ROWS = 1024;
+constexpr uint32_t RT_CONSTANT_ROW_BYTES = 48;
 constexpr uint32_t RT_SURFACE_REGISTERS = 32;
 // The shared stream-output buffers: a corner's 8 words, an instance's 16, a surface's registers and behind the last surface's the
 // frame's own values (RT_FRAME_*, each the game's float or its first).
@@ -279,7 +279,7 @@ constexpr uint32_t RT_FRAME_VALUES = 7;
 struct RtMaterialData {
   RtMaterial materials[RT_MATERIALS] = {};
   RtSurface surfaces[RT_SURFACES] = {};
-  uint8_t places[RT_PLACE_ROWS][RT_PLACE_ROW_BYTES] = {};
+  uint8_t places[RT_CONSTANT_ROWS][RT_CONSTANT_ROW_BYTES] = {};
 };
 static_assert(sizeof(RtMaterial) == 160 && sizeof(RtSurface) == 32 && sizeof(RtMaterialData) == 2621440 + 98304 + 49152);
 // The mesh was seen moving lately: its instances where they are now only (none kept from earlier draws).

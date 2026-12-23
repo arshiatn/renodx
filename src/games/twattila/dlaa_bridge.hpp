@@ -73,7 +73,7 @@ struct MaterialRequest {
   uint32_t values_generation = 0;
   uint32_t material_generation = 0;
   std::span<const RtMaterial> materials;
-  std::span<const std::array<uint8_t, RT_PLACE_ROW_BYTES>> places;
+  std::span<const std::array<uint8_t, RT_CONSTANT_ROW_BYTES>> places;
   std::span<const RtSurface> surfaces;
   std::span<const uint32_t> capture_surfaces;  // as TraceRequest::captures
   std::span<const uint32_t> capture_values;
@@ -1912,7 +1912,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
       const uint32_t known = std::min(bridge.material_count, count);
       std::copy_n(materials.materials.begin() + known, count - known, data.materials + known);
       bridge.material_count = count;
-      std::memcpy(data.places, materials.places.data(), std::min<size_t>(materials.places.size(), RT_PLACE_ROWS) * RT_PLACE_ROW_BYTES);
+      std::memcpy(data.places, materials.places.data(), std::min<size_t>(materials.places.size(), RT_CONSTANT_ROWS) * RT_CONSTANT_ROW_BYTES);
       std::copy_n(materials.surfaces.begin(), std::min<size_t>(materials.surfaces.size(), RT_SURFACES), data.surfaces);
     }
     shared->rt_vertex_values = materials.vertex_values;
@@ -1921,7 +1921,7 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     shared->rt_values_generation = materials.values_generation;
     shared->rt_material_generation = materials.material_generation;
     shared->rt_material_count = has_materials ? bridge.material_count : 0u;
-    shared->rt_place_row_count = has_materials ? static_cast<uint32_t>(std::min<size_t>(materials.places.size(), RT_PLACE_ROWS)) : 0u;
+    shared->rt_place_row_count = has_materials ? static_cast<uint32_t>(std::min<size_t>(materials.places.size(), RT_CONSTANT_ROWS)) : 0u;
     shared->rt_surface_count = has_materials ? static_cast<uint32_t>(std::min<size_t>(materials.surfaces.size(), RT_SURFACES)) : 0u;
     std::fill_n(shared->rt_capture_surfaces, shared->rt_capture_count, 0u);
     std::fill_n(shared->rt_capture_values, shared->rt_capture_count, RT_NO_CORNERS);

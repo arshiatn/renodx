@@ -1065,8 +1065,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
     tables.materials = material_records;
     tables.surfaces.assign(material_data->surfaces, material_data->surfaces + std::min(from.rt_surface_count, twattila::dlaa_bridge::RT_SURFACES));
-    tables.places.resize(std::min(from.rt_place_row_count, twattila::dlaa_bridge::RT_PLACE_ROWS));
-    std::memcpy(tables.places.data(), material_data->places, tables.places.size() * twattila::dlaa_bridge::RT_PLACE_ROW_BYTES);
+    tables.places.resize(std::min(from.rt_place_row_count, twattila::dlaa_bridge::RT_CONSTANT_ROWS));
+    std::memcpy(tables.places.data(), material_data->places, tables.places.size() * twattila::dlaa_bridge::RT_CONSTANT_ROW_BYTES);
     return tables;
   };
 #if defined(RENODX_RECORDER)
