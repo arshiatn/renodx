@@ -221,7 +221,7 @@ def light_channels(truth, labels, base, again, arm):
 def edge(truth, without, arm, along="rows", limit=.01, axes=(LUMA,), base=None):
     """Bars B1 and B2 on a soft shadow edge: `truth` with the board, `without` without it; `along`: the edge's place changes with it.
     `base`: NVIDIA's own form as it ships, which trades light for calm there: a band then lies no farther from the truth than its
-    band does + 0.5 %, and the edge is at most as wide as its + 3 %."""
+    band does + 0.5 %, and the edge's width lies between the truth's and its, 3 % past either at most."""
     # A line of the picture along the edge has one share: a pixel's own would sort the truth's noise into the bands.
     cut = 1 if along == "rows" else 0
     line = (truth.y * without.lit).sum(cut) / np.maximum(without.y.sum(cut), 1e-12)
@@ -256,13 +256,17 @@ def edge(truth, without, arm, along="rows", limit=.01, axes=(LUMA,), base=None):
     of = lambda what: np.hypot(np.std([what(o) for o in others]) * (len(starts) - 1) ** .5, abs(what(halves[0]) - what(halves[1])) / 2)
     wide_error, moved_error = of(lambda m: abs(m[2] - m[0])) / abs(t90 - t10), of(lambda m: m[1])
     texts.append(f"B2 width {abs(t90 - t10):.1f} pixels, the arm's {wide:+.2%} (error {wide_error:.2%}), middle {moved:+.3f} pixel (error {moved_error:.3f})")
-    own = None if base is None else crossings(profiles(base).mean(0))
+    calm = None if base is None else profiles(base)
+    own = None if base is None else crossings(calm.mean(0))
     own_wide = 0. if own is None else abs(own[2] - own[0]) / abs(t90 - t10) - 1
+    if own is not None:  # its own error counts too
+        others = np.array([crossings(np.delete(calm, i, 0).mean(0)) or own for i in range(len(calm))])
+        wide_error = np.hypot(wide_error, np.std(np.abs(others[:, 2] - others[:, 0])) * (len(calm) - 1) ** .5 / abs(t90 - t10))
     if base is not None:
-        texts.append("the base has no whole edge in the picture" if own is None else f"the base's width {own_wide:+.2%}")
+        texts.append("the base has no whole edge in the picture" if own is None else f"the base's width {own_wide:+.2%} (error of both {wide_error:.2%})")
     if verdict != FAIL and (abs(t90 - t10) < 60 or wide_error > .015 or moved_error > .125 or (base is not None and own is None)):
         verdict = UNJUDGED
-    elif (abs(wide) > .03 or abs(moved) > .25) if base is None else (own is not None and wide > own_wide + .03):
+    elif not min(own_wide, 0.) - .03 <= wide <= max(own_wide, 0.) + .03 or (base is None and abs(moved) > .25):
         verdict = FAIL
     return verdict, "; ".join(texts)
 
@@ -595,6 +599,11 @@ def more_cases(expect):
     expect(edge(board, open_, shade(ramp * .94), base=own)[0] == FAIL, "B as shipped: 2 % darker than NVIDIA's own is told apart")
     seen = edge(board, open_, shade(wide(1.04)), base=shade(wide(.96)))
     expect(seen[0] == FAIL, "B2 as shipped: an edge 8 % wider than NVIDIA's own, each band as far off as its, is told apart: " + seen[1])
+    expect(edge(board, open_, shade(ramp), base=shade(wide(.96)))[0] == PASS, "B2 as shipped: the right edge passes where NVIDIA's own is 4 % narrow")
+    seen = edge(board, open_, shade(wide(.93)), base=shade(wide(1.08)))
+    expect(seen[0] == FAIL, "B2 as shipped: an edge 7 % narrow is told apart where NVIDIA's own is 8 % wide: " + seen[1])
+    uneven = [(k, p) for by in (.8, 1.2) for k, p in shade(wide(by))[::2]]
+    expect(edge(board, open_, shade(ramp), base=uneven)[0] == UNJUDGED, "B2 as shipped: NVIDIA's own width not sure enough: UNJUDGED")
     gone = edge(board, open_, shade(ramp), base=shade(np.minimum(ramp, .8)))
     expect(gone[0] == UNJUDGED and "no whole edge" in gone[1], "B2 as shipped: NVIDIA's own has no whole edge in the picture: UNJUDGED")
 

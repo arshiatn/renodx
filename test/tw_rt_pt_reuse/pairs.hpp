@@ -180,8 +180,7 @@ class PairTest {
       }
       // The same arm twice (the control: the reading itself repeats), then with its colour as the builds are, printed: a product the
       // colour uses as well is not fused into the sum, so its last bit may differ. Judged: both with the pick's sums in strict order.
-      // On a view where nothing moves: with the walking box about one play in 34 of the paths before any reuse gives another
-      // picture, NVIDIA's own form too (R-2753). Two plays that differ are played again: a fault is what differs both times.
+      // No second try: a play repeats byte for byte (R-2753), so a difference that comes and goes is a fault too, a missing barrier say.
       struct Build {
         bool colour;
         bool strict;
@@ -204,15 +203,10 @@ class PairTest {
         return true;
       };
       const auto differ = [&](const Build& one, const Build& other) {
+        std::array<std::vector<uint8_t>, 2> kept;
+        if (!keep(one, &kept[0]) || !keep(other, &kept[1])) return ~size_t{0};
         size_t count = 0;
-        for (int turn = 0; turn < 2; ++turn) {
-          std::array<std::vector<uint8_t>, 2> kept;
-          if (!keep(one, &kept[0]) || !keep(other, &kept[1])) return ~size_t{0};
-          count = 0;
-          for (size_t byte = 0; byte < kept[0].size(); ++byte) count += (kept[0][byte] != kept[1][byte]) ? 1 : 0;
-          if (count == 0) break;
-          std::printf("     C-3 pair%u, turn %d: %zu of %zu bytes differ\n", partners, turn, count, kept[0].size());
-        }
+        for (size_t byte = 0; byte < kept[0].size(); ++byte) count += (kept[0][byte] != kept[1][byte]) ? 1 : 0;
         return count;
       };
       const size_t twice = differ({false, false}, {false, false});
