@@ -1786,6 +1786,7 @@
 - [x] 12-23 13:4x: R-2797: briefs ready (N\grass_copy_join): the doubled back sides fall, about a third fewer clusters; R-2520: design whole (N\last_scene_rev3): two top levels as NVIDIA's FullSample, Remix's memory rule; two readers before K1 commit 2; R-2605: parked: the sun reads last frame's records as Remix does, no split needed Owner: coord.
 - [x] 12-23 13:4x: R-2880: all five wiring tables in: 569 rows, 10 wrong; the one that shows is R-2898; R-2780: also name RTXDI's limit of 10 on a hit's light without Ray Reconstruction Owner: coord.
 - [x] 12-23 13:4x: R-2386: briefs read whole on today's code and cured (N\hit_materials_read_c\new): S4a, S4b, S5, S6, S8 with wiring tables; after K3 Owner: coord.
+- [x] 12-23 13:5x: R-2409: A1's helper half exists on no branch: own lane after ATN's switch (N\late_things_join), shader half ready; R-2829: step 4 + 5 written anew (N\nrd_d3d11_s4): NRD as second choice behind NVIDIA's screen reflections, after step 3 Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
