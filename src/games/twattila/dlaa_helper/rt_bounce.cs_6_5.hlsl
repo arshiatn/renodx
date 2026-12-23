@@ -44,7 +44,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     bounce[id.xy] = 0.f;
     return;
   }
-  const float3 normal = SurfaceNormalBy(pixel, int2(width, height), position, LoadNeighbours(pixel), view_projection, sun[uint2(1, 0)].xyz);
+  float3 normal;
+  if (!FaceNormal(pixel, normal)) {
+    normal = SurfaceNormalBy(pixel, int2(width, height), position, LoadNeighbours(pixel), view_projection, sun[uint2(1, 0)].xyz);
+  }
   const float3 origin = BounceOrigin(StartPlace(position), normal, Planar(pixel, position, normal), view_projection[1], view_projection[3]);
   const uint rays = max(ambient_rays, 1u);
   // NRD's hit distance (NRD_BOUNCE; R-1820, R-2808): each ray's compressed, a miss 2, then their mean [NV: NRD 8f54396

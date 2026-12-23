@@ -40,8 +40,15 @@
 //        and compiled as they stand): at most 1.25 x her error, along the ray and off the plane, at 99.9 % of the pixels. CONTROLS: the 24-bit
 //        depth alone (printed at 3 to 30 m; must miss at 30 to 300 m), clip z where the view depth belongs (planted, must miss
 //        everywhere), a plant's mark (the same places to the bit).
+//   FN   the drawn triangle's own normal each draw writes (step N, R-2381; dxbc.hpp WriteFace, object_motion.hpp DrawnFaceRows): triangles tilted 0 to
+//        80 degrees to the view, equal-sided and 1 : 20, 1.5 to 1,200 pixels, against their own planes in doubles, sorted by their smallest height on the
+//        picture; 99.9 % of the pixels at most: 12 pixels and more 2e-3 rad (1 km from the origin 1e-2), 3 to 12: 2e-3, 1.5 to 3: 1e-2. Three cells
+//        were known to miss before any run (bars_r5, their predictions in FACE_MISSES): at most 1.25 x it and no worse than RTXDI's line on the
+//        interpolated place of the map. It looks to the camera: cosine > -1e-3 everywhere, > 0 at 99.9 %, tilts to 89.99 degrees too. Packed as Donut
+//        packs it (the same texel at 99.9 %), read back by the helper as Donut reads it (1e-6). CONTROLS, planted: the cross product turned; the rows of a
+//        camera one degree further on.
 //   J2 and J2e are test\tw_nrd_settings's, E10 test\tw_fg_camera's, E2 / E3 / E4 / R1 step M's, N1 step N's.
-// tests.exe <this folder> <twattila folder> [require] [<RTXDI's GBufferHelpers.hlsli>]
+// tests.exe <this folder> <twattila folder> [require] [<RTXDI's GBufferHelpers.hlsli> [<Donut's utils.hlsli>]]
 #include <windows.h>
 
 #include <d3d11.h>
@@ -761,6 +768,379 @@ void TestViewDepth(const fs::path& here, const fs::path& twattila_folder, const 
   }
 }
 
+// The view of the frame whose rows a draw asks for (object_motion.hpp Shaders::drawn_rows).
+std::optional<Matrix> asked_rows;
+
+// FN. The three cells of bars_r5 that a right build misses too: metres from the origin, the height's class, the predictions (equal-sided, 1 : 20).
+struct FaceMiss {
+  double metres;
+  size_t height;
+  std::array<double, 2> predicted;
+};
+constexpr std::array<FaceMiss, 3> FACE_MISSES = {{{300.0, 1, {2.80e-3, 2.83e-3}}, {1000.0, 1, {1.05e-2, 9.5e-3}}, {1000.0, 2, {2.17e-2, 2.27e-2}}}};  // all 3 to 30 m away
+
+void TestFaceNormals(const fs::path& here, const fs::path& twattila_folder, const fs::path& donut) {
+  namespace dxbc = twattila::dxbc;
+  namespace om = twattila::object_motion;
+  const auto cross = [](const Vector& a, const Vector& b) { return Vector{(a[1] * b[2]) - (a[2] * b[1]), (a[2] * b[0]) - (a[0] * b[2]), (a[0] * b[1]) - (a[1] * b[0])}; };
+  const auto dot = [](const Vector& a, const Vector& b) { return (a[0] * b[0]) + (a[1] * b[1]) + (a[2] * b[2]); };
+  const auto unit = [&](Vector a) {
+    const double length = std::sqrt(dot(a, a));
+    for (double& axis : a) axis /= length;
+    return a;
+  };
+  const std::string utils = ReadText(donut);
+  std::string theirs;
+  for (const char* function : {"octWrap", "ndirToOctSigned", "octToNdirSigned", "ndirToOctUnorm32", "octToNdirUnorm32"}) {
+    const std::string found = FunctionText(utils, function);
+    Require(!found.empty(), std::string("Donut's ") + function + " in " + donut.string());
+    theirs += found;
+  }
+  const std::string helper = FunctionText(ReadText(twattila_folder / "dlaa_helper" / "rt_scene.hlsli"), "UnpackFace");
+  Require(!helper.empty(), "UnpackFace in the helper's rt_scene.hlsli");
+  const auto code_of = [&](const char* file, const std::string& functions, const char* part, const char* target) {
+    Includes includes;
+    includes.functions = functions;
+    includes.kept.reserve(4);
+    const std::array<D3D_SHADER_MACRO, 2> macros = {{{part, "1"}, {nullptr, nullptr}}};
+    const std::string text = ReadText(here / file);
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3DBlob> messages;
+    const HRESULT result = D3DCompile(text.data(), text.size(), file, macros.data(), &includes, "main", target, D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, code.GetAddressOf(), messages.GetAddressOf());
+    Require(SUCCEEDED(result), std::string(part) + ": " + (messages ? static_cast<const char*>(messages->GetBufferPointer()) : "not compiled"));
+    const auto* bytes = static_cast<const uint8_t*>(code->GetBufferPointer());
+    return std::vector<uint8_t>(bytes, bytes + code->GetBufferSize());
+  };
+
+  // The packing back: a million texels, the marks and 0 with them.
+  {
+    constexpr UINT COUNT = 1u << 20;
+    std::vector<uint32_t> texels(COUNT);
+    for (uint32_t& texel : texels) texel = (static_cast<uint32_t>(Uniform(0.0, 65534.999)) | (static_cast<uint32_t>(Uniform(0.0, 65534.999)) << 16));
+    texels[0] = 0u;
+    texels[1] = 0xFFFFFFFFu;
+    texels[2] = 0xFFFFFFFEu;
+    texels[3] = 0xFFFE7FFFu;  // the campaign's sea: upright
+    ComPtr<ID3D11Buffer> input, output, read;
+    ComPtr<ID3D11ShaderResourceView> view;
+    ComPtr<ID3D11UnorderedAccessView> written;
+    ComPtr<ID3D11ComputeShader> shader;
+    const auto code = code_of("face_normal.hlsl", theirs + helper, "UNPACK_CS", "cs_5_0");
+    const D3D11_BUFFER_DESC in = {.ByteWidth = COUNT * 4, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_SHADER_RESOURCE, .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, .StructureByteStride = 4};
+    const D3D11_BUFFER_DESC out = {.ByteWidth = COUNT * 32, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_UNORDERED_ACCESS, .MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, .StructureByteStride = 16};
+    const D3D11_BUFFER_DESC back = {.ByteWidth = COUNT * 32, .Usage = D3D11_USAGE_STAGING, .CPUAccessFlags = D3D11_CPU_ACCESS_READ};
+    const D3D11_SUBRESOURCE_DATA initial = {.pSysMem = texels.data()};
+    Require(SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf())) && SUCCEEDED(device->CreateBuffer(&in, &initial, input.GetAddressOf()))
+                && SUCCEEDED(device->CreateBuffer(&out, nullptr, output.GetAddressOf())) && SUCCEEDED(device->CreateBuffer(&back, nullptr, read.GetAddressOf()))
+                && SUCCEEDED(device->CreateShaderResourceView(input.Get(), nullptr, view.GetAddressOf()))
+                && SUCCEEDED(device->CreateUnorderedAccessView(output.Get(), nullptr, written.GetAddressOf())), "FN's unpacking");
+    context->CSSetShader(shader.Get(), nullptr, 0);
+    context->CSSetShaderResources(0, 1, view.GetAddressOf());
+    context->CSSetUnorderedAccessViews(0, 1, written.GetAddressOf(), nullptr);
+    context->Dispatch(COUNT / 64, 1, 1);
+    context->ClearState();
+    context->CopyResource(read.Get(), output.Get());
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    Require(SUCCEEDED(context->Map(read.Get(), 0, D3D11_MAP_READ, 0, &mapped)), "FN's answers");
+    const std::span answers(static_cast<const std::array<float, 4>*>(mapped.pData), size_t{COUNT} * 2);
+    double worst = 0.0;
+    size_t wrong = 0;
+    for (size_t at = 0; at < COUNT; ++at) {
+      const bool there = texels[at] != 0u && texels[at] < 0xFFFF0000u;
+      wrong += ((answers[2 * at][3] != 0.f) != there ? 1u : 0u);
+      if (!there) continue;
+      for (size_t axis = 0; axis < 3; ++axis) worst = std::max(worst, std::abs(double{answers[2 * at][axis]} - double{answers[(2 * at) + 1][axis]}));
+    }
+    const bool upright = answers[6][1] > 0.9999f;
+    context->Unmap(read.Get(), 0);
+    Bar(wrong == 0 && worst <= 1e-6 && upright, std::format("FN  the helper reads a texel as Donut does: {:.2g} apart, {} wrongly there or not, the sea's {}", worst, wrong, (upright ? "upright" : "NOT upright")));
+  }
+
+  const auto pixel_shader = [](const std::vector<uint8_t>& code) {
+    ComPtr<ID3D11PixelShader> shader;
+    Require(!code.empty() && SUCCEEDED(device->CreatePixelShader(code.data(), code.size(), nullptr, shader.GetAddressOf())), "FN: a pixel shader");
+    return shader;
+  };
+  const auto vertex_shader = [](const std::vector<uint8_t>& code) {
+    ComPtr<ID3D11VertexShader> shader;
+    Require(SUCCEEDED(device->CreateVertexShader(code.data(), code.size(), nullptr, shader.GetAddressOf())), "FN: a vertex shader");
+    return shader;
+  };
+  const auto game_vertex_code = code_of("view_depth.hlsl", "", "GAME_VS", "vs_5_0");
+  const auto game_vertex = vertex_shader(game_vertex_code);
+  constexpr std::string_view HERS_VS = "cbuffer draw : register(b0) { float4 rows[4]; }"
+                                       "void main(float3 i : POSITION, out float4 o : SV_Position, out float3 p : OBJECTPOS)"
+                                       "{ const float4 w = float4(i, 1.f); o = float4(dot(rows[0], w), dot(rows[1], w), dot(rows[2], w), dot(rows[3], w)); p = i; }";
+  ComPtr<ID3DBlob> her_code;
+  Require(SUCCEEDED(D3DCompile(HERS_VS.data(), HERS_VS.size(), "hers", nullptr, nullptr, "main", "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, her_code.GetAddressOf(), nullptr)), "FN: her vertex shader");
+  ComPtr<ID3D11VertexShader> her_vertex;
+  Require(SUCCEEDED(device->CreateVertexShader(her_code->GetBufferPointer(), her_code->GetBufferSize(), nullptr, her_vertex.GetAddressOf())), "FN: her vertex shader");
+  enum : size_t { OURS, HERS, DONUT, TURNED, OLD_ROWS };
+  struct Way {
+    ComPtr<ID3D11VertexShader> vertex;
+    ComPtr<ID3D11PixelShader> pixel;
+  };
+  const auto patched = pixel_shader(dxbc::AddSurfaceTargets(code_of("view_depth.hlsl", "", "GAME_PS", "ps_5_0"), false));
+  const std::array<Way, 5> ways = {{{game_vertex, patched},
+                                    {her_vertex, pixel_shader(code_of("face_normal.hlsl", theirs, "HERS_PS", "ps_5_0"))},
+                                    {game_vertex, pixel_shader(code_of("face_normal.hlsl", theirs, "DONUT_PS", "ps_5_0"))},
+                                    {game_vertex, pixel_shader(code_of("face_normal.hlsl", theirs, "TURNED_PS", "ps_5_0"))},
+                                    {game_vertex, patched}}};
+
+  // Equal squares of the picture, a triangle in the middle of each.
+  struct Mesh {
+    UINT square;
+    std::array<double, 2> edges;  // pixels
+    UINT step;                    // every how many pixels each way are judged
+  };
+  constexpr std::array<Mesh, 3> MESHES = {{{12, {1.5, 12.0}, 1}, {60, {12.0, 120.0}, 2}, {240, {120.0, 1200.0}, 3}}};
+  constexpr UINT MOST_FACES = (W / 12) * (H / 12);
+  struct Target {
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11RenderTargetView> target;
+    ComPtr<ID3D11Texture2D> read;
+  };
+  std::array<Target, 2> targets;  // the triangle's number, its normal
+  ComPtr<ID3D11Texture2D> depth;
+  ComPtr<ID3D11DepthStencilView> depth_target;
+  ComPtr<ID3D11DepthStencilState> depth_less;
+  ComPtr<ID3D11RasterizerState> both_sides;
+  ComPtr<ID3D11InputLayout> layout;
+  ComPtr<ID3D11Buffer> vertices, constants, rows_buffer;
+  for (Target& target : targets) {
+    D3D11_TEXTURE2D_DESC desc = {.Width = W, .Height = H, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_UINT, .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_RENDER_TARGET};
+    Require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, target.texture.GetAddressOf()))
+                && SUCCEEDED(device->CreateRenderTargetView(target.texture.Get(), nullptr, target.target.GetAddressOf())), "FN: a target");
+    desc.BindFlags = 0;
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    Require(SUCCEEDED(device->CreateTexture2D(&desc, nullptr, target.read.GetAddressOf())), "FN: a target's copy");
+  }
+  constexpr D3D11_TEXTURE2D_DESC DEPTH = {.Width = W, .Height = H, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_D24_UNORM_S8_UINT, .SampleDesc = {.Count = 1}, .BindFlags = D3D11_BIND_DEPTH_STENCIL};
+  constexpr D3D11_DEPTH_STENCIL_DESC LESS = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL, .DepthFunc = D3D11_COMPARISON_LESS};
+  constexpr D3D11_RASTERIZER_DESC BOTH = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
+  constexpr D3D11_INPUT_ELEMENT_DESC PLACE = {.SemanticName = "POSITION", .Format = DXGI_FORMAT_R32G32B32_FLOAT};
+  constexpr D3D11_BUFFER_DESC VERTICES = {.ByteWidth = MOST_FACES * 36, .Usage = D3D11_USAGE_DYNAMIC, .BindFlags = D3D11_BIND_VERTEX_BUFFER, .CPUAccessFlags = D3D11_CPU_ACCESS_WRITE};
+  constexpr D3D11_BUFFER_DESC CONSTANTS = {.ByteWidth = 64, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  constexpr D3D11_BUFFER_DESC ROWS = {.ByteWidth = sizeof(om::internal::FaceRows), .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+  Require(SUCCEEDED(device->CreateTexture2D(&DEPTH, nullptr, depth.GetAddressOf())) && SUCCEEDED(device->CreateDepthStencilView(depth.Get(), nullptr, depth_target.GetAddressOf()))
+              && SUCCEEDED(device->CreateDepthStencilState(&LESS, depth_less.GetAddressOf())) && SUCCEEDED(device->CreateRasterizerState(&BOTH, both_sides.GetAddressOf()))
+              && SUCCEEDED(device->CreateInputLayout(&PLACE, 1, game_vertex_code.data(), game_vertex_code.size(), layout.GetAddressOf()))
+              && SUCCEEDED(device->CreateBuffer(&VERTICES, nullptr, vertices.GetAddressOf())) && SUCCEEDED(device->CreateBuffer(&CONSTANTS, nullptr, constants.GetAddressOf()))
+              && SUCCEEDED(device->CreateBuffer(&ROWS, nullptr, rows_buffer.GetAddressOf())), "FN's objects");
+  // The rows come from the add-on's own code, asked as a draw asks it.
+  om::internal::active.store(true);
+  om::internal::by_past.store(true);
+  om::internal::drawn_depth_format.store(DXGI_FORMAT_R32G32_FLOAT);
+  om::internal::state.shaders.drawn_rows = [](ID3D11Buffer*) { return asked_rows; };
+  constexpr D3D11_VIEWPORT VIEWPORT = {.Width = W, .Height = H, .MaxDepth = 1.f};
+  uint64_t asked = 0;
+  const auto rows_of = [&](const Seen& seen) {
+    asked_rows = TreeRows(seen.camera);
+    context->RSSetViewports(1, &VIEWPORT);
+    const auto rows = om::internal::DrawnFaceRows(context.Get(), camera_buffer.Get(), ++asked);
+    Require(rows.has_value() && *rows != om::internal::FaceRows{}, "FN: DrawnFaceRows gave no rows");
+    return *rows;
+  };
+
+  constexpr std::array<const char*, 4> HEIGHTS = {"12 pixels and more", "3 to 12", "1.5 to 3", "under 1.5 (no limit)"};
+  constexpr std::array<double, 2> SHAPES = {1.0, 0.05};
+  constexpr std::array<std::array<double, 2>, 2> TILTS = {{{0.0, 80.0}, {80.0, 89.99}}};
+  constexpr int DRAWN_FRAMES = 2;
+  size_t same_texel = 0;
+  size_t packed_pixels = 0;
+  std::array<std::vector<double>, 2> planted;  // TURNED's cosines to the camera, OLD_ROWS' angles
+  for (const double metres : DISTANCES) {
+    for (size_t band = 0; band < BANDS.size(); ++band) {
+      for (size_t shape = 0; shape < SHAPES.size(); ++shape) {
+        std::array<std::array<std::vector<double>, HEIGHTS.size()>, 2> angles;  // OURS, HERS
+        for (size_t tilts = 0; tilts < TILTS.size(); ++tilts) {
+          size_t pixels = 0, missing = 0, away = 0, behind = 0;
+          double farthest = 1.0;
+          for (int frame = 0; frame < DRAWN_FRAMES; ++frame) {
+            const Pose pose = PoseAt(metres, frame);
+            Pose turned_pose = pose;
+            turned_pose.yaw -= 0.017453292519943295;
+            const auto old_rows = rows_of(See(turned_pose));
+            const Seen seen = See(pose);
+            const auto rows = rows_of(seen);
+            const auto& eye = seen.camera.position;
+            const Matrix from_eye = FromEye(seen.uploaded, eye);
+            const Matrix inverse = Inverse(from_eye);
+            context->UpdateSubresource(constants.Get(), 0, nullptr, seen.uploaded.data(), 0, 0);
+            for (size_t mesh = 0; mesh < MESHES.size(); ++mesh) {
+              const auto [square, edges, step] = MESHES[mesh];
+              const UINT across = W / square;
+              const UINT faces = across * (H / square);
+              std::vector<std::array<float, 3>> corners;
+              std::vector<Vector> normals;
+              std::vector<uint8_t> heights;
+              corners.reserve(size_t{faces} * 3);
+              for (UINT face = 0; face < faces; ++face) {
+                const double view_z = std::exp(Uniform(std::log(BANDS[band][0]), std::log(BANDS[band][1])));
+                const double ndc_x = (((face % across) + Uniform(0.0, 1.0)) * square / W * 2.0) - 1.0;
+                const double ndc_y = 1.0 - (((face / across) + Uniform(0.0, 1.0)) * square / H * 2.0);
+                constexpr double SCALE = FAR_PLANE / (FAR_PLANE - NEAR_PLANE);
+                const auto centre = Apply(inverse, {ndc_x * view_z, ndc_y * view_z, (SCALE * view_z) - (SCALE * NEAR_PLANE), view_z});
+                const Vector to_camera = unit({-centre[0], -centre[1], -centre[2]});
+                const auto any_way = [&] { return Vector{Uniform(-1.0, 1.0), Uniform(-1.0, 1.0), Uniform(-1.0, 1.0)}; };
+                const Vector beside = unit(cross(to_camera, any_way()));
+                const double tilt = Uniform(TILTS[tilts][0], TILTS[tilts][1]) * 0.017453292519943295;
+                Vector plane = {};
+                for (size_t axis = 0; axis < 3; ++axis) plane[axis] = (to_camera[axis] * std::cos(tilt)) + (beside[axis] * std::sin(tilt));
+                const Vector u = unit(cross(plane, any_way()));
+                const Vector v = cross(plane, u);
+                const double size = std::exp(Uniform(std::log(edges[0]), std::log(edges[1]))) / (X_SCALE * W / 2.0) * view_z / std::sqrt(3.0);
+                const double phase = Uniform(0.0, 6.283185307179586);
+                std::array<Vector, 3> held = {};
+                std::array<std::array<double, 2>, 3> drawn = {};
+                bool ahead = true;
+                for (size_t corner = 0; corner < 3; ++corner) {
+                  const double angle = phase + (static_cast<double>(corner) * 2.0943951023931953);
+                  std::array<float, 3> place = {};
+                  for (size_t axis = 0; axis < 3; ++axis) {
+                    place[axis] = static_cast<float>(centre[axis] + double{eye[axis]} + (size * ((std::cos(angle) * u[axis]) + (SHAPES[shape] * std::sin(angle) * v[axis]))));
+                    held[corner][axis] = double{place[axis]} - double{eye[axis]};
+                  }
+                  corners.push_back(place);
+                  const auto clip = Apply(from_eye, {held[corner][0], held[corner][1], held[corner][2], 1.0});
+                  ahead = ahead && clip[3] > NEAR_PLANE;
+                  drawn[corner] = {clip[0] / clip[3] * W / 2.0, clip[1] / clip[3] * H / 2.0};
+                }
+                const auto side = [](const Vector& a, const Vector& b) { return Vector{b[0] - a[0], b[1] - a[1], b[2] - a[2]}; };
+                Vector normal = unit(cross(side(held[0], held[1]), side(held[0], held[2])));
+                if (dot(normal, held[0]) > 0.0) normal = {-normal[0], -normal[1], -normal[2]};
+                normals.push_back(normal);
+                double longest = 0.0;
+                for (size_t corner = 0; corner < 3; ++corner) {
+                  const auto& next = drawn[(corner + 1) % 3];
+                  longest = std::max(longest, std::hypot(next[0] - drawn[corner][0], next[1] - drawn[corner][1]));
+                }
+                const double height = std::abs(((drawn[1][0] - drawn[0][0]) * (drawn[2][1] - drawn[0][1])) - ((drawn[2][0] - drawn[0][0]) * (drawn[1][1] - drawn[0][1]))) / longest;
+                heights.push_back(static_cast<uint8_t>(!ahead ? 4u : ((height >= 12.0) ? 0u : ((height >= 3.0) ? 1u : ((height >= 1.5) ? 2u : 3u)))));
+              }
+              D3D11_MAPPED_SUBRESOURCE filled = {};
+              Require(SUCCEEDED(context->Map(vertices.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &filled)), "FN: the corners");
+              std::memcpy(filled.pData, corners.data(), corners.size() * 12);
+              context->Unmap(vertices.Get(), 0);
+              std::vector<uint32_t> our_texels;
+              for (size_t index = 0; index < ways.size(); ++index) {
+                // The controls and Donut's packing at one mesh and frame of each cell.
+                if (index >= DONUT && (mesh != 1 || frame != 0 || tilts != 0)) continue;
+                constexpr std::array<float, 4> NONE = {};
+                constexpr UINT STRIDE = 12;
+                constexpr UINT OFFSET = 0;
+                for (const Target& target : targets) context->ClearRenderTargetView(target.target.Get(), NONE.data());
+                context->ClearDepthStencilView(depth_target.Get(), D3D11_CLEAR_DEPTH, 1.f, 0);
+                context->UpdateSubresource(rows_buffer.Get(), 0, nullptr, (index == OLD_ROWS ? old_rows : rows).data(), 0, 0);
+                std::array<ID3D11RenderTargetView*, 8> bound = {targets[0].target.Get()};
+                bound[dxbc::FACE_TARGET] = targets[1].target.Get();
+                context->IASetInputLayout(layout.Get());
+                context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                context->IASetVertexBuffers(0, 1, vertices.GetAddressOf(), &STRIDE, &OFFSET);
+                context->VSSetShader(ways[index].vertex.Get(), nullptr, 0);
+                context->VSSetConstantBuffers(0, 1, constants.GetAddressOf());
+                context->PSSetShader(ways[index].pixel.Get(), nullptr, 0);
+                context->PSSetConstantBuffers(dxbc::FACE_ROWS_SLOT, 1, rows_buffer.GetAddressOf());
+                context->RSSetState(both_sides.Get());
+                context->RSSetViewports(1, &VIEWPORT);
+                context->OMSetDepthStencilState(depth_less.Get(), 0);
+                context->OMSetRenderTargets(static_cast<UINT>(bound.size()), bound.data(), depth_target.Get());
+                context->Draw(faces * 3, 0);
+                context->ClearState();
+                std::array<D3D11_MAPPED_SUBRESOURCE, 2> mapped = {};
+                for (size_t target = 0; target < targets.size(); ++target) {
+                  context->CopyResource(targets[target].read.Get(), targets[target].texture.Get());
+                  Require(SUCCEEDED(context->Map(targets[target].read.Get(), 0, D3D11_MAP_READ, 0, &mapped[target])), "FN: a picture");
+                }
+                const auto texel = [&](size_t target, UINT x, UINT y) {
+                  return reinterpret_cast<const uint32_t*>(static_cast<const std::byte*>(mapped[target].pData) + (size_t{y} * mapped[target].RowPitch))[x];
+                };
+                size_t at = 0;
+                for (UINT y = 0; y < H; y += step) {
+                  for (UINT x = 0; x < W; x += step) {
+                    const uint32_t number = texel(0, x, y);
+                    if (number == 0 || heights[number - 1] == 4u) continue;
+                    const uint32_t packed = texel(1, x, y);
+                    if (index == OURS && mesh == 1 && frame == 0 && tilts == 0) our_texels.push_back(packed);
+                    if (index == DONUT) {
+                      same_texel += (at < our_texels.size() && our_texels[at++] == packed ? 1u : 0u);
+                      ++packed_pixels;
+                      continue;
+                    }
+                    if (index == OURS) {
+                      ++pixels;
+                      missing += (packed == 0u ? 1u : 0u);
+                    }
+                    if (packed == 0u) continue;
+                    const double px = (std::min(double(packed & 0xFFFFu) / 65534.0, 1.0) * 2.0) - 1.0;
+                    const double py = (std::min(double(packed >> 16) / 65534.0, 1.0) * 2.0) - 1.0;
+                    Vector got = {px, py, 1.0 - std::abs(px) - std::abs(py)};
+                    if (got[2] < 0.0) {
+                      got[0] = (1.0 - std::abs(py)) * (px >= 0.0 ? 1.0 : -1.0);
+                      got[1] = (1.0 - std::abs(px)) * (py >= 0.0 ? 1.0 : -1.0);
+                    }
+                    got = unit(got);
+                    const Vector& truth = normals[number - 1];
+                    const Vector apart = cross(got, truth);
+                    const double angle = std::atan2(std::sqrt(dot(apart, apart)), dot(got, truth));
+                    if (index == OLD_ROWS) {
+                      planted[1].push_back(angle);
+                    } else if (index != TURNED && tilts == 0) {
+                      angles[index][heights[number - 1]].push_back(angle);
+                    }
+                    if (index != OURS && index != TURNED) continue;
+                    const auto far_point = Apply(inverse, {((x + 0.5) / W * 2.0) - 1.0, 1.0 - ((y + 0.5) / H * 2.0), 0.5, 1.0});
+                    const double cosine = -dot(got, unit({far_point[0] / far_point[3], far_point[1] / far_point[3], far_point[2] / far_point[3]}));
+                    if (index == TURNED) {
+                      planted[0].push_back(cosine);
+                      continue;
+                    }
+                    away += (cosine <= 0.0 ? 1u : 0u);
+                    behind += (cosine <= -1e-3 ? 1u : 0u);
+                    farthest = std::min(farthest, cosine);
+                  }
+                }
+                for (const Target& target : targets) context->Unmap(target.read.Get(), 0);
+              }
+            }
+          }
+          const std::string where = std::format("{:4.0f} m from the origin, {:.0f} to {:.0f} m away, {}, tilt to {:.2f}", metres, BANDS[band][0], BANDS[band][1],
+                                                (shape == 0 ? "equal-sided" : "1 : 20"), TILTS[tilts][1]);
+          Bar(pixels > 100000 && behind == 0 && double(away) <= 1e-3 * double(pixels) && double(missing) <= 1e-4 * double(pixels),
+              std::format("FN  it looks to the camera, {}: of {} pixels {} turned away, {} further than 1e-3 (farthest cosine {:.2g}), {} without a normal", where, pixels, away, behind, farthest, missing));
+        }
+        for (size_t height = 0; height < HEIGHTS.size(); ++height) {
+          auto& ours = angles[OURS][height];
+          if (ours.size() < 2000) {
+            std::printf("       FN %4.0f m, %.0f to %.0f m away, %s, height %s: %zu pixels, not judged\n", metres, BANDS[band][0], BANDS[band][1], (shape == 0 ? "equal-sided" : "1 : 20"), HEIGHTS[height], ours.size());
+            Bar(height == 3, "FN  a cell without pixels");
+            continue;
+          }
+          const size_t count = ours.size();
+          const double got = Quantile(&ours, 0.999);
+          const double hers = Quantile(&angles[HERS][height], 0.999);
+          const std::string text = std::format("{:4.0f} m, {:.0f} to {:.0f} m away, {}, height {}: {:.2e} rad ({} pixels; RTXDI's line on the map's places {:.2e})", metres, BANDS[band][0], BANDS[band][1],
+                                               (shape == 0 ? "equal-sided" : "1 : 20"), HEIGHTS[height], got, count, hers);
+          const auto miss = std::ranges::find_if(FACE_MISSES, [&](const FaceMiss& cell) { return band == 0 && cell.metres == metres && cell.height == height; });
+          if (height == 3) {
+            std::printf("       FN %s\n", text.c_str());
+          } else if (miss != FACE_MISSES.end()) {
+            Bar(got <= 1.25 * miss->predicted[shape] && got <= hers, std::format("FN  {}, a named MISS of its limit, predicted {:.2e}", text, miss->predicted[shape]));
+          } else {
+            const double limit = (height == 2 || (height == 0 && metres == 1000.0) ? 1e-2 : 2e-3);
+            Bar(got <= limit, std::format("FN  {}, limit {:.0e}", text, limit));
+          }
+        }
+      }
+    }
+  }
+  Bar(packed_pixels > 1000000 && double(same_texel) >= 0.999 * double(packed_pixels), std::format("FN  packed as Donut packs it: the same texel at {} of {} pixels", same_texel, packed_pixels));
+  Bar(Quantile(&planted[0], 0.5) < -0.1, std::format("PLANTED FN the cross product turned looks away: middle cosine {:.2f}", Quantile(&planted[0], 0.5)));
+  Bar(Quantile(&planted[1], 0.5) > 1e-2, std::format("PLANTED FN the rows of a camera one degree on miss: middle angle {:.2e} rad", Quantile(&planted[1], 0.5)));
+  om::internal::active.store(false);
+}
+
 // functions.hlsl's records.
 struct Fed {
   std::array<uint32_t, 2> pixel;
@@ -1092,7 +1472,7 @@ void TestBothWays(ID3D11ComputeShader* shader) {
 }  // namespace
 
 int main(int argc, char** argv) try {
-  Require(argc >= 3, "tests.exe <this folder> <twattila folder> [require] [<RTXDI's GBufferHelpers.hlsli>]");
+  Require(argc >= 3, "tests.exe <this folder> <twattila folder> [require] [<RTXDI's GBufferHelpers.hlsli> [<Donut's utils.hlsli>]]");
   const fs::path here = argv[1];
   const fs::path twattila_folder = argv[2];
   const bool require_tree = argc > 3 && std::string(argv[3]) == "require";
@@ -1121,6 +1501,9 @@ int main(int argc, char** argv) try {
   TestPlaces(here, twattila_folder, rows_there && shader_there);
   if (argc > 4) {
     TestViewDepth(here, twattila_folder, argv[4]);
+  }
+  if (argc > 5) {
+    TestFaceNormals(here, twattila_folder, argv[5]);
   }
   TestFunctions("text", Compile(here / "functions.hlsl", "#define EYE_FUNCTIONS 1\n" + ReadText(here / "design_text.hlsl")).Get());
   if (functions_there) {

@@ -23,6 +23,9 @@ RaytracingAccelerationStructure smoke_scene : register(t15);  // the smoke alone
 #define scene_previous smoke_scene
 Texture2D<float4> positions : register(t1);  // world position, its distance from the camera (rt_positions; 0: sky)
 Texture2D<float4> sun : register(t2);        // [0] toward the sun (w 1: valid), [1] the camera
+// The drawn triangles' own normals (the bridge's rt_geo_normal), and last frame's at previous_positions' slices; 0: none.
+Texture2D<uint> geo_normals : register(t30);
+Texture2DArray<uint> previous_geo_normals : register(t31);
 // Per record: UV offset in uv_pool, normal offset in normal_pool, atlas slice | flags << 16, the alpha threshold (asfloat).
 Buffer<uint4> records : register(t3);
 Buffer<uint> uv_pool : register(t4);      // per vertex (three per triangle): the UV as two halves
@@ -943,6 +946,22 @@ SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentr
   surface_point.turned = !(dot(-direction, flat_normal) >= 0.f);
 #endif
   return surface_point;
+}
+
+// The drawn triangle's own normal out of its texel, an octahedron of 16 bits a part, 0 to 65534 [NV: Donut (MIT)
+// include/donut/shaders/utils.hlsli:80-119 octToNdirUnorm32; RTXDI FullSample RAB_Surface.hlsli:130]. False: the draw gave none (0), or
+// its plane is no surface of what it shows (from 0xFFFF0000 on, which no packed normal reaches: ../surface_targets.hpp FaceMark).
+bool UnpackFace(uint texel, out float3 face) {
+  const float2 octahedron = saturate(float2(texel & 0xFFFFu, texel >> 16) / 65534.f) * 2.f - 1.f;
+  face = float3(octahedron, 1.f - abs(octahedron.x) - abs(octahedron.y));
+  if (face.z < 0.f) face.xy = (1.f - abs(face.yx)) * select(face.xy >= 0.f, 1.f, -1.f);
+  face = normalize(face);
+  return texel != 0u && texel < 0xFFFF0000u;
+}
+
+// This frame's at a pixel. It looks to the camera's side: the draw's own derivatives gave it.
+bool FaceNormal(int2 pixel, out float3 face) {
+  return UnpackFace(geo_normals[pixel], face);
 }
 
 Neighbours LoadNeighbours(int2 pixel) {

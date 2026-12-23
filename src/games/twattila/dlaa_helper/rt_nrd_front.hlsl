@@ -255,8 +255,12 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float3 normal = NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz);
 #else
   // By the pass's own camera (b2 for the Light Bounce, else b3).
-  const float3 normal = (dot(guide, guide) > 0.5f) ? normalize(guide)
-                                                   : SurfaceNormalBy(pixel, int2(width, height), position, LoadNeighbours(pixel), view_projection, sun[uint2(1, 0)].xyz);
+  float3 normal = guide;
+  if (dot(guide, guide) > 0.5f) {
+    normal = normalize(guide);
+  } else if (!FaceNormal(pixel, normal)) {
+    normal = SurfaceNormalBy(pixel, int2(width, height), position, LoadNeighbours(pixel), view_projection, sun[uint2(1, 0)].xyz);
+  }
 #endif
 #if defined(NRD_FRONT_REFLECT) || defined(NRD_FRONT_REFLECT_OCCLUSION)
   // The traced lobe's linear roughness, sqrt(alpha), not the G-buffer's: REBLUR took the default lobe's reflections for 2-3

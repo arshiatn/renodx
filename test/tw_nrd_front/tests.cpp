@@ -403,6 +403,13 @@ int main(int argc, char** argv) {
         device->CreateConstantBufferView(&view, handle);
         continue;
       }
+      // A host without the drawn triangles' normals (rt_scene.hlsli geo_normals): nothing there, 0.
+      if (std::string_view(bind.Name) == "geo_normals") {
+        const D3D12_SHADER_RESOURCE_VIEW_DESC none = {.Format = DXGI_FORMAT_R32_UINT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                      .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
+        device->CreateShaderResourceView(nullptr, &none, handle);
+        continue;
+      }
       const auto found = all.find(bind.Name);
       if (found == all.end()) {
         std::printf("FAIL: the pass binds %s, which the test does not fill\n", bind.Name);
