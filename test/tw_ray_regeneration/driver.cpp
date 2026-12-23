@@ -1978,7 +1978,7 @@ void HostCells(Card* card) {
   };
   for (const bool asked : {false, true}) {
     const char* how = (asked ? "asked without signals" : "not asked");
-    // The last run stopped in a create.
+    // The last helper stopped in a create, the game alive.
     {
       const std::filesystem::path marker = folder / L"host.mark";
       std::error_code ignored;
@@ -1992,7 +1992,7 @@ void HostCells(Card* card) {
         last.Raise(RrgStep::CREATE);
       }
       mock.Start({});
-      RrgLibrary* library = NewLibrary(card, folder, marker, 6);
+      RrgLibrary* library = NewLibrary(card, folder, marker, 5);
       const uint32_t bits = library->Bits();
       RrgSets sets;
       Helper first(card, library, trace, &sets);
@@ -2007,7 +2007,7 @@ void HostCells(Card* card) {
       first.context->Release();
       second.Close();
       Line(mock.state->creates == 0 && (bits & after & RRG_OK_STOPPED) != 0 && second.ran.faults.empty(),
-           std::format("the last run stopped in a create, the trace place {}: bits {} then {}, {} creates, the bounce shown {} ({})", how, bits, after, mock.state->creates, second.ran.shown, Told(second.ran.faults)));
+           std::format("the last helper stopped in a create, the trace place {}: bits {} then {}, {} creates, the bounce shown {} ({})", how, bits, after, mock.state->creates, second.ran.shown, Told(second.ran.faults)));
     }
     // Every create is refused.
     {
