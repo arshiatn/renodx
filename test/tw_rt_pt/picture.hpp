@@ -91,10 +91,20 @@ enum class LeafForm : uint8_t { ALPHA_TESTED,
 struct LightConstants {
   std::array<Row4, 128> lights = {};
   uint32_t light_count = 0;
-  std::array<uint32_t, 3> padding = {};
+  uint32_t listed_lights = 0;
+  uint32_t listed_first = 0;
+  uint32_t listed_lights_last = 0;
   std::array<Row4, 128> light_colours = {};
   std::array<uint8_t, 128> light_previous = {};
 };
+
+// A torch of the whole list (rt_scene.hlsli ListedLight) and the room of a trace's half of it.
+struct ListedTorch {
+  Row4 place = {};
+  std::array<float, 3> colour = {};
+  uint32_t kind = 0;
+};
+inline constexpr uint32_t LISTED_ROOM = 32768;
 
 // A stored path (spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/Reservoir.hlsli:253-281 RTXDI_PackPTReservoir's words).
 struct Stored {
@@ -239,12 +249,26 @@ class Picture {
     lights.light_previous[0] = 0;
     lights.light_previous[1] = 1;
     lights.light_previous[2] = 2;
+    // The whole list: the last frame's lamps in the second half, this frame's in the first, and their numbers there and back.
+    lights.listed_lights = lights.listed_lights_last = lights.light_count;
+    const auto list_lamps = [&](uint32_t half) {
+      for (uint32_t lamp = 0; lamp < lights.light_count; ++lamp) {
+        const Row4& colour = lights.light_colours[lamp];
+        listed_written_[half + lamp] = {.place = lights.lights[lamp], .colour = {colour[0], colour[1], colour[2]}};
+      }
+    };
+    list_lamps(LISTED_ROOM);
     if (lamps_turned) {
       std::swap(lights.lights[0], lights.lights[2]);
       std::swap(lights.light_colours[0], lights.light_colours[2]);
       if (lamps_mapped) {
         std::swap(lights.light_previous[0], lights.light_previous[2]);
       }
+    }
+    list_lamps(0);
+    for (uint32_t lamp = 0; lamp < lights.light_count; ++lamp) {
+      maps_written_[lamp] = lights.light_previous[lamp];
+      maps_written_[LISTED_ROOM + lights.light_previous[lamp]] = lamp;
     }
     constexpr uint32_t LEAF_MICROMAPS = 128;  // rt_scene.hlsli
     const std::array<uint32_t, 12> settings = {constants.runtime.frameIndex, micromaps ? LEAF_MICROMAPS : 0u, 0, 0, PICTURE_WIDTH, PICTURE_HEIGHT};
@@ -274,6 +298,8 @@ class Picture {
         {"pt_dup_map", texture(duplication_map_)},
         {"pt_smoothed[0]", texture(smoothed_[0])},
         {"pt_smoothed[1]", texture(smoothed_[1])},
+        {"lights_all", {.resource = torch_list_.Get(), .elements = LISTED_ROOM * 2, .stride = sizeof(ListedTorch)}},
+        {"light_maps", {.resource = torch_maps_.Get(), .format = DXGI_FORMAT_R32_UINT, .elements = LISTED_ROOM * 2}},
         {"pt_neighbour_offsets", {.resource = offsets_buffer_.Get(), .format = DXGI_FORMAT_R8G8_SNORM, .elements = twattila::dlaa_helper::PT_NEIGHBOUR_OFFSETS}},
         {"pt_selection", {.resource = selection_.Get(), .elements = slice_ * 4}},
         {"render_motion", texture(motion_)},
@@ -344,6 +370,10 @@ class Picture {
   void SetOffsets(const std::vector<std::array<int8_t, 2>>& offsets) {
     offsets_ = offsets;
     offsets_buffer_ = gpu_->Upload(offsets_.data(), offsets_.size() * 2);
+    torch_list_ = gpu_->Buffer(sizeof(ListedTorch) * LISTED_ROOM * 2, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    torch_maps_ = gpu_->Buffer(sizeof(uint32_t) * LISTED_ROOM * 2, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    torch_list_->Map(0, nullptr, reinterpret_cast<void**>(&listed_written_));
+    torch_maps_->Map(0, nullptr, reinterpret_cast<void**>(&maps_written_));
   }
   std::vector<uint32_t> Picks() { return As<uint32_t>(gpu_->ReadBuffer(selection_.Get(), uint64_t{PICTURE_PIXELS} * 16)); }
   std::vector<uint32_t> SampleIds() { return As<uint32_t>(gpu_->ReadTexture(sample_ids_.Get(), 4)); }
@@ -520,7 +550,9 @@ class Picture {
   ComPtr<ID3D12Resource> positions_, previous_positions_, guide_normals_, guide_albedo_, guide_roughness_, bounce_, own_sky_;
   std::array<ComPtr<ID3D12Resource>, 3> previous_;
   std::array<ComPtr<ID3D12Resource>, 2> smoothed_;
-  ComPtr<ID3D12Resource> offsets_buffer_, selection_, uv_pool_, alpha_;
+  ComPtr<ID3D12Resource> offsets_buffer_, selection_, uv_pool_, alpha_, torch_list_, torch_maps_;
+  ListedTorch* listed_written_ = nullptr;
+  uint32_t* maps_written_ = nullptr;
   std::vector<std::array<int8_t, 2>> offsets_;
 };
 

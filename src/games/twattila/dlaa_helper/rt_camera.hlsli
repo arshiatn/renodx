@@ -30,11 +30,11 @@ cbuffer Paths : register(b3) {
   uint reuse_tests;               // ReSTIR GI's test switches, REUSE_TEST_* (rt_reuse_bits.h; Balanced ReSTIR Light's kept light too; 0: none)
 // SHaRC's scene scale (rt_sharc.hlsli, a paths request's): declared only where read, so the other shaders' bytes stay
 // as they were; the probe builds keep its place before probe_mode (rt_d3d12.hpp PathConstants).
-#if defined(SHARC) || defined(PATH_PROBE)
+#if defined(SHARC) || defined(PATH_NEEAT) || defined(PATH_PROBE)
   float sharc_scene_scale;
 // SHaRC's other numbers, run-time constants as in RTXPT and RTX Remix [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:35-62;
-// dxvk-remix rtx_spatially_hashed_radiance_cache.h:94-163]: 48 bytes at 184, probe_mode then at 232 (rt_d3d12.hpp
-// PathConstants).
+// dxvk-remix rtx_spatially_hashed_radiance_cache.h:94-163]: 48 bytes at 184, NEE-AT's two then at 232,
+// probe_mode at 240 (rt_d3d12.hpp PathConstants).
   uint sharc_frames;           // frames a voxel's mean holds
   uint sharc_stale_frames;     // a voxel without samples for so many frames goes
   uint sharc_downscale;        // one update path a block of downscale x downscale render pixels
@@ -44,6 +44,13 @@ cbuffer Paths : register(b3) {
   float sharc_radiance_scale;  // the update's fixed point: counts for 1 of light
   float3 sharc_last_camera;    // the last update's camera
   float2 sharc_jitter;         // this frame's pixel in every block (0 to 1)
+#endif
+// The firefly filter's two thresholds of NEE-AT (rt_neeat.hlsli; PATH_NEEAT: a build that picks torches with it), the frame's
+// own and that of SHaRC's training paths: rt_neeat_host.hpp NeeatFrame's, in every request; 0: no filter. Behind the SHaRC
+// block, so those builds declare it for the place. No register of their own: the root signature has no word left.
+#if defined(PATH_NEEAT) || defined(PATH_PROBE)
+  float neeat_firefly_threshold;
+  float neeat_firefly_training;
 #endif
 #if defined(PATH_PROBE)
   uint probe_mode;  // RENODX_TW_PATH_PROBE (tests): rt_path.hlsli ProbeTexel's mode, its rays a texel << 8
@@ -64,6 +71,9 @@ static const uint LIGHTS_SHORT_RANGE = 4096u;
 // A paths request's (every build): Ray Reconstruction denoises it (dlaa_bridge.h RT_PATH_RECONSTRUCTED; rt_path.hlsli
 // the Own Sky Rays' white form, R-1819 C4).
 static const uint LIGHTS_RECONSTRUCTED = 8192u;
+// A trace's with Torch and Fire Lights "All": the first surfaces' torches are RTXDI's picks from the whole list's cells
+// (rt_di_initial.hlsli), no tile's list bounds them.
+static const uint LIGHTS_ALL = 32768u;
 // A reflections request's (every build): the roughness guide holds the traced lobe's linear roughness (dlaa_bridge.h
 // RT_REFLECTION_LOBE_GUIDE; GuideRoughness below).
 static const uint LIGHTS_LOBE_GUIDE = 16384u;

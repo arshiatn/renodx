@@ -16,6 +16,7 @@
 // The traced global illumination's official form (R-2385): Attila 64 alone; the other Total War add-ons and 32-bit Attila share the
 // headers without it.
 #define RENODX_TW_TRACED_GI_FORM
+#define RT_LIGHT_LIST 1  // Torch and Fire Lights "All" (rt_light_table.h)
 #endif
 
 #include <algorithm>

@@ -56,7 +56,7 @@ void main(uint3 id : SV_DispatchThreadID) {
       const RAB_LightInfo picked = RAB_LoadLightInfo(RTXDI_GetDIReservoirLightIndex(reservoir), false);
       const RAB_LightSample light_sample = RAB_SamplePolymorphicLight(picked, surface, RTXDI_GetDIReservoirSampleUV(reservoir));
       const float weight = RTXDI_GetDIReservoirInvPdf(reservoir);
-      if (light_sample.light < 128u && weight > 0.f && RAB_GetConservativeVisibility(surface, light_sample)) {
+      if (light_sample.light != RTXDI_InvalidLightIndex && weight > 0.f && RAB_GetConservativeVisibility(surface, light_sample)) {
 #if defined(DI_PAIR)
         DiLight(surface.texel, surface.position, DiLightOf(light_sample.light, false), matte.rgb, shine.rgb);
         const float light_distance = distance(surface.position, light_sample.position);

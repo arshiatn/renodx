@@ -16,12 +16,12 @@ BRIDGE = "src/games/twattila/dlaa_bridge.h"
 HELPER = "src/games/twattila/dlaa_helper/rt_d3d12.hpp"
 PREFIX = [("RT_DI_OK_", "rt_di_ok"), ("RT_DI_", "rt_di_flags"), ("RT_RESTIR_", "rt_restir_flags"),
           ("RT_PLACE_", "placement_flags"), ("RT_REFLECTION_", "rt_reflection_flags"), ("RT_SCENE_", "rt_scene_flags"),
-          ("RT_NRD_OFF_", "rt_nrd_off"), ("UPSCALER_", "enum:upscaler"), ("FG_BACKEND_", "enum:fg_backend"),
+          ("RT_NRD_OFF_", "rt_nrd_off"), ("RT_LIST_", "rt_light_flags"), ("UPSCALER_", "enum:upscaler"), ("FG_BACKEND_", "enum:fg_backend"),
           ("HELPER_EXIT_", "enum:helper_exit"), ("READY_", "enum:ready"), ("WARM_", "warm_features")]
 REGIONS = [("struct RtCapture", "capture_flags"), ("// Request flags.", "rt_flags"), ("// Path flags (v8).", "rt_path_flags"),
            ("// Reflection flags", None)]
 NON_FLAGS = {"VERSION", "OLDEST_VERSION", "RT_TRANSFER_WIDTH", "RT_TRANSFER_HEIGHT", "RT_CAPTURES", "RT_DRAWN",
-             "RT_ATLAS_SIZE", "RT_ATLAS_SLICES", "RT_ENVIRONMENT_SIZE", "RT_MAX_LIGHTS", "RT_ALL_LIGHTS", "RT_LIGHT_TILE", "RT_NO_LIGHT",
+             "RT_ATLAS_SIZE", "RT_ATLAS_SLICES", "RT_ENVIRONMENT_SIZE", "RT_MAX_LIGHTS", "RT_ALL_LIGHTS", "RT_LISTED_LIGHTS", "RT_LIGHT_TILE", "RT_NO_LIGHT",
              "RT_PLACEMENTS", "RT_COMPACT_DRAWS", "RT_NEW_SETS", "RT_CLUSTER_DATA_BYTES", "RT_CLUSTER_TRIANGLES",
              "RT_CLUSTER_VERTICES", "RT_DYNAMIC_TRIANGLES", "RT_DYNAMIC_CLUSTERS", "RT_CAPTURE_CLUSTER_TRIANGLES",
              "RT_DYNAMIC_UVS", "PATH_KEEP_LIGHT_FRAMES", "HELPER_RESTARTS"}
@@ -40,7 +40,7 @@ HELPER_WORDS = {"TRACE_SMOKE": "rt_flags", "TRACE_NRD_AMBIENT": "rt_flags", "TRA
                 "LIGHTS_RATIO_BITS": "lights_in_bounce", "LIGHTS_REGIR": "lights_in_bounce",
                 "LIGHTS_TORCH_IRRADIANCE": "lights_in_bounce", "LIGHTS_TAIL_SKY": "lights_in_bounce",
                 "LIGHTS_SHORT_RANGE": "lights_in_bounce", "LIGHTS_RECONSTRUCTED": "lights_in_bounce",
-                "LIGHTS_LOBE_GUIDE": "lights_in_bounce"}
+                "LIGHTS_LOBE_GUIDE": "lights_in_bounce", "LIGHTS_ALL": "lights_in_bounce"}
 # The baseline (12.6): bit, the two names, the helper's code that gives the reason, the reason. Added only with that code.
 BASELINE = [
   (25, "RT_START_PAST", "TRACE_SHEETS", r"static_assert\(TRACE_SHEETS == dlaa_bridge::RT_START_PAST\)",

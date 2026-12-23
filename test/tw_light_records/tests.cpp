@@ -15,11 +15,15 @@
 //   screen   no rays: the screen-space torch shadows' copy of the largest frame drawn twice holds every record, and is as
 //            large as the rays' ring.
 //   pick     the camera beside the light farthest east: Trace's 128 are the best 128 of all the frame's lights.
+//   all      Torch and Fire Lights "All" (R-2536): the whole list through the turn before the trace, the trace and the light
+//            draws: the last torch put out in view is gone with its frame's readback though nothing draws a light any more; one
+//            behind the camera stays, till a cut; other views' torches stay out; the range row leaves it alone; the row off: empty.
 // `time` prints instead what a frame costs on the largest logged frame: the reading draw (new places, a still camera) and
 // Trace's pick (Trace with the lights less Trace with one).
 // MUST FAIL (run.ps1 -Limits): MAX_LOCAL_LIGHTS 8,192: `logs`, 1,384 missing in the largest frame of night1's window 1;
 // POINT_LIGHT_BYTES 512 KB: `two`; 512 KB for the screen-space copy alone: `screen`; a draw's
-// count not limited by the room left in the ring: `full`, or `device` when the copy past the end loses the device.
+// count not limited by the room left in the ring: `full`, or `device` when the copy past the end loses the device. Of `all`: no turn
+// before the trace; the cut not told; a torch of two views taken by its first record; the list kept with the row off.
 // tests.exe check|time <renodx_light_records_*.bin> ...   exit 0 when every row passes
 #include <windows.h>
 #include <d3d11_4.h>
@@ -210,7 +214,7 @@ int main(int argc, char** argv) {
   // A frame: the lights of the frame three before read at its first light draw (one without instances, timed: `read_ms`), then
   // its own draws copied. Returns the lights it read.
   double read_ms = 0.;
-  const auto frame_of = [&](const Draws& draws) {
+  const auto finish = [&] {
     immediate->End(finished.Get());
     immediate->Flush();
     BOOL done = FALSE;
@@ -222,13 +226,8 @@ int main(int argc, char** argv) {
                   static_cast<unsigned long>(device->GetDeviceRemovedReason()));
       std::_Exit(1);
     }
-    ++runtime.frame;
-    runtime.lights_drawn.clear();
-    core::internal::light_frame.store((runtime.frame << 1) | 1u);
-    command.arguments.instance_count = 0;
-    const auto start = std::chrono::steady_clock::now();
-    core::OnPointLightDraw(command);
-    read_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+  };
+  const auto draw_lights = [&](const Draws& draws) {
     for (const auto& draw : draws) {
       if (draw.empty()) continue;
       const D3D11_BUFFER_DESC desc = {.ByteWidth = static_cast<UINT>(draw.size() * sizeof(Instance)), .Usage = D3D11_USAGE_DEFAULT,
@@ -242,6 +241,17 @@ int main(int argc, char** argv) {
       command.arguments.instance_count = static_cast<UINT>(draw.size());
       core::OnPointLightDraw(command);
     }
+  };
+  const auto frame_of = [&](const Draws& draws) {
+    finish();
+    ++runtime.frame;
+    runtime.lights_drawn.clear();
+    core::internal::light_frame.store((runtime.frame << 1) | 1u);
+    command.arguments.instance_count = 0;
+    const auto start = std::chrono::steady_clock::now();
+    core::OnPointLightDraw(command);
+    read_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    draw_lights(draws);
     return runtime.lights_drawn;
   };
   // One frame alone, read back; every record read whatever the frame before left (no retry frames).
@@ -441,6 +451,123 @@ int main(int argc, char** argv) {
     row(picked == best && std::ranges::find(runtime.lights, east) != runtime.lights.end(),
         "pick: the camera beside the light farthest east (x " + std::to_string(static_cast<int>(east[0])) + "): " + std::to_string(picked.size())
             + " picked, " + std::to_string(past_the_cut) + " of them past the first 8192 by x");
+  }
+  {
+    // The cameras' registers (clip = (dot(place, [0..3]), ...)): at the origin, looking along +z and along -z.
+    constexpr std::array<float, 16> AHEAD = {0.5625f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, -0.1f, 0.f, 0.f, 1.f, 0.f};
+    constexpr std::array<float, 16> BEHIND = {-0.5625f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, -1.f, -0.1f, 0.f, 0.f, -1.f, 0.f};
+    constexpr D3D11_VIEWPORT MAIN = {.Width = 64.f, .Height = 32.f, .MaxDepth = 1.f};
+    constexpr D3D11_VIEWPORT PORTRAIT = {.Width = 16.f, .Height = 16.f, .MaxDepth = 1.f};
+    twattila::frame_history::render_width.store(64);
+    twattila::frame_history::render_height.store(32);
+    runtime.settings.all_lights = true;
+    core::internal::all_lights_wanted.store(true);
+    const Instance torch = InstanceOf({0.f, 2.f, 20.f, 6.f});
+    const Instance portrait_torch = InstanceOf({3.f, 2.f, 20.f, 6.f});
+    const auto& list = runtime.light_history.Lights();
+    // A frame as the add-on runs it; the length of the list its trace got.
+    // `late`: the pass before the trace found no camera, the next one tells the cut.
+    const auto scene_frame = [&](const Draws& draws, const std::array<float, 16>& view_projection, bool cut, bool late = false) {
+      finish();
+      ++runtime.frame;
+      runtime.lights_drawn.clear();
+      runtime.lights_last.clear();
+      core::internal::light_frame.store((runtime.frame << 1) | 1u);
+      twattila::camera_cut::frame_cut.store(cut && !late);
+      immediate->RSSetViewports(1, &MAIN);
+      core::internal::TurnLightRingBeforeTrace(immediate.Get(), 0);
+      if (late) {
+        twattila::camera_cut::frame_cut.store(cut);
+        core::internal::TurnLightRingBeforeTrace(immediate.Get(), 0);
+      }
+      core::Camera camera;
+      camera.view_projection = view_projection;
+      core::Trace(immediate.Get(), nullptr, camera);
+      draw_lights(draws);
+      return runtime.listed_lights.size();
+    };
+    const auto frames = [&](int count, const Draws& draws, const std::array<float, 16>& view_projection) {
+      std::string lengths;
+      for (int shown = 0; shown < count; ++shown) lengths += std::to_string(scene_frame(draws, view_projection, false)) + (shown + 1 < count ? " " : "");
+      return lengths;
+    };
+    frames(12, {{torch}}, AHEAD);
+    const std::string put_out = frames(6, {}, AHEAD);
+    row(put_out == "1 1 1 0 0 0", "all: the last torch in view put out, the list's length from its first dark frame on: " + put_out);
+    frames(12, {{torch}}, AHEAD);
+    const std::string turned = frames(12, {}, BEHIND);
+    row(turned == "1 1 1 1 1 1 1 1 1 1 1 1", "all: the camera turned away from it: " + turned);
+    scene_frame({}, BEHIND, true);
+    const std::string cut = frames(4, {}, BEHIND);
+    row(cut == "1 1 0 0", "all: after a camera cut (three frames for its readback): " + cut);
+    frames(12, {{torch}}, AHEAD);
+    frames(4, {}, BEHIND);
+    scene_frame({}, BEHIND, true, true);
+    const std::string late_cut = frames(4, {}, BEHIND);
+    row(late_cut == "1 1 0 0", "all: after a camera cut seen only at the second pass: " + late_cut);
+    // Off (no colour, or one below 0), or no number: not listed.
+    const float no_end = std::numeric_limits<float>::infinity();
+    std::vector<Instance> dark;
+    for (float east = 1.f; east < 4.f; ++east) dark.push_back(InstanceOf({east, 2.f, 20.f, 6.f}));
+    dark[0].colour = {0.f, 0.f, 0.f, 0.f};
+    dark[1].colour = {2.f, -1.f, 1.f, 0.f};
+    dark[2].light = {no_end, 2.f, 20.f, 6.f};
+    dark.push_back(torch);
+    frames(12, {dark}, AHEAD);
+    row(list.size() == 1, "all: torches that are off or no number beside one that burns: " + std::to_string(list.size()));
+    // Another battle after a loading screen (Update tells it: Forget): the length of the list / the lights the 128 are picked from.
+    frames(12, {{torch}}, AHEAD);
+    runtime.light_history.Forget();
+    runtime.frame += 40;
+    std::string next_battle;
+    for (int shown = 0; shown < 4; ++shown) {
+      const size_t listed = scene_frame({}, BEHIND, false);
+      next_battle += (shown == 0 ? "" : " ") + std::to_string(listed) + "/" + std::to_string(runtime.lights_drawn.size());
+    }
+    row(next_battle == "0/0 0/0 0/0 0/0", "all: the next battle after a loading screen: " + next_battle);
+    {
+      // A cut as the game gives it, in the camera's upload alone: the turn has to look at the camera before it turns.
+      auto& picture = twattila::anti_aliasing::internal::runtime;
+      constexpr std::array<float, 16> IDENTITY = {1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 0.f, 1.f};
+      const D3D11_BUFFER_DESC registers_desc = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
+      ComPtr<ID3D11Buffer> registers;
+      if (FAILED(device->CreateBuffer(&registers_desc, nullptr, &registers))) return setup_failed("the camera's registers");
+      immediate->PSSetConstantBuffers(0, 1, registers.GetAddressOf());
+      twattila::anti_aliasing::internal::camera_watched.store(true);
+      picture.uploads = {{.buffer = registers.Get(), .camera = {.view_projection = IDENTITY, .inverse_projection = IDENTITY, .valid = true}}};
+      const auto seen_frame = [&](float east, const Draws& draws, const std::array<float, 16>& view_projection) {
+        ++picture.frame;
+        picture.uploads[0].camera.position = {east, 0.f, 0.f};
+        return scene_frame(draws, view_projection, false);
+      };
+      for (int shown = 0; shown < 12; ++shown) seen_frame(0.f, {{torch}}, AHEAD);
+      std::string jumped;
+      for (int shown = 0; shown < 4; ++shown) jumped += (shown == 0 ? "" : " ") + std::to_string(seen_frame(1000.f, {}, BEHIND));
+      row(jumped == "1 1 1 0", "all: a camera 1 km away in one frame: " + jumped);
+      twattila::anti_aliasing::internal::camera_watched.store(false);
+      picture.uploads.clear();
+    }
+    // The portrait draws its own torch and the main view's first.
+    std::vector<core::LocalLight> of_two_views;
+    for (int shown = 0; shown < 12; ++shown) {
+      scene_frame({}, AHEAD, false);
+      immediate->RSSetViewports(1, &PORTRAIT);
+      draw_lights({{torch, portrait_torch}});
+      immediate->RSSetViewports(1, &MAIN);
+      draw_lights({{torch}});
+      of_two_views = list;
+    }
+    row(of_two_views.size() == 1 && of_two_views[0].light == torch.light, "all: a torch of two views and one of the portrait alone: " + std::to_string(of_two_views.size())
+                                                                               + " in the list (1, the first)");
+    // The range row: 1 m, the torch 20 m away.
+    runtime.settings.light_range = 1.f;
+    const std::string far_away = frames(12, {{torch}}, AHEAD);
+    runtime.settings.light_range = 0.f;
+    row(far_away.ends_with("1 1 1 1"), "all: with Torch and Fire Shadow Range at 1 m: " + far_away);
+    core::Settings off = runtime.settings;
+    off.all_lights = false;
+    core::Update(off);
+    row(list.empty() && !core::internal::all_lights_wanted.load(), "all: the row off: " + std::to_string(list.size()) + " in the list");
   }
   std::printf("%s: %d rows failed\n", (failed == 0 ? "PASS" : "FAIL"), failed);
   return failed == 0 ? 0 : 1;

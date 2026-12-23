@@ -69,7 +69,7 @@ static_assert(NO_MATCHING_LIGHT == NEEAT_INVALID_LIGHT_INDEX);
 // one frame of picks a trace, loses (DLAA / Quality / Balanced / Performance / Ultra Performance) 1.0 / 1.5 / 1.7 / 3.5 / 9.2 %
 // with its mean light as the grey, 0.2 / 0.7 / 0.8 / 2.6 / 3.2 % with ten times that, 1.9 / 4.0 / 19 / 37 / 76 % with RTXPT's
 // automatic exposure, whose grey is 0.044 of it there (much of that floor is black).
-// SHaRC's training paths take none of these rows: strength 0.50 and 1 ray in every mode [NV: SharcIntegration.h:56-58].
+// SHaRC's training paths take none of these rows: SHARC_FIREFLY_FILTER and 1 ray in every mode [NV: SharcIntegration.h:56-58].
 // [OURS: Ultra Quality has Quality's row. RTXPT has no preset for that DLSS mode (its preset of that name is DLAA's); 77 % of
 // the output's width is nearer to Quality's 67 % than to 100 %.]
 // [OURS: every pixel traces. NVIDIA's presets trace 3 of 4 (Performance and Ultra Performance: 1 of 2), the others get no
@@ -83,6 +83,7 @@ struct NeeatPickCounts {
 };
 inline constexpr std::array<NeeatPickCounts, 6> NEEAT_PICKS = {{{3, 2, 1.f}, {3, 2, 0.2f}, {5, 1, 0.1f}, {3, 1, 0.05f}, {3, 1, 0.01f}, {3, 2, 0.2f}}};
 static_assert(NEEAT_PICKS.size() == dlaa_bridge::RENDER_SIZES_MODES);
+inline constexpr float SHARC_FIREFLY_FILTER = 0.5f;
 
 // RTXPT's settings, all of them its defaults with a slider or a checkbox, none a limit.
 struct NeeatSettings {
@@ -162,7 +163,9 @@ struct NeeatFrame {
   nvidia::NEEAT::ControlData control;
   std::vector<NeeatStep> early;
   std::vector<NeeatStep> late;
-  float firefly_threshold = 0.f;  // the pickers' constant (rt_neeat.hlsli b0, space2)
+  // The pickers' constants, b3's neeat_firefly_* (rt_camera.hlsli): every pass's, and that of SHaRC's training paths.
+  float firefly_threshold = 0.f;
+  float firefly_training = 0.f;
 };
 
 struct NeeatView {
@@ -175,7 +178,8 @@ struct NeeatView {
   std::array<std::array<float, 4>, 4> view_projection;  // the camera's registers: clip = (dot(position, [0]), ...)
   bool reversed_depth;                                  // 1 at the near plane
   // The light that the picture shows as middle grey: 0.18 / the exposure the tone mapper multiplies the scene by [NV: RTXPT
-  // ToneMappingPasses.cpp:459 GetPreExposedGray]; Attila's: 0.18 x (white - black) of its two points (exposure.cs_5_0.hlsl).
+  // ToneMappingPasses.cpp:459 GetPreExposedGray]; Attila's: 0.18 x (white - black) of its two points (middle_grey.hpp). 0, not
+  // known yet: no filter in that frame.
   float middle_grey;
 };
 
@@ -289,8 +293,12 @@ class NeeatState {
     constants.EnvMapParams.ColorMultiplier = {1.f, 1.f, 1.f};
     SetFrustum(view, &constants);
     last_control_ = control;
-    // [NV: Sample.cpp:2202-2208]
-    frame.firefly_threshold = (settings.firefly_filter ? NEEAT_PICKS[view.dlss_mode].firefly_filter * view.middle_grey * (1000.f / std::sqrt(0.18f)) : 0.f);
+    if (settings.firefly_filter) {
+      // [NV: Sample.cpp:2202-2208; the training paths': SharcIntegration.cpp:390-394]
+      const float strength_one = view.middle_grey * (1000.f / std::sqrt(0.18f));
+      frame.firefly_threshold = NEEAT_PICKS[view.dlss_mode].firefly_filter * strength_one;
+      frame.firefly_training = SHARC_FIREFLY_FILTER * strength_one;
+    }
 
     // The early part. The first group waits for the last trace's picks, whose votes it reads; the upload waits for that group
     // [NV: LBC:1227-1297].

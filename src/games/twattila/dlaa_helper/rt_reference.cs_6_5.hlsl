@@ -356,7 +356,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float3 screen_albedo = ((path_flags & PATH_GUIDES) != 0u) ? guide_albedo[pixel].rgb : UNSEEN_ALBEDO;
     // The direct term's rays to every light's centre, also with REF_LIGHT_DISK (ku0a_ MUST 1: u (0.5, 0.5) gave lights >= 1
     // a fixed off-centre point, frac(0.5 + R2 x index)).
-    const float3 direct = ((ref_word & REF_DIRECT) != 0u) ? RefLights(origin, normal, 32u, false, 0.f, overflow) : 0.f;
+    const float3 direct = ((ref_word & REF_DIRECT) != 0u) ? RefLights(origin, normal, false, false, 0.f, overflow) : 0.f;
 #else
     const float roughness = GuideRoughness(saturate(guide_roughness[pixel]));
     const float alpha = ReflectAlpha(roughness);
@@ -385,7 +385,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         // The light the screen's surface sends back under the screen route's cut: its base colour x the sun's (a point of
         // its disk) and every local light's, no bounce.
         float3 leaving = RefSunLight() * max(dot(normal, sun[uint2(0, 0)].xyz), 0.f) * RefSunVisibility(origin, normal, u, overflow);
-        if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) leaving += RefLights(origin, normal, 128u, true, u, overflow);
+        if ((path_flags & PATH_LOCAL_LIGHTS) != 0u) leaving += RefLights(origin, normal, true, true, u, overflow);
         sum += float4(screen_albedo * leaving, 1.f);
       } else if (variant == REF_SAME_ROUTE) {
         // The helper's route model: two-sided as its HitNormal (an inside start lit as the helper lights it).

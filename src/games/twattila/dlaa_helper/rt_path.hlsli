@@ -1155,9 +1155,13 @@ static const uint TORCH_CANDIDATES = 2u;
 #else
 #define TORCH_REGIR false
 #endif
-// The lights TorchLight covers (LocalLight's first 32).
+// The lights TorchLight covers: the whole list's, else LocalLight's (b4's first 32).
 // [OURS until R-1942 8.1 G2 / U6f: the first 32 in importance order, the request's old light list size]
-#define TORCH_LIGHT_COUNT (TORCH_REGIR ? 128u : 32u)
+#if defined(PATH_REGIR)
+#define TORCH_LIGHT_COUNT (TORCH_REGIR ? listed_lights : min(light_count, 32u))
+#else
+#define TORCH_LIGHT_COUNT min(light_count, 32u)
+#endif
 
 // The local lights' light on a surface (`seed`: Random's lanes). With TORCH_REGIR all of them (not only the first 32):
 // TORCH_CANDIDATES of its ReGIR cell's picks (RTXDI's; the uniform pick of all lights outside the onion) resampled by
@@ -1182,7 +1186,7 @@ LightPick PickTorchLight(RTXDI_LocalLightSelectionContext cell, float3 surface, 
     // 96 (+18% on its pass, R-1952).
     float3 direction = 0.f;
     float light_distance = 0.f;
-    const float3 arriving = (weight > 0.f) ? LightArriving(index, surface, normal, direction, light_distance) : 0.f;
+    const float3 arriving = (weight > 0.f) ? ListedLightArriving(index, surface, normal, direction, light_distance) : 0.f;
     if (RTXDI_StreamSample(kept, index, 0.f, RTXDI_GetNextRandom(rng), Luminance(arriving), weight / (float)TORCH_CANDIDATES)) {
       pick.index = index;
       pick.arriving = arriving;
@@ -1235,6 +1239,7 @@ float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
     const uint4 own_seed = seed + uint4(0u, 0u, 0u, index);
     LightPick pick;
     float weight;
+    float3 place;
 #if defined(PATH_REGIR)
     if (TORCH_REGIR) {
       RTXDI_RandomSamplerState rng = RabSampler(own_seed + uint4(0u, 0u, 0u, TORCH_KIND_SHIFT));
@@ -1243,18 +1248,20 @@ float3 HitTorchLight(float3 surface, float3 normal, uint4 seed) {
           RTXDI_InitializeLocalLightSelectionContextReGIRRIS(rng, RegirLights(), RegirLightTiles(), regir, at);
       pick = PickTorchLight(cell, surface, normal, rng);
       weight = pick.weight;
+      place = ListedLightOf(pick.index, false).place.xyz;
     } else
 #endif
     {
       float total;
       pick = PickLocalLight(surface, normal, Random(own_seed), total);
       weight = total / max(pick.weight, 1e-30f);
+      place = lights[pick.index].xyz;
     }
     if (pick.weight <= 0.f) continue;
     float chance;
     const float2 random = float2(Random(own_seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT)),
                                  Random(own_seed + uint4(0u, 0u, 0u, LIGHT_POINT_KIND_SHIFT + TORCH_KIND_SHIFT)));
-    const float3 to_point = LightPoint(surface, lights[pick.index].xyz, light_size, random, chance) - surface;
+    const float3 to_point = LightPoint(surface, place, light_size, random, chance) - surface;
     const float point_distance = length(to_point);
     if (LightReaches(surface, to_point / point_distance, point_distance)) sum += pick.arriving * weight;
   }
@@ -3266,10 +3273,15 @@ void ProbeTexel(uint2 id) {
     if (kind == PROBE_LIGHTS_ALL) {
       value = 0.f;
       [loop]
-      for (uint index = 0u; index < min(light_count, TORCH_LIGHT_COUNT); ++index) {
+      for (uint index = 0u; index < TORCH_LIGHT_COUNT; ++index) {
         float3 direction;
         float light_distance;
+#if defined(PATH_REGIR)
+        const float3 arriving = TORCH_REGIR ? ListedLightArriving(index, surface, normal, direction, light_distance)
+                                            : LightArriving(index, surface, normal, direction, light_distance);
+#else
         const float3 arriving = LightArriving(index, surface, normal, direction, light_distance);
+#endif
         if (Luminance(arriving) <= 0.f || !LightReaches(surface, direction, light_distance)) continue;
         value += base * arriving;
       }
