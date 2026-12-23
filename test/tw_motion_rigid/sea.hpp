@@ -633,6 +633,24 @@ static void Test() {
   Cost(&host);
 }
 
+// A recorded frame's camera (its b0) and time.
+static void BeginTaken(const std::array<float, 36 * 4>& constants, bool first) {
+  // The rows less their jitter, as the host has them.
+  const auto row = [&](size_t number, size_t column) { return double{constants[((9 + number) * 4) + column]}; };
+  const auto dot = [&](size_t a, size_t b) { return (row(a, 0) * row(b, 0)) + (row(a, 1) * row(b, 1)) + (row(a, 2) * row(b, 2)); };
+  const Double2 jitter = {dot(0, 3) / dot(3, 3), dot(1, 3) / dot(3, 3)};
+  Matrix camera = {};
+  for (size_t number = 0; number < 4; ++number) {
+    for (size_t column = 0; column < 4; ++column) camera[(number * 4) + column] = static_cast<float>(row(number, column) - (number < 2 ? jitter[number] * row(3, column) : 0.0));
+  }
+  BeginFrame(camera, 0.f);
+  time_before = (first ? constants[26 * 4] : time_now);
+  time_now = constants[26 * 4];
+  camera_jitter = {static_cast<float>(jitter[0]), static_cast<float>(jitter[1])};
+  std::copy_n(constants.begin(), 3, view_eye.begin());
+  context->UpdateSubresource(camera_constants.Get(), 0, nullptr, constants.data(), 0, 0);
+}
+
 // The recorded sea (see above).
 static void TestTake() {
   Require(!control_header.empty(), "sea_p7 needs the take's folder and the file to write");
@@ -695,20 +713,7 @@ static void TestTake() {
       std::array<float, 36 * 4> constants = {};
       Require(camera_bytes.size() == sizeof(constants), "the camera's constants");
       std::memcpy(constants.data(), camera_bytes.data(), sizeof(constants));
-      // The rows less their jitter, as the host has them.
-      const auto row = [&](size_t number, size_t column) { return double{constants[((9 + number) * 4) + column]}; };
-      const auto dot = [&](size_t a, size_t b) { return (row(a, 0) * row(b, 0)) + (row(a, 1) * row(b, 1)) + (row(a, 2) * row(b, 2)); };
-      const Double2 jitter = {dot(0, 3) / dot(3, 3), dot(1, 3) / dot(3, 3)};
-      Matrix camera = {};
-      for (size_t number = 0; number < 4; ++number) {
-        for (size_t column = 0; column < 4; ++column) camera[(number * 4) + column] = static_cast<float>(row(number, column) - (number < 2 ? jitter[number] * row(3, column) : 0.0));
-      }
-      BeginFrame(camera, 0.f);
-      time_before = (at == 0 ? constants[26 * 4] : time_now);
-      time_now = constants[26 * 4];
-      camera_jitter = {static_cast<float>(jitter[0]), static_cast<float>(jitter[1])};
-      std::copy_n(constants.begin(), 3, view_eye.begin());
-      context->UpdateSubresource(camera_constants.Get(), 0, nullptr, constants.data(), 0, 0);
+      BeginTaken(constants, at == 0);
       om::ClearMotionTargets();
       rig.Write(vertices, SPOKES, indices);
       // The depth alone first, with the game's own shader: a pixel ours then loses has another depth.

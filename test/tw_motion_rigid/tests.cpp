@@ -5106,6 +5106,8 @@ static void TestSurface() {
   std::swap(game_pixel_code, rope_code);
 }
 
+#include "./cards.hpp"
+
 int main(int argc, char** argv) try {
   Require(argc >= 3, "tests.exe <twattila folder> <the game's shader dump> [parts] [0xDF98CBDF's folder] [control]");
   shader_folder = argv[1];
@@ -5162,7 +5164,7 @@ int main(int argc, char** argv) try {
       {"banner", TestBanner}, {"picture", TestPicture}, {"old", TestOldHost}, {"api", TestOtherApi}, {"kept", TestKept}, {"soldier", TestSoldierBindings}, {"numbers", TestSoldierNumbers},
       {"twice", TestTwice}, {"rig", TestRig},   {"size", TestSize}, {"standing", TestStanding}, {"far", TestFar},
       {"slow", TestSlow},   {"cost", TestCost}, {"cpu", TestCpu},
-      {"surface", TestSurface}, {"dump", TestDump}, {"sea", sea::Test}, {"sea_p7", sea::TestTake},
+      {"surface", TestSurface}, {"dump", TestDump}, {"sea", sea::Test}, {"sea_p7", sea::TestTake}, {"cards", cards::Test}, {"cards_take", cards::TestTake},
   };
   if (only != "all") {
     std::vector<std::string> names;
@@ -5170,8 +5172,8 @@ int main(int argc, char** argv) try {
     renodx_test::PartNames(only, names);
   }
   for (const auto& [name, part] : parts) {
-    // Several: "word,old". "cost" and "cpu" only when named (timing arms: ruling V34, R-2372), "sea_p7" too (it needs a recording).
-    const bool wanted = (only == "all" ? name != "cost" && name != "cpu" && name != "sea_p7" : ("," + only + ",").find("," + name + ",") != std::string::npos);
+    // Several: "word,old". "cost" and "cpu" only when named (timing arms: ruling V34, R-2372), "sea_p7" and "cards_take" too (they need a recording).
+    const bool wanted = (only == "all" ? name != "cost" && name != "cpu" && name != "sea_p7" && name != "cards_take" : ("," + only + ",").find("," + name + ",") != std::string::npos);
     if (!wanted) continue;
     part();
   }
