@@ -11,9 +11,13 @@
 //    is the processor's within 3 standard errors + 1 %, all 64 together within 1 %;
 // 3. a camera that turned and moved for 639 frames, in the frame it comes to stand: the same bars, against NVIDIA's average along that
 //    way (a read between the cells in every frame spreads the light); the processor's own number says how far that is from part 2's;
-// 4. without a store the smoke has the listed lights' light; 5. two runs leave the same bytes.
-// Planted faults: a grid of the first 32 torches, a reader whose slices are even, the ray's torch without its share, and last frame's
-// camera left out while it turns.
+// 4. without a store the smoke has the listed lights' light; 5. two runs leave the same bytes;
+// 6. a fast turn, 90 degrees in 30 frames, in the frame it ends: the bars of 3, with cells of every age from 0 to 30 frames;
+// 7. RT_DI_RESET in one frame: the store is to the byte one that began there;
+// 8. torches above NVIDIA's brightness limit: each point's light held at it with its hue kept, the bars of 2.
+// Planted faults: a grid of the first 32 torches, a reader whose slices are even, the ray's torch without its share, last frame's camera
+// left out while it turns, a cell new to the picture that takes the history at the picture's edge, the reset left out, the limit on
+// each colour by itself.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -54,7 +58,13 @@ constexpr float DIFFUSE_SCALE = 0.004f;
 constexpr uint32_t HISTORY_FRAMES = 128;  // rt_smoke_light.hlsl
 constexpr double HISTORY_OFFSET = 5.;
 constexpr double HISTORY_MOVE = 0.05;
+constexpr double BRIGHTEST = 1000.;  // the light x the sun's diffuse scale
 constexpr uint32_t TURN_FRAMES = 639;
+constexpr double TURN = 0.0025;  // radians a frame, about a cell
+constexpr uint32_t FAST_FRAMES = 30;
+constexpr double FAST_TURN = 0.05235987755982988;  // 3 degrees
+constexpr uint32_t FAST_RUNS = 32;
+constexpr float LIMIT_SCALE = 40.f;  // the limit at 25, below most puffs' light
 constexpr uint32_t PLACES = 1u << 20u;  // a puff, the processor's
 constexpr uint32_t WARM_FRAMES = 640;
 constexpr uint32_t BATCH_FRAMES = 384;
@@ -134,22 +144,22 @@ struct Town {
   std::vector<Torch> torches;
   double wall = 0.;  // the plane x = wall
   Vector eye = {};   // where the camera comes to stand
-  // The camera `before` frames before it stands: it turns by about a cell a frame, walks beside the wall and sinks.
-  Camera CameraAt(double before) const { return {{eye[0], eye[1] + (before * 0.004), eye[2] - (before * 0.03)}, 0.12 - (before * 0.0025), -0.02}; }
+  // The camera `before` frames before it stands: it turns, walks beside the wall and sinks.
+  Camera CameraAt(double before, double turn = TURN) const { return {{eye[0], eye[1] + (before * 0.004), eye[2] - (before * 0.03)}, 0.12 - (before * turn), -0.02}; }
   std::vector<Vector> puffs;
 
-  // One torch's light at a place, dark where the wall stands between.
-  double Arriving(const Torch& torch, const Vector& at) const {
-    if ((torch.place[0] < wall) != (at[0] < wall)) return 0.;
+  // One torch's light at a place, with `shadowed` dark where the wall stands between.
+  double Arriving(const Torch& torch, const Vector& at, bool shadowed) const {
+    if (shadowed && (torch.place[0] < wall) != (at[0] < wall)) return 0.;
     const Vector way = {torch.place[0] - at[0], torch.place[1] - at[1], torch.place[2] - at[2]};
     if (Dot(way, way) >= torch.reach * torch.reach) return 0.;
     const double left = 1. - (std::sqrt(Dot(way, way)) / torch.reach);
     return torch.linear ? left : (left * left);
   }
-  Vector Light(const Vector& at, size_t first = 0, size_t last = SIZE_MAX) const {
+  Vector Light(const Vector& at, size_t first = 0, size_t last = SIZE_MAX, bool shadowed = true) const {
     Vector light = {};
     for (size_t index = first; index < std::min(last, torches.size()); ++index) {
-      const double share = Arriving(torches[index], at);
+      const double share = Arriving(torches[index], at, shadowed);
       for (size_t axis = 0; axis < 3; ++axis) light[axis] += torches[index].colour[axis] * share;
     }
     return light;
@@ -235,12 +245,13 @@ Town MakeTown(const std::string& file) {
 // What the reader's mean over frames and pixels must be: the light of every torch, over the cells its smooth read and its move of 5
 // cells reach, and those the store's own average mixes in. The average is followed back in time: from a cell either the frame's own point
 // (with the weight that frame has) or, by the shares of the smooth read, a cell of the frame before, which is where the cell's middle was
-// then, moved by up to 0.025 cells. `moving`: frames the camera turned before it stood (Town::CameraAt); the store began with the turn.
-std::vector<Vector> Expected(const Town& town, uint32_t moving) {
+// then, moved by up to 0.025 cells. `moving`: frames the camera turned before it stood (Town::CameraAt), by `turn` each; the store began
+// with the turn. `limit`: a point whose torches together, shadowed or not, are brighter has its light scaled down to it.
+std::vector<Vector> Expected(const Town& town, uint32_t moving, double turn = TURN, double limit = 1e30) {
   const std::array<uint32_t, 2> across = bridge::VolumeCells(bridge::RT_VOLUME_HIGH, WIDTH, HEIGHT);
   const Vector cells = {static_cast<double>(across[0]), static_cast<double>(across[1]), static_cast<double>(bridge::RT_VOLUME_SLICES)};
   std::vector<Camera> cameras;  // 0: the last frame's
-  for (uint32_t before = 0; before <= moving; ++before) cameras.push_back(town.CameraAt(before));
+  for (uint32_t before = 0; before <= moving; ++before) cameras.push_back(town.CameraAt(before, turn));
   const uint32_t frames = (moving != 0) ? moving + 1 : UINT32_MAX;
   // A place in cells as the camera of `before` has it (the middle of the first cell is 0.5).
   const auto seen_by = [&](uint32_t before, const Vector& place) {
@@ -254,6 +265,7 @@ std::vector<Vector> Expected(const Town& town, uint32_t moving) {
   const auto inside = [&](const Vector& at) { return at[0] > 0. && at[1] > 0. && at[2] > 0. && at[0] < cells[0] && at[1] < cells[1] && at[2] < cells[2]; };
   std::vector<Vector> expected(town.puffs.size());
   std::vector<double> errors(town.puffs.size());
+  std::vector<uint32_t> ages(town.puffs.size());
   const auto one = [&](size_t puff) {
     const Vector& stands = town.puffs[puff];
     const double distance = cameras[0].Seen(stands)[2];
@@ -265,6 +277,7 @@ std::vector<Vector> Expected(const Town& town, uint32_t moving) {
     // How many frames before the last one its place came into the picture, and so each frame's weight.
     uint32_t born = 0;
     while (born + 1 < frames && born < 4 * TURN_FRAMES && inside(seen_by(born + 1, stands))) ++born;
+    ages[puff] = born;
     std::vector<double> weights;
     for (uint32_t before = 0; before <= born; ++before) {
       const uint32_t age = std::min(born - before, HISTORY_FRAMES);
@@ -292,7 +305,11 @@ std::vector<Vector> Expected(const Town& town, uint32_t moving) {
         cell = pick(last);
         ++before;
       }
-      const Vector light = close.Light(place_of(before, {cell[0] + even(), cell[1] + even(), cell[2] + even()}));
+      const Vector point = place_of(before, {cell[0] + even(), cell[1] + even(), cell[2] + even()});
+      Vector light = close.Light(point);
+      if (const double bright = Luminance(close.Light(point, 0, SIZE_MAX, false)); bright > limit) {
+        for (double& colour : light) colour *= limit / bright;
+      }
       for (size_t axis = 0; axis < 3; ++axis) sum[axis] += light[axis] * GLOW * SMOKE_TORCH_LEVEL / PLACES;
       squares += Luminance(light) * Luminance(light) / PLACES;
     }
@@ -307,7 +324,9 @@ std::vector<Vector> Expected(const Town& town, uint32_t moving) {
     });
   }
   threads.clear();
-  std::printf("INFO the processor's own numbers, %s: standard error up to %.2f %%\n", (moving != 0) ? "a turn" : "a standing camera", *std::ranges::max_element(errors) * 100.);
+  std::printf("INFO the processor's own numbers, %s: standard error up to %.2f %%", (moving != 0) ? "a turn" : "a standing camera", *std::ranges::max_element(errors) * 100.);
+  if (moving != 0) std::printf(", places in the picture for %u to %u frames", *std::ranges::min_element(ages), *std::ranges::max_element(ages));
+  std::printf("\n");
   return expected;
 }
 
@@ -386,11 +405,14 @@ struct Asked {
   std::string pass_file;             // the pass, or a copy with a fault
   size_t grid_torches = SIZE_MAX;    // how many of the first go into the grid
   uint32_t moving = 0;               // frames the camera turns before it stands at the town's
+  double turn = TURN;                // radians in each of them
   bool last_camera = true;           // false: last frame's rows are this frame's (a fault)
   uint32_t frames = WARM_FRAMES;     // before the first read
   uint32_t batches = 0;
   uint32_t first_frame = FIRST_FRAME;  // other random numbers
   std::string reader_fault;          // a changed reader, read beside the real one
+  uint32_t reset_step = UINT32_MAX;  // the frame with RT_DI_RESET, as rt_d3d12.hpp takes it: the other set is not last frame's
+  float diffuse_scale = DIFFUSE_SCALE;  // the sun texture's
 };
 
 struct Got {
@@ -407,10 +429,7 @@ class Store {
       light_[set] = gpu_->Texture(cells_[0], cells_[1], DXGI_FORMAT_R16G16B16A16_FLOAT, bridge::RT_VOLUME_SLICES);
       age_[set] = gpu_->Texture(cells_[0], cells_[1], DXGI_FORMAT_R8_UNORM, bridge::RT_VOLUME_SLICES);
     }
-    std::vector<std::array<float, 4>> sun(16);
-    sun[2] = {1.f, 1.f, 1.f, DIFFUSE_SCALE};
     sun_ = gpu_->Texture(16, 1, DXGI_FORMAT_R32G32B32A32_FLOAT);
-    gpu_->WriteTexture(sun_.Get(), sun.data(), 16);
     list_ = gpu_->Buffer(LISTED_ROOM * 2 * sizeof(bridge::RtLight));
     starts_ = gpu_->Buffer(uint64_t{STARTS} * 4);
     entries_ = gpu_->Buffer(uint64_t{ENTRY_ROOM} * 4);
@@ -440,6 +459,11 @@ class Store {
     Reader bytes = MakeReader("Bytes", {});
     Reader faulty = asked.reader_fault.empty() ? Reader{} : MakeReader("Puffs", {"-D", "READER_FILE=\"" + asked.reader_fault + "\""});
 
+    std::vector<std::array<float, 4>> sun(16);
+    sun[2] = {1.f, 1.f, 1.f, asked.diffuse_scale};
+    gpu_->WriteTexture(sun_.Get(), sun.data(), 16);
+    gpu_->Execute();
+
     Got got;
     Camera last = {};
     const uint32_t all = asked.frames + (asked.batches * BATCH_FRAMES);
@@ -447,7 +471,7 @@ class Store {
       const uint32_t frame = asked.first_frame + step;
       const uint32_t set = frame & 1u;
       const double before = asked.moving - std::min<double>(step, asked.moving);
-      const Camera camera = town_.CameraAt(before);
+      const Camera camera = town_.CameraAt(before, asked.turn);
       if (step == 0 || before > 0. || step == asked.moving) SetTorches(&pass, camera, asked.grid_torches);
       const Rows rows = camera.Registers(camera.eye);
       const Rows world = camera.Registers({});
@@ -460,7 +484,7 @@ class Store {
       gpu::Device::Set(&pass, "Settings", "frame", frame);
       gpu::Device::Set(&pass, "Paths", "view_projection", rows);
       gpu::Device::Set(&pass, "SmokeLightPass", "smoke_cells", std::array<uint32_t, 3>{cells_[0], cells_[1], bridge::RT_VOLUME_SLICES});
-      gpu::Device::Set(&pass, "SmokeLightPass", "smoke_pass", set | ((step != 0) ? 2u : 0u));
+      gpu::Device::Set(&pass, "SmokeLightPass", "smoke_pass", set | ((step != 0 && step != asked.reset_step) ? 2u : 0u));
       gpu::Device::Set(&pass, "SmokeLightPass", "smoke_near", near_plane);
       gpu::Device::Set(&pass, "SmokeLightPass", "smoke_range", static_cast<float>(bridge::RT_VOLUME_RANGE));
       gpu::Device::Set(&pass, "SmokeLightLast", "smoke_last_rows", last_three);
@@ -774,6 +798,39 @@ int main(int argc, char** argv) {
   const Got longer = store.Run({.frames = 161});
   Report(first.bytes == second.bytes && first.bytes != std::array<uint32_t, 2>{}, std::format("5 two runs: {:08X}{:08X} and {:08X}{:08X}", first.bytes[0], first.bytes[1], second.bytes[0], second.bytes[1]));
   Report(first.bytes != longer.bytes, "fault, a frame more: other bytes");
+
+  const std::vector<Vector> along_fast = Expected(town, FAST_FRAMES, FAST_TURN);
+  const auto turned_fast = [&](const std::string& pass_file) {
+    std::vector<std::vector<Vector>> ends;
+    for (uint32_t run = 0; run < FAST_RUNS; ++run) {
+      ends.push_back(store.Run({.pass_file = pass_file, .moving = FAST_FRAMES, .turn = FAST_TURN, .frames = FAST_FRAMES + 1, .first_frame = FIRST_FRAME * (run + 1)}).real[0]);
+    }
+    return ends;
+  };
+  const std::vector<std::vector<Vector>> fast = turned_fast("");
+  const Judged fast_judged = Judge(fast, along_fast);
+  Report(fast_judged.Right(), "6 after a fast turn: " + fast_judged.Words());
+  for (const std::string& line : fast_judged.lines) std::printf("INFO 6 outside: %s\n", line.c_str());
+  const std::string edge = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "edge_history", "if (all(last > 0.f) && all(last < 1.f)) {", "last = clamp(last, 1e-6f, 1.f - 1e-6f);\n    {");
+  const Judged edge_judged = Judge(turned_fast(edge), along_fast);
+  Report(!edge_judged.Right(), "fault, a new cell takes the history at the picture's edge: " + edge_judged.Words());
+  std::printf("INFO 6 the fast turn's own softness, the store against a camera that always stood: %s\n", Judge(fast, expected).Words().c_str());
+
+  constexpr uint32_t RESET_STEP = 40;
+  const Got reset = store.Run({.frames = 160, .reset_step = RESET_STEP});
+  const Got began = store.Run({.frames = 160 - RESET_STEP, .first_frame = FIRST_FRAME + RESET_STEP});
+  Report(reset.bytes == began.bytes, std::format("7 a reset in frame {}: {:08X}{:08X}, a store that began there {:08X}{:08X}", RESET_STEP, reset.bytes[0], reset.bytes[1], began.bytes[0], began.bytes[1]));
+  Report(first.bytes != began.bytes, "fault, the reset left out: other bytes");
+
+  const std::vector<Vector> limited = Expected(town, 0, TURN, BRIGHTEST / LIMIT_SCALE);
+  const Got bright = store.Run({.batches = 8, .diffuse_scale = LIMIT_SCALE});
+  const Judged bright_judged = Judge(bright.real, limited);
+  Report(bright_judged.Right(), "8 above the brightness limit: " + bright_judged.Words());
+  const Judged unlimited = Judge(bright.real, expected);
+  Report(!unlimited.Right(), "8 the limit is reached: against the light without it " + unlimited.Words());
+  const std::string each_colour = paths.Faulty("dlaa_helper\\rt_smoke_light.hlsl", "each_colour", "light *= min(brightness, SMOKE_BRIGHTEST) / max(brightness, 1e-30f);", "light = min(light, SMOKE_BRIGHTEST / wall_scale);");
+  const Judged hue = Judge(store.Run({.pass_file = each_colour, .batches = 2, .diffuse_scale = LIMIT_SCALE}).real, limited);
+  Report(!hue.Right(), "fault, the limit on each colour by itself: " + hue.Words());
   std::printf("%s: %d failures\n", (failures == 0) ? "ALL PASS" : "FAILED", failures);
   return (failures == 0) ? 0 : 1;
 }
