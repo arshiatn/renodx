@@ -5218,8 +5218,9 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
                                                      // Own Sky Rays always with Balanced ReSTIR Light Off or Basic (ATN 2026-12-08, R-162 (c)): the sky
                                                      // through the helper's own spatial merge reads up to 3 % dark beside taller faces (gq 58's T1
                                                      // before). ReSTIR GI in RTXDI's passes, the ReSTIR rows' defaults, drops the bit: its reservoirs
-                                                     // hold the sky, as RTXPT's (dlaa_helper/rt_gi_bridge.hlsli). Nothing shared: no merge to keep it from.
-                                                     | ((runtime.path_ambient_on && (runtime.settings.path_sky_apart || (shares && runtime.settings.reuse_balanced != 2)))
+                                                     // hold the sky, as RTXPT's (dlaa_helper/rt_gi_bridge.hlsli). Nothing shared (ReSTIR PT asked: neither it nor
+                                                     // the paths in its place under Ray Reconstruction use that merge): no merge to keep it from.
+                                                     | ((runtime.path_ambient_on && (runtime.settings.path_sky_apart || (shares && runtime.unified_ask_frame != runtime.frame && runtime.settings.reuse_balanced != 2)))
                                                             ? dlaa_bridge::RT_PATH_SKY_APART : 0u)
                                                      // With the mode chosen also in its frames without Ray Reconstruction (new shared textures, an upscale
                                                      // that does not come): the picture does not change over to the learned light for them.
