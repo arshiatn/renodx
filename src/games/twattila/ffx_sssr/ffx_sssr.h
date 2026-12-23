@@ -24,7 +24,8 @@ THE SOFTWARE.
 // intrinsics), the low-occupancy exit of FFX_SSSR_HierarchicalRaymarch is off. Modified (2026-11-26): its valid_hit is
 // true only for rays that found an intersection, not for those that ran out of steps (X26). Modified (2026-12-04,
 // R-690): a test-only hook in FFX_SSSR_ValidateHit, FFX_SSSR_VALIDATE_AT_MIP0, measures the hit's distance against its
-// own texel (mip 0) instead of the 2 x 2's nearest (mip 1); undefined (every shipped shader), AMD's line.
+// own texel (mip 0) instead of the 2 x 2's nearest (mip 1); undefined (every shipped shader), AMD's line. Modified
+// (2026-12-23): FFX_SSSR_ValidateHit refuses a distance that is no number.
 
 #ifndef FFX_SSSR
 #define FFX_SSSR
@@ -184,8 +185,8 @@ float FFX_SSSR_ValidateHit(float3 hit, float2 uv, float3 world_space_ray_directi
 
     // RenoDX [OURS: no fade near the screen's borders (FidelityFX's 5%): water's reflections stopped short of its sides].
 
-    // RenoDX: a distance that is no number is no hit. Whether the smoothstep below gives it none or full confidence is the compiler's
-    // choice (it changed when the thickness was no longer a constant plus a share).
+    // RenoDX [OURS: a distance that is no number is no hit; AMD's smoothstep leaves it to the compiler, none or full confidence (it
+    // changed when the thickness was no longer a constant plus a share)]. Every number keeps AMD's confidence: 0 from the thickness on.
     if (!(distance < depth_buffer_thickness)) {
         return 0;
     }

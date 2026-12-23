@@ -137,7 +137,7 @@ struct ShaderInjectData {
   float rt_ambient_alone;          // ssao01: 1 no ambient occlusion of its own (the ray-traced one replaces it), as Attila
   float ssao_exact_depth;  // GT-VBAO: 1 Exact Depth Samples (twattila/bitmask.hlsli BitmaskPlaneDepth, Experimental)
 
-  float units_per_metre;  // GT-VBAO: the world's units a metre (the campaign map's scale, rt_core.hpp RangeScale; 1 in a battle)
+  float units_per_metre;  // GT-VBAO, the bounce, the reflections: the world's units a metre (the campaign map's scale, rt_core.hpp RangeScale; 1 in a battle)
 };
 
 // PsychoV35's slider defaults here: the game's own response below white (its grey already is the game's curve; the

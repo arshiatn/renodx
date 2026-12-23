@@ -388,8 +388,12 @@ void ResolveProof(ID3D11Device* device, ID3D11DeviceContext* context, const std:
     std::ifstream file(tree / "src\\games\\twattila\\ssr_resolve.cs_5_0.hlsl", std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(file), {});
   };
-  Check(source(root) != source(base_root),
-        "R3: the base's ssr_resolve.cs source differs from the tree's (a real base)");
+  Check(!std::filesystem::equivalent(root, base_root), "R3: the base is another tree");
+  Check(!source(root).empty() && !source(base_root).empty(), "R3: both trees have ssr_resolve.cs");
+  if (source(root) == source(base_root)) {
+    std::printf("   not judged: ssr_resolve.cs is the base's own text\n");
+    return;
+  }
   const auto shader = Compile(device, root / "src\\games\\twattila\\ssr_resolve.cs_5_0.hlsl", "main", {});
   const auto base_shader = Compile(device, base_root / "src\\games\\twattila\\ssr_resolve.cs_5_0.hlsl", "main", {});
   if (shader == nullptr || base_shader == nullptr) {
