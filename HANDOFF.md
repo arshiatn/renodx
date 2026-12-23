@@ -1627,6 +1627,7 @@
 - [x] 12-23 03:0x: R-2811: ATN 12-23: yes to meshoptimizer 1.3 as source files; branch meshoptimizer_1223 Owner: coord.
 - [x] 12-23 03:1x: old branches: 87 being checked one by one, 20 newer ones merge after the recordings Owner: coord.
 - [x] 12-23 03:1x: dark places in the bounce light: cause confirmed by a second reader, one longer night test open Owner: coord.
+- [x] 12-23 03:1x: R-2815: 12-23: NVIDIA's complete rule goes in as the default; one check against her shader, then a picture pair; R-2802: 12-23: NVIDIA's one question per sample goes in as the default for bounce and AO; no contest runs; R-2741: 12-23: NVIDIA's newer TAA becomes the default; only our wiring is checked; R-2737: 12-23: replaced by the no-contest rule: a paper's or NVIDIA's form is the default, our wiring is suspected first Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
