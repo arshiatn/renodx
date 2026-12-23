@@ -889,7 +889,7 @@ int main(int argc, char** argv) {
         // Every host's pixel shaders' samplers are noted: a listed shader has no mask_sampler (MaskAddressModes).
         pipeline_listeners.clear();
         twattila::rt_scene::InstallScene(shaders, host);
-        const bool noted = std::ranges::contains(pipeline_listeners, reinterpret_cast<void*>(&core::OnInitPixelShader));
+        const bool noted = std::ranges::find(pipeline_listeners, reinterpret_cast<void*>(&core::OnInitPixelShader)) != pipeline_listeners.end();
         std::printf("part 1: a host %s: its pixel shaders' samplers noted %d\n", host.scene_draw != nullptr ? "that classifies its draws" : "with a table alone", noted);
         samplers_noted = samplers_noted && noted;
       }
