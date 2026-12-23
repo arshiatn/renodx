@@ -6952,12 +6952,17 @@ class RtScene12 {
              : ((version >= ENVIRONMENT_VERSION) ? std::array{shared.rt_environment_size, shared.rt_environment_count} : std::array{0u, 0u}));
     const bool environment_sent = whole_form && environment_size_count[1] != 0 && (requested & dlaa_bridge::RT_REFLECTIONS_OWN) == 0;
     // (Not in a scene built from another eye: this frame's trace was refused.)
-    bool recorded = wanted && traced_ && kept_eyes_.tlas == eye_ && !Lost()
-                    && (!uses_paths
-                        || (EnsureCache() && EnsureHistory(HISTORY_PATHS, frame)
-                            && (!reflections || rr_sole_denoiser || (environment_sent && (requested & dlaa_bridge::RT_PATH_NRD) != 0)
-                                || EnsureHistory(HISTORY_SPECULAR, frame))))
-                    && SUCCEEDED(slot.allocator->Reset()) && SUCCEEDED(slot.list->Reset(slot.allocator.Get(), nullptr));
+    const bool runs = wanted && traced_ && kept_eyes_.tlas == eye_ && !Lost();
+    // The paths' own textures; none for want of memory (said once): this effect is not drawn, each request tries again.
+    const bool refused = runs && uses_paths
+                         && !(EnsureCache() && EnsureHistory(HISTORY_PATHS, frame)
+                              && (!reflections || rr_sole_denoiser || (environment_sent && (requested & dlaa_bridge::RT_PATH_NRD) != 0)
+                                  || EnsureHistory(HISTORY_SPECULAR, frame)));
+    if (refused && !std::exchange(paths_refused_said_, true)) {
+      slow_report_ += std::format("{}[TW ray tracing] {}: no memory for the paths' textures: not drawn until there is.",
+                                  (slow_report_.empty() ? "" : "\n"), (reflections ? "Reflections" : "Light Bounce"));
+    }
+    bool recorded = runs && !refused && SUCCEEDED(slot.allocator->Reset()) && SUCCEEDED(slot.list->Reset(slot.allocator.Get(), nullptr));
     if (recorded) {
       // (A removed device's slots keep their last request and passes: LostReport.)
       slot.marks.clear();
@@ -13288,7 +13293,11 @@ class RtScene12 {
                              D3D12_RESOURCE_STATE_COMMON);
       if (cache_owners_) return true;
     }
-    cache_keys_.Reset();
+    // All of them: what was made before the one that failed would hold its memory for nothing.
+    for (ComPtr<ID3D12Resource>* buffer : {std::addressof(cache_keys_), std::addressof(cache_radiance_), std::addressof(cache_sums_), std::addressof(cache_albedo_),
+                                           std::addressof(cache_owners_), std::addressof(light_fit_), std::addressof(light_kept_), std::addressof(kept_readback_)}) {
+      buffer->Reset();
+    }
     WriteNullCacheDescriptors();
     return false;
   }
@@ -21906,6 +21915,7 @@ class RtScene12 {
   std::optional<bool> nrd_reflections_whole_;
   bool nrd_camera_said_ = false;  // Trace's line: a camera NRD refuses (once a helper)
   bool raw_reflections_said_ = false;  // Paths' line: the reflections' raw samples sent unfiltered (once a helper)
+  bool paths_refused_said_ = false;    // Paths' line: no memory for the paths' textures (once a helper)
   // The local lights' bits kept over frames (HISTORY_LIGHTS), the last trace that wrote them and its lights.
   std::array<ComPtr<ID3D12Resource>, 2> light_history_;
   uint32_t lights_frame_ = UINT32_MAX;
