@@ -233,7 +233,7 @@
 - New, off until measured in the game, all with the same picture and battle results: **Early Soldier Sort**, **Load
   Soldiers Ahead**, **Faster Soldier Part Copy** and **Battle Step First**. Each needs a restart.
 
-## Dev, low graphics settings (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+## Dev, low graphics settings (2026-12-22; 64-bit; built only, not installed, not run in game)
 
 - Fixed: **Ambient Occlusion**'s GT-VBAO and Ray-Traced (RTAO) did nothing with in-game SSAO off, as every in-game graphics
   preset but the highest sets it. Both work with it on or off now. With in-game MSAA, GT-VBAO still needs in-game SSAO on.

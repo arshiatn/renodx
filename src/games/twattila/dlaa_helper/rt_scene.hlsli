@@ -12,6 +12,7 @@
 #define SRC_GAMES_TWATTILA_DLAA_HELPER_RT_SCENE_HLSLI_
 
 #include "../torch_falloff.hlsli"
+#include "./rt_corner_places.h"
 #include "./rt_surface_normal.hlsli"
 
 RaytracingAccelerationStructure scene : register(t0);
@@ -30,9 +31,11 @@ Texture2D<float4> sun : register(t2);        // [0] toward the sun (w 1: valid),
 Buffer<uint4> records : register(t3);
 Buffer<uint> uv_pool : register(t4);      // per vertex (three per triangle): the UV as two halves
 Buffer<uint> normal_pool : register(t5);  // per triangle: its normal, octahedral, two 16-bit snorms
-// Per triangle at 36 x its normal's slot: its three BLAS / CLAS input vertices, fp32 x, y, z each (R-1974; a root SRV:
-// a view of it would pass D3D12's 2^27 elements).
+// A still mesh's triangles at 36 x their normal's slot: the three BLAS input vertices, fp32 x, y, z each (R-1974); behind them each
+// record's place of its corners (rt_corner_places.h). TriangleCorners reads both.
 ByteAddressBuffer position_pool : register(t18);
+Buffer<float4> scene_vertices : register(t7);    // the scene's vertices as its structures were built from them (w: a leaf's UV as two halves)
+ByteAddressBuffer cluster_sets : register(t52);  // the compact draws' cluster sets (rt_compact.cs_6_5.hlsl `sets`)
 Texture2DArray<float> alpha_atlas : register(t6);
 SamplerState alpha_sampler : register(s0);  // linear, wrapping
 
@@ -999,14 +1002,45 @@ float3 WorldNormal(float3 normal, float3x4 object_to_world) {
   return mul(float3x3(cross(turn[1], turn[2]), cross(turn[2], turn[0]), cross(turn[0], turn[1])), normal);
 }
 
+// The three corners of triangle `primitive` of the record: what the structure was built from, bit for bit, with or without a hit. NVIDIA's
+// lookup for skinned clusters: the instance's vertices by the cluster's own triangle indices [NV: vk_animated_clusters
+// render_raytrace_clusters.rchit.glsl:94-106, :141-149, her clusters with vertices of their own; without index bytes three vertices a
+// triangle in order, as dxvk-remix surface_interaction.slangh:302-318]. A still mesh's vertices are gone after its build: its corners
+// are kept in position_pool.
+void TriangleCorners(uint record_index, uint primitive, out float3 v0, out float3 v1, out float3 v2) {
+  const uint slot = records[record_index].y + primitive;
+  if (slot < CORNER_STATIC_TRIANGLES) {
+    v0 = asfloat(position_pool.Load3(slot * 36u));
+    v1 = asfloat(position_pool.Load3(slot * 36u + 12u));
+    v2 = asfloat(position_pool.Load3(slot * 36u + 24u));
+  } else {
+    const uint2 place = position_pool.Load2(CORNER_PLACES_OFFSET + record_index * 8u);
+    uint3 corner = primitive * 3u + uint3(0u, 1u, 2u);
+    if (place.y != CORNERS_IN_ORDER) {
+      // Its three bytes, from the two words around them (rt_compact.cs_6_5.hlsl reads them the same way).
+      const uint at = place.y + primitive * 3u;
+      const uint2 words = cluster_sets.Load2(at & ~3u);
+      const uint shift = (at & 3u) * 8u;
+      const uint packed = (shift == 0u) ? words.x : ((words.x >> shift) | (words.y << (32u - shift)));
+      corner = uint3(packed & 0xFFu, (packed >> 8) & 0xFFu, (packed >> 16) & 0xFFu);
+    }
+    v0 = scene_vertices[place.x + corner.x].xyz;
+#if defined(MUTANT_CORNERS_SWAPPED)
+    corner = corner.xzy;  // tests only
+#endif
+    v1 = scene_vertices[place.x + corner.y].xyz;
+    v2 = scene_vertices[place.x + corner.z].xyz;
+  }
+}
+
 // A hit triangle's normal (the record's pool, in its BLAS's space: WorldNormal), facing back along the ray.
 float3 HitNormal(uint record_index, uint primitive, float3 direction, float3x4 object_to_world) {
   const float3 normal = normalize(WorldNormal(OctahedralDecode(normal_pool[records[record_index].y + primitive]), object_to_world));
   return (dot(normal, direction) > 0.f) ? -normal : normal;
 }
 
-// RTXPT's surface point at a path hit (R-1974, d_r1974_1217.md): from the hit triangle's three vertices (the position
-// pool's, at HitNormal's slot: the BLAS / CLAS inputs, in its vertex order) and the hit's barycentrics. src: RTXPT 1.9.0
+// RTXPT's surface point at a path hit (R-1974, d_r1974_1217.md): from the hit triangle's three vertices
+// (TriangleCorners: the BLAS / CLAS inputs, in its vertex order) and the hit's barycentrics. src: RTXPT 1.9.0
 // Rtxpt/Shaders: the object-space vertices interpolated with (1 - u - v, u, v) (DonutGeometryHelpers.hlsli:153-155,
 // :161-164) through the instance's transform (PathTracerSurfaceBridgeDonut.hlsli:303); the error scale max(max |posW|,
 // the vertices' per-axis max |v| through |M|) (:306-308); the face normal SafeNormalize(cross) in object space, into
@@ -1023,10 +1057,10 @@ struct SurfacePoint {
 };
 
 SurfacePoint HitSurfacePoint(uint record_index, uint primitive, float2 barycentrics, float3x4 object_to_world, float3 direction) {
-  const uint at = (records[record_index].y + primitive) * 36u;
-  const float3 v0 = asfloat(position_pool.Load3(at));
-  const float3 v1 = asfloat(position_pool.Load3(at + 12u));
-  const float3 v2 = asfloat(position_pool.Load3(at + 24u));
+  float3 v0;
+  float3 v1;
+  float3 v2;
+  TriangleCorners(record_index, primitive, v0, v1, v2);
   const float3 object_position = v0 * (1.f - (barycentrics.x + barycentrics.y)) + v1 * barycentrics.x + v2 * barycentrics.y;
   SurfacePoint surface_point;
   surface_point.position = mul(object_to_world, float4(object_position, 1.f));

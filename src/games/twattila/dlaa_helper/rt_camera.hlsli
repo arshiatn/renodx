@@ -392,7 +392,7 @@ float3 PixelSunStart(float4 position, float3 normal, float3 toward) {
       const float3 met = shown.Origin + way * first.CommittedRayT();
       const float3 face = HitNormal(first.CommittedInstanceID() + first.CommittedGeometryIndex(), first.CommittedPrimitiveIndex(), way,
                                     first.CommittedObjectToWorld3x4());
-      // From the ray's length, not the triangle's corners (position_pool is not bound for the trace), so four times the error.
+      // From the ray's length, not the triangle's corners (TriangleCorners), so four times the error.
       return LeavingOrigin(met, (dot(face, toward) >= 0.f) ? face : -face, 4.f * (length(eye.xyz) + max(abs(met.x), max(abs(met.y), abs(met.z)))));
     }
   }
