@@ -2309,6 +2309,11 @@ constexpr std::array<SmokePixelShader, 13> LIT_PARTICLE_PIXEL_SHADERS = {
     {{.hash = 0xACE33D5D}, {.hash = 0xDF0F041A}, {.hash = 0x905429B6}, {.hash = 0x79A71E7B}, {.hash = 0xF9D9D3FB}, {.hash = 0xF5379F78},
      {.hash = 0xF5F73B79}, {.hash = 0x1F60E59D}, {.hash = 0x2F66954B}, {.hash = 0x3A12A66D}, {.hash = 0xEA5AB372}, {.hash = 0x2CA01137},
      {.hash = 0x6DCB7DA0}}};
+constexpr auto LIT_PARTICLE_PIXEL_SHADER_HASHES = [] {
+  std::array<uint32_t, LIT_PARTICLE_PIXEL_SHADERS.size()> hashes = {};
+  std::ranges::transform(LIT_PARTICLE_PIXEL_SHADERS, hashes.begin(), &SmokePixelShader::hash);
+  return hashes;
+}();
 // The lit particles' builds besides vfx00 / vfx01 (ps_main_high_quality with the gather 4.1, software, pcf and fetch4 shadows
 // or none, ps_main at Shader Model 4 / 4.1), replaced with their edits (shaders/vfx00<method>_*, vfx01_*): they read the rays'
 // sun at t49 and the torch lights at b9 as vfx00 / vfx01 do (InstallShadowReaders).

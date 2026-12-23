@@ -83,6 +83,18 @@
 // W12 Ray Reconstruction refused by the helper: no copy, and the shared set is not made again.
 // W13 another display size and back, and another device: as W2.
 // `before_tonemap.exe W` runs these alone.
+// F1-F6: FSR's masks for what is see-through (R-2671; bars set 12-23 before their data), the same battle under FSR:
+// F1  both masks = a C++ port of AMD's Unreal plugin (PostProcessFFX_FSR3CreateReactiveMask.usf :96-97, :168-170, :180-181, :206-210, its
+//     code's defaults 0.8, 1, 0.5) within 1/255 at every pixel, day and night light, 100 and 67 %; 0 where nothing see-through was
+//     drawn (clouds, sun, overlay, ground) and where both pictures are above white; nothing written outside the drawn corner.
+// F2  the particles' cover: three cards one over another leave (1 - a1)(1 - a2)(1 - a3), within 2/255.
+// F3  Particle Resolution Half and Quarter: the cover as Full's within 2/255 (without the edges: but for the layer's texels at a card's rim).
+// F4  the game's picture is byte for byte the one without the masks; what is bound after every draw too (W8).
+// F5  DLSS, Ray Reconstruction, XeSS, TAA, and an FSR that takes no masks: no cover, none written, no hook runs (Ray Reconstruction's
+//     own copy apart).
+// F6  they start without a new set and without a history reset; DLSS Input at After: 1 - the cover left, and half of it.
+// `before_tonemap.exe F` runs these alone; `F factor <shader folder>` and `F white <shader folder>`: the reactive mask at factor 1 and
+// the pictures not cut at white, both of which F1 must refuse.
 // R1  Reflex's render submission starts at the frame's first call seen: a buffer map, update, copy or viewport; once a frame.
 // tests.exe: the exit code is the failures' count (0: all passed).
 #include <windows.h>
@@ -264,6 +276,8 @@ struct Evaluation {
   float exposure = 0.f;
   bool before_asked = false;    // the set has the picture before what is see-through
   bool before_written = false;  // and it is this frame's
+  bool masks_asked = false;     // the set has FSR's masks
+  bool masks_written = false;
   // The helper's feature: made again when any of these changes.
   auto Feature() const { return std::tuple(width, height, preset, ray_reconstruction, exposure_written); }
 };
@@ -274,6 +288,7 @@ Result answer = Result::VALUE;
 std::atomic<bool> opening = false;  // the helper does not answer yet
 bool sizes_given = true;
 bool refuses = false;  // Ray Reconstruction (W12)
+uint32_t fsr_inputs = 0;  // what the helper's FSR says it takes (F1-F6)
 
 constexpr std::array<std::array<uint32_t, 2>, bridge_ns::RENDER_SIZES_MODES> NGX_SIZES = {{
     {W, H}, {2560, 1440}, {2226, 1252}, {1920, 1080}, {1280, 720}}};
@@ -308,7 +323,10 @@ void AnswerRequest(bridge_ns::Shared* shared) {
     Evaluation evaluation = {.width = shared->width, .height = shared->height, .preset = shared->preset, .reset = shared->reset != 0,
                              .ray_reconstruction = shared->ray_reconstruction != 0, .exposure_written = shared->dlss_exposure_written != 0,
                              .before_asked = shared->rr_extra[bridge_ns::RR_EXTRA_COLOR_BEFORE] != 0,
-                             .before_written = (shared->rr_extra_written & (1u << bridge_ns::RR_EXTRA_COLOR_BEFORE)) != 0};
+                             .before_written = (shared->rr_extra_written & (1u << bridge_ns::RR_EXTRA_COLOR_BEFORE)) != 0,
+                             .masks_asked = shared->fsr_masks[0] != 0 && shared->fsr_masks[1] != 0,
+                             .masks_written = shared->fsr_masks_written != 0};
+    shared->fsr_inputs = (shared->upscaler == bridge_ns::UPSCALER_FSR ? fsr_inputs : 0u);
     shared->rr_refused = (refuses && evaluation.ray_reconstruction) ? 1u : 0u;
     // DLSS's sizes come with the refusal (main.cpp answer_reconstruction_refused).
     if (shared->rr_refused != 0) shared->render_sizes_known |= 1u << bridge_ns::RENDER_SIZES_DLSS;
@@ -412,7 +430,28 @@ struct Draw {
 }  // namespace
 
 int main(int count, char** arguments) {
-  const bool before_alone = count > 1 && std::string_view(arguments[1]) == "W";
+  const bool masks_alone = count > 1 && std::string_view(arguments[1]) == "F";
+  const bool before_alone = masks_alone || (count > 1 && std::string_view(arguments[1]) == "W");
+  ComPtr<ID3DBlob> faulty_masks;
+  aa::fsr_masks_shader = __aa_fsr_masks;
+  if (masks_alone && count > 3) {
+    // A planted fault: the shipped text with one value changed.
+    const std::string fault = arguments[2];
+    const std::string path = std::string(arguments[3]) + "\\aa_fsr_masks.cs_5_0.hlsl";
+    std::ifstream file(path, std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    const std::string old_text = (fault == "factor" ? "= 0.5f * (1.f - left);" : "abs(saturate(t_scene.Load(texel).rgb * exposure) - saturate(t_before.Load(texel).rgb * exposure))");
+    const std::string new_text = (fault == "factor" ? "= 1.f * (1.f - left);" : "abs(t_scene.Load(texel).rgb * exposure - t_before.Load(texel).rgb * exposure)");
+    const size_t at = text.find(old_text);
+    if (at != std::string::npos) text.replace(at, old_text.size(), new_text);
+    if (at == std::string::npos
+        || FAILED(D3DCompile(text.data(), text.size(), path.c_str(), nullptr, D3D_COMPILE_STANDARD_FILE_INCLUDE, "main", "cs_5_0", 0, 0,
+                             faulty_masks.GetAddressOf(), nullptr))) {
+      std::printf("FAIL setup: the planted fault %s could not be made\n", fault.c_str());
+      return 1;
+    }
+    aa::fsr_masks_shader = {static_cast<const uint8_t*>(faulty_masks->GetBufferPointer()), faulty_masks->GetBufferSize()};
+  }
   if (FAILED(D3D11CreateDevice(tw_test::Adapter().Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
                                device.GetAddressOf(), nullptr, context.GetAddressOf()))) {
     std::printf("FAIL setup: no D3D11 device\n");
@@ -621,6 +660,10 @@ float4 ps(float4 position : SV_Position) : SV_Target {
   const uint2 pixel = uint2(position.xy);
   const uint3 hash = (pixel.x * uint3(73856093u, 19349663u, 83492791u)) ^ (pixel.y * uint3(83492791u, 73856093u, 19349663u)) ^ (g_seed * 2654435761u);
   return float4(g_colour.rgb * (0.25f + float3((hash >> 7) & 1023u) / 512.f), g_colour.a);
+}
+void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, out float cover : SV_Target1) {
+  colour = ps(position);
+  cover = g_colour.a;
 })";
     const auto compiled = [&](const char* entry, const char* target) {
       ComPtr<ID3DBlob> code;
@@ -633,6 +676,10 @@ float4 ps(float4 position : SV_Position) : SV_Target {
     const ComPtr<ID3DBlob> pixel_code = compiled("ps", "ps_5_0");
     device->CreateVertexShader(vertex_code->GetBufferPointer(), vertex_code->GetBufferSize(), nullptr, vertex.GetAddressOf());
     device->CreatePixelShader(pixel_code->GetBufferPointer(), pixel_code->GetBufferSize(), nullptr, pixel.GetAddressOf());
+    // The add-on's particles: their cover at the second target.
+    ComPtr<ID3D11PixelShader> particle_pixel;
+    const ComPtr<ID3DBlob> particle_code = compiled("ps_particle", "ps_5_0");
+    device->CreatePixelShader(particle_code->GetBufferPointer(), particle_code->GetBufferSize(), nullptr, particle_pixel.GetAddressOf());
     struct Quad {
       std::array<float, 4> rect = {0.f, 0.f, 1.f, 1.f};
       std::array<float, 4> colour = {};
@@ -706,7 +753,7 @@ float4 ps(float4 position : SV_Position) : SV_Target {
       device->CreateTexture2D(&desc, nullptr, texture.GetAddressOf());
       device->CreateRenderTargetView(texture.Get(), nullptr, multisampled.GetAddressOf());
     }
-    CHECK("W0", vertex && pixel && quad_buffer && indices && over && added && tested_depth && rasterizer && full_display.read_only && half_display.read_only
+    CHECK("W0", vertex && pixel && particle_pixel && quad_buffer && indices && over && added && tested_depth && rasterizer && full_display.read_only && half_display.read_only
                     && eight_bit.rtv && multisampled);
 
     // The context's state with the output merger's, the rasterizer's and the draw's own.
@@ -753,7 +800,7 @@ float4 ps(float4 position : SV_Position) : SV_Target {
       context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
       context->IASetIndexBuffer(indices.Get(), DXGI_FORMAT_R16_UINT, 0);
       context->VSSetShader(vertex.Get(), nullptr, 0);
-      context->PSSetShader(pixel.Get(), nullptr, 0);
+      context->PSSetShader((hook == Hook::PARTICLES ? particle_pixel : pixel).Get(), nullptr, 0);
       context->VSSetConstantBuffers(0, 1, camera.GetAddressOf());
       context->VSSetConstantBuffers(1, 1, quad_buffer.GetAddressOf());
       context->PSSetConstantBuffers(1, 1, quad_buffer.GetAddressOf());
@@ -781,7 +828,19 @@ float4 ps(float4 position : SV_Position) : SV_Target {
         case Hook::NONE:      context->Draw(4, 0); break;
         case Hook::FOG:       run_kind(aa::internal::OnFogDrawn); break;
         case Hook::AGAIN:     run_kind(aa::internal::OnDrawnBeforeTransparency); break;
-        case Hook::PARTICLES: run_kind(layer::internal::OnParticleDraw); break;
+        case Hook::PARTICLES: {
+          // The vertex shader's hook, then the pixel shader's; put back in reverse (command_action.hpp).
+          DrawContext command = {.cmd_list = &commands, .arguments = {.vertex_count = 4, .instance_count = 1}};
+          const auto layered = layer::internal::OnParticleDraw(command);
+          const auto masked = aa::internal::OnMaskedParticleDraw(command);
+          context->Draw(4, 0);
+          for (const auto& result : {masked, layered}) {
+            if (result.finalize_callback == nullptr) continue;
+            hooks_quiet = false;
+            result.finalize_callback(command, result.post_data);
+          }
+          break;
+        }
       }
       CHECK("W8", draw_state() == before);
     };
@@ -795,6 +854,9 @@ float4 ps(float4 position : SV_Position) : SV_Target {
       bool other_targets = false;
       bool late = false;
       uint32_t seed = 0;
+      float light = 1.f;                 // every solid thing's light and the sky's x this
+      bool points = false;               // the tone mapper's points are bound for it
+      std::span<const Quad> cards = {};  // more particles: over, or added light where the colour's alpha is below 0
     };
     constexpr std::array<std::array<float, 4>, 3> SEE_THROUGH = {{{0.1f, 0.55f, 0.9f, 0.6f}, {0.2f, 0.2f, 0.3f, 0.8f}, {0.4f, 0.3f, 0.8f, 0.7f}}};
     const auto draw_battle = [&](const aa::Settings& settings, const Target& lit, const Layers& layers) {
@@ -808,8 +870,8 @@ float4 ps(float4 position : SV_Position) : SV_Target {
       ID3D11RenderTargetView* const target = lit.rtv.Get();
       ID3D11DepthStencilView* const read_only = display->read_only.Get();
       const uint32_t seed = layers.seed * 16;
-      draw(Hook::NONE, {.colour = {3.f, 5.f, 9.f, 1.f}, .depth = 1.f, .seed = seed}, target, display->depth.Get(), nullptr, written_depth.Get());
-      draw(Hook::NONE, {.rect = {0.f, 0.5f, 1.f, 1.f}, .colour = {0.9f, 0.6f, 0.2f, 1.f}, .depth = 0.5f, .seed = seed + 1}, target,
+      draw(Hook::NONE, {.colour = {3.f * layers.light, 5.f * layers.light, 9.f * layers.light, 1.f}, .depth = 1.f, .seed = seed}, target, display->depth.Get(), nullptr, written_depth.Get());
+      draw(Hook::NONE, {.rect = {0.f, 0.5f, 1.f, 1.f}, .colour = {0.9f * layers.light, 0.6f * layers.light, 0.2f * layers.light, 1.f}, .depth = 0.5f, .seed = seed + 1}, target,
            display->depth.Get(), nullptr, written_depth.Get());
       if (layers.other_targets) {
         // B7F72E2D: the frame's first particle draw, into an 8-bit picture.
@@ -848,6 +910,11 @@ float4 ps(float4 position : SV_Position) : SV_Target {
       if (layers.see_through) {
         draw(Hook::PARTICLES, {.rect = SEE_THROUGH[2], .colour = {0.5f, 0.4f, 0.3f, 0.7f}, .depth = 0.3f, .seed = seed + 10}, target, read_only, over.Get(), tested_depth.Get());
       }
+      for (Quad card : layers.cards) {
+        const bool glow = card.colour[3] < 0.f;
+        card.colour[3] = std::abs(card.colour[3]);
+        draw(Hook::PARTICLES, card, target, read_only, (glow ? added : over).Get(), tested_depth.Get());
+      }
       if (layers.other_targets) {
         // DAE0CBD9: a last draw against the scene's depth, into another target.
         draw(Hook::NONE, cloud, other.rtv.Get(), read_only, over.Get(), tested_depth.Get());
@@ -858,6 +925,7 @@ float4 ps(float4 position : SV_Position) : SV_Target {
       layer::internal::OnLayerReader(reader);
       read(LUMA, lit.srv.Get(), downsample.rtv.Get());
       if (layers.late) late_draw(lit);
+      if (layers.points) context->PSSetShaderResources(0, 1, points[1].srv.GetAddressOf());
       const Draw tone = read(T00, lit.srv.Get(), display->output.rtv.Get());
       aa::OnTonemapDrawn(&commands);
       context->PSSetShaderResources(0, 2, std::array<ID3D11ShaderResourceView*, 2>{}.data());
@@ -922,6 +990,222 @@ float4 ps(float4 position : SV_Position) : SV_Target {
     };
     layer::half_resolution_row = 0.f;
 
+    if (!before_alone || masks_alone) {
+      layer::cover_source = {.target = aa::LayerCover,
+                             .blend = [](ID3D11DeviceContext* native_context, ID3D11BlendState* game, uint32_t) {
+                               return aa::LayerCoverBlend(native_context, game, 0xACE33D5D);  // no pipeline state in this mock
+                             }};
+      static constexpr std::array<uint32_t, 1> PARTICLES = {0xACE33D5D};
+      aa::masked_particle_shaders = PARTICLES;
+      fsr_inputs = bridge_ns::FSR_INPUT_REACTIVE | bridge_ns::FSR_INPUT_COMPOSITION;
+      constexpr std::array<float, 2> POINTS = {0.25f, 4.25f};  // black, white: exposure 0.25
+      context->UpdateSubresource(points[1].texture.Get(), 0, nullptr, POINTS.data(), 8, 0);
+      aa::Settings fsr = native;
+      fsr.method = aa::Method::FSR;
+      aa::Settings fsr_quality = fsr;
+      fsr_quality.render_scale = 0.667f;
+      const auto mask = [&](bridge_ns::FsrMask index) {
+        const auto& texture = bridge.fsr_masks[index].texture;
+        return texture ? Read(texture.Get(), 1) : std::vector<uint8_t>{};
+      };
+      const auto cover_plane = [&] {
+        ComPtr<ID3D11Resource> texture;
+        if (const auto& cover = runtime.objects.particle_cover; cover.srv) cover.srv->GetResource(texture.GetAddressOf());
+        ComPtr<ID3D11Texture2D> plane;
+        return (texture && SUCCEEDED(texture.As(&plane))) ? Read(plane.Get(), 1) : std::vector<uint8_t>{};
+      };
+      const auto masks_written = [&] { return !evaluations.empty() && evaluations.back().masks_written; };
+      const auto inside_rect = [&](const std::array<float, 4>& rect, UINT x, UINT y, float grow = 0.f) {
+        const float u = float(x) + 0.5f;
+        const float v = float(y) + 0.5f;
+        const float w = float(runtime.render_width);
+        const float h = float(runtime.render_height);
+        return u > (rect[0] * w) - grow && u < (rect[2] * w) + grow && v > (rect[1] * h) - grow && v < (rect[3] * h) + grow;
+      };
+      // Three cards one over another, a glow (added light) on the ground, and one on a ground above white.
+      constexpr std::array<float, 4> OVERLAP = {0.45f, 0.62f, 0.55f, 0.72f};
+      constexpr std::array<float, 4> GLOW = {0.02f, 0.75f, 0.12f, 0.95f};
+      constexpr std::array<float, 4> WHITE = {0.05f, 0.02f, 0.18f, 0.12f};
+      const std::array<Quad, 6> CARDS = {{{.rect = {0.44f, 0.6f, 0.55f, 0.72f}, .colour = {0.2f, 0.2f, 0.2f, 0.3f}, .depth = 0.3f, .seed = 21},
+                                          {.rect = {0.45f, 0.61f, 0.56f, 0.72f}, .colour = {0.6f, 0.5f, 0.4f, 0.5f}, .depth = 0.3f, .seed = 22},
+                                          {.rect = {0.45f, 0.62f, 0.57f, 0.73f}, .colour = {0.1f, 0.1f, 0.1f, 0.6f}, .depth = 0.3f, .seed = 23},
+                                          {.rect = GLOW, .colour = {1.5f, 0.6f, 0.1f, -1.f}, .depth = 0.3f, .seed = 24},
+                                          {.rect = WHITE, .colour = {0.02f, 0.02f, 0.02f, -1.f}, .depth = 0.3f, .seed = 25},
+                                          {.rect = {0.85f, 0.75f, 0.95f, 0.95f}, .colour = {0.f, 0.f, 0.f, 0.5f}, .depth = 0.3f, .seed = 26}}};
+      layer::half_resolution_row = 0.f;
+
+      for (const auto& [name, settings, light] : {std::tuple{"day, 100 %", fsr, 1.f}, std::tuple{"day, 67 %", fsr_quality, 1.f},
+                                                  std::tuple{"night, 100 %", fsr, 0.02f}}) {
+        // The white square's sky: its light x 1.5 and more at every pixel is above white there in the day alone.
+        settle(settings, wide_scene, {.points = true, .cards = CARDS});
+        constexpr std::array<float, 4> MASK_MARK = {0.5f, 0.5f, 0.5f, 0.5f};
+        for (const auto& texture : bridge.fsr_masks) {
+          if (texture.uav) context->ClearUnorderedAccessViewFloat(texture.uav.Get(), MASK_MARK.data());
+        }
+        draw_battle(settings, wide_scene, {.seed = 7, .light = light, .points = true, .cards = CARDS});
+        const std::vector<uint8_t> composition = mask(bridge_ns::FSR_MASK_COMPOSITION);
+        const std::vector<uint8_t> reactive = mask(bridge_ns::FSR_MASK_REACTIVE);
+        const std::vector<uint8_t> cover = cover_plane();
+        const std::vector<uint8_t> with = Read(wide_scene.texture.Get(), 8);
+        const std::vector<uint8_t> before = runtime.objects.color_before.texture ? Read(runtime.objects.color_before.texture.Get(), 8) : std::vector<uint8_t>{};
+        CHECK("F1", masks_written() && evaluations.back().masks_asked && evaluations.back().width == runtime.render_width);
+        CHECK("F1", composition.size() == size_t{W} * H && reactive.size() == composition.size() && cover.size() == composition.size() && before.size() == with.size());
+        if (composition.size() != size_t{W} * H || reactive.size() != composition.size() || cover.size() != composition.size() || before.size() != with.size()) continue;
+        const float exposure = 1.f / (POINTS[1] - POINTS[0]);
+        size_t wrong = 0;
+        size_t marked_elsewhere = 0;
+        size_t outside = 0;
+        size_t cover_wrong = 0;
+        size_t glow_marked = 0;
+        size_t glow_pixels = 0;
+        size_t white_marked = 0;
+        size_t white_pixels = 0;
+        float worst = 0.f;
+        for (UINT y = 0; y < H; ++y) {
+          for (UINT x = 0; x < W; ++x) {
+            const size_t at = (size_t{y} * W) + x;
+            if (x >= runtime.render_width || y >= runtime.render_height) {
+              outside += (composition[at] != composition.back() || reactive[at] != reactive.back() || composition[at] != 128) ? 1 : 0;
+              continue;
+            }
+            std::array<HALF, 4> now = {};
+            std::array<HALF, 4> then = {};
+            std::memcpy(now.data(), with.data() + (at * 8), 8);
+            std::memcpy(then.data(), before.data() + (at * 8), 8);
+            float squares = 0.f;
+            bool both_white = true;
+            for (size_t channel = 0; channel < 3; ++channel) {
+              const float a = std::clamp(XMConvertHalfToFloat(now[channel]) * exposure, 0.f, 1.f);
+              const float b = std::clamp(XMConvertHalfToFloat(then[channel]) * exposure, 0.f, 1.f);
+              both_white = both_white && a == 1.f && b == 1.f;
+              squares += (a - b) * (a - b);
+            }
+            const float left = std::min(float(cover[at]) / 255.f, 1.f - (0.8f * std::min(std::sqrt(squares), 1.f)));
+            const float error = std::max(std::abs((float(composition[at]) / 255.f) - (1.f - left)), std::abs((float(reactive[at]) / 255.f) - (0.5f * (1.f - left))));
+            worst = std::max(worst, error);
+            wrong += (error > 1.f / 255.f) ? 1 : 0;
+            const auto within = [&](const auto& rect) { return inside_rect(rect, x, y); };
+            const bool see_through = std::ranges::any_of(SEE_THROUGH, within) || std::ranges::any_of(CARDS, [&](const Quad& card) { return within(card.rect); });
+            marked_elsewhere += (!see_through && (composition[at] != 0 || reactive[at] != 0)) ? 1 : 0;
+            if (within(GLOW)) {
+              ++glow_pixels;
+              glow_marked += (composition[at] != 0 && cover[at] == 255) ? 1 : 0;
+            }
+            if (within(WHITE) && both_white) {
+              ++white_pixels;
+              white_marked += (composition[at] != 0) ? 1 : 0;
+            }
+            if (within(OVERLAP)) {
+              cover_wrong += (std::abs((float(cover[at]) / 255.f) - (0.7f * 0.5f * 0.4f * (within(SEE_THROUGH[2]) ? 0.3f : 1.f))) > 2.f / 255.f) ? 1 : 0;
+            }
+          }
+        }
+        std::printf("  F1 %s: %zu pixels off the port (worst %.5f), %zu marked beside the see-through things, %zu changed outside, glow %zu of %zu marked, "
+                    "above white %zu of %zu marked; F2: %zu cover pixels off\n",
+                    name, wrong, worst, marked_elsewhere, outside, glow_marked, glow_pixels, white_marked, white_pixels, cover_wrong);
+        CHECK("F1", wrong == 0);
+        CHECK("F1", marked_elsewhere == 0);
+        CHECK("F1", outside == 0);
+        CHECK("F1", glow_pixels != 0 && glow_marked * 2 > glow_pixels);
+        CHECK("F1", white_marked == 0 && (light < 1.f || white_pixels > 1000));
+        CHECK("F2", cover_wrong == 0);
+      }
+
+      // F3, F4: the cover out of the particles' layer; the game's picture.
+      {
+        std::vector<uint8_t> full;
+        for (const auto& [resolution, edges] : {std::pair{0.f, 0.f}, std::pair{1.f, 0.f}, std::pair{1.f, 1.f}, std::pair{2.f, 0.f}, std::pair{2.f, 1.f}}) {
+          layer::half_resolution_row = resolution;
+          layer::edges_row = edges;
+          fsr_inputs = 0;
+          settle(fsr_quality, scene, {.points = true, .cards = CARDS});
+          draw_battle(fsr_quality, scene, {.seed = 5, .points = true, .cards = CARDS});
+          CHECK("F4", !masks_written());
+          const std::vector<uint8_t> plain = Read(scene.texture.Get(), 4);
+          fsr_inputs = bridge_ns::FSR_INPUT_REACTIVE | bridge_ns::FSR_INPUT_COMPOSITION;
+          settle(fsr_quality, scene, {.points = true, .cards = CARDS});
+          draw_battle(fsr_quality, scene, {.seed = 5, .points = true, .cards = CARDS});
+          CHECK("F4", masks_written() && Read(scene.texture.Get(), 4) == plain);
+          const std::vector<uint8_t> cover = cover_plane();
+          if (resolution == 0.f) {
+            full = cover;
+            continue;
+          }
+          CHECK("F3", cover.size() == size_t{W} * H && full.size() == cover.size());
+          if (cover.size() != size_t{W} * H || full.size() != cover.size()) continue;
+          const float rim = (edges != 0.f ? 0.f : 4.f * resolution);  // two texels of the layer
+          size_t wrong = 0;
+          size_t covered = 0;
+          for (UINT y = 0; y < runtime.render_height; ++y) {
+            for (UINT x = 0; x < runtime.render_width; ++x) {
+              const size_t at = (size_t{y} * W) + x;
+              const auto at_rim = [&](const std::array<float, 4>& rect) { return rim != 0.f && inside_rect(rect, x, y, rim) && !inside_rect(rect, x, y, -rim); };
+              if (at_rim(SEE_THROUGH[2]) || std::ranges::any_of(CARDS, [&](const Quad& card) { return at_rim(card.rect); })) continue;
+              covered += (cover[at] != 255) ? 1 : 0;
+              wrong += (std::abs(int{cover[at]} - int{full[at]}) > 2) ? 1 : 0;
+            }
+          }
+          std::printf("  F3: Particle Resolution %.0f, edges %.0f: %zu of %zu covered pixels off Full's cover\n", resolution, edges, wrong, covered);
+          CHECK("F3", wrong == 0 && covered > 1000);
+        }
+        layer::half_resolution_row = 0.f;
+        layer::edges_row = 1.f;
+      }
+
+      // F5: where there are none.
+      {
+        aa::Settings dlss = performance;
+        dlss.ray_reconstruction = false;
+        aa::Settings xess = fsr;
+        xess.method = aa::Method::XESS;
+        aa::Settings taa = fsr;
+        taa.method = aa::Method::TAA;
+        for (const auto& [name, settings, inputs] : {std::tuple{"DLSS", dlss, 48u}, std::tuple{"Ray Reconstruction", performance, 48u}, std::tuple{"XeSS", xess, 48u},
+                                                     std::tuple{"TAA", taa, 48u}, std::tuple{"FSR without masks", fsr, 7u}}) {
+          fsr_inputs = inputs;
+          settle(settings, scene, {.points = true, .cards = CARDS});
+          hooks_quiet = true;
+          draw_battle(settings, scene, {.points = true, .cards = CARDS});
+          const bool copies = settings.ray_reconstruction;
+          std::printf("  F5 %s: written %d, no hook %d\n", name, masks_written(), hooks_quiet);
+          CHECK("F5", !masks_written() && !runtime.objects.particle_cover.rtv && !runtime.objects.mask_exposure.uav && hooks_quiet == !copies);
+          CHECK("F5", static_cast<bool>(bridge.fsr_masks[0].texture) == (settings.method == aa::Method::FSR) || settings.method == aa::Method::TAA);
+        }
+      }
+
+      // F6: the start, and DLSS Input at After.
+      {
+        fsr_inputs = 0;
+        settle(fsr, scene, {.points = true, .cards = CARDS});
+        const ComPtr<ID3D11Texture2D> set = bridge.color.texture;
+        fsr_inputs = bridge_ns::FSR_INPUT_REACTIVE;
+        bool started = false;
+        for (uint32_t index = 0; index < 4; ++index) {
+          draw_battle(fsr, scene, {.points = true, .cards = CARDS});
+          CHECK("F6", !evaluations.back().reset && bridge.color.texture == set);
+          started = started || masks_written();
+        }
+        CHECK("F6", started);
+        aa::Settings after = fsr;
+        after.before_tone_map = false;
+        settle(after, scene, {.points = true, .cards = CARDS});
+        draw_battle(after, scene, {.points = true, .cards = CARDS});
+        const std::vector<uint8_t> composition = mask(bridge_ns::FSR_MASK_COMPOSITION);
+        const std::vector<uint8_t> reactive = mask(bridge_ns::FSR_MASK_REACTIVE);
+        const std::vector<uint8_t> cover = cover_plane();
+        CHECK("F6", masks_written() && !composition.empty() && cover.size() == composition.size());
+        size_t wrong = 0;
+        for (size_t at = 0; at < std::min(cover.size(), composition.size()); ++at) {
+          wrong += (std::abs(int{composition[at]} - (255 - int{cover[at]})) > 1 || std::abs((2 * int{reactive[at]}) - (255 - int{cover[at]})) > 2) ? 1 : 0;
+        }
+        CHECK("F6", wrong == 0 && !runtime.objects.color_before.texture);
+        std::printf("  F6: started %d; After: %zu pixels off the cover alone\n", started, wrong);
+      }
+      layer::cover_source = {};
+      fsr_inputs = 0;
+      layer::half_resolution_row = 0.f;
+    }
+    if (!masks_alone) {
     // W2, W3, W7 at the three scales, W4, both of the scene's formats; F as Default.
     for (const auto& [name, settings, lit] : {std::tuple{"100 %", with_before, &scene}, std::tuple{"67 %", two_thirds, &scene},
                                               std::tuple{"50 %", performance, &scene}, std::tuple{"50 %, RGBA16F, preset F", performance, &wide_scene}}) {
@@ -1096,6 +1380,8 @@ float4 ps(float4 position : SV_Position) : SV_Target {
       CHECK("W13", second && aa::internal::PrepareDevice(second.Get()) && !runtime.objects.color_before.texture);
       CHECK("W13", exact(scene));
     }
+
+    }  // !masks_alone
 
     // W11: the engine's 3D UI layer after the first reader: from the next frame on none is sent (last: this device keeps it).
     {

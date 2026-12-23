@@ -210,6 +210,7 @@ struct PrepareOptions {
   // `bridge.rt_di_light`. RENODX_TW_DI_NO_SURFACE=1 (test switch) leaves the light surface out (handle 0: the helper runs
   // no DI, rt_di_ok reads 0).
   bool torch_di = false;
+  bool fsr_masks = false;  // `bridge.fsr_masks` (Shared::fsr_masks), with FSR
 
   bool operator==(const PrepareOptions&) const = default;
 };
@@ -222,6 +223,7 @@ struct EvaluateOptions {
   float exposure = 0.f;        // DLSS's for presets J / K (0: its AutoExposure; 1 for a display-referred input)
   float fsr_sharpness = 0.f;   // FSR's RCAS, 0-1 (0: off)
   bool exposure_texture = false;  // `bridge.dlss_exposure_texture` holds this evaluation's exposure (before `exposure`)
+  bool fsr_masks_written = false;  // `bridge.fsr_masks` are this evaluation's
 };
 
 // Ray Reconstruction's settings for a request (its guides are the bridge's textures).
@@ -370,6 +372,7 @@ struct Bridge {
   uint32_t rr_extra = 0;
   // Those of PrepareOptions, as the set has them.
   Texture dlss_exposure_texture;
+  std::array<Texture, FSR_MASKS> fsr_masks;
   Texture fg_motion;
   PrepareOptions options;
   bool reflections = false;
@@ -995,6 +998,7 @@ struct SharedSet {
   uint64_t rt_environment = 0;
   uint64_t rr_hit_distance = 0;
   uint64_t dlss_exposure_texture = 0;
+  std::array<uint64_t, FSR_MASKS> fsr_masks = {};
   uint64_t rt_light_surface = 0;
   std::array<uint64_t, 2> rt_di_light = {};
   uint64_t fg_frame = 0;
@@ -1054,6 +1058,7 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   shared.rt_environment = set.rt_environment;
   shared.rr_hit_distance = set.rr_hit_distance;
   shared.dlss_exposure_texture = set.dlss_exposure_texture;
+  std::ranges::copy(set.fsr_masks, shared.fsr_masks);
   shared.rt_light_surface = set.rt_light_surface;
   std::ranges::copy(set.rt_di_light, shared.rt_di_light);
   shared.fg_frame = set.fg_frame;
@@ -1195,6 +1200,7 @@ inline void Release(bool tell_helper = false) {
   bridge.rt_di_light = {};
   bridge.rr_extra_textures = {};
   bridge.dlss_exposure_texture = {};
+  bridge.fsr_masks = {};
   bridge.fg_motion = {};
   bridge.fg_frame.Reset();
   bridge.fg_hudless.Reset();
@@ -1297,6 +1303,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   options.fg_motion = options.fg_motion && fg_format != DXGI_FORMAT_UNKNOWN;
   options.environment = options.environment && reflections;
   options.torch_di = (options.torch_di || RecorderAsked()) && ray_tracing;
+  options.fsr_masks = options.fsr_masks && upscaler == UPSCALER_FSR;
   // The motion's share: R32G32_FLOAT motion goes as R32G32B32A32_FLOAT (xy written) where D3D11 does not share R32G32_FLOAT
   // by NT handle (FORMAT_SUPPORT2_SHAREABLE 0 on an RTX 5090 12-21, its CreateTexture2D E_INVALIDARG), the helper copying xy
   // into an R32G32_FLOAT of its own for the upscalers (dlaa_helper/motion_xy.hpp) [OURS: D3D11 cannot share RG32F]; neither
@@ -1384,6 +1391,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rt_di_light = {};
     bridge.rr_extra_textures = {};
     bridge.dlss_exposure_texture = {};
+    bridge.fsr_masks = {};
     bridge.fg_motion = {};
     bridge.hit_distance_written = false;
     bridge.hit_distance_filled = false;
@@ -1579,6 +1587,9 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                     && make_extra()
                     && (!options.exposure_texture
                         || make(DXGI_FORMAT_R16_FLOAT, &bridge.dlss_exposure_texture, &shared.dlss_exposure_texture, 1, 1))
+                    && (!options.fsr_masks || std::ranges::all_of(std::array{FSR_MASK_COMPOSITION, FSR_MASK_REACTIVE}, [&](FsrMask mask) {
+                          return make(DXGI_FORMAT_R8_UNORM, &bridge.fsr_masks[mask], &shared.fsr_masks[mask]);
+                        }))
                     && (!options.fg_motion || make(motion_share, &bridge.fg_motion, &shared.fg_motion))
                     && (fg_format == DXGI_FORMAT_UNKNOWN
                         || (make_frame(&bridge.fg_frame, &shared.fg_frame) && make_frame(&bridge.fg_hudless, &shared.fg_hudless)
@@ -2151,6 +2162,7 @@ inline bool Evaluate(ID3D11DeviceContext* context, UINT input_width, UINT input_
     shared->dlss_exposure = options.exposure;
     shared->dlss_exposure_written = (options.exposure_texture && bridge.options.exposure_texture) ? 1u : 0u;
     shared->fsr_sharpness = options.fsr_sharpness;
+    shared->fsr_masks_written = (options.fsr_masks_written && bridge.options.fsr_masks) ? 1u : 0u;
   });
   bridge.hit_distance_written = false;
   // Asked for and refused (Pharaoh's folder had no nvngx_dlssd.dll; a size, preset or evaluation NVIDIA does not take): the

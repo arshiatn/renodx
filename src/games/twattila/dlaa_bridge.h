@@ -28,7 +28,7 @@ namespace twattila::dlaa_bridge {
 // (rt_light_total).
 // VERSION: <N> at the merge (R-2411): with NVIDIA's ReSTIR PT in the helper (RT_UNIFIED_PATHS) the number goes up by one, no new
 // bytes (SharedBytes(<N>) = SharedBytes(<N> - 1)); a helper before it is refused, it would run the older unified GI.
-constexpr uint32_t VERSION = 46;
+constexpr uint32_t VERSION = 69;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -570,6 +570,11 @@ constexpr uint32_t RT_NRD_OFF_BOUNCE_SH = 8;
 constexpr uint32_t UPSCALER_DLSS = 0;
 constexpr uint32_t UPSCALER_FSR = 1;
 constexpr uint32_t UPSCALER_XESS = 2;
+// Shared::fsr_masks' places, and the bits of Shared::fsr_inputs that ask for them (ffx_upscale.h:209-210
+// FFX_API_QUERY_RESOURCE_INPUT_REACTIVEMASK, _TRANSPARENCYCOMPOSITION; upscale_d3d12.hpp compares them).
+enum FsrMask : uint32_t { FSR_MASK_COMPOSITION, FSR_MASK_REACTIVE, FSR_MASKS };
+constexpr uint32_t FSR_INPUT_REACTIVE = 1u << 4;
+constexpr uint32_t FSR_INPUT_COMPOSITION = 1u << 5;
 // Shared::fg_backend, fg_running. Auto is the helper's choice: DLSS on NVIDIA's GPUs that have it, XeSS on Intel's, else FSR.
 constexpr uint32_t FG_BACKEND_DLSS = 0;
 constexpr uint32_t FG_BACKEND_FSR = 1;
@@ -958,6 +963,13 @@ struct Shared {
   uint32_t rt_light_flags = 0;
   float rt_middle_grey = 0.f;
   uint32_t rt_light_fill = 0;
+  // v69 (R-2671), FSR's masks for what is see-through [AMD: super-resolution-upscaler.md:156-166]. The addon's: the two R8_UNORM
+  // textures by FSR_MASK_* (the textures' size, their top-left render size written; 0: none) and whether they are this
+  // evaluation's. The helper's: what the FSR version that runs takes (ffxQueryDescUpscaleGetResourceRequirements' required and
+  // optional bits; 0: not known yet, or it did not say).
+  uint64_t fsr_masks[FSR_MASKS] = {};
+  uint32_t fsr_masks_written = 0;
+  uint32_t fsr_inputs = 0;
 };
 // SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's
 // start [NV: SHARC AGENTS.md:312].
@@ -965,7 +977,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 46) return sizeof(Shared);
+  if (version >= 69) return sizeof(Shared);
+  if (version >= 46) return offsetof(Shared, fsr_masks);
   if (version >= 43) return offsetof(Shared, rt_light_total);  // v44, v45: no bytes
   if (version >= 41) return offsetof(Shared, rt_eye);  // v42: no bytes
   if (version >= 39) return offsetof(Shared, warm_features);
@@ -1018,7 +1031,9 @@ static_assert(offsetof(Shared, rt_geo_normal) == offsetof(Shared, rt_jitter) + s
               "no padding before v43's 64-bit handle in the 32- and 64-bit builds");
 static_assert(SharedBytes(45) == offsetof(Shared, rt_geo_normal) + sizeof(uint64_t),
               "v46 starts right after v43's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_light_fill) + sizeof(uint32_t),
+static_assert(SharedBytes(46) == offsetof(Shared, rt_light_fill) + sizeof(uint32_t),
+              "v69 starts right after v46's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, fsr_inputs) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.
