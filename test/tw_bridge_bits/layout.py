@@ -7,12 +7,14 @@ import sys
 CLANG = "C:/Program Files/LLVM/bin/clang-cl.exe"
 TARGETS = ("i686-pc-windows-msvc", "x86_64-pc-windows-msvc")
 FAULTS = [
-  ("v46's block read as v43's", "  if (version >= 46) return sizeof(Shared);\n", ""),
+  ("v62's block read as v46's", "  if (version >= 62) return sizeof(Shared);\n", ""),
+  ("v46's block read as v43's", "  if (version >= 46) return offsetof(Shared, rt_sun_share);\n", ""),
   ("v43's block read as v42's", "  if (version >= 43) return offsetof(Shared, rt_light_total);  // v44, v45: no bytes\n", ""),
   ("v42's block read as v43's", "return offsetof(Shared, rt_eye);  // v42", "return sizeof(Shared);  // v42"),
-  ("the fields without their version", "constexpr uint32_t VERSION = 46;", "constexpr uint32_t VERSION = 45;"),
+  ("the fields without their version", "constexpr uint32_t VERSION = 62;", "constexpr uint32_t VERSION = 61;"),
   ("a field before the block's end", "  float rt_eye[4] = {};\n", "  uint32_t rt_new[2] = {};\n  float rt_eye[4] = {};\n"),
   ("a field after it without a version", "  uint32_t rt_light_fill = 0;\n", "  uint32_t rt_light_fill = 0;\n  uint64_t rt_new = 0;\n"),
+  ("a field after v62's without a version", "  uint64_t rt_sun_share_tint = 0;\n", "  uint64_t rt_sun_share_tint = 0;\n  uint64_t rt_new = 0;\n"),
   ("padding before the handle", "  float rt_jitter[4] = {};\n", "  float rt_jitter[3] = {};\n"),
 ]
 
