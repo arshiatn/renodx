@@ -943,6 +943,44 @@ void RunFakeCases(bool pool) {
       Expect(result.records.size() == 700 && result.splits == 3, "N10: each mesh once, each list its own split");
     }
 
+    // The lab build's count (wait_count.hpp): the joins that a slow pool thread holds past the pauses, and none of those
+    // the main thread finishes alone.
+    if constexpr (wait_count::ON) {
+      Begin("wait count");
+      World world = NewWorld(false);
+      Fill(&world, 0, 400, big, mixed);
+      Fill(&world, 1, 200, big, mixed);
+      Seal(&world);
+      const wait_count::Totals& join = wait_count::node_join;
+      const uint64_t frames = join.frames.load();
+      const uint64_t waits = join.waits.load();
+      const uint64_t past = join.past_pauses.load();
+      const int64_t past_ticks = join.past_ticks.load();
+      compare(world, {.slow_pool = true}, "wait count: two lists with slow pool threads");
+      LARGE_INTEGER frequency = {};
+      QueryPerformanceFrequency(&frequency);
+      // A pool thread's chunk is 8 clears of 2 ms: the main thread is through its own long before.
+      Expect(join.frames.load() == frames + 1 && join.waits.load() == waits + 2 && join.past_pauses.load() == past + 2
+                 && join.past_ticks.load() - past_ticks > frequency.QuadPart / 500
+                 && join.ticks.load() >= join.past_ticks.load() && join.past_longest.load() <= join.past_ticks.load(),
+             "wait count: both joins counted as past the pauses, for more than 2 ms");
+      World free = NewWorld(false);
+      Fill(&free, 0, 400, EXPECT_ANY, mixed);
+      Fill(&free, 1, 200, EXPECT_ANY, mixed);
+      Seal(&free);
+      compare(free, {.gate = false, .pause = PAUSE_HOLD_ALL}, "wait count: the pool held");
+      ReleasePool();
+      Expect(join.frames.load() == frames + 2 && join.waits.load() == waits + 4 && join.past_pauses.load() == past + 2,
+             "wait count: a join with nothing in flight is not past the pauses");
+      const size_t lines = LinesWith("wait count: node join: frames ");
+      wait_count::next_line.store(1);
+      compare(free, {.gate = false}, "wait count: the call that writes the line");
+      char counted[96];
+      std::snprintf(counted, sizeof(counted), "wait count: node join: frames %llu, waits %llu (", frames + 3, waits + 4);
+      Expect(LinesWith("wait count: node join: frames ") == lines + 1 && LinesWith(counted) == 1,
+             "wait count: the line with the totals before this call's joins");
+    }
+
     Begin("N11");
     {
       World world = NewWorld(false);
@@ -1588,6 +1626,43 @@ int wmain(int argc, wchar_t** argv) {
     const Result held = Run(world, RUN_ROW, {.gate = false, .pause = PAUSE_HOLD_ALL});
     Expect(Same(game, held) && held.splits == 4, "G3: the row with every pool thread held leaves them too");
     ReleasePool();
+    // The lab build's count on the game's own clears, on a free PC and with every logical CPU busy twice over.
+    if constexpr (wait_count::ON) {
+      LARGE_INTEGER frequency = {};
+      QueryPerformanceFrequency(&frequency);
+      const wait_count::Totals& join = wait_count::node_join;
+      for (const uint32_t load : {0u, 2 * std::thread::hardware_concurrency()}) {
+        std::atomic<bool> stop = false;
+        std::vector<std::thread> busy;
+        for (uint32_t index = 0; index < load; ++index) {
+          busy.emplace_back([&] {
+            while (!stop.load(std::memory_order_relaxed)) _mm_pause();
+          });
+        }
+        const uint64_t waits = join.waits.load();
+        const uint64_t past = join.past_pauses.load();
+        const uint64_t past_yields = join.past_yields.load();
+        const int64_t ticks = join.ticks.load();
+        const int64_t past_ticks = join.past_ticks.load();
+        wait_count::node_join.past_longest.store(0);
+        constexpr uint32_t ROUNDS = 1000;
+        for (uint32_t round = 0; round < ROUNDS; ++round) {
+          Begin("G3 wait count");
+          Run(world, RUN_ROW, {.gate = false});
+        }
+        stop.store(true);
+        for (std::thread& thread : busy) thread.join();
+        const auto milliseconds = [&](int64_t counted) {
+          return static_cast<double>(counted) * 1000.0 / static_cast<double>(frequency.QuadPart);
+        };
+        std::printf("  wait count, %u busy threads: %llu joins (%.3f ms), past the pauses %llu (%.3f ms, longest %.4f ms), "
+                    "past the yields %llu\n",
+                    load, join.waits.load() - waits, milliseconds(join.ticks.load() - ticks),
+                    join.past_pauses.load() - past, milliseconds(join.past_ticks.load() - past_ticks),
+                    milliseconds(join.past_longest.load()), join.past_yields.load() - past_yields);
+        Expect(join.waits.load() - waits == uint64_t{4} * ROUNDS, "G3 wait count: every split's join is counted once");
+      }
+    }
   }
 
   // G4: through the built DLL, last: its hooks change the image. The flags clear: the DLL's handler is entered at

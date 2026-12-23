@@ -21,9 +21,11 @@
 # lanes, about 15 minutes on four threads) and soldier_pool_test time the game's allocator against the pool's
 # (about 3 minutes, alone on a quiet PC): a -Bench run is no gate. It also builds the contact bench's exes
 # (battle_step_bench*.exe) and runs none of them.
-param([string]$Out = '', [switch]$Test, [string]$TestOut = '', [string]$Elf = '', [switch]$Bench)
+# -WaitCount: a lab build whose log counts how often the main thread's waits get past their pauses (wait_count.hpp), into
+# a folder of its own; never a player's DLL.
+param([string]$Out = '', [switch]$Test, [string]$TestOut = '', [string]$Elf = '', [switch]$Bench, [switch]$WaitCount)
 $root = Resolve-Path "$PSScriptRoot\..\..\..\.."
-if (-not $Out) { $Out = Join-Path $root "build\attila64_plugin" }
+if (-not $Out) { $Out = Join-Path $root "build\attila64_plugin$(if ($WaitCount) { '_wait_count' })" }
 # Relative folders are taken from where the script was started, before any Set-Location.
 $Out = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Out)
 if ($TestOut) { $TestOut = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TestOut) }
@@ -33,6 +35,7 @@ Set-Location $Out
 trap { break }
 $clang = "C:\Program Files\LLVM\bin\clang-cl.exe"
 $flags = @('/nologo', '-std:c++20', '/O2', '/MT', '/EHsc', '/DWIN32', '/D_WINDOWS', '-DNOMINMAX')
+if ($WaitCount) { $flags += '-DATTILA64_WAIT_COUNT' }
 # The old DLL and its sidecar go first: a failed build leaves neither, nor a PDB, an object file or the reference
 # folder (the finally below), and fails the script.
 Remove-Item "$Out\renodx_attila64.dll", "$Out\renodx_attila64.dll.sha256" -ErrorAction SilentlyContinue

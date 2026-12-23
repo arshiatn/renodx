@@ -46,6 +46,7 @@
 #include "soldier_pool.hpp"
 #include "soldier_runs.hpp"
 #include "trampoline.hpp"
+#include "wait_count.hpp"
 
 // The plugin's hooks on game code: the shared block, the callback guard and the hook bodies. The game calls them with
 // its own (Linux) calling convention; they call the add-on's callbacks and the plugin's own code with the Windows one.
@@ -1659,6 +1660,7 @@ static ATTILA64_GAME_CALL void NodeClearsEntry(void* node) {
     [[clang::musttail]] return original(node);
   }
 
+  wait_count::Frame(&wait_count::node_join, *loader);
   using battle_step::At;
   // A list's count and its parts' used fields, as the game zeroes them: the 11 lists and the node's own.
   const auto zero_parts = [](void* list) {
@@ -1744,15 +1746,19 @@ static ATTILA64_GAME_CALL void NodeClearsEntry(void* node) {
       WakeByAddressAll(&state->phase);
       node_clears::RunChunks(false);
       // The join: every chunk is claimed by now; the wait is for chunks in flight on the pool's threads.
+      wait_count::Wait join(&wait_count::node_join, &wait_count::node_join);
       for (uint32_t spins = 0; state->done.load(std::memory_order_acquire) != chunks; ++spins) {
         if (spins < node_clears::JOIN_SPINS) {
           _mm_pause();
         } else if (spins < node_clears::JOIN_YIELDS) {
+          join.Yields();
           SwitchToThread();
         } else {
+          join.Sleeps();
           Sleep(0);
         }
       }
+      join.End();
       // The meshes with a dirty list, in list order: their merges work, with the game's heap calls in its order.
       if (state->any_deferred.load(std::memory_order_relaxed)) {
         for (uint32_t index = 0; index < count; ++index) {
@@ -2036,6 +2042,7 @@ static ATTILA64_GAME_CALL void ParticlePassEntry(void* render, void* context, co
       frame_thread = thread;
     }
     if (frame_thread == thread) {
+      wait_count::Frame(&wait_count::particle_fence, *loader);
       ParticleSum* sum = &particle_sum;
       ++sum->frames;
       if (sum->check ? (sum->frames % CHECK_LINE_FRAMES == 0)
