@@ -154,7 +154,7 @@ inline void Release(State* state) {
 }
 
 // `torch_real`: needs no torch in the view (the checks are run at every frame's sun draws' end) and has no lowdef limit.
-[[nodiscard]] inline Refusal AskRefusal(const State& state, uint64_t frame, bool torch_real) {
+[[nodiscard]] inline Refusal AskRefusal(const State& state, uint64_t frame, bool torch_real = false) {
   std::shared_lock lock(state.mutex);
   if (!torch_real && (state.slm_frame == NO_FRAME || state.slm_frame + 1 != frame)) return Refusal::NO_LIGHT_DRAW;
   if (!state.checks_ok) return Refusal::CHECKS_FAILED;
