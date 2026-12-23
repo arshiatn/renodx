@@ -4113,7 +4113,7 @@ float GgxSampleWeight(float n_dot_v, float n_dot_l, float alpha) {
 // The mean of GgxSampleWeight over a lobe's draws, 0 below the horizon: the lobe's integral, whatever its sampler
 // (rt_lobe_weight.py: 64 x 64, its corners on texel centres; at most 0.032 % off the integral, tw_lobe_weight). Four
 // loads, not s0: it wraps, and a sampler's 8-bit fractions differ between GPUs. [NV: NRD-Sample TraceOpaque.cs.hlsl:792-794
-// divides by the lobe's mean before the denoiser] [OURS: the integral's table, not NVIDIA's fit (NRD.hlsli:535-562), which
+// divides by the lobe's mean before the denoiser] [OURS OP-101: the integral's table, not NVIDIA's fit (NRD.hlsli:535-562), which
 // is multiplied back there and not here.]
 float LobeMeanWeight(float n_dot_v, float alpha) {
   const float2 place = saturate(float2(sqrt(n_dot_v * (1.f + alpha) / (n_dot_v + alpha)), (sqrt(alpha) - 0.08f) / 0.92f)) * 63.f;

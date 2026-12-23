@@ -56,6 +56,7 @@
 #include "./gpu_completion.hpp"
 #include "./rt_camera.hpp"
 #include "./rt_light_list.hpp"
+#include "./rt_micromap_texels.hpp"
 #include "./rt_lobe_weight.h"  // reflect_lobe_weight (t20)
 #include "./rt_reuse_bits.h"  // PathConstants::reuse_tests' bits (tests; rt_path.hlsli)
 #include "./rt_sharc_bits.h"
@@ -18402,10 +18403,23 @@ class RtScene12 {
       // GPU Micromap Baking: its histogram read back (the SDK's usage counts: a count, a level and a format each; the
       // zero ones left out), the rest stays on the GPU.
       if (read->gpu) {
-        const D3D12_RANGE range = {.Begin = read->histogram_offset, .End = read->histogram_offset + read->histogram_bytes};
+        // Behind the histogram the count of the triangles within the texel budget (rt_omm_uvs).
+        const D3D12_RANGE range = {.Begin = read->histogram_offset, .End = read->histogram_offset + read->histogram_bytes + sizeof(uint32_t)};
         const uint8_t* mapped = nullptr;
         if (!read->gpu_failed && read->gpu_readback
             && SUCCEEDED(read->gpu_readback->Map(0, &range, reinterpret_cast<void**>(const_cast<uint8_t**>(&mapped))))) {
+          uint32_t kept = 0;
+          std::memcpy(&kept, mapped + range.Begin + read->histogram_bytes, sizeof(kept));
+          if (!EnoughTrianglesKept(kept, read->triangles)) {
+            const D3D12_RANGE none = {};
+            read->gpu_readback->Unmap(0, &none);
+            ++micromap_tally_[2];
+#if defined(RENODX_RECORDER)
+            bake_counts_.failed += read->set ? 0u : 1u;
+#endif
+            read.reset();
+            continue;
+          }
           const auto* counts = reinterpret_cast<const ommCpuOpacityMicromapUsageCount*>(mapped + range.Begin);
           for (size_t entry = 0; entry < read->histogram_bytes / sizeof(ommCpuOpacityMicromapUsageCount); ++entry) {
             if (counts[entry].count == 0) continue;
@@ -18504,7 +18518,7 @@ class RtScene12 {
     // The bakes' tally at most every 10 s (the log).
     if (details_ && (micromap_tally_[0] + micromap_tally_[2]) != 0 && GetTickCount64() >= micromap_logged_ + 10000) {
       micromap_logged_ = GetTickCount64();
-      slow_report_ += std::format("{}[TW ray tracing] Leaf micromaps: {} meshes baked ({} KB), {} failed; {} waiting; {} grass sets given theirs.",
+      slow_report_ += std::format("{}[TW ray tracing] Leaf micromaps: {} meshes baked ({} KB), {} failed or over the texel budget; {} waiting; {} grass sets given theirs.",
                                   (slow_report_.empty() ? "" : "\n"), micromap_tally_[0], micromap_tally_[1] >> 10, micromap_tally_[2],
                                   micromap_waiting_.size(), micromap_tally_[3]);
       micromap_tally_ = {};
@@ -18681,7 +18695,8 @@ class RtScene12 {
 
   // GPU Micromap Baking at the end of a request: `bakes` (leaves' and grass sets' waiting: their UVs and masks copied when
   // read) baked by the OMM SDK's GPU baker (ComputeOnly, 4-state as the ray queries test them, the CPU bakes' settings): the
-  // UVs copied with garbage coordinates zeroed (rt_omm_uvs), then the bakes' dispatch chains stage by stage (all bakes' step
+  // UVs copied, the triangles over NVIDIA's texel budget without area (rt_omm_uvs), then the bakes' dispatch chains stage by
+  // stage (all bakes' step
   // k, then a UAV barrier; every resource in the state its descriptor needs), into outputs and transient pools the request's
   // bakes share (256-byte aligned places of their own); the histograms copied to a read-back (AdvanceMicromaps: the bakes'
   // builds wait for them, the rest stays on the GPU). A bake the SDK refuses keeps its leaves alpha-tested; without memory
@@ -18767,7 +18782,8 @@ class RtScene12 {
                     plan.info.outOmmPostDispatchInfoSizeInBytes};
       for (size_t kind = 0; kind < totals.size(); ++kind) {
         plan.offsets[kind] = totals[kind];
-        totals[kind] = Align(totals[kind] + std::max<uint64_t>(plan.sizes[kind], 4), 256);
+        // Behind the histogram (3) its count of kept triangles (rt_omm_uvs).
+        totals[kind] = Align(totals[kind] + std::max<uint64_t>(plan.sizes[kind], 4) + ((kind == 3) ? sizeof(uint32_t) : 0), 256);
       }
       for (uint32_t pool = 0; pool < plan.info.numTransientPoolBuffers && pool < OMM_MAX_TRANSIENT_POOL_BUFFERS; ++pool) {
         plan.transient_offsets[pool] = transient_bytes[pool];
@@ -18881,9 +18897,10 @@ class RtScene12 {
     list->SetComputeRootSignature(root_signature_.Get());
     list->SetPipelineState(gpu.clamp.Get());
     for (const Planned& plan : planned) {
-      const std::array<uint32_t, 8> constants = {plan.bake->triangles};
+      const std::array<uint32_t, 8> constants = {plan.bake->triangles, 0u, plan.config.maxSubdivisionLevel, dlaa_bridge::RT_ATLAS_SIZE};
       list->SetComputeRootShaderResourceView(ROOT_SCENE, plan.bake->uvs->GetGPUVirtualAddress() + plan.bake->uvs_offset);
       list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, gpu.uvs->GetGPUVirtualAddress() + plan.offsets[0]);
+      list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_INDICES, outputs[2]->GetGPUVirtualAddress() + plan.offsets[3] + plan.sizes[3]);
       list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(constants.size()), constants.data(), 0);
       list->Dispatch((plan.bake->triangles + 63) / 64, 1, 1);
     }
@@ -19121,6 +19138,7 @@ class RtScene12 {
 #endif
     // The collapsed triangles' micromaps unknown opaque (rt_omm_uvs: the rays' alpha test decides there).
     barriers.clear();
+    state_for(outputs[2].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     state_for(outputs[3].Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     state_for(gpu.uvs.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     if (!barriers.empty()) list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
@@ -19131,6 +19149,7 @@ class RtScene12 {
       const std::array<uint32_t, 8> constants = {plan.bake->triangles, 1u};
       list->SetComputeRootShaderResourceView(ROOT_SCENE, gpu.uvs->GetGPUVirtualAddress() + plan.offsets[0]);
       list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, outputs[3]->GetGPUVirtualAddress() + plan.offsets[4]);
+      list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_INDICES, outputs[2]->GetGPUVirtualAddress() + plan.offsets[3] + plan.sizes[3]);
       list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(constants.size()), constants.data(), 0);
       list->Dispatch((plan.bake->triangles + 63) / 64, 1, 1);
     }
@@ -19229,8 +19248,10 @@ class RtScene12 {
   // A leaf mesh's micromaps from its UVs and mask (the bake thread): 4-state as the ray queries test them (bilinear,
   // wrapping, LEAF_ALPHA_CUTOFF), a micro-triangle about two texels across (at most leaf_micromap_level_, grass's
   // grass_micromap_level_), the same ones shared, wholly opaque or clear triangles the special indices (all of them so: no
-  // micromaps, no array); none (no indices) when the SDK fails.
+  // micromaps, no array); none (no indices) when the SDK fails or too few triangles are within the texel budget.
   void BakeMicromaps(MicromapBake* bake, ommBaker baker) const {
+    const int finest_level = bake->grass ? grass_micromap_level_ : leaf_micromap_level_;
+    if (!EnoughTrianglesKept(CollapseTriangles(bake->uv_data, static_cast<uint32_t>(finest_level), dlaa_bridge::RT_ATLAS_SIZE), bake->triangles)) return;
     const float sdk_cutoff = BakeCutoff(bake->cutoff);  // the texture's and the bake's: omm.h:369 asks the same value
     ommCpuTextureMipDesc mip = ommCpuTextureMipDescDefault();
     mip.width = dlaa_bridge::RT_ATLAS_SIZE;
@@ -19257,7 +19278,7 @@ class RtScene12 {
     input.indexBuffer = corners.data();
     input.indexCount = static_cast<uint32_t>(corners.size());
     input.alphaCutoff = sdk_cutoff;
-    input.maxSubdivisionLevel = bake->grass ? grass_micromap_level_ : leaf_micromap_level_;
+    input.maxSubdivisionLevel = static_cast<uint8_t>(finest_level);
 #if defined(RENODX_RECORDER)
     if (const float scale = TestMicromapScale(); scale > 0.f) {
       input.dynamicSubdivisionScale = scale;
@@ -19280,6 +19301,12 @@ class RtScene12 {
       }
       const auto* indices = static_cast<const uint32_t*>(desc->indexBuffer);
       bake->indices.assign(indices, indices + desc->indexCount);
+      // The collapsed triangles': the rays' alpha test decides there.
+      for (size_t triangle = 0; triangle < bake->indices.size(); ++triangle) {
+        if (std::ranges::all_of(std::span(bake->uv_data).subspan(triangle * 3, 3), [](uint32_t corner) { return corner == COLLAPSED_CORNER; })) {
+          bake->indices[triangle] = MICROMAP_UNKNOWN_OPAQUE;
+        }
+      }
     }
     if (result != nullptr) omm_.destroy_result(result);
     omm_.destroy_texture(baker, texture);
@@ -21565,7 +21592,8 @@ class RtScene12 {
   std::vector<std::unique_ptr<MicromapBake>> micromap_queue_;
   std::array<std::future<std::unique_ptr<MicromapBake>>, MICROMAP_WORKERS> micromap_baking_;
   std::vector<std::unique_ptr<MicromapBake>> micromaps_baked_;
-  // Since the last log line: meshes baked, their data's bytes, failed, of them alpha-tested sets (their templates rebuilt).
+  // Since the last log line: meshes baked, their data's bytes, failed (or refused: EnoughTrianglesKept), of them
+  // alpha-tested sets (their templates rebuilt).
   std::array<uint64_t, 4> micromap_tally_ = {};
 #if defined(RENODX_RECORDER)
   // R-1968's bake census (BakeCensus) since the scene began: static masked meshes' bakes failed, new meshes kept at their
