@@ -294,7 +294,8 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
             // Community Shaders' screen-space GI adds up the direction for NRD (its gi.cs.hlsl IntegrateBitfield; the light itself:
             // Therrien, Levesque and Gilet 2023, Algorithm 1 line 23). Not the sample's whole arc x the share still fresh: with Auto
             // Thickness an arc reaches back over what its occluder covers already, and the light came out 14 degrees off in a plain room.
-            // The sectors' edges as BitmaskSectors has them: k at (k - jitter) / 32, the first from 0, the last to 1.
+            // An edge that BitmaskSectors rounds down to sector k lies anywhere from (k - jitter) / 32 to (k + 1 - jitter) / 32: its middle
+            // (the lower end turned the light by half a sector, 2 degrees, away from the normal's side); the first from 0, the last to 1.
             [branch]
             if (directional) {
               const float luminance = dot(light, BITMASK_SH_LUMINANCE);
@@ -304,8 +305,8 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0
                 const uint first = firstbitlow(left);
                 const uint open = ~left & (0xFFFFFFFFu << first);
                 const uint next = (open != 0u) ? firstbitlow(open) : BITMASK_SECTORS;
-                const float low = BitmaskShEdgeAngle(saturate((first - slice_jitter) / BITMASK_SECTORS), slice_info.normal_angle);
-                const float high = BitmaskShEdgeAngle((next < BITMASK_SECTORS) ? ((next - slice_jitter) / BITMASK_SECTORS) : 1.f, slice_info.normal_angle);
+                const float low = BitmaskShEdgeAngle((first != 0u) ? ((first + 0.5f - slice_jitter) / BITMASK_SECTORS) : 0.f, slice_info.normal_angle);
+                const float high = BitmaskShEdgeAngle((next < BITMASK_SECTORS) ? ((next + 0.5f - slice_jitter) / BITMASK_SECTORS) : 1.f, slice_info.normal_angle);
                 slice_moments += (BitmaskShIntegral(high) - BitmaskShIntegral(low)) * luminance;
                 left &= (next < BITMASK_SECTORS) ? (0xFFFFFFFFu << next) : 0u;
               }
