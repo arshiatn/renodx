@@ -17,6 +17,8 @@
 - New (64-bit): **Ray-Traced AO Darkens** (Ambient Occlusion's **Darkens**). NVIDIA's, the default: only light from the sky and
   light that bounced gets darker. Game's Look: torch light and reflections too, as before. Reflections on the game's lowest
   shader level keep the game's look.
+- New (64-bit): **FSR** is told where smoke, dust, fire and the glowing borders are, the way AMD does it, so that it keeps less of
+  its older pictures there. Always on with FSR; the other upscalers do not change. (Not run in game.)
 - Changed (64-bit): with Half Resolution (NVIDIA) the game's blurs no longer soften the ray-traced ambient occlusion again.
 - Fixed: a new building or tree could keep the ray-traced shadow of one that was gone. Torches no longer blink, or light
   twice, for a frame when a trace is late.
