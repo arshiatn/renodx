@@ -1887,6 +1887,7 @@
 - [x] 12-23 22:5x: R-2949: NVIDIA's libraries are searched as a whole first (NVID); R-2950: NVIDIA's libraries are searched as a whole first (NVID); strands from hair cards asked by name Owner: coord.
 - [x] 12-23 22:5x: R-1851: 12-23: a processor model finds two losses: the filter against single bright dots cuts a tiny sun, and 16-bit history cuts a little at each store (NVIDIA has a switch for 32 bit); reader, then one card run Owner: coord.
 - [x] 12-23 23:1x: R-2920: the long card tests run 3 to 6 times faster in their new form; one rebuild and rerun, then the merge Owner: coord.
+- [x] 12-23 23:3x: R-2949: take the wiring from RTX Remix 1.4.2 or newer (skin up to 55 % faster by its own text); first read whether Ryse's shaders already let light through; R-2950: form found: RTX Character Rendering's far-field hair model on the game's hair cards with their direction map; card paper beside it: Gerard, arXiv 2302.06468 (0.04 to 0.46 ms on an RTX 3080 in the paper). Own strands afterwards = R-2953; R-2399: question for the fog: does it get light from the sky? NVIDIA's switch is RTX Remix's environmentLightSampling (unreleased part of its changelog, off there); R-1843: DirectX runtime public since 12-02 (Agility 1.621.0); still waits for a public NVIDIA driver Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
