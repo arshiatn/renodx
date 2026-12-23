@@ -4640,6 +4640,7 @@ void CaptureDraw(Context& command, const void*) {
   masked.mask_slot = material->slot;
   if (material->limit != nullptr) {
     masked.mask_limit = material->limit;
+    masked.alpha_cutoff = 0.f;  // the mask in the atlas is moved to the helper's 0.5
   }
   Capture(command, masked);
 }
