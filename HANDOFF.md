@@ -1687,6 +1687,7 @@
 - [x] 12-23 06:0x: R-2386: 12-23: design rev 8 + six briefs (N/hit_materials_wiring): S4a, S5, S6, S9, S4b, S8 after the cut-outs K0 to K3; two readers next; R-2749: 12-23: unit solved: a leaf passes 0.36 of its colour in green (0.25 grey today); inside S6; one row 0 to 100 percent, start 38; R-2536: 12-23: ATN is asked: burning walls as lamps at ray hits (RTXPT's way, his word of 12-21) or the game's own fire light (RTX Remix's way) Owner: coord.
 - [x] 12-23 06:0x: R-854: 12-23: the fog's smoke map is NVIDIA's Particle Shadow Mapping alone; a lower step for surfaces may read the same map later Owner: coord.
 - [x] 12-23 06:0x: R-2749: 12-23: a leaf blocks the sun's own ray as in all six NVIDIA renderers; its light comes at the leaf itself (step S6) Owner: coord.
+- [x] 12-23 06:0x: R-854: 12-23: the fog's half is designed (N/fog_smoke_map): the add-on's four smoke maps are shared with the helper, +67 MB; after smoke_psm, before the new fog's step 2 Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
