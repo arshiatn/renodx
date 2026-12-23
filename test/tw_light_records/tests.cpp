@@ -218,7 +218,7 @@ int main(int argc, char** argv) {
   rt_bridge::bridge.height = 32;
   core::internal::host = {.render_size = [] { return std::array<UINT, 2>{64, 32}; }};
   const D3D11_BUFFER_DESC constants_desc = {.ByteWidth = 96, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-  const D3D11_BUFFER_DESC lights_desc = {.ByteWidth = ((rt_bridge::RT_ALL_LIGHTS * 2) + 1) * 16, .Usage = D3D11_USAGE_DEFAULT,
+  const D3D11_BUFFER_DESC lights_desc = {.ByteWidth = sizeof(core::internal::LightConstants), .Usage = D3D11_USAGE_DEFAULT,
                                          .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
   if (FAILED(device->CreateBuffer(&constants_desc, nullptr, runtime.objects.constants.GetAddressOf()))
       || FAILED(device->CreateBuffer(&lights_desc, nullptr, runtime.objects.light_constants.GetAddressOf()))) {

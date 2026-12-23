@@ -108,6 +108,7 @@ foreach ($mutant in $lightMutants) {
   $folder = Join-Path $mutants $mutant.Name
   New-Item -ItemType Directory -Force -Path $folder | Out-Null
   [IO.File]::WriteAllText((Join-Path $folder 'rt_local_lights.hlsli'), (Edit-Once $include $mutant.Anchor $mutant.Edit $mutant.Name), $utf8)
+  Copy-Item -Force -LiteralPath (Join-Path $twattila 'torch_falloff.hlsli') -Destination $folder  # included by it
   $source = Join-Path $folder 'pointlight00.hlsl'
   [IO.File]::WriteAllText($source, (Edit-Once $light '#include "../rt_local_lights.hlsli"' '#include "./rt_local_lights.hlsli"' $mutant.Name), $utf8)
   $shaders += @{ Name = "ref_pointlight00_$($mutant.Name)"; Source = $source; Target = 'ps_4_0' }
@@ -154,18 +155,18 @@ $coreMutants = @(
   @{ N = 23; Anchor = 'if (!draw.main_view) return false;'; Edit = '' },
   @{ N = 24; Anchor = 'if (state->composited_frame == draw.frame) return false;'; Edit = '' },
   @{ N = 25; Anchor = 'if (state->light_frame != draw.frame) {'; Edit = 'if (true) {' },
-  @{ N = 26; Anchor = 'if (!slm) return lights_back;'; Edit = '' },
+  @{ N = 26; Anchor = 'if (!slm && !draw.sun_end) return lights_back;'; Edit = '' },
   @{ N = 28; Anchor = '|| live_desc.ArraySize != 1 || live_desc.Width'; Edit = '|| live_desc.Width' },
   @{ N = 29; Anchor = ' && draw.stencil_copy_of == depth_resource.Get()'; Edit = '' },
   @{ N = 30; Anchor = 'copy_desc.Width == live_desc.Width && '; Edit = '' },
   @{ N = 31; Anchor = ' && copy_desc.Height == live_desc.Height'; Edit = '' },
   @{ N = 32; Anchor = ' || view_desc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D'; Edit = '' },
   @{ N = 34; Anchor = 'if (sent && *di_flags != 0u) {'; Edit = 'if (*di_flags != 0u) {' },
-  @{ N = 35; Anchor = 'if (!slm) return lights_back;'; Edit = 'if (!slm) return false;' },
+  @{ N = 35; Anchor = 'if (!slm && !draw.sun_end) return lights_back;'; Edit = 'if (!slm && !draw.sun_end) return false;' },
   @{ N = 36; Anchor = 'context->OMSetRenderTargets(0, nullptr, nullptr);'; Edit = '' },
   @{ N = 37; Anchor = '            from_live = false;'; Edit = '' },
   @{ N = 38; Anchor = 'if (state->composite_frame != draw.frame) return lights_back;'; Edit = 'if (state->composite_frame != draw.frame) return false;' },
-  @{ N = 39; Anchor = 'if (state.slm_frame == NO_FRAME || state.slm_frame + 1 != frame) return'; Edit = 'if (state.slm_frame == NO_FRAME) return' }
+  @{ N = 39; Anchor = '(state.slm_frame == NO_FRAME || state.slm_frame + 1 != frame)'; Edit = '(state.slm_frame == NO_FRAME)' }
 )
 # The state gate's: each line that puts a slot of the game's back, and each state of the composite's own, taken out.
 $stateMutants = @(
