@@ -405,6 +405,7 @@ std::atomic<int> reflex = 1;  // On: NVIDIA's QA checklist (Streamline Programmi
 std::atomic<uint32_t> frame_limit = 0;
 std::atomic<int> frame_method = 0;        // FRAME_METHODS' item
 std::atomic<int> hud_recomposition = 1;   // off, on
+std::atomic<int> hud_recomposition_xess = 0;  // XeSS's own, Attila's
 std::atomic<int> frame_preset = 0;        // the driver's, A, B, C
 std::atomic<int> frame_debug_view = 0;    // off, the HUD-less image, the UI layer
 // The addon's own jitter (JITTER_SETUP, JITTER_APPLY), or the game's (stops in slow motion and pauses).
@@ -3586,7 +3587,10 @@ inline void UpdateHelper(reshade::api::swapchain* swapchain, upscaling::BridgeUs
       .reflex_boost = reflex.load() == 2,
       .frame_limit = frame_limit.load(),
       .preset = static_cast<uint32_t>(std::clamp(frame_preset.load(), 0, 3)),
-      .hud_recomposition = hud_recomposition.load() != 0,
+      .hud_recomposition = (twattila::dlaa_bridge::FrameGenerationBackend() == twattila::dlaa_bridge::FG_BACKEND_XESS
+                                ? hud_recomposition_xess.load()
+                                : hud_recomposition.load())
+                           != 0,
       .debug_view = static_cast<uint32_t>(std::clamp(frame_debug_view.load(), 0, 2)),
       .sdr_output = sdr_output,
   });
@@ -3703,8 +3707,14 @@ inline void DrawAntiAliasing(bool advanced) {
             "Auto: DLSS on an RTX 40 or newer, XeSS on Intel, else FSR.\n"
             "Their files next to renodx-tw-dlaa64.exe.");
       constexpr std::array<const char*, 2> OFF_ON = {"Off", "On"};
-      combo("HUD recomposition", "FrameGenerationHudRecomposition", &hud_recomposition, OFF_ON,
-            "Lays the HUD over the generated frames instead of warping it with the scene (no HUD smears).");
+      if (twattila::dlaa_bridge::FrameGenerationBackend() == twattila::dlaa_bridge::FG_BACKEND_XESS) {
+        combo("HUD recomposition", "FrameGenerationHudRecompositionXess", &hud_recomposition_xess, OFF_ON,
+              "Off, as Intel recommends: XeSS moves the HUD with the picture, as smooth as the generated frames.\n"
+              "On: the HUD is laid over them unchanged: no smears, but markers move only with the rendered frames.");
+      } else {
+        combo("HUD recomposition", "FrameGenerationHudRecomposition", &hud_recomposition, OFF_ON,
+              "Lays the HUD over the generated frames instead of warping it with the scene (no HUD smears).");
+      }
       constexpr std::array<const char*, 4> FRAME_PRESETS = {"Driver's", "A", "B", "C"};
       combo("Frame generation preset", "FrameGenerationPreset", &frame_preset, FRAME_PRESETS,
             "NVIDIA's presets. A: HUD recomposition off. B: on. C (Lite): lighter, lower quality.\n"
@@ -4333,6 +4343,7 @@ inline void Install(std::span<const uint8_t> vertex_code, std::span<const uint8_
   load_choice("UpscalingDebugView", &upscaling_debug_view, 2);
   load_choice("FrameGenerationMethod", &frame_method, FRAME_METHODS.size());
   load_choice("FrameGenerationHudRecomposition", &hud_recomposition, 2);
+  load_choice("FrameGenerationHudRecompositionXess", &hud_recomposition_xess, 2);
   load_choice("FrameGenerationPreset", &frame_preset, 4);
   load_choice("FrameGenerationDebugView", &frame_debug_view, 3);
   // Tales' frame generation keys and limits.
