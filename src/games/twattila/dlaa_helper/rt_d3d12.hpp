@@ -6643,6 +6643,9 @@ class RtScene12 {
       ID3D12Resource* rrg_light = nullptr;  // the reflections' raw light: NRD's input where there is one, else a texture of its own
       if (rrg_library_ != nullptr) {
         const RrgPlaceKind place = (reflections ? RrgPlaceKind::REFLECT : RrgPlaceKind::BOUNCE);
+        if (reflections) {
+          rrg_squared_lobe_ = (requested & dlaa_bridge::RT_REFLECTIONS_SQUARED_LOBE) != 0;
+        }
         // The specular occlusion with the game's environment in the rays' light alone, as NRD's: without it no pixel is marked as
         // left out, and the occlusion would be lost (rt_rrg_constants.h).
         rrg_signals = (reflections ? (((requested & dlaa_bridge::RT_REFLECTIONS) != 0 ? RRG_SIGNAL_INDIRECT_SPECULAR : 0u)
@@ -9183,9 +9186,6 @@ class RtScene12 {
         RrgRequest request = RrgRequestOf(shared, version, list, static_cast<UINT>(slot_index), {guide_state, guide_state, guide_state, guide_state},
                                           D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         if (reflections) {
-          if ((requested & dlaa_bridge::RT_REFLECTIONS_SQUARED_LOBE) != 0) {
-            request.flags |= RRG_SQUARED_LOBE;
-          }
           if (rrg_light != nullptr) {
             request.inputs[5] = {.resource = rrg_light, .format = DXGI_FORMAT_R16G16B16A16_FLOAT};
             request.written[0] = {.resource = reflection_.Get(), .format = DXGI_FORMAT_R16G16B16A16_FLOAT};
@@ -12512,7 +12512,7 @@ class RtScene12 {
         .render_size = {shared.rt_width, shared.rt_height},
         .jitter_mode = rrg_jitter_mode_,
         .view_down_z = rrg_view_down_z_,
-        .flags = RRG_GUIDES | (moved != nullptr ? RRG_GAME_MOTION : 0u) | (lobe_guide ? RRG_LOBE_GUIDE : 0u),
+        .flags = RRG_GUIDES | (moved != nullptr ? RRG_GAME_MOTION : 0u) | (lobe_guide ? RRG_LOBE_GUIDE : 0u) | (rrg_squared_lobe_ ? RRG_SQUARED_LOBE : 0u),
         .positions = {.resource = positions_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE},
         .sun = {.resource = sun_.Get(), .format = DXGI_FORMAT_R32G32B32A32_FLOAT, .state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE},
     };
@@ -20483,6 +20483,7 @@ class RtScene12 {
   std::atomic<bool> rrg_trace_shows_ = false;
   bool rrg_trace_runs_ = false;               // the last trace's rays were AMD's form
   bool rrg_white_noise_ = false;              // t17 is null (SetRrgWhiteNoise)
+  bool rrg_squared_lobe_ = false;             // the last reflections request's: the trace's and the Light Bounce's have no word for it
   ComPtr<ID3D12Resource> rrg_reflect_light_;  // the reflections' rays' light while NRD's input is not there (NRD_REFLECT_SIGNAL)
   ComPtr<ID3D12PipelineState> trace_ao_hit_white_pipeline_;  // rt_trace_ao_hit_white
   ComPtr<ID3D12PipelineState> bounce_far_pipeline_;          // rt_bounce_far

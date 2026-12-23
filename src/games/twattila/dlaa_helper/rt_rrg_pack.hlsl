@@ -135,11 +135,15 @@ void main(uint3 id : SV_DispatchThreadID) {
   precise float3 normal = (dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position);
 #endif
   if (!(dot(normal, normal) > 0.5f) || !all(isfinite(normal))) normal = float3(0.f, 1.f, 0.f);
-  float roughness = guides ? ReflectRoughnessOf(HeldShare(guide_roughness[pixel].xxx).x, (rrg.flags & RRG_LOBE_GUIDE) != 0u, squared_lobe) : 1.f;
 #if defined(RRG_REFLECT) || defined(RRG_TORCHES)
+  float roughness = guides ? ReflectRoughnessOf(HeldShare(guide_roughness[pixel].xxx).x, (rrg.flags & RRG_LOBE_GUIDE) != 0u, squared_lobe) : 1.f;
   // The lobe the light was drawn or shaded with, not the G-buffer's (rt_nrd_front.hlsl), as the sample hands the roughness
   // its own reflection rays took; its alpha is the square, as here (S Sampling.hlsli SampleSpecularReflectionVector).
   roughness = sqrt(ReflectAlphaOf(roughness, squared_lobe));
+#else
+  // The lobe's too, as AMD reads it ("Linear Roughness", ffx_denoiser.h normals) and as the specular albedo beside it was made with.
+  const float held = guides ? HeldShare(guide_roughness[pixel].xxx).x : 1.f;
+  const float roughness = !guides ? 1.f : (((rrg.flags & RRG_LOBE_GUIDE) != 0u) ? max(held, sqrt(LEAST_REFLECT_ALPHA)) : sqrt(ReflectAlphaOf(held, squared_lobe)));
 #endif
 #if defined(RRG_REFLECT)
   // With the game's environment a pixel holds its rays' light or, too rough for them, the occlusion alone (rt_path.hlsli

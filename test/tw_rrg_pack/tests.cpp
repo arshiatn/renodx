@@ -375,7 +375,8 @@ void TestNormals(Suite& suite) {
         if (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2] < 0.6f) normal = {normal[0] * 100.f, normal[1] * 100.f, normal[2] * 100.f, 0.f};
       }
     }
-    const RrgConstants constants = FlatConstants(inputs, BOUNCE);
+    RrgConstants constants = FlatConstants(inputs, BOUNCE);
+    constants.flags |= RRG_LOBE_GUIDE;  // the guide holds linear roughness, as AMD's sample's
     const Packed ours = suite.Pack(suite.pack[BOUNCE], BOUNCE, inputs, constants);
     const Packed amds = suite.Pack(suite.amd_light, BOUNCE, inputs, constants);
     size_t different = 0;
@@ -420,14 +421,17 @@ void TestGuides(Suite& suite) {
       for (size_t index = 0; index < inputs.Pixels(); ++index) {
         const double guide = inputs.roughness[index][0];
         double roughness = guide;
-        if (lobe_guide && !squared && guide >= 0.08) roughness = std::max(1.0 - 0.08 / guide, 0.05);
-        if (place == REFLECT || place == TORCHES) {
+        if (lobe_guide && (place == TRACE || place == BOUNCE)) {
+          roughness = std::max(guide, 0.08);
+        } else {
+          if (lobe_guide && !squared && guide >= 0.08) roughness = std::max(1.0 - 0.08 / guide, 0.05);
           roughness = squared ? std::max(roughness, 0.08) : (0.08 / std::max(1.0 - roughness, 0.25));
         }
         worst = std::max(worst, std::abs(static_cast<double>((ours.normals[index] >> 20) & 1023u) - roughness * 1023.0));
       }
       Row(worst <= 0.6, "roughness", "%s, %s, %s lobe: at most %.3f codes off", PLACES[place], lobe_guide ? "lobe guide" : "G-buffer guide", squared ? "squared" : "default", worst);
-      if (kind != 0 || place == TORCHES) continue;  // the sample has no second light in the occlusion's format
+      // The lobe guide holds linear roughness, as the sample's. The sample has no second light in the occlusion's format.
+      if (kind != 1 || place == TORCHES) continue;
       const Packed amds = suite.Pack((place == TRACE) ? suite.amd_sun : suite.amd_light, place, inputs, constants);
       size_t specular = 0;
       size_t diffuse = 0;
@@ -435,7 +439,7 @@ void TestGuides(Suite& suite) {
       for (size_t index = 0; index < inputs.Pixels(); ++index) {
         specular += (ours.specular[index] != amds.specular[index]) ? 1 : 0;
         diffuse += (ours.diffuse[index] != amds.diffuse[index]) ? 1 : 0;
-        rough += (ours.normals[index] != amds.normals[index]) ? 1 : 0;
+        rough += (inputs.roughness[index][0] >= 0.081f && ours.normals[index] != amds.normals[index]) ? 1 : 0;  // the lobes' least: 0.08
       }
       Row(specular == 0, "specular albedo", "%s: %zu texels differ from the sample's", PLACES[place], specular);
       Row(diffuse == 0, "diffuse albedo", "%s: %zu texels differ from the sample's", PLACES[place], diffuse);
@@ -1590,6 +1594,8 @@ const std::vector<Mutant> MUTANTS = {
     {"roughness", "guides", "rt_rrg_pack.hlsl", {BOUNCE}, "0.5f, roughness, material)", "0.5f, roughness * roughness, material)"},
     {"roughness", "guides", "rt_rrg_pack.hlsl", {REFLECT}, "roughness = sqrt(ReflectAlphaOf(roughness, squared_lobe));", ""},
     {"roughness", "guides", "rt_rrg_pack.hlsl", {REFLECT}, "roughness = sqrt(ReflectAlphaOf(roughness, squared_lobe));", "roughness = ReflectAlphaOf(roughness, squared_lobe);"},
+    {"roughness", "guides", "rt_rrg_pack.hlsl", {BOUNCE}, "max(held, sqrt(LEAST_REFLECT_ALPHA))", "held"},
+    {"roughness", "guides", "rt_rrg_pack.hlsl", {TRACE}, "sqrt(ReflectAlphaOf(held, squared_lobe))", "held"},
     {"specular albedo", "guides", "rt_rrg_pack.hlsl", {REFLECT}, "sqrt(HeldShare(guide_specular_albedo[pixel].rgb))", "HeldShare(guide_specular_albedo[pixel].rgb)"},
     {"diffuse albedo", "guides", "rt_rrg_pack.hlsl", {BOUNCE}, "sqrt(HeldShare(guide_diffuse_albedo[pixel].rgb))", "HeldShare(guide_diffuse_albedo[pixel].rgb)"},
     {"specular albedo", "guides", "rt_rrg_pack.hlsl", {REFLECT}, "guide_specular_albedo[pixel]", "guide_diffuse_albedo[pixel]"},
