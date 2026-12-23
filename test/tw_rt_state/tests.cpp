@@ -34,7 +34,10 @@
 //    set of those; h. a dynamic index buffer: no draw for corners; i. nothing left out: 200 frames as before (a digest);
 //    j. sprite soldiers aren't the units' share; k. asked, in and missing exactly as planted, each share, list and buffer full in
 //    turn; l. placed plants' swaying copies the same; m. the frames to a mesh's first small draw, the report, the profile's columns;
-//    n. counting off and on again: no old frame in the profile's first row; o. the report's mean over the counted frames alone.
+//    n. counting off and on again: no old frame in the profile's first row; o. the report's mean over the counted frames alone;
+//    r. a ground tile drawn in several passes is in once, each of its places kept (R-2910); s. what cards take of the cut-outs' room
+//    is taken off the grass's and leaves' share a frame later; t. a card turned to the sun gives the game its texture back; u. with a
+//    world part the soldiers' share is three quarters of what lies before it.
 //    CONTROLS (run.ps1): a wrong rt_core.hpp for each.
 // 12. Capture's own copy of a moved UV's registers (R-2774): two draws, two buffers bound at an offset, each entry its own places.
 //    CONTROLS (run.ps1): the register's index, the entry's stride, the second buffer left out, the entry added before its copies.
@@ -1140,6 +1143,116 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     expect('p', same_sets == 1 && mask_sets == 2 && cut_sets == 2 && same_still == 1 && cut_still == 2,
            std::format("one index range drawn twice: {} set with one mask (1), {} with two (2), {} with two cut-offs (2); still: {} mesh with one cut-off (1), {} with two (2)",
                        same_sets, mask_sets, cut_sets, same_still, cut_still));
+  }
+
+  // r, s, t, u: scene shaders of their own.
+  {
+    enum : size_t { TILES, GROUND, CARDS, SOLDIER, OWN_SHADERS };
+    std::array<core::SceneShader, OWN_SHADERS> own = {shaders[TERRAIN_AT], shaders[TERRAIN_AT], shaders[SPRITES_AT], shaders[SOLDIERS_AT]};
+    own[TILES].drawn_in_passes = true;
+    own[GROUND].hash = 0x5EED002A;
+    own[CARDS].foliage = true;
+    {
+      const std::unique_lock lock(runtime.mutex);
+      ++bridge_api::bridge.rt_atlas_generation;
+      scene_shaders = own;
+      runtime.objects = {};
+      PrepareDevice(device);
+      runtime.objects.context = immediate;
+    }
+    const Mesh tile = make_mesh(120, 71);
+    const uint32_t triangles = static_cast<uint32_t>(tile.indices.size() / 3);
+    const auto instance_rows = buffer(std::array<float, 256>{}.data(), 1024, D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_DEFAULT);
+    std::array<ComPtr<ID3D11RenderTargetView>, 3> pass_targets;
+    for (auto& target : pass_targets) device->CreateRenderTargetView(colour.Get(), nullptr, &target);
+    // A pass's draws of the tile: its own target, its instances in other bytes of the buffer for every draw.
+    UINT rows_at = 0;
+    const auto pass = [&](size_t target, size_t shader, const std::vector<UINT>& draws) {
+      immediate->OMSetRenderTargets(1, pass_targets[target].GetAddressOf(), depth_view.Get());
+      for (const UINT instances : draws) {
+        rows_at += 16;
+        immediate->IASetVertexBuffers(1, 1, instance_rows.GetAddressOf(), &STRIDE, &rows_at);
+        draw(shader, tile, instances);
+      }
+    };
+    struct Frame {
+      const char* name;
+      std::vector<std::pair<size_t, std::vector<UINT>>> passes;
+      uint32_t instances = 0;  // in the scene
+      size_t shader = TILES;
+      bool full_first = false;  // no room in the first pass
+    };
+    const std::vector<Frame> frames = {
+        {"depth, then material", {{0, {2}}, {1, {2}}}, 2},
+        {"the campaign map's three passes", {{0, {2}}, {1, {2}}, {2, {2}}}, 2},
+        {"two places, each in both passes", {{0, {2, 2}}, {1, {2, 2}}}, 4},
+        {"a place more in the second pass", {{0, {2}}, {1, {2, 2}}}, 4},
+        {"another number of instances", {{0, {2}}, {1, {3}}}, 5},
+        {"the second pass alone", {{1, {2}}}, 2},
+        {"no room in the first pass", {{0, {2}}, {1, {2}}, {2, {2}}}, 2, TILES, true},
+        {"CONTROL a shader not said to come in passes", {{0, {2}}, {1, {2}}}, 4, GROUND},
+    };
+    bool good = true;
+    std::string wrong;
+    for (const Frame& frame : frames) {
+      fresh();
+      for (int repeat = 0; repeat < 6; ++repeat) {  // in its small form too, once the set is made
+        for (size_t index = 0; index < frame.passes.size(); ++index) {
+          if (frame.full_first) {
+            runtime.dynamic_triangles = (index == 0) ? bridge_api::RT_DYNAMIC_TRIANGLES : 0u;
+          }
+          pass(frame.passes[index].first, frame.shader, frame.passes[index].second);
+        }
+        if (runtime.dynamic_triangles != frame.instances * triangles) {
+          good = false;
+          wrong += std::format("; {}, frame {}: {} triangles, not {}", frame.name, repeat, runtime.dynamic_triangles, frame.instances * triangles);
+        }
+        present();
+      }
+    }
+    expect('r', good, std::format("a tile of {} triangles in one, two and three passes, {} cases of 6 frames{}", triangles, frames.size(), wrong));
+    immediate->OMSetRenderTargets(1, targets.data(), depth_view.Get());
+
+    fresh();
+    present();
+    const uint32_t whole = runtime.alpha_corners;
+    constexpr UINT QUADS = 500;
+    const Mesh card = make_mesh(1, 72);
+    draw(CARDS, card, QUADS);
+    const bool drawn = runtime.dynamic_triangles == QUADS * 2;
+    present();
+    const uint32_t after = runtime.alpha_corners;
+    present();
+    const uint32_t back = runtime.alpha_corners;
+    runtime.capture_corners = UINT32_MAX;
+    present();
+    const uint32_t least = runtime.alpha_corners;
+    expect('s', drawn && whole == bridge_api::DynamicUvs() && after == whole - (QUADS * 6) && back == whole && least == whole - (whole / 2),
+           std::format("room for {} cut-out corners; the frame after {} cards {} less, the one after that {} less; never under half: {}", whole, QUADS, whole - after,
+                       whole - back, least));
+
+    const auto game_texture = MakeTexture(device, DXGI_FORMAT_R8G8B8A8_UNORM, 0.25f);
+    fresh();
+    immediate->VSSetShaderResources(own[CARDS].sun_slot, 1, game_texture.srv.GetAddressOf());
+    draw(CARDS, card, QUADS);
+    ComPtr<ID3D11ShaderResourceView> left;
+    immediate->VSGetShaderResources(own[CARDS].sun_slot, 1, &left);
+    expect('t', !runtime.captures.empty() && left == game_texture.srv, std::format("the game's vertex texture after a card turned to the sun: {}", left == game_texture.srv ? "its own" : (left ? "ours" : "none")));
+    ID3D11ShaderResourceView* no_view = nullptr;
+    immediate->VSSetShaderResources(own[CARDS].sun_slot, 1, &no_view);
+
+    std::array<size_t, 2> soldiers_in = {};
+    for (const bool world_part : {false, true}) {
+      fresh();
+      world_captures = world_part;
+      runtime.unit_vertices = WORLD_BASE / 4 * 3;
+      draw(SOLDIER, soldiers[0], 1);
+      soldiers_in[world_part ? 1 : 0] = runtime.captures.size();
+      world_captures = false;
+    }
+    expect('u', soldiers_in[0] == 1 && soldiers_in[1] == 0,
+           std::format("soldiers at three quarters of the texels before the world part: {} more in with no world part, {} with one", soldiers_in[0], soldiers_in[1]));
+    scene_shaders = shaders;
   }
 #endif
 
