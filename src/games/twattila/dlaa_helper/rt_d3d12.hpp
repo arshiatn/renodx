@@ -4458,7 +4458,9 @@ class RtScene12 {
         }
       }
       if (template_builds != 0 && why->empty()) build_templates();
-      if (TestTemplateHint() == TemplateHint::CHECK && why->empty() && list != nullptr) {
+      // Not where the recorded state holds no template yet: Record checks those of the sets that come with a request.
+      if (TestTemplateHint() == TemplateHint::CHECK && why->empty() && list != nullptr
+          && std::ranges::any_of(sets_, [](const auto& entry) { return entry.second.template_first != UINT32_MAX; })) {
         constexpr uint64_t POOL_BYTES = uint64_t{SET_POOL_BYTES} + 16;
         const ComPtr<ID3D12Resource> readback = Buffer(POOL_BYTES, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
         uint8_t* pool = nullptr;
