@@ -1843,6 +1843,7 @@
 - [x] 12-23 17:3x: R-854: smoke_cures_1223b 382437db6: cures done and tested, one reader runs, timing in the quiet window Owner: coord.
 - [x] 12-23 17:3x: R-2422: reviewed: code and pictures right (19 of 25 packed, the last 6 are being made); sun rows again on the tip once Light Through Leaves lands, torch rows once the real torch light lands; R-2515: reviewed: the reflection rows must keep the water (94 % of the sea view); index corrected Owner: coord.
 - [x] 12-23 17:3x: R-854: reviewed: yes, ready to merge with one small guard; water, ropes, nets and sails read the smoke map at the merge with late_light Owner: coord.
+- [x] 12-23 17:3x: R-2520: briefs whole (N\last_scene_rev4): step 1 is being coded, the memory rule uses RTX Remix's numbers Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
