@@ -11391,6 +11391,16 @@ class RtScene12 {
       for (size_t axis = 0; eye_[3] != 0.f && axis < 3; ++axis) place.place[axis] = static_cast<float>(double{place.place[axis]} - double{eye_[axis]});
       lights[light] = PackTorch(place, {sent[light].colour[0], sent[light].colour[1], sent[light].colour[2]}, sent[light].kind);
     }
+#if defined(RENODX_RECORDER)
+    // RENODX_TW_TEST_NEEAT_FAULT, planted (tests): votes: last frame's are never read; maps: each vote goes to the torch after its
+    // own. Neither moves the mean, both make the picture noisier.
+    static const std::array<char, 8> fault = [] {
+      std::array<char, 8> value = {};
+      GetEnvironmentVariableA("RENODX_TW_TEST_NEEAT_FAULT", value.data(), static_cast<DWORD>(value.size()));
+      return value;
+    }();
+    if (std::string_view(fault.data()) == "votes") neeat_.state.Forget();
+#endif
     // Its first trace after a gap has no last list (NeeatState::StartsOver).
     auto* to_previous = reinterpret_cast<uint32_t*>(slot->neeat_data + Neeat12::TO_PREVIOUS_OFFSET);
     if (neeat_.state.StartsOver(frame, shared.rt_width, shared.rt_height)) {
@@ -11398,6 +11408,12 @@ class RtScene12 {
     } else {
       std::ranges::copy(listed_maps_.current_to_previous, to_previous);
       std::ranges::copy(listed_maps_.previous_to_current, reinterpret_cast<uint32_t*>(slot->neeat_data + Neeat12::TO_CURRENT_OFFSET));
+#if defined(RENODX_RECORDER)
+      if (std::string_view(fault.data()) == "maps") {
+        std::ranges::rotate_copy(listed_maps_.previous_to_current, listed_maps_.previous_to_current.begin() + (listed_maps_.previous_to_current.empty() ? 0 : 1),
+                                 reinterpret_cast<uint32_t*>(slot->neeat_data + Neeat12::TO_CURRENT_OFFSET));
+      }
+#endif
     }
     const std::array<float, 16> rows = EyeRows(shared.rt_view_projection);
     NeeatView view = {.trace = frame,
