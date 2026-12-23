@@ -68,6 +68,16 @@ constexpr std::string_view HISTORY_RESTARTED = "the upscaler's history starts ag
 constexpr std::string_view RAYS_RELEASED = "[TW ray tracing] Off for 10 s: its memory released";
 constexpr std::string_view RECONSTRUCTION_RELEASED = "NVIDIA's runtime shut down";
 
+// How long the request that started ray tracing's making stood in it, by the helper's own clock (-1: no such request): a busy PC's
+// slow set or DLSS start is not in it.
+long HeldByRays() {
+  const std::string log = HelperLog();
+  constexpr std::string_view AFTER = "ray tracing still being made on its own thread after ";
+  const size_t opened = log.find("Opened side by side (a new set)");
+  const size_t at = (opened == std::string::npos ? std::string::npos : log.find(AFTER, opened));
+  return (at == std::string::npos) ? -1 : std::strtol(log.c_str() + at + AFTER.size(), nullptr, 10);
+}
+
 unsigned RaysMade() {
   return Lines(RAYS_MADE) + Lines(RAYS_MADE_WAITED);
 }
@@ -413,7 +423,8 @@ int RunCase(std::string_view name) {
     menus.EvaluateSoon(false, "the battle");
     menus.Trace();
     Check(menus.PresentUntil([] { return Lines("Ray tracing opened in") == 1; }), "a trace makes it");
-    Check(menus.longest_request <= 500.0, "no request held up by the rays it asks for");
+    std::printf("RESULT low_memory: the request that asked for the rays held %ld ms by them\n", HeldByRays());
+    Check(HeldByRays() >= 0 && HeldByRays() <= 500, "no request held up by the rays it asks for");
     return end();
   }
   if (name == "generation" || name == "generation_loss") {
@@ -453,7 +464,6 @@ int RunCase(std::string_view name) {
     for (unsigned frame = 0; frame < 20; ++frame) menus.Evaluate(false);
     menus.features = WARM_DLSS | WARM_RAY_TRACING;
     menus.rays = true;
-    menus.longest_request = 0.0;
     unsigned skipped = 0;
     unsigned ran = 0;
     (menus.Evaluate(false) ? ran : skipped) += 1;
@@ -466,7 +476,8 @@ int RunCase(std::string_view name) {
     std::printf("  frames with DLSS %u, without %u; 'Ray tracing opened in' lines %u, made on their own thread after the request %u, warmed %u\n", ran, skipped,
                 Lines("Ray tracing opened in"), Lines("made on their own thread in"), Lines("Warmed ahead (the settings): Ray Reconstruction not asked, ray tracing"));
     Check(Lines("Ray tracing opened in") == 1, "ray tracing's set opened once it was made");
-    Check(menus.longest_request <= 500.0 && skipped == 0, "no request held up by the rays it asks for");
+    std::printf("RESULT making_taken: the request that asked for the rays held %ld ms by them\n", HeldByRays());
+    Check(HeldByRays() >= 0 && HeldByRays() <= 500 && skipped == 0, "no request held up by the rays it asks for");
     return end();
   }
   if (name == "all_in_battle") {
@@ -486,6 +497,7 @@ int RunCase(std::string_view name) {
       menus.Trace();
     }
     std::printf("RESULT all_in_battle: the longest request %.1f ms\n", menus.longest_request);
+    menus.EvaluateSoon(true, "the set's first request answered");  // the rays' line comes before frame generation's opening in it
     for (unsigned frame = 0; frame < 60; ++frame) Check(menus.Evaluate(true), "Ray Reconstruction answers with the rays");
     Check(Lines(RAYS_OPENED) == 1 && RaysMade() == 1 && Lines(RECONSTRUCTION_MADE) == 1 && Lines("Frame generation (DLSS) opened in") == 1,
           "each made and opened once");
