@@ -26,7 +26,7 @@
 // Moving the Light in Texel-Sized Increments):
 // - The splits end at far / 4^k and the first starts at the camera. The far end is one number for the whole battle (in
 //   Donut the caller's): the sum of the game's own widths for its Shadows level, where the game stretches it to what the
-//   picture shows.
+//   picture shows. It is counted from the eye, Donut's from the near plane a metre ahead (CascadedShadowMap.cpp:164-168).
 // - A map's box is a square round the sphere through its split's eight corners. Its size comes from the projection and
 //   the split alone, so it changes only with them. Never from an inverse matrix: the rounding there changes the size a
 //   little every frame, and the edges crawl again.
@@ -37,12 +37,17 @@
 //   place), so a map starts where the game starts to blend into it: NVIDIA's Falcor 4.4 widens its splits by the blend
 //   zone for the same reason (CSM.cpp:552-555). The zone's size stays the game's number.
 // - Along the sun the box keeps the game's reach towards the sun: Donut's lightSpaceZUp, the caller's number (NVIDIA,
-//   "Cascaded Shadow Maps", 2007, Shadow-map generation: the near side goes far enough to hold the occluders).
+//   "Cascaded Shadow Maps", 2007, Shadow-map generation: the near side goes far enough to hold the occluders). NVIDIA's
+//   demo takes half its scene (KickstartRT_Sample_Main.cpp:4178-4179); here the game's fixed bias is a share of the depth
+//   range, so a reach of 1200 m would make 18 cm of it near the camera, where 150 m makes 2.7.
 //
 // Two entry hooks: the splits' ends, and the light's camera of one map. The game culls its casters with that camera,
 // draws them with it and hands it to every shader that reads the map, so all three move together. Its own function still
 // makes the camera, from our box, and the rows that must be exact to the bit are written after it. The campaign map (its
-// smoke's maps too) and a camera without a plain perspective keep the game's form.
+// smoke's maps too) and a camera without a plain perspective keep the game's form: the campaign's camera stands farther
+// from the ground than its shadow range reaches, so a range from the eye would leave the ground without shadows. NVIDIA's
+// form for that is Donut's SetupForCubemapView (CascadedShadowMap.cpp:228-281), all maps round one given place, not built.
+// The interface's 3D portraits have a light camera of their own class and never come here.
 namespace twattila::attila64_plugin::steady_shadows {
 
 inline constexpr size_t MAP_LIMIT = 4;
@@ -179,6 +184,7 @@ inline constexpr std::array<battle_step::CodeRange, 16> CODE_RANGES = {{
 }
 
 struct State {
+  bool game_widths = false;                 // the test arm INI_STEADY_SHADOW_SPLITS, written at init
   std::atomic<bool> start_pending = false;  // the code check held at init and no game start has taken it yet
   bool on = false;                          // from the game's start on, written there on its main thread
 };
@@ -194,7 +200,8 @@ static State state;
          && battle_step::At<uint32_t>(view, VIEW_LEVEL) < LEVEL_COUNT && count >= 2 && count <= MAP_LIMIT;
 }
 
-// The first map's start and each map's end (CascadedShadowMap.cpp:181-222), as the view keeps them: count + 1 numbers.
+// The first map's start and each map's end (CascadedShadowMap.cpp:181-222; in the test arm the game's widths one behind
+// the other), as the view keeps them: count + 1 numbers.
 [[nodiscard]] static std::array<float, MAP_LIMIT + 1> SteadySplits(uint8_t* view) noexcept {
   const uint32_t count = std::min(battle_step::At<uint32_t>(view, VIEW_COUNT), uint32_t{MAP_LIMIT});
   const auto* const widths =
@@ -204,7 +211,7 @@ static State state;
   std::array<float, MAP_LIMIT + 1> ends = {};
   for (uint32_t map = count; map > 0; --map) {
     ends[map] = static_cast<float>(end);
-    end /= SPLIT_EXPONENT;
+    end = (state.game_widths ? end - widths[map - 1] : end / SPLIT_EXPONENT);
   }
   return ends;
 }

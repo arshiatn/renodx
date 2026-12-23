@@ -49,13 +49,17 @@ The 64-bit version requires ReShade 6.9.0 or newer with add-on support (older Re
   what throws it instead of over whole valleys. Battles look as before. (Not run in game.)
 - Fixed: on the campaign map screen-space reflections stretch less behind trees and coasts. (Not run in game.)
 
-## Dev, steady shadows (2026-12-22; 64-bit; built only, not stamped, not installed, not run in game)
+## Dev, steady shadows (2026-12-23; 64-bit; built only, not stamped, not installed, not run in game)
 
 - New, on: **Steady Shadow Maps**: shadow edges no longer crawl while the camera moves (the form of NVIDIA's Donut). For
-  battles without ray-traced shadows. Distant shadows get softer; a bigger Shadow Map Size makes up for it.
-- Changed: **Shadow Map Size** has a new default, **Automatic**: 4096 with Steady Shadow Maps (at every Shadows level),
-  else the game's 2048. A saved 4096 or 8192 stays; a saved 2048 was the old default and becomes Automatic: pick
-  2048 (Game's) again to keep it.
+  battles without ray-traced shadows; the campaign map keeps the game's maps. Shadows are tighter up to about 50 m and
+  from 130 to 195 m; they are softer and start up to twice as far from their objects from 50 to 95 m, up to 2.7 times from
+  195 to 330 m. Shadow Map Size 8192 makes up for nearly all of it. The last shadows end at 780 m (820 m before).
+- Changed: **Shadow Map Size** has a new default, **Automatic**: 4096 with Steady Shadow Maps, else the game's 2048. A
+  saved 4096 or 8192 stays; a saved 2048 was the old default and becomes Automatic: pick 2048 (Game's) again to keep it.
+- Changed: 4096 and 8192 are the maps' size at every Shadows level now; Medium got half of it before (4096: 64 MB instead
+  of 16, 8192: 256 MB instead of 64).
+- ReShade.ini, for tests: [Attila64Plugin.Values] SteadyShadowSplits=1 takes the game's distances for the maps' ends.
 
 ## Dev, plants on cards with less memory (2026-12-22; 64-bit helper; built only, not installed, not run in game)
 

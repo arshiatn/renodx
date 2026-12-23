@@ -56,12 +56,16 @@ Vector ToVector(const std::array<float, N>& values) {
   return {values[0], values[1], values[2]};
 }
 
+bool game_widths = false;  // the test arm: the widths' running sums in place of NVIDIA's splits
+constexpr std::array<std::array<float, 5>, LEVELS> WIDTH_ENDS = {{{0.f, 60.f, 240.f}, {0.f, 30.f, 120.f, 330.f}, {0.f, 30.f, 120.f, 330.f, 780.f}}};
+
 // What decides map `map` of a level for a camera, from the form's own splits.
 Split MakeSplit(const Vector& eye, const Vector& forward, const std::array<double, 2>& slopes, const Vector& sun, size_t level,
                 uint32_t map, double tile_scale = 1.) {
   std::array<float, 5> ends = {};
   double end = LEVEL_FAR[level];
   for (uint32_t index = LEVEL_MAPS[level]; index > 0; --index, end /= 4.) ends[index] = static_cast<float>(end);
+  if (game_widths) ends = WIDTH_ENDS[level];
   return {.eye = eye,
           .forward = forward,
           .slopes = slopes,
@@ -258,11 +262,15 @@ constexpr uintptr_t STRETCH_SWITCH = 0x525591a;
 constexpr uintptr_t BLEND_VALUE = 0x5255dfc;
 constexpr uintptr_t REACH_VALUE = 0x5255cc8 + 0x64;
 constexpr float REACH = 150.f;
+constexpr float SUN_HEIGHT = 23.4f;
 constexpr size_t VIEW_BYTES = 0x1b00;
 constexpr size_t SCENE_BYTES = 0x2400;
 constexpr size_t CAMERA_BYTES = 0x160;
 constexpr size_t VIEW_RANGE = 0xcc0;
 constexpr size_t VIEW_PLANES = 0x154;
+constexpr size_t VIEW_TILE_PLACES = 0x114;  // four whole numbers a map: left, top, right, bottom in the texture
+constexpr size_t VIEW_TEXTURE = 0x1ab8;     // the texture's width and height
+constexpr uintptr_t READER_FUNCTION = 0x30eb450;
 
 using FrameFn = void(ATTILA64_GAME_CALL*)(uint8_t* view) noexcept;
 using CameraMakerFn = void(ATTILA64_GAME_CALL*)(void* camera, const float* place, const float* target, const float* up, float angle,
@@ -313,6 +321,7 @@ View MakeView(size_t level, float size_scale, uint32_t kind = 0) {
   At<uint32_t>(at, steady_shadows::VIEW_COUNT) = LEVEL_MAPS[level];
   for (size_t axis = 0; axis < 2; ++axis) {
     At<float>(at, steady_shadows::VIEW_TILE + (4 * axis)) = LEVEL_TILES[level][axis] * size_scale;
+    At<float>(at, VIEW_TEXTURE + (4 * axis)) = ((level == 0) ? 1024.f : 2048.f) * size_scale;
   }
   for (size_t map = 0; map < 4; ++map) {
     At<uintptr_t>(at, steady_shadows::VIEW_LIGHTS + (steady_shadows::LIGHT_BYTES * map)) = LIGHT_CAMERA_TABLE;
@@ -338,9 +347,9 @@ void MakeGame() {
   At<void*>(scene.data(), 0x498) = weather.data();
   static void* engine_object = engine_table.data();
   At<void*>(reinterpret_cast<void*>(ENGINE_POINTER), 0) = &engine_object;
-  // The sun's two angles in degrees.
+  // The sun's two angles in degrees; the second is its height, as in the recorded day.
   At<float>(scene.data(), 0x22f8) = 24.f;
-  At<float>(scene.data(), 0x22fc) = -68.f;
+  At<float>(scene.data(), 0x22fc) = SUN_HEIGHT;
   // What the game's start writes: its splits follow the picture's depth, its blend zone, its reach towards the sun.
   At<uint8_t>(reinterpret_cast<void*>(STRETCH_SWITCH), 0) = 1;
   At<float>(reinterpret_cast<void*>(BLEND_VALUE), 0) = BLEND;
@@ -525,6 +534,7 @@ void TestCover() {
   bool covered = true;
   bool casters = true;
   bool planes = true;
+  bool closed = true;
   for (const RecordedCamera& recorded : RECORDED_CAMERAS) {
     for (size_t level = 0; level < LEVELS; ++level) {
       View view = MakeView(level, 1.f);
@@ -542,6 +552,30 @@ void TestCover() {
         const double start = At<float>(at, steady_shadows::VIEW_ENDS + (4 * map));
         const double end = At<float>(at, steady_shadows::VIEW_ENDS + (4 * (map + 1)));
         const double read_from = (map == 0) ? 0.1 : start - (BLEND * (start - before));
+        // One radius outside the box, on each of its six sides: outside of a plane.
+        uint8_t* const light = at + steady_shadows::VIEW_LIGHTS + (steady_shadows::LIGHT_BYTES * map);
+        const auto light_row = [&](size_t matrix, size_t row) {
+          const float* const values = &At<float>(light, matrix + (16 * row));
+          return std::array<double, 4>{values[0], values[1], values[2], values[3]};
+        };
+        const double radius = 1. / light_row(steady_shadows::LIGHT_PROJECTION, 0)[0];
+        const double depth = 1. / light_row(steady_shadows::LIGHT_PROJECTION, 2)[2];
+        const double depth_start = -light_row(steady_shadows::LIGHT_PROJECTION, 2)[3] * depth;
+        for (size_t side = 0; side < 6; ++side) {
+          std::array<double, 3> in_light = {0., 0., depth_start + (.5 * depth)};
+          in_light[side / 2] += (((side & 1) != 0) ? 1. : -1.) * ((side < 4) ? 2. * radius : (.5 * depth) + radius);
+          Vector place = {};
+          for (size_t row = 0; row < 3; ++row) {
+            const std::array<double, 4> direction = light_row(steady_shadows::LIGHT_VIEW, row);
+            for (size_t axis = 0; axis < 3; ++axis) place[axis] += direction[axis] * (in_light[row] - direction[3]);
+          }
+          bool outside = false;
+          for (size_t plane = 0; plane < 6; ++plane) {
+            const float* const normal = &At<float>(at, VIEW_PLANES + (0x60 * map) + (16 * plane));
+            outside = outside || (normal[0] * place[0]) + (normal[1] * place[1]) + (normal[2] * place[2]) + normal[3] < 0.;
+          }
+          closed = closed && outside;
+        }
         const double fade = ((map + 1 == LEVEL_MAPS[level]) ? .2 : BLEND) * (end - start);  // the last map fades out over 0.2
         for (int index = 0; index < 2000; ++index) {
           // Half of them on the picture's border, where a sphere's box is nearest.
@@ -565,7 +599,7 @@ void TestCover() {
           // The six planes of the map: a place in the box is on the inner side of each.
           for (size_t plane = 0; plane < 6; ++plane) {
             const float* const normal = &At<float>(at, VIEW_PLANES + (0x60 * map) + (16 * plane));
-            planes = planes && ((normal[0] * place[0]) + (normal[1] * place[1]) + (normal[2] * place[2]) + normal[3]) >= -.01 * end;
+            planes = planes && ((normal[0] * place[0]) + (normal[1] * place[1]) + (normal[2] * place[2]) + normal[3]) >= -1e-3 * end;
           }
         }
       }
@@ -575,6 +609,49 @@ void TestCover() {
   Expect(covered, "T3: every place a map is read at lies in it, the filter's 2 texels to spare where it counts for a tenth or more");
   Expect(casters, "T4: what stands up to the game's reach before a visible place towards the sun is in its map");
   Expect(planes, "the game's six culling planes of each map hold every place of it");
+  Expect(closed, "and a place one radius outside a map's box is outside of one of them");
+}
+
+// The game's own function that makes the matrices its shaders read, against ReadMap: across from the tile's left, up from
+// its lower edge, and half a texel on.
+void TestReader() {
+  double worst = 0.;
+  for (size_t level = 0; level < LEVELS; ++level) {
+    const RecordedCamera& recorded = RECORDED_CAMERAS[level];
+    View view = MakeView(level, 2.f);
+    uint8_t* const at = view.bytes.data();
+    for (int map = 0; map < 4; ++map) {
+      const auto& tile = At<std::array<float, 2>>(at, steady_shadows::VIEW_TILE);
+      const std::array<int, 2> corner = {(map & 1) * static_cast<int>(tile[0]), (map >> 1) * static_cast<int>(tile[1])};
+      At<std::array<int, 4>>(at, VIEW_TILE_PLACES + (16 * map)) = {corner[0], corner[1], corner[0] + static_cast<int>(tile[0]), corner[1] + static_cast<int>(tile[1])};
+    }
+    RunFrame(MakeWalk(recorded), 0, recorded, &view);
+    alignas(16) std::array<std::array<float, 16>, 4> matrices = {};
+    reinterpret_cast<void(ATTILA64_GAME_CALL*)(uint8_t*, float*)>(READER_FUNCTION)(at, matrices[0].data());
+    std::mt19937 random(7);
+    for (uint32_t map = 0; map < LEVEL_MAPS[level]; ++map) {
+      const Reader reader = ReadMap(&view, map);
+      const double end = At<float>(at, steady_shadows::VIEW_ENDS + (4 * (map + 1)));
+      std::uniform_real_distribution<double> aside(-.5 * end, .5 * end);
+      for (int index = 0; index < 100; ++index) {
+        const Vector place = {recorded.eye[0] + aside(random), recorded.eye[1] + aside(random), recorded.eye[2] + aside(random)};
+        const std::array<double, 3> own = Read<double>(reader, place);
+        std::array<double, 3> theirs = {};
+        for (size_t row = 0; row < 3; ++row) {
+          const float* const values = matrices[map].data() + (4 * row);
+          theirs[row] = (values[0] * double{static_cast<float>(place[0])}) + (values[1] * double{static_cast<float>(place[1])})
+                        + (values[2] * double{static_cast<float>(place[2])}) + values[3];
+        }
+        const auto& texture = At<std::array<float, 2>>(at, VIEW_TEXTURE);
+        const auto& corner = At<std::array<int, 4>>(at, VIEW_TILE_PLACES + (16 * map));
+        const double across = (theirs[0] * texture[0]) - corner[0] - .5;
+        const double down = (theirs[1] * texture[1]) - corner[1] - .5;
+        worst = std::max({worst, std::abs(across - own[0]), std::abs(down - (reader.tile[1] - own[1])), 1000. * std::abs(theirs[2] - own[2])});
+      }
+    }
+  }
+  std::printf("  the shaders' matrices: %.4f texels from ReadMap's at most\n", worst);
+  Expect(worst <= WHOLE_TEXELS_FLOAT, "the matrices the game hands to its shaders are the light cameras' as this test reads them");
 }
 
 void TestCode() {
@@ -673,12 +750,45 @@ void TestGame(const std::array<uint8_t*, 2>& sites) {
       }
     }
     std::printf("  steady maps x %.0f: %.4f texels from a whole number, %.4f in the shader's floats\n", size_scale, worst.exact, worst.shader);
-    Expect(size_scale != 1.f || worst.shader <= WHOLE_TEXELS_FLOAT, "T2: whole texels in the shader's floats");
+    Expect(worst.shader <= WHOLE_TEXELS_FLOAT, "T2: whole texels in the shader's floats");
   }
   RecordedCamera far_away = recorded;
   far_away.eye = {-3000.f, 60.f, 2900.f};
   const Moved far_moved = MapsMove(far_away, 2, 2.f);
   std::printf("  4 km from the world's middle at 4096: %.4f, %.4f in the shader's floats\n", far_moved.exact, far_moved.shader);
+  Expect(far_moved.shader <= WHOLE_TEXELS_FLOAT, "T2: whole texels in the shader's floats, 4 km from the world's middle");
+  // Another sun: one near the horizon, one straight above; and the test arm's splits at every level.
+  bool other_suns = true;
+  for (const auto& [across, height] : {std::pair{24.f, 2.f}, std::pair{200.f, 89.99f}, std::pair{0.f, 90.f}}) {
+    At<float>(scene.data(), 0x22f8) = across;
+    At<float>(scene.data(), 0x22fc) = height;
+    const Walk walk = MakeWalk(recorded);
+    View view = MakeView(2, 2.f);
+    for (size_t frame = 0; frame < walk.steps.size(); ++frame) {
+      RunFrame(walk, frame, recorded, &view);
+      other_suns = other_suns && IsSteady(&view, recorded, walk.steps[frame], 2, 2.f);
+    }
+    std::printf("  the sun's angle %.2f: %.4f of its direction is upright\n", height, At<float>(view.bytes.data(), steady_shadows::VIEW_SUN + 4));
+    other_suns = other_suns && MapsMove(recorded, 2, 2.f).shader <= WHOLE_TEXELS_FLOAT;
+  }
+  Expect(other_suns, "a sun near the horizon and one straight above: the form's light cameras, whole texels");
+  At<float>(scene.data(), 0x22f8) = 24.f;
+  At<float>(scene.data(), 0x22fc) = SUN_HEIGHT;
+  bool arm = true;
+  for (size_t level = 0; level < LEVELS; ++level) {
+    for (const bool widths : {true, false}) {
+      steady_shadows::state.game_widths = widths;
+      const Walk walk = MakeWalk(recorded);
+      View view = MakeView(level, 2.f);
+      RunFrame(walk, 0, recorded, &view);
+      game_widths = true;
+      // At Medium the two are one: 60 and 240 m.
+      arm = arm && IsSteady(&view, recorded, walk.steps[0], level, 2.f) == (widths || level == 0);
+      game_widths = false;
+    }
+  }
+  Expect(arm, "the test arm: the maps end where the game's widths end, and only with its key");
+  TestReader();
   TestCover();
 
   // The warp switch bends nothing here.
@@ -761,8 +871,9 @@ struct DllCase {
   float size = 4096.f;        // the maps at Max
   bool automatic = true;      // the block says that Automatic made them bigger
   bool steady = true;
+  bool widths = false;  // the test arm's key
 };
-constexpr std::array<DllCase, 15> DLL_CASES = {{
+constexpr std::array<DllCase, 16> DLL_CASES = {{
     {.name = L"first-start"},
     {.name = L"first-start-rays", .rays = true, .size = 2048.f, .automatic = false},
     {.name = L"no-addon", .addon_file = false, .size = 2048.f, .automatic = false},
@@ -778,6 +889,7 @@ constexpr std::array<DllCase, 15> DLL_CASES = {{
     {.name = L"site", .changed_byte = 0x30e65e1, .size = 2048.f, .automatic = false, .steady = false},
     {.name = L"code-late", .changed_late = 0x30e8000, .steady = false},
     {.name = L"loader-refresh", .changed_byte = 0x30e5340},
+    {.name = L"widths", .widths = true},
 }};
 
 int TestDll(const wchar_t* dll_path, std::wstring_view variant) {
@@ -799,6 +911,7 @@ int TestDll(const wchar_t* dll_path, std::wstring_view variant) {
   };
   key(INI_VALUES_SECTION, INI_SHADOW_MAP_SIZE, test.size_key);
   key(INI_VALUES_SECTION, INI_STEADY_SHADOW_MAPS, test.steady_key);
+  key(INI_VALUES_SECTION, INI_STEADY_SHADOW_SPLITS, (test.widths ? L"1" : nullptr));
   key(INI_ADDON_SECTION, INI_ADDON_RAYS_SHADOW_THE_SUN, (test.rays ? L"1" : nullptr));
   key(INI_SECTION, ROW_INI_KEYS[ROW_STEADY_SHADOWS], (test.row_off ? L"0" : nullptr));
   if (test.addon_file) {
@@ -829,9 +942,9 @@ int TestDll(const wchar_t* dll_path, std::wstring_view variant) {
     Expect(row_in ? *bytes == 0xe9 : std::equal(game_bytes.begin(), game_bytes.end(), bytes),
            "DLL: both hooks go in, or both sites stay the game's");
   }
-  // Medium's game size is half of the others'; Automatic's is the same at every level.
+  // Medium's game size is half of the others'; a size that is written is the same at every level.
   for (const auto& [label, size] : {std::pair{LABEL_SHADOW_SIZE_MAX, test.size}, std::pair{LABEL_SHADOW_SIZE_HIGH, test.size},
-                                    std::pair{LABEL_SHADOW_SIZE_MEDIUM, (test.automatic ? test.size : test.size * .5f)}}) {
+                                    std::pair{LABEL_SHADOW_SIZE_MEDIUM, ((test.size == 2048.f) ? 1024.f : test.size)}}) {
     const auto* const sizes = reinterpret_cast<const float*>(uintptr_t{SITES[label].address});
     Expect(sizes[0] == size && sizes[1] == size, "DLL: the maps' size at this start, at each level");
   }
@@ -842,7 +955,8 @@ int TestDll(const wchar_t* dll_path, std::wstring_view variant) {
   for (const uint32_t changed : {test.changed_byte, test.changed_late}) {
     if (changed != 0) *reinterpret_cast<uint8_t*>(uintptr_t{changed}) ^= 1;
   }
-  Expect(Logged("renodx_attila64: steady shadow maps: ready") == test.steady
+  game_widths = test.widths;
+  Expect(Logged("renodx_attila64: steady shadow maps: ready") == test.steady && Logged("ready, the game's split widths (test)") == test.widths
              && Logged("steady shadow maps: game code differs (0x30e7b52+0x10b2)") == (test.changed_byte == 0x30e8000 || test.changed_late == 0x30e8000),
          "DLL: the row's line at the game's start");
   Expect(((plugin.block->rows_changed.load() & RowBit(ROW_STEADY_SHADOWS)) != 0) == (test.changed_late != 0),

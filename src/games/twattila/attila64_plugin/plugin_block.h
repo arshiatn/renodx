@@ -566,10 +566,10 @@ constexpr int ProfileInt(std::string_view text, int absent) {
 // The loader's frame cap for the next start, a whole number (ProfileInt): exactly 1 keeps it, anything else (0, absent)
 // turns it off. The add-on writes 0 or 1. (An engine value's key is its tweak name, its text 8 hex digits.)
 inline constexpr wchar_t INI_SOL_FRAME_CAP[] = L"SolFrameCap";
-// Shadow Map Size for the next start, a whole number (ProfileInt): n = 1 or 2 makes the game's sizes x 2^n (Max and High
-// 2048, Medium 1024), 3 keeps them, 0 (or absent) is Automatic: 4096 at every level (Medium's x 4) at a start whose sun
-// shadows will be steady maps (their texels are bigger), else the game's. The add-on writes the row's number, 0 to 3.
-// Written only on the DirectX 11 route.
+// Shadow Map Size for the next start, a whole number (ProfileInt): 1 makes the maps 4096 at every level, 2 makes them
+// 8192, 3 keeps the game's sizes (2048, at Medium 1024), 0 (or absent) is Automatic: 4096 at a start whose sun shadows
+// will be steady maps (their texels are bigger), else the game's. The add-on writes the row's number, 0 to 3. Written only
+// on the DirectX 11 route.
 inline constexpr wchar_t INI_SHADOW_MAP_SIZE[] = L"ShadowMapSize";
 inline constexpr int SHADOW_MAP_SIZE_AUTOMATIC = 0;
 inline constexpr int SHADOW_MAP_SIZE_STEPS = 2;  // the largest step
@@ -580,6 +580,8 @@ inline constexpr int SHADOW_MAP_SIZE_GAME = 3;
 // did not shadow the sun last. So the first start after an update or an install has the size already, and no second one
 // is needed.
 inline constexpr wchar_t INI_STEADY_SHADOW_MAPS[] = L"SteadyShadowMaps";
+// A test arm, set by hand: exactly 1 gives the steady maps the game's own split widths instead of NVIDIA's.
+inline constexpr wchar_t INI_STEADY_SHADOW_SPLITS[] = L"SteadyShadowSplits";
 inline constexpr wchar_t ADDON_FILE[] = L"renodx-twattila.addon64";
 inline constexpr wchar_t INI_ADDON_SECTION[] = L"Attila";
 inline constexpr wchar_t INI_ADDON_RAYS_SHADOW_THE_SUN[] = L"RaysShadowTheSun";

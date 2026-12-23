@@ -3203,9 +3203,10 @@ void ConfigureAddon() {
           .section = "Graphics (Experimental)",
           // The port: no lock (the plugin checks the game's bytes before it writes, so another mod's change refuses
           // the row).
-          .tooltip = std::string("Sharper sun shadows that flicker less, at Shadows Max (lower Shadows settings scale\n"
-                                 "with it). More video memory. Applies after a restart.")
-                     + (ATTILA64 ? "\nAutomatic: 4096 with Steady Shadow Maps, else the game's 2048." : " Locked by UI 4K Mod Compatibility."),
+          .tooltip = (ATTILA64 ? "Sharper sun shadows that flicker less, at every Shadows setting. More video memory. Applies\n"
+                                 "after a restart. Automatic: 4096 with Steady Shadow Maps, else the game's 2048."
+                               : "Sharper sun shadows that flicker less, at Shadows Max (lower Shadows settings scale\n"
+                                 "with it). More video memory. Applies after a restart. Locked by UI 4K Mod Compatibility."),
           // The port: a saved 0, the default before Automatic, is Automatic now; a saved 4096 or 8192 stays.
           .labels = (ATTILA64 ? std::vector<std::string>{"Automatic", "4096", "8192", "2048 (Game's)"}
                               : std::vector<std::string>{"2048 (Game's)", "4096", "8192"}),
@@ -3838,8 +3839,9 @@ void ConfigureAddon() {
                         .default_value = STEADY_SHADOW_MAPS_DEFAULT,
                         .label = "Steady Shadow Maps",
                         .section = "Graphics (Experimental)",
-                        .tooltip = "Shadow edges stay still while the camera moves. Distant shadows get softer;\n"
-                                   "a bigger Shadow Map Size makes up for it. In battles, without ray-traced shadows.",
+                        .tooltip = "Shadow edges stay still while the camera moves. Shadows farther than about 50 m get softer and\n"
+                                   "start a little away from their objects: Shadow Map Size 8192 makes up for it, 2048 (until a\n"
+                                   "restart, or with the UI 4K mod) makes it stronger. In battles, without ray-traced shadows.",
                         .labels = {"Off", "On"},
                     });
     // Shadow Map Size's restart note, right after its row and in its section (the plugin patches the sizes at the next

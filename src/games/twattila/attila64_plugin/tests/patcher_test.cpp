@@ -3810,13 +3810,13 @@ int wmain(int argc, wchar_t** argv) {
            "dll: one game run's code near the game fits the loader's page");
     Expect(result == 0 && plugin.block->rows_applied == (ALL_ROWS | RowBit(ROW_HAND_OVER))
                && plugin.block->rows_refused == OFF_ROWS && *at(SITES[LABEL_CHECK_ENTRY].address) == 0xe9
-               && *at(SITES[LABEL_TICK_ENTRY].address) == 0xe9 && shadow_sizes(4096.f, 2048.f)
+               && *at(SITES[LABEL_TICK_ENTRY].address) == 0xe9 && shadow_sizes(4096.f, 4096.f)
                && Logged("renodx_attila64: shadow map 4096: patched")
                && Logged("renodx_attila64: site SHADOW_SIZE_MAX 0x30e46eb: applied")
                && !Logged("site SHADOW_SIZE_MAX 0x30e46eb: applied (")
                && Logged("renodx_attila64: site SHADOW_EXTRA_MAX 0x30e4717: applied (game's bytes kept)")
                && !Logged("game's size"),
-           "shadow: ShadowMapSize=1 doubles the three sizes, the cascade sites are only checked");
+           "shadow: ShadowMapSize=1 makes all three sizes 4096, the cascade sites are only checked");
     plugin.game_started(&api);
     Expect(plugin.block->rows_changed.load() == 0 && Logged(every_site_unchanged),
            "shadow: game start finds the written sizes unchanged");
@@ -3827,9 +3827,9 @@ int wmain(int argc, wchar_t** argv) {
   }
   {
     const auto [plugin, result] = shadow_case(L"shadow_2", L"2", true);
-    Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && shadow_sizes(8192.f, 4096.f)
+    Expect(result == 0 && plugin.block->rows_applied == ALL_ROWS && shadow_sizes(8192.f, 8192.f)
                && Logged("renodx_attila64: shadow map 8192: patched"),
-           "shadow: ShadowMapSize=2 makes them four times the game's");
+           "shadow: ShadowMapSize=2 makes all three 8192");
   }
   // 0 is Automatic: the steady shadow maps row is out here (HELD_ROWS), so it is the game's size too, as 3 is
   // (steady_shadows_test has Automatic's other answers, on the game's own code).

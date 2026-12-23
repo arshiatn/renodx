@@ -680,6 +680,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   if ((block.rows_tried & ~block.rows_refused & RowBit(ROW_STEADY_SHADOWS)) != 0 && !steady_shadows_read) {
     block.rows_refused |= RowBit(ROW_STEADY_SHADOWS);
   }
+  steady_shadows::state.game_widths = (values_int(INI_STEADY_SHADOW_SPLITS, 0) == 1);
   // Shadow Map Size, restart-only like the engine values: the add-on's key. The sizes are written before the add-on is
   // loaded, so what Automatic stands for is settled here (plugin_block.h INI_STEADY_SHADOW_MAPS).
   int shadow_map_size = values_int(INI_SHADOW_MAP_SIZE, SHADOW_MAP_SIZE_AUTOMATIC);
@@ -796,8 +797,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
     if (check.refusal == REFUSAL_NONE && group_out(site)) {
       check.refusal = (((block.rows_refused & RowBit(row)) != 0) ? REFUSAL_ROW : REFUSAL_GROUP);
     }
-    // A size site's two floats become the game's x 2^ShadowMapSize, a cascade site's number Medium's (2 cascades, 0),
-    // as the 32-bit add-on writes them (graphics_hooks.hpp shadow_map::Set). A site whose key asks for nothing is only
+    // A size site's two floats become the key's size at every level, a cascade site's number Medium's (2 cascades, 0), as
+    // the 32-bit add-on writes them (graphics_hooks.hpp shadow_map::Set; its sizes keep Medium at half). A site whose key asks for nothing is only
     // checked: the row is in once all of its sites are the game's, so a later key applies at the next start.
     const bool size_rewritten = (shadow_sizes_written && IsShadowSizeSite(site));
     // The four cascade sites by name: another patch site of the row would not get a cascade number.
@@ -837,10 +838,8 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
       if (size_rewritten) {
         std::array<float, 2> size = {};
         std::memcpy(size.data(), site.window.data() + SITE_MARGIN, sizeof(size));
-        // Automatic's 4096 at every level: Medium's game size is half of the others'.
-        const int step =
-            shadow_map_size
-            + ((shadow_size_automatic && shadow_map_size == 1 && site.label == LABEL_SHADOW_SIZE_MEDIUM) ? 1 : 0);
+        // The size the menu names, at every level: Medium's game size is half of the others'.
+        const int step = shadow_map_size + ((site.label == LABEL_SHADOW_SIZE_MEDIUM) ? 1 : 0);
         size[0] *= static_cast<float>(1 << step);
         size[1] *= static_cast<float>(1 << step);
         std::memcpy(written.data(), size.data(), sizeof(size));
@@ -2325,7 +2324,7 @@ extern "C" __declspec(dllexport) int attila64_plugin_init(const LoaderApi* api) 
   }
   if ((block.rows_applied & RowBit(ROW_SHADOW_MAP)) != 0) {
     if (shadow_sizes_written) {
-      // The size at Max and High (Medium's is half, Automatic's the same), from the site's own float.
+      // The size at Max and High (Medium's is the same), from the site's own float.
       float game_size = 0.f;
       std::memcpy(&game_size, SITES[LABEL_SHADOW_SIZE_MAX].window.data() + SITE_MARGIN, sizeof(game_size));
       loader->log("renodx_attila64: shadow map %u: patched", static_cast<uint32_t>(game_size) << shadow_map_size);
@@ -3216,7 +3215,8 @@ extern "C" __declspec(dllexport) void attila64_plugin_game_started(const LoaderA
       && (block.rows_changed.load(std::memory_order_relaxed) & RowBit(ROW_STEADY_SHADOWS)) == 0) {
     if (steady_shadows::CheckGameCode(*loader)) {
       steady_shadows::state.on = true;
-      loader->log("renodx_attila64: steady shadow maps: ready");
+      loader->log(steady_shadows::state.game_widths ? "renodx_attila64: steady shadow maps: ready, the game's split widths (test)"
+                                                    : "renodx_attila64: steady shadow maps: ready");
     } else {
       block.rows_changed.fetch_or(RowBit(ROW_STEADY_SHADOWS));  // the add-on then hides the row
     }

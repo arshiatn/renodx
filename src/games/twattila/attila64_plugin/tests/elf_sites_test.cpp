@@ -232,6 +232,13 @@ int wmain(int argc, wchar_t** argv) {
     }
     Expect(widths, "steady shadows, S2: the battle's widths, 240, 330 and 780 m in all");
     Expect(word_at(0x3be2900 + (steady_shadows::PROJECTION_SLOT * 8)) == 0x30115b0, "steady shadows, S3: a camera's projection");
+    // The view's per-frame function, the one caller of both hooked functions, stands in two classes' tables: the sun's view
+    // and the smoke's. The interface's 3D portraits have a view of a third class, whose own function makes their light camera.
+    uint32_t tables = 0;
+    for (uint32_t address = 0x3785000; address < 0x3d00000; address += 8) {
+      tables += ((word_at(address) == 0x30e5340 && word_at(address + 4) == 0) ? 1 : 0);
+    }
+    Expect(tables == 2, "steady shadows, S4: two classes run the hooked functions");
   }
   // The step pieces row's facts (step_pieces.hpp), read from the game's file.
   {
