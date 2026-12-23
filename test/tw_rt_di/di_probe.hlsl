@@ -92,10 +92,12 @@ void main(uint3 id : SV_DispatchThreadID) {
 #elif defined(PROBE_SUN)
 // Every STEP-th pixel's light, the torches' (di_light) and K times what the whole sun adds there, summed by block of BLOCK_FRAMES
 // frames from FIRST_FRAME, two values a pixel: (sum, sum of squares, K's sum, V's sum), (the exact V: DISK_POINTS squared points
-// of the disk from the pixel's start; the whole sun's light; the exact torches' light, all FIRST_FRAME alone; the frames with a
+// of the disk from the pixel's start, a sun of which its rim alone is seen counts as RIM; the whole sun's light; the exact torches' light, all FIRST_FRAME alone; the frames with a
 // share that rt_di_shade.hlsl does not promise).
 RWTexture2D<float2> sun_share : register(u128);
 static const uint DISK_POINTS = 32u;
+static const uint RIM_POINTS = 256u;  // no gap to a straight edge over 1e-4 of the radius
+static const float RIM = 1.0e-6f;
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
   const uint2 measured = uint2(width, height) / STEP;
@@ -127,6 +129,13 @@ void main(uint3 id : SV_DispatchThreadID) {
       exact.x += SunSeen(seen_from, in_memory ? surface.sun_origin : PixelSunStart(position, seen_from.normal, direction), direction, colour, smoke);
     }
     exact.x /= DISK_POINTS * DISK_POINTS;
+    [loop]
+    for (uint rim_index = 0u; exact.x <= 0.f && rim_index < RIM_POINTS; ++rim_index) {
+      const float3 direction = SunLightPoint(sun[uint2(0, 0)].xyz, float2(1.f, float(rim_index) / RIM_POINTS));
+      float3 colour;
+      float smoke;
+      if (SunSeen(seen_from, in_memory ? surface.sun_origin : PixelSunStart(position, seen_from.normal, direction), direction, colour, smoke) > 0.f) exact.x = RIM;
+    }
     exact.y = whole_sun;
     [loop]
     for (uint torch = 0u; torch < listed_lights; ++torch) {
