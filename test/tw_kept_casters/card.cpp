@@ -31,8 +31,14 @@
 //   C17  a mesh drawn in one frame alone: gone after 300 frames. Fault: not told.
 //   C18  a new battle (kept frames 1): nothing of the old one. Fault: the old number.
 //   nobox a mesh without a box (every mesh of a recording): gone in view by its origin, kept behind the camera. Fault: never in view.
-//   off  2,400 random frames without the row: the same list, byte for byte, as rt_place made before the row (shaders.py BASE).
-//        Faults: the table's bit 64 or 128 heard without the row.
+//   key  two meshes at two places whose keys have the same first 32 bits (record 333 at 971.24, 83.54, 90.41 m, 2988 at 363.85,
+//        91.32, -368.84 m): both are placed, in the frame that draws them and kept after it. Faults: the first half alone asked;
+//        rt_place as it was with one half.
+//   off  2,400 random frames without the row: the same list, byte for byte, as rt_place made before the row (shaders.py BASE),
+//        with the key's first half alone; with the whole key too, but for the objects BASE lost to that half: none of their mesh
+//        drawn within a cell of them, and one drawn elsewhere whose cell has the same first half, in the frame that lost them. (The whole key came after this
+//        bar was written; BASE has the half.) Faults: the table's bit 64 or 128 heard without the row; the neighbours' "moved" rule
+//        deaf to six of its nine cells.
 #include <windows.h>
 #include <d3d12.h>
 #include <dxgi1_6.h>
@@ -62,6 +68,8 @@
 #include "place.h"
 #include "place_before.h"
 #include "place_five_axes.h"
+#include "place_half_key.h"
+#include "place_moved_missed.h"
 #include "place_no_box.h"
 #include "place_no_far.h"
 #include "place_once_without.h"
@@ -498,6 +506,23 @@ int main() {
   const size_t untold = once(false).second;
   Bar("C17", until == 1 && gone == 0, untold == 1, std::format("{} until 300 frames, {} after; {} untold", until, gone, untold));
 
+  // key: the middle of the two cells of 1 cm (rt_place.cs_6_5.hlsl PlaceKey), the camera turned away in the second frame.
+  const auto same_half = [&](ID3D12PipelineState* kernel) {
+    const Mesh first = {.record = 333, .box = engine.box};
+    const Mesh second = {.record = 2988, .box = engine.box};
+    start({first, second});
+    const std::vector<Draw> draws = {{.mesh = &first, .places = {Place(971.245, 83.545, 90.415)}}, {.mesh = &second, .places = {Place(363.855, 91.325, -368.835)}}};
+    card.Frame(kernel, 1000, draws, nullptr, FOREVER, OWN_MOTION);
+    const size_t drawn = count_of(333) + count_of(2988);
+    card.Frame(kernel, 1001, {}, nullptr, FOREVER, OWN_MOTION);
+    return std::array<size_t, 2>{drawn, count_of(333) + count_of(2988)};
+  };
+  const std::array<size_t, 2> whole_key = same_half(place.Get());
+  const std::array<size_t, 2> half_key = same_half(card.Pipeline(PLACE_HALF_KEY).Get());
+  const std::array<size_t, 2> one_half = same_half(card.Pipeline(PLACE_BEFORE).Get());
+  Bar("key", whole_key == std::array<size_t, 2>{2, 2}, half_key[0] == 1 && one_half[0] == 1,
+      std::format("{} of 2 drawn, {} of 2 kept; the first half alone {} and {}, as it was {} and {}", whole_key[0], whole_key[1], half_key[0], half_key[1], one_half[0], one_half[1]));
+
   // nobox: a dynamic capture's flags leave the box out.
   Mesh boxless = {.record = 5, .box = engine.box, .build = Place(300.0, 5.0, -200.0, 0.7)};
   const auto without_box = [&](ID3D12PipelineState* kernel, double z) {
@@ -515,7 +540,8 @@ int main() {
   const size_t boxless_fault = without_box(card.Pipeline(PLACE_NO_BOX).Get(), 30.0);
   Bar("nobox", boxless_seen == 0 && boxless_behind == 1, boxless_fault == 1, std::format("{} left in view, {} of 1 behind the camera; {} in view when never in view", boxless_seen, boxless_behind, boxless_fault));
 
-  // off: the same random scenes and frames for each shader.
+  // off: the same random scenes and frames for each shader; where each scene's records were built.
+  std::vector<std::vector<Rows>> builds(61, std::vector<Rows>(41));
   const auto lists_of = [&](ID3D12PipelineState* kernel, unsigned scenes) {
     std::vector<std::vector<Desc>> lists;
     for (unsigned seed = 1; seed <= scenes; ++seed) {
@@ -531,6 +557,7 @@ int main() {
         meshes[index].box = house;
         for (size_t count = 1 + (numbers() % 6); count > 0; --count) places[index].push_back(Place(between(-60.0, 60.0), 0.0, between(-60.0, 60.0), between(-3.0, 3.0)));
         meshes[index].build = places[index][0];
+        builds[seed][index + 1] = meshes[index].build;
         corners.push_back(Captured(Corners(house), meshes[index].build));
         kinds[index] = one_in(5) ? 2u : 0u;  // grass
         kinds[index] |= one_in(6) ? 32u : 0u;  // a solid cut-out
@@ -567,23 +594,74 @@ int main() {
     return lists;
   };
   const auto before_row = lists_of(card.Pipeline(PLACE_BEFORE).Get(), 60);
+  // rt_place.cs_6_5.hlsl MovedKey's first half.
+  const auto first_half = [](uint32_t record, const std::array<int, 2>& cell) {
+    uint32_t key = (record | 0x80000000u) * 0x9E3779B1u;
+    key = (key ^ static_cast<uint32_t>(cell[0])) * 0x85EBCA77u;
+    key *= 0xC2B2AE3Du;
+    key = (key ^ static_cast<uint32_t>(cell[1])) * 0x27D4EB2Fu;
+    return (key ^ (key >> 15)) | 1u;
+  };
+  // Whether BASE lost `lost` to the key's first half: see the bar.
+  const auto lost_to_half = [&](const std::vector<Desc>& list, const std::vector<Rows>& build, const Desc& lost) {
+    const auto cell_of = [&](const Desc& desc) {
+      const Rows& own = build[desc.Record()];
+      const auto along = [&](size_t row) {
+        return static_cast<int>(std::floor((desc.rows[row] * own[3]) + (desc.rows[row + 1] * own[7]) + (desc.rows[row + 2] * own[11]) + desc.rows[row + 3]));
+      };
+      return std::array<int, 2>{along(0), along(8)};
+    };
+    uint32_t frame = 0;
+    for (const Desc& desc : list) frame = std::max(frame, desc.frame_and_flags & 0xFFFFFF);
+    const std::array<int, 2> cell = cell_of(lost);
+    bool same_half_far = false;
+    for (const Desc& desc : list) {
+      if (desc.Record() != lost.Record() || (desc.frame_and_flags & 0xFFFFFF) != frame) continue;
+      const std::array<int, 2> drawn = cell_of(desc);
+      if (std::abs(drawn[0] - cell[0]) <= 1 && std::abs(drawn[1] - cell[1]) <= 1) return false;
+      for (int x = -1; x <= 1; ++x) {
+        for (int z = -1; z <= 1; ++z) same_half_far = same_half_far || first_half(lost.Record(), {cell[0] + x, cell[1] + z}) == first_half(lost.Record(), drawn);
+      }
+    }
+    return same_half_far;
+  };
+  // Frames that differ from BASE otherwise than by such objects; such objects.
   const auto differ = [&](ID3D12PipelineState* kernel, unsigned scenes) {
     const auto lists = lists_of(kernel, scenes);
-    size_t count = 0;
+    std::array<size_t, 2> count = {};
+    std::vector<Desc> lost;  // of this scene: BASE has none of them in its later frames either
     for (size_t index = 0; index < lists.size(); ++index) {
+      if (index % 40 == 0) lost.clear();
       const std::vector<Desc>& a = lists[index];
       const std::vector<Desc>& b = before_row[index];
-      count += (a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(Desc)) == 0)) ? 0 : 1;
+      size_t matched = 0;
+      bool same = true;
+      for (const Desc& desc : a) {
+        if (matched < b.size() && std::memcmp(&desc, &b[matched], sizeof(Desc)) == 0) {
+          ++matched;
+        } else if (std::ranges::any_of(lost, [&](const Desc& known) { return std::memcmp(&known, &desc, sizeof(Desc)) == 0; })) {
+          continue;
+        } else if (lost_to_half(a, builds[(index / 40) + 1], desc)) {
+          lost.push_back(desc);
+          ++count[1];
+        } else {
+          same = false;
+        }
+      }
+      count[0] += (same && matched == b.size()) ? 0 : 1;
     }
     return count;
   };
   size_t instances = 0;
   for (const auto& list : before_row) instances += list.size();
-  const size_t off_now = differ(place.Get(), 60);
-  const size_t off_once = differ(card.Pipeline(PLACE_ONCE_WITHOUT).Get(), 10);
-  const size_t off_rest = differ(card.Pipeline(PLACE_REST_WITHOUT).Get(), 10);
-  Bar("off", off_now == 0 && instances > 10000, off_once != 0 && off_rest != 0,
-      std::format("{} of {} frames differ ({} instances); of 400: {} with bit 64 heard, {} with bit 128", off_now, before_row.size(), instances, off_once, off_rest));
+  const std::array<size_t, 2> off_half = differ(card.Pipeline(PLACE_HALF_KEY).Get(), 60);
+  const std::array<size_t, 2> off_now = differ(place.Get(), 60);
+  const size_t off_once = differ(card.Pipeline(PLACE_ONCE_WITHOUT).Get(), 10)[0];
+  const size_t off_rest = differ(card.Pipeline(PLACE_REST_WITHOUT).Get(), 10)[0];
+  const size_t off_missed = differ(card.Pipeline(PLACE_MOVED_MISSED).Get(), 10)[0];
+  Bar("off", off_half == std::array<size_t, 2>{} && off_now[0] == 0 && instances > 10000, off_once != 0 && off_rest != 0 && off_missed != 0,
+      std::format("{} of {} frames differ ({} instances), {} objects BASE lost to half a key; the first half alone {} and {}; of 400: {} with bit 64 heard, {} with bit 128, {} with the moved rule deaf",
+                  off_now[0], before_row.size(), instances, off_now[1], off_half[0], off_half[1], off_once, off_rest, off_missed));
 
   std::printf("%s\n", failures == 0 ? "ALL PASS" : "FAILED");
   return failures == 0 ? 0 : 1;

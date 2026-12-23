@@ -1162,8 +1162,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
             .label = "Path-Traced Torch Light (Experimental)",
             .section = section,
             .tooltip = "Torches and fires lit NVIDIA's way (RTXDI) where many overlap: a few rays, picked among all of them.\n"
-                       "Set Torch and Fire Shadow Lights to 128: at 32 it hardly changes the picture. Torch light then has\n"
-                       "no ambient occlusion, so corners near torches are lighter. A little grain where fires crowd.\n"
+                       "Set Torch and Fire Shadow Lights to 128 or All: at 32 it hardly changes the picture. Torch light then\n"
+                       "has no ambient occlusion, so corners near torches are lighter. A little grain where fires crowd.\n"
                        "Needs Ray Reconstruction."
                        + part_of_unified,
             .labels = {"Off", "On"},
@@ -1655,10 +1655,8 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     page.Take({.match = "GlobalIlluminationGameSky", .section = section, .shown = more_on, .only_some_games = true});
     const auto more_paths = more(&more_gi, path_gi);
     const auto more_reuse = more(&more_gi, unless_unified(path_gi));
-    page.Take({.match = "RayTracedPathSer", .section = section, .shown = more_paths, .label = "Shader Execution Reordering",
-               .tooltip = (b.has_reflections ? "" : "Shader execution reordering for Path Tracing (DXR 1.2, RTX 40 / 50 series). Faster in forests, about the same elsewhere."),
-               .more_tooltip = (b.unified ? "\nWith ReSTIR PT: reflections only." : ""),
-               .dxr12 = true});
+    // Not with ReSTIR PT: its passes and the reflections are compute shaders, which nothing reorders.
+    page.Take({.match = "RayTracedPathSer", .section = section, .shown = more_reuse, .label = "Shader Execution Reordering", .dxr12 = true});
     page.Take({.match = "RayTracedSharc", .section = section, .shown = more_paths, .label = "SHaRC Radiance Cache", .dxr12 = true});
     page.Take({.match = "RayTracedSharcDepth", .section = section, .shown = more_paths, .label = "Radiance Cache Depth", .dxr12 = true});
     page.Take({.match = "RayTracedSharcDetail", .section = section, .shown = more_paths, .label = "Radiance Cache Detail", .dxr12 = true});

@@ -7046,12 +7046,17 @@ class RtScene12 {
              : ((version >= ENVIRONMENT_VERSION) ? std::array{shared.rt_environment_size, shared.rt_environment_count} : std::array{0u, 0u}));
     const bool environment_sent = whole_form && environment_size_count[1] != 0 && (requested & dlaa_bridge::RT_REFLECTIONS_OWN) == 0;
     // (Not in a scene built from another eye: this frame's trace was refused.)
-    bool recorded = wanted && traced_ && kept_eyes_.tlas == eye_ && !Lost()
-                    && (!uses_paths
-                        || (EnsureCache() && EnsureHistory(HISTORY_PATHS, frame)
-                            && (!reflections || rr_sole_denoiser || (environment_sent && (requested & dlaa_bridge::RT_PATH_NRD) != 0)
-                                || EnsureHistory(HISTORY_SPECULAR, frame))))
-                    && SUCCEEDED(slot.allocator->Reset()) && SUCCEEDED(slot.list->Reset(slot.allocator.Get(), nullptr));
+    const bool runs = wanted && traced_ && kept_eyes_.tlas == eye_ && !Lost();
+    // The paths' own textures; none for want of memory (said once): this effect is not drawn, each request tries again.
+    const bool refused = runs && uses_paths
+                         && !(EnsureCache() && EnsureHistory(HISTORY_PATHS, frame)
+                              && (!reflections || rr_sole_denoiser || (environment_sent && (requested & dlaa_bridge::RT_PATH_NRD) != 0)
+                                  || EnsureHistory(HISTORY_SPECULAR, frame)));
+    if (refused && !std::exchange(paths_refused_said_, true)) {
+      slow_report_ += std::format("{}[TW ray tracing] {}: no memory for the paths' textures: not drawn until there is.",
+                                  (slow_report_.empty() ? "" : "\n"), (reflections ? "Reflections" : "Light Bounce"));
+    }
+    bool recorded = runs && !refused && SUCCEEDED(slot.allocator->Reset()) && SUCCEEDED(slot.list->Reset(slot.allocator.Get(), nullptr));
     if (recorded) {
       // (A removed device's slots keep their last request and passes: LostReport.)
       slot.marks.clear();
@@ -7207,7 +7212,7 @@ class RtScene12 {
           const bool light_asked = (requested & dlaa_bridge::RT_REFLECTIONS) != 0;
           const bool occlusion_asked = environment && (requested & dlaa_bridge::RT_SPECULAR_OCCLUSION) != 0;
           // Both or neither: once either asked is refused (until the set closes) neither is asked again, so the other, if
-          // made, is no longer kept as used and goes after NRD_RELEASE_FRAMES (TraceScene).
+          // made, is no longer kept as used and goes after NRD_RELEASE_FRAMES (Record).
           const bool pair_refused = (light_asked && nrd_reflections_.failed) || (occlusion_asked && nrd_specular_occlusion_.failed);
           if (guide_normals_ && shared.rt_guides != 0 && (light_asked || occlusion_asked) && !pair_refused
               && (!occlusion_asked
@@ -7426,7 +7431,10 @@ class RtScene12 {
 #endif
       if (!uses_paths) {
         Mark(list, L"bounce");
-        std::memcpy(slot.paths_data + offsetof(PathConstants, eye), &eye_, sizeof(eye_));  // all rt_bounce reads of b3
+        // All rt_bounce reads of b3.
+        std::memcpy(slot.paths_data + offsetof(PathConstants, eye), &eye_, sizeof(eye_));
+        std::memcpy(slot.paths_data + offsetof(PathConstants, jitter), &kept_eyes_.jitter.whole, sizeof(kept_eyes_.jitter.whole));
+        std::memcpy(slot.paths_data + offsetof(PathConstants, jitter_words), &kept_eyes_.jitter.words, sizeof(kept_eyes_.jitter.words));
         list->SetComputeRootConstantBufferView(ROOT_PATHS, slot.paths->GetGPUVirtualAddress());
         list->SetPipelineState(bounce_pipeline);
         list->Dispatch((shared.rt_bounce_width + 7) / 8, (shared.rt_bounce_height + 7) / 8, 1);
@@ -7916,7 +7924,7 @@ class RtScene12 {
         // shaders, which take the place of Near / Lean Reuse; the usual paths read only _VALIDATE_KEEP_LIGHT's, so that
         // switch alone changes a player build's paths too. The kept light is RTXDI GI's handling of the radiance (its
         // temporal reuse keeps the stored radiance, never a re-read: GI/TemporalResampling.hlsli:171, GI/Reservoir.hlsli:229;
-        // rt_path.hlsli:1484-1487). Validate's pass [REF kajiya: rtdgi diffuse_validate.rgen.hlsl:82, :97-104,
+        // rt_path.hlsli Validate, REUSE_TEST_VALIDATE_KEEP_LIGHT). Validate's pass [REF kajiya: rtdgi diffuse_validate.rgen.hlsl:82, :97-104,
         // restir_temporal.hlsl:328] and its refresh of the light (light_now) [REF kajiya: diffuse_validate.rgen.hlsl:89-90
         // writes the re-traced radiance; OURS: HitLight at the stored hit, no 20 % hit-distance gate]; tying the kept light
         // to the bias mode [OURS: unmeasured; R-1847's PIC-REF (Basic + kept / + _TEST_REUSE_REFRESH / + _NO_VALIDATE) picks].
@@ -8040,8 +8048,8 @@ class RtScene12 {
             .bounce_range = bounce_range,
             .reflection_range = reflection_range,
             // The reflections' request has no Path-Traced Ambient: with Reflection Reuse from ReSTIR GI its sky_range carries
-            // the reservoirs' reach instead (rt_path.hlsli ReflectPixel's support test). The AO's reach up to the AO's top,
-            // RTXPT's 200 m (AMBIENT_RANGE_MAX).
+            // the reservoirs' reach instead (rt_path.hlsli ReflectPixel's support test). The AO's reach up to 1000 m, as
+            // the Light Bounce's (the traced AO's own rays end at AMBIENT_RANGE_MAX).
             .sky_range = ((flags & PATH_REFLECT_REUSE) != 0) ? reuse_reach_ : std::clamp(shared.rt_ambient_range, 0.1f * std::min(UnitsPerMetre(shared, version), 1.f), 1000.f),
             .previous_square_root = (version >= 28 && (requested & dlaa_bridge::RT_PATH_COLOR_SQUARE_ROOT) != 0) ? 1u : 0u,
             .previous_positions_slice = previous_positions_slice_,
@@ -10482,7 +10490,7 @@ class RtScene12 {
   static constexpr UINT LIGHT_PDF_MIPS = 9;
   static constexpr UINT LIGHT_PDF_LARGE_MIPS = 5;  // MIPs 0 to 4 at u114, the smaller ones at u165
   static_assert(LIGHT_PDF_SIZE[0] * LIGHT_PDF_SIZE[1] == dlaa_bridge::RT_LISTED_LIGHTS && MAX_LISTED_TORCHES == dlaa_bridge::RT_LISTED_LIGHTS);
-  // The descriptor table: SRVs t1-t7, UAVs u0-u5.
+  // The descriptor table's places; Initialize's ranges name their registers.
   enum Descriptor : UINT {
     POSITIONS,
     SUN,
@@ -12179,7 +12187,7 @@ class RtScene12 {
     }();
     return on;
   }
-  // R-058: NvAPI refused a template call, so no template is built or instantiated again in this process: the call's desc is
+  // R-058 [OURS OP-268]: NvAPI refused a template call, so no template is built or instantiated again in this process: the call's desc is
   // the same each request, so a refusal would repeat, and the compact draws are built from triangles instead. A new
   // RtScene12 (main.cpp's idle release, device loss) keeps it. [NV: nvapi.h :21182-21206 Execute's status; NV:
   // vk_animated_clusters "Use templates" off = direct CLAS build; REF: DirectX-Specs Raytracing2.md :196-206 an
@@ -12227,9 +12235,10 @@ class RtScene12 {
     }
     made->state = Buffer(16 + (uint64_t{capacity} * 2 * 4), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                          D3D12_RESOURCE_STATE_COMMON);
-    // rt_place's dedupe scratch: a table entry's owner and an item's slot (8 bytes) and their share of the groups' and
-    // blocks' 16 bytes (one a 64 and a 4096 items) under 9 bytes an entry; a block's rounding and the blocks' counter in 32.
-    made->scratch = Buffer(32 + (uint64_t{capacity} * 2 * 9), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    // rt_place's dedupe scratch: a table entry's owner, an item's slot and an entry's check (12 bytes) and their share of the
+    // groups' and blocks' 16 bytes (one a 64 and a 4096 items) under 13 bytes an entry; a block's rounding and the blocks'
+    // counter in 32.
+    made->scratch = Buffer(32 + (uint64_t{capacity} * 2 * 13), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                            D3D12_RESOURCE_STATE_COMMON);
     made->tlas = Buffer(info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                         D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
@@ -12590,7 +12599,7 @@ class RtScene12 {
     const D3D12_SHADER_RESOURCE_VIEW_DESC texture_view = {.Format = DXGI_FORMAT_R8G8B8A8_UNORM, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                           .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
                                                           .Texture2D = {.MipLevels = 1}};
-    for (const auto descriptor : {PREVIOUS_COLOR, GUIDE_NORMALS, GUIDE_ALBEDO, GUIDE_ROUGHNESS, GUIDE_SPECULAR_ALBEDO}) {
+    for (const auto descriptor : {LIGHT, PREVIOUS_COLOR, GUIDE_NORMALS, GUIDE_ALBEDO, GUIDE_ROUGHNESS, GUIDE_SPECULAR_ALBEDO}) {
       device_->CreateShaderResourceView(nullptr, &texture_view, Descriptor(descriptor));
     }
     device_->CreateShaderResourceView(nullptr, &NO_KEPT_POSITIONS, Descriptor(PREVIOUS_POSITIONS));
@@ -12603,7 +12612,7 @@ class RtScene12 {
     for (const UINT descriptor : std::initializer_list<UINT>{SPECULAR_ACCUMULATED, SPECULAR_HISTORY, SPECULAR_META, SPECULAR_META_HISTORY,
                                                              REFLECTION, SPECULAR_OCCLUSION, LIGHT_MASK, FOG, AMBIENT_HISTORY,
                                                              AMBIENT_HISTORY + 1, AMBIENT_POSITIONS, HIT_DISTANCE, LIGHT_HISTORY,
-                                                             LIGHT_HISTORY + 1, FOG_LIGHTS, TINT, SURFACE_ORIGIN, SURFACE_NORMAL}) {
+                                                             LIGHT_HISTORY + 1, FOG_LIGHTS, TINT, SURFACE_ORIGIN, SURFACE_NORMAL, BOUNCE}) {
       device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(descriptor));
     }
     // The reference build's slots (its run writes u60-u72 there).
@@ -13586,7 +13595,11 @@ class RtScene12 {
                              D3D12_RESOURCE_STATE_COMMON);
       if (cache_owners_) return true;
     }
-    cache_keys_.Reset();
+    // All of them: what was made before the one that failed would hold its memory for nothing.
+    for (ComPtr<ID3D12Resource>* buffer : {std::addressof(cache_keys_), std::addressof(cache_radiance_), std::addressof(cache_sums_), std::addressof(cache_albedo_),
+                                           std::addressof(cache_owners_), std::addressof(light_fit_), std::addressof(light_kept_), std::addressof(kept_readback_)}) {
+      buffer->Reset();
+    }
     WriteNullCacheDescriptors();
     return false;
   }
@@ -13727,7 +13740,7 @@ class RtScene12 {
 
 #if defined(RENODX_NRD)
   // A signal NRD denoises: made at `width` x `height` when first asked for (and again at a new size), kept while asked
-  // for (its memory back NRD_RELEASE_FRAMES after: TraceScene); false (once said in the log): the built-in ways instead.
+  // for (its memory back NRD_RELEASE_FRAMES after: Record); false (once said in the log): the built-in ways instead.
   bool EnsureNrd(NrdSignal* signal, nrd::Denoiser denoiser, const char* name, D3D12_SHADER_BYTECODE front, D3D12_SHADER_BYTECODE finish, uint32_t width, uint32_t height,
                  std::span<const NrdTexture> textures, uint32_t frame) {
     signal->used_frame = frame;
@@ -13952,8 +13965,8 @@ class RtScene12 {
             own_sky_ = {};
             return false;
           }
-          Written(own_sky_[set].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, OWN_SKY + set);
         }
+        for (UINT set = 0; set < 2; ++set) Written(own_sky_[set].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, OWN_SKY + set);
         sky_frame_ = UINT32_MAX;
         return true;
       case HISTORY_RATIO:
@@ -13964,8 +13977,8 @@ class RtScene12 {
             light_ratio_ = {};
             return false;
           }
-          Written(light_ratio_[set].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, LIGHT_RATIO + set);
         }
+        for (UINT set = 0; set < 2; ++set) Written(light_ratio_[set].Get(), DXGI_FORMAT_R16G16B16A16_FLOAT, LIGHT_RATIO + set);
         ratio_frame_ = UINT32_MAX;
         return true;
       case HISTORY_REFLECT:
@@ -13978,6 +13991,8 @@ class RtScene12 {
             reflect_data_ = {};
             return false;
           }
+        }
+        for (UINT set = 0; set < 2; ++set) {
           Written(reflect_samples_[set].Get(), RESERVOIR_POINTS, REFLECT_SAMPLES + set);
           Written(reflect_data_[set].Get(), RESERVOIR_DATA, REFLECT_DATA + set);
         }
@@ -15084,7 +15099,7 @@ class RtScene12 {
     // rays, and the draws without a still copy (soldiers, the ground) have the room first (owed_clusters: theirs still to come).
     // NVIDIA's form: the coarsest level is always there, only the finer ones share the room (vk_lod_clusters docs/streaming.md:41-48);
     // RTX Mega Geometry goes coarser at 85 % of its clusters, to 75 %, and back below 60 % by 3 % a build (RTXMG update_tess_rate.hlsl
-    // :21-26). [OURS] the coarser form is the still copy, as the game picks the level of detail; and the band: a mesh that stood still
+    // :21-26). [OURS OP-270] the coarser form is the still copy, as the game picks the level of detail; and the band: a mesh that stood still
     // sways again once it had room with a sixteenth to spare STILL_REQUESTS times in a row (the sixteenth alone let a mesh change form
     // every request while the room swung by 4 to 15 %; their 60 % would keep plants still beside free room).
     constexpr uint32_t STILL_REQUESTS = 32;
@@ -15218,7 +15233,7 @@ class RtScene12 {
                   .vertexBuffer = (set.positions != UINT64_MAX) ? set_pool_->GetGPUVirtualAddress() + set.positions + (uint64_t{desc_vertex} * 12) : 0,
                   .geometryIndexAndFlagsBuffer = template_geometry_->GetGPUVirtualAddress(),
               };
-              if (set.micromaps) {
+              if (masked && set.micromaps) {
                 arg.opacityMicromapIndexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_32BIT;
                 arg.opacityMicromapIndexBufferStride = 4;
                 arg.opacityMicromapArray = set.micromaps->GetGPUVirtualAddress();
@@ -15711,7 +15726,7 @@ class RtScene12 {
       }
 
       // Opacity micromaps (DXR 1.2) baked for leaves built two rounds of the slots back or more (their first compaction and
-      // rows read: that slot's next trace, the third after with two requests a frame): their arrays built now from the bakes'
+      // rows read: that slot's next trace): their arrays built now from the bakes'
       // upload buffers (none when every triangle has a special index), their BLASes again below.
       struct MicromapArray {
         std::unique_ptr<MicromapBake> bake;
@@ -15801,7 +15816,8 @@ class RtScene12 {
               pending_set_frees_.push_back({.value = own_value_ + 1, .template_first = set->template_first,
                                             .templates = (set->template_first != UINT32_MAX) ? set->clusters : 0u});
               set->template_first = UINT32_MAX;
-              // Past this request's followers too: the Light Bounce's and reflections' requests trace its scene.
+              // Past this request's followers too: Path-Traced Torch Light's, the Light Bounce's and the reflections' requests trace its
+              // scene (three, as many as SLOTS).
               for (auto* kept : {std::addressof(set->micromaps), std::addressof(set->micromap_inputs)}) {
                 if (*kept) releases_.push_back({.value = own_value_ + 1 + SLOTS, .resource = std::move(*kept)});
               }
@@ -16840,7 +16856,9 @@ class RtScene12 {
       separate_bytes += (mesh.bytes + 0xFFFFu) & ~uint64_t{0xFFFFu};
       if (mesh.placed || instance_count == MAX_INSTANCES) continue;
       const bool current = mesh.drawn_frame == scene_frame;
-      const bool recent = !mesh.terrain && mesh.drawn_frame + RECENT_FRAMES >= scene_frame;
+      // Not at a new scene (kept frames 1): this trace's end lets those go with its own value (ReleaseMesh), and the requests after it
+      // still trace this TLAS.
+      const bool recent = !mesh.terrain && !(version >= 24 && shared.rt_kept_frames == 1) && mesh.drawn_frame + RECENT_FRAMES >= scene_frame;
       if (!current && !recent) continue;
       if (mesh.transforms.empty()) {
         AddInstance(slot, &instance_count, mesh.blas.address, mesh.record, mesh.foliage || mesh.thin, nullptr, mesh.record, InstanceMask(mesh));
@@ -17983,7 +18001,7 @@ class RtScene12 {
     // lights out (lights_dark below). A switch of it drops the lights' kept bits once (their mode).
 #if defined(RENODX_RTXDI_DI)
     // Before v35 the passes ran in this request (the light surface packed before it): not honoured by this helper, said once a
-    // process (no v32-v34 sender exists outside the harness: no addon sends RT_DI_LIGHTS before S8).
+    // process (no v32-v34 sender exists outside the harness: the add-on sends RT_DI_LIGHTS from bridge v35 on).
     const bool lights_asked_old = version >= 32 && version < 35 && (shared.rt_di_flags & dlaa_bridge::RT_DI_LIGHTS) != 0;
     if (static bool old_said = false; lights_asked_old && !std::exchange(old_said, true)) {
       slow_report_ += std::format("{}[TW ray tracing] Bridge v{} asked Path-Traced Torch Light: it needs v35 (the DI request).",
@@ -18331,7 +18349,7 @@ class RtScene12 {
             bounce_motion_views_[0] = ao_motion;
           }
           const bool ao_moved = ao_motion != nullptr && bounce_motion_views_[0] == ao_motion;
-          // b2 (rt_ao_half.hlsli AoHalf): the chain's last registers as sent, the half grid, the form's bits.
+          // b2 (rt_ao_half.hlsli AoHalf): the chain's last registers for places from this frame's eye, the half grid, the form's bits.
           const uint32_t half_width = (shared.rt_width + 1) / 2;
           const uint32_t half_height = (shared.rt_height + 1) / 2;
           std::array<uint32_t, 20> ao_constants = {};
@@ -19165,7 +19183,7 @@ class RtScene12 {
       return false;
     }
     auto& gpu = omm_gpu_;
-    // [OURS] R-1863: the SDK hands its samplers over as static ones (omm.h staticSamplers), but its shaders declare them as
+    // [OURS OP-269: forced] R-1863: the SDK hands its samplers over as static ones (omm.h staticSamplers), but its shaders declare them as
     // an unbounded array (omm_platform.hlsli: SamplerState s_samplers[] : register(s0)). The D3D12 spec never allowed that
     // mapping [DirectX-Specs d3d/ResourceBinding.md:1042 "Arrays of static samplers are not permitted"]; Agility 1.621.0
     // enforces it (CreateComputePipelineState E_INVALIDARG: "Resource arrays must be mapped to descriptor tables"). So the
@@ -22275,7 +22293,7 @@ class RtScene12 {
   // The leaves get their micromaps (the last scene build's: DXR 1.2, the OMM SDK, the addon's RT_MICROMAPS): RT_MICROMAPS
   // in the shaders' settings (rt_scene.hlsli LEAF_MICROMAPS; without it TRACE_SURFACE alpha-tests the leaves).
   bool leaf_micromaps_ = false;
-  bool test_bad_list_ = false;  // RENODX_TW_TEST_BAD_LIST's trace (TraceScene): its Close refused
+  bool test_bad_list_ = false;  // RENODX_TW_TEST_BAD_LIST's trace (Trace): its Close refused
   // A capture with RT_THIN (RECORD_THIN) seen; sticky: static meshes are captured once (the trace's TRACE_SHEETS).
   bool sheets_met_ = false;
   ComPtr<ID3D12InfoQueue> info_queue_;  // RENODX_TW_D3D12_DEBUG
@@ -22554,6 +22572,7 @@ class RtScene12 {
   std::optional<bool> nrd_reflections_whole_;
   bool nrd_camera_said_ = false;  // Trace's line: a camera NRD refuses (once a helper)
   bool raw_reflections_said_ = false;  // Paths' line: the reflections' raw samples sent unfiltered (once a helper)
+  bool paths_refused_said_ = false;    // Paths' line: no memory for the paths' textures (once a helper)
   // The local lights' bits kept over frames (HISTORY_LIGHTS), the last trace that wrote them and its lights.
   std::array<ComPtr<ID3D12Resource>, 2> light_history_;
   uint32_t lights_frame_ = UINT32_MAX;

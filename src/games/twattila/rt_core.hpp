@@ -214,7 +214,7 @@ struct Settings {
   // River Mirror in Rays (Experimental; bridge RT_SCENE_RIVER_REAL_WATER): battle rivers and lakes at a ray's hit mirror as
   // real water, not as the game's material.
   bool river_real_water = false;
-  // Path Tracing SER (Experimental): the paths' and reflections' rays with DXR 1.2's shader execution reordering.
+  // Path Tracing SER (Experimental): the paths' rays with DXR 1.2's shader execution reordering.
   bool path_ser = false;
   // SHaRC Radiance Cache (with Path Tracing): NVIDIA's SHaRC for what the screen does not know.
   bool sharc = false;
@@ -5692,13 +5692,13 @@ inline bool TraceLightBounce(ID3D11DeviceContext* native, ID3D11Texture2D* prepa
   const D3D11_BOX region = {.left = 0, .top = 0, .front = 0, .right = width, .bottom = height, .back = 1};
   native->CopySubresourceRegion(bridge.rt_light.texture.Get(), 0, 0, 0, 0, prepared_light, 0, &region);
   runtime.path_frames = PathFrames(runtime.path_frames, runtime.settings.path_tracing, runtime.bounced_frame, runtime.frame);
-  // The unified mode has nothing to learn first: with RT_PATH_KEPT_CUBE its sky is the game's ambient light of this frame's
+  // The unified mode has no light to learn first: with RT_PATH_KEPT_CUBE its sky is the game's ambient light of this frame's
   // first sun draw (rt_path.hlsli KeptShade, SkyLight), as NVIDIA's reads its sky map from the first frame on. It starts
   // where the frame before can be shown once more (`hold` below: the draws before this bounce have the game's ambient in).
   const bool shows_last = can_hold && (resolves_since_sky == UINT64_MAX || resolves_since_sky >= HELD_AFTER_SKY_FRAMES);
   const bool unified_sky = UnifiedAsked();
-  // The helper learns nothing under its sky, so its frames are no part of the paths' PATH_AMBIENT_FRAMES; what they
-  // learned before it stands.
+  // Under its sky the helper learns the screen's mean base colour alone, no light, so its frames are no part of the paths'
+  // PATH_AMBIENT_FRAMES; what they learned before it stands.
   if (unified_sky && runtime.path_frames > 1) {
     --runtime.path_frames;
   }
@@ -6163,7 +6163,6 @@ inline std::array<ID3D11ShaderResourceView*, 2> Reflections(ID3D11DeviceContext*
                  | (runtime.settings.specular_occlusion ? dlaa_bridge::RT_SPECULAR_OCCLUSION : 0u)
                  | (dlaa_bridge::bridge.reconstructing ? dlaa_bridge::RT_REFLECTIONS_RAW : 0u)
                  | (dlaa_bridge::bridge.nrd_ask_reflections ? dlaa_bridge::RT_PATH_NRD : 0u)
-                 | (runtime.settings.path_ser ? dlaa_bridge::RT_PATH_SER : 0u)
                  | (runtime.settings.reflection_reuse ? dlaa_bridge::RT_REFLECTIONS_REUSE : 0u)
                  | (runtime.settings.reflection_own ? dlaa_bridge::RT_REFLECTIONS_OWN : 0u)
                  | (runtime.settings.water_steady ? dlaa_bridge::RT_REFLECTIONS_STEADY : 0u)

@@ -20,7 +20,8 @@
 // [OURS: outside the view the rule without that option: what slept stays past the 1,000 frames (:129).]
 // [OURS, the two rules put together: standing torches by the option, moving ones by the default (:124-128: gone at once). With
 // the option a moving one stays where it was last seen: men who walk out of a still view one behind the other would leave a heap
-// of torches at its edge. No torch moved in the logs of 12-18.]
+// of torches at its edge. None was carried in the logs of 12-18 and 12-23: a few swing where they hang (3.9 cm a frame at most), and
+// what travels on the campaign map leaves rows of lights that each stand, about 34 frames long.]
 
 #include <algorithm>
 #include <array>

@@ -365,7 +365,8 @@ bool AlphaPasses(uint record_index, uint primitive, float2 barycentrics) {
 // pass (NearestBlocker stops there too, with the nearest pass so far); the trace pass's sun, ambient and Light Through
 // Leaves rays (OCCLUDED_REACHING), the layers (TRACE_NEAREST_REACHING) and the kind-A rays outside the trace pass
 // (OCCLUDED_KIND_A) go on to FAR_CANDIDATES instead; the Light Bounce's, the paths' and the reflections' alpha-tested
-// rays (TRACE_SURFACE_TESTED) are uncapped (capped only under SURFACE_CAPPED, an Experimental row).
+// rays (TRACE_SURFACE_TESTED) are uncapped (capped only under SURFACE_CAPPED, an Experimental row). [OURS OP-266: both caps, until
+// R-927: RTXPT and RTXDI have none.]
 static const uint MAX_CANDIDATES = 64u;
 // The far cap of REACHING_LOOP's callers (G1-C dv1: 256 from G1's window crossings, a 4x bound a call).
 static const uint FAR_CANDIDATES = 256u;
@@ -396,9 +397,10 @@ static const float SMOKE_UNSEEN = 1.f / 1024.f;
 // computation using Russian roulette", Tr < 0.05].
 static const float SMOKE_FAINT = 0.05f;
 
-// The TLAS's instance masks (rt_d3d12.hpp: solids 1, the smoke's own instance 2, the leaves' meshes 4): the rays toward
-// the sun meet all (ALL_INSTANCES); the others (the ambient, the local lights, the paths, the reflections) leave the
-// smoke out in the hardware; NO_LEAVES, LEAVES: without the leaves' meshes, them alone.
+// The TLAS's instance masks (rt_d3d12.hpp: solids 1, the leaves' meshes 4; the smoke's 2 is in a structure of its own,
+// smoke_scene): every player's ray leaves grass and smoke out (NO_GRASS_SMOKE); the sun's and the ambient's meet grass with
+// a second ray, the sun's and the fog's the smoke with one in its structure. All at once (ALL_INSTANCES): the reference
+// alone. Light Through Leaves meets the leaves apart (NO_LEAVES, LEAVES).
 static const uint ALL_INSTANCES = 0xFFu;
 static const uint NO_LEAVES = 0xFBu;
 static const uint SMOKE = 0x02u;
@@ -409,7 +411,7 @@ static const uint LEAVES = 0x04u;
 // met only by the sun's rays (GRASS) and the ambient's short ones (GRASS_STILL: contact shade needs no sway, and these
 // blades' rays cost a quarter of the clusters', ATN's river: 4 ms of the paths): the point lights', the fog's, the Light
 // Bounce's, the paths' and the reflections' pass it (most of a frame's rays crossed whole fields of it: ATN's 2026-10-29
-// profile, a 4K harness field of 3721 patches: reflections 11 ms).
+// profile, a 4K harness field of 3721 patches: reflections 11 ms). [OURS OP-267, until one ray meets everything as in RTXPT.]
 static const uint NO_GRASS = 0xC7u;
 static const uint NO_GRASS_SMOKE = 0xC5u;
 static const uint GRASS = 0x18u;
@@ -558,8 +560,8 @@ bool Occluded(float3 origin, float3 direction, float range, uint instances) {
 
 // The nearest surface among `instances` along a ray toward the sun (alpha-tested as Occluded; its query, committed:
 // CommittedStatus says whether one was). Past MAX_CANDIDATES alpha-tested surfaces the last counts: blocked, as
-// Occluded's rays are; TraceSurface's cut-out leg keeps it, so X09's one visibility kind (SURFACE_OCCLUDED's
-// Occluded(CUT_OUTS)) holds until both legs move together (P14b). The trace pass's sun, ambient and Light Through
+// Occluded's rays are. A player's rays ask it for the ambient's short way through grass alone (rt_trace.cs_6_5.hlsl);
+// the others are the tests' (CONTROL_SURFACE_LEAVES_CULLED, START_CENSUS). The trace pass's sun, ambient and Light Through
 // Leaves rays take OCCLUDED_REACHING instead of Occluded's rule (D-3).
 #define TRACE_NEAREST(query, ray, instances)                                                       \
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;                                            \

@@ -54,6 +54,13 @@
 //     have; the trace is the module's trace shader on them with the prepared geometry at t48, bit for bit, and not the one with either
 //     of the two at both places. Off (12-23): the same, for the samples' patches lie on the planes. With it on, the scene's farther part is
 //     dark: its own plane lights nothing of itself, the nearer part faces away from it.
+// 15. (12-23, R-2898) The rays' bounce at Full with NRD on: after three frames of independent noise the frame shows this frame's
+//     trace bit for bit, with a history share of 0.95 asked for (NRD-Sample Composition.cs.hlsl:74: one load of the denoised light).
+//     Without NRD, and at Half, the resolve's average over frames stays: most texels differ from the trace.
+// 16. (12-23, R-2899) The prepared light of a texel with a surface in its block is the mean of those surfaces, at Half and at
+//     Quarter, whether or not its own place (the block's first pixel) is the sky, within 3.2 % (its 10-bit channel's largest
+//     step), with a sky ten times as bright in 3 of 10 pixels.
+// 17. (12-23, R-2877) The prepared light's levels at 3840 x 2160: 7 at Full (texels up to 64 pixels, as NVIDIA's), 6 at Half and Quarter.
 // Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there).
 // tests.exe <repository root> <the game's shader dump>; exit 0 = every bar holds.
 
@@ -323,6 +330,7 @@ struct SceneOptions {
   bool directional = false;
   bool plain_surface = false;  // one colour, one normal (bar 1's correlation)
   float bounce = 1.f;          // the bounce's largest value
+  bool sky = false;            // 3 of 10 pixels without a surface, the light there 10 times as bright (bar 16)
 };
 
 Scene MakeScene(const SceneOptions& options) {
@@ -357,6 +365,10 @@ Scene MakeScene(const SceneOptions& options) {
     const float depth = 0.5f + 0.0001f * static_cast<float>(x) + ((index / scene.width) > scene.height / 3 ? 0.1f : 0.f);
     depths[index] = (uint32_t{scene.stencil.back()} << 24) | static_cast<uint32_t>(depth * 16777215.f);
     pattern[index] = {Uniform(0.01f, 4.f), Uniform(0.01f, 4.f), Uniform(0.01f, 4.f), 1.f};
+    if (options.sky && Uniform(0.f, 1.f) < 0.3f) {
+      depths[index] |= 0xFFFFFFu;
+      for (size_t channel = 0; channel < 3; ++channel) pattern[index][channel] *= 10.f;
+    }
   }
   scene.gbuffer[0] = Make(scene.width, scene.height, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS, normals.data(), 4);
   scene.gbuffer[1] = Make(scene.width, scene.height, DXGI_FORMAT_R8G8B8A8_UNORM, ALL_BINDS, colours.data(), 4);
@@ -1531,6 +1543,16 @@ void Twin() {
 
 }  // namespace
 
+// The scene's camera with a projection of its own: positions (ndc.xy, 1) / w at w = 0.2 depth + 0.1, so the identity with w = z.
+std::vector<float> ProjectingCamera(const Scene& scene) {
+  std::vector<float> camera = scene.camera_values;
+  camera[9 * 4 + 0] = 1.f;
+  camera[10 * 4 + 1] = 1.f;
+  camera[12 * 4 + 2] = 1.f;
+  for (size_t index = 0; index < 4; ++index) camera[(13 + index) * 4 + index] = 1.f;
+  return camera;
+}
+
 // ---- 11. Multi-Bounce's light in the prepare ----
 void Prepared() {
   const Scene scene = MakeScene({.width = 1024, .height = 768});
@@ -1542,13 +1564,8 @@ void Prepared() {
     for (size_t channel = 0; channel < 3; ++channel) texel[channel] = packed::XMConvertFloatToHalf(LAST[channel]);
   }
   context->UpdateSubresource(objects.history[objects.history_index].texture.Get(), 0, nullptr, last.data(), scene.width * 8, 0);
-  // The last frame's camera, this one's: positions (ndc.xy, 1) / w at w = 0.2 depth + 0.1, so its own projection is the identity
-  // with w = z.
-  std::vector<float> camera = scene.camera_values;
-  camera[9 * 4 + 0] = 1.f;
-  camera[10 * 4 + 1] = 1.f;
-  camera[12 * 4 + 2] = 1.f;
-  for (size_t index = 0; index < 4; ++index) camera[(13 + index) * 4 + index] = 1.f;
+  // The last frame's camera, this one's.
+  const std::vector<float> camera = ProjectingCamera(scene);
   objects.previous_camera = Constants(camera.data(), static_cast<UINT>(camera.size() * 4));
   const auto current = Constants(camera.data(), static_cast<UINT>(camera.size() * 4));
   module::runtime.settings.bounces = 1.f;
@@ -1741,6 +1758,149 @@ void Faces() {
   const size_t both_planes = differ(on, drawn(objects.prepared_planes, objects.prepared_planes));
   Bar(14, apart == 0 && both_planes > 0, Text("on: %zu texels off the trace on the planes with the geometry's own normals (%zu with the planes' at t48 too)", apart, both_planes));
   runtime.settings.backface = 0.f;
+}
+
+// ---- 15. NRD's finished bounce ----
+std::vector<Half4> rays_bounce;  // what the made-up rays give (Finished)
+void Finished() {
+  auto& runtime = module::runtime;
+  auto& objects = runtime.objects;
+  auto& bridge = twattila::dlaa_bridge::bridge;
+  module::ray_traced_trace.store([](ID3D11DeviceContext* native, ID3D11Texture2D*, UINT, UINT, UINT, ID3D11Texture2D* traced, bool, bool* held) {
+    D3D11_TEXTURE2D_DESC desc;
+    traced->GetDesc(&desc);
+    native->UpdateSubresource(traced, 0, nullptr, rays_bounce.data(), desc.Width * 8, 0);
+    *held = false;
+    return true;
+  });
+  struct Route {
+    const char* name;
+    bool nrd;
+    UINT scale;
+    bool finished;
+  };
+  for (const Route& route : {Route{"NRD, Full", true, 1, true}, Route{"no denoiser, Full", false, 1, false}, Route{"NRD, Half", true, 2, false}}) {
+    const Scene scene = MakeScene({.width = 1024, .height = 768, .scale = route.scale});
+    const std::vector<float> camera = ProjectingCamera(scene);
+    objects.previous_camera = Constants(camera.data(), static_cast<UINT>(camera.size() * 4));
+    const auto current = Constants(camera.data(), static_cast<UINT>(camera.size() * 4));
+    rays_bounce = Read<Half4>(objects.history[objects.history_index].texture.Get());  // its alpha: each surface's distance
+    bridge.nrd_bounce = route.nrd;
+    const Texture light = Make(scene.width, scene.height, DXGI_FORMAT_R16G16B16A16_FLOAT, ALL_BINDS);
+    SetForm(&light, module::FORM_PER_DRAW);
+    for (int frame = 0; frame < 3; ++frame) {
+      ++runtime.frame;
+      runtime.settings.history = module::HISTORY_SHARE;  // as Update asks for it every frame
+      for (Half4& texel : rays_bounce) {
+        for (size_t channel = 0; channel < 3; ++channel) texel[channel] = packed::XMConvertFloatToHalf(Uniform(0.02f, 1.f));
+      }
+      twattila::material_id::state = {};
+      SetFrame(scene, light);
+      Sun sun = ALL;
+      sun.standard = true;
+      sun.camera = current.Get();
+      DrawSun(scene, light, sun);
+    }
+    const auto shown = Read<Half4>(objects.history[objects.history_index].texture.Get());
+    size_t apart = 0;
+    for (size_t index = 0; index < shown.size(); ++index) apart += shown[index] != rays_bounce[index] ? 1 : 0;
+    Bar(15, objects.traced_rays && (route.finished ? apart == 0 : apart * 2 > shown.size()),
+        Text("%s: %zu of %zu texels off the rays' bounce after three frames (%s)", route.name, apart, shown.size(), route.finished ? "none wanted" : "averaged: most wanted"));
+  }
+  module::ray_traced_trace.store(nullptr);
+  bridge.nrd_bounce = false;
+  runtime.settings.history = 0.f;
+}
+
+// ---- 16. A block's light without the sky ----
+void SurfacesAlone() {
+  for (const UINT scale : {2u, 4u}) {
+    const Scene scene = MakeScene({.width = 1024, .height = 768, .scale = scale, .sky = true});
+    auto& runtime = module::runtime;
+    auto& objects = runtime.objects;
+    const std::vector<float> camera = ProjectingCamera(scene);
+    const auto current = Constants(camera.data(), static_cast<UINT>(camera.size() * 4));
+    ++runtime.frame;
+    runtime.settings.radius = 1.f;
+    runtime.settings.units_per_metre = 1.f;
+    runtime.settings.steps = 2.f;
+    runtime.settings.slices = 1.f;
+    const Texture light = Make(scene.width, scene.height, DXGI_FORMAT_R32G32B32A32_FLOAT, ALL_BINDS);
+    Need(module::Prepare(context.Get(), device.Get(), {scene.width, scene.height, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, ALL_BINDS, 0, 0},
+                         DXGI_FORMAT_R32G32B32A32_FLOAT, scale, false),
+         "the module's objects for an fp32 light");
+    context->CopyResource(light.texture.Get(), scene.pattern.texture.Get());
+    SetForm(&light, module::FORM_PER_DRAW);
+    twattila::material_id::state = {};
+    SetFrame(scene, light);
+    Sun sun = ALL;
+    sun.standard = true;
+    sun.black = false;
+    sun.camera = current.Get();
+    DrawSun(scene, light, sun);
+    const UINT width = scene.width / scale;
+    const UINT height = scene.height / scale;
+    const Texture wide = Make(width, height, DXGI_FORMAT_R32G32B32A32_FLOAT, ALL_BINDS);
+    ComPtr<ID3D11ShaderResourceView> prepared;
+    Need(SUCCEEDED(device->CreateShaderResourceView(objects.prepared_light.texture.Get(), nullptr, &prepared)), "the prepared light");
+    SetFrame(scene, wide);
+    context->OMSetRenderTargets(1, wide.rtv.GetAddressOf(), nullptr);
+    context->PSSetShader(shaders.read1.Get(), nullptr, 0);
+    context->PSSetShaderResources(1, 1, prepared.GetAddressOf());
+    context->Draw(3, 0);
+    const auto got = Read<Float4>(wide.texture.Get());
+    const auto drawn = Read<Float4>(scene.pattern.texture.Get());
+    const auto depths = Read<uint32_t>(scene.depth.texture.Get());
+    size_t mixed = 0;
+    size_t right = 0;
+    size_t with_sky = 0;  // the whole block's mean fits
+    for (size_t index = 0; index < got.size(); ++index) {
+      const size_t corner = ((index / width) * scene.width + index % width) * scale;
+      const auto is_sky = [&](size_t pixel) { return (depths[pixel] & 0xFFFFFFu) == 0xFFFFFFu; };
+      std::array<double, 3> surfaces = {};
+      std::array<double, 3> all = {};
+      size_t counted = 0;
+      for (UINT y = 0; y < scale; ++y) {
+        for (UINT x = 0; x < scale; ++x) {
+          const size_t pixel = corner + size_t{y} * scene.width + x;
+          counted += is_sky(pixel) ? 0 : 1;
+          for (size_t channel = 0; channel < 3; ++channel) {
+            all[channel] += drawn[pixel][channel];
+            surfaces[channel] += is_sky(pixel) ? 0.f : drawn[pixel][channel];
+          }
+        }
+      }
+      if (counted == 0 || counted == size_t{scale} * scale) continue;
+      ++mixed;
+      std::array<bool, 2> fits = {true, true};
+      for (size_t channel = 0; channel < 3; ++channel) {
+        const double own = surfaces[channel] / static_cast<double>(counted);
+        const double whole = all[channel] / (scale * scale);
+        fits[0] = fits[0] && std::abs(got[index][channel] - own) <= 0.032 * own;
+        fits[1] = fits[1] && std::abs(got[index][channel] - whole) <= 0.032 * whole;
+      }
+      right += fits[0] ? 1 : 0;
+      with_sky += fits[1] ? 1 : 0;
+    }
+    Bar(16, mixed > 10000 && right == mixed,
+        Text("scale %u: %zu of %zu texels with sky in their block hold their surfaces' mean light (%zu the whole block's)", scale, right, mixed, with_sky));
+  }
+}
+
+// ---- 17. The prepared light's levels at 4K ----
+void Levels() {
+  for (const auto& [scale, wanted] : {std::pair{1u, 7u}, std::pair{2u, 6u}, std::pair{4u, 6u}}) {
+    module::runtime.objects = {};
+    Need(module::Prepare(context.Get(), device.Get(), {3840, 2160, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT, ALL_BINDS, 0, 0},
+                         DXGI_FORMAT_R16G16B16A16_FLOAT, scale, false),
+         "the module's objects at 4K");
+    const auto& objects = module::runtime.objects;
+    D3D11_TEXTURE2D_DESC desc;
+    objects.prepared_light.texture->GetDesc(&desc);
+    Bar(17, objects.prepared_levels == wanted && desc.MipLevels == wanted && objects.prepared_planes.level_rtvs[wanted - 1] != nullptr,
+        Text("scale %u: %u levels, texels up to %u pixels", scale, objects.prepared_levels, scale << (objects.prepared_levels - 1)));
+  }
+  module::runtime.objects = {};
 }
 
 // ---- 10. Each lighting model's diffuse colour against the game's own shaders ----
@@ -2068,6 +2228,9 @@ int main(int argc, char** argv) {
   Twin();
   Prepared();
   Faces();
+  Finished();
+  SurfacesAlone();
+  Levels();
   Models(root, argv[2]);
   Guides();
   // ---- 9. The bounce rays' reach ----

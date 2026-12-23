@@ -376,7 +376,7 @@ class Nrd12 {
     common.denoisingRange = denoising_range;
     common.disocclusionThresholdAlternate = 0.1f;  // main :3477, hair's: no pixel is marked as a strand
     // [OURS OP-258: isHistoryConfidenceAvailable stays off, where the sample has it with SHaRC (main :3483): its confidence is made of
-    // SHaRC's gradient, which the helper does not have yet (R-2380).]
+    // the gradient of paths in SHaRC's update, whose passes are planned and not built yet (R-2760).]
     common.frameIndex = frame_index_;
     common.accumulationMode = (frames_since_reset == 0) ? nrd::AccumulationMode::CLEAR_AND_RESTART : nrd::AccumulationMode::CONTINUE;
     common.timeDeltaBetweenFrames = fixed_frame_ms;

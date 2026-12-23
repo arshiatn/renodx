@@ -51,7 +51,7 @@ static float3 sun_tint = 1.f;
 float3 ThinColour(float3 world) {
   if ((path_flags & PATH_TINT_GUIDES) == 0u) return 1.f;
   const float4 clip = ClipOf(world, view_projection);
-  const float2 uv = clip.xy / max(clip.w, 9.998521e-7f) * float2(0.5f, -0.5f) + 0.5f;
+  const float2 uv = clip.xy / max(clip.w, 9.998521e-7f) * float2(0.5f, -0.5f) + 0.5f + PictureShift(max(clip.w, 9.998521e-7f));
   if (clip.w <= 0.f || any(uv < 0.f) || any(uv >= 1.f)) return 1.f;
   const uint2 pixel = min(uint2(uv * float2(width, height)), uint2(width, height) - 1u);
   const float4 seen = positions[pixel];

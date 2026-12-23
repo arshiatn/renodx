@@ -137,12 +137,13 @@ bool RtLocalLightTraced(int2 render_pixel, float4 light, out float visibility) {
     const uint bucket = t_rt_light_table.Load(RT_LIGHT_TABLE_HEADER_BYTES + (RtLightTableBucket(cell.x, cell.y, cell.z) * 4u));
     const uint first_entry = RT_LIGHT_TABLE_HEADER_BYTES + ((RT_LIGHT_TABLE_BUCKETS + (bucket & RT_LIGHT_TABLE_FIRST_MASK)) * 4u);
     const uint first_light = t_rt_light_table.Load(0u);
+    // By the place alone [NV: RTX Remix a437ee8 rtx_light_manager.cpp:568-597: a sphere light is the same one by its place, no radius
+    // asked]: this list holds every light of a place, and a fire's reach can halve or double in the records' frames (the campaign
+    // map's fires, log of 12-23): asked for it too, the fire was lit by the picker and by the game at once, unshadowed.
     [loop]
     for (uint entry = 0u; entry < (bucket >> RT_LIGHT_TABLE_COUNT_SHIFT); ++entry) {
-      const float4 torch = asfloat(t_rt_light_table.Load4(first_light + (t_rt_light_table.Load(first_entry + (entry * 4u)) * 16u)));
-      const float3 offset = torch.xyz - light.xyz;
-      if (dot(offset, offset) < RT_LIGHT_MATCH_DISTANCE * RT_LIGHT_MATCH_DISTANCE
-          && abs(torch.w - light.w) <= max(torch.w, light.w) * RT_LIGHT_MATCH_REACH) {
+      const float3 offset = asfloat(t_rt_light_table.Load3(first_light + (t_rt_light_table.Load(first_entry + (entry * 4u)) * 16u))) - light.xyz;
+      if (dot(offset, offset) < RT_LIGHT_MATCH_DISTANCE * RT_LIGHT_MATCH_DISTANCE) {
         visibility = 0.f;
         return true;
       }

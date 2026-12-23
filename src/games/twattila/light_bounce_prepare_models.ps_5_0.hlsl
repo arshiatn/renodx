@@ -8,4 +8,6 @@
 // the anti-aliasing but the game's MSAA: its prepare (light_bounce_prepare_ms) keeps the standard model's.
 Texture2D<uint2> game_stencil : register(t48);  // the stencil in g
 #define BOUNCE_DIFFUSE_RULE(texel) (((game_stencil.Load(int3(texel, 0)).g & 3u) == 3u) ? 1.f : 0.f)
+// Attila's depth buffer is cleared to 1 (standard z), as the trace has it (light_bounce_trace_screen_reach).
+#define BOUNCE_SKY_DEPTH 1.f
 #include "./light_bounce_prepare.ps_5_0.hlsl"

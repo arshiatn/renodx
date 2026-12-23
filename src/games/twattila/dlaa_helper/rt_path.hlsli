@@ -203,6 +203,8 @@ static const float REUSE_W_CLAMP = 10.f;      // a sample's weight at most this 
 // G1 Raytraced in the REUSE_BALANCED_RAYTRACED twins (rt_reuse*_balanced_raytraced: RT_PATH_REUSE_BALANCED_RAYTRACED),
 // Validate's kept light read in the paths (the host sets it with the row); the other builds read none (0: the bits' code
 // compiled out, the shipped code to the byte).
+// UNIFIED_PT, here and below: "the mode" and "the mode's default" are these twins, which only the tests run since R-1865
+// (rt_d3d12.hpp GiTwinTest); a player's unified mode is RTXDI's ReSTIR PT (rt_pt_*, rt_rtxdi_pt_bridge.hlsli).
 // R-1812 (fbu3 S1, ATN + coord 12-11: NVIDIA's own default): the unified mode's GI twins correct their bias with RTXDI
 // GI's Basic mode, its default for GI temporal, spatial and spatio-temporal (RTXDI-Library 3.2 Source\ReSTIRGI.cpp
 // :38, :54, :71; RtxdiParameters.h :34, :36: 1 / M "very biased", Basic "MIS-like normalization but assume that every
@@ -460,11 +462,14 @@ static const float CACHE_RELEARN = 0.f;
 static const float CACHE_RELEARN = 0.125f;  // the share of the paths that leaves the cache out (PathRadiance)
 #endif
 // The learned lighting's 32-bit sums (rt_cache_fill: one bounce texel in eight adds x, x^2 and a base colour of 0 to 1, and
-// y up to LIGHT_FIT_MAX_Y): at most 1024 an add for each, 2^32 / 1024 = 4.2 M adds, 33.5 M bounce texels, just over an 8K
-// screen at scale 1. At 4096 x and the base colour wrapped past 8.4 M texels, the 4K screen's 8.3 M just under it.
+// y, the light over the base colour, up to LIGHT_FIT_MAX_Y). x and the base colour: at most 1024 an add, 2^32 / 1024 = 4.2 M
+// adds, 33.5 M bounce texels, just over an 8K screen at scale 1. y: at most 2048 an add, 16.8 M bounce texels all at the
+// limit, so never at 4K, and at 8K scale 1 only past a mean y of 32 (21 in the brightest recording, the sea by day).
+// Attila's day sun is 50 / 30 / 17 there: with y cut at 16 the sun learned from the screen came out 37 to 63 % too dark in one
+// channel, the shade too bright.
 static const float LIGHT_FIT_X = 1024.f;
-static const float LIGHT_FIT_Y = 64.f;
-static const float LIGHT_FIT_MAX_Y = 16.f;
+static const float LIGHT_FIT_Y = 32.f;
+static const float LIGHT_FIT_MAX_Y = 64.f;
 static const float LIGHT_FIT_BLEND = 0.1f;
 static const float UNSEEN_ALBEDO = 0.35f;
 static const float CONTACT_RANGE = 0.3f;  // metres (ContactShade)
@@ -638,7 +643,7 @@ bool SeenNow(float3 world, float3 normal, out uint2 pixel) {
   pixel = 0u;
   const float4 clip = ClipOf(world, view_projection);
   if (clip.w <= 0.f) return false;
-  const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
+  const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f + PictureShift(clip.w);
   if (any(uv < 0.f) || any(uv >= 1.f)) return false;
   pixel = min(uint2(uv * float2(width, height)), uint2(width, height) - 1u);
   const float4 seen = positions[pixel];
@@ -667,7 +672,7 @@ float3 HitAlbedo(float3 hit, float3 hit_normal) {
   if (CacheAlbedo(hit, hit_normal, albedo)) return albedo;
   const float4 clip = ClipOf(hit, view_projection);
   if ((path_flags & PATH_GUIDES) != 0u && clip.w > 0.f) {
-    const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f;
+    const float2 uv = clip.xy / clip.w * float2(0.5f, -0.5f) + 0.5f + PictureShift(clip.w);
     const uint2 edge = min(uint2(saturate(uv) * float2(width, height)), uint2(width, height) - 1u);
     if (any(uv != saturate(uv)) && positions[edge].w > 0.f) return guide_albedo[edge].rgb;
   }
@@ -2849,10 +2854,16 @@ void PathTraceTexel(uint2 id) {
 #if defined(GI_RTXDI)
   // RTXDI ReSTIR GI's initial sample (rt_gi_bridge.hlsli GiInitialReservoir), W one over its cosine density [REF RTXPT's
   // u_SecondarySurfacePositionNormal and u_SecondarySurfaceRadiance], in the set the passes leave free: the other takes the
-  // temporal pass's result for the reflections. The origin and the normal read back as below.
+  // temporal pass's result for the reflections. The origin and the normal read back as below, but held in the SER build
+  // (PATH_REORDER): past a reorder a thread sees its own earlier write only with [reordercoherent] and a REORDER_SCOPE
+  // barrier [OFFICIAL: hlsl-specs 0027, "Memory coherence and visibility"].
+#if !defined(PATH_REORDER)
+  origin = THIS_SURFACE_ORIGIN[id].xyz;
+  normal = surface_normal[id].xyz;
+#endif
   const bool escaped = ray_distance >= 1e29f;
-  const float cosine = dot(surface_normal[id].xyz, ray_direction);
-  reservoir.hit = GlobalPlace(escaped ? THIS_SURFACE_ORIGIN[id].xyz + ray_direction * GI_SKY_DISTANCE : first_position);
+  const float cosine = dot(normal, ray_direction);
+  reservoir.hit = GlobalPlace(escaped ? origin + ray_direction * GI_SKY_DISTANCE : first_position);
   reservoir.hit_normal = escaped ? -ray_direction : ray_normal;
   reservoir.light = ray_light;
   reservoir.count = 1.f;
@@ -2862,9 +2873,9 @@ void PathTraceTexel(uint2 id) {
 #if defined(TEXEL_READ_AGAIN)
   // D-2 P2: the rays' origin and the normal as this thread wrote them before the path (THIS_SURFACE_ORIGIN, u86 / u87
   // or the controls' u58, and surface_normal, u59: all R32G32B32A32_FLOAT, the same bits). A thread's own UAV write
-  // read back needs no barrier [OFFICIAL: D3D11.3 Functional Spec 7.14.4: the first cache level is per thread group;
-  // only another group's writes need globallycoherent]; the path's sample merges here, after them (the reservoir is
-  // read only in this branch; Merge is pure, Random a hash).
+  // read back needs no barrier where no thread is reordered (PATH_REORDER: above) [OFFICIAL: D3D11.3 Functional Spec
+  // 7.14.4: the first cache level is per thread group; only another group's writes need globallycoherent]; the path's
+  // sample merges here, after them (the reservoir is read only in this branch; Merge is pure, Random a hash).
   // MUTANT_D2_ORIGIN (tests only, D2-C: must change the picture): the origin one ulp off.
   origin = THIS_SURFACE_ORIGIN[id].xyz;
 #if defined(MUTANT_D2_ORIGIN)
