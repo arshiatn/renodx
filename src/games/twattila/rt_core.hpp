@@ -107,6 +107,9 @@ constexpr const char* RAYS_A_PIXEL_GI_TOOLTIP =
     "Global Illumination takes the extra rays (up to 16 a pixel). The heaviest.\n"
     "Path tracing without Ray Reconstruction keeps one ray (NVIDIA's way).";
 
+// Ray-Traced Smoke Shadow Quality's highest step, Rays: Maximum (Settings::smoke_quality).
+constexpr uint32_t SMOKE_QUALITY_MAXIMUM = 5;
+
 struct Settings {
   bool sun_shadows = false;
   bool ambient_occlusion = false;
@@ -203,7 +206,7 @@ struct Settings {
   // output of every corner at each draw. The same positions.
   bool batched_units = false;
   // Smoke BLAS Fast Build (Experimental, with Smoke Shadows; helper113, bridge RT_SCENE_SMOKE_FAST_BUILD): the smoke's BLAS
-  // built faster each frame, its particles met in another order.
+  // built faster each frame, its particles met in another order, which the light does not follow (R-854).
   bool smoke_fast_build = false;
   // TLAS Build: Fast Build (bridge RT_SCENE_TLAS_FAST_BUILD): the scene's TLAS built PREFER_FAST_BUILD, not PREFER_FAST_TRACE.
   bool tlas_fast_build = false;
@@ -289,8 +292,9 @@ struct Settings {
   // Smoke shadows: the lit particles drawn since the last trace (InstallSmokeShadows' shaders: smoke and dust) dim the
   // ray-traced sun, a frame late (CaptureParticles, rt_smoke).
   bool smoke_shadows = false;
-  // Smoke Shadow Quality (dlaa_bridge.h RT_SMOKE_QUALITY_SHIFT): 3, Ultra: High's rays, more room; 4 and 5, Extreme and
-  // Maximum: twice the rays, room and particles twice and four times Ultra's.
+  // Ray-Traced Smoke Shadow Quality: 0, Shadow Map: no smoke in the rays, its shadow read from the smoke's map (rt_scene.hpp
+  // SmokeMapStrength); from 1, Rays: Medium, the smoke's room (MAX_SMOKE_QUADS); 4 and 5, Extreme and Maximum: twice and four
+  // times Ultra's particles too, and at Maximum the fog's smoke by rays. A ray counts every particle it meets (R-854).
   uint32_t smoke_quality = 1;
   bool nrd = false;            // Ray Tracing Denoiser: NRD without Ray Reconstruction (dlaa_bridge.h RT_NRD)
   // Faster AO (Experimental, R-1820): off (the default), NRD's AO reads each AO ray's hit distance (bridge
@@ -736,14 +740,14 @@ constexpr uint64_t SCENE_GONE_MS = 1000;
 constexpr uint64_t RELEASE_LINE_MS = 10000;
 // Smoke Shadows: the particles streamed out between traces at most (48 bytes each; a draw holds its whole list, nearly all
 // without opacity: 742 of a battle's 47884 had some, and at 65536 a list drawn first took the place of the catapults' smoke
-// for good, ATN's debug36; Smoke Shadow Quality Extreme twice these, Maximum four times: ATN's 2026-11-12 siege filled
+// for good, ATN's debug36; Ray-Traced Smoke Shadow Quality Extreme twice these, Maximum four times: ATN's 2026-11-12 siege filled
 // them every frame, burning smoke flickered at Ultra), the quads for those with opacity at most (rt_smoke; High twice these,
 // Ultra four times, Extreme 8, Maximum 16), their capture's key.
 constexpr UINT MAX_PARTICLES = 1u << 19;
 // An indirect particle draw's room (SmokeVertexShader::indirect; Warhammer II's sieges drew about 20000).
 constexpr UINT INDIRECT_PARTICLES = 1u << 16;
 constexpr UINT MAX_SMOKE_QUADS = 1u << 15;
-constexpr float SMOKE_LEAST = 0.05f;  // the opacity over area a particle needs for a quad, at the least
+constexpr float SMOKE_LEAST = 0.05f;  // the opacity over area (m^2) a particle needs for a quad, at the least
 constexpr uint64_t SMOKE_KEY = 0x534D4F4B45ull;
 // Tessellated draws: their triangles a frame at most (the hull shader decides how many, so past the draw), the draws (a
 // count each), their capture's key.
@@ -799,7 +803,7 @@ constexpr UINT ROWS_STRIDE = 64;
 // and scale and emitter; behaviours: their cb_vfx_emitter_constants_common at the frame's first draw.
 struct ParticleStream {
   ComPtr<ID3D11Device> device;
-  UINT capacity = 0;  // particles (MAX_PARTICLES, by Smoke Shadow Quality)
+  UINT capacity = 0;  // particles (MAX_PARTICLES, by Ray-Traced Smoke Shadow Quality)
   ComPtr<ID3D11Buffer> particles;
   ComPtr<ID3D11ShaderResourceView> srv;
   std::vector<ComPtr<ID3D11GeometryShader>> outputs;  // as smoke_vertex_shaders (null: none)
@@ -4767,6 +4771,18 @@ inline void NotTraced(const std::string& reason) {
   renodx::utils::log::i("[Total War] Ray tracing: no trace this frame (", reason, ").");
 }
 
+// The smoke over the fog (SetFogSmoke; smoke_map.hpp MakeForFog): its maps into the bridge's textures, for this trace's request.
+struct FogSmokeFrame {
+  ID3D11ShaderResourceView* particles = nullptr;  // the streamed ones
+  ID3D11Buffer* behaviours = nullptr;
+  UINT count = 0;  // 0: no smoke
+  std::array<float, 16> inverse_view_projection = {};
+  std::array<float, 4> camera = {};
+  std::array<float, 4> eye = {};  // Runtime::eye, where the helper's places are from
+};
+using FogSmoke = void (*)(ID3D11DeviceContext*, const FogSmokeFrame&);
+static FogSmoke fog_smoke = nullptr;
+
 // This frame's trace from the main view's `depth` and `camera_buffer` (the ambient occlusion pass's, or the first sun
 // draw's): the captures, the positions, the request; false: none.
 // `depth` null: the bridge's positions (and the camera in the sun texture's texel 1) were written by the addon's own pass
@@ -5033,6 +5049,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       runtime.captures = std::move(ordered);
       runtime.slices = std::move(ordered_slices);
     }
+    // For the fog's maps below: the rays' quads take the particles.
+    const UINT smoke_particles = (runtime.particles_frame + 1 >= runtime.frame ? runtime.particles : 0);
     // Smoke Shadows: the lit particles streamed out since the last trace, those with opacity as quads facing the sun after
     // the captures (rt_smoke; its second dispatch empties the quads left): a capture whose particles dim the helper's sun rays.
     const UINT smoke_room = MAX_SMOKE_QUADS << (std::max(runtime.settings.smoke_quality, 1u) - 1u);
@@ -5040,7 +5058,8 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
     if (runtime.settings.smoke_shadows && smoke_quads != 0 && runtime.particles_frame + 1 >= runtime.frame
         && runtime.captures.size() < dlaa_bridge::RT_CAPTURES && runtime.captured_vertices + (smoke_quads * 6) <= MAX_VERTICES) {
       const auto smoke_pass = [&](UINT particles, UINT items) {
-        const std::array<uint32_t, 5> smoke = {runtime.captured_vertices, particles, dlaa_bridge::RT_TRANSFER_WIDTH, smoke_quads, std::bit_cast<uint32_t>(objects.smoke_least)};
+        const std::array<uint32_t, 5> smoke = {runtime.captured_vertices, particles, dlaa_bridge::RT_TRANSFER_WIDTH, smoke_quads,
+                                               std::bit_cast<uint32_t>(objects.smoke_least * RangeScale() * RangeScale())};
         Dispatch(native, objects.smoke_shader.Get(), {runtime.particle_stream.srv.Get(), dlaa_bridge::bridge.rt_sun.srv.Get()},
                  {dlaa_bridge::bridge.rt_vertices.uav.Get(), objects.smoke_quads_uav.Get()}, smoke.data(), sizeof(smoke), (items + 63) / 64, 1);
       };
@@ -5114,6 +5133,15 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
       Dispatch(native, objects.positions_shader.Get(), {depth, nullptr},
                {dlaa_bridge::bridge.rt_positions.uav.Get(), dlaa_bridge::bridge.rt_sun.uav.Get()}, &runtime.positions,
                sizeof(runtime.positions), (render_size[0] + 7) / 8, (render_size[1] + 7) / 8);
+    }
+    // After rt_sun and the eye, which the maps are placed by.
+    if (fog_smoke != nullptr && dlaa_bridge::bridge.rt_smoke_map.texture) {
+      fog_smoke(native, {.particles = runtime.particle_stream.srv.Get(),
+                         .behaviours = runtime.particle_stream.behaviours.Get(),
+                         .count = smoke_particles,
+                         .inverse_view_projection = camera.inverse_view_projection,
+                         .camera = runtime.positions.camera,
+                         .eye = runtime.eye});
     }
   }
   part_done(2);
@@ -5321,7 +5349,10 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                | (runtime.settings.scene_test == 4 ? dlaa_bridge::RT_NO_KEPT : 0u) | dlaa_bridge::RT_DRAWN_PLACED
                | (runtime.profile.file.is_open() ? dlaa_bridge::RT_PROFILE : 0u)
                | (runtime.settings.debug_log ? dlaa_bridge::RT_DETAILS : 0u)
-               | (std::array<uint32_t, 6>{0u, 1u, 2u, 2u, 3u, 3u}[std::min(runtime.settings.smoke_quality, 5u)] << dlaa_bridge::RT_SMOKE_QUALITY_SHIFT),
+               | (runtime.settings.smoke_shadows
+                      ? (std::array<uint32_t, SMOKE_QUALITY_MAXIMUM + 1>{0u, 1u, 2u, 2u, 2u, 3u}[std::min(runtime.settings.smoke_quality, SMOKE_QUALITY_MAXIMUM)]
+                         << dlaa_bridge::RT_SMOKE_QUALITY_SHIFT)
+                      : 0u),
       .kept_frames = (runtime.scene_gone ? 1u : kept_frames),
 #if defined(RENODX_TW_TRACED_GI_FORM)
       // The paths' first ray ends at the smaller of the bounce's reach and this one (rt_path.hlsli FirstRange): with no AO of its own the
@@ -5921,6 +5952,7 @@ inline std::string GameMemory() {
   for (const auto* shared : {&bridge.color, &bridge.depth, &bridge.motion, &bridge.output, &bridge.diffuse_albedo, &bridge.specular_albedo,
                              &bridge.normals, &bridge.roughness, &bridge.rt_vertices, &bridge.rt_positions, &bridge.rt_sun, &bridge.rt_visibility,
                              &bridge.rt_ambient, &bridge.rt_light, &bridge.rt_bounce, &bridge.rt_light_mask, &bridge.rt_fog, &bridge.rt_fog_lights,
+                             &bridge.rt_smoke_map, &bridge.rt_smoke_views,
                              &bridge.rt_tint, &bridge.rt_reflection, &bridge.rt_specular, &bridge.rt_environment, &bridge.rr_hit_distance,
                              &bridge.dlss_exposure_texture, &bridge.fg_motion, &bridge.rt_atlas}) {
     if (!shared->texture) continue;
@@ -7030,6 +7062,12 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
   if (!internal::active.load(std::memory_order_relaxed)) return false;
   internal::Trace(native, depth, camera);
   return internal::runtime.traced_frame == internal::runtime.frame;
+}
+
+// Who makes the fog's smoke maps from now on (null: nobody, no smoke in the fog).
+inline void SetFogSmoke(internal::FogSmoke function) {
+  const std::unique_lock lock(internal::runtime.mutex);
+  internal::fog_smoke = function;
 }
 
 // Batched Unit Capture: before the game writes the bones its unit draws read again (Host::flushes_unit_captures: Attila's

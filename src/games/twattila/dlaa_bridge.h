@@ -29,7 +29,8 @@ namespace twattila::dlaa_bridge {
 // v64 (R-2411; no bytes, as v38): NVIDIA's ReSTIR PT in the helper (RT_UNIFIED_PATHS). A helper before it is refused, it would run
 // the older unified GI.
 // v65: the world place of the origin that frame generation's camera is given around, at the block's end (fg_world).
-constexpr uint32_t VERSION = 65;
+// v71 (a placeholder until the merge): the smoke's maps for the fog, at the block's end (rt_smoke_map).
+constexpr uint32_t VERSION = 71;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -47,6 +48,11 @@ constexpr uint32_t RT_DRAWN = 16384;
 // The leaves' opacity masks (v6): an R8 texture array of RT_ATLAS_SLICES slices RT_ATLAS_SIZE square.
 constexpr uint32_t RT_ATLAS_SIZE = 512;
 constexpr uint32_t RT_ATLAS_SLICES = 256;
+// Shared::rt_smoke_map (v71): texels across a map and layers, 1 + 4 maps x 128 slices / 2 (smoke_map_read.hlsli SmokeLayer:
+// smoke_map.hpp's step Low, 67 MB); Shared::rt_smoke_views' texels, 4 a map.
+constexpr uint32_t RT_SMOKE_MAP_SIZE = 256;
+constexpr uint32_t RT_SMOKE_MAP_LAYERS = 257;
+constexpr uint32_t RT_SMOKE_VIEW_TEXELS = 16;
 // The game's environment for the reflections (v37, Shared::rt_environment): its faces' largest size.
 constexpr uint32_t RT_ENVIRONMENT_SIZE = 512;
 // Local lights' shadows (v9): at most this many lights a request (a bit each in the lit mask); v31: RT_ALL_LIGHTS, each
@@ -336,7 +342,8 @@ constexpr uint32_t RT_DRAWN_PLACED = 65536;
 // Log Details: the helper keeps its GPU times, status and log lines (none without), and its D3D12 device, made with this
 // set (the flag is written then too), DRED's record of where a GPU reset stopped.
 constexpr uint32_t RT_DETAILS = 131072;
-// Smoke Shadow Quality (0-2, two bits): the particles a sun ray counts (rt_scene.hlsli).
+// Ray-Traced Smoke Shadow Quality (two bits): the particles a sun ray counted, in helpers before R-854; newer ones count all of
+// them and read the highest value, 3, alone: the fog's smoke by rays too, not from the map (v71).
 constexpr uint32_t RT_SMOKE_QUALITY_SHIFT = 19;
 // Denoiser NRD (without Ray Reconstruction; helpers without NRD or before 73 keep the built-in ones): soft sun shadows one
 // ray toward a point of the sun's disk, denoised by NVIDIA's NRD (SIGMA) instead of the rays' soft-shadow filter; the
@@ -491,8 +498,8 @@ constexpr uint32_t RT_REFLECTION_WHOLE = 512;
 // buffer never sets it.
 constexpr uint32_t RT_REFLECTION_LIGHT_MISSING = 8192;
 // Scene flags (Shared::rt_scene_flags, a trace request's). Smoke BLAS Fast Build (helpers before 113 ignore it): the smoke's
-// BLAS, built anew each request, built for a fast build, not fast rays (which particles a ray meets first, and so counts, can
-// change: Smoke Shadow Quality's count).
+// BLAS, built anew each request, built for a fast build, not fast rays (helpers before R-854
+// counted other particles then).
 constexpr uint32_t RT_SCENE_SMOKE_FAST_BUILD = 1;
 // The addon's light shaders read a light mask word with its top bit set as bits under RT_LIGHT_RATIO (rt_local_lights.hlsli;
 // older helpers ignore it): rt_lights gives a pixel the ratio's texels can't serve (a corner, crack or edge, not seen by the
@@ -980,6 +987,11 @@ struct Shared {
   // rtx_ngx_wrapper.cpp:1087-1102, the motion between the clips apart from cameraPos; AMD: frame-interpolation-ml.md "Camera
   // data"]. In world matrices float32 would lose up to 0.2 pixel at 1 km from the middle, 3 m away, 4K, near plane 0.1 m.
   float fg_world[4] = {};  // xyz, w 0 (the block ends on 8 bytes)
+  // v71, the fog's smoke (dlaa_helper/rt_smoke_map.hlsli): the smoke's nested maps seen from the sun (smoke_map.hpp; R16G16
+  // array) and their places (RGBA32F, four texels a map, from the eye; radius 0: no smoke), or 0: the smoke lets the fog's
+  // sun through.
+  uint64_t rt_smoke_map = 0;
+  uint64_t rt_smoke_views = 0;
 };
 // SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's
 // start [NV: SHARC AGENTS.md:312].
@@ -987,7 +999,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 65) return sizeof(Shared);
+  if (version >= 71) return sizeof(Shared);
+  if (version >= 65) return offsetof(Shared, rt_smoke_map);
   if (version >= 46) return offsetof(Shared, fg_world);  // v64: no bytes
   if (version >= 43) return offsetof(Shared, rt_light_total);  // v44, v45: no bytes
   if (version >= 41) return offsetof(Shared, rt_eye);  // v42: no bytes
@@ -1043,7 +1056,9 @@ static_assert(SharedBytes(45) == offsetof(Shared, rt_geo_normal) + sizeof(uint64
               "v46 starts right after v43's block in both builds");
 static_assert(SharedBytes(46) == offsetof(Shared, rt_light_fill) + sizeof(uint32_t),
               "v65 starts right after v46's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, fg_world) + sizeof(Shared::fg_world),
+static_assert(offsetof(Shared, rt_smoke_map) == offsetof(Shared, fg_world) + sizeof(Shared::fg_world),
+              "no padding before v71's 64-bit handles in the 32- and 64-bit builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_smoke_views) + sizeof(uint64_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

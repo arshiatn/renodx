@@ -170,7 +170,7 @@ struct Sliders {
   float micromaps = 1.f;
   float gpu_micromaps = 1.f;
   float smoke_shadows = 0.f;  // games whose particles InstallSmokeShadows hooks
-  float smoke_quality = 1.f;
+  float smoke_quality = (graphics_page::SMOKE_MAP_BY_DEFAULT ? 0.f : 1.f);
   float smoke_fast_build = 0.f;  // SmokeFastBuildRow's (every game's graphics page)
   float tlas_fast_build = 0.f;   // TLAS Build (graphics_page.hpp's row): 0 Fast Trace, 1 Fast Build
   float denoiser = 1.f;  // Ray Tracing Denoiser (Attila's page): Built-in, NRD
@@ -368,6 +368,10 @@ inline void Configure(const Settings& settings, anti_aliasing::Settings* aa) {
   aa->trace_guides = internal::TraceTakesGuides(settings, settings.nrd);
   aa->ray_traced_reflections = settings.reflections || settings.specular_occlusion;
   aa->torch_di = settings.torch_di && settings.local_lights && aa->ray_reconstruction;
+  // Smoke Shadows by rays, or by the smoke's map alone (its particles streamed): the fog takes its smoke from a map of its own.
+  // None at Rays: Maximum, whose fog takes the rays too.
+  aa->fog_smoke = settings.fog_shadows && ((settings.smoke_shadows && settings.smoke_quality < SMOKE_QUALITY_MAXIMUM) || settings.stream_particles)
+                  && internal::fog_smoke != nullptr;
   // The Light Bounce through rays: at their own resolution, no Checkerboard; per pixel on the clamped request above.
   light_bounce::SetRayTraced(settings.light_bounce, settings.light_bounce_resolution, settings.path_tracing,
                              RayTracedLightBouncePerPixel(aa->ray_reconstruction));
@@ -2428,8 +2432,19 @@ constexpr std::array<uint32_t, 2> CAMPAIGN_SEA_SHADERS = {0x05A111E1, 0x450F6992
 constexpr std::array<uint32_t, 4> FORWARD_SHADOW_READERS = {0xC9FBACCB, 0x2E9F5935, CAMPAIGN_SEA_SHADERS[0], CAMPAIGN_SEA_SHADERS[1]};
 constexpr std::array<uint32_t, 2> PARTICLE_SHADOW_READERS = {0xACE33D5D, 0xF5379F78};
 
+namespace internal {
+static ID3D11ShaderResourceView* (*smoke_dimmed)() = nullptr;
+}  // namespace internal
+
+// Who has the rays' occlusion with the smoke's map in it from now on (smoke_map::Dimmed; null: nobody).
+inline void SetSmokeDimmed(ID3D11ShaderResourceView* (*function)()) {
+  const std::unique_lock lock(internal::runtime.mutex);
+  internal::smoke_dimmed = function;
+}
+
 // A forward pass's draw reading the sun's shadow map: under Ray-Traced Shadows Only (its map empty) the rays' occlusion
-// at t49 (the patched sun draws', this frame's), else none (t49 reads 0: the game's shadow).
+// at t49 (the patched sun draws', this frame's; with the smoke in it where its map stands in for the rays, SmokeMapStrength, as
+// theirs), else none (t49 reads 0: the game's shadow).
 constexpr auto OnShadowReaderDraw = []<typename Context>(Context& command) -> renodx::utils::command_action::CallbackResult<Context> {
   auto* native = internal::NativeContext(command.cmd_list);
   if (native == nullptr) return {};
@@ -2440,6 +2455,7 @@ constexpr auto OnShadowReaderDraw = []<typename Context>(Context& command) -> re
     const std::shared_lock lock(internal::runtime.mutex);
     if (internal::runtime.settings.shadows_only && internal::runtime.occlusion_frame == internal::runtime.frame) {
       occlusion = internal::runtime.objects.occlusion_srv.Get();
+      if (auto* smoked = (internal::smoke_dimmed != nullptr) ? internal::smoke_dimmed() : nullptr; smoked != nullptr) occlusion = smoked;
       if (internal::runtime.settings.coloured_shadows) tint = dlaa_bridge::bridge.rt_tint.srv.Get();
     }
     if (internal::runtime.lights_traced && internal::runtime.traced_frame == internal::runtime.frame) {
@@ -2750,8 +2766,21 @@ inline void Uninstall() {
   UninstallScene();
 }
 
+// The strength of the smoke's map (smoke_map.hpp) under these settings, and the particles streamed for it: without the rays'
+// sun the map's own row, `strength`; with it the rays bring the smoke, but at Smoke Shadow Quality's Shadow Map it does in their
+// place: one read a pixel at any number of particles [NVIDIA: Particle Shadow Mapping, Bavoil and Jansen, GDC 2013].
+inline float SmokeMapStrength(Settings* settings, float strength) {
+  if (settings->sun_shadows) {
+    const bool from_map = settings->smoke_shadows && settings->smoke_quality == 0;
+    settings->smoke_shadows = settings->smoke_shadows && !from_map;
+    strength = (from_map ? 1.f : 0.f);
+  }
+  settings->stream_particles = strength > 0.f;
+  return strength;
+}
+
 // Smoke BLAS Fast Build (Experimental, off; helper113, Settings::smoke_fast_build): every game's graphics page makes the row
-// (graphics_page::Apply), next to Smoke Shadow Quality, shown where Smoke Shadows are installed.
+// (graphics_page::Apply), next to Ray-Traced Smoke Shadow Quality, shown where Smoke Shadows are installed.
 inline renodx::utils::settings::Setting* SmokeFastBuildRow(Sliders* sliders, const feature_settings::AaSliders* aa) {
   return new renodx::utils::settings::Setting{
       .key = "RayTracedSmokeFastBuild",
@@ -2761,9 +2790,12 @@ inline renodx::utils::settings::Setting* SmokeFastBuildRow(Sliders* sliders, con
       .label = "Faster Smoke Shadow Build (Experimental)",
       .section = feature_settings::AA_SECTION,
       .tooltip = "Smoke Shadows' particles are made ready for the rays faster each frame (about 0.6 ms in thick smoke).\n"
-                 "In thick smoke a sun ray may count other particles: slightly different smoke shadows.",
+                 "The shadows stay the same.",
       .labels = {"Off", "On"},
-      .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->smoke_shadows != 0.f; },
+      .is_enabled =
+          [sliders, aa] {
+            return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->smoke_shadows != 0.f && sliders->smoke_quality != 0.f;
+          },
       .is_visible = [] { return internal::smoke_shadows_installed; },
   };
 }
@@ -2811,6 +2843,14 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
     return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedLightBounceRange", value) && value != 50.f;
   });
 #endif
+  // Ray-Traced Smoke Shadow Quality at the smoke's shadow map: a preset saved at an old default (the rows' Medium, the RT/PT
+  // preset's Ultra) is cleared once, another value kept.
+  if constexpr (graphics_page::SMOKE_MAP_BY_DEFAULT) {
+    graphics_page::ClearSavedRows(1, {"RayTracedSmokeQuality"}, "SmokeQualityRevision", [](const std::string& preset) {
+      float value = 0.f;
+      return reshade::get_config_value(nullptr, preset.c_str(), "RayTracedSmokeQuality", value) && value != 1.f && value != 3.f;
+    });
+  }
   const auto dlaa_on = [aa] { return feature_settings::Upscaling(*aa); };
   // Ray-Traced AO NVIDIA Reach is read by NRD's own ambient occlusion alone (the helper's `ao_nrd_parameters`): with Ray
   // Reconstruction, Half Resolution (NVIDIA) or Faster AO the rays take the Range.
@@ -3354,14 +3394,12 @@ inline void AppendSettings(std::vector<renodx::utils::settings::Setting*>* setti
           .key = "RayTracedSmokeQuality",
           .binding = &sliders->smoke_quality,
           .value_type = renodx::utils::settings::SettingValueType::INTEGER,
-          .default_value = 1.f,
-          .label = "Smoke Shadow Quality",
+          .default_value = (graphics_page::SMOKE_MAP_BY_DEFAULT ? 0.f : 1.f),
+          .label = "Ray-Traced Smoke Shadow Quality",
           .section = section,
-          .tooltip = "Higher: fewer holes and less flicker in thick smoke, slower there.\n"
-                     "Layers a sun ray counts: Low 8, Medium 16, High and Ultra 32, Extreme and Maximum 64.\n"
-                     "Particles with a shadow at most: Low and Medium 32,768, High 65,536, Ultra 131,072, Extreme 262,144,\n"
-                     "Maximum 524,288. Past that the smallest give way. Extreme and Maximum also follow 2 and 4 times the particles.",
-          .labels = {"Low", "Medium", "High", "Ultra", "Extreme", "Maximum"},
+          .tooltip = "Shadow Map: NVIDIA's shadow map of the smoke. Fast at any amount of smoke, a little coarser close to it, none past 1 km.\n"
+                     "Rays: exact, but slower in thick smoke. Higher: more of the smoke casts a shadow. Maximum: rays in the fog too.",
+          .labels = {"Shadow Map", "Rays: Medium", "Rays: High", "Rays: Ultra", "Rays: Extreme", "Rays: Maximum"},
           .is_enabled = [sliders, aa] { return feature_settings::Upscaling(*aa) && sliders->sun_shadows != 0.f && sliders->smoke_shadows != 0.f; },
           .is_visible = [] { return internal::smoke_shadows_installed; },
       },

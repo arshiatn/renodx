@@ -41,7 +41,6 @@ Texture2D<float> ambient : register(t46);
 RWTexture2D<float> packed_sun : register(u5);
 RWTexture2D<unorm float> packed_ambient : register(u6);
 
-bool RrgSurface(int2 pixel) { return positions[pixel].w > 0.f; }
 #elif defined(RRG_BOUNCE)
 Texture2D<float4> traced_light : register(t45);
 Texture2D<float> traced_distance : register(t46);
@@ -185,14 +184,12 @@ void main(uint3 id : SV_DispatchThreadID) {
 
 #if defined(RRG_TRACE)
   // The sun: "ray hit distance [0,FP16_MAX] where FP16_MAX is fully exposed" (G 2.5.8), 0 for a side turned away (S
-  // Shadow.hlsli EvaluateHitDistance), as the trace hands it. Smoke: SmokeShare. Leaves and cloth let a share of the light
-  // through: as many rays pass. [OURS, the same Y as SmokeShare's; white noise, G 5.1.3.]
+  // Shadow.hlsli EvaluateHitDistance), as the trace hands it, smoke's particles with it (rt_scene.hlsli SMOKE_BY_CHANCE). Leaves
+  // and cloth let a share of the light through: as many rays pass. [OURS OP-264, the same coin: AMD's sample knows no
+  // see-through surface; white noise, G 5.1.3.]
   const float2 stored_ray = sun_rays[id.xy];
   const float2 ray = float2(isfinite(stored_ray.x) ? stored_ray.x : 1.f, isfinite(stored_ray.y) ? stored_ray.y : 0.f);
-  bool open = ray.x >= 1.f || SunRayOpen(ray);
-  if (!open && ray.x > 0.f) {
-    open = Random(uint4(id.xy, rrg.frame, DIM_RRG_LEAF)) * SmokeShare(sun_rays, int2(id.xy)) < ray.x;
-  }
+  const bool open = ray.x >= 1.f || (ray.x > 0.f && Random(uint4(id.xy, rrg.frame, DIM_RRG_LEAF)) < ray.x);
   packed_sun[id.xy] = open ? RRG_FAR : HitMetres(ray.y);
   StoreAmbient(id.xy, HeldOcclusion(ambient[id.xy]));
 #elif defined(RRG_BOUNCE)

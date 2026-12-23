@@ -505,7 +505,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     });
   }
 
-  // Faster Smoke Shadow Build, every game's (shown where Smoke Shadows are installed): placed under Smoke Shadow Quality below.
+  // Faster Smoke Shadow Build, every game's (shown where Smoke Shadows are installed): placed under Ray-Traced Smoke Shadow Quality below.
   settings->push_back(rt_scene::SmokeFastBuildRow(b.rt, b.aa));
   const auto always = [] { return true; };
   const auto upscaling = [b] { return feature_settings::Upscaling(*b.aa); };
@@ -1040,6 +1040,7 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
     }
     if (b.smoke_strength != nullptr) {
       const auto more_no_rays = more(&more_shadows, [b] { return ShadowMethodOf(b) != SHADOW_RAYS; });
+      const auto more_ray_map = more(&more_shadows, [b, rays] { return rays() && b.rt->smoke_shadows != 0.f && b.rt->smoke_quality == 0.f; });
       page.Add(new Setting{
           .key = "SmokeShadowMapStrength",
           .binding = b.smoke_strength,
@@ -1057,12 +1058,13 @@ inline void Apply(std::vector<Setting*>* settings, const Bindings& b) {
           .binding = b.smoke_quality,
           .value_type = SettingValueType::INTEGER,
           .default_value = 0.f,
-          .label = "Smoke Shadow Quality",
+          .label = "Smoke Shadow Map Quality",
           .section = section,
           .tooltip = "How fine the smoke's shadows are. Low, High and Ultra use 70, 270 and 540 MB of graphics memory.\n"
                      "Auto: Low with 8 GB or less, else High.",
           .labels = {"Auto", "Low", "High", "Ultra"},
-          .is_visible = [b, more_no_rays] { return more_no_rays() && *b.smoke_strength > 0.f; },
+          // Under rays the map is Ray-Traced Smoke Shadow Quality's first step (rt_scene.hpp SmokeMapStrength), of this size too.
+          .is_visible = [b, more_no_rays, more_ray_map] { return more_ray_map() || (more_no_rays() && *b.smoke_strength > 0.f); },
       });
     }
     const auto more_rays = more(&more_shadows, rays);

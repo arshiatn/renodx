@@ -84,7 +84,7 @@ float SunSeen(SunPixel pixel, float3 direction, out float3 colour, out float smo
     }
     if (grass.CommittedStatus() == COMMITTED_TRIANGLE_HIT) seen = 0.f;
   }
-  if (seen > 0.f) smoke = SmokeTransmittance(start, direction, 1.0e4f, 8u << ((flags >> SMOKE_QUALITY_SHIFT) & 3u));
+  if (seen > 0.f) smoke = SmokeTransmittance(start, direction, 1.0e4f);
   return seen * smoke;
 }
 

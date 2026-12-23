@@ -1199,11 +1199,11 @@ class RtScene12 {
       std::memcpy(start, none.data(), sizeof(none));
       left_out_start_->Unmap(0, nullptr);
     }
-    // The smoke's TLAS: its one instance (none: the smoke stays out of the trace).
+    // The smoke's TLAS: at most two instances, the sun's cards and the smoke (none: both stay out of the trace).
     const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS smoke_inputs = {
         .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
         .Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
-        .NumDescs = 1,
+        .NumDescs = 2,
         .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
     };
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO smoke_info = {};
@@ -1541,7 +1541,7 @@ class RtScene12 {
 #endif
     const Clock::time_point rooms_made = Clock::now();
     // The passes: t0 the TLAS (root SRV); the table (Descriptor); b0 the settings, b1 a dispatch's (root constants); t8
-    // the capture table, u6 / u7 / u8 the micromaps' buffers (root descriptors); s0 linear wrap.
+    // the capture table, u6 / u7 / u8 the micromaps' buffers (root descriptors); s0 linear wrap, s1 linear clamp.
     const std::array<D3D12_DESCRIPTOR_RANGE, TABLE_RANGES> ranges = {{
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = SRV_COUNT, .BaseShaderRegister = 1, .OffsetInDescriptorsFromTableStart = 0},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = LIGHT - SRV_COUNT, .BaseShaderRegister = 0,
@@ -1561,6 +1561,8 @@ class RtScene12 {
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 19, .OffsetInDescriptorsFromTableStart = ENVIRONMENT},
         // The specular albedo guide: t28 (t21, t22 and t24 are the sky map's, rt_env.hlsli).
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 28, .OffsetInDescriptorsFromTableStart = GUIDE_SPECULAR_ALBEDO},
+        // The smoke's maps and their places: t50, t51.
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 50, .OffsetInDescriptorsFromTableStart = SMOKE_SLICES},
         // ReSTIR PT's neighbour offsets: t27.
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 1, .BaseShaderRegister = 27, .OffsetInDescriptorsFromTableStart = PT_NEIGHBOUR_PAIRS},
         // The torches' powers (R-2379): t23 as read, u114-u118 and u165-u168 as written; u113 kept free. Their whole list and its
@@ -1605,19 +1607,22 @@ class RtScene12 {
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV, .Descriptor = {.ShaderRegister = 6}},
 #endif
     }};
-    const D3D12_STATIC_SAMPLER_DESC sampler = {
-        .Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
-        .AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
-        .AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
-        .AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
-        .MaxLOD = D3D12_FLOAT32_MAX,
-        .ShaderRegister = 0,
+    const auto linear = [](D3D12_TEXTURE_ADDRESS_MODE address, UINT shader_register) {
+      return D3D12_STATIC_SAMPLER_DESC{
+          .Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
+          .AddressU = address,
+          .AddressV = address,
+          .AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+          .MaxLOD = D3D12_FLOAT32_MAX,
+          .ShaderRegister = shader_register,
+      };
     };
+    const std::array<D3D12_STATIC_SAMPLER_DESC, 2> samplers = {linear(D3D12_TEXTURE_ADDRESS_MODE_WRAP, 0), linear(D3D12_TEXTURE_ADDRESS_MODE_CLAMP, 1)};
     const D3D12_ROOT_SIGNATURE_DESC root_desc = {
         .NumParameters = static_cast<UINT>(parameters.size()),
         .pParameters = parameters.data(),
-        .NumStaticSamplers = 1,
-        .pStaticSamplers = &sampler,
+        .NumStaticSamplers = static_cast<UINT>(samplers.size()),
+        .pStaticSamplers = samplers.data(),
     };
     ComPtr<ID3DBlob> serialized;
     const D3D12_DESCRIPTOR_HEAP_DESC heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
@@ -2622,6 +2627,20 @@ class RtScene12 {
     device_->CreateShaderResourceView(positions_.Get(), &float4_view, Descriptor(POSITIONS));
     device_->CreateShaderResourceView(sun_.Get(), &float4_view, Descriptor(SUN));
     device_->CreateShaderResourceView(atlas_.Get(), &atlas_view, Descriptor(ATLAS));
+    // The smoke's maps for the fog (v71): both or neither, null views then (rt_smoke_map.hlsli SmokeMapSent).
+    if (version < 71 || shared.rt_smoke_map == 0 || shared.rt_smoke_views == 0 || !open(shared.rt_smoke_map, &smoke_map_)
+        || !open(shared.rt_smoke_views, &smoke_views_)) {
+      smoke_map_.Reset();
+      smoke_views_.Reset();
+    }
+    const D3D12_SHADER_RESOURCE_VIEW_DESC smoke_slices_view = {
+        .Format = DXGI_FORMAT_R16G16_UNORM,
+        .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
+        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        .Texture2DArray = {.MipLevels = 1, .ArraySize = dlaa_bridge::RT_SMOKE_MAP_LAYERS},
+    };
+    device_->CreateShaderResourceView(smoke_map_.Get(), &smoke_slices_view, Descriptor(SMOKE_SLICES));
+    device_->CreateShaderResourceView(smoke_views_.Get(), &float4_view, Descriptor(SMOKE_VIEWS));
     device_->CreateUnorderedAccessView(visibility_.Get(), nullptr, &unorm_view, Descriptor(VISIBILITY));
     device_->CreateUnorderedAccessView(ambient_.Get(), nullptr, &unorm_view, Descriptor(AMBIENT));
     // The soft shadows' rays are made at their first use (EnsureSunRays): a null view until then, so the descriptor is valid.
@@ -2646,6 +2665,8 @@ class RtScene12 {
     visibility_.Reset();
     ambient_.Reset();
     atlas_.Reset();
+    smoke_map_.Reset();
+    smoke_views_.Reset();
     sun_rays_.Reset();
     sun_rays_refused_ = false;
 #if defined(RENODX_NRD)
@@ -3216,6 +3237,8 @@ class RtScene12 {
         UseName{"records", RECORDS_WRITTEN, [](RtScene12* scene) { return std::addressof(scene->records_); }},
         UseName{"uvs", UVS_WRITTEN, [](RtScene12* scene) { return std::addressof(scene->uvs_); }},
         UseName{"normals", NORMALS_WRITTEN, [](RtScene12* scene) { return std::addressof(scene->normals_); }},
+        UseName{"smoke_map", SMOKE_SLICES, [](RtScene12* scene) { return std::addressof(scene->smoke_map_); }},
+        UseName{"smoke_views", SMOKE_VIEWS, [](RtScene12* scene) { return std::addressof(scene->smoke_views_); }},
         UseName{"light", LIGHT, [](RtScene12* scene) { return std::addressof(scene->light_); }},
         UseName{"bounce", BOUNCE, [](RtScene12* scene) { return std::addressof(scene->bounce_); }},
         UseName{"previous_color", PREVIOUS_COLOR, [](RtScene12* scene) { return std::addressof(scene->previous_color_); }},
@@ -3313,6 +3336,7 @@ class RtScene12 {
         buffer("drawn_grass_blas_0", [](RtScene12* scene) { return std::addressof(scene->drawn_grass_[0].blas); }),
         buffer("drawn_grass_blas_1", [](RtScene12* scene) { return std::addressof(scene->drawn_grass_[1].blas); }),
         buffer("smoke_blas", [](RtScene12* scene) { return std::addressof(scene->smoke_blas_); }),
+        buffer("sun_cards_blas", [](RtScene12* scene) { return std::addressof(scene->sun_cards_blas_); }),
         nvapi("clas", [](RtScene12* scene) { return std::addressof(scene->clas_); }),
         nvapi("clas_addresses", [](RtScene12* scene) { return std::addressof(scene->clas_addresses_); }),
         nvapi("cluster_blases", [](RtScene12* scene) { return scene->cluster_blases_.data(); }, CLUSTER_BLASES),
@@ -10351,6 +10375,7 @@ class RtScene12 {
   // their own group; everything else solid.
   static constexpr UINT SOLID_INSTANCE = 0x01;
   static constexpr UINT SMOKE_INSTANCE = 0x02;
+  static constexpr UINT SUN_CARDS_INSTANCE = 0x01;  // beside it in the smoke's TLAS (rt_scene.hlsli SUN_CARDS)
   static constexpr UINT LEAF_INSTANCE = 0x04;
   static constexpr UINT GRASS_INSTANCE = 0x08;       // placed grass (most rays pass it)
   static constexpr UINT GRASS_SWAY_INSTANCE = 0x10;  // the swaying grass's cluster BLAS
@@ -10548,6 +10573,9 @@ class RtScene12 {
     LOBE_WEIGHT,
     // t28: Ray Reconstruction's specular albedo guide (rt_gi_bridge.hlsli RAB_AreMaterialsSimilar; null from an add-on without it).
     GUIDE_SPECULAR_ALBEDO,
+    // t50, t51, an SRV range of their own: the smoke's maps for the fog and their places (rt_smoke_map.hlsli; null without them).
+    SMOKE_SLICES,
+    SMOKE_VIEWS,
     // t27, an SRV range of its own: ReSTIR PT's neighbour offsets (rt_pt_common.hlsli pt_neighbour_offsets; EnsurePt).
     PT_NEIGHBOUR_PAIRS,
     // t23, an SRV range of its own (t21, t22 and t24 are the sky map's, u104-u112 other passes'): the local lights' powers (R-2379,
@@ -10605,9 +10633,9 @@ class RtScene12 {
   static constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC BOUNCE_MOTION_VIEW = {.Format = DXGI_FORMAT_R16G16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
 #if defined(RENODX_PT_REUSE_TESTS)
-  static constexpr size_t TABLE_RANGES = 17;
+  static constexpr size_t TABLE_RANGES = 18;
 #else
-  static constexpr size_t TABLE_RANGES = 15;
+  static constexpr size_t TABLE_RANGES = 16;
 #endif
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
@@ -14630,6 +14658,8 @@ class RtScene12 {
     bool drawn_grass_refitted = false;
     uint32_t drawn_grass_record = 0;  // its first capture's record
     bool smoke_built = false;      // the smoke's BLAS (SMOKE_INSTANCE)
+    bool sun_cards_built = false;  // the sun's cards' (SUN_CARDS_INSTANCE)
+    uint32_t sun_cards_count = 0;  // their captures, whose records come before the smoke's
     bool smoke_clustered = false;  // or its cluster BLAS
     std::array<bool, CLUSTER_BLASES> cluster_built = {};  // the cluster BLASes built (units_clustered: the first three's)
     uint32_t smoke_record = 0;     // its first capture's (or cluster's) record
@@ -15427,14 +15457,15 @@ class RtScene12 {
         return (record_flags & RECORD_MASKED) != 0 && (capture_flags & dlaa_bridge::RT_GRASS) != 0 && !sun_alone(record_flags, capture_flags);
       };
       // Each capture's part, taken once, in the captures' order (the rest, the drawn grass, the sun-alone captures).
-      enum class CapturePart : uint32_t { REST, DRAWN_GRASS, SUN_ALONE };
+      // The smoke last, whatever the captures' order: the sun's cards have a BLAS without it (`sun_cards_count` below).
+      enum class CapturePart : uint32_t { REST, DRAWN_GRASS, SUN_CARDS, SMOKE };
       std::vector<CapturePart> capture_part(capture_count, CapturePart::REST);
       for (uint32_t index = 0; index < capture_count; ++index) {
         const dlaa_bridge::RtCapture& capture = shared.rt_captures[index];
         if ((capture.flags & dlaa_bridge::RT_DYNAMIC) == 0 || placements[index].record == UINT32_MAX) continue;
         const uint32_t record_flags = RecordFlags(capture, placements[index].masked, version);
         if (sun_alone(record_flags, capture.flags)) {
-          capture_part[index] = CapturePart::SUN_ALONE;
+          capture_part[index] = ((record_flags & RECORD_SMOKE) != 0 ? CapturePart::SMOKE : CapturePart::SUN_CARDS);
         } else if (drawn_grass(record_flags, capture.flags)) {
           capture_part[index] = CapturePart::DRAWN_GRASS;
         }
@@ -15788,6 +15819,7 @@ class RtScene12 {
         const bool asked = (RecordFlags(capture, placement.masked, version) & RECORDS_ASKED) != 0;
         geometries[index] = {
             .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+            // The smoke's product needs one candidate a particle (rt_scene.hlsli SmokeTransmittance).
             .Flags = asked ? D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
             .Triangles = triangle_descs[index],
         };
@@ -15951,7 +15983,14 @@ class RtScene12 {
       while (unit_count != 0 && sun_alone(unit_sources[unit_count - 1][3], unit_sources[unit_count - 1][6])) {
         --unit_count;
       }
-      const size_t smoke_count = unit_sources.size() - unit_count;
+      const size_t sun_alone_count = unit_sources.size() - unit_count;
+      // The smoke itself after the sprite soldiers and far trees (`capture_order`): two BLASes, so that the fog's
+      // rays meet the cards without the smoke, which they read from the addon's map (rt_smoke_map.hlsli).
+      size_t smoke_count = 0;
+      while (smoke_count != sun_alone_count && (unit_sources[unit_sources.size() - 1 - smoke_count][3] & RECORD_SMOKE) != 0) {
+        ++smoke_count;
+      }
+      sun_cards_count = static_cast<uint32_t>(sun_alone_count - smoke_count);
       // R-1867: the drawn grass before them in a BLAS of its own on both paths [OURS: a DXR BLAS in place of clusters,
       // as the smoke's: its captures come unsorted, in draw order, so clusters made from them would span the field like
       // the smoke's (3.6 -> 194 ms); the cluster runs stay as Attila's sway shader counts them].
@@ -16027,37 +16066,40 @@ class RtScene12 {
       // The smoke: built anew each request (its particles change), for its rays' traversal; Smoke BLAS Fast Build
       // (RT_SCENE_SMOKE_FAST_BUILD, or RENODX_TW_SMOKE_FAST_BUILD for the harness) for a fast build (262,144 particles at
       // 4K: 1.69 -> 1.03 ms), the rays meeting its particles in another order.
-      if (smoke_count != 0) {
+      const auto build_sun_alone = [&](ComPtr<ID3D12Resource>* blas, uint64_t* bytes, const D3D12_RAYTRACING_GEOMETRY_DESC* first, size_t count) {
+        if (count == 0) return false;
         static const bool fast_build_test = GetEnvironmentVariableW(L"RENODX_TW_SMOKE_FAST_BUILD", nullptr, 0) != 0;
         const bool fast_build = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_SMOKE_FAST_BUILD) != 0 || fast_build_test;
         const D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_INPUTS inputs = {
             .Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL,
             .Flags = (fast_build ? D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_BUILD
                                  : D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE),
-            .NumDescs = static_cast<UINT>(smoke_count),
+            .NumDescs = static_cast<UINT>(count),
             .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
-            .pGeometryDescs = unit_geometries.data() + unit_count + drawn_grass_count,
+            .pGeometryDescs = first,
         };
         D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO info = {};
         device_->GetRaytracingAccelerationStructurePrebuildInfo(&inputs, &info);
-        if (info.ResultDataMaxSizeInBytes > smoke_bytes_) {
-          if (smoke_blas_) {
-            releases_.push_back({.value = own_value_ + 1, .resource = std::move(smoke_blas_)});
+        if (info.ResultDataMaxSizeInBytes > *bytes) {
+          if (*blas) {
+            releases_.push_back({.value = own_value_ + 1, .resource = std::move(*blas)});
           }
-          smoke_bytes_ = info.ResultDataMaxSizeInBytes + (info.ResultDataMaxSizeInBytes / 4);
-          smoke_blas_ = Buffer(smoke_bytes_, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-                               D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
-          if (!smoke_blas_) {
-            smoke_bytes_ = 0;
+          *bytes = info.ResultDataMaxSizeInBytes + (info.ResultDataMaxSizeInBytes / 4);
+          *blas = Buffer(*bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                         D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
+          if (!*blas) {
+            *bytes = 0;
+            return false;
           }
         }
-        if (smoke_blas_) {
-          builds.push_back({.desc = {.DestAccelerationStructureData = smoke_blas_->GetGPUVirtualAddress(), .Inputs = inputs,
-                                     .ScratchAccelerationStructureData = scratch_needed}});
-          scratch_needed = Align(scratch_needed + info.ScratchDataSizeInBytes, 256);
-          smoke_built = true;
-        }
-      }
+        builds.push_back({.desc = {.DestAccelerationStructureData = (*blas)->GetGPUVirtualAddress(), .Inputs = inputs,
+                                   .ScratchAccelerationStructureData = scratch_needed}});
+        scratch_needed = Align(scratch_needed + info.ScratchDataSizeInBytes, 256);
+        return true;
+      };
+      const D3D12_RAYTRACING_GEOMETRY_DESC* const sun_alone_geometries = unit_geometries.data() + unit_count + drawn_grass_count;
+      sun_cards_built = build_sun_alone(std::addressof(sun_cards_blas_), &sun_cards_bytes_, sun_alone_geometries, sun_cards_count);
+      smoke_built = build_sun_alone(std::addressof(smoke_blas_), &smoke_bytes_, sun_alone_geometries + sun_cards_count, smoke_count);
       if (!ensure_scratch(scratch_needed)) return skip("Ray tracing: the BLAS scratch allocation failed");
       Mark(list, L"BLAS");
       size_t compact_slot = 0;
@@ -16722,17 +16764,28 @@ class RtScene12 {
                   clusters_ ? GRASS_SWAY_INSTANCE : GRASS_INSTANCE);
       triangles += drawn_grass_triangles;
     }
-    // The smoke in a TLAS of its own (built after the scene's), its instance the slot's last desc (the CPU's stay far below):
+    // The smoke in a TLAS of its own (built after the scene's), its instance the slot's last desc, the sun's cards' the one
+    // before it (the CPU's stay far below):
     // its rays (rt_scene.hlsli SmokeTransmittance) walked the scene's TLAS too, ~150 K placed instances in ATN's archer
     // battle (2026-11-01), and its overlapping particles widened the scene's for every ray. Its desc is past instance_count,
     // so its place (SMOKE_PLACE) never enters the partitioned TLAS.
-    const bool smoke_scene = (smoke_built || smoke_clustered) && smoke_tlas_ && smoke_tlas_scratch_ && instance_count < MAX_INSTANCES - 1;
+    const bool smoke_there = smoke_built || smoke_clustered;
+    const bool smoke_scene = (smoke_there || sun_cards_built) && smoke_tlas_ && smoke_tlas_scratch_ && instance_count < MAX_INSTANCES - 2;
+    const UINT smoke_instances = (smoke_there ? 1u : 0u) + (sun_cards_built ? 1u : 0u);
     if (smoke_scene) {
-      UINT smoke_desc = MAX_INSTANCES - 1;
-      AddInstance(slot, &smoke_desc, (smoke_clustered ? cluster_blases_[3] : smoke_blas_)->GetGPUVirtualAddress(), smoke_record, true, nullptr,
-                  SMOKE_PLACE, SMOKE_INSTANCE);
-      // Its triangles are at their places in the world: from the eye by its rows.
-      for (size_t axis = 0; eye_[3] != 0.f && axis < 3; ++axis) slot->instance_data[MAX_INSTANCES - 1].Transform[axis][3] = -eye_[axis];
+      UINT smoke_desc = MAX_INSTANCES - smoke_instances;
+      // Mega Geometry's cluster BLAS (smoke_clustered) holds both: its records start at the cards'.
+      if (sun_cards_built) {
+        AddInstance(slot, &smoke_desc, sun_cards_blas_->GetGPUVirtualAddress(), smoke_record, true, nullptr, SMOKE_PLACE, SUN_CARDS_INSTANCE);
+      }
+      if (smoke_there) {
+        AddInstance(slot, &smoke_desc, (smoke_clustered ? cluster_blases_[3] : smoke_blas_)->GetGPUVirtualAddress(),
+                    smoke_record + (smoke_clustered ? 0u : sun_cards_count), true, nullptr, SMOKE_PLACE, SMOKE_INSTANCE);
+      }
+      // Their triangles are at their places in the world: from the eye by their rows.
+      for (UINT index = MAX_INSTANCES - smoke_instances; eye_[3] != 0.f && index < MAX_INSTANCES; ++index) {
+        for (size_t axis = 0; axis < 3; ++axis) slot->instance_data[index].Transform[axis][3] = -eye_[axis];
+      }
     }
     // Placed meshes (v14; not with the partitioned TLAS): rt_place writes their descs after the CPU's instances, this
     // request's draws' (the new captures', then the placements') and those kept from the last dispatch; the TLAS takes
@@ -17068,7 +17121,7 @@ class RtScene12 {
 #endif
 #if defined(RENODX_RECORDER)
     recorded_scene_ = {.cpu_instances = instance_count, .tlas_instances = tlas_instances,
-                       .placed = instance_descs != slot->instances->GetGPUVirtualAddress(), .smoke = smoke_scene, .slot = slot_index};
+                       .placed = instance_descs != slot->instances->GetGPUVirtualAddress(), .smoke_instances = (smoke_scene ? smoke_instances : 0u), .slot = slot_index};
 #endif
     if (ptlas_ == nullptr) {
       // The TLAS from this frame's eye: a copy of the descs, their translations less it (rt_tlas_instances.hlsl). The placed
@@ -17115,9 +17168,9 @@ class RtScene12 {
           .DestAccelerationStructureData = smoke_tlas_->GetGPUVirtualAddress(),
           .Inputs = {.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL,
                      .Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE,
-                     .NumDescs = 1,
+                     .NumDescs = smoke_instances,
                      .DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY,
-                     .InstanceDescs = slot->instances->GetGPUVirtualAddress() + (uint64_t{MAX_INSTANCES - 1} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC))},
+                     .InstanceDescs = slot->instances->GetGPUVirtualAddress() + (uint64_t{MAX_INSTANCES - smoke_instances} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC))},
           .ScratchAccelerationStructureData = smoke_tlas_scratch_->GetGPUVirtualAddress(),
       };
       Mark(list, L"smoke TLAS");
@@ -17139,6 +17192,10 @@ class RtScene12 {
     // The fog shadows (v11): a quarter of the render pixels each way.
     const bool fog = (shared.rt_flags & dlaa_bridge::RT_FOG_SHADOWS) != 0 && fog_;
     if (fog) textures.emplace_back(fog_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    if (fog && smoke_map_) {
+      textures.emplace_back(smoke_map_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      textures.emplace_back(smoke_views_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    }
     if (fog && fog_lights_ && (shared.rt_flags & dlaa_bridge::RT_FOG_LIGHTS) != 0) {
       textures.emplace_back(fog_lights_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     }
@@ -20185,7 +20242,7 @@ class RtScene12 {
     uint32_t cpu_instances = 0;
     uint32_t tlas_instances = 0;
     bool placed = false;
-    bool smoke = false;
+    UINT smoke_instances = 0;  // the smoke's TLAS's, the slot's last descs
     size_t slot = 0;
   };
 
@@ -20604,6 +20661,9 @@ class RtScene12 {
     for (size_t index = 0; index < DI_LIGHT_NAMES.size(); ++index) {
       block->rt_di_light[index] = playback_.di_light_handles[index];
     }
+    // Nor are the smoke's maps recorded: without them the take's fog has no smoke (the truth by rays: a request at RT_SMOKE_QUALITY_SHIFT's highest value).
+    block->rt_smoke_map = 0;
+    block->rt_smoke_views = 0;
     block->rt_frame += frame_offset;
     if (request.eye[3] != 0.f) {
       block->version = std::max(block->version, 43u);
@@ -21767,7 +21827,7 @@ class RtScene12 {
     if (request == 1) {
       const Slot& slot = slots_[recorded_scene_.slot];
       descs.assign(slot.instance_data, slot.instance_data + recorded_scene_.cpu_instances);
-      if (recorded_scene_.smoke) descs.push_back(slot.instance_data[MAX_INSTANCES - 1]);
+      descs.insert(descs.end(), slot.instance_data + MAX_INSTANCES - recorded_scene_.smoke_instances, slot.instance_data + MAX_INSTANCES);
       if (recorded_scene_.placed && recorded_scene_.tlas_instances > recorded_scene_.cpu_instances) {
         CopyToReadback(list, "placed", placed_instances_[placed_last_].Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, digest_reads.get(),
                        uint64_t{recorded_scene_.cpu_instances} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC),
@@ -21795,6 +21855,7 @@ class RtScene12 {
         }
       }
       if (smoke_blas_) blas_names[smoke_blas_->GetGPUVirtualAddress()] = 0x5303E00000000000ull;
+      if (sun_cards_blas_) blas_names[sun_cards_blas_->GetGPUVirtualAddress()] = 0x5303E00000000001ull;
     }
     QueueRecordingJob(list, stem, [this, stem, frame = named, request, folder = recording_.folder, header = RecordingHeader(named, request),
                                    chunks = std::move(chunks), inputs, outputs_kept, outputs, form = recording_.outputs, digest_reads,
@@ -22015,7 +22076,7 @@ class RtScene12 {
   std::string garbage_example_;
   uint64_t garbage_example_time_ = 0;
   std::array<ComPtr<ID3D12Resource>, 2> placed_instances_;
-  ComPtr<ID3D12Resource> smoke_tlas_;  // the smoke's TLAS (SmokeTransmittance), its one instance
+  ComPtr<ID3D12Resource> smoke_tlas_;  // the smoke's TLAS (SmokeTransmittance): the sun's cards and the smoke, one instance each
   ComPtr<ID3D12Resource> smoke_tlas_scratch_;
   uint32_t placed_last_ = 0;
   ComPtr<ID3D12Resource> placed_state_;
@@ -22052,6 +22113,8 @@ class RtScene12 {
   // The smoke's BLAS (built each request; Mega Geometry's in cluster_blases_[3]).
   ComPtr<ID3D12Resource> smoke_blas_;
   uint64_t smoke_bytes_ = 0;
+  ComPtr<ID3D12Resource> sun_cards_blas_;  // the sprite soldiers and far trees only the sun meets (RT_SUN_ONLY)
+  uint64_t sun_cards_bytes_ = 0;
   bool clusters_ = false;  // Mega Geometry's cluster operations for the units
   uint32_t cluster_limit_ = MAX_CLUSTERS;  // the most a frame (CLUSTER_TIERS)
   uint32_t cluster_room_ = MAX_CLUSTERS;   // room for them now (ClusterRoom: grown while a frame fills 3/4 of it)
@@ -22224,6 +22287,8 @@ class RtScene12 {
   ComPtr<ID3D12Resource> visibility_;
   ComPtr<ID3D12Resource> ambient_;
   ComPtr<ID3D12Resource> atlas_;
+  ComPtr<ID3D12Resource> smoke_map_;    // the smoke's maps for the fog (v71), and their places
+  ComPtr<ID3D12Resource> smoke_views_;
   ComPtr<ID3D12Resource> light_;   // the ray-traced Light Bounce's prepared light (v7)
   ComPtr<ID3D12Resource> bounce_;  // its output
   ComPtr<ID3D12Resource> light_mask_;  // the local lights' lit bits (v9)
