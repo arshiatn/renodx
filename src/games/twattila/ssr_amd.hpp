@@ -78,8 +78,9 @@ struct Built {
 
 namespace internal {
 
-// Metres. [OURS OP-253: AMD's sample's 0.015 is for a room; of 0.015 to 32 this left the least holes and streaks in six
-// made views of a battlefield (tw_sssr_hits --whole)]
+// Metres, and 1 % of the ray's length on top (ssr_amd_intersect.cs). [OURS OP-253: AMD's SSSR sample gives 0.015 for a chess
+// board, its hybrid sample 0.2 + 1 % of the ray; of 0.015 to 32 this left the least holes and streaks up to 300 m in six made
+// views of a battlefield, with the 1 % fewer still (tw_sssr_hits --whole); past that 32 leaves fewer]
 constexpr float THICKNESS = 2.f;
 constexpr UINT LEVELS = 7;     // the march goes no higher [ffx_sssr_intersect.h SSSR_DEPTH_HIERARCHY_MAX_MIP 6]
 constexpr UINT NOISE = 128;    // texels a side

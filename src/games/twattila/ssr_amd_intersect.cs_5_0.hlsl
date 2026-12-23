@@ -13,6 +13,9 @@ Texture2D<uint> t_rays : register(t7);  // ssr_amd_classify.cs
 RWTexture2D<float2> t_rw_length : register(u1);
 
 #define FFX_SSSR_STORE_HIT(coords, length, confidence) t_rw_length[coords] = float2((length) * g_units_per_metre, confidence)
+// 1 % of the ray's length on top: AMD's "add thickness with distance" [FidelityFX SDK 1.1.4 samples/hybridreflections,
+// Intersect.hlsl:359-363, hybridreflectionsrendermodule.h:208].
+#define FFX_SSSR_THICKNESS(ray) (g_thickness + 0.01f * length(ray))
 #include "./ssr_amd_scene.hlsli"
 
 float FFX_SSSR_LoadExtractedRoughness(int3 pixel) { return t_roughness.Load(pixel); }

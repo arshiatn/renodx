@@ -27,7 +27,7 @@
 // P6 Ray Reconstruction's distance on a mirror: within 0.5 % of the true length on 99 % of the hits 20 to 60 m away; 1 and 0.05
 //    units a metre.
 // Must fail, each printed as "arm": P1 with the march's valid_hit as Attila's older one has it (a ray whose steps end counts as
-// none); P1 with a wrong wire: the campaign map's units told as metres.
+// none); P1 with a wrong wire: the campaign map's units told as metres; P1 with a thickness that does not grow with the ray.
 // tests.exe <repo root> <the SDK's ffx_sssr_intersect.h> <the 1.3 sample's Common.hlsl> <the game's .cso folder> [time]
 // time: no bar; the GPU time of each pass and the memory (a report, beside whatever else runs).
 #include "../tw_ssr_nvidia/pass.hpp"
@@ -47,21 +47,24 @@ void LoadAmd(const std::string& intersect, const std::string& common) {
     const auto bytes = ReadFile(path);
     return std::string(bytes.begin(), bytes.end());
   };
-  amd_files["amd_intersect.h"] = text(intersect);
   amd_files["ffx_sssr_common.h"] = "";
   std::string sample = text(common);
-  const auto replace = [&sample](const std::string& from, const std::string& to) {
+  const auto replace = [](const std::string& from, const std::string& to, std::string* in) {
     size_t count = 0;
-    for (size_t at = 0; (at = sample.find(from, at)) != std::string::npos; at += to.size(), ++count) sample.replace(at, from.size(), to);
+    for (size_t at = 0; (at = in->find(from, at)) != std::string::npos; at += to.size(), ++count) in->replace(at, from.size(), to);
     if (count == 0) {
-      std::printf("FAIL setup: '%s' not in the sample's text\n", from.c_str());
+      std::printf("FAIL setup: '%s' not in AMD's text\n", from.c_str());
       std::exit(1);
     }
   };
-  replace("[[vk::binding(0, 0)]] ", "");
-  replace("0b111111111111111", "0x7FFF");
-  replace("0b11111111111111", "0x3FFF");
-  replace("0b1;", "0x1;");
+  replace("[[vk::binding(0, 0)]] ", "", &sample);
+  replace("0b111111111111111", "0x7FFF", &sample);
+  replace("0b11111111111111", "0x3FFF", &sample);
+  replace("0b1;", "0x1;", &sample);
+  // The one change of the march's text: the thickness grows with the ray, as in AMD's hybrid sample.
+  std::string march = text(intersect);
+  replace("DepthBufferThickness()", "DepthBufferThickness() + 0.01f * length(world_space_ray)", &march);
+  amd_files["amd_intersect.h"] = march;
   amd_files["amd_common.hlsl"] = sample;
   amd_files["amd_constants.hlsl"] = sample.substr(0, sample.find("//=== Common functions"));
 }
@@ -309,9 +312,10 @@ struct MarchCell {
   float quality = 1.f;
 };
 
-enum class Planted { NONE, VALID_HIT, UNITS };
+enum class Planted { NONE, VALID_HIT, UNITS, THICKNESS };
 
-// Ours and AMD's over the pass's own inputs, into 32 bits. `planted`: ours with the older valid_hit, or told 1 unit a metre.
+// Ours and AMD's over the pass's own inputs, into 32 bits. `planted`: ours with the older valid_hit, told 1 unit a metre, or as thick
+// at a ray's end as at its start.
 void TestMarch(const MarchCell& cell, Planted planted) {
   static const auto OURS = Compute(__ssr_amd_intersect.data(), __ssr_amd_intersect.size());
   static const auto AMDS = Amd(0, true);
@@ -324,6 +328,8 @@ void TestMarch(const MarchCell& cell, Planted planted) {
     const std::string line = "valid_hit = (i <= max_traversal_intersections);";
     text.replace(text.find(line), line.size(), "valid_hit = (current_mip < most_detailed_mip);");
     ours = Compute(Compile(INTERSECT, "cs_5_0", {}, {{"./ffx_sssr/ffx_sssr_intersect.h", text}}));
+  } else if (planted == Planted::THICKNESS) {
+    ours = Compute(Compile(INTERSECT, "cs_5_0", {{" + 0.01f * length(ray)", ""}}));
   }
   const Scene scene = MakeScene(cell.shot);
   const Pass pass = MakePass(scene, cell.half_size);
@@ -379,7 +385,7 @@ void TestMarch(const MarchCell& cell, Planted planted) {
   const size_t self_light = different(strict, amds, 1. / 1024., 3);
   const std::string text = std::format("P1 {} at roughness {}, {} size, {} rays a quad, {} units a metre, {} steps{}: {} of {} lit pixels differ from AMD's ({:.4f} %), {} ({:.4f} %) of AMD's own without the optimizer; by a step of 16 bits {} and {}, the light alone {} and {}; {:.1f} % met something",
                                        cell.shot.name, cell.shot.roughness, cell.half_size ? "half" : "full", cell.rays, cell.units, nv::internal::runtime.steps,
-                                       (planted == Planted::NONE) ? "" : ((planted == Planted::UNITS) ? ", told 1 unit a metre" : ", the older valid_hit"), other, lit, 100. * other / std::max<size_t>(lit, 1), self, 100. * self / std::max<size_t>(lit, 1), other_steps, self_steps, other_light, self_light, 100. * met / amds.light.size());
+                                       std::array{"", ", the older valid_hit", ", told 1 unit a metre", ", as thick at the ray's end as at its start"}[static_cast<size_t>(planted)], other, lit, 100. * other / std::max<size_t>(lit, 1), self, 100. * self / std::max<size_t>(lit, 1), other_steps, self_steps, other_light, self_light, 100. * met / amds.light.size());
   if (met < amds.light.size() / 100) {
     std::printf("VOID %s\n", text.c_str());
     ++failures;
@@ -1007,6 +1013,7 @@ int main(int argc, char** argv) {
   for (const auto& cell : cells) TestMarch(cell, Planted::NONE);
   TestMarch(cells.back(), Planted::VALID_HIT);
   TestMarch(cells[cells.size() - 2], Planted::UNITS);
+  TestMarch(cells.back(), Planted::THICKNESS);
   TestClassify({.shot = {.name = "city", .view = {3837, 2155}, .roughness = 0.35f}, .rays = 1});
   TestClassify({.shot = {.name = "city", .roughness = 0.35f}, .half_size = true, .rays = 2});
   TestClassify({.shot = {.name = "city", .roughness = 0.35f}, .rays = 4});

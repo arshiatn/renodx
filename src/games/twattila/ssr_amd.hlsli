@@ -34,7 +34,7 @@ cbuffer ssr_amd : register(b1)
   uint2 g_size;             // the reflections': its part of the pass's target
   float g_buffers_scale;    // the pass's
   float g_units_per_metre;
-  float g_thickness;        // metres
+  float g_thickness;        // metres, where a ray begins (ssr_amd_intersect.cs)
   uint g_frame;
   uint g_steps;
   uint g_samples_per_quad;
