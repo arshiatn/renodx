@@ -102,8 +102,8 @@ Dxc -nologo -T cs_6_9 -E main -O3 @regir -D REFLECT_RESERVOIR -D OPACITY_MICROMA
 # (TORCHES_IN_BOUNCE: the reuse with a local light's sample a bounce texel, the local lights' trace that leaves them to it)
 # Lean Reuse (REUSE_LEAN: the reuse's neighbours with fewer fetches), Near Reuse (REUSE_NEAR: fewer, nearer neighbours),
 # the reflections of one sample a pixel (REFLECT_ONE_SAMPLE) and the paths of one ray a texel (PATH_ONE_SAMPLE): the same
-# picture in fewer registers; Balanced ReSTIR Light's reuse (REUSE_BALANCED: G1 Basic, since R-1940 the plain builds' bytes;
-# REUSE_BALANCED_RAYTRACED: G1 Raytraced) as each of the four reuse builds; Grazing-Angle Reflections' twins of the reflections, of their one sample a pixel and of
+# picture in fewer registers; Balanced ReSTIR Light's Raytraced reuse
+# (REUSE_BALANCED_RAYTRACED: G1 Raytraced; its Basic is the plain builds since R-1940) as each of the four reuse builds; Grazing-Angle Reflections' twins of the reflections, of their one sample a pixel and of
 # Own ReSTIR's reservoirs (rt_path.hlsli BACK_FACING_COSINE at 0.05, RTXPT's; the builds above keep 1e-3).
 # The test rows' twins (PATH_TEST_ROWS: Sky Light at Path End and Short Ray Light Fix, rt_path.hlsli): of the paths, of
 # their one ray a texel and of every reflection build above (with SHaRC its paths' below), made on the first request
@@ -112,10 +112,6 @@ Dxc -nologo -T cs_6_9 -E main -O3 @regir -D REFLECT_RESERVOIR -D OPACITY_MICROMA
 # reuse with PT DI step 2's suspects and bias correction, rt_path.hlsli REUSE_SUSPECTS; tests only, a player's helper has none).
 $variants = @(@('rt_path', 'TORCHES_IN_BOUNCE REUSE', 'rt_reuse_lights', 'RT_REUSE_LIGHTS'), @('rt_lights', 'TORCHES_IN_BOUNCE', 'rt_lights_bounce', 'RT_LIGHTS_BOUNCE'),
               @('rt_path', 'REUSE_LEAN REUSE', 'rt_reuse_lean', 'RT_REUSE_LEAN'), @('rt_path', 'REUSE_NEAR REUSE', 'rt_reuse_near', 'RT_REUSE_NEAR'),
-              @('rt_path', 'REUSE_BALANCED REUSE', 'rt_reuse_balanced', 'RT_REUSE_BALANCED'),
-              @('rt_path', 'REUSE_BALANCED TORCHES_IN_BOUNCE REUSE', 'rt_reuse_lights_balanced', 'RT_REUSE_LIGHTS_BALANCED'),
-              @('rt_path', 'REUSE_BALANCED REUSE_LEAN REUSE', 'rt_reuse_lean_balanced', 'RT_REUSE_LEAN_BALANCED'),
-              @('rt_path', 'REUSE_BALANCED REUSE_NEAR REUSE', 'rt_reuse_near_balanced', 'RT_REUSE_NEAR_BALANCED'),
               @('rt_path', 'REUSE_BALANCED_RAYTRACED REUSE', 'rt_reuse_balanced_raytraced', 'RT_REUSE_BALANCED_RAYTRACED'),
               @('rt_path', 'REUSE_BALANCED_RAYTRACED TORCHES_IN_BOUNCE REUSE', 'rt_reuse_lights_balanced_raytraced', 'RT_REUSE_LIGHTS_BALANCED_RAYTRACED'),
               @('rt_path', 'REUSE_BALANCED_RAYTRACED REUSE_LEAN REUSE', 'rt_reuse_lean_balanced_raytraced', 'RT_REUSE_LEAN_BALANCED_RAYTRACED'),
@@ -333,9 +329,8 @@ if ($rtxdi_found) {
   }
 }
 # Matched ReSTIR Neighbours' reuse (REUSE_COMPATIBLE, PT DI step 5's G5: RTXDI's compatibility score; its PT header's
-# uncalled selection pass gets its surface read and buffer name from rt_path.hlsli) and its Balanced ReSTIR Light twins.
+# uncalled selection pass gets its surface read and buffer name from rt_path.hlsli) and its Balanced ReSTIR Light Raytraced twin.
 $compatible = @(@('REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible', 'RT_REUSE_COMPATIBLE'),
-                @('REUSE_BALANCED REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_balanced', 'RT_REUSE_COMPATIBLE_BALANCED'),
                 @('REUSE_BALANCED_RAYTRACED REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_balanced_raytraced', 'RT_REUSE_COMPATIBLE_BALANCED_RAYTRACED'))
 foreach ($variant in $compatible) {
   Remove-Item "$out\$($variant[1]).h", "$out\$($variant[1])_omm.h" -ErrorAction SilentlyContinue
@@ -345,22 +340,20 @@ foreach ($variant in $compatible) {
   Dxc -nologo -T cs_6_9 -E main -O3 @defines @regir -D OPACITY_MICROMAPS -Fh "$out\$($variant[1])_omm.h" -Vn "$($variant[2])_OMM" "$PSScriptRoot\rt_path.cs_6_5.hlsl"
 }
 # The unified mode's GI stream (unified_pt.md U3, A8.2; rt_d3d12.hpp UNIFIED_KERNELS after the primary's): -D UNIFIED_PT
-# twins of the GI kernels the mode can pick (the paths, their one ray a texel, the reuse and its Lean / Near / Balanced /
+# twins of the GI kernels the mode can pick (the paths, their one ray a texel, the reuse and its Lean / Near /
 # Balanced Raytraced / Matched builds, each with its OMM twin; the boiling filter, which traces nothing). No twins of
 # rt_reuse_lights* (Torch and Fire Light in the Light Bounce: the hybrid's GI runs those frames), SHaRC's, SER's or the
 # tests' (U3's optional pairs, not built yet). RTXDI builds, as the mode's primary. Part 1's twins were byte-equal
 # to the hybrid's but the boil's (R-1796 NIT 8); part 2's UNIFIED_PT blocks differ where they compile in: the path twins'
 # items 3 (temporal and B6 cuts), 5, 6, 9; the reuse twins' 3 (spatial cuts) and 4; both 10 and R-1812 (RTXDI GI Basic,
-# rt_path.hlsli UNIFIED_BIAS_BASIC: in the mode the *_balanced_unified twins compile to their plain twins' bytes). Item 2
+# rt_path.hlsli UNIFIED_BIAS_BASIC). Item 2
 # is in every build (x 1 folds in the hybrid's: the H gate holds it byte-equal).
 $unified_gi = @(@('', 'rt_path_unified'), @('PATH_ONE_SAMPLE', 'rt_path_one_unified'), @('REUSE', 'rt_reuse_unified'),
                 @('REUSE_LEAN REUSE', 'rt_reuse_lean_unified'), @('REUSE_NEAR REUSE', 'rt_reuse_near_unified'),
-                @('REUSE_BALANCED REUSE', 'rt_reuse_balanced_unified'), @('REUSE_BALANCED REUSE_LEAN REUSE', 'rt_reuse_lean_balanced_unified'),
-                @('REUSE_BALANCED REUSE_NEAR REUSE', 'rt_reuse_near_balanced_unified'),
                 @('REUSE_BALANCED_RAYTRACED REUSE', 'rt_reuse_balanced_raytraced_unified'),
                 @('REUSE_BALANCED_RAYTRACED REUSE_LEAN REUSE', 'rt_reuse_lean_balanced_raytraced_unified'),
                 @('REUSE_BALANCED_RAYTRACED REUSE_NEAR REUSE', 'rt_reuse_near_balanced_raytraced_unified'),
-                @('REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_unified'), @('REUSE_BALANCED REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_balanced_unified'),
+                @('REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_unified'),
                 @('REUSE_BALANCED_RAYTRACED REUSE_COMPATIBLE REUSE', 'rt_reuse_compatible_balanced_raytraced_unified'))
 Remove-Item "$out\rt_path_unified*.h", "$out\rt_path_one_unified*.h", "$out\rt_reuse_*unified*.h" -ErrorAction SilentlyContinue
 if ($rtxdi_found) {
