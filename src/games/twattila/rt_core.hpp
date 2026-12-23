@@ -319,6 +319,7 @@ struct Settings {
   // Sprite Soldier Shadows: the flat far soldiers in the scene (SceneShader::sun_facing).
   bool sprite_shadows = false;
   bool far_tree_shadows = false;
+  bool far_tree_species = false;  // the far cards' trees read from the player's packs and handed to the helper (tree_species.hpp)
   bool terrain_outside_view = false;
   // The tessellated draws' triangle count read when the GPU has it, a frame or more late, in place of waiting for it at the trace.
   bool terrain_count_later = false;
@@ -1366,6 +1367,7 @@ struct Runtime {
     std::array<float, 3> high = {};
   };
   std::unordered_map<uint64_t, Plant> plants;
+  tree_species::Species trees;
   uint32_t plant_reads = 0;
   bool plant_facts_lost_logged = false;
   // This frame's compact draws (consecutive ones of a mesh joined), the sets its trace sends and their bytes, its
@@ -2773,9 +2775,29 @@ void Capture(Context& command, const SceneShader& shader) {
     native->OMGetRenderTargets(1, colour_target.GetAddressOf(), nullptr);
     if (!colour_target) return;
   }
-  if (shader.sun_facing && !(shader.far_tree ? runtime.settings.far_tree_shadows : runtime.settings.sprite_shadows)) return;
   const auto& arguments = command.arguments;
   constexpr bool INDEXED = std::is_same_v<typename Context::ArgumentType, renodx::utils::command_action::DrawIndexedArguments>;
+  if constexpr (INDEXED) {
+    if (shader.far_tree && runtime.settings.far_tree_species && !cascade_draw) {
+      ComPtr<ID3D11ShaderResourceView> picture;
+      ComPtr<ID3D11Buffer> vertices;
+      ComPtr<ID3D11Buffer> indices;
+      tree_species::Species::Draw card = {.first_index = arguments.first_index, .base_vertex = arguments.vertex_offset};
+      native->PSGetShaderResources(shader.mask_slot, 1, picture.GetAddressOf());
+      native->IAGetVertexBuffers(0, 1, vertices.GetAddressOf(), &card.stride, &card.vertex_offset);
+      native->IAGetIndexBuffer(indices.GetAddressOf(), &card.index_format, &card.index_offset);
+      card.vertices = vertices.Get();
+      card.indices = indices.Get();
+      card.picture = hit_textures::pages.Use(picture.Get(), hit_textures::DEFINE_KEEP_TOP);
+      if (const auto content = hit_textures::pages.ContentOf(card.picture)) {
+        const auto& [hash, view_format, size, mips] = *content;
+        card.content = {.hash = hash, .view_format = static_cast<DXGI_FORMAT>(view_format), .size = size, .mips = mips};
+      }
+      const std::unique_lock lock(runtime.mutex);
+      runtime.trees.OnDraw(native, card);
+    }
+  }
+  if (shader.sun_facing && !(shader.far_tree ? runtime.settings.far_tree_shadows : runtime.settings.sprite_shadows)) return;
   // A placed draw (a shader with a record version, v14: rigid objects, tree branches and leaves): its BLAS keyed by its
   // geometry alone and built once from its first instance's triangles, placed every frame it is drawn from its
   // instances' rows (the game's per-instance stream, which it repacks every frame it culls: keyed by that, every draw
@@ -3548,6 +3570,9 @@ void Capture(Context& command, const SceneShader& shader) {
     const std::optional<Mask> answer = MaskOf(native, mask.Get(), read_mask_resource(), shader, mask_limit, mask_modes);
     if (!answer && cut_out && !dynamic && !place) return;
     opacity = answer.value_or(Mask{});
+    if (answer && opacity.word != 0 && !shader.plant_facts_shader.empty()) {
+      runtime.trees.leaf_cutoff = opacity.cutoff;
+    }
     if (answer && opacity.word == 0 && runtime.maskless_logged.insert(shader.hash).second) {
       D3D11_SHADER_RESOURCE_VIEW_DESC view_desc = {};
       mask->GetDesc(&view_desc);
@@ -5402,6 +5427,11 @@ inline bool Trace(ID3D11DeviceContext* native, ID3D11ShaderResourceView* depth, 
                                       UNIFIED_READY_MS / 1000));
     runtime.unified_late_logged = true;
   }
+  // Before the pages: a tree's pictures made here go with them.
+  if (runtime.settings.far_tree_species) {
+    runtime.trees.details = runtime.settings.debug_log;
+    runtime.trees.Send(runtime.objects.device.Get());
+  }
   // The frame's first request that traces: the wait its pages need is the one that request makes anyway.
   hit_textures::pages.Write(native);
   const bool traced = dlaa_bridge::TraceScene(native, request);
@@ -5894,6 +5924,7 @@ inline void OnMapIndices(reshade::api::device* device, reshade::api::resource re
 // cut-out textures noted again. runtime.mutex held.
 inline void ForgetScene() {
   hit_textures::pages.ReleaseAll();
+  runtime.trees.Forget();
   runtime.known.clear();
   runtime.mesh_buffers.clear();
   runtime.short_keys.clear();
@@ -7358,6 +7389,13 @@ inline void InstallScene(std::span<const SceneShader> shaders, const Host& host)
   internal::cascade_captures =
       host.scene_draw != nullptr || std::ranges::any_of(shaders, [](const SceneShader& shader) { return !shader.cascade_keep.empty(); });
   hit_textures::Install();
+  internal::runtime.trees.textures = {
+      .find = [](const tree_species::BoundContent& content) {
+        return hit_textures::pages.Find({content.hash, static_cast<uint32_t>(content.view_format), content.size, content.mips});
+      },
+      .use = [](ID3D11ShaderResourceView* view) { return hit_textures::pages.Use(view, hit_textures::DEFINE_KEEP_TOP); },
+      .keep = [](uint32_t id) { return hit_textures::pages.Keep(id); },
+  };
   if (internal::clip_captures) reshade::register_event<reshade::addon_event::init_pipeline>(internal::OnInitPipeline);
   reshade::register_event<reshade::addon_event::init_pipeline>(internal::OnInitPixelShader);
   reshade::register_event<reshade::addon_event::destroy_pipeline>(internal::OnDestroyPipeline);
@@ -7443,6 +7481,7 @@ inline void OnDestroyDevice(reshade::api::device* device) {
     internal::runtime.batch_instances = 0;
   }
   internal::ForgetScene();
+  internal::runtime.trees.Reset();
   hit_textures::pages.Reset();
 }
 

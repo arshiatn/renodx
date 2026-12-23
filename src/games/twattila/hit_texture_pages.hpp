@@ -50,6 +50,9 @@ constexpr uint32_t RECENT_FRAMES = 300;
 
 class PageWriter {
  public:
+  // The content key: the hash of mip 0's bytes with the way it is read [RX rtx_texture.h:133-150]: hash, view format, size, mips.
+  using Content = std::tuple<uint64_t, uint32_t, uint32_t, uint32_t>;
+
   PageWriter() = default;
   PageWriter(const PageWriter&) = delete;
   PageWriter& operator=(const PageWriter&) = delete;
@@ -138,6 +141,19 @@ class PageWriter {
     if (id < FIRST_ID || id >= textures_.size() || (textures_[id].state != State::NEW && textures_[id].state != State::LIVE)) return false;
     std::atomic_ref(textures_[id - textures_[id].layer].kept).store(frame_, std::memory_order_relaxed);
     return true;
+  }
+
+  // What `id` shows: empty until its hash is back, a few frames after its first pages went.
+  [[nodiscard]] std::optional<Content> ContentOf(uint32_t id) const {
+    const std::shared_lock lock(mutex_);
+    return (id >= FIRST_ID && id < textures_.size() && textures_[id].state == State::LIVE) ? textures_[id].content : std::nullopt;
+  }
+
+  // The texture with this content (HIT_TEXTURE_NONE: none the game has bound and still holds).
+  [[nodiscard]] uint32_t Find(const Content& content) const {
+    const std::shared_lock lock(mutex_);
+    const auto known = contents_.find(content);
+    return (known != contents_.end() && textures_[known->second].state == State::LIVE && textures_[known->second].content == content) ? known->second : HIT_TEXTURE_NONE;
   }
 
   // The game's writes into a texture this class held at the time (its address: ids come and go with Merge and Written): one more means that
@@ -392,8 +408,6 @@ class PageWriter {
       return std::hash<const void*>{}(source.texture) ^ (static_cast<size_t>(source.format) << 1u) ^ (size_t{source.first_layer} << 9u) ^ (size_t{source.base_mip} << 20u);
     }
   };
-  // The content key: the hash of mip 0's bytes with the way it is read [RX rtx_texture.h:133-150].
-  using Content = std::tuple<uint64_t, uint32_t, uint32_t, uint32_t>;
   struct ContentHash {
     size_t operator()(const Content& content) const { return static_cast<size_t>(std::get<0>(content)); }
   };
