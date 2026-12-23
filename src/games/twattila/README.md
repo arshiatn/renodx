@@ -14,6 +14,9 @@
   (ReSTIR GI): they need it. The Light row also stays grey while Path-Traced Torch Light is on (64-bit).
 - Changed: Reset and a first start give the traced Light Bounce Rays 1, Range 1000 m (32-bit: 50 m), Resolution Full and
   Path Tracing Bounces 1.
+- New (64-bit): **Reflection Method** is **NVIDIA**, the default: the screen's reflections as NVIDIA's RTXPT makes them, one
+  ray a pixel without history. Rough things reflect softly, smooth ones sharply. Game's: the original. Reflection Rays and
+  Reflection Denoiser are gone with the method they belonged to. (Not run in game.)
 - New (64-bit): **Ray-Traced AO Darkens** (Ambient Occlusion's **Darkens**). NVIDIA's, the default: only light from the sky and
   light that bounced gets darker. Game's Look: torch light and reflections too, as before. Reflections on the game's lowest
   shader level keep the game's look.
@@ -166,6 +169,15 @@
 - Fixed: with in-game shadows off, fences, nets and tents cast solid ray-traced shadows. Light goes through their holes now, in
   The Dawnless Days too.
 - Fixed: with **Anti-Aliasing** off, a small 3D view (a portrait) could take the main picture's ambient occlusion.
+
+## Dev, V-Sync with frame generation (2026-12-23; 64-bit helper; built only, not installed, not run in game)
+
+- Fixed: with the game's V-Sync on, AMD FSR and Intel XeSS Frame Generation still showed their frames without it (tearing).
+  They follow the game's setting now, as DLSS Frame Generation does.
+- Changed: while frame generation shows its frames with V-Sync, the game's own covered picture no longer waits for the
+  display a second time.
+- Fixed: Intel's Xe Low Latency (it runs with XeSS Frame Generation) was told that the game needs no time for its own part
+  of a frame. It gets the real time now.
 
 ## Dev, latency markers (2026-12-22; built only, not installed, not run in game)
 
@@ -2298,7 +2310,9 @@ From ATN's first profile (Ctesiphon, 4K, every ray-traced effect on, grass maxed
     frame's positions; its first index's vertex is the draw's anchor, recorded in the table), then drawn again with
     last frame's position of each vertex (the same mesh's anchor nearest this frame's). Ring vertex buffers (another
     base vertex each frame) and many flags of one mesh are fine (GPU test).
-  - The ocean: the old one's waves (0xAB20418F) at last frame's time; ocean2's (deep, shallow, coast: 0x9EECBA5D
+  - The ocean: the old one's grid (0xAB20418F, The Dawnless Days' 0xF80C6EEE) is made anew each frame round a middle that
+    goes with the camera, so each pixel's water is found again by its resting place in last frame's grid
+    (`motion_sea_places`, `motion_sea_pixels`); ocean2's (deep, shallow, coast: 0x9EECBA5D
     0x97101A59 0xE0671FA4 0xF64EE8CB) with last frame's displacement textures (copied at the frame's first ocean draw,
     two copies in turn, at t16 + their slot).
   - Not needed: water planes and rivers (their time only scrolls textures), terrain, static trees. Not done:

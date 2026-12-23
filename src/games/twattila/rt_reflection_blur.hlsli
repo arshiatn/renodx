@@ -16,10 +16,12 @@
 static const uint RT_BLUR_GAME = 0u;  // the game's taps
 static const uint RT_BLUR_LIT = 1u;   // the game's taps without the pixels that hold no light (RtLitTap)
 static const uint RT_BLUR_NONE = 2u;  // no tap: the rays' light
+static const uint RT_BLUR_CENTRE = 3u;  // the centre's tap alone: a reflection already whole or denoised in the pass's target
 
 // How a pixel is blurred. `material`: the G-buffer's third target's w (its flag 4: water, which has the rays' light only
 // while it was traced from its own surface); `pass_flags`: g_flags.
 uint RtBlur(float2 render_pixel, float material, int pass_flags) {
+  if (rt_reflection_flags.z == 2u) return RT_BLUR_CENTRE;
   if (rt_reflection_flags.y == 0u || RtWholeBarred(pass_flags)) return RT_BLUR_GAME;
   if (((uint)floor(material * 255.f + 0.5f) & 4u) != 0u && !RtWaterReflections()) return RT_BLUR_LIT;
   // No roughness to give: with flags.y set the mark alone decides.

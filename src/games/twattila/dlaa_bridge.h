@@ -791,7 +791,7 @@ struct Shared {
   uint32_t fg_debug = 0;
   // The helper's (in v13's padding; a helper before 102 leaves it 0: unknown): what its frame generation backend last really did.
   // Bits 0-7: frames presented per rendered frame (0: none generated); bits 8-15: the most it presents here (FSR 2, XeSS and
-  // DLSS by the GPU and driver; 0: not known yet).
+  // DLSS by the GPU and driver; 0: not known yet); bit 16: the last present went out with V-Sync (an older helper: never).
   uint32_t fg_presented = 0;
   // The addon's (v14): a trace request's placed draws of known BLASes (RT_INSTANCED's every frame they are drawn).
   uint32_t rt_placement_count = 0;
