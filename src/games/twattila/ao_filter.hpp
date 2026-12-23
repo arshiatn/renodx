@@ -220,7 +220,8 @@ inline void Filter(ID3D11DeviceContext* native, ID3D11ShaderResourceView* game_a
     pass_dump::Resource(native, "ao_filter.tile_ao", tile_ao);
   }
   // Last frame's history only if it was made last frame at this 3D size (DLSS: the textures' top-left corner) and the
-  // camera did not cut (camera_cut::frame_cut).
+  // camera did not cut (camera_cut::frame_cut, told by anti_aliasing.hpp alone: Shogun 2 has none, there the distance test decides, as
+  // in NVIDIA's, which has no reset at a cut).
   const auto size = frame_history::RenderSize(objects.width, objects.height);
   const bool history = runtime.settings.temporal && runtime.filtered_frame + 1 == runtime.frame && size == objects.filtered_size
                        && !camera_cut::frame_cut.load(std::memory_order_relaxed);
