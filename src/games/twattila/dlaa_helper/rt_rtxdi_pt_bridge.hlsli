@@ -277,12 +277,17 @@ bool RAB_GetConservativeVisibility(RAB_Surface surface, float3 position) {
   const float3 start = (dot(position - surface.position, surface.normal) >= 0.f) ? surface.origin : surface.behind;
 #endif
   const float vertex_distance = distance(position, start);
-  const float3 direction = (position - start) / max(vertex_distance, 1e-6f);
   if (vertex_distance >= 0.5f * RAB_DISTANT_LIGHT_DISTANCE) {
+    // The sky's vertex stands for a direction, taken from the surface point as it was made there and as NVIDIA's ray takes it.
+    // From `start`, a thousandth of the view distance off the surface, the ray would turn against the one that was drawn.
+    // src: spec:rtxdi-lib@b67f61c:Include/Rtxdi/PT/InitialSamplingPathTracerContext.hlsli:271; spec:rtxdi@fdbd9b3:Samples/
+    // FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_VisibilityTest.hlsli:21-26.
+    const float3 direction = normalize(position - surface.position);
     // Grass near the start blocks the first surface's sky, as when its ray brought it (EscapedSky).
     if (PT_FIRST_SKY && RAB_IsSurfaceValid(surface) && !FirstSkyOpen(start, direction, PT_REACH)) return false;
     return !SURFACE_OCCLUDED(start, direction, PT_REACH);
   }
+  const float3 direction = (position - start) / max(vertex_distance, 1e-6f);
 #if defined(MUTANT_FAR_END_RELATIVE)
   return !SURFACE_OCCLUDED(start, direction, vertex_distance * 0.9985f);  // tests only: RTXPT's end, 30 cm short at 200 m
 #endif
