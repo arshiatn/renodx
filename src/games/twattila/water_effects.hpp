@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <format>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <unordered_map>
 #include <utility>
@@ -97,6 +98,10 @@ static CausticsObjects caustics_objects;
 // The patched water shaders by the game's hash (kept: the game may create them again).
 static std::unordered_map<uint32_t, std::vector<uint8_t>> water_patched;
 static std::mutex water_mutex;
+// Water Caustics from the waves (water_light.hpp; its addon sets it before the game makes a shader): PatchWaterLight's shaders in place
+// of the tile's, and each one's PatchWaveMap by the game's hash.
+static bool light_from_waves = false;
+static std::unordered_map<uint32_t, std::vector<uint8_t>> wave_map_shaders;
 // material_water: WH3's battle_water and battle_river take their colour from a material buffer, so Clarity scales their exponents
 // instead (b11, x: 1 / clarity). While a row is on, or the view is below 100%, their draws run a patched copy; else the game's own shader.
 constexpr UINT WATER_CLARITY_SLOT = 11;
@@ -132,6 +137,15 @@ struct WaterObjects {
 };
 static WaterObjects water_objects;
 
+// One more temporary, and t51 declared: dcl_resource_texture2d (float,float,float,float) t51, before dcl_temps (the declarations come
+// first). Before any other token moves for good: the program's count is written again.
+inline void DeclareCaustics(std::vector<uint32_t>* tokens, size_t temps_at) {
+  constexpr std::array<uint32_t, 4> DECLARATION = {dxbc::OP_DCL_RESOURCE | (3u << 11) | (4u << 24), 0x00107000, WATER_CAUSTICS_SLOT, 0x5555};
+  ++(*tokens)[temps_at + 1];
+  tokens->insert(tokens->begin() + static_cast<ptrdiff_t>(temps_at), DECLARATION.begin(), DECLARATION.end());
+  (*tokens)[1] = static_cast<uint32_t>(tokens->size());
+}
+
 // A water shader with the caustics (empty: not as expected): after the refraction's colour sample (a sample of 3+
 // components into rD from its t: the last, the river's first takes w alone, the sea reads two) or the `if` picking between
 // them, with rT one more temp and t51 declared:
@@ -140,7 +154,7 @@ static WaterObjects water_objects;
 // every_refraction: after each such sample instead (one of an if / else pair: after the else's).
 inline std::vector<uint8_t> PatchWaterCaustics(std::span<const uint8_t> code, const WaterShader& water) {
   constexpr uint32_t OP_ELSE = 18, OP_ENDIF = 21, OP_FRC = 26, OP_IF = 31, OP_MAD = 50, OP_MUL = 56, OP_SAMPLE = 69, OP_SAMPLE_L = 72,
-                     OP_DCL_RESOURCE = 88, OP_DCL_TEMPS = 104;
+                     OP_DCL_TEMPS = 104;
   constexpr uint32_t EXTENDED = 1u << 31;
   dxbc::Program program = dxbc::Read(code);
   auto& tokens = program.tokens;
@@ -216,10 +230,164 @@ inline std::vector<uint8_t> PatchWaterCaustics(std::span<const uint8_t> code, co
     }
     tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(added_at), added.begin(), added.end());
   }
-  // dcl_resource_texture2d (float,float,float,float) t51, before dcl_temps (the declarations come first).
-  const std::array<uint32_t, 4> declaration = {OP_DCL_RESOURCE | (3u << 11) | (4u << 24), 0x00107000, WATER_CAUSTICS_SLOT, 0x5555};
-  ++tokens[temps_at + 1];
-  tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(temps_at), declaration.begin(), declaration.end());
+  DeclareCaustics(&tokens, temps_at);
+  return dxbc::Write(code, program);
+}
+
+// Water Caustics from the waves themselves (water_light.hpp): what the add-on lays on the bed is read where the bed's picture is. For
+// every sample of three or more components from the refraction, before it
+//   sample_l rT.<its mask>, <its address>, t51.<its swizzle>, <its sampler>, l(0)
+// and behind it mad rD.<its mask, without a w>, rD.xyzw, rT.xyzw, rD.xyzw (rT: one more temporary): the bed's colour x (1 + t51); t51
+// unbound: the game's colour. Empty: not as expected.
+inline std::vector<uint8_t> PatchWaterLight(std::span<const uint8_t> code, const WaterShader& water) {
+  constexpr uint32_t EXTENDED = 1u << 31;
+  dxbc::Program program = dxbc::Read(code);
+  auto& tokens = program.tokens;
+  if (tokens.empty()) return {};
+  std::vector<std::array<size_t, 2>> sites;  // each sample's place and its operands'
+  size_t temps_at = 0;
+  for (size_t at = 2; at < tokens.size();) {
+    const uint32_t opcode = tokens[at] & 0x7FF;
+    const size_t length = dxbc::Length(tokens, at);
+    if (length == 0) return {};
+    if (opcode == dxbc::OP_DCL_TEMPS) temps_at = at;
+    if (opcode >= dxbc::OP_SAMPLE && opcode <= dxbc::OP_SAMPLE_B) {
+      const size_t operands = dxbc::internal::FirstOperand(tokens, at);
+      // Destination, address, resource, sampler: two tokens each (one immediate index).
+      if (operands + 8 <= at + length && (tokens[operands + 4] & 0x001FF000) == 0x00107000 && tokens[operands + 5] == water.refraction_slot
+          && std::popcount((tokens[operands] >> 4) & 0xFu) >= 3) {
+        if ((tokens[operands] & 0x801FF00F) != 0x00100002 || (tokens[operands + 2] & EXTENDED) != 0 || (tokens[operands + 6] & 0x001FF000) != 0x00106000) return {};
+        sites.push_back({at, operands});
+      }
+    }
+    at += length;
+  }
+  if (temps_at == 0 || sites.empty()) return {};
+  const uint32_t temp = tokens[temps_at + 1];
+  // The last sample first: the earlier ones keep their places.
+  for (auto site = sites.rbegin(); site != sites.rend(); ++site) {
+    const auto [at, operands] = *site;
+    const uint32_t colour = tokens[operands + 1];
+    const std::array<uint32_t, 9> added = {dxbc::OP_MAD | (9u << 24), ((tokens[operands] & 0xF0) == 0xF0 ? (tokens[operands] & ~0x80u) : tokens[operands]),
+                                           colour, 0x00100E46, colour, 0x00100E46, temp, 0x00100E46, colour};
+    std::vector<uint32_t> light = {dxbc::OP_SAMPLE_L | (tokens[at] & EXTENDED) | (static_cast<uint32_t>(operands - at + 10) << 24)};
+    light.insert(light.end(), tokens.begin() + static_cast<ptrdiff_t>(at + 1), tokens.begin() + static_cast<ptrdiff_t>(operands + 8));
+    light[operands - at + 1] = temp;
+    light[operands - at + 5] = WATER_CAUSTICS_SLOT;
+    light.insert(light.end(), {dxbc::IMMEDIATE_SCALAR, 0u});
+    tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(at + dxbc::Length(tokens, at)), added.begin(), added.end());
+    tokens.insert(tokens.begin() + static_cast<ptrdiff_t>(at), light.begin(), light.end());
+  }
+  DeclareCaustics(&tokens, temps_at);
+  return dxbc::Write(code, program);
+}
+
+// Where a water shader (`bend`: RIVER or SEA) begins to bend the picture of the bed by its wave's normal, that normal there (a plain
+// temporary: two tokens; its xz in the first two of its swizzle) and its one write of o1, the water's albedo.
+struct WaveBend {
+  size_t temps_at = 0;
+  size_t at = 0;
+  size_t normal_at = 0;
+  size_t colour_at = 0;
+};
+
+// None: not as expected.
+inline std::optional<WaveBend> FindWaveBend(const std::vector<uint32_t>& tokens, Bend bend) {
+  constexpr uint32_t COLOUR = 0x001020F2;  // o1.xyzw
+  // The game's compiler rounds 1 / 120 the other way: not by its bits.
+  const auto is_scale = [&](uint32_t value) { return std::abs(std::bit_cast<float>(value) - (bend == Bend::RIVER ? 1.f / 120.f : 0.02f)) < 1e-6f; };
+  const uint32_t bend_opcode = (bend == Bend::RIVER ? dxbc::OP_MAD : dxbc::OP_MUL);
+  WaveBend found;
+  int bends = 0;
+  int colours = 0;
+  int nesting = 0;
+  std::array<size_t, 2> before = {};  // the two instructions before
+  for (size_t at = 2; at < tokens.size();) {
+    const uint32_t opcode = tokens[at] & 0x7FF;
+    const size_t length = dxbc::Length(tokens, at);
+    if (length == 0) return {};
+    if (opcode == dxbc::OP_DCL_TEMPS) found.temps_at = at;
+    if (opcode == dxbc::OP_ENDIF || opcode == dxbc::OP_ENDLOOP || opcode == dxbc::OP_ENDSWITCH) --nesting;
+    if (opcode == dxbc::OP_MOV && length == 8 && tokens[at + 1] == COLOUR && tokens[at + 2] == 1) {
+      ++colours;
+      if (nesting == 0 && tokens[at + 4] == 0 && tokens[at + 5] == 0 && tokens[at + 6] == 0) found.colour_at = at;
+    }
+    if (opcode == bend_opcode) {
+      dxbc::Operand operand;
+      for (size_t next = dxbc::internal::FirstOperand(tokens, at); next < at + length; next += operand.length) {
+        if (dxbc::ParseOperand(tokens, next, at + length, &operand) == 0) return {};
+        if (operand.type != dxbc::OPERAND_IMMEDIATE || std::ranges::count_if(operand.values, is_scale) != 2 || std::ranges::count(operand.values, 0u) != 2) continue;
+        ++bends;
+        // Rivers: mul (normal x alpha), mul (x min(4 h, 1)), mad.
+        const bool expected = nesting == 0 && (bend == Bend::SEA || ((tokens[before[0]] & 0x7FF) == dxbc::OP_MUL && (tokens[before[1]] & 0x7FF) == dxbc::OP_MUL));
+        if (expected) found.at = (bend == Bend::SEA ? at : before[0]);
+      }
+    }
+    if (opcode == dxbc::OP_IF || opcode == dxbc::OP_LOOP || opcode == dxbc::OP_SWITCH) ++nesting;
+    before = {before[1], at};
+    at += length;
+  }
+  if (found.temps_at == 0 || bends != 1 || found.at == 0 || colours != 1 || found.colour_at < found.at) return {};
+  const size_t end = found.at + dxbc::Length(tokens, found.at);
+  const size_t destination = dxbc::internal::FirstOperand(tokens, found.at);
+  dxbc::Operand operand;
+  found.normal_at = destination + dxbc::ParseOperand(tokens, destination, end, &operand);
+  if (dxbc::ParseOperand(tokens, found.normal_at, end, &operand) != 2 || operand.type != 0 || operand.mode != 1 || operand.modified) return {};
+  return found;
+}
+
+// A water shader cut off right behind its wave's normal, for the map of the waves (water_light.hpp): o0 = (normal.x, 0, normal.z, 1),
+// its other outputs 0. Rivers and planes: before the bend (FindWaveBend). Battle seas, the two that bend nothing too: before the first
+// dp3 of the normal with -sun_direction (lighting_VS_PS c0.yzw). Empty: not as expected, or a pixel could be dropped before.
+inline std::vector<uint8_t> PatchWaveMap(std::span<const uint8_t> code, const WaterShader& water) {
+  dxbc::Program program = dxbc::Read(code);
+  auto& tokens = program.tokens;
+  if (tokens.empty()) return {};
+  size_t cut = 0;
+  uint32_t normal = 0;                    // its temporary
+  std::array<uint32_t, 2> components = {};  // of its x and z
+  if (water.sea_slot == 0) {
+    const auto bend = FindWaveBend(tokens, water.bend);
+    if (!bend) return {};
+    cut = bend->at;
+    normal = tokens[bend->normal_at + 1];
+    components = {(tokens[bend->normal_at] >> 4) & 3, (tokens[bend->normal_at] >> 6) & 3};
+  }
+  std::vector<uint32_t> ending;
+  int nesting = 0;
+  for (size_t at = 2; at < tokens.size() && (cut == 0 || at < cut);) {
+    const uint32_t opcode = tokens[at] & 0x7FF;
+    const size_t length = dxbc::Length(tokens, at);
+    if (length == 0 || opcode == dxbc::OP_DISCARD || opcode == dxbc::OP_RET || opcode == dxbc::OP_RETC) return {};
+    if (opcode == dxbc::OP_DCL_OUTPUT && tokens[at + 2] != 0) {
+      ending.insert(ending.end(), {dxbc::OP_MOV | (8u << 24), tokens[at + 1], tokens[at + 2], 0x00004002, 0u, 0u, 0u, 0u});
+    }
+    if (opcode == dxbc::OP_ENDIF || opcode == dxbc::OP_ENDLOOP || opcode == dxbc::OP_ENDSWITCH) --nesting;
+    if (opcode == dxbc::OP_IF || opcode == dxbc::OP_LOOP || opcode == dxbc::OP_SWITCH) ++nesting;
+    if (cut == 0 && opcode == dxbc::OP_DP3) {
+      std::array<dxbc::Operand, 3> operands;
+      size_t next = dxbc::internal::FirstOperand(tokens, at);
+      for (auto& operand : operands) next += dxbc::ParseOperand(tokens, next, at + length, &operand);
+      const auto& [destination, first, sun] = operands;
+      constexpr uint32_t YZW = 0x39;  // the first three of a swizzle
+      if (sun.type == 8 && sun.negated && !sun.relative && sun.index == std::array<uint32_t, 2>{water.lighting_slot, 0} && (sun.select & 0x3F) == YZW) {
+        if (nesting != 0 || first.type != 0 || first.mode != 1 || first.modified) return {};
+        cut = at;
+        normal = first.index[0];
+        components = {first.select & 3, (first.select >> 4) & 3};
+      }
+    }
+    at += length;
+  }
+  if (cut == 0 || nesting != 0) return {};
+  const uint32_t swizzle = components[0] | (components[0] << 2) | (components[1] << 4) | (components[1] << 6);
+  tokens.resize(cut);
+  tokens.insert(tokens.end(), {
+      dxbc::OP_MOV | (5u << 24), 0x00102052, 0u, 0x00100006 | (swizzle << 4), normal,                                 // mov o0.xz, rN
+      dxbc::OP_MOV | (8u << 24), 0x001020A2, 0u, 0x00004002, 0u, 0u, 0u, std::bit_cast<uint32_t>(1.f),  // mov o0.yw, l(0, 0, 0, 1)
+  });
+  tokens.insert(tokens.end(), ending.begin(), ending.end());
+  tokens.push_back(dxbc::OP_RET | (1u << 24));
   tokens[1] = static_cast<uint32_t>(tokens.size());
   return dxbc::Write(code, program);
 }
@@ -233,57 +401,15 @@ inline std::vector<uint8_t> PatchWaterCaustics(std::span<const uint8_t> code, co
 //   mad rT.xy, rT.zwzz, l(-16), rT.xyxx / mul o1.xy, rT.zwzz, l(1 / 255) / mad rT.x, rT.x, l(16), rT.y / mul o1.z, rT.x, l(1 / 255)
 // and mov o1.xyzw, l(0, 0, 0, reflectance) becomes mov o1.w, l(reflectance).
 inline std::vector<uint8_t> PatchWaveNormal(std::span<const uint8_t> code, Bend bend) {
-  constexpr uint32_t OP_LOOP = 48, OP_ENDLOOP = 22, OP_SWITCH = 76, OP_ENDSWITCH = 23;
-  constexpr uint32_t COLOUR = 0x001020F2;  // o1.xyzw
   dxbc::Program program = dxbc::Read(code);
   auto& tokens = program.tokens;
   if (tokens.empty()) return {};
-  // The game's compiler rounds 1 / 120 the other way: not by its bits.
-  const auto is_scale = [&](uint32_t value) { return std::abs(std::bit_cast<float>(value) - (bend == Bend::RIVER ? 1.f / 120.f : 0.02f)) < 1e-6f; };
-  const uint32_t bend_opcode = (bend == Bend::RIVER ? dxbc::OP_MAD : dxbc::OP_MUL);
-  size_t temps_at = 0;
-  size_t bend_at = 0;
-  size_t colour_at = 0;
-  int bends = 0;
-  int colours = 0;
-  int nesting = 0;
-  std::array<size_t, 2> before = {};  // the two instructions before
-  for (size_t at = 2; at < tokens.size();) {
-    const uint32_t opcode = tokens[at] & 0x7FF;
-    const size_t length = dxbc::Length(tokens, at);
-    if (length == 0) return {};
-    if (opcode == dxbc::OP_DCL_TEMPS) temps_at = at;
-    if (opcode == dxbc::OP_ENDIF || opcode == OP_ENDLOOP || opcode == OP_ENDSWITCH) --nesting;
-    if (opcode == dxbc::OP_MOV && length == 8 && tokens[at + 1] == COLOUR && tokens[at + 2] == 1) {
-      ++colours;
-      if (nesting == 0 && tokens[at + 4] == 0 && tokens[at + 5] == 0 && tokens[at + 6] == 0) colour_at = at;
-    }
-    if (opcode == bend_opcode) {
-      dxbc::Operand operand;
-      for (size_t next = dxbc::internal::FirstOperand(tokens, at); next < at + length; next += operand.length) {
-        if (dxbc::ParseOperand(tokens, next, at + length, &operand) == 0) return {};
-        if (operand.type != dxbc::OPERAND_IMMEDIATE || std::ranges::count_if(operand.values, is_scale) != 2 || std::ranges::count(operand.values, 0u) != 2) continue;
-        ++bends;
-        // Rivers: mul (normal x alpha), mul (x min(4 h, 1)), mad.
-        const bool expected = nesting == 0 && (bend == Bend::SEA || ((tokens[before[0]] & 0x7FF) == dxbc::OP_MUL && (tokens[before[1]] & 0x7FF) == dxbc::OP_MUL));
-        if (expected) bend_at = (bend == Bend::SEA ? at : before[0]);
-      }
-    }
-    if (opcode == dxbc::OP_IF || opcode == OP_LOOP || opcode == OP_SWITCH) ++nesting;
-    before = {before[1], at};
-    at += length;
-  }
-  if (temps_at == 0 || bends != 1 || bend_at == 0 || colours != 1 || colour_at < bend_at) return {};
-  // The normal: the first source, its swizzle as the shader has it (its xz in xy).
-  const size_t bend_end = bend_at + dxbc::Length(tokens, bend_at);
-  const size_t destination = dxbc::internal::FirstOperand(tokens, bend_at);
-  dxbc::Operand operand;
-  const size_t normal_at = destination + dxbc::ParseOperand(tokens, destination, bend_end, &operand);
-  if (dxbc::ParseOperand(tokens, normal_at, bend_end, &operand) == 0 || operand.type != 0 || operand.mode != 1 || operand.modified) return {};
+  const auto found = FindWaveBend(tokens, bend);
+  if (!found) return {};
+  const auto [temps_at, bend_at, normal_at, colour_at] = *found;
   const uint32_t temp = tokens[temps_at + 1];
   const auto bits = [](float value) { return std::bit_cast<uint32_t>(value); };
-  std::vector<uint32_t> added = {dxbc::OP_MAD | (static_cast<uint32_t>(13 + operand.length) << 24), 0x00100032, temp};
-  added.insert(added.end(), tokens.begin() + static_cast<ptrdiff_t>(normal_at), tokens.begin() + static_cast<ptrdiff_t>(normal_at + operand.length));
+  std::vector<uint32_t> added = {dxbc::OP_MAD | (15u << 24), 0x00100032, temp, tokens[normal_at], tokens[normal_at + 1]};
   added.insert(added.end(), {
       0x00004002, bits(2047.f), bits(2047.f), 0u, 0u, 0x00004002, bits(2048.5f), bits(2048.5f), 0u, 0u,
       dxbc::OP_ROUND_NI | (5u << 24), 0x00100032, temp, 0x00100046, temp,
@@ -514,9 +640,14 @@ inline bool OnCreateWater(reshade::api::device* device, reshade::api::pipeline_l
     auto [entry, added] = water_patched.try_emplace(hash);
     if (added) {
       if (water->caustics) {
-        entry->second = PatchWaterCaustics(code, *water);
+        entry->second = (light_from_waves ? PatchWaterLight(code, *water) : PatchWaterCaustics(code, *water));
         renodx::utils::log::i(std::format("[Total War] Water Caustics: water shader {:08X} {}", hash,
                                           entry->second.empty() ? "not as expected, left as it is." : "patched."));
+        if (light_from_waves) {
+          auto& wave_map = wave_map_shaders[hash];
+          wave_map = PatchWaveMap(code, *water);
+          if (wave_map.empty()) renodx::utils::log::i(std::format("[Total War] Water Caustics: the waves of water shader {:08X} are not as expected.", hash));
+        }
       }
       if (water->bend != Bend::NONE) {
         const std::span<const uint8_t> caustics = entry->second;
@@ -547,7 +678,8 @@ constexpr auto OnWaterDraw = []<typename Context>(Context& command) -> renodx::u
   native->GetDevice(device.GetAddressOf());
   // Water Caustics: the tile made at the frame's first water draw, bound at t51 for the draw.
   auto& caustics = caustics_objects;
-  if (water_caustics > 0.f && caustics.device != device) {
+  const bool tile = water_caustics > 0.f && !light_from_waves;
+  if (tile && caustics.device != device) {
     caustics = {.device = device};
     const D3D11_TEXTURE2D_DESC tile_desc = {.Width = WATER_CAUSTICS_SIZE, .Height = WATER_CAUSTICS_SIZE, .MipLevels = 1, .ArraySize = 1,
                                             .Format = DXGI_FORMAT_R16_FLOAT, .SampleDesc = {.Count = 1}, .Usage = D3D11_USAGE_DEFAULT,
@@ -561,7 +693,7 @@ constexpr auto OnWaterDraw = []<typename Context>(Context& command) -> renodx::u
                       && SUCCEEDED(device->CreateUnorderedAccessView(tile.Get(), nullptr, caustics.uav.GetAddressOf()));
     if (!made) caustics.srv.Reset();
   }
-  const bool caustics_on = water_caustics > 0.f && caustics.srv;
+  const bool caustics_on = tile && caustics.srv;
   const uint64_t now = GetTickCount64();
   if (caustics_on) {
     if (now > caustics.made_tick + 4) {
