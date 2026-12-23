@@ -14,8 +14,8 @@
 #include "../talesofarise_dlss/native_state.hpp"
 #include "./create_failed.hpp"
 
-// Specular Anti-Aliasing (Experimental, off): the tiled lighting (cs 0x897232B5 and its two permutations: t1 the
-// normals, t2 the specular texture, its x the gloss) reads a copy of the specular texture with less gloss where the
+// Specular Anti-Aliasing (Experimental, off): the tiled lighting (cs 0x897232B5 and its two permutations: t0 the linear
+// depth, t1 the normals, t2 the specular texture, its x the gloss) reads a copy of the specular texture with less gloss where the
 // normals change inside a pixel (specular_aa.cs_5_0.hlsl), so the lights' small highlights stop sparkling. After ray
 // tracing's guides are taken (the rays and Ray Reconstruction keep the game's roughness); the game's texture back after.
 namespace rysesonofrome::specular_aa {
@@ -38,6 +38,7 @@ struct Objects {
 };
 static Objects objects;
 
+constexpr UINT DEPTH_SLOT = 0;
 constexpr UINT NORMAL_SLOT = 1;
 constexpr UINT SPECULAR_SLOT = 2;
 
@@ -84,12 +85,13 @@ inline void Bind(ID3D11DeviceContext* context) {
   using internal::objects;
   ComPtr<ID3D11DeviceContext1> context1;
   if (FAILED(context->QueryInterface(IID_PPV_ARGS(context1.GetAddressOf())))) return;
-  // t1 the normals, t2 the specular texture.
+  ComPtr<ID3D11ShaderResourceView> depth;
   ComPtr<ID3D11ShaderResourceView> normal;
   ComPtr<ID3D11ShaderResourceView> specular;
+  context->CSGetShaderResources(internal::DEPTH_SLOT, 1, depth.GetAddressOf());
   context->CSGetShaderResources(internal::NORMAL_SLOT, 1, normal.GetAddressOf());
   context->CSGetShaderResources(internal::SPECULAR_SLOT, 1, specular.GetAddressOf());
-  if (!normal || !specular) return;
+  if (!depth || !normal || !specular) return;
   ComPtr<ID3D11Resource> resource;
   ComPtr<ID3D11Texture2D> texture;
   specular->GetResource(resource.GetAddressOf());
@@ -101,10 +103,10 @@ inline void Bind(ID3D11DeviceContext* context) {
   if (!internal::Create(device.Get(), desc.Width, desc.Height)) return;
   {
     const talesofarise::dlss::ContextStateScope scope(context1.Get(), objects.private_state.Get());
-    ID3D11ShaderResourceView* inputs[] = {normal.Get(), specular.Get()};
+    ID3D11ShaderResourceView* inputs[] = {normal.Get(), specular.Get(), depth.Get()};
     ID3D11UnorderedAccessView* output = objects.filtered_uav.Get();
     context->CSSetShader(objects.filter.Get(), nullptr, 0);
-    context->CSSetShaderResources(0, 2, inputs);
+    context->CSSetShaderResources(0, 3, inputs);
     context->CSSetUnorderedAccessViews(0, 1, &output, nullptr);
     context->Dispatch((desc.Width + 7) / 8, (desc.Height + 7) / 8, 1);
   }
