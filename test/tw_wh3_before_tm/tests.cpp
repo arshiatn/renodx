@@ -18,8 +18,8 @@
 // H4 After the tone mapper a marker into the same texture draws as without us; the state after every hooked command is as the game
 //    bound it; the textures' LOD bias ends with the upscaler.
 // H5 Without an upscaler, in the first frames, and in the 9 frames after the helper stopped answering: the frame without an upscaler
-//    bit for bit. With bloom those 9 come to it instead (the ninth within 1 / 256): the game's blurs read what their last frame left
-//    beside the render size's part, which no frame of ours has. Our upscaler is not taken for a third party's. Part old (-Base, the shaders of the build before): the two changed
+//    bit for bit. With bloom those 9 come to it instead (from the fourth on each within 1 / 256): the bloom's groups of 32 write rows
+//    past the render size's part (540: 544), its blurs read them a frame later, and no frame of ours has them. Our upscaler is not taken for a third party's. Part old (-Base, the shaders of the build before): the two changed
 //    shaders draw a frame of the game's own scale and of a third party's upscaler bit for bit as before.
 // H6 The scene's 0.25 arrives as 0.25 for every upscaler, at 100 % with DLSS Input on After Square Root too; K and XeSS get the tone
 //    mapper's brightness squared within 0.1 % with every evaluation, 1 before the first, the last value when one can't be used; the
@@ -1046,19 +1046,18 @@ int main(int argc, char** argv) {
       const auto ours = sequence(Upscaler::L);
       size_t same = 0;
       size_t moving = 0;
-      double last = 0.;  // how far the last frame is off
+      double late = 0.;  // how far the fourth and later frames are off at most
       for (size_t index = GOOD; index < ours.size(); ++index) {
         same += (ours[index] == game[index]) ? 1 : 0;
         moving += (game[index] != game[index - 1]) ? 1 : 0;
-        last = 0.;
         if (ours[index] == game[index]) continue;
         const Difference off = Compare(stopped[1][index - GOOD], stopped[0][index - GOOD]);
-        last = off.worst;
+        if (index >= GOOD + 3) late = std::max(late, off.worst);
         std::printf("  frame %zu after its end: off by %.6f at most, %zu values past 1 / 1023 between (%zu, %zu) and (%zu, %zu)\n", index - GOOD, off.worst, off.past, off.box[0], off.box[1], off.box[2], off.box[3]);
       }
-      std::printf("H5 from %ux%u, bloom %.1f: the first frame is the game's %d (want 1), a frame with the upscaler not %d (want 1), %zu of %zu frames after its end are (want all, with bloom the last within 1 / 256: %.6f; %zu differ from the one before)\n", size.width,
-                  size.height, bloom, ours[0] == game[0] ? 1 : 0, ours[GOOD - 1] != game[GOOD - 1] ? 1 : 0, same, STOPPED, last, moving);
-      CHECK("H5", ours[0] == game[0] && ours[GOOD - 1] != game[GOOD - 1] && (bloom != 0.f ? last < 1. / 256. : same == STOPPED) && moving + 1 >= STOPPED);
+      std::printf("H5 from %ux%u, bloom %.1f: the first frame is the game's %d (want 1), a frame with the upscaler not %d (want 1), %zu of %zu frames after its end are (want all, with bloom from the fourth on within 1 / 256: %.6f; %zu differ from the one before)\n", size.width,
+                  size.height, bloom, ours[0] == game[0] ? 1 : 0, ours[GOOD - 1] != game[GOOD - 1] ? 1 : 0, same, STOPPED, late, moving);
+      CHECK("H5", ours[0] == game[0] && ours[GOOD - 1] != game[GOOD - 1] && (bloom != 0.f ? late < 1. / 256. : same == STOPPED) && moving + 1 >= STOPPED);
     }
   }
 
