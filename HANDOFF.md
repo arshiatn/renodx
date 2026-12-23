@@ -1690,6 +1690,7 @@
 - [x] 12-23 06:0x: R-854: 12-23: the fog's half is designed (N/fog_smoke_map): the add-on's four smoke maps are shared with the helper, +67 MB; after smoke_psm, before the new fog's step 2 Owner: coord.
 - [x] 12-23 06:0x: R-2574: 12-23: designed (N/torch_pickers): NEE-AT stays; NVIDIA's light tree with two weights gets card time (model noise at night, middle / worst hits: 3.0 / 14.9 against 4.9 / 7.8 and 1.7 / 3.9); step P1 after the batch, P2 after T2 and N2b; R-2576: 12-23: parked behind R-2545 step A5 Owner: coord.
 - [x] 12-23 06:0x: R-2435: 12-23: cause to be read in the game's code first (designer, first round after the batch); R-2703: 12-23: check whether the cut-outs step K2 already does it; R-1948: 12-23: check whether R-2386 S4a already carries the drawn normals Owner: coord.
+- [x] 12-23 06:0x: R-2814: 12-23: searched in all helper, NRD and Tales shaders and five branches: no second place; rule and a one-minute check for every shader lane; the report to Microsoft waits for ATN's yes Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
