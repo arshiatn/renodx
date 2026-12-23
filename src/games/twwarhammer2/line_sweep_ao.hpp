@@ -59,7 +59,7 @@ static ID3D11UnorderedAccessView* half_uav = nullptr;
 static ID3D11ShaderResourceView* half_srv = nullptr;
 static UINT half_width = 0;
 static UINT half_height = 0;
-static bool result_kept = false;  // drawn since the last TakeResult
+static float result_scale = 0.f;  // of the result drawn since the last TakeResult: 1 Full, 2 Half; 0: none
 constexpr UINT HALF_UAV_SLOT = 1;
 constexpr UINT HALF_SRV_SLOT = 40;
 
@@ -81,7 +81,7 @@ inline void ReleaseObjects() {
   Release(&half_texture);
   half_width = 0;
   half_height = 0;
-  result_kept = false;
+  result_scale = 0.f;
   own_device = nullptr;
 }
 
@@ -283,7 +283,10 @@ inline bool DispatchInstead(reshade::api::command_list* cmd_list, std::span<cons
     internal::UnbindLevels(context);
   }
   context->CSSetUnorderedAccessViews(internal::HALF_UAV_SLOT, 1, &no_uav, nullptr);
-  internal::result_kept = own_target;
+  internal::result_scale = 0.f;
+  if (own_target) {
+    internal::result_scale = (half ? 2.f : 1.f);
+  }
   if (half) {
     context->CSSetShaderResources(internal::HALF_SRV_SLOT, 1, &internal::half_srv);
     context->CSSetShader(upsample_shader, nullptr, 0);
@@ -305,10 +308,10 @@ inline bool DispatchInstead(reshade::api::command_list* cmd_list, std::span<cons
   return true;
 }
 
-// The result and its distance DispatchInstead drew since the last call; none: null. Of the device the frame's sweep and
+// The result and its distance DispatchInstead drew since the last call at `scale` (1 Full, 2 Half); none: null. Of the device the frame's sweep and
 // collect ran on (another one's went with their SameDevice).
-inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> TakeResult() {
-  if (!std::exchange(internal::result_kept, false)) return nullptr;
+inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> TakeResult(float scale) {
+  if (std::exchange(internal::result_scale, 0.f) != scale) return nullptr;
   return internal::half_srv;
 }
 

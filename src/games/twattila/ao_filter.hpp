@@ -53,8 +53,9 @@ struct Settings {
 
 // The AO pass's own result, drawn with GTAO's noise tile (twwarhammer2/bitmask_ao.hlsli AO_TILE_NOISE).
 struct TileAo {
-  // This frame's result and its distance from the camera, whose first texels are the view's; null: not drawn.
-  ComPtr<ID3D11ShaderResourceView> (*take)() = nullptr;
+  // This frame's result and its distance from the camera, whose first texels are the view's; null: not drawn, or at another scale
+  // (the Resolution row changed since the last Update).
+  ComPtr<ID3D11ShaderResourceView> (*take)(float scale) = nullptr;
   float scale = 1.f;  // the 3D image's size over the AO's (1 or 2)
 };
 
@@ -343,7 +344,7 @@ constexpr auto OnSunDraw = []<typename T, typename Context>(
       native->GetDevice(device.GetAddressOf());
       ComPtr<ID3D11ShaderResourceView> tile_ao;
       if (runtime.tile.take != nullptr) {
-        tile_ao = runtime.tile.take();
+        tile_ao = runtime.tile.take(runtime.tile.scale);
         if (!tile_ao) return {};
       }
       if (!internal::Prepare(device.Get(), depth_desc.Width, depth_desc.Height)) return {};

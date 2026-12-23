@@ -607,7 +607,7 @@ void Noise() {
     size_t off = 0, texels = 0;
     for (uint32_t turn = 0; turn < 6; ++turn) {
       const Texture output = Collect(camera, depth, view, Settings(resolution, 1.f + turn), true);
-      const ComPtr<ID3D11ShaderResourceView> result = sweep::TakeResult();
+      const ComPtr<ID3D11ShaderResourceView> result = sweep::TakeResult(resolution + 1.f);
       ComPtr<ID3D11Resource> resource;
       result->GetResource(&resource);
       ComPtr<ID3D11Texture2D> texture;
@@ -624,9 +624,11 @@ void Noise() {
     }
     Check(off == 0, "2 " + std::string(scale == 2 ? "Half" : "Full") + ": " + std::to_string(off) + " of " + std::to_string(texels) + " texels of six turns have another direction than RTXPT's tile (bar 0)");
   }
-  if (sweep::TakeResult()) Check(false, "2 a result handed over twice");
+  if (sweep::TakeResult(2.f)) Check(false, "2 a result handed over twice");
+  Collect(camera, depth, view, Settings(1.f, 1.f), true);
+  Check(!sweep::TakeResult(1.f), "2 a Half result is not handed over as a Full one");
   const Texture white = Collect(camera, depth, view, Settings(0.f, -7.f), false);
-  if (sweep::TakeResult()) Check(false, "2 a result without the add-on's target");
+  if (sweep::TakeResult(1.f)) Check(false, "2 a result without the add-on's target");
   const std::vector<uint8_t> values = Read<uint8_t>(white.texture.Get());
   double sum = 0., products = 0., squares = 0.;
   const size_t start = size_t{WIDTH} * (HEIGHT * 3 / 4);
@@ -672,7 +674,7 @@ void TargetAndSettling() {
       const Texture depth = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT, Draw(camera, view).depth.data());
       const Texture output = Collect(camera, depth, view, Settings(resolution, 1.f + frame % 6), true);
       ++runtime.frame;
-      const ComPtr<ID3D11ShaderResourceView> result = sweep::TakeResult();
+      const ComPtr<ID3D11ShaderResourceView> result = sweep::TakeResult(resolution + 1.f);
       if (!result) Stop("no result");
       filter::internal::Filter(context.Get(), game_ao.srv.Get(), depth.srv.Get(), false, FilterCamera(camera, true).Get(), nullptr, result.Get());
       runtime.filtered_frame = runtime.frame;
