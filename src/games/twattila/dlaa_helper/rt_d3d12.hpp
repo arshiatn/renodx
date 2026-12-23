@@ -7118,7 +7118,7 @@ class RtScene12 {
           const bool light_asked = (requested & dlaa_bridge::RT_REFLECTIONS) != 0;
           const bool occlusion_asked = environment && (requested & dlaa_bridge::RT_SPECULAR_OCCLUSION) != 0;
           // Both or neither: once either asked is refused (until the set closes) neither is asked again, so the other, if
-          // made, is no longer kept as used and goes after NRD_RELEASE_FRAMES (TraceScene).
+          // made, is no longer kept as used and goes after NRD_RELEASE_FRAMES (Record).
           const bool pair_refused = (light_asked && nrd_reflections_.failed) || (occlusion_asked && nrd_specular_occlusion_.failed);
           if (guide_normals_ && shared.rt_guides != 0 && (light_asked || occlusion_asked) && !pair_refused
               && (!occlusion_asked
@@ -13438,7 +13438,7 @@ class RtScene12 {
 
 #if defined(RENODX_NRD)
   // A signal NRD denoises: made at `width` x `height` when first asked for (and again at a new size), kept while asked
-  // for (its memory back NRD_RELEASE_FRAMES after: TraceScene); false (once said in the log): the built-in ways instead.
+  // for (its memory back NRD_RELEASE_FRAMES after: Record); false (once said in the log): the built-in ways instead.
   bool EnsureNrd(NrdSignal* signal, nrd::Denoiser denoiser, const char* name, D3D12_SHADER_BYTECODE front, D3D12_SHADER_BYTECODE finish, uint32_t width, uint32_t height,
                  std::span<const NrdTexture> textures, uint32_t frame) {
     signal->used_frame = frame;
@@ -14763,7 +14763,7 @@ class RtScene12 {
                   .vertexBuffer = (set.positions != UINT64_MAX) ? set_pool_->GetGPUVirtualAddress() + set.positions + (uint64_t{desc_vertex} * 12) : 0,
                   .geometryIndexAndFlagsBuffer = template_geometry_->GetGPUVirtualAddress(),
               };
-              if (set.micromaps) {
+              if (masked && set.micromaps) {
                 arg.opacityMicromapIndexFormat = NVAPI_D3D12_RAYTRACING_MULTI_INDIRECT_CLUSTER_OPERATION_INDEX_FORMAT_32BIT;
                 arg.opacityMicromapIndexBufferStride = 4;
                 arg.opacityMicromapArray = set.micromaps->GetGPUVirtualAddress();
@@ -15253,7 +15253,7 @@ class RtScene12 {
       }
 
       // Opacity micromaps (DXR 1.2) baked for leaves built two rounds of the slots back or more (their first compaction and
-      // rows read: that slot's next trace, the third after with two requests a frame): their arrays built now from the bakes'
+      // rows read: that slot's next trace): their arrays built now from the bakes'
       // upload buffers (none when every triangle has a special index), their BLASes again below.
       struct MicromapArray {
         std::unique_ptr<MicromapBake> bake;
@@ -15343,7 +15343,8 @@ class RtScene12 {
               pending_set_frees_.push_back({.value = own_value_ + 1, .template_first = set->template_first,
                                             .templates = (set->template_first != UINT32_MAX) ? set->clusters : 0u});
               set->template_first = UINT32_MAX;
-              // Past this request's followers too: the Light Bounce's and reflections' requests trace its scene.
+              // Past this request's followers too: Path-Traced Torch Light's, the Light Bounce's and the reflections' requests trace its
+              // scene (three, as many as SLOTS).
               for (auto* kept : {std::addressof(set->micromaps), std::addressof(set->micromap_inputs)}) {
                 if (*kept) releases_.push_back({.value = own_value_ + 1 + SLOTS, .resource = std::move(*kept)});
               }
@@ -16367,7 +16368,9 @@ class RtScene12 {
       separate_bytes += (mesh.bytes + 0xFFFFu) & ~uint64_t{0xFFFFu};
       if (mesh.placed || instance_count == MAX_INSTANCES) continue;
       const bool current = mesh.drawn_frame == scene_frame;
-      const bool recent = !mesh.terrain && mesh.drawn_frame + RECENT_FRAMES >= scene_frame;
+      // Not at a new scene (kept frames 1): this trace's end lets those go with its own value (ReleaseMesh), and the requests after it
+      // still trace this TLAS.
+      const bool recent = !mesh.terrain && !(version >= 24 && shared.rt_kept_frames == 1) && mesh.drawn_frame + RECENT_FRAMES >= scene_frame;
       if (!current && !recent) continue;
       if (mesh.transforms.empty()) {
         AddInstance(slot, &instance_count, mesh.blas.address, mesh.record, mesh.foliage, nullptr, mesh.record, InstanceMask(mesh));
@@ -21642,7 +21645,7 @@ class RtScene12 {
   // The leaves get their micromaps (the last scene build's: DXR 1.2, the OMM SDK, the addon's RT_MICROMAPS): RT_MICROMAPS
   // in the shaders' settings (rt_scene.hlsli LEAF_MICROMAPS; without it TRACE_SURFACE alpha-tests the leaves).
   bool leaf_micromaps_ = false;
-  bool test_bad_list_ = false;  // RENODX_TW_TEST_BAD_LIST's trace (TraceScene): its Close refused
+  bool test_bad_list_ = false;  // RENODX_TW_TEST_BAD_LIST's trace (Trace): its Close refused
   // A capture with RT_THIN (RECORD_THIN) seen; sticky: static meshes are captured once (the trace's TRACE_SHEETS).
   bool sheets_met_ = false;
   ComPtr<ID3D12InfoQueue> info_queue_;  // RENODX_TW_D3D12_DEBUG
