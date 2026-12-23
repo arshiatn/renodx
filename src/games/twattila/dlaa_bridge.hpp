@@ -193,6 +193,7 @@ struct FrameRequest {
   uint32_t sync_interval = 0;  // the game's at this present (0: V-Sync off)
   bool left_click = false;     // the left mouse button went down this frame (Reflex's flash indicator)
   bool motion = false;         // `bridge.fg_motion` holds this frame's (PrepareOptions::fg_motion)
+  bool haze = false;           // `bridge.fg_haze` holds this frame's (PrepareOptions::fg_haze)
 };
 
 // A set's optional textures (Prepare; each made only when asked for).
@@ -206,6 +207,7 @@ struct PrepareOptions {
   DXGI_FORMAT depth_format = DXGI_FORMAT_R32_FLOAT;
   bool exposure_texture = false;  // `bridge.dlss_exposure_texture` (Shared::dlss_exposure_texture)
   bool fg_motion = false;         // `bridge.fg_motion` (Shared::fg_motion), with frame generation
+  bool fg_haze = false;           // `bridge.fg_haze` (Shared::fg_haze), with DLSS's, FSR's or Auto's frame generation
   bool environment = false;       // `bridge.rt_environment` (Shared::rt_environment) and an R16_FLOAT `rt_specular`, with the reflections
   // Path-Traced Torch Light's (dlaa_bridge.h RT_DI_LIGHTS), with ray tracing: `bridge.rt_light_surface` and
   // `bridge.rt_di_light`. RENODX_TW_DI_NO_SURFACE=1 (test switch) leaves the light surface out (handle 0: the helper runs
@@ -372,6 +374,7 @@ struct Bridge {
   // Those of PrepareOptions, as the set has them.
   Texture dlss_exposure_texture;
   Texture fg_motion;
+  Texture fg_haze;
   PrepareOptions options;
   bool reflections = false;
   // The leaves' opacity masks (an RT_ATLAS_SLICES texture array, made with the first ray tracing textures and kept
@@ -1001,6 +1004,7 @@ struct SharedSet {
   uint64_t fg_frame = 0;
   uint64_t fg_hudless = 0;
   uint64_t fg_motion = 0;
+  uint64_t fg_haze = 0;
 };
 
 // Handles duplicated into the helper, closed there (their numbers belong to the helper, never to this process).
@@ -1060,6 +1064,7 @@ inline void Publish(const SharedSet& set, std::span<const uint64_t> transferred 
   shared.fg_frame = set.fg_frame;
   shared.fg_hudless = set.fg_hudless;
   shared.fg_motion = set.fg_motion;
+  shared.fg_haze = set.fg_haze;
   ++shared.generation;
 }
 
@@ -1197,6 +1202,7 @@ inline void Release(bool tell_helper = false) {
   bridge.rr_extra_textures = {};
   bridge.dlss_exposure_texture = {};
   bridge.fg_motion = {};
+  bridge.fg_haze = {};
   bridge.fg_frame.Reset();
   bridge.fg_hudless.Reset();
   bridge.fg_frame_rtv.Reset();
@@ -1296,6 +1302,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
   reflections = reflections && ray_tracing;
   hit_distance_fill = hit_distance_fill && guides;
   options.fg_motion = options.fg_motion && fg_format != DXGI_FORMAT_UNKNOWN;
+  options.fg_haze = options.fg_haze && fg_format != DXGI_FORMAT_UNKNOWN && fg_backend != FG_BACKEND_XESS;
   options.environment = options.environment && reflections;
   options.torch_di = (options.torch_di || RecorderAsked()) && ray_tracing;
   // The motion's share: R32G32_FLOAT motion goes as R32G32B32A32_FLOAT (xy written) where D3D11 does not share R32G32_FLOAT
@@ -1386,6 +1393,7 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
     bridge.rr_extra_textures = {};
     bridge.dlss_exposure_texture = {};
     bridge.fg_motion = {};
+    bridge.fg_haze = {};
     bridge.hit_distance_written = false;
     bridge.hit_distance_filled = false;
     bridge.fg_frame.Reset();
@@ -1581,6 +1589,8 @@ inline bool Prepare(ID3D11Device* native_device, UINT width, UINT height, bool g
                     && (!options.exposure_texture
                         || make(DXGI_FORMAT_R16_FLOAT, &bridge.dlss_exposure_texture, &shared.dlss_exposure_texture, 1, 1))
                     && (!options.fg_motion || make(motion_share, &bridge.fg_motion, &shared.fg_motion))
+                    && (!options.fg_haze
+                        || make(DXGI_FORMAT_R16G16B16A16_FLOAT, &bridge.fg_haze, &shared.fg_haze, (width + 1) / 2, (height + 1) / 2))
                     && (fg_format == DXGI_FORMAT_UNKNOWN
                         || (make_frame(&bridge.fg_frame, &shared.fg_frame) && make_frame(&bridge.fg_hudless, &shared.fg_hudless)
                             && SUCCEEDED(device->CreateRenderTargetView(bridge.fg_frame.Get(), nullptr, bridge.fg_frame_rtv.GetAddressOf()))
@@ -2249,6 +2259,7 @@ inline bool PresentFrame(ID3D11DeviceContext* context, const FrameRequest& reque
     shared->fg_sync_interval = std::min(request.sync_interval, 1u);
     shared->fg_left_click = (request.left_click ? 1u : 0u);
     shared->fg_motion_written = (request.motion && bridge.options.fg_motion) ? 1u : 0u;
+    shared->fg_haze_written = (request.haze && bridge.options.fg_haze) ? 1u : 0u;
     std::copy_n(request.view_to_clip.begin(), 16, shared->fg_view_to_clip);
     std::copy_n(request.view_projection.begin(), 16, shared->fg_view_projection);
     std::copy_n(request.previous_view_projection.begin(), 16, shared->fg_previous_view_projection);
