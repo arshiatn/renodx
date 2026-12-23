@@ -111,9 +111,8 @@ constexpr uint32_t CLEARING_VERTEX_SHADER = 0x79D5C79D;  // a square's first dra
 constexpr uint64_t MOST_CORNERS = 20'000'000;
 // [OURS: the helper takes one size for all lamps; the cap until a recording shows real ones.]
 constexpr float LARGEST_LAMP = 0.25f;
-// [OURS, the helper's: its rays end 0.5 m before a lamp (rt_scene.hlsli LIGHT_CLEARANCE), NVIDIA's 2 mm (RTXDI
-// RAB_VisibilityTest.hlsli:25). What stands nearer to the flame, a fire basket's bars or the arm that holds a torch, has a
-// shadow in the game's map and none here, until each lamp has a gap of its own (the helper round, brief 3).]
+// The helper's rays end 2 cm before a lamp (rt_scene.hlsli VisibilityReach, NVIDIA's: RTXDI RAB_VisibilityTest.hlsli:25), so
+// what stands near the flame, a fire basket's bars or the arm that holds a torch, casts its shadow as in the game's map.
 // [OURS: a chosen lamp stays until another is this much stronger, or the list's last ones swap between ray and map while
 // the camera moves.]
 constexpr float STAYS = 1.2f;
