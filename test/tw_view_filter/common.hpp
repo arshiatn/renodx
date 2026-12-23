@@ -58,7 +58,7 @@ struct Device : device {
     const std::unique_lock lock(mutex);
     ++releases[resource.handle];
   }
-  resource_desc get_resource_desc(resource resource) const override { return resource_desc(64u, 64u, 1u, 1u, format::r8g8b8a8_unorm, 1u, memory_heap::gpu_only, resource_usage::shader_resource | resource_usage::render_target); }
+  resource_desc get_resource_desc(resource resource) const override { return resource_desc(64u, 64u, 1u, 1u, format::r8g8b8a8_unorm, 1u, memory_heap::default_, resource_usage::shader_resource | resource_usage::render_target); }
   bool create_resource_view(resource resource, resource_usage usage_type, const resource_view_desc& desc, resource_view* out_view) override {
     out_view->handle = Fresh();
     SetView(out_view->handle, resource.handle);
@@ -88,7 +88,7 @@ struct Device : device {
   void update_descriptor_tables(uint32_t count, const descriptor_table_update* updates) override { throw std::runtime_error("unexpected device call: update_descriptor_tables"); }
   bool create_query_heap(query_type type, uint32_t count, query_heap* out_heap) override { throw std::runtime_error("unexpected device call: create_query_heap"); }
   void destroy_query_heap(query_heap heap) override { throw std::runtime_error("unexpected device call: destroy_query_heap"); }
-  bool get_query_heap_results(query_heap heap, uint32_t first, uint32_t count, void* results, uint32_t stride) override { throw std::runtime_error("unexpected device call: get_query_heap_results"); }
+  bool get_query_heap_results(query_heap heap, query_type type, uint32_t first, uint32_t count, void* results, uint32_t stride) override { throw std::runtime_error("unexpected device call: get_query_heap_results"); }
   void set_resource_name(resource resource, const char* name) override { throw std::runtime_error("unexpected device call: set_resource_name"); }
   void set_resource_view_name(resource_view view, const char* name) override { throw std::runtime_error("unexpected device call: set_resource_view_name"); }
   bool create_fence(uint64_t initial_value, fence_flags flags, fence* out_fence, void** shared_handle = nullptr) override { throw std::runtime_error("unexpected device call: create_fence"); }
@@ -97,7 +97,7 @@ struct Device : device {
   bool wait(fence fence, uint64_t value, uint64_t timeout = UINT64_MAX) override { throw std::runtime_error("unexpected device call: wait"); }
   bool signal(fence fence, uint64_t value) override { throw std::runtime_error("unexpected device call: signal"); }
   bool get_property(device_properties property, void* data) const override { throw std::runtime_error("unexpected device call: get_property"); }
-  uint64_t get_resource_view_gpu_address(resource_view view) const override { throw std::runtime_error("unexpected device call: get_resource_view_gpu_address"); }
+  uint64_t get_resource_gpu_address(resource buffer) const override { throw std::runtime_error("unexpected device call: get_resource_gpu_address"); }
   void get_acceleration_structure_size(acceleration_structure_type type, acceleration_structure_build_flags flags, uint32_t input_count, const acceleration_structure_build_input* inputs, uint64_t* out_size, uint64_t* out_build_scratch_size, uint64_t* out_update_scratch_size) const override { throw std::runtime_error("unexpected device call: get_acceleration_structure_size"); }
   bool get_pipeline_shader_group_handles(pipeline pipeline, uint32_t first, uint32_t count, void* out_handles) override { throw std::runtime_error("unexpected device call: get_pipeline_shader_group_handles"); }
 };

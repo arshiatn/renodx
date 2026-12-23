@@ -110,7 +110,7 @@ reshade::api::memory_heap Heap(const D3D11_TEXTURE2D_DESC& desc) {
   if (desc.Usage == D3D11_USAGE_STAGING) {
     return (desc.CPUAccessFlags == D3D11_CPU_ACCESS_READ) ? reshade::api::memory_heap::gpu_to_cpu : reshade::api::memory_heap::cpu_only;
   }
-  return (desc.CPUAccessFlags != 0u) ? reshade::api::memory_heap::custom : reshade::api::memory_heap::gpu_only;
+  return (desc.CPUAccessFlags != 0u) ? reshade::api::memory_heap::gpu_upload : reshade::api::memory_heap::gpu_only;
 }
 
 // A texture's description as ReShade's D3D11 device reads it (its own levels: never the 0 of a full chain's creation).
