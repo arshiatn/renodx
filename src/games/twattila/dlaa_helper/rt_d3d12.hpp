@@ -4691,6 +4691,15 @@ class RtScene12 {
     // Unset: as recorded.
     std::optional<uint32_t> path_bounces;
     if (!ReadWholeNumber("RENODX_TW_PLAY_PATH_BOUNCES", &path_bounces, report)) return false;
+    // RENODX_TW_PLAY_BOUNCE_RANGE=<1 to 1000 metres> (tests, R-2801): every Light Bounce request's reach and its first rays' for the
+    // sky (rt_path.hlsli FirstRange), one number, as the add-on sends them with Path-Traced Ambient and no RT AO of its own (its
+    // rt_core.hpp .ambient_range). The exact picture's first ray ends there too. Unset: as recorded.
+    std::optional<uint32_t> bounce_range;
+    if (!ReadWholeNumber("RENODX_TW_PLAY_BOUNCE_RANGE", &bounce_range, report)) return false;
+    if (bounce_range.has_value() && (*bounce_range < 1 || *bounce_range > 1000)) {
+      *report = std::format("RENODX_TW_PLAY_BOUNCE_RANGE is not 1 to 1000 metres: {}", *bounce_range);
+      return false;
+    }
     // RENODX_TW_PLAY_LIFT=<version> (tests: the unified mode's words on older recordings): every request read as that bridge
     // version's where its own is older, the fields past its block at their defaults. Unset: as recorded.
     std::optional<uint32_t> lift;
@@ -4946,6 +4955,14 @@ class RtScene12 {
           if (new_scene_frame == playback_.requests[index].header.frame + frame_offset + offset) {
             flags += std::format("; {} at frame {}: kept frames {} -> 1 (a new scene)", playback_.requests[index].path.filename().string(),
                                  *new_scene_frame, std::exchange(block->rt_kept_frames, 1u));
+          }
+          if (bounce_range.has_value() && playback_.requests[index].header.request == 2) {
+            const float recorded_range = std::exchange(block->rt_bounce_range, static_cast<float>(*bounce_range));
+            const float recorded_sky_range = std::exchange(block->rt_ambient_range, static_cast<float>(*bounce_range));
+            if (loop == 0) {
+              flags += std::format("; {}: bounce range {} m -> {} m, its sky's {} m -> {} m", playback_.requests[index].path.filename().string(),
+                                   recorded_range, *bounce_range, recorded_sky_range, *bounce_range);
+            }
           }
           if (path_bounces.has_value()) {
             const uint32_t recorded_bounces = std::exchange(block->rt_path_bounces, *path_bounces);
