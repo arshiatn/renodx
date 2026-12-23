@@ -12435,7 +12435,7 @@ class RtScene12 {
   // template arguments have. Read when the slot comes round (TakeTemplateSizes); NVIDIA submits and waits, at load: a set comes with
   // its first draw here, and the game's frame would stand still.
   // Never the same question for clusters built from triangles: with empty buffers it hung an RTX 5090.
-  void AskTemplateSizes(ID3D12GraphicsCommandList* list, Slot* slot, std::vector<SizeRequest> requests) {
+  void AskTemplateSizes(ID3D12GraphicsCommandList4* list, Slot* slot, std::vector<SizeRequest> requests) {
     slot->sizes_asked.clear();
     const TemplatesRefusedTest& refused_test = TestTemplatesRefused();
     const bool refused_by_test = refused_test.sizes && own_value_ + 1 >= refused_test.from;
