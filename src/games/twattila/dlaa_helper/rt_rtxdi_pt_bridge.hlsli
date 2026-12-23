@@ -28,7 +28,7 @@
 //    meets one);
 //  - [OURS] 22b the local lights' picks are ReGIR's or the sum's (PickTorchLight, PickLocalLight), not power-sampled; they
 //    are taken at every surface wherever the trace has their list, whatever Torch Light in Path-Traced GI says;
-//  - [OURS] 45 the primary has no face rule until step P-1 brings its F0 (RAB_GetGBufferSurface); then where F0 is not 0, by
+//  - [OURS OP-256] the primary has no face rule until step P-1 brings its F0 (RAB_GetGBufferSurface); then where F0 is not 0, by
 //    the plane through its neighbours' positions (PtFaceNormal), until R-2381's own normal from the G-buffer pass;
 //  - [OURS] 40 the sky's light is scaled by the normal of the surface that takes it (SkyCalibration), until R-2383's
 //    environment map. With PT_SKY_FIRST a shift that moves that surface works it out anew; without it the neighbour's scale
@@ -424,7 +424,7 @@ int RAB_TranslateLightIndex(uint index, bool current_to_previous) {
 
 // The pixel's face: the plane through its neighbours' positions, facing `eye`, where all four lie on it; else 0, not known.
 // Tests only until the primary surface has its reflection strength (RAB_GetGBufferSurface).
-// [OURS] 45, until R-2381's rt_geo_normal: NVIDIA's G-buffer holds the triangle's own normal
+// [OURS OP-256], until R-2381's rt_geo_normal: NVIDIA's G-buffer holds the triangle's own normal
 // (spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_Surface.hlsli:130), the game's
 // none, only the normal map's.
 float3 PtFaceNormal(int2 pixel, float4 position, float3 eye, Neighbours neighbours, bool previous) {
@@ -479,7 +479,7 @@ RAB_Surface RAB_GetGBufferSurface(int2 pixel, bool previous) {
 #if defined(CONTROL_FIRST_FACE_RULE)
   surface.face_normal = PtFaceNormal(pixel, position, eye, neighbours, previous);  // tests only: NVIDIA's rule at the primary surface too
 #endif
-  // [OURS] 45: no face rule at the primary surface until its reflection strength is known here (step P-1: then where it is
+  // [OURS OP-256]: no face rule at the primary surface until its reflection strength is known here (step P-1: then where it is
   // not 0). NVIDIA's own (RAB_Surface.hlsli:316) asks every surface, with the triangle's normal in its G-buffer. The game
   // gives grass an upright normal on standing cards: that light is meant for the normal, not for the card, and the rule took
   // 23 to 30 % of it on a day field (design_recheck_5, M6). A path's surfaces keep the rule.
