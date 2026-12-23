@@ -26,7 +26,8 @@
 //    frame is the sky or past the edge keep what stood there before.
 // 7. Ray Reconstruction's specular hit distance (R-2322b:M8; fixed values in either mode): under part 2's roof with 8 rays
 //    a pixel it is the nearest hit, NRD's (the same texel of nrd_reflection), and 65504 on the open ground. The mean
-//    before fails it: the nearest of 8 lies nearer than one ray's. Then with Reflection Reuse from ReSTIR GI (PATH_REFLECT_REUSE)
+//    before fails it: the nearest of 8 lies nearer than one ray's. Above roughness 0.75, where no ray is sent, it is 0. CONTROL
+//    CONTROL_RR_DISTANCE_BY_ROUGHNESS (0 from 0.25 on) and CONTROL_RR_DISTANCE_NO_RAY_FAR (65504 there). Then with Reflection Reuse from ReSTIR GI (PATH_REFLECT_REUSE)
 //    and a reservoir at every pixel nearer than the roof: its light joins, both distances stay the rays' own. CONTROL
 //    CONTROL_REFLECT_REUSE_DISTANCE (the reservoir's distance joins, as before): both are wrong wherever its light joined.
 //    On the open ground its light joins too, and both stay 65504 (no ray met anything).
@@ -49,8 +50,10 @@
 // 11. The furnace (R-2322 Y5; PATH_REFLECT_ENVIRONMENT, the game's environment in the rays, 1 sample, both lobes): on the
 //    open ground under a cube of 1 every traced cell's light and every occlusion cell's open share is 1; under a two-tone
 //    cube (+y 2, the rest 1) the light is the lobe's weighted mean of the cube (G2 / G1 over the whole cap's draws, a grid);
-//    with REBLUR's occlusion (PATH_NRD) the open share is the draws' mean normalized hit distance, a draw below the horizon
-//    0: the bounded cap's share above, and its input's hit distance (nrd_reflection .w) -1 exactly at the untraced cells,
+//    with REBLUR's occlusion (PATH_NRD and the trace flags' NRD_AMBIENT) the open share is the draws' mean of t / (t + the
+//    range), a miss 1, a draw below the horizon 0: over the open ground the bounded cap's share above, under the roof (range
+//    10 m) the same draws' integral [NV: NRD 8f54396 NRD.hlsli:800-805]; without NRD_AMBIENT the rays are AMD's and end at the
+//    range (min(t, range) / range), which must fail there; and its input's hit distance (nrd_reflection .w) -1 exactly at the untraced cells,
 //    >= 0 at the traced (R-2322 Y14's mark); under a roof of light 1 (every ray meets it, R-2322 Y16) the traced cells'
 //    light 1, the rest's open share 0. CONTROLs, built here: MUTANT_REFLECT_NO_MEAN_WEIGHT (not over the lobe's mean
 //    weight) fails the cube of 1 and the roof, MUTANT_REFLECT_MIRROR_ENVIRONMENT (the cube along the mirror direction) the
@@ -649,7 +652,8 @@ int main(int argc, char** argv) {
   };
   // A lobe's draws as rt_path.hlsli GgxVisibleNormal makes them (Dupuy and Benyoub's spherical cap; `bounded`: its bottom
   // raised to RTXPT's k x the top's height, Microfacet.hlsli:185-207), on a midpoint grid of its two numbers, reflected:
-  // {the share below the horizon, the mean of `light`(direction) over the draws above it weighed by G2 / G1}.
+  // {the share below the horizon, the mean of `light`(direction) over the draws above it weighed by G2 / G1, its plain mean
+  // over all draws, one below the horizon 0}.
   const auto cap_draws = [](double alpha, double view_cosine, bool bounded, const auto& light) {
     constexpr int GRID = 1024;
     const Vec3 view = {std::sqrt(1.0 - view_cosine * view_cosine), 0.0, view_cosine};
@@ -662,6 +666,7 @@ int main(int argc, char** argv) {
     int64_t below = 0;
     double weights = 0.0;
     double lit = 0.0;
+    double plain = 0.0;
     for (int i = 0; i < GRID; ++i) {
       const double angle = 2.0 * PI * (i + 0.5) / GRID;
       for (int j = 0; j < GRID; ++j) {
@@ -678,9 +683,10 @@ int main(int argc, char** argv) {
         const double weight = (1.0 + lambda(view.z)) / (1.0 + lambda(view.z) + lambda(l.z));
         weights += weight;
         lit += weight * light(l);
+        plain += light(l);
       }
     }
-    return std::array<double, 2>{static_cast<double>(below) / (double{GRID} * GRID), (weights > 0.0) ? lit / weights : 0.0};
+    return std::array<double, 3>{static_cast<double>(below) / (double{GRID} * GRID), (weights > 0.0) ? lit / weights : 0.0, plain / (double{GRID} * GRID)};
   };
 
   // Parts 1 and 2: ReflectPixel. Columns: roughness; rows: n.v. A patch a cell, on the ground (y 0) around the camera's
@@ -823,38 +829,31 @@ int main(int argc, char** argv) {
     conclude("1 specular occlusion on the open ground", open_verdict, true);
     conclude("2 the reflections' share under a roof", roof_verdict, true);
 
-    // 7: one frame a run: 8 rays and 1 under the roof, 8 on the open ground, 8 under the roof on surfaces 0.3 x as rough and
-    // the same with the distance at every roughness (CONTROL, must fail). Ray Reconstruction's distance: from a roughness
-    // guide of 0.25 on 0 (rr_specular.hlsli RrHitDistance), below it the nearest hit, 65504 without one.
+    // 7: one frame a run: 8 rays and 1 under the roof, 8 on the open ground; then 8 under the roof with each control, which must
+    // fail: 0 from a lobe's roughness of 0.25 on though rays were traced, 65504 above the limit though none were.
     {
       constexpr uint32_t PATH_RAW = 512u;
       constexpr uint32_t PATH_NRD = 268435456u;
       constexpr float SKY_HIT_DISTANCE = 65504.f;
       ComPtr<ID3D12Resource> hit_distance_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
       ComPtr<ID3D12Resource> nrd_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT);
-      ComPtr<ID3D12Resource> smooth_texture = texture(WIDTH, HEIGHT, DXGI_FORMAT_R32_FLOAT);
-      std::vector<float> smooth = roughness;
-      for (float& value : smooth) value *= 0.3f;
-      fill(smooth_texture.Get(), smooth.data(), 4);
-      CHECK(execute());
-      Pass reflect_everywhere;
-      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"CONTROL_RR_DISTANCE_EVERYWHERE"}, &reflect_everywhere));
+      Pass reflect_by_roughness;
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"CONTROL_RR_DISTANCE_BY_ROUGHNESS"}, &reflect_by_roughness));
+      Pass reflect_no_ray_far;
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"CONTROL_RR_DISTANCE_NO_RAY_FAR"}, &reflect_no_ray_far));
       size_t texels = 0;
-      size_t wrong = 0;
-      size_t rough_wrong = 0;    // the control's, at 0.25 and more
-      size_t to_quarter = 0;     // judged under 0.25 with a hit
-      size_t from_quarter = 0;   // judged at 0.25 and more with a hit
+      size_t untraced = 0;
+      std::array<size_t, 3> wrong = {};  // the shipped form's, each control's
       std::array<Stats, 2> distances = {};  // under the roof: 8 rays, 1 ray
       for (int run = 0; run < 5; ++run) {
         const Scene& scene = (run == 2) ? open_scene : roofed_scene;
-        Pass* pass = (run == 4) ? &reflect_everywhere : &reflect;
-        const std::vector<float>& guide = (run >= 3) ? smooth : roughness;
+        Pass* pass = (run == 3) ? &reflect_by_roughness : (run == 4) ? &reflect_no_ray_far : &reflect;
         bind_pass(pass, {{"scene", scene.tlas.Get()},
                          {"position_pool", scene.vertices.Get()},
                          {"positions", positions_texture.Get()},
                          {"sun", sun_texture.Get()},
                          {"guide_normals", normals_texture.Get()},
-                         {"guide_roughness", ((run >= 3) ? smooth_texture : roughness_texture).Get()},
+                         {"guide_roughness", roughness_texture.Get()},
                          {"specular_hit_distance", hit_distance_texture.Get()},
                          {"nrd_reflection", nrd_texture.Get()}});
         set_uint(pass, "Settings", "width", WIDTH);
@@ -870,33 +869,29 @@ int main(int argc, char** argv) {
         for (uint32_t y = 0; y < HEIGHT; ++y) {
           for (uint32_t x = 0; x < WIDTH; ++x) {
             if (x / cell_width >= roughnesses.size() || y / cell_height >= view_cosines.size()) continue;
-            const float given = guide[size_t{y} * WIDTH + x];
-            if (given < 0.05f || given > 0.75f) continue;  // a mirror's one ray; not traced
+            const double column_roughness = roughnesses[x / cell_width];
+            if (column_roughness < 0.05) continue;  // a mirror's one ray
+            const bool traced = column_roughness <= 0.75;
             float distance = 0.f;
             float nearest = 0.f;
             std::memcpy(&distance, raw.data() + (size_t{y} * WIDTH + x) * 4, 4);
             std::memcpy(&nearest, nrd.data() + (size_t{y} * WIDTH + x) * 16 + 12, 4);
-            const float expected = (given >= 0.25f) ? 0.f : ((run == 2) ? SKY_HIT_DISTANCE : nearest);
-            if (run == 4) {
-              rough_wrong += (distance != expected && given >= 0.25f) ? 1 : 0;
-              continue;
-            }
-            ++texels;
-            wrong += (distance != expected) ? 1 : 0;
-            to_quarter += (given < 0.25f && nearest < SKY_HIT_DISTANCE) ? 1 : 0;
-            from_quarter += (given >= 0.25f && nearest < SKY_HIT_DISTANCE) ? 1 : 0;
-            if (run < 2 && nearest < SKY_HIT_DISTANCE) distances[run].Add(nearest);
+            wrong[std::max(run - 2, 0)] += (distance != (!traced ? 0.f : (run == 2) ? SKY_HIT_DISTANCE : nearest)) ? 1 : 0;
+            if (run > 2) continue;
+            ++(traced ? texels : untraced);
+            if (run < 2 && traced && distance < SKY_HIT_DISTANCE) distances[run].Add(distance);
           }
         }
       }
       const bool apart = distances[0].Mean() < 0.9 * distances[1].Mean();
-      const bool holds = wrong == 0 && apart && to_quarter > 1000 && from_quarter > 1000;
-      std::printf("%s 7 Ray Reconstruction's hit distance: %zu of %zu texels not the nearest hit (65504 without one; 0 from roughness 0.25 on); "
-                  "with a hit %zu below 0.25, %zu from it on; means under the roof %.3f m with 8 rays, %.3f m with 1%s\n", holds ? "PASS" : "FAIL",
-                  wrong, texels, to_quarter, from_quarter, distances[0].Mean(), distances[1].Mean(), apart ? "" : " (no case: the nearest of 8 is not nearer)");
-      std::printf("%s 7 CONTROL CONTROL_RR_DISTANCE_EVERYWHERE: a distance on %zu rough texels\n", rough_wrong > 1000 ? "PASS" : "FAIL", rough_wrong);
+      const bool holds = wrong[0] == 0 && apart && untraced > 1000;
+      std::printf("%s 7 Ray Reconstruction's hit distance: %zu of %zu traced and %zu untraced texels not the nearest hit (65504 without one; 0 where none "
+                  "were traced); means under the roof %.3f m with 8 rays, %.3f m with 1%s\n", holds ? "PASS" : "FAIL", wrong[0], texels, untraced,
+                  distances[0].Mean(), distances[1].Mean(), apart ? "" : " (no case: the nearest of 8 is not nearer)");
+      std::printf("%s 7 CONTROL CONTROL_RR_DISTANCE_BY_ROUGHNESS: %zu texels off\n", wrong[1] > 1000 ? "PASS" : "FAIL", wrong[1]);
+      std::printf("%s 7 CONTROL CONTROL_RR_DISTANCE_NO_RAY_FAR: %zu texels off\n", wrong[2] > 1000 ? "PASS" : "FAIL", wrong[2]);
       if (!holds) ++failures;
-      if (rough_wrong <= 1000) ++failures;
+      if (wrong[1] <= 1000 || wrong[2] <= 1000) ++failures;
 
       // ReSTIR GI's reservoir at each pixel: a lit surface 0.5 m straight up, facing down (the roof is 1 m up). The squared
       // lobe, whose reuse starts below roughness 0.5 (REFLECT_REUSE_ALPHA 0.09).
@@ -969,16 +964,15 @@ int main(int argc, char** argv) {
             lobes += (column_roughness >= 0.5 && column_roughness <= 0.75) ? 1 : 0;
             float distance = 0.f;
             std::memcpy(&distance, raw.data() + index * 4, 4);
-            met += (distance != SKY_HIT_DISTANCE && distance != 0.f) ? 1 : 0;
+            met += (distance != SKY_HIT_DISTANCE && distance != 0.f) ? 1 : 0;  // 0: no ray was sent
             joined += (std::memcmp(nrd.data() + index * 16, own_nrd.data() + index * 16, 12) != 0) ? 1 : 0;
             raw_wrong += (std::memcmp(raw.data() + index * 4, own_raw.data() + index * 4, 4) != 0) ? 1 : 0;
             nrd_wrong += (std::memcmp(nrd.data() + index * 16 + 12, own_nrd.data() + index * 16 + 12, 4) != 0) ? 1 : 0;
           }
         }
         const bool control = run == 2;
-        // The reuse's lobes start at a roughness of 0.5: Ray Reconstruction's distance is 0 there, the control's too.
         const size_t expected = control ? joined : 0;
-        const bool holds = lobes > 0 && joined == lobes && raw_wrong == 0 && nrd_wrong == expected && (met == 0) == open;
+        const bool holds = lobes > 0 && joined == lobes && raw_wrong == expected && nrd_wrong == expected && (met == 0) == open;
         std::printf("%s 7 the reservoir's distance%s%s: its light joined at %zu of %zu texels; not the rays' nearest: %zu of Ray Reconstruction's, %zu of "
                     "NRD's (%s); %zu met a surface\n", holds ? "PASS" : "FAIL", open ? " on the open ground" : " under the roof",
                     control ? " CONTROL CONTROL_REFLECT_REUSE_DISTANCE" : "", joined, lobes, raw_wrong, nrd_wrong,
@@ -1007,8 +1001,8 @@ int main(int argc, char** argv) {
                                                               std::vector<uint16_t>(positions.size(), 0x3A00)};
       Pass reflect_whole;
       Pass reflect_mutant;
-      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"CONTROL_RR_DISTANCE_EVERYWHERE"}, &reflect_whole));
-      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"MUTANT_REFLECT_WHOLE_SKY", L"CONTROL_RR_DISTANCE_EVERYWHERE"}, &reflect_mutant));
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM"}, &reflect_whole));
+      CHECK(make_pass(L"rt_path.cs_6_5.hlsl", {L"REFLECT", L"REFLECT_WHOLE_FORM", L"MUTANT_REFLECT_WHOLE_SKY"}, &reflect_mutant));
       // R-2322 Y13: the base build carries none of the whole form's outputs and inputs (its code compiled out), its twin all.
       {
         size_t base_has = 0;
@@ -1274,21 +1268,35 @@ int main(int argc, char** argv) {
           mirror_mean[y / cell_height].Add(two_tone({-view.x, view.y, -view.z}));
         }
       }
+      // REBLUR's occlusion under the roof, 1 m up: t / (t + the range) of a ray that starts SurfaceOffset over the ground.
+      constexpr double OCCLUSION_RANGE = 10.0;
+      std::array<std::array<double, 7>, 6> roof_share = {};
+      for (size_t column = 0; column < roughnesses.size(); ++column) {
+        if (roughnesses[column] <= 0.75) continue;  // traced
+        for (size_t row = 0; row < view_cosines.size(); ++row) {
+          const double height = 1.0 - (0.0029994224 + (0.001 * CAMERA_HEIGHT / view_cosines[row]));
+          roof_share[column][row] = cap_draws(ReflectAlpha(roughnesses[column], true), view_cosines[row], true,
+                                              [&](const Vec3& l) { return height / (height + (OCCLUSION_RANGE * l.z)); })[2];
+        }
+      }
       struct FurnaceRun {
         bool squared;
         size_t tone;
         Pass* pass;
         const char* control;  // nullptr: the shipped pass, which must hold; else its mutant, which must fail somewhere
         bool nrd;
-        bool roof;  // under the roof of light 1 (R-2322 Y16: the met surfaces' branch): traced cells 1, the rest's open share 0
+        bool roof;  // under the roof of light 1 (R-2322 Y16: the met surfaces' branch): traced cells 1, the rest's open share 0 (`nrd`: roof_share)
+        bool amd = false;  // `nrd` without NRD_AMBIENT
       };
-      const std::array<FurnaceRun, 11> furnace_runs = {{
+      const std::array<FurnaceRun, 13> furnace_runs = {{
           {false, 0, &reflect_whole, nullptr, false, false},
           {true, 0, &reflect_whole, nullptr, false, false},
           {false, 1, &reflect_whole, nullptr, false, false},
           {true, 1, &reflect_whole, nullptr, false, false},
           {true, 0, &reflect_whole, nullptr, true, false},
+          {true, 0, &reflect_whole, nullptr, true, true},
           {true, 1, &reflect_whole, nullptr, false, true},
+          {true, 0, &reflect_whole, "AMD's rays", true, true, true},
           {false, 0, &reflect_no_mean, "MUTANT_REFLECT_NO_MEAN_WEIGHT", false, false},
           {true, 0, &reflect_no_mean, "MUTANT_REFLECT_NO_MEAN_WEIGHT", false, false},
           {true, 1, &reflect_no_mean, "MUTANT_REFLECT_NO_MEAN_WEIGHT", false, true},
@@ -1316,13 +1324,15 @@ int main(int argc, char** argv) {
         bind_pass(furnace.pass, bound);
         set_uint(furnace.pass, "Settings", "width", WIDTH);
         set_uint(furnace.pass, "Settings", "height", HEIGHT);
+        constexpr uint32_t NRD_AMBIENT = 8388608u;  // rt_scene.hlsli
+        set_uint(furnace.pass, "Settings", "flags", (furnace.nrd && !furnace.amd) ? NRD_AMBIENT : 0u);
         set_uint(furnace.pass, "Paths", "path_flags",
                  PATH_GUIDES | PATH_REFLECTIONS | PATH_SPECULAR_OCCLUSION | PATH_RAW | PATH_REFLECT_WHOLE | PATH_REFLECT_ENVIRONMENT
                      | (furnace.squared ? PATH_SQUARED_LOBE : 0u) | (furnace.nrd ? PATH_NRD : 0u) | (furnace.roof ? PATH_HISTORY_VALID : 0u));
         set_uint(furnace.pass, "Paths", "path_samples", 1);
         set_float(furnace.pass, "Paths", "bounce_range", 10.f);
         // Under the roof every ray above the horizon meets it (1 m up, within 1e4 m down to n.l 1e-4).
-        set_float(furnace.pass, "Paths", "reflection_range", furnace.roof ? 1.0e4f : 10.f);
+        set_float(furnace.pass, "Paths", "reflection_range", (furnace.roof && !furnace.nrd) ? 1.0e4f : static_cast<float>(OCCLUSION_RANGE));
         if (furnace.roof) set_constant(furnace.pass, "Paths", "previous_view_projection", to_centre.data(), sizeof(to_centre));
         // Traced cells (roughness <= 0.75): the light; the rest: the open share.
         std::array<std::array<Stats, 7>, 6> cells = {};
@@ -1363,10 +1373,10 @@ int main(int argc, char** argv) {
           if (furnace.nrd && traced) continue;  // REBLUR's occlusion: where the rays are not traced
           for (size_t row = 0; row < view_cosines.size(); ++row) {
             double expected = 1.0;
-            if (furnace.roof) {
+            if (furnace.nrd) {
+              expected = furnace.roof ? roof_share[column][row] : (1.0 - below[1][column][row]);  // NVIDIA's: a draw below the horizon 0
+            } else if (furnace.roof) {
               expected = traced ? 1.0 : 0.0;
-            } else if (furnace.nrd) {
-              expected = 1.0 - below[1][column][row];  // NVIDIA's: a draw below the horizon 0
             } else if (furnace.tone == 1 && traced) {
               expected = (roughnesses[column] < 0.05) ? mirror_mean[row].Mean() : lobe_mean[furnace.squared ? 1 : 0][column][row];
             }
@@ -2531,15 +2541,15 @@ int main(int argc, char** argv) {
                                            {"dlaa_helper\\rt_start_place.hlsli", "ray.TMax = 2.f * dot(position.xyz - corners[0], normal) / max(dot(to_camera, normal), 1.e-4f);", 1},
                                            {"dlaa_helper\\rt_trace.cs_6_5.hlsl", "StartPast(RayOrigin(start_place, depth_normal,", 1},
                                            {"dlaa_helper\\rt_ao_half.hlsl", "StartPast(RayOrigin(start_place, normal,", 1},
-                                           {"dlaa_helper\\rt_bounce.cs_6_5.hlsl", "RayOrigin(StartPlace(position), normal,", 1},
+                                           {"dlaa_helper\\rt_bounce.cs_6_5.hlsl", "BounceOrigin(StartPlace(position), normal,", 1},
                                            {"dlaa_helper\\rt_lights_pixel.hlsli", "StartPast(RayOrigin(start_place, normal, planar), start_place);", 1},
                                            {"dlaa_helper\\rt_di_initial.hlsl", "if (OnTracedGround(start_place)) start += normal * (length(start - position.xyz) * (1.f / 1024.f));", 1},
                                            {"dlaa_helper\\rt_di_initial.hlsl", "StartPast(RayOrigin(start_place, normal,", 1},
                                            {"dlaa_helper\\rt_lights_pixel.hlsli", "if (OnTracedGround(start_place)) di_start += normal * (length(light_origin - position.xyz) * (1.f / 1024.f));", 1},
                                            {"dlaa_helper\\rt_neeat_first.hlsl", "StartPast(RayOrigin(start_place, normal,", 1},
                                            {"dlaa_helper\\rt_sun_pixel.hlsli", "PixelSunStart(StartPlace(float4(position.xyz + spot, position.w)), depth_normal, toward)", 1},
-                                           {"dlaa_helper\\rt_path.hlsli", "RayOrigin(StartPlace(position), normal,", 2},
-                                           {"dlaa_helper\\rt_path.hlsli", "RayOrigin(start_place, normal, PlanarOf(position, normal, neighbours)), start_place);", 1},
+                                           {"dlaa_helper\\rt_path.hlsli", "BounceOrigin(StartPlace(position), normal,", 2},
+                                           {"dlaa_helper\\rt_path.hlsli", "BounceOrigin(start_place, normal, PlanarOf(position, normal, neighbours), view_projection[1], view_projection[3]), start_place);", 1},
                                            {"dlaa_helper\\rt_cache_fill.cs_6_5.hlsl", "StartPlace(position);", 1},
                                            {"dlaa_helper\\rt_rtxdi_pt_bridge.hlsli", "surface.position = start_place.xyz;", 1}}};
     size_t held = 0;

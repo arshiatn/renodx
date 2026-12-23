@@ -14,7 +14,7 @@
 #if defined(NRD_SH)
 // out: where the light comes from, for REBLUR_FrontEnd_PackSh in the place of the path's own first direction (rt_path.hlsli
 // nrd_direction): c1 is direction x luminance (NRD.hlsli _NRD_SG_Create), so two samples' add up to their sum's with the
-// directions weighed by their luminances. With ReSTIR the direction is the chosen sample's [NV: NRD README.md:702 "get light
+// directions weighed by their luminances. With ReSTIR the direction is the chosen sample's [NV: NRD README.md:704 "get light
 // direction in the current pixel from RESTIR"]; [OURS: where the final shading adds the own path's sample by MIS, its
 // direction with it, by that same sum: NVIDIA shows no SH mode over a pair].
 RWTexture2D<float4> nrd_direction : register(u119);

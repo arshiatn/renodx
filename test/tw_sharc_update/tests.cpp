@@ -26,11 +26,13 @@
 // 6. The frames a voxel keeps and lasts, the light it takes over when the camera has moved, a turned, moved, off-axis camera at
 //    another picture size, the voxels' places and levels by the scene scale.
 // 7. A hit's normals under turned, stretched and mirrored instances (turned.hlsl).
+// 8. SHaRC's own rule against old light (SHARC_ENABLE_FADE_ACCELERATION, off as NVIDIA ships it, R-2843): how fast a light that goes
+//    out leaves the voxels, and that the helper leaves it off while steady light does not keep its mean under it.
 // 0. (alone) Two frames of both loops, the resolve and the reader in the box, under D3D12's debug layer with GPU-based validation: the first
 //    run of a changed shader. No message.
 // Each of `faults` must fail the cell named.
 // tests.exe <repository> <folder of dxcompiler.dll> <RTXDI Include> <SHaRC include> <scratch folder> [part 3's triangles, nine
-// floats each; -: made up over a battlefield's size] [parts, all: 1234567]
+// floats each; -: made up over a battlefield's size] [parts, all: 12345678]
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -568,10 +570,10 @@ int main(int argc, char** argv) {
   const std::string sharc = argv[4];
   const std::string scratch = argv[5];
   const std::string triangles_file = (argc > 6) ? argv[6] : "-";
-  const std::string parts = (argc > 7) ? argv[7] : "1234567";
+  const std::string parts = (argc > 7) ? argv[7] : "12345678";
   const std::string helper = repository + "\\src\\games\\twattila\\dlaa_helper";
   const std::string own = repository + "\\test\\tw_sharc_update";
-  renodx_test::PartNames(parts, {"0", "1", "2", "3", "4", "5", "6", "7"});
+  renodx_test::PartNames(parts, {"0", "1", "2", "3", "4", "5", "6", "7", "8"});
   const bool validated = parts == "0";
   if (!validated && parts.find('0') != std::string::npos) gpu::Fail("part 0 (the debug layer) runs alone: -Parts 0");
   if (validated) {
@@ -629,9 +631,11 @@ int main(int argc, char** argv) {
     return gpu.Compile(folder + "\\rt_sharc_update.hlsl", "main", flags);
   };
   // The shipped resolve, with `changes`.
-  const auto resolve_of = [&](const Changes& changes, bool wide, Files more = {}) {
+  const auto resolve_of = [&](const Changes& changes, bool wide, Files more = {}, const std::vector<std::string>& more_flags = {}) {
     more["rt_sharc_resolve.hlsl"] = changes;
-    return gpu.Compile(copy_of(more) + "\\rt_sharc_resolve.hlsl", "main", {"-T", "cs_6_6", "-I", helper, "-I", rtxdi, "-I", wide ? sharc_wide : sharc, "-D", "SHARC"});
+    std::vector<std::string> flags = {"-T", "cs_6_6", "-I", helper, "-I", rtxdi, "-I", wide ? sharc_wide : sharc, "-D", "SHARC"};
+    flags.insert(flags.end(), more_flags.begin(), more_flags.end());
+    return gpu.Compile(copy_of(more) + "\\rt_sharc_resolve.hlsl", "main", flags);
   };
   gpu::Pass resolve = resolve_of({}, false);
   gpu::Pass shipped = update_of({}, REMIX.depth, true);
@@ -891,10 +895,10 @@ int main(int argc, char** argv) {
       return std::pair<const char*, gpu::Pass>{name, update_of(own_file ? Changes{{from, to}} : Changes{}, REMIX.depth, false, false, own_file ? Files{} : Files{{in, {{from, to}}}})};
     };
     std::vector<std::pair<const char*, gpu::Pass>> torch_faults;
-    torch_faults.push_back(lit_fault("the torch a point, not a sphere", "rt_path.hlsli", "xyz, light_size, random, chance)", "xyz, 0.f, random, chance)"));
+    torch_faults.push_back(lit_fault("the torch a point, not a sphere", "rt_path.hlsli", "= LightPoint(surface, place, light_size, random, ", "= LightPoint(surface, place, 0.f, random, "));
     std::vector<std::pair<const char*, gpu::Pass>> outside_faults;
     outside_faults.push_back(lit_fault("the sun left out", "rt_path.hlsli", "float3 emitted = SunLit(surface, behind, normal, albedo, transmittance, -1.f);", "float3 emitted = 0.f;"));
-    outside_faults.push_back(lit_fault("the first torch only", "rt_path.hlsli", "min(light_count, 32u)", "min(light_count, 1u)"));
+    outside_faults.push_back(lit_fault("the first torch only", "rt_path.hlsli", "index < min(light_count, 32u)", "index < min(light_count, 1u)"));
     outside_faults.push_back(lit_fault("a torch's odds not put back", "rt_path.hlsli", "weight = total / max(pick.weight, 1e-30f);", "weight = 1.f;"));
     const std::string update_file = "rt_sharc_update.hlsli";
     outside_faults.push_back(lit_fault("cloth passes no sun and no path", update_file, "const float transmittance = SurfaceTransmittance(records[record_index].z >> 16);", "const float transmittance = 0.f;"));
@@ -1310,7 +1314,7 @@ int main(int argc, char** argv) {
          "        if (sharc_fill_.scene_scale > 0.f && (reflections || sharc_frame_ == frame)) {\n"},
         {"the paths alone fill it", "          if (!reflections && sharc_frame_ != frame && !sharc_held) {\n", "          if (sharc_frame_ != frame && !sharc_held) {\n"},
         {"the reflections read this frame's or the last one's", "          sharc = sharc && sharc_buffers_[0] && sharc_uncleared_ == 0 && (sharc_held || frame - sharc_frame_ <= 1u);\n", "          sharc = sharc && sharc_buffers_[0];\n"},
-        {"their hits get the torches' own light", "(path_traced || (reflections && (requested & dlaa_bridge::RT_PATH_SHARC) != 0)) && light_count != 0\n", "path_traced && light_count != 0\n"},
+        {"their hits get the torches' own light", "const bool torch_light = (path_traced || (reflections && (requested & dlaa_bridge::RT_PATH_SHARC) != 0))", "const bool torch_light = path_traced"},
         {"in their SHaRC builds", "#if (defined(REFLECT) || defined(REFLECT_RESERVOIR)) && !defined(SHARC)\n#define TORCH_LIGHT_IN_PATHS false\n", "#if defined(REFLECT) || defined(REFLECT_RESERVOIR)\n#define TORCH_LIGHT_IN_PATHS false\n"},
         {"a diffuse ray's width and roughness", "path_start = ScreenCone(position.w, dot(normal, direction) / 3.14159265f, 1.f);\n", "path_start = ScreenCone(position.w, 1.f, 1.f);\n"},
         {"a reflected ray's", "    path_start = ScreenCone(position.w, mirror ? 1e30f : (GgxReflectionDensity(n_dot_v, saturate(dot(normal, normalize(view + direction))), alpha) / cap_share),\n"
@@ -1322,7 +1326,7 @@ int main(int argc, char** argv) {
         {"the reflections ask for the cache with the paths' torches", "                 | ((runtime.settings.reflections && runtime.settings.sharc && runtime.settings.path_tracing)\n"
                                                                     "                        ? (dlaa_bridge::RT_PATH_SHARC | (runtime.settings.path_torch_light ? dlaa_bridge::RT_PATH_TORCH_LIGHT : 0u))\n",
          "                 | (runtime.settings.sharc\n                        ? dlaa_bridge::RT_PATH_SHARC\n"},
-        {"one it saw waits for a trace", "  if (measure.cut) {\n    camera_cut::untold_cut.store(true, std::memory_order_relaxed);\n  }\n", ""},
+        {"one it saw waits for a trace", "  if (cut) {\n    camera_cut::untold_cut.store(true, std::memory_order_relaxed);\n  }\n", ""},
         {"that was made", "  if (traced) {\n    camera_cut::untold_cut.store(false, std::memory_order_relaxed);\n  }\n", "  camera_cut::untold_cut.store(false, std::memory_order_relaxed);\n"},
         {"the trace's own pass looks for it", "      anti_aliasing::NoteMainCamera(camera.Get());\n    }\n    internal::Trace(native, depth.Get(), camera.Get());\n",
          "    }\n    internal::Trace(native, depth.Get(), camera.Get());\n"},
@@ -1330,8 +1334,8 @@ int main(int argc, char** argv) {
          ""},
         {"their torches have their size", "        if (sharc && reflections) {\n          set_light_size(shared.rt_light_size);\n        }\n",
          ""},
-        {"the torches' cells are this frame's", "          if (!reflections || regir_frame_ != frame) {\n",
-         "          if (regir_frame_ == UINT32_MAX) {\n"},
+        {"the torches' cells are this frame's", "    if (regir_frame_ == frame) return;\n",
+         "    if (regir_frame_ != UINT32_MAX) return;\n"},
         {"its buffers are bound for every reader", "        if (sharc) {\n          list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, sharc_buffers_[0]->GetGPUVirtualAddress());\n",
          "        if (sharc && !reflections) {\n          list->SetComputeRootUnorderedAccessView(ROOT_MICROMAP_DATA, sharc_buffers_[0]->GetGPUVirtualAddress());\n"},
         {"the sun draw's trace looks for the cut too", "    anti_aliasing::NoteMainCamera(camera.Get());\n    internal::Trace(native, depth.Get(), camera.Get());\n  }\n",
@@ -1458,7 +1462,7 @@ int main(int argc, char** argv) {
         {"twice the picture", {{"* 2.f - 1.f) * float2(1.f, -1.f);", "* 4.f - 2.f) * float2(1.f, -1.f);"}}, {}, 1},
         {"the paths start at the world's origin", {{"  float3 origin = camera;\n", "  float3 origin = 0.f;\n"}}, {}, 1},
         {"voxels at a scale of 35", {}, {{"rt_path.hlsli", {}}, {"rt_sharc.hlsli", {{"sceneScale = sharc_scene_scale;", "sceneScale = 35.f;"}}}}, 2},
-        {"levels around the world's origin", {}, {{"rt_path.hlsli", {}}, {"rt_sharc.hlsli", {{"cameraPosition = Camera();", "cameraPosition = 0.f;"}}}}, 2},
+        {"levels around the world's origin", {}, {{"rt_path.hlsli", {}}, {"rt_sharc.hlsli", {{"cameraPosition = GlobalPlace(Camera());", "cameraPosition = 0.f;"}}}}, 2},
     };
     closed_cache.Show(turned);
     for (const Looked& look : looks) {
@@ -1554,6 +1558,62 @@ int main(int argc, char** argv) {
     }
     const auto worst = worst_of(by_transform, false);
     Report(worst[0] > DEGREES && worst[1] > DEGREES, std::format("fault \"by the transform itself\" caught: {:.1f} and {:.1f} degrees off", worst[0], worst[1]));
+  }
+  if (parts.find('8') != std::string::npos) {
+    // The mean over the voxels, each counted once, as a reader meets them (Mean weighs them by their samples, which the rule changes).
+    const auto by_voxel = [](const Voxels& voxels) {
+      double light = 0.0;
+      for (const auto& [key, voxel] : voxels) light += voxel.light;
+      return light / static_cast<double>(std::max<size_t>(voxels.size(), 1));
+    };
+    const std::vector<std::string> rule = {"-D", "SHARC_ENABLE_FADE_ACCELERATION=1"};
+    gpu::Pass faded = resolve_of({}, false, {}, rule);
+    gpu::Pass held = resolve_of({{"resolve.frameIndex = frame;", "resolve.frameIndex = 7u;"}}, false, {}, rule);
+    Numbers numbers = REMIX;
+    numbers.too_bright = 0.f;
+    // The walls' light goes out: the frames until a tenth of it is left.
+    closed_cache.Show({.width = 960, .height = 540});
+    std::map<gpu::Pass*, int> gone;
+    for (gpu::Pass* used : {&resolve, &faded, &held}) {
+      closed_cache.Start(&shipped, used, room_a, numbers);
+      settle(&closed_cache, 200);
+      const double lit = by_voxel(closed_cache.Read());
+      closed_cache.Light({.base = 0.f});
+      int frames = 0;
+      for (double left = lit; left > 0.1 * lit && frames < 600; left = by_voxel(closed_cache.Read())) {
+        for (int step = 0; step < 4; ++step) closed_cache.Frame(frame++);
+        frames += 4;
+      }
+      gone[used] = frames;
+    }
+    Report(gone[&resolve] >= 228 && gone[&faded] <= 60, std::format("a light that goes out: a tenth is left after {} frames, with SHaRC's fade rule after {}", gone[&resolve], gone[&faded]));
+    Report(gone[&held] >= 228, std::format("fault \"the frame number stands still\" caught: {} frames", gone[&held]));
+    // Light that does not change, from 1 / 256 of the wall: few bright samples a voxel (a small picture) and many (4K). The rule reads 32
+    // frames under the mean as a light that fades; where bright samples are rare such a row is only chance.
+    const Room spot = {.spot_cosine = SpotCosine(closed, 1.0 / 256), .bright = 256.f, .base = 0.f};
+    bool steady = true;
+    for (const Picture& picture : {Picture{.width = 960, .height = 540}, Picture{}}) {
+      closed_cache.Show(picture);
+      std::array<double, 2> means = {};
+      double samples = 0.0;
+      for (gpu::Pass* used : {&resolve, &faded}) {
+        closed_cache.Start(&shipped, used, spot, numbers);
+        settle(&closed_cache, 600);
+        for (int read = 0; read < 10; ++read) {
+          for (int step = 0; step < 20; ++step) closed_cache.Frame(frame++);
+          means[(used == &faded) ? 1 : 0] += by_voxel(closed_cache.Read()) / 10;
+        }
+        if (used == &resolve) samples = Samples(closed_cache.Read()) / 101 / static_cast<double>(closed_cache.Read().size());
+      }
+      steady = steady && std::abs((means[1] / means[0]) - 1.0) <= 0.01;
+      std::printf("     steady light, %.0f samples a voxel a frame: the mean %.4f, with the fade rule %.4f (%+.1f %%)\n", samples, means[0], means[1], 100 * ((means[1] / means[0]) - 1.0));
+    }
+    // The rule may come on only when both keep their mean within 1 %.
+    const std::string sources = text_of(helper + "\\rt_sharc.hlsli") + text_of(helper + "\\rt_sharc_resolve.hlsl") + text_of(helper + "\\build.ps1");
+    const auto allowed = [&](const std::string& text) { return steady || text.find("SHARC_ENABLE_FADE_ACCELERATION") == std::string::npos; };
+    Report(allowed(sources), std::format("the helper leaves the fade rule off or steady light keeps its mean under it ({})", steady ? "it does" : "it does not"));
+    if (!steady) Report(!allowed(sources + "#define SHARC_ENABLE_FADE_ACCELERATION 1\n"), "fault \"the rule on\" caught");
+    closed_cache.Show({});
   }
   std::printf("%d failure(s), %.1f s\n", failures, seconds());
   return (failures == 0) ? 0 : 1;

@@ -38,8 +38,8 @@
 //   motion stores none).
 //   3 Water Only: as 0 (TW_RR_LATE alone differs).
 // - The specular hit distance (TW_RR_MODELS; u5 bound where the frame's reflections have written none yet): what a surface gets
-//   without one, RrHitDistance of its roughness: 65504 for the sky and smooth things, which mirror the cube, 0 for rough ones.
-//   The rays or the march write theirs over it.
+//   without one, by its roughness (RrHitDistanceWithoutRay): 65504 for the sky and smooth things, which mirror the cube, 0 for
+//   rough ones. The rays or the march write theirs over it.
 // - TW_RR_LATE (aa_rr_late_guides.cs, right before Ray Reconstruction runs; the guides hold the sun light draws' then, or
 //   on water RewriteGuides'): the water's pixels, and those drawn since the reflection pass, alone.
 //   Water: both albedos and the roughness blended with the bed's by what shows through [NV: DLSS-RR Integration Guide
@@ -54,7 +54,7 @@
 //   fold up first. Water without it (0, 0, 0, a shader not patched): rivers by the G-buffer's normal, seas the pixel itself.
 //   Drawn since the reflection pass (the final depth is not that pass's: Attila's ropes, nets and sail edges, 0xDF98CBDF,
 //   which write no G-buffer; not seen with Screen Space Reflections off, which has no such pass: they keep the guides of
-//   what is behind them): no hit distance of what is behind them (0, RrHitDistance), and a surface of their own: the albedos
+//   what is behind them): no hit distance of what is behind them (0, RrHitDistanceWithoutRay), and a surface of their own: the albedos
 //   3.4.1 / 3.4.2 give a pixel without one (0.5, 0) and [OURS until their shader gives its own values, R-2534: a normal that
 //   faces the camera and roughness 1: a matte surface, the same all over a rope, so no noise].
 #include "./rr_specular.hlsli"
@@ -107,7 +107,6 @@ RWTexture2D<unorm float> roughness : register(u3);
 RWByteAddressBuffer water_motion_census : register(u4);  // g_water_census: a traced frame's nine counts (WriteGuides)
 #if defined(TW_RR_MODELS)
 RWTexture2D<float> specular_hit_distance : register(u5);  // unbound: the reflections' own stays, or none is kept
-static const float SKY_HIT_DISTANCE = 65504.f;            // dlaa_bridge.h RR_SKY_HIT_DISTANCE
 // The game's stencil as it is now, in g (material_id.hpp Stencil): 3 skin, 1 what the water draws over it leave. Unbound: 0.
 Texture2D<uint2> game_stencil : register(t11);
 #endif
@@ -194,7 +193,7 @@ void main(uint3 id : SV_DispatchThreadID)
     specular_albedo[id.xy] = float4(0.f, 0.f, 0.f, 1.f);
     normals[id.xy] = float4(normalize(g_camera_position - on_ray.xyz / on_ray.w), 0.f);
     roughness[id.xy] = 1.f;
-    specular_hit_distance[id.xy] = RrHitDistance(1.f, SKY_HIT_DISTANCE);
+    specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(1.f);
     return;
   }
 #endif
@@ -264,7 +263,7 @@ void main(uint3 id : SV_DispatchThreadID)
   specular_albedo[id.xy] = float4(lerp(water_specular, bed_specular_albedo.SampleLevel(linear_clamp, bed_place, 0.f).rgb, bed_weight), 1.f);
   normals[id.xy] = float4(world_normal, 0.f);
   roughness[id.xy] = lerp(water_roughness, bed_roughness.SampleLevel(linear_clamp, bed_place, 0.f), bed_weight);
-  if ((g_late_layers & LATE_FILLED) != 0u) specular_hit_distance[id.xy] = RrHitDistance(water_roughness, SKY_HIT_DISTANCE);
+  if ((g_late_layers & LATE_FILLED) != 0u) specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(water_roughness);
 #else
   const float3 f0 = colour.a * (skin ? (float3)1.f : material.rgb);
   specular_albedo[id.xy] = float4(sky ? (float3)0.f : (water ? water_specular : RrSpecularAlbedo(f0, linear_roughness, n_dot_v)), 1.f);
@@ -272,7 +271,7 @@ void main(uint3 id : SV_DispatchThreadID)
   const float given_roughness = sky ? 0.f : (water ? water_roughness : linear_roughness);
   roughness[id.xy] = given_roughness;
 #if defined(TW_RR_MODELS)
-  specular_hit_distance[id.xy] = RrHitDistance(given_roughness, SKY_HIT_DISTANCE);
+  specular_hit_distance[id.xy] = RrHitDistanceWithoutRay(given_roughness);
 #endif
 #endif
 }

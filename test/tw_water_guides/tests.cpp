@@ -31,9 +31,10 @@
 // B9 B6 with the game's own water shaders: the bed's share is what their light changes by with the bed's colour; the share
 //    spans < 0.1 to > 0.6; the draws' constants are overwritten after them. addon.cpp's table against their bindings.
 // B10 what is drawn after the reflection pass: a matte surface of its own and no hit distance (0), at every pixel.
-// B24 (12-23) every texel's hit distance by the roughness guide it goes with (rr_specular.hlsli RrHitDistance), armour in five
-//    glosses (0.97, 0.5, 0.33: under 0.25; 0.31, 0: over it): the sky 65504; under 0.25 65504 without a reflection pass, some
-//    distance with it; over it 0; the water 65504 without, some distance with. 0 texels off.
+// B24 (12-23) every texel's hit distance, armour in five glosses (0.97, 0.5, 0.33: under 0.25; 0.31, 0: over it): the sky 65504;
+//    without a reflection pass by the roughness (rr_specular.hlsli RrHitDistanceWithoutRay): 65504 under 0.25 and on water, 0
+//    over it; with one the march's at every roughness (a length or 65504, never 0). 0 texels off.
+//    Over 1000 lengths where the guide is over 0.25 as the march is read: water over such a bed; the armour here mirrors the sky alone.
 // B11 B6 at DLSS 50 %. B11b (12-22) the same with waves of 0.1 and the refraction as it is drawn there, whole, its alpha 1 in the
 //    view's left half and 0 in the right: B16's bar, the bend at alpha 1 >= 2 pixels (median). B12 Faded with a moving camera: B6 with the fade's formula.
 // B13 rays on armour and the march on water in one pass (through rt_scene's hooks; full and half size): no armour pixel
@@ -60,7 +61,7 @@
 // ignored (B5, B5b), M7 a colour line changed in ssr01 (B8), M8 0.02 at a river (B9), M9 the bed left out (B9), M10 no
 // Fresnel in its share (B9), M11 what was drawn since left out (B10), M12 the rays' texels left out (B13), M13 a texel's
 // depth of pixel 2t + 1 (B13), M14 the bed at the pixel itself, M15 without the alpha (B16),
-// M23 the distance at every roughness, M24 the sky 0 (B24), M25 the guides' distances over the rays' (B13),
+// M23 65504 at every roughness, M24 the sky 0, M26 the march's lengths left out over 0.25 (B24), M25 the guides' distances over the rays' (B13),
 // M16 the alpha read where the picture would stand in a texture of the screen's size (B11b), M17 the half-size
 // rays from the corner of 4 pixels, as the game has them, M18 that with the depth a quarter pixel on (B18), M19 the
 // wave's normal not read, M20 the folded ray's Fresnel whole (B16), M21 ssr_resolve.cs at half size, the depth at the
@@ -2004,27 +2005,40 @@ void GuidesTests(const std::filesystem::path& game_shaders, int rounds = 0) {
       std::array<size_t, 4> count = {};  // the sky, smooth, rough, water
       std::array<size_t, 4> wrong = {};
       size_t lengths = 0;
+      size_t rough_lengths = 0;
       for (size_t at = 0; at < hits.size(); ++at) {
         const size_t kind = scene.kind[at] == SKY ? 0 : scene.kind[at] == WATER ? 3 : stripe(at) < 3 ? 1 : 2;
         ++count[kind];
-        const bool right = kind == 0 ? hits[at] == 0x7BFF : kind == 2 ? hits[at] == 0 : pass ? hits[at] != 0 : hits[at] == 0x7BFF;
+        const bool right = kind == 0 ? hits[at] == 0x7BFF : pass ? hits[at] != 0 : hits[at] == (kind == 2 ? 0 : 0x7BFF);
         wrong[kind] += right ? 0 : 1;
-        lengths += (hits[at] != 0 && hits[at] != 0x7BFF) ? 1 : 0;
+        const bool length = hits[at] != 0 && hits[at] != 0x7BFF;
+        lengths += length ? 1 : 0;
+        rough_lengths += (length && stripe(at) >= 3) ? 1 : 0;
       }
-      Bar(std::ranges::all_of(count, [](size_t texels) { return texels > 10000; }) && wrong == std::array<size_t, 4>{} && (lengths > 100000) == pass, must_fail,
-          std::format("{}{}: off: the sky {} of {}, armour under 0.25 {} of {}, over it {} of {}, water {} of {}; lengths {}", name, pass ? "" : ", no reflection pass",
-                      wrong[0], count[0], wrong[1], count[1], wrong[2], count[2], wrong[3], count[3], lengths));
+      Bar(std::ranges::all_of(count, [](size_t texels) { return texels > 10000; }) && wrong == std::array<size_t, 4>{} && (lengths > 100000) == pass && (rough_lengths > 1000) == pass, must_fail,
+          std::format("{}{}: off: the sky {} of {}, armour under 0.25 {} of {}, over it {} of {}, water {} of {}; lengths {}, over 0.25 {}", name, pass ? "" : ", no reflection pass",
+                      wrong[0], count[0], wrong[1], count[1], wrong[2], count[2], wrong[3], count[3], lengths, rough_lengths));
     };
-    rule("B24 the hit distance by the roughness", false, false);
-    rule("B24 the hit distance by the roughness", true, false);
+    rule("B24 the hit distance", false, false);
+    rule("B24 the hit distance", true, false);
     const auto shipped = runtime.objects.rr_guides;
     for (const auto& [name, text] : std::array<std::pair<const char*, const char*>, 2>{
-             {{"M23 the distance at every roughness (B24)", "SKY_HIT_DISTANCE"}, {"M24 the sky's 0 (B24)", "sky ? 0.f : RrHitDistance(given_roughness, SKY_HIT_DISTANCE)"}}}) {
-      const auto code = Mutant("aa_rr_guides.cs_5_0.hlsl", "cs_5_0", "RrHitDistance(given_roughness, SKY_HIT_DISTANCE)", text, "#define TW_RR_MODELS\n");
+             {{"M23 65504 at every roughness (B24)", "65504.f"}, {"M24 the sky's 0 (B24)", "sky ? 0.f : RrHitDistanceWithoutRay(given_roughness)"}}}) {
+      const auto code = Mutant("aa_rr_guides.cs_5_0.hlsl", "cs_5_0", "RrHitDistanceWithoutRay(given_roughness)", text, "#define TW_RR_MODELS\n");
       Must(device->CreateComputeShader(code.data(), code.size(), nullptr, runtime.objects.rr_guides.ReleaseAndGetAddressOf()), "a mutant");
       rule(name, false, true);
     }
     runtime.objects.rr_guides = shipped;
+    const auto march = [](std::span<const uint8_t> code) {
+      ssr::hit_distance_shader = code;
+      const std::unique_lock lock(ssr::internal::runtime.mutex);
+      ssr::internal::runtime.objects = {};
+    };
+    const auto by_roughness = Mutant("ssr_rr_hits.cs_5_0.hlsl", "cs_5_0", "= min(sqrt(max(", "= (t_roughness.Load(int3(pixel, 0)) < 0.25f) * min(sqrt(max(");
+    march(by_roughness);
+    frame({.settings = settings, .glosses = true});  // its objects are made again: the next frame's pass gives its hits
+    rule("M26 the march's lengths left out over 0.25 (B24)", true, true);
+    march(__ssr_rr_hits);
   }
 
   // B9: the game's own water shaders.
