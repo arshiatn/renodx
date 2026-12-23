@@ -10,8 +10,10 @@
 //      (SubsurfaceScattering.hlsli:94). As wide at every angle to the camera;
 //   3, a test key: the form of NVIDIA's sample (RTXCR, subsurface.hlsli:319): a coin turns the disc itself to the camera,
 //      which spreads light wider on skin turned away, 1.3 times at 60 degrees;
-//   1: one fixed set for all pixels, on the surface's disc. [OURS: nothing after these passes cleans noise without Ray
-//      Reconstruction, and DLSS smears dots that change every frame.]
+//   1: one fixed set for all pixels, on the surface's disc, all in skin01, each point reading the light at the level (mip)
+//      whose texel is as large as the skin the point stands for: filtered importance sampling, Colbert and Krivanek,
+//      "GPU-Based Importance Sampling", GPU Gems 3, chapter 20.4 (skin_light.hpp makes the levels). No noise, no bands:
+//      nothing after these passes cleans noise without Ray Reconstruction.
 #ifndef SRC_RYSESONOFROME_SKIN_CURVE_HLSLI_
 #define SRC_RYSESONOFROME_SKIN_CURVE_HLSLI_
 
@@ -24,23 +26,12 @@ cbuffer PER_BATCH : register(b0)
   float4 ViewSpaceParams : packoffset(c2);
 }
 
-Texture2D<float4> _tex0 : register(t0);  // skin00: the skin's light, 0 elsewhere; skin01: skin00's target
+Texture2D<float4> _tex0 : register(t0);  // skin00, skin_light_levels: the skin's light, 0 elsewhere
 Texture2D<float4> _tex1 : register(t1);  // depth, 0 - 1 of the far distance
 Texture2D<float4> _tex2 : register(t2);  // the skin's colour (its root), the mark
 
 static const bool SKIN_RANDOM_POINTS = (SI.skin_curve >= 2.f);
 static const bool SKIN_BOTH_DISCS = (SI.skin_curve == 3.f);
-// The fixed sets' angles: the golden ratio's.
-float2 SkinDirection(float i) {
-  float2 direction;
-  sincos(i * 2.39996323f, direction.y, direction.x);
-  return direction;
-}
-// skin00's bell: its standard deviation in the widest colour's scatter distances, its points and their mean square distance
-// (of the deviation's square).
-static const float SKIN_BELL_WIDTH = 0.6f;
-static const uint SKIN_BELL_POINTS = 16u;
-static const float SKIN_BELL_MEAN_SQUARE = 1.957f;
 
 // How far from the disc a point's surface may lie to be the same skin, in metres: along the disc's normal (the way NVIDIA's
 // rays go from it) its share falls from 1 at half of this to 0, along the view from 1 at this to 0 at twice (a turned rim
@@ -155,6 +146,8 @@ struct SkinPoint {
   bool counts;
   float same;  // 1 near the disc, falling to 0 at SKIN_SAME_SURFACE from it
   float depth_gap;  // from the disc's plane to the surface there, along its normal, in "mm"
+  float2 place;  // on the screen, in pixels
+  float pixels;  // that one square "mm" of the disc covers there
 };
 
 // The point `offset` ("mm") from the middle of the disc on the surface, taken to the screen. Counts: only the same kind of
@@ -166,7 +159,8 @@ SkinPoint TakeSkinPoint(SkinSurface surface, float2 offset) {
   float3 disc_point = surface.position + offset.x * surface.tangent + offset.y * surface.bitangent;
   float2 uv = (disc_point.xy / disc_point.z - ViewSpaceParams.zw) / ViewSpaceParams.xy;
   SkinPoint taken;
-  taken.pixel = int2(floor(uv * surface.size));
+  taken.place = uv * surface.size;
+  taken.pixel = int2(floor(taken.place));
   taken.counts = all(taken.pixel >= 0) && all(taken.pixel < int2(surface.size))
                  && SkinKind(_tex2.Load(int3(taken.pixel, 0)).w) == surface.kind;
   float gap = dot(surface.normal, SkinPosition(taken.pixel, surface.size) - surface.position);
@@ -174,6 +168,8 @@ SkinPoint TakeSkinPoint(SkinSurface surface, float2 offset) {
   taken.same = saturate(2.f - max(2.f * abs(gap), abs(view_gap)) / SKIN_SAME_SURFACE);
   taken.counts = taken.counts && taken.same > 0.f;
   taken.depth_gap = gap / surface.metres;
+  taken.pixels = surface.metres * surface.metres * abs(dot(surface.normal, disc_point)) * surface.size.x * surface.size.y
+                 / (disc_point.z * disc_point.z * disc_point.z * abs(ViewSpaceParams.x * ViewSpaceParams.y));
   return taken;
 }
 

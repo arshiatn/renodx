@@ -6,6 +6,7 @@
 //            and at 0.3 strength;
 //   curve    a hard light edge at 8 angles and a lit disc against the exact curve (20,000 points on the processor): mean
 //            absolute error at most 2 % of the light, over the pixels the blur reaches;
+//   round    flat light on a disc of skin, no light and no mark around it: the disc's pixels within 1 / 255, fixed set;
 //   edge     flat light, skin beside not-skin and a near surface 5 cm before a far one: no pixel under 0.99 of it; dark skin
 //            2 cm before lit skin: at most 1 % of the light on it; another kind's or an unmarked pixel's light: none;
 //   size     the dot's spread in millimetres at 2560x1440, 3840x2160 and 1915x1077 within 3 % of 1280x720's;
@@ -56,8 +57,12 @@
 
 #include "../tw_device.hpp"
 #include "src/games/rysesonofrome/shared.h"
+#include "src/games/rysesonofrome/skin_light.hpp"
 
 using Microsoft::WRL::ComPtr;
+
+extern "C" __declspec(dllexport) const char* const NAME = "Ryse skin test";
+extern "C" __declspec(dllexport) void ReShadeLogMessage(void*, int, const char* message) { std::printf("log: %s\n", message); }
 
 namespace {
 
@@ -316,7 +321,12 @@ class Stage {
                                                               specular_.view.Get(), light_.view.Get()};
       context->PSSetShaderResources(0, 5, views.data());
       context->PSSetShader((second ? passes.second : passes.first).Get(), nullptr, 0);
+      // As the add-on's on_draw and on_drawn.
+      if (second && skin_curve == 1.f) {
+        rysesonofrome::skin_light::Bind(context.Get());
+      }
       context->Draw(3, 0);
+      rysesonofrome::skin_light::Restore(context.Get());
     }
     context->OMSetRenderTargets(0, nullptr, nullptr);
   }
@@ -1159,11 +1169,35 @@ int main(int argc, char** argv) {
             std::format("curve: {}: mean error {} % of the light, most {:.1f} %, in the dark {:.2f} %", (shape < DISC) ? std::format("edge {}", shape) : "disc",
                         Text(error.mean, 100.f), 100.f * error.most, 100.f * error.dark));
     }
-    // Not judged: a bar of 1 % set for it failed (2.5 %), and no set of 26 points (angles, spread, bell searched) nor one of 52
-    // (1.3 %) reaches it. Without skin00's bell the dots draw copies of the edge.
-    const float dots = AgainstExactCurve(compile({"read_bell = FIXED_POINTS[i].z > BELL_FROM;", ""}), 0).dark;
-    std::printf("      information: past 2 d in the dark, most %.2f %% of the light from the exact curve; without the bell %.2f %%\n", 100.f * dark, 100.f * dots);
+    // Not judged: a bar of 1 % set for it failed (2.5 %) before the points read levels of the light.
+    std::printf("      information: past 2 d in the dark, most %.2f %% of the light from the exact curve\n", 100.f * dark);
   }
+
+  // Flat light on a disc of 100 pixels' radius: the most a pixel of it is off.
+  const auto round_error = [&](const Passes& passes) {
+    const auto lit = [](int x, int y) { return ((x - 320) * (x - 320)) + ((y - 180) * (y - 180)) < 100 * 100; };
+    const Scene scene = MakeScene(640, 360, [&](const Scene&, int x, int y) {
+      return lit(x, y) ? Pixel{.metres = DistanceFor(0, FULL, 360, 8.f), .mark = MarkOf(0, FULL), .light = LIT} : Pixel{.metres = DistanceFor(0, FULL, 360, 8.f)};
+    });
+    const Picture picture = Draw(scene, passes);
+    float worst = 0.f;
+    for (int y = 0; y < 360; ++y) {
+      for (int x = 0; x < 640; ++x) {
+        if (!lit(x, y)) continue;
+        for (size_t colour = 0; colour < 3; ++colour) {
+          const float error = std::abs(picture.texels[(static_cast<size_t>(y) * 640) + static_cast<size_t>(x)][colour] - LIT[colour]);
+          worst = (error <= worst) ? worst : error;
+        }
+      }
+    }
+    return worst;
+  };
+  const float round = round_error(ours);
+  Judge(round <= 1.f / 255.f, std::format("round: flat light on a disc of skin: worst {:.5f}", round));
+  const float undivided = round_error(compile({"weights += weight * there.a;", "weights += weight;"}));
+  Judge(undivided > 1.f / 255.f, std::format("fault, the light not divided by the skin's share: {:.4f}", undivided));
+  const float whole_size = AgainstExactCurve(compile({"max(0.f, level - 1.f)", "level + 1.f"}), 0).mean[0];
+  Judge(whole_size > 0.02f, std::format("fault, two levels too far down: mean error {:.1f} % of the light on edge 0", 100.f * whole_size));
 
   for (const float mode : {FIXED_POINTS, RANDOM_POINTS, COIN_POINTS}) {
     const char* points = PointsName(mode);

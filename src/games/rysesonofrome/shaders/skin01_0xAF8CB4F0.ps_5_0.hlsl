@@ -6,20 +6,14 @@
 
 Texture2D<float4> _tex3 : register(t3);  // specular (y)
 Texture2D<float4> _tex4 : register(t4);  // the light before the blur, 0 off the skin
+// skin_light.hpp's: a slice for each kind of skin, its light and share (skin_light_levels), from half the light's size down.
+Texture2DArray<float4> skin_levels : register(t5);
+SamplerState levels_sampler : register(s5);
 
-// The fixed set: as many light reads as the game's two passes (skin00's bell apart).
+// The fixed set: as many points as the game's two passes read.
 static const uint POINT_COUNT = 26u;
 // Random points a pixel and frame: the default of NVIDIA's sample (RTXCR, PathtracerUi.h:213). Test arm: 26.
 static const uint RANDOM_POINT_COUNT = 1u;
-// The fixed set's points come from a curve this much wider than the widest colour's. [OURS: from the curve itself the
-// outermost point alone carries 4 % of the light; here 1 %.]
-static const float FIXED_SPREAD = 1.5f;
-// The fixed set's points past this many of the widest scatter distances read skin00's bell, moved in by its own spread (the
-// light's mean square distance stays). [OURS: this and SKIN_BELL_WIDTH weigh two faults: a wider bell leaves too much
-// contrast in waves of 3 to 8 scatter distances (0.8 from 1.25: up to 23 % over the exact curve's, 49 % in the worst
-// direction; here 10 and 39 %), a narrower one copies of a hard edge in the dark (0.5: 3.3 % of the light, here 2.9 %, 0.8:
-// 2.5 %; the game's own taps draw stronger ones).]
-static const float BELL_FROM = 1.5f;
 
 // R(r) x 8 pi r (finite at 0) for each colour's scatter distance; exp(-r / d) is the cube of exp(-r / 3d).
 float3 Curve(float radius, float3 scatter) {
@@ -34,13 +28,13 @@ float CurveRadius(float share) {
   return -3.f * log(2.f * sinh(root));
 }
 
-// The fixed set, for a widest scatter distance of 1: a point's place (xy), its radius on the curve (z), its density there (w,
-// x 8 pi radius).
+// The fixed set, drawn from the widest colour's curve, for a scatter distance of 1: a point's place (xy, the angles the golden
+// ratio's), its radius (z), its density there (w, x 8 pi radius).
 float4 FixedPoint(float i) {
-  float radius = CurveRadius(1.f - (i + 0.5f) / float(POINT_COUNT)) * FIXED_SPREAD;
-  float moved_in = sqrt(max(0.f, radius * radius - SKIN_BELL_MEAN_SQUARE * SKIN_BELL_WIDTH * SKIN_BELL_WIDTH));
-  float place = (radius > BELL_FROM) ? moved_in : radius;
-  return float4(place * SkinDirection(i), radius, Curve(radius, FIXED_SPREAD).x);
+  float radius = CurveRadius(1.f - (i + 0.5f) / float(POINT_COUNT));
+  float2 direction;
+  sincos(i * 2.39996323f, direction.y, direction.x);
+  return float4(radius * direction, radius, Curve(radius, 1.f).x);
 }
 static const float4 FIXED_POINTS[POINT_COUNT] = {
   FixedPoint(0), FixedPoint(1), FixedPoint(2), FixedPoint(3), FixedPoint(4), FixedPoint(5), FixedPoint(6), FixedPoint(7), FixedPoint(8),
@@ -94,7 +88,6 @@ void main(
     float2 offset;
     float radius;
     float density;  // x 8 pi radius, as Curve
-    bool read_bell = false;
     if (SKIN_RANDOM_POINTS) {
       // The colour whose curve gives the radius at random, the density the mean of the three by the same shares. The radius
       // held off the curve's ends, where log rounds to 0 or infinity (3e-5 of the light lies past 30 d).
@@ -110,24 +103,25 @@ void main(
       offset = FIXED_POINTS[i].xy * surface.widest;
       radius = FIXED_POINTS[i].z * surface.widest;
       density = FIXED_POINTS[i].w / surface.widest;
-      read_bell = FIXED_POINTS[i].z > BELL_FROM;
     }
     SkinPoint taken = TakeSkinPoint(disc, offset);
     if (!taken.counts) continue;
     float distance;
-    if (read_bell) {
-      // Along the surface, over its depth half way. [OURS: one of these points stands for a wide piece of skin, so where the
-      // plane only happens to cross another surface (the nose from the cheek) it would draw a bright line.]
-      float half_gap = TakeSkinPoint(surface, 0.5f * offset).depth_gap;
-      distance = length(float2(0.5f * radius, half_gap)) + length(float2(0.5f * radius, taken.depth_gap - half_gap));
-    } else if (SKIN_RANDOM_POINTS) {
+    float4 there = float4(_tex4.Load(int3(taken.pixel, 0)).rgb, 1.f);  // the light, the skin's share
+    if (SKIN_RANDOM_POINTS) {
       distance = radius;
     } else {
       distance = length(float2(radius, taken.depth_gap));
+      // The point stands for 1 / (points x density) of the disc (GPU Gems 3, 20.4): the level whose texel is that large.
+      float level = max(0.f, 0.5f * log2(taken.pixels * 25.1327412f * radius / (float(POINT_COUNT) * density)));
+      float3 size;
+      skin_levels.GetDimensions(size.x, size.y, size.z);
+      float4 wide = skin_levels.SampleLevel(levels_sampler, float3(0.5f * taken.place / size.xy, surface.kind), max(0.f, level - 1.f));
+      there = lerp(there, wide, saturate(level));
     }
     float3 weight = taken.same * Curve(distance, scatter) * (radius / (distance * density));
-    light += weight * (read_bell ? _tex0.Load(int3(taken.pixel, 0)).rgb : _tex4.Load(int3(taken.pixel, 0)).rgb);
-    weights += weight;
+    light += weight * there.rgb;
+    weights += weight * there.a;
   }
   if (SKIN_RANDOM_POINTS) {
     // Over the number of points, as NVIDIA's sample (RTXCR, subsurface.hlsli:401): over the sum of the weights one point would

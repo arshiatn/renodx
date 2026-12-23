@@ -54,6 +54,7 @@
 #include "./light_bounce.hpp"
 #include "./ray_tracing.hpp"
 #include "./shadow_skip.hpp"
+#include "./skin_light.hpp"
 #include "./specular_aa.hpp"
 #include "./torch_shadows.hpp"
 #include "../twattila/psycho35_settings.hpp"
@@ -431,6 +432,28 @@ void BuildRuntimeData() {
   for (const uint32_t skin_blur : {0xEDDDA22Bu, 0xAF8CB4F0u}) {
     custom_shaders[skin_blur].on_replace = [](reshade::api::command_list*) { return shader_injection.skin_curve != 0.f; };
   }
+  // Its fixed set's levels of the light, for the second pass (skin_light.hpp).
+  const auto native_context = [](reshade::api::command_list* cmd_list) {
+    ID3D11DeviceContext* context = nullptr;
+    if (cmd_list->get_device()->get_api() == reshade::api::device_api::d3d11) {
+      context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
+      renodx::utils::directx::TryNativeFromReShadeProxy(&context);
+    }
+    return context;
+  };
+  custom_shaders[0xAF8CB4F0u].on_draw = [native_context](reshade::api::command_list* cmd_list) {
+    auto* context = native_context(cmd_list);
+    if (shader_injection.skin_curve == 1.f && context != nullptr) {
+      rysesonofrome::skin_light::Bind(context);
+    }
+    return true;
+  };
+  custom_shaders[0xAF8CB4F0u].on_drawn = [native_context](reshade::api::command_list* cmd_list) {
+    auto* context = native_context(cmd_list);
+    if (context != nullptr) {
+      rysesonofrome::skin_light::Restore(context);
+    }
+  };
   custom_shaders[0x96675B77] = {.crc32 = 0x96675B77, .on_replace = keep_shader, .on_draw = draw_hud};
   // The one-frame trace: its PER_BATCH (the PsychoV35 fit's constants).
   for (const uint32_t tonemap : {0xB9B672AAu, 0xC3970136u}) {
@@ -2258,6 +2281,7 @@ void OnDestroyDevice(reshade::api::device* device) {
   // Unlocked: a view's release comes back as an event (OnDestroyResourceView).
   rysesonofrome::contact_shadows::Release();
   rysesonofrome::light_bounce::Release();
+  rysesonofrome::skin_light::Release();
   rysesonofrome::specular_aa::Release();
   if (ray_tracing_installed) {
     rysesonofrome::ray_tracing::Release();
