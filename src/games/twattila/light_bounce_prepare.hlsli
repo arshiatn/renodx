@@ -17,11 +17,12 @@
 //   float3 BouncePrevious(float3 position)  that position in the last frame (light_bounce_trace.hlsli)
 // and, where it defines BOUNCE_DIFFUSE_BOUND (LB.diffuse_light's light):
 //   float3 BounceDiffuseBound(int2 texel)   the most diffuse light the game's sun draw gives that pixel
-// and, where the light buffer holds the sky already, BOUNCE_SKY_DEPTH, the depth buffer value where nothing is drawn: a surface's
-// light is then the mean of its block's surfaces alone. The samples are the surfaces' light (Therrien, Levesque and Gilet 2023,
-// Algorithm 1 lines 20-23; NVIDIA's minify takes one texel's, DeepGBufferRadiosity_minify.pix:50), the sky comes through the open
-// sectors: with it in the mean, crowns and roofs before the sky sent out 1.3 to 1.6 times their light at Quarter. [OURS OP-265: the mean
-// of a block at the first level, where NVIDIA's has the G-buffer's size.]
+// and, where the light buffer holds the sky already, BOUNCE_SKY_DEPTH, the depth buffer value where nothing is drawn: a texel's
+// light is then the mean of its block's surfaces alone, wherever in the block they are (the rays' hits read it for any of its pixels).
+// The samples are the surfaces' light (Therrien, Levesque and Gilet 2023, Algorithm 1 lines 20-23; NVIDIA's minify takes one texel's,
+// DeepGBufferRadiosity_minify.pix:50), the sky comes through the open sectors: with it in the mean, crowns and roofs before the sky sent
+// out 1.3 to 1.6 times their light at Quarter. [Community Shaders radianceDisocc.cs.hlsl LoadSurfaceRadiance: the mean of the block's
+// surfaces, sky left out; NVIDIA's first level has the G-buffer's size.]
 // Directional Light Bounce: the normal the mean of the block's on the top-left's surface (bitmask_sh.hlsli
 // BitmaskShBlockNormal), so the texel's light is traced where its pixels face on average.
 // Only where the host builds it (light_bounce.h): included in every host, it moved Expeditions: Rome's prepare code.
@@ -42,18 +43,14 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out uint2 o1 : S
   const int2 light_last = int2(light_width, light_height) - 1;
   float3 light = 0.f;
 #if defined(BOUNCE_SKY_DEPTH)
-  const bool of_surface = BounceDepth(texel) != BOUNCE_SKY_DEPTH;
-  float counted = 0.f;
+  float3 sky_light = 0.f;
+  float surfaces = 0.f;
 #endif
   [loop]
   for (int y = 0; y < scale; ++y) {
     [loop]
     for (int x = 0; x < scale; ++x) {
       const int2 pixel = min(texel + int2(x, y), light_last);
-#if defined(BOUNCE_SKY_DEPTH)
-      if (of_surface && BounceDepth(pixel) == BOUNCE_SKY_DEPTH) continue;
-      counted += 1.f;
-#endif
       float3 pixel_light = t_light.Load(int3(pixel, 0)).rgb;
 #if defined(BOUNCE_DIFFUSE_BOUND)
       // The light a surface sends every way (Therrien, Levesque and Gilet 2023, 4.3: the light buffer of the direct
@@ -62,11 +59,17 @@ void main(float4 v0 : SV_Position0, out float4 o0 : SV_Target0, out uint2 o1 : S
       [branch]
       if (LB.diffuse_light > 0.f) pixel_light = min(pixel_light, BounceDiffuseBound(pixel));
 #endif
+#if defined(BOUNCE_SKY_DEPTH)
+      const bool sky = BounceDepth(pixel) == BOUNCE_SKY_DEPTH;
+      sky_light += sky ? pixel_light : 0.f;
+      surfaces += sky ? 0.f : 1.f;
+      if (sky) pixel_light = 0.f;
+#endif
       light += pixel_light;
     }
   }
 #if defined(BOUNCE_SKY_DEPTH)
-  light /= max(counted, 1.f);
+  light = (surfaces > 0.f) ? (light / surfaces) : (sky_light / (scale * scale));
 #else
   light /= scale * scale;
 #endif

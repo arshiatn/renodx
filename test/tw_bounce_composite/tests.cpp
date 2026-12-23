@@ -56,8 +56,9 @@
 // 15. (12-23, R-2898) The rays' bounce at Full with NRD on: after three frames of independent noise the frame shows this frame's
 //     trace bit for bit, with a history share of 0.95 asked for (NRD-Sample Composition.cs.hlsl:74: one load of the denoised light).
 //     Without NRD, and at Half, the resolve's average over frames stays: most texels differ from the trace.
-// 16. (12-23, R-2899) The prepared light of a texel whose place is a surface is the mean of its block's surfaces, at Half and at
-//     Quarter, within 3.2 % (its 10-bit channel's largest step), with a sky ten times as bright in 3 of 10 pixels.
+// 16. (12-23, R-2899) The prepared light of a texel with a surface in its block is the mean of those surfaces, at Half and at
+//     Quarter, whether or not its own place (the block's first pixel) is the sky, within 3.2 % (its 10-bit channel's largest
+//     step), with a sky ten times as bright in 3 of 10 pixels.
 // 17. (12-23, R-2877) The prepared light's levels at 3840 x 2160: 7 at Full (texels up to 64 pixels, as NVIDIA's), 6 at Half and Quarter.
 // Each bar's planted faults: run.ps1 -Mutants (the module changed in one place, this test built again: it must fail there).
 // tests.exe <repository root> <the game's shader dump>; exit 0 = every bar holds.
@@ -1831,7 +1832,6 @@ void SurfacesAlone() {
     for (size_t index = 0; index < got.size(); ++index) {
       const size_t corner = ((index / width) * scene.width + index % width) * scale;
       const auto is_sky = [&](size_t pixel) { return (depths[pixel] & 0xFFFFFFu) == 0xFFFFFFu; };
-      if (is_sky(corner)) continue;
       std::array<double, 3> surfaces = {};
       std::array<double, 3> all = {};
       size_t counted = 0;
@@ -1845,7 +1845,7 @@ void SurfacesAlone() {
           }
         }
       }
-      if (counted == size_t{scale} * scale) continue;
+      if (counted == 0 || counted == size_t{scale} * scale) continue;
       ++mixed;
       std::array<bool, 2> fits = {true, true};
       for (size_t channel = 0; channel < 3; ++channel) {
