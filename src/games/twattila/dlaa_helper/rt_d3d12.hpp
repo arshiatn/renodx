@@ -6092,8 +6092,8 @@ class RtScene12 {
           // All or none: a route runs only with every pipeline of it (the worker stops at the first it could not make).
           const auto failed = std::ranges::find_if(unified_pipelines_, [](const ComPtr<ID3D12PipelineState>& pipeline) { return pipeline == nullptr; });
           if (failed == unified_pipelines_.end()) {
-            slow_report_ += std::format("{}[TW ray tracing] The unified mode's {} pipelines are ready.", (slow_report_.empty() ? "" : "\n"),
-                                        unified_pipelines_.size());
+            slow_report_ += std::format("{}[TW ray tracing] The unified mode's {} pipelines are ready ({} ms after it was asked).",
+                                        (slow_report_.empty() ? "" : "\n"), unified_pipelines_.size(), GetTickCount64() - unified_started_tick_);
           } else {
             slow_report_ += std::format("{}[TW ray tracing] The unified mode's pipeline {} could not be made (0x{:08X}): the hybrid runs.",
                                         (slow_report_.empty() ? "" : "\n"), unified_kernels_[failed - unified_pipelines_.begin()].stem,
@@ -6103,6 +6103,7 @@ class RtScene12 {
         }
         if (unified_asked && !unified_started_) {
           unified_started_ = true;
+          unified_started_tick_ = GetTickCount64();
 #if defined(RENODX_UNIFIED_PT_PRIMARY)
           // The arm is the bridge's (d_s8h_1211 2.3): v35's A, its light surface packed after the trace request (a fused
           // initial would read last frame's); an older block's F (it decides no DI in this helper: the mode never runs). The
@@ -6130,7 +6131,14 @@ class RtScene12 {
           unified_making_ = std::async(std::launch::async, [this, kernels = unified_kernels_]() -> std::vector<ComPtr<ID3D12PipelineState>> {
             std::vector<ComPtr<ID3D12PipelineState>> made(kernels.size());
             const bool traced_twins = dxr12_ && QUERY_TWINS;
-            for (size_t index = 0; index < kernels.size(); ++index) {
+#if defined(RENODX_RECORDER)
+            // RENODX_TW_TEST_UNIFIED_MAKING_DELAY_MS=<ms> (tests only): a cold driver's making, held that long before its first.
+            if (std::array<wchar_t, 16> value = {};
+                GetEnvironmentVariableW(L"RENODX_TW_TEST_UNIFIED_MAKING_DELAY_MS", value.data(), static_cast<DWORD>(value.size())) != 0) {
+              Sleep(std::wcstoul(value.data(), nullptr, 10));
+            }
+#endif
+            for (size_t index = 0; index < kernels.size() && !unified_stop_; ++index) {
               const std::span<const uint8_t> code = ((traced_twins && !kernels[index].code_omm.empty()) ? kernels[index].code_omm : kernels[index].code);
 #if defined(RENODX_UNIFIED_PT_MODULE) && (defined(RENODX_RECORDER) || defined(RENODX_REFERENCE))
               if (index >= unified_module_first_ && PtPieceRefused(L"pipeline")) break;
@@ -6440,6 +6448,15 @@ class RtScene12 {
       pt_from_frame_ = shared.rt_frame + (on ? 0u : PT_WAITS);
     }
     return on ? (1u | (shared.rt_restir_flags & ROWS) | (std::min(shared.rt_path_bounces, 8u) << 16)) : 0u;
+  }
+  // Its pipelines are being made (on a cold driver many seconds): the scene's end would wait for the one being made. Under the caller's
+  // hold of the scene, its worker idle.
+  [[nodiscard]] bool MakingUnified() const {
+#if defined(RENODX_RECORDER)
+    // RENODX_TW_TEST_UNIFIED_IDLE_GOES=1 (tests only, a planted fault): the idle scene goes all the same.
+    if (GetEnvironmentVariableW(L"RENODX_TW_TEST_UNIFIED_IDLE_GOES", nullptr, 0) != 0) return false;
+#endif
+    return unified_making_.valid() && unified_making_.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
   }
   static bool AsksPt(uint32_t restir_flags) {
     return !GiTwinTest() && (restir_flags & UNIFIED_RESTIR_MODE_FLAGS) == dlaa_bridge::RT_RESTIR_UNIFIED;
@@ -9365,6 +9382,7 @@ class RtScene12 {
 #endif
     // The unified mode's pipeline worker uses the device: done before the scene's device goes (a removed device held by a
     // running worker would block the next scene's, A10.2).
+    unified_stop_ = true;
     if (unified_making_.valid()) {
       unified_making_.wait();
     }
@@ -21172,6 +21190,8 @@ class RtScene12 {
   // asks for the mode; once: a failure leaves the hybrid), adopted by the request thread (empty: none, the hybrid runs).
   // Joined in the destructor, before the device goes.
   std::future<std::vector<ComPtr<ID3D12PipelineState>>> unified_making_;
+  std::atomic<bool> unified_stop_ = false;  // the scene ends: the worker makes no further one
+  uint64_t unified_started_tick_ = 0;       // GetTickCount64 at the worker's start
   HRESULT unified_failure_ = S_OK;  // the worker's last CreateComputePipelineState result (read after its future: ordered)
   std::vector<ComPtr<ID3D12PipelineState>> unified_pipelines_;
   bool unified_started_ = false;
