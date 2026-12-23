@@ -1864,6 +1864,7 @@
 - [x] 12-23 18:3x: R-2745: Warhammer III done too (963f14298): 50, 67 and 99 % equal the 100 % picture, 21 of 21 planted faults caught, three real faults cured; presets L, M and RR F miss the dark chart's bar below 100 %; one reader Owner: coord.
 - [x] 12-23 18:3x: R-2411: MERGED 12-23 (join_1220 57bd839cb): experimental row, off; sky +0.31 % (bar 1 %); the two odd windows show no clear fault; first run in the game is on the 12-24 list; R-2515: its picture tool is merged (57bd839cb); the exact pictures' sun rows are old since sun through cloth landed, made again after the torches land too Owner: coord.
 - [x] 12-23 18:3x: R-2381: both blind reviews: yes, only tests and texts change; patches go in first, then step N (face normals); R-2915: count corrected: 10,067 far ground, 7,080 nearer (mostly swaying branches and buildings, cause unknown); R-2653: brief whole (34 wiring rows): the soldier's card keeps the sides the game draws, as RTX Remix does; coder after the cut-outs and step N; R-2906: screen test: with the cure NVIDIA's whole picture is 0.00079 off (0.00401 as built, 0.00116 without the input); the helper crashed at the end of the test, looked into Owner: coord.
+- [x] 12-23 18:4x: R-2520: step 1 done and proven (fd974a1e5): in 11 live runs nothing was given back too early or too late; two blind readers, then step 2 (given back when the card runs short) Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
