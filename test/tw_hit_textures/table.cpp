@@ -23,6 +23,7 @@
 //   jitter  the same, and the game's use goes up and down by 512 KiB every five lists: no chunk made in the last 200.
 //   refused the PC gives no chunk or only small ones, the card is far from full: no chunk made, let go of or asked for in 200 lists.
 //   first   an opacity source and textures of lower ids want their finest mip in the same list, room for one: the source has it.
+//   other   a block of every older version, of the next one and of another size: not opened, nothing begun for it.
 //   random  up to 8 events over 45 lists and what a row may have beside them (Arm), all from the seed: the bars of the rows.
 //   found   the random rows that showed a fault once.
 // table.exe [threads] [every so many of the rows] [from this row on; after 0 the rows alone] [only rows with this event]
@@ -926,6 +927,20 @@ std::string Probes(uint32_t number, uint32_t process, bool trace) {
   return world.broken;
 }
 
+// A block another build's add-on made (hit_textures.h: BLOCK_VERSION goes up with every change of the layout or of a page).
+constexpr uint32_t OTHER_ROWS = hit::BLOCK_VERSION + 2;
+std::string Other(uint32_t number, uint32_t process, bool /*trace*/) {
+  World world(process, 40 * MIB);
+  world.block->version = (number < hit::BLOCK_VERSION) ? number : hit::BLOCK_VERSION + 1;
+  if (number == OTHER_ROWS - 1) {
+    world.block->version = hit::BLOCK_VERSION;
+    world.block->bytes = sizeof(hit::Block) - 8;
+  }
+  Manager manager;
+  if (manager.Open(world.device.Get(), world.adapter.Get(), process, world.heap.Get(), 0) || manager.worker_.joinable()) world.Broke("another build's block is taken");
+  return world.broken;
+}
+
 // Nothing happens but that the card is so full.
 constexpr uint32_t AHEAD_ROWS = 40 * 4 * 3;
 std::string Ahead(uint32_t number, uint32_t process, bool trace) {
@@ -1115,6 +1130,7 @@ int main(int count, char** arguments) {
     std::function<std::string(uint32_t number, uint32_t process, bool trace)> play;
   };
   const std::array groups = {Group{"probes", PROBE_ROWS, Probes}, Group{"ahead", AHEAD_ROWS, Ahead}, Group{"jitter", AHEAD_ROWS, Jitter}, Group{"refused", REFUSED_ROWS, Refused}, Group{"first", FIRST_ROWS, First},
+                             Group{"other", OTHER_ROWS, Other},
                              Group{"random", 6000, [](uint32_t number, uint32_t process, bool trace) { return Random(number, process, std::nullopt, trace); }},
                              Group{"found", FOUND.size(), [](uint32_t number, uint32_t process, bool trace) { return Random(FOUND[number].first, process, FOUND[number].second, trace); }}};
   if (const auto group = std::ranges::find(groups, mode, &Group::name); group != groups.end()) {
