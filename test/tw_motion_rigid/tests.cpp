@@ -4293,34 +4293,42 @@ static void TestSoldierNumbers() {
                         seen.views_apart, seen.wrong_bindings, seen.left, seen.kept_wrong, seen.objects_left));
       if (!control_header.empty() && failures != failures_before) break;
     }
-    // The battle sea among them (sea.hpp): every pixel has the bits it has where the soldiers, or the sea, are drawn alone.
+    // The battle sea among them (sea.hpp): every pixel has the bits it has where the soldiers, or the sea, are drawn alone. In front of the sea a
+    // thing without a motion of its own leaves the sea's bits: they are of another depth, no reader takes them (motion.hlsli MotionDepthMatches).
     for (const auto readers : {Run::Readers::END, Run::Readers::MIDDLE}) {
+      if (!control_header.empty() && failures != failures_before) break;
       const Seen men = run({.name = "soldiers alone", .soldiers = passes_by_vertex, .readers = readers, .step = STEP});
       const Seen water = run({.name = "the sea alone", .soldiers = passes_by_vertex, .readers = readers, .step = STEP, .battle_sea = true, .sea_alone = true});
       const Seen both = run({.name = "both", .soldiers = passes_by_vertex, .readers = readers, .step = STEP, .battle_sea = true});
       std::array<size_t, 2> pixels = {};
       size_t apart = 0;
+      size_t behind = 0;
       size_t marks = 0;
       size_t not_known = 0;
       for (size_t at = 0; at < size_t{WIDTH} * HEIGHT; ++at) {
         std::array<uint32_t, 3> depths = {};
         for (const auto& [of, depth] : {std::pair{&men, &depths[0]}, std::pair{&water, &depths[1]}, std::pair{&both, &depths[2]}}) std::memcpy(depth, &of->pictures[3][at * 4], 4);
         const bool of_the_sea = (depths[1] & 0xFFFFFF) < (depths[0] & 0xFFFFFF);
-        const Seen& alone = (of_the_sea ? water : men);
+        float word = 0.f;
+        std::memcpy(&word, &both.pictures[5][at * 4], 4);
+        float thing_word = 0.f;
+        std::memcpy(&thing_word, &men.pictures[5][at * 4], 4);
+        const bool left = !of_the_sea && thing_word == 0.f && word != 0.f
+                          && std::fabs(std::fabs(double{word}) - (static_cast<double>(depths[2] & 0xFFFFFF) / 16777215.0)) > 3.999358e-6;
+        behind += (left ? 1u : 0u);
+        const Seen& alone = (of_the_sea || left ? water : men);
         apart += (depths[2] != depths[of_the_sea ? 1 : 0] || std::memcmp(&both.pictures[4][at * 8], &alone.pictures[4][at * 8], 8) != 0
                           || std::memcmp(&both.pictures[5][at * 4], &alone.pictures[5][at * 4], 4) != 0
                       ? 1u
                       : 0u);
-        float word = 0.f;
-        std::memcpy(&word, &both.pictures[5][at * 4], 4);
-        if (word == 0.f) continue;
-        ++pixels[of_the_sea ? 1 : 0];
         marks += (std::fabs(word) > 1.f ? 1u : 0u);
+        if (word == 0.f || left) continue;
+        ++pixels[of_the_sea ? 1 : 0];
         not_known += (of_the_sea && word < 0.f ? 1u : 0u);
       }
       Check(pixels[0] != 0 && pixels[1] != 0 && apart == 0 && marks == 0 && not_known == 0 && both.bindings_apart == 0 && both.wrong_bindings == 0 && both.kept_wrong == 0 && both.left == 0,
             std::format("T-SEA with soldiers before and behind it, {}", (readers == Run::Readers::END ? "one reader at the end" : "a reader in the middle too")),
-            std::format("{} pixels of things, {} of the sea: {} apart from each drawn alone, {} marks left, {} of the sea's not known; {} compute slots and {} bindings wrong", pixels[0], pixels[1], apart, marks,
+            std::format("{} pixels of things, {} of the sea: {} apart from each drawn alone ({} of things without a motion have the sea's behind them, at its depth), {} marks left, {} of the sea's not known; {} compute slots and {} bindings wrong", pixels[0], pixels[1], apart, behind, marks,
                         not_known, both.bindings_apart, both.wrong_bindings));
     }
   }
