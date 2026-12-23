@@ -1433,6 +1433,13 @@ class RtScene12 {
             }
           }
         }
+#if defined(RENODX_RECORDER)
+        for (Slot& slot : slots_) {
+          if (TestTemplateHint() != TemplateHint::CHECK) break;
+          slot.pool_written = Buffer(SET_POOL_BYTES, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
+          if (!slot.pool_written || FAILED(slot.pool_written->Map(0, nullptr, reinterpret_cast<void**>(&slot.pool_data)))) return false;
+        }
+#endif
         cluster_indices_ = Buffer(256, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
         set_pool_ = pool_buffer(uint64_t{SET_POOL_BYTES} + 16, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);
         // A reserved buffer may hold acceleration structures (DXR spec Raytracing.md :2338-2352; GF13: NVAPI's cluster
@@ -3472,7 +3479,8 @@ class RtScene12 {
       const SetRecord record = {.key = key, .generation = set.generation, .offset = set.offset, .units = set.units, .vertices = set.vertices,
                                 .clusters = set.clusters, .triangles = set.triangles, .template_first = set.template_first,
                                 .flags = (set.micromaps_tried ? SET_TRIED : 0u) | (micromaps != nullptr ? SET_MICROMAPS : 0u)
-                                         | (set.template_masked ? SET_TEMPLATE_MASKED : 0u)};
+                                         | (set.template_masked ? SET_TEMPLATE_MASKED : 0u),
+                                .positions = (set.positions != UINT64_MAX) ? static_cast<uint32_t>((set.positions / 4) + 1) : 0u};
       AddChunk(&chunks, recording::CHUNK_SET, "set", JoinBytes({std::as_bytes(std::span(&record, 1)), std::as_bytes(std::span(set.descs))}, micromaps));
     }
     const auto readbacks = std::make_shared<std::vector<Readback>>();  // its job's too, past `unsubmitted` (R-2222b)
@@ -4284,10 +4292,25 @@ class RtScene12 {
         *why = "state.bin is truncated (a cluster set)";
         break;
       }
+      if (record.positions != 0 && ((uint64_t{record.positions} - 1) * 4) + (uint64_t{record.vertices} * 12) > SET_POOL_BYTES) {
+        *why = "a cluster set's first pose lies past the set pool";
+        break;
+      }
       ClusterSet& set = sets_[record.key];
       set = {.offset = record.offset, .units = record.units, .vertices = record.vertices, .clusters = record.clusters, .triangles = record.triangles,
+             .positions = (record.positions != 0 && TestTemplateHint() != TemplateHint::OFF) ? (uint64_t{record.positions} - 1) * 4 : UINT64_MAX,
              .template_first = record.template_first, .template_masked = (record.flags & SET_TEMPLATE_MASKED) != 0, .generation = record.generation,
              .micromaps_tried = (record.flags & SET_TRIED) != 0};
+      if (set.positions != UINT64_MAX && TestTemplateHint() == TemplateHint::CHECK) {
+        const uint8_t* pose = buffer_part("set_pool", set.positions, uint64_t{set.vertices} * 12);
+        if (pose == nullptr) {
+          *why = "a cluster set's first pose is not in the recorded set pool";
+          break;
+        }
+        std::vector<std::array<float, 3>>& expected = set_poses_[record.key];
+        expected.resize(set.vertices);
+        std::memcpy(expected.data(), pose, expected.size() * 12);
+      }
       set.descs.resize(record.clusters);
       std::memcpy(set.descs.data(), chunk.data() + sizeof(record), uint64_t{record.clusters} * 16);
       if ((record.flags & SET_MICROMAPS) != 0 && !TestNoSetMicromaps()
@@ -4296,16 +4319,9 @@ class RtScene12 {
         *why = "a cluster set's micromaps could not be built";
       }
     }
-    // RENODX_TW_PLAY_POSES=<file> (test\tw_recut writes it): the sets' first poses, which a recording does not hold: for each its key
+    // RENODX_TW_PLAY_POSES=<file> (test\tw_recut writes it): the sets' first poses, which a recording older than v63 does not hold: for each its key
     // (8 bytes), its vertices (4), 0 (4) and their places in its block's order (12 each). They go into set_pool_ at units of their own (a
-    // set freed in the play leaves its pose there) before the templates read them. A corner not known has x NaN, y and z 0 [DXR
-    // Raytracing2.md:263: a NaN x takes the vertex out, a NaN y or z beside a good x is undefined]. RENODX_TW_TEST_TEMPLATE_HINT: 0 the
-    // poses are put there, the templates not told; nan every third corner not known; check what the templates were told to read is
-    // compared with the file's.
-    std::array<wchar_t, 8> hint_value = {};
-    GetEnvironmentVariableW(L"RENODX_TW_TEST_TEMPLATE_HINT", hint_value.data(), static_cast<DWORD>(hint_value.size()));
-    const std::wstring_view hint = hint_value.data();
-    std::unordered_map<uint64_t, std::vector<std::array<float, 3>>> play_poses;  // by the set's key
+    // set freed in the play leaves its pose there) before the templates read them; one with a corner that is not finite is not told, as in Record.
     if (std::array<wchar_t, 1024> poses_file = {};
         list != nullptr && why->empty() && GetEnvironmentVariableW(L"RENODX_TW_PLAY_POSES", poses_file.data(), static_cast<DWORD>(poses_file.size())) != 0) {
       std::ifstream file(poses_file.data(), std::ios::binary);
@@ -4318,6 +4334,7 @@ class RtScene12 {
       }
       const auto to_copy = Transition(set_pool_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
       list->ResourceBarrier(1, &to_copy);
+      size_t told_sets = 0;
       for (size_t at = 0; why->empty() && at < bytes.size();) {
         uint64_t key = 0;
         uint32_t vertices = 0;
@@ -4335,25 +4352,25 @@ class RtScene12 {
         } else if (!free_set_units_.Take(static_cast<uint32_t>(Align(pose_bytes, 16) / 16), &offset)) {
           *why = "RENODX_TW_PLAY_POSES: no room in the sets' pool";
         } else {
-          std::vector<std::array<float, 3>>& pose = play_poses[key];
-          pose.resize(vertices);
+          std::vector<std::array<float, 3>> pose(vertices);
           std::memcpy(pose.data(), bytes.data() + at, pose_bytes);
-          for (size_t corner = 0; corner < pose.size(); ++corner) {
-            if ((hint == L"nan" && corner % 3 == 0) || !std::ranges::all_of(pose[corner], [](float value) { return std::isfinite(value); })) {
-              pose[corner] = {std::numeric_limits<float>::quiet_NaN(), 0.f, 0.f};
-            }
+          const bool posed = std::ranges::all_of(pose, FiniteCorner) && TestTemplateHint() != TemplateHint::OFF;
+          for (size_t corner = 0; TestTemplateHint() == TemplateHint::NAN_CORNERS && corner < pose.size(); corner += 3) {
+            pose[corner] = {std::numeric_limits<float>::quiet_NaN(), 0.f, 0.f};
           }
           std::memcpy(mapped + at, pose.data(), pose_bytes);
           list->CopyBufferRegion(set_pool_.Get(), uint64_t{offset} * 16, upload.Get(), at, pose_bytes);
-          found->second.positions = ((hint == L"0") ? UINT64_MAX : uint64_t{offset} * 16);
+          found->second.positions = (posed ? uint64_t{offset} * 16 : UINT64_MAX);
+          told_sets += (posed ? 1u : 0u);
+          set_poses_[key] = std::move(pose);
           at += pose_bytes;
         }
       }
       const auto copied = Transition(set_pool_.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
       list->ResourceBarrier(1, &copied);
       uploads.push_back(std::move(upload));
-      slow_report_ += std::format("{}[TW ray tracing] Test: first poses for {} of the recording's {} cluster sets{}.", slow_report_.empty() ? "" : "\n",
-                                  play_poses.size(), sets_.size(), (hint == L"0") ? ", the templates not told" : "");
+      slow_report_ += std::format("{}[TW ray tracing] Test: first poses for {} of the recording's {} cluster sets.", slow_report_.empty() ? "" : "\n",
+                                  told_sets, sets_.size());
     }
 #if defined(RENODX_NVAPI_CLUSTERS)
     // The sets' templates at their recorded places, built as Record builds them (its arguments' fields; TEMPLATE_BUILDS
@@ -4366,13 +4383,6 @@ class RtScene12 {
           reinterpret_cast<NVAPI_D3D12_RAYTRACING_ACCELERATION_STRUCTURE_MULTI_INDIRECT_TRIANGLE_TEMPLATE_ARGS*>(upload_slot.compact_data + COMPACT_TEMPLATE_ARGS_OFFSET);
       auto* template_destinations = reinterpret_cast<uint64_t*>(upload_slot.compact_data + COMPACT_TEMPLATE_DESTINATIONS_OFFSET);
       uint32_t template_builds = 0;
-      // What each template was told to read (RENODX_TW_TEST_TEMPLATE_HINT=check).
-      struct ToldPose {
-        D3D12_GPU_VIRTUAL_ADDRESS places = 0;
-        uint32_t stride = 0;
-        uint32_t vertices = 0;
-        const std::array<float, 3>* file = nullptr;
-      };
       std::vector<ToldPose> told;
       const auto build_templates = [&] {
         std::memcpy(upload_slot.compact_data + COMPACT_TEMPLATE_COUNT_OFFSET, &template_builds, sizeof(template_builds));
@@ -4437,8 +4447,10 @@ class RtScene12 {
             arg.opacityMicromapArray = set.micromaps->GetGPUVirtualAddress();
             arg.opacityMicromapIndexBuffer = set.micromap_inputs->GetGPUVirtualAddress() + set.micromap_indices + (uint64_t{desc_triangle} * 4);
           }
-          if (hint == L"check" && arg.vertexBuffer != 0) {
-            told.push_back({.places = arg.vertexBuffer, .stride = arg.vertexBufferStride, .vertices = desc_vertices, .file = play_poses.at(key).data() + desc_vertex});
+          if (TestTemplateHint() == TemplateHint::CHECK && arg.vertexBuffer != 0) {
+            const auto first_corner = set_poses_.at(key).begin() + desc_vertex;
+            told.push_back({.place = arg.vertexBuffer - set_pool_->GetGPUVirtualAddress(), .stride = arg.vertexBufferStride,
+                            .expected = {first_corner, first_corner + desc_vertices}});
           }
           template_args[template_builds] = arg;
           template_destinations[template_builds] = templates_->GetGPUVirtualAddress() + (uint64_t{set.template_first + cluster} * template_bytes_);
@@ -4446,8 +4458,7 @@ class RtScene12 {
         }
       }
       if (template_builds != 0 && why->empty()) build_templates();
-      // Each told corner as the card finds it in set_pool_, bit for bit the file's: a wrong pose changes no hit, so no picture shows it.
-      if (hint == L"check" && why->empty() && list != nullptr) {
+      if (TestTemplateHint() == TemplateHint::CHECK && why->empty() && list != nullptr) {
         constexpr uint64_t POOL_BYTES = uint64_t{SET_POOL_BYTES} + 16;
         const ComPtr<ID3D12Resource> readback = Buffer(POOL_BYTES, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST);
         uint8_t* pool = nullptr;
@@ -4461,18 +4472,7 @@ class RtScene12 {
         if (!readback || !flush() || FAILED(readback->Map(0, nullptr, reinterpret_cast<void**>(&pool)))) {
           *why = "RENODX_TW_TEST_TEMPLATE_HINT=check: the sets' pool could not be read back";
         } else {
-          uint64_t corners = 0;
-          uint64_t wrong = 0;
-          for (const ToldPose& pose : told) {
-            for (uint32_t corner = 0; corner < pose.vertices; ++corner) {
-              const uint64_t at = pose.places - set_pool_->GetGPUVirtualAddress() + (uint64_t{corner} * pose.stride);
-              wrong += (at + 12 > POOL_BYTES || std::memcmp(pool + at, pose.file + corner, 12) != 0) ? 1u : 0u;
-              ++corners;
-            }
-          }
-          const std::string checked = std::format("the templates' first poses: {} templates, {} corners, {} wrong", told.size(), corners, wrong);
-          slow_report_ += std::format("{}[TW ray tracing] Test: {}.", slow_report_.empty() ? "" : "\n", checked);
-          if (corners == 0 || wrong != 0) {
+          if (std::string checked; !CheckToldPoses(pool, told, &checked)) {
             *why = std::format("RENODX_TW_TEST_TEMPLATE_HINT=check FAIL: {}", checked);
           }
         }
@@ -6612,6 +6612,12 @@ class RtScene12 {
 #if defined(RENODX_NVAPI_CLUSTERS)
     if (!timed_out_) {
       ReadClusterSizes(&slot);
+    }
+#endif
+#if defined(RENODX_RECORDER)
+    if (const std::vector<ToldPose> told = std::exchange(slot.told_poses, {}); !told.empty() && !timed_out_) {
+      std::string line;
+      CheckToldPoses(slot.pool_data, told, &line);
     }
 #endif
     if (!slot.capture_keys.empty() && !timed_out_) {
@@ -10918,6 +10924,14 @@ class RtScene12 {
     bool written = false;
   };
 
+#if defined(RENODX_RECORDER)
+  // The corners a template build was told to read (their first byte in set_pool_) and what must be there.
+  struct ToldPose {
+    uint64_t place = 0;
+    uint32_t stride = 0;
+    std::vector<std::array<float, 3>> expected;
+  };
+#endif
   struct Slot {
     ComPtr<ID3D12CommandAllocator> allocator;
     ComPtr<ID3D12GraphicsCommandList4> list;
@@ -10953,6 +10967,11 @@ class RtScene12 {
     ComPtr<ID3D12Resource> sizes_written;  // RENODX_TW_TEST_CLUSTER_SIZES: cluster_sizes_' words, then sway_counts_' two
     uint32_t* sizes_data = nullptr;
     ClusterSizeCounts size_counts;
+#if defined(RENODX_RECORDER)
+    ComPtr<ID3D12Resource> pool_written;  // TemplateHint::CHECK: set_pool_ after its request's template builds, and what those were told
+    uint8_t* pool_data = nullptr;
+    std::vector<ToldPose> told_poses;
+#endif
     uint32_t* left_out_data = nullptr;
     // own_fence_'s value of the trace whose placed instances' counter left_out_readback holds, not read yet (0: none),
     // and the placed instances that trace drew (place_end's slack while the counter is unread).
@@ -11488,6 +11507,44 @@ class RtScene12 {
     uint64_t micromap_indices = 0;
     bool micromaps_tried = false;
   };
+  // A corner a first pose may hold: a pose with one that is not finite is not told to the templates. DXR allows an x that is not a
+  // number there (Raytracing2.md:263); on this driver one such corner took 29 of a cluster's 30 triangles away.
+  // [OURS OP-244]
+  static bool FiniteCorner(const std::array<float, 3>& corner) {
+    return std::ranges::all_of(corner, [](float part) { return std::isfinite(part); });
+  }
+#if defined(RENODX_RECORDER)
+  // RENODX_TW_TEST_TEMPLATE_HINT (GPU harness and plays): 0 no template is told its set's first pose; check what the templates were told
+  // to read is compared, bit for bit, with what was sent (or recorded); nan every third corner of RENODX_TW_PLAY_POSES' not a number.
+  enum class TemplateHint { ON, OFF, CHECK, NAN_CORNERS };
+  static TemplateHint TestTemplateHint() {
+    static const TemplateHint hint = [] {
+      std::array<wchar_t, 8> text = {};
+      GetEnvironmentVariableW(L"RENODX_TW_TEST_TEMPLATE_HINT", text.data(), static_cast<DWORD>(text.size()));
+      const std::wstring_view value = text.data();
+      if (value == L"0") return TemplateHint::OFF;
+      if (value == L"check") return TemplateHint::CHECK;
+      return (value == L"nan") ? TemplateHint::NAN_CORNERS : TemplateHint::ON;
+    }();
+    return hint;
+  }
+  // set_pool_'s bytes, as the card has them, against the told poses: a wrong pose changes no hit, so no picture shows it. Returns whether
+  // all are right; one log line either way.
+  bool CheckToldPoses(const uint8_t* pool, std::span<const ToldPose> told, std::string* line) {
+    uint64_t corners = 0;
+    uint64_t wrong = 0;
+    for (const ToldPose& pose : told) {
+      for (size_t corner = 0; corner < pose.expected.size(); ++corner) {
+        const uint64_t at = pose.place + (corner * pose.stride);
+        wrong += (at + 12 > SET_POOL_BYTES || std::memcmp(pool + at, pose.expected[corner].data(), 12) != 0) ? 1u : 0u;
+        ++corners;
+      }
+    }
+    *line = std::format("the templates' first poses: {} templates, {} corners, {} wrong", told.size(), corners, wrong);
+    slow_report_ += std::format("{}[TW ray tracing] Test: {}.", slow_report_.empty() ? "" : "\n", *line);
+    return corners != 0 && wrong == 0;
+  }
+#endif
   // A replaced or dropped set's units, templates and micromaps, given back once the GPU is past the requests that read
   // them.
   struct PendingSetFree {
@@ -14345,6 +14402,12 @@ class RtScene12 {
       for (uint32_t draw = 0; draw < compact_count; ++draw) used.insert(shared.rt_compact[draw].set);
       return used;
     };
+    // What the sets' bytes are: the version that sent them, also where a play reads the request as a later one's (RENODX_TW_PLAY_LIFT).
+#if defined(RENODX_RECORDER)
+    const uint32_t sent_version = (player_ ? playback_.version : version);
+#else
+    const uint32_t sent_version = version;
+#endif
     uint64_t set_upload = COMPACT_SETS_OFFSET;
     bool sets_dropped = false;
     // A set out of sets_: its units, templates and micromaps freed once the GPU is past this request.
@@ -14356,8 +14419,9 @@ class RtScene12 {
     for (uint32_t index = 0; index < new_set_count; ++index) {
       const dlaa_bridge::RtClusterSet& sent = shared.rt_new_sets[index];
       const uint64_t bytes = (uint64_t{sent.clusters} * 16) + (uint64_t{sent.triangles} * 3);
-      if (sent.clusters == 0 || sent.vertices == 0 || uint64_t{sent.offset} + bytes > cluster_data.size()
-          || set_upload + bytes > COMPACT_TEMPLATE_ARGS_OFFSET) {
+      const uint64_t sent_bytes = dlaa_bridge::ClusterSetBytes(sent, sent_version);  // with its first pose behind them
+      if (sent.clusters == 0 || sent.vertices == 0 || uint64_t{sent.offset} + sent_bytes > cluster_data.size()
+          || set_upload + sent_bytes > COMPACT_TEMPLATE_ARGS_OFFSET) {
         continue;
       }
       // Each cluster within its block and set, each triangle's vertices within its cluster (a bad index would read past
@@ -14378,7 +14442,15 @@ class RtScene12 {
         block += vertices;
       }
       if (!valid || block != sent.vertices) continue;
-      const uint32_t units = static_cast<uint32_t>((bytes + 15) / 16);
+      // Its first pose, kept for the template builds (one after a bake too).
+      std::vector<std::array<float, 3>> pose((sent_bytes != bytes) ? sent.vertices : 0u);
+      std::memcpy(pose.data(), data + sent_bytes - (pose.size() * 12), pose.size() * 12);
+      bool posed = !pose.empty() && std::ranges::all_of(pose, FiniteCorner);
+#if defined(RENODX_RECORDER)
+      posed = posed && TestTemplateHint() != TemplateHint::OFF;
+#endif
+      const uint64_t kept_bytes = (posed ? sent_bytes : bytes);
+      const uint32_t units = static_cast<uint32_t>((kept_bytes + 15) / 16);
       const uint64_t bytes_hash = HashBytes(std::as_bytes(std::span(data, bytes)));
       uint32_t offset = 0;
       const bool placed = free_set_units_.Take(units, &offset);
@@ -14405,10 +14477,16 @@ class RtScene12 {
       }
       if (!placed) continue;
       sets_[sent.key] = {.offset = offset, .units = units, .vertices = sent.vertices, .clusters = sent.clusters, .triangles = sent.triangles,
-                         .descs = std::move(descs), .bytes_hash = bytes_hash, .generation = ++set_generation_};
-      std::memcpy(slot->compact_data + set_upload, data, bytes);
-      set_copies.push_back({set_upload, uint64_t{offset} * 16, bytes});
-      set_upload = Align(set_upload + bytes, 16);
+                         .descs = std::move(descs), .positions = posed ? (uint64_t{offset} * 16) + sent_bytes - (pose.size() * 12) : UINT64_MAX,
+                         .bytes_hash = bytes_hash, .generation = ++set_generation_};
+      std::memcpy(slot->compact_data + set_upload, data, kept_bytes);
+      set_copies.push_back({set_upload, uint64_t{offset} * 16, kept_bytes});
+      set_upload = Align(set_upload + kept_bytes, 16);
+#if defined(RENODX_RECORDER)
+      if (TestTemplateHint() == TemplateHint::CHECK) {
+        set_poses_[sent.key] = std::move(pose);
+      }
+#endif
     }
     if (!set_copies.empty()) {
       const auto to_copy = Transition(set_pool_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -14757,6 +14835,13 @@ class RtScene12 {
                 arg.opacityMicromapArray = set.micromaps->GetGPUVirtualAddress();
                 arg.opacityMicromapIndexBuffer = set.micromap_inputs->GetGPUVirtualAddress() + set.micromap_indices + (uint64_t{desc_triangle} * 4);
               }
+#if defined(RENODX_RECORDER)
+              if (TestTemplateHint() == TemplateHint::CHECK && arg.vertexBuffer != 0) {
+                const auto first_corner = set_poses_.at(draw.set).begin() + desc_vertex;
+                slot->told_poses.push_back({.place = arg.vertexBuffer - set_pool_->GetGPUVirtualAddress(), .stride = arg.vertexBufferStride,
+                                            .expected = {first_corner, first_corner + desc_vertices}});
+              }
+#endif
               template_args[template_builds] = arg;
               template_destinations[template_builds] = templates_->GetGPUVirtualAddress() + (uint64_t{first_template + cluster} * template_bytes_);
               ++template_builds;
@@ -14942,6 +15027,15 @@ class RtScene12 {
         }
       }
     }
+#if defined(RENODX_RECORDER)
+    if (!slot->told_poses.empty()) {
+      const auto to_read = Transition(set_pool_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+      list->ResourceBarrier(1, &to_read);
+      list->CopyBufferRegion(slot->pool_written.Get(), 0, set_pool_.Get(), 0, uint64_t{TakenEnd(free_set_units_, SET_POOL_BYTES / 16)} * 16);  // what is mapped
+      const auto read = Transition(set_pool_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      list->ResourceBarrier(1, &read);
+    }
+#endif
 #endif
     vertex_end = std::min(vertex_end, TRANSFER_VERTICES);
 #if defined(RENODX_RECORDER)
@@ -19533,7 +19627,7 @@ class RtScene12 {
     uint32_t triangles = 0;
     uint32_t template_first = UINT32_MAX;  // its templates' first place (UINT32_MAX: none)
     uint32_t flags = 0;
-    uint32_t padding = 0;
+    uint32_t positions = 0;  // its first pose's place in set_pool_ in 4-byte words + 1 (0: none, as in older recordings)
   };
   static constexpr uint32_t SET_TRIED = 1;
   static constexpr uint32_t SET_MICROMAPS = 2;
@@ -21740,6 +21834,9 @@ class RtScene12 {
   std::unordered_map<uint64_t, ClusterSet> sets_;
   // The swaying meshes that stood still last request for want of room, and how many requests in a row they had it since (Record).
   std::unordered_map<uint64_t, uint32_t> still_sets_;
+#if defined(RENODX_RECORDER)
+  std::unordered_map<uint64_t, std::vector<std::array<float, 3>>> set_poses_;  // TemplateHint::CHECK: sets_' first poses as sent, by key
+#endif
   Ranges free_set_units_;
   std::vector<PendingSetFree> pending_set_frees_;
   uint32_t set_drops_ = 0;

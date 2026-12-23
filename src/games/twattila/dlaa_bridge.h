@@ -28,7 +28,9 @@ namespace twattila::dlaa_bridge {
 // (rt_light_total).
 // VERSION: <N> at the merge (R-2411): with NVIDIA's ReSTIR PT in the helper (RT_UNIFIED_PATHS) the number goes up by one, no new
 // bytes (SharedBytes(<N>) = SharedBytes(<N> - 1)); a helper before it is refused, it would run the older unified GI.
-constexpr uint32_t VERSION = 46;
+// v63 (no bytes in the block, R-2514): a new cluster set's data ends with its first pose (RT_SET_POSES_VERSION). An older helper
+// would read a set's end short. 47 to 62: other branches' numbers.
+constexpr uint32_t VERSION = 63;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -248,7 +250,11 @@ struct RtCompactDraw {
 };
 // A new cluster set's data at `offset` in the second mapping: its clusters (four uint32 each: its first vertex in the
 // block, its vertices, its first triangle in the set, its triangles), then its triangles (three bytes each: vertices of
-// their cluster).
+// their cluster). From RT_SET_POSES_VERSION on, at the next multiple of 4 behind them, its first pose: three floats a vertex
+// of the block, where the first captured instance had it, a hint for its cluster templates. A pose with one part that is not finite
+// (a vertex not captured is NaN) is no pose: the helper builds the templates without it.
+constexpr uint32_t RT_SET_POSES_VERSION = 63;
+static_assert(VERSION >= RT_SET_POSES_VERSION);
 struct RtClusterSet {
   uint64_t key = 0;
   uint32_t vertices = 0;  // a block's
@@ -256,6 +262,11 @@ struct RtClusterSet {
   uint32_t triangles = 0;
   uint32_t offset = 0;
 };
+// The bytes of a new set's data as an addon of `version` sends it.
+constexpr uint64_t ClusterSetBytes(const RtClusterSet& set, uint32_t version) {
+  const uint64_t bytes = (uint64_t{set.clusters} * 16) + (uint64_t{set.triangles} * 3);
+  return (version >= RT_SET_POSES_VERSION) ? ((bytes + 3) / 4 * 4) + (uint64_t{set.vertices} * 12) : bytes;
+}
 // Thin (v11): cloth and sails; with RT_LEAF_LIGHT a share of the sun passes them as it passes leaves.
 constexpr uint32_t RT_THIN = 16;
 // Smoke (with RT_DYNAMIC | RT_FOLIAGE): particles as quads facing the sun, one radius toward it, each corner's UV (+-1)

@@ -34,7 +34,8 @@
 //    set of those; h. a dynamic index buffer: no draw for corners; i. nothing left out: 200 frames as before (a digest);
 //    j. sprite soldiers aren't the units' share; k. asked, in and missing exactly as planted, each share, list and buffer full in
 //    turn; l. placed plants' swaying copies the same; m. the frames to a mesh's first small draw, the report, the profile's columns;
-//    n. counting off and on again: no old frame in the profile's first row; o. the report's mean over the counted frames alone.
+//    n. counting off and on again: no old frame in the profile's first row; o. the report's mean over the counted frames alone;
+//    q. a set's first pose (R-2514): its first instance's places, by the set's own vertices.
 //    CONTROLS (run.ps1): a wrong rt_core.hpp for each.
 // 12. Capture's own copy of a moved UV's registers (R-2774): two draws, two buffers bound at an offset, each entry its own places.
 //    CONTROLS (run.ps1): the register's index, the entry's stride, the second buffer left out, the entry added before its copies.
@@ -466,7 +467,9 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
   const auto sorted_set = [&](const Mesh& mesh) {
     std::vector<uint32_t> indices = mesh.indices;
     bridge_api::SortTriangles(indices, corners_of(indices));
-    return bridge_api::MakeClusterSet(indices);
+    std::vector<std::array<float, 3>> places;
+    for (const auto& [x, y, z, w] : points) places.push_back({x, y, z});
+    return bridge_api::MakeClusterSet(indices, places);
   };
 
   const auto vertices = buffer(points.data(), points.size() * 16, D3D11_BIND_VERTEX_BUFFER, D3D11_USAGE_DEFAULT);
@@ -605,9 +608,29 @@ static std::string SmallForms(ID3D11Device* device, ID3D11DeviceContext* immedia
     }
     bool full_captures = true;
     for (size_t index = 0; index < soldiers.size(); ++index) {
-      full_captures = full_captures && is_set(soldiers[index], sets[index]) && sets[index].data != bridge_api::MakeClusterSet(soldiers[index].indices).data;
+      const auto unsorted = bridge_api::MakeClusterSet(soldiers[index].indices);
+      const size_t triangles_end = (size_t{unsorted.clusters} * 16) + (size_t{unsorted.triangles} * 3);
+      full_captures = full_captures && is_set(soldiers[index], sets[index])
+                      && !std::ranges::equal(std::span(sets[index].data).first(triangles_end), std::span(unsorted.data).first(triangles_end));
       if (const auto* entry = held(soldiers[index]); entry != nullptr) captured_sets[index] = entry->data;
     }
+    // q. Behind each set's triangles its first pose (v63): the first instance's corner of the mesh vertex each place streams, bit for bit.
+    size_t places = 0;
+    size_t wrong_places = 0;
+    bool whole = true;
+    for (size_t index = 0; index < soldiers.size(); ++index) {
+      const bridge_api::RtClusterSet sent = {.vertices = static_cast<uint32_t>(sets[index].remap.size()), .clusters = sets[index].clusters,
+                                             .triangles = sets[index].triangles};
+      const size_t pose_bytes = sets[index].remap.size() * 12;
+      const bool sized = captured_sets[index].size() == bridge_api::ClusterSetBytes(sent, bridge_api::VERSION) && captured_sets[index].size() > pose_bytes;
+      whole = whole && sized;
+      for (size_t place = 0; sized && place < sets[index].remap.size(); ++place) {
+        const uint8_t* pose = captured_sets[index].data() + (captured_sets[index].size() - pose_bytes) + (place * 12);
+        wrong_places += (std::memcmp(pose, points[sets[index].remap[place]].data(), 12) != 0) ? 1u : 0u;
+        ++places;
+      }
+    }
+    expect('q', whole && places != 0 && wrong_places == 0, std::format("the sets' first poses: {} places, {} wrong, their sizes {}", places, wrong_places, whole));
     fresh();
     int frames = 0;
     size_t captured = 0;
