@@ -446,8 +446,10 @@ HRESULT STDMETHODCALLTYPE DrawNativeIndexed(
 }
 
 // The upscaler's texture bias over the game's own (bridge.hpp SamplerBias), which it sets by material between the draws.
+// Not inside a present: ReShade's own draws there (overlay, effects) set every sampler state too, and a state block puts
+// the game's back without a call through here, so the record would keep ReShade's 0 for the game's bias.
 HRESULT STDMETHODCALLTYPE SetNativeSamplerState(IDirect3DDevice9* native, DWORD sampler, D3DSAMPLERSTATETYPE type, DWORD value) {
-  if (type == D3DSAMP_MIPMAPLODBIAS && native == hooked_device) {
+  if (type == D3DSAMP_MIPMAPLODBIAS && native == hooked_device && presenting_host == nullptr) {
     value = ruse::bridge::SamplerBias(sampler, value);
   }
   return original_set_sampler_state(native, sampler, type, value);
