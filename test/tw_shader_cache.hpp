@@ -254,7 +254,10 @@ class Compiler final : public Microsoft::WRL::RuntimeClass<Microsoft::WRL::Runti
 
 // `dxc_folder`: where `create`'s dxcompiler.dll and its dxil.dll lie.
 inline HRESULT CreateCompiler(DxcCreateInstanceProc create, const std::filesystem::path& dxc_folder, IDxcCompiler3** compiler) {
-  *compiler = Microsoft::WRL::Make<shader_cache::Compiler>(create, shader_cache::Sha256(shader_cache::ReadBytes(dxc_folder / "dxcompiler.dll") + shader_cache::ReadBytes(dxc_folder / "dxil.dll"))).Detach();
+  const auto digest_of = [](const std::filesystem::path& folder) { return shader_cache::Sha256(shader_cache::ReadBytes(folder / "dxcompiler.dll") + shader_cache::ReadBytes(folder / "dxil.dll")); };
+  static const std::filesystem::path first_folder = dxc_folder;  // a program's only one, for every compiler it asks for
+  static const shader_cache::Digest first_digest = digest_of(first_folder);
+  *compiler = Microsoft::WRL::Make<shader_cache::Compiler>(create, (dxc_folder == first_folder) ? first_digest : digest_of(dxc_folder)).Detach();
   return (*compiler != nullptr) ? S_OK : E_OUTOFMEMORY;
 }
 
