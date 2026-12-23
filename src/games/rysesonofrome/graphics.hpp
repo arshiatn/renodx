@@ -1971,6 +1971,7 @@ constexpr Pass POST_AT_FULL_SIZE = {};
 
 twattila::display_twins::Twins twins;  // under runtime_mutex
 std::atomic_bool watching = false;     // the place is to come this frame, or the twins are in use
+bool last_pass = false;                // the swapped pass is the last that reads a twin; under runtime_mutex
 std::atomic<uint64_t> result_frame = UINT64_MAX;  // the last frame with a result before the tone mapper
 std::unique_ptr<FrameInputs> prepared;            // this frame's, until the place; under runtime_mutex
 uint64_t tried_frame = UINT64_MAX;                // the frame whose place was reached; under runtime_mutex
@@ -1988,6 +1989,12 @@ ID3D11Resource* GameTexture(ID3D11View* view) {
 
 // Whether the twins carry this frame (its game targets hold nothing from the place on).
 bool Open() { return result_frame.load(std::memory_order_relaxed) == present_frame.load(std::memory_order_relaxed); }
+
+// Behind the post pass, the last that reads a twin: the interface's draws aren't followed. Hold runtime_mutex.
+void Close() {
+  twins.End();
+  watching.store(false);
+}
 
 }  // namespace display
 
@@ -2802,7 +2809,7 @@ void UpscaleScene(ID3D11DeviceContext1* context, const FrameInputs& inputs, ID3D
   FinishFrame(inputs);
 }
 
-// A command from the place on: true when its inputs and targets are swapped (display::twins' Restore after it).
+// A command from the place on: true when its inputs and targets are swapped (RestoreScene after it).
 bool FollowScene(ID3D11DeviceContext1* context, twattila::display_twins::Command* command) {
   using namespace display;
   const std::lock_guard runtime_lock(runtime_mutex);
@@ -2825,8 +2832,20 @@ bool FollowScene(ID3D11DeviceContext1* context, twattila::display_twins::Command
   }
   const auto known = std::ranges::find(PASSES, command->shader, &Pass::shader);
   command->pass = (known != PASSES.end()) ? &*known : nullptr;
-  if (!twins.Scaled() && std::ranges::find(POST_SHADERS, command->shader) != POST_SHADERS.end()) command->pass = &POST_AT_FULL_SIZE;
-  return twins.Swap(context, *command);
+  const bool post = std::ranges::find(POST_SHADERS, command->shader) != POST_SHADERS.end();
+  if (!twins.Scaled() && post) command->pass = &POST_AT_FULL_SIZE;
+  const bool swapped = twins.Swap(context, *command);
+  if (post && !twins.Scaled()) {
+    last_pass = swapped;
+    if (!swapped) Close();
+  }
+  return swapped;
+}
+
+void RestoreScene(ID3D11DeviceContext1* context) {
+  const std::lock_guard runtime_lock(runtime_mutex);
+  display::twins.Restore(context);
+  if (std::exchange(display::last_pass, false)) display::Close();
 }
 
 template <typename Context>
@@ -2842,13 +2861,10 @@ bool FollowCommand(Context& command) {
 
 template <typename Context>
 void RestoreFollowed(Context& drawn, const void*) {
-  const auto context = ImmediateContext(drawn.cmd_list);
-  if (!context) return;
-  const std::lock_guard runtime_lock(runtime_mutex);
-  display::twins.Restore(context.Get());
+  if (const auto context = ImmediateContext(drawn.cmd_list)) RestoreScene(context.Get());
 }
 
-// Every command from the velocity pack to the end of the frame, before the callbacks of its own shader: the first that reads the
+// Every command from the velocity pack to the post pass, before the callbacks of its own shader: the first that reads the
 // finished scene is the place, those after it follow the upscaler's result.
 constexpr auto OnSceneCommand = []<typename Context>(Context& command) -> command_action::CallbackResult<Context> {
   using Arguments = typename Context::ArgumentType;
@@ -3433,6 +3449,7 @@ constexpr auto OnPostDraw = []<typename Context>(Context& command) -> command_ac
                      std::format("post_output_{:08X}{}", command.matched_shader_hash, next), 1.f, 0.f, 1.f);
     }
     post_drawn_frame.store(frame);
+    if (before) display::Close();
     return {.bypass = before};
   }
 };

@@ -319,6 +319,7 @@ class Twins {
     open_ = false;
     ++frame_;
     std::erase_if(entries_, [&](const auto& item) { return item.second.used + internal::KEPT_FRAMES < frame_; });
+    std::erase_if(guides_, [&](const auto& item) { return item.second.frame + internal::KEPT_FRAMES < frame_; });
     for (auto& [resource, entry] : entries_) {
       entry.holds.reset();
       entry.guide = false;
@@ -559,8 +560,8 @@ class Twins {
       inputs[guide.input].game->GetDesc(&view_desc);
       auto& twin = guides_[guide.key];
       if (!EnsurePicture(&twin.picture, desc, view_desc.Format)) return Fail();
-      if (twin.frame != frame_ && !learning_) {
-        Draw(context, inputs[guide.input].game.Get(), render_, twin.picture.get(), view_desc.Format);
+      if (twin.frame != frame_) {
+        if (!learning_) Draw(context, inputs[guide.input].game.Get(), render_, twin.picture.get(), view_desc.Format);
         twin.frame = frame_;
       }
       inputs[guide.input].twin = Input(twin.picture.get(), view_desc.Format);
@@ -575,6 +576,11 @@ class Twins {
       D3D11_DEPTH_STENCIL_DESC desc = {.DepthEnable = TRUE};
       if (depth_state != nullptr) depth_state->GetDesc(&desc);
       if (desc.DepthEnable != 0 || desc.StencilEnable != 0) depth_twin = StretchDepth(context, saved.depth.Get());
+      // The twin holds no stencil, and not every depth can be read.
+      if ((desc.StencilEnable != 0 || (desc.DepthEnable != 0 && depth_twin == nullptr)) && logged_depth_.insert(command.shader).second) {
+        renodx::utils::log::w("[Display twins] A pass draws without its ", (desc.StencilEnable != 0 ? "stencil" : "depth"), " test: shader ",
+                              renodx::utils::log::AsHex(command.shader));
+      }
     }
     // Its constants (rule 6).
     if (!target_swapped) {
@@ -1151,6 +1157,7 @@ class Twins {
   ComPtr<ID3D11DepthStencilView> depth_view_;
   Size depth_size_;
   std::unordered_set<uint32_t> logged_;
+  std::unordered_set<uint32_t> logged_depth_;
   Saved saved_;
   uint64_t frame_ = 0;
   bool logged_part_copy_ = false;

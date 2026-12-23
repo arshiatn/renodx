@@ -11,7 +11,8 @@
 // S2 The frame at 67 % and 50 % is the frame of the game's own passes at 100 % on that picture with the same nearest depth and
 //    motion: every value within 1 / 1023. With the depth of field, a lens flare, sun shafts; motion blur on and off; SDR and HDR.
 // S3 The same at 100 %, without a texture of ours for the game's targets.
-// S4 One evaluation a frame, before the first pass that reads the scene, never at the game's copy of it.
+// S4 One evaluation a frame, before the first pass that reads the scene, never at the game's copy of it. Nothing is followed behind
+//    the post pass.
 // S5 A frame without the helper's answer is the game's own; the state after every hooked draw is as the game bound it.
 // S6 The colour DLSS gets is the scene's, linear; the bridge says "not a root".
 // S7 The exposure is the tone mapper's factor within 0.1 %, 1 before the first, handed over with every evaluation of K; none for L.
@@ -301,6 +302,7 @@ struct Frame {
 static uint32_t evaluations_at_copy = 0;
 static uint32_t first_reader = 0;  // the pass at which the frame's evaluation came
 static uint32_t state_changes = 0;
+static uint32_t followed_to_the_end = 0;  // the frames with a result whose commands are still followed at their end
 static bool stray_swapped = false;
 static ID3D11ShaderResourceView* late_read = nullptr;  // what the draw behind the copy without a twin read
 static std::vector<std::byte> kept_copy;               // the scene copy as the rays keep it
@@ -435,7 +437,7 @@ static void Run(const Chain& chain, const Draw& draw, bool hooks) {
   if (!result.bypass) context->Draw(command.arguments.vertex_count, 0);
   if (after.post_callback != nullptr) after.post_callback(command, nullptr);
   if (result.post_callback != nullptr) result.post_callback(command, nullptr);
-  if (swapped) display::twins.Restore(context.Get());
+  if (swapped) graphics::RestoreScene(context.Get());
   if (!(ReadBound() == before)) {
     if (state_changes++ < 5) std::printf("  the state changed at 0x%08X\n", draw.shader);
   }
@@ -606,6 +608,18 @@ static ID3D11Texture2D* Play(const Chain& chain, const Frame& frame) {
         hooks);
     picture = &chain.taa;
   }
+  if (hooks) {
+    // Where a picture is not the reference's, the first pass that differs.
+    stage_twins.clear();
+    for (const auto& [name, made] : Stages(chain)) {
+      ComPtr<ID3D11Resource> resource;
+      const auto view = display::twins.IsOpen() ? display::twins.Follow(made->srv.Get()) : nullptr;
+      if (view != nullptr) view->GetResource(resource.GetAddressOf());
+      ComPtr<ID3D11Texture2D> texture;
+      if (resource != nullptr) REQUIRE(SUCCEEDED(resource.As(&texture)));
+      stage_twins.push_back(texture);
+    }
+  }
   std::vector<float> post(24, 0.f);
   post[0] = 1.2f;
   post[5] = .25f;
@@ -627,16 +641,7 @@ static ID3D11Texture2D* Play(const Chain& chain, const Frame& frame) {
       hooks);
   if (scaled) Run(chain, {.shader = graphics::UPSCALE_SHADER, .inputs = {{0, chain.post.srv.Get()}}, .targets = {chain.back_buffer.rtv.Get()}}, hooks);
   if (hooks) {
-    // Where a picture is not the reference's, the first pass that differs.
-    stage_twins.clear();
-    for (const auto& [name, made] : Stages(chain)) {
-      ComPtr<ID3D11Resource> resource;
-      const auto view = display::twins.IsOpen() ? display::twins.Follow(made->srv.Get()) : nullptr;
-      if (view != nullptr) view->GetResource(resource.GetAddressOf());
-      ComPtr<ID3D11Texture2D> texture;
-      if (resource != nullptr) REQUIRE(SUCCEEDED(resource.As(&texture)));
-      stage_twins.push_back(texture);
-    }
+    if (display::twins.IsOpen() && !display::twins.Learning()) ++followed_to_the_end;
     graphics::EndScene();
   }
   context->ClearState();
@@ -966,6 +971,8 @@ int main(int argc, char** argv) {
                 counts[5], first_reader, evaluations_at_copy);
     CHECK("S4", (counts == std::array<uint32_t, 6>{0, 0, 1, 1, 1, 1}));
     CHECK("S4", evaluations_at_copy == 0);
+    std::printf("S4 %s: %u frames with a result followed to their end (want 0)\n", cell.name, followed_to_the_end);
+    CHECK("S4", std::exchange(followed_to_the_end, 0u) == 0);
     std::printf("S5 %s: %u draws left another state\n", cell.name, state_changes);
     CHECK("S5", state_changes == 0);
     std::printf("S8 %s: the history starts again %u %u %u %u (want 1 0 0 0)\n", cell.name, resets[2], resets[3], resets[4], resets[5]);
