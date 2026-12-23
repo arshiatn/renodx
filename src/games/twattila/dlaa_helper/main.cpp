@@ -117,7 +117,9 @@ static bool WriteDump(EXCEPTION_POINTERS* fault) {
   const HANDLE file = CreateFileW(dump_path.data(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (file == INVALID_HANDLE_VALUE) return false;
   MINIDUMP_EXCEPTION_INFORMATION where = {.ThreadId = GetCurrentThreadId(), .ExceptionPointers = fault, .ClientPointers = FALSE};
-  const bool dumped = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file, MiniDumpWithThreadInfo,
+  // The unloaded modules too: a call into one that is gone then names it.
+  const bool dumped = MiniDumpWriteDump(GetCurrentProcess(), GetCurrentProcessId(), file,
+                                        static_cast<MINIDUMP_TYPE>(MiniDumpWithThreadInfo | MiniDumpWithUnloadedModules),
                                         (fault != nullptr) ? &where : nullptr, nullptr, nullptr)
                       != FALSE;
   CloseHandle(file);
