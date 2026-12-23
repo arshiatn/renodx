@@ -118,7 +118,7 @@ $mutantList = @(
   @{ Name = 'M21'; Kills = 'B18'; Old = '  const auto inverse = Inverse(std::span<const double, 16>(jittered));'; New = '  const auto inverse = Inverse(std::span<const double, 16>(rows));' },
   @{ Name = 'M22'; Kills = 'B18'; Old = "= frame_history::Stored(frame_history::RowsFromEye(previous.view_projection, camera.position)),`n  };"; New = "= frame_history::Stored(frame_history::RowsFromEye(previous.view_projection, previous.position)),`n  };" },
   # The dump without the upscaler's motion.
-  @{ Name = 'M48'; Kills = 'B21'; Old = '      pass_dump::Resource(native, "aa.motion", dlaa_bridge::bridge.motion.texture.Get());'; New = '      ;' },
+  @{ Name = 'M54'; Kills = 'B21'; Old = '      pass_dump::Resource(native, "aa.motion", dlaa_bridge::bridge.motion.texture.Get());'; New = '      ;' },
   @{ Name = 'M20'; Kills = 'R1'; Old = "  reflex::internal::OnFrameCall(device);`n  if (!camera_watched.load(std::memory_order_relaxed) || access"; New = '  if (!camera_watched.load(std::memory_order_relaxed) || access' },
   # The picture before particles: always asked of the helper; the clouds and the sun left out, or drawn twice; copied where it is
   # read; once for all frames; any frame's and any scene's; the display's rectangle; the game's target not put back; draws into
