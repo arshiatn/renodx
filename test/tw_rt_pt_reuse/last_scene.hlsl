@@ -5,12 +5,13 @@
 
 // The temporal pass with what it works out kept beside its store (last_scene.hpp T-1, T-2, T-2c): the light of last frame's path as it
 // was stored and traced anew, and with -D LAB_KEPT_WAY_TRACED that path's way back in last frame's scene beside its stored target. Rows,
-// three a pixel:
+// four a pixel:
 //   [0] age, surfaces the light meets past the point (-1: the light is the point, or no triangle), light (0 a lamp, 1 the sun, 2 the
 //       sky), 1 there is such a path | 2 its light is traced anew | 4 through a leaf | 8 chosen, its way back known | 16 on a cluster
 //   [1] the light: the farthest channel's |anew / stored - 1|, what is allowed for the stored point's place; the target: |traced /
 //       stored - 1|, and what is allowed for that place there
 //   [2] |the two ways' factors' product - 1|, the stored light, the pixel's rays into today's scene, into last frame's
+//   [3] the way back's receiver: its cosine toward the point, the point's vertex number; what [1].y is with each hit's slope counted
 
 static uint pt_note_rays_today = 0u;
 static uint pt_note_rays_last = 0u;
@@ -20,6 +21,7 @@ static float3 pt_note_light;
 static float3 pt_note_way;
 static float3 pt_note_normal;
 static float pt_note_leaving_way = 0.f;
+static float pt_note_slopes = 1.f;
 static float pt_note_back_jacobian = 0.f;
 static float pt_note_numerator = 0.f;
 
@@ -35,6 +37,8 @@ static float pt_note_numerator = 0.f;
 #define PT_NOTE_last_way(value)    if (!pt_asks_last) pt_note_way = value;
 #define PT_NOTE_last_normal(value) if (!pt_asks_last) pt_note_normal = value;
 #define PT_NOTE_leaving_way(value) if (!pt_asks_last) pt_note_leaving_way = value;
+#define PT_NOTE_met_cosine(value)  if (!pt_asks_last) pt_note_slopes /= max(value, 1.0e-3f);
+#define PT_NOTE_last_receiver(value)     pt_note_receiver = value;
 #define PT_NOTE_way_back_jacobian(value) pt_note_back_jacobian = value;
 #define PT_NOTE_way_back(value)          pt_note_numerator = value;
 
@@ -44,6 +48,7 @@ static float pt_note_numerator = 0.f;
 
 static RTXDI_PTReservoir pt_note_kept;
 static bool pt_note_there = false;
+static RAB_Surface pt_note_receiver;
 void PtNotePath(RTXDI_PTReservoir path) {
   pt_note_kept = path;
   pt_note_there = path.weightSum > 0.f;
@@ -59,7 +64,7 @@ RWStructuredBuffer<float4> picture_rows : register(u204);
 void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadID) {
   TemporalMain(pixel, local_index);
   if (any(pixel >= uint2(width, height))) return;
-  float4 rows[3] = {{0.f, 0.f, 0.f, 0.f}, {0.f, 0.f, 0.f, 0.f}, {0.f, 0.f, float(pt_note_rays_today), float(pt_note_rays_last)}};
+  float4 rows[4] = {{0.f, 0.f, 0.f, 0.f}, {0.f, 0.f, 0.f, 0.f}, {0.f, 0.f, float(pt_note_rays_today), float(pt_note_rays_last)}, {0.f, 0.f, 0.f, 0.f}};
   if (pt_note_there) {
     const RTXDI_PTReservoir kept = pt_note_kept;
     const bool on_triangle = kept.body.w != 0u;
@@ -96,6 +101,7 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
       rows[2].y = RTXDI_Luminance(kept.radiance);
     }
     rows[1].y = allowed;
+    rows[3].z = 1.0e-4f + (allowed - 1.0e-4f) * pt_note_slopes;
     if (pt_chosen_kept && (g_Const.flags & PT_LAST_SCENE) != 0u && RTXDI_Luminance(pt_kept_target) > 0.f) {
       rows[0].w += 8.f;
       const float traced = (pt_note_back_jacobian > 0.f) ? pt_note_numerator / pt_note_back_jacobian : 0.f;
@@ -103,9 +109,11 @@ void main(uint2 pixel : SV_DispatchThreadID, uint2 local_index : SV_GroupThreadI
       // The receiver sees the point the same way: by its distance and its cosine there.
       const float3 way = EyePlace(kept.translatedWorldPosition) - pt_today.position;
       rows[1].w = allowed + 3.f * coarse / max(length(way) * abs(dot(normalize(way), pt_today.normal)), 1.0e-6f);
+      const float3 back = EyePlace(kept.translatedWorldPosition) - pt_note_receiver.position;
+      rows[3].xy = float2(abs(dot(normalize(back), pt_note_receiver.normal)), kept.rcVertexLength);
       rows[2].x = abs(pt_note_back_jacobian * pt_kept_jacobian - 1.f);
     }
   }
   [unroll]
-  for (uint row = 0u; row < 3u; ++row) picture_rows[(pixel.y * width + pixel.x) * 3u + row] = rows[row];
+  for (uint row = 0u; row < 4u; ++row) picture_rows[(pixel.y * width + pixel.x) * 4u + row] = rows[row];
 }

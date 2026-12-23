@@ -297,6 +297,7 @@ void PtLightAnew(inout RTXDI_PTReservoir reservoir, RAB_Surface from) {
     const uint record = query.CommittedInstanceID() + query.CommittedGeometryIndex();
     const SurfacePoint surface_point =
         HitSurfacePoint(record, query.CommittedPrimitiveIndex(), query.CommittedTriangleBarycentrics(), query.CommittedObjectToWorld3x4(), direction);
+    PT_NOTE(met_cosine, abs(dot(direction, surface_point.face_normal)))
     from = PtHitSurface(surface_point.position, surface_point.face_normal, surface_point.error_scale, SurfaceTransmittance(SCENE_RECORD(record).z >> 16));
     from.albedo = HitAlbedo(from.position, from.normal);
   }

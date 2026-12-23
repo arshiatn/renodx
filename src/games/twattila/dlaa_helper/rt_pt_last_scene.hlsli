@@ -28,7 +28,6 @@ void PtShift(inout RAB_Surface surface, inout RTXDI_PTReservoir path, RTXDI_PTHy
              RTXDI_PTHybridShiftRuntimeParameters parameters, RTXDI_PTReconnectionParameters reconnection, inout float3 target, inout float jacobian,
              inout RAB_PathTracerUserData user_data) {
   const bool on_triangle = path.body.w != 0u && path.weightSum > 0.f;
-  PT_NOTE(path, path)
   RAB_Surface point_surface = RAB_EmptySurface();
   if (on_triangle) {
     PtTakePoint(path, point_surface);
@@ -76,6 +75,9 @@ bool PtToLastFrame(inout RTXDI_PTReservoir path) {
 void PtTemporalShift(inout RAB_Surface surface, inout RTXDI_PTReservoir path, RTXDI_PTHybridShiftPerFrameParameters frame_parameters,
                      RTXDI_PTHybridShiftRuntimeParameters parameters, RTXDI_PTReconnectionParameters reconnection, inout float3 target, inout float jacobian,
                      inout RAB_PathTracerUserData user_data) {
+  if (!parameters.isPrevFrame) {
+    PT_NOTE(path, path)
+  }
   if ((g_Const.flags & PT_LAST_SCENE) == 0u) {
     RTXDI_ComputeHybridShift(surface, path, frame_parameters, parameters, reconnection, target, jacobian, user_data);
     return;
@@ -103,6 +105,7 @@ void PtTemporalShift(inout RAB_Surface surface, inout RTXDI_PTReservoir path, RT
 #if !defined(MUTANT_LAST_STEP_0)
   if (trace_step.w != 0.f) pt_last_step = trace_step.xyz;
 #endif
+  PT_NOTE(last_receiver, surface)
   if (PtToLastFrame(path)) PtShift(surface, path, frame_parameters, parameters, reconnection, target, jacobian, user_data);
   PT_NOTE(way_back_jacobian, jacobian)
 }
