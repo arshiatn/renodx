@@ -1725,6 +1725,7 @@
 - [x] 12-23 10:0x: R-2413: 12-23: marker rule + camera places cured (90558880c), 44 of 44 planted faults, being read; R-2873: being coded 12-23 (sea_motion_1223b) Owner: coord.
 - [x] 12-23 10:1x: R-2769: K0 + K1 read and cured 12-23 (0a67f4cc9), merge ordered; K2 being coded Owner: coord.
 - [x] 12-23 10:1x: R-1623: step 1 MERGED 12-23 (join_1220 809188034); needs one Attila start to see its log lines before the ride; step 2 waits for R-1623's next coder Owner: coord.
+- [x] 12-23 10:2x: R-1542: runner without S2 / N5, counter start in, monitor on, dry run 32 ok 0 failed 12-23; list = ride_freeze\freeze.md; being read; needs Windows Update paused until 12-29 and one Attila start Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
