@@ -122,8 +122,10 @@ struct State {
   // alone (SkipsShadowMapDraw): the two multiplied; off, the darker of the two
   // on the ground and the rays' umbra over the game's factor on objects (until a run proves the rays hold the maps' casters).
   float replace_maps = 0.f;
-  // With it, the game's sun shadow map's render target (its pass's first draw's), whose draws are skipped.
+  // With it, the game's sun shadow map's render target and viewport (its pass's first draw's), whose draws are skipped: the
+  // water simulation draws into the same pooled surface, 512 x 512, at the frame's start (run_rn2_rt_084045's trace).
   uint64_t shadow_map_target = 0;
+  std::array<float, 4> shadow_map_viewport = {};
   // The Rays Off Above row (live; the map table): over this eye height (metres) no trace, the game's shadows; 0 none.
   // The last trace point's eye over it; the row's value and the eye's height lines this start (a few, never one a frame).
   float rays_ceiling = 0.f;
@@ -368,27 +370,28 @@ inline bool SceneWanted() {
   return state.ground && !state.above_ceiling && bridge::state.frame + 1 >= state.rays_frame;
 }
 
-// Rays Replace Shadow Maps: whether a D3D9 draw goes into the game's sun shadow map (its target learned from the first
-// draw of SHADOW_MAP_SHADERS into a target that isn't frame-sized) while the rays stand in for every reader the census
+// Rays Replace Shadow Maps: whether a D3D9 draw goes into the game's sun shadow map (its target and viewport learned from
+// the first draw of SHADOW_MAP_SHADERS) while the rays stand in for every reader the census
 // found (the ground mask's pre-pass and the 642 patched object and water shaders): last frame's rays shown, this frame's
 // recording whole (its trace shown), the eye under Rays Off Above. The forests' sprites stay in it. The game's clear and
 // resolves stay: a frame whose trace fails shades from the forests' map; the next draws the whole map again.
 inline bool SkipsShadowMapDraw(reshade::api::command_list* cmd_list) {
   const auto& bridge = bridge::state;
-  if (state.replace_maps == 0.f || !state.objects || bridge.render_target == 0u || bridge.render_target_is_frame_sized) return false;
+  if (state.replace_maps == 0.f || !state.objects || bridge.render_target == 0u) return false;
   if (state.shadow_map_target == 0u) {
     if (!std::ranges::binary_search(SHADOW_MAP_SHADERS, renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::pixel_shader))) {
       return false;
     }
     state.shadow_map_target = bridge.render_target;
+    state.shadow_map_viewport = bridge.viewport;
     reshade::log::message(reshade::log::level::info,
                           std::format("[R.U.S.E.] Rays Replace Shadow Maps: the sun shadow map's pass found (target 0x{:x}), skipped while the rays "
                                       "are shown",
                                       state.shadow_map_target)
                               .c_str());
   }
-  return bridge.render_target == state.shadow_map_target && state.visibility_frame != UINT32_MAX && state.visibility_frame + 1 == bridge.frame
-         && replay::state.previous_whole && !state.above_ceiling
+  return bridge.render_target == state.shadow_map_target && bridge.viewport == state.shadow_map_viewport
+         && state.visibility_frame != UINT32_MAX && state.visibility_frame + 1 == bridge.frame && replay::state.previous_whole && !state.above_ceiling
          && std::ranges::find(SPRITE_CASTERS, renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::vertex_shader))
                 == SPRITE_CASTERS.end();
 }
@@ -634,13 +637,18 @@ inline bool ShadeGround(reshade::api::command_list* cmd_list) {
   }
   ComPtr<IDirect3DTexture9> prepass_depth;
   ComPtr<IDirect3DSurface9> mask_surface;
+  D3DSURFACE_DESC depth_size = {};
   if (FAILED(reinterpret_cast<IDirect3DSurface9*>(state.prepass_depth)->GetContainer(IID_PPV_ARGS(prepass_depth.GetAddressOf())))
+      || FAILED(prepass_depth->GetLevelDesc(0, &depth_size))
       || FAILED(reinterpret_cast<IDirect3DTexture9*>(state.ground_mask)->GetSurfaceLevel(0, mask_surface.GetAddressOf()))) {
     return false;
   }
   const std::array<IDirect3DSurface9*, 1> depth_target = {bridge.depth.host_surface.Get()};
   const std::array<IDirect3DBaseTexture9*, 1> depth_source = {prepass_depth.Get()};
-  bridge::DrawQuad(host, depth_target, state.depth_copy.Get(), depth_source, {});
+  // The scene covers the pooled depth's top left alone.
+  const std::array<float, 4> depth_part = {static_cast<float>(bridge.width) / static_cast<float>(depth_size.Width),
+                                           static_cast<float>(bridge.height) / static_cast<float>(depth_size.Height), 0.f, 0.f};
+  bridge::DrawQuad(host, depth_target, state.depth_copy.Get(), depth_source, depth_part);
   {
     const CpuTime waited(Timed(&state.steps.host_wait));
     bridge::HandToProxy(host, context.Get());
@@ -1150,6 +1158,7 @@ inline void OnBloom(reshade::api::command_list* cmd_list) {
       default:
         break;
     }
+    bridge.upscaled_frame = UINT32_MAX;  // the final post shows this scene, not the upscaler's result
     ComPtr<IDirect3DSurface9> scene;
     if (SUCCEEDED(reinterpret_cast<IDirect3DTexture9*>(bridge.pixel_texture_0)->GetSurfaceLevel(0, scene.GetAddressOf()))) {
       if (shown != nullptr) {
@@ -1189,7 +1198,7 @@ inline void OnGuideDraw(reshade::api::command_list* cmd_list) {
   const bool open = state.guides_frame == bridge::state.frame && !state.guides_closed;
   if (!open && !state.guides_bound) return;
   auto* host = reinterpret_cast<IDirect3DDevice9*>(cmd_list->get_device()->get_native());
-  const bool beside = open && bridge::state.render_target_is_frame_sized;
+  const bool beside = open && bridge::state.render_target_is_frame_sized && bridge::state.viewport_is_frame_sized;
   BindGuides(host, beside);
   if (!beside) return;
   const uint32_t pixel_shader = renodx::utils::state::GetCurrentShaderHash(cmd_list, reshade::api::pipeline_stage::pixel_shader);
@@ -1360,6 +1369,7 @@ inline void ReleaseHost() {
   state.prepass_depth = 0;
   state.prepass_target = 0;
   state.shadow_map_target = 0;
+  state.shadow_map_viewport = {};
   state.failed = false;
 }
 

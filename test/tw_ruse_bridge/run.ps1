@@ -7,17 +7,27 @@
 # the whole lock (its frame generation is paced; -Shared: a shared one, for a run without the helper), -Replay and -V35 a shared one. -Lock: another lock file ('' =
 # the default gpu_job.lock ticket); -NoLock: the caller already holds the GPU lock (an exclusive ticket for the bridge
 # run: a shared one lets a second GPU job run beside its frame-generation pacing). -Census: the census cso folder (the
-# ground VS 0xF01502EA); -Upscaler dlss / fsr / xess for H2, -AntiAliasing H2 alone; -CompileOnly builds the exes alone. -V35: the V35 fit
-# (v35_fit.cpp) alone. The game is 64-bit: amd64 only.
+# ground VS 0xF01502EA); -Upscaler dlss / fsr / xess for H2, -AntiAliasing H2 alone; -CompileOnly builds the exes alone,
+# -RunOnly runs them as built (no build slot held while a run waits for the GPU). -V35: the V35 fit (v35_fit.cpp) alone.
+# -Scale: the game's Render size reduction (scale.cpp) alone, on a plain device or, -Pure, on one with the game's flags;
+# -Options: the writes to Option.ini (option_ini.cpp) alone, no GPU. -RenderWidth: the bridge run's scene at that width under the 3840 x 2160 back buffer. The game is 64-bit: amd64 only.
 param(
   [string]$Census = 'C:\Users\arshi\.claude\projects\D--Dev-renodx\tools\nontw\ruse\census\cso',
   [string]$Helper = '',
   [string]$Ngx = 'C:\Users\arshi\Documents\Nvidia(myself)\streamline-sdk-v2.14.16\bin\x64',
   [ValidateSet('dlss', 'fsr', 'xess')][string]$Upscaler = 'dlss',
+  # -AntiAliasing's DLSS preset (N: NVIDIA's own choice); L and M darken a flat bright area by themselves below 100 %.
+  [ValidateSet('K', 'M', 'L', 'N')][string]$Preset = 'L',
   [switch]$Replay,
   # H2's anti-aliasing alone (tests 1 to 5 and 7): a shared ticket, no frame generation.
   [switch]$AntiAliasing,
   [switch]$CompileOnly,
+  [switch]$RunOnly,
+  [switch]$Scale,
+  [switch]$Pure,
+  [switch]$Options,
+  # A multiple of 256 (scene.hpp SCENE_SCALE), 0 for the back buffer's.
+  [int]$RenderWidth = 0,
   # The V35 fit (v35_fit.cpp) alone: no add-on build needed (the post compiled here).
   [switch]$V35,
   # The GPU lock: -Lock another lock file, -NoLock under the caller's.
@@ -83,11 +93,22 @@ if ($V35) {
   Invoke-GpuJob 'tw_ruse_bridge V35 (GPU)' shared $fit
   return
 }
-foreach ($test in @(@('tests.cpp', 'ruse_bridge.exe'), @('replay.cpp', 'ruse_replay.exe'))) {
-  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 -Wno-deprecated-declarations -Wno-unused-command-line-argument /I $repairRoot /I "$repairRoot\build\ruse.include" /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" /I "$repairRoot\external\minhook\include" (Join-Path $testRoot $test[0]) "$repairRoot\external\minhook\src\buffer.c" "$repairRoot\external\minhook\src\hook.c" "$repairRoot\external\minhook\src\trampoline.c" "$repairRoot\external\minhook\src\hde\hde64.c" "/Fe:$($test[1])" /link /OPT:REF /OPT:ICF advapi32.lib user32.lib gdi32.lib d3d9.lib d3d11.lib dxgi.lib d3dcompiler.lib opengl32.lib "$repairRoot\external\Detours\lib.X64\detours.lib"
+$tests = @(@('tests.cpp', 'ruse_bridge.exe'), @('replay.cpp', 'ruse_replay.exe'))
+if ($Scale) { $tests = @(, @('scale.cpp', 'ruse_scale.exe')) }
+if ($Options) { $tests = @(, @('option_ini.cpp', 'ruse_option_ini.exe')) }
+if ($RunOnly) { $tests = @() }
+$renderSize = @()
+if ($RenderWidth -gt 0) { $renderSize = @("/DRUSE_TEST_RENDER_WIDTH=$RenderWidth") }
+foreach ($test in $tests) {
+  & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX /DWIN32=1 @renderSize -Wno-deprecated-declarations -Wno-unused-command-line-argument /I $repairRoot /I "$repairRoot\build\ruse.include" /I "$repairRoot\external\reshade" /I "$repairRoot\external\frozen\include" /I "$repairRoot\external\Detours\include" /I "$repairRoot\external\gtl\include" /I "$repairRoot\external\minhook\include" (Join-Path $testRoot $test[0]) "$repairRoot\external\minhook\src\buffer.c" "$repairRoot\external\minhook\src\hook.c" "$repairRoot\external\minhook\src\trampoline.c" "$repairRoot\external\minhook\src\hde\hde64.c" "/Fe:$($test[1])" /link /OPT:REF /OPT:ICF advapi32.lib user32.lib gdi32.lib d3d9.lib d3d11.lib dxgi.lib d3dcompiler.lib opengl32.lib "$repairRoot\external\Detours\lib.X64\detours.lib"
   if ($LASTEXITCODE -ne 0) { throw "R.U.S.E. $($test[0]) compile failed" }
 }
 if ($CompileOnly) { return }
+if ($Options) {
+  & (Join-Path $testBuild 'ruse_option_ini.exe') $testBuild
+  if ($LASTEXITCODE -ne 0) { throw 'R.U.S.E. Option.ini test failed' }
+  return
+}
 
 if ($Replay) {
   $cases = Join-Path $testBuild 'replay_cases.bin'
@@ -129,9 +150,17 @@ if (Test-Path -LiteralPath (Join-Path $testBuild 'renodx-tw-dlaa64.exe')) {
     if (-not (Test-Path -LiteralPath (Join-Path $Helper $name))) { Copy-Item -LiteralPath (Join-Path $Ngx $name) -Destination $testBuild -Force }
   }
 }
+if ($Scale) {
+  $device = if ($Pure) { 'pure' } else { 'plain' }
+  Invoke-GpuJob "tw_ruse_bridge Render size reduction ($device, $Upscaler)" shared {
+    & (Join-Path $testBuild 'ruse_scale.exe') $Census $Upscaler $device
+    if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. scale test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
+  }
+  return
+}
 if ($AntiAliasing) {
   Invoke-GpuJob 'tw_ruse_bridge H2 anti-aliasing (GPU)' shared {
-    & (Join-Path $testBuild 'ruse_bridge.exe') $Census $Upscaler aa
+    & (Join-Path $testBuild 'ruse_bridge.exe') $Census $Upscaler aa $Preset
     if ($LASTEXITCODE -ne 0) { throw ('R.U.S.E. anti-aliasing test failed (exit 0x{0:X8})' -f $LASTEXITCODE) }
   }
   return

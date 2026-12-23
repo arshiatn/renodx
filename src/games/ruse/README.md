@@ -45,22 +45,32 @@ Settings Mode: Simple, Advanced, Graphics 1 of 2, Graphics 2 of 2 (About on ever
 
 ## The D3D9 bridge (`bridge.hpp`)
 
-Anti-Aliasing (Experimental): DLAA, FSR Native AA or XeSS Native AA through the TW helper (`renodx-tw-dlaa64.exe`, the
+Anti-Aliasing (Experimental): DLSS, FSR or XeSS through the TW helper (`renodx-tw-dlaa64.exe`, the
 full download) on the DX11 proxy's device. The game's D3D9Ex device makes the shared textures and the proxy opens them.
 Each frame, before the bloom's first pass reads the resolved main target: a D3D9 pass writes the scene as light, the
-INTZ depth (Readable Scene Depth: the back-buffer-sized single-sample D24 surfaces made INTZ) and the camera's motion
+INTZ depth (Readable Scene Depth: the scene's single-sample D24 surfaces made INTZ) and the camera's motion
 (the camera pass `0x88292FC6`'s matrices); the helper runs; a second pass writes the result back in the game's
 encoding. The scene draws get a Halton jitter in their camera registers: c0-c3, c4-c7 (5
 vertex shaders) or c192-c195 (the 48 skinned ones, after their bones: tanks, soldiers, planes), `replay_shaders.h`'s
 `clip`, each proved in the shader's own bytecode (`ru_vs_transpile.py`). GPU Sync waits on shared fences instead
 of the CPU, at the anti-aliasing and at the trace point's two hand-overs (bridge.hpp HandToProxy / HandToHost). The GPU's vendor comes from the proxy's device: off NVIDIA's GPUs the row lists Game's / FSR / XeSS, and a
-saved DLAA runs (and is saved) as XeSS Native AA on Intel's, else FSR Native AA (one log line).
+saved DLSS runs (and is saved) as XeSS on Intel's, else FSR (one log line).
 
-DLSS Preset (live): K, M, L (default) or NVIDIA's own choice (K for DLAA). The upscaler gets the scene as linear light, since
+The game may draw its scene smaller than the screen: its menu's Render size reduction (`Option.ini` MainRTDivider: 1,
+1.414, 1.73, 2) or Upscaling Mode (Option.ini too, for the next start: DLAA 100 %, Ultra Quality 77 %, Quality 66.7 %,
+Balanced 58 %, Performance 50 %, whole pixels in the screen's shape; Game's gives the menu's value back). The size comes
+from the camera pass's viewport, never from a surface: the game's pool gives a scene of 1920 x 1080 a depth of any larger
+size. The upscaler gets that part and makes the screen's size; the ground passes, the rays and frame generation's inputs
+run at the scene's. The final post then runs once more, on the upscaled picture and straight into the back buffer, and the
+game's own stretched copy is left out (it would clip the highlights): without that copy in a frame the game's picture
+stays, one log line. The jitter's pattern gets longer (8 positions at 100 %, 32 at 50 %) and the textures sharper, by the
+sizes' ratio. A size changed in a session makes the passes' textures again (one line, `Render size WxH -> WxH`).
+
+DLSS Preset (live): K, M, L (default) or NVIDIA's own choice for the mode. The upscaler gets the scene as linear light, since
 it runs before the game's tone mapper (`twattila/upscaler_feed.hpp`, SCENE_LINEAR). Its history starts again on a camera cut
 (`twattila/camera_cut.hpp`) and after menus and loading, so no smear of the old view. The scene's textures are one level
-sharper under DLAA and FSR, over the bias the game sets by material (0 or -0.5; NVIDIA's guide 3.5), and as the game's with
-XeSS.
+sharper under DLSS and FSR, over the bias the game sets by material (0 or -0.5; NVIDIA's guide 3.5), and as the game's with
+XeSS, each at 100 %.
 
 The row sets the game's own MSAA to 1x (`Option.ini` MainRTAA 1: RUSE.exe pairs 1, 2, 4, 8, 8.5, 16, 16.5 with "1x"
 ... "16x MSAA"; ATN's 8.5 is "8x MSAA"), when it changes and at each start, for the game's next start; Game's gives the
@@ -170,11 +180,16 @@ Offline checks (tools/nontw/ruse/scripts, outside the repo):
   (grey and colour 0.0 % off at the median map's grade), so the add-on keeps them.
 - `test/tw_ruse_bridge` (GPU): H1 INTZ, shared textures, the 10-bit round trip and jitter; H2 the helper's DLAA / FSR /
   XeSS and frame generation on synthetic frames, the rays end to end at the game's coordinates (case 12); 6b O1's
-  reprojection and the screen-space rows over it; H3 the replay against the census VS.
+  reprojection and the screen-space rows over it; H3 the replay against the census VS. `-Scale`: the scene below the
+  screen's size (which passes are the scene's, depth, motion, jitter, the upscaler's result, the final picture, the
+  texture bias, a size changed in a session); `-RenderWidth 2048` runs H1 / H2 so; `-Options`: Option.ini's lines.
 
 In game: in-game AA becomes 1x after the first start with Anti-Aliasing on (check the log's `Option.ini MainRTAA 8.5 ->
 1`), the next start logs `Anti-aliasing: DLAA ready` and `... applied`; with any ground row `Ground passes ready at
 WxH: ...`; with the rays, `Ray tracing: tracing (...)`.
+With Render size reduction at 50 % in the game's menu (4K), in a battle: `Render size 3840x2160 -> 1920x1080`,
+`Anti-aliasing: DLSS ready at 1920x1080`, the HUD sharp and the sun not clipped at the screen's white. The same with Upscaling
+Mode at Performance after one restart (`Option.ini MainRTDivider 1 -> 1.99974`).
 Compare each row off / on in one battle (F1 takes the HDR runtime's screenshot).
 UI copy shaders `0x412D2D43` / `0x9C69F169` (none drawn in the U1 trace): a frame trace where they draw shows them on
 UI into the back buffer only, never a scene copy (the UI row scales them).

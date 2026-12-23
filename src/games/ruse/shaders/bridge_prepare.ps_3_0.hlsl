@@ -11,6 +11,7 @@ sampler2D velocity : register(s2);
 row_major float4x4 clip_to_previous_clip : register(c0);
 float4 render_dt : register(c8);
 float4 frame : register(c9);  // width, height, HDRParam.x, 1: the velocity is the game's
+float4 depth_part : register(c10);  // xy: the render size over the depth texture's (the scene at its top left)
 
 struct Output {
   float4 color : COLOR0;
@@ -27,7 +28,7 @@ Output main(float2 uv : TEXCOORD0) {
   Output output;
   const float3 encoded = tex2Dlod(scene, float4(uv, 0.f, 0.f)).rgb * frame.z;
   output.color = float4(pow(max(encoded, 0.f), 2.2f), 1.f);
-  const float z = tex2Dlod(depth, float4(uv, 0.f, 0.f)).r;
+  const float z = tex2Dlod(depth, float4(uv * depth_part.xy, 0.f, 0.f)).r;
   output.depth = float4(z, 0.f, 0.f, 0.f);
 
   const float2 ndc = uv * float2(2.f, -2.f) + float2(-1.f, 1.f);
