@@ -15041,6 +15041,13 @@ class RtScene12 {
       }
     }
 #endif
+    // Micromaps baked, or a waiting mesh whose mask is whole by now, in a still view (no capture, no compact draw): the part below
+    // runs for them all the same, as RTXPT takes its bake queue up every frame [OmmBuildQueue.cpp:723-741], with one row of vertices
+    // nothing reads (the buffer's states stay those of a request with captures).
+    const bool micromap_work = dxr12_ && (!micromaps_baked_.empty()
+                                          || (bake_micromaps_ && (shared.rt_flags & dlaa_bridge::RT_MICROMAPS) != 0
+                                              && std::ranges::any_of(micromap_waiting_, [this](const MicromapRead& waiting) { return MaskBakes(waiting.mask); })));
+    if (micromap_work) vertex_end = std::max(vertex_end, 1u);
     vertex_end = std::min(vertex_end, TRANSFER_VERTICES);
 #if defined(RENODX_RECORDER)
     recorded_vertex_end_ = vertex_end;
@@ -15103,7 +15110,7 @@ class RtScene12 {
     }
     // The placed meshes built this request (v14): their captures' rows as placements (first_vertex: the rows' texel).
     std::vector<dlaa_bridge::RtPlacement> built_placed;
-    if ((capture_count != 0 || compact_drawn != 0) && vertex_end != 0) {
+    if (((capture_count != 0 || compact_drawn != 0) && vertex_end != 0) || micromap_work) {
       list->CopyBufferRegion(slot->left_out.Get(), 0, left_out_start_.Get(), 0, LEFT_OUT_BYTES);
       std::vector<D3D12_RESOURCE_BARRIER> to_scene_data = {
           Transition(records_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS),

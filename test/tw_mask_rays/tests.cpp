@@ -13,7 +13,8 @@
 //           cards that can have any have one: all but the one with two address modes.
 //   CONTROLS  the clamped mask read as wrapped, the kept-below one as kept-above, each red mask by its next channel: each wrong
 //           on more than 2 % of its rays.
-// Cells: gpu, cpu (the baker), moving (the cards captured every frame: no micromaps, their cut-offs by the units' way).
+// Cells: gpu, cpu (the baker), moving (the cards captured every frame: no micromaps, their cut-offs by the units' way), still (gpu,
+// nothing captured after the first request: a view without soldiers).
 #include "../no_dialogs.hpp"
 
 #include <d3d11_4.h>
@@ -230,7 +231,7 @@ Judged Judge(const Mask& mask, const std::vector<float>& held, uint32_t card, st
 int main(int argc, char** arguments) {
   std::setvbuf(stdout, nullptr, _IONBF, 0);
   const std::string_view cell = (argc > 1 ? arguments[1] : "");
-  if (cell != "gpu" && cell != "cpu" && cell != "moving") End("mask_rays.exe gpu | cpu | moving");
+  if (cell != "gpu" && cell != "cpu" && cell != "moving" && cell != "still") End("mask_rays.exe gpu | cpu | moving | still");
   const bool moving = cell == "moving";
   ComPtr<IDXGIFactory6> factory;
   ComPtr<IDXGIAdapter1> adapter;
@@ -278,7 +279,7 @@ int main(int argc, char** arguments) {
                                                      0.f, -1.f, 0.f, EYE_HEIGHT};
   std::vector<std::array<float, 4>> vertices(size_t{(MASKS.size() * CARD_VERTICES) + 3 + bridge_api::RT_TRANSFER_WIDTH - 1} / bridge_api::RT_TRANSFER_WIDTH * bridge_api::RT_TRANSFER_WIDTH);
   std::array<bridge_api::RtCapture, MASKS.size() + 1> captures;
-  // A triangle under the ground, captured every frame as a battle's units are: the helper takes its bakes up in such requests alone.
+  // A triangle under the ground, captured every frame as a battle's units are (cell still: once).
   captures[MASKS.size()] = {.key = 99, .first_vertex = static_cast<uint32_t>(MASKS.size()) * CARD_VERTICES, .vertex_count = 3, .flags = bridge_api::RT_DYNAMIC};
   for (uint32_t corner = 0; corner < 3; ++corner) vertices[captures[MASKS.size()].first_vertex + corner] = {corner == 1 ? 1.f : 0.f, -10.f, corner == 2 ? 1.f : 0.f, 0.f};
   for (uint32_t card = 0; card < MASKS.size(); ++card) {
@@ -330,8 +331,8 @@ int main(int argc, char** arguments) {
       cutoffs[card] = mask.cutoff;
     }
     writer.Write(context.Get());
-    const size_t first_capture = (moving || !sent) ? 0 : MASKS.size();
-    const bool traced = bridge_api::TraceScene(context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS | bridge_api::RT_DETAILS | (frame >= BAKES_FROM ? bridge_api::RT_MICROMAPS : 0u) | (cell == "gpu" ? bridge_api::RT_GPU_MICROMAPS : 0u), .frame = frame + 1, .width = WIDTH, .height = HEIGHT,
+    const size_t first_capture = (moving || !sent) ? 0 : (cell == "still" ? captures.size() : MASKS.size());
+    const bool traced = bridge_api::TraceScene(context.Get(), {.flags = bridge_api::RT_SUN_SHADOWS | bridge_api::RT_DETAILS | (frame >= BAKES_FROM ? bridge_api::RT_MICROMAPS : 0u) | ((cell == "gpu" || cell == "still") ? bridge_api::RT_GPU_MICROMAPS : 0u), .frame = frame + 1, .width = WIDTH, .height = HEIGHT,
                                                                .captures = std::span<const bridge_api::RtCapture>(captures).subspan(first_capture),
                                                                .slices = std::span<const uint32_t>(masks).subspan(first_capture), .cutoffs = std::span<const float>(cutoffs).subspan(first_capture), .drawn = drawn, .view_projection = VIEW_PROJECTION});
     if (bridge.failed) End(bridge.status.c_str());
