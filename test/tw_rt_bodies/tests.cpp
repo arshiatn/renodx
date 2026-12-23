@@ -74,6 +74,7 @@ struct RigidDraw {
   bool built = false;     // its mesh captured in this request
   bool answered = true;   // false: the add-on has no records of it (grass)
   bool whole = true;      // false: some of its mesh's may stand undrawn
+  bool moving = false;    // its mesh is drawn moving
 };
 struct GroundMesh {
   uint32_t mesh;
@@ -207,7 +208,7 @@ class Scene {
       if (!std::ranges::contains(released_, record)) table[record * 2] = (record + 1) << 16;
     }
     for (const RigidDraw& draw : frame.rigid) {
-      table[draw.mesh * 2] |= draw.whole ? 12 : 4;
+      table[draw.mesh * 2] |= (draw.whole ? 12 : 4) | (draw.moving ? 17 : 0);
       jobs.push_back({drawn, static_cast<uint32_t>(draw.things.size()), static_cast<uint32_t>(rows.size()), 0, draw.mesh,
                       draw.answered ? static_cast<uint32_t>(now.thing_records.size()) + ((fault_ == Fault::FIRST_RECORD_ONE_ON) ? 1u : 0u) : BODY_NONE,
                       draw.built ? BODY_RIGID_NEW : 0u, list});
@@ -405,13 +406,14 @@ class Scene {
 };
 
 // The meshes' records: fences 10, stakes 11, carts 12, one drawn twice 13, one captured again 14, one under a new record 15 then 16,
-// walls that are drawn no more 17, a new one 18, one gone with its mesh 19, plants without a record 20.
+// walls that are drawn no more 17, a new one 18, one gone with its mesh 19, plants without a record 20, one
+// without a record that stands while its mesh is drawn moving 21.
 inline std::vector<Frame> Frames() {
   const Frame first = {
       .units = {{0, true, {{1}, {2}, {3}, {4}, {5}, {6, true}}}, {1, true, {{7}, {8}, {9}, {10}, {11}, {12}}}, {1, false, {{0}, {0}}}},
       .rigid = {{10, {{1, 0.f}, {2, 5.f}, {3, 10.f}}}, {11, {{4, 0.f}, {5, 1.f}, {6, 2.f}, {7, 3.f}}}, {12, {{8, 0.f}, {9, 20.f}}, false, true, false}, {13, {{10, 7.f}}}, {13, {{11, 7.f}}},
                 {14, {{12, 0.f}}}, {15, {{13, 0.f}}}, {17, {{14, 100.f}, {15, 104.f}}}, {19, {{16, 0.f}}},
-                {20, {{0, 30.f}, {0, 40.f}, {0, 12.f}}, false, false}},
+                {20, {{0, 30.f}, {0, 40.f}, {0, 12.f}}, false, false}, {21, {{0, 14.f}}, false, false, true, true}},
       .ground = {{1, 1, 40, 900}, {2, 3, 41, 20}, {3, 1, 42, 30}, {4, 1, 43, 50}, {5, 3, 44, 60}},
   };
   // The processor's: mesh 2 is gone, 6 is new, 3 has other triangles, 4 was built again; mesh 5's stood where the plants stand now, whom no
@@ -420,7 +422,7 @@ inline std::vector<Frame> Frames() {
       .units = {{1, true, {{20}, {9}, {7}, {8, true}}}, {1, false, {{0}, {0}}}, {2, true, {{2}, {21}, {10}}},
                 {0, true, {{22, false, 0, MOVED | 3}, {5}, {1}, {3}, {6}}}, {1, true, {{30, false, 7}}}},
       .rigid = {{20, {{0, 40.f}, {0, 30.f}, {0, 12.f}}, false, false}, {12, {{9, 21.f}, {8, 2.f}}, false, true, false}, {10, {{3, 10.f}, {1, 0.f}, {2, 5.f}}}, {18, {{17, 0.f}}}, {11, {{4, 1.f}, {7, 4.f}, {5, 2.f}, {6, 3.f}}}, {13, {{11, 7.f}}},
-                {13, {{10, 7.f}}}, {14, {{12, 0.f}}, true}, {16, {{13, 0.f}}, true}},
+                {13, {{10, 7.f}}}, {14, {{12, 0.f}}, true}, {16, {{13, 0.f}}, true}, {21, {{0, 14.f}}, false, false, true, true}},
       .ground = {{6, 1, 45, 70}, {1, 1, 40, 900}, {5, 3, 44, 60}, {3, 1, 42, 31}, {4, 1, 46, 50}},
       .cloth = true,
   };
@@ -514,10 +516,10 @@ int main(int count, char** arguments) {
     const std::vector<Frame> frames = Frames();
     // Counted by hand. Clusters: frame 2: soldiers 9 and 7 (2 each; 30 has 7's past too), 5, 1 and 3 (3 each), the cloth's 4; frame 4: the
     // 11 in the rays but 30, 3 of 2 clusters and 8 of 3. The TLAS: frame 2: 4 of the processor's, 3 plants (one in view), 2 carts,
-    // 3 fences, 4 stakes, the one drawn twice, 2 walls out of view; frames 3 and 4: the processor's 7, and all 20 that are placed (the carts' old
-    // places too).
+    // 3 fences, 4 stakes, the one drawn twice, 2 walls out of view, the one of a moving mesh; frames 3 and 4: the processor's 7, and all 21 that
+    // are placed (the carts' old places too).
     constexpr std::array<uint32_t, 4> CLUSTERS_KNOWN = {0, 17, 0, 30};
-    constexpr std::array<uint32_t, 4> THINGS_KNOWN = {0, 19, 27, 27};
+    constexpr std::array<uint32_t, 4> THINGS_KNOWN = {0, 20, 28, 28};
     for (size_t index = 0; index < frames.size(); ++index) {
       if (index == 1) scene.Release({15, 19});
       const auto tables = scene.Play(frames[index]);
@@ -542,7 +544,8 @@ int main(int count, char** arguments) {
   for (const auto& [name, file, from, to] :
        {std::array<std::string, 4>{"set", "rt_compact.cs_6_5.hlsl", "there.x != BODY_NONE && there.y == body.y", "there.x != BODY_NONE"},
         std::array<std::string, 4>{"left_out", "rt_compact.cs_6_5.hlsl", "if (!left_out && record < BODY_SOLDIER_ROOM)", "if (record < BODY_SOLDIER_ROOM)"},
-        std::array<std::string, 4>{"in_view", "rt_place.cs_6_5.hlsl", "if (slot_word == 0u && item >= instance_count", "if (false && item >= instance_count"}}) {
+        std::array<std::string, 4>{"in_view", "rt_place.cs_6_5.hlsl", "if (slot_word == 0u && item >= instance_count", "if (false && item >= instance_count"},
+        std::array<std::string, 4>{"moving", "rt_place.cs_6_5.hlsl", "if ((blas.x | blas.y) != 0u) {", "if ((blas.x | blas.y) != 0u && (blas.x & 1u) == 0u) {"}}) {
     Kernels changed;
     if (!CompileAll(&gpu, Changed(sources, name, file, from, to), &changed)) {
       Check(false, "the planted fault '" + name + "' compiles");

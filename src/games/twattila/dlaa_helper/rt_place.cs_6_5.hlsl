@@ -568,11 +568,11 @@ void main(uint3 id : SV_DispatchThreadID) {
   const uint cpu_before = state.Load(STATE_CPU_BEFORE);
   const uint last = cpu_before + (item - instance_count);  // a kept one's
   if (slot_word == 0u && item >= instance_count && last < min(state.Load(STATE_BEFORE), max_instances)) {
-    // Not kept (KeptInstance: in view while its mesh is drawn whole), but it is there where this frame drew it again. Of a mesh drawn
-    // moving the add-on's answers alone speak.
+    // Not kept (KeptInstance: in view while its mesh is drawn whole, or of a mesh drawn moving), but it is there where this frame drew it
+    // again. Of a row that moves up by one the add-on's answers speak later (rt_body_links.hlsl).
     const uint mesh = instances_before.Load(last * 64u + 48u) & FRAME_MASK;
     const uint2 blas = (mesh < record_count) ? table.Load2(mesh * 8u) : uint2(0u, 0u);
-    if ((blas.x | blas.y) != 0u && (blas.x & 1u) == 0u) {
+    if ((blas.x | blas.y) != 0u) {
       const float3 stood = asfloat(uint3(instances_before.Load(last * 64u + 12u), instances_before.Load(last * 64u + 28u), instances_before.Load(last * 64u + 44u)));
       slot_word = SlotWord(PlaceKey(mesh, stood, (blas.x & 2u) != 0u));
     }
