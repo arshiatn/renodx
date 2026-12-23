@@ -115,6 +115,8 @@ struct Form {
   // Neighbours in pairs (R-2560; pairs.hpp): 0: NVIDIA's own spatial pass. `near_reach`: the pictures as wide as RTXDI's radius.
   uint32_t partners = 0;
   bool near_reach = false;
+  bool over_time = false;              // the pairs' own pass over time, with `time_defines`
+  std::vector<std::string> time_defines;
   bool colour = false;                 // R-2562
   bool temporal_shadow_test = true;    // RTXDI's test before the temporal pass combines, which pairs need
   bool move_in_last_scene = false;     // a control: the pairs' shadow rays meet the box where it was

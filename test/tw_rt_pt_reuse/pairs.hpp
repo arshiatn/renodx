@@ -75,7 +75,7 @@ class PairTest {
   // Chain::AllPasses with the pair's two passes in the spatial one's place.
   bool Passes(Chain* chain, const Form& form, const std::function<bool(bool)>& box_as_before) {
     const PtPasses passes = twattila::dlaa_helper::PtPassesOf(chain->Constants().restirPT);
-    if (passes.temporal && !chain->Reuse()) return false;
+    if (passes.temporal && !(form.over_time ? chain->Pass("rt_pt_pair_temporal.hlsl", form.time_defines) : chain->Reuse())) return false;
     if (passes.spatial && !(Move(chain, form, box_as_before) && Pick(chain, form))) return false;
     return (!passes.duplication_map || chain->Pass("rt_pt_dupmap.hlsl", {})) && (!passes.smoothed_map || chain->Pass("rt_pt_dupmap_smooth.hlsl", {}));
   }

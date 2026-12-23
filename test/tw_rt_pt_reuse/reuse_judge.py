@@ -26,7 +26,7 @@ import numpy as np
 PASS, FAIL, UNJUDGED, INVALID = "PASS", "FAIL", "UNJUDGED", "INVALID"
 EXIT = {PASS: 0, FAIL: 1, UNJUDGED: 2, INVALID: 3}
 WORST = (INVALID, FAIL, UNJUDGED, PASS)
-WORDS = re.compile(r"(none|base|match1|near[123468]|pair1ec?|pair[13]r?c?|pair3t[cv]?)(\+list[fw])?|list[fw]|check6[ns]?|cellsnew")
+WORDS = re.compile(r"(none|base|match1|near[123468]|pair1ec?|pair[13]r?c?|pair3r?t[cv]?)(\+list[fw])?|list[fw]|check6[ns]?|cellsnew")
 LUMA = np.array([.2126, .7152, .0722])
 # Luminance and the two colour axes of YCoCg.
 AXES = np.array([LUMA, [.5, 0, -.5], [-.25, .5, -.25]])

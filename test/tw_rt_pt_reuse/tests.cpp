@@ -8,7 +8,8 @@
 // for reuse_judge.py. Parts: bodies (a bounce point as a triangle of its body, without a ray: bodies.hpp), truth (rt_pt_truth.hlsl's sum against the processor's), price (what a frame costs), still, edge,
 // walk, horse (the views' truths and NVIDIA's shipped form on them), boost, lag, board (three readings of NVIDIA's shipped form);
 // pairs (P-1 to P-3, C-1, C-3), pair_even, pair_above (P-4 where a partner counts more often), pair_still, pair_alone, pair_edge, pair_fresh, pair_walk, pair_horse (the arms with neighbours in
-// pairs on the same views: their lists are read behind still, edge, walk and horse); body_* (light that bounces off moving bodies:
+// pairs on the same views: their lists are read behind still, edge, walk and horse), pair_time (pairs with their own pass over time,
+// a still view of its own); body_* (light that bounces off moving bodies:
 // body_views.hpp).
 
 #include <atomic>
@@ -154,6 +155,9 @@ class ReuseTest {
     }
     if (part_ == "pair_still") {
       PairsStill();
+    }
+    if (part_ == "pair_time") {
+      PairsOverTime();
     }
     if (part_ == "pair_alone") {
       PairsAlone();
@@ -562,6 +566,27 @@ class ReuseTest {
     plays.Line("judge bar=A view=still setting=u arm=one_way");
     Ended(ran, "P-4: the plays");
   }
+  // P-4 with the pairs' own pass over time, and two faults: the new path counted whole beside the kept one, and (of the wiring) the
+  // history's count from before its cut.
+  void PairsOverTime() {
+    Plays plays(&crew_, part_);
+    View view = Still();
+    view.name = "time";
+    plays.Line("view name=time clock=moves");
+    if (!plays.SaveTruth("time_truth", crew_.Truth(view, 0))) return Ended(false, "P-4 over time: the truth");
+    plays.Line(std::format("truth view=time file=time_truth.npy paths={},{}", TRUTH_FRAMES / 2, TRUTH_FRAMES / 2));
+    const Form base = NearForm(Setting::UNBIASED, 1);
+    bool ran = plays.Frames(view, base, 0, StartsFrom(0, 2), 40, 40, 8) && plays.Frames(view, base, 1, StartsFrom(2, 2), 40, 40, 8);
+    std::vector<Form> forms = {Named(Pair(3), "pair3t"), Named(Pair(3, true), "pair3rt"), Named(Pair(3), "pair3t_own_whole"), Named(Pair(3), "pair3t_uncut_count")};
+    forms[2].time_defines = {"MUTANT_TIME_OWN_WHOLE"};
+    forms[3].time_defines = {"MUTANT_TIME_UNCUT_COUNT"};
+    for (Form& form : forms) {
+      form.over_time = true;
+      ran = ran && plays.Frames(view, form, 0, StartsFrom(0, 2), 40, 40, 8);
+      plays.Line("judge bar=A view=time setting=u arm=" + form.name);
+    }
+    Ended(ran, "P-4 over time: the plays");
+  }
   // P-4 with the spatial pass alone: no frame hangs on another, so 64 frames in a row are 64 samples.
   void PairsAlone() {
     Plays plays(&crew_, part_);
@@ -672,7 +697,7 @@ class ReuseTest {
 int main(int argc, char** argv) {
   using namespace tw_rt_pt;
   if (argc < 5) {
-    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> truth | price | still | edge | walk | horse | walk_steady | horse_steady | one_motion | boost | lag | board | pairs | pair_even | pair_above | pair_still | pair_alone | pair_edge | pair_fresh | pair_walk | pair_horse | pair_walk_steady | pair_horse_steady\n");
+    std::printf("usage: tests.exe <repository> <dxc folder> <RTXDI Include folder> truth | price | still | edge | walk | horse | walk_steady | horse_steady | one_motion | boost | lag | board | pairs | pair_even | pair_above | pair_still | pair_time | pair_alone | pair_edge | pair_fresh | pair_walk | pair_horse | pair_walk_steady | pair_horse_steady\n");
     return 2;
   }
   CreateDirectoryA("planes", nullptr);

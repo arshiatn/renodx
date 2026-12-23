@@ -58,8 +58,9 @@ enum class PtQuality : uint32_t { MEDIUM = 0, FAST = 1, ULTRA = 2 };
 #if defined(RENODX_PT_REUSE_TESTS)
 // The forms of path reuse that tests play against each other (RENODX_TW_TEST_PT_REUSE; R-2549, R-2560, R-2562): RTXDI's own
 // neighbours by their number, no reuse as NVIDIA's RTXPT under Ray Reconstruction, and the 2026 paper's neighbours in pairs
-// (rt_pt_pair.hlsli) with Falcor's released pictures (pair3) or the reach the paper's text asks for (pair3r); c: the pixel shows
-// the light of all the paths it weighed. "": the shipped passes as they are.
+// (rt_pt_pair.hlsli) with Falcor's released pictures (pair3) or the reach the paper's text asks for (pair3r); t: its own pass over
+// time too (rt_pt_pair_temporal.hlsl) in the place of RTXDI's; c: the pixel shows the light of all the paths it weighed. "": the
+// shipped passes as they are.
 struct PtReuse {
   std::string_view word;
   uint32_t neighbours = 0;  // RTXDI's spatial samples (0: the preset's)
@@ -67,9 +68,10 @@ struct PtReuse {
   bool none = false;
   uint32_t partners = 0;  // 0: RTXDI's spatial pass runs
   bool near_pictures = false;
+  bool over_time = false;
   bool colour = false;
 };
-inline constexpr std::array<PtReuse, 13> PT_REUSES = {{
+inline constexpr std::array<PtReuse, 16> PT_REUSES = {{
     {.word = ""},
     {.word = "near1", .neighbours = 1},
     {.word = "near2", .neighbours = 2},
@@ -83,6 +85,9 @@ inline constexpr std::array<PtReuse, 13> PT_REUSES = {{
     {.word = "pair3r", .neighbours = 1, .partners = 3, .near_pictures = true},
     {.word = "pair3c", .neighbours = 1, .partners = 3, .colour = true},
     {.word = "pair3rc", .neighbours = 1, .partners = 3, .near_pictures = true, .colour = true},
+    {.word = "pair3t", .neighbours = 1, .partners = 3, .over_time = true},
+    {.word = "pair3rt", .neighbours = 1, .partners = 3, .near_pictures = true, .over_time = true},
+    {.word = "pair3tc", .neighbours = 1, .partners = 3, .over_time = true, .colour = true},
 }};
 inline constexpr uint32_t PT_PAIR_SLOT_BYTES = 20;  // rt_pt_pair.hlsli PtPairSlot
 #endif

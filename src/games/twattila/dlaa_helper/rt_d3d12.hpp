@@ -455,6 +455,8 @@
 #include "rt_pt_pair_shift_omm.h"
 #include "rt_pt_pair_spatial.h"
 #include "rt_pt_pair_spatial_colour.h"
+#include "rt_pt_pair_temporal.h"
+#include "rt_pt_pair_temporal_omm.h"
 #include "rt_pt_truth.h"
 #define RENODX_PT_REUSE_TESTS 1
 #endif
@@ -6254,7 +6256,7 @@ class RtScene12 {
   // src: spec:rtxpt@303b408:Rtxpt/SampleCommon/PTPipelineBaker.cpp:571, :725-740.
 #if defined(RENODX_PT_REUSE_TESTS)
   enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL,
-                           PT_PAIR_SHIFT, PT_PAIR_SPATIAL, PT_PAIR_SPATIAL_COLOUR, PT_FINAL_COLOUR, PT_TRUTH_SUM, PT_KERNEL_COUNT };
+                           PT_PAIR_SHIFT, PT_PAIR_SPATIAL, PT_PAIR_SPATIAL_COLOUR, PT_PAIR_TEMPORAL, PT_FINAL_COLOUR, PT_TRUTH_SUM, PT_KERNEL_COUNT };
 #else
   enum PtKernel : size_t { PT_INITIAL, PT_TEMPORAL, PT_SPATIAL, PT_SPATIAL_MATCHED, PT_SELECT, PT_DUP_COUNT, PT_DUP_SMOOTH, PT_FINAL, PT_KERNEL_COUNT };
 #endif
@@ -6271,6 +6273,7 @@ class RtScene12 {
       {.stem = "rt_pt_pair_shift", .code = RT_PT_PAIR_SHIFT, .code_omm = RT_PT_PAIR_SHIFT_OMM},
       {.stem = "rt_pt_pair_spatial", .code = RT_PT_PAIR_SPATIAL},
       {.stem = "rt_pt_pair_spatial_colour", .code = RT_PT_PAIR_SPATIAL_COLOUR},
+      {.stem = "rt_pt_pair_temporal", .code = RT_PT_PAIR_TEMPORAL, .code_omm = RT_PT_PAIR_TEMPORAL_OMM},
       {.stem = "rt_pt_final_colour", .code = RT_PT_FINAL_COLOUR},
       {.stem = "rt_pt_truth", .code = RT_PT_TRUTH},
 #endif
@@ -8958,7 +8961,7 @@ class RtScene12 {
           const bool paired = pt_passes.spatial && pt_frame.reuse.partners != 0;
           for (const Pass& pass : std::initializer_list<Pass>{{true, L"ReSTIR PT initial", PT_INITIAL, 8},
                                                               {pt_passes.select, L"ReSTIR PT select", PT_SELECT, 8},
-                                                              {pt_passes.temporal, L"ReSTIR PT temporal", PT_TEMPORAL, 8},
+                                                              {pt_passes.temporal, L"ReSTIR PT temporal", (pt_frame.reuse.over_time ? PT_PAIR_TEMPORAL : PT_TEMPORAL), 8},
                                                               {pt_passes.spatial && !paired, L"ReSTIR PT spatial", (pt_passes.select ? PT_SPATIAL_MATCHED : PT_SPATIAL), 8},
                                                               {paired, L"ReSTIR PT pairs moved", PT_PAIR_SHIFT, 8},
                                                               {paired, L"ReSTIR PT pairs weighed", (pt_frame.reuse.colour ? PT_PAIR_SPATIAL_COLOUR : PT_PAIR_SPATIAL), 8},
