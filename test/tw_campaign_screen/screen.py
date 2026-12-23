@@ -29,7 +29,7 @@ ROWS = "src/games/twattila/lighting_settings.hpp"
 MARCH = "src/games/twattila/ssr_march.hlsli"
 # Read in the sources: (what, the file, the text that must stand there, how often).
 LINES = (
-    ("the total war bounce's constants take the scale", BOUNCE, "      .units_per_metre = sliders.units_per_metre,\n  };\n  internal::runtime.stored_faces", 1),
+    ("the total war bounce's constants take the scale", BOUNCE, "      .units_per_metre = sliders.units_per_metre,\n  };\n  internal::runtime.display_width", 1),
     ("the other engines' bounce constants take the scale", UE_BOUNCE, "      .units_per_metre = sliders.units_per_metre,\n  };\n", 1),
     ("the sliders' scale is 1 where no row holds it", BOUNCE, "  float units_per_metre = 1.f;", 1),
     ("the sliders take the scale from the rows", ROWS, "  if constexpr (requires { data.units_per_metre; }) {\n    sliders.units_per_metre = data.units_per_metre;\n  }\n  return sliders;", 1),

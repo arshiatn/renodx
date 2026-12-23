@@ -91,6 +91,7 @@ struct HostRule {
       bool truth = false;
     } ao_test;
     constexpr bool ao_guides = false;
+    constexpr bool rrg_shows = false;  // AMD's Ray Regeneration draws nothing here
     // clang-format off: in the helper's order
 #include "host_reset.inc"      // ao_denoiser_changed
 #include "host_history.inc"    // continued, cameras_rigid
