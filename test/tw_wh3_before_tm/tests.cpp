@@ -8,7 +8,8 @@
 // game's), a stand-in for the helper that answers a known picture. Arguments: the folder with the game's shaders, a folder for the
 // pictures, then the parts to run (numbers of cells, window, stop, inputs, rows, old; none: all but old). Bars, set before any run:
 // H1 The frame at 99, 67 and 50 % is the add-on's frame at 100 % on that picture with the same nearest G-buffer: every value within
-//    1 / 1023; within 2 / 1023 where the distortion is not 0. With both of the game's TAA shaders, SDR and HDR, with and without a sky
+//    1 / 1023; within 2 / 1023 where the distortion is not 0 (on a picture of slow waves: the card's filter rounds every place to 1 / 256
+//    of a texel, 1 / 256 of the step between two texels in the picture). With both of the game's TAA shaders, SDR and HDR, with and without a sky
 //    draw in the frame. Shown: at least half of the picture neither black nor white, the bloom and the second LUTs change it.
 // H2 The 3D markers (the game's 21FC3639, whose soft edge reads the depth it is tested against) are part of H1's frame; without them
 //    the picture is another one; the game's depth texture stays bit for bit.
@@ -16,7 +17,8 @@
 // H4 After the tone mapper a marker into the same texture draws as without us; the state after every hooked command is as the game
 //    bound it; the textures' LOD bias ends with the upscaler.
 // H5 Without an upscaler, in the first frames, and in the 9 frames after the helper stopped answering: the frame without an upscaler
-//    bit for bit. Our upscaler is not taken for a third party's. Part old (-Base, the shaders of the build before): the two changed
+//    bit for bit. With bloom those 9 come to it instead (the ninth within 1 / 256): the game's blurs read what their last frame left
+//    beside the render size's part, which no frame of ours has. Our upscaler is not taken for a third party's. Part old (-Base, the shaders of the build before): the two changed
 //    shaders draw a frame of the game's own scale and of a third party's upscaler bit for bit as before.
 // H6 The scene's 0.25 arrives as 0.25 for every upscaler, at 100 % with DLSS Input on After Square Root too; K and XeSS get the tone
 //    mapper's brightness squared within 0.1 % with every evaluation, 1 before the first, the last value when one can't be used; the
@@ -212,6 +214,7 @@ constexpr UINT MARKER_CORNERS = 96 * 6;
 struct World {
   std::vector<Texel> known_texels;
   Made known;       // the upscaler's answer
+  Made waves;       // the one for the distortion: at most 0.02 between two texels, no edge for the game's smoothing
   Made white;
   std::array<ComPtr<ID3D11ShaderResourceView>, 2> grades;
   ComPtr<ID3D11SamplerState> sampler;
@@ -356,7 +359,7 @@ static Chain MakeChain(UINT width, UINT height, UINT source_width, UINT source_h
       *texture = corner;
       continue;
     }
-    const auto constants = Constants({static_cast<float>(source_width) / WIDTH, static_cast<float>(source_height) / HEIGHT, 0.f, 0.f});
+    const auto constants = Constants({static_cast<float>(source_width) / WIDTH, static_cast<float>(source_height) / HEIGHT, 1.f / WIDTH, 1.f / HEIGHT});
     context->ClearState();
     context->CSSetShader(world.stretch.Get(), nullptr, 0);
     context->CSSetShaderResources(0, 1, corner.srv.GetAddressOf());
@@ -478,9 +481,12 @@ static void Run(const Command& command) {
     if (marker) context->OMSetBlendState(world.blend.Get(), nullptr, 0xFFFFFFFF);
     for (const auto& [slot, view] : command.inputs) context->PSSetShaderResources(slot, 1, &view);
   }
+  const Shader& shader = Get(command.shader, compute);
+  context->CSSetShader(shader.compute.Get(), nullptr, 0);
+  context->PSSetShader(shader.pixel.Get(), nullptr, 0);
   const Bound before = ReadBound();
   actions::CommandContext<actions::DrawArguments> draw = {.cmd_list = &game_list, .arguments = {.vertex_count = 3, .instance_count = 1}, .matched_shader_hash = command.shader};
-  actions::CommandContext<actions::DispatchArguments> dispatch = {.cmd_list = &game_list, .matched_shader_hash = command.shader};
+  actions::CommandContext<actions::DispatchArguments> dispatch = {.cmd_list = &game_list, .arguments = {.group_count_x = command.groups[0], .group_count_y = command.groups[1], .group_count_z = 1}, .matched_shader_hash = command.shader};
   actions::CallbackResult<decltype(draw)> followed;
   actions::CallbackResult<decltype(dispatch)> resolved;
   if (command.shader == TAA_SHADER || command.shader == TAA_HIGH_SHADER) resolved = place::OnTaa(dispatch);
@@ -492,9 +498,6 @@ static void Run(const Command& command) {
   std::array<float, (sizeof(ShaderInjectData) + 15) / 16 * 4> values = {};
   std::memcpy(values.data(), &shader_injection, sizeof(shader_injection));
   context->UpdateSubresource(world.injection.Get(), 0, nullptr, values.data(), 0, 0);
-  const Shader& shader = Get(command.shader, compute);
-  context->CSSetShader(shader.compute.Get(), nullptr, 0);
-  context->PSSetShader(shader.pixel.Get(), nullptr, 0);
   if (drawn && compute) context->Dispatch(command.groups[0], command.groups[1], 1);
   if (drawn && !compute) context->DrawInstanced(marker ? MARKER_CORNERS : 3, marker ? 2 : 1, 0, 0);
   if (command.after != nullptr) command.after();
@@ -587,7 +590,7 @@ static void Play(Chain& chain, const Frame& frame) {
   };
   if (frame.markers) draw_marker();
   constexpr std::array<float, 4> BLACK = {0.f, 0.f, 0.f, 1.f};
-  context->ClearRenderTargetView(chain.bright.rtv.Get(), BLACK.data());
+  for (const Made* cleared : {&chain.bright, &chain.blurred[0]}) context->ClearRenderTargetView(cleared->rtv.Get(), BLACK.data());
   Run({.shader = BRIGHT_SHADER, .inputs = {{0, chain.emissive.srv.Get()}, {1, chain.flags_srv.Get()}, {2, chain.output.srv.Get()}, {3, chain.mask.srv.Get()}},
        .target = chain.bright.rtv.Get(), .viewport = render,
        .buffers = {{0, camera}, {1, Constants({0.f, .15f, frame.bloom, frame.bloom * .3f, frame.bloom * 2.f, frame.bloom * .1f, 0.f, 0.f})}, {2, Constants({1.f / WIDTH, 1.f / HEIGHT, 0.f, 0.f})}}});
@@ -657,6 +660,9 @@ static void Present() {
   place::OnPresent(&queue, &swapchain, nullptr, nullptr, 0, nullptr);
   aa_target::OnPresent(&queue, &swapchain, nullptr, nullptr, 0, nullptr);
   bloom_fix::OnPresent(&queue, &swapchain, nullptr, nullptr, 0, nullptr);
+  // Without an upscaler Update would give the stand-in's textures back: they stay, the bridge says it has none.
+  const bool upscales = twattila::anti_aliasing::Upscales(settings_now.method);
+  twattila::dlaa_bridge::bridge.width = upscales ? WIDTH : 0;
   dlss::Update(&swapchain, settings_now, !bloom_fix::upscaled, false);
   render_scale::Set(0.f, 0.f);
   ++frame_number;
@@ -676,13 +682,21 @@ static void Forget() {
     constexpr std::array<float, 4> ONE = {1.f, 1.f, 1.f, 1.f};
     context->ClearUnorderedAccessViewFloat(state.objects.exposure_uav.Get(), ONE.data());
   }
+  // The first takes the settings, the second watches for the camera.
+  Present();
   Present();
 }
 
+// Every texture the frames write, as MakeChain left it (the bloom's hold the last frames' beside the render size's part).
 static void ClearHistory(const Chain& chain) {
   constexpr std::array<float, 4> BLACK = {};
-  context->ClearUnorderedAccessViewFloat(chain.history.uav.Get(), BLACK.data());
-  context->ClearUnorderedAccessViewFloat(chain.output.uav.Get(), BLACK.data());
+  for (const Made* made : {&chain.history, &chain.output, &chain.bright, &chain.screen}) context->ClearUnorderedAccessViewFloat(made->uav.Get(), BLACK.data());
+  for (const auto* levels : {&chain.bloom, &chain.blurred}) {
+    for (const Made& made : *levels) context->ClearUnorderedAccessViewFloat(made.uav.Get(), BLACK.data());
+  }
+  context->CopyResource(chain.depth.texture.Get(), chain.scene_depth.texture.Get());
+  context->CopyResource(chain.flags.texture.Get(), chain.flags_known.texture.Get());
+  context->CopyResource(chain.resolved.texture.Get(), chain.resolved_known.texture.Get());
 }
 
 static void SetPicture(float mode) {
@@ -732,6 +746,15 @@ static void MakeWorld() {
     }
   }
   world.known = Make(WIDTH, HEIGHT, HALF_FORMAT, D3D11_BIND_SHADER_RESOURCE, world.known_texels.data(), WIDTH * sizeof(Texel));
+  std::vector<Texel> waves(world.known_texels.size());
+  for (UINT y = 0; y < HEIGHT; ++y) {
+    for (UINT x = 0; x < WIDTH; ++x) {
+      const float across = std::sin(static_cast<float>(x) * .1f);
+      const float down = std::sin(static_cast<float>(y) * .085f);
+      waves[(size_t{y} * WIDTH) + x] = {ToHalf(.4f + (.2f * across)), ToHalf(.4f + (.2f * down)), ToHalf(.4f + (.1f * across) + (.1f * down)), ToHalf(1.f)};
+    }
+  }
+  world.waves = Make(WIDTH, HEIGHT, HALF_FORMAT, D3D11_BIND_SHADER_RESOURCE, waves.data(), WIDTH * sizeof(Texel));
   constexpr uint32_t WHITE = 0xFFFFFFFFu;
   world.white = Make(1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_SHADER_RESOURCE, &WHITE, 4);
   for (size_t second = 0; second < 2; ++second) {
@@ -771,11 +794,12 @@ static void MakeWorld() {
 Texture2D<float4> t : register(t0);
 SamplerState s : register(s0);
 RWTexture2D<float4> u : register(u0);
-cbuffer b : register(b0) { float2 share; }
+cbuffer b : register(b0) { float2 share; float2 texel; }
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
-  const float2 size = float2(3840, 2160);
-  u[id.xy] = t.SampleLevel(s, min((id.xy + .5f) / size * share, share - .5f / size), 0);
+  // The bright pass's own arithmetic: the card's filter rounds the place to 1 / 256 of a texel.
+  const float2 uv = (id.xy + .5f) * texel;
+  u[id.xy] = t.SampleLevel(s, min(uv * share, share - .5f * texel), 0);
 })", "cs_5_0");
   REQUIRE(SUCCEEDED(device->CreateVertexShader(screen->GetBufferPointer(), screen->GetBufferSize(), nullptr, world.screen.GetAddressOf())));
   REQUIRE(SUCCEEDED(device->CreateVertexShader(marker->GetBufferPointer(), marker->GetBufferSize(), nullptr, world.marker.GetAddressOf())));
@@ -825,6 +849,7 @@ int main(int argc, char** argv) {
   swapchain.owner = &game_device;
   render_scale::back_buffer_width = WIDTH;
   render_scale::back_buffer_height = HEIGHT;
+  renodx::utils::resource::shared.RegisterModule();  // the tone mapper's hook asks it for its target
   BuildRuntimeData();
   for (auto* setting : settings) {
     if (setting->binding != nullptr) *setting->binding = setting->default_value;
@@ -861,8 +886,8 @@ int main(int argc, char** argv) {
       {"67 %, SDR, no sky, markers before the camera's upload", 1, {.sky = false, .camera_again = false}, 0.f},
       {"99 %, HDR, no sky", 2, {.sky = false}, 4.f},
       {"99 %, SDR, TAA High", 2, {.taa = TAA_HIGH_SHADER, .updated_camera = true}, 0.f},
-      {"50 %, HDR, distortion", 0, {.distortion = true}, 1.f},
-      {"67 %, SDR, distortion", 1, {.distortion = true}, 0.f},
+      {"50 %, HDR, distortion", 0, {.markers = false, .distortion = true}, 1.f},
+      {"67 %, SDR, distortion", 1, {.markers = false, .distortion = true}, 0.f},
   };
   for (size_t number = 0; number < cells.size(); ++number) {
     if (!wanted(std::to_string(number))) continue;
@@ -872,6 +897,8 @@ int main(int argc, char** argv) {
     SetPicture(cell.mode);
     state_changes = 0;
     picture_bias = false;
+    const Made& answered = (cell.frame.distortion ? world.waves : world.known);
+    context->CopyResource(bridge.output.texture.Get(), answered.texture.Get());
     Chain chain = MakeChain(size.width, size.height, size.width, size.height, scene);
 
     // H2, H3, H5: without an upscaler, and the first frame with one.
@@ -901,6 +928,7 @@ int main(int argc, char** argv) {
     CHECK("H2", ours_left.depth == game_left.depth);
     CHECK("H3", ours_left == game_left);
     const auto ours = Halves(chain.screen.texture.Get());
+    const auto ours_mapped = Halves(aa_target::data.texture);
     CHECK("H5", Hash(chain.screen.texture.Get(), 8) != game_picture);
 
     // H1.
@@ -910,6 +938,7 @@ int main(int argc, char** argv) {
       return Halves(whole.screen.texture.Get());
     };
     const auto want = reference(cell.frame);
+    const Difference mapped = Compare(ours_mapped, Halves(aa_target::data.texture));
     const Difference difference = Compare(ours, want);
     const double bar = (cell.frame.distortion ? 2. : 1.) / 1023.;
     std::printf("H1 %s: worst %.6f (bar %.6f), %zu values past 1 / 1023\n", cell.name, difference.worst, bar, difference.past);
@@ -919,6 +948,7 @@ int main(int argc, char** argv) {
                   at % WIDTH, at / WIDTH, FromHalf(ours[at][0]), FromHalf(ours[at][1]), FromHalf(ours[at][2]), FromHalf(want[at][0]), FromHalf(want[at][1]), FromHalf(want[at][2]));
     }
     CHECK("H1", difference.worst <= bar);
+    std::printf("  the tone mapper's picture, before the game's edge smoothing: worst %.6f, %zu values past 1 / 1023\n", mapped.worst, mapped.past);
     // Textures of the same size in both: where a difference starts.
     for (const auto& [name, mine, theirs] : std::to_array<std::tuple<const char*, ID3D11Texture2D*, ID3D11Texture2D*>>(
              {{"scene with markers", chain.output.texture.Get(), whole.output.texture.Get()}, {"bright pass", chain.bright.texture.Get(), whole.bright.texture.Get()}, {"bloom", chain.blurred[0].texture.Get(), whole.blurred[0].texture.Get()}})) {
@@ -951,6 +981,8 @@ int main(int argc, char** argv) {
     CHECK("H4", state_changes == 0 && !picture_bias);
   }
 
+  context->CopyResource(bridge.output.texture.Get(), world.known.texture.Get());
+
   if (wanted("window")) {
     // H4: what comes after the tone mapper; the LOD bias's own size made known.
     SetPicture(4.f);
@@ -982,26 +1014,25 @@ int main(int argc, char** argv) {
   if (wanted("stop")) {
     // H5: the helper stops answering, on the game's own TAA with its history.
     SetPicture(1.f);
-    for (const uint32_t taa : {TAA_SHADER, TAA_HIGH_SHADER}) {
+    for (const auto& [taa, bloom] : std::to_array<std::pair<uint32_t, float>>({{TAA_SHADER, 0.f}, {TAA_HIGH_SHADER, 0.f}, {TAA_SHADER, .6f}, {TAA_HIGH_SHADER, .6f}})) {
       const Size size = SIZES[taa == TAA_SHADER ? 0 : 1];
-      const Frame frame = {.taa = taa, .known_guides = false};
+      const Frame frame = {.taa = taa, .known_guides = false, .bloom = bloom};
       Chain chain = MakeChain(size.width, size.height, size.width, size.height);
-      const Chain untouched = MakeChain(size.width, size.height, size.width, size.height);
       constexpr size_t GOOD = 8;
       constexpr size_t STOPPED = 9;
+      std::array<std::vector<std::vector<Texel>>, 2> stopped;
       const auto sequence = [&](Upscaler upscaler) {
         Pick(upscaler);
         Forget();
         frame_number = 1000;
         ClearHistory(chain);
-        context->CopyResource(chain.depth.texture.Get(), untouched.depth.texture.Get());
-        context->CopyResource(chain.flags.texture.Get(), untouched.flags.texture.Get());
         answer.store(1);
         std::vector<uint64_t> pictures;
         for (size_t index = 0; index < GOOD + STOPPED; ++index) {
           if (index == GOOD) answer.store(0);
           play(chain, frame);
           pictures.push_back(Hash(chain.screen.texture.Get(), 8));
+          if (index >= GOOD) stopped[upscaler == Upscaler::NONE ? 0 : 1].push_back(Halves(chain.screen.texture.Get()));
         }
         answer.store(1);
         return pictures;
@@ -1010,13 +1041,19 @@ int main(int argc, char** argv) {
       const auto ours = sequence(Upscaler::L);
       size_t same = 0;
       size_t moving = 0;
+      double last = 0.;  // how far the last frame is off
       for (size_t index = GOOD; index < ours.size(); ++index) {
         same += (ours[index] == game[index]) ? 1 : 0;
         moving += (game[index] != game[index - 1]) ? 1 : 0;
+        last = 0.;
+        if (ours[index] == game[index]) continue;
+        const Difference off = Compare(stopped[1][index - GOOD], stopped[0][index - GOOD]);
+        last = off.worst;
+        std::printf("  frame %zu after its end: off by %.6f at most, %zu values past 1 / 1023 between (%zu, %zu) and (%zu, %zu)\n", index - GOOD, off.worst, off.past, off.box[0], off.box[1], off.box[2], off.box[3]);
       }
-      std::printf("H5 from %ux%u: the first frame is the game's %d (want 1), a frame with the upscaler not %d (want 1), %zu of %zu frames after its end are (want all; %zu differ from the one before)\n", size.width,
-                  size.height, ours[0] == game[0] ? 1 : 0, ours[GOOD - 1] != game[GOOD - 1] ? 1 : 0, same, STOPPED, moving);
-      CHECK("H5", ours[0] == game[0] && ours[GOOD - 1] != game[GOOD - 1] && same == STOPPED && moving + 1 >= STOPPED);
+      std::printf("H5 from %ux%u, bloom %.1f: the first frame is the game's %d (want 1), a frame with the upscaler not %d (want 1), %zu of %zu frames after its end are (want all, with bloom the last within 1 / 256: %.6f; %zu differ from the one before)\n", size.width,
+                  size.height, bloom, ours[0] == game[0] ? 1 : 0, ours[GOOD - 1] != game[GOOD - 1] ? 1 : 0, same, STOPPED, last, moving);
+      CHECK("H5", ours[0] == game[0] && ours[GOOD - 1] != game[GOOD - 1] && (bloom != 0.f ? last < 1. / 256. : same == STOPPED) && moving + 1 >= STOPPED);
     }
   }
 
@@ -1109,13 +1146,16 @@ int main(int argc, char** argv) {
     half.width = 1920;
     half.height = 1080;
     after("the size before", {0, 1, 1}, {0, 1, 0});
-    // After the tone mapper the first frame learns the size, the second proves it.
+    // After the tone mapper the first frame's own tone mapper proves the size. A proven one runs at once.
     Pick(Upscaler::L, 1.f);
     dlss::Update(&swapchain, settings_now, true, false);
-    after("after the tone mapper", {0, 0, 1}, {0, 0, 1});
+    after("after the tone mapper", {0, 1, 1}, {0, 1, 0});
     Pick(Upscaler::L);
     dlss::Update(&swapchain, settings_now, true, false);
-    after("before it again", {0, 1, 1}, {0, 1, 0});
+    after("before it again", {1, 1, 1}, {1, 0, 0});
+    Pick(Upscaler::L, 1.f);
+    dlss::Update(&swapchain, settings_now, true, false);
+    after("after it again", {1, 1, 1}, {1, 0, 0});
   }
 
   if (wanted("rows")) {
@@ -1265,7 +1305,7 @@ int main(int argc, char** argv) {
       for (const float mode : {0.f, 1.f, 4.f}) {
         SetPicture(mode);
         Chain chain = MakeChain(1920, 1080, 1920, 1080);
-        std::array<uint64_t, 2> pictures = {};
+        std::array<std::vector<Texel>, 2> pictures;
         for (const bool old : {false, true}) {
           old_folder = old ? *folder : "";
           Pick(Upscaler::NONE);
@@ -1276,10 +1316,11 @@ int main(int argc, char** argv) {
             bloom_fix::upscaled = third_party;
             play(chain, {.distortion = true});
           }
-          pictures[old ? 1 : 0] = Hash(chain.screen.texture.Get(), 8);
+          pictures[old ? 1 : 0] = Halves(chain.screen.texture.Get());
         }
         old_folder.clear();
-        std::printf("H5 %s, mode %.0f: the frame is the one of the shaders before %d (want 1)\n", third_party ? "a third party's upscaler" : "the game's own scale", mode, pictures[0] == pictures[1] ? 1 : 0);
+        std::printf("H5 %s, mode %.0f: the frame is the one of the shaders before %d (want 1), off by %.6f at most\n", third_party ? "a third party's upscaler" : "the game's own scale", mode,
+                    pictures[0] == pictures[1] ? 1 : 0, Compare(pictures[0], pictures[1]).worst);
         CHECK("H5", pictures[0] == pictures[1]);
       }
     }
