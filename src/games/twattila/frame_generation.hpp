@@ -385,7 +385,12 @@ inline void OnReshadePresent(reshade::api::effect_runtime* runtime) {
   const bool presented = dlaa_bridge::PresentFrame(native, request);
   const std::unique_lock lock(state.mutex);
   state.presenting = (request.multiplier != 0 && presented);
-  helper_syncs.store(state.presenting && ((dlaa_bridge::FrameGenerationPresented() >> 16) & 1u) != 0u, std::memory_order_relaxed);
+  // In exclusive full screen the game's own picture can be the one shown: it keeps its V-Sync [AMD: FidelityFX 2.4.0
+  // FrameInterpolationSwapchainDX12.cpp:692 asks at every present; Intel: XeSS-FG guide :650-654, off there].
+  BOOL exclusive = FALSE;
+  reinterpret_cast<IDXGISwapChain*>(runtime->get_native())->GetFullscreenState(&exclusive, nullptr);
+  helper_syncs.store(state.presenting && ((dlaa_bridge::FrameGenerationPresented() >> 16) & 1u) != 0u && exclusive == FALSE,
+                     std::memory_order_relaxed);
   if (state.presenting && request.inputs) {
     state.presented_sdr = request.sdr_output;
   }
