@@ -349,7 +349,7 @@ int main(int argc, char** argv) {
     failures += right ? 0 : 1;
   };
 
-  const nrd::ReblurSettings settings = NrdResampledSettings(60.f, 1.f);
+  const nrd::ReblurSettings settings = twattila::NrdResampledSettings(60.f, 1.f);
   // The caller's own heap and root signature.
   const D3D12_DESCRIPTOR_HEAP_DESC other_heap_desc = {.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, .NumDescriptors = 16, .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
   ComPtr<ID3D12DescriptorHeap> other_heap;

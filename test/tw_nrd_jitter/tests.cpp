@@ -443,8 +443,8 @@ bool RunArm(Card* card, View view, Arm arm, uint32_t seed, const std::vector<Tru
     }
     card->To(card->motion.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     const nrd::SigmaSettings sigma =
-        twattila::dlaa_helper::NrdShadowSettings(FPS, {constants.toward_sun[0], constants.toward_sun[1], constants.toward_sun[2]});
-    const nrd::ReblurSettings reblur = twattila::dlaa_helper::NrdOcclusionSettings(FPS, denoisers->ambient.FramesSinceReset(frame, arm == Arm::FRESH), 1.f, false);
+        twattila::NrdShadowSettings(FPS, {constants.toward_sun[0], constants.toward_sun[1], constants.toward_sun[2]});
+    const nrd::ReblurSettings reblur = twattila::NrdOcclusionSettings(FPS, denoisers->ambient.FramesSinceReset(frame, arm == Arm::FRESH), 1.f, false);
     if (!denoisers->sun.Run(card->list.Get(), 0, constants.now_rows, {}, named, frame, arm == Arm::FRESH, WIDTH, HEIGHT, 1.f, &sigma, card->motion.Get())) return false;
     denoisers->sun.Finish(card->list.Get(), nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, nullptr, {}, card->outputs[0].Get(), OUTPUT_FORMAT);
     if (!denoisers->ambient.Run(card->list.Get(), 0, constants.now_rows, {}, named, frame, arm == Arm::FRESH, WIDTH, HEIGHT, 1.f, &reblur, card->motion.Get())) return false;
