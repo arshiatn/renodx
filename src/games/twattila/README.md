@@ -54,8 +54,10 @@ The 64-bit version requires ReShade 6.9.0 or newer with add-on support (older Re
 - New, on at 100 m with ray tracing: **Soldiers Out of View (Experimental)**: soldiers, horses, elephants and siege engines
   just outside the picture still cast shadows, show in reflections and bounce light. Off, 50 m, 100 m, 200 m or All (100 m is
   what Epic suggests for Unreal Engine's ray tracing). Ships are not in it yet. When a big battle fills the ray scene's room for
-  soldiers, the distance shrinks by itself; those in the picture always come first. Needs the 64-bit plug-in.
+  soldiers, the distance shrinks by itself, and it doesn't grow while grass, trees and walls fill the scene; those in the
+  picture always come first. Needs the 64-bit plug-in.
   Their dust, splashes, blood and torches run out there too.
+- With the game's **Proximity Fading** on, soldiers behind the camera count as well; those in the picture fade as the game does it.
 - While it reaches out, the game's Fast Soldier Culling is off; its value comes back without it. A choice made in that test row
   wins. Soldiers drawn as flat pictures (far away, or on low unit settings) then cast their shadows from every side, at any
   distance.
