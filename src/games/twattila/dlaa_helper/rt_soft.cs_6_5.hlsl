@@ -15,8 +15,16 @@
 #include "./rt_scene.hlsli"
 #include "./rt_camera.hlsli"
 
+#if defined(LATE_SURFACE)  // the late surfaces' (rt_late_sun.hlsl); a neighbour without one is left out, as the sky is
+#include "./rt_late_surface.hlsli"
+RWTexture2D<unorm float> visibility : register(u133);
+RWTexture2D<float2> sun_rays : register(u135);
+#define POSITION_AT(pixel) LateSurfaceAt(pixel).position
+#else
 RWTexture2D<unorm float> visibility : register(u0);
 RWTexture2D<float2> sun_rays : register(u2);
+#define POSITION_AT(pixel) positions[pixel]
+#endif
 
 static const int SEARCH_RADIUS = 8;
 static const float MAX_RADIUS = 16.f;
@@ -26,7 +34,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   if (id.x >= width || id.y >= height) return;
   const int2 pixel = int2(id.xy);
   const int2 last = int2(width, height) - 1;
-  const float4 position = positions[pixel];
+  const float4 position = POSITION_AT(pixel);
   const float2 center = sun_rays[pixel];
   if (position.w <= 0.f) {
     visibility[pixel] = 1.f;
@@ -49,9 +57,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     visibility[pixel] = center.x;
     return;
   }
-  const float4 right = positions[clamp(pixel + int2(1, 0), 0, last)];
-  const float4 below = positions[clamp(pixel + int2(0, 1), 0, last)];
-  const float4 left = positions[clamp(pixel - int2(1, 0), 0, last)];
+  const float4 right = POSITION_AT(clamp(pixel + int2(1, 0), 0, last));
+  const float4 below = POSITION_AT(clamp(pixel + int2(0, 1), 0, last));
+  const float4 left = POSITION_AT(clamp(pixel - int2(1, 0), 0, last));
   const float pixel_size = max(min(min(distance(right.xyz, position.xyz), distance(left.xyz, position.xyz)),
                                    distance(below.xyz, position.xyz)),
                                1.0001425e-3f * position.w);
@@ -60,7 +68,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     visibility[pixel] = center.x;
     return;
   }
+#if defined(LATE_SURFACE)
+  const float3 normal = LateSurfaceAt(pixel).normal;
+#else
   const float3 normal = SurfaceNormal(pixel, position);
+#endif
   const float plane_tolerance = 0.020002294f + 0.02f * position.w;
   const int reach = (int)ceil(radius);
   const int step = max(reach / 4, 1);
@@ -71,7 +83,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     [loop]
     for (int x = -reach; x <= reach; x += step) {
       const int2 sample_pixel = clamp(pixel + int2(x, y), 0, last);
-      const float4 sample_position = positions[sample_pixel];
+      const float4 sample_position = POSITION_AT(sample_pixel);
       if (sample_position.w <= 0.f) continue;
       const float tent = saturate(1.f - length(float2(x, y)) / (radius + 1.f));
       const float weight = tent * saturate(1.f - abs(dot(sample_position.xyz - position.xyz, normal)) / plane_tolerance);

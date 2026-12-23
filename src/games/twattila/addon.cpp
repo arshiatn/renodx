@@ -81,6 +81,7 @@
 #include "./grass_fade.hpp"
 #include "./graphics_page.hpp"
 #include "./psycho35_settings.hpp"
+#include "./late_light.hpp"
 #include "./light_bounce.hpp"
 #include "./lighting_settings.hpp"
 #include "./module_version.hpp"
@@ -284,6 +285,27 @@ void ApplyRecommendedPreset() {
 renodx::mods::shader::CustomShaders custom_shaders;
 renodx::utils::settings::Settings settings;
 
+// Late light's triggers (late_light.hpp): what of the game's ends its late draws.
+bool OnLateLightCopy(reshade::api::command_list* cmd_list, reshade::api::resource source, reshade::api::resource) {
+  if (twattila::late_light::Waiting()) {
+    if (auto* native = twattila::rt_scene::internal::NativeContext(cmd_list); native != nullptr) {
+      twattila::late_light::OnCopy(native, reinterpret_cast<ID3D11Resource*>(source.handle));
+    }
+  }
+  return false;
+}
+void OnLateLightBind(reshade::api::command_list* cmd_list, uint32_t, const reshade::api::resource_view*, reshade::api::resource_view) {
+  if (twattila::late_light::Waiting()) {
+    if (auto* native = twattila::rt_scene::internal::NativeContext(cmd_list); native != nullptr) twattila::late_light::OnBind(native);
+  }
+}
+bool OnLateLightReader(reshade::api::command_list* cmd_list) {
+  if (twattila::late_light::Waiting()) {
+    if (auto* native = twattila::rt_scene::internal::NativeContext(cmd_list); native != nullptr) twattila::late_light::OnReader(native);
+  }
+  return twattila::rt_scene::OnReflectionDraw(cmd_list);
+}
+
 void BuildRuntimeData() {
   custom_shaders = {
       UpgradeRTVReplaceShader(0x8BF6B657),
@@ -327,7 +349,7 @@ void BuildRuntimeData() {
   // The reflections' draws (ssr00, ssr01; ssr02-05 their Shader Model 4 / 4.1 builds): the ray-traced reflections, else the
   // depth pyramid (rt_scene.hpp, ssr_hiz.hpp). The game's MSAA builds (ssr06, ssr07) have neither.
   for (const uint32_t hash : {0x66006BEAu, 0x47D75349u, 0x485F33D7u, 0x0AC579F6u, 0x8E734BAAu, 0xC8BD2B2Fu}) {
-    custom_shaders[hash].on_draw = twattila::rt_scene::OnReflectionDraw;
+    custom_shaders[hash].on_draw = ATTILA64 ? OnLateLightReader : twattila::rt_scene::OnReflectionDraw;
     custom_shaders[hash].on_drawn = twattila::rt_scene::OnReflectionDrawn;
   }
 #if defined(RENODX_TW_TRACED_GI_FORM)
@@ -2369,6 +2391,9 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
   const bool reflections_occluded = rt_settings.path_ambient && !rt_settings.specular_occlusion && path_reflection_occlusion > 0.f;
   rt_settings.specular_occlusion = rt_settings.specular_occlusion || reflections_occluded;
   shader_injection.reflection_occlusion = reflections_occluded ? path_reflection_occlusion : 1.f;
+  if constexpr (ATTILA64) {
+    twattila::late_light::OnPresent();
+  }
   twattila::rt_scene::Update(rt_settings);
   if (const auto answer = twattila::rt_scene::RaysShadowTheSun(); answer.value_or(rays_shadow_the_sun) != rays_shadow_the_sun) {
     rays_shadow_the_sun = *answer;
@@ -2394,6 +2419,8 @@ void OnPresent(reshade::api::command_queue* queue, reshade::api::swapchain* swap
     aa_settings.color_before_transparency = color_before_row != 0.f;
     // The water is Ray Reconstruction's surface, with what shows through it, with and without its own rays.
     aa_settings.late_guides = true;
+    // The water's own sun shadow (late_light.hpp): its textures in the bridge.
+    aa_settings.late_light = rt_settings.shadows_only;
   }
   twattila::rt_scene::Configure(rt_settings, &aa_settings);
   twattila::anti_aliasing::Update(swapchain, aa_settings);
@@ -5160,6 +5187,48 @@ bool AttachAddon() {
     }
   }
   if constexpr (ATTILA64) {
+    // The battle's plane and river take the sun's shadow on their own surface (R-2409): after all else that binds for their draws.
+    twattila::late_light::Install({
+        .frame = [] {
+          const auto& bridge = twattila::dlaa_bridge::bridge;
+          auto& runtime = twattila::rt_scene::internal::runtime;
+          const std::shared_lock lock(runtime.mutex);
+          return twattila::late_light::Frame{
+              .number = runtime.frame,
+              .shadows_only = twattila::rt_scene::internal::active.load(std::memory_order_relaxed) && runtime.settings.shadows_only,
+              .traced = runtime.traced_frame == runtime.frame,
+              .occluded = runtime.occlusion_frame == runtime.frame,
+              .occlusion = runtime.objects.occlusion_srv.Get(),
+              .tint = runtime.settings.coloured_shadows ? bridge.rt_tint.srv.Get() : nullptr,
+              .render_size = {runtime.positions.size[0], runtime.positions.size[1]},
+              .camera = {runtime.positions.camera[0], runtime.positions.camera[1], runtime.positions.camera[2]},
+              .textures = {.depth_target = bridge.rt_late_depth.rtv.Get(), .depth = bridge.rt_late_depth.srv.Get(),
+                           .surface_target = bridge.rt_late_surface.rtv.Get(), .surface = bridge.rt_late_surface.srv.Get(),
+                           .visibility = bridge.rt_late_visibility.srv.Get(), .tint = bridge.rt_late_tint.srv.Get(),
+                           .tint_target = bridge.rt_late_tint.uav.Get(), .width = bridge.width, .height = bridge.height}};
+        },
+        .whole_light = twattila::screen_space_shadows::WholeLight,
+        .before_shared_writes = twattila::dlaa_bridge::BeforeSharedWrites,
+        .trace = [](ID3D11DeviceContext* native) {
+          twattila::dlaa_bridge::LateRequest request;
+          bool denoised = false;
+          {
+            auto& runtime = twattila::rt_scene::internal::runtime;
+            const std::shared_lock lock(runtime.mutex);
+            request = {.frame = runtime.frame,
+                       .size = {runtime.positions.size[0], runtime.positions.size[1]},
+                       .inverse_view_projection = runtime.positions.inverse_view_projection};
+            denoised = twattila::rt_scene::internal::NrdAsked(runtime.settings);
+          }
+          if (denoised) twattila::anti_aliasing::WriteLateGuides(native);
+          return twattila::dlaa_bridge::TraceLate(native, request);
+        },
+    });
+    reshade::register_event<reshade::addon_event::copy_resource>(OnLateLightCopy);
+    reshade::register_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnLateLightBind);
+    reshade::register_event<reshade::addon_event::destroy_device>(twattila::late_light::OnDestroyDevice);
+  }
+  if constexpr (ATTILA64) {
     // Ropes, nets and sail edges: the one shader that writes depth after the reflection pass (the sky writes the clear's 1).
     renodx::utils::command_action::Register(
         twattila::anti_aliasing::OnLateDepthDraw, {.shader_hash = 0xDF98CBDF, .command_types = renodx::utils::command_action::COMMAND_TYPE_DIRECT_DRAW});
@@ -5192,6 +5261,12 @@ void DetachAddon() {
 
   twattila::device_loss::Uninstall();
   twattila::buffer_pool::Uninstall();
+  if constexpr (ATTILA64) {
+    reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::late_light::OnDestroyDevice);
+    reshade::unregister_event<reshade::addon_event::bind_render_targets_and_depth_stencil>(OnLateLightBind);
+    reshade::unregister_event<reshade::addon_event::copy_resource>(OnLateLightCopy);
+    twattila::late_light::Uninstall();
+  }
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::particle_layer::OnDestroyDevice);
   reshade::unregister_event<reshade::addon_event::destroy_device>(twattila::water_effects::OnDestroyDevice);
   twattila::particle_layer::Uninstall();

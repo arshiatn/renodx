@@ -5900,7 +5900,9 @@ inline std::string GameMemory() {
                              &bridge.normals, &bridge.roughness, &bridge.rt_vertices, &bridge.rt_positions, &bridge.rt_sun, &bridge.rt_visibility,
                              &bridge.rt_ambient, &bridge.rt_light, &bridge.rt_bounce, &bridge.rt_light_mask, &bridge.rt_fog, &bridge.rt_fog_lights,
                              &bridge.rt_tint, &bridge.rt_reflection, &bridge.rt_specular, &bridge.rt_environment, &bridge.rr_hit_distance,
-                             &bridge.dlss_exposure_texture, &bridge.fg_motion, &bridge.rt_atlas}) {
+                             &bridge.dlss_exposure_texture, &bridge.fg_motion, &bridge.rt_atlas,
+                             &static_cast<const dlaa_bridge::Texture&>(bridge.rt_late_depth), &static_cast<const dlaa_bridge::Texture&>(bridge.rt_late_surface),
+                             &bridge.rt_late_visibility, &bridge.rt_late_tint}) {
     if (!shared->texture) continue;
     D3D11_TEXTURE2D_DESC desc = {};
     shared->texture->GetDesc(&desc);

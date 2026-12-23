@@ -1279,6 +1279,8 @@ struct Runtime {
   std::vector<uint32_t> end_site_hashes;  // forward_hashes patched with Patch's end_site (PatchForwardShadows)
   std::vector<uint32_t> whole_light_hashes;  // forward_hashes patched with Patch's shadowless (PatchForwardShadows)
   std::unordered_map<uint32_t, std::span<const SunRead>> sun_reads;  // Patch's `reads` by hash (SetForwardSunReads, SunDraw::shadowless_reads)
+  std::vector<uint32_t> twin_hashes;  // forward_hashes also built with the shadow on the whole light (KeepWholeLight)
+  std::unordered_map<uint32_t, std::vector<uint8_t>> whole_light_twins;  // those builds by the game's hash
   DeviceObjects objects;
   uint32_t off_presents = 0;
   // Light Through Banners (InstallThin): the G-buffer colour's gamma for their colour, the frame their depth is of.
@@ -2007,6 +2009,9 @@ inline bool OnCreatePipeline(reshade::api::device* device, reshade::api::pipelin
       const bool on_clouds = shadowless && std::ranges::find(runtime.cloud_hashes, hash) != runtime.cloud_hashes.end();
       entry->second = Patch(code, forward, sun_colour_register, declare_position, end_site, shadowless || whole_light,
                             (shadowless ? lobe_reads->second : 0u), (ruled ? sun_reads->second : std::span<const SunRead>()), on_clouds);
+      if (std::ranges::find(runtime.twin_hashes, hash) != runtime.twin_hashes.end()) {
+        runtime.whole_light_twins[hash] = Patch(code, true, sun_colour_register, declare_position, true, true);
+      }
       std::stringstream s;
       s << "[Total War] Screen-space shadows: " << (forward ? "forward shader " : "sun shader ") << PRINT_CRC32(hash);
       if (entry->second.empty()) {
@@ -2628,6 +2633,19 @@ inline void PatchForwardShadows(std::span<const uint32_t> hashes, bool declare_p
   }
 }
 
+// The forward shaders `hashes` also built with the shadow on the whole of the sun's light (Patch's end_site and shadowless), beside
+// what the game gets: late_light.hpp's draw in full shadow.
+inline void KeepWholeLight(std::span<const uint32_t> hashes) {
+  const std::unique_lock lock(internal::runtime.mutex);
+  internal::runtime.twin_hashes.assign(hashes.begin(), hashes.end());
+}
+// One of them (empty: none). A build stays where it is once it is made.
+inline std::span<const uint8_t> WholeLight(uint32_t hash) {
+  const std::shared_lock lock(internal::runtime.mutex);
+  const auto twin = internal::runtime.whole_light_twins.find(hash);
+  return twin != internal::runtime.whole_light_twins.end() ? std::span<const uint8_t>(twin->second) : std::span<const uint8_t>();
+}
+
 // Patch's `reads` for those of `hashes` that PatchForwardShadows patches on the whole light. `reads` stays the caller's.
 inline void SetForwardSunReads(std::span<const uint32_t> hashes, std::span<const SunRead> reads) {
   const std::unique_lock lock(internal::runtime.mutex);
@@ -2653,6 +2671,7 @@ inline void Uninstall() {
   internal::runtime.end_site_hashes.clear();
   internal::runtime.whole_light_hashes.clear();
   internal::runtime.sun_reads.clear();
+  internal::runtime.twin_hashes.clear();
 }
 
 }  // namespace twattila::screen_space_shadows

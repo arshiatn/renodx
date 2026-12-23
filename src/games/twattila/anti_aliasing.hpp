@@ -161,6 +161,7 @@ struct Settings {
   // Path-Traced Torch Light's textures in the set (dlaa_bridge PrepareOptions::torch_di; rt_scene.hpp Configure: the row with
   // Ray Reconstruction).
   bool torch_di = false;
+  bool late_light = false;  // late light's textures in the set (dlaa_bridge PrepareOptions::late_light)
   // The upscaler on the lit scene before the tone mapper, just before the first pass that reads it, so the game's bloom,
   // automatic exposure and tone mapper all read its result at the display's size [NV: DLSS Programming Guide 310.9.16
   // 3.1: in post-processing before tone mapping, as close to its start as possible; DLSS-RR Integration Guide 3.1]. Needs
@@ -535,6 +536,7 @@ struct Runtime {
   std::vector<Upload> uploads;
   ID3D11Buffer* main_camera = nullptr;  // the main view's camera buffer at its last sun light draw (an identity: not held)
   ComPtr<ID3D11Texture2D> scene_depth;
+  bool late_motion = false;  // the next WriteTraceMotion writes again, with the late surfaces in the depth (WriteLateGuides)
   // The depth the frame's reflection pass read (KeepReflectionDepth): the game's copy of the G-buffer's, last made right
   // before that pass (Attila's), so the final depth differs from it where something was drawn since.
   ComPtr<ID3D11ShaderResourceView> pass_depth;
@@ -1896,7 +1898,8 @@ inline bool PrepareBridge(ID3D11Device* device) {
       {.motion_format = formats.upscaler,
        .depth_format = formats.depth,
        .exposure_texture = exposure_wanted.load(std::memory_order_relaxed) && !runtime.no_points,
-       .torch_di = settings.torch_di});
+       .torch_di = settings.torch_di,
+       .late_light = settings.late_light});
   // A new set (its fence not used yet; another display size or device makes one too): NGX's sizes may be asked for again.
   if (prepared && dlaa_bridge::bridge.value == 0) {
     runtime.size_asks = {};
@@ -2378,9 +2381,10 @@ inline bool WriteTraceMotion(ID3D11DeviceContext* native) {
   const std::unique_lock lock(runtime.mutex);
   auto& bridge = dlaa_bridge::bridge;
   auto& objects = runtime.objects;
+  const bool late = std::exchange(runtime.late_motion, false);
   if (!bridge.motion.uav) return false;
   const bool early = !runtime.scene_depth;
-  if (objects.trace_motion_frame != runtime.frame || (objects.trace_motion_early && !early)) {
+  if (late || objects.trace_motion_frame != runtime.frame || (objects.trace_motion_early && !early)) {
     // Before the frame's first sun light draw its depth is the kept channel 4, the same depth-stencil buffer, once the game
     // copied it this frame for its AO pass (TraceGuides' from_copy).
     ComPtr<ID3D11Texture2D> depth = runtime.scene_depth;
@@ -2397,7 +2401,7 @@ inline bool WriteTraceMotion(ID3D11DeviceContext* native) {
     objects.trace_motion_frame = runtime.frame;
     objects.trace_motion_early = early;
     if (frame_trace::Tracing()) {
-      frame_trace::Mark(early ? "bridge motion written before the sun light draws" : "bridge motion written after the first sun light draw");
+      frame_trace::Mark(late ? "bridge motion written with the late surfaces" : (early ? "bridge motion written before the sun light draws" : "bridge motion written after the first sun light draw"));
     }
   }
   return objects.motion_joined && runtime.camera_frame == runtime.frame && !camera_cut::frame_cut.load(std::memory_order_relaxed)
@@ -3549,11 +3553,7 @@ inline void ArmGuidesCheck() {
 // WATER_GUIDE_FADED first the water's motion (the AA pass's, made from the depth-stencil buffer this pass reads at t8, the
 // water in it, rt_scene OnReflectionDraw's, and the object motion drawn so far: the ocean's in it) into the guides' own
 // target; the sun light draws' guides have no water, so they need none.
-inline void RewriteGuides(ID3D11DeviceContext* native) {
-  std::array<ID3D11ShaderResourceView*, 3> gbuffer = {};
-  native->PSGetShaderResources(0, 3, gbuffer.data());
-  ComPtr<ID3D11ShaderResourceView> depth_view;
-  native->PSGetShaderResources(8, 1, depth_view.GetAddressOf());
+inline void RewriteGuidesFrom(ID3D11DeviceContext* native, const std::array<ID3D11ShaderResourceView*, 3>& gbuffer, ID3D11ShaderResourceView* depth_view) {
   {
     const std::unique_lock lock(internal::runtime.mutex);
     auto& runtime = internal::runtime;
@@ -3605,9 +3605,30 @@ inline void RewriteGuides(ID3D11DeviceContext* native) {
     }
     if (objects.guides_frame == runtime.frame) internal::WriteGuides(native, gbuffer, water_motion_view);
   }
+}
+
+// RewriteGuidesFrom what the reflection pass has bound.
+inline void RewriteGuides(ID3D11DeviceContext* native) {
+  std::array<ID3D11ShaderResourceView*, 3> gbuffer = {};
+  native->PSGetShaderResources(0, 3, gbuffer.data());
+  ComPtr<ID3D11ShaderResourceView> depth_view;
+  native->PSGetShaderResources(8, 1, depth_view.GetAddressOf());
+  RewriteGuidesFrom(native, gbuffer, depth_view.Get());
   for (auto* view : gbuffer) {
     if (view != nullptr) view->Release();
   }
+}
+
+// Before the late surfaces' request (late_light.hpp) under NRD: its guides and, at the request, its motion with them in it (SIGMA
+// reads both: NRD-Sample TraceOpaque.cs.hlsl:447, SIGMA_TemporalStabilization.cs.hlsl:136).
+inline void WriteLateGuides(ID3D11DeviceContext* native) {
+  std::array<ComPtr<ID3D11ShaderResourceView>, 4> views;
+  {
+    const std::unique_lock lock(internal::runtime.mutex);
+    views = internal::runtime.guides_gbuffer;
+    internal::runtime.late_motion = true;
+  }
+  RewriteGuidesFrom(native, {views[0].Get(), views[1].Get(), views[2].Get()}, views[3].Get());
 }
 
 // A draw of a host's shaders that write depth after its reflection pass (Settings::late_guides).

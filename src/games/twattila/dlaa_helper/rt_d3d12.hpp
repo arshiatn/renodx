@@ -116,6 +116,8 @@
 #include "rt_nrd_front_REFLECT_OCCLUSION.h"   // dxc -Fh (build.ps1)
 #include "rt_nrd_front_SUN.h"              // dxc -Fh (build.ps1)
 #include "rt_nrd_front_SUN_AMBIENT.h"      // dxc -Fh (build.ps1)
+#include "rt_nrd_front_LATE_SUN.h"         // dxc -Fh (build.ps1)
+#include "rt_nrd_front_LATE_SUN_SOLID.h"   // dxc -Fh (build.ps1)
 #endif
 #include "rt_bounce.h"            // dxc -Fh (build.ps1)
 #include "rt_bounce_omm.h"        // dxc -Fh (build.ps1)
@@ -217,6 +219,11 @@
 #include "rt_probe.h"             // dxc -Fh (build.ps1)
 #include "rt_probe_omm.h"         // dxc -Fh (build.ps1)
 #include "rt_scene_data.h"        // dxc -Fh (build.ps1)
+#include "rt_late_soft.h"         // dxc -Fh (build.ps1)
+#include "rt_late_sun.h"          // dxc -Fh (build.ps1)
+#include "rt_late_sun_omm.h"      // dxc -Fh (build.ps1)
+#include "rt_late_sun_nearest.h"      // dxc -Fh (build.ps1)
+#include "rt_late_sun_nearest_omm.h"  // dxc -Fh (build.ps1)
 #include "rt_soft.h"              // dxc -Fh (build.ps1)
 #include "rt_sway.h"              // dxc -Fh (build.ps1)
 #include "rt_trace.h"             // dxc -Fh (build.ps1)
@@ -1106,9 +1113,9 @@ class RtScene12 {
     const Clock::duration device_took = device_made - initialize_started - bakers_took;  // the CPU bakers' load apart
     const D3D12_COMMAND_QUEUE_DESC queue_desc = {.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
     if (GetEnvironmentVariableW(L"RENODX_TW_NO_GPU_TIMES", nullptr, 0) == 0) {
-      const D3D12_QUERY_HEAP_DESC heap_desc = {.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP, .Count = static_cast<UINT>(SLOTS * STAMPS)};
+      const D3D12_QUERY_HEAP_DESC heap_desc = {.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP, .Count = LateStamp(SLOTS, 0)};
       const D3D12_HEAP_PROPERTIES readback_heap = {.Type = D3D12_HEAP_TYPE_READBACK};
-      const D3D12_RESOURCE_DESC readback_desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = SLOTS * STAMPS * sizeof(uint64_t),
+      const D3D12_RESOURCE_DESC readback_desc = {.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER, .Width = LateStamp(SLOTS, 0) * sizeof(uint64_t),
                                                  .Height = 1, .DepthOrArraySize = 1, .MipLevels = 1, .SampleDesc = {.Count = 1},
                                                  .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
       if (FAILED(device_->CreateQueryHeap(&heap_desc, IID_PPV_ARGS(timestamps_.GetAddressOf())))
@@ -1581,6 +1588,10 @@ class RtScene12 {
          .OffsetInDescriptorsFromTableStart = UNUSED_U113},
         {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = LIGHT_PDF_MIPS - LIGHT_PDF_LARGE_MIPS, .BaseShaderRegister = 165,
          .OffsetInDescriptorsFromTableStart = LIGHT_PDF_WRITTEN_SMALL},
+        // Late light (R-2409): the surfaces t25 and t26, its outputs and its denoisers' inputs u133-u143.
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV, .NumDescriptors = 2, .BaseShaderRegister = 25, .OffsetInDescriptorsFromTableStart = LATE_DEPTH},
+        {.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV, .NumDescriptors = DESCRIPTOR_COUNT - LATE_VISIBILITY, .BaseShaderRegister = 133,
+         .OffsetInDescriptorsFromTableStart = LATE_VISIBILITY},
     }};
     // 11 root descriptors x 2 + the table + 40 constants: 63 of the 64 DWORDs. The 11th is ReSTIR PT's constants, or in the
     // lab build NRD_SAMPLER_ARMS (which has no ReSTIR PT) R-1931's sampler constants.
@@ -1676,12 +1687,14 @@ class RtScene12 {
         add_ahead(dxr12_ ? code_omm : code);
       };
       for (const std::span<const unsigned char> code : std::initializer_list<std::span<const unsigned char>>{
-               RT_SOFT, RT_SCENE_DATA, RT_PLACE, RT_KEPT_BOXES, RT_TLAS_INSTANCES, RT_CACHE_RESOLVE, RT_REFLECT_FILTER, RT_AO_SPATIAL, RT_AO_TEMPORAL, RT_GI_TEMPORAL,
+               RT_SOFT, RT_LATE_SOFT, RT_SCENE_DATA, RT_PLACE, RT_KEPT_BOXES, RT_TLAS_INSTANCES, RT_CACHE_RESOLVE, RT_REFLECT_FILTER, RT_AO_SPATIAL, RT_AO_TEMPORAL, RT_GI_TEMPORAL,
                RT_GI_SPATIAL}) {
         add_ahead(code);
       }
       add_query_ahead(RT_TRACE, RT_TRACE_OMM);
       add_query_ahead(RT_TRACE_AO_HIT, RT_TRACE_AO_HIT_OMM);
+      add_query_ahead(RT_LATE_SUN, RT_LATE_SUN_OMM);
+      add_query_ahead(RT_LATE_SUN_NEAREST, RT_LATE_SUN_NEAREST_OMM);
 #if defined(RENODX_RRG)
       if (rrg_library_ != nullptr) {
         add_query_ahead(RT_TRACE_AO_HIT_WHITE, RT_TRACE_AO_HIT_WHITE_OMM);
@@ -1828,6 +1841,10 @@ class RtScene12 {
     if ((!trace_pipeline_ && !MakePso(RT_TRACE, sizeof(RT_TRACE), &trace_pipeline_))
         || (!trace_ao_hit_pipeline_ && !MakePso(RT_TRACE_AO_HIT, sizeof(RT_TRACE_AO_HIT), &trace_ao_hit_pipeline_))
         || (!bounce_pipeline_ && !MakePso(RT_BOUNCE, sizeof(RT_BOUNCE), &bounce_pipeline_)) || !MakePso(RT_SOFT, sizeof(RT_SOFT), &soft_pipeline_)
+        || !MakePso(RT_LATE_SOFT, sizeof(RT_LATE_SOFT), &late_soft_pipeline_)
+        || !(dxr12_ ? MakePso(RT_LATE_SUN_OMM, sizeof(RT_LATE_SUN_OMM), &late_sun_pipelines_[0]) : MakePso(RT_LATE_SUN, sizeof(RT_LATE_SUN), &late_sun_pipelines_[0]))
+        || !(dxr12_ ? MakePso(RT_LATE_SUN_NEAREST_OMM, sizeof(RT_LATE_SUN_NEAREST_OMM), &late_sun_pipelines_[1])
+                    : MakePso(RT_LATE_SUN_NEAREST, sizeof(RT_LATE_SUN_NEAREST), &late_sun_pipelines_[1]))
         || !MakePso(RT_SCENE_DATA, sizeof(RT_SCENE_DATA), &scene_data_pipeline_) || !MakePso(RT_PLACE, sizeof(RT_PLACE), &place_pipeline_)
         || !MakePso(RT_KEPT_BOXES, sizeof(RT_KEPT_BOXES), &kept_boxes_pipeline_)
         || !MakePso(RT_TLAS_INSTANCES, sizeof(RT_TLAS_INSTANCES), &tlas_instances_pipeline_)
@@ -2577,6 +2594,23 @@ class RtScene12 {
       di_light_ = {};
     }
 #endif
+    // Late light's (v73): the surfaces in, the sun on them out; all four or none.
+    if (version >= 73 && shared.rt_late_tint != 0) {
+      if (open(shared.rt_late_depth, &late_depth_) && open(shared.rt_late_surface, &late_surface_) && open(shared.rt_late_visibility, &late_visibility_)
+          && open(shared.rt_late_tint, &late_tint_)) {
+        const auto read = [&](const ComPtr<ID3D12Resource>& texture, UINT descriptor) {
+          const D3D12_SHADER_RESOURCE_VIEW_DESC view = {.Format = texture->GetDesc().Format, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+                                                        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
+          device_->CreateShaderResourceView(texture.Get(), &view, Descriptor(descriptor));
+        };
+        read(late_depth_, LATE_DEPTH);
+        read(late_surface_, LATE_SURFACE);
+        Written(late_visibility_.Get(), DXGI_FORMAT_R8_UNORM, LATE_VISIBILITY);
+        Written(late_tint_.Get(), DXGI_FORMAT_R8G8B8A8_UNORM, LATE_TINT);
+      } else {
+        ResetLateTextures();
+      }
+    }
     // The DLAA input's motion (v1), NRD's IN_MV when the addon wrote this frame's before the request (NrdMotion).
     if (shared.motion != 0) open(shared.motion, &motion_);
     // Paths (v8): last frame's scene colour (the DLAA input), the G-buffer guides and the reflections' outputs as the
@@ -2676,10 +2710,11 @@ class RtScene12 {
     sun_rays_.Reset();
     sun_rays_refused_ = false;
 #if defined(RENODX_NRD)
-    for (NrdSignal* signal : NrdSignals()) {
+    for (NrdSignal* signal : EveryNrd()) {
       signal->denoiser.reset();
       signal->failed = false;
     }
+    late_asked_ = {true, false};
     nrd_bounce_hit_distance_.Reset();
     nrd_bounce_motion_.Reset();
     nrd_bounce_motion_failed_ = false;
@@ -2693,6 +2728,9 @@ class RtScene12 {
     fog_.Reset();
     fog_lights_.Reset();
     tint_.Reset();
+    ResetLateTextures();
+    late_rays_.Reset();
+    late_trace_ = {};
     ambient_history_ = {};
     ambient_positions_.Reset();
     ao_half_textures_ = {};
@@ -4876,6 +4914,9 @@ class RtScene12 {
       case 4:
         Di(*block);
         break;
+      case 5:
+        Late(*block);
+        break;
       default:
 #if defined(RENODX_UNIFIED_PT_MODULE)
         if (request.header.request == 2 && version >= 32) {
@@ -6739,6 +6780,12 @@ class RtScene12 {
     }
     slot.value = own_value_;
     trace_value_ = own_value_;
+    // The late record is of a list that runs, as the DI record below.
+    if (recorded) {
+      late_trace_.slot_value = own_value_;
+    } else {
+      late_trace_ = {};
+    }
 #if defined(RENODX_RRG)
     EndRrg(RrgPlaceKind::TRACE);
     const std::unique_ptr<RrgContext>& rrg_context = rrg_hosts_[static_cast<size_t>(RrgPlaceKind::TRACE)].context;
@@ -9742,27 +9789,9 @@ class RtScene12 {
 #endif
       Stamp(list, slot_index * STAMPS + 4);
       const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
-      // A new list's root signature and bindings are undefined until set [msdocs-d3d12 using-a-root-signature.md :21, :33]:
-      // every root parameter as the trace bound it at its DI passes; the unused ones point at a buffer.
       ID3D12DescriptorHeap* heaps[] = {descriptors_.Get()};
       list->SetDescriptorHeaps(1, heaps);
-      list->SetComputeRootSignature(root_signature_.Get());
-      list->SetComputeRootDescriptorTable(ROOT_TABLE, descriptors_->GetGPUDescriptorHandleForHeapStart());
-      list->SetComputeRootShaderResourceView(ROOT_SCENE, decided.scene);
-      list->SetComputeRootShaderResourceView(ROOT_SMOKE, decided.smoke);
-      list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot.table->GetGPUVirtualAddress());
-      list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
-      for (const Root root : {ROOT_MICROMAP_DATA, ROOT_MICROMAP_INDICES, ROOT_MICROMAP_DESCS, ROOT_SCRATCH}) {
-        list->SetComputeRootUnorderedAccessView(root, tlas_scratch_->GetGPUVirtualAddress());
-      }
-      constexpr std::array<uint32_t, 8> NO_DISPATCH = {};
-      list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(NO_DISPATCH.size()), NO_DISPATCH.data(), 0);
-      list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(decided.settings.size()), decided.settings.data(), 0);
-      list->SetComputeRootConstantBufferView(ROOT_LIGHTS, slot.lights->GetGPUVirtualAddress());
-      list->SetComputeRootConstantBufferView(ROOT_PATHS, slot.paths->GetGPUVirtualAddress());
-#if defined(NRD_SAMPLER_ARMS)
-      list->SetComputeRootConstantBufferView(ROOT_NRD_SAMPLER, slot.nrd_sampler->GetGPUVirtualAddress());
-#endif
+      BindTraced(list, slot, decided.scene, decided.smoke, decided.settings, slot.paths->GetGPUVirtualAddress());
       // The shared textures in the trace's states (COMMON between requests) and its last positions (H1: as it bound them).
       std::vector<D3D12_RESOURCE_BARRIER> barriers = {uav_barrier};
       for (const auto& [resource, used] : decided.textures) barriers.push_back(Transition(resource, D3D12_RESOURCE_STATE_COMMON, used));
@@ -9843,7 +9872,7 @@ class RtScene12 {
     }
 #if defined(RENODX_RTXDI_DI)
     if (recorded_slot != nullptr) {
-      recorded_slot->value = own_value_;
+      KeepTracedSlot(decided.slot);
       // The next trace's DI history (its passes ran), and its AO and lights' history (H2's copy made).
       if (passes) {
         di_frame_ = decided.frame;
@@ -9860,6 +9889,141 @@ class RtScene12 {
                                           : std::string();
     }
 #endif
+    return !Lost();
+  }
+
+  // The late request (bridge v73, request 5; R-2409): the sun on what the game draws over its finished sun light, from that surface's
+  // own place in the same frame [NV: RTXDI FullSample SceneRenderer.cpp:1133-1145, the see-through surfaces after the opaque
+  // picture]. By the frame's own trace (late_trace_: its scene, its settings), in a list of its own for each trace slot and layer, so
+  // nothing waits on the CPU for the trace. The queue waits for the addon's fence value and signals the next, also when nothing ran:
+  // another frame or size than the trace's, none traced, its slot in use again, no late textures (the tint's alpha stays the
+  // addon's 0). False only when its list could not be recorded or the device is lost.
+  bool Late(const dlaa_bridge::Shared& shared) {
+#if defined(RENODX_RRG)
+    SeeFence();
+#endif
+    LARGE_INTEGER cpu_start;
+    QueryPerformanceCounter(&cpu_start);
+    LARGE_INTEGER cpu_waited = cpu_start;
+    const LateTrace& traced = late_trace_;
+    const uint32_t layer = shared.rt_late_layer;
+    LateList* recorded = nullptr;
+    if (late_tint_ && layer < dlaa_bridge::RT_LATE_LAYERS && traced.frame == shared.rt_frame && traced.size == std::array{shared.rt_width, shared.rt_height}
+        && slots_[traced.slot].value == traced.slot_value && !Lost()) {
+      LateList& entry = late_lists_[traced.slot][layer];
+      if (MakeLateList(&entry) && WaitFor(entry.value) && !Lost()) {
+        QueryPerformanceCounter(&cpu_waited);
+        ReadLateTimes(traced.slot, layer);
+        if (SUCCEEDED(entry.allocator->Reset()) && SUCCEEDED(entry.list->Reset(entry.allocator.Get(), nullptr))) recorded = &entry;
+      }
+    }
+    if (recorded != nullptr) {
+      auto* list = recorded->list.Get();
+      const Slot& slot = slots_[traced.slot];
+      const UINT first_stamp = LateStamp(traced.slot, layer);
+      Stamp(list, first_stamp);
+      Mark(list, L"late light");
+      // The trace's constants, then the rows the add-on's own positions pass takes this frame (rt_camera.hlsli late_unproject).
+      std::memcpy(recorded->constants_data, &traced.constants, sizeof(traced.constants));
+      std::memcpy(recorded->constants_data + sizeof(PathConstants), shared.rt_late_unproject, sizeof(shared.rt_late_unproject));
+      std::memcpy(recorded->constants_data + sizeof(PathConstants) + sizeof(shared.rt_late_unproject), &layer, sizeof(layer));
+      bool denoised = false;
+#if defined(RENODX_NRD)
+      if (traced.by_nrd) {
+        late_asked_[layer] = true;
+        denoised = EnsureLateNrd(layer, traced.frame);
+      }
+#endif
+      // SIGMA's rays (its masks, its hit distances) or the built-in filter's.
+      std::array<uint32_t, 12> settings = traced.settings;
+      settings[1] = (settings[1] & ~(TRACE_PART_AMBIENT | dlaa_bridge::RT_NRD)) | TRACE_PART_SUN | (denoised ? dlaa_bridge::RT_NRD : 0u);
+      ID3D12DescriptorHeap* heaps[] = {descriptors_.Get()};
+      list->SetDescriptorHeaps(1, heaps);
+      BindTraced(list, slot, traced.scene, traced.smoke, settings, recorded->constants->GetGPUVirtualAddress());
+      const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
+      std::vector<D3D12_RESOURCE_BARRIER> barriers = {uav_barrier};
+      std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> textures = traced.textures;
+      textures.emplace_back(late_depth_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      textures.emplace_back(late_surface_.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+      textures.emplace_back(late_visibility_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+      textures.emplace_back(late_tint_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+#if defined(RENODX_NRD)
+      ID3D12Resource* const motion = (denoised ? NrdMotion(shared) : nullptr);
+      if (motion != nullptr) textures.emplace_back(motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+#endif
+      for (const auto& [resource, used] : textures) barriers.push_back(Transition(resource, D3D12_RESOURCE_STATE_COMMON, used));
+      list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+      const std::array<UINT, 2> groups = {(traced.size[0] + 7) / 8, (traced.size[1] + 7) / 8};
+      list->SetPipelineState(late_sun_pipelines_[(traced.nearest || denoised) ? 1 : 0].Get());
+      list->Dispatch(groups[0], groups[1], 1);
+      list->ResourceBarrier(1, &uav_barrier);
+#if defined(RENODX_NRD)
+      if (denoised) {
+        NrdSignal& signal = nrd_late_[layer];
+        Mark(list, L"late light NRD SIGMA");
+        signal.denoiser->ToWritten(list);
+        list->SetPipelineState(signal.front.Get());
+        list->Dispatch(groups[0], groups[1], 1);
+        list->ResourceBarrier(1, &uav_barrier);
+        const nrd::SigmaSettings sigma = NrdShadowSettings(signal.denoiser->Fps(nrd_clock_), {traced.sun_toward[0], traced.sun_toward[1], traced.sun_toward[2]});
+        denoised = signal.denoiser->Run(list, static_cast<UINT>(traced.slot), traced.constants.view_projection, eye_, traced.drawn_jitter, traced.frame,
+                                        traced.frame == denoisers_reset_frame_, traced.size[0], traced.size[1], &sigma, motion);
+        if (denoised) {
+          signal.denoiser->Finish(list, nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, nullptr, POSITIONS_VIEW, late_visibility_.Get(), DXGI_FORMAT_R8_UNORM);
+        }
+      }
+#endif
+      if (traced.filtered && !denoised) {
+        Mark(list, L"late light soft");
+        list->SetPipelineState(late_soft_pipeline_.Get());
+        list->Dispatch(groups[0], groups[1], 1);
+      }
+      barriers = {uav_barrier};
+      for (const auto& [resource, used] : textures) barriers.push_back(Transition(resource, used, D3D12_RESOURCE_STATE_COMMON));
+      list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+      Stamp(list, first_stamp + 1);
+      recorded->stamped = timestamps_ && details_;
+      if (recorded->stamped) {
+        list->ResolveQueryData(timestamps_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, first_stamp, 2, timestamp_readback_.Get(), first_stamp * sizeof(uint64_t));
+      }
+      if (const HRESULT closed = list->Close(); FAILED(closed)) {
+        recorded = nullptr;
+        request_failed_ = true;
+        status_ = std::format("Ray tracing: a request failed (0x{:08X})", static_cast<uint32_t>(closed));
+        slow_report_ += std::format("{}[TW ray tracing] Late light {} could not be recorded (0x{:08X}).", slow_report_.empty() ? "" : "\n", own_value_ + 1,
+                                    static_cast<uint32_t>(closed));
+      }
+    }
+    LARGE_INTEGER submit_start;
+    QueryPerformanceCounter(&submit_start);
+    if (fence_) {
+      queue_->Wait(fence_.Get(), shared.value);
+    }
+    if (recorded != nullptr) {
+      ID3D12CommandList* lists[] = {recorded->list.Get()};
+      queue_->ExecuteCommandLists(1, lists);
+    }
+#if defined(RENODX_RECORDER)
+    RecordRequest(shared, shared.version, {}, 5);
+#endif
+    if (fence_) {
+      queue_->Signal(fence_.Get(), shared.value + 1);
+    }
+    queue_->Signal(own_fence_.Get(), ++own_value_);
+    // Replayable (no shared fence, Open): main.cpp signals the addon's next value once this returns.
+    if (!fence_) {
+      WaitFor(own_value_);
+    }
+    if (recorded != nullptr) {
+      recorded->value = own_value_;
+      // The next request on the trace's slot waits for this list too: it reads that slot's table, records and scene.
+      KeepTracedSlot(traced.slot);
+      LARGE_INTEGER submit_end;
+      QueryPerformanceCounter(&submit_end);
+      recorded->profile = profiling_ ? std::format("{},{},late {},{:.3f},{:.3f},{:.3f}{}", own_value_, traced.frame, layer, CpuMs(cpu_start, cpu_waited),
+                                                   CpuMs(cpu_waited, submit_start), CpuMs(submit_start, submit_end), std::string(PROFILE_COUNTS, ','))
+                                     : std::string();
+    }
     return !Lost();
   }
 
@@ -10435,6 +10599,9 @@ class RtScene12 {
     // t32, t33: the torches' whole list and its maps (rt_scene.hlsli lights_all, light_maps; null until a request with torches).
     TORCH_LIST,
     TORCH_MAPS,
+    // t25, t26: the late surfaces' depth and normal (rt_late_surface.hlsli; null without the addon's late light).
+    LATE_DEPTH,
+    LATE_SURFACE,
     // u113, null: kept free (the ranges below count from it). u114-u118: light_pdf's MIPs 0 to 4 as written.
     UNUSED_U113,
     LIGHT_PDF_WRITTEN,
@@ -10442,7 +10609,14 @@ class RtScene12 {
     NRD_BOUNCE_DIRECTION = LIGHT_PDF_WRITTEN + LIGHT_PDF_LARGE_MIPS,
     // u165-u168: light_pdf's MIPs 5 to 8 as written.
     LIGHT_PDF_WRITTEN_SMALL,
-    DESCRIPTOR_COUNT = LIGHT_PDF_WRITTEN_SMALL + LIGHT_PDF_MIPS - LIGHT_PDF_LARGE_MIPS,
+    // u133-u135: the late surfaces' visibility, tint and rays (rt_late_sun.hlsl). u136-u139 their SIGMA's inputs (as NRD_SUN_*'s four),
+    // u140-u143 the solid layer's.
+    LATE_VISIBILITY = LIGHT_PDF_WRITTEN_SMALL + LIGHT_PDF_MIPS - LIGHT_PDF_LARGE_MIPS,
+    LATE_TINT,
+    LATE_RAYS,
+    LATE_VIEW_Z,
+    LATE_VIEW_Z_SOLID = LATE_VIEW_Z + 4,
+    DESCRIPTOR_COUNT = LATE_VIEW_Z_SOLID + 4,
   };
   // The registers (the last UAV range starts at u10 with CACHE_KEYS).
   static_assert(REF_CANDIDATE_BATCH - CACHE_KEYS + 10 == 60 && REF_STATE - CACHE_KEYS + 10 == 72);
@@ -10462,7 +10636,9 @@ class RtScene12 {
   static_assert(GI_RESERVOIRS - CACHE_KEYS + 10 == 102 && GI_OFFSETS - CACHE_KEYS + 10 == 103 && PT_RESERVOIRS == GI_OFFSETS + 1);
   static_assert(PT_SMOOTHED - CACHE_KEYS + 10 == 107 && PT_SELECTION - CACHE_KEYS + 10 == 112 && RENDER_MOTION == PT_SELECTION + 1);
   static_assert(SUN_BLUE_NOISE == RENDER_MOTION + 1 && ENVIRONMENT == SUN_BLUE_NOISE + 1);
-  static_assert(TORCH_LIST == LIGHT_PDF + 1 && UNUSED_U113 == TORCH_MAPS + 1 && LIGHT_PDF_WRITTEN - UNUSED_U113 + 113 == 114);
+  static_assert(TORCH_LIST == LIGHT_PDF + 1 && LATE_DEPTH == TORCH_MAPS + 1 && UNUSED_U113 == LATE_SURFACE + 1
+                && LIGHT_PDF_WRITTEN - UNUSED_U113 + 113 == 114);
+  static_assert(LATE_VIEW_Z - LATE_VISIBILITY + 133 == 136 && DESCRIPTOR_COUNT - LATE_VISIBILITY + 133 == 144);
   static constexpr UINT LightPdfWritten(UINT mip) {
     return (mip < LIGHT_PDF_LARGE_MIPS) ? (LIGHT_PDF_WRITTEN + mip) : (LIGHT_PDF_WRITTEN_SMALL + mip - LIGHT_PDF_LARGE_MIPS);
   }
@@ -10474,7 +10650,7 @@ class RtScene12 {
                                                                          .Texture2D = {.MipLevels = 1}};
   static constexpr D3D12_UNORDERED_ACCESS_VIEW_DESC BOUNCE_MOTION_VIEW = {.Format = DXGI_FORMAT_R16G16_FLOAT, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
   // The main root signature's descriptor ranges (its table; RENODX_RECORDER's use_ranges_ keeps a copy).
-  static constexpr size_t TABLE_RANGES = 15;
+  static constexpr size_t TABLE_RANGES = 17;
 #if defined(RENODX_REFERENCE)
   static constexpr UINT TABLES = 2;  // the live table, the reference's frozen one
 #else
@@ -10720,6 +10896,12 @@ class RtScene12 {
   };
   // Recordings name them by their place: a new one comes last.
   std::array<NrdSignal*, 6> NrdSignals() { return {&nrd_sun_, &nrd_ambient_, &nrd_bounce_, &nrd_reflections_, &nrd_specular_occlusion_, &nrd_bounce_sh_}; }
+  // With late light's, which no recording holds.
+  std::array<NrdSignal*, 6 + dlaa_bridge::RT_LATE_LAYERS> EveryNrd() {
+    std::array<NrdSignal*, 6 + dlaa_bridge::RT_LATE_LAYERS> signals = {};
+    std::ranges::transform(nrd_late_, std::ranges::copy(NrdSignals(), signals.begin()).out, [](NrdSignal& signal) { return &signal; });
+    return signals;
+  }
   static constexpr uint32_t NRD_RELEASE_FRAMES = 120;
   static constexpr D3D12_SHADER_RESOURCE_VIEW_DESC POSITIONS_VIEW = {.Format = DXGI_FORMAT_R32G32B32A32_FLOAT, .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
                                                                      .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING, .Texture2D = {.MipLevels = 1}};
@@ -11008,6 +11190,110 @@ class RtScene12 {
     ComPtr<ID3D12Resource> journal_readback;
 #endif
   };
+  // A request of the trace in `slot` was submitted into that slot, or reads what it holds: its last value.
+  void KeepTracedSlot(size_t slot) {
+    slots_[slot].value = own_value_;
+    if (late_trace_.slot == slot) late_trace_.slot_value = own_value_;
+  }
+  // A new list's root signature and bindings are undefined until set [msdocs-d3d12 using-a-root-signature.md :21, :33]: every root
+  // parameter as the trace in `slot` bound it at its end; the unused ones point at a buffer.
+  void BindTraced(ID3D12GraphicsCommandList4* list, const Slot& slot, D3D12_GPU_VIRTUAL_ADDRESS scene, D3D12_GPU_VIRTUAL_ADDRESS smoke,
+                  const std::array<uint32_t, 12>& settings, D3D12_GPU_VIRTUAL_ADDRESS paths) const {
+    list->SetComputeRootSignature(root_signature_.Get());
+    list->SetComputeRootDescriptorTable(ROOT_TABLE, descriptors_->GetGPUDescriptorHandleForHeapStart());
+    list->SetComputeRootShaderResourceView(ROOT_SCENE, scene);
+    list->SetComputeRootShaderResourceView(ROOT_SMOKE, smoke);
+    list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot.table->GetGPUVirtualAddress());
+    list->SetComputeRootShaderResourceView(ROOT_POSITIONS, position_pool_->GetGPUVirtualAddress());
+    for (const Root root : {ROOT_MICROMAP_DATA, ROOT_MICROMAP_INDICES, ROOT_MICROMAP_DESCS, ROOT_SCRATCH}) {
+      list->SetComputeRootUnorderedAccessView(root, tlas_scratch_->GetGPUVirtualAddress());
+    }
+    constexpr std::array<uint32_t, 8> NO_DISPATCH = {};
+    list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(NO_DISPATCH.size()), NO_DISPATCH.data(), 0);
+    list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(settings.size()), settings.data(), 0);
+    list->SetComputeRootConstantBufferView(ROOT_LIGHTS, slot.lights->GetGPUVirtualAddress());
+    list->SetComputeRootConstantBufferView(ROOT_PATHS, paths);
+#if defined(NRD_SAMPLER_ARMS)
+    list->SetComputeRootConstantBufferView(ROOT_NRD_SAMPLER, slot.nrd_sampler->GetGPUVirtualAddress());
+#endif
+  }
+
+  // A late request's own list and constants, one for each trace slot and layer, made at its first one.
+  struct LateList {
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<ID3D12GraphicsCommandList4> list;
+    ComPtr<ID3D12Resource> constants;
+    uint8_t* constants_data = nullptr;
+    uint64_t value = 0;  // own_fence_'s value after its last use
+    bool stamped = false;
+    std::string profile;
+  };
+  bool MakeLateList(LateList* entry) {
+    if (entry->list) return true;
+    entry->constants = Buffer(PATHS_BYTES, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!entry->constants || FAILED(entry->constants->Map(0, nullptr, reinterpret_cast<void**>(&entry->constants_data)))
+        || FAILED(device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(entry->allocator.ReleaseAndGetAddressOf())))
+        || FAILED(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, entry->allocator.Get(), nullptr, IID_PPV_ARGS(entry->list.ReleaseAndGetAddressOf())))) {
+      return false;
+    }
+    entry->list->SetName(L"late light");
+    entry->list->Close();
+    return true;
+  }
+  static constexpr UINT LateStamp(size_t slot, uint32_t layer) {
+    return static_cast<UINT>((SLOTS * STAMPS) + (((slot * dlaa_bridge::RT_LATE_LAYERS) + layer) * 2));
+  }
+  void ReadLateTimes(size_t slot, uint32_t layer) {
+    LateList& entry = late_lists_[slot][layer];
+    if (!std::exchange(entry.stamped, false)) return;
+    if (timestamp_frequency_ == 0) queue_->GetTimestampFrequency(&timestamp_frequency_);
+    const UINT first = LateStamp(slot, layer);
+    const D3D12_RANGE range = {.Begin = first * sizeof(uint64_t), .End = (first + 2) * sizeof(uint64_t)};
+    uint64_t* mapped = nullptr;
+    if (timestamp_frequency_ == 0 || FAILED(timestamp_readback_->Map(0, &range, reinterpret_cast<void**>(&mapped)))) return;
+    late_gpu_ms_[layer] = static_cast<double>(mapped[first + 1] - mapped[first]) * 1000.0 / static_cast<double>(timestamp_frequency_);
+    const D3D12_RANGE written = {};
+    timestamp_readback_->Unmap(0, &written);
+    if (!entry.profile.empty() && profile_.is_open()) {
+      profile_ << entry.profile << std::format(",,,,,{:.3f},,,,,,,", late_gpu_ms_[layer]) << ",," << std::string(PROFILE_NEEDS - 1, ',') << '\n';
+    }
+    entry.profile.clear();
+  }
+#if defined(RENODX_NRD)
+  // A layer's own SIGMA [NV: RTXPT Sample.cpp:3598-3633], as the ground's (nrd_sun_).
+  bool EnsureLateNrd(uint32_t layer, uint32_t frame) {
+    static constexpr auto TEXTURES = [] {
+      std::array<std::array<NrdTexture, 5>, dlaa_bridge::RT_LATE_LAYERS> textures = {};
+      for (UINT index = 0; index < textures.size(); ++index) {
+        const UINT views = LATE_VIEW_Z + (index * (LATE_VIEW_Z_SOLID - LATE_VIEW_Z));
+        textures[index] = {{{nrd::ResourceType::IN_VIEWZ, DXGI_FORMAT_R32_FLOAT, views},
+                            {nrd::ResourceType::IN_NORMAL_ROUGHNESS, DXGI_FORMAT_R10G10B10A2_UNORM, views + 1},
+                            {nrd::ResourceType::IN_PENUMBRA, DXGI_FORMAT_R16_FLOAT, views + 2},
+                            {nrd::ResourceType::IN_TRANSLUCENCY, DXGI_FORMAT_R8G8B8A8_UNORM, views + 3},
+                            {nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, DXGI_FORMAT_R8G8B8A8_UNORM, 0}}};
+      }
+      return textures;
+    }();
+    static constexpr std::array<const char*, dlaa_bridge::RT_LATE_LAYERS> NAMES = {"NRD SIGMA (late light: water)", "NRD SIGMA (late light: ropes)"};
+    const std::array<D3D12_SHADER_BYTECODE, dlaa_bridge::RT_LATE_LAYERS> fronts = {{{RT_NRD_FRONT_LATE_SUN, sizeof(RT_NRD_FRONT_LATE_SUN)},
+                                                                                  {RT_NRD_FRONT_LATE_SUN_SOLID, sizeof(RT_NRD_FRONT_LATE_SUN_SOLID)}}};
+    const D3D12_RESOURCE_DESC size = late_visibility_->GetDesc();
+    return EnsureNrd(&nrd_late_[layer], nrd::Denoiser::SIGMA_SHADOW_TRANSLUCENCY, NAMES[layer], fronts[layer],
+                     {RT_NRD_FINISH_SUN_VIEW_Z, sizeof(RT_NRD_FINISH_SUN_VIEW_Z)}, static_cast<uint32_t>(size.Width), size.Height, TEXTURES[layer], frame);
+  }
+#endif
+
+  void ResetLateTextures() {
+    for (ComPtr<ID3D12Resource>* texture : {std::addressof(late_depth_), std::addressof(late_surface_), std::addressof(late_visibility_), std::addressof(late_tint_)}) {
+      texture->Reset();
+    }
+  }
+#if defined(RENODX_RECORDER)
+  // By PLAYER_HANDLES' names.
+  std::array<std::pair<const char*, ID3D12Resource*>, 4> LateTextures() const {
+    return {{{"late_depth", late_depth_.Get()}, {"late_surface", late_surface_.Get()}, {"late_visibility", late_visibility_.Get()}, {"late_tint", late_tint_.Get()}}};
+  }
+#endif
 
 #if defined(RENODX_REGIR)
   // RTXDI's onion of cells around the camera (its defaults, 5 detail and 10 coverage layers, the radii in cells: REGIR_CELL_SIZE),
@@ -12373,6 +12659,10 @@ class RtScene12 {
     }
     device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(NRD_BOUNCE_DIRECTION));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(UNUSED_U113));
+    for (UINT descriptor = LATE_VISIBILITY; descriptor < DESCRIPTOR_COUNT; ++descriptor) {
+      device_->CreateUnorderedAccessView(nullptr, nullptr, &texture_written, Descriptor(descriptor));
+    }
+    for (const UINT descriptor : {LATE_DEPTH, LATE_SURFACE}) device_->CreateShaderResourceView(nullptr, &texture_view, Descriptor(descriptor));
     device_->CreateShaderResourceView(nullptr, &NO_LISTED_LIGHTS, Descriptor(TORCH_LIST));
     device_->CreateShaderResourceView(nullptr, &NO_LIGHT_MAPS, Descriptor(TORCH_MAPS));
     device_->CreateUnorderedAccessView(nullptr, nullptr, &NO_REGIR_CELLS, Descriptor(REGIR_CELLS));
@@ -13493,7 +13783,9 @@ class RtScene12 {
       made->fixed_frame_ms = Nrd12::STEADY_FRAME_MS;
     }
     const auto signals = NrdSignals();
-    if (std::optional<RecordedNrd>& recorded = recorded_nrd_[std::ranges::find(signals, signal) - signals.begin()]; recorded) {
+    const auto place = std::ranges::find(signals, signal);
+    if (std::optional<RecordedNrd>* const kept = (place != signals.end() ? &recorded_nrd_[place - signals.begin()] : nullptr); kept != nullptr && *kept) {
+      std::optional<RecordedNrd>& recorded = *kept;
       const auto history = made->History();
       const bool fits = recorded->size == std::array<uint32_t, 2>{width, height} && history.size() == recorded->history.size();
       ID3D12GraphicsCommandList4* list = fits ? RecorderList() : nullptr;
@@ -17097,7 +17389,7 @@ class RtScene12 {
     static const bool nrd_ao_off = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_AO_OFF", nullptr, 0) != 0;
     static const bool nrd_one_front = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_OLD_FRONT", nullptr, 0) == 0;
     static const bool nrd_finish_view_z = GetEnvironmentVariableW(L"RENODX_TW_TEST_NRD_OLD_FINISH", nullptr, 0) == 0;
-    for (NrdSignal* signal : NrdSignals()) {
+    for (NrdSignal* signal : EveryNrd()) {
       if (signal->denoiser && signal->used_frame + NRD_RELEASE_FRAMES < frame) {
         if (!WaitFor(own_value_)) break;
         signal->denoiser.reset();
@@ -17583,6 +17875,7 @@ class RtScene12 {
       SetEye(shared, ambient_view_projection_, &constants);
       constants.trace_step = EyeStep(history_kept ? kept_eyes_.slices[trace_positions_slice_] : kept_eyes_.ambient);
       std::memcpy(slot->paths_data, &constants, sizeof(constants));
+      late_trace_ = {.constants = constants};
       list->SetComputeRootConstantBufferView(ROOT_PATHS, slot->paths->GetGPUVirtualAddress());
       // The DI passes' history: the last trace ran them with these lights' kept bits (their mode and places), at this
       // render size (its reservoirs and surfaces are at its pixels).
@@ -17653,6 +17946,34 @@ class RtScene12 {
       di_decided_frame_ = frame;
     }
 #endif
+    // The frame's late request (Late): what the sun's part traces with, made ready here with the ground's.
+    if (late_tint_ && (shared.rt_flags & dlaa_bridge::RT_SUN_SHADOWS) != 0) {
+      const bool filtered = soft && !reconstructed;
+      if (filtered && !late_rays_ && Texture(DXGI_FORMAT_R16G16_FLOAT, &late_rays_)) Written(late_rays_.Get(), DXGI_FORMAT_R16G16_FLOAT, LATE_RAYS);
+      late_trace_ = {.frame = frame,
+                     .size = {shared.rt_width, shared.rt_height},
+                     .slot = slot_index,
+                     .settings = settings,
+                     .constants = late_trace_.constants,
+                     .scene = scene_address,
+                     .smoke = smoke_address,
+                     .textures = textures,
+                     .drawn_jitter = DrawnJitterOf(shared),
+                     .sun_toward = sun_toward_,
+                     .filtered = filtered && late_rays_,
+                     .by_nrd = filtered && late_rays_ && ambient_by_nrd,
+                     .nearest = ao_hit_distance};
+      // No memory for its rays: hard shadows on them, as the ground without sun_rays_.
+      if (filtered && !late_rays_) late_trace_.settings[6] = 0;
+#if defined(RENODX_NRD)
+      // Also while AMD FSR Ray Regeneration draws the ground's: it cleans signals, not the finished picture, and has none of these.
+      // Made with the ground's denoiser and kept as long, whether such a surface shows or not [NV: RTXPT Sample.cpp:3585-3593]; the
+      // solid layer's from its first request on.
+      for (uint32_t layer = 0; late_trace_.by_nrd && layer < dlaa_bridge::RT_LATE_LAYERS; ++layer) {
+        if (late_asked_[layer]) EnsureLateNrd(layer, frame);
+      }
+#endif
+    }
     // Torch Shadow Sampling Gradient (bridge RT_SCENE_LIGHT_GRADIENT_NOISE, the addon's only under Ray Reconstruction): the
     // lights' dispatch (rt_lights, or the mode's primary) with LIGHTS_GRADIENT_NOISE.
     const bool gradient_noise = (shared.rt_scene_flags & dlaa_bridge::RT_SCENE_LIGHT_GRADIENT_NOISE) != 0;
@@ -18229,8 +18550,9 @@ class RtScene12 {
                                   static_cast<double>(missing.corners) / 1.0e6, missing.clusters, missing.draws, need >> 20, held >> 20, profile_video_mb_);
     }
     if (slot->stamped) {
-      gpu_timings_ = std::format("GPU ms: scene {:.2f} (clusters {:.2f}), TLAS {:.2f}, trace {:.2f}, bounce {:.2f}, reflections {:.2f}, DI {:.2f}",
-                                 gpu_ms_[0], gpu_ms_[5], gpu_ms_[1], gpu_ms_[2], gpu_ms_[3], gpu_ms_[4], gpu_ms_[6]);
+      gpu_timings_ = std::format("GPU ms: scene {:.2f} (clusters {:.2f}), TLAS {:.2f}, trace {:.2f}, bounce {:.2f}, reflections {:.2f}, DI {:.2f}{}",
+                                 gpu_ms_[0], gpu_ms_[5], gpu_ms_[1], gpu_ms_[2], gpu_ms_[3], gpu_ms_[4], gpu_ms_[6],
+                                 (late_gpu_ms_[0] + late_gpu_ms_[1] > 0.0) ? std::format(", late light {:.2f}", late_gpu_ms_[0] + late_gpu_ms_[1]) : std::string());
     }
     slot->status = status_;
     return true;
@@ -20185,7 +20507,7 @@ class RtScene12 {
     std::array<float, 4> eye = {};  // LiftRequestInput's (w 0: played as recorded)
   };
   // The block's handles by the shared textures' names (the recorded inputs' and outputs'; the light surface: format 2).
-  static constexpr std::array<std::pair<const char*, uint64_t dlaa_bridge::Shared::*>, 23> PLAYER_HANDLES = {{
+  static constexpr std::array<std::pair<const char*, uint64_t dlaa_bridge::Shared::*>, 27> PLAYER_HANDLES = {{
       {"vertices", &dlaa_bridge::Shared::rt_vertices},
       {"positions", &dlaa_bridge::Shared::rt_positions},
       {"sun", &dlaa_bridge::Shared::rt_sun},
@@ -20209,6 +20531,10 @@ class RtScene12 {
       {"motion", &dlaa_bridge::Shared::motion},
       {"light_surface", &dlaa_bridge::Shared::rt_light_surface},
       {"environment", &dlaa_bridge::Shared::rt_environment},
+      {"late_depth", &dlaa_bridge::Shared::rt_late_depth},
+      {"late_surface", &dlaa_bridge::Shared::rt_late_surface},
+      {"late_visibility", &dlaa_bridge::Shared::rt_late_visibility},
+      {"late_tint", &dlaa_bridge::Shared::rt_late_tint},
   }};
   // The two DI textures' names (format 2; Shared::rt_di_light's elements, which have no member pointer of their own).
   static constexpr std::array<const char*, 2> DI_LIGHT_NAMES = {"di_light_0", "di_light_1"};
@@ -21252,7 +21578,7 @@ class RtScene12 {
     }
     // Named by the recording's frame (a resident's dump: its played frames are past the recording's, Recording::name_shift).
     const uint32_t named = frame - recording_.name_shift;
-    constexpr std::array<const char*, 5> KINDS = {"", "trace", "bounce", "reflections", "di"};
+    constexpr std::array<const char*, 6> KINDS = {"", "trace", "bounce", "reflections", "di", "late"};
     const std::string stem = std::format("{}_{}_{}", named, recording_.index++, KINDS[request]);
     ++recording_.requests;
     // RENODX_TW_RECORD_CROP=1 / 0 (read at the recording's first request): the per-pixel planes' rendered top-left alone /
@@ -21334,6 +21660,13 @@ class RtScene12 {
         }
       }
 #endif
+      // Late light's: what the add-on drew, and its cleared outputs (the tint's alpha is its answer).
+      if (late_tint_ && (request == 5 || recording_.requests == 1)) {
+        for (const auto& [name, late] : LateTextures()) {
+          const auto [rows, columns] = crop(late);
+          CopyToReadback(list, name, late, COMMON, inputs.get(), 0, 0, rows, columns);
+        }
+      }
       if (request == 1 && recorded_vertex_end_ != 0) {
         CopyToReadback(list, "vertices", vertices_.Get(), COMMON, inputs.get(), 0, 0,
                        (recorded_vertex_end_ + dlaa_bridge::RT_TRANSFER_WIDTH - 1) / dlaa_bridge::RT_TRANSFER_WIDTH);
@@ -21393,6 +21726,12 @@ class RtScene12 {
       }
     }
 #endif
+    if (outputs_kept && late_tint_ && request == 5) {
+      for (const auto& [name, late] : LateTextures()) {
+        const auto [rows, columns] = crop(late);
+        if (late == late_visibility_.Get() || late == late_tint_.Get()) CopyToReadback(list, name, late, COMMON, outputs.get(), 0, 0, rows, columns);
+      }
+    }
 #if defined(RENODX_UNIFIED_PT_MODULE)
     // RENODX_TW_PLAY_PT_LENGTH=1 (tests): beside each kept Light Bounce of ReSTIR PT, length_<stem>.txt: its shown reservoirs' mean
     // history length and their classes. No output of its own: its slice alone is up to 531 MB.
@@ -21819,8 +22158,12 @@ class RtScene12 {
   ComPtr<ID3D12PipelineState> bounce_far_pipeline_;          // rt_bounce_far
 #endif
   ComPtr<ID3D12PipelineState> soft_pipeline_;
+  std::array<ComPtr<ID3D12PipelineState>, 2> late_sun_pipelines_;  // rt_late_sun as rt_trace, as rt_trace_ao_hit
+  ComPtr<ID3D12PipelineState> late_soft_pipeline_;
 #if defined(RENODX_NRD)
   NrdSignal nrd_sun_;
+  std::array<NrdSignal, dlaa_bridge::RT_LATE_LAYERS> nrd_late_;
+  std::array<bool, dlaa_bridge::RT_LATE_LAYERS> late_asked_ = {true, false};
   NrdSignal nrd_ambient_;
   NrdSignal nrd_bounce_;
   NrdSignal nrd_reflections_;
@@ -21863,6 +22206,12 @@ class RtScene12 {
   ComPtr<ID3D12Resource> fog_;         // the fog shadows (v11)
   ComPtr<ID3D12Resource> fog_lights_;  // the local lights' light in the fog (v18)
   ComPtr<ID3D12Resource> tint_;        // Coloured Shadows' filter (v19)
+  // Late light's (v73), the addon's; all four or none (late_tint_ says which). late_rays_: its sun_rays_.
+  ComPtr<ID3D12Resource> late_depth_;
+  ComPtr<ID3D12Resource> late_surface_;
+  ComPtr<ID3D12Resource> late_visibility_;
+  ComPtr<ID3D12Resource> late_tint_;
+  ComPtr<ID3D12Resource> late_rays_;
   // The ambient visibility kept over frames (v11): its two sets, the last trace's positions, camera, frame and set.
   std::array<ComPtr<ID3D12Resource>, 2> ambient_history_;
   ComPtr<ID3D12Resource> ambient_positions_;
@@ -22290,6 +22639,26 @@ class RtScene12 {
   };
   DiTrace di_trace_;
 #endif
+  // What a trace leaves its frame's late requests (Late), as DiTrace: the slot's and the scene's own members hold what it names until
+  // the next trace or Close, which clear it. Not cleared by a request: a frame may have one for each layer.
+  struct LateTrace {
+    uint32_t frame = UINT32_MAX;
+    std::array<uint32_t, 2> size = {};
+    size_t slot = 0;
+    uint64_t slot_value = 0;  // the slot's while it is still this trace's (KeepTracedSlot)
+    std::array<uint32_t, 12> settings = {};  // b0
+    PathConstants constants = {};            // b3
+    D3D12_GPU_VIRTUAL_ADDRESS scene = 0;
+    D3D12_GPU_VIRTUAL_ADDRESS smoke = 0;
+    std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> textures;  // the shared textures' states in its passes
+    std::array<float, 2> drawn_jitter = {};
+    std::array<float, 3> sun_toward = {};
+    bool filtered = false;  // soft shadows with a filter after them
+    bool by_nrd = false;    // which is SIGMA
+    bool nearest = false;   // by rt_trace_ao_hit's build
+  };
+  LateTrace late_trace_;
+  std::array<std::array<LateList, dlaa_bridge::RT_LATE_LAYERS>, SLOTS> late_lists_;
   ComPtr<ID3D12PipelineState> reuse_rtxdi_pack_pipeline_;  // the RTXDI GI contest's pack (REUSE_RTXDI_PACK; the reference build)
   ComPtr<ID3D12PipelineState> reuse_rtxdi_pipeline_;       // its reuse (REUSE_RTXDI)
   ComPtr<ID3D12Resource> rtxdi_reservoirs_;  // its reservoirs (RTXDI_GI_RESERVOIRS)
@@ -22456,6 +22825,7 @@ class RtScene12 {
   // The scene (captures, BLASes), the TLAS, the trace; the Light Bounce, the reflections; the scene's cluster build; the
   // DI request.
   std::array<double, 7> gpu_ms_ = {};
+  std::array<double, dlaa_bridge::RT_LATE_LAYERS> late_gpu_ms_ = {};  // each layer's last late request
   std::array<float, 16> current_view_projection_ = {};
   std::array<float, 16> previous_view_projection_ = {};
   uint32_t paths_frame_ = UINT32_MAX;     // the frame of the last path request (the history copied then)

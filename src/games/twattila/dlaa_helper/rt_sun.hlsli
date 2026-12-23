@@ -13,11 +13,17 @@
 // rt_trace's old order: DXC numbers the UAV ranges in declaration order, so that order keeps the hybrid's bytes (W0;
 // ambient u1 declared in rt_trace instead renumbered U2..U5).
 
+#if defined(LATE_SURFACE)
+RWTexture2D<unorm float> visibility : register(u133);  // the late surfaces' own (rt_late_sun.hlsl)
+RWTexture2D<unorm float4> tint : register(u134);       // a 1: traced in this request
+RWTexture2D<float2> sun_rays : register(u135);
+#else
 RWTexture2D<unorm float> visibility : register(u0);
 RWTexture2D<unorm float> ambient : register(u1);
 RWTexture2D<float2> sun_rays : register(u2);  // soft shadows: lit, blocker distance
 RWTexture2D<float> ambient_history[2] : register(u28);  // the ambient visibility kept over frames (v11)
 RWTexture2D<unorm float4> tint : register(u35);         // Coloured Shadows (PATH_TINT): 1 - the sun light's filter
+#endif
 Texture2D<float4> guide_albedo : register(t13);          // Ray Reconstruction's diffuse albedo guide (PATH_TINT_GUIDES)
 // SIGMA's sun-disk samples (rt_sun_pixel.hlsli, NRD_SUN; the default, R-1819): NVIDIA Falcor's 2Dx1D spatio-temporal
 // blue-noise masks (blue_noise\LICENSE.md, BSD-3), uploaded once by rt_d3d12.hpp: R the 128 x 128 x 64 mask, G the

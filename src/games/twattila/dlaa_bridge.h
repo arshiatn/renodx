@@ -26,9 +26,10 @@ namespace twattila::dlaa_bridge {
 // own normals, at the block's end (rt_eye). An older helper would take places from the eye for places in the world: refused.
 // v46 (R-2536): the whole list of torches in its own mapping, its length and the scene's middle grey at the block's end
 // (rt_light_total).
+// v73 (R-2409): the late request's four textures and rows (rt_late_depth), at the block's end; v47 to v72: other branches' numbers.
 // VERSION: <N> at the merge (R-2411): with NVIDIA's ReSTIR PT in the helper (RT_UNIFIED_PATHS) the number goes up by one, no new
 // bytes (SharedBytes(<N>) = SharedBytes(<N> - 1)); a helper before it is refused, it would run the older unified GI.
-constexpr uint32_t VERSION = 46;
+constexpr uint32_t VERSION = 73;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -958,14 +959,30 @@ struct Shared {
   uint32_t rt_light_flags = 0;
   float rt_middle_grey = 0.f;
   uint32_t rt_light_fill = 0;
+  // v73, late light (R-2409; `rt_request` 5, sent after the frame's last late draws, answered in the same frame): the sun on what
+  // the game draws over its finished sun light, traced from the surface the add-on drew into the first two. It needs the trace
+  // of the same `rt_frame`, `rt_width` and `rt_height`; else nothing runs and the tint's alpha stays the add-on's 0. All four are of
+  // the shared textures' size, the picture in their top-left corner; 0: none.
+  uint64_t rt_late_depth = 0;       // R32_FLOAT, the surface's SV_Position.z (read where rt_late_surface's w is not 0)
+  uint64_t rt_late_surface = 0;     // R16G16B16A16_SNORM: xyz the triangle's normal, world, toward the camera; w 1 (0: no surface)
+  uint64_t rt_late_visibility = 0;  // R8_UNORM: the sun that arrives (1: all)
+  uint64_t rt_late_tint = 0;        // R8G8B8A8_UNORM: rgb 1 - the light's colour filter, a 1: traced in this request
+  float rt_late_unproject[16] = {};  // rt_positions.cs_5_0.hlsl's inverse_view_projection of this frame, its four rows
+  // Which surfaces: each layer has a denoiser of its own [NV: RTXPT Sample.cpp:3598-3633]. RT_LATE_*.
+  uint32_t rt_late_layer = 0;
+  uint32_t rt_late_fill = 0;
 };
+constexpr uint32_t RT_LATE_WATER = 0;
+constexpr uint32_t RT_LATE_SOLID = 1;  // ropes, nets, sail edges (R-2321)
+constexpr uint32_t RT_LATE_LAYERS = 2;
 // SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's
 // start [NV: SHARC AGENTS.md:312].
 constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 46) return sizeof(Shared);
+  if (version >= 73) return sizeof(Shared);
+  if (version >= 46) return offsetof(Shared, rt_late_depth);  // v47 to v72: other branches' numbers
   if (version >= 43) return offsetof(Shared, rt_light_total);  // v44, v45: no bytes
   if (version >= 41) return offsetof(Shared, rt_eye);  // v42: no bytes
   if (version >= 39) return offsetof(Shared, warm_features);
@@ -1018,7 +1035,9 @@ static_assert(offsetof(Shared, rt_geo_normal) == offsetof(Shared, rt_jitter) + s
               "no padding before v43's 64-bit handle in the 32- and 64-bit builds");
 static_assert(SharedBytes(45) == offsetof(Shared, rt_geo_normal) + sizeof(uint64_t),
               "v46 starts right after v43's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_light_fill) + sizeof(uint32_t),
+static_assert(SharedBytes(46) == offsetof(Shared, rt_light_fill) + sizeof(uint32_t),
+              "v73 starts right after v46's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, rt_late_fill) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

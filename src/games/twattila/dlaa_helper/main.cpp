@@ -984,7 +984,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   }
   uint32_t test_sets = 0;
   std::vector<ComPtr<ID3D11Texture2D>> test_kept_depths;
-  // Ray tracing requests of a kind (trace, Light Bounce, reflections, v35 DI) that ran last time are answered once copied (their
+  // Ray tracing requests of a kind (trace, Light Bounce, reflections, v35 DI, v73 late light) that ran last time are answered once copied (their
   // fence value is always the next; v16: with their new cluster sets' data, which the addon writes again for its next)
   // and recorded in order by a worker of their own while the game goes on; the rest, and anything that opens or closes
   // the scene, wait for the worker to be done.
@@ -998,7 +998,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     std::mutex mutex;
     std::condition_variable changed;
     std::deque<Work> pending;
-    std::array<bool, 4> ran = {};
+    std::array<bool, 5> ran = {};
     bool busy = false;
     bool stop = false;
   } rt_work;
@@ -1151,7 +1151,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     bool ran = false;
     scene->UseLightList(lights);
     // The DI request (v35): answered also in a helper built without RTXDI (Di's no-op there), never run as a paths request.
-    if (version >= 35 && from.rt_request == 4) {
+    if (version >= 73 && from.rt_request == 5) {
+      ran = scene->Late(from);
+    } else if (version >= 35 && from.rt_request == 4) {
       ran = scene->Di(from);
     } else if (version >= 7 && from.rt_request >= 2) {
       ran = scene->Paths(from, version, from.rt_request == 3);
@@ -1172,7 +1174,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
   };
   const auto kind = [&](const twattila::dlaa_bridge::Shared& from) {
     // Older blocks keep their index for every value (a stray 4 or more is a reflections request's there, as before v35).
-    return std::min<uint32_t>(version >= 7 ? from.rt_request : 1u, version >= 35 ? static_cast<uint32_t>(rt_work.ran.size()) : 3u) - 1;
+    static_assert(std::tuple_size_v<decltype(rt_work.ran)> == 5);
+    const uint32_t kinds = (version >= 73) ? 5u : ((version >= 35) ? 4u : 3u);
+    return std::min(version >= 7 ? from.rt_request : 1u, kinds) - 1;
   };
   // Its status for the addon, (v15) the garbage triangles its scene left out so far, the last such capture's key, and
   // (v16) whether it takes compact draws.
@@ -2285,6 +2289,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (version >= 32) keep({shared->rt_light_surface, shared->rt_di_light[0], shared->rt_di_light[1]});
       if (version >= 36) keep({shared->dlss_exposure_texture, shared->fg_motion});
       if (version >= 37) keep({shared->rt_environment});
+      if (version >= 73) keep({shared->rt_late_depth, shared->rt_late_surface, shared->rt_late_visibility, shared->rt_late_tint});
       ++test_sets;
       if (test_set_leak != 0 && test_sets % test_set_leak == 0) {
         test_kept_depths.push_back(depth);
