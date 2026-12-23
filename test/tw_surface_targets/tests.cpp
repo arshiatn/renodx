@@ -115,18 +115,19 @@ static int PatchAll(std::span<const std::string> folders) {
     };
     // The register the view depth comes from, negated on plants alone; each written once.
     const bool minus = count("mov o7.y, -r") == 1;
-    own_depth += (count("mov oDepth, r") == 1 ? 1u : 0u);
+    const bool own = count("mov oDepth, r") == 1;
+    own_depth += (own ? 1u : 0u);
     marked += (minus ? 1u : 0u);
-    wrong += (count("o7.y") != 1 || count("o7.x") != 1 || count("o5.x,") != 1 || minus != surface::Plant(hash) ? 1u : 0u);
-    // What a moving draw of it gets is made of the code as it came.
-    if (dxbc::AddMotionTargets(code, 15, true, surface::Plant(hash)).empty()) moved_refused += std::format(" {:08X}", hash);
+    wrong += (count("o7.y,") != 1 || count("o7.x,") != 1 || count("o5.x,") != 1 || minus != surface::Plant(hash) ? 1u : 0u);
+    // What a moving draw of it gets is made of the code as it came; one with a depth of its own is refused there, as before.
+    if (dxbc::AddMotionTargets(code, 15, true, surface::Plant(hash)).empty() != own) moved_refused += std::format(" {:08X}", hash);
     if (!dxbc::AddMotionTargets(patched, 15, true).empty()) ++wrong;
   }
   Check(refused.empty(), "every one is patched", "refused:" + refused);
   Check(not_made.empty(), "the card's driver makes every patched one", "not made:" + not_made);
   Check(wrong == 0 && marked == surface::PLANTS.size() && own_depth == 4, "the word, the view depth and the normal once each, below 0 on plants alone",
         std::format("{} wrong, {} of {} plants marked, {} with a depth of their own", wrong, marked, surface::PLANTS.size(), own_depth));
-  Check(moved_refused.empty(), "a moving draw's patch takes every one as it came", "refused:" + moved_refused);
+  Check(moved_refused.empty(), "a moving draw's patch takes every one as it came but the four with a depth of their own", "other:" + moved_refused);
   return failures;
 }
 
@@ -332,6 +333,15 @@ static int Binding() {
   GameBinds(game);
   ListedDraw();
   Check(Now() == game, "ray tracing off: nothing bound, nothing left");
+  {
+    // What a moving draw does in such a frame: the targets are made again without the view depth.
+    D3D11_TEXTURE2D_DESC size = {};
+    scene.texture->GetDesc(&size);
+    const std::unique_lock lock(om::internal::state.mutex);
+    Check(om::internal::MakeMotionTargets(size, frame_number), "ray tracing off: a moving draw's targets");
+  }
+  om::ClearMotionTargets();
+  NextFrame();
   om::internal::drawn_depth_format.store(DXGI_FORMAT_R32G32_FLOAT);
   GameBinds(game);
   ListedDraw();
