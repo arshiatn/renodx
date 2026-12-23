@@ -40,6 +40,12 @@
 // L2 the same at the sun light draw's write; G-1 over the two: PASS.
 // L3 water drawn over the left half since (the stencil 1 there, as all of the game's water draws leave it; the flag): at the
 //    reflection pass (RewriteGuides) all of that half is water (no diffuse albedo), the other half's skin as before.
+// S1 the materials NRD reads (12-23, R-2809; bars before their data): real draws through material_id.hpp's own callback, a column
+//    each, over the ground's reference 129: every pixel's id in the guide's fourth channel is its last draw's (a leaf, grass and a
+//    ship's skinned sail 2, a soldier 3, a solid 0, also over a leaf), the game's bits 0, 1, 6 and 7 of the stencil are what its own
+//    draws leave without the marks, and after each draw the game's reference is bound again.
+// S2 never marked: a reference that takes decals (0x80), a stencil test that asks the reference, every draw while NRD is off
+//    (all ids 0 then, as before). Report: what one marked draw costs the processor.
 // R1 (R-1994 H1 read MUST-1): a TraceScene request leaves rt_guides as it was (0 and 1: Coloured Shadows read the last
 //    bounce / reflections request's value) and carries RT_SCENE_AO_HALF | RT_SCENE_AO_GUIDES in rt_scene_flags as sent
 //    (run.ps1's static bar: rt_core sets RT_SCENE_AO_GUIDES only with Half and this frame's guides).
@@ -50,6 +56,7 @@
 #include <windows.h>
 
 #include <d3d11_4.h>
+#include <d3dcompiler.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -60,6 +67,7 @@
 #include <cstring>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #ifdef TW_TRACE_GUIDES_NEW
@@ -644,6 +652,141 @@ int main(int argc, char** argv) {
     context->PSSetShaderResources(8, 1, modelled.depth.srv.GetAddressOf());
     aa::RewriteGuides(context.Get());
     report("L3", missed(true));
+    context->ClearState();
+  }
+
+  // S1, S2: the marks.
+  {
+    namespace marks = twattila::material_id;
+    using Marked = marks::MarkedShader;
+    static constexpr Marked STRAND = {.mark = marks::MARK_STRAND};
+    static constexpr Marked UNIT = {.mark = marks::MARK_UNIT};
+    constexpr char VERTEX[] = "float4 main(uint id : SV_VertexID) : SV_Position { return float4(float2((id << 1) & 2, id & 2) * 2.f - 1.f, 0.5f, 1.f); }";
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3D11VertexShader> vertex_shader;
+    CHECK("setup", SUCCEEDED(D3DCompile(VERTEX, sizeof(VERTEX) - 1, "marks", nullptr, nullptr, "main", "vs_5_0", 0, 0, code.GetAddressOf(), nullptr))
+                       && SUCCEEDED(device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, vertex_shader.GetAddressOf())));
+    // As the game's scene draws: masks FF, the reference written where the depth passes; `asks`: only over that reference.
+    const auto state_of = [&](D3D11_COMPARISON_FUNC asks) {
+      const D3D11_DEPTH_STENCILOP_DESC face = {D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_KEEP, D3D11_STENCIL_OP_REPLACE, asks};
+      const D3D11_DEPTH_STENCIL_DESC desc = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL, .DepthFunc = D3D11_COMPARISON_LESS_EQUAL,
+                                             .StencilEnable = TRUE, .StencilReadMask = 0xFF, .StencilWriteMask = 0xFF, .FrontFace = face, .BackFace = face};
+      ComPtr<ID3D11DepthStencilState> state;
+      device->CreateDepthStencilState(&desc, state.GetAddressOf());
+      return state;
+    };
+    const ComPtr<ID3D11DepthStencilState> writes = state_of(D3D11_COMPARISON_ALWAYS);
+    const ComPtr<ID3D11DepthStencilState> asks_less = state_of(D3D11_COMPARISON_LESS);
+    const D3D11_RASTERIZER_DESC both_sides_desc = {.FillMode = D3D11_FILL_SOLID, .CullMode = D3D11_CULL_NONE, .DepthClipEnable = TRUE};
+    ComPtr<ID3D11RasterizerState> both_sides;
+    device->CreateRasterizerState(&both_sides_desc, both_sides.GetAddressOf());
+    struct Draw {
+      UINT reference = 0;
+      std::vector<const Marked*> marked;  // the table's rows its shaders have
+      ID3D11DepthStencilState* state = nullptr;
+    };
+    struct Column {
+      const char* name = "";
+      const char* bar = "";
+      std::vector<Draw> draws;
+      float id = 0.f;
+    };
+    const std::vector<Column> columns = {
+        {"a solid", "S1", {{129, {}, writes.Get()}}, 0.f},
+        {"a leaf", "S1", {{1, {&STRAND}, writes.Get()}}, 2.f},
+        {"grass", "S1", {{65, {&STRAND}, writes.Get()}}, 2.f},
+        {"a soldier's skin", "S1", {{3, {&UNIT}, writes.Get()}}, 3.f},
+        {"a soldier's cloth", "S1", {{1, {&UNIT}, writes.Get()}}, 3.f},
+        {"a ship's skinned sail", "S1", {{1, {&UNIT, &STRAND}, writes.Get()}}, 2.f},
+        {"a solid over a leaf", "S1", {{1, {&STRAND}, writes.Get()}, {1, {}, writes.Get()}}, 0.f},
+        {"a leaf over a soldier", "S1", {{3, {&UNIT}, writes.Get()}, {1, {&STRAND}, writes.Get()}}, 2.f},
+        {"cloth that takes decals", "S2", {{129, {&STRAND}, writes.Get()}}, 0.f},
+        {"a test that asks the reference", "S2", {{1, {&STRAND}, asks_less.Get()}}, 0.f},
+    };
+    using Arguments = renodx::utils::command_action::DrawArguments;
+    using Context = renodx::utils::command_action::CommandContext<Arguments>;
+    // The scene's draws write its depth; the sun draws bind the read-only view beside its shader view, which D3D11 drops beside `written`.
+    const Depth target = MakeDepth(W, H);
+    ComPtr<ID3D11DepthStencilView> written;
+    const D3D11_DEPTH_STENCIL_VIEW_DESC written_desc = {.Format = DXGI_FORMAT_D24_UNORM_S8_UINT, .ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D};
+    device->CreateDepthStencilView(target.texture.Get(), &written_desc, written.GetAddressOf());
+    // A draw as command_action runs it: the callbacks, the draw, their finalizers from the last.
+    const auto draw = [&](const Draw& one, bool drawn) {
+      context->OMSetDepthStencilState(one.state, one.reference);
+      std::vector<std::pair<renodx::utils::command_action::CallbackResult<Context>, const Marked*>> results;
+      Context command = {.cmd_list = &commands, .arguments = {.vertex_count = 3, .instance_count = 1}};
+      for (const Marked* const marked : one.marked) {
+        command.callback_data = marked;
+        results.emplace_back(marks::OnMarkedDraw.template operator()<Marked>(command), marked);
+      }
+      if (drawn) context->Draw(3, 0);
+      for (auto result = results.rbegin(); result != results.rend(); ++result) {
+        command.callback_data = result->second;
+        if (result->first.finalize_callback != nullptr) result->first.finalize_callback(command, nullptr);
+      }
+      ComPtr<ID3D11DepthStencilState> state;
+      UINT reference = 0;
+      context->OMGetDepthStencilState(state.GetAddressOf(), &reference);
+      return state.Get() == one.state && reference == one.reference;
+    };
+    const UINT column_width = W / static_cast<UINT>(columns.size());
+    std::array<std::vector<uint8_t>, 2> stencils;  // without the marks, with them
+    for (const bool wanted : {false, true}) {
+      present(half_rr);
+      Fill(gbuffer, 16);
+      ClearBridge();
+      marks::SetMarks(wanted);
+      context->ClearState();
+      context->ClearDepthStencilView(written.Get(), D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.f, 129);
+      context->OMSetRenderTargets(0, nullptr, written.Get());
+      context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+      context->VSSetShader(vertex_shader.Get(), nullptr, 0);
+      context->RSSetState(both_sides.Get());
+      for (size_t index = 0; index < columns.size(); ++index) {
+        const D3D11_VIEWPORT viewport = {.TopLeftX = static_cast<float>(index * column_width), .Width = static_cast<float>(column_width), .Height = H, .MaxDepth = 1.f};
+        context->RSSetViewports(1, &viewport);
+        for (const Draw& one : columns[index].draws) CHECK("S1", draw(one, true));
+      }
+      if (wanted) {
+        constexpr int DRAWS = 100000;
+        const auto time = [&](const Draw& one) {
+          LARGE_INTEGER from;
+          LARGE_INTEGER to;
+          LARGE_INTEGER rate;
+          QueryPerformanceFrequency(&rate);
+          QueryPerformanceCounter(&from);
+          for (int count = 0; count < DRAWS; ++count) draw(one, false);
+          QueryPerformanceCounter(&to);
+          return static_cast<double>(to.QuadPart - from.QuadPart) * 1e9 / static_cast<double>(rate.QuadPart) / DRAWS;
+        };
+        const double plain = time({.reference = 3, .marked = {}, .state = writes.Get()});
+        std::printf("  S2 cost: a marked draw takes %.0f ns more than an unmarked one's %.0f (report)\n", time({.reference = 3, .marked = {&UNIT}, .state = writes.Get()}) - plain, plain);
+      }
+      context->ClearState();
+      stencils[wanted ? 1 : 0] = Texels(target.texture.Get(), 4);
+      GBuffer marked = gbuffer;
+      marked.depth = target;
+      sun_draw(marked.depth.dsv.Get(), marked.Bound());
+      const std::vector<uint8_t> normals = Texels(bridge.normals.texture.Get(), 8);
+      for (size_t index = 0; index < columns.size(); ++index) {
+        const float expected = wanted ? columns[index].id : 0.f;
+        const uint16_t expected_half = (expected == 0.f) ? 0 : ((expected == 2.f) ? 0x4000 : 0x4200);
+        size_t misses = 0;
+        size_t changed = 0;
+        for (size_t y = 0; y < H; ++y) {
+          for (size_t x = index * column_width; x < (index + 1) * column_width; ++x) {
+            uint16_t id = 0;
+            std::memcpy(&id, &normals[((y * W) + x) * 8 + 6], 2);
+            misses += (id != expected_half) ? 1 : 0;
+            changed += (((stencils[wanted ? 1 : 0][(((y * W) + x) * 4) + 3] ^ stencils[0][(((y * W) + x) * 4) + 3]) & 0xC3) != 0) ? 1 : 0;
+          }
+        }
+        std::printf("  %s %s, %s: id %.0f, %zu pixels miss, %zu with the game's bits changed\n", wanted ? columns[index].bar : "S2", columns[index].name,
+                    wanted ? "marks on" : "marks off", expected, misses, changed);
+        CHECK(wanted ? columns[index].bar : "S2", misses == 0 && changed == 0);
+      }
+    }
+    marks::SetMarks(false);
     context->ClearState();
   }
 

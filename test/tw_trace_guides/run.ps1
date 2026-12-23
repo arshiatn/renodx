@@ -1,4 +1,4 @@
-# R-1994 A1's kept G-buffer and trace-point guides (tests.cpp: its bars K1-K4, T2-T5 (T3b, T3c), G1, L1-L3, N1, R1; R1's static bar here).
+# R-1994 A1's kept G-buffer and trace-point guides (tests.cpp: its bars K1-K4, T2-T5 (T3b, T3c), G1, L1-L3, N1, S1, S2, R1; R1's static bar here).
 # Builds tests.cpp twice:
 # against this tree (TW_TRACE_GUIDES_NEW: every part; then once more in "control" mode, C5) and against -Base, the base's
 # src folders (git archive of R-1994 A1's base: src\games\twattila, src\utils, src\shaders, src\mods), part T5 alone.
@@ -121,7 +121,9 @@ static ComPtr<ID3D11Texture2D> first;
 '@ },
   # The lighting models at the sun draw with anti_aliasing's own device, which the first 3D frame has not got yet.
   @{ Name = 'M12'; File = 'anti_aliasing.hpp'; Kills = 'N1'; Old = 'material_id::Write(native, device.Get(), '
-     New = 'material_id::Write(native, runtime.objects.device.Get(), ' }
+     New = 'material_id::Write(native, runtime.objects.device.Get(), ' },
+  # The mark left bound after its draw: the next solid is a plant.
+  @{ Name = 'M13'; File = 'material_id.hpp'; Kills = 'S1'; Old = 'marked_reference & ~drawn.template GetCallbackData<T>().mark'; New = 'marked_reference' }
 )
 if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
 
@@ -131,7 +133,7 @@ if ($NoLock) {
   'The GPU runs under the caller''s lock (-NoLock).'
 } else {
   Import-Module $lockModule -Force
-  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_trace_guides (GPU)' -Kind shared -SettleS 0 -Lock $Lock
+  $record = Enter-GpuLock -Script $PSCommandPath -Note 'tw_trace_guides (GPU)' -Kind shared -SettleS 0 -NeedVramGb 3 -NeedRamGb 3 -Lock $Lock
 }
 $failed = @()
 try {
@@ -172,7 +174,7 @@ try {
       $run = Invoke-Test $exe @()
       $kills = @($mutant.Kills -split ' ')
       $killed = @($run.Lines | Where-Object { $_ -match '^FAIL (\S+) line' -and $kills -contains $Matches[1] }).Count
-      Remove-Item -LiteralPath $exe -Force
+      Remove-Item -LiteralPath $exe -Force -ErrorAction SilentlyContinue  # a virus scan may still hold it
       if ($run.Code -eq 0 -or $killed -eq 0) { $failed += "$($mutant.Name): NOT KILLED (by $($mutant.Kills))" } else { "$($mutant.Name): killed by $($mutant.Kills)" }
     }
   }

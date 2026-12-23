@@ -59,6 +59,9 @@
 #include "./kept_casters.hpp"
 #include "./kept_lights.hpp"
 #include "./light_stacks.hpp"
+#if defined(RENODX_TW_TRACED_GI_FORM)
+#include "./material_id.hpp"
+#endif
 #include "./middle_grey.hpp"
 #include "./nvapi.hpp"
 #include "./pass_dump.hpp"
@@ -547,7 +550,7 @@ struct SceneShader {
 // The main view's camera as ray tracing needs it (rows acting on column vectors): its view-projection, either without the
 // upscaler's jitter, which `jitter_clip` then names (the TW games' shared anti-aliasing), or with it and `jitter_clip` 0
 // (every other host; R.U.S.E.: minus D3D9's half pixel, which its matrix holds too), in the positions' unit throughout (clip w
-// the view depth, row 3 of length 1: NRD refuses any other, nrd_d3d12.hpp RigidView); the helper takes the jitter out of NRD's
+// the view depth, row 3 of length 1: NRD refuses any other, nrd_settings.hpp RigidView); the helper takes the jitter out of NRD's
 // matrices either way ("non jittered!", NRDSettings.h:96); its inverse with the jitter, as the depth was drawn, and its
 // position. rt_positions unprojects the depth at D3D11's texel centres, so a host gives the inverse of the matrix the depth
 // was drawn with: the draws' jitter in it, and a game with other pixel centres moved onto D3D11's (D3D9's lie half a pixel
@@ -6315,6 +6318,10 @@ inline void Update(const Settings& settings) {
   const bool nrd = internal::NrdAsked(settings);
   dlaa_bridge::bridge.nrd_ask_bounce = nrd && settings.light_bounce;
   dlaa_bridge::bridge.nrd_ask_reflections = nrd && settings.reflections;
+#if defined(RENODX_TW_TRACED_GI_FORM)
+  // The sun's denoiser asks no material.
+  material_id::SetMarks(nrd && (settings.ambient_occlusion || settings.light_bounce || settings.reflections || settings.specular_occlusion));
+#endif
   const uint32_t nrd_off = (dlaa_bridge::bridge.shared != nullptr) ? dlaa_bridge::bridge.shared->rt_nrd_off : 0u;
   dlaa_bridge::bridge.nrd_bounce = dlaa_bridge::bridge.nrd_ask_bounce && (nrd_off & dlaa_bridge::RT_NRD_OFF_BOUNCE) == 0;
   dlaa_bridge::bridge.nrd_reflections = dlaa_bridge::bridge.nrd_ask_reflections && (nrd_off & dlaa_bridge::RT_NRD_OFF_REFLECTIONS) == 0;

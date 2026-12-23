@@ -27,7 +27,7 @@ inline std::array<float, 16> InMetres(std::array<float, 16> matrix) {
 
 // Unreal's WorldToClip (four rows, row vectors, centimetres; with `translation`, its PreViewTranslation, its
 // TranslatedWorldToClip) as rows acting on positions in metres that give clip w, the view depth, in metres too. NRD runs only
-// for a view whose row 3 has length 1 (dlaa_helper/nrd_d3d12.hpp RigidView).
+// for a view whose row 3 has length 1 (nrd_settings.hpp RigidView).
 inline std::array<float, 16> ViewProjectionInMetres(std::span<const std::array<float, 4>, 4> to_clip, const std::array<float, 4>& translation = {}) {
   std::array<float, 16> view_projection = {};
   for (size_t row = 0; row < 4; ++row) {

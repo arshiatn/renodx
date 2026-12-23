@@ -102,7 +102,7 @@ if ($Step -eq 'build') {
         Copy-Item -Path (Join-Path $root "$part\*") -Include '*.hpp', '*.h', '*.cpp' -Destination (Join-Path $tree $part) -Force
       }
       Copy-Item -LiteralPath (Join-Path $root 'test\tw_device.hpp') -Destination (Join-Path $tree 'test') -Force
-      Copy-Item -LiteralPath (Join-Path $root 'src\games\twattila\dlaa_bridge.h') -Destination (Join-Path $tree 'src\games\twattila') -Force
+      foreach ($shared in 'dlaa_bridge.h', 'nrd_settings.hpp') { Copy-Item -LiteralPath (Join-Path $root "src\games\twattila\$shared") -Destination (Join-Path $tree 'src\games\twattila') -Force }
       $file = Join-Path $tree "src\games\twattila\dlaa_helper\$($change[2])"
       $text = [IO.File]::ReadAllText($file).Replace("`r`n", "`n")
       $before = $change[3].Replace("`r`n", "`n")

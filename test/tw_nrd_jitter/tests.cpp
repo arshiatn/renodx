@@ -26,6 +26,13 @@
 // where the truth changes by 0.02 to 0.25 within 5 x 5 fine cells, inside / between of right within 0.1 of 1, and none and
 // turned farther from 1 than that (else the test does not see where the history lands). First run with it (12-22, both
 // seeds): right 1.006 and 1.004, none 0.14, turned -0.20; every bar holds.
+// The trail (12-23, R-2809; bars set before the first run): the still camera, a soldier walks along the wall, 0.25 m before it, on the
+// ground: the wall is a sail and the ground grass (id 2, NRD's strand: a looser disocclusion threshold), they are 3. `before`: every id 0,
+// as it was; `ids`: as the helper sends them; `alike`: the ids with NRD's own minMaterial 4, which tells no two apart, the planted fault.
+// Judged on the pixels they uncovered, by the frames since: the occlusion's mean error is what is left of them. The trail's
+// length is the number of those ages at which it is over 0.02.
+// J10 the trail: ids no longer than before (each seed). J11 the root mean square error over the first 8 ages: ids below alike's (else the
+// test does not see whose history a pixel takes).
 // tests.exe <folder of scene.cso, finish_sun.cso, finish_ambient.cso> <folder for the pictures>
 // On the graphics card.
 #include <windows.h>
@@ -64,7 +71,7 @@ constexpr uint32_t TRUTH_RAYS = 256;
 constexpr float FPS = 60.f;
 constexpr DXGI_FORMAT OUTPUT_FORMAT = DXGI_FORMAT_R16_UNORM;
 
-enum class View : uint8_t { STILL, SLOW, FAST, WIDE };
+enum class View : uint8_t { STILL, SLOW, FAST, WIDE, TRAIL };
 struct ViewKind {
   const char* name;
   float pan = 0.f;   // radians a frame
@@ -73,11 +80,12 @@ struct ViewKind {
 
   bool Still() const { return pan == 0.f && walk == 0.f; }
 };
-constexpr std::array<ViewKind, 4> VIEWS = {{
+constexpr std::array<ViewKind, 5> VIEWS = {{
     {.name = "still"},
     {.name = "slow", .pan = 0.0004f, .walk = 0.012f},
     {.name = "fast", .pan = 0.006f, .walk = 0.06f},
     {.name = "wide", .sun_degrees = 2.f},
+    {.name = "trail"},
 }};
 enum class Arm : uint8_t { RIGHT, NONE, TURNED, LATE, FRESH };
 constexpr std::array<const char*, 5> ARM_NAMES = {"right", "none", "turned", "late", "fresh"};
@@ -97,6 +105,9 @@ struct Constants {
   uint32_t seed;
   uint32_t rays;
   uint32_t truth;
+  std::array<float, 3> walker;
+  float walker_step;
+  uint32_t materials;
 };
 
 float Halton(uint32_t index, uint32_t base) {
@@ -152,6 +163,11 @@ Constants ViewAt(View view, uint32_t frame) {
   made.drawn_jitter = DrawnJitter(frame);
   made.size = {WIDTH, HEIGHT};
   made.frame = frame;
+  if (view == View::TRAIL) {
+    constexpr float STEP = 0.06f;  // a run of 3.6 m/s at 60 frames a second
+    made.walker = {-3.5f + (STEP * static_cast<float>(frame)), 0.9f, 13.f};
+    made.walker_step = STEP;
+  }
   return made;
 }
 
@@ -443,11 +459,11 @@ bool RunArm(Card* card, View view, Arm arm, uint32_t seed, const std::vector<Tru
     }
     card->To(card->motion.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     const nrd::SigmaSettings sigma =
-        twattila::dlaa_helper::NrdShadowSettings(FPS, {constants.toward_sun[0], constants.toward_sun[1], constants.toward_sun[2]});
-    const nrd::ReblurSettings reblur = twattila::dlaa_helper::NrdOcclusionSettings(FPS, denoisers->ambient.FramesSinceReset(frame, arm == Arm::FRESH), 1.f, false);
-    if (!denoisers->sun.Run(card->list.Get(), 0, constants.now_rows, {}, named, frame, arm == Arm::FRESH, WIDTH, HEIGHT, &sigma, card->motion.Get())) return false;
+        twattila::NrdShadowSettings(FPS, {constants.toward_sun[0], constants.toward_sun[1], constants.toward_sun[2]});
+    const nrd::ReblurSettings reblur = twattila::NrdOcclusionSettings(FPS, denoisers->ambient.FramesSinceReset(frame, arm == Arm::FRESH), 1.f, false);
+    if (!denoisers->sun.Run(card->list.Get(), 0, constants.now_rows, {}, named, frame, arm == Arm::FRESH, WIDTH, HEIGHT, 1.f, &sigma, card->motion.Get())) return false;
     denoisers->sun.Finish(card->list.Get(), nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, nullptr, {}, card->outputs[0].Get(), OUTPUT_FORMAT);
-    if (!denoisers->ambient.Run(card->list.Get(), 0, constants.now_rows, {}, named, frame, arm == Arm::FRESH, WIDTH, HEIGHT, &reblur, card->motion.Get())) return false;
+    if (!denoisers->ambient.Run(card->list.Get(), 0, constants.now_rows, {}, named, frame, arm == Arm::FRESH, WIDTH, HEIGHT, 1.f, &reblur, card->motion.Get())) return false;
     denoisers->ambient.Finish(card->list.Get(), nrd::ResourceType::OUT_DIFF_HITDIST, nullptr, {}, card->outputs[1].Get(), OUTPUT_FORMAT);
     card->To(card->motion.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     constexpr uint64_t SECOND = uint64_t{OUTPUT_PITCH} * HEIGHT;
@@ -551,6 +567,77 @@ bool RunArm(Card* card, View view, Arm arm, uint32_t seed, const std::vector<Tru
   return true;
 }
 
+enum class TrailArm : uint8_t { BEFORE, IDS, ALIKE };
+constexpr std::array<const char*, 3> TRAIL_ARM_NAMES = {"before", "ids", "alike"};
+constexpr size_t TRAIL_AGES = 24;
+
+struct Trail {
+  std::array<double, TRAIL_AGES> sum = {};  // of denoised - truth, by the frames since the walker left the pixel
+  std::array<double, TRAIL_AGES> squares = {};
+  std::array<double, TRAIL_AGES> count = {};
+
+  size_t Length() const {
+    size_t length = 0;
+    for (size_t age = 0; age < TRAIL_AGES; ++age) length += (std::abs(sum[age] / count[age]) > 0.02) ? 1 : 0;
+    return length;
+  }
+  double EarlyError() const {
+    constexpr size_t EARLY = 8;
+    double total = 0.0;
+    double pixels = 0.0;
+    for (size_t age = 0; age < EARLY; ++age) {
+      total += squares[age];
+      pixels += count[age];
+    }
+    return std::sqrt(total / pixels);
+  }
+};
+
+bool RunTrail(Card* card, TrailArm arm, uint32_t seed, const std::vector<Truth>& truths, Trail* trail) {
+  const std::unique_ptr<Denoisers> denoisers = MakeDenoisers(*card);
+  if (!denoisers) return false;
+  std::vector<size_t> age(PIXELS, TRAIL_AGES);  // TRAIL_AGES: never the walker's, or long ago
+  for (uint32_t frame = 0; frame < WARM_FRAMES + JUDGED_FRAMES; ++frame) {
+    Constants constants = ViewAt(View::TRAIL, frame);
+    constants.seed = seed;
+    constants.rays = 1;
+    constants.materials = (arm == TrailArm::BEFORE) ? 0 : 1;
+    denoisers->sun.ToWritten(card->list.Get());
+    denoisers->ambient.ToWritten(card->list.Get());
+    DrawScene(*card, constants, denoisers.get());
+    card->To(card->motion.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    nrd::ReblurSettings reblur = twattila::NrdOcclusionSettings(FPS, denoisers->ambient.FramesSinceReset(frame, false), 1.f, false);
+    if (arm == TrailArm::ALIKE) {
+      // Both: the history's test takes the smaller one [NV: REBLUR_TemporalAccumulation.cs.hlsl:279].
+      reblur.minMaterialForDiffuse = nrd::ReblurSettings().minMaterialForDiffuse;
+      reblur.minMaterialForSpecular = nrd::ReblurSettings().minMaterialForSpecular;
+    }
+    if (!denoisers->ambient.Run(card->list.Get(), 0, constants.now_rows, {}, DrawnJitter(frame), frame, false, WIDTH, HEIGHT, 1.f, &reblur, card->motion.Get())) return false;
+    denoisers->ambient.Finish(card->list.Get(), nrd::ResourceType::OUT_DIFF_HITDIST, nullptr, {}, card->outputs[1].Get(), OUTPUT_FORMAT);
+    card->To(card->motion.Get(), D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    ReadBack(*card, card->outputs[1].Get(), OUTPUT_FORMAT, OUTPUT_PITCH, 0);
+    if (!card->Submit()) return false;
+    if (frame < WARM_FRAMES) continue;
+    const Truth& truth = truths[frame - WARM_FRAMES];
+    for (size_t y = 0; y < HEIGHT; ++y) {
+      const auto* row = reinterpret_cast<const uint16_t*>(card->read_data + (y * OUTPUT_PITCH));
+      for (size_t x = 0; x < WIDTH; ++x) {
+        const size_t pixel = (y * WIDTH) + x;
+        if (truth.sun[pixel] >= 4.f) {
+          age[pixel] = 0;
+        } else if (age[pixel] < TRAIL_AGES) {
+          const double error = (static_cast<double>(row[x]) / 65535.0) - truth.ambient[pixel];
+          trail->sum[age[pixel]] += error;
+          trail->squares[age[pixel]] += error * error;
+          trail->count[age[pixel]] += 1.0;
+          ++age[pixel];
+        }
+      }
+    }
+  }
+  return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -568,7 +655,7 @@ int main(int argc, char** argv) {
   };
   constexpr uint32_t SEEDS = 2;
   std::map<std::array<uint32_t, 3>, Result> results;  // view, arm, seed
-  for (uint32_t view = 0; view < VIEWS.size(); ++view) {
+  for (uint32_t view = 0; view < static_cast<uint32_t>(View::TRAIL); ++view) {
     std::vector<Truth> truths(JUDGED_FRAMES);
     double edges = 0.0;
     for (uint32_t frame = 0; frame < JUDGED_FRAMES; ++frame) {
@@ -614,6 +701,23 @@ int main(int argc, char** argv) {
     bar("J9 wide edges, inside / between from 1", seed, misplaced(Arm::RIGHT), PLACE_LIMIT);
     bar("J9 the limit against none's", seed, PLACE_LIMIT, misplaced(Arm::NONE));
     bar("J9 the limit against turned's", seed, PLACE_LIMIT, misplaced(Arm::TURNED));
+  }
+  std::vector<Truth> truths(JUDGED_FRAMES);
+  for (uint32_t frame = 0; frame < JUDGED_FRAMES; ++frame) {
+    if (!TruthOf(&card, View::TRAIL, WARM_FRAMES + frame, &truths[frame])) return 2;
+  }
+  for (uint32_t seed = 0; seed < SEEDS; ++seed) {
+    std::array<Trail, 3> trails;
+    for (uint32_t arm = 0; arm < trails.size(); ++arm) {
+      Trail& trail = trails[arm];
+      if (!RunTrail(&card, static_cast<TrailArm>(arm), seed, truths, &trail)) return 2;
+      std::printf("trail %-6s seed %u: %zu frames long, early error %.6f; mean error (pixels) at age", TRAIL_ARM_NAMES[arm], seed, trail.Length(), trail.EarlyError());
+      for (const size_t age : {0, 1, 2, 4, 8, 16, 23}) std::printf(" %zu: %+.4f (%.0f)", age, trail.sum[age] / trail.count[age], trail.count[age]);
+      std::printf("\n");
+    }
+    const auto of = [&](TrailArm arm) -> const Trail& { return trails[static_cast<size_t>(arm)]; };
+    bar("J10 the trail's frames, ids against before", seed, static_cast<double>(of(TrailArm::IDS).Length()), static_cast<double>(of(TrailArm::BEFORE).Length()));
+    bar("J11 early error, ids against alike", seed, of(TrailArm::IDS).EarlyError(), of(TrailArm::ALIKE).EarlyError() * 0.999);
   }
   std::printf("%s\n", (failed == 0) ? "ALL PASSED" : "FAILED");
   return (failed == 0) ? 0 : 1;
