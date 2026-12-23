@@ -614,7 +614,8 @@ inline bool Prepare(ID3D11DeviceContext* context, ID3D11Device* device, const D3
   // The published reach's samples cover their level's texel (light_bounce_trace.hlsli), which grows with the distance to the last level:
   // NVIDIA's own ends at 32 pixels at 1920 x 1080 (Mara, McGuire, Nowrouzezahrai and Luebke 2016, section 3.4, its MAX_MIP_LEVEL 5), so 64
   // at 3840 x 2160. Six levels have that at Half and more at Quarter; at Full they end at 32, and the far samples left gaps between them (a
-  // plain room got 0.94 of its light, at Quarter 0.98): one level more there.
+  // plain room got 0.94 of its light, at Quarter 0.98): one level more there, at every render size (measured at 4K alone; at 1920 x 1080 it is
+  // one past NVIDIA's end, for samples 512 pixels away and more).
   objects.prepared_levels = std::min<UINT>(PREPARED_LEVELS + ((PLANES_BUILT && scale == 1u) ? 1u : 0u), std::bit_width(std::max(width, height)));
   const auto make_prepared = [&](DXGI_FORMAT format, PreparedTarget* prepared) {
     const D3D11_TEXTURE2D_DESC desc = {

@@ -8,7 +8,7 @@
 // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md RAB_TranslateLightIndex: each light has its own identity in every
 // pass.
 // [OURS: the game's light draws carry no index into the list, its records are a few frames old] the identity is the place
-// and the reach.
+// and the reach; with the whole list (rt_light_table.h) the place alone.
 #ifndef SRC_GAMES_TWATTILA_RT_LIGHT_MATCH_H_
 #define SRC_GAMES_TWATTILA_RT_LIGHT_MATCH_H_
 

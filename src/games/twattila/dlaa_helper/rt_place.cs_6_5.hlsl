@@ -164,8 +164,9 @@ bool MovedByNeighbours() {
 // camera's distance lifts it: a moving camera made a new key at each placement, its kept copy stayed beside the new one,
 // twice the grass in the shadows and in every ray's TLAS until it stopped, ATN's debug33).
 // 64 bits, as the keys NVIDIA's hash grid stores and compares [NV: SHaRC HashGridCommon.h:179-197, :268-285]; there the cell
-// itself, here two hashes of 32 of it (record and place take 92 bits). With one hash, 5 of 150,000 things shared another's
-// key and were left out of the rays.
+// itself, here two hashes of 32 of it (record and place take 92 bits). With one hash, 5 of 150,000 things at places by chance shared
+// another's key and were left out of the rays, and things of one mesh at one height more often: the first hash gives up to half of such
+// cells a twin a few hundred cells away, the two together none.
 uint2 CellKey(uint record, int3 cell) {
   uint key = record * 0x9E3779B1u;
   key = (key ^ asuint(cell.x)) * 0x85EBCA77u;

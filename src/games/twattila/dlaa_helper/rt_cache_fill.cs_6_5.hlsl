@@ -7,8 +7,8 @@
 // one bounce texel of every 2 x 2 (another each frame) adds it (with Path-Traced Ambient and the game's sun light its
 // light of no view: SeenDiffuseLight) to its world cell at the face its normal turns to (rt_path.hlsli CacheCell); with
 // the G-buffer guides the lowest texel that added to a cell becomes its owner (rt_cache_resolve writes the owner's base
-// colour there), and (without the game's sun light) one in eight adds to the learned lighting's sums: y = the light / the base colour, x = the
-// sun's visibility (the ray-traced one when traced) x N.L, and the base colour. A reflections request's light buffer
+// colour there), and one in eight adds to the learned lighting's sums: the base colour, and (without the game's sun light) y = the light / the
+// base colour, x = the sun's visibility (the ray-traced one when traced) x N.L. A reflections request's light buffer
 // (PATH_LIGHT_FINAL) with no prepared light this frame comes as bounce texels of one render pixel. Without any (reflections
 // only, a game that passes no light buffer): one render pixel of every 2 x 2 adds last frame's scene colour where last
 // frame saw it.
