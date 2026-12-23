@@ -52,17 +52,18 @@ float InverseViewDepth(int2 pixel) {
 #define DEPTH_NORMAL_SKY 0.f
 #include "./depth_normal.hlsli"
 
-// A direction as a whole number from 1 to 4095 x 4095 (a float holds each): an octahedron's two sides, 4095 steps each.
+// A direction as a whole number from 1 to 4095 x 4096 (a float holds each): an octahedron's two sides, 4095 steps each, the second
+// one's times 4096 so that taking them apart rounds nothing.
 float PackNormal(float3 normal) {
   const float2 plane = normal.xy / (abs(normal.x) + abs(normal.y) + abs(normal.z));
   const float2 folded = (normal.z >= 0.f) ? plane : (1.f - abs(plane.yx)) * float2(plane.x >= 0.f ? 1.f : -1.f, plane.y >= 0.f ? 1.f : -1.f);
   const float2 steps = round((folded * .5f + .5f) * 4094.f);
-  return 1.f + steps.x + 4095.f * steps.y;
+  return 1.f + steps.x + 4096.f * steps.y;
 }
 
 float3 UnpackNormal(float packed) {
-  const float row = floor((packed - 1.f) / 4095.f);
-  const float2 folded = float2(packed - 1.f - 4095.f * row, row) / 4094.f * 2.f - 1.f;
+  const float row = floor(packed / 4096.f);
+  const float2 folded = float2(packed - 1.f - 4096.f * row, row) / 4094.f * 2.f - 1.f;
   float3 normal = float3(folded, 1.f - abs(folded.x) - abs(folded.y));
   if (normal.z < 0.f) normal.xy = (1.f - abs(normal.yx)) * float2(normal.x >= 0.f ? 1.f : -1.f, normal.y >= 0.f ? 1.f : -1.f);
   return normalize(normal);
