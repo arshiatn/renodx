@@ -46,6 +46,8 @@ Size 16384 at the second highest Shadows setting (log: "shadow map size found").
 
 ## Next release: notes draft
 
+- Changed: with ray-traced reflections, **Ray Reconstruction** is told that the shine of rough surfaces moves with them (from a
+  roughness of 0.25 on), as NVIDIA's own programs do: for less smearing in a pan. (Not run in game.)
 - Changed: on the campaign map the rays' ranges given in metres (ambient occlusion, bounce, reflections, lights, grass,
   units) follow the map's scale: one map unit counts as 10 m.
 - Changed: settings saved at an old standard value move to the new one once: Auto Thickness, Texture LOD Bias on All
