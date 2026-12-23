@@ -1671,6 +1671,7 @@
 - [x] 12-23 05:3x: R-2381: step V designed 12-23 (eye_places_vn brief_V): merges after one recorded every-draw frame (next Attila start, not in the batch), two blind readers; R-2725: steps S0 + N designed (eye_places_vn); solids at 1 to 2 km under their surface: cause was our float32 camera inverse, step P cures it (4.45 -> 0.15 %) Owner: coord.
 - [x] 12-23 05:3x: R-2801: P1b read 12-23: yes; the experimental unified row opens right after its merge (rulings in hybrid_pt_p1b result); R-2815: both readers yes with changes 12-23; S1 ready for its coder; R-2813: read 12-23: yes with changes, fixes in; ready for its coder Owner: coord.
 - [x] 12-23 05:4x: R-2819: designed 12-23 (orca): gate first, no coder; NVIDIA's own cures R-2843 + R-2380 come before it; R-1939: DO NOT OPEN the repository: its licence file says NVIDIA NDA (12-23) Owner: coord.
+- [x] 12-23 05:4x: R-2735: falling wall explained 12-23: old light in kept ground points (model equals the card); form B is the cure Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
