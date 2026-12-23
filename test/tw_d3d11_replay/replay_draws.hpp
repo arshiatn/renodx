@@ -22,6 +22,7 @@ struct Outcome {
   size_t different = 0;       //   of them with other bytes
   size_t counted = 0;         // draws with statistics
   size_t count_apart = 0;     //   of them with other vertex, primitive, pixel or compute counts
+  std::map<int, std::array<uint64_t, 11>> counts;  // a counted event's statistics
   std::vector<std::string> notes;
   std::map<std::string, Live> live;  // by native id
 
@@ -161,6 +162,7 @@ static Outcome Replay(Frame* frame, const Around& around = {}) {
     std::array<uint64_t, 11> counts = {};
     while (context->GetData(query.Get(), counts.data(), sizeof(counts), 0) == S_FALSE) std::this_thread::yield();
     ++outcome.counted;
+    outcome.counts[index] = counts;
     // What the inputs alone decide: vertices and primitives in, vertex, pixel and compute shader runs.
     for (const size_t count : {size_t{0}, size_t{1}, size_t{2}, size_t{7}, size_t{10}}) {
       if (counts[count] == found->second[count]) continue;

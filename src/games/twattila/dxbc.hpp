@@ -1369,7 +1369,7 @@ inline bool IsFastGeometryShader(std::span<const uint8_t> code) {
 // A pixel shader that also writes the surface it draws: SV_Target7.x = STANDING_WORD's word of its depth ("drawn, no motion of its own"; 0 at a depth
 // of 1), SV_Target7.y the view depth (SV_Position.w), SV_Target5 0 (the triangle's normal: none yet). First thing, so that a discard drops them with the
 // rest. A shader with a depth of its own (one `div oDepth, a, b` outside every block): right behind that division, the word of its depth, `b` the view depth.
-// `plant`: the view depth goes out below 0 (PLANT below). Empty: not patched (malformed, targets 5 up in use, another output than targets, coverage and
+// `plant`: the view depth goes out below 0 (above, at STANDING_WORD). Empty: not patched (malformed, targets 5 up in use, another output than targets, coverage and
 // that depth, no target, no SV_Position).
 inline std::vector<uint8_t> AddSurfaceTargets(std::span<const uint8_t> code, bool plant) {
   constexpr uint32_t OUTPUT_DEPTH = 0x0000C001u;  // oDepth, one component, no index

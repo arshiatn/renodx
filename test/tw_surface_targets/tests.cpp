@@ -784,7 +784,8 @@ struct Judged {
   size_t own = 0;
   size_t off = 0;
   size_t wrong_sign = 0;
-  size_t lost = 0;
+  size_t lost = 0;     // a moving draw's word or motion gone
+  size_t covered = 0;  // what stands was drawn over it at the same depth: its surface is the one the picture shows
   size_t moving = 0;
   double worst_off = 0.0;  // of what S3 allows
   std::map<std::pair<uint32_t, uint32_t>, std::array<size_t, 2>> shaders;  // pixels, without their own
@@ -833,7 +834,10 @@ static Judged JudgeArm(const Plan& plan, const Pictures& plain, const Pictures& 
     }
     if (facts.row != nullptr && moving.words[at][0] > -2.f && OwnViewDepth(moving.words[at], z) != 0.f) {
       ++judged.moving;
-      judged.lost += (std::memcmp(&moving.words[at], &arm.words[at], 8) != 0 || std::memcmp(&moving.motion[at], &arm.motion[at], 8) != 0 ? 1u : 0u);
+      const bool covered = arm.words[at][0] <= -2.f && own != 0.f;
+      const bool same = std::memcmp(&moving.words[at], &arm.words[at], 8) == 0 && std::memcmp(&moving.motion[at], &arm.motion[at], 8) == 0;
+      judged.covered += (covered ? 1u : 0u);
+      judged.lost += (!covered && !same ? 1u : 0u);
     }
   }
   return judged;
@@ -845,21 +849,44 @@ static double Percent(size_t part, size_t whole) { return whole == 0 ? 0.0 : 100
 static size_t DepthApart(const Plan& plan, const Pictures& plain, const Pictures& one, const Pictures& other, const char* what) {
   size_t apart = 0;
   size_t stencil = 0;
+  std::array<size_t, 3> steps = {};  // of the 24-bit depth: 1, 2 to 4, more
   std::map<std::pair<uint32_t, uint32_t>, size_t> shaders;
   for (size_t at = 0; at < std::min(one.depth.size(), other.depth.size()); ++at) {
     if (one.depth[at] == other.depth[at]) continue;
     ++apart;
     stencil += ((one.depth[at] ^ other.depth[at]) >> 24 != 0 ? 1u : 0u);
+    const int step = std::abs(static_cast<int>(one.depth[at] & 0xFFFFFFu) - static_cast<int>(other.depth[at] & 0xFFFFFFu));
+    if (step != 0) ++steps[step == 1 ? 0 : (step <= 4 ? 1 : 2)];
     const auto owner = plan.draws.find(static_cast<int>(plain.owners[at]) - 1);
     if (owner != plan.draws.end()) ++shaders[{owner->second.vertex_shader, owner->second.pixel_shader}];
   }
   size_t pictures = 0;
   for (const auto& [id, sum] : one.game[0]) pictures += (other.game[0].contains(id) && other.game[0].at(id) == sum ? 0u : 1u);
-  std::printf("  %s: %zu pixels' depth and stencil apart (%zu stencil), %zu pictures after the G-buffer\n", what, apart, stencil, pictures);
+  std::printf("  %s: %zu pixels' depth and stencil apart (%zu stencil; the depth by one step %zu, by two to four %zu, by more %zu), %zu pictures after the G-buffer\n", what, apart, stencil, steps[0],
+              steps[1], steps[2], pictures);
   std::vector<std::pair<size_t, std::pair<uint32_t, uint32_t>>> most;
   for (const auto& [hashes, pixels] : shaders) most.emplace_back(pixels, hashes);
   std::ranges::sort(most, std::greater());
   for (size_t index = 0; index < std::min<size_t>(most.size(), 6); ++index) std::printf("    %08X / %08X: %zu\n", most[index].second.first, most[index].second.second, most[index].first);
+  return apart;
+}
+
+// The draws whose counts are not the same in two arms: vertices in, primitives in, vertex, pixel and compute shader runs.
+static std::array<size_t, 5> CountsApart(const Pictures& one, const Pictures& other, const char* what) {
+  constexpr std::array<size_t, 5> COUNTS = {0, 1, 2, 7, 10};  // of D3D11_QUERY_DATA_PIPELINE_STATISTICS
+  std::array<size_t, 5> apart = {};
+  std::array<std::array<uint64_t, 5>, 2> sums = {};
+  for (const auto& [index, counts] : one.outcome.counts) {
+    const auto found = other.outcome.counts.find(index);
+    if (found == other.outcome.counts.end()) continue;
+    for (size_t count = 0; count < COUNTS.size(); ++count) {
+      sums[0][count] += counts[COUNTS[count]];
+      sums[1][count] += found->second[COUNTS[count]];
+      apart[count] += (counts[COUNTS[count]] != found->second[COUNTS[count]] ? 1u : 0u);
+    }
+  }
+  std::printf("  %s: draws with other counts: %zu vertices, %zu primitives, %zu vertex runs (%llu | %llu), %zu pixel runs (%llu | %llu), %zu compute runs\n", what, apart[0], apart[1], apart[2],
+              sums[0][2], sums[1][2], apart[3], sums[0][3], sums[1][3], apart[4]);
   return apart;
 }
 
@@ -891,23 +918,30 @@ static int JudgeFrame(const std::string& folder, int rounds, const std::string& 
   DepthApart(plan, plain, plain, moving, "without ours against what moves alone");
   DepthApart(plan, plain, moving, ours, "what moves alone against ours");
   if (again) {
-    DepthApart(plan, plain, plain, Run(&frame, plan, Arm::PLAIN, 1, false), "without ours, twice");
+    const Pictures second = Run(&frame, plan, Arm::MOVING, rounds, false);
+    DepthApart(plan, plain, moving, second, "what moves alone, twice");
+    CountsApart(moving, second, "what moves alone, twice");
   }
+  // `moving` is the frame as the add-on without this step shows it: its vertex shaders for what moves on its own are recompiled ones, and the driver
+  // rounds a few of their pixels' depths differently from the game's (above). This step has to leave that frame alone, bit for bit.
   constexpr std::array<const char*, 3> POINTS = {"after the G-buffer", "after the last listed draw", "at the frame's end"};
   for (size_t point = 0; point < POINTS.size(); ++point) {
     size_t apart = 0;
-    for (const auto& [id, sum] : plain.game[point]) {
+    for (const auto& [id, sum] : moving.game[point]) {
       const auto found = ours.game[point].find(id);
       const bool same = found != ours.game[point].end() && found->second == sum;
       if (!same) std::printf("  %s is another picture %s\n", id.c_str(), POINTS[point]);
       apart += (same ? 0u : 1u);
     }
-    Check(apart == 0 && !plain.game[point].empty(), std::format("S1 the game's pictures {}", POINTS[point]), std::format("{} of {} differ", apart, plain.game[point].size()));
+    Check(apart == 0 && !moving.game[point].empty(), std::format("S1 the game's pictures {}", POINTS[point]), std::format("{} of {} differ", apart, moving.game[point].size()));
   }
-  Check(plain.depth == ours.depth && !ours.depth.empty(), "S1 depth and stencil, every pixel");
-  Check(ours.outcome.different <= plain.outcome.different && ours.outcome.compared == plain.outcome.compared && ours.outcome.count_apart == plain.outcome.count_apart
-            && ours.outcome.refused == plain.outcome.refused,
-        "S1 the recording's own pictures", std::format("{} of {} differ with ours, {} without", ours.outcome.different, ours.outcome.compared, plain.outcome.different));
+  Check(moving.depth == ours.depth && !ours.depth.empty(), "S1 depth and stencil, every pixel");
+  // How often a vertex or pixel shader runs is no picture (the card shares vertices and shades tiles as it comes to them): said, not judged.
+  // The vertices and primitives that go in and the compute runs are.
+  const auto runs_apart = CountsApart(moving, ours, "what moves alone against ours");
+  Check(ours.outcome.different == moving.outcome.different && ours.outcome.compared == moving.outcome.compared && ours.outcome.refused == moving.outcome.refused && runs_apart[0] == 0 && runs_apart[1] == 0 && runs_apart[4] == 0,
+        "S1 the recording's own pictures", std::format("{} of {} differ with ours, {} without this step, {} with the game's draws alone", ours.outcome.different, ours.outcome.compared,
+                                                       moving.outcome.different, plain.outcome.different));
   const Judged judged = JudgeArm(plan, plain, moving, ours);
   std::vector<std::pair<size_t, std::string>> without;
   for (const auto& [shaders, pixels] : judged.shaders) {
@@ -928,7 +962,7 @@ static int JudgeFrame(const std::string& folder, int rounds, const std::string& 
   Check(judged.own != 0 && Percent(judged.off, judged.own) <= 0.1, "S3 it is the pixel's view depth",
         std::format("{:.4f} % further off than allowed, the worst {:.2f} times that", Percent(judged.off, judged.own), judged.worst_off));
   Check(judged.own != 0 && Percent(judged.wrong_sign, judged.own) <= 0.01, "S3 below 0 on plants alone", std::format("{} pixels wrong", judged.wrong_sign));
-  Check(judged.lost == 0 && judged.moving != 0, "S4 no moving pixel loses its motion", std::format("{} of {}", judged.lost, judged.moving));
+  Check(judged.lost == 0 && judged.moving != 0, "S4 no moving pixel loses its motion", std::format("{} of {}; {} more lie under what stands at the same depth, drawn later", judged.lost, judged.moving, judged.covered));
   Check(!ours.left_bound, "S5 nothing of ours is bound after the present");
   const Judged alone = JudgeArm(plan, plain, moving, moving);
   Check(Percent(alone.own, alone.pixels) < least, "PLANTED what stands never bound must be found", std::format("{:.3f} %", Percent(alone.own, alone.pixels)));
@@ -939,6 +973,12 @@ static int JudgeFrame(const std::string& folder, int rounds, const std::string& 
           std::format("{:.3f} %, {} moving pixels lost", Percent(wrong.own, wrong.pixels), wrong.lost));
   }
   if (!places.empty()) {
+    std::vector<uint32_t> shaders(plain.owners.size());  // the pixel shader of each pixel's draw, 0 none
+    std::ranges::transform(plain.owners, shaders.begin(), [&](uint32_t number) {
+      const auto owner = plan.draws.find(static_cast<int>(number) - 1);
+      return owner != plan.draws.end() ? owner->second.pixel_shader : 0u;
+    });
+    std::ofstream(places + "_shaders.bin", std::ios::binary).write(reinterpret_cast<const char*>(shaders.data()), static_cast<std::streamsize>(shaders.size() * 4));
     std::ofstream(places + "_drawn.bin", std::ios::binary).write(reinterpret_cast<const char*>(places_drawn.data()), static_cast<std::streamsize>(places_drawn.size() * 16));
     std::ofstream(places + "_stored.bin", std::ios::binary).write(reinterpret_cast<const char*>(places_stored.data()), static_cast<std::streamsize>(places_stored.size() * 16));
   }
