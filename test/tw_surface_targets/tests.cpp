@@ -445,7 +445,7 @@ struct Pictures {
   std::vector<uint32_t> depth;                          // 24 bits and the stencil
   std::vector<std::array<float, 2>> words;
   std::vector<std::array<float, 2>> motion;
-  std::vector<uint32_t> owners;  // the event + 1
+  std::vector<uint32_t> owners;  // the event + 1: the draw that changed the depth last; with ours the one that wrote the word last, 0 not known
   draws::Outcome outcome;
   size_t readers = 0;
   size_t swaps = 0;
@@ -546,30 +546,30 @@ static ComPtr<ID3D11Texture2D> TextureOf(ID3D11View* view) {
   return texture;
 }
 
-// Which draw changed a pixel's depth last.
+// Which draw changed a pixel last: its depth, or the word and the view depth beside it.
 struct Owners {
   ComPtr<ID3D11ComputeShader> shader;
   ComPtr<ID3D11Buffer> number;
   ComPtr<ID3D11Texture2D> before;
   ComPtr<ID3D11ShaderResourceView> before_view;
-  ComPtr<ID3D11ShaderResourceView> depth_view;
+  ComPtr<ID3D11ShaderResourceView> now_view;
   ComPtr<ID3D11Texture2D> owners;
   ComPtr<ID3D11UnorderedAccessView> owners_view;
 
-  bool Make(ID3D11Texture2D* scene) {
-    const auto code = Compile(R"(Texture2D<float> before : register(t0); Texture2D<float> now : register(t1); RWTexture2D<uint> owner : register(u0);
+  bool Make(ID3D11Texture2D* watched, DXGI_FORMAT format) {
+    const auto code = Compile(R"(Texture2D<float2> before : register(t0); Texture2D<float2> now : register(t1); RWTexture2D<uint> owner : register(u0);
       cbuffer draw : register(b0) { uint number; }
-      [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) { if (before[id.xy] != now[id.xy]) owner[id.xy] = number; })", "cs_5_0");
+      [numthreads(8, 8, 1)] void main(uint3 id : SV_DispatchThreadID) { if (any(before[id.xy] != now[id.xy])) owner[id.xy] = number; })", "cs_5_0");
     D3D11_TEXTURE2D_DESC desc = {};
-    scene->GetDesc(&desc);
+    watched->GetDesc(&desc);
     constexpr D3D11_BUFFER_DESC NUMBER = {.ByteWidth = 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_CONSTANT_BUFFER};
-    const D3D11_SHADER_RESOURCE_VIEW_DESC view = {.Format = DXGI_FORMAT_R24_UNORM_X8_TYPELESS, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
+    const D3D11_SHADER_RESOURCE_VIEW_DESC view = {.Format = format, .ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D, .Texture2D = {.MipLevels = 1}};
     D3D11_TEXTURE2D_DESC owner = {.Width = desc.Width, .Height = desc.Height, .MipLevels = 1, .ArraySize = 1, .Format = DXGI_FORMAT_R32_UINT, .SampleDesc = {.Count = 1},
                                   .BindFlags = D3D11_BIND_UNORDERED_ACCESS};
     const bool made = SUCCEEDED(device->CreateComputeShader(code.data(), code.size(), nullptr, shader.GetAddressOf()))
                       && SUCCEEDED(device->CreateBuffer(&NUMBER, nullptr, number.GetAddressOf())) && SUCCEEDED(device->CreateTexture2D(&desc, nullptr, before.GetAddressOf()))
                       && SUCCEEDED(device->CreateShaderResourceView(before.Get(), &view, before_view.GetAddressOf()))
-                      && SUCCEEDED(device->CreateShaderResourceView(scene, &view, depth_view.GetAddressOf()))
+                      && SUCCEEDED(device->CreateShaderResourceView(watched, &view, now_view.GetAddressOf()))
                       && SUCCEEDED(device->CreateTexture2D(&owner, nullptr, owners.GetAddressOf()))
                       && SUCCEEDED(device->CreateUnorderedAccessView(owners.Get(), nullptr, owners_view.GetAddressOf()));
     if (made) {
@@ -583,7 +583,7 @@ struct Owners {
     context->ClearState();
     const std::array<uint32_t, 4> constants = {static_cast<uint32_t>(event) + 1};
     context->UpdateSubresource(number.Get(), 0, nullptr, constants.data(), 0, 0);
-    const std::array<ID3D11ShaderResourceView*, 2> views = {before_view.Get(), depth_view.Get()};
+    const std::array<ID3D11ShaderResourceView*, 2> views = {before_view.Get(), now_view.Get()};
     context->CSSetShader(shader.Get(), nullptr, 0);
     context->CSSetShaderResources(0, 2, views.data());
     context->CSSetConstantBuffers(0, 1, number.GetAddressOf());
@@ -693,6 +693,8 @@ static Pictures Run(Frame* frame, const Plan& plan, Arm arm, int rounds, bool wa
     };
   }
   Owners owners;
+  Owners writers;  // of the words
+  ID3D11Texture2D* words_of = nullptr;
   const auto pass_of = [] { return std::pair{om::internal::state.objects.drawn_depth.Get(), om::internal::state.objects.drawn_motion.Get()}; };
   for (int round = 1; round <= rounds; ++round) {
     ComPtr<ID3D11Texture2D> scene;
@@ -719,7 +721,7 @@ static Pictures Run(Frame* frame, const Plan& plan, Arm arm, int rounds, bool wa
             context->OMGetRenderTargets(0, nullptr, view.GetAddressOf());
             scene = TextureOf(view.Get());
             const Bound bound = Now();
-            if (arm == Arm::PLAIN) owners.Make(scene.Get());
+            if (arm == Arm::PLAIN) owners.Make(scene.Get(), DXGI_FORMAT_R24_UNORM_X8_TYPELESS);
             // Every round's resources are new ones: the host knows the scene's depth from its last frame.
             if (arm != Arm::PLAIN && round == 1) MakeTargets(scene.Get());
             if (patched) om::NoteSceneDepth(scene.Get());
@@ -736,6 +738,14 @@ static Pictures Run(Frame* frame, const Plan& plan, Arm arm, int rounds, bool wa
           } else {
             game_bound = bound;
             GameBinds(bound);
+          }
+          if (arm == Arm::OURS && round == rounds && of_scene && pass_of().first != nullptr) {
+            // Another texture after a pass that swapped the pair: who wrote before it is not known there.
+            if (words_of != pass_of().first) {
+              writers = {};
+              words_of = (writers.Make(pass_of().first, DXGI_FORMAT_R32G32_FLOAT) ? pass_of().first : nullptr);
+            }
+            if (words_of != nullptr) context->CopyResource(writers.before.Get(), words_of);
           }
           const uint32_t pixel_shader = ShaderHash(*frame, event["host"]["ps"]["shader"]);
           if (om::internal::standing_due.load() && surface::Listed(pixel_shader)) om::internal::BindStandingTargets(context.Get());
@@ -780,6 +790,10 @@ static Pictures Run(Frame* frame, const Plan& plan, Arm arm, int rounds, bool wa
                 left = Now();
               }
             }
+            if (arm == Arm::OURS && round == rounds && of_scene && words_of != nullptr && words_of == pass_of().first) {
+              writers.Take(index);
+              Bind(left);
+            }
           }
           if (round != rounds) return;
           if (index == plan.gbuffer_end) {
@@ -795,6 +809,7 @@ static Pictures Run(Frame* frame, const Plan& plan, Arm arm, int rounds, bool wa
               if (targets.drawn_depth) {
                 pictures.words = ReadTexels<std::array<float, 2>>(TextureOf(targets.drawn_depth.Get()).Get());
                 pictures.motion = ReadTexels<std::array<float, 2>>(TextureOf(targets.drawn_motion.Get()).Get());
+                if (arm == Arm::OURS && words_of != nullptr) pictures.owners = ReadTexels<uint32_t>(writers.owners.Get());
               }
               if (arm == Arm::OURS && want_places) {
                 places_drawn = Places(scene.Get(), targets.drawn_depth.Get());
@@ -840,6 +855,8 @@ struct Judged {
   size_t standing_own = 0;  // with their own
   size_t off = 0;
   size_t wrong_sign = 0;
+  size_t older = 0;  // the word is of a draw before the one that changed the depth last
+  std::map<std::array<uint32_t, 3>, size_t> later;  // a plant's word on another surface or the other way round: the depth's shader, the word's, how often
   size_t lost = 0;     // a moving draw's word or motion gone
   size_t covered = 0;  // what stands was drawn over it at the same depth: its surface is the one the picture shows
   size_t moving = 0;
@@ -890,7 +907,13 @@ static Judged JudgeArm(const Plan& plan, const Pictures& plain, const Pictures& 
       const double off = std::abs(std::abs(own) - truth) / allowed;
       judged.off += (off > 1.0 ? 1u : 0u);
       judged.worst_off = std::max(judged.worst_off, off);
-      judged.wrong_sign += ((own < 0.f) != surface::Plant(facts.pixel_shader) ? 1u : 0u);
+      // Two surfaces at the same depth: the later draw passes the game's test (LESS_EQUAL, the grass's colour EQUAL), changes no depth and is drawn over the first.
+      const uint32_t writer = (arm.owners.empty() || arm.owners[at] == 0 ? plain.owners[at] : arm.owners[at]);
+      const auto wrote = plan.draws.find(static_cast<int>(writer) - 1);
+      const uint32_t pixel_shader = (wrote != plan.draws.end() ? wrote->second.pixel_shader : 0);
+      judged.wrong_sign += ((own < 0.f) != surface::Plant(pixel_shader) ? 1u : 0u);
+      judged.older += (writer < plain.owners[at] ? 1u : 0u);
+      if ((own < 0.f) != surface::Plant(facts.pixel_shader)) ++judged.later[{facts.pixel_shader, pixel_shader, writer > plain.owners[at] ? 1u : 0u}];
     }
     if (facts.row != nullptr && moving.words[at][0] > -2.f && OwnViewDepth(moving.words[at], z) != 0.f) {
       ++judged.moving;
@@ -1025,6 +1048,10 @@ static int JudgeFrame(const std::string& folder, int rounds, const std::string& 
   Check(judged.own != 0 && Percent(judged.off, judged.own) <= 0.1, "S3 it is the pixel's view depth",
         std::format("{:.4f} % further off than allowed, the worst {:.2f} times that", Percent(judged.off, judged.own), judged.worst_off));
   Check(judged.own != 0 && Percent(judged.wrong_sign, judged.own) <= 0.01, "S3 below 0 on plants alone", std::format("{} pixels wrong", judged.wrong_sign));
+  for (const auto& [shaders, pixels] : judged.later) {
+    std::printf("    the depth is %08X's, the word %08X's (%s): %zu\n", shaders[0], shaders[1], (shaders[2] != 0 ? "drawn later" : "not later"), pixels);
+  }
+  Check(judged.own != 0 && Percent(judged.older, judged.own) <= 0.01, "S3 no word of a surface that is covered", std::format("{} pixels", judged.older));
   Check(judged.lost == 0 && judged.moving != 0, "S4 no moving pixel loses its motion", std::format("{} of {}; {} more lie under what stands at the same depth, drawn later", judged.lost, judged.moving, judged.covered));
   // A few edge pixels (at most 0.0016 % of the first five frames'): more is a draw or a pass over what moves.
   Check(judged.covered * 10000 <= judged.moving, "S4 hardly a moving pixel lies under what stands", std::format("{} of {}", judged.covered, judged.moving));
