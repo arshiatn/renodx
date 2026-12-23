@@ -3715,7 +3715,12 @@ void ReuseTexel(uint2 id) {
   const float3 origin = THIS_SURFACE_ORIGIN[id].xyz;
 #if defined(REUSE_LEAN)
   // The neighbours' start places by this texel's own (StartPlace): they show the same surface at the same distance.
+#if defined(GROUND_START_TRACED)
   const float3 ground_shift = StartPlace(position).xyz - position.xyz;
+#define NEIGHBOUR_START(place) ((place) + ground_shift)
+#else
+#define NEIGHBOUR_START(place) (place)  // no shift of 0 to add: the compiler would keep the sum
+#endif
 #endif
 #if defined(UNIFIED_PT)
   // The bounce's camera distance before the neighbours (the same value): one float across their loop, not the position's
@@ -3824,7 +3829,7 @@ void ReuseTexel(uint2 id) {
         || dot(LoadReceiverNormal(reuse_data[RESERVOIR_OUT], uint2(texel)), normal) < NEIGHBOUR_NORMAL_MIN) {
       continue;
     }
-    const float3 other_origin = other_position.xyz + ground_shift;
+    const float3 other_origin = NEIGHBOUR_START(other_position.xyz);
 #else
     const float4 other_surface = THIS_SURFACE_ORIGIN[uint2(texel)];
     if (other_surface.w <= 0.f || abs(other_surface.w - position.w) > 0.1f * position.w || dot(surface_normal[uint2(texel)].xyz, normal) < NEIGHBOUR_NORMAL_MIN) continue;
@@ -3923,7 +3928,7 @@ void ReuseTexel(uint2 id) {
       if ((merged & (1u << neighbour)) == 0u) continue;
       const uint2 texel = uint2(ReuseNeighbourTexel(id, neighbour));
 #if defined(REUSE_LEAN)
-      const float3 other_origin = positions[min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].xyz + ground_shift;
+      const float3 other_origin = NEIGHBOUR_START(positions[min(texel * bounce_scale + bounce_scale / 2u, uint2(width, height) - 1u)].xyz);
       const float3 other_normal = LoadReceiverNormal(reuse_data[RESERVOIR_OUT], texel);
 #else
       const float3 other_origin = THIS_SURFACE_ORIGIN[texel].xyz;
