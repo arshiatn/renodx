@@ -31,9 +31,9 @@ float4 main(float4 position : SV_Position) : SV_Target0
   const int3 pixel = int3(position.xy, 0);
   const float drawn = surfaces.Load(pixel).w;
   const float3 shadow = dark.Load(pixel);
-  // The format's largest finite red is 65024. While the game blends, `dark` began as the light buffer: `drawn` alone tells.
-  // A solid thing's light goes higher than that (16 bits a channel): `drawn` too.
-  const bool none = ((late_flags & (LATE_BLENDED | LATE_SOLID)) != 0u) ? (drawn <= 0.f) : (shadow.r > 65100.f);
+  // Only the clear's +INF is above 65504: a store ends at its format's largest finite number (D3D11_3_FunctionalSpec.htm 3.2.2; red
+  // 65024 in 11 bits, 65504 in 16). While the game blends, `dark` began as the light: `drawn` alone tells; so it does a solid thing.
+  const bool none = ((late_flags & (LATE_BLENDED | LATE_SOLID)) != 0u) ? (drawn <= 0.f) : (shadow.r > 65504.f);
   if (none) discard;
   // A solid thing drawn over the late surface keeps its light: more than 2 steps of the 24-bit depth away.
   if (drawn > 0.f && abs(scene_depth.Load(pixel) - late_depth.Load(pixel)) > 2.f / 16777216.f) discard;

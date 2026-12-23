@@ -153,8 +153,8 @@ struct Group {
   bool solid = false;                        // without an answer it stays as the game drew it, fully lit; its light has an alpha the game blends by
 };
 constexpr std::array<Group, dlaa_bridge::RT_LATE_LAYERS> GROUPS = {{
-    // RT_LATE_WATER, into the light buffer.
-    {.pixel_shaders = WATER_PIXEL_SHADERS, .light_target = 3, .light_formats = {DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT}},
+    // RT_LATE_WATER, into the light buffer: the game's own, or its RGBA16F twin while the Light Bounce is on (light_bounce.hpp SwitchTwin).
+    {.pixel_shaders = WATER_PIXEL_SHADERS, .light_target = 3, .light_formats = {DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT}},
     // RT_LATE_SOLID, into a texture the game lays over its lit scene.
     {.pixel_shaders = SOLID_PIXEL_SHADERS, .light_target = 0, .light_formats = {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT}, .solid = true},
 }};

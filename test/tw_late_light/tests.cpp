@@ -1365,7 +1365,7 @@ std::vector<Condition> Conditions() {
       {"late textures missing", {6}, [] { host_state.frame.textures.visibility = nullptr; }},
       {"switch 0", {8}, [] { late_light::internal::enabled = false; }, [] { late_light::internal::enabled = true; }},
       {"unknown vertex shader", {9}, [] {}, [] {}, 0x12345678},
-      {"target 3 of another format", {10}, [=] { keep(), scene.light = Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, TARGET); }, put_back},
+      {"target 3 of another format", {10}, [=] { keep(), scene.light = Make(WIDTH, HEIGHT, DXGI_FORMAT_R32G32B32A32_FLOAT, TARGET); }, put_back},
       {"target 3 of another size than the depth", {11}, [=] {
          keep();
          scene.depth = MakeDepth(WIDTH + 64, HEIGHT + 64, false); }, put_back},
@@ -1668,6 +1668,24 @@ Result RopeSurface(const Rope& rope) {
           std::format("normal {:.5f}, albedo {:.5f}, specular {:.5f}, depth {:.7f} apart at most", most[0], most[1], most[2], most[3])};
 }
 
+// C2 into the RGBA16F twin the game's light buffer has while the Light Bounce is on: at most 2 codes from the whole-light build drawn
+// once with that t49 / t50 (each of the two stores and the mix's own cut less than a step: v x lit <= the mix, so less than 2 of its
+// steps before its cut), the alpha the game's, nothing changed outside the water.
+Result MiddleTwin(size_t water, const Hooks& hooks = {}) {
+  MakeScene(FULL);
+  const Texture own = std::exchange(scene.light, Make(WIDTH, HEIGHT, DXGI_FORMAT_R16G16B16A16_FLOAT, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE));
+  const std::array<WaterDraw, 1> draws = {{{water, &sea}}};
+  Late(draws, Between, hooks);
+  const auto got = Read<Half4>(scene.light.texture.Get());
+  const uint32_t taken = late_light::LastReport().draws;
+  BetweenReference(draws, Between);
+  auto result = SameRope(got, Read<Half4>(scene.light.texture.Get()), 2);
+  scene.light = own;
+  result.pass = result.pass && taken == 1;
+  result.text += std::format("; {} draws taken", taken);
+  return result;
+}
+
 std::filesystem::path shader_folder;
 // One of the module's shaders' source with one place changed.
 std::string Changed(const char* file, std::string_view from, std::string_view to) {
@@ -1726,6 +1744,7 @@ void Bars(std::span<const std::filesystem::path> dumps) {
     for (const size_t water : {RIVER, PLANE}) Report("C1", std::format("{}, {}", view.name, waters[water].name), Ends(view, water), false);
   }
   for (const size_t water : {RIVER, PLANE}) Report("C2", waters[water].name, Middle(water), false);
+  for (const size_t water : {RIVER, PLANE}) Report("C2", std::format("{}, the light in RGBA16F", waters[water].name), MiddleTwin(water), false);
   for (const size_t water : {RIVER, PLANE}) Report("C2", std::format("{}, with caustics", waters[water].name), Caustics(water), false);
   for (const View& view : VIEWS) Report("C3", view.name, Over(view), false);
   Report("C3", "a depth that takes no view", Over(FULL, {}, false), false);
@@ -1841,6 +1860,7 @@ void Faults() {
   combine("C2", "without the filter", "late_visibility.Load(pixel) * (1.f - tint.rgb)", "late_visibility.Load(pixel)", middle);
   combine("C2", "blue rounded with red's half code", "1.f / 64.f)", "1.f / 128.f)", middle);
   combine("C2", "the mix rounded down", "mixed + half_code", "mixed", middle);
+  combine("C2", "the RGBA16F light with R11G11B10's half codes", "if ((late_flags & LATE_HALF_STEPS) == 0u) return float4(mixed, 0.f);", "", [](const Hooks& hooks) { return MiddleTwin(RIVER, hooks); });
   const D3D11_DEPTH_STENCIL_DESC always = {.DepthEnable = TRUE, .DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO, .DepthFunc = D3D11_COMPARISON_ALWAYS};
   ComPtr<ID3D11DepthStencilState> any_depth;
   device->CreateDepthStencilState(&always, &any_depth);
@@ -1883,7 +1903,7 @@ void Faults() {
   combine("C6", "the bed's shadow without its filter", "(1.f - bed_occlusion.Load(pixel)) * (1.f - bed_tint.Load(pixel).rgb)", "(1.f - bed_occlusion.Load(pixel))", [](const Hooks& hooks) { return Holes(FULL, hooks); });
   combine("C6", "an answer used where nothing was traced", "drawn > 0.f && tint.a > 0.5f", "drawn > 0.f", [](const Hooks& hooks) { return NoAnswer(HostState::ALPHA_0, hooks); });
   plant("C6", "the last frame's answer not cleared", 13, [] { return NoAnswer(HostState::NONE); });
-  combine("C6", "the +INF test left out", "((late_flags & (LATE_BLENDED | LATE_SOLID)) != 0u) ? (drawn <= 0.f) : (shadow.r > 65100.f)", "drawn <= 0.f", [](const Hooks& hooks) { return Holes(FULL, hooks); });
+  combine("C6", "the +INF test left out", "((late_flags & (LATE_BLENDED | LATE_SOLID)) != 0u) ? (drawn <= 0.f) : (shadow.r > 65504.f)", "drawn <= 0.f", [](const Hooks& hooks) { return Holes(FULL, hooks); });
   plant("C7", "the size test against the render size, Quality", 21, [] { return RenderScale(QUALITY); });
   twattila::frame_history::Target quality_size;
   with("C7", "`dark` of the render size, Quality", [&](size_t) {
