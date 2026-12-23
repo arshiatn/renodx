@@ -1867,6 +1867,7 @@
 - [x] 12-23 18:4x: R-2520: step 1 done and proven (fd974a1e5): in 11 live runs nothing was given back too early or too late; two blind readers, then step 2 (given back when the card runs short) Owner: coord.
 - [x] 12-23 18:4x: R-2654: coded (308614c44): on 686 recorded cards the worst motion error is 0.0006 px, the game's own output unchanged; one line of a game start is the last gate (12-24 list), then a reader; R-2906: cure in, newest join in (e3abeadb0); last test chain runs, then merge Owner: coord.
 - [x] 12-23 18:4x: R-2909: ready to merge (c614d543c): grass and soldiers keep their room, all tests pass; soft rays' cure waits for the smoke rays Owner: coord.
+- [x] 12-23 18:5x: R-2592: coded (helper_build_1223d): a changed shader no longer recompiles the big file; tests queued; R-2496: coded (fg_memory_1223d): memory goes back in two steps while pictures are still shown, as NVIDIA's guide says; tests queued; R-2611: reviewed: yes with small changes; all tests passed; one more test beside a real 20 s cold compile before the merge; R-854: late light on water, last review: yes; one test bar replaced, then the merge Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
