@@ -193,8 +193,8 @@ bool OnBridgeDraw(reshade::api::command_list* cmd_list, uint32_t, uint32_t, uint
 }
 
 // The game's copy of its small picture (its Render size reduction) over the final post drawn at the display's size: not
-// drawn. After the bridge's draw events (the HUD-less image is taken before the first draw after the post), before the
-// shader mod's.
+// drawn. Registered after the bridge's draw events (the HUD-less image is taken before the first draw after the post); ReShade
+// calls every draw callback, also after one said skip.
 bool SkipsGameCopy(reshade::api::command_list* cmd_list) {
   return ruse::bridge::state.skip_copy[0] != 0 && cmd_list->get_device()->get_api() == reshade::api::device_api::d3d9
          && renodx::utils::swapchain::HasBackBufferRenderTarget(cmd_list)
