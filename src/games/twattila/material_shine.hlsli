@@ -38,13 +38,19 @@ float3 MaterialShineBounces(float alpha, float n_dot_v, float3 f0) {
   return 1.f + f0 * lerp(0.2f * alpha, 0.32f * alpha + 1.94f * alpha * alpha, n_dot_v);
 }
 
+// Schlick at `cosine` (view and facet). Its far end is 1 from F0 0.02 up, as RTXPT's; below that it falls to 0 at 0: the game has
+// surfaces that do not shine at all, RTXPT none [NV: DLSS-RR guide, EnvBRDFApprox2: bias x saturate(50 x F0.g); what
+// rr_specular.hlsli tells Ray Reconstruction of them].
+float3 MaterialShineFresnel(float3 f0, float cosine) {
+  return f0 + (saturate(50.f * f0.g) - f0) * pow(max(1.f - cosine, 0.f), 5.f);
+}
+
 // f x n.l.
 float3 MaterialShine(float3 view, float3 light, float alpha, float3 f0) {
   if (min(view.z, light.z) < MATERIAL_SHINE_LEAST_COSINE) return 0.f;
   const float3 facet = normalize(view + light);
-  const float3 fresnel = f0 + (1.f - f0) * pow(max(1.f - dot(view, facet), 0.f), 5.f);
   const float masked = 1.f / (1.f + MaterialMasking(alpha, view.z) + MaterialMasking(alpha, light.z));
-  return MaterialShineBounces(alpha, view.z, f0) * fresnel * (MaterialFacets(alpha, facet.z) * masked * 0.25f / view.z);
+  return MaterialShineBounces(alpha, view.z, f0) * MaterialShineFresnel(f0, dot(view, facet)) * (MaterialFacets(alpha, facet.z) * masked * 0.25f / view.z);
 }
 
 float MaterialShineDensity(float3 view, float3 light, float alpha) {
