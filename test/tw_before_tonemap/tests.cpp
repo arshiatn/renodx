@@ -1133,6 +1133,7 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
           std::ranges::copy(std::array{drawn[0], drawn[1], 1.f / drawn[0], 1.f / drawn[1]}, seeing.begin() + (29 * 4));
           context->UpdateSubresource(seeing_camera.Get(), 0, nullptr, seeing.data(), 0, 0);
           particle_camera = (sees ? seeing_camera : camera).Get();
+          settle(fsr_quality, scene, {.points = true, .cards = CARDS});  // the layer's smoothing: both pictures' frames from this camera
           draw_battle(fsr_quality, scene, {.seed = 5, .points = true, .cards = CARDS});
           CHECK("F4", !masks_written());
           const std::vector<uint8_t> plain = Read(scene.texture.Get(), 4);
@@ -1220,7 +1221,7 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
         // A report, no bar: a whole battle's frame on the card with and without the masks (the upscaler is a stand-in), 100 %.
         const auto median_ms = [&](uint32_t inputs) {
           fsr_inputs = inputs;
-          settle(fsr, wide_scene, {.points = true, .cards = CARDS});
+          settle(fsr, scene, {.points = true, .cards = CARDS});
           std::array<ComPtr<ID3D11Query>, 3> queries;
           for (size_t index = 0; index < 3; ++index) {
             const D3D11_QUERY_DESC query = {.Query = (index == 0 ? D3D11_QUERY_TIMESTAMP_DISJOINT : D3D11_QUERY_TIMESTAMP)};
@@ -1230,7 +1231,7 @@ void ps_particle(float4 position : SV_Position, out float4 colour : SV_Target0, 
           for (uint32_t index = 0; index < 101; ++index) {
             context->Begin(queries[0].Get());
             context->End(queries[1].Get());
-            draw_battle(fsr, wide_scene, {.seed = index, .points = true, .cards = CARDS});
+            draw_battle(fsr, scene, {.seed = index, .points = true, .cards = CARDS});
             context->End(queries[2].Get());
             context->End(queries[0].Get());
             D3D11_QUERY_DATA_TIMESTAMP_DISJOINT disjoint = {};
