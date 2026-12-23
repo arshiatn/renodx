@@ -1209,11 +1209,11 @@ On atn-mods b435a0e6, the parity round 2 brief (ledger tools/tw/parity/shogun2.t
   (Attila's sss_soft). WARP part 19: no penumbras the min bit for bit, 16 px penumbras smooth, never across a depth step.
 
 Test lines:
-1. Control, any battle at 100%: Temporal Smoothing, Temporal Edge Fix, Denoiser, Rarer objects in the rays, SSS softness,
+1. Control, any battle at 100%: Temporal Smoothing, Denoiser, Rarer objects in the rays, SSS softness,
    SSS softer away from the caster, SSS debug view all Off: as the last build. Send ReShade.log.
 2. Battle, in-game SSAO on, Ambient Occlusion GT-VBAO: Temporal Smoothing On (noise settles, no smearing while panning),
-   then Denoiser On (smoother), then Temporal Edge Fix On (no thin halos round units); ReShade.log has "[Shogun 2] AO
-   filter: applied". Decides their defaults.
+   then Denoiser On (smoother, no thin halos round units); ReShade.log has "[Shogun 2] AO filter: applied". Both are on by
+   default since 2026-12-23.
 3. Same battle at Render Scale 50%, Temporal Smoothing and Denoiser On: the AO in place (not shifted or stretched).
 4. Battle with the in-game Tessellation on, RT/PT, Rarer objects in the rays On against Off (paused): tessellated rocks,
    walls and the near ground cast ray-traced shadows, no stray triangles; Log details: no "left out ... topology 35" lines.
