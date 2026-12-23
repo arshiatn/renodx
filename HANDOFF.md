@@ -1767,6 +1767,7 @@
 - [x] 12-23 13:2x: R-2879: OC2 (second half of the ray code): formulas hold; ray sorting with ReSTIR GI needs DirectX's mark, patch ready Owner: coord.
 - [x] 12-23 13:2x: R-2879: OC3 (RTXDI bridges, torches): NVIDIA's part right; old one-ray-a-torch path lets torches behind a wall light bumps and grass, patch ready; a soldier's shadow could stick on edges, same patch Owner: coord.
 - [x] 12-23 13:3x: R-2879: OC4, OC5 and OC6 read: formulas, memory and passes hold; two faults found (R-2883, R-2884), small cures collected for one coder; R-2880: first wiring table: 131 rows of shadows, AO and reflections, 2 wrong, both small; R-851: ATN 12-23: vMF is parked with Callisto until after the GPU plan; R-1542: ATN 12-23: the ride flies tonight if it gets ready, otherwise the night 24 to 25 December Owner: coord.
+- [x] 12-23 13:3x: R-2880: second wiring table: V-Sync with frame generation, 29 rows, none wrong in Attila; one for Divinity 2 waits for its build Owner: coord.
 
 ## Working with ATN
 - 12-16 19:5x ATN: after the running agents finish, NO new agent (no phase-2 resumes either) until he says (memory feedback_agent_cap_1205).
