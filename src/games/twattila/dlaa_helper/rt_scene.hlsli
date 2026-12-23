@@ -1170,7 +1170,7 @@ static const uint DIM_PROBE_LIGHTS = 10u << 12;      // its LocalLights picks (r
 static const uint DIM_REUSE_OWN = 11u << 12;         // ReuseTexel: its own reservoir merged
 static const uint DIM_REUSE_NEIGHBOUR = 12u << 12;   // a neighbour's angle, radius (neighbour x 2 + 0 / 1)
 static const uint DIM_REUSE_MERGE = 13u << 12;       // a neighbour's reservoir merged (neighbour)
-static const uint DIM_REUSE_LIGHT = 14u << 12;       // a local light picked (0), a point of its disk (1, 2)
+static const uint DIM_REUSE_LIGHT = 14u << 12;       // a local light's point of its sphere (light x 3 + 0 / 1), its pick (+ 2)
 static const uint DIM_TEXEL_DIRECTION = 15u << 12;   // ReflectReservoirTexel: its direction (0 / 1)
 static const uint DIM_TEXEL_MERGE = 16u << 12;       // its sample (0), last frame's reservoir (1) merged
 static const uint DIM_GGX = 17u << 12;               // ReflectPixel: a sample's direction (redraw x 32 + sample x 2 + 0 / 1)
@@ -1182,10 +1182,10 @@ static const uint DIM_SUN_DISK = 22u << 12;          // rt_trace: a ray's point 
                                                      // under RR its spots' turn (+ 2048)
 static const uint DIM_AO_JITTER = 23u << 12;         // rt_trace: Ray-Traced AO's band jitter (+ 1: its turn under RR;
                                                      // + 2 + ray x 2 + 0 / 1: R-1931's W arm, NRD_SAMPLER_ARMS)
-static const uint DIM_LIGHT_DISK = 24u << 12;        // rt_lights: a ray's point of a light's disk (light x 16 + ray x 2 + 0 / 1)
+static const uint DIM_LIGHT_DISK = 24u << 12;        // rt_lights: a ray's point of a light's sphere (light x 16 + ray x 2 + 0 / 1)
                                                      // under RR its X20 threshold (+ 2048 + light) and turn (+ 2176)
-static const uint DIM_LIGHT_IMPORTANCE = 25u << 12;  // rt_lights: the importance picks' start (lanes the 8 x 8 block's;
-                                                     // under RR the pixel's, + 1 its turn)
+static const uint DIM_LIGHT_IMPORTANCE = 25u << 12;  // rt_lights: the importance picks' start (lanes the pixel's; + 1 its
+                                                     // turn)
 static const uint DIM_FOG_JITTER = 26u << 12;        // rt_fog: the points' jitter
 static const uint DIM_FOG_LIGHT = 27u << 12;         // rt_fog: a point's light pick (point)
 static const uint DIM_BOUNCE_DIRECTION = 28u << 12;  // rt_bounce: a ray's direction (ray x 2 + 0 / 1)

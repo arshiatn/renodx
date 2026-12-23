@@ -61,6 +61,7 @@
 #include "./light_stacks.hpp"
 #include "./middle_grey.hpp"
 #include "./nvapi.hpp"
+#include "./output_bindings.hpp"
 #include "./pass_dump.hpp"
 #include "./pixel_coverage.hpp"
 #include "./rays_preset.hpp"
@@ -1687,6 +1688,8 @@ inline ID3D11Buffer* RealLightConstants(ID3D11DeviceContext* native) {
     LightConstants constants = {};
     constants[dlaa_bridge::RT_ALL_LIGHTS][3] = std::bit_cast<float>(LIGHT_WORDS_REAL);
     constants.back()[0] = runtime.settings.torch_brightness;
+    // At a light draw the game's predicate can be on, and it skips an update too: this one is not asked for again.
+    const PredicateOff predicate_off(native);
     native->UpdateSubresource(objects.real_light_constants.Get(), 0, nullptr, constants.data(), 0, 0);
   }
   return objects.real_light_constants.Get();
@@ -7178,6 +7181,7 @@ inline bool BindLocalLights(ID3D11DeviceContext* native) {
         std::ranges::copy(runtime.bounced_lights, kept.begin());
         // No glow, no tiles' row (the bits are the first 32 lights' own), no RT_LIGHT_WORDS_*.
         kept[dlaa_bridge::RT_ALL_LIGHTS][0] = std::bit_cast<float>(static_cast<uint32_t>(runtime.bounced_lights.size()));
+        const PredicateOff predicate_off(native);  // as RealLightConstants': once a frame
         native->UpdateSubresource(objects.kept_light_constants.Get(), 0, nullptr, kept.data(), 0, 0);
       }
       mask = objects.no_lit_bits.Get();

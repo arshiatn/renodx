@@ -119,7 +119,9 @@ $mutants = @(
   @{ N = 47; Gate = 19; File = 'torch_di_host.hpp'; What = 'the sun draws'' end at the unlit model''s'; Anchor = 'pixel_shader) != UNLIT_SUN_SHADERS.end() &&'
      Edit = 'pixel_shader) != UNLIT_SUN_SHADERS.end() && tw_host_mutant != 47 &&' },
   @{ N = 48; Gate = 19; File = 'rt_core.hpp'; What = 'a real smooth torch told as a linear one'; Anchor = 'colour[2], static_cast<float>(falloff)};'
-     Edit = 'colour[2], static_cast<float>(tw_host_mutant == 48 ? runtime.light_kinds.back() : falloff)};' }
+     Edit = 'colour[2], static_cast<float>(tw_host_mutant == 48 ? runtime.light_kinds.back() : falloff)};' },
+  @{ N = 49; Gate = 20; File = 'torch_di_host.hpp'; What = 'our passes under the game''s predicate'; Anchor = "const PredicateOff predicate_off(native);`n        return torch_di::OnLightDraw("
+     Edit = "std::optional<PredicateOff> predicate_off;`n        if (tw_host_mutant != 49) predicate_off.emplace(native);`n        return torch_di::OnLightDraw(" }
 )
 $utf8 = New-Object System.Text.UTF8Encoding $false
 foreach ($file in Get-ChildItem -LiteralPath $twattila -File | Where-Object { $_.Extension -in '.hpp', '.h' }) {

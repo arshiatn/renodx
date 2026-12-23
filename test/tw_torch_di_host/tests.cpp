@@ -195,6 +195,7 @@ struct FrameIn {
   bool none_drawn = false;        // `lights` all stand outside the view: the whole list's alone
   bool traced = true;             // a frame without a trace: false
   uint32_t sun_draws = 0;         // the main view's, before the light draws; 2: the game's unlit model's between them
+  ID3D11Predicate* predicate = nullptr;  // the game's over the light draws, skipping them where its result is FALSE
 };
 struct FrameOut {
   uint32_t words = 0;   // b9's word of the mask's kind
@@ -211,6 +212,7 @@ struct FrameOut {
   std::array<float, 4> colour = {};           // b9's first
   bool lit_early = false;                     // composited before the last sun draw
   bool bindings_back = true;                  // what the command after the sun draws has bound, as it was
+  bool predicate_back = false;                // the game's predicate after the light draws, as it was
 };
 static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
   auto& runtime = core::internal::runtime;
@@ -317,7 +319,15 @@ static FrameOut RunFrame(Scene* scene, const FrameIn& in) {
     out.bindings_back = now.Width == own.Width && now.Height == own.Height && bound.Get() == read && target == scene->target && depth == nullptr && constants == nullptr;
   }
   if (in.reconstruction_ends) bridge.reconstructing = false;
+  context->SetPredication(in.predicate, FALSE);
   for (const LightDraw& light : in.draws) out.seen.push_back(RunLightDraw(scene, light));
+  {
+    ComPtr<ID3D11Predicate> predicate;
+    BOOL value = TRUE;
+    context->GetPredication(&predicate, &value);
+    out.predicate_back = predicate.Get() == in.predicate && value == FALSE;
+    context->SetPredication(nullptr, FALSE);
+  }
   if (in.reconstruction_ends) bridge.reconstructing = true;
   // The lights in fog (t44, b9) and in smoke (b9).
   if (core::BindFogShadows(context)) {
@@ -814,7 +824,50 @@ static bool RealTorches(Scene* scene) {
   return states == 192 && std::ranges::all_of(wrong, [](uint32_t count) { return count == 0; });
 }
 
-static constexpr std::array<Gate, 20> GATES = {{
+// Light draws the game's own predicate skips: the clears and the pack run all the same (the torches are dark in the game's shaders
+// already), and the game has its predicate back.
+static bool UnderPredicate(Scene* scene) {
+  auto* context = scene->context.Get();
+  const auto& bridge = bridge_api::bridge;
+  constexpr D3D11_QUERY_DESC DESC = {D3D11_QUERY_OCCLUSION_PREDICATE, 0};
+  ComPtr<ID3D11Predicate> nothing_drawn;
+  if (FAILED(scene->device->CreatePredicate(&DESC, &nothing_drawn))) return false;
+  context->Begin(nothing_drawn.Get());
+  context->End(nothing_drawn.Get());
+  constexpr std::array<FLOAT, 4> OLD_LIGHT = {5.f, 5.f, 5.f, 5.f};
+  constexpr std::array<FLOAT, 4> SKIPPED_LIGHT = {7.f, 7.f, 7.f, 7.f};
+  constexpr std::array<UINT, 4> OLD_SURFACE = {171u, 171u, 171u, 171u};
+  const auto first_word = [&](ID3D11Texture2D* source) {
+    D3D11_TEXTURE2D_DESC desc = {};
+    source->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> read;
+    uint32_t word = 0u;
+    if (FAILED(scene->device->CreateTexture2D(&desc, nullptr, &read))) return word;
+    context->CopyResource(read.Get(), source);
+    if (D3D11_MAPPED_SUBRESOURCE mapped = {}; SUCCEEDED(context->Map(read.Get(), 0, D3D11_MAP_READ, 0, &mapped))) {
+      std::memcpy(&word, mapped.pData, sizeof(word));
+      context->Unmap(read.Get(), 0);
+    }
+    return word;
+  };
+  RunFrame(scene, {});
+  context->ClearUnorderedAccessViewFloat(bridge.rt_di_light[0].uav.Get(), OLD_LIGHT.data());
+  context->ClearUnorderedAccessViewUint(bridge.rt_light_surface.uav.Get(), OLD_SURFACE.data());
+  const uint32_t old_light = first_word(bridge.rt_di_light[0].texture.Get());
+  // This predicate does skip.
+  context->SetPredication(nothing_drawn.Get(), FALSE);
+  context->ClearUnorderedAccessViewFloat(bridge.rt_di_light[0].uav.Get(), SKIPPED_LIGHT.data());
+  context->SetPredication(nullptr, FALSE);
+  const bool skips = old_light != 0u && first_word(bridge.rt_di_light[0].texture.Get()) == old_light;
+  const FrameOut frame = RunFrame(scene, {.predicate = nothing_drawn.Get()});
+  return skips && frame.composited && frame.predicate_back && first_word(bridge.rt_di_light[0].texture.Get()) == 0u
+         && first_word(bridge.rt_light_surface.texture.Get()) != OLD_SURFACE[0];
+}
+
+static constexpr std::array<Gate, 21> GATES = {{
     {"the depth copy's source", CopySource},
     {"the 40 light shaders' callbacks in order", Registered},
     {"asked: request, composite, the game's stencil copy", AskedFrames},
@@ -835,6 +888,7 @@ static constexpr std::array<Gate, 20> GATES = {{
     {"the whole list: its bit, its place table", WholeList},
     {"the light buffer's twin asked for", AsksForTwin},
     {"real torches: one form a frame, lit without a torch in the view", RealTorches},
+    {"light draws the game's predicate skips: our passes run", UnderPredicate},
 }};
 
 // RENODX_TW_DI_LIVE_STENCIL=1, no copy of the game's: the live stencil read, no copy made.

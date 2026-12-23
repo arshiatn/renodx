@@ -129,27 +129,8 @@ RAB_LightSample RAB_SamplePolymorphicLight(RAB_LightInfo light, RAB_Surface surf
     const DiLocalLight torch = DiLightOf(light.index, light.last);
     light_sample.light = light.index;
     light_sample.last = light.last;
-    if (torch.real) {
-      light_sample.position = LightPoint(surface.position, torch.place.xyz, light_size, uv, true, light_sample.solid_angle_pdf);
-      return light_sample;
-    }
-    light_sample.position = torch.place.xyz;
-    light_sample.solid_angle_pdf = 1.f;
-    const float3 to_light = light_sample.position - surface.origin;
-    const float distance_squared = dot(to_light, to_light);
-    const float radius_squared = light_size * light_size;
-    if (light_size > 0.f && (flags & RECONSTRUCTED) != 0u && distance_squared > radius_squared) {
-      const float light_distance = sqrt(distance_squared);
-      const float3 axis = to_light / light_distance;
-      const float least_cosine = sqrt(1.f - radius_squared / distance_squared);  // the sphere's edge
-      const float cosine = lerp(least_cosine, 1.f, uv.y);
-      const float sine_squared = max(1.f - cosine * cosine, 0.f);
-      // DiskPoint's point of the unit disk at that angle is the direction's part across the axis.
-      const float3 direction = axis * cosine + DiskPoint(axis, 1.f, float2(sine_squared, uv.x));
-      light_sample.position =
-          surface.origin + direction * (light_distance * cosine - sqrt(max(radius_squared - distance_squared * sine_squared, 0.f)));
-      light_sample.solid_angle_pdf = 1.f / (6.28318531f * (1.f - least_cosine));
-    }
+    light_sample.position = LightPoint(torch.real ? surface.position : surface.origin, torch.place.xyz,
+                                       (torch.real || (flags & RECONSTRUCTED) != 0u) ? light_size : 0.f, uv, torch.real, light_sample.solid_angle_pdf);
   }
   return light_sample;
 }
@@ -327,11 +308,13 @@ bool RAB_AreMaterialsSimilar(RAB_Material a, RAB_Material b) {
          && abs(a.specular - b.specular) <= 0.25f && abs(a.albedo - b.albedo) <= 0.25f;
 }
 
-// src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:109 RAB_ClampSamplePositionIntoView.
+// A neighbour past the picture's edge is the one mirrored at that edge (as rt_pt_common.hlsli's), so no edge pixel is taken by
+// every pixel near it ("prevents the spread of colorful blobs from screen edges").
+// src: spec:rtxdi@fdbd9b3:Samples/FullSample/Shaders/LightingPasses/RtxdiApplicationBridge/RAB_SpatialHelpers.hlsli:20-33.
 int2 RAB_ClampSamplePositionIntoView(int2 pixel, bool previous) {
-  // src: spec:rtxdi@fdbd9b3:Doc/RtxdiApplicationBridge.md:111 the pixel clamped into the render size, the function's
-  // contract.
-  return clamp(pixel, 0, int2(width, height) - 1);
+  const int2 size = int2(width, height);
+  pixel = select(pixel < 0, -pixel, pixel);
+  return select(pixel >= size, 2 * size - pixel - 1, pixel);
 }
 
 // This trace's light index as the last trace's or back (light_maps); -1: none.
