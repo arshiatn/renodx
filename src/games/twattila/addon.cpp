@@ -332,6 +332,10 @@ void BuildRuntimeData() {
   for (const uint32_t hash : {0x37FA1283u, 0x177AC333u, 0xF0153CB5u, 0x1125AA01u, 0x2C002375u}) {
     custom_shaders[hash].on_drawn = twattila::anti_aliasing::OnOutputEffectDrawn;
   }
+  // The far trees' cards in the sun shadow maps (trees00_0xF5545825): 64-bit only, like the steady maps.
+  if constexpr (!ATTILA64) {
+    custom_shaders.erase(0xF5545825);
+  }
   // The sun disc (sun00_0x72799792): the main view's jitter, 64-bit (the frozen 32-bit add-on keeps the game's shader).
   // RENODX_TW_TEST_SUN_JITTER, any value (its cost A/B only; unset as players get it): the game's shader.
   if (ATTILA64 && GetEnvironmentVariableW(L"RENODX_TW_TEST_SUN_JITTER", nullptr, 0) == 0) {

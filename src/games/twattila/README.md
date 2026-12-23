@@ -61,6 +61,8 @@ The 64-bit version requires ReShade 6.9.0 or newer with add-on support (older Re
   of 16, 8192: 256 MB instead of 64).
 - Fixed: a big building whose base lies deep in the ground no longer loses its sun shadow where that shadow reaches into
   another shadow map. In with the Steady Shadow Maps part of the 64-bit plug-in, also while the row itself is Off.
+- Fixed: the sun shadows of far trees no longer change shape while the camera turns. Always on, also with Steady Shadow Maps
+  Off: those shadows then differ from the game's by the few degrees that the trees' flat pictures are turned.
 - ReShade.ini, for tests: [Attila64Plugin.Values] SteadyShadowSplits=1 takes the game's distances for the maps' ends;
   [Attila64Plugin] SteadyShadows=0 takes this whole part out, the fix for deep buildings too (after a restart).
 
