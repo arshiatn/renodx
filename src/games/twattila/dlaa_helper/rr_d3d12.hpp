@@ -21,6 +21,11 @@
 #include <string>
 #include <utility>
 
+#if defined(RENODX_TW_TEST_RR_INPUTS)
+#include <algorithm>
+#include <string_view>
+#endif
+
 #include <nvsdk_ngx.h>
 #include <nvsdk_ngx_helpers.h>
 #include <nvsdk_ngx_helpers_dlssd_d3d.h>
@@ -404,6 +409,52 @@ class RayReconstruction12 {
     for (size_t index = 0; index < EXTRA_INPUTS; ++index) {
       if ((request.extra_inputs & (1u << index)) != 0u && (reads_guides || index == PARTICLE_LAYER)) extra[index] = extra_[index].Get();
     }
+#if defined(RENODX_TW_TEST_RR_INPUTS)
+    // Test builds only (what does Ray Reconstruction read?): RENODX_TW_TEST_RR_INPUT=<name> hands one more input of NVIDIA's
+    // public header. A mask is the hit distance's texture (R16F, as the header asks for the responsivity mask), a motion the
+    // colour-before texture; neither is handed as itself then. An unknown name or a texture not written: refused, never a
+    // silent run without it.
+    using EvalParams = NVSDK_NGX_D3D12_DLSSD_Eval_Params;
+    struct TestInput {
+      std::string_view name;
+      ID3D12Resource* EvalParams::* field;
+      bool motion;
+    };
+    static constexpr std::array<TestInput, 8> TEST_INPUTS = {{
+        {.name = "specular_mv", .field = &EvalParams::pInMotionVectorsReflections, .motion = true},
+        {.name = "layer_mvecs", .field = &EvalParams::pInTransparencyLayerMvecs, .motion = true},
+        {.name = "responsivity", .field = &EvalParams::pInResponsivityMask, .motion = false},
+        {.name = "disocclusion", .field = &EvalParams::pInDisocclusionMask, .motion = false},
+        {.name = "particle", .field = &EvalParams::pInIsParticleMask, .motion = false},
+        {.name = "animated", .field = &EvalParams::pInAnimatedTextureMask, .motion = false},
+        {.name = "bias", .field = &EvalParams::pInBiasCurrentColorMask, .motion = false},
+        {.name = "diffuse_hit", .field = &EvalParams::pInDiffuseHitDistance, .motion = false},
+    }};
+    static const std::string test_name = [] {
+      std::array<char, 32> value = {};
+      const DWORD length = GetEnvironmentVariableA("RENODX_TW_TEST_RR_INPUT", value.data(), static_cast<DWORD>(value.size()));
+      return std::string(value.data(), (length < value.size()) ? length : 0);
+    }();
+    static const bool test_named = GetEnvironmentVariableW(L"RENODX_TW_TEST_RR_INPUT", nullptr, 0) != 0;
+    const auto test_input = std::ranges::find(TEST_INPUTS, test_name, &TestInput::name);
+    ID3D12Resource* test_resource = nullptr;
+    if (test_named) {
+      if (test_input != TEST_INPUTS.end()) test_resource = (test_input->motion ? extra[COLOR_BEFORE] : hit_distance);
+      if (test_resource == nullptr) {
+        list->Close();
+        created_ = {};
+        Refuse(key, std::format("TEST INPUT '{}': unknown, or its texture was not written", test_name));
+        return false;
+      }
+      if (!created.empty()) {
+        const D3D12_RESOURCE_DESC desc = test_resource->GetDesc();
+        reshade::log::message(reshade::log::level::info,
+                              std::format("[TW DLAA helper] TEST INPUT {} handed: {} x {}, format {}", test_name, desc.Width, desc.Height,
+                                          static_cast<int>(desc.Format))
+                                  .c_str());
+      }
+    }
+#endif
     constexpr size_t MAX_BARRIERS = size_t{INPUT_COUNT} + 1 + EXTRA_INPUTS;
     std::array<D3D12_RESOURCE_BARRIER, MAX_BARRIERS> barriers;
     UINT barrier_count = 0;
@@ -497,6 +548,13 @@ class RayReconstruction12 {
         .pInMotionVectorsReflections = test_specular_mv ? extra[COLOR_BEFORE] : nullptr,
         .pInTransparencyLayer = extra[PARTICLE_LAYER],
     };
+#if defined(RENODX_TW_TEST_RR_INPUTS)
+    if (test_resource != nullptr) {
+      parameters.pInSpecularHitDistance = nullptr;
+      parameters.pInColorBeforeTransparency = nullptr;
+      parameters.*(test_input->field) = test_resource;
+    }
+#endif
     const NVSDK_NGX_Result evaluation = NGX_D3D12_EVALUATE_DLSSD_EXT(list, feature_, parameters_, &parameters);
 #if defined(RENODX_TW_TEST_DLSS_TIMING)
     if (test_times_) {
