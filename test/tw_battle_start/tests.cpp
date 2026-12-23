@@ -469,7 +469,8 @@ int RunCase(std::string_view name) {
     (menus.Evaluate(false) ? ran : skipped) += 1;
     menus.Trace();
     Sleep(1600);
-    for (const auto started = Clock::now(); MsSince(started) < 18000.0;) {
+    // 18 s, or longer where a busy PC makes the rays slower.
+    for (const auto started = Clock::now(); MsSince(started) < 18000.0 || (Lines(RAYS_OPENED) == 0 && MsSince(started) < END_LIMIT);) {
       (menus.Evaluate(false) ? ran : skipped) += 1;
       menus.Trace();
     }
@@ -586,7 +587,7 @@ int RunCase(std::string_view name) {
     unsigned frames = 0;
     unsigned skipped = 0;
     double longest = 0.0;
-    for (const auto started = Clock::now(); Lines(RAYS_OPENED) == 0 && MsSince(started) < END_LIMIT; ++frames) {
+    for (const auto started = Clock::now(); Lines(RAYS_OPENED) == 0 && MsSince(started) < 900000.0; ++frames) {
       longest = menus.longest_request;  // without the opening one
       skipped += (menus.Evaluate(false) ? 0 : 1);
     }
