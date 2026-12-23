@@ -347,7 +347,12 @@ int Child(char part) {
     for (int frame = 0; frame < FRAMES; ++frame) {
       const bool last = frame == FRAMES - 1;
       if (last) Sleep(150);  // the frames before are all shown
-      if (!present(cell, at(static_cast<float>(frame)), half, frame, frame == 0 || (last && cell.cut_reset), last)) return answer;
+      // The first frame waits for a new chain (SDR and HDR10 have one each).
+      const ULONGLONG begun = GetTickCount64();
+      while (!present(cell, at(static_cast<float>(frame)), half, frame, frame == 0 || (last && cell.cut_reset), last)) {
+        if (frame != 0 || GetTickCount64() - begun > 15000) return answer;
+        Sleep(30);
+      }
       Sleep(cell.slow ? 120 : 45);
     }
     std::vector<Picture> shown;
@@ -445,6 +450,8 @@ int Child(char part) {
   }
   // Its start beside the first requests.
   const Cell plain = {.name = "right inputs"};
+  // Streamline looks at the first constants it gets, and only at those.
+  place_left_out = part == 'd';
   while (!present(plain, {}, 0, 0, true, false)) {
     if (bridge_api::FrameGenerationFailed() || GetTickCount64() - asked > 60000) {
       std::printf("NOT RUN: %s | %s\n", bridge_api::bridge.status.c_str(), bridge_api::FrameGenerationStatus().c_str());
@@ -453,6 +460,7 @@ int Child(char part) {
     }
     Sleep(30);
   }
+  place_left_out = false;
   if (part == 'd') {
     const auto row = [&](const Cell& cell) {
       Answer answer = run(cell, 0);
@@ -471,11 +479,6 @@ int Child(char part) {
     } else {
       std::printf("  NOT JUDGED: DLSS Frame Generation showed no generated picture here (foreground window: %s)\n", (GetForegroundWindow() == window ? "this one" : "another"));
     }
-    place_left_out = true;
-    for (int frame = 0; frame < 20; ++frame) {
-      present(plain, {.time = static_cast<float>(frame)}, 0, frame, false, false);
-      Sleep(45);
-    }
     std::printf("  status: %s\n", bridge_api::FrameGenerationStatus().c_str());
     bridge_api::Shutdown();
     DestroyWindow(window);
@@ -485,7 +488,7 @@ int Child(char part) {
     const char* scale = (half != 0 ? "50 %" : "100 %");
     const auto row = [&](const Cell& cell) {
       Answer answer = run(cell, half);
-      std::printf("  %s %-18s whole %.5f box %.5f%s\n", scale, cell.name, answer.whole, answer.box, (answer.shown ? "" : " (no generated picture)"));
+      std::printf("  %s %-18s whole %.5f box %.5f%s\n", scale, cell.name, answer.whole, answer.box, (answer.shown ? "" : (" (no generated picture; " + bridge_api::FrameGenerationStatus() + ")").c_str()));
       return answer;
     };
     const auto say = [&](const char* format, auto... values) {
