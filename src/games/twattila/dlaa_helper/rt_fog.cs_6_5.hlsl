@@ -51,13 +51,13 @@ float3 FogLightAt(float3 at, float u) {
     return 0.f;
   }
   const float falloff = saturate(1.f - (light_distance / max(lights[picked].w, 1e-3f)));
-  // The smoke apart (rt_scene.hlsli SmokeTransmittance): a fog sample's ray counts 2 that dim it, 4 met at most (its rays
-  // are as many as the sun's; here, not along the quads' normal, the chord's share is only near enough).
+  // The smoke apart (rt_scene.hlsli SmokeTransmittance): here, not along the quads' normal, the chord's share is only near
+  // enough.
   if (LightLinear(picked)) {
-    return light_colours[picked].rgb * (falloff * total / picked_weight * SmokeTransmittance(at, to_light / light_distance, reach, 2u));
+    return light_colours[picked].rgb * (falloff * total / picked_weight * SmokeTransmittance(at, to_light / light_distance, reach));
   }
   return light_colours[picked].rgb
-         * (falloff * falloff * total / picked_weight * SmokeTransmittance(at, to_light / light_distance, reach, 2u));
+         * (falloff * falloff * total / picked_weight * SmokeTransmittance(at, to_light / light_distance, reach));
 }
 
 static const uint FOG_SAMPLES = 8u;
@@ -118,7 +118,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     const float along = (index + jitter) / FOG_SAMPLES;
     const float3 at = camera + direction * min(along * along * range, last);
     if (toward_sun.w != 0.f && !OCCLUDED_KIND_A(at, toward_sun.xyz, FOG_SUN_RANGE, NO_GRASS_SMOKE)) {
-      lit += along * SmokeTransmittance(at, toward_sun.xyz, FOG_SUN_RANGE, 2u);
+      lit += along * SmokeTransmittance(at, toward_sun.xyz, FOG_SUN_RANGE);
     }
     if (glowing) glow += along * FogLightAt(at, Random(uint4(id.xy, frame, DIM_FOG_LIGHT + index)));
     weights += along;

@@ -321,7 +321,7 @@ constexpr uint32_t RT_DRAWN_PLACED = 65536;
 // Log Details: the helper keeps its GPU times, status and log lines (none without), and its D3D12 device, made with this
 // set (the flag is written then too), DRED's record of where a GPU reset stopped.
 constexpr uint32_t RT_DETAILS = 131072;
-// Smoke Shadow Quality (0-2, two bits): the particles a sun ray counts (rt_scene.hlsli).
+// Ray-Traced Smoke Shadow Quality (two bits): the particles a sun ray counted, in helpers before R-854; newer ones count all of them.
 constexpr uint32_t RT_SMOKE_QUALITY_SHIFT = 19;
 // Denoiser NRD (without Ray Reconstruction; helpers without NRD or before 73 keep the built-in ones): soft sun shadows one
 // ray toward a point of the sun's disk, denoised by NVIDIA's NRD (SIGMA) instead of the rays' soft-shadow filter; the
@@ -471,8 +471,8 @@ constexpr uint32_t RT_REFLECTION_LOBE_GUIDE = 256;
 // R8_UNORM the helper refuses the bit, said once, and keeps the split with its history and filter (R-2322 Y19 / Y26).
 constexpr uint32_t RT_REFLECTION_WHOLE = 512;
 // Scene flags (Shared::rt_scene_flags, a trace request's). Smoke BLAS Fast Build (helpers before 113 ignore it): the smoke's
-// BLAS, built anew each request, built for a fast build, not fast rays (which particles a ray meets first, and so counts, can
-// change: Smoke Shadow Quality's count).
+// BLAS, built anew each request, built for a fast build, not fast rays (helpers before R-854
+// counted other particles then).
 constexpr uint32_t RT_SCENE_SMOKE_FAST_BUILD = 1;
 // The addon's light shaders read a light mask word with its top bit set as bits under RT_LIGHT_RATIO (rt_local_lights.hlsli;
 // older helpers ignore it): rt_lights gives a pixel the ratio's texels can't serve (a corner, crack or edge, not seen by the

@@ -202,7 +202,7 @@ struct Settings {
   // output of every corner at each draw. The same positions.
   bool batched_units = false;
   // Smoke BLAS Fast Build (Experimental, with Smoke Shadows; helper113, bridge RT_SCENE_SMOKE_FAST_BUILD): the smoke's BLAS
-  // built faster each frame, its particles met in another order.
+  // built faster each frame, its particles met in another order, which the light does not follow (R-854).
   bool smoke_fast_build = false;
   // TLAS Build: Fast Build (bridge RT_SCENE_TLAS_FAST_BUILD): the scene's TLAS built PREFER_FAST_BUILD, not PREFER_FAST_TRACE.
   bool tlas_fast_build = false;
@@ -288,8 +288,8 @@ struct Settings {
   // Smoke shadows: the lit particles drawn since the last trace (InstallSmokeShadows' shaders: smoke and dust) dim the
   // ray-traced sun, a frame late (CaptureParticles, rt_smoke).
   bool smoke_shadows = false;
-  // Smoke Shadow Quality (dlaa_bridge.h RT_SMOKE_QUALITY_SHIFT): 3, Ultra: High's rays, more room; 4 and 5, Extreme and
-  // Maximum: twice the rays, room and particles twice and four times Ultra's.
+  // Ray-Traced Smoke Shadow Quality: the smoke's room (MAX_SMOKE_QUADS), 0 and 1, Low and Medium, the same; 4 and 5, Extreme and Maximum:
+  // twice and four times Ultra's particles too. A ray counts every particle it meets (R-854).
   uint32_t smoke_quality = 1;
   bool nrd = false;            // Ray Tracing Denoiser: NRD without Ray Reconstruction (dlaa_bridge.h RT_NRD)
   // Faster AO (Experimental, R-1820): off (the default), NRD's AO reads each AO ray's hit distance (bridge
@@ -731,7 +731,7 @@ constexpr uint64_t SCENE_GONE_MS = 1000;
 constexpr uint64_t RELEASE_LINE_MS = 10000;
 // Smoke Shadows: the particles streamed out between traces at most (48 bytes each; a draw holds its whole list, nearly all
 // without opacity: 742 of a battle's 47884 had some, and at 65536 a list drawn first took the place of the catapults' smoke
-// for good, ATN's debug36; Smoke Shadow Quality Extreme twice these, Maximum four times: ATN's 2026-11-12 siege filled
+// for good, ATN's debug36; Ray-Traced Smoke Shadow Quality Extreme twice these, Maximum four times: ATN's 2026-11-12 siege filled
 // them every frame, burning smoke flickered at Ultra), the quads for those with opacity at most (rt_smoke; High twice these,
 // Ultra four times, Extreme 8, Maximum 16), their capture's key.
 constexpr UINT MAX_PARTICLES = 1u << 19;
@@ -794,7 +794,7 @@ constexpr UINT ROWS_STRIDE = 64;
 // and scale and emitter; behaviours: their cb_vfx_emitter_constants_common at the frame's first draw.
 struct ParticleStream {
   ComPtr<ID3D11Device> device;
-  UINT capacity = 0;  // particles (MAX_PARTICLES, by Smoke Shadow Quality)
+  UINT capacity = 0;  // particles (MAX_PARTICLES, by Ray-Traced Smoke Shadow Quality)
   ComPtr<ID3D11Buffer> particles;
   ComPtr<ID3D11ShaderResourceView> srv;
   std::vector<ComPtr<ID3D11GeometryShader>> outputs;  // as smoke_vertex_shaders (null: none)

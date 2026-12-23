@@ -14608,6 +14608,7 @@ class RtScene12 {
         };
         geometries[index] = {
             .Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES,
+            // The smoke's product needs one candidate a particle (rt_scene.hlsli SmokeTransmittance).
             .Flags = placement.masked ? D3D12_RAYTRACING_GEOMETRY_FLAG_NO_DUPLICATE_ANYHIT_INVOCATION : D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE,
             .Triangles = triangle_descs[index],
         };

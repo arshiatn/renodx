@@ -119,8 +119,7 @@ static float ReblurRequestHitNormalization(float3 position, float4 view_row) {
 static const uint SMOKE_MET = 262144u;  // Smoke Shadows' particles are in the scene (the helper: their instance built)
 // Banners Without Self-Shadows (v29, dlaa_bridge.h RT_SHEETS_UNSELFED): cloth and sails don't shade themselves (rt_trace.cs_6_5.hlsl).
 static const uint SHEETS_UNSELFED = 67108864u;
-// Smoke Shadow Quality (dlaa_bridge.h RT_SMOKE_QUALITY_SHIFT, two bits): the particles a sun ray counts.
-static const uint SMOKE_QUALITY_SHIFT = 19u;
+// Bits 19 and 20 (dlaa_bridge.h RT_SMOKE_QUALITY_SHIFT): sent for older helpers, read by none since R-854.
 static const uint RECORD_MASKED = 1u;  // flags: alpha-tested (leaves)
 static const uint RECORD_THIN = 2u;    // cloth and sails
 static const uint RECORD_SMOKE = 4u;   // smoke (Smoke Shadows): dims the sun's rays, blocks none
@@ -341,12 +340,9 @@ static const uint MAX_CANDIDATES = 64u;
 // The far cap of REACHING_LOOP's callers (G1-C dv1: 256 from G1's window crossings, a 4x bound a call).
 static const uint FAR_CANDIDATES = 256u;
 
-// The share of the sun's light left at which smoke counts as dark: its ray goes no further (each particle a candidate).
-// Not this cap's cost: the 80 ms a frame at 4K through 1000 particles once cited here was the 10-29 harness with every
-// ray kind meeting the smoke (the instance mask alone took it from 81.5 to 7.9 ms; i7s_, HANDOFF "OLD MG NUMBERS").
-static const float SMOKE_DARK = 0.05f;
-// A candidate dimming less counts against no ray's particles (corners outside the disk, rims, chords behind its start).
-static const float SMOKE_FAINT = 0.05f;
+// The share of the light left at which smoke counts as dark: its ray goes no further [NV: RTX Remix a437ee8 rtx_options.h:719
+// resolveOpaquenessThreshold, 254 / 255; visibility.slangh:415-436].
+static const float SMOKE_OPAQUE = 1.f / 255.f;
 
 // The TLAS's instance masks (rt_d3d12.hpp: solids 1, the smoke's own instance 2, the leaves' meshes 4): the rays toward
 // the sun meet all (ALL_INSTANCES); the others (the ambient, the local lights, the paths, the reflections) leave the
@@ -375,15 +371,15 @@ static const float GRASS_AMBIENT_RANGE = LAB_GRASS_AMBIENT_RANGE;
 static const float GRASS_AMBIENT_RANGE = 0.5f;
 #endif
 
-// The share of the sun's light the smoke along a ray lets through, in the smoke's own TLAS: of the first `particles` that
-// dim it at most, twice as many met at most. The sun's and the fog's rays meet the smoke apart from the rest: each particle
-// is a candidate. ATN's 2026-11-01 Constantinople profile (the sun's rays 14 -> 138 ms, the fog's 6 -> 143 ms,
-// 120K-235K particles of arrows' smoke a frame; its late traces left grass shadows flickering) was the smoke as
-// candidates of the main sun and fog rays, fixed by its own ray in helper63 (321434abd); of those frames only the
-// 194 ms was the old Mega Geometry smoke's own cluster layout (i7s_; that path stays in rt_d3d12.hpp, ATN: keep).
-// Counting those that barely dim left holes and flicker in thick smoke (which a ray met first changes from frame to
-// frame; ATN 2026-11-02).
-float SmokeTransmittance(float3 origin, float3 direction, float range, uint particles) {
+// The share of the light the smoke along a ray lets through (the sun's, a torch's, a fog point's), in the smoke's own TLAS:
+// each particle lets its share through, all of them, so the light follows neither a count nor the order the BLAS, rebuilt
+// each frame, hands them in (R-854) [NV: RTXDI fdbd9b3 FullSample RAB_VisibilityTest.hlsli:82-139 GetFinalVisibility +
+// RAB_RTShaders.hlsli:33-38, throughput *= 1 - opacity, never a commit; for smoke itself Falcor 759aad0
+// GridVolumeSampler.h:51, its default; for a game's fog rays RTX Remix a437ee8 volume_integrator_helpers.slangh:24]. Needs
+// one candidate a particle: NO_DUPLICATE_ANYHIT_INVOCATION (rt_d3d12.hpp, a masked capture's geometry).
+// The smoke stays apart from the scene: as candidates of the main sun and fog rays it cost 138 and 143 ms (ATN's 2026-11-01
+// Constantinople profile, 120K-235K particles; its own ray since helper63).
+float SmokeTransmittance(float3 origin, float3 direction, float range) {
   if ((flags & SMOKE_MET) == 0u) return 1.f;
   RayDesc ray;
   ray.Origin = origin;
@@ -393,12 +389,8 @@ float SmokeTransmittance(float3 origin, float3 direction, float range, uint part
   SCENE_QUERY(RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES) query;
   query.TraceRayInline(smoke_scene, RAY_FLAG_NONE, SMOKE, ray);
   float transmittance = 1.f;
-  uint dimming = 0u;
-  uint met = 0u;
-  // The sun-only cards apart from the particles' count: a far tree's card is mostly clear, and a low sun's ray through a wood
-  // met more of them than the count allows before the one whose test passed (the fog's rays after 4), so it came out lit; which
-  // ones came first followed the BLAS, rebuilt each frame: far trees' shadows changing shape all the time (ATN, v40). Past
-  // MAX_CANDIDATES of them it counts as blocked, as Occluded does: the same whatever their order (D-3 keeps it here).
+  // The sun-only cards: a far tree's card is mostly clear. Past MAX_CANDIDATES of them it counts as blocked, as Occluded does:
+  // the same whatever their order (D-3 keeps it here).
   uint cards = 0u;
   while (query.Proceed()) {
     const uint4 record = records[query.CandidateInstanceID() + query.CandidateGeometryIndex()];
@@ -415,16 +407,18 @@ float SmokeTransmittance(float3 origin, float3 direction, float range, uint part
         const float density = (scale.x - 1.f) * (1.f - smoothstep(0.25f, 1.f, across))
                               * saturate((query.CandidateTriangleRayT() - scale.y + half_chord) / (2.f * half_chord));
         transmittance *= 1.f - density;
-        if (density > SMOKE_FAINT) ++dimming;
+#if defined(CONTROL_SMOKE_TWICE)  // tests only: a particle met twice
+        transmittance *= 1.f - density;
+#endif
+        if (transmittance <= SMOKE_OPAQUE) query.Abort();
       }
-      if (dimming >= particles || ++met >= particles * 2u || transmittance < SMOKE_DARK) query.Abort();
     } else if (++cards > MAX_CANDIDATES || CANDIDATE_PASSES(query)) {
       // A sprite soldier or far tree with it (RT_SUN_ONLY) blocks where its alpha test passes.
       query.CommitNonOpaqueTriangleHit();
       query.Abort();
     }
   }
-  return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT) ? 0.f : transmittance;
+  return (query.CommittedStatus() == COMMITTED_TRIANGLE_HIT || transmittance <= SMOKE_OPAQUE) ? 0.f : transmittance;
 }
 
 // Whether anything among `instances` lies along `direction` from `origin` within `range` (alpha-tested: leaves, grass

@@ -267,9 +267,8 @@
           result = float2(0.f, blocker);
         }
       }
-      // The smoke apart where the sun still comes through: Smoke Shadow Quality's particles that dim it (8, 16, 32 or
-      // 64: 8u << its 2 bits).
-      if (asks && result.x > 0.f) result.x *= SmokeTransmittance(start, toward, 1.0e4f, 8u << ((flags >> SMOKE_QUALITY_SHIFT) & 3u));
+      // The smoke apart where the sun still comes through.
+      if (asks && result.x > 0.f) result.x *= SmokeTransmittance(start, toward, 1.0e4f);
       sum += result;
       tint_sum += result.x * sun_tint;
     }
