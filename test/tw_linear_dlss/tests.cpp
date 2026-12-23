@@ -11,7 +11,7 @@
 //    and for NVIDIA's own preset where that is M (50 %); all else stays 0.25. Off by 0.002 at most (a half float's rounding).
 // L2 The exposure sent does not follow the row: Ryse 1 for K and FSR, none for L, M and Ray Reconstruction; the others none.
 // L3 The row's frame starts the upscaler's history again, on and off; the frames between go on (Ryse also while the rays' copy of
-//    last frame's light clears the bridge's flag every frame).
+//    last frame's light clears the bridge's flag every frame). Warhammer III at 100 %: never, the row does nothing there.
 // L4 The upscaler's 0.5 comes back as 0.5 with the row off and as 0.25 (its square) with it on.
 // L5 Warhammer III's particle layer: layer.rgb + (1 - layer.a) x colour (what NVIDIA blends) is the picture with its particles, in the
 //    colour's own encoding: at 50 % what the pass without particle rows writes, at 100 % light + T x colour. No value further off
@@ -274,13 +274,13 @@ static Frame Run(const Feed& feed, bool row, bool half) {
 }
 
 #elif defined(GAME_WH3)
-constexpr std::array<Feed, 6> FEEDS = {{
+// The two After choices of DLSS Input, which act below 100 % only. FSR always runs before the tone mapper (tw_wh3_before_tm).
+constexpr std::array<Feed, 5> FEEDS = {{
     {"K", true, 11, false, 0.f, {false, false}},
-    {"M", true, 13, false, 0.f, {true, true}},
-    {"L", true, 12, false, 0.f, {true, true}},
+    {"M", true, 13, false, 0.f, {false, true}},
+    {"L", true, 12, false, 0.f, {false, true}},
     {"NVIDIA's choice (K at 100 %, M at 50 %)", true, 0, false, 0.f, {false, true}},
     {"Ray Reconstruction, L picked", true, 12, true, 0.f, {false, true}},
-    {"FSR, L picked", false, 12, false, 0.f, {false, false}},
 }};
 
 namespace dlss = twwarhammer3::taa_dlss;
@@ -308,7 +308,8 @@ static ID3D11Texture2D* Hook(const Feed& feed, bool row, bool half) {
   state.settings.ray_reconstruction = feed.reconstruct;
   state.settings.reflection_distance_hint = false;
   state.settings.frame_gamma = 2.2f;
-  dlss::dlss_square_root_row = row ? 1.f : 0.f;
+  state.settings.before_tone_map = false;
+  state.settings.tone_mapped_root = row;
   ++state.frame;
   state.guides_frame = state.frame - (feed.reconstruct ? 0 : 1);
   state.rr_particles_frame = state.frame;
@@ -492,9 +493,10 @@ int main() {
       Run(feed, ROWS[index], half);
       resets[index] = shared.reset;
     }
-    std::printf("L3 %s, L, the row off off on on off off: the history starts again %u %u %u %u %u %u (want 0 0 1 0 1 0)\n", scale, resets[0], resets[1], resets[2], resets[3],
-                resets[4], resets[5]);
-    CHECK("L3", (resets == std::array<uint32_t, 6>{0, 0, 1, 0, 1, 0}));
+    const uint32_t changes = feed.root[half ? 1 : 0] ? 1 : 0;
+    std::printf("L3 %s, L, the row off off on on off off: the history starts again %u %u %u %u %u %u (want 0 0 %u 0 %u 0)\n", scale, resets[0], resets[1], resets[2], resets[3],
+                resets[4], resets[5], changes, changes);
+    CHECK("L3", (resets == std::array<uint32_t, 6>{0, 0, changes, 0, changes, 0}));
   }
 #if defined(GAME_WH3)
   Particles();

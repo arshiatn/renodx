@@ -797,8 +797,8 @@ bool OnDrawResolve(reshade::api::command_list* cmd_list) {
     srv->Release();
     return true;
   }
-  // Below 100% after the tone mapper: the picture went whole through the upscaler; FXAA would read its flags at display pixels (their data is the render
-  // size's corner) and mix misaligned. Our texture instead of the draw; no copy possible: the draw as ever.
+  // Below 100% after the tone mapper: the picture went whole through the upscaler; FXAA would read its flags at display pixels (their
+  // data is the render size's corner) and mix misaligned. Our texture instead of the draw; no copy possible: the draw as ever.
   if (twwarhammer3::taa_dlss::ScaledThisFrame()) {
     ID3D11RenderTargetView* target_view = nullptr;
     context->OMGetRenderTargets(1, &target_view, nullptr);
@@ -3779,7 +3779,7 @@ void ConfigureAddon() {
                                                      .default_value = 0.f,
                                                      .label = "Particles Skip the Denoiser (Experimental)",
                                                      .tooltip = "Smoke and fire are only upscaled, not denoised.\n"
-                                                                "At 100% render scale they lose depth of field's blur.",
+                                                                "They lose depth of field's blur.",
                                                      .labels = {"Off", "On"},
                                                  },
                                                  new renodx::utils::settings::Setting{
@@ -3800,7 +3800,7 @@ void ConfigureAddon() {
                                                      .default_value = 1.f,
                                                      .label = "Depth of Field Guide",
                                                      .tooltip = "Tells Ray Reconstruction where depth of field blurred the picture: less smearing there.\n"
-                                                                "Works at 100% render scale.",
+                                                                "Below 100% render scale only with DLSS Input on Before Tone Mapping.",
                                                      .labels = {"Off", "On"},
                                                  },
                                                  // FSR's (taa_dlss.hpp FsrReactive). Hidden: it does nothing until the helper's 2f-1 rows land
