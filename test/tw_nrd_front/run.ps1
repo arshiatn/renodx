@@ -39,16 +39,16 @@ $mutants = @(
   @('SUN.penumbra', 'SIGMA_FrontEnd_PackPenumbra(occluder, sun_cone)', 'SIGMA_FrontEnd_PackPenumbra(occluder, sun_cone * 2.f)'),
   @('SUN.penumbra', '(ray.x >= LIT_FROM) ? NRD_FP16_MAX : ray.y', '(ray.x >= LIT_FROM || ray.y <= 0.f) ? NRD_FP16_MAX : ray.y'),
   @('SUN.penumbra', '    penumbra[id.xy] = NRD_FP16_MAX;', '    penumbra[id.xy] = 0.f;'),
-  @('SUN.translucency', 'SIGMA_FrontEnd_PackTranslucency(occluder, ray.x)', 'SIGMA_FrontEnd_PackTranslucency(occluder, 1.f - ray.x)'),
+  @('SUN.translucency', 'ray.x * (1.f - tint[id.xy].rgb) : ray.x)', 'ray.x * (1.f - tint[id.xy].rgb) : 1.f - ray.x)'),
   @('SUN_AMBIENT.translucency', '    translucency[id.xy] = 1.f;', '    translucency[id.xy] = 0.f;'),
   @('REFLECT.hit_distance', '(traced.a, depth, ReblurHitDistanceParameters(), roughness)', '(traced.a, depth, ReblurHitDistanceParameters(), 1.f)'),
   @('REFLECT.hit_distance', '(traced.a, depth, ReblurHitDistanceParameters(), roughness)', '(traced.a, depth, REBLUR_HIT_DISTANCE_PARAMETERS, roughness)'),
   @('REFLECT.radiance', 'REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(traced.rgb, reflect_hit, true)', 'float4(traced.rgb, reflect_hit)'),
-  @('BOUNCE.hit_distance', 'REBLUR_FrontEnd_CompressHitDist(hit_distance[id.xy], depth, ReblurHitDistanceParameters(), 1.f)', 'REBLUR_FrontEnd_CompressHitDist(hit_distance[id.xy], depth, REBLUR_HIT_DISTANCE_PARAMETERS, 1.f)'),
-  @('no flags BOUNCE.hit_distance', 'REBLUR_FrontEnd_CompressHitDist(hit_distance[id.xy], depth, ReblurHitDistanceParameters(), 1.f)', 'REBLUR_FrontEnd_CompressHitDist(hit_distance[id.xy], depth, float3(1.f, 0.1f, 20.f), 1.f)'),
-  @('BOUNCE.compressed.hit_distance', '((bounce_guides & 2u) != 0u) ? hit_distance[id.xy]', '(false) ? hit_distance[id.xy]'),  # compressed twice
+  @('BOUNCE.hit_distance', 'REBLUR_FrontEnd_CompressHitDist(hit_distance[packed_id], depth, ReblurHitDistanceParameters(), 1.f)', 'REBLUR_FrontEnd_CompressHitDist(hit_distance[packed_id], depth, REBLUR_HIT_DISTANCE_PARAMETERS, 1.f)'),
+  @('no flags BOUNCE.hit_distance', 'REBLUR_FrontEnd_CompressHitDist(hit_distance[packed_id], depth, ReblurHitDistanceParameters(), 1.f)', 'REBLUR_FrontEnd_CompressHitDist(hit_distance[packed_id], depth, float3(1.f, 0.1f, 20.f), 1.f)'),
+  @('BOUNCE.compressed.hit_distance', '((bounce_guides & 2u) != 0u) ? hit_distance[packed_id]', '(false) ? hit_distance[packed_id]'),  # compressed twice
   @('no flags BOUNCE.compressed.normal', '(bounce_guides & 1u) != 0u', 'bounce_guides != 0u'),
-  @('BOUNCE.radiance', 'REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(bounce[id.xy].rgb, bounce_hit, true)', 'float4(bounce[id.xy].rgb, bounce_hit)'),
+  @('BOUNCE.radiance', 'REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(bounce[packed_id].rgb, bounce_hit, true)', 'float4(bounce[packed_id].rgb, bounce_hit)'),
   @('AMBIENT.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', '((dot(guide, guide) > 0.5f) ? normalize(guide) : SurfaceNormal(pixel, position))'),
   @('SUN.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', 'NrdNormal(guide, SurfaceNormal(pixel, position), -SurfaceNormal(pixel, position))'),  # turned by the depth's normal alone
   @('SUN.normal', 'NrdNormal(guide, SurfaceNormal(pixel, position), sun[uint2(1, 0)].xyz - position.xyz)', 'SurfaceNormal(pixel, position)'),
@@ -102,6 +102,13 @@ $mutants = @(
   @('PAIR_FINISH.both.torch_light', 'if ((pair_flags & PAIR_PATHS) == 0u) light +=', 'light +=', 'rt_nrd_finish.hlsl'),
   @('PAIR_FINISH.torches_r11g11b10.torch_light', '    if (torch_light_written) torch_light[id.xy] = 0.f;', '', 'rt_nrd_finish.hlsl'),
   @('PAIR_FINISH.paths_shine_alone.torch_light', '(pair_flags & (PAIR_TORCHES | PAIR_PATHS_SHINE)) != 0u', '(pair_flags & PAIR_TORCHES) != 0u', 'rt_nrd_finish.hlsl'),
+  @('BOUNCE_FINISH.full', 'float4(REBLUR_BackEnd_UnpackRadiance(denoised[uint2(', 'float4((denoised[uint2(', 'rt_nrd_finish.hlsl'),
+  # The half wide paths' own distances taken for the pixels': no light right of the middle.
+  @('BOUNCE_FINISH.field1.lit', '(light_packed != 0u) ? positions[id.xy].w : written[id.xy].w', 'written[id.xy].w', 'rt_nrd_finish.hlsl'),
+  @('BOUNCE_FINISH.field2.picture', '    if (light_packed != 0u) written[id.xy] = 0.f;', '    if (false) written[id.xy] = 0.f;', 'rt_nrd_finish.hlsl'),
+  @('BOUNCE_FINISH.field1.refused', '(light_packed == 2u) ? (id.x >> 1u) : id.x', 'id.x', 'rt_nrd_finish.hlsl'),
+  @('BOUNCE_FINISH.layout', 'cbuffer Finish : register(b0, space1)', 'cbuffer Finish : register(b0)', 'rt_nrd_finish.hlsl'),
+  @('BOUNCE_FINISH.field2.refused', 'signal[packed_id] = REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(bounce[packed_id].rgb', 'signal[packed_id] = REBLUR_FrontEnd_PackRadianceAndCompressedHitDist(bounce[id.xy].rgb'),
   @('PAIR_FINISH.layout', "cbuffer Pair : register(b0, space1)", "cbuffer Pair : register(b0)", 'rt_nrd_finish.hlsl')
 )
 if ($Only) { $mutants = @($mutants | Where-Object { $_[0] -eq $Only }) }  # one row's mutants

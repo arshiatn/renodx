@@ -15,9 +15,9 @@ $testBuild = if ($Out -ne '') { $Out } else { Join-Path $env:USERPROFILE '.claud
 
 # The line that must be said, how often the header says the text, what it says, what the mutant says.
 $mutants = @(
-  @('FAIL debug:', 1, "    if (!ran) {`n      slot_ = slot;", "    if (false) {`n      slot_ = slot;"),  # the heap and root signature of the caller stay
-  @('FAIL refused_both:', 1, "      next_table_ = 0;`n      ID3D12DescriptorHeap*", "      ID3D12DescriptorHeap*"),  # 100 refusals write into the next slot
-  @('FAIL refused_both:', 1, "    if (!ran) {`n      slot_ = slot;", "    if (!ran) {"),  # the last Run's slot
+  @('FAIL debug:', 1, "    if (!ran) BindWithoutRun(list, slot);", ""),  # the heap and root signature of the caller stay
+  @('FAIL refused_both:', 1, "    next_table_ = 0;`n    ID3D12DescriptorHeap*", "    ID3D12DescriptorHeap*"),  # 100 refusals write into the next slot
+  @('FAIL refused_both:', 1, "    slot_ = slot;`n    next_table_ = 0;", "    next_table_ = 0;"),  # the last Run's slot
   @('FAIL refused_both:', 2, '(ran && denoised)', 'denoised'),  # the outputs of an older frame
   @('FAIL run_packed:', 1, '(strength > 0.f) ? 1.f / strength : 0.f', 'strength'),
   @('Assertion failed', 1, '((flags & PAIR_PATHS) == 0 || strength > 0.f)', 'strength > 0.f'),  # the torches alone at Strength 0

@@ -302,9 +302,9 @@ class Nrd12 {
 
   // The caller's finishing pass after Run, on its root signature: t0 this object's `output`, t1 the caller's `shown` as
   // the format `shown_view` says (in a state it can be read in; null: this object's IN_VIEWZ), u0 the caller's `written`
-  // (a UAV now), over the rect. `second`: u1, a UAV too (null: a null view).
+  // (a UAV now), over the rect. `second`: u1, a UAV too (null: a null view). `light_packed`: rt_nrd_finish.hlsl's.
   void Finish(ID3D12GraphicsCommandList* list, nrd::ResourceType output, ID3D12Resource* shown, const D3D12_SHADER_RESOURCE_VIEW_DESC& shown_view, ID3D12Resource* written, DXGI_FORMAT written_format,
-              ID3D12Resource* second = nullptr, DXGI_FORMAT second_format = DXGI_FORMAT_R8G8B8A8_UNORM) {
+              ID3D12Resource* second = nullptr, DXGI_FORMAT second_format = DXGI_FORMAT_R8G8B8A8_UNORM, uint32_t light_packed = 0) {
     const UINT table = TableStart();
     std::vector<D3D12_RESOURCE_BARRIER> barriers;
     Shown(&own_[output], table, 0, &barriers);
@@ -320,11 +320,24 @@ class Nrd12 {
       const D3D12_UNORDERED_ACCESS_VIEW_DESC second_view = {.Format = second_format, .ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D};
       device_->CreateUnorderedAccessView(second, nullptr, &second_view, Cpu(table + srv_count_ + 1));
     }
+    const uint64_t offset = uint64_t{table / (srv_count_ + uav_count_)} * constants_size_;
+    std::memcpy(constants_data_ + offset, &light_packed, sizeof(light_packed));
+    list->SetComputeRootConstantBufferView(0, constants_->GetGPUVirtualAddress() + offset);
     list->SetComputeRootDescriptorTable(1, Gpu(table));
     list->SetPipelineState(finish_.Get());
     list->Dispatch((last_width_ + 7) / 8, (last_height_ + 7) / 8, 1);
     const D3D12_RESOURCE_BARRIER uav_barrier = {.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV};
     list->ResourceBarrier(1, &uav_barrier);
+  }
+
+  // Finish where this frame's Run refused a checkerboard's light (R16G16B16A16_FLOAT, width x height): this object's packed input, stretched
+  // over the picture. The next Run misses this frame, so it restarts, whatever the last rect was.
+  void FinishRefused(ID3D12GraphicsCommandList* list, UINT slot, ID3D12Resource* positions, const D3D12_SHADER_RESOURCE_VIEW_DESC& positions_view, ID3D12Resource* written,
+                     uint32_t width, uint32_t height) {
+    BindWithoutRun(list, slot);
+    last_width_ = width;
+    last_height_ = height;
+    Finish(list, nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST, positions, positions_view, written, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, DXGI_FORMAT_R8G8B8A8_UNORM, 2);
   }
 
   // The finishing pass of REBLUR_DIFFUSE_SH (rt_nrd_finish_sh.hlsl), at `width` x `height` render pixels, `scale` of them a
@@ -368,21 +381,14 @@ class Nrd12 {
   // The finishing pass of the pair (rt_nrd_finish.hlsl NRD_FINISH_PAIR; REBLUR_DIFFUSE_SPECULAR), width x height: t0 / t1 this
   // object's two outputs (`denoised` off, or a Run that refused: its packed inputs), t2 its IN_VIEWZ, t3 `light_surface`
   // (RGBA32_UINT) and t4 `positions` (as `positions_view` says), both readable now; u0 `bounce` (R16G16B16A16_FLOAT) and u1
-  // `light` (as `light_format`), UAVs now; null for what `flags` leave out. `ran`: this frame's Run on `list` returned true; if
-  // not, this pass sets the heap, the root signature and `slot`'s first table, which Run sets only when it goes through. `flags`:
+  // `light` (as `light_format`), UAVs now; null for what `flags` leave out. `ran`: this frame's Run on `list` returned true. `flags`:
   // rt_nrd_pair.h PAIR_*. `strength`: read with PAIR_PATHS alone, above 0 then (at 0 no light gets through the bounce: the
   // caller leaves PAIR_PATHS out and the torches come finished in `light`).
   void FinishPair(ID3D12GraphicsCommandList* list, UINT slot, bool ran, bool denoised, ID3D12Resource* light_surface, ID3D12Resource* positions,
                   const D3D12_SHADER_RESOURCE_VIEW_DESC& positions_view, ID3D12Resource* bounce, ID3D12Resource* light, DXGI_FORMAT light_format,
                   uint32_t width, uint32_t height, float strength, uint32_t flags) {
     assert(srv_count_ >= 5 && uav_count_ >= 2 && ((flags & PAIR_PATHS) == 0 || strength > 0.f));
-    if (!ran) {
-      slot_ = slot;
-      next_table_ = 0;
-      ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
-      list->SetDescriptorHeaps(1, heaps);
-      list->SetComputeRootSignature(root_.Get());
-    }
+    if (!ran) BindWithoutRun(list, slot);
     const UINT table = TableStart();
     std::vector<D3D12_RESOURCE_BARRIER> barriers;
     Shown(&own_[(ran && denoised) ? nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST : nrd::ResourceType::IN_DIFF_RADIANCE_HITDIST], table, 0, &barriers);
@@ -540,6 +546,15 @@ class Nrd12 {
                                                            .StateAfter = after}};
     texture->state = after;
     return barrier;
+  }
+  // Before a finishing pass where this frame's Run refused: the heap, the root signature and `slot`'s first table, which Run sets only when it
+  // goes through.
+  void BindWithoutRun(ID3D12GraphicsCommandList* list, UINT slot) {
+    slot_ = slot;
+    next_table_ = 0;
+    ID3D12DescriptorHeap* heaps[] = {heap_.Get()};
+    list->SetDescriptorHeaps(1, heaps);
+    list->SetComputeRootSignature(root_.Get());
   }
   UINT TableStart() { return ((slot_ * MAX_TABLES) + next_table_++) * (srv_count_ + uav_count_); }
   D3D12_CPU_DESCRIPTOR_HANDLE Cpu(UINT index) const { return {heap_->GetCPUDescriptorHandleForHeapStart().ptr + (SIZE_T{index} * descriptor_size_)}; }

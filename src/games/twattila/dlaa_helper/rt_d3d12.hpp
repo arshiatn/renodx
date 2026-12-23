@@ -9705,22 +9705,24 @@ class RtScene12 {
         } else if (nrd_light_ran) {
           ID3D12Resource* const output = reflections ? reflection_.Get() : bounce_.Get();
           nrd_signal->denoiser->Finish(list, reflections ? nrd::ResourceType::OUT_SPEC_RADIANCE_HITDIST : nrd::ResourceType::OUT_DIFF_RADIANCE_HITDIST, positions_.Get(),
-                                       POSITIONS_VIEW, output, DXGI_FORMAT_R16G16B16A16_FLOAT);
+                                       POSITIONS_VIEW, output, DXGI_FORMAT_R16G16B16A16_FLOAT, nullptr, DXGI_FORMAT_R8G8B8A8_UNORM, (light_field != 0) ? 1u : 0u);
+        } else if (light_field != 0) {
+          // Refused: the half wide light goes out over the whole picture, noisy, as a frame at every pixel would.
+          nrd_signal->denoiser->FinishRefused(list, static_cast<UINT>(slot_index), positions_.Get(), POSITIONS_VIEW, bounce_.Get(), nrd_width, nrd_height);
         }
       }
       if (nrd_occlusion != nullptr) {
         Mark(list, L"NRD REBLUR (specular occlusion)");
         // The rays' mean of 2 t / (t + range), a miss 2, by the same parameters both ends [NV: NRD 8f54396 NRD.hlsli:800-805;
-        // README.md:942; rt_scene.hlsli ReblurOcclusionHitScale]: A = the reflections' occlusion range, as the AO's, B and C the
-        // library's [NV: NRDSettings.h:216-226].
+        // README.md:942]. [OURS OP-245: A = the reflections' occlusion range, B = 0, C = 1, one distance on every surface: the
+        // composites multiply the game's environment by this signal, and NVIDIA's C 20 (NRDSettings.h:216-226) would make its reach
+        // 9 times the player's on the rough surfaces that get it. C lengthens the distance so that REBLUR follows what a sharp
+        // reflection shows (NRD's author, issues 94 and 100). NVIDIA's programs have no such signal in the picture: their rays go at
+        // every roughness. B = 0 is outside NRDSettings.h's "(> 0)": nothing divides by it (NRD.hlsli:574-579).]
         const bool restart = frame == denoisers_reset_frame_ || form_reset;
         nrd::ReblurSettings reblur =
             NrdOcclusionSettings(nrd_occlusion->denoiser->Fps(nrd_clock_), nrd_occlusion->denoiser->FramesSinceReset(frame, restart), units_per_metre, false);
-        reblur.hitDistanceParameters.A = reflection_range;
-#if defined(CONTROL_NRD_FLAT_REACH)
-        reblur.hitDistanceParameters.B = 0.f;
-        reblur.hitDistanceParameters.C = 1.f;
-#endif
+        reblur.hitDistanceParameters = {.A = reflection_range, .B = 0.f, .C = 1.f};
         const bool ran = nrd_occlusion->denoiser->Run(list, static_cast<UINT>(slot_index), EyeRows(shared.rt_view_projection), eye_, DrawnJitterOf(shared), frame, restart,
                                                       nrd_width, nrd_height, units_per_metre, &reblur, nrd_motion);
         if (ran) {

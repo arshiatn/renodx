@@ -4398,7 +4398,7 @@ void ReflectPixel(uint2 id) {
     cap_share = (cap_k * n_dot_v + t) / (n_dot_v + t);
   }
   // NRD denoises the occlusion too (REBLUR_SPECULAR_OCCLUSION, rt_nrd_front.hlsl NRD_FRONT_REFLECT_OCCLUSION): it takes
-  // half its compressed hit distance, hit / (hit + scale), a miss 1, the rays ended nowhere, the draws' plain mean, one below
+  // half its compressed hit distance, hit / (hit + range), a miss 1, the rays ended nowhere, the draws' plain mean, one below
   // the horizon 0 (a ray into the surface ends, its hit distance 0) [NV: NRD 8f54396 NRD.hlsli:800-805, README.md:365,
   // :378-379 (OCCLUSION: the mean); NRD-Sample sandbox 9262280 TraceOpaque.cs.hlsl]. Without NRD_AMBIENT in this request's
   // flags the rays are AMD FSR Ray Regeneration's: min(hit, range) / range, ended at the range.
@@ -4474,7 +4474,7 @@ void ReflectPixel(uint2 id) {
         if ((path_flags & PATH_REFLECT_REUSE) != 0u && !mirror && alpha >= REFLECT_REUSE_ALPHA && !folded
             && Luminance(sample_light) > 0.f) {
           const uint set = REUSE_SET;
-          const uint2 bounce_texel = min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u);
+          const uint2 bounce_texel = CheckerboardActive(min(id / bounce_scale, uint2(bounce_width, bounce_height) - 1u), bounce_field);
           const float4 start = THIS_SURFACE_ORIGIN[bounce_texel];
           const float3 to_point = origin + direction * first_distance - start.xyz;
           if (start.w > 0.f && dot(LoadReceiverNormal(reuse_data[RESERVOIR_OUT], bounce_texel), to_point) > 0.f
@@ -4510,9 +4510,8 @@ void ReflectPixel(uint2 id) {
       const bool compressed = (flags & NRD_AMBIENT) != 0u;
       occlusion_ray.TMax = compressed ? NRD_RAY_REACH : reflection_range;
       TRACE_NEAREST_REACHING(occlusion_hit, occlusion_ray, NO_GRASS_SMOKE)
-      const float occlusion_scale = ReblurOcclusionHitScale(reflection_range, dot(float4(position.xyz, 1.f), view_projection[3]), sqrt(alpha));
       open += (occlusion_hit.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
-                  ? (occlusion_hit.CommittedRayT() / (compressed ? (occlusion_hit.CommittedRayT() + occlusion_scale) : reflection_range))
+                  ? (occlusion_hit.CommittedRayT() / (compressed ? (occlusion_hit.CommittedRayT() + reflection_range) : reflection_range))
                   : 1.f;
     } else if (occlusion && !OCCLUDED_KIND_A(origin, direction, reflection_range, NO_GRASS_SMOKE)) {
       open += weight;

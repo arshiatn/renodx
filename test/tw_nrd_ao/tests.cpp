@@ -753,7 +753,7 @@ int main(int argc, char** argv) {
     bool mask = true;
     bool amd = false;
   };
-  const std::array<Run, 10> runs = {{
+  const std::array<Run, 11> runs = {{
       {.name = "nvidia"},
       {.name = "quarter", .flags = AMBIENT_QUARTER},
       {.name = "campaign", .range = 0.12f},

@@ -1272,20 +1272,15 @@ int main(int argc, char** argv) {
           mirror_mean[y / cell_height].Add(two_tone({-view.x, view.y, -view.z}));
         }
       }
-      // REBLUR's occlusion under the roof, 1 m up: t / (t + its scale) of a ray that starts SurfaceOffset over the ground, the scale by the
-      // camera's view depth (straight down: its height) and the lobe's roughness [NV: NRD 8f54396 NRD.hlsli:565-579] (R-2905).
-      constexpr std::array<std::array<float, 4>, 4> STRAIGHT_DOWN = {{{}, {}, {}, {0.f, -1.f, 0.f, CAMERA_HEIGHT}}};
+      // REBLUR's occlusion under the roof, 1 m up: t / (t + the range) of a ray that starts SurfaceOffset over the ground.
       constexpr double OCCLUSION_RANGE = 10.0;
       std::array<std::array<double, 7>, 6> roof_share = {};
       for (size_t column = 0; column < roughnesses.size(); ++column) {
         if (roughnesses[column] <= 0.75) continue;  // traced
-        const double occlusion_alpha = ReflectAlpha(roughnesses[column], true);
-        const double occlusion_scale = (OCCLUSION_RANGE + (0.1 * CAMERA_HEIGHT))
-                                       * std::lerp(20.0, 1.0, (1.0 - std::exp2(-200.0 * occlusion_alpha)) * std::pow(occlusion_alpha, 0.25));
         for (size_t row = 0; row < view_cosines.size(); ++row) {
           const double height = 1.0 - (0.0029994224 + (0.001 * CAMERA_HEIGHT / view_cosines[row]));
           roof_share[column][row] = cap_draws(ReflectAlpha(roughnesses[column], true), view_cosines[row], true,
-                                              [&](const Vec3& l) { return height / (height + (occlusion_scale * l.z)); })[2];
+                                              [&](const Vec3& l) { return height / (height + (OCCLUSION_RANGE * l.z)); })[2];
         }
       }
       struct FurnaceRun {
@@ -1342,7 +1337,6 @@ int main(int argc, char** argv) {
         set_float(furnace.pass, "Paths", "bounce_range", 10.f);
         // Under the roof every ray above the horizon meets it (1 m up, within 1e4 m down to n.l 1e-4).
         set_float(furnace.pass, "Paths", "reflection_range", (furnace.roof && !furnace.nrd) ? 1.0e4f : static_cast<float>(OCCLUSION_RANGE));
-        set_constant(furnace.pass, "Paths", "view_projection", STRAIGHT_DOWN.data(), sizeof(STRAIGHT_DOWN));
         if (furnace.roof) set_constant(furnace.pass, "Paths", "previous_view_projection", to_centre.data(), sizeof(to_centre));
         // Traced cells (roughness <= 0.75): the light; the rest: the open share.
         std::array<std::array<Stats, 7>, 6> cells = {};

@@ -34,6 +34,9 @@
 //    light and the torches' matte light within 4 half steps of the brightest channel, the torch texture (both its formats)
 //    within one step of R11G11B10 beside that; 0 there at the sky and without a light model; what a frame does not hold
 //    stays as it was; the bounce's w as rt_nrd_finish.hlsl says.
+// 8. NRD_FINISH_BOUNCE, rows BOUNCE_FINISH.*: at every pixel the denoised light with the paths' own distance kept; from a checkerboard's
+//    half wide paths (light_packed 1) the same picture bit for bit: every surface pixel lit, w equal to the full paths', the sky 0; where
+//    REBLUR refused such a frame (light_packed 2, the front's own packed light) every surface pixel its row pair's traced light.
 // CONTROL: the same passes built with -D NRD_FRONT_DISTANCE_Z (the code before X19) must fail 1 and 2 at the off-centre
 // texels (the corner's distance is >= 1.2 x its view z), so the checks see the bug.
 // tests.exe <repository> <folder of dxcompiler.dll and dxil.dll> <NRD's Shaders folder> [values | pair]: part 6 (and 7) alone, part 7 alone.
@@ -74,7 +77,6 @@ constexpr uint32_t PATH_GUIDES = 64u;                  // rt_nrd_front.hlsl
 constexpr uint32_t PATH_AO_SIGNAL = 256u;              // rt_trace.cs_6_5.hlsl
 constexpr uint32_t NRD_AMBIENT = 8388608u;             // rt_scene.hlsli
 constexpr float SUN_CONE = 0.2f;                       // the tan of the sun's angular radius in part 6
-constexpr float OCCLUSION_RANGE = 10.f;  // metres, the reflections' occlusion rays' reach
 enum class Signal { COLOUR, AMBIENT, OCCLUSION };      // the pass's `signal`: RGBA32F, R16_FLOAT, R16_FLOAT
 
 struct Vec3 {
@@ -270,6 +272,7 @@ int main(int argc, char** argv) {
   std::array<uint32_t, 5> resolve = {WIDTH, HEIGHT, WIDTH, HEIGHT, 1u};  // rt_nrd_finish_sh.hlsl's grid, pixels, scale
   uint32_t pair_flags = 0;  // part 7's
   uint32_t bounce_bits = 0;  // bounce_guides' beside the guides' 1
+  uint32_t light_packed = 0;  // part 8's
   uint32_t trace_flags = 0;  // `flags`
   std::array<uint32_t, 2> pair_rect = {WIDTH, HEIGHT};
   float pair_strength = 1.f;
@@ -312,16 +315,15 @@ int main(int argc, char** argv) {
       const D3D12_DESCRIPTOR_RANGE_TYPE type = (bind.Type == D3D_SIT_CBUFFER) ? D3D12_DESCRIPTOR_RANGE_TYPE_CBV
                                                : (bind.Type == D3D_SIT_UAV_RWTYPED) ? D3D12_DESCRIPTOR_RANGE_TYPE_UAV
                                                                                     : D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-      // The SH finishing pass runs on NRD's own root signature (nrd_d3d12.hpp Create): textures in space 0, constants at b0,
+      // The finishing passes with constants run on NRD's own root signature (nrd_d3d12.hpp Create): textures in space 0, constants at b0,
       // space 1 (NRD.hlsli NRD_CONSTANT_BUFFER_AND_SAMPLERS_SPACE_INDEX). This test's follows the shader and would not notice.
-      if (path.find(L"rt_nrd_finish_sh") != std::wstring::npos
-          && bind.Space != ((type == D3D12_DESCRIPTOR_RANGE_TYPE_CBV) ? 1u : 0u)) {
-        std::printf("FAIL SH_FINISH.layout: %s is not where NRD's root signature has it\n", bind.Name);
-        return out;
-      }
-      if (std::ranges::find(defines, L"NRD_FINISH_PAIR") != defines.end()
-          && bind.Space != ((type == D3D12_DESCRIPTOR_RANGE_TYPE_CBV) ? 1u : 0u)) {
-        std::printf("FAIL PAIR_FINISH.layout: %s is not where NRD's root signature has it\n", bind.Name);
+      const auto defined = [&](const wchar_t* define) { return std::ranges::find(defines, define) != defines.end(); };
+      const char* const finish = (path.find(L"rt_nrd_finish_sh") != std::wstring::npos) ? "SH_FINISH"
+                                 : defined(L"NRD_FINISH_PAIR")                           ? "PAIR_FINISH"
+                                 : defined(L"NRD_FINISH_BOUNCE")                         ? "BOUNCE_FINISH"
+                                                                                         : nullptr;
+      if (finish != nullptr && bind.Space != ((type == D3D12_DESCRIPTOR_RANGE_TYPE_CBV) ? 1u : 0u)) {
+        std::printf("FAIL %s.layout: %s is not where NRD's root signature has it\n", finish, bind.Name);
         return out;
       }
       ranges.push_back({.RangeType = type, .NumDescriptors = 1, .BaseShaderRegister = bind.BindPoint, .RegisterSpace = bind.Space,
@@ -382,7 +384,6 @@ int main(int argc, char** argv) {
         set("bounce_height", &sizes[1], 4);
         set("bounce_scale", &sizes[2], 4);
         set("path_flags", &path_flags, 4);
-        set("reflection_range", &OCCLUSION_RANGE, 4);
         set("sun_cone", &SUN_CONE, 4);
         set("grass_shadow_range", &reblur_a, 4);  // ReblurHitDistanceParameters' A (0: none sent)
         set("flags", &trace_flags, 4);
@@ -400,6 +401,7 @@ int main(int argc, char** argv) {
         const float one_over_strength = 1.f / pair_strength;
         set("one_over_strength", &one_over_strength, 4);
         set("pair_flags", &pair_flags, 4);
+        set("light_packed", &light_packed, 4);
         set("view_projection", view_projection.data(), sizeof(view_projection));
         const D3D12_CONSTANT_BUFFER_VIEW_DESC view = {.BufferLocation = constants.back()->GetGPUVirtualAddress(), .SizeInBytes = size};
         device->CreateConstantBufferView(&view, handle);
@@ -1141,6 +1143,72 @@ int main(int argc, char** argv) {
       });
     }
   }
+  // 8: a light of its own at every texel, never 0.
+  if (!pair_alone) {
+    std::vector<std::array<float, 4>> whole(WIDTH * HEIGHT);  // the paths' own output at every pixel: light, distance; the sky 0
+    for (size_t index = 0; index < whole.size(); ++index) {
+      if (positions[index][3] > 0.f) whole[index] = {lane_light[index][0] + 0.25f, lane_light[index][1] + 0.5f, lane_light[index][2] + 0.75f, positions[index][3]};
+    }
+    const auto pack = [&](std::vector<std::array<float, 4>>* light, uint32_t field) {
+      const ComPtr<ID3D12Resource> light_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, light->data(), 16);
+      std::map<std::string, ID3D12Resource*> inputs = lane_inputs;
+      inputs["bounce"] = light_texture.Get();
+      if (!execute()) return Result{};
+      staging.clear();
+      bounce_bits = field << 2;
+      Result packed = run({L"NRD_FRONT_BOUNCE"}, inputs, Signal::COLOUR, true);
+      bounce_bits = 0u;
+      return packed;
+    };
+    const auto finish = [&](std::vector<std::array<float, 4>> signal, std::vector<std::array<float, 4>>* written, uint32_t packed) {
+      const ComPtr<ID3D12Resource> signal_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, signal.data(), 16);
+      const ComPtr<ID3D12Resource> written_texture = filled(DXGI_FORMAT_R32G32B32A32_FLOAT, written->data(), 16);
+      if (!execute()) return false;
+      staging.clear();
+      light_packed = packed;
+      const bool ran = run({L"NRD_FINISH_BOUNCE"}, {{"denoised", signal_texture.Get()}, {"positions", positions_texture.Get()}, {"written", written_texture.Get()}},
+                           Signal::COLOUR, true, 0u, L"rt_nrd_finish.hlsl")
+                           .ran;
+      light_packed = 0u;
+      return ran && copy(written_texture.Get(), written->data(), 16, false);
+    };
+    const auto light_is = [&](const std::array<float, 4>& found, const std::array<float, 4>& expected) {
+      bool same = found[3] == expected[3];
+      for (size_t channel = 0; channel < 3; ++channel) same = same && std::abs(found[channel] - expected[channel]) <= 1e-4f;
+      return same;
+    };
+    const Result denoised = pack(&whole, 0u);  // no denoiser between
+    CHECK(denoised.ran);
+    std::vector<std::array<float, 4>> full(WIDTH * HEIGHT);
+    for (size_t index = 0; index < full.size(); ++index) {
+      if (whole[index][3] > 0.f) full[index] = {9.f, 9.f, 9.f, whole[index][3]};
+    }
+    CHECK(finish(denoised.signal, &full, 0u));
+    expect("BOUNCE_FINISH.full", [&](size_t index) { return !light_is(full[index], whole[index]); });
+    for (const uint32_t field : {1u, 2u}) {
+      const std::string row = "BOUNCE_FINISH.field" + std::to_string(field);
+      const auto traced = [&](size_t index) {  // the traced pixel of its row pair
+        const size_t x = index % WIDTH;
+        const size_t y = index / WIDTH;
+        return (y * WIDTH) + (x & ~size_t{1}) + ((y + field) & 1u);
+      };
+      std::vector<std::array<float, 4>> half(WIDTH * HEIGHT);  // the half wide paths', nothing right of them
+      for (size_t index = 0; index < half.size(); ++index) half[((index / WIDTH) * WIDTH) + ((index % WIDTH) >> 1)] = whole[traced(index)];
+      const Result packed = pack(&half, field);
+      CHECK(packed.ran);
+      std::vector<std::array<float, 4>> shown = half;
+      CHECK(finish(denoised.signal, &shown, 1u));
+      expect(row + ".picture", [&](size_t index) { return shown[index] != full[index]; });
+      expect(row + ".lit", [&](size_t index) { return (positions[index][3] > 0.f) != (shown[index][0] > 0.f && shown[index][3] > 0.f); });
+      shown = half;
+      CHECK(finish(packed.signal, &shown, 2u));
+      expect(row + ".refused", [&](size_t index) {
+        std::array<float, 4> expected = whole[traced(index)];
+        expected[3] = whole[index][3];
+        return !light_is(shown[index], (whole[index][3] > 0.f) ? expected : std::array<float, 4>{});
+      });
+    }
+  }
   if (argc > 4) {
     std::printf(failures == 0 ? "PASS\n" : "FAILED (%d)\n", failures);
     return (failures == 0) ? 0 : 1;
@@ -1229,11 +1297,7 @@ int main(int argc, char** argv) {
       light_wrong += off(light.view_z[index], surface && whole) ? 1u : 0u;
       light_before += off(light.view_z[index], surface) ? 1u : 0u;
       const bool held = surface && !whole;
-      // AMD's ray by REBLUR's scale at the lobe's alpha (ReflectAlphaOf at a G-buffer roughness of 0.5) [NV: NRD 8f54396 NRD.hlsli:565-579].
-      const float alpha = 0.0064f / 0.25f;
-      const float scale = (OCCLUSION_RANGE + (0.1f * view_z[index])) * std::lerp(20.f, 1.f, (1.f - std::exp2(-200.f * alpha)) * std::pow(alpha, 0.25f));
-      const float metres = open[index] * OCCLUSION_RANGE;
-      const float of_a_ray = nrd_rays ? 2.f * open[index] : ((open[index] >= 1.f) ? 2.f : 2.f * metres / (metres + scale));
+      const float of_a_ray = nrd_rays ? 2.f * open[index] : ((open[index] >= 1.f) ? 2.f : 2.f * open[index] / (open[index] + 1.f));
       occlusion_wrong += (off(occlusion.view_z[index], held) || std::abs(half_of(occlusion.occlusion[index]) - (held ? of_a_ray : 0.f)) > 1e-3f) ? 1u : 0u;
     }
     std::printf("%s, %s rays: REFLECT wrong at %u texels (every surface its own: %u), REFLECT_OCCLUSION wrong at %u\n",
