@@ -514,8 +514,8 @@ constexpr uint32_t RT_SCENE_RIVER_REAL_WATER = 2048;
 // it is the same battle; a new one is told by the loading screen.] Without it (Warhammer III's kept meshes) the old rules.
 constexpr uint32_t RT_SCENE_OWN_MOTION = 1u << 20;
 // The camera moved more than 3 m since the last traced frame in a host of Unreal's (rt_core Host::unreal; older helpers ignore it):
-// what this frame does not draw is gone, seen or not, where the Total War games keep it (RT_SCENE_OWN_MOTION) [NV: dxvk-remix
-// rtx_draw_call_tracker.cpp:549, its cut rtx_camera.cpp:126-128].
+// a placed instance this frame does not draw is gone, seen or not, where the Total War games keep it (RT_SCENE_OWN_MOTION) [NV:
+// dxvk-remix rtx_draw_call_tracker.cpp:549, its cut rtx_camera.cpp:126-128]. A mesh captured as drawn stays its 300 frames.
 constexpr uint32_t RT_SCENE_CAMERA_CUT = 1u << 22;
 // The helper this header is built with gives water at a ray's hit its own mirror (R-2386 S4 and its water part turn it on
 // and read RT_SCENE_RIVER_REAL_WATER). Off, the add-on has no row for it.

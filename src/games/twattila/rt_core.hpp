@@ -830,6 +830,7 @@ struct DeviceObjects {
     ComPtr<ID3D11Buffer> uv_ranges;
     ComPtr<ID3D11ShaderResourceView> uv_ranges_srv;
     std::unordered_map<uint32_t, ComPtr<ID3D11GeometryShader>> uv_outputs;
+    std::array<uint32_t, 4> rows_written = {};  // what rows_constants holds
     bool made = false;
   } unreal;
   std::unordered_map<uint32_t, ComPtr<ID3D11VertexShader>> game_capture_shaders;  // Host::scene_draw's capture versions, by the game's hash
@@ -2209,6 +2210,10 @@ inline bool PrepareDevice(ID3D11Device* device) {
         && created(device->CreateBuffer(&identity_desc, &identity_data, unreal.identity.GetAddressOf()), "Unreal's build row")
         && created(device->CreateBuffer(&uv_ranges_desc, nullptr, unreal.uv_ranges.GetAddressOf()), "Unreal's masks' places")
         && created(device->CreateShaderResourceView(unreal.uv_ranges.Get(), &uv_ranges_view, unreal.uv_ranges_srv.GetAddressOf()), "Unreal's masks' view");
+    if (!unreal.made) {
+      renodx::utils::log::w(std::format("[Unreal] Its instanced meshes stay out of the rays: could not create {} (0x{:08X}).", failed_object,
+                                        static_cast<uint32_t>(failure)));
+    }
   }
   if (std::ranges::any_of(scene_shaders, &SceneShader::tessellated)) {
     const D3D11_BUFFER_DESC tessellated_desc = {.ByteWidth = MAX_TESSELLATED_VERTICES * 16, .Usage = D3D11_USAGE_DEFAULT, .BindFlags = D3D11_BIND_STREAM_OUTPUT};
@@ -3454,9 +3459,10 @@ void Capture(Context& command, const SceneShader& shader) {
                                       vertex_count, arguments.instance_count, arguments.first_instance, described,
                                       (moving ? ", moving" : "")));
     if (shader.layout != nullptr) {
-      renodx::utils::log::i(std::format("[Unreal] Placed: vs {:08X}, offset c{}, t{}/t{}, object b{}, moves by {}.", shader.hash, shader.layout->offset_row,
+      renodx::utils::log::i(std::format("[Unreal] Placed: vs {:08X}, offset c{}, t{}/t{}, object b{}, moves by {}{}.", shader.hash, shader.layout->offset_row,
                                         shader.layout->origin_slot, shader.layout->transform_slot, shader.layout->object_slot,
-                                        shader.layout->reads_time ? "time" : ((shader.layout->wind_slot != unreal_meshes::NO_SLOT) ? "wind" : "no")));
+                                        shader.layout->reads_time ? "time" : ((shader.layout->wind_slot != unreal_meshes::NO_SLOT) ? "wind" : "no"),
+                                        shader.layout->plain ? "" : ", other constants too (its still copy knows none of them)"));
     }
   }
   // A dynamic draw right after one of its kind (with its opacity mask) joins its capture, the helper takes them as one (the
@@ -4034,7 +4040,10 @@ void Capture(Context& command, const SceneShader& shader) {
       UINT object_count = 0;
       context1->VSGetConstantBuffers1(shader.layout->object_slot, 1, object.GetAddressOf(), &object_first, &object_count);
       const std::array<uint32_t, 4> rows_constants = {shader.layout->offset_row, (shader.layout->fades ? 1u : 0u)};
-      native->UpdateSubresource(objects.unreal.rows_constants.Get(), 0, nullptr, rows_constants.data(), 0, 0);
+      if (rows_constants != objects.unreal.rows_written) {
+        native->UpdateSubresource(objects.unreal.rows_constants.Get(), 0, nullptr, rows_constants.data(), 0, 0);
+        objects.unreal.rows_written = rows_constants;
+      }
       native->VSSetShaderResources(UNREAL_VIEWS_SLOT, 2, instance_views.data());
       context1->VSSetConstantBuffers1(UNREAL_CONSTANTS_SLOT, 1, object.GetAddressOf(), &object_first, &object_count);
       native->VSSetConstantBuffers(UNREAL_CONSTANTS_SLOT + 1, 1, objects.unreal.rows_constants.GetAddressOf());
@@ -5890,12 +5899,13 @@ inline void OnInitPipeline(reshade::api::device* device, reshade::api::pipeline_
     constexpr std::string_view BONES = "BLENDINDICES";
     const std::string_view bytes(reinterpret_cast<const char*>(code), desc->code_size);
     const bool skinned = (host.skinned_code != nullptr) ? host.skinned_code({code, desc->code_size}) : bytes.find(BONES) != std::string_view::npos;
-    const std::unique_lock lock(runtime.mutex);
-    game_code[hash].assign(code, code + desc->code_size);
-    skinned_code[hash] = skinned;
+    // It reads the whole program: not under the lock every draw takes.
     if (host.unreal != nullptr) {
       unreal_meshes::Note(hash, {code, desc->code_size}, host.unreal->time_row);
     }
+    const std::unique_lock lock(runtime.mutex);
+    game_code[hash].assign(code, code + desc->code_size);
+    skinned_code[hash] = skinned;
   }
 }
 

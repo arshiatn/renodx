@@ -163,7 +163,8 @@ int main(int argc, char** argv) {
 
   int failures = 0;
   const Result real = play(0);
-  const bool pass = real.captures == 2 && real.meshes == 2 && real.frames_short == 0;
+  // Frame 0 has no scene depth yet, frame 1 the first group without a known upload: a later first capture is a fault, not a start.
+  const bool pass = real.captures == 2 && real.meshes == 2 && real.frames_short == 0 && real.first_frame <= 1;
   std::printf("A9   %s. two groups in %u frames: %zu captures, %zu in the scene, %u frames without both after frame %u\n", pass ? "PASS" : "FAIL", FRAMES, real.captures, real.meshes, real.frames_short, real.first_frame);
   failures += pass ? 0 : 1;
   for (const auto& [fault, name] : {std::pair{1, "b0's address in the key"}, std::pair{2, "no start in the key"}}) {
