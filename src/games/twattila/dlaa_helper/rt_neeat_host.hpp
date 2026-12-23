@@ -72,10 +72,8 @@ static_assert(NO_MATCHING_LIGHT == NEEAT_INVALID_LIGHT_INDEX);
 // SHaRC's training paths take none of these rows: SHARC_FIREFLY_FILTER and 1 ray in every mode [NV: SharcIntegration.h:56-58].
 // [OURS: Ultra Quality has Quality's row. RTXPT has no preset for that DLSS mode (its preset of that name is DLAA's); 77 % of
 // the output's width is nearer to Quality's 67 % than to 100 %.]
-// [OURS: every pixel traces. NVIDIA's presets trace 3 of 4 (Performance and Ultra Performance: 1 of 2), the others get no
-// noisy light and the traced ones more by as much (SampleUI.cpp:54-83 SubSamp, Shaders/Misc/SubSampling.h), but only without
-// ReSTIR (SampleUI.h:165). There the path is skipped with its torches; here the first surface's torches are a pass of their
-// own beside paths that trace every pixel. So our rows have less noise and take longer than NVIDIA's.]
+// Every pixel traces, NVIDIA's rule beside ReSTIR GI: its presets' share of traced pixels (SampleUI.cpp:54-83 SubSamp) counts
+// without ReSTIR alone [NV: SampleUI.h:165].
 struct NeeatPickCounts {
   uint32_t candidates;
   uint32_t rays;
@@ -183,6 +181,10 @@ struct NeeatView {
   float middle_grey;
 };
 
+// torch_falloff.hlsli's numbers of the same names.
+inline constexpr float TORCH_FIT_SMOOTH = 0.0131040977f;
+inline constexpr float TORCH_FIT_LINEAR = 0.0256234743f;
+
 // A torch's record in NVIDIA's list, a point light [NV: PolymorphicLight.hlsli:267-328 PointLight, :845-895 its colour's
 // packing: 8 bits a channel of the brightest, that one as a 16-bit logarithm]. NEE-AT reads its place and its power alone;
 // the light itself is the game's.
@@ -191,12 +193,20 @@ struct NeeatView {
 // with which RTXPT's light, over the ball of that reach, gives as much in all as the game's: colour x reach^2 x 1/30 (the
 // smooth fall-off's integral of (1 - x)^2 x^2) or 1/12 (the linear one's of (1 - x) x^2), x pi, which the game's diffuse
 // light leaves out.]
+// A real torch (RT_LIGHT_REAL) has no end: pi x its light at 1 metre, NVIDIA's flux of a point light (:267-328). The game's
+// diffuse scale (0.004) stays out of both: only shares and ratios of the power are read (LightsBaker.hlsl:218-226, :909,
+// :1035-1118) and every light in the list is a torch. With fires or the sky in it, whose power is in the lit scene's unit, it
+// has to go in.
 // Black where a value is not finite: no chance in any list.
-inline nvidia::PolymorphicLightInfo PackTorch(const LightPlace& light, const std::array<float, 3>& colour, bool linear_falloff) {
+inline nvidia::PolymorphicLightInfo PackTorch(const LightPlace& light, const std::array<float, 3>& colour, uint32_t kind) {
   nvidia::PolymorphicLightInfo info = {};
   info.ColorTypeAndFlags = static_cast<uint32_t>(nvidia::PolymorphicLightType::kPoint) << nvidia::kPolymorphicLightTypeShift;
   info.Direction2 = 0x00004248u;  // the cone's outer angle, pi, as a half: open on all sides
-  const float scale = 3.14159265f * light.reach * light.reach * (linear_falloff ? 1.f / 12.f : 1.f / 30.f);
+  const bool linear_falloff = (kind & dlaa_bridge::RT_LIGHT_LINEAR) != 0;
+  const bool real = (kind & dlaa_bridge::RT_LIGHT_REAL) != 0;
+  const float game_share = (linear_falloff ? 1.f / 12.f : 1.f / 30.f);
+  const float real_share = (linear_falloff ? TORCH_FIT_LINEAR : TORCH_FIT_SMOOTH);
+  const float scale = 3.14159265f * light.reach * light.reach * (real ? real_share : game_share);
   const std::array<float, 3> flux = {std::max(colour[0], 0.f) * scale, std::max(colour[1], 0.f) * scale, std::max(colour[2], 0.f) * scale};
   const bool finite = std::isfinite(light.place[0]) && std::isfinite(light.place[1]) && std::isfinite(light.place[2])
                       && std::isfinite(flux[0]) && std::isfinite(flux[1]) && std::isfinite(flux[2]);

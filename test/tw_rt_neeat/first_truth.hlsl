@@ -4,8 +4,8 @@
  */
 
 // What rt_neeat_first.hlsl's mean must be: every torch the pixel's tile lists, its shadow the mean of 16 x 16 even rays to the
-// points of its sphere that NVIDIA's own SphereLight::CalcSample gives (RTXPT, included, not copied); without a size one ray
-// to its centre. Into the same textures.
+// points of its sphere that NVIDIA's own SphereLight::CalcSample gives (RTXPT, included, not copied), each with the light from
+// that point; without a size one ray to its centre. Into the same textures.
 #include "../../src/games/twattila/dlaa_helper/rt_neeat_first.hlsl"
 
 [numthreads(8, 8, 1)]
@@ -21,19 +21,21 @@ void Truth(uint3 id : SV_DispatchThreadID) {
   const uint side = (light_size > 0.f) ? 16u : 1u;
   float3 light = 0.f;
   for (uint torch = 0u; torch < listed_lights; ++torch) {
-    const float3 arriving = first.LightAt(torch);
-    if (!any(arriving > 0.f)) continue;
+    if ((lights_in_bounce & LIGHTS_ALL) == 0u && (torch >= 128u || SetBit(first.surface.members, torch) == 0u)) continue;
+    const DiLocalLight lamp = DiLightOf(torch, false);
+    const float3 to_lamp = lamp.place.xyz - first.surface.position;
     SphereLight sphere = (SphereLight)0;
-    sphere.position = ListedLightOf(torch, false).place.xyz;
-    sphere.radius = light_size;
+    sphere.position = lamp.place.xyz;
+    sphere.radius = lamp.real ? sqrt(TorchSeenRadiusSquared(dot(to_lamp, to_lamp), light_size)) : light_size;
     const float2 turn = float2(NeeatRandom(rng), NeeatRandom(rng));
-    float seen = 0.f;
+    float3 seen = 0.f;
     for (uint ray = 0u; ray < side * side; ++ray) {
       const float2 random = (float2(ray % side, ray / side) + turn) / (float)side;
-      const float3 aim = (light_size > 0.f) ? sphere.CalcSample(random, origin).Position : ListedLightOf(torch, false).place.xyz;
-      seen += DiVisible(origin, aim) ? 1.f : 0.f;
+      const float3 aim = (light_size > 0.f) ? sphere.CalcSample(random, first.surface.position).Position : lamp.place.xyz;
+      const float3 arriving = DiLight(first.surface.texel, first.surface.position, lamp, aim);
+      if (any(arriving > 0.f) && DiVisible(origin, aim)) seen += arriving;
     }
-    light += arriving * (seen / (float)(side * side));
+    light += seen / (float)(side * side);
   }
   DiStore(id.xy, first.surface.texel.w & 0xFFu, light);
 }

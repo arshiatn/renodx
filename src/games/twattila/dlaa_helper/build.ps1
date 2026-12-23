@@ -395,6 +395,44 @@ if ($rtxdi_found) {
     Dxc -nologo -T cs_6_9 -E main -O3 @regir @defines -D OPACITY_MICROMAPS -Fh "$out\$($di[2])_omm.h" -Vn "$($di[3])_OMM" "$PSScriptRoot\$($di[0]).hlsl"
   }
 }
+# NVIDIA's adaptive light sampling (NEE-AT) for the torches: RTXPT 1.9.0 (github.com/NVIDIA-RTX/RTXPT: commit
+# 303b408a, its Rtxpt\Shaders) and the Donut commit it pins (e50042f4, its include folder), both unmodified in build\downloads with
+# their licences (NVIDIA RTX SDKs License; MIT), never committed here. NVIDIA's own passes (its LightsBaker.hlsl, one build an
+# entry point, its default defines), the late passes' inputs (rt_neeat_inputs) and the pass that picks (rt_neeat_first, rt_neeat.hlsli's
+# Build: torches looked at and rays compiled in, a build for each pair of rt_neeat_host.hpp NEEAT_PICKS). Without them, or with
+# another version of a file read here, the build fails.
+$rtxpt = Join-Path $root "build\downloads\rtxpt\extracted\RTXPT-303b408a"
+$donut = Join-Path $root "build\downloads\donut\extracted\Donut-e50042f4"
+$neeat_files = @{
+  "$rtxpt\Rtxpt\Shaders\Libraries\LightsBaker\LightsBaker.hlsl"        = '0CEEFE9CDFD51C3980E4CD7864A61535D720F316E9CDC282959BDB2061C9148D'
+  "$rtxpt\Rtxpt\Shaders\PathTracer\Lighting\LightSampler.hlsli"       = '0700A2BB3383992EF24D93FB2A5EBB75CD43401C5E5C8BA6379343835C3E1936'
+  "$donut\include\donut\shaders\binding_helpers.hlsli"                = '90E57D553434B61FAE56E08DA0CB2FAE0090A44F2A94033090D185715095F988'
+}
+$neeat_found = $rtxdi_found
+foreach ($file in $neeat_files.Keys) {
+  if (-not (Test-Path $file) -or (Get-FileHash $file -Algorithm SHA256).Hash -ne $neeat_files[$file]) {
+    $neeat_found = $false
+    $sdk_missing += "NEE-AT, RTXPT 303b408a and Donut e50042f4 ($file)"
+  }
+}
+Remove-Item "$out\rt_neeat_*.h", "$out\RTXPT_LICENSE.txt" -ErrorAction SilentlyContinue
+$neeat_include = @()
+if ($neeat_found) {
+  $neeat_include = @("-imsvc$rtxpt\Rtxpt\Shaders")
+  Copy-Item "$rtxpt\LICENSE.txt" "$out\RTXPT_LICENSE.txt" -Force -ErrorAction Stop
+  foreach ($entry in 'ResetLightProxyCounters', 'ResetPastToCurrentHistory', 'ComputeWeights', 'ComputeProxyCounts', 'ComputeProxyBaselineOffsets', 'CreateProxyJobs',
+                     'ExecuteProxyJobs', 'ClearFeedbackHistory', 'ProcessFeedbackHistoryPreFilterA', 'ProcessFeedbackHistoryPreFilterB', 'ProcessFeedbackHistoryP0',
+                     'ProcessFeedbackHistoryP1a', 'ProcessFeedbackHistoryP1b', 'ProcessFeedbackHistoryP2', 'ProcessFeedbackHistoryP3') {
+    Dxc -nologo -T cs_6_5 -E $entry -O3 -Zsb -enable-16bit-types -D RTXPT_SHADER_DEBUG=0 -D NEEAT_QUALITY_PRESET=0 -D TARGET_D3D12 -I "$donut\include" -Fh "$out\rt_neeat_$entry.h" -Vn "RT_NEEAT_$($entry.ToUpper())" "$rtxpt\Rtxpt\Shaders\Libraries\LightsBaker\LightsBaker.hlsl"
+  }
+  Dxc -nologo -T cs_6_5 -E main -O3 -Fh "$out\rt_neeat_inputs.h" -Vn RT_NEEAT_INPUTS "$PSScriptRoot\rt_neeat_inputs.hlsl"
+  foreach ($picks in @(@(3, 2), @(5, 1), @(3, 1))) {
+    $name = "rt_neeat_first_$($picks[0])_$($picks[1])"
+    $defines = @('-D', 'TARGET_D3D12', '-D', 'PATH_DI', '-D', "RTXPT_NEE_TOTAL_CANDIDATE_SAMPLE_COUNT=$($picks[0])", '-D', "RTXPT_NEE_FULL_SAMPLE_COUNT=$($picks[1])", '-I', "$rtxpt\Rtxpt\Shaders")
+    Dxc -nologo -T cs_6_5 -E main -O3 @regir @defines -Fh "$out\$name.h" -Vn $name.ToUpper() "$PSScriptRoot\rt_neeat_first.hlsl"
+    Dxc -nologo -T cs_6_9 -E main -O3 @regir @defines -D OPACITY_MICROMAPS -Fh "$out\${name}_omm.h" -Vn "$($name.ToUpper())_OMM" "$PSScriptRoot\rt_neeat_first.hlsl"
+  }
+}
 # The reference build's RTXDI GI contest (RENODX_TW_REUSE_RTXDI; rt_path.hlsli RtxdiPackTexel, ReuseTexel with REUSE_RTXDI)
 # and the boiling filter's whole plant (RENODX_TW_REUSE_BOIL_PLANT's hybrid build, rt_path.hlsli BOIL_PLANT_WHOLE) with
 # its forced-empty control (RENODX_TW_REUSE_BOIL_PLANT_EMPTY, BOIL_PLANT_EMPTY), the kept plant (RENODX_TW_REUSE_BOIL_PLANT_KEEP,
@@ -653,7 +691,7 @@ Push-Location $root
 & "C:\Program Files\LLVM\bin\clang-cl.exe" /nologo -std:c++20 /O2 /MT /EHsc /DWIN32 /D_WINDOWS -DNOMINMAX `
   /Brepro "/clang:-ffile-prefix-map=$root=." "/clang:-ffile-prefix-map=$out=out" `
   -D_ITERATOR_DEBUG_LEVEL=0 "-imsvc$root\include" "-imsvc$root\external\reshade" "-imsvc$root\external\DLSS\include" `
-  "-imsvc$root\external\Streamline\include" @nvapi_include @omm_include @aftermath_include @fsr_include @xess_include @nrd_include @nrd_defines @recorder_include @control_defines "/I$out" `
+  "-imsvc$root\external\Streamline\include" @nvapi_include @omm_include @aftermath_include @fsr_include @xess_include @nrd_include @nrd_defines @neeat_include @recorder_include @control_defines "/I$out" `
   "$("$PSScriptRoot".Substring("$root".Length + 1))\main.cpp" @regir_cpp "/Fo$out/" "/Fe$out\renodx-tw-dlaa64.exe" /link /SUBSYSTEM:WINDOWS /Brepro `
   $ngx_lib @nvapi_library @nrd_library d3d11.lib d3d12.lib dxgi.lib shell32.lib version.lib user32.lib advapi32.lib wintrust.lib crypt32.lib dbghelp.lib `
   delayimp.lib /DELAYLOAD:dxgi.dll /DELAYLOAD:d3d11.dll /DELAYLOAD:d3d12.dll
