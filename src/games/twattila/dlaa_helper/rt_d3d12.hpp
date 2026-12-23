@@ -10273,10 +10273,10 @@ class RtScene12 {
   // [OURS OP-238] its number, as the count of micro-triangles is known on the GPU alone here: what a request baked at most before.
   static constexpr size_t MICROMAP_GPU_BAKES = 8;
   static constexpr uint64_t MICROMAP_GPU_WORK = 1u << 15;
-  // The texels a request's GPU bakes may read, shared out over their triangles, no more to one than MICROMAP_LEVEL's 65536
-  // micro-triangles of 64 texels hold (rt_omm_uvs texel_limit) [OURS OP-238: what a request read at most before, 32768 triangles of
-  // half of 1.1 x 1.1 masks of 512 x 512].
-  static constexpr double MICROMAP_GPU_TEXELS = 5.2e9;
+  // The texels a request's GPU bakes may walk, shared out over their triangles' boxes, no more to one than MICROMAP_LEVEL's 65536
+  // micro-triangles of 64 texels hold (rt_omm_uvs texel_limit) [OURS OP-238: what a request walked at most before, 32768 triangles'
+  // boxes of 1.1 x 1.1 masks of 512 x 512].
+  static constexpr double MICROMAP_GPU_TEXELS = 1.04e10;
   static constexpr double MICROMAP_TRIANGLE_TEXELS = 64. * 65536.;
   static constexpr uint64_t MASK_READ_BYTES = 64ull << 20;  // the CPU baker's masks a request
   static constexpr UINT OMM_DESCRIPTORS = 65536;

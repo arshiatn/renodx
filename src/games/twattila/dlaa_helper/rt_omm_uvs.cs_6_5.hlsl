@@ -9,7 +9,9 @@
 // (the GPU resets of ATN's game, 2026-10-28 and debug30). A triangle goes to COLLAPSED (no texels to go through) when
 // a coordinate is no finite half, when its micro-triangles cover more than MICRO_TEXELS each [NV: Remix leaves those out,
 // RtxOptions.md:526, rtx_opacity_micromap_manager.cpp:820-864: the texels of the first one's box, half a texel around it], or
-// when it covers more than its part of what one request may read (`texel_limit`). After the bake
+// when its box holds more than its part of what one request may read (`texel_limit`; the box, not the area: the SDK's level
+// follows the area [omm_common.hlsli GetDynamicSubdivisionLevel], its raster walks each micro-triangle's box
+// [omm_rasterize_cs.hlsli], so a thin triangle across the mask is one micro-triangle and walks all of it). After the bake
 // (`indices`): `source` the bake's UVs, `target` its micromap indices; a collapsed triangle's becomes unknown opaque (the
 // rays' alpha test decides there).
 // Build (build.ps1): dxc -T cs_6_5 -Fh rt_omm_uvs.h -Vn RT_OMM_UVS.
@@ -21,7 +23,7 @@ cbuffer Dispatch : register(b1) {
   uint triangles;
   uint indices;
   uint mask_size;    // width | height << 16
-  uint texel_limit;  // of the whole triangle
+  uint texel_limit;  // of the whole triangle's box
 };
 
 static const float LARGEST_HALF = 65504.f;
@@ -54,7 +56,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   const float2 low = uv[0] + (MICRO_EDGE * min(0.f, min(along, across)));
   const float2 high = uv[0] + (MICRO_EDGE * max(0.f, max(along, across)));
   const float2 box = floor((high * size) + HALF_TEXEL) - floor((low * size) - HALF_TEXEL) + 1.f;
-  kept = kept && box.x * box.y <= MICRO_TEXELS
-         && 0.5f * abs((along.x * across.y) - (along.y * across.x)) * size.x * size.y <= float(texel_limit);
+  const float2 reach = ((max(0.f, max(along, across)) - min(0.f, min(along, across))) * size) + 1.f;
+  kept = kept && box.x * box.y <= MICRO_TEXELS && reach.x * reach.y <= float(texel_limit);
   target.Store3(id.x * 12u, kept ? packed : COLLAPSED);
 }
