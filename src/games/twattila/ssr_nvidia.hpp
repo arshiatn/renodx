@@ -476,16 +476,16 @@ inline bool OnReflectionDrawn(reshade::api::command_list* cmd_list, ID3D11Unorde
   if (!depth || !stencil || !camera || !parameters) return false;
   const ssr_hiz::internal::HitDistanceSettings settings = {.keep_rays = (keep_rays ? 1u : 0u)};
   native->UpdateSubresource(objects.hit_distance_settings.Get(), 0, nullptr, &settings, 0, 0);
-  const std::array<ID3D11ShaderResourceView*, 6> views = {objects.lengths.view.Get(), depth.Get(), nullptr, stencil.Get(),
-                                                          roughness, runtime.material_view.Get()};
+  const std::array<ID3D11ShaderResourceView*, 5> views = {objects.lengths.view.Get(), depth.Get(), roughness, stencil.Get(),
+                                                          runtime.material_view.Get()};
   const std::array<ID3D11Buffer*, 3> constants = {camera.Get(), parameters.Get(), objects.hit_distance_settings.Get()};
-  constexpr std::array<ID3D11ShaderResourceView*, 6> NO_VIEWS = {};
-  const ComputeBindings<6, 3> game_bindings(native);
+  constexpr std::array<ID3D11ShaderResourceView*, 5> NO_VIEWS = {};
+  const ComputeBindings<5, 3> game_bindings(native);
   const pass_timing::OwnPass mark(native, "ssr_rr_hits", pass_timing::Stage::COMPUTE);
   native->CSSetShader(objects.hit_distance.Get(), nullptr, 0);
-  native->CSSetShaderResources(0, 6, NO_VIEWS.data());
+  native->CSSetShaderResources(0, 5, NO_VIEWS.data());
   native->CSSetUnorderedAccessViews(0, 1, &hit_distance_target, nullptr);
-  native->CSSetShaderResources(0, 6, views.data());
+  native->CSSetShaderResources(0, 5, views.data());
   native->CSSetConstantBuffers(0, 3, constants.data());
   native->Dispatch((objects.pyramid.size[0] + 7) / 8, (objects.pyramid.size[1] + 7) / 8, 1);
   return true;

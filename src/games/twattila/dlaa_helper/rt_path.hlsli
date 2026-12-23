@@ -4532,14 +4532,8 @@ void ReflectPixel(uint2 id) {
   // 316-335: its comment says the first's, but each sample's Start writes over it, so the last specular one's]. The
   // reservoir's sample below never joins it: that distance is no ray's of this
   // lobe, and a resampled sample's "cannot be simply passed" [NV: NRD README.md:521]. A mean of several rays' (before 12-19)
-  // lay behind what the nearest of them showed. From the guide's roughness 0.25 on 0 (RrHitDistance).
-  if ((path_flags & PATH_RAW) != 0u) {
-#if defined(CONTROL_RR_DISTANCE_EVERYWHERE)
-    specular_hit_distance[id] = nearest;  // tests only: at every roughness, as before 12-23
-#else
-    specular_hit_distance[id] = RrHitDistance(raw_roughness, nearest);
-#endif
-  }
+  // lay behind what the nearest of them showed.
+  if ((path_flags & PATH_RAW) != 0u) specular_hit_distance[id] = nearest;
   float met_weights = weights;  // before Own ReSTIR below sets `weights` to 1
 #if defined(REUSE_CLAMP_TRACE)
   float clamp_mark = 0.f;  // 1: Own ReSTIR clamped a merge here (REUSE_W_CLAMP's trace)
@@ -4616,7 +4610,7 @@ void ReflectPixel(uint2 id) {
 #if defined(CONTROL_REFLECT_REUSE_DISTANCE)
       // Tests only: the reservoir's distance in both denoisers' hit distances, as before 12-19.
       nearest = min(nearest, hit_distance);
-      if ((path_flags & PATH_RAW) != 0u) specular_hit_distance[id] = RrHitDistance(raw_roughness, nearest);
+      if ((path_flags & PATH_RAW) != 0u) specular_hit_distance[id] = nearest;
 #endif
       ++met;
       // A frame whose rays met nothing still shows the reservoir's light: the share set just above 0 carries it, the
