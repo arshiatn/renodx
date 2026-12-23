@@ -25,7 +25,7 @@
 
 #include "../../utils/log.hpp"
 #include "./dlaa_bridge.hpp"
-#include "./hit_texture_pages.hpp"
+#include "./hit_texture_writes.hpp"
 #include "./rt_material.hpp"
 #include "./rt_material_forms.h"
 #include "./rt_material_inputs.hpp"

@@ -48,7 +48,7 @@
 
 #include "src/games/twattila/dlaa_bridge.hpp"
 #include "src/games/twattila/dlaa_helper/rt_hit_read.hpp"
-#include "src/games/twattila/hit_texture_pages.hpp"
+#include "src/games/twattila/hit_texture_writes.hpp"
 #include "src/games/twattila/kept_casters.hpp"
 #include "src/games/twattila/rt_material_table.hpp"
 
