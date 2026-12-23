@@ -12,8 +12,9 @@ $testRoot = Join-Path $repairRoot 'test\tw_rt_open_sky'
 if ($Bin -eq '') { $Bin = Join-Path $repairRoot 'bin' }
 $vsRoot = & 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe' -products '*' -latest -property installationPath
 & (Join-Path $vsRoot 'Common7\Tools\Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
-# Test programs only in the maintainer's excluded folder.
+# Test programs only in the maintainer's excluded folder, one a worktree: two lanes may build this test at once.
 $testBuild = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw\testbin\tw_rt_open_sky'
+$testBuild = Join-Path $testBuild (Split-Path -Leaf $repairRoot)
 New-Item -ItemType Directory -Force -Path $testBuild | Out-Null
 Set-Location -LiteralPath $testBuild
 & 'C:\Program Files\LLVM\bin\clang-cl.exe' --target=x86_64-pc-windows-msvc /nologo /std:c++20 /EHsc /O2 /MT /DNOMINMAX "$testRoot\tests.cpp" /Fe:rt_open_sky.exe /link d3d12.lib dxgi.lib dxguid.lib
