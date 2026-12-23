@@ -10380,13 +10380,12 @@ class RtScene12 {
   static constexpr UINT RECORD_COUNT = CLUSTER_RECORDS + SLOTS * MAX_CLUSTERS;
 #if defined(RENODX_RTXDI_DI)
   // How the torches' memory reuses the last frame. Its last scene is not kept yet (R-2520): RTX Remix's form without one. With it
-  // HISTORY_F4, for the sun too, and the last trace's records beside it (KeepLastRecords).
+  // HISTORY_F4, for the sun too: neither light's solid ray asks a record there (cloth and leaves are not opaque).
   static constexpr DiHistoryForm DI_FORM = HISTORY_R;
+#endif
+  // The last trace's records beside its scene (KeepLastRecords, 48 MB): off until path reuse's rays read them (rt_scene.hlsli records_last).
 #if defined(CONTROL_KEEP_LAST_RECORDS)  // tests: the copy alone, read by nothing
   static constexpr bool KEEP_LAST_RECORDS = true;
-#else
-  static constexpr bool KEEP_LAST_RECORDS = DI_FORM.scene == HistoryScene::LAST_FRAME;
-#endif
 #else
   static constexpr bool KEEP_LAST_RECORDS = false;
 #endif
@@ -14576,10 +14575,10 @@ class RtScene12 {
   }
 
   // The records as the last trace left them into records_last_, before this one writes its own: what kind of thing a ray in the last
-  // trace's scene met. No pass reads them now: the solid rays pass cloth by its geometry (R-2520 decides) [NV: RTX Remix keeps the last scene's surfaces
+  // trace's scene met. No pass reads them now: the solid rays pass cloth by its geometry; path reuse will [NV: RTX Remix keeps the last scene's surfaces
   // beside it, shaders\rtx\algorithm\visibility.slangh:50-82]. The static ones, the units' and the last trace's clusters'; the other
-  // slots' stay old. A frame that binds that scene (DI_LAST_SCENE) needs this copy of the same trace: a trace whose list was not
-  // submitted leaves none (its clusters' range is gone, the copy never ran), so the scene after it is not a last one either.
+  // slots' stay old. Who reads them beside that scene needs this copy of the same trace: a trace whose list was not submitted
+  // leaves none (its clusters' range is gone, the copy never ran). The torches' and the sun's rays (DI_LAST_SCENE) read none.
   void KeepLastRecords(ID3D12GraphicsCommandList* list) {
     if (!records_last_) {
       records_last_ = Buffer(uint64_t{RECORD_COUNT} * 16, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON);

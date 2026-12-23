@@ -40,7 +40,9 @@ $mutants = @(
   @('SUN.penumbra', 'const bool open = ray.x >= LIT_FROM || (ray.x > 0.f && !(ray.y > 0.f));', 'const bool open = ray.x >= LIT_FROM || !(ray.y > 0.f);'),  # a side turned away taken for lit
   @('SUN.penumbra', 'const bool open = ray.x >= LIT_FROM || (ray.x > 0.f && !(ray.y > 0.f));', 'const bool open = ray.x >= LIT_FROM;'),  # through smoke alone taken for turned away (R-854)
   @('SUN.penumbra', '    penumbra[id.xy] = NRD_FP16_MAX;', '    penumbra[id.xy] = 0.f;'),
-  @('SUN.translucency', 'SIGMA_FrontEnd_PackTranslucency(occluder, ray.x)', 'SIGMA_FrontEnd_PackTranslucency(occluder, 1.f - ray.x)'),
+  @('SUN.translucency', '(1.f - tint[id.xy].rgb) : ray.x)', '(1.f - tint[id.xy].rgb) : 1.f - ray.x)'),
+  @('SUN.translucency', '((path_flags & PATH_TINT) != 0u) ? ray.x', '(true) ? ray.x'),  # the filter of a trace that wrote none
+  @('SUN.tinted.translucency', 'ray.x * (1.f - tint[id.xy].rgb)', 'ray.x'),  # the colour lost
   @('SUN_AMBIENT.translucency', '    translucency[id.xy] = 1.f;', '    translucency[id.xy] = 0.f;'),
   @('REFLECT.hit_distance', '(traced.a, depth, ReblurHitDistanceParameters(), roughness)', '(traced.a, depth, ReblurHitDistanceParameters(), 1.f)'),
   @('REFLECT.hit_distance', '(traced.a, depth, ReblurHitDistanceParameters(), roughness)', '(traced.a, depth, REBLUR_HIT_DISTANCE_PARAMETERS, roughness)'),
