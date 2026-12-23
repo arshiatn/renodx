@@ -122,8 +122,6 @@ $mutants = @(
      Edit = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {' },
   @{ N = 49; Gate = 12; File = 'rt_core.hpp'; What = 'shared for reflections that are off'; Anchor = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {'
      Edit = 'inline bool SharesSamples(const Settings& settings, bool reconstructed, bool unified) {' },
-  @{ N = 50; Gate = 12; File = 'rt_core.hpp'; What = 'the sky kept apart from samples nobody shares'; Anchor = '(shares && runtime.settings.reuse_balanced != 2)'
-     Edit = '((shares || tw_unified_mutant == 50) && runtime.settings.reuse_balanced != 2)' },
   @{ N = 51; Gate = 12; File = 'rt_core.hpp'; What = 'a set''s first frame shares'; Anchor = 'SharesSamples(runtime.settings, ReconstructionExpected(runtime.settings),'
      Edit = 'SharesSamples(runtime.settings, (tw_unified_mutant == 51 ? dlaa_bridge::bridge.reconstructing : ReconstructionExpected(runtime.settings)),' },
   @{ N = 52; Gate = 9; File = 'rt_scene.hpp'; What = 'the sharing''s rows clickable under Ray Reconstruction'; Anchor = 'SharesSamples(asked, asked.ray_reconstruction && !dlaa_bridge::bridge.rr_refused, asked.unified)'

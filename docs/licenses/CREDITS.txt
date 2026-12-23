@@ -22,6 +22,8 @@ Ambient occlusion, light bounce, shadows and reflections on the screen
   Changed by this mod. [APACHE_LICENSE-2.0.txt]
 - Joint bilateral upsampling of those shadows: Toru, from a RenoDX mod, Copyright (c) 2025 Carlos Lopez Jr., MIT License.
   [SVGF_LICENSE.txt]
+- The nested maps of the smoke's shadows without rays: after NVIDIA's Donut, Copyright (c) 2014-2021 NVIDIA CORPORATION,
+  MIT License. Changed by this mod. [RTX_REMIX_DONUT_LICENSE.txt]
 - Ray march of the screen-space reflections: AMD FidelityFX SSSR, Copyright (c) 2021 Advanced Micro Devices, Inc.,
   MIT License. Changed by this mod. [FFX_SSSR_LICENSE.txt]
 
@@ -94,8 +96,7 @@ Screen effects:
   Illumination (SVGF)
 - Salvi 2016: An Excursion in Temporal Supersampling (variance clipping)
 - Fernando 2005: Percentage-Closer Soft Shadows
-- Donnelly, Lauritzen 2006: Variance Shadow Maps
-- Jansen, Bavoil 2010: Fourier Opacity Mapping
+- Bavoil, Jansen 2013: Particle Shadow Mapping and Cache-Efficient Post-Processing (GDC 2013)
 - Cantlay 2007: High-Speed, Off-Screen Particles (GPU Gems 3)
 - McGuire, Mara, Luebke 2012: Scalable Ambient Obscurance
 - McGuire, Mara 2014: Efficient GPU Screen-Space Ray Tracing

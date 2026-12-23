@@ -16,22 +16,17 @@ $exe = Join-Path $testBuild 'rt_places.exe'
 # N: the mutant's number; Gates: the gates of tests.cpp it has to fail, all of them; Jittered: it shows only with a jitter; Edit: the
 # line as it ships unless mutant N runs.
 $mutants = @(
-  @{ N = 1; Gates = '1S'; Jittered = 'false'; File = 'rt_core.hpp'; What = 'through the inverse at the map''s origin, as before (in doubles with a jitter, the game''s own without)'
-     Anchor = '(host.places_from_eye ? frame_history::InverseFromEye('; Edit = '(host.places_from_eye && tw_places_mutant != 1 && tw_places_mutant != 2 ? frame_history::InverseFromEye(' },
-  # Its cofactors in float32: 1's edit and this one.
-  @{ N = 2; Gates = '1SC'; Jittered = 'true'; File = 'anti_aliasing.hpp'; What = 'JitterCamera''s inverses with float32 cofactors, as before'
+  @{ N = 2; Gates = 'C'; Jittered = 'true'; File = 'anti_aliasing.hpp'; What = 'JitterCamera''s inverses with float32 cofactors, as before'
      Anchor = '    if (const auto inverse = Inverse(rows)) {'; Edit = '    if (const auto inverse = (tw_places_mutant == 2 ? Float32Cofactors(rows) : Inverse(rows))) {' },
   @{ N = 3; Gates = '2S'; Jittered = 'false'; File = 'rt_core.hpp'; What = 'the depth not turned round in the rows'
-     Anchor = '(*inverse)[row + 3] += (*inverse)[row + 2];'; Edit = 'if (tw_places_mutant == 3) break; (*inverse)[row + 3] += (*inverse)[row + 2];' },
+     Anchor = '        rows[8 + column] -= rows[12 + column];'; Edit = '        if (tw_places_mutant != 3) rows[8 + column] -= rows[12 + column];' },
   @{ N = 4; Gates = '13S'; Jittered = 'false'; File = 'rt_core.hpp'; What = 'rows from a place 3 cm beside the camera (last frame''s)'
-     Anchor = 'frame_history::InverseFromEye(camera.view_projection, camera.jitter_clip, camera.position)'
-     Edit = 'frame_history::InverseFromEye(camera.view_projection, camera.jitter_clip, std::array<float, 3>{camera.position[0] + (tw_places_mutant == 4 ? 0.03f : 0.f), camera.position[1], camera.position[2]})' },
+     Anchor = '      auto rows = frame_history::UploadedRowsFromEye(camera);'
+     Edit = '      auto beside = camera; beside.position[0] += tw_places_mutant == 4 ? 0.03f : 0.f; auto rows = frame_history::UploadedRowsFromEye(beside);' },
   @{ N = 5; Gates = '1S'; Jittered = 'true'; File = 'frame_history.hpp'; What = 'the jitter''s sign turned'
      Anchor = '    rows[component] += jitter_clip[0] * rows[12 + component];'; Edit = '    rows[component] += (tw_places_mutant == 5 ? -jitter_clip[0] : jitter_clip[0]) * rows[12 + component];' },
   @{ N = 6; Gates = '1S'; Jittered = 'true'; File = 'frame_history.hpp'; What = 'the jitter left out'
      Anchor = '    rows[4 + component] += jitter_clip[1] * rows[12 + component];'; Edit = '    rows[4 + component] += (tw_places_mutant == 6 ? 0.f : jitter_clip[1]) * rows[12 + component];' },
-  @{ N = 7; Gates = '1S'; Jittered = 'false'; File = 'rt_core.hpp'; What = 'the shader not told: the camera''s place never added'
-     Anchor = 'runtime.positions.size[3] = POSITIONS_FROM_EYE;'; Edit = 'runtime.positions.size[3] = (tw_places_mutant == 7 ? 0u : POSITIONS_FROM_EYE);' },
   @{ N = 8; Gates = '1S'; Jittered = 'false'; File = 'frame_history.hpp'; What = 'the matrix turned over (registers for rows)'
      Anchor = '  std::ranges::transform(matrix, elements.begin(), [](double element) { return static_cast<float>(element); });'
      Edit = '  for (size_t index = 0; index < elements.size(); ++index) elements[index] = static_cast<float>(matrix[tw_places_mutant == 8 ? ((index % 4) * 4) + (index / 4) : index]);' },
