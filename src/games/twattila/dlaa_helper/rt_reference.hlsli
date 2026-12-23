@@ -347,7 +347,7 @@ static const float REF_ERROR_SCALE = 128.f;
 // |o| <= |position| + t. ours: the 2 t (that bound plus t's own error, relative to the vertices taken to the ray's
 // origin, ~t, in the watertight test), RTXPT's 4 ulps kept; below 128 m the step is unchanged (every harness scene).
 float RefErrorStep(float3 position, float ray_t) {
-  return max(max(abs(position.x), max(abs(position.y), abs(position.z))) + 2.f * ray_t, REF_ERROR_SCALE) * (4.f / 8388608.f);
+  return max(length(eye.xyz) + max(abs(position.x), max(abs(position.y), abs(position.z))) + 2.f * ray_t, REF_ERROR_SCALE) * (4.f / 8388608.f);
 }
 
 // The reference's path starts (REF_PATHS): every path vertex, its pass-through and the re-hit primary
@@ -525,7 +525,7 @@ bool RefPrimary(uint2 pixel, float4 position, out float3 surface, out float3 nor
   normal = SurfaceNormal(int2(pixel), position);
   if (!met) {
     surface_point.position = surface;
-    surface_point.error_scale = max(abs(surface.x), max(abs(surface.y), abs(surface.z)));
+    surface_point.error_scale = length(eye.xyz) + max(abs(surface.x), max(abs(surface.y), abs(surface.z)));
     surface_point.face_normal = normal;
     return false;
   }
@@ -818,7 +818,7 @@ float3 RefRouteIncoming(float3 origin, float3 direction, float3 origin_normal, f
     const bool relearn = RefRandom(texel, sample_index, dimension + 6u) < CACHE_RELEARN;
 #endif
     float3 light_there;
-    if (HitLight(hit, normal, light_there, !relearn && hit_distance >= CacheCellSize(hit))) {
+    if (HitLight(hit, GlobalPlace(hit), normal, light_there, !relearn && hit_distance >= CacheCellSize(hit))) {
 #if !defined(CONTROL_REF_SEEN_TORCH_T2)
       overflow += ref_seen_overflow;
       ref_seen_overflow = 0u;

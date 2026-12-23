@@ -649,7 +649,7 @@ int main(int argc, char** argv) {
       for (const uint32_t flags : {0u, HALF_FLAGS}) {
         shared.rt_guides = before;
         const bool answered = bridge_ns::TraceScene(context.Get(), {.scene_flags = flags});
-        CHECK("R1", answered && shared.rt_guides == before && shared.rt_scene_flags == flags);
+        CHECK("R1", answered && shared.rt_guides == before && shared.rt_scene_flags == (flags | bridge_ns::RT_SCENE_JITTER));  // TraceScene's own
         std::printf("  R1 rt_guides before %u, scene flags 0x%X: rt_guides %u, rt_scene_flags 0x%X (answered %d)\n", before, flags,
                     shared.rt_guides, shared.rt_scene_flags, answered ? 1 : 0);
       }

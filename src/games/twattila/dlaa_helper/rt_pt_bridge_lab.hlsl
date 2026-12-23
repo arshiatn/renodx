@@ -37,7 +37,7 @@
 #else
 #define PT_REACH bounce_range  // ProbeTexel's
 #endif
-#define PT_EYE Camera()
+#define PT_EYE GlobalPlace(Camera())
 #define PT_MINIMUM_THROUGHPUT ((float)((probe_mode >> 27) & 15u) * 0.01f)
 #define PT_ROULETTE_CONTINUE (((probe_mode >> 31) != 0u) ? 0.8f : 1.f)
 // Tests only: every ray of a texel the same one (G-15's control: more rays must then bring no less noise).
@@ -105,9 +105,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   reconnection.distanceThreshold = 0.f;
   reconnection.reconnectionMode = RTXDI_RESTIRPT_RECONNECTION_MODE_FOOTPRINT;
   RTXDI_PTInitialSamplingRuntimeParameters runtime = RTXDI_EmptyPTInitialSamplingRuntimeParameters();
-  runtime.cameraPos = Camera();
-  runtime.prevCameraPos = Camera();
-  runtime.prevPrevCameraPos = Camera();
+  runtime.cameraPos = PT_EYE;
+  runtime.prevCameraPos = PT_EYE;
+  runtime.prevPrevCameraPos = PT_EYE;
   RAB_PathTracerUserData user_data = (RAB_PathTracerUserData)0;
 #if defined(PT_LAB_IDENTITY)
   const RTXDI_PathTracerRandomContext random = RTXDI_InitializePathTracerRandomContext(
@@ -124,9 +124,9 @@ void main(uint3 id : SV_DispatchThreadID) {
   per_frame.maxBounceDepth = initial.maxBounceDepth;
   per_frame.maxRcVertexLength = initial.maxRcVertexLength;
   RTXDI_PTHybridShiftRuntimeParameters shift_runtime = (RTXDI_PTHybridShiftRuntimeParameters)0;
-  shift_runtime.cameraPos = Camera();
-  shift_runtime.prevCameraPos = Camera();
-  shift_runtime.prevPrevCameraPos = Camera();
+  shift_runtime.cameraPos = PT_EYE;
+  shift_runtime.prevCameraPos = PT_EYE;
+  shift_runtime.prevPrevCameraPos = PT_EYE;
   const bool to_light = RTXDI_ConnectsToNeeLight(reservoir);
   const bool reconnects = !(reservoir.rcVertexLength > reservoir.pathLength) && !to_light;
   RAB_Surface receiver = surface;  // the first shift's: the surface the path reconnects from
@@ -159,7 +159,7 @@ void main(uint3 id : SV_DispatchThreadID) {
   IdentityBound point_bound = bound;
   float zero_reason = (jacobians[0] == 0.f) ? 1000.f : 0.f;
   if (reconnects) {
-    const float3 to_vertex = reservoir.translatedWorldPosition - receiver.position;
+    const float3 to_vertex = reservoir.translatedWorldPosition - RAB_GetSurfaceWorldPos(receiver);
     const float segment = length(to_vertex);
     const float3 direction = to_vertex / segment;
     const float cosine_vertex = saturate(-dot(reservoir.worldNormal, direction));

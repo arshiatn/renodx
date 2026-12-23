@@ -29,8 +29,12 @@
 //   J1r  the last pixel, by the motion, the jitter and what JitterCamera's float32 sum adds, is the texel of last frame's
 //        picture that holds the point: >= 99.9 %. CONTROLS: without that rest a miss at 1 km, near; without the jitter <= 80 %.
 //   G0   without an eye (w 0) GlobalPlace and EyePlace give the place's own bits, -0 too. CONTROL: a plain sum.
-//   J2 is test\tw_nrd_settings's, J2e nobody's yet (step P), E10 test\tw_fg_camera's, E2 / E3 / E4 / R1 step M's, V1 / V2 / N1
-//   steps V's and N's.
+//   JB   one camera sent both ways, its jitter in the words (Attila's: rt_jitter, rows without it) or in the matrix (words 0):
+//        FrameJitterOf (dlaa_helper\camera_rows.hpp) gives the same whole jitter within 2e-3 pixel, last frame's projection with
+//        LastPictureShift the texel that holds the point for >= 99.9 % both ways, LastPixel too (at the origin: far from it the
+//        matrix alone does not tell the float32 rest, J1r's control). CONTROL, planted: the whole jitter in the projection:
+//        <= 80 % for the camera with it in the matrix. (Bars written before its first run, 12-22.)
+//   J2 and J2e are test\tw_nrd_settings's, E10 test\tw_fg_camera's, E2 / E3 / E4 / R1 step M's, V1 / V2 / N1 steps V's and N's.
 // tests.exe <this folder> <twattila folder> [require]
 #include <windows.h>
 
@@ -527,7 +531,8 @@ struct EyeBlock {
   std::array<uint32_t, 4> size;
 };
 
-std::vector<Answer> RunFunctions(ID3D11ComputeShader* shader, const EyeBlock& block, const std::vector<Fed>& fed) {
+template <typename Block>
+std::vector<Answer> RunFunctions(ID3D11ComputeShader* shader, const Block& block, const std::vector<Fed>& fed) {
   const auto buffer = [](UINT bytes, UINT stride, UINT bind, const void* data, D3D11_USAGE usage) {
     const D3D11_BUFFER_DESC desc = {.ByteWidth = bytes, .Usage = usage, .BindFlags = bind,
                                     .CPUAccessFlags = (usage == D3D11_USAGE_STAGING) ? static_cast<UINT>(D3D11_CPU_ACCESS_READ) : 0u,
@@ -737,6 +742,98 @@ void TestFunctions(const std::string& name, ID3D11ComputeShader* shader) {
   Bar(same({.eye = {0.f, 0.f, 0.f, 1.f}, .size = {W, H, static_cast<uint32_t>(fed.size()), 0}}) != fed.size(), "CONTROL G0 a sum with an eye of 0 turns a -0, " + name);
 }
 
+// both_ways.hlsl's block.
+struct WaysBlock {
+  std::array<float, 16> previous_view_projection;
+  std::array<float, 4> jitter;
+  std::array<float, 4> last_jitter;
+  std::array<float, 4> jitter_words;
+  std::array<uint32_t, 4> size;
+};
+
+void TestBothWays(ID3D11ComputeShader* shader) {
+  constexpr size_t SAMPLES = 60000;
+  constexpr int PAIRS = 6;
+  using twattila::dlaa_helper::FrameJitterOf;
+  for (const double metres : DISTANCES) {
+    for (size_t band = 0; band < BANDS.size(); ++band) {
+      std::array<size_t, 2> projected = {};  // in the words, in the matrix
+      std::array<size_t, 2> last_pixel = {};
+      size_t planted = 0;
+      size_t inside = 0;
+      double apart = 0;
+      for (int pair = 0; pair < PAIRS; ++pair) {
+        const Seen before = See(PoseAt(metres, pair));
+        const Seen now = See(PoseAt(metres, pair + 1));
+        const auto& eye = now.camera.position;
+        const Matrix seen_before = FromEye(before.uploaded, eye);
+        const Matrix plain_now = FromEye(now.camera.view_projection, eye);
+        const Matrix plain_before = FromEye(before.camera.view_projection, eye);
+        const Matrix inverse = Inverse(FromEye(now.uploaded, eye));
+        const auto jitters = [](const Seen& seen) {
+          return std::array{FrameJitterOf(seen.camera.view_projection, JitterWords(seen, true), W, H), FrameJitterOf(seen.uploaded, {}, W, H)};
+        };
+        const auto now_jitter = jitters(now);
+        const auto last_jitter = jitters(before);
+        for (size_t axis = 0; axis < 2; ++axis) {
+          apart = std::max({apart, double{std::abs(now_jitter[0].whole[axis] - now_jitter[1].whole[axis])}, double{std::abs(last_jitter[0].whole[axis] - last_jitter[1].whole[axis])}});
+        }
+        std::vector<Fed> fed(SAMPLES);
+        std::vector<std::array<double, 2>> exact(SAMPLES);
+        const auto pixels = [](const std::array<double, 4>& clip) {
+          return std::array<double, 2>{((clip[0] / clip[3] * 0.5) + 0.5) * W, (0.5 - (clip[1] / clip[3] * 0.5)) * H};
+        };
+        for (size_t at = 0; at < SAMPLES; ++at) {
+          Fed& value = fed[at];
+          value.pixel = {static_cast<uint32_t>(Uniform(0, W)), static_cast<uint32_t>(Uniform(0, H))};
+          const double view_z = std::exp(Uniform(std::log(BANDS[band][0]), std::log(BANDS[band][1])));
+          constexpr double SCALE = FAR_PLANE / (FAR_PLANE - NEAR_PLANE);
+          const auto world = Apply(inverse, {((value.pixel[0] + 0.5) / W * 2.0) - 1.0, 1.0 - ((value.pixel[1] + 0.5) / H * 2.0), SCALE - (SCALE * NEAR_PLANE / view_z), 1.0});
+          const std::array<double, 4> point = {world[0] / world[3], world[1] / world[3], world[2] / world[3], 1.0};
+          const auto clip_now = Apply(plain_now, point);
+          const auto clip_before = Apply(plain_before, point);
+          value.view_z = static_cast<float>(clip_now[3]);
+          value.motion = {static_cast<float>(pixels(clip_before)[0] - pixels(clip_now)[0]), static_cast<float>(pixels(clip_before)[1] - pixels(clip_now)[1]),
+                          static_cast<float>(clip_before[3] - clip_now[3])};
+          for (size_t axis = 0; axis < 3; ++axis) value.place[axis] = static_cast<float>(point[axis]);
+          exact[at] = pixels(Apply(seen_before, point));
+        }
+        const auto run = [&](size_t way, bool whole_in_projection) {
+          const auto& words = (whole_in_projection ? last_jitter[way].whole : std::array<float, 4>{last_jitter[way].words[0], last_jitter[way].words[1]});
+          const WaysBlock block = {.previous_view_projection = Floats(way == 0 ? plain_before : seen_before), .jitter = now_jitter[way].whole, .last_jitter = last_jitter[way].whole,
+                                   .jitter_words = {now_jitter[way].words[0], now_jitter[way].words[1], words[0], words[1]}, .size = {W, H, SAMPLES, 0}};
+          return RunFunctions(shader, block, fed);
+        };
+        const std::array<std::vector<Answer>, 2> ways = {run(0, false), run(1, false)};
+        const std::vector<Answer> fault = run(1, true);
+        for (size_t at = 0; at < SAMPLES; ++at) {
+          if (exact[at][0] < 0 || exact[at][1] < 0 || exact[at][0] >= W || exact[at][1] >= H) continue;
+          ++inside;
+          const std::array<double, 2> texel = {std::floor(exact[at][0]), std::floor(exact[at][1])};
+          const auto holds = [&](const Answer& answer) { return std::floor(answer.global_place[0]) == texel[0] && std::floor(answer.global_place[1]) == texel[1] ? 1u : 0u; };
+          for (size_t way = 0; way < ways.size(); ++way) {
+            const Answer& answer = ways[way][at];
+            projected[way] += holds(answer);
+            last_pixel[way] += (answer.on_picture != 0 && answer.last[0] == texel[0] && answer.last[1] == texel[1]) ? 1 : 0;
+          }
+          planted += holds(fault[at]);
+        }
+      }
+      const std::string where = std::format("{:4.0f} m, {:.0f} to {:.0f} m", metres, BANDS[band][0], BANDS[band][1]);
+      const auto share = [&](size_t count) { return 100.0 * static_cast<double>(count) / static_cast<double>(inside); };
+      Bar(inside > SAMPLES && apart <= 2e-3, std::format("JB  {}: the whole jitter's two readings {:.2g} pixel apart (bar 2e-3)", where, apart));
+      Bar(share(projected[0]) >= 99.9 && share(projected[1]) >= 99.9, std::format("JB  {}: projected into the right texel, words {:.3f} %, matrix {:.3f} % of {} (bar 99.9)", where, share(projected[0]), share(projected[1]), inside));
+      const std::string by_motion = std::format("{}: LastPixel, words {:.3f} %, matrix {:.3f} %", where, share(last_pixel[0]), share(last_pixel[1]));
+      if (metres == 0.0) {
+        Bar(share(last_pixel[0]) >= 99.9 && share(last_pixel[1]) >= 99.9, "JB  " + by_motion + " (bar 99.9)");
+      } else {
+        std::printf("       %s\n", by_motion.c_str());
+      }
+      Bar(share(planted) <= 80.0, std::format("CONTROL JB the whole jitter in the projection, {}: {:.1f} % (at most 80)", where, share(planted)));
+    }
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) try {
@@ -770,6 +867,7 @@ int main(int argc, char** argv) try {
   TestFunctions("text", Compile(here / "functions.hlsl", "#define EYE_FUNCTIONS 1\n" + ReadText(here / "design_text.hlsl")).Get());
   if (functions_there) {
     TestFunctions("tree", Compile(here / "functions.hlsl", functions).Get());
+    TestBothWays(Compile(here / "both_ways.hlsl", FunctionText(camera_text, "ClipOf") + FunctionText(camera_text, "LastPictureShift") + FunctionText(camera_text, "LastPixel")).Get());
   }
   std::printf("EYE PLACES: %s (%d failures)%s\n", (failures == 0 ? "PASS" : "FAILED"), failures,
               (rows_there && shader_there && functions_there ? "" : "; the design's text alone, the tree has no step P yet"));

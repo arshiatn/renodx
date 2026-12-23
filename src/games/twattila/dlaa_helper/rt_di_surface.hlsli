@@ -88,7 +88,8 @@ struct DiLocalLight {
 };
 DiLocalLight DiLightOf(uint index, bool last) {
   const ListedLight torch = ListedLightOf(index, last);
-  const DiLocalLight light = {torch.place, torch.colour, torch.kind == LIGHT_LINEAR};
+  DiLocalLight light = {torch.place, torch.colour, torch.kind == LIGHT_LINEAR};
+  if (last && trace_step.w != 0.f) light.place.xyz += trace_step.xyz;  // kept from the last trace's eye
   return light;
 }
 
@@ -166,6 +167,7 @@ bool DiVisible(float3 origin, float3 light_point) {
   SCENE_QUERY(RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES | RAY_FLAG_CULL_NON_OPAQUE) query;
 #if defined(LAST_SCENE_PASS)
   if (last) {
+    ray.Origin -= trace_step.xyz;  // that scene stands from its own trace's eye (0: none)
     query.TraceRayInline(scene_previous, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);
   } else {
     query.TraceRayInline(scene, RAY_FLAG_NONE, NO_GRASS_SMOKE, ray);

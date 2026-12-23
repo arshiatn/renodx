@@ -52,6 +52,7 @@
 #include <vector>
 
 #include "../dlaa_bridge.h"
+#include "./camera_rows.hpp"
 #include "./gpu_completion.hpp"
 #include "./rt_camera.hpp"
 #include "./rt_light_list.hpp"
@@ -140,6 +141,7 @@
 #include "rt_path_ser_one.h"      // dxc -Fh (build.ps1)
 #include "rt_place.h"             // dxc -Fh (build.ps1)
 #include "rt_kept_boxes.h"        // dxc -Fh (build.ps1)
+#include "rt_tlas_instances.h"    // dxc -Fh (build.ps1)
 #include "rt_omm_uvs.h"           // dxc -Fh (build.ps1)
 #include "rt_reflect.h"           // dxc -Fh (build.ps1)
 #include "rt_reflect_filter.h"    // dxc -Fh (build.ps1)
@@ -1747,6 +1749,7 @@ class RtScene12 {
         || (!bounce_pipeline_ && !MakePso(RT_BOUNCE, sizeof(RT_BOUNCE), &bounce_pipeline_)) || !MakePso(RT_SOFT, sizeof(RT_SOFT), &soft_pipeline_)
         || !MakePso(RT_SCENE_DATA, sizeof(RT_SCENE_DATA), &scene_data_pipeline_) || !MakePso(RT_PLACE, sizeof(RT_PLACE), &place_pipeline_)
         || !MakePso(RT_KEPT_BOXES, sizeof(RT_KEPT_BOXES), &kept_boxes_pipeline_)
+        || !MakePso(RT_TLAS_INSTANCES, sizeof(RT_TLAS_INSTANCES), &tlas_instances_pipeline_)
         || (!path_pipeline_ && !MakePso(RT_PATH, sizeof(RT_PATH), &path_pipeline_))
         || (!reflect_pipeline_ && !MakePso(RT_REFLECT, sizeof(RT_REFLECT), &reflect_pipeline_))
         || (!reuse_pipeline_ && !MakePso(RT_REUSE, sizeof(RT_REUSE), &reuse_pipeline_))
@@ -2206,7 +2209,7 @@ class RtScene12 {
 #endif
     for (Slot& slot : slots_) {
       slot.lights = Buffer(LIGHT_CONSTANT_BYTES, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
-      slot.paths = Buffer(256, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+      slot.paths = Buffer(PATHS_BYTES, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
       if (!slot.lights || FAILED(slot.lights->Map(0, nullptr, reinterpret_cast<void**>(&slot.light_data))) || !slot.paths
           || FAILED(slot.paths->Map(0, nullptr, reinterpret_cast<void**>(&slot.paths_data)))) {
         return Fail("Ray tracing: no D3D12 constant buffers");
@@ -3252,6 +3255,7 @@ class RtScene12 {
         CopyToReadback(list, resource.name, resource.member->Get(), resource.state, readbacks.get(), resource.offset, resource.bytes);
       }
     }
+    AddChunk(&chunks, recording::CHUNK_FIELD, KEPT_EYES, std::as_bytes(std::span(&kept_eyes_, 1)));  // as the next: an older recording has none
     // What SHaRC's voxels hold, and the camera of its last update (not among RecordedFields: older recordings stay playable).
     if (sharc_buffers_[0] && sharc_camera_) {
       const recording::SharcContent content = SharcContentOf(sharc_fill_);
@@ -3473,6 +3477,10 @@ class RtScene12 {
     if (const auto content = fields.find(std::string(recording::SHARC_CONTENT)); content != fields.end() && content->second.size() == sizeof(recording::SharcContent)) {
       std::memcpy(&sharc_recorded_->emplace(), content->second.data(), sizeof(recording::SharcContent));
     }
+    kept_eyes_ = {};
+    if (const auto eyes = fields.find(KEPT_EYES); eyes != fields.end() && eyes->second.size() == sizeof(kept_eyes_)) {
+      std::memcpy(&kept_eyes_, eyes->second.data(), sizeof(kept_eyes_));
+    }
     sharc_camera_ = CameraOf(previous_view_projection_.data());
     if (const auto camera = fields.find(SHARC_CAMERA); camera != fields.end() && camera->second.size() == sizeof(std::array<float, 3>)) {
       std::memcpy(&sharc_camera_.emplace(), camera->second.data(), sizeof(std::array<float, 3>));
@@ -3521,10 +3529,12 @@ class RtScene12 {
     for (size_t signal = 0; signal < recorded_nrd_.size(); ++signal) {
       recorded_nrd_[signal].reset();
       const auto found = fields.find(std::format("nrd{}", signal));
-      if (found == fields.end() || found->second.size() != sizeof(RecordedNrd::size) + sizeof(Nrd12::Kept)) continue;
+      // (A recording before the eye ends before Kept's last member.)
+      constexpr size_t OLDER_BYTES = sizeof(RecordedNrd::size) + offsetof(Nrd12::Kept, last_eye);
+      if (found == fields.end() || (found->second.size() != sizeof(RecordedNrd::size) + sizeof(Nrd12::Kept) && found->second.size() != OLDER_BYTES)) continue;
       RecordedNrd& nrd = recorded_nrd_[signal].emplace();
       std::memcpy(nrd.size.data(), found->second.data(), sizeof(nrd.size));
-      std::memcpy(&nrd.kept, found->second.data() + sizeof(nrd.size), sizeof(nrd.kept));
+      std::memcpy(&nrd.kept, found->second.data() + sizeof(nrd.size), found->second.size() - sizeof(nrd.size));
       for (auto texture = resources.find(std::format("nrd{}_0", signal)); texture != resources.end();
            texture = resources.find(std::format("nrd{}_{}", signal, nrd.history.size()))) {
         nrd.history.emplace_back(texture->second.begin(), texture->second.end());
@@ -4284,6 +4294,9 @@ class RtScene12 {
     }
     PlayStamp("state loaded");
     playback_.last_frame = std::get<0>(requests.back());
+    std::vector<uint8_t> recorded_sun;  // a lifted play's (LiftRequestInput): the last one, for the requests recorded without it
+    std::array<wchar_t, 32> lift_step = {};
+    GetEnvironmentVariableW(L"RENODX_TW_PLAY_EYE_STEP", lift_step.data(), static_cast<DWORD>(lift_step.size()));
     // Each request's inputs staged once in video memory (an upload's copy there), copied on the GPU into the shared textures
     // before it: a played frame holds the helper's work and a copy (the inputs' uploads took ~200 ms a request at 4K, the
     // GPU idle: Nsight's frames were long and its trace's events ran out).
@@ -4306,12 +4319,28 @@ class RtScene12 {
       PlaybackRequest& request = playback_.requests[index];
       request = {.path = path, .header = file.header};
       std::vector<StageJob> input_jobs;
-      input_jobs.reserve(file.resources.size());  // a job's bytes may point into its own remapped copy
+      input_jobs.reserve(file.resources.size() + 1);  // a job's bytes may point into its own remapped copy
+      if (GetEnvironmentVariableW(L"RENODX_TW_PLAY_EYE", nullptr, 0) != 0) {
+        const auto sun = std::ranges::find(file.resources, "sun", &PlaybackResource::name);
+        if (sun != file.resources.end() && sun->bytes.size() >= sizeof(recording::TextureHeader) + 32) {
+          recorded_sun.assign(sun->bytes.begin(), sun->bytes.end());
+        }
+        if (!recorded_sun.empty()) {
+          std::memcpy(request.eye.data(), recorded_sun.data() + sizeof(recording::TextureHeader) + 16, 12);  // its texel 1
+          request.eye[0] += static_cast<float>(_wtof(lift_step.data())) * static_cast<float>(file.header.frame - playback_.requests.front().header.frame);
+          request.eye[3] = 1.f;
+          if (sun == file.resources.end() && file.header.request == 1) {
+            input_jobs.push_back({.name = "sun", .target = playback_.textures.at("sun").Get(), .bytes = recorded_sun});
+            LiftRequestInput(request.eye, &input_jobs.back());
+          }
+        }
+      }
       for (const auto& [name, bytes, columns] : file.resources) {
         const auto texture = playback_.textures.find(name);
         if (texture == playback_.textures.end() || list == nullptr) continue;
         StageJob& job = input_jobs.emplace_back(StageJob{.name = name, .target = texture->second.Get(), .bytes = bytes, .columns = columns});
         if (!ScaleRequestInput(&job, report)) return false;
+        LiftRequestInput(request.eye, &job);
       }
       if (!StageAll(input_jobs, report)) return false;
       for (StageJob& job : input_jobs) {
@@ -5936,6 +5965,7 @@ class RtScene12 {
       }
     }
     if (!visibility_) return false;
+    TakeEye(shared, version);
     // The GPU harness's RENODX_TW_TEST_REMOVAL=<n>: main.cpp removed the device before the process's n-th trace
     // (TestRemove, TestRemovalTrace). RENODX_TW_TEST_REMOVAL_LAG_MS=<ms>: that trace held that long here first, a late
     // worker (R-1539's A/A lever).
@@ -6361,6 +6391,7 @@ class RtScene12 {
   // signals the next (also when nothing ran). False: not traced.
   bool Paths(const dlaa_bridge::Shared& shared, uint32_t version, bool reflections) {
     if (!visibility_) return false;
+    TakeEye(shared, version);
     const size_t slot_index = next_slot_;
     Slot& slot = slots_[slot_index];
     next_slot_ = (next_slot_ + 1) % SLOTS;
@@ -6495,7 +6526,8 @@ class RtScene12 {
              ? ((frame >= planted_off_[0] && frame < planted_off_[1]) ? std::array{0u, 0u} : std::array{planted_environment_, 1u})
              : ((version >= ENVIRONMENT_VERSION) ? std::array{shared.rt_environment_size, shared.rt_environment_count} : std::array{0u, 0u}));
     const bool environment_sent = whole_form && environment_size_count[1] != 0 && (requested & dlaa_bridge::RT_REFLECTIONS_OWN) == 0;
-    bool recorded = wanted && traced_ && !Lost()
+    // (Not in a scene built from another eye: this frame's trace was refused.)
+    bool recorded = wanted && traced_ && kept_eyes_.tlas == eye_ && !Lost()
                     && (!uses_paths
                         || (EnsureCache() && EnsureHistory(HISTORY_PATHS, frame)
                             && (!reflections || rr_sole_denoiser || (environment_sent && (requested & dlaa_bridge::RT_PATH_NRD) != 0)
@@ -6664,7 +6696,7 @@ class RtScene12 {
 #endif
       };
       std::array<uint32_t, 20> bounce = {};
-      std::memcpy(bounce.data(), shared.rt_view_projection, sizeof(shared.rt_view_projection));
+      std::memcpy(bounce.data(), EyeRows(shared.rt_view_projection).data(), sizeof(shared.rt_view_projection));
       bounce[16] = shared.rt_bounce_width;
       bounce[17] = shared.rt_bounce_height;
       bounce[18] = std::max(shared.rt_bounce_scale, 1u);
@@ -6796,6 +6828,7 @@ class RtScene12 {
             for (auto& barrier : to_trace) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
             list->ResourceBarrier(static_cast<UINT>(to_trace.size()), to_trace.data());
             trace_positions_slice_ = NO_SLICE;
+            kept_eyes_.ambient = kept_eyes_.slices[copied_slice_];
 #if defined(RENODX_RTXDI_DI)
             // H4 (d_s8h_1207 2.2): the DI request's last positions are gone (its passes would read this frame's): no DI
             // request for this frame runs (in Attila the reflections come after the light draws).
@@ -6823,6 +6856,7 @@ class RtScene12 {
             for (auto& barrier : to_copy) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
             list->ResourceBarrier(static_cast<UINT>(to_copy.size()), to_copy.data());
             copied_frame_ = frame;
+            kept_eyes_.slices[copied_slice_] = eye_;
           }
           std::copy_n(current_view_projection_.begin(), 16, previous_view_projection_.begin());
           std::copy_n(shared.rt_view_projection, 16, current_view_projection_.begin());
@@ -6862,6 +6896,7 @@ class RtScene12 {
             list->CopyTextureRegion(&previous, 0, 0, 0, &water, &region);
             for (auto& barrier : to_previous_copy) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
             list->ResourceBarrier(static_cast<UINT>(to_previous_copy.size()), to_previous_copy.data());
+            kept_eyes_.slices[previous_positions_slice_] = kept_eyes_.water;
           }
           std::array<D3D12_RESOURCE_BARRIER, 2> to_water_copy = {
               Transition(water_positions_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COPY_DEST),
@@ -6873,6 +6908,7 @@ class RtScene12 {
           for (auto& barrier : to_water_copy) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
           list->ResourceBarrier(static_cast<UINT>(to_water_copy.size()), to_water_copy.data());
           water_frame_ = frame;
+          kept_eyes_.water = eye_;
         }
         auto to_previous = Transition(kept_positions_.Get(), D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         to_previous.Transition.Subresource = previous_positions_slice_;
@@ -7159,7 +7195,7 @@ class RtScene12 {
         const bool torches = light_count != 0;
 #endif
         if (torches) {
-          CopyLights(shared, version, light_count, slot.light_data);
+          CopyLights(shared, version, light_count, eye_, slot.light_data);
           // With the frame's light map from its trace (b4's light_previous: the PT bridge's RAB_TranslateLightIndex reads
           // it in this request); without one this frame every light is new (no valid mapping).
           // src: spec:rtxdi@fdbd9b3:Samples/FullSample/Source/RenderPasses/LightingPasses/LightingPasses.cpp:298 one
@@ -7193,11 +7229,13 @@ class RtScene12 {
         // paths' beyond a jitter, which adds a multiple of the w row to the x and y rows (what is left over a row's length:
         // radians turned, metres moved; the w row has none).
         const bool ratio_follows = ratio_written && version >= 31 && (requested & dlaa_bridge::RT_PATH_RATIO_FOLLOW) != 0 && [&] {
-          const float* w_row = shared.rt_view_projection + 12;
+          const std::array<float, 16> rows_now = EyeRows(shared.rt_view_projection);
+          const std::array<float, 16> rows_before = EyeRows(previous_view_projection_);
+          const float* w_row = rows_now.data() + 12;
           const float w_length = (w_row[0] * w_row[0]) + (w_row[1] * w_row[1]) + (w_row[2] * w_row[2]);
           for (const size_t row : {size_t{0}, size_t{1}, size_t{3}}) {
-            const float* now = shared.rt_view_projection + (row * 4);
-            const float* before = previous_view_projection_.data() + (row * 4);
+            const float* now = rows_now.data() + (row * 4);
+            const float* before = rows_before.data() + (row * 4);
             std::array<float, 4> change = {now[0] - before[0], now[1] - before[1], now[2] - before[2], now[3] - before[3]};
             const float jitter = (row != 3 && w_length > 0.f) ? ((change[0] * w_row[0]) + (change[1] * w_row[1]) + (change[2] * w_row[2])) / w_length : 0.f;
             for (size_t index = 0; index < change.size(); ++index) change[index] -= jitter * w_row[index];
@@ -7385,9 +7423,10 @@ class RtScene12 {
                                                                                                                              : dlaa_bridge::RT_SHARC_SCENE_SCALE),
                                             1.f, 100.f),
         };
-        std::copy_n(shared.rt_view_projection, 16, constants.view_projection.begin());
-        std::copy_n(previous_view_projection_.begin(), 16, constants.previous_view_projection.begin());
-        const std::array<float, 3> camera = CameraOf(shared.rt_view_projection).value_or(std::array<float, 3>{});
+        SetEye(shared, previous_view_projection_, &constants);
+        constants.history_step = EyeStep(kept_eyes_.slices[previous_positions_slice_]);
+        // SHaRC's, from the map's origin: the eye itself where it was sent.
+        const std::array<float, 3> camera = (eye_[3] != 0.f) ? std::array{eye_[0], eye_[1], eye_[2]} : CameraOf(shared.rt_view_projection).value_or(std::array<float, 3>{});
         constants.sharc_last_camera = sharc_camera_.value_or(camera);
         // The voxels are read at the size the paths filled them with.
         if (sharc_fill_.scene_scale > 0.f && (reflections || sharc_frame_ == frame)) {
@@ -8927,7 +8966,7 @@ class RtScene12 {
 #if defined(NRD_INPUT_HASH)
         CopyNrdInput(list, (reflections ? "reflect" : "bounce"), nrd_signal->hashed_input, nrd_width, nrd_height, frame);
 #endif
-        nrd_light_ran = nrd_signal->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, DrawnJitterOf(shared), frame, restart,
+        nrd_light_ran = nrd_signal->denoiser->Run(list, static_cast<UINT>(slot_index), EyeRows(shared.rt_view_projection), eye_, DrawnJitterOf(shared), frame, restart,
                                                   nrd_width, nrd_height, &reblur, nrd_motion);
         if (grid_motion) {
           const auto read = Transition(nrd_motion, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
@@ -8953,7 +8992,7 @@ class RtScene12 {
         nrd::ReblurSettings reblur =
             NrdOcclusionSettings(nrd_occlusion->denoiser->Fps(nrd_clock_), nrd_occlusion->denoiser->FramesSinceReset(frame, restart), units_per_metre, false);
         reblur.hitDistanceParameters = {.A = reflection_range, .B = 0.f, .C = 1.f};
-        const bool ran = nrd_occlusion->denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, DrawnJitterOf(shared), frame, restart,
+        const bool ran = nrd_occlusion->denoiser->Run(list, static_cast<UINT>(slot_index), EyeRows(shared.rt_view_projection), eye_, DrawnJitterOf(shared), frame, restart,
                                                       nrd_width, nrd_height, &reblur, nrd_motion);
         if (ran) {
           nrd_occlusion->denoiser->Finish(list, nrd::ResourceType::OUT_SPEC_HITDIST, nullptr, POSITIONS_VIEW, specular_.Get(), DXGI_FORMAT_R16_FLOAT);
@@ -9213,6 +9252,7 @@ class RtScene12 {
       }
       if (decided.copy_positions) {
         ambient_frame_ = decided.frame;
+        kept_eyes_.ambient = eye_;
       }
       LARGE_INTEGER submit_end;
       QueryPerformanceCounter(&submit_end);
@@ -9854,17 +9894,68 @@ class RtScene12 {
     // NEE-AT's firefly filter (rt_camera.hlsli; rt_neeat_host.hpp NeeatFrame): 0 = no filter, until its passes are wired.
     float neeat_firefly_threshold = 0.f;
     float neeat_firefly_training = 0.f;
-#if defined(RENODX_PATH_PROBE)
+    uint32_t free_60 = 0;
     uint32_t probe_mode = 0;  // RENODX_TW_PATH_PROBE: ProbeTexel's kind | rays a texel << 8 | furnace albedo << 16
-#endif
+    std::array<uint32_t, 2> free_62 = {};
+    // SetEye's (rt_camera.hlsli eye).
+    std::array<float, 4> eye = {};
+    std::array<float, 4> history_step = {};
+    std::array<float, 4> trace_step = {};
+    std::array<float, 4> jitter = {};
+    std::array<float, 4> last_jitter = {};
+    std::array<float, 4> jitter_words = {};
   };
-  static_assert(offsetof(PathConstants, sharc_frames) == 184 && offsetof(PathConstants, sharc_last_camera) == 212 && sizeof(PathConstants) <= 256);
-  static_assert(offsetof(PathConstants, neeat_firefly_threshold) == 232 && offsetof(PathConstants, neeat_firefly_training) == 236);
+  static_assert(offsetof(PathConstants, sharc_frames) == 184 && offsetof(PathConstants, sharc_last_camera) == 212
+                && offsetof(PathConstants, neeat_firefly_threshold) == 232 && offsetof(PathConstants, neeat_firefly_training) == 236
+                && offsetof(PathConstants, probe_mode) == 244 && offsetof(PathConstants, eye) == 256 && sizeof(PathConstants) == 352);
+  static constexpr uint64_t PATHS_BYTES = 512;  // its room: a constant buffer's 256-byte multiple
   // What a reference's frozen constants keep of them (their hash is in its key): no reference pass reads the numbers after it.
   static constexpr size_t REFERENCE_PATH_BYTES = offsetof(PathConstants, sharc_frames);
-#if defined(RENODX_PATH_PROBE)
-  static_assert(offsetof(PathConstants, probe_mode) == 240);
-#endif
+
+  // This request's eye and jitter, before anything reads them; a frame's first request turns the jitters (one kept from an
+  // older frame than the last is none: this frame's).
+  void TakeEye(const dlaa_bridge::Shared& shared, uint32_t version) {
+    const bool sent = version >= 43 && shared.rt_eye[3] != 0.f;
+    eye_ = {};
+    if (sent) std::ranges::copy(shared.rt_eye, eye_.begin());
+    const auto width = static_cast<float>(shared.rt_width);
+    const auto height = static_cast<float>(shared.rt_height);
+    const std::array<float, 2> drawn = DrawnJitterOf(shared);
+    FrameJitter jitter = FrameJitterOf(shared.rt_view_projection,
+                                       (sent ? std::to_array(shared.rt_jitter) : std::array<float, 4>{drawn[0] * width, drawn[1] * height}), width, height);
+    if (!sent) jitter.words = {};  // no projection reads it then: as before
+    if (kept_eyes_.jitter_frame != shared.rt_frame) {
+      kept_eyes_.last_jitter = (kept_eyes_.jitter_frame != UINT32_MAX && kept_eyes_.jitter_frame + 1 == shared.rt_frame) ? kept_eyes_.jitter : jitter;
+      kept_eyes_.jitter_frame = shared.rt_frame;
+    }
+    kept_eyes_.jitter = jitter;
+  }
+  // A camera's rows as sent, for places from this frame's eye (rounded once); as they are without one.
+  std::array<float, 16> EyeRows(std::span<const float, 16> sent) const {
+    std::array<float, 16> rows;
+    std::ranges::copy(sent, rows.begin());
+    if (eye_[3] != 0.f) {
+      std::ranges::transform(frame_history::RowsFromEye(rows, std::span(eye_).first<3>()), rows.begin(),
+                             [](double element) { return static_cast<float>(element); });
+    }
+    return rows;
+  }
+  // From places kept from `writer`'s eye to this frame's (rt_camera.hlsli MovedPlace); w 0: both are from the map's origin.
+  std::array<float, 4> EyeStep(const std::array<float, 4>& writer) const {
+    if (writer[3] == 0.f && eye_[3] == 0.f) return {};
+    std::array<float, 4> step = {0.f, 0.f, 0.f, 1.f};
+    for (size_t axis = 0; axis < 3; ++axis) step[axis] = static_cast<float>(double{writer[axis]} - double{eye_[axis]});
+    return step;
+  }
+  // The cameras and the eye of a request's b3: `previous` as sent.
+  void SetEye(const dlaa_bridge::Shared& shared, const std::array<float, 16>& previous, PathConstants* constants) const {
+    constants->view_projection = EyeRows(shared.rt_view_projection);
+    constants->previous_view_projection = EyeRows(previous);
+    constants->eye = eye_;
+    constants->jitter = kept_eyes_.jitter.whole;
+    constants->last_jitter = kept_eyes_.last_jitter.whole;
+    constants->jitter_words = {kept_eyes_.jitter.words[0], kept_eyes_.jitter.words[1], kept_eyes_.last_jitter.words[0], kept_eyes_.last_jitter.words[1]};
+  }
   // Where the camera of a view-projection's rows 0, 1 and 3 is (their x, y and w are 0 there); none: a singular matrix. In
   // double: SHaRC takes a camera over a millimetre from the last one as moved [NV: SHARC include\SharcCommon.h:949-950].
   static std::optional<std::array<float, 3>> CameraOf(const float* view_projection) {
@@ -10097,10 +10188,14 @@ class RtScene12 {
     const uint32_t more = index - dlaa_bridge::RT_MAX_LIGHTS;
     return colour ? shared.rt_light_colours_more[more] : shared.rt_lights_more[more];
   }
-  // b4's positions, count, colours and falloffs (an addon before v32 sends none: every light smooth).
-  static void CopyLights(const dlaa_bridge::Shared& shared, uint32_t version, uint32_t count, uint8_t* data) {
+  // b4's positions (sent from the map's origin: from `eye`), count, colours and falloffs (an addon before v32 sends none: every
+  // light smooth).
+  static void CopyLights(const dlaa_bridge::Shared& shared, uint32_t version, uint32_t count, const std::array<float, 4>& eye, uint8_t* data) {
     for (uint32_t light = 0; light < count; ++light) {
-      std::memcpy(data + (light * 16), SharedLight(shared, light, false), 16);
+      std::array<float, 4> place;
+      std::copy_n(SharedLight(shared, light, false), 4, place.begin());
+      for (size_t axis = 0; eye[3] != 0.f && axis < 3; ++axis) place[axis] = static_cast<float>(double{place[axis]} - double{eye[axis]});
+      std::memcpy(data + (light * 16), place.data(), sizeof(place));
       std::memcpy(data + LIGHT_COLOURS_OFFSET + (light * 16), SharedLight(shared, light, true), 16);
       data[LIGHT_KINDS_OFFSET + light] = (version >= 32 ? shared.rt_light_kinds[light] : dlaa_bridge::RT_LIGHT_SMOOTH);
     }
@@ -10289,7 +10384,7 @@ class RtScene12 {
              + (at(0, 2) * ((at(1, 0) * at(2, 1)) - (at(1, 1) * at(2, 0))));
     };
     const double whole = determinant(3);
-    if (std::abs(whole) > 1e-12) {
+    if (eye_[3] == 0.f && std::abs(whole) > 1e-12) {  // with an eye the camera is at 0
       parameters.commonParams.centerX = static_cast<float>(determinant(0) / whole);
       parameters.commonParams.centerY = static_cast<float>(determinant(1) / whole);
       parameters.commonParams.centerZ = static_cast<float>(determinant(2) / whole);
@@ -10388,20 +10483,21 @@ class RtScene12 {
       if (listed_frame_ == UINT32_MAX || listed_frame_ + 1 != frame) listed_places_.clear();
       std::vector<LightPlace> places(count);
       if (count != 0) {
+        // Kept from this frame's eye, as CopyLights' (rt_di_surface.hlsli DiLightOf moves the last trace's half); matched as sent.
+        const auto keep = [&](uint32_t light, dlaa_bridge::RtLight torch) {
+          places[light] = {.place = {torch.place[0], torch.place[1], torch.place[2]}, .reach = torch.reach};
+          for (size_t axis = 0; eye_[3] != 0.f && axis < 3; ++axis) torch.place[axis] = static_cast<float>(double{torch.place[axis]} - double{eye_[axis]});
+          std::memcpy(slot->listed_data + (light * sizeof(torch)), &torch, sizeof(torch));
+        };
         if (sent.empty()) {
           for (uint32_t light = 0; light < count; ++light) {
             const float* place = SharedLight(shared, light, false);
             const float* colour = SharedLight(shared, light, true);
-            const dlaa_bridge::RtLight torch = {.place = {place[0], place[1], place[2]}, .reach = place[3], .colour = {colour[0], colour[1], colour[2]},
-                                                .kind = (version >= 32 ? shared.rt_light_kinds[light] : dlaa_bridge::RT_LIGHT_SMOOTH)};
-            std::memcpy(slot->listed_data + (light * sizeof(torch)), &torch, sizeof(torch));
-            places[light] = {.place = {place[0], place[1], place[2]}, .reach = place[3]};
+            keep(light, {.place = {place[0], place[1], place[2]}, .reach = place[3], .colour = {colour[0], colour[1], colour[2]},
+                         .kind = (version >= 32 ? shared.rt_light_kinds[light] : dlaa_bridge::RT_LIGHT_SMOOTH)});
           }
         } else {
-          std::memcpy(slot->listed_data, sent.data(), sent.size_bytes());
-          std::ranges::transform(sent, places.begin(), [](const dlaa_bridge::RtLight& torch) {
-            return LightPlace{.place = {torch.place[0], torch.place[1], torch.place[2]}, .reach = torch.reach};
-          });
+          for (uint32_t light = 0; light < count; ++light) keep(light, sent[light]);
         }
         LightMaps maps;
         MatchLights(places, listed_places_, &maps);
@@ -12168,7 +12264,7 @@ class RtScene12 {
       // b0 (the last trace's: its flags, the sun's cone), b3 and b4 as the request had them.
       run.frozen_settings = run.trace_settings;
       run.frozen_mesh_hash = run.mesh_hash;
-      run.constants = Buffer(256 + LIGHT_CONSTANT_BYTES, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
+      run.constants = Buffer(PATHS_BYTES + LIGHT_CONSTANT_BYTES, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ);
       uint8_t* constants = nullptr;
       if (!run.constants || FAILED(run.constants->Map(0, nullptr, reinterpret_cast<void**>(&constants)))) {
         run.phase = ReferencePhase::OFF;
@@ -12182,7 +12278,7 @@ class RtScene12 {
       frozen_paths.sharc_scene_scale = 0.f;
       run.frozen_sharc_scene_scale = 35.f;
       std::memcpy(constants, &frozen_paths, sizeof(frozen_paths));
-      std::memcpy(constants + 256, call.light_data, LIGHT_CONSTANT_BYTES);
+      std::memcpy(constants + PATHS_BYTES, call.light_data, LIGHT_CONSTANT_BYTES);
       run.constants->Unmap(0, nullptr);
       std::array<uint32_t, 12> hashed_settings = run.frozen_settings;
       hashed_settings[0] = 0;
@@ -12190,6 +12286,9 @@ class RtScene12 {
       run.frozen_constants.insert(run.frozen_constants.end(), reinterpret_cast<const uint8_t*>(&frozen_paths),
                                   reinterpret_cast<const uint8_t*>(&frozen_paths) + REFERENCE_PATH_BYTES);
       run.frozen_constants.insert(run.frozen_constants.end(), call.light_data, call.light_data + LIGHT_CONSTANT_BYTES);
+      if (eye_[3] != 0.f) {
+        run.frozen_constants.insert(run.frozen_constants.end(), reinterpret_cast<const uint8_t*>(eye_.data()), reinterpret_cast<const uint8_t*>(eye_.data() + 4));
+      }
       state_op(REF_OP_DIGEST_FREEZE, 0, 0);
       run.phase = ReferencePhase::SLICES;
       return;
@@ -12204,7 +12303,7 @@ class RtScene12 {
     list->SetComputeRootDescriptorTable(ROOT_TABLE, frozen_table);
     list->SetComputeRoot32BitConstants(ROOT_SETTINGS, static_cast<UINT>(run.frozen_settings.size()), run.frozen_settings.data(), 0);
     list->SetComputeRootConstantBufferView(ROOT_PATHS, run.constants->GetGPUVirtualAddress());
-    list->SetComputeRootConstantBufferView(ROOT_LIGHTS, run.constants->GetGPUVirtualAddress() + 256);
+    list->SetComputeRootConstantBufferView(ROOT_LIGHTS, run.constants->GetGPUVirtualAddress() + PATHS_BYTES);
     const std::array<float, 20> parameters = {run.furnace[0], run.furnace[1], 0.f, 0.f, run.scale};
     list->SetComputeRoot32BitConstants(ROOT_BOUNCE, static_cast<UINT>(parameters.size()), parameters.data(), 0);
     grid_pass(((run.effect == ReferenceEffect::PATHS) ? run.paths : run.reflect).Get(),
@@ -13084,6 +13183,7 @@ class RtScene12 {
       status_ = std::move(why);
       return false;
     };
+    if (eye_[3] != 0.f && ptlas_ != nullptr) return skip("Ray tracing: the partitioned TLAS (RENODX_TW_PTLAS) takes no places from the eye");
     StampSlot(list, slot_index);
 #if defined(RENODX_RECORDER)
     ServeStamp(list, SERVE_START);
@@ -15229,6 +15329,8 @@ class RtScene12 {
       UINT smoke_desc = MAX_INSTANCES - 1;
       AddInstance(slot, &smoke_desc, (smoke_clustered ? cluster_blases_[3] : smoke_blas_)->GetGPUVirtualAddress(), smoke_record, true, nullptr,
                   SMOKE_PLACE, SMOKE_INSTANCE);
+      // Its triangles are at their places in the world: from the eye by its rows.
+      for (size_t axis = 0; eye_[3] != 0.f && axis < 3; ++axis) slot->instance_data[MAX_INSTANCES - 1].Transform[axis][3] = -eye_[axis];
     }
     // Placed meshes (v14; not with the partitioned TLAS): rt_place writes their descs after the CPU's instances, this
     // request's draws' (the new captures', then the placements') and those kept from the last dispatch; the TLAS takes
@@ -15503,6 +15605,27 @@ class RtScene12 {
                        .placed = instance_descs != slot->instances->GetGPUVirtualAddress(), .smoke = smoke_scene, .slot = slot_index};
 #endif
     if (ptlas_ == nullptr) {
+      // The TLAS from this frame's eye: a copy of the descs, their translations less it (rt_tlas_instances.hlsl). The placed
+      // descs, their keys and the kept ones stay at their places in the world.
+      if (eye_[3] != 0.f && tlas_instances != 0) {
+        if (!GrowBuffer(std::addressof(eye_instances_), uint64_t{placed_capacity_} * sizeof(D3D12_RAYTRACING_INSTANCE_DESC))) {
+          return skip("Ray tracing: no memory for the scene's instances");
+        }
+        Mark(list, L"TLAS instances");
+        list->SetPipelineState(tlas_instances_pipeline_.Get());
+        list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, instance_descs);
+        list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, eye_instances_->GetGPUVirtualAddress());
+        const std::array<uint32_t, 4> from_eye = {std::bit_cast<uint32_t>(eye_[0]), std::bit_cast<uint32_t>(eye_[1]), std::bit_cast<uint32_t>(eye_[2]),
+                                                  tlas_instances};
+        list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(from_eye.size()), from_eye.data(), 0);
+        const uint32_t groups = (tlas_instances + 63) / 64;
+        list->Dispatch(std::min(groups, 65535u), (groups + 65534) / 65535, 1);  // in rows, as rt_place's
+        const auto to_build = Transition(eye_instances_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        list->ResourceBarrier(1, &to_build);
+        list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, slot->table->GetGPUVirtualAddress());
+        list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, tlas_scratch_->GetGPUVirtualAddress());
+        instance_descs = eye_instances_->GetGPUVirtualAddress();
+      }
       // The TLAS built PREFER_FAST_TRACE, PREFER_FAST_BUILD under TLAS Build: Fast Build (RT_SCENE_TLAS_FAST_BUILD).
       // NVIDIA: "For TLAS, consider the PREFER_FAST_TRACE flag and perform only rebuilds" [NV: BP22,
       // su0d_\dl\bp_updated\text.txt:30, :85]. U12c (4K, 6 views): mixed, 3 views faster and 3 slower, within +-0.12 ms;
@@ -15534,6 +15657,7 @@ class RtScene12 {
       Mark(list, L"smoke TLAS");
       list->BuildRaytracingAccelerationStructure(&smoke_build, 0, nullptr);
     }
+    kept_eyes_.tlas = eye_;
     Stamp(list, slot_index * STAMPS + 2);
     // The shared textures: COMMON between the APIs, read or written here.
     std::vector<std::pair<ID3D12Resource*, D3D12_RESOURCE_STATES>> textures = {
@@ -15646,7 +15770,7 @@ class RtScene12 {
     if (local_lights) {
       textures.emplace_back(light_mask_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
       // With their colours for the fog's torch and fire light (rt_fog; the paths' requests copy them too).
-      CopyLights(shared, version, light_count, slot->light_data);
+      CopyLights(shared, version, light_count, eye_, slot->light_data);
       light_previous_ = {};
       for (uint32_t light = 0; light < light_count; ++light) {
         const float* position = SharedLight(shared, light, false);
@@ -16196,8 +16320,8 @@ class RtScene12 {
         constants.bounce_height = ratio_size_[1];
         constants.bounce_scale = ratio_size_[2];
       }
-      std::copy_n(shared.rt_view_projection, 16, constants.view_projection.begin());
-      constants.previous_view_projection = ambient_view_projection_;
+      SetEye(shared, ambient_view_projection_, &constants);
+      constants.trace_step = EyeStep(history_kept ? kept_eyes_.slices[trace_positions_slice_] : kept_eyes_.ambient);
       std::memcpy(slot->paths_data, &constants, sizeof(constants));
       list->SetComputeRootConstantBufferView(ROOT_PATHS, slot->paths->GetGPUVirtualAddress());
       // The DI passes' history: the last trace ran them with these lights' kept bits (their mode and places), at this
@@ -16352,7 +16476,7 @@ class RtScene12 {
           const uint32_t half_width = (shared.rt_width + 1) / 2;
           const uint32_t half_height = (shared.rt_height + 1) / 2;
           std::array<uint32_t, 20> ao_constants = {};
-          std::memcpy(ao_constants.data(), ao_half_view_projection_.data(), sizeof(ao_half_view_projection_));
+          std::memcpy(ao_constants.data(), EyeRows(ao_half_view_projection_).data(), sizeof(ao_half_view_projection_));
           ao_constants[16] = half_width;
           ao_constants[17] = half_height;
           ao_constants[18] = ((continued && cameras_rigid) ? AO_FORM_HISTORY : 0u) | ((ao_half_parity_ != 0) ? AO_FORM_PARITY : 0u)
@@ -16455,6 +16579,7 @@ class RtScene12 {
       if (!positions_to_di) {
         CopyPositions(list, kept, kept_subresource, {shared.rt_width, shared.rt_height});
         ambient_frame_ = frame;
+        (copy_kept ? kept_eyes_.slices[copied_slice_] : kept_eyes_.ambient) = eye_;
       }
       trace_positions_slice_ = copy_kept ? copied_slice_ : NO_SLICE;
       std::copy_n(shared.rt_view_projection, 16, ambient_view_projection_.begin());
@@ -16522,7 +16647,7 @@ class RtScene12 {
 #if defined(NRD_INPUT_HASH)
       CopyNrdInput(list, "sun", sun_rays_.Get(), shared.rt_width, shared.rt_height, frame);
 #endif
-      nrd_denoised = nrd_sun_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, DrawnJitterOf(shared), frame, frame == denoisers_reset_frame_,
+      nrd_denoised = nrd_sun_.denoiser->Run(list, static_cast<UINT>(slot_index), EyeRows(shared.rt_view_projection), eye_, DrawnJitterOf(shared), frame, frame == denoisers_reset_frame_,
                                             shared.rt_width, shared.rt_height, &sigma, nrd_motion);
       if (nrd_denoised) {
         nrd_sun_.denoiser->Finish(list, nrd::ResourceType::OUT_SHADOW_TRANSLUCENCY, (nrd_finish_view_z ? nullptr : positions_.Get()), POSITIONS_VIEW, visibility_.Get(), DXGI_FORMAT_R8_UNORM);
@@ -16570,7 +16695,7 @@ class RtScene12 {
 #if defined(NRD_INPUT_HASH)
       CopyNrdInput(list, "ao", nrd_ambient_.hashed_input, shared.rt_width, shared.rt_height, frame);
 #endif
-      nrd_ambient_ran = nrd_ambient_.denoiser->Run(list, static_cast<UINT>(slot_index), shared.rt_view_projection, DrawnJitterOf(shared), frame, frame == denoisers_reset_frame_,
+      nrd_ambient_ran = nrd_ambient_.denoiser->Run(list, static_cast<UINT>(slot_index), EyeRows(shared.rt_view_projection), eye_, DrawnJitterOf(shared), frame, frame == denoisers_reset_frame_,
                                                    shared.rt_width, shared.rt_height, &reblur, nrd_motion);
       if (nrd_ambient_ran) {
         nrd_ambient_.denoiser->Finish(list, nrd::ResourceType::OUT_DIFF_HITDIST, (nrd_finish_view_z ? nullptr : positions_.Get()), POSITIONS_VIEW, ambient_.Get(), DXGI_FORMAT_R8_UNORM);
@@ -16636,7 +16761,8 @@ class RtScene12 {
       list->SetComputeRootShaderResourceView(ROOT_SCENE, traced_scene->GetGPUVirtualAddress());
       list->SetComputeRootShaderResourceView(ROOT_CAPTURE_TABLE, probe_rays_->GetGPUVirtualAddress());
       list->SetComputeRootUnorderedAccessView(ROOT_SCRATCH, probe_hits_->GetGPUVirtualAddress());
-      list->SetComputeRoot32BitConstants(ROOT_DISPATCH, 1, &probe_count, 0);
+      const std::array<uint32_t, 4> probe_dispatch = {probe_count, std::bit_cast<uint32_t>(eye_[0]), std::bit_cast<uint32_t>(eye_[1]), std::bit_cast<uint32_t>(eye_[2])};
+      list->SetComputeRoot32BitConstants(ROOT_DISPATCH, static_cast<UINT>(probe_dispatch.size()), probe_dispatch.data(), 0);
       list->Dispatch((probe_count + 63) / 64, 1, 1);
       const auto to_copy = Transition(probe_hits_.Get(), D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
       list->ResourceBarrier(1, &to_copy);
@@ -18639,6 +18765,7 @@ class RtScene12 {
     std::vector<uint8_t> data;
     size_t block_bytes = 0;
     std::vector<std::pair<ID3D12Resource*, Staged>> inputs;
+    std::array<float, 4> eye = {};  // LiftRequestInput's (w 0: played as recorded)
   };
   // The block's handles by the shared textures' names (the recorded inputs' and outputs'; the light surface: format 2).
   static constexpr std::array<std::pair<const char*, uint64_t dlaa_bridge::Shared::*>, 23> PLAYER_HANDLES = {{
@@ -18708,6 +18835,11 @@ class RtScene12 {
       block->rt_di_light[index] = playback_.di_light_handles[index];
     }
     block->rt_frame += frame_offset;
+    if (request.eye[3] != 0.f) {
+      block->version = std::max(block->version, 43u);
+      for (size_t axis = 0; axis < 3; ++axis) block->rt_eye[axis] += request.eye[axis];  // on from a take's own eye (its camera is at 0)
+      block->rt_eye[3] = 1.f;
+    }
     // At a render scale (PlayAtScale) the sizes the addon publishes there: every kind's active size, the Light Bounce's at
     // scale 1 (light_bounce.hpp: PowerOfTwo(resolution - EffectSteps(), 3), clamped at 2^0), and the trace's
     // RT_AMBIENT_QUARTER off from one effect step down (rt_scene.hpp's ambient_quarter); the jitter's words the same share of
@@ -18969,6 +19101,24 @@ class RtScene12 {
     std::vector<uint8_t> remapped;
     Staged staged;
   };
+  // RENODX_TW_PLAY_EYE=1 (tests): a take recorded with places from the map's origin played as a bridge v43 add-on sends them: the
+  // positions and the camera (the sun texture's texel 1) less the request's `eye` (PlaybackBlock's rt_eye): that camera as recorded,
+  // with RENODX_TW_PLAY_EYE_STEP=<metres> that much further along x every frame (no recorded take's camera moves).
+  static void LiftRequestInput(const std::array<float, 4>& eye, StageJob* job) {
+    if (eye[3] == 0.f || (job->name != "positions" && job->name != "sun")) return;
+    if (job->remapped.empty()) job->remapped.assign(job->bytes.begin(), job->bytes.end());
+    job->bytes = job->remapped;
+    const std::span<float> values(reinterpret_cast<float*>(job->remapped.data() + sizeof(recording::TextureHeader)),
+                                  (job->remapped.size() - sizeof(recording::TextureHeader)) / sizeof(float));
+    if (job->name == "sun") {
+      for (size_t axis = 0; axis < 3; ++axis) values[4 + axis] -= eye[axis];
+      return;
+    }
+    for (size_t texel = 0; texel + 3 < values.size(); texel += 4) {
+      if (values[texel + 3] <= 0.f) continue;
+      for (size_t axis = 0; axis < 3; ++axis) values[texel + axis] -= eye[axis];
+    }
+  }
   // A request's recorded input (LoadPlayback, before StageAll stages the request's) at the playback's render
   // scale (PlayAtScale): a per-pixel input at the shared positions' size point-sampled into the top-left render size, zero
   // past it (positions.w 0: the sky, no ray). One map for all of them, so a render pixel's position, normal, albedo,
@@ -20011,6 +20161,7 @@ class RtScene12 {
   uint32_t placed_last_ = 0;
   ComPtr<ID3D12Resource> placed_state_;
   ComPtr<ID3D12Resource> placed_scratch_;
+  ComPtr<ID3D12Resource> eye_instances_;  // the TLAS's descs from eye_ (rt_tlas_instances.hlsl; made with the first eye)
   uint32_t placed_capacity_ = MAX_INSTANCES;  // their room now (PlacedRoom)
   uint32_t placed_limit_ = MAX_INSTANCES;     // the most (by the GPU's memory)
   uint32_t placed_written_ = 0;               // the newest finished trace's, fitting or not (rt_place's counter)
@@ -20025,6 +20176,7 @@ class RtScene12 {
   std::string room_note_;  // the status's: a room that found no memory
   ComPtr<ID3D12PipelineState> place_pipeline_;
   ComPtr<ID3D12PipelineState> kept_boxes_pipeline_;
+  ComPtr<ID3D12PipelineState> tlas_instances_pipeline_;
   // A BLAS of the frame's dynamic draws, refitted in place: its buffer, its draws' layout at its last build (each draw's
   // vertices, bit 31: alpha-tested; the drawn grass's with each draw's key after them), refits since, the frame that last
   // built or refitted it.
@@ -20197,6 +20349,19 @@ class RtScene12 {
   // The ambient visibility kept over frames (v11): its two sets, the last trace's positions, camera, frame and set.
   std::array<ComPtr<ID3D12Resource>, 2> ambient_history_;
   ComPtr<ID3D12Resource> ambient_positions_;
+  // The places a request reads are `place - eye_` (TakeEye; bridge v43's rt_eye: xyz, w 1; 0: from the map's origin). Cameras are
+  // kept as sent and moved at their use (EyeRows), kept places hold the eye they were written from.
+  std::array<float, 4> eye_ = {};
+  struct KeptEyes {
+    std::array<std::array<float, 4>, 2> slices = {};  // kept_positions_'
+    std::array<float, 4> ambient = {};                // ambient_positions_'
+    std::array<float, 4> water = {};                  // water_positions_'
+    std::array<float, 4> tlas = {};                   // the scene's, as the last trace built it
+    FrameJitter jitter;
+    FrameJitter last_jitter;
+    uint32_t jitter_frame = UINT32_MAX;
+  };
+  KeptEyes kept_eyes_;
   std::array<float, 16> ambient_view_projection_ = {};
   uint32_t ambient_frame_ = UINT32_MAX;
   uint32_t ambient_parity_ = 0;
@@ -20389,6 +20554,7 @@ class RtScene12 {
   static constexpr UINT SHARC_BUFFERS = 3;
   static constexpr std::array<const char*, SHARC_BUFFERS> SHARC_NAMES = {"sharc_0", "sharc_1", "sharc_2"};  // their recorded rows
   static constexpr const char* SHARC_CAMERA = "sharc_camera";  // sharc_camera_'s recorded field
+  static constexpr const char* KEPT_EYES = "kept_eyes";        // kept_eyes_'
   static constexpr UINT SHARC_CLEAR_VIEWS = DESCRIPTOR_COUNT * TABLES;
   std::array<ComPtr<ID3D12Resource>, SHARC_BUFFERS> sharc_buffers_;
   ComPtr<ID3D12DescriptorHeap> sharc_clear_views_;
@@ -20944,6 +21110,7 @@ class RtScene12 {
     // and the recording's word on its content before the first request.
     SharcFill sharc_fill;
     std::optional<std::array<float, 3>> sharc_camera;
+    KeptEyes kept_eyes;
     uint32_t sharc_uncleared = 0;
     std::optional<std::optional<recording::SharcContent>> sharc_recorded;
     uint32_t unified_primary_frame = UINT32_MAX;
@@ -20975,6 +21142,7 @@ class RtScene12 {
 #endif
     objects.sharc_fill = sharc_fill_;
     objects.sharc_camera = sharc_camera_;
+    objects.kept_eyes = kept_eyes_;
     objects.sharc_uncleared = sharc_uncleared_;
     objects.sharc_recorded = sharc_recorded_;
     objects.unified_primary_frame = unified_primary_frame_;
@@ -21035,6 +21203,8 @@ class RtScene12 {
 #endif
     sharc_fill_ = objects.sharc_fill;
     sharc_camera_ = objects.sharc_camera;
+    kept_eyes_ = objects.kept_eyes;
+    kept_eyes_.jitter_frame = shifted(kept_eyes_.jitter_frame);
     sharc_uncleared_ = objects.sharc_uncleared;
     sharc_recorded_ = objects.sharc_recorded;
     unified_primary_frame_ = shifted(objects.unified_primary_frame);

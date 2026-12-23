@@ -85,6 +85,8 @@ struct TraceRequest {
   std::span<const uint8_t> light_kinds;                  // v32: as `lights`, RT_LIGHT_* (none: smooth)
   std::array<float, 16> view_projection = {};            // v11: the camera's registers (the ambient's history)
   std::array<float, 2> jitter = {};                      // RT_SCENE_JITTER: pixels, x right, y down
+  std::array<float, 4> eye = {};                         // v43: rt_eye
+  std::array<float, 4> drawn_jitter = {};                // v43: rt_jitter
   std::span<const RtPlacement> placements;               // v14: the known placed draws (RT_PLACEMENTS at most)
   // v16: the compact draws and the cluster sets new to the helper, each one's data as `new_set_data` (copied into the
   // second mapping, the offsets packed there; once the helper answered the last request it no longer reads it).
@@ -118,6 +120,8 @@ struct BounceRequest {
   float range = 10.f;
   std::array<float, 16> view_projection = {};
   std::array<float, 2> jitter = {};  // as TraceRequest's
+  std::array<float, 4> eye = {};
+  std::array<float, 4> drawn_jitter = {};
   // v8: path tracing (RT_PATH_TRACING), its surfaces past the first and paths a texel; the guides written this frame.
   uint32_t path_flags = 0;
   uint32_t path_bounces = 2;
@@ -151,6 +155,8 @@ struct ReflectRequest {
   float reflection_range = 10.f;
   std::array<float, 16> view_projection = {};
   std::array<float, 2> jitter = {};  // as TraceRequest's
+  std::array<float, 4> eye = {};
+  std::array<float, 4> drawn_jitter = {};
   bool guides = false;
   // The faces' size in `bridge.rt_environment` and how many times they were written (PrepareOptions::environment; 0: none).
   uint32_t environment_size = 0;
@@ -1872,6 +1878,8 @@ inline bool TraceScene(ID3D11DeviceContext* context, const TraceRequest& request
     std::copy_n(request.view_projection.begin(), 16, shared->rt_view_projection);
     shared->jitter_x = request.jitter[0];
     shared->jitter_y = request.jitter[1];
+    std::ranges::copy(request.eye, shared->rt_eye);
+    std::ranges::copy(request.drawn_jitter, shared->rt_jitter);
     shared->rt_placement_count = static_cast<uint32_t>(std::min<size_t>(request.placements.size(), RT_PLACEMENTS));
     std::copy_n(request.placements.begin(), shared->rt_placement_count, shared->rt_placements);
     shared->rt_compact_count = static_cast<uint32_t>(std::min<size_t>(request.compact.size(), RT_COMPACT_DRAWS));
@@ -2010,6 +2018,8 @@ inline bool TraceBounce(ID3D11DeviceContext* context, const BounceRequest& reque
     std::copy_n(request.view_projection.begin(), 16, shared->rt_view_projection);
     shared->jitter_x = request.jitter[0];
     shared->jitter_y = request.jitter[1];
+    std::ranges::copy(request.eye, shared->rt_eye);
+    std::ranges::copy(request.drawn_jitter, shared->rt_jitter);
     shared->rt_path_flags = request.path_flags | (bridge.color_square_root ? RT_PATH_COLOR_SQUARE_ROOT : 0u);
     shared->rt_path_bounces = request.path_bounces;
     shared->rt_path_samples = request.path_samples;
@@ -2040,6 +2050,8 @@ inline bool TraceReflections(ID3D11DeviceContext* context, const ReflectRequest&
     std::copy_n(request.view_projection.begin(), 16, shared->rt_view_projection);
     shared->jitter_x = request.jitter[0];
     shared->jitter_y = request.jitter[1];
+    std::ranges::copy(request.eye, shared->rt_eye);
+    std::ranges::copy(request.drawn_jitter, shared->rt_jitter);
     shared->rt_guides = (request.guides && bridge.guides) ? 1u : 0u;
   });
   constexpr uint32_t RAW_REFLECTIONS = RT_REFLECTIONS | RT_REFLECTIONS_RAW;

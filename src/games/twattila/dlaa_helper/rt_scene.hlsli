@@ -164,7 +164,7 @@ static const uint LIGHT_LINEAR = 1u;  // dlaa_bridge.h RT_LIGHT_LINEAR
 // This trace's in one half, the last trace's in the other [NV: RTXDI fdbd9b3 FullSample PrepareLightsPass.cpp: one light
 // buffer, the frames take its halves in turns].
 struct ListedLight {
-  float4 place;  // xyz its world position, w its reach
+  float4 place;  // xyz its place, from its own trace's eye as that trace's surfaces, w its reach
   float3 colour;
   uint kind;  // dlaa_bridge.h RT_LIGHT_*
 };

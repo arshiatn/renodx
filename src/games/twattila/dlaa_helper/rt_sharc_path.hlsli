@@ -120,7 +120,7 @@ float3 PathRadiance(float3 origin, float3 direction, float range, float3 sky_cal
     // [OURS until R-2386: a reflection's first hit takes the screen's whole light where the screen shows it: of a hit's material
     // the base colour alone is known, and metal and fire would go dark in every mirror. NVIDIA lights the hit's own.]
     float3 light_there;
-    if ((relit || (!bounce && vertex == 0u) || (sharc_flags & SHARC_SCREEN_FIRST) != 0u) && HitLight(position, normal, light_there)) {
+    if ((relit || (!bounce && vertex == 0u) || (sharc_flags & SHARC_SCREEN_FIRST) != 0u) && HitLight(position, GlobalPlace(position), normal, light_there)) {
       radiance += throughput * light_there;
       break;
     }

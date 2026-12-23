@@ -56,12 +56,12 @@ void main(uint3 id : SV_DispatchThreadID) {
   uint entry;
   if ((path_flags & PATH_LIGHT) == 0u) {
     if (cell.x >= width || cell.y >= height || (path_flags & PATH_HISTORY_VALID) == 0u) return;
-    const float4 seen = previous_positions[uint3(cell, previous_positions_slice)];
+    const float4 seen = KeptPosition(cell);
     if (seen.w <= 0.f) return;
     // Its cell's face by the normal across last frame's positions there (toward the camera).
     const uint2 last = uint2(width, height) - 1u;
-    const float3 along_x = previous_positions[uint3(min(cell + uint2(1u, 0u), last), previous_positions_slice)].xyz - seen.xyz;
-    const float3 along_y = previous_positions[uint3(min(cell + uint2(0u, 1u), last), previous_positions_slice)].xyz - seen.xyz;
+    const float3 along_x = KeptPosition(min(cell + uint2(1u, 0u), last)).xyz - seen.xyz;
+    const float3 along_y = KeptPosition(min(cell + uint2(0u, 1u), last)).xyz - seen.xyz;
     const float3 normal = cross(along_y, along_x);
     CacheAddInWave(seen.xyz, (dot(normal, Camera() - seen.xyz) < 0.f) ? -normal : normal, PreviousLight(cell), entry);
     return;

@@ -28,13 +28,9 @@ cbuffer Paths : register(b3) {
   uint previous_positions_slice;  // last frame's positions' slice of previous_positions (rt_path.hlsli)
   uint lights_in_bounce;          // Torch and Fire Light in the Light Bounce: LIGHTS_* below (rt_path.hlsli, rt_lights)
   uint reuse_tests;               // ReSTIR GI's test switches, REUSE_TEST_* (rt_reuse_bits.h; Balanced ReSTIR Light's kept light too; 0: none)
-// SHaRC's scene scale (rt_sharc.hlsli, a paths request's): declared only where read, so the other shaders' bytes stay
-// as they were; the probe builds keep its place before probe_mode (rt_d3d12.hpp PathConstants).
-#if defined(SHARC) || defined(PATH_NEEAT) || defined(PATH_PROBE)
-  float sharc_scene_scale;
+  float sharc_scene_scale;        // SHaRC's (rt_sharc.hlsli), a paths request's
 // SHaRC's other numbers, run-time constants as in RTXPT and RTX Remix [NV: RTXPT Rtxpt\Sharc\SharcIntegration.h:35-62;
-// dxvk-remix rtx_spatially_hashed_radiance_cache.h:94-163]: 48 bytes at 184, NEE-AT's two then at 232,
-// probe_mode at 240 (rt_d3d12.hpp PathConstants).
+// dxvk-remix rtx_spatially_hashed_radiance_cache.h:94-163]: 48 bytes at 184 (rt_d3d12.hpp PathConstants).
   uint sharc_frames;           // frames a voxel's mean holds
   uint sharc_stale_frames;     // a voxel without samples for so many frames goes
   uint sharc_downscale;        // one update path a block of downscale x downscale render pixels
@@ -42,20 +38,38 @@ cbuffer Paths : register(b3) {
   float sharc_too_bright;      // a sample's limit in means of the voxel it is handed to (0: none)
   float sharc_cone_voxels;     // RTXPT's read gate's ray cone in voxels (0: RTX Remix's gate)
   float sharc_radiance_scale;  // the update's fixed point: counts for 1 of light
-  float3 sharc_last_camera;    // the last update's camera
+  float3 sharc_last_camera;    // the last update's camera (a global place)
   float2 sharc_jitter;         // this frame's pixel in every block (0 to 1)
-#endif
-// The firefly filter's two thresholds of NEE-AT (rt_neeat.hlsli; PATH_NEEAT: a build that picks torches with it), the frame's
-// own and that of SHaRC's training paths: rt_neeat_host.hpp NeeatFrame's, in every request; 0: no filter. Behind the SHaRC
-// block, so those builds declare it for the place. No register of their own: the root signature has no word left.
-#if defined(PATH_NEEAT) || defined(PATH_PROBE)
+// The firefly filter's two thresholds of NEE-AT (rt_neeat.hlsli), the frame's own and that of SHaRC's training paths:
+// rt_neeat_host.hpp NeeatFrame's, in every request; 0: no filter. No register of their own: the root signature has no word left.
   float neeat_firefly_threshold;
   float neeat_firefly_training;
-#endif
-#if defined(PATH_PROBE)
+  uint paths_free_60;  // a free word of the shared layout
   uint probe_mode;  // RENODX_TW_PATH_PROBE (tests): rt_path.hlsli ProbeTexel's mode, its rays a texel << 8
-#endif
+  uint2 paths_free_62;
+  // At 256 (rt_d3d12.hpp PathConstants). Every place this frame's shaders read is `place - eye` [NV: NRD-Sample's
+  // camera-relative scene, NRDSample.cpp:3925-3926].
+  float4 eye;           // the camera's place this frame (xyz, w 1); 0: the places are from the map's origin
+  float4 history_step;  // from last frame's kept places (previous_positions, surface_origins) to this frame's: xyz, w 1; 0: none
+  float4 trace_step;    // the same for LastTracePosition's
+  float4 jitter;        // how far this frame's picture is moved: xy render pixels (x right, y down), zw pixels x view depth
+  float4 last_jitter;   // the frame before's
+  float4 jitter_words;  // xy: the part of jitter.xy `view_projection` does not hold, zw: of last_jitter.xy `previous_view_projection`
 };
+
+// A place from the map's origin, the frame of what outlives this one (kept samples, the caches' and the lights' keys) and of
+// heights [NV: NRD-Sample GetGlobalPos]; and one of those from this frame's eye.
+float3 GlobalPlace(float3 place) {
+  return (eye.w != 0.f) ? eye.xyz + place : place;
+}
+float3 EyePlace(float3 place) {
+  return (eye.w != 0.f) ? place - eye.xyz : place;
+}
+
+// A kept place (w 0: none) by `eyes_step`, its writer's eye less this frame's.
+float4 MovedPlace(float4 place, float4 eyes_step) {
+  return (eyes_step.w != 0.f && place.w > 0.f) ? float4(place.xyz + eyes_step.xyz, place.w) : place;
+}
 // lights_in_bounce's LIGHTS_IN_PATHS (a paths request's, every build): Torch Light in Path-Traced GI, the local lights on
 // every surface a path meets, the screen's as well as one nobody saw (rt_path.hlsli SeenDiffuseLight, UnseenLight).
 static const uint LIGHTS_IN_PATHS = 128u;
@@ -110,12 +124,33 @@ static const uint PATH_AMBIENT_KEPT = 65536u;  // path_flags in the trace (the p
 
 // The last trace's position (its distance from the camera in w, ..\rt_positions.cs_5_0.hlsl) at its pixel.
 float4 LastTracePosition(uint2 pixel) {
-  return ((path_flags & PATH_AMBIENT_KEPT) != 0u) ? previous_positions[uint3(pixel, previous_positions_slice)] : ambient_positions[pixel];
+  return MovedPlace(((path_flags & PATH_AMBIENT_KEPT) != 0u) ? previous_positions[uint3(pixel, previous_positions_slice)] : ambient_positions[pixel],
+                    trace_step);
+}
+
+// Last frame's (the paths').
+float4 KeptPosition(uint2 pixel) {
+  return MovedPlace(previous_positions[uint3(pixel, previous_positions_slice)], history_step);
 }
 
 float4 ClipOf(float3 world, float4 registers[4]) {
   const float4 position = float4(world, 1.f);
   return float4(dot(position, registers[0]), dot(position, registers[1]), dot(position, registers[2]), dot(position, registers[3]));
+}
+
+// What last frame's picture was moved by past `previous_view_projection`, at view depth `view_z` (of 1 across the picture).
+float2 LastPictureShift(float view_z) {
+  return (jitter_words.zw + last_jitter.zw / view_z) / float2(width, height);
+}
+
+// The pixel of last frame's picture that shows what `pixel` shows: the middle of a pixel, moved by `motion` (xy pixels without
+// either picture's jitter, z the change of `view_z`) and by the two pictures' jitters.
+bool LastPixel(uint2 pixel, float view_z, float3 motion, out uint2 last) {
+  const float2 at = floor(float2(pixel) + 0.5f + motion.xy + (last_jitter.xy + last_jitter.zw / (view_z + motion.z)) - (jitter.xy + jitter.zw / view_z));
+  last = 0u;
+  if (any(at < 0.f) || any(at >= float2(width, height))) return false;
+  last = uint2(at);
+  return true;
 }
 
 // Where `world` lies on the trace's pixels (continuous) through `registers` without the jitter's shear: rows 0 and 1 less
@@ -132,7 +167,7 @@ float2 UnshearedScreen(float3 world, float4 registers[4]) {
 bool SeenByLastTrace(float3 world, out uint2 seen_pixel) {
   seen_pixel = 0u;
   const float4 clip = ClipOf(world, previous_view_projection);
-  const float2 uv = clip.xy / max(clip.w, 9.998928e-7f) * float2(0.5f, -0.5f) + 0.5f;
+  const float2 uv = clip.xy / max(clip.w, 9.998928e-7f) * float2(0.5f, -0.5f) + 0.5f + LastPictureShift(max(clip.w, 9.998928e-7f));
   if (clip.w <= 0.f || any(uv < 0.f) || any(uv >= 1.f)) return false;
   seen_pixel = min(uint2(uv * float2(width, height)), uint2(width, height) - 1u);
   const float4 seen = LastTracePosition(seen_pixel);
@@ -186,7 +221,7 @@ float DepthPlaceError(float distance_to_camera) {
   const float a = dot(view_projection[2].xyz, view_projection[3].xyz) / dot(view_projection[3].xyz, view_projection[3].xyz);
   const float near_plane = abs(view_projection[2].w - a * view_projection[3].w);
   return distance_to_camera * distance_to_camera * (4.f / 16777216.f) / near_plane
-         + (length(sun[uint2(1, 0)].xyz) + distance_to_camera) * (16.f / 8388608.f);
+         + (length(eye.xyz) + length(sun[uint2(1, 0)].xyz) + distance_to_camera) * (16.f / 8388608.f);
 }
 
 // A quarter of a pixel at `position` (metres): NRD-Sample's PT_SHADOW_RAY_OFFSET and PT_BOUNCE_RAY_OFFSET (Shared.hlsli:117-118).
@@ -277,7 +312,7 @@ float3 PixelSunStart(float4 position, float3 normal, float3 toward) {
       const float3 face = HitNormal(first.CommittedInstanceID() + first.CommittedGeometryIndex(), first.CommittedPrimitiveIndex(), way,
                                     first.CommittedObjectToWorld3x4());
       // From the ray's length, not the triangle's corners (position_pool is not bound for the trace), so four times the error.
-      return LeavingOrigin(met, (dot(face, toward) >= 0.f) ? face : -face, 4.f * max(abs(met.x), max(abs(met.y), abs(met.z))));
+      return LeavingOrigin(met, (dot(face, toward) >= 0.f) ? face : -face, 4.f * (length(eye.xyz) + max(abs(met.x), max(abs(met.y), abs(met.z)))));
     }
   }
   const float3 start = PixelRayStart(position, toward);
