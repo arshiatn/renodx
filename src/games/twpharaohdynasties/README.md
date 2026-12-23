@@ -497,7 +497,7 @@ Not done (what, why, smallest step):
 - Checked, nothing changed: the campaign's global terrain (026CBC61) isn't in the rays, so nothing is doubled under the
   terrain tiles (377DE0D5); every tile lies inside its chunks' bounds, so it stays out until a trace shows its mesh has holes
   there.
-- **Not done:** the torch softness, the rays' 0.5 m clearance and the AO / Light Bounce ranges are in map units on the
+- **Not done:** the torch softness, the torch rays' end (2 cm before the lamp) and the AO / Light Bounce ranges are in map units on the
   campaign (Pharaoh has no campaign scale for them); Troy, Rome II, Thrones and WH1-2 still don't draw the Debug View; run
   in game.
 

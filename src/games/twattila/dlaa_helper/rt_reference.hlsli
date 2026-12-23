@@ -575,7 +575,7 @@ float RefSunVisibility(float3 surface, float3 normal, float2 u, inout uint overf
 }
 
 // Whether the ray from `origin` toward local light `index` (its centre `direction` at `light_distance`) reaches it,
-// stopping LIGHT_CLEARANCE short; leaves block, grass and smoke pass. With `on_disk`, REF_LIGHT_DISK and a light_size,
+// ending at VisibilityReach; leaves block, grass and smoke pass. With `on_disk`, REF_LIGHT_DISK and a light_size,
 // toward one point of the light's disk instead (RefConcentricDisk: uniform by area; `u` turned by the light's index along
 // the R2 sequence so two lights' points are not the same draw; ours: each light's marginal stays uniform). Off the disk
 // the ray is cf893e33a's centre ray, the same expressions (u0a1b_, ku0a_ SHOULD: no-disk runs bit-exact as before).
@@ -590,7 +590,7 @@ bool RefLightReaches(uint index, float3 origin, float3 direction, float light_di
     light_distance = length(toward);
     direction = toward / light_distance;
   }
-  return !RefBlocked(origin, direction, light_distance - min(LIGHT_CLEARANCE, 0.5f * light_distance), NO_GRASS_SMOKE, overflow);
+  return !RefBlocked(origin, direction, VisibilityReach(light_distance, REUSE_RAY_OFFSET), NO_GRASS_SMOKE, overflow);
 }
 
 // Local light `index` for the sums below: of the whole list (`whole`, the PATH_REGIR builds'), else of b4's.

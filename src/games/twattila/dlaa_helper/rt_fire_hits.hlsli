@@ -13,7 +13,7 @@
 #include "./rt_neeat.hlsli"
 
 // The part of the way to FireArriving's `place` that its shadow ray goes, so that it does not end on the fire's own wall
-// [NV: NEE:173-188]. Not the torches' 0.5 m, which would let light through thin walls.
+// [NV: NEE:173-188].
 static const float FIRE_SHADOW_RAY = 0.9985f;
 
 // What triangle `light` gives a surface unshadowed: a point on it, its radiance x N.L / (pi x the point's chance over solid
