@@ -3957,15 +3957,16 @@ void Capture(Context& command, const SceneShader& shader) {
       native->GSSetShader(stream_output, nullptr, 0);
       native->SOSetTargets(clip_uv ? 2 : 1, targets.data(), stream_offsets.data());
     }
-    // A capture version turned to the sun reads rt_sun (a geometry capture at its geometry shader, the game's view there put back
-    // after); the game's shadow vertex shader (a cascade draw) turns its cards to the sun itself, and its t0 stays as the game set it
-    // for the next draw.
-    ComPtr<ID3D11ShaderResourceView> game_geometry_view;
+    // A capture version turned to the sun reads rt_sun (a geometry capture at its geometry shader), the game's view there put back
+    // after: the game does not set again what its next draw shares. The game's shadow vertex shader (a cascade draw) turns its cards
+    // to the sun itself.
+    ComPtr<ID3D11ShaderResourceView> game_sun_slot_view;
     if (shader.sun_facing && !cascade_draw) {
       if (geometry_capture) {
-        native->GSGetShaderResources(shader.sun_slot, 1, game_geometry_view.GetAddressOf());
+        native->GSGetShaderResources(shader.sun_slot, 1, game_sun_slot_view.GetAddressOf());
         native->GSSetShaderResources(shader.sun_slot, 1, dlaa_bridge::bridge.rt_sun.srv.GetAddressOf());
       } else {
+        native->VSGetShaderResources(shader.sun_slot, 1, game_sun_slot_view.GetAddressOf());
         native->VSSetShaderResources(shader.sun_slot, 1, dlaa_bridge::bridge.rt_sun.srv.GetAddressOf());
       }
     }
@@ -4119,10 +4120,9 @@ void Capture(Context& command, const SceneShader& shader) {
     }
     if (shader.sun_facing && !cascade_draw) {
       if (geometry_capture) {
-        native->GSSetShaderResources(shader.sun_slot, 1, game_geometry_view.GetAddressOf());
+        native->GSSetShaderResources(shader.sun_slot, 1, game_sun_slot_view.GetAddressOf());
       } else {
-        ID3D11ShaderResourceView* no_view = nullptr;
-        native->VSSetShaderResources(shader.sun_slot, 1, &no_view);
+        native->VSSetShaderResources(shader.sun_slot, 1, game_sun_slot_view.GetAddressOf());
       }
     }
   }
