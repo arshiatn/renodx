@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstring>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include <include/reshade.hpp>
@@ -27,6 +28,7 @@
 // Half resolution (DispatchInstead with `half`): the addon's shader over half the output's size into the addon's
 // half-size target at u1 (each pixel the top-left one of a 2 x 2: its result and distance), then the pass's upsample
 // build (AO_UPSAMPLE: twattila/ao_upsample.hlsli, reading that target at t40) over the output.
+// Shogun 2 keeps that target at Full too while its filter runs (`keep_result`): TakeResult hands it to twattila/ao_filter.hpp.
 // Depth Levels (twattila/depth_levels.hpp) of the depth it reads, bound for it at depth_levels::SLOT.
 namespace tw::line_sweep_ao {
 
@@ -51,12 +53,13 @@ struct OwnShader {
 static ID3D11Device* own_device = nullptr;
 static std::vector<OwnShader> own_shaders;
 static ID3D11Buffer* own_settings = nullptr;
-// Half resolution: the result and distance at half the output's size (R16G16).
+// Half resolution (or `keep_result`): the result and distance at the pass's size (R16G16).
 static ID3D11Texture2D* half_texture = nullptr;
 static ID3D11UnorderedAccessView* half_uav = nullptr;
 static ID3D11ShaderResourceView* half_srv = nullptr;
 static UINT half_width = 0;
 static UINT half_height = 0;
+static bool result_kept = false;  // drawn since the last TakeResult
 constexpr UINT HALF_UAV_SLOT = 1;
 constexpr UINT HALF_SRV_SLOT = 40;
 
@@ -78,6 +81,7 @@ inline void ReleaseObjects() {
   Release(&half_texture);
   half_width = 0;
   half_height = 0;
+  result_kept = false;
   own_device = nullptr;
 }
 
@@ -179,10 +183,11 @@ inline void KeepComputeCamera(reshade::api::command_list* cmd_list, UINT slot) {
 // pass's output (u0, bound) with the pass's bindings, `settings` (the addon's shader settings, `settings_size` bytes)
 // at `settings_slot` and, with `kept` (Warhammer II's collect), the kept depth at t2 and camera at b0, and the Depth Levels of its
 // depth (t2 with `kept`, else the pass's t0), unless OnCollect bound them; with `half` (the shaders read it from the
-// settings too) at half size, then `upsample`. Everything it binds put back after. False without them (the first
-// frame: the game's pass runs) or its objects.
+// settings too) at half size, then `upsample`; `keep_result`: its target there at full size too. Without either nothing is at
+// its u1. Everything it binds put back after. False without them (the first frame: the game's pass runs) or its objects.
 inline bool DispatchInstead(reshade::api::command_list* cmd_list, std::span<const uint8_t> bytecode, const void* settings,
-                            UINT settings_size, bool kept, std::span<const uint8_t> upsample = {}, bool half = false, UINT settings_slot = 13) {
+                            UINT settings_size, bool kept, std::span<const uint8_t> upsample = {}, bool half = false, UINT settings_slot = 13,
+                            bool keep_result = false) {
   if (cmd_list->get_device()->get_api() != reshade::api::device_api::d3d11) return false;
   auto* context = reinterpret_cast<ID3D11DeviceContext*>(cmd_list->get_native());
   ID3D11Device* device = internal::SameDevice(context);
@@ -213,7 +218,8 @@ inline bool DispatchInstead(reshade::api::command_list* cmd_list, std::span<cons
   texture->Release();
   const UINT width = (half ? (output_desc.Width + 1u) / 2u : output_desc.Width);
   const UINT height = (half ? (output_desc.Height + 1u) / 2u : output_desc.Height);
-  if (half && (internal::half_width != width || internal::half_height != height)) {
+  const bool own_target = half || keep_result;
+  if (own_target && (internal::half_width != width || internal::half_height != height)) {
     internal::Release(&internal::half_uav);
     internal::Release(&internal::half_srv);
     internal::Release(&internal::half_texture);
@@ -252,11 +258,10 @@ inline bool DispatchInstead(reshade::api::command_list* cmd_list, std::span<cons
 
   ID3D11UnorderedAccessView* game_half_uav = nullptr;
   ID3D11ShaderResourceView* game_half_srv = nullptr;
-  if (half) {
-    context->CSGetUnorderedAccessViews(internal::HALF_UAV_SLOT, 1, &game_half_uav);
-    context->CSGetShaderResources(internal::HALF_SRV_SLOT, 1, &game_half_srv);
-    context->CSSetUnorderedAccessViews(internal::HALF_UAV_SLOT, 1, &internal::half_uav, nullptr);
-  }
+  context->CSGetUnorderedAccessViews(internal::HALF_UAV_SLOT, 1, &game_half_uav);
+  context->CSGetShaderResources(internal::HALF_SRV_SLOT, 1, &game_half_srv);
+  ID3D11UnorderedAccessView* no_uav = nullptr;
+  context->CSSetUnorderedAccessViews(internal::HALF_UAV_SLOT, 1, (own_target ? &internal::half_uav : &no_uav), nullptr);
 
   // The buffer's own size (a constant buffer takes no box): `settings` ends before its last 16 bytes do.
   static std::vector<uint8_t> padded_settings;
@@ -277,17 +282,17 @@ inline bool DispatchInstead(reshade::api::command_list* cmd_list, std::span<cons
   if (own_levels) {
     internal::UnbindLevels(context);
   }
+  context->CSSetUnorderedAccessViews(internal::HALF_UAV_SLOT, 1, &no_uav, nullptr);
+  internal::result_kept = own_target;
   if (half) {
-    ID3D11UnorderedAccessView* no_uav = nullptr;
-    context->CSSetUnorderedAccessViews(internal::HALF_UAV_SLOT, 1, &no_uav, nullptr);
     context->CSSetShaderResources(internal::HALF_SRV_SLOT, 1, &internal::half_srv);
     context->CSSetShader(upsample_shader, nullptr, 0);
     context->Dispatch((output_desc.Width + 7u) / 8u, (output_desc.Height + 7u) / 8u, 1);
     context->CSSetShaderResources(internal::HALF_SRV_SLOT, 1, &game_half_srv);
-    context->CSSetUnorderedAccessViews(internal::HALF_UAV_SLOT, 1, &game_half_uav, nullptr);
-    if (game_half_srv != nullptr) game_half_srv->Release();
-    if (game_half_uav != nullptr) game_half_uav->Release();
   }
+  context->CSSetUnorderedAccessViews(internal::HALF_UAV_SLOT, 1, &game_half_uav, nullptr);
+  if (game_half_srv != nullptr) game_half_srv->Release();
+  if (game_half_uav != nullptr) game_half_uav->Release();
 
   context->CSSetShader(game_shader, nullptr, 0);
   context->CSSetShaderResources(2, 1, &game_depth);
@@ -298,6 +303,13 @@ inline bool DispatchInstead(reshade::api::command_list* cmd_list, std::span<cons
   if (game_camera != nullptr) game_camera->Release();
   if (game_settings != nullptr) game_settings->Release();
   return true;
+}
+
+// The result and its distance DispatchInstead drew since the last call, on `context`'s device; none: null.
+inline Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> TakeResult(ID3D11DeviceContext* context) {
+  internal::SameDevice(context);
+  if (!std::exchange(internal::result_kept, false)) return nullptr;
+  return internal::half_srv;
 }
 
 // Warhammer III: the camera of a pixel shader's `slot` (its tonemap's b1) kept for the next collect.
