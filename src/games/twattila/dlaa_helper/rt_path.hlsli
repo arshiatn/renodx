@@ -2805,10 +2805,16 @@ void PathTraceTexel(uint2 id) {
 #if defined(GI_RTXDI)
   // RTXDI ReSTIR GI's initial sample (rt_gi_bridge.hlsli GiInitialReservoir), W one over its cosine density [REF RTXPT's
   // u_SecondarySurfacePositionNormal and u_SecondarySurfaceRadiance], in the set the passes leave free: the other takes the
-  // temporal pass's result for the reflections. The origin and the normal read back as below.
+  // temporal pass's result for the reflections. The origin and the normal read back as below, but held in the SER build
+  // (PATH_REORDER): past a reorder a thread sees its own earlier write only with [reordercoherent] and a REORDER_SCOPE
+  // barrier [OFFICIAL: hlsl-specs 0027, "Memory coherence and visibility"].
+#if !defined(PATH_REORDER)
+  origin = THIS_SURFACE_ORIGIN[id].xyz;
+  normal = surface_normal[id].xyz;
+#endif
   const bool escaped = ray_distance >= 1e29f;
-  const float cosine = dot(surface_normal[id].xyz, ray_direction);
-  reservoir.hit = GlobalPlace(escaped ? THIS_SURFACE_ORIGIN[id].xyz + ray_direction * GI_SKY_DISTANCE : first_position);
+  const float cosine = dot(normal, ray_direction);
+  reservoir.hit = GlobalPlace(escaped ? origin + ray_direction * GI_SKY_DISTANCE : first_position);
   reservoir.hit_normal = escaped ? -ray_direction : ray_normal;
   reservoir.light = ray_light;
   reservoir.count = 1.f;
@@ -2818,9 +2824,9 @@ void PathTraceTexel(uint2 id) {
 #if defined(TEXEL_READ_AGAIN)
   // D-2 P2: the rays' origin and the normal as this thread wrote them before the path (THIS_SURFACE_ORIGIN, u86 / u87
   // or the controls' u58, and surface_normal, u59: all R32G32B32A32_FLOAT, the same bits). A thread's own UAV write
-  // read back needs no barrier [OFFICIAL: D3D11.3 Functional Spec 7.14.4: the first cache level is per thread group;
-  // only another group's writes need globallycoherent]; the path's sample merges here, after them (the reservoir is
-  // read only in this branch; Merge is pure, Random a hash).
+  // read back needs no barrier where no thread is reordered (PATH_REORDER: above) [OFFICIAL: D3D11.3 Functional Spec
+  // 7.14.4: the first cache level is per thread group; only another group's writes need globallycoherent]; the path's
+  // sample merges here, after them (the reservoir is read only in this branch; Merge is pure, Random a hash).
   // MUTANT_D2_ORIGIN (tests only, D2-C: must change the picture): the origin one ulp off.
   origin = THIS_SURFACE_ORIGIN[id].xyz;
 #if defined(MUTANT_D2_ORIGIN)
