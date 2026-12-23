@@ -27,6 +27,8 @@ BUILDS = [
     ("PLACE_NO_FAR", "rt_place", "rt_kept_view.hlsli", "abs(slope) < 1e-6f ? 1e6f : -start / slope", "-start / slope"),
     # nobox: a mesh without a box never in view.
     ("PLACE_NO_BOX", "rt_place", "rt_place.cs_6_5.hlsl", "in_view = NearView(", "in_view = !own_motion && NearView("),
+    # key: a slot taken on the key's first half alone.
+    ("PLACE_HALF_KEY", "rt_place", "rt_place.cs_6_5.hlsl", "if (previous == 0u || previous == key.y) return slot;", "return slot;"),
     # off: rt_place as it was before the row (BASE).
     ("PLACE_BEFORE", "rt_place", "rt_place.cs_6_5.hlsl", None, None),
 ]

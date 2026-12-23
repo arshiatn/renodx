@@ -11988,9 +11988,10 @@ class RtScene12 {
     }
     made->state = Buffer(16 + (uint64_t{capacity} * 2 * 4), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                          D3D12_RESOURCE_STATE_COMMON);
-    // rt_place's dedupe scratch: a table entry's owner and an item's slot (8 bytes) and their share of the groups' and
-    // blocks' 16 bytes (one a 64 and a 4096 items) under 9 bytes an entry; a block's rounding and the blocks' counter in 32.
-    made->scratch = Buffer(32 + (uint64_t{capacity} * 2 * 9), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+    // rt_place's dedupe scratch: a table entry's owner, an item's slot and an entry's check (12 bytes) and their share of the
+    // groups' and blocks' 16 bytes (one a 64 and a 4096 items) under 13 bytes an entry; a block's rounding and the blocks'
+    // counter in 32.
+    made->scratch = Buffer(32 + (uint64_t{capacity} * 2 * 13), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                            D3D12_RESOURCE_STATE_COMMON);
     made->tlas = Buffer(info.ResultDataMaxSizeInBytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
                         D3D12_RESOURCE_STATE_RAYTRACING_ACCELERATION_STRUCTURE);
