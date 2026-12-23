@@ -659,7 +659,6 @@ class ProxyFrameGeneration12 {
     WaitForGpuBeforeRelease(own_fence_.Get(), event_, own_value_, FENCE_TIMEOUT, "frame generation (FSR / XeSS)");
   }
 
-  // The chain at chain_width_ x chain_height_ in chain_format_ on the window, beside the requests.
   // HDR10 for an R10 chain that is not SDR; every other keeps the chain's default. A refusal is no failure: said once, as fg_d3d12.hpp's.
   void SetHdr10() {
     if (chain_format_ != DXGI_FORMAT_R10G10B10A2_UNORM || chain_sdr_) return;
@@ -671,6 +670,7 @@ class ProxyFrameGeneration12 {
     }
   }
 
+  // The chain at chain_width_ x chain_height_ in chain_format_ on the window, beside the requests.
   void MakeChain() {
     make_error_.clear();
     making_.store(true);
