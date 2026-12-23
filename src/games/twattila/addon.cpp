@@ -5224,6 +5224,12 @@ bool AttachAddon() {
   twattila::rt_scene::SetSmokeDimmed(&twattila::smoke_map::Dimmed);
   // After the smoke's capture on the same draws (it sees the game's targets and camera).
   twattila::particle_layer::Install(twattila::rt_scene::PARTICLE_VERTEX_SHADER_HASHES, PARTICLE_LAYER_READERS);
+  if constexpr (ATTILA64) {
+    // FSR's masks for the lit particles. Not the particles' overlay (B7F72E2D, AC4F3EC6, BEFF28E2), distortion, shadow and wireframe
+    // passes, the borders and the fire arcs: they write no cover, and what reaches the lit scene shows in the picture before particles.
+    twattila::anti_aliasing::InstallFsrMasks(twattila::rt_scene::LIT_PARTICLE_PIXEL_SHADER_HASHES, __aa_fsr_masks);
+    twattila::particle_layer::cover_source = {.target = twattila::anti_aliasing::LayerCover, .blend = twattila::anti_aliasing::LayerCoverBlend};
+  }
   // After the particles' layer on the same draws: the upscaler takes the scene with them in it.
   if constexpr (ATTILA64) {
     twattila::anti_aliasing::InstallSceneReaders(

@@ -33,7 +33,8 @@ namespace twattila::dlaa_bridge {
 // refused.
 // v67 (R-2545): the sun's share of each pixel out of the torches' memory, at the block's end (rt_sun_share).
 // v68: the smoke's nested maps seen from the sun, for the fog, at the block's end (rt_smoke_map).
-constexpr uint32_t VERSION = 68;
+// v69 (R-2671): FSR's masks for what is see-through, at the block's end (fsr_masks).
+constexpr uint32_t VERSION = 69;
 // The helper still answers addons of this version (v20 grew RT_CAPTURES, RT_DRAWN and RT_PLACEMENTS in place: older
 // addons' blocks no longer match).
 constexpr uint32_t OLDEST_VERSION = 20;
@@ -603,6 +604,11 @@ constexpr uint32_t RT_NRD_OFF_BOUNCE_SH = 8;
 constexpr uint32_t UPSCALER_DLSS = 0;
 constexpr uint32_t UPSCALER_FSR = 1;
 constexpr uint32_t UPSCALER_XESS = 2;
+// Shared::fsr_masks' places, and the bits of Shared::fsr_inputs that ask for them (ffx_upscale.h:209-210
+// FFX_API_QUERY_RESOURCE_INPUT_REACTIVEMASK, _TRANSPARENCYCOMPOSITION; upscale_d3d12.hpp compares them).
+enum FsrMask : uint32_t { FSR_MASK_COMPOSITION, FSR_MASK_REACTIVE, FSR_MASKS };
+constexpr uint32_t FSR_INPUT_REACTIVE = 1u << 4;
+constexpr uint32_t FSR_INPUT_COMPOSITION = 1u << 5;
 // Shared::fg_backend, fg_running. Auto is the helper's choice: DLSS on NVIDIA's GPUs that have it, XeSS on Intel's, else FSR.
 constexpr uint32_t FG_BACKEND_DLSS = 0;
 constexpr uint32_t FG_BACKEND_FSR = 1;
@@ -1010,6 +1016,13 @@ struct Shared {
   // sun through.
   uint64_t rt_smoke_map = 0;
   uint64_t rt_smoke_views = 0;
+  // v69 (R-2671), FSR's masks for what is see-through [AMD: super-resolution-upscaler.md:156-166]. The addon's: the two R8_UNORM
+  // textures by FSR_MASK_* (the textures' size, their top-left render size written; 0: none) and whether they are this
+  // evaluation's. The helper's: what the FSR version that runs takes (ffxQueryDescUpscaleGetResourceRequirements' required and
+  // optional bits; 0: not known yet, or it did not say).
+  uint64_t fsr_masks[FSR_MASKS] = {};
+  uint32_t fsr_masks_written = 0;
+  uint32_t fsr_inputs = 0;
 };
 // SHaRC's default scene scale: RTX Remix's voxelSize 0.02 [NV: dxvk-remix rtx_spatially_hashed_radiance_cache.h:113], the guide's
 // start [NV: SHARC AGENTS.md:312].
@@ -1017,7 +1030,8 @@ constexpr float RT_SHARC_SCENE_SCALE = 50.f;
 
 // The block's size for a version (an older addon's ends earlier).
 constexpr size_t SharedBytes(uint32_t version) {
-  if (version >= 68) return sizeof(Shared);
+  if (version >= 69) return sizeof(Shared);
+  if (version >= 68) return offsetof(Shared, fsr_masks);
   if (version >= 67) return offsetof(Shared, rt_smoke_map);
   if (version >= 65) return offsetof(Shared, rt_sun_share);  // v66: no bytes
   if (version >= 46) return offsetof(Shared, fg_world);  // v64: no bytes
@@ -1079,7 +1093,9 @@ static_assert(SharedBytes(65) == offsetof(Shared, fg_world) + sizeof(Shared::fg_
               "no padding before v67's 64-bit handles in the 32- and 64-bit builds");
 static_assert(SharedBytes(67) == offsetof(Shared, rt_sun_share_tint) + sizeof(uint64_t),
               "v68 starts right after v67's block in both builds");
-static_assert(sizeof(Shared) == offsetof(Shared, rt_smoke_views) + sizeof(uint64_t),
+static_assert(SharedBytes(68) == offsetof(Shared, rt_smoke_views) + sizeof(uint64_t),
+              "v69 starts right after v68's block in both builds");
+static_assert(sizeof(Shared) == offsetof(Shared, fsr_inputs) + sizeof(uint32_t),
               "the block ends at its last field in both builds");
 static_assert(SharedBytes(VERSION) == sizeof(Shared), "VERSION's block is the whole one: a field came with its number");
 // The battle recordings of 12-23 hold version 46's block: a later field goes behind rt_light_fill, with version 61 or higher.

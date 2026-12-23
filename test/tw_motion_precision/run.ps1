@@ -18,7 +18,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '..\part_names.ps1')
-$every = '32', '16', 'switch', 'nohost', 'fsr', 'identity', 'direct'
+$every = '32', '16', 'switch', 'nohost', 'fsr', 'identity', 'masks', 'puff', 'direct'
 $Arms = if ($Arms) { Get-PartNames $Arms ($every + 'directtime') } else { $every }
 $repairRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
 $tools = Join-Path $env:USERPROFILE '.claude\projects\D--Dev-renodx\tools\tw'

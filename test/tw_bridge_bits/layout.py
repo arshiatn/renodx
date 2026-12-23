@@ -7,17 +7,19 @@ import sys
 CLANG = "C:/Program Files/LLVM/bin/clang-cl.exe"
 TARGETS = ("i686-pc-windows-msvc", "x86_64-pc-windows-msvc")
 FAULTS = [
-  ("v68's block read as v67's", "  if (version >= 68) return sizeof(Shared);\n", ""),
+  ("v69's block read as v68's", "  if (version >= 69) return sizeof(Shared);\n", ""),
+  ("v68's block read as v67's", "  if (version >= 68) return offsetof(Shared, fsr_masks);\n", ""),
   ("v67's block read as v65's", "  if (version >= 67) return offsetof(Shared, rt_smoke_map);\n", ""),
   ("v65's block read as v46's", "  if (version >= 65) return offsetof(Shared, rt_sun_share);  // v66: no bytes\n", ""),
   ("v46's block read as v43's", "  if (version >= 46) return offsetof(Shared, fg_world);  // v64: no bytes\n", ""),
   ("v43's block read as v42's", "  if (version >= 43) return offsetof(Shared, rt_light_total);  // v44, v45: no bytes\n", ""),
   ("v42's block read as v43's", "return offsetof(Shared, rt_eye);  // v42", "return sizeof(Shared);  // v42"),
-  ("the fields without their version", "constexpr uint32_t VERSION = 68;", "constexpr uint32_t VERSION = 67;"),
+  ("the fields without their version", "constexpr uint32_t VERSION = 69;", "constexpr uint32_t VERSION = 68;"),
   ("a field before the block's end", "  float rt_eye[4] = {};\n", "  uint32_t rt_new[2] = {};\n  float rt_eye[4] = {};\n"),
   ("a field after v65's without a version", "xyz, w 0 (v67's handles start on 8 bytes)\n", "\n  uint64_t rt_new = 0;\n"),
   ("a field after v67's without a version", "  uint64_t rt_sun_share_tint = 0;\n", "  uint64_t rt_sun_share_tint = 0;\n  uint64_t rt_new = 0;\n"),
   ("a field after v68's without a version", "  uint64_t rt_smoke_views = 0;\n", "  uint64_t rt_smoke_views = 0;\n  uint64_t rt_new = 0;\n"),
+  ("a field after v69's without a version", "  uint32_t fsr_inputs = 0;\n", "  uint32_t fsr_inputs = 0;\n  uint64_t rt_new = 0;\n"),
   ("padding before the handle", "  float rt_jitter[4] = {};\n", "  float rt_jitter[3] = {};\n"),
 ]
 

@@ -139,7 +139,11 @@ void main(
   float4 v6 : TEXCOORD4,
   float3 v7 : TEXCOORD5,
   float3 v8 : TEXCOORD6,
-  out float4 o0 : SV_Target0)
+  out float4 o0 : SV_Target0
+#if defined(TW_PARTICLE_COVER)
+  , out float o1 : SV_Target1  // the share it covers; no target bound: dropped
+#endif
+  )
 {
   float4 r0,r1,r2,r3,r4,r5,r6,r7,r8,r9,r10,r11,r12,r13,r14,r15,r16,r17,r18,r19,r20,r21,r22,r23,r24,r25,r26,r27,r28,r29;
   uint4 bitmask, uiDest;
@@ -917,5 +921,8 @@ void main(
     r4.xyz = r0.xxx * r0.yzw + r4.xyz;
   }
   o0.xyzw = r4.xyzw;
+#if defined(TW_PARTICLE_COVER)
+  o1 = saturate(r4.w);
+#endif
   return;
 }

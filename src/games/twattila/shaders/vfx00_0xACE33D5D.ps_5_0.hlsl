@@ -145,7 +145,11 @@ void main(
   float4 v6 : TEXCOORD4,
   float3 v7 : TEXCOORD5,
   float3 v8 : TEXCOORD6,
-  out float4 o0 : SV_Target0)
+  out float4 o0 : SV_Target0
+#if defined(TW_PARTICLE_COVER)
+  , out float o1 : SV_Target1  // the share it covers; no target bound: dropped
+#endif
+  )
 {
   float4 r0,r1,r2,r3,r4,r5,r6,r7,r8,r9,r10,r11,r12;
   uint4 bitmask, uiDest;
@@ -909,5 +913,8 @@ void main(
   }
   // Final VFX output. With every injected control set to 1.0f this is stock.
   o0.xyzw = r4.xyzw;
+#if defined(TW_PARTICLE_COVER)
+  o1 = saturate(r4.w);
+#endif
   return;
 }

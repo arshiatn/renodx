@@ -17,6 +17,7 @@ static_assert(SharedBytes(65) == 965008);
 static_assert(SharedBytes(66) == 965008);
 static_assert(SharedBytes(67) == 965024 && offsetof(Shared, rt_sun_share) == 965008);
 static_assert(SharedBytes(68) == 965040);
+static_assert(SharedBytes(69) == 965064 && offsetof(Shared, fsr_masks) == 965040);
 static_assert(offsetof(Shared, rt_light_total) == 964976 && offsetof(Shared, rt_light_fill) == 964988);
 static_assert(offsetof(Shared, rt_smoke_map) == 965024 && offsetof(Shared, rt_smoke_views) == 965032);
 static_assert(offsetof(Shared, rt_eye) == 964936 && sizeof(Shared::rt_eye) == 16);

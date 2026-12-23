@@ -1,4 +1,4 @@
-# The upscaler before the tone mapper (tests.cpp: design d4_upscale's bars B1-B17 and the review pair's, R1; B18-B21; W1-W13: the picture before particles, R-203).
+# The upscaler before the tone mapper (tests.cpp: design d4_upscale's bars B1-B17 and the review pair's, R1; B18-B21; W1-W13: the picture before particles, R-203; F1-F6: FSR's masks, R-2671).
 # Static bars here: the addon registers the scene's readers after the particles' layer (B1c), its table is tests.cpp's.
 # -Mutants: each mutant applied to a mirror of this tree's src folders in the test folder (the worktree is never
 # written), built and run: it must fail with a FAIL line naming one of its Kills bars, else NOT KILLED; one that does
@@ -140,10 +140,16 @@ $mutantList = @(
   @{ Name = 'M40'; Arguments = 'W'; Kills = 'W10'; Old = "`n                               && std::ranges::find(COLOR_BEFORE_PRESETS, settings.ray_reconstruction_preset) != COLOR_BEFORE_PRESETS.end();"; New = ";`n" },
   @{ Name = 'M41'; Arguments = 'W'; Kills = 'W10'; Old = " && settings.ray_reconstruction && before_tone_map`n                               && !runtime.objects.late_scene_draws`n"; New = " && settings.ray_reconstruction`n                               && !runtime.objects.late_scene_draws`n" },
   @{ Name = 'M42'; Arguments = 'W'; Kills = 'W11'; Old = " && settings.ray_reconstruction && before_tone_map`n                               && !runtime.objects.late_scene_draws`n"; New = " && settings.ray_reconstruction && before_tone_map`n                               `n" },
-  @{ Name = 'M43'; Arguments = 'W'; Kills = 'W12'; Old = 'runtime.color_before_asked && !dlaa_bridge::bridge.rr_refused;'; New = 'runtime.color_before_asked;' },
+  @{ Name = 'M43'; Arguments = 'W'; Kills = 'W12'; Old = '(runtime.color_before_asked && !dlaa_bridge::bridge.rr_refused)'; New = 'runtime.color_before_asked' },
   @{ Name = 'M44'; Arguments = 'W'; Kills = 'W12'; Old = " && settings.ray_reconstruction && before_tone_map`n                               && !runtime.objects.late_scene_draws`n"; New = " && settings.ray_reconstruction && before_tone_map`n                               && !runtime.objects.late_scene_draws && !dlaa_bridge::bridge.rr_refused`n" }
+  # FSR's masks: the cover kept from the frame before; none out of the particles' layer; the game's blend not put back.
+  @{ Name = 'M50'; Arguments = 'F'; Kills = 'F2'; Old = '  if (cover.rtv && cover.frame != runtime.frame) {'; New = '  if (cover.rtv && cover.frame == UINT64_MAX) {' },
+  @{ Name = 'M51'; Arguments = 'F'; Kills = 'F3'; Old = '  return internal::FrameCover(native);'; New = '  return nullptr;' },
+  @{ Name = 'M52'; Arguments = 'F'; Kills = 'W8'; Old = '    context->OMSetBlendState(put_back.blend.Get(), put_back.blend_factor.data(), put_back.sample_mask);'; New = '    ;' },
+  # Wiring: the tone mapper's scale not handed over.
+  @{ Name = 'M53'; Arguments = 'F'; Kills = 'F1'; Old = '            (difference ? exposure.srv.Get() : nullptr)},'; New = '            nullptr},' }
 )
-if ($Only) { $Only = Get-PartNames $Only $mutantList.Name }
+if ($Only) { $Only = Get-PartNames $Only @(@($mutantList.Name) + 'factor' + 'white') }
 
 $record = $null
 $lockModule = Join-Path $tools 'lab\GpuLock.psm1'
@@ -159,6 +165,12 @@ try {
   if ($run.Code -ne 0 -or -not ($run.Lines -contains 'BEFORE TONE MAPPING: ALL PASSED')) { $failed += "this tree's run: exit $($run.Code)" }
 
   if ($Mutants) {
+    # FSR's masks: the shader's own faults (tests.cpp: the reactive mask at factor 1; the pictures not cut at white).
+    foreach ($fault in 'factor', 'white') {
+      if ($Only -and $Only -notcontains $fault) { continue }
+      $faultRun = Invoke-Test $exe @('F', $fault, (Join-Path $repairRoot 'src\games\twattila'))
+      if (@($faultRun.Lines | Where-Object { $_ -match '^FAIL F1 line' }).Count -eq 0) { $failed += "${fault}: NOT KILLED (by F1)" } else { "${fault}: killed by F1" }
+    }
     $mirror = Join-Path $OutDir 'mutant_src'
     foreach ($mutant in $mutantList) {
       if ($Only -and $Only -notcontains $mutant.Name) { continue }

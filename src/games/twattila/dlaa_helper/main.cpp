@@ -2294,6 +2294,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
       if (version >= 37) keep({shared->rt_environment});
       if (version >= 67) keep({shared->rt_sun_share, shared->rt_sun_share_tint});
       if (version >= 68) keep({shared->rt_smoke_map, shared->rt_smoke_views});
+      if (version >= 69) {
+        keep({shared->fsr_masks[0], shared->fsr_masks[1]});
+        shared->fsr_inputs = 0;  // FSR's own answer with its next request, if it is this set's upscaler
+      }
       ++test_sets;
       if (test_set_leak != 0 && test_sets % test_set_leak == 0) {
         test_kept_depths.push_back(depth);
@@ -2580,7 +2584,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         upscaler_live = true;
         upscaler_open = upscaler->Initialize(adapter.Get(), folder, shared->upscaler)
                         && upscaler->Open({shared->color, shared->depth, shared->motion, shared->output}, shared->fence,
-                                          (version >= 36) ? shared->dlss_exposure_texture : 0u);
+                                          (version >= 36) ? shared->dlss_exposure_texture : 0u,
+                                          (version >= 69) ? std::to_array(shared->fsr_masks) : std::array<uint64_t, twattila::dlaa_bridge::FSR_MASKS>{});
       }
       if (super_resolution_ran) {
         release_super_resolution("FSR / XeSS took over", true);
@@ -2598,6 +2603,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
           .sharpness = shared->fsr_sharpness,
           .metres_per_unit = metres_per_unit(),
           .exposure = version >= 36 && shared->dlss_exposure_written != 0,
+          .fsr_masks = version >= 69 && shared->fsr_masks_written != 0,
       };
       std::copy_n(shared->view_to_clip, 16, upscale.view_to_clip.begin());
       evaluated = upscaler_open && upscaler->Evaluate(upscale);
@@ -2607,6 +2613,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         context->Flush();
       }
       set_status(upscaler->Status().c_str());
+      if (version >= 69) shared->fsr_inputs = upscaler->FsrInputs();
     } else if (fence && reconstruction_open && shared->ray_reconstruction != 0 && !reconstruction->Refuses(reconstruction_key())) {
       // Ray Reconstruction (D3D12): its queue waits for the addon's value and signals the next.
       twattila::dlaa_helper::Request reconstruct = {
